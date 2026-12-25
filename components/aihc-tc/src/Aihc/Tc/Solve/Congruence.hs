@@ -317,6 +317,22 @@ proveFromEqualitiesDirect written left right
               ]
           headedVariables = Set.fromList (map fst headedCandidates)
           rewritten = Set.fromList [tvUnique tyVar | (TcTyVar tyVar, _ : _, _) <- equalTypes]
+          -- One variable stands for all the variables that are equal to it.
+          -- A family equation can name a variable two times, as @F (a ': as)
+          -- ('S \@a i)@ does. Two GADT matches then give the two places
+          -- different variables that only a projection of the givens makes
+          -- equal. The variable with the smallest unique comes from the
+          -- outermost scope, thus the kinds of the other terms can name it.
+          -- A variable that is equal to a type without a family has a rule
+          -- to that type instead.
+          representatives =
+            [ (variable, representative, proof)
+            | members <- Map.elems (Map.fromListWith (flip (<>)) [(root, [(tvUnique tyVar, (vertex, number))]) | (vertex@(TcTyVar tyVar), number, root) <- rooted, not (Set.member (KindedShape vertex, True) plainVariables)]),
+              let (smallestUnique, (representative, representativeNumber)) = List.minimumBy (comparing fst) members,
+              (memberUnique, (variable, number)) <- members,
+              memberUnique /= smallestUnique,
+              Just proof <- [numberProof closedComponents number representativeNumber]
+            ]
           -- The variables that are equal to a type without a family, or to
           -- a type with a constructor at its head. Only a new such variable
           -- can let a different family application reduce in the next
@@ -337,7 +353,8 @@ proveFromEqualitiesDirect written left right
           -- wanted that the solver proves from these givens.
           let rules = equalities <> derived
               cacheable = not (any (\(a, b, _) -> typeMentionsMeta a || typeMentionsMeta b) rules)
-          known <- if cacheable then lookupGivenReductions rules else pure Map.empty
+              usedRules = rules <> representatives
+          known <- if cacheable then lookupGivenReductions usedRules else pure Map.empty
           -- A later expansion can give a new reduction only to a vertex
           -- that mentions a new variable of 'plainVariables'. The graph
           -- has the reductions of the other vertices already.
@@ -358,10 +375,10 @@ proveFromEqualitiesDirect written left right
             if null missing
               then pure ([], False)
               else observingKindConflict $ do
-                reduceVertex <- reduceRewritten rules
+                reduceVertex <- reduceRewritten rules representatives
                 traverse (\vertex -> (vertex,) . distinctEqualities <$> reduceVertex vertex) missing
           when (cacheable && not conflict) $
-            recordGivenReductions rules (Map.fromList [(vertex, reduced) | (vertex, reduced) <- found, not (typeMentionsMeta vertex)])
+            recordGivenReductions usedRules (Map.fromList [(vertex, reduced) | (vertex, reduced) <- found, not (typeMentionsMeta vertex)])
           let reductions = concat (mapMaybe (`Map.lookup` known) searched) <> concatMap snd found
           let expanded = List.foldl' addGiven closed reductions
               expandedVertices = Map.elems (Map.unions (map subterms (vertices <> concat [[a, b] | (a, b, _) <- reductions])))
@@ -667,13 +684,17 @@ currentKindContext = do
 -- the equalities. Thus the caller prepares the rules once for all the
 -- types: a large stuck given, as @s ~ Eval (IncAt 0 st)@ of @harpie@,
 -- otherwise reduces again for each subterm of the givens.
-reduceRewritten :: [(TcType, TcType, Coercion)] -> TcM (TcType -> TcM [(TcType, TcType, Coercion)])
-reduceRewritten equalities = do
+--
+-- The second list has the rules from a variable to the variable that
+-- stands for it. Only the step that applies all the variable rules at one
+-- time uses them. In the search, each such rule would multiply the types.
+reduceRewritten :: [(TcType, TcType, Coercion)] -> [(TcType, TcType, Coercion)] -> TcM (TcType -> TcM [(TcType, TcType, Coercion)])
+reduceRewritten equalities representatives = do
   context <- currentKindContext
-  reduceRewrittenWith context equalities
+  reduceRewrittenWith context equalities representatives
 
-reduceRewrittenWith :: KindContext -> [(TcType, TcType, Coercion)] -> TcM (TcType -> TcM [(TcType, TcType, Coercion)])
-reduceRewrittenWith context equalities = do
+reduceRewrittenWith :: KindContext -> [(TcType, TcType, Coercion)] -> [(TcType, TcType, Coercion)] -> TcM (TcType -> TcM [(TcType, TcType, Coercion)])
+reduceRewrittenWith context equalities representatives = do
   family <- isTypeFamilyTyCon
   searchRules <- filterM (notIntoStuckFamily family) (filter (towardReduction family) rules)
   pure $ \ty ->
@@ -710,6 +731,8 @@ reduceRewrittenWith context equalities = do
               not (familyHead family to),
               tvUnique tyVar `notElem` typeVariableUniques to
             ]
+              <> representatives
+          kindRewrites = Map.fromListWith (\_ first -> first) [(tvUnique tyVar, to) | (TcTyVar tyVar, to, _) <- variableRules]
           step (current, proof) rule =
             let (rewritten, stepProof) = rewrite rule current
              in if sameType rewritten current then (current, proof) else (rewritten, Just (maybe stepProof (`Trans` stepProof) proof))
@@ -718,11 +741,33 @@ reduceRewrittenWith context equalities = do
             | otherwise =
                 let next = List.foldl' step state variableRules
                  in if sameType (fst next) (fst state) then next else passes (count - 1) next
-      case passes (length variableRules) (ty, Nothing) of
-        (_, Nothing) -> pure []
-        (rewritten, Just proof) -> do
-          reduced <- reduceTypeFamilies rewritten
-          pure [(ty, reduced, proof) | not (sameType reduced rewritten)]
+          normalize current = passes (length variableRules) (current, Nothing)
+          -- A given can also give a type to a family application, as
+          -- @DeleteIndex as1 bs1 x y del i ~ 'GotDeleted@ of a match on
+          -- the result of a recursive call. The given names its own
+          -- variables, thus the variable rules rewrite its two sides too.
+          familyRules =
+            [ (from', to', maybe id (Trans . Sym) fromProof (maybe proof (Trans proof) toProof))
+            | (from, to, proof) <- rules,
+              familyHead family from,
+              not (isVariable to),
+              not (familyHead family to),
+              let (from', fromProof) = normalize from
+                  (to', toProof) = normalize to
+            ]
+          -- A reduced type can hold a family application that a given
+          -- rewrites. Thus the rules apply again after each reduction.
+          reductions count state
+            | count <= (0 :: Int) = pure []
+            | otherwise =
+                case List.foldl' step (passes (length variableRules) state) familyRules of
+                  (_, Nothing) -> pure []
+                  (rewritten, Just proof) -> do
+                    reduced <- withFamilyKindRewrites kindRewrites (reduceTypeFamilies rewritten)
+                    if sameType reduced rewritten
+                      then pure []
+                      else ((ty, reduced, proof) :) <$> reductions (count - 1) (reduced, Just proof)
+      reductions rewriteDepth (ty, Nothing)
     sides = concat [[a, b] | (a, b, _) <- equalities]
     -- The search uses each equality in the two directions, but some
     -- directions cannot help a reduction:
@@ -884,9 +929,10 @@ reduceRewrittenWith context equalities = do
                  in (List.foldl' mkAppTy to' extra', List.foldl' AppCo proof' extraProofs)
           TcTyConApp constructor kindArguments arguments ->
             let (rewritten, proofs) = unzip (map (rewrite rule) arguments)
-             in if and (zipWith sameType rewritten arguments)
-                  then (current, Refl current)
-                  else rewriteTyConArguments context rules constructor kindArguments arguments rewritten proofs
+             in rewriteCarriedKinds rule $
+                  if and (zipWith sameType rewritten arguments)
+                    then (current, Refl current)
+                    else rewriteTyConArguments context rules constructor kindArguments arguments rewritten proofs
           TcFunTy argument result ->
             let (argument', argumentProof) = rewrite rule argument
                 (result', resultProof) = rewrite rule result
@@ -900,6 +946,26 @@ reduceRewrittenWith context equalities = do
                   then (current, Refl current)
                   else (mkAppTy function' argument', AppCo functionProof argumentProof)
           _ -> (current, Refl current)
+    -- A family equation also compares the kind arguments that an
+    -- application carries, thus the rule rewrites them too. The visible
+    -- arguments do not always give them. The promoted @'IZ \@a \@as@ of
+    -- @IZ :: Index (a ': as) a@ has no visible argument. The kind of a
+    -- variable can also give a kind argument, as the @as@ of @'IS \@b \@as
+    -- i@ for @i :: Index as a@. No rule rewrites the kind of a variable.
+    rewriteCarriedKinds rule (current, before) =
+      case current of
+        TcTyConApp constructor kindArguments@(_ : _) arguments
+          | tyConKeepsKindArguments constructor,
+            (rewritten, proofs) <- unzip (map (rewrite rule) kindArguments),
+            not (and (zipWith sameType rewritten kindArguments)) ->
+              ( TcTyConApp constructor rewritten arguments,
+                before `andThen` tyConAppCongruence constructor arguments (map Refl arguments) proofs
+              )
+        _ -> (current, before)
+    andThen before after =
+      case before of
+        Refl _ -> after
+        _ -> Trans before after
 
 -- | Whether the head of a type, under its applications, is a type family.
 familyHead :: (TyCon -> Bool) -> TcType -> Bool
@@ -923,7 +989,9 @@ mentionsFamily family = go
       _ -> False
 
 -- | Whether a type occurs in an argument of a type family application in
--- another type. A qualified type counts as such an occurrence.
+-- another type. The kind arguments of a type in that position count too,
+-- because a family equation compares them. A qualified type counts as such
+-- an occurrence.
 occursInFamilyArgument :: (TyCon -> Bool) -> TcType -> TcType -> Bool
 occursInFamilyArgument family needle = outside
   where
@@ -938,7 +1006,7 @@ occursInFamilyArgument family needle = outside
       _ -> False
     inside ty =
       sameType needle ty || case ty of
-        TcTyConApp _ _ arguments -> any inside arguments
+        TcTyConApp _ kindArguments arguments -> any inside kindArguments || any inside arguments
         TcFunTy argument result -> inside argument || inside result
         TcAppTy function argument -> inside function || inside argument
         TcForAllTy _ body -> inside body
@@ -1041,7 +1109,7 @@ collectGivenEqualities predicates = do
     then pure equalities
     else do
       kinds <- getKinds
-      reduceConstraint <- reduceRewritten equalities
+      reduceConstraint <- reduceRewritten equalities []
       derived <- concat <$> traverse (rewrittenEqualities kinds reduceConstraint rewriteDepth) stuck
       sides <- concat <$> traverse (rewrittenSides reduceConstraint) stuckSides
       pure (distinctEqualities (equalities <> derived <> sides))
@@ -1611,11 +1679,28 @@ application ty =
     _ -> Nothing
 
 -- | The subterms of a type, one representative per shape.
+--
+-- The kind arguments of a constructor need a proof when they differ. A
+-- kind argument that is an application of a constructor to type variables
+-- needs a vertex for this proof. In the @'NotDeleted \@(y ': bs) i@ of a
+-- family reduction, a projection gives @a ~ y@, and only the congruence of
+-- @a ': bs@ and @y ': bs@ then relates the kind argument to the given @bs'
+-- ~ (a ': bs)@.
 subterms :: TcType -> Map KindedShape TcType
 subterms ty =
-  Map.insert (KindedShape ty) ty $ case application ty of
-    Just (function, argument) -> subterms function <> subterms argument
-    Nothing -> Map.empty
+  case ty of
+    TcTyConApp _ kindArguments _ -> spine ty <> foldMap subterms (filter isOpenApplication kindArguments)
+    _ -> spine ty
+  where
+    spine part =
+      Map.insert (KindedShape part) part $ case application part of
+        Just (function@TcTyConApp {}, argument) -> spine function <> subterms argument
+        Just (function, argument) -> subterms function <> subterms argument
+        Nothing -> Map.empty
+    isOpenApplication kind =
+      case kind of
+        TcTyConApp _ _ (_ : _) -> not (null (typeVariableUniques kind))
+        _ -> False
 
 -- | Apply a list of given equalities as a substitution to a type.
 -- Each given @(lhs, rhs)@ rewrites occurrences of @lhs@ with @rhs@.

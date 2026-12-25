@@ -85,8 +85,8 @@ expected: |-
     = Λ(tys : sType) (as{0} : tLoT (sType → tys)) (bs : tLoT (sType → tys)).
     λ(unused x : tProxy (sType → tys) (cVZ sType tys)) (y : tPair (sType → tys) as{0} bs)
     (z : tIV (sType → tys) sType (cVZ sType tys) as{0}).
-      let! cP @(a : sType) @(k0 : sType) @(as{1} : tLoT k0) @(b : sType) @(bs{1} : tLoT k0) (unused $co : tLoT (sType → tys) ~ tLoT (sType → k0)) ($co{1} : as{0} ~ cLCons sType k0 a as{1}) (unused $co{2} : tLoT (sType → tys) ~ tLoT (sType → k0)) ($co{3} : bs ~ cLCons sType k0 b bs{1}) (f : a → b) =
+      let! cP @(a : sType) @(k0 : sType) @(as{1} : tLoT k0) @(b : sType) @(bs{1} : tLoT k0) ($co : tLoT (sType → tys) ~ tLoT (sType → k0)) ($co{1} : as{0} ~ cLCons sType k0 a as{1}) (unused $co{2} : tLoT (sType → tys) ~ tLoT (sType → k0)) ($co{3} : bs ~ cLCons sType k0 b bs{1}) (f : a → b) =
         y;
-      (f (z ▷ tycon-co tIV (refl (sType → tys)) (refl sType) (refl (cVZ sType tys)) ($co{1}))) ▷ sym (tycon-co tIV (refl (sType → tys)) (refl sType) (refl (cVZ sType tys)) ($co{3}))
+      (f (z ▷ trans (tycon-co tIV (refl (sType → tys)) (refl sType) (refl (cVZ sType tys)) ($co{1})) (tycon-co tIV (refl (sType → tys)) (refl sType) (refl (cVZ sType tys)) (app-co (app-co (app-co (app-co (refl cLCons) (refl sType)) (sym (nth-co 0 (nth-co 0 ($co))))) (refl a)) (refl as{1}))))) ▷ sym (trans (tycon-co tIV (refl (sType → tys)) (refl sType) (refl (cVZ sType tys)) ($co{3})) (tycon-co tIV (refl (sType → tys)) (refl sType) (refl (cVZ sType tys)) (app-co (app-co (app-co (app-co (refl cLCons) (refl sType)) (sym (nth-co 0 (nth-co 0 ($co))))) (refl b)) (refl bs{1}))))
 status: pass
 reason: 'An axiom can match a type whose kind argument is equal to the kind of the binder only by a given equality. Before the fix, free-foil did not build.'

@@ -31,7 +31,7 @@ where
 
 import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), typeFamilyAxiomIndex)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcM, TcState, freshMetaTvOfKind, getKindLookup, getKinds, getTcState, getTypeFamilyEquations, getWiring, isOutsideSkolemScope, lookupHeadReduction, lookupTypeFamilyByIdentity, needsExactFamilyKinds, observingKindConflict, readMetaTv, readMetaTvKind, readMetaTvLevel, recordHeadReduction, recordKindConflict, stateTypeFamily, trackKindMeta)
+import Aihc.Tc.Monad (TcM, TcState, freshMetaTvOfKind, getFamilyKindRewrites, getKindLookup, getKinds, getTcState, getTypeFamilyEquations, getWiring, isOutsideSkolemScope, lookupHeadReduction, lookupTypeFamilyByIdentity, needsExactFamilyKinds, observingKindConflict, readMetaTv, readMetaTvKind, readMetaTvLevel, recordHeadReduction, recordKindConflict, stateTypeFamily, trackKindMeta)
 import Aihc.Tc.TypeLitFamily (ArgumentView (..), BuiltinFamily (..), TypeLitValue (..), builtinFamily)
 import Aihc.Tc.Types
 import Aihc.Tc.Wiring (TcWiring (..))
@@ -421,11 +421,13 @@ reduceHead ty =
   case ty of
     TcTyConApp tyCon _ arguments -> do
       maybeInfo <- lookupTypeFamilyByIdentity tyCon
+      kindRewrites <- getFamilyKindRewrites
       case maybeInfo of
         Just info
           | tciFlavor info == TypeFamilyTyCon,
             length arguments >= tciArity info ->
-              if typeMentionsMeta ty
+              -- The table has only the results that no kind rewrite gives.
+              if typeMentionsMeta ty || not (Map.null kindRewrites)
                 then reduceFamilyHead info tyCon arguments
                 else do
                   known <- lookupHeadReduction ty
@@ -450,8 +452,10 @@ reduceHead ty =
                   equations <- familyEquations tyCon
                   family <- isTypeFamilyTyCon
                   kindEnv <- getKindLookup
-                  let kindOf = either (const Nothing) Just . typeKindWith kinds kindEnv
-                      kindsOfArguments viewed = either (const Nothing) (Just . take (length familyArguments) . tcVisibleArgumentKinds) (typeApplicationKindsWith kinds kindEnv tyCon viewed Nothing)
+                  kindRewrites <- getFamilyKindRewrites
+                  let rewriteKind = rewriteVariables kindRewrites
+                      kindOf = either (const Nothing) (Just . rewriteKind) . typeKindWith kinds kindEnv
+                      kindsOfArguments viewed = either (const Nothing) (Just . map rewriteKind . take (length familyArguments) . tcVisibleArgumentKinds) (typeApplicationKindsWith kinds kindEnv tyCon viewed Nothing)
                   -- A meta variable in an argument has a kind, but the kind
                   -- environment does not know it. The poly-kinded @Dim (v ::
                   -- k)@ applied to @ContVec t0@ needs the kind of @ContVec
@@ -508,6 +512,20 @@ reduceHead ty =
                           instantiated <- instantiateUnmatched unmatched restored
                           reduceTypeFamilies (foldl mkAppTy instantiated extraArguments)
                     Nothing -> pure ty
+
+-- | Rewrite the variables of a type. The type that replaces a variable can
+-- have a variable that a different rewrite replaces. Thus the rewrites apply
+-- again until the type does not change, at most one time for each rewrite.
+rewriteVariables :: Map.Map Unique TcType -> TcType -> TcType
+rewriteVariables rewrites
+  | Map.null rewrites = id
+  | otherwise = go (Map.size rewrites)
+  where
+    go count ty
+      | count <= 0 || sameType rewritten ty = rewritten
+      | otherwise = go (count - 1) rewritten
+      where
+        rewritten = applySubst rewrites ty
 
 -- | The type with each meta variable replaced by a variable of the same
 -- unique and the kind of the meta variable. Only the kind of the result
