@@ -983,7 +983,11 @@ data QuoteBinders = QuoteBinders
     -- | The type variables of the class head or the instance head around the
     -- syntax tree, with the variables of the new expression that hold their
     -- names from @newName@.
-    quoteTypeVariableNames :: !(Map Text Expr)
+    quoteTypeVariableNames :: !(Map Text Expr),
+    -- | The fields of the constructors that the quote declares, by their
+    -- text. The use of a field in a construction or in a pattern has no
+    -- entity.
+    quoteFields :: !(Map Text LocalId)
   }
 
 instance Semigroup QuoteBinders where
@@ -991,11 +995,12 @@ instance Semigroup QuoteBinders where
     QuoteBinders
       { quoteEntities = quoteEntities left <> quoteEntities right,
         quoteScopedTypeVariables = quoteScopedTypeVariables left <> quoteScopedTypeVariables right,
-        quoteTypeVariableNames = quoteTypeVariableNames left <> quoteTypeVariableNames right
+        quoteTypeVariableNames = quoteTypeVariableNames left <> quoteTypeVariableNames right,
+        quoteFields = quoteFields left <> quoteFields right
       }
 
 instance Monoid QuoteBinders where
-  mempty = QuoteBinders Map.empty Set.empty Map.empty
+  mempty = QuoteBinders Map.empty Set.empty Map.empty Map.empty
 
 -- | The name of a type variable of a declaration quote: the variable that
 -- holds the name of a variable of a head, or a name with no module.
@@ -1012,6 +1017,11 @@ quoteBinderName entity name binders =
   case entity of
     EntityLocal local | Just True <- quoteBinder entity binders -> newNameVariable local
     _ -> dynamicName (R.nameText name)
+
+-- | The name of a field of a constructor that the quote declares.
+quoteFieldName :: QuoteBinders -> R.Name -> Expr
+quoteFieldName binders name =
+  maybe (dynamicName (R.nameText name)) newNameVariable (Map.lookup (R.nameText name) (quoteFields binders))
 
 isQuoteBinder :: Entity -> QuoteBinders -> Bool
 isQuoteBinder entity = Map.member entity . quoteEntities
@@ -1032,12 +1042,18 @@ isQuoteBinder entity = Map.member entity . quoteEntities
 -- names. The package singletons-th gives a promoted constructor as 'ConT'
 -- with the name of the constructor, and only the unique number tells the two
 -- apart. Here, a data constructor with the text of a type of the quote gets a
--- name from @newName@. The conversion of the splice result removes the unique
--- number, see "Aihc.Th.Convert".
+-- name from @newName@. A record field also gets a name from @newName@. The
+-- package structs gives a function the name of a field, and uses it below a
+-- variable from @newName@ with the same text. The conversion of the splice
+-- result removes the unique number, see "Aihc.Th.Convert".
 localBinders :: (RWalk.Walkable syntax) => syntax -> QuoteBinders
-localBinders syntax = mempty {quoteEntities = Map.fromSet (`Set.member` newNames) binders}
+localBinders syntax =
+  mempty
+    { quoteEntities = Map.fromSet (`Set.member` newNames) binders,
+      quoteFields = Map.mapMaybe id (Map.fromListWith (\_ _ -> Nothing) [(text, Just local) | (EntityLocal local, text) <- fieldBinders syntax])
+    }
   where
-    binders = Set.fromList (RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkUnqualifiedName = visit}) syntax)
+    binders = Set.fromList (RWalk.runCollect (RWalk.walk (quoteLevel RWalk.idWalk {RWalk.walkUnqualifiedName = visit})) syntax)
     newNames = Set.fromList (map fst (newNameBinders syntax))
     visit children binder =
       case R.resolvedBinderEntity binder of
@@ -1048,18 +1064,18 @@ localBinders syntax = mempty {quoteEntities = Map.fromSet (`Set.member` newNames
 -- @newName@, with their text, in source order. 'localBinders' tells which
 -- variables these are.
 newNameBinders :: (RWalk.Walkable syntax) => syntax -> [(Entity, Text)]
-newNameBinders syntax = filter ((`Set.notMember` kept) . fst) (patternVariables syntax) <> filter ((`elem` typeNames) . snd) constructors
+newNameBinders syntax = filter ((`Set.notMember` kept) . fst) (patternVariables syntax) <> filter ((`elem` typeNames) . snd) constructors <> fieldBinders syntax
   where
-    constructors = RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkDataConDecl = visitConstructor}) syntax
-    visitConstructor children dataCon = RWalk.collected (concatMap variable (constructorBinders dataCon)) *> children dataCon
-    constructorBinders dataCon =
+    constructors = RWalk.runCollect (RWalk.walk (quoteLevel RWalk.idWalk {RWalk.walkDataConDecl = visitConstructor})) syntax
+    visitConstructor children dataCon = RWalk.collected (concatMap variable (declaredBinders dataCon)) *> children dataCon
+    declaredBinders dataCon =
       case dataCon of
         R.PrefixCon _ _ name _ -> [name]
         R.InfixCon _ _ _ name _ -> [name]
         R.RecordCon _ _ name _ -> [name]
         R.GadtCon _ _ names _ -> names
         _ -> []
-    typeNames = RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkDecl = visitTypeDecl}) syntax
+    typeNames = RWalk.runCollect (RWalk.walk (quoteLevel RWalk.idWalk {RWalk.walkDecl = visitTypeDecl})) syntax
     visitTypeDecl children decl = RWalk.collected (typeName decl) *> children decl
     typeName decl =
       case decl of
@@ -1069,7 +1085,7 @@ newNameBinders syntax = filter ((`Set.notMember` kept) . fst) (patternVariables 
         R.DeclClass classDecl -> [headText (R.classDeclHead classDecl)]
         _ -> []
     headText = R.unqualifiedNameText . R.binderHeadName
-    kept = Set.fromList (map fst (RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkDecl = visitDecl, RWalk.walkClassDeclItem = visitClassItem, RWalk.walkInstanceDeclItem = visitInstanceItem}) syntax))
+    kept = Set.fromList (map fst (RWalk.runCollect (RWalk.walk (quoteLevel RWalk.idWalk {RWalk.walkDecl = visitDecl, RWalk.walkClassDeclItem = visitClassItem, RWalk.walkInstanceDeclItem = visitInstanceItem})) syntax))
     visitDecl children decl =
       case decl of
         R.DeclValue valueDecl -> keptVariables valueDecl *> children decl
@@ -1089,7 +1105,7 @@ newNameBinders syntax = filter ((`Set.notMember` kept) . fst) (patternVariables 
         R.PatternBind _ pattern' _ -> RWalk.collected (patternVariables pattern')
         _ -> pure ()
     patternVariables :: (RWalk.Walkable tree) => tree -> [(Entity, Text)]
-    patternVariables = RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkPattern = visitPattern, RWalk.walkExpr = visitExpr})
+    patternVariables = RWalk.runCollect (RWalk.walk (quoteLevel RWalk.idWalk {RWalk.walkPattern = visitPattern, RWalk.walkExpr = visitExpr}))
     -- As in GHC, a variable of a pattern quote keeps its name with no
     -- module.
     visitExpr children expr =
@@ -1101,10 +1117,52 @@ newNameBinders syntax = filter ((`Set.notMember` kept) . fst) (patternVariables 
         R.PVar binder -> RWalk.collected (variable binder) *> children pattern'
         R.PAs binder _ -> RWalk.collected (variable binder) *> children pattern'
         _ -> children pattern'
-    variable binder =
-      case R.resolvedBinderEntity binder of
-        Just entity@(EntityLocal _) -> [(entity, R.unqualifiedNameText binder)]
+    variable = localBinder
+
+-- | The entity and the text of a binder, if the binder is local.
+localBinder :: R.UnqualifiedName -> [(Entity, Text)]
+localBinder binder =
+  case R.resolvedBinderEntity binder of
+    Just entity@(EntityLocal _) -> [(entity, R.unqualifiedNameText binder)]
+    _ -> []
+
+-- | The record fields that the constructors of a syntax tree declare. Two
+-- constructors of a type can have the same field.
+fieldBinders :: (RWalk.Walkable syntax) => syntax -> [(Entity, Text)]
+fieldBinders syntax = Map.toList (Map.fromList (RWalk.runCollect (RWalk.walk (quoteLevel RWalk.idWalk {RWalk.walkDataConDecl = visit})) syntax))
+  where
+    visit children dataCon = RWalk.collected (concatMap localBinder (concatMap R.fieldNames (fields dataCon))) *> children dataCon
+    fields dataCon =
+      case dataCon of
+        R.RecordCon _ _ _ found -> found
+        R.GadtCon _ _ _ (R.GadtRecordBody found _) -> found
         _ -> []
+
+-- | Do not go into the splices of a quote. The body of a splice is code of
+-- the level outside the quote. Thus, a binder in the body is not a binder of
+-- the quote: a nested quote that uses it gets its value with @lift@. A
+-- nested quote in the body finds its own binders.
+quoteLevel :: (Applicative f) => RWalk.Walk f -> RWalk.Walk f
+quoteLevel visitor =
+  visitor
+    { RWalk.walkExpr = \children expr ->
+        case expr of
+          R.ETHSplice _ -> pure expr
+          R.ETHTypedSplice _ -> pure expr
+          _ -> RWalk.walkExpr visitor children expr,
+      RWalk.walkPattern = \children pattern' ->
+        case pattern' of
+          R.PSplice _ -> pure pattern'
+          _ -> RWalk.walkPattern visitor children pattern',
+      RWalk.walkType = \children ty ->
+        case ty of
+          R.TSplice _ -> pure ty
+          _ -> RWalk.walkType visitor children ty,
+      RWalk.walkDecl = \children decl ->
+        case decl of
+          R.DeclSplice _ -> pure decl
+          _ -> RWalk.walkDecl visitor children decl
+    }
 
 -- | The variable of the new expression that has the name from @newName@
 -- of a binder.
@@ -1230,7 +1288,7 @@ quoted dynamic binders = go
           -- that the quote binds too.
           | Just entity@(EntityLocal _) <- R.resolvedNameEntity name,
             isQuoteBinder entity binders -> do
-              fields' <- mapM (recordField (Just . dynamicName . R.nameText)) fields
+              fields' <- mapM (recordField (Just . quoteFieldName binders)) fields
               pure (call "recConE" [quoteBinderName entity name binders, EList fields'])
         -- A type signature. The type can have splices too.
         R.ETypeSig inner signature -> do
@@ -1290,6 +1348,7 @@ quoted dynamic binders = go
     updateFieldName name =
       case R.resolvedNameEntity name of
         Just (EntityGlobal global) -> Just (call "mkNameG_v" (globalNameParts global))
+        Just entity | isQuoteBinder entity binders -> Just (quoteBinderName entity name binders)
         _ -> Nothing
     constructionFieldName constructor name =
       Just (call "mkNameG_v" (map stringLiteral [packageIdText (globalNamePackage constructor), globalNameModule constructor, R.nameText name]))
@@ -1370,7 +1429,7 @@ quotedPattern dynamic binders = go
         -- constructor. A wildcard has no syntax tree in Template Haskell.
         R.PRecord name fields False
           | Just (EntityGlobal global) <- R.resolvedNameEntity name -> record (resolvedGlobalName name global) (\field -> call "mkNameG_v" (map stringLiteral [packageIdText (globalNamePackage global), globalNameModule global, R.nameText field])) fields
-          | Just entity@(EntityLocal _) <- R.resolvedNameEntity name -> record (quoteBinderName entity name binders) (dynamicName . R.nameText) fields
+          | Just entity@(EntityLocal _) <- R.resolvedNameEntity name -> record (quoteBinderName entity name binders) (quoteFieldName binders) fields
         R.PTuple Boxed fields -> (\fields' -> call "tupP" [EList fields']) <$> mapM go fields
         -- A constructor pattern with no type arguments.
         R.PCon name [] arguments
@@ -2005,12 +2064,12 @@ quotedDeclaration dynamic binders = declaration
         R.DataConSourceSpan _ inner -> constructor inner
         -- A constructor with an existential forall or a context has the
         -- form @ForallC@, as in GHC.
-        R.PrefixCon tyVarBinders context name fields -> existential tyVarBinders context ((\fields' -> call "normalC" [constructorBinder name, EList fields']) <$> mapM field fields)
-        R.InfixCon tyVarBinders context left name right -> existential tyVarBinders context ((\left' right' -> call "infixC" [left', constructorBinder name, right']) <$> field left <*> field right)
-        R.RecordCon tyVarBinders context name fields -> existential tyVarBinders context ((\fields' -> call "recC" [constructorBinder name, EList (concat fields')]) <$> mapM recordField fields)
+        R.PrefixCon tyVarBinders context name fields -> existential tyVarBinders context ((\fields' -> call "normalC" [declaredBinder name, EList fields']) <$> mapM field fields)
+        R.InfixCon tyVarBinders context left name right -> existential tyVarBinders context ((\left' right' -> call "infixC" [left', declaredBinder name, right']) <$> field left <*> field right)
+        R.RecordCon tyVarBinders context name fields -> existential tyVarBinders context ((\fields' -> call "recC" [declaredBinder name, EList (concat fields')]) <$> mapM recordField fields)
         R.GadtCon telescopes context names body -> gadtQuantified telescopes context (gadtBody names body)
         _ -> notInSubset ("the constructor " <> constructorText dataCon)
-    constructorBinder name =
+    declaredBinder name =
       case R.resolvedBinderEntity name of
         Just (EntityLocal local) | Just True <- quoteBinder (EntityLocal local) binders -> newNameVariable local
         _ -> binderName name
@@ -2023,11 +2082,11 @@ quotedDeclaration dynamic binders = declaration
           | all ((== R.ArrowUnrestricted) . snd) arguments -> do
               fields <- mapM (field . fst) arguments
               result' <- quotedType dynamic binders result
-              pure (call "gadtC" [EList (map constructorBinder names), EList fields, result'])
+              pure (call "gadtC" [EList (map declaredBinder names), EList fields, result'])
         R.GadtRecordBody fields result -> do
           fields' <- concat <$> mapM recordField fields
           result' <- quotedType dynamic binders result
-          pure (call "recGadtC" [EList (map constructorBinder names), EList fields', result'])
+          pure (call "recGadtC" [EList (map declaredBinder names), EList fields', result'])
         _ -> notInSubset "a GADT constructor with a linear field"
     -- GHC gives a GADT constructor with an explicit forall or a context
     -- the form @ForallC@. The variables that the signature binds
@@ -2050,7 +2109,7 @@ quotedDeclaration dynamic binders = declaration
     recordField fieldDecl
       | isNothing (R.fieldMultiplicity fieldDecl) = do
           field' <- field (R.fieldType fieldDecl)
-          pure [call "varBangType" [binderName name, field'] | name <- R.fieldNames fieldDecl]
+          pure [call "varBangType" [declaredBinder name, field'] | name <- R.fieldNames fieldDecl]
       | otherwise = notInSubset "a record field with a multiplicity"
     -- A field type with its strictness and its unpack pragma.
     field bangType' = do

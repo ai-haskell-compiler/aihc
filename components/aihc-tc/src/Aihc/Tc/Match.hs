@@ -2,7 +2,7 @@
 --
 -- Only pattern variables can receive substitutions.
 -- This module does not solve constraints or reduce type families.
-module Aihc.Tc.Match (matchTypes, matchInstanceHead, openHeadKinds) where
+module Aihc.Tc.Match (matchTypes, matchConstructorResult, matchInstanceHead, openHeadKinds) where
 
 import Aihc.Tc.Types
 import Control.Monad (foldM)
@@ -13,6 +13,24 @@ import Data.Map.Strict qualified as Map
 -- patterns are the pattern variables.
 matchTypes :: [TcType] -> [TcType] -> Maybe (Map Unique TcType)
 matchTypes = matchTypesWith ExactKinds
+
+-- | Match the result type of a constructor against a use of the type. The
+-- variables are the universal variables of the constructor. A kind variable
+-- can be only in the kind of one of them. Then the kind of its argument
+-- gives the kind variable. In @newtype HT (key :: k -> Type) = HT (Box
+-- (Some \@k key))@, the use @HT W@ gives @key@, and the kind of @W@ gives
+-- @k@. The field type needs both.
+matchConstructorResult :: TcKinds -> KindLookup -> [TyVarId] -> TcType -> TcType -> Maybe (Map Unique TcType)
+matchConstructorResult kinds lookupKind variables resultType useType = do
+  substitution <- matchTypes [resultType] [useType]
+  let kindMatches =
+        [ found
+        | variable <- variables,
+          Just argument <- [Map.lookup (tvUnique variable) substitution],
+          Right argumentKind <- [typeKindWith kinds lookupKind argument],
+          Just found <- [matchTypes [tvKind variable] [argumentKind]]
+        ]
+  pure (Map.unions (substitution : kindMatches))
 
 -- | Match an instance head against the arguments of a wanted. A kind
 -- argument of the wanted that is still an unsolved meta variable matches

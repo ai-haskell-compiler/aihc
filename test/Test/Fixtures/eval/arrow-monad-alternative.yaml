@@ -1,0 +1,21 @@
+extensions:
+modules:
+  - |
+    module Test where
+    import Control.Applicative (Alternative (..))
+    import Control.Arrow (ArrowMonad (..), Kleisli (..))
+    import Control.Monad (MonadPlus (..))
+
+    run :: ArrowMonad (Kleisli []) a -> [a]
+    run (ArrowMonad (Kleisli f)) = f ()
+
+    choice :: (MonadPlus m) => m Int
+    choice = mzero <|> pure 1 <|> (mplus (pure 2) empty)
+
+    test :: [Int]
+    test = run choice
+expression: test
+output: |
+  : (I# 1) (: (I# 2) [])
+status: pass
+reason: ArrowMonad has the Alternative and MonadPlus instances of base.

@@ -35,7 +35,7 @@ import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), floatableWanteds, implicationResiduals, removeImplicationWanteds, solveConstraints, solveTree)
 import Aihc.Tc.Solve.Dict (DictResult (..), couldMatchLater, reduceByInstance, solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, splitStuckEquality)
-import Aihc.Tc.Solve.Family (isTypeFamilyTyCon)
+import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, typeMentionsFamily)
 import Aihc.Tc.Solve.FunDep (improveFunDeps, improveFunDepsEarly, superClassEqualities)
 import Aihc.Tc.Solve.InertSet (InertSet (..))
 import Aihc.Tc.Syntax
@@ -60,6 +60,8 @@ import Aihc.Tc.Syntax
     ResolutionResult (..),
     Rhs (..),
     SourceSpan,
+    ForallTelescope (..),
+    TyVarBinder (..),
     Type (..),
     UnqualifiedName (..),
     ValueDecl (..),
@@ -383,7 +385,15 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
   -- inferred like a binder without a signature, as in GHC. Its
   -- placeholder is the signature with fresh meta-variables, and the
   -- predicates of the signature are wanted.
-  let (shapeSigs, rawSigs) = Map.partition hasExtraConstraintsWildcard allRawSigs
+  --
+  -- Each other partial signature is a shape too, when it does not write a
+  -- forall. A wildcard can stand for a type with a type variable of the
+  -- signature: in @render :: _ -> (Maybe x -> a) -> _@, the result can be
+  -- @a@. Thus the type variables cannot be skolems that the wildcards do
+  -- not reach. A written forall also binds its names in the equations, so
+  -- the names stay skolems.
+  let (shapeSigs, rawSigs) = Map.partition isShape allRawSigs
+      isShape sig = hasExtraConstraintsWildcard sig || hasWildcardType sig && null (explicitForallNames sig)
   sigs <- traverse localSigToScheme rawSigs
   shapes <- traverse (instantiate <=< sigToScheme) shapeSigs
   shapeCts <- forM (concatMap snd (Map.elems shapes)) $ \predicate -> do
@@ -688,8 +698,12 @@ solveBoundImplicitParam bound ct = do
   case predicate of
     IParamPred name ty
       | Just boundTy <- lookup name bound -> do
-          bindEvidence (ctEvVar ct) (EvGiven (IParamPred name boundTy))
           ev <- freshEvVar
+          -- The binding has the bound type and the use has the wanted type.
+          -- A given equality can be the only proof that they are equal, so
+          -- the evidence has the cast of that proof. The evidence of an
+          -- implicit parameter is its value.
+          bindEvidence (ctEvVar ct) (EvCast (EvGiven (IParamPred name boundTy)) (Sym (CoVar ev)))
           pure [mkWantedCt (EqPred ty boundTy) ev (ctOrigin ct) (ctLoc ct)]
     _ -> pure [ct]
 
@@ -859,7 +873,7 @@ inferGuardQualifiers inferExpr sp resultTy qualifiers rest =
       ev <- freshEvVar
       let conditionCt = mkWantedCt (EqPred conditionTy boolTy) ev (AppOrigin sp) sp
       (more', result, cts) <- inferGuardQualifiers inferExpr sp resultTy more rest
-      pure (GuardExpr condition' : more', result, conditionCts <> simpleWanted conditionCt <> cts)
+      pure (GuardExpr (annotateFunCast boolTy ev condition') : more', result, conditionCts <> simpleWanted conditionCt <> cts)
     GuardPat pat scrutinee : more -> do
       (scrutinee', scrutineeTy, scrutineeCts) <- inferExpr scrutinee
       -- A pattern guard is a case with one alternative.
@@ -1107,8 +1121,12 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
         | predicate `elem` known = known
         | otherwise = known <> [predicate]
       (localPreds, outer, givenCts) = foldl step (MonoidMap.empty, [], []) residualCts
+      -- Two equal predicates can have different kind arguments: one has the
+      -- kind argument of the promoted @(:)@ and the other leaves it out. The
+      -- evidence names the predicate that the binder abstracts over.
+      abstracted predicate = fromMaybe predicate (List.find (== predicate) (map ctPred givenCts))
   forM_ givenCts $ \ct ->
-    bindEvidence (ctEvVar ct) $ case ctPred ct of
+    bindEvidence (ctEvVar ct) $ case abstracted (ctPred ct) of
       predicate@EqPred {} -> EvCoercion (GivenCo predicate)
       predicate -> EvGiven predicate
   pure
@@ -1797,8 +1815,38 @@ shouldGeneralizeLocal binderSet decls = do
     then pure True
     else do
       freeVars <- freeVarsDecls decls
+      typeVariable <- mentionsScopedTypeVariable decls
       let externalVars = Set.toList (Set.difference freeVars binderSet)
-      allM isClosedVar externalVars
+      if typeVariable then pure False else allM isClosedVar externalVars
+
+-- | Whether the bindings of a local group use a type variable of an outer
+-- scope, such as @a@ in @f :: forall a. ...@. As in GHC, such a group is not
+-- closed. In @go = \\case C \@x -> g \@(F a x)@ with @C :: ... -> T r@, the
+-- type of @go@ then keeps an open variable for @r@. A use of @go@ gives @a@
+-- for @r@, and the givens of the match have the type @F a x@.
+--
+-- The signatures of the group do not count. A name that the group binds with
+-- a @forall@ or a type abstraction does not count.
+mentionsScopedTypeVariable :: [Decl] -> TcM Bool
+mentionsScopedTypeVariable decls = do
+  scoped <- getScopedTyVars
+  pure (any (`Map.member` scoped) (used `Set.difference` bound))
+  where
+    bindings = [decl | decl <- decls, not (isSignature (peelDeclSourceSpan decl))]
+    isSignature decl =
+      case decl of
+        DeclTypeSig {} -> True
+        _ -> False
+    used = names usedNames
+    bound = names boundNames
+    names walker = Set.fromList (concatMap (runCollect (walk walker)) bindings)
+    usedNames, boundNames :: Walk (Collect Text)
+    usedNames = idWalk {walkType = \children ty -> collected [unqualifiedNameText name | TVar name <- [ty]] *> children ty}
+    boundNames =
+      idWalk
+        { walkType = \children ty -> collected [tyVarBinderName binder | TForall telescope _ <- [ty], binder <- forallTelescopeBinders telescope] *> children ty,
+          walkPattern = \children pat -> collected [tyVarBinderName binder | PTypeBinder binder <- [pat]] *> children pat
+        }
 
 -- | Whether a pattern has a bang.
 patternIsStrict :: Pattern -> Bool

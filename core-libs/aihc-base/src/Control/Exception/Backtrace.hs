@@ -7,12 +7,18 @@ module Control.Exception.Backtrace
   ( BacktraceMechanism (..),
     getBacktraceMechanismState,
     setBacktraceMechanismState,
+    Backtraces,
+    displayBacktraces,
+    collectBacktraces,
   )
 where
 
 import GHC.Internal.Base (Monad (..))
 import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Exception.Backtrace (Backtraces (..), displayBacktraces)
 import GHC.Internal.IO (IO (..))
+import GHC.Internal.Stack (callStack)
+import GHC.Internal.Stack.Types (HasCallStack)
 
 -- | A mechanism that collects a backtrace when an exception is thrown.
 data BacktraceMechanism
@@ -35,3 +41,7 @@ getBacktraceMechanismState _ = return False
 -- On aihc, this operation does nothing.
 setBacktraceMechanismState :: BacktraceMechanism -> Bool -> IO ()
 setBacktraceMechanismState _ _ = return ()
+
+-- | Collect the backtraces of the enabled mechanisms at this point.
+collectBacktraces :: (HasCallStack) => IO Backtraces
+collectBacktraces = return (Backtraces callStack)

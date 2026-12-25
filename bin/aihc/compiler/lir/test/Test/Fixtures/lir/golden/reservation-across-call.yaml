@@ -110,8 +110,6 @@ expected: |
 
   func @aihc_f_aihc_entry___sentry__ucont(%hp_53: ptr, %sp_54: ptr, %base_55: ptr, %frame_59: ptr, %value_58: i64) {
   entry:
-    %stored_60 = load ptr [%frame_59 + 8] align 8 region stack
-    %stored_61 = load ptr [%frame_59 + 16] align 8 region stack
     %roots_62 = stack.alloc 16 align 8
     %hp_limit_63 = load ptr [%base_55 + 24] align 1 word
     %heap_end_64 = ptr.add %hp_53, 24
@@ -124,6 +122,8 @@ expected: |
     tailcall @aihc_lir_collect_replay_pp(%hp_53, %sp_68, %base_55, %frame_59, %word_69, @aihc_f_aihc_entry___sentry__ucont, null, 3, @aihc_lir_replay_info_pi)
 
   gc_reserved_67:
+    %stored_60 = load ptr [%frame_59 + 8] align 8 region stack
+    %stored_61 = load ptr [%frame_59 + 16] align 8 region stack
     %hp_70 = ptr.add %hp_53, 24
     store ptr @aihc_c_aihc_entry_Pair_0, [%hp_53] align 8 region heap
     store ptr %stored_61, [%hp_53 + 8] align 8 region heap

@@ -493,7 +493,7 @@ If a regenerated semantic interface has the same hash, do not regenerate its dep
 
 `type.private.cbor` has the types of the private values of the module. A private value is a function or a constant that no module of the SCC exports. All other facts are in `type.cbor`. Examples are types, classes, constructors, fields, instances, and pattern synonyms.
 
-Each SCC has two type digests. The public digest covers `type.cbor`, and the full digest covers the two files. The digests of the modules below are parts of the two digests. A module uses the public digests of its imports. A module with a splice uses the full digests, because the result of a splice can name a private value. Such a module also reads `type.private.cbor`. If the file is missing, the build stops with an error.
+Each SCC has two type digests. The public digest covers `type.cbor`, and the full digest covers the two files. The digests cover only the facts of the SCC, with its instances. The inputs of a module have the digests of all SCCs below it, in the order of their names. They do not have the import structure. Thus a new import below a module does not change its inputs if the module already sees the imported SCC. A module uses the public digests. A module with a splice uses the full digests, because the result of a splice can name a private value. Such a module also reads `type.private.cbor`. If the file is missing, the build stops with an error.
 
 The checker gives each SCC its own range of type variable numbers. The range comes from the package and the names of the modules. The numbers of the private values come last. Thus, a change of a private value does not change `type.cbor`.
 

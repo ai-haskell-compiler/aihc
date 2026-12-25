@@ -74,10 +74,10 @@ genInterface = do
   tcInterfaceDataTypes <- optionalEntry (DataTypeInfo "T" tyCon [] testTypeKind DataTyCon [] [] Nothing typeData)
   tcInterfaceClasses <- optionalEntry (ClassInfo "C" classTyCon (Just ("pkg", moduleName)) [] [] [] [] [] [] [] [FunDep [0] [1]] [True])
   incoherent <- Gen.bool
-  tcInterfaceInstances <- optionalEntry (InstanceInfo classTyCon "$fC" ("pkg", moduleName) ty [] [] [] incoherent)
+  tcInterfaceInstances <- optionalEntry (InstanceInfo classTyCon "$fC" ("pkg", moduleName) ty [] [] [] [] incoherent)
   tcInterfaceDataFamilyInstances <- optionalEntry (DataFamilyInstanceInfo "F" ty [] tyCon "$axF" [] [] False)
   tcInterfaceTypeFamilyInstances <- optionalEntry (TypeFamilyInstanceInfo "F" "$axF" (packageId, moduleName) [] ty ty False)
-  pure (tcInterfaceFromLists 0 tcInterfaceTerms tcInterfaceTyCons tcInterfaceDataTypes tcInterfaceClasses tcInterfaceInstances tcInterfaceDataFamilyInstances tcInterfaceTypeFamilyInstances [] [] [])
+  pure (tcInterfaceFromLists 0 tcInterfaceTerms tcInterfaceTyCons tcInterfaceDataTypes tcInterfaceClasses tcInterfaceInstances tcInterfaceDataFamilyInstances tcInterfaceTypeFamilyInstances [] [] [] [])
 
 optionalEntry :: value -> Gen [value]
 optionalEntry value = Gen.element [[], [value]]

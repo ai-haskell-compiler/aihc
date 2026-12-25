@@ -95,6 +95,7 @@ alphaCorrespondence leftHoles rightHoles left right =
         (CoNth i a, CoNth j b) -> check (i == j) >> coercion scope a b
         (CoLeft a, CoLeft b) -> coercion scope a b
         (CoRight a, CoRight b) -> coercion scope a b
+        (CoKind a, CoKind b) -> coercion scope a b
         (CoTyConApp a as, CoTyConApp b bs) -> check (a == b && length as == length bs) >> zipWithM_ (coercion scope) as bs
         (CoAxiom a as, CoAxiom b bs) -> check (a == b && length as == length bs) >> zipWithM_ (ty scope) as bs
         _ -> lift Nothing

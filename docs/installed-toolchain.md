@@ -375,7 +375,7 @@ The build root also keeps `file-digests.cbor`, one table with the size, the modi
 A later build reads a file again only when its size or its modification time is not the one in the table.
 The table prevents work only: without it, the next build reads each file again.
 The store has no such table, because no build checks the stamps of a store package.
-The inputs of a unit are its sources, the scope and type interfaces of the modules it imports, and the instance facts of the units below it, in its package and in the packages it imports from.
+The inputs of a unit are its sources, the scope interfaces of the modules it imports, and the type interfaces of all units below it, in its package and in the packages it imports from.
 A later build parses the sources, walks the units in dependency order, and reuses a unit whose recorded inputs equal the current digests and whose artifacts are the recorded files.
 Everything else is rebuilt in place.
 At a level that optimizes, the stamp of a unit also names the optimizer interfaces that its objects were compiled with.

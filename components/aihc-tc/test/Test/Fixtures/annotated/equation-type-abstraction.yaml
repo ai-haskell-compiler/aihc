@@ -1,0 +1,28 @@
+extensions:
+  - RankNTypes
+  - RequiredTypeArguments
+  - ScopedTypeVariables
+  - TypeAbstractions
+modules:
+  - |
+    {-# LANGUAGE RankNTypes, RequiredTypeArguments, ScopedTypeVariables, TypeAbstractions #-}
+    module Test where
+    data P a b = P a b
+    f :: forall a -> forall b c. a -> b -> c -> P a b
+    f t @u x y _ = P (x :: t) (y :: u)
+annotated:
+  - |-
+    {-# LANGUAGE RankNTypes, RequiredTypeArguments, ScopedTypeVariables, TypeAbstractions #-}
+    module Test where
+    data P a b = P a b
+         │       └─ type: ∀ a b. a → b → P a b
+         └─ type: Type → Type → Type
+    f :: forall a -> forall b c. a -> b -> c -> P a b
+    f t @u x y _ = P (x :: t) (y :: u)
+    │      │ │ │   └─ type: a → b → P a b; type-args: a, b
+    │      │ │ └─ type: c
+    │      │ └─ type: b
+    │      └─ type: a
+    └─ type: ∀ a b c. a → b → c → P a b
+status: pass
+reason: The abstraction @u binds the first type variable after the required type argument, which is b.

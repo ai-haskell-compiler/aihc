@@ -73,6 +73,7 @@ import Aihc.Cli.TypeArtifact (TypeArtifact (..))
 import Aihc.Doc.Table (DocNamespace (..), ModuleDocs (..), lookupArgDoc, lookupDeclDoc, lookupInstanceDocWith)
 import Aihc.Hackage.Package (PackageName, Version, mkPackageName, versionFromList)
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget, nativeTargetStoreDirectory)
+import Aihc.PackagePlan.Source (bootFilePath)
 import Aihc.Resolve (OperatorFixity)
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), decodeExactText)
 import Aihc.Tc (MergeCheck (..), mergeTcInterfaces)
@@ -669,8 +670,8 @@ packageIdNamed wanted packages =
 -- | Copy the source file of a module of the original package into the
 -- source directory of the splice package. The copy starts with the
 -- extensions of the component of the file, because the components of a
--- package can have different default extensions. The @.hs-boot@ file of
--- the module, if there is one, also goes into the directory.
+-- package can have different default extensions. The boot file of the
+-- module, if there is one, also goes into the directory.
 copyOwnModule :: SpliceRequest -> FilePath -> (Text, FilePath) -> IO ()
 copyOwnModule request directory (name, path) = do
   let target = directory </> moduleNameDirectory name <.> drop 1 (takeExtension path)
@@ -690,9 +691,9 @@ copyOwnModule request directory (name, path) = do
   createDirectoryIfMissing True (takeDirectory target)
   source <- BS.readFile path
   writeChangedFile target (TE.encodeUtf8 pragmas <> source)
-  let boot = replaceExtension path "hs-boot"
-  hasBoot <- doesFileExist boot
-  when hasBoot (BS.readFile boot >>= writeChangedFile (replaceExtension target "hs-boot"))
+  boot <- bootFilePath (spliceRequestPackageRoot request) path (maybe path packageFileName file)
+  forM_ boot $ \bootPath ->
+    BS.readFile bootPath >>= writeChangedFile (replaceExtension target (takeExtension bootPath))
 
 -- | Write a file of the splice package only when its contents change. The
 -- modules of a package use one splice package, and a file that keeps its

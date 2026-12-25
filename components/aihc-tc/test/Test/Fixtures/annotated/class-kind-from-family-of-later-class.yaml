@@ -1,0 +1,33 @@
+extensions:
+  - PolyKinds
+  - DataKinds
+  - TypeFamilyDependencies
+  - RankNTypes
+  - AllowAmbiguousTypes
+  - MultiParamTypeClasses
+  - FlexibleContexts
+modules:
+  - |
+    {-# LANGUAGE PolyKinds, DataKinds, TypeFamilyDependencies, RankNTypes, AllowAmbiguousTypes, MultiParamTypeClasses, FlexibleContexts #-}
+    module Test where
+    import GHC.Types (Type)
+    class FProd (f :: Type -> Type) where
+      type Prod f = (p :: (k -> Type) -> f k -> Type) | p -> f
+      with :: Prod f g as -> (Pure f as => r) -> r
+    class Pure f as where
+      pure :: (forall a. g a) -> Prod f g as
+annotated:
+  - |-
+    {-# LANGUAGE PolyKinds, DataKinds, TypeFamilyDependencies, RankNTypes, AllowAmbiguousTypes, MultiParamTypeClasses, FlexibleContexts #-}
+    module Test where
+    import GHC.Types (Type)
+    class FProd (f :: Type -> Type) where
+    └─ class methods: with ∷ ∀ k0 f g as r. (FProd f) ⇒ Prod f g as → ((Pure f as) ⇒ r) → r
+      type Prod f = (p :: (k -> Type) -> f k -> Type) | p -> f
+           └─ type: (Type → Type) → (k → Type) → f k → Type
+      with :: Prod f g as -> (Pure f as => r) -> r
+    class Pure f as where
+    └─ class methods: pure ∷ ∀ k0 f as g. (Pure f as) ⇒ (∀ a. g a) → Prod f g as
+      pure :: (forall a. g a) -> Prod f g as
+status: pass
+reason: 'a class whose head has no kind signature gets its kinds before the class that uses it in a constraint'

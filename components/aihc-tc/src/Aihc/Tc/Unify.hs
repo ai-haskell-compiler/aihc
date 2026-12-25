@@ -15,7 +15,7 @@ import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Kind (kindedTyConAt, refineGivenTyVarKinds, tcTypeKind, unifyKindsAt, zonkKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
-import Aihc.Tc.Solve.Family (isTypeFamilyApplication, occursOutsideFamilies, reduceTypeFamilies, unsaturateFamilyApplication)
+import Aihc.Tc.Solve.Family (isTypeFamilyApplication, occursOutsideFamilies, reduceForOuterMeta, reduceTypeFamilies, unsaturateFamilyApplication, waitsForReduction)
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkType)
 import Data.Map.Strict qualified as Map
@@ -191,7 +191,8 @@ unifyMetaTv loc u ty = do
 unifyTouchableMetaTv :: Maybe SourceSpan -> Unique -> TcType -> TcM (Either TcErrorKind [(TcType, TcType)])
 unifyTouchableMetaTv loc u ty = do
   metaKind <- readMetaTvKind u
-  ty' <- zonkType ty >>= refineGivenTyVarKinds metaKind
+  ty' <- zonkType ty >>= refineGivenTyVarKinds metaKind >>= reduceForOuterMeta u
+  waits <- waitsForReduction u ty'
   outside <- occursOutsideFamilies
   -- A type abstraction is not a polytype, and only it has a @forall@ kind
   -- (see 'typeAbstraction').
@@ -200,7 +201,7 @@ unifyTouchableMetaTv loc u ty = do
     TcMetaTv u' | u == u' -> pure (Right [])
     _
       | outside u ty' -> pure $ Left $ OccursCheckError (TcMetaTv u) ty'
-      | occursIn u ty' -> pure (Right [(TcMetaTv u, ty')])
+      | waits || occursIn u ty' -> pure (Right [(TcMetaTv u, ty')])
       -- A meta-variable stands for a monotype. Binding it to a polytype
       -- would let inference guess an impredicative instantiation.
       | polytype -> pure $ Left $ UnificationError (TcMetaTv u) ty' (UnifyOrigin Nothing) Nothing

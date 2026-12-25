@@ -1,0 +1,89 @@
+extensions:
+  - PolyKinds
+  - DataKinds
+  - TypeFamilies
+  - GADTs
+  - TypeOperators
+  - ConstraintKinds
+  - RankNTypes
+  - ScopedTypeVariables
+modules:
+  - |
+    {-# LANGUAGE PolyKinds, DataKinds, TypeFamilies, GADTs, TypeOperators, ConstraintKinds, RankNTypes, ScopedTypeVariables #-}
+    module Test where
+    import GHC.Types (Type, Constraint, type (~~))
+    data At (d :: Type) (k :: Type) where
+      Kon :: k -> At d k
+      App :: At d (k1 -> k2) -> At d k1 -> At d k2
+    type family Int (t :: At d k) (x :: d) :: k where
+      Int ('Kon t) x = t
+      Int ('App f y) x = (Int f x) (Int y x)
+    data St (c :: At d Constraint) (x :: d) where
+      St :: Int c x => St c x
+    data (a :: k) :~: (b :: k) where
+      Refl :: a :~: a
+    f :: forall k1 k2 d (a :: At d k1) (b :: At d k2) (x :: d). St ('App ('App ('Kon (~~)) a) b) x -> ()
+    f St = g (u :: Int a x :~: Int b x)
+    u :: a
+    u = u
+    g :: a -> ()
+    g _ = ()
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Tuple
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.c$Dict$~~] 3.t$Dict$~~ :: ∀(k1 : sType) (k2 : sType) (a : k1) (b : k2). sType;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [2.c()] 2.tUnit :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    2.c() :: tUnit;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tAt (d : sType) (k : sType) :: sType {
+    pub 1.cKon :: ∀(d : sType) (k : sType). k → tAt d k;
+    pub 1.cApp :: ∀(d : sType) (k2 : sType) (k1 : sType). tAt d (k1 → k2) → tAt d k1 → tAt d k2
+  }
+
+  pub type 1.tInt (d : sType) (k : sType) (t : tAt d k) (x : d) :: k @N @N @N @N {}
+
+  axiom 1.$ax$Int$17 (k0 : sType) (k1 : sType) (t : k0) (x : k1) : tInt k1 k0 (cKon k1 k0 t) x ~N t
+
+  axiom 1.$ax$Int$18 (k0 : sType) (k1 : sType) (k2 : sType) (f : tAt k0 (k1 → k2)) (y : tAt k0 k1) (x : k0) : tInt k0 k2 (cApp k0 k2 k1 f y) x ~N tInt k0 (k1 → k2) f x (tInt k0 k1 y x)
+
+  pub type 1.tSt (d : sType) (c : tAt d sType) (x : d) :: sType {
+    pub 1.cSt :: ∀(d : sType) (c : tAt d sType) (x : d). tInt d sType c x → tSt d c x
+  }
+
+  pub type 1.t:~: (k : sType) (a : k) (b : k) :: sType {
+    pub 1.cRefl :: ∀(k : sType) (a : k) (b : k). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (b ~ a) (t:~: k a b)
+  }
+
+  pub val 1.vf :: ∀(k1 : sType) (k2 : sType) (d : sType) (a : tAt d k1) (b : tAt d k2) (x : d). tSt d (cApp d sType k2 (cApp d (k2 → sType) k1 (cKon d (k1 → k2 → sType) (t$Dict$~~ k1 k2)) a) b) x → tUnit
+    = Λ(k1 : sType) (k2 : sType) (d : sType) (a : tAt d k1) (b : tAt d k2) (x : d).
+    λ(x{1} : tSt d (cApp d sType k2 (cApp d (k2 → sType) k1 (cKon d (k1 → k2 → sType) (t$Dict$~~ k1 k2)) a) b) x).
+      let! cSt (unused $d : tInt d sType (cApp d sType k2 (cApp d (k2 → sType) k1 (cKon d (k1 → k2 → sType) (t$Dict$~~ k1 k2)) a) b) x) =
+        x{1};
+      vg @(t:~: k1 (tInt d k1 a x) (tInt d k2 b x)) (vu @(t:~: k1 (tInt d k1 a x) (tInt d k2 b x)))
+
+  pub val 1.vu :: ∀(a : sType). a
+    = Λ(a : sType).
+      vu @a
+
+  pub val 1.vg :: ∀(a : sType). a → tUnit
+    = Λ(a : sType). λ(unused x : a).
+      c()
+status: pass
+reason: 'A family application that reduces to a heterogeneous equality gives the equality of the two kinds. Before the fix, free-foil did not build.'

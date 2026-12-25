@@ -1,0 +1,65 @@
+extensions:
+  - RankNTypes
+  - TypeFamilies
+modules:
+  - |
+    {-# LANGUAGE KindSignatures, RankNTypes, TypeFamilies #-}
+    module Test where
+    import GHC.Types (Type)
+    data U = U
+    data E s a = E a
+    type family C (f :: Type -> Type) a
+    type instance C (E s) a = E s a
+    data T f = T (C f U)
+    type family Lit x
+    type instance Lit (E s a) = a
+    class V x where val :: Lit x -> x
+    instance V (E s a) where val = E
+    class D a where d :: a
+    instance D U where d = U
+    ins :: (forall s. T (E s)) -> U
+    ins _ = U
+    f = let x = d in ins (T (val x))
+annotated:
+  - |-
+    {-# LANGUAGE KindSignatures, RankNTypes, TypeFamilies #-}
+    module Test where
+    import GHC.Types (Type)
+    data U = U
+         │   └─ type: U
+         └─ type: Type
+    data E s a = E a
+         │       └─ type: ∀ s a. a → E s a
+         └─ type: Type → Type → Type
+    type family C (f :: Type -> Type) a
+                └─ type: (Type → Type) → Type → Type
+    type instance C (E s) a = E s a
+    data T f = T (C f U)
+         │     └─ type: ∀ f. C f U → T f
+         └─ type: (Type → Type) → Type
+    type family Lit x
+                └─ type: Type → Type
+    type instance Lit (E s a) = a
+    class V x where val :: Lit x -> x
+    └─ class methods: val ∷ ∀ x. (V x) ⇒ Lit x → x
+    instance V (E s a) where val = E
+    │                        │     └─ type: a → E s a; type-args: s, a
+    │                        └─ val ∷ Lit (E s a) → E s a
+    └─ $fVEsa ∷ ∀ s a. () ⇒ V (E s a)
+    class D a where d :: a
+    └─ class methods: d ∷ ∀ a. (D a) ⇒ a
+    instance D U where d = U
+    └─ $fDU ∷ () ⇒ D U └─ d ∷ U
+    ins :: (forall s. T (E s)) -> U
+    ins _ = U
+    │   └─ type: ∀ s. T (E s)
+    └─ type: (∀ s. T (E s)) → U
+    f = let x = d in ins (T (val x))
+    │       │   │    │    │  └─ type: Lit (E s U) → E s U; type-args: E s U; evidence: $fVEsa @s @U
+    │       │   │    │    └─ type: C (E s) U → T (E s); type-args: E s
+    │       │   │    └─ type: ∀ s. T (E s)
+    │       │   └─ type: U; type-args: U; evidence: $fDU
+    │       └─ type: U
+    └─ type: U
+status: pass
+reason: The variable x is outside the scope of s. Before the fix, its type was the application Lit (C (E s) U), and s was not in scope there.

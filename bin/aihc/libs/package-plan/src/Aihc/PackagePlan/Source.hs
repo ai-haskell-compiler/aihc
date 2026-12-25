@@ -13,8 +13,10 @@ module Aihc.PackagePlan.Source
     parseInterfaceFile,
     parseInterfaceBytes,
     parseInterfaceSource,
+    parseInterfaceSourceWithErrors,
     interfaceParserConfig,
     bootFileInfo,
+    bootFilePath,
   )
 where
 
@@ -167,37 +169,41 @@ digestChunks =
     hex byte = let value = showHex byte "" in replicate (2 - length value) '0' <> value
 
 -- | The file of the @.hs-boot@ or @.lhs-boot@ file of a module, if the
+-- file exists. A boot file has no preprocessor other than CPP, also when
+-- the module has one. The first argument is the root of the package.
+bootFileInfo :: FilePath -> HackageCabal.FileInfo -> IO (Maybe HackageCabal.FileInfo)
+bootFileInfo packageRoot fileInfo =
+  fmap bootInfo <$> bootFilePath packageRoot (HackageCabal.fileInfoPath fileInfo) (HackageCabal.fileInfoName fileInfo)
+  where
+    bootInfo path =
+      fileInfo
+        { HackageCabal.fileInfoPath = path,
+          HackageCabal.fileInfoName = replaceExtension (HackageCabal.fileInfoName fileInfo) (drop 1 (takeExtension path)),
+          HackageCabal.fileInfoPreprocessor = Nothing
+        }
+
+-- | The path of the @.hs-boot@ or @.lhs-boot@ file of a module, if the
 -- file exists. The boot file is beside the source file of the module, as
--- GHC requires. A boot file has no preprocessor other than CPP, also when
--- the module has one.
+-- GHC requires.
 --
--- The first argument is the root of the package. The output of a
+-- The arguments are the root of the package, the path of the file of the
+-- module, and the name of the file of the module. The output of a
 -- preprocessor is not in the source directory. Then the path of the module
 -- is the path of that output, and the name of the module is the path of
 -- its source file relative to the root. Thus the search uses the two
 -- locations.
-bootFileInfo :: FilePath -> HackageCabal.FileInfo -> IO (Maybe HackageCabal.FileInfo)
-bootFileInfo packageRoot fileInfo =
+bootFilePath :: FilePath -> FilePath -> FilePath -> IO (Maybe FilePath)
+bootFilePath packageRoot modulePath name =
   firstExisting
     [ replaceExtension location extension
-    | location <- nub [HackageCabal.fileInfoPath fileInfo, packageRoot </> HackageCabal.fileInfoName fileInfo],
+    | location <- nub [modulePath, packageRoot </> name],
       extension <- ["hs-boot", "lhs-boot"]
     ]
   where
     firstExisting [] = pure Nothing
     firstExisting (path : rest) = do
       exists <- doesFileExist path
-      if exists
-        then
-          pure
-            ( Just
-                fileInfo
-                  { HackageCabal.fileInfoPath = path,
-                    HackageCabal.fileInfoName = replaceExtension (HackageCabal.fileInfoName fileInfo) (drop 1 (takeExtension path)),
-                    HackageCabal.fileInfoPreprocessor = Nothing
-                  }
-            )
-        else firstExisting rest
+      if exists then pure (Just path) else firstExisting rest
 
 parseInterfaceFile :: FilePath -> FilePath -> DependencyVersions -> HackageCabal.FileInfo -> IO ParsedInterfaceFile
 parseInterfaceFile headerDir packageRoot versions fileInfo = do

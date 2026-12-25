@@ -1,0 +1,10 @@
+extensions: [ImplicitParams, TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE ImplicitParams, TypeFamilies #-}
+  module Test where
+  data Unit = Unit
+  bound :: (a ~ Unit) => a -> Unit
+  bound y = let ?x = y in (?x :: Unit)
+status: pass
+reason: The binding of an implicit parameter has a type that a given equality relates to the type of the use, so the evidence of the use has the cast of that proof.

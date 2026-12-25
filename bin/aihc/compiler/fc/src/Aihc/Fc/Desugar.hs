@@ -1322,7 +1322,9 @@ convertSynonym env info =
 -- binders that a type constructor kind has, so the kind of the body
 -- matches the declared result. A kind variable of a nested @forall@ that
 -- comes after one of these arrows, as the @r@ of @type Splice :: (Type ->
--- Type) -> forall r. TYPE r -> Type@, becomes a binder at its position.
+-- Type) -> forall r. TYPE r -> Type@, becomes a binder at its position. A
+-- visible dependent binder, as the @s@ of @Type -> forall s -> s -> Type@,
+-- is the binder of its own arrow.
 synonymResult :: ConvertEnv -> TypeScheme -> [TyVarId] -> Either String Type
 synonymResult env scheme params =
   residualKind env (0 :: Int) residualTelescope (synonymResultKind scheme params)
@@ -1332,18 +1334,24 @@ synonymResult env scheme params =
     residualTelescope = dropWhile (not . isResidualArgument) (kindTelescope scheme)
     isResidualArgument parameter =
       case parameter of
-        TelescopeVisible position -> position >= length params && position `notElem` map fst (visibleDependentBinders scheme)
+        TelescopeVisible position -> position >= length params && position `notElem` map fst dependent
         TelescopeKind _ -> False
+    dependent = visibleDependentBinders scheme
     residualKind scope index telescope kind =
       case (telescope, kind) of
-        (TelescopeKind variable : rest, _) -> do
-          let inner = withTyVar variable scope
-          binder <- tyVarBinder inner variable
-          TyForAll binder <$> residualKind inner index rest kind
+        (TelescopeKind variable : rest, _) ->
+          bindVariable scope index variable rest kind
+        (TelescopeVisible position : rest, KFun _ result)
+          | Just variable <- lookup position dependent ->
+              bindVariable scope index variable rest result
         (_, KFun argument result) -> do
           binder <- kindBinder scope (T.pack ("eta" <> show index)) argument
           TyForAll binder <$> residualKind scope (index + 1) (drop 1 telescope) result
         _ -> convertKind scope kind
+    bindVariable scope index variable telescope kind = do
+      let inner = withTyVar variable scope
+      binder <- tyVarBinder inner variable
+      TyForAll binder <$> residualKind inner index telescope kind
 
 synonymResultKind :: TypeScheme -> [TyVarId] -> TcType
 synonymResultKind scheme params =

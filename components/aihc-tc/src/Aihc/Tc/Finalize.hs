@@ -56,13 +56,14 @@ import Aihc.Tc.Types
     typeKind,
     typeKindWith,
     typeMentionsMeta,
-    typeMentionsTyVar,
+    typesMentionedUniques,
     pattern KFun,
   )
 import Aihc.Tc.Zonk (defaultPredKinds, defaultTyVarKinds, defaultTypeKinds, zonkPred, zonkType)
 import Control.Applicative ((<|>))
 import Control.DeepSeq (rnf)
 import Control.Monad (mfilter, zipWithM, (>=>))
+import Data.IntSet qualified as IntSet
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, mapMaybe)
 import Data.Set qualified as Set
@@ -168,6 +169,7 @@ finalizeInstanceAnnotation annotation = do
   -- binds it after the evidence is built.
   superClasses <- mapM (traverse zonkEvTerm) (tcInstanceSuperClasses annotation)
   defaultMethodEvidence <- mapM (traverse (mapM zonkEvTerm)) (tcInstanceDefaultMethodEvidence annotation)
+  defaultMethodTypes <- mapM (traverse (mapM finalizeType)) (tcInstanceDefaultMethodTypes annotation)
   -- The evidence of a derived instance that reuses another instance can
   -- have the same kind of variable: deriving via @W O@ uses
   -- @instance (Dim v ~ 'S k) => F1 (W v)@, and the solver binds @k@ only
@@ -182,6 +184,7 @@ finalizeInstanceAnnotation annotation = do
             tcInstanceClassMethods = methods,
             tcInstanceSuperClasses = superClasses,
             tcInstanceDefaultMethodEvidence = defaultMethodEvidence,
+            tcInstanceDefaultMethodTypes = defaultMethodTypes,
             tcInstanceCoerced = coerced
           }
   rejectMeta "finalized instance annotation" (firstMetaInstanceAnnotation finalized)
@@ -314,8 +317,15 @@ zonkEvTerm evTerm =
       EvCoercion <$> zonkCoercion coercion
     EvSuperClass evidence sourceOrigin sourcePredicate fieldTypes index ->
       EvSuperClass <$> zonkEvTerm evidence <*> pure sourceOrigin <*> finalizePred sourcePredicate <*> mapM finalizeType fieldTypes <*> pure index
-    EvCast evidence coercion ->
-      EvCast <$> zonkEvTerm evidence <*> zonkCoercion coercion
+    EvCast evidence coercion -> do
+      evidence' <- zonkEvTerm evidence
+      proof <- zonkCoercion coercion
+      -- A cast that needs no proof goes away, as in 'finalizeCastAnnotation'
+      -- and in the rewritten givens of "Aihc.Tc.Solve.Congruence".
+      pure $
+        if reflexiveProof proof
+          then evidence'
+          else EvCast evidence' proof
     EvTypeable origin ty constructor kindArguments arguments ->
       EvTypeable origin <$> finalizeType ty <*> pure constructor <*> mapM (\(kind, evidence) -> (,) <$> finalizeType kind <*> zonkEvTerm evidence) kindArguments <*> mapM zonkEvTerm arguments
     EvTypeableLiteral origin ty helperOrigin helper evidence ->
@@ -495,8 +505,8 @@ openResultKindScheme :: (TyCon -> Maybe TyConInfo) -> TyCon -> Int -> Maybe [TyV
 openResultKindScheme globals tyCon arity = do
   info <- globals tyCon
   let ForAll variables _ resultKind = tciKindScheme info
-      formals = take arity (formalKinds resultKind)
-  if any (\variable -> not (any (typeMentionsTyVar variable) formals)) variables
+      mentioned = typesMentionedUniques (take arity (formalKinds resultKind))
+  if any (\variable -> let Unique key = tvUnique variable in IntSet.notMember key mentioned) variables
     then Just variables
     else Nothing
   where
@@ -559,6 +569,7 @@ zonkCoercion coercion =
     NthCo index proof -> NthCo index <$> zonkCoercion proof
     LeftCo proof -> LeftCo <$> zonkCoercion proof
     RightCo proof -> RightCo <$> zonkCoercion proof
+    KindCo proof -> KindCo <$> zonkCoercion proof
     EvidenceCo predicate evidence -> EvidenceCo <$> finalizePred predicate <*> zonkEvTerm evidence
     AppCo function argument -> AppCo <$> zonkCoercion function <*> zonkCoercion argument
     FunCo domain range -> FunCo <$> zonkCoercion domain <*> zonkCoercion range
@@ -777,6 +788,7 @@ firstMetaCoercion coercion =
     NthCo _ proof -> firstMetaCoercion proof
     LeftCo proof -> firstMetaCoercion proof
     RightCo proof -> firstMetaCoercion proof
+    KindCo proof -> firstMetaCoercion proof
     EvidenceCo predicate evidence -> firstMetaPred predicate <|> firstMetaEvTerm evidence
     AppCo function argument -> firstMetaCoercion function <|> firstMetaCoercion argument
     FunCo domain range -> firstMetaCoercion domain <|> firstMetaCoercion range

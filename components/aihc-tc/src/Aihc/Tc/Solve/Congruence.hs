@@ -21,7 +21,8 @@ import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, isApplicationSplit)
 import Aihc.Tc.Solve.Family (isTypeFamilyApplication, isTypeFamilyTyCon, reduceTypeFamilies)
 import Aihc.Tc.Solve.KindMatch (matchInstanceKinds)
-import Aihc.Tc.Types hiding (typeShape)
+import Aihc.Tc.Solve.ProofGraph
+import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, unless, when, zipWithM)
@@ -30,23 +31,11 @@ import Data.IntSet qualified as IntSet
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
-import Data.MonoidMap (MonoidMap)
-import Data.MonoidMap qualified as MonoidMap
+import Data.Maybe (fromMaybe, isNothing, listToMaybe, mapMaybe)
 import Data.Ord (comparing)
 import Data.Set qualified as Set
 
--- | The vertices are types up to the kinds of their variable occurrences:
--- an occurrence that a given kind refinement rewrote is the same vertex as
--- the one in the given that mentions it.
--- | The graph keeps the kind arguments of a promoted constructor in its
--- vertex. See 'kindedTypeShape'.
-typeShape :: TcType -> TypeShape
-typeShape = kindedTypeShape
-
-type ProofGraph = MonoidMap TypeShape [(TcType, Coercion)]
-
--- | Every graph edge proves equality between its two vertices.
+-- | Prove an equality with the congruence closure of the givens.
 -- Closure uses only subterms of the givens and the wanted.
 -- Each new edge joins two components, so closure terminates.
 proveGivenEquality :: [Pred] -> TcType -> TcType -> TcM (Maybe Coercion)
@@ -157,15 +146,14 @@ proveFromEqualitiesDirect written left right
       -- Taking a function type apart names the arrow, so the constructor
       -- has to be declared even though no source syntax mentioned it.
       _ <- arrowType
-      let graph = List.foldl' addGiven MonoidMap.empty equalities
+      let graph = List.foldl' addGiven emptyProofGraph equalities
           vertices = Map.elems (Map.unions (map subterms (left : right : concat [[a, b] | (a, b, _) <- equalities])))
       kinds <- getKinds
       kindEnv <- getKindLookup
       kindEqualities <- concat <$> mapM (\(a, b, _) -> givenKindEqualities (a, b)) equalities
       let kindRewrites = [(a, b) | (a, b, _) <- equalities] <> kindEqualities
       let context = KindContext kinds kindEnv Nothing
-      closed <- closeWithProjections context vertices graph
-      let closedComponents = components closed
+      (closed, closedComponents) <- closeWithProjections context vertices graph
       case connectedProof closed closedComponents left right of
         Just proof -> pure (Just proof)
         Nothing -> do
@@ -190,8 +178,8 @@ proveFromEqualitiesDirect written left right
             Just closure -> pure (Just closure)
             Nothing -> do
               let vertices = Map.elems (Map.unions (map subterms (concat [[a, b] | (a, b, _) <- equalities])))
-              closed <- closeWithProjections context vertices graph
-              ((_, expandedClosed, expandedComponents, _), conflict) <- observingKindConflict $ expand context Nothing expansionRounds Nothing (Map.keysSet (Map.unions (map subterms vertices))) vertices closed (components closed)
+              (closed, closedComponents) <- closeWithProjections context vertices graph
+              ((_, expandedClosed, expandedComponents, _), conflict) <- observingKindConflict $ expand context Nothing expansionRounds Nothing (Map.keysSet (Map.unions (map subterms vertices))) vertices closed closedComponents
               let closure = GivenClosure expandedClosed expandedComponents
               unless conflict (recordGivenClosure equalities closure)
               pure (Just closure)
@@ -216,8 +204,8 @@ proveFromEqualitiesDirect written left right
               -- of kind variables, as @k ~ (a -> r)@ of a GADT match,
               -- also equates two kinds.
               let lenient = KindContext kinds kindEnv (Just (rewriteGivenKind kindRewrites))
-              lenientClosed <- closeWithProjections lenient expandedVertices expandedClosed
-              pure (connectedProof lenientClosed (components lenientClosed) left right)
+              (lenientClosed, lenientComponents) <- closeWithProjections lenient expandedVertices expandedClosed
+              pure (connectedProof lenientClosed lenientComponents left right)
     -- Add the family reductions of the vertices to the closed graph, and
     -- close it again.
     --
@@ -239,11 +227,12 @@ proveFromEqualitiesDirect written left right
     -- graph and the proof of the target.
     expand context target rounds previous initial vertices closed closedComponents = do
       family <- isTypeFamilyTyCon
-      let rootOf ty = fst <$> Map.lookup (typeShape ty) closedComponents
+      let -- The vertices that have an edge, with their numbers and roots.
+          rooted = [(vertex, number, root) | vertex <- vertices, Just number <- [numberOfType closedComponents vertex], Just root <- [rootOfNumber closedComponents number]]
           -- The vertices that are not variables, by the roots of their
           -- components. Only a vertex in the component of a variable can be
           -- equal to it.
-          byRoot = Map.fromListWith (flip (<>)) [(root, [other]) | other <- vertices, not (isVariable other), Just root <- [rootOf other]]
+          byRoot = Map.fromListWith (flip (<>)) [(root, [(other, number)]) | (other, number, root) <- rooted, not (isVariable other)]
           -- The search of 'reduceRewritten' uses each equality in the two
           -- directions. Thus an equality that a given already states, in
           -- either direction, is not derived again. In @matrixMatrix@ of
@@ -264,30 +253,79 @@ proveFromEqualitiesDirect written left right
           -- \@CS \@t m@ reduce, because the rewrite of @m@ does not change
           -- the kind arguments. Thus the rule goes to the type with the
           -- fewest type variables, kind arguments included.
-          stated = Set.fromList (concat [[(typeShape a, typeShape b), (typeShape b, typeShape a)] | (a, b, _) <- equalities])
+          --
+          -- A variable can also be equal to a constructor application that
+          -- holds a stuck family application. In @matrixMatrix@ of
+          -- @lapack@, @lowerC@ is equal to @Bands (sub :+: sub2)@, and the
+          -- same is true for @upperC@. A family equation matches the
+          -- constructor, thus @PackingByStrip lowerC upperC measC pack@
+          -- reduces. Without a rule to this type, the search rewrites each
+          -- variable through its given and the arguments of that given,
+          -- and 'rewriteDepth' is too small for two variables.
+          --
+          -- Such a rule could put in a variable that a different rule
+          -- rewrites. Each such chain makes the types larger. The givens
+          -- @s ~ Eval (IncAt 0 st)@ and @st ~ Eval (SetDims ds ls s)@ of
+          -- @harpie@ gave types that filled the memory. Thus a variable
+          -- gets the rule only when the type mentions no variable that is
+          -- itself equal to a type that is not a variable. No other rule
+          -- can then rewrite a variable of the type.
+          --
+          -- The search finds the reduction without the rule when a family
+          -- application mentions only one such variable. Thus the rule goes
+          -- only to the variables that one family application of the first
+          -- expansion mentions together. Each rule makes the search slower.
+          stated = Set.fromList (concat [[(KindedShape a, KindedShape b), (KindedShape b, KindedShape a)] | (a, b, _) <- equalities])
           equalTypes =
             [ (variable, equal, plain)
-            | variable@(TcTyVar _) <- vertices,
+            | (variable@(TcTyVar _), variableNumber, root) <- rooted,
               let equal =
                     [ (other, proof)
-                    | Just root <- [rootOf variable],
-                      other <- Map.findWithDefault [] root byRoot,
-                      Just proof <- [componentProof closedComponents variable other]
+                    | (other, number) <- Map.findWithDefault [] root byRoot,
+                      Just proof <- [numberProof closedComponents variableNumber number]
                     ]
                   plain = [candidate | candidate@(other, _) <- equal, not (mentionsFamily family other)]
             ]
+          smallest = List.minimumBy (comparing (\(other, _) -> (Map.size (subterms other), length (typeVariableUniques other))))
+          notStated (variable, other, _) = not (Set.member (KindedShape variable, KindedShape other) stated)
           derived =
-            [ (variable, other, proof)
-            | (variable, equal, plain) <- equalTypes,
-              (other, proof) <- case plain of
-                [] -> [candidate | candidate@(other, _) <- equal, Set.member (typeShape other) initial]
-                _ -> [List.minimumBy (comparing (\(other, _) -> (Map.size (subterms other), length (typeVariableUniques other)))) plain],
-              not (Set.member (typeShape variable, typeShape other) stated)
+            filter notStated $
+              [ (variable, other, proof)
+              | (variable, equal, plain) <- equalTypes,
+                (other, proof) <- case plain of
+                  [] -> [candidate | candidate@(other, _) <- equal, Set.member (KindedShape other) initial]
+                  _ -> [smallest plain]
+              ]
+                <> [rule | rule@(_, other, _) <- headedRules, not (Set.member (KindedShape other) initial)]
+          -- The rules to a type with a constructor at its head.
+          headedRules = [rule | (unique, rule) <- headedCandidates, Set.member unique together]
+          headedCandidates =
+            [ (tvUnique tyVar, (variable, other, proof))
+            | (variable@(TcTyVar tyVar), equal, []) <- equalTypes,
+              candidates@(_ : _) <- [[candidate | candidate@(other, _) <- equal, not (familyHead family other), not (any (`Set.member` rewritten) (typeVariableUniques other))]],
+              let (other, proof) = smallest candidates
             ]
-          -- The variables that are equal to a type without a family. Only
-          -- a new such variable can let a different family application
-          -- reduce in the next expansion.
-          plainVariables = Set.fromList [typeShape variable | (variable, _, _ : _) <- equalTypes]
+          together =
+            Set.unions
+              [ mentioned
+              | not (null (drop 1 headedCandidates)),
+                vertex <- vertices,
+                familyHead family vertex,
+                Set.member (KindedShape vertex) initial,
+                let mentioned = Set.intersection headedVariables (Set.fromList (typeVariableUniques vertex)),
+                Set.size mentioned > 1
+              ]
+          headedVariables = Set.fromList (map fst headedCandidates)
+          rewritten = Set.fromList [tvUnique tyVar | (TcTyVar tyVar, _ : _, _) <- equalTypes]
+          -- The variables that are equal to a type without a family, or to
+          -- a type with a constructor at its head. Only a new such variable
+          -- can let a different family application reduce in the next
+          -- expansion. The flag tells which type the variable has, because
+          -- a type without a family can replace the other one.
+          plainVariables =
+            Set.fromList $
+              [(KindedShape variable, True) | (variable, _, _ : _) <- equalTypes]
+                <> [(KindedShape variable, False) | (variable, _, _) <- headedRules]
           isVariable ty = case ty of
             TcTyVar _ -> True
             _ -> False
@@ -313,8 +351,8 @@ proveFromEqualitiesDirect written left right
           let searched = case previous of
                 Nothing -> vertices
                 Just before ->
-                  let new = plainVariables `Set.difference` before
-                   in [vertex | vertex <- vertices, Set.member (typeShape vertex) initial, any (`Set.member` new) (Map.keys (subterms vertex))]
+                  let new = Set.map fst (plainVariables `Set.difference` before)
+                   in [vertex | vertex <- vertices, Set.member (KindedShape vertex) initial, any (`Set.member` new) (Map.keys (subterms vertex))]
               missing = [vertex | vertex <- searched, not (Map.member vertex known)]
           (found, conflict) <-
             if null missing
@@ -327,8 +365,7 @@ proveFromEqualitiesDirect written left right
           let reductions = concat (mapMaybe (`Map.lookup` known) searched) <> concatMap snd found
           let expanded = List.foldl' addGiven closed reductions
               expandedVertices = Map.elems (Map.unions (map subterms (vertices <> concat [[a, b] | (a, b, _) <- reductions])))
-          expandedClosed <- closeWithProjections context expandedVertices expanded
-          let expandedComponents = components expandedClosed
+          (expandedClosed, expandedComponents) <- closeWithProjections context expandedVertices expanded
           case target >>= \(targetLeft, targetRight) -> connectedProof expandedClosed expandedComponents targetLeft targetRight of
             Just proof -> pure (expandedVertices, expandedClosed, expandedComponents, Just proof)
             Nothing -> expand context target (rounds - 1) (Just plainVariables) initial expandedVertices expandedClosed expandedComponents
@@ -337,23 +374,56 @@ proveFromEqualitiesDirect written left right
     -- projections of a pair are made only when the closure connects the
     -- pair, and the closure runs again with them. The result is the same
     -- as with the projections of all pairs, without the cost of each pair.
-    closeWithProjections context graphVertices start = do
-      splitting <- IntSet.fromList . map fst <$> filterM (\(_, ty) -> isApplicationSplit ty ty) (zip [0 :: Int ..] graphVertices)
-      closeWithSplits splitting start
+    -- The result is the closed graph and its components.
+    --
+    -- The function part of a projection can be a type that no vertex has, as
+    -- the @(->) b@ of @f a ~ (b -> c)@. A second equality @g x ~ f@ then
+    -- connects two applications that split again, @g x ~ (->) b@. Thus such
+    -- a part becomes a vertex, and the closure runs again. Each new vertex is
+    -- a shorter application of an old one, so the closure stops.
+    closeWithProjections context initialVertices = close initialVertices []
       where
-        closeWithSplits splitting = go Set.empty []
+        close graphVertices before current = do
+          splitting <- IntSet.fromList . map fst <$> filterM (\(_, ty) -> isApplicationSplit ty ty) (zip [0 :: Int ..] graphVertices)
+          -- Each vertex, each part of a vertex, and each kind argument gets
+          -- its number one time. The rounds use only the numbers.
+          let (numberedStart, shapes) = List.mapAccumL numberVertex current graphVertices
+          (result, projections) <- closeWithSplits graphVertices shapes splitting before numberedStart
+          let known = Set.fromList (map KindedShape graphVertices)
+              parts = Map.fromList [(KindedShape part, part) | (_, _, _, left', right') <- projections, part <- [left', right'], isApplicationPart part, not (Set.member (KindedShape part) known)]
+          if Map.null parts then pure result else close (graphVertices <> Map.elems parts) projections (fst result)
+        isApplicationPart ty = case ty of
+          TcAppTy {} -> True
+          TcTyConApp _ _ (_ : _) -> True
+          _ -> False
+        numberVertex graph ty = (graph'', (number, shape))
           where
-            numberedVertices = zip [0 :: Int ..] graphVertices
-            indexed = IntMap.fromList numberedVertices
+            (graph', number) = numberType graph ty
+            (graph'', shape) = case ty of
+              TcAppTy {} -> (graph', FreeProjection)
+              TcTyConApp tyCon kindArguments arguments
+                | null kindArguments || not (null arguments) ->
+                    let (withArguments, argumentNumbers) = List.mapAccumL numberType graph' arguments
+                        (withKinds, kindNumbers) = List.mapAccumL numberType withArguments kindArguments
+                     in (withKinds, HeadedProjection (tyCon, length arguments) argumentNumbers kindNumbers)
+              TcFunTy argument result -> ArrowProjection <$> List.mapAccumL numberType graph' [argument, result]
+              _ -> (graph', NoProjection)
+        closeWithSplits graphVertices shapes splitting = go Set.empty
+          where
+            closing = closingVertices graphVertices (map fst shapes)
+            numberedVertices =
+              [ (index, number, if IntSet.member index splitting then FreeProjection else shape)
+              | (index, (number, shape)) <- zip [0 :: Int ..] shapes
+              ]
+            indexed = IntMap.fromList (zip [0 ..] graphVertices)
             go done projections current = do
-              let closed = closeGraph context graphVertices projections current
-                  found = components closed
-                  rootOf ty = fst <$> Map.lookup (typeShape ty) found
+              let (closed, found) = closeGraph context closing projections current
+                  rootOf = rootOfNumber found
                   groups =
                     Map.elems
                       ( Map.fromListWith
                           (flip (<>))
-                          [(root, [(index, ty)]) | (index, ty) <- numberedVertices, Just root <- [rootOf ty]]
+                          [(root, [(index, shape)]) | (index, number, shape) <- numberedVertices, Just root <- [rootOf number]]
                       )
                   fresh =
                     [ ((leftIndex, rightIndex), (indexed IntMap.! leftIndex, indexed IntMap.! rightIndex))
@@ -370,28 +440,18 @@ proveFromEqualitiesDirect written left right
                   -- a thousand vertices, and almost all pairs are of this
                   -- type.
                   projectable group =
-                    let classified = [(index, projectionClass index ty) | (index, ty) <- group]
-                        free = [index | (index, FreeProjection) <- classified]
-                        headed = [index | (index, HeadedProjection {}) <- classified]
-                        byKey = Map.elems (Map.fromListWith (flip (<>)) [(key, [(signature, index)]) | (index, HeadedProjection key signature) <- classified])
-                        arrows = [[(signature, index) | (index, ArrowProjection signature) <- classified]]
+                    let free = [index | (index, FreeProjection) <- group]
+                        headed = [index | (index, HeadedProjection {}) <- group] <> [index | (index, ArrowProjection {}) <- group]
+                        byKey = Map.elems (Map.fromListWith (flip (<>)) [(key, [((map part arguments, kinds), index)]) | (index, HeadedProjection key arguments kinds) <- group])
+                        arrows = [[((map part parts, []), index) | (index, ArrowProjection parts) <- group]]
                         crossPairs members =
                           let buckets = Map.elems (Map.fromListWith (flip (<>)) [(signature, [index]) | (signature, index) <- members])
                            in [(min a b, max a b) | bucket : rest <- List.tails buckets, a <- bucket, b <- concat rest]
                      in [(min a b, max a b) | a <- free, b <- free <> headed, a /= b]
                           <> concatMap crossPairs (byKey <> arrows)
-                  part ty = maybe (Left (typeShape ty)) Right (rootOf ty)
-                  projectionClass index ty
-                    | IntSet.member index splitting = FreeProjection
-                    | otherwise = case ty of
-                        TcAppTy {} -> FreeProjection
-                        TcTyConApp tyCon kindArguments arguments
-                          | null kindArguments || not (null arguments) ->
-                              HeadedProjection (tyCon, length arguments) (map part arguments, map typeShape kindArguments)
-                        TcFunTy argument result -> ArrowProjection (map part [argument, result], [])
-                        _ -> NoProjection
+                  part number = maybe (Left number) Right (rootOf number)
               if null fresh
-                then pure closed
+                then pure ((closed, found), projections)
                 else do
                   new <- concat <$> traverse (projection . snd) fresh
                   go (List.foldl' (flip Set.insert) done (map fst fresh)) (projections <> new) closed
@@ -403,6 +463,8 @@ proveFromEqualitiesDirect written left right
         if split then projectApplication a b else project a b
       (TcFunTy {}, TcFunTy {}) -> project a b
       (TcAppTy {}, TcAppTy {}) -> projectApplication a b
+      (TcAppTy {}, TcFunTy {}) -> projectApplication a b
+      (TcFunTy {}, TcAppTy {}) -> projectApplication a b
       (TcAppTy {}, TcTyCon {}) -> projectApplication a b
       (TcTyCon {}, TcAppTy {}) -> projectApplication a b
       _ -> pure []
@@ -410,19 +472,33 @@ proveFromEqualitiesDirect written left right
       children <- decomposeNominalEquality a b
       pure [(a, b, NthCo index, x, y) | pairs <- maybe [] pure children, (index, (x, y)) <- zip [0 ..] (reverse pairs)]
     -- A given @f a ~ T b c@ from a GADT match proves @f ~ T b@ and
-    -- @a ~ c@. The split is sound only when the two arguments have one
-    -- kind, and a family application does not split.
+    -- @a ~ c@. A family application does not split. The arguments can have
+    -- different kinds, as @a :: k@ and @c :: Type@. The split then also
+    -- proves @k ~ Type@.
     projectApplication a b = do
       children <- decomposeNominalEquality a b
       case children of
         Just [(leftFunction, rightFunction), (leftArgument, rightArgument)] -> do
           leftKind <- tcTypeKind leftArgument >>= zonkType
           rightKind <- tcTypeKind rightArgument >>= zonkType
+          leftTakes <- takesKind leftFunction leftKind
+          rightTakes <- takesKind rightFunction rightKind
+          let sameKind = sameType leftKind rightKind
           pure
-            ( [(a, b, LeftCo, leftFunction, rightFunction) | sameType leftKind rightKind]
+            ( [(a, b, LeftCo, leftFunction, rightFunction) | sameKind || (leftTakes && rightTakes)]
                 <> [(a, b, RightCo, leftArgument, rightArgument)]
+                <> [(a, b, KindCo . RightCo, leftKind, rightKind) | not sameKind, leftTakes, rightTakes]
             )
         _ -> pure []
+    -- The graph has types that are equal only up to their kinds. With the
+    -- given @t ~ '[] \@a@, it has @Sing \@[b] t@ for the type @Sing \@[b]
+    -- ('[] \@b)@. The kind of @t@ is @[a]@, thus the application is
+    -- ill-kinded, and it proves nothing about @a@ and @b@.
+    takesKind function argumentKind = do
+      functionKind <- tcTypeKind function >>= zonkType
+      pure $ case functionKind of
+        TcFunTy domain _ -> sameType domain argumentKind
+        _ -> False
     addGiven graph (a, b, proof) = addProof a b proof graph
 
 -- | The meta variables of a type at rigid positions. A position is rigid
@@ -1068,7 +1144,7 @@ distinctEqualities = go Set.empty
       | Set.member key seen = go seen rest
       | otherwise = equality : go (Set.insert key seen) rest
       where
-        key = (typeShape left, typeShape right)
+        key = (KindedShape left, KindedShape right)
 
 -- | Two given equalities with the same rigid variable on one side also
 -- give the equality of their other sides, as in GHC. Two GADT matches on
@@ -1233,85 +1309,6 @@ onlyPlainSuperClasses kinds visited info = allM plainSuperClass (ciSuperClassTyp
       result <- check item
       if result then allM check rest else pure False
 
-addProof :: TcType -> TcType -> Coercion -> ProofGraph -> ProofGraph
-addProof left right proof =
-  MonoidMap.adjust ((right, proof) :) (typeShape left)
-    . MonoidMap.adjust ((left, Sym proof) :) (typeShape right)
-
--- | The components of a proof graph. Each vertex that has an edge maps
--- to the root of its component and to a proof of @vertex ~ root@.
-type Components = Map TypeShape (TypeShape, Coercion)
-
-components :: ProofGraph -> Components
-components graph = List.foldl' start Map.empty [vertex | (_, edges) <- MonoidMap.toList graph, (vertex, _) <- edges]
-  where
-    start found root
-      | Map.member rootShape found = found
-      | otherwise = visit (Map.insert rootShape (rootShape, Refl root) found) [(root, Refl root)]
-      where
-        rootShape = typeShape root
-        -- The proof of each new vertex goes back along its edge to the
-        -- vertex that found it.
-        visit found' [] = found'
-        visit found' ((current, toRoot) : queue) =
-          let step (known, fresh) (vertex, edge)
-                | Map.member shape known = (known, fresh)
-                | otherwise = (Map.insert shape (rootShape, proof) known, (vertex, proof) : fresh)
-                where
-                  shape = typeShape vertex
-                  proof = compose (symmetric edge) toRoot
-              (found'', next) = List.foldl' step (found', []) (MonoidMap.get (typeShape current) graph)
-           in visit found'' (next <> queue)
-
--- | Whether two types are one vertex or are in one component.
-connected :: Components -> TcType -> TcType -> Bool
-connected found left right = isJust (componentProof found left right)
-
--- | A proof of @left ~ right@ through the root of their component. This
--- proof can be longer than the shortest one, but it needs no walk of the
--- graph.
-componentProof :: Components -> TcType -> TcType -> Maybe Coercion
-componentProof found left right
-  | leftShape == rightShape = Just (Refl left)
-  | otherwise = case (Map.lookup leftShape found, Map.lookup rightShape found) of
-      (Just (leftRoot, leftProof), Just (rightRoot, rightProof))
-        | leftRoot == rightRoot -> Just (compose leftProof (symmetric rightProof))
-      _ -> Nothing
-  where
-    leftShape = typeShape left
-    rightShape = typeShape right
-
--- | The shortest proof of @left ~ right@ in the graph. The components
--- tell first whether a proof exists, because a walk of the graph that
--- finds no proof visits the full component.
-connectedProof :: ProofGraph -> Components -> TcType -> TcType -> Maybe Coercion
-connectedProof graph found left right
-  | connected found left right = findProof graph left right
-  | otherwise = Nothing
-
-findProof :: ProofGraph -> TcType -> TcType -> Maybe Coercion
-findProof graph source target = go (Set.singleton (typeShape source)) [(source, Refl source)]
-  where
-    targetShape = typeShape target
-    go _ [] = Nothing
-    go visited ((current, proof) : rest)
-      | typeShape current == targetShape = Just proof
-      | otherwise =
-          let edges = [(next, compose proof edge) | (next, edge) <- MonoidMap.get (typeShape current) graph, typeShape next `Set.notMember` visited]
-              visited' = Set.union visited (Set.fromList (map (typeShape . fst) edges))
-           in go visited' (rest <> edges)
-
-compose :: Coercion -> Coercion -> Coercion
-compose (Refl _) proof = proof
-compose proof (Refl _) = proof
-compose first second = Trans first second
-
-symmetric :: Coercion -> Coercion
-symmetric proof = case proof of
-  Refl {} -> proof
-  Sym inner -> inner
-  _ -> Sym proof
-
 -- | The kinds that congruence needs to find the implicit kind arguments
 -- of a type constructor application. The function rewrites a kind with
 -- the kind equalities that the givens imply. These equalities have no
@@ -1319,25 +1316,25 @@ symmetric proof = case proof of
 -- the function, each kind argument needs a proof.
 data KindContext = KindContext TcKinds KindLookup (Maybe (TcType -> TcType))
 
--- | Add the congruences of the pairs of vertices and the projections until
--- no edge joins two components. A round compares each pair with the
--- components at the start of the round. The edges that a round adds join
--- two components, so the number of rounds is at most the number of
--- vertices. A walk of the graph for each pair was too slow: the givens @a
--- ~ a2, ..., a ~ a9@ of the tuple instances of @Control.Lens.At@ make a
--- dense graph.
---
--- Each round tests each pair, and almost all tests fail. A shape of a
--- large type is costly to make and to compare, as in the givens of
--- @harpie@. Thus each vertex gets a number once, and a round first tests
--- the numbers of the parts of a pair. Only a pair whose parts can be
--- connected gets the full congruence test, which makes the proof.
-closeGraph :: KindContext -> [TcType] -> [(TcType, TcType, Coercion -> Coercion, TcType, TcType)] -> ProofGraph -> ProofGraph
-closeGraph context vertices projections = loop
+-- | The vertices that 'closeGraph' compares. An index is the position of a
+-- vertex in the list of the vertices.
+data ClosingVertices = ClosingVertices
+  { -- | The index of each vertex.
+    _closingIndices :: !(Map KindedShape Int),
+    -- | The number of each vertex in the graph, by its index.
+    _closingNumbers :: !(IntMap.IntMap Int),
+    -- | Each vertex with its index and the indices of its parts.
+    _closingParts :: !(IntMap.IntMap (TcType, Maybe Int, Maybe (Maybe TyCon, [Maybe Int]), Maybe (Maybe Int, Maybe Int)))
+  }
+
+-- | Prepare the vertices, with their numbers in the graph, for all rounds
+-- of the closure.
+closingVertices :: [TcType] -> [Int] -> ClosingVertices
+closingVertices vertices graphNumbers =
+  ClosingVertices numbers (IntMap.fromList (zip [0 ..] graphNumbers)) (IntMap.fromList (zip [0 ..] numbered))
   where
-    numbers :: Map TypeShape Int
-    numbers = Map.fromList (zip (map typeShape vertices) [0 ..])
-    number ty = Map.lookup (typeShape ty) numbers
+    numbers = Map.fromList (zip (map KindedShape vertices) [0 ..])
+    number ty = Map.lookup (KindedShape ty) numbers
     -- The parts of a vertex that a congruence proof needs connected: the
     -- arguments of a constructor, and the function and the argument of an
     -- application. These are the only ways 'congruence' can prove a pair.
@@ -1357,6 +1354,26 @@ closeGraph context vertices projections = loop
       TcKindedTyCon tyCon kindArguments
         | tyConKeepsKindArguments tyCon -> Just (Just tyCon, map number kindArguments)
       _ -> Nothing
+
+-- | Add the congruences of the pairs of vertices and the projections until
+-- no edge joins two components. A round compares each pair with the
+-- components at the start of the round. The edges that a round adds join
+-- two components, so the number of rounds is at most the number of
+-- vertices. A walk of the graph for each pair was too slow: the givens @a
+-- ~ a2, ..., a ~ a9@ of the tuple instances of @Control.Lens.At@ make a
+-- dense graph.
+--
+-- Each round tests each pair, and almost all tests fail. A large type is
+-- costly to compare, as in the givens of @harpie@. Thus each vertex gets a
+-- number once, and a round first tests the numbers of the parts of a pair.
+-- Only a pair whose parts can be connected gets the full congruence test,
+-- which makes the proof.
+--
+-- The result is the closed graph and its components.
+closeGraph :: KindContext -> ClosingVertices -> [(TcType, TcType, Coercion -> Coercion, TcType, TcType)] -> ProofGraph -> (ProofGraph, Components)
+closeGraph context (ClosingVertices numbers graphNumbers indexed) projections = loop
+  where
+    number ty = Map.lookup (KindedShape ty) numbers
     constructorTest left right = case (left, right) of
       (Just (Nothing, leftParts), Just (Nothing, rightParts)) -> Just (zip leftParts rightParts)
       (Just (Just leftCon, leftParts), Just (Just rightCon, rightParts))
@@ -1372,7 +1389,6 @@ closeGraph context vertices projections = loop
       [ (projection, number left, number right, number outerLeft, number outerRight)
       | projection@(outerLeft, outerRight, _, left, right) <- projections
       ]
-    indexed = IntMap.fromList (zip [0 ..] numbered)
     -- A pair can pass the test only when the two vertices have the same
     -- signature: the same constructor and connected parts, or connected
     -- functions and arguments. Thus a round groups the vertices by their
@@ -1426,18 +1442,18 @@ closeGraph context vertices projections = loop
        in map (map candidate) (grouped <> withWild)
     loop graph =
       case List.foldl' project (List.foldl' extend (False, graph) (pairsOf rootId)) numberedProjections of
-        (False, _) -> graph
+        (False, _) -> (graph, found)
         (True, graph') -> loop graph'
       where
         found = components graph
-        roots :: IntMap.IntMap TypeShape
-        roots = IntMap.fromList [(index, root) | (shape, index) <- Map.toList numbers, Just (root, _) <- [Map.lookup shape found]]
+        roots :: IntMap.IntMap Int
+        roots = IntMap.mapMaybe (rootOfNumber found) graphNumbers
         -- Two numbered types are known to be connected when they have the
         -- same root. A type that has no root is connected only to itself,
         -- and gets a negative identifier of its own.
-        rootNumbers :: Map TypeShape Int
-        rootNumbers = Map.fromList (zip (IntMap.elems roots) [0 ..])
-        rootId index = maybe (-1 - index) (rootNumbers Map.!) (IntMap.lookup index roots)
+        rootNumbers :: IntMap.IntMap Int
+        rootNumbers = IntMap.fromList (zip (IntMap.elems roots) [0 ..])
+        rootId index = maybe (-1 - index) (rootNumbers IntMap.!) (IntMap.lookup index roots)
         -- Whether two numbered types can be connected. 'Nothing' is a type
         -- without a number, which the full test decides.
         maybeConnected (Just a, Just b) = knownConnected a b
@@ -1595,9 +1611,9 @@ application ty =
     _ -> Nothing
 
 -- | The subterms of a type, one representative per shape.
-subterms :: TcType -> Map TypeShape TcType
+subterms :: TcType -> Map KindedShape TcType
 subterms ty =
-  Map.insert (typeShape ty) ty $ case application ty of
+  Map.insert (KindedShape ty) ty $ case application ty of
     Just (function, argument) -> subterms function <> subterms argument
     Nothing -> Map.empty
 
@@ -1644,10 +1660,10 @@ data ProjectionClass
     -- can give a projection with each constructor application.
     FreeProjection
   | -- | An application of a constructor, by the constructor and the number
-    -- of arguments, with the roots of the arguments and the shapes of the
-    -- kind arguments.
-    HeadedProjection (TyCon, Int) ([Either TypeShape TypeShape], [TypeShape])
-  | -- | A function type, with the roots of its parts.
-    ArrowProjection ([Either TypeShape TypeShape], [TypeShape])
+    -- of arguments, with the numbers of the arguments and of the kind
+    -- arguments.
+    HeadedProjection (TyCon, Int) [Int] [Int]
+  | -- | A function type, with the numbers of its parts.
+    ArrowProjection [Int]
   | -- | A type that gives no projection.
     NoProjection

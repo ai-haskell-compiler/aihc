@@ -626,6 +626,8 @@ moduleInfo wired extensions modu =
       moduleInfoOverloadedStrings = OverloadedStrings `elem` extensions,
       moduleInfoOverloadedLists = OverloadedLists `elem` extensions,
       moduleInfoLexicalNegation = LexicalNegation `elem` extensions,
+      moduleInfoRequiredTypeArguments = RequiredTypeArguments `elem` extensions,
+      moduleInfoListTuplePuns = ListTuplePuns `elem` extensions,
       moduleInfoExplicitPreludeImport =
         any ((== "Prelude") . importDeclModule) (moduleImports modu),
       moduleInfoBuiltins = wired,
@@ -1168,7 +1170,8 @@ resolveClassDecl classDecl = do
          in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
   head' <- resolveBinderHeadKinds resolveHeadName (classDeclHead classDecl)
   context' <- traverse (mapM resolveType) (classDeclContext classDecl)
-  items' <- mapM resolveClassDeclItem (classDeclItems classDecl)
+  let headVariables = Set.fromList (map tyVarBinderName (binderHeadParams (classDeclHead classDecl)))
+  items' <- withHeadTypeVariables headVariables (mapM resolveClassDeclItem (classDeclItems classDecl))
   pure
     R.ClassDecl
       { R.classDeclContext = context',
@@ -1209,7 +1212,9 @@ resolveInstanceDecl instanceDecl = do
     extendScope forallScope $ do
       context' <- mapM resolveType (instanceDeclContext instanceDecl)
       head' <- resolveType (instanceDeclHead instanceDecl)
-      items' <- mapM (resolveInstanceDeclItem (instanceHeadClass head')) (instanceDeclItems instanceDecl)
+      items' <-
+        withHeadTypeVariables (typeVariablesOf (instanceDeclHead instanceDecl)) $
+          mapM (resolveInstanceDeclItem (instanceHeadClass head')) (instanceDeclItems instanceDecl)
       pure (context', head', items')
   noMethodError <- noMethodBindingErrorName
   pure
@@ -1497,6 +1502,61 @@ resolveGuardQualifier qualifier =
         pure (unionScope localScope scope, wrap (R.GuardLet decls'))
       GuardSourceSpan _ _ -> pure (scope, fromParserGuardQualifier qualifier)
 
+-- | The type variables in the head of an instance.
+typeVariablesOf :: Type -> Set.Set Text
+typeVariablesOf ty =
+  case ty of
+    TSourceSpan _ inner -> typeVariablesOf inner
+    TVar name -> Set.singleton (unqualifiedNameOccurrence name)
+    TImplicitParam _ inner -> typeVariablesOf inner
+    TForall telescope inner -> typeVariablesOf inner `Set.difference` Set.fromList (map tyVarBinderName (forallTelescopeBinders telescope))
+    TApp function argument -> typeVariablesOf function <> typeVariablesOf argument
+    TTypeApp function argument -> typeVariablesOf function <> typeVariablesOf argument
+    TInfix left _ _ right -> typeVariablesOf left <> typeVariablesOf right
+    TFun arrow argument result -> arrowVariables arrow <> typeVariablesOf argument <> typeVariablesOf result
+    TTuple _ _ elements -> foldMap typeVariablesOf elements
+    TUnboxedSum elements -> foldMap typeVariablesOf elements
+    TList _ elements -> foldMap typeVariablesOf elements
+    TParen inner -> typeVariablesOf inner
+    TKindSig inner kind -> typeVariablesOf inner <> typeVariablesOf kind
+    TContext context inner -> foldMap typeVariablesOf context <> typeVariablesOf inner
+    TCon {} -> Set.empty
+    TBuiltinCon {} -> Set.empty
+    TTypeLit {} -> Set.empty
+    TStar {} -> Set.empty
+    TQuasiQuote {} -> Set.empty
+    TSplice {} -> Set.empty
+    TWildcard -> Set.empty
+  where
+    arrowVariables arrow =
+      case arrow of
+        ArrowExplicit multiplicity -> typeVariablesOf multiplicity
+        _ -> Set.empty
+
+-- | The type that a name in an expression gives, when no term has the name.
+-- Only the extension @RequiredTypeArguments@ permits this. The type is a type
+-- constructor or a type variable. The variable comes from a signature with a
+-- @forall@, or from the head of a class or an instance.
+termAsType :: Scope -> Name -> ResolveM (Maybe Type)
+termAsType scope name = do
+  info <- currentModuleInfo
+  inHead <- isHeadTypeVariable rendered
+  pure $
+    case resolveTypeName scope name of
+      _ | not (moduleInfoRequiredTypeArguments info) -> Nothing
+      Found _ | nameType name == NameConId -> Just (TCon name Unpromoted)
+      found
+        | isNothing (nameQualifier name),
+          inHead || isLocal found ->
+            Just (TVar (mkUnqualifiedName (nameType name) rendered))
+      _ -> Nothing
+  where
+    rendered = nameOccurrence name
+    isLocal found =
+      case found of
+        Found EntityLocal {} -> True
+        _ -> False
+
 resolveExpr :: Expr -> ResolveM R.Expr
 resolveExpr expr =
   case expr of
@@ -1513,6 +1573,13 @@ resolveExpr expr =
           | inQuote,
             isNothing (nameQualifier name) ->
               pure (fromParserExpr expr)
+        NotFound _ -> do
+          termType <- termAsType scope name
+          case termType of
+            -- The name is a part of a required type argument. The syntax
+            -- @f a@ is then the same as @f (type a)@.
+            Just ty -> R.ETypeSyntax TypeSyntaxExplicitNamespace <$> resolveType ty
+            Nothing -> R.EVar <$> resolveTermUse name
         _ -> R.EVar <$> resolveTermUse name
     -- An implicit parameter has no lexical binder. The type checker
     -- connects the use to a binding through constraint solving.
@@ -1797,8 +1864,8 @@ quoteSpliceHooks :: SpliceHooks ResolveM
 quoteSpliceHooks =
   SpliceHooks
     { hookExprSplice = resolveExpr,
-      hookTypeSplice = withResetLocalSupply . resolveExpr,
-      hookPatternSplice = withResetLocalSupply . resolveExpr,
+      hookTypeSplice = resolveExpr,
+      hookPatternSplice = resolveExpr,
       hookDeclSplice = resolveExpr
     }
 
@@ -3295,7 +3362,7 @@ resolvePatternDefinition termDefinition pat =
       operands <- traverse (resolvePatternDefinition termDefinition) (flattenInfixPattern pat)
       resolveInfixChain R.PInfix operands
     PView expr inner ->
-      R.PView <$> withResetLocalSupply (resolveExpr expr) <*> resolvePatternDefinition termDefinition inner
+      R.PView <$> resolveExpr expr <*> resolvePatternDefinition termDefinition inner
     POr {} -> fromParserPattern pat <$ unhandledSyntax ResolutionNamespaceTerm "POr"
     PAs alias inner -> do
       sp <- currentSpan
@@ -3343,7 +3410,7 @@ resolvePatternDefinition termDefinition pat =
     PTypeSig inner ty ->
       R.PTypeSig <$> resolvePatternDefinition termDefinition inner <*> resolveType ty
     PSplice expr ->
-      R.PSplice <$> withResetLocalSupply (resolveExpr expr)
+      R.PSplice <$> resolveExpr expr
 
 bindRecordWildcardFields :: Name -> [RecordField Pattern] -> Bool -> ResolveM [(Text, Entity)]
 bindRecordWildcardFields conName fields wildcard =
@@ -3666,15 +3733,28 @@ resolveType ty =
       R.TVar <$> resolveScopedTypeVariableUse name
     TCon name promoted ->
       R.TCon <$> resolveTypeConstructorUse promoted name <*> pure promoted
+    -- Without @ListTuplePuns@, a bare @[]@ or @(,)@ is the data constructor.
+    TBuiltinCon BuiltinList Unpromoted -> do
+      promotion <- punPromotion Unpromoted
+      case promotion of
+        Promoted -> resolveType (TList Promoted [])
+        Unpromoted -> pure (fromParserType ty)
+    TBuiltinCon builtin@(BuiltinTuple Boxed _) Unpromoted ->
+      fromParserType . TBuiltinCon builtin <$> punPromotion Unpromoted
     TBuiltinCon {} -> pure (fromParserType ty)
     TImplicitParam name inner ->
       R.TImplicitParam name <$> resolveType inner
     TTypeLit {} -> pure (fromParserType ty)
     TStar {} -> pure (fromParserType ty)
     TForall telescope inner -> do
-      (binderScope, binders') <- withResetLocalSupply (bindTyVarBinders (forallTelescopeBinders telescope))
+      (binderScope, binders') <- bindTyVarBinders (forallTelescopeBinders telescope)
       inner' <- extendScope binderScope (resolveType inner)
       pure (R.TForall (R.ForallTelescope (forallTelescopeVisibility telescope) binders') inner')
+    -- A splice gives a list type as the applied constructor @[]@. This form
+    -- is a type also without @ListTuplePuns@: a source type cannot apply the
+    -- data constructor @[]@ to an argument.
+    TApp left@(TBuiltinCon _ Unpromoted) right ->
+      R.TApp (fromParserType left) <$> resolveType right
     TApp left right ->
       R.TApp <$> resolveType left <*> resolveType right
     TTypeApp left right ->
@@ -3682,16 +3762,18 @@ resolveType ty =
     TInfix {} -> resolveInfixType ty
     TFun arrowKind left right ->
       R.TFun <$> resolveArrowKind arrowKind <*> resolveType left <*> resolveType right
-    TTuple flavor promotion items -> do
+    TTuple flavor written items -> do
       items' <- mapM resolveType items
       sp <- currentSpan
+      promotion <- if flavor == Boxed then punPromotion written else pure written
       syntax <- builtinSyntaxName (typePromotionNamespace promotion) (IdentifierTuple flavor (length items))
       pure (annotateTypeSpan sp (R.TTuple syntax flavor promotion items'))
     TUnboxedSum items ->
       R.TUnboxedSum <$> mapM resolveType items
-    TList promotion items -> do
+    TList written items -> do
       items' <- mapM resolveType items
       sp <- currentSpan
+      promotion <- punPromotion written
       syntax <- builtinSyntaxName (typePromotionNamespace promotion) IdentifierList
       pure (annotateTypeSpan sp (R.TList syntax promotion items'))
     TParen inner ->
@@ -3701,9 +3783,18 @@ resolveType ty =
     TContext constraints inner ->
       R.TContext <$> mapM resolveType constraints <*> resolveType inner
     TSplice expr ->
-      R.TSplice <$> withExpressionQuote False (withResetLocalSupply (resolveExpr expr))
+      R.TSplice <$> withExpressionQuote False (resolveExpr expr)
     TWildcard -> pure R.TWildcard
     TQuasiQuote {} -> fromParserType ty <$ unhandledSyntax ResolutionNamespaceType "TQuasiQuote"
+
+-- | The promotion of a list or a boxed tuple in a type. Without
+-- @ListTuplePuns@, the brackets and the parentheses in a type are the data
+-- constructors, as in GHC: @[Int, Bool]@ and @[Int]@ are type-level lists,
+-- and the list type is @List Int@.
+punPromotion :: TypePromotion -> ResolveM TypePromotion
+punPromotion written = do
+  puns <- moduleInfoListTuplePuns <$> currentModuleInfo
+  pure (if puns then written else Promoted)
 
 resolveArrowKind :: ArrowKind -> ResolveM R.ArrowKind
 resolveArrowKind arrowKind =
@@ -4152,7 +4243,9 @@ resolveDataConDefinitions scope firstConstructor =
     -- A duplicate record field, and a field that a module declares with
     -- NoFieldSelectors, has a selector with its own name. The field binder
     -- gets that selector, so the type checker and the desugarer use the
-    -- same name. Other field binders keep no resolution.
+    -- same name. A field of a declaration quote is local to the quote, and
+    -- the change of the quote gives it a new name. Thus the field binder gets
+    -- the local entity. Other field binders keep no resolution.
     resolveFieldSelectors field =
       field {R.fieldNames = map (resolveFieldSelector (knownSourceSpan (R.fieldSourceSpan field))) (R.fieldNames field)}
 
@@ -4161,7 +4254,11 @@ resolveDataConDefinitions scope firstConstructor =
           ownSelector constructor =
             Map.lookup (fieldSelectorName rendered constructor) (scopeTerms scope)
               <|> Map.lookup (fieldOnlyName rendered constructor) (scopeTerms scope)
-       in case firstConstructor >>= ownSelector of
+          quotedField =
+            case Map.lookup rendered (scopeTerms scope) of
+              Just entity@(EntityLocal _) -> Just entity
+              _ -> Nothing
+       in case (firstConstructor >>= ownSelector) <|> quotedField of
             Just entity ->
               name {R.unqualifiedNameResolution = Just (ResolutionOk (Resolved (spanStartNameSpan span' rendered) (IdentifierNamed rendered) ResolutionNamespaceTerm entity))}
             Nothing -> name

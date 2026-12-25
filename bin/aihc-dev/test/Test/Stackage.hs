@@ -1,0 +1,116 @@
+module Test.Stackage (stackageTests) where
+
+import Aihc.Dev.Stackage (StackageAction (..), StackageOptions (..), runStackage)
+import Aihc.Dev.Stackage.Corpus
+import Aihc.Dev.Stackage.Prepare (PrepareOptions (..), applyHiddenNames, hasFlatText)
+import Aihc.Dev.Stackage.Report
+import Aihc.Dev.Stackage.Snapshot
+import Aihc.Hackage.Package (Arch (..), OS (..), mkPackageName, parsePackageDescription, unPackageName)
+import Aihc.Native (NativeTarget (..))
+import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
+import Aihc.Parser.Syntax (Extension (..))
+import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..))
+import Control.Exception (try)
+import Data.List (isInfixOf)
+import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
+import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
+import System.Directory (createDirectoryIfMissing)
+import System.FilePath ((</>))
+import System.IO.Error (ioeGetErrorString)
+import System.IO.Temp (withSystemTempDirectory)
+import Test.Tasty (TestTree, testGroup)
+import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
+
+stackageTests :: TestTree
+stackageTests =
+  testGroup
+    "stackage"
+    [ -- Defect: the parent starts the measured process again after a
+      -- failure, and the units of the open package count two times.
+      testCase "a package that starts again counts one time" $ do
+        let cost = UnitCost 1 2 3 4 5
+            unit = UnitFinished "a-1" "A" 1 100 10 cost
+            coverage = summarizeEvents [PackageStarted "a-1", unit, UnitStarted PhaseResolve "a-1" "B", PackageStarted "a-1", unit, UnitSkipped "a-1" 1 "known failure", PackageFinished "a-1"]
+        assertEqual "bytes" 100 (coverageBytes coverage)
+        assertEqual "cost" cost (coverageCost coverage)
+        assertEqual "left out" (Map.fromList [("known failure", 1)]) (coverageSkipped coverage),
+      -- Defect: a column of the index moves, and a run reads a module with
+      -- the extensions or the boot file of a different module.
+      testCase "the index keeps the data of a package" $ do
+        let modu = CorpusModule "A.B" "src/A/B.hs" "/text/0.hs" (Just ("/text/0.hs-boot", [CPP])) 12 3 [LambdaCase, MagicHash] True False
+            package =
+              CorpusPackage
+                { corpusName = "a-b",
+                  corpusVersion = "1.2",
+                  corpusDependencies = ["aihc-prim", "c"],
+                  corpusAbsent = ["d"],
+                  corpusQuoteLibraryBelow = True,
+                  corpusExposed = ["A.B", "R"],
+                  corpusReexports = Map.fromList [("R", ("c-1", "C"))],
+                  corpusAliases = Map.fromList [("L", "A.B")],
+                  corpusModules = [modu, modu {corpusModuleName = "A.C", corpusModuleBoot = Nothing, corpusModuleExtensions = []}],
+                  corpusProblems = [CorpusProblem (Just "A.D") "no parse", CorpusProblem Nothing "no source"]
+                }
+        assertEqual "package" [package, package] (parseCorpus (renderCorpusPackage package <> renderCorpusPackage package)),
+      -- Defect: a package selects a dependency that the snapshot does not
+      -- have, although a different flag assignment does not need it. Then
+      -- each package above it is blocked.
+      testCase "the plan selects the flag whose dependencies are in the snapshot" $ do
+        let cabal name body = either error id (parsePackageDescription (TE.encodeUtf8 (T.unlines (["cabal-version: 2.4", "name: " <> name, "version: 1"] <> body))))
+            packages =
+              Map.fromList
+                [ (mkPackageName "top", cabal "top" ["flag new", "  default: True", "library", "  if flag(new)", "    build-depends: absent", "  else", "    build-depends: below"]),
+                  (mkPackageName "below", cabal "below" ["library"])
+                ]
+            planned = planSnapshot (Linux, X86_64) Set.empty Map.empty packages
+        assertEqual
+          "the packages in dependency order, with their dependencies"
+          [("below", []), ("top", ["below"])]
+          [(unPackageName (plannedPackageName package), map unPackageName (plannedPackageDependencies package)) | package <- planned]
+        assertEqual "the absent packages" [["aihc-prim"], ["aihc-prim"]] [map unPackageName (plannedPackageAbsent package) | package <- planned],
+      -- Defects: a flat module uses a constructor that its module hides, or
+      -- the new export makes a name of a different module ambiguous.
+      testCase "a hidden name is an export, and an open import hides it if necessary" $ do
+        let hidden = Map.fromList [("M", Set.fromList [GlobalName text (PackageId "p-1") "M" ResolutionNamespaceTerm | text <- ["Hidden", "+++", "hash#"]] <> Set.singleton (GlobalName "Kind" (PackageId "p-1") "M" ResolutionNamespaceType))]
+            change source = applyHiddenNames [] hidden hidden (snd (parseModule defaultConfig {parserExtensions = [PackageImports]} source)) source
+        assertEqual
+          "the module of the names"
+          "module M ((+++), data Hidden, type Kind, hash#, T (..)) where\ndata T = Shown\ndata H = Hidden\n(+++) = ()\n"
+          (change "module M (T (..)) where\ndata T = Shown\ndata H = Hidden\n(+++) = ()\n")
+        assertEqual
+          "the module that imports"
+          "module N where\nimport M hiding (data Hidden)\nimport qualified M as Q\nimport \"q\" M\nimport M (T)\ndata N = Hidden\n"
+          (change "module N where\nimport M\nimport qualified M as Q\nimport \"q\" M\nimport M (T)\ndata N = Hidden\n")
+        assertEqual
+          "the module that exports its imports, without MagicHash"
+          "module N (module M) where\nimport M hiding ((+++), data Hidden, type Kind)\n"
+          (change "module N (module M) where\nimport M\n"),
+      -- Defects: a measured run starts a preparation, which runs configure
+      -- scripts. Or it changes the files of a different run. Or it reads
+      -- the text of a preparation that stopped.
+      testCase "a measured run needs a complete corpus that no other command uses" . withSystemTempDirectory "stackage" $ \state -> do
+        let paths = statePaths (state </> "lts-1.0")
+            options = StackageOptions {stackageAction = StackageMeasure PhaseParse, stackageSnapshot = "lts-1.0", stackageState = state, stackageTimeout = 1, stackageUnitTimeout = 1, stackageRetryFailures = False, stackageFlatten = False, stackageCompiler = "aihc", stackageFlattenTimeout = 1, stackagePackages = [], stackageSlowest = 0, stackageTarget = Nothing}
+            stops message = do
+              result <- try (runStackage options)
+              let text = either ioeGetErrorString (const "no error") result
+              assertBool text (message `isInfixOf` text)
+        stops "is not prepared"
+        createDirectoryIfMissing True (stateRoot paths)
+        writeText (stateIndex paths) ""
+        withStateLock paths (stops "command uses")
+        stopped <- try (replaceCorpus paths (ioError (userError "stop"))) :: IO (Either IOError ())
+        assertEqual "preparation" (Left "stop") (either (Left . ioeGetErrorString) Right stopped)
+        stops "is not prepared",
+      -- Defects: the corpus keeps the flat text of a package whose patch
+      -- changed, or uses flat text with --no-flatten.
+      testCase "the corpus uses only the flat text of the same patches" . withSystemTempDirectory "stackage" $ \state -> do
+        let paths = statePaths state
+            options flatten = PrepareOptions {prepareTarget = LinuxAmd64, prepareFlatten = flatten, prepareCompiler = "aihc", prepareFlattenSeconds = 1, prepareRetry = False}
+        createDirectoryIfMissing True (stateFlat paths </> "a-1")
+        writeText (stateFlat paths </> "a-1" </> ".aihc-patches") "patches 12\n"
+        found <- sequence [hasFlatText (options flatten) paths "a-1" patches | (flatten, patches) <- [(True, Just "12"), (True, Just "34"), (True, Nothing), (False, Just "12")]]
+        assertEqual "used" [True, False, False, False] found
+    ]

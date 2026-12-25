@@ -48,6 +48,8 @@ data Arm64Statement
   | Arm64Align !Int
   | Arm64Global !Text
   | Arm64Label !Name
+  | -- | A label that is the given number of bytes after this position.
+    Arm64LabelAfter !Int !Name
   | -- | A symbol that the code before it runs into. See 'InnerLabel'.
     Arm64InnerLabel !Text
   | Arm64Quad !Word64
@@ -352,6 +354,7 @@ applyStatement object statement =
     Arm64Align alignment -> currentSectionRole object >>= emitAlign object alignment . alignmentFill
     Arm64Global symbol -> addGlobal symbol object >> pure (Right ())
     Arm64Label symbol -> emitItem object (Label symbol)
+    Arm64LabelAfter offset symbol -> emitItem object (LabelAfter offset symbol)
     Arm64InnerLabel symbol -> emitItem object (InnerLabel symbol)
     Arm64Quad value -> emitItem object (Word 8 value)
     Arm64Word width value -> emitItem object (Word width value)

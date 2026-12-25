@@ -4,7 +4,7 @@
 -- | The POSIX types that the C bindings of the boot libraries use.
 --
 -- Each type is a newtype over the width its platform gives the C type,
--- which 'System.Posix.Types.Repr' supplies: a POSIX type is whatever the
+-- which "GHC.Internal.System.Posix.Types.Repr" supplies: a POSIX type is whatever the
 -- headers say it is, and the platforms disagree about nearly half of them.
 --
 -- The aliases at the end are the names POSIX itself uses for these types.
@@ -63,7 +63,7 @@ import GHC.Internal.Num (Num (..))
 import GHC.Internal.Read (Read)
 import GHC.Internal.Real (Integral (..), Real (..))
 import GHC.Internal.Show (Show)
-import System.Posix.Types.Repr
+import GHC.Internal.System.Posix.Types.Repr
   ( CBlkCntRep,
     CBlkSizeRep,
     CCcRep,
