@@ -7221,9 +7221,11 @@ caseOfKnownConstructor env scrutinee binder alternatives = do
                 -- The trivial values replace their binders in one walk. A
                 -- let for each of them gave one walk of the alternative
                 -- for each field, and a dictionary has many fields.
-                let (trivial, kept) = List.partition (isTrivial . bindRhs) (caseBinds <> fieldBinds)
-                    values = Map.fromList [(binderName (bindBinder bind), bindRhs bind) | bind <- trivial]
-                Just (foldr ExLet (substExpr values body) (binds <> kept))
+                let fieldLets = caseBinds <> fieldBinds
+                    values = Map.fromList [(binderName (bindBinder bind), bindRhs bind) | bind <- fieldLets]
+                if all (isTrivial . bindRhs) fieldLets
+                  then Just (foldr ExLet (substExpr values body) binds)
+                  else Just (foldr ExLet body (binds <> fieldLets))
               else do
                 -- A field that is not a cheap value is work, such as a
                 -- call. A copy of it in the case binder and a copy in the
