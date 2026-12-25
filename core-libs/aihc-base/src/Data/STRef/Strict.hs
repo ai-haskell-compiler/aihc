@@ -1,7 +1,7 @@
--- | Mutable references in the strict 'Control.Monad.ST.ST' monad.
+-- | This module re-exports "GHC.Internal.Data.STRef.Strict" of @aihc-internal@.
 module Data.STRef.Strict
-  ( module Data.STRef,
+  ( module GHC.Internal.Data.STRef.Strict,
   )
 where
 
-import Data.STRef
+import GHC.Internal.Data.STRef.Strict

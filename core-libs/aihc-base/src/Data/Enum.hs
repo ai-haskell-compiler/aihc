@@ -1,7 +1,7 @@
+-- | This module re-exports "GHC.Internal.Data.Enum" of @aihc-internal@.
 module Data.Enum
-  ( Enum (..),
-    Bounded (..),
+  ( module GHC.Internal.Data.Enum,
   )
 where
 
-import GHC.Enum (Bounded (..), Enum (..))
+import GHC.Internal.Data.Enum

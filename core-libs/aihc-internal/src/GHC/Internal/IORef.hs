@@ -55,7 +55,7 @@ writeIORef (IORef (STRef reference)) value =
 -- | Atomically apply a function to the contents of an 'IORef', returning the
 -- old value paired with the pair the function produced. Nothing is forced:
 -- the installed value is a thunk that selects the first component, exactly as
--- GHC\'s @atomicModifyMutVar2#@ arranges.
+-- GHC's @atomicModifyMutVar2#@ arranges.
 --
 -- GHC implements this with a dedicated primop; here the atomicity comes from
 -- a compare-and-swap retry loop, which keeps the same observable behaviour.

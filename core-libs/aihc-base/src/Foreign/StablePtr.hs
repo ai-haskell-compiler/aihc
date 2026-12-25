@@ -1,12 +1,7 @@
--- | Stable pointers.
+-- | This module re-exports "GHC.Internal.Foreign.StablePtr" of @aihc-internal@.
 module Foreign.StablePtr
-  ( StablePtr,
-    newStablePtr,
-    deRefStablePtr,
-    freeStablePtr,
-    castStablePtrToPtr,
-    castPtrToStablePtr,
+  ( module GHC.Internal.Foreign.StablePtr,
   )
 where
 
-import GHC.Stable (StablePtr, castPtrToStablePtr, castStablePtrToPtr, deRefStablePtr, freeStablePtr, newStablePtr)
+import GHC.Internal.Foreign.StablePtr

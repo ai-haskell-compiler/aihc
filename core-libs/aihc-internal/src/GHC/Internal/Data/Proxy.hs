@@ -1,5 +1,5 @@
 -- | This module has code from "Prelude". It has the module name of
--- GHC's @ghc-internal@, so a later change can move it to @aihc-internal@.
+-- GHC's @ghc-internal@.
 module GHC.Internal.Data.Proxy
   ( Proxy (..),
   )

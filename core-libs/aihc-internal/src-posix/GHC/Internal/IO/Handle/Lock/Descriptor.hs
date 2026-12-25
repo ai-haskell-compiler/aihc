@@ -1,18 +1,22 @@
 {-# LANGUAGE CApiFFI #-}
 
 -- | File locks with @flock@.
-module GHC.IO.Handle.Lock.Descriptor
+module GHC.Internal.IO.Handle.Lock.Descriptor
   ( lockDescriptor,
     unlockDescriptor,
   )
 where
 
-import Data.Bits ((.|.))
-import Foreign.C.Error (eINTR, eWOULDBLOCK, getErrno, throwErrno, throwErrnoIfMinus1_)
-import Foreign.C.Types (CInt (..))
-import GHC.IO.FD (FD (..))
-import GHC.IO.Handle.Lock.Common (LockMode (..))
-import Prelude
+import GHC.Internal.Base (Monad (..), String)
+import GHC.Internal.Bits ((.|.))
+import GHC.Internal.Classes (Eq (..))
+import GHC.Internal.Data.Bool (Bool (..), not, (&&))
+import GHC.Internal.Foreign.C.Error (eINTR, eWOULDBLOCK, getErrno, throwErrno, throwErrnoIfMinus1_)
+import GHC.Internal.Foreign.C.Types (CInt (..))
+import GHC.Internal.IO.FD (FD (..))
+import GHC.Internal.IO.Handle.Lock.Common (LockMode (..))
+import GHC.Internal.Num (Num (..))
+import GHC.Types (IO)
 
 -- | Lock the file of a descriptor. When the call must not wait and another
 -- process holds a lock that conflicts, the result is 'False'.

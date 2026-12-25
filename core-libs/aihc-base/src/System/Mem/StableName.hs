@@ -1,10 +1,7 @@
--- | Stable names. This module re-exports 'GHC.StableName'.
+-- | This module re-exports "GHC.Internal.System.Mem.StableName" of @aihc-internal@.
 module System.Mem.StableName
-  ( StableName,
-    eqStableName,
-    hashStableName,
-    makeStableName,
+  ( module GHC.Internal.System.Mem.StableName,
   )
 where
 
-import GHC.StableName (StableName (..), eqStableName, hashStableName, makeStableName)
+import GHC.Internal.System.Mem.StableName

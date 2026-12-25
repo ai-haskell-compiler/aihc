@@ -1,5 +1,4 @@
--- | This module re-exports "GHC.Internal.Records". The code has the module name of
--- GHC's @ghc-internal@, so a later change can move it to @aihc-internal@.
+-- | This module re-exports "GHC.Internal.Records" of @aihc-internal@.
 module GHC.Records
   ( module GHC.Internal.Records,
   )

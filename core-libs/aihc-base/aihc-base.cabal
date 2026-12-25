@@ -253,8 +253,6 @@ library
 
   other-modules:
     GHC.IO.Console
-    GHC.IO.Handle.Lock.Common
-    GHC.IO.Handle.Lock.Descriptor
     GHC.IO.Runtime
     GHC.IO.Runtime.Open
     GHC.Read.Lex
