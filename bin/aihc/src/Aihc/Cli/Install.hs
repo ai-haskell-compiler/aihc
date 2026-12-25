@@ -5150,8 +5150,10 @@ sourceDependencies source =
     nonSourceImportCounts ::
       [Text] -> [(Maybe Text, Text)] -> MonoidMap Text (Sum Int)
     nonSourceImportCounts sourceImports imports =
-      Occurrences.count (map snd imports)
-        `MonoidMap.minus` Occurrences.count sourceImports
+      allCounts `MonoidMap.minus` sourceCounts
+      where
+        allCounts = Occurrences.count (map snd imports)
+        sourceCounts = Occurrences.count sourceImports
 
 -- | The names of the imports of a module that can name a module of the
 -- package itself. The argument is the name of the package.
