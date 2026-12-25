@@ -95,7 +95,7 @@ import Aihc.Fc.Coverage (BoxLabel (..), CondBox (..), CoverageBox (..), Coverage
 import Aihc.Tc.Bindings (compStmtBinderNames, recStmtBinderNames)
 import Aihc.Tc.Evidence qualified as Ev
 import Aihc.Tc.Kind (typeVariableUniques)
-import Aihc.Tc.Match (matchTypes)
+import Aihc.Tc.Match (matchConstructorResult, matchTypes)
 import Aihc.Parser.Syntax (floatValueToRational, mergeSourceSpans, noSourceSpan, sourceSpanEndOffset, sourceSpanStartOffset)
 import Aihc.Tc.Syntax qualified as Syn
 import Aihc.Tc.Syntax.Traverse (sourceSpanList)
@@ -1088,10 +1088,10 @@ recordSelectorAlternative label scrutineeType fieldType constructor =
   case List.findIndex ((== Just label) . dcfiLabel) (dciFields constructor) of
     Nothing -> pure []
     Just index -> do
+      substitution <- fromMaybe Map.empty <$> constructorSubstitution constructor scrutineeType
       let (package, moduleName') = dciOrigin constructor
           constructorNameOf = Name (dciName constructor) SortDataConstructor (OriginTop package moduleName')
           existentials = dciExTyVars constructor
-          substitution = fromMaybe Map.empty (matchTypes [dciResTy constructor] [scrutineeType])
           reps = [applySubstRep substitution (dcfiRep field) | field <- dciFields constructor]
       typeBinders <- convertTypeBinders existentials
       withTypeVariables existentials $ do
@@ -3812,12 +3812,13 @@ patternFieldTypes parent children
   | any (isJust . patternScrutineeCast) children = do
       maybeInfo <- patternDataCon parent
       useType <- requiredPatternType parent
+      maybeUniversals <- maybe (pure Nothing) (`constructorSubstitution` useType) maybeInfo
       let typeVariables = patternTypeVariables parent
       case maybeInfo of
         Just info
           | length (dciFields info) == length children,
             length (dciExTyVars info) == length typeVariables,
-            Just universals <- matchTypes [dciResTy info] [useType] -> do
+            Just universals <- maybeUniversals -> do
               let existentials = Map.fromList (zip (map tvUnique (dciExTyVars info)) (map TcTyVar typeVariables))
                   substitution = Map.union universals existentials
               pure [applySubst substitution (dcfiType field) | field <- dciFields info]
@@ -5149,8 +5150,8 @@ constructorWrapperBody constructor info bodyType types evidence resultCast = do
   let (fieldTypes, resultType) = splitFunctionType bodyType
   when (length fieldTypes /= length (dciFields info)) $
     failValue ("constructor " <> T.unpack (nameText constructor) <> " has an unexpected field count")
-  let substitution = fromMaybe Map.empty (matchTypes [dciResTy info] [resultType])
-      reps = [applySubstRep substitution (dcfiRep field) | field <- dciFields info]
+  substitution <- fromMaybe Map.empty <$> constructorSubstitution info resultType
+  let reps = [applySubstRep substitution (dcfiRep field) | field <- dciFields info]
       labels = map dcfiLabel (dciFields info)
       names = leafNames "_unpack_leaf" (zip labels (map (length . repLeaves) reps))
   fields <- mapM bindSourceField (zip3 labels fieldTypes reps)
@@ -5292,7 +5293,7 @@ newtypeFieldTypeOf tyCon arguments = do
   case dtiConstructors dataType of
     [constructor]
       | [field] <- dciFields constructor ->
-          pure (instantiateStored constructor (TcTyCon tyCon arguments) (dcfiType field))
+          instantiateStored constructor (TcTyCon tyCon arguments) (dcfiType field)
     _ -> failValue ("newtype " <> T.unpack (tyConName tyCon) <> " does not have one field")
 
 lookupNewtypeTyCon :: TyCon -> ValueM DataTypeInfo
@@ -5302,11 +5303,16 @@ lookupNewtypeTyCon tyCon = do
     Just dataType -> pure dataType
     Nothing -> failValue ("missing newtype " <> T.unpack (tyConName tyCon))
 
-instantiateStored :: DataConInfo -> TcType -> TcType -> TcType
+instantiateStored :: DataConInfo -> TcType -> TcType -> ValueM TcType
 instantiateStored info useTy fieldTy =
-  case matchTypes [dciResTy info] [useTy] of
-    Just substitution -> applySubst substitution fieldTy
-    Nothing -> fieldTy
+  maybe fieldTy (`applySubst` fieldTy) <$> constructorSubstitution info useTy
+
+-- | The arguments of the universal variables and of the kind variables of a
+-- constructor at a use of its type.
+constructorSubstitution :: DataConInfo -> TcType -> ValueM (Maybe (Map.Map Unique TcType))
+constructorSubstitution info useType = do
+  env <- gets vsConvertEnv
+  pure (matchConstructorResult (ceKinds env) (ceKindLookup env) (dciUnivTyVars info) (dciResTy info) useType)
 
 patternDataCon :: Syn.Pattern -> ValueM (Maybe DataConInfo)
 patternDataCon pattern' = do
@@ -5322,7 +5328,8 @@ patternDataCon pattern' = do
 constructorPatternSubstitution :: Syn.Pattern -> DataConInfo -> ValueM (Map.Map Unique TcType)
 constructorPatternSubstitution pattern' info = do
   useType <- requiredPatternType pattern'
-  case matchTypes [dciResTy info] [useType] of
+  universals <- constructorSubstitution info useType
+  case universals of
     Just substitution -> do
       existentials <- existentialPatternSubstitution pattern' info
       pure (Map.union substitution existentials)
@@ -5490,9 +5497,8 @@ flattenField fieldType rep pattern' =
               expected = Name constructorName SortDataConstructor (OriginTop package moduleName')
           if actual == AltData expected
             then do
-              let useType = patternUseType inner fieldType
-                  substitution = fromMaybe Map.empty (matchTypes [dciResTy info] [useType])
-                  innerTypes = [instantiateStored info useType (dcfiType field) | field <- dciFields info]
+              substitution <- fromMaybe Map.empty <$> constructorSubstitution info (patternUseType inner fieldType)
+              let innerTypes = [applySubst substitution (dcfiType field) | field <- dciFields info]
                   innerReps = [applySubstRep substitution (dcfiRep field) | field <- dciFields info]
               flattenChildren innerTypes innerReps (patternChildren inner)
             else pure Nothing
