@@ -32,7 +32,7 @@ import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs
 import Aihc.Tc.Kind (deferKindMetas, explicitForallNames, hasExtraConstraintsWildcard, hasWildcardType, scopedSigTyVars, sigToScheme, zonkKind)
 import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeMetasOfKinds)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve (SolveResult (..), floatableWanteds, implicationResiduals, removeImplicationWanteds, solveConstraints, solveTree)
+import Aihc.Tc.Solve (SolveResult (..), floatableWanteds, implicationResiduals, partitionTrappedCts, removeImplicationWanteds, solveConstraints, solveTree)
 import Aihc.Tc.Solve.Dict (DictResult (..), couldMatchLater, reduceByInstance, solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, splitStuckEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, typeMentionsFamily)
@@ -1043,6 +1043,9 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
   -- GHC, the group does not quantify a meta variable that it mentions: the
   -- enclosing scope can still fix it.
   implicationMetas <- concatMap (predKindedMetaVars . ctPred) <$> mapM zonkCtPred (implicationResiduals (removeImplicationWanteds floatedEvidence implications))
+  -- The enclosing scope also gets each constraint that mentions a skolem of
+  -- a scope below the group (see 'partitionTrappedCts').
+  trappedEvidence <- map ctEvVar . fst <$> partitionTrappedCts residualCts
   -- The meta-variables of an enclosing scope are fixed for this group.
   -- See 'TcLevel'.
   envMetaVars <- filterM isOuterMeta (nubOrd (concatMap (predKindedMetaVars . ctPred) residualCts))
@@ -1061,13 +1064,13 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
   -- left to the enclosing scope. Its meta-variables must stay
   -- meta-variables: the enclosing scope solves the constraint by fixing
   -- them, which a quantified skolem would make impossible.
-  let abstractable = canAbstract isFamily
+  let abstractable ct = canAbstract isFamily (ctPred ct) && ctEvVar ct `notElem` trappedEvidence
       monoMetaVars =
         Set.toList
           ( Set.fromList
               ( [ unique
                 | ct <- residualCts,
-                  not (abstractable (ctPred ct)),
+                  not (abstractable ct),
                   unique <- predKindedMetaVars (ctPred ct),
                   unique `Set.notMember` envMetaSet
                 ]
@@ -1085,13 +1088,13 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
       -- variables. In @f v = composeFilter addHeader@ with @f :: () -> m
       -- ()@, the constraint @FilterMonad c m@ connects @c@ to @m@, so @f@
       -- also abstracts over @HasHeaders c@.
-      classMetaSets = [generalizableMetas (ctPred ct) | ct <- residualCts, abstractable (ctPred ct)]
+      classMetaSets = [generalizableMetas (ctPred ct) | ct <- residualCts, abstractable ct]
       growMetas metas =
         let grown = Set.unions (metas : [Set.fromList connected | connected <- classMetaSets, any (`Set.member` metas) connected])
          in if Set.size grown == Set.size metas then metas else growMetas grown
       binderInfos = [(key, Set.toList (growMetas (Set.fromList binderMetas))) | (key, binderMetas) <- typeBinderInfos]
       ownersOf metas = [key | (key, binderMetas) <- binderInfos, any (`elem` binderMetas) metas]
-      classConstraints = [(generalizable, ownersOf generalizable) | ct <- residualCts, abstractable (ctPred ct), let generalizable = generalizableMetas (ctPred ct), not (null generalizable)]
+      classConstraints = [(generalizable, ownersOf generalizable) | ct <- residualCts, abstractable ct, let generalizable = generalizableMetas (ctPred ct), not (null generalizable)]
       -- Haskell 2010 rule 1 keeps the constrained type variables of a
       -- restricted group monomorphic. A binder that shares such a variable
       -- belongs to the restricted group too, so its constraints also keep
@@ -1108,7 +1111,7 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
         let predicate = ctPred ct
             generalizable = generalizableMetas predicate
             owners = ownersOf generalizable
-         in if null generalizable || null owners || not (abstractable predicate) || any (`Set.member` restrictedBinders) owners
+         in if null generalizable || null owners || not (abstractable ct) || any (`Set.member` restrictedBinders) owners
               then (preds, outerCts ++ [ct], givens)
               else (foldr (MonoidMap.adjust (addPredicate predicate)) preds owners, outerCts, givens ++ [ct])
       -- Each occurrence of a predicate gets evidence from the same given.
