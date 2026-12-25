@@ -1998,11 +1998,20 @@ unifyZonkedKindsAt sp expected' actual' =
         -- Compose (f :: k -> Type) (g :: l -> k) a = Compose (f (g a))@, the
         -- head @C ('Compose (n :: f (g a)))@ has the kind argument @k@. Only
         -- the kind of @f@ gives it.
+        --
+        -- A function kind can also give the open parts of the kind of the
+        -- solution. With @Q :: forall (f :: Type -> Type) a. f a -> Type@
+        -- and @m :: forall f a (s :: f a). Q s -> Int@, only the binder of
+        -- @Q@ gives the kind of the @f@ of @m@.
         _
-          | typeMentionsMeta metaKind -> tcTypeKind kind >>= unifyKindsAt sp metaKind
+          | typeMentionsMeta metaKind || isFunctionKind metaKind -> tcTypeKind kind >>= unifyKindsAt sp metaKind
           | otherwise -> pure ()
+    isFunctionKind kind = case kind of
+      KFun {} -> True
+      _ -> False
     unifyRepresentation left right =
       case (left, right) of
+        (KFun {}, KFun {}) -> unifyKindsAt sp left right
         (KTYPE open@TcMetaTv {}, KTYPE representation) -> unifyKindsAt sp open representation
         (KTYPE representation, KTYPE open@TcMetaTv {}) -> unifyKindsAt sp open representation
         _ -> pure ()
