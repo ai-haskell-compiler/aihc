@@ -5141,18 +5141,17 @@ sourceDependencies source =
     withoutBootImports sourceImports imports =
       [ dependency
       | dependency@(qualifier, name) <- imports,
-        not (isNothing qualifier && name `Set.member` booted && name `Map.member` onlySourceImports sourceImports imports)
+        not (isNothing qualifier && name `Set.member` booted && name `Map.member` Map.filter (<= 0) (onlySourceImports sourceImports imports))
       ]
-    -- Counts for the names that the module imports only with a SOURCE pragma.
-    -- The list of all imports also has each SOURCE import.
+    -- The number of times that the module imports each name without a SOURCE
+    -- pragma. The list of all imports also has each SOURCE import.
     onlySourceImports ::
       [Text] -> [(Maybe Text, Text)] -> Map.Map Text Int
     onlySourceImports sourceImports imports =
-      Map.filter (<= 0) $
-        Map.unionWith
-          (+)
-          (Map.fromListWith (+) [(name, 1) | (_, name) <- imports])
-          (Map.fromListWith (+) [(name, -1) | name <- sourceImports])
+      Map.unionWith
+        (+)
+        (Map.fromListWith (+) [(name, 1) | (_, name) <- imports])
+        (Map.fromListWith (+) [(name, -1) | name <- sourceImports])
 
 -- | The names of the imports of a module that can name a module of the
 -- package itself. The argument is the name of the package.
