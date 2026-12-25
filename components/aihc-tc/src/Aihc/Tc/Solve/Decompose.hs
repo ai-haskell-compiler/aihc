@@ -7,13 +7,15 @@ module Aihc.Tc.Solve.Decompose
   )
 where
 
+import Aihc.Tc.Env (TyConInfo (..))
 import Aihc.Tc.Evidence (Coercion (..))
-import Aihc.Tc.Kind (tcTypeKind, zonkKind)
+import Aihc.Tc.Kind (kindedTyConUse, tcTypeKind, unifyKinds, zonkKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, unsaturateFamilyApplication)
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkType)
 import Data.Map.Strict qualified as Map
+import Data.Text qualified as T
 
 -- | Whether 'decomposeNominalEquality' splits the two types as an
 -- application @f a ~ g b@, into the functions and the arguments. The parts
@@ -57,14 +59,18 @@ decomposeNominalEquality rawLeft rawRight = do
     decompose (TcFunTy domain range) (TcAppTy function argument) = do
       arrow <- arrowType
       pure (Just [(TcAppTy arrow domain, function), (range, argument)])
-    decompose (TcAppTy function argument) right@(TcTyConApp tyCon kindArguments arguments) = do
+    decompose (TcAppTy function argument) rightType@(TcTyConApp tyCon _ arguments) = do
+      right <- withKindArgumentsFor function rightType
+      let kindArguments = recordedKindArguments right
       split <- splitKindApplication function right
       pure $ case split of
         Just (rightFunction, rightArgument) -> Just [(function, rightFunction), (argument, rightArgument)]
         Nothing
           | not (null arguments) -> Just [(function, TcTyConApp tyCon kindArguments (init arguments)), (argument, last arguments)]
           | otherwise -> Nothing
-    decompose left@(TcTyConApp tyCon kindArguments arguments) (TcAppTy function argument) = do
+    decompose leftType@(TcTyConApp tyCon _ arguments) (TcAppTy function argument) = do
+      left <- withKindArgumentsFor function leftType
+      let kindArguments = recordedKindArguments left
       split <- splitKindApplication function left
       pure $ case split of
         Just (leftFunction, leftArgument) -> Just [(leftFunction, function), (leftArgument, argument)]
@@ -92,6 +98,42 @@ decomposeNominalEquality rawLeft rawRight = do
           pure ((<> [(leftBody, rightBody)]) . concat <$> sequence (zipWith predicateArgumentPairs leftPredicates rightPredicates))
     decompose _ _ = pure Nothing
 
+recordedKindArguments :: TcType -> [TcType]
+recordedKindArguments ty =
+  case ty of
+    TcTyConApp _ kindArguments _ -> kindArguments
+    _ -> []
+
+-- | Give an application of a type constructor its kind arguments, when the
+-- function on the other side takes kind arguments. With @p :: forall j k.
+-- j -> k -> Type@, the equality @p \@j \@k a b ~ (c :~~: d)@ gives @p ~
+-- (:~~:)@ only after the splits of @\@j@ and @\@k@. The visible arguments
+-- give the kind arguments, thus an application does not record them. The
+-- first split removes a visible argument, thus the kind arguments must be
+-- there before it.
+withKindArgumentsFor :: TcType -> TcType -> TcM TcType
+withKindArgumentsFor function application =
+  case application of
+    TcTyConApp tyCon [] arguments@(_ : _) -> do
+      headKind <- tcTypeKind (fst (collectTypeApplications function)) >>= zonkKind
+      found <- case headKind of
+        TcForAllTy {} -> lookupTyConByIdentity tyCon
+        _ -> pure Nothing
+      case found of
+        Just info | hasInvisibleKindVariable (tciKindScheme info) -> do
+          (kinded, kind) <- kindedTyConUse info
+          unifyArgumentKinds kind arguments
+          pure (TcTyConApp tyCon (recordedKindArguments kinded) arguments)
+        _ -> pure application
+    _ -> pure application
+  where
+    unifyArgumentKinds kind arguments =
+      case (kind, arguments) of
+        (TcFunTy formal result, argument : rest) -> do
+          tcTypeKind argument >>= unifyKinds formal
+          unifyArgumentKinds result rest
+        _ -> pure ()
+
 -- | Split a kind argument from an application of a type constructor, when
 -- the function on the other side takes a kind argument. In @w0 \@k0 a0 ~
 -- HetEqual \@ka \@kb a b@ with @w0 :: forall k. k -> Type@, the parts of
@@ -107,6 +149,10 @@ splitKindApplication function application = do
       case functionKind of
         TcForAllTy binder _ -> do
           variable <- freshSkolemTvOfKind (tvName binder) (tvKind binder)
+          pure (Just (abstraction variable, kindArgument))
+        -- An abstraction can take a visible argument before a kind argument.
+        TcFunTy domain _ -> do
+          variable <- freshSkolemTvOfKind (T.pack "a") domain
           pure (Just (abstraction variable, kindArgument))
         _ -> pure Nothing
 

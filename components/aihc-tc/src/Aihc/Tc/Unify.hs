@@ -194,9 +194,9 @@ unifyTouchableMetaTv loc u ty = do
   ty' <- zonkType ty >>= refineGivenTyVarKinds metaKind >>= reduceForOuterMeta u
   waits <- waitsForReduction u ty'
   outside <- occursOutsideFamilies
-  -- A type abstraction is not a polytype, and only it has a @forall@ kind
-  -- (see 'typeAbstraction').
-  polytype <- if isPolyType ty' then not . isPolyType <$> zonkKind metaKind else pure False
+  -- A type abstraction is not a polytype, and only it takes arguments (see
+  -- 'typeAbstraction').
+  polytype <- if isPolyType ty' then not . isAbstractionKind <$> zonkKind metaKind else pure False
   case ty' of
     TcMetaTv u' | u == u' -> pure (Right [])
     _
