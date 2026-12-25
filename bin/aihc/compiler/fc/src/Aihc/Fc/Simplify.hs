@@ -4989,8 +4989,8 @@ applySimplifiedLambda env expr0 args0
             Set.notMember var (spEvaluated env) || not (isLiftedBinder (spEnv env) binder),
             Map.notMember (binderName binder) substitution ->
               go (Map.insert (binderName binder) argument substitution) body rest
-        (ExTyLam binder body, Left ty@(TyVar variable) : rest)
-          | not (exprBindsName (== variable) body) ->
+        (ExTyLam binder body, Left ty@(TyVar typeName) : rest)
+          | not (exprBindsName (== typeName) body) ->
               go substitution (substTypeExpr (Map.singleton (binderName binder) ty) body) rest
         -- A parameter that the body does not use gives it no fact.
         (ExLam binder body, Right argument : rest)
