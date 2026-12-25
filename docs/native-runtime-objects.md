@@ -963,6 +963,7 @@ The field `lowerStaticPad` of the Lir target is the size of the pad. It is zero 
 The native loader of the repl and of the splices also adds this number.
 A Mach-O object also has a private symbol at the start of the pad of each static object with a tag.
 The symbol with the tag has the `N_ALT_ENTRY` flag, so the linker keeps the object in one part.
+The Mach-O writer refuses an object that has a tagged symbol in a word with a relocation.
 
 Two pointers to one object always have the same tag, so a compare of two pointers needs no mask.
 

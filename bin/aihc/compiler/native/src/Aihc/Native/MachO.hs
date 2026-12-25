@@ -7,7 +7,7 @@ module Aihc.Native.MachO
 where
 
 import Aihc.Native.Object
-import Control.Monad (replicateM_, zipWithM_)
+import Control.Monad (forM_, replicateM_, when, zipWithM_)
 import Data.Binary.Put
 import Data.Bits (shiftL, (.&.), (.|.))
 import Data.ByteString (ByteString)
@@ -16,6 +16,7 @@ import Data.ByteString.Lazy qualified as BL
 import Data.Int (Int64)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
+import Data.IntSet qualified as IntSet
 import Data.List (mapAccumL)
 import Data.Maybe (isJust)
 import Data.Text qualified as T
@@ -28,6 +29,7 @@ writeArm64MachO image =
 
 writeImage :: Image -> [BL.ByteString] -> Either ObjectError BL.ByteString
 writeImage image payloads = do
+  mapM_ (checkTaggedSymbols (imageSymbols image)) (imageSections image)
   sectionDescriptions <- mapM describeSection (imageSections image)
   let sectionCount = length sectionDescriptions
       segmentCommandSize = 72 + 80 * sectionCount
@@ -65,6 +67,20 @@ writeImage image payloads = do
     putPadding (symbolTableOffset - relocationEnd)
     zipWithM_ (putSymbol placedSections) stringOffsets orderedSymbols
     putByteString stringTable
+
+-- | Refuse a symbol with a pointer tag in a word that the linker fills in.
+-- The linker divides the section at the symbol. The Apple linker @ld64@ then
+-- writes the original bytes of the second part over the address in the word.
+checkTaggedSymbols :: [Symbol] -> ImageSection -> Either ObjectError ()
+checkTaggedSymbols symbols section
+  | IntSet.null words' = pure ()
+  | otherwise =
+      forM_ [0 .. relocationCount relocations - 1] $ \index ->
+        when (relocationKindAt relocations index == Absolute64 && IntSet.member (fromIntegral (relocationOffsetAt relocations index)) words') $
+          Left (ObjectInvalidInput "Mach-O symbol with a pointer tag in a relocated word")
+  where
+    relocations = imageSectionRelocations section
+    words' = IntSet.fromList [fromIntegral (symbolOffset symbol - symbolTag symbol) | symbol <- symbols, symbolTag symbol /= 0, symbolSection symbol == Just (imageSectionRole section)]
 
 data SectionDescription = SectionDescription
   { descriptionImageSection :: !ImageSection,

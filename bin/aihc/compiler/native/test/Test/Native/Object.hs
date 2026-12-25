@@ -228,6 +228,19 @@ taggedAtom =
     assertBool "no private symbol starts the atom" (BS.pack [0x0e, 1, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0] `BS.isInfixOf` bytes)
     assertBool "the tagged symbol starts an atom" (BS.pack [0x0f, 1, 0, 2, 11, 0, 0, 0, 0, 0, 0, 0] `BS.isInfixOf` bytes)
 
+-- | The defect is a static object whose tagged symbol is in the relocated
+-- header word. The linker @ld64@ then damages the header.
+taggedRelocation :: TestTree
+taggedRelocation =
+  testCase "the Mach-O writer refuses a pointer tag in a relocated word" $
+    case Arm64.assembleMachO
+      [ Arm64.arm64Section Arm64.DataSection,
+        Arm64.Arm64LabelAfter 3 (Arm64.SymbolName exportedName),
+        Arm64.arm64QuadSymbol undefinedName
+      ] of
+      Left _ -> pure ()
+      Right _ -> assertFailure "the writer made the object"
+
 -- | The defect is a limit on the sections of one ELF object. Past it,
 -- neighbouring atoms shared one section, so the linker kept an atom that
 -- nothing reaches together with its neighbour. The object has 33,000 atoms
@@ -278,4 +291,4 @@ noRelocations =
     assertEqual "the undefined names that the loader reads" [] (loadUndefinedNames object)
 
 tests :: TestTree
-tests = testGroup "object symbols" [format "mach-o" machO, format "elf" elf, shortJumps, bitBranches, conditionalBranches, unscaledOffsets, taggedAtom, manyAtoms, noRelocations]
+tests = testGroup "object symbols" [format "mach-o" machO, format "elf" elf, shortJumps, bitBranches, conditionalBranches, unscaledOffsets, taggedAtom, taggedRelocation, manyAtoms, noRelocations]
