@@ -50,6 +50,8 @@ data Amd64Statement
   | Amd64Align !Int
   | Amd64Global !Text
   | Amd64Label !Name
+  | -- | A label that is the given number of bytes after this position.
+    Amd64LabelAfter !Int !Name
   | -- | A symbol that the code before it runs into. See 'InnerLabel'.
     Amd64InnerLabel !Text
   | Amd64Quad !Word64
@@ -251,7 +253,8 @@ data Amd64Instruction
     -- 8-byte form sign-extends a 32-bit constant.
     AmdCmpMemory !Int !Amd64Memory !Integer
   | AmdTest !Amd64Rm !Amd64Register
-  | -- | @test r/m32, imm32@: the flags of the low 32 bits and a mask.
+  | -- | @test r/m32, imm32@: the flags of the low 32 bits and a mask. With a
+    -- byte register, it is the shorter @test r8, imm8@.
     AmdTestImmediate !Amd64Rm !Integer
   | AmdShl !Amd64Rm
   | AmdShr !Amd64Rm
@@ -342,6 +345,7 @@ statementItems :: Amd64Statement -> [Item]
 statementItems statement =
   case statement of
     Amd64Label name -> [Label name]
+    Amd64LabelAfter offset name -> [LabelAfter offset name]
     Amd64InnerLabel name -> [InnerLabel name]
     Amd64Quad value -> [Word 8 value]
     Amd64QuadSymbol symbol -> [Apply (Fixup Absolute64 (SymbolName symbol) 0 8 0)]
@@ -400,6 +404,10 @@ data Operand
   | -- | A base, an index, the shift of the index, and a displacement.
     IndexedOperand !Register !Register !Int !Int64
   deriving (Eq, Show)
+
+-- | Whether a register is the low byte of a register.
+isByteRegister :: Amd64Register -> Bool
+isByteRegister register = registerWidth (registerInfo register) == 8
 
 registerInfo :: Amd64Register -> Register
 registerInfo register =
@@ -503,7 +511,9 @@ encodeInstruction instruction =
     AmdTest left right -> encodeRm (registerWidth register == 64) (Code 1 0x85) (registerNumber register) (rmOperand left) False noCode
       where
         register = registerInfo right
-    AmdTestImmediate left mask -> encodeGroup False (Code 1 0xf7) 0 (rmOperand left) (code32 (fromIntegral mask))
+    AmdTestImmediate left mask
+      | Amd64RmRegister register <- left, isByteRegister register -> encodeGroupWithWidth False (Code 1 0xf6) 0 (rmOperand left) (code1 (fromIntegral mask)) True
+      | otherwise -> encodeGroup False (Code 1 0xf7) 0 (rmOperand left) (code32 (fromIntegral mask))
     AmdShl destination -> encodeGroup True (Code 1 0xd3) 4 (rmOperand destination) noCode
     AmdShr destination -> encodeGroup True (Code 1 0xd3) 5 (rmOperand destination) noCode
     AmdShlImmediate destination count -> encodeGroup True (Code 1 0xc1) 4 (rmOperand destination) (code1 (fromIntegral count))
