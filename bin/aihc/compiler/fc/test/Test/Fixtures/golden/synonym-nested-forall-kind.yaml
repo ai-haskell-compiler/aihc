@@ -11,6 +11,10 @@ modules:
     data T a b = MkT
     type S :: Type -> forall k. k -> Type
     type S = T
+    type U :: Type -> forall s -> s -> Type
+    data U a s b = MkU
+    type V :: Type -> forall s -> s -> Type
+    type V = U
 expected: |-
   scope 1 = "" Test
   scope 2 = "aihc-prim" GHC.Types
@@ -34,5 +38,12 @@ expected: |-
 
   pub type 1.sS :: ∀(eta0 : sType) (k : sType) (eta1 : k). sType =
     tT
+
+  pub type 1.tU (a : sType) (s : sType) (b : s) :: sType {
+    pub 1.cMkU :: ∀(a : sType) (s : sType) (b : s). tU a s b
+  }
+
+  pub type 1.sV :: ∀(eta0 : sType) (s : sType) (eta1 : s). sType =
+    tU
 status: pass
-reason: 'The kind variable k of the synonym S comes after an argument that S has no parameter for. The result kind of the synonym must bind k at this position. Before the fix, k was not bound, and th-compat did not build.'
+reason: 'The kind variable k of the synonym S comes after an argument that S has no parameter for. The result kind of the synonym must bind k at this position. Before the fix, k was not bound, and th-compat did not build. The visible dependent binder s of V is equivalent: it must be the binder of its arrow, because the kind of the next argument names it.'
