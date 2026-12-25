@@ -1997,20 +1997,21 @@ unifyZonkedKindsAt sp expected' actual' =
         -- The solution also gives the open parts of the kind. With @newtype
         -- Compose (f :: k -> Type) (g :: l -> k) a = Compose (f (g a))@, the
         -- head @C ('Compose (n :: f (g a)))@ has the kind argument @k@. Only
-        -- the kind of @f@ gives it. The same is true for a type variable
-        -- with an open kind as the solution. In @type instance Apply \@(f a)
-        -- (S x) y = ...@ with @S :: (a ~> b) -> TyFun (f a) (f b) -> Type@,
-        -- the kind @Type -> Type@ of the @f@ of @S@ gives the kind of @f@.
+        -- the kind of @f@ gives it.
+        --
+        -- A function kind can also give the open parts of the kind of the
+        -- solution. With @Q :: forall (f :: Type -> Type) a. f a -> Type@
+        -- and @m :: forall f a (s :: f a). Q s -> Int@, only the binder of
+        -- @Q@ gives the kind of the @f@ of @m@.
         _
-          | typeMentionsMeta metaKind || headKindIsOpen kind -> tcTypeKind kind >>= unifyKindsAt sp metaKind
+          | typeMentionsMeta metaKind || isFunctionKind metaKind -> tcTypeKind kind >>= unifyKindsAt sp metaKind
           | otherwise -> pure ()
-    headKindIsOpen kind =
-      case kind of
-        TcTyVar tyVar -> typeMentionsMeta (tvKind tyVar)
-        TcAppTy function _ -> headKindIsOpen function
-        _ -> False
+    isFunctionKind kind = case kind of
+      KFun {} -> True
+      _ -> False
     unifyRepresentation left right =
       case (left, right) of
+        (KFun {}, KFun {}) -> unifyKindsAt sp left right
         (KTYPE open@TcMetaTv {}, KTYPE representation) -> unifyKindsAt sp open representation
         (KTYPE representation, KTYPE open@TcMetaTv {}) -> unifyKindsAt sp open representation
         _ -> pure ()
