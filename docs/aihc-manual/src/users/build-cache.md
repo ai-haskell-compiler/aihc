@@ -186,16 +186,29 @@ If a different process has the lock, the collector does nothing.
 | --- | --- | --- |
 | `file:///path` | The directory `/path/zstd`, with the layout of a local cache, for example on a shared disk. | Run `aihc cache gc --dir /path/zstd`. It has no build roots, so it uses only the time of last use. |
 | `http://host/prefix`, `https://host/prefix` | A server with the HTTP cache protocol of Bazel: `GET`, `HEAD`, and `PUT` of `zstd/ac/KEY` and `zstd/cas/DIGEST`. An example is `bazel-remote`. | The server collects. For example, `bazel-remote` removes the least recently used files. |
-| `s3://bucket/prefix` | An S3 bucket. For R2 or a different S3 service, set `AWS_ENDPOINT_URL`. | AIHC writes below `prefix/gen-zstd/YYYY-MM/` and reads the current and the previous month. A file that it finds only in the previous month goes into the current month too. Add a lifecycle rule that removes files that are older than 60 days. |
+| `s3://bucket/prefix` | An S3 bucket. For R2 or a different S3 service, set `AWS_ENDPOINT_URL`. | Add a lifecycle rule that removes the old objects, for example after 7 days. See [Objects of an S3 store](#objects-of-an-s3-store). |
 | `ssh://[user@]host[:port]/path` | The command `aihc cache serve --stdio --dir /path/zstd` on the host, through `ssh`. | `aihc cache serve` collects the directory when its 24 hours are over. |
 
 A remote store keeps one entry for each key: the last one that a build wrote.
 
 AIHC gets a blob from a remote store only if the SHA-256 digest of its bytes is the name of the blob.
 
+### Objects of an S3 store
+
+An S3 service has a price for each request.
+Thus an S3 store keeps the entry of a unit and all blobs of the unit in one object, `prefix/zstd/ac/KEY`.
+A lookup of a unit is one `GET`, and an upload of a unit is one `PUT`.
+Two entries do not share blobs in the bucket, so the bucket uses more storage.
+The blobs of the object are one zstd frame.
+
+A store package has two objects: its entry in `prefix/zstd/ac/` and its archive in `prefix/zstd/cas/`.
+
+A lifecycle rule counts the age of an object from its upload, not from its last use.
+When the rule removes an object that builds use, the next build with write access compiles the unit and uploads the object again.
+
 ### Compression
 
-A remote store keeps each blob as one zstd frame at level 3.
+A remote store, except an S3 store, keeps each blob of a unit as one zstd frame at level 3.
 The name of the blob is the SHA-256 digest of the raw bytes, not of the frame.
 AIHC compresses a blob before the upload.
 After a download, it decompresses the blob and then checks the digest and the size.
@@ -240,7 +253,7 @@ Thus two versions of AIHC do not share entries in any layout.
 | --- | --- | --- |
 | `file:///path` | `/path/blobs/`, `/path/actions/` | `/path/zstd/blobs/`, `/path/zstd/actions/` |
 | `http://host/prefix` | `prefix/ac/KEY`, `prefix/cas/DIGEST` | `prefix/zstd/ac/KEY`, `prefix/zstd/cas/DIGEST` |
-| `s3://bucket/prefix` | `prefix/gen/YYYY-MM/` | `prefix/gen-zstd/YYYY-MM/` |
+| `s3://bucket/prefix` | `prefix/gen/YYYY-MM/` | `prefix/zstd/ac/KEY`, `prefix/zstd/cas/DIGEST` |
 | `ssh://host/path` | `aihc cache serve --dir /path` | `aihc cache serve --dir /path/zstd` |
 
 The server of an `ssh://` store keeps the bytes that it gets.
@@ -251,7 +264,7 @@ It keeps each blob by the digest of its raw bytes, so the two layouts share its 
 This is safe, because the server checks the digest of each upload.
 
 When no build uses the old layout, remove it.
-For S3, the lifecycle rule removes `prefix/gen/` after 60 days.
+For S3, the lifecycle rule removes `prefix/gen/`, and also `prefix/gen-zstd/` of aihc 1.2.0 and older versions.
 For a directory, remove `/path/blobs`, `/path/actions`, and the other files of the old layout yourself.
 
 The size limit of a collection counts the raw size of the blobs.
@@ -355,7 +368,7 @@ Without a region, AIHC uses `auto` with an endpoint, and `us-east-1` without an 
 
 An S3 store can also have a public URL.
 The public URL gives each object of the bucket without a signature.
-For example, `https://cache.example.com/team/gen-zstd/2026-12/ac/KEY` gives the object `team/gen-zstd/2026-12/ac/KEY`.
+For example, `https://cache.example.com/team/zstd/ac/KEY` gives the object `team/zstd/ac/KEY`.
 For R2, connect a custom domain to the bucket.
 R2 then gives `GET` and `HEAD` to all users, and it refuses `PUT`.
 
