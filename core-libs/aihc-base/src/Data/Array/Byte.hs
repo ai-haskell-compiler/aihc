@@ -14,7 +14,7 @@ import Data.Semigroup.Internal (Monoid (..), Semigroup (..))
 import GHC.Classes (Eq (..), Ord (..))
 import GHC.Enum (Bounded (..))
 import GHC.Err (errorWithoutStackTrace)
-import GHC.Internal.Base (id, otherwise, (.))
+import GHC.Internal.Base (Monad (..), id, map, otherwise, (.))
 import GHC.Internal.Num (Num (..))
 import GHC.IsList (IsList (..))
 import GHC.Prim (ByteArray#, Int#, MutableByteArray#, compareByteArrays#, copyByteArray#, indexWord8Array#, newByteArray#, quotInt#, remInt#, sizeofByteArray#, unsafeFreezeByteArray#, word2Int#, word8ToWord#, writeWord8Array#, (*#), (+#), (<#), (==#))
@@ -23,6 +23,10 @@ import GHC.ST (ST (..), runST)
 import GHC.Show (Show (..), ShowS, intToDigit, showChar, showString)
 import GHC.Types (Bool (..), Int (..), Ordering (..), isTrue#)
 import GHC.Word (Word8 (..))
+import Data.Proxy (Proxy (..))
+import GHC.Internal.Data.Typeable (tyConModule, tyConPackage, typeRep, typeRepTyCon)
+import GHC.Internal.TH.Lift (Lift (..))
+import GHC.Internal.TH.Syntax (Exp (..), Lit (..), Type (ConT), mkNameG_tc, mkNameG_v, unsafeCodeCoerce)
 
 -- | Lifted wrapper for an immutable primitive byte array.
 --
@@ -178,3 +182,20 @@ instance Data ByteArray where
   toConstr _ = errorWithoutStackTrace "Data.Array.Byte.toConstr"
   gunfold _ _ _ = errorWithoutStackTrace "Data.Array.Byte.gunfold"
   dataTypeOf _ = mkNoRepType "Data.Array.Byte.ByteArray"
+
+-- | GHC lifts a byte array through the primitive bytes literal. This
+-- standin gives the list of the bytes to 'fromList' of the 'IsList'
+-- instance, with a signature for the type. A datatype with a byte array
+-- field, for example @ShortByteString@, derives its own instance from it.
+instance Lift ByteArray where
+  liftTyped x = unsafeCodeCoerce (lift x)
+  lift bytes =
+    return
+      ( SigE
+          (AppE (VarE fromListName) (ListE (map (LitE . IntegerL . toInteger) (toList bytes))))
+          (ConT byteArrayName)
+      )
+    where
+      byteArrayTyCon = typeRepTyCon (typeRep (Proxy :: Proxy ByteArray))
+      fromListName = mkNameG_v (tyConPackage byteArrayTyCon) "GHC.Internal.IsList" "fromList"
+      byteArrayName = mkNameG_tc (tyConPackage byteArrayTyCon) (tyConModule byteArrayTyCon) "ByteArray"

@@ -98,7 +98,7 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, makeAbsolute, removePathForcibly)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, makeAbsolute, removePathForcibly)
 import System.FilePath (replaceExtension, takeDirectory, takeExtension, (<.>), (</>))
 import System.IO (stderr)
 
@@ -456,7 +456,7 @@ runSplicesFor settings origin reporter withTools given action =
           withOriginalFiles config = withTools (spliceConfig settings (Just nested) config) {compileStagedPackages = spliceRequestStagedPackages request}
       installed <- installWithConfig (nestedProgress reporter) (packageOptions settings engine request packageDirectory) withOriginalFiles
       packages <- packageDirectories (spliceRequestStoreRoot request </> nativeTargetStoreDirectory (engineTarget engine)) (spliceRequestStagedPackages request) (installStorePath installed)
-      ghcInternal <- ghcInternalPackages packages
+      let ghcInternal = ghcInternalPackages packages
       storeFacts <- newReifier (Map.map snd packages)
       storeFixity <- newFixityReader (Map.map snd packages)
       tempCounter <- newIORef 0
@@ -642,30 +642,10 @@ primPackageId :: Map PackageId (Text, FilePath) -> Maybe PackageId
 primPackageId = packageIdNamed "aihc-prim"
 
 -- | The package of a module of GHC's @ghc-internal@, by the name of the
--- module. @aihc-base@ has the real code of some of these modules, and
--- @aihc-internal@ has the Template Haskell library and an empty module for
--- each other name. Thus, the result is @aihc-base@ if it has type facts of
--- the module, and @aihc-internal@ if not.
-ghcInternalPackages :: Map PackageId (Text, FilePath) -> IO (Text -> Maybe PackageId)
-ghcInternalPackages packages = do
-  let base = packageIdNamed "aihc-base" packages
-      internal = packageIdNamed "aihc-internal" packages
-  baseModules <- maybe (pure Set.empty) (moduleFacts . snd) (base >>= (`Map.lookup` packages))
-  pure $ \moduleName ->
-    if Set.member moduleName baseModules then base else internal
-  where
-    -- The names of the modules below @GHC.Internal@ that have type facts
-    -- in a store directory.
-    moduleFacts directory = Set.fromList <$> walk ["GHC", "Internal"] (directory </> "GHC" </> "Internal")
-    walk parts path = do
-      exists <- doesDirectoryExist path
-      if not exists
-        then pure []
-        else do
-          entries <- listDirectory path
-          hasFacts <- doesFileExist (path </> "type.cbor")
-          nested <- concat <$> mapM (\entry -> walk (parts <> [entry]) (path </> entry)) entries
-          pure ([T.intercalate "." (map T.pack parts) | hasFacts] <> nested)
+-- module. @aihc-internal@ has the modules of @ghc-internal@ under the same
+-- names, thus the result is @aihc-internal@ for each module.
+ghcInternalPackages :: Map PackageId (Text, FilePath) -> Text -> Maybe PackageId
+ghcInternalPackages packages = const (packageIdNamed "aihc-internal" packages)
 
 -- | The package id of the package with a name, if the splice package
 -- depends on it.

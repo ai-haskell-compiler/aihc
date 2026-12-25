@@ -1,3 +1,4 @@
+{-# LANGUAGE NoGeneralizedNewtypeDeriving #-}
 -- SPDX-License-Identifier: BSD-3-Clause
 {-# LANGUAGE DerivingStrategies #-}
 
@@ -7,7 +8,8 @@ module GHC.Internal.ForeignSrcLang
 where
 
 -- See note [Why do we import Prelude here?]
-import Prelude
+import GHC.Internal.Classes (Eq (..))
+import GHC.Internal.Show (Show (..))
 
 -- | Foreign formats supported by GHC via TH
 data ForeignSrcLang

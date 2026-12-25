@@ -968,9 +968,9 @@ data ModuleCompileConfig = ModuleCompileConfig
     compileNativeSplices :: !Bool,
     -- | A module of this package can run a splice. A splice has the type
     -- @Q@ of @aihc-internal@, so the package must be @aihc-internal@ or
-    -- have it below. Only then the splice mode is a part of the keys of
-    -- the package. 'slotConfig' sets it. Thus, @aihc-base@ gets the same
-    -- store entry in each splice mode.
+    -- have a package below it that uses @aihc-internal@. Only then the
+    -- splice mode is a part of the keys of the package. 'slotConfig' sets
+    -- it. Thus, @aihc-base@ gets the same store entry in each splice mode.
     compileCanRunSplices :: !Bool,
     -- | Store packages that an install around this one has finished but
     -- not published yet, by the name of their store entry. The install of
@@ -2171,12 +2171,19 @@ slotConfig shared slot =
     localFuzz selected = selected {compileFuzz = compileFuzz selected && isLocal slot}
 
 -- | Set 'compileCanRunSplices' for a package of the graph: the package or
--- a package below it is @aihc-internal@.
+-- a package below it is @aihc-internal@ or depends on it directly.
+-- @aihc-base@ also depends on @aihc-internal@, but it does not count. Each
+-- package has @aihc-base@ below it, and a package can only run a splice
+-- with the Template Haskell library.
 selectCanRunSplices :: PackageSlot -> ModuleCompileConfig -> ModuleCompileConfig
 selectCanRunSplices slot config =
-  config {compileCanRunSplices = any isSpliceLibrary (slot : slotClosure slot)}
+  config {compileCanRunSplices = any usesSpliceLibrary (slot : slotClosure slot)}
   where
-    isSpliceLibrary package = unPackageName (planName (slotPlan package)) == "aihc-internal"
+    usesSpliceLibrary package =
+      isSpliceLibrary package
+        || (packageName package /= "aihc-base" && any isSpliceLibrary (slotDependencies package))
+    isSpliceLibrary package = packageName package == "aihc-internal"
+    packageName = unPackageName . planName . slotPlan
 
 -- | Set 'compileNativeSplices' for the package with the name and the
 -- version. 'compileNativeSplicesByDefault' selects each package. An
@@ -3891,8 +3898,8 @@ quoteLibraryOf direct closure
 
 -- | The dependencies of a module build. A build with the quote library
 -- below its dependencies also sees that library when a module imports it.
--- It sees no other module of @aihc-internal@: some of them have the same
--- names as modules of @aihc-base@.
+-- It sees no other module of @aihc-internal@, as the component does not
+-- depend on that package.
 moduleBuildDependenciesFor :: ModuleBuild -> [SourceModule] -> IO [PreparedDependency]
 moduleBuildDependenciesFor build sources = do
   dependencies <- moduleBuildDependencies build
@@ -9133,8 +9140,8 @@ buildLibraryArchive target lto verbose archive objects = do
   when archiveExists (removeFile archive)
   archiver <- backendArchiver target
   -- BSD ar refuses to create an archive with no members, and a package whose
-  -- modules are all empty standins (aihc-internal) has none: 'moduleObjectPaths'
-  -- leaves out their empty objects. Every archive format begins with the
+  -- modules are all empty standins has none: 'moduleObjectPaths' leaves out
+  -- their empty objects. Every archive format begins with the
   -- same global header, and an archive that stops there is a valid empty
   -- archive for GNU ld, lld and wasm-ld. 'archiveHasMembers' keeps it away
   -- from ld64.
