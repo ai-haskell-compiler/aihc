@@ -130,9 +130,9 @@ data InterfacePartIndex = InterfacePartIndex
     -- | The parts that each unit has.
     indexAlways :: !IntSet.IntSet,
     -- | The declarations and the axioms.
-    indexValues :: !(Map.Map Text (Map.Map Text IntSet.IntSet)),
+    indexValues :: !(MonoidMap Text (Map.Map Text IntSet.IntSet)),
     -- | The facts of each name.
-    indexFacts :: !(Map.Map Text (Map.Map Text IntSet.IntSet))
+    indexFacts :: !(MonoidMap Text (Map.Map Text IntSet.IntSet))
   }
 
 interfacePartIndex :: InterfaceDigests -> InterfacePartIndex
@@ -146,7 +146,7 @@ interfacePartIndex (InterfaceDigests fileDigest parts) =
     }
   where
     partsBy isFact =
-      Map.fromListWith
+      MonoidMap.fromListWith
         (Map.unionWith (<>))
         [ (moduleName, Map.fromSet (const (IntSet.singleton number)) names)
         | (number, PartDigest (Just values) fact _) <- numbered,
@@ -166,7 +166,7 @@ reachDigest reach index =
         <> chosen (indexValues index) (unitReachedValues reach)
         <> chosen (indexValues index) (unitReachedStore reach)
         <> chosen (indexFacts index) (unitReachedStore reach)
-    chosen parts names = foldMap fold (Map.intersectionWith Map.restrictKeys parts (MonoidMap.toMap names))
+    chosen parts names = foldMap fold (MonoidMap.intersectionWith Map.restrictKeys parts names)
 
 -- | The digest of the facts of the names in 'unitReachedValues', over all
 -- the interfaces with digests that a unit read, in their order. The text
@@ -180,7 +180,7 @@ reachedFactsDigest reach interfaces =
         (flip (<>))
         [ ((moduleName, name), [(interface, [Bytes (indexDigests index ! number) | number <- IntSet.toAscList numbers])])
         | (interface, index) <- interfaces,
-          (moduleName, names) <- Map.toAscList (Map.intersectionWith Map.restrictKeys (indexFacts index) (MonoidMap.toMap (unitReachedValues reach))),
+          (moduleName, names) <- MonoidMap.toList (MonoidMap.intersectionWith Map.restrictKeys (indexFacts index) (unitReachedValues reach)),
           (name, numbers) <- Map.toAscList names
         ]
     copies facts =
