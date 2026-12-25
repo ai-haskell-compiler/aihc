@@ -9,6 +9,7 @@ module Aihc.Native
     OptimizationLevel (..),
     WasmSysroot (..),
     backendArchiver,
+    backendSymbolReader,
     backendCompiler,
     cxxStandardLibraryArguments,
     executableLinkArguments,
@@ -744,6 +745,12 @@ backendArchiver target = do
           if System.os == "darwin" && target `elem` [LinuxAmd64, Wasm32Wasip3] && archiver == "/usr/bin/ar"
             then ioError (userError "The selected target requires LLVM ar. Set AIHC_LLVM_AR to its path.")
             else pure archiver
+
+-- | The tool that lists the symbols of an object, if the machine has one.
+backendSymbolReader :: IO (Maybe FilePath)
+backendSymbolReader = do
+  llvmReader <- findExecutable "llvm-nm"
+  maybe (findExecutable "nm") (pure . Just) llvmReader
 
 -- | Deduplicate address literals and assign short, unit-local assembly labels.
 buildAddrLiteralPool :: GrinProgram -> [(ByteString, Text)]

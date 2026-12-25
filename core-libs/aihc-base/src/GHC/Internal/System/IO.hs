@@ -101,6 +101,7 @@ module GHC.Internal.System.IO
   )
 where
 
+import GHC.Internal.Control.Monad.Fix (MonadFix (mfix))
 import GHC.Internal.Data.Bits ((.|.))
 import GHC.Internal.Data.IORef (IORef, atomicModifyIORef', newIORef)
 import GHC.Internal.Data.List (break, elem, reverse)
@@ -109,7 +110,6 @@ import GHC.Internal.Foreign.C.Error (eEXIST, eINTR, errnoToIOError, getErrno)
 import GHC.Internal.Foreign.C.String (CString)
 import GHC.Internal.Foreign.C.Types (CInt (..))
 import GHC.Internal.IO (catch, mask_, onException, unsafePerformIO)
-import GHC.Prim.MonadFix (MonadFix (mfix))
 import GHC.Internal.IO.Encoding
   ( TextEncoding,
     char8,

@@ -1,0 +1,34 @@
+extensions:
+  - FlexibleContexts
+  - FlexibleInstances
+modules:
+  - |
+    {-# LANGUAGE FlexibleContexts, FlexibleInstances #-}
+    module Test where
+    class C a where
+      c :: a -> a
+    data D a b r = D r (b -> a)
+    instance (C (b -> a), C r) => C (D a b r) where
+      c (D x f) = D (c x) (c f)
+annotated:
+  - |-
+    {-# LANGUAGE FlexibleContexts, FlexibleInstances #-}
+    module Test where
+    class C a where
+    └─ class methods: c ∷ ∀ a. (C a) ⇒ a → a
+      c :: a -> a
+    data D a b r = D r (b -> a)
+         │         └─ type: ∀ a b r. r → (b → a) → D a b r
+         └─ type: Type → Type → Type → Type
+    instance (C (b -> a), C r) => C (D a b r) where
+    └─ $fCDabr ∷ ∀ b a r. (C (b → a), C r) ⇒ C (D a b r)
+      c (D x f) = D (c x) (c f)
+      │  │ │ │    │  │     └─ type: (b → a) → b → a; type-args: b → a; evidence: given C b → a
+      │  │ │ │    │  └─ type: r → r; type-args: r; evidence: given C r
+      │  │ │ │    └─ type: r → (b → a) → D a b r; type-args: a, b, r
+      │  │ │ └─ type: b → a
+      │  │ └─ type: r
+      │  └─ type: D a b r
+      └─ c ∷ D a b r → D a b r
+status: pass
+reason: an arrow adds one to the size of a type in the termination check of an instance, as in GHC

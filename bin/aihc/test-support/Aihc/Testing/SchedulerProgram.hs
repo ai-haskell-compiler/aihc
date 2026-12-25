@@ -21,6 +21,7 @@ schedulerProgram =
       grinExternFunctions = [],
       grinExportedFunctions = [],
       grinSourceLocations = Map.empty,
+      grinImportedConstructors = Map.empty,
       grinForeignCalls = [putcharCall],
       grinGlobals =
         [ pubGlobal (grinVarName mainClosure) (GrinNode (GrinClosure mainFunction [[]]) []),
@@ -87,6 +88,7 @@ stdioSchedulerProgram =
       grinExternFunctions = [],
       grinExportedFunctions = [],
       grinSourceLocations = Map.empty,
+      grinImportedConstructors = Map.empty,
       grinForeignCalls = [],
       grinGlobals = [pubGlobal (grinVarName mainClosure) (GrinNode (GrinClosure mainFunction [[]]) [])],
       grinFunctions =

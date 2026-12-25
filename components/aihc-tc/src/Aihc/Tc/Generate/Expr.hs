@@ -17,7 +17,7 @@ where
 import Aihc.Resolve (RecKnotVariables (..), Resolved (..), displayIdentifier, resolvedOf)
 import Aihc.Tc.Annotations (TcAbstraction (..), TcAnnotated (..), TcAnnotation (..), TcOccurrence (..), TcRecStmt (..), TcWrapped (..), TcWrapper (..), abstractionWrapper, composeWrappers, instantiationWrapper, pendingAnnotation, pendingCast, CastDirection (..), pendingTypeLambdaAnnotation)
 import Aihc.Tc.Constraint
-import Aihc.Tc.Env (DataConFieldInfo (..), DataConInfo (..), DataTypeInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), TyConInfo (..))
+import Aihc.Tc.Env (DataConFieldInfo (..), DataConInfo (..), DataTypeInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), RequiredTypeArgument (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (EvTerm (..), EvVar)
 import Aihc.Tc.Generate.Bind (checkGuardedRhss, checkLocalDecls, freeVarsCompStmts, freeVarsExpr, inferGuardQualifiers, inferGuardedRhss, inferLocalDecls, localSigToScheme, prepareScrutinee)
@@ -35,7 +35,7 @@ import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies)
 import Aihc.Tc.Solve.FunDep (improveFunDeps)
 import Aihc.Tc.Solve.InertSet (InertSet (..))
 import Aihc.Tc.Syntax
-  ( noSourceSpan, SourceSpan,
+  ( noSourceSpan, SourceSpan, mkUnqualifiedName, nameResolved,
     ArithSeq (..),
     CaseAlt (..),
     Cmd (..),
@@ -52,6 +52,7 @@ import Aihc.Tc.Syntax
     LambdaCaseAlt (..),
     LiteralSyntax (..),
     Name (..),
+    NameType (..),
     NumericType (..),
     Pattern (..),
     PatternTc (..),
@@ -66,13 +67,13 @@ import Aihc.Tc.Syntax
     TcProc (..),
     TupleFlavor (..),
     Type (..),
+    TypeLiteral (..),
+    TypePromotion (..),
     UnqualifiedName (..),
     addNameCast,
     addNameTc,
     annotateBranchCast,
-    annotateElementCast,
     annotateGeneratorCast,
-    annotateGuardCast,
     annotateTransformCast,
     annotateExprCast,
     annotateFunCast,
@@ -96,9 +97,9 @@ import Data.Bifunctor qualified as Bifunctor
 import Data.Char (isLower, isUpper)
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
-import Data.List (nubBy, partition)
+import Data.List (find, nubBy, partition)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe, maybeToList)
+import Data.Maybe (fromMaybe, isNothing, mapMaybe, maybeToList)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -880,6 +881,12 @@ subsume sp actual expected =
 -- -> r@. The binder is then instantiated under the skolems and the givens
 -- of the actual polytype, as an argument of a higher-rank application is.
 -- The givens @ShowOrd a@ prove the wanteds @Show a@ and @Ord a@.
+--
+-- The body of the actual type can have a meta variable, as in the use @w xs@
+-- of @w :: Rec as -> (C as => r) -> r@ at the expected type @(C (a : as1) =>
+-- r) -> r@. The bodies then unify first. If the contexts also unify, the
+-- equality of the function types relates the argument. Here they do not, and
+-- the given @C as1@ must prove the wanted @C (a : as1)@.
 subsumeArgument :: Maybe SourceSpan -> TcType -> TcType -> TcM (TcType, TcWrapper, WantedConstraints)
 subsumeArgument sp binderTy actualArg
   -- The actual argument type has only a context, and the binder has no
@@ -905,6 +912,24 @@ subsumeArgument sp binderTy actualArg
           if snd3 (sigmaParts actualArg') == [] || third3 (sigmaParts actualArg') /= binderTy'
             then pure (binderTy, WpHole, mempty)
             else subsumeArgument sp binderTy' actualArg'
+        _ -> do
+          putTcState saved
+          pure (binderTy, WpHole, mempty)
+  | ([], expectedPredicates@(_ : _), expectedBody) <- sigmaParts binderTy,
+    ([], actualPredicates@(_ : _), actualBody) <- sigmaParts actualArg,
+    actualBody /= expectedBody = do
+      saved <- getTcState
+      bodies <- unifyTypes expectedBody actualBody
+      related <- getTcState
+      contexts <- unifyTypes (TcQualTy expectedPredicates expectedBody) (TcQualTy actualPredicates actualBody)
+      case (bodies, contexts) of
+        (Right (), Left _) -> do
+          putTcState related
+          binderTy' <- zonkType binderTy
+          actualArg' <- zonkType actualArg
+          if third3 (sigmaParts actualArg') == third3 (sigmaParts binderTy')
+            then subsumeArgument sp binderTy' actualArg'
+            else pure (binderTy, WpHole, mempty)
         _ -> do
           putTcState saved
           pure (binderTy, WpHole, mempty)
@@ -1198,8 +1223,16 @@ recordUpdateAt expected sp record fields = do
                   kindArguments' = map (applySubst kindSubst) kindArguments
               (inputs, outputs) <- instantiateParameters kindSubst universals (\universal -> any (sameTyVar universal) kept)
               -- The branches need the kept parameters, so the scrutinee
-              -- type is unified before they are checked.
-              deferred <- unifyDeferring sp (AppOrigin sp) scrutineeType (TcTyConApp tyCon kindArguments' inputs)
+              -- type is unified before they are checked. A given equality can
+              -- prove a pair that does not unify. In a branch of a GADT match
+              -- with the given @r ~ T a@, the record can have the type @r@.
+              -- The solver then decides the pair under the givens.
+              underEqualityGiven <- any isEqualityGiven <$> getGivenPredicates
+              let recordType = TcTyConApp tyCon kindArguments' inputs
+              deferred <-
+                if underEqualityGiven
+                  then unifyDeferringUnderGivens sp scrutineeType recordType
+                  else unifyDeferring sp (AppOrigin sp) scrutineeType recordType
               shapeCts <- forM deferred $ \(left, right) -> do
                 ev <- freshEvVar
                 pure (mkWantedCt (EqPred left right) ev (AppOrigin sp) sp)
@@ -1281,7 +1314,11 @@ lambdaCasesWith sp argTys resTy alts = do
   results <- mapM (inferLambdaCaseAlt sp argTys resTy) alts
   let alts' = map fst results
       cts = foldMap snd results
-  pure (ELambdaCases Nothing alts', foldr TcFunTy resTy argTys, cts)
+  -- The desugarer reads the type of the function from this annotation. The
+  -- body of an alternative with a GADT pattern has a cast onto the result
+  -- type, thus its own type can be different.
+  let funTy = foldr TcFunTy resTy argTys
+  pure (ELambdaCases (Just funTy) alts', funTy, cts)
 
 inferCaseAlts :: Maybe SourceSpan -> TcType -> TcType -> [CaseAlt Expr] -> TcM ([CaseAlt Expr], WantedConstraints)
 inferCaseAlts _sp _scrutTy _resTy [] = pure ([], mempty)
@@ -1373,6 +1410,62 @@ collectSpine = go []
               (SpineHeadOperator sp op, SpineValueArg sp lhs : SpineInfixRhs sp rhs : frames)
         _ -> (SpineHeadExpr expr, frames)
 
+-- | Change each required type argument of an application into a visible type
+-- application. With @f :: forall k. forall (a :: k) -> Int@, the application
+-- @f t@ is the same as @f \@_ \@t@.
+--
+-- The argument is a type variable, a constructor, a string, a natural
+-- number, a type after the keyword @type@, or an application, a list or a
+-- tuple of these.
+--
+-- An infix application with a required type argument becomes a prefix
+-- application: @a =: v@ is @(=:) \@a v@.
+requiredTypeFrames :: SpineHead -> [SpineFrame] -> TcM (SpineHead, [SpineFrame])
+requiredTypeFrames spineHead frames =
+  case spineHead of
+    SpineHeadExpr (EVar name) -> namedFrames name frames
+    SpineHeadOperator _ name -> namedFrames name (map prefixFrame frames)
+    _ -> unchanged
+  where
+    unchanged = pure (spineHead, frames)
+    prefixFrame frame =
+      case frame of
+        SpineInfixRhs sp argument -> SpineValueArg sp argument
+        _ -> frame
+    namedFrames name prefixFrames =
+      case nameResolved name of
+        Just resolved -> do
+          required <- lookupRequiredTypeArguments (resolutionTarget resolved)
+          if null required then unchanged else (SpineHeadExpr (EVar name),) <$> go required 0 0 prefixFrames
+        Nothing -> unchanged
+    go _ _ _ [] = pure []
+    go required position typeIndex (frame : rest) =
+      case frame of
+        SpineTypeArg {} -> (frame :) <$> go required position (typeIndex + 1) rest
+        SpineValueArg sp argument
+          | Just index <- requiredArgumentTypeIndex <$> find ((== position) . requiredArgumentPosition) required -> do
+              ty <- maybe (TWildcard <$ emitError sp unsupported) pure (typeOfArgument argument)
+              ((replicate (index - typeIndex) (SpineTypeArg sp TWildcard) <> [SpineTypeArg sp ty]) <>)
+                <$> go required (position + 1) (index + 1) rest
+          | otherwise -> (frame :) <$> go required (position + 1) typeIndex rest
+        SpineInfixRhs {} -> (frame :) <$> go required (position + 1) typeIndex rest
+        _ -> (frame :) <$> go required position typeIndex rest
+    unsupported = OtherError "unsupported: a required type argument can only be a name, a literal, a type after the keyword type, or an application, a list or a tuple of these"
+    typeOfArgument argument =
+      case argument of
+        ESourceSpan _ inner -> typeOfArgument inner
+        EParen inner -> typeOfArgument inner
+        ETypeSyntax _ ty -> Just ty
+        EApp function inner -> TApp <$> typeOfArgument function <*> typeOfArgument inner
+        EInfix left name right | nameType name `elem` [NameConId, NameConSym] -> typeOfArgument (EApp (EApp (EVar name) left) right)
+        EList _ name _ elements -> TList name Promoted <$> mapM typeOfArgument elements
+        ETuple _ name Boxed elements -> TTuple name Boxed Promoted <$> mapM (typeOfArgument =<<) elements
+        EString _ _ value text -> Just (TTypeLit (TypeLitSymbol value text))
+        EInt _ _ value TInteger text -> Just (TTypeLit (TypeLitInteger value text))
+        EVar name | nameType name `elem` [NameConId, NameConSym] -> Just (TCon name Promoted)
+        EVar name | Nothing <- nameQualifier name -> Just (TVar (mkUnqualifiedName (nameType name) (nameText name)))
+        _ -> Nothing
+
 -- | Whether an argument's type is known without inferring it: the
 -- argument is a variable, an application of a variable, or an expression
 -- with a type signature. The quick look reads such an argument before any
@@ -1450,7 +1543,7 @@ checkApplicationSpine expected = applicationSpine (Just expected)
 
 applicationSpine :: Maybe TcType -> Maybe SourceSpan -> Expr -> TcM (Expr, TcType, WantedConstraints)
 applicationSpine expected ambient expr = do
-  let (spineHead, frames) = collectSpine ambient expr
+  (spineHead, frames) <- uncurry requiredTypeFrames (collectSpine ambient expr)
   (headExpr, headTy, headCts, headTypeArgs, headInstantiationArgs) <-
     case spineHead of
       SpineHeadExpr headSyntax -> do
@@ -1806,7 +1899,10 @@ planSpine spineExpected = go
             let argumentGivens = case zonkedExpectedArg of
                   TcQualTy predicates _ -> predicates
                   _ -> []
-            (arg', argTy, argCts) <- withGivenPredicates argumentGivens (checkExpr expectedArgTy arg)
+                -- An argument of a polytype has a level of its own (see
+                -- 'checkHigherRankArgument').
+                argumentScope = if isPolyType zonkedExpectedArg then pushTcLevel else id
+            (arg', argTy, argCts) <- argumentScope (withGivenPredicates argumentGivens (checkExpr expectedArgTy arg))
             -- The instantiation of the argument's own head, as @a@ of
             -- @Oracle :: (forall t. t -> Answer t a) -> Oracle a@ in
             -- @Oracle $ \c -> ...@, gives instantiation variables of this
@@ -1936,7 +2032,7 @@ checkSpineSteps = go Nothing
               then do
                 (arg', cts) <- case argPlanArgument plan of
                   ArgDeferred arg -> checkHigherRankArgument sp expectedArgTy arg
-                  ArgInferred boundary arg' argTy cts -> checkInferredHigherRankArgument sp boundary expectedArgTy arg' argTy cts
+                  ArgInferred boundary arg' argTy cts -> pushTcLevel $ checkInferredHigherRankArgument sp boundary expectedArgTy arg' argTy cts
                 pure (arg', cts, mempty)
               else do
                 (arg', argTy, cts) <-
@@ -1984,8 +2080,16 @@ prefixOperatorHead expr =
 -- @do@ block that the polytype fixes must reach its statements, or a
 -- type family application over the monad is stuck while they are
 -- checked and a meta variable is solved the wrong way.
+--
+-- The argument is the scope of the skolems of the polytype, thus it has a
+-- level of its own. A meta variable of the enclosing scope then waits for
+-- a type family application that holds a meta variable of the argument
+-- (see 'Aihc.Tc.Solve.Family.waitsForReduction').
 checkHigherRankArgument :: Maybe SourceSpan -> TcType -> Expr -> TcM (Expr, WantedConstraints)
-checkHigherRankArgument sp expectedTy arg
+checkHigherRankArgument sp expectedTy arg = pushTcLevel (checkArgumentInScope sp expectedTy arg)
+
+checkArgumentInScope :: Maybe SourceSpan -> TcType -> Expr -> TcM (Expr, WantedConstraints)
+checkArgumentInScope sp expectedTy arg
   | checksExpectedResult arg = do
       boundary <- getUniqueBoundary
       skolemized@(_, predicates, expectedBody) <- skolemizeSigmaType expectedTy
@@ -2414,7 +2518,9 @@ inferBinarySectionL sp inner op = do
           let pending = pendingAnnotation sectionTy [] [] [argumentTy]
           pure (atSpan sp (ESectionL (Just (fromTcAnnotation pending)) inner' op'), sectionTy, simpleWanteds opCts <> innerCts)
     _ -> do
-      (inner', innerTy, innerCts) <- inferExpr inner
+      (inner', innerTy, innerCts) <- case zonkedOpTy of
+        TcFunTy innerExpected _ -> inferSectionOperand innerExpected inner
+        _ -> inferExpr inner
       argumentTy <- freshMetaTv
       resultTy <- freshMetaTv
       evidence <- freshEvVar
@@ -2439,7 +2545,9 @@ inferSectionR sp op inner = do
               pending = pendingAnnotation sectionTy [] [] [argumentTy]
           pure (atSpan sp (ESectionR (Just (fromTcAnnotation pending)) op' inner'), sectionTy, simpleWanteds opCts <> innerCts)
     _ -> do
-      (inner', innerTy, innerCts) <- inferExpr inner
+      (inner', innerTy, innerCts) <- case zonkedOpTy of
+        TcFunTy _ (TcFunTy innerExpected _) -> inferSectionOperand innerExpected inner
+        _ -> inferExpr inner
       argumentTy <- freshMetaTv
       resultTy <- freshMetaTv
       evidence <- freshEvVar
@@ -2449,6 +2557,16 @@ inferSectionR sp op inner = do
           wanted = mkWantedCt (EqPred opTy operatorTy) evidence (AppOrigin sp) sp
           op'' = annotateOperatorCast operatorTy evidence op'
       pure (atSpan sp (ESectionR (Just (fromTcAnnotation pending)) op'' inner'), sectionTy, simpleWanteds opCts <> innerCts <> simpleWanted wanted)
+
+-- | Infer a section operand. An operand that uses an expected type gets the
+-- parameter type of the operator, as an application argument does. In @((\(x
+-- :& _) -> x) .)@, the match on a GADT constructor gives an equality for the
+-- type of @x@. The result type of the lambda must then come from the operator,
+-- because a type variable of the match cannot leave the match.
+inferSectionOperand :: TcType -> Expr -> TcM (Expr, TcType, WantedConstraints)
+inferSectionOperand expected inner
+  | checksExpectedResult inner = checkExpr expected inner
+  | otherwise = inferExpr inner
 
 inferIf :: Maybe SourceSpan -> Maybe Name -> Expr -> Expr -> Expr -> TcM (Expr, TcType, WantedConstraints)
 inferIf sp method cond thenE elseE = do
@@ -2753,37 +2871,44 @@ inferListParts expected sp elems = do
             Nothing -> pure ()
           results <- mapM (inferElem sourceElemTy) elems
           let elemCts = foldMap (\(_, _, cts, _) -> cts) results
-              firstElemSp = case results of
-                (_, _, _, elemSp) : _ -> elemSp
-                [] -> sp
+              (firstElemTy, firstElemSp) = case results of
+                (_, ty, _, elemSp) : _ -> (ty, elemSp)
+                [] -> (sourceElemTy, sp)
               pending = pendingAnnotation sourceResultTy [sourceElemTy] [] []
+          firstConstructorCt <- constructorEqualityCt firstElemSp firstElemTy sourceElemTy
           nilConstructorCt <- constructorEqualityCt sp (instType nilInstantiation) sourceTailTy
           resultConstructorCt <- constructorEqualityCt sp sourceResultTy sourceTailTy
+          elementEqualityCts <- mapM (elementEqualityCt firstElemSp firstElemTy) (drop 1 results)
           -- A given equality can be the only proof that an element has the
-          -- element type of the list, so each element takes the cast of its
-          -- proof. The first element comes first: it gives the element type.
-          elements <- zipWithM (castElement firstElemSp sourceElemTy) [0 :: Int ..] results
-          let constructorCts = nilCts <> consPredicateCts <> [nilConstructorCt, resultConstructorCt]
-          pure (map fst elements, pending, sourceResultTy, elemCts <> simpleWanteds (map snd elements <> constructorCts))
+          -- element type of the list, as for a checked element. An element
+          -- after the first has the type of the first.
+          let castFirst = annotateBranchCast sourceElemTy (ctEvVar firstConstructorCt)
+              castElement (element, _, _, _) toFirst = castFirst (toFirst element)
+              elems' =
+                zipWith
+                  castElement
+                  results
+                  (id : map (annotateBranchCast firstElemTy . ctEvVar) elementEqualityCts)
+              constructorCts = nilCts <> consPredicateCts <> [firstConstructorCt, nilConstructorCt, resultConstructorCt]
+          pure (elems', pending, sourceResultTy, elemCts <> simpleWanteds (elementEqualityCts <> constructorCts))
         _ -> abortTc "the wired list cons constructor has an invalid type"
   where
-    inferElem expectedElemTy elemExpr = do
-      (elemExpr', elemTy, elemCts) <- maybe inferExpr (const (checkExpr expectedElemTy)) expected elemExpr
-      pure (elemExpr', elemTy, elemCts, exprSpan elemExpr <|> sp)
-    castElement firstElemSp sourceElemTy index (element, elemTy, _, elemSp)
-      | isJust expected = do
-          equality <- wantedDoEq elemSp sourceElemTy elemTy
-          pure (annotateExprCast sourceElemTy (ctEvVar equality) element, equality)
-      | otherwise = do
-          equality <-
-            if index == 0
-              then constructorEqualityCt elemSp elemTy sourceElemTy
-              else elementEqualityCt firstElemSp sourceElemTy elemTy elemSp
-          pure (annotateElementCast sourceElemTy (ctEvVar equality) element, equality)
+    inferElem expectedElemTy elemExpr = case expected of
+      Just _ -> do
+        (elemExpr', elemTy, elemCts) <- checkExpr expectedElemTy elemExpr
+        -- A given equality can be the only proof that the element has the
+        -- expected element type, so the element takes the cast of that proof.
+        equality <- wantedDoEq elemSp expectedElemTy elemTy
+        pure (annotateExprCast expectedElemTy (ctEvVar equality) elemExpr', expectedElemTy, elemCts <> simpleWanted equality, elemSp)
+      Nothing -> do
+        (elemExpr', elemTy, elemCts) <- inferExpr elemExpr
+        pure (elemExpr', elemTy, elemCts, elemSp)
+      where
+        elemSp = exprSpan elemExpr <|> sp
     constructorEqualityCt loc left right = do
       ev <- freshEvVar
       pure (mkWantedCt (EqPred left right) ev (AppOrigin loc) loc)
-    elementEqualityCt firstElemSp sourceElemTy elemTy elemSp = do
+    elementEqualityCt firstElemSp firstElemTy (_, elemTy, _, elemSp) = do
       ev <- freshEvVar
       pure $
         mkWantedEqCt
@@ -2793,7 +2918,7 @@ inferListParts expected sp elems = do
               typeTraceOrigin = ExpressionTypeOrigin elemSp
             }
           TypeTrace
-            { typeTraceType = sourceElemTy,
+            { typeTraceType = firstElemTy,
               typeTraceRole = ExpectedType,
               typeTraceOrigin = ListElementTypeOrigin firstElemSp
             }
@@ -3083,7 +3208,7 @@ inferCompQuals listTyCon' ambient0 quals0 body0 action = do
           let guardSp = exprSpan guard <|> ambient
               guardCt = mkWantedCt (EqPred guardTy expectedBoolTy) ev (AppOrigin guardSp) guardSp
           (rest', result, bodyCts) <- go ambient rest end
-          pure (CompGuard tc (annotateGuardCast expectedBoolTy ev guard') : rest', result, guardCts <> simpleWanted guardCt <> bodyCts)
+          pure (CompGuard tc (annotateBranchCast expectedBoolTy ev guard') : rest', result, guardCts <> simpleWanted guardCt <> bodyCts)
         CompLetDecls tc decls -> do
           (decls', (rest', result), _, bodyCts) <-
             inferLocalDecls inferExpr decls $ do

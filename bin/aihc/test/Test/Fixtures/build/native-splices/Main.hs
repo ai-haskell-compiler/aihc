@@ -3,11 +3,11 @@
 
 module Main (main) where
 
-import Abstract (Shade, choice, dark, lifted, pairSum)
+import Abstract (Handler, Shade, Titled, choice, dark, lifted, pairSum)
 import Data.Bits (finiteBitSize)
 import Data.String (IsString (..))
 import GHC.Event (evtRead, evtWrite)
-import Language.Haskell.TH (Con (..), Dec (..), Info (..), conE, conP, lamCaseE, listE, match, newName, normalB, reify, varE, varP)
+import Language.Haskell.TH (Con (..), Dec (..), Info (..), Type (..), conE, conP, lamCaseE, listE, match, nameBase, newName, normalB, reify, varE, varP)
 import Language.Haskell.TH.Syntax (lift, mkNameG_tc, mkNameG_v, runIO)
 
 newtype Label = Label String
@@ -55,3 +55,22 @@ main = do
            _ -> fail "FdKey is not a record"
      )
   print ($(varE (mkNameG_v "ghc-internal" "GHC.Internal.Event.Internal.Types" "eventIs")) evtRead evtRead, $(varE (mkNameG_v "ghc-internal" "GHC.Internal.Event.Internal.Types" "eventIs")) evtRead evtWrite)
+  -- The reify of a class gives the type synonym that an instance head
+  -- writes, as in GHC. The splices of relational-query-HDBC compare it.
+  print
+    $( do
+         info <- reify ''Titled
+         case info of
+           ClassI _ [InstanceD _ _ (AppT _ (ConT argument)) _] -> lift (nameBase argument)
+           _ -> fail "Titled does not have one instance for a type constructor"
+     )
+  -- The reify of a data type gives the parameters that only its kind
+  -- signature gives, as in GHC. The splices of data-effects read the last
+  -- parameters.
+  print
+    $( do
+         info <- reify ''Handler
+         case info of
+           TyConI (DataD _ _ parameters _ _ _) -> lift (length parameters)
+           _ -> fail "Handler is not a data type"
+     )

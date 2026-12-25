@@ -1,0 +1,52 @@
+extensions:
+  - GADTs
+  - PartialTypeSignatures
+  - ScopedTypeVariables
+  - RankNTypes
+modules:
+  - |
+    {-# LANGUAGE GADTs, PartialTypeSignatures, ScopedTypeVariables, RankNTypes #-}
+    module Test where
+    class C a where
+      c :: a -> a
+    data F a where
+      Run :: C x => (x -> b) -> (b -> a) -> x -> F a
+    go :: F r -> r
+    go = step
+      where
+        step :: forall a. F a -> a
+        step (Run mk next x) = render mk next x
+        render :: C x => _ -> (b -> a) -> x -> _
+        render mk next x = next (mk (c x))
+annotated:
+  - |-
+    {-# LANGUAGE GADTs, PartialTypeSignatures, ScopedTypeVariables, RankNTypes #-}
+    module Test where
+    class C a where
+    └─ class methods: c ∷ ∀ a. (C a) ⇒ a → a
+      c :: a -> a
+    data F a where
+         └─ type: Type → Type
+      Run :: C x => (x -> b) -> (b -> a) -> x -> F a
+      └─ type: ∀ a x b. (C x) ⇒ (x → b) → (b → a) → x → F a
+    go :: F r -> r
+    go = step
+    │    └─ type: F r → r; type-args: r
+    └─ type: ∀ r. F r → r
+      where
+        step :: forall a. F a -> a
+        step (Run mk next x) = render mk next x
+        │     │   │  │    │    └─ type: (x → b) → (b → a) → x → a; type-args: x, b, a; evidence: given C x
+        │     │   │  │    └─ type: x
+        │     │   │  └─ type: b → a
+        │     │   └─ type: x → b
+        │     └─ type: (x → b) → (b → a) → x → F a; type-args: a, x, b; evidence: given C x
+        └─ type: ∀ a. F a → a
+        render :: C x => _ -> (b -> a) -> x -> _
+        render mk next x = next (mk (c x))
+        │      │  │    └─ type: a    └─ type: a → a; type-args: a; evidence: given C a
+        │      │  └─ type: b → c
+        │      └─ type: a → b
+        └─ type: ∀ a b c. (C a) ⇒ (a → b) → (b → c) → a → c
+status: pass
+reason: 'the wildcards of a partial signature on a local function get a type for each use'

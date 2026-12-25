@@ -1,0 +1,14 @@
+extensions: [GADTs]
+modules:
+- |
+  {-# LANGUAGE GADTs #-}
+  module Test where
+  data Unit = Unit
+  data Row card = Row {expiry :: Unit, body :: card}
+  data Kind r where
+    Continuous :: Kind (Row Unit)
+  row :: Kind r -> r -> r
+  row Continuous r = r {expiry = Unit}
+typechecks: [true]
+reason: the given equality of a GADT branch gives the type of the record in an update that keeps a type parameter, reduced from parun Parun/Engine/Expiry.hs
+status: pass

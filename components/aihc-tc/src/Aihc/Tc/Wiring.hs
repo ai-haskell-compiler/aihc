@@ -126,6 +126,11 @@ data TcWiring = TcWiring
     -- an ordinary class with ordinary instances. Like the families above
     -- these need no package.
     tcWiringTypeLitClassModules :: [Text],
+    -- | The modules that declare the class @Typeable@. The solver makes the
+    -- dictionary of this class from the type. A class with that name in a
+    -- different module is an ordinary class with ordinary instances. Like
+    -- the classes above it needs no package.
+    tcWiringTypeableClassModules :: [Text],
     -- | The custom-type-error family, as a module name and a family name.
     -- A wanted whose head is this family is reported as the message its
     -- argument spells rather than as an unsolved constraint. Like the

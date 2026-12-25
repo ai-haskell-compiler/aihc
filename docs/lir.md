@@ -309,7 +309,8 @@ pure operation, or a load, that an earlier instruction of the same block
 already computed uses the earlier value. A load uses an earlier load only
 when no instruction between them can write the location: a store writes its
 own region, and a store without a region, a call, a fence, or an atomic
-access writes all of them.
+access writes all of them. A load moves to the only branch that reads its
+value, when no such write is between the two places.
 `loadModule` reads, parses, and expands a file in one step, and
 `loadModuleWithIncludes` also reports the files it read, which a caller that
 fingerprints its inputs needs.
@@ -328,6 +329,12 @@ entry:
   ...
 }
 ```
+
+A data item can also have a tag of one to seven, as in `data @value align 8 tag 1 = { ... }`.
+The symbol then names the start of the item plus the tag.
+Only the native ELF object writer for amd64 gets such an item now.
+The linter refuses a larger tag, and the LLVM and wasm backends refuse each item with a tag.
+See the pointer tags section of [native-runtime-objects.md](native-runtime-objects.md).
 
 ### Info tables
 
@@ -366,7 +373,7 @@ or `0`. The fields are, in order:
 | `frame_kind` | `i8` | The continuation frame kind for stack unwinding. |
 | `needs_eval` | `i8` | `@AIHC_NEEDS_EVAL_FOLLOW` (`2`) for an indirection, `@AIHC_NEEDS_EVAL_ENTER` (`1`) for a thunk and a blackhole, `@AIHC_NEEDS_EVAL_OWNER` (`3`) for a thread record and a blackhole queue, and `@AIHC_NEEDS_EVAL_NONE` (`0`) for every other kind. A blackhole keeps the table of its thunk, with the tag bits in the header. The inline evaluation check reads only this field, at `[%header + @AIHC_INFO_NEEDS_EVAL_OFFSET]`, and it does not mask the header. |
 | `object_kind` | `i8` | Node, closure, thunk, partial constructor, or a runtime object kind. |
-| `constructor_index` | `i16` | The index of a constructor in its data declaration, from zero, and `0` for every other object that is a value. A table whose `needs_eval` is not zero has `@AIHC_INFO_NOT_VALUE_INDEX` (`65535`). Only a thunk header carries the two tag bits. With the bits, the unmasked check reads `object_kind` or a byte of this field, and each of them is not zero. Both tables of one constructor have the same index. A case with four constructor alternatives or more loads this field at `[%header + @AIHC_INFO_CONSTRUCTOR_INDEX_OFFSET]` and selects its alternative with a `switch`. A case with fewer alternatives compares the table address in the header. The lowering rejects a data type with more than 65536 constructors. |
+| `constructor_index` | `i16` | The index of a constructor in its data declaration, from zero, and `0` for every other object that is a value. A table whose `needs_eval` is not zero has `@AIHC_INFO_NOT_VALUE_INDEX` (`65535`). Only a thunk header carries the two tag bits. With the bits, the unmasked check reads `object_kind` or a byte of this field, and each of them is not zero. Both tables of one constructor have the same index. A case with four constructor alternatives or more loads this field at `[%header + @AIHC_INFO_CONSTRUCTOR_INDEX_OFFSET]` and selects its alternative with a `switch`. A case with fewer alternatives compares the table address in the header. On a target with pointer tags, a case reads the tag, and it loads this field only for an index of six or more. The lowering rejects a data type with more than 65535 constructors, because `65535` is not the index of a constructor. |
 | `next` | `ptr` | Only in the table of a partial constructor or of a closure that takes two or more argument groups. For a partial constructor, the saturated table of that constructor. For a closure, the table of the next application stage. |
 
 An ordinary object uses the `backend_entry` signature

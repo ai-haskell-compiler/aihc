@@ -17,6 +17,7 @@ module Aihc.Tc.Monad
     TcState (..),
     TcTables (..),
     TcDeclarations (..),
+    lookupRequiredTypeArguments,
     getTcState,
     getsTcState,
     putTcState,
@@ -49,6 +50,7 @@ module Aihc.Tc.Monad
     promoteTypes,
     isOuterMeta,
     isUntouchableMeta,
+    isOutsideSkolemScope,
     readSkolemLevel,
     inImplication,
     withGivenEqualityScope,
@@ -288,10 +290,11 @@ import Aihc.Resolve (ModuleSource, PackageId (..), ResolutionNamespace (..), Res
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
 import Aihc.Tc.Constraint (Ct, TcLevel (..))
 import Aihc.Tc.Deriving.References (DerivingReferences)
-import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvAfter, instanceEnvForClass, instanceEnvForClassArguments, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
+import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RequiredTypeArgument, RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvAfter, instanceEnvForClass, instanceEnvForClassArguments, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
 import Aihc.Tc.Evidence
-import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvInstanceCount, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
+import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvInstanceCount, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvRequiredTypeArguments, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
+import Aihc.Tc.Solve.ProofGraph (Components, ProofGraph)
 import Aihc.Tc.Syntax (Name (..), SourceSpan, TupleFlavor (..), UnqualifiedName (..), binderResolved, nameText, resolvedNameOrigin, termResolved, typeResolved, unqualifiedNameText)
 import Aihc.Tc.TypeScheme (equivalentTypeSchemes)
 import Aihc.Tc.Types
@@ -930,6 +933,9 @@ data TcDeclarations = TcDeclarations
     -- Global keys store the package, module, and identifier selected by
     -- @aihc-resolve@.
     tcsGlobalTerms :: !(Map Entity TcBinder),
+    -- | The required type arguments of the functions of the module group.
+    -- See 'RequiredTypeArgument'.
+    tcsRequiredTypeArguments :: !(Map Entity [RequiredTypeArgument]),
     -- | Global type constructors accumulated by top-level declarations.
     tcsGlobalTyCons :: !(Map GlobalName TyConInfo),
     -- | The imported type constructors that the module group replaced in
@@ -1067,6 +1073,7 @@ initTcState =
           { tcsDiagnostics = [],
             tcsFacts = emptyFactEnv,
             tcsGlobalTerms = Map.empty,
+            tcsRequiredTypeArguments = Map.empty,
             tcsGlobalTyCons = Map.empty,
             tcsReplacedImports = Set.empty,
             tcsBootInstances = [],
@@ -1476,8 +1483,8 @@ recordKindArgumentsRecord ty result =
 -- | The congruence closure of the given equalities alone: the closed
 -- graph and its components.
 data GivenClosure = GivenClosure
-  { givenClosureGraph :: !(MonoidMap TypeShape [(TcType, Coercion)]),
-    givenClosureComponents :: !(Map TypeShape (TypeShape, Coercion))
+  { givenClosureGraph :: !ProofGraph,
+    givenClosureComponents :: !Components
   }
   deriving (Show)
 
@@ -1702,6 +1709,17 @@ isUntouchableMeta unique = do
   if noUntouchables
     then pure False
     else (<) <$> readMetaTvLevel unique <*> asks tcEnvGivenEqLevel
+
+-- | Whether a scope between the meta variable and the current scope binds
+-- skolems. The meta variable is outside such a scope, thus its solution
+-- must not mention these skolems.
+isOutsideSkolemScope :: Unique -> TcM Bool
+isOutsideSkolemScope unique = do
+  TcLevel level <- readMetaTvLevel unique
+  TcLevel current <- getTcLevel
+  if level >= current
+    then pure False
+    else getsTcState (any (\skolemLevel -> skolemLevel > level && skolemLevel <= current) . tcsSkolemLevels)
 
 -- | The level of a skolem. A skolem with no recorded level has level 0.
 readSkolemLevel :: TyVarId -> TcM Int
@@ -2222,6 +2240,13 @@ recordPatSynHeads = getsDeclarations $ \state ->
             not (null (psiFields info))
           ]
    in Map.elems (Map.union (tcsDeclaredRecordPatSyns state) imported)
+
+-- | The required type arguments of a function that the module group
+-- declares or imports.
+lookupRequiredTypeArguments :: Entity -> TcM [RequiredTypeArgument]
+lookupRequiredTypeArguments key =
+  getsDeclarations $ \state ->
+    fromMaybe [] (Map.lookup key (tcsRequiredTypeArguments state) <|> factEnvRequiredTypeArguments key (tcsFacts state))
 
 lookupPatSyn :: Entity -> TcM (Maybe PatSynInfo)
 lookupPatSyn key =

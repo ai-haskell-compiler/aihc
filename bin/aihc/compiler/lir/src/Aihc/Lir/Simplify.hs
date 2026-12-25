@@ -1,7 +1,10 @@
 -- | Simplify Boolean switches, rotate expressions, arithmetic widths, and
 -- repeated computations before register allocation.
 module Aihc.Lir.Simplify
-  ( simplifyBooleanBranches,
+  ( foldConstantMasks,
+    simplifyBooleanBranches,
+    threadDecidedSwitches,
+    branchOnOrders,
     eliminateDeadInstructions,
     narrowExtendedCompares,
     duplicateInvariantLoads,
@@ -12,14 +15,16 @@ module Aihc.Lir.Simplify
     simplifyMultiplications,
     eliminateCommonSubexpressions,
     eliminateRedundantBlockParameters,
+    sinkLoads,
     simplifyFunction,
   )
 where
 
-import Aihc.Lir.RegAlloc (operationReads, readCounts)
+import Aihc.Lir.RegAlloc (operationReads, readCounts, terminatorReads)
 import Aihc.Lir.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
 import Control.Applicative ((<|>))
+import Control.Monad (foldM, mfilter)
 import Data.Bits (popCount)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.List (foldl')
@@ -39,13 +44,18 @@ import Data.Text qualified as T
 simplifyFunction :: Function -> Function
 simplifyFunction function0 =
   let function1 = narrowExtendedCompares (eliminateCommonSubexpressions (simplifyMultiplications function0))
-      (function2, counts2) = eliminateDeadInstructions (readCounts function1) function1
-      (function3, counts3) = step duplicateInvariantLoads (function2, counts2)
-      (function4, counts4) = if sameObject function2 function3 then (function2, counts2) else eliminateDeadInstructions counts3 function3
+      !(!function2, counts2) = eliminateDeadInstructions (readCounts function1) function1
+      (threaded, threadedCounts) = step threadDecidedSwitches (function2, counts2)
+      !ordered = branchOnOrders threadedCounts threaded
+      !(!direct, directCounts)
+        | sameObject function2 ordered = (function2, counts2)
+        | otherwise = let reached = dropUnreachedBlocks ordered in eliminateDeadInstructions (readCounts reached) reached
+      (function3, counts3) = step duplicateInvariantLoads (direct, directCounts)
+      (function4, counts4) = if sameObject direct function3 then (direct, directCounts) else eliminateDeadInstructions counts3 function3
       (function5, counts5) = step splitConditionBranches (function4, counts4)
       (function6, counts6) = step simplifyBooleanBranches (function5, counts5)
       (function7, counts7) = step (const simplifyRotations) (function6, counts6)
-   in simplifyWidths counts7 function7
+   in sinkLoads (simplifyWidths counts7 function7)
   where
     -- The counts of the result are the counts in hand when the pass gives
     -- the function back, and are counted again otherwise, when a later
@@ -53,6 +63,202 @@ simplifyFunction function0 =
     step pass (function, counts) =
       let !function' = pass counts function
        in (function', if sameObject function function' then counts else readCounts function')
+
+-- | Move a load to the branch that reads its value.
+--
+-- A match loads all fields of a constructor, but often only one branch
+-- reads them. On the other branches, the load is not necessary, and the
+-- value keeps a register or a slot. When only one successor of a block
+-- needs the value, and the block is the only predecessor of that successor,
+-- the load goes to the start of the successor. It can go further down by the
+-- same rule.
+--
+-- A load does not go past an operation that can write memory or start a
+-- collection. The function is in static single assignment form, so the base
+-- of the address is defined at the new place.
+--
+-- A load from a stack allocation stays. The native back ends give a function
+-- a frame only in the blocks that call or that use a stack allocation. A read
+-- in one more block could give the function a frame for its full body.
+sinkLoads :: Function -> Function
+sinkLoads function
+  | null moves = function
+  | otherwise = function {functionBlocks = map rebuild blocks}
+  where
+    blocks = functionBlocks function
+    blockOf = Map.fromList [(blockLabel block, block) | block <- blocks]
+    successors = Map.map (Set.toList . Set.fromList . map targetLabel . terminatorTargets . blockTerminator) blockOf
+    predecessors = Map.fromListWith (<>) [(to, [from]) | (from, targets) <- Map.toList successors, to <- targets]
+    entry = map blockLabel (take 1 blocks)
+    -- The number of reads of each value in each block.
+    reads0 =
+      Map.fromListWith
+        (Map.unionWith (+))
+        [ (var, Map.singleton (blockLabel block) (1 :: Int))
+        | block <- blocks,
+          var <- concatMap (operationReads . instructionOperation) (blockInstructions block) <> terminatorReads (blockTerminator block)
+        ]
+    still = Set.fromList [blockLabel block | block <- blocks, not (any (isBarrier . instructionOperation) (blockInstructions block))]
+    -- The later instruction of a block moves first. Then the base of its
+    -- address can follow it, when the base is also a load.
+    (_, moves) = foldl' visit (reads0, []) [block | block <- reverse blocks, length (Map.findWithDefault [] (blockLabel block) successors) > 1]
+    visit state block =
+      foldl' (move (blockLabel block)) state (takeWhile (not . isBarrier . instructionOperation) (reverse (blockInstructions block)))
+    move from state@(reads', moved) instruction = case instruction of
+      Instruction [var] operation
+        | Just base <- sinkable operation,
+          Just readers <- Map.lookup var reads',
+          Map.notMember from readers,
+          Just to <- descend readers from ->
+            let leave = Map.update (\count -> if count > 1 then Just (count - 1) else Nothing) from
+                follow = Map.insertWith (+) to 1 . leave
+             in (foldr (Map.adjust follow) reads' base, (var, (to, instruction)) : moved)
+      _ -> state
+    -- The last block that the load can reach through a branch that needs it.
+    descend readers from = go Nothing from
+      where
+        needed = foldl' reach Set.empty (Map.keys readers)
+        reach seen label
+          | label == from || Set.member label seen = seen
+          | otherwise = foldl' reach (Set.insert label seen) (Map.findWithDefault [] label predecessors)
+        go found label = case Map.findWithDefault [] label successors of
+          targets
+            | [to] <- filter (`Set.member` needed) targets,
+              Map.lookup to predecessors == Just [label],
+              to `notElem` entry ->
+                let found' = if length targets > 1 then Just to else found
+                 in if Map.member to readers || Set.notMember to still then found' else go found' to
+          _ -> found
+    sinkable operation = case operation of
+      Load _ address _ -> baseOf address
+      LoadInvariant _ address _ -> baseOf address
+      _ -> Nothing
+    baseOf address = case addressBase address of
+      OperandVar var
+        | Set.member var stackAddresses -> Nothing
+        | otherwise -> Just [var]
+      _ -> Just []
+    stackAddresses = Set.fromList [var | block <- blocks, Instruction [var] (StackAlloc _ _) <- blockInstructions block]
+    isBarrier operation = case operation of
+      Call _ _ -> True
+      CallIndirect {} -> True
+      Store {} -> True
+      StoreAtomic {} -> True
+      LoadAtomic {} -> True
+      LoadDependent {} -> True
+      CompareSwap {} -> True
+      AtomicRmw {} -> True
+      Fence _ -> True
+      GlobalSet _ _ -> True
+      _ -> False
+    movedVars = Set.fromList (map fst moves)
+    -- The last moved load comes first, because a later load can read it.
+    arrivals = Map.fromListWith (flip (<>)) [(to, [instruction]) | (_, (to, instruction)) <- moves]
+    rebuild block =
+      block
+        { blockInstructions =
+            Map.findWithDefault [] (blockLabel block) arrivals
+              <> [instruction | instruction <- blockInstructions block, not (any (`Set.member` movedVars) (instructionResults instruction))]
+        }
+
+-- | Remove the code that a constant of the target switches off. A runtime
+-- unit tests a mask that is zero on some targets, such as the pointer tag
+-- bits, or a count that is zero. Without this pass, each such target keeps
+-- the test and the branch.
+--
+-- The pass changes only a function that has a mask of zero or of all bits,
+-- or a compare of two constants. It gives their values to their readers,
+-- makes a jump from a branch on a constant, drops the blocks that nothing
+-- reaches, and joins a block with the one block that jumps to it. The
+-- function is in SSA form, thus the substitution can cover the whole
+-- function.
+foldConstantMasks :: Function -> Function
+foldConstantMasks function
+  | not (any (any (trigger . instructionOperation) . blockInstructions) (functionBlocks function)) = function
+  | otherwise = clean (settle function)
+  where
+    trigger operation = case operation of
+      Binary And _ _ _ -> isJust (known operation)
+      Compare {} -> isJust (known operation)
+      _ -> False
+    known operation = case operation of
+      Binary And _ _ (OperandLiteral (LitInt 0)) -> Just (OperandLiteral (LitInt 0))
+      Binary And I64 value (OperandLiteral (LitInt mask))
+        | mask `mod` 2 ^ (64 :: Int) == 2 ^ (64 :: Int) - 1 -> Just value
+      Compare Eq ty (OperandLiteral (LitInt left)) (OperandLiteral (LitInt right)) -> Just (boolean (sameLiteral ty left right))
+      Compare Ne ty (OperandLiteral (LitInt left)) (OperandLiteral (LitInt right)) -> Just (boolean (not (sameLiteral ty left right)))
+      PtrAdd base (OperandLiteral (LitInt 0)) -> Just base
+      _ -> Nothing
+    -- One word has a signed and an unsigned literal, such as -1 and
+    -- 18446744073709551615 for an I64.
+    sameLiteral ty left right = (left - right) `mod` (2 ^ typeBits ty) == 0
+    boolean value = OperandLiteral (LitInt (if value then 1 else 0))
+    settle current
+      | Map.null values = current
+      | otherwise = settle current {functionBlocks = map (rewrite values) (functionBlocks current)}
+      where
+        -- A pointer that goes to an integer and back is the same pointer.
+        integers = Map.fromList [(result, value) | block <- functionBlocks current, Instruction [result] (PtrToInt value) <- blockInstructions block]
+        values =
+          Map.fromList
+            [ (result, value)
+            | block <- functionBlocks current,
+              Instruction [result] operation <- blockInstructions block,
+              Just value <- [known operation <|> roundTrip integers operation]
+            ]
+    roundTrip integers operation = case operation of
+      PtrFromInt (OperandVar word) -> Map.lookup word integers
+      _ -> Nothing
+    -- A value can name another folded value, thus the lookup repeats.
+    resolve values operand = case operand of
+      OperandVar var | Just value <- Map.lookup var values -> resolve values value
+      _ -> operand
+    rewrite values block =
+      block
+        { blockInstructions =
+            [ instruction {instructionOperation = mapOperation (resolve values) (instructionOperation instruction)}
+            | instruction <- blockInstructions block,
+              not (any (`Map.member` values) (instructionResults instruction))
+            ],
+          blockTerminator = jump (mapTerminator (resolve values) id Return (blockTerminator block))
+        }
+    jump terminator = case terminator of
+      Branch (OperandLiteral (LitInt value)) whenTrue whenFalse -> Jump (if value /= 0 then whenTrue else whenFalse)
+      _ -> terminator
+    clean current =
+      let reached = reach (functionBlocks current)
+          kept = current {functionBlocks = [block | block <- functionBlocks current, Set.member (blockLabel block) reached]}
+          joined = join kept
+       in fst (eliminateDeadInstructions (readCounts joined) joined)
+    -- Join a block with the one block that jumps to it. The later passes and
+    -- the backends see the condition of a branch only in its own block.
+    join current =
+      case [ (blockLabel block, target, next)
+           | block <- functionBlocks current,
+             Jump target <- [blockTerminator block],
+             targetLabel target /= blockLabel block,
+             next <- drop 1 (functionBlocks current),
+             blockLabel next == targetLabel target,
+             MonoidMap.get (blockLabel next) entries == 1,
+             length (blockParameters next) == length (targetArguments target)
+           ] of
+        [] -> current
+        (label, target, next) : _ ->
+          let arguments = Map.fromList (zip (map fst (blockParameters next)) (targetArguments target))
+              append block
+                | blockLabel block == label = block {blockInstructions = blockInstructions block <> blockInstructions next, blockTerminator = blockTerminator next}
+                | otherwise = block
+           in join current {functionBlocks = [rewrite arguments (append block) | block <- functionBlocks current, blockLabel block /= blockLabel next]}
+      where
+        entries = foldMap (\target -> MonoidMap.singleton (targetLabel target) (1 :: Sum Int)) (concatMap (terminatorTargets . blockTerminator) (functionBlocks current))
+    reach [] = Set.empty
+    reach blocks@(entry : _) = go Set.empty [blockLabel entry]
+      where
+        targets = Map.fromList [(blockLabel block, map targetLabel (terminatorTargets (blockTerminator block))) | block <- blocks]
+        go seen [] = seen
+        go seen (label : rest)
+          | Set.member label seen = go seen rest
+          | otherwise = go (Set.insert label seen) (Map.findWithDefault [] label targets <> rest)
 
 -- | Drop each instruction whose results nothing reads and whose operation
 -- has no effect. The result has the counts of the reads that stay. A drop
@@ -278,6 +484,197 @@ splitConditionBranches uses function
       CallIndirect {} -> True
       _ -> False
     tshow = T.pack . show
+
+-- | Send a jump that decides the switch of its destination straight to the
+-- destination of the switch. The block of the switch holds only a few
+-- compares of its parameters, and nothing after it reads their results. The
+-- jump gives a constant for each parameter that the block reads. The inline
+-- comparison of two byte arrays gives this shape: each of its ends knows the
+-- order, and the code after it tests the order again.
+--
+-- A jump can also give a choice between two constants. When each of them
+-- decides the switch, the jump becomes a branch on the condition of the
+-- choice.
+--
+-- The pass looks at each jump one time, and it does not look at the new
+-- jump again. Thus it ends, also when the block is the head of a loop. The
+-- block has no effect, no call, and no collection. Thus a jump past it
+-- leaves out only the compares.
+threadDecidedSwitches :: MonoidMap Var (Sum Int) -> Function -> Function
+threadDecidedSwitches uses function
+  | Map.null deciders = function
+  | not (any (isJust . threadBlock) blocks) = function
+  | otherwise = function {functionBlocks = map (\block -> fromMaybe block (threadBlock block)) blocks}
+  where
+    blocks = functionBlocks function
+    deciders = Map.fromList [(blockLabel block, block) | block <- drop 1 blocks, decides block]
+    decides block =
+      case blockTerminator block of
+        Switch I64 (OperandVar _) _ (Just _) ->
+          not (blockCold block)
+            && not (null (blockParameters block))
+            && all (foldable . instructionOperation) (blockInstructions block)
+            && all local (map fst (blockParameters block) <> concatMap instructionResults (blockInstructions block))
+          where
+            local var = MonoidMap.get var uses == MonoidMap.get var reads'
+            reads' = readCounts function {functionBlocks = [block]}
+        _ -> False
+    foldable operation = case operation of
+      Compare op I64 _ _ -> op `elem` [Eq, Ne, LtS, GtS]
+      Convert ZExt I1 _ I64 -> True
+      Binary Sub I64 _ _ -> True
+      _ -> False
+    threadBlock block =
+      case blockTerminator block of
+        Jump target
+          | Just chosen <- thread target -> Just block {blockTerminator = Jump chosen}
+          | Instruction [choice] (Select _ condition whenTrue whenFalse) : before <- reverse (blockInstructions block),
+            MonoidMap.get choice uses == 1,
+            Just chosenTrue <- thread (give choice whenTrue target),
+            Just chosenFalse <- thread (give choice whenFalse target) ->
+              Just block {blockInstructions = reverse before, blockTerminator = Branch condition chosenTrue chosenFalse}
+        Branch condition whenTrue whenFalse
+          | isJust (thread whenTrue) || isJust (thread whenFalse) ->
+              Just block {blockTerminator = Branch condition (fromMaybe whenTrue (thread whenTrue)) (fromMaybe whenFalse (thread whenFalse))}
+        _ -> Nothing
+    give var value target = target {targetArguments = [if argument == OperandVar var then value else argument | argument <- targetArguments target]}
+    thread target = do
+      block <- Map.lookup (targetLabel target) deciders
+      let arguments = Map.fromList (zip (map fst (blockParameters block)) (targetArguments target))
+      known <- foldM evaluate arguments (blockInstructions block)
+      case blockTerminator block of
+        Switch _ scrutinee cases (Just fallback) -> do
+          value <- constant known scrutinee
+          chosen <- decide value cases fallback
+          Just chosen {targetArguments = map (resolve known) (targetArguments chosen)}
+        _ -> Nothing
+    evaluate known instruction =
+      case instruction of
+        Instruction [result] operation -> do
+          value <- case operation of
+            Compare op _ left right -> compareConstants op <$> constant known left <*> constant known right
+            -- A true Boolean can also have the spelling -1.
+            Convert _ _ operand _ -> mfilter (`elem` [0, 1]) (constant known operand)
+            Binary _ _ left right -> (-) <$> constant known left <*> constant known right
+            _ -> Nothing
+          Just (Map.insert result (OperandLiteral (LitInt value)) known)
+        _ -> Nothing
+    compareConstants op left right = case op of
+      Eq -> toInteger (fromEnum (left == right))
+      Ne -> toInteger (fromEnum (left /= right))
+      LtS -> toInteger (fromEnum (left < right))
+      _ -> toInteger (fromEnum (left > right))
+    resolve known operand = case operand of
+      OperandVar var -> Map.findWithDefault operand var known
+      OperandLiteral _ -> operand
+    -- Only a value that is the same as a signed and as an unsigned word, or
+    -- a small negative one, thus its spelling is its value.
+    constant known operand = case resolve known operand of
+      OperandLiteral (LitInt value) | value >= -(2 ^ (31 :: Int)), value < 2 ^ (31 :: Int) -> Just value
+      _ -> Nothing
+
+-- | Drop each block that no path from the entry reaches. A pass that changes
+-- the destination of a jump can leave such a block. It costs code, and LLVM
+-- refuses one that has parameters.
+dropUnreachedBlocks :: Function -> Function
+dropUnreachedBlocks function =
+  function {functionBlocks = filter ((`Set.member` reached) . blockLabel) blocks}
+  where
+    blocks = functionBlocks function
+    destinations = Map.fromList [(blockLabel block, map targetLabel (terminatorTargets (blockTerminator block))) | block <- blocks]
+    reached = visit Set.empty (map blockLabel (take 1 blocks))
+    visit seen labels = case labels of
+      [] -> seen
+      label : rest
+        | Set.member label seen -> visit seen rest
+        | otherwise -> visit (Set.insert label seen) (Map.findWithDefault [] label destinations <> rest)
+
+-- | The destination of a switch for a value. A case on a symbol, or on a
+-- value with more than one spelling, gives no answer.
+decide :: Integer -> [SwitchCase] -> Target -> Maybe Target
+decide value cases fallback = do
+  targets <- traverse literalCase cases
+  Just (fromMaybe fallback (lookup value targets))
+  where
+    literalCase switchCase = case switchCase of
+      SwitchCase literal target | literal >= -(2 ^ (31 :: Int)), literal < 2 ^ (31 :: Int) -> Just (literal, target)
+      _ -> Nothing
+
+-- | Make branches from a switch on the order of two values. The order is
+-- minus one, zero, or one, as the difference of two Booleans. The branches
+-- test the two values directly, so the order itself is not necessary.
+--
+-- The two compares have the same integer or pointer type, the same
+-- signedness, and the same operands in the same sequence. A compare of
+-- floating values stays as it is, because a NaN is not less, equal, or
+-- greater.
+--
+-- The test for less comes first and the test for greater comes second. Equal
+-- comes last, because a search in a tree finds it at most one time. When less
+-- and greater have the same destination, one test for equal is sufficient.
+branchOnOrders :: MonoidMap Var (Sum Int) -> Function -> Function
+branchOnOrders uses function
+  | all (isNothing . order) blocks = function
+  | otherwise = function {functionBlocks = concatMap expand blocks}
+  where
+    blocks = functionBlocks function
+    labels = Set.fromList (map blockLabel blocks)
+    useOnce var = MonoidMap.get var uses == 1
+    order block =
+      case blockTerminator block of
+        Switch I64 (OperandVar scrutinee) cases (Just fallback)
+          | Instruction [difference] (Binary Sub I64 (OperandVar greaterWord) (OperandVar lessWord)) : before <- reverse (blockInstructions block),
+            difference == scrutinee,
+            useOnce difference,
+            Just (Convert ZExt I1 (OperandVar greater) I64, before1) <- takeDefinition greaterWord before,
+            Just (Convert ZExt I1 (OperandVar less) I64, before2) <- takeDefinition lessWord before1,
+            Just (Compare greaterOp ty left right, before3) <- takeDefinition greater before2,
+            Just (Compare lessOp ty' left' right', before4) <- takeDefinition less before3,
+            (lessOp, greaterOp) `elem` [(LtS, GtS), (LtU, GtU)],
+            (ty, left, right) == (ty', left', right'),
+            Just [whenLess, whenEqual, whenGreater] <- traverse (\value -> decide value cases fallback) [-1, 0, 1] ->
+              Just (reverse before4, \op -> Compare op ty left right, (less, lessOp), (greater, greaterOp), (whenLess, whenEqual, whenGreater))
+        _ -> Nothing
+    -- The one definition of a value that has one read, and the other
+    -- instructions.
+    takeDefinition var instructions
+      | useOnce var =
+          case break ((== [var]) . instructionResults) instructions of
+            (later, Instruction _ operation : earlier) -> Just (operation, later <> earlier)
+            _ -> Nothing
+      | otherwise = Nothing
+    -- The two Booleans of the order give their names to the new ones.
+    expand block =
+      case order block of
+        Nothing -> [block]
+        Just (code, test, (less, lessOp), (greater, greaterOp), (whenLess, whenEqual, whenGreater))
+          | whenLess == whenGreater -> [branch Eq whenEqual whenLess]
+          | whenEqual == whenGreater -> [branch lessOp whenLess whenEqual]
+          | whenLess == whenEqual -> [branch greaterOp whenGreater whenLess]
+          | otherwise ->
+              [ branch lessOp whenLess (Target next []),
+                Block
+                  { blockLabel = next,
+                    blockParameters = [],
+                    blockInstructions = [Instruction [greater] (test greaterOp)],
+                    blockTerminator = Branch (OperandVar greater) whenGreater whenEqual,
+                    blockCold = blockCold block
+                  }
+              ]
+          where
+            next = freshLabel (blockLabel block)
+            branch op whenTrue whenFalse =
+              block
+                { blockInstructions = code <> [Instruction [less] (test op)],
+                  blockTerminator = Branch (OperandVar less) whenTrue whenFalse
+                }
+    freshLabel (Label base) = search (0 :: Int)
+      where
+        search n
+          | Set.member candidate labels = search (n + 1)
+          | otherwise = candidate
+          where
+            candidate = Label (base <> "$order" <> T.pack (show n))
 
 -- | A zero extension from i1 can only produce zero or one.
 -- Keep the extension if another instruction or an edge argument reads it.
