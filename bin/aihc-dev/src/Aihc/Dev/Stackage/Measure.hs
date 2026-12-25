@@ -556,11 +556,12 @@ typecheckStep context clock below unit exports resolved = do
           unitTypes = [Map.findWithDefault emptyTcInterface name ownInterfaces | name <- unitNames]
           providers = Set.union (interfaceInstanceProviders ownInstances) instanceProviders
           origins = Set.toAscList (Set.fromList [(origin, name) | (name, origin) <- map reachOrigin reaches])
+          bootNames = [name | (name, _) <- Map.keys bootFacts, name `notElem` unitNames]
           factsFile = contextDirectory context </> unitFactsPath unit
           own = [((name, packageId package), moduleFacts types) | (name, types) <- zip unitNames unitTypes]
-      zipWithM_ (writeTypeArtifact base (\source -> contextDirectory context </> sourceModuleDirectory source </> "type.cbor") origins unitNames) sources unitTypes
+      zipWithM_ (writeTypeArtifact base (\source -> contextDirectory context </> sourceModuleDirectory source </> "type.cbor") origins bootNames unitNames) sources unitTypes
       createDirectoryIfMissing True (takeDirectory factsFile)
-      BL.writeFile factsFile (fst (encodeTypeArtifactParts (TypeArtifact "$unit" (Map.fromList [(name, Set.toAscList providers) | name <- unitNames]) [] [] base ownInstances)))
+      BL.writeFile factsFile (fst (encodeTypeArtifactParts (TypeArtifact "$unit" (Map.fromList [(name, Set.toAscList providers) | name <- unitNames]) [] [] [] base ownInstances)))
       Right
         <$> evaluate
           UnitFacts
