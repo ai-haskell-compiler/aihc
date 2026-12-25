@@ -27,7 +27,7 @@ annotated:
   local :: Set '[TList '[Bool]] -> Int
   local (Ext (TCons te _)) = again Int
     where again n = use te n
-                    └─ error: couldn't match Int with a
+                    └─ error: couldn't match Int with Bool
   top = \s -> case s of TCons te _ -> use te Int
                                       └─ error: couldn't match Int with a
 extensions: [GADTs, DataKinds, KindSignatures, PolyKinds, StarIsType]
@@ -49,4 +49,4 @@ modules:
     where again n = use te n
   top = \s -> case s of TCons te _ -> use te Int
 status: pass
-reason: Each binding needs the false equality Term a ~ Term Int. The error names only the part that fails, a ~ Int, also when the equality waited for a given before it failed. The binding top has no signature, and its false equality gets its error at the top level.
+reason: Each binding needs the false equality Term a ~ Term Int. The error names only the part that fails, a ~ Int, also when the equality waited for a given before it failed. In local, the givens change a to Bool, so the error names Bool. The binding top has no signature, and its false equality gets its error at the top level.

@@ -46,11 +46,11 @@ import Aihc.Tc.Solve.FunDep (dependencyEqualities, improveEntailedEquality, impr
 import Aihc.Tc.Solve.InertSet (InertSet (..), addInertDict, addInertEq, emptyInertSet)
 import Aihc.Tc.Solve.Injective (improveInjectivity)
 import Aihc.Tc.Solve.Interact (improveSharedFamilyApplications)
-import Aihc.Tc.Solve.NormalForm (rewritePredicateWithRules)
+import Aihc.Tc.Solve.NormalForm (differentConstructors, givenNormalRules, normalForm, rewritePredicateWithRules, unfoldBreakers)
 import Aihc.Tc.Solve.Worklist
 import Aihc.Tc.Types (Pred (..), TcKinds, TcType (..), TyVarId, Unique, isUnknownConstraint, samePred, sameTyVar, sameType, tvKind, tvName, typeMentionsMeta)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
-import Control.Monad (filterM, forM_, unless, when)
+import Control.Monad (filterM, forM_, unless, when, (<=<))
 import Data.List (nub, partition)
 import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
@@ -1053,12 +1053,17 @@ reportEqError wholeCt = do
 -- prove @a ~ Int@. If each part has a solution, the result is the whole
 -- equality. The state goes back after the search, so the search solves
 -- nothing.
+--
+-- If the givens change this part to two types with different constructors,
+-- the error names these types. With the given @a ~ Bool@, the part @a ~
+-- Int@ gives @Bool ~ Int@.
 failingPart :: Ct -> TcM Ct
 failingPart wholeCt = do
   before <- saveTcSnapshot
   part <- search wholeCt
+  constructors <- traverse search =<< rewrittenPart part
   restoreTcSnapshot before
-  pure part
+  pure (fromMaybe part (constructors >>= clash))
   where
     search ct = case ctPred ct of
       EqPred rawLeft rawRight -> do
@@ -1075,6 +1080,23 @@ failingPart wholeCt = do
       case result of
         EqError _ -> search part
         _ -> firstFailing ct rest
+    clash ct = case ctPred ct of
+      EqPred left right | differentConstructors left right -> Just ct
+      _ -> Nothing
+    rewrittenPart ct = case ctPred ct of
+      EqPred left right -> do
+        kept <- mapM (zonkPred . ctPred) (ctBranchGivens ct)
+        givens <- (<> kept) <$> getGivenPredicates
+        rules <- givenNormalRules =<< mapM zonkPred givens
+        context <- currentKindContext
+        let normal equalities = fmap (fmap fst) . normalForm context equalities <=< unfoldBreakers equalities <=< zonkType
+        case rules of
+          Nothing -> pure Nothing
+          Just equalities -> do
+            left' <- normal equalities left
+            right' <- normal equalities right
+            pure ((\newLeft newRight -> ct {ctPred = EqPred newLeft newRight}) <$> left' <*> right')
+      _ -> pure Nothing
 
 -- | A stuck dictionary wanted that mentions no skolem of the implication
 -- can still be solved by the enclosing scope when it or one of its givens
