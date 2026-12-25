@@ -340,7 +340,7 @@ hostBackendTarget = maybe (assertFailure "the host has a native aihc backend") p
 -- | The POSIX widths @aihc-base@ assumes are the widths the platform's own
 -- headers give.
 --
--- @System.Posix.Types.Repr@ states, per platform, how wide each POSIX type is
+-- @GHC.Internal.System.Posix.Types.Repr@ states, per platform, how wide each POSIX type is
 -- and whether it is signed. A Haskell module cannot ask the C headers, so
 -- those numbers are written by hand, and a wrong one is silent: the FFI
 -- passes the wrong number of bytes and a program misreads a @stat@ buffer
@@ -365,7 +365,7 @@ test_posixTypeWidths = do
   -- to the library, and a nix build hands each its own store path.
   baseRoot <- packageSourceRoot "AIHC_BASE_SRC" "aihc-base"
   let platformDirectory = posixWidthModuleDirectory
-  widths <- readPosixTypeWidths (baseRoot </> platformDirectory </> "System" </> "Posix" </> "Types" </> "Repr.hs")
+  widths <- readPosixTypeWidths (baseRoot </> platformDirectory </> "GHC" </> "Internal" </> "System" </> "Posix" </> "Types" </> "Repr.hs")
   assertEqual "every POSIX alias has a width" (sort (map fst posixTypeCNames)) (sort (map fst widths))
   (compiler, targetArguments) <- backendCompiler target
   withTempDir "aihc-posix-type-widths" $ \directory -> do
@@ -378,7 +378,7 @@ test_posixTypeWidths = do
 -- | The @errno@ numbers @aihc-base@ states for this platform are the numbers
 -- the platform's own @errno.h@ gives.
 --
--- @Foreign.C.Error.Repr@ states them per platform for the same reason the
+-- @GHC.Internal.Foreign.C.Error.Repr@ states them per platform for the same reason the
 -- widths above are stated per platform, and a wrong number is silent in the
 -- worst way: an operation that failed with one error is reported as another.
 --
@@ -393,7 +393,7 @@ test_errnoNumbers = do
     Nothing -> assertFailure "the errno numbers are stated for a host aihc has a target for"
   baseRoot <- packageSourceRoot "AIHC_BASE_SRC" "aihc-base"
   let platformDirectory = posixWidthModuleDirectory
-  numbers <- readErrnoNumbers (baseRoot </> platformDirectory </> "Foreign" </> "C" </> "Error" </> "Repr.hs")
+  numbers <- readErrnoNumbers (baseRoot </> platformDirectory </> "GHC" </> "Internal" </> "Foreign" </> "C" </> "Error" </> "Repr.hs")
   assertBool "the platform module states errno numbers" (not (null numbers))
   (compiler, targetArguments) <- backendCompiler target
   withTempDir "aihc-errno-numbers" $ \directory -> do
@@ -436,7 +436,7 @@ renderErrnoAssertions numbers =
 -- | The @sigset_t@ size @aihc-base@ assumes is the size the platform's own
 -- headers give.
 --
--- @System.Posix.Internals.Repr@ states it per platform for the same reason
+-- @GHC.Internal.System.Posix.Internals.Repr@ states it per platform for the same reason
 -- the widths above are stated per platform, and a wrong number is just as
 -- silent: a caller allocates a buffer of it and hands the buffer to
 -- @sigprocmask@, which writes the size the platform really uses.
@@ -451,7 +451,7 @@ test_sigsetSize = do
     Nothing -> assertFailure "the sigset_t size is stated for a host aihc has a target for"
   baseRoot <- packageSourceRoot "AIHC_BASE_SRC" "aihc-base"
   let platformDirectory = posixWidthModuleDirectory
-  size <- readSigsetSize (baseRoot </> platformDirectory </> "System" </> "Posix" </> "Internals" </> "Repr.hs")
+  size <- readSigsetSize (baseRoot </> platformDirectory </> "GHC" </> "Internal" </> "System" </> "Posix" </> "Internals" </> "Repr.hs")
   (compiler, targetArguments) <- backendCompiler target
   withTempDir "aihc-sigset-size" $ \directory -> do
     let source = directory </> "sigset.c"
@@ -479,7 +479,7 @@ readSigsetSize path = do
     [size] -> pure (read size)
     _ -> assertFailure ("cannot read the sigset_t size out of " <> path)
 
--- | The C type each alias of @System.Posix.Types.Repr@ stands for.
+-- | The C type each alias of @GHC.Internal.System.Posix.Types.Repr@ stands for.
 posixTypeCNames :: [(String, String)]
 posixTypeCNames =
   [ ("CBlkCntRep", "blkcnt_t"),

@@ -17,18 +17,18 @@ module GHC.Internal.IO.FD
   )
 where
 
+import GHC.Internal.Bits (complement, (.&.), (.|.))
 import GHC.Internal.Data.Bool (Bool (..), (||))
 import GHC.Internal.Data.Either (Either (..))
 import GHC.Internal.Data.Maybe (Maybe (..))
+import GHC.Internal.Enum (Bounded (..))
 import GHC.Internal.Foreign.C.Error (Errno (..), eINVAL, eIO, errnoToIOError, throwErrnoIfMinus1Retry, throwErrnoIfMinus1Retry_)
 import GHC.Internal.Foreign.C.Types (CInt (..))
-import GHC.Internal.Bits (complement, (.&.), (.|.))
-import GHC.Internal.Enum (Bounded (..))
 import GHC.Internal.IO (FilePath, IO (..))
 import GHC.Internal.IO.Buffer (newByteBuffer)
 import GHC.Internal.IO.BufferedIO (readBuf, readBufNonBlocking, writeBuf, writeBufNonBlocking)
-import GHC.IO.FD.Duplicate (descriptorDup, descriptorDup2)
-import GHC.IO.FD.Position (descriptorSeek, descriptorSeekable, descriptorSetSize, descriptorSize)
+import GHC.Internal.IO.FD.Duplicate (descriptorDup, descriptorDup2)
+import GHC.Internal.IO.FD.Position (descriptorSeek, descriptorSeekable, descriptorSetSize, descriptorSize)
 import GHC.Internal.IO.IOMode (IOMode (..))
 import GHC.Internal.IO.Runtime
   ( IOHandle,
@@ -51,20 +51,20 @@ import GHC.Internal.IO.Runtime
     submitWrite,
     takeResult,
   )
-import GHC.Internal.IO.Runtime.Open (openUtf8FilePath)
-import GHC.Internal.IO.Unsafe (unsafePerformIO)
-import GHC.Internal.Int (Int (..))
 import GHC.Internal.Base (Monad (..), String)
 import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.IO.Runtime.Open (openUtf8FilePath)
 import GHC.Internal.IO.Types (BufferedIO (..), IODevice (..), IODeviceType (..), IOErrorType (..), IOException (..), RawIO (..), SeekMode (..), ioError, ioe_unsupportedOperation)
+import GHC.Internal.IO.Unsafe (unsafePerformIO)
+import GHC.Internal.Int (Int (..))
 import GHC.Internal.Integer (Integer (..))
 import GHC.Internal.Num (Num (..))
-import GHC.Prim (Addr#)
 import GHC.Internal.Ptr (Ptr (..))
 import GHC.Internal.Real (fromIntegral, toInteger)
 import GHC.Internal.Show (Show (..), showString)
-import GHC.Internal.Word (Word8)
 import GHC.Internal.System.Posix.Types (CDev, CIno)
+import GHC.Internal.Word (Word8)
+import GHC.Prim (Addr#)
 
 -- | A runtime IO resource. The flag records an explicit non-blocking mode request.
 -- The runtime can also set the OS flag before an IO request.
