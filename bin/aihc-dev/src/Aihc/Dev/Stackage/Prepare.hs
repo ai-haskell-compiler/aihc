@@ -43,6 +43,7 @@ import Aihc.Cli.Install
 import Aihc.Cli.PackageManifest (PackageManifest (..))
 import Aihc.Cli.Store (defaultStoreRoot)
 import Aihc.Dev.Stackage.Corpus
+import Aihc.Dev.Stackage.Queue (runBuilds)
 import Aihc.Dev.Stackage.Snapshot
 import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Package (PackageName, mkPackageName, packageNameOf, parsePackageDescription, parseVersionString, showVersion, unFlagAssignment, unFlagName, unPackageName)
@@ -72,6 +73,7 @@ import Aihc.Th.Quote (moduleHasQuote)
 import Aihc.Th.Splices (moduleHasTypedSplice, moduleSplices)
 import Control.Concurrent.Async (forConcurrently)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
+import Control.Concurrent.STM (atomically, newTVarIO, readTVar, writeTVar)
 import Control.DeepSeq (force)
 import Control.Exception (SomeAsyncException, SomeException, bracket_, displayException, evaluate, fromException, onException, throwIO, try)
 import Control.Monad (filterM, forM, forM_, unless, void, when)
@@ -110,6 +112,8 @@ data PrepareOptions = PrepareOptions
     prepareCompiler :: !FilePath,
     -- | The most time to flatten one package, in seconds.
     prepareFlattenSeconds :: !Int,
+    -- | The number of packages to flatten at once.
+    prepareFlattenJobs :: !Int,
     -- | Try the failures of an earlier preparation again.
     prepareRetry :: !Bool
   }
@@ -298,9 +302,24 @@ prepareCorpus options paths snapshot = do
     let hidden = "--allow-hidden-names" `isInfixOf` help
     unless hidden $ progress "  The compiler has no option --allow-hidden-names. The packages whose splices use a hidden name are not flat."
     progress ("Flatten " <> show (length pending) <> " packages with splices")
-    forM_ (zip [1 :: Int ..] pending) $ \(index, (plan, package)) -> do
-      written <- flattenPackage options hidden paths (constraintsFor (plannedPackageName plan)) (corpusIdentity package) (either (const Nothing) patchesOf (sources Map.! plannedPackageName plan))
-      progress ("  " <> show index <> "/" <> show (length pending) <> " " <> T.unpack (corpusIdentity package) <> ": " <> if written then "flat" else "failed")
+    complete <- newTVarIO (0 :: Int)
+    let needs plan = Map.findWithDefault Set.empty (plannedPackageName plan) closures
+        report package written = do
+          index <- atomically $ do
+            index <- (+ 1) <$> readTVar complete
+            index <$ writeTVar complete index
+          progress ("  " <> show index <> "/" <> show (length pending) <> " " <> T.unpack (corpusIdentity package) <> ": " <> if written then "flat" else "failed")
+    -- A result of an earlier preparation compiles nothing. Thus it takes no
+    -- part in the queue, and it does not tell what the store has.
+    work <- fmap concat . forM pending $ \(plan, package) -> do
+      let digest = either (const Nothing) patchesOf (sources Map.! plannedPackageName plan)
+      earlier <- flattenedBefore options paths (corpusIdentity package) digest
+      case earlier of
+        Just written -> [] <$ report package written
+        Nothing -> pure [(needs plan, (plan, package, digest))]
+    runBuilds (prepareFlattenJobs options) work $ \(plan, package, digest) -> do
+      written <- flattenPackage options hidden paths (constraintsFor (plannedPackageName plan)) (corpusIdentity package) digest
+      written <$ report package written
     -- A flat package changes its own text. Its hidden names change the text
     -- of the packages below it.
     void (replaceCorpus paths writeCorpus)
@@ -607,64 +626,78 @@ moduleNameOfFile path =
   where
     capital part = any isUpper (take 1 part)
 
--- | Run @aihc flatten@ for a package. The compiler can write the names
--- that no module exports when the flag is true. The result is whether the flat
--- package is there. A package that failed before with the same patches is not
--- tried again.
-flattenPackage :: PrepareOptions -> Bool -> StatePaths -> [String] -> Text -> Maybe String -> IO Bool
-flattenPackage options hidden paths constraints package patches = do
-  createDirectoryIfMissing True (takeDirectory logPath)
+-- | The result of an earlier preparation for a package with the same
+-- patches: whether the flat package is there. The result is nothing if the
+-- preparation must flatten the package now.
+flattenedBefore :: PrepareOptions -> StatePaths -> Text -> Maybe String -> IO (Maybe Bool)
+flattenedBefore options paths package patches = do
   done <- hasFlatText options paths package patches
   failed <- doesFileExist failedPath
   failedBefore <- if failed then (patchRecord patches `elem`) . T.lines <$> readText failedPath else pure False
-  if
-    | done -> pure True
-    | failedBefore && not (prepareRetry options) -> pure False
-    | otherwise -> do
-        partial <- doesDirectoryExist partialOutput
-        when partial (removeDirectoryRecursive partialOutput)
-        when failed (removeFile failedPath)
-        code <- withFile logPath WriteMode $ \logHandle -> do
-          -- Some packages use all the memory. The limit protects the machine.
-          (_, _, _, process) <-
-            createProcess
-              (proc (prepareCompiler options) (["flatten", "-w", "-O0", "--ignore-project", "--unsafe-allow-known-bad-libraries", "-o", partialOutput] <> ["--allow-hidden-names" | hidden] <> [identity, "--target", renderNativeTarget (prepareTarget options)] <> concat [["--constraint", constraint] | constraint <- constraints] <> ["+RTS", "-M8G", "-RTS"]))
-                { -- This directory has no directory with the name of a package.
-                  cwd = Just (takeDirectory logPath),
-                  std_in = NoStream,
-                  std_out = UseHandle logHandle,
-                  std_err = UseHandle logHandle,
-                  create_group = True
-                }
-          group <- getPid process
-          -- A wait for the process stops all threads, thus this is a poll.
-          started <- getMonotonicTime
-          let poll = do
-                exit <- getProcessExitCode process
-                now <- getMonotonicTime
-                if isJust exit || now - started > fromIntegral (prepareFlattenSeconds options)
-                  then pure exit
-                  else threadDelay 100000 >> poll
-          let kill = forM_ group (attempt . signalProcessGroup sigKILL) >> waitForProcess process
-          finished <- poll `onException` kill
-          if isJust finished
-            then pure finished
-            else do
-              -- The process can end before the signal. Then its result counts.
-              last' <- kill
-              pure (if last' == ExitSuccess then Just last' else Nothing)
-        written <- doesDirectoryExist partialOutput
-        if code == Just ExitSuccess && written
-          then do
-            writeText (partialOutput </> flatRecord) (patchRecord patches <> "\n")
-            -- The old text is from different patches.
-            old <- doesDirectoryExist output
-            when old (removeDirectoryRecursive output)
-            True <$ renameDirectory partialOutput output
-          else False <$ writeText failedPath ((if isJust code then "failed\n" else "timeout\n") <> patchRecord patches <> "\n")
+  pure $
+    if
+      | done -> Just True
+      | failedBefore && not (prepareRetry options) -> Just False
+      | otherwise -> Nothing
+  where
+    failedPath = flattenFailedPath paths package
+
+-- | The file that records that @aihc flatten@ failed for a package.
+flattenFailedPath :: StatePaths -> Text -> FilePath
+flattenFailedPath paths package = stateFlat paths </> "logs" </> takeFileName (T.unpack package) <> ".failed"
+
+-- | Run @aihc flatten@ for a package. The compiler can write the names
+-- that no module exports when the flag is true. The result is whether the flat
+-- package is there. Calls for different packages can run at once.
+flattenPackage :: PrepareOptions -> Bool -> StatePaths -> [String] -> Text -> Maybe String -> IO Bool
+flattenPackage options hidden paths constraints package patches = do
+  createDirectoryIfMissing True (takeDirectory logPath)
+  createDirectoryIfMissing True (takeDirectory partialOutput)
+  failed <- doesFileExist failedPath
+  partial <- doesDirectoryExist partialOutput
+  when partial (removeDirectoryRecursive partialOutput)
+  when failed (removeFile failedPath)
+  code <- withFile logPath WriteMode $ \logHandle -> do
+    -- Some packages use all the memory. The limit protects the machine.
+    (_, _, _, process) <-
+      createProcess
+        (proc (prepareCompiler options) (["flatten", "-w", "-O0", "--ignore-project", "--unsafe-allow-known-bad-libraries", "-o", partialOutput] <> ["--allow-hidden-names" | hidden] <> [identity, "--target", renderNativeTarget (prepareTarget options)] <> concat [["--constraint", constraint] | constraint <- constraints] <> ["+RTS", "-M8G", "-RTS"]))
+          { -- This directory has no directory with the name of a package.
+            cwd = Just (takeDirectory logPath),
+            std_in = NoStream,
+            std_out = UseHandle logHandle,
+            std_err = UseHandle logHandle,
+            create_group = True
+          }
+    group <- getPid process
+    -- A wait for the process stops all threads, thus this is a poll.
+    started <- getMonotonicTime
+    let poll = do
+          exit <- getProcessExitCode process
+          now <- getMonotonicTime
+          if isJust exit || now - started > fromIntegral (prepareFlattenSeconds options)
+            then pure exit
+            else threadDelay 100000 >> poll
+    let kill = forM_ group (attempt . signalProcessGroup sigKILL) >> waitForProcess process
+    finished <- poll `onException` kill
+    if isJust finished
+      then pure finished
+      else do
+        -- The process can end before the signal. Then its result counts.
+        last' <- kill
+        pure (if last' == ExitSuccess then Just last' else Nothing)
+  written <- doesDirectoryExist partialOutput
+  if code == Just ExitSuccess && written
+    then do
+      writeText (partialOutput </> flatRecord) (patchRecord patches <> "\n")
+      -- The old text is from different patches.
+      old <- doesDirectoryExist output
+      when old (removeDirectoryRecursive output)
+      True <$ renameDirectory partialOutput output
+    else False <$ writeText failedPath ((if isJust code then "failed\n" else "timeout\n") <> patchRecord patches <> "\n")
   where
     identity = T.unpack package
     output = stateFlat paths </> identity
-    partialOutput = stateFlat paths </> ".partial"
+    partialOutput = stateFlat paths </> ".partial" </> identity
     logPath = stateFlat paths </> "logs" </> takeFileName identity <> ".log"
-    failedPath = stateFlat paths </> "logs" </> takeFileName identity <> ".failed"
+    failedPath = flattenFailedPath paths package

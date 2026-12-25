@@ -49,6 +49,7 @@ executable aihc-dev
     Aihc.Dev.Stackage.Corpus
     Aihc.Dev.Stackage.Measure
     Aihc.Dev.Stackage.Prepare
+    Aihc.Dev.Stackage.Queue
     Aihc.Dev.Stackage.Report
     Aihc.Dev.Stackage.Snapshot
     Aihc.Dev.Ticky
@@ -135,6 +136,7 @@ test-suite spec
     Aihc.Dev.Stackage.Corpus
     Aihc.Dev.Stackage.Measure
     Aihc.Dev.Stackage.Prepare
+    Aihc.Dev.Stackage.Queue
     Aihc.Dev.Stackage.Report
     Aihc.Dev.Stackage.Snapshot
     Aihc.Dev.Ticky
