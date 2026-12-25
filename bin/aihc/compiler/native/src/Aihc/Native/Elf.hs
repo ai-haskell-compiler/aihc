@@ -286,8 +286,8 @@ maximumPieces = reservedSectionIndex - 1
 reservedSectionIndex :: Int
 reservedSectionIndex = 0xff00
 
--- | Divide each image section at the offsets of its defined symbols that
--- start an atom.
+-- | Divide each image section at the atoms of its defined symbols. An inner
+-- symbol starts no atom.
 splitSections :: Image -> [BL.ByteString] -> [Piece]
 splitSections image payloads =
   concat
@@ -300,7 +300,7 @@ splitSections image payloads =
   where
     starts =
       MonoidMap.fromList
-        [(role, Set.singleton (symbolOffset symbol)) | symbol <- imageSymbols image, not (symbolInner symbol), Just role <- [symbolSection symbol]]
+        [(role, Set.singleton (symbolOffset symbol - symbolTag symbol)) | symbol <- imageSymbols image, not (symbolInner symbol), Just role <- [symbolSection symbol]]
     total = sum [Set.size offsets | (_, offsets) <- MonoidMap.toList starts]
     -- Each image section can add one start at its offset zero. Each image
     -- section also rounds its count of pieces up. The limit leaves space
