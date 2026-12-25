@@ -164,7 +164,7 @@ reachDigest reach index =
         <> chosen (indexValues index) (unitReachedValues reach)
         <> chosen (indexValues index) (unitReachedStore reach)
         <> chosen (indexFacts index) (unitReachedStore reach)
-    chosen parts names = foldMap fold (MonoidMap.intersectionWith (flip MonoidMap.nullifyKeysNotIn) parts names)
+    chosen parts names = foldMap fold (MonoidMap.intersectionWith MonoidMap.nullifyKeysNotIn names parts)
 
 -- | The digest of the facts of the names in 'unitReachedValues', over all
 -- the interfaces with digests that a unit read, in their order. The text
@@ -178,7 +178,7 @@ reachedFactsDigest reach interfaces =
         (flip (<>))
         [ ((moduleName, name), [(interface, [Bytes (indexDigests index ! number) | number <- IntSet.toAscList numbers])])
         | (interface, index) <- interfaces,
-          (moduleName, names) <- MonoidMap.toList (MonoidMap.intersectionWith (flip MonoidMap.nullifyKeysNotIn) (indexFacts index) (unitReachedValues reach)),
+          (moduleName, names) <- MonoidMap.toList (MonoidMap.intersectionWith MonoidMap.nullifyKeysNotIn (unitReachedValues reach) (indexFacts index)),
           (name, numbers) <- MonoidMap.toList names
         ]
     copies facts =
