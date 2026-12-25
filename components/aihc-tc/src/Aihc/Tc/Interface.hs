@@ -13,6 +13,7 @@ module Aihc.Tc.Interface
     tcInterfaceForeignImports,
     tcInterfaceFromLists,
     emptyTcInterface,
+    evaluateTcInterfaceMaps,
     MergeCheck (..),
     mergeTcInterface,
     mergeTcInterfaces,
@@ -76,22 +77,25 @@ import GHC.Generics (Generic)
 -- Each map uses global identities as keys.
 -- Map operations can share unchanged subtrees with the checker state.
 -- The list views below use key order.
+--
+-- The maps are lazy fields, because an interface can come from a file. The
+-- decoder makes a map when a consumer first reads it.
 data TcInterface = TcInterface
-  { tcInterfaceTermMap :: !(Map.Map Entity TypeScheme),
-    tcInterfaceTyConMap :: !(Map.Map GlobalName TyConInfo),
-    tcInterfaceDataTypeMap :: !(Map.Map GlobalName DataTypeInfo),
-    tcInterfaceClassMap :: !(Map.Map GlobalName ClassInfo),
-    tcInterfaceInstanceMap :: !(Map.Map InstanceKey InstanceInfo),
-    tcInterfaceDataFamilyInstanceMap :: !(Map.Map TcAxiomKey DataFamilyInstanceInfo),
-    tcInterfaceTypeFamilyInstanceMap :: !(Map.Map TcAxiomKey TypeFamilyInstanceInfo),
-    tcInterfacePatSynMap :: !(Map.Map Entity PatSynInfo),
+  { tcInterfaceTermMap :: Map.Map Entity TypeScheme,
+    tcInterfaceTyConMap :: Map.Map GlobalName TyConInfo,
+    tcInterfaceDataTypeMap :: Map.Map GlobalName DataTypeInfo,
+    tcInterfaceClassMap :: Map.Map GlobalName ClassInfo,
+    tcInterfaceInstanceMap :: Map.Map InstanceKey InstanceInfo,
+    tcInterfaceDataFamilyInstanceMap :: Map.Map TcAxiomKey DataFamilyInstanceInfo,
+    tcInterfaceTypeFamilyInstanceMap :: Map.Map TcAxiomKey TypeFamilyInstanceInfo,
+    tcInterfacePatSynMap :: Map.Map Entity PatSynInfo,
     -- | The checked calling convention of each foreign import.
-    tcInterfaceForeignImportMap :: !(Map.Map Entity TcForeignImportInfo),
+    tcInterfaceForeignImportMap :: Map.Map Entity TcForeignImportInfo,
     -- | The required type arguments of each function that has some.
-    tcInterfaceRequiredArgumentMap :: !(Map.Map Entity [RequiredTypeArgument]),
+    tcInterfaceRequiredArgumentMap :: Map.Map Entity [RequiredTypeArgument],
     -- | The @COMPLETE@ pragmas. As in GHC, a pragma applies in each module
     -- that can see its module, as an instance does.
-    tcInterfaceCompleteSets :: !(Set.Set CompleteSet),
+    tcInterfaceCompleteSets :: Set.Set CompleteSet,
     -- | A number above each unique in the facts. Each type checker run
     -- starts its unique supply at 0, so two runs can give one unique to two
     -- variables. A run that imports these facts starts its supply here, so
@@ -173,6 +177,22 @@ emptyTcInterface =
       tcInterfaceCompleteSets = Set.empty,
       tcInterfaceUniqueBound = 0
     }
+
+-- | The same interface, with each map in weak head normal form.
+evaluateTcInterfaceMaps :: TcInterface -> TcInterface
+evaluateTcInterfaceMaps interface =
+  tcInterfaceTermMap interface `seq`
+    tcInterfaceTyConMap interface `seq`
+      tcInterfaceDataTypeMap interface `seq`
+        tcInterfaceClassMap interface `seq`
+          tcInterfaceInstanceMap interface `seq`
+            tcInterfaceDataFamilyInstanceMap interface `seq`
+              tcInterfaceTypeFamilyInstanceMap interface `seq`
+                tcInterfacePatSynMap interface `seq`
+                  tcInterfaceForeignImportMap interface `seq`
+                    tcInterfaceRequiredArgumentMap interface `seq`
+                      tcInterfaceCompleteSets interface `seq`
+                        interface
 
 -- | The policy for facts with the same identity.
 --

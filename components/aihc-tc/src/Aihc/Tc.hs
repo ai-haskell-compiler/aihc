@@ -418,7 +418,8 @@ initialTcState facts =
 
 tcInterfaceDifference :: TcState -> TcState -> TcInterface
 tcInterfaceDifference initialState finalState =
-  TcInterface
+  -- An unevaluated map keeps the checker state alive.
+  evaluateTcInterfaceMaps $ TcInterface
     { tcInterfaceTermMap = exportedGlobalTerms (newEntries (tcsGlobalTerms state) (tcsGlobalTerms initial)),
       tcInterfaceTyConMap = Map.withoutKeys (newEntries (tcsGlobalTyCons state) (tcsGlobalTyCons initial)) (tcsReplacedImports state),
       tcInterfaceDataTypeMap = newEntries (tcsDataTypes state) (tcsDataTypes initial),

@@ -130,7 +130,7 @@ The package plan selects dependency libraries. Their exposed-module maps resolve
 
 ## CBOR encoding
 
-Use deterministic CBOR for all compiler-owned stored data.
+Use deterministic CBOR for all compiler-owned stored data, except the type artifacts. `type.cbor` and `type.private.cbor` have a layout of their own. See "File layout" in "Type interface".
 
 Each top-level value must start with an artifact kind. Do not put a format version in an artifact file.
 
@@ -460,6 +460,36 @@ DataFamilyInstanceInterface
 Store each exported data-family instance because dependent type checking needs its representation type and equality axiom.
 
 Use the axiom identity to remove duplicate entries for the same family instance.
+
+### File layout
+
+A module can see hundreds of type interfaces, but it uses only a few facts of each. Thus the layout lets the reader decode one fact without the other facts.
+
+```text
+TypeArtifactFile
+  magic               8 bytes, with the version of the layout
+  headerSize          u32
+  factsSize           u32
+  headerSection       module name, imports, boot modules, SCC modules,
+                      instance providers
+  factsSection        the facts
+
+Section
+  directory           the number of entries of each table, and the number
+                      of texts
+  offsets             the start of each entry, and then of each text
+  entries             the bytes of the entries, and then of the texts
+```
+
+All offsets and sizes are little-endian u32 numbers. Each other number has a variable size (LEB128). A text in an entry is the number of the text.
+
+The first two fact tables have the type constructors and the shared type parts. An entry refers to them by number. The reader makes each of them one time, and all facts share the result.
+
+Each other fact table has the entries of one map of the interface, in the order of the keys. An entry starts with its key. The reader makes the keys of a map when the type checker first reads the map. It decodes a fact when the type checker looks it up.
+
+The digest of a type artifact covers the bytes of `factsSection`.
+
+The reader checks the magic bytes and the file size. A file that does not agree is an unsupported or incomplete file. Change the magic bytes when the layout changes.
 
 ### Known incomplete items
 

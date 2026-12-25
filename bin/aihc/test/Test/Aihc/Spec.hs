@@ -777,7 +777,7 @@ testInstallFixture getPrimStore getCoreStore getOptimizedPrimStore root name = d
                         if not present
                           then pure (artifactDirectory : seen, [])
                           else do
-                            bytes <- BL.readFile path
+                            bytes <- BS.readFile path
                             artifact <- either (assertFailure . ((name <> ": invalid type artifact: ") <>)) pure (decodeTypeArtifact bytes)
                             let own = map (T.unpack . tyConName . tciTyCon) (tcInterfaceTyCons (typeArtifactInterface artifact))
                                 below = map (T.unpack . T.replace "." "/") (map snd (typeArtifactImports artifact) <> typeArtifactSiblings artifact)

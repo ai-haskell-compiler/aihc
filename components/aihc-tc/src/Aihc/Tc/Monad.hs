@@ -175,6 +175,8 @@ module Aihc.Tc.Monad
     setRecursiveGroup,
     addRecursiveGroupBinding,
     lookupGivenReductions,
+    lookupSearchRules,
+    recordSearchRules,
     GivenClosure (..),
     lookupGivenClosure,
     lookupHeadReduction,
@@ -880,6 +882,10 @@ data TcTables = TcTables
     -- value is a 'GivenClosure'. No key has meta variables. See
     -- 'lookupGivenClosure'.
     tcsGivenClosures :: !(Map [(TcType, TcType, Coercion)] GivenClosure),
+    -- | For the two sides of each rewrite rule, whether the search of the
+    -- congruence solver uses the rule. No key has meta variables. See
+    -- 'lookupSearchRules'.
+    tcsSearchRules :: !(Map (Exact [TcType]) [Bool]),
     -- | The results of family reduction at the head of a type, for the
     -- types of the current declaration. No key or value has meta
     -- variables. The key compares the kind arguments, because a stuck
@@ -1062,6 +1068,7 @@ initTcState =
             tcsRecursiveGroup = Nothing,
             tcsGivenReductions = MonoidMap.empty,
             tcsGivenClosures = Map.empty,
+            tcsSearchRules = Map.empty,
             tcsHeadReductions = Map.empty,
             tcsExactFamilyKinds = False,
             tcsFamilyKindRewrites = Map.empty,
@@ -1353,7 +1360,7 @@ reductionOverflowed predicate = getsTables ((predicate `elem`) . tcsReductionOve
 -- dictionaries, the given reductions, the failed given proofs, and the
 -- given rewrites of an earlier declaration.
 resetFunDepFuel :: TcM ()
-resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsInjectivityOrigins = IntMap.empty, tcsInjectivityUses = IntMap.empty, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsGivenEqualities = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
+resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsInjectivityOrigins = IntMap.empty, tcsInjectivityUses = IntMap.empty, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsSearchRules = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsGivenEqualities = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
 
 -- | The family reductions of subterms that the congruence solver found
 -- before with the same given equalities. The solver proves many wanteds
@@ -1525,6 +1532,20 @@ lookupGivenClosure equalities = getsTables (Map.lookup equalities . tcsGivenClos
 recordGivenClosure :: [(TcType, TcType, Coercion)] -> GivenClosure -> TcM ()
 recordGivenClosure equalities closure =
   modifyTables (\s -> s {tcsGivenClosures = Map.insert equalities closure (tcsGivenClosures s)})
+
+-- | For each rewrite rule of a list, whether the search for family
+-- reductions uses the rule. The key has the two sides of each rule. The
+-- selection rewrites and reduces the right side of each rule with all the
+-- other rules. It depends only on the rules, and the solver proves many
+-- wanteds with one set of rules. In @generic-data-surgery@, the selection
+-- made the check of one function take 40 seconds.
+lookupSearchRules :: [TcType] -> TcM (Maybe [Bool])
+lookupSearchRules sides = getsTables (Map.lookup (Exact sides) . tcsSearchRules)
+
+-- | Record a selection for 'lookupSearchRules'.
+recordSearchRules :: [TcType] -> [Bool] -> TcM ()
+recordSearchRules sides selected =
+  modifyTables (\s -> s {tcsSearchRules = Map.insert (Exact sides) selected (tcsSearchRules s)})
 
 -- | Record the family reductions of subterms for 'lookupGivenReductions'.
 recordGivenReductions :: [(TcType, TcType, Coercion)] -> Map TcType [(TcType, TcType, Coercion)] -> TcM ()

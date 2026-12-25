@@ -389,6 +389,7 @@ library
 
   other-modules:
     Aihc.Cbor
+    Aihc.Cli.InterfaceBytes
     Aihc.Cli.InterfaceParts
     Aihc.Cli.InterfaceTyCons
     Aihc.DataFiles

@@ -7,17 +7,23 @@ module Aihc.Fc.ByteBuffer
   ( ByteBuffer,
     newByteBuffer,
     byteBufferBytes,
+    byteBufferSize,
     putWord,
     putInt,
     putInteger,
     putBytes,
     putText,
+
+    -- * Items without a CBOR form
+    putRaw,
+    putWord32,
+    putVariableWord,
   )
 where
 
 import Aihc.Cbor (cborInteger)
 import Control.Monad (when)
-import Data.Bits (shiftR)
+import Data.Bits (shiftR, (.&.), (.|.))
 import Data.ByteString qualified as BS
 import Data.ByteString.Builder qualified as Builder
 import Data.ByteString.Internal qualified as BSI
@@ -26,7 +32,7 @@ import Data.ByteString.Unsafe qualified as BSU
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Text (Text)
 import Data.Text.Encoding qualified as TE
-import Data.Word (Word64, Word8)
+import Data.Word (Word32, Word64, Word8)
 import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, withForeignPtr)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
@@ -52,6 +58,10 @@ byteBufferBytes (ByteBuffer memory counts) = do
   used <- withForeignPtr counts (`peekElemOff` 0)
   bytes <- readIORef memory
   BSI.create used $ \target -> withForeignPtr bytes $ \source -> copyBytes target source used
+
+-- | The number of bytes in the buffer.
+byteBufferSize :: ByteBuffer -> IO Int
+byteBufferSize (ByteBuffer _ counts) = withForeignPtr counts (`peekElemOff` 0)
 
 -- | Give the action the place for a number of new bytes. The action must
 -- write all of them.
@@ -113,7 +123,29 @@ putText buffer text = putMajor buffer 3 (fromIntegral (BS.length bytes)) *> putR
   where
     bytes = TE.encodeUtf8 text
 
+-- | Write the bytes alone, without their number.
 putRaw :: ByteBuffer -> BS.ByteString -> IO ()
 putRaw buffer bytes =
   BSU.unsafeUseAsCStringLen bytes $ \(source, size) ->
     append buffer size $ \target -> copyBytes target (castPtr source) size
+
+-- | Write a number in four bytes, the least significant byte first.
+putWord32 :: ByteBuffer -> Word32 -> IO ()
+putWord32 buffer value =
+  append buffer 4 $ \target -> do
+    byte target 0
+    byte target 1
+    byte target 2
+    byte target 3
+  where
+    byte :: Ptr Word8 -> Int -> IO ()
+    byte target offset = pokeByteOff target offset (fromIntegral (value `shiftR` (8 * offset)) :: Word8)
+
+-- | Write a number with seven bits in each byte, the least significant
+-- bits first. The highest bit of a byte tells that one more byte follows.
+putVariableWord :: ByteBuffer -> Word64 -> IO ()
+putVariableWord buffer value
+  | value < 128 = append buffer 1 $ \target -> pokeByteOff target 0 (fromIntegral value :: Word8)
+  | otherwise = do
+      append buffer 1 $ \target -> pokeByteOff target 0 (fromIntegral (value .&. 127 .|. 128) :: Word8)
+      putVariableWord buffer (value `shiftR` 7)

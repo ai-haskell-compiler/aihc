@@ -1,23 +1,26 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- | The type artifact of a module: the facts of the module that the type
+-- check of a consumer needs, and the modules that the facts refer to.
+--
+-- A consumer can see hundreds of modules, and it uses a few facts of each.
+-- Thus the decoder makes a fact when the consumer looks it up. The maps of
+-- a decoded interface have the keys of the facts, and each value is a
+-- thunk. The decoder makes the keys of one map when the consumer first
+-- reads that map.
+--
+-- The artifact has a header section and a section with the facts. See
+-- "Aihc.Cli.InterfaceBytes" for the layout of a section.
 module Aihc.Cli.TypeArtifact
   ( TypeArtifact (..),
     decodeTypeArtifact,
     encodeTypeArtifactParts,
-    encodeTypeInterfaceBody,
-    decodeTypeInterfaceBody,
-    putTyConDefinition,
-    getTyConDefinition,
-    putTyConFlavor,
-    getTyConFlavor,
-    putTermKey,
-    getTermKey,
-    putRequiredTypeArguments,
-    getRequiredTypeArguments,
+    encodeTypeInterface,
+    decodeTypeInterface,
   )
 where
 
-import Aihc.Cbor (cborArray, cborInt, cborText, cborWord, getArrayLength, getInt, getText, getWord, (<*!>))
+import Aihc.Cli.InterfaceBytes
 import Aihc.Cli.InterfaceParts (InterfacePart (..), PartIndex (..), interfaceParts)
 import Aihc.Cli.InterfaceTyCons (interfaceTyCons)
 import Aihc.Resolve (GlobalName (..), LocalId (..), PackageId (..), ResolutionNamespace (..))
@@ -50,30 +53,30 @@ import Aihc.Tc
     tcInterfaceDataFamilyInstances,
     tcInterfaceDataTypes,
     tcInterfaceForeignImports,
-    tcInterfaceFromLists,
     tcInterfaceInstances,
     tcInterfacePatSyns,
     tcInterfaceTerms,
     tcInterfaceTyCons,
     tcInterfaceTypeFamilyInstances,
+    dataFamilyAxiomKey,
+    patSynKey,
+    typeFamilyAxiomKey,
     tvKind,
     tyConArity,
     tyConName,
   )
 import Aihc.Tc.Annotations (TcForeignAbiType (..), TcForeignCApi (..), TcForeignCApiKind (..), TcForeignEffect (..), TcForeignImportAnnotation (..), TcForeignImportInfo (..), TcForeignMarshal (..), TcForeignSafety (..), TcForeignTarget (..))
 import Aihc.Tc.Env (CType (..), PatSynDirection (..), PatSynInfo (..), Role (..), TypeSynonymInfo (..))
-import Aihc.Tc.Types (Exact (..), TyLit (..), mkTyConWithNamespace, mkTyVarId, setTyConDeclaredFacts, setTyVarVisible, tvVisible, setTyConKeepsKindArguments, tyConIsGenerative, tyConIsMonokinded, tyConKeepsKindArguments, tyConModuleName, tyConNamespace, tyConPackageId)
-import Control.Monad (replicateM, unless, when, (<$!>))
-import Data.Array (Array, listArray, (!))
-import Data.Binary.Get qualified as Get
-import Data.Bits (testBit)
-import Data.ByteString.Builder qualified as Builder
+import Aihc.Tc.Types (Exact (..), TcAxiomKey (..), TyLit (..), tyConKey, mkTyConWithNamespace, mkTyVarId, setTyConDeclaredFacts, setTyVarVisible, tvVisible, setTyConKeepsKindArguments, tyConIsGenerative, tyConIsMonokinded, tyConKeepsKindArguments, tyConModuleName, tyConNamespace, tyConPackageId)
+import Data.Array.Byte (ByteArray)
+import Data.Bits (shiftL, shiftR, testBit)
+import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
-import Data.IntMap.Strict (IntMap)
-import Data.IntMap.Strict qualified as IntMap
+import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (listToMaybe, maybeToList)
+import Data.Primitive.Array (Array)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -81,7 +84,8 @@ import Data.Word (Word64)
 
 data TypeArtifact = TypeArtifact
   { typeArtifactModuleName :: !Text,
-    typeArtifactInstanceProviders :: !(Map Text [(PackageId, Text)]),
+    -- | The modules whose instances each module of a unit sees.
+    typeArtifactInstanceProviders :: Map Text [(PackageId, Text)],
     -- | The modules of other module groups that the module group of this
     -- module imports, each with its package. The facts of this module can
     -- refer to the facts of these modules and of the modules below them.
@@ -102,269 +106,249 @@ data TypeArtifact = TypeArtifact
   }
   deriving (Show)
 
--- | What a decoder resolves a reference against: the type constructors of
--- the artifact and the parts numbered before the one being read.
+-- | What a decoder resolves a reference against: the type constructors and
+-- the parts of the artifact. The decoder makes an entry of these tables when
+-- a fact first refers to it, and all facts share the entry.
 data PartTable = PartTable
-  { tableTyCons :: !(Array Int TyCon),
-    tableParts :: !(IntMap InterfacePart)
+  { tableTyCons :: Array TyCon,
+    tableParts :: Array InterfacePart
   }
 
+-- | The first bytes of each file. The last character is the version of the
+-- format. Change it when the layout changes.
+artifactMagic :: BS.ByteString
+artifactMagic = "aihctyp1"
+
 -- | The bytes of an artifact, and the bytes of its facts for a digest.
+--
+-- After the magic bytes, the file has the size of the header section and
+-- the size of the section with the facts, and then the two sections.
 encodeTypeArtifactParts :: TypeArtifact -> (BL.ByteString, BL.ByteString)
 encodeTypeArtifactParts artifact =
-  ( Builder.toLazyByteString $
-      cborArray 9
-        <> cborText "aihc-type"
-        <> cborText (typeArtifactModuleName artifact)
-        <> encodeList encodeModuleProviders (Map.toAscList (typeArtifactInstanceProviders artifact))
-        <> encodeList encodeProvider (typeArtifactImports artifact)
-        <> encodeList cborText (typeArtifactBoots artifact)
-        <> encodeList cborText (typeArtifactSiblings artifact)
-        <> cborInt (typeArtifactUniqueBase artifact)
-        <> Builder.lazyByteString interfaceBytes,
-    interfaceBytes
+  ( BL.fromChunks [artifactMagic, sizeBytes (BS.length header), sizeBytes (BS.length interfaceBytes), header, interfaceBytes],
+    BL.fromStrict interfaceBytes
   )
   where
     interfaceBytes = encodeTypeInterface (typeArtifactUniqueBase artifact) (typeArtifactInterface artifact)
-    encodeModuleProviders (name, providers) = cborArray 2 <> cborText name <> encodeList encodeProvider providers
-    encodeProvider (packageId, moduleName) = cborArray 2 <> putPackageId packageId <> cborText moduleName
+    header =
+      encodeSection
+        [ [ putText (typeArtifactModuleName artifact)
+              <> putList putOrigin (typeArtifactImports artifact)
+              <> putList putText (typeArtifactBoots artifact)
+              <> putList putText (typeArtifactSiblings artifact)
+              <> putInt (typeArtifactUniqueBase artifact)
+          ],
+          [putText name <> putList putOrigin providers | (name, providers) <- Map.toAscList (typeArtifactInstanceProviders artifact)]
+        ]
+    sizeBytes size = BS.pack [fromIntegral (size `shiftR` (8 * byte)) | byte <- [0 .. 3]]
 
-encodeTypeInterface :: Int -> TcInterface -> BL.ByteString
-encodeTypeInterface base interface =
-  let tyCons = Set.toAscList (interfaceTyCons interface)
-      tyConTable = Map.fromList (zip tyCons [0 ..])
-   in Builder.toLazyByteString
-        ( encodeList putTyConDefinition tyCons
-            <> putInterfaceBody base tyConTable interface
-        )
-
--- | The parts and the facts of an interface, against a table of type
--- constructors the caller writes on its own. Every type constructor of
--- the interface must be in the table.
-encodeTypeInterfaceBody :: Map TyCon Word64 -> TcInterface -> Builder.Builder
-encodeTypeInterfaceBody = putInterfaceBody 0
-
--- | The body of an interface. The bytes have each unique as its difference
--- from the given number.
-putInterfaceBody :: Int -> Map TyCon Word64 -> TcInterface -> Builder.Builder
-putInterfaceBody base tyConTable interface =
-  let (parts, index) = interfaceParts tyConTable interface
-   in encodeList (putPart base index) parts <> putInterface base index interface
-
--- | The inverse of 'encodeTypeInterfaceBody', against the type
--- constructor table of the caller.
-decodeTypeInterfaceBody :: Array Int TyCon -> BL.ByteString -> Either String TcInterface
-decodeTypeInterfaceBody = runInterface 0
-
-decodeTypeArtifact :: BL.ByteString -> Either String TypeArtifact
-decodeTypeArtifact bytes =
-  case Get.runGetOrFail getArtifact bytes of
-    Left (_, _, message) -> Left message
-    Right (remaining, _, artifact)
-      | BL.null remaining -> Right artifact
-      | otherwise -> Left "invalid trailing data"
-
-getArtifact :: Get.Get TypeArtifact
-getArtifact = do
-  expectArray 9
-  expectText "aihc-type"
-  typeArtifactModuleName <- getText
-  typeArtifactInstanceProviders <- Map.fromList <$!> getList getModuleProviders
-  typeArtifactImports <- getList getProvider
-  typeArtifactBoots <- getList getText
-  typeArtifactSiblings <- getList getText
-  typeArtifactUniqueBase <- getInt
-  tyCons <- getList getTyConDefinition
-  let tyConTable = listArray (0, length tyCons - 1) tyCons
-  interfaceBytes <- Get.getRemainingLazyByteString
-  typeArtifactInterface <- either fail pure (runInterface typeArtifactUniqueBase tyConTable interfaceBytes)
-  pure TypeArtifact {typeArtifactModuleName, typeArtifactInstanceProviders, typeArtifactImports, typeArtifactBoots, typeArtifactSiblings, typeArtifactUniqueBase, typeArtifactInterface}
+-- | Decode an artifact. The function finds an incomplete file and a file
+-- of a different format. It does not read the facts.
+decodeTypeArtifact :: BS.ByteString -> Either String TypeArtifact
+decodeTypeArtifact bytes
+  | BS.take magicSize bytes /= artifactMagic = Left "the file does not have the format of this compiler"
+  | BS.length bytes < sectionsStart || BS.length bytes /= sectionsStart + headerSize + interfaceSize = Left "the file is not complete"
+  | otherwise =
+      let array = sectionBytes bytes
+          header = openSection 2 array sectionsStart
+          artifact = readEntry header 0 getMain 0
+          getMain = do
+            name <- getText
+            imports <- getList getOrigin
+            boots <- getList getText
+            siblings <- getList getText
+            uniqueBase <- getInt
+            pure
+              TypeArtifact
+                { typeArtifactModuleName = name,
+                  typeArtifactInstanceProviders = tableMap header 1 (keyedEntry getText (\_ -> getList getOrigin)),
+                  typeArtifactImports = imports,
+                  typeArtifactBoots = boots,
+                  typeArtifactSiblings = siblings,
+                  typeArtifactUniqueBase = uniqueBase,
+                  typeArtifactInterface = readInterface uniqueBase array (sectionsStart + headerSize)
+                }
+       in Right artifact
   where
-    getModuleProviders = expectArray 2 >> ((,) <$!> getText <*!> getList getProvider)
-    getProvider = expectArray 2 >> ((,) <$!> getPackageId <*!> getText)
+    magicSize = BS.length artifactMagic
+    sectionsStart = magicSize + 8
+    headerSize = sizeAt magicSize
+    interfaceSize = sizeAt (magicSize + 4)
+    sizeAt position = sum [fromIntegral (BS.index bytes (position + byte)) `shiftL` (8 * byte) | byte <- [0 .. 3]]
 
--- | The interface part of an artifact. It is decoded on its own because the
--- type constructor table comes before it.
-runInterface :: Int -> Array Int TyCon -> BL.ByteString -> Either String TcInterface
-runInterface base tyCons bytes =
-  case Get.runGetOrFail (getPartTable base tyCons >>= getInterface base) bytes of
-    Left (_, _, message) -> Left message
-    Right (_, _, interface) -> Right interface
+-- | The section with the facts of an interface. The bytes have each unique
+-- as its difference from the given number.
+encodeTypeInterface :: Int -> TcInterface -> BS.ByteString
+encodeTypeInterface base interface =
+  encodeSection
+    [ [putInt (tcInterfaceUniqueBound interface - base)],
+      map putTyConDefinition tyCons,
+      map (putPart base index) parts,
+      map (putTerm index) (tcInterfaceTerms interface),
+      map (putTyConInfo index) (tcInterfaceTyCons interface),
+      map (putDataTypeInfo index) (tcInterfaceDataTypes interface),
+      map (putClassInfo index) (tcInterfaceClasses interface),
+      map (putInstanceInfo index) (tcInterfaceInstances interface),
+      map (putDataFamilyInstanceInfo index) (tcInterfaceDataFamilyInstances interface),
+      map (\info -> putAxiomKey (typeFamilyAxiomKey info) <> putTypeFamilyInstanceInfo index info) (tcInterfaceTypeFamilyInstances interface),
+      map (\info -> putTermKey (patSynKey info) <> putPatSynInfo index info) (tcInterfacePatSyns interface),
+      map (putForeignImport index) (tcInterfaceForeignImports interface),
+      map putRequiredTypeArguments (Map.toList (tcInterfaceRequiredArgumentMap interface)),
+      map putCompleteSet (Set.toList (tcInterfaceCompleteSets interface))
+    ]
+  where
+    tyCons = Set.toAscList (interfaceTyCons interface)
+    (parts, index) = interfaceParts (Map.fromList (zip tyCons [0 ..])) interface
 
-putInterface :: Int -> PartIndex -> TcInterface -> Builder.Builder
-putInterface base table interface =
-  cborArray 12
-    <> encodeList (putTerm table) (tcInterfaceTerms interface)
-    <> encodeList (putTyConInfo table) (tcInterfaceTyCons interface)
-    <> encodeList (putDataTypeInfo table) (tcInterfaceDataTypes interface)
-    <> encodeList (putClassInfo table) (tcInterfaceClasses interface)
-    <> encodeList (putInstanceInfo table) (tcInterfaceInstances interface)
-    <> encodeList (putDataFamilyInstanceInfo table) (tcInterfaceDataFamilyInstances interface)
-    <> encodeList (putTypeFamilyInstanceInfo table) (tcInterfaceTypeFamilyInstances interface)
-    <> encodeList (putPatSynInfo table) (tcInterfacePatSyns interface)
-    <> encodeList (putForeignImport table) (tcInterfaceForeignImports interface)
-    <> encodeList putCompleteSet (Set.toList (tcInterfaceCompleteSets interface))
-    <> cborInt (tcInterfaceUniqueBound interface - base)
-    <> encodeList putRequiredTypeArguments (Map.toList (tcInterfaceRequiredArgumentMap interface))
+-- | The inverse of 'encodeTypeInterface'. The caller must know that the
+-- bytes are complete.
+decodeTypeInterface :: Int -> BS.ByteString -> TcInterface
+decodeTypeInterface base bytes = readInterface base (sectionBytes bytes) 0
 
-getInterface :: Int -> PartTable -> Get.Get TcInterface
-getInterface base table = do
-  length' <- getArrayLength
-  terms <- getList (getTerm table)
-  tyCons <- getList (getTyConInfo table)
-  dataTypes <- getList (getDataTypeInfo table)
-  classes <- getList (getClassInfo table)
-  instances <- getList (getInstanceInfo table)
-  dataFamilyInstances <- getList (getDataFamilyInstanceInfo table)
-  typeFamilyInstances <-
-    if length' >= 7
-      then getList (getTypeFamilyInstanceInfo table)
-      else pure []
-  patSyns <-
-    if length' >= 8
-      then getList (getPatSynInfo table)
-      else pure []
-  foreignImports <-
-    if length' >= 9
-      then getList (getForeignImport table)
-      else pure []
-  completeSets <-
-    if length' >= 11
-      then getList getCompleteSet
-      else pure []
-  uniqueBound <-
-    if length' >= 10
-      then (base +) <$!> getInt
-      else pure 0
-  requiredArguments <-
-    if length' >= 12
-      then getList getRequiredTypeArguments
-      else pure []
-  when (length' < 6 || length' > 12) $
-    fail ("unsupported type interface array length: " <> show length')
-  pure (tcInterfaceFromLists uniqueBound terms tyCons dataTypes classes instances dataFamilyInstances typeFamilyInstances patSyns foreignImports requiredArguments completeSets)
+-- | The interface of the section at a position.
+readInterface :: Int -> ByteArray -> Int -> TcInterface
+readInterface base array start =
+  TcInterface
+    { tcInterfaceTermMap = tableMap section 3 (keyedEntry getTermKey (\_ -> getTypeScheme table)),
+      tcInterfaceTyConMap = tableMap section 4 (byTyCon (getTyConInfo table)),
+      tcInterfaceDataTypeMap = tableMap section 5 (byTyCon (getDataTypeInfo table)),
+      tcInterfaceClassMap = tableMap section 6 (byTyCon (getClassInfo table)),
+      tcInterfaceInstanceMap = tableMap section 7 (keyedEntry ((,) <$> getTextOrigin <*> getText) (getInstanceInfo table)),
+      tcInterfaceDataFamilyInstanceMap = tableMap section 8 (keyedEntry getAxiomKey (\_ -> getDataFamilyInstanceInfo table)),
+      tcInterfaceTypeFamilyInstanceMap = tableMap section 9 (keyedEntry getAxiomKey (\_ -> getTypeFamilyInstanceInfo table)),
+      tcInterfacePatSynMap = tableMap section 10 (keyedEntry getTermKey (\_ -> getPatSynInfo table)),
+      tcInterfaceForeignImportMap = tableMap section 11 (keyedEntry getTermKey (\_ -> getForeignImportInfo table)),
+      tcInterfaceRequiredArgumentMap = tableMap section 12 (keyedEntry getTermKey (\_ -> getList getRequiredTypeArgument)),
+      tcInterfaceCompleteSets = Set.fromDistinctAscList (map (readEntry section 13 getCompleteSet) [0 .. tableSize section 13 - 1]),
+      tcInterfaceUniqueBound = base + readEntry section 0 getInt 0
+    }
+  where
+    section = openSection 14 array start
+    table = PartTable {tableTyCons = tableArray section 1 getTyConDefinition, tableParts = tableArray section 2 (getPart base table)}
+    -- The key of the fact is the global name of its type constructor.
+    byTyCon getInfo = keyedEntry (getTyCon table) getInfo >>= \(tyCon, info) -> pure (tyConKey tyCon, info)
+
+-- | The key of an entry, and its value on request.
+keyedEntry :: Reader key -> (key -> Reader value) -> Reader (key, value)
+keyedEntry getKey getValue = do
+  key <- getKey
+  Later value <- later (getValue key)
+  pure (key, value)
+{-# INLINE keyedEntry #-}
+
+-- | A table as a map. The writer puts the entries in the order of the keys.
+tableMap :: Section -> Int -> Reader (key, value) -> Map key value
+tableMap section number reader =
+  LazyMap.fromDistinctAscList (map (readEntry section number reader) [0 .. tableSize section number - 1])
+{-# INLINE tableMap #-}
 
 -- | Write the required type arguments of one function.
-putRequiredTypeArguments :: (Entity, [RequiredTypeArgument]) -> Builder.Builder
-putRequiredTypeArguments (key, arguments) = cborArray 2 <> putTermKey key <> encodeList putArgument arguments
+putRequiredTypeArguments :: (Entity, [RequiredTypeArgument]) -> Put
+putRequiredTypeArguments (key, arguments) = putTermKey key <> putList putArgument arguments
   where
-    putArgument argument = cborArray 2 <> cborInt (requiredArgumentPosition argument) <> cborInt (requiredArgumentTypeIndex argument)
+    putArgument argument = putInt (requiredArgumentPosition argument) <> putInt (requiredArgumentTypeIndex argument)
 
-getRequiredTypeArguments :: Get.Get (Entity, [RequiredTypeArgument])
-getRequiredTypeArguments = expectArray 2 >> ((,) <$!> getTermKey <*!> getList getArgument)
-  where
-    getArgument = expectArray 2 >> (RequiredTypeArgument <$!> getInt <*!> getInt)
+getRequiredTypeArgument :: Reader RequiredTypeArgument
+getRequiredTypeArgument = RequiredTypeArgument <$> getInt <*> getInt
 
-putCompleteSet :: CompleteSet -> Builder.Builder
+putCompleteSet :: CompleteSet -> Put
 putCompleteSet set =
-  cborArray 3
-    <> putOrigin (completeSetOrigin set)
-    <> encodeList putTermKey (completeSetMembers set)
+  putOrigin (completeSetOrigin set)
+    <> putList putTermKey (completeSetMembers set)
     <> putMaybe (putTermKey . EntityGlobal) (completeSetType set)
 
-getCompleteSet :: Get.Get CompleteSet
-getCompleteSet = expectArray 3 >> (CompleteSet <$!> getOrigin <*!> getList getTermKey <*!> getMaybe getGlobalKey)
+getCompleteSet :: Reader CompleteSet
+getCompleteSet = CompleteSet <$> getOrigin <*> getList getTermKey <*> getMaybe getGlobalKey
   where
     getGlobalKey = do
       key <- getTermKey
       case key of
         EntityGlobal global -> pure global
-        _ -> fail "the type of a COMPLETE pragma is not global"
+        _ -> corrupt "the type of a COMPLETE pragma is not global"
 
-putForeignImport :: PartIndex -> (Entity, TcForeignImportInfo) -> Builder.Builder
-putForeignImport table (key, info) = cborArray 2 <> putTermKey key <> putForeignImportInfo table info
+putForeignImport :: PartIndex -> (Entity, TcForeignImportInfo) -> Put
+putForeignImport table (key, info) = putTermKey key <> putForeignImportInfo table info
 
-getForeignImport :: PartTable -> Get.Get (Entity, TcForeignImportInfo)
-getForeignImport table = expectArray 2 >> ((,) <$!> getTermKey <*!> getForeignImportInfo table)
-
-putForeignImportInfo :: PartIndex -> TcForeignImportInfo -> Builder.Builder
+putForeignImportInfo :: PartIndex -> TcForeignImportInfo -> Put
 putForeignImportInfo table info =
   case info of
-    TcForeignPrimImport Nothing -> cborArray 1 <> cborWord 0
-    TcForeignPrimImport (Just entity) -> cborArray 2 <> cborWord 0 <> cborText entity
-    TcForeignCCallImport safety plan ->
-      cborArray 3 <> cborWord 1 <> putForeignSafety safety <> putForeignPlan table plan
+    TcForeignPrimImport Nothing -> putWord 0
+    TcForeignPrimImport (Just entity) -> putWord 1 <> putText entity
+    TcForeignCCallImport safety plan -> putWord 2 <> putForeignSafety safety <> putForeignPlan table plan
 
-getForeignImportInfo :: PartTable -> Get.Get TcForeignImportInfo
+getForeignImportInfo :: PartTable -> Reader TcForeignImportInfo
 getForeignImportInfo table = do
-  length' <- getArrayLength
   tag <- getWord
-  case (length', tag) of
-    (1, 0) -> pure (TcForeignPrimImport Nothing)
-    (2, 0) -> TcForeignPrimImport . Just <$!> getText
-    (3, 1) -> TcForeignCCallImport <$!> getForeignSafety <*!> getForeignPlan table
-    _ -> fail "unsupported foreign import info"
+  case tag of
+    0 -> pure (TcForeignPrimImport Nothing)
+    1 -> TcForeignPrimImport . Just <$> getText
+    2 -> TcForeignCCallImport <$> getForeignSafety <*> getForeignPlan table
+    _ -> corrupt "unsupported foreign import info"
 
-putForeignSafety :: TcForeignSafety -> Builder.Builder
+putForeignSafety :: TcForeignSafety -> Put
 putForeignSafety safety =
-  cborWord $
+  putWord $
     case safety of
       TcForeignSafe -> 0
       TcForeignUnsafe -> 1
       TcForeignInterruptible -> 2
 
-getForeignSafety :: Get.Get TcForeignSafety
+getForeignSafety :: Reader TcForeignSafety
 getForeignSafety = do
   tag <- getWord
   case tag of
     0 -> pure TcForeignSafe
     1 -> pure TcForeignUnsafe
     2 -> pure TcForeignInterruptible
-    _ -> fail "unsupported foreign safety"
+    _ -> corrupt "unsupported foreign safety"
 
-putForeignPlan :: PartIndex -> TcForeignImportAnnotation -> Builder.Builder
+putForeignPlan :: PartIndex -> TcForeignImportAnnotation -> Put
 putForeignPlan table plan =
-  cborArray 6
-    <> encodeList (putForeignMarshal table) (tcForeignArguments plan)
+  putList (putForeignMarshal table) (tcForeignArguments plan)
     <> putForeignMarshal table (tcForeignResult plan)
     <> putForeignEffect (tcForeignEffect plan)
-    <> cborText (tcForeignSymbol plan)
+    <> putText (tcForeignSymbol plan)
     <> putForeignTarget table (tcForeignTarget plan)
-    <> encodeList putForeignCApi (maybeToList (tcForeignCApi plan))
+    <> putList putForeignCApi (maybeToList (tcForeignCApi plan))
 
-getForeignPlan :: PartTable -> Get.Get TcForeignImportAnnotation
+getForeignPlan :: PartTable -> Reader TcForeignImportAnnotation
 getForeignPlan table = do
-  expectArray 6
   tcForeignArguments <- getList (getForeignMarshal table)
   tcForeignResult <- getForeignMarshal table
   tcForeignEffect <- getForeignEffect
   tcForeignSymbol <- getText
   tcForeignTarget <- getForeignTarget table
-  tcForeignCApi <- listToMaybe <$!> getList getForeignCApi
+  tcForeignCApi <- listToMaybe <$> getList getForeignCApi
   pure TcForeignImportAnnotation {tcForeignArguments, tcForeignResult, tcForeignEffect, tcForeignSymbol, tcForeignTarget, tcForeignCApi}
 
 -- | How a @capi@ import reaches its entity.  The header is encoded as a list
 -- so that an absent header needs no separate tag.
-putForeignCApi :: TcForeignCApi -> Builder.Builder
+putForeignCApi :: TcForeignCApi -> Put
 putForeignCApi capi =
-  cborArray 2
-    <> encodeList cborText (maybeToList (tcForeignCApiHeader capi))
-    <> cborWord (case tcForeignCApiKind capi of TcForeignCApiFunction -> 0; TcForeignCApiValue -> 1)
+  putList putText (maybeToList (tcForeignCApiHeader capi))
+    <> putWord (case tcForeignCApiKind capi of TcForeignCApiFunction -> 0; TcForeignCApiValue -> 1)
 
-getForeignCApi :: Get.Get TcForeignCApi
+getForeignCApi :: Reader TcForeignCApi
 getForeignCApi = do
-  expectArray 2
-  tcForeignCApiHeader <- listToMaybe <$!> getList getText
+  tcForeignCApiHeader <- listToMaybe <$> getList getText
   tag <- getWord
   tcForeignCApiKind <-
     case tag of
       0 -> pure TcForeignCApiFunction
       1 -> pure TcForeignCApiValue
-      _ -> fail "unsupported capi foreign import kind"
+      _ -> corrupt "unsupported capi foreign import kind"
   pure TcForeignCApi {tcForeignCApiHeader, tcForeignCApiKind}
 
-putForeignMarshal :: PartIndex -> TcForeignMarshal -> Builder.Builder
+putForeignMarshal :: PartIndex -> TcForeignMarshal -> Put
 putForeignMarshal table marshal =
-  cborArray 5
-    <> putType table (tcForeignSourceType marshal)
+  putType table (tcForeignSourceType marshal)
     <> putType table (tcForeignPrimitiveType marshal)
-    <> encodeList cborText (tcForeignConstructors marshal)
+    <> putList putText (tcForeignConstructors marshal)
     <> putForeignAbiType (tcForeignAbiType marshal)
     <> putMaybe putCType (tcForeignCType marshal)
 
-getForeignMarshal :: PartTable -> Get.Get TcForeignMarshal
+getForeignMarshal :: PartTable -> Reader TcForeignMarshal
 getForeignMarshal table = do
-  expectArray 5
   tcForeignSourceType <- getType table
   tcForeignPrimitiveType <- getType table
   tcForeignConstructors <- getList getText
@@ -372,57 +356,49 @@ getForeignMarshal table = do
   tcForeignCType <- getMaybe getCType
   pure TcForeignMarshal {tcForeignSourceType, tcForeignPrimitiveType, tcForeignConstructors, tcForeignAbiType, tcForeignCType}
 
-putCType :: CType -> Builder.Builder
-putCType cType = cborArray 2 <> putMaybe cborText (cTypeHeader cType) <> cborText (cTypeName cType)
+putCType :: CType -> Put
+putCType cType = putMaybe putText (cTypeHeader cType) <> putText (cTypeName cType)
 
-getCType :: Get.Get CType
-getCType = expectArray 2 >> (CType <$!> getMaybe getText <*!> getText)
+getCType :: Reader CType
+getCType = CType <$> getMaybe getText <*> getText
 
-putForeignEffect :: TcForeignEffect -> Builder.Builder
+putForeignEffect :: TcForeignEffect -> Put
 putForeignEffect effect =
-  cborWord $
+  putWord $
     case effect of
       TcForeignPure -> 0
       TcForeignRealWorld -> 1
 
-getForeignEffect :: Get.Get TcForeignEffect
+getForeignEffect :: Reader TcForeignEffect
 getForeignEffect = do
   tag <- getWord
   case tag of
     0 -> pure TcForeignPure
     1 -> pure TcForeignRealWorld
-    _ -> fail "unsupported foreign effect"
+    _ -> corrupt "unsupported foreign effect"
 
-putForeignTarget :: PartIndex -> TcForeignTarget -> Builder.Builder
+putForeignTarget :: PartIndex -> TcForeignTarget -> Put
 putForeignTarget table target = case target of
-  TcForeignCall -> cborWord 0
-  TcForeignAddress -> cborWord 1
-  TcForeignDynamic -> cborWord 2
-  TcForeignWrapper pointer -> cborArray 2 <> cborWord 3 <> putForeignMarshal table pointer
-  TcForeignFunctionAddress pointer -> cborArray 2 <> cborWord 4 <> putForeignMarshal table pointer
+  TcForeignCall -> putWord 0
+  TcForeignAddress -> putWord 1
+  TcForeignDynamic -> putWord 2
+  TcForeignWrapper pointer -> putWord 3 <> putForeignMarshal table pointer
+  TcForeignFunctionAddress pointer -> putWord 4 <> putForeignMarshal table pointer
 
-getForeignTarget :: PartTable -> Get.Get TcForeignTarget
+getForeignTarget :: PartTable -> Reader TcForeignTarget
 getForeignTarget table = do
-  initial <- Get.lookAhead Get.getWord8
-  if initial == 0x82
-    then do
-      expectArray 2
-      tag <- getWord
-      case tag of
-        3 -> TcForeignWrapper <$> getForeignMarshal table
-        4 -> TcForeignFunctionAddress <$> getForeignMarshal table
-        _ -> fail "unsupported foreign target"
-    else do
-      tag <- getWord
-      case tag of
-        0 -> pure TcForeignCall
-        1 -> pure TcForeignAddress
-        2 -> pure TcForeignDynamic
-        _ -> fail "unsupported foreign target"
+  tag <- getWord
+  case tag of
+    0 -> pure TcForeignCall
+    1 -> pure TcForeignAddress
+    2 -> pure TcForeignDynamic
+    3 -> TcForeignWrapper <$> getForeignMarshal table
+    4 -> TcForeignFunctionAddress <$> getForeignMarshal table
+    _ -> corrupt "unsupported foreign target"
 
-putForeignAbiType :: TcForeignAbiType -> Builder.Builder
+putForeignAbiType :: TcForeignAbiType -> Put
 putForeignAbiType abiType =
-  cborWord $
+  putWord $
     case abiType of
       TcForeignInt -> 0
       TcForeignInt8 -> 1
@@ -440,7 +416,7 @@ putForeignAbiType abiType =
       TcForeignDouble -> 13
       TcForeignHeapObject -> 14
 
-getForeignAbiType :: Get.Get TcForeignAbiType
+getForeignAbiType :: Reader TcForeignAbiType
 getForeignAbiType = do
   tag <- getWord
   case tag of
@@ -459,27 +435,25 @@ getForeignAbiType = do
     12 -> pure TcForeignFloat
     13 -> pure TcForeignDouble
     14 -> pure TcForeignHeapObject
-    _ -> fail "unsupported foreign ABI type"
+    _ -> corrupt "unsupported foreign ABI type"
 
-putPatSynInfo :: PartIndex -> PatSynInfo -> Builder.Builder
+putPatSynInfo :: PartIndex -> PatSynInfo -> Put
 putPatSynInfo table info =
-  cborArray 9
-    <> cborText (psiName info)
+  putText (psiName info)
     <> putOrigin (psiOrigin info)
-    <> cborWord (fromIntegral (psiArity info))
-    <> encodeList cborText (psiFields info)
+    <> putWord (fromIntegral (psiArity info))
+    <> putList putText (psiFields info)
     <> putPatSynDirection (psiDirection info)
     <> putTypeScheme table (psiScheme info)
-    <> encodeList (putPred table) (psiReqTheta info)
-    <> encodeList (putPred table) (psiProvTheta info)
-    <> encodeList (putMaybe putTermKey) (psiCompleteAt info)
+    <> putList (putPred table) (psiReqTheta info)
+    <> putList (putPred table) (psiProvTheta info)
+    <> putList (putMaybe putTermKey) (psiCompleteAt info)
 
-getPatSynInfo :: PartTable -> Get.Get PatSynInfo
+getPatSynInfo :: PartTable -> Reader PatSynInfo
 getPatSynInfo table = do
-  expectArray 9
   psiName <- getText
   psiOrigin <- getOrigin
-  psiArity <- fromIntegral <$!> getWord
+  psiArity <- fromIntegral <$> getWord
   psiFields <- getList getText
   psiDirection <- getPatSynDirection
   psiScheme <- getTypeScheme table
@@ -488,173 +462,186 @@ getPatSynInfo table = do
   psiCompleteAt <- getList (getMaybe getTermKey)
   pure PatSynInfo {psiName, psiOrigin, psiArity, psiFields, psiDirection, psiScheme, psiReqTheta, psiProvTheta, psiCompleteAt}
 
-putPatSynDirection :: PatSynDirection -> Builder.Builder
+putPatSynDirection :: PatSynDirection -> Put
 putPatSynDirection direction =
-  cborWord $
+  putWord $
     case direction of
       PatSynUnidirectionalInfo -> 0
       PatSynImplicitBidirectionalInfo -> 1
       PatSynExplicitBidirectionalInfo -> 2
 
-getPatSynDirection :: Get.Get PatSynDirection
+getPatSynDirection :: Reader PatSynDirection
 getPatSynDirection = do
   tag <- getWord
   case tag of
     0 -> pure PatSynUnidirectionalInfo
     1 -> pure PatSynImplicitBidirectionalInfo
     2 -> pure PatSynExplicitBidirectionalInfo
-    _ -> fail "unsupported pattern synonym direction"
+    _ -> corrupt "unsupported pattern synonym direction"
 
-putTerm :: PartIndex -> (Entity, TypeScheme) -> Builder.Builder
-putTerm table (key, scheme) = cborArray 2 <> putTermKey key <> putTypeScheme table scheme
+putTerm :: PartIndex -> (Entity, TypeScheme) -> Put
+putTerm table (key, scheme) = putTermKey key <> putTypeScheme table scheme
 
-getTerm :: PartTable -> Get.Get (Entity, TypeScheme)
-getTerm table = expectArray 2 >> ((,) <$!> getTermKey <*!> getTypeScheme table)
-
-putTermKey :: Entity -> Builder.Builder
+putTermKey :: Entity -> Put
 putTermKey key = case key of
-  EntityLocal (LocalId unique) -> cborArray 2 <> cborWord 0 <> cborInt unique
+  EntityLocal (LocalId unique) -> putWord 0 <> putInt unique
   EntityGlobal (GlobalName identifier (PackageId packageId) moduleName namespace) ->
-    cborArray 5 <> cborWord 1 <> cborText packageId <> cborText moduleName <> cborText identifier <> putResolutionNamespace namespace
-  EntitySyntax -> cborArray 1 <> cborWord 2
+    putWord 1 <> putText packageId <> putText moduleName <> putText identifier <> putResolutionNamespace namespace
+  EntitySyntax -> putWord 2
 
-getTermKey :: Get.Get Entity
+getTermKey :: Reader Entity
 getTermKey = do
-  length' <- getArrayLength
   tag <- getWord
-  case (length', tag) of
-    (2, 0) -> EntityLocal . LocalId <$!> getInt
-    (5, 1) -> do
-      packageId <- PackageId <$!> getText
+  case tag of
+    0 -> EntityLocal . LocalId <$> getInt
+    1 -> do
+      packageId <- PackageId <$> getText
       moduleName <- getText
       identifier <- getText
-      EntityGlobal . GlobalName identifier packageId moduleName <$!> getResolutionNamespace
-    (1, 2) -> pure EntitySyntax
-    _ -> fail "unsupported term key"
+      EntityGlobal . GlobalName identifier packageId moduleName <$> getResolutionNamespace
+    2 -> pure EntitySyntax
+    _ -> corrupt "unsupported term key"
 
-putTypeScheme :: PartIndex -> TypeScheme -> Builder.Builder
+putTypeScheme :: PartIndex -> TypeScheme -> Put
 putTypeScheme index scheme = putNumber "type scheme" (Map.lookup (Exact scheme) (partIndexSchemes index))
 
-getTypeScheme :: PartTable -> Get.Get TypeScheme
-getTypeScheme table = getWord >>= partScheme (tableParts table)
+getTypeScheme :: PartTable -> Reader TypeScheme
+getTypeScheme table = do
+  part <- getPartReference table
+  case part of
+    PartScheme scheme -> pure scheme
+    _ -> corrupt "invalid interface type scheme reference"
 
-putTyVar :: PartIndex -> TyVarId -> Builder.Builder
+putTyVar :: PartIndex -> TyVarId -> Put
 putTyVar index variable = putNumber "type variable" (Map.lookup (Exact variable) (partIndexTyVars index))
 
-getTyVar :: PartTable -> Get.Get TyVarId
-getTyVar table = getWord >>= partTyVar (tableParts table)
+getTyVar :: PartTable -> Reader TyVarId
+getTyVar table = do
+  part <- getPartReference table
+  case part of
+    PartTyVar variable -> pure variable
+    _ -> corrupt "invalid interface type variable reference"
 
-putUnique :: Int -> Unique -> Builder.Builder
-putUnique base (Unique value) = cborInt (value - base)
+putUnique :: Int -> Unique -> Put
+putUnique base (Unique value) = putInt (value - base)
 
-getUnique :: Int -> Get.Get Unique
-getUnique base = Unique . (base +) <$!> getInt
+getUnique :: Int -> Reader Unique
+getUnique base = Unique . (base +) <$> getInt
 
-putTyConDefinition :: TyCon -> Builder.Builder
+putTyConDefinition :: TyCon -> Put
 putTyConDefinition tyCon =
-  cborArray 6
-    <> putPackageId (tyConPackageId tyCon)
-    <> cborText (tyConModuleName tyCon)
+  putPackageId (tyConPackageId tyCon)
+    <> putText (tyConModuleName tyCon)
     <> putResolutionNamespace (tyConNamespace tyCon)
-    <> cborText (tyConName tyCon)
-    <> cborInt (tyConArity tyCon)
-    <> cborWord (sum [bit' | (bit', True) <- zip [1, 2, 4] [tyConKeepsKindArguments tyCon, tyConIsGenerative tyCon, tyConIsMonokinded tyCon]])
+    <> putText (tyConName tyCon)
+    <> putInt (tyConArity tyCon)
+    <> putWord (sum [bit' | (bit', True) <- zip [1, 2, 4] [tyConKeepsKindArguments tyCon, tyConIsGenerative tyCon, tyConIsMonokinded tyCon]])
 
-getTyConDefinition :: Get.Get TyCon
+getTyConDefinition :: Reader TyCon
 getTyConDefinition = do
-  expectArray 6
   packageId <- getPackageId
   moduleName <- getText
   namespace <- getResolutionNamespace
-  tyCon <- mkTyConWithNamespace namespace packageId moduleName <$!> getText <*!> getInt
-  flags <- getWord
-  pure $! setTyConDeclaredFacts (testBit flags 1) (testBit flags 2) (setTyConKeepsKindArguments (testBit flags 0) tyCon)
+  tyCon <- mkTyConWithNamespace namespace packageId moduleName <$> getText <*> getInt
+  (\flags -> setTyConDeclaredFacts (testBit flags 1) (testBit flags 2) (setTyConKeepsKindArguments (testBit flags 0) tyCon)) <$> getWord
 
-putTyCon :: PartIndex -> TyCon -> Builder.Builder
+putTyCon :: PartIndex -> TyCon -> Put
 putTyCon index tyCon = putNumber "type constructor" (Map.lookup tyCon (partIndexTyCons index))
 
-getTyCon :: PartTable -> Get.Get TyCon
-getTyCon table = (tableTyCons table !) . fromIntegral <$!> getWord
+getTyCon :: PartTable -> Reader TyCon
+getTyCon table = arrayEntry (tableTyCons table) <$> getWord
 
-putResolutionNamespace :: ResolutionNamespace -> Builder.Builder
+putResolutionNamespace :: ResolutionNamespace -> Put
 putResolutionNamespace namespace =
-  cborWord $
+  putWord $
     case namespace of
       ResolutionNamespaceTerm -> 0
       ResolutionNamespaceType -> 1
       ResolutionNamespaceModule -> 2
 
-getResolutionNamespace :: Get.Get ResolutionNamespace
+getResolutionNamespace :: Reader ResolutionNamespace
 getResolutionNamespace = do
   tag <- getWord
   case tag of
     0 -> pure ResolutionNamespaceTerm
     1 -> pure ResolutionNamespaceType
     2 -> pure ResolutionNamespaceModule
-    _ -> fail "unsupported resolution namespace"
+    _ -> corrupt "unsupported resolution namespace"
 
-putPackageId :: PackageId -> Builder.Builder
-putPackageId (PackageId identity) = cborText identity
+putPackageId :: PackageId -> Put
+putPackageId (PackageId identity) = putText identity
 
-getPackageId :: Get.Get PackageId
-getPackageId = PackageId <$!> getText
+getPackageId :: Reader PackageId
+getPackageId = PackageId <$> getText
 
-putType :: PartIndex -> TcType -> Builder.Builder
+putType :: PartIndex -> TcType -> Put
 putType index ty = putNumber "type" (Map.lookup (Exact ty) (partIndexTypes index))
 
-getType :: PartTable -> Get.Get TcType
-getType table = getWord >>= partType (tableParts table)
+getType :: PartTable -> Reader TcType
+getType table = do
+  part <- getPartReference table
+  case part of
+    PartType ty -> pure ty
+    _ -> corrupt "invalid interface type reference"
 
-putPred :: PartIndex -> Pred -> Builder.Builder
+putPred :: PartIndex -> Pred -> Put
 putPred index predicate = putNumber "predicate" (Map.lookup (Exact predicate) (partIndexPreds index))
 
-getPred :: PartTable -> Get.Get Pred
-getPred table = getWord >>= partPred (tableParts table)
+getPred :: PartTable -> Reader Pred
+getPred table = do
+  part <- getPartReference table
+  case part of
+    PartPred predicate -> pure predicate
+    _ -> corrupt "invalid interface predicate reference"
+
+-- | The part that the next number refers to.
+getPartReference :: PartTable -> Reader InterfacePart
+getPartReference table = arrayEntry (tableParts table) <$> getWord
 
 -- | The number of a part, as the encoder writes it in place of the part.
 -- Every part an interface holds is numbered before the body is written,
 -- so a missing number means the numbering pass in
 -- "Aihc.Cli.InterfaceParts" no longer reaches a field that this module
 -- writes.
-putNumber :: String -> Maybe Word64 -> Builder.Builder
-putNumber what = maybe (error ("missing interface " <> what <> " number")) cborWord
+putNumber :: String -> Maybe Word64 -> Put
+putNumber what = maybe (error ("missing interface " <> what <> " number")) putWord
 
 -- | The table of parts: each is built from the parts before it, so one
 -- pass over the table is enough to read it.
-putPart :: Int -> PartIndex -> InterfacePart -> Builder.Builder
+putPart :: Int -> PartIndex -> InterfacePart -> Put
 putPart base index part = case part of
   -- The binder of a visible @forall@ has a form of its own.
   PartTyVar variable ->
-    cborArray (if tvVisible variable then 5 else 4) <> cborWord 0 <> cborText (tvName variable) <> putUnique base (tvUnique variable) <> putType index (tvKind variable) <> (if tvVisible variable then cborWord 1 else mempty)
+    putWord (if tvVisible variable then 16 else 0) <> putText (tvName variable) <> putUnique base (tvUnique variable) <> putType index (tvKind variable)
   PartType ty -> case ty of
     TcTyVar variable -> sum1 1 (putTyVar index variable)
     TcMetaTv unique -> sum1 2 (putUnique base unique)
     -- An application that keeps its kind arguments has a form of its own.
-    TcTyConApp tyCon [] arguments -> sum2 3 (putTyCon index tyCon) (encodeList (putType index) arguments)
+    TcTyConApp tyCon [] arguments -> sum2 3 (putTyCon index tyCon) (putList (putType index) arguments)
     TcTyConApp tyCon kindArguments arguments ->
-      cborArray 4 <> cborWord 17 <> putTyCon index tyCon <> encodeList (putType index) kindArguments <> encodeList (putType index) arguments
+      putWord 17 <> putTyCon index tyCon <> putList (putType index) kindArguments <> putList (putType index) arguments
     TcFunTy argument result -> sum2 4 (putType index argument) (putType index result)
     TcForAllTy variable body -> sum2 5 (putTyVar index variable) (putType index body)
-    TcQualTy predicates body -> sum2 6 (encodeList (putPred index) predicates) (putType index body)
+    TcQualTy predicates body -> sum2 6 (putList (putPred index) predicates) (putType index body)
     TcAppTy function argument -> sum2 7 (putType index function) (putType index argument)
-    TcArrowTy -> cborArray 1 <> cborWord 8
+    TcArrowTy -> putWord 8
     -- A literal is written as its sort and its value in text. A natural
     -- has no bound, so decimal text carries it where a CBOR integer
     -- could not.
-    TcTyLit literal -> sum2 15 (cborWord (tyLitSortTag literal)) (cborText (tyLitPayload literal))
+    TcTyLit literal -> sum2 15 (putWord (tyLitSortTag literal)) (putText (tyLitPayload literal))
   PartPred predicate -> case predicate of
     -- A class constraint without kind arguments keeps the form of earlier
     -- interfaces. One with kind arguments has a form of its own.
-    ClassPredApp tyCon [] arguments -> sum2 9 (putTyCon index tyCon) (encodeList (putType index) arguments)
+    ClassPredApp tyCon [] arguments -> sum2 9 (putTyCon index tyCon) (putList (putType index) arguments)
     ClassPredApp tyCon kindArguments arguments ->
-      cborArray 4 <> cborWord 18 <> putTyCon index tyCon <> encodeList (putType index) kindArguments <> encodeList (putType index) arguments
+      putWord 18 <> putTyCon index tyCon <> putList (putType index) kindArguments <> putList (putType index) arguments
     EqPred left right -> sum2 10 (putType index left) (putType index right)
     QuantifiedPred variables antecedents consequent ->
-      cborArray 4 <> cborWord 11 <> encodeList (putTyVar index) variables <> encodeList (putPred index) antecedents <> putPred index consequent
-    IParamPred name payload -> sum2 12 (cborText name) (putType index payload)
+      putWord 11 <> putList (putTyVar index) variables <> putList (putPred index) antecedents <> putPred index consequent
+    IParamPred name payload -> sum2 12 (putText name) (putType index payload)
     IrredPred constraint -> sum1 14 (putType index constraint)
   PartScheme (Scheme inferred specified predicates body) ->
-    cborArray 5 <> cborWord 13 <> encodeList (putTyVar index) inferred <> encodeList (putTyVar index) specified <> encodeList (putPred index) predicates <> putType index body
+    putWord 13 <> putList (putTyVar index) inferred <> putList (putTyVar index) specified <> putList (putPred index) predicates <> putType index body
 
 -- | Which sort of literal, and its value as text. A natural is decimal.
 tyLitSortTag :: TyLit -> Word64
@@ -671,116 +658,73 @@ tyLitPayload literal =
     TyLitSymbol value -> value
     TyLitChar value -> T.singleton value
 
-getTyLit :: Word64 -> Get.Get TyLit
+getTyLit :: Int -> Reader TyLit
 getTyLit sort = do
   payload <- getText
   case sort of
     0 -> case reads (T.unpack payload) of
       [(value, "")] -> pure $! TyLitNat value
-      _ -> fail "malformed type-level natural literal"
+      _ -> corrupt "malformed type-level natural literal"
     1 -> pure $! TyLitSymbol payload
     2 -> case T.unpack payload of
       [value] -> pure $! TyLitChar value
-      _ -> fail "malformed type-level character literal"
-    _ -> fail "unsupported type-level literal sort"
+      _ -> corrupt "malformed type-level character literal"
+    _ -> corrupt "unsupported type-level literal sort"
 
-getPartTable :: Int -> Array Int TyCon -> Get.Get PartTable
-getPartTable base tyCons = do
-  count <- getArrayLength
-  PartTable tyCons <$!> readParts 0 count IntMap.empty
-  where
-    readParts position count parts
-      | position >= count = pure parts
-      | otherwise = do
-          part <- getPart base tyCons parts
-          readParts (position + 1) count (IntMap.insert position part parts)
-
-getPart :: Int -> Array Int TyCon -> IntMap InterfacePart -> Get.Get InterfacePart
-getPart base tyCons parts = do
-  length' <- getArrayLength
+getPart :: Int -> PartTable -> Reader InterfacePart
+getPart base table = do
   tag <- getWord
-  case (length', tag) of
-    (4, 0) -> PartTyVar <$!> tyVarFields
-    (5, 0) -> do
-      variable <- tyVarFields
-      visible <- getWord
-      pure $! PartTyVar (setTyVarVisible (visible == 1) variable)
-    (2, 1) -> typePart (TcTyVar <$!> refTyVar)
-    (2, 2) -> typePart (TcMetaTv <$!> getUnique base)
-    (3, 3) -> typePart (TcTyCon <$!> refTyCon <*!> getList refType)
-    (3, 4) -> typePart (TcFunTy <$!> refType <*!> refType)
-    (3, 5) -> typePart (TcForAllTy <$!> refTyVar <*!> refType)
-    (3, 6) -> typePart (TcQualTy <$!> getList refPred <*!> refType)
-    (3, 7) -> typePart (TcAppTy <$!> refType <*!> refType)
-    (1, 8) -> pure (PartType TcArrowTy)
-    (3, 9) -> predPart (ClassPred <$!> refTyCon <*!> getList refType)
-    (4, 18) -> predPart (ClassPredApp <$!> refTyCon <*!> getList refType <*!> getList refType)
-    (3, 10) -> predPart (EqPred <$!> refType <*!> refType)
-    (4, 11) -> predPart (QuantifiedPred <$!> getList refTyVar <*!> getList refPred <*!> refPred)
-    (3, 12) -> predPart (IParamPred <$!> getText <*!> refType)
-    (2, 14) -> predPart (IrredPred <$!> refType)
-    (3, 15) -> typePart (TcTyLit <$!> (getWord >>= getTyLit))
-    (4, 17) -> typePart (TcTyConApp <$!> refTyCon <*!> getList refType <*!> getList refType)
-    (5, 13) -> PartScheme <$!> (Scheme <$!> getList refTyVar <*!> getList refTyVar <*!> getList refPred <*!> refType)
-    _ -> fail "unsupported interface part"
+  case tag of
+    0 -> PartTyVar <$> tyVarFields
+    16 -> PartTyVar . setTyVarVisible True <$> tyVarFields
+    1 -> typePart (TcTyVar <$> getTyVar table)
+    2 -> typePart (TcMetaTv <$> getUnique base)
+    3 -> typePart (TcTyCon <$> getTyCon table <*> getList (getType table))
+    4 -> typePart (TcFunTy <$> getType table <*> getType table)
+    5 -> typePart (TcForAllTy <$> getTyVar table <*> getType table)
+    6 -> typePart (TcQualTy <$> getList (getPred table) <*> getType table)
+    7 -> typePart (TcAppTy <$> getType table <*> getType table)
+    8 -> pure (PartType TcArrowTy)
+    9 -> predPart (ClassPred <$> getTyCon table <*> getList (getType table))
+    18 -> predPart (ClassPredApp <$> getTyCon table <*> getList (getType table) <*> getList (getType table))
+    10 -> predPart (EqPred <$> getType table <*> getType table)
+    11 -> predPart (QuantifiedPred <$> getList (getTyVar table) <*> getList (getPred table) <*> getPred table)
+    12 -> predPart (IParamPred <$> getText <*> getType table)
+    14 -> predPart (IrredPred <$> getType table)
+    15 -> typePart (TcTyLit <$> (getWord >>= getTyLit))
+    17 -> typePart (TcTyConApp <$> getTyCon table <*> getList (getType table) <*> getList (getType table))
+    13 -> PartScheme <$> (Scheme <$> getList (getTyVar table) <*> getList (getTyVar table) <*> getList (getPred table) <*> getType table)
+    _ -> corrupt "unsupported interface part"
   where
-    typePart getValue = PartType <$!> getValue
-    predPart getValue = PartPred <$!> getValue
-    tyVarFields = mkTyVarId <$!> getText <*!> getUnique base <*!> refType
-    refType = getWord >>= partType parts
-    refTyVar = getWord >>= partTyVar parts
-    refPred = getWord >>= partPred parts
-    refTyCon = (tyCons !) . fromIntegral <$!> getWord
+    typePart getValue = PartType <$> getValue
+    predPart getValue = PartPred <$> getValue
+    tyVarFields = mkTyVarId <$> getText <*> getUnique base <*> getType table
 
-partType :: IntMap InterfacePart -> Word64 -> Get.Get TcType
-partType parts number = case IntMap.lookup (fromIntegral number) parts of
-  Just (PartType ty) -> pure ty
-  _ -> fail "invalid interface type reference"
+putTyConInfo :: PartIndex -> TyConInfo -> Put
+putTyConInfo table info = putTyCon table (tciTyCon info) <> putText (tciName info) <> putInt (tciArity info) <> putTypeScheme table (tciKindScheme info) <> putTyConFlavor (tciFlavor info) <> putMaybe (putTypeSynonymInfo table) (tciTypeSynonym info) <> putMaybe (putList putInt) (tciInjectivity info)
 
-partTyVar :: IntMap InterfacePart -> Word64 -> Get.Get TyVarId
-partTyVar parts number = case IntMap.lookup (fromIntegral number) parts of
-  Just (PartTyVar variable) -> pure variable
-  _ -> fail "invalid interface type variable reference"
-
-partPred :: IntMap InterfacePart -> Word64 -> Get.Get Pred
-partPred parts number = case IntMap.lookup (fromIntegral number) parts of
-  Just (PartPred predicate) -> pure predicate
-  _ -> fail "invalid interface predicate reference"
-
-partScheme :: IntMap InterfacePart -> Word64 -> Get.Get TypeScheme
-partScheme parts number = case IntMap.lookup (fromIntegral number) parts of
-  Just (PartScheme scheme) -> pure scheme
-  _ -> fail "invalid interface type scheme reference"
-
-putTyConInfo :: PartIndex -> TyConInfo -> Builder.Builder
-putTyConInfo table info = cborArray 7 <> cborText (tciName info) <> cborInt (tciArity info) <> putTyCon table (tciTyCon info) <> putTypeScheme table (tciKindScheme info) <> putTyConFlavor (tciFlavor info) <> putMaybe (putTypeSynonymInfo table) (tciTypeSynonym info) <> putMaybe (encodeList cborInt) (tciInjectivity info)
-
-getTyConInfo :: PartTable -> Get.Get TyConInfo
-getTyConInfo table = do
-  expectArray 7
+getTyConInfo :: PartTable -> TyCon -> Reader TyConInfo
+getTyConInfo table tciTyCon = do
   tciName <- getText
   tciArity <- getInt
-  tciTyCon <- getTyCon table
   tciKindScheme <- getTypeScheme table
   tciFlavor <- getTyConFlavor
   tciTypeSynonym <- getMaybe (getTypeSynonymInfo table)
   tciInjectivity <- getMaybe (getList getInt)
   pure TyConInfo {tciName, tciArity, tciTyCon, tciKindScheme, tciFlavor, tciTypeSynonym, tciInjectivity}
 
-putTypeSynonymInfo :: PartIndex -> TypeSynonymInfo -> Builder.Builder
-putTypeSynonymInfo table info = cborArray 2 <> encodeList (putTyVar table) (tsiParams info) <> putMaybe (putType table) (tsiBody info)
+putTypeSynonymInfo :: PartIndex -> TypeSynonymInfo -> Put
+putTypeSynonymInfo table info = putList (putTyVar table) (tsiParams info) <> putMaybe (putType table) (tsiBody info)
 
-getTypeSynonymInfo :: PartTable -> Get.Get TypeSynonymInfo
-getTypeSynonymInfo table = expectArray 2 >> (TypeSynonymInfo <$!> getList (getTyVar table) <*!> getMaybe (getType table))
+getTypeSynonymInfo :: PartTable -> Reader TypeSynonymInfo
+getTypeSynonymInfo table = TypeSynonymInfo <$> getList (getTyVar table) <*> getMaybe (getType table)
 
-putDataTypeInfo :: PartIndex -> DataTypeInfo -> Builder.Builder
-putDataTypeInfo table info = cborArray 9 <> cborText (dtiName info) <> putTyCon table (dtiTyCon info) <> encodeList (putTyVar table) (dtiTyVars info) <> putType table (dtiResultKind info) <> putTyConFlavor (dtiFlavor info) <> encodeList (putDataConInfo table) (dtiConstructors info) <> encodeList (putMaybe putRole) (dtiAnnotatedRoles info) <> putMaybe putCType (dtiCType info) <> putBool (dtiTypeData info)
+putDataTypeInfo :: PartIndex -> DataTypeInfo -> Put
+putDataTypeInfo table info = putTyCon table (dtiTyCon info) <> putText (dtiName info) <> putList (putTyVar table) (dtiTyVars info) <> putType table (dtiResultKind info) <> putTyConFlavor (dtiFlavor info) <> putList (putDataConInfo table) (dtiConstructors info) <> putList (putMaybe putRole) (dtiAnnotatedRoles info) <> putMaybe putCType (dtiCType info) <> putBool (dtiTypeData info)
 
-getDataTypeInfo :: PartTable -> Get.Get DataTypeInfo
-getDataTypeInfo table = do
-  expectArray 9
+getDataTypeInfo :: PartTable -> TyCon -> Reader DataTypeInfo
+getDataTypeInfo table dtiTyCon = do
   dtiName <- getText
-  dtiTyCon <- getTyCon table
   dtiTyVars <- getList (getTyVar table)
   dtiResultKind <- getType table
   dtiFlavor <- getTyConFlavor
@@ -790,26 +734,21 @@ getDataTypeInfo table = do
   dtiTypeData <- getBool
   pure DataTypeInfo {dtiName, dtiTyCon, dtiTyVars, dtiResultKind, dtiFlavor, dtiConstructors, dtiAnnotatedRoles, dtiCType, dtiTypeData}
 
-putDataConInfo :: PartIndex -> DataConInfo -> Builder.Builder
+putDataConInfo :: PartIndex -> DataConInfo -> Put
 putDataConInfo table info =
-  cborArray 10
-    <> cborText (dciName info)
+  putText (dciName info)
     <> putOrigin (dciOrigin info)
-    <> encodeList (putTyVar table) (dciUnivTyVars info)
-    <> encodeList (putTyVar table) (dciExTyVars info)
-    <> putMaybe (encodeList (putTyVar table)) (dciVisibleTyVars info)
-    <> encodeList (putPred table) (dciTheta info)
-    <> encodeList (putDataConFieldInfo table) (dciFields info)
+    <> putList (putTyVar table) (dciUnivTyVars info)
+    <> putList (putTyVar table) (dciExTyVars info)
+    <> putMaybe (putList (putTyVar table)) (dciVisibleTyVars info)
+    <> putList (putPred table) (dciTheta info)
+    <> putList (putDataConFieldInfo table) (dciFields info)
     <> putType table (dciResTy info)
     <> putDataConSourceForm (dciSourceForm info)
     <> putBool (dciGadtSyntax info)
 
-getDataConInfo :: PartTable -> Get.Get DataConInfo
+getDataConInfo :: PartTable -> Reader DataConInfo
 getDataConInfo table = do
-  -- An artifact of an older compiler has 9 fields and no GADT syntax
-  -- flag. The released aihc that builds the test suites writes them.
-  length' <- getArrayLength
-  unless (length' == 9 || length' == 10) (fail "unexpected CBOR array length")
   dciName <- getText
   dciOrigin <- getOrigin
   dciUnivTyVars <- getList (getTyVar table)
@@ -819,13 +758,12 @@ getDataConInfo table = do
   dciFields <- getList (getDataConFieldInfo table)
   dciResTy <- getType table
   dciSourceForm <- getDataConSourceForm
-  dciGadtSyntax <- if length' >= 10 then getBool else pure False
+  dciGadtSyntax <- getBool
   pure DataConInfo {dciName, dciOrigin, dciUnivTyVars, dciExTyVars, dciVisibleTyVars, dciTheta, dciFields, dciResTy, dciSourceForm, dciGadtSyntax}
 
-putDataConFieldInfo :: PartIndex -> DataConFieldInfo -> Builder.Builder
+putDataConFieldInfo :: PartIndex -> DataConFieldInfo -> Put
 putDataConFieldInfo table info =
-  cborArray 7
-    <> putMaybe cborText (dcfiLabel info)
+  putMaybe putText (dcfiLabel info)
     <> putType table (dcfiType info)
     <> putBool (dcfiStrict info)
     <> putBool (dcfiLazy info)
@@ -833,92 +771,80 @@ putDataConFieldInfo table info =
     <> putFieldRep table (dcfiRep info)
     <> putBool (dcfiBang info)
 
-getDataConFieldInfo :: PartTable -> Get.Get DataConFieldInfo
+getDataConFieldInfo :: PartTable -> Reader DataConFieldInfo
 getDataConFieldInfo table = do
-  length' <- getArrayLength
-  unless (length' == 6 || length' == 7) (fail "unexpected CBOR array length")
   dcfiLabel <- getMaybe getText
   dcfiType <- getType table
   dcfiStrict <- getBool
   dcfiLazy <- getBool
   dcfiUnpack <- getDataConFieldUnpack
   dcfiRep <- getFieldRep table
-  -- An artifact of an older compiler has 6 items and no bang flag. Then
-  -- the strictness of the field is its bang.
-  dcfiBang <- if length' >= 7 then getBool else pure dcfiStrict
+  dcfiBang <- getBool
   pure DataConFieldInfo {dcfiLabel, dcfiType, dcfiStrict, dcfiBang, dcfiLazy, dcfiUnpack, dcfiRep}
 
 -- | One field layout. The tag selects the node.
 -- A stored field is tag 0. An unpacked product is tag 1. A newtype cast is tag 2.
-putFieldRep :: PartIndex -> FieldRep -> Builder.Builder
+putFieldRep :: PartIndex -> FieldRep -> Put
 putFieldRep table rep =
   case rep of
     RepStored ty strict ->
-      cborArray 3 <> cborWord 0 <> putType table ty <> putBool strict
+      putWord 0 <> putType table ty <> putBool strict
     RepUnpack (packageId, moduleName, name) leaves ->
-      cborArray 5 <> cborWord 1 <> putPackageId packageId <> cborText moduleName <> cborText name <> encodeList (putFieldRep table) leaves
+      putWord 1 <> putPackageId packageId <> putText moduleName <> putText name <> putList (putFieldRep table) leaves
     RepCast tyCon arguments inner ->
-      cborArray 4 <> cborWord 2 <> putTyCon table tyCon <> encodeList (putType table) arguments <> putFieldRep table inner
+      putWord 2 <> putTyCon table tyCon <> putList (putType table) arguments <> putFieldRep table inner
 
-getFieldRep :: PartTable -> Get.Get FieldRep
+getFieldRep :: PartTable -> Reader FieldRep
 getFieldRep table = do
-  length' <- getArrayLength
   tag <- getWord
-  case (length', tag) of
-    (3, 0) -> RepStored <$!> getType table <*!> getBool
-    (5, 1) -> RepUnpack <$!> ((,,) <$!> getPackageId <*!> getText <*!> getText) <*!> getList (getFieldRep table)
-    (4, 2) -> RepCast <$!> getTyCon table <*!> getList (getType table) <*!> getFieldRep table
-    _ -> fail "unsupported field representation"
+  case tag of
+    0 -> RepStored <$> getType table <*> getBool
+    1 -> RepUnpack <$> ((,,) <$> getPackageId <*> getText <*> getText) <*> getList (getFieldRep table)
+    2 -> RepCast <$> getTyCon table <*> getList (getType table) <*> getFieldRep table
+    _ -> corrupt "unsupported field representation"
 
-putClassInfo :: PartIndex -> ClassInfo -> Builder.Builder
+putClassInfo :: PartIndex -> ClassInfo -> Put
 putClassInfo table info =
-  cborArray 12
-    <> cborText (ciName info)
-    <> putTyCon table (ciTyCon info)
+  putTyCon table (ciTyCon info)
+    <> putText (ciName info)
     <> putMaybe putTextOrigin (ciOrigin info)
-    <> encodeList (putTyVar table) (ciKindTyVars info)
-    <> encodeList (putTyVar table) (ciTyVars info)
-    <> encodeList (putType table) (ciSuperClassTypes info)
-    <> encodeList (putNamedScheme table) (ciMethods info)
-    <> encodeList cborText (ciDefaultMethods info)
-    <> encodeList (putNamedScheme table) (ciDefaultSignatures info)
-    <> encodeList (putAssociatedTypeInfo table) (ciAssociatedTypes info)
-    <> encodeList putFunDep (ciFunDeps info)
-    <> encodeList putBool (ciRepresentationalRoles info)
+    <> putList (putTyVar table) (ciKindTyVars info)
+    <> putList (putTyVar table) (ciTyVars info)
+    <> putList (putType table) (ciSuperClassTypes info)
+    <> putList (putNamedScheme table) (ciMethods info)
+    <> putList putText (ciDefaultMethods info)
+    <> putList (putNamedScheme table) (ciDefaultSignatures info)
+    <> putList (putAssociatedTypeInfo table) (ciAssociatedTypes info)
+    <> putList putFunDep (ciFunDeps info)
+    <> putList putBool (ciRepresentationalRoles info)
 
-putFunDep :: FunDep -> Builder.Builder
+putFunDep :: FunDep -> Put
 putFunDep dependency =
-  cborArray 2
-    <> encodeList cborInt (fdDeterminers dependency)
-    <> encodeList cborInt (fdDetermined dependency)
+  putList putInt (fdDeterminers dependency)
+    <> putList putInt (fdDetermined dependency)
 
-getFunDep :: Get.Get FunDep
+getFunDep :: Reader FunDep
 getFunDep = do
-  expectArray 2
   fdDeterminers <- getList getInt
   fdDetermined <- getList getInt
   pure FunDep {fdDeterminers, fdDetermined}
 
-putAssociatedTypeInfo :: PartIndex -> AssociatedTypeInfo -> Builder.Builder
+putAssociatedTypeInfo :: PartIndex -> AssociatedTypeInfo -> Put
 putAssociatedTypeInfo table info =
-  cborArray 3
-    <> putTyCon table (atiTyCon info)
-    <> encodeList (putMaybe cborInt) (atiClassParams info)
+  putTyCon table (atiTyCon info)
+    <> putList (putMaybe putInt) (atiClassParams info)
     <> putMaybe (putTypeFamilyInstanceInfo table) (atiDefault info)
 
-getAssociatedTypeInfo :: PartTable -> Get.Get AssociatedTypeInfo
+getAssociatedTypeInfo :: PartTable -> Reader AssociatedTypeInfo
 getAssociatedTypeInfo table = do
-  expectArray 3
   atiTyCon <- getTyCon table
   atiClassParams <- getList (getMaybe getInt)
   atiDefault <- getMaybe (getTypeFamilyInstanceInfo table)
   pure AssociatedTypeInfo {atiTyCon, atiClassParams, atiDefault}
 
-getClassInfo :: PartTable -> Get.Get ClassInfo
-getClassInfo table = do
-  expectArray 12
+getClassInfo :: PartTable -> TyCon -> Reader ClassInfo
+getClassInfo table ciTyCon = do
   ciName <- getText
-  ciTyCon <- getTyCon table
   ciOrigin <- getMaybe getTextOrigin
   ciKindTyVars <- getList (getTyVar table)
   ciTyVars <- getList (getTyVar table)
@@ -931,48 +857,44 @@ getClassInfo table = do
   ciRepresentationalRoles <- getList getBool
   pure ClassInfo {ciName, ciTyCon, ciOrigin, ciKindTyVars, ciTyVars, ciSuperClassTypes, ciMethods, ciDefaultMethods, ciDefaultSignatures, ciAssociatedTypes, ciFunDeps, ciRepresentationalRoles}
 
-putInstanceInfo :: PartIndex -> InstanceInfo -> Builder.Builder
+-- | The entry starts with the fields that the group of the instances by
+-- class needs. The reader makes the other fields on request, because an
+-- instance search uses few of the visible instances.
+putInstanceInfo :: PartIndex -> InstanceInfo -> Put
 putInstanceInfo table info =
-  cborArray 9
+  putTextOrigin (iiDictOrigin info)
+    <> putText (iiDictName info)
     <> putTyCon table (iiClass info)
-    <> cborText (iiDictName info)
-    <> putTextOrigin (iiDictOrigin info)
-    <> putType table (iiDictType info)
-    <> encodeList (putTyVar table) (iiTyVars info)
-    <> encodeList (putPred table) (iiContext info)
-    <> encodeList (putType table) (iiHead info)
-    <> encodeList (putMaybe (putTyCon table)) (iiHeadSynonyms info)
+    <> putList (putMaybe (putTyCon table)) (iiHeadSynonyms info)
     <> putBool (iiIncoherent info)
+    <> putType table (iiDictType info)
+    <> putList (putTyVar table) (iiTyVars info)
+    <> putList (putPred table) (iiContext info)
+    <> putList (putType table) (iiHead info)
 
-getInstanceInfo :: PartTable -> Get.Get InstanceInfo
-getInstanceInfo table = do
-  expectArray 9
+getInstanceInfo :: PartTable -> ((Text, Text), Text) -> Reader InstanceInfo
+getInstanceInfo table (iiDictOrigin, iiDictName) = do
   iiClass <- getTyCon table
-  iiDictName <- getText
-  iiDictOrigin <- getTextOrigin
-  iiDictType <- getType table
-  iiTyVars <- getList (getTyVar table)
-  iiContext <- getList (getPred table)
-  iiHead <- getList (getType table)
   iiHeadSynonyms <- getList (getMaybe (getTyCon table))
   iiIncoherent <- getBool
+  Later types <- later ((,,,) <$> getType table <*> getList (getTyVar table) <*> getList (getPred table) <*> getList (getType table))
+  let (iiDictType, iiTyVars, iiContext, iiHead) = types
   pure InstanceInfo {iiClass, iiDictName, iiDictOrigin, iiDictType, iiTyVars, iiContext, iiHead, iiHeadSynonyms, iiIncoherent}
 
-putDataFamilyInstanceInfo :: PartIndex -> DataFamilyInstanceInfo -> Builder.Builder
+putDataFamilyInstanceInfo :: PartIndex -> DataFamilyInstanceInfo -> Put
 putDataFamilyInstanceInfo table info =
-  cborArray 8
-    <> cborText (dfiiFamilyName info)
+  putAxiomKey (dataFamilyAxiomKey info)
+    <> putText (dfiiFamilyName info)
     <> putType table (dfiiFamilyType info)
-    <> encodeList (putTyVar table) (dfiiTyVars info)
+    <> putList (putTyVar table) (dfiiTyVars info)
     <> putTyCon table (dfiiRepresentationTyCon info)
-    <> cborText (dfiiAxiomName info)
-    <> encodeList cborText (dfiiConstructorNames info)
-    <> encodeList (putDataConInfo table) (dfiiConstructors info)
+    <> putText (dfiiAxiomName info)
+    <> putList putText (dfiiConstructorNames info)
+    <> putList (putDataConInfo table) (dfiiConstructors info)
     <> putBool (dfiiIsNewtype info)
 
-getDataFamilyInstanceInfo :: PartTable -> Get.Get DataFamilyInstanceInfo
+getDataFamilyInstanceInfo :: PartTable -> Reader DataFamilyInstanceInfo
 getDataFamilyInstanceInfo table = do
-  expectArray 8
   dfiiFamilyName <- getText
   dfiiFamilyType <- getType table
   dfiiTyVars <- getList (getTyVar table)
@@ -983,20 +905,18 @@ getDataFamilyInstanceInfo table = do
   dfiiIsNewtype <- getBool
   pure DataFamilyInstanceInfo {dfiiFamilyName, dfiiFamilyType, dfiiTyVars, dfiiRepresentationTyCon, dfiiAxiomName, dfiiConstructorNames, dfiiConstructors, dfiiIsNewtype}
 
-putTypeFamilyInstanceInfo :: PartIndex -> TypeFamilyInstanceInfo -> Builder.Builder
+putTypeFamilyInstanceInfo :: PartIndex -> TypeFamilyInstanceInfo -> Put
 putTypeFamilyInstanceInfo table info =
-  cborArray 7
-    <> cborText (tfiiFamilyName info)
-    <> cborText (tfiiAxiomName info)
+  putText (tfiiFamilyName info)
+    <> putText (tfiiAxiomName info)
     <> putOrigin (tfiiOrigin info)
-    <> encodeList (putTyVar table) (tfiiTyVars info)
+    <> putList (putTyVar table) (tfiiTyVars info)
     <> putType table (tfiiLeft info)
     <> putType table (tfiiRight info)
     <> putBool (tfiiClosed info)
 
-getTypeFamilyInstanceInfo :: PartTable -> Get.Get TypeFamilyInstanceInfo
+getTypeFamilyInstanceInfo :: PartTable -> Reader TypeFamilyInstanceInfo
 getTypeFamilyInstanceInfo table = do
-  expectArray 7
   tfiiFamilyName <- getText
   tfiiAxiomName <- getText
   tfiiOrigin <- getOrigin
@@ -1006,57 +926,32 @@ getTypeFamilyInstanceInfo table = do
   tfiiClosed <- getBool
   pure TypeFamilyInstanceInfo {tfiiFamilyName, tfiiAxiomName, tfiiOrigin, tfiiTyVars, tfiiLeft, tfiiRight, tfiiClosed}
 
-putOrigin :: (PackageId, Text) -> Builder.Builder
-putOrigin (packageId, moduleName) = cborArray 2 <> putPackageId packageId <> cborText moduleName
+putAxiomKey :: TcAxiomKey -> Put
+putAxiomKey (TcAxiomKey package moduleName name) = putPackageId package <> putText moduleName <> putText name
 
-getOrigin :: Get.Get (PackageId, Text)
-getOrigin = expectArray 2 >> ((,) <$!> getPackageId <*!> getText)
+getAxiomKey :: Reader TcAxiomKey
+getAxiomKey = TcAxiomKey <$> getPackageId <*> getText <*> getText
 
-putTextOrigin :: (Text, Text) -> Builder.Builder
-putTextOrigin (packageId, moduleName) = cborArray 2 <> cborText packageId <> cborText moduleName
+putOrigin :: (PackageId, Text) -> Put
+putOrigin (packageId, moduleName) = putPackageId packageId <> putText moduleName
 
-getTextOrigin :: Get.Get (Text, Text)
-getTextOrigin = expectArray 2 >> ((,) <$!> getText <*!> getText)
+getOrigin :: Reader (PackageId, Text)
+getOrigin = (,) <$> getPackageId <*> getText
 
-putNamedScheme :: PartIndex -> (Text, TypeScheme) -> Builder.Builder
-putNamedScheme table (name, scheme) = cborArray 2 <> cborText name <> putTypeScheme table scheme
+putTextOrigin :: (Text, Text) -> Put
+putTextOrigin (packageId, moduleName) = putText packageId <> putText moduleName
 
-getNamedScheme :: PartTable -> Get.Get (Text, TypeScheme)
-getNamedScheme table = expectArray 2 >> ((,) <$!> getText <*!> getTypeScheme table)
+getTextOrigin :: Reader (Text, Text)
+getTextOrigin = (,) <$> getText <*> getText
 
-encodeList :: (value -> Builder.Builder) -> [value] -> Builder.Builder
-encodeList encode values = cborArray (length values) <> foldMap encode values
+putNamedScheme :: PartIndex -> (Text, TypeScheme) -> Put
+putNamedScheme table (name, scheme) = putText name <> putTypeScheme table scheme
 
-getList :: Get.Get value -> Get.Get [value]
-getList getValue = getArrayLength >>= (`replicateM` getValue)
+getNamedScheme :: PartTable -> Reader (Text, TypeScheme)
+getNamedScheme table = (,) <$> getText <*> getTypeScheme table
 
-putMaybe :: (value -> Builder.Builder) -> Maybe value -> Builder.Builder
-putMaybe encode value = case value of
-  Nothing -> cborArray 1 <> cborWord 0
-  Just item -> cborArray 2 <> cborWord 1 <> encode item
-
-getMaybe :: Get.Get value -> Get.Get (Maybe value)
-getMaybe getValue = do
-  length' <- getArrayLength
-  tag <- getWord
-  case (length', tag) of
-    (1, 0) -> pure Nothing
-    (2, 1) -> Just <$!> getValue
-    _ -> fail "unsupported optional value"
-
-putBool :: Bool -> Builder.Builder
-putBool value = cborWord (if value then 1 else 0)
-
-getBool :: Get.Get Bool
-getBool = do
-  value <- getWord
-  case value of
-    0 -> pure False
-    1 -> pure True
-    _ -> fail "unsupported Boolean value"
-
-putTyConFlavor :: TyConFlavor -> Builder.Builder
-putTyConFlavor flavor = cborWord $ case flavor of
+putTyConFlavor :: TyConFlavor -> Put
+putTyConFlavor flavor = putWord $ case flavor of
   ClassTyCon -> 0
   DataTyCon -> 1
   DataFamilyTyCon -> 2
@@ -1064,68 +959,57 @@ putTyConFlavor flavor = cborWord $ case flavor of
   SynonymTyCon -> 4
   TypeFamilyTyCon -> 5
 
-putRole :: Role -> Builder.Builder
-putRole role = cborWord $ case role of
+putRole :: Role -> Put
+putRole role = putWord $ case role of
   NominalRole -> 0
   RepresentationalRole -> 1
   PhantomRole -> 2
 
-getRole :: Get.Get Role
+getRole :: Reader Role
 getRole = getTagged "role" [(0, NominalRole), (1, RepresentationalRole), (2, PhantomRole)]
 
-getTyConFlavor :: Get.Get TyConFlavor
+getTyConFlavor :: Reader TyConFlavor
 getTyConFlavor = getTagged "type constructor flavor" [(0, ClassTyCon), (1, DataTyCon), (2, DataFamilyTyCon), (3, NewtypeTyCon), (4, SynonymTyCon), (5, TypeFamilyTyCon)]
 
-putDataConSourceForm :: DataConSourceForm -> Builder.Builder
+putDataConSourceForm :: DataConSourceForm -> Put
 putDataConSourceForm sourceForm = case sourceForm of
-  PrefixDataCon -> cborArray 1 <> cborWord 0
-  InfixDataCon -> cborArray 1 <> cborWord 1
-  RecordDataCon -> cborArray 1 <> cborWord 2
-  SyntaxDataCon -> cborArray 1 <> cborWord 3
-  UnboxedTupleDataCon -> cborArray 1 <> cborWord 4
-  UnboxedSumDataCon alternative arity -> cborArray 3 <> cborWord 5 <> cborInt alternative <> cborInt arity
+  PrefixDataCon -> putWord 0
+  InfixDataCon -> putWord 1
+  RecordDataCon -> putWord 2
+  SyntaxDataCon -> putWord 3
+  UnboxedTupleDataCon -> putWord 4
+  UnboxedSumDataCon alternative arity -> putWord 5 <> putInt alternative <> putInt arity
 
-getDataConSourceForm :: Get.Get DataConSourceForm
+getDataConSourceForm :: Reader DataConSourceForm
 getDataConSourceForm = do
-  size <- getArrayLength
   tag <- getWord
-  case (size, tag) of
-    (1, 0) -> pure PrefixDataCon
-    (1, 1) -> pure InfixDataCon
-    (1, 2) -> pure RecordDataCon
-    (1, 3) -> pure SyntaxDataCon
-    (1, 4) -> pure UnboxedTupleDataCon
-    (3, 5) -> UnboxedSumDataCon <$> getInt <*> getInt
-    _ -> fail "unsupported constructor source form"
+  case tag of
+    0 -> pure PrefixDataCon
+    1 -> pure InfixDataCon
+    2 -> pure RecordDataCon
+    3 -> pure SyntaxDataCon
+    4 -> pure UnboxedTupleDataCon
+    5 -> UnboxedSumDataCon <$> getInt <*> getInt
+    _ -> corrupt "unsupported constructor source form"
 
-putDataConFieldUnpack :: DataConFieldUnpack -> Builder.Builder
-putDataConFieldUnpack unpack = cborWord $ case unpack of
+putDataConFieldUnpack :: DataConFieldUnpack -> Put
+putDataConFieldUnpack unpack = putWord $ case unpack of
   NoFieldUnpack -> 0
   UnpackField -> 1
   NoUnpackField -> 2
 
-getDataConFieldUnpack :: Get.Get DataConFieldUnpack
+getDataConFieldUnpack :: Reader DataConFieldUnpack
 getDataConFieldUnpack = getTagged "field unpack mode" [(0, NoFieldUnpack), (1, UnpackField), (2, NoUnpackField)]
 
-getTagged :: String -> [(Word64, value)] -> Get.Get value
+getTagged :: String -> [(Int, value)] -> Reader value
 getTagged label values = do
   tag <- getWord
   case lookup tag values of
     Just value -> pure value
-    Nothing -> fail ("unsupported " <> label)
+    Nothing -> corrupt ("unsupported " <> label)
 
-sum1 :: Word64 -> Builder.Builder -> Builder.Builder
-sum1 tag first = cborArray 2 <> cborWord tag <> first
+sum1 :: Word64 -> Put -> Put
+sum1 tag first = putWord tag <> first
 
-sum2 :: Word64 -> Builder.Builder -> Builder.Builder -> Builder.Builder
-sum2 tag first second = cborArray 3 <> cborWord tag <> first <> second
-
-expectArray :: Int -> Get.Get ()
-expectArray expected = do
-  actual <- getArrayLength
-  unless (actual == expected) (fail "unexpected CBOR array length")
-
-expectText :: Text -> Get.Get ()
-expectText expected = do
-  actual <- getText
-  unless (actual == expected) (fail "unexpected artifact kind")
+sum2 :: Word64 -> Put -> Put -> Put
+sum2 tag first second = putWord tag <> first <> second

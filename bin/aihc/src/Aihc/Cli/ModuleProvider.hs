@@ -51,11 +51,10 @@ import Aihc.Fc qualified as Fc
 import Aihc.Resolve (Exports, ModuleKey (..), Package (..), PackageId (..), packageIdText)
 import Aihc.Tc (CompleteSet (..), DataFamilyInstanceInfo (..), InstanceInfo (..), MergeCheck (..), ModuleOrigin, TcInterface (..), TypeFamilyInstanceInfo (..), mergeTcInterfaces, tcInterfaceDataFamilyInstances, tcInterfaceInstances, tcInterfaceTypeFamilyInstances)
 import Aihc.Tc.Types (tyConModuleName, tyConPackageId)
-import Control.DeepSeq (NFData (..), force)
+import Control.DeepSeq (force)
 import Control.Exception (evaluate)
 import Control.Monad (forM, unless)
 import Data.ByteString qualified as BS
-import Data.ByteString.Lazy qualified as BL
 import Data.List (nub)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
@@ -121,8 +120,9 @@ data TypedModuleFacts = TypedModuleFacts
     -- | The digests of the facts of the unit of the module and of each unit
     -- below it.
     typedModuleTypeDigests :: !TypeDigests,
-    -- | The modules whose instances the module sees.
-    typedModuleInstanceProviders :: !(Set InstanceProvider),
+    -- | The modules whose instances the module sees. The field is lazy,
+    -- because a unit needs it only for the modules that it imports.
+    typedModuleInstanceProviders :: Set InstanceProvider,
     -- | Whether the module type checked. A module from the store did.
     typedModuleSuccess :: !Bool
   }
@@ -361,11 +361,9 @@ newModuleProvider indexOf cache locator dependencies = do
           (ioError (userError ("The installed package has no digests for module " <> T.unpack name <> ": " <> directory)))
           pure
           (Map.lookup name (packageDigestsModules digests))
-      factsArtifact path =
-        factsMemo path $ do
-          artifact <- readTypeArtifactFile path
-          _ <- evaluate (force (typeArtifactInterface artifact, typeArtifactInstanceProviders artifact))
-          pure artifact
+      -- The decoder makes a fact when a unit first looks it up, so the
+      -- memo holds the bytes of the artifact and the facts in use.
+      factsArtifact path = factsMemo path (readTypeArtifactFile path)
       resolved key = do
         (source, name) <- moduleSource key
         case source of
@@ -398,7 +396,7 @@ newModuleProvider indexOf cache locator dependencies = do
       -- facts artifacts also holds these, by their path.
       moduleArtifact directory name = do
         let path = directory </> moduleNameDirectory name </> "type.cbor"
-        artifact <- factsMemo path (readTypeArtifactFile path >>= \found -> evaluate (force (typeArtifactInterface found)) >> pure found)
+        artifact <- factsArtifact path
         unless (typeArtifactModuleName artifact == name) (ioError (userError ("Type artifact module name does not match " <> path)))
         pure artifact
       typedAt identity source name =
@@ -422,12 +420,12 @@ newModuleProvider indexOf cache locator dependencies = do
               boots <- forM (typeArtifactBoots artifact) $ \boot -> do
                 bootInterface <- unsafeInterleaveIO (typeArtifactInterface <$> moduleArtifact directory boot)
                 pure ((boot, identity), bootInterface)
-              let providers = Set.fromList (Map.findWithDefault [] name (typeArtifactInstanceProviders facts))
+              let providers = Set.fromDistinctAscList (Map.findWithDefault [] name (typeArtifactInstanceProviders facts))
                   interface = typeArtifactInterface artifact
                   origin = (name, identity)
                   reach = moduleReach origin ((origin, moduleFacts interface) : siblings) (map typedModuleReach imports)
                   bootFacts = LazyMap.unions (LazyMap.fromList boots : map typedModuleBootFacts imports)
-              evaluate (force (TypedModuleFacts interface reach bootFacts (moduleTypeDigests digests) providers True))
+              evaluate (TypedModuleFacts interface reach bootFacts (moduleTypeDigests digests) providers True)
       -- Many units of a package see the same providers.
       instanceFacts providers = instanceMemo providers $ do
         let byPackage = Map.fromListWith (<>) [(packageId', [name]) | (packageId', name) <- Set.toList providers]
@@ -457,7 +455,7 @@ newModuleProvider indexOf cache locator dependencies = do
 
 readTypeArtifactFile :: FilePath -> IO TypeArtifact
 readTypeArtifactFile path = do
-  bytes <- BL.readFile path
+  bytes <- BS.readFile path
   either (ioError . userError . (("Invalid type artifact " <> path <> ": ") <>)) pure (decodeTypeArtifact bytes)
 
 -- | The file with the types of the private values of a module, beside its
@@ -479,9 +477,3 @@ readPrivateTypeArtifactFile directory name = do
 
 moduleNameDirectory :: Text -> FilePath
 moduleNameDirectory = foldl (</>) "" . map T.unpack . T.splitOn "."
-
-instance NFData TypedModuleFacts where
-  -- Each interface of the reach is in normal form when the reach gets it.
-  -- The boot facts stay lazy.
-  rnf (TypedModuleFacts interface reach _ typeDigests providers success) =
-    rnf interface `seq` rnf (reachOrigin reach) `seq` typeDigests `seq` rnf providers `seq` rnf success

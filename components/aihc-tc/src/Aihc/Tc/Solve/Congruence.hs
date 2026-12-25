@@ -696,7 +696,7 @@ reduceRewritten equalities representatives = do
 reduceRewrittenWith :: KindContext -> [(TcType, TcType, Coercion)] -> [(TcType, TcType, Coercion)] -> TcM (TcType -> TcM [(TcType, TcType, Coercion)])
 reduceRewrittenWith context equalities representatives = do
   family <- isTypeFamilyTyCon
-  searchRules <- filterM (notIntoStuckFamily family) (filter (towardReduction family) rules)
+  searchRules <- selectedRules family (filter (towardReduction family) rules)
   pure $ \ty ->
     if not (any (mentionsFamily family) (ty : sides))
       then pure []
@@ -812,6 +812,20 @@ reduceRewrittenWith context equalities representatives = do
               not (mentionsFamily family other),
               tvUnique tyVar `notElem` typeVariableUniques other
             ]
+    -- The rules that 'notIntoStuckFamily' keeps. A result with a kind
+    -- conflict depends on 'withExactFamilyKinds', thus the table does not
+    -- get it.
+    selectedRules family candidates
+      | any typeMentionsMeta sides = filterM (notIntoStuckFamily family) candidates
+      | otherwise = do
+          known <- lookupSearchRules sides
+          selected <- case known of
+            Just selected -> pure selected
+            Nothing -> do
+              (selected, conflict) <- observingKindConflict (traverse (notIntoStuckFamily family) candidates)
+              unless conflict (recordSearchRules sides selected)
+              pure selected
+          pure [rule | (rule, True) <- zip candidates selected]
     -- A rule from a side without a family to a stuck family application
     -- cannot help a reduction. A family equation does not match a family
     -- application, and the rule in the other direction makes the two sides
