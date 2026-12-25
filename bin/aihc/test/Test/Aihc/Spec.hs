@@ -1734,34 +1734,6 @@ test_buildSpliceBoundVariables getStore =
         (withNativeSplices [(mkPackageName "splice-bound-variables", Nothing)])
     (status, out, err) <- readProcessWithExitCode (outputDirectory </> "splice-bound-variables") [] ""
     assertEqual "exit status" ExitSuccess status
-    assertEqual "stdout" "let!\npattern!\nouter!\ntyped!\ndeclaration!\ntwo levels!\nthe variable of Main\n" out
-    assertEqual "stderr" "" err
-
--- | A splice in a quote binds a variable, and a nested quote in the splice
--- uses it. The nested quote gets the value with @lift@. Before, the compiler
--- took the variable as a variable of the outer quote: the name of a
--- let-bound variable could then find a variable of the module that has the
--- splice, with no error.
---
--- A pattern quote has the same fault for a variable that the expression of
--- a view pattern binds.
-test_buildSpliceBoundVariables :: IO SeedStore -> Assertion
-test_buildSpliceBoundVariables getStore =
-  withBuildModuleSandbox getStore "aihc-splice-bound-variables" $ \sandbox _fixtureRoot _storeRoot options -> do
-    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/splice-bound-variables"
-    let outputDirectory = sandboxRoot sandbox </> "bin"
-    void $
-      buildWithConfig
-        (quietProgress SystemIO.stdout)
-        options
-          { buildInput = fixtureRoot,
-            buildSourceDirectories = [],
-            buildPackageConstraints = [],
-            buildOutput = Just outputDirectory
-          }
-        (withNativeSplices [(mkPackageName "splice-bound-variables", Nothing)])
-    (status, out, err) <- readProcessWithExitCode (outputDirectory </> "splice-bound-variables") [] ""
-    assertEqual "exit status" ExitSuccess status
     assertEqual "stdout" "let!\npattern!\nouter!\ntyped!\ndeclaration!\ntwo levels!\nview!\nthe variable of Main\n" out
     assertEqual "stderr" "" err
 
