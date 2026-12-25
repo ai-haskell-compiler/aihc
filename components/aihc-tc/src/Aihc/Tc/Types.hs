@@ -15,10 +15,8 @@ module Aihc.Tc.Types
     mkTyVarId,
     tvKind,
     sameTyVar,
-    TypeShape,
+    KindedShape (..),
     PredShape,
-    typeShape,
-    kindedTypeShape,
     predShape,
     sameType,
     samePred,
@@ -1757,9 +1755,6 @@ data TypeShape
   | ShapeQualTy ![PredShape] !TypeShape
   | ShapeAppTy !TypeShape !TypeShape
   | ShapeTyLit !TyLit
-  | -- | An application with the kind arguments it keeps. Only
-    -- 'kindedTypeShape' makes it.
-    ShapeKinded !TypeShape ![TypeShape]
   deriving (Eq, Ord, Show)
 
 -- | A predicate with the kinds of its variables left out.
@@ -1786,25 +1781,74 @@ typeShape ty =
     TcAppTy function argument -> ShapeAppTy (typeShape function) (typeShape argument)
     TcTyLit literal -> ShapeTyLit literal
 
--- | The shape of a type with the kind arguments of the applications that
--- keep them (see 'tyConKeepsKindArguments'). Two applications of a
--- promoted constructor can differ only in their kind arguments, as
--- @'Custom \@t s@ and @'Custom \@'Request s@. A proof that takes them as
--- one type is ill-kinded. The arguments of another application give its
--- kinds, and it has the shape that 'typeShape' gives. No argument gives the
--- kind of a constructor with the arity 0, as @'[] \@x@ and @'[] \@y@.
-kindedTypeShape :: TcType -> TypeShape
-kindedTypeShape ty =
+-- | A type as a key that leaves out the kinds of its variables, but keeps
+-- the kind arguments of the applications that keep them (see
+-- 'tyConKeepsKindArguments'). Two applications of a promoted constructor
+-- can differ only in their kind arguments, as @'Custom \@t s@ and
+-- @'Custom \@'Request s@. A proof that takes them as one type is
+-- ill-kinded. The arguments of another application give its kinds, thus the
+-- key leaves out its kind arguments. No argument gives the kind of a
+-- constructor with the arity 0, as @'[] \@x@ and @'[] \@y@.
+--
+-- A comparison reads the two types and allocates nothing for almost all
+-- forms. The types of one proof share many parts, and the comparison of a
+-- shared part compares two pointers. See 'sameObject'.
+newtype KindedShape = KindedShape TcType
+  deriving (Show)
+
+instance Eq KindedShape where
+  left == right = compare left right == EQ
+
+instance Ord KindedShape where
+  compare (KindedShape left) (KindedShape right) = compareKindedShape left right
+
+compareKindedShape :: TcType -> TcType -> Ordering
+compareKindedShape left right =
+  case (left, right) of
+    _ | sameObject left right -> EQ
+    _
+      | kindedShapeFormIndex left /= kindedShapeFormIndex right ->
+          compare (kindedShapeFormIndex left) (kindedShapeFormIndex right)
+    (TcTyVar leftVariable, TcTyVar rightVariable) -> compareVariables leftVariable rightVariable
+    (TcMetaTv leftUnique, TcMetaTv rightUnique) -> compare leftUnique rightUnique
+    (TcTyConApp leftTyCon leftKinds leftArguments, TcTyConApp rightTyCon rightKinds rightArguments) ->
+      compare leftTyCon rightTyCon
+        <> compareKindedShapes leftArguments rightArguments
+        <> (if keepsKindArguments left then compareKindedShapes leftKinds rightKinds else EQ)
+    (TcFunTy leftArgument leftResult, TcFunTy rightArgument rightResult) ->
+      compareKindedShape leftArgument rightArgument <> compareKindedShape leftResult rightResult
+    (TcForAllTy leftVariable leftBody, TcForAllTy rightVariable rightBody) ->
+      compareVariables leftVariable rightVariable <> compareKindedShape leftBody rightBody
+    (TcAppTy leftFunction leftArgument, TcAppTy rightFunction rightArgument) ->
+      compareKindedShape leftFunction rightFunction <> compareKindedShape leftArgument rightArgument
+    _ -> compare (typeShape left) (typeShape right)
+  where
+    compareVariables leftVariable rightVariable =
+      compare (tvUnique leftVariable) (tvUnique rightVariable) <> compare (tvName leftVariable) (tvName rightVariable)
+
+compareKindedShapes :: [TcType] -> [TcType] -> Ordering
+compareKindedShapes left right =
+  case (left, right) of
+    ([], []) -> EQ
+    ([], _) -> LT
+    (_, []) -> GT
+    (leftFirst : leftRest, rightFirst : rightRest) ->
+      compareKindedShape leftFirst rightFirst <> compareKindedShapes leftRest rightRest
+
+-- | The position of the form of a type in the order of 'KindedShape'. An
+-- application that keeps its kind arguments is last.
+kindedShapeFormIndex :: TcType -> Int
+kindedShapeFormIndex ty
+  | keepsKindArguments ty = 9
+  | TcKindedTyCon {} <- ty = 2
+  | otherwise = tcTypeFormIndex ty
+
+-- | Whether 'KindedShape' keeps the kind arguments of a type.
+keepsKindArguments :: TcType -> Bool
+keepsKindArguments ty =
   case ty of
-    TcTyConApp tyCon kindArguments arguments
-      | tyConKeepsKindArguments tyCon || tyConArity tyCon == 0,
-        not (null kindArguments) ->
-          ShapeKinded (ShapeTyCon tyCon (map kindedTypeShape arguments)) (map kindedTypeShape kindArguments)
-      | otherwise -> ShapeTyCon tyCon (map kindedTypeShape arguments)
-    TcFunTy argument result -> ShapeFunTy (kindedTypeShape argument) (kindedTypeShape result)
-    TcForAllTy tyVar body -> ShapeForAllTy (tvUnique tyVar) (tvName tyVar) (kindedTypeShape body)
-    TcAppTy function argument -> ShapeAppTy (kindedTypeShape function) (kindedTypeShape argument)
-    _ -> typeShape ty
+    TcTyConApp tyCon (_ : _) _ -> tyConKeepsKindArguments tyCon || tyConArity tyCon == 0
+    _ -> False
 
 predShape :: Pred -> PredShape
 predShape predicate =
