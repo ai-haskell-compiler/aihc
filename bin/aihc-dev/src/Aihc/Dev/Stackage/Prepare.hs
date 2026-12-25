@@ -542,7 +542,8 @@ flattenPackage options hidden paths constraints identity = do
                   else threadDelay 100000 >> poll
           finished <- poll
           when (isNothing finished) $ do
-            forM_ group (signalProcessGroup sigKILL)
+            -- The process can end before the signal.
+            forM_ group (attempt . signalProcessGroup sigKILL)
             void (waitForProcess process)
           pure finished
         written <- doesDirectoryExist partialOutput
