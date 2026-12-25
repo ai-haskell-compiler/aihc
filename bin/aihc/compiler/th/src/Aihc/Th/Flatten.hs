@@ -413,7 +413,9 @@ rewriteNameTexts change = go
 
 -- | The parts of the text of a unique name: the occurrence name without
 -- its trailing hash marks, the trailing hash marks, and the mark with the
--- number. For example, @x##u12@ gives @x@, @#@ and @u12@.
+-- number. For example, @x##u12@ gives @x@, @#@ and @u12@. When a program
+-- makes a new unique name from the text of a unique name, as @x#u12#u13@,
+-- the occurrence name is @x@.
 uniqueParts :: Text -> Maybe (Text, Text, Text)
 uniqueParts text =
   case T.breakOnEnd "#" text of
@@ -424,20 +426,29 @@ uniqueParts text =
         T.all isDigit number,
         let occurrence = T.dropEnd 1 before,
         not (T.null occurrence) ->
-          let base = T.dropWhileEnd (== '#') occurrence
-           in Just (base, T.drop (T.length base) occurrence, mark)
+          case uniqueParts occurrence of
+            Just (base, hashes, _) -> Just (base, hashes, mark)
+            Nothing ->
+              let base = T.dropWhileEnd (== '#') occurrence
+               in Just (base, T.drop (T.length base) occurrence, mark)
     _ -> Nothing
 
--- | A new identifier for each unique name of a syntax tree. The new
+-- | A new identifier for each unique name of a module. The new
 -- identifier is the occurrence name with a number, and it is different
 -- from each other name of the tree. The numbers start at 1 for each
 -- occurrence name, in the order of the tree. Thus the result does not
 -- depend on the numbers that the compiler gave to the unique names.
-uniqueRenames :: (Data syntax) => syntax -> (Map Text Text, [Text])
-uniqueRenames syntax =
+--
+-- The occurrence name of a top-level type finds the type, also when the
+-- type has a unique name. An export item and the equations of a type family
+-- of @singletons@ use this. Thus such a type keeps its occurrence name when
+-- the module uses the occurrence name, and when no other top-level type has
+-- it.
+uniqueRenames :: Module -> (Map Text Text, [Text])
+uniqueRenames modu =
   (renames, problems)
   where
-    texts = nub (nameTexts syntax)
+    texts = nub (nameTexts modu)
     uniques = [(text, parts) | text <- texts, Just parts <- [uniqueParts text]]
     taken = Set.fromList [text | text <- texts, not (isJust (uniqueParts text))]
     problems =
@@ -446,7 +457,27 @@ uniqueRenames syntax =
         not (isIdentifier base)
       ]
     items = [(text, parts) | (text, parts@(base, _, _)) <- uniques, isIdentifier base]
-    renames = snd (execState (mapM_ fresh items) (taken, Map.empty))
+    renames = Map.union kept (snd (execState (mapM_ fresh items) (taken, Map.empty)))
+    types = nub (mapMaybe (typeText . peelDeclSourceSpan) (moduleDecls modu))
+    kept =
+      Map.fromList
+        [ (text, occurrence)
+        | (text, (base, hashes, _)) <- items,
+          text `elem` types,
+          let occurrence = base <> hashes,
+          occurrence `Set.member` taken,
+          [text] == [other | other <- types, other == occurrence || fmap (\(otherBase, otherHashes, _) -> otherBase <> otherHashes) (uniqueParts other) == Just occurrence]
+        ]
+    typeText decl =
+      case decl of
+        DeclData dataDecl -> headText (dataDeclHead dataDecl)
+        DeclNewtype newtypeDecl -> headText (newtypeDeclHead newtypeDecl)
+        DeclTypeSyn synonym -> headText (typeSynHead synonym)
+        DeclClass classDecl -> headText (classDeclHead classDecl)
+        DeclDataFamilyDecl family -> headText (dataFamilyDeclHead family)
+        DeclTypeFamilyDecl family | TCon name _ <- typeFamilyDeclHead family -> Just (nameText name)
+        _ -> Nothing
+    headText = Just . unqualifiedNameText . binderHeadName
     fresh :: (Text, (Text, Text, Text)) -> State (Set Text, Map Text Text) ()
     fresh (text, (base, hashes, _)) = do
       (used, known) <- get

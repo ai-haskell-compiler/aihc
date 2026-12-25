@@ -1148,7 +1148,8 @@ flatInput global = do
           )
       bound space package home occurrence = TreeNode "Name" [TreeNode "OccName" [TreeString occurrence], TreeNode "NameG" [TreeNode space [], TreeNode "PkgName" [TreeString package], TreeNode "ModName" [TreeString home]]]
       int = TreeNode "ConT" [bound "TcClsName" "aihc-prim-0.13.0" "GHC.Types" "Int"]
-      fresh = TreeNode "Name" [TreeNode "OccName" [TreeString "x"], TreeNode "NameU" [TreeInteger 5]]
+      unique occurrence number = TreeNode "Name" [TreeNode "OccName" [TreeString occurrence], TreeNode "NameU" [TreeInteger number]]
+      fresh = unique "x" 5
       tree =
         list
           [ TreeNode "SigD" [name "f", TreeNode "AppT" [TreeNode "AppT" [TreeNode "ArrowT" [], int], int]],
@@ -1182,6 +1183,11 @@ flatInput global = do
                         list []
                       ]
                   ]
+              ],
+            TreeNode
+              "ClosedTypeFamilyD"
+              [ TreeNode "TypeFamilyHead" [unique "F" 6, list [TreeNode "PlainTV" [unique "a#u7" 8, TreeNode "BndrReq" []]], TreeNode "NoSig" [], TreeNode "Nothing" []],
+                list [TreeNode "TySynEqn" [TreeNode "Nothing" [], TreeNode "AppT" [TreeNode "ConT" [name "F"], int], int]]
               ]
           ]
   assertEqual "the parse errors" [] errors
@@ -1195,15 +1201,17 @@ flatInput global = do
 -- implicit import of the Prelude, the result of a typed splice keeps a
 -- function of the quote library of aihc, a method of an instance keeps the
 -- text that binds it to its package and its module, a tuple pattern with
--- the name of its constructor gets a form that is not a pattern, and the
--- module does not have the extensions of the syntax of the splice.
+-- the name of its constructor gets a form that is not a pattern, the
+-- module does not have the extensions of the syntax of the splice, a type
+-- family with a unique name gets a different name than its equations, and
+-- the text of a name with two unique marks is not legal.
 flattenTest :: IO ()
 flattenTest = do
   modu <- flatInput "g"
   assertEqual
     "the flat module"
     ( Right
-        "{-# LANGUAGE BlockArguments #-} {-# LANGUAGE LambdaCase #-} module M where import Prelude import qualified Dep as Flat.Dep import qualified Prelude as Flat.Prelude x_1 = () y = (r) f :: Flat.Prelude.Int -> Flat.Prelude.Int f x_2 = Flat.Dep.g x_2 instance Flat.Dep.C Flat.Prelude.Int where g = y h ((_, _)) = h \\case _ -> y"
+        "{-# LANGUAGE BlockArguments #-} {-# LANGUAGE LambdaCase #-} module M where import Prelude import qualified Dep as Flat.Dep import qualified Prelude as Flat.Prelude x_1 = () y = (r) f :: Flat.Prelude.Int -> Flat.Prelude.Int f x_2 = Flat.Dep.g x_2 instance Flat.Dep.C Flat.Prelude.Int where g = y h ((_, _)) = h \\case _ -> y type family F a_1 where F Flat.Prelude.Int = Flat.Prelude.Int"
     )
     (render <$> flattenModule flatScope modu)
 
