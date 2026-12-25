@@ -578,7 +578,7 @@ solveNormalizedDictWith kindContext visited givens ct
             if samePredicate normal target
               then pure (Just evidence)
               else do
-                quantified <- useQuantifiedEvidence visited' target evidence normal
+                quantified <- useQuantifiedEvidence rules visited' target evidence normal
                 projected <- superclassEvidence rules [] visited' target evidence normal
                 pure (quantified <|> projected)
           maybe (go rest) (pure . Just) found
@@ -611,7 +611,7 @@ solveNormalizedDictWith kindContext visited givens ct
         normalizedEvidence ((given, normalized) : rest)
           | samePredicate normalized target = pure (Just (EvGiven given))
           | otherwise = do
-              quantified <- useQuantifiedEvidence visited' target (EvGiven given) normalized
+              quantified <- useQuantifiedEvidence [] visited' target (EvGiven given) normalized
               projected <- superclassEvidence [] [] visited' target (EvGiven given) normalized
               case quantified <|> projected of
                 Just evidence -> pure (Just evidence)
@@ -631,7 +631,7 @@ solveNormalizedDictWith kindContext visited givens ct
     firstGivenOrSuperclassAsWritten visited' target (given : rest)
       | target == given = pure (Just (EvGiven given))
       | otherwise = do
-          quantified <- useQuantifiedEvidence visited' target (EvGiven given) given
+          quantified <- useQuantifiedEvidence [] visited' target (EvGiven given) given
           projected <- superclassEvidence [] [] visited' target (EvGiven given) given
           case quantified <|> projected of
             Just evidence -> pure (Just evidence)
@@ -692,7 +692,7 @@ solveNormalizedDictWith kindContext visited givens ct
       if samePredicate superClass target
         then pure (Just evidence)
         else do
-          quantified <- useQuantifiedEvidence solveVisited target evidence superClass
+          quantified <- useQuantifiedEvidence rules solveVisited target evidence superClass
           nested <- superclassEvidence rules classVisited solveVisited target evidence superClass
           case quantified <|> nested of
             Just found -> pure (Just found)
@@ -1183,15 +1183,18 @@ solveNormalizedDictWith kindContext visited givens ct
               pure DictSolved
     solveQuantifiedWanted _ _ _ = pure (DictStuck ct)
 
-    useQuantifiedEvidence visited' target source (QuantifiedPred variables antecedents consequent) =
+    -- The rules rewrite the superclasses of the consequent, as in
+    -- 'searchSuperClasses'.
+    useQuantifiedEvidence rules visited' target source (QuantifiedPred variables antecedents consequent) =
       searchQuantifiedChain
+        rules
         visited'
         target
         variables
         (applyQuantifiedEvidence visited' source variables antecedents)
         consequent
         []
-    useQuantifiedEvidence _ _ _ _ = pure Nothing
+    useQuantifiedEvidence _ _ _ _ _ = pure Nothing
 
     applyQuantifiedEvidence visited' source variables antecedents substitution = do
       let typeArguments = map (\variable -> Map.findWithDefault (TcTyVar variable) (tvUnique variable) substitution) variables
@@ -1201,7 +1204,7 @@ solveNormalizedDictWith kindContext visited givens ct
         evidence <- sequence antecedentEvidence
         pure (foldl EvDictApp (foldl EvTypeApp source typeArguments) evidence)
 
-    searchQuantifiedChain visited' target variables build sourcePredicate classVisited =
+    searchQuantifiedChain rules visited' target variables build sourcePredicate classVisited =
       case matchQuantifiedPredicate variables sourcePredicate target of
         Just substitution -> build =<< completeQuantifiedSubstitution variables substitution
         Nothing ->
@@ -1226,6 +1229,7 @@ solveNormalizedDictWith kindContext visited givens ct
                         Just superClasses -> do
                           normalized <- mapM normalizeGiven superClasses
                           searchQuantifiedSuperClasses
+                            rules
                             visited'
                             target
                             variables
@@ -1251,9 +1255,17 @@ solveNormalizedDictWith kindContext visited givens ct
               filler <- undeterminedTypeOfKind =<< zonkType (applySubst current (tvKind variable))
               pure (Map.insert (tvUnique variable) filler current)
 
-    searchQuantifiedSuperClasses _ _ _ _ _ _ _ _ _ [] = pure Nothing
-    searchQuantifiedSuperClasses visited' target variables build sourcePredicate classVisited sourceOrigin fieldTypes index (superClass : rest) = do
+    searchQuantifiedSuperClasses _ _ _ _ _ _ _ _ _ _ [] = pure Nothing
+    searchQuantifiedSuperClasses rules visited' target variables build sourcePredicate classVisited sourceOrigin fieldTypes index (written : rest) = do
+      superClass <- if null rules then pure written else snd <$> normalGiven rules (EvGiven written) written
       let project substitution = do
+            projected <- projectWritten substitution
+            -- The proof of the rewrite needs the types of the bound
+            -- variables, so it comes after the match.
+            if null rules
+              then pure projected
+              else traverse (\evidence -> fst <$> normalGiven rules evidence (applySubstPred substitution written)) projected
+          projectWritten substitution = do
             source <- build substitution
             pure $ do
               sourceEvidence <- source
@@ -1269,6 +1281,7 @@ solveNormalizedDictWith kindContext visited givens ct
         case superClass of
           QuantifiedPred newVariables antecedents consequent ->
             searchQuantifiedChain
+              rules
               visited'
               target
               (variables <> newVariables)
@@ -1281,11 +1294,11 @@ solveNormalizedDictWith kindContext visited givens ct
               consequent
               classVisited
           _ ->
-            searchQuantifiedChain visited' target variables project superClass classVisited
+            searchQuantifiedChain rules visited' target variables project superClass classVisited
       case result of
         Just evidence -> pure (Just evidence)
         Nothing ->
-          searchQuantifiedSuperClasses visited' target variables build sourcePredicate classVisited sourceOrigin fieldTypes (index + 1) rest
+          searchQuantifiedSuperClasses rules visited' target variables build sourcePredicate classVisited sourceOrigin fieldTypes (index + 1) rest
 
     freshQuantifiedVariables = foldM freshOne ([], Map.empty)
       where
