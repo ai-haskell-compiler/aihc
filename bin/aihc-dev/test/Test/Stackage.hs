@@ -64,15 +64,19 @@ stackageTests =
         assertEqual "the absent packages" [["aihc-prim"], ["aihc-prim"]] [map unPackageName (plannedPackageAbsent package) | package <- planned],
       -- Defects: a flat module uses a constructor that its module hides, or
       -- the new export makes a name of a different module ambiguous.
-      testCase "a hidden name is an export, and an open import with the same name hides it" $ do
-        let hidden = Map.fromList [("M", Set.fromList [GlobalName text (PackageId "p-1") "M" ResolutionNamespaceTerm | text <- ["Hidden", "+++"]])]
+      testCase "a hidden name is an export, and an open import hides it if necessary" $ do
+        let hidden = Map.fromList [("M", Set.fromList [GlobalName text (PackageId "p-1") "M" ResolutionNamespaceTerm | text <- ["Hidden", "+++", "hash#"]])]
             change source = applyHiddenNames [] hidden hidden (snd (parseModule defaultConfig source)) source
         assertEqual
           "the module of the names"
-          "module M ((+++), data Hidden, T (..)) where\ndata T = Shown\ndata H = Hidden\n(+++) = ()\n"
+          "module M ((+++), data Hidden, hash#, T (..)) where\ndata T = Shown\ndata H = Hidden\n(+++) = ()\n"
           (change "module M (T (..)) where\ndata T = Shown\ndata H = Hidden\n(+++) = ()\n")
         assertEqual
           "the module that imports"
           "module N where\nimport M hiding (data Hidden)\nimport qualified M as Q\nimport M (T)\ndata N = Hidden\n"
           (change "module N where\nimport M\nimport qualified M as Q\nimport M (T)\ndata N = Hidden\n")
+        assertEqual
+          "the module that exports its imports, without MagicHash"
+          "module N (module M) where\nimport M hiding ((+++), data Hidden)\n"
+          (change "module N (module M) where\nimport M\n")
     ]

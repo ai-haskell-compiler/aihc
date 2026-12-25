@@ -517,11 +517,13 @@ applyHiddenNames extensions here below modu text
         open : _ <- [dropWhile ((`notElem` [Token.TkSpecialLParen, Token.TkKeywordWhere]) . Token.lexTokenKind) header],
         Token.lexTokenKind open == Token.TkSpecialLParen
       ]
+    -- A module without MagicHash cannot have a name with a hash sign.
+    readable name = MagicHash `elem` extensions || not ("#" `T.isSuffixOf` globalNameText name)
     exportsModules = or [True | Syntax.ExportModule _ _ <- exports]
     importEdit importDecl =
       [ edit
       | not (Syntax.importDeclQualified importDecl || Syntax.importDeclQualifiedPost importDecl),
-        names@(_ : _) <- [[name | name <- Set.toAscList (Map.findWithDefault Set.empty (Syntax.importDeclModule importDecl) below), exportsModules || globalNameText name `T.isInfixOf` text]],
+        names@(_ : _) <- [[name | name <- Set.toAscList (Map.findWithDefault Set.empty (Syntax.importDeclModule importDecl) below), readable name, exportsModules || globalNameText name `T.isInfixOf` text]],
         edit <- case Syntax.importDeclSpec importDecl of
           Nothing -> [(sourceSpanEndOffset (Syntax.importDeclSourceSpan importDecl), " hiding (" <> T.intercalate ", " (map exportItem names) <> ")")]
           Just list
