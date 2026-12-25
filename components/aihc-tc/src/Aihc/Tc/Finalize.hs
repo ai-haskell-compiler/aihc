@@ -560,6 +560,7 @@ zonkCoercion coercion =
     NthCo index proof -> NthCo index <$> zonkCoercion proof
     LeftCo proof -> LeftCo <$> zonkCoercion proof
     RightCo proof -> RightCo <$> zonkCoercion proof
+    KindCo proof -> KindCo <$> zonkCoercion proof
     EvidenceCo predicate evidence -> EvidenceCo <$> finalizePred predicate <*> zonkEvTerm evidence
     AppCo function argument -> AppCo <$> zonkCoercion function <*> zonkCoercion argument
     FunCo domain range -> FunCo <$> zonkCoercion domain <*> zonkCoercion range
@@ -778,6 +779,7 @@ firstMetaCoercion coercion =
     NthCo _ proof -> firstMetaCoercion proof
     LeftCo proof -> firstMetaCoercion proof
     RightCo proof -> firstMetaCoercion proof
+    KindCo proof -> firstMetaCoercion proof
     EvidenceCo predicate evidence -> firstMetaPred predicate <|> firstMetaEvTerm evidence
     AppCo function argument -> firstMetaCoercion function <|> firstMetaCoercion argument
     FunCo domain range -> firstMetaCoercion domain <|> firstMetaCoercion range

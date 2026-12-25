@@ -8849,6 +8849,7 @@ convertCoercionAtKind expectedKind coercion =
     Ev.NthCo index proof -> part (CoNth index) proof
     Ev.LeftCo proof -> part CoLeft proof
     Ev.RightCo proof -> part CoRight proof
+    Ev.KindCo proof -> part CoKind proof
     -- The function of an application has an arrow kind from the kind of
     -- the argument to the kind of the application.
     Ev.AppCo function argument -> do

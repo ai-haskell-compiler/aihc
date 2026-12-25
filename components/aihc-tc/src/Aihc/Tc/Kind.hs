@@ -74,7 +74,7 @@ import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve.Family (normalizeFamilyPred, occursOutsideFamilies, reclassifyIrreduciblePred, reduceTypeFamilies, isTypeFamilyTyCon)
+import Aihc.Tc.Solve.Family (normalizeFamilyPred, occursOutsideFamilies, reclassifyIrreduciblePred, reduceTypeFamilies, isTypeFamilyTyCon, typeMentionsFamily)
 import Aihc.Tc.Syntax
   ( ArrowKind (..),
     BuiltinCon (..),
@@ -2097,8 +2097,9 @@ refineGivenKind kind
         [] -> pure kind
         givenEqualities -> do
           equalities <- mapM zonkEquality givenEqualities
-          kindEqualities <- concat <$> mapM givenKindEqualities givenEqualities
-          pure (rewriteGivenKind (equalities <> kindEqualities) kind)
+          isFamily <- isTypeFamilyTyCon
+          kindEqualities <- concat <$> mapM givenKindEqualities (givenEqualities <> applicationEqualities isFamily equalities)
+          pure (rewriteGivenKind (joinedEqualities isFamily (equalities <> kindEqualities)) kind)
   where
     -- A given whose head is a type family can reduce to an equality. With
     -- @Interpret ('Kon (~~) ':@: a ':@: b) tys = Interpret a tys ~~
@@ -2120,6 +2121,34 @@ refineGivenKind kind
       TcAppTy function argument -> rewritable function || rewritable argument
       _ -> False
     zonkEquality (left, right) = (,) <$> zonkKind left <*> zonkKind right
+
+-- | Add the equalities that two equalities of the same variable imply. The
+-- givens @as ~ (b1 : bs1)@ and @as ~ (b2 : bs2)@ of two matches give @b1 ~
+-- b2@ and @bs1 ~ bs2@. A new equality can join with another equality, thus
+-- the step repeats. Each new equality has smaller sides, thus it stops.
+joinedEqualities :: (TyCon -> Bool) -> [(TcType, TcType)] -> [(TcType, TcType)]
+joinedEqualities isFamily equalities =
+  equalities <> go [] definitions
+  where
+    definitions = concatMap definition equalities
+    definition equality =
+      case equality of
+        (TcTyVar _, TcTyVar _) -> []
+        (TcTyVar variable, ty) -> [(tvUnique variable, ty)]
+        (ty, TcTyVar variable) -> [(tvUnique variable, ty)]
+        _ -> []
+    go _ [] = []
+    go seen (new@(variable, ty) : rest) =
+      let implied =
+            [ equality
+            | (other, otherTy) <- seen,
+              other == variable,
+              not (typeMentionsFamily isFamily ty),
+              not (typeMentionsFamily isFamily otherTy),
+              equality <- splitKindEquality otherTy ty,
+              equality /= (otherTy, ty)
+            ]
+       in implied <> go (new : seen) (rest <> concatMap definition implied)
 
 -- | Rewrite the type variables of a kind with given equalities, as
 -- 'refineGivenKind' does with the equalities in scope.
@@ -2175,6 +2204,60 @@ acyclicRewrites equalities =
           | tvUnique variable == tvUnique (fst start) = True
           | tvUnique variable `Set.member` seen = go seen rest
           | otherwise = go (Set.insert (tvUnique variable) seen) (successors next <> rest)
+
+-- | The equalities of the parts of given equalities between applications.
+-- The kinds of the parts can be different, thus the parts give kind
+-- equalities. A match on @App :: Rep f -> Rep a -> Rep (f a)@ with @f :: k1
+-- -> Type@ and @a :: k1@ gives @f a ~ (b -> c)@. The parts are @f ~ (->) b@
+-- and @a ~ c@, and they give @k1 ~ Type@.
+--
+-- Two equalities of one variable give an equality of their other sides. A
+-- second match on @f@ gives @g x ~ f@, and thus @g x ~ (->) b@.
+applicationEqualities :: (TyCon -> Bool) -> [(TcType, TcType)] -> [(TcType, TcType)]
+applicationEqualities isFamily equalities
+  | any isApplicationEquality equalities = go Map.empty equalities
+  | otherwise = []
+  where
+    isApplicationEquality (left, right) = isVariableApplication left || isVariableApplication right
+    isVariableApplication ty =
+      case ty of
+        TcAppTy TcArrowTy _ -> False
+        TcAppTy {} -> True
+        _ -> False
+    -- Each step takes one equality away or splits it into smaller types. A
+    -- variable gets one side only, so a pair of sides is compared one time.
+    go _ [] = []
+    go sides ((left, right) : rest) =
+      case (left, right) of
+        _ | sameType left right -> go sides rest
+        (TcTyVar variable, _) -> addSide sides variable right rest
+        (_, TcTyVar variable) -> addSide sides variable left rest
+        _ -> case splitPair left right of
+          Just parts -> parts <> go sides (parts <> rest)
+          Nothing -> go sides rest
+    addSide sides variable side rest =
+      case Map.lookup (tvUnique variable) sides of
+        Nothing -> go (Map.insert (tvUnique variable) side sides) rest
+        Just other
+          | isTyVar side || isTyVar other -> go sides rest
+          | otherwise -> go sides ((other, side) : rest)
+    isTyVar ty =
+      case ty of
+        TcTyVar {} -> True
+        _ -> False
+    splitPair left right
+      | isApplicationEquality (left, right) = do
+          (leftFunction, leftArgument) <- splitLast left
+          (rightFunction, rightArgument) <- splitLast right
+          Just [(leftFunction, rightFunction), (leftArgument, rightArgument)]
+      | otherwise = Nothing
+    splitLast ty =
+      case ty of
+        TcAppTy function argument -> Just (function, argument)
+        TcFunTy domain range -> Just (TcAppTy TcArrowTy domain, range)
+        TcTyConApp tyCon kindArguments arguments@(_ : _)
+          | not (isFamily tyCon) -> Just (TcTyConApp tyCon kindArguments (init arguments), last arguments)
+        _ -> Nothing
 
 -- | The kind equalities that a given equality implies, split into the
 -- equalities of their parts. The kind of a variable is at hand. The kind

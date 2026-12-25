@@ -35,7 +35,7 @@ import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), floatableWanteds, implicationResiduals, removeImplicationWanteds, solveConstraints, solveTree)
 import Aihc.Tc.Solve.Dict (DictResult (..), couldMatchLater, reduceByInstance, solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, splitStuckEquality)
-import Aihc.Tc.Solve.Family (isTypeFamilyTyCon)
+import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, typeMentionsFamily)
 import Aihc.Tc.Solve.FunDep (improveFunDeps, improveFunDepsEarly, superClassEqualities)
 import Aihc.Tc.Solve.InertSet (InertSet (..))
 import Aihc.Tc.Syntax

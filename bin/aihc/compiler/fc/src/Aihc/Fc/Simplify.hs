@@ -5268,6 +5268,7 @@ isReflexiveCoercion coercion =
     CoNth _ inner -> isReflexiveCoercion inner
     CoLeft inner -> isReflexiveCoercion inner
     CoRight inner -> isReflexiveCoercion inner
+    CoKind inner -> isReflexiveCoercion inner
     CoTyConApp _ arguments -> all isReflexiveCoercion arguments
     CoVar _ -> False
     CoAxiom _ _ -> False
@@ -7457,6 +7458,7 @@ isNominalCoercion env coercion =
     CoNth _ inner -> isNominalCoercion env inner
     CoLeft inner -> isNominalCoercion env inner
     CoRight inner -> isNominalCoercion env inner
+    CoKind inner -> isNominalCoercion env inner
     CoFun domain range -> isNominalCoercion env domain && isNominalCoercion env range
     CoForAll _ body -> isNominalCoercion env body
     CoTyConApp _ arguments -> all (isNominalCoercion env) arguments
@@ -8795,6 +8797,7 @@ coercionMentions name = go
         CoNth _ inner -> go inner
         CoLeft inner -> go inner
         CoRight inner -> go inner
+        CoKind inner -> go inner
         CoTyConApp _ inners -> any go inners
         CoAxiom {} -> False
 
@@ -8811,6 +8814,7 @@ coercionVariables coercion =
     CoNth _ inner -> coercionVariables inner
     CoLeft inner -> coercionVariables inner
     CoRight inner -> coercionVariables inner
+    CoKind inner -> coercionVariables inner
     CoTyConApp _ inners -> concatMap coercionVariables inners
     CoAxiom {} -> []
 
@@ -8909,6 +8913,9 @@ substExpr = go
         CoRight inner ->
           let !inner' = substCoercion subst inner
            in if sameObject inner inner' then coercion else CoRight inner'
+        CoKind inner ->
+          let !inner' = substCoercion subst inner
+           in if sameObject inner inner' then coercion else CoKind inner'
         CoTyConApp name inners ->
           let !inners' = sameList (substCoercion subst) inners
            in if sameObject inners inners' then coercion else CoTyConApp name inners'
@@ -9020,6 +9027,7 @@ substCoercionTypes subst coercion =
     CoNth index inner -> CoNth index (again inner)
     CoLeft inner -> CoLeft (again inner)
     CoRight inner -> CoRight (again inner)
+    CoKind inner -> CoKind (again inner)
     CoTyConApp name inners -> CoTyConApp name (map again inners)
     CoAxiom name types -> CoAxiom name (map onType types)
   where
@@ -9249,6 +9257,7 @@ renameCoercion renaming supply0 coercion =
     CoNth index inner -> one (CoNth index) inner
     CoLeft inner -> one CoLeft inner
     CoRight inner -> one CoRight inner
+    CoKind inner -> one CoKind inner
     CoTyConApp name inners ->
       case renameEach (renameCoercion renaming) supply0 inners of
         Renamed inners' supply -> Renamed (CoTyConApp name inners') supply
