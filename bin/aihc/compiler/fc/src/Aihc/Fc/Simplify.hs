@@ -922,9 +922,13 @@ simplifyExpr env0 expr =
       | otherwise -> uncurry (simplifyApp env) (collectSpine expr)
     ExTyApp {} -> uncurry (simplifyApp env) (collectSpine expr)
     ExLam binder body -> do
-      body' <- simplifyExpr (lambdaEnv env binder body) body
+      let inner = lambdaEnv env binder body
+      body' <- simplifyExpr inner body
+      -- The binder can have the name of a field of a known constructor
+      -- outside the lambda. The environment of the body does not hold such
+      -- a constructor.
       if spEscapes env
-        then ExLam binder <$> readFieldsInside env body'
+        then ExLam binder <$> readFieldsInside inner body'
         else pure (ExLam binder body')
     ExTyLam binder body -> ExTyLam binder <$> simplifyExpr (extendTypeBinder env binder) body
     ExLet bind body -> do
