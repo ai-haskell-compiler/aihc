@@ -23,12 +23,13 @@ import Aihc.Tc.Env
   )
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Kind (expandTcTypeSynonyms)
-import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcDeclarations (..), TcM, emitWarning, getsDeclarations, lookupDataType, modifyDeclarations)
+import Aihc.Tc.Match (matchConstructorResult)
+import Aihc.Tc.Monad (TcDeclarations (..), TcM, emitWarning, getKindLookup, getKinds, getsDeclarations, lookupDataType, modifyDeclarations)
 import Aihc.Tc.Types
   ( TcAxiomKey,
     TcType (..),
     TyCon,
+    Unique,
     applySubst,
   )
 import Aihc.Tc.Zonk (defaultTypeKinds, zonkType)
@@ -213,8 +214,8 @@ representationOf known ty = do
       fmap (RepCast tyCon arguments) <$> representationOf known inner
     HeadProduct info -> do
       reps <- decideCon known info
-      let substitution = fromMaybe Map.empty (matchTypes [dciResTy info] [prepared])
-          leaves = concatMap (repLeaves . applySubstRep substitution) reps
+      substitution <- lift (fromMaybe Map.empty <$> matchResult info prepared)
+      let leaves = concatMap (repLeaves . applySubstRep substitution) reps
       -- The outer case binds these arguments, so each leaf is stored.
       pure (Just (RepUnpack (conKey info) [RepStored leafType strict | (leafType, strict) <- leaves]))
 
@@ -225,9 +226,9 @@ classifyType ty = do
     Nothing -> pure (prepared, HeadOther)
     Just (tyCon, arguments) -> do
       maybeType <- lookupDataType tyCon
-      pure (prepared, typeHead tyCon arguments maybeType)
+      (,) prepared <$> typeHead tyCon arguments maybeType
 
-typeHead :: TyCon -> [TcType] -> Maybe DataTypeInfo -> TypeHead
+typeHead :: TyCon -> [TcType] -> Maybe DataTypeInfo -> TcM TypeHead
 typeHead tyCon arguments maybeType =
   case maybeType of
     Just dataType
@@ -236,11 +237,11 @@ typeHead tyCon arguments maybeType =
         [field] <- dciFields info,
         null (dciExTyVars info),
         null (dciTheta info) ->
-          HeadNewtype info tyCon arguments (instantiate info (TcTyCon tyCon arguments) (dcfiType field))
+          HeadNewtype info tyCon arguments <$> instantiate info (TcTyCon tyCon arguments) (dcfiType field)
     Just dataType
       | Just info <- unpackableConstructor dataType ->
-          HeadProduct info
-    _ -> HeadOther
+          pure (HeadProduct info)
+    _ -> pure HeadOther
 
 -- | The constructor that a strict field with an UNPACK pragma can unpack.
 -- Only a data type with one constructor has one. The field can be in
@@ -257,11 +258,14 @@ unpackableProduct :: DataConInfo -> Bool
 unpackableProduct info =
   null (dciExTyVars info) && null (dciTheta info) && heapConstructor info
 
-instantiate :: DataConInfo -> TcType -> TcType -> TcType
-instantiate info useTy fieldTy =
-  case matchTypes [dciResTy info] [useTy] of
-    Just substitution -> applySubst substitution fieldTy
-    Nothing -> fieldTy
+instantiate :: DataConInfo -> TcType -> TcType -> TcM TcType
+instantiate info useTy fieldTy = maybe fieldTy (`applySubst` fieldTy) <$> matchResult info useTy
+
+matchResult :: DataConInfo -> TcType -> TcM (Maybe (Map Unique TcType))
+matchResult info useTy = do
+  kinds <- getKinds
+  lookupKind <- getKindLookup
+  pure (matchConstructorResult kinds lookupKind (dciUnivTyVars info) (dciResTy info) useTy)
 
 splitTyCon :: TcType -> Maybe (TyCon, [TcType])
 splitTyCon ty =

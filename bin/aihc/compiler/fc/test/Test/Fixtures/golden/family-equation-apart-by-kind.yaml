@@ -1,0 +1,84 @@
+extensions:
+  - TypeFamilies
+  - MultiParamTypeClasses
+  - FlexibleInstances
+  - RankNTypes
+  - KindSignatures
+modules:
+  - |
+    {-# LANGUAGE TypeFamilies, MultiParamTypeClasses, FlexibleInstances, RankNTypes, KindSignatures #-}
+    module Test where
+    import GHC.Types (Type)
+    data Proxy a = Proxy
+    data E s a = E
+    type family W s t a :: Type
+    type instance W s t (E s a) = E t a
+    type instance W s t (tbl (E s)) = tbl (E t)
+    type instance W s t [a] = [W s t a]
+    class Tb (b :: (Type -> Type) -> Type) where
+      ch :: (forall x. f x -> g x) -> b f -> b g
+    g :: Tb tbl => Proxy t -> tbl (E s) -> W s t (tbl (E s))
+    g _ x = ch (\_ -> E) x
+    h :: (a -> W s t a) -> [a] -> W s t [a]
+    h f [] = []
+    h f (x : xs) = [f x]
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.c: :: ∀(a : sType). a → t[] a → t[] a;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tProxy (a : sType) :: sType {
+    pub 1.cProxy :: ∀(a : sType). tProxy a
+  }
+
+  pub type 1.tE (s : sType) (a : sType) :: sType {
+    pub 1.cE :: ∀(s : sType) (a : sType). tE s a
+  }
+
+  pub type 1.tW (s : sType) (t : sType) (a : sType) :: sType @N @N @N {}
+
+  axiom 1.$ax$W$s$t$E$s$a (s : sType) (t : sType) (a : sType) : tW s t (tE s a) ~N tE t a
+
+  axiom 1.$ax$W$s$t$tbl$E$s (s : sType) (t : sType) (tbl : (sType → sType) → sType) : tW s t (tbl (tE s)) ~N tbl (tE t)
+
+  axiom 1.$ax$W$s$t$[]$a (s : sType) (t : sType) (a : sType) : tW s t (t[] a) ~N t[] (tW s t a)
+
+  pub type 1.t$Dict$Tb (b : (sType → sType) → sType) :: sType {}
+
+  axiom 1.$ax$Dict$Tb (b : (sType → sType) → sType) : t$Dict$Tb b ~R ∀(f : sType → sType) (g : sType → sType). (∀(x : sType). f x → g x) → b f → b g
+
+  pub val 1.vch :: ∀(b : (sType → sType) → sType) (f : sType → sType) (g : sType → sType). t$Dict$Tb b → (∀(x : sType). f x → g x) → b f → b g
+    = Λ(b : (sType → sType) → sType) (f : sType → sType) (g : sType → sType). λ($dTb : t$Dict$Tb b).
+      ($dTb ▷ axiom-co $ax$Dict$Tb @b) @f @g
+
+  pub val 1.vg :: ∀(tbl : (sType → sType) → sType) (t : sType) (s : sType). t$Dict$Tb tbl → tProxy t → tbl (tE s) → tW s t (tbl (tE s))
+    = Λ(tbl : (sType → sType) → sType) (t : sType) (s : sType). λ($dTb : t$Dict$Tb tbl) (unused x : tProxy t)
+    (y : tbl (tE s)).
+      vch @tbl @(tE s) @(tE t) $dTb (Λ(x{1} : sType). λ(unused _pat : tE s x{1}).
+        cE @t @x{1}) y
+
+  pub val 1.vh :: ∀(a : sType) (s : sType) (t : sType). (a → tW s t a) → t[] a → tW s t (t[] a)
+    = Λ(a : sType) (s : sType) (t : sType). λ(x : a → tW s t a) (y : t[] a).
+      case y of {
+        c[] →
+          c[] @(tW s t a);
+        c: (x{1} : a) (unused xs : t[] a) →
+          c: @(tW s t a) (x x{1}) (c[] @(tW s t a))
+      }
+status: pass
+reason: 'Two type arguments with different kinds are apart, thus the equation for an application of a type variable applies. Before the fix, beam-core did not build.'

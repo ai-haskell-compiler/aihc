@@ -298,6 +298,10 @@ typeOneShots = go Set.empty
 typeArity :: Env -> Type -> Int
 typeArity env = length . typeOneShots env
 
+-- | Whether a type exposes more arrows than the given number.
+typeArityExceeds :: Env -> Type -> Int -> Bool
+typeArityExceeds env ty count = not (null (drop count (typeOneShots env ty)))
+
 -- * The analysis
 
 arityType :: Env -> Expr -> ArityType
@@ -630,7 +634,7 @@ oneShotResults env roots decls = finish fixpoint
           let name = valName declaration,
           Set.notMember name roots,
           Set.notMember name ruled,
-          typeArity env (valType declaration) > Map.findWithDefault 0 name arities
+          typeArityExceeds env (valType declaration) (Map.findWithDefault 0 name arities)
         ]
     versions name = if Set.member name candidates then [OnceVersion, SharedVersion] else [SharedVersion]
     allBodies = [((valName declaration, version), valBody declaration) | declaration <- values, version <- versions (valName declaration)]
@@ -823,7 +827,7 @@ localCandidates env owner = go
 isLocalCandidate :: Env -> Bind -> Bool
 isLocalCandidate env bind =
   let manifest = manifestArity env (bindRhs bind)
-   in manifest > 0 && typeArity env (binderType (bindBinder bind)) > manifest
+   in manifest > 0 && typeArityExceeds env (binderType (bindBinder bind)) manifest
 
 -- | The keys with an occurrence in a body that 'oneShotResults' does not
 -- accept, and the parameters that the body gives a partial application
@@ -1369,18 +1373,22 @@ valueSignatures env decls = List.foldl' addComponent env (stronglyConnComp graph
           List.foldl'
             (\inner (name, at) -> extendSig inner name at)
             current
-            (Map.toList (groupArities current [(valName declaration, valType declaration, valBody declaration) | declaration <- members] (\inner name ty body -> safeArity (oneShotResult inner name body (trimArityType (typeArity inner ty) (arityType inner body))))))
+            (Map.toList (groupArities current [(valName declaration, valType declaration, valBody declaration) | declaration <- members] (\inner name ty body -> safeArity (oneShotResult inner name body (trimArityType inner ty (arityType inner body))))))
     declarationArityType current declaration =
       oneShotResult current (valName declaration) (valBody declaration) $
         trimArityType
-          (typeArity current (valType declaration))
+          current
+          (valType declaration)
           (arityType current (valBody declaration))
 
 -- | Cut an arity type down to the arrows its type can expose. An
 -- expansion cannot reveal an arrow the type does not have, so a longer
 -- arity type is one the expander would refuse anyway.
-trimArityType :: Int -> ArityType -> ArityType
-trimArityType limit (AT lams) = AT (take limit lams)
+--
+-- The type shows only the arrows that the arity type needs. The next arrow
+-- can need the reduction of a large result type.
+trimArityType :: Env -> Type -> ArityType -> ArityType
+trimArityType env ty (AT lams) = AT (zipWith const lams (typeOneShots env ty))
 
 valueReferences :: Expr -> Set Name
 valueReferences = exprValueNames
@@ -1425,7 +1433,7 @@ expandBindingWith adjust env ty body
         Just body' | body' /= body -> Just (body', wanted - manifest)
         _ -> Nothing
   where
-    wanted = safeArity (adjust (trimArityType (typeArity env ty) (arityType env body)))
+    wanted = safeArity (adjust (trimArityType env ty (arityType env body)))
     manifest = manifestArity env body
 
 -- | A variable under type applications, type lambdas and casts.
@@ -1574,7 +1582,7 @@ coercionBetween env unfolded source target
 -- member is.
 recursiveArities :: Env -> [Bind] -> Map Name ArityType
 recursiveArities env binds =
-  groupArities env [(binderName (bindBinder bind), binderType (bindBinder bind), bindRhs bind) | bind <- binds] (\current name ty rhs -> safeArity (oneShotLocal current name rhs (trimArityType (typeArity current ty) (arityType current rhs))))
+  groupArities env [(binderName (bindBinder bind), binderType (bindBinder bind), bindRhs bind) | bind <- binds] (\current name ty rhs -> safeArity (oneShotLocal current name rhs (trimArityType current ty (arityType current rhs))))
 
 -- | The arity types of a recursive group, given as names, types and right
 -- sides, by the iteration of 'recursiveArities'. The last argument gives
@@ -1674,7 +1682,7 @@ syntacticType env expr =
 -- | The arity type of a local binding, cut down to what its type can
 -- expose.
 bindingArityType :: Env -> Binder -> Expr -> ArityType
-bindingArityType env binder rhs = oneShotLocal env (binderName binder) rhs (trimArityType (typeArity env (binderType binder)) (arityType env rhs))
+bindingArityType env binder rhs = oneShotLocal env (binderName binder) rhs (trimArityType env (binderType binder) (arityType env rhs))
 
 -- | Bring a term binder into scope: record its type and forget the arity
 -- of a name it shadows.
@@ -1803,6 +1811,7 @@ substVar from to = go
         CoNth index inner -> CoNth index (goCoercion inner)
         CoLeft inner -> CoLeft (goCoercion inner)
         CoRight inner -> CoRight (goCoercion inner)
+        CoKind inner -> CoKind (goCoercion inner)
         CoTyConApp name arguments -> CoTyConApp name (map goCoercion arguments)
         CoAxiom {} -> coercion
 

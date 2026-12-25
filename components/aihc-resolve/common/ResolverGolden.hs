@@ -45,10 +45,12 @@ import Aihc.Resolve
     Resolved (..),
     ResolvedModule (..),
     displayIdentifier,
+    mkModuleSource,
     prepareUnitWithBoots,
     preparedBuiltins,
     resolvePreparedUnit,
     resolvedModules,
+    spanLocation,
     unnamedPackage,
     withResolveWarnings,
   )
@@ -214,8 +216,8 @@ evaluateResolverCase meta =
    in case (,) <$> sequence parsedModules <*> sequence parsedBoots of
         Left errMsg -> (OutcomeFail, "parse error: " <> errMsg)
         Right (parsed, bootAsts) ->
-          let modules = [ModuleUnit package (fixtureExtensions fixtureLanguageEdition ast) ast mempty [] | (package, ast) <- parsed]
-              boots = [ModuleUnit unnamedPackage (fixtureExtensions fixtureLanguageEdition ast) ast mempty [] | ast <- bootAsts]
+          let modules = [ModuleUnit package (fixtureExtensions fixtureLanguageEdition ast) ast mempty [] source | (package, (ast, source)) <- parsed]
+              boots = [ModuleUnit unnamedPackage (fixtureExtensions fixtureLanguageEdition ast) ast mempty [] source | (ast, source) <- bootAsts]
               prepared = (if caseWarnings meta then withResolveWarnings else id) (prepareUnitWithBoots mempty boots modules)
               builtinScope = preparedBuiltins unnamedPackage builtinModuleNames prepared
               resolved = either failureModules resolvedModules (resolvePreparedUnit builtinScope prepared)
@@ -244,7 +246,7 @@ evaluateResolverCase meta =
     parseOne input =
       let (errs, ast) = parseModule (parserConfig input) input
        in if null errs
-            then Right ast
+            then Right (ast, mkModuleSource (parserConfig input) input)
             else Left (formatParseErrors (T.unpack (T.takeWhile (/= '\n') input)) (Just input) errs)
     showAnnotated = renderAnnotatedResolveResult (map snd (caseModules meta))
 
@@ -281,7 +283,7 @@ renderAnnotatedResolveResult sources resolved =
     GT -> error "renderAnnotatedResolveResult: more source texts than modules"
     EQ ->
       let moduleSources = sortOn (moduleDisplayName . resolvedModuleSyntax . fst) (zip modules sources)
-       in [renderLabeledSource source (moduleLabels (resolvedModuleSyntax modu) <> warningLabels modu) | (modu, source) <- moduleSources]
+       in [renderLabeledSource (spanLocation (resolvedModuleSource modu)) source (moduleLabels (resolvedModuleSyntax modu) <> warningLabels modu) | (modu, source) <- moduleSources]
   where
     modules = resolved
     warningLabels modu =

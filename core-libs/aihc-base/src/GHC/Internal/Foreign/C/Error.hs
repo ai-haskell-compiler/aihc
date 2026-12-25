@@ -10,7 +10,7 @@
 -- Each constant is the value the C library of the target gives the error.
 -- The numbers differ between the platforms -- @EAGAIN@ is 11 on Linux, 35 on
 -- macOS and 6 under WASI -- so none of them is written out here: they come
--- from "Foreign.C.Error.Repr", which has one copy per platform and which the
+-- from "GHC.Internal.Foreign.C.Error.Repr", which has one copy per platform and which the
 -- cabal file picks between, as it does for the POSIX type widths. An error
 -- the platform does not have is @-1@ there, which 'isValidErrno' rejects, as
 -- it does in GHC.
@@ -154,15 +154,15 @@ module GHC.Internal.Foreign.C.Error
   )
 where
 
-import GHC.Internal.Data.Bool (Bool (..), not, (||))
-import GHC.Internal.Data.Maybe (Maybe (..))
-import Foreign.C.Error.Repr
-import GHC.Internal.Foreign.C.Types (CInt)
-import GHC.Internal.IO (FilePath, IO)
-import GHC.Internal.Int (Int)
 import GHC.Internal.Base (Applicative (..), Monad (..), String, (++))
 import GHC.Internal.Classes (Eq (..))
+import GHC.Internal.Data.Bool (Bool (..), not, (||))
+import GHC.Internal.Data.Maybe (Maybe (..))
+import GHC.Internal.Foreign.C.Error.Repr
+import GHC.Internal.Foreign.C.Types (CInt)
+import GHC.Internal.IO (FilePath, IO)
 import GHC.Internal.IO.Types (Handle, IOError, IOErrorType (..), IOException (..), ioError)
+import GHC.Internal.Int (Int)
 import GHC.Internal.Num (Num (..))
 import GHC.Internal.Ptr (Ptr, nullPtr)
 import GHC.Internal.Real (fromIntegral)

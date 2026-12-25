@@ -79,6 +79,7 @@ import Aihc.Resolve
     ModuleKey (..),
     Package (..),
     PackageId (..),
+    Located (..),
     ResolveError,
     ResolveFailure (..),
     ResolvedModule (..),
@@ -98,7 +99,7 @@ import Aihc.Tc
     emptyTcInterface,
     mergeTcInterfaces,
     tcInterfaceInstanceFacts,
-    tcModuleDiagnostics,
+    tcModuleLocatedDiagnostics,
     factEnvFromInterface,
     factEnvWithBoots,
     typecheckImportedBoots,
@@ -205,7 +206,7 @@ data ResolvedSourceUnit = ResolvedSourceUnit
   { resolvedUnit :: !SourceUnit,
     resolvedUnitExports :: !ModuleExports,
     resolvedUnitResult :: !(Either ResolveFailure ResolvedUnit),
-    resolvedUnitErrors :: ![ResolveError]
+    resolvedUnitErrors :: ![Located ResolveError]
   }
 
 -- | A unit after type checking: the interface of each of its modules, the
@@ -215,7 +216,7 @@ data CheckedUnit = CheckedUnit
   { checkedUnitTypes :: !(Map.Map Text TcInterface),
     checkedUnitOwnFacts :: !TcInterface,
     checkedUnitInstanceInterface :: !TcInterface,
-    checkedUnitDiagnostics :: ![(Text, TcDiagnostic)]
+    checkedUnitDiagnostics :: ![(Text, Located TcDiagnostic)]
   }
 
 runFrontend :: FrontendOptions -> IO ()
@@ -258,6 +259,7 @@ runFrontend options = do
             compileInfoTableMap = False,
             compileNoCode = True,
             compileFlatRoot = Nothing,
+            compileFlatHidden = False,
             compileOptimization = defaultOptimizationLevel,
             compileTarget = target,
             compileCodeModel = Wasm.Static,
@@ -415,7 +417,7 @@ runPackage options isFlat config jobs headerDirectory dependencies root = do
     (checked, typecheckTime, typecheckAllocated, typecheckUnitTimes) <-
       if frontendResolveOnly options then pure ([], 0, 0, []) else measureUnits (typecheckUnits jobs (frontendOnModule options name) config resolvePackage primIdentity dependencyTypes dependencyInstanceFacts dependencyInstanceProviders resolved)
     unless (frontendResolveOnly options) (reportPhase "typecheck" typecheckTime (checkerTime (sum (map snd typecheckUnitTimes))))
-    stopOnFailure loader [] [] [diagnostic | unit <- checked, diagnostic@(_, TcDiagnostic {diagSeverity = TcError}) <- checkedUnitDiagnostics unit]
+    stopOnFailure loader [] [] [diagnostic | unit <- checked, diagnostic@(_, Located _ TcDiagnostic {diagSeverity = TcError}) <- checkedUnitDiagnostics unit]
     let exposedNames = Set.fromList (HackageCabal.collectLibraryExposedModules gpd)
         ownExports =
           filterModuleExports
@@ -470,12 +472,13 @@ parseModules jobs headerDirectory root versions files = do
             taskKind = TaskParse,
             taskOrder = order,
             taskDependencies = Set.empty,
+            taskCost = 0,
             taskAction = do
-              (source, parsed, _) <- parseSource (hPutStrLn stderr) headerDirectory root versions fileInfo
+              (source, parsed, moduleSource, _) <- parseSource (hPutStrLn stderr) headerDirectory root versions fileInfo
               evaluate (rnf (parsed, sourceModuleParseDiagnostics source))
               -- Keep the tree: the resolve phase must not parse again,
               -- or its time would include a parse.
-              atomically (putTMVar result source {sourceModuleLoad = pure parsed})
+              atomically (putTMVar result source {sourceModuleLoad = pure (parsed, moduleSource)})
           }
   _ <- runTaskGraph jobs (zipWith3 task [0 ..] files results)
   mapM (atomically . readTMVar) results
@@ -562,7 +565,7 @@ typecheckUnits jobs onModule config resolvePackage primIdentity dependencyTypes 
                       (\resolved -> typecheckModuleSccWithFacts (primTcConfig primIdentity) (factEnvWithBoots (bootFacts resolved) importedFacts) resolved)
                       (resolvedUnitResult resolvedOne)
                   checkedInterface = shareTcInterface newInterface
-                  diagnostics = [(unitLabel unit, diagnostic) | diagnostic <- concatMap tcModuleDiagnostics checkedModules]
+                  diagnostics = [(unitLabel unit, diagnostic) | diagnostic <- concatMap tcModuleLocatedDiagnostics checkedModules]
                   completeInterface = mergeTcInterfaces mergeCheck [importedTypes, checkedInterface]
                   ownFacts = addReferencedFacts (typeLiteralKindTyCons kinds) supportTerms completeInterface (tcInterfaceInstanceFacts checkedInterface)
                   unitTypes = map (moduleTypeInterface kinds supportTerms (resolvedUnitExports resolvedOne) resolvePackage completeInterface) sources
@@ -611,6 +614,7 @@ unitTask kind unit action =
       taskKind = kind,
       taskOrder = sourceUnitOrder unit,
       taskDependencies = Set.fromList (map unitTaskId (sourceUnitDependencies unit)),
+      taskCost = 0,
       taskAction = action
     }
 
@@ -618,7 +622,7 @@ unitTaskId :: UnitId -> TaskId
 unitTaskId (UnitId order) = TaskId order
 
 -- | Report the errors of a phase and exit, unless there are none.
-stopOnFailure :: (FilePath -> IO DiagnosticSourceMap) -> [Diagnostic] -> [ResolveError] -> [(Text, TcDiagnostic)] -> IO ()
+stopOnFailure :: (FilePath -> IO DiagnosticSourceMap) -> [Diagnostic] -> [Located ResolveError] -> [(Text, Located TcDiagnostic)] -> IO ()
 stopOnFailure loader parseDiagnostics resolveDiagnostics typeDiagnostics = do
   failure <- renderFrontendFailure loader parseDiagnostics resolveDiagnostics typeDiagnostics
   unless (null failure) $ do

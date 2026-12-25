@@ -2,8 +2,7 @@
 	.p2align 4
 update:
 	mov r9, [r15]
-	and r9, 0x3
-	test r9, r9
+	test r9b, 0x3
 	je .Llir_0_1
 .Llir_0_2:
 	sub rsp, 0x8

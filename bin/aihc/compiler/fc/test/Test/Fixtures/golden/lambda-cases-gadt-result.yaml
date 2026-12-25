@@ -1,0 +1,94 @@
+extensions:
+  - GADTs
+  - LambdaCase
+modules:
+  - |
+    {-# LANGUAGE GADTs, LambdaCase #-}
+    module Test where
+    data Eq a b where
+      Refl :: Eq a a
+    data D a = Y a | N ()
+    data Two a b = Two a b
+    data S a where
+      SU :: S ()
+      STwo :: S a -> S b -> S (Two a b)
+    f :: S x -> S y -> D (Eq x y)
+    f (STwo a b) (STwo c d) = (\cases
+      (Y Refl) (Y Refl) -> Y Refl
+      _ _ -> N ()) (f a c) (f b d)
+    f _ _ = N ()
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Tuple
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [2.c()] 2.tUnit :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    2.c() :: tUnit;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tEq (a : sType) (b : sType) :: sType {
+    pub 1.cRefl :: ∀(a : sType) (b : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (b ~ a) (tEq a b)
+  }
+
+  pub type 1.tD (a : sType) :: sType {
+    pub 1.cY :: ∀(a : sType). a → tD a;
+    pub 1.cN :: ∀(a : sType). tUnit → tD a
+  }
+
+  pub type 1.tTwo (a : sType) (b : sType) :: sType {
+    pub 1.cTwo :: ∀(a : sType) (b : sType). a → b → tTwo a b
+  }
+
+  pub type 1.tS (a : sType) :: sType {
+    pub 1.cSU :: ∀(a : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (a ~ tUnit) (tS a);
+    pub 1.cSTwo :: ∀(a : sType) (a{1} : sType) (b : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (a ~ tTwo a{1} b) (tS a{1} → tS b → tS a)
+  }
+
+  pub val 1.vf :: ∀(x : sType) (y : sType). tS x → tS y → tD (tEq x y)
+    = Λ(x : sType) (y : sType). λ(x{1} : tS x) (y{1} : tS y).
+      let _fail : tS x → tD (tEq x y) =
+        λ(unused x{2} : tS x).
+          cN @(tEq x y) c();
+      case x{1} of {
+        cSTwo @(a : sType) @(b : sType) ($co : x ~ tTwo a b) (a{1} : tS a) (b{1} : tS b) →
+          case y{1} of {
+            cSTwo @(a{2} : sType) @(b{2} : sType) ($co{1} : y ~ tTwo a{2} b{2}) (c : tS a{2}) (d : tS b{2}) →
+              ((λ(x{2} : tD (tEq a a{2})) (y{2} : tD (tEq b b{2})).
+                let _fail{1} : tS x → tD (tEq (tTwo a b) (tTwo a{2} b{2})) =
+                  λ(unused x{3} : tS x).
+                    cN @(tEq (tTwo a b) (tTwo a{2} b{2})) c();
+                case x{2} of {
+                  cY (_pat : tEq a a{2}) →
+                    let! cRefl ($co{2} : a{2} ~ a) = _pat;
+                    case y{2} of {
+                      cY (_pat{1} : tEq b b{2}) →
+                        let! cRefl ($co{3} : b{2} ~ b) = _pat{1};
+                        (cY @(tEq (tTwo a b) (tTwo a b)) (cRefl @(tTwo a b) @(tTwo a b) (coercion (refl (tTwo a b))))) ▷ tycon-co tD (tycon-co tEq (refl (tTwo a b)) (tycon-co tTwo (sym ($co{2})) (sym ($co{3}))));
+                      _ →
+                        _fail{1} x{1}
+                    };
+                  _ →
+                    _fail{1} x{1}
+                }) (vf @a @a{2} a{1} c) (vf @b @b{2} b{1} d)) ▷ sym (tycon-co tD (tycon-co tEq ($co) ($co{1})));
+            _ →
+              _fail x{1}
+          };
+        _ →
+          _fail x{1}
+      }
+status: pass
+reason: The shared failure of the alternatives has the type of the full \cases expression. Before the fix, it had the type of the first alternative, which a GADT match refines.

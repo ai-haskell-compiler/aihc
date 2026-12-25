@@ -2,6 +2,7 @@
 -- is hidden, because its names are not those of GHC.
 module GHC.Internal.Exception.Backtrace
   ( Backtraces (..),
+    displayBacktraces,
     withBacktrace,
   )
 where
@@ -14,15 +15,19 @@ import GHC.Internal.Stack.Types (CallStack)
 import GHC.Types (List (..))
 
 -- | The backtraces in the context of an exception, as in GHC 9.12. aihc
--- collects only the 'HasCallStack' backtrace. As in GHC, each line of the
--- text ends with a newline.
+-- collects only the 'HasCallStack' backtrace.
 newtype Backtraces = Backtraces CallStack
 
 instance ExceptionAnnotation Backtraces where
-  displayExceptionAnnotation (Backtraces stack) =
-    case prettyCallStackLines stack of
-      _ : frames -> unlines ("HasCallStack backtrace:" : frames)
-      [] -> unlines ["HasCallStack backtrace:"]
+  displayExceptionAnnotation = displayBacktraces
+
+-- | The text of the backtraces. As in GHC, each line of the text ends with
+-- a newline.
+displayBacktraces :: Backtraces -> String
+displayBacktraces (Backtraces stack) =
+  case prettyCallStackLines stack of
+    _ : frames -> unlines ("HasCallStack backtrace:" : frames)
+    [] -> unlines ["HasCallStack backtrace:"]
 
 unlines :: [String] -> String
 unlines [] = []

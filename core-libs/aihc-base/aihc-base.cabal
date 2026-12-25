@@ -253,11 +253,7 @@ library
     Unsafe.Coerce
 
   other-modules:
-    Foreign.C.Error.Repr
-    Foreign.Storable.Repr
     GHC.IO.Console
-    GHC.IO.FD.Duplicate
-    GHC.IO.FD.Position
     GHC.IO.Handle.Lock.Common
     GHC.IO.Handle.Lock.Descriptor
     GHC.IO.Runtime
@@ -337,6 +333,7 @@ library
     GHC.Internal.Foldable
     GHC.Internal.Foreign.C.ConstPtr
     GHC.Internal.Foreign.C.Error
+    GHC.Internal.Foreign.C.Error.Repr
     GHC.Internal.Foreign.C.String
     GHC.Internal.Foreign.C.String.Encoding
     GHC.Internal.Foreign.C.Types
@@ -351,8 +348,10 @@ library
     GHC.Internal.Foreign.Marshal.Utils
     GHC.Internal.Foreign.Ptr
     GHC.Internal.Foreign.Storable
+    GHC.Internal.Foreign.Storable.Repr
     GHC.Internal.ForeignPtr
     GHC.Internal.Functor.ZipList
+    GHC.Internal.Generics
     GHC.Internal.IO
     GHC.Internal.IO.Buffer
     GHC.Internal.IO.BufferedIO
@@ -367,6 +366,8 @@ library
     GHC.Internal.IO.Encoding.UTF8
     GHC.Internal.IO.Exception
     GHC.Internal.IO.FD
+    GHC.Internal.IO.FD.Duplicate
+    GHC.Internal.IO.FD.Position
     GHC.Internal.IO.Handle
     GHC.Internal.IO.Handle.FD
     GHC.Internal.IO.Handle.Internals
@@ -413,13 +414,17 @@ library
     GHC.Internal.Storable
     GHC.Internal.System.Environment
     GHC.Internal.System.Environment.Blank
+    GHC.Internal.System.Environment.ExecutablePath
     GHC.Internal.System.Exit
     GHC.Internal.System.IO
     GHC.Internal.System.IO.Error
     GHC.Internal.System.Mem
     GHC.Internal.System.Posix.Internals
+    GHC.Internal.System.Posix.Internals.Repr
+    GHC.Internal.System.Posix.Internals.Syscalls
     GHC.Internal.System.Posix.Internals.Types
     GHC.Internal.System.Posix.Types
+    GHC.Internal.System.Posix.Types.Repr
     GHC.Internal.Text.ParserCombinators.ReadP
     GHC.Internal.Text.ParserCombinators.ReadPrec
     GHC.Internal.Text.Read
@@ -437,13 +442,9 @@ library
     GHC.Internal.Word
     GHC.Read.Lex
     System.CPUTime.Clock
-    System.Environment.ExecutablePath
     System.Info.Arch
     System.Info.OS
-    System.Posix.Internals.Repr
-    System.Posix.Internals.Syscalls
     System.Posix.Internals.Types
-    System.Posix.Types.Repr
 
   -- aihc-prim defines these modules, because "GHC.Prim" raises exceptions
   -- and an exception needs 'Typeable'. This package exports them as before.

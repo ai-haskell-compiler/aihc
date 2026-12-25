@@ -1,0 +1,66 @@
+extensions:
+  - GADTs
+  - PolyKinds
+  - RankNTypes
+modules:
+  - |
+    {-# LANGUAGE GADTs, PolyKinds, RankNTypes #-}
+    module Test where
+    import GHC.Types (Type)
+    import GHC.Prim.Base (Monad (..), return)
+    data R (a :: k) where
+      App :: forall k1 k2 (f :: k1 -> k2) (a :: k1). R f -> R a -> R (f a)
+    data Same (a :: k1) (b :: k2) where
+      Same :: Same a a
+    t :: forall m k1 k2 (a :: k1) (b :: k2). Monad m => (forall j1 j2 (g :: j1) (h :: j2). R g -> R h -> m (Same g h)) -> R a -> R b -> m (Same a b)
+    t eq (App f a) (App g b) = do
+      Same <- eq f g
+      Same <- eq a b
+      return Same
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim.Base
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.c$Dict$Monad] 2.t$Dict$Monad :: ∀(m : sType → sType). sType;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    2.v>>= :: ∀(m : sType → sType) (a : sType) (b : sType). t$Dict$Monad m → m a → (a → m b) → m b;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a;
+    2.vreturn :: ∀(m : sType → sType) (a : sType). t$Dict$Monad m → a → m a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tR (k : sType) (a : k) :: sType {
+    pub 1.cApp :: ∀(k : sType) (a : k) (k1 : sType) (f : k1 → k) (a{1} : k1). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (a ~ f a{1}) (tR (k1 → k) f → tR k1 a{1} → tR k a)
+  }
+
+  pub type 1.tSame (k1 : sType) (k2 : sType) (a : k1) (b : k2) :: sType {
+    pub 1.cSame :: ∀(k1 : sType) (a : k1) (k2 : sType) (b : k2). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (k2 ~ k1) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (b ~ a) (tSame k1 k2 a b))
+  }
+
+  pub val 1.vt :: ∀(m : sType → sType) (k1 : sType) (k2 : sType) (a : k1) (b : k2). t$Dict$Monad m → (∀(j1 : sType) (j2 : sType) (g : j1) (h : j2). tR j1 g → tR j2 h → m (tSame j1 j2 g h)) → tR k1 a → tR k2 b → m (tSame k1 k2 a b)
+    = Λ(m : sType → sType) (k1 : sType) (k2 : sType) (a : k1) (b : k2). λ($dMonad : t$Dict$Monad m)
+    (x : ∀(j1 : sType) (j2 : sType) (g : j1) (h : j2). tR j1 g → tR j2 h → m (tSame j1 j2 g h)) (y : tR k1 a)
+    (z : tR k2 b).
+      let! cApp @(k1{1} : sType) @(f : k1{1} → k1) @(a{1} : k1{1}) ($co : a ~ f a{1}) (f{1} : tR (k1{1} → k1) f) (a{2} : tR k1{1} a{1}) =
+        y;
+      let! cApp @(k1{2} : sType) @(f{2} : k1{2} → k2) @(a{3} : k1{2}) ($co{1} : b ~ f{2} a{3}) (g : tR (k1{2} → k2) f{2}) (b{1} : tR k1{2} a{3}) =
+        z;
+      ((v>>= @m @(tSame (k1{1} → k1) (k1{2} → k2) f f{2}) @(tSame k1 k2 (f a{1}) (f{2} a{3})) $dMonad) ▷ sym (fun-co (refl (m (tSame (k1{1} → k1) (k1{2} → k2) f f{2}))) (fun-co (refl (tSame (k1{1} → k1) (k1{2} → k2) f f{2} → m (tSame k1 k2 (f a{1}) (f{2} a{3})))) (app-co (refl m) (tycon-co tSame (refl k1) (refl k2) ($co) ($co{1})))))) (x @(k1{1} → k1) @(k1{2} → k2) @f @f{2} f{1} g) (λ(_pat : tSame (k1{1} → k1) (k1{2} → k2) f f{2}).
+        let! cSame ($co{2} : (k1{2} → k2) ~ (k1{1} → k1)) ($co{3} : f{2} ~ f) = _pat;
+        ((v>>= @m @(tSame k1{1} k1{1} a{1} a{3}) @(tSame k1 k1 (f a{1}) (f a{3})) $dMonad) ▷ fun-co (app-co (refl m) (tycon-co tSame (refl k1{1}) (nth-co 1 (sym ($co{2}))) (refl a{1}) (refl a{3}))) (fun-co (refl (tSame k1{1} k1{1} a{1} a{3} → m (tSame k1 k1 (f a{1}) (f a{3})))) (app-co (refl m) (tycon-co tSame (refl k1) (nth-co 0 (sym ($co{2}))) (refl (f a{1})) (app-co (sym ($co{3})) (refl a{3})))))) (x @k1{1} @k1{2} @a{1} @a{3} a{2} b{1}) (λ(_pat{1} : tSame k1{1} k1{1} a{1} a{3}).
+          let! cSame (unused $co{4} : k1{2} ~ k1{1}) ($co{5} : a{3} ~ a{1}) = _pat{1};
+          (vreturn @m @(tSame k1 k1 (f a{1}) (f a{1})) $dMonad (cSame @k1 @(f a{1}) @k1 @(f a{1}) (coercion (refl k1)) (coercion (refl (f a{1}))))) ▷ app-co (refl m) (tycon-co tSame (refl k1) (refl k1) (refl (f a{1})) (app-co (refl f) (sym ($co{5}))))))
+status: pass
+reason: 'The lint compares the kind evidence of a constructor field under the given kind equalities. Before the fix, open-witness did not build.'

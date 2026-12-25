@@ -29,10 +29,10 @@ import Aihc.Cli.Options (LinkExeOptions (..))
 import Aihc.Cli.TaskGraph (renderDuration)
 import Aihc.Cli.PackageManifest (PackageManifest (..))
 import Aihc.Hackage.Cabal qualified as HackageCabal
-import Aihc.Native (NativeTarget (..), PositionIndependence (..), backendCompiler, cxxStandardLibraryArguments, executableLinkArguments, llvmLto, llvmLtoLinkArguments, llvmLtoPartitionArguments, lldReadsClangBitcode, parseNativeTarget, readWasmClangProcessWithExitCode, renderNativeTarget, wasmSysroot, wasmSysrootArchives)
+import Aihc.Native (NativeTarget (..), PositionIndependence (..), backendCompiler, backendSymbolReader, cxxStandardLibraryArguments, executableLinkArguments, llvmLto, llvmLtoLinkArguments, llvmLtoPartitionArguments, lldReadsClangBitcode, parseNativeTarget, readWasmClangProcessWithExitCode, renderNativeTarget, wasmSysroot, wasmSysrootArchives)
 import Aihc.Wasm (wasip3WorldPath)
 import Aihc.Wasm.Engine qualified as Engine
-import Control.Monad (filterM, forM, forM_, unless, when)
+import Control.Monad (filterM, foldM, forM, forM_, unless, when)
 import Data.ByteString qualified as BS
 import Data.Char (isSpace)
 import Data.List (isPrefixOf, isSuffixOf, nub, sortOn)
@@ -183,12 +183,23 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
         then writeLinkBundle target output libraries objects archives
         else
           if wasmImage
-            then -- An image has each member of each archive, and the C objects of
-            -- the packages are among the members.
+            then do
+              -- An image has each member of each archive, and the C objects of
+              -- the packages are among the members.
               let imageObjects = programObjects <> compiledModuleObjects executable <> [entry] <> compiledCObjects executable
-               in if target == Wasm32Wasip3
-                    then Engine.linkImage output imageObjects archives linkArguments
-                    else linkNativeImage target output libraries lld imageObjects archives
+              if target == Wasm32Wasip3
+                then Engine.linkImage output imageObjects archives linkArguments
+                else do
+                  (wholePackages, sharedPackages) <- partitionSharedCSymbols archivePackages
+                  sharedObjects <- concat <$> mapM (packageUnsharedObjects target) sharedPackages
+                  linkNativeImage
+                    target
+                    output
+                    libraries
+                    lld
+                    (imageObjects <> sharedObjects)
+                    (map packageArchive wholePackages)
+                    [packageArchive package | (package, _) <- sharedPackages]
             else linkExecutable target output libraries lld objects archives
       finished <- getMonotonicTimeNSec
       -- The native link of a @--lto@ build is where LLVM optimizes the
@@ -403,6 +414,51 @@ packageWrapperObjects :: NativeTarget -> InstalledPackage -> IO [FilePath]
 packageWrapperObjects target package =
   moduleObjectPaths False (packageRoot package) target (packageManifestCompiledModules (installedManifest package))
 
+-- | Find the packages of an image that define a C symbol of an earlier
+-- package again. @hourglass@ and @time-hourglass@ are an example. The first
+-- list has the other packages. The second list gives, with each package, its
+-- C objects that define such a symbol.
+--
+-- An image has each member of each archive, but a linker does not accept two
+-- definitions of a symbol. The first definition is in the image, as when a
+-- dynamic loader loads the libraries of the packages in sequence.
+partitionSharedCSymbols :: [InstalledPackage] -> IO ([InstalledPackage], [(InstalledPackage, [FilePath])])
+partitionSharedCSymbols packages = do
+  withObjects <- forM packages $ \package -> (,) package <$> packageCObjects package
+  -- Only two packages with C objects can define the same symbol.
+  symbolReader <-
+    if length (filter (not . null . snd) withObjects) < 2
+      then pure Nothing
+      else backendSymbolReader
+  case symbolReader of
+    Nothing -> pure (packages, [])
+    Just reader -> do
+      (_, whole, shared) <- foldM (visit reader) (Set.empty, [], []) withObjects
+      pure (reverse whole, reverse shared)
+  where
+    visit reader (seen, whole, shared) (package, objects) = do
+      symbols <- forM objects $ \object -> (,) object <$> definedSymbols reader object
+      let repeated = [object | (object, defined) <- symbols, not (Set.disjoint defined seen)]
+          seen' = Set.unions (seen : map snd symbols)
+      pure $
+        if null repeated
+          then (seen', package : whole, shared)
+          else (seen', whole, (package, repeated) : shared)
+
+-- | The global symbols that an object defines.
+definedSymbols :: FilePath -> FilePath -> IO (Set.Set String)
+definedSymbols reader object = do
+  result@(_, output, _) <- readProcessWithExitCode reader ["-g", "-P", "--defined-only", object] ""
+  checkToolResult reader result
+  pure (Set.fromList [symbol | line <- lines output, symbol : _ : _ <- [words line]])
+
+-- | The objects of a package without the given C objects.
+packageUnsharedObjects :: NativeTarget -> (InstalledPackage, [FilePath]) -> IO [FilePath]
+packageUnsharedObjects target (package, repeated) = do
+  moduleObjects <- moduleObjectPaths True (packageRoot package) target (packageManifestCompiledModules (installedManifest package))
+  cObjects <- packageCObjects package
+  pure (moduleObjects <> filter (`notElem` repeated) cObjects)
+
 packageArchive :: InstalledPackage -> FilePath
 packageArchive package =
   packageRoot package
@@ -487,9 +543,10 @@ linkExecutable target output libraries preferred objects archives = do
 -- each member of each archive, and that exports each global symbol. The
 -- native engine of the repl loads code that refers to any symbol of the
 -- packages, and finds the symbol with @dlsym@. Thus the link does not
--- remove unreachable code, and it does not hide the symbols.
-linkNativeImage :: NativeTarget -> FilePath -> LinkLibraries -> Maybe Lld -> [FilePath] -> [FilePath] -> IO ()
-linkNativeImage target output LinkLibraries {linkCxxStdLib, linkArguments} preferred objects archives = do
+-- remove unreachable code, and it does not hide the symbols. From each archive
+-- of the second list, the linker takes only the members that the image needs.
+linkNativeImage :: NativeTarget -> FilePath -> LinkLibraries -> Maybe Lld -> [FilePath] -> [FilePath] -> [FilePath] -> IO ()
+linkNativeImage target output LinkLibraries {linkCxxStdLib, linkArguments} preferred objects archives sharedArchives = do
   (compiler, hostArguments) <- backendCompiler target
   cxxArguments <- if linkCxxStdLib then either (ioError . userError) pure (cxxStandardLibraryArguments target) else pure []
   let apple = target == AppleArm64
@@ -502,7 +559,7 @@ linkNativeImage target output LinkLibraries {linkCxxStdLib, linkArguments} prefe
       dynamicLoader
         | apple = []
         | otherwise = ["-ldl"]
-  runTool compiler (hostArguments <> lldArguments preferred <> exports <> objects <> wholeArchives <> linkArguments <> ["-lm", "-lpthread"] <> dynamicLoader <> cxxArguments <> ["-o", output])
+  runTool compiler (hostArguments <> lldArguments preferred <> exports <> objects <> wholeArchives <> sharedArchives <> linkArguments <> ["-lm", "-lpthread"] <> dynamicLoader <> cxxArguments <> ["-o", output])
 
 -- | The LLD that an ELF link uses in place of the default linker of Clang.
 newtype Lld = Lld

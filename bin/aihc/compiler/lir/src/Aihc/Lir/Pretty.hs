@@ -139,6 +139,7 @@ prettyData dataItem =
     <+> prettySymbol (dataName dataItem)
     <+> "align"
     <+> pretty (dataAlignment dataItem)
+    <> (if dataTag dataItem == 0 then mempty else " tag " <> pretty (dataTag dataItem))
     <+> "="
     <+> "{"
     <+> hsep (punctuate comma (map prettyDataField (dataFields dataItem)))

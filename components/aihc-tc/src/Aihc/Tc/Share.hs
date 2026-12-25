@@ -18,6 +18,8 @@ import Aihc.Tc.Env
 import Aihc.Tc.Interface
 import Aihc.Tc.Types
 import Control.Monad (mapAndUnzipM)
+import Data.IntMap.Strict (IntMap)
+import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isNothing)
@@ -55,11 +57,12 @@ publishTcInterface base isPrivate interface =
     Result published _ -> published
   where
     publish = do
-      public <- shareInterface interface {tcInterfaceTermMap = publicTerms, tcInterfaceForeignImportMap = publicImports} >>= withBound
-      private <- shareInterface emptyTcInterface {tcInterfaceTermMap = privateTerms, tcInterfaceForeignImportMap = privateImports} >>= withBound
+      public <- shareInterface interface {tcInterfaceTermMap = publicTerms, tcInterfaceForeignImportMap = publicImports, tcInterfaceRequiredArgumentMap = publicRequired} >>= withBound
+      private <- shareInterface emptyTcInterface {tcInterfaceTermMap = privateTerms, tcInterfaceForeignImportMap = privateImports, tcInterfaceRequiredArgumentMap = privateRequired} >>= withBound
       pure (PublishedInterface public private)
     (privateTerms, publicTerms) = Map.partitionWithKey (\key _ -> isPrivate key) (tcInterfaceTermMap interface)
     (privateImports, publicImports) = Map.partitionWithKey (\key _ -> isPrivate key) (tcInterfaceForeignImportMap interface)
+    (privateRequired, publicRequired) = Map.partitionWithKey (\key _ -> isPrivate key) (tcInterfaceRequiredArgumentMap interface)
     withBound shared = Share (\state -> Result shared {tcInterfaceUniqueBound = maybe base numbersNext (stateNumbers state)} state)
 
 -- | Give the uniques of an interface the numbers from 0 up.
@@ -83,6 +86,11 @@ data ShareState = ShareState
     -- checker makes this kind once for a unit, and most type variables
     -- have it. Thus a comparison of two pointers replaces seven lookups.
     stateLiftedKind :: !(Maybe (LiftedKind, (Int, TcType))),
+    -- | The object of each type variable that the pass met last, by its
+    -- unique, and its shared object. A declaration often has one object
+    -- for all occurrences of a variable. Thus a comparison of two pointers
+    -- replaces the walk of the kind.
+    stateSeenTyVars :: !(IntMap SeenTyVar),
     -- | The new numbers of the uniques, when the pass gives new numbers.
     stateNumbers :: !(Maybe Numbers),
     stateNextId :: !Int
@@ -96,6 +104,10 @@ data Numbers = Numbers
 
 -- | One heap object of the kind 'Type'.
 newtype LiftedKind = LiftedKind TcType
+
+-- | One heap object of a type variable, with its identity and its shared
+-- object.
+data SeenTyVar = SeenTyVar !TyVarId !(Int, TyVarId)
 
 -- | A type variable as its unique, the identity of its kind, and its name.
 -- The unique comes first, because it is the cheapest part to compare.
@@ -132,7 +144,7 @@ data SchemeKey = SchemeKey ![Int] ![Int] ![Int] !Int
   deriving (Eq, Ord)
 
 emptyState :: Map GlobalName TyConInfo -> ShareState
-emptyState declared = ShareState declared Map.empty Map.empty Map.empty Map.empty Map.empty Nothing Nothing 0
+emptyState declared = ShareState declared Map.empty Map.empty Map.empty Map.empty Map.empty Nothing IntMap.empty Nothing 0
 
 -- | A strict state monad: every result is evaluated as it is produced, so
 -- the rebuilt interface holds no thunk that could keep a table alive.
@@ -205,7 +217,7 @@ shareTyCon tyCon = snd <$> shareTyConKeyed tyCon
 -- this flag. Without it in the key, each use of a constructor gets the
 -- flag of the first use that the pass finds, which is often the
 -- 'tciTyCon' of the constructor without the flag. The congruence graph
--- reads the flag (see 'kindedTypeShape'), so the same type then has two
+-- reads the flag (see 'KindedShape'), so the same type then has two
 -- shapes.
 --
 -- The declarations are final now. Thus the shared object of a constructor
@@ -231,7 +243,22 @@ shareTyVar :: TyVarId -> Share TyVarId
 shareTyVar variable = snd <$> shareTyVarKeyed variable
 
 shareTyVarKeyed :: TyVarId -> Share (Int, TyVarId)
-shareTyVarKeyed variable = do
+shareTyVarKeyed variable =
+  Share
+    ( \state ->
+        case IntMap.lookup key (stateSeenTyVars state) of
+          Just (SeenTyVar seen known)
+            | sameObject seen variable -> Result known state
+          _ ->
+            case runShare (shareTyVarParts variable) state of
+              Result known state' ->
+                Result known state' {stateSeenTyVars = IntMap.insert key (SeenTyVar variable known) (stateSeenTyVars state')}
+    )
+  where
+    Unique key = tvUnique variable
+
+shareTyVarParts :: TyVarId -> Share (Int, TyVarId)
+shareTyVarParts variable = do
   (kindId, kind) <- shareTypeKeyed (tvKind variable)
   unique <- shareUnique (tvUnique variable)
   let name = tvName variable
@@ -348,6 +375,7 @@ shareInterface interface =
     <*> traverse shareTypeFamilyInstanceInfo (tcInterfaceTypeFamilyInstanceMap interface)
     <*> traverse sharePatSynInfo (tcInterfacePatSynMap interface)
     <*> traverse shareForeignImportInfo (tcInterfaceForeignImportMap interface)
+    <*> pure (tcInterfaceRequiredArgumentMap interface)
     <*> pure (tcInterfaceCompleteSets interface)
     <*> pure (tcInterfaceUniqueBound interface)
 
@@ -426,7 +454,8 @@ shareInstanceInfo info = do
   tyVars <- mapM shareTyVar (iiTyVars info)
   context <- mapM sharePred (iiContext info)
   headTypes <- mapM shareType (iiHead info)
-  pure info {iiClass = classTyCon, iiDictType = dictType, iiTyVars = tyVars, iiContext = context, iiHead = headTypes}
+  synonyms <- mapM (traverse shareTyCon) (iiHeadSynonyms info)
+  pure info {iiClass = classTyCon, iiDictType = dictType, iiTyVars = tyVars, iiContext = context, iiHead = headTypes, iiHeadSynonyms = synonyms}
 
 shareDataFamilyInstanceInfo :: DataFamilyInstanceInfo -> Share DataFamilyInstanceInfo
 shareDataFamilyInstanceInfo info = do

@@ -23,6 +23,7 @@ import Aihc.Fc.Syntax
 import Aihc.Tc.Types (Unique (..))
 import Data.List (foldl')
 import Data.List qualified as List
+import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
@@ -197,18 +198,21 @@ maxLocalUnique :: Program -> Int
 maxLocalUnique program = List.foldl' declaration 0 (programDecls program)
   where
     -- Each step takes the largest unique so far and gives the new largest
-    -- one, so the walk makes no list and no box.
-    many :: (Int -> a -> Int) -> Int -> [a] -> Int
-    many f = List.foldl' f
+    -- one, so the walk makes no list and no box. Each list has its own
+    -- loop, which evaluates its accumulator before it looks at the list.
+    -- The loop of @foldl'@ gives its accumulator back for an empty list
+    -- without an evaluation, so the worker/wrapper split keeps the box of
+    -- the accumulator and of the result. Each function that ends with such
+    -- a loop then returns a box too.
     nameUnique !acc name = case nameOrigin name of
-      OriginLocal (Unique unique) -> max acc unique
+      OriginLocal (Unique unique) -> if unique > acc then unique else acc
       OriginTop {} -> acc
     declaration !acc decl = case decl of
       DeclVal value -> expression (ty True acc (valType value)) (valBody value)
-      DeclRule rule -> expression (expression (ty True (many (binder True) acc (ruleTypeBinders rule <> ruleBinders rule)) (ruleType rule)) (ruleLhs rule)) (ruleRhs rule)
-      DeclType value -> many (\current con -> ty True current (conType con)) (ty False (many (binder False) acc (typeBinders value)) (typeResult value)) (typeCons value)
-      DeclSynonym value -> ty True (ty False (many (binder False) acc (synBinders value)) (synResult value)) (synBody value)
-      DeclAxiom value -> ty False (ty False (many (binder False) acc (axiomBinders value)) (axiomLeft value)) (axiomRight value)
+      DeclRule rule -> expression (expression (ty True (binders True acc (ruleTypeBinders rule <> ruleBinders rule)) (ruleType rule)) (ruleLhs rule)) (ruleRhs rule)
+      DeclType value -> constructors (ty False (binders False acc (typeBinders value)) (typeResult value)) (typeCons value)
+      DeclSynonym value -> ty True (ty False (binders False acc (synBinders value)) (synResult value)) (synBody value)
+      DeclAxiom value -> ty False (ty False (binders False acc (axiomBinders value)) (axiomLeft value)) (axiomRight value)
     binder includeTypes !acc value = ty includeTypes (nameUnique acc (binderName value)) (binderType value)
     -- Keep the same type-binder scope as the reference and binder walks.
     ty includeBinders !acc value = case value of
@@ -230,13 +234,13 @@ maxLocalUnique program = List.foldl' declaration 0 (programDecls program)
       ExLam bound body -> expression (binder True acc bound) body
       ExTyLam bound body -> expression (binder True acc bound) body
       ExLet bound body -> expression (binding acc bound) body
-      ExRec binds body -> expression (many binding acc binds) body
+      ExRec binds body -> expression (bindings acc binds) body
       ExAbsurd scrutinee resultType -> ty True (expression acc scrutinee) resultType
-      ExCase scrutinee bound alternatives -> List.foldl' alternative (List.foldl' (binder True) (expression acc scrutinee) bound) alternatives
+      ExCase scrutinee bound (firstAlternative NE.:| otherAlternatives) -> caseAlternatives (alternative (caseBinder (expression acc scrutinee) bound) firstAlternative) otherAlternatives
       ExCast body proof -> coercion (expression acc body) proof
-      ExForeignCall call types arguments -> many expression (many (ty True) (many dependency (ty True acc (foreignCallType call)) (foreignCallDependencies call)) types) arguments
+      ExForeignCall call typeArguments arguments -> expressions (types True (dependencies (ty True acc (foreignCallType call)) (foreignCallDependencies call)) typeArguments) arguments
     binding !acc value = expression (binder True acc (bindBinder value)) (bindRhs value)
-    alternative !acc value = expression (many (binder True) (many (binder True) (patternUnique acc (altCon value)) (altTypeBinders value)) (altBinders value)) (altRhs value)
+    alternative !acc value = expression (binders True (binders True (patternUnique acc (altCon value)) (altTypeBinders value)) (altBinders value)) (altRhs value)
     patternUnique !acc con = case con of
       AltData name -> nameUnique acc name
       AltLit value -> literal acc value
@@ -259,8 +263,36 @@ maxLocalUnique program = List.foldl' declaration 0 (programDecls program)
       CoNth _ inner -> coercion acc inner
       CoLeft inner -> coercion acc inner
       CoRight inner -> coercion acc inner
-      CoTyConApp name arguments -> many coercion (nameUnique acc name) arguments
-      CoAxiom name arguments -> many (ty False) (nameUnique acc name) arguments
+      CoKind inner -> coercion acc inner
+      CoTyConApp name arguments -> coercions (nameUnique acc name) arguments
+      CoAxiom name arguments -> types False (nameUnique acc name) arguments
+    binders includeBinders !acc values = case values of
+      [] -> acc
+      value : rest -> binders includeBinders (binder includeBinders acc value) rest
+    types includeBinders !acc values = case values of
+      [] -> acc
+      value : rest -> types includeBinders (ty includeBinders acc value) rest
+    constructors !acc values = case values of
+      [] -> acc
+      value : rest -> constructors (ty True acc (conType value)) rest
+    expressions !acc values = case values of
+      [] -> acc
+      value : rest -> expressions (expression acc value) rest
+    bindings !acc values = case values of
+      [] -> acc
+      value : rest -> bindings (binding acc value) rest
+    caseAlternatives !acc values = case values of
+      [] -> acc
+      value : rest -> caseAlternatives (alternative acc value) rest
+    dependencies !acc values = case values of
+      [] -> acc
+      value : rest -> dependencies (dependency acc value) rest
+    coercions !acc values = case values of
+      [] -> acc
+      value : rest -> coercions (coercion acc value) rest
+    caseBinder !acc bound = case bound of
+      Nothing -> acc
+      Just value -> binder True acc value
 
 -- | The number of value lambdas at the start of an expression. A type
 -- lambda does not count.

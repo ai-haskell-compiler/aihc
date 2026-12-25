@@ -15,18 +15,18 @@ module GHC.Internal.System.Environment
   )
 where
 
-import GHC.Internal.Control.Exception.Base (onException)
-import GHC.Internal.IO.Exception (IOErrorType (..), ioError)
 import GHC.Internal.Base (Maybe (..), Monad (..), String, map, (++), (<$>))
 import GHC.Internal.Classes (Eq (..))
+import GHC.Internal.Control.Exception.Base (onException)
 import GHC.Internal.Data.Bool (Bool (..), otherwise, (||))
 import GHC.Internal.Data.Foldable (Foldable (..))
 import GHC.Internal.Data.Tuple (fst)
 import GHC.Internal.Environment (getFullArgs, getFullEnvironment, lookupFullEnvironment, modifyFullEnvironment, setFullArgs)
 import GHC.Internal.IO (IO (..))
+import GHC.Internal.IO.Exception (IOErrorType (..), ioError)
 import GHC.Internal.IO.Exception (ioError)
 import GHC.Internal.List (filter, takeWhile)
-import System.Environment.ExecutablePath (executablePath, getExecutablePath)
+import GHC.Internal.System.Environment.ExecutablePath (executablePath, getExecutablePath)
 import GHC.Internal.System.IO.Error (mkIOError)
 
 -- | The value of an environment variable, or 'Nothing' when the process

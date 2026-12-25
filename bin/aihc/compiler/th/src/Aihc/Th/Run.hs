@@ -31,7 +31,7 @@ module Aihc.Th.Run
 where
 
 import Aihc.Parser.Syntax qualified as Syntax
-import Aihc.Resolve (OperatorFixity)
+import Aihc.Resolve (OperatorFixity, SourceLocation (..), spanLocation)
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..))
 import Aihc.Th.Convert (declarationsFromTree, expressionFromTree, patternResultFromTree, typeResultFromTree)
 import Aihc.Th.Reify (fixityTree, reifyConStrictness, reifyInfo, reifyRoles, reifyType)
@@ -468,7 +468,7 @@ spliceLocation request span' =
     ]
   where
     (start, end) =
-      case span' of
-        Just (Syntax.SourceSpan _ startLine startColumn endLine endColumn _ _) -> ((startLine, startColumn), (endLine, endColumn))
+      case span' >>= spanLocation (spliceRequestSource request) of
+        Just (SourceLocation _ startLine startColumn endLine endColumn) -> ((startLine, startColumn), (endLine, endColumn))
         Nothing -> ((1, 1), (1, 1))
     position (line, column) = TreeNode "(,)" [TreeInteger (toInteger line), TreeInteger (toInteger column)]

@@ -165,7 +165,7 @@ forceCollection (Module items) =
     collectorDeclaration (ItemExternFunction external) = ItemExternFunction external {externFunctionName = Symbol "aihc_gc_collect", externFunctionSignature = Signature [Ptr, I64, I64, Ptr, Ptr] [] CConvention}
     collectorDeclaration item = item
     replayFlag = Symbol "aihc_test_replay_collected"
-    replayFlagItem = ItemData (DataItem replayFlag Internal True 8 [DataInt I64 0])
+    replayFlagItem = ItemData (DataItem replayFlag Internal True 8 0 [DataInt I64 0])
     flagAddress = byteAddress (OperandLiteral (LitSymbol replayFlag)) 0
     usesReplay item = not (null (replayCalls item))
     -- The helper and the shape of the info table of each replay call.

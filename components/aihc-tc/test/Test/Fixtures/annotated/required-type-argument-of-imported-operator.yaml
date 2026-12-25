@@ -1,0 +1,67 @@
+extensions:
+  - DataKinds
+  - PolyKinds
+  - RequiredTypeArguments
+modules:
+  - |
+    {-# LANGUAGE DataKinds, PolyKinds, RequiredTypeArguments #-}
+    module Lib where
+    newtype Tag s t = Tag t
+    (=:) :: forall b. forall a -> b -> Tag a b
+    (=:) _ x = Tag x
+  - |
+    {-# LANGUAGE DataKinds, PolyKinds, RequiredTypeArguments #-}
+    module Test where
+    import Lib
+    class C a where c :: a -> a
+    instance C (Tag s t) where
+      c (Tag v) = s =: v
+    f = "x" =: 'y'
+    data U = V
+    type W s = Tag s U
+    g :: forall a -> Tag (W a) U
+    g a = W a =: V
+    h = g V
+annotated:
+  - |-
+    {-# LANGUAGE DataKinds, PolyKinds, RequiredTypeArguments #-}
+    module Lib where
+    newtype Tag s t = Tag t
+            │         └─ type: ∀ k0 s t. t → Tag s t
+            └─ type: k0 → Type → Type
+    (=:) :: forall b. forall a -> b -> Tag a b
+    (=:) _ x = Tag x
+    │      │   └─ type: b → Tag a b; type-args: k0, a, b
+    │      └─ type: b
+    └─ type: ∀ k0 b a. b → Tag a b
+  - |-
+    {-# LANGUAGE DataKinds, PolyKinds, RequiredTypeArguments #-}
+    module Test where
+    import Lib
+    class C a where c :: a -> a
+    └─ class methods: c ∷ ∀ a. (C a) ⇒ a → a
+    instance C (Tag s t) where
+    └─ $fCTagst ∷ ∀ k0 t s. () ⇒ C (Tag s t)
+      c (Tag v) = s =: v
+      │  │   │      └─ type: t → Lib.Tag s t; type-args: k0, t, s
+      │  │   └─ type: t
+      │  └─ type: Lib.Tag s t
+      └─ c ∷ Tag s t → Tag s t
+    f = "x" =: 'y'
+    │       │  └─ type: GHC.Types.Char
+    │       └─ type: GHC.Types.Char → Lib.Tag "x" GHC.Types.Char; type-args: Symbol, Char, "x"
+    └─ type: Lib.Tag "x" GHC.Types.Char
+    data U = V
+         │   └─ type: U
+         └─ type: Type
+    type W s = Tag s U
+         └─ type: k0 → Type
+    g :: forall a -> Tag (W a) U
+    g a = W a =: V
+    │         └─ type: U → Lib.Tag (Lib.Tag a U) U; type-args: Type, U, Tag a U
+    └─ type: ∀ k0 a. Lib.Tag (Lib.Tag a U) U
+    h = g V
+    │   └─ type: Lib.Tag (Lib.Tag 'V U) U; type-args: U, 'V
+    └─ type: Lib.Tag (Lib.Tag 'V U) U
+status: pass
+reason: The function comes from another module. The required type argument is a type variable of the instance head, an application of a type constructor, or a data constructor.

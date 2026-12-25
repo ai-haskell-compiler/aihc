@@ -2,7 +2,7 @@
 # Build aihc with the released aihc and run the checks that need the
 # compiler that the release builds: the aihc, aihc-dev, and aihc-play test
 # suites, the install of the other core libraries, the warnings of the core
-# libraries, and the manual. GHC and Cabal are not used.
+# libraries, the self-compile, and the manual. GHC and Cabal are not used.
 #
 # CI runs this script in the `ci` dev shell:
 #
@@ -26,7 +26,7 @@
 # the modules that a change affects.
 set -euo pipefail
 
-shards=(cli-build-1 cli-build-2 cli-splice cli-engine cli-install compiler grin other)
+shards=(cli-build-1 cli-build-2 cli-splice cli-engine cli-install compiler grin self-compile other)
 
 cache="${AIHC_CI_CACHE:-$PWD/.ci-cache}"
 threads="${AIHC_CI_TEST_THREADS:-$(getconf _NPROCESSORS_ONLN)}"
@@ -203,6 +203,24 @@ install_core_libraries() {
   test -z "$(find "$store" -type f -name 'core.bad' -print -quit)"
 }
 
+# Compile aihc and all its dependencies with the aihc of this build. The
+# released aihc makes that compiler. Thus the build job does not find a
+# program in aihc or in a dependency that only the new compiler rejects.
+#
+# The level is -O0, because it is the fastest. The Self-Compile workflow
+# checks a self-compile at -O2 each day. The caches are off and the store is
+# new. Thus the new compiler compiles each module.
+self_compile() {
+  local aihc="$1" directory="$2"
+  # `step` runs this function in a condition, where `set -e` has no effect.
+  # Thus, each command returns on a failure.
+  AIHC_CACHE=off "$aihc" build exe:aihc --locked --target "$target" -O 0 \
+    --store "$directory/store" --build-root "$directory/build" -o "$directory/bin" \
+    +RTS "-N$threads" -RTS || return 1
+  # The compiler that the new aihc made must start.
+  "$directory/bin/aihc" --version
+}
+
 # Compile the pipeline examples and build the manual. The build fails on
 # each warning.
 build_manual() {
@@ -264,6 +282,14 @@ shard() {
   local pattern status=0
   if pattern="$(spec_pattern "$name")"; then
     step "Run the aihc tests ($name)" run_suite "$bundle" aihc:test:spec bin/aihc --pattern "$pattern" || status=1
+    return "$status"
+  fi
+  if [ "$name" = self-compile ]; then
+    # Use the Hackage downloads of the build job.
+    mkdir -p "$cache"
+    XDG_CACHE_HOME="$(cd "$cache" && pwd)/xdg"
+    export XDG_CACHE_HOME
+    step "Compile aihc with the aihc of this build" self_compile "$bundle/aihc-exe-aihc" "$work/self-compile" || status=1
     return "$status"
   fi
   if [ "$name" != other ]; then

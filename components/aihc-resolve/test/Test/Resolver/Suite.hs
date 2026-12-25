@@ -1,5 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE RankNTypes #-}
 
 module Test.Resolver.Suite
@@ -11,8 +10,8 @@ where
 import Aihc.Parser (defaultConfig)
 import Aihc.Parser.Flat (parseModule)
 import Aihc.Parser.Instances.Data ()
-import Aihc.Parser.Syntax (LanguageEdition (Haskell2010Edition), pattern SourceSpan)
-import Aihc.Resolve (Identifier (..), ModuleUnit (..), ResolveError (..), ResolveFailure (..), Resolved (..), ResolvedModule (..), prepareUnit, preparedBuiltins, preparedOwnExports, resolvePreparedUnit, resolvedModules, unnamedPackage)
+import Aihc.Parser.Syntax (LanguageEdition (Haskell2010Edition))
+import Aihc.Resolve (Identifier (..), Located (..), ModuleUnit (..), ResolveError (..), ResolveFailure (..), Resolved (..), ResolvedModule (..), SourceLocation (..), mkModuleSource, noModuleSource, prepareUnit, preparedBuiltins, preparedOwnExports, resolvePreparedUnit, resolvedModules, spanLocation, unnamedPackage)
 import Aihc.Resolve.Syntax.Traverse (collectResolutions)
 import Aihc.Resolve.Types (resolvedOf)
 import Control.Monad (when)
@@ -47,9 +46,9 @@ testTopLevelUniqueBinder :: Assertion
 testTopLevelUniqueBinder =
   case (parse scoringSource, parse useSource) of
     (Right scoring, Right use) -> do
-      let unit modu = ModuleUnit unnamedPackage (fixtureExtensions Haskell2010Edition modu) modu mempty []
+      let unit modu = ModuleUnit unnamedPackage (fixtureExtensions Haskell2010Edition modu) modu mempty [] noModuleSource
           prepared = prepareUnit mempty [unit scoring, unit use]
-          errors = either (map resolveErrorName . failureErrors) (const []) (resolvePreparedUnit (preparedBuiltins unnamedPackage [] prepared) prepared)
+          errors = either (map (resolveErrorName . located) . failureErrors) (const []) (resolvePreparedUnit (preparedBuiltins unnamedPackage [] prepared) prepared)
       assertEqual "resolve errors" [] errors
     (Left errors, _) -> assertFailure errors
     (_, Left errors) -> assertFailure errors
@@ -99,9 +98,9 @@ testModuleExportItem = do
     errorNames source =
       case parseModule defaultConfig source of
         ([], modu) ->
-          let unit = ModuleUnit unnamedPackage (fixtureExtensions Haskell2010Edition modu) modu mempty []
+          let unit = ModuleUnit unnamedPackage (fixtureExtensions Haskell2010Edition modu) modu mempty [] noModuleSource
               prepared = prepareUnit mempty [unit]
-           in either (map resolveErrorName . failureErrors) (const []) (resolvePreparedUnit (preparedBuiltins unnamedPackage [] prepared) prepared)
+           in either (map (resolveErrorName . located) . failureErrors) (const []) (resolvePreparedUnit (preparedBuiltins unnamedPackage [] prepared) prepared)
         (errors, _) -> error ("parse failure: " <> show errors)
 
 testUntickedPromotion :: Assertion
@@ -112,7 +111,7 @@ testUntickedPromotion = do
     check expected pragma =
       case parseModule defaultConfig (pragma <> source) of
         ([], modu) -> do
-          let unit = ModuleUnit unnamedPackage (fixtureExtensions Haskell2010Edition modu) modu mempty []
+          let unit = ModuleUnit unnamedPackage (fixtureExtensions Haskell2010Edition modu) modu mempty [] noModuleSource
               prepared = prepareUnit mempty [unit]
               result = resolvePreparedUnit (preparedBuiltins unnamedPackage [] prepared) prepared
           assertEqual "constructor resolution" expected (either (const False) (const True) result)
@@ -127,15 +126,15 @@ testInfixOperatorSpans :: Assertion
 testInfixOperatorSpans =
   case parseModule defaultConfig source of
     ([], modu) -> do
-      let unit = ModuleUnit unnamedPackage (fixtureExtensions Haskell2010Edition modu) modu mempty []
+      let unit = ModuleUnit unnamedPackage (fixtureExtensions Haskell2010Edition modu) modu mempty [] (mkModuleSource defaultConfig source)
           prepared = prepareUnit mempty [unit]
           resolved = either failureModules resolvedModules (resolvePreparedUnit (preparedBuiltins unnamedPackage [] prepared) prepared)
           uses =
-            [ (line, col, endCol)
+            [ (locationStartLine at, locationStartCol at, locationEndCol at)
             | ann <- concatMap (collectResolutions resolvedOf . resolvedModuleSyntax) resolved,
               resolutionIdentifier ann `elem` [IdentifierNamed "k", IdentifierNamed "<+>"],
-              Just (SourceSpan _ line col _ endCol _ _) <- [resolutionSpan ann],
-              line >= 4
+              Just at <- [resolutionSpan ann >>= spanLocation (moduleUnitSource unit)],
+              locationStartLine at >= 4
             ]
       when (uses /= expected) $
         assertFailure ("operator spans: expected " <> show expected <> ", found " <> show uses)
@@ -168,7 +167,7 @@ testDependencyBackedGhcNum =
     (Left errors, _) -> assertFailure errors
     (_, Left errors) -> assertFailure errors
   where
-    unit modu = ModuleUnit unnamedPackage (fixtureExtensions Haskell2010Edition modu) modu mempty []
+    unit modu = ModuleUnit unnamedPackage (fixtureExtensions Haskell2010Edition modu) modu mempty [] noModuleSource
     parse sourceName source =
       case parseModule defaultConfig source of
         ([], modu) -> Right modu

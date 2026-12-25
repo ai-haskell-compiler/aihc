@@ -6,7 +6,8 @@ module Aihc.Dev.Explore.Haskell
 where
 
 import Aihc.Dev.Explore.Document (Definition (..), DefinitionKind (..), Document (..), Segment (..))
-import Aihc.Parser.Syntax (sourceSpanEndCol, sourceSpanEndLine, sourceSpanStartCol, sourceSpanStartLine)
+import Aihc.Parser (defaultConfig)
+import Aihc.Parser.SourceMap (SourceLocation (..), locateSpan, mkSourceMap)
 import Aihc.Parser.Token (LexToken (..), LexTokenKind (..), TokenOrigin (..), lexModuleTokensWithExtensions)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (sortOn)
@@ -22,11 +23,13 @@ haskellDocument source =
   Document
     { documentLines = V.fromList sourceLines,
       documentSegments = V.fromList (zipWith lineSegments [1 ..] sourceLines),
-      documentDefinitions = definitions tokens
+      documentDefinitions = definitions startLineOf tokens
     }
   where
     sourceLines = T.lines source
     tokens = filter ((== FromSource) . lexTokenOrigin) (lexModuleTokensWithExtensions [] source)
+    locate = locateSpan (mkSourceMap defaultConfig source) . lexTokenSpan
+    startLineOf = maybe 1 locationStartLine . locate
     -- The colored column ranges of each line. A token on more than one line,
     -- such as a block comment, colors each of its lines.
     ranges =
@@ -36,11 +39,7 @@ haskellDocument source =
         | token <- tokens,
           let highlightClass = tokenClass (lexTokenKind token),
           not (T.null highlightClass),
-          let tokenSpan = lexTokenSpan token
-              startLine = sourceSpanStartLine tokenSpan
-              startCol = sourceSpanStartCol tokenSpan
-              endLine = sourceSpanEndLine tokenSpan
-              endCol = sourceSpanEndCol tokenSpan,
+          Just (SourceLocation _ startLine startCol endLine endCol) <- [locate token],
           line <- [startLine .. endLine],
           let from = if line == startLine then startCol else 1
               to = if line == endLine then endCol else maxBound
@@ -63,19 +62,20 @@ cut column ranges text
                 (colored, after) = T.splitAt width text
              in Segment colored highlightClass : cut (column + T.length colored) rest after
 
--- | The top-level definitions, in line order. The lines start at zero.
-definitions :: [LexToken] -> [(Int, Definition)]
-definitions tokens =
+-- | The top-level definitions, in line order. The lines start at zero. The
+-- first argument gives the line of a token, which starts at one.
+definitions :: (LexToken -> Int) -> [LexToken] -> [(Int, Definition)]
+definitions startLineOf tokens =
   case tokens of
     first : rest
-      | Just (line, name) <- definitionStart first rest -> (line, Definition Nothing name DefinitionCode) : definitions rest
-      | otherwise -> definitions rest
+      | Just (line, name) <- definitionStart first rest -> (line, Definition Nothing name DefinitionCode) : definitions startLineOf rest
+      | otherwise -> definitions startLineOf rest
     [] -> []
   where
     definitionStart token rest
-      | sourceSpanStartCol (lexTokenSpan token) /= 1 = Nothing
+      | lexTokenStartCol token /= 1 = Nothing
       | otherwise =
-          let line = sourceSpanStartLine (lexTokenSpan token) - 1
+          let line = startLineOf token - 1
            in case (lexTokenKind token, map lexTokenKind (take 2 rest)) of
                 (TkVarId name, _) -> Just (line, name)
                 (TkSpecialLParen {}, TkVarSym name : _) -> Just (line, name)

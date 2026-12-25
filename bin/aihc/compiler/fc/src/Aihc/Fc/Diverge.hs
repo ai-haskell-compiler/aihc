@@ -599,6 +599,7 @@ coercionTypeVariables coercion =
     CoNth _ inner -> coercionTypeVariables inner
     CoLeft inner -> coercionTypeVariables inner
     CoRight inner -> coercionTypeVariables inner
+    CoKind inner -> coercionTypeVariables inner
     CoTyConApp _ inners -> foldMap coercionTypeVariables inners
     CoAxiom _ types -> foldMap typeVariables types
 
@@ -646,5 +647,6 @@ mentionsCoercionVariable expr =
         CoNth _ inner -> coercionHasVariable inner
         CoLeft inner -> coercionHasVariable inner
         CoRight inner -> coercionHasVariable inner
+        CoKind inner -> coercionHasVariable inner
         CoTyConApp _ inners -> any coercionHasVariable inners
         CoAxiom _ _ -> False

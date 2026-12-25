@@ -1,0 +1,38 @@
+extensions:
+  - PolyKinds
+  - RankNTypes
+  - StandaloneKindSignatures
+  - TypeOperators
+modules:
+  - |
+    {-# LANGUAGE PolyKinds, RankNTypes, StandaloneKindSignatures, TypeOperators #-}
+    module Test where
+    import GHC.Types (Type)
+    newtype (a :: j) :== (b :: k) = Refl { subst :: forall (c :: forall i. i -> Type). c a -> c b }
+    type Push :: (forall j k. j -> k -> Type) -> forall j. j -> forall k. k -> Type
+    data Push p a b = Push { unpush :: p a b }
+    comp :: b :== c -> a :== b -> a :== c
+    comp f x = unpush (subst f (Push x))
+annotated:
+  - |-
+    {-# LANGUAGE PolyKinds, RankNTypes, StandaloneKindSignatures, TypeOperators #-}
+    module Test where
+    import GHC.Types (Type)
+    newtype (a :: j) :== (b :: k) = Refl { subst :: forall (c :: forall i. i -> Type). c a -> c b }
+                     │              └─ type: ∀ j k a b. (∀ c. c j a → c k b) → :== a b
+                     └─ type: j → k → Type
+    type Push :: (forall j k. j -> k -> Type) -> forall j. j -> forall k. k -> Type
+    data Push p a b = Push { unpush :: p a b }
+         │            └─ type: ∀ j k p a b. p j k a b → Push p a b
+         └─ type: (∀ j k. j → k → Type) → j → k → Type
+    comp :: b :== c -> a :== b -> a :== c
+    comp f x = unpush (subst f (Push x))
+    │    │ │   │       ││        └─ type: :== a b → Push (∀ j k. :==) a b; type-args: k2, k0, ∀ j k. :==, a, b
+    │    │ │   │       └─ type: Push (∀ j k. :==) a b → Push (∀ j k. :==) a c; type-args: ∀ i. Push (∀ j k. :==) a
+    │    │ │   │       └─ type: :== b c → ∀ c. c k0 b → c k1 c; type-args: k0, k1, b, c
+    │    │ │   └─ type: Push (∀ j k. :==) a c → :== a c; type-args: k2, k1, ∀ j k. :==, a, c
+    │    │ └─ type: :== a b
+    │    └─ type: :== b c
+    └─ type: ∀ k0 k1 k2 b c a. :== b c → :== a b → :== a c
+status: pass
+reason: a higher-rank variable gets the type constructor and the kind arguments before its last argument
