@@ -610,10 +610,14 @@ newModuleCompileConfig target storeTargetRoot lto level = do
 -- This config also has no info table map and no tick boxes, and it has the
 -- passes of the level again. 'slotConfig' adds the map and the tick boxes of
 -- a local package. Thus a dependency in the store keeps its store entry.
+--
+-- The package that @aihc flatten@ writes has no code. Its dependencies have
+-- code, because its splices run that code.
 dependencyCompileConfig :: ModuleCompileConfig -> ModuleCompileConfig
 dependencyCompileConfig config =
   levelPasses
     { compileKeepCore = False,
+      compileNoCode = compileNoCode config && isNothing (compileFlatRoot config),
       compileFlatRoot = Nothing,
       compileFlatHidden = False,
       compileCoverage = False,
