@@ -216,7 +216,7 @@ shareTyCon tyCon = snd <$> shareTyConKeyed tyCon
 -- this flag. Without it in the key, each use of a constructor gets the
 -- flag of the first use that the pass finds, which is often the
 -- 'tciTyCon' of the constructor without the flag. The congruence graph
--- reads the flag (see 'kindedTypeShape'), so the same type then has two
+-- reads the flag (see 'KindedShape'), so the same type then has two
 -- shapes.
 --
 -- The declarations are final now. Thus the shared object of a constructor
@@ -452,7 +452,8 @@ shareInstanceInfo info = do
   tyVars <- mapM shareTyVar (iiTyVars info)
   context <- mapM sharePred (iiContext info)
   headTypes <- mapM shareType (iiHead info)
-  pure info {iiClass = classTyCon, iiDictType = dictType, iiTyVars = tyVars, iiContext = context, iiHead = headTypes}
+  synonyms <- mapM (traverse shareTyCon) (iiHeadSynonyms info)
+  pure info {iiClass = classTyCon, iiDictType = dictType, iiTyVars = tyVars, iiContext = context, iiHead = headTypes, iiHeadSynonyms = synonyms}
 
 shareDataFamilyInstanceInfo :: DataFamilyInstanceInfo -> Share DataFamilyInstanceInfo
 shareDataFamilyInstanceInfo info = do

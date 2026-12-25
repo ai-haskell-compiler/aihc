@@ -63,12 +63,24 @@ data Shape = Shape
   { shapeName :: !String,
     -- | The smaller of the two sizes.
     shapeSize :: !Int,
+    -- | The largest ratio that a pass can have.
+    shapePassLimit :: !Double,
+    -- | The largest ratio that all the passes together can have. The total
+    -- is the better measure of a shape that several passes work on: one
+    -- pass can have a high ratio and only a small part of the total.
+    shapeTotalLimit :: !Double,
     shapeModule :: Int -> Text
   }
 
 shapes :: [Shape]
 shapes =
-  [ Shape "enumeration with derived instances" 2000 enumerationModule
+  [ Shape "enumeration with derived instances" 2000 ratioLimit ratioLimit enumerationModule,
+    -- The simplifier does not walk the rest of the block again at each
+    -- statement, but it still scans it for sizes and names. Thus the
+    -- limits are higher than for a linear pass. With the second walks,
+    -- @inline shrink [2]@ gives 5.1 and the total gives 4.4. Without them,
+    -- that pass gives 3.3, the worst pass 3.5, and the total 3.2.
+    Shape "do block with a branch in each statement" 30 4.2 3.8 doBlockModule
   ]
 
 fcScaleTests :: TestTree
@@ -82,7 +94,7 @@ shapeTest shape = testCase (shapeName shape) $ do
     assertFailure ("The passes at the two sizes are not the same:\n" <> show (map fst small) <> "\n" <> show (map fst large))
   let total = sum . map snd
       rows = zipWith (\(name, a) (_, b) -> (name, a, b)) small large
-      quadratic = [name | (name, a, b) <- rows, b >= smallPassBytes, ratio a b > ratioLimit]
+      quadratic = [name | (name, a, b) <- rows, b >= smallPassBytes, ratio a b > shapePassLimit shape]
       totalRatio = ratio (total small) (total large)
       table =
         unlines
@@ -90,16 +102,18 @@ shapeTest shape = testCase (shapeName shape) $ do
               : [row (T.unpack name) a b | (name, a, b) <- rows]
               <> [row "total" (total small) (total large)]
           )
-  unless (null quadratic && totalRatio <= ratioLimit) $
+  unless (null quadratic && totalRatio <= shapeTotalLimit shape) $
     assertFailure
-      ( "The allocation of these passes increases more than "
-          <> show ratioLimit
-          <> " times when the size changes from "
+      ( "The allocation of a pass increases more than "
+          <> show (shapePassLimit shape)
+          <> " times, or the total more than "
+          <> show (shapeTotalLimit shape)
+          <> " times, when the size changes from "
           <> show (shapeSize shape)
           <> " to "
           <> show (2 * shapeSize shape)
           <> ": "
-          <> List.intercalate ", " (map T.unpack quadratic <> ["total" | totalRatio > ratioLimit])
+          <> List.intercalate ", " (map T.unpack quadratic <> ["total" | totalRatio > shapeTotalLimit shape])
           <> "\n"
           <> table
       )
@@ -217,3 +231,42 @@ enumerationModule size =
          ]
   where
     constructor index = "C" <> T.pack (show index)
+
+-- | A module with a @do@ block of n pairs of statements, in the form that
+-- the desugarer gives to it: each statement is an argument of 'bind', and
+-- the rest of the block is a lambda that is the other argument. The first
+-- statement of a pair reads a value. The second one branches on it.
+doBlockModule :: Int -> Text
+doBlockModule size =
+  T.unlines $
+    [ "{-# LANGUAGE MagicHash, UnboxedTuples #-}",
+      "module Block (run) where",
+      "",
+      "import GHC.Types (Int (..))",
+      "",
+      "newtype Action = Action (Int -> (# Int, Int #))",
+      "",
+      "bind :: Action -> (Int -> Action) -> Action",
+      "bind (Action f) g = Action (\\s -> case f s of",
+      "  (# s', x #) -> case g x of",
+      "    Action h -> h s')",
+      "",
+      "get :: Action",
+      "get = Action (\\s -> (# s, s #))",
+      "{-# NOINLINE get #-}",
+      "",
+      "put :: Int -> Action",
+      "put x = Action (\\_ -> (# x, x #))",
+      "{-# NOINLINE put #-}",
+      "",
+      "run :: Action",
+      "run ="
+    ]
+      <> [statement index | index <- [0 .. size - 1]]
+      <> ["  get"]
+  where
+    statement index =
+      let name = "x" <> T.pack (show index)
+          number = T.pack (show index) <> "#"
+          use = "(case " <> name <> " of { I# " <> number <> " -> put (I# 1#); _ -> put (I# 2#) })"
+       in "  get `bind` \\" <> name <> " -> " <> use <> " `bind` \\_ ->"

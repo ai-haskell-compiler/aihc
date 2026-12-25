@@ -191,8 +191,27 @@ floatResultQuantifiers ty =
 -- C b => b -> r@ then has the type @forall a b. (C a, C b) => a -> b -> r@.
 -- A binding with this signature has the same type, thus it can be the
 -- argument. The polytype arguments of the type get the same form.
+--
+-- A kind keeps its written form, as in GHC. The kinds @forall j. j ->
+-- forall k. k -> Type@ and @forall j k. j -> k -> Type@ are different.
 prenexPolytype :: TcType -> TcType
-prenexPolytype ty =
+prenexPolytype ty
+  | resultIsKind ty = ty
+  | otherwise = prenexTermType ty
+
+-- | Whether the last result of a function type is the kind of types or of
+-- constraints. Then the function type is a kind.
+resultIsKind :: TcType -> Bool
+resultIsKind ty =
+  case ty of
+    TcForAllTy _ body -> resultIsKind body
+    TcFunTy _ result -> resultIsKind result
+    KTYPE _ -> True
+    KConstraint -> True
+    _ -> False
+
+prenexTermType :: TcType -> TcType
+prenexTermType ty =
   let (tyVars, predicates, body) = floatResultQuantifiers (prenexArguments ty)
       qualified
         | null predicates = body
@@ -1979,11 +1998,20 @@ unifyZonkedKindsAt sp expected' actual' =
         -- Compose (f :: k -> Type) (g :: l -> k) a = Compose (f (g a))@, the
         -- head @C ('Compose (n :: f (g a)))@ has the kind argument @k@. Only
         -- the kind of @f@ gives it.
+        --
+        -- A function kind can also give the open parts of the kind of the
+        -- solution. With @Q :: forall (f :: Type -> Type) a. f a -> Type@
+        -- and @m :: forall f a (s :: f a). Q s -> Int@, only the binder of
+        -- @Q@ gives the kind of the @f@ of @m@.
         _
-          | typeMentionsMeta metaKind -> tcTypeKind kind >>= unifyKindsAt sp metaKind
+          | typeMentionsMeta metaKind || isFunctionKind metaKind -> tcTypeKind kind >>= unifyKindsAt sp metaKind
           | otherwise -> pure ()
+    isFunctionKind kind = case kind of
+      KFun {} -> True
+      _ -> False
     unifyRepresentation left right =
       case (left, right) of
+        (KFun {}, KFun {}) -> unifyKindsAt sp left right
         (KTYPE open@TcMetaTv {}, KTYPE representation) -> unifyKindsAt sp open representation
         (KTYPE representation, KTYPE open@TcMetaTv {}) -> unifyKindsAt sp open representation
         _ -> pure ()

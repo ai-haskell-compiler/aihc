@@ -37,6 +37,7 @@ import Data.Map.Strict qualified as Map
 import Data.List qualified as List
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Ratio (denominator, numerator, (%))
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Typeable (eqT, (:~:) (Refl))
@@ -55,19 +56,31 @@ patternResultFromTree = fmap addPatternParens . patternFromTree
 
 -- | The declarations of a list of @Dec@ trees.
 declarationsFromTree :: Tree -> Either Text [Decl]
-declarationsFromTree tree = map (addDeclParens . captureTypeVariables) . plainConstructors <$> declarations tree
+declarationsFromTree tree = map (addDeclParens . captureTypeVariables) . plainMembers <$> declarations tree
 
 -- | Remove the unique number of each data constructor that has the
 -- occurrence name of a type of the same declarations. A declaration quote
 -- makes such a constructor for @newtype T a = T a@. As in GHC, the code below
 -- the splice finds the constructor by its occurrence name. A type constructor
 -- with the unique name of the constructor becomes a promoted constructor.
-plainConstructors :: [Decl] -> [Decl]
-plainConstructors decls
+--
+-- Do the same for each record field. A declaration quote gives a unique name
+-- to each field, and the text of a field is the label of the field. If two
+-- fields have the same occurrence name, they keep their unique names.
+plainMembers :: [Decl] -> [Decl]
+plainMembers decls
   | Map.null plain = decls
   | otherwise = map go decls
   where
-    plain = Map.fromList [(text, occurrence) | text <- concatMap constructorNames decls, let occurrence = fst (T.breakOn "#u" text), occurrence /= text, occurrence `elem` typeNames]
+    plain = Map.fromList [(text, occurrence) | (text, occurrence) <- unique (concatMap (constructors constructorTexts) decls), occurrence `elem` typeNames] <> plainFields
+    plainFields =
+      Map.fromList
+        [ (text, occurrence)
+        | (occurrence, [text]) <- Map.toList (Set.toList <$> Map.fromListWith (<>) [(occurrenceOf text, Set.singleton text) | text <- concatMap (constructors fieldTexts) decls]),
+          text /= occurrence
+        ]
+    unique texts = [(text, occurrence) | text <- texts, let occurrence = occurrenceOf text, occurrence /= text]
+    occurrenceOf = fst . T.breakOn "#u"
     typeNames = concatMap typeName decls
     typeName decl =
       case decl of
@@ -77,10 +90,16 @@ plainConstructors decls
         DeclClass classDecl -> [headText (classDeclHead classDecl)]
         _ -> []
     headText = unqualifiedNameText . binderHeadName
-    constructorNames decl =
+    constructors :: (DataConDecl -> [Text]) -> Decl -> [Text]
+    constructors texts decl =
       case decl of
-        DeclData dataDecl -> concatMap constructorTexts (dataDeclConstructors dataDecl)
-        DeclNewtype newtypeDecl -> concatMap constructorTexts (newtypeDeclConstructor newtypeDecl)
+        DeclData dataDecl -> concatMap texts (dataDeclConstructors dataDecl)
+        DeclNewtype newtypeDecl -> concatMap texts (newtypeDeclConstructor newtypeDecl)
+        _ -> []
+    fieldTexts dataCon =
+      case dataCon of
+        RecordCon _ _ _ fields -> concatMap (map unqualifiedNameText . fieldNames) fields
+        GadtCon _ _ _ (GadtRecordBody fields _) -> concatMap (map unqualifiedNameText . fieldNames) fields
         _ -> []
     constructorTexts dataCon =
       case dataCon of

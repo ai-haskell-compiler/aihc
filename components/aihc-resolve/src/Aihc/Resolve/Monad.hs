@@ -86,6 +86,7 @@ data ModuleInfo = ModuleInfo
     moduleInfoOverloadedStrings :: !Bool,
     moduleInfoOverloadedLists :: !Bool,
     moduleInfoLexicalNegation :: !Bool,
+    moduleInfoListTuplePuns :: !Bool,
     moduleInfoExplicitPreludeImport :: !Bool,
     moduleInfoBuiltins :: !Builtins,
     -- | Whether the resolution finds warnings.

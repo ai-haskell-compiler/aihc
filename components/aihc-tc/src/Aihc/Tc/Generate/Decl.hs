@@ -1322,19 +1322,35 @@ closePromotedDataConKinds polyKindOrigins keys = do
     keepResultKinds ty =
       case ty of
         TcFunTy argument result -> TcFunTy argument <$> keepResultKinds result
-        TcTyConApp tyCon [] arguments@(_ : _) -> do
-          kinds <- getKinds
-          kindEnv <- getKindLookup
-          resultInfo <- lookupTyConByIdentity tyCon
-          pure $ fromMaybe ty $ do
-            info <- resultInfo
-            guard (tciFlavor info `elem` [DataTyCon, NewtypeTyCon])
-            let ForAll variables predicates _ = tciKindScheme info
-            guard (not (null variables) && null predicates)
-            checked <- either (const Nothing) Just (typeApplicationKindsWith kinds kindEnv tyCon arguments Nothing)
-            kindArguments <- mapM (\variable -> Map.lookup (tvUnique variable) (tcInvisibleKindSubstitution checked)) variables
-            pure (TcTyConApp tyCon kindArguments arguments)
-        _ -> pure ty
+        _ -> withKindArguments (\(ForAll variables predicates _) -> not (null variables) && null predicates) ty
+
+-- | Give an application of a data type or a newtype the kind arguments that
+-- its visible arguments give. The first argument tells for which kind
+-- schemes this is necessary. Another type does not change.
+withKindArguments :: (TypeScheme -> Bool) -> TcType -> TcM TcType
+withKindArguments isNecessary ty =
+  case ty of
+    TcTyConApp tyCon [] arguments@(_ : _) -> do
+      kinds <- getKinds
+      kindEnv <- getKindLookup
+      resultInfo <- lookupTyConByIdentity tyCon
+      pure $ fromMaybe ty $ do
+        info <- resultInfo
+        guard (tciFlavor info `elem` [DataTyCon, NewtypeTyCon])
+        let scheme@(ForAll variables _ _) = tciKindScheme info
+        guard (isNecessary scheme)
+        checked <- either (const Nothing) Just (typeApplicationKindsWith kinds kindEnv tyCon arguments Nothing)
+        kindArguments <- mapM (\variable -> Map.lookup (tvUnique variable) (tcInvisibleKindSubstitution checked)) variables
+        pure (TcTyConApp tyCon kindArguments arguments)
+    _ -> pure ty
+
+-- | Keep the kind arguments in the result type of a constructor when the
+-- kind of the data type has a nested @forall@. With @type T :: (j -> Type)
+-- -> forall k. k -> Type@, the function @c :: forall k. k -> Type@ in @c a@
+-- can stand for @T f@. The split of @T f a@ into @T f@, the kind of @a@, and
+-- @a@ reads the kind arguments (see 'splitKindArgument').
+nestedResultKindArguments :: TcType -> TcM TcType
+nestedResultKindArguments = withKindArguments (not . null . nestedKindBinders)
 
 -- | Zonk the stored body of a synonym after the kind generalization of its
 -- group. The body can use a kind variable of a parameter kind as a type.
@@ -1653,6 +1669,7 @@ defaultGlobalKindMetas initialKeys = do
         <*> mapM defaultTyVarKinds (iiTyVars info)
         <*> mapM defaultPredKinds (iiContext info)
         <*> mapM defaultTypeKinds (iiHead info)
+        <*> pure (iiHeadSynonyms info)
         <*> pure (iiIncoherent info)
     defaultDataFamilyInstanceKinds info = do
       familyType <- defaultTypeKinds (dfiiFamilyType info)
@@ -4314,7 +4331,12 @@ tcPatSynDecl sigs groupId decl patSyn = do
           let scheme = patSynLayoutScheme layout
           when (Map.notMember key sigs) $
             registerCheckedSig key (CheckedSig name scheme nameSpan [] False False [])
-          matcherSig <- patSynMatcherSig matcherName nameSpan layout
+          -- As in GHC, the universal variables of the explicit @forall@ of
+          -- the signature scope over the pattern, and all its variables
+          -- scope over the builder equations.
+          let explicitNames = maybe [] checkedSigScopedNames (Map.lookup key sigs)
+              universalNames = filter (`elem` map tvName (patSynLayoutUniversals layout)) explicitNames
+          matcherSig <- (\sig -> sig {checkedSigScopedNames = universalNames}) <$> patSynMatcherSig matcherName nameSpan layout
           registerCheckedSig matcherKey matcherSig
           (maybeMatcherMatches, matcherResults) <- tcFunctionWithSig matcherKey matcherName matcherSig [matcherMatch]
           commitCheckedHelper matcherKey matcherResults
@@ -4335,7 +4357,7 @@ tcPatSynDecl sigs groupId decl patSyn = do
                     let Scheme inferred specified predicates body = patSynLayoutBuilderScheme layout
                     pure (Scheme inferred specified predicates (TcFunTy (TcTyCon unitTyCon []) body))
                   else pure (patSynLayoutBuilderScheme layout)
-              let builderSig = CheckedSig builderName builderScheme nameSpan [] False False []
+              let builderSig = CheckedSig builderName builderScheme nameSpan explicitNames False False []
                   withVoidArgument matches
                     | voidBuilder = [match {matchPats = PWildcard : matchPats match} | match <- matches]
                     | otherwise = matches
@@ -5829,7 +5851,11 @@ registerClassDecl origin classDecl = do
       | null (visibleDependentBinders scheme) ->
           zipWithM_ unifyKinds (takeVisibleArgumentKinds (length params) body) (map paramKind paramInfos)
     _ -> pure ()
-  let kindEnv = paramKindEnv kindParams
+  -- The binders of a standalone kind signature are not in scope in the
+  -- class, as in GHC. In @type C :: (k -> Type) -> Constraint@ and @class C
+  -- t where m :: t k@, the @k@ of the method is a new variable. Only a kind
+  -- variable that the class head writes is in scope.
+  let kindEnv = paramKindEnv implicitParams
       paramTyVars = map paramTyVar paramInfos
       allClassTyVars = map paramTyVar kindParams <> paramTyVars
       paramKinds = map paramKind paramInfos
@@ -6274,6 +6300,7 @@ registerInstanceDecl origin instanceDecl =
       let sourceVariables = [[tyVar | name <- freeTypeVars headArg, Just (tyVar, _) <- [Map.lookup name tvEnv]] | headArg <- headArgs]
       checkInstanceFunDeps (knownSourceSpan (nameSourceSpan className)) classInfo tvIds sourceVariables headTys context
       let dictTy = foldr TcForAllTy (TcQualTy context (TcTyCon (ciTyCon classInfo) headTys)) tvIds
+      synonyms <- mapM headSynonym headArgs
       addInstance
         InstanceInfo
           { iiClass = ciTyCon classInfo,
@@ -6283,10 +6310,22 @@ registerInstanceDecl origin instanceDecl =
             iiTyVars = tvIds,
             iiContext = context,
             iiHead = headTys,
+            iiHeadSynonyms = if any isJust synonyms then synonyms else [],
             iiIncoherent = PragmaInstanceOverlap Incoherent `elem` map pragmaType (instanceDeclPragmas instanceDecl)
           }
       mapM_ (addInstanceSpan origin dictName) (knownSourceSpan (nameSourceSpan className))
       pure [TcBindingResult (originTermKey origin dictName) dictName dictTy]
+
+-- | The type synonym that is a full argument of an instance head.
+headSynonym :: Type -> TcM (Maybe TyCon)
+headSynonym ty =
+  case ty of
+    TSourceSpan _ inner -> headSynonym inner
+    TParen inner -> headSynonym inner
+    TCon name _ -> do
+      info <- lookupResolvedTyCon name
+      pure (tciTyCon <$> List.find ((== SynonymTyCon) . tciFlavor) info)
+    _ -> pure Nothing
 
 predType :: Pred -> TcM TcType
 predType (ClassPred classTyCon args) = pure (TcTyCon classTyCon args)
@@ -6852,7 +6891,29 @@ registerClosedTypeFamilyEquations origin familyDecl =
       -- @type family Zip (a :: Type -> Type) b where Zip (Pair a) b = ...@
       -- binds a new @a@ of kind 'Type' in its equation.
       mapM_ (registerTypeFamilyEquation origin True []) equations
+      forM_ (typeFamilyHeadName (typeFamilyDeclHead familyDecl) >>= resolvedTypeKey) zonkFamilyEquations
       pure []
+
+-- | Zonk the stored equations of a closed family. A later equation can give
+-- the kind of a parameter that an earlier equation leaves open. In @type
+-- family MulK k1 k2 where { MulK k k = k; MulK Rat _ = Rat }@, only the
+-- second equation gives the kind of @k@. A kind of the same declaration
+-- group can use the family before the group gets its default kinds. The
+-- match of an equation reads the kinds of its variables, thus they must be
+-- up to date.
+zonkFamilyEquations :: GlobalName -> TcM ()
+zonkFamilyEquations key = do
+  family <- getsDeclarations (Map.lookup key . tcsGlobalTyCons)
+  forM_ family $ \info -> do
+    equations <- getTypeFamilyEquations (tciTyCon info)
+    zonked <- traverse zonkEquation equations
+    modifyDeclarations (updateTypeFamilyInstances zonked)
+  where
+    zonkEquation equation = do
+      variables <- forM (tfiiTyVars equation) $ \variable -> (`setTyVarKind` variable) <$> zonkKind (tvKind variable)
+      left <- zonkType (tfiiLeft equation)
+      right <- zonkType (tfiiRight equation)
+      pure equation {tfiiTyVars = variables, tfiiLeft = left, tfiiRight = right}
 
 -- | Bind each open kind meta-variable at a result kind variable of the
 -- family to that variable. A kind variable that only the result kind of
@@ -8309,8 +8370,9 @@ registerDataConWithResult isNewtype gadtHiddenNames paramInfos resTy con = case 
     when (polyKinds && all (null . collectMetaVars) headKinds) (generalizeKindMetas AllKindMetas constructorTyVars)
     constructorTyVars' <- mapM (\tyVar -> (`setTyVarKind` tyVar) <$> zonkKind (tvKind tyVar)) constructorTyVars
     (universalTyVars, refinementPredicates, universalResTy) <- rejigGadtResult resTy gadtResTy
+    keptResTy <- nestedResultKindArguments universalResTy
     let predicates = refinementPredicates <> writtenPredicates
-        conTy = foldr TcFunTy universalResTy gadtArgTys
+        conTy = foldr TcFunTy keptResTy gadtArgTys
         candidateTyVars = filter (`notElem` universalTyVars) (paramVarIds <> constructorTyVars')
         quantifiedTyVars = universalTyVars <> filter (\tyVar -> typeMentionsTyVar tyVar conTy || any (predicateMentionsTyVar tyVar) predicates) candidateTyVars
         -- GHC gives a GADT constructor the binders its own signature
@@ -8401,7 +8463,8 @@ registerDataConWithResult isNewtype gadtHiddenNames paramInfos resTy con = case 
       constructorTyVars <- mapM (\tyVar -> (`setTyVarKind` tyVar) <$> zonkKind (tvKind tyVar)) rawConstructorTyVars
       argTys <- mapM zonkType rawArgTys
       predicates <- mapM Zonk.zonkPred rawPredicates
-      let conTy = foldr TcFunTy resTy argTys
+      keptResTy <- nestedResultKindArguments resTy
+      let conTy = foldr TcFunTy keptResTy argTys
           scheme = specifiedScheme (closeKindVariables (paramVarIds <> constructorTyVars)) predicates conTy
       constructorKey <-
         case maybeName of
