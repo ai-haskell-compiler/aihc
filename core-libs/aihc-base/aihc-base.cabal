@@ -288,6 +288,7 @@ library
     GHC.Internal.Data.Bits
     GHC.Internal.Data.Bool
     GHC.Internal.Data.Char
+    GHC.Internal.Data.Data
     GHC.Internal.Data.Either
     GHC.Internal.Data.Foldable
     GHC.Internal.Data.Function
@@ -306,10 +307,12 @@ library
     GHC.Internal.Data.Proxy
     GHC.Internal.Data.STRef
     GHC.Internal.Data.Semigroup.Internal
+    GHC.Internal.Data.String
     GHC.Internal.Data.Traversable
     GHC.Internal.Data.Tuple
     GHC.Internal.Data.Type.Coercion
     GHC.Internal.Data.Type.Ord
+    GHC.Internal.Data.Typeable
     GHC.Internal.Data.Unique
     GHC.Internal.Data.Version
     GHC.Internal.Data.Void
@@ -326,6 +329,7 @@ library
     GHC.Internal.Exception.Backtrace
     GHC.Internal.ExecutionStack
     GHC.Internal.ExecutionStack.Internal
+    GHC.Internal.Exts
     GHC.Internal.Fingerprint
     GHC.Internal.Fingerprint.Type
     GHC.Internal.Float
@@ -387,6 +391,7 @@ library
     GHC.Internal.Int
     GHC.Internal.Integer
     GHC.Internal.Integer.Logarithms
+    GHC.Internal.IsList
     GHC.Internal.Ix
     GHC.Internal.List
     GHC.Internal.MVar
@@ -431,6 +436,7 @@ library
     GHC.Internal.Text.Read.Lex
     GHC.Internal.Text.Show
     GHC.Internal.Traversable
+    GHC.Internal.Type.Reflection
     GHC.Internal.Type.Reflection.Unsafe
     GHC.Internal.TypeError
     GHC.Internal.TypeLits

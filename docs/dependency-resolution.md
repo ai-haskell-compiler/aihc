@@ -287,6 +287,10 @@ is `ghc-lib-parser`, which contains Cmm code and C code for the GHC runtime.
 aihc has a small patch for such a release, so `aihc install ghc-lib-parser`
 works with the release on Hackage.
 
+A patch can also replace a use of an interface that aihc does not have. An
+example is `text-show-instances`. It gives the result of `to_HPJ_Doc` to
+`pretty`, but the Template Haskell library of aihc has its own document type.
+
 The patches are in `core-libs/aihc-data/patches`, thus a release executable
 contains them. Each release has a directory `NAME-VERSION` with unified
 diffs:

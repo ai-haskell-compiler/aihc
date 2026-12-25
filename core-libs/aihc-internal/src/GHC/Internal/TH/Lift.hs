@@ -188,7 +188,7 @@ instance Lift ByteArray where
       )
     where
       byteArrayTyCon = typeRepTyCon (typeRep (Proxy :: Proxy ByteArray))
-      fromListName = mkNameG_v (tyConPackage byteArrayTyCon) "GHC.IsList" "fromList"
+      fromListName = mkNameG_v (tyConPackage byteArrayTyCon) "GHC.Internal.IsList" "fromList"
       byteArrayName = mkNameG_tc (tyConPackage byteArrayTyCon) (tyConModule byteArrayTyCon) "ByteArray"
 
 instance (Integral a) => Lift (Ratio a) where

@@ -10,6 +10,7 @@ module Aihc.Cli.Progress
     ProgressReporter (..),
     quietProgress,
     withProgress,
+    nestedProgress,
     progressTaskObserver,
     renderProgressItem,
   )
@@ -31,6 +32,8 @@ import Data.Maybe (fromMaybe, isNothing)
 import Data.Monoid (Sum (..))
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
+import Data.Set (Set)
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)
@@ -81,6 +84,9 @@ data ProgressEvent
   | ProgressTaskEnd !TaskKind
   | -- | A line that stays, for a verbose message or a timing report.
     ProgressLog !String
+  | -- | A line that stays, but only if no earlier event of this kind had
+    -- the same text.
+    ProgressLogOnce !String
   deriving (Show)
 
 data ProgressReporter = ProgressReporter
@@ -97,6 +103,22 @@ quietProgress handle = ProgressReporter {progressReport = report, progressColor 
     report event =
       case event of
         ProgressLog message -> evaluateLog event >> hPutStrLn handle message
+        ProgressLogOnce message -> evaluateLog event >> hPutStrLn handle message
+        _ -> pure ()
+
+-- | The reporter of a build that runs in a build, such as the build of a
+-- splice package or of a build tool. The outer build does not have the
+-- packages and the tasks of the inner build, so only the log lines go to
+-- the outer reporter. Many inner builds can give the same warning, for
+-- example about the remote build cache. The outer reporter shows it one
+-- time.
+nestedProgress :: ProgressReporter -> ProgressReporter
+nestedProgress outer = ProgressReporter {progressReport = report, progressColor = False}
+  where
+    report event =
+      case event of
+        ProgressLog message -> progressReport outer (ProgressLogOnce message)
+        ProgressLogOnce _ -> progressReport outer event
         _ -> pure ()
 
 -- | Run an action with a reporter that writes to the handle. A terminal
@@ -143,11 +165,13 @@ data ProgressState = ProgressState
     stateWorkers :: !Int,
     -- | The running tasks of each kind.
     stateActive :: !(MonoidMap TaskKind (Sum Int)),
+    -- | The lines of the 'ProgressLogOnce' events.
+    stateLogged :: !(Set String),
     stateStart :: !Word64
   }
 
 initialState :: Word64 -> ProgressState
-initialState = ProgressState Map.empty [] 0 MonoidMap.empty
+initialState = ProgressState Map.empty [] 0 MonoidMap.empty Set.empty
 
 -- | Apply an event. An item that is complete stays complete: a later
 -- graph of the same command finds it in the store, or builds it again in
@@ -167,6 +191,7 @@ applyEvent now event state =
     ProgressTaskStart kind -> state {stateActive = MonoidMap.adjust (+ 1) kind (stateActive state)}
     ProgressTaskEnd kind -> state {stateActive = MonoidMap.adjust (subtract 1) kind (stateActive state)}
     ProgressLog _ -> state
+    ProgressLogOnce message -> state {stateLogged = Set.insert message (stateLogged state)}
   where
     compiles current =
       case current of
@@ -244,6 +269,7 @@ evaluateLog :: ProgressEvent -> IO ()
 evaluateLog event =
   case event of
     ProgressLog message -> void (evaluate (force message))
+    ProgressLogOnce message -> void (evaluate (force message))
     _ -> pure ()
 
 plainLines :: ProgressState -> ProgressState -> ProgressEvent -> [String]
@@ -258,6 +284,7 @@ plainLines before after event =
         ItemDone _ elapsed <- itemState after item ->
           ["built  " <> renderProgressItem item <> " in " <> renderElapsed elapsed]
     ProgressLog message -> lines message
+    ProgressLogOnce message | message `Set.notMember` stateLogged before -> lines message
     _ -> []
   where
     changed = changedTo before after
@@ -410,6 +437,7 @@ liveLines color width before after event =
               <> sgr color dim ("  " <> intercalate "  " ([renderModules total | total > 0] <> [renderElapsed elapsed]))
           ]
     ProgressLog message -> lines message
+    ProgressLogOnce message | message `Set.notMember` stateLogged before -> lines message
     _ -> []
 
 -- | Lay the names out in rows of the width, indented by two columns.

@@ -20,7 +20,7 @@ import Data.Monoid (Monoid (..))
 import Data.Traversable (Traversable (..))
 import Data.Type.Equality (TestEquality (..), (:~:) (..))
 import GHC.Float (Floating (..), RealFloat (..))
-import GHC.Generics
+import GHC.Generics hiding (Prefix)
 import GHC.Internal.Base (Alternative (..), Applicative (..), Functor (..), Maybe (..))
 import GHC.Internal.Base (Applicative (..), Functor (..), Maybe (..), (.))
 import GHC.Internal.Base (Applicative (..), Functor (..), Maybe (..), String, ($), (.))
@@ -155,3 +155,16 @@ instance (Functor f) => Generic1 (Compose (f :: Type -> Type) g) where
         (C1 ('MetaCons "Compose" 'PrefixI 'True :: Meta) (S1 ('MetaSel ('Just "getCompose") 'NoSourceUnpackedness 'NoSourceStrictness 'DecidedLazy :: Meta) (f :.: Rec1 g)))
   from1 (Compose x) = M1 (M1 (M1 (Comp1 (fmap Rec1 x))))
   to1 r = Compose (fmap unRec1 (unComp1 (unM1 (unM1 (unM1 r)))))
+
+
+instance forall k l (f :: k -> Type) (g :: l -> k) (a :: l). (Typeable k, Typeable l, Typeable f, Typeable g, Typeable a, Data (f (g a))) => Data (Compose f g a) where
+  gfoldl k z (Compose x) = z Compose `k` x
+  gunfold k z _ = k (z Compose)
+  toConstr _ = composeConstr
+  dataTypeOf _ = composeDataType
+
+composeConstr :: Constr
+composeConstr = mkConstr composeDataType "Compose" ["getCompose"] Prefix
+
+composeDataType :: DataType
+composeDataType = mkDataType "Data.Functor.Compose.Compose" [composeConstr]

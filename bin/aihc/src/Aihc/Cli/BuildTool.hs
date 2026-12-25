@@ -14,7 +14,7 @@ where
 import Aihc.Cabal qualified as Cabal
 import Aihc.Cli.Build (buildPlannedExecutable)
 import Aihc.Cli.Install (InstallLocations (..), ModuleCompileConfig (..), newModuleCompileConfig)
-import Aihc.Cli.Progress (quietProgress)
+import Aihc.Cli.Progress (nestedProgress)
 import Aihc.Hackage.Package (showVersion, unPackageName)
 import Aihc.Native (NativeTarget (..), hostNativeTarget, nativeTargetStoreDirectory)
 import Aihc.PackagePlan (BuildTool (..), PackagePlan (..), ToolPlan (..), canonicalPackageName)
@@ -22,7 +22,6 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
 import System.FilePath (takeDirectory, (</>))
-import System.IO (stderr)
 
 -- | Make a build build the tools of its packages. The change applies after
 -- the given change, and the builds of the tools get both changes. Thus a
@@ -67,8 +66,6 @@ buildTool adjust outer locations toolPlan = do
         adjust
           levelConfig
             { compileVerbose = compileVerbose outer,
-              -- The progress of the build of the tool does not go into the
-              -- progress of the build that needs the tool.
-              compileProgress = quietProgress stderr
+              compileProgress = nestedProgress (compileProgress outer)
             }
   buildPlannedExecutable config toolLocations lookupPlan root executable

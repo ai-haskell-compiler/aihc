@@ -1,0 +1,43 @@
+target: apple-arm64
+program: |
+  constructor Box/1 [BoxedRep Lifted]
+  constructor Unit/0 []
+  global unit = (CUnit)
+  global value = (CBox global-ref unit)
+
+  $entry -> BoxedRep Lifted =
+    constant global-ref value
+expected: |
+  extern func @aihc_lir_continue_p(ptr, ptr, ptr, ptr, ptr)
+
+  func @aihc_f_aihc_entry___sentry(%hp_0: ptr, %sp_1: ptr, %base_2: ptr, %$cps_return_3: ptr) {
+  entry:
+    %static_4 = ptr.add @aihc_entry_value, 8
+    %header_word_5 = load i64 [%$cps_return_3] align 8 region stack
+    %info_word_6 = and i64 %header_word_5, -4
+    %header_7 = ptr.from_int %info_word_6
+    %entry_8 = load.invariant code [%header_7 + 16] align 1 word
+    %forward_11 = eq code %entry_8, null
+    br %forward_11, continue_slow_9, continue_enter_10
+
+  cold continue_slow_9:
+    tailcall @aihc_lir_continue_p(%hp_0, %sp_1, %base_2, %$cps_return_3, %static_4)
+
+  continue_enter_10:
+    tailcall.indirect %entry_8(%hp_0, %$cps_return_3, %base_2, %$cps_return_3, %static_4) : (ptr, ptr, ptr, ptr, ptr)
+  }
+
+  data mut @aihc_entry_unit align 8 tag 1 = { zero 8, ptr @aihc_c_aihc_entry_Unit_0 }
+
+  data mut @aihc_entry_value align 8 tag 1 = { zero 8, ptr @aihc_c_aihc_entry_Box_0, ptr @aihc_entry_unit + 8 }
+
+  data @aihc_lir_bitmap_0 align 1 = { bytes "\x01" }
+
+  data @aihc_c_aihc_entry_Box_0 align 8 = { ptr @aihc_c_aihc_entry_Box_0, ptr @aihc_lir_bitmap_0, code null, ptr null, i16 1, i8 0, i8 0, i8 0, i8 0, i16 0 }
+
+  data @aihc_c_aihc_entry_Unit_0 align 8 = { ptr @aihc_c_aihc_entry_Unit_0, ptr null, code null, ptr null, i16 0, i8 0, i8 0, i8 0, i8 0, i16 0 }
+status: pass
+reason: |
+  On Apple ARM64, the symbol of a static object names a pad word before the
+  header. Each use of the symbol adds 8. Without the pad, the linker divides
+  the relocated header word at the tagged symbol.

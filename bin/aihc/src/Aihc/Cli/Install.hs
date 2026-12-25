@@ -1134,7 +1134,7 @@ installGraph config locations plans components = do
   buildTools <- newMemo
   spliceOnce <- newMemo
   workerSlots <- newWorkerSlots capabilities
-  buildCache <- openBuildCache (compileCacheSettings config) (Just workerSlots) (takeDirectory (locationStoreRoot locations)) (locationBuildRoot locations)
+  buildCache <- openBuildCache (progressReport (compileProgress config) . ProgressLogOnce) (compileCacheSettings config) (Just workerSlots) (takeDirectory (locationStoreRoot locations)) (locationBuildRoot locations)
   let shared =
         InstallShared
           { sharedConfig = config,
@@ -1890,7 +1890,7 @@ readPackageInputs config plan = do
         inputContext = context,
         inputRevision = planRevision plan,
         inputPatchDigest = planPatchDigest plan,
-        inputSources = applyToFiles <$> HackageCabal.collectLibraryFilesIn context gpd root,
+        inputSources = applyToFiles <$> HackageCabal.collectLibraryFilesIn (reportLog config) context gpd root,
         inputCCompileInfo = cCompileInfo,
         inputConfigureScript = configureScript,
         inputAutogenIncludes = HackageCabal.collectLibraryAutogenIncludesIn context gpd,
