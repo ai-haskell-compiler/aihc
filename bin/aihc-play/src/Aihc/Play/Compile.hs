@@ -15,6 +15,7 @@ import Aihc.Parser.Syntax (Extension)
 import Aihc.Parser.Syntax qualified as Syntax
 import Aihc.Play.Json (Json (..))
 import Aihc.Play.Session
+import Aihc.Resolve (ModuleSource)
 import Aihc.Tc (TcInterface, mkTcKinds, tcModuleBindings)
 import Aihc.Tc.Syntax (Module)
 import Aihc.Wasm.Lir qualified as Wasm
@@ -24,9 +25,9 @@ import Data.Text qualified as T
 -- | Return assembly for the browser assembler and linker.
 -- | Compile the module of the reader, with the results of its splices, and
 -- the entry of the program.
-compileProgram :: Session -> Syntax.Module -> [Extension] -> Json
-compileProgram session modu extensions =
-  case checkProgram session modu extensions >>= compile of
+compileProgram :: Session -> Syntax.Module -> ModuleSource -> [Extension] -> Json
+compileProgram session modu source extensions =
+  case checkProgram session modu source extensions >>= compile of
     Left problems -> JObject [("ok", JBool True), ("errors", JArray (map problemJson problems))]
     Right assembly -> JObject [("ok", JBool True), ("errors", JArray []), ("assembly", JArray (map JString assembly))]
   where
@@ -61,9 +62,9 @@ desugarCheckedModule session interface checked =
     result = Fc.desugarModuleFc config (tcModuleBindings wiring checked) interface checked
 
 -- | Show the System FC body of the expression binding.
-desugarExpression :: Session -> Syntax.Module -> [Extension] -> Either [Problem] Text
-desugarExpression session modu extensions = do
-  (modules, interface) <- checkModules session userPackage [(modu, extensions)]
+desugarExpression :: Session -> Syntax.Module -> ModuleSource -> [Extension] -> Either [Problem] Text
+desugarExpression session modu source extensions = do
+  (modules, interface) <- checkModules session userPackage [(modu, source, extensions)]
   programs <- mapM (desugarCheckedModule session interface) modules
   case [renderExpr program (Fc.valBody value) | program <- programs, Fc.DeclVal value <- Fc.programDecls program, nameText (Fc.valName value) == expressionName] of
     [body] -> Right body

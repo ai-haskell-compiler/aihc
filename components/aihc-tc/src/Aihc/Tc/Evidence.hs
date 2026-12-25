@@ -164,6 +164,9 @@ data Coercion
   | -- | The argument part of an application: if @co : f a ~ g b@, then
     -- @RightCo co : a ~ b@.
     RightCo !Coercion
+  | -- | The equality of the kinds of the two sides: if @co : (a :: j) ~ (b
+    -- :: k)@, then @KindCo co : j ~ k@.
+    KindCo !Coercion
   | -- | Equality evidence from a dictionary field.
     EvidenceCo !Pred !EvTerm
   | -- | Type family / newtype axiom instantiation (future).

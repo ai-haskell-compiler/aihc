@@ -24,7 +24,8 @@ import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Package (PackageName, VersionRange, anyVersion, mkPackageName, parseDependencyString, unPackageName)
 import Aihc.Hackage.Unlit (LayoutChecks (..))
 import Aihc.PackagePlan (PackagePlan, PlanRequest (..), PlannedPackages (..), canonicalPackageName)
-import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
+import Aihc.Parser (ParseResult (..), ParserConfig (..), defaultConfig)
+import Aihc.Parser.Flat (parseModuleImports)
 import Aihc.Parser.Syntax
   ( Extension (ImplicitPrelude),
     ImportDecl (..),
@@ -32,7 +33,6 @@ import Aihc.Parser.Syntax
     effectiveExtensions,
     headerExtensionSettings,
     headerLanguageEdition,
-    moduleName,
   )
 import Aihc.Parser.Syntax qualified as Syntax
 import Aihc.Parser.Token (readModuleHeaderPragmas)
@@ -301,11 +301,17 @@ parseSource path = TIO.readFile path >>= parseSourceText path
 parseSourceText :: FilePath -> Text -> IO SourceModule
 parseSourceText path source = do
   let extensions = sourceExtensions source
-      modu = snd (parseModule (parserConfig path source) source)
-      name = fromMaybe "Main" (moduleName modu)
+      -- CPP does not run here. The parse of the imports stops at the first
+      -- line that is not an import, such as a CPP directive. Thus, an import
+      -- that a CPP condition removes is not a dependency.
+      (header, imports) =
+        case parseModuleImports (parserConfig path source) source of
+          ParseOk parsed -> parsed
+          ParseErr _ -> (Nothing, [])
+      name = maybe "Main" Syntax.moduleHeadName header
       dependencies =
         nub
-          ( map importDependency (Syntax.moduleImports modu)
+          ( map importDependency imports
               <> implicitSourceDependencies "exe" extensions
           )
   pure

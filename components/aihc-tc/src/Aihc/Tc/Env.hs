@@ -38,6 +38,7 @@ module Aihc.Tc.Env
     ClassInfo (..),
     AssociatedTypeInfo (..),
     FunDep (..),
+    RequiredTypeArgument (..),
     classInfoKey,
     classFieldTypes,
     superClassPred,
@@ -569,6 +570,20 @@ data FunDep = FunDep
 
 instance NFData FunDep
 
+-- | A required type argument of a function. In @f :: forall k. forall (a ::
+-- k) -> a -> Int@, the variable @a@ takes the value argument 0, and it is
+-- the type argument 1.
+data RequiredTypeArgument = RequiredTypeArgument
+  { -- | The position between the value arguments.
+    requiredArgumentPosition :: !Int,
+    -- | The position between the type arguments that a visible type
+    -- application can give.
+    requiredArgumentTypeIndex :: !Int
+  }
+  deriving (Eq, Show, Read, Generic)
+
+instance NFData RequiredTypeArgument
+
 -- | An associated type family of a class.
 data AssociatedTypeInfo = AssociatedTypeInfo
   { atiTyCon :: !TyCon,
@@ -609,6 +624,12 @@ data InstanceInfo = InstanceInfo
     iiContext :: [Pred],
     -- | Instance head types.
     iiHead :: [TcType],
+    -- | For each head argument, the type synonym that the source gives as the
+    -- full argument, as @String@ in @instance C String@. The head types have
+    -- no synonyms. Only the @reify@ of Template Haskell reads this field, as
+    -- it gives the head as the source writes it. The list is empty if no
+    -- argument is a synonym.
+    iiHeadSynonyms :: ![Maybe TyCon],
     -- | Whether the instance has the @INCOHERENT@ pragma. An incoherent
     -- instance does not stop the selection of another instance.
     iiIncoherent :: !Bool

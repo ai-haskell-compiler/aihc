@@ -9,6 +9,7 @@ module Aihc.Fc.Imports
     exprReferences,
     emptyImports,
     equationNames,
+    equationsByName,
     importedNames,
     importsForProgramLookup,
     missingImports,
@@ -16,6 +17,7 @@ module Aihc.Fc.Imports
     reachedNames,
     referencesFromImports,
     restrictImports,
+    restrictInterfaceWith,
     restrictProgram,
     restrictProgramWith,
     typeReferences,
@@ -36,6 +38,7 @@ import Aihc.Fc.TypeOf
 import Aihc.Fc.Wired (equalityRep, unboxedTupleArity, unboxedTupleDecl)
 import Aihc.Resolve (PackageId)
 import Data.List (foldl')
+import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -89,6 +92,35 @@ restrictProgramWith available keep program =
     roots = foldl' (declRefs walks) Set.empty kept `Set.difference` declared
     needed = closeReferences available declared roots
     imports = mergeImports (programImports program) (importsForNames available needed)
+
+-- | Keep the declarations of an interface that the predicate accepts,
+-- with an import of each other name that they reach. The environment has
+-- the facts of the interface, and 'equationsByName' of its imports gives
+-- the equations.
+--
+-- A graft copies a few values of a large interface. 'restrictProgramWith'
+-- starts from all the imports of the interface and prunes them. This
+-- function takes only the facts of the names that the declarations reach,
+-- so its cost does not grow with the interface.
+--
+-- The result is the result of 'restrictProgramWith'. Thus a nominal
+-- equation comes in with a name of its left side, as in 'pruneImports',
+-- also when the declarations do not reach its family. A body from another
+-- interface can use the family at the type that these declarations give.
+restrictInterfaceWith :: TypeEnv -> Map Name [Name] -> (Decl -> Bool) -> Program -> Program
+restrictInterfaceWith available equations keep program =
+  program {programImports = importsForNames available needed, programDecls = kept}
+  where
+    kept = filter keep (programDecls program)
+    declared = Set.fromList (concatMap declaredNames kept)
+    walks = topWalksWithEquality (equalityRepNames (tePrimPackage available))
+    needed = close Set.empty (Set.toList (foldl' (declRefs walks) Set.empty kept))
+    close done pending =
+      case pending of
+        [] -> done
+        name : rest
+          | Set.member name done || Set.member name declared -> close done rest
+          | otherwise -> close (Set.insert name done) (Map.findWithDefault [] name equations <> Set.toList (referencesForName available name) <> rest)
 
 -- | The top-level names that the declarations of a program name, and
 -- that the program does not declare or import.
@@ -179,13 +211,17 @@ reachedNames available = close Set.empty . Set.toList
         name : rest
           | Set.member name done -> close done rest
           | otherwise -> close (Set.insert name done) (Map.findWithDefault [] name equations <> Map.findWithDefault [] name (teDataCons available) <> Set.toList (referencesForName available name) <> rest)
-    equations =
-      Map.fromListWith
-        (<>)
-        [ (reference, [name])
-        | (name, axiom) <- Map.toList (teAxioms available),
-          reference <- equationNames axiom
-        ]
+    equations = equationsByName (teAxioms available)
+
+-- | The nominal equations, by each name of their left side.
+equationsByName :: Map Name AxiomDecl -> Map Name [Name]
+equationsByName axioms =
+  Map.fromListWith
+    (<>)
+    [ (reference, [name])
+    | (name, axiom) <- Map.toList axioms,
+      reference <- equationNames axiom
+    ]
 
 -- | The names of the left side of a nominal equation. Each one brings the
 -- equation into the reach.
@@ -502,6 +538,7 @@ walksWith equality insert = Walks axiomRefs binderRefs typeRefs exprRefs
         CoNth _ proof -> coercionRefs refs proof
         CoLeft proof -> coercionRefs refs proof
         CoRight proof -> coercionRefs refs proof
+        CoKind proof -> coercionRefs refs proof
         CoFun domain range -> coercionRefs (coercionRefs refs domain) range
         CoForAll binder body -> coercionRefs (binderRefs refs binder) body
         CoTyConApp name arguments -> foldl' coercionRefs (insert name refs) arguments

@@ -1,0 +1,44 @@
+extensions:
+  - AllowAmbiguousTypes
+  - GADTs
+  - ScopedTypeVariables
+  - TypeApplications
+  - TypeFamilies
+modules:
+  - |
+    {-# LANGUAGE AllowAmbiguousTypes, GADTs, ScopedTypeVariables, TypeApplications, TypeFamilies #-}
+    module Test where
+    type family F a
+    data U = U
+    class N a where n :: U
+    data T a where
+      C :: N (F a) => T a
+    f :: forall a. T a -> U
+    f = go
+      where
+        go C = n @(F a)
+annotated:
+  - |-
+    {-# LANGUAGE AllowAmbiguousTypes, GADTs, ScopedTypeVariables, TypeApplications, TypeFamilies #-}
+    module Test where
+    type family F a
+                └─ type: Type → Type
+    data U = U
+         │   └─ type: U
+         └─ type: Type
+    class N a where n :: U
+    └─ class methods: n ∷ ∀ a. (N a) ⇒ U
+    data T a where
+         └─ type: Type → Type
+      C :: N (F a) => T a
+      └─ type: ∀ a. (N (F a)) ⇒ T a
+    f :: forall a. T a -> U
+    f = go
+    └─ type: ∀ a. T a → U
+      where
+        go C = n @(F a)
+        │  │   └─ type: U; type-args: F a; evidence: given N F a
+        │  └─ type: T a; type-args: a; evidence: given N F a
+        └─ type: T a → U
+status: pass
+reason: The function go uses the type variable a of f. Thus it is not closed, and MonoLocalBinds does not generalize it. The use of go gives the type of the given N (F a).

@@ -386,6 +386,8 @@ data LinkExeOptions = LinkExeOptions
 data FlattenOptions = FlattenOptions
   { -- | The directory of the flat package. It must be empty or absent.
     flattenOutput :: !FilePath,
+    -- | Write a name of a splice that no module exports.
+    flattenAllowHidden :: !Bool,
     -- | The install that builds the package. The command sets the options
     -- that it needs, such as @--reinstall@.
     flattenInstall :: !InstallOptions
@@ -1213,6 +1215,10 @@ flattenOptionsParser =
           <> OA.short 'o'
           <> OA.metavar "DIR"
           <> OA.help "Write the flat package to DIR. DIR must be empty or absent"
+      )
+    <*> OA.switch
+      ( OA.long "allow-hidden-names"
+          <> OA.help "Write a name that a splice uses and that no module exports. The flat module imports the module that defines the name, and a comment at its start gives the name. The flat package compiles only when that module exports the name"
       )
     <*> installOptionsParser
 

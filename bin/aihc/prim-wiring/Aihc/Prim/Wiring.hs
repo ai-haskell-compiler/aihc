@@ -111,6 +111,7 @@ primTcWiring prim =
       tcWiringKindDataCon = types ResolutionNamespaceTerm,
       tcWiringTypeLitFamilyModules = typeLitFamilyModules,
       tcWiringTypeLitClassModules = typeLitClassModules,
+      tcWiringTypeableClassModules = ["Type.Reflection", "Type.Reflection.Internal"],
       tcWiringTypeErrorFamily = ("GHC.Internal.TypeError", "TypeError"),
       tcWiringHasFieldClass = ("GHC.Internal.Records", "HasField"),
       tcWiringUnsatisfiableClass = ("GHC.Internal.TypeError", "Unsatisfiable"),
@@ -248,7 +249,7 @@ primDerivingReferences prim =
     classTerm moduleName nameType name =
       DerivingReference ReferenceClassPackage moduleName name nameType ResolutionNamespaceTerm
 
--- | The names of @GHC.Generics@ that a derived @Generic@ instance is built
+-- | The names of @GHC.Internal.Generics@ that a derived @Generic@ instance is built
 -- from. They sit beside the class, so the table cannot name their package.
 genericReferences :: GenericReferences
 genericReferences =
@@ -297,7 +298,7 @@ genericReferences =
       genericCompType = tyOperator ":.:"
     }
   where
-    genericsModule = "GHC.Generics"
+    genericsModule = "GHC.Internal.Generics"
     reference nameType namespace name =
       DerivingReference ReferenceClassPackage genericsModule name nameType namespace
     constructor = reference NameConId ResolutionNamespaceTerm
@@ -350,8 +351,8 @@ coreStockClasses prim =
     coreClass "GHC.Internal.Foldable" "Foldable",
     coreClass "GHC.Internal.Traversable" "Traversable",
     coreClass "GHC.Internal.TH.Lift" "Lift",
-    coreClass "GHC.Generics" "Generic",
-    coreClass "GHC.Generics" "Generic1",
+    coreClass "GHC.Internal.Generics" "Generic",
+    coreClass "GHC.Internal.Generics" "Generic1",
     coreClass "Data.Data" "Data",
     coreClass "GHC.Internal.Ix" "Ix"
   ]

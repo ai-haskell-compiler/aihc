@@ -36,7 +36,7 @@ import Aihc.Parser.Syntax
     parseLanguageEdition,
   )
 import Aihc.Parser.Token (readModuleHeaderPragmas)
-import Aihc.Resolve (Builtins, ModuleExports, ModuleUnit (..), Package (..), PackageId (..), PreparedUnit, ResolveFailure (..), ResolvedModule (..), ResolvedUnit, modulesInPackage, resolvedBoots, prepareUnit, prepareUnitWithBoots, preparedBuiltins, preparedOwnExports, resolvePreparedUnit, resolvedModuleKey, resolvedModules, selectResolvedModules)
+import Aihc.Resolve (Builtins, ModuleExports, ModuleSource, ModuleUnit (..), Package (..), PackageId (..), PreparedUnit, ResolveFailure (..), ResolvedModule (..), ResolvedUnit, mkModuleSource, modulesInPackage, resolvedBoots, prepareUnit, prepareUnitWithBoots, preparedBuiltins, preparedOwnExports, resolvePreparedUnit, resolvedModuleKey, resolvedModules, selectResolvedModules)
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Tc
   ( MergeCheck (..),
@@ -366,8 +366,8 @@ resolveAndCheckTcAnnotatedCase tc =
         Left errMsg -> Left ("parse error: " <> errMsg)
         Right (modules, boots) ->
           let support
-                | Just "GHC.Prim.Show" `notElem` map moduleName modules,
-                  any (any ((== "GHC.Prim.Show") . importDeclModule) . moduleImports) modules =
+                | Just "GHC.Prim.Show" `notElem` map (moduleName . fst) modules,
+                  any (any ((== "GHC.Prim.Show") . importDeclModule) . moduleImports . fst) modules =
                     primitiveShowSupport
                 | otherwise = primitiveSupport
               prepared = prepareUnitWithBoots (supportScopes support) (fixtureUnits boots) (fixtureUnits modules)
@@ -494,12 +494,12 @@ preparePrimitiveSupport primitiveModules =
 
 -- | The fixture modules as the pipeline takes them: each with the extension
 -- set its own pragmas ask for, since a fixture has no cabal file to fold in.
-fixtureUnits :: [Module] -> [ModuleUnit]
+fixtureUnits :: [(Module, ModuleSource)] -> [ModuleUnit]
 fixtureUnits = modulesInPackage fixturePackage . map withPragmaExtensions
 
-withPragmaExtensions :: Module -> (Module, [Extension])
-withPragmaExtensions modu =
-  (modu, effectiveExtensions fixtureLanguageEdition (moduleLanguagePragmas modu))
+withPragmaExtensions :: (Module, ModuleSource) -> (Module, ModuleSource, [Extension])
+withPragmaExtensions (modu, source) =
+  (modu, source, effectiveExtensions fixtureLanguageEdition (moduleLanguagePragmas modu))
 
 -- | Fixtures have no cabal file. They compile under one language edition,
 -- with whatever their own pragmas add to it.
@@ -518,11 +518,11 @@ fixtureBuiltinScope =
   where
     builtinFunctionModules = ["Control.Arrow", "Data.Either", "GHC.IsList", "GHC.Base", "GHC.Classes", "GHC.Num", "GHC.Prim", "GHC.Prim.String", "GHC.Real", "GHC.OverloadedLabels", "GHC.Records", "GHC.Types"]
 
-parsePrimitiveModule :: FilePath -> Text -> Either String Module
+parsePrimitiveModule :: FilePath -> Text -> Either String (Module, ModuleSource)
 parsePrimitiveModule sourceName input =
   parseModuleText sourceName (primitiveExtensions input) input
 
-parseModuleText :: FilePath -> [Extension] -> Text -> Either String Module
+parseModuleText :: FilePath -> [Extension] -> Text -> Either String (Module, ModuleSource)
 parseModuleText sourceName extensions input =
   let config =
         defaultConfig
@@ -531,7 +531,7 @@ parseModuleText sourceName extensions input =
           }
       (errs, ast) = parseModule config input
    in if null errs
-        then Right ast
+        then Right (ast, mkModuleSource config input)
         else Left (show errs)
 
 primitiveExtensions :: Text -> [Extension]

@@ -1,0 +1,52 @@
+extensions:
+  - DataKinds
+  - GADTs
+  - PolyKinds
+modules:
+  - |
+    {-# LANGUAGE DataKinds, GADTs, PolyKinds #-}
+    module Test where
+    import GHC.Types (Type)
+    data List a = Nil | Cons a (List a)
+    data Rec f (as :: List Type) where
+      End :: Rec f 'Nil
+      And :: f r -> Rec f rs -> Rec f ('Cons r rs)
+    infixr 9 .
+    (.) :: (b -> c) -> (a -> b) -> a -> c
+    (.) f g x = f (g x)
+    left :: (c -> Rec f ('Cons a 'Nil)) -> c -> f a
+    left = ((\(And x _) -> x) .)
+annotated:
+  - |-
+    {-# LANGUAGE DataKinds, GADTs, PolyKinds #-}
+    module Test where
+    import GHC.Types (Type)
+    data List a = Nil | Cons a (List a)
+         │        │     └─ type: ∀ a. a → List a → List a
+         │        └─ type: ∀ a. List a
+         └─ type: Type → Type
+    data Rec f (as :: List Type) where
+         └─ type: (Type → Type) → List Type → Type
+      End :: Rec f 'Nil
+      └─ type: ∀ f as. (as ~ 'Nil) ⇒ Rec f as
+      And :: f r -> Rec f rs -> Rec f ('Cons r rs)
+      └─ type: ∀ f as r rs. (as ~ ('Cons r rs)) ⇒ f r → Rec f rs → Rec f as
+    infixr 9 .
+    (.) :: (b -> c) -> (a -> b) -> a -> c
+    (.) f g x = f (g x)
+    │   │ │ └─ type: a
+    │   │ └─ type: a → b
+    │   └─ type: b → c
+    └─ type: ∀ b c a. (b → c) → (a → b) → a → c
+    left :: (c -> Rec f ('Cons a 'Nil)) -> c -> f a
+    left = ((\(And x _) -> x) .)
+    │      │ │││   │ │        └─ type: (Rec f ('Cons a 'Nil) → f a) → (c → Rec f ('Cons a 'Nil)) → c → f a; type-args: Rec f ('Cons a 'Nil), f a, c
+    │      │ │││   │ └─ type: Rec f rs
+    │      │ │││   └─ type: f r
+    │      │ ││└─ type: f r → Rec f rs → Rec f ('Cons a 'Nil); type-args: f, 'Cons a 'Nil, r, rs; evidence: given 'Cons a 'Nil ~ 'Cons r rs
+    │      │ │└─ type: Rec f ('Cons a 'Nil)
+    │      │ └─ type: Rec f ('Cons a 'Nil) → f a
+    │      └─ type: (c → Rec f ('Cons a 'Nil)) → c → f a; term-args: c → Rec f ('Cons a 'Nil)
+    └─ type: ∀ c f a. (c → Rec f ('Cons a 'Nil)) → c → f a
+status: pass
+reason: the lambda in a left section gets its result type from the operator

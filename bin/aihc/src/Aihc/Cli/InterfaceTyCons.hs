@@ -20,7 +20,7 @@ import Aihc.Tc
 import Aihc.Tc.Annotations (TcForeignImportAnnotation (..), TcForeignImportInfo (..), TcForeignMarshal (..), TcForeignTarget (..))
 import Aihc.Tc.Env (TypeSynonymInfo (..))
 import Aihc.Tc.Types (tyConKeepsKindArguments)
-import Data.Maybe (mapMaybe)
+import Data.Maybe (catMaybes, mapMaybe)
 import Data.Set qualified as Set
 
 -- | A collector: the type constructors of one part, added to a set.
@@ -129,6 +129,7 @@ instanceInfoTyCons info =
     . each tyVarTyCons (iiTyVars info)
     . each predTyCons (iiContext info)
     . each typeTyConsInto (iiHead info)
+    . each insertTyCon (catMaybes (iiHeadSynonyms info))
 
 dataFamilyInstanceInfoTyCons :: Collect DataFamilyInstanceInfo
 dataFamilyInstanceInfoTyCons info =

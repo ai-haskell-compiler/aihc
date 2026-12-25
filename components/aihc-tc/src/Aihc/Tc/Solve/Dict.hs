@@ -24,8 +24,7 @@ module Aihc.Tc.Solve.Dict
   )
 where
 
-import Aihc.Parser.Syntax (pattern SourceSpan)
-import Aihc.Resolve (PackageId (..), ResolutionNamespace (..), fieldOnlyName, fieldSelectorName)
+import Aihc.Resolve (PackageId (..), ResolutionNamespace (..), SourceLocation (..), fieldOnlyName, fieldSelectorName)
 import Aihc.Tc.Annotations (renderPred, renderTcType)
 import Aihc.Tc.Constraint
 import Aihc.Tc.Env (ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceInfo (..), TyConFlavor (..), TyConInfo (..), classFieldTypes, superClassPred)
@@ -34,7 +33,7 @@ import Aihc.Tc.Evidence (CallSite (..), Coercion (..), EvTerm (..), TypeableKind
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
 import Aihc.Tc.Kind (bindKindMeta, kindMentionsMeta, refineKeptKindArguments, tcTypeKind, typeVariableUniques, unifyKinds, zonkKind)
 import Aihc.Tc.Match (matchInstanceHead, matchTypes, openHeadKinds)
-import Aihc.Tc.Monad (TcM, TcState (..), TcTables (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, getClassInstancesForArguments, getDataFamilyInstances, getGivenPredicates, getKinds, getRecursiveDictionaries, getRecursiveGroup, getTcState, getWiring, getsTables, implicitParamType, injectivityFuel, injectivityFuelUsed, isFailedDict, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTermPackages, lookupTyConByIdentity, modifyTcState, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
+import Aihc.Tc.Monad ( sourceLocation,TcM, TcState (..), TcTables (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, getClassInstancesForArguments, getDataFamilyInstances, getGivenPredicates, getKinds, getRecursiveDictionaries, getRecursiveGroup, getTcState, getWiring, getsTables, implicitParamType, injectivityFuel, injectivityFuelUsed, isFailedDict, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTermPackages, lookupTyConByIdentity, modifyTcState, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
 import Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercibleFromGivens)
 import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, currentKindContext, proveGivenEquality, rewriteApplicationPrefix, rewriteTyConArguments, stuckGivenConstraints)
 import Aihc.Tc.Solve.Decompose (projectNominalEquality)
@@ -303,7 +302,7 @@ solveNormalizedDictWith kindContext visited givens ct
               deferred <- unifyDeferring (ctLoc ct) (ctOrigin ct) payload' givenPayload
               if null deferred
                 then do
-                  bindEvidence (ctEvVar ct) (implicitParamEvidence ct name givenPayload (EvGiven given))
+                  implicitParamEvidence ct name givenPayload (EvGiven given) >>= bindEvidence (ctEvVar ct)
                   pure DictSolved
                 else pure (DictStuck ct)
             _ -> pure (DictStuck ct)
@@ -387,6 +386,7 @@ solveNormalizedDictWith kindContext visited givens ct
       withDictClass <- (className ==) <$> wiredTyConIdentity tcWiringWithDictTyCon
       hasFieldClass <- (`isHasFieldClass` className) <$> getWiring
       literalSort <- (`typeLitClassSort` className) <$> getWiring
+      typeableClass <- (`isTypeableClass` className) <$> getWiring
       givenEvidence <- givenDict (ctPred ct : visited) givens' className args'
       case givenEvidence of
         Just evidence -> do
@@ -399,9 +399,9 @@ solveNormalizedDictWith kindContext visited givens ct
           improved <- improveFromGivens givens' (ClassPred className args')
           if improved
             then mapM zonkType args' >>= \improvedArgs -> solveClass className improvedArgs givens'
-            else solveWithoutGiven className args' givens' coercibleClass withDictClass hasFieldClass literalSort
+            else solveWithoutGiven className args' givens' coercibleClass withDictClass hasFieldClass typeableClass literalSort
 
-    solveWithoutGiven className args' givens' coercibleClass withDictClass hasFieldClass literalSort =
+    solveWithoutGiven className args' givens' coercibleClass withDictClass hasFieldClass typeableClass literalSort =
       case (tyConName className, args') of
         (_, [constraintType, methodType]) | withDictClass -> tryWithDict className constraintType methodType
         (_, [left, right]) | coercibleClass -> do
@@ -424,7 +424,7 @@ solveNormalizedDictWith kindContext visited givens ct
               bindEvidence (ctEvVar ct) (EvCoercible className left right)
               pure DictSolved
             else pure (DictStuck ct)
-        ("Typeable", [ty]) -> do
+        (_, [ty]) | typeableClass -> do
           result <- solveThroughGivenEqualities (ctPred ct : visited) givens' className args'
           case result of
             DictSolved -> pure DictSolved
@@ -1222,7 +1222,7 @@ solveNormalizedDictWith kindContext visited givens ct
             _ -> pure Nothing
           case evidence of
             Just singleton -> do
-              origin <- maybe Nothing ciOrigin <$> lookupClassByName "Typeable"
+              origin <- maybe Nothing ciOrigin <$> lookupClass typeableTyCon
               -- "Type.Reflection.Literal" defines the helper. It can be in a
               -- package other than the class.
               helperPackages <- lookupTermPackages "Type.Reflection.Literal" helper
@@ -1245,7 +1245,7 @@ solveNormalizedDictWith kindContext visited givens ct
         -- and @data family Tok (arg :: Symbol) :: k@, has the kind 'Type'.
         Nothing
           | TcAppTy function argument <- ty -> do
-              classOrigin <- maybe Nothing ciOrigin <$> lookupClassByName "Typeable"
+              classOrigin <- maybe Nothing ciOrigin <$> lookupClass typeableTyCon
               functionKind <- tcTypeKind function >>= zonkKind
               let formal = case functionKind of
                     TcFunTy argumentKind _ -> Just argumentKind
@@ -1260,7 +1260,7 @@ solveNormalizedDictWith kindContext visited givens ct
                 _ -> pure (DictStuck ct)
         Nothing -> pure (DictStuck ct)
         Just rawArguments -> do
-          classOrigin <- maybe Nothing ciOrigin <$> lookupClassByName "Typeable"
+          classOrigin <- maybe Nothing ciOrigin <$> lookupClass typeableTyCon
           arguments <- kindedTypeableArguments ty rawArguments
           argumentEvidence <- mapM (typeableArgumentEvidence typeableTyCon classOrigin) arguments
           case sequence argumentEvidence of
@@ -1984,13 +1984,17 @@ rewritePredicateWithRules context rules predicate =
 -- An occurrence of a function with a @HasCallStack@ constraint pushes its call
 -- site onto the parent call stack. As in GHC, the call stack names the
 -- function without the module qualifier of the occurrence. Thus @H.foo@
--- gives the name @foo@.
-implicitParamEvidence :: Ct -> Text -> TcType -> EvTerm -> EvTerm
+-- gives the name @foo@. An occurrence without a location pushes nothing.
+implicitParamEvidence :: Ct -> Text -> TcType -> EvTerm -> TcM EvTerm
 implicitParamEvidence ct name payload parent =
   case (callStackOrigin name payload, ctOrigin ct, ctLoc ct) of
-    (Just origin, OccurrenceOf function, Just (SourceSpan file startLine startColumn endLine endColumn _ _)) ->
-      EvCallStackPush origin (unqualifiedOccurrence function) (CallSite file startLine startColumn endLine endColumn) parent
-    _ -> parent
+    (Just origin, OccurrenceOf function, Just span') -> do
+      location <- sourceLocation span'
+      pure $ case location of
+        Just (SourceLocation file startLine startColumn endLine endColumn) ->
+          EvCallStackPush origin (unqualifiedOccurrence function) (CallSite file startLine startColumn endLine endColumn) parent
+        Nothing -> parent
+    _ -> pure parent
 
 -- | The name of an occurrence without its module qualifier. A qualifier is
 -- a sequence of module name parts, and each part is followed by a dot.
@@ -2070,6 +2074,16 @@ typeLitClassSort wiring tyCon
         "KnownChar" -> Just isCharLiteral
         _ -> Nothing
   | otherwise = Nothing
+
+-- | True for the class @Typeable@ of the wiring. The module, name,
+-- namespace, and arity identify the class, as for 'isHasFieldClass'. A user
+-- class with the name @Typeable@ in a different module is not this class.
+isTypeableClass :: TcWiring -> TyCon -> Bool
+isTypeableClass wiring tyCon =
+  tyConName tyCon == "Typeable"
+    && tyConModuleName tyCon `elem` tcWiringTypeableClassModules wiring
+    && tyConNamespace tyCon == ResolutionNamespaceType
+    && tyConArity tyCon == 1
 
 isNatLiteral :: TyLit -> Bool
 isNatLiteral literal = case literal of
@@ -2218,7 +2232,7 @@ reportUnsolvedDict ct = do
       | limited -> emitError (ctLoc ct) (InjectivityLimit injectivityFuel predicate)
     IParamPred name payload
       | Just origin <- callStackOrigin name payload ->
-          bindEvidence (ctEvVar ct) (implicitParamEvidence ct name payload (EvCallStackEmpty origin))
+          implicitParamEvidence ct name payload (EvCallStackEmpty origin) >>= bindEvidence (ctEvVar ct)
     IParamPred _ payload
       | Just origin <- exceptionContextOrigin payload ->
           bindEvidence (ctEvVar ct) (EvExceptionContextEmpty origin)
@@ -2331,17 +2345,18 @@ matchTypeQuantified _ substitution (patternType, targetType)
 -- @Typeable a@ for the existential @a@, but @Typeable t0@ must wait until
 -- the enclosing scope solves the meta variable @t0@.
 splitTypeable :: Ct -> TcM (Maybe [Ct])
-splitTypeable ct =
+splitTypeable ct = do
+  wiring <- getWiring
   case ctPred ct of
     ClassPred className [ty]
-      | tyConName className == "Typeable" -> do
+      | isTypeableClass wiring className -> do
           zonked <- zonkType ty
           case typeableArguments zonked of
             Just arguments@(_ : _) -> do
               (constructor, kindArguments) <- typeableConstructor zonked
               kindWanteds <- mapM part kindArguments
               argumentWanteds <- mapM part arguments
-              classOrigin <- maybe Nothing ciOrigin <$> lookupClassByName "Typeable"
+              classOrigin <- maybe Nothing ciOrigin <$> lookupClass className
               bindEvidence
                 (ctEvVar ct)
                 ( EvTypeable

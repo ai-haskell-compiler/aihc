@@ -8,7 +8,7 @@
 -- /general public./ It exists because @unix@ and the IO library are written
 -- against it.
 --
--- The calls and the @open(2)@ flags come from "System.Posix.Internals.Syscalls",
+-- The calls and the @open(2)@ flags come from "GHC.Internal.System.Posix.Internals.Syscalls",
 -- which has one copy per platform because WASI has neither signal masks nor a
 -- file mode of its own. They are re-exported here so that a user of this
 -- module sees the single interface GHC's own offers.
@@ -47,42 +47,40 @@ module GHC.Internal.System.Posix.Internals
     s_issock,
 
     -- * The calls and their constants
-    module System.Posix.Internals.Syscalls,
+    module GHC.Internal.System.Posix.Internals.Syscalls,
     o_BINARY,
   )
 where
 
+import GHC.Internal.Base (Maybe (..), Monad (..))
+import GHC.Internal.Base (Monad (..), (>>))
+import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.Control.Monad (when)
 import GHC.Internal.Data.Bits (complement, (.&.), (.|.))
 import GHC.Internal.Data.Bool (Bool (..))
+import GHC.Internal.Data.Foldable (Foldable (..))
 import GHC.Internal.Data.Foldable (elem)
 import GHC.Internal.Data.Maybe (Maybe (..))
 import GHC.Internal.Foreign.C.Error (Errno (..), eINVAL, errnoToIOError, throwErrnoIfMinus1Retry, throwErrnoIfMinus1Retry_, throwErrnoIfMinus1_)
 import GHC.Internal.Foreign.C.String (CString, CStringLen)
+import GHC.Internal.Foreign.C.String.Encoding qualified as Foreign
 import GHC.Internal.Foreign.C.Types (CInt (..), CTime (..))
 import GHC.Internal.Foreign.Ptr (Ptr)
-import GHC.Internal.Foreign.C.String.Encoding qualified as Foreign
+import GHC.Internal.IO (FilePath, IO (..))
 import GHC.Internal.IO.Encoding.Failure (CodingFailureMode (..))
 import GHC.Internal.IO.Encoding.Types (TextEncoding)
 import GHC.Internal.IO.Encoding.UTF8 (mkUTF8)
-import GHC.Internal.IO.IOMode (IOMode (..))
-import GHC.Internal.IO.Runtime (decodeError, descriptorMode)
-import GHC.Internal.Int (Int64 (..))
-import GHC.Internal.Base (Maybe (..), Monad (..))
-import GHC.Internal.Base (Monad (..), (>>))
-import GHC.Internal.Classes (Eq (..), Ord (..))
-import GHC.Internal.Data.Bool (Bool (..))
-import GHC.Internal.Data.Foldable (Foldable (..))
-import GHC.Internal.IO (FilePath, IO (..))
 import GHC.Internal.IO.Exception (ioError)
 import GHC.Internal.IO.IOMode (IOMode (..))
+import GHC.Internal.IO.Runtime (decodeError, descriptorMode)
 import GHC.Internal.IO.Types (IOErrorType (..), IOException (..), ioError)
 import GHC.Internal.Int (Int (..))
+import GHC.Internal.Int (Int64 (..))
 import GHC.Internal.Integer (Integer (..))
 import GHC.Internal.Integer (Integer)
 import GHC.Internal.Num (Num (..))
 import GHC.Internal.Real (fromIntegral)
-import System.Posix.Internals.Syscalls
+import GHC.Internal.System.Posix.Internals.Syscalls
 import GHC.Internal.System.Posix.Internals.Types
 import GHC.Internal.System.Posix.Types (CDev (..), CIno (..), CMode (..))
 

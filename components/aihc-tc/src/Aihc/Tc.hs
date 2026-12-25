@@ -69,6 +69,7 @@ module Aihc.Tc
     -- * Module result projections
     tcModuleBindings,
     tcModuleDiagnostics,
+    tcModuleLocatedDiagnostics,
     tcModuleSuccess,
 
     -- * Re-exports for convenience
@@ -114,6 +115,7 @@ module Aihc.Tc
     ClassInfo (..),
     AssociatedTypeInfo (..),
     FunDep (..),
+    RequiredTypeArgument (..),
     TyConFlavor (..),
     TyConInfo (..),
     Unique (..),
@@ -141,20 +143,20 @@ module Aihc.Tc
   )
 where
 
-import Aihc.Resolve (Package (..), ResolvedModule (..), ResolvedUnit, resolvedBoots, resolvedModules)
+import Aihc.Resolve (Located (..), Package (..), ResolvedModule (..), ResolvedUnit, resolvedBoots, locateBy, resolvedModules, spanLocationIn)
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Tc.Annotations (TcAnnotation (..), TcDerivingContext (..), TcDerivingPlan (..), TcDerivingStrategy (..), renderFunDepNames, renderPred, renderTcSignature, renderTcType, renderTcTypeInModule, renderTyLit)
 import Aihc.Tc.Bindings (moduleBindings, moduleDiagnostics)
 import Aihc.Tc.Deriving.References (DataReferences (..), DerivingReference (..), DerivingReferences (..), GenericReferences (..), ReferencePackage (..), StockClassLocation (..), UnliftedFieldReferences (..), derivingReferenceList)
 import Aihc.Tc.Diagnostics (annotateModuleDiagnostics, attachSccDiagnostics, internalAbortDiagnostic)
-import Aihc.Tc.Env (classInfoKey, AssociatedTypeInfo (..), CType (..), ClassInfo (..), CompleteSet (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), FunDep (..), InstanceInfo (..), PatSynDirection (..), PatSynInfo (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), applySubstRep, dataConArgTypes, dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, dataTypeKey, instanceEnvFromList, instanceEnvSince, instanceInfoKey, patSynKey, repHasUnpack, repLeaves, typeFamilyAxiomIndex, typeFamilyAxiomKey, typeFamilyAxiomName)
+import Aihc.Tc.Env (classInfoKey, AssociatedTypeInfo (..), CType (..), ClassInfo (..), CompleteSet (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), FunDep (..), InstanceInfo (..), PatSynDirection (..), PatSynInfo (..), RequiredTypeArgument (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), applySubstRep, dataConArgTypes, dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, dataTypeKey, instanceEnvFromList, instanceEnvSince, instanceInfoKey, patSynKey, repHasUnpack, repLeaves, typeFamilyAxiomIndex, typeFamilyAxiomKey, typeFamilyAxiomName)
 import Aihc.Tc.Error (TcDiagnostic (..), TcErrorKind (..), TcSeverity (..))
-import Aihc.Tc.Generate.Decl (TcBindingResult (..), defaultMethodName, tcBootModules, tcModule, tcModuleScc, withModuleIdentity)
+import Aihc.Tc.Generate.Decl (TcBindingResult (..), defaultMethodName, tcBootModules, tcModule, tcModuleScc, withModuleIdentity, workingSyntax)
 import Aihc.Tc.Interface
 import Aihc.Tc.Monad
+import Aihc.Tc.SpanRange (separateSpanRanges)
 import Aihc.Tc.Syntax (Module, knownSourceSpan, moduleSourceSpan)
 import Aihc.Tc.Syntax qualified as TcSyntax
-import Aihc.Tc.Syntax.FromResolved (FromResolved (..))
 import Aihc.Tc.TypeScheme (equivalentTypeSchemes, schemeToType)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Types
@@ -175,6 +177,11 @@ tcModuleBindings =
 tcModuleDiagnostics :: Module -> [TcDiagnostic]
 tcModuleDiagnostics =
   moduleDiagnostics
+
+-- | The diagnostics of a module with their locations in the source.
+tcModuleLocatedDiagnostics :: Module -> [Located TcDiagnostic]
+tcModuleLocatedDiagnostics modu =
+  map (locateBy diagLoc (TcSyntax.moduleSource modu)) (tcModuleDiagnostics modu)
 
 -- | Whether an annotated module contains no type-checker errors.
 tcModuleSuccess :: Module -> Bool
@@ -236,14 +243,14 @@ typecheckModuleSccWithFacts config facts unit =
 --
 -- The result also has the errors of the check of the boot files. The unit
 -- that imports a boot file is below the unit of the real module. Thus the
--- importer must report the errors.
-typecheckImportedBoots :: TcConfig -> FactEnv -> ResolvedUnit -> ([TcDiagnostic], Map.Map ModuleOrigin TcInterface)
+-- importer must report the errors. The locations are in the boot files.
+typecheckImportedBoots :: TcConfig -> FactEnv -> ResolvedUnit -> ([Located TcDiagnostic], Map.Map ModuleOrigin TcInterface)
 typecheckImportedBoots config facts unit
   | null imported = ([], Map.empty)
   | otherwise =
       let (diagnostics, interface) = typecheckBoots config facts (imported <> own)
           origins = map resolvedOrigin imported
-       in ( [diagnostic | diagnostic <- diagnostics, diagSeverity diagnostic == TcError],
+       in ( [diagnostic | diagnostic <- diagnostics, diagSeverity (located diagnostic) == TcError],
             -- A boot file of the unit is in the same check, thus each
             -- origin takes only the facts of its own module.
             Map.fromList
@@ -271,27 +278,30 @@ resolvedOrigin modu = (fromMaybe (T.pack "Main") (R.moduleName (resolvedModuleSy
 
 -- | Check boot files together, and give their diagnostics and their facts.
 -- The facts have the identities of the real modules.
-typecheckBoots :: TcConfig -> FactEnv -> [ResolvedModule] -> ([TcDiagnostic], TcInterface)
-typecheckBoots config facts boots =
+typecheckBoots :: TcConfig -> FactEnv -> [ResolvedModule] -> ([Located TcDiagnostic], TcInterface)
+typecheckBoots config facts bootFiles =
   case runTcM tcEnv initialState (tcBootModules boots <* finalizeDiagnostics) of
-    Left abort -> (abortDiagnostics abort, emptyTcInterface)
-    Right ((), finalState) -> (reverse (tcsDiagnostics (tcsDeclarations finalState)), tcInterfaceDifference initialState finalState)
+    Left abort -> (map locate (abortDiagnostics abort), emptyTcInterface)
+    Right ((), finalState) -> (map locate (reverse (tcsDiagnostics (tcsDeclarations finalState))), tcInterfaceDifference initialState finalState)
   where
+    boots = separateSpanRanges bootFiles
+    sources = map resolvedModuleSource boots
+    locate diagnostic = Located (diagLoc diagnostic >>= spanLocationIn sources) diagnostic
     initialState = initialTcState facts
     commonExtensions =
       case map resolvedModuleExtensions boots of
         [] -> []
         first : rest -> filter (\extension -> all (elem extension) rest) first
-    tcEnv = setModuleExtensions commonExtensions (emptyTcEnv config)
+    tcEnv = setModuleExtensions commonExtensions (emptyTcEnv config) {tcEnvSources = sources}
 
 -- | The errors of a module that does not agree with its boot file. Each
 -- name, instance, data type, and class of the boot file must be in the
 -- module with the same type, as in GHC. The errors and the errors of the
 -- check of the boot file are at the start of the module.
-bootAgreementDiagnostics :: [Module] -> [ResolvedModule] -> [TcDiagnostic] -> TcInterface -> TcInterface -> [TcDiagnostic]
+bootAgreementDiagnostics :: [Module] -> [ResolvedModule] -> [Located TcDiagnostic] -> TcInterface -> TcInterface -> [TcDiagnostic]
 bootAgreementDiagnostics checkedModules boots bootDiagnostics bootInterface interface =
   [ diagnostic {diagLoc = location}
-  | diagnostic <- bootDiagnostics,
+  | Located _ diagnostic <- bootDiagnostics,
     diagSeverity diagnostic == TcError
   ]
     <> mapMaybe (bootError . termMismatch) (Map.toList (tcInterfaceTermMap bootInterface))
@@ -385,7 +395,7 @@ typecheckWithFacts check imported resolved
           (checkedModules, finalState) = check initialState resolved
        in (checkedModules, tcInterfaceDifference initialState finalState)
   where
-    annotateIdentity unit = withModuleIdentity (resolvedModulePackage unit) (fromResolved (resolvedModuleSyntax unit))
+    annotateIdentity unit = withModuleIdentity (resolvedModulePackage unit) (workingSyntax unit)
 
 -- | The state before the check of a module group. The tables of terms,
 -- type constructors, data types, classes, pattern synonyms, and foreign
@@ -422,10 +432,16 @@ tcInterfaceDifference initialState finalState =
       tcInterfaceTypeFamilyInstanceMap = newEntries (tcsTypeFamilyInstances state) (tcsTypeFamilyInstances initial),
       tcInterfacePatSynMap = newEntries (tcsPatSyns state) (tcsPatSyns initial),
       tcInterfaceForeignImportMap = newEntries (tcsForeignImports state) (tcsForeignImports initial),
+      -- A local function also has its arguments in the table. The interface
+      -- has only the global functions.
+      tcInterfaceRequiredArgumentMap = Map.filterWithKey (\key _ -> isGlobal key) (tcsRequiredTypeArguments state),
       tcInterfaceCompleteSets = tcsCompleteSets state,
       tcInterfaceUniqueBound = tcsNextUnique finalState
     }
   where
+    isGlobal key = case key of
+      EntityGlobal {} -> True
+      _ -> False
     initial = tcsDeclarations initialState
     state = tcsDeclarations finalState
     -- These tables only gain keys. Equal sizes thus mean no new facts.
@@ -447,10 +463,10 @@ abortDiagnostics :: TcAbort -> [TcDiagnostic]
 abortDiagnostics abort = tcAbortDiagnostics abort <> [internalAbortDiagnostic (tcAbortMessage abort)]
 
 typecheckModuleSccWithState :: TcConfig -> TcState -> [ResolvedModule] -> ([Module], TcState)
-typecheckModuleSccWithState config st resolved =
+typecheckModuleSccWithState config st unit =
   case runTcM tcEnv (clearDiagnostics st) (tcModuleScc resolved <* finalizeDiagnostics) of
     Left abort ->
-      ( attachSccDiagnostics (abortDiagnostics abort) (map (fromResolved . resolvedModuleSyntax) resolved),
+      ( attachSccDiagnostics (abortDiagnostics abort) (map workingSyntax resolved),
         st
       )
     Right (annotatedModules, st') ->
@@ -459,6 +475,7 @@ typecheckModuleSccWithState config st resolved =
           nextState = forgetCheckResults st'
        in (results, nextState)
   where
+    resolved = separateSpanRanges unit
     -- Each phase that belongs to one module uses the flags of that module.
     -- The phases for the whole component use only the flags that all of
     -- its modules have.
@@ -466,13 +483,13 @@ typecheckModuleSccWithState config st resolved =
       case map resolvedModuleExtensions resolved of
         [] -> []
         first : rest -> filter (\extension -> all (elem extension) rest) first
-    tcEnv = setModuleExtensions commonExtensions (emptyTcEnv config)
+    tcEnv = setModuleExtensions commonExtensions (emptyTcEnv config) {tcEnvSources = map resolvedModuleSource resolved}
 
 typecheckModuleWithState :: TcConfig -> TcState -> ResolvedModule -> (Module, TcState)
 typecheckModuleWithState config st resolved =
   case runTcM tcEnv (clearDiagnostics st) (tcModule resolved <* finalizeDiagnostics) of
     Left abort ->
-      ( annotateModuleDiagnostics (abortDiagnostics abort) (fromResolved (resolvedModuleSyntax resolved)),
+      ( annotateModuleDiagnostics (abortDiagnostics abort) (workingSyntax resolved),
         st
       )
     Right (annotatedModule, st') ->
@@ -481,7 +498,7 @@ typecheckModuleWithState config st resolved =
           nextState = forgetCheckResults st'
        in (result, nextState)
   where
-    tcEnv = setModuleExtensions enabledExtensions (emptyTcEnv config)
+    tcEnv = setModuleExtensions enabledExtensions (emptyTcEnv config) {tcEnvSources = [resolvedModuleSource resolved]}
     enabledExtensions = resolvedModuleExtensions resolved
 
 clearDiagnostics :: TcState -> TcState

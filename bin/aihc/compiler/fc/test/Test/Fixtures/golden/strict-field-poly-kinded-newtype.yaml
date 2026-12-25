@@ -1,0 +1,90 @@
+extensions:
+  - ExistentialQuantification
+  - PolyKinds
+  - KindSignatures
+modules:
+  - |
+    {-# LANGUAGE ExistentialQuantification, KindSignatures, PolyKinds #-}
+    module Lower where
+    import GHC.Types (Type)
+    data Some (f :: k -> Type) = forall x. Some (f x)
+    data Box a = Box a
+    newtype H (key :: k -> Type) = H (Box (Some key))
+  - |
+    module Test where
+    import Lower
+    data W t c = W
+    data B t = B !(H (W t))
+    f :: B t -> H (W t)
+    f (B x) = x
+expected: |-
+  scope 1 = "" Lower
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tSome (k : sType) (f : k → sType) :: sType {
+    pub 1.cSome :: ∀(k : sType) (f : k → sType) (x : k). f x → tSome k f
+  }
+
+  pub type 1.tBox (a : sType) :: sType {
+    pub 1.cBox :: ∀(a : sType). a → tBox a
+  }
+
+  pub type 1.tH (k : sType) (key : k → sType) :: sType {}
+
+  axiom 1.$ax$H (k : sType) (key : k → sType) : tH k key ~R tBox (tSome k key)
+  scope 1 = "" Lower
+  scope 2 = "" Test
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [1.cBox] 1.tBox :: ∀(a : sType). sType;
+    1.tH :: ∀(k : sType) (key : k → sType). sType;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    constructors [1.cSome] 1.tSome :: ∀(k : sType) (f : k → sType). sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    1.cBox :: ∀(a : sType). a → tBox a;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  import axioms
+    1.$ax$H (k : sType) (key : k → sType) : tH k key ~R tBox (tSome k key)
+
+  pub type 2.tW (t : sType) (c : sType) :: sType {
+    pub 2.cW :: ∀(t : sType) (c : sType). tW t c
+  }
+
+  pub type 2.tB (t : sType) :: sType {
+    pub 2.cB :: ∀(t : sType). tSome sType (tW t) → tB t
+  }
+
+  pub val 2.v$WB :: ∀(t : sType). tH sType (tW t) → tB t
+    = Λ(t : sType). λ(_strict_field : tH sType (tW t)).
+      let! cBox (_unpack_leaf0 : tSome sType (tW t)) = _strict_field ▷ axiom-co $ax$H @sType @(tW t);
+      cB @t _unpack_leaf0
+
+  pub val 2.vf :: ∀(t : sType). tB t → tH sType (tW t)
+    = Λ(t : sType). λ(x : tB t).
+      let! cB (x{1} : tSome sType (tW t)) = x;
+      (cBox @(tSome sType (tW t)) x{1}) ▷ sym (axiom-co $ax$H @sType @(tW t))
+status: pass
+reason: 'The field type of the newtype H has the kind variable of its parameter. The kind of the argument gives this variable. Before the fix, the variable was free in System FC, and what4 did not build.'

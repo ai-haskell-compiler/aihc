@@ -921,6 +921,7 @@ staticKey scope = all static
         CoNth _ inner -> coercionStatic inner
         CoLeft inner -> coercionStatic inner
         CoRight inner -> coercionStatic inner
+        CoKind inner -> coercionStatic inner
         CoTyConApp _ inners -> all coercionStatic inners
         CoAxiom _ types -> all typeStatic types
 

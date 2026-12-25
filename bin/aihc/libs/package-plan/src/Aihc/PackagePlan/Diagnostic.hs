@@ -1,5 +1,3 @@
-{-# LANGUAGE PatternSynonyms #-}
-
 -- |
 -- Module      : Aihc.PackagePlan.Diagnostic
 -- Description : Diagnostics of the parser and the preprocessor
@@ -16,8 +14,6 @@ module Aihc.PackagePlan.Diagnostic
 where
 
 import Aihc.Cpp qualified as Cpp
-import Aihc.Parser.Instances.NFData ()
-import Aihc.Parser.Syntax (SourceSpan, pattern SourceSpan)
 import Control.DeepSeq (NFData (..))
 import Data.List (foldl')
 import Data.Map.Strict qualified as Map
@@ -30,15 +26,15 @@ import Text.Read (readMaybe)
 
 -- | A diagnostic from the parser or the preprocessor.
 data Diagnostic
-  = -- | A parse error in the file at the path, at the span.
-    ParseDiagnostic !FilePath !SourceSpan !Text
+  = -- | A parse error in the file at the path, at the line and the column.
+    ParseDiagnostic !FilePath !Int !Int !Text
   | CppDiagnostic !Cpp.Diagnostic
   deriving (Eq, Show)
 
 instance NFData Diagnostic where
   rnf diagnostic =
     case diagnostic of
-      ParseDiagnostic path span' message -> rnf path `seq` rnf span' `seq` rnf message
+      ParseDiagnostic path _ _ message -> rnf path `seq` rnf message
       CppDiagnostic cppDiagnostic -> rnf cppDiagnostic
 
 isCppWarning :: Diagnostic -> Bool
@@ -51,7 +47,7 @@ isCppWarning diagnostic =
 renderHumanDiagnostic :: Diagnostic -> String
 renderHumanDiagnostic diagnostic =
   case diagnostic of
-    ParseDiagnostic path (SourceSpan _ line column _ _ _ _) message ->
+    ParseDiagnostic path line column message ->
       path <> ":" <> show line <> ":" <> show column <> ": error: " <> T.unpack message <> "\n"
     CppDiagnostic cppDiagnostic ->
       Cpp.diagFile cppDiagnostic

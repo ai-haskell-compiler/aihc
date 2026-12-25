@@ -38,6 +38,9 @@ module Aihc.Cli.BuildStamp
     PackageDigests (..),
     ModuleDigests (..),
     TypeDigests (..),
+    VisibleFacts,
+    visibleFact,
+    visibleDigests,
     packageDigestsPath,
     readStamp,
     writeStamp,
@@ -53,6 +56,7 @@ module Aihc.Cli.BuildStamp
 where
 
 import Aihc.Cbor (Cbor (..), cborArray, cborText, decodeCbor, encodeCbor, expectArray, getText, (<*!>))
+import Aihc.Cli.ArtifactCache (hashField, hashFields)
 import Control.Exception (IOException, evaluate, try)
 import Control.Monad (filterM, forM, forM_, unless, (<$!>))
 import Crypto.Hash.SHA256 qualified as SHA256
@@ -65,6 +69,7 @@ import Data.Map.Strict qualified as Map
 import Data.Ord (Down (..))
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
 import Numeric (showHex)
 import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, renameFile)
 import System.FilePath (joinPath, splitDirectories, takeDirectory, (</>))
@@ -222,10 +227,8 @@ data ResolveStamp = ResolveStamp
 -- produced.
 data UnitStamp = UnitStamp
   { unitStampInputs :: ![(Text, Text)],
-    -- | The digests of the type facts of each module of the unit.
-    unitStampTypes :: !(Map.Map Text TypeDigests),
-    -- | The digest of the instance facts of the unit.
-    unitStampFacts :: !Text,
+    -- | The digests of the facts that the unit declares.
+    unitStampTypes :: !TypeDigests,
     -- | The type artifacts and the facts artifact.
     unitStampFiles :: ![FileStamp],
     -- | The objects, or nothing when the unit has none.
@@ -259,8 +262,9 @@ data BackendStamp = BackendStamp
   }
   deriving (Eq, Show)
 
--- | The digests of the type facts of a module. Each digest covers the
--- facts of the unit of the module and of each module below it.
+-- | The digests of the type facts of a unit, or of the type facts that a
+-- consumer of a module sees. The facts of a unit include its instances, its
+-- family instances, and its @COMPLETE@ pragmas.
 data TypeDigests = TypeDigests
   { -- | The facts that each module above can read.
     typeDigestPublic :: !Text,
@@ -271,14 +275,46 @@ data TypeDigests = TypeDigests
   }
   deriving (Eq, Show)
 
+-- | The facts that a unit can read: the digests of each unit below it, by
+-- the package and the modules of the unit. A module of a store package is
+-- one entry.
+--
+-- The table does not have the import structure. Thus a unit below can
+-- import one more module, and a unit that sees the module already keeps its
+-- inputs.
+type VisibleFacts = Map.Map Text VisibleFact
+
+-- | One entry of 'VisibleFacts': the name and a digest, in the form that
+-- the hash of the table reads. Each unit makes that hash for all units below
+-- it, so an entry is encoded one time only.
+data VisibleFact = VisibleFact
+  { visibleFactPublic :: BS.ByteString,
+    visibleFactFull :: BS.ByteString
+  }
+
+-- | The entry of a unit, by its package id and its label, or of a module of
+-- a store package, by its package id and its name. The digests of a store
+-- module cover its unit and each unit below it.
+visibleFact :: Text -> Text -> TypeDigests -> VisibleFacts
+visibleFact package label digests = Map.singleton key (VisibleFact (entry typeDigestPublic) (entry typeDigestFull))
+  where
+    key = package <> ":" <> label
+    entry select = hashField [TE.encodeUtf8 key, TE.encodeUtf8 (select digests)]
+
+-- | The digests of all the facts of a table. The table is a map, so the
+-- order of the imports has no effect.
+visibleDigests :: VisibleFacts -> TypeDigests
+visibleDigests facts = TypeDigests (digest visibleFactPublic) (digest visibleFactFull)
+  where
+    digest select = T.pack (hashFields (map select (Map.elems facts)))
+
 -- | The digests of the interfaces of one module of an installed package.
 data ModuleDigests = ModuleDigests
   { moduleScopeDigest :: !Text,
+    -- | The digests of the facts of the unit of the module and of every
+    -- unit below that unit, in the package and in the packages it depends
+    -- on.
     moduleTypeDigests :: !TypeDigests,
-    -- | The digest of the instance facts of the unit of the module. It
-    -- covers the facts of every unit below that unit, in the package and
-    -- in the packages it depends on.
-    moduleFactsDigest :: !Text,
     -- | The facts artifact of the unit of the module, relative to the
     -- package.
     moduleFactsArtifact :: !FilePath
@@ -379,19 +415,17 @@ instance Cbor BackendStamp where
 
 instance Cbor UnitStamp where
   toCbor value =
-    cborArray 6
-      <> cborText "aihc-unitstamp-2"
+    cborArray 5
+      <> cborText "aihc-unitstamp-3"
       <> toCbor (unitStampInputs value)
       <> toCbor (unitStampTypes value)
-      <> toCbor (unitStampFacts value)
       <> toCbor (unitStampFiles value)
       <> toCbor (unitStampBackend value)
   fromCbor = do
-    expectArray 6
-    "aihc-unitstamp-2" <- getText
+    expectArray 5
+    "aihc-unitstamp-3" <- getText
     UnitStamp
       <$!> fromCbor
-        <*!> fromCbor
         <*!> fromCbor
         <*!> fromCbor
         <*!> fromCbor
@@ -402,18 +436,16 @@ instance Cbor TypeDigests where
 
 instance Cbor ModuleDigests where
   toCbor value =
-    cborArray 5
-      <> cborText "aihc-moduledigests-2"
+    cborArray 4
+      <> cborText "aihc-moduledigests-3"
       <> toCbor (moduleScopeDigest value)
       <> toCbor (moduleTypeDigests value)
-      <> toCbor (moduleFactsDigest value)
       <> toCbor (moduleFactsArtifact value)
   fromCbor = do
-    expectArray 5
-    "aihc-moduledigests-2" <- getText
+    expectArray 4
+    "aihc-moduledigests-3" <- getText
     ModuleDigests
       <$!> fromCbor
-        <*!> fromCbor
         <*!> fromCbor
         <*!> fromCbor
 

@@ -322,9 +322,10 @@ instance Walkable UnqualifiedName where
 -- Modules, exports, and imports
 
 instance Walkable Module where
-  walk w (Module anns identity modHead pragmas imports decls diagnostics) =
+  walk w (Module anns source identity modHead pragmas imports decls diagnostics) =
     Module
       <$> walkSpanField w anns
+      <*> pure source
       <*> pure identity
       <*> walk w modHead
       <*> pure pragmas

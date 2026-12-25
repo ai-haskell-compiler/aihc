@@ -142,6 +142,7 @@ program =
       grinExternFunctions = [GrinExternFunction (FunctionName "externEntry") [] liftedResultRep "externValue"],
       grinExportedFunctions = [],
       grinSourceLocations = Map.empty,
+      grinImportedConstructors = Map.empty,
       grinForeignCalls = [],
       grinGlobals =
         [ pubGlobal "box" (GrinNode (GrinConstructor "Box" 0) [GrinGlobalValue "caf"]),
@@ -196,6 +197,7 @@ externProgram =
       grinExternFunctions = [GrinExternFunction (FunctionName "externEntry") [liftedGrinRep, liftedGrinRep] liftedResultRep "externValue"],
       grinExportedFunctions = [],
       grinSourceLocations = Map.empty,
+      grinImportedConstructors = Map.empty,
       grinForeignCalls = [],
       grinGlobals = [],
       grinFunctions =
