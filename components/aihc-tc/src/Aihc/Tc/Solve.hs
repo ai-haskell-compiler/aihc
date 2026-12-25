@@ -1082,8 +1082,10 @@ predTyVars predicate =
     EqPred left right -> typeTyVars left <> typeTyVars right
     IParamPred _ payload -> typeTyVars payload
     IrredPred constraint -> typeTyVars constraint
+    -- The kind of a binder can mention an earlier binder, as the @k@ of
+    -- @forall k (a :: k). C a@. Such a variable is bound, not free.
     QuantifiedPred variables antecedents consequent ->
-      concatMap (typeTyVars . tvKind) variables <> filter (`notElem` variables) (concatMap predTyVars antecedents <> predTyVars consequent)
+      filter (`notElem` variables) (concatMap (typeTyVars . tvKind) variables <> concatMap predTyVars antecedents <> predTyVars consequent)
 
 typeTyVars :: TcType -> [TyVarId]
 typeTyVars ty =
