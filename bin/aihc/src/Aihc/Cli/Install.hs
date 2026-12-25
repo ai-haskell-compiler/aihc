@@ -421,6 +421,7 @@ import Data.Word (Word64)
 import GHC.Generics (Generic)
 import GHC.IO.Exception (IOException (..))
 import GHC.Profiling.Eras (getUserEra, incrementUserEra)
+import Numeric.Natural (Natural)
 import Prettyprinter (defaultLayoutOptions, layoutPretty)
 import Prettyprinter.Render.String (renderString)
 import System.Directory (XdgDirectory (XdgCache), canonicalizePath, copyFile, createDirectory, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable, findExecutablesInDirectories, getFileSize, getXdgDirectory, listDirectory, makeAbsolute, removeDirectoryRecursive, removeFile, renameDirectory)
@@ -5148,9 +5149,9 @@ sourceDependencies source =
     -- The number of times that the module imports each name without a SOURCE
     -- pragma. The list of all imports also has each SOURCE import.
     nonSourceImportCounts ::
-      [Text] -> [(Maybe Text, Text)] -> MonoidMap Text (Sum Int)
+      [Text] -> [(Maybe Text, Text)] -> MonoidMap Text (Sum Natural)
     nonSourceImportCounts sourceImports imports =
-      allCounts `MonoidMap.minus` sourceCounts
+      allCounts `MonoidMap.monus` sourceCounts
       where
         allCounts = Occurrences.count (map snd imports)
         sourceCounts = Occurrences.count sourceImports
