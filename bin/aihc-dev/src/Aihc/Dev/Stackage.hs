@@ -94,6 +94,8 @@ runStackage options = do
           TIO.putStrLn ("Prepare " <> name)
           -- The flatten step runs the compiler in a different directory.
           compiler <- (if '/' `elem` stackageCompiler options then makeAbsolute else pure) (stackageCompiler options)
+          -- A measured run uses this name, and it needs no network.
+          writeText aliasFile name
           prepareCorpus
             PrepareOptions
               { prepareTarget = target,
@@ -104,8 +106,6 @@ runStackage options = do
               }
             paths
             snapshot
-          -- A measured run uses this name, and it needs no network.
-          writeText aliasFile name
           corpus <- readCorpus (stateIndex paths)
           TIO.putStr (T.unlines (corpusLines corpus))
   case stackageAction options of

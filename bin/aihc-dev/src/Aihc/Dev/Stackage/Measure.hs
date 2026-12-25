@@ -78,7 +78,7 @@ import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.Word (Word64)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, removeDirectoryRecursive)
-import System.FilePath (takeDirectory, (</>))
+import System.FilePath (replaceExtension, takeDirectory, takeExtension, (</>))
 import System.IO (Handle, IOMode (AppendMode), hFlush, hSetEncoding, utf8, withFile)
 
 -- | What a package above needs to know of a finished package. The value has
@@ -343,8 +343,14 @@ parseOnly context modu = do
   boot <- forM (corpusModuleBoot modu) $ \(path, extensions) -> (,) extensions <$> (readText path >>= evaluate)
   void . runUnit context (corpusModuleName modu) [corpusModuleName modu] $ \clock _ ->
     charge clock parseCost $ do
-      errors <- forM ((corpusModuleExtensions modu, text) : maybeToList boot) $ \(extensions, source) -> snd <$> parseAll (corpusModuleFile modu) extensions source
+      errors <- forM ((corpusModuleFile modu, (corpusModuleExtensions modu, text)) : [(bootFileName modu, found) | found <- maybeToList boot]) $ \(file, (extensions, source)) -> snd <$> parseAll file extensions source
       parseOutcome (concat errors)
+
+-- | The name of the boot file of a module for the messages.
+bootFileName :: CorpusModule -> FilePath
+bootFileName modu = replaceExtension file (if takeExtension file == ".lhs" then "lhs-boot" else "hs-boot")
+  where
+    file = corpusModuleFile modu
 
 -- | Parse a text, and force its full tree.
 parseAll :: FilePath -> [Extension] -> Text -> IO (Module, [(SourceSpan, Text)])
@@ -383,8 +389,8 @@ loadModule context modu = do
               sourceModuleTokens = corpusModuleTokens modu,
               sourceModuleHash = "",
               sourceModuleLoad = do
-                tree <- parsed (corpusModuleExtensions modu) text
-                pure (tree {moduleImports = moduleImports tree <> quoted}, sourceOf (corpusModuleExtensions modu) text),
+                tree <- parsed file (corpusModuleExtensions modu) text
+                pure (tree {moduleImports = moduleImports tree <> quoted}, sourceOf file (corpusModuleExtensions modu) text),
               sourceModuleName = corpusModuleName modu,
               sourceModuleDirectory = moduleNameDirectory (corpusModuleName modu),
               sourceModuleImports = nub (importPairs imports <> importPairs quoted),
@@ -401,25 +407,26 @@ loadModule context modu = do
             }
   where
     file = corpusModuleFile modu
-    parsed extensions text = do
-      (tree, errors) <- parseAll file extensions text
+    bootFile = bootFileName modu
+    parsed path extensions text = do
+      (tree, errors) <- parseAll path extensions text
       parseOutcome errors >>= either (\(Stop _ _ message) -> ioError (userError (T.unpack message))) pure
       pure tree
-    sourceOf extensions = mkModuleSource (interfaceParserConfig file extensions)
+    sourceOf path extensions = mkModuleSource (interfaceParserConfig path extensions)
     importPairs imports = [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- imports]
     sourceImports imports = [importDeclModule importDecl | importDecl <- imports, isJust (importDeclSourcePragma importDecl)]
     bootOf (extensions, text) =
-      let imports = importsOf file extensions text
+      let imports = importsOf bootFile extensions text
        in SourceBoot
             { sourceBootModuleName = corpusModuleName modu,
-              sourceBootFileName = file,
+              sourceBootFileName = bootFile,
               sourceBootHash = "",
               sourceBootImports = importPairs imports <> [(Nothing, "Prelude") | ImplicitPrelude `elem` extensions],
               sourceBootSourceImports = sourceImports imports,
               sourceBootExtensions = extensions,
               sourceBootLoad = do
-                tree <- parsed extensions text
-                pure (tree, sourceOf extensions text)
+                tree <- parsed bootFile extensions text
+                pure (tree, sourceOf bootFile extensions text)
             }
     report message = do
       let identity = corpusIdentity (contextCorpus context)
@@ -462,13 +469,14 @@ measureUnit context done unit
     -- An alias has an interface when its original module has one.
     providedAlias (qualifier, name) = maybe False (\original -> provided (qualifier, original) || original `Set.member` localModules) (Map.lookup name (corpusAliases corpus))
     localModules = Set.fromList (concatMap (map sourceModuleName . sourceUnitSources . resultUnit) (Map.elems done)) `Set.intersection` originalNames
-    originalNames = Set.map (\name -> Map.findWithDefault name name (corpusAliases corpus)) localNames
+    originalNames = Set.map originalOf localNames
+    originalOf name = Map.findWithDefault name name (corpusAliases corpus)
     -- A module with no interface blocks the group. An import of a module
     -- that no package has is an error of the group, and the resolver
     -- reports it.
     blocked =
       length below /= length (sourceUnitDependencies unit)
-        || or [name `Set.member` contextUnavailable context || contextIncomplete context | dependency@(_, name) <- imported, not (provided dependency), not (providedAlias dependency)]
+        || or [originalOf name `Set.member` contextUnavailable context || contextIncomplete context | dependency@(_, name) <- imported, not (provided dependency), not (providedAlias dependency)]
 
 digestsFor :: SourceUnit -> ModuleDigests
 digestsFor unit =

@@ -74,7 +74,7 @@ import Control.Concurrent.Async (forConcurrently)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
 import Control.DeepSeq (force)
 import Control.Exception (SomeAsyncException, SomeException, bracket_, displayException, evaluate, fromException, onException, throwIO, try)
-import Control.Monad (filterM, forM, forM_, unless, when)
+import Control.Monad (filterM, forM, forM_, unless, void, when)
 import Data.ByteString qualified as BS
 import Data.Char (isAlpha, isUpper)
 import Data.Either (lefts, rights)
@@ -274,10 +274,11 @@ prepareCorpus options paths snapshot = do
               Left problem -> broken problem
               Right (modules, problems) -> complete {corpusModules = modules, corpusProblems = problems}
   progress ("Preprocess " <> show (length planned) <> " packages")
-  prepared <- readHidden >>= inParallel (2 * capabilities) planned . write
-  let writeIndex packages = writeText (stateIndex paths) (T.concat (map renderCorpusPackage (filter hasContent packages)))
+  let writeCorpus = do
+        packages <- readHidden >>= inParallel (2 * capabilities) planned . write
+        pure (packages, filter hasContent packages)
       hasContent package = not (null (corpusModules package) && null (corpusProblems package) && null (corpusExposed package))
-  writeIndex prepared
+  prepared <- replaceCorpus paths writeCorpus
   when (prepareFlatten options) $ do
     let constraintsOf plan package
           | plannedPackageName plan `Set.member` coreNames = []
@@ -302,7 +303,7 @@ prepareCorpus options paths snapshot = do
       progress ("  " <> show index <> "/" <> show (length pending) <> " " <> T.unpack (corpusIdentity package) <> ": " <> if written then "flat" else "failed")
     -- A flat package changes its own text. Its hidden names change the text
     -- of the packages below it.
-    readHidden >>= inParallel (2 * capabilities) planned . write >>= writeIndex
+    void (replaceCorpus paths writeCorpus)
 
 -- | The format of the prepared text. A change of the format prepares each
 -- package again.

@@ -19,6 +19,7 @@ module Aihc.Dev.Stackage.Corpus
     renderCorpusPackage,
     parseCorpus,
     readCorpus,
+    replaceCorpus,
 
     -- * Known failures
     Phase (..),
@@ -45,7 +46,7 @@ where
 
 import Aihc.Parser.Syntax (Extension, extensionName)
 import Control.Exception (finally, tryJust)
-import Control.Monad (guard)
+import Control.Monad (guard, when)
 import Data.ByteString qualified as BS
 import Data.Char (isSpace)
 import Data.Map.Strict (Map)
@@ -57,7 +58,7 @@ import Data.Text.Encoding qualified as TE
 import Data.Text.Read (decimal)
 import Data.Word (Word64)
 import GHC.IO.Handle.Lock (LockMode (ExclusiveLock), hTryLock, hUnlock)
-import System.Directory (doesFileExist, renameFile)
+import System.Directory (doesFileExist, removeFile, renameFile)
 import System.FilePath ((</>))
 import System.IO (IOMode (ReadWriteMode), hClose, openFile)
 import System.IO.Error (isAlreadyInUseError)
@@ -203,6 +204,17 @@ renderCorpusPackage package =
 -- are read only when a caller reads the package.
 readCorpus :: FilePath -> IO [CorpusPackage]
 readCorpus path = parseCorpus <$> readText path
+
+-- | Run an action that writes the text of the corpus and gives its packages,
+-- and then write the index. There is no index while the text changes. Thus a
+-- preparation that stops leaves no index for text that is not there.
+replaceCorpus :: StatePaths -> IO (result, [CorpusPackage]) -> IO result
+replaceCorpus paths write = do
+  exists <- doesFileExist (stateIndex paths)
+  when exists (removeFile (stateIndex paths))
+  (result, packages) <- write
+  writeText (stateIndex paths) (T.concat (map renderCorpusPackage packages))
+  pure result
 
 parseCorpus :: Text -> [CorpusPackage]
 parseCorpus = map parsePackageRows . packageRows . T.lines

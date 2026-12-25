@@ -40,6 +40,7 @@ The compiler of step 4 must have the same patches.
 A change to the patches of a dependency does not start step 4 again.
 To flatten a package again, delete its directory in `flat` in the state directory.
 If you stop the command, the next run continues.
+If you stop it while it writes the text of the corpus, a measured run needs a new preparation first.
 The option `--no-flatten` leaves out step 4, and the corpus then uses no flat text of an earlier preparation.
 Then a run of `resolve` or `typecheck` leaves out each module with a splice, and each module above it.
 

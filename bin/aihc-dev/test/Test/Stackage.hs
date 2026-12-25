@@ -88,8 +88,9 @@ stackageTests =
           "module N (module M) where\nimport M hiding ((+++), data Hidden, type Kind)\n"
           (change "module N (module M) where\nimport M\n"),
       -- Defects: a measured run starts a preparation, which runs configure
-      -- scripts. Or it changes the files of a different run.
-      testCase "a measured run needs a corpus that no other command uses" . withSystemTempDirectory "stackage" $ \state -> do
+      -- scripts. Or it changes the files of a different run. Or it reads
+      -- the text of a preparation that stopped.
+      testCase "a measured run needs a complete corpus that no other command uses" . withSystemTempDirectory "stackage" $ \state -> do
         let paths = statePaths (state </> "lts-1.0")
             options = StackageOptions {stackageAction = StackageMeasure PhaseParse, stackageSnapshot = "lts-1.0", stackageState = state, stackageTimeout = 1, stackageUnitTimeout = 1, stackageRetryFailures = False, stackageFlatten = False, stackageCompiler = "aihc", stackageFlattenTimeout = 1, stackagePackages = [], stackageSlowest = 0, stackageTarget = Nothing}
             stops message = do
@@ -99,7 +100,10 @@ stackageTests =
         stops "is not prepared"
         createDirectoryIfMissing True (stateRoot paths)
         writeText (stateIndex paths) ""
-        withStateLock paths (stops "command uses"),
+        withStateLock paths (stops "command uses")
+        stopped <- try (replaceCorpus paths (ioError (userError "stop"))) :: IO (Either IOError ())
+        assertEqual "preparation" (Left "stop") (either (Left . ioeGetErrorString) Right stopped)
+        stops "is not prepared",
       -- Defects: the corpus keeps the flat text of a package whose patch
       -- changed, or uses flat text with --no-flatten.
       testCase "the corpus uses only the flat text of the same patches" . withSystemTempDirectory "stackage" $ \state -> do
