@@ -1734,7 +1734,7 @@ test_buildSpliceBoundVariables getStore =
         (withNativeSplices [(mkPackageName "splice-bound-variables", Nothing)])
     (status, out, err) <- readProcessWithExitCode (outputDirectory </> "splice-bound-variables") [] ""
     assertEqual "exit status" ExitSuccess status
-    assertEqual "stdout" "let!\npattern!\nouter!\ntyped!\ndeclaration!\ntwo levels!\nthe variable of Main\n" out
+    assertEqual "stdout" "let!\npattern!\nouter!\ntyped!\ndeclaration!\ntwo levels!\nview!\nthe variable of Main\n" out
     assertEqual "stderr" "" err
 
 -- | A package can use a quote when @aihc-internal@, which has the quote
