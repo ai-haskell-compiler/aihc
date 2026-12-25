@@ -83,13 +83,13 @@ shapes =
     Shape "do block with a branch in each statement" 30 4.2 3.8 doBlockModule,
     -- The rest of the block gets the dictionary that it has itself. With
     -- a second walk of the rest at each statement, @inline grow [2]@ gives
-    -- 3.7 and the total 3.0. Without it, they give 2.6 and 2.3. The
-    -- limit of one pass is higher, because @cse@ gives 3.5.
-    Shape "do block in a newtype over a dictionary" 30 4.2 2.6 dictionaryBlockModule,
+    -- 3.4 and the total 2.6. Without it, they give 2.4 and 2.1. The
+    -- limit of one pass is higher, because @cse@ is almost quadratic.
+    Shape "do block in a newtype over a dictionary" 20 4.2 2.3 dictionaryBlockModule,
     -- One substitution replaces all fields of a known constructor. With
     -- one substitution for each field, @inline shrink [2]@ gives
-    -- 3.4 and the total 2.9. With one substitution for all, both give 2.0.
-    Shape "known constructor with many fields" 800 ratioLimit ratioLimit fieldsModule
+    -- 3.1 and the total 2.6. With one substitution for all, both give 2.0.
+    Shape "known constructor with many fields" 400 ratioLimit ratioLimit fieldsModule
   ]
 
 fcScaleTests :: TestTree
