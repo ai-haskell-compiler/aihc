@@ -2087,6 +2087,9 @@ test_lto getStore =
 -- first read after the second write. Then the program wrote @(2,2)@.
 -- crypton reads both coordinates of a P-256 point through one buffer, so
 -- each ECDSA signature check failed.
+--
+-- This test also lints the whole program. Only at @-O2@ is each constructor
+-- private, so only here can the lint find an info table that nothing names.
 test_ltoIntegerFromAddress :: IO SeedStore -> Assertion
 test_ltoIntegerFromAddress getStore =
   withBuildModuleSandbox getStore "aihc-lto-integer-from-address" $ \sandbox _fixtureRoot _storeRoot options -> do
@@ -2097,6 +2100,7 @@ test_ltoIntegerFromAddress getStore =
             { buildInput = fixtureRoot </> "Main.hs",
               buildSourceDirectories = [fixtureRoot],
               buildOptimization = O2,
+              buildLint = True,
               buildOutput = Just program
             }
     void (build ltoOptions)
