@@ -296,7 +296,7 @@ prepareCorpus options paths snapshot = do
 -- | The format of the prepared text. A change of the format prepares each
 -- package again.
 corpusFormat :: Int
-corpusFormat = 2
+corpusFormat = 3
 
 progress :: String -> IO ()
 progress message = putStrLn message >> hFlush stdout
