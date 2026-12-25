@@ -1,5 +1,38 @@
 annotated:
-- TODO
+- |-
+  {-# LANGUAGE GADTs, TypeFamilies #-}
+  module Test where
+
+  data Packed
+       └─ type: Type
+  data B k
+       └─ type: Type → Type
+  data V a = V
+       │     └─ type: ∀ a. V a
+       └─ type: Type → Type
+
+  type family G a b
+              └─ type: Type → Type → Type
+
+  type family F a b
+              └─ type: Type → Type → Type
+  type instance F (B k) (B l) = B (G k l)
+
+  type family P l u p
+              └─ type: Type → Type → Type → Type
+  type instance P (B k) (B l) p = p
+
+  data O a where
+       └─ type: Type → Type
+    O :: O (B k)
+    └─ type: ∀ a k. (a ~ (B k)) ⇒ O a
+
+  f :: (F a b ~ c, F b a ~ e, P c e Packed ~ d) => O a -> O b -> V d -> V Packed
+  f O O x = x
+  │ │ │ └─ type: V d
+  │ │ └─ type: O b; type-args: b, k; evidence: given b ~ B k
+  │ └─ type: O a; type-args: a, k; evidence: given a ~ B k
+  └─ type: ∀ a b c e d. ((F a b) ~ c, (F b a) ~ e, (P c e Packed) ~ d) ⇒ O a → O b → V d → V Packed
 status: pass
 extensions:
 - GADTs
