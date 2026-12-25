@@ -5845,7 +5845,11 @@ registerClassDecl origin classDecl = do
       | null (visibleDependentBinders scheme) ->
           zipWithM_ unifyKinds (takeVisibleArgumentKinds (length params) body) (map paramKind paramInfos)
     _ -> pure ()
-  let kindEnv = paramKindEnv kindParams
+  -- The binders of a standalone kind signature are not in scope in the
+  -- class, as in GHC. In @type C :: (k -> Type) -> Constraint@ and @class C
+  -- t where m :: t k@, the @k@ of the method is a new variable. Only a kind
+  -- variable that the class head writes is in scope.
+  let kindEnv = paramKindEnv implicitParams
       paramTyVars = map paramTyVar paramInfos
       allClassTyVars = map paramTyVar kindParams <> paramTyVars
       paramKinds = map paramKind paramInfos
@@ -6868,7 +6872,29 @@ registerClosedTypeFamilyEquations origin familyDecl =
       -- @type family Zip (a :: Type -> Type) b where Zip (Pair a) b = ...@
       -- binds a new @a@ of kind 'Type' in its equation.
       mapM_ (registerTypeFamilyEquation origin True []) equations
+      forM_ (typeFamilyHeadName (typeFamilyDeclHead familyDecl) >>= resolvedTypeKey) zonkFamilyEquations
       pure []
+
+-- | Zonk the stored equations of a closed family. A later equation can give
+-- the kind of a parameter that an earlier equation leaves open. In @type
+-- family MulK k1 k2 where { MulK k k = k; MulK Rat _ = Rat }@, only the
+-- second equation gives the kind of @k@. A kind of the same declaration
+-- group can use the family before the group gets its default kinds. The
+-- match of an equation reads the kinds of its variables, thus they must be
+-- up to date.
+zonkFamilyEquations :: GlobalName -> TcM ()
+zonkFamilyEquations key = do
+  family <- getsDeclarations (Map.lookup key . tcsGlobalTyCons)
+  forM_ family $ \info -> do
+    equations <- getTypeFamilyEquations (tciTyCon info)
+    zonked <- traverse zonkEquation equations
+    modifyDeclarations (updateTypeFamilyInstances zonked)
+  where
+    zonkEquation equation = do
+      variables <- forM (tfiiTyVars equation) $ \variable -> (`setTyVarKind` variable) <$> zonkKind (tvKind variable)
+      left <- zonkType (tfiiLeft equation)
+      right <- zonkType (tfiiRight equation)
+      pure equation {tfiiTyVars = variables, tfiiLeft = left, tfiiRight = right}
 
 -- | Bind each open kind meta-variable at a result kind variable of the
 -- family to that variable. A kind variable that only the result kind of
