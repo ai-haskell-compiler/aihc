@@ -1,0 +1,72 @@
+---
+extensions: []
+modules:
+- |
+  module Test (run) where
+  data Nat = Z | S Nat
+
+  class Step a where
+    step :: a -> a
+
+  instance Step Nat where
+    step x = twice (S x)
+    {-# INLINE step #-}
+
+  twice :: Nat -> Nat
+  twice x = S (S x)
+  {-# INLINE twice #-}
+
+  middle :: Step a => a -> a
+  middle x = step x
+  {-# INLINE middle #-}
+
+  outer :: Step a => a -> a
+  outer x = middle x
+  {-# INLINE outer #-}
+
+  run :: Nat -> Nat
+  run x = outer x
+passes:
+- inline: {policy: grow, phase: 0, rounds: 1, deep-candidates: true}
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  type 1.tNat :: sType {
+    1.cZ :: tNat;
+    1.cS :: tNat → tNat
+  }
+
+  type 1.t$Dict$Step (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Step (a : sType) : t$Dict$Step a ~R a → a
+
+  pub val 1.v$fStepNat :: t$Dict$Step tNat
+    = v$fStepNat$cstep ▷ sym (axiom-co $ax$Dict$Step @tNat)
+
+  val 1.v$fStepNat$cstep inline :: tNat → tNat
+    = λ(x : tNat).
+      cS (cS (cS x))
+
+  val 1.vtwice inline :: tNat → tNat
+    = λ(x : tNat).
+      cS (cS x)
+
+  pub val 1.vrun :: tNat → tNat
+    = λ(x : tNat).
+      cS (cS (cS x))
+status: pass
+reason: One round copies the calls that a copy exposes at each depth, through INLINE values and through the methods of a known dictionary.

@@ -283,6 +283,7 @@ parsePass value =
       valueSlack <- D.fieldOr "value-slack" (policyValueSlack base) D.int
       requestedSiteLimit <- D.fieldOr "requested-site-limit" (policyRequestedSiteLimit base) D.int
       reducingSiteLimit <- D.fieldOr "reducing-site-limit" (policyReducingSiteLimit base) D.int
+      deepCandidates <- D.fieldOr "deep-candidates" (policyDeepCandidates base) D.bool
       rounds <- D.fieldOr "rounds" defaultRounds D.int
       pure
         ( PassInline
@@ -293,7 +294,8 @@ parsePass value =
                 policyValueGrowth = valueGrowth,
                 policyValueSlack = valueSlack,
                 policyRequestedSiteLimit = requestedSiteLimit,
-                policyReducingSiteLimit = reducingSiteLimit
+                policyReducingSiteLimit = reducingSiteLimit,
+                policyDeepCandidates = deepCandidates
               }
             rounds
             phase

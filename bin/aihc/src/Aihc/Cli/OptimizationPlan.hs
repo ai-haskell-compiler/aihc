@@ -126,7 +126,7 @@ optimizationPlan lto level =
     evaluate = [Fc.PassDemand Fc.StrictLetsOnly]
     -- First expose dictionary calls while producer rules remain active.
     -- Specialize before the final fusion and worker/wrapper passes.
-    specialise = [Fc.PassFloatRootLets, Fc.PassInline Fc.growPolicy rounds 2, Fc.PassTopSpecialise]
+    specialise = [Fc.PassFloatRootLets, Fc.PassInline growing rounds 2, Fc.PassTopSpecialise]
     -- The specialised copies get a second shrinking inliner and a second
     -- demand pass at @-O2@ only. At @-O1@, the inliner in phase 1 does
     -- the same work a little later. Without this group, the self-compile
@@ -160,7 +160,7 @@ optimizationPlan lto level =
     -- such as a fold whose result is a strict pair. The growing inliner
     -- in phase 0 is the last pass that copies the values of other
     -- modules, so their copies go away directly after it.
-    grow = [Fc.PassFloatRootLets, Fc.PassSpecialise, Fc.PassInline Fc.growPolicy rounds 1, Fc.PassEtaExpand, Fc.PassWorkerWrapper Fc.SplitLateFunctions, Fc.PassInline Fc.growPolicy 1 0, Fc.PassStripImported, Fc.PassWorkerWrapper Fc.SplitLocalFunctions, Fc.PassDemand Fc.StrictLetsAndArguments, Fc.PassUnroll, Fc.PassSimplify 0, Fc.PassCallPatterns 0 (Fc.policySiteLimit Fc.growPolicy), Fc.PassStateTokens, Fc.PassCse, Fc.PassFullLaziness, Fc.PassLiftConstants]
+    grow = [Fc.PassFloatRootLets, Fc.PassSpecialise, Fc.PassInline growing rounds 1, Fc.PassEtaExpand, Fc.PassWorkerWrapper Fc.SplitLateFunctions, Fc.PassInline lastGrowing 1 0, Fc.PassStripImported, Fc.PassWorkerWrapper Fc.SplitLocalFunctions, Fc.PassDemand Fc.StrictLetsAndArguments, Fc.PassUnroll, Fc.PassSimplify 0, Fc.PassCallPatterns 0 (Fc.policySiteLimit Fc.growPolicy), Fc.PassStateTokens, Fc.PassCse, Fc.PassFullLaziness, Fc.PassLiftConstants]
     -- The specialization of -Os. A specialized copy replaces the calls
     -- that give a known dictionary, and the shrinking inliner then
     -- removes the dictionary selections in it. On the -Os benchmarks this
@@ -174,6 +174,15 @@ optimizationPlan lto level =
     -- lazily makes a chain of thunks. The evaluation of all strict
     -- arguments made the -Os executables approximately 9% larger.
     finish = [Fc.PassInline Fc.shrinkPolicy rounds 1, Fc.PassInline Fc.shrinkPolicy rounds 0, Fc.PassEtaExpand, Fc.PassDemand Fc.StrictLetsAndLoopArguments, Fc.PassSimplify 0, Fc.PassStateTokens, Fc.PassCse, Fc.PassFullLaziness, Fc.PassLiftConstants]
+    -- At @-O2@, the last growing inliner also takes the deeper callees of
+    -- a copy, because no later pass can copy them. Without this, the
+    -- larger limit of the policy made a loop that counts the elements of
+    -- a vector run 48% more instructions. At @-O1@, the self-compile of
+    -- aihc allocated 0.4% more with the deeper callees.
+    growing = case level of
+      O2 -> Fc.largeGrowPolicy
+      _ -> Fc.growPolicy
+    lastGrowing = growing {Fc.policyDeepCandidates = level == O2}
     -- The largest number of rounds of an inliner pass. At @-O1@, the later
     -- passes do most of the work of a third and a fourth round.
     rounds = case level of
