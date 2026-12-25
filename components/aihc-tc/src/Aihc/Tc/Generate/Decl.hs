@@ -1669,6 +1669,7 @@ defaultGlobalKindMetas initialKeys = do
         <*> mapM defaultTyVarKinds (iiTyVars info)
         <*> mapM defaultPredKinds (iiContext info)
         <*> mapM defaultTypeKinds (iiHead info)
+        <*> pure (iiHeadSynonyms info)
         <*> pure (iiIncoherent info)
     defaultDataFamilyInstanceKinds info = do
       familyType <- defaultTypeKinds (dfiiFamilyType info)
@@ -6299,6 +6300,7 @@ registerInstanceDecl origin instanceDecl =
       let sourceVariables = [[tyVar | name <- freeTypeVars headArg, Just (tyVar, _) <- [Map.lookup name tvEnv]] | headArg <- headArgs]
       checkInstanceFunDeps (knownSourceSpan (nameSourceSpan className)) classInfo tvIds sourceVariables headTys context
       let dictTy = foldr TcForAllTy (TcQualTy context (TcTyCon (ciTyCon classInfo) headTys)) tvIds
+      synonyms <- mapM headSynonym headArgs
       addInstance
         InstanceInfo
           { iiClass = ciTyCon classInfo,
@@ -6308,10 +6310,22 @@ registerInstanceDecl origin instanceDecl =
             iiTyVars = tvIds,
             iiContext = context,
             iiHead = headTys,
+            iiHeadSynonyms = if any isJust synonyms then synonyms else [],
             iiIncoherent = PragmaInstanceOverlap Incoherent `elem` map pragmaType (instanceDeclPragmas instanceDecl)
           }
       mapM_ (addInstanceSpan origin dictName) (knownSourceSpan (nameSourceSpan className))
       pure [TcBindingResult (originTermKey origin dictName) dictName dictTy]
+
+-- | The type synonym that is a full argument of an instance head.
+headSynonym :: Type -> TcM (Maybe TyCon)
+headSynonym ty =
+  case ty of
+    TSourceSpan _ inner -> headSynonym inner
+    TParen inner -> headSynonym inner
+    TCon name _ -> do
+      info <- lookupResolvedTyCon name
+      pure (tciTyCon <$> List.find ((== SynonymTyCon) . tciFlavor) info)
+    _ -> pure Nothing
 
 predType :: Pred -> TcM TcType
 predType (ClassPred classTyCon args) = pure (TcTyCon classTyCon args)

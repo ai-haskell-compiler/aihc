@@ -591,6 +591,7 @@ batchInstances environment owner =
         iiTyVars = tcDerivingTyVars plan,
         iiContext = context,
         iiHead = tcDerivingHeadTypes plan,
+        iiHeadSynonyms = [],
         iiIncoherent = False
       }
   | (index, plan) <- zip [0 :: Int ..] (concatMap snd (MonoidMap.toList (derivingEnvPlans environment))),
