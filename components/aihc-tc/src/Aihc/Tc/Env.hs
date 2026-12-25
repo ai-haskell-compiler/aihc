@@ -609,6 +609,12 @@ data InstanceInfo = InstanceInfo
     iiContext :: [Pred],
     -- | Instance head types.
     iiHead :: [TcType],
+    -- | For each head argument, the type synonym that the source gives as the
+    -- full argument, as @String@ in @instance C String@. The head types have
+    -- no synonyms. Only the @reify@ of Template Haskell reads this field, as
+    -- it gives the head as the source writes it. The list is empty if no
+    -- argument is a synonym.
+    iiHeadSynonyms :: ![Maybe TyCon],
     -- | Whether the instance has the @INCOHERENT@ pragma. An incoherent
     -- instance does not stop the selection of another instance.
     iiIncoherent :: !Bool
