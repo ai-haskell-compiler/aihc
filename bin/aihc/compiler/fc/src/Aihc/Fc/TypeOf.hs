@@ -901,7 +901,7 @@ applyFamilyEquations env equations source = snd <$> select equations
         (sourceHead, sourceArguments) <- spine [] source,
         patternHead == sourceHead,
         length patternArguments == length sourceArguments,
-        couldUnifyAll patternArguments sourceArguments = do
+        couldUnifyAll (axiomBinders equation) patternArguments sourceArguments = do
           selected@(later, _) <- select rest
           -- A later equation can pass an earlier equation when the two are
           -- compatible, as in GHC: their left sides do not unify, or both
@@ -982,8 +982,8 @@ applyFamilyEquations env equations source = snd <$> select equations
         _ -> first == second
     -- A pattern variable that occurs more than once, as @d@ in @d / d@,
     -- binds types that must unify with each other.
-    couldUnifyAll patterns targets =
-      case concat <$> zipWithM bindings patterns targets of
+    couldUnifyAll binders patterns targets =
+      case concat <$> zipWithM (bindings (extendBinders env binders)) patterns targets of
         Nothing -> False
         Just bound ->
           all
@@ -993,8 +993,16 @@ applyFamilyEquations env equations source = snd <$> select equations
     picks values = case values of
       [] -> []
       value : rest -> (value, rest) : picks rest
-    bindings patternType target =
+    -- The types that the variables of a pattern bind when it unifies with
+    -- a target.
+    --
+    -- Types of different kinds do not unify, as in GHC. The equation @W s
+    -- (t (E s)) = ...@ with @t : (Type -> Type) -> Type@ is apart from @W s
+    -- [a]@, thus it does not block the equation for @W s [a]@.
+    bindings patternEnv patternType target =
       case (patternType, target) of
+        (TyVar _, _) | kindsApart patternEnv patternType target -> Nothing
+        (_, TyVar _) | kindsApart patternEnv patternType target -> Nothing
         (TyVar name, _) -> Just [(name, target)]
         (_, TyVar _) -> Just []
         (_, _) | isFamilyApplication target -> Just []
@@ -1006,10 +1014,15 @@ applyFamilyEquations env equations source = snd <$> select equations
         (TyApp (TyVar _) _, TyApp targetFunction _)
           | takesKindArgument targetFunction -> Nothing
         (TyApp function argument, TyApp targetFunction targetArgument) ->
-          (<>) <$> bindings function targetFunction <*> bindings argument targetArgument
+          (<>) <$> bindings patternEnv function targetFunction <*> bindings patternEnv argument targetArgument
         (TyFun _ _ argument result, TyFun _ _ targetArgument targetResult) ->
-          (<>) <$> bindings argument targetArgument <*> bindings result targetResult
+          (<>) <$> bindings patternEnv argument targetArgument <*> bindings patternEnv result targetResult
         _ -> Nothing
+    kindsApart patternEnv patternType target =
+      case (typeOf patternEnv patternType, typeOf env target) of
+        (Just patternKind, Just targetKind) ->
+          not (typesCouldUnify (headerKindArrows env (reduceSynonyms env patternKind)) (headerKindArrows env (reduceSynonyms env targetKind)))
+        _ -> False
     -- Whether two types that one pattern variable binds could become equal.
     typesCouldUnify left right
       | open left || open right = True
@@ -1024,6 +1037,7 @@ applyFamilyEquations env equations source = snd <$> select equations
             _ -> left == right
     open ty = case ty of
       TyVar _ -> True
+      TyForAll {} -> True
       _ -> isFamilyApplication ty
     takesKindArgument function =
       case reduceType env <$> typeOf env function of
@@ -1259,12 +1273,16 @@ matchBinderKinds env binders = go (length binders)
       case Map.lookup (binderName binder) substitution of
         Just (Just actual)
           | Just actualKind <- typeOf env actual ->
-              matchAxiomTypes env substitution (reduceSynonyms env (binderType binder)) (asArrows (reduceSynonyms env actualKind))
+              matchAxiomKinds env substitution (reduceSynonyms env (binderType binder)) (headerKindArrows env (reduceSynonyms env actualKind))
         _ -> Just substitution
-    -- A header binds every parameter with a quantifier, so a partial
-    -- application has a kind like @forall (a : k). Type@. When the
-    -- quantified variable is not used, this kind is @k -> Type@
-    -- ('kindFunctionsEqual'), which is the form the axioms use.
+
+-- | A header binds every parameter with a quantifier, so a partial
+-- application has a kind like @forall (a : k). Type@. When the quantified
+-- variable is not used, this kind is @k -> Type@ ('kindFunctionsEqual'),
+-- which is the form the axioms use.
+headerKindArrows :: TypeEnv -> Type -> Type
+headerKindArrows env = asArrows
+  where
     asArrows kind =
       case kind of
         TyForAll quantified body
@@ -1279,10 +1297,24 @@ matchBinderKinds env binders = go (length binders)
 
 -- | Match an axiom left-hand side against a type. The substitution holds
 -- the axiom binders; a bound binder must match an equal type again.
+--
+-- Kinds are erased, thus local evidence can make two kinds equal
+-- ('kindsEqual'). A binder that an equation names in two kind arguments can
+-- match two such kinds. With @HeadLoT \@k \@ks ('(:&&:) \@k \@ks a as) = a@,
+-- a match on @as ~ (:&&:) \@Type \@k0 a as1@ gives @HeadLoT \@Type \@tys
+-- ((:&&:) \@Type \@k0 a as1)@ and the evidence @tys ~ k0@.
 matchAxiomTypes :: TypeEnv -> Map Name (Maybe Type) -> Type -> Type -> Maybe (Map Name (Maybe Type))
-matchAxiomTypes env = matchTypes
+matchAxiomTypes = matchAxiomWith False
+
+-- | 'matchAxiomTypes' for the kind of an axiom binder.
+matchAxiomKinds :: TypeEnv -> Map Name (Maybe Type) -> Type -> Type -> Maybe (Map Name (Maybe Type))
+matchAxiomKinds = matchAxiomWith True
+
+matchAxiomWith :: Bool -> TypeEnv -> Map Name (Maybe Type) -> Type -> Type -> Maybe (Map Name (Maybe Type))
+matchAxiomWith inKind env = matchTypes inKind
   where
-    matchTypes substitution patternType actualType =
+    -- The flag says whether the types are in a kind argument.
+    matchTypes isKind substitution patternType actualType =
       case patternType of
         TyVar name
           | Just current <- Map.lookup name substitution ->
@@ -1290,6 +1322,7 @@ matchAxiomTypes env = matchTypes
                 Nothing -> Just (Map.insert name (Just actualType) substitution)
                 Just previous
                   | typesEqual env previous actualType -> Just substitution
+                  | isKind, kindsEqual withoutFamilies previous actualType -> Just substitution
                   | otherwise -> Nothing
         TyVar name ->
           case actualType of
@@ -1309,26 +1342,39 @@ matchAxiomTypes env = matchTypes
           case actualType of
             TyApp actualFunction actualArgument
               | not (splitsFamilyApplication patternType actualType) ->
-                  matchTypes substitution function actualFunction
-                    >>= \next -> matchTypes next argument actualArgument
+                  matchTypes isKind substitution function actualFunction
+                    >>= \next -> matchTypes (isKind || takesKind function) next argument actualArgument
             _ -> Nothing
         TyFun r1 r2 argument result ->
           case actualType of
             TyFun actualR1 actualR2 actualArgument actualResult ->
-              matchTypes substitution r1 actualR1
+              matchTypes isKind substitution r1 actualR1
                 >>= \s1 ->
-                  matchTypes s1 r2 actualR2
+                  matchTypes isKind s1 r2 actualR2
                     >>= \s2 ->
-                      matchTypes s2 argument actualArgument
-                        >>= \s3 -> matchTypes s3 result actualResult
+                      matchTypes isKind s2 argument actualArgument
+                        >>= \s3 -> matchTypes isKind s3 result actualResult
             _ -> Nothing
         TyForAll {} -> Nothing
         TyEq left right ->
           case actualType of
             TyEq actualLeft actualRight ->
-              matchTypes substitution left actualLeft
-                >>= \next -> matchTypes next right actualRight
+              matchTypes isKind substitution left actualLeft
+                >>= \next -> matchTypes isKind next right actualRight
             _ -> Nothing
+
+    -- The evidence can have a family application. A reduction of it would
+    -- match an equation here again, and the match would not stop.
+    withoutFamilies = env {teFamilyAxioms = Map.empty}
+
+    -- Whether the next argument of a constructor application is a kind.
+    takesKind function =
+      case typeHead function of
+        Just name
+          | Just header <- lookupTypeHeader env name ->
+              let count = length (typeArguments function)
+               in or (drop count (dependentArgumentPositions header (count + 1)))
+        _ -> False
 
     -- A family application is equal to the type that it reduces to. It is
     -- not an application of its head. Thus the pattern @f x@ of @Defined (f
