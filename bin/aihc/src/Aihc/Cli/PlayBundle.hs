@@ -274,6 +274,7 @@ loadBundle bytes =
                       iiTyVars = iiTyVars decoded,
                       iiContext = iiContext decoded,
                       iiHead = iiHead decoded,
+                      iiHeadSynonyms = iiHeadSynonyms decoded,
                       iiIncoherent = iiIncoherent decoded
                     }
                 )

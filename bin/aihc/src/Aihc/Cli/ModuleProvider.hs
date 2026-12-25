@@ -57,6 +57,7 @@ import Control.Monad (forM, unless)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.List (nub)
+import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
@@ -112,6 +113,11 @@ data TypedModuleFacts = TypedModuleFacts
     -- | The module with its package, and the facts of each module that
     -- its facts can refer to.
     typedModuleReach :: !ModuleReach,
+    -- | The facts of the modules that the module and the modules below it
+    -- see only through a SOURCE import. The facts of the reach can refer to
+    -- the types of these modules. The field is lazy, because most of the
+    -- modules do not need it.
+    typedModuleBootFacts :: Map ModuleOrigin TcInterface,
     -- | The digests of the facts of the unit of the module and of each unit
     -- below it.
     typedModuleTypeDigests :: !TypeDigests,
@@ -409,12 +415,19 @@ newModuleProvider indexOf cache locator dependencies = do
                 (,) (sibling, identity) . moduleFacts . typeArtifactInterface <$> moduleArtifact directory sibling
               imports <- forM (typeArtifactImports artifact) $ \(importIdentity, importName) -> do
                 importSource <- locate importIdentity
-                typedModuleReach <$> typedAt importIdentity importSource importName
+                typedAt importIdentity importSource importName
+              -- A module of a SOURCE import can be above this module. Thus
+              -- take its facts and not its reach. The package is complete, so
+              -- the artifact of the real module is there.
+              boots <- forM (typeArtifactBoots artifact) $ \boot -> do
+                bootInterface <- unsafeInterleaveIO (typeArtifactInterface <$> moduleArtifact directory boot)
+                pure ((boot, identity), bootInterface)
               let providers = Set.fromList (Map.findWithDefault [] name (typeArtifactInstanceProviders facts))
                   interface = typeArtifactInterface artifact
                   origin = (name, identity)
-                  reach = moduleReach origin ((origin, moduleFacts interface) : siblings) imports
-              evaluate (force (TypedModuleFacts interface reach (moduleTypeDigests digests) providers True))
+                  reach = moduleReach origin ((origin, moduleFacts interface) : siblings) (map typedModuleReach imports)
+                  bootFacts = LazyMap.unions (LazyMap.fromList boots : map typedModuleBootFacts imports)
+              evaluate (force (TypedModuleFacts interface reach bootFacts (moduleTypeDigests digests) providers True))
       -- Many units of a package see the same providers.
       instanceFacts providers = instanceMemo providers $ do
         let byPackage = Map.fromListWith (<>) [(packageId', [name]) | (packageId', name) <- Set.toList providers]
@@ -469,5 +482,6 @@ moduleNameDirectory = foldl (</>) "" . map T.unpack . T.splitOn "."
 
 instance NFData TypedModuleFacts where
   -- Each interface of the reach is in normal form when the reach gets it.
-  rnf (TypedModuleFacts interface reach typeDigests providers success) =
+  -- The boot facts stay lazy.
+  rnf (TypedModuleFacts interface reach _ typeDigests providers success) =
     rnf interface `seq` rnf (reachOrigin reach) `seq` typeDigests `seq` rnf providers `seq` rnf success

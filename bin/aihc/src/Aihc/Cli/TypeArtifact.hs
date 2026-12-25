@@ -83,6 +83,10 @@ data TypeArtifact = TypeArtifact
     -- module imports, each with its package. The facts of this module can
     -- refer to the facts of these modules and of the modules below them.
     typeArtifactImports :: ![(PackageId, Text)],
+    -- | The modules of this package that the module group imports only with
+    -- a SOURCE pragma, also through a boot file. The facts of this module
+    -- can refer to their types, but they are not below this module.
+    typeArtifactBoots :: ![Text],
     -- | The other modules of the module group of this module.
     typeArtifactSiblings :: ![Text],
     -- | The first unique of the facts. Each module group has its own
@@ -106,11 +110,12 @@ data PartTable = PartTable
 encodeTypeArtifactParts :: TypeArtifact -> (BL.ByteString, BL.ByteString)
 encodeTypeArtifactParts artifact =
   ( Builder.toLazyByteString $
-      cborArray 8
+      cborArray 9
         <> cborText "aihc-type"
         <> cborText (typeArtifactModuleName artifact)
         <> encodeList encodeModuleProviders (Map.toAscList (typeArtifactInstanceProviders artifact))
         <> encodeList encodeProvider (typeArtifactImports artifact)
+        <> encodeList cborText (typeArtifactBoots artifact)
         <> encodeList cborText (typeArtifactSiblings artifact)
         <> cborInt (typeArtifactUniqueBase artifact)
         <> Builder.lazyByteString interfaceBytes,
@@ -158,18 +163,19 @@ decodeTypeArtifact bytes =
 
 getArtifact :: Get.Get TypeArtifact
 getArtifact = do
-  expectArray 8
+  expectArray 9
   expectText "aihc-type"
   typeArtifactModuleName <- getText
   typeArtifactInstanceProviders <- Map.fromList <$!> getList getModuleProviders
   typeArtifactImports <- getList getProvider
+  typeArtifactBoots <- getList getText
   typeArtifactSiblings <- getList getText
   typeArtifactUniqueBase <- getInt
   tyCons <- getList getTyConDefinition
   let tyConTable = listArray (0, length tyCons - 1) tyCons
   interfaceBytes <- Get.getRemainingLazyByteString
   typeArtifactInterface <- either fail pure (runInterface typeArtifactUniqueBase tyConTable interfaceBytes)
-  pure TypeArtifact {typeArtifactModuleName, typeArtifactInstanceProviders, typeArtifactImports, typeArtifactSiblings, typeArtifactUniqueBase, typeArtifactInterface}
+  pure TypeArtifact {typeArtifactModuleName, typeArtifactInstanceProviders, typeArtifactImports, typeArtifactBoots, typeArtifactSiblings, typeArtifactUniqueBase, typeArtifactInterface}
   where
     getModuleProviders = expectArray 2 >> ((,) <$!> getText <*!> getList getProvider)
     getProvider = expectArray 2 >> ((,) <$!> getPackageId <*!> getText)
@@ -906,7 +912,7 @@ getClassInfo table = do
 
 putInstanceInfo :: PartIndex -> InstanceInfo -> Builder.Builder
 putInstanceInfo table info =
-  cborArray 8
+  cborArray 9
     <> putTyCon table (iiClass info)
     <> cborText (iiDictName info)
     <> putTextOrigin (iiDictOrigin info)
@@ -914,11 +920,12 @@ putInstanceInfo table info =
     <> encodeList (putTyVar table) (iiTyVars info)
     <> encodeList (putPred table) (iiContext info)
     <> encodeList (putType table) (iiHead info)
+    <> encodeList (putMaybe (putTyCon table)) (iiHeadSynonyms info)
     <> putBool (iiIncoherent info)
 
 getInstanceInfo :: PartTable -> Get.Get InstanceInfo
 getInstanceInfo table = do
-  expectArray 8
+  expectArray 9
   iiClass <- getTyCon table
   iiDictName <- getText
   iiDictOrigin <- getTextOrigin
@@ -926,8 +933,9 @@ getInstanceInfo table = do
   iiTyVars <- getList (getTyVar table)
   iiContext <- getList (getPred table)
   iiHead <- getList (getType table)
+  iiHeadSynonyms <- getList (getMaybe (getTyCon table))
   iiIncoherent <- getBool
-  pure InstanceInfo {iiClass, iiDictName, iiDictOrigin, iiDictType, iiTyVars, iiContext, iiHead, iiIncoherent}
+  pure InstanceInfo {iiClass, iiDictName, iiDictOrigin, iiDictType, iiTyVars, iiContext, iiHead, iiHeadSynonyms, iiIncoherent}
 
 putDataFamilyInstanceInfo :: PartIndex -> DataFamilyInstanceInfo -> Builder.Builder
 putDataFamilyInstanceInfo table info =

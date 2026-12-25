@@ -77,6 +77,8 @@ expected: |-
                 $wgo (prim +# x{1} lit (1#cIntRep) :: tInt#) x{2} ys
             }
       } in
-      cI# ($wgo y y{1} z)
+      let field : tInt# =
+        $wgo y y{1} z;
+      cI# field
 status: pass
 reason: The bang pattern evaluates the cursor with a case, and a later case takes apart the binder of that case. The binder is the same value, so the worker takes the fields of the cursor.

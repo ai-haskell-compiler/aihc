@@ -382,6 +382,7 @@ import Aihc.Th.Run (foreignFilesFromTree, foreignFilesTree)
 import Aihc.Th.Splices (PackageFile (..), RunSplice, SpliceRequest (..), expandSplices, moduleHasTypedSplice, moduleSplices, spliceForeignPath, spliceNameLookup, spliceResultsPath)
 import Aihc.Th.Wire (decodeTree, encodeTree)
 import Aihc.Th.Walk (gmapQ)
+import Aihc.Util.Occurrences qualified as Occurrences
 import Aihc.Wasm.Lir qualified as Wasm
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (async, mapConcurrently, wait)
@@ -404,6 +405,7 @@ import Data.List (dropWhileEnd, find, foldl', intercalate, isPrefixOf, isSuffixO
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
+import Data.Monoid (Sum)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Ord (Down (..))
@@ -419,6 +421,7 @@ import Data.Word (Word64)
 import GHC.Generics (Generic)
 import GHC.IO.Exception (IOException (..))
 import GHC.Profiling.Eras (getUserEra, incrementUserEra)
+import Numeric.Natural (Natural)
 import Prettyprinter (defaultLayoutOptions, layoutPretty)
 import Prettyprinter.Render.String (renderString)
 import System.Directory (XdgDirectory (XdgCache), canonicalizePath, copyFile, createDirectory, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable, findExecutablesInDirectories, getFileSize, getXdgDirectory, listDirectory, makeAbsolute, removeDirectoryRecursive, removeFile, renameDirectory)
@@ -2690,6 +2693,7 @@ graphPackageSource package code outputRoot unitsVar =
           TypedModuleFacts
             { typedModuleInterface = fromMaybe emptyTcInterface (lookup package (byModuleLookupName name (unitFactsTypes facts))),
               typedModuleReach = fromMaybe (moduleReach (name, packageId package) [] []) (lookup package (byModuleLookupName name (unitFactsReach facts))),
+              typedModuleBootFacts = unitFactsBootFacts facts,
               typedModuleTypeDigests = typeUnitDigests result,
               typedModuleInstanceProviders = unitFactsInstanceProviders facts,
               typedModuleSuccess = typeUnitSuccess result
@@ -5141,16 +5145,17 @@ sourceDependencies source =
     withoutBootImports sourceImports imports =
       [ dependency
       | dependency@(qualifier, name) <- imports,
-        not (isNothing qualifier && name `Set.member` onlySourceImports sourceImports imports && name `Set.member` booted)
+        not (isNothing qualifier && name `Set.member` booted && MonoidMap.nullKey name (nonSourceImportCounts sourceImports imports))
       ]
-    -- The names that the module imports only with a SOURCE pragma. The
-    -- list of all imports also has each SOURCE import.
-    onlySourceImports sourceImports imports =
-      Map.keysSet . Map.filter (<= 0) $
-        Map.unionWith
-          (+)
-          (Map.fromListWith (+) [(name, 1 :: Int) | (_, name) <- imports])
-          (Map.fromListWith (+) [(name, -1) | name <- sourceImports])
+    -- The number of times that the module imports each name without a SOURCE
+    -- pragma. The list of all imports also has each SOURCE import.
+    nonSourceImportCounts ::
+      [Text] -> [(Maybe Text, Text)] -> MonoidMap Text (Sum Natural)
+    nonSourceImportCounts sourceImports imports =
+      allCounts `MonoidMap.monus` sourceCounts
+      where
+        allCounts = Occurrences.count (map snd imports)
+        sourceCounts = Occurrences.count sourceImports
 
 -- | The names of the imports of a module that can name a module of the
 -- package itself. The argument is the name of the package.
@@ -5782,6 +5787,7 @@ unitExactTypedFacts context runtimes keys = do
               TypedModuleFacts
                 { typedModuleInterface = interface,
                   typedModuleReach = reach,
+                  typedModuleBootFacts = unitFactsBootFacts unitFacts,
                   typedModuleTypeDigests = typeUnitDigests result,
                   typedModuleInstanceProviders = unitFactsInstanceProviders unitFacts,
                   typedModuleSuccess = typeUnitSuccess result
@@ -6185,7 +6191,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             -- checked yet.
             -- The modules of this unit are not in them: the unit checks their
             -- real facts.
-            inheritedBoots = Map.withoutKeys (Map.unions (map unitFactsBootFacts dependencyFacts)) (Set.fromList (map ownOrigin unitNames))
+            inheritedBoots = Map.withoutKeys (Map.unions (map unitFactsBootFacts dependencyFacts <> map (typedModuleBootFacts . snd) (externalTyped <> exactTyped))) (Set.fromList (map ownOrigin unitNames))
             factsBelow = factEnvWithBoots inheritedBoots importedFacts
             -- The boot facts that the units above see. The modules of this unit
             -- have their real facts from here.
@@ -6297,7 +6303,8 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                     ioError (userError ("The second check of the unit failed: " <> T.unpack (unitLabel unit) <> "\n" <> unlines [renderTypeErrorKind (diagKind diagnostic) | Located _ diagnostic <- diagnostics, diagSeverity diagnostic == TcError]))
                   pure (unitStampTypes recorded)
                 | success -> do
-                  let writeArtifacts pathOf = zipWithM (writeTypeArtifact uniqueBase ((storePath </>) . pathOf) importedOrigins unitNames) sources
+                  let bootNames = [name | (name, _) <- Map.keys unitBootFacts, name `notElem` unitNames]
+                      writeArtifacts pathOf = zipWithM (writeTypeArtifact uniqueBase ((storePath </>) . pathOf) importedOrigins bootNames unitNames) sources
                   publicHashes <- writeArtifacts typePath unitTypes
                   privateHashes <- writeArtifacts privatePath [Map.findWithDefault emptyTcInterface name privateInterfaces | name <- unitNames]
                   forM_ unitNames $ \name -> verbose ("Write type interface: " <> T.unpack name)
@@ -6308,7 +6315,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   -- The artifact names the providers of each module of the unit,
                   -- so a consumer finds the facts the module sees without the
                   -- closure in memory.
-                  let (factsBytes, _) = encodeTypeArtifactParts (TypeArtifact "$unit" (Map.fromList [(name, Set.toAscList instanceProviders) | name <- unitNames]) [] [] uniqueBase ownInstanceInterface)
+                  let (factsBytes, _) = encodeTypeArtifactParts (TypeArtifact "$unit" (Map.fromList [(name, Set.toAscList instanceProviders) | name <- unitNames]) [] [] [] uniqueBase ownInstanceInterface)
                   createDirectoryIfMissing True (takeDirectory (storePath </> factsPath))
                   BL.writeFile (storePath </> factsPath) factsBytes
                   -- The file holds each warning, and it does not depend on the
@@ -9295,11 +9302,11 @@ addReferencedFacts extraRoots extraTerms complete = go
 
 -- | Write the type artifact of a module and return the digest of the
 -- facts inside it.
-writeTypeArtifact :: Int -> (SourceModule -> FilePath) -> [(PackageId, Text)] -> [Text] -> SourceModule -> TcInterface -> IO Text
-writeTypeArtifact uniqueBase artifactPath imports unitNames source interface = do
+writeTypeArtifact :: Int -> (SourceModule -> FilePath) -> [(PackageId, Text)] -> [Text] -> [Text] -> SourceModule -> TcInterface -> IO Text
+writeTypeArtifact uniqueBase artifactPath imports boots unitNames source interface = do
   let path = artifactPath source
       name = sourceModuleName source
-      (artifactBytes, digestBytes) = encodeTypeArtifactParts (TypeArtifact name Map.empty imports (filter (/= name) unitNames) uniqueBase interface)
+      (artifactBytes, digestBytes) = encodeTypeArtifactParts (TypeArtifact name Map.empty imports boots (filter (/= name) unitNames) uniqueBase interface)
   createDirectoryIfMissing True (takeDirectory path)
   BL.writeFile path artifactBytes
   pure (T.pack (stableHash [BL.toStrict digestBytes]))
