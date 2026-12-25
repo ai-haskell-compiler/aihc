@@ -23,6 +23,8 @@ module Aihc.Resolve.Monad
     withPushedSpan,
     freshLocal,
     withResetLocalSupply,
+    withHeadTypeVariables,
+    isHeadTypeVariable,
     inExpressionQuote,
     withExpressionQuote,
     withStaticOperand,
@@ -59,6 +61,10 @@ data ResolveEnv = ResolveEnv
     envModuleScope :: !Scope,
     envModuleInfo :: !ModuleInfo,
     envSpan :: !(Maybe SourceSpan),
+    -- | The type variables of the head of the class or the instance that
+    -- the resolver is in. A term can name such a variable as a required
+    -- type argument.
+    envHeadTypeVariables :: !(Set.Set Text),
     -- | Whether the resolver is in the body of an expression quote, and not
     -- in a splice in that body.
     envInExpressionQuote :: !Bool,
@@ -86,6 +92,7 @@ data ModuleInfo = ModuleInfo
     moduleInfoOverloadedStrings :: !Bool,
     moduleInfoOverloadedLists :: !Bool,
     moduleInfoLexicalNegation :: !Bool,
+    moduleInfoRequiredTypeArguments :: !Bool,
     moduleInfoListTuplePuns :: !Bool,
     moduleInfoExplicitPreludeImport :: !Bool,
     moduleInfoBuiltins :: !Builtins,
@@ -161,7 +168,7 @@ runResolveM scope moduleInfo nextLocal action =
 -- order, and the resolved declarations of each local group.
 runResolveMWithWarnings :: Scope -> ModuleInfo -> Int -> ResolveM a -> (Int, [ResolveError], [ResolveWarning], [[R.Decl]], a)
 runResolveMWithWarnings scope moduleInfo nextLocal action =
-  let initialEnv = ResolveEnv {envScope = scope, envModuleScope = scope, envModuleInfo = moduleInfo, envSpan = Nothing, envInExpressionQuote = False, envStaticOuterLocals = Set.empty, envOpenGroupLocals = Set.empty, envProcScope = Nothing, envArrowTails = []}
+  let initialEnv = ResolveEnv {envScope = scope, envModuleScope = scope, envModuleInfo = moduleInfo, envSpan = Nothing, envHeadTypeVariables = Set.empty, envInExpressionQuote = False, envStaticOuterLocals = Set.empty, envOpenGroupLocals = Set.empty, envProcScope = Nothing, envArrowTails = []}
       initialState = ResolveState {stateNextLocal = nextLocal, stateErrors = [], stateWarnings = [], stateLocalGroups = [], stateClosedLocals = Set.empty, statePendingStaticUses = []}
       (result, finalState) =
         case unResolveM action initialEnv initialState of
@@ -288,6 +295,16 @@ currentSpan = asks envSpan
 -- a splice in that body.
 inExpressionQuote :: ResolveM Bool
 inExpressionQuote = asks envInExpressionQuote
+
+-- | Resolve the items of a class or an instance whose head has the given
+-- type variables.
+withHeadTypeVariables :: Set.Set Text -> ResolveM a -> ResolveM a
+withHeadTypeVariables variables = local (\env -> env {envHeadTypeVariables = variables})
+
+-- | Whether the head of the class or the instance that the resolver is in
+-- has the type variable.
+isHeadTypeVariable :: Text -> ResolveM Bool
+isHeadTypeVariable name = asks (Set.member name . envHeadTypeVariables)
 
 -- | Resolve the body of an expression quote (with 'True'), or a splice in
 -- that body (with 'False').

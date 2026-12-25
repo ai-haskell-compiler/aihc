@@ -17,7 +17,7 @@ module Aihc.Tc.Monad
     TcState (..),
     TcTables (..),
     TcDeclarations (..),
-    RequiredTypeArgument (..),
+    lookupRequiredTypeArguments,
     getTcState,
     getsTcState,
     putTcState,
@@ -285,10 +285,10 @@ import Aihc.Resolve (ModuleSource, PackageId (..), ResolutionNamespace (..), Res
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
 import Aihc.Tc.Constraint (Ct, TcLevel (..))
 import Aihc.Tc.Deriving.References (DerivingReferences)
-import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvAfter, instanceEnvForClass, instanceEnvForClassArguments, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
+import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RequiredTypeArgument, RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvAfter, instanceEnvForClass, instanceEnvForClassArguments, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
 import Aihc.Tc.Evidence
-import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvInstanceCount, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
+import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvInstanceCount, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvRequiredTypeArguments, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
 import Aihc.Tc.Solve.ProofGraph (Components, ProofGraph)
 import Aihc.Tc.Syntax (Name (..), SourceSpan, TupleFlavor (..), UnqualifiedName (..), binderResolved, nameText, resolvedNameOrigin, termResolved, typeResolved, unqualifiedNameText)
 import Aihc.Tc.TypeScheme (equivalentTypeSchemes)
@@ -907,18 +907,6 @@ data TcTables = TcTables
     -- | The equalities of the givens that the solver found before in the
     -- current declaration. See 'lookupGivenEqualities'.
     tcsGivenEqualities :: !(Map (Exact [Pred]) [(TcType, TcType, Coercion)])
-  }
-  deriving (Show)
-
--- | A required type argument of a function. In @f :: forall k. forall (a ::
--- k) -> a -> Int@, the variable @a@ takes the value argument 0, and it is
--- the type argument 1.
-data RequiredTypeArgument = RequiredTypeArgument
-  { -- | The position between the value arguments.
-    requiredArgumentPosition :: !Int,
-    -- | The position between the type arguments that a visible type
-    -- application can give.
-    requiredArgumentTypeIndex :: !Int
   }
   deriving (Show)
 
@@ -2212,6 +2200,13 @@ recordPatSynHeads = getsDeclarations $ \state ->
             not (null (psiFields info))
           ]
    in Map.elems (Map.union (tcsDeclaredRecordPatSyns state) imported)
+
+-- | The required type arguments of a function that the module group
+-- declares or imports.
+lookupRequiredTypeArguments :: Entity -> TcM [RequiredTypeArgument]
+lookupRequiredTypeArguments key =
+  getsDeclarations $ \state ->
+    fromMaybe [] (Map.lookup key (tcsRequiredTypeArguments state) <|> factEnvRequiredTypeArguments key (tcsFacts state))
 
 lookupPatSyn :: Entity -> TcM (Maybe PatSynInfo)
 lookupPatSyn key =

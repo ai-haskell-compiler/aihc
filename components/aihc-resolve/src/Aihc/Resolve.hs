@@ -601,6 +601,7 @@ moduleInfo wired extensions modu =
       moduleInfoOverloadedStrings = OverloadedStrings `elem` extensions,
       moduleInfoOverloadedLists = OverloadedLists `elem` extensions,
       moduleInfoLexicalNegation = LexicalNegation `elem` extensions,
+      moduleInfoRequiredTypeArguments = RequiredTypeArguments `elem` extensions,
       moduleInfoListTuplePuns = ListTuplePuns `elem` extensions,
       moduleInfoExplicitPreludeImport =
         any ((== "Prelude") . importDeclModule) (moduleImports modu),
@@ -1144,7 +1145,8 @@ resolveClassDecl classDecl = do
          in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
   head' <- resolveBinderHeadKinds resolveHeadName (classDeclHead classDecl)
   context' <- traverse (mapM resolveType) (classDeclContext classDecl)
-  items' <- mapM resolveClassDeclItem (classDeclItems classDecl)
+  let headVariables = Set.fromList (map tyVarBinderName (binderHeadParams (classDeclHead classDecl)))
+  items' <- withHeadTypeVariables headVariables (mapM resolveClassDeclItem (classDeclItems classDecl))
   pure
     R.ClassDecl
       { R.classDeclContext = context',
@@ -1185,7 +1187,9 @@ resolveInstanceDecl instanceDecl = do
     extendScope forallScope $ do
       context' <- mapM resolveType (instanceDeclContext instanceDecl)
       head' <- resolveType (instanceDeclHead instanceDecl)
-      items' <- mapM (resolveInstanceDeclItem (instanceHeadClass head')) (instanceDeclItems instanceDecl)
+      items' <-
+        withHeadTypeVariables (typeVariablesOf (instanceDeclHead instanceDecl)) $
+          mapM (resolveInstanceDeclItem (instanceHeadClass head')) (instanceDeclItems instanceDecl)
       pure (context', head', items')
   noMethodError <- noMethodBindingErrorName
   pure
@@ -1473,6 +1477,61 @@ resolveGuardQualifier qualifier =
         pure (unionScope localScope scope, wrap (R.GuardLet decls'))
       GuardSourceSpan _ _ -> pure (scope, fromParserGuardQualifier qualifier)
 
+-- | The type variables in the head of an instance.
+typeVariablesOf :: Type -> Set.Set Text
+typeVariablesOf ty =
+  case ty of
+    TSourceSpan _ inner -> typeVariablesOf inner
+    TVar name -> Set.singleton (unqualifiedNameOccurrence name)
+    TImplicitParam _ inner -> typeVariablesOf inner
+    TForall telescope inner -> typeVariablesOf inner `Set.difference` Set.fromList (map tyVarBinderName (forallTelescopeBinders telescope))
+    TApp function argument -> typeVariablesOf function <> typeVariablesOf argument
+    TTypeApp function argument -> typeVariablesOf function <> typeVariablesOf argument
+    TInfix left _ _ right -> typeVariablesOf left <> typeVariablesOf right
+    TFun arrow argument result -> arrowVariables arrow <> typeVariablesOf argument <> typeVariablesOf result
+    TTuple _ _ elements -> foldMap typeVariablesOf elements
+    TUnboxedSum elements -> foldMap typeVariablesOf elements
+    TList _ elements -> foldMap typeVariablesOf elements
+    TParen inner -> typeVariablesOf inner
+    TKindSig inner kind -> typeVariablesOf inner <> typeVariablesOf kind
+    TContext context inner -> foldMap typeVariablesOf context <> typeVariablesOf inner
+    TCon {} -> Set.empty
+    TBuiltinCon {} -> Set.empty
+    TTypeLit {} -> Set.empty
+    TStar {} -> Set.empty
+    TQuasiQuote {} -> Set.empty
+    TSplice {} -> Set.empty
+    TWildcard -> Set.empty
+  where
+    arrowVariables arrow =
+      case arrow of
+        ArrowExplicit multiplicity -> typeVariablesOf multiplicity
+        _ -> Set.empty
+
+-- | The type that a name in an expression gives, when no term has the name.
+-- Only the extension @RequiredTypeArguments@ permits this. The type is a type
+-- constructor or a type variable. The variable comes from a signature with a
+-- @forall@, or from the head of a class or an instance.
+termAsType :: Scope -> Name -> ResolveM (Maybe Type)
+termAsType scope name = do
+  info <- currentModuleInfo
+  inHead <- isHeadTypeVariable rendered
+  pure $
+    case resolveTypeName scope name of
+      _ | not (moduleInfoRequiredTypeArguments info) -> Nothing
+      Found _ | nameType name == NameConId -> Just (TCon name Unpromoted)
+      found
+        | isNothing (nameQualifier name),
+          inHead || isLocal found ->
+            Just (TVar (mkUnqualifiedName (nameType name) rendered))
+      _ -> Nothing
+  where
+    rendered = nameOccurrence name
+    isLocal found =
+      case found of
+        Found EntityLocal {} -> True
+        _ -> False
+
 resolveExpr :: Expr -> ResolveM R.Expr
 resolveExpr expr =
   case expr of
@@ -1489,6 +1548,13 @@ resolveExpr expr =
           | inQuote,
             isNothing (nameQualifier name) ->
               pure (fromParserExpr expr)
+        NotFound _ -> do
+          termType <- termAsType scope name
+          case termType of
+            -- The name is a part of a required type argument. The syntax
+            -- @f a@ is then the same as @f (type a)@.
+            Just ty -> R.ETypeSyntax TypeSyntaxExplicitNamespace <$> resolveType ty
+            Nothing -> R.EVar <$> resolveTermUse name
         _ -> R.EVar <$> resolveTermUse name
     -- An implicit parameter has no lexical binder. The type checker
     -- connects the use to a binding through constraint solving.

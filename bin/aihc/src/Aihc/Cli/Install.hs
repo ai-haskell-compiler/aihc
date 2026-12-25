@@ -9095,6 +9095,7 @@ moduleTypeInterface kinds supportTerms exports package interface = go
             tcInterfaceTypeFamilyInstanceMap = Map.filter visibleTypeFamilyInstance (tcInterfaceTypeFamilyInstanceMap interface),
             tcInterfacePatSynMap = Map.filterWithKey (\key _ -> visibleTerm key) (tcInterfacePatSynMap interface),
             tcInterfaceForeignImportMap = Map.filterWithKey (\key _ -> visibleTerm key) (tcInterfaceForeignImportMap interface),
+            tcInterfaceRequiredArgumentMap = Map.filterWithKey (\key _ -> visibleTerm key) (tcInterfaceRequiredArgumentMap interface),
             tcInterfaceCompleteSets = Set.filter ((== (packageId package, name)) . completeSetOrigin) (tcInterfaceCompleteSets interface)
           }
       where
