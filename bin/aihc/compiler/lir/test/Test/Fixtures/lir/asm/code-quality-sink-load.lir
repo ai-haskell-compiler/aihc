@@ -1,0 +1,24 @@
+; The two fields are loaded on the path that reads them only.
+func @sink(%node: ptr, %flag: i1) -> i64 {
+entry:
+  %left = load i64 [%node + 8] align 8
+  %right = load i64 [%node + 16] align 8
+  br %flag, both, none
+both:
+  %sum = add i64 %left, %right
+  return %sum
+none:
+  return 0
+}
+
+; Both paths read the field, so the load stays.
+func @stay(%node: ptr, %flag: i1) -> i64 {
+entry:
+  %field = load i64 [%node + 8] align 8
+  br %flag, one, two
+one:
+  %sum = add i64 %field, 1
+  return %sum
+two:
+  return %field
+}
