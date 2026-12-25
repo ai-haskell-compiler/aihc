@@ -43,16 +43,30 @@ runs:
         aws-secret-access-key: ${{ inputs.r2-secret-access-key }}
         private-key: ${{ inputs.nix-cache-private-key }}
 
-    - name: Configure the public read-only cache
-      if: inputs.r2-secret-access-key == '' || inputs.read-only == 'true'
+    # The S3 API of R2 has a price for each read, and the CDN cannot cache
+    # its answers. Thus each job reads through the public URL. A job with
+    # credentials writes to the bucket in the post-build hook, which does
+    # not use the substituters.
+    - name: Read the cache through its public URL
       shell: bash
       run: |
+        set -euo pipefail
         config=/etc/nix/nix.conf
         if [ -f /etc/nix/nix.custom.conf ]; then
           config=/etc/nix/nix.custom.conf
         fi
-        printf '%s\n' \
-          'extra-substituters = https://nix-cache.aihc.app' \
-          'extra-trusted-public-keys = nix-cache:2eICaC37vEBexPk98J0dRt5FzSX7f6hx0vRl9tPaUuM=' |
-          sudo tee -a "$config" >/dev/null
-        sudo systemctl restart nix-daemon || true
+        if sudo grep -q '^extra-substituters = s3://nix-cache' "$config"; then
+          sudo perl -pi -e 's|^extra-substituters = s3://nix-cache.*|extra-substituters = https://nix-cache.aihc.app|' "$config"
+        else
+          printf '%s\n' \
+            'extra-substituters = https://nix-cache.aihc.app' \
+            'extra-trusted-public-keys = nix-cache:2eICaC37vEBexPk98J0dRt5FzSX7f6hx0vRl9tPaUuM=' |
+            sudo tee -a "$config" >/dev/null
+        fi
+        if command -v systemctl >/dev/null 2>&1; then
+          sudo systemctl restart nix-daemon || true
+        else
+          sudo launchctl kickstart -k system/systems.determinate.nix-daemon 2>/dev/null ||
+            sudo launchctl kickstart -k system/org.nixos.nix-daemon ||
+            true
+        fi

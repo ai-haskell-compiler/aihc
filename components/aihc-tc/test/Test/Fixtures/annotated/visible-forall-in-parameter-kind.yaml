@@ -1,0 +1,19 @@
+extensions: [DataKinds, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies, TypeOperators, UndecidableInstances]
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies, TypeOperators, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type)
+  data Fun a b
+  type family Apply (f :: Fun a b -> Type) (x :: a) :: b
+  data N = Z | S N
+  type ElimN :: forall (p :: Fun N Type -> Type) (n :: N) -> Apply p 'Z -> (forall (m :: N) -> Fun (Apply p m) (Apply p ('S m)) -> Type) -> Apply p n
+  type family ElimN p n z s where
+    ElimN p 'Z z s = z
+    ElimN p ('S m) z s = Apply (s m) (ElimN p m z s)
+  type ElimSame :: forall (p :: Fun N Type -> Type) (n :: N) -> (forall (m :: N) -> Apply p m) -> Apply p n
+  type family ElimSame p n f where
+    forall (p :: Fun N Type -> Type) (n :: N) (f :: forall (m :: N) -> Apply p m). ElimSame p n f = f n
+typechecks: [true]
+status: pass
+reason: A type variable of a kind with a visible forall takes a visible argument, and the result kind names this argument.

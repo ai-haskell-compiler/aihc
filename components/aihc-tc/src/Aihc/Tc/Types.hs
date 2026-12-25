@@ -13,6 +13,8 @@ module Aihc.Tc.Types
     Unique (..),
     TyVarId (TyVarId, tvName, tvUnique),
     mkTyVarId,
+    tvVisible,
+    setTyVarVisible,
     tvKind,
     sameTyVar,
     KindedShape (..),
@@ -81,7 +83,8 @@ module Aihc.Tc.Types
     isKindSchemePred,
     typeAbstraction,
     splitKindArgument,
-    isTypeAbstractionKind,
+    typeAbstractionKind,
+    isAbstractionKind,
     TelescopeParam (..),
     kindTelescope,
     telescopeArguments,
@@ -211,39 +214,55 @@ instance NFData Unique where
 -- occurrences of one variable whose kinds differ (a GADT match can refine
 -- the kind of a variable in scope) are two values. Code that asks whether
 -- two occurrences are the same variable uses 'sameTyVar'.
-data TyVarId = TyVarIdInternal !Text !Unique !TcType
-  deriving (Ord, Show, Read, Generic)
+--
+-- The last field tells whether the variable is the binder of a visible
+-- @forall@, as in the kind @forall (x :: a) -> F x@. An application of a
+-- type of this kind gives @x@ as a visible argument. The field is not part
+-- of the identity: 'Eq' and 'Ord' do not read it.
+data TyVarId = TyVarIdInternal !Text !Unique !TcType !Bool
+  deriving (Show, Read, Generic)
+
+instance Ord TyVarId where
+  compare (TyVarIdInternal leftName leftUnique leftKind _) (TyVarIdInternal rightName rightUnique rightKind _) =
+    compare leftName rightName <> compare leftUnique rightUnique <> compare leftKind rightKind
 
 -- | The unique comes first, because two different variables almost always
 -- differ there.
 instance Eq TyVarId where
-  left@(TyVarIdInternal leftName leftUnique leftKind) == right@(TyVarIdInternal rightName rightUnique rightKind) =
+  left@(TyVarIdInternal leftName leftUnique leftKind _) == right@(TyVarIdInternal rightName rightUnique rightKind _) =
     sameObject left right || (leftUnique == rightUnique && leftName == rightName && leftKind == rightKind)
 
 instance NFData TyVarId where
-  rnf (TyVarIdInternal _ _ kind) = rnf kind
+  rnf (TyVarIdInternal _ _ kind _) = rnf kind
 
 -- The identity of a variable: its name and unique, without its kind.
 tyVarIdentity :: TyVarId -> (Unique, Text)
-tyVarIdentity (TyVarIdInternal name unique _) = (unique, name)
+tyVarIdentity (TyVarIdInternal name unique _ _) = (unique, name)
 
 -- | A type variable is matched by its name and its unique. Its kind is
 -- read with 'tvKind' and given with 'mkTyVarId': the module knows no kind
 -- vocabulary of its own, so it has no kind to default to.
 pattern TyVarId :: Text -> Unique -> TyVarId
-pattern TyVarId {tvName, tvUnique} <- TyVarIdInternal tvName tvUnique _
+pattern TyVarId {tvName, tvUnique} <- TyVarIdInternal tvName tvUnique _ _
 
 {-# COMPLETE TyVarId #-}
 
 -- | A type variable of one name, unique and kind.
 mkTyVarId :: Text -> Unique -> TcType -> TyVarId
-mkTyVarId = TyVarIdInternal
+mkTyVarId name unique kind = TyVarIdInternal name unique kind False
+
+-- | Whether the variable is the binder of a visible @forall@.
+tvVisible :: TyVarId -> Bool
+tvVisible (TyVarIdInternal _ _ _ visible) = visible
+
+setTyVarVisible :: Bool -> TyVarId -> TyVarId
+setTyVarVisible visible (TyVarIdInternal name unique kind _) = TyVarIdInternal name unique kind visible
 
 tvKind :: TyVarId -> TcType
-tvKind (TyVarIdInternal _ _ kind) = kind
+tvKind (TyVarIdInternal _ _ kind _) = kind
 
 setTyVarKind :: TcType -> TyVarId -> TyVarId
-setTyVarKind kind (TyVarIdInternal name unique _) = TyVarIdInternal name unique kind
+setTyVarKind kind (TyVarIdInternal name unique _ visible) = TyVarIdInternal name unique kind visible
 
 -- | A type-constructor identity. Kind schemes live in the type-constructor environment.
 --
@@ -625,8 +644,8 @@ instance ExactOrd TcType where
       _ -> compare left right
 
 instance ExactOrd TyVarId where
-  compareExactly (TyVarIdInternal leftName leftUnique leftKind) (TyVarIdInternal rightName rightUnique rightKind) =
-    compare leftName rightName <> compare leftUnique rightUnique <> compareExactly leftKind rightKind
+  compareExactly (TyVarIdInternal leftName leftUnique leftKind leftVisible) (TyVarIdInternal rightName rightUnique rightKind rightVisible) =
+    compare leftName rightName <> compare leftUnique rightUnique <> compareExactly leftKind rightKind <> compare leftVisible rightVisible
 
 instance ExactOrd Pred where
   compareExactly left right =
@@ -848,8 +867,14 @@ isKindSchemePred predicate =
 -- Type@, the type @HetEqual \@ka a :: forall kb. kb -> Type@ is the
 -- 'TcForAllTy' @forall kb. HetEqual \@ka \@kb a@. The body of such a
 -- 'TcForAllTy' does not have a kind of values or constraints, thus it is
--- not a polytype (see 'isTypeAbstractionKind'). 'mkAppTy' applies it to a
+-- not a polytype (see 'typeAbstractionKind'). 'mkAppTy' applies it to a
 -- kind argument.
+--
+-- A visible argument can come between two kind arguments. For @Push ::
+-- (forall j k. j -> k -> Type) -> forall j. j -> forall k. k -> Type@, the
+-- type @Push p :: forall j. j -> forall k. k -> Type@ is the abstraction
+-- @forall j. forall (a :: j). forall k. Push \@j \@k p a@. The variable
+-- @a@ stands for a visible argument, thus it gives an arrow in the kind.
 --
 -- There are no type-level functions. Thus the variables must be the last
 -- arguments of the type, in order, and no other part of the type can name
@@ -885,7 +910,9 @@ typeAbstraction lookupKind binders ty =
 -- A type abstraction already has its last arguments as binders. The split
 -- gives the kind argument before them. With @T :: forall j k. j -> k ->
 -- Type@, the type @forall k. T \@j \@k@ gives @j@ and an abstraction over
--- two variables.
+-- two variables. The argument before the binders can also be a visible
+-- argument: the type @forall k. Push \@j \@k p a@ gives @a@. The kinds of
+-- the binders then name the new variable in place of the kind argument.
 splitKindArgument :: KindLookup -> TcType -> Maybe (TyVarId -> TcType, TcType)
 splitKindArgument lookupKind = go []
   where
@@ -895,15 +922,41 @@ splitKindArgument lookupKind = go []
         TcTyConApp tyCon kindArguments arguments
           | Just ordered <- orderedArguments lookupKind tyCon kindArguments arguments,
             (first@(_ : _), final) <- splitAt (length ordered - length binders) ordered,
-            and (zipWith isBinder (reverse binders) (map (either snd id) final)),
-            Left (index, kindArgument) <- last first ->
-              let abstraction binder =
-                    foldr
-                      TcForAllTy
-                      (TcTyConApp tyCon (take index kindArguments <> [TcTyVar binder] <> drop (index + 1) kindArguments) arguments)
-                      (binder : reverse binders)
-               in Just (abstraction, kindArgument)
+            and (zipWith isBinder (reverse binders) (map (either snd id) final)) ->
+              case last first of
+                Left (index, kindArgument) ->
+                  Just (\binder -> abstract tyCon (binder : reverse binders) (replaceAt index (TcTyVar binder) kindArguments) arguments, kindArgument)
+                Right argument
+                  | null binders -> Nothing
+                  | otherwise ->
+                      -- The visible arguments come in order, thus the count
+                      -- of them gives the index of the last one.
+                      let index = length [() | Right _ <- first] - 1
+                       in Just (\binder -> abstract tyCon (binder : reverse binders) kindArguments (replaceAt index (TcTyVar binder) arguments), argument)
         _ -> Nothing
+    replaceAt index new items = take index items <> [new] <> drop (index + 1) items
+    -- The kind scheme gives the kind of each binder. A binder of a visible
+    -- argument has the formal kind of its position.
+    abstract tyCon binders kindArguments arguments =
+      foldr TcForAllTy (applySubst renamed (TcTyConApp tyCon kindArguments arguments)) rekinded
+      where
+        (renamed, rekinded) = List.mapAccumL rekind Map.empty binders
+        rekind known binder =
+          let rekindedBinder = setTyVarKind (applySubst known (Map.findWithDefault (tvKind binder) (tvUnique binder) kinds)) binder
+           in (Map.insert (tvUnique binder) (TcTyVar rekindedBinder) known, rekindedBinder)
+        kinds =
+          case lookupKind (tyConKey tyCon) of
+            Just (ForAll variables _ body) ->
+              let instantiate = applySubst (Map.fromList (zip (map tvUnique variables) kindArguments))
+               in Map.fromList
+                    ( [(tvUnique variable, instantiate (tvKind formal)) | (formal, TcTyVar variable) <- zip variables kindArguments]
+                        <> [(tvUnique variable, instantiate formal) | (formal, TcTyVar variable) <- zip (formalKinds body) arguments]
+                    )
+            Nothing -> Map.empty
+    formalKinds kind =
+      case kind of
+        TcFunTy formal result -> formal : formalKinds result
+        _ -> []
     isBinder binder argument =
       case argument of
         TcTyVar variable -> sameTyVar variable binder
@@ -922,14 +975,34 @@ orderedArguments lookupKind tyCon kindArguments arguments = do
       sequence (telescopeArguments scheme (length arguments) (\variable -> Left <$> Map.lookup (tvUnique variable) byVariable) (map (Just . Right) arguments))
     else Nothing
 
--- | Whether a 'TcForAllTy' with this binder and a body of this kind is a
--- type abstraction, not a polytype. See 'typeAbstraction'.
-isTypeAbstractionKind :: TyVarId -> TcType -> Bool
-isTypeAbstractionKind binder bodyKind =
-  case bodyKind of
+-- | The kind of a 'TcForAllTy' with this binder, this body, and this kind
+-- of the body. A polytype has the kind of its body. A type abstraction has
+-- a @forall@ kind when the binder stands for a kind argument, and a
+-- function kind when it stands for a visible argument. See
+-- 'typeAbstraction'.
+typeAbstractionKind :: TyVarId -> TcType -> TcType -> TcType
+typeAbstractionKind binder body bodyKind
+  | not isAbstraction = bodyKind
+  | isVisible body && not (typeMentionsTyVar binder bodyKind) = TcFunTy (tvKind binder) bodyKind
+  | otherwise = TcForAllTy binder bodyKind
+  where
+    isAbstraction =
+      isAbstractionKind bodyKind || case bodyKind of
+        TcTyVar variable -> sameTyVar variable binder
+        _ -> False
+    isVisible ty =
+      case ty of
+        TcForAllTy _ inner -> isVisible inner
+        TcTyConApp _ _ arguments -> or [sameTyVar variable binder | TcTyVar variable <- arguments]
+        _ -> False
+
+-- | Whether a kind is the kind of a type that takes an argument. A
+-- 'TcForAllTy' of such a kind is a type abstraction, not a polytype.
+isAbstractionKind :: TcType -> Bool
+isAbstractionKind kind =
+  case kind of
     TcFunTy {} -> True
     TcForAllTy {} -> True
-    TcTyVar variable -> sameTyVar variable binder
     _ -> False
 
 -- | A parameter of a type constructor in System FC: a kind variable of the
@@ -1395,7 +1468,7 @@ typeKindWith kinds lookupKind = go
         TcFunTy {} -> Right (typeKind kinds)
         TcForAllTy binder body -> do
           bodyKind <- go body
-          Right (if isTypeAbstractionKind binder bodyKind then TcForAllTy binder bodyKind else bodyKind)
+          Right (typeAbstractionKind binder body bodyKind)
         -- Dictionary arguments make a qualified type a lifted function.
         TcQualTy (_ : _) _ -> Right (typeKind kinds)
         TcQualTy [] body -> go body
@@ -1737,7 +1810,7 @@ predicateMentionsTyVar target predicate =
 -- carry different kinds (a given kind refinement rewrites the kinds of the
 -- occurrences it reaches), so this asks about the identity, not 'Eq'.
 sameTyVar :: TyVarId -> TyVarId -> Bool
-sameTyVar (TyVarIdInternal leftName leftUnique _) (TyVarIdInternal rightName rightUnique _) =
+sameTyVar (TyVarIdInternal leftName leftUnique _ _) (TyVarIdInternal rightName rightUnique _ _) =
   leftUnique == rightUnique && leftName == rightName
 
 -- | A type with the kinds of its variables left out: what the solver means

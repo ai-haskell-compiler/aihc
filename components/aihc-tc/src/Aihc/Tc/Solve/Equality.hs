@@ -816,11 +816,11 @@ solveMetaEq ct u ty
       if outside u ty then pure (EqError ct) else breakFamilyCycle ct u ty
   -- A meta-variable stands for a monotype. Binding it to a polytype
   -- would let inference guess an impredicative instantiation. A type
-  -- abstraction is not a polytype, and only it has a @forall@ kind (see
+  -- abstraction is not a polytype, and only it takes arguments (see
   -- 'typeAbstraction').
   | otherwise = do
       declaredKind <- readMetaTvKind u
-      polytype <- if isPolyType ty then not . isPolyType <$> zonkKind declaredKind else pure False
+      polytype <- if isPolyType ty then not . isAbstractionKind <$> zonkKind declaredKind else pure False
       if polytype
         then pure (EqError ct)
         else do

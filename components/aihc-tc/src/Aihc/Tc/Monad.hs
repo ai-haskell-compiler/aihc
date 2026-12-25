@@ -181,6 +181,8 @@ module Aihc.Tc.Monad
     recordHeadReduction,
     withExactFamilyKinds,
     needsExactFamilyKinds,
+    withFamilyKindRewrites,
+    getFamilyKindRewrites,
     recordKindConflict,
     observingKindConflict,
     lookupPlainSuperClasses,
@@ -887,6 +889,9 @@ data TcTables = TcTables
     -- | Whether a family equation matches only when the kind arguments of
     -- the application and of its arguments agree. See 'withExactFamilyKinds'.
     tcsExactFamilyKinds :: !Bool,
+    -- | The equal types of the kind variables while a family equation
+    -- matches. See 'withFamilyKindRewrites'.
+    tcsFamilyKindRewrites :: !(Map Unique TcType),
     -- | Whether a family reduction found kind arguments that do not agree.
     -- See 'observingKindConflict'.
     tcsKindConflict :: !Bool,
@@ -1059,6 +1064,7 @@ initTcState =
             tcsGivenClosures = Map.empty,
             tcsHeadReductions = Map.empty,
             tcsExactFamilyKinds = False,
+            tcsFamilyKindRewrites = Map.empty,
             tcsKindConflict = False,
             tcsPlainSuperClasses = Map.empty,
             tcsSettledTypes = Map.empty,
@@ -1388,6 +1394,26 @@ withExactFamilyKinds exact action = do
 -- | Whether 'withExactFamilyKinds' asks for exact kinds.
 needsExactFamilyKinds :: TcM Bool
 needsExactFamilyKinds = getsTables tcsExactFamilyKinds
+
+-- | Give the equal types of the variables that the givens rewrite, while
+-- the action reduces types that already have these rewrites.
+--
+-- A rewrite of a type does not change the kind of a variable in it. Two
+-- GADT matches give @ins :: Insert as1 bs1 x@, @i :: Index as2 y@ and @as1
+-- ~ as2@. In @InsertIndex (a ': as1) (a ': bs1) x y ('InsS ins) ('IS i)@,
+-- the equation has the same variable for @as1@ and @as2@. It matches only
+-- when the kinds of @ins@ and @i@ have the rewrites too.
+withFamilyKindRewrites :: Map Unique TcType -> TcM a -> TcM a
+withFamilyKindRewrites rewrites action = do
+  outer <- getsTables tcsFamilyKindRewrites
+  modifyTables (\s -> s {tcsFamilyKindRewrites = rewrites})
+  result <- action
+  modifyTables (\s -> s {tcsFamilyKindRewrites = outer})
+  pure result
+
+-- | The rewrites that 'withFamilyKindRewrites' gives.
+getFamilyKindRewrites :: TcM (Map Unique TcType)
+getFamilyKindRewrites = getsTables tcsFamilyKindRewrites
 
 -- | Record a family reduction whose kind arguments do not agree.
 recordKindConflict :: TcM ()

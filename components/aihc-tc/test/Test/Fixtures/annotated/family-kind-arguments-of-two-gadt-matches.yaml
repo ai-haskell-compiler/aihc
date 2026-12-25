@@ -1,0 +1,42 @@
+extensions: [DataKinds, GADTs, PolyKinds, TypeFamilies, UndecidableInstances]
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, PolyKinds, TypeFamilies, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Type)
+  data Index :: [k] -> k -> Type where
+    IZ :: Index (a ': as) a
+    IS :: Index bs a -> Index (b ': bs) a
+  data SIndex (as :: [k]) (a :: k) :: Index as a -> Type where
+    SIZ :: SIndex (a ': as) a 'IZ
+    SIS :: SIndex bs a i -> SIndex (b ': bs) a ('IS i)
+  data Delete :: [k] -> [k] -> k -> Type where
+    DelZ :: Delete (x ': as) as x
+    DelS :: Delete as bs x -> Delete (a ': as) (a ': bs) x
+  data SDelete (as :: [k]) (bs :: [k]) (x :: k) :: Delete as bs x -> Type where
+    SDelZ :: SDelete (x ': as) as x 'DelZ
+    SDelS :: SDelete as bs x del -> SDelete (a ': as) (a ': bs) x ('DelS del)
+  data DeletedIx :: [k] -> k -> k -> Type where
+    GotDeleted :: DeletedIx bs x x
+    NotDeleted :: Index bs y -> DeletedIx bs x y
+  type family SuccDeletedIx (b :: k) (bs :: [k]) (x :: k) (y :: k) (del :: DeletedIx bs x y) :: DeletedIx (b ': bs) x y where
+    SuccDeletedIx b bs x x 'GotDeleted = 'GotDeleted
+    SuccDeletedIx b bs x y ('NotDeleted i) = 'NotDeleted ('IS i)
+  type family DeleteIndex (as :: [k]) (bs :: [k]) (x :: k) (y :: k) (del :: Delete as bs x) (i :: Index as y) :: DeletedIx bs x y where
+    DeleteIndex (x ': bs) bs x x 'DelZ 'IZ = 'GotDeleted
+    DeleteIndex (x ': bs) bs x y 'DelZ ('IS i) = 'NotDeleted i
+    DeleteIndex (y ': as) (y ': bs) x y ('DelS del) 'IZ = 'NotDeleted 'IZ
+    DeleteIndex (b ': as) (b ': bs) x y ('DelS del) ('IS i) = SuccDeletedIx b bs x y (DeleteIndex as bs x y del i)
+  data SDeletedIx (bs :: [k]) (x :: k) (y :: k) :: DeletedIx bs x y -> Type where
+    SGotDeleted :: SDeletedIx bs x x 'GotDeleted
+    SNotDeleted :: SIndex bs y i -> SDeletedIx bs x y ('NotDeleted i)
+  sDeleteIndex :: SDelete as bs x del -> SIndex as y i -> SDeletedIx bs x y (DeleteIndex as bs x y del i)
+  sDeleteIndex SDelZ SIZ = SGotDeleted
+  sDeleteIndex SDelZ (SIS i) = SNotDeleted i
+  sDeleteIndex (SDelS del) SIZ = SNotDeleted SIZ
+  sDeleteIndex (SDelS del) (SIS i) = case sDeleteIndex del i of
+    SGotDeleted -> SGotDeleted
+    SNotDeleted j -> SNotDeleted (SIS j)
+typechecks: [true]
+status: pass
+reason: The kind arguments of a family application and the kinds of its variables get the equalities of the two matches.

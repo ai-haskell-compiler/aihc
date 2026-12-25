@@ -415,21 +415,24 @@ convertKindScheme env scheme@(ForAll tyVars predicates body) = do
   binders <- mapM (tyVarBinder bindersEnv) [variable | TelescopeKind variable <- leading]
   convertedBody <- telescopeKind bindersEnv dependent telescope body
   pure (foldr TyForAll (evidenceArrows bindersEnv body convertedPredicates convertedBody) binders)
-  where
-    telescopeKind bindersEnv dependent parameters kind =
-      case (parameters, kind) of
-        ([], _) -> convertKind bindersEnv kind
-        (TelescopeKind variable : rest, _) -> do
-          converted <- tyVarBinder bindersEnv variable
-          TyForAll converted <$> telescopeKind bindersEnv dependent rest kind
-        (TelescopeVisible position : rest, KFun argument result)
-          | Just binder <- lookup position dependent -> do
-              converted <- tyVarBinder bindersEnv binder
-              TyForAll converted <$> telescopeKind bindersEnv dependent rest result
-          | otherwise -> do
-              argument' <- convertKind bindersEnv argument
-              funType bindersEnv argument' <$> telescopeKind bindersEnv dependent rest result
-        _ -> convertKind bindersEnv kind
+
+-- | Convert a kind with the parameters that its arrows and its kind
+-- variables give, in the order of 'kindTelescope'.
+telescopeKind :: ConvertEnv -> [(Int, TyVarId)] -> [TelescopeParam] -> TcType -> Either String Type
+telescopeKind bindersEnv dependent parameters kind =
+  case (parameters, kind) of
+    ([], _) -> convertKind bindersEnv kind
+    (TelescopeKind variable : rest, _) -> do
+      converted <- tyVarBinder bindersEnv variable
+      TyForAll converted <$> telescopeKind bindersEnv dependent rest kind
+    (TelescopeVisible position : rest, KFun argument result)
+      | Just binder <- lookup position dependent -> do
+          converted <- tyVarBinder bindersEnv binder
+          TyForAll converted <$> telescopeKind bindersEnv dependent rest result
+      | otherwise -> do
+          argument' <- convertKind bindersEnv argument
+          funType bindersEnv argument' <$> telescopeKind bindersEnv dependent rest result
+    _ -> convertKind bindersEnv kind
 
 convertTypeScheme :: ConvertEnv -> TypeScheme -> Either String Type
 convertTypeScheme env (ForAll tyVars predicates body) = do
@@ -992,7 +995,11 @@ convertEmptyFamily env paramNames roles info = do
           Nothing -> kindBinder bindersEnv name kind
   let parameters = telescopeArguments (tciKindScheme info) (length argKinds) (tyVarBinder bindersEnv) (map argBinder (zip3 [0 :: Int ..] names argKinds))
   binders <- sequence parameters
-  result <- convertKind bindersEnv (dropKindParams (length argKinds) constructorKind)
+  -- A kind variable of a nested @forall@ after the parameters, as the @k@ of
+  -- @data family Lift :: (j -> r) -> j -> forall k. k -> Type@, is a binder
+  -- of the result kind.
+  let covered = length argKinds
+  result <- telescopeKind bindersEnv dependent (residualTelescope (tciKindScheme info) covered) (residualKind (tciKindScheme info) covered)
   pure
     ( DeclType
         TypeDecl
@@ -1327,17 +1334,10 @@ convertSynonym env info =
 -- is the binder of its own arrow.
 synonymResult :: ConvertEnv -> TypeScheme -> [TyVarId] -> Either String Type
 synonymResult env scheme params =
-  residualKind env (0 :: Int) residualTelescope (synonymResultKind scheme params)
+  etaBinders env (0 :: Int) (residualTelescope scheme (length params)) (synonymResultKind scheme params)
   where
-    -- The binders of the synonym are the telescope before the first
-    -- argument that no parameter gives. See 'telescopeArguments'.
-    residualTelescope = dropWhile (not . isResidualArgument) (kindTelescope scheme)
-    isResidualArgument parameter =
-      case parameter of
-        TelescopeVisible position -> position >= length params && position `notElem` map fst dependent
-        TelescopeKind _ -> False
     dependent = visibleDependentBinders scheme
-    residualKind scope index telescope kind =
+    etaBinders scope index telescope kind =
       case (telescope, kind) of
         (TelescopeKind variable : rest, _) ->
           bindVariable scope index variable rest kind
@@ -1346,23 +1346,36 @@ synonymResult env scheme params =
               bindVariable scope index variable rest result
         (_, KFun argument result) -> do
           binder <- kindBinder scope (T.pack ("eta" <> show index)) argument
-          TyForAll binder <$> residualKind scope (index + 1) (drop 1 telescope) result
+          TyForAll binder <$> etaBinders scope (index + 1) (drop 1 telescope) result
         _ -> convertKind scope kind
     bindVariable scope index variable telescope kind = do
       let inner = withTyVar variable scope
       binder <- tyVarBinder inner variable
-      TyForAll binder <$> residualKind inner index telescope kind
+      TyForAll binder <$> etaBinders inner index telescope kind
 
 synonymResultKind :: TypeScheme -> [TyVarId] -> TcType
-synonymResultKind scheme params =
-  dropDependent (length params) (dropParams (length params) (typeSchemeBody scheme))
+synonymResultKind scheme params = residualKind scheme (length params)
+
+-- | The parameters of a kind after the first visible arguments that a
+-- declaration covers. The binders of the declaration are the telescope
+-- before the first argument that the declaration does not cover. See
+-- 'telescopeArguments'.
+residualTelescope :: TypeScheme -> Int -> [TelescopeParam]
+residualTelescope scheme covered = dropWhile (not . isResidualArgument) (kindTelescope scheme)
   where
-    dropParams remaining kind
-      | remaining <= 0 = kind
-    dropParams remaining (KFun _ result) = dropParams (remaining - 1) result
-    dropParams _ kind = kind
+    dependentPositions = map fst (visibleDependentBinders scheme)
+    isResidualArgument parameter =
+      case parameter of
+        TelescopeVisible position -> position >= covered && position `notElem` dependentPositions
+        TelescopeKind _ -> False
+
+-- | The kind after the first visible arguments that a declaration covers.
+residualKind :: TypeScheme -> Int -> TcType
+residualKind scheme covered =
+  dropDependent covered (dropKindParams covered (typeSchemeBody scheme))
+  where
     -- A visible dependent binder that no parameter covers is a kind binder
-    -- of the synonym, as the @s@ of @type Σ = Sigma@. Its arrow goes.
+    -- of the declaration, as the @s@ of @type Σ = Sigma@. Its arrow goes.
     dependentPositions = map fst (visibleDependentBinders scheme)
     dropDependent position kind =
       case kind of
