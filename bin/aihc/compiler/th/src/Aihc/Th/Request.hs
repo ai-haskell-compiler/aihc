@@ -55,9 +55,6 @@ data Request
     RequestReifyModule !Text !Text
   | -- | Give the source location of the splice.
     RequestLocation
-  | -- | Give the root directory of the package of the splice, for
-    -- @getPackageRoot@.
-    RequestPackageRoot
   | -- | Find a name in the scope of the splice, for @lookupTypeName@
     -- ('True') or @lookupValueName@ ('False'). The name has no package,
     -- and it can have a module qualifier.
@@ -147,7 +144,6 @@ requestFromTree tree =
     TreeNode "ReifyModule" [TreeNode "Module" [TreeNode "PkgName" [TreeString package], TreeNode "ModName" [TreeString name]]] ->
       Right (RequestReifyModule package name)
     TreeNode "Location" [] -> Right RequestLocation
-    TreeNode "PackageRoot" [] -> Right RequestPackageRoot
     TreeNode "LookupName" [TreeNode "True" [], name] -> RequestLookupName True <$> nameFromTree name
     TreeNode "LookupName" [TreeNode "False" [], name] -> RequestLookupName False <$> nameFromTree name
     TreeNode "Extensions" [] -> Right RequestExtensions
