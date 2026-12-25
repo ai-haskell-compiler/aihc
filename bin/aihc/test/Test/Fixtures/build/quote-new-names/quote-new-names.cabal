@@ -10,6 +10,7 @@ executable renamed
   other-modules:
     Accessor
     Nest
+    Value
 
   hs-source-dirs: app
   build-depends:
