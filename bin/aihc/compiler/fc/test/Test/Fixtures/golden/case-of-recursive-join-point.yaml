@@ -77,7 +77,5 @@ expected: |-
             }
       } in
       go y
-
-   tests failed (4.61s)
 status: pass
 reason: The case scrutinises a call of a local loop that only calls itself in its tails. The case moves into the tails of the loop that do not call it, where it meets the constructor and selects an alternative. The loop then returns the result of the case and builds no Found.

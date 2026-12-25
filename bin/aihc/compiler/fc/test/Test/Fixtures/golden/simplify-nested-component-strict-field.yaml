@@ -82,7 +82,5 @@ expected: |-
         };
       let! _ = a;
       x s' (cQ a) x1 z x1
-
-   tests failed (4.64s)
 status: pass
 reason: The match on the pair takes the P component apart at once, so the tails give the M field in place of the box. A strict field of P holds an evaluated value, but a component of the pair does not show it. Thus the match evaluates the field again before Q takes it as a strict field. Without this case, the System FC lint rejects the strict field of Q.
