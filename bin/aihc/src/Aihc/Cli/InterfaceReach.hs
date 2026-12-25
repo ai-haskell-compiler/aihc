@@ -153,6 +153,13 @@ interfacePartIndex (InterfaceDigests fileDigest parts) =
         ]
     numbered = zip [0 ..] parts
 
+-- | The parts of an index that the reached values bring into a unit.
+restrictTo ::
+  ReachedValues ->
+  MonoidMap Text (MonoidMap Text IntSet.IntSet) ->
+  MonoidMap Text (MonoidMap Text IntSet.IntSet)
+restrictTo = MonoidMap.intersectionWith MonoidMap.nullifyKeysNotIn
+
 -- | The digest of the parts of an interface that a unit can use, without
 -- the facts that 'reachedFactsDigest' covers.
 reachDigest :: UnitReach -> InterfacePartIndex -> BS.ByteString
@@ -164,7 +171,7 @@ reachDigest reach index =
         <> chosen (indexValues index) (unitReachedValues reach)
         <> chosen (indexValues index) (unitReachedStore reach)
         <> chosen (indexFacts index) (unitReachedStore reach)
-    chosen parts names = foldMap fold (MonoidMap.intersectionWith MonoidMap.nullifyKeysNotIn names parts)
+    chosen parts names = foldMap fold (restrictTo names parts)
 
 -- | The digest of the facts of the names in 'unitReachedValues', over all
 -- the interfaces with digests that a unit read, in their order. The text
@@ -178,7 +185,7 @@ reachedFactsDigest reach interfaces =
         (flip (<>))
         [ ((moduleName, name), [(interface, [Bytes (indexDigests index ! number) | number <- IntSet.toAscList numbers])])
         | (interface, index) <- interfaces,
-          (moduleName, names) <- MonoidMap.toList (MonoidMap.intersectionWith MonoidMap.nullifyKeysNotIn (unitReachedValues reach) (indexFacts index)),
+          (moduleName, names) <- MonoidMap.toList (restrictTo (unitReachedValues reach) (indexFacts index)),
           (name, numbers) <- MonoidMap.toList names
         ]
     copies facts =
