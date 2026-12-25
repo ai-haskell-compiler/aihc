@@ -166,13 +166,19 @@ data LowerTarget = LowerTarget
     -- partial application has a tag in its low three bits. See
     -- 'constructorPointerTag' and 'closurePointerTag', and "Pointer tags" in
     -- docs/native-runtime-objects.md.
-    lowerPointerTags :: !Bool
+    lowerPointerTags :: !Bool,
+    -- | The bytes of the pad before each static object. The symbol of the
+    -- object names the pad, so each use of the symbol adds this number. A
+    -- Mach-O linker can divide a section at the address of a symbol. The
+    -- symbol has the pointer tag, and an address in the header would divide
+    -- the relocated word of the header.
+    lowerStaticPad :: !Integer
   }
   deriving (Eq, Show)
 
 -- | A 64-bit POSIX target with promoted narrow C arguments.
 posixTarget64 :: LowerTarget
-posixTarget64 = LowerTarget {lowerWordSize = 8, lowerHost = PosixHost, lowerPackedCStack = False, lowerPointerTags = False}
+posixTarget64 = LowerTarget {lowerWordSize = 8, lowerHost = PosixHost, lowerPackedCStack = False, lowerPointerTags = False, lowerStaticPad = 0}
 
 -- | Linux AMD64 with the native backend.
 amd64Target :: LowerTarget
@@ -180,11 +186,11 @@ amd64Target = posixTarget64 {lowerPointerTags = True}
 
 -- | Apple ARM64 with the native backend.
 appleArm64Target :: LowerTarget
-appleArm64Target = posixTarget64 {lowerPackedCStack = True, lowerPointerTags = True}
+appleArm64Target = posixTarget64 {lowerPackedCStack = True, lowerPointerTags = True, lowerStaticPad = 8}
 
 -- | The 32-bit WASI P3 target.
 wasip3Target :: LowerTarget
-wasip3Target = LowerTarget {lowerWordSize = 4, lowerHost = Wasip3Host, lowerPackedCStack = False, lowerPointerTags = False}
+wasip3Target = LowerTarget {lowerWordSize = 4, lowerHost = Wasip3Host, lowerPackedCStack = False, lowerPointerTags = False, lowerStaticPad = 0}
 
 data LowerOptions = LowerOptions
   { lowerUnitKind :: !UnitKind,
@@ -1431,6 +1437,19 @@ referenceGlobal name = do
       modifyUnit $ \unit -> unit {unitGlobalSymbols = Map.insert name symbol (unitGlobalSymbols unit)}
       pure symbol
 
+-- | A data field with the pointer to the static object of a symbol. See
+-- 'lowerStaticPad'.
+staticPointerField :: LowerTarget -> Symbol -> DataField
+staticPointerField target symbol = DataSymbol symbol (lowerStaticPad target)
+
+-- | The pointer to the static object of a symbol. See 'lowerStaticPad'.
+staticPointer :: Symbol -> LowerM Operand
+staticPointer symbol = do
+  pad <- lowerStaticPad <$> targetM
+  if pad == 0
+    then pure (OperandLiteral (LitSymbol symbol))
+    else typedOperand <$> emitValue "static" Ptr (PtrAdd (OperandLiteral (LitSymbol symbol)) (OperandLiteral (LitInt pad)))
+
 -- | The symbol of a constructor info table that the unit names and does not
 -- define. The unit renders the symbol one time, as 'referenceGlobal' does.
 referenceConstructorInfo :: Text -> ConstructorStage -> LowerM Symbol
@@ -2584,7 +2603,8 @@ lowerStaticObject env object = do
   let applied = [DataInt I64 (toInteger (length (grinNodeFields node))) | isPartialConstructorNode node]
       -- The owner word of a static thunk starts as zero.
       owner = [DataZero (8 * toInteger thunkOwnerWords) | isThunk]
-  emitItem (ItemData (DataItem (globalSymbol (staticObjectName object)) linkage True 8 tag (header <> applied <> owner <> fields)))
+      pad = [DataZero (lowerStaticPad target) | lowerStaticPad target /= 0]
+  emitItem (ItemData (DataItem (globalSymbol (staticObjectName object)) linkage True 8 tag (pad <> header <> applied <> owner <> fields)))
   where
     node = staticObjectNode object
     -- A private object is named only from inside this object file, so give
@@ -2607,7 +2627,7 @@ lowerStaticObject env object = do
             _ -> maybe (failWith (LowerUnsupportedValue "string literal")) (pure . (: []) . DataInt I64) (normalizedLiteralInteger literal)
     globalField target name = do
       symbol <- referenceGlobal name
-      pure (slotPointerFields target (DataSymbol symbol 0))
+      pure (slotPointerFields target (staticPointerField target symbol))
 
 nodeInfoSymbol :: LowerEnv -> GrinNode -> LowerM Symbol
 nodeInfoSymbol env node =
@@ -2673,7 +2693,7 @@ lowerStaticReferenceTables env = do
                 -- The two counts are 32 bits wide, so they use one word on a
                 -- 64-bit target. See struct AihcSrt in the runtime.
                 ( [wordField target 0, DataInt I32 (toInteger (length objects)), DataInt I32 (toInteger (length children))]
-                    <> [DataSymbol object 0 | object <- objects]
+                    <> map (staticPointerField target) objects
                     <> [DataSymbol child 0 | child <- children]
                 )
             )
@@ -4754,7 +4774,7 @@ materialize ctx env value =
   where
     globalReference name = do
       symbol <- referenceGlobal name
-      pure (Typed (OperandLiteral (LitSymbol symbol)) Ptr)
+      (`Typed` Ptr) <$> staticPointer symbol
 
 pointerValue :: FunctionCtx -> ValueEnv -> GrinValue -> LowerM Operand
 pointerValue ctx env value = materialize ctx env value >>= coerce Ptr
@@ -4883,8 +4903,9 @@ lowerForeignExportEntry call = do
       closure = globalSymbol (grinForeignCallName call)
   requireExternData closure
   callbackStopFunction info stop signature
-  callbackEntryFunction (Symbol symbol) Export signature $ \frame ->
-    () <$ callRuntime "aihc_callback_export_enter" [Ptr, Ptr, Ptr] [] [frame, OperandLiteral (LitSymbol closure), OperandLiteral (LitSymbol info)]
+  callbackEntryFunction (Symbol symbol) Export signature $ \frame -> do
+    function <- staticPointer closure
+    () <$ callRuntime "aihc_callback_export_enter" [Ptr, Ptr, Ptr] [] [frame, function, OperandLiteral (LitSymbol info)]
 
 -- | The stop frame of a callback gives the context back to the capability:
 -- the foreign call that ran the callback loads the heap context from there.
@@ -6826,7 +6847,8 @@ startMachine = do
   emit [] (Store I64 (OperandLiteral (LitInt 0)) (byteAddress (OperandLiteral (LitSymbol finishedSymbol)) 0) (byteAlignment 8))
   eval <- requireHelper HelperEval
   context <- loadContext capability
-  emit [] (Call eval (contextOperands context <> [OperandLiteral (LitSymbol entryGlobal), top]))
+  entry <- staticPointer entryGlobal
+  emit [] (Call eval (contextOperands context <> [entry, top]))
   pure capability
 
 -- | One continuation of an entry, pushed on the stack of the running

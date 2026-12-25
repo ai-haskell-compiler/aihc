@@ -949,11 +949,19 @@ An evaluation returns the pointer that the code of the thunk returns.
 An update stores the same pointer in field zero of the thunk.
 A primitive operation returns the pointer that a store put in the mutable object.
 
-The symbol of a static object is the address of the object plus the tag.
+On `linux-amd64`, the symbol of a static object is the address of the object plus the tag.
 Thus code of another module needs no data about the object.
 A static thunk has tag zero, so its symbol is its address.
+
 A Mach-O linker divides a section at the addresses of its symbols.
-Thus a Mach-O object also has a private symbol at the start of each static object with a tag.
+The Apple linker `ld64` writes the parts one after the other.
+If a symbol is in a word with a relocation, the bytes of the second part replace a part of the address in that word.
+Thus, on `apple-arm64`, one pad word is before the header of each static object, also of a static thunk.
+The symbol of the object is the address of the pad plus the tag.
+Each use of the symbol adds eight, thus the pointer is the address of the object plus the tag.
+The field `lowerStaticPad` of the Lir target is the size of the pad. It is zero on the other targets.
+The native loader of the repl and of the splices also adds this number.
+A Mach-O object also has a private symbol at the start of the pad of each static object with a tag.
 The symbol with the tag has the `N_ALT_ENTRY` flag, so the linker keeps the object in one part.
 
 Two pointers to one object always have the same tag, so a compare of two pointers needs no mask.

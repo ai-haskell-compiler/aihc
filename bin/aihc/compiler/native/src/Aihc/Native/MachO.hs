@@ -296,9 +296,9 @@ orderSymbols placed =
 
 -- | A private symbol at the start of each atom whose own symbol has a
 -- pointer tag. A Mach-O linker divides a section only at the address of a
--- symbol. Without this symbol, the header of the object is a part of the
--- atom before it. No relocation names the symbol, so its position is not a
--- position of an image symbol.
+-- symbol. Without this symbol, the first bytes of the pad of the object are
+-- a part of the atom before it. No relocation names the symbol, so its
+-- position is not a position of an image symbol.
 atomStartSymbols :: [Symbol] -> [(Int, Symbol)]
 atomStartSymbols symbols =
   [ (-1 - index, Symbol ("lt" <> T.pack (show index)) False (symbolSection symbol) (symbolOffset symbol - symbolTag symbol) 0 False)
