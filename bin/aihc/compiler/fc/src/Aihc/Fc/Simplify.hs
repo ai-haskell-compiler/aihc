@@ -163,6 +163,7 @@ simplifyProgram primPackage phase siteLimit program =
             spCse = Map.empty,
             spEvaluated = Set.empty,
             spDone = Map.empty,
+            spFocus = Nothing,
             spEarlyMoves = True,
             spCredit = 0,
             spInside = False,
@@ -737,6 +738,12 @@ data Simpl = Simpl
     -- sites that were decided already, and each walk over it would decide
     -- them again.
     spDone :: !(Map Name Expr),
+    -- | The names that a walk of simplified code has news about, or
+    -- 'Nothing' for a walk of code that is not simplified yet. The code
+    -- that mentions none of the names stays as it is. See 'outsideFocus'.
+    -- A rewrite that puts simplified code in a new context must add what is
+    -- new there, or use 'unfocused'.
+    spFocus :: !(Maybe (Set Name)),
     -- | Whether a lifted binding with one use moves to that use before
     -- its body is simplified. A body that a failed early move simplifies
     -- again has no early moves, so that each level of a chain of such
@@ -902,8 +909,15 @@ unlimitedExemptAllowance = maxBound `div` 2
 
 type SimplM = State SimplState
 
+-- | Simplify an expression. A walk of simplified code leaves the code that
+-- it has no news about as it is. See 'spFocus'.
 simplifyExpr :: Simpl -> Expr -> SimplM Expr
-simplifyExpr env0 expr =
+simplifyExpr env expr
+  | outsideFocus env expr = pure expr
+  | otherwise = simplifyNode env expr
+
+simplifyNode :: Simpl -> Expr -> SimplM Expr
+simplifyNode env0 expr =
   case expr of
     -- A local variable without arguments stays, unless it is a candidate
     -- or a moved binder. No rule and no signature has a local head. Many
@@ -922,9 +936,13 @@ simplifyExpr env0 expr =
       | otherwise -> uncurry (simplifyApp env) (collectSpine expr)
     ExTyApp {} -> uncurry (simplifyApp env) (collectSpine expr)
     ExLam binder body -> do
-      body' <- simplifyExpr (lambdaEnv env binder body) body
+      let inner = lambdaEnv env binder body
+      body' <- simplifyExpr inner body
+      -- The binder can have the name of a field of a known constructor
+      -- outside the lambda. The environment of the body does not hold such
+      -- a constructor.
       if spEscapes env
-        then ExLam binder <$> readFieldsInside env body'
+        then ExLam binder <$> readFieldsInside inner body'
         else pure (ExLam binder body')
     ExTyLam binder body -> ExTyLam binder <$> simplifyExpr (extendTypeBinder env binder) body
     ExLet bind body -> do
@@ -933,9 +951,12 @@ simplifyExpr env0 expr =
           rhsContext
             | strict = (rhsEnv env (binderName binder)) {spTailCost = strictRhsTailCost env body}
             | otherwise = rhsEnv env (binderName binder)
+          focusedEnv
+            | outsideFocus env (bindRhs bind) = env
+            | otherwise = focusMore [binderName binder] env
       rhs <- simplifyExpr (localFunctionEnv rhsContext bind body) (bindRhs bind)
       let continue env' rhs'
-            | isTrivial rhs' = simplifyExpr env' (substExpr (Map.singleton (binderName binder) rhs') body)
+            | isTrivial rhs' = simplifyExpr (focusOnTrivial binder rhs' body env') (substExpr (Map.singleton (binderName binder) rhs') body)
             -- Normalize safe constructor fields before the body, so that
             -- cases inside local loops can use the known constructor.
             | isLiftedBinder (spEnv env') binder,
@@ -1066,8 +1087,8 @@ simplifyExpr env0 expr =
       if isStrictBinder (spEnv env) binder && canFloat env rhs
         then do
           chain <- freshenExpr rhs
-          floatChain env (exprType (extendBinder (spEnv env) binder) body) chain continue
-        else continue env rhs
+          floatChain focusedEnv (exprType (extendBinder (spEnv env) binder) body) chain continue
+        else continue focusedEnv rhs
     -- A dictionary that a loop takes apart is taken apart once, in
     -- front of the loop. See 'loopDictionary'.
     ExRec binds _
@@ -1090,7 +1111,10 @@ simplifyExpr env0 expr =
           types = extendBinders (spEnv env) (map bindBinder binds)
           inner = shadowed {spEnv = types, spLocalArities = withLocalArities types binds (spLocalArities shadowed)}
       binds' <- mapM (simplifyRecursiveBinding inner) binds
-      body' <- simplifyExpr inner body
+      let focusedInner
+            | all (outsideFocus env . bindRhs) binds = inner
+            | otherwise = focusMore (map (binderName . bindBinder) binds) inner
+      body' <- simplifyExpr focusedInner body
       case binds' of
         [bind] | unused (binderName (bindBinder bind)) (bindRhs bind) -> mkLet env bind body'
         _ -> sinkGroup binds' ExRec body'
@@ -1117,7 +1141,11 @@ simplifyExpr env0 expr =
           inlineScrutinee (noOneShot env) (spTailCost env) name candidate args binder alternatives
       | otherwise -> do
           scrutinee' <- simplifyExpr (noOneShot env) {spTailCost = scrutineeTailCost env alternatives, spInScrutinee = True} scrutinee
-          simplifyCaseOfChain env scrutinee' binder alternatives
+          -- A scrutinee without news stays as it is. The first walk of the
+          -- alternatives knew it, so it is no news for them.
+          if isJust (spFocus env) && outsideFocus env scrutinee && not (canFloat env scrutinee)
+            then simplifyCase env scrutinee binder alternatives
+            else simplifyCaseOfChain env scrutinee' binder alternatives
     ExAbsurd scrutinee resultType -> (`ExAbsurd` resultType) <$> simplifyExpr (noOneShot env) scrutinee
     ExCast body coercion -> do
       -- The body of a newtype dictionary is its one field, as the field of
@@ -1474,14 +1502,14 @@ floatChainWith keepJoins env resultType expr continue =
       where
         binder = bindBinder bind
     ExCase scrutinee binder (NE.toList -> [alternative]) -> do
-      rhs <- floatChainWith keepJoins (alternativeEnv env scrutinee binder [alternative] alternative) resultType (altRhs alternative) continue
+      rhs <- floatChainWith keepJoins (enclosingEnvIn (altContext env scrutinee binder [alternative]) alternative) resultType (altRhs alternative) continue
       pure (mkCase (spEnv env) scrutinee binder (alternative {altRhs = rhs} NE.:| []))
     ExCase scrutinee binder alternatives
       | Just ty <- resultType,
         oneReturns env expr -> do
           let context = altContext env scrutinee binder (NE.toList alternatives)
               moveInto alternative = do
-                let env' = alternativeEnvIn context alternative
+                let env' = enclosingEnvIn context alternative
                 rhs <-
                   if raises env context alternative
                     then pure (bottomAt (spEnv env') (spDiverging (spFixed env)) (altRhs alternative) ty)
@@ -1491,13 +1519,22 @@ floatChainWith keepJoins env resultType expr continue =
     _ -> continue env expr
 
 -- | Simplify a case with a simplified scrutinee. The chain of the
--- scrutinee moves out of the case first. See 'floatChain'.
+-- scrutinee moves out of the case first. See 'floatChain'. The value that
+-- the alternatives now get is news in a walk of simplified code.
 simplifyCaseOfChain :: Simpl -> Expr -> Maybe Binder -> NE.NonEmpty Alt -> SimplM Expr
 simplifyCaseOfChain env scrutinee binder alternatives
   | canFloat env scrutinee = do
       chain <- freshenExpr scrutinee
-      floatChainWith True env (caseResultType (spEnv env) binder alternatives) chain (\env' tailExpr -> simplifyCase env' tailExpr binder alternatives)
-  | otherwise = simplifyCase env scrutinee binder alternatives
+      floatChainWith True (focusCase env scrutinee) (caseResultType (spEnv env) binder alternatives) chain (\env' tailExpr -> simplifyCase (focusCase env' tailExpr) tailExpr binder alternatives)
+  | otherwise = simplifyCase (focusCase env scrutinee) scrutinee binder alternatives
+  where
+    focusCase scope result
+      | isNothing (spFocus scope) = scope
+      | Facts.alternativesTeach result (Facts.caseAlternatives (map altCon (NE.toList alternatives))) = unfocused scope
+      -- The fields of the result of a call are as unknown as before. A
+      -- scrutinee that is a variable gets a known value.
+      | ExVar name <- result = focusMore (name : map binderName (foldr (:) [] binder)) scope
+      | otherwise = scope
 
 -- | Get the expression type from the FC type environment.
 tailType :: Simpl -> Expr -> Maybe Type
@@ -1561,7 +1598,7 @@ simplifyCaseOf env scrutinee binder originalAlternatives =
     Just remaining
       | [Alt AltDefault [] [] rhs] <- alternatives,
         isEvaluated env scrutinee ->
-          simplifyExpr env (substExpr (foldMap (\named -> Map.singleton (binderName named) scrutinee) binder) rhs)
+          simplifyExpr (maybe id (\named -> focusOnTrivial named scrutinee rhs) binder env) (substExpr (foldMap (\named -> Map.singleton (binderName named) scrutinee) binder) rhs)
       -- A case that only evaluates a constructor application or a lambda
       -- evaluates nothing: it is a let of that value.
       | [Alt AltDefault [] [] rhs] <- alternatives,
@@ -1570,7 +1607,7 @@ simplifyCaseOf env scrutinee binder originalAlternatives =
           case binder of
             Nothing -> simplifyExpr env rhs
             Just named -> do
-              body <- simplifyExpr (bindingEnv env named scrutinee) rhs
+              body <- simplifyExpr (focusMore [binderName named] (bindingEnv env named scrutinee)) rhs
               mkLet env (Bind named scrutinee) body
       -- A case that only evaluates a value of a type with one
       -- constructor, whose body takes the value apart, takes it apart
@@ -1580,20 +1617,20 @@ simplifyCaseOf env scrutinee binder originalAlternatives =
         Just (con, fieldTypes, hints) <- forcedConstructor env scrutinee named rhs -> do
           fields <- zipWithM (\ty hint -> (`Binder` ty) <$> freshLocal hint) fieldTypes hints
           simplifyCase env scrutinee binder (Alt (AltData con) [] fields rhs NE.:| [])
-      | Just rewritten <- literalEqualityCase (spEnv env) scrutinee binder remaining -> simplifyExpr env rewritten
-      | Just rewritten <- threeWayEqualityCase scrutinee binder remaining -> simplifyExpr env rewritten
+      | Just rewritten <- literalEqualityCase (spEnv env) scrutinee binder remaining -> simplifyExpr (unfocused env) rewritten
+      | Just rewritten <- threeWayEqualityCase scrutinee binder remaining -> simplifyExpr (unfocused env) rewritten
       | otherwise -> do
-          reduced <- caseOfKnown env scrutinee binder alternatives
+          reduced <- caseOfKnownNews env scrutinee binder alternatives
           nested <- maybe (nestedComponentCase env scrutinee binder alternatives) (const (pure Nothing)) reduced
           unboxed <- case (reduced, nested) of
             (Nothing, Nothing) -> unboxedFieldCase env scrutinee binder alternatives
             _ -> pure Nothing
           case (reduced, nested) of
-            (Just result, _) -> simplifyExpr env result
+            (Just (result, news), _) -> simplifyExpr (news env) result
             (Nothing, Just (scrutinee', alternative')) -> simplifyCase env scrutinee' Nothing (alternative' NE.:| [])
             (Nothing, Nothing)
               | Just (field, scrutinee', rest) <- unboxed -> do
-                  body <- simplifyExpr (bindingEnv env field scrutinee') rest
+                  body <- simplifyExpr (unfocused (bindingEnv env field scrutinee')) rest
                   pure (ExLet (Bind field scrutinee') body)
             (Nothing, Nothing) -> do
               pushed <- caseOfCase env scrutinee binder remaining (pure ())
@@ -1667,7 +1704,7 @@ impliedLiteralAlternatives env scrutinee binder alternatives
   where
     (defaults, others) = List.partition ((== AltDefault) . altCon) (NE.toList alternatives)
     literals = [(literal, rhs) | Alt (AltLit literal) [] [] rhs <- others]
-    trialEnv = env {spSpeculative = True, spInline = Map.empty, spOfferSites = False, spLocalCandidates = emptyScoped}
+    trialEnv = env {spFocus = Nothing, spSpeculative = True, spInline = Map.empty, spOfferSites = False, spLocalCandidates = emptyScoped}
     covered name scrutineeType defaultRhs (literal, rhs) = do
       let value = ExLit literal scrutineeType
           withValue = substExpr (Map.fromList ((name, value) : [(binderName named, value) | named <- foldr (:) [] binder]))
@@ -2404,7 +2441,7 @@ inlineScrutinee env caseTail name candidate args binder originalAlternatives = d
         -- One alternative replaces the case and the call.
         Just result -> do
           recordSite charge paid (callGrowth - discount) (siteExtra caseEnv (callGrowth - discount) (inlineTailLeaves (spEnv env) result - inlineTailLeaves (spEnv env) (ExCase original binder remaining)))
-          simplifyExpr caseEnv result
+          simplifyExpr (unfocused caseEnv) result
         Nothing -> do
           pushed <- caseOfCase caseEnv inlined binder remaining (recordSite charge paid callGrowth (scrutineeExtra callGrowth inlinedLeaves))
           case pushed of
@@ -3223,7 +3260,7 @@ interestingArgument env argument =
 inlineCandidate :: Simpl -> Name -> Candidate -> [Arg] -> SimplM Expr
 inlineCandidate env name candidate args = do
   copy <- freshenExpr (candidateBody candidate)
-  betaReduce env {spInline = Map.delete name (spInline env), spOfferPath = Set.insert name (spOfferPath env)} copy args
+  betaReduce (unfocused env) {spInline = Map.delete name (spInline env), spOfferPath = Set.insert name (spOfferPath env)} copy args
 
 -- | The environment of the body of a binding. A known constructor
 -- application is recorded for the case of a known constructor, and a
@@ -3706,6 +3743,19 @@ altContext env scrutinee binder alternatives =
 alternativeEnv :: Simpl -> Expr -> Maybe Binder -> [Alt] -> Alt -> Simpl
 alternativeEnv env scrutinee binder alternatives = alternativeEnvIn (altContext env scrutinee binder alternatives)
 
+-- | The environment inside an alternative of a case that now encloses
+-- code that it did not enclose before. What the case teaches is news in a
+-- walk of simplified code: the value of a scrutinee that is a variable,
+-- or the result of a comparison.
+enclosingEnvIn :: AltContext -> Alt -> Simpl
+enclosingEnvIn context alternative
+  | isNothing (spFocus inside) = inside
+  | altTeaches context = unfocused inside
+  | ExVar name <- fst (peelCasts (altScrutinee context)) = focusMore [name] inside
+  | otherwise = inside
+  where
+    inside = alternativeEnvIn context alternative
+
 -- | 'alternativeEnv' with the shared parts of the case. A walk over all
 -- the alternatives of a case uses it, with one 'AltContext'.
 alternativeEnvIn :: AltContext -> Alt -> Simpl
@@ -4044,7 +4094,7 @@ rebuildCall env headExpr' args' = do
   fired <- fireRule env headExpr' args'
   specialised <- constantCallPattern env headExpr' args'
   case headExpr' of
-    _ | Just rewritten <- fired -> simplifyExpr env rewritten
+    _ | Just rewritten <- fired -> simplifyExpr (unfocused env) rewritten
     _ | Just reduced <- specialised -> pure reduced
     ExVar name
       | Just candidate <- candidateAt env name,
@@ -4056,7 +4106,7 @@ rebuildCall env headExpr' args' = do
       | any isRight args',
         Just partial <- localPartialHead env headExpr' -> do
           copy <- freshenExpr partial
-          simplifyExpr env (rebuildSpine copy args')
+          simplifyExpr (unfocused env) (rebuildSpine copy args')
     -- A candidate whose body is a function under a cast, such as an @IO@
     -- action, is called under the symmetric cast:
     -- @(stdoutHandle ▷ co) s@. The two casts cancel, and the function
@@ -4072,8 +4122,8 @@ rebuildCall env headExpr' args' = do
           inlineSite env name candidate' (rebuildSpine headExpr' args') combinedArgs
     ExLam {}
       | not (null args') ->
-          maybe (betaReduce env headExpr' args') pure (applySimplifiedLambda env headExpr' args')
-    ExTyLam {} | not (null args') -> betaReduce env headExpr' args'
+          betaReduce (simplifiedHead env) headExpr' args'
+    ExTyLam {} | not (null args') -> betaReduce (simplifiedHead env) headExpr' args'
     -- A let, a case or a recursive group in the head of an application
     -- takes the arguments into its body: @(let x = e in λy. b) a@ is
     -- @let x = e in b[y := a]@. An argument that is not trivial is bound
@@ -4355,7 +4405,7 @@ moveArguments env binds body
       mapM_ startDone movingNames
       let kept = [bind | bind <- binds, binderName (bindBinder bind) `notElem` movingNames]
           keptEnv = List.foldl' (\scope bind -> bindingEnv scope (bindBinder bind) (bindRhs bind)) env kept
-          doneEnv = keptEnv {spDone = List.foldl' (\done bind -> Map.insert (binderName (bindBinder bind)) (bindRhs bind) done) (spDone keptEnv) moving}
+          doneEnv = keptEnv {spFocus = Just (Set.fromList movingNames), spDone = List.foldl' (\done bind -> Map.insert (binderName (bindBinder bind)) (bindRhs bind) done) (spDone keptEnv) moving}
       body' <- simplifyExpr doneEnv body
       copied <- gets ssCopied
       let copies name = MonoidMap.get name copied - MonoidMap.get name (ssCopied before)
@@ -4936,47 +4986,6 @@ callDiscount env candidate args =
         any (>= 1) (parameterCallArities (parameterGuidance candidate binder))
       ]
 
--- | Apply a simplified lambda to variables that give its body no new
--- fact. Each variable replaces its parameter, and the body is not
--- simplified again. 'rebuildCall' gets a head that is simplified already,
--- and 'betaReduce' simplifies the body of the head again. A chain of
--- binds in a @do@ block puts the continuation of each bind in such a
--- head. The rest of the block was then simplified again at each bind,
--- and the time of the block was quadratic in its length.
---
--- The body gets no new fact when each of these conditions is true:
---
--- * Each argument is a value argument, and it is a local variable that
---   the scope knows nothing about. See 'opaqueVariable'. The scope can
---   know that a variable is evaluated, when the parameter is not lifted:
---   the walk of the lambda knew that about the parameter too.
--- * The head is a lambda for each argument, so no argument goes to the
---   result of the body.
--- * The call has no credit, no case context, and is not in a scrutinee.
---   The head was simplified with no credit and no case context, see
---   'noOneShot'. A walk with a credit can move a let into a lambda of
---   the body that runs once, so it can do more than the first walk did.
-applySimplifiedLambda :: Simpl -> Expr -> [Arg] -> Maybe Expr
-applySimplifiedLambda env expr0 args0
-  | spCredit env /= 0 || isJust (spCaseContext env) || spInScrutinee env = Nothing
-  | otherwise = go Map.empty expr0 args0
-  where
-    go substitution expr args =
-      case (expr, args) of
-        (_, []) -> Just (substExpr substitution expr)
-        (ExLam binder body, Right argument@(ExVar var) : rest)
-          | OriginLocal {} <- nameOrigin var,
-            opaqueVariable env var,
-            Set.notMember var (spEvaluated env) || not (isLiftedBinder (spEnv env) binder),
-            Map.notMember (binderName binder) substitution ->
-              go (Map.insert (binderName binder) argument substitution) body rest
-        -- A parameter that the body does not use gives it no fact.
-        (ExLam binder body, Right argument : rest)
-          | isTrivial argument,
-            unused (binderName binder) body ->
-              go substitution body rest
-        _ -> Nothing
-
 -- | Whether the scope knows nothing about a local variable, except that
 -- it is evaluated: no known value, no arity, no partial application, no
 -- dictionary, no candidate, no simplified right-hand side, no excluded
@@ -5004,13 +5013,30 @@ valueArguments body args =
 -- | Apply a lambda chain to simplified arguments. A trivial argument
 -- replaces its parameter. Another argument is bound by a let, which the
 -- let rule then simplifies.
+--
+-- The focus of the environment tells whether the lambda is simplified
+-- already. 'rebuildCall' gets such a head, and the only news for its body
+-- is what the arguments bring. The copy of a candidate has no focus.
 betaReduce :: Simpl -> Expr -> [Arg] -> SimplM Expr
 betaReduce env expr args =
   case (expr, args) of
+    -- A type variable in the place of a type variable is no news.
     (ExTyLam binder body, Left ty : rest) ->
-      betaReduce env (substTypeExpr (Map.singleton (binderName binder) ty) body) rest
+      let inner = case ty of
+            TyVar variable | not (exprBindsName (== variable) body) -> env
+            _ -> unfocused env
+       in betaReduce inner (substTypeExpr (Map.singleton (binderName binder) ty) body) rest
+    (ExLam binder body, [Right argument@(ExVar var)])
+      | isJust (spFocus env),
+        Map.member var (scopedEntries (spLocals env)),
+        Just (substitution, news, inner) <- selectKnownFields env (binderName binder) argument body -> do
+          -- The name of an argument can also be the name of a binder in
+          -- the body, when the head comes from a scope beside the call.
+          let captures = exprBindsName (`Set.member` foldMap exprValueNames substitution) inner
+          inner' <- if captures then freshenExpr inner else pure inner
+          simplifyExpr (focusMore (Set.toList news) env) (substExpr substitution inner')
     (ExLam binder body, Right argument : rest)
-      | isTrivial argument -> betaReduce env (substExpr (Map.singleton (binderName binder) argument) body) rest
+      | isTrivial argument -> betaReduce (focusOnTrivial binder argument body env) (substExpr (Map.singleton (binderName binder) argument) body) rest
       | binderName binder `nameTextIs` "eta" -> do
           -- An eta binder names a lambda that eta expansion made. A let
           -- is not such a lambda, so the binding gets the argument name.
@@ -5018,7 +5044,7 @@ betaReduce env expr args =
           let binder' = binder {binderName = name}
           betaReduce env (ExLam binder' (substExpr (Map.singleton (binderName binder) (ExVar name)) body)) (Right argument : rest)
       | otherwise -> do
-          body' <- betaReduce (bindingEnv env binder argument) body rest
+          body' <- betaReduce (focusMore [binderName binder] (bindingEnv env binder argument)) body rest
           mkLet env (Bind binder argument) body'
     -- The arguments are simplified already, so only the head is
     -- simplified. A walk of the whole application simplified the arguments
@@ -5045,7 +5071,8 @@ betaReduce env expr args =
           let appEnv = env {spEscapes = True}
           headArgs' <- simplifyArgs (noOneShot appEnv) headArgs
           rebuildApp appEnv (ExVar name) (headArgs' <> args)
-      | otherwise -> simplifyExpr env (rebuildSpine expr args)
+      | null args -> simplifyExpr env expr
+      | otherwise -> simplifyExpr (unfocused env) (rebuildSpine expr args)
   where
     bindingHead current =
       case current of
@@ -5109,7 +5136,7 @@ constantCallPattern env headExpr' args' =
             Nothing -> pure Nothing
             Just lambdas -> do
               copy <- freshenExpr lambdas
-              Just <$> betaReduce env copy [Right argument | (Right Nothing, Right argument) <- zip constants args']
+              Just <$> betaReduce env {spFocus = Just Set.empty} copy [Right argument | (Right Nothing, Right argument) <- zip constants args']
     _ -> pure Nothing
   where
     constantArgument arg =
@@ -5177,7 +5204,7 @@ constantCallPattern env headExpr' args' =
                 spFixed = (spFixed env) {spBodies = Map.empty}
               }
       before <- get
-      simplified <- simplifyExpr inner instantiated
+      simplified <- simplifyExpr (unfocused inner) instantiated
       if exprSize (spEnv env) (dropLambdas simplified) <= callSize
         then pure (Just simplified)
         else do
@@ -5258,6 +5285,7 @@ isReflexiveCoercion coercion =
     CoNth _ inner -> isReflexiveCoercion inner
     CoLeft inner -> isReflexiveCoercion inner
     CoRight inner -> isReflexiveCoercion inner
+    CoKind inner -> isReflexiveCoercion inner
     CoTyConApp _ arguments -> all isReflexiveCoercion arguments
     CoVar _ -> False
     CoAxiom _ _ -> False
@@ -5543,7 +5571,7 @@ mkLet env bind body
   | not (coercionValue rhs),
     usedInCoercion (spEnv env) binder body =
       pure (ExLet bind body)
-  | isTrivial rhs = simplifyExpr env (substExpr (Map.singleton name rhs) body)
+  | isTrivial rhs = simplifyExpr (focusOnTrivial binder rhs body env {spFocus = Just Set.empty}) (substExpr (Map.singleton name rhs) body)
   -- A let whose body is its own binder is its right-hand side. This is
   -- also correct for a strict binding, because the right-hand side is
   -- evaluated at the same point in both forms.
@@ -5642,13 +5670,13 @@ mkLet env bind body
       before <- get
       let earlier = MonoidMap.get name (ssCopied before)
       startDone name
-      body' <- moveToUse env {spDone = Map.insert name rhs (spDone env)} body
+      body' <- moveToUse env {spDone = Map.insert name rhs (spDone env), spFocus = Just (Set.singleton name)} body
       copies <- gets (subtract earlier . MonoidMap.get name . ssCopied)
       if copies <= 1
         then keepDone bind body'
         else do
           modify' (const before)
-          body'' <- simplifyExpr env body
+          body'' <- simplifyExpr (unfocused env) body
           pure (ExLet bind body'')
   -- A value whose one use is a call also moves to its use, even from
   -- under a lambda. A lambda that lands on its arguments and a partial
@@ -5676,7 +5704,7 @@ mkLet env bind body
     saturatedCalls name 1 body == 1,
     maybe True (\coercion -> castedBackUses (spEnv env) name coercion body == 1) cast = do
       startDone name
-      body' <- walkToUse env {spDone = Map.insert name rhs (spDone env)} body
+      body' <- simplifyExpr env {spDone = Map.insert name rhs (spDone env), spFocus = Just (Set.singleton name)} body
       keepDone bind body'
   -- A shared case can reduce at each use under a case on the same variable.
   -- Keep the original binding if the copies exceed the growth allowance.
@@ -5689,7 +5717,7 @@ mkLet env bind body
     separateUses body = do
       before <- get
       copy <- freshenExpr rhs
-      result <- simplifyExpr env {spSpeculative = True} (substExpr (Map.singleton name copy) body)
+      result <- simplifyExpr env {spSpeculative = True, spFocus = Nothing} (substExpr (Map.singleton name copy) body)
       accepted <- acceptGrowth env (exprSize (spEnv env) result - exprSize (spEnv env) (ExLet bind body))
       if accepted
         then pure result
@@ -5749,7 +5777,7 @@ mkLet env bind body
       copy <- freshenExpr rhs
       let copiedBind = bind {bindRhs = copy}
           moved = fst (sinkGroupWith EveryUseAndJoin (exprValueNames copy) [copiedBind] (ExLet copiedBind) body)
-      result <- simplifyExpr env {spSpeculative = True} moved
+      result <- simplifyExpr env {spSpeculative = True, spFocus = Nothing} moved
       if exprSize (spEnv env) result - exprSize (spEnv env) (ExLet bind body) <= repeatableGrowth
         then pure result
         else do
@@ -5766,7 +5794,7 @@ mkLet env bind body
       copy <- freshenExpr rhs
       let copiedBind = bind {bindRhs = copy}
           moved = fst (sinkGroupWith EveryAlternative (exprValueNames copy) [copiedBind] (ExLet copiedBind) body)
-      result <- simplifyExpr env {spSpeculative = True} moved
+      result <- simplifyExpr env {spSpeculative = True, spFocus = Nothing} moved
       accepted <- acceptGrowth env (exprSize (spEnv env) result - exprSize (spEnv env) (ExLet bind body))
       if accepted
         then pure result
@@ -5815,7 +5843,7 @@ mkLet env bind body
     -- constructors has such a chain, and its module took 10 minutes.
     moveToUse scope0 expr0 = do
       let (passed, scope, rest) = passLets scope0 [] expr0
-      rest' <- walkToUse scope rest
+      rest' <- simplifyExpr scope rest
       let passedNames = Set.fromList [binderName (bindBinder inner) | (_, inner) <- passed]
           before = useCounts passedNames rest
           after = useCounts passedNames rest'
@@ -5827,58 +5855,6 @@ mkLet env bind body
       if Set.null passedNames
         then pure rest'
         else fst <$> foldM rebuild (rest', False) passed
-    -- The walk of a simplified body that puts the right-hand side in its
-    -- one use. When the use is in the scrutinee of a case, and the new
-    -- scrutinee is a call that the scope does not know, the alternatives
-    -- get no new fact and stay as they are. The same is true for the
-    -- right-hand side of a lazy let and the body of that let.
-    --
-    -- A statement of a @do@ block moves into the scrutinee of the case
-    -- whose alternative is the rest of the block. A walk of the
-    -- alternative simplified the rest of the block again at each
-    -- statement, and the time of the block was quadratic in its length.
-    walkToUse scope expr =
-      case expr of
-        ExCase scrutinee caseBinder alternatives
-          | not (isVariable scrutinee),
-            not (candidateCall scope scrutinee),
-            not (any (mentioned . altRhs) alternatives) -> do
-              scrutinee' <- simplifyExpr (noOneShot scope) {spTailCost = scrutineeTailCost scope alternatives, spInScrutinee = True} scrutinee
-              if unknownCall scope scrutinee'
-                then pure (ExCase scrutinee' caseBinder alternatives)
-                else simplifyCaseOfChain scope scrutinee' caseBinder alternatives
-        ExLet inner rest
-          | not (isVariable (bindRhs inner)),
-            isLiftedBinder (spEnv scope) (bindBinder inner),
-            not (isStrictBinder (spEnv scope) (bindBinder inner)),
-            not (mentioned rest) -> do
-              let innerName = binderName (bindBinder inner)
-              rhs' <- simplifyExpr (localFunctionEnv (rhsEnv scope innerName) inner rest) (bindRhs inner)
-              if unknownCall scope rhs' && valueArity (arityInScope scope) rhs' == 0
-                then pure (ExLet inner {bindRhs = rhs'} rest)
-                else do
-                  -- The walk of the let takes the new right-hand side as
-                  -- it is, so the right-hand side has one walk.
-                  moved <- freshLocal innerName
-                  startDone moved
-                  simplifyExpr scope {spDone = Map.insert moved rhs' (spDone scope)} (ExLet inner {bindRhs = ExVar moved} rest)
-        _ -> simplifyExpr scope expr
-    mentioned = exprMentionsAny (Set.singleton name)
-    isVariable expr =
-      case expr of
-        ExVar {} -> True
-        _ -> False
-    candidateCall scope expr =
-      case spineHead (fromMaybe expr (pushHeadCasts expr)) of
-        ExVar function -> isJust (candidateAt scope function)
-        _ -> False
-    -- A call of a variable, also through casts, that can return.
-    unknownCall scope expr = callThroughCasts False expr && not (diverges (spEnv scope) (spDiverging (spFixed scope)) expr)
-    callThroughCasts called expr =
-      case collectSpine expr of
-        (ExVar function, args) -> not (isConstructorName function) && (called || any isRight args)
-        (ExCast inner _, args) -> callThroughCasts (called || any isRight args) inner
-        _ -> False
     -- The lets that the move passes, each with the environment around
     -- it, from the last one to the first one. Then the environment of the
     -- expression after them, and that expression.
@@ -6382,7 +6358,7 @@ caseOfCase env scrutinee binder alternatives onTaken = do
           | not (null typed),
             all (free . binderName) (foldr (:) [] caseBinder <> altBinders alternative),
             null (altTypeBinders alternative) -> do
-              rhs <- placeJoins free (alternativeEnv env' inner caseBinder [alternative] alternative) typed kept (altRhs alternative)
+              rhs <- placeJoins free (enclosingEnvIn (altContext env' inner caseBinder [alternative]) alternative) typed kept (altRhs alternative)
               pure (ExCase inner caseBinder (alternative {altRhs = rhs} NE.:| []))
         _ -> do
           binds <- mapM (\(name, ty) -> Bind (Binder name ty) <$> simplifyJoin env' (kept Map.! name)) typed
@@ -6613,6 +6589,131 @@ joinCalls name arity = go
         ExCast inner _ -> go inner
         _ -> []
 
+-- | Select the fields of a known constructor in the simplified body of a
+-- lambda that gets it as its argument. The body starts with a case on the
+-- parameter, and possibly with more cases on the fields. The result is the
+-- substitution for the parameter and the binders of these cases, the
+-- variables that are news for the rest of the body, and that rest.
+--
+-- The first walk of the body knew the fields that these cases bind. Thus
+-- the constructor is no news for the rest. A variable is news when the
+-- scope knows more about it than the case told, or when the body mentions
+-- it already, so that two names become one.
+--
+-- The bind of a newtype over a class dictionary, such as @Q@, gives the
+-- rest of a @do@ block a dictionary that the code around it took apart.
+selectKnownFields :: Simpl -> Name -> Expr -> Expr -> Maybe (Map Name Expr, Set Name, Expr)
+selectKnownFields env parameter argument0 body0 =
+  case go (Map.singleton parameter argument0) (exprValueNames argument0) Map.empty [] body0 of
+    (_, _, selected, _, _) | Map.null selected -> Nothing
+    (substitution, news, selected, positions, rest) ->
+      let mentioned = exprValueNamesIn (foldMap exprValueNames substitution) rest
+          used = exprValueNamesIn (Set.fromList (map fst positions)) rest
+          counts = Map.fromListWith (+) [(value, 1 :: Int) | (field, value) <- positions, Set.member field used]
+          -- Two fields with the same variable become one name. A field can
+          -- also have the constructor that the cases took from another
+          -- name. The first walk did not know that they are equal.
+          joined = Map.keysSet (Map.filter (> 1) counts)
+          again = Set.fromList [value | (field, value) <- positions, Set.member field used, Just names <- [Map.lookup value selected], Set.notMember field names]
+       in Just (substitution, news <> mentioned <> joined <> again, rest)
+  where
+    -- 'selected' has the constructors that the cases took apart, with the
+    -- names that the cases used for them. 'positions' has the fields.
+    go substitution news selected positions expr =
+      case expr of
+        ExCase (ExVar scrutinee) caseBinder (Alt (AltData con) [] fields rhs NE.:| [])
+          | Just argument@(ExVar var) <- Map.lookup scrutinee substitution,
+            Just application <- Map.lookup var (scopedEntries (spLocals env)),
+            (ExVar known, args) <- collectSpine application,
+            known == con,
+            length (rights args) == length fields,
+            Just values <- mapM variable (rights args) ->
+              let strict = Map.findWithDefault [] con (teConStrictFields (spEnv env))
+                  learned (index, field, value) =
+                    not (opaqueVariable env value)
+                      || (Set.member value (spEvaluated env) && index `notElem` strict && isLiftedBinder (spEnv env) field)
+                  more = Set.fromList [value | position@(_, _, value) <- zip3 [0 :: Int ..] fields values, learned position]
+                  bound = Map.fromList ([(binderName named, argument) | Just named <- [caseBinder]] <> zip (map binderName fields) (map ExVar values))
+               in go
+                    (Map.union bound substitution)
+                    (Set.delete var (news <> more))
+                    (Map.insertWith Set.union var (Set.singleton scrutinee) selected)
+                    (zip (map binderName fields) values <> positions)
+                    rhs
+        _ -> (substitution, news, selected, positions, expr)
+    -- 'expensiveField' is not a variable of the program. A case that
+    -- would select it stays.
+    variable value =
+      case value of
+        ExVar name | value /= expensiveField -> Just name
+        _ -> Nothing
+
+-- | Whether a walk of simplified code has no news about an expression.
+outsideFocus :: Simpl -> Expr -> Bool
+outsideFocus env expr =
+  case spFocus env of
+    Nothing -> False
+    Just names
+      -- A let that binds a new name is itself news. A case of a known
+      -- constructor makes one for each field, and the walk drops it when
+      -- the body does not use the field.
+      | ExLet bind _ <- expr, Set.member (binderName (bindBinder bind)) names -> False
+      | otherwise -> not (exprMentionsAny names expr)
+
+-- | The walk of the body of a lambda that is simplified already, when the
+-- lambda gets its arguments. The only news is what the arguments bring.
+--
+-- The head was simplified with no credit and no case context, see
+-- 'noOneShot'. A call with one of them, or in a scrutinee, can do more
+-- than the first walk did, so it walks the whole body.
+simplifiedHead :: Simpl -> Simpl
+simplifiedHead env
+  | spCredit env /= 0 || isJust (spCaseContext env) || spInScrutinee env = unfocused env
+  | otherwise = env {spFocus = Just Set.empty}
+
+-- | The walk of code that is not simplified yet.
+unfocused :: Simpl -> Simpl
+unfocused env
+  | isNothing (spFocus env) = env
+  | otherwise = env {spFocus = Nothing}
+
+-- | The walk of simplified code has news about more names.
+focusMore :: [Name] -> Simpl -> Simpl
+focusMore names env =
+  case spFocus env of
+    Just focus | any (`Set.notMember` focus) names -> env {spFocus = Just (List.foldl' (flip Set.insert) focus names)}
+    _ -> env
+
+-- | The walk of simplified code in which a trivial expression takes the
+-- place of a name.
+--
+-- A variable that the scope knows nothing about is news when the body
+-- mentions it already: the two names become one. In
+-- @case v of {I# x -> case b of {I# y -> e}}@, @v@ in the place of @b@
+-- makes the inner case a second case of the same variable.
+focusOnTrivial :: Binder -> Expr -> Expr -> Simpl -> Simpl
+focusOnTrivial binder value = focusOnTrivials [Bind binder value]
+
+-- | 'focusOnTrivial' for bindings that one substitution replaces. Two
+-- binders that get the same variable also become one name.
+focusOnTrivials :: [Bind] -> Expr -> Simpl -> Simpl
+focusOnTrivials binds body env
+  | isNothing (spFocus env) = env
+  | length variables /= length used = unfocused env
+  | otherwise = focusMore (Set.toList (Set.filter news (Map.keysSet counts))) env
+  where
+    binders = exprValueNamesIn (Set.fromList (map (binderName . bindBinder) binds)) body
+    used = [bind | bind <- binds, Set.member (binderName (bindBinder bind)) binders]
+    variables = [(var, bindBinder bind) | bind <- used, ExVar var@(nameOrigin -> OriginLocal {}) <- [bindRhs bind]]
+    counts = Map.fromListWith (+) [(var, 1 :: Int) | (var, _) <- variables]
+    mentioned = exprValueNamesIn (Map.keysSet counts) body
+    learned = Set.fromList [var | (var, binder) <- variables, Set.member var (spEvaluated env), isLiftedBinder (spEnv env) binder]
+    news var =
+      not (opaqueVariable env var)
+        || Set.member var learned
+        || Set.member var mentioned
+        || Map.findWithDefault 0 var counts > 1
+
 -- | The size of an expression with what it becomes: a binder whose one
 -- use takes a copy of its right-hand side is that right-hand side at
 -- each occurrence. A copy that counts such a binder as one node would
@@ -6682,7 +6783,7 @@ expandJoins env joins = go env
               pure (mkCase (spEnv env') scrutinee binder alternatives')
         _ ->
           case collectSpine expr of
-            (ExVar name, _) | Map.member name joins -> simplifyExpr env' (substExpr joins expr)
+            (ExVar name, _) | Map.member name joins -> simplifyExpr (unfocused env') (substExpr joins expr)
             _ -> pure expr
     lambdaBody env' expr =
       case expr of
@@ -7021,7 +7122,7 @@ pushIntoCaseRaw env scrutinee context =
     floatedEnv = List.foldl' (\acc bind -> bindingEnv acc (bindBinder bind) (bindRhs bind)) env floated
     push shared alternative = do
       copy <- freshenExpr (context (altRhs alternative))
-      rhs <- simplifyExpr ((alternativeEnvIn shared alternative) {spSpeculative = True}) copy
+      rhs <- simplifyExpr ((alternativeEnvIn shared alternative) {spSpeculative = True, spFocus = Nothing}) copy
       pure alternative {altRhs = rhs}
     peelLets expr =
       case expr of
@@ -7032,16 +7133,25 @@ pushIntoCaseRaw env scrutinee context =
 -- constructor application. The fields bind the alternative binders, and
 -- the scrutinee binds the case binder when the alternative uses it.
 caseOfKnown :: Simpl -> Expr -> Maybe Binder -> [Alt] -> SimplM (Maybe Expr)
-caseOfKnown env scrutinee binder alternatives
+caseOfKnown env scrutinee binder alternatives = fmap fst <$> caseOfKnownNews env scrutinee binder alternatives
+
+-- | 'caseOfKnown' with the news that the result has for a walk of
+-- simplified code.
+caseOfKnownNews :: Simpl -> Expr -> Maybe Binder -> [Alt] -> SimplM (Maybe (Expr, Simpl -> Simpl))
+caseOfKnownNews env scrutinee binder alternatives
   | ExLit literal _ <- scrutinee =
       pure $ do
         alternative <-
           List.find (matchesLiteral literal . altCon) alternatives
             <|> List.find ((== AltDefault) . altCon) alternatives
-        Just (substExpr (foldMap (\named -> Map.singleton (binderName named) scrutinee) binder) (altRhs alternative))
+        Just (substExpr (foldMap (\named -> Map.singleton (binderName named) scrutinee) binder) (altRhs alternative), newBinders binder alternatives)
   | otherwise = caseOfKnownConstructor env scrutinee binder alternatives
 
-caseOfKnownConstructor :: Simpl -> Expr -> Maybe Binder -> [Alt] -> SimplM (Maybe Expr)
+-- | A let for a binder of a case is news.
+newBinders :: Maybe Binder -> [Alt] -> Simpl -> Simpl
+newBinders binder alternatives = focusMore (map binderName (foldr (:) [] binder <> concatMap altBinders alternatives))
+
+caseOfKnownConstructor :: Simpl -> Expr -> Maybe Binder -> [Alt] -> SimplM (Maybe (Expr, Simpl -> Simpl))
 caseOfKnownConstructor env scrutinee binder alternatives = do
   known <- knownConstructor env scrutinee
   -- The case built the application, and building it evaluates each
@@ -7096,7 +7206,7 @@ caseOfKnownConstructor env scrutinee binder alternatives = do
         let fieldLets = [Bind named field | (Just named, field) <- zip evaluated fields]
             fieldValues = zipWith (\named field -> maybe field (ExVar . binderName) named) evaluated fields
         caseBinds <- caseBinderBind True fieldValues
-        Just (foldr ExLet rhs (binds <> fieldLets <> caseBinds))
+        Just (foldr ExLet rhs (binds <> fieldLets <> caseBinds), newBinders binder alternatives)
       _ -> do
         existentials <- existentialTypes (spEnv env) con types
         if length existentials /= length (altTypeBinders alternative) || length fields /= length (altBinders alternative)
@@ -7111,14 +7221,21 @@ caseOfKnownConstructor env scrutinee binder alternatives = do
             if shared || all (isCheapValue (spArity (spFixed env))) fields
               then do
                 caseBinds <- caseBinderBind True fields
-                Just (foldr ExLet body (binds <> caseBinds <> fieldBinds))
+                -- The trivial values replace their binders in one walk. A
+                -- let for each of them gave one walk of the alternative
+                -- for each field, and a dictionary has many fields.
+                let fieldLets = caseBinds <> fieldBinds
+                    values = Map.fromList [(binderName (bindBinder bind), bindRhs bind) | bind <- fieldLets]
+                if all (isTrivial . bindRhs) fieldLets
+                  then Just (foldr ExLet (substExpr values body) binds, focusOnTrivials fieldLets body)
+                  else Just (foldr ExLet body (binds <> fieldLets), newBinders binder alternatives)
               else do
                 -- A field that is not a cheap value is work, such as a
                 -- call. A copy of it in the case binder and a copy in the
                 -- field binder would do the work two times. Thus the case
                 -- binder is the constructor applied to the field binders.
                 caseBinds <- caseBinderBind False (map (ExVar . binderName) fieldBinders)
-                Just (foldr ExLet body (binds <> fieldBinds <> caseBinds))
+                Just (foldr ExLet body (binds <> fieldBinds <> caseBinds), newBinders binder alternatives)
   where
     -- 'Nothing' when the type of a field that needs a let is not known.
     -- Otherwise the binder of the let, or 'Nothing' inside for a field
@@ -7443,6 +7560,7 @@ isNominalCoercion env coercion =
     CoNth _ inner -> isNominalCoercion env inner
     CoLeft inner -> isNominalCoercion env inner
     CoRight inner -> isNominalCoercion env inner
+    CoKind inner -> isNominalCoercion env inner
     CoFun domain range -> isNominalCoercion env domain && isNominalCoercion env range
     CoForAll _ body -> isNominalCoercion env body
     CoTyConApp _ arguments -> all (isNominalCoercion env) arguments
@@ -8781,6 +8899,7 @@ coercionMentions name = go
         CoNth _ inner -> go inner
         CoLeft inner -> go inner
         CoRight inner -> go inner
+        CoKind inner -> go inner
         CoTyConApp _ inners -> any go inners
         CoAxiom {} -> False
 
@@ -8797,6 +8916,7 @@ coercionVariables coercion =
     CoNth _ inner -> coercionVariables inner
     CoLeft inner -> coercionVariables inner
     CoRight inner -> coercionVariables inner
+    CoKind inner -> coercionVariables inner
     CoTyConApp _ inners -> concatMap coercionVariables inners
     CoAxiom {} -> []
 
@@ -8895,6 +9015,9 @@ substExpr = go
         CoRight inner ->
           let !inner' = substCoercion subst inner
            in if sameObject inner inner' then coercion else CoRight inner'
+        CoKind inner ->
+          let !inner' = substCoercion subst inner
+           in if sameObject inner inner' then coercion else CoKind inner'
         CoTyConApp name inners ->
           let !inners' = sameList (substCoercion subst) inners
            in if sameObject inners inners' then coercion else CoTyConApp name inners'
@@ -9006,6 +9129,7 @@ substCoercionTypes subst coercion =
     CoNth index inner -> CoNth index (again inner)
     CoLeft inner -> CoLeft (again inner)
     CoRight inner -> CoRight (again inner)
+    CoKind inner -> CoKind (again inner)
     CoTyConApp name inners -> CoTyConApp name (map again inners)
     CoAxiom name types -> CoAxiom name (map onType types)
   where
@@ -9235,6 +9359,7 @@ renameCoercion renaming supply0 coercion =
     CoNth index inner -> one (CoNth index) inner
     CoLeft inner -> one CoLeft inner
     CoRight inner -> one CoRight inner
+    CoKind inner -> one CoKind inner
     CoTyConApp name inners ->
       case renameEach (renameCoercion renaming) supply0 inners of
         Renamed inners' supply -> Renamed (CoTyConApp name inners') supply

@@ -1,0 +1,92 @@
+extensions:
+  - DataKinds
+  - FlexibleContexts
+  - FlexibleInstances
+  - PolyKinds
+  - TypeFamilies
+  - TypeOperators
+  - UndecidableInstances
+modules:
+  - |
+    {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, PolyKinds, TypeFamilies, TypeOperators, UndecidableInstances #-}
+    module Test where
+    data N = Z
+    data A (s :: [N]) = A
+    class C (n :: N)
+    class K (s :: [N]) where k :: A s -> A s
+    instance (C n, K s) => K (n : s) where k x = x
+    type family One (s :: [k]) :: [k] where One (x : xs) = x : '[]
+    mult :: (K t, K s, t ~ One u) => A u -> A s -> A s
+    mult _ x = k x
+    data R n = R (A '[n, n]) (A '[n])
+    beta :: (C n, K '[]) => R n -> A '[n]
+    beta v = go v where go (R xx x) = mult xx x
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.c: :: ∀(a : sType). a → t[] a → t[] a;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    2.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tN :: sType {
+    pub 1.cZ :: tN
+  }
+
+  pub type 1.tA (s : t[] tN) :: sType {
+    pub 1.cA :: ∀(s : t[] tN). tA s
+  }
+
+  pub type 1.t$Dict$C (n : tN) :: sType {
+    pub 1.c$Dict$C :: ∀(n : tN). t$Dict$C n
+  }
+
+  pub type 1.t$Dict$K (s : t[] tN) :: sType {}
+
+  axiom 1.$ax$Dict$K (s : t[] tN) : t$Dict$K s ~R tA s → tA s
+
+  pub type 1.tOne (k : sType) (s : t[] k) :: t[] k @N @N {}
+
+  axiom 1.$ax$One$17 (k0 : sType) (x : k0) (xs : t[] k0) : tOne k0 (c: k0 x xs) ~N c: k0 x (c[] k0)
+
+  pub type 1.tR (n : tN) :: sType {
+    pub 1.cR :: ∀(n : tN). tA (c: tN n (c: tN n (c[] tN))) → tA (c: tN n (c[] tN)) → tR n
+  }
+
+  pub val 1.vk :: ∀(s : t[] tN). t$Dict$K s → tA s → tA s
+    = Λ(s : t[] tN). λ($dK : t$Dict$K s).
+      $dK ▷ axiom-co $ax$Dict$K @s
+
+  pub val 1.v$fK:ns :: ∀(n : tN) (s : t[] tN). t$Dict$C n → t$Dict$K s → t$Dict$K (c: tN n s)
+    = Λ(n : tN) (s : t[] tN). λ($dC : t$Dict$C n) ($dK : t$Dict$K s).
+      (v$fK:ns$ck @n @s $dC $dK) ▷ sym (axiom-co $ax$Dict$K @(c: tN n s))
+
+  val 1.v$fK:ns$ck :: ∀(n : tN) (s : t[] tN). t$Dict$C n → t$Dict$K s → tA (c: tN n s) → tA (c: tN n s)
+    = Λ(n : tN) (s : t[] tN). λ(unused $dC : t$Dict$C n) (unused $dK : t$Dict$K s) (x : tA (c: tN n s)).
+      x
+
+  pub val 1.vmult :: ∀(t : t[] tN) (s : t[] tN) (u : t[] tN). t$Dict$K t → t$Dict$K s → FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (t ~ tOne tN u) (tA u → tA s → tA s)
+    = Λ(t : t[] tN) (s : t[] tN) (u : t[] tN). λ(unused $dK : t$Dict$K t) ($dK{1} : t$Dict$K s)
+    (unused $co : t ~ tOne tN u) (unused x : tA u) (y : tA s).
+      vk @s $dK{1} y
+
+  pub val 1.vbeta :: ∀(n : tN). t$Dict$C n → t$Dict$K (c[] tN) → tR n → tA (c: tN n (c[] tN))
+    = Λ(n : tN). λ($dC : t$Dict$C n) ($dK : t$Dict$K (c[] tN)) (x : tR n).
+      (Λ(a : tN). λ($dK{1} : t$Dict$K (c: tN a (c[] tN))) (x{1} : tR a).
+        let! cR (xx : tA (c: tN a (c: tN a (c[] tN)))) (x{2} : tA (c: tN a (c[] tN))) = x{1};
+        vmult @(c: tN a (c[] tN)) @(c: tN a (c[] tN)) @(c: tN a (c: tN a (c[] tN))) $dK{1} $dK{1} (coercion (refl (c: tN a (c[] tN)))) xx x{2}) @n (v$fK:ns @n @(c[] tN) $dC $dK) x
+status: pass
+reason: 'One use of a constraint of the local function has a kind argument on the promoted constructor, and the other use has none. The evidence of the two uses must name the constraint that the function abstracts over. Before the fix, the desugarer did not find the dictionary, and mealy did not build.'

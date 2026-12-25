@@ -7,12 +7,12 @@ module GHC.Internal.Foreign.Storable
   )
 where
 
-import Foreign.Storable.Repr (PtrRep, ptrFromRep, ptrToRep)
-import GHC.Internal.Err (undefined)
-import GHC.Internal.IO (IO (..))
-import GHC.Internal.Int (Int (..), Int16 (..), Int32 (..), Int64 (..), Int8 (..))
 import GHC.Internal.Base (Monad (..))
 import GHC.Internal.Classes (Eq (..))
+import GHC.Internal.Err (undefined)
+import GHC.Internal.Foreign.Storable.Repr (PtrRep, ptrFromRep, ptrToRep)
+import GHC.Internal.IO (IO (..))
+import GHC.Internal.Int (Int (..), Int16 (..), Int32 (..), Int64 (..), Int8 (..))
 import GHC.Internal.Num (Num (..))
 import GHC.Prim
   ( chr#,
@@ -51,8 +51,8 @@ import GHC.Prim
 import GHC.Internal.Ptr (FunPtr (..), Ptr (..), castPtr, plusPtr)
 import GHC.Internal.Real (Integral, Ratio, denominator, numerator, (%))
 import GHC.Internal.Stable (StablePtr, castPtrToStablePtr, castStablePtrToPtr)
-import GHC.Types (Bool (..), Char (..), Double (..), Float (..))
 import GHC.Internal.Word (Word (..), Word16 (..), Word32 (..), Word64 (..), Word8 (..))
+import GHC.Types (Bool (..), Char (..), Double (..), Float (..))
 
 -- | A type that a program can read from and write to memory.
 class Storable a where

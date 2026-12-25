@@ -7,7 +7,10 @@ build-type: Simple
 -- each time the quote runs.
 executable renamed
   main-is: Main.hs
-  other-modules: Nest
+  other-modules:
+    Accessor
+    Nest
+
   hs-source-dirs: app
   build-depends:
     base,

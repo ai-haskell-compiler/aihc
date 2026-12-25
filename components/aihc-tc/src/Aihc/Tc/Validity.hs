@@ -95,8 +95,8 @@ typeSize :: TcType -> Int
 typeSize ty =
   case ty of
     TcTyConApp _ _ arguments -> 1 + sum (map typeSize arguments)
-    -- GHC counts the arrow and its multiplicity.
-    TcFunTy argument result -> 2 + typeSize argument + typeSize result
+    -- GHC counts the multiplicity of the arrow, and not the arrow.
+    TcFunTy argument result -> 1 + typeSize argument + typeSize result
     TcAppTy function argument -> typeSize function + typeSize argument
     TcForAllTy _ body -> typeSize body
     TcQualTy _ body -> typeSize body

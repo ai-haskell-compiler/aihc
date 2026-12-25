@@ -24,7 +24,7 @@ import System.FilePath ((</>))
 -- the format of a file changes. A reader that lists a store then refuses an
 -- entry of a different aihc, and does not try to decode its files.
 packageArtifactFormatVersion :: Text
-packageArtifactFormatVersion = "aihc-artifacts-78"
+packageArtifactFormatVersion = "aihc-artifacts-82"
 
 data PackageManifest = PackageManifest
   { packageManifestName :: !Text,

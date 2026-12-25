@@ -1,0 +1,89 @@
+extensions:
+  - PolyKinds
+  - DataKinds
+  - TypeFamilies
+  - GADTs
+  - RankNTypes
+  - ScopedTypeVariables
+  - InstanceSigs
+  - UndecidableInstances
+  - TypeOperators
+  - LambdaCase
+modules:
+  - |
+    {-# LANGUAGE PolyKinds, DataKinds, TypeFamilies, GADTs, RankNTypes, ScopedTypeVariables, InstanceSigs, UndecidableInstances, TypeOperators, LambdaCase #-}
+    module Test where
+    import GHC.Types (Type)
+    type family App (f :: Type) (x :: a) :: b
+    type family Map (g :: Type) (x :: [a]) :: [b] where
+      Map g '[] = '[]
+      Map g (x ': xs) = App g x ': Map g xs
+    class Functor f where
+      type Fmap (g :: Type) (x :: f a) :: f b
+    instance Functor [] where
+      type Fmap g x = Map g x
+    data Rec (g :: k -> Type) (as :: [k]) where
+      Nil :: Rec g '[]
+      Cons :: g a -> Rec g as -> Rec g (a ': as)
+    type family Prod f :: (k -> Type) -> f k -> Type
+    type instance Prod [] = Rec
+    data Pr f = Pr
+    class HT f where
+      ht :: Pr ff -> Prod f g as -> Prod f h (Fmap ff as)
+    instance HT [] where
+      ht :: forall ff g h as. Pr ff -> Prod [] g as -> Prod [] h (Fmap ff as)
+      ht _ = go
+        where
+          go :: Rec g bs -> Prod [] h (Fmap ff bs)
+          go = \case
+            Nil -> Nil
+annotated:
+  - |-
+    {-# LANGUAGE PolyKinds, DataKinds, TypeFamilies, GADTs, RankNTypes, ScopedTypeVariables, InstanceSigs, UndecidableInstances, TypeOperators, LambdaCase #-}
+    module Test where
+    import GHC.Types (Type)
+    type family App (f :: Type) (x :: a) :: b
+                └─ type: Type → a → b
+    type family Map (g :: Type) (x :: [a]) :: [b] where
+                └─ type: Type → [a] → [b]
+      Map g '[] = '[]
+      Map g (x ': xs) = App g x ': Map g xs
+    class Functor f where
+    └─ class methods:
+      type Fmap (g :: Type) (x :: f a) :: f b
+           └─ type: Type → f k1 → f k2
+    instance Functor [] where
+    └─ $fFunctor[] ∷ () ⇒ Functor [] [associated types: Fmap g x = Map g x]
+      type Fmap g x = Map g x
+    data Rec (g :: k -> Type) (as :: [k]) where
+         └─ type: (k → Type) → [k] → Type
+      Nil :: Rec g '[]
+      └─ type: ∀ k g as. (as ~ 'GHC.Types.[]) ⇒ Rec g as
+      Cons :: g a -> Rec g as -> Rec g (a ': as)
+      └─ type: ∀ k g as a as. (as ~ ('GHC.Types.: a as)) ⇒ g a → Rec g as → Rec g as
+    type family Prod f :: (k -> Type) -> f k -> Type
+                └─ type: (Type → Type) → (k → Type) → f k → Type
+    type instance Prod [] = Rec
+    data Pr f = Pr
+         │      └─ type: ∀ k0 f. Pr f
+         └─ type: k0 → Type
+    class HT f where
+    └─ class methods: ht ∷ ∀ k0 k1 f ff g as h. (HT f) ⇒ Pr ff → Prod f g as → Prod f h (Fmap ff as)
+      ht :: Pr ff -> Prod f g as -> Prod f h (Fmap ff as)
+    instance HT [] where
+    └─ $fHT[] ∷ () ⇒ HT []
+      ht :: forall ff g h as. Pr ff -> Prod [] g as -> Prod [] h (Fmap ff as)
+      ht _ = go
+      │  │   └─ type: Rec g as → Prod GHC.Types.[] h (Fmap ff as); type-args: as
+      │  └─ type: Pr ff
+      └─ ht ∷ ∀ k0 k1 ff g as h. Pr ff → Prod [] g as → Prod [] h (Fmap ff as)
+        where
+          go :: Rec g bs -> Prod [] h (Fmap ff bs)
+          go = \case
+          │    └─ type: Rec g bs → Prod GHC.Types.[] h (Fmap ff bs)
+          └─ type: ∀ bs. Rec g bs → Prod GHC.Types.[] h (Fmap ff bs)
+            Nil -> Nil
+            │      └─ type: Rec h 'GHC.Types.[]; type-args: k1, h, '[]; evidence: refl '[]
+            └─ type: Rec g bs; type-args: k0, g, bs; evidence: given bs ~ '[]
+status: pass
+reason: 'the kinds that an instance signature does not give are variables of the signature'

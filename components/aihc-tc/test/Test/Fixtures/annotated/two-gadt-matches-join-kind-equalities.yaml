@@ -1,0 +1,54 @@
+extensions:
+  - PolyKinds
+  - DataKinds
+  - GADTs
+  - TypeOperators
+modules:
+  - |
+    {-# LANGUAGE PolyKinds, DataKinds, GADTs, TypeOperators #-}
+    module Test where
+    import GHC.Types (Type)
+    data Index :: [k] -> k -> Type where
+      IZ :: Index (a ': as) a
+      IS :: Index bs a -> Index (b ': bs) a
+    data SIndex (as :: [k]) (a :: k) :: Index as a -> Type where
+      SIZ :: SIndex (a ': as) a 'IZ
+      SIS :: SIndex bs a i -> SIndex (b ': bs) a ('IS i)
+    data U = U
+    f :: SIndex as a x -> SIndex as a y -> U
+    f (SIS i) (SIS j) = f i j
+    f _ _ = U
+annotated:
+  - |-
+    {-# LANGUAGE PolyKinds, DataKinds, GADTs, TypeOperators #-}
+    module Test where
+    import GHC.Types (Type)
+    data Index :: [k] -> k -> Type where
+         └─ type: [k] → k → Type
+      IZ :: Index (a ': as) a
+      └─ type: ∀ k $parameter a as. ($parameter ~ ('GHC.Types.: a as)) ⇒ Index $parameter a
+      IS :: Index bs a -> Index (b ': bs) a
+      └─ type: ∀ k $parameter a b bs. ($parameter ~ ('GHC.Types.: b bs)) ⇒ Index bs a → Index $parameter a
+    data SIndex (as :: [k]) (a :: k) :: Index as a -> Type where
+         └─ type: [k] → k → Index as a → Type
+      SIZ :: SIndex (a ': as) a 'IZ
+      └─ type: ∀ k as a $parameter as. (as ~ ('GHC.Types.: a as), (Index as a) ~ (Index ('GHC.Types.: a as) a), $parameter ~ 'IZ) ⇒ SIndex as a $parameter
+      SIS :: SIndex bs a i -> SIndex (b ': bs) a ('IS i)
+      └─ type: ∀ k as a $parameter b bs i. (as ~ ('GHC.Types.: b bs), (Index as a) ~ (Index ('GHC.Types.: b bs) a), $parameter ~ ('IS i)) ⇒ SIndex bs a i → SIndex as a $parameter
+    data U = U
+         │   └─ type: U
+         └─ type: Type
+    f :: SIndex as a x -> SIndex as a y -> U
+    f (SIS i) (SIS j) = f i j
+    │  │   │   │   │    └─ type: SIndex bs a i → SIndex bs a i → U; type-args: k0, bs, a, i, i
+    │  │   │   │   └─ type: SIndex bs a i
+    │  │   │   └─ type: SIndex bs a i → SIndex as a y; type-args: k0, as, a, y, b, bs, i; evidence: given as ~ ': b bs, given Index as a ~ Index (': b bs) a, given y ~ 'IS i
+    │  │   └─ type: SIndex bs a i
+    │  └─ type: SIndex bs a i → SIndex as a x; type-args: k0, as, a, x, b, bs, i; evidence: given as ~ ': b bs, given Index as a ~ Index (': b bs) a, given x ~ 'IS i
+    └─ type: ∀ k0 as a x y. SIndex as a x → SIndex as a y → U
+    f _ _ = U
+    │ │ └─ type: SIndex as a y
+    │ └─ type: SIndex as a x
+    └─ type: ∀ k0 as a x y. SIndex as a x → SIndex as a y → U
+status: pass
+reason: 'two matches that give as = b1 : bs1 and as = b2 : bs2 also give the kind equality bs1 = bs2'

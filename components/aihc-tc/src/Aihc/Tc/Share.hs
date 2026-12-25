@@ -57,11 +57,12 @@ publishTcInterface base isPrivate interface =
     Result published _ -> published
   where
     publish = do
-      public <- shareInterface interface {tcInterfaceTermMap = publicTerms, tcInterfaceForeignImportMap = publicImports} >>= withBound
-      private <- shareInterface emptyTcInterface {tcInterfaceTermMap = privateTerms, tcInterfaceForeignImportMap = privateImports} >>= withBound
+      public <- shareInterface interface {tcInterfaceTermMap = publicTerms, tcInterfaceForeignImportMap = publicImports, tcInterfaceRequiredArgumentMap = publicRequired} >>= withBound
+      private <- shareInterface emptyTcInterface {tcInterfaceTermMap = privateTerms, tcInterfaceForeignImportMap = privateImports, tcInterfaceRequiredArgumentMap = privateRequired} >>= withBound
       pure (PublishedInterface public private)
     (privateTerms, publicTerms) = Map.partitionWithKey (\key _ -> isPrivate key) (tcInterfaceTermMap interface)
     (privateImports, publicImports) = Map.partitionWithKey (\key _ -> isPrivate key) (tcInterfaceForeignImportMap interface)
+    (privateRequired, publicRequired) = Map.partitionWithKey (\key _ -> isPrivate key) (tcInterfaceRequiredArgumentMap interface)
     withBound shared = Share (\state -> Result shared {tcInterfaceUniqueBound = maybe base numbersNext (stateNumbers state)} state)
 
 -- | Give the uniques of an interface the numbers from 0 up.
@@ -216,7 +217,7 @@ shareTyCon tyCon = snd <$> shareTyConKeyed tyCon
 -- this flag. Without it in the key, each use of a constructor gets the
 -- flag of the first use that the pass finds, which is often the
 -- 'tciTyCon' of the constructor without the flag. The congruence graph
--- reads the flag (see 'kindedTypeShape'), so the same type then has two
+-- reads the flag (see 'KindedShape'), so the same type then has two
 -- shapes.
 --
 -- The declarations are final now. Thus the shared object of a constructor
@@ -374,6 +375,7 @@ shareInterface interface =
     <*> traverse shareTypeFamilyInstanceInfo (tcInterfaceTypeFamilyInstanceMap interface)
     <*> traverse sharePatSynInfo (tcInterfacePatSynMap interface)
     <*> traverse shareForeignImportInfo (tcInterfaceForeignImportMap interface)
+    <*> pure (tcInterfaceRequiredArgumentMap interface)
     <*> pure (tcInterfaceCompleteSets interface)
     <*> pure (tcInterfaceUniqueBound interface)
 
@@ -452,7 +454,8 @@ shareInstanceInfo info = do
   tyVars <- mapM shareTyVar (iiTyVars info)
   context <- mapM sharePred (iiContext info)
   headTypes <- mapM shareType (iiHead info)
-  pure info {iiClass = classTyCon, iiDictType = dictType, iiTyVars = tyVars, iiContext = context, iiHead = headTypes}
+  synonyms <- mapM (traverse shareTyCon) (iiHeadSynonyms info)
+  pure info {iiClass = classTyCon, iiDictType = dictType, iiTyVars = tyVars, iiContext = context, iiHead = headTypes, iiHeadSynonyms = synonyms}
 
 shareDataFamilyInstanceInfo :: DataFamilyInstanceInfo -> Share DataFamilyInstanceInfo
 shareDataFamilyInstanceInfo info = do

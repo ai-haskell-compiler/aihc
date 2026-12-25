@@ -205,6 +205,12 @@ instance (ArrowApply a) => Monad (ArrowMonad a) where
   ArrowMonad m >>= f =
     ArrowMonad (m >>> arr (\x -> let ArrowMonad h = f x in (h, ())) >>> app)
 
+instance (ArrowPlus a) => Alternative (ArrowMonad a) where
+  empty = ArrowMonad zeroArrow
+  ArrowMonad x <|> ArrowMonad y = ArrowMonad (x <+> y)
+
+instance (ArrowApply a, ArrowPlus a) => MonadPlus (ArrowMonad a)
+
 -- | Any instance of 'ArrowApply' can be made into an instance of
 --   'ArrowChoice' by defining 'left' = 'leftApp'.
 leftApp :: (ArrowApply a) => a b c -> a (Either b d) (Either c d)

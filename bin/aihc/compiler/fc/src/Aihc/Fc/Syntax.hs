@@ -359,6 +359,10 @@ data Coercion
   | -- | The argument part of an application: if @co : f a ~ g b@, then
     -- @CoRight co : a ~ b@.
     CoRight Coercion
+  | -- | The equality of the kinds of the two sides: if @co : (a :: j) ~ (b
+    -- :: k)@, then @CoKind co : j ~ k@. A nominal equality can relate two
+    -- types with different kinds.
+    CoKind Coercion
   | CoTyConApp Name [Coercion]
   | CoAxiom Name [Type]
   deriving stock (Eq, Ord, Show, Read, Generic)
@@ -376,6 +380,7 @@ instance NFData Coercion where
       CoNth index inner -> index `seq` rnf inner
       CoLeft inner -> rnf inner
       CoRight inner -> rnf inner
+      CoKind inner -> rnf inner
       CoTyConApp name inners -> name `seq` rnf inners
       CoAxiom name types -> name `seq` rnf types
 
