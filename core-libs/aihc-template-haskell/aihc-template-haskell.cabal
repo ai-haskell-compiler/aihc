@@ -2,7 +2,7 @@ cabal-version: 3.8
 name: aihc-template-haskell
 version: 2.23.0.0
 build-type: Simple
-license: BSD-3-Clause
+license: BSD-3-Clause AND Unlicense
 license-files:
   LICENSE
 
