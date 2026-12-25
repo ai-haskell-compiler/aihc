@@ -1,0 +1,30 @@
+scope 1 = "" Test
+scope 2 = "aihc-prim" GHC.Types
+
+import headers
+  2.tLevity :: 2.sType;
+  2.sLiftedRep :: 2.tRuntimeRep;
+  2.tRuntimeRep :: 2.sType;
+  2.tTYPE :: ∀(rep : 2.tRuntimeRep). 2.sType;
+  2.sType :: 2.sType;
+  2.cBoxedRep :: 2.tLevity 2.→ 2.tRuntimeRep;
+  2.cLifted :: 2.tLevity
+
+import synonyms
+  2.sLiftedRep = 2.cBoxedRep 2.cLifted;
+  2.sType = 2.tTYPE 2.sLiftedRep
+
+pub type 1.tUnit :: 2.sType {
+    pub 1.cUnit :: 1.tUnit
+}
+
+pub type 1.tInner (a : 2.sType) :: 2.sType {}
+
+pub type 1.tOuter (a : 2.sType) :: 2.sType {}
+
+axiom 1.$ax$Inner$0 : 1.tInner 1.tUnit ~N 1.tUnit
+
+axiom 1.$ax$Outer$0 (a : 2.sType) : 1.tOuter a ~N 1.tUnit
+
+val 1.vresult :: ∀(a : 2.sType). 1.tOuter (1.tInner a)
+ = Λ(a : 2.sType). 1.cUnit
