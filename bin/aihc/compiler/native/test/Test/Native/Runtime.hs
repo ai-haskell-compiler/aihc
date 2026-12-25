@@ -397,6 +397,9 @@ byteArraySource =
 -- operation at a time. A write that is lost changes the final value, or an old
 -- value that a thread sees. The bits of the threads are different, so each
 -- thread knows the state of its own bit. The exit status names the operation.
+--
+-- The operation @nand@ with all bits changes each bit of the word. Thus the
+-- old values alternate, and exactly one half of them is zero.
 atomicByteArraySource :: String
 atomicByteArraySource =
   unlines
@@ -408,6 +411,7 @@ atomicByteArraySource =
       "static int operation;",
       "static int ready;",
       "static int failed;",
+      "static int zeros;",
       "static void turn(uint64_t bit) {",
       "  uint64_t old;",
       "  switch (operation) {",
@@ -421,7 +425,11 @@ atomicByteArraySource =
       "    if (aihc_byte_array_fetch_or_word(array, 1, bit) & bit) __atomic_store_n(&failed, 1, __ATOMIC_SEQ_CST);",
       "    if (!(aihc_byte_array_fetch_and_word(array, 1, ~bit) & bit)) __atomic_store_n(&failed, 1, __ATOMIC_SEQ_CST);",
       "    return;",
-      "  case NAND: aihc_byte_array_fetch_nand_word(array, 1, UINT64_MAX); return;",
+      "  case NAND:",
+      "    old = aihc_byte_array_fetch_nand_word(array, 1, UINT64_MAX);",
+      "    if (old == 0) __atomic_add_fetch(&zeros, 1, __ATOMIC_SEQ_CST);",
+      "    else if (old != UINT64_MAX) __atomic_store_n(&failed, 1, __ATOMIC_SEQ_CST);",
+      "    return;",
       "  case CAS:",
       "    old = aihc_byte_array_fetch_add_word(array, 1, 0);",
       "    for (;;) {",
@@ -442,6 +450,12 @@ atomicByteArraySource =
       "  AihcCapability *capability = aihc_machine_new(0);",
       "  aihc_ensure_heap(capability, 1024, 0, NULL, NULL);",
       "  array = aihc_byte_array_new_pinned(capability, 24);",
+      "  /* The operand of the nand below has all bits, so check other operands. */",
+      "  aihc_byte_array_set(array, 0, 24, 0);",
+      "  aihc_byte_array_fetch_add_word(array, 1, 12);",
+      "  if (aihc_byte_array_fetch_nand_word(array, 1, 10) != 12) return 90;",
+      "  if (aihc_byte_array_fetch_nand_word(array, 1, 24) != ~UINT64_C(8)) return 91;",
+      "  if (aihc_byte_array_fetch_add_word(array, 1, 0) != ~UINT64_C(16)) return 92;",
       "  uint64_t sum = 0;",
       "  for (int index = 0; index < THREADS; ++index) sum += (uint64_t)TURNS << (16 * index);",
       "  const uint64_t expected[OPERATIONS] = {[ADD] = sum, [SUB] = -sum, [CAS] = sum};",
@@ -453,6 +467,7 @@ atomicByteArraySource =
       "      if (pthread_create(&threads[index], NULL, worker, (void *)index) != 0) return 100;",
       "    for (int index = 0; index < THREADS; ++index) pthread_join(threads[index], NULL);",
       "    if (failed || aihc_byte_array_fetch_add_word(array, 1, 0) != expected[operation]) return 1 + operation;",
+      "    if (operation == NAND && zeros != THREADS * TURNS / 2) return 1 + operation;",
       "    /* The other words keep their values. */",
       "    if (aihc_byte_array_fetch_add_word(array, 0, 0) != 0) return 50 + operation;",
       "    if (aihc_byte_array_fetch_add_word(array, 2, 0) != 0) return 50 + operation;",
