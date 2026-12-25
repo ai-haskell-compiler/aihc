@@ -1300,7 +1300,11 @@ lambdaCasesWith sp argTys resTy alts = do
   results <- mapM (inferLambdaCaseAlt sp argTys resTy) alts
   let alts' = map fst results
       cts = foldMap snd results
-  pure (ELambdaCases Nothing alts', foldr TcFunTy resTy argTys, cts)
+  -- The desugarer reads the type of the function from this annotation. The
+  -- body of an alternative with a GADT pattern has a cast onto the result
+  -- type, thus its own type can be different.
+  let funTy = foldr TcFunTy resTy argTys
+  pure (ELambdaCases (Just funTy) alts', funTy, cts)
 
 inferCaseAlts :: Maybe SourceSpan -> TcType -> TcType -> [CaseAlt Expr] -> TcM ([CaseAlt Expr], WantedConstraints)
 inferCaseAlts _sp _scrutTy _resTy [] = pure ([], mempty)
@@ -2823,8 +2827,7 @@ inferListParts expected sp elems = do
               quickLookUnify variables reducedExpected sourceResultTy
             Nothing -> pure ()
           results <- mapM (inferElem sourceElemTy) elems
-          let elems' = map (\(element, _, _, _) -> element) results
-              elemCts = foldMap (\(_, _, cts, _) -> cts) results
+          let elemCts = foldMap (\(_, _, cts, _) -> cts) results
               (firstElemTy, firstElemSp) = case results of
                 (_, ty, _, elemSp) : _ -> (ty, elemSp)
                 [] -> (sourceElemTy, sp)
@@ -2833,7 +2836,17 @@ inferListParts expected sp elems = do
           nilConstructorCt <- constructorEqualityCt sp (instType nilInstantiation) sourceTailTy
           resultConstructorCt <- constructorEqualityCt sp sourceResultTy sourceTailTy
           elementEqualityCts <- mapM (elementEqualityCt firstElemSp firstElemTy) (drop 1 results)
-          let constructorCts = nilCts <> consPredicateCts <> [firstConstructorCt, nilConstructorCt, resultConstructorCt]
+          -- A given equality can be the only proof that an element has the
+          -- element type of the list, as for a checked element. An element
+          -- after the first has the type of the first.
+          let castFirst = annotateBranchCast sourceElemTy (ctEvVar firstConstructorCt)
+              castElement (element, _, _, _) toFirst = castFirst (toFirst element)
+              elems' =
+                zipWith
+                  castElement
+                  results
+                  (id : map (annotateBranchCast firstElemTy . ctEvVar) elementEqualityCts)
+              constructorCts = nilCts <> consPredicateCts <> [firstConstructorCt, nilConstructorCt, resultConstructorCt]
           pure (elems', pending, sourceResultTy, elemCts <> simpleWanteds (elementEqualityCts <> constructorCts))
         _ -> abortTc "the wired list cons constructor has an invalid type"
   where
@@ -3097,7 +3110,7 @@ inferCompQuals listTyCon' ambient0 quals0 action = go [] ambient0 quals0
           let guardSp = exprSpan guard <|> ambient
               guardCt = mkWantedCt (EqPred guardTy expectedBoolTy) ev (AppOrigin guardSp) guardSp
           (rest', body', bodyTy, bodyCts) <- go (qual : seen) ambient rest
-          pure (CompGuard tc guard' : rest', body', bodyTy, guardCts <> simpleWanted guardCt <> bodyCts)
+          pure (CompGuard tc (annotateBranchCast expectedBoolTy ev guard') : rest', body', bodyTy, guardCts <> simpleWanted guardCt <> bodyCts)
         CompLetDecls tc decls -> do
           (decls', (rest', body'), bodyTy, bodyCts) <-
             inferLocalDecls inferExpr decls $ do

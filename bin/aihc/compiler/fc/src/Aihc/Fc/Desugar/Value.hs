@@ -3465,9 +3465,9 @@ newtypeFieldType dataType scrutineeType child = do
 
 newtypePatternArguments :: Syn.Pattern -> ValueM [TcType]
 newtypePatternArguments pattern' = do
-  -- An as-pattern binder can have a type family type. Use the checked
-  -- constructor annotation for the newtype axiom arguments.
-  annotation <- maybe (failValue "missing checked newtype pattern type") pure (patternAnnotation pattern')
+  -- An as-pattern binder or a lambda parameter can have a type family type.
+  -- Use the checked constructor annotation for the newtype axiom arguments.
+  annotation <- maybe (failValue "missing checked newtype pattern type") pure (patternAnnotation (patternBelowScrutineeCast pattern'))
   case constructorResultType (length (patternChildren pattern')) (tcAnnType annotation) of
     TcTyCon _ arguments -> pure arguments
     ty -> failValue ("newtype pattern has an invalid checked type: " <> show ty)
@@ -4208,9 +4208,9 @@ desugarExpr expression =
         _ -> failValue ("implicit parameter " <> T.unpack name <> " does not have exactly one evidence term")
     Syn.ELambdaPats functionType patterns body -> withExprMatchContext "lambda" (desugarLambda functionType patterns body)
     Syn.ELambdaCase (Just functionType) alternatives -> withExprMatchContext "\\case" (desugarMatches functionType (map caseAlternativeMatch alternatives))
-    Syn.ELambdaCase Nothing alternatives -> withExprMatchContext "\\case" (desugarLambdaCaseMatches (map caseAlternativeMatch alternatives))
+    Syn.ELambdaCase Nothing _ -> failValue "\\case expression does not have a checked type"
     Syn.ELambdaCases (Just functionType) alternatives -> withExprMatchContext "\\cases" (desugarMatches functionType (map lambdaCaseAltMatch alternatives))
-    Syn.ELambdaCases Nothing alternatives -> withExprMatchContext "\\cases" (desugarLambdaCaseMatches (map lambdaCaseAltMatch alternatives))
+    Syn.ELambdaCases Nothing _ -> failValue "\\cases expression does not have a checked type"
     Syn.EIf (Just resultType) _ condition thenExpression elseExpression ->
       desugarIf resultType condition thenExpression elseExpression
     Syn.EIf Nothing _ condition thenExpression elseExpression -> do
@@ -5684,38 +5684,6 @@ convertTyConApplicationArguments tyCon arguments = do
   kinds <- liftEither (visibleArgumentKinds env tyCon arguments Nothing)
   visibleArguments <- zipWithM (convertNestedCached True . Just) kinds arguments
   liftEither (tyConArguments env tyCon (length arguments) (kindVarToType env tyCon arguments Nothing) visibleArguments)
-
--- | Desugar a lambda-case into ordinary function equations.
-desugarLambdaCaseMatches :: [Syn.Match] -> ValueM Expr
-desugarLambdaCaseMatches matches = do
-  ty <- lambdaCaseType matches
-  desugarMatches ty matches
-
--- | The type of a lambda-case: the pattern types of its first alternative
--- to the type of its right-hand side. The right-hand side may apply a
--- binder of the alternative's own patterns, so their checked types are in
--- scope for it.
-lambdaCaseType :: [Syn.Match] -> ValueM TcType
-lambdaCaseType matches =
-  case matches of
-    [] -> failValue "lambda-case has no alternative"
-    first : _ -> do
-      types <- mapM requiredPatternType (Syn.matchPats first)
-      binderTypes <- concat <$> mapM patternBinderSpecs (Syn.matchPats first)
-      resultType <-
-        withBindingTypes
-          [(key, ty) | (key, _, ty) <- binderTypes]
-          (requiredRhsType (Syn.matchRhs first))
-      pure (foldr TcFunTy resultType types)
-
-requiredRhsType :: Syn.Rhs Syn.Expr -> ValueM TcType
-requiredRhsType rhs =
-  case rhs of
-    Syn.UnguardedRhs _ _ expression _ -> requiredExprType expression
-    Syn.GuardedRhss _ _ alternatives _ ->
-      case alternatives of
-        alternative : _ -> requiredExprType (Syn.guardedRhsBody alternative)
-        [] -> failValue "lambda-case has no guarded right-hand side"
 
 -- | Desugar a lambda. Variable, wildcard, and as-patterns bind their
 -- argument directly. Any other pattern turns the lambda into a single
@@ -9217,8 +9185,6 @@ inferExprType expression =
       withBindingTypes types (inferExprType body)
     -- An if expression has the type of its branches.
     Syn.EIf _ _ _ thenExpression _ -> inferExprType thenExpression
-    Syn.ELambdaCase _ alternatives -> lambdaCaseType (map caseAlternativeMatch alternatives)
-    Syn.ELambdaCases _ alternatives -> lambdaCaseType (map lambdaCaseAltMatch alternatives)
     unsupported -> failValue ("missing checked expression type: " <> take 80 (show unsupported))
 
 exprType :: Syn.Expr -> Maybe TcType
