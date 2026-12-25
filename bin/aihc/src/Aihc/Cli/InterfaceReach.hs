@@ -181,8 +181,7 @@ reachedFactsDigest reach interfaces =
   SHA256.hashlazy (encodeCbor (MonoidMap.toList (MonoidMap.map copies found)))
   where
     found =
-      MonoidMap.fromListWith
-        (<>)
+      MonoidMap.fromList
         [ ((moduleName, name), copy interface index numbers)
         | (interface, index) <- interfaces,
           (moduleName, names) <- MonoidMap.toList (restrictTo (unitReachedValues reach) (indexFacts index)),
