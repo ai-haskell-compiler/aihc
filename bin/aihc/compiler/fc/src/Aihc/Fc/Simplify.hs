@@ -1141,7 +1141,11 @@ simplifyNode env0 expr =
           inlineScrutinee (noOneShot env) (spTailCost env) name candidate args binder alternatives
       | otherwise -> do
           scrutinee' <- simplifyExpr (noOneShot env) {spTailCost = scrutineeTailCost env alternatives, spInScrutinee = True} scrutinee
-          simplifyCaseOfChain env scrutinee' binder alternatives
+          -- A scrutinee without news stays as it is. The first walk of the
+          -- alternatives knew it, so it is no news for them.
+          if isJust (spFocus env) && outsideFocus env scrutinee && not (canFloat env scrutinee)
+            then simplifyCase env scrutinee binder alternatives
+            else simplifyCaseOfChain env scrutinee' binder alternatives
     ExAbsurd scrutinee resultType -> (`ExAbsurd` resultType) <$> simplifyExpr (noOneShot env) scrutinee
     ExCast body coercion -> do
       -- The body of a newtype dictionary is its one field, as the field of
@@ -5016,8 +5020,21 @@ valueArguments body args =
 betaReduce :: Simpl -> Expr -> [Arg] -> SimplM Expr
 betaReduce env expr args =
   case (expr, args) of
+    -- A type variable in the place of a type variable is no news.
     (ExTyLam binder body, Left ty : rest) ->
-      betaReduce (unfocused env) (substTypeExpr (Map.singleton (binderName binder) ty) body) rest
+      let inner = case ty of
+            TyVar variable | not (exprBindsName (== variable) body) -> env
+            _ -> unfocused env
+       in betaReduce inner (substTypeExpr (Map.singleton (binderName binder) ty) body) rest
+    (ExLam binder body, [Right argument@(ExVar var)])
+      | isJust (spFocus env),
+        Map.member var (scopedEntries (spLocals env)),
+        Just (substitution, news, inner) <- selectKnownFields env (binderName binder) argument body -> do
+          -- The name of an argument can also be the name of a binder in
+          -- the body, when the head comes from a scope beside the call.
+          let captures = exprBindsName (`Set.member` foldMap exprValueNames substitution) inner
+          inner' <- if captures then freshenExpr inner else pure inner
+          simplifyExpr (focusMore (Set.toList news) env) (substExpr substitution inner')
     (ExLam binder body, Right argument : rest)
       | isTrivial argument -> betaReduce (focusOnTrivial binder argument body env) (substExpr (Map.singleton (binderName binder) argument) body) rest
       | binderName binder `nameTextIs` "eta" -> do
@@ -6571,6 +6588,49 @@ joinCalls name arity = go
         ExCast inner _ -> go inner
         _ -> []
 
+-- | Select the fields of a known constructor in the simplified body of a
+-- lambda that gets it as its argument. The body starts with a case on the
+-- parameter, and possibly with more cases on the fields. The result is the
+-- substitution for the parameter and the binders of these cases, the
+-- variables that are news for the rest of the body, and that rest.
+--
+-- The first walk of the body knew the fields that these cases bind. Thus
+-- the constructor is no news for the rest. A variable is news when the
+-- scope knows more about it than the case told, or when the body mentions
+-- it already, so that two names become one.
+--
+-- The bind of a newtype over a class dictionary, such as @Q@, gives the
+-- rest of a @do@ block a dictionary that the code around it took apart.
+selectKnownFields :: Simpl -> Name -> Expr -> Expr -> Maybe (Map Name Expr, Set Name, Expr)
+selectKnownFields env parameter argument0 body0 =
+  case go (Map.singleton parameter argument0) (exprValueNames argument0) Set.empty body0 of
+    (_, _, selected, _) | Set.null selected -> Nothing
+    (substitution, news, selected, rest) ->
+      let mentioned = exprValueNamesIn (foldMap exprValueNames substitution) rest
+       in Just (substitution, news <> mentioned, rest)
+  where
+    go substitution news selected expr =
+      case expr of
+        ExCase (ExVar scrutinee) caseBinder (Alt (AltData con) [] fields rhs NE.:| [])
+          | Just argument@(ExVar var) <- Map.lookup scrutinee substitution,
+            Just application <- Map.lookup var (scopedEntries (spLocals env)),
+            (ExVar known, args) <- collectSpine application,
+            known == con,
+            length (rights args) == length fields,
+            Just values <- mapM variable (rights args) ->
+              let strict = Map.findWithDefault [] con (teConStrictFields (spEnv env))
+                  learned (index, field, value) =
+                    not (opaqueVariable env value)
+                      || (Set.member value (spEvaluated env) && index `notElem` strict && isLiftedBinder (spEnv env) field)
+                  more = Set.fromList [value | position@(_, _, value) <- zip3 [0 :: Int ..] fields values, learned position]
+                  bound = Map.fromList ([(binderName named, argument) | Just named <- [caseBinder]] <> zip (map binderName fields) (map ExVar values))
+               in go (Map.union bound substitution) (Set.delete var (news <> more)) (Set.insert var selected) rhs
+        _ -> (substitution, news, selected, expr)
+    variable value =
+      case value of
+        ExVar name -> Just name
+        _ -> Nothing
+
 -- | Whether a walk of simplified code has no news about an expression.
 outsideFocus :: Simpl -> Expr -> Bool
 outsideFocus env expr =
@@ -7125,7 +7185,14 @@ caseOfKnownConstructor env scrutinee binder alternatives = do
             if shared || all (isCheapValue (spArity (spFixed env))) fields
               then do
                 caseBinds <- caseBinderBind True fields
-                Just (foldr ExLet body (binds <> caseBinds <> fieldBinds))
+                -- The trivial values replace their binders in one walk. A
+                -- let for each of them gave one walk of the alternative
+                -- for each field, and a dictionary has many fields.
+                let fieldLets = caseBinds <> fieldBinds
+                    values = Map.fromList [(binderName (bindBinder bind), bindRhs bind) | bind <- fieldLets]
+                if all (isTrivial . bindRhs) fieldLets
+                  then Just (foldr ExLet (substExpr values body) binds)
+                  else Just (foldr ExLet body (binds <> fieldLets))
               else do
                 -- A field that is not a cheap value is work, such as a
                 -- call. A copy of it in the case binder and a copy in the
