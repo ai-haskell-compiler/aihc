@@ -1,0 +1,19 @@
+extensions: [GADTs, RankNTypes, DataKinds, TypeOperators]
+modules:
+- |
+  {-# LANGUAGE GADTs, RankNTypes, DataKinds, TypeOperators #-}
+  module Test where
+  data Int = Int
+  data Term a = Term a
+  data TList ts where
+    TCons :: Term t -> TList ts -> TList (t ': ts)
+  data Set ts where
+    Ext :: e -> Set (e ': '[])
+  use :: Term Int -> b -> b
+  use _ n = n
+  withK :: (forall b. b -> b) -> Int
+  withK k = k Int
+  f :: Set '[TList '[Int]] -> Int
+  f (Ext (TCons t _)) = withK (\n -> use t n)
+status: pass
+reason: The equality Term t ~ Term Int of the higher-rank argument must wait for the given of the outer pattern, and must keep its evidence.

@@ -151,7 +151,9 @@ data EqResult
     EqSolved
   | -- | Stuck: cannot solve yet (e.g. two different skolems).
     EqStuck !Ct
-  | -- | Error: types are incompatible.
+  | -- | Error: types are incompatible. The constraint is the part that
+    -- fails, for the error message. Its evidence is not the evidence of the
+    -- wanted, so a caller that keeps the wanted must keep the original.
     EqError !Ct
   deriving (Show)
 
@@ -1104,11 +1106,13 @@ splitStuckEquality ct = case ctPred ct of
         concat <$> mapM remaining results
   _ -> pure [ct]
   where
-    solvePart (left, right) evidence = solveEquality (ct {ctPred = EqPred left right, ctEvVar = evidence})
-    remaining result = case result of
+    solvePart (left, right) evidence = do
+      let part = ct {ctPred = EqPred left right, ctEvVar = evidence}
+      (part,) <$> solveEquality part
+    remaining (part, result) = case result of
       EqSolved -> pure []
       EqStuck stuck -> splitStuckEquality stuck
-      EqError err -> pure [err]
+      EqError _ -> pure [part]
     congruence isFamily left right = case (left, right) of
       (TcTyConApp leftCon leftKinds leftArgs, TcTyConApp rightCon rightKinds rightArgs)
         | leftCon == rightCon,

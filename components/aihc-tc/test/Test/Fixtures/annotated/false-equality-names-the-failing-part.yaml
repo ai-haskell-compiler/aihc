@@ -1,0 +1,52 @@
+annotated:
+- |-
+  {-# LANGUAGE GADTs, DataKinds, KindSignatures, PolyKinds #-}
+  module Test where
+  data Int = Int
+       │     └─ type: Int
+       └─ type: Type
+  data Bool = True
+       │      └─ type: Bool
+       └─ type: Type
+  data Term a = Term a
+       │        └─ type: ∀ a. a → Term a
+       └─ type: Type → Type
+  data TList (tys :: [*]) where
+       └─ type: [Type] → Type
+    TCons :: Term a -> TList tys -> TList (a ': tys)
+    └─ type: ∀ tys a tys. (tys ~ ('GHC.Types.: a tys)) ⇒ Term a → TList tys → TList tys
+  data Set (n :: [*]) where
+       └─ type: [Type] → Type
+    Ext :: e -> Set (e ': '[])
+    └─ type: ∀ n e. (n ~ ('GHC.Types.: e 'GHC.Types.[])) ⇒ e → Set n
+  use :: Term Int -> b -> b
+  use _ n = n
+  │   │ └─ type: b
+  │   └─ type: Term Int
+  └─ type: ∀ b. Term Int → b → b
+  local :: Set '[TList '[Bool]] -> Int
+  local (Ext (TCons te _)) = again Int
+    where again n = use te n
+                    └─ error: couldn't match Int with a
+  top = \s -> case s of TCons te _ -> use te Int
+                                      └─ error: couldn't match Int with a
+extensions: [GADTs, DataKinds, KindSignatures, PolyKinds, StarIsType]
+modules:
+- |
+  {-# LANGUAGE GADTs, DataKinds, KindSignatures, PolyKinds #-}
+  module Test where
+  data Int = Int
+  data Bool = True
+  data Term a = Term a
+  data TList (tys :: [*]) where
+    TCons :: Term a -> TList tys -> TList (a ': tys)
+  data Set (n :: [*]) where
+    Ext :: e -> Set (e ': '[])
+  use :: Term Int -> b -> b
+  use _ n = n
+  local :: Set '[TList '[Bool]] -> Int
+  local (Ext (TCons te _)) = again Int
+    where again n = use te n
+  top = \s -> case s of TCons te _ -> use te Int
+status: pass
+reason: Each binding needs the false equality Term a ~ Term Int. The error names only the part that fails, a ~ Int, also when the equality waited for a given before it failed. The binding top has no signature, and its false equality gets its error at the top level.

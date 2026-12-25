@@ -24,6 +24,7 @@ module Aihc.Tc.Solve
     floatableWanteds,
     partitionTrappedCts,
     removeImplicationWanteds,
+    reportEqError,
     SolveResult (..),
   )
 where
@@ -721,15 +722,43 @@ processEq (wl, inerts) ct = do
       -- Cannot solve yet. The loop retries it when the worklist is empty.
       pure (wl, addInertEq stuckCt inerts)
     EqError errCt -> do
-      -- A wanted that left a branch keeps its givens. When one of them
-      -- still waits for a meta variable, the wanted waits too (see
-      -- 'solveWantedWithGivens').
-      givens <- mapM (zonkPred . ctPred) (ctBranchGivens ct)
-      if not (all (null . predMetaVars) givens)
-        then pure (wl, addInertDict ct inerts)
-        else do
+      waiting <- waitingGivens ct
+      if null waiting
+        then do
           _ <- reportEqError errCt
           pure (wl, inerts)
+        else do
+          waitingCt <- keepGivens waiting ct
+          pure (wl, addInertDict waitingCt inerts)
+
+-- | The givens in scope, and the givens that the wanted keeps, that still
+-- have a meta variable.
+--
+-- An equality that fails is an error only when no such given exists. A
+-- solution of the meta variable can change what the given proves. In @f
+-- (Ext (TCons te TNil) _) = again Int where again n = use te n@, the solver
+-- examines the group of @again@ before the type of the first field of
+-- @Ext@ is known. The given @t0 ~ (a1 ': as1)@ then does not yet prove the
+-- wanted @a1 ~ Int@.
+waitingGivens :: Ct -> TcM [Pred]
+waitingGivens ct = do
+  scopeGivens <- getGivenPredicates
+  givens <- mapM zonkPred (map ctPred (ctBranchGivens ct) <> scopeGivens)
+  pure (nub (filter (not . null . predMetaVars) givens))
+
+-- | Add givens to the givens that a wanted keeps. The solver then tries the
+-- wanted again when one of them changes, and a local binding group does not
+-- abstract over the wanted.
+keepGivens :: [Pred] -> Ct -> TcM Ct
+keepGivens predicates ct = do
+  kept <- mapM (zonkPred . ctPred) (ctBranchGivens ct)
+  new <- mapM given (filter (`notElem` kept) predicates)
+  pure ct {ctBranchGivens = ctBranchGivens ct <> new}
+  where
+    given predicate = do
+      evidence <- freshEvVar
+      bindEvidence evidence (EvGiven predicate)
+      pure (mkWantedCt predicate evidence (ctOrigin ct) (ctLoc ct)) {ctFlavor = Given}
 
 -- | Solve an implication constraint.
 --
@@ -956,10 +985,10 @@ solveWantedWithGivens skolems branchGivens givenEqualities ct = do
           -- then follows from the given. The wanted leaves the branch with
           -- its givens, and the enclosing scope solves it again when the
           -- givens change.
-          givens <- mapM zonkPred givenPredicates
-          if not (all (null . predMetaVars) givens)
-            then pure [ct]
-            else reportEqError errCt
+          waiting <- withGivenPredicates branchGivens (waitingGivens ct)
+          if null waiting
+            then withGivenPredicates branchGivens (reportEqError errCt)
+            else pure [ct]
     ClassPred {} -> do
       result <- solveDictWithGivens branchGivens ct
       case result of
@@ -1006,13 +1035,46 @@ solveWantedWithGivens skolems branchGivens givenEqualities ct = do
 
 -- | Report an equality wanted that does not hold.
 reportEqError :: Ct -> TcM [Ct]
-reportEqError errCt = do
+reportEqError wholeCt = do
+  errCt <- failingPart wholeCt
   case ctPred errCt of
     EqPred et1 et2 ->
       emitError (ctLoc errCt) . UnificationError et1 et2 (ctOrigin errCt) =<< zonkCtEqProvenance errCt
     p ->
       emitError (ctLoc errCt) (UnsolvedWanted p (ctOrigin errCt))
   pure []
+
+-- | The innermost part of a false equality that does not hold.
+--
+-- An equality that fails after a rewrite with the givens stays whole,
+-- because its evidence must prove the original types. The error names only
+-- the part that fails. With the given @t ~ (a ': as)@, the wanted @(Term a,
+-- Char) ~ (Term Int, Bool)@ gives the part @Char ~ Bool@ when the givens
+-- prove @a ~ Int@. If each part has a solution, the result is the whole
+-- equality. The state goes back after the search, so the search solves
+-- nothing.
+failingPart :: Ct -> TcM Ct
+failingPart wholeCt = do
+  before <- saveTcSnapshot
+  part <- search wholeCt
+  restoreTcSnapshot before
+  pure part
+  where
+    search ct = case ctPred ct of
+      EqPred rawLeft rawRight -> do
+        left <- zonkType rawLeft >>= reduceTypeFamilies
+        right <- zonkType rawRight >>= reduceTypeFamilies
+        children <- decomposeNominalEquality left right
+        firstFailing ct (fromMaybe [] children)
+      _ -> pure ct
+    firstFailing ct [] = pure ct
+    firstFailing ct ((left, right) : rest) = do
+      evidence <- freshEvVar
+      let part = ct {ctPred = EqPred left right, ctEvVar = evidence}
+      result <- solveEquality part
+      case result of
+        EqError _ -> search part
+        _ -> firstFailing ct rest
 
 -- | A stuck dictionary wanted that mentions no skolem of the implication
 -- can still be solved by the enclosing scope when it or one of its givens

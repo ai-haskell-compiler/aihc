@@ -1079,7 +1079,7 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
     if Set.null restrictedBinders'
       then pure splitResiduals
       else concat <$> mapM (simplifyByInstances reductionFuel) splitResiduals
-  floated <- filter (canAbstract isFamily . ctPred) <$> mapM zonkCtPred leaving
+  floated <- filter (canAbstract isFamily) <$> mapM zonkCtPred leaving
   let residualCts = simpleResidualCts <> floated
       floatedEvidence = map ctEvVar floated
       isFloated ct = ctEvVar ct `elem` floatedEvidence
@@ -1109,7 +1109,7 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
   -- left to the enclosing scope. Its meta-variables must stay
   -- meta-variables: the enclosing scope solves the constraint by fixing
   -- them, which a quantified skolem would make impossible.
-  let abstractable ct = canAbstract isFamily (ctPred ct) && ctEvVar ct `notElem` trappedEvidence
+  let abstractable ct = canAbstract isFamily ct && ctEvVar ct `notElem` trappedEvidence
       monoMetaVars =
         Set.toList
           ( Set.fromList
@@ -1242,15 +1242,19 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
         _ -> pure [ct]
     splitUnabstractable isFamily ct =
       case ctPred ct of
-        EqPred {} | not (canAbstract isFamily (ctPred ct)) -> splitStuckEquality ct
+        EqPred {} | not (canAbstract isFamily ct) -> splitStuckEquality ct
         _ -> pure [ct]
     -- Whether a binder can abstract over a constraint. Each other
     -- constraint goes to the enclosing scope.
-    canAbstract isFamily predicate =
-      case predicate of
+    --
+    -- An equality that keeps givens waits for them, not for a use of the
+    -- binder. If the binder abstracts over it and has no use, a false
+    -- equality gets no error.
+    canAbstract isFamily ct =
+      case ctPred ct of
         ClassPred {} -> True
         IrredPred {} -> True
-        EqPred left right -> quantifiableEquality isFamily left right || kindedFamilyEquality isFamily left right
+        EqPred left right -> null (ctBranchGivens ct) && (quantifiableEquality isFamily left right || kindedFamilyEquality isFamily left right)
         _ -> False
     -- The kinds of the type variables of a binder are a part of its type.
     binderMetaInfo placeholderMap name = do
@@ -1434,7 +1438,7 @@ inferLocalPatternDecl inferExpr placeholders mult pat rhs = do
             pure $ case result of
               EqSolved -> []
               EqStuck stuck -> [stuck]
-              EqError err -> [err]
+              EqError _ -> [constraint]
           else pure [constraint]
       _ -> pure [constraint]
 
@@ -1584,7 +1588,7 @@ solveEscapeEqualities (ForAll tyVars predicates _) cts
       pure $ case result of
         EqSolved -> []
         EqStuck stuck -> [stuck]
-        EqError err -> [err]
+        EqError _ -> [ct]
 
 -- | Put the equalities that left a scope with its givens after the other
 -- equalities, as the solver does (see 'Aihc.Tc.Solve.addWork'). The other
@@ -1704,7 +1708,7 @@ solveWithSigGivens (ForAll _ predicates _) cts
       pure $ case result of
         EqSolved -> []
         EqStuck stuck -> [stuck]
-        EqError err -> [err]
+        EqError _ -> [ct]
 
     solveDictionaryCt ct = do
       result <- solveDictWithGivens predicates ct
