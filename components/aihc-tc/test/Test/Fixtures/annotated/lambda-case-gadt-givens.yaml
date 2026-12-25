@@ -29,6 +29,7 @@ annotated:
 
   isNulls :: Codec ctx a -> ctx -> a
   isNulls = \cases
+  │         └─ type: Codec ctx a → ctx → a
   └─ type: ∀ ctx a. Codec ctx a → ctx → a
     NullCodec VNull -> ()
     │         │        └─ type: ()

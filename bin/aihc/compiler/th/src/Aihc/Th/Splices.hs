@@ -180,7 +180,10 @@ data SpliceRequest = SpliceRequest
 
 -- | The settings of the component of a source file of a package.
 data PackageFile = PackageFile
-  { packageFileExtensions :: ![String],
+  { -- | The path of the source file relative to the root of the package.
+    -- For the output of a preprocessor, this is the path of its input.
+    packageFileName :: !FilePath,
+    packageFileExtensions :: ![String],
     packageFileCppOptions :: ![String],
     packageFileIncludeDirs :: ![FilePath],
     -- | The name and the version of each package that the file can import,

@@ -9,17 +9,17 @@ module GHC.Internal.IO.Runtime.Open
   )
 where
 
+import GHC.Internal.Base (List (..), Monad (..), String, ord, ($))
+import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.Data.Bool (Bool (..), (&&))
 import GHC.Internal.Data.Either (Either (..))
-import Foreign.C.Error.Repr (cErrnoILSEQ, cErrnoINVAL)
+import GHC.Internal.Foreign.C.Error.Repr (cErrnoILSEQ, cErrnoINVAL)
 import GHC.Internal.IO (IO (..))
 import GHC.Internal.IO.Runtime (IOHandle, awaitIO, openResultError, submitOpen, takeOpenResult, writeMemoryByte)
 import GHC.Internal.Int (Int (..))
-import GHC.Internal.Base (List (..), Monad (..), String, ord, ($))
-import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.Num (Num (..))
-import GHC.Prim (Addr#, MutableByteArray#, RealWorld, keepAlive#, mutableByteArrayContents#, newPinnedByteArray#)
 import GHC.Internal.Real (fromIntegral)
+import GHC.Prim (Addr#, MutableByteArray#, RealWorld, keepAlive#, mutableByteArrayContents#, newPinnedByteArray#)
 
 -- | Marshal a 'String' to stable UTF-8 bytes. Embedded NUL and surrogate
 -- code points are rejected before the action runs. The exception is a

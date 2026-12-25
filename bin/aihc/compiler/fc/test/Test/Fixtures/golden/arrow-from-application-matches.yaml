@@ -1,0 +1,59 @@
+extensions:
+  - GADTs
+  - PolyKinds
+  - RankNTypes
+modules:
+  - |
+    {-# LANGUAGE GADTs, PolyKinds, RankNTypes #-}
+    module Test where
+    import GHC.Types (Type)
+    data R (a :: k) where
+      App :: forall k1 k2 (f :: k1 -> k2) (a :: k1). R f -> R a -> R (f a)
+    data Same (a :: k1) (b :: k2) where
+      Same :: Same a a
+    t :: forall a b. (forall k1 k2 (g :: k1) (h :: k2). R g -> R h -> Same g h) -> R (->) -> R (a -> b) -> R b
+    t eq arrow r = case r of
+      App f x -> case f of
+        App g _ -> case eq g arrow of
+          Same -> x
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    2.t(->) :: sType → sType → sType;
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    2.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tR (k : sType) (a : k) :: sType {
+    pub 1.cApp :: ∀(k : sType) (a : k) (k1 : sType) (f : k1 → k) (a{1} : k1). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (a ~ f a{1}) (tR (k1 → k) f → tR k1 a{1} → tR k a)
+  }
+
+  pub type 1.tSame (k1 : sType) (k2 : sType) (a : k1) (b : k2) :: sType {
+    pub 1.cSame :: ∀(k1 : sType) (a : k1) (k2 : sType) (b : k2). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (k2 ~ k1) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (b ~ a) (tSame k1 k2 a b))
+  }
+
+  pub val 1.vt :: ∀(a : sType) (b : sType). (∀(k1 : sType) (k2 : sType) (g : k1) (h : k2). tR k1 g → tR k2 h → tSame k1 k2 g h) → tR (sType → sType → sType) t(->) → tR sType (a → b) → tR sType b
+    = Λ(a : sType) (b : sType). λ(x : ∀(k1 : sType) (k2 : sType) (g : k1) (h : k2). tR k1 g → tR k2 h → tSame k1 k2 g h)
+    (y : tR (sType → sType → sType) t(->)) (z : tR sType (a → b)).
+      let! cApp @(k1 : sType) @(f : k1 → sType) @(a{1} : k1) ($co : (a → b) ~ f a{1}) (f{1} : tR (k1 → sType) f) (x{1} : tR k1 a{1}) =
+        z;
+      let! cApp @(k1{1} : sType) @(f{2} : k1{1} → k1 → sType) @(a{2} : k1{1}) (unused $co{1} : f ~ f{2} a{2}) (g : tR (k1{1} → k1 → sType) f{2}) (unused _pat : tR k1{1} a{2}) =
+        f{1};
+      let! cSame (unused $co{2} : (sType → sType → sType) ~ (k1{1} → k1 → sType)) (unused $co{3} : t(->) ~ f{2}) =
+        x @(k1{1} → k1 → sType) @(sType → sType → sType) @f{2} @t(->) g y;
+      x{1} ▷ sym (tycon-co tR (kind-co (right-co ($co))) (right-co ($co)))
+status: pass
+reason: 'Two matches take a function type apart. The parts of the joined applications give the kinds of the variables. Before the fix, open-witness did not build.'

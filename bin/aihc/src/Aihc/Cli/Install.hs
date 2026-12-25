@@ -67,35 +67,63 @@ module Aihc.Cli.Install
     -- The pieces of the pipeline that @aihc-dev frontend@ drives one phase
     -- at a time, over every unit of a package, to time each phase on its
     -- own. An install interleaves them per unit in one task graph.
+    -- 'Aihc.Dev.Stackage' also uses them. It writes the interfaces of each
+    -- package to disk, as an install does.
+    ByModule,
     InstanceProvider,
     PackageInputs (..),
     SourceBoot (..),
     SourceModule (..),
     SourceUnit (..),
+    UnitFacts (..),
     UnitId (..),
     addReferencedFacts,
+    aliasedExports,
+    appendIncludeDirs,
+    builtinFunctionModules,
     builtinFunctionScope,
+    completeInstanceFacts,
     configMergeCheck,
     configurePackage,
+    countSourceTokens,
     excerptSourceLoader,
+    externalIncludeDirs,
+    externalResolvedFacts,
+    externalTypedFacts,
+    importedModuleReaches,
+    installPackageHeaders,
     interfaceInstanceProviders,
+    isPrivateValue,
     moduleTypeInterface,
+    ownModules,
+    packageHeaderDirectory,
+    packageLocalReexports,
     packagePrimIdentity,
+    packageReexports,
     parseSource,
+    preparePackageUnit,
+    renderTypeErrorKind,
     preprocessPackage,
     primKinds,
     readPackageInputs,
     renderFrontendFailure,
     runConfigureScript,
     selectInstanceProviders,
+    sourceDependencies,
     sourceDependencyNames,
+    sourceLocalDependencyNames,
     sourceModuleUnits,
+    sourceModuleUnitsWithReexports,
     takePackageModuleUnits,
     takeUnitBootUnits,
     typeLiteralKindTyCons,
     typeLiteralSupportTerms,
+    unitFactsPath,
     unitLabel,
+    unitUniqueBase,
     wiredInterfaceModules,
+    writeArtifact,
+    writeTypeArtifact,
   )
 where
 
@@ -858,6 +886,9 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- preprocessors and its splices to this directory, as @aihc flatten@
     -- asks. Only the package that the user named writes it.
     compileFlatRoot :: !(Maybe FilePath),
+    -- | Write a flat module also when no module exports a name of a splice.
+    -- See 'Flatten.flatAllowHidden'.
+    compileFlatHidden :: !Bool,
     -- | The level Clang receives for C sources and LLVM output.
     compileOptimization :: !OptimizationLevel,
     compileTarget :: !NativeTarget,
@@ -1280,6 +1311,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileInfoTableMap = False,
         compileNoCode = False,
         compileFlatRoot = Nothing,
+        compileFlatHidden = False,
         compileOptimization = level,
         compileTarget = target,
         compileCodeModel = Wasm.Static,
@@ -1321,6 +1353,7 @@ dependencyCompileConfig config =
   levelPasses
     { compileKeepCore = False,
       compileFlatRoot = Nothing,
+      compileFlatHidden = False,
       compileCoverage = False,
       compileInfoTableMap = False,
       compileRemarks = False,
@@ -3772,7 +3805,8 @@ moduleSpliceRequest shared build file source modu =
     spliceRoot = locationBuildRoot locations </> "splices" </> T.unpack ownName
     packageFile other =
       PackageFile
-        { packageFileExtensions = HackageCabal.fileInfoExtensions other,
+        { packageFileName = HackageCabal.fileInfoName other,
+          packageFileExtensions = HackageCabal.fileInfoExtensions other,
           packageFileCppOptions = HackageCabal.fileInfoCppOptions other,
           packageFileIncludeDirs = HackageCabal.fileInfoIncludeDirs other,
           packageFileIgnoreAsserts = HackageCabal.fileInfoIgnoreAsserts other,
@@ -4410,7 +4444,7 @@ profileKeyParts config = ["profile" | compileProfile config]
 -- must parse and expand each module, so a store entry or a cached unit of
 -- a different build cannot be its result.
 flatKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
-flatKeyParts config = ["flatten" | isJust (compileFlatRoot config)]
+flatKeyParts config = ["flatten" | isJust (compileFlatRoot config)] <> ["flatten-hidden" | compileFlatHidden config]
 
 -- | The compiler and the target.
 compilerKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
@@ -5177,35 +5211,41 @@ readDependencyResults select runtimes =
 -- | Add the local module aliases of the package to the exports. The
 -- identities of the entities do not change. See 'packageLocalReexports'.
 localReexportExports :: PackageTaskContext -> ModuleExports -> ModuleExports
-localReexportExports context exports
-  | Map.null (taskLocalReexports context) = exports
+localReexportExports context = aliasedExports (taskResolvePackage context) (taskLocalReexports context)
+
+-- | Add the module aliases of a package to the exports. The map goes from
+-- the alias to its original module of the package.
+aliasedExports :: Package -> Map.Map Text Text -> ModuleExports -> ModuleExports
+aliasedExports package aliases exports
+  | Map.null aliases = exports
   | otherwise =
-      moduleExportsWithOrigins [(ModuleKey package name, (packageId package, original)) | (name, original) <- Map.toList (taskLocalReexports context)] $
+      moduleExportsWithOrigins [(ModuleKey package name, (packageId package, original)) | (name, original) <- Map.toList aliases] $
         moduleExportsFromList
           [ (ModuleKey package name, scope)
-          | (name, original) <- Map.toList (taskLocalReexports context),
+          | (name, original) <- Map.toList aliases,
             Just scope <- [lookupModuleExport (ModuleKey package original) exports]
           ]
           <> exports
-  where
-    package = taskResolvePackage context
 
 -- | Add the local module aliases of the package to the facts of each
 -- module. See 'packageLocalReexports'.
 localReexportFacts :: PackageTaskContext -> ByModule value -> ByModule value
-localReexportFacts context facts
-  | Map.null (taskLocalReexports context) = facts
+localReexportFacts context = aliasedFacts (taskResolvePackage context) (taskLocalReexports context)
+
+-- | Add the module aliases of a package to the facts of each module, as
+-- 'aliasedExports' does for the exports.
+aliasedFacts :: Package -> Map.Map Text Text -> ByModule value -> ByModule value
+aliasedFacts package aliases facts
+  | Map.null aliases = facts
   | otherwise =
       byModuleUnions
         [ byModuleFromList
             [ (ModuleKey package name, value)
-            | (name, original) <- Map.toList (taskLocalReexports context),
+            | (name, original) <- Map.toList aliases,
               Just value <- [lookup package (byModuleLookupName original facts)]
             ],
           facts
         ]
-  where
-    package = taskResolvePackage context
 
 -- | The stamp input of the local module aliases of the package. A package
 -- with no aliases has no input, thus its stamps do not change.
@@ -5218,11 +5258,15 @@ localReexportInputs context =
 prepareInstallUnit :: PackageTaskContext -> ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> PreparedUnit
 prepareInstallUnit context available boots modules =
   -- Only a unit that keeps its warnings finds the resolver warnings.
-  (if taskWarnings context then withResolveWarnings else id) prepared
-  where
-    prepared
-      | Map.null (taskLocalReexports context) = prepareUnitWithBoots available boots modules
-      | otherwise = prepareUnitWithAliases (localReexportExports context) available boots modules
+  (if taskWarnings context then withResolveWarnings else id) $
+    preparePackageUnit (taskResolvePackage context) (taskLocalReexports context) available boots modules
+
+-- | Prepare a unit of a package that has the given module aliases. See
+-- 'aliasedExports'.
+preparePackageUnit :: Package -> Map.Map Text Text -> ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> PreparedUnit
+preparePackageUnit package aliases available boots modules
+  | Map.null aliases = prepareUnitWithBoots available boots modules
+  | otherwise = prepareUnitWithAliases (aliasedExports package aliases) available boots modules
 
 -- | The builtins of a prepared unit of the package.
 installBuiltins :: PackageTaskContext -> PreparedUnit -> Builtins
@@ -5437,7 +5481,10 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
     -- The modules of the units below the unit. The splice package compiles
     -- them again, so a splice can use them. A different module of the
     -- package, such as a module of the same unit, is not available.
-    belowSources = concatMap (sourceUnitSources . runtimeUnit) (unitsBelow Set.empty (sourceUnitDependencies unit))
+    belowRuntimes = unitsBelow Set.empty (sourceUnitDependencies unit)
+    belowSources = concatMap (sourceUnitSources . runtimeUnit) belowRuntimes
+    -- The exports of all modules of the units below.
+    belowExports = mconcat . map resolveUnitExports . catMaybes <$> mapM (atomically . tryReadTMVar . runtimeResolveResult) belowRuntimes
     unitsBelow _ [] = []
     unitsBelow seen (identity : rest)
       | identity `Set.member` seen = unitsBelow seen rest
@@ -5631,7 +5678,7 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
           createDirectoryIfMissing True (takeDirectory foreignTarget)
           BS.writeFile foreignTarget foreignBytes
           forM_ (compileFlatRoot config) $ \root ->
-            writeFlatModule root config (taskModuleProvider context) ownPackage availableExports source (fst expanded)
+            writeFlatModule root config (taskModuleProvider context) ownPackage availableExports belowExports source (fst expanded)
           pure moduleUnit {moduleUnitAst = fst expanded, moduleUnitSpliceUses = preparedUses prepared, moduleUnitGroupStarts = snd expanded}
     -- True when the declarations can declare an instance: with an
     -- instance declaration, a standalone deriving declaration, or a
@@ -5671,18 +5718,22 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
 -- as a quote in a different module does. For such a name, the function
 -- reads the exports of the module that defines the name. If that module
 -- does not export the name, it reads the exports of each module that the
--- package can import.
-writeFlatModule :: FilePath -> ModuleCompileConfig -> ModuleProvider -> PackageId -> ModuleExports -> SourceModule -> Syntax.Module -> IO ()
-writeFlatModule root config provider ownPackage availableExports source modu = do
-  let unknown exports =
+-- package can import. For a name of the package itself, it reads the
+-- exports of the modules below, which the module can import with no import
+-- cycle.
+writeFlatModule :: FilePath -> ModuleCompileConfig -> ModuleProvider -> PackageId -> ModuleExports -> IO ModuleExports -> SourceModule -> Syntax.Module -> IO ()
+writeFlatModule root config provider ownPackage importedExports belowExports source modu = do
+  let missing exports =
         [ global
         | global <- nub (Flatten.exactNames modu),
-          globalNamePackage global /= ownPackage,
           not (Flatten.isBuiltinSyntax (globalNameText global)),
           null (modulesExporting exports global)
         ]
+      unknown = filter ((/= ownPackage) . globalNamePackage) . missing
+      ownUnknown = [global | global <- missing importedExports, globalNamePackage global == ownPackage, globalNameModule global /= sourceModuleName source]
       exportsOf keys = moduleExportsFromList <$> forM keys (\key -> (,) key . resolvedModuleScope <$> providerResolved provider key)
       providerKeys names = nub [ModuleKey package name | name <- names, package <- providerPackagesOf provider name]
+  availableExports <- if null ownUnknown then pure importedExports else (importedExports <>) <$> belowExports
   homeExports <- exportsOf (providerKeys (map globalNameModule (unknown availableExports)))
   let known = availableExports <> homeExports
   allExports <-
@@ -5694,7 +5745,8 @@ writeFlatModule root config provider ownPackage availableExports source modu = d
           { flatPackage = ownPackage,
             flatModule = sourceModuleName source,
             flatExporters = preferred,
-            flatImplicitPrelude = moduleUsesImplicitPrelude source
+            flatImplicitPrelude = moduleUsesImplicitPrelude source,
+            flatAllowHidden = compileFlatHidden config
           }
       -- A module of the import list of the source comes first, in the
       -- order of the list. The Prelude is the last of these modules. Then
@@ -5710,8 +5762,15 @@ writeFlatModule root config provider ownPackage availableExports source modu = d
   case flattenModule scope modu of
     Left problems ->
       ioError (userError ("Cannot write the flat text of " <> T.unpack (sourceModuleName source) <> ":\n" <> unlines (map (("  " <>) . T.unpack) problems)))
-    Right flat ->
-      writeFlatText root (sourceModuleFileName source) (renderFlatModule header flat)
+    Right flat -> do
+      -- The module of a hidden name can export the name, when only its
+      -- package is not a dependency.
+      let hidden = Flatten.hiddenNames scope modu
+      ownExports <- exportsOf (nub [ModuleKey (packageOfId (globalNamePackage global)) (globalNameModule global) | global <- hidden, globalNamePackage global /= ownPackage])
+      let line global
+            | null (modulesExporting ownExports global) = Flatten.HiddenByModule global
+            | otherwise = Flatten.HiddenByPackage global
+      writeFlatText root (sourceModuleFileName source) (renderFlatModule (header <> map (Flatten.hiddenNameLine . line) hidden) flat)
   where
     header =
       [ "aihc flatten wrote this module from " <> T.pack (sourceModuleFileName source) <> ".",
@@ -5872,7 +5931,7 @@ unitImportedTypes context runtimes unit = do
   externalTyped <- externalTypedFacts provider resolvePackage unitNames dependencies
   dependencyFacts <- mapM typeUnitFacts dependencyResults
   (importedInstanceInterface, _) <- importedInstanceFacts provider runtimes resolvePackage unit dependencyFacts externalTyped
-  let reaches = importedModuleReaches context resolvePackage unitNames dependencies dependencyFacts externalTyped
+  let reaches = importedModuleReaches (taskLocalReexports context) resolvePackage unitNames dependencies dependencyFacts externalTyped
   -- A splice needs one interface, so this merges the facts of each module
   -- that the unit can refer to.
   pure $
@@ -5899,14 +5958,10 @@ unitImportedTypes context runtimes unit = do
 -- interfaces is sufficient. If one of them reused its artifacts, the merge
 -- takes the own facts of each unit below.
 importedInstanceFacts :: ModuleProvider -> Map.Map UnitId UnitRuntime -> Package -> SourceUnit -> [UnitFacts] -> [(ModuleKey, TypedModuleFacts)] -> IO (TcInterface, Set.Set InstanceProvider)
-importedInstanceFacts provider runtimes resolvePackage unit dependencyFacts externalTyped =
-  case mapM unitFactsInstanceInterface topFacts of
-    Just complete -> do
-      external <-
-        if any (Set.isSubsetOf externalProviders . unitFactsInstanceProviders) topFacts
-          then pure []
-          else pure <$> providerInstanceFacts provider externalProviders
-      pure (mergeTcInterfaces TrustMergedFacts (external <> complete), providers)
+importedInstanceFacts provider runtimes resolvePackage unit dependencyFacts externalTyped = do
+  found <- completeInstanceFacts provider topFacts externalTyped
+  case found of
+    Just complete -> pure (complete, providers)
     Nothing -> do
       external <- providerInstanceFacts provider (Set.difference providers belowModules)
       below <- readDependencyResults runtimeTypeResult runtimes unitsBelow
@@ -5925,12 +5980,26 @@ importedInstanceFacts provider runtimes resolvePackage unit dependencyFacts exte
     belowDependencies = IntSet.unions [sourceUnitBelow (runtimeUnit (lookupRuntime runtimes dependency)) | dependency <- sourceUnitDependencies unit]
     topFacts = [facts | (UnitId dependency, facts) <- zip (sourceUnitDependencies unit) dependencyFacts, not (dependency `IntSet.member` belowDependencies)]
 
+-- | The instance facts that a unit sees, when each unit that it imports has
+-- its complete instance facts. The units are the highest units below the
+-- unit: a unit that is also below a different unit of the list adds no facts.
+completeInstanceFacts :: ModuleProvider -> [UnitFacts] -> [(ModuleKey, TypedModuleFacts)] -> IO (Maybe TcInterface)
+completeInstanceFacts provider topFacts externalTyped =
+  forM (mapM unitFactsInstanceInterface topFacts) $ \complete -> do
+    external <-
+      if any (Set.isSubsetOf externalProviders . unitFactsInstanceProviders) topFacts
+        then pure []
+        else pure <$> providerInstanceFacts provider externalProviders
+    pure (mergeTcInterfaces TrustMergedFacts (external <> complete))
+  where
+    externalProviders = Set.unions [typedModuleInstanceProviders facts | (_, facts) <- externalTyped]
+
 -- | The reach of each module that the modules of a unit import. Every
 -- package that holds an imported module contributes its module: the keys
 -- of the facts carry the package, so the modules of two packages with one
 -- name do not collide.
-importedModuleReaches :: PackageTaskContext -> Package -> [Text] -> [(Maybe Text, Text)] -> [UnitFacts] -> [(ModuleKey, TypedModuleFacts)] -> [ModuleReach]
-importedModuleReaches context resolvePackage unitNames dependencies dependencyFacts externalTyped =
+importedModuleReaches :: Map.Map Text Text -> Package -> [Text] -> [(Maybe Text, Text)] -> [UnitFacts] -> [(ModuleKey, TypedModuleFacts)] -> [ModuleReach]
+importedModuleReaches aliases resolvePackage unitNames dependencies dependencyFacts externalTyped =
   Map.elems
     ( Map.fromList
         [ ((package, name), reach)
@@ -5941,7 +6010,7 @@ importedModuleReaches context resolvePackage unitNames dependencies dependencyFa
     )
   where
     dependencyReach = byModuleFromList [(key, typedModuleReach facts) | (key, facts) <- externalTyped]
-    availableReach = localReexportFacts context (byModuleUnions (map unitFactsReach dependencyFacts ++ [dependencyReach]))
+    availableReach = aliasedFacts resolvePackage aliases (byModuleUnions (map unitFactsReach dependencyFacts ++ [dependencyReach]))
 
 -- | The exports and scope digests of a unit whose resolve artifacts were
 -- built from the same inputs, if the artifacts are the ones the stamp
@@ -6124,7 +6193,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             -- of a splice names. The facts of the unit can refer to the facts of
             -- these modules and of the modules below them.
             importedReaches =
-              importedModuleReaches context resolvePackage unitNames dependencies dependencyFacts externalTyped
+              importedModuleReaches (taskLocalReexports context) resolvePackage unitNames dependencies dependencyFacts externalTyped
                 <> map (typedModuleReach . snd) exactTyped
             importedModules = foldl' (\modules (origin, private) -> Map.adjust (withPrivateValues private) origin modules) (reachModules importedReaches) exactPrivate
             withPrivateValues private facts =
@@ -9095,6 +9164,7 @@ moduleTypeInterface kinds supportTerms exports package interface = go
             tcInterfaceTypeFamilyInstanceMap = Map.filter visibleTypeFamilyInstance (tcInterfaceTypeFamilyInstanceMap interface),
             tcInterfacePatSynMap = Map.filterWithKey (\key _ -> visibleTerm key) (tcInterfacePatSynMap interface),
             tcInterfaceForeignImportMap = Map.filterWithKey (\key _ -> visibleTerm key) (tcInterfaceForeignImportMap interface),
+            tcInterfaceRequiredArgumentMap = Map.filterWithKey (\key _ -> visibleTerm key) (tcInterfaceRequiredArgumentMap interface),
             tcInterfaceCompleteSets = Set.filter ((== (packageId package, name)) . completeSetOrigin) (tcInterfaceCompleteSets interface)
           }
       where

@@ -38,6 +38,7 @@ module Aihc.Tc.Env
     ClassInfo (..),
     AssociatedTypeInfo (..),
     FunDep (..),
+    RequiredTypeArgument (..),
     classInfoKey,
     classFieldTypes,
     superClassPred,
@@ -568,6 +569,20 @@ data FunDep = FunDep
   deriving (Eq, Show, Read, Generic)
 
 instance NFData FunDep
+
+-- | A required type argument of a function. In @f :: forall k. forall (a ::
+-- k) -> a -> Int@, the variable @a@ takes the value argument 0, and it is
+-- the type argument 1.
+data RequiredTypeArgument = RequiredTypeArgument
+  { -- | The position between the value arguments.
+    requiredArgumentPosition :: !Int,
+    -- | The position between the type arguments that a visible type
+    -- application can give.
+    requiredArgumentTypeIndex :: !Int
+  }
+  deriving (Eq, Show, Read, Generic)
+
+instance NFData RequiredTypeArgument
 
 -- | An associated type family of a class.
 data AssociatedTypeInfo = AssociatedTypeInfo

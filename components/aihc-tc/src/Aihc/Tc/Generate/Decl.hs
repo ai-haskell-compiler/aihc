@@ -47,7 +47,7 @@ import Aihc.Tc.Deriving (annotateAttachedDerivingTc, annotateDataFamilyInstDeriv
 import Aihc.Tc.Deriving.Cast (checkCoercedInstance)
 import Aihc.Tc.Deriving.Context (functorClassTyCon, inferDerivingContexts, isContextFreeStockPlan, settleContextFreePlans, typeTyVars)
 import Aihc.Tc.Deriving.Generate (generateDerivedInstances)
-import Aihc.Tc.Env (AssociatedTypeInfo (..), CType (..), ClassInfo (..), CompleteSet (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), FunDep (..), InstanceEnv, InstanceInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo (..), addInstanceEnv, dataConArgTypes, dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, instanceEnvSince, instanceIsForClass, typeFamilyAxiomKey, typeFamilyAxiomName)
+import Aihc.Tc.Env (AssociatedTypeInfo (..), CType (..), ClassInfo (..), CompleteSet (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), FunDep (..), InstanceEnv, InstanceInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), RequiredTypeArgument (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo (..), addInstanceEnv, dataConArgTypes, dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, instanceEnvSince, instanceIsForClass, typeFamilyAxiomKey, typeFamilyAxiomName)
 import Aihc.Tc.Env qualified as Env (Role (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..), EvVar)
@@ -676,7 +676,13 @@ predKindedTyConKinds predicate =
 -- | Quantify implicit kind variables before the signature enters the environment.
 generalizeSignatureKinds :: CheckedSig -> TcM CheckedSig
 generalizeSignatureKinds signature = do
-  let Scheme inferred specified predicates body = checkedSigScheme signature
+  scheme <- generalizeSchemeKinds (checkedSigPartial signature) (checkedSigScheme signature)
+  pure signature {checkedSigScheme = scheme}
+
+-- | Quantify the open kind variables of the scheme of a signature. The flag
+-- says whether the signature has a wildcard.
+generalizeSchemeKinds :: Bool -> TypeScheme -> TcM TypeScheme
+generalizeSchemeKinds partial scheme@(Scheme inferred specified predicates body) = do
   -- A top-level signature is complete after its check, as an instance
   -- head is.
   generalizeKindMetas AllKindMetas (inferred <> specified)
@@ -690,26 +696,34 @@ generalizeSignatureKinds signature = do
   -- _@, the binding gives the kind arguments of @AbsSyn@. Each open type
   -- meta-variable of a signature is a wildcard.
   wildcardKinds <-
-    if checkedSigPartial signature
+    if partial
       then reachableMetaVars (collectMetaVars openBody <> concatMap predMetaVars openPredicates)
       else pure []
   constructorKindVariables <- generalizeMetasOfKinds wildcardKinds AllKindMetas constructorKinds
   -- A wildcard kind also stays open in the final step.
   Scheme inferred' specified' predicates' body' <-
-    if checkedSigPartial signature
-      then defaultPartialSchemeKinds (checkedSigScheme signature)
+    if partial
+      then defaultPartialSchemeKinds scheme
       else do
         inferred' <- mapM defaultTyVarKinds inferred
         specified' <- mapM defaultTyVarKinds specified
         body' <- zonkType body
         predicates' <- mapM defaultPredKinds predicates
         pure (Scheme inferred' specified' predicates' body')
-  pure signature {checkedSigScheme = withInventedKindVariables (Scheme (constructorKindVariables <> inferred') specified' predicates' body')}
+  pure (withInventedKindVariables (Scheme (constructorKindVariables <> inferred') specified' predicates' body'))
 
 registerCheckedSig :: Entity -> CheckedSig -> TcM ()
-registerCheckedSig key sig = extendTermKeyEnvPermanent key binder
+registerCheckedSig key sig = do
+  extendTermKeyEnvPermanent key (TcIdBinder scheme Closed)
+  unless (null required) $
+    modifyDeclarations (\state -> state {tcsRequiredTypeArguments = Map.insert key required (tcsRequiredTypeArguments state)})
   where
-    binder = TcIdBinder (flattenSchemeContexts (checkedSigScheme sig)) Closed
+    scheme@(Scheme _ specified _ _) = flattenSchemeContexts (checkedSigScheme sig)
+    required =
+      [ RequiredTypeArgument position index
+      | (position, name) <- checkedSigRequiredPositions sig,
+        Just index <- [List.findIndex ((== name) . tvName) specified]
+      ]
 
 -- | Merge nested contexts into one context. A pattern synonym signature
 -- @req => prov => body@ keeps the split in its checked signature, but its
@@ -1017,6 +1031,12 @@ componentTyConKeys initialKeys = do
 -- signature for @Is@, and @class Rep r where get :: Sub r@ with @class Rep
 -- r => Is r a@, the kind of @Sub@ is general before @Rep@ uses it. The
 -- headers of all the groups of such a component come before the groups.
+--
+-- A class whose head gives a kind without variables to each parameter is
+-- the same. In @class F (f :: Type -> Type) where { type P f :: f k ->
+-- Type; with :: P f a -> (Pure f a => r) -> r }@ and @class Pure f a where
+-- pure' :: P f a@, the kind of @a@ is @f k@ for the @f@ of @Pure@. If the
+-- method of @F@ came first, it would be @f k@ for the @f@ of @F@.
 structuralDeclComponents :: Map GlobalName (BinderHead UnqualifiedName) -> [((Text, Text), Decl)] -> [[[((Text, Text), Decl)]]]
 structuralDeclComponents associatedClasses declarations = map flatten (stronglyConnCompR nodes)
   where
@@ -1051,19 +1071,23 @@ structuralDeclComponents associatedClasses declarations = map flatten (stronglyC
       ]
     flatten (AcyclicSCC (declaration, _, _)) = [[declaration]]
     flatten (CyclicSCC group)
-      | any (\(_, index, _) -> index `Set.member` signedClasses) group =
+      | any (\(_, index, _) -> index `Set.member` kindedClasses) group =
           [ [declaration | (declaration, _, _) <- flattenSCC component]
-          | component <- stronglyConnCompR [(declaration, index, filter (`Set.notMember` signedClasses) owned) | (declaration, index, owned) <- group]
+          | component <- stronglyConnCompR [(declaration, index, filter (`Set.notMember` kindedClasses) owned) | (declaration, index, owned) <- group]
           ]
       | otherwise = [[declaration | (declaration, _, _) <- group]]
-    -- The class declarations that have a standalone kind signature.
-    signedClasses =
+    -- The class declarations that have a standalone kind signature or a
+    -- complete kind in the head.
+    kindedClasses =
       Set.fromList
         [ index
         | (index, (_, declaration)) <- numbered,
-          DeclClass {} <- [peelDeclSourceSpan declaration],
-          any (`Map.member` signatures) (declarationTypeKeys declaration)
+          DeclClass classDecl <- [peelDeclSourceSpan declaration],
+          any (`Map.member` signatures) (declarationTypeKeys declaration) || headGivesKind (classDeclHead classDecl)
         ]
+    headGivesKind classHead =
+      let params = binderHeadParams classHead
+       in not (null params) && all (maybe False (null . freeTypeVars) . tyVarBinderKind) params
 
 -- | The type declarations of a component in the order of their headers.
 --
@@ -2951,17 +2975,25 @@ annotateInstanceDeclWithPlan origin derived coercedPlan instanceDecl =
                   predicates =
                     map (applySubstPred signatureSubstitution . applySubstPred openSubstitution) signaturePredicates
               evidence <- solveInstanceDefaultSignature classNameText (context <> methodPredicates) predicates
-              -- The worker quantifies the class binders and then the
-              -- signature's own, so the instance head fills the first group
-              -- and these fill the second. A binder the method type shares
-              -- is the method's own variable, which the wrapper binds; one
-              -- the signature keeps to itself is whatever solving chose.
-              signatureTypes <- mapM (zonkType . instantiateSignature . TcTyVar) signatureOwnVariables
+              -- The instance head gives the class binders of the worker. A
+              -- binder the method type shares is the method's own variable,
+              -- which the wrapper binds; one the signature keeps to itself
+              -- is whatever solving chose.
+              signatureTypes <- mapM (zonkType . instantiateSignature . TcTyVar) signatureVariables
               pure (methodName, signatureTypes, evidence)
           | methodName <- defaults,
             methodName `notElem` definedMethods,
             isNothing coercedPlan,
             Just (ForAll signatureVariables signaturePredicates signatureBody) <- [lookup methodName (ciDefaultSignatures info)]
+          ]
+      -- Without a default signature, the worker has the type of the method.
+      ordinaryDefaultTypes <-
+        sequence
+          [ (methodName,) <$> methodTypesAtHead info headTys methodName
+          | methodName <- defaults,
+            methodName `notElem` definedMethods,
+            isNothing coercedPlan,
+            isNothing (lookup methodName (ciDefaultSignatures info))
           ]
       -- GHC warns when an instance leaves out a method with no default and
       -- fills the slot with a body that raises; the desugarer does the same.
@@ -3038,7 +3070,7 @@ annotateInstanceDeclWithPlan origin derived coercedPlan instanceDecl =
                 tcInstanceMethodOrder = methodOrder,
                 tcInstanceDefaultMethods = defaults,
                 tcInstanceDefaultMethodEvidence = [(methodName, evidence) | (methodName, _, evidence) <- defaultMethodUses],
-                tcInstanceDefaultMethodTypes = [(methodName, signatureTypes) | (methodName, signatureTypes, _) <- defaultMethodUses],
+                tcInstanceDefaultMethodTypes = ordinaryDefaultTypes <> [(methodName, signatureTypes) | (methodName, signatureTypes, _) <- defaultMethodUses],
                 tcInstanceAssociatedTypes = associatedEquations,
                 tcInstanceNoMethodError = noMethodError,
                 tcInstanceCoerced = Nothing
@@ -3366,7 +3398,11 @@ instanceMethodScope instanceScope signatures name givens (ForAll _ predicates ex
   case Map.lookup name signatures of
     Nothing -> pure Map.empty
     Just signature -> do
-      scheme <- withImpliedScopedTyVars instanceScope (sigToScheme signature)
+      -- The signature is complete, thus its open kinds are kind variables.
+      -- The body must not solve them. With an open kind @k@ of @bs@, the
+      -- kind check of a match on @bs ~ '[]@ is not complete, and @Fmap ff
+      -- bs@ does not reduce.
+      scheme <- generalizeSchemeKinds False =<< withImpliedScopedTyVars instanceScope (sigToScheme signature)
       let ForAll variables signaturePredicates signatureType = scheme
       withScopedTyVars (scopedSigTyVars (explicitForallNames signature) variables) $ do
         (arguments, result, arityMatches, arityCts) <- splitMatchType signatureType matches
@@ -3621,18 +3657,23 @@ methodExpectedScheme classInfo headTys methodName = do
     )
 
 -- | The type arguments of the selector of a class method at an instance
--- head, one for each quantifier of the selector type. A class variable
--- gets its head type. A method variable stays a variable, as in
--- 'methodExpectedScheme'. A method with a context of its own gives
--- 'Nothing'. Its selector takes the dictionaries of that context after
--- all its type arguments.
+-- head. A method with a context of its own gives 'Nothing'. Its selector
+-- takes the dictionaries of that context after all its type arguments.
 methodSelectorTypes :: ClassInfo -> [TcType] -> Text -> TcM (Maybe [TcType])
 methodSelectorTypes classInfo headTys methodName = do
-  (Scheme inferred specified _ _, subst, methodPredicates) <- methodHeadSubstitution classInfo headTys methodName
-  pure $
-    if null methodPredicates
-      then Just [Map.findWithDefault (TcTyVar (methodBinderAtHead subst tyVar)) (tvUnique tyVar) subst | tyVar <- inferred <> specified]
-      else Nothing
+  (_, _, methodPredicates) <- methodHeadSubstitution classInfo headTys methodName
+  if null methodPredicates
+    then Just <$> methodTypesAtHead classInfo headTys methodName
+    else pure Nothing
+
+-- | The type arguments of a class method at an instance head, one for each
+-- quantifier of the method type. A class variable gets its head type. A
+-- method variable stays a variable, as in 'methodExpectedScheme'. The kind
+-- variables of the method can come before the class variables.
+methodTypesAtHead :: ClassInfo -> [TcType] -> Text -> TcM [TcType]
+methodTypesAtHead classInfo headTys methodName = do
+  (Scheme inferred specified _ _, subst, _) <- methodHeadSubstitution classInfo headTys methodName
+  pure [Map.findWithDefault (TcTyVar (methodBinderAtHead subst tyVar)) (tvUnique tyVar) subst | tyVar <- inferred <> specified]
 
 -- | The scheme of a class method, the substitution of its class variables
 -- and class kind variables at an instance head, and the predicates of the
@@ -5086,11 +5127,12 @@ generalizePartialSigBinding key (TcBindingResult resultKey displayName ty) = do
 tcFunctionWithSig :: Entity -> Text -> CheckedSig -> [Match] -> TcM (Maybe [Match], [TcBindingResult])
 tcFunctionWithSig key displayName sig matchesWithTypeArguments = do
   let scheme = checkedSigScheme sig
-  -- The type checker opens the visible binders of the signature with the
-  -- other binders. Thus the equations do not bind them, and their
-  -- patterns go away. A variable pattern gives its name to the type
-  -- variable of the binder in its equation.
-  (matches, matchAliases) <- mapAndUnzipM (dropRequiredTypeArguments (checkedSigRequiredPositions sig)) matchesWithTypeArguments
+      Scheme _ specified _ _ = scheme
+  -- The type checker opens all the binders of the signature. Thus the
+  -- equations do not bind them, and the patterns for types go away. Such a
+  -- pattern gives its name to the type variable of the binder in its
+  -- equation.
+  (matches, matchAliases) <- mapAndUnzipM (dropTypePatterns (checkedSigRequiredPositions sig) (map tvName specified)) matchesWithTypeArguments
   ((skolems, sigPreds, sigTy, matches'), failed) <-
     withErrorTracking $ do
       -- Open the scheme with skolems (not metas) for checking.
@@ -5127,42 +5169,55 @@ tcFunctionWithSig key displayName sig matchesWithTypeArguments = do
       zonkedTy <- zonkType checkedTy
       pure (Just matches', [TcBindingResult key displayName zonkedTy])
 
--- | Remove the patterns at the positions of the visible binders of a
--- signature. The second result has each variable pattern at such a
--- position, with the name of its binder. As in GHC, the variable names
--- the type argument in the types of the equation: in @f :: forall a -> a
--- -> a@ and @f t x = (x :: t)@, the name @t@ is the type variable @a@. A
--- pattern that is not a wildcard or a variable gives an error.
-dropRequiredTypeArguments :: [(Int, Text)] -> Match -> TcM (Match, [(Text, Text)])
-dropRequiredTypeArguments [] match = pure (match, [])
-dropRequiredTypeArguments positions match = do
-  let indexed = zip [0 ..] (matchPats match)
-      required = [(binder, pattern') | (position, pattern') <- indexed, Just binder <- [lookup position positions]]
-  aliases <- fmap catMaybes . forM required $ \(binder, pattern') ->
-    case binderPattern pattern' of
-      Just Nothing -> pure Nothing
-      Just (Just alias) -> pure (Just (alias, binder))
-      Nothing -> do
-        -- The pattern goes away, thus the error is at the equation.
-        emitError
-          (knownSourceSpan (matchSourceSpan match) <|> patternSpan pattern')
-          (OtherError "unsupported: a required type argument can only have a wildcard pattern or a variable pattern")
-        pure Nothing
-  pure
-    ( match
-        { matchPats = [pattern' | (position, pattern') <- indexed, isNothing (lookup position positions)],
-          matchHeadForm = MatchHeadPrefix
-        },
-      aliases
-    )
+-- | Remove the patterns for types of an equation. These are the patterns at
+-- the positions of the visible binders of the signature, and the type
+-- abstractions. The arguments are the visible binders and the names of all
+-- the specified binders of the signature.
+--
+-- The second result has the name of each such pattern, with the name of its
+-- binder. As in GHC, the name is the type argument in the types of the
+-- equation: in @f :: forall a -> a -> a@ and @f t x = (x :: t)@, the name
+-- @t@ is the type variable @a@. In @g :: forall a. a -> a@ and
+-- @g \@t x = (x :: t)@, it is also @a@. A type abstraction binds the first
+-- binder after the binder of the previous pattern for a type.
+dropTypePatterns :: [(Int, Text)] -> [Text] -> Match -> TcM (Match, [(Text, Text)])
+dropTypePatterns required specified match
+  | null required && not (any (isJust . abstractionOf) (matchPats match)) = pure (match, [])
+  | otherwise = do
+      (patterns, aliases) <- go 0 specified (matchPats match)
+      pure (match {matchPats = patterns, matchHeadForm = MatchHeadPrefix}, aliases)
   where
-    -- The variable of a variable pattern, or no variable for a wildcard.
+    go :: Int -> [Text] -> [Pattern] -> TcM ([Pattern], [(Text, Text)])
+    go _ _ [] = pure ([], [])
+    go position binders (pattern' : rest)
+      | Just abstraction <- abstractionOf pattern' =
+          case binders of
+            _ | isJust (tyVarBinderKind abstraction) -> failAt pattern' "unsupported: a type abstraction of an equation has a kind signature" >> go position (drop 1 binders) rest
+            [] -> failAt pattern' "the equation has more type abstractions than the signature has type variables" >> go position [] rest
+            binder : later -> withAlias (tyVarBinderName abstraction) binder <$> go position later rest
+      | Just binder <- lookup position required = do
+          name <-
+            case binderPattern pattern' of
+              Just name -> pure name
+              Nothing -> "_" <$ failAt pattern' "unsupported: a required type argument can only have a wildcard pattern or a variable pattern"
+          withAlias name binder <$> go (position + 1) (drop 1 (dropWhile (/= binder) binders)) rest
+      | otherwise = withPattern pattern' <$> go (position + 1) binders rest
+    withPattern pattern' (patterns, aliases) = (pattern' : patterns, aliases)
+    withAlias name binder (patterns, aliases) = (patterns, [(name, binder) | name /= "_"] <> aliases)
+    -- The pattern goes away, thus the error is at the equation.
+    failAt pattern' message = emitError (knownSourceSpan (matchSourceSpan match) <|> patternSpan pattern') (OtherError message)
+    abstractionOf pattern' =
+      case pattern' of
+        PSourceSpan _ inner -> abstractionOf inner
+        PTypeBinder binder -> Just binder
+        _ -> Nothing
+    -- The name of a variable pattern or a wildcard.
     binderPattern pattern' =
       case pattern' of
         PSourceSpan _ inner -> binderPattern inner
         PParen inner -> binderPattern inner
-        PWildcard -> Just Nothing
-        PVar name -> Just (Just (unqualifiedNameText name))
+        PWildcard -> Just "_"
+        PVar name -> Just (unqualifiedNameText name)
         _ -> Nothing
 
 -- | Type-check a function without a type signature (infer).
@@ -6107,12 +6162,15 @@ instantiateAssociatedDefault (packageName, moduleName') dictName classTyVars ins
       | (TcTyVar tyVar, Just ty) <- zip defaultArguments (map (associatedClassArgument headTys) (atiClassParams info))
       ]
   let kindSubstitution = fromMaybe Map.empty (matchTypes (map fst headKinds) (map snd headKinds))
-  args <- zipWithM (argumentType headTys kindSubstitution) (map Just defaultArguments <> repeat Nothing) (atiClassParams info)
-  -- The default equation can name a class parameter that is only a kind
-  -- of the family, as @m@ in @type R x = RDef \@m x@ (see
-  -- 'registerAssociatedTypeFamily'). The instance gives it its head type.
-  let classSubstitution = Map.fromList [(tvUnique tyVar, ty) | (tyVar, ty) <- zip classTyVars headTys]
-      substitution =
+      -- The default equation can name a class parameter that is only a kind
+      -- of the family, as @m@ in @type R x = RDef \@m x@ (see
+      -- 'registerAssociatedTypeFamily'). The instance gives it its head
+      -- type. The kind of a parameter of the family can also name it, as
+      -- in @class C a where type N (x :: a)@.
+      classSubstitution = Map.fromList [(tvUnique tyVar, ty) | (tyVar, ty) <- zip classTyVars headTys]
+      parameterKinds = kindSubstitution <> classSubstitution
+  args <- zipWithM (argumentType headTys parameterKinds) (map Just defaultArguments <> repeat Nothing) (atiClassParams info)
+  let substitution =
         kindSubstitution
           <> Map.fromList [(tvUnique tyVar, arg) | (TcTyVar tyVar, arg) <- zip defaultArguments args]
           <> classSubstitution
@@ -6149,13 +6207,13 @@ instantiateAssociatedDefault (packageName, moduleName') dictName classTyVars ins
   where
     -- A parameter that is not a class parameter gets a fresh variable of
     -- the kind the default equation gives it.
-    argumentType headTys kindSubstitution defaultArgument maybeIndex =
+    argumentType headTys parameterKinds defaultArgument maybeIndex =
       case associatedClassArgument headTys maybeIndex of
         Just ty -> pure ty
         Nothing -> do
           rawTyVar <- freshSkolemTv "a"
           kind <- case defaultArgument of
-            Just (TcTyVar tyVar) -> pure (applySubst kindSubstitution (tvKind tyVar))
+            Just (TcTyVar tyVar) -> pure (applySubst parameterKinds (tvKind tyVar))
             _ -> freshKindMeta
           pure (TcTyVar (setTyVarKind kind rawTyVar))
 

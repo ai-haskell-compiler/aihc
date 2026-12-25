@@ -169,6 +169,7 @@ finalizeInstanceAnnotation annotation = do
   -- binds it after the evidence is built.
   superClasses <- mapM (traverse zonkEvTerm) (tcInstanceSuperClasses annotation)
   defaultMethodEvidence <- mapM (traverse (mapM zonkEvTerm)) (tcInstanceDefaultMethodEvidence annotation)
+  defaultMethodTypes <- mapM (traverse (mapM finalizeType)) (tcInstanceDefaultMethodTypes annotation)
   -- The evidence of a derived instance that reuses another instance can
   -- have the same kind of variable: deriving via @W O@ uses
   -- @instance (Dim v ~ 'S k) => F1 (W v)@, and the solver binds @k@ only
@@ -183,6 +184,7 @@ finalizeInstanceAnnotation annotation = do
             tcInstanceClassMethods = methods,
             tcInstanceSuperClasses = superClasses,
             tcInstanceDefaultMethodEvidence = defaultMethodEvidence,
+            tcInstanceDefaultMethodTypes = defaultMethodTypes,
             tcInstanceCoerced = coerced
           }
   rejectMeta "finalized instance annotation" (firstMetaInstanceAnnotation finalized)
@@ -560,6 +562,7 @@ zonkCoercion coercion =
     NthCo index proof -> NthCo index <$> zonkCoercion proof
     LeftCo proof -> LeftCo <$> zonkCoercion proof
     RightCo proof -> RightCo <$> zonkCoercion proof
+    KindCo proof -> KindCo <$> zonkCoercion proof
     EvidenceCo predicate evidence -> EvidenceCo <$> finalizePred predicate <*> zonkEvTerm evidence
     AppCo function argument -> AppCo <$> zonkCoercion function <*> zonkCoercion argument
     FunCo domain range -> FunCo <$> zonkCoercion domain <*> zonkCoercion range
@@ -778,6 +781,7 @@ firstMetaCoercion coercion =
     NthCo _ proof -> firstMetaCoercion proof
     LeftCo proof -> firstMetaCoercion proof
     RightCo proof -> firstMetaCoercion proof
+    KindCo proof -> firstMetaCoercion proof
     EvidenceCo predicate evidence -> firstMetaPred predicate <|> firstMetaEvTerm evidence
     AppCo function argument -> firstMetaCoercion function <|> firstMetaCoercion argument
     FunCo domain range -> firstMetaCoercion domain <|> firstMetaCoercion range

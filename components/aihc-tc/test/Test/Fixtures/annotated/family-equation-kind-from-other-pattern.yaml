@@ -1,0 +1,52 @@
+extensions:
+  - DataKinds
+  - PolyKinds
+  - TypeFamilies
+modules:
+  - |
+    {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies #-}
+    module Test where
+    import GHC.Types (Type)
+    data O
+    data E
+    type family T (b :: kf -> Type) (r :: Type) :: Type where
+      T (b :: kf -> Type) ((b1 :: kf -> Type) f) = O
+      T b x = E
+    data B (f :: Type -> Type) = B
+    data W (a :: Type)
+    data Proxy (a :: Type) = Proxy
+    x :: Proxy (T B (W O)) -> Proxy E
+    x p = p
+    y :: Proxy (T W (W O)) -> Proxy O
+    y p = p
+annotated:
+  - |-
+    {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies #-}
+    module Test where
+    import GHC.Types (Type)
+    data O
+         └─ type: Type
+    data E
+         └─ type: Type
+    type family T (b :: kf -> Type) (r :: Type) :: Type where
+                └─ type: (kf → Type) → Type → Type
+      T (b :: kf -> Type) ((b1 :: kf -> Type) f) = O
+      T b x = E
+    data B (f :: Type -> Type) = B
+         │                       └─ type: ∀ f. B f
+         └─ type: (Type → Type) → Type
+    data W (a :: Type)
+         └─ type: Type → Type
+    data Proxy (a :: Type) = Proxy
+         │                   └─ type: ∀ a. Proxy a
+         └─ type: Type → Type
+    x :: Proxy (T B (W O)) -> Proxy E
+    x p = p
+    │ └─ type: Proxy (T B (W O))
+    └─ type: Proxy (T B (W O)) → Proxy E
+    y :: Proxy (T W (W O)) -> Proxy O
+    y p = p
+    │ └─ type: Proxy (T W (W O))
+    └─ type: Proxy (T W (W O)) → Proxy O
+status: pass
+reason: 'a closed family uses a later equation when the kinds of the arguments together conflict with an earlier equation'

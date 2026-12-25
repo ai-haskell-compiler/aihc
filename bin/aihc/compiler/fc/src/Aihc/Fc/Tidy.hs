@@ -393,6 +393,7 @@ tidyCoercion env coercion =
     CoNth index proof -> rebuild1 (CoNth index) proof (tidyCoercion env proof)
     CoLeft proof -> rebuild1 CoLeft proof (tidyCoercion env proof)
     CoRight proof -> rebuild1 CoRight proof (tidyCoercion env proof)
+    CoKind proof -> rebuild1 CoKind proof (tidyCoercion env proof)
     CoFun domain range ->
       rebuild2 CoFun domain (tidyCoercion env domain) range (tidyCoercion env range)
     CoForAll binder body ->

@@ -115,6 +115,7 @@ module Aihc.Tc
     ClassInfo (..),
     AssociatedTypeInfo (..),
     FunDep (..),
+    RequiredTypeArgument (..),
     TyConFlavor (..),
     TyConInfo (..),
     Unique (..),
@@ -148,7 +149,7 @@ import Aihc.Tc.Annotations (TcAnnotation (..), TcDerivingContext (..), TcDerivin
 import Aihc.Tc.Bindings (moduleBindings, moduleDiagnostics)
 import Aihc.Tc.Deriving.References (DataReferences (..), DerivingReference (..), DerivingReferences (..), GenericReferences (..), ReferencePackage (..), StockClassLocation (..), UnliftedFieldReferences (..), derivingReferenceList)
 import Aihc.Tc.Diagnostics (annotateModuleDiagnostics, attachSccDiagnostics, internalAbortDiagnostic)
-import Aihc.Tc.Env (classInfoKey, AssociatedTypeInfo (..), CType (..), ClassInfo (..), CompleteSet (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), FunDep (..), InstanceInfo (..), PatSynDirection (..), PatSynInfo (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), applySubstRep, dataConArgTypes, dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, dataTypeKey, instanceEnvFromList, instanceEnvSince, instanceInfoKey, patSynKey, repHasUnpack, repLeaves, typeFamilyAxiomIndex, typeFamilyAxiomKey, typeFamilyAxiomName)
+import Aihc.Tc.Env (classInfoKey, AssociatedTypeInfo (..), CType (..), ClassInfo (..), CompleteSet (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), FunDep (..), InstanceInfo (..), PatSynDirection (..), PatSynInfo (..), RequiredTypeArgument (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), applySubstRep, dataConArgTypes, dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, dataTypeKey, instanceEnvFromList, instanceEnvSince, instanceInfoKey, patSynKey, repHasUnpack, repLeaves, typeFamilyAxiomIndex, typeFamilyAxiomKey, typeFamilyAxiomName)
 import Aihc.Tc.Error (TcDiagnostic (..), TcErrorKind (..), TcSeverity (..))
 import Aihc.Tc.Generate.Decl (TcBindingResult (..), defaultMethodName, tcBootModules, tcModule, tcModuleScc, withModuleIdentity, workingSyntax)
 import Aihc.Tc.Interface
@@ -431,10 +432,16 @@ tcInterfaceDifference initialState finalState =
       tcInterfaceTypeFamilyInstanceMap = newEntries (tcsTypeFamilyInstances state) (tcsTypeFamilyInstances initial),
       tcInterfacePatSynMap = newEntries (tcsPatSyns state) (tcsPatSyns initial),
       tcInterfaceForeignImportMap = newEntries (tcsForeignImports state) (tcsForeignImports initial),
+      -- A local function also has its arguments in the table. The interface
+      -- has only the global functions.
+      tcInterfaceRequiredArgumentMap = Map.filterWithKey (\key _ -> isGlobal key) (tcsRequiredTypeArguments state),
       tcInterfaceCompleteSets = tcsCompleteSets state,
       tcInterfaceUniqueBound = tcsNextUnique finalState
     }
   where
+    isGlobal key = case key of
+      EntityGlobal {} -> True
+      _ -> False
     initial = tcsDeclarations initialState
     state = tcsDeclarations finalState
     -- These tables only gain keys. Equal sizes thus mean no new facts.

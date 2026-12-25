@@ -375,13 +375,27 @@ proveFromEqualitiesDirect written left right
     -- pair, and the closure runs again with them. The result is the same
     -- as with the projections of all pairs, without the cost of each pair.
     -- The result is the closed graph and its components.
-    closeWithProjections context graphVertices start = do
-      splitting <- IntSet.fromList . map fst <$> filterM (\(_, ty) -> isApplicationSplit ty ty) (zip [0 :: Int ..] graphVertices)
-      closeWithSplits splitting numberedStart
+    --
+    -- The function part of a projection can be a type that no vertex has, as
+    -- the @(->) b@ of @f a ~ (b -> c)@. A second equality @g x ~ f@ then
+    -- connects two applications that split again, @g x ~ (->) b@. Thus such
+    -- a part becomes a vertex, and the closure runs again. Each new vertex is
+    -- a shorter application of an old one, so the closure stops.
+    closeWithProjections context initialVertices = close initialVertices []
       where
-        -- Each vertex, each part of a vertex, and each kind argument gets
-        -- its number one time. The rounds use only the numbers.
-        (numberedStart, shapes) = List.mapAccumL numberVertex start graphVertices
+        close graphVertices before current = do
+          splitting <- IntSet.fromList . map fst <$> filterM (\(_, ty) -> isApplicationSplit ty ty) (zip [0 :: Int ..] graphVertices)
+          -- Each vertex, each part of a vertex, and each kind argument gets
+          -- its number one time. The rounds use only the numbers.
+          let (numberedStart, shapes) = List.mapAccumL numberVertex current graphVertices
+          (result, projections) <- closeWithSplits graphVertices shapes splitting before numberedStart
+          let known = Set.fromList (map KindedShape graphVertices)
+              parts = Map.fromList [(KindedShape part, part) | (_, _, _, left', right') <- projections, part <- [left', right'], isApplicationPart part, not (Set.member (KindedShape part) known)]
+          if Map.null parts then pure result else close (graphVertices <> Map.elems parts) projections (fst result)
+        isApplicationPart ty = case ty of
+          TcAppTy {} -> True
+          TcTyConApp _ _ (_ : _) -> True
+          _ -> False
         numberVertex graph ty = (graph'', (number, shape))
           where
             (graph', number) = numberType graph ty
@@ -394,9 +408,9 @@ proveFromEqualitiesDirect written left right
                      in (withKinds, HeadedProjection (tyCon, length arguments) argumentNumbers kindNumbers)
               TcFunTy argument result -> ArrowProjection <$> List.mapAccumL numberType graph' [argument, result]
               _ -> (graph', NoProjection)
-        closing = closingVertices graphVertices (map fst shapes)
-        closeWithSplits splitting = go Set.empty []
+        closeWithSplits graphVertices shapes splitting = go Set.empty
           where
+            closing = closingVertices graphVertices (map fst shapes)
             numberedVertices =
               [ (index, number, if IntSet.member index splitting then FreeProjection else shape)
               | (index, (number, shape)) <- zip [0 :: Int ..] shapes
@@ -427,7 +441,7 @@ proveFromEqualitiesDirect written left right
                   -- type.
                   projectable group =
                     let free = [index | (index, FreeProjection) <- group]
-                        headed = [index | (index, HeadedProjection {}) <- group]
+                        headed = [index | (index, HeadedProjection {}) <- group] <> [index | (index, ArrowProjection {}) <- group]
                         byKey = Map.elems (Map.fromListWith (flip (<>)) [(key, [((map part arguments, kinds), index)]) | (index, HeadedProjection key arguments kinds) <- group])
                         arrows = [[((map part parts, []), index) | (index, ArrowProjection parts) <- group]]
                         crossPairs members =
@@ -437,7 +451,7 @@ proveFromEqualitiesDirect written left right
                           <> concatMap crossPairs (byKey <> arrows)
                   part number = maybe (Left number) Right (rootOf number)
               if null fresh
-                then pure (closed, found)
+                then pure ((closed, found), projections)
                 else do
                   new <- concat <$> traverse (projection . snd) fresh
                   go (List.foldl' (flip Set.insert) done (map fst fresh)) (projections <> new) closed
@@ -449,6 +463,8 @@ proveFromEqualitiesDirect written left right
         if split then projectApplication a b else project a b
       (TcFunTy {}, TcFunTy {}) -> project a b
       (TcAppTy {}, TcAppTy {}) -> projectApplication a b
+      (TcAppTy {}, TcFunTy {}) -> projectApplication a b
+      (TcFunTy {}, TcAppTy {}) -> projectApplication a b
       (TcAppTy {}, TcTyCon {}) -> projectApplication a b
       (TcTyCon {}, TcAppTy {}) -> projectApplication a b
       _ -> pure []
@@ -456,19 +472,33 @@ proveFromEqualitiesDirect written left right
       children <- decomposeNominalEquality a b
       pure [(a, b, NthCo index, x, y) | pairs <- maybe [] pure children, (index, (x, y)) <- zip [0 ..] (reverse pairs)]
     -- A given @f a ~ T b c@ from a GADT match proves @f ~ T b@ and
-    -- @a ~ c@. The split is sound only when the two arguments have one
-    -- kind, and a family application does not split.
+    -- @a ~ c@. A family application does not split. The arguments can have
+    -- different kinds, as @a :: k@ and @c :: Type@. The split then also
+    -- proves @k ~ Type@.
     projectApplication a b = do
       children <- decomposeNominalEquality a b
       case children of
         Just [(leftFunction, rightFunction), (leftArgument, rightArgument)] -> do
           leftKind <- tcTypeKind leftArgument >>= zonkType
           rightKind <- tcTypeKind rightArgument >>= zonkType
+          leftTakes <- takesKind leftFunction leftKind
+          rightTakes <- takesKind rightFunction rightKind
+          let sameKind = sameType leftKind rightKind
           pure
-            ( [(a, b, LeftCo, leftFunction, rightFunction) | sameType leftKind rightKind]
+            ( [(a, b, LeftCo, leftFunction, rightFunction) | sameKind || (leftTakes && rightTakes)]
                 <> [(a, b, RightCo, leftArgument, rightArgument)]
+                <> [(a, b, KindCo . RightCo, leftKind, rightKind) | not sameKind, leftTakes, rightTakes]
             )
         _ -> pure []
+    -- The graph has types that are equal only up to their kinds. With the
+    -- given @t ~ '[] \@a@, it has @Sing \@[b] t@ for the type @Sing \@[b]
+    -- ('[] \@b)@. The kind of @t@ is @[a]@, thus the application is
+    -- ill-kinded, and it proves nothing about @a@ and @b@.
+    takesKind function argumentKind = do
+      functionKind <- tcTypeKind function >>= zonkType
+      pure $ case functionKind of
+        TcFunTy domain _ -> sameType domain argumentKind
+        _ -> False
     addGiven graph (a, b, proof) = addProof a b proof graph
 
 -- | The meta variables of a type at rigid positions. A position is rigid
