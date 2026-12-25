@@ -5151,7 +5151,7 @@ sourceDependencies source =
       Map.filter (<= 0) $
         Map.unionWith
           (+)
-          (Map.fromListWith (+) [(name, 1 :: Int) | (_, name) <- imports])
+          (Map.fromListWith (+) [(name, 1) | (_, name) <- imports])
           (Map.fromListWith (+) [(name, -1) | name <- sourceImports])
 
 -- | The names of the imports of a module that can name a module of the
