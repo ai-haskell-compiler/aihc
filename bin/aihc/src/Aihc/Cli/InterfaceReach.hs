@@ -146,11 +146,13 @@ interfacePartIndex (InterfaceDigests fileDigest parts) =
     }
   where
     partsBy isFact =
-      MonoidMap.fromList
-        [ (moduleName, MonoidMap.fromSet (const (IntSet.singleton number)) names)
+      mconcat
+        [ MonoidMap.fromList
+            [ (moduleName, MonoidMap.fromSet (const (IntSet.singleton number)) names)
+            | (moduleName, names) <- MonoidMap.toList values
+            ]
         | (number, PartDigest (Just values) fact _) <- numbered,
-          fact == isFact,
-          (moduleName, names) <- MonoidMap.toList values
+          fact == isFact
         ]
     numbered = zip [0 ..] parts
 
