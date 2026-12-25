@@ -601,6 +601,7 @@ moduleInfo wired extensions modu =
       moduleInfoOverloadedStrings = OverloadedStrings `elem` extensions,
       moduleInfoOverloadedLists = OverloadedLists `elem` extensions,
       moduleInfoLexicalNegation = LexicalNegation `elem` extensions,
+      moduleInfoListTuplePuns = ListTuplePuns `elem` extensions,
       moduleInfoExplicitPreludeImport =
         any ((== "Prelude") . importDeclModule) (moduleImports modu),
       moduleInfoBuiltins = wired,
@@ -3641,6 +3642,14 @@ resolveType ty =
       R.TVar <$> resolveScopedTypeVariableUse name
     TCon name promoted ->
       R.TCon <$> resolveTypeConstructorUse promoted name <*> pure promoted
+    -- Without @ListTuplePuns@, a bare @[]@ or @(,)@ is the data constructor.
+    TBuiltinCon BuiltinList Unpromoted -> do
+      promotion <- punPromotion Unpromoted
+      case promotion of
+        Promoted -> resolveType (TList Promoted [])
+        Unpromoted -> pure (fromParserType ty)
+    TBuiltinCon builtin@(BuiltinTuple Boxed _) Unpromoted ->
+      fromParserType . TBuiltinCon builtin <$> punPromotion Unpromoted
     TBuiltinCon {} -> pure (fromParserType ty)
     TImplicitParam name inner ->
       R.TImplicitParam name <$> resolveType inner
@@ -3650,6 +3659,11 @@ resolveType ty =
       (binderScope, binders') <- withResetLocalSupply (bindTyVarBinders (forallTelescopeBinders telescope))
       inner' <- extendScope binderScope (resolveType inner)
       pure (R.TForall (R.ForallTelescope (forallTelescopeVisibility telescope) binders') inner')
+    -- A splice gives a list type as the applied constructor @[]@. This form
+    -- is a type also without @ListTuplePuns@: a source type cannot apply the
+    -- data constructor @[]@ to an argument.
+    TApp left@(TBuiltinCon _ Unpromoted) right ->
+      R.TApp (fromParserType left) <$> resolveType right
     TApp left right ->
       R.TApp <$> resolveType left <*> resolveType right
     TTypeApp left right ->
@@ -3657,16 +3671,18 @@ resolveType ty =
     TInfix {} -> resolveInfixType ty
     TFun arrowKind left right ->
       R.TFun <$> resolveArrowKind arrowKind <*> resolveType left <*> resolveType right
-    TTuple flavor promotion items -> do
+    TTuple flavor written items -> do
       items' <- mapM resolveType items
       sp <- currentSpan
+      promotion <- if flavor == Boxed then punPromotion written else pure written
       syntax <- builtinSyntaxName (typePromotionNamespace promotion) (IdentifierTuple flavor (length items))
       pure (annotateTypeSpan sp (R.TTuple syntax flavor promotion items'))
     TUnboxedSum items ->
       R.TUnboxedSum <$> mapM resolveType items
-    TList promotion items -> do
+    TList written items -> do
       items' <- mapM resolveType items
       sp <- currentSpan
+      promotion <- punPromotion written
       syntax <- builtinSyntaxName (typePromotionNamespace promotion) IdentifierList
       pure (annotateTypeSpan sp (R.TList syntax promotion items'))
     TParen inner ->
@@ -3679,6 +3695,15 @@ resolveType ty =
       R.TSplice <$> withExpressionQuote False (withResetLocalSupply (resolveExpr expr))
     TWildcard -> pure R.TWildcard
     TQuasiQuote {} -> fromParserType ty <$ unhandledSyntax ResolutionNamespaceType "TQuasiQuote"
+
+-- | The promotion of a list or a boxed tuple in a type. Without
+-- @ListTuplePuns@, the brackets and the parentheses in a type are the data
+-- constructors, as in GHC: @[Int, Bool]@ and @[Int]@ are type-level lists,
+-- and the list type is @List Int@.
+punPromotion :: TypePromotion -> ResolveM TypePromotion
+punPromotion written = do
+  puns <- moduleInfoListTuplePuns <$> currentModuleInfo
+  pure (if puns then written else Promoted)
 
 resolveArrowKind :: ArrowKind -> ResolveM R.ArrowKind
 resolveArrowKind arrowKind =
