@@ -517,11 +517,18 @@ checkSurfaceType tvEnv ty expected = do
 checkForallKind :: TvKindEnv -> Type -> TcType -> TcM TcType
 checkForallKind tvEnv ty expected = do
   (binders, converted) <-
-    if hasNestedForall expected
+    if hasNestedForall expected || hasVisibleBinder expected
       then do
         (opened, actual) <- convertSurfaceTypeWithKinds tvEnv ty
         actualKind <- zonkKind actual
-        openAgainst opened actualKind expected
+        case actualKind of
+          -- A variable of an equation without a kind annotation, as the @f@
+          -- of @ElimN p ('S x) z f = Apply (f x) (ElimN p x z f)@, gets the
+          -- kind of the parameter.
+          TcMetaTv {} | hasVisibleBinder expected -> do
+            unifyKindsAt (surfaceTypeSpan ty) expected actualKind
+            pure ([], opened)
+          _ -> openAgainst opened actualKind expected
       else do
         (binders, body) <- openForallKind expected
         converted <- checkSurfaceType tvEnv ty body
@@ -530,7 +537,7 @@ checkForallKind tvEnv ty expected = do
   applied <- zonkKind converted
   isFamily <- maybe False ((== TypeFamilyTyCon) . tciFlavor) <$> headInfo applied
   case typeAbstraction lookupKind binders applied of
-    Just abstraction | not isFamily -> pure abstraction
+    Just abstraction | not isFamily, not (hasFinalVisibleBinder abstraction) -> pure abstraction
     _ -> do
       actual <- tcTypeKind applied
       emitError (surfaceTypeSpan ty) (KindMismatch expected actual)
@@ -551,6 +558,17 @@ checkForallKind tvEnv ty expected = do
         TcForAllTy {} -> True
         TcFunTy _ result -> hasForall result
         _ -> False
+    hasVisibleBinder kind =
+      case kind of
+        TcForAllTy binder body -> tvVisible binder || hasVisibleBinder body
+        _ -> False
+    -- There are no type-level functions, thus an abstraction over a last
+    -- visible argument is not a type.
+    hasFinalVisibleBinder abstraction =
+      case abstraction of
+        TcForAllTy _ body@TcForAllTy {} -> hasFinalVisibleBinder body
+        TcForAllTy binder _ -> tvVisible binder
+        _ -> False
     -- Open a kind with a @forall@ after a visible argument, as @forall j. j
     -- -> forall k. k -> Type@. The type takes a new rigid variable for each
     -- argument before the last @forall@. The kind of a type constructor has
@@ -559,12 +577,20 @@ checkForallKind tvEnv ty expected = do
     openAgainst converted actual kind =
       case kind of
         TcForAllTy binder body -> do
-          variable <- freshSkolemTvOfKind (tvName binder) (tvKind binder)
+          variable <- setTyVarVisible (tvVisible binder) <$> freshSkolemTvOfKind (tvName binder) (tvKind binder)
+          case actual of
+            TcForAllTy actualBinder _ -> unifyKindsAt (surfaceTypeSpan ty) (tvKind binder) (tvKind actualBinder)
+            TcFunTy domain _ | tvVisible binder -> unifyKindsAt (surfaceTypeSpan ty) (tvKind binder) domain
+            _ -> pure ()
           let opened = applySubst (Map.singleton (tvUnique binder) (TcTyVar variable)) body
               (converted', actual') =
                 case actual of
                   TcForAllTy actualBinder actualBody ->
                     (mkAppTy converted (TcTyVar variable), applySubst (Map.singleton (tvUnique actualBinder) (TcTyVar variable)) actualBody)
+                  -- A type constructor takes a visible argument here.
+                  TcFunTy _ actualResult
+                    | tvVisible binder ->
+                        (mkAppTy converted (TcTyVar variable), actualResult)
                   _ -> (converted, actual)
           (variables, final) <- openAgainst converted' actual' opened
           pure (variable : variables, final)
@@ -808,7 +834,12 @@ convertNonSynonymTypeWithKinds tvEnv ty = do
       -- left-biased, so the binders come first.
       let tvEnv' = Map.fromList [(paramName p, (paramTyVar p, paramKind p)) | p <- params] <> tvEnv
       (innerTy, innerKind) <- convertSurfaceTypeWithKinds tvEnv' inner
-      pure (foldr (TcForAllTy . paramTyVar) innerTy params, innerKind)
+      -- The binders of a visible @forall@ keep the visibility, as the @x@
+      -- of the kind @(forall (x :: a) -> F x) -> Type@.
+      let visible = case telescope of
+            ForallTelescope ForallVisible _ -> True
+            ForallTelescope ForallInvisible _ -> False
+      pure (foldr (TcForAllTy . setTyVarVisible visible . paramTyVar) innerTy params, innerKind)
     _ -> do
       emitError Nothing (OtherError ("unsupported surface type in kind checker: " <> take 80 (show ty)))
       meta <- freshMetaTv
@@ -965,6 +996,11 @@ applyOneArgument tvEnv (functionType, functionKind) argument = do
           bindVisibleDependentArgument functionType argumentType
           resultKind' <- zonkKind resultKind
           instantiateForallKind (mkAppTy functionType argumentType, resultKind')
+    -- The result kind of a visible @forall@ names the argument.
+    TcForAllTy binder resultKind
+      | tvVisible binder -> do
+          argumentType <- checkSurfaceType tvEnv argument (tvKind binder)
+          instantiateForallKind (mkAppTy functionType argumentType, applySubst (Map.singleton (tvUnique binder) argumentType) resultKind)
     _ -> do
       (argumentType, argumentKind) <- convertSurfaceTypeWithKinds tvEnv argument
       checkSaturatedFamily (surfaceTypeSpan argument) argumentType
@@ -1347,7 +1383,7 @@ bindAvoidingCapture avoid substitution tyVar = do
   let kind = applySubst substitution (tvKind tyVar)
   binder <-
     if tvUnique tyVar `Set.member` avoid
-      then freshSkolemTvOfKind (tvName tyVar) kind
+      then setTyVarVisible (tvVisible tyVar) <$> freshSkolemTvOfKind (tvName tyVar) kind
       else pure (setTyVarKind kind tyVar)
   pure (binder, Map.insert (tvUnique tyVar) (TcTyVar binder) substitution)
 
@@ -1453,14 +1489,15 @@ typeVariableOperator name promotion
 
 -- | A use of a type variable, and its kind. A use of a variable with a
 -- @forall@ kind instantiates the kind, as in GHC. The kind arguments are
--- applications: @w a@ with @w :: forall k. k -> Type@ is @(w \@k) a@.
+-- applications: @w a@ with @w :: forall k. k -> Type@ is @(w \@k) a@. A
+-- visible @forall@ waits for its visible argument.
 inferTypeVariable :: TvKindEnv -> UnqualifiedName -> TcM (TcType, TcType)
 inferTypeVariable tvEnv name = lookupTypeVariable tvEnv name >>= instantiateForallKind
 
 instantiateForallKind :: (TcType, TcType) -> TcM (TcType, TcType)
 instantiateForallKind (ty, kind) =
   case kind of
-    TcForAllTy binder body -> do
+    TcForAllTy binder body | not (tvVisible binder) -> do
       kinds <- getKinds
       binderKind <- zonkKind (tvKind binder)
       argument <- if quantifiableKind kinds binderKind then freshTrackedMeta binderKind else freshMetaTvOfKind binderKind
@@ -1479,7 +1516,7 @@ instantiateForallKind (ty, kind) =
 applyForallKindArguments :: TvKindEnv -> [Type] -> (TcType, TcType) -> TcM (TcType, TcType)
 applyForallKindArguments tvEnv kindArguments (ty, kind) =
   case (kindArguments, kind) of
-    (kindArgument : rest, TcForAllTy binder body) -> do
+    (kindArgument : rest, TcForAllTy binder body) | not (tvVisible binder) -> do
       argument <- checkSurfaceType tvEnv kindArgument (tvKind binder)
       applyForallKindArguments tvEnv rest (mkAppTy ty argument, applySubst (Map.singleton (tvUnique binder) argument) body)
     ([], _) -> instantiateForallKind (ty, kind)
@@ -2010,6 +2047,7 @@ unifyZonkedKindsAt sp expected' actual' =
       -- Two @forall@ kinds are equal up to the names of their variables. One
       -- new rigid variable takes the place of the two. It must not go into
       -- the solution of a meta variable of the kinds.
+      | tvVisible leftVar /= tvVisible rightVar -> mismatch
       | otherwise -> do
           unifyKindsAt sp (tvKind leftVar) (tvKind rightVar)
           variable <- freshSkolemTvOfKind (tvName leftVar) (tvKind leftVar)

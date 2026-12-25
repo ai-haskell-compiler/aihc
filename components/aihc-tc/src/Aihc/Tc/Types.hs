@@ -13,6 +13,8 @@ module Aihc.Tc.Types
     Unique (..),
     TyVarId (TyVarId, tvName, tvUnique),
     mkTyVarId,
+    tvVisible,
+    setTyVarVisible,
     tvKind,
     sameTyVar,
     KindedShape (..),
@@ -212,39 +214,55 @@ instance NFData Unique where
 -- occurrences of one variable whose kinds differ (a GADT match can refine
 -- the kind of a variable in scope) are two values. Code that asks whether
 -- two occurrences are the same variable uses 'sameTyVar'.
-data TyVarId = TyVarIdInternal !Text !Unique !TcType
-  deriving (Ord, Show, Read, Generic)
+--
+-- The last field tells whether the variable is the binder of a visible
+-- @forall@, as in the kind @forall (x :: a) -> F x@. An application of a
+-- type of this kind gives @x@ as a visible argument. The field is not part
+-- of the identity: 'Eq' and 'Ord' do not read it.
+data TyVarId = TyVarIdInternal !Text !Unique !TcType !Bool
+  deriving (Show, Read, Generic)
+
+instance Ord TyVarId where
+  compare (TyVarIdInternal leftName leftUnique leftKind _) (TyVarIdInternal rightName rightUnique rightKind _) =
+    compare leftName rightName <> compare leftUnique rightUnique <> compare leftKind rightKind
 
 -- | The unique comes first, because two different variables almost always
 -- differ there.
 instance Eq TyVarId where
-  left@(TyVarIdInternal leftName leftUnique leftKind) == right@(TyVarIdInternal rightName rightUnique rightKind) =
+  left@(TyVarIdInternal leftName leftUnique leftKind _) == right@(TyVarIdInternal rightName rightUnique rightKind _) =
     sameObject left right || (leftUnique == rightUnique && leftName == rightName && leftKind == rightKind)
 
 instance NFData TyVarId where
-  rnf (TyVarIdInternal _ _ kind) = rnf kind
+  rnf (TyVarIdInternal _ _ kind _) = rnf kind
 
 -- The identity of a variable: its name and unique, without its kind.
 tyVarIdentity :: TyVarId -> (Unique, Text)
-tyVarIdentity (TyVarIdInternal name unique _) = (unique, name)
+tyVarIdentity (TyVarIdInternal name unique _ _) = (unique, name)
 
 -- | A type variable is matched by its name and its unique. Its kind is
 -- read with 'tvKind' and given with 'mkTyVarId': the module knows no kind
 -- vocabulary of its own, so it has no kind to default to.
 pattern TyVarId :: Text -> Unique -> TyVarId
-pattern TyVarId {tvName, tvUnique} <- TyVarIdInternal tvName tvUnique _
+pattern TyVarId {tvName, tvUnique} <- TyVarIdInternal tvName tvUnique _ _
 
 {-# COMPLETE TyVarId #-}
 
 -- | A type variable of one name, unique and kind.
 mkTyVarId :: Text -> Unique -> TcType -> TyVarId
-mkTyVarId = TyVarIdInternal
+mkTyVarId name unique kind = TyVarIdInternal name unique kind False
+
+-- | Whether the variable is the binder of a visible @forall@.
+tvVisible :: TyVarId -> Bool
+tvVisible (TyVarIdInternal _ _ _ visible) = visible
+
+setTyVarVisible :: Bool -> TyVarId -> TyVarId
+setTyVarVisible visible (TyVarIdInternal name unique kind _) = TyVarIdInternal name unique kind visible
 
 tvKind :: TyVarId -> TcType
-tvKind (TyVarIdInternal _ _ kind) = kind
+tvKind (TyVarIdInternal _ _ kind _) = kind
 
 setTyVarKind :: TcType -> TyVarId -> TyVarId
-setTyVarKind kind (TyVarIdInternal name unique _) = TyVarIdInternal name unique kind
+setTyVarKind kind (TyVarIdInternal name unique _ visible) = TyVarIdInternal name unique kind visible
 
 -- | A type-constructor identity. Kind schemes live in the type-constructor environment.
 --
@@ -626,8 +644,8 @@ instance ExactOrd TcType where
       _ -> compare left right
 
 instance ExactOrd TyVarId where
-  compareExactly (TyVarIdInternal leftName leftUnique leftKind) (TyVarIdInternal rightName rightUnique rightKind) =
-    compare leftName rightName <> compare leftUnique rightUnique <> compareExactly leftKind rightKind
+  compareExactly (TyVarIdInternal leftName leftUnique leftKind leftVisible) (TyVarIdInternal rightName rightUnique rightKind rightVisible) =
+    compare leftName rightName <> compare leftUnique rightUnique <> compareExactly leftKind rightKind <> compare leftVisible rightVisible
 
 instance ExactOrd Pred where
   compareExactly left right =
@@ -1792,7 +1810,7 @@ predicateMentionsTyVar target predicate =
 -- carry different kinds (a given kind refinement rewrites the kinds of the
 -- occurrences it reaches), so this asks about the identity, not 'Eq'.
 sameTyVar :: TyVarId -> TyVarId -> Bool
-sameTyVar (TyVarIdInternal leftName leftUnique _) (TyVarIdInternal rightName rightUnique _) =
+sameTyVar (TyVarIdInternal leftName leftUnique _ _) (TyVarIdInternal rightName rightUnique _ _) =
   leftUnique == rightUnique && leftName == rightName
 
 -- | A type with the kinds of its variables left out: what the solver means

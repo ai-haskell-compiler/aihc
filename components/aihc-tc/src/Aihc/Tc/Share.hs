@@ -111,7 +111,7 @@ data SeenTyVar = SeenTyVar !TyVarId !(Int, TyVarId)
 
 -- | A type variable as its unique, the identity of its kind, and its name.
 -- The unique comes first, because it is the cheapest part to compare.
-data TyVarKey = TyVarKey !Unique !Int !Text
+data TyVarKey = TyVarKey !Unique !Int !Text !Bool
   deriving (Eq, Ord)
 
 -- | A type as its constructor and the identities of its shared parts. Two
@@ -262,7 +262,8 @@ shareTyVarParts variable = do
   (kindId, kind) <- shareTypeKeyed (tvKind variable)
   unique <- shareUnique (tvUnique variable)
   let name = tvName variable
-  intern stateTyVars (\table state -> state {stateTyVars = table}) (TyVarKey unique kindId name) (mkTyVarId name unique kind)
+      visible = tvVisible variable
+  intern stateTyVars (\table state -> state {stateTyVars = table}) (TyVarKey unique kindId name visible) (setTyVarVisible visible (mkTyVarId name unique kind))
 
 shareType :: TcType -> Share TcType
 shareType ty = snd <$> shareTypeKeyed ty

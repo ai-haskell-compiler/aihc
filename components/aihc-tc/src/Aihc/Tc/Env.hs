@@ -507,7 +507,7 @@ methodFieldType classInfo substitution (ForAll typeVariables predicates body) =
     renameVariables _ current [] = ([], current)
     renameVariables next current (variable : rest)
       | tvUnique variable `Set.member` capturable =
-          let renamed = mkTyVarId (tvName variable) (Unique next) kind
+          let renamed = setTyVarVisible (tvVisible variable) (mkTyVarId (tvName variable) (Unique next) kind)
               (others, final) = renameVariables (next + 1) (Map.insert (tvUnique variable) (TcTyVar renamed) current) rest
            in (renamed : others, final)
       | otherwise =
