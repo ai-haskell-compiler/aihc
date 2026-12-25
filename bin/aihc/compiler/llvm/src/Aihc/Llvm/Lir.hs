@@ -86,6 +86,7 @@ compileLirModule = compileLirModuleFor FastCode
 compileLirModuleFor :: CodeGoal -> Module -> Either LlvmLirError Text
 compileLirModuleFor goal lirModule =
   case prepared of
+    Right _ | symbol : _ <- [dataName dataItem | ItemData dataItem <- items, dataTag dataItem /= 0] -> Left (LlvmLirUnsupported ("the tag of the data item " <> unSymbol symbol))
     Right _ -> do
       (functions, ModuleState traps shims metadata) <- runStateT (mapM (compileFunction ctx) [function | ItemFunction function <- items]) (ModuleState Map.empty Map.empty Map.empty)
       pure

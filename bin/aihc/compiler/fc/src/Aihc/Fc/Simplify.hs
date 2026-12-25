@@ -3717,7 +3717,7 @@ alternativeEnvIn context alternative =
       spExcluded = exclusions,
       spFacts = facts,
       spLocals = locals,
-      spEvaluated = List.foldl' (flip Set.insert) (spEvaluated env) (map binderName (foldr (:) [] binder) <> maybe [] pure scrutineeName <> strictBinders <> unliftedBinders),
+      spEvaluated = evaluatedFields 0 fields (insertMaybe scrutineeName (insertMaybe (binderName <$> binder) (spEvaluated env))),
       -- The CPS conversion copies a small alternative into each tail leaf
       -- of the scrutinee. See 'continuationEnv'.
       spWeight = spWeight continuation,
@@ -3728,11 +3728,28 @@ alternativeEnvIn context alternative =
     scrutinee = altScrutinee context
     binder = altCaseBinder context
     continuation = altContinuation context
-    allBinders = foldr (:) [] binder <> altTypeBinders alternative <> altBinders alternative
-    env = shadowNames (map binderName allBinders) env0
-    !types = extendBinders (spEnv env) allBinders
-    -- The binders of an unlifted type hold values. See 'markUnlifted'.
-    unliftedBinders = [binderName field | field <- altBinders alternative, not (isLiftedBinder types field)]
+    fields = altBinders alternative
+    -- The usual binder has a new name, and 'shadowNames' then changes
+    -- nothing. Thus only a binder with a known name makes the list.
+    env
+      | any rebinds binder || any rebinds (altTypeBinders alternative) || any rebinds fields =
+          shadowNames (map binderName (foldr (:) [] binder <> altTypeBinders alternative <> fields)) env0
+      | otherwise = env0
+    rebinds named = Map.member (binderName named) (teBinders (spEnv env0)) || Map.member (binderName named) (spDone env0)
+    !types =
+      let bind scope named = Map.insert (binderName named) (binderType named) scope
+          !scope' = List.foldl' bind (List.foldl' bind (maybe id (flip bind) binder (teBinders (spEnv env))) (altTypeBinders alternative)) fields
+       in (spEnv env) {teBinders = scope'}
+    -- The binders of the strict fields and the binders of an unlifted type
+    -- hold values. See 'markUnlifted'.
+    evaluatedFields :: Int -> [Binder] -> Set Name -> Set Name
+    evaluatedFields !position rest !names =
+      case rest of
+        [] -> names
+        field : more
+          | position `elem` strictPositions || not (isLiftedBinder types field) -> evaluatedFields (position + 1) more (Set.insert (binderName field) names)
+          | otherwise -> evaluatedFields (position + 1) more names
+    insertMaybe name names = maybe names (`Set.insert` names) name
     -- The case binder and the scrutinee variable hold the application.
     locals
       | isNothing binder, isNothing scrutineeName = spLocals env
@@ -3748,10 +3765,9 @@ alternativeEnvIn context alternative =
       | rebindsScrutinee = spFacts env
       | otherwise = learnAlternative scrutinee (binderName <$> binder) (altFacts context) (altCon alternative) (spFacts env)
     rebindsScrutinee =
-      let names = map binderName (foldr (:) [] binder <> altBinders alternative)
-       in case scrutinee of
-            ExVar name -> name `elem` names
-            _ -> exprMentionsAny (Set.fromList names) scrutinee
+      case scrutinee of
+        ExVar name -> any ((name ==) . binderName) binder || any ((name ==) . binderName) fields
+        _ -> exprMentionsAny (Set.fromList (map binderName (foldr (:) [] binder <> fields))) scrutinee
     exclusions
       | AltDefault <- altCon alternative,
         Just _ <- scrutineeName =
@@ -3769,12 +3785,10 @@ alternativeEnvIn context alternative =
       case scrutineeCore of
         ExVar name -> Just name
         _ -> Nothing
-    -- The binders of the strict fields of the constructor.
-    strictBinders =
+    -- The positions of the strict fields of the constructor.
+    strictPositions =
       case altCon alternative of
-        AltData con
-          | Just strict@(_ : _) <- Map.lookup con (teConStrictFields (spEnv env)) ->
-              [binderName field | (position, field) <- zip [0 ..] (altBinders alternative), position `elem` strict]
+        AltData con -> Map.findWithDefault [] con (teConStrictFields (spEnv env))
         _ -> []
 
 -- | Strip the casts on an expression. The coercions come innermost

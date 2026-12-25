@@ -19,6 +19,7 @@ synchronousExceptionProgram =
       grinExternFunctions = [],
       grinExportedFunctions = [],
       grinSourceLocations = Map.empty,
+      grinImportedConstructors = Map.empty,
       grinForeignCalls = [putcharCall],
       grinGlobals =
         [ pubGlobal (grinVarName mainClosure) (GrinNode (GrinClosure mainFunction [[]]) []),
