@@ -63,9 +63,11 @@ entry:
 ; the usual cases, and it makes no C stack frame. @aihc_lir_eval_slow does
 ; each other case.
 ;
-; The needs_eval byte selects the case. The load does not mask the header.
-; Only a thunk header can have the two low bits, and then the load reads a
-; later byte of the thunk table. Thus the byte has these values:
+; A pointer with a tag names a value, so its header is not read. For each
+; other pointer, the needs_eval byte selects the case. The load does not
+; mask the header. Only a thunk header can have the two low bits, and then
+; the load reads a later byte of the thunk table. Thus the byte has these
+; values:
 ;
 ; - Zero: the object is a value. A return to the continuation follows.
 ; - AIHC_NEEDS_EVAL_ENTER: the object is a thunk that no thread claimed. No
@@ -87,6 +89,10 @@ entry:
   jump loop(%value)
 
 loop(%current: ptr):
+  %tagged = call @aihc_pointer_is_tagged(%current)
+  br %tagged, value, header
+
+header:
   %header_word = call @aihc_object_header_word_dependent(%current)
   %raw_header = ptr.from_int %header_word
   %needs_eval = load.invariant i8 [%raw_header + @AIHC_INFO_NEEDS_EVAL_OFFSET] align 1
@@ -147,6 +153,10 @@ evaluated:
 follow:
   fence acquire
   %word = call @aihc_thunk_field_zero(%current)
+  %word_tagged = call @aihc_pointer_is_tagged(%word)
+  br %word_tagged, word_value, word_header
+
+word_header:
   %word_header_word = call @aihc_object_header_word_dependent(%word)
   %word_raw_header = ptr.from_int %word_header_word
   %word_needs_eval = load.invariant i8 [%word_raw_header + @AIHC_INFO_NEEDS_EVAL_OFFSET] align 1
@@ -230,6 +240,10 @@ cold entry_collected:
   tailcall @aihc_lir_eval(%entry_hp, %sp, %base, %moved_entry_value, %moved_entry_continuation)
 
 loop(%current: ptr):
+  %tagged = call @aihc_pointer_is_tagged(%current)
+  br %tagged, ready, header
+
+header:
   %header_word = call @aihc_object_header_word_dependent(%current)
   %evaluating = call @aihc_header_is_evaluating(%header_word)
   br %evaluating, claimed, inspect
@@ -254,6 +268,10 @@ claimed:
 owned:
   fence acquire
   %word = call @aihc_thunk_field_zero(%current)
+  %word_tagged = call @aihc_pointer_is_tagged(%word)
+  br %word_tagged, loop(%word), owner
+
+owner:
   %word_header_word = call @aihc_object_header_word_dependent(%word)
   %word_header = call @aihc_info_table_of_header(%word_header_word)
   %word_kind = call @aihc_info_kind(%word_header)
@@ -392,6 +410,10 @@ ready:
 ; update frame, which is not necessary, but it is correct.
 export func @aihc_lir_eval_single_entry(%hp: ptr, %sp: ptr, %base: ptr, %value: ptr, %continuation: ptr) {
 entry:
+  %tagged = call @aihc_pointer_is_tagged(%value)
+  br %tagged, other, header
+
+header:
   %header_word = call @aihc_object_header_word_dependent(%value)
   %raw_header = ptr.from_int %header_word
   %needs_eval = load.invariant i8 [%raw_header + @AIHC_INFO_NEEDS_EVAL_OFFSET] align 1
@@ -653,7 +675,8 @@ export func @aihc_lir_apply_partial(%hp: ptr, %sp: ptr, %base: ptr, %current: pt
 entry:
   %arguments = stack.alloc 8 align 8
   %slot = stack.alloc 8 align 8
-  %header = call @aihc_info_table(%current)
+  %object = call @aihc_pointer_address(%current)
+  %header = call @aihc_info_table(%object)
   %next_header = call @aihc_info_next(%header)
   %held = call @aihc_info_count(%header)
   %held_bytes = mul i64 %held, 8
@@ -673,7 +696,7 @@ copy(%offset: i64):
   br %copies, field, done
 
 field:
-  %source = ptr.add %current, %offset
+  %source = ptr.add %object, %offset
   %field_word = load i64 [%source] align 8
   %destination = ptr.add %hp, %offset
   store i64 %field_word, [%destination] align 8
@@ -701,8 +724,14 @@ value:
   store i64 %word, [%supplied] align 8
   jump finish
 
+; The tag of a closure is its remaining arity, or seven for more.
 finish:
-  tailcall @aihc_lir_continue_p(%partial_hp, %sp, %base, %continuation, %hp)
+  %next_arity = call @aihc_info_arity(%next_header)
+  %few = lt.u i64 %next_arity, 7
+  %closure_tag = select i64 %few, %next_arity, 7
+  %result_tag = and i64 %closure_tag, @AIHC_POINTER_TAG_BITS
+  %partial = ptr.add %hp, %result_tag
+  tailcall @aihc_lir_continue_p(%partial_hp, %sp, %base, %continuation, %partial)
 
 ; The runtime can allocate and collect, so the capability gets the context
 ; first and the heap context comes back after.
@@ -725,13 +754,14 @@ entry:
   jump loop(%function)
 
 loop(%current: ptr):
-  %header = call @aihc_info_table(%current)
+  %object = call @aihc_pointer_address(%current)
+  %header = call @aihc_info_table(%object)
   %kind = call @aihc_info_kind(%header)
   %indirection = eq i64 %kind, @AIHC_OBJECT_INDIRECTION
   br %indirection, indirection, apply
 
 indirection:
-  %next = call @aihc_indirection_target(%current)
+  %next = call @aihc_indirection_target(%object)
   jump loop(%next)
 
 apply:
@@ -772,13 +802,14 @@ entry:
   jump loop(%function)
 
 loop(%current: ptr):
-  %header = call @aihc_info_table(%current)
+  %object = call @aihc_pointer_address(%current)
+  %header = call @aihc_info_table(%object)
   %kind = call @aihc_info_kind(%header)
   %indirection = eq i64 %kind, @AIHC_OBJECT_INDIRECTION
   br %indirection, indirection, apply
 
 indirection:
-  %next = call @aihc_indirection_target(%current)
+  %next = call @aihc_indirection_target(%object)
   jump loop(%next)
 
 apply:
@@ -820,13 +851,14 @@ entry:
   jump loop(%function)
 
 loop(%current: ptr):
-  %header = call @aihc_info_table(%current)
+  %object = call @aihc_pointer_address(%current)
+  %header = call @aihc_info_table(%object)
   %kind = call @aihc_info_kind(%header)
   %indirection = eq i64 %kind, @AIHC_OBJECT_INDIRECTION
   br %indirection, indirection, apply
 
 indirection:
-  %next = call @aihc_indirection_target(%current)
+  %next = call @aihc_indirection_target(%object)
   jump loop(%next)
 
 apply:
@@ -920,13 +952,14 @@ entry:
   jump loop(%function)
 
 loop(%current: ptr):
-  %header = call @aihc_info_table(%current)
+  %object = call @aihc_pointer_address(%current)
+  %header = call @aihc_info_table(%object)
   %kind = call @aihc_info_kind(%header)
   %indirection = eq i64 %kind, @AIHC_OBJECT_INDIRECTION
   br %indirection, indirection, check
 
 indirection:
-  %next = call @aihc_indirection_target(%current)
+  %next = call @aihc_indirection_target(%object)
   jump loop(%next)
 
 check:
@@ -939,7 +972,7 @@ count:
   br %kind_is_partial, partial_count, info_count
 
 partial_count:
-  %applied = load i64 [%current + 8] align 8
+  %applied = load i64 [%object + 8] align 8
   jump bitmap(%applied)
 
 info_count:
@@ -1033,6 +1066,13 @@ cold waiters:
 ; @aihc_lir_eval: the byte is not zero for a header with a tag bit.
 inline func @aihc_result_ready(%result: ptr) -> i1 {
 entry:
+  %tagged = call @aihc_pointer_is_tagged(%result)
+  br %tagged, value, header
+
+value:
+  return 1
+
+header:
   %header_word = call @aihc_object_header_word(%result)
   %raw_header = ptr.from_int %header_word
   %needs_eval = load.invariant i8 [%raw_header + @AIHC_INFO_NEEDS_EVAL_OFFSET] align 1
