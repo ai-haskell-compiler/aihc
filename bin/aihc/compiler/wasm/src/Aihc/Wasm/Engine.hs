@@ -61,6 +61,7 @@ where
 
 import Aihc.DataFiles (getDataFileName)
 import Aihc.Native (readWasmClangProcessWithExitCode, renderLinkedGlobalSymbol, wasmClangCommand, wasmSysroot, wasmSysrootArchives)
+import Aihc.Native.ChildOutput (forwardLines)
 import Aihc.Native.Load (LinkedObject (..), LoadLayout (..), SectionAccess (..), layoutLoadObject, linkLoadObject, loadGlobalAddresses, loadUndefinedNames, readLoadObject)
 import Aihc.Wasm.Engine.Protocol
 import Control.Exception (bracket, onException)
@@ -190,22 +191,25 @@ runLinker arguments = do
     ExitFailure _ -> ioError (userError ("wasm-ld failed (" <> show exitCode <> "): " <> if null err then out else err))
 
 -- | Start an engine with an instance of the image, run the action, and stop
--- the engine. If the first argument has a directory, the instance can read
+-- the engine. If the second argument has a directory, the instance can read
 -- the files in that directory, and a relative path starts at it.
-withEngine :: Maybe FilePath -> FilePath -> (Engine -> IO value) -> IO value
-withEngine = withEngineStreams Nothing
+--
+-- The first argument gets each line that the process writes to its standard
+-- error.
+withEngine :: (String -> IO ()) -> Maybe FilePath -> FilePath -> (Engine -> IO value) -> IO value
+withEngine = withEngineStreams Nothing . Just
 
 -- | 'withEngine' for an instance that can write to its standard output and
 -- to its standard error. The function gets the bytes of each write, in the
 -- order of the writes, before the command that made them completes.
 withOutputEngine :: (EngineStream -> ByteString -> IO ()) -> Maybe FilePath -> FilePath -> (Engine -> IO value) -> IO value
-withOutputEngine = withEngineStreams . Just
+withOutputEngine write = withEngineStreams (Just write) Nothing
 
-withEngineStreams :: Maybe (EngineStream -> ByteString -> IO ()) -> Maybe FilePath -> FilePath -> (Engine -> IO value) -> IO value
-withEngineStreams engineStreams readable image action = do
+withEngineStreams :: Maybe (EngineStream -> ByteString -> IO ()) -> Maybe (String -> IO ()) -> Maybe FilePath -> FilePath -> (Engine -> IO value) -> IO value
+withEngineStreams engineStreams writeError readable image action = do
   node <- engineNodeCommand
   driver <- engineDriverPath
-  withEngineProcess engineStreams (proc node ([driver, image] <> maybe [] pure readable <> ["--output" | isJust engineStreams])) action
+  withEngineProcess engineStreams writeError (proc node ([driver, image] <> maybe [] pure readable <> ["--output" | isJust engineStreams])) action
 
 -- | Start a native engine, run the action, and stop the engine. The
 -- engine is a native program that gives the protocol of the driver to a
@@ -214,13 +218,14 @@ withEngineStreams engineStreams readable image action = do
 -- 'runIndexedClosure'. The engine can also be an image that loads objects,
 -- such as a program that calls @Aihc.TH.NativeEngine.serveLoaded@. Load
 -- its objects with 'loadNativeObjects', and run its closures with
--- 'tryRunNativeClosure'. If the first argument has a directory, the program
+-- 'tryRunNativeClosure'. If the second argument has a directory, the program
 -- runs in that directory.
 --
 -- The program has no sandbox: it has all the access of the user. The
--- standard error of the program is the standard error of the caller.
-withNativeEngine :: Maybe FilePath -> FilePath -> (Engine -> IO value) -> IO value
-withNativeEngine directory program = withEngineProcess Nothing (proc program []) {cwd = directory}
+-- function gets each line that the program writes to its standard error. A
+-- splice program also writes its standard output there.
+withNativeEngine :: (String -> IO ()) -> Maybe FilePath -> FilePath -> (Engine -> IO value) -> IO value
+withNativeEngine writeError directory program = withEngineProcess Nothing (Just writeError) (proc program []) {cwd = directory}
 
 -- | Start the native engine of the repl, run the action, and stop the
 -- engine. The program is an image of the native guest of
@@ -228,7 +233,7 @@ withNativeEngine directory program = withEngineProcess Nothing (proc program [])
 -- to its standard output and to its standard error. The program runs in
 -- the current directory, and it has no sandbox.
 withNativeReplEngine :: (EngineStream -> ByteString -> IO ()) -> FilePath -> (Engine -> IO value) -> IO value
-withNativeReplEngine write program = withEngineProcess (Just write) (proc program [])
+withNativeReplEngine write program = withEngineProcess (Just write) Nothing (proc program [])
 
 -- | The objects that a native engine loaded, and the addresses of their
 -- global symbols.
@@ -326,24 +331,29 @@ tryRunNativeClosure loader answer package moduleName name = do
 -- | Start a process that speaks the protocol of the driver, run the
 -- action, and stop the process. The process writes one reply when it is
 -- ready.
-withEngineProcess :: Maybe (EngineStream -> ByteString -> IO ()) -> CreateProcess -> (Engine -> IO value) -> IO value
-withEngineProcess engineStreams command action = bracket start stop (\(_, engine, _) -> action engine)
+--
+-- The second argument gets each line of the standard error of the process.
+-- Without it, the process has the standard error of the caller.
+withEngineProcess :: Maybe (EngineStream -> ByteString -> IO ()) -> Maybe (String -> IO ()) -> CreateProcess -> (Engine -> IO value) -> IO value
+withEngineProcess engineStreams writeError command action = bracket start stop (\(_, engine, _, _) -> action engine)
   where
     start = do
-      (input, output, _, process) <-
-        createProcess command {std_in = CreatePipe, std_out = CreatePipe}
+      (input, output, errors, process) <-
+        createProcess command {std_in = CreatePipe, std_out = CreatePipe, std_err = maybe Inherit (const CreatePipe) writeError}
+      waitErrors <- fromMaybe (pure (pure ())) (forwardLines <$> writeError <*> errors)
       case (input, output) of
         (Just input', Just output') -> do
           hSetBuffering input' LineBuffering
           let engine = byteLineEngine (sendLine input') (readLine output') engineStreams
           -- The driver writes one reply after it makes the instance.
-          void (readReply engine) `onException` (hClose input' >> waitForProcess process)
-          pure ((input', output'), engine, process)
+          void (readReply engine) `onException` (hClose input' >> waitForProcess process >> waitErrors)
+          pure ((input', output'), engine, process, waitErrors)
         _ -> ioError (userError "the engine process has no pipes")
-    stop :: ((Handle, Handle), Engine, ProcessHandle) -> IO ()
-    stop ((input', output'), _, process) = do
+    stop :: ((Handle, Handle), Engine, ProcessHandle, IO ()) -> IO ()
+    stop ((input', output'), _, process, waitErrors) = do
       hClose input'
       void (waitForProcess process)
+      waitErrors
       hClose output'
     readLine handle = do
       end <- hIsEOF handle
