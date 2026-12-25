@@ -178,11 +178,11 @@ reachDigest reach index =
 -- is the name of the interface.
 reachedFactsDigest :: UnitReach -> [(Text, InterfacePartIndex)] -> BS.ByteString
 reachedFactsDigest reach interfaces =
-  SHA256.hashlazy (encodeCbor (Map.toAscList (Map.map copies found)))
+  SHA256.hashlazy (encodeCbor (MonoidMap.toList (MonoidMap.map copies found)))
   where
     found =
-      Map.fromListWith
-        (flip (<>))
+      MonoidMap.fromListWith
+        (<>)
         [ ((moduleName, name), copy interface index numbers)
         | (interface, index) <- interfaces,
           (moduleName, names) <- MonoidMap.toList (restrictTo (unitReachedValues reach) (indexFacts index)),
