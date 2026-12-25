@@ -45,12 +45,17 @@ check:
   nix develop --quiet --command scripts/clang-tidy-all.sh
   nix develop --quiet --command scripts/update-wit-bindings.sh --check
   just core-libs-warnings
+  just core-libs-test
   TASTY_HEDGEHOG_TESTS=1000 AIHC_SPEC_PARTS=on {{aihc_test}}
 
 # Build aihc from this checkout. Then compile each core library with it, with -Wall -Werror.
 # The core libraries work only with the aihc of this checkout, not with the released aihc.
 core-libs-warnings:
   nix develop --quiet --command bash -c 'set -euo pipefail; aihc build aihc --locked -O1 {{aihc_warnings}} --executable aihc -o .aihc-target/core-libs-warnings/bin >&2; scripts/check-core-libs-warnings.sh .aihc-target/core-libs-warnings/bin/aihc'
+
+# Test aihc-template-haskell with the aihc of this checkout. Run `just core-libs-warnings` first, because it builds that aihc.
+core-libs-test:
+  AIHC_CORE_LIBS_ROOT="$PWD" nix develop --quiet --command .aihc-target/core-libs-warnings/bin/aihc test core-libs/aihc-template-haskell -O1 --store .aihc-target/core-libs-test/store --build-root .aihc-target/core-libs-test/build
 
 # Preview the manual at http://127.0.0.1:8000/.
 docs: docs-examples
