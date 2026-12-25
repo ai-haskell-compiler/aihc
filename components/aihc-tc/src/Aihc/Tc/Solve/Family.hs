@@ -724,7 +724,7 @@ firstEquation family kindOf bareKindArguments openKindPositions targetKinds equa
        in case matchTypes [patternKind | (patternKind, _, _) <- pairs] [actualKind | (_, _, actualKind) <- pairs] of
             Just kinds -> Just kinds
             Nothing
-              | any rigidMismatch pairs -> Nothing
+              | any rigidMismatch pairs || rigidConflict pairs -> Nothing
               -- The kind of a bare poly-kinded constructor has the variable
               -- of its declaration, and it can disagree with the kind that
               -- a type variable gives. In @I (t a) = I t a@ against @b X@
@@ -751,6 +751,25 @@ firstEquation family kindOf bareKindArguments openKindPositions targetKinds equa
               Just actual <- [Map.lookup (tvUnique variable) substitution],
               Just actualKind <- [kindOf actual]
             ]
+            || not (couldUnifyAll family [tvKind variable | (variable, _) <- determined] [actualKind | (_, actualKind) <- determined])
+          where
+            determined =
+              [ (variable, actualKind)
+              | variable <- tfiiTyVars equation,
+                Just actual <- [Map.lookup (tvUnique variable) substitution],
+                Just actualKind <- [kindOf actual],
+                isTyVar actual || closedKind actualKind
+              ]
+    -- Two variables of an equation can share a kind variable, and their
+    -- types can then give it two kinds. In @T (b :: k -> Type) ((b' :: k ->
+    -- Type) f) = ...@ against @T (B :: (Type -> Type) -> Type) (Maybe
+    -- Int)@, the type @B@ gives @k@ the kind @Type -> Type@, and @Maybe@
+    -- gives it the kind @Type@. Thus the kinds must match together. Only a
+    -- kind that the type determines counts: the kind of a bare poly-kinded
+    -- constructor has the variable of its declaration.
+    rigidConflict pairs =
+      let determined = [pair | pair@(patternKind, actual, actualKind) <- pairs, isTyVar actual || closedKind actualKind, not (typeMentionsMeta patternKind || typeMentionsMeta actualKind)]
+       in isNothing (matchTypes [patternKind | (patternKind, _, _) <- determined] [actualKind | (_, _, actualKind) <- determined])
     rigidMismatch (patternKind, actual, actualKind) =
       (isTyVar actual || closedKind actualKind || typeMentionsMeta actualKind)
         && not (typeMentionsMeta patternKind)
