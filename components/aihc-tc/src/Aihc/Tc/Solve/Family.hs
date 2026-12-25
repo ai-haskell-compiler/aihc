@@ -16,6 +16,8 @@ module Aihc.Tc.Solve.Family
     isTypeFamilyTyCon,
     typeMentionsFamily,
     isTypeFamilyApplication,
+    waitsForReduction,
+    reduceForOuterMeta,
     isFamilyHeadedApplication,
     unsaturateFamilyApplication,
     familyEquations,
@@ -29,7 +31,7 @@ where
 
 import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), typeFamilyAxiomIndex)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcM, TcState, freshMetaTvOfKind, getKindLookup, getKinds, getTcState, getTypeFamilyEquations, getWiring, lookupHeadReduction, lookupTypeFamilyByIdentity, needsExactFamilyKinds, observingKindConflict, readMetaTv, readMetaTvKind, recordHeadReduction, recordKindConflict, stateTypeFamily, trackKindMeta)
+import Aihc.Tc.Monad (TcM, TcState, freshMetaTvOfKind, getKindLookup, getKinds, getTcState, getTypeFamilyEquations, getWiring, isOutsideSkolemScope, lookupHeadReduction, lookupTypeFamilyByIdentity, needsExactFamilyKinds, observingKindConflict, readMetaTv, readMetaTvKind, readMetaTvLevel, recordHeadReduction, recordKindConflict, stateTypeFamily, trackKindMeta)
 import Aihc.Tc.TypeLitFamily (ArgumentView (..), BuiltinFamily (..), TypeLitValue (..), builtinFamily)
 import Aihc.Tc.Types
 import Aihc.Tc.Wiring (TcWiring (..))
@@ -266,6 +268,41 @@ isTypeFamilyApplication ty =
       pure $ case maybeInfo of
         Just info -> tciFlavor info == TypeFamilyTyCon && count == tciArity info
         Nothing -> False
+
+-- | Whether a meta variable must wait for the reduction of a family
+-- application before it gets the application as its solution. The meta
+-- variable is outside the scope of some skolems, and the application has a
+-- meta variable of that scope. That one can get a type that mentions a
+-- skolem. With @val :: Lit x -> x@ and @Lit (E s a) = a@, the use of @y@ in
+-- @let y = fromString t in ins [val y]@, with @ins :: (forall s. [E s
+-- String]) -> Int@, gives @y0 ~ Lit x0@. Then @x0@ gets the type @E s
+-- String@. The application reduces to @String@, which does not mention @s@.
+waitsForReduction :: Unique -> TcType -> TcM Bool
+waitsForReduction unique ty = do
+  family <- isTypeFamilyApplication ty
+  if not family
+    then pure False
+    else do
+      level <- readMetaTvLevel unique
+      hasInnerMeta <- any (> level) <$> mapM readMetaTvLevel (metaVariables ty)
+      if hasInnerMeta then isOutsideSkolemScope unique else pure False
+  where
+    metaVariables part =
+      case part of
+        TcMetaTv meta -> [meta]
+        TcTyConApp _ kindArguments arguments -> concatMap metaVariables (kindArguments <> arguments)
+        TcFunTy argument result -> metaVariables argument <> metaVariables result
+        TcAppTy function argument -> metaVariables function <> metaVariables argument
+        _ -> []
+
+-- | Reduce a family application that a meta variable outside the scope of
+-- some skolems gets as its solution. The application can mention a skolem
+-- that its reduction does not mention.
+reduceForOuterMeta :: Unique -> TcType -> TcM TcType
+reduceForOuterMeta unique ty = do
+  family <- isTypeFamilyApplication ty
+  outside <- if family then isOutsideSkolemScope unique else pure False
+  if outside then reduceTypeFamilies ty else pure ty
 
 -- | Whether a type is a family application, or a family application with
 -- more arguments than the family takes. An example is @Body b P@ for @type
