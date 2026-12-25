@@ -58,7 +58,8 @@ genGrinProgram = do
         grinFunctions = map snd functions,
         grinExternFunctions = externs,
         grinExportedFunctions = [grinFunctionName function | (GrinPub, function) <- functions],
-        grinSourceLocations = Map.empty
+        grinSourceLocations = Map.empty,
+        grinImportedConstructors = Map.empty
       }
   where
     functionName (_, function) = grinFunctionName function
