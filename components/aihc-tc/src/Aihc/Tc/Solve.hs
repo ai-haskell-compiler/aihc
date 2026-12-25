@@ -637,7 +637,7 @@ wantedRewrites predicate evidence =
               | otherwise -> pure []
             (False, False)
               | Just whole <- proof, projects left right -> do
-                  parts <- projectNominalEquality left right whole
+                  parts <- projectNominalEquality sameType left right whole
                   concat <$> mapM (\(partLeft, partRight, part) -> sidesOf partLeft partRight (Just part)) (fromMaybe [] parts)
               | otherwise -> do
                   children <- decomposeNominalEquality left right

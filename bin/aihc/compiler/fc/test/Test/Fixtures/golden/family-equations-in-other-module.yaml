@@ -1,0 +1,103 @@
+extensions: [FlexibleContexts, GADTs, PolyKinds, RankNTypes, TypeFamilies]
+modules:
+  - |
+    module Lib where
+    import GHC.Types (Type)
+    data P (a :: k) = P
+    data Maybe a = Nothing | Just a
+    class C a where
+      c :: P a -> P a
+    instance C (Maybe a) where
+      c p = p
+    type family F (x :: Type) :: k -> Type
+    f :: forall k (a :: k) b. (F Type a ~ Maybe b) => P (F Type a) -> P (Maybe b)
+    f p = c p
+  - |
+    module Test where
+    import GHC.Types (Bool, Type)
+    import Lib
+    type instance F Type = Maybe
+    result :: P (Maybe Bool)
+    result = f (P :: P (Maybe Bool))
+expected: |-
+  scope 1 = "" Lib
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    2.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tP (k : sType) (a : k) :: sType {
+    pub 1.cP :: ∀(k : sType) (a : k). tP k a
+  }
+
+  pub type 1.tMaybe (a : sType) :: sType {
+    pub 1.cNothing :: ∀(a : sType). tMaybe a;
+    pub 1.cJust :: ∀(a : sType). a → tMaybe a
+  }
+
+  pub type 1.t$Dict$C (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$C (a : sType) : t$Dict$C a ~R tP sType a → tP sType a
+
+  pub type family 1.tF (k : sType) (x : sType) :: k → sType @N @N {}
+
+  pub val 1.vc :: ∀(a : sType). t$Dict$C a → tP sType a → tP sType a
+    = Λ(a : sType). λ($dC : t$Dict$C a).
+      $dC ▷ axiom-co $ax$Dict$C @a
+
+  pub val 1.v$fCMaybea :: ∀(a : sType). t$Dict$C (tMaybe a)
+    = Λ(a : sType).
+      (v$fCMaybea$cc @a) ▷ sym (axiom-co $ax$Dict$C @(tMaybe a))
+
+  val 1.v$fCMaybea$cc :: ∀(a : sType). tP sType (tMaybe a) → tP sType (tMaybe a)
+    = Λ(a : sType). λ(x : tP sType (tMaybe a)).
+      x
+
+  pub val 1.vf :: ∀(k : sType) (a : k) (b : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tF k sType a ~ tMaybe b) (tP sType (tF k sType a) → tP sType (tMaybe b))
+    = Λ(k : sType) (a : k) (b : sType). λ($co : tF k sType a ~ tMaybe b) (x : tP sType (tF k sType a)).
+      (vc @(tF k sType a) ((v$fCMaybea @b) ▷ sym (tycon-co t$Dict$C (trans (tycon-co tF (kind-co (right-co ($co))) (refl sType) (right-co ($co))) (app-co (trans (sym (app-co (app-co (refl tF) (kind-co (right-co ($co)))) (refl sType))) (left-co ($co))) (refl b))))) x) ▷ sym (tycon-co tP (refl sType) (sym ($co)))
+  scope 1 = "" Lib
+  scope 2 = "" Test
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cFalse, 3.cTrue] 3.tBool :: sType;
+    family [2] 1.tF :: ∀(k : sType). sType → k → sType;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [1.cNothing, 1.cJust] 1.tMaybe :: ∀(a : sType). sType;
+    constructors [1.cP] 1.tP :: ∀(k : sType) (a : k). sType;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity;
+    1.cP :: ∀(k : sType) (a : k). tP k a;
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a;
+    1.vf :: ∀(k : sType) (a : k) (b : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tF k sType a ~ tMaybe b) (tP sType (tF k sType a) → tP sType (tMaybe b))
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  axiom 2.$ax$:Lib.F$aihc-prim:GHC.Types.Type : tF sType sType ~N tMaybe
+
+  pub val 2.vresult :: tP sType (tMaybe tBool)
+    = vf @sType @tBool @tBool (coercion (refl (tMaybe tBool))) (cP @sType @(tMaybe tBool))
+status: pass
+reason: The library has no equation of F, but the declaration of F gives its number of arguments. The equation is in the module that calls f.

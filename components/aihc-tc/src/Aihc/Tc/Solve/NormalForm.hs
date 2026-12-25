@@ -11,6 +11,7 @@ module Aihc.Tc.Solve.NormalForm
     unfoldBreakers,
     rewriteWithRules,
     rewritePredicateWithRules,
+    rewriteGiven,
     containsType,
     familyApplications,
     reductionDepthLimit,
@@ -21,11 +22,11 @@ where
 import Aihc.Tc.Evidence (Coercion (..))
 import Aihc.Tc.Kind (tcTypeKind, typeVariableUniques, zonkKind)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, applicationPrefix, currentKindContext, kindArgumentProofs, proveKindWithRules, rewriteApplicationPrefix, rewriteTyConArguments, rewrittenKindArguments)
+import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, applicationPrefix, currentKindContext, kindArgumentProofs, proveKindWithRules, rewriteApplicationPrefix, rewriteCarriedKinds, rewriteTyConArguments, rewrittenKindArguments)
 import Aihc.Tc.Solve.Decompose (isApplicationSplit, projectNominalEquality)
 import Aihc.Tc.Solve.Family (isFamilyHeadedApplication, isTypeFamilyApplication, reduceTypeFamilies, unsaturateFamilyApplication)
 import Aihc.Tc.Types
-import Control.Monad (foldM, guard)
+import Control.Monad (MonadPlus, foldM, guard, join, mapAndUnzipM)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Maybe (MaybeT (..), runMaybeT)
 import Data.List qualified as List
@@ -163,10 +164,10 @@ complete context = go [] []
     add rules kept fuel rest l r evidence = do
       leftShape <- shape l
       rightShape <- shape r
-      parts <- if leftShape == Variable || rightShape == Variable then pure Nothing else projectNominalEquality l r evidence
+      parts <- if leftShape == Variable || rightShape == Variable then pure Nothing else projectNominalEquality (sameKind rules) l r evidence
       split <- isApplicationSplit l r
       -- 'projectApplication' gives the kinds for a split.
-      kinds <- if split || not (keepsItsKinds l && keepsItsKinds r) then pure [] else concat <$> mapM kindEquality (fromMaybe [] parts)
+      kinds <- if split || not (keepsItsKinds rules l && keepsItsKinds rules r) then pure [] else concat <$> mapM kindEquality (fromMaybe [] parts)
       case parts of
         Just equalities
           | leftShape == Constructor || rightShape == Constructor || length equalities > 1 ->
@@ -181,11 +182,16 @@ complete context = go [] []
               forwards <- goesForwards rules (leftShape, l) (rightShape, r)
               if forwards then orient rules kept fuel rest l r evidence else orient rules kept fuel rest r l (symmetric evidence)
     -- Whether the kind arguments that an application carries are the ones
-    -- that its arguments give. If not, the application is ill-kinded.
-    keepsItsKinds ty =
+    -- that its arguments give, or are equal to them by the rules. If not,
+    -- the application is ill-kinded.
+    keepsItsKinds rules ty =
       case ty of
-        TcTyConApp tyCon kindArguments arguments -> and (zipWith sameType kindArguments (rewrittenKindArguments context tyCon kindArguments arguments))
+        TcTyConApp tyCon kindArguments arguments ->
+          and (zipWith (sameKind rules) kindArguments (rewrittenKindArguments context tyCon kindArguments arguments))
         _ -> True
+    sameKind rules left right = sameType left right || sameType (rewritten left) (rewritten right)
+      where
+        rewritten = fst . rewriteWithRules context rules
     shape ty =
       case ty of
         TcTyVar _ -> pure Variable
@@ -386,18 +392,22 @@ breakCycle from = go []
 
 -- | The normal form of a type: no rule rewrites it, and its families are
 -- reduced. The proof is reflexivity for a type that is in normal form.
--- 'Nothing' if the rewrite reached its limit. Then the type has no known
--- normal form, and no instance is correct for it.
+-- 'Nothing' if the rewrite reached its limit, or if it changes a kind
+-- argument without a proof. Then the type has no known normal form, and no
+-- instance is correct for it.
 normalForm :: KindContext -> [Equality] -> TcType -> TcM (Maybe (TcType, Coercion))
 normalForm context rules start = go reductionDepthLimit start (Refl start)
   where
     go :: Int -> TcType -> Coercion -> TcM (Maybe (TcType, Coercion))
     go fuel ty proof = do
-      let (rewritten, step) = rewriteWithRules context rules ty
-      reduced <- reduceTypeFamilies rewritten
-      if sameType reduced ty
-        then pure (Just (ty, proof))
-        else if fuel <= 0 then pure Nothing else go (fuel - 1) reduced (compose proof step)
+      found <- runMaybeT (rewriteWith context (joinKinds context rules) rules ty)
+      case found of
+        Nothing -> pure Nothing
+        Just (rewritten, step) -> do
+          reduced <- reduceTypeFamilies rewritten
+          if sameType reduced ty
+            then pure (Just (ty, proof))
+            else if fuel <= 0 then pure Nothing else go (fuel - 1) reduced (compose proof step)
 
 -- | The proof that a class constraint is equal to its normal form. The
 -- arguments are the class, its arguments, their normal forms and the proofs
@@ -408,13 +418,19 @@ normalForm context rules start = go reductionDepthLimit start (Refl start)
 -- The result is 'Nothing' if the rules do not prove the kinds equal.
 normalFormProof :: KindContext -> [Equality] -> TyCon -> [TcType] -> [TcType] -> [Coercion] -> TcM (Maybe Coercion)
 normalFormProof context rules className arguments normal proofs =
-  runMaybeT (TyConAppCo className arguments proofs <$> kindArgumentProofs context prove className arguments normal)
-  where
-    prove left right = do
-      (left', leftProof) <- MaybeT (normalForm context rules left)
-      (right', rightProof) <- MaybeT (normalForm context rules right)
-      guard (sameType left' right')
-      pure (compose leftProof (symmetric rightProof))
+  runMaybeT (TyConAppCo className arguments proofs <$> kindArgumentProofs context (joinKinds context rules) className arguments normal)
+
+-- | The proof that two kinds have the same normal form. No rule needs to
+-- have these two kinds as its sides: the givens @k1 ~ Type@ and @k2 ~ Type@
+-- prove @k1 ~ k2@. The complete rules have a proof for each rewrite,
+-- because they also have the kinds of each given equality (see
+-- 'kindEquality').
+joinKinds :: KindContext -> [Equality] -> TcType -> TcType -> MaybeT TcM Coercion
+joinKinds context rules left right = do
+  (left', leftProof) <- MaybeT (normalForm context rules left)
+  (right', rightProof) <- MaybeT (normalForm context rules right)
+  guard (sameType left' right')
+  pure (compose leftProof (symmetric rightProof))
 
 -- | Put the applications back for the cycle breakers that the rules do not
 -- use. Such a breaker comes from another set of givens.
@@ -455,73 +471,105 @@ symmetric proof =
 
 -- | Rewrite every occurrence of a rule's left side, outermost first, and
 -- prove the result equal to the original by congruence. Types under a
--- binder stay as they are.
-rewriteWithRules :: KindContext -> [(TcType, TcType, Coercion)] -> TcType -> (TcType, Coercion)
-rewriteWithRules context rules = go
+-- binder stay as they are. A type also stays as it is if the rewrite
+-- changes a kind argument and one rule does not prove the change.
+rewriteWithRules :: KindContext -> [Equality] -> TcType -> (TcType, Coercion)
+rewriteWithRules context rules ty = fromMaybe (ty, Refl ty) (rewriteWith context (proveKindWithRules context rules) rules ty)
+
+-- | Rewrite as 'rewriteWithRules' does. The caller gives the prover of two
+-- kinds, for a rewrite that changes the kind of an argument.
+rewriteWith :: (MonadPlus f) => KindContext -> (TcType -> TcType -> f Coercion) -> [Equality] -> TcType -> f (TcType, Coercion)
+rewriteWith context proveKind rules = go
   where
     go ty =
       case [(to, proof) | (from, to, proof) <- rules, sameType from ty] of
-        (to, proof) : _ -> (to, proof)
+        (to, proof) : _ -> pure (to, proof)
         [] ->
           case ty of
             TcTyConApp tyCon kindArguments arguments
-              | Just (to, proof, extra) <- rewriteApplicationPrefix rules tyCon kindArguments arguments ->
-                  let (extra', extraProofs) = unzip (map go extra)
-                   in (List.foldl' mkAppTy to extra', List.foldl' AppCo proof extraProofs)
-            TcTyConApp tyCon kindArguments arguments ->
-              let (arguments', proofs) = unzip (map go arguments)
-               in if and (zipWith sameType arguments' arguments)
-                    then (ty, Refl ty)
-                    else rewriteTyConArguments context rules tyCon kindArguments arguments arguments' proofs
-            TcAppTy function argument ->
-              let (function', functionProof) = go function
-                  (argument', argumentProof) = go argument
-               in if sameType function' function && sameType argument' argument
-                    then (ty, Refl ty)
-                    else (mkAppTy function' argument', AppCo functionProof argumentProof)
-            TcFunTy domain range ->
-              let (domain', domainProof) = go domain
-                  (range', rangeProof) = go range
-               in if sameType domain' domain && sameType range' range
-                    then (ty, Refl ty)
-                    else (TcFunTy domain' range', FunCo domainProof rangeProof)
-            TcForAllTy variable body ->
-              let (body', proof) = go body
-               in if sameType body' body
-                    then (ty, Refl ty)
-                    else (TcForAllTy variable body', ForAllCo variable proof)
-            TcQualTy predicates body
-              | Just rewrittenPredicates <- traverse (rewritePredicateWithRules context rules) predicates ->
-                  let (body', bodyProof) = go body
-                      (predicates', proofs) = unzip rewrittenPredicates
-                   in if predicates' == predicates && sameType body' body
-                        then (ty, Refl ty)
-                        else (TcQualTy predicates' body', foldr FunCo bodyProof proofs)
-            _ -> (ty, Refl ty)
+              | Just (to, proof, extra) <- rewriteApplicationPrefix rules tyCon kindArguments arguments -> do
+                  (extra', extraProofs) <- mapAndUnzipM go extra
+                  pure (List.foldl' mkAppTy to extra', List.foldl' AppCo proof extraProofs)
+            TcTyConApp tyCon kindArguments arguments -> do
+              (arguments', proofs) <- mapAndUnzipM go arguments
+              rewritten <-
+                if and (zipWith sameType arguments' arguments)
+                  then unchanged
+                  else rewriteTyConArguments context proveKind tyCon kindArguments arguments arguments' proofs
+              rewriteCarriedKinds go rewritten
+            TcAppTy function argument -> do
+              (function', functionProof) <- go function
+              (argument', argumentProof) <- go argument
+              if sameType function' function && sameType argument' argument
+                then unchanged
+                else pure (mkAppTy function' argument', AppCo functionProof argumentProof)
+            TcFunTy domain range -> do
+              (domain', domainProof) <- go domain
+              (range', rangeProof) <- go range
+              if sameType domain' domain && sameType range' range
+                then unchanged
+                else pure (TcFunTy domain' range', FunCo domainProof rangeProof)
+            TcForAllTy variable body -> do
+              (body', proof) <- go body
+              if sameType body' body
+                then unchanged
+                else pure (TcForAllTy variable body', ForAllCo variable proof)
+            TcQualTy predicates body -> do
+              rewritten <- traverse (rewritePredicateWith context proveKind rules) predicates
+              (body', bodyProof) <- go body
+              case sequence rewritten of
+                Just changes
+                  | (predicates', proofs) <- unzip changes,
+                    not (predicates' == predicates && sameType body' body) ->
+                      pure (TcQualTy predicates' body', foldr FunCo bodyProof proofs)
+                _ -> unchanged
+            _ -> unchanged
+      where
+        unchanged = pure (ty, Refl ty)
 
 -- | Rewrite a predicate as 'rewriteWithRules' does, and prove its evidence
 -- type equal to the original one. The evidence type of a quantified
 -- predicate is a polymorphic function from its antecedents. The evidence
 -- type of an implicit parameter is its payload. An equality gives nothing,
 -- so a quantified predicate with an equality in it gives nothing.
-rewritePredicateWithRules :: KindContext -> [(TcType, TcType, Coercion)] -> Pred -> Maybe (Pred, Coercion)
-rewritePredicateWithRules context rules predicate =
+--
+-- The prover fails if it does not prove two kind arguments of the class
+-- equal. Then the whole rewrite fails, because the evidence is ill-kinded
+-- without the proof.
+rewritePredicateWith :: (MonadPlus f) => KindContext -> (TcType -> TcType -> f Coercion) -> [Equality] -> Pred -> f (Maybe (Pred, Coercion))
+rewritePredicateWith context proveKind rules predicate =
   case predicate of
-    ClassPred constructor arguments ->
-      let (arguments', proofs) = unzip (map (rewriteWithRules context rules) arguments)
-          kindProofs = fromMaybe [] (kindArgumentProofs context (proveKindWithRules context rules) constructor arguments arguments')
-       in Just (ClassPred constructor arguments', TyConAppCo constructor arguments proofs kindProofs)
-    IrredPred constraint ->
-      let (constraint', proof) = rewriteWithRules context rules constraint
-       in Just (IrredPred constraint', proof)
+    ClassPred constructor arguments -> do
+      (arguments', proofs) <- mapAndUnzipM rewriteType arguments
+      kindProofs <- kindArgumentProofs context proveKind constructor arguments arguments'
+      pure (Just (ClassPred constructor arguments', TyConAppCo constructor arguments proofs kindProofs))
+    IrredPred constraint -> do
+      (constraint', proof) <- rewriteType constraint
+      pure (Just (IrredPred constraint', proof))
     QuantifiedPred variables antecedents consequent -> do
-      (antecedents', antecedentProofs) <- unzip <$> traverse (rewritePredicateWithRules context rules) antecedents
-      (consequent', consequentProof) <- rewritePredicateWithRules context rules consequent
-      Just (QuantifiedPred variables antecedents' consequent', foldr ForAllCo (foldr FunCo consequentProof antecedentProofs) variables)
-    IParamPred name payload ->
-      let (payload', proof) = rewriteWithRules context rules payload
-       in Just (IParamPred name payload', proof)
-    EqPred {} -> Nothing
+      antecedentRewrites <- traverse (rewritePredicateWith context proveKind rules) antecedents
+      consequentRewrite <- rewritePredicateWith context proveKind rules consequent
+      pure $ do
+        (antecedents', antecedentProofs) <- unzip <$> sequence antecedentRewrites
+        (consequent', consequentProof) <- consequentRewrite
+        Just (QuantifiedPred variables antecedents' consequent', foldr ForAllCo (foldr FunCo consequentProof antecedentProofs) variables)
+    IParamPred name payload -> do
+      (payload', proof) <- rewriteType payload
+      pure (Just (IParamPred name payload', proof))
+    EqPred {} -> pure Nothing
+  where
+    rewriteType = rewriteWith context proveKind rules
+
+-- | Rewrite a predicate with rules that are not complete, as the ones from
+-- a stuck wanted. 'Nothing' if the predicate has no rewrite with a proof.
+rewritePredicateWithRules :: KindContext -> [Equality] -> Pred -> Maybe (Pred, Coercion)
+rewritePredicateWithRules context rules = join . rewritePredicateWith context (proveKindWithRules context rules) rules
+
+-- | Rewrite a given with the complete rules of the given equalities. The
+-- rewrite fails if it changes a kind argument without a proof. The inner
+-- 'Nothing' is for a predicate that has no rewrite.
+rewriteGiven :: KindContext -> [Equality] -> Pred -> MaybeT TcM (Maybe (Pred, Coercion))
+rewriteGiven context rules = rewritePredicateWith context (joinKinds context rules) rules
 
 -- | Whether a type occurs in another type. A family application with more
 -- arguments than its family takes contains the saturated application.
@@ -529,7 +577,7 @@ containsType :: TcType -> TcType -> Bool
 containsType from ty =
   sameType from ty
     || case ty of
-      TcKindedTyCon {} -> False
+      TcKindedTyCon tyCon kindArguments -> tyConKeepsKindArguments tyCon && any (containsType from) kindArguments
       TcTyConApp tyCon kindArguments arguments -> isJust (applicationPrefix from tyCon kindArguments arguments) || any (containsType from) kindArguments || any (containsType from) arguments
       TcAppTy function argument -> containsType from function || containsType from argument
       TcFunTy domain range -> containsType from domain || containsType from range

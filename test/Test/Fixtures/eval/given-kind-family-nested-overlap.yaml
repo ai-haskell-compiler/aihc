@@ -1,0 +1,31 @@
+extensions: [AllowAmbiguousTypes, DataKinds, FlexibleContexts, FlexibleInstances, GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies]
+modules:
+  - |
+    {-# LANGUAGE AllowAmbiguousTypes, DataKinds, FlexibleContexts, FlexibleInstances, GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies #-}
+    module Test where
+    import GHC.Types (Constraint, Type)
+    type Eql :: k1 -> k2 -> Type
+    data Eql a b where
+      Refl :: Eql a a
+    type P :: k -> Type
+    data P a = P
+    type G :: Type -> Type
+    type family G x where
+      G Int = Type
+    type T :: k -> Type
+    data T a = T
+    type O :: Type -> Constraint
+    class O a where
+      o :: P a -> Int
+    instance {-# OVERLAPPABLE #-} O (T a) where
+      o _ = 1
+    instance O (T Int) where
+      o _ = 2
+    f :: forall x (a :: G x). Eql x Int -> Eql a Int -> P (T a) -> Int
+    f Refl Refl p = o p
+    result :: Int
+    result = f Refl Refl (P :: P (T Int))
+expression: result
+output: "I# 2"
+status: pass
+reason: The kind argument of T in the wanted O (T a) changes from G x to Type with the rewrite of a to Int. The more specific instance O (T Int) is then correct.

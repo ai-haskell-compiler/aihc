@@ -1,0 +1,89 @@
+extensions: [FlexibleContexts, GADTs, PolyKinds, RankNTypes, TypeFamilies]
+modules:
+  - |
+    module Test where
+    import GHC.Types (Type)
+    data P (a :: k) = P
+    data Maybe a = Nothing | Just a
+    class C a where
+      c :: P a -> P a
+    instance C (Maybe a) where
+      c p = p
+    type family Open (x :: Type) :: k -> Type
+    type family Closed (x :: Type) :: k -> Type where {}
+    class Q (x :: Type) where
+      type Associated (x :: Type) :: k -> Type
+    open :: forall k (a :: k) b. (Open Type a ~ Maybe b) => P (Open Type a) -> P (Maybe b)
+    open p = c p
+    closed :: forall k (a :: k) b. (Closed Type a ~ Maybe b) => P (Closed Type a) -> P (Maybe b)
+    closed p = c p
+    associated :: forall k (a :: k) b. (Associated Type a ~ Maybe b) => P (Associated Type a) -> P (Maybe b)
+    associated p = c p
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    2.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tP (k : sType) (a : k) :: sType {
+    pub 1.cP :: ∀(k : sType) (a : k). tP k a
+  }
+
+  pub type 1.tMaybe (a : sType) :: sType {
+    pub 1.cNothing :: ∀(a : sType). tMaybe a;
+    pub 1.cJust :: ∀(a : sType). a → tMaybe a
+  }
+
+  pub type 1.t$Dict$C (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$C (a : sType) : t$Dict$C a ~R tP sType a → tP sType a
+
+  pub type family 1.tOpen (k : sType) (x : sType) :: k → sType @N @N {}
+
+  pub type family 1.tClosed (k : sType) (x : sType) :: k → sType @N @N {}
+
+  pub type 1.t$Dict$Q (x : sType) :: sType {
+    pub 1.c$Dict$Q :: ∀(x : sType). t$Dict$Q x
+  }
+
+  pub type family 1.tAssociated (k : sType) (x : sType) :: k → sType @N @N {}
+
+  pub val 1.vc :: ∀(a : sType). t$Dict$C a → tP sType a → tP sType a
+    = Λ(a : sType). λ($dC : t$Dict$C a).
+      $dC ▷ axiom-co $ax$Dict$C @a
+
+  pub val 1.v$fCMaybea :: ∀(a : sType). t$Dict$C (tMaybe a)
+    = Λ(a : sType).
+      (v$fCMaybea$cc @a) ▷ sym (axiom-co $ax$Dict$C @(tMaybe a))
+
+  val 1.v$fCMaybea$cc :: ∀(a : sType). tP sType (tMaybe a) → tP sType (tMaybe a)
+    = Λ(a : sType). λ(x : tP sType (tMaybe a)).
+      x
+
+  pub val 1.vopen :: ∀(k : sType) (a : k) (b : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tOpen k sType a ~ tMaybe b) (tP sType (tOpen k sType a) → tP sType (tMaybe b))
+    = Λ(k : sType) (a : k) (b : sType). λ($co : tOpen k sType a ~ tMaybe b) (x : tP sType (tOpen k sType a)).
+      (vc @(tOpen k sType a) ((v$fCMaybea @b) ▷ sym (tycon-co t$Dict$C (trans (tycon-co tOpen (kind-co (right-co ($co))) (refl sType) (right-co ($co))) (app-co (trans (sym (app-co (app-co (refl tOpen) (kind-co (right-co ($co)))) (refl sType))) (left-co ($co))) (refl b))))) x) ▷ sym (tycon-co tP (refl sType) (sym ($co)))
+
+  pub val 1.vclosed :: ∀(k : sType) (a : k) (b : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tClosed k sType a ~ tMaybe b) (tP sType (tClosed k sType a) → tP sType (tMaybe b))
+    = Λ(k : sType) (a : k) (b : sType). λ($co : tClosed k sType a ~ tMaybe b) (x : tP sType (tClosed k sType a)).
+      (vc @(tClosed k sType a) ((v$fCMaybea @b) ▷ sym (tycon-co t$Dict$C (trans (tycon-co tClosed (kind-co (right-co ($co))) (refl sType) (right-co ($co))) (app-co (trans (sym (app-co (app-co (refl tClosed) (kind-co (right-co ($co)))) (refl sType))) (left-co ($co))) (refl b))))) x) ▷ sym (tycon-co tP (refl sType) (sym ($co)))
+
+  pub val 1.vassociated :: ∀(k : sType) (a : k) (b : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tAssociated k sType a ~ tMaybe b) (tP sType (tAssociated k sType a) → tP sType (tMaybe b))
+    = Λ(k : sType) (a : k) (b : sType). λ($co : tAssociated k sType a ~ tMaybe b) (x : tP sType (tAssociated k sType a)).
+      (vc @(tAssociated k sType a) ((v$fCMaybea @b) ▷ sym (tycon-co t$Dict$C (trans (tycon-co tAssociated (kind-co (right-co ($co))) (refl sType) (right-co ($co))) (app-co (trans (sym (app-co (app-co (refl tAssociated) (kind-co (right-co ($co)))) (refl sType))) (left-co ($co))) (refl b))))) x) ▷ sym (tycon-co tP (refl sType) (sym ($co)))
+status: pass
+reason: A family without equations takes its kind argument and one more argument. An application to a further argument is injective in that argument, so the given equality gives the kind of a.

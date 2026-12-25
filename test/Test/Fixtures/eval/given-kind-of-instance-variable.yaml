@@ -1,0 +1,53 @@
+extensions: [DataKinds, FlexibleInstances, GADTs, PolyKinds, RankNTypes, ScopedTypeVariables, StandaloneKindSignatures, TypeFamilies]
+modules:
+  - |
+    {-# LANGUAGE DataKinds, FlexibleInstances, GADTs, PolyKinds, RankNTypes, ScopedTypeVariables, StandaloneKindSignatures, TypeFamilies #-}
+    module Test where
+    import GHC.Types (Type)
+    type Eql :: k -> k -> Type
+    data Eql a b where
+      Refl :: Eql a a
+    type R :: k -> Type
+    data R a = R
+    type P :: k -> j -> Type
+    data P a b = P
+    class C a where
+      c :: a -> Int
+    instance C (R (a :: k)) where
+      c _ = 1
+    class O a where
+      o :: a -> Int
+    instance {-# OVERLAPPABLE #-} O (R (a :: k)) where
+      o _ = 1
+    instance O (R (a :: Type)) where
+      o _ = 2
+    instance O (P (a :: k) (b :: k)) where
+      o _ = 3
+    class Q (a :: k) where
+      q :: R a -> Int
+    instance Q (a :: Bool) where
+      q _ = 4
+    f :: forall k (a :: k). Eql k (Type -> Type) -> R a -> Int
+    f Refl r = c r
+    g :: forall k (a :: k). Eql k Type -> R a -> Int
+    g Refl r = o r
+    h :: forall k j (a :: k) (b :: j). Eql k Type -> Eql j Type -> P a b -> Int
+    h Refl Refl p = o p
+    pk :: forall k (a :: k). Eql k Bool -> R a -> Int
+    pk Refl r = q r
+    lk :: forall k (a :: k). Eql '[k] '[Type] -> R a -> Int
+    lk Refl r = o r
+    type family G (x :: Type) :: Type
+    type instance G Int = Type
+    fk :: forall x (a :: G x). R x -> Eql (G x) Type -> R a -> Int
+    fk _ Refl r = o r
+    fl :: forall x (a :: G x). R x -> Eql '[G x] '[Type] -> R a -> Int
+    fl _ Refl r = o r
+    data T a = T a
+    data Result = Result Int Int Int Int Int Int Int
+    result :: Result
+    result = Result (f Refl (R :: R T)) (g Refl (R :: R Int)) (h Refl Refl (P :: P Int Int)) (pk Refl (R :: R 'True)) (lk Refl (R :: R Int)) (fk (R :: R Int) Refl (R :: R Bool)) (fl (R :: R Int) Refl (R :: R Bool))
+expression: result
+output: "Result (I# 1) (I# 2) (I# 3) (I# 4) (I# 2) (I# 2) (I# 2)"
+status: pass
+reason: The givens change the kind argument of R, but not the kind of the variable a. This kind can be a variable or a type family application. The two kinds are equal for the givens, so the instance matches.

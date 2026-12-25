@@ -29,7 +29,7 @@ import Aihc.Tc.Annotations (renderPred, renderTcType)
 import Aihc.Tc.Constraint
 import Aihc.Tc.Env (ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceInfo (..), TyConFlavor (..), TyConInfo (..), classFieldTypes, superClassPred)
 import Aihc.Tc.Error (TcErrorKind (..))
-import Aihc.Tc.Evidence (CallSite (..), Coercion (..), EvTerm (..), TypeableKind (..), TypeableTyCon (..))
+import Aihc.Tc.Evidence (CallSite (..), Coercion (..), EvTerm (..), TypeableKind (..), TypeableTyCon (..), applySubstCoercion)
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
 import Aihc.Tc.Kind (bindKindMeta, kindMentionsMeta, refineKeptKindArguments, tcTypeKind, typeVariableUniques, unifyKinds, zonkKind)
 import Aihc.Tc.Match (matchInstanceHead, matchTypes, openHeadKinds)
@@ -40,15 +40,15 @@ import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
 import Aihc.Tc.Solve.Family (irreduciblePred, isFamilyHeadedApplication, isTypeFamilyTyCon, normalizeFamilyPred, reclassifyIrreduciblePred, reducePredFamilies, reduceTypeFamilies)
 import Aihc.Tc.Solve.FunDep (improveFromGivens, improveFunDeps, improveSuperClassEqualities, superClassClosure, superClassFuel)
 import Aihc.Tc.Solve.Injective (improveInjectivity)
-import Aihc.Tc.Solve.KindMatch (matchInstanceKinds, matchKinds)
-import Aihc.Tc.Solve.NormalForm (containsType, familyApplications, givenNormalRules, normalForm, normalFormProof, reductionDepthLimit, rewritePredicateWithRules, rewriteWithRules, symmetric, unfoldBreakers)
+import Aihc.Tc.Solve.KindMatch (matchInstanceKinds, matchInstanceKindsWith, matchKinds)
+import Aihc.Tc.Solve.NormalForm (containsType, familyApplications, givenNormalRules, normalForm, normalFormProof, reductionDepthLimit, rewriteGiven, rewriteWithRules, symmetric, unfoldBreakers)
 import Aihc.Tc.Tidy (predMetas)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyDeferring)
 import Aihc.Tc.Wiring (TcWiring (..))
 import Aihc.Tc.Zonk (zonkImplicitParamPred, zonkPred, zonkType)
 import Control.Applicative ((<|>))
-import Control.Monad (filterM, foldM, foldM_, guard, when, zipWithM, zipWithM_, (<=<), (>=>))
+import Control.Monad (filterM, foldM, foldM_, guard, join, when, zipWithM, zipWithM_, (<=<), (>=>))
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Maybe (MaybeT (..), runMaybeT)
 import Data.Char (isAlphaNum, isUpper)
@@ -261,7 +261,7 @@ solveNormalizedDictWith kindContext visited givens ct
                       Just ([rewritten], [proof]) -> solveRewritten givens' (IrredPred rewritten) proof
                       _ -> do
                         fromGivens <- normalGivenEvidence (ctPred ct : visited) rules (IrredPred reduced) givens'
-                        found <- maybe (congruentIrreducibleGiven givens' reduced) (pure . Just) fromGivens
+                        found <- maybe (congruentIrreducibleGiven givens' reduced) (pure . Just) (join fromGivens)
                         case found of
                           Just given -> do
                             bindEvidence (ctEvVar ct) given
@@ -416,15 +416,15 @@ solveNormalizedDictWith kindContext visited givens ct
         builtin = typeableClass || (isJust literalSort && length args' == 1)
         solveNormal = solveFromNormalForm $
           case (tyConName className, args') of
-            (_, [_]) | typeableClass -> \normal _ -> case normal of
+            (_, [_]) | typeableClass -> \_ normal _ -> case normal of
               [ty] -> tryTypeable className ty
               _ -> pure (DictStuck ct)
-            (_, [_]) | Just matchesSort <- literalSort -> \normal _ -> case normal of
+            (_, [_]) | Just matchesSort <- literalSort -> \_ normal _ -> case normal of
               [ty] -> tryTypeLit className matchesSort ty
               _ -> pure (DictStuck ct)
-            ("HasField", _) | hasFieldClass -> \normal givens'' -> do
+            ("HasField", _) | hasFieldClass -> \normalKind normal givens'' -> do
               solved <- solveHasField ct className normal
-              if solved then pure DictSolved else solveFromInstances className normal givens''
+              if solved then pure DictSolved else solveFromInstances className normalKind normal givens''
             _ -> solveFromInstances className
 
     -- A stuck given can be equal to the stuck wanted only through a chain
@@ -568,30 +568,55 @@ solveNormalizedDictWith kindContext visited givens ct
     -- is the wanted @Str (m ())@. With the given @k ~ 'Iso@, the given
     -- @Constraints k p@ rewrites to @Constraints 'Iso p@, which reduces to
     -- @Pro p@. The given dictionary is cast along the rewrite.
+    --
+    -- A given without a normal form can match each wanted. If the search
+    -- then finds no other given, its result is @Just Nothing@: the wanted
+    -- is stuck, and no instance is correct for it.
     normalGivenEvidence _ [] _ _ = pure Nothing
     normalGivenEvidence visited' rules target givens' = go =<< withOuterGivens givens'
       where
         go [] = pure Nothing
         go (given : rest) = do
-          (evidence, normal) <- normalGiven rules (EvGiven given) given
-          found <-
-            if samePredicate normal target
-              then pure (Just evidence)
-              else do
-                quantified <- useQuantifiedEvidence rules visited' target evidence normal
-                projected <- superclassEvidence rules [] visited' target evidence normal
-                pure (quantified <|> projected)
-          maybe (go rest) (pure . Just) found
+          rewritten <- normalGiven rules (EvGiven given) given
+          let found = case rewritten of
+                Nothing -> pure (Just Nothing)
+                Just (evidence, normal)
+                  | samePredicate normal target -> pure (Just (Just evidence))
+                  | otherwise ->
+                      useQuantifiedEvidence rules visited' target evidence normal
+                        `orSearch` superclassEvidence rules [] visited' target evidence normal
+          found `orSearch` go rest
 
-    -- A given in normal form, and its evidence.
-    normalGiven rules = go reductionDepthLimit
+    -- The first evidence of two searches. Without evidence, a given without
+    -- a normal form in one of them stays in the result.
+    orSearch first next = do
+      found <- first
+      case found of
+        Just (Just _) -> pure found
+        Just Nothing -> (<|> found) <$> next
+        Nothing -> next
+
+    -- A given in normal form, and its evidence. 'Nothing' if it has no
+    -- known normal form.
+    normalGiven rules evidence given = fmap cast <$> normalGivenProof rules given
       where
-        go fuel evidence given = do
+        cast (normal, proof) = (castWith proof evidence, normal)
+
+    castWith proof evidence = maybe evidence (EvCast evidence) proof
+
+    -- A given in normal form, and the proof of the rewrite. There is no
+    -- proof if the rules do not change the given.
+    normalGivenProof rules = go reductionDepthLimit Nothing
+      where
+        go fuel before given = do
           normalized <- normalizeGiven given
-          case rewritePredicateWithRules kindContext rules normalized of
-            Just (next, proof)
-              | fuel > (0 :: Int) && not (samePredicate next normalized) -> go (fuel - 1) (EvCast evidence proof) next
-            _ -> pure (evidence, normalized)
+          found <- runMaybeT (rewriteGiven kindContext rules normalized)
+          case found of
+            Nothing -> pure Nothing
+            Just (Just (next, proof))
+              | not (samePredicate next normalized) ->
+                  if fuel <= (0 :: Int) then pure Nothing else go (fuel - 1) (Just (maybe proof (`Trans` proof) before)) next
+            Just _ -> pure (Just (normalized, before))
 
     -- A given that does not match as written is compared in the normal
     -- form the wanted has: its families reduced. The given @NatWithinBound
@@ -611,8 +636,8 @@ solveNormalizedDictWith kindContext visited givens ct
         normalizedEvidence ((given, normalized) : rest)
           | samePredicate normalized target = pure (Just (EvGiven given))
           | otherwise = do
-              quantified <- useQuantifiedEvidence [] visited' target (EvGiven given) normalized
-              projected <- superclassEvidence [] [] visited' target (EvGiven given) normalized
+              quantified <- join <$> useQuantifiedEvidence [] visited' target (EvGiven given) normalized
+              projected <- join <$> superclassEvidence [] [] visited' target (EvGiven given) normalized
               case quantified <|> projected of
                 Just evidence -> pure (Just evidence)
                 Nothing -> normalizedEvidence rest
@@ -631,8 +656,8 @@ solveNormalizedDictWith kindContext visited givens ct
     firstGivenOrSuperclassAsWritten visited' target (given : rest)
       | target == given = pure (Just (EvGiven given))
       | otherwise = do
-          quantified <- useQuantifiedEvidence [] visited' target (EvGiven given) given
-          projected <- superclassEvidence [] [] visited' target (EvGiven given) given
+          quantified <- join <$> useQuantifiedEvidence [] visited' target (EvGiven given) given
+          projected <- join <$> superclassEvidence [] [] visited' target (EvGiven given) given
           case quantified <|> projected of
             Just evidence -> pure (Just evidence)
             Nothing -> firstGivenOrSuperclassAsWritten visited' target rest
@@ -684,26 +709,27 @@ solveNormalizedDictWith kindContext visited givens ct
     -- The rules can rewrite a superclass of a given that they do not
     -- rewrite: with the given @Dim v ~ 'S k@, the given @V v@ has the
     -- superclass @C (Dim v)@, which rewrites to the wanted @C ('S k)@. The
-    -- projected dictionary is cast along the rewrite.
+    -- projected dictionary is cast along the rewrite. The result @Just
+    -- Nothing@ is as for 'normalGivenEvidence'.
     searchSuperClasses _ _ _ _ _ _ _ _ _ [] = pure Nothing
     searchSuperClasses rules classVisited solveVisited sourceEvidence sourceOrigin sourcePredicate fieldTypes target index (written : rest) = do
       let projection = EvSuperClass sourceEvidence sourceOrigin sourcePredicate fieldTypes index
-      (evidence, superClass) <- if null rules then pure (projection, written) else normalGiven rules projection written
-      if samePredicate superClass target
-        then pure (Just evidence)
-        else do
-          quantified <- useQuantifiedEvidence rules solveVisited target evidence superClass
-          nested <- superclassEvidence rules classVisited solveVisited target evidence superClass
-          case quantified <|> nested of
-            Just found -> pure (Just found)
-            Nothing -> searchSuperClasses rules classVisited solveVisited sourceEvidence sourceOrigin sourcePredicate fieldTypes target (index + 1) rest
+      rewritten <- if null rules then pure (Just (projection, written)) else normalGiven rules projection written
+      let found = case rewritten of
+            Nothing -> pure (Just Nothing)
+            Just (evidence, superClass)
+              | samePredicate superClass target -> pure (Just (Just evidence))
+              | otherwise ->
+                  useQuantifiedEvidence rules solveVisited target evidence superClass
+                    `orSearch` superclassEvidence rules classVisited solveVisited target evidence superClass
+      found `orSearch` searchSuperClasses rules classVisited solveVisited sourceEvidence sourceOrigin sourcePredicate fieldTypes target (index + 1) rest
 
-    tryInstances _ _ _ _ [] = pure (DictStuck ct)
-    tryInstances visited' givens' className args (instanceInfo : rest) = do
+    tryInstances _ _ _ _ _ [] = pure (DictStuck ct)
+    tryInstances normalKind visited' givens' className args (instanceInfo : rest) = do
       saved <- getTcState
-      matched <- matchInstance args instanceInfo
+      matched <- matchInstance normalKind args instanceInfo
       case matched of
-        Nothing -> tryInstances visited' givens' className args rest
+        Nothing -> tryInstances normalKind visited' givens' className args rest
         Just headSubst -> do
           -- A variable that the head does not bind takes its type from the
           -- context, through the functional dependencies of the class that
@@ -719,7 +745,7 @@ solveNormalizedDictWith kindContext visited givens ct
           if not settled
             then do
               restoreKeepingOverflow saved
-              tryInstances visited' givens' className args rest
+              tryInstances normalKind visited' givens' className args rest
             else do
               settleHeadKinds subst [unique | (_, TcMetaTv unique) <- unboundMetas] (iiHead instanceInfo)
               let context = map (applySubstPred subst) (iiContext instanceInfo)
@@ -739,12 +765,12 @@ solveNormalizedDictWith kindContext visited givens ct
                   -- types or evidence. A reduction overflow stays recorded, so
                   -- that the report of the wanted can name it.
                   restoreKeepingOverflow saved
-                  tryInstances visited' givens' className args rest
+                  tryInstances normalKind visited' givens' className args rest
 
-    matchInstance args instanceInfo =
+    matchInstance normalKind args instanceInfo =
       case matchInstanceHead (iiHead instanceInfo) args of
         Nothing -> pure Nothing
-        Just substitution -> matchInstanceKinds (iiTyVars instanceInfo) substitution
+        Just substitution -> matchInstanceKindsWith normalKind (iiTyVars instanceInfo) substitution
 
     -- A cycle of instances makes recursive dictionaries. In
     -- @instance (RepTypes rep, Eq (Op (Aliases rep))) => RepTypes (Aliases
@@ -956,11 +982,12 @@ solveNormalizedDictWith kindContext visited givens ct
           Nothing -> do
             fromGivens <- normalGivenEvidence (ctPred ct : visited) rules (ClassPred className args') givens'
             case fromGivens of
-              Just evidence -> do
+              Just (Just evidence) -> do
                 bindEvidence (ctEvVar ct) evidence
                 pure DictSolved
+              Just Nothing -> pure (DictStuck ct)
               Nothing -> do
-                result <- fromInstances args' givens'
+                result <- fromInstances (kindNormalForm kindContext rules) args' givens'
                 case result of
                   DictSolved -> pure DictSolved
                   DictStuck _ -> do
@@ -975,11 +1002,11 @@ solveNormalizedDictWith kindContext visited givens ct
       group <- groupInstance className args' givens'
       case group of
         Nothing -> outside
-        Just (normal, candidates) -> do
+        Just (normalKind, normal, candidates) -> do
           saved <- getTcState
           result <- case normal of
             Just (rewrittenArgs, proof) -> solveRewritten givens' (ClassPred className rewrittenArgs) proof
-            Nothing -> tryInstances (ctPred ct : visited) givens' className args' candidates
+            Nothing -> tryInstances normalKind (ctPred ct : visited) givens' className args' candidates
           case result of
             DictSolved -> pure DictSolved
             DictStuck _ -> restoreKeepingOverflow saved >> outside
@@ -1011,7 +1038,8 @@ solveNormalizedDictWith kindContext visited givens ct
             rules <- MaybeT (pure found)
             forms <- MaybeT (normalForms rules args')
             normal <- traverse (\(arguments, coercions) -> (arguments,) <$> MaybeT (normalFormProof kindContext rules className args' arguments coercions)) forms
-            MaybeT (instanceForNormalForm className args' normal)
+            (arguments, candidates) <- MaybeT (instanceForNormalForm className args' normal)
+            pure (kindNormalForm kindContext rules, arguments, candidates)
         _ -> pure Nothing
 
     instanceForNormalForm className args' normal = do
@@ -1026,10 +1054,10 @@ solveNormalizedDictWith kindContext visited givens ct
         [] -> Nothing
         _ -> Just (normal, mostSpecificInstances isFamily arguments instances)
 
-    solveFromInstances className args' givens' = do
+    solveFromInstances className normalKind args' givens' = do
       instances <- candidateInstances className args'
       isFamily <- isTypeFamilyTyCon
-      result <- tryInstances (ctPred ct : visited) givens' className args' (mostSpecificInstances isFamily args' instances)
+      result <- tryInstances normalKind (ctPred ct : visited) givens' className args' (mostSpecificInstances isFamily args' instances)
       case result of
         DictSolved -> pure DictSolved
         DictStuck _ -> do
@@ -1041,7 +1069,7 @@ solveNormalizedDictWith kindContext visited givens ct
             then pure (DictStuck ct)
             else do
               refinedInstances <- candidateInstances className refined
-              tryInstances (ctPred ct : visited) givens' className refined (mostSpecificInstances isFamily refined refinedInstances)
+              tryInstances normalKind (ctPred ct : visited) givens' className refined (mostSpecificInstances isFamily refined refinedInstances)
 
     -- A @KnownNat@, @KnownSymbol@, or @KnownChar@ constraint is solved when
     -- its argument is a literal of the matching sort. The dictionary carries
@@ -1184,7 +1212,7 @@ solveNormalizedDictWith kindContext visited givens ct
     solveQuantifiedWanted _ _ _ = pure (DictStuck ct)
 
     -- The rules rewrite the superclasses of the consequent, as in
-    -- 'searchSuperClasses'.
+    -- 'searchSuperClasses'. The result is also as there.
     useQuantifiedEvidence rules visited' target source (QuantifiedPred variables antecedents consequent) =
       searchQuantifiedChain
         rules
@@ -1206,7 +1234,7 @@ solveNormalizedDictWith kindContext visited givens ct
 
     searchQuantifiedChain rules visited' target variables build sourcePredicate classVisited =
       case matchQuantifiedPredicate variables sourcePredicate target of
-        Just substitution -> build =<< completeQuantifiedSubstitution variables substitution
+        Just substitution -> fmap Just <$> (build =<< completeQuantifiedSubstitution variables substitution)
         Nothing ->
           case sourcePredicate of
             ClassPred sourceClass sourceArguments
@@ -1255,50 +1283,47 @@ solveNormalizedDictWith kindContext visited givens ct
               filler <- undeterminedTypeOfKind =<< zonkType (applySubst current (tvKind variable))
               pure (Map.insert (tvUnique variable) filler current)
 
+    -- The proof of the rewrite of a superclass names the bound variables, so
+    -- it gets the types of the match. A new normal form after the match can
+    -- be a different type. An example is the superclass
+    -- @forall b. O (F a) => C a b@ with the given @F Int ~ Char@. It is in
+    -- normal form, but the match @a := Int@ makes a type that is not.
     searchQuantifiedSuperClasses _ _ _ _ _ _ _ _ _ _ [] = pure Nothing
     searchQuantifiedSuperClasses rules visited' target variables build sourcePredicate classVisited sourceOrigin fieldTypes index (written : rest) = do
-      superClass <- if null rules then pure written else snd <$> normalGiven rules (EvGiven written) written
-      let project substitution = do
-            projected <- projectWritten substitution
-            -- The proof of the rewrite needs the types of the bound
-            -- variables, so it comes after the match.
-            if null rules
-              then pure projected
-              else traverse (\evidence -> fst <$> normalGiven rules evidence (applySubstPred substitution written)) projected
-          projectWritten substitution = do
-            source <- build substitution
-            pure $ do
-              sourceEvidence <- source
-              pure
-                ( EvSuperClass
-                    sourceEvidence
-                    sourceOrigin
-                    (applySubstPred substitution sourcePredicate)
-                    (map (applySubst substitution) fieldTypes)
-                    index
-                )
-      result <-
-        case superClass of
-          QuantifiedPred newVariables antecedents consequent ->
-            searchQuantifiedChain
-              rules
-              visited'
-              target
-              (variables <> newVariables)
-              ( \substitution -> do
-                  projected <- project substitution
-                  case projected of
-                    Nothing -> pure Nothing
-                    Just evidence -> applyQuantifiedEvidence visited' evidence newVariables antecedents substitution
-              )
-              consequent
-              classVisited
-          _ ->
-            searchQuantifiedChain rules visited' target variables project superClass classVisited
-      case result of
-        Just evidence -> pure (Just evidence)
-        Nothing ->
-          searchQuantifiedSuperClasses rules visited' target variables build sourcePredicate classVisited sourceOrigin fieldTypes (index + 1) rest
+      rewritten <- if null rules then pure (Just (written, Nothing)) else normalGivenProof rules written
+      let found = case rewritten of
+            Nothing -> pure (Just Nothing)
+            Just (superClass, proof) ->
+              case superClass of
+                QuantifiedPred newVariables antecedents consequent ->
+                  searchQuantifiedChain
+                    rules
+                    visited'
+                    target
+                    (variables <> newVariables)
+                    ( \substitution -> do
+                        projected <- project proof substitution
+                        case projected of
+                          Nothing -> pure Nothing
+                          Just evidence -> applyQuantifiedEvidence visited' evidence newVariables antecedents substitution
+                    )
+                    consequent
+                    classVisited
+                _ ->
+                  searchQuantifiedChain rules visited' target variables (project proof) superClass classVisited
+      found `orSearch` searchQuantifiedSuperClasses rules visited' target variables build sourcePredicate classVisited sourceOrigin fieldTypes (index + 1) rest
+      where
+        project proof substitution = do
+          source <- build substitution
+          pure $ do
+            sourceEvidence <- source
+            pure . castWith (applySubstCoercion substitution <$> proof) $
+              EvSuperClass
+                sourceEvidence
+                sourceOrigin
+                (applySubstPred substitution sourcePredicate)
+                (map (applySubst substitution) fieldTypes)
+                index
 
     freshQuantifiedVariables = foldM freshOne ([], Map.empty)
       where
@@ -2039,11 +2064,11 @@ reduceByInstance matchable callerGivens ct =
   withNormalArguments matchable callerGivens ct reduceNormal
   where
     -- The reduction of a family needs no cast.
-    reduceNormal className _ normalArgs proof
-      | isReflexive proof = matchNormal className normalArgs (ctEvVar ct)
+    reduceNormal normalKind className _ normalArgs proof
+      | isReflexive proof = matchNormal normalKind className normalArgs (ctEvVar ct)
       | otherwise = do
           variable <- freshEvVar
-          reduced <- matchNormal className normalArgs variable
+          reduced <- matchNormal normalKind className normalArgs variable
           evidence <- lookupEvidence variable
           case (reduced, evidence) of
             (Just parts, Just term) -> do
@@ -2051,13 +2076,13 @@ reduceByInstance matchable callerGivens ct =
               pure (Just parts)
             _ -> pure Nothing
 
-    matchNormal className args variable = do
+    matchNormal normalKind className args variable = do
       selected <- selectInstance className args
       case selected of
         Just instanceInfo -> do
           matched <- case matchInstanceHead (iiHead instanceInfo) args of
             Nothing -> pure Nothing
-            Just substitution -> matchInstanceKinds (iiTyVars instanceInfo) substitution
+            Just substitution -> matchInstanceKindsWith normalKind (iiTyVars instanceInfo) substitution
           case matched of
             Just subst
               | all (\tyVar -> Map.member (tvUnique tyVar) subst) (iiTyVars instanceInfo),
@@ -2087,7 +2112,7 @@ reduceByInstance matchable callerGivens ct =
 -- wanted gets no evidence. 'Nothing' if 'reduceByInstance' must wait too.
 contextByInstance :: Ct -> TcM (Maybe [Ct])
 contextByInstance ct =
-  withNormalArguments WaitForGivens [] ct $ \className _ arguments _ -> do
+  withNormalArguments WaitForGivens [] ct $ \_ className _ arguments _ -> do
     selected <- selectInstance className arguments
     -- A cycle breaker is not a type variable that can get a default.
     written <- mapM (unfoldBreakers []) arguments
@@ -2106,10 +2131,10 @@ selectInstance className arguments = do
     [instanceInfo] -> Just instanceInfo
     _ -> Nothing
 
--- | Use the class, the arguments, their normal form and the proof of a
--- class wanted. The result is 'Nothing' if there is no normal form, or if the wanted
+-- | Use the normal form of kinds, the class, the arguments, their normal
+-- form and the proof of a class wanted. The result is 'Nothing' if there is no normal form, or if the wanted
 -- waits for a given.
-withNormalArguments :: MatchableGivens -> [Pred] -> Ct -> (TyCon -> [TcType] -> [TcType] -> Coercion -> TcM (Maybe result)) -> TcM (Maybe result)
+withNormalArguments :: MatchableGivens -> [Pred] -> Ct -> ((TcType -> TcM TcType) -> TyCon -> [TcType] -> [TcType] -> Coercion -> TcM (Maybe result)) -> TcM (Maybe result)
 withNormalArguments matchable callerGivens ct use = do
   let branchGivens = callerGivens <> map ctPred (ctBranchGivens ct)
   predicate <- zonkPred (ctPred ct)
@@ -2130,7 +2155,7 @@ withNormalArguments matchable callerGivens ct use = do
           case unzip <$> forms of
             Just (normalArgs, coercions) | not waits -> do
               proof <- normalFormProof kindContext rules className args normalArgs coercions
-              maybe (pure Nothing) (use className args normalArgs) proof
+              maybe (pure Nothing) (use (kindNormalForm kindContext rules) className args normalArgs) proof
             _ -> pure Nothing
     _ -> pure Nothing
   where
@@ -2140,6 +2165,11 @@ withNormalArguments matchable callerGivens ct use = do
       isFamily <- isTypeFamilyTyCon
       normalGiven <- normalForms givenArgs
       pure (maybe True (and . zipWith (couldBecomeEqual isFamily) normalArgs . map fst) normalGiven)
+
+-- | The normal form of a kind for the rules of the givens. A kind without a
+-- normal form stays as it is.
+kindNormalForm :: KindContext -> [(TcType, TcType, Coercion)] -> TcType -> TcM TcType
+kindNormalForm context rules kind = maybe kind fst <$> normalForm context rules kind
 
 -- | Whether a proof has no given equality and no axiom in it.
 isReflexive :: Coercion -> Bool
