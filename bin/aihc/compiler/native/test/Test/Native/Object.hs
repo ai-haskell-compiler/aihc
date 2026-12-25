@@ -231,5 +231,15 @@ manyAtoms =
         Amd64.amd64QuadSymbol undefinedName
       ]
 
+-- | The defect is a file that ends too early. The symbol table starts at a
+-- multiple of 8 bytes, but the padding before it was missing when the
+-- object had no relocations. The code here is one byte long.
+noRelocations :: TestTree
+noRelocations =
+  testCase "an ELF object without relocations is complete" $ do
+    bytes <- assembled (Amd64.assembleElf [Amd64.amd64Section Amd64.TextSection, Amd64.amd64Instruction Amd64.AmdRet])
+    object <- either (assertFailure . T.unpack) pure (readLoadObject bytes)
+    assertEqual "the undefined names that the loader reads" [] (loadUndefinedNames object)
+
 tests :: TestTree
-tests = testGroup "object symbols" [format "mach-o" machO, format "elf" elf, shortJumps, bitBranches, conditionalBranches, manyAtoms]
+tests = testGroup "object symbols" [format "mach-o" machO, format "elf" elf, shortJumps, bitBranches, conditionalBranches, manyAtoms, noRelocations]

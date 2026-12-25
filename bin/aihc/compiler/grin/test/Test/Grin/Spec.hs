@@ -444,7 +444,8 @@ appendGrinProgram core fixture =
       -- The fixture calls the entries of the core directly.
       grinExternFunctions = [extern | extern <- grinExternFunctions core <> grinExternFunctions fixture, grinExternName extern `notElem` map grinFunctionName functions],
       grinExportedFunctions = grinExportedFunctions core <> grinExportedFunctions fixture,
-      grinSourceLocations = Map.empty
+      grinSourceLocations = Map.empty,
+      grinImportedConstructors = Map.empty
     }
   where
     functions = grinFunctions core <> grinFunctions fixture

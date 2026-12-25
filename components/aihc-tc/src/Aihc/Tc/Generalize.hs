@@ -23,7 +23,9 @@ import Aihc.Tc.Kind (defaultKindMetas, deferKindMetas)
 import Aihc.Tc.Monad (TcM, deferKindMeta, skolemEscapes, freshSkolemTv, getKinds, getPolyKinds, isOuterMeta, readMetaTv, readMetaTvKind, writeMetaTv)
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkType)
-import Control.Monad (filterM, forM, forM_, void, when)
+import Control.Monad (filterM, foldM, forM, forM_, void, when)
+import Data.List qualified as List
+import Data.Map.Strict qualified as Map
 import Data.Maybe (isNothing)
 import Data.Set qualified as Set
 import Data.Text qualified as T
@@ -85,15 +87,15 @@ generalizeGroupAndCommit quantification monoMetaVars bindings = do
   settleKinds <- settleKindsNow
   when settleKinds (mapM_ defaultMetaKind uniqueMetaVars)
   kindVariables <- openKindVariables settleKinds monoMetaVars uniqueMetaVars (map fst zonked') (concatMap snd zonked')
-  tvs <- metaVarsToTyVars settleKinds uniqueMetaVars
-  let subst = zip uniqueMetaVars (map TcTyVar tvs)
+  quantified <- metaVarsToTyVars settleKinds uniqueMetaVars
+  let subst = [(unique, TcTyVar tv) | (unique, tv) <- quantified]
   forM_ subst (uncurry writeMetaTv)
   -- Resolve the kind metas before each use substitutes the kind variables.
   generalized <- mapM zonkBinding zonked'
   pure
     [ Scheme ([kindVariable | kindVariable <- kindVariables, any (typeMentionsTyVar kindVariable . tvKind) bound] <> bound) [] (map (substMetasPred subst) preds) (substMetas subst ty)
     | ((ty, preds), metaVars) <- zip generalized bindingMetaVars,
-      let bound = [tv | (unique, tv) <- zip uniqueMetaVars tvs, unique `elem` metaVars]
+      let bound = [tv | (unique, tv) <- quantified, unique `elem` metaVars]
     ]
   where
     zonkBinding (ty, preds) = (,) <$> zonkType ty <*> mapM zonkPred preds
@@ -143,11 +145,11 @@ generalizeWithSubst interior ty preds = do
   openMetaVars <- filterM (fmap isNothing . readMetaTv) uniqueMetaVars
   -- Create a type variable for each free meta-variable, naming them
   -- sequentially starting from 'a'.
-  tvs <- metaVarsToTyVars settleKinds openMetaVars
-  let subst = zip openMetaVars (map TcTyVar tvs)
+  quantified <- metaVarsToTyVars settleKinds openMetaVars
+  let subst = [(unique, TcTyVar tv) | (unique, tv) <- quantified]
   quantifiedTy <- zonkType (substMetas subst ty'')
   quantifiedPreds <- mapM (zonkPred . substMetasPred subst) preds''
-  pure (Scheme (kindVariables <> tvs) [] quantifiedPreds quantifiedTy, subst)
+  pure (Scheme (kindVariables <> map snd quantified) [] quantifiedPreds quantifiedTy, subst)
 
 -- | The kind variables of a binding that quantifies the given metas: each
 -- open kind meta that their kinds reach and the environment does not.
@@ -347,16 +349,37 @@ predMetaVars (QuantifiedPred variables antecedents consequent) =
     ++ concatMap predMetaVars antecedents
     ++ predMetaVars consequent
 
--- | Create a type variable from a meta-variable unique, using a
--- sequential index for naming (so the first generalized variable is
--- 'a', the second 'b', etc.).
-metaVarsToTyVars :: Bool -> [Unique] -> TcM [TyVarId]
-metaVarsToTyVars settleKinds uniques = mapM makeTyVar (zip [0 ..] uniques)
+-- | Create a type variable for each meta-variable, using a sequential
+-- index for naming (so the first generalized variable is 'a', the second
+-- 'b', etc.).
+--
+-- The kind of a meta-variable can mention a different meta-variable of the
+-- list. In @go x = sShow x@, with @sShow :: SShow c => Sing (t :: c) ->
+-- String@, the type mentions @t@ and the predicate mentions @c@. A use of
+-- @go@ instantiates the variables in their order. Thus @c@ comes before @t@,
+-- and the kind of @t@ gets the type variable of @c@.
+metaVarsToTyVars :: Bool -> [Unique] -> TcM [(Unique, TyVarId)]
+metaVarsToTyVars settleKinds uniques = do
+  ordered <- kindsFirst uniques
+  reverse <$> foldM makeTyVar [] (zip [0 ..] ordered)
   where
-    makeTyVar (index, unique) = do
-      kind <- readMetaTvKind unique >>= (if settleKinds then defaultKindMetas else deferKindMetas deferKindMeta)
-      rawTyVar <- freshSkolemTv (mkName index)
-      pure (setTyVarKind kind rawTyVar)
+    makeTyVar done (index, unique) = do
+      metaKind <- zonkType =<< readMetaTvKind unique
+      let quantifiedKind = substMetas [(other, TcTyVar tv) | (other, tv) <- done] metaKind
+      kind <- (if settleKinds then defaultKindMetas else deferKindMetas deferKindMeta) quantifiedKind
+      rawTyVar <- freshSkolemTv (mkName (index :: Int))
+      pure ((unique, setTyVarKind kind rawTyVar) : done)
+
+    kindsFirst metas = do
+      kindMetas <- mapM (\unique -> collectMetaVars <$> (zonkType =<< readMetaTvKind unique)) metas
+      let needs = Map.fromList (zip metas kindMetas)
+          visit (seen, found) unique
+            | unique `Set.member` seen = (seen, found)
+            | otherwise =
+                let kinds = filter (`Map.member` needs) (Map.findWithDefault [] unique needs)
+                    (seen', found') = List.foldl' visit (Set.insert unique seen, found) kinds
+                 in (seen', unique : found')
+      pure (reverse (snd (List.foldl' visit (Set.empty, []) metas)))
 
     mkName i =
       let c = toEnum (fromEnum 'a' + i `mod` 26)

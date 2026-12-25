@@ -26,7 +26,7 @@ annotated:
   │    └─ type: T m
   └─ type: ∀ k0 m. T m → ()
   {-# RULES "size" forall (x :: T m). size x = () #-}
-            │             └─ type: T a│        └─ type: ()
-            └─ type: ∀ b a. T a → ()  └─ type: T a → (); type-args: b, a
+            │             └─ type: T b│        └─ type: ()
+            └─ type: ∀ a b. T b → ()  └─ type: T b → (); type-args: a, b
 status: pass
 reason: The kind of the rule variable m mentions the kind variable s. The rule must quantify s before m. Before the fix, the rule quantified m first, and the FC rule had an unbound kind variable.

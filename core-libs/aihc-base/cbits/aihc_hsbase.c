@@ -1,5 +1,5 @@
 /*
- * The open flag functions of the HsBase.h header of GHC.
+ * The C functions of the base package of GHC that packages import.
  *
  * In GHC, base compiles these functions out of line. Hackage packages call
  * them with ccall imports, for example
@@ -9,6 +9,7 @@
  * A platform that does not define a flag gets the value 0, as in GHC.
  */
 #include <fcntl.h>
+#include <stdio.h>
 
 #ifndef O_NOCTTY
 #define O_NOCTTY 0
@@ -44,3 +45,14 @@ int __hscore_o_noctty(void) { return O_NOCTTY; }
 int __hscore_o_nonblock(void) { return O_NONBLOCK; }
 int __hscore_o_binary(void) { return O_BINARY; }
 // NOLINTEND(bugprone-reserved-identifier)
+
+/*
+ * Write a format string and its one argument to the standard error output.
+ * The base package of GHC also has this function, and packages such as
+ * text-show import it.
+ */
+void debugBelch2(const char *format, char *argument);
+
+void debugBelch2(const char *format, char *argument) {
+  (void)fprintf(stderr, format, argument);
+}

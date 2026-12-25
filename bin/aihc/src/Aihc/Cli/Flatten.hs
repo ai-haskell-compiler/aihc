@@ -10,13 +10,14 @@
 -- The result is correct only for the configuration of the build: the
 -- target, the versions of the dependencies, and the flags.
 module Aihc.Cli.Flatten
-  ( runFlatten,
+  ( flattenWith,
+    runFlatten,
   )
 where
 
 import Aihc.Cli.Install (ModuleCompileConfig (..), installPlanned, planInstall)
 import Aihc.Cli.Options (FlattenOptions (..), InstallOptions (..))
-import Aihc.Cli.Progress (withProgress)
+import Aihc.Cli.Progress (ProgressReporter, withProgress)
 import Aihc.PackagePlan (PackagePlan (..))
 import Control.Monad (forM_, unless, void, when)
 import System.Directory (copyFile, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, makeAbsolute)
@@ -27,6 +28,13 @@ import System.IO (stderr)
 -- config, as for @aihc install@.
 runFlatten :: (ModuleCompileConfig -> ModuleCompileConfig) -> FlattenOptions -> IO ()
 runFlatten adjust options = do
+  output <- withProgress stderr (\reporter -> flattenWith reporter adjust options)
+  putStrLn ("flat package: " <> output)
+
+-- | Write the flat package, and report the progress to the reporter. The
+-- result is the directory of the flat package.
+flattenWith :: ProgressReporter -> (ModuleCompileConfig -> ModuleCompileConfig) -> FlattenOptions -> IO FilePath
+flattenWith reporter adjust options = do
   output <- makeAbsolute (flattenOutput options)
   exists <- doesDirectoryExist output
   when exists $ do
@@ -37,11 +45,10 @@ runFlatten adjust options = do
   -- Thus the command builds the package again. The splices need the code
   -- of the dependencies, so the build makes code.
   let install = (flattenInstall options) {installReinstall = True}
-  withProgress stderr $ \reporter -> do
-    plan <- planInstall reporter install
-    void (installPlanned reporter install (\config -> (adjust config) {compileFlatRoot = Just output}) plan)
-    copyPackageFiles (planSourcePath plan) output
-  putStrLn ("flat package: " <> output)
+  plan <- planInstall reporter install
+  void (installPlanned reporter install (\config -> (adjust config) {compileFlatRoot = Just output, compileFlatHidden = flattenAllowHidden options}) plan)
+  copyPackageFiles (planSourcePath plan) output
+  pure output
 
 -- | Copy the files of the package root that the build did not write. A
 -- file that the build wrote is not copied again. The input file of a

@@ -1,0 +1,23 @@
+extensions:
+  - StandaloneKindSignatures
+  - PolyKinds
+  - RankNTypes
+modules:
+  - |
+    {-# LANGUAGE StandaloneKindSignatures, PolyKinds, RankNTypes #-}
+    module Test where
+    import GHC.Types (Constraint, Type)
+    type C :: (k -> k -> Type) -> Constraint
+    class C t where
+      joined :: t i j -> t j k -> t i k
+annotated:
+  - |-
+    {-# LANGUAGE StandaloneKindSignatures, PolyKinds, RankNTypes #-}
+    module Test where
+    import GHC.Types (Constraint, Type)
+    type C :: (k -> k -> Type) -> Constraint
+    class C t where
+    └─ class methods: joined ∷ ∀ k t i j k. (C t) ⇒ t i j → t j k → t i k
+      joined :: t i j -> t j k -> t i k
+status: pass
+reason: a kind variable of the standalone kind signature of a class is not in scope in the class

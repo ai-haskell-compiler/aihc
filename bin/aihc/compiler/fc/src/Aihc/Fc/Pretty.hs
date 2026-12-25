@@ -172,6 +172,7 @@ coercionLocals proof = case proof of
   CoNth _ inner -> coercionLocals inner
   CoLeft inner -> coercionLocals inner
   CoRight inner -> coercionLocals inner
+  CoKind inner -> coercionLocals inner
   CoFun argument result -> coercionLocals argument <> coercionLocals result
   CoForAll binder body -> binderLocals binder <> coercionLocals body
   CoTyConApp _ arguments -> foldMap coercionLocals arguments
@@ -787,6 +788,7 @@ coercionFree proof = case proof of
   CoNth _ inner -> coercionFree inner
   CoLeft inner -> coercionFree inner
   CoRight inner -> coercionFree inner
+  CoKind inner -> coercionFree inner
   CoFun argument result -> coercionFree argument <> coercionFree result
   CoForAll binder body -> binderScope binder (coercionFree body)
   CoTyConApp _ arguments -> foldMap coercionFree arguments
@@ -807,6 +809,7 @@ prettyCoercion scopes coercion =
     CoNth index proof -> "nth-co " <> pretty index <+> parens (prettyCoercion scopes proof)
     CoLeft proof -> "left-co " <> parens (prettyCoercion scopes proof)
     CoRight proof -> "right-co " <> parens (prettyCoercion scopes proof)
+    CoKind proof -> "kind-co " <> parens (prettyCoercion scopes proof)
     CoFun domain range -> "fun-co " <> parens (prettyCoercion scopes domain) <+> parens (prettyCoercion scopes range)
     CoForAll binder body -> "forall-co " <> prettyPiBinder scopes binder <+> parens (prettyCoercion scopes body)
     CoTyConApp name arguments ->

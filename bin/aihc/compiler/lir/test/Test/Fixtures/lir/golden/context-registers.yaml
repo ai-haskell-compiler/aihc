@@ -72,7 +72,6 @@ expected: |
     %result_26 = call @aihc_heap_collect(%base_2, 5, 2, %roots_4, null)
     %$cps_return$gc$gc_27 = load ptr [%roots_4] align 8
     %cell$gc_28 = load ptr [%roots_4 + 8] align 8
-    %hp_29 = load ptr [%base_2 + 16] align 1 word
     %interrupted_30 = ne ptr %result_26, null
     br %interrupted_30, interrupt_31, collected_32
 
@@ -80,6 +79,7 @@ expected: |
     tailcall @aihc_lir_resume(%base_2, %result_26)
 
   collected_32:
+    %hp_29 = load ptr [%base_2 + 16] align 1 word
     jump gc_reserved_22(%$cps_return$gc$gc_27, %cell$gc_28, %hp_29)
 
   gc_reserved_22(%$cps_return$gc$gc_23: ptr, %cell$gc_24: ptr, %hp_25: ptr):

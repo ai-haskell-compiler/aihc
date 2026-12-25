@@ -423,6 +423,7 @@ coercionParts coercion = case coercion of
   CoNth _ inner -> [inner]
   CoLeft inner -> [inner]
   CoRight inner -> [inner]
+  CoKind inner -> [inner]
   CoTyConApp _ arguments -> arguments
   _ -> []
 

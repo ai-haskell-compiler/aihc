@@ -276,13 +276,7 @@ dataDeclaration kinds dataType = do
     (NewtypeTyCon, _) -> Left "A newtype does not have one constructor."
     _ -> Right (node "DataD" (common <> [list constructors, list []]))
   where
-    parameters = visibleParameters dataType
-
--- | The parameters of a data type that its uses write. The kind
--- parameters come first, and a use does not write them.
-visibleParameters :: DataTypeInfo -> [TyVarId]
-visibleParameters dataType =
-  drop (length (dtiTyVars dataType) - tyConArity (dtiTyCon dataType)) (dtiTyVars dataType)
+    parameters = dtiTyVars dataType
 
 -- | A constructor of a data type. The function gives the renaming of a
 -- constructor that has the form of a Haskell 98 constructor: it replaces
@@ -728,9 +722,11 @@ classDeclaration kinds interface global classInfo instances = do
 instanceTree :: Kinds -> InstanceInfo -> Either Text Tree
 instanceTree kinds instanceInfo = do
   context <- mapM (predTree kinds) (iiContext instanceInfo)
-  instanceHead <- predTree kinds (ClassPred (iiClass instanceInfo) (iiHead instanceInfo))
+  instanceHead <- predTree kinds (ClassPred (iiClass instanceInfo) sourceHead)
   Right (node "InstanceD" [overlap, list context, instanceHead, list []])
   where
+    -- As in GHC, the head has the type synonym that the source writes.
+    sourceHead = zipWith (\ty -> maybe ty (`TcTyCon` [])) (iiHead instanceInfo) (iiHeadSynonyms instanceInfo <> repeat Nothing)
     overlap
       | iiIncoherent instanceInfo = node "Just" [node "Incoherent" []]
       | otherwise = node "Nothing" []
@@ -879,9 +875,13 @@ predTree kinds predicate =
 -- | The name of a type variable. Two variables of the type facts can have
 -- one text, so the name has the unique of the variable, as a name of
 -- @newName@ has.
+--
+-- The type checker makes a name with a @$@ for a parameter that only a kind
+-- gives, as in @data T :: Type -> Type@. A splice can write this name in a
+-- declaration, so the @$@ goes away.
 variableName :: TyVarId -> Tree
 variableName (TyVarId name (Unique unique)) =
-  node "Name" [node "OccName" [TreeString name], node "NameU" [TreeInteger (fromIntegral unique)]]
+  node "Name" [node "OccName" [TreeString (T.dropWhile (== '$') name)], node "NameU" [TreeInteger (fromIntegral unique)]]
 
 identity :: TyVarId -> (Unique, Text)
 identity (TyVarId name unique) = (unique, name)

@@ -62,7 +62,7 @@ test_wordAlignment = do
 alignedLoad :: Alignment -> Module
 alignedLoad alignment =
   Module
-    [ ItemData (DataItem (Symbol "bytes") Internal False 8 [DataInt I64 0, DataInt I64 0]),
+    [ ItemData (DataItem (Symbol "bytes") Internal False 8 0 [DataInt I64 0, DataInt I64 0]),
       ItemFunction
         Function
           { functionName = Symbol "main",

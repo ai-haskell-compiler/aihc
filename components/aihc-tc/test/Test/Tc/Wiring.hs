@@ -108,6 +108,7 @@ primTcWiring prim =
       tcWiringKindDataCon = types ResolutionNamespaceTerm,
       tcWiringTypeLitFamilyModules = typeLitFamilyModules,
       tcWiringTypeLitClassModules = typeLitClassModules,
+      tcWiringTypeableClassModules = ["Type.Reflection", "Type.Reflection.Internal"],
       tcWiringTypeErrorFamily = ("GHC.TypeError", "TypeError"),
       tcWiringHasFieldClass = ("GHC.Records", "HasField"),
       tcWiringUnsatisfiableClass = ("GHC.TypeError", "Unsatisfiable"),

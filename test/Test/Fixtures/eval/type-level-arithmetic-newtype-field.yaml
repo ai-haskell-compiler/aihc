@@ -1,0 +1,26 @@
+extensions:
+  - DataKinds
+  - KindSignatures
+  - TypeOperators
+modules:
+  - |
+    module Test where
+
+    import GHC.TypeLits (Nat, type (^))
+    import Prelude
+
+    newtype M (m :: Nat) = M Int
+      deriving (Show)
+
+    newtype U = U (M (2 ^ 31))
+      deriving (Show)
+
+    main :: IO ()
+    main = print (U (M 3))
+expression: main
+stdout: |
+  U (M 3)
+output: |
+  ()
+status: pass
+reason: System FC reduces a built-in type-level family in the field type of a newtype, so the two sides of the newtype cast agree; reduced from lsp-types Language/LSP/Protocol/Types/Common.hs

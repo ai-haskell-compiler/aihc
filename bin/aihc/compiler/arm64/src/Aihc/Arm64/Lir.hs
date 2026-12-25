@@ -243,6 +243,7 @@ arm64Backend =
       nbAlign = arm64Align,
       nbGlobal = arm64Global,
       nbLabel = Arm64Label,
+      nbLabelAfter = Arm64LabelAfter,
       nbInnerLabel = Arm64InnerLabel,
       nbBytes = arm64Bytes,
       nbWord = arm64Word,
@@ -280,6 +281,7 @@ arm64Backend =
       nbFloatToVec = \ty register slot -> [arm64Instruction (ArmFmovToFloat (ty == F64) slot register)],
       nbJump = arm64Instruction . ArmB,
       nbCanFuseBitTest = True,
+      nbCanFuseMaskTest = const False,
       nbCanFuseFloatCompare = const True,
       nbConditionTest = \ctx fused condition ->
         let (setup, test) = conditionTest ctx fused condition
@@ -684,6 +686,9 @@ conditionTest ctx fused condition =
               signed = op `elem` [LtS, LeS, GtS, GeS]
               (extendLeft, leftRegister) = if signed then signExtendInto ty scratchLeft register else ([], register)
            in (loads <> extendLeft <> compareWith ctx ty signed leftRegister right, TestFlags (integerCondition op))
+    -- 'nbCanFuseMaskTest' accepts no mask, so the shared walk makes no such
+    -- test.
+    Just FusedMask {} -> error "Aihc.Arm64.Lir: a mask test reached the AArch64 backend"
     -- 'nbCanFuseLoadCompare' is off, so the shared walk makes no such test.
     Just FusedLoadCompare {} -> error "Aihc.Arm64.Lir: a load compare reached the AArch64 backend"
     Nothing ->

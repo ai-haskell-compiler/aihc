@@ -95,7 +95,7 @@ import Aihc.Fc.Coverage (BoxLabel (..), CondBox (..), CoverageBox (..), Coverage
 import Aihc.Tc.Bindings (compStmtBinderNames, recStmtBinderNames)
 import Aihc.Tc.Evidence qualified as Ev
 import Aihc.Tc.Kind (typeVariableUniques)
-import Aihc.Tc.Match (matchTypes)
+import Aihc.Tc.Match (matchConstructorResult, matchTypes)
 import Aihc.Parser.Syntax (floatValueToRational, mergeSourceSpans, noSourceSpan, sourceSpanEndOffset, sourceSpanStartOffset)
 import Aihc.Tc.Syntax qualified as Syn
 import Aihc.Tc.Syntax.Traverse (sourceSpanList)
@@ -1088,10 +1088,10 @@ recordSelectorAlternative label scrutineeType fieldType constructor =
   case List.findIndex ((== Just label) . dcfiLabel) (dciFields constructor) of
     Nothing -> pure []
     Just index -> do
+      substitution <- fromMaybe Map.empty <$> constructorSubstitution constructor scrutineeType
       let (package, moduleName') = dciOrigin constructor
           constructorNameOf = Name (dciName constructor) SortDataConstructor (OriginTop package moduleName')
           existentials = dciExTyVars constructor
-          substitution = fromMaybe Map.empty (matchTypes [dciResTy constructor] [scrutineeType])
           reps = [applySubstRep substitution (dcfiRep field) | field <- dciFields constructor]
       typeBinders <- convertTypeBinders existentials
       withTypeVariables existentials $ do
@@ -1927,7 +1927,6 @@ desugarDefaultMethod annotation dictionaries methodName = do
     case [candidate | candidate <- tcInstanceClassMethods annotation, tcClassMethodName candidate == methodName] of
       candidate : _ -> pure candidate
       [] -> failValue ("missing checked class method layout for " <> T.unpack methodName)
-  convertedHeadTypes <- convertTyConApplicationArguments (tcInstanceClassTyCon annotation) (tcInstanceHeadTypes annotation)
   convertedInstanceTypes <- mapM (convertCheckedType . TcTyVar) (tcInstanceTyVars annotation)
   let classTyVars = tcInstanceClassTyVars annotation
       extraTyVars = instanceMethodTyVars annotation method
@@ -1937,25 +1936,22 @@ desugarDefaultMethod annotation dictionaries methodName = do
       extraPredicates = map (applySubstPred substitution) (dropClassPredicate (tcInstanceClassTyCon annotation) methodPredicates)
   withTypeVariables extraTyVars $ do
     extraTypeBinders <- convertTypeBinders extraTyVars
-    convertedExtraTypes <- mapM (convertCheckedType . TcTyVar) extraTyVars
     extraDictionaries <- mapM freshDictionaryBinder extraPredicates
     -- A default signature gives the worker its own constraints, which the
     -- type checker solved at the instance head.
     signatureEvidence <-
       withDictionaries (zipWith Dictionary extraPredicates extraDictionaries) $
         traverse (mapM desugarEvidence) (lookup methodName (tcInstanceDefaultMethodEvidence annotation))
-    -- A default signature quantifies binders of its own. One the method type
-    -- shares is the method's own variable, bound here; one the signature keeps
-    -- to itself -- @f@ in @(RandomGen f, FrozenGen f m, g ~ MutableGen f m)@ --
-    -- is not in the method type at all, and only the type checker knows what it
-    -- solved it to.
-    signatureTypes <-
-      traverse (mapM convertCheckedType) (lookup methodName (tcInstanceDefaultMethodTypes annotation))
+    -- Only the type checker knows the order of the worker's binders, and the
+    -- type of a binder that only a default signature has.
+    workerTypes <-
+      case lookup methodName (tcInstanceDefaultMethodTypes annotation) of
+        Just types -> mapM convertCheckedType types
+        Nothing -> failValue ("missing checked type arguments of the default method " <> T.unpack methodName)
     let workerOrigin =
           case tcInstanceClassOrigin annotation of
             Just (packageName, moduleName') -> OriginTop (PackageId packageName) moduleName'
             Nothing -> OriginLocal (Unique 0)
-        workerTypes = convertedHeadTypes <> fromMaybe convertedExtraTypes signatureTypes
         worker = foldl ExTyApp (ExVar (Name (defaultMethodName methodName) SortValue workerOrigin)) workerTypes
         dictionaryArguments = map (ExVar . binderName . dictionaryBinder) dictionaries
     moduleOrigin <- gets vsModuleOrigin
@@ -2505,7 +2501,9 @@ desugarMatches ty matches = do
       let (shownArguments, hiddenArguments) = splitAt (length shownTypes) arguments
           hiddenFunction = foldr ExLam matched hiddenArguments
       casted <- case hiddenProof of
-        Just proof -> withCoercion proof (pure . ExCast hiddenFunction)
+        -- The proof can be a dictionary of the function, as the @cat ~
+        -- (->)@ of @f :: (cat ~ (->)) => cat () Int@.
+        Just proof -> withDictionaryScope (zipWith Dictionary predicates dictionaries) (withCoercion proof (pure . ExCast hiddenFunction))
         Nothing -> pure hiddenFunction
       pure (dictionaries, foldr ExLam casted shownArguments)
   pure (foldr ExTyLam (foldr ExLam body dictionaries) typeBinders)
@@ -3467,9 +3465,9 @@ newtypeFieldType dataType scrutineeType child = do
 
 newtypePatternArguments :: Syn.Pattern -> ValueM [TcType]
 newtypePatternArguments pattern' = do
-  -- An as-pattern binder can have a type family type. Use the checked
-  -- constructor annotation for the newtype axiom arguments.
-  annotation <- maybe (failValue "missing checked newtype pattern type") pure (patternAnnotation pattern')
+  -- An as-pattern binder or a lambda parameter can have a type family type.
+  -- Use the checked constructor annotation for the newtype axiom arguments.
+  annotation <- maybe (failValue "missing checked newtype pattern type") pure (patternAnnotation (patternBelowScrutineeCast pattern'))
   case constructorResultType (length (patternChildren pattern')) (tcAnnType annotation) of
     TcTyCon _ arguments -> pure arguments
     ty -> failValue ("newtype pattern has an invalid checked type: " <> show ty)
@@ -3810,12 +3808,13 @@ patternFieldTypes parent children
   | any (isJust . patternScrutineeCast) children = do
       maybeInfo <- patternDataCon parent
       useType <- requiredPatternType parent
+      maybeUniversals <- maybe (pure Nothing) (`constructorSubstitution` useType) maybeInfo
       let typeVariables = patternTypeVariables parent
       case maybeInfo of
         Just info
           | length (dciFields info) == length children,
             length (dciExTyVars info) == length typeVariables,
-            Just universals <- matchTypes [dciResTy info] [useType] -> do
+            Just universals <- maybeUniversals -> do
               let existentials = Map.fromList (zip (map tvUnique (dciExTyVars info)) (map TcTyVar typeVariables))
                   substitution = Map.union universals existentials
               pure [applySubst substitution (dcfiType field) | field <- dciFields info]
@@ -4209,9 +4208,9 @@ desugarExpr expression =
         _ -> failValue ("implicit parameter " <> T.unpack name <> " does not have exactly one evidence term")
     Syn.ELambdaPats functionType patterns body -> withExprMatchContext "lambda" (desugarLambda functionType patterns body)
     Syn.ELambdaCase (Just functionType) alternatives -> withExprMatchContext "\\case" (desugarMatches functionType (map caseAlternativeMatch alternatives))
-    Syn.ELambdaCase Nothing alternatives -> withExprMatchContext "\\case" (desugarLambdaCaseMatches (map caseAlternativeMatch alternatives))
+    Syn.ELambdaCase Nothing _ -> failValue "\\case expression does not have a checked type"
     Syn.ELambdaCases (Just functionType) alternatives -> withExprMatchContext "\\cases" (desugarMatches functionType (map lambdaCaseAltMatch alternatives))
-    Syn.ELambdaCases Nothing alternatives -> withExprMatchContext "\\cases" (desugarLambdaCaseMatches (map lambdaCaseAltMatch alternatives))
+    Syn.ELambdaCases Nothing _ -> failValue "\\cases expression does not have a checked type"
     Syn.EIf (Just resultType) _ condition thenExpression elseExpression ->
       desugarIf resultType condition thenExpression elseExpression
     Syn.EIf Nothing _ condition thenExpression elseExpression -> do
@@ -5147,8 +5146,8 @@ constructorWrapperBody constructor info bodyType types evidence resultCast = do
   let (fieldTypes, resultType) = splitFunctionType bodyType
   when (length fieldTypes /= length (dciFields info)) $
     failValue ("constructor " <> T.unpack (nameText constructor) <> " has an unexpected field count")
-  let substitution = fromMaybe Map.empty (matchTypes [dciResTy info] [resultType])
-      reps = [applySubstRep substitution (dcfiRep field) | field <- dciFields info]
+  substitution <- fromMaybe Map.empty <$> constructorSubstitution info resultType
+  let reps = [applySubstRep substitution (dcfiRep field) | field <- dciFields info]
       labels = map dcfiLabel (dciFields info)
       names = leafNames "_unpack_leaf" (zip labels (map (length . repLeaves) reps))
   fields <- mapM bindSourceField (zip3 labels fieldTypes reps)
@@ -5290,7 +5289,7 @@ newtypeFieldTypeOf tyCon arguments = do
   case dtiConstructors dataType of
     [constructor]
       | [field] <- dciFields constructor ->
-          pure (instantiateStored constructor (TcTyCon tyCon arguments) (dcfiType field))
+          instantiateStored constructor (TcTyCon tyCon arguments) (dcfiType field)
     _ -> failValue ("newtype " <> T.unpack (tyConName tyCon) <> " does not have one field")
 
 lookupNewtypeTyCon :: TyCon -> ValueM DataTypeInfo
@@ -5300,11 +5299,16 @@ lookupNewtypeTyCon tyCon = do
     Just dataType -> pure dataType
     Nothing -> failValue ("missing newtype " <> T.unpack (tyConName tyCon))
 
-instantiateStored :: DataConInfo -> TcType -> TcType -> TcType
+instantiateStored :: DataConInfo -> TcType -> TcType -> ValueM TcType
 instantiateStored info useTy fieldTy =
-  case matchTypes [dciResTy info] [useTy] of
-    Just substitution -> applySubst substitution fieldTy
-    Nothing -> fieldTy
+  maybe fieldTy (`applySubst` fieldTy) <$> constructorSubstitution info useTy
+
+-- | The arguments of the universal variables and of the kind variables of a
+-- constructor at a use of its type.
+constructorSubstitution :: DataConInfo -> TcType -> ValueM (Maybe (Map.Map Unique TcType))
+constructorSubstitution info useType = do
+  env <- gets vsConvertEnv
+  pure (matchConstructorResult (ceKinds env) (ceKindLookup env) (dciUnivTyVars info) (dciResTy info) useType)
 
 patternDataCon :: Syn.Pattern -> ValueM (Maybe DataConInfo)
 patternDataCon pattern' = do
@@ -5320,7 +5324,8 @@ patternDataCon pattern' = do
 constructorPatternSubstitution :: Syn.Pattern -> DataConInfo -> ValueM (Map.Map Unique TcType)
 constructorPatternSubstitution pattern' info = do
   useType <- requiredPatternType pattern'
-  case matchTypes [dciResTy info] [useType] of
+  universals <- constructorSubstitution info useType
+  case universals of
     Just substitution -> do
       existentials <- existentialPatternSubstitution pattern' info
       pure (Map.union substitution existentials)
@@ -5488,9 +5493,8 @@ flattenField fieldType rep pattern' =
               expected = Name constructorName SortDataConstructor (OriginTop package moduleName')
           if actual == AltData expected
             then do
-              let useType = patternUseType inner fieldType
-                  substitution = fromMaybe Map.empty (matchTypes [dciResTy info] [useType])
-                  innerTypes = [instantiateStored info useType (dcfiType field) | field <- dciFields info]
+              substitution <- fromMaybe Map.empty <$> constructorSubstitution info (patternUseType inner fieldType)
+              let innerTypes = [applySubst substitution (dcfiType field) | field <- dciFields info]
                   innerReps = [applySubstRep substitution (dcfiRep field) | field <- dciFields info]
               flattenChildren innerTypes innerReps (patternChildren inner)
             else pure Nothing
@@ -5680,38 +5684,6 @@ convertTyConApplicationArguments tyCon arguments = do
   kinds <- liftEither (visibleArgumentKinds env tyCon arguments Nothing)
   visibleArguments <- zipWithM (convertNestedCached True . Just) kinds arguments
   liftEither (tyConArguments env tyCon (length arguments) (kindVarToType env tyCon arguments Nothing) visibleArguments)
-
--- | Desugar a lambda-case into ordinary function equations.
-desugarLambdaCaseMatches :: [Syn.Match] -> ValueM Expr
-desugarLambdaCaseMatches matches = do
-  ty <- lambdaCaseType matches
-  desugarMatches ty matches
-
--- | The type of a lambda-case: the pattern types of its first alternative
--- to the type of its right-hand side. The right-hand side may apply a
--- binder of the alternative's own patterns, so their checked types are in
--- scope for it.
-lambdaCaseType :: [Syn.Match] -> ValueM TcType
-lambdaCaseType matches =
-  case matches of
-    [] -> failValue "lambda-case has no alternative"
-    first : _ -> do
-      types <- mapM requiredPatternType (Syn.matchPats first)
-      binderTypes <- concat <$> mapM patternBinderSpecs (Syn.matchPats first)
-      resultType <-
-        withBindingTypes
-          [(key, ty) | (key, _, ty) <- binderTypes]
-          (requiredRhsType (Syn.matchRhs first))
-      pure (foldr TcFunTy resultType types)
-
-requiredRhsType :: Syn.Rhs Syn.Expr -> ValueM TcType
-requiredRhsType rhs =
-  case rhs of
-    Syn.UnguardedRhs _ _ expression _ -> requiredExprType expression
-    Syn.GuardedRhss _ _ alternatives _ ->
-      case alternatives of
-        alternative : _ -> requiredExprType (Syn.guardedRhsBody alternative)
-        [] -> failValue "lambda-case has no guarded right-hand side"
 
 -- | Desugar a lambda. Variable, wildcard, and as-patterns bind their
 -- argument directly. Any other pattern turns the lambda into a single
@@ -8841,6 +8813,7 @@ convertCoercionAtKind expectedKind coercion =
     Ev.NthCo index proof -> part (CoNth index) proof
     Ev.LeftCo proof -> part CoLeft proof
     Ev.RightCo proof -> part CoRight proof
+    Ev.KindCo proof -> part CoKind proof
     -- The function of an application has an arrow kind from the kind of
     -- the argument to the kind of the application.
     Ev.AppCo function argument -> do
@@ -9212,8 +9185,6 @@ inferExprType expression =
       withBindingTypes types (inferExprType body)
     -- An if expression has the type of its branches.
     Syn.EIf _ _ _ thenExpression _ -> inferExprType thenExpression
-    Syn.ELambdaCase _ alternatives -> lambdaCaseType (map caseAlternativeMatch alternatives)
-    Syn.ELambdaCases _ alternatives -> lambdaCaseType (map lambdaCaseAltMatch alternatives)
     unsupported -> failValue ("missing checked expression type: " <> take 80 (show unsupported))
 
 exprType :: Syn.Expr -> Maybe TcType
