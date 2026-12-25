@@ -263,6 +263,7 @@ maxLocalUnique program = List.foldl' declaration 0 (programDecls program)
       CoNth _ inner -> coercion acc inner
       CoLeft inner -> coercion acc inner
       CoRight inner -> coercion acc inner
+      CoKind inner -> coercion acc inner
       CoTyConApp name arguments -> coercions (nameUnique acc name) arguments
       CoAxiom name arguments -> types False (nameUnique acc name) arguments
     binders includeBinders !acc values = case values of

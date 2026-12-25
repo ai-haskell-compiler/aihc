@@ -14,6 +14,7 @@ module Aihc.Tc.Solve.Family
     irreduciblePred,
     reclassifyIrreduciblePred,
     isTypeFamilyTyCon,
+    typeMentionsFamily,
     isTypeFamilyApplication,
     isFamilyHeadedApplication,
     unsaturateFamilyApplication,
@@ -233,6 +234,18 @@ isTypeFamilyTyCon :: TcM (TyCon -> Bool)
 isTypeFamilyTyCon = do
   state <- getTcState
   pure (\tyCon -> maybe False ((== TypeFamilyTyCon) . tciFlavor) (stateTypeFamily tyCon state))
+
+-- | Whether a type has a type family application.
+typeMentionsFamily :: (TyCon -> Bool) -> TcType -> Bool
+typeMentionsFamily family = go
+  where
+    go ty = case ty of
+      TcTyCon tyCon arguments -> family tyCon || any go arguments
+      TcFunTy argument result -> go argument || go result
+      TcAppTy function argument -> go function || go argument
+      TcForAllTy _ body -> go body
+      TcQualTy _ body -> go body
+      _ -> False
 
 -- | Whether a type is a saturated application of a type family that no
 -- equation reduces yet. The equality solver waits for such a type.

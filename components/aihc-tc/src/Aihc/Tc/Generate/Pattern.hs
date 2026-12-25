@@ -23,7 +23,6 @@ module Aihc.Tc.Generate.Pattern
     compStmtBinderNames,
     withPatternBindings,
     withPatternScope,
-    typeMentionsFamily,
   )
 where
 
@@ -41,7 +40,7 @@ import Aihc.Tc.Monad
 import Aihc.Tc.QuickLook (metaVariables, predicateMetaVariables)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
-import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies)
+import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies, typeMentionsFamily)
 import Aihc.Tc.Syntax
   ( noSourceSpan, SourceSpan,
     TyVarBinder (..),
@@ -1597,18 +1596,6 @@ bindConTypeBinders sp conName binders specifiedTypes
         kind <- tcTypeKind =<< zonkType ty
         unique <- freshUnique
         pure PatternTyVar {ptvTyVar = mkTyVarId (tyVarBinderName binder) unique kind, ptvType = ty}
-
--- | Whether a type has a type family application.
-typeMentionsFamily :: (TyCon -> Bool) -> TcType -> Bool
-typeMentionsFamily family = go
-  where
-    go ty = case ty of
-      TcTyCon tyCon arguments -> family tyCon || any go arguments
-      TcFunTy argument result -> go argument || go result
-      TcAppTy function argument -> go function || go argument
-      TcForAllTy _ body -> go body
-      TcQualTy _ body -> go body
-      _ -> False
 
 wantedEq :: Maybe SourceSpan -> TcType -> TcType -> TcM Ct
 wantedEq sp left right = do
