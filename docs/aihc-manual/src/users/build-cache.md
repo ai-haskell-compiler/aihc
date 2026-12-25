@@ -80,6 +80,11 @@ These interfaces are not in the key.
 Thus a key can have more than one entry.
 AIHC tries the 8 most recently used entries of a key, and the stamp check accepts one or none of them.
 
+The key names a package only by its name and its version.
+The store can have more than one entry for that version, for example one for each value of a cabal flag.
+Thus the stamp check also compares the store entry of each interface with the entry that the build uses.
+If they are different, it compares the interface in the entry that the build uses with the recorded digest.
+
 A unit uses only a part of each interface: the declarations of the values that it can reach.
 Each unit records these values and the digest of each part that it used.
 If an interface changed but the parts that the unit used did not, the stamp check accepts the unit.

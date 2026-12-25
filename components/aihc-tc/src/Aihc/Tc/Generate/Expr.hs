@@ -455,7 +455,7 @@ inferTypeSig sp inner tyAnn = do
 inferPolyTypeSig :: Maybe SourceSpan -> Expr -> Type -> TcType -> TcM (Expr, TcType, WantedConstraints)
 inferPolyTypeSig sp inner tyAnn sigTy = do
   boundary <- getUniqueBoundary
-  skolemized@(skolems, _, sigBody) <- skolemizeSigmaType sigTy
+  skolemized@(skolems, _, sigBody) <- pushTcLevel (skolemizeSigmaType sigTy)
   let scope = scopedSigTyVars (explicitForallNames tyAnn) skolems
   (inner', innerTy, innerCts) <-
     withScopedTyVars scope $
@@ -935,7 +935,7 @@ subsumeArgument sp binderTy actualArg
           pure (binderTy, WpHole, mempty)
   | otherContext = do
       boundary <- getUniqueBoundary
-      skolemized <- skolemizeSigmaType actualArg
+      skolemized <- pushTcLevel (skolemizeSigmaType actualArg)
       (instanceTy, typeArgs, predicates) <- instantiateSigmaType binderTy
       predicateCts <- mapM (predToCt sp "<eta>") predicates
       (abstracted, residual) <- finishHigherRankArgument sp boundary actualArg skolemized etaPlaceholder instanceTy (simpleWanteds predicateCts)
@@ -2326,6 +2326,12 @@ instantiateSigmaType = go []
       let (nested, inner) = consecutiveContexts body in (predicates <> nested, inner)
     consecutiveContexts ty = ([], ty)
 
+-- | Replace the quantified variables of a polytype with skolems. The
+-- skolems are in scope only in the expression that has this type. Thus the
+-- caller must run this function one level below the enclosing scope. Then an
+-- enclosing binding group does not abstract over a constraint that mentions
+-- the skolems (see 'Aihc.Tc.Solve.partitionTrappedCts'). An argument of a
+-- polytype already has this level (see 'checkHigherRankArgument').
 skolemizeSigmaType :: TcType -> TcM ([TyVarId], [Pred], TcType)
 skolemizeSigmaType = go [] []
   where

@@ -1036,13 +1036,14 @@ lowerEnvironment options gcProgram =
         ( concatMap declaredConstructorInfos constructorLayouts
             <> concatMap (requiredNodeConstructorInfos . staticObjectNode) (programStaticObjects program)
             <> concatMap requiredNodeConstructorInfos nodes
-            <> [ConstructorRuntimeInfo name SaturatedConstructor | name <- programIdentityCaseConstructors program]
+            <> [ConstructorRuntimeInfo name SaturatedConstructor | not (lowerPointerTags (lowerTarget options)), name <- programIdentityCaseConstructors program]
         )
     -- A constructor that another unit can name keeps its tables. A
     -- constructor that no other unit can name gets a table only from the
     -- items of this unit that name it: a node, a static object, and a case
     -- that compares the identity of a table. A case that selects its
-    -- alternative from the constructor index names no table.
+    -- alternative from the pointer tag or from the constructor index names
+    -- no table.
     declaredConstructorInfos (name, layouts)
       | Map.lookup name constructorLinkage == Just Internal = []
       | null layouts = [ConstructorRuntimeInfo name SaturatedConstructor]
@@ -7387,8 +7388,9 @@ exprNodes expression =
     _ -> []
 
 -- | The constructors whose saturated table a case compares the identity of
--- an object against. 'compileCase' does this when the case has fewer than
--- 'constructorSwitchThreshold' constructor alternatives.
+-- an object against. 'compileCase' does this when the target has no pointer
+-- tags and the case has fewer than 'constructorSwitchThreshold' constructor
+-- alternatives.
 programIdentityCaseConstructors :: GrinProgram -> [Text]
 programIdentityCaseConstructors program = concatMap (exprConstructors . grinFunctionBody) (grinFunctions program)
   where

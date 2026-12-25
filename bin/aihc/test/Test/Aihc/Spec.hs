@@ -4,14 +4,15 @@ module Test.Aihc.Spec (tests) where
 
 import Aihc.Capi (parseDependencyFile)
 import Aihc.Cli.ArtifactCache (locateTool, toolchainIdentity)
-import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildWith, buildWithConfig)
+import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildPlannedExecutable, buildWith, buildWithConfig)
+import Aihc.Cli.BuildStamp (fileOfUsedPackage, filesMatchStamps, newFileDigests, newStampRoots, stampExternalFiles, storeEntryName, usedPackages)
 import Aihc.Cli.BuildTool (withBuildTools)
 import Aihc.Cli.BuiltinTool (Hsc2hsSource (..))
 import Aihc.Cli.BuildCache (CacheSettings (..), CacheStatistics (..), CollectOptions (..), CollectReport (..), cacheStatistics, collectGarbage, defaultCacheRoot)
 import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), directoryOperations, openRemote, serveStream, signV4, streamRemote)
 import Aihc.Cli.Coverage (ModuleCoverage (coverageName), findMixDirectories, loadCoverage, readTixFile, renderSummary, summarize)
 import Aihc.Cli.Flatten (flattenWith)
-import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), install, installPlanned, installWith, installWithConfig, parsePackageTarget, planInstall)
+import Aihc.Cli.Install (InstallLocations (..), InstallResult (..), ModuleCompileConfig (..), install, installPlanned, installWith, installWithConfig, newModuleCompileConfig, parsePackageTarget, planInstall)
 import Aihc.Cli.Link (LinkBundle (..), linkBundleManifestPath, readLinkBundle, runLinkExe)
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.TaskGraph (Task (..), TaskGraph, TaskId (..), TaskKind (..), addTasks, noTaskObserver, renderTaskTimeline, runTaskGraphWithSlots)
@@ -36,7 +37,7 @@ import Aihc.Hackage.Package (mkPackageName)
 import Aihc.Hackage.Release (BootLibrary (..), emulatedGhc, lookupBootLibrary)
 import Aihc.Hackage.Unlit (LayoutChecks (..))
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), PositionIndependence (..), backendArchiver, backendCompiler, executableLinkArguments, hostNativeTarget, nativeTargetStoreDirectory)
-import Aihc.PackagePlan (CoreProvider (..), PackagePlan (..), PlanOrigin (..), coreProviderSourcePath, coreProviders)
+import Aihc.PackagePlan (CoreProvider (..), PackagePlan (..), PlanOrigin (..), canonicalPackageName, coreProviderSourcePath, coreProviders)
 import Aihc.PackagePlan.Project (ProjectSelection (..))
 import Aihc.PackagePlan.Source (moduleDepsDigest, parseInterfaceFile, parsedFileDeps)
 import Aihc.Parser.Syntax qualified as Syntax
@@ -57,7 +58,7 @@ import Data.ByteString.Lazy qualified as BL
 import Data.Char (isSpace)
 import Data.Functor ((<&>))
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
-import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sort, stripPrefix)
+import Data.List (find, isInfixOf, isPrefixOf, isSuffixOf, sort, stripPrefix)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Set qualified as Set
@@ -212,6 +213,7 @@ tests =
                        testCase "ends an STM wait when a timer fires before the wait starts" (test_buildStmTimerWake coreStore),
                        testCase "ends an STM descriptor wait when the descriptor becomes ready" (test_buildStmDescriptorWake coreStore),
                        testCase "raises a deadlock exception only in the newest blocked thread" (test_buildStmDeadlock coreStore),
+                       testCase "waits for the action of runInBoundThread after an exception" (test_buildBoundWait coreStore),
                        testCase "runs the finalizer of a weak pointer after its key dies" (test_buildWeakPointers coreStore),
                        testCase "ends an STM wait at a commit of a variable that the transaction read" (test_buildStmSelectiveWake coreStore),
                        testCase "gives an exception to each thread that evaluates its thunk" (test_buildSharedException coreStore),
@@ -222,6 +224,8 @@ tests =
                        testCase "reuses the store packages that cannot run splices in each splice mode" (test_buildSpliceModeReusesStore coreStore),
                        testCase "reuses the modules that import a store package of the same build" (test_buildReusesAfterStorePackage optimizedStore),
                        testCase "checks a module again when the set of visible instances changes, but not for a new import below" (test_buildVisibleFacts coreStore),
+                       testCase "checks the interfaces of the store entry that the build uses" (test_buildOtherStoreEntry optimizedStore),
+                       testCase "finds the store entries when the store is also the build root" test_stampStoreIsBuildRoot,
                        testGroup "fuzz" (fuzzCommandTests coreStore),
                        testGroup
                          "splices"
@@ -241,6 +245,7 @@ tests =
                            testCase "runs the actions of addModFinalizer after the last splice of a module" (test_buildModuleFinalizers templateHaskellStore),
                            testCase "counts the names that only a splice uses as used" (test_buildSpliceUsesNames templateHaskellStore),
                            testCase "gives a new name to a variable that a pattern of a quote binds" (test_buildQuoteNewNames templateHaskellStore),
+                           testCase "gives a nested quote the value of a variable that the splice around it binds" (test_buildSpliceBoundVariables templateHaskellStore),
                            testCase "runs the quotes of a package that does not depend on template-haskell" (test_buildQuoteBelow templateHaskellStore)
                          ],
                        -- The --lto builds need core libraries built with the flag,
@@ -952,6 +957,12 @@ test_engineSplice getStore =
       "the file, a read outside the package, and a write"
       (Right (Syntax.ETuple Syntax.Boxed [Just (Syntax.EString "one\ntwo\n" "\"one\\ntwo\\n\""), Just (Syntax.EString "denied" "\"denied\""), Just (Syntax.EString "denied" "\"denied\"")]))
       packageFile
+    -- A splice reads a file below the root directory of its package.
+    packageRoot <- splice "packageRoot"
+    assertEqual
+      "the root directory of the package, and a file below it"
+      (Right (Syntax.ETuple Syntax.Boxed [Just (Syntax.EString "." "\".\""), Just (Syntax.EString "one\ntwo\n" "\"one\\ntwo\\n\"")]))
+      packageRoot
 
 -- | The answer to a closure that must not send a request.
 noRequest :: BS.ByteString -> IO BS.ByteString
@@ -1145,7 +1156,9 @@ test_buildSpliceForeignSource getStore =
 --
 -- A splice also gets the root directory of its package from
 -- @getPackageRoot@, and reads the Cabal file there. Before, the splice
--- runner did not support @getPackageRoot@.
+-- runner did not support @getPackageRoot@. The directory is relative to
+-- the directory of the splices, thus the result does not depend on the
+-- place of the package.
 test_buildSpliceSourceFile :: IO SeedStore -> Assertion
 test_buildSpliceSourceFile getStore =
   withBuildModuleSandbox getStore "aihc-splice-source-file" $ \sandbox _fixtureRoot _storeRoot options -> do
@@ -1163,7 +1176,7 @@ test_buildSpliceSourceFile getStore =
         (withNativeSplices [(mkPackageName "located", Nothing)])
     (status, out, err) <- readProcessWithExitCode (outputDirectory </> "located") [] ""
     assertEqual "exit status" ExitSuccess status
-    assertEqual "stdout" "app/Main.hs\n{-# LANGUAGE TemplateHaskell #-}\ncabal-version: 3.0\n" out
+    assertEqual "stdout" "app/Main.hs\n{-# LANGUAGE TemplateHaskell #-}\n.\ncabal-version: 3.0\n" out
     assertEqual "stderr" "" err
 
 -- | An executable can have the name of its package, as the executable
@@ -1668,6 +1681,12 @@ test_buildSpliceModeReusesStore getStore =
 -- inner variable hid the outer variables, and the program printed @-1@.
 -- @inline-c@ makes the call of its foreign function in this way.
 --
+-- The fixture also has a quote with a type variable, and a quote with a
+-- variable of a type splice. Before, the compiler gave such a variable the
+-- number of a parameter of the function. Then the quote did not get the
+-- value of the parameter, and it used a variable of the module that has the
+-- splice.
+--
 -- A field of a declaration quote also gets a new name, but the text of the
 -- name stays usable in the program. Before, the field had a name from
 -- @mkName@. Then, a parameter from @newName@ with the same text captured the
@@ -1690,7 +1709,32 @@ test_buildQuoteNewNames getStore =
         (withNativeSplices [(mkPackageName "renamed", Nothing)])
     (status, out, err) <- readProcessWithExitCode (outputDirectory </> "renamed") [] ""
     assertEqual "exit status" ExitSuccess status
-    assertEqual "stdout" "7\n((\"field\",'x'),\"field\")\n" out
+    assertEqual "stdout" "7\nthe value of the parameter\n((\"field\",'x'),\"field\")\n" out
+    assertEqual "stderr" "" err
+
+-- | A splice in a quote binds a variable, and a nested quote in the splice
+-- uses it. The nested quote gets the value with @lift@. Before, the compiler
+-- took the variable as a variable of the outer quote: the name of a
+-- let-bound variable could then find a variable of the module that has the
+-- splice, with no error.
+test_buildSpliceBoundVariables :: IO SeedStore -> Assertion
+test_buildSpliceBoundVariables getStore =
+  withBuildModuleSandbox getStore "aihc-splice-bound-variables" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/splice-bound-variables"
+    let outputDirectory = sandboxRoot sandbox </> "bin"
+    void $
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options
+          { buildInput = fixtureRoot,
+            buildSourceDirectories = [],
+            buildPackageConstraints = [],
+            buildOutput = Just outputDirectory
+          }
+        (withNativeSplices [(mkPackageName "splice-bound-variables", Nothing)])
+    (status, out, err) <- readProcessWithExitCode (outputDirectory </> "splice-bound-variables") [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "let!\npattern!\nouter!\ntyped!\ndeclaration!\ntwo levels!\nthe variable of Main\n" out
     assertEqual "stderr" "" err
 
 -- | A package can use a quote when @aihc-internal@, which has the quote
@@ -2104,6 +2148,9 @@ test_lto getStore =
 -- first read after the second write. Then the program wrote @(2,2)@.
 -- crypton reads both coordinates of a P-256 point through one buffer, so
 -- each ECDSA signature check failed.
+--
+-- This test also lints the whole program. Only at @-O2@ is each constructor
+-- private, so only here can the lint find an info table that nothing names.
 test_ltoIntegerFromAddress :: IO SeedStore -> Assertion
 test_ltoIntegerFromAddress getStore =
   withBuildModuleSandbox getStore "aihc-lto-integer-from-address" $ \sandbox _fixtureRoot _storeRoot options -> do
@@ -2114,6 +2161,7 @@ test_ltoIntegerFromAddress getStore =
             { buildInput = fixtureRoot </> "Main.hs",
               buildSourceDirectories = [fixtureRoot],
               buildOptimization = O2,
+              buildLint = True,
               buildOutput = Just program
             }
     void (build ltoOptions)
@@ -4137,6 +4185,69 @@ test_buildStmDeadlock getStore = do
             "Left thread blocked indefinitely in an MVar operation\n[\"blocked\",\"blocked\"]\n"
             stdout
 
+-- An asynchronous exception does not end the wait for the action of
+-- runInBoundThread or runInUnboundThread. Before, the call ended while the
+-- action still ran, and the caller could then free the data of the action.
+-- When a second exception comes before the action took the first one, the
+-- action gets both exceptions in the sequence of their arrival.
+test_buildBoundWait :: IO SeedStore -> Assertion
+test_buildBoundWait getStore = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/bound-wait"
+  withSandbox getStore "aihc-build-bound-wait" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let root = sandboxRoot sandbox
+        buildRoot = root </> "build"
+        targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
+        options =
+          BuildOptions
+            { buildInput = fixtureRoot,
+              buildSourceDirectories = [],
+              buildPackageConstraints = [],
+              buildTarget = buildHostTarget,
+              buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot,
+              buildWorkspace = Nothing,
+              buildKeepCore = False,
+              buildRemarks = False,
+              buildKeepGrin = False,
+              buildKeepLir = False,
+              buildKeepNative = False,
+              buildLint = False,
+              buildCheckPrimBounds = False,
+              buildProfileAllocations = False,
+              buildTicky = False,
+              buildCoverage = False,
+              buildProfile = False,
+              buildDebugSymbols = False,
+              buildInfoTableMap = False,
+              buildLto = False,
+              buildOptimization = O0,
+              buildNoLink = False,
+              buildOnlyDependencies = False,
+              buildNoPie = False,
+              buildEngineImage = False,
+              buildVerbose = False,
+              buildPrintTimings = False,
+              buildTimingReport = Nothing,
+              buildOutput = Nothing,
+              buildExecutables = [],
+              buildPlanOptions = defaultPlanOptions
+            }
+    outputs <- build options
+    let executable = targetRoot </> "bin" </> "bound-wait"
+    assertEqual "built executables" [executable] outputs
+    forM_ [[], ["+RTS", "-N2", "-RTS"]] $ \arguments -> do
+      result <- timeout (30 * 1000000) (readProcessWithExitCode executable arguments "")
+      case result of
+        Nothing -> assertFailure ("the program did not complete with the arguments " <> show arguments)
+        Just (status, stdout, stderr) -> do
+          assertEqual
+            "bound-wait stdout"
+            "bound: the exception waits: True\nbound: the call gave Left stop, after the action: True\nunbound: the action got stop\nunbound: the call gave Left stop, after the action: True\ntwo exceptions: Right (), the action got [\"first\",\"second\"]\n"
+            stdout
+          assertEqual "bound-wait stderr" "" stderr
+          assertEqual "bound-wait exit status" ExitSuccess status
+
 -- A collection finds the weak pointers whose keys died, and a finalizer
 -- thread runs their finalizers. The fixture makes keys in the nursery and
 -- in gen2, a value that refers to its key, a finalizer that refers to its
@@ -4227,16 +4338,118 @@ test_buildReusesAfterStorePackage getStore = do
     unitStampTimes root = do
       paths <- filter (".unit.cbor" `isSuffixOf`) <$> filesBelow root
       forM (sort paths) $ \path -> (,) path <$> getModificationTime path
-    filesBelow directory = do
-      names <- listDirectory directory
-      concat
-        <$> forM
-          names
-          ( \name -> do
-              let path = directory </> name
-              isDirectory <- doesDirectoryExist path
-              if isDirectory then filesBelow path else pure [path]
-          )
+
+-- | The store keeps the entry of a package when a build uses another entry
+-- of the same version, for example with another cabal flag. Before, the build
+-- used the objects of the first build with the second entry. An object can
+-- hold inlined code of the first entry, so the program printed @-7@.
+--
+-- The package @answer@ takes the part of a Hackage release, so it goes into
+-- the store. Its function @difference@ calls a private function, and the flag
+-- @swapped@ changes the order of the arguments of the private function. Thus
+-- the program prints @7@ with each value of the flag. The flag @unused@
+-- changes no code. Then the interfaces are equal, and the build keeps the
+-- object.
+test_buildOtherStoreEntry :: IO SeedStore -> Assertion
+test_buildOtherStoreEntry getStore =
+  withSandbox getStore "aihc-build-other-store-entry" $ \sandbox -> do
+    store <- sandboxStore sandbox "store"
+    let directoryOf name = sandboxRoot sandbox </> "workspace" </> name
+        targetDirectory = nativeTargetStoreDirectory buildHostTarget
+        buildRoot = sandboxRoot sandbox </> "build"
+        reporter = quietProgress SystemIO.stdout
+        answer = mkPackageName "answer"
+        write path contents = do
+          createDirectoryIfMissing True (takeDirectory path)
+          writeFile path (unlines contents)
+        header name = ["cabal-version: 3.0", "name: " <> name, "version: 1.0.0", "build-type: Simple"]
+        flag name = ["flag " <> name, "  default: False", "  manual: True"]
+        library modules dependencies = ["library", "  exposed-modules: " <> modules, "  build-depends: base" <> dependencies, "  default-language: Haskell2010"]
+        answerModule helper =
+          [ "module Answer (difference) where",
+            "{-# INLINE difference #-}",
+            "difference :: Int -> Int -> Int",
+            "difference x y = " <> helper,
+            "{-# NOINLINE helper #-}",
+            "helper :: Int -> Int -> Int",
+            helper <> " = x - y"
+          ]
+        intoStore plan
+          | planName plan == answer = plan {planOrigin = PlanHackage}
+          | otherwise = plan
+        run constraints = do
+          let options =
+                (InstallOptions (directoryOf "asker") (Just store) (Just buildRoot) False False False False False False False False O1 False False False False False Nothing buildHostTarget Nothing defaultPlanOptions)
+                  { installPlanOptions = defaultPlanOptions {planConstraints = constraints, planUseLock = False, planLocalPackages = Map.singleton answer (directoryOf "answer")}
+                  }
+          planned <- planInstall reporter options
+          let plan = planned {planDependencyPlans = map intoStore (planDependencyPlans planned)}
+              plansBelow found = found : concatMap plansBelow (planDependencyPlans found)
+              lookupPlan name = maybe (assertFailure ("no plan of " <> show name)) pure (find ((== canonicalPackageName name) . planName) (plansBelow plan))
+              locations = InstallLocations (store </> targetDirectory) (buildRoot </> targetDirectory) False False
+          config <- newModuleCompileConfig buildHostTarget (store </> targetDirectory) False O1
+          executable <- buildPlannedExecutable config {compileProgress = reporter} locations lookupPlan plan "asker"
+          (status, output, errors) <- readProcessWithExitCode executable [] ""
+          assertEqual ("exit status, stderr: " <> errors) ExitSuccess status
+          entries <- filter ("answer-1.0.0-" `isPrefixOf`) <$> listDirectory (store </> targetDirectory)
+          objects <- filter ("Ask.o" `isSuffixOf`) <$> filesBelow buildRoot
+          assertBool "the build makes the object of Ask" (not (null objects))
+          times <- mapM getModificationTime objects
+          pure (output, length entries, times)
+    write (directoryOf "answer" </> "answer.cabal") (header "answer" <> flag "swapped" <> flag "unused" <> library "Answer" "" <> ["  if flag(swapped)", "    hs-source-dirs: swapped", "  else", "    hs-source-dirs: plain"])
+    write (directoryOf "answer" </> "plain" </> "Answer.hs") (answerModule "helper x y")
+    write (directoryOf "answer" </> "swapped" </> "Answer.hs") (answerModule "helper y x")
+    write (directoryOf "asker" </> "asker.cabal") (header "asker" <> library "Ask" ", answer" <> ["  hs-source-dirs: src", "executable asker", "  main-is: Main.hs", "  build-depends: base, asker", "  default-language: Haskell2010"])
+    write (directoryOf "asker" </> "src" </> "Ask.hs") ["module Ask (ask) where", "import Answer (difference)", "ask :: Int -> Int", "ask x = difference x 3"]
+    write (directoryOf "asker" </> "Main.hs") ["module Main (main) where", "import Ask (ask)", "main :: IO ()", "main = print (ask 10)"]
+    (firstOutput, firstEntries, firstTimes) <- run []
+    assertEqual "output with the first entry" ("7\n", 1) (firstOutput, firstEntries)
+    (equalOutput, equalEntries, equalTimes) <- run ["answer +unused"]
+    assertEqual "output with an entry that has equal interfaces" ("7\n", 2) (equalOutput, equalEntries)
+    assertEqual "the build keeps the object when the interfaces are equal" firstTimes equalTimes
+    (otherOutput, otherEntries, _) <- run ["answer +swapped"]
+    assertEqual "output with an entry that has other interfaces" ("7\n", 3) (otherOutput, otherEntries)
+    (againOutput, againEntries, _) <- run []
+    assertEqual "output with the first entry again" ("7\n", 3) (againOutput, againEntries)
+
+-- | With one directory for the store and the build root, the other packages of
+-- a local package are store entries and local packages. Before, the build found
+-- none of them, so it compiled each unit again that imports one of them. The
+-- names of the two local packages are shorter than the fingerprint of an entry.
+test_stampStoreIsBuildRoot :: Assertion
+test_stampStoreIsBuildRoot =
+  withSystemTempDirectory "aihc-stamp-roots" $ \store -> do
+    let first = T.unpack (storeEntryName "answer-1.0.0" "0123456789abcdef")
+        second = T.unpack (storeEntryName "answer-1.0.0" "fedcba9876543210")
+        interface name = store </> name </> "A.opt"
+    forM_ [(first, "one"), (second, "two"), ("low-1.0.0", "low"), ("mid-1.0.0", "mid")] $ \(name, contents) -> do
+      createDirectoryIfMissing True (store </> name)
+      writeFile (interface name) contents
+    createDirectoryIfMissing True (store </> "top-1.0.0")
+    let stampRoots = newFileDigests Nothing >>= newStampRoots (store </> "top-1.0.0") store [] store (pure Nothing) store
+        check names stamps = do
+          roots <- stampRoots
+          used <- usedPackages roots (map (store </>) names)
+          maybe (pure False) (filesMatchStamps roots) (mapM (fileOfUsedPackage roots used) stamps)
+    roots <- stampRoots
+    recorded <- stampExternalFiles roots (map interface [first, "low-1.0.0", "mid-1.0.0"])
+    check [first, "low-1.0.0", "mid-1.0.0"] recorded >>= assertBool "the packages of the stamps match"
+    check [second, "low-1.0.0", "mid-1.0.0"] recorded >>= assertBool "an entry with another interface does not match" . not
+    writeFile (interface second) "one"
+    check [second, "low-1.0.0", "mid-1.0.0"] recorded >>= assertBool "an entry with an equal interface matches"
+
+-- | The files below a directory.
+filesBelow :: FilePath -> IO [FilePath]
+filesBelow directory = do
+  names <- listDirectory directory
+  concat
+    <$> forM
+      names
+      ( \name -> do
+          let path = directory </> name
+          isDirectory <- doesDirectoryExist path
+          if isDirectory then filesBelow path else pure [path]
+      )
 
 -- A package with @cxx-sources@ compiles them as C++ with its
 -- @cxx-options@, records in its manifest that its objects need the C++

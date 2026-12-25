@@ -1,0 +1,16 @@
+extensions:
+- FlexibleContexts
+- GADTs
+- MultiParamTypeClasses
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, GADTs, MultiParamTypeClasses #-}
+  module Test where
+  data R a = R
+  class C a k where
+  data T k where
+    A :: C a k => R a -> T k
+  f (A r) = A r
+typechecks: [false]
+reason: the wanted C a k0 mentions the variable a of the match, thus the context of f must not contain it
+status: pass

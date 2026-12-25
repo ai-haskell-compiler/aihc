@@ -1,4 +1,4 @@
-module Splices (application, text, unique, recovered, dependentFile, bytes, packageFile) where
+module Splices (application, text, unique, recovered, dependentFile, bytes, packageFile, packageRoot) where
 
 import Aihc.TH.Splice (runSplice)
 import Control.Exception (IOException, try)
@@ -6,7 +6,7 @@ import Language.Haskell.TH
 import Data.Word (Word8)
 import Foreign.ForeignPtr (mallocForeignPtrBytes, withForeignPtr)
 import Foreign.Marshal.Array (pokeArray)
-import Language.Haskell.TH.Syntax (Bytes (..), addDependentFile)
+import Language.Haskell.TH.Syntax (Bytes (..), addDependentFile, getPackageRoot)
 
 application :: IO ()
 application = runSplice (appE (varE (mkName "negate")) (litE (integerL (-7))))
@@ -50,3 +50,13 @@ packageFile =
       written <- try (writeFile "data/new.txt" "x") :: IO (Either IOException ())
       pure (contents, either (const "denied") id outside, either (const "denied") (const "written") written)
     tupE [litE (stringL contents), litE (stringL outside), litE (stringL written)]
+
+-- | The root directory of the package is a directory that the sandbox can
+-- read. The path is relative, because the sandbox does not have the paths
+-- of the host.
+packageRoot :: IO ()
+packageRoot =
+  runSplice $ do
+    root <- getPackageRoot
+    contents <- runIO (readFile (root ++ "/data/table.txt"))
+    tupE [litE (stringL root), litE (stringL contents)]

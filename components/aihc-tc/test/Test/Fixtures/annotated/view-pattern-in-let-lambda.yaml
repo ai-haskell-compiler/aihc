@@ -1,0 +1,9 @@
+extensions:
+  - ViewPatterns
+modules:
+  - |
+    {-# LANGUAGE ViewPatterns #-}
+    module Test where
+    f a = let ((\b -> a) -> c) = a in c
+status: pass
+reason: A let pattern has a view pattern whose expression binds a variable. The resolver gave that variable the number of an outer variable, and the type checker stopped with an internal error.

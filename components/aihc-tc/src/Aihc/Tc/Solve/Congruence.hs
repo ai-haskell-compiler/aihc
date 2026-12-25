@@ -253,6 +253,28 @@ proveFromEqualitiesDirect written left right
           -- \@CS \@t m@ reduce, because the rewrite of @m@ does not change
           -- the kind arguments. Thus the rule goes to the type with the
           -- fewest type variables, kind arguments included.
+          --
+          -- A variable can also be equal to a constructor application that
+          -- holds a stuck family application. In @matrixMatrix@ of
+          -- @lapack@, @lowerC@ is equal to @Bands (sub :+: sub2)@, and the
+          -- same is true for @upperC@. A family equation matches the
+          -- constructor, thus @PackingByStrip lowerC upperC measC pack@
+          -- reduces. Without a rule to this type, the search rewrites each
+          -- variable through its given and the arguments of that given,
+          -- and 'rewriteDepth' is too small for two variables.
+          --
+          -- Such a rule could put in a variable that a different rule
+          -- rewrites. Each such chain makes the types larger. The givens
+          -- @s ~ Eval (IncAt 0 st)@ and @st ~ Eval (SetDims ds ls s)@ of
+          -- @harpie@ gave types that filled the memory. Thus a variable
+          -- gets the rule only when the type mentions no variable that is
+          -- itself equal to a type that is not a variable. No other rule
+          -- can then rewrite a variable of the type.
+          --
+          -- The search finds the reduction without the rule when a family
+          -- application mentions only one such variable. Thus the rule goes
+          -- only to the variables that one family application of the first
+          -- expansion mentions together. Each rule makes the search slower.
           stated = Set.fromList (concat [[(KindedShape a, KindedShape b), (KindedShape b, KindedShape a)] | (a, b, _) <- equalities])
           equalTypes =
             [ (variable, equal, plain)
@@ -264,18 +286,46 @@ proveFromEqualitiesDirect written left right
                     ]
                   plain = [candidate | candidate@(other, _) <- equal, not (mentionsFamily family other)]
             ]
+          smallest = List.minimumBy (comparing (\(other, _) -> (Map.size (subterms other), length (typeVariableUniques other))))
+          notStated (variable, other, _) = not (Set.member (KindedShape variable, KindedShape other) stated)
           derived =
-            [ (variable, other, proof)
-            | (variable, equal, plain) <- equalTypes,
-              (other, proof) <- case plain of
-                [] -> [candidate | candidate@(other, _) <- equal, Set.member (KindedShape other) initial]
-                _ -> [List.minimumBy (comparing (\(other, _) -> (Map.size (subterms other), length (typeVariableUniques other)))) plain],
-              not (Set.member (KindedShape variable, KindedShape other) stated)
+            filter notStated $
+              [ (variable, other, proof)
+              | (variable, equal, plain) <- equalTypes,
+                (other, proof) <- case plain of
+                  [] -> [candidate | candidate@(other, _) <- equal, Set.member (KindedShape other) initial]
+                  _ -> [smallest plain]
+              ]
+                <> [rule | rule@(_, other, _) <- headedRules, not (Set.member (KindedShape other) initial)]
+          -- The rules to a type with a constructor at its head.
+          headedRules = [rule | (unique, rule) <- headedCandidates, Set.member unique together]
+          headedCandidates =
+            [ (tvUnique tyVar, (variable, other, proof))
+            | (variable@(TcTyVar tyVar), equal, []) <- equalTypes,
+              candidates@(_ : _) <- [[candidate | candidate@(other, _) <- equal, not (familyHead family other), not (any (`Set.member` rewritten) (typeVariableUniques other))]],
+              let (other, proof) = smallest candidates
             ]
-          -- The variables that are equal to a type without a family. Only
-          -- a new such variable can let a different family application
-          -- reduce in the next expansion.
-          plainVariables = Set.fromList [KindedShape variable | (variable, _, _ : _) <- equalTypes]
+          together =
+            Set.unions
+              [ mentioned
+              | not (null (drop 1 headedCandidates)),
+                vertex <- vertices,
+                familyHead family vertex,
+                Set.member (KindedShape vertex) initial,
+                let mentioned = Set.intersection headedVariables (Set.fromList (typeVariableUniques vertex)),
+                Set.size mentioned > 1
+              ]
+          headedVariables = Set.fromList (map fst headedCandidates)
+          rewritten = Set.fromList [tvUnique tyVar | (TcTyVar tyVar, _ : _, _) <- equalTypes]
+          -- The variables that are equal to a type without a family, or to
+          -- a type with a constructor at its head. Only a new such variable
+          -- can let a different family application reduce in the next
+          -- expansion. The flag tells which type the variable has, because
+          -- a type without a family can replace the other one.
+          plainVariables =
+            Set.fromList $
+              [(KindedShape variable, True) | (variable, _, _ : _) <- equalTypes]
+                <> [(KindedShape variable, False) | (variable, _, _) <- headedRules]
           isVariable ty = case ty of
             TcTyVar _ -> True
             _ -> False
@@ -301,7 +351,7 @@ proveFromEqualitiesDirect written left right
           let searched = case previous of
                 Nothing -> vertices
                 Just before ->
-                  let new = plainVariables `Set.difference` before
+                  let new = Set.map fst (plainVariables `Set.difference` before)
                    in [vertex | vertex <- vertices, Set.member (KindedShape vertex) initial, any (`Set.member` new) (Map.keys (subterms vertex))]
               missing = [vertex | vertex <- searched, not (Map.member vertex known)]
           (found, conflict) <-

@@ -1,0 +1,17 @@
+extensions:
+  - ViewPatterns
+modules:
+  - |
+    {-# LANGUAGE ViewPatterns #-}
+    module Test where
+    f a = let ((\b -> a) -> c) = a in c
+annotated:
+  - |-
+    {-# LANGUAGE ViewPatterns #-}
+    module Test where
+    f a = let ((\b -> a) -> c) = a in c
+    │ └─ v 0     │    └─ v 0│    │    └─ v 1
+    └─ v Test    └─ v 2     │    └─ v 0
+                            └─ v 1
+status: pass
+reason: A variable in the expression of a view pattern has a number that no variable around it has.

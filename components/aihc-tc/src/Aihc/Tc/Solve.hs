@@ -22,6 +22,7 @@ module Aihc.Tc.Solve
     typeTyVars,
     implicationResiduals,
     floatableWanteds,
+    partitionTrappedCts,
     removeImplicationWanteds,
     SolveResult (..),
   )
@@ -45,7 +46,7 @@ import Aihc.Tc.Solve.InertSet (InertSet (..), addInertDict, addInertEq, emptyIne
 import Aihc.Tc.Solve.Injective (improveInjectivity)
 import Aihc.Tc.Solve.Interact (improveSharedFamilyApplications)
 import Aihc.Tc.Solve.Worklist
-import Aihc.Tc.Types (Pred (..), TcKinds, TcType (..), TyCon, TyVarId, Unique, isUnknownConstraint, samePred, sameTyVar, sameType, tvName, typeMentionsMeta)
+import Aihc.Tc.Types (Pred (..), TcKinds, TcType (..), TyCon, TyVarId, Unique, isUnknownConstraint, samePred, sameTyVar, sameType, tvKind, tvName, typeMentionsMeta)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Monad (filterM, forM_, unless, when)
 import Data.List (nub, partition)
@@ -268,7 +269,10 @@ floatableWanteds = floatAll [] []
     reductionFuel = 20 :: Int
     partsWithoutSkolem skolems givens fuel ct = do
       predicate <- zonkPred (ctPred ct)
-      trapped <- mentionsSkolem skolems predicate
+      -- The level of a skolem of the implication is below the group. The
+      -- test of the skolems themselves is a guard for a scope that does not
+      -- push a level.
+      trapped <- (any (`isSkolemOf` skolems) (predTyVars predicate) ||) <$> mentionsInnerSkolem predicate
       case predicate of
         _ | not trapped -> pure (Just [ct])
         ClassPred className arguments | fuel > 0 -> do
@@ -288,13 +292,6 @@ floatableWanteds = floatAll [] []
                     Nothing -> pure Nothing
                     Just parts -> fmap concat . sequence <$> mapM (partsWithoutSkolem skolems givens (fuel - 1)) parts
         _ -> pure Nothing
-    -- The implication of a local signature does not hold the variables of
-    -- the signature. Their level shows that they are below the group.
-    mentionsSkolem skolems predicate = do
-      let variables = predTyVars predicate
-      TcLevel level <- getTcLevel
-      below <- or <$> mapM (fmap (> level) . readSkolemLevel) variables
-      pure (below || any (`isSkolemOf` skolems) variables)
     givesOuterEquality _ [] = pure False
     givesOuterEquality skolems givens = do
       equalities <- concat <$> mapM canonicalizeGiven givens
@@ -309,6 +306,49 @@ floatableWanteds = floatAll [] []
             || not (null entailed)
         )
     isSkolemOf variable = any (sameTyVar variable)
+
+-- | Whether a wanted mentions a skolem of a scope below the binding group,
+-- in its types or in the kinds of these types. The group is at the current
+-- level.
+--
+-- No binder of the group can abstract over such a wanted. The type of the
+-- binder is outside the scope of the skolem. In @f (A r) = A r@ with @data
+-- T k where A :: C a k => R a -> T k@, only the match can supply the
+-- wanted @C a k0@, because the match binds @a@. Each place that infers the
+-- context of a binder uses this test, through 'partitionTrappedCts'.
+--
+-- The test reads only the level of each skolem, because a wanted can leave
+-- its implication before the group is generalized. Thus each check of a
+-- pattern and of an argument with a polytype gives its skolems a level below
+-- the group (see 'pushTcLevel'). The check of a top-level pattern binding
+-- does not do this. A skolem that is only the binder of a
+-- polytype, as in the types of the arrow methods, has no such level. It is
+-- not free in a wanted, because the check of the argument makes new skolems.
+mentionsInnerSkolem :: Pred -> TcM Bool
+mentionsInnerSkolem predicate = do
+  TcLevel level <- getTcLevel
+  let anyInner _ [] = pure False
+      anyInner seen (part : parts)
+        | part `elem` seen = anyInner seen parts
+        | otherwise =
+            case part of
+              TcTyVar variable -> do
+                variableLevel <- readSkolemLevel variable
+                if variableLevel > level then pure True else continue (tvKind variable)
+              TcMetaTv unique -> readMetaTvKind unique >>= continue
+              _ -> anyInner seen parts
+        where
+          continue kind = do
+            kind' <- zonkType kind
+            anyInner (part : seen) (map TcTyVar (typeTyVars kind') <> map TcMetaTv (typeMetaVars kind') <> parts)
+  zonked <- zonkPred predicate
+  anyInner [] (map TcTyVar (predTyVars zonked) <> map TcMetaTv (predMetaVars zonked))
+
+-- | Split the residual wanteds of a binding group. The first result is the
+-- trapped wanteds. They mention a skolem of a scope below the group, thus
+-- the enclosing scope must solve them (see 'mentionsInnerSkolem').
+partitionTrappedCts :: [Ct] -> TcM ([Ct], [Ct])
+partitionTrappedCts = partitionM (mentionsInnerSkolem . ctPred)
 
 -- | Whether two types can become equal when their meta variables get
 -- types. A type variable is a skolem here, thus it equals only itself. The
@@ -874,10 +914,12 @@ solveImplicationEqualities skolems predicates entailed equalities constraints = 
       pure $ case predicate of
         EqPred (TcMetaTv _) (TcMetaTv _) -> True
         _ -> False
-    partitionM test items = do
-      flags <- mapM test items
-      let (selected, rest) = partition snd (zip items flags)
-      pure (map fst selected, map fst rest)
+
+partitionM :: (a -> TcM Bool) -> [a] -> TcM ([a], [a])
+partitionM test items = do
+  flags <- mapM test items
+  let (selected, rest) = partition snd (zip items flags)
+  pure (map fst selected, map fst rest)
 
 -- | Split the wanteds of an implication into the equalities and the other
 -- wanteds. An equality that left an inner branch with its givens comes
@@ -1064,8 +1106,10 @@ predTyVars predicate =
     EqPred left right -> typeTyVars left <> typeTyVars right
     IParamPred _ payload -> typeTyVars payload
     IrredPred constraint -> typeTyVars constraint
+    -- The kind of a binder can mention an earlier binder, as the @k@ of
+    -- @forall k (a :: k). C a@. Such a variable is bound, not free.
     QuantifiedPred variables antecedents consequent ->
-      filter (`notElem` variables) (concatMap predTyVars antecedents <> predTyVars consequent)
+      filter (`notElem` variables) (concatMap (typeTyVars . tvKind) variables <> concatMap predTyVars antecedents <> predTyVars consequent)
 
 typeTyVars :: TcType -> [TyVarId]
 typeTyVars ty =
@@ -1077,7 +1121,7 @@ typeTyVars ty =
     TcKindedTyCon _ kindArguments -> concatMap typeTyVars kindArguments
     TcTyConApp _ kindArguments arguments -> concatMap typeTyVars kindArguments <> concatMap typeTyVars arguments
     TcFunTy argument result -> typeTyVars argument <> typeTyVars result
-    TcForAllTy tyVar body -> filter (/= tyVar) (typeTyVars body)
+    TcForAllTy tyVar body -> typeTyVars (tvKind tyVar) <> filter (/= tyVar) (typeTyVars body)
     TcQualTy predicates body -> concatMap predTyVars predicates <> typeTyVars body
     TcAppTy function argument -> typeTyVars function <> typeTyVars argument
 

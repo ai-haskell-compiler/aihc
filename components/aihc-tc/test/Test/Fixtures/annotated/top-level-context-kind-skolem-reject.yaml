@@ -1,0 +1,21 @@
+extensions:
+- AllowAmbiguousTypes
+- GADTs
+- MultiParamTypeClasses
+- PolyKinds
+- RankNTypes
+modules:
+- |
+  {-# LANGUAGE AllowAmbiguousTypes, GADTs, MultiParamTypeClasses, PolyKinds, RankNTypes #-}
+  module Test where
+  data P (a :: k) = P
+  class Q a r where
+    make :: a -> r
+  data X where
+    X :: forall k (a :: k). P a -> X
+  data U where
+    U :: (forall k (a :: k) g (b :: k) r. Q (g b) r => P a -> r) -> U
+  f (U use) (X p) = use p
+typechecks: [false]
+reason: the wanted Q (g0 b0) r0 mentions the variable k of the match only in the kinds of g0 and b0, thus the context of f must not contain it
+status: pass
