@@ -23,7 +23,7 @@ import GHC.Exts (Int (I#), word2Int#, word8ToWord#)
 import GHC.Lexeme (isVarSymChar)
 import GHC.Show (showMultiLineString)
 import GHC.Word (Word8 (W8#))
-import Text.PrettyPrint (render)
+import GHC.Internal.Text.PrettyPrint.HughesPJ (render)
 import Prelude hiding ((<>))
 
 nestDepth :: Int

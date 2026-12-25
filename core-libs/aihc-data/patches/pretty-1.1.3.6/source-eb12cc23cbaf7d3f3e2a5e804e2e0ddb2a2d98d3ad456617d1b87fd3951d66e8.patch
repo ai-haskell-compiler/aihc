@@ -1,0 +1,71 @@
+The template-haskell library of GHC depends on pretty, thus the Doc of
+Language.Haskell.TH.PprLib converts to the Doc of pretty. The Template Haskell
+library of aihc cannot depend on a Hackage package. Thus aihc-base contains the
+code of pretty, and the package exports the modules of aihc-base. Only the
+NFData instances stay here. The original code stays in the file, but the
+preprocessor removes it.
+
+--- a/src/Text/PrettyPrint/Annotated/HughesPJ.hs
++++ b/src/Text/PrettyPrint/Annotated/HughesPJ.hs
+@@ -81,6 +81,32 @@
+ 
+     ) where
+ #endif
++
++import GHC.Internal.Text.PrettyPrint.Annotated.HughesPJ
++import Control.DeepSeq ( NFData(rnf) )
++import Prelude ( seq )
++
++instance NFData a => NFData (Doc a) where
++  rnf Empty               = ()
++  rnf (NilAbove d)        = rnf d
++  rnf (TextBeside td d)   = rnf td `seq` rnf d
++  rnf (Nest k d)          = rnf k  `seq` rnf d
++  rnf (Union ur ul)       = rnf ur `seq` rnf ul
++  rnf NoDoc               = ()
++  rnf (Beside ld s rd)    = rnf ld `seq` rnf s `seq` rnf rd
++  rnf (Above ud s ld)     = rnf ud `seq` rnf s `seq` rnf ld
++
++instance NFData a => NFData (AnnotDetails a) where
++  rnf AnnotStart     = ()
++  rnf (NoAnnot d sl) = rnf d `seq` rnf sl
++  rnf (AnnotEnd a)   = rnf a
++
++instance NFData TextDetails where
++  rnf (Chr c)    = rnf c
++  rnf (Str str)  = rnf str
++  rnf (PStr str) = rnf str
++
++#if 0
+ 
+ import Control.DeepSeq ( NFData(rnf) )
+ import Data.Function   ( on )
+@@ -1192,3 +1218,4 @@
+       PStr s -> (txt s   >> rest, stack)
+ 
+   finalize (m,_) = m
++#endif
+--- a/src/Text/PrettyPrint/HughesPJ.hs
++++ b/src/Text/PrettyPrint/HughesPJ.hs
+@@ -79,6 +79,16 @@
+ 
+     ) where
+ #endif
++
++import GHC.Internal.Text.PrettyPrint.HughesPJ
++import Control.DeepSeq ( NFData(rnf) )
++import Prelude ()
++import Text.PrettyPrint.Annotated.HughesPJ ()
++
++instance NFData Doc where
++  rnf (Doc a) = rnf a
++
++#if 0
+ 
+ import           Text.PrettyPrint.Annotated.HughesPJ
+                      ( TextDetails(..), Mode(..), Style(..), style )
+@@ -455,3 +465,4 @@
+   = Ann.fullRender m lineLen ribbons txt rest doc
+ {-# INLINE fullRender #-}
+ 
++#endif

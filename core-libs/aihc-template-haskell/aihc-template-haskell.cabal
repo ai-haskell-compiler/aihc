@@ -32,7 +32,6 @@ library
     GHC.ForeignSrcLang.Type
     GHC.LanguageExtensions.Type
     GHC.Lexeme
-    Text.PrettyPrint
 
   hs-source-dirs: src
   default-extensions: NoGeneralizedNewtypeDeriving

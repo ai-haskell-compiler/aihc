@@ -287,6 +287,12 @@ is `ghc-lib-parser`, which contains Cmm code and C code for the GHC runtime.
 aihc has a small patch for such a release, so `aihc install ghc-lib-parser`
 works with the release on Hackage.
 
+The release `pretty-1.1.3.6` has a patch for a different reason. The library
+`template-haskell` of GHC depends on `pretty`, and it gives the type `Doc` of
+`pretty` to its users. A core library of aihc cannot depend on a package on
+Hackage. Thus `aihc-base` contains the code of `pretty`, and the patched
+`pretty` exports the modules of `aihc-base`.
+
 The patches are in `core-libs/aihc-data/patches`, thus a release executable
 contains them. Each release has a directory `NAME-VERSION` with unified
 diffs:

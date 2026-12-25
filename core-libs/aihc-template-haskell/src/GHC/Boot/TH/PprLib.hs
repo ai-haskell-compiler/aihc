@@ -75,7 +75,7 @@ import GHC.Boot.TH.Syntax
     Uniq,
     showName',
   )
-import Text.PrettyPrint qualified as HPJ
+import GHC.Internal.Text.PrettyPrint.HughesPJ qualified as HPJ
 import Prelude hiding ((<>))
 
 infixl 6 <>
