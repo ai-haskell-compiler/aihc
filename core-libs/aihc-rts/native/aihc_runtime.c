@@ -3597,6 +3597,11 @@ static const AihcResume *aihc_schedule(AihcCapability *capability) {
     aihc_try_deliver_locked(capability, previous);
     aihc_object_unlock(machine);
   }
+  /* The capability runs no thread now. The current thread is a root, so an
+     idle capability that keeps it holds a finished thread, and the
+     finalizers of that thread do not run. A thread that is not finished has
+     other references. */
+  capability->current_thread = NULL;
   for (;;) {
     /* The scheduler is a safepoint: the roots of the capability are in its
        records. */
