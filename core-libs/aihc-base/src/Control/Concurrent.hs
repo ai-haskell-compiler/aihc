@@ -41,12 +41,12 @@ import Control.Concurrent.Chan
 import Control.Concurrent.MVar
 import Control.Concurrent.QSem
 import Control.Concurrent.QSemN
-import Control.Exception.Base (SomeException, mask, try)
+import Control.Exception.Base (SomeException, mask, try, uninterruptibleMask_)
 import GHC.Conc.IO (threadDelay, threadWaitRead, threadWaitReadSTM, threadWaitWrite, threadWaitWriteSTM)
 import GHC.Conc.Sync (ThreadId (..), forkIO, getNumCapabilities, killThread, myThreadId, setNumCapabilities, threadCapability, throwTo, yield)
 import GHC.IO (IO (..), throwIO, unsafeUnmask)
 import GHC.IO.Unsafe (unsafePerformIO)
-import GHC.Internal.Base (Monad (..), ($))
+import GHC.Internal.Base (Monad (..), ($), (++))
 import GHC.Internal.Classes (Eq (..))
 import GHC.Internal.Control.Monad.Fail (MonadFail (..))
 import GHC.Internal.Data.Bool (Bool (..), otherwise)
@@ -127,29 +127,57 @@ isCurrentThreadBound = do
 -- | Run the action in a bound thread. A bound thread runs the action
 -- itself. Another thread runs the action in a new bound thread and waits
 -- for its result. An exception of the action goes to the caller.
+--
+-- The call always ends after the action. As in GHC, a caller that waits for
+-- a new thread takes no asynchronous exception before that, and the action
+-- does not get it. An action in the thread of the caller gets it.
 runInBoundThread :: IO a -> IO a
 runInBoundThread action
   | rtsSupportsBoundThreads = do
       bound <- isCurrentThreadBound
-      if bound then action else runInNewThread forkOS action
+      if bound
+        then action
+        else runInNewThread forkOS (\_ result -> uninterruptibleMask_ (takeMVar result)) action
   | otherwise = failNonThreaded
 
 -- | Run the action in an unbound thread. A thread that is not bound runs
 -- the action itself. A bound thread runs the action in a new thread and
 -- waits for its result. An exception of the action goes to the caller.
+--
+-- The call always ends after the action. As in GHC, an asynchronous
+-- exception of the caller goes to the action.
 runInUnboundThread :: IO a -> IO a
 runInUnboundThread action = do
   bound <- isCurrentThreadBound
-  if bound then runInNewThread forkIO action else action
+  if bound then runInNewThread forkIO (forwardExceptions []) action else action
 
 -- | Run the action in a thread of the fork function, and give its result.
-runInNewThread :: (IO () -> IO ThreadId) -> IO a -> IO a
-runInNewThread fork action = do
+-- The wait function must not end before the new thread writes the result.
+runInNewThread ::
+  (IO () -> IO ThreadId) ->
+  (ThreadId -> MVar (Either SomeException a) -> IO (Either SomeException a)) ->
+  IO a ->
+  IO a
+runInNewThread fork wait action = do
   result <- newEmptyMVar
   outcome <- mask $ \restore -> do
-    _ <- fork (try (restore action) >>= putMVar result)
-    takeMVar result
-  either (\exception -> throwIO (exception :: SomeException)) return outcome
+    child <- fork (try (restore action) >>= putMVar result)
+    wait child result
+  either throwIO return outcome
+
+-- | Wait for the result of a thread. Give each asynchronous exception of
+-- the caller to that thread, in the sequence of their arrival. The list has
+-- the exceptions that the thread did not take yet. A different exception can
+-- interrupt 'throwTo', and then the thread did not take the first one.
+forwardExceptions :: [SomeException] -> ThreadId -> MVar a -> IO a
+forwardExceptions [] child result =
+  try (takeMVar result)
+    >>= either (\exception -> forwardExceptions [exception] child result) return
+forwardExceptions pending@(exception : rest) child result =
+  try (throwTo child exception)
+    >>= either
+      (\next -> forwardExceptions (pending ++ [next]) child result)
+      (\_ -> forwardExceptions rest child result)
 
 -- | As in GHC, the error is an 'IOError'.
 failNonThreaded :: IO a

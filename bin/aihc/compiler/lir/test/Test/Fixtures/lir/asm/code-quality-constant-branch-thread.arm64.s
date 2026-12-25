@@ -2,8 +2,8 @@
 	.p2align 2
 _update:
 	ldr x8, [x23]
-	and x8, x8, #0x3
-	cbz x8, .Llir_0_1
+	tst x8, #0x3
+	b.eq .Llir_0_1
 .Llir_0_2:
 	stp x29, x30, [sp, #-16]!
 	mov x0, x23

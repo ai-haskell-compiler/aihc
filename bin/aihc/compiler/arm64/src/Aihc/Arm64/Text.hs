@@ -84,9 +84,9 @@ instruction code =
     ArmLdrGotPageOffset destination source target ->
       "ldr " <> reg destination <> ", [" <> reg source <> ", " <> T.unpack target <> "@GOTPAGEOFF]"
     ArmMov destination source -> "mov " <> reg destination <> ", " <> valueText source
-    ArmLdr register target -> "ldr " <> reg register <> ", " <> address target
+    ArmLdr register target -> access "ldr" "ldur" register target <> " " <> reg register <> ", " <> address target
     ArmLdrImmediate register literal -> "ldr " <> reg register <> ", =" <> hex literal
-    ArmStr register target -> "str " <> reg register <> ", " <> address target
+    ArmStr register target -> access "str" "stur" register target <> " " <> reg register <> ", " <> address target
     ArmLdp first second target -> "ldp " <> reg first <> ", " <> reg second <> ", " <> address target
     ArmStp first second target -> "stp " <> reg first <> ", " <> reg second <> ", " <> address target
     ArmAdd destination source operand -> arithmetic "add" destination source operand
@@ -160,10 +160,10 @@ instruction code =
     ArmUcvtf wide destination source -> "ucvtf " <> float' wide destination <> ", " <> reg source
     ArmFcvtzs wide destination source -> "fcvtzs " <> reg destination <> ", " <> float' wide source
     ArmFcvtzu wide destination source -> "fcvtzu " <> reg destination <> ", " <> float' wide source
-    ArmLdrb destination base offset -> narrow "ldrb" destination base offset
-    ArmLdrh destination base offset -> narrow "ldrh" destination base offset
-    ArmStrb source base offset -> narrow "strb" source base offset
-    ArmStrh source base offset -> narrow "strh" source base offset
+    ArmLdrb destination base offset -> narrow 1 "ldrb" "ldurb" destination base offset
+    ArmLdrh destination base offset -> narrow 2 "ldrh" "ldurh" destination base offset
+    ArmStrb source base offset -> narrow 1 "strb" "sturb" source base offset
+    ArmStrh source base offset -> narrow 2 "strh" "sturh" source base offset
     ArmAtomic op size acquire release source result base ->
       let name = case op of
             ArmSwp -> "swp"
@@ -197,8 +197,11 @@ instruction code =
       name <> " " <> float' wide destination <> ", " <> float' wide source
     binaryFloat name wide destination left right =
       name <> " " <> float' wide destination <> ", " <> float' wide left <> ", " <> float' wide right
-    narrow name register base offset =
-      name <> " " <> reg register <> ", [" <> reg base <> offsetText offset <> "]"
+    access scaled unscaled register target = case target of
+      Arm64Offset _ offset | unscaledOffset (if register == XZR || wordName register /= register then 8 else 4) offset -> unscaled
+      _ -> scaled
+    narrow size scaled unscaled register base offset =
+      (if unscaledOffset size offset then unscaled else scaled) <> " " <> reg register <> ", [" <> reg base <> offsetText offset <> "]"
 
 -- | The 32-bit name of a register, which the sign-extending instructions read.
 wordName :: Arm64Register -> Arm64Register

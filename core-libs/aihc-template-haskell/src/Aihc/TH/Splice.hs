@@ -188,9 +188,6 @@ data Request
   | -- | Give the source location of the splice. The reply is a 'Loc'
     -- value.
     Location
-  | -- | Give the root directory of the package of the splice. The reply
-    -- is a 'FilePath' value.
-    PackageRoot
   | -- | Find a name in the scope of the splice: a type constructor or a
     -- class ('True'), or a value ('False'). The name can have a module
     -- qualifier, as from @mkName@. The reply is a @Maybe Name@ value. A
@@ -403,14 +400,10 @@ instance Quasi Splice where
           Nothing -> do
             report True "The reply of the compiler to `location' is not valid."
             fail "Template Haskell failure"
-  qGetPackageRoot =
-    Splice $ do
-      reply <- sendRequest PackageRoot
-      case decodeValue reply of
-        Just root -> pure (root :: FilePath)
-        Nothing -> do
-          report True "The reply of the compiler to `getPackageRoot' is not valid."
-          fail "Template Haskell failure"
+  -- A splice starts in the root directory of its package. The answer has no
+  -- path of the build machine. Thus, a program that keeps it is the same in
+  -- each directory, and a splice with a sandbox can open it.
+  qGetPackageRoot = Splice (pure ".")
 
   qAddDependentFile path = Splice (void (sendRequest (AddDependentFile path)))
 

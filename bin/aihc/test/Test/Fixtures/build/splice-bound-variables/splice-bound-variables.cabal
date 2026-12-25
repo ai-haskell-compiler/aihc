@@ -1,0 +1,16 @@
+cabal-version: 3.0
+name: splice-bound-variables
+version: 0.1.0.0
+build-type: Simple
+
+-- A nested quote gets the value of a variable that the splice around it
+-- binds.
+executable splice-bound-variables
+  main-is: Main.hs
+  other-modules: Quotes
+  hs-source-dirs: app
+  build-depends:
+    base,
+    template-haskell,
+
+  default-language: Haskell2010

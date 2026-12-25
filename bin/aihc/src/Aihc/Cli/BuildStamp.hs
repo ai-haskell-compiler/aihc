@@ -48,6 +48,10 @@ module Aihc.Cli.BuildStamp
     stampFiles,
     stampExternalFiles,
     stampedPath,
+    storeEntryName,
+    UsedPackages,
+    usedPackages,
+    fileOfUsedPackage,
     bytesDigest,
     filesMatchStamps,
     rememberFileDigest,
@@ -64,15 +68,16 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
-import Data.List (isPrefixOf, sortOn)
+import Data.List (isPrefixOf, partition, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Ord (Down (..))
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Numeric (showHex)
 import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, renameFile)
-import System.FilePath (joinPath, splitDirectories, takeDirectory, (</>))
+import System.FilePath (joinPath, splitDirectories, takeDirectory, takeFileName, (</>))
 import System.Posix.Files (FileStatus, fileSize, getFileStatus, isRegularFile, modificationTimeHiRes)
 
 -- | The identity of an artifact file as the stamp saw it: where it is, its
@@ -213,6 +218,92 @@ stampRoot roots base =
 -- | The absolute path of a stamped file.
 stampedPath :: StampRoots -> FileStamp -> FilePath
 stampedPath roots stamp = stampRoot roots (fileStampBase stamp) </> T.unpack (fileStampPath stamp)
+
+-- | The directories of the packages that a build uses, as the paths of the
+-- stamps name them.
+data UsedPackages = UsedPackages
+  { -- | The name of the store entry of each @NAME-VERSION@. See
+    -- 'storeEntryName'.
+    usedStoreEntries :: !(Map.Map Text Text),
+    -- | The names of the used directories in the store or in its staging
+    -- directory. With one directory for the store and the build root, they
+    -- include the local packages.
+    usedStoreNames :: !(Set.Set Text),
+    -- | The canonical paths of the packages that are not in the store.
+    usedDirectories :: ![[FilePath]]
+  }
+
+-- | The number of digits of the fingerprint in the name of a store entry.
+storeEntryDigits :: Int
+storeEntryDigits = 16
+
+-- | The name of a store entry, from the @NAME-VERSION@ of the package and
+-- the fingerprint of the entry.
+storeEntryName :: Text -> Text -> Text
+storeEntryName package fingerprint = package <> "-" <> T.take storeEntryDigits fingerprint
+
+-- | The @NAME-VERSION@ in a name that 'storeEntryName' made.
+storeEntryPackage :: Text -> Text
+storeEntryPackage = T.dropEnd (storeEntryDigits + 1)
+
+-- | Make the 'UsedPackages' from the directories of the packages. A store
+-- entry has the same name in the staging directory and in the store.
+--
+-- The directories are those of one module provider. It has one directory for
+-- each @NAME-VERSION@, because the names in the interfaces have only the
+-- @NAME-VERSION@. Two builds can use two entries of one version, for example
+-- the build of a package and the build of its build tool. Then each build has
+-- its own provider.
+usedPackages :: StampRoots -> [FilePath] -> IO UsedPackages
+usedPackages roots directories = do
+  staging <- stampRootStaging roots >>= mapM canonicalizePath
+  -- Most packages have one parent directory: the store.
+  parents <- Map.traverseWithKey (\parent () -> canonicalizePath parent) (Map.fromList [(takeDirectory directory, ()) | directory <- directories])
+  let inStore directory = Just parent == staging || parent == stampRootStore roots
+        where
+          parent = canonicalParent directory
+      canonicalParent directory = parents Map.! takeDirectory directory
+      (stored, others) = partition inStore directories
+      entries = map (T.pack . takeFileName) stored
+  pure
+    UsedPackages
+      { usedStoreEntries = Map.fromList [(storeEntryPackage entry, entry) | entry <- entries],
+        usedStoreNames = Set.fromList entries,
+        usedDirectories = [splitDirectories (canonicalParent directory </> takeFileName directory) | directory <- others]
+      }
+
+-- | The stamp of a file of another package, for the packages that this
+-- build uses.
+--
+-- The store keeps the entry of a package when a build uses another entry of
+-- the same version, for example with another cabal flag. Thus a file that is
+-- still as the stamp recorded it can belong to a package that this build
+-- does not use.
+--
+-- The function gives the entry that this build uses for the @NAME-VERSION@
+-- of a store entry. Then the result names the file in that entry, with the
+-- size and the digest that the stamp recorded. The caller compares them with
+-- the file. The result is nothing when this build uses no such package.
+--
+-- The place of the file decides, not only the base of its stamp. The store can
+-- also be the directory of the other packages. Then a stamp names a store entry
+-- relative to 'BaseSiblings'.
+fileOfUsedPackage :: StampRoots -> UsedPackages -> FileStamp -> Maybe FileStamp
+fileOfUsedPackage roots used file =
+  case fileStampBase file of
+    BasePackage -> Just file
+    BaseStore -> storeFile
+    BaseSiblings | stampRootSiblings roots == stampRootStore roots -> storeFile
+    _
+      | any (`isPrefixOf` splitDirectories (stampedPath roots file)) (usedDirectories used) -> Just file
+      | otherwise -> Nothing
+  where
+    (entry, rest) = T.breakOn "/" (fileStampPath file)
+    storeFile
+      | entry `Set.member` usedStoreNames used = Just file
+      | otherwise = do
+          present <- Map.lookup (storeEntryPackage entry) (usedStoreEntries used)
+          pure file {fileStampBase = BaseStore, fileStampPath = present <> rest}
 
 -- | What the resolve phase of a unit was built from and produced.
 data ResolveStamp = ResolveStamp

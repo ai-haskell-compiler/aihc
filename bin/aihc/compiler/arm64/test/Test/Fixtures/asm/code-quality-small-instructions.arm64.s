@@ -68,6 +68,37 @@ _failure:
 	b .Llir_trap_0
 	.text
 	.p2align 2
+_unscaled_offsets:
+	ldur x8, [x19, #7]
+	ldur w9, [x19, #-3]
+	ldurh w10, [x19, #1]
+	ldurb w19, [x19, #-256]
+	stur x8, [x20, #-1]
+	stur w9, [x20, #255]
+	sturh w10, [x20, #-7]
+	sturb w19, [x20, #-2]
+	ret
+	.text
+	.p2align 2
+_outside_offsets:
+	add x17, x19, #257
+	ldr x0, [x17]
+	sub x17, x19, #257
+	ldr x1, [x17]
+	ret
+	.text
+	.p2align 2
+_mask_test:
+	tst x19, #0x7
+	b.ne .Llir_13_1
+.Llir_13_2:
+	mov x0, #0
+	ret
+.Llir_13_1:
+	mov x0, #1
+	ret
+	.text
+	.p2align 2
 .Llir_trap_0:
 	adrp x0, .Llir_trap_message_0@GOTPAGE
 	ldr x0, [x0, .Llir_trap_message_0@GOTPAGEOFF]
