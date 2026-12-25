@@ -1,0 +1,44 @@
+extensions:
+  - DuplicateRecordFields
+modules:
+  - |
+    {-# LANGUAGE DuplicateRecordFields #-}
+    module First where
+    data A = A { size :: A }
+  - |
+    {-# LANGUAGE DuplicateRecordFields #-}
+    module Second where
+    data B = B { size :: B }
+  - |
+    module Both (module First, module Second) where
+    import First
+    import Second
+  - |
+    module Use where
+    import Both (B(..))
+    f value = size value
+annotated:
+  - |
+    module Both (module First, module Second) where
+    import First
+    import Second
+  - |
+    {-# LANGUAGE DuplicateRecordFields #-}
+    module First where
+    data A = A { size :: A }
+         │   └─ v First  └─ t First
+         └─ t First
+  - |
+    {-# LANGUAGE DuplicateRecordFields #-}
+    module Second where
+    data B = B { size :: B }
+         │   └─ v Second └─ t Second
+         └─ t Second
+  - |
+    module Use where
+    import Both (B(..))
+    f value = size value
+    │ └─ v 0  │    └─ v 0
+    └─ v Use  └─ v Second
+status: pass
+reason: a module that exports two modules gives the fields of both when they have the same label

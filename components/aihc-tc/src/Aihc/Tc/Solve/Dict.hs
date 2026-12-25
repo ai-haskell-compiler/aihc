@@ -386,6 +386,7 @@ solveNormalizedDictWith kindContext visited givens ct
       withDictClass <- (className ==) <$> wiredTyConIdentity tcWiringWithDictTyCon
       hasFieldClass <- (`isHasFieldClass` className) <$> getWiring
       literalSort <- (`typeLitClassSort` className) <$> getWiring
+      typeableClass <- (`isTypeableClass` className) <$> getWiring
       givenEvidence <- givenDict (ctPred ct : visited) givens' className args'
       case givenEvidence of
         Just evidence -> do
@@ -398,9 +399,9 @@ solveNormalizedDictWith kindContext visited givens ct
           improved <- improveFromGivens givens' (ClassPred className args')
           if improved
             then mapM zonkType args' >>= \improvedArgs -> solveClass className improvedArgs givens'
-            else solveWithoutGiven className args' givens' coercibleClass withDictClass hasFieldClass literalSort
+            else solveWithoutGiven className args' givens' coercibleClass withDictClass hasFieldClass typeableClass literalSort
 
-    solveWithoutGiven className args' givens' coercibleClass withDictClass hasFieldClass literalSort =
+    solveWithoutGiven className args' givens' coercibleClass withDictClass hasFieldClass typeableClass literalSort =
       case (tyConName className, args') of
         (_, [constraintType, methodType]) | withDictClass -> tryWithDict className constraintType methodType
         (_, [left, right]) | coercibleClass -> do
@@ -423,7 +424,7 @@ solveNormalizedDictWith kindContext visited givens ct
               bindEvidence (ctEvVar ct) (EvCoercible className left right)
               pure DictSolved
             else pure (DictStuck ct)
-        ("Typeable", [ty]) -> do
+        (_, [ty]) | typeableClass -> do
           result <- solveThroughGivenEqualities (ctPred ct : visited) givens' className args'
           case result of
             DictSolved -> pure DictSolved
@@ -1221,7 +1222,7 @@ solveNormalizedDictWith kindContext visited givens ct
             _ -> pure Nothing
           case evidence of
             Just singleton -> do
-              origin <- maybe Nothing ciOrigin <$> lookupClassByName "Typeable"
+              origin <- maybe Nothing ciOrigin <$> lookupClass typeableTyCon
               -- "Type.Reflection.Literal" defines the helper. It can be in a
               -- package other than the class.
               helperPackages <- lookupTermPackages "Type.Reflection.Literal" helper
@@ -1244,7 +1245,7 @@ solveNormalizedDictWith kindContext visited givens ct
         -- and @data family Tok (arg :: Symbol) :: k@, has the kind 'Type'.
         Nothing
           | TcAppTy function argument <- ty -> do
-              classOrigin <- maybe Nothing ciOrigin <$> lookupClassByName "Typeable"
+              classOrigin <- maybe Nothing ciOrigin <$> lookupClass typeableTyCon
               functionKind <- tcTypeKind function >>= zonkKind
               let formal = case functionKind of
                     TcFunTy argumentKind _ -> Just argumentKind
@@ -1259,7 +1260,7 @@ solveNormalizedDictWith kindContext visited givens ct
                 _ -> pure (DictStuck ct)
         Nothing -> pure (DictStuck ct)
         Just rawArguments -> do
-          classOrigin <- maybe Nothing ciOrigin <$> lookupClassByName "Typeable"
+          classOrigin <- maybe Nothing ciOrigin <$> lookupClass typeableTyCon
           arguments <- kindedTypeableArguments ty rawArguments
           argumentEvidence <- mapM (typeableArgumentEvidence typeableTyCon classOrigin) arguments
           case sequence argumentEvidence of
@@ -2074,6 +2075,16 @@ typeLitClassSort wiring tyCon
         _ -> Nothing
   | otherwise = Nothing
 
+-- | True for the class @Typeable@ of the wiring. The module, name,
+-- namespace, and arity identify the class, as for 'isHasFieldClass'. A user
+-- class with the name @Typeable@ in a different module is not this class.
+isTypeableClass :: TcWiring -> TyCon -> Bool
+isTypeableClass wiring tyCon =
+  tyConName tyCon == "Typeable"
+    && tyConModuleName tyCon `elem` tcWiringTypeableClassModules wiring
+    && tyConNamespace tyCon == ResolutionNamespaceType
+    && tyConArity tyCon == 1
+
 isNatLiteral :: TyLit -> Bool
 isNatLiteral literal = case literal of
   TyLitNat {} -> True
@@ -2334,17 +2345,18 @@ matchTypeQuantified _ substitution (patternType, targetType)
 -- @Typeable a@ for the existential @a@, but @Typeable t0@ must wait until
 -- the enclosing scope solves the meta variable @t0@.
 splitTypeable :: Ct -> TcM (Maybe [Ct])
-splitTypeable ct =
+splitTypeable ct = do
+  wiring <- getWiring
   case ctPred ct of
     ClassPred className [ty]
-      | tyConName className == "Typeable" -> do
+      | isTypeableClass wiring className -> do
           zonked <- zonkType ty
           case typeableArguments zonked of
             Just arguments@(_ : _) -> do
               (constructor, kindArguments) <- typeableConstructor zonked
               kindWanteds <- mapM part kindArguments
               argumentWanteds <- mapM part arguments
-              classOrigin <- maybe Nothing ciOrigin <$> lookupClassByName "Typeable"
+              classOrigin <- maybe Nothing ciOrigin <$> lookupClass className
               bindEvidence
                 (ctEvVar ct)
                 ( EvTypeable

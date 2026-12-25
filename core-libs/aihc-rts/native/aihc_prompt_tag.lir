@@ -15,7 +15,7 @@ data @aihc_prompt_tag_info align 8 = {
   i8 @AIHC_FRAME_NONE,
   i8 @AIHC_NEEDS_EVAL_NONE,
   i8 @AIHC_OBJECT_NODE,
-  i16 0                   ; constructor_index
+  i16 @AIHC_INFO_NO_CONSTRUCTOR_INDEX ; constructor_index
 }
 
 export func @aihc_prompt_tag_new(%capability: ptr) -> ptr cc c {

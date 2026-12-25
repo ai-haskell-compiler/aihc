@@ -248,6 +248,7 @@ dataItem linkage = do
   name <- symbolName
   keyword "align"
   dataAlign <- natural
+  tag <- MP.option 0 (keyword "tag" *> natural)
   token "="
   fields <- MP.between (token "{") (token "}") (dataField `MP.sepBy` token ",")
   pure
@@ -256,6 +257,7 @@ dataItem linkage = do
         dataLinkage = linkage,
         dataMutable = mutable,
         dataAlignment = dataAlign,
+        dataTag = tag,
         dataFields = fields
       }
 

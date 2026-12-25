@@ -1,0 +1,46 @@
+extensions:
+  - PolyKinds
+  - RankNTypes
+  - RequiredTypeArguments
+  - ScopedTypeVariables
+  - TypeApplications
+  - AllowAmbiguousTypes
+modules:
+  - |
+    {-# LANGUAGE AllowAmbiguousTypes, PolyKinds, RankNTypes, RequiredTypeArguments, ScopedTypeVariables, TypeApplications #-}
+    module Test where
+    data U = U
+    class C a where c :: U
+    instance C U where c = U
+    f :: forall k. forall (a :: k) -> C a => U -> U
+    f a _ = c @a
+    g :: forall a -> C a => U
+    g a = f a U
+    h :: U
+    h = g (type U)
+annotated:
+  - |-
+    {-# LANGUAGE AllowAmbiguousTypes, PolyKinds, RankNTypes, RequiredTypeArguments, ScopedTypeVariables, TypeApplications #-}
+    module Test where
+    data U = U
+         │   └─ type: U
+         └─ type: Type
+    class C a where c :: U
+    └─ class methods: c ∷ ∀ k0 a. (C a) ⇒ U
+    instance C U where c = U
+    └─ $fCU ∷ () ⇒ C U └─ c ∷ U
+    f :: forall k. forall (a :: k) -> C a => U -> U
+    f a _ = c @a
+    │   │   └─ type: U; type-args: k, a; evidence: given C a
+    │   └─ type: U
+    └─ type: ∀ k a. (C a) ⇒ U → U
+    g :: forall a -> C a => U
+    g a = f a U
+    │     └─ type: U → U; type-args: k0, a; evidence: given C a
+    └─ type: ∀ k0 a. (C a) ⇒ U
+    h :: U
+    h = g (type U)
+    │   └─ type: U; type-args: Type, U; evidence: $fCU
+    └─ type: U
+status: pass
+reason: a call gives a required type argument as a type variable or as a type after the keyword type

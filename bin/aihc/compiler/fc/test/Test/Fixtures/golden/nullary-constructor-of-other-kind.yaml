@@ -1,0 +1,67 @@
+extensions:
+  - DataKinds
+  - GADTs
+  - PolyKinds
+  - RankNTypes
+  - TypeFamilies
+  - UndecidableInstances
+modules:
+  - |
+    {-# LANGUAGE DataKinds, GADTs, PolyKinds, RankNTypes, TypeFamilies, UndecidableInstances #-}
+    module Test where
+    import GHC.Types (Type)
+    type family Sing :: k -> Type
+    data SList (xs :: [k]) where
+      SNil :: SList '[]
+      SCons :: Sing x -> SList xs -> SList (x ': xs)
+    type instance Sing = SList
+    type family F (xs :: [a]) (y :: b) :: [b] where
+      F '[] y = '[y]
+    cons :: Sing (x :: b) -> Sing (xs :: [b]) -> SList (x ': xs)
+    cons = cons
+    f :: forall a b (xs :: [a]) (y :: b). SList xs -> Sing y -> Sing (F xs y)
+    f SNil y = cons y SNil
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.c: :: ∀(a : sType). a → t[] a → t[] a;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    2.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tSing (k : sType) :: k → sType @N {}
+
+  pub type 1.tSList (k : sType) (xs : t[] k) :: sType {
+    pub 1.cSNil :: ∀(k : sType) (xs : t[] k). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (xs ~ c[] k) (tSList k xs);
+    pub 1.cSCons :: ∀(k : sType) (xs : t[] k) (x : k) (xs{1} : t[] k). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (xs ~ c: k x xs{1}) (tSing k x → tSList k xs{1} → tSList k xs)
+  }
+
+  axiom 1.$ax$Sing (_ : sType) : tSing (t[] _) ~N tSList _
+
+  pub type 1.tF (a : sType) (b : sType) (xs : t[] a) (y : b) :: t[] b @N @N @N @N {}
+
+  axiom 1.$ax$F$17 (k0 : sType) (_ : sType) (y : k0) : tF _ k0 (c[] _) y ~N c: k0 y (c[] k0)
+
+  pub val 1.vcons :: ∀(b : sType) (x : b) (xs : t[] b). tSing b x → tSing (t[] b) xs → tSList b (c: b x xs)
+    = Λ(b : sType) (x : b) (xs : t[] b).
+      vcons @b @x @xs
+
+  pub val 1.vf :: ∀(a : sType) (b : sType) (xs : t[] a) (y : b). tSList a xs → tSing b y → tSing (t[] b) (tF a b xs y)
+    = Λ(a : sType) (b : sType) (xs : t[] a) (y : b). λ(x : tSList a xs) (y{1} : tSing b y).
+      let! cSNil ($co : xs ~ c[] a) = x;
+      (vcons @b @y @(c[] b) y{1} (cSNil @b @(c[] b) (coercion (refl (c[] b))))) ▷ sym (tycon-co tSing (refl (t[] b)) (tycon-co tF (refl a) (refl b) ($co) (refl y)))
+status: pass
+reason: 'A given equality for the empty list of one kind proves nothing about the empty list of a different kind. The kinds of the two lists stay different. singletons-base has such a function.'

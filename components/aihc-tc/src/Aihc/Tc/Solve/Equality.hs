@@ -20,7 +20,7 @@ import Aihc.Tc.Kind (kindedTyConAt, tcTypeKind, unifyKindsAt, zonkKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Congruence (allGivenEqualities, applyGivenSubst, proveFromEqualities)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, predicateArgumentPairs)
-import Aihc.Tc.Solve.Family (isFamilyHeadedApplication, isTypeFamilyApplication, isTypeFamilyTyCon, occursOutsideFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies, unsaturateFamilyApplication)
+import Aihc.Tc.Solve.Family (isFamilyHeadedApplication, isTypeFamilyApplication, isTypeFamilyTyCon, occursOutsideFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies, unsaturateFamilyApplication, waitsForReduction)
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Monad (replicateM, unless, zipWithM, zipWithM_, (<=<))
@@ -799,8 +799,9 @@ solveEqShapes ct t1 t2 = case (t1, t2) of
 solveTouchableEq :: Ct -> Unique -> TcType -> TcM EqResult
 solveTouchableEq ct u ty = do
   untouchable <- isUntouchableMeta u
+  waits <- waitsForReduction u ty
   if not untouchable
-    then solveMetaEq ct u ty
+    then if waits then pure (EqStuck ct) else solveMetaEq ct u ty
     else case ty of
       TcMetaTv other -> do
         otherUntouchable <- isUntouchableMeta other

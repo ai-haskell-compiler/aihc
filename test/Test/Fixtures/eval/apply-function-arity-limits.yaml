@@ -1,0 +1,65 @@
+modules:
+  - |
+    module Test where
+
+    import Prelude
+
+    six :: Int -> Int -> Int -> Int -> Int -> Int -> Int
+    six a b c d e f = a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f
+    {-# NOINLINE six #-}
+
+    seven :: Int -> Int -> Int -> Int -> Int -> Int -> Int -> Int
+    seven a b c d e f g = six a b c d e f + 7 * g
+    {-# NOINLINE seven #-}
+
+    eight :: Int -> Int -> Int -> Int -> Int -> Int -> Int -> Int -> Int
+    eight a b c d e f g h = seven a b c d e f g + 8 * h
+    {-# NOINLINE eight #-}
+
+    -- The function wants six arguments and gives a function.
+    sixThen :: Int -> Int -> Int -> Int -> Int -> Int -> Int -> Int
+    sixThen a b c d e f = if a > 0 then \g -> six a b c d e f + 100 * g else negate
+    {-# NOINLINE sixThen #-}
+
+    apply6 :: (Int -> Int -> Int -> Int -> Int -> Int -> r) -> r
+    apply6 f = f 1 2 3 4 5 6
+    {-# NOINLINE apply6 #-}
+
+    apply7 :: (Int -> Int -> Int -> Int -> Int -> Int -> Int -> r) -> r
+    apply7 f = f 1 2 3 4 5 6 7
+    {-# NOINLINE apply7 #-}
+
+    apply8 :: (Int -> Int -> Int -> Int -> Int -> Int -> Int -> Int -> r) -> r
+    apply8 f = f 1 2 3 4 5 6 7 8
+    {-# NOINLINE apply8 #-}
+
+    apply1 :: (Int -> r) -> r
+    apply1 f = f 1
+    {-# NOINLINE apply1 #-}
+
+    apply2 :: (Int -> Int -> r) -> r
+    apply2 f = f 1 2
+    {-# NOINLINE apply2 #-}
+
+    main :: IO ()
+    main = do
+      -- Exact calls.
+      print (apply6 six, apply7 seven, apply8 eight)
+      -- Partial applications.
+      print (apply2 six 3 4 5 6, apply2 seven 3 4 5 6 7, apply2 eight 3 4 5 6 7 8)
+      print (apply6 seven 7, apply6 eight 7 8, apply7 eight 8)
+      -- The partial application still wants seven arguments.
+      print (apply1 eight 2 3 4 5 6 7 8)
+      -- Too many arguments.
+      print (apply7 sixThen, apply2 sixThen 3 4 5 6 7)
+expression: main
+stdout: |
+  (91,140,204)
+  (91,140,204)
+  (140,204,204)
+  204
+  (791,791)
+output: |
+  ()
+status: pass
+reason: a pointer tag names a remaining arity of one to six, and a larger arity shares tag seven, so the application reads the info table

@@ -1,0 +1,68 @@
+extensions:
+  - TypeFamilies
+modules:
+  - |
+    {-# LANGUAGE TypeFamilies #-}
+    module Test where
+    class Ind sh where
+      type Ix sh
+      off :: sh -> Ix sh -> ()
+    newtype K tag = K ()
+    newtype CI tag = CI ()
+    instance Ind (K tag) where
+      type Ix (K tag) = CI tag
+      off (K len) = let f x = len in \(CI k) -> f k
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Tuple
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [2.c()] 2.tUnit :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.t$Dict$Ind (sh : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Ind (sh : sType) : t$Dict$Ind sh ~R sh → tIx sh → tUnit
+
+  pub type 1.tIx (sh : sType) :: sType @N {}
+
+  pub type 1.tK (tag : sType) :: sType {}
+
+  axiom 1.$ax$K (tag : sType) : tK tag ~R tUnit
+
+  pub type 1.tCI (tag : sType) :: sType {}
+
+  axiom 1.$ax$CI (tag : sType) : tCI tag ~R tUnit
+
+  axiom 1.$ax$Ix$K$tag (tag : sType) : tIx (tK tag) ~N tCI tag
+
+  pub val 1.voff :: ∀(sh : sType). t$Dict$Ind sh → sh → tIx sh → tUnit
+    = Λ(sh : sType). λ($dInd : t$Dict$Ind sh).
+      $dInd ▷ axiom-co $ax$Dict$Ind @sh
+
+  pub val 1.v$fIndKtag :: ∀(tag : sType). t$Dict$Ind (tK tag)
+    = Λ(tag : sType).
+      (v$fIndKtag$coff @tag) ▷ sym (axiom-co $ax$Dict$Ind @(tK tag))
+
+  val 1.v$fIndKtag$coff :: ∀(tag : sType). tK tag → tIx (tK tag) → tUnit
+    = Λ(tag : sType). λ(x : tK tag).
+      let len : tUnit =
+        x ▷ axiom-co $ax$K @tag;
+      let f : tUnit → tUnit =
+        λ(unused x{1} : tUnit).
+          len;
+      λ(x{1} : tCI tag).
+        f (x{1} ▷ axiom-co $ax$CI @tag)
+status: pass
+reason: 'A newtype pattern on a scrutinee whose type is a family application gets its type arguments from the pattern below the cast. Before the fix, comfort-array did not build.'

@@ -248,6 +248,7 @@ shareCoercion coercion =
     CoNth index inner -> CoNth index <$> shareCoercion inner
     CoLeft inner -> CoLeft <$> shareCoercion inner
     CoRight inner -> CoRight <$> shareCoercion inner
+    CoKind inner -> CoKind <$> shareCoercion inner
     CoTyConApp name arguments -> CoTyConApp <$> shareName name <*> mapM shareCoercion arguments
     CoAxiom name tys -> CoAxiom <$> shareName name <*> mapM shareType tys
 

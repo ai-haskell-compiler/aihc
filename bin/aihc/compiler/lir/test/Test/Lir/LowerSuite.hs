@@ -19,7 +19,7 @@ import Aihc.Grin (lowerGc, parseProgram, renderParseError, toCpsGrin)
 import Aihc.Json.Decode qualified as D
 import Aihc.Json.Value (Value)
 import Aihc.Lir.Lint (itemDataReferences, renderLintError, unreferencedDataErrors)
-import Aihc.Lir.Lower (LowerTarget, ModuleSettings (..), appleArm64Target, lowerModule, posixTarget64, wasip3Target)
+import Aihc.Lir.Lower (LowerTarget, ModuleSettings (..), amd64Target, appleArm64Target, lowerModule, posixTarget64, wasip3Target)
 import Aihc.Lir.Pretty (renderModule)
 import Aihc.Lir.Syntax (Module (..))
 import Aihc.Yaml (decodeYamlFile)
@@ -74,6 +74,7 @@ parseFixture =
       case targetName :: Text of
         "posix64" -> pure posixTarget64
         "apple-arm64" -> pure appleArm64Target
+        "linux-amd64" -> pure amd64Target
         "wasip3" -> pure wasip3Target
         _ -> fail ("Unknown Lir lowering target: " <> T.unpack targetName)
     LowerFixture

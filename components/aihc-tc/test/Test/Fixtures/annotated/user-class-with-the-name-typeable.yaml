@@ -1,0 +1,21 @@
+extensions: []
+modules:
+  - |
+    module Test where
+    import GHC.Types (Bool)
+    class Typeable a where
+      item :: a
+    f :: Bool
+    f = item
+annotated:
+  - |-
+    module Test where
+    import GHC.Types (Bool)
+    class Typeable a where
+    └─ class methods: item ∷ ∀ a. (Typeable a) ⇒ a
+      item :: a
+    f :: Bool
+    f = item
+        └─ error: unsolved constraint Typeable Bool
+status: pass
+reason: 'The solver makes the dictionary only for the class Typeable of the core libraries. A user class with that name needs an instance. Before the fix, open-witness did not build.'

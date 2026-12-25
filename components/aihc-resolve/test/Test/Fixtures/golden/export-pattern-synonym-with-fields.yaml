@@ -1,0 +1,31 @@
+extensions:
+  - PatternSynonyms
+  - RecordWildCards
+modules:
+  - |
+    {-# LANGUAGE PatternSynonyms, RecordWildCards #-}
+    module Lib (pattern P, size, name) where
+    pattern P { size, name } = (size, name)
+  - |
+    {-# LANGUAGE PatternSynonyms, RecordWildCards #-}
+    module Use where
+    import Lib
+    f P{..} = size name
+annotated:
+  - |
+    {-# LANGUAGE PatternSynonyms, RecordWildCards #-}
+    module Lib (pattern P, size, name) where
+    pattern P { size, name } = (size, name)
+            └─ v Lib            │     └─ v 1
+                                └─ v 0
+  - |
+    {-# LANGUAGE PatternSynonyms, RecordWildCards #-}
+    module Use where
+    import Lib
+    f P{..} = size name
+    │ └─ v 2  │    └─ v 3
+    │ └─ v 3  └─ v 2
+    │ └─ v Lib
+    └─ v Use
+status: pass
+reason: 'the fields that a module exports beside a record pattern synonym stay fields of the pattern synonym'
