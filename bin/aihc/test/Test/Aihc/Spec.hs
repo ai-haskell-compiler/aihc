@@ -195,7 +195,6 @@ tests =
                        testCase "keeps the dependency of a module that it imports with and without a SOURCE pragma" (test_buildBootAndNormalImport coreStore),
                        testCase "does the work of an imported function when a partial application is evaluated" (test_buildImportedPartialApplication coreStore),
                        testCase "gives the reexports of a sub-library to the other components of its package" (test_buildSubLibraryReexport coreStore),
-                       testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol coreStore),
                        testCase "starts each executable with the main module that its main-is file declares" (test_buildMainModule coreStore),
                        testCase "removes the literate markup with the unlit program of the component" (test_buildLiterateFilter coreStore),
                        testCase "gives no warning for the generated entry module" (test_buildEntryWarnings coreStore),
@@ -227,6 +226,7 @@ tests =
                          "splices"
                          [ testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices templateHaskellStore),
                            testCase "compiles and links the foreign source files that a splice adds" (test_buildSpliceForeignSource templateHaskellStore),
+                           testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol templateHaskellStore),
                            testCase "adds the declarations of addTopDecls to the top level of a module" (test_buildTopLevelDeclarations templateHaskellStore),
                            testCase "gives a splice its file from the package directory of a path that is not normal" (test_buildSpliceSourceFile templateHaskellStore),
                            testCase "runs a splice that calls a function of a different local package" (test_buildSpliceLocalPackage templateHaskellStore engineStore),
@@ -3194,17 +3194,24 @@ test_buildSubLibraryReexport getStore =
 -- @hourglass@ and @time-hourglass@ both define @hourglass_clock_calendar@.
 -- The link takes the C objects of a package from its archive, so the
 -- linker takes only one of the two definitions.
+--
+-- The image for a splice has each C object of the packages, but only the
+-- first of the two definitions.
 test_buildSharedCSymbol :: IO SeedStore -> Assertion
 test_buildSharedCSymbol getStore =
   withBuildPackageSandbox getStore "aihc-build-shared-c-symbol" $ \_ buildRoot options -> do
     fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/shared-c-symbol"
     workspace <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/workspace"
     let binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin"
-    outputs <- build options {buildInput = fixtureRoot, buildWorkspace = Just workspace}
+    outputs <-
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options {buildInput = fixtureRoot, buildWorkspace = Just workspace}
+        (withNativeSplices [(mkPackageName "shared-c-symbol", Nothing)])
     assertEqual "built executables" [binDirectory </> "shared-c-symbol"] outputs
     (status, stdout, stderr) <- readProcessWithExitCode (binDirectory </> "shared-c-symbol") [] ""
     assertEqual "shared-c-symbol exit status" ExitSuccess status
-    assertEqual "shared-c-symbol stdout" "14\n" stdout
+    assertEqual "shared-c-symbol stdout" "14\n14\n" stdout
     assertEqual "shared-c-symbol stderr" "" stderr
 
 -- | A component can name its own unlit program with @-pgmL@. GHC gives
