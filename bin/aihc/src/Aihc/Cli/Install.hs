@@ -5145,6 +5145,8 @@ sourceDependencies source =
       ]
     -- The names that the module imports only with a SOURCE pragma. The
     -- list of all imports also has each SOURCE import.
+    onlySourceImports ::
+      [Text] -> [(Maybe Text, Text)] -> Set.Set Text
     onlySourceImports sourceImports imports =
       Map.keysSet . Map.filter (<= 0) $
         Map.unionWith
