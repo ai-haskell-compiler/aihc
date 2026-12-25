@@ -5,6 +5,7 @@ module Test.Aihc.Spec (tests) where
 import Aihc.Capi (parseDependencyFile)
 import Aihc.Cli.ArtifactCache (locateTool, toolchainIdentity)
 import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildPlannedExecutable, buildWith, buildWithConfig)
+import Aihc.Cli.BuildStamp (fileOfUsedPackage, filesMatchStamps, newFileDigests, newStampRoots, stampExternalFiles, storeEntryName, usedPackages)
 import Aihc.Cli.BuildTool (withBuildTools)
 import Aihc.Cli.BuiltinTool (Hsc2hsSource (..))
 import Aihc.Cli.BuildCache (CacheSettings (..), CacheStatistics (..), CollectOptions (..), CollectReport (..), cacheStatistics, collectGarbage, defaultCacheRoot)
@@ -223,6 +224,7 @@ tests =
                        testCase "reuses the modules that import a store package of the same build" (test_buildReusesAfterStorePackage optimizedStore),
                        testCase "checks a module again when the set of visible instances changes, but not for a new import below" (test_buildVisibleFacts coreStore),
                        testCase "checks the interfaces of the store entry that the build uses" (test_buildOtherStoreEntry optimizedStore),
+                       testCase "finds the store entries when the store is also the build root" test_stampStoreIsBuildRoot,
                        testGroup "fuzz" (fuzzCommandTests coreStore),
                        testGroup
                          "splices"
@@ -4271,6 +4273,32 @@ test_buildOtherStoreEntry getStore =
     assertEqual "output with an entry that has other interfaces" ("7\n", 3) (otherOutput, otherEntries)
     (againOutput, againEntries, _) <- run []
     assertEqual "output with the first entry again" ("7\n", 3) (againOutput, againEntries)
+
+-- | With one directory for the store and the build root, the other packages of
+-- a local package are store entries and local packages. Before, the build found
+-- none of them, so it compiled each unit again that imports one of them. The
+-- names of the two local packages are shorter than the fingerprint of an entry.
+test_stampStoreIsBuildRoot :: Assertion
+test_stampStoreIsBuildRoot =
+  withSystemTempDirectory "aihc-stamp-roots" $ \store -> do
+    let first = T.unpack (storeEntryName "answer-1.0.0" "0123456789abcdef")
+        second = T.unpack (storeEntryName "answer-1.0.0" "fedcba9876543210")
+        interface name = store </> name </> "A.opt"
+    forM_ [(first, "one"), (second, "two"), ("low-1.0.0", "low"), ("mid-1.0.0", "mid")] $ \(name, contents) -> do
+      createDirectoryIfMissing True (store </> name)
+      writeFile (interface name) contents
+    createDirectoryIfMissing True (store </> "top-1.0.0")
+    let stampRoots = newFileDigests Nothing >>= newStampRoots (store </> "top-1.0.0") store [] store (pure Nothing) store
+        check names stamps = do
+          roots <- stampRoots
+          used <- usedPackages roots (map (store </>) names)
+          maybe (pure False) (filesMatchStamps roots) (mapM (fileOfUsedPackage roots used) stamps)
+    roots <- stampRoots
+    recorded <- stampExternalFiles roots (map interface [first, "low-1.0.0", "mid-1.0.0"])
+    check [first, "low-1.0.0", "mid-1.0.0"] recorded >>= assertBool "the packages of the stamps match"
+    check [second, "low-1.0.0", "mid-1.0.0"] recorded >>= assertBool "an entry with another interface does not match" . not
+    writeFile (interface second) "one"
+    check [second, "low-1.0.0", "mid-1.0.0"] recorded >>= assertBool "an entry with an equal interface matches"
 
 -- | The files below a directory.
 filesBelow :: FilePath -> IO [FilePath]

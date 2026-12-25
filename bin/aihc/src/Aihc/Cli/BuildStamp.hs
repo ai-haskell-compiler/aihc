@@ -71,6 +71,7 @@ import Data.Int (Int64)
 import Data.List (isPrefixOf, partition, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Ord (Down (..))
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -224,6 +225,10 @@ data UsedPackages = UsedPackages
   { -- | The name of the store entry of each @NAME-VERSION@. See
     -- 'storeEntryName'.
     usedStoreEntries :: !(Map.Map Text Text),
+    -- | The names of the used directories in the store or in its staging
+    -- directory. With one directory for the store and the build root, they
+    -- include the local packages.
+    usedStoreNames :: !(Set.Set Text),
     -- | The canonical paths of the packages that are not in the store.
     usedDirectories :: ![[FilePath]]
   }
@@ -258,10 +263,12 @@ usedPackages roots directories = do
         where
           parent = canonicalParent directory
       canonicalParent directory = parents Map.! takeDirectory directory
-      (entries, others) = partition inStore directories
+      (stored, others) = partition inStore directories
+      entries = map (T.pack . takeFileName) stored
   pure
     UsedPackages
-      { usedStoreEntries = Map.fromList [(storeEntryPackage entry, entry) | entry <- map (T.pack . takeFileName) entries],
+      { usedStoreEntries = Map.fromList [(storeEntryPackage entry, entry) | entry <- entries],
+        usedStoreNames = Set.fromList entries,
         usedDirectories = [splitDirectories (canonicalParent directory </> takeFileName directory) | directory <- others]
       }
 
@@ -277,18 +284,26 @@ usedPackages roots directories = do
 -- of a store entry. Then the result names the file in that entry, with the
 -- size and the digest that the stamp recorded. The caller compares them with
 -- the file. The result is nothing when this build uses no such package.
+--
+-- The place of the file decides, not only the base of its stamp. The store can
+-- also be the directory of the other packages. Then a stamp names a store entry
+-- relative to 'BaseSiblings'.
 fileOfUsedPackage :: StampRoots -> UsedPackages -> FileStamp -> Maybe FileStamp
 fileOfUsedPackage roots used file =
   case fileStampBase file of
     BasePackage -> Just file
-    BaseStore -> do
-      present <- Map.lookup (storeEntryPackage entry) (usedStoreEntries used)
-      pure (if present == entry then file else file {fileStampPath = present <> rest})
+    BaseStore -> storeFile
+    BaseSiblings | stampRootSiblings roots == stampRootStore roots -> storeFile
     _
       | any (`isPrefixOf` splitDirectories (stampedPath roots file)) (usedDirectories used) -> Just file
       | otherwise -> Nothing
   where
     (entry, rest) = T.breakOn "/" (fileStampPath file)
+    storeFile
+      | entry `Set.member` usedStoreNames used = Just file
+      | otherwise = do
+          present <- Map.lookup (storeEntryPackage entry) (usedStoreEntries used)
+          pure file {fileStampBase = BaseStore, fileStampPath = present <> rest}
 
 -- | What the resolve phase of a unit was built from and produced.
 data ResolveStamp = ResolveStamp
