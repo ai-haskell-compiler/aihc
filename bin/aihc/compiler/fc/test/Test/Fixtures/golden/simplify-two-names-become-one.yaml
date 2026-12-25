@@ -1,0 +1,61 @@
+extensions:
+- MagicHash
+modules:
+- |
+  module Test (f) where
+
+  import GHC.Prim ((+#))
+  import GHC.Types (Int (..))
+
+  data P = P Int
+
+  f :: Int -> Int -> Int
+  f v w =
+    let g = \q -> case q of
+          P b -> case v of
+            I# x -> case b of
+              I# y -> I# (x +# y)
+    in case w of
+         I# _ -> g (P v)
+passes:
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    +# = 2.v+# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  type 1.tP :: sType {
+    pub 1.cP :: tInt → tP
+  }
+
+  pub val 1.vf :: tInt → tInt → tInt
+    = λ(x : tInt) (y : tInt).
+      let! cI# (unused _pat : tInt#) = y;
+      let! cI# (x{1} : tInt#) = x;
+      cI# (prim +# x{1} x{1})
+status: pass
+reason: >-
+  The argument v takes the place of b, and the body of g has a case on v
+  already. The case on b is then a second case on v, in code that is
+  simplified already. It takes its field from the first one, so the function
+  takes v apart only one time.
