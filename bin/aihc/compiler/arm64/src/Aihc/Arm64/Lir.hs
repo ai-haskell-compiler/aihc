@@ -62,7 +62,7 @@ import Data.ByteString.Lazy qualified as BL
 import Data.Int (Int64)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -281,7 +281,7 @@ arm64Backend =
       nbFloatToVec = \ty register slot -> [arm64Instruction (ArmFmovToFloat (ty == F64) slot register)],
       nbJump = arm64Instruction . ArmB,
       nbCanFuseBitTest = True,
-      nbCanFuseMaskTest = const False,
+      nbCanFuseMaskTest = isJust . logicalImmediate 64,
       nbCanFuseFloatCompare = const True,
       nbConditionTest = \ctx fused condition ->
         let (setup, test) = conditionTest ctx fused condition
@@ -686,9 +686,9 @@ conditionTest ctx fused condition =
               signed = op `elem` [LtS, LeS, GtS, GeS]
               (extendLeft, leftRegister) = if signed then signExtendInto ty scratchLeft register else ([], register)
            in (loads <> extendLeft <> compareWith ctx ty signed leftRegister right, TestFlags (integerCondition op))
-    -- 'nbCanFuseMaskTest' accepts no mask, so the shared walk makes no such
-    -- test.
-    Just FusedMask {} -> error "Aihc.Arm64.Lir: a mask test reached the AArch64 backend"
+    Just (FusedMask op ty value mask) ->
+      let (loads, register) = operandIn' ctx 0 ty scratchLeft value
+       in (loads <> [arm64Instruction (ArmTst register (Arm64ImmediateValue mask))], TestFlags (integerCondition op))
     -- 'nbCanFuseLoadCompare' is off, so the shared walk makes no such test.
     Just FusedLoadCompare {} -> error "Aihc.Arm64.Lir: a load compare reached the AArch64 backend"
     Nothing ->
@@ -1188,18 +1188,21 @@ arm64AtomicRmw ctx op order ty dst value base offset =
 
 memoryOffset :: Integer -> Type -> Int64
 memoryOffset offset ty
-  | fitsScaled offset ty = fromInteger offset
+  | fitsOffset offset ty = fromInteger offset
   | otherwise = 0
 
-fitsScaled :: Integer -> Type -> Bool
-fitsScaled offset ty =
-  let size = toInteger (typeBytes ty)
-   in offset >= 0 && offset `mod` size == 0 && offset `div` size < 4096
+-- | One memory instruction holds the offset, in the scaled or the unscaled
+-- form.
+fitsOffset :: Integer -> Type -> Bool
+fitsOffset offset ty =
+  abs offset < 2 ^ (32 :: Int) && (scaledOffset size (fromInteger offset) || unscaledOffset size (fromInteger offset))
+  where
+    size = fromIntegral (typeBytes ty)
 
 effectiveAddress :: Ctx Arm64Register -> Operand -> Integer -> Type -> ([Arm64Statement], Arm64Register)
 effectiveAddress ctx base offset ty =
   let (loads, register) = operandIn' ctx 0 Ptr scratchRight base
-   in if fitsScaled offset ty
+   in if fitsOffset offset ty
         then (loads, register)
         else case addSubConstant 64 (offset `mod` 2 ^ (64 :: Int)) of
           Just (negated, value) -> (loads <> [arm64Instruction ((if negated then ArmSub else ArmAdd) scratchRight register (Arm64ImmediateValue value))], scratchRight)
@@ -1246,7 +1249,7 @@ cArgumentLayout = go 0 0 0 0
 -- | Access one scalar stack argument, including offsets outside the instruction range.
 cStackMemory :: (Type -> Arm64Register -> Arm64Register -> Int64 -> Arm64Statement) -> Type -> Arm64Register -> Int -> [Arm64Statement]
 cStackMemory operation ty register offset
-  | fitsScaled (toInteger offset) ty = [operation ty register SP (fromIntegral offset)]
+  | fitsOffset (toInteger offset) ty = [operation ty register SP (fromIntegral offset)]
   | otherwise = arm64StackAddr scratchRight offset <> [operation ty register scratchRight 0]
 
 cArgumentMoves :: Ctx Arm64Register -> Int -> Int -> [Type] -> [Operand] -> [Arm64Statement]

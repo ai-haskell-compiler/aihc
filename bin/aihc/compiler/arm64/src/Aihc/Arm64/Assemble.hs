@@ -12,6 +12,8 @@ module Aihc.Arm64.Assemble
     assembleMachO,
     addSubImmediate,
     logicalImmediate,
+    scaledOffset,
+    unscaledOffset,
     applyStatement,
     alignmentFill,
     arm64Align,
@@ -248,7 +250,7 @@ data Arm64Instruction
   | -- | @and xd, xn, #(2^k - 1)@ for @k@ from 1 to 63.
     ArmAndMask !Arm64Register !Arm64Register !Int
   | ArmCsel !Arm64Register !Arm64Register !Arm64Register !Arm64Condition
-  | -- | Byte and halfword loads and stores with an unsigned offset.
+  | -- | Byte and halfword loads and stores with an offset.
     ArmLdrb !Arm64Register !Arm64Register !Int64
   | ArmLdrh !Arm64Register !Arm64Register !Int64
   | ArmStrb !Arm64Register !Arm64Register !Int64
@@ -594,11 +596,28 @@ accessSizeField size =
 flag :: Bool -> Int -> Word32
 flag set bit = if set then 1 `shiftL` bit else 0
 
+-- | The offset field of @ldr@ and @str@ holds a multiple of the access size
+-- in bytes, from 0 to 4095 times the size.
+scaledOffset :: Int64 -> Int64 -> Bool
+scaledOffset size offset = offset >= 0 && offset `mod` size == 0 && offset `div` size < 4096
+
+-- | The offset field of @ldur@ and @stur@ holds a number of bytes. An access
+-- takes this form only when the scaled form cannot hold the offset.
+unscaledOffset :: Int64 -> Int64 -> Bool
+unscaledOffset size offset = not (scaledOffset size offset) && offset >= -256 && offset <= 255
+
+-- | The form and the offset field of an access. The argument is the opcode of
+-- the scaled form, which has bit 24. The unscaled form does not have it.
+offsetForm :: Word32 -> Int64 -> Int64 -> Word32
+offsetForm base size offset
+  | unscaledOffset size offset = (base .&. complement 0x01000000) .|. fromIntegral (offset .&. 0x1ff) `shiftL` 12
+  | otherwise = base .|. fromIntegral ((offset `div` size) .&. 0xfff) `shiftL` 10
+
 encodeNarrowLoadStore :: Word32 -> Int64 -> Arm64Register -> Arm64Register -> Int64 -> [Item]
 encodeNarrowLoadStore base scale value baseRegister offset =
   let rt = registerInfo value
       rn = registerInfo baseRegister
-   in words32 [base .|. fromIntegral ((offset `div` scale) .&. 0xfff) `shiftL` 10 .|. registerNumber rn `shiftL` 5 .|. registerNumber rt]
+   in words32 [offsetForm base scale offset .|. registerNumber rn `shiftL` 5 .|. registerNumber rt]
 
 encodeArithmeticShift :: Arm64Register -> Arm64Register -> Arm64Shift -> [Item]
 encodeArithmeticShift destination left right =
@@ -848,7 +867,7 @@ encodeLoadStore load value address =
             | registerWidth rt == 32 = 0xb9000000
             | load = 0xf9400000
             | otherwise = 0xf9000000
-       in words32 [base .|. fromIntegral ((offset `div` scale) .&. 0xfff) `shiftL` 10 .|. registerNumber rn `shiftL` 5 .|. registerNumber rt]
+       in words32 [offsetForm base scale offset .|. registerNumber rn `shiftL` 5 .|. registerNumber rt]
   where
     rt = registerInfo value
 

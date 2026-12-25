@@ -95,3 +95,37 @@ func @failure() {
 entry:
   trap "failure"
 }
+
+; One memory instruction holds an offset from -256 to 255 at each alignment.
+func @unscaled_offsets(%base: ptr, %other: ptr) {
+entry:
+  %double = load i64 [%base + 7] align 8
+  %word = load i32 [%base - 3] align 4
+  %half = load i16 [%base + 1] align 2
+  %byte = load i8 [%base - 256] align 1
+  store i64 %double, [%other - 1] align 8
+  store i32 %word, [%other + 255] align 4
+  store i16 %half, [%other - 7] align 2
+  store i8 %byte, [%other - 2] align 1
+  return
+}
+
+; An offset outside the two forms needs an address in a register.
+func @outside_offsets(%base: ptr) -> (i64, i64) {
+entry:
+  %above = load i64 [%base + 257] align 8
+  %below = load i64 [%base - 257] align 8
+  return %above, %below
+}
+
+; A test of more than one bit needs no register for the result of the mask.
+func @mask_test(%value: i64) -> i64 {
+entry:
+  %tag = and i64 %value, 7
+  %tagged = ne i64 %tag, 0
+  br %tagged, yes, no
+yes:
+  return 1
+no:
+  return 0
+}
