@@ -1050,8 +1050,8 @@ status: pass
 reason: <what the fixture pins>
 ```
 
-A fixture selects `posix64`, `apple-arm64`, or `wasip3` as its target.
-The target specifies word size, host kind, and C stack argument layout.
+A fixture selects `posix64`, `apple-arm64`, `linux-amd64`, or `wasip3` as its target.
+The target specifies word size, host kind, C stack argument layout, and pointer tags.
 There is no accept flag. A mismatch prints the expected module and the actual
 module. The `expected` block must contain the correct module.
 
