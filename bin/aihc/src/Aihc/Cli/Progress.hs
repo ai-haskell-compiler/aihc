@@ -25,7 +25,7 @@ import Control.DeepSeq (force)
 import Control.Exception (SomeException, evaluate, mask, throwIO, try)
 import Control.Monad (forever, unless, void)
 import Data.Foldable (fold)
-import Data.List (foldl', intercalate, sortOn)
+import Data.List (dropWhileEnd, foldl', intercalate, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing)
@@ -272,6 +272,12 @@ evaluateLog event =
     ProgressLogOnce message -> void (evaluate (force message))
     _ -> pure ()
 
+-- | The lines of a log message. A message of a splice or of a child process
+-- can have CRLF line ends. The live output clears the rest of each line
+-- after its text. After a carriage return, that erases the text.
+logLines :: String -> [String]
+logLines = map (dropWhileEnd (== '\r')) . lines
+
 plainLines :: ProgressState -> ProgressState -> ProgressEvent -> [String]
 plainLines before after event =
   case event of
@@ -283,8 +289,8 @@ plainLines before after event =
       | changed item,
         ItemDone _ elapsed <- itemState after item ->
           ["built  " <> renderProgressItem item <> " in " <> renderElapsed elapsed]
-    ProgressLog message -> lines message
-    ProgressLogOnce message | message `Set.notMember` stateLogged before -> lines message
+    ProgressLog message -> logLines message
+    ProgressLogOnce message | message `Set.notMember` stateLogged before -> logLines message
     _ -> []
   where
     changed = changedTo before after
@@ -436,8 +442,8 @@ liveLines color width before after event =
               <> renderProgressItem item
               <> sgr color dim ("  " <> intercalate "  " ([renderModules total | total > 0] <> [renderElapsed elapsed]))
           ]
-    ProgressLog message -> lines message
-    ProgressLogOnce message | message `Set.notMember` stateLogged before -> lines message
+    ProgressLog message -> logLines message
+    ProgressLogOnce message | message `Set.notMember` stateLogged before -> logLines message
     _ -> []
 
 -- | Lay the names out in rows of the width, indented by two columns.

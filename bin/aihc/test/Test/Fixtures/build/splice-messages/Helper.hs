@@ -9,5 +9,5 @@ import Language.Haskell.TH (Exp, Q, integerL, litE, reportWarning, runIO)
 answer :: Q Exp
 answer = do
   reportWarning "the splice reports a warning"
-  runIO (putStrLn "the splice writes to its output")
+  runIO (putStrLn "the splice writes to its output\r")
   litE (integerL 42)
