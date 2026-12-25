@@ -146,8 +146,7 @@ interfacePartIndex (InterfaceDigests fileDigest parts) =
     }
   where
     partsBy isFact =
-      MonoidMap.fromListWith
-        (<>)
+      MonoidMap.fromList
         [ (moduleName, MonoidMap.fromSet (const (IntSet.singleton number)) names)
         | (number, PartDigest (Just values) fact _) <- numbered,
           fact == isFact,
