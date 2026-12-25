@@ -128,8 +128,9 @@ isCurrentThreadBound = do
 -- itself. Another thread runs the action in a new bound thread and waits
 -- for its result. An exception of the action goes to the caller.
 --
--- The call always ends after the action. As in GHC, the caller takes no
--- asynchronous exception before that, and the action does not get it.
+-- The call always ends after the action. As in GHC, a caller that waits for
+-- a new thread takes no asynchronous exception before that, and the action
+-- does not get it. An action in the thread of the caller gets it.
 runInBoundThread :: IO a -> IO a
 runInBoundThread action
   | rtsSupportsBoundThreads = do
