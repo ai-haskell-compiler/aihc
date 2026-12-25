@@ -1,0 +1,50 @@
+extensions:
+  - PolyKinds
+  - DataKinds
+  - TypeFamilies
+  - TypeApplications
+  - StandaloneKindSignatures
+  - TypeOperators
+modules:
+  - |
+    {-# LANGUAGE PolyKinds, DataKinds, TypeFamilies, TypeApplications, StandaloneKindSignatures, TypeOperators #-}
+    module Test where
+    import GHC.Types (Type)
+    data TyFun :: Type -> Type -> Type
+    type a ~> b = TyFun a b -> Type
+    type family Apply (f :: a ~> b) (x :: a) :: b
+    type Fm :: (a ~> b) -> f a -> f b
+    type family Fm (x :: a ~> b) (y :: f a) :: f b
+    data FmSym1 (x :: a ~> b) :: f a ~> f b
+    type instance Apply @(f a) @(f b) (FmSym1 x) y = Fm x y
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tTyFun ($parameter : sType) ($parameter{1} : sType) :: sType {}
+
+  pub type 1.s~> (a : sType) (b : sType) :: sType =
+    tTyFun a b → sType
+
+  pub type 1.tApply (a : sType) (b : sType) (f : tTyFun a b → sType) (x : a) :: b @N @N @N @N {}
+
+  pub type 1.tFm (a : sType) (b : sType) (f : sType → sType) (x : tTyFun a b → sType) (y : f a) :: f b @N @N @N @N @N {}
+
+  pub type 1.tFmSym1 (a : sType) (b : sType) (f : sType → sType) (x : tTyFun a b → sType) ($parameter : tTyFun (f a) (f b)) :: sType {}
+
+  axiom 1.$ax$Apply$f$a$f$b$FmSym1$x$y (f : sType → sType) (a : sType) (b : sType) (x : tTyFun a b → sType) (y : f a) : tApply (f a) (f b) (tFmSym1 a b f x) y ~N tFm a b f x y
+status: pass
+reason: 'The variable f in a kind argument has the kind Type -> Type. Before the fix, its kind stayed a free variable, and singletons-base did not build.'

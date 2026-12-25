@@ -676,7 +676,13 @@ predKindedTyConKinds predicate =
 -- | Quantify implicit kind variables before the signature enters the environment.
 generalizeSignatureKinds :: CheckedSig -> TcM CheckedSig
 generalizeSignatureKinds signature = do
-  let Scheme inferred specified predicates body = checkedSigScheme signature
+  scheme <- generalizeSchemeKinds (checkedSigPartial signature) (checkedSigScheme signature)
+  pure signature {checkedSigScheme = scheme}
+
+-- | Quantify the open kind variables of the scheme of a signature. The flag
+-- says whether the signature has a wildcard.
+generalizeSchemeKinds :: Bool -> TypeScheme -> TcM TypeScheme
+generalizeSchemeKinds partial scheme@(Scheme inferred specified predicates body) = do
   -- A top-level signature is complete after its check, as an instance
   -- head is.
   generalizeKindMetas AllKindMetas (inferred <> specified)
@@ -690,21 +696,21 @@ generalizeSignatureKinds signature = do
   -- _@, the binding gives the kind arguments of @AbsSyn@. Each open type
   -- meta-variable of a signature is a wildcard.
   wildcardKinds <-
-    if checkedSigPartial signature
+    if partial
       then reachableMetaVars (collectMetaVars openBody <> concatMap predMetaVars openPredicates)
       else pure []
   constructorKindVariables <- generalizeMetasOfKinds wildcardKinds AllKindMetas constructorKinds
   -- A wildcard kind also stays open in the final step.
   Scheme inferred' specified' predicates' body' <-
-    if checkedSigPartial signature
-      then defaultPartialSchemeKinds (checkedSigScheme signature)
+    if partial
+      then defaultPartialSchemeKinds scheme
       else do
         inferred' <- mapM defaultTyVarKinds inferred
         specified' <- mapM defaultTyVarKinds specified
         body' <- zonkType body
         predicates' <- mapM defaultPredKinds predicates
         pure (Scheme inferred' specified' predicates' body')
-  pure signature {checkedSigScheme = withInventedKindVariables (Scheme (constructorKindVariables <> inferred') specified' predicates' body')}
+  pure (withInventedKindVariables (Scheme (constructorKindVariables <> inferred') specified' predicates' body'))
 
 registerCheckedSig :: Entity -> CheckedSig -> TcM ()
 registerCheckedSig key sig = do
@@ -1025,6 +1031,12 @@ componentTyConKeys initialKeys = do
 -- signature for @Is@, and @class Rep r where get :: Sub r@ with @class Rep
 -- r => Is r a@, the kind of @Sub@ is general before @Rep@ uses it. The
 -- headers of all the groups of such a component come before the groups.
+--
+-- A class whose head gives a kind without variables to each parameter is
+-- the same. In @class F (f :: Type -> Type) where { type P f :: f k ->
+-- Type; with :: P f a -> (Pure f a => r) -> r }@ and @class Pure f a where
+-- pure' :: P f a@, the kind of @a@ is @f k@ for the @f@ of @Pure@. If the
+-- method of @F@ came first, it would be @f k@ for the @f@ of @F@.
 structuralDeclComponents :: Map GlobalName (BinderHead UnqualifiedName) -> [((Text, Text), Decl)] -> [[[((Text, Text), Decl)]]]
 structuralDeclComponents associatedClasses declarations = map flatten (stronglyConnCompR nodes)
   where
@@ -1059,19 +1071,23 @@ structuralDeclComponents associatedClasses declarations = map flatten (stronglyC
       ]
     flatten (AcyclicSCC (declaration, _, _)) = [[declaration]]
     flatten (CyclicSCC group)
-      | any (\(_, index, _) -> index `Set.member` signedClasses) group =
+      | any (\(_, index, _) -> index `Set.member` kindedClasses) group =
           [ [declaration | (declaration, _, _) <- flattenSCC component]
-          | component <- stronglyConnCompR [(declaration, index, filter (`Set.notMember` signedClasses) owned) | (declaration, index, owned) <- group]
+          | component <- stronglyConnCompR [(declaration, index, filter (`Set.notMember` kindedClasses) owned) | (declaration, index, owned) <- group]
           ]
       | otherwise = [[declaration | (declaration, _, _) <- group]]
-    -- The class declarations that have a standalone kind signature.
-    signedClasses =
+    -- The class declarations that have a standalone kind signature or a
+    -- complete kind in the head.
+    kindedClasses =
       Set.fromList
         [ index
         | (index, (_, declaration)) <- numbered,
-          DeclClass {} <- [peelDeclSourceSpan declaration],
-          any (`Map.member` signatures) (declarationTypeKeys declaration)
+          DeclClass classDecl <- [peelDeclSourceSpan declaration],
+          any (`Map.member` signatures) (declarationTypeKeys declaration) || headGivesKind (classDeclHead classDecl)
         ]
+    headGivesKind classHead =
+      let params = binderHeadParams classHead
+       in not (null params) && all (maybe False (null . freeTypeVars) . tyVarBinderKind) params
 
 -- | The type declarations of a component in the order of their headers.
 --
@@ -3374,7 +3390,11 @@ instanceMethodScope instanceScope signatures name givens (ForAll _ predicates ex
   case Map.lookup name signatures of
     Nothing -> pure Map.empty
     Just signature -> do
-      scheme <- withImpliedScopedTyVars instanceScope (sigToScheme signature)
+      -- The signature is complete, thus its open kinds are kind variables.
+      -- The body must not solve them. With an open kind @k@ of @bs@, the
+      -- kind check of a match on @bs ~ '[]@ is not complete, and @Fmap ff
+      -- bs@ does not reduce.
+      scheme <- generalizeSchemeKinds False =<< withImpliedScopedTyVars instanceScope (sigToScheme signature)
       let ForAll variables signaturePredicates signatureType = scheme
       withScopedTyVars (scopedSigTyVars (explicitForallNames signature) variables) $ do
         (arguments, result, arityMatches, arityCts) <- splitMatchType signatureType matches
@@ -6115,12 +6135,15 @@ instantiateAssociatedDefault (packageName, moduleName') dictName classTyVars ins
       | (TcTyVar tyVar, Just ty) <- zip defaultArguments (map (associatedClassArgument headTys) (atiClassParams info))
       ]
   let kindSubstitution = fromMaybe Map.empty (matchTypes (map fst headKinds) (map snd headKinds))
-  args <- zipWithM (argumentType headTys kindSubstitution) (map Just defaultArguments <> repeat Nothing) (atiClassParams info)
-  -- The default equation can name a class parameter that is only a kind
-  -- of the family, as @m@ in @type R x = RDef \@m x@ (see
-  -- 'registerAssociatedTypeFamily'). The instance gives it its head type.
-  let classSubstitution = Map.fromList [(tvUnique tyVar, ty) | (tyVar, ty) <- zip classTyVars headTys]
-      substitution =
+      -- The default equation can name a class parameter that is only a kind
+      -- of the family, as @m@ in @type R x = RDef \@m x@ (see
+      -- 'registerAssociatedTypeFamily'). The instance gives it its head
+      -- type. The kind of a parameter of the family can also name it, as
+      -- in @class C a where type N (x :: a)@.
+      classSubstitution = Map.fromList [(tvUnique tyVar, ty) | (tyVar, ty) <- zip classTyVars headTys]
+      parameterKinds = kindSubstitution <> classSubstitution
+  args <- zipWithM (argumentType headTys parameterKinds) (map Just defaultArguments <> repeat Nothing) (atiClassParams info)
+  let substitution =
         kindSubstitution
           <> Map.fromList [(tvUnique tyVar, arg) | (TcTyVar tyVar, arg) <- zip defaultArguments args]
           <> classSubstitution
@@ -6157,13 +6180,13 @@ instantiateAssociatedDefault (packageName, moduleName') dictName classTyVars ins
   where
     -- A parameter that is not a class parameter gets a fresh variable of
     -- the kind the default equation gives it.
-    argumentType headTys kindSubstitution defaultArgument maybeIndex =
+    argumentType headTys parameterKinds defaultArgument maybeIndex =
       case associatedClassArgument headTys maybeIndex of
         Just ty -> pure ty
         Nothing -> do
           rawTyVar <- freshSkolemTv "a"
           kind <- case defaultArgument of
-            Just (TcTyVar tyVar) -> pure (applySubst kindSubstitution (tvKind tyVar))
+            Just (TcTyVar tyVar) -> pure (applySubst parameterKinds (tvKind tyVar))
             _ -> freshKindMeta
           pure (TcTyVar (setTyVarKind kind rawTyVar))
 
