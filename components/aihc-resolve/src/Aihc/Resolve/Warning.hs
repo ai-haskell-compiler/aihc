@@ -247,7 +247,7 @@ unusedBindingWarnings flag total roots decls =
     grow seen [] = seen
     grow seen (entity : rest)
       | Set.member entity seen = grow seen rest
-      | otherwise = grow (Set.insert entity seen) (map fst (MonoidMap.toList uses) <> rest)
+      | otherwise = grow (Set.insert entity seen) (MonoidMap.foldrWithKey' (\used _ -> (used :)) rest uses)
       where
         uses = MonoidMap.get entity ownerUses
 
