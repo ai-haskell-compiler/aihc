@@ -115,8 +115,7 @@ interfaceDigests fileDigest program =
 -- | The top-level names of a set as 'ReachedValues'.
 reachedValues :: Set Fc.Name -> ReachedValues
 reachedValues names =
-  MonoidMap.fromListWith
-    (<>)
+  MonoidMap.fromList
     [ (moduleName, Set.singleton (Fc.nameText name))
     | name <- Set.toList names,
       Fc.OriginTop _ moduleName <- [Fc.nameOrigin name]
