@@ -404,7 +404,7 @@ programTargets kind config lookupPlan rootPlan origin buildRoot output selection
       collect = case kind of
         ProgramExecutable -> HackageCabal.collectExecutablesIn
         ProgramTestSuite -> HackageCabal.collectTestSuitesIn
-  buildable <- collect (planBuildContext platform rootPlan) gpd root
+  buildable <- collect (progressReport (compileProgress config) . ProgressLog) (planBuildContext platform rootPlan) gpd root
   -- A package without a test suite has nothing to test, and the command
   -- that tests a project passes over it.
   when (null buildable && kind == ProgramExecutable) $

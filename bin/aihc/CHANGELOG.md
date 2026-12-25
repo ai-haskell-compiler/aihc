@@ -1,9 +1,64 @@
 # Changelog for aihc
 
-## Unreleased
+## 1.3.0
 
+New features:
+
+- Accept a required type argument at a call, also when the function comes from a different module.
+- Accept a type abstraction in the equations of a function, for example `poly @t x = x :: t`.
 - Add the warning `required-boot-file`.
   It shows where a program needs a `.hs-boot` file because the boot file and its module are different.
+- Add the option `--allow-hidden-names` to the prototype command `aihc flatten`.
+- Add patches for the Hackage releases `thread-utils-context-0.4.1.1` and `text-show-instances-3.9.11`.
+
+Corrections of the compiler:
+
+- Accept a record update that needs the type equality of a GADT match.
+  Before, `parun` did not compile.
+- Reduce the type-level arithmetic of `GHC.TypeLits` and `GHC.TypeNats` in the field of a `newtype`.
+  Before, `lsp-types` did not compile. Release 1.0.2 did not have this defect.
+- Correct many defects of kinds, type families, and local types.
+  Most of them come from packages on Hackage, for example `eq`, `eliminators`, `beam-postgres`, `lapack`, and `pg-schema`.
+- Export the fields of a record pattern synonym.
+  Before, `hlint` did not compile.
+- Reject some incorrect programs that the type checker accepted before.
+  An example is a constructor pattern at the top level that gives a variable an existential type.
+- Correct defects of the variables in Template Haskell quotes.
+- Compile a package again when the interfaces of its dependency change with a Cabal flag.
+  Before, a build could link old code of the dependency.
+- Link a splice when two packages define the same C symbol.
+- Find a `.hs-boot` file beside a source file that has a preprocessor.
+- Write a correct ELF object when the object has no relocations.
+- Do not show old status lines above the live progress of a build.
+  Before, the warnings and the output of Template Haskell splices went directly to the terminal.
+  The warnings of the remote build cache, of `ssh`, and of the builds of build tools did the same.
+  Now, these lines stay above the progress, and you can read them.
+  This includes lines that end with CRLF.
+
+Corrections of the libraries and the runtime:
+
+- Make `casIntArray#` and the `fetch*IntArray#` operations atomic.
+  Before, a program with more than one capability could lose a write.
+- Do not lose a unit of `QSem` or `QSemN` when a thread gets two asynchronous exceptions.
+- Wait for the action in `runInBoundThread` and `runInUnboundThread` when the caller gets an asynchronous exception.
+- Release a thread that ended on an idle capability.
+  Before, its finalizers did not run.
+- Give the correct result of `reallyUnsafePtrEquality#` for a value from `unsafeCoerce#`.
+- Give the output of `pprint` the same layout as GHC.
+- Give the relative path `.` as the result of `getPackageRoot`.
+  Before, the result was an absolute path of the build machine.
+- Add the missing functions of `Control.Exception.Backtrace` and the C function `debugBelch2`.
+
+Compile time and program speed:
+
+- Use pointer tags on macOS, as on Linux AMD64.
+- Decrease the compile time of modules with long `do` blocks or many type family equations.
+- Make fewer requests to a remote build cache in an S3 bucket.
+  The cache has a new layout. Thus, the first build with this release does not find the old entries.
+
+Libraries:
+
+- Use `aihc-resolve` 0.6.0 and `aihc-tc` 0.7.0.
 
 ## 1.2.0
 

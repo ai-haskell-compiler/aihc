@@ -1,14 +1,8 @@
--- | The 'IsString' class and functions on strings.
+-- | This module re-exports "GHC.Internal.Data.String". The code has the module name of
+-- GHC's @ghc-internal@, so a later change can move it to @aihc-internal@.
 module Data.String
-  ( String,
-    IsString (..),
-    lines,
-    words,
-    unlines,
-    unwords,
+  ( module GHC.Internal.Data.String,
   )
 where
 
-import GHC.Internal.Base (String)
-import GHC.Internal.Data.OldList (lines, unlines, unwords, words)
-import GHC.Prim.String (IsString (..))
+import GHC.Internal.Data.String

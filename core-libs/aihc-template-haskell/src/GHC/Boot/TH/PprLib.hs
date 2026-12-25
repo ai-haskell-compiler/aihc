@@ -75,7 +75,7 @@ import GHC.Boot.TH.Syntax
     Uniq,
     showName',
   )
-import Text.PrettyPrint qualified as HPJ
+import GHC.Boot.TH.Layout qualified as HPJ
 import Prelude hiding ((<>))
 
 infixl 6 <>
@@ -275,6 +275,9 @@ data NameFlavour
   | NameU Int#                  -- A unique local name
 -}
 
+-- | Give the document inside. In GHC this is the type of the package @pretty@.
+-- Here it is the type of "GHC.Boot.TH.Layout", so a program cannot use it
+-- with @pretty@.
 to_HPJ_Doc :: Doc -> HPJ.Doc
 to_HPJ_Doc d = fst $ runPprM d (Map.empty, 0)
 

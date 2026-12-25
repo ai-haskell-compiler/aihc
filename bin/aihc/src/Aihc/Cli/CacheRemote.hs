@@ -43,6 +43,7 @@ where
 import Aihc.Cli.CacheHttp (cacheHttpRequest)
 import Aihc.Cli.SecondTry (RequestFailure (..), SecondTries, requestOutcome, withSecondTry)
 import Aihc.Hackage.Url (hideUrlCredentials)
+import Aihc.Native.ChildOutput (forwardLines)
 import Control.Concurrent (threadDelay)
 import Codec.Compression.Zstd qualified as Zstd
 import Control.Concurrent.MVar (newMVar, withMVar)
@@ -94,13 +95,14 @@ data StoreOperations = StoreOperations
 -- | Open the remote store of a URL. The first argument is the public URL
 -- of an S3 bucket, if there is one. The other stores do not use it. A
 -- request to an HTTP or S3 server can have a second try. See
--- 'withSecondTry'.
-openRemote :: SecondTries -> Maybe String -> String -> IO Remote
-openRemote tries publicUrl url
+-- 'withSecondTry'. The function gets each line that the command @ssh@
+-- writes to its standard error.
+openRemote :: (String -> IO ()) -> SecondTries -> Maybe String -> String -> IO Remote
+openRemote warn tries publicUrl url
   | Just path <- stripScheme "file://" url = pure (directoryRemote (dropTrailingSlash path <> "/" <> layoutName))
   | "http://" `isPrefixOf` url || "https://" `isPrefixOf` url = httpRemote tries url
   | Just rest <- stripScheme "s3://" url = s3Remote tries url publicUrl rest
-  | Just rest <- stripScheme "ssh://" url = sshRemote url rest
+  | Just rest <- stripScheme "ssh://" url = sshRemote warn url rest
   | otherwise = ioError (userError ("unknown build cache URL: " <> hideUrlCredentials url <> ": use file://, http://, https://, s3://, or ssh://"))
   where
     stripScheme scheme value = if scheme `isPrefixOf` value then Just (drop (length scheme) value) else Nothing
@@ -397,8 +399,8 @@ hexString = concatMap hex . BS.unpack
 -- blobs of an older client. The command can be a
 -- different one through @AIHC_CACHE_SSH_COMMAND@, for example a full path
 -- of @aihc@.
-sshRemote :: String -> String -> IO Remote
-sshRemote url rest = do
+sshRemote :: (String -> IO ()) -> String -> String -> IO Remote
+sshRemote warn url rest = do
   let (authority, path) = break (== '/') rest
       (host, port) = break (== ':') authority
   when (null host || null path) $ ioError (userError ("give a host and a path in " <> hideUrlCredentials url))
@@ -410,7 +412,8 @@ sshRemote url rest = do
         ["-o", "BatchMode=yes"]
           <> (if null port then [] else ["-p", drop 1 port])
           <> [host, "--", command, "cache", "serve", "--stdio", "--dir", dropTrailingSlash path <> "/" <> layoutName]
-  (Just input, Just output, _, process) <- createProcess (proc "ssh" arguments) {std_in = CreatePipe, std_out = CreatePipe, std_err = Inherit}
+  (Just input, Just output, Just errors, process) <- createProcess (proc "ssh" arguments) {std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe}
+  waitErrors <- forwardLines warn errors
   remote <- streamRemote (hideUrlCredentials url) output input
   pure
     remote
@@ -419,7 +422,7 @@ sshRemote url rest = do
           _ <- try (hClose input) :: IO (Either SomeException ())
           _ <- try (terminateProcess process) :: IO (Either SomeException ())
           _ <- waitForProcess process
-          pure ()
+          waitErrors
       }
 
 -- | A store at the other end of two streams: the first one gives the

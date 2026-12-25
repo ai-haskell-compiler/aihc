@@ -1,6 +1,6 @@
 cabal-version: 3.8
 name: aihc
-version: 1.2.0
+version: 1.3.0
 build-type: Simple
 license: Unlicense
 license-file: LICENSE
@@ -99,6 +99,8 @@ extra-source-files:
   test/Test/Fixtures/build/splice-local-package/quoter/src/Quoter/Number.hs
   test/Test/Fixtures/build/splice-local-package/user/app/Main.hs
   test/Test/Fixtures/build/splice-local-package/user/user.cabal
+  test/Test/Fixtures/build/splice-messages/Helper.hs
+  test/Test/Fixtures/build/splice-messages/Main.hs
   test/Test/Fixtures/build/splice-own-library/app/Main.hs
   test/Test/Fixtures/build/splice-own-library/splice-own-library.cabal
   test/Test/Fixtures/build/splice-own-library/src/Answer.hs
@@ -263,6 +265,11 @@ library
     Aihc.Cli.Fuzz
     Aihc.Cli.Hackage
     Aihc.Cli.Install
+    Aihc.Cli.Install.Backend
+    Aihc.Cli.Install.Source
+    Aihc.Cli.Install.Tools
+    Aihc.Cli.Install.Types
+    Aihc.Cli.Install.Units
     Aihc.Cli.InterfaceReach
     Aihc.Cli.LineEdit
     Aihc.Cli.Link
@@ -369,6 +376,7 @@ library
     Aihc.Lir.Syntax
     Aihc.Llvm.Lir
     Aihc.Native
+    Aihc.Native.ChildOutput
     Aihc.Native.Load
     Aihc.Prim.Wiring
     Aihc.Th.Convert
@@ -438,8 +446,8 @@ library
     aihc-cabal-syntax >=2.0 && <2.1,
     aihc-cpp >=2.0 && <2.1,
     aihc-parser:{aihc-parser, data, flat, generic, nfdata} ^>=11.0.0.0,
-    aihc-resolve ==0.5.0,
-    aihc-tc ==0.6.0,
+    aihc-resolve ==0.6.0,
+    aihc-tc ==0.7.0,
     array >=0.5 && <0.6,
     async >=2.2 && <3,
     base >=4.20 && <4.23,
@@ -823,8 +831,8 @@ test-suite spec
     aihc:json,
     aihc:package-plan,
     aihc-parser:{aihc-parser, data, flat, generic, nfdata} ^>=11.0.0.0,
-    aihc-resolve ==0.5.0,
-    aihc-tc ==0.6.0,
+    aihc-resolve ==0.6.0,
+    aihc-tc ==0.7.0,
     async >=2.2 && <3,
     base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,

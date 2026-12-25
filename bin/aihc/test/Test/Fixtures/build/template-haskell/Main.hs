@@ -200,12 +200,12 @@ data Box a = Box a | Pair a a
 -- A declaration splice makes an instance of a class that the program does
 -- not import, and a function of the module of the class. The splice names
 -- them with their package and their module, as a derived instance of a
--- library does.
+-- library does. ByteArray is in the package of the class, base.
 $( do
      let classes make occurrence =
-           case 'print of
+           case ''ByteArray of
              Name _ (NameG _ package _) -> make (pkgString package) "Data.Functor.Classes" occurrence
-             _ -> error "The name print has no package."
+             _ -> error "The name ByteArray has no package."
      f <- newName "f"
      x <- newName "x"
      y <- newName "y"
@@ -876,6 +876,9 @@ main = do
   -- A typed quote in a typed splice of a typed quote uses a variable of
   -- the outer quote.
   print $$typedNested
+  -- The printer of Template Haskell gives the layout of GHC. The
+  -- alternatives of the case are at the column of the keyword case.
+  putStrLn (pprint (FunD (mkName "f") [Clause [VarP (mkName "x")] (NormalB (CaseE (VarE (mkName "x")) [Match (LitP (IntegerL number)) (NormalB (LitE (IntegerL (number + 1)))) [] | number <- [1, 2]])) []]))
 
 -- | A class with an associated type family and a method, for a
 -- declaration quote in a splice of this module.

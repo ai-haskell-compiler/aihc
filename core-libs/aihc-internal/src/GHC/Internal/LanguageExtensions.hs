@@ -1,3 +1,4 @@
+{-# LANGUAGE NoGeneralizedNewtypeDeriving #-}
 -- SPDX-License-Identifier: BSD-3-Clause
 {-# LANGUAGE DerivingStrategies #-}
 -----------------------------------------------------------------------------
@@ -16,7 +17,9 @@
 module GHC.Internal.LanguageExtensions (Extension (..)) where
 
 -- See note [Why do we import Prelude here?]
-import Prelude
+import GHC.Internal.Classes (Eq (..), Ord (..))
+import GHC.Internal.Enum (Bounded (..), Enum (..))
+import GHC.Internal.Show (Show (..))
 
 -- | The language extensions known to GHC.
 --

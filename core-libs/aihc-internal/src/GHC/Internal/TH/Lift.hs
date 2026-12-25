@@ -1,3 +1,4 @@
+{-# LANGUAGE NoGeneralizedNewtypeDeriving #-}
 -- SPDX-License-Identifier: BSD-3-Clause
 {-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DefaultSignatures #-}
@@ -42,23 +43,31 @@ module GHC.Internal.TH.Lift
   )
 where
 
-import Data.Array.Byte (ByteArray)
-import Data.Char (isUpper)
-import Data.Data hiding (Fixity, Infix)
-import Data.Either
-import Data.Fixed (Fixed (MkFixed))
-import Data.Foldable
-import Data.Int
-import Data.List.NonEmpty (NonEmpty (..))
-import Data.Ratio
-import Data.Void
-import Data.Word
-import GHC.Exts
-import GHC.ForeignPtr (ForeignPtr)
+import GHC.Internal.Base (Applicative (..), Functor (..), Maybe (..), Monad (..), String, const, map, (.), (<$>))
+import GHC.Internal.Char (Char (..))
+import GHC.Internal.Classes (Eq (..))
+import GHC.Internal.Data.Bool (Bool (..), not, otherwise, (&&), (||))
+import GHC.Internal.Data.Char (isUpper)
+import GHC.Internal.Data.Data hiding (Fixity, Infix)
+import GHC.Internal.Data.Either
+import GHC.Internal.Data.Foldable
+import GHC.Internal.Data.List.NonEmpty (NonEmpty (..))
+import GHC.Internal.Data.Traversable (Traversable (..))
+import GHC.Internal.Data.Void
+import GHC.Internal.Err (error)
+import GHC.Internal.Exts
+import GHC.Internal.Float (Double, Float)
+import GHC.Internal.ForeignPtr (ForeignPtr)
+import GHC.Internal.Int (Int (..), Int16 (..), Int32 (..), Int64 (..), Int8 (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.List (takeWhile)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Numeric.Natural
+import GHC.Internal.Real (Integral (..), Real (..), Ratio, fromIntegral)
+import GHC.Internal.Show (Show (..))
 import GHC.Internal.TH.Syntax
-import GHC.IsList qualified as IsList
-import Numeric.Natural
-import Prelude
+import GHC.Internal.Word (Word (..), Word16 (..), Word32 (..), Word64 (..), Word8 (..))
+import GHC.Types (type (~))
 
 -- | A 'Lift' instance can have any of its values turned into a Template
 -- Haskell expression. This is needed when a value used within a Template
@@ -174,34 +183,9 @@ instance Lift Natural where
   liftTyped x = unsafeCodeCoerce (lift x)
   lift x = return (LitE (IntegerL (fromIntegral x)))
 
--- | GHC lifts a byte array through the primitive bytes literal. This
--- standin gives the list of the bytes to 'fromList' of the 'IsList'
--- instance, with a signature for the type. A datatype with a byte array
--- field, for example @ShortByteString@, derives its own instance from it.
-instance Lift ByteArray where
-  liftTyped x = unsafeCodeCoerce (lift x)
-  lift bytes =
-    return
-      ( SigE
-          (AppE (VarE fromListName) (ListE (map (LitE . IntegerL . toInteger) (IsList.toList bytes))))
-          (ConT byteArrayName)
-      )
-    where
-      byteArrayTyCon = typeRepTyCon (typeRep (Proxy :: Proxy ByteArray))
-      fromListName = mkNameG_v (tyConPackage byteArrayTyCon) "GHC.IsList" "fromList"
-      byteArrayName = mkNameG_tc (tyConPackage byteArrayTyCon) (tyConModule byteArrayTyCon) "ByteArray"
-
 instance (Integral a) => Lift (Ratio a) where
   liftTyped x = unsafeCodeCoerce (lift x)
   lift x = return (LitE (RationalL (toRational x)))
-
--- | @since template-haskell-2.17.0.0
-instance Lift (Fixed a) where
-  liftTyped x = unsafeCodeCoerce (lift x)
-  lift (MkFixed units) = AppE (ConE mkFixedName) <$> lift units
-
-mkFixedName :: Name
-mkFixedName = libraryConstructorName (Proxy :: Proxy (Fixed ())) "MkFixed"
 
 instance Lift Float where
   liftTyped x = unsafeCodeCoerce (lift x)

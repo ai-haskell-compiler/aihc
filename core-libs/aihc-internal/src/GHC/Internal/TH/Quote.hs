@@ -1,3 +1,4 @@
+{-# LANGUAGE NoGeneralizedNewtypeDeriving #-}
 -- SPDX-License-Identifier: BSD-3-Clause
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE RankNTypes #-}
@@ -24,8 +25,8 @@ module GHC.Internal.TH.Quote
   )
 where
 
+import GHC.Internal.Base (String)
 import GHC.Internal.TH.Syntax
-import Prelude
 
 -- | The 'QuasiQuoter' type, a value @q@ of this type can be used
 -- in the syntax @[q| ... string to parse ...|]@.  In fact, for

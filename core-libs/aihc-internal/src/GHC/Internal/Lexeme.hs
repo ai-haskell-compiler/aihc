@@ -1,3 +1,4 @@
+{-# LANGUAGE NoGeneralizedNewtypeDeriving #-}
 -- SPDX-License-Identifier: BSD-3-Clause
 
 -----------------------------------------------------------------------------
@@ -23,8 +24,11 @@ module GHC.Internal.Lexeme
 where
 
 -- See note [Why do we import Prelude here?]
-import Data.Char
-import Prelude
+import GHC.Internal.Char (Char (..))
+import GHC.Internal.Classes (Eq (..))
+import GHC.Internal.Data.Bool (Bool (..), not, (&&), (||))
+import GHC.Internal.Data.Char
+import GHC.Internal.Data.Foldable (Foldable (..))
 
 -- | Is this character acceptable in a symbol (after the first char)?
 -- See alexGetByte in GHC.Parser.Lexer

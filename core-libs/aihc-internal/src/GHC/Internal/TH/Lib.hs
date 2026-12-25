@@ -1,3 +1,4 @@
+{-# LANGUAGE NoGeneralizedNewtypeDeriving #-}
 -- SPDX-License-Identifier: BSD-3-Clause
 {-# LANGUAGE PolyKinds #-}
 {-# LANGUAGE StandaloneKindSignatures #-}
@@ -19,15 +20,26 @@
 -- module from version to version.
 module GHC.Internal.TH.Lib where
 
-import Control.Applicative (Applicative (..), liftA, liftA2)
-import Data.Kind qualified as Kind (Type)
-import Data.List.NonEmpty (NonEmpty (..))
-import Data.Traversable (sequenceA, traverse)
-import Data.Word (Word8)
-import GHC.Exts (TYPE)
-import GHC.Internal.TH.Syntax hiding (InjectivityAnn, Role)
+import GHC.Internal.Base (Applicative (..), liftA, Functor (..), Maybe (..), Monad (..), String, flip, map, ($), (++), (.), (<$>), liftA2)
+import GHC.Internal.Char (Char (..))
+import GHC.Internal.Classes (Ord (..))
+import GHC.Internal.Data.Foldable (Foldable (..), mapM_)
+import GHC.Internal.Data.List.NonEmpty (NonEmpty (..))
+import GHC.Internal.Data.Maybe (maybe)
+import GHC.Internal.Data.Traversable (Traversable (..), sequenceA, traverse)
+import GHC.Internal.Enum (Enum (..))
+import GHC.Internal.Err (error)
+import GHC.Internal.Exts (TYPE)
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
+import GHC.Internal.List (zip)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Real (Rational)
+import GHC.Internal.Show (Show (..))
 import GHC.Internal.TH.Syntax qualified as TH
-import Prelude hiding (Applicative (..), sequenceA, traverse)
+import GHC.Internal.TH.Syntax hiding (InjectivityAnn, Role)
+import GHC.Internal.Word (Word8)
+import GHC.Types qualified as Kind (Type)
 
 ----------------------------------------------------------
 

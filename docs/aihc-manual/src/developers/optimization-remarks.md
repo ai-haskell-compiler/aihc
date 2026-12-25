@@ -172,7 +172,7 @@ The remarks never change a decision of a pass.
 Thus, the program that the compiler makes is the same with and without remarks.
 
 `--remarks` sets `compileRemarks` in the configuration of the build.
-`optimizeFcProgram` in `Aihc.Cli.Install` is the one function that runs the passes of a unit.
+`optimizeFcProgram` in `Aihc.Cli.Install.Backend` is the one function that runs the passes of a unit.
 It sets the switch, and it writes the remark file of the unit after the last pass.
 
 `--remarks` applies to the units that the user named, as `--keep-core` does.
