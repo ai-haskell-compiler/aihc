@@ -162,11 +162,11 @@ reachDigest reach index =
     used =
       IntSet.unions
         [ indexAlways index,
-          IntSet.unions (chosen (indexValues index) (unitReachedValues reach)),
-          IntSet.unions (chosen (indexValues index) (unitReachedStore reach)),
-          IntSet.unions (chosen (indexFacts index) (unitReachedStore reach))
+          chosen (indexValues index) (unitReachedValues reach),
+          chosen (indexValues index) (unitReachedStore reach),
+          chosen (indexFacts index) (unitReachedStore reach)
         ]
-    chosen parts names = concat (Map.elems (Map.intersectionWith (\inModule -> Map.elems . Map.restrictKeys inModule) parts names))
+    chosen parts names = IntSet.unions (concat (Map.elems (Map.intersectionWith (\inModule -> Map.elems . Map.restrictKeys inModule) parts names)))
 
 -- | The digest of the facts of the names in 'unitReachedValues', over all
 -- the interfaces with digests that a unit read, in their order. The text
