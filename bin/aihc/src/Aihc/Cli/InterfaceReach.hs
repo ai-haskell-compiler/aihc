@@ -130,9 +130,9 @@ data InterfacePartIndex = InterfacePartIndex
     -- | The parts that each unit has.
     indexAlways :: !IntSet.IntSet,
     -- | The declarations and the axioms.
-    indexValues :: !(MonoidMap Text (Map.Map Text IntSet.IntSet)),
+    indexValues :: !(MonoidMap Text (MonoidMap Text IntSet.IntSet)),
     -- | The facts of each name.
-    indexFacts :: !(MonoidMap Text (Map.Map Text IntSet.IntSet))
+    indexFacts :: !(MonoidMap Text (MonoidMap Text IntSet.IntSet))
   }
 
 interfacePartIndex :: InterfaceDigests -> InterfacePartIndex
@@ -147,8 +147,8 @@ interfacePartIndex (InterfaceDigests fileDigest parts) =
   where
     partsBy isFact =
       MonoidMap.fromListWith
-        (Map.unionWith (<>))
-        [ (moduleName, Map.fromSet (const (IntSet.singleton number)) names)
+        (<>)
+        [ (moduleName, MonoidMap.fromSet (const (IntSet.singleton number)) names)
         | (number, PartDigest (Just values) fact _) <- numbered,
           fact == isFact,
           (moduleName, names) <- MonoidMap.toList values
@@ -166,7 +166,7 @@ reachDigest reach index =
         <> chosen (indexValues index) (unitReachedValues reach)
         <> chosen (indexValues index) (unitReachedStore reach)
         <> chosen (indexFacts index) (unitReachedStore reach)
-    chosen parts names = foldMap fold (MonoidMap.intersectionWith Map.restrictKeys parts names)
+    chosen parts names = foldMap fold (MonoidMap.intersectionWith (flip MonoidMap.nullifyKeysNotIn) parts names)
 
 -- | The digest of the facts of the names in 'unitReachedValues', over all
 -- the interfaces with digests that a unit read, in their order. The text
@@ -180,8 +180,8 @@ reachedFactsDigest reach interfaces =
         (flip (<>))
         [ ((moduleName, name), [(interface, [Bytes (indexDigests index ! number) | number <- IntSet.toAscList numbers])])
         | (interface, index) <- interfaces,
-          (moduleName, names) <- MonoidMap.toList (MonoidMap.intersectionWith Map.restrictKeys (indexFacts index) (unitReachedValues reach)),
-          (name, numbers) <- Map.toAscList names
+          (moduleName, names) <- MonoidMap.toList (MonoidMap.intersectionWith (flip MonoidMap.nullifyKeysNotIn) (indexFacts index) (unitReachedValues reach)),
+          (name, numbers) <- MonoidMap.toList names
         ]
     copies facts =
       case facts of
