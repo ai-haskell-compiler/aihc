@@ -1107,8 +1107,12 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
         | predicate `elem` known = known
         | otherwise = known <> [predicate]
       (localPreds, outer, givenCts) = foldl step (MonoidMap.empty, [], []) residualCts
+      -- Two equal predicates can have different kind arguments: one has the
+      -- kind argument of the promoted @(:)@ and the other leaves it out. The
+      -- evidence names the predicate that the binder abstracts over.
+      abstracted predicate = fromMaybe predicate (List.find (== predicate) (map ctPred givenCts))
   forM_ givenCts $ \ct ->
-    bindEvidence (ctEvVar ct) $ case ctPred ct of
+    bindEvidence (ctEvVar ct) $ case abstracted (ctPred ct) of
       predicate@EqPred {} -> EvCoercion (GivenCo predicate)
       predicate -> EvGiven predicate
   pure
