@@ -15,11 +15,12 @@ module Aihc.Lir.Simplify
     simplifyMultiplications,
     eliminateCommonSubexpressions,
     eliminateRedundantBlockParameters,
+    sinkLoads,
     simplifyFunction,
   )
 where
 
-import Aihc.Lir.RegAlloc (operationReads, readCounts)
+import Aihc.Lir.RegAlloc (operationReads, readCounts, terminatorReads)
 import Aihc.Lir.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
 import Control.Applicative ((<|>))
@@ -54,7 +55,7 @@ simplifyFunction function0 =
       (function5, counts5) = step splitConditionBranches (function4, counts4)
       (function6, counts6) = step simplifyBooleanBranches (function5, counts5)
       (function7, counts7) = step (const simplifyRotations) (function6, counts6)
-   in simplifyWidths counts7 function7
+   in sinkLoads (simplifyWidths counts7 function7)
   where
     -- The counts of the result are the counts in hand when the pass gives
     -- the function back, and are counted again otherwise, when a later
@@ -62,6 +63,103 @@ simplifyFunction function0 =
     step pass (function, counts) =
       let !function' = pass counts function
        in (function', if sameObject function function' then counts else readCounts function')
+
+-- | Move a load to the branch that reads its value.
+--
+-- A match loads all fields of a constructor, but often only one branch
+-- reads them. On the other branches, the load is not necessary, and the
+-- value keeps a register or a slot. When only one successor of a block
+-- needs the value, and the block is the only predecessor of that successor,
+-- the load goes to the start of the successor. It can go further down by the
+-- same rule.
+--
+-- A load does not go past an operation that can write memory or start a
+-- collection. The function is in static single assignment form, so the base
+-- of the address is defined at the new place.
+--
+-- A load from a stack allocation stays. The native back ends give a function
+-- a frame only in the blocks that call or that use a stack allocation. A read
+-- in one more block could give the function a frame for its full body.
+sinkLoads :: Function -> Function
+sinkLoads function
+  | null moves = function
+  | otherwise = function {functionBlocks = map rebuild blocks}
+  where
+    blocks = functionBlocks function
+    blockOf = Map.fromList [(blockLabel block, block) | block <- blocks]
+    successors = Map.map (Set.toList . Set.fromList . map targetLabel . terminatorTargets . blockTerminator) blockOf
+    predecessors = Map.fromListWith (<>) [(to, [from]) | (from, targets) <- Map.toList successors, to <- targets]
+    entry = map blockLabel (take 1 blocks)
+    -- The number of reads of each value in each block.
+    reads0 =
+      Map.fromListWith
+        (Map.unionWith (+))
+        [ (var, Map.singleton (blockLabel block) (1 :: Int))
+        | block <- blocks,
+          var <- concatMap (operationReads . instructionOperation) (blockInstructions block) <> terminatorReads (blockTerminator block)
+        ]
+    still = Set.fromList [blockLabel block | block <- blocks, not (any (isBarrier . instructionOperation) (blockInstructions block))]
+    -- The later instruction of a block moves first. Then the base of its
+    -- address can follow it, when the base is also a load.
+    (_, moves) = foldl' visit (reads0, []) [block | block <- reverse blocks, length (Map.findWithDefault [] (blockLabel block) successors) > 1]
+    visit state block =
+      foldl' (move (blockLabel block)) state (takeWhile (not . isBarrier . instructionOperation) (reverse (blockInstructions block)))
+    move from state@(reads', moved) instruction = case instruction of
+      Instruction [var] operation
+        | Just base <- sinkable operation,
+          Just readers <- Map.lookup var reads',
+          Map.notMember from readers,
+          Just to <- descend readers from ->
+            let leave = Map.update (\count -> if count > 1 then Just (count - 1) else Nothing) from
+                follow = Map.insertWith (+) to 1 . leave
+             in (foldr (Map.adjust follow) reads' base, (var, (to, instruction)) : moved)
+      _ -> state
+    -- The last block that the load can reach through a branch that needs it.
+    descend readers from = go Nothing from
+      where
+        needed = foldl' reach Set.empty (Map.keys readers)
+        reach seen label
+          | label == from || Set.member label seen = seen
+          | otherwise = foldl' reach (Set.insert label seen) (Map.findWithDefault [] label predecessors)
+        go found label = case Map.findWithDefault [] label successors of
+          targets
+            | [to] <- filter (`Set.member` needed) targets,
+              Map.lookup to predecessors == Just [label],
+              to `notElem` entry ->
+                let found' = if length targets > 1 then Just to else found
+                 in if Map.member to readers || Set.notMember to still then found' else go found' to
+          _ -> found
+    sinkable operation = case operation of
+      Load _ address _ -> baseOf address
+      LoadInvariant _ address _ -> baseOf address
+      _ -> Nothing
+    baseOf address = case addressBase address of
+      OperandVar var
+        | Set.member var stackAddresses -> Nothing
+        | otherwise -> Just [var]
+      _ -> Just []
+    stackAddresses = Set.fromList [var | block <- blocks, Instruction [var] (StackAlloc _ _) <- blockInstructions block]
+    isBarrier operation = case operation of
+      Call _ _ -> True
+      CallIndirect {} -> True
+      Store {} -> True
+      StoreAtomic {} -> True
+      LoadAtomic {} -> True
+      LoadDependent {} -> True
+      CompareSwap {} -> True
+      AtomicRmw {} -> True
+      Fence _ -> True
+      GlobalSet _ _ -> True
+      _ -> False
+    movedVars = Set.fromList (map fst moves)
+    -- The last moved load comes first, because a later load can read it.
+    arrivals = Map.fromListWith (flip (<>)) [(to, [instruction]) | (_, (to, instruction)) <- moves]
+    rebuild block =
+      block
+        { blockInstructions =
+            Map.findWithDefault [] (blockLabel block) arrivals
+              <> [instruction | instruction <- blockInstructions block, not (any (`Set.member` movedVars) (instructionResults instruction))]
+        }
 
 -- | Remove the code that a constant of the target switches off. A runtime
 -- unit tests a mask that is zero on some targets, such as the pointer tag
