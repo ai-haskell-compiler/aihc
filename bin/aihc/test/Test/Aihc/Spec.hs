@@ -1126,6 +1126,9 @@ test_buildNativeSplices getStore =
 -- build of its splice package, go to the progress reporter. Before, they
 -- went directly to the terminal, below the live frame. Then the next frame
 -- did not replace the first line of the old frame.
+--
+-- The output of the splice has a CRLF line end. The reporter removes the
+-- carriage return, because the live frame erases a line that ends with it.
 test_buildSpliceMessages :: IO SeedStore -> Assertion
 test_buildSpliceMessages getStore =
   withBuildModuleSandbox getStore "aihc-splice-messages" $ \sandbox _fixtureRoot _storeRoot options -> do

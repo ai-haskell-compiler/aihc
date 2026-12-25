@@ -8,6 +8,7 @@
   Before, the warnings and the output of Template Haskell splices went directly to the terminal.
   The warnings of the remote build cache, of `ssh`, and of the builds of build tools did the same.
   Now, these lines stay above the progress, and you can read them.
+  This includes lines that end with CRLF.
 
 ## 1.2.0
 
