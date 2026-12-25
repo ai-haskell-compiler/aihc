@@ -1867,7 +1867,10 @@ planSpine spineExpected = go
             let argumentGivens = case zonkedExpectedArg of
                   TcQualTy predicates _ -> predicates
                   _ -> []
-            (arg', argTy, argCts) <- withGivenPredicates argumentGivens (checkExpr expectedArgTy arg)
+                -- An argument of a polytype has a level of its own (see
+                -- 'checkHigherRankArgument').
+                argumentScope = if isPolyType zonkedExpectedArg then pushTcLevel else id
+            (arg', argTy, argCts) <- argumentScope (withGivenPredicates argumentGivens (checkExpr expectedArgTy arg))
             -- The instantiation of the argument's own head, as @a@ of
             -- @Oracle :: (forall t. t -> Answer t a) -> Oracle a@ in
             -- @Oracle $ \c -> ...@, gives instantiation variables of this
@@ -1997,7 +2000,7 @@ checkSpineSteps = go Nothing
               then do
                 (arg', cts) <- case argPlanArgument plan of
                   ArgDeferred arg -> checkHigherRankArgument sp expectedArgTy arg
-                  ArgInferred boundary arg' argTy cts -> checkInferredHigherRankArgument sp boundary expectedArgTy arg' argTy cts
+                  ArgInferred boundary arg' argTy cts -> pushTcLevel $ checkInferredHigherRankArgument sp boundary expectedArgTy arg' argTy cts
                 pure (arg', cts, mempty)
               else do
                 (arg', argTy, cts) <-
@@ -2045,8 +2048,16 @@ prefixOperatorHead expr =
 -- @do@ block that the polytype fixes must reach its statements, or a
 -- type family application over the monad is stuck while they are
 -- checked and a meta variable is solved the wrong way.
+--
+-- The argument is the scope of the skolems of the polytype, thus it has a
+-- level of its own. A meta variable of the enclosing scope then waits for
+-- a type family application that holds a meta variable of the argument
+-- (see 'Aihc.Tc.Solve.Family.waitsForReduction').
 checkHigherRankArgument :: Maybe SourceSpan -> TcType -> Expr -> TcM (Expr, WantedConstraints)
-checkHigherRankArgument sp expectedTy arg
+checkHigherRankArgument sp expectedTy arg = pushTcLevel (checkArgumentInScope sp expectedTy arg)
+
+checkArgumentInScope :: Maybe SourceSpan -> TcType -> Expr -> TcM (Expr, WantedConstraints)
+checkArgumentInScope sp expectedTy arg
   | checksExpectedResult arg = do
       boundary <- getUniqueBoundary
       skolemized@(_, predicates, expectedBody) <- skolemizeSigmaType expectedTy

@@ -50,6 +50,7 @@ module Aihc.Tc.Monad
     promoteTypes,
     isOuterMeta,
     isUntouchableMeta,
+    isOutsideSkolemScope,
     readSkolemLevel,
     inImplication,
     withGivenEqualityScope,
@@ -1710,6 +1711,17 @@ isUntouchableMeta unique = do
   if noUntouchables
     then pure False
     else (<) <$> readMetaTvLevel unique <*> asks tcEnvGivenEqLevel
+
+-- | Whether a scope between the meta variable and the current scope binds
+-- skolems. The meta variable is outside such a scope, thus its solution
+-- must not mention these skolems.
+isOutsideSkolemScope :: Unique -> TcM Bool
+isOutsideSkolemScope unique = do
+  TcLevel level <- readMetaTvLevel unique
+  TcLevel current <- getTcLevel
+  if level >= current
+    then pure False
+    else getsTcState (any (\skolemLevel -> skolemLevel > level && skolemLevel <= current) . tcsSkolemLevels)
 
 -- | The level of a skolem. A skolem with no recorded level has level 0.
 readSkolemLevel :: TyVarId -> TcM Int
