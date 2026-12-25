@@ -89,11 +89,13 @@ runStackage options = do
         snapshot <- loadSnapshot (stateRoot paths) name
         target <- maybe (ioError (userError "This host is not a supported target. Give --target.")) pure (firstJust (stackageTarget options) hostNativeTarget)
         TIO.putStrLn ("Prepare " <> name)
+        -- The flatten step runs the compiler in a different directory.
+        compiler <- (if '/' `elem` stackageCompiler options then makeAbsolute else pure) (stackageCompiler options)
         prepareCorpus
           PrepareOptions
             { prepareTarget = target,
               prepareFlatten = stackageFlatten options,
-              prepareCompiler = stackageCompiler options,
+              prepareCompiler = compiler,
               prepareFlattenSeconds = stackageFlattenTimeout options,
               prepareRetry = stackageRetryFailures options
             }

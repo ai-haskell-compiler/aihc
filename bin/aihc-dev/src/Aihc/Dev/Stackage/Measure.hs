@@ -52,11 +52,11 @@ import Aihc.Cli.TypeArtifact (TypeArtifact (..), encodeTypeArtifactParts)
 import Aihc.Dev.Stackage.Corpus
 import Aihc.Doc.Table (emptyModuleDocs)
 import Aihc.Fc qualified as Fc
-import Aihc.PackagePlan.Source (interfaceParserConfig, parseInterfaceSource, parseInterfaceSourceWithErrors)
+import Aihc.PackagePlan.Source (interfaceParserConfig, parseInterfaceSourceWithErrors)
 import Aihc.Parser.Instances.NFData ()
 import Aihc.Parser.Syntax (Extension (ImplicitPrelude), ImportDecl (..), Module (..), SourceSpan)
 import Aihc.Prim.Wiring (primTcConfig)
-import Aihc.Resolve (Located (..), ModuleExports, ModuleUnit (moduleUnitAst), Package (..), PackageId (..), ResolveError (..), ResolveFailure (failureErrors), ResolvedModule (..), ResolvedUnit, SourceLocation (..), mkModuleSource, moduleExportsFromList, moduleExportsWithOrigins, preparedBuiltins, preparedOwnExports, resolvedBoots, resolvedModules)
+import Aihc.Resolve (Located (..), ModuleExports, Package (..), PackageId (..), ResolveError (..), ResolveFailure (failureErrors), ResolvedModule (..), ResolvedUnit, SourceLocation (..), mkModuleSource, moduleExportsFromList, moduleExportsWithOrigins, preparedBuiltins, preparedOwnExports, resolvedBoots, resolvedModules)
 import Aihc.Tc (MergeCheck (..), TcDiagnostic (..), TcInterface, TcSeverity (..), emptyTcInterface, factEnvFromModules, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
 import Aihc.Tc.Share (PublishedInterface (..), publishTcInterface)
 import Aihc.Th.Prepare (resolveUnitQuotes)
@@ -70,7 +70,7 @@ import Data.IntSet qualified as IntSet
 import Data.List (nub)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust, mapMaybe)
+import Data.Maybe (isJust, mapMaybe, maybeToList)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -335,16 +335,23 @@ runUnit context label modules action = do
           message <- try (evaluate (force (oneLine (T.pack (displayException (failure :: SomeException))))))
           failed (Stop phase "exception" (either (\problem -> const "the message of the exception failed" (problem :: SomeException)) id message))
 
--- | Parse a module, and force its full tree.
+-- | Parse a module and its boot file, and force their full trees.
 parseOnly :: PackageContext -> CorpusModule -> IO ()
 parseOnly context modu = do
   text <- readText (corpusModuleText modu)
   _ <- evaluate text
+  boot <- forM (corpusModuleBoot modu) $ \(path, extensions) -> (,) extensions <$> (readText path >>= evaluate)
   void . runUnit context (corpusModuleName modu) [corpusModuleName modu] $ \clock _ ->
     charge clock parseCost $ do
-      let (_, errors, _, tree) = parseInterfaceSourceWithErrors (corpusModuleFile modu) (corpusModuleExtensions modu) text
-      evaluate (rnf tree)
-      parseOutcome errors
+      errors <- forM ((corpusModuleExtensions modu, text) : maybeToList boot) $ \(extensions, source) -> snd <$> parseAll (corpusModuleFile modu) extensions source
+      parseOutcome (concat errors)
+
+-- | Parse a text, and force its full tree.
+parseAll :: FilePath -> [Extension] -> Text -> IO (Module, [(SourceSpan, Text)])
+parseAll file extensions text = do
+  let (_, errors, _, tree) = parseInterfaceSourceWithErrors file extensions text
+  evaluate (rnf tree)
+  pure (tree, errors)
 
 parseOutcome :: [(SourceSpan, Text)] -> IO (Either Stop ())
 parseOutcome errors = do
@@ -376,9 +383,7 @@ loadModule context modu = do
               sourceModuleTokens = corpusModuleTokens modu,
               sourceModuleHash = "",
               sourceModuleLoad = do
-                let (_, errors, _, tree) = parseInterfaceSourceWithErrors file (corpusModuleExtensions modu) text
-                evaluate (rnf tree)
-                parseOutcome errors >>= either (\(Stop _ _ message) -> ioError (userError (T.unpack message))) pure
+                tree <- parsed (corpusModuleExtensions modu) text
                 pure (tree {moduleImports = moduleImports tree <> quoted}, sourceOf (corpusModuleExtensions modu) text),
               sourceModuleName = corpusModuleName modu,
               sourceModuleDirectory = moduleNameDirectory (corpusModuleName modu),
@@ -396,6 +401,10 @@ loadModule context modu = do
             }
   where
     file = corpusModuleFile modu
+    parsed extensions text = do
+      (tree, errors) <- parseAll file extensions text
+      parseOutcome errors >>= either (\(Stop _ _ message) -> ioError (userError (T.unpack message))) pure
+      pure tree
     sourceOf extensions = mkModuleSource (interfaceParserConfig file extensions)
     importPairs imports = [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- imports]
     sourceImports imports = [importDeclModule importDecl | importDecl <- imports, isJust (importDeclSourcePragma importDecl)]
@@ -409,7 +418,8 @@ loadModule context modu = do
               sourceBootSourceImports = sourceImports imports,
               sourceBootExtensions = extensions,
               sourceBootLoad = do
-                pure (parseInterfaceSource file extensions text, sourceOf extensions text)
+                tree <- parsed extensions text
+                pure (tree, sourceOf extensions text)
             }
     report message = do
       let identity = corpusIdentity (contextCorpus context)
@@ -476,10 +486,7 @@ resolveStep context clock enter below unit = do
     found <- takePackageModuleUnits package sources
     evaluate (length found)
     pure found
-  bootUnits <- charge clock parseCost $ do
-    found <- takeUnitBootUnits package sources
-    evaluate (rnf (map moduleUnitAst found))
-    pure found
+  bootUnits <- charge clock parseCost (takeUnitBootUnits package sources)
   enter PhaseResolve
   external <- charge clock readCost $ do
     found <- externalResolvedFacts provider package unitNames (unitDependencies unit)

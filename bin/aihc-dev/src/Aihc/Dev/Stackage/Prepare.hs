@@ -71,12 +71,12 @@ import Aihc.Th.Splices (moduleHasTypedSplice, moduleSplices)
 import Control.Concurrent.Async (forConcurrently)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
 import Control.DeepSeq (force)
-import Control.Exception (SomeAsyncException, SomeException, bracket_, displayException, evaluate, fromException, throwIO, try)
+import Control.Exception (SomeAsyncException, SomeException, bracket_, displayException, evaluate, fromException, onException, throwIO, try)
 import Control.Monad (filterM, forM, forM_, unless, when)
 import Data.ByteString qualified as BS
 import Data.Char (isAlpha, isUpper)
 import Data.Either (lefts, rights)
-import Data.List (isInfixOf, nub, sortOn)
+import Data.List (isInfixOf, nub, partition, sortOn)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -102,6 +102,8 @@ data PrepareOptions = PrepareOptions
     -- | Expand the splices with @aihc flatten@.
     prepareFlatten :: !Bool,
     -- | The aihc that runs @aihc flatten@.
+    -- | The name of a program, or an absolute path. The program does not
+    -- run in the current directory.
     prepareCompiler :: !FilePath,
     -- | The most time to flatten one package, in seconds.
     prepareFlattenSeconds :: !Int,
@@ -296,7 +298,7 @@ prepareCorpus options paths snapshot = do
 -- | The format of the prepared text. A change of the format prepares each
 -- package again.
 corpusFormat :: Int
-corpusFormat = 3
+corpusFormat = 4
 
 progress :: String -> IO ()
 progress message = putStrLn message >> hFlush stdout
@@ -396,8 +398,18 @@ preparePackage retry config paths isCore stamp hidden hiddenBelow versions inclu
       case together of
         Right files -> pure (files, [])
         Left _ -> do
-          results <- forM ownFiles $ \file -> either (Left . problemOf file) Right <$> attempt (run [file])
-          pure (concat (rights results), lefts results)
+          let (chsFiles, others) = partition ((== Just HackageCabal.C2hs) . HackageCabal.fileInfoPreprocessor) ownFiles
+          results <- forM others $ \file -> either (Left . problemOf file) Right <$> attempt (run [file])
+          (chsDone, chsProblems) <- runChs [] [] chsFiles
+          pure (concat (rights results) <> chsDone, lefts results <> chsProblems)
+
+    -- A @.chs@ file can import a different one. Thus each file runs with the
+    -- files that are complete, until no more file can be complete.
+    runChs good written files = do
+      results <- forM files $ \file -> (,) file <$> attempt (run (good <> [file]))
+      case [(file, output) | (file, Right outputs@(_ : _)) <- results, let output = last outputs] of
+        [] -> pure (written, [problemOf file problem | (file, Left problem) <- results])
+        new -> runChs (good <> map fst new) (written <> map snd new) [file | (file, Left _) <- results]
 
     problemOf file = CorpusProblem (Just (moduleNameOfFile (HackageCabal.fileInfoName file)))
 
@@ -478,7 +490,10 @@ hiddenNamesOf root = do
 
 -- | The package of a hidden name.
 hiddenPackage :: HiddenName -> PackageName
-hiddenPackage = mkPackageName . T.unpack . T.dropEnd 1 . fst . T.breakOnEnd "-" . packageIdText . globalNamePackage . hiddenGlobal
+hiddenPackage = packageNameOfGlobal . hiddenGlobal
+
+packageNameOfGlobal :: GlobalName -> PackageName
+packageNameOfGlobal = mkPackageName . T.unpack . T.dropEnd 1 . fst . T.breakOnEnd "-" . packageIdText . globalNamePackage
 
 hiddenGlobal :: HiddenName -> GlobalName
 hiddenGlobal hidden =
@@ -517,13 +532,14 @@ applyHiddenNames extensions here below modu text
         open : _ <- [dropWhile ((`notElem` [Token.TkSpecialLParen, Token.TkKeywordWhere]) . Token.lexTokenKind) header],
         Token.lexTokenKind open == Token.TkSpecialLParen
       ]
+    fromPackage importDecl name = maybe True (`elem` ["this", T.pack (unPackageName (packageNameOfGlobal name))]) (Syntax.importDeclPackage importDecl)
     -- A module without MagicHash cannot have a name with a hash sign.
     readable name = MagicHash `elem` extensions || not ("#" `T.isSuffixOf` globalNameText name)
     exportsModules = or [True | Syntax.ExportModule _ _ <- exports]
     importEdit importDecl =
       [ edit
       | not (Syntax.importDeclQualified importDecl || Syntax.importDeclQualifiedPost importDecl),
-        names@(_ : _) <- [[name | name <- Set.toAscList (Map.findWithDefault Set.empty (Syntax.importDeclModule importDecl) below), readable name, exportsModules || globalNameText name `T.isInfixOf` text]],
+        names@(_ : _) <- [[name | name <- Set.toAscList (Map.findWithDefault Set.empty (Syntax.importDeclModule importDecl) below), fromPackage importDecl name, readable name, exportsModules || globalNameText name `T.isInfixOf` text]],
         edit <- case Syntax.importDeclSpec importDecl of
           Nothing -> [(sourceSpanEndOffset (Syntax.importDeclSourceSpan importDecl), " hiding (" <> T.intercalate ", " (map exportItem names) <> ")")]
           Just list
@@ -542,7 +558,8 @@ peelExport spec =
 -- | An item of an export list or an import list for a name.
 exportItem :: GlobalName -> Text
 exportItem global
-  | globalNameNamespace global == ResolutionNamespaceType = if operator then "type " <> spelled else spelled
+  -- A type name with no keyword also hides a constructor of the same name.
+  | globalNameNamespace global == ResolutionNamespaceType = "type " <> spelled
   -- This form gives a constructor without its type.
   | isUpper first || first == ':' = "data " <> spelled
   | otherwise = spelled
@@ -596,13 +613,13 @@ flattenPackage options hidden paths constraints identity = do
                 if isJust exit || now - started > fromIntegral (prepareFlattenSeconds options)
                   then pure exit
                   else threadDelay 100000 >> poll
-          finished <- poll
+          let kill = forM_ group (attempt . signalProcessGroup sigKILL) >> waitForProcess process
+          finished <- poll `onException` kill
           if isJust finished
             then pure finished
             else do
               -- The process can end before the signal. Then its result counts.
-              forM_ group (attempt . signalProcessGroup sigKILL)
-              last' <- waitForProcess process
+              last' <- kill
               pure (if last' == ExitSuccess then Just last' else Nothing)
         written <- doesDirectoryExist partialOutput
         if code == Just ExitSuccess && written
