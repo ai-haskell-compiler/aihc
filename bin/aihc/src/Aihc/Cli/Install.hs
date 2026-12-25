@@ -5149,10 +5149,8 @@ sourceDependencies source =
     nonSourceImportCounts ::
       [Text] -> [(Maybe Text, Text)] -> MonoidMap Text (Sum Int)
     nonSourceImportCounts sourceImports imports =
-      MonoidMap.unionWith
-        (+)
-        (MonoidMap.fromListWith (+) [(name, 1) | (_, name) <- imports])
-        (MonoidMap.fromListWith (+) [(name, -1) | name <- sourceImports])
+      MonoidMap.fromListWith (+) [(name, 1) | (_, name) <- imports]
+        <> MonoidMap.fromListWith (+) [(name, -1) | name <- sourceImports]
 
 -- | The names of the imports of a module that can name a module of the
 -- package itself. The argument is the name of the package.
