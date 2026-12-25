@@ -111,7 +111,7 @@ primTcWiring prim =
       tcWiringKindDataCon = types ResolutionNamespaceTerm,
       tcWiringTypeLitFamilyModules = typeLitFamilyModules,
       tcWiringTypeLitClassModules = typeLitClassModules,
-      tcWiringTypeableClassModules = ["Type.Reflection", "Type.Reflection.Internal"],
+      tcWiringTypeableClassModules = ["GHC.Internal.Type.Reflection", "Type.Reflection.Internal"],
       tcWiringTypeErrorFamily = ("GHC.Internal.TypeError", "TypeError"),
       tcWiringHasFieldClass = ("GHC.Internal.Records", "HasField"),
       tcWiringUnsatisfiableClass = ("GHC.Internal.TypeError", "Unsatisfiable"),
@@ -307,8 +307,8 @@ genericReferences =
     tyCon = reference NameConId ResolutionNamespaceType
     tyOperator = reference NameConSym ResolutionNamespaceType
 
--- | The names of @Data.Data@ and @Data.Typeable@ that a derived @Data@
--- instance is built from. The names of @Data.Data@ sit beside the class, so
+-- | The names of @GHC.Internal.Data.Data@ and @Data.Typeable@ that a derived @Data@
+-- instance is built from. The names of @GHC.Internal.Data.Data@ sit beside the class, so
 -- the table cannot name their package. Each reference names the module that
 -- defines the name: 'gcast1' and 'gcast2' come from @Data.Typeable.Internal@
 -- of the primitive package, which @Data.Typeable@ re-exports.
@@ -325,7 +325,7 @@ dataReferences =
       dataGcast2 = typeableValue "gcast2"
     }
   where
-    dataModule = "Data.Data"
+    dataModule = "GHC.Internal.Data.Data"
     typeableValue name =
       DerivingReference ReferencePrimPackage "Data.Typeable.Internal" name NameVarId ResolutionNamespaceTerm
     reference nameType moduleName name =
@@ -353,7 +353,7 @@ coreStockClasses prim =
     coreClass "GHC.Internal.TH.Lift" "Lift",
     coreClass "GHC.Internal.Generics" "Generic",
     coreClass "GHC.Internal.Generics" "Generic1",
-    coreClass "Data.Data" "Data",
+    coreClass "GHC.Internal.Data.Data" "Data",
     coreClass "GHC.Internal.Ix" "Ix"
   ]
   where
@@ -365,7 +365,7 @@ coreStockClasses prim =
 -- no package.
 coreRecognizedClasses :: [(Text, Text)]
 coreRecognizedClasses =
-  [ ("Type.Reflection", "Typeable"),
+  [ ("GHC.Internal.Type.Reflection", "Typeable"),
     ("Type.Reflection.Internal", "Typeable")
   ]
 

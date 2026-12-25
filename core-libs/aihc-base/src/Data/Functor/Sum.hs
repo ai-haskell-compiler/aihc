@@ -10,10 +10,11 @@ module Data.Functor.Sum
   )
 where
 
+import Data.Data
 import Data.Foldable (Foldable (..))
 import Data.Functor.Classes (Eq1 (..), Ord1 (..), Read1 (..), Show1 (..))
 import Data.Traversable (Traversable (..))
-import GHC.Generics
+import GHC.Generics hiding (Prefix)
 import GHC.Internal.Base (Functor (..), String, ($), (++), (.))
 import GHC.Internal.Base (Maybe (..))
 import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
@@ -165,3 +166,22 @@ instance Generic1 (Sum f g) where
   to1 r = case unM1 r of
     L1 left -> InL (unRec1 (unM1 (unM1 left)))
     R1 right -> InR (unRec1 (unM1 (unM1 right)))
+
+instance forall k (f :: k -> Type) (g :: k -> Type) (a :: k). (Typeable k, Typeable f, Typeable g, Typeable a, Data (f a), Data (g a)) => Data (Sum f g a) where
+  gfoldl k z (InL x) = z InL `k` x
+  gfoldl k z (InR y) = z InR `k` y
+  toConstr (InL _) = inLConstr
+  toConstr (InR _) = inRConstr
+  gunfold k z c = case constrIndex c of
+    1 -> k (z InL)
+    _ -> k (z InR)
+  dataTypeOf _ = sumDataType
+
+inLConstr :: Constr
+inLConstr = mkConstr sumDataType "InL" [] Prefix
+
+inRConstr :: Constr
+inRConstr = mkConstr sumDataType "InR" [] Prefix
+
+sumDataType :: DataType
+sumDataType = mkDataType "Data.Functor.Sum.Sum" [inLConstr, inRConstr]
