@@ -29,7 +29,7 @@ import Aihc.Tc.Kind (checkSurfaceType, explicitForallNames, scopedSigTyVars, tcT
 import Aihc.Tc.Monad
 import Aihc.Tc.QuickLook (quickLookUnify)
 import Aihc.Tc.Solve (SolveResult (..), solveTree, typeTyVars, unifyWithoutGivens)
-import Aihc.Tc.Solve.Dict (DictResult (..), reduceByInstance, solveDictWithGivens)
+import Aihc.Tc.Solve.Dict (DictResult (..), MatchableGivens (..), reduceByInstance, solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies)
 import Aihc.Tc.Solve.FunDep (improveFunDeps)
@@ -2297,7 +2297,7 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
       predicate <- zonkPred (ctPred stuck)
       if fuel > 0 && any (`predMentionsTyVar` predicate) skolems
         then do
-          reduced <- reduceByInstance stuck
+          reduced <- reduceByInstance WaitForGivens givens stuck
           case reduced of
             Just parts -> concat <$> mapM (solveDictionaryWithin (fuel - 1) givens) parts
             Nothing -> pure [stuck]

@@ -51,6 +51,9 @@ module Aihc.Tc.Monad
     isOuterMeta,
     isUntouchableMeta,
     isOutsideSkolemScope,
+    cycleBreaker,
+    getCycleBreakers,
+    withCycleBreakers,
     readSkolemLevel,
     inImplication,
     withGivenEqualityScope,
@@ -177,6 +180,7 @@ module Aihc.Tc.Monad
     lookupGivenReductions,
     GivenClosure (..),
     lookupGivenClosure,
+    lookupGivenNormalRules,
     lookupHeadReduction,
     recordHeadReduction,
     withExactFamilyKinds,
@@ -194,6 +198,7 @@ module Aihc.Tc.Monad
     recordKindArgumentsRecord,
     recordGivenReductions,
     recordGivenClosure,
+    recordGivenNormalRules,
     recordSolvedDict,
     isFailedDict,
     isFailedGivenProof,
@@ -226,6 +231,10 @@ module Aihc.Tc.Monad
     withTyVarTypes,
     getTyVarTypes,
     withGivenPredicates,
+    withInferredGroup,
+    getInferredGroupGivens,
+    recordMatchSkolems,
+    isMatchSkolem,
     getGivenPredicates,
     enterClosedScope,
     withClosedScopeGivens,
@@ -308,10 +317,11 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.List (find)
+import Data.List qualified as List
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
@@ -500,6 +510,10 @@ data TcEnv = TcEnv
     -- with an explicit @forall@, an instance head, or a class head binds
     -- them over the bodies it covers.
     tcEnvGivenPredicates :: ![Pred],
+    -- | The number of the given predicates that enclose the innermost
+    -- local group whose type the checker infers. They are the last ones of
+    -- 'tcEnvGivenPredicates'. See 'withInferredGroup'.
+    tcEnvInferredGroupGivens :: !(Maybe Int),
     -- | Whether the solver solves a copy of a wanted only to find the
     -- types that it gives to fresh meta variables. Such a trial does not
     -- start another trial.
@@ -795,6 +809,7 @@ emptyTcEnv config =
       tcEnvPolyKindOrigins = [],
       tcEnvComponentTyCons = Set.empty,
       tcEnvGivenPredicates = [],
+      tcEnvInferredGroupGivens = Nothing,
       tcEnvTrialSolve = False,
       tcEnvRecursiveDictionaries = [],
       tcEnvScopedTyVars = Map.empty,
@@ -825,6 +840,12 @@ data TcState = TcState
     -- | The level of each skolem that a scope below the top level made.
     -- A skolem with no recorded level has level 0. See 'skolemEscapes'.
     tcsSkolemLevels :: !(IntMap Int),
+    -- | The skolems of 'recordMatchSkolems'.
+    tcsMatchSkolems :: !IntSet,
+    -- | The cycle breakers of the current solve, each with the type family
+    -- application that it stands for. The newest is first. See
+    -- 'cycleBreaker'.
+    tcsCycleBreakers :: ![(Unique, TcType)],
     -- | For each skolem, the meta-variables of a lower level whose solution
     -- mentioned it when it was written. Such a skolem can escape its scope.
     -- See 'skolemEscapes'.
@@ -880,6 +901,9 @@ data TcTables = TcTables
     -- value is a 'GivenClosure'. No key has meta variables. See
     -- 'lookupGivenClosure'.
     tcsGivenClosures :: !(Map [(TcType, TcType, Coercion)] GivenClosure),
+    -- | The normal form rules of the given equalities, by the equalities.
+    -- See 'lookupGivenNormalRules'.
+    tcsGivenNormalRules :: !(Map [(TcType, TcType, Coercion)] (Maybe [(TcType, TcType, Coercion)])),
     -- | The results of family reduction at the head of a type, for the
     -- types of the current declaration. No key or value has meta
     -- variables. The key compares the kind arguments, because a stuck
@@ -1048,6 +1072,8 @@ initTcState =
       tcsLowestSolvedMeta = maxBound,
       tcsMetaLevels = IntMap.empty,
       tcsSkolemLevels = IntMap.empty,
+      tcsMatchSkolems = IntSet.empty,
+      tcsCycleBreakers = [],
       tcsEscapedSkolems = IntMap.empty,
       tcsTrackedKindMetas = IntSet.empty,
       tcsMetaKinds = IntMap.empty,
@@ -1062,6 +1088,7 @@ initTcState =
             tcsRecursiveGroup = Nothing,
             tcsGivenReductions = MonoidMap.empty,
             tcsGivenClosures = Map.empty,
+            tcsGivenNormalRules = Map.empty,
             tcsHeadReductions = Map.empty,
             tcsExactFamilyKinds = False,
             tcsFamilyKindRewrites = Map.empty,
@@ -1353,7 +1380,7 @@ reductionOverflowed predicate = getsTables ((predicate `elem`) . tcsReductionOve
 -- dictionaries, the given reductions, the failed given proofs, and the
 -- given rewrites of an earlier declaration.
 resetFunDepFuel :: TcM ()
-resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsInjectivityOrigins = IntMap.empty, tcsInjectivityUses = IntMap.empty, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsGivenEqualities = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
+resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsInjectivityOrigins = IntMap.empty, tcsInjectivityUses = IntMap.empty, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsGivenNormalRules = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsGivenEqualities = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
 
 -- | The family reductions of subterms that the congruence solver found
 -- before with the same given equalities. The solver proves many wanteds
@@ -1525,6 +1552,18 @@ lookupGivenClosure equalities = getsTables (Map.lookup equalities . tcsGivenClos
 recordGivenClosure :: [(TcType, TcType, Coercion)] -> GivenClosure -> TcM ()
 recordGivenClosure equalities closure =
   modifyTables (\s -> s {tcsGivenClosures = Map.insert equalities closure (tcsGivenClosures s)})
+
+-- | The rules that rewrite a type to its normal form for the given
+-- equalities. The outer 'Nothing' is for equalities that the solver did not
+-- see before in the current declaration. The inner 'Nothing' is for
+-- equalities without such rules. Each class wanted needs the rules.
+lookupGivenNormalRules :: [(TcType, TcType, Coercion)] -> TcM (Maybe (Maybe [(TcType, TcType, Coercion)]))
+lookupGivenNormalRules equalities = getsTables (Map.lookup equalities . tcsGivenNormalRules)
+
+-- | Record the rules for 'lookupGivenNormalRules'.
+recordGivenNormalRules :: [(TcType, TcType, Coercion)] -> Maybe [(TcType, TcType, Coercion)] -> TcM ()
+recordGivenNormalRules equalities rules =
+  modifyTables (\s -> s {tcsGivenNormalRules = Map.insert equalities rules (tcsGivenNormalRules s)})
 
 -- | Record the family reductions of subterms for 'lookupGivenReductions'.
 recordGivenReductions :: [(TcType, TcType, Coercion)] -> Map TcType [(TcType, TcType, Coercion)] -> TcM ()
@@ -1731,9 +1770,10 @@ forgetSkolemEscapes variables =
 -- enclosing scope must fix it.
 isUntouchableMeta :: Unique -> TcM Bool
 isUntouchableMeta unique = do
+  breaker <- isJust . lookup unique <$> getCycleBreakers
   noUntouchables <- asks tcEnvNoUntouchables
-  if noUntouchables
-    then pure False
+  if breaker || noUntouchables
+    then pure breaker
     else (<) <$> readMetaTvLevel unique <*> asks tcEnvGivenEqLevel
 
 -- | Whether a scope between the meta variable and the current scope binds
@@ -1747,11 +1787,64 @@ isOutsideSkolemScope unique = do
     then pure False
     else getsTcState (any (\skolemLevel -> skolemLevel > level && skolemLevel <= current) . tcsSkolemLevels)
 
+-- | The cycle breaker for a type family application of a given equality.
+--
+-- The given @F a ~ [G (F a)]@ rewrites @F a@ to a type that contains it. As
+-- in GHC, a fresh opaque variable @c@ stands for @G (F a)@ in the result, so
+-- that the rewrite ends. Here @c@ is a meta variable that no unification can
+-- solve. An instance head that needs the form of @c@ so does not match,
+-- but it could match later, so no other instance is selected. The same
+-- application gives the same variable for the full solve.
+cycleBreaker :: TcType -> TcM TcType -> TcM TcType
+cycleBreaker application kind = do
+  known <- List.find (sameType application . snd) <$> getCycleBreakers
+  case known of
+    Just (unique, _) -> pure (TcMetaTv unique)
+    Nothing -> do
+      variable <- freshMetaTvOfKind =<< kind
+      case variable of
+        TcMetaTv unique -> modifyTcState $ \state -> state {tcsCycleBreakers = (unique, application) : tcsCycleBreakers state}
+        _ -> pure ()
+      pure variable
+
+getCycleBreakers :: TcM [(Unique, TcType)]
+getCycleBreakers = getsTcState tcsCycleBreakers
+
+-- | Run one solve. At its end, each cycle breaker gets the application that
+-- it stands for as its solution, so no type or evidence keeps a breaker. A
+-- solve inside another one leaves this to the outer solve.
+withCycleBreakers :: TcM a -> TcM a
+withCycleBreakers action = do
+  outer <- getCycleBreakers
+  result <- action
+  breakers <- getCycleBreakers
+  when (null outer && not (null breakers)) $ do
+    modifyTcState $ \state -> state {tcsCycleBreakers = []}
+    -- The rules can contain the breakers.
+    modifyTables $ \tables -> tables {tcsGivenNormalRules = Map.empty}
+    mapM_ (uncurry writeMetaTv) (reverse breakers)
+  pure result
+
 -- | The level of a skolem. A skolem with no recorded level has level 0.
 readSkolemLevel :: TyVarId -> TcM Int
 readSkolemLevel variable =
   let Unique key = tvUnique variable
    in getsTcState (IntMap.findWithDefault 0 key . tcsSkolemLevels)
+
+-- | Record the variables of an instance head, or the existential variables
+-- of a constructor pattern. As in GHC, no wanted waits for the type of such
+-- a variable. With the instances @O t@ (overlappable) and @O Char@, the
+-- wanted @O a@ takes the first one if @a@ is such a variable. If @a@ is a
+-- variable of a signature, the wanted waits for a given such as @a ~ Char@.
+recordMatchSkolems :: [TyVarId] -> TcM ()
+recordMatchSkolems variables =
+  unless (null variables) $
+    modifyTcState $ \state ->
+      state {tcsMatchSkolems = foldr (\variable -> let Unique key = tvUnique variable in IntSet.insert key) (tcsMatchSkolems state) variables}
+
+-- | Whether 'recordMatchSkolems' recorded the variable.
+isMatchSkolem :: Unique -> TcM Bool
+isMatchSkolem (Unique key) = getsTcState (IntSet.member key . tcsMatchSkolems)
 
 -- | Make each meta variable touchable, for the equality defaulting at the
 -- top level (see 'Aihc.Tc.Solve.solveWithImpls').
@@ -2671,6 +2764,27 @@ withImpliedScopedTyVars scoped =
 -- | Extend evidence scope for nested declarations.
 withGivenPredicates :: [Pred] -> TcM a -> TcM a
 withGivenPredicates predicates = local (\env -> env {tcEnvGivenPredicates = predicates <> tcEnvGivenPredicates env})
+
+-- | Infer or solve a local group without a signature. As in GHC, the
+-- wanteds of such a group do not see the given equalities that enclose the
+-- group (see 'getInferredGroupGivens'). The evidence of a class wanted can
+-- then differ from its evidence outside of the group. So the group has its
+-- own cache of solved wanteds.
+withInferredGroup :: TcM a -> TcM a
+withInferredGroup action = do
+  outer <- getsTables tcsSolvedDicts
+  modifyTables (\s -> s {tcsSolvedDicts = Map.empty})
+  result <- local (\env -> env {tcEnvInferredGroupGivens = Just (length (tcEnvGivenPredicates env))}) action
+  modifyTables (\s -> s {tcsSolvedDicts = outer})
+  pure result
+
+-- | In a group of 'withInferredGroup', the givens that the group itself
+-- brings into scope, and the givens that enclose the group.
+getInferredGroupGivens :: TcM (Maybe ([Pred], [Pred]))
+getInferredGroupGivens = do
+  enclosing <- asks tcEnvInferredGroupGivens
+  predicates <- getGivenPredicates
+  pure ((\count -> splitAt (length predicates - count) predicates) <$> enclosing)
 
 getGivenPredicates :: TcM [Pred]
 getGivenPredicates = asks tcEnvGivenPredicates

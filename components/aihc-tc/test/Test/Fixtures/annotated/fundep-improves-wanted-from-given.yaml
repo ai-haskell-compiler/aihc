@@ -28,7 +28,7 @@ annotated:
     │   └─ type: ResponseHeader h v
     └─ add ∷ ResponseHeader h v → NS I (': old (': a as)) → NS I (': new (': b bs))
       Z (I rHead) -> Z (I (add hdr rHead))
-      │  │ └─ type: x│  │  └─ type: ResponseHeader h v → x → new; type-args: mods, h, v, x, new; evidence: cast(given AddHeader mods h v old new, AddHeader refl mods refl h refl v nth[1](given ': old (': a as) ~ ': x xs) refl new)
+      │  │ └─ type: x│  │  └─ type: ResponseHeader h v → x → new; type-args: mods, h, v, x, new; evidence: cast(given AddHeader mods h v old new, sym (AddHeader refl mods refl h refl v sym (nth[1](given ': old (': a as) ~ ': x xs)) refl new))
       │  └─ type: I x│  └─ type: new → I new; type-args: new
       │              └─ type: I new → NS I ('GHC.Types.: new ('GHC.Types.: b bs)); type-args: Type, I, ': new (': b bs), new, ': b bs; evidence: refl ': new (': b bs)
       └─ type: I x → NS I ('GHC.Types.: old ('GHC.Types.: a as)); type-args: Type, I, ': old (': a as), x, xs; evidence: given ': old (': a as) ~ ': x xs

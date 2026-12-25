@@ -65,7 +65,7 @@ import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), partitionTrappedCts, solveInferredWanteds, solveWanteds, solveWithImpls)
 import Aihc.Tc.Solve.Defaulting (defaultAmbiguousMetas, headNormalForm)
-import Aihc.Tc.Solve.Dict (DictResult (..), isDefaultedImplicitParam, reduceByInstance, reportUnsolvedDict, solveDict, solveDictWithGivens)
+import Aihc.Tc.Solve.Dict (DictResult (..), MatchableGivens (..), isDefaultedImplicitParam, reduceByInstance, reportUnsolvedDict, solveDict, solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, solveGivenEquality, splitStuckEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reclassifyIrreduciblePred)
 import Aihc.Tc.Solve.FunDep (improveFunDeps)
@@ -3203,6 +3203,8 @@ proveInstanceCoercible className givens source target = do
 -- and the program does not end. GHC does not use such a path. The instance
 -- @Alt p => Alt (Fx p)@ gives the superclass without a loop.
 --
+-- The instance matches the normal form of the superclass for the givens.
+--
 -- When the instance cannot solve the superclass, the state goes back, and
 -- the usual solution applies.
 superClassFromInstance :: Text -> [Pred] -> Pred -> TcM (Maybe EvTerm)
@@ -3214,7 +3216,7 @@ superClassFromInstance className givens predicate =
       saved <- saveTcSnapshot
       evidenceVariable <- freshEvVar
       let constraint = mkWantedCt predicate evidenceVariable (InstOrigin className) Nothing
-      reduced <- reduceByInstance constraint
+      reduced <- reduceByInstance IgnoreGivens givens constraint
       solved <- case reduced of
         Just parts -> all isSolved <$> mapM (solveDictWithGivens givens) parts
         Nothing -> pure False
@@ -3233,6 +3235,7 @@ superClassFromInstance className givens predicate =
     expand term =
       case term of
         EvDict origin name types arguments -> EvDict origin name types <$> mapM expandArgument arguments
+        EvCast inner coercion -> (`EvCast` coercion) <$> expand inner
         _ -> pure term
     expandArgument argument =
       case argument of
@@ -3294,7 +3297,9 @@ tcClassDefaultValue classTyCon valueDecl =
     Just (methodName, _) -> do
       binder <- lookupTermKey (tyConMemberTermKey classTyCon (defaultMethodName methodName))
       case binder of
-        Just (TcIdBinder (ForAll methodTyVars givens methodTy) _) ->
+        Just (TcIdBinder (ForAll methodTyVars givens methodTy) _) -> do
+          classVariables <- maybe [] ciTyVars <$> lookupClass classTyCon
+          recordMatchSkolems [variable | variable <- methodTyVars, tvUnique variable `elem` map tvUnique classVariables]
           case valueDecl of
             FunctionBind name matches -> do
               (argumentTypes, resultType, arityMatches, arityCts) <- splitMatchType methodTy matches
@@ -3325,6 +3330,7 @@ tcInstanceDeclBodies (DeclInstance instanceDecl)
           headTys = tcInstanceHeadTypes annotation
       let givens = map tcDictBinderPred (tcInstanceContextDicts annotation)
       classInfo <- lookupClass (tcInstanceClassTyCon annotation) >>= maybe (missingTypeInfo ("class " <> T.unpack classNameText)) pure
+      recordMatchSkolems (tcInstanceTyVars annotation)
       schemes <- freshMethodSchemes classInfo headTys
       -- The kind generalization gives a name such as @k1@ to each kind
       -- variable that it adds. The source does not have these variables, so
@@ -3353,6 +3359,7 @@ tcInstanceDeclBodies (DeclInstance instanceDecl) =
       headTys <- mapM defaultTypeKinds rawHeadTys
       givens <- mapM defaultPredKinds rawGivens
       classInfo <- lookupClassNamed className >>= maybe (missingTypeInfo ("class " <> T.unpack classNameText)) pure
+      recordMatchSkolems (map fst (Map.elems tvEnv))
       schemes <- freshMethodSchemes classInfo headTys
       items <-
         withScopedTyVars tvEnv $
@@ -5315,7 +5322,7 @@ restrictedResidualPreds inferredType solveResult = do
   -- The type variables that the constraints constrain after their
   -- reduction through the instances, as in GHC. In @skipSome (char '*')@,
   -- @MonadPlus (ParsecT e s m)@ only constrains @s@, so @m@ generalizes.
-  reduced <- concat <$> mapM (headNormalForm . ctPred) deferredCts
+  reduced <- concat <$> mapM headNormalForm deferredCts
   promoteTypes (TcLevel 0) (map TcMetaTv (nubOrd (concatMap predMetaVars reduced)))
   pure (map ctPred (nubBy sameCtPred parameterCts))
   where

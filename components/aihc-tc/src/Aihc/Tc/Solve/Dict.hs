@@ -1,5 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternSynonyms #-}
+{-# LANGUAGE TupleSections #-}
 
 -- | Dictionary (class constraint) solver.
 --
@@ -8,19 +9,18 @@
 -- declarations.
 module Aihc.Tc.Solve.Dict
   ( solveDict,
-    couldMatchLater,
     solveDictWithGivens,
     DictResult (..),
     callStackOrigin,
     isDefaultedImplicitParam,
     reportUnsolvedDict,
     splitTypeable,
+    MatchableGivens (..),
     reduceByInstance,
+    contextByInstance,
     classFieldTypes,
-    mostSpecificInstances,
     matchInstanceKinds,
     typeLitClassSort,
-    rewritePredicateWithRules,
   )
 where
 
@@ -33,25 +33,26 @@ import Aihc.Tc.Evidence (CallSite (..), Coercion (..), EvTerm (..), TypeableKind
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
 import Aihc.Tc.Kind (bindKindMeta, kindMentionsMeta, refineKeptKindArguments, tcTypeKind, typeVariableUniques, unifyKinds, zonkKind)
 import Aihc.Tc.Match (matchInstanceHead, matchTypes, openHeadKinds)
-import Aihc.Tc.Monad ( sourceLocation,TcM, TcState (..), TcTables (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, getClassInstancesForArguments, getDataFamilyInstances, getGivenPredicates, getKinds, getRecursiveDictionaries, getRecursiveGroup, getTcState, getWiring, getsTables, implicitParamType, injectivityFuel, injectivityFuelUsed, isFailedDict, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTermPackages, lookupTyConByIdentity, modifyTcState, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
+import Aihc.Tc.Monad (TcM, TcState (..), TcTables (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, freshUnique, getClassInstancesForArguments, getCycleBreakers, getDataFamilyInstances, getGivenPredicates, getInferredGroupGivens, getKinds, getRecursiveDictionaries, getRecursiveGroup, getTcState, getWiring, getsTables, implicitParamType, injectivityFuel, injectivityFuelUsed, isFailedDict, isMatchSkolem, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTermPackages, lookupTyConByIdentity, modifyTcState, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, sourceLocation, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withCycleBreakers, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
 import Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercibleFromGivens)
-import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, currentKindContext, proveGivenEquality, rewriteApplicationPrefix, rewriteTyConArguments, stuckGivenConstraints)
-import Aihc.Tc.Solve.Decompose (projectNominalEquality)
+import Aihc.Tc.Solve.Congruence (KindContext, currentKindContext, kindArgumentProofs, proveGivenEquality)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
-import Aihc.Tc.Solve.Family (irreduciblePred, isFamilyHeadedApplication, isTypeFamilyApplication, isTypeFamilyTyCon, normalizeFamilyPred, reclassifyIrreduciblePred, reducePredFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies)
+import Aihc.Tc.Solve.Family (irreduciblePred, isFamilyHeadedApplication, isTypeFamilyTyCon, normalizeFamilyPred, reclassifyIrreduciblePred, reducePredFamilies, reduceTypeFamilies)
 import Aihc.Tc.Solve.FunDep (improveFromGivens, improveFunDeps, improveSuperClassEqualities, superClassClosure, superClassFuel)
 import Aihc.Tc.Solve.Injective (improveInjectivity)
 import Aihc.Tc.Solve.KindMatch (matchInstanceKinds, matchKinds)
+import Aihc.Tc.Solve.NormalForm (containsType, familyApplications, givenNormalRules, normalForm, normalFormProof, reductionDepthLimit, rewritePredicateWithRules, rewriteWithRules, symmetric, unfoldBreakers)
 import Aihc.Tc.Tidy (predMetas)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyDeferring)
 import Aihc.Tc.Wiring (TcWiring (..))
 import Aihc.Tc.Zonk (zonkImplicitParamPred, zonkPred, zonkType)
 import Control.Applicative ((<|>))
-import Control.Monad (foldM, foldM_, guard, when, zipWithM, zipWithM_, (<=<), (>=>))
+import Control.Monad (filterM, foldM, foldM_, guard, when, zipWithM, zipWithM_, (<=<), (>=>))
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Maybe (MaybeT (..), runMaybeT)
 import Data.Char (isAlphaNum, isUpper)
+import Data.Containers.ListUtils (nubOrd)
 import Data.List (elemIndex, partition, sortOn)
 import Data.List qualified as List
 import Data.Map.Strict (Map)
@@ -92,7 +93,7 @@ solveDictWithGivens givens ct = do
   -- start after a unification that changes the result.
   clearFailedDicts
   result <-
-    withGivenPredicates branchGivens $
+    withGivenPredicates branchGivens . withCycleBreakers $
       solveDictWithGivensVisited [] (branchGivens <> outerGivens) ct
   clearFailedDicts
   -- A wanted that an instance candidate overflowed and another candidate
@@ -119,11 +120,6 @@ restoreKeepingOverflow saved =
   modifyTcState $ \state ->
     let current = tcsTables state
      in saved {tcsTables = (tcsTables saved) {tcsReductionOverflow = tcsReductionOverflow current, tcsFailedDicts = tcsFailedDicts current}}
-
--- | The maximum number of nested reduction steps of one wanted, as the
--- default of GHC's @-freduction-depth@.
-reductionDepthLimit :: Int
-reductionDepthLimit = 200
 
 -- | Do a search through the superclasses of a class only when a superclass
 -- of the class, at some depth, can be the class of the wanted. Otherwise
@@ -259,33 +255,18 @@ solveNormalizedDictWith kindContext visited givens ct
                 Just given -> do
                   bindEvidence (ctEvVar ct) given
                   pure DictSolved
-                Nothing -> do
-                  rules <- givenRewriteRuleSets givens'
-                  -- The rules can rewrite a stuck given to the wanted: with
-                  -- the given @p ~ Wrapped arr@, the given @Constraints k p@
-                  -- is the wanted @Constraints k (Wrapped arr)@.
-                  fromGivens <- firstRuleSet (\ruleSet -> rewrittenIrreducibleGiven (ctPred ct : visited) ruleSet (IrredPred reduced) givens') rules
-                  case fromGivens of
-                    Just given -> do
-                      bindEvidence (ctEvVar ct) given
-                      pure DictSolved
-                    Nothing -> do
-                      rewrittenStuck <- rewrittenStuckGiven (ctPred ct : visited) (IrredPred reduced) givens'
-                      case rewrittenStuck of
-                        Just given -> do
-                          bindEvidence (ctEvVar ct) given
-                          pure DictSolved
-                        Nothing -> do
-                          result <- tryIrreducibleRules (ctPred ct : visited) givens' reduced rules
-                          case result of
-                            DictSolved -> pure DictSolved
-                            DictStuck _ -> do
-                              congruent <- congruentIrreducibleGiven givens' reduced
-                              case congruent of
-                                Just given -> do
-                                  bindEvidence (ctEvVar ct) given
-                                  pure DictSolved
-                                Nothing -> pure result
+                Nothing ->
+                  withNormalForm givens' [reduced] $ \rules normal ->
+                    case normal of
+                      Just ([rewritten], [proof]) -> solveRewritten givens' (IrredPred rewritten) proof
+                      _ -> do
+                        fromGivens <- normalGivenEvidence (ctPred ct : visited) rules (IrredPred reduced) givens'
+                        found <- maybe (congruentIrreducibleGiven givens' reduced) (pure . Just) fromGivens
+                        case found of
+                          Just given -> do
+                            bindEvidence (ctEvVar ct) given
+                            pure DictSolved
+                          Nothing -> pure (DictStuck ct {ctPred = IrredPred reduced})
         quantified@QuantifiedPred {} -> solveQuantifiedWanted visited givens quantified
         EqPred {} -> pure (DictStuck ct)
         IParamPred name payload -> do
@@ -317,14 +298,14 @@ solveNormalizedDictWith kindContext visited givens ct
     -- solution can unify the meta variable.
     --
     -- A failed wanted stays failed for the rest of one top-level solve.
-    -- The given equalities can rewrite a wanted in many orders to the same
-    -- wanted. In @morpheus-graphql-server@, two givens @UseNamedResolver
-    -- n r g v ~ ctx@ with different variables give 16 forms of one stuck
-    -- wanted, and the search met them hundreds of thousands of times. A
-    -- failure that a reduction overflow caused is not kept, because a
-    -- shorter path can solve the wanted. A success clears the failures,
-    -- because a failure can depend on a loop through a wanted that is now
-    -- solved.
+    -- The search can meet the same stuck wanted through many instances and
+    -- givens. A failure that a reduction overflow caused is not kept,
+    -- because a shorter path can solve the wanted. A success clears the
+    -- failures, because a failure can depend on a loop through a wanted
+    -- that is now solved.
+    --
+    -- A cycle breaker is only for one solve, so the evidence of a solve
+    -- with breakers is not kept.
     solveClassCached className args' givens' = do
       let predicate = ClassPred className args'
           cacheable = not (any mentionsAnyMeta (predicate : givens'))
@@ -346,7 +327,8 @@ solveNormalizedDictWith kindContext visited givens ct
               case result of
                 DictSolved -> do
                   clearFailedDicts
-                  when (cacheable && not failed) $ do
+                  breakers <- getCycleBreakers
+                  when (cacheable && not failed && null breakers) $ do
                     evidence <- lookupEvidence (ctEvVar ct)
                     recursive <- (<>) <$> getRecursiveDictionaries <*> groupPredicates
                     case evidence of
@@ -424,17 +406,26 @@ solveNormalizedDictWith kindContext visited givens ct
               bindEvidence (ctEvVar ct) (EvCoercible className left right)
               pure DictSolved
             else pure (DictStuck ct)
-        (_, [ty]) | typeableClass -> do
-          result <- solveThroughGivenEqualities (ctPred ct : visited) givens' className args'
-          case result of
-            DictSolved -> pure DictSolved
-            DictStuck _ -> tryTypeable className ty
-        (_, [ty]) | Just matchesSort <- literalSort -> tryTypeLitOrGivens (ctPred ct : visited) givens' className args' matchesSort ty
-        ("HasField", _)
-          | hasFieldClass -> do
-              solved <- solveHasField ct className args'
-              if solved then pure DictSolved else solveFromInstances className args' givens'
-        _ -> solveFromInstances className args' givens'
+        _ ->
+          if builtin
+            then solveNormal className args' givens'
+            else solveInGroup className args' givens' (solveNormal className args' givens')
+      where
+        -- The solver makes the dictionaries of these classes without an
+        -- instance.
+        builtin = typeableClass || (isJust literalSort && length args' == 1)
+        solveNormal = solveFromNormalForm $
+          case (tyConName className, args') of
+            (_, [_]) | typeableClass -> \normal _ -> case normal of
+              [ty] -> tryTypeable className ty
+              _ -> pure (DictStuck ct)
+            (_, [_]) | Just matchesSort <- literalSort -> \normal _ -> case normal of
+              [ty] -> tryTypeLit className matchesSort ty
+              _ -> pure (DictStuck ct)
+            ("HasField", _) | hasFieldClass -> \normal givens'' -> do
+              solved <- solveHasField ct className normal
+              if solved then pure DictSolved else solveFromInstances className normal givens''
+            _ -> solveFromInstances className
 
     -- A stuck given can be equal to the stuck wanted only through a chain
     -- of given equalities and reductions. With the givens @s ~ 'R r@, @'R
@@ -466,8 +457,9 @@ solveNormalizedDictWith kindContext visited givens ct
         firstCongruent [] = pure Nothing
         firstCongruent ((given, givenArgs) : rest) = do
           proofs <- proveAll givenArgs args
-          case proofs of
-            Just coercions -> pure (Just (EvCast (EvGiven given) (TyConAppCo className givenArgs coercions [])))
+          kindProofs <- runMaybeT (kindArgumentProofs kindContext (\left right -> MaybeT (proveGivenEquality allGivens left right)) className givenArgs args)
+          case (,) <$> proofs <*> kindProofs of
+            Just (coercions, kindCoercions) -> pure (Just (EvCast (EvGiven given) (TyConAppCo className givenArgs coercions kindCoercions)))
             Nothing -> firstCongruent rest
         proveAll [] [] = pure (Just [])
         proveAll (givenArg : givenRest) (wantedArg : wantedRest) = do
@@ -519,218 +511,87 @@ solveNormalizedDictWith kindContext visited givens ct
     givenDict visited' zonkedGivens className args =
       firstGivenOrSuperclass visited' (ClassPred className args) zonkedGivens
 
-    -- A given equality with a type family application on one side rewrites
-    -- that application in the wanted: @Token s ~ Word8@ turns @Num (Token
-    -- s)@ into @Num Word8@, which an instance solves, and @a ~ Tokens s@
-    -- turns @IsString (Tokens s)@ into @IsString a@, which is a given. A
-    -- given equality between two rigid variables, or between a rigid
-    -- variable and another type, rewrites the variable in the same way:
-    -- @a ~ b@ turns @HasSetter t a@ into @HasSetter t b@, which the
-    -- superclass of a given @HasUpdate t a b@ solves. Such an equality has
-    -- no preferred side, so each direction is tried as an alternative. The
-    -- evidence for the rewritten wanted is cast back to the original
-    -- predicate along the congruence of the given coercions.
-    tryIrreducibleRules _ _ reduced [] = pure (DictStuck ct {ctPred = IrredPred reduced})
-    tryIrreducibleRules visited' localGivens reduced (rules : rest) = do
-      let (rewritten, proof) = rewriteWithRules kindContext rules reduced
-      if sameType rewritten reduced
-        then tryIrreducibleRules visited' localGivens reduced rest
-        else do
-          saved <- getTcState
-          variable <- freshEvVar
-          result <- solveDictWithGivensVisited visited' localGivens ct {ctPred = IrredPred rewritten, ctEvVar = variable}
-          case result of
-            DictStuck _ -> do
-              restoreKeepingOverflow saved
-              tryIrreducibleRules visited' localGivens reduced rest
-            DictSolved -> do
-              evidence <- lookupEvidence variable
-              case evidence of
-                Just term -> do
-                  bindEvidence (ctEvVar ct) (EvCast term (Sym proof))
-                  pure DictSolved
-                Nothing -> pure (DictStuck ct)
-
-    solveThroughGivenEqualities visited' zonkedGivens className args = do
-      outerGivens <- mapM zonkGivenPred =<< getGivenPredicates
-      let allGivens = zonkedGivens <> filter (`notElem` zonkedGivens) outerGivens
-      ruleSets <- givenRewriteRuleSets allGivens
-      tryRuleSets visited' zonkedGivens allGivens className args ruleSets
-
-    tryRuleSets visited' _ allGivens className args [] = do
-      rewrittenStuck <- rewrittenStuckGiven visited' (ClassPred className args) allGivens
-      case rewrittenStuck of
-        Just evidence -> do
-          bindEvidence (ctEvVar ct) evidence
-          pure DictSolved
-        Nothing -> do
-          congruent <- congruentClassGiven allGivens className args
-          case congruent of
-            Just evidence -> do
-              bindEvidence (ctEvVar ct) evidence
-              pure DictSolved
-            Nothing -> pure (DictStuck ct)
-    tryRuleSets visited' zonkedGivens allGivens className args (rules : rest) = do
-      let (rewrittenArgs, coercions) = unzip (map (rewriteWithRules kindContext rules) args)
-      -- The rules rewrite the givens as well as the wanted: with the
-      -- given @d ~ Maybe x@ a wanted @C (Maybe x)@ names no @d@, but the
-      -- given @C d@ rewrites to @C (Maybe x)@ and solves it. The given
-      -- dictionary is cast along the congruence of the rules.
-      matches <- rewrittenGivenMatches rules allGivens className args
-      case matches of
-        (given, givenArgs, givenCoercions) : _ -> do
-          bindEvidence (ctEvVar ct) (EvCast (EvGiven given) (TyConAppCo className givenArgs givenCoercions []))
-          pure DictSolved
-        [] -> do
-          irreducible <- rewrittenIrreducibleGiven visited' rules (ClassPred className args) allGivens
-          case irreducible of
-            Just evidence -> do
-              bindEvidence (ctEvVar ct) evidence
-              pure DictSolved
-            Nothing ->
-              if null rules || and (zipWith sameType rewrittenArgs args)
-                then tryRuleSets visited' zonkedGivens allGivens className args rest
-                else tryRewrittenWanted visited' zonkedGivens allGivens className args rest rewrittenArgs coercions
-
-    -- The rules can also make a stuck given reduce: with the given @k ~
-    -- 'Iso@, the given @Constraints k p@ rewrites to @Constraints 'Iso p@,
-    -- which reduces to @Pro p@. That given, or one of its superclasses,
-    -- then solves the wanted. The given dictionary is cast along the
-    -- rewrite.
-    firstRuleSet _ [] = pure Nothing
-    firstRuleSet attempt (ruleSet : rest) = do
-      found <- attempt ruleSet
-      maybe (firstRuleSet attempt rest) (pure . Just) found
-
-    rewrittenIrreducibleGiven _ _ _ [] = pure Nothing
-    rewrittenIrreducibleGiven visited' rules target (given : rest) =
-      case given of
-        IrredPred written -> do
-          -- The rules have reduced sides, so they are compared with the
-          -- given in its reduced form too. With the given @TagOf f ~
-          -- 'TagId@, the given @c (Payload f a)@ shows @TagOf f@ only
-          -- after @Payload f a@ reduces to @Apply (TagOf f) a@. The proof
-          -- still names the given as written.
-          constraint <- reduceTypeFamilies written
-          let (rewritten, proof) = rewriteWithRules kindContext rules constraint
-          if sameType rewritten constraint
-            then rewrittenIrreducibleGiven visited' rules target rest
-            else do
-              normalized <- normalizeGiven (IrredPred rewritten)
-              let evidence = EvCast (EvGiven given) proof
-              found <-
-                if samePredicate normalized target
-                  then pure (Just evidence)
-                  else superclassEvidence [] visited' target evidence normalized
-              maybe (rewrittenIrreducibleGiven visited' rules target rest) (pure . Just) found
-        -- A class given rewrites in the same way, and a superclass of the
-        -- rewritten given can solve the wanted: with the given @a ~ ()@,
-        -- the given @Gen (m a)@ rewrites to @Gen (m ())@, and its
-        -- superclass is the wanted @Str (m ())@.
-        ClassPred givenClass givenArgs
-          | let (rewrittenArgs, coercions) = unzip (map (rewriteWithRules kindContext rules) givenArgs),
-            not (and (zipWith sameType rewrittenArgs givenArgs)) -> do
-              let evidence = EvCast (EvGiven given) (TyConAppCo givenClass givenArgs coercions [])
-              found <- superclassEvidence [] visited' target evidence (ClassPred givenClass rewrittenArgs)
-              maybe (rewrittenIrreducibleGiven visited' rules target rest) (pure . Just) found
-        ClassPred {} -> do
-          found <- rewrittenSuperclassEvidence [] visited' rules target (EvGiven given) given
-          maybe (rewrittenIrreducibleGiven visited' rules target rest) (pure . Just) found
-        _ -> rewrittenIrreducibleGiven visited' rules target rest
-
-    -- A stuck family constraint among the givens, or among their
-    -- superclasses, can need all given equalities at once before it
-    -- reduces. In @trans_NP@ of @sop-core@, the given @AllZip c xs ys@ has
-    -- the superclass @AllZipF c xs ys@. The match on @x :* xs'@ gives @xs ~
-    -- (x ': xs')@, and the superclass @SameShapeAs xs ys@ then gives @ys ~
-    -- (Head ys ': Tail ys)@. Only with both rewrites does the superclass
-    -- reduce to @(c x (Head ys), AllZip c xs' (Tail ys))@, which holds the
-    -- wanted. A rewrite replaces a rigid variable with the other side of its
-    -- equality. The variable can occur in a family argument of that side,
-    -- because each occurrence is rewritten once. The given dictionary is
-    -- cast along the rewrite.
-    rewrittenStuckGiven visited' target givens'' = do
-      stuck <- concat <$> traverse (\given -> stuckGivenConstraints [] (given, EvGiven given)) givens''
-      if null stuck
-        then pure Nothing
-        else do
-          equalities <- allGivenEqualities givens''
-          outside <- tyVarOccursOutsideFamilies
-          let rules = concatMap (variableRewrite outside) equalities
-          if null rules then pure Nothing else searchStuck rules [(0 :: Int, constraint, evidence) | (constraint, evidence) <- stuck]
+    -- Run the solver on the normal form of some types for the givens (see
+    -- 'givenNormalRules'). The rules are the first argument. The second one
+    -- is 'Nothing' if the types are in normal form, else it has the normal
+    -- form and its proof. Without a normal form the wanted is stuck: no
+    -- instance is known to be correct for it.
+    withNormalForm givens' types continue = do
+      found <- givenNormalRules =<< withOuterGivens givens'
+      case found of
+        Nothing -> overflow
+        Just rules -> do
+          normal <- normalForms rules types
+          maybe overflow (continue rules) normal
       where
-        searchStuck _ [] = pure Nothing
-        searchStuck rules ((depth, constraint, evidence) : rest) = do
-          let (rewritten, proof) = rewriteWithRules kindContext rules constraint
-          if sameType rewritten constraint
-            then searchStuck rules rest
-            else do
-              normalized <- normalizeGiven (IrredPred rewritten)
-              let castEvidence = EvCast evidence proof
-              found <-
-                if samePredicate normalized target
-                  then pure (Just castEvidence)
-                  else superclassEvidence [] visited' target castEvidence normalized
-              case found of
-                Just _ -> pure found
-                Nothing -> do
-                  -- The reduced constraint can have stuck superclasses of
-                  -- its own, and a different given equality can rewrite
-                  -- them. In @hcpure@ of @nthese@, two matches give @xs ~
-                  -- (y ': ys)@ and @ys ~ (z ': zs)@. The superclass @AllF c
-                  -- xs@ of the given @All c xs@ reduces to @(c y, All c
-                  -- ys)@ after the first rewrite. The superclass @AllF c
-                  -- ys@ of its component reduces to @(c z, All c zs)@ only
-                  -- after the second rewrite. A rule can put a family of
-                  -- its variable in the result, as @ys ~ (Head ys ': Tail
-                  -- ys)@ does. Thus the search has the fuel of the
-                  -- superclass search.
-                  deeper <-
-                    if depth + 1 >= superClassFuel
-                      then pure []
-                      else stuckGivenConstraints [] (normalized, castEvidence)
-                  searchStuck rules (rest <> [(depth + 1, next, nextEvidence) | (next, nextEvidence) <- deeper])
-        variableRewrite outside (left, right, proof) =
-          case (left, right) of
-            (TcTyVar tyVar, _) | not (outside tyVar right) -> [(left, right, proof)]
-            (_, TcTyVar tyVar) | not (outside tyVar left) -> [(right, left, Sym proof)]
-            _ -> []
+        overflow = do
+          recordReductionOverflow =<< zonkPred (last (ctPred ct : visited))
+          pure (DictStuck ct)
 
-    -- The rewritten given is compared in the normal form of the wanted:
-    -- its families reduced. With the given @s ~ 'R r@, the given @C (Map
-    -- f s)@ rewrites to @C (Map f ('R r))@, which reduces to the wanted
-    -- @C ('R (MapR f r))@.
-    rewrittenGivenMatches rules allGivens className args =
-      fmap concat . sequence $
-        [ do
-            reducedGivenArgs <- mapM reduceTypeFamilies rewrittenGivenArgs
-            pure
-              [ (given, givenArgs, givenCoercions)
-              | and (zipWith sameType rewrittenGivenArgs args) || and (zipWith sameType reducedGivenArgs args)
-              ]
-        | given@(ClassPred givenClass givenArgs) <- allGivens,
-          givenClass == className,
-          not (and (zipWith sameType givenArgs args)),
-          let (rewrittenGivenArgs, givenCoercions) = unzip (map (rewriteWithRules kindContext rules) givenArgs)
-        ]
+    normalForms rules types = do
+      normal <- mapM (normalForm kindContext rules <=< unfoldBreakers rules) types
+      pure $ do
+        forms <- sequence normal
+        pure $
+          if and (zipWith sameType types (map fst forms))
+            then Nothing
+            else Just (unzip forms)
 
-    tryRewrittenWanted visited' zonkedGivens allGivens className args rest rewrittenArgs coercions = do
-      saved <- getTcState
-      rewrittenEvidence <- freshEvVar
-      let rewritten = ClassPred className rewrittenArgs
-      result <- solveDictWithGivensVisited visited' zonkedGivens (ct {ctPred = rewritten, ctEvVar = rewrittenEvidence})
-      case result of
+    -- Solve the normal form of the wanted, and cast its evidence. The rewrite
+    -- is not a step of reduction, so 'visited' does not get the wanted as
+    -- written. Its instance can need it again. An example is the wanted @C
+    -- (KindOf (a, b)) (a, b)@ in the branch with the given @Unboxable a ~
+    -- 'False@. It becomes @C 'RBoxed (a, b)@. The context of the instance for
+    -- @C 'RBoxed x@ then needs @C (KindOf (a, b)) (a, b)@. A normal form is its own normal form,
+    -- so the solver must take a step before it can rewrite again.
+    solveRewritten givens' predicate proof = do
+      variable <- freshEvVar
+      overflowBefore <- getsTables tcsReductionOverflow
+      result <- solveDictWithGivensVisited visited givens' ct {ctPred = predicate, ctEvVar = variable}
+      evidence <- case result of
+        DictSolved -> lookupEvidence variable
         DictStuck _ -> do
-          -- A failed alternative must not change another alternative's types or evidence.
-          restoreKeepingOverflow saved
-          tryRuleSets visited' zonkedGivens allGivens className args rest
-        DictSolved -> do
-          inner <- lookupEvidence rewrittenEvidence
-          case inner of
-            Nothing -> pure (DictStuck ct)
-            Just evidence -> do
-              bindEvidence (ctEvVar ct) (EvCast evidence (Sym (TyConAppCo className args coercions [])))
-              pure DictSolved
+          -- The report of an overflow finds the wanted as written.
+          overflowAfter <- getsTables tcsReductionOverflow
+          when (overflowAfter /= overflowBefore) (recordReductionOverflow =<< zonkPred (last (ctPred ct : visited)))
+          pure Nothing
+      case evidence of
+        Just term -> do
+          -- A cycle breaker is equal to its application by reflexivity.
+          bindEvidence (ctEvVar ct) (if isReflexive proof then term else EvCast term (symmetric proof))
+          pure DictSolved
+        Nothing -> pure (DictStuck ct)
+
+    -- The evidence for a wanted in normal form from the givens in normal
+    -- form, or from their superclasses in normal form. With the given @a ~
+    -- ()@, the given @Gen (m a)@ rewrites to @Gen (m ())@, and its superclass
+    -- is the wanted @Str (m ())@. With the given @k ~ 'Iso@, the given
+    -- @Constraints k p@ rewrites to @Constraints 'Iso p@, which reduces to
+    -- @Pro p@. The given dictionary is cast along the rewrite.
+    normalGivenEvidence _ [] _ _ = pure Nothing
+    normalGivenEvidence visited' rules target givens' = go =<< withOuterGivens givens'
+      where
+        go [] = pure Nothing
+        go (given : rest) = do
+          (evidence, normal) <- normalGiven rules (EvGiven given) given
+          found <-
+            if samePredicate normal target
+              then pure (Just evidence)
+              else do
+                quantified <- useQuantifiedEvidence visited' target evidence normal
+                projected <- superclassEvidence rules [] visited' target evidence normal
+                pure (quantified <|> projected)
+          maybe (go rest) (pure . Just) found
+
+    -- A given in normal form, and its evidence.
+    normalGiven rules = go reductionDepthLimit
+      where
+        go fuel evidence given = do
+          normalized <- normalizeGiven given
+          case rewritePredicateWithRules kindContext rules normalized of
+            Just (next, proof)
+              | fuel > (0 :: Int) && not (samePredicate next normalized) -> go (fuel - 1) (EvCast evidence proof) next
+            _ -> pure (evidence, normalized)
 
     -- A given that does not match as written is compared in the normal
     -- form the wanted has: its families reduced. The given @NatWithinBound
@@ -751,7 +612,7 @@ solveNormalizedDictWith kindContext visited givens ct
           | samePredicate normalized target = pure (Just (EvGiven given))
           | otherwise = do
               quantified <- useQuantifiedEvidence visited' target (EvGiven given) normalized
-              projected <- superclassEvidence [] visited' target (EvGiven given) normalized
+              projected <- superclassEvidence [] [] visited' target (EvGiven given) normalized
               case quantified <|> projected of
                 Just evidence -> pure (Just evidence)
                 Nothing -> normalizedEvidence rest
@@ -771,7 +632,7 @@ solveNormalizedDictWith kindContext visited givens ct
       | target == given = pure (Just (EvGiven given))
       | otherwise = do
           quantified <- useQuantifiedEvidence visited' target (EvGiven given) given
-          projected <- superclassEvidence [] visited' target (EvGiven given) given
+          projected <- superclassEvidence [] [] visited' target (EvGiven given) given
           case quantified <|> projected of
             Just evidence -> pure (Just evidence)
             Nothing -> firstGivenOrSuperclassAsWritten visited' target rest
@@ -783,7 +644,7 @@ solveNormalizedDictWith kindContext visited givens ct
     -- superclasses are its arguments, which are smaller. A nested tuple, as
     -- the reduct @(Member A r, (Member B r, ()))@ of the @Members@ family of
     -- polysemy, gives each of its components.
-    superclassEvidence classVisited solveVisited target sourceEvidence sourcePredicate =
+    superclassEvidence rules classVisited solveVisited target sourceEvidence sourcePredicate =
       case sourcePredicate of
         ClassPred sourceClass _ -> do
           kinds <- getKinds
@@ -794,7 +655,7 @@ solveNormalizedDictWith kindContext visited givens ct
               found <- normalizedSuperClasses sourcePredicate
               case found of
                 Just (origin, fieldTypes, normalized) ->
-                  searchSuperClasses (if tuple then classVisited else sourceClass : classVisited) solveVisited sourceEvidence origin sourcePredicate fieldTypes target 0 normalized
+                  searchSuperClasses rules (if tuple then classVisited else sourceClass : classVisited) solveVisited sourceEvidence origin sourcePredicate fieldTypes target 0 normalized
                 Nothing -> pure Nothing
         _ -> pure Nothing
 
@@ -824,54 +685,23 @@ solveNormalizedDictWith kindContext visited givens ct
     -- rewrite: with the given @Dim v ~ 'S k@, the given @V v@ has the
     -- superclass @C (Dim v)@, which rewrites to the wanted @C ('S k)@. The
     -- projected dictionary is cast along the rewrite.
-    rewrittenSuperclassEvidence classVisited solveVisited rules target sourceEvidence sourcePredicate =
-      case sourcePredicate of
-        ClassPred sourceClass _
-          | length (filter (== sourceClass) classVisited) >= superClassFuel -> pure Nothing
-          | otherwise -> whenSuperClassCanGive sourceClass target $ do
-              found <- normalizedSuperClasses sourcePredicate
-              case found of
-                Nothing -> pure Nothing
-                Just (origin, fieldTypes, superClasses) ->
-                  let search _ [] = pure Nothing
-                      search index (superClass : rest) = do
-                        let projection = EvSuperClass sourceEvidence origin sourcePredicate fieldTypes index
-                        result <- rewrittenProjection (sourceClass : classVisited) projection superClass
-                        maybe (search (index + 1) rest) (pure . Just) result
-                   in search (0 :: Int) superClasses
-        _ -> pure Nothing
-      where
-        rewrittenProjection classVisited' projection superClass =
-          case superClass of
-            ClassPred superClassName superClassArgs
-              | let (rewrittenArgs, coercions) = unzip (map (rewriteWithRules kindContext rules) superClassArgs),
-                not (and (zipWith sameType rewrittenArgs superClassArgs)) -> do
-                  normalized <- normalizeGiven (ClassPred superClassName rewrittenArgs)
-                  let evidence = EvCast projection (TyConAppCo superClassName superClassArgs coercions [])
-                  if samePredicate normalized target
-                    then pure (Just evidence)
-                    else superclassEvidence [] solveVisited target evidence normalized
-              | otherwise -> rewrittenSuperclassEvidence classVisited' solveVisited rules target projection superClass
-            _ -> pure Nothing
-
-    searchSuperClasses _ _ _ _ _ _ _ _ [] = pure Nothing
-    searchSuperClasses classVisited solveVisited sourceEvidence sourceOrigin sourcePredicate fieldTypes target index (superClass : rest)
-      | samePredicate superClass target =
-          pure (Just (EvSuperClass sourceEvidence sourceOrigin sourcePredicate fieldTypes index))
-      | otherwise = do
-          let projection = EvSuperClass sourceEvidence sourceOrigin sourcePredicate fieldTypes index
-          quantified <- useQuantifiedEvidence solveVisited target projection superClass
-          nested <- superclassEvidence classVisited solveVisited target projection superClass
+    searchSuperClasses _ _ _ _ _ _ _ _ _ [] = pure Nothing
+    searchSuperClasses rules classVisited solveVisited sourceEvidence sourceOrigin sourcePredicate fieldTypes target index (written : rest) = do
+      let projection = EvSuperClass sourceEvidence sourceOrigin sourcePredicate fieldTypes index
+      (evidence, superClass) <- if null rules then pure (projection, written) else normalGiven rules projection written
+      if samePredicate superClass target
+        then pure (Just evidence)
+        else do
+          quantified <- useQuantifiedEvidence solveVisited target evidence superClass
+          nested <- superclassEvidence rules classVisited solveVisited target evidence superClass
           case quantified <|> nested of
-            Just evidence -> pure (Just evidence)
-            Nothing -> searchSuperClasses classVisited solveVisited sourceEvidence sourceOrigin sourcePredicate fieldTypes target (index + 1) rest
+            Just found -> pure (Just found)
+            Nothing -> searchSuperClasses rules classVisited solveVisited sourceEvidence sourceOrigin sourcePredicate fieldTypes target (index + 1) rest
 
     tryInstances _ _ _ _ [] = pure (DictStuck ct)
     tryInstances visited' givens' className args (instanceInfo : rest) = do
       saved <- getTcState
-      matched <- case matchInstanceHead (iiHead instanceInfo) args of
-        Nothing -> pure Nothing
-        Just substitution -> matchInstanceKinds (iiTyVars instanceInfo) substitution
+      matched <- matchInstance args instanceInfo
       case matched of
         Nothing -> tryInstances visited' givens' className args rest
         Just headSubst -> do
@@ -910,6 +740,11 @@ solveNormalizedDictWith kindContext visited givens ct
                   -- that the report of the wanted can name it.
                   restoreKeepingOverflow saved
                   tryInstances visited' givens' className args rest
+
+    matchInstance args instanceInfo =
+      case matchInstanceHead (iiHead instanceInfo) args of
+        Nothing -> pure Nothing
+        Just substitution -> matchInstanceKinds (iiTyVars instanceInfo) substitution
 
     -- A cycle of instances makes recursive dictionaries. In
     -- @instance (RepTypes rep, Eq (Op (Aliases rep))) => RepTypes (Aliases
@@ -1088,7 +923,9 @@ solveNormalizedDictWith kindContext visited givens ct
       ev <- freshEvVar
       case pred' of
         EqPred {} -> do
-          result <- withGivenPredicates givens (solveEquality (ct {ctPred = pred', ctEvVar = ev}))
+          -- The proof of an equality does not know the cycle breakers.
+          equality <- mapEqualityM (unfoldBreakers []) pred'
+          result <- withGivenPredicates givens (solveEquality (ct {ctPred = equality, ctEvVar = ev}))
           case result of
             EqSolved -> lookupEvidence ev
             _ -> pure Nothing
@@ -1098,48 +935,101 @@ solveNormalizedDictWith kindContext visited givens ct
             DictSolved -> lookupEvidence ev
             DictStuck _ -> pure Nothing
 
-    -- A literal argument builds the dictionary. Otherwise a given
-    -- equality can still rewrite the argument to one a given names.
-    -- A given equality with a type family application on one side rewrites
-    -- that application in the wanted before the instance search, as in
-    -- GHC. With the given @V a ~ v@, the wanted @(E v ::: t) :>: E (V a)@
-    -- becomes @(E v ::: t) :>: E v@, and the more specific instance for
-    -- @(x ::: t) :>: x@ matches. As written, only the general instance
-    -- for @(y ::: t) :>: x@ matches. Its context is a new wanted of the
-    -- same form, one level down, and each level tries the rule sets again
-    -- after the instances fail. Thus the time grows exponentially with
-    -- the depth. If the rewritten wanted is stuck, the search continues
-    -- with the wanted as written.
-    solveFromInstances className args' givens' = do
-      rewritten <- familyRewrittenArguments givens' args'
-      case rewritten of
-        Just (rewrittenArgs, coercions) -> do
-          saved <- getTcState
-          variable <- freshEvVar
-          -- The rewrite is not a step of reduction, so 'visited' does not
-          -- get the wanted as written. Its instance can need it again: in
-          -- the branch with the given @Unboxable a ~ 'False@, the wanted
-          -- @C (KindOf (a, b)) (a, b)@ becomes @C 'RBoxed (a, b)@, and the
-          -- context of the instance for @C 'RBoxed x@ needs @C (KindOf (a,
-          -- b)) (a, b)@. Only the rewritten wanted is a recursive
-          -- dictionary. Thus, the wanted as written is rewritten again, and
-          -- the loop comes back to the recursive dictionary.
-          result <- solveDictWithGivensVisited visited givens' ct {ctPred = ClassPred className rewrittenArgs, ctEvVar = variable}
-          evidence <- case result of
-            DictSolved -> lookupEvidence variable
-            DictStuck _ -> pure Nothing
-          case evidence of
-            Just term -> do
-              bindEvidence (ctEvVar ct) (EvCast term (Sym (TyConAppCo className args' coercions [])))
-              pure DictSolved
-            Nothing -> do
-              restoreKeepingOverflow saved
-              solveFromInstancesAsWritten className args' givens'
-        Nothing -> solveFromInstancesAsWritten className args' givens'
+    mapEqualityM change predicate =
+      case predicate of
+        EqPred left right -> EqPred <$> change left <*> change right
+        _ -> pure predicate
 
-    solveFromInstancesAsWritten className args' givens' = do
-      instances <- getClassInstancesForArguments className args'
-      result <- tryInstances (ctPred ct : visited) givens' className args' (mostSpecificInstances args' instances)
+    -- Solve a class wanted in its normal form for the givens, as in GHC. An
+    -- example is the wanted @O t@ with the given @t ~ Char@ and the instances
+    -- @O t@ (overlappable) and @O Char@. As written, it matches only the
+    -- general instance, and the program runs the incorrect method. So the wanted as
+    -- written is not tried if its normal form is stuck.
+    --
+    -- A given comes before an instance.
+    solveFromNormalForm fromInstances className args' givens' =
+      withNormalForm givens' args' $ \rules normal ->
+        case normal of
+          Just (rewrittenArgs, coercions) -> do
+            proof <- normalFormProof kindContext rules className args' rewrittenArgs coercions
+            maybe (pure (DictStuck ct)) (solveRewritten givens' (ClassPred className rewrittenArgs)) proof
+          Nothing -> do
+            fromGivens <- normalGivenEvidence (ctPred ct : visited) rules (ClassPred className args') givens'
+            case fromGivens of
+              Just evidence -> do
+                bindEvidence (ctEvVar ct) evidence
+                pure DictSolved
+              Nothing -> do
+                result <- fromInstances args' givens'
+                case result of
+                  DictSolved -> pure DictSolved
+                  DictStuck _ -> do
+                    congruent <- flip (`congruentClassGiven` className) args' =<< withOuterGivens givens'
+                    case congruent of
+                      Just evidence -> do
+                        bindEvidence (ctEvVar ct) evidence
+                        pure DictSolved
+                      Nothing -> pure (DictStuck ct)
+
+    solveInGroup className args' givens' outside = do
+      group <- groupInstance className args' givens'
+      case group of
+        Nothing -> outside
+        Just (normal, candidates) -> do
+          saved <- getTcState
+          result <- case normal of
+            Just (rewrittenArgs, proof) -> solveRewritten givens' (ClassPred className rewrittenArgs) proof
+            Nothing -> tryInstances (ctPred ct : visited) givens' className args' candidates
+          case result of
+            DictSolved -> pure DictSolved
+            DictStuck _ -> restoreKeepingOverflow saved >> outside
+
+    -- As in GHC, the wanteds of a local group without a signature do not
+    -- see the given equalities that enclose the group. In @f (E x Refl) =
+    -- let g y = o x in g True@ with @E :: a -> (a :~: Char) -> E@, the
+    -- wanted @O a@ takes the general instance @O t@, not @O Char@. The
+    -- result is the instance for the wanted with the equalities of the
+    -- group only. Without a normal form for them there is no result.
+    --
+    -- A variable of a signature can still get a type from an enclosing
+    -- given, and so can a type family application. If a more specific
+    -- instance can then match, the wanted waits for the given, and there is
+    -- no result here.
+    --
+    -- A wanted with a cycle breaker comes from a rewrite with an enclosing
+    -- given, so it has no result here. A breaker also stays opaque: with
+    -- its application in its place, a dictionary could contain itself.
+    groupInstance className args' givens' = do
+      group <- getInferredGroupGivens
+      breakers <- map (TcMetaTv . fst) <$> getCycleBreakers
+      case group of
+        Just (groupGivens, enclosing) | not (or (containsType <$> breakers <*> args')) -> do
+          inScope <- mapM zonkGivenPred (groupGivens <> enclosing)
+          let own = take (length groupGivens) inScope <> filter (`notElem` inScope) givens'
+          found <- givenNormalRules own
+          runMaybeT $ do
+            rules <- MaybeT (pure found)
+            forms <- MaybeT (normalForms rules args')
+            normal <- traverse (\(arguments, coercions) -> (arguments,) <$> MaybeT (normalFormProof kindContext rules className args' arguments coercions)) forms
+            MaybeT (instanceForNormalForm className args' normal)
+        _ -> pure Nothing
+
+    instanceForNormalForm className args' normal = do
+      let arguments = maybe args' fst normal
+      waiting <- filterM (fmap not . isMatchSkolem) (nubOrd (concatMap typeVariableUniques arguments))
+      families <- nubOrd . concat <$> mapM familyApplications arguments
+      waitingFamilies <- mapM (\family -> (\unique -> (family, TcMetaTv unique, Refl family)) <$> freshUnique) families
+      let open = applySubst (Map.fromList [(variable, TcMetaTv variable) | variable <- waiting]) . fst . rewriteWithRules kindContext waitingFamilies
+      instances <- getClassInstancesForArguments className (map open arguments)
+      isFamily <- isTypeFamilyTyCon
+      pure $ case mostSpecificInstances isFamily (map open arguments) instances of
+        [] -> Nothing
+        _ -> Just (normal, mostSpecificInstances isFamily arguments instances)
+
+    solveFromInstances className args' givens' = do
+      instances <- candidateInstances className args'
+      isFamily <- isTypeFamilyTyCon
+      result <- tryInstances (ctPred ct : visited) givens' className args' (mostSpecificInstances isFamily args' instances)
       case result of
         DictSolved -> pure DictSolved
         DictStuck _ -> do
@@ -1147,51 +1037,15 @@ solveNormalizedDictWith kindContext visited givens ct
           -- wanted equal to the kind argument of an instance head (see
           -- 'refineKeptKindArguments').
           refined <- mapM refineKeptKindArguments args'
-          refinedResult <-
-            if refined == args'
-              then pure (DictStuck ct)
-              else do
-                refinedInstances <- getClassInstancesForArguments className refined
-                tryInstances (ctPred ct : visited) givens' className refined (mostSpecificInstances refined refinedInstances)
-          case refinedResult of
-            DictSolved -> pure DictSolved
-            DictStuck _ -> solveThroughGivenEqualities (ctPred ct : visited) givens' className args'
+          if refined == args'
+            then pure (DictStuck ct)
+            else do
+              refinedInstances <- candidateInstances className refined
+              tryInstances (ctPred ct : visited) givens' className refined (mostSpecificInstances isFamily refined refinedInstances)
 
-    -- The arguments with the family rules of the given equalities applied,
-    -- when an argument has a type family application that a rule rewrites.
-    familyRewrittenArguments givens' arguments = do
-      isFamily <- isTypeFamilyTyCon
-      if not (any (mentionsFamily isFamily) arguments)
-        then pure Nothing
-        else do
-          outerGivens <- mapM zonkGivenPred =<< getGivenPredicates
-          let allGivens = givens' <> filter (`notElem` givens') outerGivens
-          ruleSets <- givenRewriteRuleSets allGivens
-          pure $ case ruleSets of
-            familyRules@(_ : _) : _
-              | let (rewrittenArgs, coercions) = unzip (map (rewriteWithRules kindContext familyRules) arguments),
-                not (and (zipWith sameType rewrittenArgs arguments)) ->
-                  Just (rewrittenArgs, coercions)
-            _ -> Nothing
-
-    mentionsFamily isFamily ty =
-      case ty of
-        TcTyConApp tyCon _ arguments -> isFamily tyCon || any (mentionsFamily isFamily) arguments
-        TcFunTy argument result -> mentionsFamily isFamily argument || mentionsFamily isFamily result
-        TcAppTy function argument -> mentionsFamily isFamily function || mentionsFamily isFamily argument
-        TcForAllTy _ body -> mentionsFamily isFamily body
-        TcQualTy _ body -> mentionsFamily isFamily body
-        _ -> False
-
-    tryTypeLitOrGivens visited' zonkedGivens className args matchesSort ty = do
-      result <- tryTypeLit className matchesSort ty
-      case result of
-        DictSolved -> pure DictSolved
-        DictStuck _ -> solveThroughGivenEqualities visited' zonkedGivens className args
-
-    -- A @KnownNat@, @KnownSymbol@, or @KnownChar@ constraint is solved when its argument
-    -- is a literal of the matching sort. The dictionary carries the
-    -- literal's value, which the desugarer builds; nothing here needs the
+    -- A @KnownNat@, @KnownSymbol@, or @KnownChar@ constraint is solved when
+    -- its argument is a literal of the matching sort. The dictionary carries
+    -- the literal's value, which the desugarer builds; nothing here needs the
     -- class declaration beyond where it comes from.
     tryTypeLit className matchesSort ty = do
       zonked <- zonkType ty
@@ -1543,6 +1397,16 @@ mentionsEvidenceVariable evidence =
     EvCallStackEmpty {} -> False
     EvExceptionContextEmpty {} -> False
 
+-- | The instances of a class that can match the arguments now or later. A
+-- type family application can reduce to each type, so it selects no
+-- instance.
+candidateInstances :: TyCon -> [TcType] -> TcM [InstanceInfo]
+candidateInstances className arguments = getClassInstancesForArguments className =<< mapM open arguments
+  where
+    open argument = do
+      family <- isFamilyHeadedApplication argument
+      if family then TcMetaTv <$> freshUnique else pure argument
+
 -- | The instances whose heads match the arguments, without an instance that
 -- a more specific match overlaps. For @MonadState s (StateT s m)@ the
 -- instance for @StateT s m@ wins over an overlappable instance for @t m@,
@@ -1558,13 +1422,13 @@ mentionsEvidenceVariable evidence =
 -- As in GHC, an incoherent instance does not cause a wait. An incoherent
 -- candidate is correct immediately, and an incoherent instance that can
 -- match later does not stop another candidate.
-mostSpecificInstances :: [TcType] -> [InstanceInfo] -> [InstanceInfo]
-mostSpecificInstances args instances =
+mostSpecificInstances :: (TyCon -> Bool) -> [TcType] -> [InstanceInfo] -> [InstanceInfo]
+mostSpecificInstances isFamily args instances =
   [ candidate
   | candidate <- candidates,
     not (any (`moreSpecificThan` candidate) candidates),
     iiIncoherent candidate
-      || not (any (\other -> not (iiIncoherent other) && other `moreSpecificThan` candidate && couldMatchLater (iiHead other) args) others)
+      || not (any (\other -> not (iiIncoherent other) && other `moreSpecificThan` candidate && couldMatchLater isFamily (iiHead other) args) others)
   ]
   where
     (openCandidates, openOthers) = partition (\instanceInfo -> isJust (matchInstanceHead (iiHead instanceInfo) args)) instances
@@ -1585,10 +1449,11 @@ mostSpecificInstances args instances =
 
 -- | Whether instance head types can match the wanted types after the meta
 -- variables of the wanted types get types. A rigid type variable of the
--- wanted types does not change. A pattern variable that occurs two times
--- must bind types that can become equal.
-couldMatchLater :: [TcType] -> [TcType] -> Bool
-couldMatchLater patterns targets
+-- wanted types does not change. A type family application can reduce to each
+-- type. A pattern variable that occurs two times must bind types that can
+-- become equal.
+couldMatchLater :: (TyCon -> Bool) -> [TcType] -> [TcType] -> Bool
+couldMatchLater isFamily patterns targets
   | length patterns /= length targets = False
   | otherwise =
       case concat <$> zipWithM bindings patterns targets of
@@ -1604,6 +1469,7 @@ couldMatchLater patterns targets
       case (patternType, target) of
         (TcTyVar variable, _) -> Just [(variable, target)]
         (_, TcMetaTv _) -> Just []
+        (_, TcTyConApp tyCon _ _) | isFamily tyCon -> Just []
         (TcTyConApp tyCon kindArguments arguments, TcTyConApp targetTyCon targetKindArguments targetArguments)
           | not (isKindedTyCon patternType || isKindedTyCon target),
             tyCon == targetTyCon && length arguments == length targetArguments ->
@@ -1621,6 +1487,8 @@ couldMatchLater patterns targets
       case (left, right) of
         (TcMetaTv _, _) -> True
         (_, TcMetaTv _) -> True
+        (TcTyConApp tyCon _ _, _) | isFamily tyCon -> True
+        (_, TcTyConApp tyCon _ _) | isFamily tyCon -> True
         (TcTyCon tyCon arguments, TcTyCon tyCon' arguments') ->
           tyCon == tyCon' && length arguments == length arguments' && and (zipWith canBecomeEqual arguments arguments')
         (TcFunTy argument result, TcFunTy argument' result') -> canBecomeEqual argument argument' && canBecomeEqual result result'
@@ -1646,247 +1514,11 @@ typeableArguments ty =
         (TcArrowTy, arguments) -> Just arguments
         _ -> Nothing
 
--- | The rewrite rule sets that the given equalities permit, most
--- specific first. Each rule's coercion proves @from ~ to@.
---
--- The first set holds every family rule: a family application rewrites to
--- the other side of its given. A given whose two sides are both family
--- applications rewrites nothing.
---
--- The given equalities between two rigid variables divide the variables
--- into classes. For each variable of a class, a set rewrites all the
--- variables of the class to that variable, and the family rules with the
--- same rewrites. The solver rewrites the givens as well as the wanted.
--- One set for each class is necessary: the givens @a ~ a2, ..., a ~ a9@
--- of the tuple instances of @Control.Lens.At@ make the wanted @Each (a,
--- a2, ..., a9) t a b@. Only the rewrite of all the variables to one
--- variable matches the instance @Each (a, a, ..., a)@. A set for each
--- rewrite of one variable made the solver try each order of the rewrites,
--- and the number of orders is exponential. The target of the rewrite is
--- important: with the givens @m ~~ m'@ and @MonadReader r m'@, only the
--- rewrite to @m'@ solves the wanted @Monad m@.
---
--- Each later set adds one rule to the family rules. A rigid variable equal
--- to a type that is not a variable rewrites to that type.
-givenRewriteRuleSets :: [Pred] -> TcM [[(TcType, TcType, Coercion)]]
-givenRewriteRuleSets givens = do
-  kindContext <- currentKindContext
-  written <- allGivenEqualities givens
-  decomposed <- concat <$> mapM (decomposeGiven (8 :: Int)) written
-  -- A rule is compared with a wanted whose families are reduced, so its
-  -- sides are reduced too. The proof still names the given as written.
-  reduced <- traverse (\(left, right, proof) -> (,,proof) <$> reduceTypeFamilies left <*> reduceTypeFamilies right) decomposed
-  let reducedEqualities = decomposed <> [equality | equality@(left, right, _) <- reduced, (left, right) `notElem` [(l, r) | (l, r, _) <- decomposed]]
-  derived <- substitutedEqualities reducedEqualities
-  let equalities = reducedEqualities <> derived
-  oriented <- mapM orient equalities
-  let familyRules = concat [rules | (rules, _, _) <- oriented]
-      variableRules = concat [rules | (_, rules, _) <- oriented]
-      -- A renaming can change the kind of its variable too. With @m ~~
-      -- m1@ for @m :: Method t@ and @m1 :: Method 'Request@, the rewrite of
-      -- @TMessage \@t m@ to @TMessage \@'Request m1@ needs the rule of @t@
-      -- (see 'kindRules').
-      renamingRules =
-        [ renamedFamilyRules renaming <> familyRules <> renaming <> concatMap (kindRules variableRules) renaming
-        | renaming <- variableRenamings (concat [pairs | (_, _, pairs) <- oriented])
-        ]
-      renamedFamilyRules renaming =
-        [ (from', to', Trans (Sym fromProof) (Trans proof toProof))
-        | (from, to, proof) <- familyRules,
-          let (from', fromProof) = rewriteWithRules kindContext renaming from
-              (to', toProof) = rewriteWithRules kindContext renaming to,
-          not (sameType from' from && sameType to' to)
-        ]
-  pure (familyRules : renamingRules <> [familyRules <> [rule] <> kindRules variableRules rule | rule <- variableRules])
-  where
-    -- A heterogeneous given changes the kind of its variable. The match on
-    -- @SMA :: SMethod 'MA@ gives @m ~ 'MA@ with @m :: Method k0 k1@, and
-    -- the kind equality gives @k0 ~ 'FC@ and @k1 ~ 'TN@. The rewrite of
-    -- @Cap \@k0 \@k1 m@ to @Cap \@'FC \@'TN 'MA@ must prove its kind
-    -- arguments from these equalities. Thus the set of a variable rule
-    -- also has the rules of the variables in the kind of that variable.
-    kindRules rules (TcTyVar variable, _, _) =
-      [ rule
-      | rule@(TcTyVar kindVariable, _, _) <- rules,
-        tvUnique kindVariable `elem` typeVariableUniques (tvKind variable)
-      ]
-    kindRules _ _ = []
-    -- A given that fixes a variable rewrites the other givens, and the
-    -- result can reduce. Two nested GADT matches give @tp ~ Base sr@ and
-    -- then @sr ~ 'SRInt@. The second given rewrites the first to @tp ~
-    -- Base 'SRInt@, which reduces to @tp ~ 'IntT@. Only that equality
-    -- rewrites the wanted @Num (GroundValue tp)@ to @Num (GroundValue
-    -- 'IntT)@. The proof names the givens as written.
-    --
-    -- The given @b ~ Body b P@ for @type Body b :: Type -> Type@ names @b@
-    -- in its own family application. It rewrites the application to @b@,
-    -- because the opposite direction makes a type larger. With the given
-    -- @Anno (T (Body b P)) ~ E@, the result @Anno (T b) ~ E@ rewrites the
-    -- wanted @HasLoc (Anno (T b))@. Each step makes the type smaller, thus
-    -- the rewrite repeats until @Body (Body b P) P@ also becomes @b@.
-    substitutedEqualities equalities = do
-      kindContext <- currentKindContext
-      substitution <- fmap concat . sequence $
-        [ do
-            family <- isTypeFamilyApplication to
-            cyclic <- isFamilyHeadedApplication to
-            pure $
-              if containsType (TcTyVar variable) to
-                then [(to, TcTyVar variable, Sym proof) | cyclic]
-                else [(TcTyVar variable, to, proof) | not family]
-        | (left, right, given) <- equalities,
-          (TcTyVar variable, to, proof) <- [(left, right, given), (right, left, Sym given)],
-          not (isTyVar to)
-        ]
-      let folds = [rule | rule@(_, TcTyVar _, _) <- substitution]
-          fold ty
-            | null folds || sameType folded ty = (ty, Refl ty)
-            | otherwise = (result, Trans proof rest)
-            where
-              (folded, proof) = rewriteWithRules kindContext folds ty
-              (result, rest) = fold folded
-          substitute ty
-            | sameType substituted ty = (ty, Refl ty)
-            | null folds = (substituted, proof)
-            | otherwise = (result, Trans proof rest)
-            where
-              (substituted, proof) = rewriteWithRules kindContext substitution ty
-              (result, rest) = fold substituted
-      if null substitution
-        then pure []
-        else fmap concat . sequence $
-          [ do
-              left'' <- reduceTypeFamilies left'
-              right'' <- reduceTypeFamilies right'
-              pure
-                [ (left'', right'', Trans (Sym leftProof) (Trans proof rightProof))
-                | not (sameType left'' right''),
-                  (left'', right'') `notElem` [(l, r) | (l, r, _) <- equalities]
-                ]
-          | (left, right, proof) <- equalities,
-            let (left', leftProof) = substitute left
-                (right', rightProof) = substitute right,
-            not (sameType left' left && sameType right' right)
-          ]
-    isTyVar ty =
-      case ty of
-        TcTyVar _ -> True
-        _ -> False
-    -- For each variable of each class, the rules that rewrite all the
-    -- variables of the class to that variable. The root of a class is the
-    -- left side of a given, and the last target. Thus the given @a ~ b@
-    -- first rewrites @a@ to @b@, as the given states it.
-    variableRenamings pairs =
-      [ [ (TcTyVar variable, TcTyVar target, compose proof (symmetric targetProof))
-        | (variable, proof) <- members,
-          not (sameTyVar variable target)
-        ]
-      | members <- variableClasses pairs,
-        (target, targetProof) <- reverse members
-      ]
-    compose (Refl _) proof = proof
-    compose proof (Refl _) = proof
-    compose first second = Trans first second
-    symmetric proof = case proof of
-      Refl {} -> proof
-      Sym inner -> inner
-      _ -> Sym proof
-    -- The classes of the variables. Each variable has a proof of
-    -- @variable ~ root@ along a path of givens. The root is the first
-    -- variable of its class.
-    variableClasses pairs = go [] pairs
-      where
-        go _ [] = []
-        go seen ((left, _, _) : rest)
-          | any (sameTyVar left) seen = go seen rest
-          | otherwise =
-              let members = walk [(left, Refl (TcTyVar left))] [left]
-               in members : go (map fst members <> seen) rest
-        walk reached [] = reached
-        walk reached (current : queue) =
-          let toRoot = fromMaybe (Refl (TcTyVar current)) (listToMaybe [proof | (other, proof) <- reached, sameTyVar other current])
-              next =
-                [ (other, compose step toRoot)
-                | (left, right, proof) <- pairs,
-                  (other, step) <-
-                    [(right, Sym proof) | sameTyVar left current]
-                      <> [(left, proof) | sameTyVar right current],
-                  not (any (sameTyVar other . fst) reached)
-                ]
-              new = List.nubBy (\(x, _) (y, _) -> sameTyVar x y) next
-           in walk (reached <> new) (queue <> map fst new)
-    -- A given equality between two applications of one constructor also
-    -- gives the equalities of their arguments: @M1 f ~ M1 g@ gives @f ~
-    -- g@, which can rewrite a wanted @C f@ to the given @C g@. Each part
-    -- keeps the given and its projection. See 'projectNominalEquality'.
-    decomposeGiven depth equality@(left, right, proof)
-      | depth <= 0 || not (decomposable left && decomposable right) = pure [equality]
-      | otherwise = do
-          projected <- projectNominalEquality left right proof
-          case projected of
-            Nothing -> pure [equality]
-            Just parts -> do
-              decomposed <-
-                mapM
-                  (decomposeGiven (depth - 1))
-                  [part | part@(childLeft, childRight, _) <- parts, not (sameType childLeft childRight)]
-              pure (equality : concat decomposed)
-    decomposable ty =
-      case ty of
-        TcTyCon {} -> True
-        TcAppTy {} -> True
-        TcFunTy {} -> True
-        _ -> False
-    orient (left, right, proof) = do
-      leftIsFamily <- isFamilyHeadedApplication left
-      rightIsFamily <- isFamilyHeadedApplication right
-      pure $ case (leftIsFamily, rightIsFamily) of
-        (True, False) -> ([(left, right, proof)], skolemRule right left (Sym proof), [])
-        (False, True) -> ([(right, left, Sym proof)], skolemRule left right proof, [])
-        (False, False) -> case (left, right) of
-          (TcTyVar leftVar, TcTyVar rightVar)
-            | sameTyVar leftVar rightVar -> ([], [], [])
-            | otherwise -> ([], [], [(leftVar, rightVar, proof)])
-          _ -> ([], variableRule left right proof, [])
-        -- Two family applications have no preferred side. Each direction
-        -- is an alternative: the given @AllB c b ~ GAll 0 c (Rep b)@
-        -- rewrites a wanted @GAll 0 c (Rep b)@ to the given @AllB c b@.
-        -- A direction whose result contains its own left side is not a
-        -- rule: the given @F (F a) ~ F a@ would rewrite @F a@ to @F (F
-        -- a)@, and each rewritten wanted to a larger one, without end.
-        (True, True)
-          | sameType left right -> ([], [], [])
-          | otherwise ->
-              ( [],
-                [ rule
-                | rule@(from, to, _) <- [(left, right, proof), (right, left, Sym proof)],
-                  not (containsType from to)
-                ],
-                []
-              )
-    containsType from ty =
-      sameType from ty
-        || case ty of
-          TcKindedTyCon {} -> False
-          TcTyConApp _ kindArguments arguments -> any (containsType from) kindArguments || any (containsType from) arguments
-          TcAppTy function argument -> containsType from function || containsType from argument
-          TcFunTy domain range -> containsType from domain || containsType from range
-          TcForAllTy _ body -> containsType from body
-          _ -> False
-    -- A rigid variable equal to a family application also rewrites to
-    -- that application, as an alternative. The given @bool ~ BooleanOf
-    -- a@ turns the wanted @Boolean bool@ into @Boolean (BooleanOf a)@,
-    -- which the superclass of a given @EqB a@ solves.
-    skolemRule variable application proof =
-      case variable of
-        TcTyVar _
-          | not (containsType variable application) -> [(variable, application, proof)]
-        _ -> []
-    variableRule left right proof =
-      case (left, right) of
-        (TcTyVar _, _) -> [(left, right, proof)]
-        (_, TcTyVar _) -> [(right, left, Sym proof)]
-        _ -> []
+-- | The givens, with the givens of the enclosing scopes.
+withOuterGivens :: [Pred] -> TcM [Pred]
+withOuterGivens givens = do
+  outerGivens <- mapM zonkGivenPred =<< getGivenPredicates
+  pure (givens <> filter (`notElem` givens) outerGivens)
 
 -- | Whether two predicates are the same up to the spelling of their
 -- applications ('canonicalPred'). The evidence keeps each predicate as
@@ -1909,75 +1541,6 @@ canonicalPred predicate =
     IrredPred constraint -> IrredPred (canonicalApplications constraint)
     EqPred left right -> EqPred (canonicalApplications left) (canonicalApplications right)
     _ -> predicate
-
--- | Rewrite every occurrence of a rule's left side, outermost first, and
--- prove the result equal to the original by congruence. Types under a
--- binder stay as they are.
-rewriteWithRules :: KindContext -> [(TcType, TcType, Coercion)] -> TcType -> (TcType, Coercion)
-rewriteWithRules context rules = go
-  where
-    go ty =
-      case [(to, proof) | (from, to, proof) <- rules, sameType from ty] of
-        (to, proof) : _ -> (to, proof)
-        [] ->
-          case ty of
-            TcTyConApp tyCon kindArguments arguments
-              | Just (to, proof, extra) <- rewriteApplicationPrefix rules tyCon kindArguments arguments ->
-                  let (extra', extraProofs) = unzip (map go extra)
-                   in (List.foldl' mkAppTy to extra', List.foldl' AppCo proof extraProofs)
-            TcTyConApp tyCon kindArguments arguments ->
-              let (arguments', proofs) = unzip (map go arguments)
-               in if and (zipWith sameType arguments' arguments)
-                    then (ty, Refl ty)
-                    else rewriteTyConArguments context rules tyCon kindArguments arguments arguments' proofs
-            TcAppTy function argument ->
-              let (function', functionProof) = go function
-                  (argument', argumentProof) = go argument
-               in if sameType function' function && sameType argument' argument
-                    then (ty, Refl ty)
-                    else (mkAppTy function' argument', AppCo functionProof argumentProof)
-            TcFunTy domain range ->
-              let (domain', domainProof) = go domain
-                  (range', rangeProof) = go range
-               in if sameType domain' domain && sameType range' range
-                    then (ty, Refl ty)
-                    else (TcFunTy domain' range', FunCo domainProof rangeProof)
-            TcForAllTy variable body ->
-              let (body', proof) = go body
-               in if sameType body' body
-                    then (ty, Refl ty)
-                    else (TcForAllTy variable body', ForAllCo variable proof)
-            TcQualTy predicates body
-              | Just rewrittenPredicates <- traverse (rewritePredicateWithRules context rules) predicates ->
-                  let (body', bodyProof) = go body
-                      (predicates', proofs) = unzip rewrittenPredicates
-                   in if predicates' == predicates && sameType body' body
-                        then (ty, Refl ty)
-                        else (TcQualTy predicates' body', foldr FunCo bodyProof proofs)
-            _ -> (ty, Refl ty)
-
--- | Rewrite a predicate as 'rewriteWithRules' does, and prove its evidence
--- type equal to the original one. The evidence type of a quantified
--- predicate is a polymorphic function from its antecedents. The evidence
--- type of an implicit parameter is its payload. An equality gives nothing,
--- thus a quantified predicate with an equality in it gives nothing.
-rewritePredicateWithRules :: KindContext -> [(TcType, TcType, Coercion)] -> Pred -> Maybe (Pred, Coercion)
-rewritePredicateWithRules context rules predicate =
-  case predicate of
-    ClassPred constructor arguments ->
-      let (arguments', proofs) = unzip (map (rewriteWithRules context rules) arguments)
-       in Just (ClassPred constructor arguments', TyConAppCo constructor arguments proofs [])
-    IrredPred constraint ->
-      let (constraint', proof) = rewriteWithRules context rules constraint
-       in Just (IrredPred constraint', proof)
-    QuantifiedPred variables antecedents consequent -> do
-      (antecedents', antecedentProofs) <- unzip <$> traverse (rewritePredicateWithRules context rules) antecedents
-      (consequent', consequentProof) <- rewritePredicateWithRules context rules consequent
-      Just (QuantifiedPred variables antecedents' consequent', foldr ForAllCo (foldr FunCo consequentProof antecedentProofs) variables)
-    IParamPred name payload ->
-      let (payload', proof) = rewriteWithRules context rules payload
-       in Just (IParamPred name payload', proof)
-    EqPred {} -> Nothing
 
 -- | The evidence for a wanted implicit parameter from the evidence of its binding.
 --
@@ -2401,6 +1964,41 @@ settleOpenHeadKinds subst heads args = do
           | current == kind -> Just bindings
           | otherwise -> Nothing
 
+-- | Whether two types can become equal when their meta variables get
+-- types. A type variable is a skolem here, so it equals only itself. The
+-- result is also 'True' for a family application, because it can reduce to
+-- each type.
+couldBecomeEqual :: (TyCon -> Bool) -> TcType -> TcType -> Bool
+couldBecomeEqual isFamily = go
+  where
+    go left right
+      | flexible left || flexible right = True
+      | otherwise =
+          case (left, right) of
+            (TcTyVar variable, TcTyVar variable') -> sameTyVar variable variable'
+            (TcTyVar {}, _) -> False
+            (_, TcTyVar {}) -> False
+            (TcTyLit literal, TcTyLit literal') -> literal == literal'
+            (TcTyConApp tyCon _ arguments, TcTyConApp tyCon' _ arguments')
+              | tyCon /= tyCon' -> False
+              | length arguments == length arguments' -> and (zipWith go arguments arguments')
+            (TcFunTy argument result, TcFunTy argument' result') -> go argument argument' && go result result'
+            (TcAppTy function argument, TcAppTy function' argument') -> go function function' && go argument argument'
+            (TcFunTy {}, TcTyConApp {}) -> False
+            (TcTyConApp {}, TcFunTy {}) -> False
+            _ -> True
+    flexible ty =
+      case ty of
+        TcMetaTv _ -> True
+        TcTyConApp tyCon _ _ -> isFamily tyCon
+        _ -> False
+
+-- | Whether a wanted waits for a given that can match it later. The
+-- superclasses of an instance do not wait: their dictionary must not come
+-- from a given.
+data MatchableGivens = WaitForGivens | IgnoreGivens
+  deriving (Eq)
+
 -- | Reduce a class wanted through its single matching instance. The
 -- wanted gets the dictionary of the instance, and the context of the
 -- instance becomes new wanteds.
@@ -2411,14 +2009,39 @@ settleOpenHeadKinds subst heads args = do
 -- and @instance Ord s => IP (P g s)@, the wanted @IP (P g s0)@ waits on
 -- @Ord s0@. As in GHC, the single instance then reduces the wanted, and
 -- only @Ord s0@ leaves the argument.
-reduceByInstance :: Ct -> TcM (Maybe [Ct])
-reduceByInstance ct = do
-  predicate <- zonkPred (ctPred ct)
-  case predicate of
-    ClassPred className args -> do
-      instances <- getClassInstancesForArguments className args
-      case mostSpecificInstances args instances of
-        [instanceInfo] -> do
+--
+-- The instance must match the normal form of the wanted for the givens.
+-- With the given @a ~ Char@ and the instances @S (Maybe a)@ (overlappable)
+-- and @S (Maybe Char)@, the wanted @S (Maybe a)@ gets the second instance.
+-- As written, it matches only the first. The result is 'Nothing' if the
+-- wanted has no normal form. Other modules have only this function and
+-- 'contextByInstance' to select an instance, so they cannot use the wanted
+-- as written.
+--
+-- As in GHC, an instance does not reduce a wanted that a given can match
+-- after the meta variables of the wanted get types. The test uses the
+-- normal form of the given too.
+reduceByInstance :: MatchableGivens -> [Pred] -> Ct -> TcM (Maybe [Ct])
+reduceByInstance matchable callerGivens ct =
+  withNormalArguments matchable callerGivens ct reduceNormal
+  where
+    -- The reduction of a family needs no cast.
+    reduceNormal className _ normalArgs proof
+      | isReflexive proof = matchNormal className normalArgs (ctEvVar ct)
+      | otherwise = do
+          variable <- freshEvVar
+          reduced <- matchNormal className normalArgs variable
+          evidence <- lookupEvidence variable
+          case (reduced, evidence) of
+            (Just parts, Just term) -> do
+              bindEvidence (ctEvVar ct) (EvCast term (symmetric proof))
+              pure (Just parts)
+            _ -> pure Nothing
+
+    matchNormal className args variable = do
+      selected <- selectInstance className args
+      case selected of
+        Just instanceInfo -> do
           matched <- case matchInstanceHead (iiHead instanceInfo) args of
             Nothing -> pure Nothing
             Just substitution -> matchInstanceKinds (iiTyVars instanceInfo) substitution
@@ -2434,18 +2057,84 @@ reduceByInstance ct = do
                           typeArgs = map (applySubst subst . TcTyVar) (iiTyVars instanceInfo)
                       wanteds <- mapM part context
                       bindEvidence
-                        (ctEvVar ct)
+                        variable
                         (EvDict (iiDictOrigin instanceInfo) (iiDictName instanceInfo) typeArgs (map (EvVarTerm . ctEvVar) wanteds))
                       pure (Just wanteds)
             _ -> pure Nothing
-        _ -> pure Nothing
-    _ -> pure Nothing
-  where
+        Nothing -> pure Nothing
+
     part contextPredicate = do
       evidence <- freshEvVar
       pure ct {ctPred = contextPredicate, ctEvVar = evidence}
     isClassPred ClassPred {} = True
     isClassPred _ = False
+
+-- | The context of the single instance that matches the normal form of a
+-- class wanted, as new wanteds. It is a view for the defaulting rules: the
+-- wanted gets no evidence. 'Nothing' if 'reduceByInstance' must wait too.
+contextByInstance :: Ct -> TcM (Maybe [Ct])
+contextByInstance ct =
+  withNormalArguments WaitForGivens [] ct $ \className _ arguments _ -> do
+    selected <- selectInstance className arguments
+    -- A cycle breaker is not a type variable that can get a default.
+    written <- mapM (unfoldBreakers []) arguments
+    pure $ do
+      instanceInfo <- selected
+      substitution <- matchTypes (iiHead instanceInfo) written
+      pure [ct {ctPred = applySubstPred substitution predicate} | predicate <- iiContext instanceInfo]
+
+-- | The single instance for arguments in normal form, if no other instance
+-- can match later in its place.
+selectInstance :: TyCon -> [TcType] -> TcM (Maybe InstanceInfo)
+selectInstance className arguments = do
+  instances <- candidateInstances className arguments
+  isFamily <- isTypeFamilyTyCon
+  pure $ case mostSpecificInstances isFamily arguments instances of
+    [instanceInfo] -> Just instanceInfo
+    _ -> Nothing
+
+-- | Use the class, the arguments, their normal form and the proof of a
+-- class wanted. The result is 'Nothing' if there is no normal form, or if the wanted
+-- waits for a given.
+withNormalArguments :: MatchableGivens -> [Pred] -> Ct -> (TyCon -> [TcType] -> [TcType] -> Coercion -> TcM (Maybe result)) -> TcM (Maybe result)
+withNormalArguments matchable callerGivens ct use = do
+  let branchGivens = callerGivens <> map ctPred (ctBranchGivens ct)
+  predicate <- zonkPred (ctPred ct)
+  case predicate of
+    ClassPred className args -> withGivenPredicates branchGivens . withCycleBreakers $ do
+      givens <- withOuterGivens []
+      kindContext <- currentKindContext
+      found <- givenNormalRules givens
+      case found of
+        Nothing -> pure Nothing
+        Just rules -> do
+          let normalForms types = sequence <$> mapM (normalForm kindContext rules <=< unfoldBreakers rules) types
+          forms <- normalForms args
+          waits <-
+            if matchable == IgnoreGivens
+              then pure False
+              else or <$> sequence [canMatch normalForms (map fst <$> forms) givenArgs | ClassPred givenClass givenArgs <- givens, givenClass == className]
+          case unzip <$> forms of
+            Just (normalArgs, coercions) | not waits -> do
+              proof <- normalFormProof kindContext rules className args normalArgs coercions
+              maybe (pure Nothing) (use className args normalArgs) proof
+            _ -> pure Nothing
+    _ -> pure Nothing
+  where
+    -- A given without a normal form can match each wanted.
+    canMatch _ Nothing _ = pure True
+    canMatch normalForms (Just normalArgs) givenArgs = do
+      isFamily <- isTypeFamilyTyCon
+      normalGiven <- normalForms givenArgs
+      pure (maybe True (and . zipWith (couldBecomeEqual isFamily) normalArgs . map fst) normalGiven)
+
+-- | Whether a proof has no given equality and no axiom in it.
+isReflexive :: Coercion -> Bool
+isReflexive proof =
+  case proof of
+    Refl _ -> True
+    TyConAppCo _ _ proofs kindProofs -> all isReflexive (proofs <> kindProofs)
+    _ -> False
 
 -- | The arguments of a @Typeable@ wanted for a type constructor
 -- application, each with the kind arguments that its position fixes.

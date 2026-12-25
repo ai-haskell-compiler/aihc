@@ -1,0 +1,23 @@
+extensions: [DataKinds, FlexibleContexts, FlexibleInstances, GADTs, KindSignatures, PolyKinds, RankNTypes, ScopedTypeVariables, TypeFamilies, TypeOperators, UndecidableInstances]
+modules:
+  - |
+    {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, GADTs, KindSignatures, PolyKinds, RankNTypes, ScopedTypeVariables, TypeFamilies, TypeOperators, UndecidableInstances #-}
+    module Test where
+
+    import Data.Kind (Type)
+    import Data.Type.Equality
+
+    data P (f :: k) = P
+    data Result = General | MaybeResult
+    class C (f :: k) where
+      c :: P f -> Result
+    instance {-# OVERLAPPABLE #-} C f where
+      c _ = General
+    instance C Maybe where
+      c _ = MaybeResult
+    g :: forall k1 k2 (f :: k1) (g :: k2). (f :~~: g) -> (g :~~: Maybe) -> P f -> Result
+    g HRefl HRefl p = c p
+expression: "g HRefl HRefl (P :: P Maybe)"
+output: MaybeResult
+status: pass
+reason: The kind of f becomes known only through the two givens f ~~ g and g ~~ Maybe together. The proof of C f needs the proof of its kind argument.

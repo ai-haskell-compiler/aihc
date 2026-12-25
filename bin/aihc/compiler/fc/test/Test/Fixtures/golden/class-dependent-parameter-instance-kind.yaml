@@ -71,6 +71,6 @@ expected: |-
     (y : tPL (tTuple2 k1 k2) t (c: (tTuple2 k1 k2) (c(,) k1 k2 s1 s2) ss)).
       let! c:** @(s : tTuple2 k1 k2) @(ss{1} : t[] (tTuple2 k1 k2)) ($co : c: (tTuple2 k1 k2) (c(,) k1 k2 s1 s2) ss ~ c: (tTuple2 k1 k2) s ss{1}) (x{1} : t s) (xs : tPL (tTuple2 k1 k2) t ss{1}) =
         y;
-      c: @a (x @s1 @s2 (x{1} ▷ app-co (refl t) (nth-co 1 (sym ($co))))) (vtoListT2 @k1 @k2 @ss{1} @t @a ($dToListT2 ▷ tycon-co t$Dict$ToListT2 (refl k1) (refl k2) (nth-co 0 ($co))) (Λ(s1{1} : k1)
+      c: @a (x @s1 @s2 (x{1} ▷ app-co (refl t) (nth-co 1 (sym ($co))))) (vtoListT2 @k1 @k2 @ss{1} @t @a ($dToListT2 ▷ sym (tycon-co t$Dict$ToListT2 (refl k1) (refl k2) (sym (nth-co 0 ($co))))) (Λ(s1{1} : k1)
       (s2{1} : k2).
         x @s1{1} @s2{1}) xs)

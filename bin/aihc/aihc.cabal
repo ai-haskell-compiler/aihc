@@ -83,6 +83,8 @@ extra-source-files:
   test/Test/Fixtures/build/ignore-asserts/level/Main.hs
   test/Test/Fixtures/build/ignore-asserts/options/Main.hs
   test/Test/Fixtures/build/ignore-asserts/options/Pragma.hs
+  test/Test/Fixtures/build/kind-change-cast/app/Main.hs
+  test/Test/Fixtures/build/kind-change-cast/kind-change-cast.cabal
   test/Test/Fixtures/build/main-module/app/App/Cpp.hs
   test/Test/Fixtures/build/main-module/app/App/Run.hs
   test/Test/Fixtures/build/main-module/main-module.cabal

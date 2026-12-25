@@ -27,7 +27,7 @@ annotated:
   └─ $fConcProgramptyn ∷ ∀ pty n. (pty ~ Basic) ⇒ Conc (Program pty n) [associated types: Tid (Program pty n) = ThreadId]
     type Tid (Program pty n) = ThreadId
     forkU n ma = forkU n ma
-    │     │ │    └─ type: Name → ((∀ a. Program pty n a → Program pty n a) → Program pty n ()) → Program pty n (Tid (Program pty n)); type-args: Program pty n; evidence: $fConcProgramptyn @pty @n (given pty ~ Basic)
+    │     │ │    └─ type: Name → ((∀ a. Program pty n a → Program pty n a) → Program pty n ()) → Program pty n (Tid (Program pty n)); type-args: Program pty n; evidence: cast($fConcProgramptyn @Basic @n (refl Basic), sym (Conc Program given pty ~ Basic refl n))
     │     │ └─ type: (∀ a. Program pty n a → Program pty n a) → Program pty n ()
     │     └─ type: Name
     └─ forkU ∷ Name → ((∀ a. Program pty n a → Program pty n a) → Program pty n ()) → Program pty n (Tid (Program pty n))

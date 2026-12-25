@@ -1,0 +1,49 @@
+extensions: [GADTs, StarIsType, FlexibleInstances, UndecidableInstances]
+annotated:
+- |-
+  module Test where
+  data Eql a b where
+       └─ type: Type → Type → Type
+    Refl :: Eql a a
+    └─ type: ∀ a b. (b ~ a) ⇒ Eql a b
+  data Char = Char
+       │      └─ type: Char
+       └─ type: Type
+  class D a where
+  └─ class methods: d ∷ ∀ a. (D a) ⇒ a → Char
+    d :: a -> Char
+  class O t where
+  └─ class methods: o ∷ ∀ t. (O t) ⇒ t → Char
+    o :: t -> Char
+  instance {-# OVERLAPPABLE #-} O t where
+  └─ $fOt ∷ ∀ t. () ⇒ O t
+    o x = Char
+    │ └─ type: t
+    └─ o ∷ t → Char
+  instance D Char => O Char where
+  └─ $fOChar ∷ (D Char) ⇒ O Char
+    o x = d x
+    │ │   └─ type: Char → Char; type-args: Char; evidence: given D Char
+    │ └─ type: Char
+    └─ o ∷ Char → Char
+  f :: Eql t Char -> t -> Char
+  f Refl x = o x
+             └─ error: unsolved constraint O t
+modules:
+- |
+  module Test where
+  data Eql a b where
+    Refl :: Eql a a
+  data Char = Char
+  class D a where
+    d :: a -> Char
+  class O t where
+    o :: t -> Char
+  instance {-# OVERLAPPABLE #-} O t where
+    o x = Char
+  instance D Char => O Char where
+    o x = d x
+  f :: Eql t Char -> t -> Char
+  f Refl x = o x
+status: pass
+reason: The given t ~ Char makes the wanted O Char, and the instance for O Char needs D Char, which has no instance. The general instance O t must not solve the wanted, as in GHC.

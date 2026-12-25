@@ -45,15 +45,13 @@ module Aihc.Tc.Solve.Defaulting
 where
 
 import Aihc.Tc.Constraint (Ct (..), CtOrigin (..), mkWantedCt)
-import Aihc.Tc.Env (InstanceInfo (..), TyConInfo (..))
+import Aihc.Tc.Env (TyConInfo (..))
 import Aihc.Tc.Generalize (predMetaVars)
-import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcM, freshEvVar, getClassInstances, getDefaultTypes, getExtendedDefaultRules, getOverloadedStrings, listTyConType, lookupTyCon, stringType, tcSpeculate, unitType, writeMetaTv)
-import Aihc.Tc.Solve.Dict (DictResult (..), mostSpecificInstances, solveDict)
+import Aihc.Tc.Monad (TcM, freshEvVar, getDefaultTypes, getExtendedDefaultRules, getOverloadedStrings, listTyConType, lookupTyCon, stringType, tcSpeculate, unitType, writeMetaTv)
+import Aihc.Tc.Solve.Dict (DictResult (..), contextByInstance, solveDict)
 import Aihc.Tc.Solve.Family (reducePredFamilies)
-import Aihc.Tc.Types (Pred (..), TcType (..), TyCon (..), Unique, applySubstPred)
+import Aihc.Tc.Types (Pred (..), TcType (..), TyCon (..), Unique)
 import Aihc.Tc.Zonk (zonkPred)
-import Control.Monad ((>=>))
 import Data.List (nub)
 import Data.Maybe (mapMaybe)
 import Data.Text (Text)
@@ -70,8 +68,7 @@ import Data.Text (Text)
 -- discharge them.
 defaultAmbiguousMetas :: [Unique] -> [Ct] -> TcM Bool
 defaultAmbiguousMetas keep constraints = do
-  zonked <- mapM (zonkPred . ctPred) constraints
-  reduced <- concat <$> mapM (reducePredFamilies >=> reduceToHeadNormalForm reductionDepthLimit) zonked
+  reduced <- concat <$> mapM headNormalForm constraints
   -- Most constraint sets have no ambiguous meta-variable. The candidate
   -- types come from a search of all visible type constructors, so the
   -- search runs only when a meta-variable needs a candidate.
@@ -88,8 +85,8 @@ defaultAmbiguousMetas keep constraints = do
 
 -- | The head normal form of a constraint, after the reduction of its type
 -- family applications. The view binds no evidence.
-headNormalForm :: Pred -> TcM [Pred]
-headNormalForm = reducePredFamilies >=> reduceToHeadNormalForm reductionDepthLimit
+headNormalForm :: Ct -> TcM [Pred]
+headNormalForm = reduceToHeadNormalForm reductionDepthLimit
 
 -- | Reduce a class constraint to head normal form through the instance that
 -- matches it, as Haskell 2010 section 4.5.3 does before defaulting.
@@ -99,21 +96,25 @@ headNormalForm = reducePredFamilies >=> reduceToHeadNormalForm reductionDepthLim
 -- context under the match substitution, reduced again. Any other
 -- constraint stays as it is, so it blocks defaulting as before.
 --
+-- The instance must match the normal form of the constraint for its givens,
+-- as in the solver (see 'contextByInstance'). With the given @a ~ Char@ and
+-- the instances @C t b@ and @C Char Int@, the constraint @C a b0@ waits for
+-- the type of @b0@. It then stays as it is, and @b0@ gets no default.
+--
 -- The reduction is only a view for the group test. It binds no evidence and
 -- no kind meta-variable. The depth limit stops an instance chain that does
 -- not terminate.
-reduceToHeadNormalForm :: Int -> Pred -> TcM [Pred]
-reduceToHeadNormalForm depth predicate =
+reduceToHeadNormalForm :: Int -> Ct -> TcM [Pred]
+reduceToHeadNormalForm depth constraint = do
+  predicate <- reducePredFamilies =<< zonkPred (ctPred constraint)
   case predicate of
     ClassPred _ [TcMetaTv _] -> pure [predicate]
-    ClassPred className args
+    ClassPred _ _
       | depth > 0 -> do
-          instances <- getClassInstances className
-          case mostSpecificInstances args instances of
-            [instanceInfo]
-              | Just substitution <- matchTypes (iiHead instanceInfo) args ->
-                  concat <$> mapM (reducePredFamilies . applySubstPred substitution >=> reduceToHeadNormalForm (depth - 1)) (iiContext instanceInfo)
-            _ -> pure [predicate]
+          context <- contextByInstance constraint {ctPred = predicate}
+          case context of
+            Just parts -> concat <$> mapM (reduceToHeadNormalForm (depth - 1)) parts
+            Nothing -> pure [predicate]
     _ -> pure [predicate]
 
 -- | The number of instance steps that 'reduceToHeadNormalForm' takes at

@@ -1432,6 +1432,7 @@ instantiateConstructorPatternWith extraUniversals scrutTy (ForAll tyVars predica
               pure (extend meta [])
           | otherwise -> do
               skolem <- setTyVarKind kind <$> freshSkolemTv (tvName tyVar)
+              recordMatchSkolems [skolem]
               pure (extend (TcTyVar skolem) [skolem])
 
 constructorResultTyVars :: TcType -> Set.Set Unique

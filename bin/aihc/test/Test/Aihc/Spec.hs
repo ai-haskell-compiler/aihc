@@ -191,6 +191,7 @@ tests =
                        testCase "refuses to run a package with two executables" (test_runSelectsOneExecutable coreStore),
                        testCase "gives the exit code of the executable to run" test_runExitCode,
                        testCase "builds against two packages that hold a module of one name" (test_buildSharedModuleName coreStore),
+                       testCase "keeps the kinds of a cast right when it inlines a method" (test_buildKindChangeCast coreStore),
                        testCase "builds a module that imports a dependency module of its own name" (test_buildPackageImportSameName coreStore),
                        testCase "hides the modules of a package below a dependency" (test_buildTransitiveModuleName coreStore),
                        testCase "builds the modules that an executable imports but does not list" (test_buildUnlistedModules coreStore),
@@ -3186,6 +3187,21 @@ test_buildSharedModuleName getStore =
     assertEqual "shared exit status" ExitSuccess status
     assertEqual "shared stdout" "2\n21\n" stdout
     assertEqual "shared stderr" "" stderr
+
+-- | A given can change the kind argument of a class together with its type
+-- argument. The simplifier lifts the field type of the dictionary over the
+-- cast when it inlines the method, and the lint checks the result.
+test_buildKindChangeCast :: IO SeedStore -> Assertion
+test_buildKindChangeCast getStore =
+  withBuildPackageSandbox getStore "aihc-build-kind-change-cast" $ \_ buildRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/kind-change-cast"
+    let binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin"
+    outputs <- build options {buildInput = fixtureRoot, buildLint = True}
+    assertEqual "built executables" [binDirectory </> "kind-cast"] outputs
+    (status, stdout, stderr) <- readProcessWithExitCode (binDirectory </> "kind-cast") [] ""
+    assertEqual "kind-cast exit status" ExitSuccess status
+    assertEqual "kind-cast stdout" "maybe\n" stdout
+    assertEqual "kind-cast stderr" "" stderr
 
 -- | A module can import a module of its own name from a dependency with a
 -- package qualifier, as @base-compat-batteries@ imports @base-compat@.

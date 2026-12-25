@@ -1,0 +1,21 @@
+extensions: [DataKinds, FlexibleContexts, FlexibleInstances, GADTs, KindSignatures, PolyKinds, RankNTypes, ScopedTypeVariables, TypeFamilies, TypeOperators, UndecidableInstances]
+modules:
+  - |
+    {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, GADTs, KindSignatures, PolyKinds, RankNTypes, ScopedTypeVariables, TypeFamilies, TypeOperators, UndecidableInstances #-}
+    module Test where
+
+    import Data.Kind (Type)
+    import Data.Type.Equality
+
+    data P (f :: k) = P
+    data Result = MaybeResult
+    class C (f :: k) where
+      c :: P f -> Result
+    g :: forall k1 k2 (f :: k1 -> Type) (g :: k2 -> Type) (a :: k1) (b :: k2). C f => (f a :~: g b) -> (g b :~: Maybe Int) -> P f -> P g -> (Result, Result)
+    g Refl Refl _ q = (c q, c (P :: P Maybe))
+    instance C Maybe where
+      c _ = MaybeResult
+expression: "g (Refl :: Maybe Int :~: Maybe Int) Refl P P"
+output: (MaybeResult,MaybeResult)
+status: pass
+reason: The given C f is a dictionary for C g and for C Maybe. After the inliner, a cast of it must still change the kind argument and f together.
