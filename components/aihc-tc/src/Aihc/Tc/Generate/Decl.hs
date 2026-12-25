@@ -1322,19 +1322,35 @@ closePromotedDataConKinds polyKindOrigins keys = do
     keepResultKinds ty =
       case ty of
         TcFunTy argument result -> TcFunTy argument <$> keepResultKinds result
-        TcTyConApp tyCon [] arguments@(_ : _) -> do
-          kinds <- getKinds
-          kindEnv <- getKindLookup
-          resultInfo <- lookupTyConByIdentity tyCon
-          pure $ fromMaybe ty $ do
-            info <- resultInfo
-            guard (tciFlavor info `elem` [DataTyCon, NewtypeTyCon])
-            let ForAll variables predicates _ = tciKindScheme info
-            guard (not (null variables) && null predicates)
-            checked <- either (const Nothing) Just (typeApplicationKindsWith kinds kindEnv tyCon arguments Nothing)
-            kindArguments <- mapM (\variable -> Map.lookup (tvUnique variable) (tcInvisibleKindSubstitution checked)) variables
-            pure (TcTyConApp tyCon kindArguments arguments)
-        _ -> pure ty
+        _ -> withKindArguments (\(ForAll variables predicates _) -> not (null variables) && null predicates) ty
+
+-- | Give an application of a data type or a newtype the kind arguments that
+-- its visible arguments give. The first argument tells for which kind
+-- schemes this is necessary. Another type does not change.
+withKindArguments :: (TypeScheme -> Bool) -> TcType -> TcM TcType
+withKindArguments isNecessary ty =
+  case ty of
+    TcTyConApp tyCon [] arguments@(_ : _) -> do
+      kinds <- getKinds
+      kindEnv <- getKindLookup
+      resultInfo <- lookupTyConByIdentity tyCon
+      pure $ fromMaybe ty $ do
+        info <- resultInfo
+        guard (tciFlavor info `elem` [DataTyCon, NewtypeTyCon])
+        let scheme@(ForAll variables _ _) = tciKindScheme info
+        guard (isNecessary scheme)
+        checked <- either (const Nothing) Just (typeApplicationKindsWith kinds kindEnv tyCon arguments Nothing)
+        kindArguments <- mapM (\variable -> Map.lookup (tvUnique variable) (tcInvisibleKindSubstitution checked)) variables
+        pure (TcTyConApp tyCon kindArguments arguments)
+    _ -> pure ty
+
+-- | Keep the kind arguments in the result type of a constructor when the
+-- kind of the data type has a nested @forall@. With @type T :: (j -> Type)
+-- -> forall k. k -> Type@, the function @c :: forall k. k -> Type@ in @c a@
+-- can stand for @T f@. The split of @T f a@ into @T f@, the kind of @a@, and
+-- @a@ reads the kind arguments (see 'splitKindArgument').
+nestedResultKindArguments :: TcType -> TcM TcType
+nestedResultKindArguments = withKindArguments (not . null . nestedKindBinders)
 
 -- | Zonk the stored body of a synonym after the kind generalization of its
 -- group. The body can use a kind variable of a parameter kind as a type.
@@ -8309,8 +8325,9 @@ registerDataConWithResult isNewtype gadtHiddenNames paramInfos resTy con = case 
     when (polyKinds && all (null . collectMetaVars) headKinds) (generalizeKindMetas AllKindMetas constructorTyVars)
     constructorTyVars' <- mapM (\tyVar -> (`setTyVarKind` tyVar) <$> zonkKind (tvKind tyVar)) constructorTyVars
     (universalTyVars, refinementPredicates, universalResTy) <- rejigGadtResult resTy gadtResTy
+    keptResTy <- nestedResultKindArguments universalResTy
     let predicates = refinementPredicates <> writtenPredicates
-        conTy = foldr TcFunTy universalResTy gadtArgTys
+        conTy = foldr TcFunTy keptResTy gadtArgTys
         candidateTyVars = filter (`notElem` universalTyVars) (paramVarIds <> constructorTyVars')
         quantifiedTyVars = universalTyVars <> filter (\tyVar -> typeMentionsTyVar tyVar conTy || any (predicateMentionsTyVar tyVar) predicates) candidateTyVars
         -- GHC gives a GADT constructor the binders its own signature
@@ -8401,7 +8418,8 @@ registerDataConWithResult isNewtype gadtHiddenNames paramInfos resTy con = case 
       constructorTyVars <- mapM (\tyVar -> (`setTyVarKind` tyVar) <$> zonkKind (tvKind tyVar)) rawConstructorTyVars
       argTys <- mapM zonkType rawArgTys
       predicates <- mapM Zonk.zonkPred rawPredicates
-      let conTy = foldr TcFunTy resTy argTys
+      keptResTy <- nestedResultKindArguments resTy
+      let conTy = foldr TcFunTy keptResTy argTys
           scheme = specifiedScheme (closeKindVariables (paramVarIds <> constructorTyVars)) predicates conTy
       constructorKey <-
         case maybeName of
