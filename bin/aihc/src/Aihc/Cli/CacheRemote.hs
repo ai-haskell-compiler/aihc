@@ -19,10 +19,11 @@
 --   @zstd/cas/DIGEST@. @bazel-remote@ is such a server. It ignores the
 --   @zstd@ part of the path.
 -- * @s3://bucket/prefix@: an S3 bucket, or an R2 bucket through
---   @AWS_ENDPOINT_URL@. The store writes below a prefix for each month and
---   reads the current and the previous month. A lifecycle rule of the
---   bucket removes the old months. Without credentials, the store can read
---   the objects through a public URL of the bucket, and it does not write.
+--   @AWS_ENDPOINT_URL@. Each request to a bucket has a price, so an entry
+--   and its blobs are one object. See 'storePacksBlobs'. A lifecycle rule
+--   of the bucket removes the old objects. Without credentials, the store
+--   can read the objects through a public URL of the bucket, and it does
+--   not write.
 -- * @ssh://host/path@: the command @aihc cache serve --stdio --dir
 --   PATH/zstd@ on the host, through @ssh@.
 module Aihc.Cli.CacheRemote
@@ -57,8 +58,7 @@ import Data.List (isPrefixOf, sortOn)
 import Data.Ord (Down (..))
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Time.Calendar (addGregorianMonthsClip)
-import Data.Time.Clock (UTCTime (..), getCurrentTime)
+import Data.Time.Clock (UTCTime, getCurrentTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Data.Word (Word64)
 import Numeric (showHex)
@@ -79,7 +79,12 @@ data Remote = Remote
 
 -- | The operations of a store.
 data StoreOperations = StoreOperations
-  { storeGetEntry :: Text -> IO (Maybe BS.ByteString),
+  { -- | Whether the entry of a unit has the blobs of the unit in it. Then a
+    -- lookup or an upload of a unit makes one request, but two entries
+    -- cannot share a blob. A store that has a price for each request uses
+    -- this form.
+    storePacksBlobs :: !Bool,
+    storeGetEntry :: Text -> IO (Maybe BS.ByteString),
     storePutEntry :: Text -> BS.ByteString -> IO (),
     storeGetBlob :: Text -> IO (Maybe BS.ByteString),
     storeHasBlob :: Text -> IO Bool,
@@ -143,7 +148,8 @@ directoryRemote root = Remote ("file://" <> root) (directoryOperations root) (pu
 directoryOperations :: FilePath -> StoreOperations
 directoryOperations root =
   StoreOperations
-    { storeGetEntry = \key -> do
+    { storePacksBlobs = False,
+      storeGetEntry = \key -> do
         let directory = root </> "actions" </> T.unpack (T.take 2 key) </> T.unpack key
         exists <- doesDirectoryExist directory
         if not exists
@@ -226,7 +232,8 @@ httpOperations ::
   StoreOperations
 httpOperations tries blobGetHeaders blobPutHeaders requestOnce =
   StoreOperations
-    { storeGetEntry = \key -> get ("ac/" <> T.unpack key) [],
+    { storePacksBlobs = False,
+      storeGetEntry = \key -> get ("ac/" <> T.unpack key) [],
       storePutEntry = \key bytes -> put ("ac/" <> T.unpack key) [] bytes,
       storeGetBlob = \digest -> get ("cas/" <> T.unpack digest) blobGetHeaders,
       storeHasBlob = \digest -> do
@@ -268,16 +275,14 @@ dropTrailingSlash = reverse . dropWhile (== '/') . reverse
 -- @AWS_ENDPOINT_URL@, or from the region for AWS. The credentials come from
 -- @AWS_ACCESS_KEY_ID@, @AWS_SECRET_ACCESS_KEY@, and @AWS_SESSION_TOKEN@.
 --
--- The store writes below @PREFIX/gen-zstd/YYYY-MM/@ and reads the current and
--- the previous month. An entry or a blob that it finds only in the
--- previous month goes into the current month too. Thus a lifecycle rule
--- that removes the files that are older than 60 days keeps all files that
--- builds use.
+-- The store keeps its objects below @PREFIX/zstd/@. A lifecycle rule of the
+-- bucket removes the objects of a given age. A build that does not find an
+-- object compiles the unit and writes the object again.
 --
 -- Without @AWS_ACCESS_KEY_ID@ or @AWS_SECRET_ACCESS_KEY@, the store uses
 -- the public URL, if there is one. A public URL gives the objects of the
--- bucket without a signature: @PUBLIC/PREFIX/gen-zstd/YYYY-MM/ac/KEY@ is
--- the object @PREFIX/gen-zstd/YYYY-MM/ac/KEY@. An R2 bucket with a custom
+-- bucket without a signature: @PUBLIC/PREFIX/zstd/ac/KEY@ is the object
+-- @PREFIX/zstd/ac/KEY@. An R2 bucket with a custom
 -- domain is such a URL. The store then only reads, and it ignores each
 -- put. Thus a job without credentials, such as a pull request from a
 -- fork, reads the units and cannot write.
@@ -311,47 +316,8 @@ s3Remote tries url publicUrl rest = do
     (Just access, Just secret, _) -> pure (signed access secret, id, hideUrlCredentials url)
     (_, _, Just public) | not (null public) -> pure (unsigned public, readOnlyOperations, hideUrlCredentials url <> " (read only through " <> hideUrlCredentials public <> ")")
     _ -> ioError (userError ("AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must be set to use " <> hideUrlCredentials url <> ", or give a public URL"))
-  let generation offset = do
-        now <- getCurrentTime
-        let month = addGregorianMonthsClip offset (utctDay now)
-        pure ((if null prefix then "" else prefix <> "/") <> "gen-" <> layoutName <> "/" <> formatTime defaultTimeLocale "%Y-%m" month <> "/")
-      inGeneration offset = do
-        directory <- generation offset
-        pure (limit (httpOperations tries [] (const []) (\method path _ body -> send method (directory <> path) body)))
-      operations =
-        StoreOperations
-          { storeGetEntry = \key -> readThrough (\store -> storeGetEntry store key) (\store -> storePutEntry store key),
-            storePutEntry = \key bytes -> inGeneration 0 >>= \store -> storePutEntry store key bytes,
-            storeGetBlob = \digest -> readThrough (\store -> storeGetBlob store digest) (\store -> storePutBlob store digest),
-            storeHasBlob = \digest -> do
-              current <- inGeneration 0
-              present <- storeHasBlob current digest
-              if present
-                then pure True
-                else do
-                  -- A blob of the previous month goes into this month, so
-                  -- that the entry that names it does not lose it.
-                  previous <- inGeneration (-1)
-                  bytes <- storeGetBlob previous digest
-                  case bytes of
-                    Just value -> storePutBlob current digest value >> pure True
-                    Nothing -> pure False,
-            storePutBlob = \digest bytes -> inGeneration 0 >>= \store -> storePutBlob store digest bytes
-          }
-      readThrough getFrom putTo = do
-        current <- inGeneration 0
-        found <- getFrom current
-        case found of
-          Just value -> pure (Just value)
-          Nothing -> do
-            previous <- inGeneration (-1)
-            older <- getFrom previous
-            case older of
-              Just value -> do
-                -- A store that the user cannot write to only gives a read.
-                _ <- try (putTo current value) :: IO (Either IOException ())
-                pure (Just value)
-              Nothing -> pure Nothing
+  let directory = (if null prefix then "" else prefix <> "/") <> layoutName <> "/"
+      operations = limit (httpOperations tries [] (const []) (\method path _ body -> send method (directory <> path) body)) {storePacksBlobs = True}
   pure (Remote description operations (pure ()))
   where
     nonEmptyVariable name = do
@@ -483,7 +449,8 @@ streamRemote description input output = do
           _ -> ioError (userError (description <> ": the connection ended"))
       operations =
         StoreOperations
-          { storeGetEntry = \key -> call 101 key Nothing,
+          { storePacksBlobs = False,
+            storeGetEntry = \key -> call 101 key Nothing,
             storePutEntry = \key bytes -> () <$ call 69 key (Just bytes),
             storeGetBlob = \digest -> call 98 digest Nothing,
             storeHasBlob = \digest -> maybe False (const True) <$> call 104 digest Nothing,

@@ -8,7 +8,7 @@ import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildPlan
 import Aihc.Cli.BuildStamp (fileOfUsedPackage, filesMatchStamps, newFileDigests, newStampRoots, stampExternalFiles, storeEntryName, usedPackages)
 import Aihc.Cli.BuildTool (withBuildTools)
 import Aihc.Cli.BuiltinTool (Hsc2hsSource (..))
-import Aihc.Cli.BuildCache (CacheSettings (..), CacheStatistics (..), CollectOptions (..), CollectReport (..), cacheStatistics, collectGarbage, defaultCacheRoot)
+import Aihc.Cli.BuildCache (CacheEntry (..), CacheFile (..), CacheSettings (..), CacheStatistics (..), CollectOptions (..), CollectReport (..), cacheStatistics, collectGarbage, defaultCacheRoot, packEntry, unpackEntry)
 import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), directoryOperations, openRemote, serveStream, signV4, streamRemote)
 import Aihc.Cli.Coverage (ModuleCoverage (coverageName), findMixDirectories, loadCoverage, readTixFile, renderSummary, summarize)
 import Aihc.Cli.Flatten (flattenWith)
@@ -177,6 +177,7 @@ tests =
                        testCase "gives the same object in each build root" (test_buildRootObjects optimizedStore),
                        testCase "serves a build cache on two streams" test_buildCacheStreams,
                        testCase "names the format of a store that a different aihc wrote" test_foreignStoreFormat,
+                       testCase "keeps a build cache entry and its blobs in one object" test_buildCachePackedEntry,
                        testCase "signs an S3 request as the AWS example does" test_buildCacheSignature,
                        testCase "hides the credentials of a remote store URL" test_buildCacheUrlCredentials,
                        testCase "makes a request to a remote store again after a short fault" test_buildCacheSecondTry,
@@ -2823,6 +2824,20 @@ writeCompilerWrapper directory compiler extraArguments = do
   setPermissions source (setOwnerWritable True (setOwnerExecutable True (setOwnerReadable True emptyPermissions)))
   _ <- readProcess "cp" [source, wrapper] ""
   pure wrapper
+
+-- | An S3 store keeps an entry and its blobs in one object. Each file gets
+-- its own bytes back, also when two files have the same blob. An object
+-- with incorrect bytes for a digest gives nothing.
+test_buildCachePackedEntry :: Assertion
+test_buildCachePackedEntry = do
+  -- The SHA-256 digests of "abc" and of no bytes.
+  let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+      empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      entry = CacheEntry "compiler" [CacheFile "A.o" abc 3, CacheFile "B.o" empty 0, CacheFile "C.o" abc 3] "stamp" ""
+      blobs = Map.fromList [(abc, "abc"), (empty, "")]
+      unpacked bytes = (\(found, values) -> (entryFiles found, entryStamp found, values)) <$> unpackEntry bytes
+  assertEqual "the entry and its blobs" (Just (entryFiles entry, "stamp", blobs)) (unpacked (packEntry entry blobs))
+  assertEqual "incorrect bytes" Nothing (unpacked (packEntry entry (Map.insert abc "abd" blobs)))
 
 -- | The signature of the GET example of the AWS Signature Version 4
 -- documentation for S3: a request with a Range header.
