@@ -168,6 +168,7 @@ stackageParser =
         <*> preparing True (not <$> switch (long "no-flatten" <> help "Do not expand splices, and do not use the splices that an earlier preparation expanded"))
         <*> preparing "aihc" (strOption (long "aihc" <> metavar "FILE" <> value "aihc" <> showDefault <> help "The compiler that expands the splices"))
         <*> preparing 1800 (option auto (long "flatten-timeout" <> metavar "SECONDS" <> value 1800 <> showDefault <> help "The most time to flatten one package"))
+        <*> preparing Nothing (optional (option auto (long "flatten-jobs" <> metavar "N" <> help "The number of packages to flatten at once. Each one can use 8 GB of memory (default: one half of the cores)")))
         <*> many (T.pack <$> strOption (long "package" <> metavar "NAME" <> help "Use only the package NAME and the packages below it. Use the option again to add a package"))
         <*> option auto (long "slowest" <> metavar "N" <> value 0 <> help "Print the N slowest module groups")
         <*> optional (option (eitherReader parseNativeTarget) (long "target" <> metavar "TARGET" <> help "The target of the preprocessors (default: the host)"))

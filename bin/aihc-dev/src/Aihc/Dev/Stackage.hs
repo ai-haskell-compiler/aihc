@@ -30,13 +30,14 @@ import Control.Monad (unless, when)
 import Data.ByteString qualified as BS
 import Data.List (foldl')
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust, isNothing, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as TIO
 import GHC.Clock (getMonotonicTime)
+import GHC.Conc (getNumCapabilities)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getFileSize, makeAbsolute, removeDirectoryRecursive)
 import System.Environment (getExecutablePath)
 import System.Exit (ExitCode (..))
@@ -67,6 +68,9 @@ data StackageOptions = StackageOptions
     stackageCompiler :: !FilePath,
     -- | The most time to flatten one package, in seconds.
     stackageFlattenTimeout :: !Int,
+    -- | The number of packages to flatten at once. The default is one half
+    -- of the cores.
+    stackageFlattenJobs :: !(Maybe Int),
     -- | Measure only these packages and the packages below them.
     stackagePackages :: ![Text],
     stackageSlowest :: !Int,
@@ -96,12 +100,14 @@ runStackage options = do
           compiler <- (if '/' `elem` stackageCompiler options then makeAbsolute else pure) (stackageCompiler options)
           -- A measured run uses this name, and it needs no network.
           writeText aliasFile name
+          cores <- getNumCapabilities
           prepareCorpus
             PrepareOptions
               { prepareTarget = target,
                 prepareFlatten = stackageFlatten options,
                 prepareCompiler = compiler,
                 prepareFlattenSeconds = stackageFlattenTimeout options,
+                prepareFlattenJobs = fromMaybe (max 1 (cores `div` 2)) (stackageFlattenJobs options),
                 prepareRetry = stackageRetryFailures options
               }
             paths

@@ -3,6 +3,7 @@ module Test.Stackage (stackageTests) where
 import Aihc.Dev.Stackage (StackageAction (..), StackageOptions (..), runStackage)
 import Aihc.Dev.Stackage.Corpus
 import Aihc.Dev.Stackage.Prepare (PrepareOptions (..), applyHiddenNames, hasFlatText)
+import Aihc.Dev.Stackage.Queue (runBuilds)
 import Aihc.Dev.Stackage.Report
 import Aihc.Dev.Stackage.Snapshot
 import Aihc.Hackage.Package (Arch (..), OS (..), mkPackageName, parsePackageDescription, unPackageName)
@@ -10,7 +11,9 @@ import Aihc.Native (NativeTarget (..))
 import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
 import Aihc.Parser.Syntax (Extension (..))
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..))
+import Control.Concurrent.MVar (modifyMVar_, newEmptyMVar, newMVar, putMVar, readMVar)
 import Control.Exception (try)
+import Control.Monad (when)
 import Data.List (isInfixOf)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
@@ -92,7 +95,7 @@ stackageTests =
       -- the text of a preparation that stopped.
       testCase "a measured run needs a complete corpus that no other command uses" . withSystemTempDirectory "stackage" $ \state -> do
         let paths = statePaths (state </> "lts-1.0")
-            options = StackageOptions {stackageAction = StackageMeasure PhaseParse, stackageSnapshot = "lts-1.0", stackageState = state, stackageTimeout = 1, stackageUnitTimeout = 1, stackageRetryFailures = False, stackageFlatten = False, stackageCompiler = "aihc", stackageFlattenTimeout = 1, stackagePackages = [], stackageSlowest = 0, stackageTarget = Nothing}
+            options = StackageOptions {stackageAction = StackageMeasure PhaseParse, stackageSnapshot = "lts-1.0", stackageState = state, stackageTimeout = 1, stackageUnitTimeout = 1, stackageRetryFailures = False, stackageFlatten = False, stackageCompiler = "aihc", stackageFlattenTimeout = 1, stackageFlattenJobs = Nothing, stackagePackages = [], stackageSlowest = 0, stackageTarget = Nothing}
             stops message = do
               result <- try (runStackage options)
               let text = either ioeGetErrorString (const "no error") result
@@ -108,9 +111,22 @@ stackageTests =
       -- changed, or uses flat text with --no-flatten.
       testCase "the corpus uses only the flat text of the same patches" . withSystemTempDirectory "stackage" $ \state -> do
         let paths = statePaths state
-            options flatten = PrepareOptions {prepareTarget = LinuxAmd64, prepareFlatten = flatten, prepareCompiler = "aihc", prepareFlattenSeconds = 1, prepareRetry = False}
+            options flatten = PrepareOptions {prepareTarget = LinuxAmd64, prepareFlatten = flatten, prepareCompiler = "aihc", prepareFlattenSeconds = 1, prepareFlattenJobs = 1, prepareRetry = False}
         createDirectoryIfMissing True (stateFlat paths </> "a-1")
         writeText (stateFlat paths </> "a-1" </> ".aihc-patches") "patches 12\n"
         found <- sequence [hasFlatText (options flatten) paths "a-1" patches | (flatten, patches) <- [(True, Just "12"), (True, Just "34"), (True, Nothing), (False, Just "12")]]
-        assertEqual "used" [True, False, False, False] found
+        assertEqual "used" [True, False, False, False] found,
+      -- Defect: two builds compile the same dependency at the same time.
+      -- The first build ends only after the third, thus the third must also
+      -- start before the second.
+      testCase "a build waits for a dependency that a different build compiles" $ do
+        ended <- newMVar []
+        thirdEnded <- newEmptyMVar
+        runBuilds 2 [(Set.fromList ["shared"], "first"), (Set.fromList ["shared", "own"], "second"), (Set.fromList ["other" :: String], "third")] $ \item -> do
+          when (item == "first") (readMVar thirdEnded)
+          modifyMVar_ ended (pure . (item :))
+          when (item == "third") (putMVar thirdEnded ())
+          pure True
+        order <- readMVar ended
+        assertEqual "the order of the ends" ["third", "first", "second" :: String] (reverse order)
     ]

@@ -1,3 +1,4 @@
+{-# LANGUAGE NoGeneralizedNewtypeDeriving #-}
 -- SPDX-License-Identifier: BSD-3-Clause
 {-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DataKinds #-}
@@ -47,28 +48,40 @@ module GHC.Internal.TH.Syntax
   )
 where
 
-import Control.Applicative (liftA2)
-import Control.Monad.Fail (MonadFail (..))
-import Control.Monad.Fix (MonadFix (..))
-import Control.Monad.IO.Class (MonadIO (..))
-import Data.Char (isAlpha, isAlphaNum, isUpper)
-import Data.Data hiding (Fixity (..), Typeable)
-import Data.IORef
-import Data.Kind qualified as Kind (Type)
-import Data.List.NonEmpty (NonEmpty (..))
-import Data.Traversable (Traversable)
-import Data.Typeable (Typeable)
-import Data.Word
-import Foreign.C.Types (CInt, CSize)
-import Foreign.ForeignPtr
-import GHC.Exts (RuntimeRep (..), TYPE)
-import GHC.Generics (Generic)
+import GHC.Internal.Base (Applicative (..), Functor (..), Maybe (..), Monad (..), String, flip, id, ($), (++), (.), liftA2)
+import GHC.Internal.Char (Char (..))
+import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
+import GHC.Internal.Control.Monad.Fail (MonadFail (..))
+import GHC.Internal.Control.Monad.IO.Class (MonadIO (..))
+import GHC.Internal.Data.Bool (Bool (..), not, otherwise, (&&), (||))
+import GHC.Internal.Data.Char (isAlpha, isAlphaNum, isUpper)
+import GHC.Internal.Data.Data hiding (Fixity (..), Typeable)
+import GHC.Internal.Data.Foldable (Foldable (..), all)
+import GHC.Internal.Data.IORef
+import GHC.Internal.Data.List.NonEmpty (NonEmpty (..))
+import GHC.Internal.Data.Semigroup.Internal (Monoid (..), Semigroup (..))
+import GHC.Internal.Data.Traversable (Traversable, sequence)
+import GHC.Internal.Data.Typeable (Typeable)
+import GHC.Internal.Err (error)
+import GHC.Internal.Exts (RuntimeRep (..), TYPE)
+import GHC.Internal.Foreign.C.Types (CInt, CSize)
+import GHC.Internal.Foreign.ForeignPtr
 import GHC.Internal.ForeignSrcLang
+import GHC.Internal.Generics (Generic)
+import GHC.Internal.IO (FilePath, IO (..))
+import GHC.Internal.IO.Unsafe (unsafePerformIO)
+import GHC.Internal.Int (Int (..))
+import GHC.Internal.Integer (Integer (..))
 import GHC.Internal.LanguageExtensions
-import GHC.Ptr (Ptr)
-import System.IO (hPutStrLn, stderr, writeFile)
-import System.IO.Unsafe (unsafePerformIO)
-import Prelude hiding (MonadFail (..), Traversable, liftA2, writeFile)
+import GHC.Internal.List (break, dropWhile, last, replicate, reverse)
+import GHC.Internal.Num (Num (..))
+import GHC.Internal.Ptr (Ptr)
+import GHC.Internal.Real (Rational)
+import GHC.Internal.Show (Show (..))
+import GHC.Internal.System.IO (hPutStrLn, stderr, writeFile)
+import GHC.Internal.Word (Word (..), Word8 (..))
+import GHC.Prim.MonadFix (MonadFix (..))
+import GHC.Types qualified as Kind (Type)
 
 -----------------------------------------------------
 --

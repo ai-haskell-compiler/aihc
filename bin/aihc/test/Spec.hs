@@ -147,6 +147,7 @@ configureTestRoot root = do
   setDefault "AIHC_TEST_ROOT" root
   setDefault "AIHC_CORE_LIBS_ROOT" root
   setDefault "AIHC_BASE_SRC" (root </> "core-libs" </> "aihc-base")
+  setDefault "AIHC_INTERNAL_SRC" (root </> "core-libs" </> "aihc-internal")
   setDefault "AIHC_PRIM_SRC" (root </> "core-libs" </> "aihc-prim")
   setDefault "AIHC_EVAL_FIXTURES" (root </> "test" </> "Test" </> "Fixtures" </> "eval")
   where

@@ -18,6 +18,14 @@
 | `Grin/EvalRule.lean` | The rule for `eval`, without the simplifier around it. |
 | `Grin/Refinement.lean` | The correctness property. |
 | `Grin/FromCore.lean` | The first theorems about the code that comes from System FC. |
+| `Grin/Containers/Sorted.lean` | Sorted lists: the meaning of the operations on sets and maps. |
+| `Grin/Containers/Order.lean` | The generated `Ord` instances have a transitive order. |
+| `Grin/Containers/Tree.lean` | The generated functions that join and balance trees of `Data.Set`. |
+| `Grin/Containers/Stack.lean` | The stack of `fromList`. |
+| `Grin/Containers/Set.lean` | The elements of the result of each operation on sets. |
+| `Grin/Containers/MapTree.lean` | The trees of `Data.Map` are the trees of `Data.Set` with pairs. |
+| `Grin/Containers/Map.lean` | The pairs of the result of each operation on maps. |
+| `Grin/Containers/Facts.lean` | What `member` and `lookup` give after each operation. Proofs about passes use this file. |
 | `Grin/WholeProgram.lean` | From function bodies to whole programs. This file has the last theorems. |
 
 ## The correctness property

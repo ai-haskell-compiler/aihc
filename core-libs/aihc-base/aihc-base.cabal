@@ -176,7 +176,6 @@ library
     GHC.Int
     GHC.Integer
     GHC.Integer.Logarithms
-    GHC.Internal.ClosureTypes
     GHC.IsList
     GHC.Ix
     GHC.List
@@ -258,194 +257,6 @@ library
     GHC.IO.Handle.Lock.Descriptor
     GHC.IO.Runtime
     GHC.IO.Runtime.Open
-    GHC.Internal.Arr
-    GHC.Internal.ArrayArray
-    GHC.Internal.Base
-    GHC.Internal.Bignum.BigNat
-    GHC.Internal.Bignum.Integer
-    GHC.Internal.Bignum.Natural
-    GHC.Internal.Bignum.Primitives
-    GHC.Internal.Bignum.WordArray
-    GHC.Internal.Bits
-    GHC.Internal.ByteOrder
-    GHC.Internal.Char
-    GHC.Internal.Classes
-    GHC.Internal.Clock
-    GHC.Internal.Conc.IO
-    GHC.Internal.Conc.Sync
-    GHC.Internal.Control.Arrow
-    GHC.Internal.Control.Category
-    GHC.Internal.Control.Concurrent.MVar
-    GHC.Internal.Control.Exception
-    GHC.Internal.Control.Exception.Base
-    GHC.Internal.Control.Monad
-    GHC.Internal.Control.Monad.Fail
-    GHC.Internal.Control.Monad.Fix
-    GHC.Internal.Control.Monad.IO.Class
-    GHC.Internal.Control.Monad.ST
-    GHC.Internal.Control.Monad.ST.Lazy
-    GHC.Internal.Control.Monad.Zip
-    GHC.Internal.Data.Bits
-    GHC.Internal.Data.Bool
-    GHC.Internal.Data.Char
-    GHC.Internal.Data.Data
-    GHC.Internal.Data.Either
-    GHC.Internal.Data.Foldable
-    GHC.Internal.Data.Function
-    GHC.Internal.Data.Functor
-    GHC.Internal.Data.Functor.Const
-    GHC.Internal.Data.Functor.Identity
-    GHC.Internal.Data.Functor.Utils
-    GHC.Internal.Data.IORef
-    GHC.Internal.Data.List
-    GHC.Internal.Data.List.NonEmpty
-    GHC.Internal.Data.Maybe
-    GHC.Internal.Data.Monoid
-    GHC.Internal.Data.NonEmpty
-    GHC.Internal.Data.OldList
-    GHC.Internal.Data.Ord
-    GHC.Internal.Data.Proxy
-    GHC.Internal.Data.STRef
-    GHC.Internal.Data.Semigroup.Internal
-    GHC.Internal.Data.String
-    GHC.Internal.Data.Traversable
-    GHC.Internal.Data.Tuple
-    GHC.Internal.Data.Type.Coercion
-    GHC.Internal.Data.Type.Ord
-    GHC.Internal.Data.Typeable
-    GHC.Internal.Data.Unique
-    GHC.Internal.Data.Version
-    GHC.Internal.Data.Void
-    GHC.Internal.Debug.Trace
-    GHC.Internal.Enum
-    GHC.Internal.Environment
-    GHC.Internal.Environment.Host
-    GHC.Internal.Err
-    GHC.Internal.Event
-    GHC.Internal.Event.Internal.Types
-    GHC.Internal.Event.Manager
-    GHC.Internal.Event.Unique
-    GHC.Internal.Exception
-    GHC.Internal.Exception.Backtrace
-    GHC.Internal.ExecutionStack
-    GHC.Internal.ExecutionStack.Internal
-    GHC.Internal.Exts
-    GHC.Internal.Fingerprint
-    GHC.Internal.Fingerprint.Type
-    GHC.Internal.Float
-    GHC.Internal.Float.RealFracMethods
-    GHC.Internal.Foldable
-    GHC.Internal.Foreign.C.ConstPtr
-    GHC.Internal.Foreign.C.Error
-    GHC.Internal.Foreign.C.Error.Repr
-    GHC.Internal.Foreign.C.String
-    GHC.Internal.Foreign.C.String.Encoding
-    GHC.Internal.Foreign.C.Types
-    GHC.Internal.Foreign.C.Types.Repr
-    GHC.Internal.Foreign.Concurrent
-    GHC.Internal.Foreign.ForeignPtr
-    GHC.Internal.Foreign.Marshal.Alloc
-    GHC.Internal.Foreign.Marshal.Array
-    GHC.Internal.Foreign.Marshal.Error
-    GHC.Internal.Foreign.Marshal.Pool
-    GHC.Internal.Foreign.Marshal.Unsafe
-    GHC.Internal.Foreign.Marshal.Utils
-    GHC.Internal.Foreign.Ptr
-    GHC.Internal.Foreign.Storable
-    GHC.Internal.Foreign.Storable.Repr
-    GHC.Internal.ForeignPtr
-    GHC.Internal.Functor.ZipList
-    GHC.Internal.Generics
-    GHC.Internal.IO
-    GHC.Internal.IO.Buffer
-    GHC.Internal.IO.BufferedIO
-    GHC.Internal.IO.Encoding
-    GHC.Internal.IO.Encoding.Codec
-    GHC.Internal.IO.Encoding.Failure
-    GHC.Internal.IO.Encoding.FailureMode
-    GHC.Internal.IO.Encoding.Latin1
-    GHC.Internal.IO.Encoding.Types
-    GHC.Internal.IO.Encoding.UTF16
-    GHC.Internal.IO.Encoding.UTF32
-    GHC.Internal.IO.Encoding.UTF8
-    GHC.Internal.IO.Exception
-    GHC.Internal.IO.FD
-    GHC.Internal.IO.FD.Duplicate
-    GHC.Internal.IO.FD.Position
-    GHC.Internal.IO.Handle
-    GHC.Internal.IO.Handle.FD
-    GHC.Internal.IO.Handle.Internals
-    GHC.Internal.IO.Handle.Read
-    GHC.Internal.IO.Handle.Text
-    GHC.Internal.IO.IOMode
-    GHC.Internal.IO.Runtime
-    GHC.Internal.IO.Runtime.Open
-    GHC.Internal.IO.StdHandles
-    GHC.Internal.IO.SubSystem
-    GHC.Internal.IO.Throw
-    GHC.Internal.IO.Types
-    GHC.Internal.IO.Unsafe
-    GHC.Internal.IOArray
-    GHC.Internal.IORef
-    GHC.Internal.InfoProv
-    GHC.Internal.Int
-    GHC.Internal.Integer
-    GHC.Internal.Integer.Logarithms
-    GHC.Internal.IsList
-    GHC.Internal.Ix
-    GHC.Internal.List
-    GHC.Internal.MVar
-    GHC.Internal.Natural
-    GHC.Internal.Num
-    GHC.Internal.Numeric
-    GHC.Internal.Numeric.Natural
-    GHC.Internal.OrderingI
-    GHC.Internal.OverloadedLabels
-    GHC.Internal.Ptr
-    GHC.Internal.Read
-    GHC.Internal.Read.Lex
-    GHC.Internal.Real
-    GHC.Internal.Records
-    GHC.Internal.ResponseFile
-    GHC.Internal.ST
-    GHC.Internal.STRef
-    GHC.Internal.Show
-    GHC.Internal.Stable
-    GHC.Internal.StableName
-    GHC.Internal.Stack
-    GHC.Internal.Stack.CCS
-    GHC.Internal.Stack.CloneStack
-    GHC.Internal.Stack.Types
-    GHC.Internal.Storable
-    GHC.Internal.System.Environment
-    GHC.Internal.System.Environment.Blank
-    GHC.Internal.System.Environment.ExecutablePath
-    GHC.Internal.System.Exit
-    GHC.Internal.System.IO
-    GHC.Internal.System.IO.Error
-    GHC.Internal.System.Mem
-    GHC.Internal.System.Posix.Internals
-    GHC.Internal.System.Posix.Internals.Repr
-    GHC.Internal.System.Posix.Internals.Syscalls
-    GHC.Internal.System.Posix.Internals.Types
-    GHC.Internal.System.Posix.Types
-    GHC.Internal.System.Posix.Types.Repr
-    GHC.Internal.Text.ParserCombinators.ReadP
-    GHC.Internal.Text.ParserCombinators.ReadPrec
-    GHC.Internal.Text.Read
-    GHC.Internal.Text.Read.Lex
-    GHC.Internal.Text.Show
-    GHC.Internal.Traversable
-    GHC.Internal.Type.Reflection
-    GHC.Internal.Type.Reflection.Unsafe
-    GHC.Internal.TypeError
-    GHC.Internal.TypeLits
-    GHC.Internal.TypeNats
-    GHC.Internal.Unicode
-    GHC.Internal.Unsafe.Coerce
-    GHC.Internal.Utf8
-    GHC.Internal.Weak
-    GHC.Internal.Word
     GHC.Read.Lex
     System.CPUTime.Clock
     System.Info.Arch
@@ -459,14 +270,10 @@ library
     Data.Type.Bool,
     Data.Type.Equality,
 
-  -- The POSIX types have a different width on every platform, so the module
-  -- that states those widths has one copy per platform and shadows nothing
-  -- else, as do the size of a sigset_t and the errno numbers. The wasm32
-  -- directory also carries the ILP32 C widths, and its own copy of the POSIX
-  -- calls. WASI has no signals, file mode, process identifier, or CPU clock.
-  -- These operations report an unsupported operation.
-  -- src-posix has the calls and the LP64 C widths that both POSIX platforms
-  -- share.
+  -- The modules that give the file locks and the CPU clock have one copy
+  -- for POSIX platforms and one for wasm32. Each operating system has its
+  -- own directory for the name in System.Info. aihc-internal has the other
+  -- platform modules.
   if arch(wasm32)
     hs-source-dirs:
       src-wasm32
@@ -488,9 +295,6 @@ library
     hs-source-dirs: src-aarch64
   elif arch(x86_64)
     hs-source-dirs: src-x86_64
-  -- The include directory has the struct stat accessors of
-  -- System.Posix.Internals. Each capi import there calls one of them.
-  include-dirs: include
   -- The out-of-line functions of the HsBase.h header of GHC. Hackage
   -- packages call them with ccall imports.
   c-sources: cbits/aihc_hsbase.c
@@ -501,7 +305,10 @@ library
     -Wextra
     -Werror
 
-  build-depends: aihc-prim ==0.13.0
+  build-depends:
+    aihc-internal ==9.1204.0,
+    aihc-prim ==0.13.0,
+
   default-extensions: NoImplicitPrelude
   ghc-options: -Wall
   default-language: GHC2021

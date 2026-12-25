@@ -5,23 +5,30 @@ build-type: Simple
 license: NONE
 synopsis: API-compatible standin for ghc-internal
 description:
-  The Template Haskell modules under GHC.Internal.TH carry the real
-  implementation that aihc-template-haskell re-exports, as in GHC 9.12.
-  Every other module is an empty placeholder that only reserves the name.
-  This package re-exports the modules that aihc-prim defines under a
-  GHC.Internal name. Other modules that aihc-prim or aihc-base define for
-  real, GHC.Tuple, the
-  GHC.Num modules, and GHC.Internal.ClosureTypes among them, are left out: an empty module of the same
-  name would shadow the real one.
+  The modules of ghc-internal that aihc supports, under the same names as
+  in GHC 9.12. The base package re-exports most of them under their public
+  names. The Template Haskell modules under GHC.Internal.TH carry the
+  implementation that aihc-template-haskell re-exports. A module that aihc
+  does not support yet is an empty placeholder that only reserves the name.
+  This package also re-exports the modules that aihc-prim defines under a
+  GHC.Internal name.
 
 library
   exposed-modules:
     GHC.Internal.Arr
     GHC.Internal.ArrayArray
     GHC.Internal.Base
+    GHC.Internal.Bignum.BigNat
+    GHC.Internal.Bignum.Integer
+    GHC.Internal.Bignum.Natural
+    GHC.Internal.Bignum.Primitives
+    GHC.Internal.Bignum.WordArray
     GHC.Internal.Bits
     GHC.Internal.ByteOrder
+    GHC.Internal.Char
+    GHC.Internal.Classes
     GHC.Internal.Clock
+    GHC.Internal.ClosureTypes
     GHC.Internal.Conc.Bound
     GHC.Internal.Conc.IO
     GHC.Internal.Conc.Signal
@@ -43,6 +50,7 @@ library
     GHC.Internal.Control.Monad.Zip
     GHC.Internal.Data.Bits
     GHC.Internal.Data.Bool
+    GHC.Internal.Data.Char
     GHC.Internal.Data.Coerce
     GHC.Internal.Data.Data
     GHC.Internal.Data.Dynamic
@@ -60,6 +68,7 @@ library
     GHC.Internal.Data.List.NonEmpty
     GHC.Internal.Data.Maybe
     GHC.Internal.Data.Monoid
+    GHC.Internal.Data.NonEmpty
     GHC.Internal.Data.OldList
     GHC.Internal.Data.Ord
     GHC.Internal.Data.Proxy
@@ -81,9 +90,14 @@ library
     GHC.Internal.Desugar
     GHC.Internal.Encoding.UTF8
     GHC.Internal.Enum
+    GHC.Internal.Environment
+    GHC.Internal.Environment.Host
     GHC.Internal.Err
     GHC.Internal.Event
+    GHC.Internal.Event.Internal.Types
+    GHC.Internal.Event.Manager
     GHC.Internal.Event.TimeOut
+    GHC.Internal.Event.Unique
     GHC.Internal.Exception
     GHC.Internal.Exception.Backtrace
     GHC.Internal.ExecutionStack
@@ -94,11 +108,14 @@ library
     GHC.Internal.Float
     GHC.Internal.Float.ConversionUtils
     GHC.Internal.Float.RealFracMethods
+    GHC.Internal.Foldable
     GHC.Internal.Foreign.C.ConstPtr
     GHC.Internal.Foreign.C.Error
+    GHC.Internal.Foreign.C.Error.Repr
     GHC.Internal.Foreign.C.String
     GHC.Internal.Foreign.C.String.Encoding
     GHC.Internal.Foreign.C.Types
+    GHC.Internal.Foreign.C.Types.Repr
     GHC.Internal.Foreign.Concurrent
     GHC.Internal.Foreign.ForeignPtr
     GHC.Internal.Foreign.ForeignPtr.Imp
@@ -113,6 +130,7 @@ library
     GHC.Internal.Foreign.Ptr
     GHC.Internal.Foreign.StablePtr
     GHC.Internal.Foreign.Storable
+    GHC.Internal.Foreign.Storable.Repr
     GHC.Internal.ForeignPtr
     GHC.Internal.ForeignSrcLang
     GHC.Internal.Functor.ZipList
@@ -125,7 +143,9 @@ library
     GHC.Internal.IO.Device
     GHC.Internal.IO.Encoding
     GHC.Internal.IO.Encoding.CodePage
+    GHC.Internal.IO.Encoding.Codec
     GHC.Internal.IO.Encoding.Failure
+    GHC.Internal.IO.Encoding.FailureMode
     GHC.Internal.IO.Encoding.Iconv
     GHC.Internal.IO.Encoding.Latin1
     GHC.Internal.IO.Encoding.Types
@@ -134,15 +154,22 @@ library
     GHC.Internal.IO.Encoding.UTF8
     GHC.Internal.IO.Exception
     GHC.Internal.IO.FD
+    GHC.Internal.IO.FD.Duplicate
+    GHC.Internal.IO.FD.Position
     GHC.Internal.IO.Handle
     GHC.Internal.IO.Handle.FD
     GHC.Internal.IO.Handle.Internals
     GHC.Internal.IO.Handle.Lock
+    GHC.Internal.IO.Handle.Read
     GHC.Internal.IO.Handle.Text
     GHC.Internal.IO.Handle.Types
     GHC.Internal.IO.IOMode
+    GHC.Internal.IO.Runtime
+    GHC.Internal.IO.Runtime.Open
     GHC.Internal.IO.StdHandles
     GHC.Internal.IO.SubSystem
+    GHC.Internal.IO.Throw
+    GHC.Internal.IO.Types
     GHC.Internal.IO.Unsafe
     GHC.Internal.IOArray
     GHC.Internal.IOPort
@@ -150,6 +177,7 @@ library
     GHC.Internal.InfoProv
     GHC.Internal.InfoProv.Types
     GHC.Internal.Int
+    GHC.Internal.Integer
     GHC.Internal.Integer.Logarithms
     GHC.Internal.IsList
     GHC.Internal.Ix
@@ -162,6 +190,7 @@ library
     GHC.Internal.Num
     GHC.Internal.Numeric
     GHC.Internal.Numeric.Natural
+    GHC.Internal.OrderingI
     GHC.Internal.OverloadedLabels
     GHC.Internal.Pack
     GHC.Internal.Profiling
@@ -169,6 +198,7 @@ library
     GHC.Internal.RTS.Flags
     GHC.Internal.RTS.Flags.Test
     GHC.Internal.Read
+    GHC.Internal.Read.Lex
     GHC.Internal.Real
     GHC.Internal.Records
     GHC.Internal.ResponseFile
@@ -177,6 +207,7 @@ library
     GHC.Internal.Show
     GHC.Internal.Stable
     GHC.Internal.StableName
+    GHC.Internal.Stack
     GHC.Internal.Stack.CCS
     GHC.Internal.Stack.CloneStack
     GHC.Internal.Stack.Types
@@ -185,13 +216,18 @@ library
     GHC.Internal.Storable
     GHC.Internal.System.Environment
     GHC.Internal.System.Environment.Blank
+    GHC.Internal.System.Environment.ExecutablePath
     GHC.Internal.System.Exit
     GHC.Internal.System.IO
     GHC.Internal.System.IO.Error
     GHC.Internal.System.Mem
     GHC.Internal.System.Mem.StableName
     GHC.Internal.System.Posix.Internals
+    GHC.Internal.System.Posix.Internals.Repr
+    GHC.Internal.System.Posix.Internals.Syscalls
+    GHC.Internal.System.Posix.Internals.Types
     GHC.Internal.System.Posix.Types
+    GHC.Internal.System.Posix.Types.Repr
     GHC.Internal.TH.Lib
     GHC.Internal.TH.Lift
     GHC.Internal.TH.Quote
@@ -202,6 +238,7 @@ library
     GHC.Internal.Text.Read.Lex
     GHC.Internal.Text.Show
     GHC.Internal.TopHandler
+    GHC.Internal.Traversable
     GHC.Internal.Type.Reflection
     GHC.Internal.Type.Reflection.Unsafe
     GHC.Internal.TypeError
@@ -211,23 +248,44 @@ library
     GHC.Internal.TypeNats.Internal
     GHC.Internal.Unicode
     GHC.Internal.Unsafe.Coerce
+    GHC.Internal.Utf8
     GHC.Internal.Weak
     GHC.Internal.Weak.Finalize
     GHC.Internal.Word
 
-  hs-source-dirs: src
+  -- The POSIX types have a different width on every platform, so the module
+  -- that states those widths has one copy per platform and shadows nothing
+  -- else, as do the size of a sigset_t and the errno numbers. The wasm32
+  -- directory also carries the ILP32 C widths, and its own copy of the POSIX
+  -- calls. WASI has no signals, file mode, process identifier, or CPU clock.
+  -- These operations report an unsupported operation.
+  -- src-posix has the calls and the LP64 C widths that both POSIX platforms
+  -- share.
+  if arch(wasm32)
+    hs-source-dirs:
+      src-wasm32
+      src
+  elif os(osx)
+    hs-source-dirs:
+      src-darwin
+      src-posix
+      src
+  else
+    hs-source-dirs:
+      src-linux
+      src-posix
+      src
+
+  -- The include directory has the struct stat accessors of
+  -- GHC.Internal.System.Posix.Internals. Each capi import there calls one of
+  -- them.
+  include-dirs: include
   -- aihc-prim defines these modules for real.
   reexported-modules:
     GHC.Internal.Exception.Context,
     GHC.Internal.Exception.Type,
 
-  build-depends:
-    aihc-prim ==0.13.0,
-    base >=4.21 && <4.22,
-
-  default-extensions:
-    NoGeneralizedNewtypeDeriving
-    NoImplicitPrelude
-
+  build-depends: aihc-prim ==0.13.0
+  default-extensions: NoImplicitPrelude
   ghc-options: -Wall
   default-language: GHC2021
