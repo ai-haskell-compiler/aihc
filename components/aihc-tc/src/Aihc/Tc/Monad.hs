@@ -289,6 +289,7 @@ import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataFamilyInstanceInfo (..), Da
 import Aihc.Tc.Error
 import Aihc.Tc.Evidence
 import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvInstanceCount, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
+import Aihc.Tc.Solve.ProofGraph (Components, ProofGraph)
 import Aihc.Tc.Syntax (Name (..), SourceSpan, TupleFlavor (..), UnqualifiedName (..), binderResolved, nameText, resolvedNameOrigin, termResolved, typeResolved, unqualifiedNameText)
 import Aihc.Tc.TypeScheme (equivalentTypeSchemes)
 import Aihc.Tc.Types
@@ -1485,8 +1486,8 @@ recordKindArgumentsRecord ty result =
 -- | The congruence closure of the given equalities alone: the closed
 -- graph and its components.
 data GivenClosure = GivenClosure
-  { givenClosureGraph :: !(MonoidMap TypeShape [(TcType, Coercion)]),
-    givenClosureComponents :: !(Map TypeShape (TypeShape, Coercion))
+  { givenClosureGraph :: !ProofGraph,
+    givenClosureComponents :: !Components
   }
   deriving (Show)
 
