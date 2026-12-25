@@ -1,5 +1,10 @@
 # Changelog for aihc
 
+## Unreleased
+
+- Add the warning `required-boot-file`.
+  It shows where a program needs a `.hs-boot` file because the boot file and its module are different.
+
 ## 1.2.0
 
 Security:

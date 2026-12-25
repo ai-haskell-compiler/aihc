@@ -12,6 +12,7 @@ module Aihc.Resolve.Scope
     exportsFromEntries,
     exportedTerms,
     exportedTypes,
+    exportedMemberNames,
     Builtins (..),
     builtins,
     builtinTerm,
@@ -296,6 +297,12 @@ exportedTerms (Exports scope) = scopeTerms scope
 -- | The types a module exports, by name.
 exportedTypes :: Exports -> Map.Map Text Entity
 exportedTypes (Exports scope) = scopeTypes scope
+
+-- | The names that an item @T(..)@ selects from what a module exports: the
+-- constructors and fields of a type, or the methods and associated types of
+-- a class.
+exportedMemberNames :: Text -> Exports -> [Text]
+exportedMemberNames name (Exports scope) = allTypeMembers name scope
 
 -- | The names that every module sees without an import: the terms that
 -- desugared syntax applies, such as @fromInteger@, the types of primitive

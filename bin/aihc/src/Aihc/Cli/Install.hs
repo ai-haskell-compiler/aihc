@@ -245,7 +245,7 @@ import Aihc.Cli.TaskGraph
     runTaskGraphWithSlots,
   )
 import Aihc.Cli.WorkerSlots (WorkerSlots, newWorkerSlots, withWorkerSlot, workerSlotCount)
-import Aihc.Cli.Warning (Warning (..), WarningAction (..), WarningFile (..), WarningOptions, defaultWarningOptions, reportAction)
+import Aihc.Cli.Warning (StoredSourceImport (..), Warning (..), WarningAction (..), WarningFile (..), WarningOptions, defaultWarningOptions, reportAction, sourceImportWarnings)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact, encodeTypeArtifactParts)
 import Aihc.Fc (DesugarConfig (..), FcDesugarResult (..))
 import Aihc.Fc qualified as Fc
@@ -336,6 +336,8 @@ import Aihc.Resolve
     ResolveFailure (..),
     ResolvedModule (..),
     ResolvedUnit,
+    SourceImport (..),
+    SourceImportUse (..),
     SourceLocation (..),
     builtins,
     exportedTerms,
@@ -433,6 +435,7 @@ import Data.Graph (SCC (..), stronglyConnComp)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
+import Data.Either (fromRight)
 import Data.List (dropWhileEnd, find, foldl', intercalate, isPrefixOf, isSuffixOf, nub, nubBy, partition, sortOn, stripPrefix)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
@@ -749,6 +752,9 @@ data TypeUnitResult = TypeUnitResult
     -- | The warnings of the unit, for a unit of a local package. A unit
     -- that is reused gives the warnings of its warning file.
     typeUnitWarnings :: ![Warning],
+    -- | The SOURCE imports of the unit. The report of the package compares
+    -- them with the exports of their real modules.
+    typeUnitSourceImports :: ![StoredSourceImport],
     typeUnitWritten :: !(Set.Set Text),
     typeUnitReused :: !(Set.Set Text),
     typeUnitSuccess :: !Bool,
@@ -4188,10 +4194,19 @@ finishModules build runtimes parsed = do
       -- @-Werror@, compiles no unit again.
       selected =
         [ (action, warning)
-        | warning <- concatMap typeUnitWarnings typeResults,
+        | result <- typeResults,
+          warning <- typeUnitWarnings result <> concatMap bootWarnings (typeUnitSourceImports result),
           let action = reportAction (compileWarningOptions config) warning,
           action /= WarningHidden
         ]
+      -- The unit of an importer can end before the unit of the real module.
+      -- Here, each module of the package has its exports.
+      packageExports = mconcat (map resolveUnitExports resolveResults)
+      bootWarnings stored =
+        maybe
+          []
+          (`sourceImportWarnings` stored)
+          (lookupModuleExport (ModuleKey resolvePackage (sourceImportModule (storedSourceImport stored))) packageExports)
   frontendFailure <- renderFrontendFailure loadSource parseDiagnostics resolveDiagnostics typeDiagnostics
   warningLines <- loadExcerptSources loadSource [location | (_, Warning {warningLocation = Just location}) <- selected]
   let shownWarnings = renderWarnings warningLines [selection | selection@(WarningShown, _) <- selected]
@@ -6252,10 +6267,16 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   -- reports the error first.
                   checkedDiagnostics = bootDiagnostics <> concatMap tcModuleLocatedDiagnostics (fst checked)
                   -- The two lists of modules have the same order.
-                  names = either (const []) (map (fromMaybe "Main" . R.moduleName . resolvedModuleSyntax) . resolvedModules) resolved
+                  names = either (const []) (map moduleNameOf . resolvedModules) resolved
+                  moduleNameOf = fromMaybe "Main" . R.moduleName . resolvedModuleSyntax
+                  sourceImports =
+                    [ StoredSourceImport (unitLabel unit) (warningOptionsOf (moduleNameOf modu)) sourceImport {sourceImportUses = [use {sourceImportUseAt = sourceImportUseAt use >>= spanLocation (resolvedModuleSource modu)} | use <- sourceImportUses sourceImport]}
+                    | modu <- either (const []) resolvedModules resolved,
+                      sourceImport <- resolvedModuleSourceImports modu
+                    ]
                   warnings =
-                    [ Warning (Just (resolveWarningFlag warning)) (resolveWarningSpan warning >>= spanLocation (resolvedModuleSource modu)) (unitLabel unit) (resolveWarningMessage warning) (warningOptionsOf name)
-                    | (name, modu) <- zip names (either (const []) resolvedModules resolved),
+                    [ Warning (Just (resolveWarningFlag warning)) (resolveWarningSpan warning >>= spanLocation (resolvedModuleSource modu)) (unitLabel unit) (resolveWarningMessage warning) (warningOptionsOf (moduleNameOf modu))
+                    | modu <- either (const []) (\result -> resolvedModules result <> resolvedBoots result) resolved,
                       warning <- resolvedModuleWarnings modu
                     ]
                       <> [ Warning flag at (unitLabel unit) (T.pack (renderTypeErrorKind (diagKind diagnostic))) (warningOptionsOf name)
@@ -6264,7 +6285,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                          ]
               -- A diagnostic that is not evaluated keeps the tree of its module.
               _ <- evaluate (foldr seq () checkedDiagnostics)
-              pure (checked, checkedDiagnostics, warnings, bootFacts)
+              pure (checked, checkedDiagnostics, (warnings, sourceImports), bootFacts)
             warningOptionsOf name = concat [sourceModuleWarningOptions source | source <- sources, sourceModuleName source == name]
             -- The facts of the boot files of the units below. They give the
             -- modules that the imported facts can name and that no unit below
@@ -6326,6 +6347,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                           },
                     typeUnitDiagnostics = [],
                     typeUnitWarnings = [],
+                    typeUnitSourceImports = [],
                     typeUnitWritten = Set.empty,
                     typeUnitReused = Set.empty,
                     typeUnitSuccess = False,
@@ -6334,7 +6356,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
               putTMVar (runtimeDesugarInput runtime) (pure (pure Nothing))
             pure Nothing
             | otherwise -> do
-            ((checkedModules, checkedInterface), diagnostics, checkWarnings, unitBootFacts) <- checkUnit
+            ((checkedModules, checkedInterface), diagnostics, (checkWarnings, checkSourceImports), unitBootFacts) <- checkUnit
             let -- The desugarer finds an imported fact in the tables of the
                 -- module that declares it. The extra tables hold the facts that
                 -- a unit below registered for a type constructor of a different
@@ -6374,6 +6396,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                     (at, warning) <- sourceModuleParserWarnings source
                   ]
                     <> (if unitWarnings then checkWarnings else [])
+                unitSourceImports = if unitWarnings then checkSourceImports else []
                 success = resolveSuccess && dependencySuccess && typeSuccess
             ownDigests <-
               if
@@ -6401,7 +6424,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   -- The file holds each warning, and it does not depend on the
                   -- warning flags. The report applies the flags.
                   when (taskWarnings context) $
-                    writeRecord (storePath </> warningsPath) (WarningFile warnings)
+                    writeRecord (storePath </> warningsPath) (WarningFile warnings unitSourceImports)
                   -- The facts artifact needs no digest. The type artifacts have
                   -- the same instances, and the table of visible facts has the
                   -- units that supply the other instances.
@@ -6511,6 +6534,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                     typeUnitFacts = pure facts,
                     typeUnitDiagnostics = diagnostics,
                     typeUnitWarnings = warnings,
+                    typeUnitSourceImports = unitSourceImports,
                     typeUnitWritten = unitSet,
                     typeUnitReused = Set.empty,
                     typeUnitSuccess = success,
@@ -6544,7 +6568,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
           checkTypeUnit context runtimes runtime resolvedOutput check (TypeInputParsed bootUnits packageModules)
       | otherwise -> void (factsTask Nothing)
     Just (recorded, restored) -> do
-      storedWarnings <- if taskWarnings context then readWarningFile (storePath </> warningsPath) else pure []
+      WarningFile storedWarnings storedSourceImports <- if taskWarnings context then readWarningFile (storePath </> warningsPath) else pure (WarningFile [] [])
       -- A unit above reads the facts of this unit only when it checks its
       -- own modules. The first one to ask reads them, and the others share
       -- them.
@@ -6571,6 +6595,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
               typeUnitFacts = facts,
               typeUnitDiagnostics = [],
               typeUnitWarnings = storedWarnings,
+              typeUnitSourceImports = storedSourceImports,
               typeUnitWritten = if restored then Set.fromList unitNames else Set.empty,
               typeUnitReused = if restored then Set.empty else Set.fromList unitNames,
               typeUnitSuccess = True,
@@ -7121,16 +7146,13 @@ readInterfaceParts context interface file = do
 
 -- | Read the warnings of a unit. A file that is not there or that this
 -- compiler cannot read gives no warnings.
-readWarningFile :: FilePath -> IO [Warning]
+readWarningFile :: FilePath -> IO WarningFile
 readWarningFile path = do
   bytes <- try (BS.readFile path)
   pure $
     case bytes of
-      Left (_ :: IOException) -> []
-      Right contents ->
-        case decodeCbor (BL.fromStrict contents) of
-          Right (WarningFile warnings) -> warnings
-          Left _ -> []
+      Left (_ :: IOException) -> WarningFile [] []
+      Right contents -> fromRight (WarningFile [] []) (decodeCbor (BL.fromStrict contents))
 
 unitResolveStampPath :: SourceUnit -> FilePath
 unitResolveStampPath unit = unitStampBase unit <.> "resolve.cbor"

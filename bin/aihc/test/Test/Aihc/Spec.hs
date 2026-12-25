@@ -300,6 +300,7 @@ tests =
                        testCase "builds a Hackage release above a local package in place" (test_installHackageAboveLocal primStore),
                        testCase "waits for a package that compiles below a store package" (test_installBelowStorePackage coreStore),
                        testCase "applies the warning flags to stored warnings and compiles no module again" (test_installStoredWarnings coreStore),
+                       testCase "gives the warnings for a necessary boot file" (test_installRequiredBootFile primStore),
                        -- This one installs aihc-prim into an empty store on purpose: it is
                        -- the test that covers the install the seed store performs.
                        testCase "parses Hackage package targets" test_parsePackageTarget
@@ -4815,6 +4816,55 @@ test_installStoredWarnings getStore = do
     assertBool ("a reused module shows its stored warning:\n" <> againOutput) (warning `isInfixOf` againOutput)
     assertBool ("a reused module shows its stored parser warning:\n" <> againOutput) (": warning: [-Woperator-whitespace-ext-conflict] " `isInfixOf` againOutput)
     assertBool ("a reused module keeps its hidden warning:\n" <> againOutput) (not ("src/Quiet.hs:" `isInfixOf` againOutput))
+
+-- | The module @User@ imports @Real@ with a SOURCE pragma, and @Real@
+-- imports @User@. Thus, the unit of @User@ ends before the exports of @Real@
+-- are known. The report compares the two modules at the end of the package.
+-- A change of @Real@ alone does not compile @User@ again, and the report
+-- must use the new exports of @Real@.
+test_installRequiredBootFile :: IO SeedStore -> Assertion
+test_installRequiredBootFile getStore =
+  withSandbox getStore "aihc-install-required-boot-file" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    target <- hostBackendTarget
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        sourceDir = sourceRoot </> "src"
+        options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False True False False False Nothing target Nothing defaultPlanOptions
+        run = do
+          (path, handle) <- openTempFile (sandboxRoot sandbox) "progress.txt"
+          result <- withProgress handle (\reporter -> installWithConfig reporter options id)
+          hClose handle
+          output <- readFile path
+          pure (sort (installWrittenModules result), output)
+        writeReal extra = writeFile (sourceDir </> "Real.hs") (unlines (["module Real where", "import User", "infixr 6 <+>", "(<+>) :: a -> a -> a", "x <+> _ = second Text x"] <> extra))
+        nameWarning = "src/User.hs:4:11: warning: [-Wrequired-boot-file] "
+        fixityWarning = "src/Real.hs-boot:2:2: warning: [-Wrequired-boot-file] "
+    createDirectoryIfMissing True sourceDir
+    writeFile
+      (sourceRoot </> "demo.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: demo",
+            "version: 0.1.0.0",
+            "library",
+            "  exposed-modules: Real User",
+            "  hs-source-dirs: src",
+            "  default-language: Haskell2010",
+            "  default-extensions: NoImplicitPrelude"
+          ]
+      )
+    writeReal ["data Doc = Doc"]
+    writeFile (sourceDir </> "Real.hs-boot") (unlines ["module Real where", "(<+>) :: a -> a -> a"])
+    writeFile (sourceDir </> "User.hs") (unlines ["module User where", "import {-# SOURCE #-} Real", "data Doc = Text", "second :: Doc -> b -> b", "second _ y = y <+> y"])
+    (first, firstOutput) <- run
+    assertEqual "the first install compiles each module" ["Real", "User"] first
+    assertBool ("the first install shows the warning for the name:\n" <> firstOutput) (nameWarning `isInfixOf` firstOutput)
+    assertBool ("the first install shows the warning for the fixity:\n" <> firstOutput) (fixityWarning `isInfixOf` firstOutput)
+    writeReal []
+    (second, secondOutput) <- run
+    assertEqual "the second install compiles only the changed module" ["Real"] second
+    assertBool ("the second install uses the new exports:\n" <> secondOutput) (not (nameWarning `isInfixOf` secondOutput))
+    assertBool ("the second install still shows the warning for the fixity:\n" <> secondOutput) (fixityWarning `isInfixOf` secondOutput)
 
 -- A Hackage release that depends on a local package cannot go into the
 -- store, because the local package changes. It builds in place under the

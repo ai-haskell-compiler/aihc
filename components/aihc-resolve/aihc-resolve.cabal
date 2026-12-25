@@ -46,6 +46,7 @@ library
     Aihc.Resolve.Types
 
   other-modules:
+    Aihc.Resolve.Boot
     Aihc.Resolve.Infix
     Aihc.Resolve.Monad
     Aihc.Resolve.Result
