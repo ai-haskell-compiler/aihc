@@ -178,8 +178,9 @@ posixTarget64 = LowerTarget {lowerWordSize = 8, lowerHost = PosixHost, lowerPack
 amd64Target :: LowerTarget
 amd64Target = posixTarget64 {lowerPointerTags = True}
 
+-- | Apple ARM64 with the native backend.
 appleArm64Target :: LowerTarget
-appleArm64Target = posixTarget64 {lowerPackedCStack = True}
+appleArm64Target = posixTarget64 {lowerPackedCStack = True, lowerPointerTags = True}
 
 -- | The 32-bit WASI P3 target.
 wasip3Target :: LowerTarget

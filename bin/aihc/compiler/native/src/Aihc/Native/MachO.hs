@@ -18,6 +18,7 @@ import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.List (mapAccumL)
 import Data.Maybe (isJust)
+import Data.Text qualified as T
 import Data.Text.Encoding qualified as Text
 import Data.Word (Word32, Word64)
 
@@ -37,7 +38,7 @@ writeImage image payloads = do
   (relocationEnd, sectionsWithRelocations) <- placeRelocations relocationStart placedSections
   -- Every defined symbol is written, because each one starts an atom, and
   -- every relocation names its target symbol.
-  let placedSymbols = orderSymbols (imageSymbols image)
+  let placedSymbols = orderSymbols (zip [0 ..] (imageSymbols image) <> atomStartSymbols (imageSymbols image))
       orderedSymbols = map snd placedSymbols
       symbolIndexes = IntMap.fromList [(source, index) | (index, (source, _)) <- zip [0 :: Word32 ..] placedSymbols]
       symbolTableOffset = alignUp 8 relocationEnd
@@ -266,7 +267,7 @@ putSymbol sections stringOffset symbol = do
           putWord8 (if symbolGlobal symbol then 0x0f else 0x0e)
           putWord8 (fromIntegral ordinal)
           -- N_ALT_ENTRY: the symbol starts no atom of its own.
-          putWord16le (if symbolInner symbol then 0x0200 else 0)
+          putWord16le (if symbolInner symbol || symbolTag symbol /= 0 then 0x0200 else 0)
           putWord64le (placedAddress section + symbolOffset symbol)
         Nothing -> do
           putWord8 0x01
@@ -287,13 +288,22 @@ findSection role sections =
 -- undefined ones, each group in name order. 'imageSymbols' already ascends by
 -- name, so a partition keeps every group in order. Each symbol carries the
 -- position it had, which is what a relocation names.
-orderSymbols :: [Symbol] -> [(Int, Symbol)]
-orderSymbols symbols =
+orderSymbols :: [(Int, Symbol)] -> [(Int, Symbol)]
+orderSymbols placed =
   filter (not . symbolGlobal . snd) placed
     <> filter (isExternalDefinition . snd) placed
     <> filter ((== Nothing) . symbolSection . snd) placed
-  where
-    placed = zip [0 ..] symbols
+
+-- | A private symbol at the start of each atom whose own symbol has a
+-- pointer tag. A Mach-O linker divides a section only at the address of a
+-- symbol. Without this symbol, the header of the object is a part of the
+-- atom before it. No relocation names the symbol, so its position is not a
+-- position of an image symbol.
+atomStartSymbols :: [Symbol] -> [(Int, Symbol)]
+atomStartSymbols symbols =
+  [ (-1 - index, Symbol ("lt" <> T.pack (show index)) False (symbolSection symbol) (symbolOffset symbol - symbolTag symbol) 0 False)
+  | (index, symbol) <- zip [0 :: Int ..] (filter ((/= 0) . symbolTag) symbols)
+  ]
 
 isExternalDefinition :: Symbol -> Bool
 isExternalDefinition symbol = symbolGlobal symbol && isJust (symbolSection symbol)

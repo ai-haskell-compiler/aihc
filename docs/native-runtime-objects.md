@@ -917,8 +917,8 @@ Header readers mask both bits before they read the info table.
 
 A pointer to a heap object can carry a pointer tag in its low three bits.
 Every object is word aligned, so the bits are free.
-Only the native `linux-amd64` target (ELF objects) gives tags.
-The arm64, Mach-O, LLVM, and wasm32 targets do not.
+The native `linux-amd64` target (ELF objects) and the native `apple-arm64` target (Mach-O objects) give tags.
+The LLVM and wasm32 targets do not.
 The field `lowerPointerTags` of the Lir target is the switch.
 On each other target, every pointer has tag zero.
 
@@ -952,6 +952,9 @@ A primitive operation returns the pointer that a store put in the mutable object
 The symbol of a static object is the address of the object plus the tag.
 Thus code of another module needs no data about the object.
 A static thunk has tag zero, so its symbol is its address.
+A Mach-O linker divides a section at the addresses of its symbols.
+Thus a Mach-O object also has a private symbol at the start of each static object with a tag.
+The symbol with the tag has the `N_ALT_ENTRY` flag, so the linker keeps the object in one part.
 
 Two pointers to one object always have the same tag, so a compare of two pointers needs no mask.
 
