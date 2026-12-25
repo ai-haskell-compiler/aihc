@@ -221,6 +221,7 @@ unusedBindingWarnings :: Text -> MonoidMap Entity (Sum Int) -> Set.Set Entity ->
 unusedBindingWarnings flag total roots decls =
   [ ResolveWarning flag sourceSpan ("Defined but not used: `" <> name <> "`")
   | Binder entity name sourceSpan <- binders,
+    not (external entity),
     not (Set.member entity live),
     not (T.isPrefixOf "_" name)
   ]
