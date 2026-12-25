@@ -813,15 +813,19 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
       case entity of
         EntityGlobal global -> globalNameModule global == moduleKey modu && globalNamePackage global == packageId package
         _ -> False
-    isOwnName entries name = maybe False isOwnEntity (Map.lookup name (entries ownScope))
 
     -- The scopes that can give members to the exported names, each with the
     -- names that it can add members to. The available scope has all the
-    -- members of the own types and constructors. Only an imported name can
-    -- have more members in a qualified scope.
+    -- members of the own types and constructors, but a module of an import
+    -- cycle can add members to an own type. Thus, almost always only an
+    -- imported name can have more members in a qualified scope.
     memberSources entries scope =
       (availableScope, entries scope)
-        : [(qualified, importedNames) | not (Map.null importedNames), qualified <- Map.elems (scopeQualifiedModules availableScope)]
+        : [ (qualified, names)
+          | (qualified, hasOwnType) <- qualifiedSources,
+            let names = if hasOwnType then entries scope else importedNames,
+            not (Map.null names)
+          ]
       where
         importedNames = Map.filter (not . isOwnEntity) (entries scope)
     -- The members of each exported name in one source. The result has only
@@ -830,6 +834,20 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
       [ (name, members)
       | (name, (members, resolved)) <- Map.toList (Map.intersectionWith (,) (memberLists source) names),
         Map.lookup name (entries source) == Just resolved
+      ]
+
+    -- The qualified scopes, and whether each one gives a type that this
+    -- module declares. Only an import cycle has such a scope.
+    qualifiedSources =
+      [(qualified, givesOwnType qualified) | qualified <- Map.elems (scopeQualifiedModules availableScope)]
+    givesOwnType scope =
+      or (Map.intersectionWith (==) (scopeTypes ownScope) (scopeTypes scope))
+    -- The imports that can hide a type that this module declares.
+    ownTypeImports =
+      [ importScope
+      | importScope <- importScopes,
+        isJust (importDeclSpec (importScopeDecl importScope)),
+        givesOwnType (importScopeFull importScope)
       ]
 
     -- The own names and the imported names. The top-level scope also has
@@ -1026,7 +1044,11 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
     -- the scopes has a cost for each name of the module, and an item needs
     -- only the members of one type.
     bundledMemberScopes name
-      | isUnqualified, isOwnName scopeTypes occurrence = [availableScope]
+      | isUnqualified,
+        Just resolvedType <- Map.lookup occurrence (scopeTypes ownScope) =
+          availableScope
+            : [qualified | (qualified, True) <- qualifiedSources, Map.lookup occurrence (scopeTypes qualified) == Just resolvedType]
+              <> hiddenMembers resolvedType ownTypeImports
       | otherwise = directScopes <> qualifiedMemberScopes <> hiddenTypeMemberScopes
       where
         occurrence = nameOccurrence name
@@ -1073,11 +1095,13 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
         hiddenTypeMemberScopes =
           case Map.lookup occurrence (scopeTypes (exportSource name)) of
             Nothing -> []
-            Just resolvedType ->
-              [ hiddenTypeMembers occurrence full filtered
-              | ImportScope {importScopeFull = full, importScopeNames = filtered} <- Map.findWithDefault [] occurrence hiddenTypes,
-                Map.lookup occurrence (scopeTypes full) == Just resolvedType
-              ]
+            Just resolvedType -> hiddenMembers resolvedType (Map.findWithDefault [] occurrence hiddenTypes)
+        hiddenMembers resolvedType sources =
+          [ hiddenTypeMembers occurrence full filtered
+          | ImportScope {importScopeFull = full, importScopeNames = filtered} <- sources,
+            Map.lookup occurrence (scopeTypes full) == Just resolvedType,
+            Map.notMember occurrence (scopeTypes filtered)
+          ]
 
 -- | The part of a qualified scope that a @module X@ export item names: the
 -- entries that the unqualified scope resolves to the same entity. A name
@@ -1206,13 +1230,11 @@ selectTypeWithMembers name scopes members =
     fieldOnlyLabels = Set.fromList [member | (member, _, _) <- fieldOnlyFields]
     bundledAssociatedTypes =
       nubNames ([member | member <- fromMaybe [] (firstEntry scopeAssociatedTypes name scopes), member `Set.member` memberSet] <> filter isAssociated members)
-    -- See 'isAssociatedType'. A type with constructors is not a class.
+    -- See 'isAssociatedType'. A data family can have the name of the
+    -- class, thus the constructors do not show that the type is no class.
     isAssociated member =
-      case firstEntry scopeTypes member scopes of
-        Just resolvedType
-          | isNothing knownConstructors,
-            Just resolvedClass <- firstEntry scopeTypes name scopes ->
-              firstEntry scopeMethodClasses resolvedType scopes == Just resolvedClass
+      case (firstEntry scopeTypes name scopes, firstEntry scopeTypes member scopes) of
+        (Just resolvedClass, Just resolvedType) -> firstEntry scopeMethodClasses resolvedType scopes == Just resolvedClass
         _ -> False
     -- The members that the type itself does not have. Almost all items have
     -- none. Only the other items need the fields and the methods of all the
