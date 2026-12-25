@@ -290,7 +290,7 @@ imageEnvironmentTest tools = do
 wordScaledModule :: Address -> Alignment -> Module
 wordScaledModule address alignment =
   Module
-    [ ItemData (DataItem (Symbol "table") Internal False 8 (replicate 4 (DataCode (Just (Symbol "main"))))),
+    [ ItemData (DataItem (Symbol "table") Internal False 8 0 (replicate 4 (DataCode (Just (Symbol "main"))))),
       ItemFunction
         Function
           { functionName = Symbol "main",

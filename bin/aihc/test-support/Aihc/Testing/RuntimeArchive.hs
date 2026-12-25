@@ -30,7 +30,7 @@ where
 import Aihc.Cli.Backend (compileLirObject, lirModuleDefinesCode, lowerTargetFor)
 import Aihc.Cli.CompilerHeaders (cabalPlatformForTarget)
 import Aihc.Hackage.Cabal qualified as HackageCabal
-import Aihc.Lir.Lower (heapErasCArguments, runtimeLirUnit)
+import Aihc.Lir.Lower (heapErasCArguments, pointerTagCArguments, runtimeLirUnit)
 import Aihc.Lir.Resolve (loadModule, renderLoadError)
 import Aihc.Lir.Syntax (Module (..))
 import Aihc.Native
@@ -135,6 +135,7 @@ buildRuntimeArchive target extraCArguments directory = do
           <> handwrittenCArguments runtimeOptimizationLevel
           <> runtimeCcOptions
           <> extraCArguments
+          <> pointerTagCArguments (lowerTargetFor target)
           <> sysrootIncludes
           <> ["-I" <> includeDirectory | includeDirectory <- runtimeIncludeDirectories]
   cObjects <- forM (zip [0 :: Int ..] runtimeCSources) $ \(index, source) -> do

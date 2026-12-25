@@ -195,7 +195,11 @@ data GrinProgram = GrinProgram
     -- the location of the top-level value that it comes from. The info
     -- table map of the runtime uses these locations. The text format of
     -- GRIN does not show them.
-    grinSourceLocations :: !(Map.Map Text GrinSourceLocation)
+    grinSourceLocations :: !(Map.Map Text GrinSourceLocation),
+    -- | The index of each constructor of another unit that the program
+    -- names in a node. The lowering makes the pointer tag from it. The text
+    -- format of GRIN does not show it.
+    grinImportedConstructors :: !(Map.Map Text Int)
   }
   deriving (Eq, Show, Read)
 
