@@ -1,0 +1,36 @@
+; expect: 7, 7
+; A load does not move past a store, in its own block or in a later block.
+
+func @same_block(%cell: ptr, %flag: i1) -> i64 {
+entry:
+  %old = load i64 [%cell] align 8
+  store i64 1, [%cell] align 8
+  br %flag, yes, no
+yes:
+  return %old
+no:
+  return 0
+}
+
+func @later_block(%cell: ptr, %flag: i1) -> i64 {
+entry:
+  %old = load i64 [%cell] align 8
+  br %flag, write, no
+write:
+  store i64 1, [%cell] align 8
+  br %flag, yes, no
+yes:
+  return %old
+no:
+  return 0
+}
+
+func @main() -> (i64, i64) {
+entry:
+  %cell = stack.alloc 8 align 8
+  store i64 7, [%cell] align 8
+  %first = call @same_block(%cell, 1)
+  store i64 7, [%cell] align 8
+  %second = call @later_block(%cell, 1)
+  return %first, %second
+}
