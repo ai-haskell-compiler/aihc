@@ -34,6 +34,7 @@ statement value =
     Amd64Align alignment -> indent (".p2align " <> show alignment)
     Amd64Global symbol -> indent (".globl " <> T.unpack symbol)
     Amd64Label symbol -> T.unpack (nameText symbol) <> ":"
+    Amd64LabelAfter offset symbol -> indent (".set " <> T.unpack (nameText symbol) <> ", . + " <> show offset)
     Amd64InnerLabel symbol -> T.unpack symbol <> ":"
     Amd64Quad word -> indent (".quad " <> hex (toInteger word))
     Amd64QuadSymbol symbol -> indent (".quad " <> T.unpack symbol)
@@ -90,7 +91,9 @@ instruction code =
     AmdCmpGot left symbol -> "cmp " <> reg left <> ", [rip + " <> T.unpack symbol <> "@GOTPCREL]"
     AmdImul destination source -> two "imul" destination source
     AmdTest destination source -> "test " <> rm destination <> ", " <> reg source
-    AmdTestImmediate destination mask -> "test dword " <> rm destination <> ", " <> hex mask
+    AmdTestImmediate destination mask
+      | Amd64RmRegister register <- destination -> "test " <> reg register <> ", " <> hex mask
+      | otherwise -> "test dword ptr " <> rm destination <> ", " <> hex mask
     AmdShl destination -> "shl " <> rm destination <> ", cl"
     AmdShlImmediate destination count -> "shl " <> rm destination <> ", " <> show count
     AmdShrImmediate destination count -> "shr " <> rm destination <> ", " <> show count

@@ -243,6 +243,7 @@ arm64Backend =
       nbAlign = arm64Align,
       nbGlobal = arm64Global,
       nbLabel = Arm64Label,
+      nbLabelAfter = Arm64LabelAfter,
       nbInnerLabel = Arm64InnerLabel,
       nbBytes = arm64Bytes,
       nbWord = arm64Word,
@@ -280,6 +281,7 @@ arm64Backend =
       nbFloatToVec = \ty register slot -> [arm64Instruction (ArmFmovToFloat (ty == F64) slot register)],
       nbJump = arm64Instruction . ArmB,
       nbCanFuseBitTest = True,
+      nbCanFuseMaskTest = const False,
       nbCanFuseFloatCompare = const True,
       nbConditionTest = \ctx fused condition ->
         let (setup, test) = conditionTest ctx fused condition
