@@ -82,7 +82,7 @@ simplifyFunction function0 =
 -- in one more block could give the function a frame for its full body.
 sinkLoads :: Function -> Function
 sinkLoads function
-  | null moves = function
+  | Set.null candidates || null moves = function
   | otherwise = function {functionBlocks = map rebuild blocks}
   where
     blocks = functionBlocks function
@@ -90,13 +90,29 @@ sinkLoads function
     successors = Map.map (Set.toList . Set.fromList . map targetLabel . terminatorTargets . blockTerminator) blockOf
     predecessors = Map.fromListWith (<>) [(to, [from]) | (from, targets) <- Map.toList successors, to <- targets]
     entry = map blockLabel (take 1 blocks)
-    -- The number of reads of each value in each block.
+    -- The loads that their own block does not need. Most functions have
+    -- none, so this test comes before each table of the full function. It
+    -- looks only at the end of the blocks that branch. A load that a
+    -- candidate needs for its address is also a candidate, because the
+    -- candidate can move first.
+    candidates = Set.fromList (concat [unneeded (terminatorReads (blockTerminator block)) (reverse (blockInstructions block)) | block <- blocks, _ : _ : _ <- [terminatorTargets (blockTerminator block)]])
+    unneeded _ [] = []
+    unneeded needed (Instruction results operation : before)
+      | isBarrier operation = []
+      | [var] <- results, isLoad operation, var `notElem` needed = var : unneeded needed before
+      | otherwise = unneeded (operationReads operation <> needed) before
+    isLoad operation = case operation of
+      Load {} -> True
+      LoadInvariant {} -> True
+      _ -> False
+    -- The number of reads of each candidate in each block.
     reads0 =
       Map.fromListWith
         (Map.unionWith (+))
         [ (var, Map.singleton (blockLabel block) (1 :: Int))
         | block <- blocks,
-          var <- concatMap (operationReads . instructionOperation) (blockInstructions block) <> terminatorReads (blockTerminator block)
+          var <- concatMap (operationReads . instructionOperation) (blockInstructions block) <> terminatorReads (blockTerminator block),
+          Set.member var candidates
         ]
     still = Set.fromList [blockLabel block | block <- blocks, not (any (isBarrier . instructionOperation) (blockInstructions block))]
     -- The later instruction of a block moves first. Then the base of its
