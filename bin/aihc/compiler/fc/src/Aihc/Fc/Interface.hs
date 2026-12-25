@@ -69,7 +69,7 @@ module Aihc.Fc.Interface
 where
 
 import Aihc.Fc.Demand (Signature (..), isStrict, topLevelSignatures)
-import Aihc.Fc.Imports (declReferencesWithEquality, declTopReferences, emptyImports, exprReferences, equationNames, importedNames, pruneImports, reachedNames, restrictImports, restrictProgram, restrictProgramWith)
+import Aihc.Fc.Imports (declReferencesWithEquality, declTopReferences, emptyImports, exprReferences, equationNames, equationsByName, importedNames, pruneImports, reachedNames, restrictImports, restrictInterfaceWith, restrictProgram, restrictProgramWith)
 import Aihc.Fc.Merge (mergePrograms)
 import Aihc.Fc.Name
 import Aihc.Fc.Offers (Offers, isDictionaryApplication, unitOffers)
@@ -759,7 +759,9 @@ data InterfaceIndex = InterfaceIndex
 data IndexedInterface = IndexedInterface
   { indexedNumber :: !Int,
     indexedProgram :: !Program,
-    indexedEnv :: TypeEnv
+    indexedEnv :: TypeEnv,
+    -- | The equations that the interface imports. See 'equationsByName'.
+    indexedEquations :: Map.Map Name [Name]
   }
 
 data Offer = Offer
@@ -780,7 +782,7 @@ data IndexedRule = IndexedRule
 interfaceIndex :: PackageId -> [Program] -> InterfaceIndex
 interfaceIndex primPackage interfaces =
   InterfaceIndex
-    { indexInterfaces = [IndexedInterface number interface (typeEnvFromProgram primPackage interface) | (number, interface) <- numbered],
+    { indexInterfaces = [IndexedInterface number interface (typeEnvFromProgram primPackage interface) (equationsByName (importAxioms (programImports interface))) | (number, interface) <- numbered],
       indexOffered = offeredValues,
       indexRules = Map.fromListWith (flip (<>)) [(name, [IndexedRule number (ruleStartNames offeredValues rule)]) | (number, interface) <- numbered, DeclRule rule <- programDecls interface, Just name <- [ruleHeadName rule]],
       indexStrictParameters = Map.unions [importStrictParameters (programImports interface) | interface <- interfaces],
@@ -961,9 +963,9 @@ graftWith index limit earlier program =
                             (name : names)
                             (rest <> Seq.fromList (map (callee depth declaration) names))
     -- An interface that gives no declaration is empty after
-    -- 'restrictProgramWith', so it does not come in.
+    -- 'restrictInterfaceWith', so it does not come in.
     touched = [interface | interface <- indexInterfaces index, IntSet.member (indexedNumber interface) sources]
-    restrict interface = restrictProgramWith (indexedEnv interface) keep (indexedProgram interface)
+    restrict interface = restrictInterfaceWith (indexedEnv interface) (indexedEquations interface) keep (indexedProgram interface)
     keep decl =
       case decl of
         DeclVal declaration -> Set.member (valName declaration) wanted

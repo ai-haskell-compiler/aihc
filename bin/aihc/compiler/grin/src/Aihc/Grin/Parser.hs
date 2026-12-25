@@ -89,6 +89,7 @@ emptyProgram =
       grinExternFunctions = [],
       grinExportedFunctions = [],
       grinSourceLocations = Map.empty,
+      grinImportedConstructors = Map.empty,
       grinForeignCalls = [],
       grinGlobals = [],
       grinFunctions = []

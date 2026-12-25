@@ -2,6 +2,8 @@
 
 module Aihc.Cli.ArtifactCache
   ( hashChunks,
+    hashField,
+    hashFields,
     fileDigest,
     compilerBuildIdentity,
     locateTool,
@@ -34,9 +36,20 @@ import System.Process (CreateProcess (..), StdStream (..), proc, waitForProcess,
 
 -- Each field has a length prefix to prevent ambiguous concatenation.
 hashChunks :: [BS.ByteString] -> String
-hashChunks = hexBytes . SHA256.hashlazy . BL.fromChunks . concatMap field
-  where
-    field bytes = [BS8.pack (show (BS.length bytes) <> ":"), bytes]
+hashChunks = hashFields . concatMap field
+
+field :: BS.ByteString -> [BS.ByteString]
+field bytes = [BS8.pack (show (BS.length bytes) <> ":"), bytes]
+
+-- | Some chunks with their length prefixes, as one string. A caller that
+-- hashes the same chunks many times keeps this string for 'hashFields'.
+hashField :: [BS.ByteString] -> BS.ByteString
+hashField = BS.concat . concatMap field
+
+-- | The digest of strings that have their length prefixes already:
+-- @hashFields (map hashField chunks) == hashChunks (concat chunks)@.
+hashFields :: [BS.ByteString] -> String
+hashFields = hexBytes . SHA256.hashlazy . BL.fromChunks
 
 -- | The SHA-256 digest of the bytes of a file, in hexadecimal. The file is
 -- read in chunks, so a large file does not stay in memory.

@@ -391,7 +391,7 @@ runObservedUnit backend fixture output metadata =
         (backendTarget backend)
         -- A snapshot must give the same output on each run, so the ticker
         -- does not run.
-        (["-std=c11", "-Wall", "-Wextra", "-Werror", "-DAIHC_NO_TICKER"] <> gcStressDefines <> ["-DAIHC_NURSERY_BYTES=128" | snapshotFixtureGcStress fixture])
+        (["-std=c11", "-Wall", "-Wextra", "-Werror", "-DAIHC_NO_TICKER"] <> gcStressDefines <> (if snapshotFixtureGcStress fixture then ["-DAIHC_NURSERY_BYTES=128", "-DAIHC_GC_VERIFY"] else []))
     snapshotRuntime <- snapshotSourcePath
     unit <- writeUnit backend directory "snapshot" output
     let metadataPath = directory </> "snapshot_metadata.c"
