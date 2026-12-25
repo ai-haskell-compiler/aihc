@@ -99,6 +99,8 @@ extra-source-files:
   test/Test/Fixtures/build/splice-local-package/quoter/src/Quoter/Number.hs
   test/Test/Fixtures/build/splice-local-package/user/app/Main.hs
   test/Test/Fixtures/build/splice-local-package/user/user.cabal
+  test/Test/Fixtures/build/splice-messages/Helper.hs
+  test/Test/Fixtures/build/splice-messages/Main.hs
   test/Test/Fixtures/build/splice-own-library/app/Main.hs
   test/Test/Fixtures/build/splice-own-library/splice-own-library.cabal
   test/Test/Fixtures/build/splice-own-library/src/Answer.hs
@@ -369,6 +371,7 @@ library
     Aihc.Lir.Syntax
     Aihc.Llvm.Lir
     Aihc.Native
+    Aihc.Native.ChildOutput
     Aihc.Native.Load
     Aihc.Prim.Wiring
     Aihc.Th.Convert

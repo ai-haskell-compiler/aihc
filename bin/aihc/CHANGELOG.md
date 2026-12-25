@@ -4,6 +4,10 @@
 
 - Add the warning `required-boot-file`.
   It shows where a program needs a `.hs-boot` file because the boot file and its module are different.
+- Do not show old status lines above the live progress of a build.
+  Before, the warnings and the output of Template Haskell splices went directly to the terminal.
+  The warnings of the remote build cache, of `ssh`, and of the builds of build tools did the same.
+  Now, these lines stay above the progress, and you can read them.
 
 ## 1.2.0
 
