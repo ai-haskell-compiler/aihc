@@ -60,6 +60,8 @@ import Aihc.Tc.Syntax
     ResolutionResult (..),
     Rhs (..),
     SourceSpan,
+    ForallTelescope (..),
+    TyVarBinder (..),
     Type (..),
     UnqualifiedName (..),
     ValueDecl (..),
@@ -1809,8 +1811,38 @@ shouldGeneralizeLocal binderSet decls = do
     then pure True
     else do
       freeVars <- freeVarsDecls decls
+      typeVariable <- mentionsScopedTypeVariable decls
       let externalVars = Set.toList (Set.difference freeVars binderSet)
-      allM isClosedVar externalVars
+      if typeVariable then pure False else allM isClosedVar externalVars
+
+-- | Whether the bindings of a local group use a type variable of an outer
+-- scope, such as @a@ in @f :: forall a. ...@. As in GHC, such a group is not
+-- closed. In @go = \\case C \@x -> g \@(F a x)@ with @C :: ... -> T r@, the
+-- type of @go@ then keeps an open variable for @r@. A use of @go@ gives @a@
+-- for @r@, and the givens of the match have the type @F a x@.
+--
+-- The signatures of the group do not count. A name that the group binds with
+-- a @forall@ or a type abstraction does not count.
+mentionsScopedTypeVariable :: [Decl] -> TcM Bool
+mentionsScopedTypeVariable decls = do
+  scoped <- getScopedTyVars
+  pure (any (`Map.member` scoped) (used `Set.difference` bound))
+  where
+    bindings = [decl | decl <- decls, not (isSignature (peelDeclSourceSpan decl))]
+    isSignature decl =
+      case decl of
+        DeclTypeSig {} -> True
+        _ -> False
+    used = names usedNames
+    bound = names boundNames
+    names walker = Set.fromList (concatMap (runCollect (walk walker)) bindings)
+    usedNames, boundNames :: Walk (Collect Text)
+    usedNames = idWalk {walkType = \children ty -> collected [unqualifiedNameText name | TVar name <- [ty]] *> children ty}
+    boundNames =
+      idWalk
+        { walkType = \children ty -> collected [tyVarBinderName binder | TForall telescope _ <- [ty], binder <- forallTelescopeBinders telescope] *> children ty,
+          walkPattern = \children pat -> collected [tyVarBinderName binder | PTypeBinder binder <- [pat]] *> children pat
+        }
 
 -- | Whether a pattern has a bang.
 patternIsStrict :: Pattern -> Bool
