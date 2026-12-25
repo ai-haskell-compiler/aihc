@@ -250,7 +250,7 @@ unusedBindingWarnings flag total roots decls =
       | otherwise =
           case Map.lookup entity ownerUses of
             Just uses -> grow (Set.insert entity seen) (map fst (MonoidMap.toList uses) <> rest)
-            Nothing -> grow seen rest
+            Nothing -> grow (Set.insert entity seen) rest
 
 -- | A @-Wunused-pattern-binds@ warning for a pattern binding that binds no
 -- variable, such as @_ = e@. A bang pattern forces its value, thus it gets
