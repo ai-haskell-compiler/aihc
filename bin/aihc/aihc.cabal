@@ -263,6 +263,11 @@ library
     Aihc.Cli.Fuzz
     Aihc.Cli.Hackage
     Aihc.Cli.Install
+    Aihc.Cli.Install.Backend
+    Aihc.Cli.Install.Source
+    Aihc.Cli.Install.Tools
+    Aihc.Cli.Install.Types
+    Aihc.Cli.Install.Units
     Aihc.Cli.InterfaceReach
     Aihc.Cli.LineEdit
     Aihc.Cli.Link
