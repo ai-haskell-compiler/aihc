@@ -746,14 +746,16 @@ reduceRewrittenWith context equalities representatives = do
           -- @DeleteIndex as1 bs1 x y del i ~ 'GotDeleted@ of a match on
           -- the result of a recursive call. The given names its own
           -- variables, thus the variable rules rewrite its two sides too.
+          -- A given to a type with a family application does not apply. A
+          -- chain of such givens can double the type at each rule.
           familyRules =
             [ (from', to', maybe id (Trans . Sym) fromProof (maybe proof (Trans proof) toProof))
             | (from, to, proof) <- rules,
               familyHead family from,
               not (isVariable to),
-              not (familyHead family to),
               let (from', fromProof) = normalize from
-                  (to', toProof) = normalize to
+                  (to', toProof) = normalize to,
+              not (mentionsFamily family to')
             ]
           -- A reduced type can hold a family application that a given
           -- rewrites. Thus the rules apply again after each reduction.

@@ -1,0 +1,19 @@
+extensions: [TypeFamilies, UndecidableInstances]
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, UndecidableInstances #-}
+  module Test where
+  data P a b
+  data Proxy a = Proxy
+  data B = B
+  type family Id a where Id a = a
+  type family F0 a
+  type family F1 a
+  type family F2 a
+  type family F3 a
+  type family G a where G (P a b) = B
+  f :: (F0 a ~ P (Id (F1 a)) (Id (F1 a)), F1 a ~ P (Id (F2 a)) (Id (F2 a)), F2 a ~ P (Id (F3 a)) (Id (F3 a)), F3 a ~ P (Id (F0 a)) (Id (F0 a))) => Proxy a -> G (F0 a) -> B
+  f _ x = x
+typechecks: [true]
+status: pass
+reason: A given to a type with a family application must not apply after each reduction, because each such given doubles the type and the check does not stop.
