@@ -844,6 +844,9 @@ void aihc_lir_take_resume(AihcCapability *capability, AihcResume *resume,
 /* The constructor_index of a table whose needs_eval is not zero. See
    AihcInfo.needs_eval. */
 #define AIHC_INFO_NOT_VALUE_INDEX UINT16_C(0xffff)
+/* The constructor_index of a runtime record with the kind of a node. The
+   record is not a constructor, so a pointer to it has no tag. */
+#define AIHC_INFO_NO_CONSTRUCTOR_INDEX UINT16_C(0xffff)
 
 static inline const AihcInfo *aihc_value_info_table(const AihcValue *value) {
   return (const AihcInfo *)(uintptr_t)(value->header & ~AIHC_HEADER_TAG_MASK);
@@ -876,11 +879,11 @@ static inline const AihcSrt *aihc_object_srt(const AihcInfo *info,
 /* A pointer to a value in weak head normal form can carry a tag in its
    low three bits: one to six is the constructor index plus one or the
    arity of a function, and seven says that the reader must read the
-   header. Every object is word aligned, so the bits are free. No producer
-   sets them yet. The collector keeps the tag of every pointer it moves,
-   and the runtime masks the tag before it reads an object that compiled
-   code hands it. A frame, an info table, and a runtime record are never
-   tagged. */
+   header. Every object is word aligned, so the bits are free. On a target
+   with pointer tags, the producer of an object sets the tag. The collector
+   keeps the tag of every pointer it moves, and the runtime masks the tag
+   before it reads an object that compiled code hands it. A frame, an info
+   table, and a runtime record are never tagged. */
 #define AIHC_POINTER_TAG_MASK UINT64_C(7)
 
 /* The tag of a slot that holds a pointer. */
@@ -901,6 +904,34 @@ static inline AihcValue *aihc_untag_pointer(const AihcValue *value) {
 /* The slot that names an object with a tag. */
 static inline AihcSlot aihc_tag_pointer(const AihcValue *value, unsigned tag) {
   return (AihcSlot)(uintptr_t)value | tag;
+}
+
+/* The tag of each pointer to an object with the info table. Compiled code has
+   the same tags: see constructorPointerTag and closurePointerTag in the Lir
+   lowering. */
+static inline unsigned aihc_info_tag(const AihcInfo *info) {
+#if defined(AIHC_POINTER_TAGS)
+  uint64_t tag = 0;
+  switch (info->object_kind) {
+  case AIHC_OBJECT_NODE:
+    tag = info->constructor_index == AIHC_INFO_NO_CONSTRUCTOR_INDEX
+              ? 0
+              : (uint64_t)info->constructor_index + 1;
+    break;
+  case AIHC_OBJECT_CLOSURE:
+    tag = info->frame_kind == AIHC_FRAME_NONE ? info->remaining_arity : 0;
+    break;
+  case AIHC_OBJECT_PARTIAL_CONSTRUCTOR:
+    tag = 7;
+    break;
+  default:
+    break;
+  }
+  return tag < 7 ? (unsigned)tag : 7;
+#else
+  (void)info;
+  return 0;
+#endif
 }
 
 static inline AihcObjectKind aihc_value_kind(const AihcValue *value) {

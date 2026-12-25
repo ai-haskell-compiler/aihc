@@ -56,13 +56,14 @@ import Aihc.Tc.Types
     typeKind,
     typeKindWith,
     typeMentionsMeta,
-    typeMentionsTyVar,
+    typesMentionedUniques,
     pattern KFun,
   )
 import Aihc.Tc.Zonk (defaultPredKinds, defaultTyVarKinds, defaultTypeKinds, zonkPred, zonkType)
 import Control.Applicative ((<|>))
 import Control.DeepSeq (rnf)
 import Control.Monad (mfilter, zipWithM, (>=>))
+import Data.IntSet qualified as IntSet
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, mapMaybe)
 import Data.Set qualified as Set
@@ -495,8 +496,8 @@ openResultKindScheme :: (TyCon -> Maybe TyConInfo) -> TyCon -> Int -> Maybe [TyV
 openResultKindScheme globals tyCon arity = do
   info <- globals tyCon
   let ForAll variables _ resultKind = tciKindScheme info
-      formals = take arity (formalKinds resultKind)
-  if any (\variable -> not (any (typeMentionsTyVar variable) formals)) variables
+      mentioned = typesMentionedUniques (take arity (formalKinds resultKind))
+  if any (\variable -> let Unique key = tvUnique variable in IntSet.notMember key mentioned) variables
     then Just variables
     else Nothing
   where
