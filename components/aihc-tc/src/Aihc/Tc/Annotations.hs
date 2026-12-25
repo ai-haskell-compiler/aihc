@@ -687,12 +687,12 @@ data TcInstanceAnnotation = TcInstanceAnnotation
     -- in signature order. The default-method worker takes them after the
     -- instance dictionary itself.
     tcInstanceDefaultMethodEvidence :: ![(Text, [EvTerm])],
-    -- | For each default method whose class gives it a default signature,
-    -- the type arguments for the binders the signature quantifies on its
-    -- own, in signature order. The class head supplies the binders before
-    -- them; a binder the signature's constraints determine -- @f@ in
-    -- @(RandomGen f, FrozenGen f m, g ~ MutableGen f m)@ -- is solved at
-    -- the instance and has no other source.
+    -- | For each default method that the instance takes, all type arguments
+    -- of the default-method worker, in the order of its binders. A class
+    -- binder has the type from the instance head. A binder that only the
+    -- constraints of a default signature determine -- @f@ in
+    -- @(RandomGen f, FrozenGen f m, g ~ MutableGen f m)@ -- has the type
+    -- that the solver finds at the instance.
     tcInstanceDefaultMethodTypes :: ![(Text, [TcType])],
     -- | The checked associated type family equations of the instance,
     -- explicit ones and instantiated class defaults.

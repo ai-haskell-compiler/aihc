@@ -1,0 +1,74 @@
+extensions:
+  - PolyKinds
+  - RankNTypes
+modules:
+  - |
+    {-# LANGUAGE PolyKinds, RankNTypes #-}
+    module Test where
+    class QF c where
+      qm :: c p x y -> ()
+      qr :: q y z -> c p x y -> q x z -> ()
+      qr f d e = ()
+    data I p x y = I (p x y)
+    instance QF I where
+      qm _ = ()
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Tuple
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [2.c()] 2.tUnit :: sType;
+    2.c() :: tUnit;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.t$Dict$QF (k0 : sType) (k1 : sType) (c : k0 → k1 → k1 → sType) :: sType {
+    pub 1.c$Dict$QF :: ∀(k0 : sType) (k1 : sType) (c : k0 → k1 → k1 → sType). (∀(p : k0) (x : k1) (y : k1). c p x y → tUnit) → (∀(k0{1} : sType) (q : k1 → k0{1} → sType) (y : k1) (z : k0{1}) (p : k0) (x : k1). q y z → c p x y → q x z → tUnit) → t$Dict$QF k0 k1 c
+  }
+
+  pub type 1.tI (k0 : sType) (k1 : sType) (p : k0 → k1 → sType) (x : k0) (y : k1) :: sType {
+    pub 1.cI :: ∀(k0 : sType) (k1 : sType) (p : k0 → k1 → sType) (x : k0) (y : k1). p x y → tI k0 k1 p x y
+  }
+
+  pub val 1.vqm :: ∀(k0 : sType) (k1 : sType) (c : k0 → k1 → k1 → sType) (p : k0) (x : k1) (y : k1). t$Dict$QF k0 k1 c → c p x y → tUnit
+    = Λ(k0 : sType) (k1 : sType) (c : k0 → k1 → k1 → sType) (p : k0) (x : k1) (y : k1). λ($dQF : t$Dict$QF k0 k1 c).
+      let! c$Dict$QF ($cqm : ∀(p{1} : k0) (x{1} : k1) (y{1} : k1). c p{1} x{1} y{1} → tUnit) (unused $cqr : ∀(k0{1} : sType) (q : k1 → k0{1} → sType) (y{1} : k1) (z : k0{1}) (p{1} : k0) (x{1} : k1). q y{1} z → c p{1} x{1} y{1} → q x{1} z → tUnit) =
+        $dQF;
+      $cqm @p @x @y
+
+  pub val 1.vqr :: ∀(k0 : sType) (k1 : sType) (k0{1} : sType) (c : k0 → k1 → k1 → sType) (q : k1 → k0{1} → sType) (y : k1) (z : k0{1}) (p : k0) (x : k1). t$Dict$QF k0 k1 c → q y z → c p x y → q x z → tUnit
+    = Λ(k0 : sType) (k1 : sType) (k0{1} : sType) (c : k0 → k1 → k1 → sType) (q : k1 → k0{1} → sType) (y : k1) (z : k0{1})
+    (p : k0) (x : k1). λ($dQF : t$Dict$QF k0 k1 c).
+      let! c$Dict$QF (unused $cqm : ∀(p{1} : k0) (x{1} : k1) (y{1} : k1). c p{1} x{1} y{1} → tUnit) ($cqr : ∀(k0{2} : sType) (q{1} : k1 → k0{2} → sType) (y{1} : k1) (z{1} : k0{2}) (p{1} : k0) (x{1} : k1). q{1} y{1} z{1} → c p{1} x{1} y{1} → q{1} x{1} z{1} → tUnit) =
+        $dQF;
+      $cqr @k0{1} @q @y @z @p @x
+
+  pub val 1.v$dmqr :: ∀(k0 : sType) (k1 : sType) (k0{1} : sType) (c : k0 → k1 → k1 → sType) (q : k1 → k0{1} → sType) (y : k1) (z : k0{1}) (p : k0) (x : k1). t$Dict$QF k0 k1 c → q y z → c p x y → q x z → tUnit
+    = Λ(k0 : sType) (k1 : sType) (k0{1} : sType) (c : k0 → k1 → k1 → sType) (q : k1 → k0{1} → sType) (y : k1) (z : k0{1})
+    (p : k0) (x : k1). λ(unused $dQF : t$Dict$QF k0 k1 c) (unused x{1} : q y z) (unused y{1} : c p x y)
+    (unused z{1} : q x z).
+      c()
+
+  pub val 1.v$fQFI :: ∀(k0 : sType). t$Dict$QF (k0 → k0 → sType) k0 (tI k0 k0)
+    = Λ(k0 : sType).
+      c$Dict$QF @(k0 → k0 → sType) @k0 @(tI k0 k0) (v$fQFI$cqm @k0) (v$fQFI$cqr @k0)
+
+  val 1.v$fQFI$cqm :: ∀(k0 : sType) (p : k0 → k0 → sType) (x : k0) (y : k0). tI k0 k0 p x y → tUnit
+    = Λ(k0 : sType) (p : k0 → k0 → sType) (x : k0) (y : k0). λ(unused x{1} : tI k0 k0 p x y).
+      c()
+
+  val 1.v$fQFI$cqr :: ∀(k0 : sType) (k0{1} : sType) (q : k0 → k0{1} → sType) (y : k0) (z : k0{1}) (p : k0 → k0 → sType) (x : k0). q y z → tI k0 k0 p x y → q x z → tUnit
+    = Λ(k0 : sType) (k0{1} : sType) (q : k0 → k0{1} → sType) (y : k0) (z : k0{1}) (p : k0 → k0 → sType) (x : k0).
+      v$dmqr @(k0 → k0 → sType) @k0 @k0{1} @(tI k0 k0) @q @y @z @p @x (v$fQFI @k0)
+status: pass
+reason: 'An instance that uses a default method gives it the kind arguments of the class before those of the method. Before the fix, free-categories did not build.'

@@ -2975,17 +2975,25 @@ annotateInstanceDeclWithPlan origin derived coercedPlan instanceDecl =
                   predicates =
                     map (applySubstPred signatureSubstitution . applySubstPred openSubstitution) signaturePredicates
               evidence <- solveInstanceDefaultSignature classNameText (context <> methodPredicates) predicates
-              -- The worker quantifies the class binders and then the
-              -- signature's own, so the instance head fills the first group
-              -- and these fill the second. A binder the method type shares
-              -- is the method's own variable, which the wrapper binds; one
-              -- the signature keeps to itself is whatever solving chose.
-              signatureTypes <- mapM (zonkType . instantiateSignature . TcTyVar) signatureOwnVariables
+              -- The instance head gives the class binders of the worker. A
+              -- binder the method type shares is the method's own variable,
+              -- which the wrapper binds; one the signature keeps to itself
+              -- is whatever solving chose.
+              signatureTypes <- mapM (zonkType . instantiateSignature . TcTyVar) signatureVariables
               pure (methodName, signatureTypes, evidence)
           | methodName <- defaults,
             methodName `notElem` definedMethods,
             isNothing coercedPlan,
             Just (ForAll signatureVariables signaturePredicates signatureBody) <- [lookup methodName (ciDefaultSignatures info)]
+          ]
+      -- Without a default signature, the worker has the type of the method.
+      ordinaryDefaultTypes <-
+        sequence
+          [ (methodName,) <$> methodTypesAtHead info headTys methodName
+          | methodName <- defaults,
+            methodName `notElem` definedMethods,
+            isNothing coercedPlan,
+            isNothing (lookup methodName (ciDefaultSignatures info))
           ]
       -- GHC warns when an instance leaves out a method with no default and
       -- fills the slot with a body that raises; the desugarer does the same.
@@ -3062,7 +3070,7 @@ annotateInstanceDeclWithPlan origin derived coercedPlan instanceDecl =
                 tcInstanceMethodOrder = methodOrder,
                 tcInstanceDefaultMethods = defaults,
                 tcInstanceDefaultMethodEvidence = [(methodName, evidence) | (methodName, _, evidence) <- defaultMethodUses],
-                tcInstanceDefaultMethodTypes = [(methodName, signatureTypes) | (methodName, signatureTypes, _) <- defaultMethodUses],
+                tcInstanceDefaultMethodTypes = ordinaryDefaultTypes <> [(methodName, signatureTypes) | (methodName, signatureTypes, _) <- defaultMethodUses],
                 tcInstanceAssociatedTypes = associatedEquations,
                 tcInstanceNoMethodError = noMethodError,
                 tcInstanceCoerced = Nothing
@@ -3649,18 +3657,23 @@ methodExpectedScheme classInfo headTys methodName = do
     )
 
 -- | The type arguments of the selector of a class method at an instance
--- head, one for each quantifier of the selector type. A class variable
--- gets its head type. A method variable stays a variable, as in
--- 'methodExpectedScheme'. A method with a context of its own gives
--- 'Nothing'. Its selector takes the dictionaries of that context after
--- all its type arguments.
+-- head. A method with a context of its own gives 'Nothing'. Its selector
+-- takes the dictionaries of that context after all its type arguments.
 methodSelectorTypes :: ClassInfo -> [TcType] -> Text -> TcM (Maybe [TcType])
 methodSelectorTypes classInfo headTys methodName = do
-  (Scheme inferred specified _ _, subst, methodPredicates) <- methodHeadSubstitution classInfo headTys methodName
-  pure $
-    if null methodPredicates
-      then Just [Map.findWithDefault (TcTyVar (methodBinderAtHead subst tyVar)) (tvUnique tyVar) subst | tyVar <- inferred <> specified]
-      else Nothing
+  (_, _, methodPredicates) <- methodHeadSubstitution classInfo headTys methodName
+  if null methodPredicates
+    then Just <$> methodTypesAtHead classInfo headTys methodName
+    else pure Nothing
+
+-- | The type arguments of a class method at an instance head, one for each
+-- quantifier of the method type. A class variable gets its head type. A
+-- method variable stays a variable, as in 'methodExpectedScheme'. The kind
+-- variables of the method can come before the class variables.
+methodTypesAtHead :: ClassInfo -> [TcType] -> Text -> TcM [TcType]
+methodTypesAtHead classInfo headTys methodName = do
+  (Scheme inferred specified _ _, subst, _) <- methodHeadSubstitution classInfo headTys methodName
+  pure [Map.findWithDefault (TcTyVar (methodBinderAtHead subst tyVar)) (tvUnique tyVar) subst | tyVar <- inferred <> specified]
 
 -- | The scheme of a class method, the substitution of its class variables
 -- and class kind variables at an instance head, and the predicates of the

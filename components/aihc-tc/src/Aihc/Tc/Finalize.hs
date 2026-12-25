@@ -169,6 +169,7 @@ finalizeInstanceAnnotation annotation = do
   -- binds it after the evidence is built.
   superClasses <- mapM (traverse zonkEvTerm) (tcInstanceSuperClasses annotation)
   defaultMethodEvidence <- mapM (traverse (mapM zonkEvTerm)) (tcInstanceDefaultMethodEvidence annotation)
+  defaultMethodTypes <- mapM (traverse (mapM finalizeType)) (tcInstanceDefaultMethodTypes annotation)
   -- The evidence of a derived instance that reuses another instance can
   -- have the same kind of variable: deriving via @W O@ uses
   -- @instance (Dim v ~ 'S k) => F1 (W v)@, and the solver binds @k@ only
@@ -183,6 +184,7 @@ finalizeInstanceAnnotation annotation = do
             tcInstanceClassMethods = methods,
             tcInstanceSuperClasses = superClasses,
             tcInstanceDefaultMethodEvidence = defaultMethodEvidence,
+            tcInstanceDefaultMethodTypes = defaultMethodTypes,
             tcInstanceCoerced = coerced
           }
   rejectMeta "finalized instance annotation" (firstMetaInstanceAnnotation finalized)

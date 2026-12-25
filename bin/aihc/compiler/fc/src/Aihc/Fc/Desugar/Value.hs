@@ -1927,7 +1927,6 @@ desugarDefaultMethod annotation dictionaries methodName = do
     case [candidate | candidate <- tcInstanceClassMethods annotation, tcClassMethodName candidate == methodName] of
       candidate : _ -> pure candidate
       [] -> failValue ("missing checked class method layout for " <> T.unpack methodName)
-  convertedHeadTypes <- convertTyConApplicationArguments (tcInstanceClassTyCon annotation) (tcInstanceHeadTypes annotation)
   convertedInstanceTypes <- mapM (convertCheckedType . TcTyVar) (tcInstanceTyVars annotation)
   let classTyVars = tcInstanceClassTyVars annotation
       extraTyVars = instanceMethodTyVars annotation method
@@ -1937,25 +1936,22 @@ desugarDefaultMethod annotation dictionaries methodName = do
       extraPredicates = map (applySubstPred substitution) (dropClassPredicate (tcInstanceClassTyCon annotation) methodPredicates)
   withTypeVariables extraTyVars $ do
     extraTypeBinders <- convertTypeBinders extraTyVars
-    convertedExtraTypes <- mapM (convertCheckedType . TcTyVar) extraTyVars
     extraDictionaries <- mapM freshDictionaryBinder extraPredicates
     -- A default signature gives the worker its own constraints, which the
     -- type checker solved at the instance head.
     signatureEvidence <-
       withDictionaries (zipWith Dictionary extraPredicates extraDictionaries) $
         traverse (mapM desugarEvidence) (lookup methodName (tcInstanceDefaultMethodEvidence annotation))
-    -- A default signature quantifies binders of its own. One the method type
-    -- shares is the method's own variable, bound here; one the signature keeps
-    -- to itself -- @f@ in @(RandomGen f, FrozenGen f m, g ~ MutableGen f m)@ --
-    -- is not in the method type at all, and only the type checker knows what it
-    -- solved it to.
-    signatureTypes <-
-      traverse (mapM convertCheckedType) (lookup methodName (tcInstanceDefaultMethodTypes annotation))
+    -- Only the type checker knows the order of the worker's binders, and the
+    -- type of a binder that only a default signature has.
+    workerTypes <-
+      case lookup methodName (tcInstanceDefaultMethodTypes annotation) of
+        Just types -> mapM convertCheckedType types
+        Nothing -> failValue ("missing checked type arguments of the default method " <> T.unpack methodName)
     let workerOrigin =
           case tcInstanceClassOrigin annotation of
             Just (packageName, moduleName') -> OriginTop (PackageId packageName) moduleName'
             Nothing -> OriginLocal (Unique 0)
-        workerTypes = convertedHeadTypes <> fromMaybe convertedExtraTypes signatureTypes
         worker = foldl ExTyApp (ExVar (Name (defaultMethodName methodName) SortValue workerOrigin)) workerTypes
         dictionaryArguments = map (ExVar . binderName . dictionaryBinder) dictionaries
     moduleOrigin <- gets vsModuleOrigin
