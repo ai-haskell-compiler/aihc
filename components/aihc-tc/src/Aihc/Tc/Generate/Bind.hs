@@ -383,7 +383,15 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
   -- inferred like a binder without a signature, as in GHC. Its
   -- placeholder is the signature with fresh meta-variables, and the
   -- predicates of the signature are wanted.
-  let (shapeSigs, rawSigs) = Map.partition hasExtraConstraintsWildcard allRawSigs
+  --
+  -- Each other partial signature is a shape too, when it does not write a
+  -- forall. A wildcard can stand for a type with a type variable of the
+  -- signature: in @render :: _ -> (Maybe x -> a) -> _@, the result can be
+  -- @a@. Thus the type variables cannot be skolems that the wildcards do
+  -- not reach. A written forall also binds its names in the equations, so
+  -- the names stay skolems.
+  let (shapeSigs, rawSigs) = Map.partition isShape allRawSigs
+      isShape sig = hasExtraConstraintsWildcard sig || hasWildcardType sig && null (explicitForallNames sig)
   sigs <- traverse localSigToScheme rawSigs
   shapes <- traverse (instantiate <=< sigToScheme) shapeSigs
   shapeCts <- forM (concatMap snd (Map.elems shapes)) $ \predicate -> do

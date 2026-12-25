@@ -9,5 +9,5 @@ modules:
       keep :: _
       keep y = (x, y)
 typechecks: [true]
-status: xfail
+status: pass
 reason: The partial signature permits generalization of the argument type of keep.

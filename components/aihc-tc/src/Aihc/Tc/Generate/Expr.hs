@@ -875,6 +875,12 @@ subsume sp actual expected =
 -- -> r@. The binder is then instantiated under the skolems and the givens
 -- of the actual polytype, as an argument of a higher-rank application is.
 -- The givens @ShowOrd a@ prove the wanteds @Show a@ and @Ord a@.
+--
+-- The body of the actual type can have a meta variable, as in the use @w xs@
+-- of @w :: Rec as -> (C as => r) -> r@ at the expected type @(C (a : as1) =>
+-- r) -> r@. The bodies then unify first. If the contexts also unify, the
+-- equality of the function types relates the argument. Here they do not, and
+-- the given @C as1@ must prove the wanted @C (a : as1)@.
 subsumeArgument :: Maybe SourceSpan -> TcType -> TcType -> TcM (TcType, TcWrapper, WantedConstraints)
 subsumeArgument sp binderTy actualArg
   -- The actual argument type has only a context, and the binder has no
@@ -900,6 +906,24 @@ subsumeArgument sp binderTy actualArg
           if snd3 (sigmaParts actualArg') == [] || third3 (sigmaParts actualArg') /= binderTy'
             then pure (binderTy, WpHole, mempty)
             else subsumeArgument sp binderTy' actualArg'
+        _ -> do
+          putTcState saved
+          pure (binderTy, WpHole, mempty)
+  | ([], expectedPredicates@(_ : _), expectedBody) <- sigmaParts binderTy,
+    ([], actualPredicates@(_ : _), actualBody) <- sigmaParts actualArg,
+    actualBody /= expectedBody = do
+      saved <- getTcState
+      bodies <- unifyTypes expectedBody actualBody
+      related <- getTcState
+      contexts <- unifyTypes (TcQualTy expectedPredicates expectedBody) (TcQualTy actualPredicates actualBody)
+      case (bodies, contexts) of
+        (Right (), Left _) -> do
+          putTcState related
+          binderTy' <- zonkType binderTy
+          actualArg' <- zonkType actualArg
+          if third3 (sigmaParts actualArg') == third3 (sigmaParts binderTy')
+            then subsumeArgument sp binderTy' actualArg'
+            else pure (binderTy, WpHole, mempty)
         _ -> do
           putTcState saved
           pure (binderTy, WpHole, mempty)
