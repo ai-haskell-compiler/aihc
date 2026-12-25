@@ -1,10 +1,13 @@
--- | GHC declares 'IsLabel' here and re-exports it from
--- @GHC.OverloadedLabels@. @aihc-internal@ depends on @aihc-base@ rather
--- than the other way round, so the declaration lives in
--- @GHC.OverloadedLabels@ and this module re-exports it.
+{-# LANGUAGE AllowAmbiguousTypes #-}
+{-# LANGUAGE KindSignatures #-}
+
 module GHC.Internal.OverloadedLabels
   ( IsLabel (..),
   )
 where
 
-import GHC.OverloadedLabels (IsLabel (..))
+import GHC.Types (Symbol)
+
+-- | The class of the values that an overloaded label @#x@ can give.
+class IsLabel (x :: Symbol) a where
+  fromLabel :: a

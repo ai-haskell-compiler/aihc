@@ -347,7 +347,7 @@ nativeArtifactExtension target =
 hostBackendTarget :: IO NativeTarget
 hostBackendTarget = maybe (assertFailure "the host has a native aihc backend") pure hostNativeTarget
 
--- | The POSIX widths @aihc-base@ assumes are the widths the platform's own
+-- | The POSIX widths @aihc-internal@ assumes are the widths the platform's own
 -- headers give.
 --
 -- @GHC.Internal.System.Posix.Types.Repr@ states, per platform, how wide each POSIX type is
@@ -371,11 +371,11 @@ test_posixTypeWidths = do
   target <- case hostNativeTarget of
     Just hostTarget -> pure hostTarget
     Nothing -> assertFailure "the POSIX widths are stated for a host aihc has a target for"
-  -- The sources of aihc-base, not of the compiler: the width modules belong
+  -- The sources of aihc-internal, not of the compiler: the width modules belong
   -- to the library, and a nix build hands each its own store path.
-  baseRoot <- packageSourceRoot "AIHC_BASE_SRC" "aihc-base"
+  internalRoot <- packageSourceRoot "AIHC_INTERNAL_SRC" "aihc-internal"
   let platformDirectory = posixWidthModuleDirectory
-  widths <- readPosixTypeWidths (baseRoot </> platformDirectory </> "GHC" </> "Internal" </> "System" </> "Posix" </> "Types" </> "Repr.hs")
+  widths <- readPosixTypeWidths (internalRoot </> platformDirectory </> "GHC" </> "Internal" </> "System" </> "Posix" </> "Types" </> "Repr.hs")
   assertEqual "every POSIX alias has a width" (sort (map fst posixTypeCNames)) (sort (map fst widths))
   (compiler, targetArguments) <- backendCompiler target
   withTempDir "aihc-posix-type-widths" $ \directory -> do
@@ -385,7 +385,7 @@ test_posixTypeWidths = do
       readProcessWithExitCode compiler (targetArguments <> ["-std=c11", "-fsyntax-only", source]) ""
     assertEqual ("the platform headers agree with " <> platformDirectory <> "\n" <> out <> err) ExitSuccess status
 
--- | The @errno@ numbers @aihc-base@ states for this platform are the numbers
+-- | The @errno@ numbers @aihc-internal@ states for this platform are the numbers
 -- the platform's own @errno.h@ gives.
 --
 -- @GHC.Internal.Foreign.C.Error.Repr@ states them per platform for the same reason the
@@ -401,9 +401,9 @@ test_errnoNumbers = do
   target <- case hostNativeTarget of
     Just hostTarget -> pure hostTarget
     Nothing -> assertFailure "the errno numbers are stated for a host aihc has a target for"
-  baseRoot <- packageSourceRoot "AIHC_BASE_SRC" "aihc-base"
+  internalRoot <- packageSourceRoot "AIHC_INTERNAL_SRC" "aihc-internal"
   let platformDirectory = posixWidthModuleDirectory
-  numbers <- readErrnoNumbers (baseRoot </> platformDirectory </> "GHC" </> "Internal" </> "Foreign" </> "C" </> "Error" </> "Repr.hs")
+  numbers <- readErrnoNumbers (internalRoot </> platformDirectory </> "GHC" </> "Internal" </> "Foreign" </> "C" </> "Error" </> "Repr.hs")
   assertBool "the platform module states errno numbers" (not (null numbers))
   (compiler, targetArguments) <- backendCompiler target
   withTempDir "aihc-errno-numbers" $ \directory -> do
@@ -432,18 +432,18 @@ renderErrnoAssertions numbers =
     assertion (name, number)
       | number == negate 1 =
           [ "#ifdef " <> name,
-            "_Static_assert(0, \"" <> name <> " is defined here, but aihc-base gives it -1\");",
+            "_Static_assert(0, \"" <> name <> " is defined here, but aihc-internal gives it -1\");",
             "#endif"
           ]
       | otherwise =
           [ "#ifndef " <> name,
-            "_Static_assert(0, \"" <> name <> " is not defined here, but aihc-base gives it " <> show number <> "\");",
+            "_Static_assert(0, \"" <> name <> " is not defined here, but aihc-internal gives it " <> show number <> "\");",
             "#else",
             "_Static_assert(" <> name <> " == " <> show number <> ", \"" <> name <> "\");",
             "#endif"
           ]
 
--- | The @sigset_t@ size @aihc-base@ assumes is the size the platform's own
+-- | The @sigset_t@ size @aihc-internal@ assumes is the size the platform's own
 -- headers give.
 --
 -- @GHC.Internal.System.Posix.Internals.Repr@ states it per platform for the same reason
@@ -459,9 +459,9 @@ test_sigsetSize = do
   target <- case hostNativeTarget of
     Just hostTarget -> pure hostTarget
     Nothing -> assertFailure "the sigset_t size is stated for a host aihc has a target for"
-  baseRoot <- packageSourceRoot "AIHC_BASE_SRC" "aihc-base"
+  internalRoot <- packageSourceRoot "AIHC_INTERNAL_SRC" "aihc-internal"
   let platformDirectory = posixWidthModuleDirectory
-  size <- readSigsetSize (baseRoot </> platformDirectory </> "GHC" </> "Internal" </> "System" </> "Posix" </> "Internals" </> "Repr.hs")
+  size <- readSigsetSize (internalRoot </> platformDirectory </> "GHC" </> "Internal" </> "System" </> "Posix" </> "Internals" </> "Repr.hs")
   (compiler, targetArguments) <- backendCompiler target
   withTempDir "aihc-sigset-size" $ \directory -> do
     let source = directory </> "sigset.c"

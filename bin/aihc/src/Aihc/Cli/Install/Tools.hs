@@ -1620,8 +1620,8 @@ buildLibraryArchive target lto verbose archive objects = do
   when archiveExists (removeFile archive)
   archiver <- backendArchiver target
   -- BSD ar refuses to create an archive with no members, and a package whose
-  -- modules are all empty standins (aihc-internal) has none: 'moduleObjectPaths'
-  -- leaves out their empty objects. Every archive format begins with the
+  -- modules are all empty standins has none: 'moduleObjectPaths' leaves out
+  -- their empty objects. Every archive format begins with the
   -- same global header, and an archive that stops there is a valid empty
   -- archive for GNU ld, lld and wasm-ld. 'archiveHasMembers' keeps it away
   -- from ld64.

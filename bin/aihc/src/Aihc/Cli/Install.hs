@@ -1231,12 +1231,17 @@ slotConfig shared slot =
     localFuzz selected = selected {compileFuzz = compileFuzz selected && isLocal slot}
 
 -- | Set 'compileCanRunSplices' for a package of the graph: the package or
--- a package below it is @aihc-internal@.
+-- a package below it depends directly on @aihc-internal@, which has the
+-- Template Haskell library. @aihc-base@ also depends on @aihc-internal@,
+-- but it does not count: each package has @aihc-base@ below it. Also
+-- @aihc-internal@ itself does not count, because it runs no splices.
 selectCanRunSplices :: PackageSlot -> ModuleCompileConfig -> ModuleCompileConfig
 selectCanRunSplices slot config =
-  config {compileCanRunSplices = any isSpliceLibrary (slot : slotClosure slot)}
+  config {compileCanRunSplices = any usesSpliceLibrary (slot : slotClosure slot)}
   where
-    isSpliceLibrary package = unPackageName (planName (slotPlan package)) == "aihc-internal"
+    usesSpliceLibrary package =
+      packageName package /= "aihc-base" && any ((== "aihc-internal") . packageName) (slotDependencies package)
+    packageName = unPackageName . planName . slotPlan
 
 -- | Set 'compileNativeSplices' for the package with the name and the
 -- version. 'compileNativeSplicesByDefault' selects each package. An
@@ -2595,8 +2600,8 @@ quoteLibraryOf direct closure
 
 -- | The dependencies of a module build. A build with the quote library
 -- below its dependencies also sees that library when a module imports it.
--- It sees no other module of @aihc-internal@: some of them have the same
--- names as modules of @aihc-base@.
+-- It sees no other module of @aihc-internal@, as the component does not
+-- depend on that package.
 moduleBuildDependenciesFor :: ModuleBuild -> [SourceModule] -> IO [PreparedDependency]
 moduleBuildDependenciesFor build sources = do
   dependencies <- moduleBuildDependencies build

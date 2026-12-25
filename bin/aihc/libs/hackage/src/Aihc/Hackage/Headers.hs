@@ -625,7 +625,7 @@ baseTypeMacros target =
 -- | The @HTYPE_@ macros of GHC's @HsBaseConfig.h@ for the newtypes of
 -- @System.Posix.Types@.
 --
--- Each value must agree with @GHC.Internal.System.Posix.Types.Repr@ of @aihc-base@ for
+-- Each value must agree with @GHC.Internal.System.Posix.Types.Repr@ of @aihc-internal@ for
 -- the operating system of the target.  For an unknown operating system,
 -- the header does not define these macros.
 posixTypeMacros :: HeaderTarget -> [(Text, Text)]

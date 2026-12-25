@@ -1418,7 +1418,7 @@ test_plansLocalPackages =
       Left err -> assertBool (show err) ("--locked forbids solving" `isInfixOf` show (err :: IOException))
     let entry name versionText source = LockEntry (mkPackageName name) (version versionText) source Nothing (mkFlagAssignment []) Nothing Nothing Nothing
         lock entries = LockFile "ghc-9.12.4" Nothing (Map.fromList [(platformKey Linux X86_64, entries)])
-        coreEntries = [entry "aihc-base" "4.21.2.0" LockCore, entry "aihc-prim" "0.13.0" LockCore, entry "aihc-rts" "1.0.2" LockCore]
+        coreEntries = [entry "aihc-base" "4.21.2.0" LockCore, entry "aihc-internal" "9.1204.0" LockCore, entry "aihc-prim" "0.13.0" LockCore, entry "aihc-rts" "1.0.2" LockCore]
     writeLockFile lockFile (lock (coreEntries <> [entry "dep" "1.0" LockLocal, entry "root" "0.1" LockLocal]))
     fromLock <- planPackages (request LockLocked)
     assertEqual "the locked plan has the same packages" (Map.keys (plannedSolution planned)) (Map.keys (plannedSolution fromLock))

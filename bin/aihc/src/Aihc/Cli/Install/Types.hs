@@ -623,10 +623,10 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- 'compileNativeSplicesByDefault' and 'compileNativeSplicePackages'.
     compileNativeSplices :: !Bool,
     -- | A module of this package can run a splice. A splice has the type
-    -- @Q@ of @aihc-internal@, so the package must be @aihc-internal@ or
-    -- have it below. Only then the splice mode is a part of the keys of
-    -- the package. 'slotConfig' sets it. Thus, @aihc-base@ gets the same
-    -- store entry in each splice mode.
+    -- @Q@ of @aihc-internal@, so the package or a package below it must
+    -- depend on @aihc-internal@. Only then the splice mode is a part of
+    -- the keys of the package. 'slotConfig' sets it. Thus, @aihc-base@ and
+    -- @aihc-internal@ get the same store entry in each splice mode.
     compileCanRunSplices :: !Bool,
     -- | Store packages that an install around this one has finished but
     -- not published yet, by the name of their store entry. The install of
