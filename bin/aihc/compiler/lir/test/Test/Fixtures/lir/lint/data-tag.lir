@@ -1,0 +1,5 @@
+; error: @t: data tag 8 is not from 0 to 7
+
+data @t align 8 tag 8 = { i64 0 }
+
+data @u align 8 tag 7 = { i64 0 }

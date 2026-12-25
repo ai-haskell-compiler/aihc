@@ -119,7 +119,7 @@ static void print_scalar(AihcSlot value, AihcSnapshotRep rep) {
 static AihcObjectKind snapshot_kind(const AihcValue *object) {
   AihcObjectKind kind = aihc_value_kind(object);
   if (kind == AIHC_OBJECT_BLACKHOLE) {
-    const AihcValue *word = (const AihcValue *)(uintptr_t)object->fields[0];
+    const AihcValue *word = aihc_untag(object->fields[0]);
     AihcObjectKind owner = aihc_value_info_table(word)->object_kind;
     if (owner != AIHC_OBJECT_THREAD && owner != AIHC_OBJECT_BLACKHOLE_QUEUE) {
       return AIHC_OBJECT_INDIRECTION;
@@ -203,7 +203,7 @@ static void discover_object(SnapshotState *state, AihcValue *object) {
 static void discover_value(SnapshotState *state, AihcSlot slot,
                            AihcSnapshotRep rep) {
   if (rep == AIHC_SNAPSHOT_POINTER && slot != 0) {
-    discover_object(state, (AihcValue *)slot);
+    discover_object(state, aihc_untag(slot));
   }
 }
 
@@ -217,7 +217,7 @@ static void print_value(SnapshotState *state, AihcSlot slot,
     fputs("<null>", stdout);
     return;
   }
-  printf("@%" PRIu64, location_for_object(state, (AihcValue *)slot));
+  printf("@%" PRIu64, location_for_object(state, aihc_untag(slot)));
 }
 
 static void print_fields(SnapshotState *state, const AihcSlot *fields,
