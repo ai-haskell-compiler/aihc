@@ -309,7 +309,8 @@ pure operation, or a load, that an earlier instruction of the same block
 already computed uses the earlier value. A load uses an earlier load only
 when no instruction between them can write the location: a store writes its
 own region, and a store without a region, a call, a fence, or an atomic
-access writes all of them.
+access writes all of them. A load moves to the only branch that reads its
+value, when no such write is between the two places.
 `loadModule` reads, parses, and expands a file in one step, and
 `loadModuleWithIncludes` also reports the files it read, which a caller that
 fingerprints its inputs needs.
