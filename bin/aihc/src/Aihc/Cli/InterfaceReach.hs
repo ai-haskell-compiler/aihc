@@ -188,9 +188,13 @@ reachedFactsDigest reach interfaces =
     found =
       mconcat
         [ MonoidMap.fromList
-            [ (moduleName, MonoidMap.singleton name (copy interface index numbers))
-            | (moduleName, names) <- MonoidMap.toList (restrictTo (unitReachedValues reach) (indexFacts index)),
-              (name, numbers) <- MonoidMap.toList names
+            [ ( moduleName,
+                MonoidMap.fromList
+                  [ (name, copy interface index numbers)
+                  | (name, numbers) <- MonoidMap.toList names
+                  ]
+              )
+            | (moduleName, names) <- MonoidMap.toList (restrictTo (unitReachedValues reach) (indexFacts index))
             ]
         | (interface, index) <- interfaces
         ]
