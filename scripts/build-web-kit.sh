@@ -102,6 +102,20 @@ fi
 mkdir -p "$work/workspace"
 ln -s "$root/components/aihc-tc" "$work/workspace/aihc-tc"
 ln -s "$root/components/aihc-resolve" "$work/workspace/aihc-resolve"
+# The option -p cannot name a sublibrary. A sublibrary is available only when
+# a package of the plan uses it. This package has no modules. It adds the
+# sublibraries of aihc-parser that the helper imports.
+mkdir "$work/workspace/aihc-play-libraries"
+cat > "$work/workspace/aihc-play-libraries/aihc-play-libraries.cabal" <<'CABAL'
+cabal-version: 3.8
+name: aihc-play-libraries
+version: 0
+build-type: Simple
+
+library
+  build-depends: aihc-parser:{aihc-parser, data, flat, generic, nfdata}
+  default-language: GHC2021
+CABAL
 
 echo "=== Compiling aihc-play to wasm32-wasip3 at -O$optimization ==="
 # aihc finds the core libraries from the repository root, and it writes
@@ -135,7 +149,7 @@ for (const directory of ["bin/aihc-play/app", "bin/aihc-play/src", "bin/aihc/src
 JS
 "$aihc" build "$work/source/Main.hs" \
   -i "$work/source" \
-  -p aihc-parser -p aihc-resolve -p aihc-tc \
+  -p aihc-parser -p aihc-play-libraries -p aihc-resolve -p aihc-tc \
   -p array -p base -p binary -p bytestring -p containers -p deepseq -p directory -p filepath -p text -p transformers \
   -p megaparsec -p monoidmap -p prettyprinter -p primitive -p process -p vector \
   --workspace "$work/workspace" \

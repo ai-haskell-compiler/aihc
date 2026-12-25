@@ -64,7 +64,7 @@ data TaskKind
 instance Ord TaskKind where
   compare left right = compare (taskKindPriority left) (taskKindPriority right)
 
--- | The order in which a worker takes ready tasks. A task that is late in
+-- | The usual order in which a worker takes ready tasks. A task that is late in
 -- the pipeline of a unit goes first: its unit then ends and its data dies.
 -- If the early phases went first, the parse trees and the System FC of
 -- most units of a large graph would be live at one time.
@@ -82,6 +82,9 @@ data Task = Task
     taskKind :: !TaskKind,
     taskOrder :: !Int,
     taskDependencies :: !(Set TaskId),
+    -- | An estimate of the time of the task, or 0 if there is no estimate.
+    -- Only the ratio of two costs has a meaning. Refer to 'takeReadyTask'.
+    taskCost :: !Int,
     taskAction :: !(IO ())
   }
 
@@ -113,6 +116,14 @@ data ReadyTask = ReadyTask !TaskKind !Int !TaskId
 
 data TaskState = TaskState
   { stateReady :: !(Set ReadyTask),
+    -- | The ready tasks that have a cost, in the order of their chains.
+    stateReadyChains :: !(Set (Int, TaskId)),
+    -- | The cost of the longest chain that starts at a task: its own cost
+    -- and the cost of the tasks after it. Only the tasks in the graph count.
+    -- When a package adds its units, the chains below them become longer.
+    stateChains :: !(Map TaskId Int),
+    -- | The cost of all tasks in the graph that are not complete.
+    stateRemainingCost :: !Int,
     stateWaitCounts :: !(MonoidMap TaskId (Sum Int)),
     stateDependents :: !(MonoidMap TaskId [TaskId]),
     -- | The tasks that ran, which a task added later can depend on.
@@ -152,7 +163,7 @@ runTaskGraphWithSlots observer slots waitingThreads seed = do
   graph <-
     TaskGraph
       <$> newTVarIO Map.empty
-      <*> newTVarIO (TaskState Set.empty MonoidMap.empty MonoidMap.empty Set.empty 0)
+      <*> newTVarIO (TaskState Set.empty Set.empty Map.empty 0 MonoidMap.empty MonoidMap.empty Set.empty 0)
       <*> newTVarIO 0
       <*> newIORef []
   seed graph
@@ -188,12 +199,14 @@ addTasks graph tasks = do
     ioError (userError ("Task graph has missing dependencies: " <> show (Set.toAscList missingIds)))
   atomically $ do
     modifyTVar' (graphTasks graph) (Map.union added)
-    modifyTVar' (graphState graph) (\state -> foldl' addTask state tasks)
+    taskMap <- readTVar (graphTasks graph)
+    modifyTVar' (graphState graph) (\state -> foldl' addTask (extendChains taskMap tasks state) tasks)
   where
     addTask state task =
       let waiting = Set.size (taskDependencies task Set.\\ stateCompleted state)
-       in state
-            { stateReady = if waiting == 0 then Set.insert (readyTask task) (stateReady state) else stateReady state,
+          added = if waiting == 0 then insertReady task state else state
+       in added
+            { stateRemainingCost = stateRemainingCost state + taskCost task,
               stateWaitCounts = MonoidMap.set (taskId task) (Sum waiting) (stateWaitCounts state),
               stateDependents = addTaskDependents (stateDependents state) task,
               stateRemaining = stateRemaining state + 1
@@ -206,13 +219,59 @@ addTaskDependents dependents task =
     dependents
     (Set.toList (taskDependencies task))
 
+-- | Put new tasks into 'stateChains', and make the chains below them
+-- longer. A task usually has a larger number than its dependencies. Thus
+-- the walk takes the largest number first, and visits most tasks one time.
+extendChains :: Map TaskId Task -> [Task] -> TaskState -> TaskState
+extendChains taskMap tasks state0 = walk (Set.fromList (map taskId tasks)) start
+  where
+    start = state0 {stateChains = foldl' (\chains task -> Map.insert (taskId task) (taskCost task) chains) (stateChains state0) tasks}
+    walk pending state =
+      case Set.maxView pending of
+        Nothing -> state
+        Just (identifier, rest) ->
+          let above = chainOf state identifier
+              dependencies = maybe [] (Set.toList . taskDependencies) (Map.lookup identifier taskMap)
+              (pending', state') = foldl' (raise above) (rest, state) dependencies
+           in walk pending' state'
+    raise above (pending, state) identifier =
+      case (Map.lookup identifier taskMap, Map.lookup identifier (stateChains state)) of
+        (Just task, Just old)
+          | new > old ->
+              ( Set.insert identifier pending,
+                state
+                  { stateChains = Map.insert identifier new (stateChains state),
+                    stateReadyChains =
+                      if Set.member (old, identifier) (stateReadyChains state)
+                        then Set.insert (new, identifier) (Set.delete (old, identifier) (stateReadyChains state))
+                        else stateReadyChains state
+                  }
+              )
+          where
+            new = above + taskCost task
+        -- A complete task has no chain.
+        _ -> (pending, state)
+
+chainOf :: TaskState -> TaskId -> Int
+chainOf state identifier = Map.findWithDefault 0 identifier (stateChains state)
+
+insertReady :: Task -> TaskState -> TaskState
+insertReady task state =
+  state
+    { stateReady = Set.insert (readyTask task) (stateReady state),
+      stateReadyChains =
+        if taskCost task > 0
+          then Set.insert (chainOf state (taskId task), taskId task) (stateReadyChains state)
+          else stateReadyChains state
+    }
+
 readyTask :: Task -> ReadyTask
 readyTask task = ReadyTask (taskKind task) (taskOrder task) (taskId task)
 
 runWorker :: TaskObserver -> WorkerSlots -> TaskGraph -> IO ()
 runWorker observer slots graph = do
   thread <- myThreadId
-  next <- atomically (takeReadyTask slots thread (graphState graph))
+  next <- atomically (takeReadyTask slots thread graph)
   case next of
     Nothing -> pure ()
     Just (ready@(ReadyTask kind _ identifier), slot) -> do
@@ -232,14 +291,38 @@ runWorker observer slots graph = do
 
 -- | Take a ready task and a slot for it, or nothing when the graph ended.
 -- The result has the number of the slot.
-takeReadyTask :: WorkerSlots -> ThreadId -> TVar TaskState -> STM (Maybe (ReadyTask, Int))
-takeReadyTask slots thread stateVar = do
+--
+-- Usually, the first task in the order of 'ReadyTask' goes. But the graph
+-- needs at least the time of its longest chain. If that chain starts late,
+-- it runs alone at the end. Thus, the task with the longest chain goes
+-- first when the chain is critical: it is not much shorter than the time
+-- of the remaining tasks on all slots. The costs are only estimates. For
+-- this reason, a chain is critical from two thirds of that time.
+--
+-- The longest chain does not always go first. The type checks of the
+-- modules that no other module imports would then come last, and also
+-- their errors.
+takeReadyTask :: WorkerSlots -> ThreadId -> TaskGraph -> STM (Maybe (ReadyTask, Int))
+takeReadyTask slots thread graph = do
+  let stateVar = graphState graph
   state <- readTVar stateVar
-  case Set.minView (stateReady state) of
-    Just (task, remainingReady) -> do
+  taskMap <- readTVar (graphTasks graph)
+  case Set.lookupMin (stateReady state) of
+    Just first@(ReadyTask kind _ firstId) -> do
       slot <- takeWorkerSlot slots thread
-      writeTVar stateVar state {stateReady = remainingReady}
-      pure (Just (task, slot))
+      let critical chain = 3 * chain * workerSlotCount slots >= 2 * stateRemainingCost state
+          ready@(ReadyTask _ _ identifier) =
+            case Set.lookupMax (stateReadyChains state) of
+              Just (chain, longest)
+                | kind /= TaskPackage, longest /= firstId, critical chain -> maybe first readyTask (Map.lookup longest taskMap)
+              _ -> first
+      writeTVar
+        stateVar
+        state
+          { stateReady = Set.delete ready (stateReady state),
+            stateReadyChains = Set.delete (chainOf state identifier, identifier) (stateReadyChains state)
+          }
+      pure (Just (ready, slot))
     Nothing
       | stateRemaining state == 0 -> pure Nothing
       | otherwise -> retry
@@ -254,8 +337,10 @@ completeTask graph (ReadyTask _ _ identifier) = do
     complete taskMap state =
       let dependents = MonoidMap.get identifier (stateDependents state)
           (waitCounts, newlyReady) = foldl' (unlock taskMap) (stateWaitCounts state, []) dependents
-       in state
-            { stateReady = stateReady state <> Set.fromList newlyReady,
+          unlocked = foldl' (flip insertReady) state newlyReady
+       in unlocked
+            { stateChains = Map.delete identifier (stateChains state),
+              stateRemainingCost = stateRemainingCost state - maybe 0 taskCost (Map.lookup identifier taskMap),
               stateWaitCounts = waitCounts,
               stateDependents = MonoidMap.nullify identifier (stateDependents state),
               stateCompleted = Set.insert identifier (stateCompleted state),
@@ -266,7 +351,7 @@ completeTask graph (ReadyTask _ _ identifier) = do
       let nextWaitCounts = MonoidMap.adjust (subtract 1) dependent waitCounts
        in if MonoidMap.nullKey dependent nextWaitCounts
             then case Map.lookup dependent taskMap of
-              Just task -> (nextWaitCounts, readyTask task : ready)
+              Just task -> (nextWaitCounts, task : ready)
               Nothing -> error "missing dependent task"
             else (nextWaitCounts, ready)
 
