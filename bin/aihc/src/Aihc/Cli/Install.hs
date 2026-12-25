@@ -382,6 +382,7 @@ import Aihc.Th.Run (foreignFilesFromTree, foreignFilesTree)
 import Aihc.Th.Splices (PackageFile (..), RunSplice, SpliceRequest (..), expandSplices, moduleHasTypedSplice, moduleSplices, spliceForeignPath, spliceNameLookup, spliceResultsPath)
 import Aihc.Th.Wire (decodeTree, encodeTree)
 import Aihc.Th.Walk (gmapQ)
+import Aihc.Util.Occurrences qualified as Occurrences
 import Aihc.Wasm.Lir qualified as Wasm
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (async, mapConcurrently, wait)
@@ -5149,8 +5150,8 @@ sourceDependencies source =
     nonSourceImportCounts ::
       [Text] -> [(Maybe Text, Text)] -> MonoidMap Text (Sum Int)
     nonSourceImportCounts sourceImports imports =
-      MonoidMap.fromList [(name, 1) | (_, name) <- imports]
-        `MonoidMap.minus` MonoidMap.fromList [(name, 1) | name <- sourceImports]
+      Occurrences.count (map snd imports)
+        `MonoidMap.minus` Occurrences.count sourceImports
 
 -- | The names of the imports of a module that can name a module of the
 -- package itself. The argument is the name of the package.
