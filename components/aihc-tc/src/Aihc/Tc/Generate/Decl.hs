@@ -707,9 +707,17 @@ generalizeSignatureKinds signature = do
   pure signature {checkedSigScheme = withInventedKindVariables (Scheme (constructorKindVariables <> inferred') specified' predicates' body')}
 
 registerCheckedSig :: Entity -> CheckedSig -> TcM ()
-registerCheckedSig key sig = extendTermKeyEnvPermanent key binder
+registerCheckedSig key sig = do
+  extendTermKeyEnvPermanent key (TcIdBinder scheme Closed)
+  unless (null required) $
+    modifyDeclarations (\state -> state {tcsRequiredTypeArguments = Map.insert key required (tcsRequiredTypeArguments state)})
   where
-    binder = TcIdBinder (flattenSchemeContexts (checkedSigScheme sig)) Closed
+    scheme@(Scheme _ specified _ _) = flattenSchemeContexts (checkedSigScheme sig)
+    required =
+      [ RequiredTypeArgument position index
+      | (position, name) <- checkedSigRequiredPositions sig,
+        Just index <- [List.findIndex ((== name) . tvName) specified]
+      ]
 
 -- | Merge nested contexts into one context. A pattern synonym signature
 -- @req => prov => body@ keeps the split in its checked signature, but its

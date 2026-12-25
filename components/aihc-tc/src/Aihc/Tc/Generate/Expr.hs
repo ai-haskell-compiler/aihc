@@ -33,7 +33,7 @@ import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies)
 import Aihc.Tc.Solve.FunDep (improveFunDeps)
 import Aihc.Tc.Syntax
-  ( noSourceSpan, SourceSpan,
+  ( noSourceSpan, SourceSpan, mkUnqualifiedName, nameResolved,
     ArithSeq (..),
     CaseAlt (..),
     Cmd (..),
@@ -91,7 +91,7 @@ import Data.Bifunctor qualified as Bifunctor
 import Data.Char (isLower, isUpper)
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
-import Data.List (nubBy, partition)
+import Data.List (find, nubBy, partition)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing, mapMaybe, maybeToList)
 import Data.Set qualified as Set
@@ -1368,6 +1368,43 @@ collectSpine = go []
               (SpineHeadOperator sp op, SpineValueArg sp lhs : SpineInfixRhs sp rhs : frames)
         _ -> (SpineHeadExpr expr, frames)
 
+-- | Change each required type argument of an application into a visible type
+-- application. With @f :: forall k. forall (a :: k) -> Int@, the application
+-- @f t@ is the same as @f \@_ \@t@.
+--
+-- The type checker knows the required type arguments of the functions that
+-- the module group declares. The argument is a type variable, or a type
+-- after the keyword @type@.
+requiredTypeFrames :: SpineHead -> [SpineFrame] -> TcM [SpineFrame]
+requiredTypeFrames spineHead frames =
+  case spineHead of
+    SpineHeadExpr (EVar name)
+      | Just resolved <- nameResolved name -> do
+          required <- getsDeclarations (Map.lookup (resolutionTarget resolved) . tcsRequiredTypeArguments)
+          maybe (pure frames) (\arguments -> go arguments 0 0 frames) required
+    _ -> pure frames
+  where
+    go _ _ _ [] = pure []
+    go required position typeIndex (frame : rest) =
+      case frame of
+        SpineTypeArg {} -> (frame :) <$> go required position (typeIndex + 1) rest
+        SpineValueArg sp argument
+          | Just index <- requiredArgumentTypeIndex <$> find ((== position) . requiredArgumentPosition) required -> do
+              ty <- maybe (TWildcard <$ emitError sp unsupported) pure (typeOfArgument argument)
+              ((replicate (index - typeIndex) (SpineTypeArg sp TWildcard) <> [SpineTypeArg sp ty]) <>)
+                <$> go required (position + 1) (index + 1) rest
+          | otherwise -> (frame :) <$> go required (position + 1) typeIndex rest
+        SpineInfixRhs {} -> (frame :) <$> go required (position + 1) typeIndex rest
+        _ -> (frame :) <$> go required position typeIndex rest
+    unsupported = OtherError "unsupported: a required type argument can only be a type variable or a type after the keyword type"
+    typeOfArgument argument =
+      case argument of
+        ESourceSpan _ inner -> typeOfArgument inner
+        EParen inner -> typeOfArgument inner
+        ETypeSyntax _ ty -> Just ty
+        EVar name | Nothing <- nameQualifier name -> Just (TVar (mkUnqualifiedName (nameType name) (nameText name)))
+        _ -> Nothing
+
 -- | Whether an argument's type is known without inferring it: the
 -- argument is a variable, an application of a variable, or an expression
 -- with a type signature. The quick look reads such an argument before any
@@ -1445,7 +1482,8 @@ checkApplicationSpine expected = applicationSpine (Just expected)
 
 applicationSpine :: Maybe TcType -> Maybe SourceSpan -> Expr -> TcM (Expr, TcType, WantedConstraints)
 applicationSpine expected ambient expr = do
-  let (spineHead, frames) = collectSpine ambient expr
+  let (spineHead, sourceFrames) = collectSpine ambient expr
+  frames <- requiredTypeFrames spineHead sourceFrames
   (headExpr, headTy, headCts, headTypeArgs, headInstantiationArgs) <-
     case spineHead of
       SpineHeadExpr headSyntax -> do
