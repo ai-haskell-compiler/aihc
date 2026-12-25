@@ -72,7 +72,7 @@ import Control.Concurrent.Async (forConcurrently)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
 import Control.DeepSeq (force)
 import Control.Exception (SomeAsyncException, SomeException, bracket_, displayException, evaluate, fromException, throwIO, try)
-import Control.Monad (filterM, forM, forM_, unless, void, when)
+import Control.Monad (filterM, forM, forM_, unless, when)
 import Data.ByteString qualified as BS
 import Data.Char (isAlpha, isUpper)
 import Data.Either (lefts, rights)
@@ -80,7 +80,7 @@ import Data.List (isInfixOf, nub, sortOn)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import Data.Ord (Down (..))
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -595,11 +595,13 @@ flattenPackage options hidden paths constraints identity = do
                   then pure exit
                   else threadDelay 100000 >> poll
           finished <- poll
-          when (isNothing finished) $ do
-            -- The process can end before the signal.
-            forM_ group (attempt . signalProcessGroup sigKILL)
-            void (waitForProcess process)
-          pure finished
+          if isJust finished
+            then pure finished
+            else do
+              -- The process can end before the signal. Then its result counts.
+              forM_ group (attempt . signalProcessGroup sigKILL)
+              last' <- waitForProcess process
+              pure (if last' == ExitSuccess then Just last' else Nothing)
         written <- doesDirectoryExist partialOutput
         if code == Just ExitSuccess && written
           then True <$ renameDirectory partialOutput output

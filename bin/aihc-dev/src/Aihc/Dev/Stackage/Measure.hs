@@ -56,7 +56,7 @@ import Aihc.PackagePlan.Source (interfaceParserConfig, parseInterfaceSource, par
 import Aihc.Parser.Instances.NFData ()
 import Aihc.Parser.Syntax (Extension (ImplicitPrelude), ImportDecl (..), Module (..), SourceSpan)
 import Aihc.Prim.Wiring (primTcConfig)
-import Aihc.Resolve (Located (..), ModuleExports, Package (..), PackageId (..), ResolveError (..), ResolveFailure (failureErrors), ResolvedModule (..), ResolvedUnit, SourceLocation (..), mkModuleSource, moduleExportsFromList, moduleExportsWithOrigins, preparedBuiltins, preparedOwnExports, resolvedBoots, resolvedModules)
+import Aihc.Resolve (Located (..), ModuleExports, ModuleUnit (moduleUnitAst), Package (..), PackageId (..), ResolveError (..), ResolveFailure (failureErrors), ResolvedModule (..), ResolvedUnit, SourceLocation (..), mkModuleSource, moduleExportsFromList, moduleExportsWithOrigins, preparedBuiltins, preparedOwnExports, resolvedBoots, resolvedModules)
 import Aihc.Tc (MergeCheck (..), TcDiagnostic (..), TcInterface, TcSeverity (..), emptyTcInterface, factEnvFromModules, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
 import Aihc.Tc.Share (PublishedInterface (..), publishTcInterface)
 import Aihc.Th.Prepare (resolveUnitQuotes)
@@ -449,6 +449,8 @@ measureUnit context done unit
       name `elem` unitNames
         || name `Set.member` localModules
         || any (\package -> maybe True (`elem` ["this", packageName package]) qualifier) (providerPackagesOf (contextProvider context) name)
+    -- An alias has an interface when its original module has one.
+    providedAlias (qualifier, name) = maybe False (\original -> provided (qualifier, original) || original `Set.member` localModules) (Map.lookup name (corpusAliases corpus))
     localModules = Set.fromList (concatMap (map sourceModuleName . sourceUnitSources . resultUnit) (Map.elems done)) `Set.intersection` originalNames
     originalNames = Set.map (\name -> Map.findWithDefault name name (corpusAliases corpus)) localNames
     -- A module with no interface blocks the group. An import of a module
@@ -456,12 +458,12 @@ measureUnit context done unit
     -- reports it.
     blocked =
       length below /= length (sourceUnitDependencies unit)
-        || or [name `Set.member` contextUnavailable context || contextIncomplete context | dependency@(_, name) <- imported, not (provided dependency), Map.notMember name (corpusAliases corpus)]
+        || or [name `Set.member` contextUnavailable context || contextIncomplete context | dependency@(_, name) <- imported, not (provided dependency), not (providedAlias dependency)]
 
 digestsFor :: SourceUnit -> ModuleDigests
 digestsFor unit =
   -- Nothing compares the digests, because each run makes all interfaces.
-  ModuleDigests "" (TypeDigests "" "") "" (unitFactsPath unit)
+  ModuleDigests "" (TypeDigests "" "") (unitFactsPath unit)
 
 -- | The imports of a module group with the modules that the compiler uses
 -- itself.
@@ -474,7 +476,10 @@ resolveStep context clock enter below unit = do
     found <- takePackageModuleUnits package sources
     evaluate (length found)
     pure found
-  bootUnits <- charge clock parseCost (takeUnitBootUnits package sources)
+  bootUnits <- charge clock parseCost $ do
+    found <- takeUnitBootUnits package sources
+    evaluate (rnf (map moduleUnitAst found))
+    pure found
   enter PhaseResolve
   external <- charge clock readCost $ do
     found <- externalResolvedFacts provider package unitNames (unitDependencies unit)

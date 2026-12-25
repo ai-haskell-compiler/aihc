@@ -77,10 +77,11 @@ runStackage :: StackageOptions -> IO ()
 runStackage options = do
   root <- makeAbsolute (stackageState options)
   createDirectoryIfMissing True root
-  let aliasFile = root </> filter (/= '/') (stackageSnapshot options) <> ".name"
+  let aliasFile = root </> filter (/= '/') (stackageSnapshot options) <> targetSuffix <> ".name"
       -- The texts of two targets can differ. Thus each target that is not
       -- the host has a directory of its own.
-      pathsOf name = statePaths (root </> T.unpack name <> maybe "" (("-" <>) . nativeTargetStoreDirectory) otherTarget)
+      pathsOf name = statePaths (root </> T.unpack name <> targetSuffix)
+      targetSuffix = maybe "" (("-" <>) . nativeTargetStoreDirectory) otherTarget
       otherTarget = if stackageTarget options == hostNativeTarget then Nothing else stackageTarget options
       prepare = do
         name <- resolveSnapshot (stackageSnapshot options)
@@ -115,6 +116,17 @@ runStackage options = do
 -- | The process that a measured run starts.
 runStackageWorker :: Phase -> FilePath -> [Text] -> IO ()
 runStackageWorker phase root = measureCorpus phase (statePaths root)
+
+-- | What the measured process does now.
+data Work = Work
+  { workPhase :: !Phase,
+    workPackage :: !Text,
+    workModules :: ![Text],
+    -- | The process reads the imports of the package.
+    workLoads :: !Bool,
+    -- | The time at which the work started.
+    workSince :: !Double
+  }
 
 -- | How the measured process stopped.
 data Stopped
@@ -171,7 +183,7 @@ supervise options phase paths corpus deadline = loop
         Right (kind, work) ->
           case work of
             Nothing -> pure (Broken ("the measured process stopped before its first package (" <> T.unpack kind <> ")"))
-            Just (at, package, modules) -> do
+            Just (Work at package modules _ _) -> do
               appendFailure (stateFailures paths) (Failure at package modules kind (if kind == "timeout" then "no result after " <> decimals 0 (stackageUnitTimeout options) <> " s" else "the process stopped"))
               TIO.putStrLn ("  " <> kind <> ": " <> package <> " " <> T.take 80 (T.intercalate "+" modules))
               hFlush stdout
@@ -198,32 +210,33 @@ supervise options phase paths corpus deadline = loop
       let (complete, rest) = BS.breakEnd (== 10) (partial <> new)
           events = mapMaybe parseEvent (T.lines (TE.decodeUtf8Lenient complete))
           next = foldl' (follow now) current events
-          work = fst <$> next
       if
         | RunFinished `elem` events -> Left RunComplete <$ waitForProcess process
         | now >= deadline -> pure (Left OutOfTime)
-        | Just code <- exit -> pure (Right (if code == ExitSuccess then "stop" else "crash", work))
-        | Just (_, since) <- next, now - since > stackageUnitTimeout options -> pure (Right ("timeout", work))
+        | Just code <- exit -> pure (Right (if code == ExitSuccess then "stop" else "crash", next))
+        | Just work <- next, now - workSince work > stackageUnitTimeout options -> pure (Right ("timeout", next))
         | otherwise -> threadDelay 50000 >> watch size rest next process
     readFrom offset size = withBinaryFile (stateEvents paths) ReadMode $ \handle -> hSeek handle AbsoluteSeek offset >> BS.hGet handle size
     -- A module group starts one time for each of its phases. The time limit
     -- is for all of its phases. The process reads the imports of a package
-    -- before its first module group.
+    -- before its first module group, thus the phase of the package is the
+    -- parser until then.
     follow now before event =
       case event of
         UnitStarted at package unit
-          | Just ((_, samePackage, sameModules), since) <- before,
+          | Just (Work _ samePackage sameModules _ since) <- before,
             samePackage == package,
             sameModules == modules ->
-              Just ((at, package, modules), since)
-          | otherwise -> Just ((at, package, modules), now)
+              Just (Work at package modules False since)
+          | otherwise -> Just (Work at package modules False now)
           where
             modules = T.splitOn "+" unit
-        PackageStarted package -> whole PhaseParse package
-        UnitFinished package _ _ _ _ _ -> whole phase package
-        UnitFailed package _ _ _ -> whole phase package
-        UnitSkipped package _ _ -> whole phase package
-        PackageFinished package -> whole phase package
+        PackageStarted package -> whole True package
+        UnitFinished package _ _ _ _ _ -> whole loads package
+        UnitFailed package _ _ _ -> whole loads package
+        UnitSkipped package _ _ -> whole loads package
+        PackageFinished package -> whole False package
         RunFinished -> Nothing
       where
-        whole at package = Just ((at, package, Map.findWithDefault [] package modulesOf), now)
+        loads = maybe False workLoads before
+        whole load package = Just (Work (if load then PhaseParse else phase) package (Map.findWithDefault [] package modulesOf) load now)
