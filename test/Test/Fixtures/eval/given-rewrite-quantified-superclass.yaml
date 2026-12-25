@@ -1,0 +1,32 @@
+extensions: [DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, MultiParamTypeClasses, QuantifiedConstraints, RankNTypes, ScopedTypeVariables, TypeFamilies, UndecidableInstances, UndecidableSuperClasses]
+modules:
+  - |
+    {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, MultiParamTypeClasses, QuantifiedConstraints, RankNTypes, ScopedTypeVariables, TypeFamilies, UndecidableInstances, UndecidableSuperClasses #-}
+    module Test where
+
+    import Data.Kind (Type)
+
+    data N = Z | S N
+    data P (n :: N) = P
+    class A (n :: N) where
+      size :: P n -> Int
+    instance A 'Z where
+      size _ = 0
+    instance A k => A ('S k) where
+      size _ = 1 + size (P :: P k)
+    type family Dim (v :: Type -> Type) :: N
+    data W a = W
+    type instance Dim W = 'S 'Z
+    class A (Dim v) => V v a
+    instance V W a
+    class F (n :: N) where
+      sizeF :: P n -> Int
+    instance (A n, n ~ 'S k) => F n where
+      sizeF = size
+
+    f :: forall v k. (forall a. V v a, Dim v ~ 'S k) => v () -> Int
+    f _ = sizeF (P :: P (Dim v))
+expression: f W
+output: "I# 1"
+status: pass
+reason: The wanted F (Dim v) becomes F (S k), which needs A (S k). Only the superclass A (Dim v) of the quantified given gives it, after the rewrite with the given Dim v ~ S k.
