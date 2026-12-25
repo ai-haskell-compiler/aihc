@@ -516,22 +516,68 @@ checkSurfaceType tvEnv ty expected = do
 -- at another place does not have the @forall@ kind.
 checkForallKind :: TvKindEnv -> Type -> TcType -> TcM TcType
 checkForallKind tvEnv ty expected = do
-  (binders, body) <- openForallKind expected
-  converted <- checkSurfaceType tvEnv ty body >>= zonkKind
+  (binders, converted) <-
+    if hasNestedForall expected
+      then do
+        (opened, actual) <- convertSurfaceTypeWithKinds tvEnv ty
+        actualKind <- zonkKind actual
+        openAgainst opened actualKind expected
+      else do
+        (binders, body) <- openForallKind expected
+        converted <- checkSurfaceType tvEnv ty body
+        pure (binders, converted)
   lookupKind <- getKindLookup
-  isFamily <- maybe False ((== TypeFamilyTyCon) . tciFlavor) <$> headInfo converted
-  case typeAbstraction lookupKind binders converted of
+  applied <- zonkKind converted
+  isFamily <- maybe False ((== TypeFamilyTyCon) . tciFlavor) <$> headInfo applied
+  case typeAbstraction lookupKind binders applied of
     Just abstraction | not isFamily -> pure abstraction
     _ -> do
-      actual <- tcTypeKind converted
+      actual <- tcTypeKind applied
       emitError (surfaceTypeSpan ty) (KindMismatch expected actual)
       -- The result has the expected kind, so its uses give no more errors.
-      pure (foldr TcForAllTy converted binders)
+      pure (foldr TcForAllTy applied binders)
   where
     headInfo converted =
       case converted of
         TcTyConApp tyCon _ _ -> lookupTyConByIdentity tyCon
         _ -> pure Nothing
+    hasNestedForall kind =
+      case kind of
+        TcForAllTy _ body -> hasNestedForall body
+        TcFunTy _ result -> hasForall result
+        _ -> False
+    hasForall kind =
+      case kind of
+        TcForAllTy {} -> True
+        TcFunTy _ result -> hasForall result
+        _ -> False
+    -- Open a kind with a @forall@ after a visible argument, as @forall j. j
+    -- -> forall k. k -> Type@. The type takes a new rigid variable for each
+    -- argument before the last @forall@. The kind of a type constructor has
+    -- all its @forall@s at the front, thus the constructor already has its
+    -- kind arguments. A type variable takes them one by one.
+    openAgainst converted actual kind =
+      case kind of
+        TcForAllTy binder body -> do
+          variable <- freshSkolemTvOfKind (tvName binder) (tvKind binder)
+          let opened = applySubst (Map.singleton (tvUnique binder) (TcTyVar variable)) body
+              (converted', actual') =
+                case actual of
+                  TcForAllTy actualBinder actualBody ->
+                    (mkAppTy converted (TcTyVar variable), applySubst (Map.singleton (tvUnique actualBinder) (TcTyVar variable)) actualBody)
+                  _ -> (converted, actual)
+          (variables, final) <- openAgainst converted' actual' opened
+          pure (variable : variables, final)
+        TcFunTy domain result
+          | hasForall result,
+            TcFunTy actualDomain actualResult <- actual -> do
+              unifyKindsAt (surfaceTypeSpan ty) domain actualDomain
+              variable <- freshSkolemTvOfKind "a" domain
+              (variables, final) <- openAgainst (mkAppTy converted (TcTyVar variable)) actualResult result
+              pure (variable : variables, final)
+        _ -> do
+          unifyKindsAt (surfaceTypeSpan ty) kind actual
+          pure ([], converted)
 
 -- | Replace the outer binders of a @forall@ kind with new rigid variables.
 openForallKind :: TcType -> TcM ([TyVarId], TcType)
@@ -2867,7 +2913,7 @@ tcTypeKind ty =
     TcFunTy {} -> typeKind <$> getKinds
     TcForAllTy binder body -> do
       bodyKind <- tcTypeKind body
-      pure (if isTypeAbstractionKind binder bodyKind then TcForAllTy binder bodyKind else bodyKind)
+      pure (typeAbstractionKind binder body bodyKind)
     -- A qualified type is a function from its dictionaries, so its kind
     -- is @Type@ also when the body is not lifted. When the body is a
     -- constraint, the type is a quantified constraint with a context, as

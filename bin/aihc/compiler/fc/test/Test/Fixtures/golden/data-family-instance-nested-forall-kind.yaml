@@ -1,0 +1,43 @@
+extensions: [PolyKinds, RankNTypes, TypeFamilies]
+modules:
+  - |
+    {-# LANGUAGE PolyKinds, RankNTypes, TypeFamilies #-}
+    module Test where
+    import GHC.Types (Type)
+    data P (a :: j) (b :: k) = P
+    data family Lift :: forall j r. (j -> r) -> j -> forall k. k -> Type
+    newtype instance Lift f (a :: j) (b :: j) = Lift { unlift :: P (f a) (f b) }
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tP (j : sType) (k : sType) (a : j) (b : k) :: sType {
+    pub 1.cP :: ∀(j : sType) (k : sType) (a : j) (b : k). tP j k a b
+  }
+
+  pub type 1.tLift (j : sType) (r : sType) :: (j → r) → j → (∀(k : sType). k → sType) @N @N {}
+
+  type 1.t$R$Lift$Lift (j : sType) (k0 : sType) (f : j → k0) (a : j) (b : j) :: sType {}
+
+  axiom 1.$ax$R$Lift$Lift (j : sType) (k0 : sType) (f : j → k0) (a : j) (b : j) : t$R$Lift$Lift j k0 f a b ~R tP k0 k0 (f a) (f b)
+
+  axiom 1.$ax$Lift$Lift (j : sType) (k0 : sType) (f : j → k0) (a : j) (b : j) : tLift j k0 f a j b ~R t$R$Lift$Lift j k0 f a b
+
+  pub val 1.vunlift :: ∀(k0 : sType) (j : sType) (f : j → k0) (a : j) (b : j). tLift j k0 f a j b → tP k0 k0 (f a) (f b)
+    = Λ(k0 : sType) (j : sType) (f : j → k0) (a : j) (b : j). λ($record : tLift j k0 f a j b).
+      $record ▷ trans (axiom-co $ax$Lift$Lift @j @k0 @f @a @b) (axiom-co $ax$R$Lift$Lift @j @k0 @f @a @b)
+status: pass
+reason: The kind of a data family has a forall after a visible argument.

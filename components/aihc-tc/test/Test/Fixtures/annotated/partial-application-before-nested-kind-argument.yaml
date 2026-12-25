@@ -1,0 +1,23 @@
+extensions: [GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeOperators]
+modules:
+- |
+  {-# LANGUAGE GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeOperators #-}
+  module Test where
+  import GHC.Types (Type)
+  newtype (a :: j) :== (b :: k) = Refl { subst :: forall (c :: forall i. i -> Type). c a -> c b }
+  data Same (a :: j) (b :: k) where
+    Same :: Same a a
+  type Push :: (forall j k. j -> k -> Type) -> forall j. j -> forall k. k -> Type
+  newtype Push p a b = Push { unpush :: p a b }
+  type Symm :: (forall j. j -> forall k. k -> Type) -> forall j. j -> forall k. k -> Type
+  newtype Symm p a b where
+    Symm :: forall (p :: forall j. j -> forall k. k -> Type) j k (a :: j) (b :: k). { unsymm :: p b a } -> Symm p a b
+  symm :: a :== a -> a :== b -> b :== a
+  symm refl ab = unpush (unsymm (subst ab (Symm (Push refl))))
+  swap :: forall (p :: forall j k. j -> k -> Type) j k (a :: j) (b :: k). Symm (Push p) a b -> p b a
+  swap (Symm x) = unpush x
+  same :: a :== b -> Same a b
+  same ab = unpush (subst ab (Push Same))
+typechecks: [true]
+status: pass
+reason: A partial application can have a visible argument between two kind arguments, and a constructor gets its kind arguments before a split.

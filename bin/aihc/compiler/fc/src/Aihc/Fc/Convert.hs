@@ -429,7 +429,8 @@ convertTypeWithExpectedKind env expectedKind ty =
     -- the application loses its last argument.
     TcForAllTy tyVar body
       | hasKindArguments body,
-        Right (TcForAllTy {}) <- typeKindInEnv env ty -> do
+        Right kind <- typeKindInEnv env ty,
+        Tc.isAbstractionKind kind -> do
           converted <- convertType (withTyVar tyVar env) body
           case converted of
             TyApp function (TyVar name)
