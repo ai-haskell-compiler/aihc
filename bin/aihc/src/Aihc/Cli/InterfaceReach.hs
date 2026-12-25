@@ -183,11 +183,13 @@ reachedFactsDigest reach interfaces =
     found =
       Map.fromListWith
         (flip (<>))
-        [ ((moduleName, name), [(interface, [Bytes (indexDigests index ! number) | number <- IntSet.toAscList numbers])])
+        [ ((moduleName, name), copy interface index numbers)
         | (interface, index) <- interfaces,
           (moduleName, names) <- MonoidMap.toList (restrictTo (unitReachedValues reach) (indexFacts index)),
           (name, numbers) <- MonoidMap.toList names
         ]
+    copy interface index numbers =
+      [(interface, [Bytes (indexDigests index ! number) | number <- IntSet.toAscList numbers])]
     copies facts =
       case facts of
         (_, first) : rest
