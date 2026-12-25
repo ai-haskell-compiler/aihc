@@ -5141,14 +5141,14 @@ sourceDependencies source =
     withoutBootImports sourceImports imports =
       [ dependency
       | dependency@(qualifier, name) <- imports,
-        not (isNothing qualifier && name `Set.member` booted && name `Set.member` onlySourceImports sourceImports imports)
+        not (isNothing qualifier && name `Set.member` booted && name `Set.member` Map.keysSet (onlySourceImports sourceImports imports))
       ]
-    -- The names that the module imports only with a SOURCE pragma. The
-    -- list of all imports also has each SOURCE import.
+    -- Counts for the names that the module imports only with a SOURCE pragma.
+    -- The list of all imports also has each SOURCE import.
     onlySourceImports ::
-      [Text] -> [(Maybe Text, Text)] -> Set.Set Text
+      [Text] -> [(Maybe Text, Text)] -> Map.Map Text Int
     onlySourceImports sourceImports imports =
-      Map.keysSet . Map.filter (<= 0) $
+      Map.filter (<= 0) $
         Map.unionWith
           (+)
           (Map.fromListWith (+) [(name, 1 :: Int) | (_, name) <- imports])
