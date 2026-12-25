@@ -1732,11 +1732,11 @@ lowerArgument env expression continuation = do
 -- of an unknown function, is suspended in a function by 'makeThunk'.
 lowerLazy :: LowerEnv -> Text -> Fc.Expr -> (GrinValue -> LowerM GrinExpr) -> LowerM GrinExpr
 lowerLazy env0 hint expression0 continuation = do
-  transparent <- unliftedCoercionSource env expression
+  transparent <- boxedCoercionSource env expression
   case transparent of
-    -- The coercion is the identity on the pointer, and the value it coerces
-    -- is already in whnf. Suspending it would hand on the address of a
-    -- fresh thunk instead, which @reallyUnsafePtrEquality#@ can see.
+    -- The coercion is the identity on the pointer. Suspending it would hand
+    -- on the address of a fresh thunk instead, which
+    -- @reallyUnsafePtrEquality#@ can see.
     Just inner -> lowerLazy env hint inner continuation
     Nothing -> lowerLazyExpr
   where
@@ -1790,7 +1790,7 @@ lowerLazy env0 hint expression0 continuation = do
 -- unlifted value. The check emits no code.
 lazyFormSuspends :: LowerEnv -> Fc.Expr -> LowerM Bool
 lazyFormSuspends env0 expression0 = do
-  transparent <- unliftedCoercionSource env expression
+  transparent <- boxedCoercionSource env expression
   case transparent of
     Just inner -> lazyFormSuspends env inner
     Nothing -> case expression of
@@ -1819,18 +1819,22 @@ lazyFormSuspends env0 expression0 = do
     bindPlaceholder current (binder, representation) =
       bindLocal current binder (map (GrinVar (Fc.nameText (Fc.binderName binder)) 0) (runtimeRepComponents representation))
 
--- | The operand of an @unsafeCoerce#@ that turns an unlifted box into a
--- lifted one. Such a coercion has no runtime work of its own: the operand
--- is a heap object that is already evaluated, so the coerced value is the
--- very same pointer.
-unliftedCoercionSource :: LowerEnv -> Fc.Expr -> LowerM (Maybe Fc.Expr)
-unliftedCoercionSource env expression =
+-- | The operand of an @unsafeCoerce#@ that turns a box into a lifted one.
+-- Such a coercion has no runtime work of its own, so the coerced value is the
+-- very same pointer. An unlifted operand is a heap object that is already
+-- evaluated. The lazy form of a lifted operand is also the lazy form of the
+-- coercion, because the evaluation of the coercion evaluates the operand.
+boxedCoercionSource :: LowerEnv -> Fc.Expr -> LowerM (Maybe Fc.Expr)
+boxedCoercionSource env expression =
   case coercionOperand of
     Just argument -> do
       argumentRep <- expressionRuntimeRep env argument
-      pure (if argumentRep == BoxedRep Unlifted then Just argument else Nothing)
+      pure (if isBoxed argumentRep then Just argument else Nothing)
     Nothing -> pure Nothing
   where
+    isBoxed = \case
+      BoxedRep _ -> True
+      _ -> False
     coercionOperand =
       case collectApplications expression of
         (Fc.ExVar name, [argument])
