@@ -15,11 +15,11 @@ modules:
 
   data Q = Q !M
 
-  pick :: (State# RealWorld -> (# State# RealWorld, P #)) -> Int# -> M -> State# RealWorld -> (# State# RealWorld, Q #)
-  pick k n q s = case (case n of
+  pick :: (State# RealWorld -> Q -> M -> Int# -> M -> (# State# RealWorld, Q #)) -> (State# RealWorld -> (# State# RealWorld, P #)) -> Int# -> M -> State# RealWorld -> (# State# RealWorld, Q #)
+  pick u k n q s = case (case n of
       0# -> case q of J i -> (# s, P q #)
       _ -> k s) of
-    (# s', P a #) -> (# s', Q a #)
+    (# s', P a #) -> u s' (Q a) q n q
 passes:
 - inline: shrink
 - simplify: 1
@@ -66,20 +66,23 @@ expected: |-
     pub strict [0] 1.cQ :: tM → tQ
   }
 
-  pub val 1.vpick :: (FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) (tState# tRealWorld) (tTuple2# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (tState# tRealWorld) tP)) → FUN @cIntRep @sLiftedRep tInt# (tM → FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) (tState# tRealWorld) (tTuple2# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (tState# tRealWorld) tQ))
-    = λ(x : FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) (tState# tRealWorld) (tTuple2# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (tState# tRealWorld) tP))
-    (y : tInt#) (z : tM) (x1 : tState# tRealWorld).
+  pub val 1.vpick :: (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tState# tRealWorld) (tQ → tM → FUN @cIntRep @sLiftedRep tInt# (FUN @sLiftedRep @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) tM (tTuple2# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (tState# tRealWorld) tQ)))) → (FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) (tState# tRealWorld) (tTuple2# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (tState# tRealWorld) tP)) → FUN @cIntRep @sLiftedRep tInt# (tM → FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) (tState# tRealWorld) (tTuple2# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (tState# tRealWorld) tQ))
+    = λ(x : FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tState# tRealWorld) (tQ → tM → FUN @cIntRep @sLiftedRep tInt# (FUN @sLiftedRep @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) tM (tTuple2# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (tState# tRealWorld) tQ))))
+    (y : FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) (tState# tRealWorld) (tTuple2# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (tState# tRealWorld) tP))
+    (z : tInt#) (x1 : tM) (x2 : tState# tRealWorld).
       let! cTuple2# (s' : tState# tRealWorld) (a : tM) =
-        case y of {
+        case z of {
           0#cIntRep →
-            let! cJ (unused i : tInt) = z;
-            cTuple2# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @(tState# tRealWorld) @tM x1 z;
+            let! cJ (unused i : tInt) = x1;
+            cTuple2# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @(tState# tRealWorld) @tM x2 x1;
           _ →
-            let! cTuple2# (s'{1} : tState# tRealWorld) (_pat : tP) = x x1;
+            let! cTuple2# (s'{1} : tState# tRealWorld) (_pat : tP) = y x2;
             let! cP (a{1} : tM) = _pat;
             cTuple2# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @(tState# tRealWorld) @tM s'{1} a{1}
         };
       let! _ = a;
-      cTuple2# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @(tState# tRealWorld) @tQ s' (cQ a)
+      x s' (cQ a) x1 z x1
+
+   tests failed (4.64s)
 status: pass
 reason: The match on the pair takes the P component apart at once, so the tails give the M field in place of the box. A strict field of P holds an evaluated value, but a component of the pair does not show it. Thus the match evaluates the field again before Q takes it as a strict field. Without this case, the System FC lint rejects the strict field of Q.

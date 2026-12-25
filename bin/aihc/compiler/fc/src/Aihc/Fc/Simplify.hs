@@ -1620,13 +1620,13 @@ simplifyCaseOf env scrutinee binder originalAlternatives =
       | Just rewritten <- literalEqualityCase (spEnv env) scrutinee binder remaining -> simplifyExpr (unfocused env) rewritten
       | Just rewritten <- threeWayEqualityCase scrutinee binder remaining -> simplifyExpr (unfocused env) rewritten
       | otherwise -> do
-          reduced <- caseOfKnown env scrutinee binder alternatives
+          reduced <- caseOfKnownNews env scrutinee binder alternatives
           nested <- maybe (nestedComponentCase env scrutinee binder alternatives) (const (pure Nothing)) reduced
           unboxed <- case (reduced, nested) of
             (Nothing, Nothing) -> unboxedFieldCase env scrutinee binder alternatives
             _ -> pure Nothing
           case (reduced, nested) of
-            (Just result, _) -> simplifyExpr (focusMore (map binderName (foldr (:) [] binder <> concatMap altBinders alternatives)) env) result
+            (Just (result, news), _) -> simplifyExpr (news env) result
             (Nothing, Just (scrutinee', alternative')) -> simplifyCase env scrutinee' Nothing (alternative' NE.:| [])
             (Nothing, Nothing)
               | Just (field, scrutinee', rest) <- unboxed -> do
@@ -6675,17 +6675,27 @@ focusMore names env =
 -- @case v of {I# x -> case b of {I# y -> e}}@, @v@ in the place of @b@
 -- makes the inner case a second case of the same variable.
 focusOnTrivial :: Binder -> Expr -> Expr -> Simpl -> Simpl
-focusOnTrivial binder value body env
+focusOnTrivial binder value = focusOnTrivials [Bind binder value]
+
+-- | 'focusOnTrivial' for bindings that one substitution replaces. Two
+-- binders that get the same variable also become one name.
+focusOnTrivials :: [Bind] -> Expr -> Simpl -> Simpl
+focusOnTrivials binds body env
   | isNothing (spFocus env) = env
-  | unused (binderName binder) body = env
-  | ExVar var <- value,
-    OriginLocal {} <- nameOrigin var =
-      if opaqueVariable env var
-        && (Set.notMember var (spEvaluated env) || not (isLiftedBinder (spEnv env) binder))
-        && not (exprMentionsAny (Set.singleton var) body)
-        then env
-        else focusMore [var] env
-  | otherwise = unfocused env
+  | length variables /= length used = unfocused env
+  | otherwise = focusMore (Set.toList (Set.filter news (Map.keysSet counts))) env
+  where
+    binders = exprValueNamesIn (Set.fromList (map (binderName . bindBinder) binds)) body
+    used = [bind | bind <- binds, Set.member (binderName (bindBinder bind)) binders]
+    variables = [(var, bindBinder bind) | bind <- used, ExVar var@(nameOrigin -> OriginLocal {}) <- [bindRhs bind]]
+    counts = Map.fromListWith (+) [(var, 1 :: Int) | (var, _) <- variables]
+    mentioned = exprValueNamesIn (Map.keysSet counts) body
+    learned = Set.fromList [var | (var, binder) <- variables, Set.member var (spEvaluated env), isLiftedBinder (spEnv env) binder]
+    news var =
+      not (opaqueVariable env var)
+        || Set.member var learned
+        || Set.member var mentioned
+        || Map.findWithDefault 0 var counts > 1
 
 -- | The size of an expression with what it becomes: a binder whose one
 -- use takes a copy of its right-hand side is that right-hand side at
@@ -7106,16 +7116,25 @@ pushIntoCaseRaw env scrutinee context =
 -- constructor application. The fields bind the alternative binders, and
 -- the scrutinee binds the case binder when the alternative uses it.
 caseOfKnown :: Simpl -> Expr -> Maybe Binder -> [Alt] -> SimplM (Maybe Expr)
-caseOfKnown env scrutinee binder alternatives
+caseOfKnown env scrutinee binder alternatives = fmap fst <$> caseOfKnownNews env scrutinee binder alternatives
+
+-- | 'caseOfKnown' with the news that the result has for a walk of
+-- simplified code.
+caseOfKnownNews :: Simpl -> Expr -> Maybe Binder -> [Alt] -> SimplM (Maybe (Expr, Simpl -> Simpl))
+caseOfKnownNews env scrutinee binder alternatives
   | ExLit literal _ <- scrutinee =
       pure $ do
         alternative <-
           List.find (matchesLiteral literal . altCon) alternatives
             <|> List.find ((== AltDefault) . altCon) alternatives
-        Just (substExpr (foldMap (\named -> Map.singleton (binderName named) scrutinee) binder) (altRhs alternative))
+        Just (substExpr (foldMap (\named -> Map.singleton (binderName named) scrutinee) binder) (altRhs alternative), newBinders binder alternatives)
   | otherwise = caseOfKnownConstructor env scrutinee binder alternatives
 
-caseOfKnownConstructor :: Simpl -> Expr -> Maybe Binder -> [Alt] -> SimplM (Maybe Expr)
+-- | A let for a binder of a case is news.
+newBinders :: Maybe Binder -> [Alt] -> Simpl -> Simpl
+newBinders binder alternatives = focusMore (map binderName (foldr (:) [] binder <> concatMap altBinders alternatives))
+
+caseOfKnownConstructor :: Simpl -> Expr -> Maybe Binder -> [Alt] -> SimplM (Maybe (Expr, Simpl -> Simpl))
 caseOfKnownConstructor env scrutinee binder alternatives = do
   known <- knownConstructor env scrutinee
   -- The case built the application, and building it evaluates each
@@ -7170,7 +7189,7 @@ caseOfKnownConstructor env scrutinee binder alternatives = do
         let fieldLets = [Bind named field | (Just named, field) <- zip evaluated fields]
             fieldValues = zipWith (\named field -> maybe field (ExVar . binderName) named) evaluated fields
         caseBinds <- caseBinderBind True fieldValues
-        Just (foldr ExLet rhs (binds <> fieldLets <> caseBinds))
+        Just (foldr ExLet rhs (binds <> fieldLets <> caseBinds), newBinders binder alternatives)
       _ -> do
         existentials <- existentialTypes (spEnv env) con types
         if length existentials /= length (altTypeBinders alternative) || length fields /= length (altBinders alternative)
@@ -7191,15 +7210,15 @@ caseOfKnownConstructor env scrutinee binder alternatives = do
                 let fieldLets = caseBinds <> fieldBinds
                     values = Map.fromList [(binderName (bindBinder bind), bindRhs bind) | bind <- fieldLets]
                 if all (isTrivial . bindRhs) fieldLets
-                  then Just (foldr ExLet (substExpr values body) binds)
-                  else Just (foldr ExLet body (binds <> fieldLets))
+                  then Just (foldr ExLet (substExpr values body) binds, focusOnTrivials fieldLets body)
+                  else Just (foldr ExLet body (binds <> fieldLets), newBinders binder alternatives)
               else do
                 -- A field that is not a cheap value is work, such as a
                 -- call. A copy of it in the case binder and a copy in the
                 -- field binder would do the work two times. Thus the case
                 -- binder is the constructor applied to the field binders.
                 caseBinds <- caseBinderBind False (map (ExVar . binderName) fieldBinders)
-                Just (foldr ExLet body (binds <> fieldBinds <> caseBinds))
+                Just (foldr ExLet body (binds <> fieldBinds <> caseBinds), newBinders binder alternatives)
   where
     -- 'Nothing' when the type of a field that needs a let is not known.
     -- Otherwise the binder of the let, or 'Nothing' inside for a field

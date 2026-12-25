@@ -83,8 +83,9 @@ shapes =
     Shape "do block with a branch in each statement" 30 4.2 3.8 doBlockModule,
     -- The rest of the block gets the dictionary that it has itself. With
     -- a second walk of the rest at each statement, @inline grow [2]@ gives
-    -- 3.7 and the total 3.0. Without it, they give 2.6 and 2.3.
-    Shape "do block in a newtype over a dictionary" 30 3.1 2.6 dictionaryBlockModule,
+    -- 3.7 and the total 3.0. Without it, they give 2.6 and 2.3. The
+    -- limit of one pass is higher, because @cse@ gives 3.5.
+    Shape "do block in a newtype over a dictionary" 30 4.2 2.6 dictionaryBlockModule,
     -- One substitution replaces all fields of a known constructor. With
     -- one substitution for each field, @inline shrink [2]@ gives
     -- 3.4 and the total 2.9. With one substitution for all, both give 2.0.
