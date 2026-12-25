@@ -1,0 +1,23 @@
+expected: |-
+  scope 1 = "" Test
+
+  pub constructor 1.Box [BoxedRep Lifted]
+
+  primitive reallyUnsafePtrEquality# :: IntRep/2
+
+  pub global 1.same = (P1.$same$p_p$i/2)
+
+  pub 1.$same$p_p$i (x :: BoxedRep Lifted) (y :: BoxedRep Lifted) -> IntRep =
+    primitive-call @IntRep reallyUnsafePtrEquality# (x :: BoxedRep Lifted) (y :: BoxedRep Lifted)
+extensions:
+- MagicHash
+source: |
+  module Test where
+  import GHC.Prim
+
+  data Box a = Box a
+
+  same :: Box a -> Box b -> Int#
+  same x y = reallyUnsafePtrEquality# (unsafeCoerce# x) y
+reason: unsafeCoerce# between lifted types gives the pointer of its operand and allocates no thunk
+status: pass

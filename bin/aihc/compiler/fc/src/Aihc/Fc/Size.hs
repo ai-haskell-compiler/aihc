@@ -41,6 +41,7 @@ module Aihc.Fc.Size
     isLiftedType,
     isLiftedExpr,
     isLiftedRepresentation,
+    isManifestLifted,
   )
 where
 
@@ -412,24 +413,29 @@ isLiftedType env ty = maybe False (isLiftedRepresentation env) (repOf env ty)
 isLiftedExpr :: TypeEnv -> Expr -> Maybe Bool
 isLiftedExpr env expr = isLiftedType env <$> exprTypeUnreduced env expr
 
--- | Whether a representation is the lifted one, after its synonyms and
--- families reduce.
-isLiftedRepresentation :: TypeEnv -> Type -> Bool
-isLiftedRepresentation env representation =
+-- | Whether a representation is the lifted one without a reduction.
+--
+-- @LiftedRep@ of @GHC.Types@ is the lifted representation, and the synonym,
+-- when the program has it, reduces to @BoxedRep Lifted@. Most binders have
+-- this representation, so most tests need no reduction.
+isManifestLifted :: Type -> Bool
+isManifestLifted representation =
   case representation of
-    -- @LiftedRep@ of @GHC.Types@ is the lifted representation, and the
-    -- synonym, when the program has it, reduces to @BoxedRep Lifted@.
-    -- Most binders have this representation, so the test does not reduce
-    -- it.
-    TyCon name | nameText name == "LiftedRep", fromGhcTypes name -> True
-    TyApp (TyCon boxed) (TyCon levity)
-      | nameText boxed == "BoxedRep", nameText levity == "Lifted", fromGhcTypes boxed, fromGhcTypes levity -> True
-    _ -> reducedLifted
+    TyCon name -> nameText name == "LiftedRep" && fromGhcTypes name
+    TyApp (TyCon boxed) (TyCon levity) ->
+      nameText boxed == "BoxedRep" && nameText levity == "Lifted" && fromGhcTypes boxed && fromGhcTypes levity
+    _ -> False
   where
     fromGhcTypes name =
       case nameOrigin name of
         OriginTop _ moduleName -> moduleName == "GHC.Types"
         OriginLocal {} -> False
+
+-- | Whether a representation is the lifted one, after its synonyms and
+-- families reduce.
+isLiftedRepresentation :: TypeEnv -> Type -> Bool
+isLiftedRepresentation env representation = isManifestLifted representation || reducedLifted
+  where
     reducedLifted = case reduceType env representation of
       TyCon name -> nameText name == "LiftedRep"
       TyApp (TyCon boxed) (TyCon levity) ->
