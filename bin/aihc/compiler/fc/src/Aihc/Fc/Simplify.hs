@@ -1119,20 +1119,7 @@ simplifyExpr env0 expr =
           scrutinee' <- simplifyExpr (noOneShot env) {spTailCost = scrutineeTailCost env alternatives, spInScrutinee = True} scrutinee
           simplifyCaseOfChain env scrutinee' binder alternatives
     ExAbsurd scrutinee resultType -> (`ExAbsurd` resultType) <$> simplifyExpr (noOneShot env) scrutinee
-    ExCast body coercion -> do
-      -- The body of a newtype dictionary is its one field, as the field of
-      -- a dictionary constructor is. See 'spLazyField'.
-      let castEnv = case coercion of
-            CoSym (CoAxiom axiom _)
-              | "$ax$Dict$" `T.isPrefixOf` nameText axiom -> (noOneShot env) {spLazyField = True}
-            _ -> env
-      body' <- simplifyExpr castEnv body
-      selected <- knownNewtypeDictionary env body' coercion
-      case selected of
-        Just field -> simplifyExpr env field
-        Nothing -> do
-          pushed <- castIntoBuild env body' coercion
-          maybe (mkCast (spEnv env) body' coercion) pure pushed
+    ExCast body coercion -> simplifyCast simplifyExpr env body coercion
     ExForeignCall call types arguments -> do
       arguments' <- mapM (simplifyExpr (noOneShot env)) arguments
       floated <- floatPrimitiveArgument env call types arguments'
@@ -1156,6 +1143,23 @@ simplifyExpr env0 expr =
     !env
       | spEscapes env0 || isLambdaHead expr = env0
       | otherwise = env0 {spEscapes = True}
+
+-- | Simplify a cast. The given walk simplifies the body.
+simplifyCast :: (Simpl -> Expr -> SimplM Expr) -> Simpl -> Expr -> Coercion -> SimplM Expr
+simplifyCast walk env body coercion = do
+  -- The body of a newtype dictionary is its one field, as the field of
+  -- a dictionary constructor is. See 'spLazyField'.
+  let castEnv = case coercion of
+        CoSym (CoAxiom axiom _)
+          | "$ax$Dict$" `T.isPrefixOf` nameText axiom -> (noOneShot env) {spLazyField = True}
+        _ -> env
+  body' <- walk castEnv body
+  selected <- knownNewtypeDictionary env body' coercion
+  case selected of
+    Just field -> simplifyExpr env field
+    Nothing -> do
+      pushed <- castIntoBuild env body' coercion
+      maybe (mkCast (spEnv env) body' coercion) pure pushed
 
 -- | Inside a lazy field, the enclosing constructor is already available.
 -- Expose only its trivial, independent fields. Other fields stay opaque,
@@ -4072,8 +4076,10 @@ rebuildCall env headExpr' args' = do
           inlineSite env name candidate' (rebuildSpine headExpr' args') combinedArgs
     ExLam {}
       | not (null args') ->
-          maybe (betaReduce env headExpr' args') pure (applySimplifiedLambda env headExpr' args')
-    ExTyLam {} | not (null args') -> betaReduce env headExpr' args'
+          fromMaybe (betaReduce env headExpr' args') (applySimplifiedLambda env headExpr' args')
+    ExTyLam {}
+      | not (null args') ->
+          fromMaybe (betaReduce env headExpr' args') (applySimplifiedLambda env headExpr' args')
     -- A let, a case or a recursive group in the head of an application
     -- takes the arguments into its body: @(let x = e in λy. b) a@ is
     -- @let x = e in b[y := a]@. An argument that is not trivial is bound
@@ -4946,35 +4952,86 @@ callDiscount env candidate args =
 --
 -- The body gets no new fact when each of these conditions is true:
 --
--- * Each argument is a value argument, and it is a local variable that
---   the scope knows nothing about. See 'opaqueVariable'. The scope can
---   know that a variable is evaluated, when the parameter is not lifted:
---   the walk of the lambda knew that about the parameter too.
+-- * Each value argument is a local variable that the scope knows
+--   nothing about. See 'opaqueVariable'. The scope can know that a
+--   variable is evaluated, when the parameter is not lifted: the walk of
+--   the lambda knew that about the parameter too.
+-- * Each type argument is a type variable.
 -- * The head is a lambda for each argument, so no argument goes to the
 --   result of the body.
+-- * As an exception, the last argument can be a known constructor
+--   application of variables, when the body starts with a case on the
+--   parameter. That case, and each case after it on a field, selects its
+--   fields here. The walk of the lambda knew these fields too. Any other
+--   variable that the scope knows about must not occur in the result.
+--   The bind of a newtype over a class dictionary, such as @Q@, gives the
+--   rest of the block a dictionary that the code around it already took
+--   apart.
 -- * The call has no credit, no case context, and is not in a scrutinee.
 --   The head was simplified with no credit and no case context, see
 --   'noOneShot'. A walk with a credit can move a let into a lambda of
 --   the body that runs once, so it can do more than the first walk did.
-applySimplifiedLambda :: Simpl -> Expr -> [Arg] -> Maybe Expr
+--
+-- The name of an argument can also be the name of a binder in the body,
+-- when the head comes from a scope beside the call. The body then gets
+-- new binders first, so that it captures no argument.
+applySimplifiedLambda :: Simpl -> Expr -> [Arg] -> Maybe (SimplM Expr)
 applySimplifiedLambda env expr0 args0
   | spCredit env /= 0 || isJust (spCaseContext env) || spInScrutinee env = Nothing
   | otherwise = go Map.empty expr0 args0
   where
     go substitution expr args =
       case (expr, args) of
-        (_, []) -> Just (substExpr substitution expr)
+        (_, []) -> Just (replace substitution expr)
         (ExLam binder body, Right argument@(ExVar var) : rest)
           | OriginLocal {} <- nameOrigin var,
             opaqueVariable env var,
             Set.notMember var (spEvaluated env) || not (isLiftedBinder (spEnv env) binder),
             Map.notMember (binderName binder) substitution ->
               go (Map.insert (binderName binder) argument substitution) body rest
+        (ExTyLam binder body, Left ty@(TyVar variable) : rest)
+          | not (exprBindsName (== variable) body) ->
+              go substitution (substTypeExpr (Map.singleton (binderName binder) ty) body) rest
         -- A parameter that the body does not use gives it no fact.
         (ExLam binder body, Right argument : rest)
           | isTrivial argument,
             unused (binderName binder) body ->
               go substitution body rest
+        (ExLam binder body, [Right argument@(ExVar var)])
+          | Map.member var (scopedEntries (spLocals env)),
+            Map.notMember (binderName binder) substitution ->
+              selectKnown (Map.insert (binderName binder) argument substitution) (Set.singleton var) body
+        _ -> Nothing
+    -- Select the fields of known constructors at the start of the body.
+    -- The set has the variables that can give the result a new fact.
+    selectKnown substitution facts expr =
+      case expr of
+        ExCase (ExVar scrutinee) caseBinder (Alt (AltData con) [] fields rhs NE.:| [])
+          | Just argument@(ExVar var) <- Map.lookup scrutinee substitution,
+            Just application <- Map.lookup var (scopedEntries (spLocals env)),
+            (ExVar known, args) <- collectSpine application,
+            known == con,
+            length (rights args) == length fields,
+            Just values <- mapM variable (rights args) ->
+              let strict = Map.findWithDefault [] con (teConStrictFields (spEnv env))
+                  learned (index, field, value) =
+                    not (opaqueVariable env value)
+                      || (Set.member value (spEvaluated env) && index `notElem` strict && isLiftedBinder (spEnv env) field)
+                  news = Set.fromList [value | position@(_, _, value) <- zip3 [0 :: Int ..] fields values, learned position]
+                  bound = Map.fromList ([(binderName named, argument) | Just named <- [caseBinder]] <> zip (map binderName fields) (map ExVar values))
+               in selectKnown (Map.union bound substitution) (Set.delete var (facts <> news)) rhs
+        _
+          | not (Set.null facts), exprMentionsAny facts (substExpr substitution expr) -> Nothing
+          | otherwise -> Just (replace substitution expr)
+    replace substitution expr
+      | Map.null substitution = pure expr
+      | exprBindsName (`Set.member` arguments) expr = substExpr substitution <$> freshenExpr expr
+      | otherwise = pure (substExpr substitution expr)
+      where
+        arguments = foldMap exprValueNames substitution
+    variable value =
+      case value of
+        ExVar name -> Just name
         _ -> Nothing
 
 -- | Whether the scope knows nothing about a local variable, except that
@@ -5837,7 +5894,13 @@ mkLet env bind body
     -- whose alternative is the rest of the block. A walk of the
     -- alternative simplified the rest of the block again at each
     -- statement, and the time of the block was quadratic in its length.
-    walkToUse scope expr =
+    --
+    -- The walk also follows the path to the use through lambdas, casts,
+    -- the alternatives of a case, and the arguments of a function that
+    -- the scope does not know. The bind of a newtype such as @Q@ puts the
+    -- continuation at the end of such a path. Everything beside the path
+    -- is simplified already and gets no new fact.
+    walkToUse scope0 expr =
       case expr of
         ExCase scrutinee caseBinder alternatives
           | not (isVariable scrutinee),
@@ -5862,7 +5925,51 @@ mkLet env bind body
                   moved <- freshLocal innerName
                   startDone moved
                   simplifyExpr scope {spDone = Map.insert moved rhs' (spDone scope)} (ExLet inner {bindRhs = ExVar moved} rest)
+        -- The use is in an alternative of a case. The scrutinee and the
+        -- other alternatives get no new fact.
+        ExCase scrutinee caseBinder alternatives
+          | not (mentioned scrutinee) -> do
+              let context = altContext scope scrutinee caseBinder (NE.toList alternatives)
+                  walkAlternative alternative
+                    | capturesUse scope (foldr (:) [] caseBinder <> altTypeBinders alternative <> altBinders alternative) = pure alternative
+                    | mentioned (altRhs alternative) = (\rhs' -> alternative {altRhs = rhs'}) <$> walkToUse (alternativeEnvIn context alternative) (altRhs alternative)
+                    | otherwise = pure alternative
+              mkCase (spEnv scope) scrutinee caseBinder <$> mapM walkAlternative alternatives
+        -- The right-hand side cannot move below a binder with one of its
+        -- names. The use then stays, and the binding stays too.
+        ExLam parameter _ | capturesUse scope [parameter] -> pure expr
+        ExTyLam parameter _ | capturesUse scope [parameter] -> pure expr
+        ExLam parameter inner -> do
+          let innerScope = lambdaEnv scope parameter inner
+          inner' <- walkToUse innerScope inner
+          if spEscapes scope
+            then ExLam parameter <$> readFieldsInside innerScope inner'
+            else pure (ExLam parameter inner')
+        ExTyLam parameter inner -> ExTyLam parameter <$> walkToUse (extendTypeBinder scope parameter) inner
+        ExCast inner coercion -> simplifyCast walkToUse scope inner coercion
+        -- The use is in an argument of a function that the scope does not
+        -- know. The other arguments get no new fact.
+        ExApp {}
+          | (function@(ExVar var), args) <- collectSpine expr,
+            opaqueLocal scope var -> do
+              args' <- mapM (either (pure . Left) (\argument -> Right <$> if mentioned argument then walkToUse (noOneShot scope) argument else pure argument)) args
+              rebuildApp scope function args'
         _ -> simplifyExpr scope expr
+      where
+        -- As in 'simplifyExpr', only a lambda keeps the position that
+        -- 'spEscapes' gives.
+        scope
+          | spEscapes scope0 || isLambdaHead expr = scope0
+          | otherwise = scope0 {spEscapes = True}
+    -- Each name of the right-hand side is in scope. Thus a new binder
+    -- captures nothing, and the set is necessary only for another one.
+    capturesUse scope binders =
+      any (\binder' -> Map.member (binderName binder') (teBinders (spEnv scope)) && Set.member (binderName binder') rhsNames) binders
+    rhsNames = exprFreeNames rhs <> exprTypeVariables rhs
+    opaqueLocal scope var =
+      var /= name && case nameOrigin var of
+        OriginLocal {} -> opaqueVariable scope var
+        _ -> False
     mentioned = exprMentionsAny (Set.singleton name)
     isVariable expr =
       case expr of
@@ -7111,7 +7218,12 @@ caseOfKnownConstructor env scrutinee binder alternatives = do
             if shared || all (isCheapValue (spArity (spFixed env))) fields
               then do
                 caseBinds <- caseBinderBind True fields
-                Just (foldr ExLet body (binds <> caseBinds <> fieldBinds))
+                -- The trivial values replace their binders in one walk. A
+                -- let for each of them gave one walk of the alternative
+                -- for each field, and a dictionary has many fields.
+                let (trivial, kept) = List.partition (isTrivial . bindRhs) (caseBinds <> fieldBinds)
+                    values = Map.fromList [(binderName (bindBinder bind), bindRhs bind) | bind <- trivial]
+                Just (foldr ExLet (substExpr values body) (binds <> kept))
               else do
                 -- A field that is not a cheap value is work, such as a
                 -- call. A copy of it in the case binder and a copy in the
