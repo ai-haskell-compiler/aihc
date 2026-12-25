@@ -101,6 +101,7 @@ library
     Aihc.Tc.Solve.Injective
     Aihc.Tc.Solve.Interact
     Aihc.Tc.Solve.KindMatch
+    Aihc.Tc.Solve.ProofGraph
     Aihc.Tc.Solve.Worklist
     Aihc.Tc.SpanRange
     Aihc.Tc.Tidy
