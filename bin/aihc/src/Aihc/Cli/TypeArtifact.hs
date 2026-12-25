@@ -62,7 +62,7 @@ import Aihc.Tc
   )
 import Aihc.Tc.Annotations (TcForeignAbiType (..), TcForeignCApi (..), TcForeignCApiKind (..), TcForeignEffect (..), TcForeignImportAnnotation (..), TcForeignImportInfo (..), TcForeignMarshal (..), TcForeignSafety (..), TcForeignTarget (..))
 import Aihc.Tc.Env (CType (..), PatSynDirection (..), PatSynInfo (..), Role (..), TypeSynonymInfo (..))
-import Aihc.Tc.Types (Exact (..), TyLit (..), mkTyConWithNamespace, mkTyVarId, setTyConDeclaredFacts, setTyConKeepsKindArguments, tyConIsGenerative, tyConIsMonokinded, tyConKeepsKindArguments, tyConModuleName, tyConNamespace, tyConPackageId)
+import Aihc.Tc.Types (Exact (..), TyLit (..), mkTyConWithNamespace, mkTyVarId, setTyConDeclaredFacts, setTyVarVisible, tvVisible, setTyConKeepsKindArguments, tyConIsGenerative, tyConIsMonokinded, tyConKeepsKindArguments, tyConModuleName, tyConNamespace, tyConPackageId)
 import Control.Monad (replicateM, unless, when, (<$!>))
 import Data.Array (Array, listArray, (!))
 import Data.Binary.Get qualified as Get
@@ -623,8 +623,9 @@ putNumber what = maybe (error ("missing interface " <> what <> " number")) cborW
 -- pass over the table is enough to read it.
 putPart :: Int -> PartIndex -> InterfacePart -> Builder.Builder
 putPart base index part = case part of
+  -- The binder of a visible @forall@ has a form of its own.
   PartTyVar variable ->
-    cborArray 4 <> cborWord 0 <> cborText (tvName variable) <> putUnique base (tvUnique variable) <> putType index (tvKind variable)
+    cborArray (if tvVisible variable then 5 else 4) <> cborWord 0 <> cborText (tvName variable) <> putUnique base (tvUnique variable) <> putType index (tvKind variable) <> (if tvVisible variable then cborWord 1 else mempty)
   PartType ty -> case ty of
     TcTyVar variable -> sum1 1 (putTyVar index variable)
     TcMetaTv unique -> sum1 2 (putUnique base unique)
@@ -699,11 +700,11 @@ getPart base tyCons parts = do
   length' <- getArrayLength
   tag <- getWord
   case (length', tag) of
-    (4, 0) -> do
-      name <- getText
-      unique <- getUnique base
-      kind <- refType
-      pure $! PartTyVar (mkTyVarId name unique kind)
+    (4, 0) -> PartTyVar <$!> tyVarFields
+    (5, 0) -> do
+      variable <- tyVarFields
+      visible <- getWord
+      pure $! PartTyVar (setTyVarVisible (visible == 1) variable)
     (2, 1) -> typePart (TcTyVar <$!> refTyVar)
     (2, 2) -> typePart (TcMetaTv <$!> getUnique base)
     (3, 3) -> typePart (TcTyCon <$!> refTyCon <*!> getList refType)
@@ -725,6 +726,7 @@ getPart base tyCons parts = do
   where
     typePart getValue = PartType <$!> getValue
     predPart getValue = PartPred <$!> getValue
+    tyVarFields = mkTyVarId <$!> getText <*!> getUnique base <*!> refType
     refType = getWord >>= partType parts
     refTyVar = getWord >>= partTyVar parts
     refPred = getWord >>= partPred parts

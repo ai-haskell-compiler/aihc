@@ -72,6 +72,7 @@ import Aihc.Tc.Types
     TypeScheme (..),
     Unique (..),
     tvKind,
+    tvVisible,
     tyConArity,
     tyConKey,
     pattern KConstraint,
@@ -783,6 +784,10 @@ typeTree kinds ty =
     TcKindedTyCon tyCon _ -> Right (constructor tyCon)
     TcArrowTy -> Right (node "ArrowT" [])
     TcFunTy argument result -> applied (node "ArrowT" []) [argument, result]
+    TcForAllTy variable body | tvVisible variable -> do
+      binder <- binderTree kinds "()" variable
+      body' <- typeTree kinds body
+      Right (node "ForallVisT" [list [binder], body'])
     TcForAllTy {} -> do
       let (variables, inner) = forAlls ty
           (predicates, body) = qualified inner
@@ -847,7 +852,7 @@ typeTree kinds ty =
       _ -> Nothing
     forAlls current =
       case current of
-        TcForAllTy variable body -> let (rest, inner) = forAlls body in (variable : rest, inner)
+        TcForAllTy variable body | not (tvVisible variable) -> let (rest, inner) = forAlls body in (variable : rest, inner)
         _ -> ([], current)
     qualified current =
       case current of
