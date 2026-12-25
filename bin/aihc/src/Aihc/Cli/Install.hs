@@ -5142,17 +5142,17 @@ sourceDependencies source =
     withoutBootImports sourceImports imports =
       [ dependency
       | dependency@(qualifier, name) <- imports,
-        not (isNothing qualifier && name `Set.member` booted && Map.findWithDefault 0 name (nonSourceImportCounts sourceImports imports) <= 0)
+        not (isNothing qualifier && name `Set.member` booted && MonoidMap.get name (nonSourceImportCounts sourceImports imports) <= 0)
       ]
     -- The number of times that the module imports each name without a SOURCE
     -- pragma. The list of all imports also has each SOURCE import.
     nonSourceImportCounts ::
-      [Text] -> [(Maybe Text, Text)] -> Map.Map Text (Sum Int)
+      [Text] -> [(Maybe Text, Text)] -> MonoidMap Text (Sum Int)
     nonSourceImportCounts sourceImports imports =
-      Map.unionWith
+      MonoidMap.unionWith
         (+)
-        (Map.fromListWith (+) [(name, 1) | (_, name) <- imports])
-        (Map.fromListWith (+) [(name, -1) | name <- sourceImports])
+        (MonoidMap.fromListWith (+) [(name, 1) | (_, name) <- imports])
+        (MonoidMap.fromListWith (+) [(name, -1) | name <- sourceImports])
 
 -- | The names of the imports of a module that can name a module of the
 -- package itself. The argument is the name of the package.
