@@ -404,6 +404,7 @@ import Data.List (dropWhileEnd, find, foldl', intercalate, isPrefixOf, isSuffixO
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
+import Data.Monoid (Sum)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Ord (Down (..))
@@ -5146,7 +5147,7 @@ sourceDependencies source =
     -- The number of times that the module imports each name without a SOURCE
     -- pragma. The list of all imports also has each SOURCE import.
     nonSourceImportCounts ::
-      [Text] -> [(Maybe Text, Text)] -> Map.Map Text Int
+      [Text] -> [(Maybe Text, Text)] -> Map.Map Text (Sum Int)
     nonSourceImportCounts sourceImports imports =
       Map.unionWith
         (+)
