@@ -160,12 +160,10 @@ reachDigest reach index =
   SHA256.hash (BS.concat [indexDigests index ! number | number <- IntSet.toAscList used])
   where
     used =
-      IntSet.unions
-        [ indexAlways index,
-          chosen (indexValues index) (unitReachedValues reach),
-          chosen (indexValues index) (unitReachedStore reach),
-          chosen (indexFacts index) (unitReachedStore reach)
-        ]
+      indexAlways index
+        <> chosen (indexValues index) (unitReachedValues reach)
+        <> chosen (indexValues index) (unitReachedStore reach)
+        <> chosen (indexFacts index) (unitReachedStore reach)
     chosen parts names = IntSet.unions (concat (Map.elems (Map.intersectionWith (\inModule -> Map.elems . Map.restrictKeys inModule) parts names)))
 
 -- | The digest of the facts of the names in 'unitReachedValues', over all
