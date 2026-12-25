@@ -1220,8 +1220,16 @@ recordUpdateAt expected sp record fields = do
                   kindArguments' = map (applySubst kindSubst) kindArguments
               (inputs, outputs) <- instantiateParameters kindSubst universals (\universal -> any (sameTyVar universal) kept)
               -- The branches need the kept parameters, so the scrutinee
-              -- type is unified before they are checked.
-              deferred <- unifyDeferring sp (AppOrigin sp) scrutineeType (TcTyConApp tyCon kindArguments' inputs)
+              -- type is unified before they are checked. A given equality can
+              -- prove a pair that does not unify. In a branch of a GADT match
+              -- with the given @r ~ T a@, the record can have the type @r@.
+              -- The solver then decides the pair under the givens.
+              underEqualityGiven <- any isEqualityGiven <$> getGivenPredicates
+              let recordType = TcTyConApp tyCon kindArguments' inputs
+              deferred <-
+                if underEqualityGiven
+                  then unifyDeferringUnderGivens sp scrutineeType recordType
+                  else unifyDeferring sp (AppOrigin sp) scrutineeType recordType
               shapeCts <- forM deferred $ \(left, right) -> do
                 ev <- freshEvVar
                 pure (mkWantedCt (EqPred left right) ev (AppOrigin sp) sp)
