@@ -1170,6 +1170,18 @@ flatInput global = do
                 list [],
                 TreeNode "AppT" [TreeNode "ConT" [bound "TcClsName" "dep-1.0" "Dep.Internal" "C"], int],
                 list [TreeNode "ValD" [TreeNode "VarP" [bound "VarName" "dep-1.0" "Dep.Internal" "g"], TreeNode "NormalB" [TreeNode "VarE" [name "y"]], list []]]
+              ],
+            TreeNode
+              "FunD"
+              [ name "h",
+                list
+                  [ TreeNode
+                      "Clause"
+                      [ list [TreeNode "ConP" [bound "DataName" "aihc-prim-0.13.0" "GHC.Tuple" "(,)", list [], list [TreeNode "WildP" [], TreeNode "WildP" []]]],
+                        TreeNode "NormalB" [TreeNode "AppE" [TreeNode "VarE" [name "h"], TreeNode "LamCaseE" [list [TreeNode "Match" [TreeNode "WildP" [], TreeNode "NormalB" [TreeNode "VarE" [name "y"]], list []]]]]],
+                        list []
+                      ]
+                  ]
               ]
           ]
   assertEqual "the parse errors" [] errors
@@ -1181,15 +1193,17 @@ flatInput global = do
 -- does not import has no import, a name from @newName@ gets a name that
 -- the module already has, the added import of the Prelude stops the
 -- implicit import of the Prelude, the result of a typed splice keeps a
--- function of the quote library of aihc, and a method of an instance keeps
--- the text that binds it to its package and its module.
+-- function of the quote library of aihc, a method of an instance keeps the
+-- text that binds it to its package and its module, a tuple pattern with
+-- the name of its constructor gets a form that is not a pattern, and the
+-- module does not have the extensions of the syntax of the splice.
 flattenTest :: IO ()
 flattenTest = do
   modu <- flatInput "g"
   assertEqual
     "the flat module"
     ( Right
-        "module M where import Prelude import qualified Dep as Flat.Dep import qualified Prelude as Flat.Prelude x_1 = () y = (r) f :: Flat.Prelude.Int -> Flat.Prelude.Int f x_2 = Flat.Dep.g x_2 instance Flat.Dep.C Flat.Prelude.Int where g = y"
+        "{-# LANGUAGE BlockArguments #-} {-# LANGUAGE LambdaCase #-} module M where import Prelude import qualified Dep as Flat.Dep import qualified Prelude as Flat.Prelude x_1 = () y = (r) f :: Flat.Prelude.Int -> Flat.Prelude.Int f x_2 = Flat.Dep.g x_2 instance Flat.Dep.C Flat.Prelude.Int where g = y h ((_, _)) = h \\case _ -> y"
     )
     (render <$> flattenModule flatScope modu)
 

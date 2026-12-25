@@ -288,7 +288,7 @@ prepareCorpus options paths snapshot = do
 -- | The format of the prepared text. A change of the format prepares each
 -- package again.
 corpusFormat :: Int
-corpusFormat = 1
+corpusFormat = 2
 
 progress :: String -> IO ()
 progress message = putStrLn message >> hFlush stdout
@@ -407,8 +407,9 @@ preparePackage retry config paths isCore stamp hidden versions includes source i
                 file
                   { HackageCabal.fileInfoPath = flatFile,
                     HackageCabal.fileInfoPreprocessor = Nothing,
-                    -- CPP ran before, and the flat text needs no splice.
-                    HackageCabal.fileInfoExtensions = filter (`notElem` ["CPP", "TemplateHaskell", "QuasiQuotes"]) (HackageCabal.fileInfoExtensions file)
+                    -- CPP ran before, and the flat text has no splice. It
+                    -- can have a quote.
+                    HackageCabal.fileInfoExtensions = [if extension == "TemplateHaskell" then "TemplateHaskellQuotes" else extension | extension <- HackageCabal.fileInfoExtensions file, extension `notElem` ["CPP", "QuasiQuotes"]]
                   }
             else pure parsed
         let textPath = textRoot </> show index <> ".hs"

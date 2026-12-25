@@ -44,7 +44,7 @@ import Data.Data (Data)
 import Data.List (nub, sort)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -91,7 +91,7 @@ flattenModule scope modu =
           }
     _ -> Left problems
   where
-    plain = removeTypedSpliceResults modu
+    plain = plainTuplePatterns (removeTypedSpliceResults modu)
     globals = nub (sort (exactNames plain))
     chosen = [(global, qualifierOf scope global) | global <- globals]
     qualifiers = Map.fromList [(global, home) | (global, Right (Just home)) <- chosen]
@@ -237,10 +237,12 @@ qualifyName' qualifiers builtins name =
 
 -- | The extensions of the module after the change. The preprocessors ran,
 -- and no splice is left. A quote that is left needs only the quotes of
--- @TemplateHaskellQuotes@.
+-- @TemplateHaskellQuotes@. The result of a splice can have syntax that the
+-- source module does not permit, thus the module gets the extensions of
+-- its syntax.
 flatPragmas :: Module -> [ExtensionSetting]
 flatPragmas modu =
-  nub (concatMap change (moduleLanguagePragmas modu))
+  nub (concatMap change (moduleLanguagePragmas modu) <> map EnableExtension (syntaxExtensions modu))
   where
     change setting =
       case setting of
@@ -250,6 +252,103 @@ flatPragmas modu =
           | moduleHasQuote modu -> [EnableExtension TemplateHaskellQuotes]
           | otherwise -> []
         _ -> [setting]
+
+-- | The extensions that only permit a form of syntax, and that the syntax
+-- tree needs. An extension that also changes a type is not in the result.
+syntaxExtensions :: (Data syntax) => syntax -> [Extension]
+syntaxExtensions = Set.toAscList . go
+  where
+    go :: forall value. (Data value) => value -> Set Extension
+    go value = Set.unions (Set.fromList (own value) : gmapQ go value)
+    own :: forall value. (Data value) => value -> [Extension]
+    own value
+      | Just Refl <- eqT @value @Expr = expression value
+      | Just Refl <- eqT @value @Pattern = pattern' value
+      | Just Refl <- eqT @value @Literal = literal value
+      | Just Refl <- eqT @value @Type = type' value
+      | Just Refl <- eqT @value @Name = hash (nameText value)
+      | Just Refl <- eqT @value @UnqualifiedName = hash (unqualifiedNameText value)
+      | otherwise = []
+    expression expr =
+      case expr of
+        EInt _ kind _ -> integer kind
+        EFloat _ kind _ -> [MagicHash | kind /= TFractional]
+        ECharHash {} -> [MagicHash]
+        EStringHash {} -> [MagicHash]
+        EMultiWayIf {} -> [MultiWayIf]
+        ELambdaCase {} -> [LambdaCase]
+        ELambdaCases {} -> [LambdaCase]
+        ETuple flavor fields -> [UnboxedTuples | flavor == Unboxed] <> [TupleSections | any isNothing fields, any isJust fields]
+        EUnboxedSum {} -> [UnboxedSums]
+        ETypeApp {} -> [TypeApplications]
+        ERecordCon _ _ True -> [RecordWildCards]
+        EDo _ DoMdo -> [RecursiveDo]
+        EApp function argument -> [BlockArguments | any isBlock [function, argument]]
+        _ -> []
+    pattern' pat =
+      case pat of
+        PStrict {} -> [BangPatterns]
+        PView {} -> [ViewPatterns]
+        PTuple Unboxed _ -> [UnboxedTuples]
+        PUnboxedSum {} -> [UnboxedSums]
+        PRecord _ _ True -> [RecordWildCards]
+        _ -> []
+    literal lit =
+      case lit of
+        LitInt _ kind _ -> integer kind
+        LitFloat _ kind _ -> [MagicHash | kind /= TFractional]
+        LitCharHash {} -> [MagicHash]
+        LitStringHash {} -> [MagicHash]
+        _ -> []
+    type' ty =
+      case ty of
+        TForall {} -> [ExplicitForAll]
+        TKindSig {} -> [KindSignatures]
+        TTuple Unboxed _ _ -> [UnboxedTuples]
+        TUnboxedSum {} -> [UnboxedSums]
+        _ -> []
+    integer kind
+      | kind == TInteger = []
+      | kind `elem` [TIntHash, TWordHash] = [MagicHash]
+      | otherwise = [ExtendedLiterals, MagicHash]
+    hash text = [MagicHash | T.isSuffixOf "#" text, isIdentifier text]
+    -- An argument of this form has no parentheses in the text.
+    isBlock expr =
+      case peelExprSourceSpan expr of
+        ELambdaPats {} -> True
+        ELambdaCase {} -> True
+        ELambdaCases {} -> True
+        ELetDecls {} -> True
+        EIf {} -> True
+        EMultiWayIf {} -> True
+        ECase {} -> True
+        EDo {} -> True
+        _ -> False
+
+-- | A splice can give a pattern of a tuple, a unit, or an empty list by the
+-- name of its constructor. The source syntax of such a pattern has no name.
+plainTuplePatterns :: (Data syntax) => syntax -> syntax
+plainTuplePatterns = go
+  where
+    go :: forall value. (Data value) => value -> value
+    go value =
+      case eqT @value @Pattern of
+        Just Refl -> change (gmapT go value)
+        Nothing -> gmapT go value
+    change pat =
+      case pat of
+        PCon name [] fields
+          | Just global <- decodeExactText (nameText name) -> fromMaybe pat (special (globalNameText global) fields)
+        _ -> pat
+    special text fields
+      | text == "()" && null fields = Just (PTuple Boxed [])
+      | text == "[]" && null fields = Just (PList [])
+      | Just commas <- T.stripPrefix "(" text >>= T.stripSuffix ")",
+        not (T.null commas),
+        T.all (== ',') commas,
+        length fields == T.length commas + 1 =
+          Just (PTuple Boxed fields)
+      | otherwise = Nothing
 
 -- | The names of a syntax tree that are bound to their package and their
 -- module, in the order of the tree.
