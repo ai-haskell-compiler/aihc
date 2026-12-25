@@ -59,6 +59,7 @@ import Control.Monad (replicateM, (<$!>))
 import Crypto.Hash.SHA256 qualified as SHA256
 import Data.Array (Array, listArray, (!))
 import Data.ByteString qualified as BS
+import Data.Foldable (fold)
 import Data.IntSet qualified as IntSet
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
@@ -164,7 +165,7 @@ reachDigest reach index =
         <> chosen (indexValues index) (unitReachedValues reach)
         <> chosen (indexValues index) (unitReachedStore reach)
         <> chosen (indexFacts index) (unitReachedStore reach)
-    chosen parts names = foldMap IntSet.unions (Map.intersectionWith (\inModule -> Map.elems . Map.restrictKeys inModule) parts names)
+    chosen parts names = foldMap fold (Map.intersectionWith Map.restrictKeys parts names)
 
 -- | The digest of the facts of the names in 'unitReachedValues', over all
 -- the interfaces with digests that a unit read, in their order. The text
