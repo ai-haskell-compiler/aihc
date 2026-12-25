@@ -734,11 +734,16 @@ checkTypeSigPattern sp inner tyAnn scrutTy = do
       -- .! l ~ t@, the signature binds @x@ to @t@. The binder then needs a
       -- cast, and the view pattern of 'instantiatingSigPattern' supplies
       -- it, as the coercion of the signature pattern does in GHC.
+      --
+      -- An equality with no solution here can also get its proof from a
+      -- given. In @go (SC (p :: Shape xs)) (S (s :: NS f xs))@, the two
+      -- matches give @x : xs ~ x1 : xs1@, and the type of the field of @S@
+      -- is @NS f xs1@.
       knownScrutTy <- zonkType scrutTy
       knownSigTy <- zonkType sigTy
       -- Two polytypes can differ only in the names of their binders, so
       -- the test applies to monotypes only.
-      if solved && not (isPolyType knownScrutTy) && not (sameType knownScrutTy knownSigTy)
+      if not (isPolyType knownScrutTy) && not (isPolyType knownSigTy) && not (solved && sameType knownScrutTy knownSigTy)
         then instantiatingSigPattern boundTyVars knownScrutTy knownSigTy
         else do
           innerCheck <- checkPattern sp inner sigTy

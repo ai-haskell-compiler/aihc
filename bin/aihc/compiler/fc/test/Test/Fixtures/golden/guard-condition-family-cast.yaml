@@ -1,0 +1,117 @@
+extensions:
+  - TypeFamilies
+  - MultiParamTypeClasses
+modules:
+  - |
+    {-# LANGUAGE TypeFamilies, MultiParamTypeClasses #-}
+    module Test where
+    import GHC.Types (Bool (..))
+    class Order a b where
+      type OC a b
+      geq :: a -> b -> OC a b
+    data N = N
+    class Num a where
+      num :: a
+    instance Num N where
+      num = N
+    instance Order N N where
+      type OC N N = Bool
+      geq a b = True
+    f :: N -> [N]
+    f x = aux x
+      where
+        aux a
+          | geq a N = [a]
+          | True = [b | b <- [a], geq b N]
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cFalse, 2.cTrue] 2.tBool :: sType;
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.c: :: ∀(a : sType). a → t[] a → t[] a;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cFalse :: tBool;
+    2.cLifted :: tLevity;
+    2.cTrue :: tBool;
+    2.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.t$Dict$Order (a : sType) (b : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Order (a : sType) (b : sType) : t$Dict$Order a b ~R a → b → tOC a b
+
+  pub type 1.tOC (a : sType) (b : sType) :: sType @N @N {}
+
+  pub type 1.tN :: sType {
+    pub 1.cN :: tN
+  }
+
+  pub type 1.t$Dict$Num (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Num (a : sType) : t$Dict$Num a ~R a
+
+  axiom 1.$ax$OC$N$N : tOC tN tN ~N tBool
+
+  pub val 1.vgeq :: ∀(a : sType) (b : sType). t$Dict$Order a b → a → b → tOC a b
+    = Λ(a : sType) (b : sType). λ($dOrder : t$Dict$Order a b).
+      $dOrder ▷ axiom-co $ax$Dict$Order @a @b
+
+  pub val 1.vnum :: ∀(a : sType). t$Dict$Num a → a
+    = Λ(a : sType). λ($dNum : t$Dict$Num a).
+      $dNum ▷ axiom-co $ax$Dict$Num @a
+
+  pub val 1.v$fNumN :: t$Dict$Num tN
+    = v$fNumN$cnum ▷ sym (axiom-co $ax$Dict$Num @tN)
+
+  val 1.v$fNumN$cnum :: tN
+    = cN
+
+  pub val 1.v$fOrderNN :: t$Dict$Order tN tN
+    = v$fOrderNN$cgeq ▷ sym (axiom-co $ax$Dict$Order @tN @tN)
+
+  val 1.v$fOrderNN$cgeq :: tN → tN → tOC tN tN
+    = λ(unused x : tN) (unused y : tN).
+      cTrue
+
+  pub val 1.vf :: tN → t[] tN
+    = λ(x : tN).
+      (Λ(a : sType). λ($co : tOC a tN ~ tBool) ($dOrder : t$Dict$Order a tN) (x{1} : a).
+        case (vgeq @a @tN $dOrder x{1} cN) ▷ $co of {
+          cTrue →
+            c: @a x{1} (c[] @a);
+          cFalse →
+            case cTrue as (_guard : tBool) of {
+              cTrue →
+                rec {
+                  _list_comp : t[] a → t[] a =
+                    λ(_list_comp_list : t[] a).
+                      case _list_comp_list of {
+                        c[] →
+                          c[] @a;
+                        c: (b : a) (_list_comp_tail : t[] a) →
+                          case (vgeq @a @tN $dOrder b cN) ▷ $co of {
+                            cTrue →
+                              c: @a b (_list_comp _list_comp_tail);
+                            cFalse →
+                              _list_comp _list_comp_tail
+                          }
+                      }
+                } in
+                _list_comp (c: @a x{1} (c[] @a));
+              cFalse →
+                absurd _guard return (t[] a)
+            }
+        }) @tN (coercion (refl tBool)) v$fOrderNN x
+status: pass
+reason: 'A guard whose type is a family application gets a cast to Bool. Before the fix, aern2-mp did not build.'

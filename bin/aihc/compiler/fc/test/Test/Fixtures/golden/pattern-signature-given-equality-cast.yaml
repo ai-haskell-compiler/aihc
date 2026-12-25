@@ -1,0 +1,69 @@
+extensions:
+  - GADTs
+  - PolyKinds
+  - DataKinds
+  - TypeOperators
+  - ScopedTypeVariables
+modules:
+  - |
+    {-# LANGUAGE GADTs, PolyKinds, DataKinds, TypeOperators, ScopedTypeVariables #-}
+    module Test where
+    import GHC.Types (Type)
+    data Shape (xs :: [k]) where
+      SN :: Shape '[]
+      SC :: Shape xs -> Shape (x ': xs)
+    data NS (f :: k -> Type) (xs :: [k]) where
+      Z :: f x -> NS f (x ': xs)
+      S :: NS f xs -> NS f (x ': xs)
+    go :: Shape ys -> NS f ys -> ()
+    go (SC (p :: Shape xs)) (S (s :: NS f xs)) = go p s
+    go _ _ = ()
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Tuple
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [2.c()] 2.tUnit :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    2.c() :: tUnit;
+    3.c: :: ∀(a : sType). a → t[] a → t[] a;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tShape (k : sType) (xs : t[] k) :: sType {
+    pub 1.cSN :: ∀(k : sType) (xs : t[] k). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (xs ~ c[] k) (tShape k xs);
+    pub 1.cSC :: ∀(k : sType) (xs : t[] k) (x : k) (xs{1} : t[] k). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (xs ~ c: k x xs{1}) (tShape k xs{1} → tShape k xs)
+  }
+
+  pub type 1.tNS (k : sType) (f : k → sType) (xs : t[] k) :: sType {
+    pub 1.cZ :: ∀(k : sType) (f : k → sType) (xs : t[] k) (x : k) (xs{1} : t[] k). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (xs ~ c: k x xs{1}) (f x → tNS k f xs);
+    pub 1.cS :: ∀(k : sType) (f : k → sType) (xs : t[] k) (x : k) (xs{1} : t[] k). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (xs ~ c: k x xs{1}) (tNS k f xs{1} → tNS k f xs)
+  }
+
+  pub val 1.vgo :: ∀(k0 : sType) (ys : t[] k0) (f : k0 → sType). tShape k0 ys → tNS k0 f ys → tUnit
+    = Λ(k0 : sType) (ys : t[] k0) (f : k0 → sType). λ(x : tShape k0 ys) (y : tNS k0 f ys).
+      case x of {
+        cSC @(x{1} : k0) @(xs : t[] k0) ($co : ys ~ c: k0 x{1} xs) (_pat : tShape k0 xs) →
+          case y of {
+            cS @(x{2} : k0) @(xs{1} : t[] k0) ($co{1} : ys ~ c: k0 x{2} xs{1}) (_pat{1} : tNS k0 f xs{1}) →
+              vgo @k0 @xs @f _pat (_pat{1} ▷ sym (tycon-co tNS (refl k0) (refl f) (nth-co 0 (trans (sym ($co)) ($co{1})))));
+            _ →
+              c()
+          };
+        _ →
+          c()
+      }
+status: pass
+reason: 'A pattern type signature gives a cast when only a given equality makes the two types equal. Before the fix, generic-case did not build.'
