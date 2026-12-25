@@ -263,13 +263,13 @@ proveFromEqualitiesDirect written left right
           -- variable through its given and the arguments of that given,
           -- and 'rewriteDepth' is too small for two variables.
           --
-          -- Such a rule can put in a variable that a different rule
-          -- rewrites. The givens @s ~ Eval (IncAt 0 st)@ and @st ~ Eval
-          -- (SetDims ds ls s)@ of @harpie@ can give a rule from @s@ to a
-          -- type with @st@ and a rule from @st@ to a type with @s@. The
-          -- step of 'reduceRewritten' that applies all the rules together
-          -- would then make the type larger in each pass. Thus a variable
-          -- gets the rule only when the rule closes no cycle of rules.
+          -- Such a rule could put in a variable that a different rule
+          -- rewrites. Each such chain makes the types larger. The givens
+          -- @s ~ Eval (IncAt 0 st)@ and @st ~ Eval (SetDims ds ls s)@ of
+          -- @harpie@ gave types that filled the memory. Thus a variable
+          -- gets the rule only when the type mentions no variable that is
+          -- itself equal to a type that is not a variable. No other rule
+          -- can then rewrite a variable of the type.
           stated = Set.fromList (concat [[(KindedShape a, KindedShape b), (KindedShape b, KindedShape a)] | (a, b, _) <- equalities])
           equalTypes =
             [ (variable, equal, plain)
@@ -293,39 +293,13 @@ proveFromEqualitiesDirect written left right
               ]
                 <> [rule | rule@(_, other, _) <- headedRules, not (Set.member (KindedShape other) initial)]
           -- The rules to a type with a constructor at its head.
-          headedRules = snd (List.foldl' addHeaded (variableEdges, []) equalTypes)
-          addHeaded (edges, accepted) (variable, equal, plain) =
-            case (variable, [candidate | null plain, candidate@(other, _) <- equal, not (familyHead family other)]) of
-              (TcTyVar tyVar, candidates@(_ : _))
-                | (other, proof) <- smallest candidates,
-                  let mentioned = typeVariableUniques other,
-                  not (Set.member (tvUnique tyVar) (reachable edges mentioned)) ->
-                    (Map.insertWith (<>) (tvUnique tyVar) mentioned edges, (variable, other, proof) : accepted)
-              _ -> (edges, accepted)
-          -- For each variable, the variables that the other rules to a
-          -- type with a constructor at its head can put in its place.
-          variableEdges =
-            Map.fromListWith
-              (<>)
-              ( [ (tvUnique tyVar, typeVariableUniques other)
-                | (a, b, _) <- equalities,
-                  (TcTyVar tyVar, other) <- [(a, b), (b, a)],
-                  not (isVariable other),
-                  not (familyHead family other)
-                ]
-                  <> [ (tvUnique tyVar, typeVariableUniques other)
-                     | (TcTyVar tyVar, equal, plain) <- equalTypes,
-                       other <- case plain of
-                         [] -> [other | (other, _) <- equal, Set.member (KindedShape other) initial, not (familyHead family other)]
-                         _ -> [fst (smallest plain)]
-                     ]
-              )
-          reachable edges = go Set.empty
-            where
-              go seen [] = seen
-              go seen (current : rest)
-                | Set.member current seen = go seen rest
-                | otherwise = go (Set.insert current seen) (Map.findWithDefault [] current edges <> rest)
+          headedRules =
+            [ (variable, other, proof)
+            | (variable, equal, []) <- equalTypes,
+              candidates@(_ : _) <- [[candidate | candidate@(other, _) <- equal, not (familyHead family other), not (any (`Set.member` rewritten) (typeVariableUniques other))]],
+              let (other, proof) = smallest candidates
+            ]
+          rewritten = Set.fromList [tvUnique tyVar | (TcTyVar tyVar, _ : _, _) <- equalTypes]
           -- The variables that are equal to a type without a family, or to
           -- a type with a constructor at its head. Only a new such variable
           -- can let a different family application reduce in the next
