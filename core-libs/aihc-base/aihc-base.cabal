@@ -3,7 +3,6 @@ name: aihc-base
 version: 4.21.2.0
 build-type: Simple
 license: NONE
-extra-source-files: LICENSE.pretty
 synopsis: Empty API-compatible standin for base
 
 library
@@ -178,8 +177,6 @@ library
     GHC.Integer
     GHC.Integer.Logarithms
     GHC.Internal.ClosureTypes
-    GHC.Internal.Text.PrettyPrint.Annotated.HughesPJ
-    GHC.Internal.Text.PrettyPrint.HughesPJ
     GHC.IsList
     GHC.Ix
     GHC.List

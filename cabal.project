@@ -1,13 +1,10 @@
--- The project does not name core-libs/aihc-template-haskell. The released aihc
--- builds this project with its own aihc-base, and the library needs the
--- aihc-base of this checkout. `just core-libs-test` runs the tests of the
--- library with the aihc of this checkout.
 packages:
   core-libs/aihc-base
   core-libs/aihc-heap
   core-libs/aihc-internal
   core-libs/aihc-prim
   core-libs/aihc-rts
+  core-libs/aihc-template-haskell
   bin/aihc
   bin/aihc-dev
   components/aihc-resolve

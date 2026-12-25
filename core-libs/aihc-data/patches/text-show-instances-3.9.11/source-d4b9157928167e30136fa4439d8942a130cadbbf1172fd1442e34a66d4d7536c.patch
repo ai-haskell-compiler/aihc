@@ -1,0 +1,20 @@
+The function to_HPJ_Doc of the Template Haskell library of aihc does not give
+the Doc type of the package pretty. Use the Show instance of the Template
+Haskell Doc, which gives the same text.
+
+--- a/src/TextShow/Language/Haskell/TH.hs
++++ b/src/TextShow/Language/Haskell/TH.hs
+@@ -28,3 +28,3 @@
+ 
+-import           Language.Haskell.TH.PprLib (Doc, to_HPJ_Doc)
++import           Language.Haskell.TH.PprLib (Doc)
+ import           Language.Haskell.TH.Syntax
+@@ -33,3 +33,2 @@
+                            fromString, singleton, toLazyText)
+-import           TextShow.Text.PrettyPrint (renderB)
+ import           TextShow.TH (deriveTextShow)
+@@ -105,3 +104,3 @@
+ instance TextShow Doc where
+-    showb = renderB . to_HPJ_Doc
++    showb = fromString . show
+ 
