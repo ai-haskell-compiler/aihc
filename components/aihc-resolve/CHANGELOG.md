@@ -1,5 +1,10 @@
 # Changelog for aihc-resolve
 
+## Unreleased
+
+- Make the exports of a module much faster to compute when the module has many imports and many export items.
+- Do not record a term as a method of a class only because the class has a method with the same name.
+
 ## 0.6.0
 
 - Add the warning `required-boot-file` for a boot file that a compiler cannot ignore.

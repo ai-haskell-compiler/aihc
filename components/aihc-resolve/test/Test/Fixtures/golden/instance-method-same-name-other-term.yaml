@@ -1,0 +1,53 @@
+extensions: []
+modules:
+- |
+  module Cls where
+  class Shape a where
+    area :: a -> a
+    grow :: a -> a
+- |
+  module Other where
+  grow x = x
+- |
+  module Pub (Shape, area, Other.grow) where
+  import Other
+  import Cls
+- |
+  module Main where
+  import Pub (Shape (..), grow)
+  data Box = Box
+  instance Shape Box where
+    grow value = value
+annotated:
+- |-
+  module Cls where
+  class Shape a where
+        └─ t Cls
+    area :: a -> a
+    └─ v Cls
+    grow :: a -> a
+    └─ v Cls
+- |-
+  module Main where
+  import Pub (Shape (..), grow)
+  data Box = Box
+       │     └─ v Main
+       └─ t Main
+  instance Shape Box where
+           │     └─ t Main
+           └─ t Cls
+    grow value = value
+    │    └─ v 0  └─ v 0
+    └─ v Error not a method of the class Shape
+- |-
+  module Other where
+  grow x = x
+  │    │   └─ v 0
+  │    └─ v 0
+  └─ v Other
+- |-
+  module Pub (Shape, area, Other.grow) where
+  import Other
+  import Cls
+status: pass
+reason: A module exports a term with the name of a class method, and the term is not a method of the class
