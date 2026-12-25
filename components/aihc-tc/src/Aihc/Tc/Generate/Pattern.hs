@@ -23,7 +23,6 @@ module Aihc.Tc.Generate.Pattern
     compStmtBinderNames,
     withPatternBindings,
     withPatternScope,
-    typeMentionsFamily,
   )
 where
 
@@ -41,7 +40,7 @@ import Aihc.Tc.Monad
 import Aihc.Tc.QuickLook (metaVariables, predicateMetaVariables)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
-import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies)
+import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies, typeMentionsFamily)
 import Aihc.Tc.Syntax
   ( noSourceSpan, SourceSpan,
     TyVarBinder (..),
@@ -735,11 +734,16 @@ checkTypeSigPattern sp inner tyAnn scrutTy = do
       -- .! l ~ t@, the signature binds @x@ to @t@. The binder then needs a
       -- cast, and the view pattern of 'instantiatingSigPattern' supplies
       -- it, as the coercion of the signature pattern does in GHC.
+      --
+      -- An equality with no solution here can also get its proof from a
+      -- given. In @go (SC (p :: Shape xs)) (S (s :: NS f xs))@, the two
+      -- matches give @x : xs ~ x1 : xs1@, and the type of the field of @S@
+      -- is @NS f xs1@.
       knownScrutTy <- zonkType scrutTy
       knownSigTy <- zonkType sigTy
       -- Two polytypes can differ only in the names of their binders, so
       -- the test applies to monotypes only.
-      if solved && not (isPolyType knownScrutTy) && not (sameType knownScrutTy knownSigTy)
+      if not (isPolyType knownScrutTy) && not (isPolyType knownSigTy) && not (solved && sameType knownScrutTy knownSigTy)
         then instantiatingSigPattern boundTyVars knownScrutTy knownSigTy
         else do
           innerCheck <- checkPattern sp inner sigTy
@@ -1597,18 +1601,6 @@ bindConTypeBinders sp conName binders specifiedTypes
         kind <- tcTypeKind =<< zonkType ty
         unique <- freshUnique
         pure PatternTyVar {ptvTyVar = mkTyVarId (tyVarBinderName binder) unique kind, ptvType = ty}
-
--- | Whether a type has a type family application.
-typeMentionsFamily :: (TyCon -> Bool) -> TcType -> Bool
-typeMentionsFamily family = go
-  where
-    go ty = case ty of
-      TcTyCon tyCon arguments -> family tyCon || any go arguments
-      TcFunTy argument result -> go argument || go result
-      TcAppTy function argument -> go function || go argument
-      TcForAllTy _ body -> go body
-      TcQualTy _ body -> go body
-      _ -> False
 
 wantedEq :: Maybe SourceSpan -> TcType -> TcType -> TcM Ct
 wantedEq sp left right = do

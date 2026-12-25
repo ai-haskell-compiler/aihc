@@ -11,7 +11,7 @@ program: |
 
   $entry -> BoxedRep Lifted =
     (thunk :: BoxedRep Lifted) <- store (F$delayed)
-    (alias :: BoxedRep Lifted) <- store (CNumber (0 :: IntRep))
+    (alias :: BoxedRep Lifted) <- store (F$delayed)
     (updated :: BoxedRep Lifted) <- update (alias :: BoxedRep Lifted) (thunk :: BoxedRep Lifted)
     call @(BoxedRep Lifted) $force (alias :: BoxedRep Lifted)
 return: "@0"

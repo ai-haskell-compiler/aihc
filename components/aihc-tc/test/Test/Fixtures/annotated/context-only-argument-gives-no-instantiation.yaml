@@ -1,0 +1,55 @@
+extensions:
+  - PolyKinds
+  - DataKinds
+  - RankNTypes
+  - GADTs
+  - MultiParamTypeClasses
+  - FlexibleInstances
+  - AllowAmbiguousTypes
+modules:
+  - |
+    {-# LANGUAGE PolyKinds, DataKinds, RankNTypes, GADTs, MultiParamTypeClasses, FlexibleInstances, AllowAmbiguousTypes #-}
+    module Test where
+    import GHC.Types (Type)
+    data Rec (g :: k -> Type) (as :: [k]) where
+      Nil :: Rec g '[]
+      Cons :: g a -> Rec g as -> Rec g (a ': as)
+    class P (f :: j) (as :: k)
+    instance P [] as
+    w :: Rec f as -> (P [] as => r) -> r
+    w r = case r of
+      Nil -> \x -> x
+      Cons _ xs -> w xs
+annotated:
+  - |-
+    {-# LANGUAGE PolyKinds, DataKinds, RankNTypes, GADTs, MultiParamTypeClasses, FlexibleInstances, AllowAmbiguousTypes #-}
+    module Test where
+    import GHC.Types (Type)
+    data Rec (g :: k -> Type) (as :: [k]) where
+         └─ type: (k → Type) → [k] → Type
+      Nil :: Rec g '[]
+      └─ type: ∀ k g as. (as ~ 'GHC.Types.[]) ⇒ Rec g as
+      Cons :: g a -> Rec g as -> Rec g (a ': as)
+      └─ type: ∀ k g as a as. (as ~ ('GHC.Types.: a as)) ⇒ g a → Rec g as → Rec g as
+    class P (f :: j) (as :: k)
+    └─ class methods:
+    instance P [] as
+    └─ $fP[]as ∷ ∀ k0 as. () ⇒ P [] as
+    w :: Rec f as -> (P [] as => r) -> r
+    w r = case r of
+    │ │   └─ type: ((P GHC.Types.[] as) ⇒ r) → r
+    │ └─ type: Rec f as
+    └─ type: ∀ k0 f as r. Rec f as → ((P GHC.Types.[] as) ⇒ r) → r
+      Nil -> \x -> x
+      │      ││    └─ type: r; evidence: $fP[]as @[k0] @as
+      │      │└─ type: (P GHC.Types.[] as) ⇒ r
+      │      └─ type: ((P GHC.Types.[] as) ⇒ r) → r
+      └─ type: Rec f as; type-args: k0, f, as; evidence: given as ~ '[]
+      Cons _ xs -> w xs
+      │    │ │     └─ type: ((P GHC.Types.[] as) ⇒ r) → r; evidence: $fP[]as @[k0] @as; term-args: (P [] as) ⇒ r
+      │    │ │     └─ type: Rec f as → ((P GHC.Types.[] as) ⇒ r) → r; type-args: k0, f, as, r
+      │    │ └─ type: Rec f as
+      │    └─ type: f a
+      └─ type: f a → Rec f as → Rec f as; type-args: k0, f, as, a, as; evidence: given as ~ ': a as
+status: pass
+reason: 'a function result with a context but no forall is compared with the expected type below the context'

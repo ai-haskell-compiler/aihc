@@ -23,6 +23,10 @@ module Aihc.Th.Flatten
   ( FlatScope (..),
     flattenModule,
     exactNames,
+    HiddenName (..),
+    hiddenNames,
+    hiddenNameLine,
+    parseHiddenNameLine,
     isBuiltinSyntax,
     renderFlatModule,
     flatImportPrefix,
@@ -32,7 +36,7 @@ where
 import Aihc.Parser.Instances.Data ()
 import Aihc.Parser.Pretty ()
 import Aihc.Parser.Syntax
-import Aihc.Resolve.Types (GlobalName (..), PackageId (..), decodeExactText)
+import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), decodeExactText)
 import Aihc.Th.Quote (moduleHasQuote, quoteImports)
 import Aihc.Th.Walk (gmapQ, gmapT)
 import Control.Monad.Trans.State.Strict (State, execState, get, put)
@@ -41,7 +45,7 @@ import Data.Data (Data)
 import Data.List (nub, sort)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -61,7 +65,11 @@ data FlatScope = FlatScope
     -- one to import.
     flatExporters :: GlobalName -> [Text],
     -- | True when the module gets the implicit import of the Prelude.
-    flatImplicitPrelude :: !Bool
+    flatImplicitPrelude :: !Bool,
+    -- | Write a name that no module exports. The name then comes from the
+    -- module that defines it, and the flat module compiles only when that
+    -- module exports it. See 'hiddenNames'.
+    flatAllowHidden :: !Bool
   }
 
 -- | The prefix of the alias of each import that the change adds. A source
@@ -84,13 +92,15 @@ flattenModule scope modu =
           }
     _ -> Left problems
   where
-    plain = removeTypedSpliceResults modu
+    plain = plainTuplePatterns (removeTypedSpliceResults modu)
     globals = nub (sort (exactNames plain))
     chosen = [(global, qualifierOf scope global) | global <- globals]
     qualifiers = Map.fromList [(global, home) | (global, Right (Just home)) <- chosen]
     builtins = Set.fromList [global | (global, Right Nothing) <- chosen]
     exactProblems = [problem | (_, Left problem) <- chosen]
-    qualified = rewriteNames (qualifyName' qualifiers builtins) plain
+    -- A binder, such as a method of an instance, has no qualifier. Its name
+    -- is the name of the entity.
+    qualified = rewriteNameTexts (\text -> maybe text globalNameText (decodeExactText text)) (rewriteNames (qualifyName' qualifiers builtins) plain)
     (renames, uniqueProblems) = uniqueRenames qualified
     modu' = renameUniques renames qualified
     problems = exactProblems <> uniqueProblems
@@ -146,6 +156,7 @@ qualifierOf scope global
   | globalNamePackage global == flatPackage scope && globalNameModule global == flatModule scope = Right (Just (flatModule scope))
   | otherwise =
       case flatExporters scope global of
+        [] | flatAllowHidden scope -> Right (Just (alias (globalNameModule global)))
         [] ->
           Left
             ( "No module that the module can import exports "
@@ -159,6 +170,50 @@ qualifierOf scope global
         best : _ -> Right (Just (alias best))
   where
     alias home = flatImportPrefix <> "." <> home
+
+-- | The names of a module after its splices that no module exports. The
+-- flat module has these names only when the scope permits them.
+hiddenNames :: FlatScope -> Module -> [GlobalName]
+hiddenNames scope modu =
+  [ global
+  | global <- nub (sort (exactNames (removeTypedSpliceResults modu))),
+    not (isBuiltinSyntax (globalNameText global)),
+    (globalNamePackage global, globalNameModule global) /= (flatPackage scope, flatModule scope),
+    null (flatExporters scope global)
+  ]
+
+-- | A name of 'hiddenNames'.
+data HiddenName
+  = -- | The module that defines the name does not export it.
+    HiddenByModule !GlobalName
+  | -- | The module that defines the name exports it, but the package of the
+    -- flat module cannot import that module.
+    HiddenByPackage !GlobalName
+  deriving (Eq, Ord, Show)
+
+-- | The line of the comment at the start of a flat module that gives a
+-- hidden name: its kind, its namespace, its package, its module, and the
+-- name.
+hiddenNameLine :: HiddenName -> Text
+hiddenNameLine hidden =
+  case hidden of
+    HiddenByModule global -> line "hidden-name:" global
+    HiddenByPackage global -> line "hidden-package-name:" global
+  where
+    line mark global = T.unwords [mark, if globalNameNamespace global == ResolutionNamespaceType then "type" else "term", packageIdText (globalNamePackage global), globalNameModule global, globalNameText global]
+
+-- | The hidden name that a line of a flat module gives. See
+-- 'hiddenNameLine'.
+parseHiddenNameLine :: Text -> Maybe HiddenName
+parseHiddenNameLine line =
+  case T.words line of
+    ["--", mark, space, package, home, text] ->
+      let global = GlobalName text (PackageId package) home (if space == "type" then ResolutionNamespaceType else ResolutionNamespaceTerm)
+       in case mark of
+            "hidden-name:" -> Just (HiddenByModule global)
+            "hidden-package-name:" -> Just (HiddenByPackage global)
+            _ -> Nothing
+    _ -> Nothing
 
 -- | True for the text of a name that the source syntax gives with special
 -- syntax, and that thus has no qualified form.
@@ -197,10 +252,12 @@ qualifyName' qualifiers builtins name =
 
 -- | The extensions of the module after the change. The preprocessors ran,
 -- and no splice is left. A quote that is left needs only the quotes of
--- @TemplateHaskellQuotes@.
+-- @TemplateHaskellQuotes@. The result of a splice can have syntax that the
+-- source module does not permit, thus the module gets the extensions of
+-- its syntax.
 flatPragmas :: Module -> [ExtensionSetting]
 flatPragmas modu =
-  nub (concatMap change (moduleLanguagePragmas modu))
+  nub (concatMap change (moduleLanguagePragmas modu) <> map EnableExtension (syntaxExtensions modu))
   where
     change setting =
       case setting of
@@ -210,6 +267,103 @@ flatPragmas modu =
           | moduleHasQuote modu -> [EnableExtension TemplateHaskellQuotes]
           | otherwise -> []
         _ -> [setting]
+
+-- | The extensions that only permit a form of syntax, and that the syntax
+-- tree needs. An extension that also changes a type is not in the result.
+syntaxExtensions :: (Data syntax) => syntax -> [Extension]
+syntaxExtensions = Set.toAscList . go
+  where
+    go :: forall value. (Data value) => value -> Set Extension
+    go value = Set.unions (Set.fromList (own value) : gmapQ go value)
+    own :: forall value. (Data value) => value -> [Extension]
+    own value
+      | Just Refl <- eqT @value @Expr = expression value
+      | Just Refl <- eqT @value @Pattern = pattern' value
+      | Just Refl <- eqT @value @Literal = literal value
+      | Just Refl <- eqT @value @Type = type' value
+      | Just Refl <- eqT @value @Name = hash (nameText value)
+      | Just Refl <- eqT @value @UnqualifiedName = hash (unqualifiedNameText value)
+      | otherwise = []
+    expression expr =
+      case expr of
+        EInt _ kind _ -> integer kind
+        EFloat _ kind _ -> [MagicHash | kind /= TFractional]
+        ECharHash {} -> [MagicHash]
+        EStringHash {} -> [MagicHash]
+        EMultiWayIf {} -> [MultiWayIf]
+        ELambdaCase {} -> [LambdaCase]
+        ELambdaCases {} -> [LambdaCase]
+        ETuple flavor fields -> [UnboxedTuples | flavor == Unboxed] <> [TupleSections | any isNothing fields, any isJust fields]
+        EUnboxedSum {} -> [UnboxedSums]
+        ETypeApp {} -> [TypeApplications]
+        ERecordCon _ _ True -> [RecordWildCards]
+        EDo _ DoMdo -> [RecursiveDo]
+        EApp function argument -> [BlockArguments | any isBlock [function, argument]]
+        _ -> []
+    pattern' pat =
+      case pat of
+        PStrict {} -> [BangPatterns]
+        PView {} -> [ViewPatterns]
+        PTuple Unboxed _ -> [UnboxedTuples]
+        PUnboxedSum {} -> [UnboxedSums]
+        PRecord _ _ True -> [RecordWildCards]
+        _ -> []
+    literal lit =
+      case lit of
+        LitInt _ kind _ -> integer kind
+        LitFloat _ kind _ -> [MagicHash | kind /= TFractional]
+        LitCharHash {} -> [MagicHash]
+        LitStringHash {} -> [MagicHash]
+        _ -> []
+    type' ty =
+      case ty of
+        TForall {} -> [ExplicitForAll]
+        TKindSig {} -> [KindSignatures]
+        TTuple Unboxed _ _ -> [UnboxedTuples]
+        TUnboxedSum {} -> [UnboxedSums]
+        _ -> []
+    integer kind
+      | kind == TInteger = []
+      | kind `elem` [TIntHash, TWordHash] = [MagicHash]
+      | otherwise = [ExtendedLiterals, MagicHash]
+    hash text = [MagicHash | T.isSuffixOf "#" text, isIdentifier text]
+    -- An argument of this form has no parentheses in the text.
+    isBlock expr =
+      case peelExprSourceSpan expr of
+        ELambdaPats {} -> True
+        ELambdaCase {} -> True
+        ELambdaCases {} -> True
+        ELetDecls {} -> True
+        EIf {} -> True
+        EMultiWayIf {} -> True
+        ECase {} -> True
+        EDo {} -> True
+        _ -> False
+
+-- | A splice can give a pattern of a tuple, a unit, or an empty list by the
+-- name of its constructor. The source syntax of such a pattern has no name.
+plainTuplePatterns :: (Data syntax) => syntax -> syntax
+plainTuplePatterns = go
+  where
+    go :: forall value. (Data value) => value -> value
+    go value =
+      case eqT @value @Pattern of
+        Just Refl -> change (gmapT go value)
+        Nothing -> gmapT go value
+    change pat =
+      case pat of
+        PCon name [] fields
+          | Just global <- decodeExactText (nameText name) -> fromMaybe pat (special (globalNameText global) fields)
+        _ -> pat
+    special text fields
+      | text == "()" && null fields = Just (PTuple Boxed [])
+      | text == "[]" && null fields = Just (PList [])
+      | Just commas <- T.stripPrefix "(" text >>= T.stripSuffix ")",
+        not (T.null commas),
+        T.all (== ',') commas,
+        length fields == T.length commas + 1 =
+          Just (PTuple Boxed fields)
+      | otherwise = Nothing
 
 -- | The names of a syntax tree that are bound to their package and their
 -- module, in the order of the tree.
@@ -259,7 +413,9 @@ rewriteNameTexts change = go
 
 -- | The parts of the text of a unique name: the occurrence name without
 -- its trailing hash marks, the trailing hash marks, and the mark with the
--- number. For example, @x##u12@ gives @x@, @#@ and @u12@.
+-- number. For example, @x##u12@ gives @x@, @#@ and @u12@. When a program
+-- makes a new unique name from the text of a unique name, as @x#u12#u13@,
+-- the occurrence name is @x@.
 uniqueParts :: Text -> Maybe (Text, Text, Text)
 uniqueParts text =
   case T.breakOnEnd "#" text of
@@ -270,20 +426,29 @@ uniqueParts text =
         T.all isDigit number,
         let occurrence = T.dropEnd 1 before,
         not (T.null occurrence) ->
-          let base = T.dropWhileEnd (== '#') occurrence
-           in Just (base, T.drop (T.length base) occurrence, mark)
+          case uniqueParts occurrence of
+            Just (base, hashes, _) -> Just (base, hashes, mark)
+            Nothing ->
+              let base = T.dropWhileEnd (== '#') occurrence
+               in Just (base, T.drop (T.length base) occurrence, mark)
     _ -> Nothing
 
--- | A new identifier for each unique name of a syntax tree. The new
+-- | A new identifier for each unique name of a module. The new
 -- identifier is the occurrence name with a number, and it is different
 -- from each other name of the tree. The numbers start at 1 for each
 -- occurrence name, in the order of the tree. Thus the result does not
 -- depend on the numbers that the compiler gave to the unique names.
-uniqueRenames :: (Data syntax) => syntax -> (Map Text Text, [Text])
-uniqueRenames syntax =
+--
+-- The occurrence name of a top-level type finds the type, also when the
+-- type has a unique name. An export item and the equations of a type family
+-- of @singletons@ use this. Thus such a type keeps its occurrence name when
+-- the module uses the occurrence name, and when no other top-level type has
+-- it.
+uniqueRenames :: Module -> (Map Text Text, [Text])
+uniqueRenames modu =
   (renames, problems)
   where
-    texts = nub (nameTexts syntax)
+    texts = nub (nameTexts modu)
     uniques = [(text, parts) | text <- texts, Just parts <- [uniqueParts text]]
     taken = Set.fromList [text | text <- texts, not (isJust (uniqueParts text))]
     problems =
@@ -292,7 +457,27 @@ uniqueRenames syntax =
         not (isIdentifier base)
       ]
     items = [(text, parts) | (text, parts@(base, _, _)) <- uniques, isIdentifier base]
-    renames = snd (execState (mapM_ fresh items) (taken, Map.empty))
+    renames = Map.union kept (snd (execState (mapM_ fresh items) (taken, Map.empty)))
+    types = nub (mapMaybe (typeText . peelDeclSourceSpan) (moduleDecls modu))
+    kept =
+      Map.fromList
+        [ (text, occurrence)
+        | (text, (base, hashes, _)) <- items,
+          text `elem` types,
+          let occurrence = base <> hashes,
+          occurrence `Set.member` taken,
+          [text] == [other | other <- types, other == occurrence || fmap (\(otherBase, otherHashes, _) -> otherBase <> otherHashes) (uniqueParts other) == Just occurrence]
+        ]
+    typeText decl =
+      case decl of
+        DeclData dataDecl -> headText (dataDeclHead dataDecl)
+        DeclNewtype newtypeDecl -> headText (newtypeDeclHead newtypeDecl)
+        DeclTypeSyn synonym -> headText (typeSynHead synonym)
+        DeclClass classDecl -> headText (classDeclHead classDecl)
+        DeclDataFamilyDecl family -> headText (dataFamilyDeclHead family)
+        DeclTypeFamilyDecl family | TCon name _ <- typeFamilyDeclHead family -> Just (nameText name)
+        _ -> Nothing
+    headText = Just . unqualifiedNameText . binderHeadName
     fresh :: (Text, (Text, Text, Text)) -> State (Set Text, Map Text Text) ()
     fresh (text, (base, hashes, _)) = do
       (used, known) <- get

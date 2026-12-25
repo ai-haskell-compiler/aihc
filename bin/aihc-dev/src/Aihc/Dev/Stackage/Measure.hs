@@ -1,0 +1,596 @@
+-- | Run the front end over a corpus on one core, one module group at a time.
+--
+-- The process works through the packages in dependency order. It writes the
+-- interfaces of each module group to the disk, in the form of an aihc
+-- store. A package reads the interfaces of the packages below it from the
+-- disk one time, and it keeps them until the package is complete. Then the
+-- next package starts with no interface in memory.
+--
+-- The process has no protection from a module group that does not end or
+-- that uses all the memory. "Aihc.Dev.Stackage" supervises it, and starts it
+-- again after such a module group.
+module Aihc.Dev.Stackage.Measure
+  ( measureCorpus,
+    selectPackages,
+  )
+where
+
+import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), TypeDigests (..), packageDigestsPath, readStamp, writeRecord)
+import Aihc.Cli.Install
+  ( SourceBoot (..),
+    SourceModule (..),
+    SourceUnit (..),
+    UnitFacts (..),
+    UnitId (..),
+    aliasedExports,
+    builtinFunctionModules,
+    completeInstanceFacts,
+    externalResolvedFacts,
+    externalTypedFacts,
+    importedModuleReaches,
+    interfaceInstanceProviders,
+    isPrivateValue,
+    ownModules,
+    preparePackageUnit,
+    primKinds,
+    renderTypeErrorKind,
+    sourceDependencies,
+    sourceLocalDependencyNames,
+    sourceModuleUnitsWithReexports,
+    takePackageModuleUnits,
+    takeUnitBootUnits,
+    unitFactsPath,
+    unitLabel,
+    unitUniqueBase,
+    wiredInterfaceModules,
+    writeArtifact,
+    writeTypeArtifact,
+  )
+import Aihc.Cli.ModuleProvider (ModuleFacts (..), ModuleProvider, PackageLocator, PackageSource (..), ResolvedModuleFacts (..), TypedModuleFacts (..), moduleNameDirectory, moduleReach, newModuleProvider, newProviderCache, providerModuleOrigin, providerPackagesOf, reachModules, reachOrigin)
+import Aihc.Cli.StageReport (stageClockNSec)
+import Aihc.Cli.TypeArtifact (TypeArtifact (..), encodeTypeArtifactParts)
+import Aihc.Dev.Stackage.Corpus
+import Aihc.Doc.Table (emptyModuleDocs)
+import Aihc.Fc qualified as Fc
+import Aihc.PackagePlan.Source (interfaceParserConfig, parseInterfaceSourceWithErrors)
+import Aihc.Parser.Instances.NFData ()
+import Aihc.Parser.Syntax (Extension (ImplicitPrelude), ImportDecl (..), Module (..), SourceSpan)
+import Aihc.Prim.Wiring (primTcConfig)
+import Aihc.Resolve (Located (..), ModuleExports, Package (..), PackageId (..), ResolveError (..), ResolveFailure (failureErrors), ResolvedModule (..), ResolvedUnit, SourceLocation (..), mkModuleSource, moduleExportsFromList, moduleExportsWithOrigins, preparedBuiltins, preparedOwnExports, resolvedBoots, resolvedModules)
+import Aihc.Tc (MergeCheck (..), TcDiagnostic (..), TcInterface, TcSeverity (..), emptyTcInterface, factEnvFromModules, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
+import Aihc.Tc.Share (PublishedInterface (..), publishTcInterface)
+import Aihc.Th.Prepare (resolveUnitQuotes)
+import Aihc.Th.Quote (quoteImports, quoteLibraryModules)
+import Control.DeepSeq (force, rnf)
+import Control.Exception (SomeAsyncException, SomeException, displayException, evaluate, fromException, throwIO, try)
+import Control.Monad (foldM, foldM_, forM, forM_, void, zipWithM_)
+import Data.ByteString.Lazy qualified as BL
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import Data.IntSet qualified as IntSet
+import Data.List (nub)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (isJust, mapMaybe, maybeToList)
+import Data.Set (Set)
+import Data.Set qualified as Set
+import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Text.IO qualified as TIO
+import Data.Word (Word64)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, removeDirectoryRecursive)
+import System.FilePath (replaceExtension, takeDirectory, takeExtension, (</>))
+import System.IO (Handle, IOMode (AppendMode), hFlush, hSetEncoding, utf8, withFile)
+
+-- | What a package above needs to know of a finished package. The value has
+-- names only. The interfaces stay on the disk.
+data Finished = Finished
+  { finishedPackage :: !CorpusPackage,
+    finishedDirectory :: !FilePath,
+    -- | The modules whose interfaces are on the disk.
+    finishedModules :: !(Set Text)
+  }
+
+-- | What the module groups of one package share.
+data PackageContext = PackageContext
+  { contextPhase :: !Phase,
+    contextCorpus :: !CorpusPackage,
+    contextPackage :: !Package,
+    contextDirectory :: !FilePath,
+    contextProvider :: !ModuleProvider,
+    contextPrimitive :: !PackageId,
+    contextEvents :: !(Event -> IO ()),
+    contextFailures :: !FilePath,
+    -- | The modules that no unit can import, because an earlier phase, a
+    -- run before this one, or the preparation did not accept them.
+    contextUnavailable :: !(Set Text),
+    -- | A dependency is not in the corpus. Then an import with no module can
+    -- be an import from that dependency.
+    contextIncomplete :: !Bool,
+    contextNumbers :: !(Map Text (Int, Int))
+  }
+
+-- | A module group that the package completed: what the groups above it
+-- import from it.
+data UnitResult = UnitResult
+  { resultUnit :: !SourceUnit,
+    resultExports :: !ModuleExports,
+    resultFacts :: !(Maybe UnitFacts),
+    resultDigests :: !(Map Text ModuleDigests)
+  }
+
+-- | Run the phase over the corpus. The process continues from the last
+-- complete package of the events file.
+measureCorpus :: Phase -> StatePaths -> [Text] -> IO ()
+measureCorpus phase paths selection = do
+  corpus <- readCorpus (stateIndex paths)
+  failures <- readFailures (stateFailures paths)
+  earlier <- readEvents (stateEvents paths)
+  let hidden = Map.fromListWith Set.union [(failurePackage failure, Set.fromList (failureModules failure)) | failure <- failures, failureHides phase failure]
+      complete = Set.fromList [package | PackageFinished package <- earlier]
+  createDirectoryIfMissing True (stateRun paths)
+  withFile (stateEvents paths) AppendMode $ \events -> do
+    hSetEncoding events utf8
+    foldM_ (step events hidden complete) Map.empty (selectPackages selection corpus)
+    writeEvent events RunFinished
+  where
+    step events hidden complete finished package = do
+      let identity = corpusIdentity package
+          directory = stateRun paths </> "interfaces" </> T.unpack identity
+      done <-
+        if identity `Set.member` complete
+          then maybe Set.empty (Map.keysSet . packageDigestsModules) <$> readStamp (packageDigestsPath directory)
+          else do
+            -- An earlier process can have stopped in this package.
+            partial <- doesDirectoryExist directory
+            if partial then removeDirectoryRecursive directory else pure ()
+            createDirectoryIfMissing True directory
+            writeEvent events (PackageStarted identity)
+            modules <- measurePackage phase paths (writeEvent events) (Map.findWithDefault Set.empty identity hidden) finished directory package
+            writeEvent events (PackageFinished identity)
+            pure modules
+      let summary = package {corpusModules = []}
+      -- The names must not keep the interfaces of the package.
+      evaluate (rnf done)
+      pure $! Map.insert (corpusName package) (Finished summary directory done) finished
+
+readEvents :: FilePath -> IO [Event]
+readEvents path = do
+  exists <- doesFileExist path
+  if exists then mapMaybe parseEvent . T.lines <$> readText path else pure []
+
+writeEvent :: Handle -> Event -> IO ()
+writeEvent events event = TIO.hPutStr events (renderEvent event) >> hFlush events
+
+-- | The given packages and the packages below them, or all packages.
+selectPackages :: [Text] -> [CorpusPackage] -> [CorpusPackage]
+selectPackages [] corpus = corpus
+selectPackages names corpus = filter ((`Set.member` wanted) . corpusName) corpus
+  where
+    -- The dependencies of a package are before it.
+    wanted = foldr (\package found -> if corpusName package `Set.member` found then found <> Set.fromList (corpusDependencies package) else found) (Set.fromList names) corpus
+
+-- | Run the phase over one package. The result is the modules whose
+-- interfaces are on the disk.
+measurePackage :: Phase -> StatePaths -> (Event -> IO ()) -> Set Text -> Map Text Finished -> FilePath -> CorpusPackage -> IO (Set Text)
+measurePackage phase paths events hidden finished directory corpus = do
+  let resolvePackage = Package (corpusName corpus) (PackageId (corpusIdentity corpus))
+      problems = Set.fromList (mapMaybe problemModule (corpusProblems corpus))
+      -- The expansion of a splice runs code. The parser reads a splice, but
+      -- the later phases need its result.
+      spliced = Set.fromList [corpusModuleName modu | phase > PhaseParse, modu <- corpusModules corpus, corpusModuleSplices modu]
+      unavailable = Set.unions [hidden, problems, spliced]
+      (left, modules) = partitionModules unavailable (corpusModules corpus)
+      dependencies = [found | name <- corpusDependencies corpus, Just found <- [Map.lookup name finished]]
+      broken = any (any (not . isJust . problemModule) . corpusProblems . finishedPackage) dependencies
+      numbers = Map.fromList [(corpusModuleName modu, (corpusModuleBytes modu, corpusModuleTokens modu)) | modu <- corpusModules corpus]
+  forM_ (Map.toList (Map.fromListWith (+) ([(reasonOf hidden modu, 1) | modu <- left] <> [("not in the corpus", 1) | _ <- Set.toList problems]))) $ \(reason, count) ->
+    events (UnitSkipped (corpusIdentity corpus) count reason)
+  provider <- packageProvider corpus resolvePackage directory finished dependencies
+  let context =
+        PackageContext
+          { contextPhase = phase,
+            contextCorpus = corpus,
+            contextPackage = resolvePackage,
+            contextDirectory = directory,
+            contextProvider = provider,
+            contextPrimitive = primitiveOf resolvePackage dependencies,
+            contextEvents = events,
+            contextFailures = stateFailures paths,
+            contextUnavailable =
+              Set.unions
+                [ unavailable,
+                  Set.fromList [name | found <- dependencies, name <- corpusExposed (finishedPackage found), not (finishedHas finished found name)],
+                  Map.keysSet (Map.filter (not . originalHas finished) (externalReexports corpus))
+                ],
+            contextIncomplete = broken || not (null (corpusAbsent corpus)) || length dependencies /= length (corpusDependencies corpus),
+            contextNumbers = numbers
+          }
+  if phase == PhaseParse
+    then Set.empty <$ mapM_ (parseOnly context) modules
+    else do
+      loaded <- mapM (loadModule context) modules
+      let sources = [source | Just source <- loaded]
+          units = sourceModuleUnitsWithReexports (packageName resolvePackage) (corpusAliases corpus) sources
+      results <- foldM (measureUnit context) Map.empty units
+      let digests = Map.unions (map resultDigests (Map.elems results))
+      writeRecord (packageDigestsPath directory) (PackageDigests digests)
+      pure (Map.keysSet digests)
+  where
+    reasonOf known modu
+      | corpusModuleName modu `Set.member` known = "known failure"
+      | otherwise = "Template Haskell splice"
+    partitionModules bad = foldr (\modu (out, kept) -> if corpusModuleName modu `Set.member` bad then (modu : out, kept) else (out, modu : kept)) ([], [])
+
+-- | Whether the interface of an exposed module is on the disk. A reexport
+-- has its interface in the package that defines the module.
+finishedHas :: Map Text Finished -> Finished -> Text -> Bool
+finishedHas finished found name =
+  case Map.lookup name (corpusReexports (finishedPackage found)) of
+    Nothing -> name `Set.member` finishedModules found
+    Just original -> originalHas finished original
+
+-- | Whether the interface of the original module of a reexport is on the
+-- disk. The original has the unit id of its package.
+originalHas :: Map Text Finished -> (Text, Text) -> Bool
+originalHas finished (unit, original) =
+  any (\found -> corpusIdentity (finishedPackage found) == unit && original `Set.member` finishedModules found) (Map.lookup (T.dropEnd 1 (fst (T.breakOnEnd "-" unit))) finished)
+
+-- | The reexports of modules of other packages. The modules of the package
+-- see them.
+externalReexports :: CorpusPackage -> Map Text (Text, Text)
+externalReexports corpus = Map.filter ((/= corpusIdentity corpus) . fst) (corpusReexports corpus)
+
+-- | The unit id of the primitive package.
+primitiveOf :: Package -> [Finished] -> PackageId
+primitiveOf own dependencies
+  | packageName own == "aihc-prim" = packageId own
+  | otherwise =
+      case [PackageId (corpusIdentity (finishedPackage found)) | found <- dependencies, corpusName (finishedPackage found) == "aihc-prim"] of
+        identity : _ -> identity
+        [] -> PackageId "aihc-prim"
+
+-- | A provider with an empty cache. It reads the interfaces of the finished
+-- packages from the disk, and it keeps each interface while the package
+-- uses the provider.
+packageProvider :: CorpusPackage -> Package -> FilePath -> Map Text Finished -> [Finished] -> IO ModuleProvider
+packageProvider corpus resolvePackage directory finished dependencies = do
+  cache <- newProviderCache
+  let primitive = primitiveOf resolvePackage dependencies
+      locator :: PackageLocator
+      locator = Map.fromList [(PackageId (corpusIdentity (finishedPackage found)), StorePackage (finishedDirectory found)) | found <- Map.elems finished]
+      source found names =
+        ( Package (corpusName (finishedPackage found)) (PackageId (corpusIdentity (finishedPackage found))),
+          filter (finishedHas finished found) names,
+          corpusReexports (finishedPackage found),
+          StorePackage (finishedDirectory found)
+        )
+      quoteLibrary = [source found quoteLibraryModules | corpusQuoteLibraryBelow corpus, any corpusModuleQuotes (corpusModules corpus), Just found <- [Map.lookup "aihc-internal" finished]]
+      external = Map.filter (originalHas finished) (externalReexports corpus)
+  newModuleProvider
+    (Fc.factIndex (primKinds primitive) primitive)
+    cache
+    locator
+    ( [source found (corpusExposed (finishedPackage found)) | found <- dependencies]
+        <> quoteLibrary
+        <> [(resolvePackage, Map.keys external, external, StorePackage directory) | not (Map.null external)]
+    )
+
+-- | The clocks of one module group.
+newtype Clock = Clock (IORef UnitCost)
+
+newClock :: IO Clock
+newClock = Clock <$> newIORef mempty
+
+-- | Run an action, and add its CPU time to the cost of the module group.
+-- The action must make the values that it measures. The optimizer can
+-- evaluate a value from outside the action before the clock starts.
+charge :: Clock -> (Word64 -> UnitCost) -> IO value -> IO value
+charge (Clock cost) toCost action = do
+  started <- stageClockNSec
+  result <- try action
+  ended <- stageClockNSec
+  modifyIORef' cost (<> toCost (ended - started))
+  either (throwIO :: SomeException -> IO value) pure result
+{-# NOINLINE charge #-}
+
+parseCost, resolveCost, typecheckCost, readCost, writeCost :: Word64 -> UnitCost
+parseCost time = mempty {costParse = time}
+resolveCost time = mempty {costResolve = time}
+typecheckCost time = mempty {costTypecheck = time}
+readCost time = mempty {costRead = time}
+writeCost time = mempty {costWrite = time}
+
+-- | Why a module group stopped.
+data Stop = Stop !Phase !Text !Text
+
+-- | Run the phases of one module group. A failure goes to the file of the
+-- known failures at once, because the process can stop later.
+runUnit :: PackageContext -> Text -> [Text] -> (Clock -> (Phase -> IO ()) -> IO (Either Stop result)) -> IO (Maybe result)
+runUnit context label modules action = do
+  let identity = corpusIdentity (contextCorpus context)
+      count = length modules
+      sizes = [Map.findWithDefault (0, 0) name (contextNumbers context) | name <- modules]
+  clock@(Clock cost) <- newClock
+  current <- newIORef PhaseParse
+  let enter phase = do
+        writeIORef current phase
+        contextEvents context (UnitStarted phase identity label)
+  enter PhaseParse
+  outcome <- try (action clock enter)
+  spent <- readIORef cost
+  phase <- readIORef current
+  let failed (Stop stopPhase kind message) = do
+        appendFailure (contextFailures context) (Failure stopPhase identity modules kind message)
+        contextEvents context (UnitFailed identity label count spent)
+        pure Nothing
+  case outcome of
+    Right (Right result) -> do
+      contextEvents context (UnitFinished identity label count (sum (map fst sizes)) (sum (map snd sizes)) spent)
+      pure (Just result)
+    Right (Left stop) -> failed stop
+    Left failure
+      | Just asynchronous <- fromException failure -> throwIO (asynchronous :: SomeAsyncException)
+      | otherwise -> do
+          -- The message can also throw.
+          message <- try (evaluate (force (oneLine (T.pack (displayException (failure :: SomeException))))))
+          failed (Stop phase "exception" (either (\problem -> const "the message of the exception failed" (problem :: SomeException)) id message))
+
+-- | Parse a module and its boot file, and force their full trees.
+parseOnly :: PackageContext -> CorpusModule -> IO ()
+parseOnly context modu = do
+  text <- readText (corpusModuleText modu)
+  _ <- evaluate text
+  boot <- forM (corpusModuleBoot modu) $ \(path, extensions) -> (,) extensions <$> (readText path >>= evaluate)
+  void . runUnit context (corpusModuleName modu) [corpusModuleName modu] $ \clock _ ->
+    charge clock parseCost $ do
+      errors <- forM ((corpusModuleFile modu, (corpusModuleExtensions modu, text)) : [(bootFileName modu, found) | found <- maybeToList boot]) $ \(file, (extensions, source)) -> snd <$> parseAll file extensions source
+      parseOutcome (concat errors)
+
+-- | The name of the boot file of a module for the messages.
+bootFileName :: CorpusModule -> FilePath
+bootFileName modu = replaceExtension file (if takeExtension file == ".lhs" then "lhs-boot" else "hs-boot")
+  where
+    file = corpusModuleFile modu
+
+-- | Parse a text, and force its full tree.
+parseAll :: FilePath -> [Extension] -> Text -> IO (Module, [(SourceSpan, Text)])
+parseAll file extensions text = do
+  let (_, errors, _, tree) = parseInterfaceSourceWithErrors file extensions text
+  evaluate (rnf tree)
+  pure (tree, errors)
+
+parseOutcome :: [(SourceSpan, Text)] -> IO (Either Stop ())
+parseOutcome errors = do
+  _ <- evaluate (length errors)
+  pure $ case errors of
+    [] -> Right ()
+    (_, message) : _ -> Left (Stop PhaseParse "error" message)
+
+-- | Read the imports of a module. The load of the module parses it.
+loadModule :: PackageContext -> CorpusModule -> IO (Maybe SourceModule)
+loadModule context modu = do
+  text <- readText (corpusModuleText modu)
+  boot <- forM (corpusModuleBoot modu) $ \(path, extensions) -> (,) extensions <$> readText path
+  result <- try . evaluate $ importsOf file (corpusModuleExtensions modu) text
+  case result of
+    Left failure
+      | Just asynchronous <- fromException failure -> throwIO (asynchronous :: SomeAsyncException)
+      | otherwise -> Nothing <$ report (T.pack (displayException (failure :: SomeException)))
+    Right imports -> do
+      let quoted = if corpusModuleQuotes modu then quoteImports else []
+      Just
+        <$> evaluate
+          SourceModule
+            { sourceModulePath = corpusModuleText modu,
+              sourceModuleFileName = file,
+              sourceModuleSize = corpusModuleBytes modu,
+              sourceModuleParseNs = 0,
+              sourceModuleTextSize = corpusModuleBytes modu,
+              sourceModuleTokens = corpusModuleTokens modu,
+              sourceModuleHash = "",
+              sourceModuleLoad = do
+                tree <- parsed file (corpusModuleExtensions modu) text
+                pure (tree {moduleImports = moduleImports tree <> quoted}, sourceOf file (corpusModuleExtensions modu) text),
+              sourceModuleName = corpusModuleName modu,
+              sourceModuleDirectory = moduleNameDirectory (corpusModuleName modu),
+              sourceModuleImports = nub (importPairs imports <> importPairs quoted),
+              sourceModuleSourceImports = sourceImports imports,
+              sourceModuleBoot = bootOf <$> boot,
+              sourceModuleImportedBoots = [],
+              sourceModuleExtensions = corpusModuleExtensions modu,
+              sourceModuleIgnoreAsserts = Nothing,
+              sourceModuleWarningOptions = [],
+              sourceModuleParseDiagnostics = [],
+              sourceModuleParserWarnings = [],
+              sourceModuleDocs = \_ _ -> emptyModuleDocs,
+              sourceModuleSpliceRequest = Nothing
+            }
+  where
+    file = corpusModuleFile modu
+    bootFile = bootFileName modu
+    parsed path extensions text = do
+      (tree, errors) <- parseAll path extensions text
+      parseOutcome errors >>= either (\(Stop _ _ message) -> ioError (userError (T.unpack message))) pure
+      pure tree
+    sourceOf path extensions = mkModuleSource (interfaceParserConfig path extensions)
+    importPairs imports = [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- imports]
+    sourceImports imports = [importDeclModule importDecl | importDecl <- imports, isJust (importDeclSourcePragma importDecl)]
+    bootOf (extensions, text) =
+      let imports = importsOf bootFile extensions text
+       in SourceBoot
+            { sourceBootModuleName = corpusModuleName modu,
+              sourceBootFileName = bootFile,
+              sourceBootHash = "",
+              sourceBootImports = importPairs imports <> [(Nothing, "Prelude") | ImplicitPrelude `elem` extensions],
+              sourceBootSourceImports = sourceImports imports,
+              sourceBootExtensions = extensions,
+              sourceBootLoad = do
+                tree <- parsed bootFile extensions text
+                pure (tree, sourceOf bootFile extensions text)
+            }
+    report message = do
+      let identity = corpusIdentity (contextCorpus context)
+      appendFailure (contextFailures context) (Failure PhaseParse identity [corpusModuleName modu] "error" message)
+      contextEvents context (UnitFailed identity (corpusModuleName modu) 1 mempty)
+    importsOf path extensions text =
+      let ((_, imports), _, _, _) = parseInterfaceSourceWithErrors path extensions text
+       in force imports
+
+-- | Resolve, and perhaps type check, one module group. The map has the
+-- groups that the package completed.
+measureUnit :: PackageContext -> Map UnitId UnitResult -> SourceUnit -> IO (Map UnitId UnitResult)
+measureUnit context done unit
+  | blocked = do
+      contextEvents context (UnitSkipped (corpusIdentity corpus) (length sources) "blocked by a failure below")
+      pure done
+  | otherwise = do
+      result <- runUnit context (unitLabel unit) unitNames $ \clock enter -> do
+        resolved <- resolveStep context clock enter below unit
+        case resolved of
+          Left stop -> pure (Left stop)
+          Right (exports, tree)
+            | contextPhase context == PhaseResolve ->
+                pure (Right (UnitResult unit exports Nothing (Map.fromList [(name, digestsFor unit) | name <- unitNames])))
+            | otherwise -> do
+                enter PhaseTypecheck
+                fmap (\facts -> UnitResult unit exports (Just facts) (Map.fromList [(name, digestsFor unit) | name <- unitNames])) <$> typecheckStep context clock below unit exports tree
+      pure (maybe done (\found -> Map.insert (sourceUnitId unit) found done) result)
+  where
+    corpus = contextCorpus context
+    sources = sourceUnitSources unit
+    unitNames = map sourceModuleName sources
+    below = [found | dependency <- sourceUnitDependencies unit, Just found <- [Map.lookup dependency done]]
+    imported = nub (concatMap sourceDependencies sources)
+    localNames = Set.fromList (concatMap (sourceLocalDependencyNames (packageName (contextPackage context))) sources)
+    provided (qualifier, name) =
+      name `elem` unitNames
+        || name `Set.member` localModules
+        || any (\package -> maybe True (`elem` ["this", packageName package]) qualifier) (providerPackagesOf (contextProvider context) name)
+    -- An alias has an interface when its original module has one.
+    providedAlias (qualifier, name) = maybe False (\original -> provided (qualifier, original) || original `Set.member` localModules) (Map.lookup name (corpusAliases corpus))
+    localModules = Set.fromList (concatMap (map sourceModuleName . sourceUnitSources . resultUnit) (Map.elems done)) `Set.intersection` originalNames
+    originalNames = Set.map originalOf localNames
+    originalOf name = Map.findWithDefault name name (corpusAliases corpus)
+    -- A module with no interface blocks the group. An import of a module
+    -- that no package has is an error of the group, and the resolver
+    -- reports it.
+    blocked =
+      length below /= length (sourceUnitDependencies unit)
+        || or [originalOf name `Set.member` contextUnavailable context || contextIncomplete context | dependency@(_, name) <- imported, not (provided dependency), not (providedAlias dependency)]
+
+digestsFor :: SourceUnit -> ModuleDigests
+digestsFor unit =
+  -- Nothing compares the digests, because each run makes all interfaces.
+  ModuleDigests "" (TypeDigests "" "") (unitFactsPath unit)
+
+-- | The imports of a module group with the modules that the compiler uses
+-- itself.
+unitDependencies :: SourceUnit -> [(Maybe Text, Text)]
+unitDependencies unit = nub (concatMap sourceDependencies (sourceUnitSources unit) <> map (Nothing,) wiredInterfaceModules)
+
+resolveStep :: PackageContext -> Clock -> (Phase -> IO ()) -> [UnitResult] -> SourceUnit -> IO (Either Stop (ModuleExports, ResolvedUnit))
+resolveStep context clock enter below unit = do
+  packageModules <- charge clock parseCost $ do
+    found <- takePackageModuleUnits package sources
+    evaluate (length found)
+    pure found
+  bootUnits <- charge clock parseCost (takeUnitBootUnits package sources)
+  enter PhaseResolve
+  external <- charge clock readCost $ do
+    found <- externalResolvedFacts provider package unitNames (unitDependencies unit)
+    forM_ found (evaluate . resolvedModuleScope . snd)
+    pure found
+  (exports, outcome) <- charge clock resolveCost $ do
+    let dependencyExports = moduleExportsWithOrigins [(key, providerModuleOrigin provider key) | (key, _) <- external] $ moduleExportsFromList [(key, resolvedModuleScope facts) | (key, facts) <- external]
+        available = aliasedExports package aliases (mconcat (map resultExports below) <> dependencyExports)
+        prepared = preparePackageUnit package aliases available bootUnits packageModules
+        exports = preparedOwnExports prepared
+        outcome = resolveUnitQuotes Nothing (preparedBuiltins package builtinFunctionModules prepared) prepared
+    evaluate (rnf exports)
+    -- The resolver is lazy. The names in the bodies belong to its time.
+    evaluate (either (const ()) (\resolved -> rnf (map resolvedModuleSyntax (resolvedModules resolved <> resolvedBoots resolved))) outcome)
+    evaluate (either (length . failureErrors) (const 0) outcome)
+    pure (exports, outcome)
+  case outcome of
+    Left failure -> pure (Left (Stop PhaseResolve "error" (maybe "name resolution failed" resolveMessage (firstOf (failureErrors failure)))))
+    Right resolved -> do
+      charge clock writeCost . forM_ sources $ \source ->
+        writeArtifact (const (pure ())) exports package (contextDirectory context </> sourceModuleDirectory source </> "resolve.cbor") source
+      pure (Right (exports, resolved))
+  where
+    package = contextPackage context
+    provider = contextProvider context
+    aliases = corpusAliases (contextCorpus context)
+    sources = sourceUnitSources unit
+    unitNames = map sourceModuleName sources
+    resolveMessage (Located at problem) = located' at <> T.pack (resolveErrorMessage problem) <> " " <> resolveErrorName problem
+
+firstOf :: [value] -> Maybe value
+firstOf values = case values of
+  [] -> Nothing
+  first : _ -> Just first
+
+located' :: Maybe SourceLocation -> Text
+located' at = maybe "" (\place -> locationSourceName place <> ":" <> T.pack (show (locationStartLine place)) <> ": ") at
+
+-- | Type check a module group as an install does. See
+-- 'Aihc.Cli.Install.checkTypeUnit'.
+typecheckStep :: PackageContext -> Clock -> [UnitResult] -> SourceUnit -> ModuleExports -> ResolvedUnit -> IO (Either Stop UnitFacts)
+typecheckStep context clock below unit exports resolved = do
+  external <- charge clock readCost (externalTypedFacts provider package unitNames dependencies)
+  instances <- charge clock readCost (completeInstanceFacts provider topFacts external)
+  let importedInstances = maybe emptyTcInterface id instances
+      instanceProviders = Set.unions (map unitFactsInstanceProviders topFacts <> [typedModuleInstanceProviders facts | (_, facts) <- external])
+      reaches = importedModuleReaches (corpusAliases (contextCorpus context)) package unitNames dependencies belowFacts external
+      inheritedBoots = Map.withoutKeys (Map.unions (map unitFactsBootFacts belowFacts)) (Set.fromList ownOrigins)
+  (errors, interface, bootFacts) <- charge clock typecheckCost $ do
+    let importedFacts = factEnvFromModules (Map.map moduleFactsInterface (reachModules reaches)) importedInstances
+        factsBelow = factEnvWithBoots inheritedBoots importedFacts
+        (bootDiagnostics, bootFacts) = typecheckImportedBoots config factsBelow resolved
+        (checkedModules, interface) = typecheckModuleSccWithFacts config (factEnvWithBoots bootFacts factsBelow) resolved
+        errors = [diagnostic | diagnostic@(Located _ found) <- bootDiagnostics <> concatMap tcModuleLocatedDiagnostics checkedModules, diagSeverity found == TcError]
+    evaluate (length errors)
+    evaluate (rnf interface)
+    pure (errors, interface, bootFacts)
+  case errors of
+    Located at diagnostic : _ -> pure (Left (Stop PhaseTypecheck "error" (located' at <> T.pack (renderTypeErrorKind (diagKind diagnostic)))))
+    [] -> charge clock writeCost $ do
+      let base = unitUniqueBase package unitNames
+          -- A package with no splices does not name a private value of a
+          -- module below, thus only the public facts go to the disk.
+          PublishedInterface public _ = publishTcInterface base (isPrivateValue package unitNames exports interface) interface
+          (ownInterfaces, foreignFacts) = partitionTcInterfaceByModule (packageId package) unitNames public
+          ownInstances = mergeTcInterfaces TrustMergedFacts [tcInterfaceInstanceFacts public, foreignFacts]
+          unitTypes = [Map.findWithDefault emptyTcInterface name ownInterfaces | name <- unitNames]
+          providers = Set.union (interfaceInstanceProviders ownInstances) instanceProviders
+          origins = Set.toAscList (Set.fromList [(origin, name) | (name, origin) <- map reachOrigin reaches])
+          bootNames = [name | (name, _) <- Map.keys bootFacts, name `notElem` unitNames]
+          factsFile = contextDirectory context </> unitFactsPath unit
+          own = [((name, packageId package), moduleFacts types) | (name, types) <- zip unitNames unitTypes]
+      zipWithM_ (writeTypeArtifact base (\source -> contextDirectory context </> sourceModuleDirectory source </> "type.cbor") origins bootNames unitNames) sources unitTypes
+      createDirectoryIfMissing True (takeDirectory factsFile)
+      BL.writeFile factsFile (fst (encodeTypeArtifactParts (TypeArtifact "$unit" (Map.fromList [(name, Set.toAscList providers) | name <- unitNames]) [] [] [] base ownInstances)))
+      Right
+        <$> evaluate
+          UnitFacts
+            { unitFactsTypes = ownModules package (Map.fromList (zip unitNames unitTypes)),
+              unitFactsReach = ownModules package (Map.fromList [(name, moduleReach (name, packageId package) own reaches) | name <- unitNames]),
+              unitFactsOwnInstanceInterface = ownInstances,
+              unitFactsInstanceInterface = Just (mergeTcInterfaces TrustMergedFacts [importedInstances, ownInstances]),
+              unitFactsInstanceProviders = providers,
+              unitFactsBootFacts = Map.union (Map.withoutKeys bootFacts (Set.fromList ownOrigins)) inheritedBoots
+            }
+  where
+    package = contextPackage context
+    provider = contextProvider context
+    primitive = contextPrimitive context
+    config = primTcConfig primitive
+    sources = sourceUnitSources unit
+    unitNames = map sourceModuleName sources
+    ownOrigins = map (,packageId package) unitNames
+    dependencies = unitDependencies unit
+    belowFacts = mapMaybe resultFacts below
+    belowOthers = IntSet.unions (map (sourceUnitBelow . resultUnit) below)
+    topFacts = [facts | result <- below, let UnitId identifier = sourceUnitId (resultUnit result), not (identifier `IntSet.member` belowOthers), Just facts <- [resultFacts result]]
+    moduleFacts :: TcInterface -> ModuleFacts
+    moduleFacts types = ModuleFacts types (Fc.factIndex (primKinds primitive) primitive types)

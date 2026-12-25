@@ -1,0 +1,75 @@
+extensions:
+  - GADTs
+  - PolyKinds
+  - RankNTypes
+modules:
+  - |
+    {-# LANGUAGE GADTs, PolyKinds, RankNTypes #-}
+    module Test where
+    import GHC.Types (Type)
+    data R (a :: k) where
+      App :: forall k1 k2 (f :: k1 -> k2) (a :: k1). R f -> R a -> R (f a)
+    data Same (a :: k1) (b :: k2) where
+      Same :: Same a a
+    data E a = E a
+    s :: (R g -> R h -> Same g h) -> R a -> R E -> a -> ()
+    s _ _ _ _ = ()
+    t :: forall a b. (forall k1 k2 (g :: k1) (h :: k2). R g -> R h -> Same g h) -> R a -> R E -> R (E b) -> E b -> a -> a
+    t eq r e r2 y x = case r of
+      App g g2 -> case eq g e of
+        Same -> case r2 of
+          App _ h2 -> case eq g2 h2 of
+            Same -> y
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Tuple
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [2.c()] 2.tUnit :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    2.c() :: tUnit;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tR (k : sType) (a : k) :: sType {
+    pub 1.cApp :: ∀(k : sType) (a : k) (k1 : sType) (f : k1 → k) (a{1} : k1). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (a ~ f a{1}) (tR (k1 → k) f → tR k1 a{1} → tR k a)
+  }
+
+  pub type 1.tSame (k1 : sType) (k2 : sType) (a : k1) (b : k2) :: sType {
+    pub 1.cSame :: ∀(k1 : sType) (a : k1) (k2 : sType) (b : k2). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (k2 ~ k1) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (b ~ a) (tSame k1 k2 a b))
+  }
+
+  pub type 1.tE (a : sType) :: sType {
+    pub 1.cE :: ∀(a : sType). a → tE a
+  }
+
+  pub val 1.vs :: ∀(k0 : sType) (k1 : sType) (g : k0) (h : k1) (a : sType). (tR k0 g → tR k1 h → tSame k0 k1 g h) → tR sType a → tR (sType → sType) tE → a → tUnit
+    = Λ(k0 : sType) (k1 : sType) (g : k0) (h : k1) (a : sType). λ(unused x : tR k0 g → tR k1 h → tSame k0 k1 g h)
+    (unused y : tR sType a) (unused z : tR (sType → sType) tE) (unused x1 : a).
+      c()
+
+  pub val 1.vt :: ∀(a : sType) (b : sType). (∀(k1 : sType) (k2 : sType) (g : k1) (h : k2). tR k1 g → tR k2 h → tSame k1 k2 g h) → tR sType a → tR (sType → sType) tE → tR sType (tE b) → tE b → a → a
+    = Λ(a : sType) (b : sType). λ(x : ∀(k1 : sType) (k2 : sType) (g : k1) (h : k2). tR k1 g → tR k2 h → tSame k1 k2 g h)
+    (y : tR sType a) (z : tR (sType → sType) tE) (x1 : tR sType (tE b)) (x2 : tE b) (unused x3 : a).
+      let! cApp @(k1 : sType) @(f : k1 → sType) @(a{1} : k1) ($co : a ~ f a{1}) (g : tR (k1 → sType) f) (g2 : tR k1 a{1}) =
+        y;
+      let! cSame (unused $co{1} : (sType → sType) ~ (k1 → sType)) ($co{2} : tE ~ f) =
+        x @(k1 → sType) @(sType → sType) @f @tE g z;
+      let! cApp @(k1{1} : sType) @(f{1} : k1{1} → sType) @(a{2} : k1{1}) ($co{3} : tE b ~ f{1} a{2}) (unused _pat : tR (k1{1} → sType) f{1}) (h2 : tR k1{1} a{2}) =
+        x1;
+      let! cSame (unused $co{4} : k1{1} ~ k1) ($co{5} : a{2} ~ a{1}) = x @k1 @k1{1} @a{1} @a{2} g2 h2;
+      x2 ▷ trans (trans ($co{3}) (sym (app-co (trans (sym ($co{2})) (left-co ($co{3}))) (sym ($co{5}))))) (sym ($co))
+status: pass
+reason: 'A match on two applications gives the equality of the kinds of their parts, and a kind coercion proves it. Before the fix, hindent did not build.'

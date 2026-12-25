@@ -619,6 +619,7 @@ coercion =
       CoNth <$> (keyword "nth-co" *> int) <*> parens coercion,
       CoLeft <$> (keyword "left-co" *> parens coercion),
       CoRight <$> (keyword "right-co" *> parens coercion),
+      CoKind <$> (keyword "kind-co" *> parens coercion),
       CoFun <$> (keyword "fun-co" *> parens coercion) <*> parens coercion,
       CoForAll <$> (keyword "forall-co" *> openPiBinder) <*> parens coercion,
       CoTyConApp <$> (keyword "tycon-co" *> topReference) <*> MP.many (parens coercion),

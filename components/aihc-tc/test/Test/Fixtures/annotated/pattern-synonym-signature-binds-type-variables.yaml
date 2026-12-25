@@ -1,0 +1,50 @@
+extensions:
+  - PatternSynonyms
+  - ScopedTypeVariables
+  - TypeApplications
+  - ViewPatterns
+modules:
+  - |
+    {-# LANGUAGE PatternSynonyms, ScopedTypeVariables, TypeApplications, ViewPatterns #-}
+    module Test where
+    data Proxy a = Proxy
+    data Maybe a = Nothing | Just a
+    class C a where
+      convert :: Proxy b -> b -> Maybe a
+    pattern P :: forall a b. C a => a -> b
+    pattern P x <- (convert (Proxy :: Proxy b) -> Just x)
+    pattern Q :: forall a. a -> Maybe a
+    pattern Q x <- Just x where
+      Q x = Just (x :: a)
+annotated:
+  - |-
+    {-# LANGUAGE PatternSynonyms, ScopedTypeVariables, TypeApplications, ViewPatterns #-}
+    module Test where
+    data Proxy a = Proxy
+         │         └─ type: ∀ a. Proxy a
+         └─ type: Type → Type
+    data Maybe a = Nothing | Just a
+         │         │         └─ type: ∀ a. a → Maybe a
+         │         └─ type: ∀ a. Maybe a
+         └─ type: Type → Type
+    class C a where
+    └─ class methods: convert ∷ ∀ a b. (C a) ⇒ Proxy b → b → Maybe a
+      convert :: Proxy b -> b -> Maybe a
+    pattern P :: forall a b. C a => a -> b
+    pattern P x <- (convert (Proxy :: Proxy b) -> Just x)
+    │               ││        │                    │    └─ type: a
+    │               ││        │                    └─ type: Maybe a
+    │               ││        └─ type: Proxy b; type-args: b
+    │               └─ type: b
+    │               └─ type: Proxy b → b → Maybe a; type-args: a, b; evidence: given C a
+    └─ type: ∀ a b. (C a) ⇒ a → b
+    pattern Q :: forall a. a -> Maybe a
+    pattern Q x <- Just x where
+    │              │    └─ type: a
+    │              └─ type: Maybe a
+    └─ type: ∀ a. a → Maybe a
+      Q x = Just (x :: a)
+        │   └─ type: a → Maybe a; type-args: a
+        └─ type: a
+status: pass
+reason: the explicit forall of a pattern synonym signature binds its variables in the pattern and in the builder

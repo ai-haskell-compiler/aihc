@@ -1,0 +1,82 @@
+extensions: []
+modules:
+- |
+  module Test (P (..), I (..), test) where
+
+  data I = I
+
+  data P = P !(I, I)
+
+  class N a where
+    keep :: a -> a
+    other :: a -> a
+
+  instance N I where
+    keep x = x
+    other x = x
+
+  test :: (I -> I) -> (I -> ((I, I) -> I) -> I) -> ((I, I) -> I -> I) -> P -> I
+  test step call both (P r) = call (case r of (p, b) -> step (keep b)) (\p -> case p of (a, _) -> both r a)
+passes:
+- inline: shrink
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Tuple
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    constructors [2.c(,)] 2.tTuple2 :: ∀(a1 : sType) (a2 : sType). sType;
+    3.sType :: sType;
+    2.c(,) :: ∀(a1 : sType) (a2 : sType). a1 → a2 → tTuple2 a1 a2;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tI :: sType {
+    pub 1.cI :: tI
+  }
+
+  pub type 1.tP :: sType {
+    pub strict [0] 1.cP :: tTuple2 tI tI → tP
+  }
+
+  type 1.t$Dict$N (a : sType) :: sType {
+    1.c$Dict$N :: ∀(a : sType). (a → a) → (a → a) → t$Dict$N a
+  }
+
+  pub val 1.v$WP :: tTuple2 tI tI → tP
+    = λ(_strict_field : tTuple2 tI tI).
+      let! _ = _strict_field;
+      cP _strict_field
+
+  pub val 1.v$fNI :: t$Dict$N tI
+    = c$Dict$N @tI v$fNI$ckeep v$fNI$cother
+
+  val 1.v$fNI$ckeep :: tI → tI
+    = λ(x : tI).
+      x
+
+  val 1.v$fNI$cother :: tI → tI
+    = λ(x : tI).
+      x
+
+  pub val 1.vtest :: (tI → tI) → (tI → (tTuple2 tI tI → tI) → tI) → (tTuple2 tI tI → tI → tI) → tP → tI
+    = λ(x : tI → tI) (y : tI → (tTuple2 tI tI → tI) → tI) (z : tTuple2 tI tI → tI → tI) (x1 : tP).
+      let! cP (r : tTuple2 tI tI) = x1;
+      let! c(,) (unused p : tI) (b : tI) = r;
+      y (x b) (λ(p{1} : tTuple2 tI tI).
+        let! c(,) (a : tI) (unused _pat : tI) = p{1};
+        z r a)
+status: pass
+reason: >-
+  The parameter p of the lambda and the field p of r have the same name.
+  The first round of the pass moves the case of r around the call. The
+  second round simplifies the lambda inside that case. The body of the
+  lambda must not read its parameter as the field of r.

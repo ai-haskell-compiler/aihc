@@ -187,6 +187,7 @@ extern const AihcInfo aihc_frozen_array_info;
 
 static const AihcInfo aihc_compact_info = {
     .object_kind = AIHC_OBJECT_NODE,
+    .constructor_index = AIHC_INFO_NO_CONSTRUCTOR_INDEX,
     .field_count = (sizeof(AihcCompact) - sizeof(AihcSlot)) / sizeof(AihcSlot),
 };
 
@@ -3467,7 +3468,7 @@ static void aihc_trace(AihcGcContext *context) {
     if (context->collected == 2 && aihc_srt_worklist.count != 0) {
       const AihcSrt *srt = aihc_srt_worklist.items[--aihc_srt_worklist.count];
       for (uintptr_t index = 0; index < srt->object_count; ++index) {
-        aihc_mark_static(context->work, (AihcValue *)srt->entries[index]);
+        aihc_mark_static(context->work, aihc_untag(srt->entries[index]));
       }
       for (uintptr_t index = 0; index < srt->child_count; ++index) {
         aihc_walk_srt((const AihcSrt *)srt->entries[srt->object_count + index]);
@@ -5563,7 +5564,7 @@ static void aihc_mark_slice_work(AihcCapability *capability, uint64_t budget) {
     if (aihc_srt_worklist.count != 0) {
       const AihcSrt *srt = aihc_srt_worklist.items[--aihc_srt_worklist.count];
       for (uintptr_t index = 0; index < srt->object_count; ++index) {
-        aihc_mark_old(capability, (AihcValue *)srt->entries[index]);
+        aihc_mark_old(capability, aihc_untag(srt->entries[index]));
       }
       for (uintptr_t index = 0; index < srt->child_count; ++index) {
         aihc_walk_srt((const AihcSrt *)srt->entries[srt->object_count + index]);
@@ -8862,7 +8863,26 @@ static void aihc_verify_value(AihcValue *value) {
 
 static AihcSlot aihc_verify_slot(AihcSlot slot, void *context) {
   (void)context;
-  aihc_verify_value(aihc_untag(slot));
+  AihcValue *value = aihc_untag(slot);
+  aihc_verify_value(value);
+#if defined(AIHC_POINTER_TAGS)
+  /* Compiled code selects a case and a field offset from the tag. Thus a
+     pointer with a wrong tag can give a wrong result with no crash. A replay
+     closure is a record of the runtime, and only the runtime names it. */
+  if (value != NULL) {
+    const AihcInfo *info = aihc_value_info_table(value);
+    if (info->object_kind == AIHC_OBJECT_CLOSURE &&
+        info->frame_kind == AIHC_FRAME_NONE && info->remaining_arity == 0) {
+      aihc_verify_fail("verifier: a function closure wants no argument", value);
+    }
+    unsigned expected = info->srt == &aihc_replay_srt ? 0 : aihc_info_tag(info);
+    if (aihc_tag_of(slot) != expected) {
+      fprintf(stderr, "aihc verifier: tag %u, expected tag %u, kind %d\n",
+              aihc_tag_of(slot), expected, (int)info->object_kind);
+      aihc_verify_fail("verifier: a pointer has the wrong tag", value);
+    }
+  }
+#endif
   return slot;
 }
 
@@ -8900,8 +8920,8 @@ static void aihc_verify_scan(AihcValue *object) {
         aihc_fail("verifier: a live weak object has no key");
       }
       aihc_verify_value(weak->key);
-      aihc_verify_value(aihc_untag(weak->value));
-      aihc_verify_value(aihc_untag(weak->finalizer));
+      aihc_verify_slot(weak->value, NULL);
+      aihc_verify_slot(weak->finalizer, NULL);
       aihc_verify_value(aihc_untag(weak->foreign_finalizers));
       aihc_verify_parent = object;
     }
@@ -9130,7 +9150,7 @@ static void aihc_gc_verify(AihcCapability *capability, uint64_t root_count,
       /* A static reference table belongs to no local heap. */
       aihc_verify_parent_owner = -1;
       for (uintptr_t index = 0; index < table_entry->object_count; ++index) {
-        aihc_verify_value((AihcValue *)table_entry->entries[index]);
+        aihc_verify_value(aihc_untag(table_entry->entries[index]));
       }
       for (uintptr_t index = 0; index < table_entry->child_count; ++index) {
         aihc_verify_srt((const AihcSrt *)table_entry

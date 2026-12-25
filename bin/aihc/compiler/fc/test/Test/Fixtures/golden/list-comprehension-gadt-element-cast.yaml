@@ -1,0 +1,77 @@
+extensions:
+  - GADTs
+modules:
+  - |
+    {-# LANGUAGE GADTs #-}
+    module Test where
+    data Rep a where
+      RU :: Rep ()
+    data E a = E a
+    f :: Rep a -> E a -> [E a]
+    f r e = g r e
+      where
+        g :: Rep b -> E b -> [E b]
+        g RU x = [y | y <- [x], z <- [k y]]
+        k :: E () -> E ()
+        k x = x
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Tuple
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [2.c()] 2.tUnit :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    3.c: :: ∀(a : sType). a → t[] a → t[] a;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tRep (a : sType) :: sType {
+    pub 1.cRU :: ∀(a : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (a ~ tUnit) (tRep a)
+  }
+
+  pub type 1.tE (a : sType) :: sType {
+    pub 1.cE :: ∀(a : sType). a → tE a
+  }
+
+  pub val 1.vf :: ∀(a : sType). tRep a → tE a → t[] (tE a)
+    = Λ(a : sType). λ(x : tRep a) (y : tE a).
+      let k : tE tUnit → tE tUnit =
+        λ(x{1} : tE tUnit).
+          x{1};
+      (Λ(b : sType). λ(x{1} : tRep b) (y{1} : tE b).
+        let! cRU ($co : b ~ tUnit) = x{1};
+        (rec {
+          _list_comp : t[] (tE tUnit) → t[] (tE tUnit) =
+            λ(_list_comp_list : t[] (tE tUnit)).
+              case _list_comp_list of {
+                c[] →
+                  c[] @(tE tUnit);
+                c: (y{2} : tE tUnit) (_list_comp_tail : t[] (tE tUnit)) →
+                  rec {
+                    _list_comp{1} : t[] (tE tUnit) → t[] (tE tUnit) =
+                      λ(_list_comp_list{1} : t[] (tE tUnit)).
+                        case _list_comp_list{1} of {
+                          c[] →
+                            _list_comp _list_comp_tail;
+                          c: (unused z : tE tUnit) (_list_comp_tail{1} : t[] (tE tUnit)) →
+                            c: @(tE tUnit) y{2} (_list_comp{1} _list_comp_tail{1})
+                        }
+                  } in
+                  _list_comp{1} (c: @(tE tUnit) (k y{2}) (c[] @(tE tUnit)))
+              }
+        } in
+        _list_comp (c: @(tE tUnit) (y{1} ▷ tycon-co tE ($co)) (c[] @(tE tUnit)))) ▷ sym (tycon-co t[] (tycon-co tE ($co)))) @a x y
+status: pass
+reason: 'An element of a list that has its type from an inferred position gets a cast to the element type. Before the fix, dataframe-learn did not build.'

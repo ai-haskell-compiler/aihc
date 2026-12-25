@@ -712,7 +712,7 @@ lintAlt env scrutType expected alt =
           -- universal can share its name with an existential of the
           -- declaration; substituting in two passes would capture it.
           (envEx, substitution) <- foldM (bindExistential name) (env, universals) (zip existentials (altTypeBinders alt))
-          envFields <- foldM (bindField name) envEx (zip (map (substTypes substitution) fields) (altBinders alt))
+          envFields <- foldM (bindField name) envEx (zip3 (map (isKindEvidence constructorType) fields) (map (substTypes substitution) fields) (altBinders alt))
           let strict = Map.findWithDefault [] name (teConStrictFields env)
               strictBinders = [binderName binder | (position, binder) <- zip [0 ..] (altBinders alt), position `elem` strict]
               -- The scrutinee is a known application of this
@@ -755,10 +755,34 @@ evaluatedVariable scrutinee =
 matchLiteralAlternative :: TypeEnv -> Type -> Literal -> Either LintError ()
 matchLiteralAlternative = checkLiteral
 
-bindField :: Name -> TypeEnv -> (Type, Binder) -> Either LintError TypeEnv
-bindField constructorName env (expected, binder) = do
+-- | Whether a field of a constructor is the equality of two kinds. The field
+-- @k1 ~ k2@ of @HRefl :: forall k1 k2 (a :: k1) (b :: k2). (k1 ~ k2, a ~ b)
+-- => a :~~: b@ is an example.
+isKindEvidence :: Type -> Type -> Bool
+isKindEvidence constructorType field =
+  case field of
+    TyEq left right -> any isKindVariable [left, right]
+    _ -> False
+  where
+    isKindVariable ty =
+      case ty of
+        TyVar name -> any (typeUsesName name) (binderKinds constructorType)
+        _ -> False
+    binderKinds ty =
+      case ty of
+        TyForAll binder body -> binderType binder : binderKinds body
+        _ -> []
+
+bindField :: Name -> TypeEnv -> (Bool, Type, Binder) -> Either LintError TypeEnv
+bindField constructorName env (kindEvidence, expected, binder) = do
   env' <- bindLocal env binder
-  unless (typesEqual env expected (binderType binder)) (Left (TypeMismatch ("case alternative binder for " <> show constructorName) expected (binderType binder)))
+  -- The kind arguments of a type need no cast under a given kind equality.
+  -- See 'kindsEqual'. Thus the evidence for the kinds needs none.
+  let sameField =
+        case (expected, binderType binder) of
+          (TyEq left right, TyEq left' right') | kindEvidence -> kindsEqual env left left' && kindsEqual env right right'
+          (_, actual) -> typesEqual env expected actual
+  unless sameField (Left (TypeMismatch ("case alternative binder for " <> show constructorName) expected (binderType binder)))
   Right env'
 
 bindExistential :: Name -> (TypeEnv, Map Name Type) -> (Binder, Binder) -> Either LintError (TypeEnv, Map Name Type)
@@ -845,6 +869,7 @@ lintNominalCoercion env proof =
     CoNth _ inner -> lintNominalCoercion env inner
     CoLeft inner -> lintNominalCoercion env inner
     CoRight inner -> lintNominalCoercion env inner
+    CoKind inner -> lintNominalCoercion env inner
     CoFun domain range -> lintNominalCoercion env domain >> lintNominalCoercion env range
     CoForAll binder body -> do
       binderEnv <- bindLocal env binder
@@ -856,18 +881,14 @@ lintNominalCoercion env proof =
         _ -> Left (LintFailure "equality evidence requires a nominal axiom")
 
 -- | The function parts and the argument parts of a nominal application
--- equality. The two arguments must have one kind: otherwise @f a ~ g b@
--- does not prove @f ~ g@.
+-- equality. The parts can have different kinds: from @f a ~ g b@, a nominal
+-- equality proves @f ~ g@ and @a ~ b@, and 'CoKind' then proves that their
+-- kinds are equal.
 lintApplicationProjection :: TypeEnv -> Coercion -> Either LintError ((Type, Type), (Type, Type))
 lintApplicationProjection env proof = do
   lintNominalCoercion env proof
   endpoints <- coercionEndpoints env proof
-  parts@(_, (leftArgument, rightArgument)) <-
-    maybe (Left (LintFailure "invalid application projection")) Right (projectApplication env endpoints)
-  leftKind <- lintType env leftArgument
-  rightKind <- lintType env rightArgument
-  unless (typesEqual env leftKind rightKind) (Left (KindMismatch "application projection" leftKind rightKind))
-  Right parts
+  maybe (Left (LintFailure "invalid application projection")) Right (projectApplication env endpoints)
 
 coercionEndpoints :: TypeEnv -> Coercion -> Either LintError (Type, Type)
 coercionEndpoints env coercion =
@@ -905,6 +926,10 @@ coercionEndpoints env coercion =
       maybe (Left (LintFailure "invalid nominal argument projection")) Right (projectNominalArgument env index endpoints)
     CoLeft proof -> fst <$> lintApplicationProjection env proof
     CoRight proof -> snd <$> lintApplicationProjection env proof
+    CoKind proof -> do
+      lintNominalCoercion env proof
+      (left, right) <- coercionEndpoints env proof
+      (,) <$> lintType env left <*> lintType env right
     CoFun domain range -> do
       (leftDomain, rightDomain) <- coercionEndpoints env domain
       (leftRange, rightRange) <- coercionEndpoints env range

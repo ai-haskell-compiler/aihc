@@ -1,0 +1,25 @@
+extensions:
+  - GADTs
+  - PolyKinds
+  - RankNTypes
+  - StandaloneKindSignatures
+modules:
+  - |
+    {-# LANGUAGE GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures #-}
+    module Test where
+    import GHC.Types (Type)
+    type Flip :: (forall j. j -> forall k. k -> Type) -> forall j. j -> forall k. k -> Type
+    newtype Flip p a b where
+      Flip :: forall (p :: forall j. j -> forall k. k -> Type) j k (a :: j) (b :: k). p b a -> Flip p a b
+annotated:
+  - |-
+    {-# LANGUAGE GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures #-}
+    module Test where
+    import GHC.Types (Type)
+    type Flip :: (forall j. j -> forall k. k -> Type) -> forall j. j -> forall k. k -> Type
+    newtype Flip p a b where
+            └─ type: (∀ j. j → ∀ k. k → Type) → j → k → Type
+      Flip :: forall (p :: forall j. j -> forall k. k -> Type) j k (a :: j) (b :: k). p b a -> Flip p a b
+      └─ type: ∀ p j a k b. p k b j a → Flip p a b
+status: pass
+reason: the kind of a type parameter keeps a nested forall at its position

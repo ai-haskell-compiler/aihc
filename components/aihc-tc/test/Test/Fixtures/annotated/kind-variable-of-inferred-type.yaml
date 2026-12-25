@@ -1,0 +1,34 @@
+extensions:
+  - PolyKinds
+  - RankNTypes
+  - StandaloneKindSignatures
+  - TypeFamilies
+modules:
+  - |
+    {-# LANGUAGE PolyKinds, RankNTypes, ScopedTypeVariables, StandaloneKindSignatures, TypeFamilies #-}
+    module Test where
+    import GHC.Types (Type)
+    data U = U
+    type Sing :: k -> Type
+    type family Sing
+    class C k where c :: forall (t :: k). Sing t -> U
+    g x = c x
+annotated:
+  - |-
+    {-# LANGUAGE PolyKinds, RankNTypes, ScopedTypeVariables, StandaloneKindSignatures, TypeFamilies #-}
+    module Test where
+    import GHC.Types (Type)
+    data U = U
+         │   └─ type: U
+         └─ type: Type
+    type Sing :: k -> Type
+    type family Sing
+                └─ type: k → Type
+    class C k where c :: forall (t :: k). Sing t -> U
+    └─ class methods: c ∷ ∀ k t. (C k) ⇒ Sing t → U
+    g x = c x
+    │ │   └─ type: Sing b → U; type-args: a, b; evidence: given C a
+    │ └─ type: Sing b
+    └─ type: ∀ a b. (C a) ⇒ Sing b → U
+status: pass
+reason: The variable of the kind comes before the variable that has the kind. Before the fix, the scheme did not bind the variable of the kind.

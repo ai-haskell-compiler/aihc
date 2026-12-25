@@ -41,14 +41,14 @@ module Aihc.Cli.ModuleProvider
   )
 where
 
-import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), TypeDigests (..), packageDigestsPath, readStamp)
+import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), TypeDigests (..), VisibleFacts, packageDigestsPath, readStamp, visibleFact)
 import Aihc.Cli.InterfaceReach (InterfacePartIndex)
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
 import Aihc.Fc (interfaceFileName)
 import Aihc.Fc qualified as Fc
-import Aihc.Resolve (Exports, ModuleKey (..), Package (..), PackageId (..))
+import Aihc.Resolve (Exports, ModuleKey (..), Package (..), PackageId (..), packageIdText)
 import Aihc.Tc (CompleteSet (..), DataFamilyInstanceInfo (..), InstanceInfo (..), MergeCheck (..), ModuleOrigin, TcInterface (..), TypeFamilyInstanceInfo (..), mergeTcInterfaces, tcInterfaceDataFamilyInstances, tcInterfaceInstances, tcInterfaceTypeFamilyInstances)
 import Aihc.Tc.Types (tyConModuleName, tyConPackageId)
 import Control.DeepSeq (NFData (..), force)
@@ -57,6 +57,7 @@ import Control.Monad (forM, unless)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.List (nub)
+import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
@@ -112,10 +113,14 @@ data TypedModuleFacts = TypedModuleFacts
     -- | The module with its package, and the facts of each module that
     -- its facts can refer to.
     typedModuleReach :: !ModuleReach,
+    -- | The facts of the modules that the module and the modules below it
+    -- see only through a SOURCE import. The facts of the reach can refer to
+    -- the types of these modules. The field is lazy, because most of the
+    -- modules do not need it.
+    typedModuleBootFacts :: Map ModuleOrigin TcInterface,
+    -- | The digests of the facts of the unit of the module and of each unit
+    -- below it.
     typedModuleTypeDigests :: !TypeDigests,
-    -- | The digest of the instance facts of the unit of the module, which
-    -- covers every unit below it.
-    typedModuleFactsDigest :: !Text,
     -- | The modules whose instances the module sees.
     typedModuleInstanceProviders :: !(Set InstanceProvider),
     -- | Whether the module type checked. A module from the store did.
@@ -126,8 +131,8 @@ data TypedModuleFacts = TypedModuleFacts
 -- artifacts can be reused: the digests of 'TypedModuleFacts' and the
 -- success. A query of the digests reads no facts.
 data TypedModuleDigests = TypedModuleDigests
-  { typedDigestType :: !TypeDigests,
-    typedDigestFacts :: !Text,
+  { -- | The digests of the facts that a consumer of the module sees.
+    typedDigestVisible :: !VisibleFacts,
     typedDigestSuccess :: !Bool,
     -- | Whether the optimizer interfaces of the module and of each module
     -- below it are complete, so that a stamp check can read them. The
@@ -381,13 +386,14 @@ newModuleProvider indexOf cache locator dependencies = do
         let (identity, original) = Map.findWithDefault (packageId package, name) key reexports
         source <- locate identity
         typedAt identity source original
-      typedDigests key = do
-        (source, name) <- moduleSource key
+      typedDigests key@(ModuleKey package exposed) = do
+        let (identity, name) = Map.findWithDefault (packageId package, exposed) key reexports
+        source <- locate identity
         case source of
           GraphPackage {graphTypedDigests} -> graphTypedDigests name
           StorePackage directory -> do
             digests <- moduleDigests directory name
-            pure (TypedModuleDigests (moduleTypeDigests digests) (moduleFactsDigest digests) True True)
+            pure (TypedModuleDigests (visibleFact (packageIdText identity) name (moduleTypeDigests digests)) True True)
       -- The type artifact of a module of a store package. The memo of the
       -- facts artifacts also holds these, by their path.
       moduleArtifact directory name = do
@@ -409,12 +415,19 @@ newModuleProvider indexOf cache locator dependencies = do
                 (,) (sibling, identity) . moduleFacts . typeArtifactInterface <$> moduleArtifact directory sibling
               imports <- forM (typeArtifactImports artifact) $ \(importIdentity, importName) -> do
                 importSource <- locate importIdentity
-                typedModuleReach <$> typedAt importIdentity importSource importName
+                typedAt importIdentity importSource importName
+              -- A module of a SOURCE import can be above this module. Thus
+              -- take its facts and not its reach. The package is complete, so
+              -- the artifact of the real module is there.
+              boots <- forM (typeArtifactBoots artifact) $ \boot -> do
+                bootInterface <- unsafeInterleaveIO (typeArtifactInterface <$> moduleArtifact directory boot)
+                pure ((boot, identity), bootInterface)
               let providers = Set.fromList (Map.findWithDefault [] name (typeArtifactInstanceProviders facts))
                   interface = typeArtifactInterface artifact
                   origin = (name, identity)
-                  reach = moduleReach origin ((origin, moduleFacts interface) : siblings) imports
-              evaluate (force (TypedModuleFacts interface reach (moduleTypeDigests digests) (moduleFactsDigest digests) providers True))
+                  reach = moduleReach origin ((origin, moduleFacts interface) : siblings) (map typedModuleReach imports)
+                  bootFacts = LazyMap.unions (LazyMap.fromList boots : map typedModuleBootFacts imports)
+              evaluate (force (TypedModuleFacts interface reach bootFacts (moduleTypeDigests digests) providers True))
       -- Many units of a package see the same providers.
       instanceFacts providers = instanceMemo providers $ do
         let byPackage = Map.fromListWith (<>) [(packageId', [name]) | (packageId', name) <- Set.toList providers]
@@ -469,5 +482,6 @@ moduleNameDirectory = foldl (</>) "" . map T.unpack . T.splitOn "."
 
 instance NFData TypedModuleFacts where
   -- Each interface of the reach is in normal form when the reach gets it.
-  rnf (TypedModuleFacts interface reach typeDigests factsDigest providers success) =
-    rnf interface `seq` rnf (reachOrigin reach) `seq` typeDigests `seq` rnf factsDigest `seq` rnf providers `seq` rnf success
+  -- The boot facts stay lazy.
+  rnf (TypedModuleFacts interface reach _ typeDigests providers success) =
+    rnf interface `seq` rnf (reachOrigin reach) `seq` typeDigests `seq` rnf providers `seq` rnf success

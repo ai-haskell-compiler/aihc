@@ -1,0 +1,41 @@
+extensions:
+  - TypeFamilies
+modules:
+  - |
+    {-# LANGUAGE TypeFamilies #-}
+    module Test where
+    data U = U
+    f :: (cat ~ (->)) => cat U U
+    f U = U
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    2.t(->) :: sType → sType → sType;
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    2.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tU :: sType {
+    pub 1.cU :: tU
+  }
+
+  pub val 1.vf :: ∀(cat : sType → sType → sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (cat ~ t(->)) (cat tU tU)
+    = Λ(cat : sType → sType → sType). λ($co : cat ~ t(->)).
+      (λ(x : tU).
+        let! cU = x;
+        cU) ▷ app-co (sym (app-co ($co) (refl tU))) (refl tU)
+status: pass
+reason: 'The equality that casts the arguments of f comes from a dictionary parameter of f. The cast must be in the scope of the dictionary. Before the fix, the desugarer did not find the equality, and monoidal-functors did not build.'

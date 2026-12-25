@@ -145,6 +145,8 @@ data NativeBackend statement register error = NativeBackend
     nbAlign :: Int -> statement,
     nbGlobal :: Text -> statement,
     nbLabel :: Name -> statement,
+    -- | A label that is some bytes after this position.
+    nbLabelAfter :: Int -> Name -> statement,
     -- | The label of a function that the code before it runs into.
     nbInnerLabel :: Text -> statement,
     nbBytes :: BS.ByteString -> statement,
@@ -200,6 +202,8 @@ data NativeBackend statement register error = NativeBackend
     nbFloatToVec :: Type -> register -> Int -> [statement],
     nbJump :: Name -> statement,
     nbCanFuseBitTest :: !Bool,
+    -- | Whether a branch can test a mask of more than one bit.
+    nbCanFuseMaskTest :: Integer -> Bool,
     nbCanFuseFloatCompare :: CompareOp -> Bool,
     -- | Whether a compare of a branch can read one operand from memory. Then
     -- a load that only the compare reads, with no write to memory and no
@@ -352,6 +356,8 @@ data MoveSource register
 data Fused
   = Fused !CompareOp !Type !Operand !Operand
   | FusedBit !CompareOp !Type !Operand !Int
+  | -- | A test of the bits of a mask. See 'nbCanFuseMaskTest'.
+    FusedMask !CompareOp !Type !Operand !Integer
   | -- | A compare of the value at a base plus a byte offset with another
     -- operand. The flag tells whether the loaded value is the left operand.
     -- See 'nbCanFuseLoadCompare'.
@@ -757,7 +763,7 @@ compileData backend dataItem =
     nbAlign backend (log2 (dataAlignment dataItem))
   ]
     <> [nbGlobal backend symbol | dataLinkage dataItem == Export]
-    <> [nbLabel backend (SymbolName symbol)]
+    <> [if dataTag dataItem == 0 then nbLabel backend (SymbolName symbol) else nbLabelAfter backend (fromInteger (dataTag dataItem)) (SymbolName symbol)]
     <> concatMap field (dataFields dataItem)
   where
     symbol = nbSymbol backend (dataName dataItem)
@@ -1719,8 +1725,9 @@ fuseCompare backend ctx instructions terminator =
         ty `elem` [I32, I64],
         MonoidMap.get var (ctxReads ctx) == 1,
         MonoidMap.get masked (ctxReads ctx) == 1,
-        Just bit <- lookup mask [(2 ^ n, n) | n <- [0 .. if ty == I32 then 31 else 63]] ->
-          (reverse before, Just (FusedBit op ty value bit))
+        Just test <- maskTest op ty mask ->
+          let (kept, tested) = beforeConversion before value
+           in (reverse kept, Just (test tested))
     (Instruction [var] (Compare op ty left right) : before, Branch (OperandVar condition) _ _)
       | condition == var,
         MonoidMap.get var (ctxReads ctx) == 1,
@@ -1730,6 +1737,17 @@ fuseCompare backend ctx instructions terminator =
             Nothing -> (reverse before, Just (Fused op ty left right))
     _ -> (instructions, Nothing)
   where
+    maskTest op ty mask
+      | Just bit <- lookup mask [(2 ^ n, n) | n <- [0 .. if ty == I32 then 31 else 63]] = Just (\value -> FusedBit op ty value bit)
+      | nbCanFuseMaskTest backend mask = Just (\value -> FusedMask op ty value mask)
+      | otherwise = Nothing
+    -- A pointer and its word have the same bits, so the test reads the
+    -- pointer. The conversion comes directly before the mask, so the pointer
+    -- stays live up to the test.
+    beforeConversion before value = case (value, before) of
+      (OperandVar word, Instruction [converted] (PtrToInt pointer@(OperandVar _)) : rest)
+        | word == converted, MonoidMap.get word (ctxReads ctx) == 1 -> (rest, pointer)
+      _ -> (before, value)
     -- The instructions are in reverse order. The load must come directly
     -- before the compare: 'selectFusions' moves it there before the
     -- allocation, so the base of the address stays live up to the compare.

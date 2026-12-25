@@ -110,6 +110,7 @@ compileLirModule = compileLirModuleFor Static
 compileLirModuleFor :: CodeModel -> Module -> Either WasmLirError Text
 compileLirModuleFor model lirModule =
   case prepared of
+    Right _ | message : _ <- mapMaybe unsupportedItem userItems -> Left (WasmLirUnsupported message)
     Right _ -> do
       let items = userItems <> [ItemFunction helper | wide, helper <- wideHelpers] <> [ItemFunction helper | scatter, helper <- bitScatterHelpers]
           ctx = moduleContext model items
@@ -231,9 +232,18 @@ writeLirParts model lint produce dumpPath path functionsPath dataPath = do
       case item of
         ItemFunction function | functionLinkage function == Inline -> Left ("inline function " <> unSymbol (functionName function) <> " in a lowered module")
         ItemConstant _ -> Left "constant in a lowered module"
+        _ | Just message <- unsupportedItem item -> Left message
         _ -> case prepareModule wordBytes (Module [item]) of
           Module [prepared] -> Right prepared
           _ -> Left "an item that preparation removed or split"
+
+-- | What this backend cannot render in an item. The name of a data item is
+-- the address of its first byte, so it cannot have a tag.
+unsupportedItem :: Item -> Maybe Text
+unsupportedItem item =
+  case item of
+    ItemData dataItem | dataTag dataItem /= 0 -> Just ("the tag of the data item " <> unSymbol (dataName dataItem))
+    _ -> Nothing
 
 copyInto :: Handle -> FilePath -> IO ()
 copyInto output source = BL.readFile source >>= BL.hPut output
