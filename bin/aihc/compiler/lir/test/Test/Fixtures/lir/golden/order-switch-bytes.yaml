@@ -1,0 +1,119 @@
+program: |
+  primitive compareByteArrays#%1 :: IntRep/5
+  primitive compareInt#%2 :: IntRep/2
+
+  $entry (left :: BoxedRep Unlifted) (right :: BoxedRep Unlifted) (count :: IntRep) -> IntRep =
+    (bytes%3 :: IntRep) <- primitive-call @IntRep compareByteArrays# (left :: BoxedRep Unlifted) (0 :: IntRep) (right :: BoxedRep Unlifted) (0 :: IntRep) (count :: IntRep)
+    (order%4 :: IntRep) <- primitive-call @IntRep compareInt# (bytes%3 :: IntRep) (0 :: IntRep)
+    case (order%4 :: IntRep) as scrutinee%5 :: IntRep of
+      0 ->
+        constant (20 :: IntRep)
+      1 ->
+        constant (30 :: IntRep)
+      _ ->
+        constant (10 :: IntRep)
+expected: |
+  extern func @aihc_lir_continue_i(ptr, ptr, ptr, ptr, i64)
+
+  func @aihc_f_aihc_entry___sentry(%hp_0: ptr, %sp_1: ptr, %base_2: ptr, %left_3: ptr, %right_4: ptr, %count_5: i64, %$cps_return_6: ptr) {
+  entry:
+    %left_contents_7 = ptr.add %left_3, 16
+    %right_contents_8 = ptr.add %right_4, 16
+    %left_bytes_9 = ptr.add %left_contents_7, 0
+    %right_bytes_10 = ptr.add %right_contents_8, 0
+    jump compare_words_11(0)
+
+  compare_words_11(%index_20: i64):
+    %remaining_21 = sub i64 %count_5, %index_20
+    %wide_22 = ge.u i64 %remaining_21, 8
+    br %wide_22, compare_word_12, compare_bytes_15(%index_20)
+
+  compare_word_12:
+    %address_23 = ptr.add %left_bytes_9, %index_20
+    %address_24 = ptr.add %right_bytes_10, %index_20
+    %left_word_25 = load i64 [%address_23] align 1
+    %right_word_26 = load i64 [%address_24] align 1
+    %same_word_27 = eq i64 %left_word_25, %right_word_26
+    br %same_word_27, compare_word_next_13, compare_word_diff_14
+
+  compare_word_next_13:
+    %index_28 = add i64 %index_20, 8
+    jump compare_words_11(%index_28)
+
+  compare_word_diff_14:
+    %difference_29 = xor i64 %left_word_25, %right_word_26
+    %lowest_30 = ctz i64 %difference_29
+    %shift_31 = and i64 %lowest_30, -8
+    %left_shifted_32 = shr.u i64 %left_word_25, %shift_31
+    %right_shifted_33 = shr.u i64 %right_word_26, %shift_31
+    %left_byte_34 = and i64 %left_shifted_32, 255
+    %right_byte_35 = and i64 %right_shifted_33, 255
+    %less_36 = lt.u i64 %left_byte_34, %right_byte_35
+    br %less_36, alt_56, alt_55
+
+  compare_bytes_15(%index_38: i64):
+    %finished_39 = eq i64 %index_38, %count_5
+    br %finished_39, alt_54, compare_byte_16
+
+  compare_byte_16:
+    %address_40 = ptr.add %left_bytes_9, %index_38
+    %address_41 = ptr.add %right_bytes_10, %index_38
+    %left_byte_42 = load i8 [%address_40] align 1
+    %right_byte_43 = load i8 [%address_41] align 1
+    %same_byte_44 = eq i8 %left_byte_42, %right_byte_43
+    br %same_byte_44, compare_byte_next_17, compare_byte_diff_18
+
+  compare_byte_next_17:
+    %index_45 = add i64 %index_38, 1
+    jump compare_bytes_15(%index_45)
+
+  compare_byte_diff_18:
+    %less_46 = lt.u i8 %left_byte_42, %right_byte_43
+    br %less_46, alt_56, alt_55
+
+  alt_54:
+    %header_word_57 = load i64 [%$cps_return_6] align 8 region stack
+    %info_word_58 = and i64 %header_word_57, -4
+    %header_59 = ptr.from_int %info_word_58
+    %entry_60 = load.invariant code [%header_59 + 16] align 1 word
+    %forward_63 = eq code %entry_60, null
+    br %forward_63, continue_slow_61, continue_enter_62
+
+  cold continue_slow_61:
+    tailcall @aihc_lir_continue_i(%hp_0, %sp_1, %base_2, %$cps_return_6, 20)
+
+  continue_enter_62:
+    tailcall.indirect %entry_60(%hp_0, %$cps_return_6, %base_2, %$cps_return_6, 20) : (ptr, ptr, ptr, ptr, i64)
+
+  alt_55:
+    %header_word_64 = load i64 [%$cps_return_6] align 8 region stack
+    %info_word_65 = and i64 %header_word_64, -4
+    %header_66 = ptr.from_int %info_word_65
+    %entry_67 = load.invariant code [%header_66 + 16] align 1 word
+    %forward_70 = eq code %entry_67, null
+    br %forward_70, continue_slow_68, continue_enter_69
+
+  cold continue_slow_68:
+    tailcall @aihc_lir_continue_i(%hp_0, %sp_1, %base_2, %$cps_return_6, 30)
+
+  continue_enter_69:
+    tailcall.indirect %entry_67(%hp_0, %$cps_return_6, %base_2, %$cps_return_6, 30) : (ptr, ptr, ptr, ptr, i64)
+
+  alt_56:
+    %header_word_71 = load i64 [%$cps_return_6] align 8 region stack
+    %info_word_72 = and i64 %header_word_71, -4
+    %header_73 = ptr.from_int %info_word_72
+    %entry_74 = load.invariant code [%header_73 + 16] align 1 word
+    %forward_77 = eq code %entry_74, null
+    br %forward_77, continue_slow_75, continue_enter_76
+
+  cold continue_slow_75:
+    tailcall @aihc_lir_continue_i(%hp_0, %sp_1, %base_2, %$cps_return_6, 10)
+
+  continue_enter_76:
+    tailcall.indirect %entry_74(%hp_0, %$cps_return_6, %base_2, %$cps_return_6, 10) : (ptr, ptr, ptr, ptr, i64)
+  }
+status: pass
+reason: |
+  Each end of the byte comparison knows the order. Thus it goes directly to the
+  alternative, and no code tests the order again.

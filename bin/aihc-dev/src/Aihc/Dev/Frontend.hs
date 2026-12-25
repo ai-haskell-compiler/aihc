@@ -471,6 +471,7 @@ parseModules jobs headerDirectory root versions files = do
             taskKind = TaskParse,
             taskOrder = order,
             taskDependencies = Set.empty,
+            taskCost = 0,
             taskAction = do
               (source, parsed, moduleSource, _) <- parseSource (hPutStrLn stderr) headerDirectory root versions fileInfo
               evaluate (rnf (parsed, sourceModuleParseDiagnostics source))
@@ -612,6 +613,7 @@ unitTask kind unit action =
       taskKind = kind,
       taskOrder = sourceUnitOrder unit,
       taskDependencies = Set.fromList (map unitTaskId (sourceUnitDependencies unit)),
+      taskCost = 0,
       taskAction = action
     }
 

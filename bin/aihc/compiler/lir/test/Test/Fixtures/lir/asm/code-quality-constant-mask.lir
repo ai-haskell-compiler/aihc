@@ -1,0 +1,35 @@
+; A runtime unit tests bits that a constant of the target can switch off. A
+; target without the bits keeps no mask, no test, and no block for them.
+
+const @TAG_BITS = 0
+const @ADDRESS_BITS = -1
+
+inline func @is_tagged(%object: ptr) -> i1 {
+entry:
+  %word = ptr.to_int %object
+  %tag = and i64 %word, @TAG_BITS
+  %tagged = ne i64 %tag, 0
+  return %tagged
+}
+
+inline func @address(%object: ptr) -> ptr {
+entry:
+  %word = ptr.to_int %object
+  %bits = and i64 %word, @ADDRESS_BITS
+  %pointer = ptr.from_int %bits
+  return %pointer
+}
+
+export func @read_untagged(%object: ptr) -> i64 {
+entry:
+  %tagged = call @is_tagged(%object)
+  br %tagged, tagged, untagged
+
+tagged:
+  return 7
+
+untagged:
+  %pointer = call @address(%object)
+  %field = load i64 [%pointer + 8] align 8
+  return %field
+}

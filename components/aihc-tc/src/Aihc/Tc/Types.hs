@@ -144,6 +144,7 @@ module Aihc.Tc.Types
     eraseKindArguments,
     applySubstPred,
     typeMentionsTyVar,
+    typesMentionedUniques,
     predicateMentionsTyVar,
     typeMentionsMeta,
     isUnknownConstraint,
@@ -167,6 +168,8 @@ where
 import Aihc.Resolve (Entity (..), GlobalName (..), LocalId (..), PackageId (..), ResolutionNamespace (..))
 import Control.DeepSeq (NFData (..))
 import Control.Monad (foldM, zipWithM)
+import Data.IntSet (IntSet)
+import Data.IntSet qualified as IntSet
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -1653,6 +1656,39 @@ typeMentionsTyVar target ty =
     TcForAllTy tyVar body -> not (sameTyVar tyVar target) && typeMentionsTyVar target body
     TcQualTy predicates body -> any (predicateMentionsTyVar target) predicates || typeMentionsTyVar target body
     TcAppTy function argument -> typeMentionsTyVar target function || typeMentionsTyVar target argument
+
+-- | The keys of the uniques of all variables that the types mention. Use
+-- this set to test many variables against the same types. A test of each
+-- variable with 'typeMentionsTyVar' reads the types again.
+--
+-- 'typeMentionsTyVar' also compares the names. The unique is sufficient:
+-- the unique supply gives each number to one variable. The checker can give
+-- a variable another name and keep its unique, but it is then the same
+-- variable. A substitution also finds a variable by its unique only.
+typesMentionedUniques :: [TcType] -> IntSet
+typesMentionedUniques = List.foldl' mentioned IntSet.empty
+  where
+    mentioned seen ty =
+      case ty of
+        TcTyVar tyVar -> mentioned (IntSet.insert (uniqueKey tyVar) seen) (tvKind tyVar)
+        TcMetaTv {} -> seen
+        TcArrowTy -> seen
+        TcTyLit {} -> seen
+        TcKindedTyCon _ kindArguments -> List.foldl' mentioned seen kindArguments
+        TcTyConApp _ kindArguments arguments -> List.foldl' mentioned (List.foldl' mentioned seen kindArguments) arguments
+        TcFunTy argument result -> mentioned (mentioned seen argument) result
+        TcForAllTy tyVar body -> seen <> IntSet.delete (uniqueKey tyVar) (mentioned IntSet.empty body)
+        TcQualTy predicates body -> mentioned (List.foldl' mentionedPred seen predicates) body
+        TcAppTy function argument -> mentioned (mentioned seen function) argument
+    mentionedPred seen predicate =
+      case predicate of
+        ClassPredApp _ classKindArguments arguments -> List.foldl' mentioned (List.foldl' mentioned seen classKindArguments) arguments
+        EqPred left right -> mentioned (mentioned seen left) right
+        IParamPred _ payload -> mentioned seen payload
+        IrredPred constraint -> mentioned seen constraint
+        QuantifiedPred variables antecedents consequent ->
+          seen <> List.foldl' (flip (IntSet.delete . uniqueKey)) (List.foldl' mentionedPred IntSet.empty (consequent : antecedents)) variables
+    uniqueKey tyVar = let Unique key = tvUnique tyVar in key
 
 -- | The uniques of the type variables that occur in a type, not in the
 -- kinds of the variables. A variable can occur more than one time.
