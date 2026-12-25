@@ -6368,8 +6368,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                           -- refers to that name from a different module. Thus, the
                           -- name must be public.
                           quotedNames =
-                            Map.fromListWith
-                              Set.union
+                            MonoidMap.fromList
                               [ (home, quotedModuleNames (fromMaybe (packageIdText (packageId resolvePackage)) (compileQuotePackageId config)) home checked)
                               | checked <- checkedModules,
                                 let home = fromMaybe "Main" (TcSyntax.moduleName checked)
@@ -6379,8 +6378,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                           -- constructor. An example is Size of the package text.
                           -- Thus, each constructor must be public.
                           constructorNames =
-                            Map.fromListWith
-                              Set.union
+                            MonoidMap.fromList
                               [ (home, Set.singleton (ResolutionNamespaceTerm, dciName constructor))
                               | dataType <- Map.elems (tcInterfaceDataTypeMap checkedInterface),
                                 constructor <- dtiConstructors dataType,
@@ -6388,11 +6386,9 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                                 package == packageId resolvePackage
                               ]
                           withSpliceNames name desugarConfig =
-                            case Map.lookup name (Map.unionWith Set.union quotedNames constructorNames) of
-                              Just names
-                                | not (Set.null names) ->
-                                    desugarConfig {exportedNames = Set.union names <$> exportedNames desugarConfig}
-                              _ -> desugarConfig
+                            desugarConfig {exportedNames = Set.union names <$> exportedNames desugarConfig}
+                            where
+                              names = MonoidMap.get name (quotedNames <> constructorNames)
                       (fcModules, desugarNs) <-
                         measureTime
                           ( desugarCheckedModules
