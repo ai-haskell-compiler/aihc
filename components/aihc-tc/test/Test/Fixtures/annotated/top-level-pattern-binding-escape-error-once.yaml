@@ -1,0 +1,52 @@
+annotated:
+- |
+  {-# LANGUAGE GADTs, MultiParamTypeClasses #-}
+  module Test where
+  data U = U
+       │   └─ type: U
+       └─ type: Type
+  data V = V
+       │   └─ type: V
+       └─ type: Type
+  data R a = R
+       │     └─ type: ∀ a. R a
+       └─ type: Type → Type
+  class C a k
+  └─ class methods:
+  data T k where
+       └─ type: Type → Type
+    A :: C a k => R a -> T k
+    └─ type: ∀ k a. (C a k) ⇒ R a → T k
+  mk :: T U
+  mk = mk
+  └─ type: T U
+  A r = mk
+  └─ error: an existential type variable escapes the pattern binding of r
+  g _ = A r
+  │ │   └─ type: R c → T b; type-args: b, c; evidence: given C c b
+  │ └─ type: a
+  └─ type: ∀ a b c. (C c b) ⇒ a → T b
+  bad :: U
+  bad = V
+        └─ error: expression has type V, but expected U from the type signature for bad
+extensions:
+- GADTs
+- MultiParamTypeClasses
+modules:
+- |
+  {-# LANGUAGE GADTs, MultiParamTypeClasses #-}
+  module Test where
+  data U = U
+  data V = V
+  data R a = R
+  class C a k
+  data T k where
+    A :: C a k => R a -> T k
+  mk :: T U
+  mk = mk
+  A r = mk
+  g _ = A r
+  bad :: U
+  bad = V
+reason: the type of r mentions the existential variable of the constructor A. The binding of r gets one error, and the use of r in g gets no error. The error of bad has a different cause, thus it stays.
+status: pass

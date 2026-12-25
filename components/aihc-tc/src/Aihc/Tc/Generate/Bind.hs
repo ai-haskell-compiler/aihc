@@ -8,6 +8,7 @@ module Aihc.Tc.Generate.Bind
     freeVarsExpr,
     freeVarsMatch,
     checkLocalDecls,
+    checkPatternBinding,
     inferLocalDecls,
     inferRhsWithLocals,
     inferGuardQualifiers,
@@ -1346,54 +1347,18 @@ inferLocalPatternDecl inferExpr placeholders mult pat rhs = do
   -- solved now, before the givens exist.
   family <- isTypeFamilyTyCon
   rhsWanted <- concat <$> mapM (solveFamilyEquality family) (wcSimple rhsCts)
-  let sourceSpan = Nothing
-  pushTcLevel $ do
-    patCheck <- checkPatterns sourceSpan [(pat, rhsTy)]
-    -- For the same reason, the givens of the pattern must not prove a class
-    -- constraint of the right-hand side. In @let TColumn c = interpret \@Bool
-    -- df@, where @TColumn :: Columnable a => Column -> TypedColumn a@, the
-    -- right-hand side needs @Show Bool@ and the pattern gives @Show Bool@.
-    -- The dictionary of the given exists only after the match, thus the
-    -- enclosing scope solves the constraints of the right-hand side.
-    branchCts <- solvePatternBranch sourceSpan patCheck mempty
-    let solvedCts = rhsCts {wcSimple = rhsWanted} <> branchCts
-    patternBindings <- mapM (\(name, ty) -> (name,) <$> zonkType ty) (pcBindings patCheck)
-    -- A binder can have a type with an existential of the pattern, which the
-    -- givens make equal to a type of the enclosing scope: @let FloatRepr p =
-    -- typeOf x@ with @x :: E ('FloatBase q)@ gives @p :: PrecRepr p1@ and the
-    -- given @'FloatBase q ~ 'FloatBase p1@. As in GHC, the binder gets the
-    -- type of the enclosing scope, @PrecRepr q@, and a cast inside the match
-    -- changes the value to that type.
-    substitution <- patternSkolemSubstitution patCheck
-    let skolems = pcSkolems patCheck
-        escapes ty = any (`typeMentionsTyVar` ty) skolems
-    casts <-
-      fmap catMaybes . forM patternBindings $ \(name, ty) ->
-        let target = applySubst substitution ty
-         in if escapes ty && not (escapes target)
-              then do
-                ev <- freshEvVar
-                pure (Just (name, target, mkWantedCt (EqPred ty target) ev (LetOrigin sourceSpan) sourceSpan))
-              else pure Nothing
-    patternCts <-
-      if null casts
-        then pure solvedCts
-        else (solvedCts <>) <$> solvePatternBranch sourceSpan patCheck {pcWantedCts = mempty, pcScrutineeCts = []} (simpleWanteds [ct | (_, _, ct) <- casts])
-    let castTypes = [(name, target) | (name, target, _) <- casts]
-        bindings = [(name, fromMaybe ty (lookup name castTypes)) | (name, ty) <- patternBindings]
-        escaping = [unqualifiedNameText name | (name, ty) <- bindings, escapes ty]
-        (polymorphic, monomorphic) = partition (isPolymorphicType . snd) bindings
-    -- A binder of a pattern binding is in scope outside the match. Thus its
-    -- type cannot mention an existential type variable of the pattern.
-    unless (null escaping) $
-      emitError sourceSpan (OtherError ("an existential type variable escapes the pattern binding of " <> T.unpack (T.intercalate ", " escaping)))
-    cts <- traverseSimpleWanteds (\simple -> foldM (tiePatternPlaceholder placeholders) simple monomorphic) patternCts
-    schemes <- Map.fromList <$> mapM (\(name, ty) -> (,typeSchemeFromType ty) <$> resolvedLocalTermKey name) polymorphic
-    let castPattern = castPatternBinders [(name, (target, ctEvVar ct)) | (name, target, ct) <- casts] (checkedPattern patCheck)
-        pat' = annotatePatternBindings bindings castPattern
-    -- The declaration records the type of the right-hand side.
-    -- 'annotateLocalBindingDecl' generalizes it with the group.
-    pure (DeclTc rhsTy (DeclValue (PatternBind mult pat' rhs')), cts, schemes)
+  -- The enclosing scope solves the constraints of the right-hand side. In
+  -- @let TColumn c = interpret \@Bool df@, where @TColumn :: Columnable a =>
+  -- Column -> TypedColumn a@, the right-hand side needs @Show Bool@ and the
+  -- pattern gives @Show Bool@. The dictionary of the given exists only after
+  -- the match.
+  (pat', bindings, patternCts) <- checkPatternBinding Nothing pat rhsTy
+  let (polymorphic, monomorphic) = partition (isPolymorphicType . snd) bindings
+  cts <- traverseSimpleWanteds (\simple -> foldM (tiePatternPlaceholder placeholders) simple monomorphic) (rhsCts {wcSimple = rhsWanted} <> patternCts)
+  schemes <- Map.fromList <$> mapM (\(name, ty) -> (,typeSchemeFromType ty) <$> resolvedLocalTermKey name) polymorphic
+  -- The declaration records the type of the right-hand side.
+  -- 'annotateLocalBindingDecl' generalizes it with the group.
+  pure (DeclTc rhsTy (DeclValue (PatternBind mult pat' rhs')), cts, schemes)
   where
     isPolymorphicType ty =
       case ty of
@@ -1413,6 +1378,50 @@ inferLocalPatternDecl inferExpr placeholders mult pat rhs = do
               EqError err -> [err]
           else pure [constraint]
       _ -> pure [constraint]
+
+-- | Check the pattern of a local or a top-level pattern binding against the
+-- type of its right-hand side. The result is the checked pattern, the type
+-- of each binder, and the constraints of the pattern.
+--
+-- The pattern is a match, thus its level is one below the binding. The
+-- givens of the pattern hold only for the constraints of the pattern. A
+-- binder is in scope outside the match. Thus its type cannot mention an
+-- existential type variable of the pattern. The result does not contain a
+-- binder with such a type, because its error is already reported. With the
+-- type, the enclosing scope would report the same escape again.
+checkPatternBinding :: Maybe SourceSpan -> Pattern -> TcType -> TcM (Pattern, [(UnqualifiedName, TcType)], WantedConstraints)
+checkPatternBinding sourceSpan pat rhsTy = pushTcLevel $ do
+  patCheck <- checkPatterns sourceSpan [(pat, rhsTy)]
+  branchCts <- solvePatternBranch sourceSpan patCheck mempty
+  patternBindings <- mapM (\(name, ty) -> (name,) <$> zonkType ty) (pcBindings patCheck)
+  -- A binder can have a type with an existential of the pattern, which the
+  -- givens make equal to a type of the enclosing scope: @let FloatRepr p =
+  -- typeOf x@ with @x :: E ('FloatBase q)@ gives @p :: PrecRepr p1@ and the
+  -- given @'FloatBase q ~ 'FloatBase p1@. As in GHC, the binder gets the
+  -- type of the enclosing scope, @PrecRepr q@, and a cast inside the match
+  -- changes the value to that type.
+  substitution <- patternSkolemSubstitution patCheck
+  let skolems = pcSkolems patCheck
+      escapes ty = any (`typeMentionsTyVar` ty) skolems
+  casts <-
+    fmap catMaybes . forM patternBindings $ \(name, ty) ->
+      let target = applySubst substitution ty
+       in if escapes ty && not (escapes target)
+            then do
+              ev <- freshEvVar
+              pure (Just (name, target, mkWantedCt (EqPred ty target) ev (LetOrigin sourceSpan) sourceSpan))
+            else pure Nothing
+  patternCts <-
+    if null casts
+      then pure branchCts
+      else (branchCts <>) <$> solvePatternBranch sourceSpan patCheck {pcWantedCts = mempty, pcScrutineeCts = []} (simpleWanteds [ct | (_, _, ct) <- casts])
+  let castTypes = [(name, target) | (name, target, _) <- casts]
+      bindings = [(name, fromMaybe ty (lookup name castTypes)) | (name, ty) <- patternBindings]
+      (escaping, valid) = partition (escapes . snd) bindings
+      castPattern = castPatternBinders [(name, (target, ctEvVar ct)) | (name, target, ct) <- casts] (checkedPattern patCheck)
+  unless (null escaping) $
+    emitError sourceSpan (OtherError ("an existential type variable escapes the pattern binding of " <> T.unpack (T.intercalate ", " (map (unqualifiedNameText . fst) escaping))))
+  pure (annotatePatternBindings bindings castPattern, valid, patternCts)
 
 -- | The binder of a pattern @!x@ and its signature, when @x@ has one.
 strictBinderSignature :: Map Entity TypeScheme -> Pattern -> TcM (Maybe (UnqualifiedName, TypeScheme))

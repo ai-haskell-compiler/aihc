@@ -54,7 +54,7 @@ import Aihc.Tc.Evidence (Coercion (..), EvTerm (..), EvVar)
 import Aihc.Tc.Finalize (finalizeModuleTc, recordSchemeKindArguments)
 import Aihc.Tc.FunDep (checkInstanceFunDeps, classDependencyArguments)
 import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, generalizeAndCommit, generalizeAndCommitWithInterior, generalizeGroupAndCommit, nubOrd, predMetaVars, quantifiableEquality, reachableMetaVars)
-import Aihc.Tc.Generate.Bind (annotateRecursiveTermOccurrences, freeVarsDecl, freeVarsMatch, inferRhsWithLocals)
+import Aihc.Tc.Generate.Bind (annotateRecursiveTermOccurrences, checkPatternBinding, freeVarsDecl, freeVarsMatch, inferRhsWithLocals)
 import Aihc.Tc.Generate.Expr (checkExpr, checkRhs, inferExpr)
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (solvePatternBranch)
@@ -4231,21 +4231,21 @@ tcTopLevelPatternBind sigs groupId d pat rhs = do
   ((rhs', rhsTy, pat'), failed) <-
     withErrorTracking $ do
       (rhs', rhsTy, rhsCts) <- inferRhsWithLocals inferExpr rhs
-      patCheck <- checkPattern sp pat rhsTy
-      tieCts <- forM (pcBindings patCheck) $ \(name, ty) ->
+      (pat', bindings, patternCts) <- checkPatternBinding sp pat rhsTy
+      tieCts <- forM bindings $ \(name, ty) ->
         case [placeholderTy | (binder, _, placeholderTy, _) <- placeholders, binder == name] of
           placeholderTy : _ -> do
             ev <- freshEvVar
             pure [mkWantedCt (EqPred placeholderTy ty) ev (LetOrigin sp) sp]
           [] -> pure []
-      solveResult <- solveWanteds (rhsCts <> patternWanteds patCheck <> simpleWanteds (concat tieCts))
+      solveResult <- solveWanteds (rhsCts <> patternCts <> simpleWanteds (concat tieCts))
       -- The monomorphism restriction leaves a pattern binding without
       -- quantified constraints. Its class constraints wait for the end of
       -- the module, where a use can fix their type variables.
       residualPreds <- restrictedResidualPreds rhsTy solveResult
       forM_ residualPreds $ \predicate ->
         emitError sp (UnsolvedWanted predicate (LetOrigin sp))
-      pure (rhs', rhsTy, annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck))
+      pure (rhs', rhsTy, pat')
   if failed
     then pure (TcDeclGroupResult groupId [] Nothing)
     else do
