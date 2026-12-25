@@ -14,7 +14,10 @@ module Aihc.Tc.Solve.Family
     irreduciblePred,
     reclassifyIrreduciblePred,
     isTypeFamilyTyCon,
+    typeMentionsFamily,
     isTypeFamilyApplication,
+    waitsForReduction,
+    reduceForOuterMeta,
     isFamilyHeadedApplication,
     unsaturateFamilyApplication,
     familyEquations,
@@ -28,7 +31,7 @@ where
 
 import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), typeFamilyAxiomIndex)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcM, TcState, freshMetaTvOfKind, getKindLookup, getKinds, getTcState, getTypeFamilyEquations, getWiring, lookupHeadReduction, lookupTypeFamilyByIdentity, needsExactFamilyKinds, observingKindConflict, readMetaTv, readMetaTvKind, recordHeadReduction, recordKindConflict, stateTypeFamily, trackKindMeta)
+import Aihc.Tc.Monad (TcM, TcState, freshMetaTvOfKind, getKindLookup, getKinds, getTcState, getTypeFamilyEquations, getWiring, isOutsideSkolemScope, lookupHeadReduction, lookupTypeFamilyByIdentity, needsExactFamilyKinds, observingKindConflict, readMetaTv, readMetaTvKind, readMetaTvLevel, recordHeadReduction, recordKindConflict, stateTypeFamily, trackKindMeta)
 import Aihc.Tc.TypeLitFamily (ArgumentView (..), BuiltinFamily (..), TypeLitValue (..), builtinFamily)
 import Aihc.Tc.Types
 import Aihc.Tc.Wiring (TcWiring (..))
@@ -234,6 +237,18 @@ isTypeFamilyTyCon = do
   state <- getTcState
   pure (\tyCon -> maybe False ((== TypeFamilyTyCon) . tciFlavor) (stateTypeFamily tyCon state))
 
+-- | Whether a type has a type family application.
+typeMentionsFamily :: (TyCon -> Bool) -> TcType -> Bool
+typeMentionsFamily family = go
+  where
+    go ty = case ty of
+      TcTyCon tyCon arguments -> family tyCon || any go arguments
+      TcFunTy argument result -> go argument || go result
+      TcAppTy function argument -> go function || go argument
+      TcForAllTy _ body -> go body
+      TcQualTy _ body -> go body
+      _ -> False
+
 -- | Whether a type is a saturated application of a type family that no
 -- equation reduces yet. The equality solver waits for such a type.
 --
@@ -253,6 +268,41 @@ isTypeFamilyApplication ty =
       pure $ case maybeInfo of
         Just info -> tciFlavor info == TypeFamilyTyCon && count == tciArity info
         Nothing -> False
+
+-- | Whether a meta variable must wait for the reduction of a family
+-- application before it gets the application as its solution. The meta
+-- variable is outside the scope of some skolems, and the application has a
+-- meta variable of that scope. That one can get a type that mentions a
+-- skolem. With @val :: Lit x -> x@ and @Lit (E s a) = a@, the use of @y@ in
+-- @let y = fromString t in ins [val y]@, with @ins :: (forall s. [E s
+-- String]) -> Int@, gives @y0 ~ Lit x0@. Then @x0@ gets the type @E s
+-- String@. The application reduces to @String@, which does not mention @s@.
+waitsForReduction :: Unique -> TcType -> TcM Bool
+waitsForReduction unique ty = do
+  family <- isTypeFamilyApplication ty
+  if not family
+    then pure False
+    else do
+      level <- readMetaTvLevel unique
+      hasInnerMeta <- any (> level) <$> mapM readMetaTvLevel (metaVariables ty)
+      if hasInnerMeta then isOutsideSkolemScope unique else pure False
+  where
+    metaVariables part =
+      case part of
+        TcMetaTv meta -> [meta]
+        TcTyConApp _ kindArguments arguments -> concatMap metaVariables (kindArguments <> arguments)
+        TcFunTy argument result -> metaVariables argument <> metaVariables result
+        TcAppTy function argument -> metaVariables function <> metaVariables argument
+        _ -> []
+
+-- | Reduce a family application that a meta variable outside the scope of
+-- some skolems gets as its solution. The application can mention a skolem
+-- that its reduction does not mention.
+reduceForOuterMeta :: Unique -> TcType -> TcM TcType
+reduceForOuterMeta unique ty = do
+  family <- isTypeFamilyApplication ty
+  outside <- if family then isOutsideSkolemScope unique else pure False
+  if outside then reduceTypeFamilies ty else pure ty
 
 -- | Whether a type is a family application, or a family application with
 -- more arguments than the family takes. An example is @Body b P@ for @type
@@ -711,7 +761,7 @@ firstEquation family kindOf bareKindArguments openKindPositions targetKinds equa
        in case matchTypes [patternKind | (patternKind, _, _) <- pairs] [actualKind | (_, _, actualKind) <- pairs] of
             Just kinds -> Just kinds
             Nothing
-              | any rigidMismatch pairs -> Nothing
+              | any rigidMismatch pairs || rigidConflict pairs -> Nothing
               -- The kind of a bare poly-kinded constructor has the variable
               -- of its declaration, and it can disagree with the kind that
               -- a type variable gives. In @I (t a) = I t a@ against @b X@
@@ -738,6 +788,25 @@ firstEquation family kindOf bareKindArguments openKindPositions targetKinds equa
               Just actual <- [Map.lookup (tvUnique variable) substitution],
               Just actualKind <- [kindOf actual]
             ]
+            || not (couldUnifyAll family [tvKind variable | (variable, _) <- determined] [actualKind | (_, actualKind) <- determined])
+          where
+            determined =
+              [ (variable, actualKind)
+              | variable <- tfiiTyVars equation,
+                Just actual <- [Map.lookup (tvUnique variable) substitution],
+                Just actualKind <- [kindOf actual],
+                isTyVar actual || closedKind actualKind
+              ]
+    -- Two variables of an equation can share a kind variable, and their
+    -- types can then give it two kinds. In @T (b :: k -> Type) ((b' :: k ->
+    -- Type) f) = ...@ against @T (B :: (Type -> Type) -> Type) (Maybe
+    -- Int)@, the type @B@ gives @k@ the kind @Type -> Type@, and @Maybe@
+    -- gives it the kind @Type@. Thus the kinds must match together. Only a
+    -- kind that the type determines counts: the kind of a bare poly-kinded
+    -- constructor has the variable of its declaration.
+    rigidConflict pairs =
+      let determined = [pair | pair@(patternKind, actual, actualKind) <- pairs, isTyVar actual || closedKind actualKind, not (typeMentionsMeta patternKind || typeMentionsMeta actualKind)]
+       in isNothing (matchTypes [patternKind | (patternKind, _, _) <- determined] [actualKind | (_, _, actualKind) <- determined])
     rigidMismatch (patternKind, actual, actualKind) =
       (isTyVar actual || closedKind actualKind || typeMentionsMeta actualKind)
         && not (typeMentionsMeta patternKind)

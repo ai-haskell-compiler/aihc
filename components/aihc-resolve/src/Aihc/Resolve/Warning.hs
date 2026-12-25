@@ -26,7 +26,7 @@ import Aihc.Parser.Syntax
     ImportSpec (..),
     Name (..),
     SourceSpan,
-    pattern SourceSpan,
+    sourceSpanStartOffset,
   )
 import Aihc.Resolve.Scope
 import Aihc.Resolve.Span (peelExportSpecSpan, peelImportItemSpan)
@@ -70,7 +70,7 @@ data WarningInput = WarningInput
 moduleWarnings :: WarningInput -> [ResolveWarning]
 moduleWarnings input =
   sortOn
-    (fmap spanKey . resolveWarningSpan)
+    (fmap sourceSpanStartOffset . resolveWarningSpan)
     ( warningInputShadowing input
         <> topLevelWarnings
         <> concatMap (unusedBindingWarnings "unused-local-binds" total Set.empty) (warningInputLocalGroups input)
@@ -101,10 +101,6 @@ moduleWarnings input =
     roots
       | warningInputHasHead input = exported `Set.union` warningInputSpliceUses input
       | otherwise = Set.fromList [entity | decl <- topLevelDecls, Binder entity "main" _ <- declBinders decl] `Set.union` warningInputSpliceUses input
-
--- | The start of a span, to sort the warnings.
-spanKey :: SourceSpan -> (Text, Int, Int)
-spanKey (SourceSpan name startLine startCol _ _ _ _) = (T.pack (show name), startLine, startCol)
 
 -- | The number of uses of each entity in a piece of syntax. The binder of
 -- a declaration is one of them.
@@ -225,6 +221,7 @@ unusedBindingWarnings :: Text -> MonoidMap Entity (Sum Int) -> Set.Set Entity ->
 unusedBindingWarnings flag total roots decls =
   [ ResolveWarning flag sourceSpan ("Defined but not used: `" <> name <> "`")
   | Binder entity name sourceSpan <- binders,
+    not (external entity),
     not (Set.member entity live),
     not (T.isPrefixOf "_" name)
   ]
@@ -242,7 +239,7 @@ unusedBindingWarnings flag total roots decls =
       | Set.member entity seen = firstBinders seen rest
       | otherwise = binder : firstBinders (Set.insert entity seen) rest
     groupUses = mconcat (map snd infos)
-    ownerUses = Map.fromListWith (<>) [(entity, uses) | (declared, uses) <- infos, Binder entity _ _ <- declared]
+    ownerUses = MonoidMap.fromList [(entity, uses) | (declared, uses) <- infos, Binder entity _ _ <- declared]
     external entity =
       Set.member entity roots
         || MonoidMap.get entity total > MonoidMap.get entity groupUses
@@ -250,10 +247,9 @@ unusedBindingWarnings flag total roots decls =
     grow seen [] = seen
     grow seen (entity : rest)
       | Set.member entity seen = grow seen rest
-      | otherwise =
-          case Map.lookup entity ownerUses of
-            Just uses -> grow (Set.insert entity seen) (map fst (MonoidMap.toList uses) <> rest)
-            Nothing -> grow seen rest
+      | otherwise = grow (Set.insert entity seen) (MonoidMap.foldrWithKey' (\used _ -> (used :)) rest uses)
+      where
+        uses = MonoidMap.get entity ownerUses
 
 -- | A @-Wunused-pattern-binds@ warning for a pattern binding that binds no
 -- variable, such as @_ = e@. A bang pattern forces its value, thus it gets

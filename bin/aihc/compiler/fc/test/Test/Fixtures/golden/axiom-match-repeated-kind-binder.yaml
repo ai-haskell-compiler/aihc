@@ -1,0 +1,92 @@
+extensions:
+  - PolyKinds
+  - DataKinds
+  - TypeFamilies
+  - GADTs
+modules:
+  - |
+    {-# LANGUAGE PolyKinds, DataKinds, TypeFamilies, GADTs #-}
+    module Test where
+    import GHC.Types (Type)
+    data LoT (k :: Type) where
+      LoT0 :: LoT Type
+      LCons :: k -> LoT ks -> LoT (k -> ks)
+    type family HeadLoT (tys :: LoT (k -> k1)) :: k where
+      HeadLoT ('LCons a as) = a
+    data TyVar (d :: Type) (k :: Type) where
+      VZ :: TyVar (x -> xs) x
+    type family IV (t :: TyVar d k) (tys :: LoT d) :: k where
+      IV 'VZ tys = HeadLoT tys
+    data Pair (as :: LoT k) (bs :: LoT k) where
+      P :: (a -> b) -> Pair ('LCons a as) ('LCons b bs)
+    data Proxy (v :: TyVar d Type) = Proxy
+    class AM (v :: TyVar d Type) where
+      am :: Proxy v -> Pair as bs -> IV v as -> IV v bs
+    instance AM ('VZ :: TyVar (Type -> tys) Type) where
+      am _ (P f) x = f x
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    2.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tLoT (k : sType) :: sType {
+    pub 1.cLoT0 :: ∀(k : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (k ~ sType) (tLoT k);
+    pub 1.cLCons :: ∀(k : sType) (k{1} : sType) (ks : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (k ~ (k{1} → ks)) (k{1} → tLoT ks → tLoT k)
+  }
+
+  pub type 1.tHeadLoT (k : sType) (k1 : sType) (tys : tLoT (k → k1)) :: k @N @N @N {}
+
+  axiom 1.$ax$HeadLoT$17 (k0 : sType) (k1 : sType) (a : k0) (as{0} : tLoT k1) : tHeadLoT k0 k1 (cLCons k0 k1 a as{0}) ~N a
+
+  pub type 1.tTyVar (d : sType) (k : sType) :: sType {
+    pub 1.cVZ :: ∀(d : sType) (x : sType) (xs : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (d ~ (x → xs)) (tTyVar d x)
+  }
+
+  pub type 1.tIV (d : sType) (k : sType) (t : tTyVar d k) (tys : tLoT d) :: k @N @N @N @N {}
+
+  axiom 1.$ax$IV$18 (_ : sType) (_{1} : sType) (tys : tLoT (_ → _{1})) : tIV (_ → _{1}) _ (cVZ _ _{1}) tys ~N tHeadLoT _ _{1} tys
+
+  pub type 1.tPair (k : sType) (as{0} : tLoT k) (bs : tLoT k) :: sType {
+    pub 1.cP :: ∀(k : sType) (as{0} : tLoT k) (bs : tLoT k) (a : sType) (k0 : sType) (as{1} : tLoT k0) (b : sType) (bs{1} : tLoT k0). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tLoT k ~ tLoT (sType → k0)) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (as{0} ~ cLCons sType k0 a as{1}) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tLoT k ~ tLoT (sType → k0)) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (bs ~ cLCons sType k0 b bs{1}) ((a → b) → tPair k as{0} bs))))
+  }
+
+  pub type 1.tProxy (d : sType) (v : tTyVar d sType) :: sType {
+    pub 1.cProxy :: ∀(d : sType) (v : tTyVar d sType). tProxy d v
+  }
+
+  pub type 1.t$Dict$AM (d : sType) (v : tTyVar d sType) :: sType {}
+
+  axiom 1.$ax$Dict$AM (d : sType) (v : tTyVar d sType) : t$Dict$AM d v ~R ∀(as{0} : tLoT d) (bs : tLoT d). tProxy d v → tPair d as{0} bs → tIV d sType v as{0} → tIV d sType v bs
+
+  pub val 1.vam :: ∀(d : sType) (v : tTyVar d sType) (as{0} : tLoT d) (bs : tLoT d). t$Dict$AM d v → tProxy d v → tPair d as{0} bs → tIV d sType v as{0} → tIV d sType v bs
+    = Λ(d : sType) (v : tTyVar d sType) (as{0} : tLoT d) (bs : tLoT d). λ($dAM : t$Dict$AM d v).
+      ($dAM ▷ axiom-co $ax$Dict$AM @d @v) @as{0} @bs
+
+  pub val 1.v$fAMVZ :: ∀(tys : sType). t$Dict$AM (sType → tys) (cVZ sType tys)
+    = Λ(tys : sType).
+      (v$fAMVZ$cam @tys) ▷ sym (axiom-co $ax$Dict$AM @(sType → tys) @(cVZ sType tys))
+
+  val 1.v$fAMVZ$cam :: ∀(tys : sType) (as{0} : tLoT (sType → tys)) (bs : tLoT (sType → tys)). tProxy (sType → tys) (cVZ sType tys) → tPair (sType → tys) as{0} bs → tIV (sType → tys) sType (cVZ sType tys) as{0} → tIV (sType → tys) sType (cVZ sType tys) bs
+    = Λ(tys : sType) (as{0} : tLoT (sType → tys)) (bs : tLoT (sType → tys)).
+    λ(unused x : tProxy (sType → tys) (cVZ sType tys)) (y : tPair (sType → tys) as{0} bs)
+    (z : tIV (sType → tys) sType (cVZ sType tys) as{0}).
+      let! cP @(a : sType) @(k0 : sType) @(as{1} : tLoT k0) @(b : sType) @(bs{1} : tLoT k0) (unused $co : tLoT (sType → tys) ~ tLoT (sType → k0)) ($co{1} : as{0} ~ cLCons sType k0 a as{1}) (unused $co{2} : tLoT (sType → tys) ~ tLoT (sType → k0)) ($co{3} : bs ~ cLCons sType k0 b bs{1}) (f : a → b) =
+        y;
+      (f (z ▷ tycon-co tIV (refl (sType → tys)) (refl sType) (refl (cVZ sType tys)) ($co{1}))) ▷ sym (tycon-co tIV (refl (sType → tys)) (refl sType) (refl (cVZ sType tys)) ($co{3}))
+status: pass
+reason: 'An axiom can match a type whose kind argument is equal to the kind of the binder only by a given equality. Before the fix, free-foil did not build.'

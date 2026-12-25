@@ -1,0 +1,42 @@
+extensions:
+  - DataKinds
+  - PolyKinds
+  - TypeFamilies
+  - TypeOperators
+  - UndecidableInstances
+modules:
+  - |
+    {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, TypeOperators, UndecidableInstances #-}
+    module Test where
+    data Nat = Z | S Nat
+    data Rat = Nat :% Nat
+    type family Join k1 k2 where
+      Join k k = k
+      Join Rat _ = Rat
+    type family Mul (x :: k1) (y :: k2) :: Join k1 k2 where
+      Mul (x :: Nat) (y :: Nat) = x
+    type family MulRat (x :: Rat) (y :: Rat) :: Rat where
+      MulRat (n1 ':% d1) (n2 ':% d2) = Mul n1 n2 ':% Mul d1 d2
+annotated:
+  - |-
+    {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, TypeOperators, UndecidableInstances #-}
+    module Test where
+    data Nat = Z | S Nat
+         │     │   └─ type: Nat → Nat
+         │     └─ type: Nat
+         └─ type: Type
+    data Rat = Nat :% Nat
+         │     └─ type: Nat → Nat → Rat
+         └─ type: Type
+    type family Join k1 k2 where
+                └─ type: Type → Type → Type
+      Join k k = k
+      Join Rat _ = Rat
+    type family Mul (x :: k1) (y :: k2) :: Join k1 k2 where
+                └─ type: k1 → k2 → Join k1 k2
+      Mul (x :: Nat) (y :: Nat) = x
+    type family MulRat (x :: Rat) (y :: Rat) :: Rat where
+                └─ type: Rat → Rat → Rat
+      MulRat (n1 ':% d1) (n2 ':% d2) = Mul n1 n2 ':% Mul d1 d2
+status: pass
+reason: a later equation of a closed family gives the kind of a variable of an earlier equation

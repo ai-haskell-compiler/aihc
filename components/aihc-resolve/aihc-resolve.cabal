@@ -1,6 +1,6 @@
 cabal-version: 3.8
 name: aihc-resolve
-version: 0.4.0
+version: 0.5.0
 build-type: Simple
 license: Unlicense
 license-file: LICENSE
@@ -39,6 +39,7 @@ source-repository head
 library
   exposed-modules:
     Aihc.Resolve
+    Aihc.Resolve.Location
     Aihc.Resolve.Syntax
     Aihc.Resolve.Syntax.FromParser
     Aihc.Resolve.Syntax.Traverse
@@ -54,7 +55,7 @@ library
 
   hs-source-dirs: src
   build-depends:
-    aihc-parser:{aihc-parser, generic, nfdata} ^>=10.0.0.0,
+    aihc-parser:{aihc-parser, generic, nfdata} ^>=11.0.0.0,
     base >=4.19 && <5,
     containers >=0.6 && <0.9,
     deepseq >=1.5 && <1.6,

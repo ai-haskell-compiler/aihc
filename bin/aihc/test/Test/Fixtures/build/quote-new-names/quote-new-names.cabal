@@ -8,6 +8,7 @@ build-type: Simple
 executable renamed
   main-is: Main.hs
   other-modules:
+    Accessor
     Nest
     Value
 

@@ -31,7 +31,7 @@ import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgramWithTidiedImports, tidyTypeEnv)
 import Aihc.Fc.TypeOf qualified as TypeOf
 import Aihc.Fc.Wired (equalityRep, typeConstructor, wiredGhcTypes)
-import Aihc.Resolve (Builtins, Entity (..), GlobalName (..), ModuleExports, Package (..), PackageId (..), ResolutionNamespace (..), builtinTermName, exportedLocalNames)
+import Aihc.Resolve (Builtins, Entity (..), GlobalName (..), ModuleExports, ModuleSource, Package (..), PackageId (..), ResolutionNamespace (..), builtinTermName, exportedLocalNames)
 import Aihc.Tc
   ( AssociatedTypeInfo (..),
     ClassInfo (..),
@@ -489,7 +489,7 @@ desugarFromInterface config moduleBindings facts checked = do
       baseProgram
   -- Normalization drops a binding nothing uses, and with it the last use of
   -- an import, so the imports are pruned after it.
-  let normalized = pruneImports (normalizeProgram (primPackageId config) (Program imports decls (sourceLocations moduleOrigin (Syn.moduleDecls checked))))
+  let normalized = pruneImports (normalizeProgram (primPackageId config) (Program imports decls (sourceLocations moduleOrigin (Syn.moduleSource checked) (Syn.moduleDecls checked))))
   pure (canonicalForeignCalls (tidyProgramWithTidiedImports normalized), coverage)
 
 headerIndex :: ConvertEnv -> TcInterface -> Map.Map Name HeaderSource
@@ -1320,18 +1320,38 @@ convertSynonym env info =
 -- | The result kind of a synonym. An eta-reduced synonym such as
 -- @type RDoc = Doc@ keeps arrows after its parameters. They become the
 -- binders that a type constructor kind has, so the kind of the body
--- matches the declared result.
+-- matches the declared result. A kind variable of a nested @forall@ that
+-- comes after one of these arrows, as the @r@ of @type Splice :: (Type ->
+-- Type) -> forall r. TYPE r -> Type@, becomes a binder at its position. A
+-- visible dependent binder, as the @s@ of @Type -> forall s -> s -> Type@,
+-- is the binder of its own arrow.
 synonymResult :: ConvertEnv -> TypeScheme -> [TyVarId] -> Either String Type
 synonymResult env scheme params =
-  residualKind (0 :: Int) (synonymResultKind scheme params)
+  residualKind env (0 :: Int) residualTelescope (synonymResultKind scheme params)
   where
-    residualKind index kind =
-      case kind of
-        KFun argument result -> do
-          binder <- kindBinder env (T.pack ("eta" <> show index)) argument
-          converted <- residualKind (index + 1) result
-          pure (TyForAll binder converted)
-        _ -> convertKind env kind
+    -- The binders of the synonym are the telescope before the first
+    -- argument that no parameter gives. See 'telescopeArguments'.
+    residualTelescope = dropWhile (not . isResidualArgument) (kindTelescope scheme)
+    isResidualArgument parameter =
+      case parameter of
+        TelescopeVisible position -> position >= length params && position `notElem` map fst dependent
+        TelescopeKind _ -> False
+    dependent = visibleDependentBinders scheme
+    residualKind scope index telescope kind =
+      case (telescope, kind) of
+        (TelescopeKind variable : rest, _) ->
+          bindVariable scope index variable rest kind
+        (TelescopeVisible position : rest, KFun _ result)
+          | Just variable <- lookup position dependent ->
+              bindVariable scope index variable rest result
+        (_, KFun argument result) -> do
+          binder <- kindBinder scope (T.pack ("eta" <> show index)) argument
+          TyForAll binder <$> residualKind scope (index + 1) (drop 1 telescope) result
+        _ -> convertKind scope kind
+    bindVariable scope index variable telescope kind = do
+      let inner = withTyVar variable scope
+      binder <- tyVarBinder inner variable
+      TyForAll binder <$> residualKind inner index telescope kind
 
 synonymResultKind :: TypeScheme -> [TyVarId] -> TcType
 synonymResultKind scheme params =
@@ -1358,8 +1378,8 @@ resolvedModuleOrigin checked =
 -- | The source locations of the top-level bindings and the data constructors
 -- of a module. The info table map of the runtime uses them. The location of
 -- a function covers all of its equations.
-sourceLocations :: (PackageId, Text) -> [Syn.Decl] -> Map.Map Name SourceLocation
-sourceLocations (packageId, currentModule) =
+sourceLocations :: (PackageId, Text) -> ModuleSource -> [Syn.Decl] -> Map.Map Name SourceLocation
+sourceLocations (packageId, currentModule) source =
   Map.fromListWith joinSourceLocations . concatMap (declLocations Nothing)
   where
     origin = OriginTop packageId currentModule
@@ -1400,4 +1420,4 @@ sourceLocations (packageId, currentModule) =
         _ -> []
     constructorLocation outer name =
       located (Name (Syn.unqualifiedNameText name) SortDataConstructor origin) (outer <|> Syn.knownSourceSpan (Syn.unqualifiedNameSourceSpan name))
-    located name = maybe [] (\span' -> [(name, spanSourceLocation currentModule span')])
+    located name span' = maybe [] (\location -> [(name, location)]) (spanSourceLocation currentModule source =<< span')

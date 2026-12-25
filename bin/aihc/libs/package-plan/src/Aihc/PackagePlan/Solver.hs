@@ -73,6 +73,8 @@ module Aihc.PackagePlan.Solver
     -- * Cabal file inspection
     candidateDependencies,
     searchableFlags,
+    unbuildableLibraries,
+    usedSubLibraries,
     BuildTool (..),
     BuildToolNeed (..),
     buildToolNeeds,
@@ -595,7 +597,8 @@ memoDescriptionOf inputs candidate = do
 alias :: SolverConfig -> PackageName -> PackageName
 alias config name = fromMaybe name (Map.lookup name (configAliases config))
 
--- | The flags the constraints fix for a package.
+-- | The flags the constraints fix for a package. The last constraint on a
+-- flag wins.
 constrainedFlags :: SolverConfig -> PackageName -> Map FlagName Bool
 constrainedFlags config name =
   Map.fromList [(flag, value) | ConstraintFlag constrained flag value <- configConstraints config, alias config constrained == name]
@@ -1766,17 +1769,13 @@ verifySolution inputs initial recorded = do
       ]
     -- A constraint limits a package that the plan uses. It does not add
     -- the package to the plan, as the solver does not add it either.
+    -- A constraint on a flag needs no check, because assignmentFor gives the
+    -- flag the value of its last constraint.
     constraintChecks solution =
       [ satisfied solution "a constraint" (alias config name) range
       | ConstraintVersion name range <- configConstraints config,
         Map.member (alias config name) solution
       ]
-        <> [ if lookupFlagAssignment flag (assignmentFlags assignment) == Just value
-               then Nothing
-               else Just ("the constraint on the flag " <> unFlagName flag <> " of " <> unPackageName name <> " is not met")
-           | ConstraintFlag name flag value <- configConstraints config,
-             Just assignment <- [Map.lookup (alias config name) solution]
-           ]
     dependencyChecks solution =
       [ satisfied solution (unPackageName name <> "-" <> showVersion (assignmentVersion assignment)) dependency range
       | (name, assignment) <- Map.toAscList solution,

@@ -59,8 +59,11 @@ import Control.Monad (replicateM, (<$!>))
 import Crypto.Hash.SHA256 qualified as SHA256
 import Data.Array (Array, listArray, (!))
 import Data.ByteString qualified as BS
+import Data.Foldable (fold)
 import Data.IntSet qualified as IntSet
 import Data.Map.Strict qualified as Map
+import Data.MonoidMap (MonoidMap)
+import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -68,7 +71,7 @@ import Data.Text (Text)
 -- | Values by the name of their module. The keys have no package and no
 -- sort of the name. Two values with one key are then in use together, and
 -- the digest covers more than is necessary.
-type ReachedValues = Map.Map Text (Set Text)
+type ReachedValues = MonoidMap Text (Set Text)
 
 -- | The digest of each part of an interface, in the order of the parts,
 -- and the digest of the interface file that they describe. A build that
@@ -112,8 +115,7 @@ interfaceDigests fileDigest program =
 -- | The top-level names of a set as 'ReachedValues'.
 reachedValues :: Set Fc.Name -> ReachedValues
 reachedValues names =
-  Map.fromListWith
-    (<>)
+  MonoidMap.fromList
     [ (moduleName, Set.singleton (Fc.nameText name))
     | name <- Set.toList names,
       Fc.OriginTop _ moduleName <- [Fc.nameOrigin name]
@@ -128,9 +130,9 @@ data InterfacePartIndex = InterfacePartIndex
     -- | The parts that each unit has.
     indexAlways :: !IntSet.IntSet,
     -- | The declarations and the axioms.
-    indexValues :: !(Map.Map Text (Map.Map Text IntSet.IntSet)),
+    indexValues :: !(MonoidMap Text (MonoidMap Text IntSet.IntSet)),
     -- | The facts of each name.
-    indexFacts :: !(Map.Map Text (Map.Map Text IntSet.IntSet))
+    indexFacts :: !(MonoidMap Text (MonoidMap Text IntSet.IntSet))
   }
 
 interfacePartIndex :: InterfaceDigests -> InterfacePartIndex
@@ -144,14 +146,19 @@ interfacePartIndex (InterfaceDigests fileDigest parts) =
     }
   where
     partsBy isFact =
-      Map.fromListWith
-        (Map.unionWith (<>))
-        [ (moduleName, Map.fromSet (const (IntSet.singleton number)) names)
+      mconcat
+        [ MonoidMap.map (MonoidMap.fromSet (const (IntSet.singleton number))) values
         | (number, PartDigest (Just values) fact _) <- numbered,
-          fact == isFact,
-          (moduleName, names) <- Map.toList values
+          fact == isFact
         ]
     numbered = zip [0 ..] parts
+
+-- | The parts of an index that the reached values bring into a unit.
+restrictTo ::
+  ReachedValues ->
+  MonoidMap Text (MonoidMap Text IntSet.IntSet) ->
+  MonoidMap Text (MonoidMap Text IntSet.IntSet)
+restrictTo = MonoidMap.intersectionWith MonoidMap.nullifyKeysNotIn
 
 -- | The digest of the parts of an interface that a unit can use, without
 -- the facts that 'reachedFactsDigest' covers.
@@ -160,29 +167,33 @@ reachDigest reach index =
   SHA256.hash (BS.concat [indexDigests index ! number | number <- IntSet.toAscList used])
   where
     used =
-      IntSet.unions
-        ( indexAlways index
-            : chosen (indexValues index) (unitReachedValues reach)
-              <> chosen (indexValues index) (unitReachedStore reach)
-              <> chosen (indexFacts index) (unitReachedStore reach)
-        )
-    chosen parts names = concat (Map.elems (Map.intersectionWith (\inModule -> Map.elems . Map.restrictKeys inModule) parts names))
+      indexAlways index
+        <> chosen (indexValues index) (unitReachedValues reach)
+        <> chosen (indexValues index) (unitReachedStore reach)
+        <> chosen (indexFacts index) (unitReachedStore reach)
+    chosen parts names = foldMap fold (restrictTo names parts)
 
 -- | The digest of the facts of the names in 'unitReachedValues', over all
 -- the interfaces with digests that a unit read, in their order. The text
 -- is the name of the interface.
 reachedFactsDigest :: UnitReach -> [(Text, InterfacePartIndex)] -> BS.ByteString
 reachedFactsDigest reach interfaces =
-  SHA256.hashlazy (encodeCbor (Map.toAscList (Map.map copies found)))
+  SHA256.hashlazy (encodeCbor pairs)
   where
+    pairs =
+      [ ((moduleName, name), copies facts)
+      | (moduleName, names) <- MonoidMap.toList found,
+        (name, facts) <- MonoidMap.toList names
+      ]
     found =
-      Map.fromListWith
-        (flip (<>))
-        [ ((moduleName, name), [(interface, [Bytes (indexDigests index ! number) | number <- IntSet.toAscList numbers])])
-        | (interface, index) <- interfaces,
-          (moduleName, names) <- Map.toAscList (Map.intersectionWith Map.restrictKeys (indexFacts index) (unitReachedValues reach)),
-          (name, numbers) <- Map.toAscList names
+      mconcat
+        [ MonoidMap.map
+            (MonoidMap.map (copy interface index))
+            (restrictTo (unitReachedValues reach) (indexFacts index))
+        | (interface, index) <- interfaces
         ]
+    copy interface index numbers =
+      [(interface, [Bytes (indexDigests index ! number) | number <- IntSet.toAscList numbers])]
     copies facts =
       case facts of
         (_, first) : rest
@@ -258,7 +269,7 @@ instance Cbor UnitReach where
     pure (UnitReach values store facts (Map.fromList digests))
 
 valueList :: ReachedValues -> [(Text, [Text])]
-valueList = Map.toAscList . Map.map Set.toAscList
+valueList = MonoidMap.toList . MonoidMap.map Set.toAscList
 
 fromValueList :: [(Text, [Text])] -> ReachedValues
-fromValueList = Map.fromList . map (fmap Set.fromList)
+fromValueList = MonoidMap.fromList . map (fmap Set.fromList)

@@ -5,7 +5,7 @@ module Test.Amd64.Spec (tests) where
 import Aihc.Amd64.Lir (compileLirObject, compileLirStatements)
 import Aihc.Amd64.Text (renderAmd64Statements)
 import Aihc.Cli.Backend (BackendOutput (..))
-import Aihc.Lir.Lower (posixTarget64)
+import Aihc.Lir.Lower (amd64Target)
 import Aihc.Native (NativeTarget (LinuxAmd64))
 import System.Environment (lookupEnv)
 import System.Info (arch, os)
@@ -42,7 +42,7 @@ nativeTests = do
     NativeBackend
       { backendName = "aihc-amd64",
         backendTarget = LinuxAmd64,
-        backendLowerTarget = posixTarget64,
+        backendLowerTarget = amd64Target,
         -- The native target links position-independent executables by
         -- default, as 'executableLinkArguments' does.
         backendClangArguments = ["--target=x86_64-unknown-linux-gnu", "-pie"],

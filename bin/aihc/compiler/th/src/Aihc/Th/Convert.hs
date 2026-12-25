@@ -37,6 +37,7 @@ import Data.Map.Strict qualified as Map
 import Data.List qualified as List
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Ratio (denominator, numerator, (%))
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Typeable (eqT, (:~:) (Refl))
@@ -55,19 +56,31 @@ patternResultFromTree = fmap addPatternParens . patternFromTree
 
 -- | The declarations of a list of @Dec@ trees.
 declarationsFromTree :: Tree -> Either Text [Decl]
-declarationsFromTree tree = map (addDeclParens . captureTypeVariables) . plainConstructors <$> declarations tree
+declarationsFromTree tree = map (addDeclParens . captureTypeVariables) . plainMembers <$> declarations tree
 
 -- | Remove the unique number of each data constructor that has the
 -- occurrence name of a type of the same declarations. A declaration quote
 -- makes such a constructor for @newtype T a = T a@. As in GHC, the code below
 -- the splice finds the constructor by its occurrence name. A type constructor
 -- with the unique name of the constructor becomes a promoted constructor.
-plainConstructors :: [Decl] -> [Decl]
-plainConstructors decls
+--
+-- Do the same for each record field. A declaration quote gives a unique name
+-- to each field, and the text of a field is the label of the field. If two
+-- fields have the same occurrence name, they keep their unique names.
+plainMembers :: [Decl] -> [Decl]
+plainMembers decls
   | Map.null plain = decls
   | otherwise = map go decls
   where
-    plain = Map.fromList [(text, occurrence) | text <- concatMap constructorNames decls, let occurrence = fst (T.breakOn "#u" text), occurrence /= text, occurrence `elem` typeNames]
+    plain = Map.fromList [(text, occurrence) | (text, occurrence) <- unique (concatMap (constructors constructorTexts) decls), occurrence `elem` typeNames] <> plainFields
+    plainFields =
+      Map.fromList
+        [ (text, occurrence)
+        | (occurrence, [text]) <- Map.toList (Set.toList <$> Map.fromListWith (<>) [(occurrenceOf text, Set.singleton text) | text <- concatMap (constructors fieldTexts) decls]),
+          text /= occurrence
+        ]
+    unique texts = [(text, occurrence) | text <- texts, let occurrence = occurrenceOf text, occurrence /= text]
+    occurrenceOf = fst . T.breakOn "#u"
     typeNames = concatMap typeName decls
     typeName decl =
       case decl of
@@ -77,10 +90,16 @@ plainConstructors decls
         DeclClass classDecl -> [headText (classDeclHead classDecl)]
         _ -> []
     headText = unqualifiedNameText . binderHeadName
-    constructorNames decl =
+    constructors :: (DataConDecl -> [Text]) -> Decl -> [Text]
+    constructors texts decl =
       case decl of
-        DeclData dataDecl -> concatMap constructorTexts (dataDeclConstructors dataDecl)
-        DeclNewtype newtypeDecl -> concatMap constructorTexts (newtypeDeclConstructor newtypeDecl)
+        DeclData dataDecl -> concatMap texts (dataDeclConstructors dataDecl)
+        DeclNewtype newtypeDecl -> concatMap texts (newtypeDeclConstructor newtypeDecl)
+        _ -> []
+    fieldTexts dataCon =
+      case dataCon of
+        RecordCon _ _ _ fields -> concatMap (map unqualifiedNameText . fieldNames) fields
+        GadtCon _ _ _ (GadtRecordBody fields _) -> concatMap (map unqualifiedNameText . fieldNames) fields
         _ -> []
     constructorTexts dataCon =
       case dataCon of
@@ -782,10 +801,9 @@ literal tree =
     TreeNode "CharL" [TreeChar char] -> Right (EChar char (T.pack (show char)))
     TreeNode "RationalL" [ratio] -> do
       value <- rationalFromTree ratio
-      Right $
-        if value < 0
-          then EParen (ENegate (fractionalLiteral (negate value)))
-          else fractionalLiteral value
+      if value < 0
+        then Right (EParen (ENegate (fractionalLiteral (negate value))))
+        else Right (fractionalLiteral value)
     TreeNode "StringL" [TreeString string] -> Right (EString string (T.pack (show (T.unpack string))))
     -- A primitive literal has its sign in the literal, as @-1#@ has.
     TreeNode "IntPrimL" [TreeInteger number] -> Right (EInt number TIntHash (T.pack (show number) <> "#"))
@@ -806,9 +824,9 @@ literal tree =
     -- A primitive fractional literal also has its sign in the literal, as
     -- @-1.5##@ has.
     primitiveFractional floatType suffix value =
-      EFloat value floatType ((if value < 0 then "-" else "") <> rationalText (abs value) <> suffix)
+      EFloat (exactFloatValue value) floatType ((if value < 0 then "-" else "") <> rationalText (abs value) <> suffix)
     integerLiteral number = EInt number TInteger (T.pack (show number))
-    fractionalLiteral value = EFloat value TFractional (rationalText value)
+    fractionalLiteral value = EFloat (exactFloatValue value) TFractional (rationalText value)
 
 -- | The value of a @Rational@ tree. The tree of a ratio has the
 -- constructor @:%@ with the numerator and the denominator.
@@ -819,20 +837,33 @@ rationalFromTree tree =
       | bottom /= 0 -> Right (top % bottom)
     _ -> unsupported "rational number" tree
 
+-- | The value of a fractional literal of the syntax tree.
+--
+-- A splice can give a ratio without a finite decimal expansion, such as
+-- @1 % 3@, which GHC accepts. No source text gives such a value.
+exactFloatValue :: Rational -> FloatValue
+exactFloatValue value =
+  case scaledDecimal value of
+    Just (scaled, places) -> FloatValue scaled (negate (toInteger places)) FloatBase10
+    Nothing -> FloatRational value
+
 -- | The source text of a fractional literal with a value that is not
--- negative. A value with a finite decimal expansion gets that exact text.
--- A different value has no exact literal. Its text is then the nearest
--- 'Double', but the syntax keeps the exact value.
+-- negative.
 rationalText :: Rational -> Text
 rationalText value =
-  case decimalDigits (denominator value) of
-    Just places ->
-      let scaled = numerator value * 10 ^ places `div` denominator value
-          digits = T.pack (show scaled)
+  case scaledDecimal value of
+    Just (scaled, places) ->
+      let digits = T.pack (show scaled)
           padded = T.replicate (places + 1 - T.length digits) "0" <> digits
           (whole, fraction) = T.splitAt (T.length padded - places) padded
        in whole <> "." <> (if T.null fraction then "0" else fraction)
     Nothing -> T.pack (show (fromRational value :: Double))
+
+-- | A number as an integer and the number of its decimal places, if its
+-- decimal expansion is finite.
+scaledDecimal :: Rational -> Maybe (Integer, Int)
+scaledDecimal value =
+  (\places -> (numerator value * 10 ^ places `div` denominator value, places)) <$> decimalDigits (denominator value)
   where
     -- The number of decimal places of 1/d, if that number is finite.
     decimalDigits :: Integer -> Maybe Int
@@ -876,16 +907,17 @@ patternFromTree tree =
     TreeNode "LitP" [TreeNode "CharL" [TreeChar char]] -> Right (PLit (LitChar char (T.pack (show char))))
     TreeNode "LitP" [TreeNode "RationalL" [ratio]]
       | Right value <- rationalFromTree ratio ->
-          if value >= 0
-            then Right (PLit (LitFloat value TFractional (rationalText value)))
-            else Right (PNegLit (LitFloat (negate value) TFractional (rationalText (negate value))))
+          Right $
+            if value >= 0
+              then PLit (LitFloat (exactFloatValue value) TFractional (rationalText value))
+              else PNegLit (LitFloat (exactFloatValue (negate value)) TFractional (rationalText (negate value)))
     TreeNode "LitP" [TreeNode "IntPrimL" [TreeInteger number]] -> Right (PLit (LitInt number TIntHash (T.pack (show number) <> "#")))
     TreeNode "LitP" [TreeNode "WordPrimL" [TreeInteger number]]
       | number >= 0 -> Right (PLit (LitInt number TWordHash (T.pack (show number) <> "##")))
     TreeNode "LitP" [TreeNode "CharPrimL" [TreeChar char]] -> Right (PLit (LitCharHash char (T.pack (show char) <> "#")))
     TreeNode "LitP" [TreeNode "StringL" [TreeString string]] -> Right (PLit (LitString string (T.pack (show (T.unpack string)))))
-    TreeNode "LitP" [TreeNode "FloatPrimL" [ratio]] -> (\value -> PLit (LitFloat value TFloatHash (primitiveRationalText value "#"))) <$> rationalFromTree ratio
-    TreeNode "LitP" [TreeNode "DoublePrimL" [ratio]] -> (\value -> PLit (LitFloat value TDoubleHash (primitiveRationalText value "##"))) <$> rationalFromTree ratio
+    TreeNode "LitP" [TreeNode "FloatPrimL" [ratio]] -> (\value -> PLit (LitFloat (exactFloatValue value) TFloatHash (primitiveRationalText value "#"))) <$> rationalFromTree ratio
+    TreeNode "LitP" [TreeNode "DoublePrimL" [ratio]] -> (\value -> PLit (LitFloat (exactFloatValue value) TDoubleHash (primitiveRationalText value "##"))) <$> rationalFromTree ratio
     TreeNode "LitP" [TreeNode "StringPrimL" [elements]] -> do
       codes <- list elements >>= mapM byteCode
       let bytes = T.pack (map toEnum codes)

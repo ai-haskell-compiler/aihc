@@ -7,7 +7,8 @@ module GHC.Internal.Environment.Host
   )
 where
 
-import Prelude
+import GHC.Internal.Base (Monad (..), String)
+import GHC.Internal.IO (IO (..))
 
 hostSetEnv :: String -> String -> IO ()
 hostSetEnv _ _ = return ()

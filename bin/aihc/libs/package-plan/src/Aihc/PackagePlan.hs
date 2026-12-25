@@ -32,6 +32,10 @@ module Aihc.PackagePlan
     PlanOrigin (..),
     planBuildContext,
     canonicalPackageName,
+    packageAliases,
+    unsupportedPackages,
+    releaseCabalFile,
+    releaseSource,
     parseConstraint,
 
     -- * Core libraries
@@ -324,6 +328,8 @@ data PlannedPackages = PlannedPackages
 canonicalPackageName :: PackageName -> PackageName
 canonicalPackageName name = fromMaybe name (Map.lookup name packageAliases)
 
+-- | The standin of each boot library that has a different name than its
+-- standin.
 packageAliases :: Map PackageName PackageName
 packageAliases =
   Map.fromList
@@ -1006,7 +1012,7 @@ solverInputs request descriptions (Prefetcher prefetchSlots prefetched) localRoo
         CandidateCore path -> (,) 0 . snd <$> describeLocal path
         CandidateHackage -> do
           source <- requireHackage request
-          result <- releaseCabalFile request source (unPackageName (candidateName candidate)) (candidateVersion candidate) (candidateRevision candidate)
+          result <- releaseCabalFile (requestPatches request) source (unPackageName (candidateName candidate)) (candidateVersion candidate) (candidateRevision candidate)
           case result of
             Left problem -> ioError (userError problem)
             Right (revision, (_, bytes)) ->
@@ -1069,7 +1075,7 @@ buildPlans request inputs dependenciesOf toolPlans componentToolPlans solution =
                   CandidateCore path -> pure (path, PlanCore, Nothing)
                   CandidateHackage -> do
                     source <- requireHackage request
-                    (path, digest) <- releaseSource request source (unPackageName name) (assignmentVersion assignment) (assignmentRevision assignment)
+                    (path, digest) <- releaseSource (requestPatches request) source (unPackageName name) (assignmentVersion assignment) (assignmentRevision assignment)
                     pure (path, PlanHackage, digest)
               sourcePath <- dropTrailingPathSeparator . normalise <$> makeAbsolute givenPath
               cabalFiles <- HackageUtil.findCabalFiles sourcePath
@@ -1100,10 +1106,10 @@ buildPlans request inputs dependenciesOf toolPlans componentToolPlans solution =
 -- | The Cabal file of a release at a revision, with the revision and the
 -- patch that aihc applied to it. The lock file has the digest of the
 -- original file, so 'writeLock' does not use this function.
-releaseCabalFile :: PlanRequest -> HackageSource -> String -> Version -> Maybe Int -> IO (Either String (Int, (Maybe BS.ByteString, BS.ByteString)))
-releaseCabalFile request source name version wantedRevision = do
+releaseCabalFile :: Maybe FilePath -> HackageSource -> String -> Version -> Maybe Int -> IO (Either String (Int, (Maybe BS.ByteString, BS.ByteString)))
+releaseCabalFile patchRoot source name version wantedRevision = do
   result <- hackageCabalFile source name version wantedRevision
-  patches <- releasePatches request release
+  patches <- releasePatches patchRoot release
   case (result, patches) of
     (Right (revision, bytes), Just directory) -> do
       found <- releasePatch directory release PatchCabal (hexDigest bytes)
@@ -1117,11 +1123,11 @@ releaseCabalFile request source name version wantedRevision = do
   where
     release = name <> "-" <> showVersion version
 
--- | The patch directory of the request, if it has patches for the release
+-- | The patch directory, if it has patches for the release
 -- @NAME-VERSION@.
-releasePatches :: PlanRequest -> String -> IO (Maybe FilePath)
-releasePatches request release =
-  case requestPatches request of
+releasePatches :: Maybe FilePath -> String -> IO (Maybe FilePath)
+releasePatches patchRoot release =
+  case patchRoot of
     Nothing -> pure Nothing
     Just directory -> do
       exists <- hasReleasePatches directory release
@@ -1133,14 +1139,14 @@ releasePatches request release =
 -- copy has the patched Cabal file at the revision of the plan. The name of
 -- the copy has the digest of the original archive and of the patches, so a
 -- changed patch gives a new copy.
-releaseSource :: PlanRequest -> HackageSource -> String -> Version -> Int -> IO (FilePath, Maybe String)
-releaseSource request source name version revision = do
+releaseSource :: Maybe FilePath -> HackageSource -> String -> Version -> Int -> IO (FilePath, Maybe String)
+releaseSource patchRoot source name version revision = do
   original <- hackageDownload source spec
-  patches <- releasePatches request release
+  patches <- releasePatches patchRoot release
   case patches of
     Nothing -> pure (original, Nothing)
     Just directory -> do
-      cabal <- releaseCabalFile request source name version (Just revision)
+      cabal <- releaseCabalFile patchRoot source name version (Just revision)
       (cabalPatch, cabalBytes) <- either failure (pure . snd) cabal
       archive <- hackageArchiveDigest source spec
       archiveDigest <- either (failure . ("The patches need the digest of the release archive. " <>)) pure archive

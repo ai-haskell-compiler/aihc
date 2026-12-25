@@ -145,6 +145,8 @@ data NativeBackend statement register error = NativeBackend
     nbAlign :: Int -> statement,
     nbGlobal :: Text -> statement,
     nbLabel :: Name -> statement,
+    -- | A label that is some bytes after this position.
+    nbLabelAfter :: Int -> Name -> statement,
     -- | The label of a function that the code before it runs into.
     nbInnerLabel :: Text -> statement,
     nbBytes :: BS.ByteString -> statement,
@@ -200,6 +202,8 @@ data NativeBackend statement register error = NativeBackend
     nbFloatToVec :: Type -> register -> Int -> [statement],
     nbJump :: Name -> statement,
     nbCanFuseBitTest :: !Bool,
+    -- | Whether a branch can test a mask of more than one bit.
+    nbCanFuseMaskTest :: Integer -> Bool,
     nbCanFuseFloatCompare :: CompareOp -> Bool,
     -- | Whether a compare of a branch can read one operand from memory. Then
     -- a load that only the compare reads, with no write to memory and no
@@ -352,6 +356,8 @@ data MoveSource register
 data Fused
   = Fused !CompareOp !Type !Operand !Operand
   | FusedBit !CompareOp !Type !Operand !Int
+  | -- | A test of the bits of a mask. See 'nbCanFuseMaskTest'.
+    FusedMask !CompareOp !Type !Operand !Integer
   | -- | A compare of the value at a base plus a byte offset with another
     -- operand. The flag tells whether the loaded value is the left operand.
     -- See 'nbCanFuseLoadCompare'.
@@ -757,7 +763,7 @@ compileData backend dataItem =
     nbAlign backend (log2 (dataAlignment dataItem))
   ]
     <> [nbGlobal backend symbol | dataLinkage dataItem == Export]
-    <> [nbLabel backend (SymbolName symbol)]
+    <> [if dataTag dataItem == 0 then nbLabel backend (SymbolName symbol) else nbLabelAfter backend (fromInteger (dataTag dataItem)) (SymbolName symbol)]
     <> concatMap field (dataFields dataItem)
   where
     symbol = nbSymbol backend (dataName dataItem)
@@ -847,10 +853,10 @@ selectFunction backend signatures index input state =
     Right (chunks, next) -> Right (releaseStatements backend (concat chunks), next)
   where
     forwarded = forwardCopies (lowerWideDivision (isJust (nbQuotRemWide backend)) input)
+    (lowered, allocations) = sinkStackAllocations forwarded
     -- The reads are counted once. A pass that removes a value of one read
     -- names it, and the count of every other value stays the same.
-    forwardedReads = readCounts forwarded
-    lowered = dropUnreadStackAllocations forwardedReads forwarded
+    forwardedReads = readCounts lowered
     (rotated, rotations, rotatedReads) =
       if isJust (nbRotatedBinary backend)
         then let (rotatedFunction, counts, removed) = selectRotatedOperands forwardedReads lowered in (rotatedFunction, counts, foldr MonoidMap.nullify forwardedReads removed)
@@ -859,7 +865,7 @@ selectFunction backend signatures index input state =
     functionReads = foldr MonoidMap.nullify rotatedReads removedByFusion
     -- The statements of the function, in order, in one list for each step.
     selection = do
-      (prepared, prefix) <- prepareFunction backend signatures index functionReads function
+      (prepared, prefix) <- prepareFunction backend signatures index functionReads allocations function
       let ctx = prepared {ctxRotations = rotations, ctxFusions = fusions}
           blocks = functionBlocks function
           -- The number of the first instruction of each block. The
@@ -883,7 +889,7 @@ selectFunction backend signatures index input state =
         terminator <- compileTerminator backend terminatorCtx (blockLabel <$> next) fused (blockTerminator block)
         pure $
           [nbLabel backend (ctxLabels ctx Map.! blockLabel block) | not entry]
-            : (if framed then enterBlockFrame backend ctx entry block else [])
+            : (if framed then nbBlockFrameEnter backend (layoutSize (ctxLayout ctx)) else [])
             : selected
             <> [ if framed then nbBlockFrameLeave backend (layoutSize (ctxLayout ctx)) else [],
                  terminator
@@ -1139,30 +1145,75 @@ forwardCopies function
       OperandVar var -> OperandVar (resolve var)
       _ -> value
 
--- | Drop a stack allocation that no instruction reads. The lowering gives
--- each function with a heap reservation an array for the roots of a
--- collection, and a function whose collections all replay through the
--- arguments never reads it. Such an allocation still needs a frame, so it
--- costs a frame setup on each path through the function. An allocation
--- with an alignment that the frame cannot give stays, so that the backend
--- still reports it.
-dropUnreadStackAllocations :: MonoidMap Var (Sum Int) -> Function -> Function
-dropUnreadStackAllocations readers function
-  | any unread allocations = function {functionBlocks = map dropBlock (functionBlocks function)}
-  | otherwise = function
+-- | One stack allocation: its size, its alignment, and the values that hold
+-- its address.
+data StackArea = StackArea !Integer !Integer ![Var]
+
+-- | Compute the address of a stack allocation where the code reads it.
+--
+-- The address is the stack pointer and a constant. Thus a block that reads
+-- the address computes it before the first read, and computes it again after
+-- each call. No path pays for an address that only another path reads, and
+-- no address needs a register or a slot across a call. Each computation is a
+-- @stack.alloc@ with a value of its own, and the result names these values
+-- for each area.
+--
+-- An allocation that no instruction reads goes away. The lowering gives each
+-- function with a heap reservation an array for the roots of a collection,
+-- and a function whose collections all replay through the arguments never
+-- reads it. An unread allocation with an alignment that the frame cannot
+-- give stays, so that the backend still reports it.
+sinkStackAllocations :: Function -> (Function, [StackArea])
+sinkStackAllocations function
+  | Map.null allocations = (function, [])
+  | otherwise =
+      ( function {functionBlocks = blocks},
+        [ StackArea size alignment addresses
+        | (var, (size, alignment)) <- Map.toAscList allocations,
+          addresses@(_ : _) <- [[var | unreadable alignment] <> Map.findWithDefault [] var copies]
+        ]
+      )
   where
-    allocations = [result | block <- functionBlocks function, Instruction [result] (StackAlloc _ _) <- blockInstructions block]
-    unread result = MonoidMap.nullKey result readers
-    dropBlock block =
-      block
-        { blockInstructions =
-            [ instruction
-            | instruction <- blockInstructions block,
-              case instruction of
-                Instruction [result] (StackAlloc _ alignment) -> not (unread result) || alignmentInBytes wordBytes alignment > 16
-                _ -> True
-            ]
-        }
+    allocations =
+      Map.fromList
+        [ (var, (size, alignmentInBytes wordBytes alignment))
+        | block <- functionBlocks function,
+          Instruction [var] (StackAlloc size alignment) <- blockInstructions block
+        ]
+    unreadable alignment = alignment > 16
+    (copies, blocks) = List.mapAccumL sinkBlock Map.empty (functionBlocks function)
+    sinkBlock made block =
+      let ((made', live), instructions) = List.mapAccumL sinkInstruction (made, Map.empty) (blockInstructions block)
+          terminator = blockTerminator block
+          ((made'', live'), addresses) = require (made', live) (terminatorReads terminator)
+       in ( made'',
+            block
+              { blockInstructions = concat instructions <> addresses,
+                blockTerminator = mapTerminator (operand live') id Return terminator
+              }
+          )
+    sinkInstruction state@(made, live) instruction = case instruction of
+      Instruction [_] (StackAlloc _ alignment)
+        | unreadable (alignmentInBytes wordBytes alignment) -> (state, [instruction])
+        | otherwise -> (state, [])
+      Instruction results operation ->
+        let ((made', live'), addresses) = require (made, live) (operationReads operation)
+            after = if isCall operation then Map.empty else live'
+         in ((made', after), addresses <> [Instruction results (mapOperation (operand live') operation)])
+    -- Compute each address that the reads need and that no value holds.
+    require state reads' =
+      let (state', added) = List.mapAccumL compute state (List.nub reads') in (state', concat added)
+    compute state@(made, live) var = case Map.lookup var allocations of
+      Just (size, alignment)
+        | Map.notMember var live ->
+            let earlier = Map.findWithDefault [] var made
+                -- No other name in Lir has a space.
+                copy = Var (unVar var <> " " <> tshow (length earlier))
+             in ((Map.insert var (copy : earlier) made, Map.insert var copy live), [Instruction [copy] (StackAlloc size (byteAlignment alignment))])
+      _ -> (state, [])
+    operand live value = case value of
+      OperandVar var | Just copy <- Map.lookup var live -> OperandVar copy
+      _ -> value
 
 -- | Put the blocks in the order of emission: the entry block, then the
 -- other blocks that are not cold, then the cold blocks. The cold blocks keep
@@ -1228,10 +1279,10 @@ layoutBlocks blocks = case indexed of
               Just (position, (next, _)) -> returns (Set.insert position seen) next (budget - 1)
               Nothing -> False
 
-prepareFunction :: (Ord register) => NativeBackend statement register error -> Map Symbol Signature -> Int -> MonoidMap Var (Sum Int) -> Function -> NativeM error (Ctx register, [statement])
-prepareFunction backend signatures index functionReads function = do
+prepareFunction :: (Ord register) => NativeBackend statement register error -> Map Symbol Signature -> Int -> MonoidMap Var (Sum Int) -> [StackArea] -> Function -> NativeM error (Ctx register, [statement])
+prepareFunction backend signatures index functionReads allocations function = do
   modify (\state -> state {objectFunctionIndex = index, objectFunctionTraps = Map.empty})
-  layout <- functionLayout backend signatures function
+  layout <- functionLayout backend signatures allocations function
   let blocks = functionBlocks function
   labels <-
     Map.fromList
@@ -1314,8 +1365,8 @@ forgetSource source held
   | IntMap.foldr (\other found -> other == source || found) False held = IntMap.filter (/= source) held
   | otherwise = held
 
-functionLayout :: (Ord register) => NativeBackend statement register error -> Map Symbol Signature -> Function -> NativeM error (Layout register)
-functionLayout backend signatures function = do
+functionLayout :: (Ord register) => NativeBackend statement register error -> Map Symbol Signature -> [StackArea] -> Function -> NativeM error (Layout register)
+functionLayout backend signatures allocations function = do
   let blocks = functionBlocks function
       convention = functionConvention function
       allocation = allocateRegistersFor (nbRegistersFor backend convention function) signatures function
@@ -1347,12 +1398,10 @@ functionLayout backend signatures function = do
       coldSaves = IntMap.map (placeColdSaves coldBase) (allocationColdSaves allocation)
       slotsEnd = 8 * (slotCount + coldArea)
       saved = zip savedRegisters [slotsEnd, slotsEnd + 8 ..]
-      allocations = [(var, size, alignmentInBytes wordBytes alignment) | block <- take 1 blocks, Instruction [var] (StackAlloc size alignment) <- blockInstructions block]
       tailCallFrame = nbTailCallFrame backend signatures function
       -- The spill slots of a function with block frames are in the red
-      -- zone. Each block frame goes below them. Each block frame computes
-      -- the address of a stack allocation again, but only into a register,
-      -- so a function with stack allocations keeps one frame.
+      -- zone. Each block frame goes below them. A function with stack
+      -- allocations keeps one frame.
       slotsInRedZone = not (Map.null slots) && 8 * slotCount <= nbRedZone backend && null allocations
       blockFrames
         | convention == AihcConvention,
@@ -1360,7 +1409,7 @@ functionLayout backend signatures function = do
           null incomingHomes,
           not (null calls),
           not tailCallFrame =
-            blockFrameLabels (Set.fromList [var | (var, _, _) <- allocations]) blocks
+            blockFrameLabels (Set.fromList [var | StackArea _ _ addresses <- allocations, var <- addresses]) blocks
         | otherwise = Nothing
       allocsStart
         | isJust blockFrames = coldBase + 8 * coldArea
@@ -1498,23 +1547,6 @@ blockFrameLabels allocations blocks
 hasBlockFrame :: Ctx register -> Label -> Bool
 hasBlockFrame ctx label = maybe False (Set.member label) (layoutBlockFrames (ctxLayout ctx))
 
--- | Make the frame of one block, and compute the address of each stack
--- allocation the block uses. The entry block computes an address where
--- its stack.alloc is, because a parameter can use the register before it.
-enterBlockFrame :: NativeBackend statement register error -> Ctx register -> Bool -> Block -> [statement]
-enterBlockFrame backend ctx entry block =
-  nbBlockFrameEnter backend (layoutSize layout)
-    <> concat
-      [ nbStackAddr backend register offset
-      | not entry,
-        (var, (offset, _)) <- Map.toAscList (layoutAllocs layout),
-        var `Set.member` used,
-        Just register <- [Map.lookup var (layoutRegisters layout)]
-      ]
-  where
-    layout = ctxLayout ctx
-    used = Set.fromList (concatMap (operationReads . instructionOperation) (blockInstructions block))
-
 isCall :: Operation -> Bool
 isCall operation =
   case operation of
@@ -1529,14 +1561,14 @@ callConvention signatures operation =
     CallIndirect _ _ signature -> signatureConvention signature
     _ -> AihcConvention
 
-placeAllocations :: NativeBackend statement register error -> Int -> [(Var, Integer, Integer)] -> NativeM error (Map Var (Int, Int))
+placeAllocations :: NativeBackend statement register error -> Int -> [StackArea] -> NativeM error (Map Var (Int, Int))
 placeAllocations backend = go Map.empty
   where
     go placed _ [] = pure placed
-    go placed next ((var, size, alignment) : rest) = do
+    go placed next (StackArea size alignment addresses : rest) = do
       when (alignment > 16) $ unsupported backend "stack.alloc alignment above 16"
       let start = roundUp (fromInteger alignment) next
-      go (Map.insert var (start, fromInteger size) placed) (start + fromInteger size) rest
+      go (foldr (`Map.insert` (start, fromInteger size)) placed addresses) (start + fromInteger size) rest
     roundUp alignment value = ((value + alignment - 1) `div` alignment) * alignment
 
 functionPrologue :: (Eq register) => NativeBackend statement register error -> Ctx register -> NativeM error [statement]
@@ -1693,8 +1725,9 @@ fuseCompare backend ctx instructions terminator =
         ty `elem` [I32, I64],
         MonoidMap.get var (ctxReads ctx) == 1,
         MonoidMap.get masked (ctxReads ctx) == 1,
-        Just bit <- lookup mask [(2 ^ n, n) | n <- [0 .. if ty == I32 then 31 else 63]] ->
-          (reverse before, Just (FusedBit op ty value bit))
+        Just test <- maskTest op ty mask ->
+          let (kept, tested) = beforeConversion before value
+           in (reverse kept, Just (test tested))
     (Instruction [var] (Compare op ty left right) : before, Branch (OperandVar condition) _ _)
       | condition == var,
         MonoidMap.get var (ctxReads ctx) == 1,
@@ -1704,6 +1737,17 @@ fuseCompare backend ctx instructions terminator =
             Nothing -> (reverse before, Just (Fused op ty left right))
     _ -> (instructions, Nothing)
   where
+    maskTest op ty mask
+      | Just bit <- lookup mask [(2 ^ n, n) | n <- [0 .. if ty == I32 then 31 else 63]] = Just (\value -> FusedBit op ty value bit)
+      | nbCanFuseMaskTest backend mask = Just (\value -> FusedMask op ty value mask)
+      | otherwise = Nothing
+    -- A pointer and its word have the same bits, so the test reads the
+    -- pointer. The conversion comes directly before the mask, so the pointer
+    -- stays live up to the test.
+    beforeConversion before value = case (value, before) of
+      (OperandVar word, Instruction [converted] (PtrToInt pointer@(OperandVar _)) : rest)
+        | word == converted, MonoidMap.get word (ctxReads ctx) == 1 -> (rest, pointer)
+      _ -> (before, value)
     -- The instructions are in reverse order. The load must come directly
     -- before the compare: 'selectFusions' moves it there before the
     -- allocation, so the base of the address stays live up to the compare.
@@ -2046,11 +2090,7 @@ compileInstruction backend ctx (Instruction results operation) =
       case results of
         [var]
           | Just (offset, _) <- Map.lookup var (layoutAllocs (ctxLayout ctx)) ->
-              -- Without a frame in the entry block, the address is not
-              -- known yet. Each block that uses it computes it.
-              if entryHasFrame
-                then single $ \dst -> pure (nbStackAddr backend dst offset)
-                else pure []
+              single $ \dst -> pure (nbStackAddr backend dst offset)
         _ -> unsupported backend "stack.alloc without a placed result"
     GlobalGet symbol ->
       single $ \dst -> pure (nbGlobalLoad backend dst (nbSymbol backend symbol))
@@ -2060,9 +2100,6 @@ compileInstruction backend ctx (Instruction results operation) =
     Call symbol arguments -> nbCall backend ctx (Left symbol) arguments results
     CallIndirect target arguments signature -> nbCallIndirect backend ctx target arguments signature results
   where
-    entryHasFrame = case (layoutBlockFrames (ctxLayout ctx), functionBlocks (ctxFunction ctx)) of
-      (Just labels, entry : _) -> blockLabel entry `Set.member` labels
-      _ -> True
     single body =
       case results of
         [var] -> do

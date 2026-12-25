@@ -1,6 +1,6 @@
 cabal-version: 3.8
 name: aihc
-version: 1.1.0
+version: 1.2.0
 build-type: Simple
 license: Unlicense
 license-file: LICENSE
@@ -56,6 +56,10 @@ extra-source-files:
   test/Test/Fixtures/build/executables/app/Shout.hs
   test/Test/Fixtures/build/executables/executables.cabal
   test/Test/Fixtures/build/executables/src/Words.hs
+  test/Test/Fixtures/build/flatten-own-module/Hidden.hs
+  test/Test/Fixtures/build/flatten-own-module/Maker.hs
+  test/Test/Fixtures/build/flatten-own-module/User.hs
+  test/Test/Fixtures/build/flatten-own-module/flatten-own-module.cabal
   test/Test/Fixtures/build/foreign-export/app/Main.hs
   test/Test/Fixtures/build/foreign-export/cbits/callback.c
   test/Test/Fixtures/build/foreign-export/foreign-export.cabal
@@ -433,9 +437,9 @@ library
     aihc:package-plan,
     aihc-cabal-syntax >=2.0 && <2.1,
     aihc-cpp >=2.0 && <2.1,
-    aihc-parser:{aihc-parser, data, flat, generic, nfdata} ^>=10.0.0.0,
-    aihc-resolve ==0.4.0,
-    aihc-tc ==0.5.0,
+    aihc-parser:{aihc-parser, data, flat, generic, nfdata} ^>=11.0.0.0,
+    aihc-resolve ==0.5.0,
+    aihc-tc ==0.6.0,
     array >=0.5 && <0.6,
     async >=2.2 && <3,
     base >=4.20 && <4.23,
@@ -527,7 +531,7 @@ library doc
 
   hs-source-dirs: libs/doc/src
   build-depends:
-    aihc-parser ^>=10.0.0.0,
+    aihc-parser ^>=11.0.0.0,
     base >=4.20 && <4.23,
     containers >=0.5 && <0.9,
     monoidmap >=0.2.0.0 && <0.3,
@@ -601,8 +605,9 @@ library hackage-fetch
 -- The http library gives the aihc tools one small HTTP client interface.
 -- Native targets use http-client with TLS.
 -- The wasm32-wasip3 target uses wasi:http through the aihc runtime.
--- It is private, because only the components of this package use it.
+-- It is public, because the aihc-dev package uses it.
 library http
+  visibility: public
   exposed-modules:
     Aihc.Http
 
@@ -654,7 +659,7 @@ library package-plan
     aihc:hackage,
     aihc-cabal-syntax >=2.0 && <2.1,
     aihc-cpp >=2.0 && <2.1,
-    aihc-parser:{aihc-parser, data, flat, generic, nfdata} ^>=10.0.0.0,
+    aihc-parser:{aihc-parser, data, flat, generic, nfdata} ^>=11.0.0.0,
     base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,
@@ -817,9 +822,9 @@ test-suite spec
     aihc:hackage,
     aihc:json,
     aihc:package-plan,
-    aihc-parser:{aihc-parser, data, flat, generic, nfdata} ^>=10.0.0.0,
-    aihc-resolve ==0.4.0,
-    aihc-tc ==0.5.0,
+    aihc-parser:{aihc-parser, data, flat, generic, nfdata} ^>=11.0.0.0,
+    aihc-resolve ==0.5.0,
+    aihc-tc ==0.6.0,
     async >=2.2 && <3,
     base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
@@ -895,7 +900,7 @@ test-suite package-plan-spec
     aihc:hackage-fetch,
     aihc:package-plan,
     aihc-cabal-syntax >=2.0 && <2.1,
-    aihc-parser:{aihc-parser, data, generic, nfdata} ^>=10.0.0.0,
+    aihc-parser:{aihc-parser, data, generic, nfdata} ^>=11.0.0.0,
     base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,

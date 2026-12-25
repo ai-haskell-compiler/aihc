@@ -1167,6 +1167,11 @@ test_verifiesLock = do
     "a constraint on a package that the plan does not use"
     (Right [("aihc-base", "4.21.2.0"), ("root", "0.1"), ("x", "1.0")])
     (fmap chosen (runIdentity (verifySolution (inputsFor packages) config {configConstraints = [ConstraintVersion (mkPackageName "y") (range "==1.0")]} (recorded [("aihc-base", "4.21.2.0", Nothing), ("root", "0.1", Nothing), ("x", "1.0", Just 0)]))))
+  -- cabal.project can fix a flag, and the command line can then give it the
+  -- other value. The last constraint wins, as in the solver.
+  let flag = ConstraintFlag (mkPackageName "x") (mkFlagName "fast")
+      overridden = runIdentity (verifySolution (inputsFor packages) config {configConstraints = [flag False, flag True]} (recorded [("aihc-base", "4.21.2.0", Nothing), ("root", "0.1", Nothing), ("x", "1.0", Just 0)]))
+  assertEqual "a flag with two constraints" (Right [("fast", True)]) (fmap (`flagsOf` "x") overridden)
 
 test_parsesConstraints :: Assertion
 test_parsesConstraints = do

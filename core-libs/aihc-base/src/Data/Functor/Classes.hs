@@ -1,5 +1,9 @@
+{-# LANGUAGE EmptyCase #-}
+{-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE KindSignatures #-}
 {-# LANGUAGE QuantifiedConstraints #-}
+{-# LANGUAGE TypeOperators #-}
+{-# LANGUAGE UndecidableInstances #-}
 
 module Data.Functor.Classes
   ( -- * Liftings of Prelude classes
@@ -46,6 +50,7 @@ import Data.Functor.Identity (Identity (..))
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Ord (Down (..))
 import Data.Proxy (Proxy (..))
+import GHC.Generics hiding (prec)
 import GHC.Internal.Base (Maybe (..), Monad (..), String, const, (.))
 import GHC.Internal.Classes (Eq (..), Ord (..), Ordering (..))
 import GHC.Internal.Data.Bool (Bool (..), (&&))
@@ -646,3 +651,77 @@ showsBinaryWith sp1 sp2 name d x y =
 mapReads :: (a -> b) -> [(a, String)] -> [(b, String)]
 mapReads _ [] = []
 mapReads f ((value, rest) : results) = (f value, rest) : mapReads f results
+
+instance (Generic1 f, Eq1 (Rep1 f)) => Eq1 (Generically1 f) where
+  liftEq eq (Generically1 left) (Generically1 right) = liftEq eq (from1 left) (from1 right)
+
+instance (Generic1 f, Ord1 (Rep1 f)) => Ord1 (Generically1 f) where
+  liftCompare comp (Generically1 left) (Generically1 right) = liftCompare comp (from1 left) (from1 right)
+
+-- * Eq1 and Ord1 instances
+
+instance Eq1 V1 where
+  liftEq _ v _ = case v of {}
+
+instance Ord1 V1 where
+  liftCompare _ v _ = case v of {}
+
+instance Eq1 U1 where
+  liftEq _ _ _ = True
+
+instance Ord1 U1 where
+  liftCompare _ _ _ = EQ
+
+instance Eq1 Par1 where
+  liftEq eq (Par1 left) (Par1 right) = eq left right
+
+instance Ord1 Par1 where
+  liftCompare comp (Par1 left) (Par1 right) = comp left right
+
+instance (Eq1 f) => Eq1 (Rec1 f) where
+  liftEq eq (Rec1 left) (Rec1 right) = liftEq eq left right
+
+instance (Ord1 f) => Ord1 (Rec1 f) where
+  liftCompare comp (Rec1 left) (Rec1 right) = liftCompare comp left right
+
+instance (Eq c) => Eq1 (K1 i c) where
+  liftEq _ (K1 left) (K1 right) = left == right
+
+instance (Ord c) => Ord1 (K1 i c) where
+  liftCompare _ (K1 left) (K1 right) = compare left right
+
+instance (Eq1 f) => Eq1 (M1 i c f) where
+  liftEq eq (M1 left) (M1 right) = liftEq eq left right
+
+instance (Ord1 f) => Ord1 (M1 i c f) where
+  liftCompare comp (M1 left) (M1 right) = liftCompare comp left right
+
+instance (Eq1 f, Eq1 g) => Eq1 (f :+: g) where
+  liftEq eq (L1 left) (L1 right) = liftEq eq left right
+  liftEq eq (R1 left) (R1 right) = liftEq eq left right
+  liftEq _ _ _ = False
+
+-- | As the 'Ord' instance does, order 'L1' before 'R1'.
+instance (Ord1 f, Ord1 g) => Ord1 (f :+: g) where
+  liftCompare comp (L1 left) (L1 right) = liftCompare comp left right
+  liftCompare _ (L1 _) (R1 _) = LT
+  liftCompare _ (R1 _) (L1 _) = GT
+  liftCompare comp (R1 left) (R1 right) = liftCompare comp left right
+
+instance (Eq1 f, Eq1 g) => Eq1 (f :*: g) where
+  liftEq eq (leftFirst :*: leftSecond) (rightFirst :*: rightSecond) =
+    case liftEq eq leftFirst rightFirst of
+      True -> liftEq eq leftSecond rightSecond
+      False -> False
+
+instance (Ord1 f, Ord1 g) => Ord1 (f :*: g) where
+  liftCompare comp (leftFirst :*: leftSecond) (rightFirst :*: rightSecond) =
+    case liftCompare comp leftFirst rightFirst of
+      EQ -> liftCompare comp leftSecond rightSecond
+      order -> order
+
+instance (Eq1 f, Eq1 g) => Eq1 (f :.: g) where
+  liftEq eq (Comp1 left) (Comp1 right) = liftEq (liftEq eq) left right
+
+instance (Ord1 f, Ord1 g) => Ord1 (f :.: g) where
+  liftCompare comp (Comp1 left) (Comp1 right) = liftCompare (liftCompare comp) left right

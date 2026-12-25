@@ -63,7 +63,7 @@ formatMagic = "aihc-system-fc"
 
 -- | The version of the format. Change it when the layout changes.
 formatVersion :: Int
-formatVersion = 7
+formatVersion = 8
 
 -- | The name of the System FC file in the directory of a module.
 --
@@ -450,6 +450,7 @@ encodeCoercion encoder coercion =
     CoNth index inner -> bodyTag encoder 7 *> bodyInt encoder index *> encodeCoercion encoder inner
     CoLeft inner -> bodyTag encoder 10 *> encodeCoercion encoder inner
     CoRight inner -> bodyTag encoder 11 *> encodeCoercion encoder inner
+    CoKind inner -> bodyTag encoder 12 *> encodeCoercion encoder inner
     CoTyConApp name arguments -> bodyTag encoder 8 *> encodeName encoder name *> encodeList encoder encodeCoercion arguments
     CoAxiom name types -> bodyTag encoder 9 *> encodeName encoder name *> encodeList encoder encodeType types
 
@@ -868,6 +869,7 @@ getCoercion tables = do
     7 -> CoNth <$!> getInt <*!> getCoercion tables
     10 -> CoLeft <$!> getCoercion tables
     11 -> CoRight <$!> getCoercion tables
+    12 -> CoKind <$!> getCoercion tables
     8 -> CoTyConApp <$!> getName tables <*!> getList (getCoercion tables)
     9 -> CoAxiom <$!> getName tables <*!> getList (getType tables)
     _ -> fail "unknown coercion"

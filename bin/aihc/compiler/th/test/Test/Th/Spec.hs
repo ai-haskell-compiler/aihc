@@ -8,9 +8,10 @@ import Aihc.Parser (ParserConfig (..), defaultConfig)
 import Aihc.Parser.Flat (parseModule)
 import Aihc.Parser.Pretty ()
 import Aihc.Parser.Syntax
+import Aihc.Resolve (mkModuleSource)
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), exactTerm, exactType, nameOccurrence)
 import Aihc.Th.Convert (declarationsFromTree, expressionFromTree, typeResultFromTree)
-import Aihc.Th.Flatten (FlatScope (..), flattenModule)
+import Aihc.Th.Flatten (FlatScope (..), HiddenName (..), flattenModule, hiddenNameLine, hiddenNames, parseHiddenNameLine)
 import Aihc.Th.Request (Request (..), RequestName (..), reportedFailure, requestFromTree)
 import Aihc.Th.Run (SpliceEnvironment (..), runSpliceClosure)
 import Aihc.Th.Splices (Splice (..), SpliceRequest (..), SpliceResult (..), moduleSplices, replaceModuleSplices, spliceModuleText)
@@ -61,7 +62,8 @@ tests =
       testCase "gives the message of a splice that fails after a request" failedSpliceTest,
       testCase "writes the splice module" spliceModuleTest,
       testCase "writes the result of a splice as plain Haskell" flattenTest,
-      testCase "names a splice name that no module exports" flattenProblemTest
+      testCase "names a splice name that no module exports" flattenProblemTest,
+      testCase "writes a splice name that no module exports" flattenHiddenTest
     ]
 
 -- | The message that the guest sent for @appE (varE (mkName "negate"))
@@ -135,7 +137,7 @@ convertTest = do
   -- A derived Lift of a Float# or a Double# field gives these literals.
   assertEqual
     "a primitive float and a negative primitive double"
-    (Right (ETuple Boxed [Just (EFloat 1.5 TFloatHash "1.5#"), Just (EFloat (-2.5) TDoubleHash "-2.5##")]))
+    (Right (ETuple Boxed [Just (EFloat (FloatValue 15 (-1) FloatBase10) TFloatHash "1.5#"), Just (EFloat (FloatValue (-25) (-1) FloatBase10) TDoubleHash "-2.5##")]))
     ( expressionFromTree
         ( TreeNode
             "TupE"
@@ -972,9 +974,12 @@ spliceSource =
 
 parseSpliceSource :: IO Module
 parseSpliceSource = do
-  let (errors, modu) = parseModule defaultConfig {parserExtensions = [TemplateHaskell]} spliceSource
+  let (errors, modu) = parseModule spliceParserConfig spliceSource
   assertEqual "parse errors" [] errors
   pure modu
+
+spliceParserConfig :: ParserConfig
+spliceParserConfig = defaultConfig {parserExtensions = [TemplateHaskell]}
 
 -- | The text of a syntax tree with one space between its words. The
 -- layout of the pretty-printer is not the subject of these tests.
@@ -1041,6 +1046,7 @@ demoRequest modu =
       spliceRequestOwnResults = [],
       spliceRequestSourceFile = "Main.hs",
       spliceRequestSpans = [],
+      spliceRequestSource = mkModuleSource spliceParserConfig spliceSource,
       spliceRequestNative = False,
       spliceRequestStagedPackages = Map.empty,
       spliceRequestOnce = \_ action -> action,
@@ -1115,8 +1121,10 @@ flatScope =
         case globalNameText global of
           "Int" -> ["Prelude", "GHC.Types"]
           "g" -> ["Dep"]
+          "C" -> ["Dep"]
           _ -> [],
-      flatImplicitPrelude = True
+      flatImplicitPrelude = True,
+      flatAllowHidden = False
     }
 
 -- | A module with a declaration @x_1@, the result of a typed splice, and
@@ -1140,7 +1148,8 @@ flatInput global = do
           )
       bound space package home occurrence = TreeNode "Name" [TreeNode "OccName" [TreeString occurrence], TreeNode "NameG" [TreeNode space [], TreeNode "PkgName" [TreeString package], TreeNode "ModName" [TreeString home]]]
       int = TreeNode "ConT" [bound "TcClsName" "aihc-prim-0.13.0" "GHC.Types" "Int"]
-      fresh = TreeNode "Name" [TreeNode "OccName" [TreeString "x"], TreeNode "NameU" [TreeInteger 5]]
+      unique occurrence number = TreeNode "Name" [TreeNode "OccName" [TreeString occurrence], TreeNode "NameU" [TreeInteger number]]
+      fresh = unique "x" 5
       tree =
         list
           [ TreeNode "SigD" [name "f", TreeNode "AppT" [TreeNode "AppT" [TreeNode "ArrowT" [], int], int]],
@@ -1155,6 +1164,30 @@ flatInput global = do
                         list []
                       ]
                   ]
+              ],
+            TreeNode
+              "InstanceD"
+              [ TreeNode "Nothing" [],
+                list [],
+                TreeNode "AppT" [TreeNode "ConT" [bound "TcClsName" "dep-1.0" "Dep.Internal" "C"], int],
+                list [TreeNode "ValD" [TreeNode "VarP" [bound "VarName" "dep-1.0" "Dep.Internal" "g"], TreeNode "NormalB" [TreeNode "VarE" [name "y"]], list []]]
+              ],
+            TreeNode
+              "FunD"
+              [ name "h",
+                list
+                  [ TreeNode
+                      "Clause"
+                      [ list [TreeNode "ConP" [bound "DataName" "aihc-prim-0.13.0" "GHC.Tuple" "(,)", list [], list [TreeNode "WildP" [], TreeNode "WildP" []]]],
+                        TreeNode "NormalB" [TreeNode "AppE" [TreeNode "VarE" [name "h"], TreeNode "LamCaseE" [list [TreeNode "Match" [TreeNode "WildP" [], TreeNode "NormalB" [TreeNode "VarE" [name "y"]], list []]]]]],
+                        list []
+                      ]
+                  ]
+              ],
+            TreeNode
+              "ClosedTypeFamilyD"
+              [ TreeNode "TypeFamilyHead" [unique "F" 6, list [TreeNode "PlainTV" [unique "a#u7" 8, TreeNode "BndrReq" []]], TreeNode "NoSig" [], TreeNode "Nothing" []],
+                list [TreeNode "TySynEqn" [TreeNode "Nothing" [], TreeNode "AppT" [TreeNode "ConT" [name "F"], int], int]]
               ]
           ]
   assertEqual "the parse errors" [] errors
@@ -1165,17 +1198,35 @@ flatInput global = do
 -- | The defects that the test finds: a name of a module that the module
 -- does not import has no import, a name from @newName@ gets a name that
 -- the module already has, the added import of the Prelude stops the
--- implicit import of the Prelude, and the result of a typed splice keeps a
--- function of the quote library of aihc.
+-- implicit import of the Prelude, the result of a typed splice keeps a
+-- function of the quote library of aihc, a method of an instance keeps the
+-- text that binds it to its package and its module, a tuple pattern with
+-- the name of its constructor gets a form that is not a pattern, the
+-- module does not have the extensions of the syntax of the splice, a type
+-- family with a unique name gets a different name than its equations, and
+-- the text of a name with two unique marks is not legal.
 flattenTest :: IO ()
 flattenTest = do
   modu <- flatInput "g"
   assertEqual
     "the flat module"
     ( Right
-        "module M where import Prelude import qualified Dep as Flat.Dep import qualified Prelude as Flat.Prelude x_1 = () y = (r) f :: Flat.Prelude.Int -> Flat.Prelude.Int f x_2 = Flat.Dep.g x_2"
+        "{-# LANGUAGE BlockArguments #-} {-# LANGUAGE LambdaCase #-} module M where import Prelude import qualified Dep as Flat.Dep import qualified Prelude as Flat.Prelude x_1 = () y = (r) f :: Flat.Prelude.Int -> Flat.Prelude.Int f x_2 = Flat.Dep.g x_2 instance Flat.Dep.C Flat.Prelude.Int where g = y h ((_, _)) = h \\case _ -> y type family F a_1 where F Flat.Prelude.Int = Flat.Prelude.Int"
     )
     (render <$> flattenModule flatScope modu)
+
+-- | With 'flatAllowHidden', a name that no module exports comes from the
+-- module that defines it. The line of the name gives the same name again.
+-- The program aihc-dev reads this line.
+flattenHiddenTest :: IO ()
+flattenHiddenTest = do
+  modu <- flatInput "hidden"
+  let scope = flatScope {flatAllowHidden = True}
+      hidden = hiddenNames scope modu
+      kinds = map HiddenByModule hidden <> map HiddenByPackage hidden
+  assertEqual "the lines of the hidden names" ["hidden-name: term dep-1.0 Dep.Internal hidden"] (map (hiddenNameLine . HiddenByModule) hidden)
+  assertEqual "the names of the lines" (map Just kinds) (map (parseHiddenNameLine . ("-- " <>) . hiddenNameLine) kinds)
+  assertBool "the flat module imports the module of the name" (either (const False) (("import qualified Dep.Internal as Flat.Dep.Internal" `T.isInfixOf`) . render) (flattenModule scope modu))
 
 flattenProblemTest :: IO ()
 flattenProblemTest = do

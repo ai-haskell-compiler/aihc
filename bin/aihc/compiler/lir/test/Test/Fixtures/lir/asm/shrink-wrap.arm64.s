@@ -7,11 +7,11 @@ _reserve:
 	b _next
 .Llir_0_1:
 	stp x29, x30, [sp, #-32]!
-	add x21, sp, #16
-	str x20, [x21]
+	add x1, sp, #16
+	str x20, [x1]
 	mov x0, x19
-	mov x1, x21
 	bl _collect
-	ldr x20, [x21]
+	add x8, sp, #16
+	ldr x20, [x8]
 	ldp x29, x30, [sp], #32
 	b .Llir_0_2
