@@ -193,6 +193,9 @@ candidateEquations env family source =
 -- key argument with a type variable or a family application at its head,
 -- because each equation can block a later one. But only an equation with the
 -- same head, or with no known head, can match such an argument.
+--
+-- One lookup in 'familyKeyed' is sufficient for a known head. 'indexFamily'
+-- adds the equations of 'familyUnkeyed' to each list of 'familyKeyed'.
 canMatchEquation :: TypeEnv -> FamilyEquations -> Type -> Bool
 canMatchEquation env family source =
   case drop (familyKeyPosition family) (typeArguments source) of
