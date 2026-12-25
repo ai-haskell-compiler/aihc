@@ -382,6 +382,7 @@ import Aihc.Th.Run (foreignFilesFromTree, foreignFilesTree)
 import Aihc.Th.Splices (PackageFile (..), RunSplice, SpliceRequest (..), expandSplices, moduleHasTypedSplice, moduleSplices, spliceForeignPath, spliceNameLookup, spliceResultsPath)
 import Aihc.Th.Wire (decodeTree, encodeTree)
 import Aihc.Th.Walk (gmapQ)
+import Aihc.Util.Occurrences qualified as Occurrences
 import Aihc.Wasm.Lir qualified as Wasm
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (async, mapConcurrently, wait)
@@ -404,6 +405,7 @@ import Data.List (dropWhileEnd, find, foldl', intercalate, isPrefixOf, isSuffixO
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
+import Data.Monoid (Sum)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Ord (Down (..))
@@ -419,6 +421,7 @@ import Data.Word (Word64)
 import GHC.Generics (Generic)
 import GHC.IO.Exception (IOException (..))
 import GHC.Profiling.Eras (getUserEra, incrementUserEra)
+import Numeric.Natural (Natural)
 import Prettyprinter (defaultLayoutOptions, layoutPretty)
 import Prettyprinter.Render.String (renderString)
 import System.Directory (XdgDirectory (XdgCache), canonicalizePath, copyFile, createDirectory, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable, findExecutablesInDirectories, getFileSize, getXdgDirectory, listDirectory, makeAbsolute, removeDirectoryRecursive, removeFile, renameDirectory)
@@ -5141,16 +5144,17 @@ sourceDependencies source =
     withoutBootImports sourceImports imports =
       [ dependency
       | dependency@(qualifier, name) <- imports,
-        not (isNothing qualifier && name `Set.member` onlySourceImports sourceImports imports && name `Set.member` booted)
+        not (isNothing qualifier && name `Set.member` booted && MonoidMap.nullKey name (nonSourceImportCounts sourceImports imports))
       ]
-    -- The names that the module imports only with a SOURCE pragma. The
-    -- list of all imports also has each SOURCE import.
-    onlySourceImports sourceImports imports =
-      Map.keysSet . Map.filter (<= 0) $
-        Map.unionWith
-          (+)
-          (Map.fromListWith (+) [(name, 1 :: Int) | (_, name) <- imports])
-          (Map.fromListWith (+) [(name, -1) | name <- sourceImports])
+    -- The number of times that the module imports each name without a SOURCE
+    -- pragma. The list of all imports also has each SOURCE import.
+    nonSourceImportCounts ::
+      [Text] -> [(Maybe Text, Text)] -> MonoidMap Text (Sum Natural)
+    nonSourceImportCounts sourceImports imports =
+      allCounts `MonoidMap.monus` sourceCounts
+      where
+        allCounts = Occurrences.count (map snd imports)
+        sourceCounts = Occurrences.count sourceImports
 
 -- | The names of the imports of a module that can name a module of the
 -- package itself. The argument is the name of the package.
