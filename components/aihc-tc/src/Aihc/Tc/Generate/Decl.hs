@@ -63,7 +63,7 @@ import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeKindMetas, g
 import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, prenexPolytype, checkRuntimeType, checkSurfaceType, checkClassArguments, convertSurfaceTypeWithKinds, inlineDeclaredKind, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasExtraConstraintsWildcard, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForallsFrom, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, completeHeaderKindScheme, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, expandResultKindArrows, expandTcTypeSynonyms, hasPendingSynonymResult, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve (SolveResult (..), solveInferredWanteds, solveWanteds, solveWithImpls)
+import Aihc.Tc.Solve (SolveResult (..), partitionTrappedCts, solveInferredWanteds, solveWanteds, solveWithImpls)
 import Aihc.Tc.Solve.Defaulting (defaultAmbiguousMetas, headNormalForm)
 import Aihc.Tc.Solve.Dict (DictResult (..), isDefaultedImplicitParam, reduceByInstance, reportUnsolvedDict, solveDict, solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, solveGivenEquality, splitStuckEquality)
@@ -4585,7 +4585,9 @@ inferPatSynLayout sp name pat argBinders = pushTcLevel $ do
   scrutTy <- freshMetaTv
   ((patCheck, argTys, residual), failed) <-
     withErrorTracking $ do
-      patCheck <- checkPattern sp pat scrutTy
+      -- The existential variables of the pattern are in a scope below the
+      -- pattern synonym, as those of a match are.
+      patCheck <- pushTcLevel (checkPattern sp pat scrutTy)
       argTys <- mapM (argumentType patCheck) argBinders
       residual <-
         if null (pcGivenCts patCheck) && null (pcSkolems patCheck)
@@ -4598,7 +4600,7 @@ inferPatSynLayout sp name pat argBinders = pushTcLevel $ do
             -- A wanted of the pattern that the givens of a constructor do
             -- not solve is also required, as the class constraint of the
             -- view function in @pattern Id <- (match_id -> IsId)@.
-            solveResult <- solveWanteds =<< solvePatternBranch sp patCheck mempty
+            solveResult <- solveWanteds =<< pushTcLevel (solvePatternBranch sp patCheck mempty)
             generalizableResidualPreds (foldr TcFunTy scrutTy argTys) solveResult
       pure (patCheck, argTys, residual)
   if failed
@@ -5266,7 +5268,15 @@ tcFunctionInferWith shape key displayName matches = do
 
 generalizableResidualPreds :: TcType -> SolveResult -> TcM [Pred]
 generalizableResidualPreds inferredType solveResult = do
-  openCts <- openResidualCts inferredType solveResult
+  (openCts, trappedCts) <- openResidualCts inferredType solveResult
+  -- A trapped constraint is not a part of the context. It waits for the end
+  -- of the module if it mentions a type variable of a restricted top-level
+  -- binding, because a later use can fix that variable. Nothing can solve
+  -- each other trapped constraint.
+  outerMetas <- filterM isOuterMeta (nubOrd (concatMap (predMetaVars . ctPred) trappedCts))
+  let (waitingCts, lostCts) = partition (any (`elem` outerMetas) . predMetaVars . ctPred) trappedCts
+  deferTopLevelCts waitingCts
+  forM_ (nubBy sameCtPred lostCts) reportUnsolvedDict
   -- A constraint on the type variables of a restricted top-level binding
   -- waits for the end of the module, as in GHC. A later use can still fix
   -- these type variables.
@@ -5297,8 +5307,9 @@ generalizableResidualPreds inferredType solveResult = do
 -- @shape@ is the type variable of @square@.
 restrictedResidualPreds :: TcType -> SolveResult -> TcM [Pred]
 restrictedResidualPreds inferredType solveResult = do
-  openCts <- openResidualCts inferredType solveResult
-  let (parameterCts, deferredCts) = partition (isImplicitParam . ctPred) openCts
+  (openCts, trappedCts) <- openResidualCts inferredType solveResult
+  let (parameterCts, constraintCts) = partition (isImplicitParam . ctPred) openCts
+      deferredCts = constraintCts <> trappedCts
   deferTopLevelCts deferredCts
   forM_ parameterCts bindGivenEvidence
   -- The type variables that the constraints constrain after their
@@ -5381,7 +5392,10 @@ zonkGlobalTermBinder key = do
 -- | The residual constraints of a binding that a caller can still supply.
 -- Defaulting fixes each ambiguous type variable first. A constraint that
 -- becomes concrete and has no instance is reported here.
-openResidualCts :: TcType -> SolveResult -> TcM [Ct]
+--
+-- The second result is the trapped constraints. A caller cannot supply
+-- them (see 'partitionTrappedCts').
+openResidualCts :: TcType -> SolveResult -> TcM ([Ct], [Ct])
 openResidualCts inferredType solveResult = do
   initialCts <- mapM zonkCtPred (srResidual solveResult <> inertDicts (srInerts solveResult))
   -- A meta-variable that the binding type or the environment mentions still
@@ -5413,14 +5427,13 @@ openResidualCts inferredType solveResult = do
   -- dictionary solver a second attempt before the error report. Every
   -- occurrence needs its own evidence, so the attempt covers each
   -- constraint, also when two constraints have the same predicate.
-  concreteCts <-
-    if defaulted
-      then concat <$> mapM attemptDefaultedCt defaultedCts
-      else pure defaultedCts
+  concreteCts <- attemptAgain defaulted defaultedCts
   -- A fully concrete residual cannot be discharged by a caller-supplied
   -- dictionary, so reject it at the originating expression.
   forM_ (nubBy sameCtPred concreteCts) reportUnsolvedDict
-  pure openCts
+  (trappedCts, suppliedCts) <- partitionTrappedCts openCts
+  stuckTrappedCts <- attemptAgain defaulted trappedCts
+  pure (suppliedCts, stuckTrappedCts)
   where
     zonkCtPred ct = do
       pred' <- zonkPred (ctPred ct)
@@ -5437,6 +5450,10 @@ openResidualCts inferredType solveResult = do
                 _ -> False
           pure (if all abstracted parts then parts else [ct])
         _ -> pure [ct]
+
+    attemptAgain defaulted cts
+      | defaulted = concat <$> mapM attemptDefaultedCt cts
+      | otherwise = pure cts
 
     -- Solve one constraint that defaulting made concrete, and keep it only
     -- when the solver still cannot discharge it.

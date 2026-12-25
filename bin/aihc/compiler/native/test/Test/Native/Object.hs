@@ -167,8 +167,9 @@ bitBranches =
           body = if backward then [label, gap, branch] else [branch, gap, label]
       bytes <- assembled (Arm64.assembleMachO (Arm64.arm64Section Arm64.TextSection : body))
       assertBool "the object has incorrect bit branch bytes" (wordsBytes expected `BS.isInfixOf` bytes)
-    wordsBytes :: [Word32] -> ByteString
-    wordsBytes = BS.pack . concatMap (\word -> [fromIntegral (word `shiftR` shift) | shift <- [0, 8, 16, 24]])
+
+wordsBytes :: [Word32] -> ByteString
+wordsBytes = BS.pack . concatMap (\word -> [fromIntegral (word `shiftR` shift) | shift <- [0, 8, 16, 24]])
 
 -- | The defect is a conditional branch outside its signed 19-bit word
 -- range, such as a branch in a function of more than 1 MiB of code. The
@@ -189,8 +190,26 @@ conditionalBranches =
           body = if backward then [label, gap, branch] else [branch, gap, label]
       bytes <- assembled (Arm64.assembleMachO (Arm64.arm64Section Arm64.TextSection : body))
       assertBool "the object has incorrect conditional branch bytes" (wordsBytes expected `BS.isInfixOf` bytes)
-    wordsBytes :: [Word32] -> ByteString
-    wordsBytes = BS.pack . concatMap (\word -> [fromIntegral (word `shiftR` shift) | shift <- [0, 8, 16, 24]])
+
+-- | The defect is an incorrect word for an offset that the scaled form of
+-- a memory instruction cannot hold. The expected words are from the LLVM
+-- assembler.
+unscaledOffsets :: TestTree
+unscaledOffsets =
+  testCase "ARM64 memory instructions encode unscaled offsets" $ do
+    bytes <- assembled (Arm64.assembleMachO (Arm64.arm64Section Arm64.TextSection : map (Arm64.arm64Instruction . fst) accesses))
+    assertBool "the object has incorrect memory instruction bytes" (wordsBytes (map snd accesses) `BS.isInfixOf` bytes)
+  where
+    accesses =
+      [ (Arm64.ArmLdr Arm64.X8 (Arm64.Arm64Offset Arm64.X19 7), 0xf8407268),
+        (Arm64.ArmLdr Arm64.W9 (Arm64.Arm64Offset Arm64.X19 (-3)), 0xb85fd269),
+        (Arm64.ArmLdrh Arm64.W10 Arm64.X19 1, 0x7840126a),
+        (Arm64.ArmLdrb Arm64.W19 Arm64.X19 (-256), 0x38500273),
+        (Arm64.ArmStr Arm64.X8 (Arm64.Arm64Offset Arm64.X20 (-1)), 0xf81ff288),
+        (Arm64.ArmStr Arm64.W9 (Arm64.Arm64Offset Arm64.X20 255), 0xb80ff289),
+        (Arm64.ArmStrh Arm64.W10 Arm64.X20 (-7), 0x781f928a),
+        (Arm64.ArmStrb Arm64.W19 Arm64.X20 (-2), 0x381fe293)
+      ]
 
 -- | The defect is a limit on the sections of one ELF object. Past it,
 -- neighbouring atoms shared one section, so the linker kept an atom that
@@ -242,4 +261,4 @@ noRelocations =
     assertEqual "the undefined names that the loader reads" [] (loadUndefinedNames object)
 
 tests :: TestTree
-tests = testGroup "object symbols" [format "mach-o" machO, format "elf" elf, shortJumps, bitBranches, conditionalBranches, manyAtoms, noRelocations]
+tests = testGroup "object symbols" [format "mach-o" machO, format "elf" elf, shortJumps, bitBranches, conditionalBranches, unscaledOffsets, manyAtoms, noRelocations]

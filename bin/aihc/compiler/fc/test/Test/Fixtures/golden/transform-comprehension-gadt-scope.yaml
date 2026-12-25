@@ -1,0 +1,40 @@
+extensions: [GADTs, TransformListComp]
+modules:
+- |
+  {-# LANGUAGE GADTs, TransformListComp #-}
+  module Test where
+  import GHC.Types (Bool (..))
+  data Unit = Unit
+  data Box a = Box a
+  data T a where
+    T :: T Unit
+  keep :: [t] -> [t]
+  keep ys = ys
+  keepBy :: (t -> k) -> [t] -> [t]
+  keepBy _ ys = ys
+  group :: [t] -> [[t]]
+  group ys = [ys]
+  some :: [t] -> Bool
+  some _ = True
+  variable :: [(T a, a)] -> [a]
+  variable ps = [x | (T, x) <- ps, then keep]
+  guarded :: [(T a, a)] -> [Unit]
+  guarded ps = [Unit | (T, x) <- ps, then keep, some [x, x]]
+  grouped :: [(T a, a)] -> [Bool]
+  grouped ps = [some [x, x] | (T, x) <- ps, then group using group]
+  keyed :: [(T a, a, k)] -> [Bool]
+  keyed ps = [some [x, x] | (T, x, k) <- ps, then keepBy by k]
+  matched :: [(T a, a)] -> [a]
+  matched ps = [(\(Box y) -> y) (Box x) | (T, x) <- ps, then keep]
+  again :: [(T a, a)] -> [Unit]
+  again ps = [case t of { T -> x } | (t@T, x) <- ps, then keep]
+  before :: [(T a, a)] -> [Unit]
+  before ps = [y | (T, x) <- ps, let { y :: Unit; y = x }, then keep]
+  listed :: [(T a, a)] -> [a]
+  listed ps = [y | (T, x) <- ps, y <- [x, x], then keep]
+  copied :: [(T a, a)] -> [a]
+  copied ps = [y | (T, x) <- ps, let { y = x }, then keep]
+  sent :: [(T a, a)] -> [a]
+  sent ps = [y | (T, x) <- ps, y <- [x], let { z = (y :: Unit) }, then keep]
+status: pass
+reason: A transform statement ends the scope of the givens of an earlier pattern. The type checker must not use them there, because the desugarer does not have them.

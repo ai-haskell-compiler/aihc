@@ -1,0 +1,11 @@
+cabal-version: 3.0
+name: bound-wait
+version: 0.1.0.0
+build-type: Simple
+
+-- runInBoundThread and runInUnboundThread end after their action, also when
+-- the caller gets an asynchronous exception.
+executable bound-wait
+  main-is: Main.hs
+  build-depends: base
+  default-language: Haskell2010
