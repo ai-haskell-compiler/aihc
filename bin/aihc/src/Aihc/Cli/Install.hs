@@ -5144,7 +5144,7 @@ sourceDependencies source =
     withoutBootImports sourceImports imports =
       [ dependency
       | dependency@(qualifier, name) <- imports,
-        not (isNothing qualifier && name `Set.member` booted && MonoidMap.get name (nonSourceImportCounts sourceImports imports) <= 0)
+        not (isNothing qualifier && name `Set.member` booted && MonoidMap.nullKey name (nonSourceImportCounts sourceImports imports))
       ]
     -- The number of times that the module imports each name without a SOURCE
     -- pragma. The list of all imports also has each SOURCE import.
