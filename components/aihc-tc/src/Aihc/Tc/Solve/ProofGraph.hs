@@ -6,8 +6,9 @@
 -- promoted constructor in its vertex. See 'KindedShape'.
 --
 -- The shape of a large type is costly to compare. The givens of @harpie@
--- give about 1000 vertices, and many of them have a large common part. Thus the graph gives each shape a number one time, and
--- the edges and the components use only the numbers.
+-- give about 1000 vertices, and many of them have a large common part. Thus
+-- the graph gives each shape a number one time, and the edges and the
+-- components use only the numbers.
 module Aihc.Tc.Solve.ProofGraph
   ( ProofGraph,
     emptyProofGraph,
