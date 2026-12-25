@@ -95,12 +95,12 @@ sinkLoads function
     -- looks only at the end of the blocks that branch. A load that a
     -- candidate needs for its address is also a candidate, because the
     -- candidate can move first.
-    candidates = Set.fromList (concat [unneeded (terminatorReads (blockTerminator block)) (reverse (blockInstructions block)) | block <- blocks, _ : _ : _ <- [terminatorTargets (blockTerminator block)]])
+    candidates = Set.fromList (concat [unneeded (Set.fromList (terminatorReads (blockTerminator block))) (reverse (blockInstructions block)) | block <- blocks, _ : _ : _ <- [terminatorTargets (blockTerminator block)]])
     unneeded _ [] = []
     unneeded needed (Instruction results operation : before)
       | isBarrier operation = []
-      | [var] <- results, isLoad operation, var `notElem` needed = var : unneeded needed before
-      | otherwise = unneeded (operationReads operation <> needed) before
+      | [var] <- results, isLoad operation, Set.notMember var needed = var : unneeded needed before
+      | otherwise = unneeded (foldr Set.insert needed (operationReads operation)) before
     isLoad operation = case operation of
       Load {} -> True
       LoadInvariant {} -> True
