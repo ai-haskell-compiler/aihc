@@ -5127,11 +5127,12 @@ generalizePartialSigBinding key (TcBindingResult resultKey displayName ty) = do
 tcFunctionWithSig :: Entity -> Text -> CheckedSig -> [Match] -> TcM (Maybe [Match], [TcBindingResult])
 tcFunctionWithSig key displayName sig matchesWithTypeArguments = do
   let scheme = checkedSigScheme sig
-  -- The type checker opens the visible binders of the signature with the
-  -- other binders. Thus the equations do not bind them, and their
-  -- patterns go away. A variable pattern gives its name to the type
-  -- variable of the binder in its equation.
-  (matches, matchAliases) <- mapAndUnzipM (dropRequiredTypeArguments (checkedSigRequiredPositions sig)) matchesWithTypeArguments
+      Scheme _ specified _ _ = scheme
+  -- The type checker opens all the binders of the signature. Thus the
+  -- equations do not bind them, and the patterns for types go away. Such a
+  -- pattern gives its name to the type variable of the binder in its
+  -- equation.
+  (matches, matchAliases) <- mapAndUnzipM (dropTypePatterns (checkedSigRequiredPositions sig) (map tvName specified)) matchesWithTypeArguments
   ((skolems, sigPreds, sigTy, matches'), failed) <-
     withErrorTracking $ do
       -- Open the scheme with skolems (not metas) for checking.
@@ -5168,42 +5169,55 @@ tcFunctionWithSig key displayName sig matchesWithTypeArguments = do
       zonkedTy <- zonkType checkedTy
       pure (Just matches', [TcBindingResult key displayName zonkedTy])
 
--- | Remove the patterns at the positions of the visible binders of a
--- signature. The second result has each variable pattern at such a
--- position, with the name of its binder. As in GHC, the variable names
--- the type argument in the types of the equation: in @f :: forall a -> a
--- -> a@ and @f t x = (x :: t)@, the name @t@ is the type variable @a@. A
--- pattern that is not a wildcard or a variable gives an error.
-dropRequiredTypeArguments :: [(Int, Text)] -> Match -> TcM (Match, [(Text, Text)])
-dropRequiredTypeArguments [] match = pure (match, [])
-dropRequiredTypeArguments positions match = do
-  let indexed = zip [0 ..] (matchPats match)
-      required = [(binder, pattern') | (position, pattern') <- indexed, Just binder <- [lookup position positions]]
-  aliases <- fmap catMaybes . forM required $ \(binder, pattern') ->
-    case binderPattern pattern' of
-      Just Nothing -> pure Nothing
-      Just (Just alias) -> pure (Just (alias, binder))
-      Nothing -> do
-        -- The pattern goes away, thus the error is at the equation.
-        emitError
-          (knownSourceSpan (matchSourceSpan match) <|> patternSpan pattern')
-          (OtherError "unsupported: a required type argument can only have a wildcard pattern or a variable pattern")
-        pure Nothing
-  pure
-    ( match
-        { matchPats = [pattern' | (position, pattern') <- indexed, isNothing (lookup position positions)],
-          matchHeadForm = MatchHeadPrefix
-        },
-      aliases
-    )
+-- | Remove the patterns for types of an equation. These are the patterns at
+-- the positions of the visible binders of the signature, and the type
+-- abstractions. The arguments are the visible binders and the names of all
+-- the specified binders of the signature.
+--
+-- The second result has the name of each such pattern, with the name of its
+-- binder. As in GHC, the name is the type argument in the types of the
+-- equation: in @f :: forall a -> a -> a@ and @f t x = (x :: t)@, the name
+-- @t@ is the type variable @a@. In @g :: forall a. a -> a@ and
+-- @g \@t x = (x :: t)@, it is also @a@. A type abstraction binds the first
+-- binder after the binder of the previous pattern for a type.
+dropTypePatterns :: [(Int, Text)] -> [Text] -> Match -> TcM (Match, [(Text, Text)])
+dropTypePatterns required specified match
+  | null required && not (any (isJust . abstractionOf) (matchPats match)) = pure (match, [])
+  | otherwise = do
+      (patterns, aliases) <- go 0 specified (matchPats match)
+      pure (match {matchPats = patterns, matchHeadForm = MatchHeadPrefix}, aliases)
   where
-    -- The variable of a variable pattern, or no variable for a wildcard.
+    go :: Int -> [Text] -> [Pattern] -> TcM ([Pattern], [(Text, Text)])
+    go _ _ [] = pure ([], [])
+    go position binders (pattern' : rest)
+      | Just abstraction <- abstractionOf pattern' =
+          case binders of
+            _ | isJust (tyVarBinderKind abstraction) -> failAt pattern' "unsupported: a type abstraction of an equation has a kind signature" >> go position (drop 1 binders) rest
+            [] -> failAt pattern' "the equation has more type abstractions than the signature has type variables" >> go position [] rest
+            binder : later -> withAlias (tyVarBinderName abstraction) binder <$> go position later rest
+      | Just binder <- lookup position required = do
+          name <-
+            case binderPattern pattern' of
+              Just name -> pure name
+              Nothing -> "_" <$ failAt pattern' "unsupported: a required type argument can only have a wildcard pattern or a variable pattern"
+          withAlias name binder <$> go (position + 1) (drop 1 (dropWhile (/= binder) binders)) rest
+      | otherwise = withPattern pattern' <$> go (position + 1) binders rest
+    withPattern pattern' (patterns, aliases) = (pattern' : patterns, aliases)
+    withAlias name binder (patterns, aliases) = (patterns, [(name, binder) | name /= "_"] <> aliases)
+    -- The pattern goes away, thus the error is at the equation.
+    failAt pattern' message = emitError (knownSourceSpan (matchSourceSpan match) <|> patternSpan pattern') (OtherError message)
+    abstractionOf pattern' =
+      case pattern' of
+        PSourceSpan _ inner -> abstractionOf inner
+        PTypeBinder binder -> Just binder
+        _ -> Nothing
+    -- The name of a variable pattern or a wildcard.
     binderPattern pattern' =
       case pattern' of
         PSourceSpan _ inner -> binderPattern inner
         PParen inner -> binderPattern inner
-        PWildcard -> Just Nothing
-        PVar name -> Just (Just (unqualifiedNameText name))
+        PWildcard -> Just "_"
+        PVar name -> Just (unqualifiedNameText name)
         _ -> Nothing
 
 -- | Type-check a function without a type signature (infer).
