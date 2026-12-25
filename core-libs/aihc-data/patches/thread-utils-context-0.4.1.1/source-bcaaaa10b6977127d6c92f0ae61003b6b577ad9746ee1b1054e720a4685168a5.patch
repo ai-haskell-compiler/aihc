@@ -1,0 +1,109 @@
+The package reads the thread number and searches its table with Cmm
+functions, and aihc cannot compile Cmm. Write these functions in Haskell.
+Also make purgeDeadThreads do nothing, because the listThreads of aihc gives
+only the calling thread.
+
+--- a/src/Control/Concurrent/Thread/Storage.hs
++++ b/src/Control/Concurrent/Thread/Storage.hs
+@@ -164,25 +164,54 @@
+ -- CMM primops
+ ---------------------------------------------------------------------------
+ 
+-foreign import prim "stg_getCurrentThreadId"
+-  stg_getCurrentThreadId# :: Exts.State# Exts.RealWorld -> (# Exts.State# Exts.RealWorld, Int# #)
++-- aihc cannot compile Cmm. Thus these functions are the Haskell form of
++-- cbits/threadId.cmm.
+ 
++-- | The number of the current thread. The number has 32 bits, because bit 32
++-- of a key is the detached flag.
++stg_getCurrentThreadId# :: Exts.State# Exts.RealWorld -> (# Exts.State# Exts.RealWorld, Int# #)
++stg_getCurrentThreadId# s0 =
++  case Exts.myThreadId# s0 of
++    (# s1, thread# #) ->
++      case fromIntegral (c_getThreadId thread#) .&. keyMask of
++        I# tid# -> (# s1, tid# #)
+ 
+-foreign import prim "stg_probeThreadSlot"
+-  stg_probeThreadSlot#
+-    :: Exts.MutableByteArray# Exts.RealWorld
+-    -> Int#
+-    -> Exts.State# Exts.RealWorld
+-    -> (# Exts.State# Exts.RealWorld, Int#, Int# #)
+ 
++stg_probeThreadSlot#
++  :: Exts.MutableByteArray# Exts.RealWorld
++  -> Int#
++  -> Exts.State# Exts.RealWorld
++  -> (# Exts.State# Exts.RealWorld, Int#, Int# #)
++stg_probeThreadSlot# keys# mask# s0 =
++  case stg_getCurrentThreadId# s0 of
++    (# s1, tid# #) ->
++      case stg_probeSlotByKey# keys# mask# tid# s1 of
++        (# s2, slot# #) -> (# s2, tid#, slot# #)
+ 
+-foreign import prim "stg_probeSlotByKey"
+-  stg_probeSlotByKey#
+-    :: Exts.MutableByteArray# Exts.RealWorld
+-    -> Int#
+-    -> Int#
+-    -> Exts.State# Exts.RealWorld
+-    -> (# Exts.State# Exts.RealWorld, Int# #)
++
++stg_probeSlotByKey#
++  :: Exts.MutableByteArray# Exts.RealWorld
++  -> Int#
++  -> Int#
++  -> Exts.State# Exts.RealWorld
++  -> (# Exts.State# Exts.RealWorld, Int# #)
++stg_probeSlotByKey# keys# mask# tid# s0 =
++  case probe s0 of
++    (# s1, I# slot# #) -> (# s1, slot# #)
++  where
++    IO probe = go home
++    !mask = I# mask#
++    !tid = I# tid#
++    !home = (tid * hashSalt) .&. mask
++    go !slot = do
++      key <- readKey keys# slot
++      let !next = (slot + 1) .&. mask
++      if (key .&. keyMask) == tid
++        then pure $! (if key == tid then slot else negate slot - 2)
++        else
++          if key == emptySlot || next == home
++            then pure (-1)
++            else go next
+ 
+ 
+ ---------------------------------------------------------------------------
+@@ -1224,27 +1253,8 @@
+ -- @since base 4.18.0 (GHC 9.6)
+ {-# SPECIALIZE purgeDeadThreads :: ThreadStorageMap a -> IO () #-}
+ purgeDeadThreads :: (MonadIO m) => ThreadStorageMap a -> m ()
+-purgeDeadThreads (ThreadStorageMap tableRef resizeLock) = liftIO $ do
+-  Table cap keys# vals# <- readIORef tableRef
+-  tids <- listThreads
+-  (MutIntArray liveArr#, nLive) <- buildLiveSet tids
+-  deadArr@(MutIntArray deadArr#) <- newMutIntArray (cap + 1)
+-  deadCount <- c_purge_find_dead keys# cap liveArr# nLive tombstone keyMask deadArr#
+-  let tomb !i
+-        | i > deadCount = pure ()
+-        | otherwise = do
+-            slot <- readMutInt deadArr i
+-            writeVal vals# slot toSentinel
+-            writeKey keys# slot tombstone
+-            tomb (i + 1)
+-  tomb 1
+-  occupied <- readMutInt deadArr 0
+-  let !liveInTable = occupied - deadCount
+-      !minCap = 16
+-      !targetCap = nextPow2 (max minCap (liveInTable * 4))
+-  when (targetCap < cap) $
+-    withMVar resizeLock $ \_ -> do
+-      Table curCap _ _ <- readIORef tableRef
+-      when (curCap == cap) $
+-        rehashTable tableRef cap targetCap
++-- In aihc, 'listThreads' gives only the calling thread. A purge with that
++-- list removes the values of threads that are alive. Thus this function does
++-- nothing, and the finalizers remove the entries of the threads that ended.
++purgeDeadThreads _ = pure ()
+ #endif
