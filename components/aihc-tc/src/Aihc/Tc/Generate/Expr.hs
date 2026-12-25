@@ -17,7 +17,7 @@ where
 import Aihc.Resolve (RecKnotVariables (..), Resolved (..), displayIdentifier, resolvedOf)
 import Aihc.Tc.Annotations (TcAbstraction (..), TcAnnotated (..), TcAnnotation (..), TcOccurrence (..), TcRecStmt (..), TcWrapped (..), TcWrapper (..), abstractionWrapper, composeWrappers, instantiationWrapper, pendingAnnotation, pendingCast, CastDirection (..), pendingTypeLambdaAnnotation)
 import Aihc.Tc.Constraint
-import Aihc.Tc.Env (DataConFieldInfo (..), DataConInfo (..), DataTypeInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), TyConInfo (..))
+import Aihc.Tc.Env (DataConFieldInfo (..), DataConInfo (..), DataTypeInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), RequiredTypeArgument (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (EvTerm (..), EvVar)
 import Aihc.Tc.Generate.Bind (checkGuardedRhss, checkLocalDecls, inferGuardQualifiers, inferGuardedRhss, inferLocalDecls, localSigToScheme, prepareScrutinee)
@@ -50,6 +50,7 @@ import Aihc.Tc.Syntax
     LambdaCaseAlt (..),
     LiteralSyntax (..),
     Name (..),
+    NameType (..),
     NumericType (..),
     Pattern (..),
     PatternTc (..),
@@ -64,6 +65,8 @@ import Aihc.Tc.Syntax
     TcProc (..),
     TupleFlavor (..),
     Type (..),
+    TypeLiteral (..),
+    TypePromotion (..),
     UnqualifiedName (..),
     addNameCast,
     addNameTc,
@@ -1400,18 +1403,30 @@ collectSpine = go []
 -- application. With @f :: forall k. forall (a :: k) -> Int@, the application
 -- @f t@ is the same as @f \@_ \@t@.
 --
--- The type checker knows the required type arguments of the functions that
--- the module group declares. The argument is a type variable, or a type
--- after the keyword @type@.
-requiredTypeFrames :: SpineHead -> [SpineFrame] -> TcM [SpineFrame]
+-- The argument is a type variable, a constructor, a string, a natural
+-- number, a type after the keyword @type@, or an application, a list or a
+-- tuple of these.
+--
+-- An infix application with a required type argument becomes a prefix
+-- application: @a =: v@ is @(=:) \@a v@.
+requiredTypeFrames :: SpineHead -> [SpineFrame] -> TcM (SpineHead, [SpineFrame])
 requiredTypeFrames spineHead frames =
   case spineHead of
-    SpineHeadExpr (EVar name)
-      | Just resolved <- nameResolved name -> do
-          required <- getsDeclarations (Map.lookup (resolutionTarget resolved) . tcsRequiredTypeArguments)
-          maybe (pure frames) (\arguments -> go arguments 0 0 frames) required
-    _ -> pure frames
+    SpineHeadExpr (EVar name) -> namedFrames name frames
+    SpineHeadOperator _ name -> namedFrames name (map prefixFrame frames)
+    _ -> unchanged
   where
+    unchanged = pure (spineHead, frames)
+    prefixFrame frame =
+      case frame of
+        SpineInfixRhs sp argument -> SpineValueArg sp argument
+        _ -> frame
+    namedFrames name prefixFrames =
+      case nameResolved name of
+        Just resolved -> do
+          required <- lookupRequiredTypeArguments (resolutionTarget resolved)
+          if null required then unchanged else (SpineHeadExpr (EVar name),) <$> go required 0 0 prefixFrames
+        Nothing -> unchanged
     go _ _ _ [] = pure []
     go required position typeIndex (frame : rest) =
       case frame of
@@ -1424,12 +1439,19 @@ requiredTypeFrames spineHead frames =
           | otherwise -> (frame :) <$> go required (position + 1) typeIndex rest
         SpineInfixRhs {} -> (frame :) <$> go required (position + 1) typeIndex rest
         _ -> (frame :) <$> go required position typeIndex rest
-    unsupported = OtherError "unsupported: a required type argument can only be a type variable or a type after the keyword type"
+    unsupported = OtherError "unsupported: a required type argument can only be a name, a literal, a type after the keyword type, or an application, a list or a tuple of these"
     typeOfArgument argument =
       case argument of
         ESourceSpan _ inner -> typeOfArgument inner
         EParen inner -> typeOfArgument inner
         ETypeSyntax _ ty -> Just ty
+        EApp function inner -> TApp <$> typeOfArgument function <*> typeOfArgument inner
+        EInfix left name right | nameType name `elem` [NameConId, NameConSym] -> typeOfArgument (EApp (EApp (EVar name) left) right)
+        EList _ name _ elements -> TList name Promoted <$> mapM typeOfArgument elements
+        ETuple _ name Boxed elements -> TTuple name Boxed Promoted <$> mapM (typeOfArgument =<<) elements
+        EString _ _ value text -> Just (TTypeLit (TypeLitSymbol value text))
+        EInt _ _ value TInteger text -> Just (TTypeLit (TypeLitInteger value text))
+        EVar name | nameType name `elem` [NameConId, NameConSym] -> Just (TCon name Promoted)
         EVar name | Nothing <- nameQualifier name -> Just (TVar (mkUnqualifiedName (nameType name) (nameText name)))
         _ -> Nothing
 
@@ -1510,8 +1532,7 @@ checkApplicationSpine expected = applicationSpine (Just expected)
 
 applicationSpine :: Maybe TcType -> Maybe SourceSpan -> Expr -> TcM (Expr, TcType, WantedConstraints)
 applicationSpine expected ambient expr = do
-  let (spineHead, sourceFrames) = collectSpine ambient expr
-  frames <- requiredTypeFrames spineHead sourceFrames
+  (spineHead, frames) <- uncurry requiredTypeFrames (collectSpine ambient expr)
   (headExpr, headTy, headCts, headTypeArgs, headInstantiationArgs) <-
     case spineHead of
       SpineHeadExpr headSyntax -> do

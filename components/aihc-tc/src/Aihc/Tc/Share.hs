@@ -57,11 +57,12 @@ publishTcInterface base isPrivate interface =
     Result published _ -> published
   where
     publish = do
-      public <- shareInterface interface {tcInterfaceTermMap = publicTerms, tcInterfaceForeignImportMap = publicImports} >>= withBound
-      private <- shareInterface emptyTcInterface {tcInterfaceTermMap = privateTerms, tcInterfaceForeignImportMap = privateImports} >>= withBound
+      public <- shareInterface interface {tcInterfaceTermMap = publicTerms, tcInterfaceForeignImportMap = publicImports, tcInterfaceRequiredArgumentMap = publicRequired} >>= withBound
+      private <- shareInterface emptyTcInterface {tcInterfaceTermMap = privateTerms, tcInterfaceForeignImportMap = privateImports, tcInterfaceRequiredArgumentMap = privateRequired} >>= withBound
       pure (PublishedInterface public private)
     (privateTerms, publicTerms) = Map.partitionWithKey (\key _ -> isPrivate key) (tcInterfaceTermMap interface)
     (privateImports, publicImports) = Map.partitionWithKey (\key _ -> isPrivate key) (tcInterfaceForeignImportMap interface)
+    (privateRequired, publicRequired) = Map.partitionWithKey (\key _ -> isPrivate key) (tcInterfaceRequiredArgumentMap interface)
     withBound shared = Share (\state -> Result shared {tcInterfaceUniqueBound = maybe base numbersNext (stateNumbers state)} state)
 
 -- | Give the uniques of an interface the numbers from 0 up.
@@ -374,6 +375,7 @@ shareInterface interface =
     <*> traverse shareTypeFamilyInstanceInfo (tcInterfaceTypeFamilyInstanceMap interface)
     <*> traverse sharePatSynInfo (tcInterfacePatSynMap interface)
     <*> traverse shareForeignImportInfo (tcInterfaceForeignImportMap interface)
+    <*> pure (tcInterfaceRequiredArgumentMap interface)
     <*> pure (tcInterfaceCompleteSets interface)
     <*> pure (tcInterfaceUniqueBound interface)
 

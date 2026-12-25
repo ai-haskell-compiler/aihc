@@ -12,6 +12,8 @@ module Aihc.Cli.TypeArtifact
     getTyConFlavor,
     putTermKey,
     getTermKey,
+    putRequiredTypeArguments,
+    getRequiredTypeArguments,
   )
 where
 
@@ -32,6 +34,7 @@ import Aihc.Tc
     Entity (..),
     FieldRep (..),
     FunDep (..),
+    RequiredTypeArgument (..),
     InstanceInfo (..),
     Pred (..),
     TcInterface (..),
@@ -190,7 +193,7 @@ runInterface base tyCons bytes =
 
 putInterface :: Int -> PartIndex -> TcInterface -> Builder.Builder
 putInterface base table interface =
-  cborArray 11
+  cborArray 12
     <> encodeList (putTerm table) (tcInterfaceTerms interface)
     <> encodeList (putTyConInfo table) (tcInterfaceTyCons interface)
     <> encodeList (putDataTypeInfo table) (tcInterfaceDataTypes interface)
@@ -202,6 +205,7 @@ putInterface base table interface =
     <> encodeList (putForeignImport table) (tcInterfaceForeignImports interface)
     <> encodeList putCompleteSet (Set.toList (tcInterfaceCompleteSets interface))
     <> cborInt (tcInterfaceUniqueBound interface - base)
+    <> encodeList putRequiredTypeArguments (Map.toList (tcInterfaceRequiredArgumentMap interface))
 
 getInterface :: Int -> PartTable -> Get.Get TcInterface
 getInterface base table = do
@@ -232,9 +236,24 @@ getInterface base table = do
     if length' >= 10
       then (base +) <$!> getInt
       else pure 0
-  when (length' < 6 || length' > 11) $
+  requiredArguments <-
+    if length' >= 12
+      then getList getRequiredTypeArguments
+      else pure []
+  when (length' < 6 || length' > 12) $
     fail ("unsupported type interface array length: " <> show length')
-  pure (tcInterfaceFromLists uniqueBound terms tyCons dataTypes classes instances dataFamilyInstances typeFamilyInstances patSyns foreignImports completeSets)
+  pure (tcInterfaceFromLists uniqueBound terms tyCons dataTypes classes instances dataFamilyInstances typeFamilyInstances patSyns foreignImports requiredArguments completeSets)
+
+-- | Write the required type arguments of one function.
+putRequiredTypeArguments :: (Entity, [RequiredTypeArgument]) -> Builder.Builder
+putRequiredTypeArguments (key, arguments) = cborArray 2 <> putTermKey key <> encodeList putArgument arguments
+  where
+    putArgument argument = cborArray 2 <> cborInt (requiredArgumentPosition argument) <> cborInt (requiredArgumentTypeIndex argument)
+
+getRequiredTypeArguments :: Get.Get (Entity, [RequiredTypeArgument])
+getRequiredTypeArguments = expectArray 2 >> ((,) <$!> getTermKey <*!> getList getArgument)
+  where
+    getArgument = expectArray 2 >> (RequiredTypeArgument <$!> getInt <*!> getInt)
 
 putCompleteSet :: CompleteSet -> Builder.Builder
 putCompleteSet set =
