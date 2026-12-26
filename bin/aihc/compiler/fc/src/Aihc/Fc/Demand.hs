@@ -669,7 +669,11 @@ productConstructor env ty = do
 -- that is built again from such fields must evaluate them first.
 hasStrictLiftedField :: TypeEnv -> Name -> [Type] -> Bool
 hasStrictLiftedField env con fields =
-  any (\position -> any (isLiftedType env) (take 1 (drop position fields))) strict
+  or
+    [ isLiftedType env field
+    | position <- strict,
+      field <- take 1 (drop position fields)
+    ]
   where
     strict = Map.findWithDefault [] con (teConStrictFields env)
 
