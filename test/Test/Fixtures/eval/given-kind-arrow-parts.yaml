@@ -1,0 +1,29 @@
+extensions: [ConstraintKinds, DataKinds, FlexibleContexts, FlexibleInstances, GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies, UndecidableInstances]
+modules:
+  - |
+    {-# LANGUAGE ConstraintKinds, DataKinds, FlexibleContexts, FlexibleInstances, GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies, UndecidableInstances #-}
+    module Test where
+    import GHC.Types (Constraint, Type)
+    data P (a :: k) = P
+    class R (a :: k) where
+      r :: P a -> Int
+    instance {-# OVERLAPPABLE #-} R (a :: k) where
+      r _ = 100
+    instance R (a :: Type) where
+      r _ = 1
+    instance R (a :: Bool) where
+      r _ = 2
+    type Is :: j -> k -> Type
+    data Is a b where
+      Is :: Is a a
+    data Results = Results Int Int
+    f :: forall k j (b :: j). Is k (j -> Type) -> Is k (Type -> Type) -> P b -> Int
+    f Is Is p = r p
+    g :: forall j (b :: j). Is [j -> Type] [Type -> Type] -> P b -> Int
+    g Is p = r p
+    result :: Results
+    result = Results (f Is Is (P :: P Int)) (g Is (P :: P Int))
+expression: result
+output: "Results (I# 1) (I# 1)"
+status: pass
+reason: Two arrow kinds that the givens make equal have equal parts, for two givens of one variable and below a type constructor.

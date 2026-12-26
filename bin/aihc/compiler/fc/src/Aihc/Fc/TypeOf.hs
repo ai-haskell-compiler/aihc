@@ -1714,7 +1714,8 @@ kindsEqual env expected actual =
 --
 -- Two equalities of the same left side give more equalities. The evidence
 -- @as ~ (b1 : bs1)@ and @as ~ (b2 : bs2)@ of two matches gives @bs1 ~ bs2@.
--- The evidence @k2 ~ k1@ and @k2 ~ Type@ gives @k1 ~ Type@.
+-- The evidence @k2 ~ k1@ and @k2 ~ Type@ gives @k1 ~ Type@. If neither side
+-- of an equality can be a left side, its parts give the equalities.
 refineKind :: TypeEnv -> Type -> Type
 refineKind env ty
   -- A type without a variable and without a type family stays as it is.
@@ -1756,7 +1757,9 @@ refineKind env ty
     rewriteVariables = repeated (Map.size substitution + 1) (substTypes substitution)
     definitions = concatMap definition (localEqualities env)
     definition (left, right) =
-      [(from, other) | (from, other) <- orient left right, not (occursIn from other)]
+      case orient left right of
+        [] | left /= right -> concatMap definition (injectiveParts env left right <> applicationEqualities env left right)
+        oriented -> [(from, other) | (from, other) <- oriented, not (occursIn from other)]
     occursIn from other =
       case from of
         TyVar name -> typeUsesName name other
@@ -1812,7 +1815,8 @@ refineKind env ty
         _ -> current
 
 -- | The equalities of the parts of two equal applications of one injective
--- type constructor. Two other types give no equality.
+-- type constructor, or of two equal arrows. Two other types give no
+-- equality.
 injectiveParts :: TypeEnv -> Type -> Type -> [(Type, Type)]
 injectiveParts env left right
   | hasNoInjectiveParts env left || hasNoInjectiveParts env right = []
@@ -1826,6 +1830,8 @@ injectiveParts env left right
       | leftName == rightName = Just []
     parts (TyApp leftFunction leftArgument) (TyApp rightFunction rightArgument) =
       (<> argumentParts leftArgument rightArgument) <$> parts leftFunction rightFunction
+    parts (TyFun r1 r2 argument result) (TyFun r1' r2' argument' result') =
+      Just (concat (zipWith argumentParts [r1, r2, argument, result] [r1', r2', argument', result']))
     parts _ _ = Nothing
     argumentParts leftArgument rightArgument
       | leftArgument == rightArgument = []
