@@ -851,6 +851,12 @@ void aihc_lir_take_resume(AihcCapability *capability, AihcResume *resume,
 /* The constructor_index of a table whose needs_eval is not zero. See
    AihcInfo.needs_eval. */
 #define AIHC_INFO_NOT_VALUE_INDEX UINT16_C(0xffff)
+/* The constructor_index of a selector thunk: a thunk that evaluates its one
+   free variable and gives one field of that constructor. The high byte marks
+   the thunk, and the low byte is the slot of the field plus one. Both bytes
+   are not zero, as in AIHC_INFO_NOT_VALUE_INDEX. The Lir lowering has the
+   same encoding in infoSelectorIndex. */
+#define AIHC_INFO_SELECTOR_MARK UINT16_C(0xfe)
 /* The constructor_index of a runtime record with the kind of a node. The
    record is not a constructor, so a pointer to it has no tag. */
 #define AIHC_INFO_NO_CONSTRUCTOR_INDEX UINT16_C(0xffff)

@@ -2446,6 +2446,109 @@ static int aihc_follows_to_field_zero(const AihcValue *value) {
   return aihc_value_info_table(value)->object_kind == AIHC_OBJECT_INDIRECTION;
 }
 
+/* The most steps from a selector thunk to its constructor, and the most
+   selector thunks inside each other that one search opens. */
+#define AIHC_SELECTOR_STEPS 64
+#define AIHC_SELECTOR_DEPTH 16
+
+/* The field that a selector thunk selects, or zero when its constructor is
+   not evaluated yet. A selector thunk that no evaluation reaches keeps each
+   field of its constructor alive. The collector does the selection instead,
+   as GHC does, and the other fields die (Wadler, "Fixing some space leaks
+   with a garbage collector", 1987). The search changes no object. */
+static AihcSlot aihc_selector_field(const AihcValue *thunk, unsigned depth) {
+  if ((thunk->header & AIHC_HEADER_TAG_MASK) != 0) {
+    return 0;
+  }
+  const AihcInfo *info = aihc_value_info_table(thunk);
+  if (info->object_kind != AIHC_OBJECT_THUNK ||
+      (info->constructor_index >> 8) != AIHC_INFO_SELECTOR_MARK) {
+    return 0;
+  }
+  uint64_t field = (info->constructor_index & 0xff) - 1;
+  AihcSlot slot = thunk->fields[1];
+  for (unsigned step = 0; step < AIHC_SELECTOR_STEPS; ++step) {
+    const AihcValue *value = aihc_untag(slot);
+    if (value == NULL) {
+      return 0;
+    }
+    AihcSlot header = __atomic_load_n(&value->header, __ATOMIC_ACQUIRE);
+    if (aihc_header_is_forward(header)) {
+      value = aihc_header_forward(header);
+      header = __atomic_load_n(&value->header, __ATOMIC_ACQUIRE);
+    }
+    AihcSlot state = header & AIHC_HEADER_TAG_MASK;
+    if (state == AIHC_HEADER_EVALUATING) {
+      if (!aihc_thunk_is_evaluated(value)) {
+        return 0;
+      }
+      slot = __atomic_load_n(&value->fields[0], __ATOMIC_ACQUIRE);
+      continue;
+    }
+    if (state != 0) {
+      return 0;
+    }
+    const AihcInfo *table = aihc_value_info_table(value);
+    switch (table->object_kind) {
+    case AIHC_OBJECT_INDIRECTION:
+      slot = value->fields[0];
+      continue;
+    case AIHC_OBJECT_NODE:
+      return field < table->field_count ? value->fields[field] : 0;
+    case AIHC_OBJECT_THUNK:
+      if (depth == 0) {
+        return 0;
+      }
+      slot = aihc_selector_field(value, depth - 1);
+      if (slot == 0) {
+        return 0;
+      }
+      continue;
+    default:
+      return 0;
+    }
+  }
+  return 0;
+}
+
+/* Whether the value of a slot leads back to a thunk through evaluated thunks
+   and indirections, or can do so past the step limit. A selection from a
+   constructor that holds the selector thunk itself, such as the variable x
+   of let (x, y) = (x, 1), must stay a thunk: its evaluation reports a loop,
+   and a reduced thunk would name itself. */
+static int aihc_selector_cycle(const AihcValue *thunk, AihcSlot slot) {
+  for (unsigned step = 0; step < AIHC_SELECTOR_STEPS; ++step) {
+    const AihcValue *value = aihc_untag(slot);
+    if (value == thunk) {
+      return 1;
+    }
+    AihcSlot header = __atomic_load_n(&value->header, __ATOMIC_ACQUIRE);
+    if (aihc_header_is_forward(header)) {
+      return 0;
+    }
+    if ((header & AIHC_HEADER_CLAIMING) != 0 ||
+        !aihc_follows_to_field_zero(value)) {
+      return 0;
+    }
+    slot = __atomic_load_n(&value->fields[0], __ATOMIC_ACQUIRE);
+  }
+  return 1;
+}
+
+/* Make a selector thunk an evaluated thunk that names the selected field.
+   The field can be a thunk itself: an evaluation follows the thunk to the
+   field and continues there. The caller holds the heap of the thunk with no
+   mutator. */
+static int aihc_selector_reduce(AihcValue *thunk) {
+  AihcSlot field = aihc_selector_field(thunk, AIHC_SELECTOR_DEPTH);
+  if (field == 0 || aihc_selector_cycle(thunk, field)) {
+    return 0;
+  }
+  thunk->fields[0] = field;
+  thunk->header |= AIHC_HEADER_EVALUATING;
+  return 1;
+}
+
 /* Delete the free variables of a claimed thunk. The entry of the thunk
    loaded them before any pause could claim it, and the evaluation keeps
    what it still needs. An exception that interrupts the evaluation does not
@@ -2792,7 +2895,7 @@ static __attribute__((noinline)) AihcSlot aihc_evacuate_slow(
       *where = aihc_header_forward_generation(header);
       return aihc_tag_pointer(aihc_header_forward(header), tag);
     }
-    if (!context->keep_thunk && aihc_follows_to_field_zero(value)) {
+    if (!context->keep_thunk && (aihc_follows_to_field_zero(value) || aihc_selector_reduce(value))) {
       slot = value->fields[0];
       tag = aihc_tag_of(slot);
       value = aihc_untag(slot);
@@ -2845,6 +2948,11 @@ static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_at(
         *where = aihc_header_forward_generation(header);
         return aihc_tag_pointer(aihc_header_forward(header), tag);
       }
+      if ((header & AIHC_HEADER_TAG_MASK) == 0 && !context->keep_thunk &&
+          aihc_selector_reduce(value)) {
+        slot = value->fields[0];
+        continue;
+      }
       if ((header & AIHC_HEADER_TAG_MASK) == 0 &&
           aihc_value_info_table(value)->object_kind !=
               AIHC_OBJECT_INDIRECTION) {
@@ -2883,6 +2991,11 @@ static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_at(
         if (aihc_header_is_forward(header)) {
           *where = aihc_header_forward_generation(header);
           return aihc_tag_pointer(aihc_header_forward(header), tag);
+        }
+        if ((header & AIHC_HEADER_TAG_MASK) == 0 && !context->keep_thunk &&
+            aihc_selector_reduce(value)) {
+          slot = value->fields[0];
+          continue;
         }
         if ((header & AIHC_HEADER_TAG_MASK) == 0 &&
             aihc_value_info_table(value)->object_kind !=
@@ -5565,6 +5678,23 @@ static void aihc_cycle_finish(AihcCapability *capability) {
   }
 }
 
+/* Reduce a marked selector thunk of gen2, and mark the selected field. The
+   marker marked the constructor before, because a mutator can hold it from an
+   evaluation of the thunk that began after the snapshot. Thus the next cycle
+   frees the constructor. The thunk must not name a young object, because it
+   is not in the remembered set. */
+static void aihc_mark_selector(AihcCapability *capability, AihcValue *thunk) {
+  AihcSlot field = aihc_selector_field(thunk, AIHC_SELECTOR_DEPTH);
+  if (field == 0 || !aihc_marks_object(aihc_untag(field)) ||
+      aihc_region_kind(thunk) != AIHC_REGION_GEN2 ||
+      aihc_selector_cycle(thunk, field)) {
+    return;
+  }
+  thunk->fields[0] = field;
+  thunk->header |= AIHC_HEADER_EVALUATING;
+  aihc_mark_old(capability, aihc_untag(field));
+}
+
 /* Do mark work up to a budget of scanned bytes, and end the cycle when
    nothing is left: the mark stack, the static reference tables, and the
    deferred frames of every stack. */
@@ -5605,6 +5735,9 @@ static void aihc_mark_slice_work(AihcCapability *capability, uint64_t budget) {
           }
         }
         done += sizeof(AihcSlot) * aihc_gc_words(object);
+        if (kind == AIHC_OBJECT_THUNK) {
+          aihc_mark_selector(capability, object);
+        }
         continue;
       }
       done += aihc_mark_scan(capability, object, entry.start);
