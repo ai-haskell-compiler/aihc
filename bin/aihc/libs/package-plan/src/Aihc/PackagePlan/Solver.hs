@@ -354,6 +354,14 @@ data Term
   | Negative !(Set Version)
   deriving (Eq, Ord, Show)
 
+-- | The intersection of two terms.
+instance Semigroup Term where
+  (<>) = intersectTerms
+
+-- | The term that excludes nothing.
+instance Monoid Term where
+  mempty = Negative Set.empty
+
 negateTerm :: Term -> Term
 negateTerm (Positive versions) = Negative versions
 negateTerm (Negative versions) = Positive versions
