@@ -651,19 +651,19 @@ data Partial = Partial
   { -- | Newest first.
     partialHistory :: ![Assigned],
     -- | The intersection of the terms of each variable.
-    partialTerms :: !(Map Var Term),
+    partialTerms :: !(MonoidMap Var Term),
     partialDecisions :: !(Map Var Version),
     partialLevel :: !Int
   }
 
 emptyPartial :: Partial
-emptyPartial = Partial [] Map.empty Map.empty 0
+emptyPartial = Partial [] MonoidMap.empty Map.empty 0
 
 assign :: Assigned -> Partial -> Partial
 assign assigned partial =
   partial
     { partialHistory = assigned : partialHistory partial,
-      partialTerms = Map.insertWith (<>) (asgVar assigned) (asgTerm assigned) (partialTerms partial),
+      partialTerms = MonoidMap.adjust (asgTerm assigned <>) (asgVar assigned) (partialTerms partial),
       partialDecisions =
         case (asgCause assigned, asgTerm assigned) of
           (Nothing, Positive versions) | [version] <- Set.toList versions -> Map.insert (asgVar assigned) version (partialDecisions partial)
@@ -701,7 +701,7 @@ relationOf partial inc = go Satisfied (MonoidMap.toList (incTerms inc))
       | Satisfied <- relation = go (AlmostSatisfied var term) rest
       | otherwise = go Inconclusive rest
       where
-        assigned = Map.findWithDefault mempty var (partialTerms partial)
+        assigned = MonoidMap.get var (partialTerms partial)
 
 -- | The key under which the dependency incompatibilities of the versions
 -- of one package merge: the package, its flag terms, the dependency and
@@ -955,7 +955,7 @@ decide inputs config = do
   partial <- gets stPartial
   let pending =
         [ ((rank var, Set.size allowed, var), var, allowed)
-        | (var, Positive allowed) <- Map.toAscList (partialTerms partial),
+        | (var, Positive allowed) <- MonoidMap.toList (partialTerms partial),
           not (Map.member var (partialDecisions partial))
         ]
       rank :: Var -> Int
