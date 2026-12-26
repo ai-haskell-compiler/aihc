@@ -124,7 +124,9 @@ amd64BranchTargets statement =
   case statement of
     Amd64Code (AmdJmp (Amd64JumpLabel name)) -> Just ([name], False)
     Amd64Code (AmdJmp (Amd64JumpRegister _)) -> Just ([], False)
-    Amd64Code (AmdJmpSlot name) -> Just ([name], False)
+    -- The dispatch can go to each slot of a table, so the walk of the
+    -- branches goes on to the next slot.
+    Amd64Code (AmdJmpSlot name) -> Just ([name], True)
     Amd64Code (AmdJe name) -> Just ([name], True)
     Amd64Code (AmdJne name) -> Just ([name], True)
     Amd64Code (AmdJcc _ name) -> Just ([name], True)
