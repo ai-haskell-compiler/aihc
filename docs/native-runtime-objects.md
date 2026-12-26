@@ -296,10 +296,17 @@ nothing for each segment. It sets the bit of each gen2 object it reaches
 and queues the object for a scan: gen2 has no Cheney cursor, because its
 slots are not in allocation order. While the collection traces, objects
 copied into gen2 go to new segments only, because the marks of an older
-segment are not final until the trace ends.
+segment are not final until the trace ends. A sparse gen2 is the exception.
 
-The sweep is lazy. At the start of a full collection every segment goes to
-the unswept list of its class. The allocator sweeps an unswept segment of a
+Gen2 is sparse when its segments take 64 MiB or more, and at least 1.5 times
+the bytes of its occupied slots. Before a cycle of a sparse gen2, the
+collector sweeps each unswept segment. The available segments then stay
+available during the cycle, with clear marks and a `reused` flag in the
+header. Such a segment can hold dead objects, so it goes to the unswept list
+when it is full or when the cycle ends.
+
+The sweep is lazy. At the start of a full collection every other segment goes
+to the unswept list of its class. The allocator sweeps an unswept segment of a
 class when the class has no segment with room, and every collection sweeps
 a bounded slice of 64 unswept segments when it ends. A sweep counts the set
 bits: a segment with none, and a segment whose epoch is older than the last
@@ -378,6 +385,11 @@ the unmarked gen2 blocks of the pinned list, and hands the segments to the
 lazy sweep. A static object keeps its remembered set entry. When gen2
 has doubled since the snapshot while a cycle is active, the next collection
 is a full one: this is the degradation mode.
+
+A cycle keeps some garbage: the promotions of the cycle, and what a dead
+young object names at the snapshot. The next limit is a multiple of the kept
+bytes. If a cycle keeps more than two times the live bytes of the last full
+collection, and more than 128 MiB, the next cycle is a full collection.
 
 When the collector scans an object of generation k, it copies each referent
 that moves into generation k at least. Thus an old object points only at old
@@ -531,6 +543,7 @@ writes no file. An empty value counts as an unset variable.
 - `gc_count` is the number of collections.
 - `gc_time_ns` is the monotonic time the collections took, in nanoseconds.
 - `gc_max_pause_ns` is the monotonic time of the longest collection, in nanoseconds.
+  It does not include the stop after a concurrent local collection, which starts a gen2 cycle or marks a slice.
 - `live_bytes` is the occupied count (see `peak_heap_bytes`) directly
   after the last collection. It counts the objects of the old generations
   and the pinned blocks. Before the next gen2 cycle ends, it also counts

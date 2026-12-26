@@ -68,6 +68,12 @@
 #define AIHC_SIZE_CLASS_COUNT 43U
 /* The unswept segments one collection sweeps when it ends. */
 #define AIHC_SWEEP_SLICE 64U
+/* Gen2 is sparse when the bytes of its segments are at least this ratio of
+   the bytes of its occupied slots, and at least the minimum. See
+   aihc_gen2_reuse. */
+#define AIHC_SPARSE_MINIMUM_BYTES (UINT64_C(64) << 20)
+#define AIHC_SPARSE_NUMERATOR 3U
+#define AIHC_SPARSE_DENOMINATOR 2U
 
 /* A large boxed array keeps one card for each run of this many elements
    after its elements. The card is set when a store touches the run. */
@@ -79,6 +85,9 @@
 #define AIHC_CARD_GROUP_SHIFT 6
 #define AIHC_CARD_GROUP_CARDS (UINT64_C(1) << AIHC_CARD_GROUP_SHIFT)
 
+/* The least live gen2 bytes that aihc_gen2_inflated uses. */
+#define AIHC_EXACT_MINIMUM_BYTES (UINT64_C(64) << 20)
+
 typedef struct AihcSegment {
   struct AihcSegment *link;
   /* The gen2 cycle whose marks the mark bitmap holds. A segment with an
@@ -89,6 +98,10 @@ typedef struct AihcSegment {
   uint32_t slot_count;
   /* The slot below which every slot is occupied. */
   uint32_t cursor;
+  /* Whether the allocator can fill the free slots during the active cycle.
+     Such a segment can hold dead objects, so it needs a sweep after the
+     cycle. */
+  uint32_t reused;
   /* The multiplier that divides a byte offset by the slot bytes. See
      aihc_segment_slot_of. */
   uint64_t slot_reciprocal;
@@ -1060,6 +1073,7 @@ static AihcSegment *aihc_segment_new(AihcCapability *capability,
   segment->slot_reciprocal =
       aihc_slot_reciprocal(aihc_segment_slot_bytes(segment));
   segment->cursor = 0;
+  segment->reused = 0;
   memset(segment->bitmap, 0, sizeof(segment->bitmap));
   memset(segment->occupied, 0, sizeof(segment->occupied));
   return segment;
@@ -1121,6 +1135,7 @@ static void aihc_segment_sweep(AihcCapability *capability, AihcSizeClass *class,
   }
   memcpy(segment->occupied, segment->bitmap, sizeof(segment->occupied));
   segment->cursor = 0;
+  segment->reused = 0;
   if (live == segment->slot_count) {
     segment->link = class->filled;
     class->filled = segment;
@@ -1224,8 +1239,9 @@ static uint8_t *aihc_gen2_allocate(AihcCapability *capability, size_t bytes,
     }
     AihcSizeClass *class = &aihc_size_classes[size_class];
     aihc_gen2_lock_acquire();
-    segment->link = class->filled;
-    class->filled = segment;
+    AihcSegment **list = segment->reused ? &class->unswept : &class->filled;
+    segment->link = *list;
+    *list = segment;
     aihc_gen2_lock_release();
     *current = NULL;
   }
@@ -1315,11 +1331,54 @@ static void aihc_mark_push(AihcValue *object, uint64_t start) {
       (AihcMarkEntry){.object = object, .start = start};
 }
 
-/* Start a gen2 cycle: every segment goes to the unswept list, the marks of
-   the last cycle are void through the new epoch, and the allocator takes
-   new segments until the cycle ends. A cycle that was active is given up:
-   the new cycle marks everything again. */
+/* Sweep each unswept segment. The caller holds the heap lock, and no gen2
+   cycle is active. */
+static void aihc_sweep_all(AihcCapability *capability) {
+  uint64_t started_ns = aihc_host_monotonic_ns();
+  aihc_gen2_lock_acquire();
+  for (unsigned index = 0; index < AIHC_SIZE_CLASS_COUNT; ++index) {
+    AihcSizeClass *class = &aihc_size_classes[index];
+    while (class->unswept != NULL) {
+      AihcSegment *segment = class->unswept;
+      class->unswept = segment->link;
+      aihc_segment_sweep(capability, class, segment);
+    }
+  }
+  aihc_gen2_lock_release();
+  capability->gc_sweep_time_ns += aihc_host_monotonic_ns() - started_ns;
+}
+
+/* Whether the next cycle fills the free slots of the available segments.
+
+   Usually a cycle allocates in new segments only, which is faster for the
+   mutator. But if most promotions occur during a cycle, a small number of
+   live objects can hold each new segment, and the lazy sweep does not
+   reach all of the segments before the next cycle. Then gen2 grows without
+   limit. Thus a sparse gen2 is swept in full before the cycle, and the
+   cycle uses the free slots again. */
+static int aihc_gen2_reuse(AihcCapability *capability) {
+  const AihcMachine *machine = capability->machine;
+  if (machine->gen2_cycle_active) {
+    /* The marks of the cycle that is given up are not final. */
+    return 0;
+  }
+  uint64_t segments = aihc_regions_account_bytes(AIHC_ACCOUNT_GEN2);
+  uint64_t slots = __atomic_load_n(&machine->gen2.bytes, __ATOMIC_RELAXED);
+  if (segments < machine->gen2_sparse_bytes ||
+      segments / AIHC_SPARSE_NUMERATOR < slots / AIHC_SPARSE_DENOMINATOR) {
+    return 0;
+  }
+  aihc_sweep_all(capability);
+  return 1;
+}
+
+/* Start a gen2 cycle: the marks of the last cycle are void through the new
+   epoch, and every segment goes to the unswept list. The available segments
+   of a sparse gen2 stay available, with clear marks. Without them, the
+   allocator takes new segments until the cycle ends. A cycle that was
+   active is given up: the new cycle marks everything again. */
 static void aihc_gen2_begin_marking(AihcCapability *capability) {
+  int reuse = aihc_gen2_reuse(capability);
   if (capability->machine->gen2_epoch == UINT64_MAX) {
     aihc_fail("gen2 cycle counter overflow");
   }
@@ -1361,8 +1420,19 @@ static void aihc_gen2_begin_marking(AihcCapability *capability) {
         class->unswept = segment;
       }
     }
-    AihcSegment **lists[] = {&class->available, &class->filled};
-    for (size_t list = 0; list < 2; ++list) {
+    if (reuse) {
+      /* The clear is here and not in the allocator, because the marker can
+         mark an object of the segment before the allocator takes it. */
+      for (AihcSegment *segment = class->available; segment != NULL;
+           segment = segment->link) {
+        memset(segment->bitmap, 0, sizeof(segment->bitmap));
+        __atomic_store_n(&segment->epoch, capability->machine->gen2_epoch,
+                         __ATOMIC_RELEASE);
+        segment->reused = 1;
+      }
+    }
+    AihcSegment **lists[] = {&class->filled, &class->available};
+    for (size_t list = 0; list < (reuse ? 1U : 2U); ++list) {
       while (*lists[list] != NULL) {
         AihcSegment *segment = *lists[list];
         *lists[list] = segment->link;
@@ -5287,8 +5357,9 @@ static void aihc_mark_copies(AihcCapability *capability,
    bounded by the nursery size. */
 static void aihc_cycle_start(AihcCapability *capability, uint64_t root_count,
                              AihcSlot *roots, const AihcSrt *srt) {
-  aihc_gen2_begin_marking(capability);
   AihcMachine *machine = capability->machine;
+  machine->gen2_cycle_full = 0;
+  aihc_gen2_begin_marking(capability);
   for (uint64_t index = 0; index < machine->capability_count; ++index) {
     AihcCapability *other = machine->capabilities[index];
     for (const AihcHeapBlock *block = other->gen1.first; block != NULL;
@@ -5517,6 +5588,29 @@ static void aihc_weak_cycle_finish(AihcCapability *capability) {
   }
 }
 
+/* Put the segments that the cycle could fill on the unswept lists. */
+static void aihc_gen2_end_reuse(const AihcMachine *machine) {
+  aihc_gen2_lock_acquire();
+  for (unsigned index = 0; index < AIHC_SIZE_CLASS_COUNT; ++index) {
+    AihcSizeClass *class = &aihc_size_classes[index];
+    for (uint64_t each = 0; each < machine->capability_count; ++each) {
+      AihcSegment *segment = aihc_gen2_current[each][index];
+      if (segment != NULL && segment->reused) {
+        aihc_gen2_current[each][index] = NULL;
+        segment->link = class->unswept;
+        class->unswept = segment;
+      }
+    }
+    while (class->available != NULL) {
+      AihcSegment *segment = class->available;
+      class->available = segment->link;
+      segment->link = class->unswept;
+      class->unswept = segment;
+    }
+  }
+  aihc_gen2_lock_release();
+}
+
 /* End the cycle: drop the weak references to unmarked objects, free the
    unmarked gen2 blocks, and hand the segments to the lazy sweep. */
 static void aihc_cycle_finish(AihcCapability *capability) {
@@ -5539,8 +5633,14 @@ static void aihc_cycle_finish(AihcCapability *capability) {
     stack->pending_count = 0;
   }
   aihc_clear_srt_stamps();
+  aihc_gen2_end_reuse(capability->machine);
   capability->machine->gen2_cycle_active = 0;
   capability->machine->gen2.bytes = capability->machine->gen2_marked_bytes;
+  capability->machine->gen2_kept_bytes = aihc_gen2_bytes(capability);
+  if (capability->machine->gen2_cycle_full) {
+    capability->machine->gen2_exact_bytes =
+        capability->machine->gen2_kept_bytes;
+  }
   capability->machine->gc_marked_bytes +=
       capability->machine->gen2_marked_bytes;
   /* The factor is at most AIHC_GEN2_FACTOR_MAX, so the product fits when
@@ -5703,6 +5803,23 @@ void aihc_gc_record_peak(AihcCapability *capability) {
   }
 }
 
+/* Whether the last cycle kept more than two times the bytes that the last
+   full collection found live.
+
+   An incremental cycle also keeps garbage: all promotions of the cycle, and
+   all objects that a dead young object names at the snapshot. One dead cell
+   of a lazy list keeps the consumed part of the list after it. The next
+   limit is a multiple of the kept bytes, so this garbage makes the next
+   limit larger, and gen2 grows without limit. Thus the next collection is a
+   full one. It finds the exact live bytes, so a program whose live data
+   grows has one such pause for each doubling of the data. */
+static int aihc_gen2_inflated(const AihcMachine *machine) {
+  uint64_t exact = machine->gen2_exact_bytes < AIHC_EXACT_MINIMUM_BYTES
+                       ? AIHC_EXACT_MINIMUM_BYTES
+                       : machine->gen2_exact_bytes;
+  return machine->gen2_kept_bytes / 2 > exact;
+}
+
 /* The oldest generation the next collection copies. Gen1 goes when its
    survivors have stayed for the -B count of collections, gen2 when it has
    grown past its limit, and everything when the -M limit is near. The size
@@ -5742,7 +5859,7 @@ static unsigned aihc_choose_generation(const AihcCapability *capability,
       __atomic_fetch_add(&capability->machine->gc_gen2_limit_count, 1,
                          __ATOMIC_RELAXED);
     }
-    generation = 1;
+    generation = aihc_gen2_inflated(capability->machine) ? 2 : 1;
   }
   if (capability->machine->gen2_cycle_active) {
     /* A cycle that has not finished when gen2 has doubled since its
@@ -6150,6 +6267,7 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
     }
   }
   if (collected == 2) {
+    machine->gen2_cycle_full = 1;
     aihc_gen2_begin_marking(capability);
   }
 
@@ -6387,23 +6505,6 @@ static void aihc_collect_for(AihcCapability *capability, AihcGcReason reason,
       aihc_heap_exhausted();
     }
   }
-}
-
-/* Sweep each unswept segment. The caller holds the heap lock, and no gen2
-   cycle is active. */
-static void aihc_sweep_all(AihcCapability *capability) {
-  uint64_t started_ns = aihc_host_monotonic_ns();
-  aihc_gen2_lock_acquire();
-  for (unsigned index = 0; index < AIHC_SIZE_CLASS_COUNT; ++index) {
-    AihcSizeClass *class = &aihc_size_classes[index];
-    while (class->unswept != NULL) {
-      AihcSegment *segment = class->unswept;
-      class->unswept = segment->link;
-      aihc_segment_sweep(capability, class, segment);
-    }
-  }
-  aihc_gen2_lock_release();
-  capability->gc_sweep_time_ns += aihc_host_monotonic_ns() - started_ns;
 }
 
 /* Free the storage of an empty worklist. The next push allocates again. */
@@ -7548,6 +7649,8 @@ void aihc_heap_reset(AihcCapability *capability, size_t nursery_bytes) {
   aihc_address_set_clear(&aihc_cycle_statics);
   aihc_clear_srt_stamps();
   aihc_srt_worklist.count = 0;
+  capability->machine->gen2_kept_bytes = 0;
+  capability->machine->gen2_exact_bytes = 0;
   capability->machine->gen2_cycle_active = 0;
   capability->machine->gen2_marked_bytes = 0;
   capability->machine->mark_debt = 0;
@@ -7600,6 +7703,7 @@ void aihc_gc_init(AihcCapability *capability) {
       aihc_nursery_size(nursery == 0 ? AIHC_NURSERY_BYTES : nursery));
   capability->machine->gen1_collections = AIHC_GEN1_COLLECTIONS;
   capability->machine->gen2_limit_bytes = AIHC_GEN2_MINIMUM_BYTES;
+  capability->machine->gen2_sparse_bytes = AIHC_SPARSE_MINIMUM_BYTES;
   capability->machine->gen2_factor = AIHC_GEN2_FACTOR;
   capability->machine->mark_factor = AIHC_MARK_FACTOR;
   capability->machine->mark_slice_floor = AIHC_MARK_SLICE_FLOOR;

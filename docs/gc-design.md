@@ -268,6 +268,16 @@ mark buffer empty. No final stop-the-world phase exists. Roots that change
 after the snapshot reference objects that are either newer than the snapshot
 or reachable at the snapshot, and the barrier covers every deletion.
 
+**Exact collections.** An incremental cycle also keeps garbage: all
+promotions of the cycle, and all objects that a dead young object names at
+the snapshot. One dead cell of a lazy list keeps the consumed part of the list
+after it. In one test of the Parun test suite, a cycle kept 811 MB, but a full
+collection found 77 MB. The next limit is a multiple of the kept bytes, so
+gen2 grew in each cycle. Thus a full collection follows a cycle that kept more
+than two times the bytes of the last full collection. The rule does not apply
+to a cycle that kept less than 128 MiB. A program whose live data grows has
+one such pause for each doubling of the data.
+
 **Weak references.** At the end of the cycle, stable names with an unmarked
 referent and unmarked pinned blocks are dropped. The lists are short, and the work is one bounded slice.
 
@@ -278,9 +288,35 @@ collections. Unmarked `LARGE` regions return to `FREE` at the end of the
 cycle.
 
 **Free slots during a cycle.** While a cycle marks, the promotion allocator
-takes only new segments. It does not use the free slots of the segments that
-the last sweep visited. Two changes that use these slots were measured in
-December 2026 and rejected:
+usually takes only new segments. It does not use the free slots of the
+segments that the last sweep visited. This rule has no limit for the memory.
+If most promotions occur during a cycle, a small number of live objects can
+hold each new segment. If the cycles are close together, the lazy sweep does
+not reach all of the segments before the next cycle.
+
+The Parun test suite showed this growth in December 2026. Its gen2 segments
+took 4,797 MB for 343 MB of occupied slots. At the start of a cycle, 2,926 of
+3,917 unswept segments were less than 10% full.
+
+Thus a sparse gen2 uses its free slots. Gen2 is sparse when its segments take
+64 MiB or more, and at least 1.5 times the bytes of its occupied slots. Then
+`aihc_gen2_reuse` sweeps all of the unswept segments before the cycle, and
+the cycle fills the available segments. The two steps are necessary together.
+The table gives the resident memory of the first 100 seconds of the
+`Parun.Oracle.Syntax.` tests, with the same test order:
+
+| Collector | Resident memory |
+| --- | --- |
+| New segments only | 6,686 MB |
+| Full sweep before each cycle only | 6,625 MB |
+| Free slots only | 5,612 MB |
+| Full sweep and free slots, when gen2 is sparse | 2,371 MB |
+
+The full sweep reads and writes the headers of the unswept segments in one
+pause. Only a sparse gen2 has this pause.
+
+Two changes that always use the free slots were measured in December 2026 and
+rejected:
 
 - Change A uses each free slot of these segments.
 - Change B uses only the segments with half of their slots free or more.
@@ -332,7 +368,10 @@ A minor collection costs the sum of these terms:
 | Mark slice | The slice cap |
 
 No term depends on the live data in gen2, on the depth of a stack, or on the
-size of a large object. The degradation mode is the one exception.
+size of a large object. Three steps are the exceptions. Two
+of them are full collections: the degradation mode, and the exact collection of
+an inflated gen2. The third step is the sweep of a sparse gen2 before a cycle,
+which visits each unswept segment.
 
 A stack growth charges each new young chunk to the nursery, as a large object
 does. The charge lowers the heap limit, and the push loads the heap limit
