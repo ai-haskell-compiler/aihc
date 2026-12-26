@@ -29,6 +29,11 @@ module Aihc.Native.Lir
     finishNativeTo,
     SelectionState,
     initialSelectionState,
+    isStub,
+    functionPlace,
+    referenceTrap,
+    releaseHeldJump,
+    selectionTraps,
     displaceSource,
     elideSlotReloadsWith,
     frameBytes,
@@ -409,7 +414,7 @@ freshLabel kind = do
 trapLabel :: Text -> NativeM error Name
 trapLabel message = do
   state <- get
-  let index = Map.findWithDefault (Map.size (objectTraps state)) message (objectTraps state)
+  let index = trapIndex message state
   put state {objectTraps = Map.insert message index (objectTraps state)}
   if objectLocalTraps state
     then case Map.lookup message (objectFunctionTraps state) of
@@ -420,6 +425,10 @@ trapLabel message = do
         modify (\current -> current {objectFunctionTraps = Map.insert message (index, name) (objectFunctionTraps current)})
         pure name
     else pure (SymbolName (trapStubLabel index))
+
+-- | The number of a trap message. A new message gets the next number.
+trapIndex :: Text -> ObjectState -> Int
+trapIndex message state = Map.findWithDefault (Map.size (objectTraps state)) message (objectTraps state)
 
 trapStubLabel :: Int -> Text
 trapStubLabel index = ".Llir_trap_" <> tshow index
@@ -575,7 +584,7 @@ heldJump backend state =
 -- together. Before each other item, the jump is written.
 selectNativeFunction :: (Ord register) => NativeBackend statement register error -> Map Symbol Signature -> Function -> SelectionState statement -> Either error ([statement], SelectionState statement)
 {-# INLINEABLE selectNativeFunction #-}
-selectNativeFunction backend signatures function state@(SelectionState object stubs held) =
+selectNativeFunction backend signatures function state@(SelectionState object stubs _) =
   case stubShape signatures function of
     Nothing -> do
       (statements, next) <- selected
@@ -594,13 +603,47 @@ selectNativeFunction backend signatures function state@(SelectionState object st
       let next = object {objectNextId = objectNextId object + 1, objectFunctionIndex = objectFunctionIndex object + 1, objectFunctionTraps = Map.empty}
        in Right (placed <> body, SelectionState next shapes (Just (nbSymbol backend target)))
     header = functionHeader backend function
-    symbol = nbSymbol backend (functionName function)
-    placed
-      | held == Just symbol = [nbGlobal backend symbol | functionLinkage function == Export] <> [nbInnerLabel backend symbol]
-      | otherwise = heldJump backend state <> header
+    placed = functionPlace backend function state
     selected = do
       (statements, next) <- selectFunction backend signatures (objectFunctionIndex object) function object
       Right (statements, next {objectFunctionIndex = objectFunctionIndex object + 1})
+
+-- | The statements before the prologue of a function, with the jump of a
+-- held stub when the stub does not run into the function.
+functionPlace :: NativeBackend statement register error -> Function -> SelectionState statement -> [statement]
+functionPlace backend function state
+  | selectionHeldJump state == Just symbol = [nbGlobal backend symbol | functionLinkage function == Export] <> [nbInnerLabel backend symbol]
+  | otherwise = heldJump backend state <> functionHeader backend function
+  where
+    symbol = nbSymbol backend (functionName function)
+
+-- | The state after the statements of 'functionPlace'.
+releaseHeldJump :: SelectionState statement -> SelectionState statement
+releaseHeldJump state = state {selectionHeldJump = Nothing}
+
+-- | Whether a function only loads values and gives them to a tail call. The
+-- selection has its own path for most of these functions.
+isStub :: Function -> Bool
+isStub function = case functionBlocks function of
+  [block] | TailCall _ _ <- blockTerminator block -> all isLoad (blockInstructions block)
+  _ -> False
+  where
+    isLoad (Instruction _ operation) = case operation of
+      Load {} -> True
+      _ -> False
+
+-- | The trap messages of the object so far, with the label of the stub of
+-- each message.
+selectionTraps :: SelectionState statement -> [(Text, Text)]
+selectionTraps state = [(trapStubLabel index, message) | (message, index) <- Map.toList (objectTraps (selectionObject state))]
+
+-- | The label of the stub of a trap message, which the object writes at its
+-- end.
+referenceTrap :: Text -> SelectionState statement -> (Text, SelectionState statement)
+referenceTrap message state = (trapStubLabel index, state {selectionObject = object {objectTraps = Map.insert message index (objectTraps object)}})
+  where
+    object = selectionObject state
+    index = trapIndex message object
 
 -- | What the selection reads of a stub. A number stands for each value, in
 -- the order of the definitions.

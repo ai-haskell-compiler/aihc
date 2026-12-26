@@ -292,10 +292,10 @@ import Aihc.Resolve (ModuleSource, PackageId (..), ResolutionNamespace (..), Res
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
 import Aihc.Tc.Constraint (Ct, TcLevel (..))
 import Aihc.Tc.Deriving.References (DerivingReferences)
-import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RequiredTypeArgument, RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvAfter, instanceEnvForClass, instanceEnvForClassArguments, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
+import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RequiredTypeArgument, RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvLocal, instanceEnvMember, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
 import Aihc.Tc.Evidence
-import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvInstanceCount, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvRequiredTypeArguments, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
+import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvRequiredTypeArguments, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
 import Aihc.Tc.Solve.ProofGraph (Components, ProofGraph)
 import Aihc.Tc.Syntax (Name (..), SourceSpan, TupleFlavor (..), UnqualifiedName (..), binderResolved, nameText, resolvedNameOrigin, termResolved, typeResolved, unqualifiedNameText)
 import Aihc.Tc.TypeScheme (equivalentTypeSchemes)
@@ -2305,11 +2305,9 @@ addInstance instanceInfo = do
   -- all instances for each new instance was quadratic. The dictionary
   -- name contains the name of the class, and the allocation of the name
   -- makes it unique among all instances.
-  when (any sameKey (instanceEnvForClass (iiClass instanceInfo) instances)) $
+  when (instanceEnvMember instanceInfo instances) $
     abortTc ("duplicate instance state key: " <> show (iiDictName instanceInfo))
   modifyDeclarations $ \state -> state {tcsInstances = addInstanceEnv instanceInfo instances}
-  where
-    sameKey known = iiDictName known == iiDictName instanceInfo && iiDictOrigin known == iiDictOrigin instanceInfo
 
 -- | The instances in scope that the given module declares, most recent
 -- first.
@@ -2319,7 +2317,7 @@ addInstance instanceInfo = do
 -- the search does not read all of them.
 getModuleInstances :: (Text, Text) -> TcM [InstanceInfo]
 getModuleInstances origin = getsDeclarations $ \state ->
-  filter ((== origin) . iiDictOrigin) (instanceEnvAfter (factEnvInstanceCount (tcsFacts state)) (tcsInstances state))
+  filter ((== origin) . iiDictOrigin) (instanceEnvLocal (tcsInstances state))
     <> factEnvInstancesOfModule origin (tcsFacts state)
 
 -- | The instances of the boot files of the module group.

@@ -8,6 +8,8 @@ module Aihc.Cli.Install.Types
     ModuleOutputPaths (..),
     FcModule (..),
     TypeInput (..),
+    LoadedModule (..),
+    ParserWarnings,
     PendingBackend (..),
     UnitId (..),
     SourceUnit (..),
@@ -107,6 +109,7 @@ import Aihc.Hackage.Package (PackageName, Version)
 import Aihc.Lir.Lower qualified as Lower
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), backendArchiver, backendCompiler, defaultOptimizationLevel, renderOptimizationLevel)
 import Aihc.Native.Emit (ModuleParts, NativeStep)
+import Aihc.Native.Template (TemplateCache)
 import Aihc.PackagePlan (DependencyVersions, PackagePlan (..), ToolPlan (..))
 import Aihc.PackagePlan.Diagnostic (Diagnostic)
 import Aihc.Parser.Syntax (Extension, Module)
@@ -125,6 +128,7 @@ import Aihc.Resolve
   )
 import Aihc.Tc
   ( DerivingReference (..),
+    InstanceFacts,
     ModuleOrigin,
     TcDiagnostic (..),
     TcInterface (..),
@@ -185,16 +189,16 @@ data SourceModule = SourceModule
     -- CPP, the headers it included and the dependency versions its
     -- @MIN_VERSION_*@ macros reported.
     sourceModuleHash :: !Text,
-    -- | Take the tree of the module. The parser suspends the declarations
-    -- of a module, and the parse task reads only the header fields below.
-    -- Thus, the first call of this action does the parse of the
-    -- declarations. A graph parses all of its modules long before it
-    -- resolves most of them, and the trees of all the modules of a large
-    -- graph do not fit in a small heap. The resolve task of the unit calls
-    -- this once, so the tree lives only from the resolve of the unit to
-    -- its type check. A second call parses the source again. The second
-    -- value finds the locations of the spans of the tree.
-    sourceModuleLoad :: !(IO (Module, ModuleSource)),
+    -- | Parse the declarations of the module. The parse task reads only
+    -- the header fields below. A graph parses all of its modules long
+    -- before it resolves most of them, and the trees of all the modules of
+    -- a large graph do not fit in a small heap. The resolve task of the
+    -- unit calls this once, so the tree lives only from the resolve of the
+    -- unit to its type check. Each call does its own parse. Thus the tree
+    -- is data of the thread that calls, and no other thread sees it. A
+    -- suspended parse in this record would be shared data, and the runtime
+    -- must copy each part of it that a thread evaluates.
+    sourceModuleLoad :: !(IO LoadedModule),
     sourceModuleName :: !Text,
     -- | The directory of the module's artifacts, relative to the package.
     sourceModuleDirectory :: !FilePath,
@@ -218,11 +222,6 @@ data SourceModule = SourceModule
     -- | The options for warnings from the @OPTIONS_GHC@ pragmas of the
     -- module.
     sourceModuleWarningOptions :: ![Text],
-    -- | The parse diagnostics of the module and of its boot file.
-    sourceModuleParseDiagnostics :: [Diagnostic],
-    -- | The warnings of the parser for the module with their locations, in
-    -- source order.
-    sourceModuleParserWarnings :: [(Maybe SourceLocation, ParserWarning)],
     -- | The documentation table of the module from its tree. The
     -- function reads the documentation comments from the text of the
     -- module. That text and the tree of 'sourceModuleLoad' are from the
@@ -233,6 +232,20 @@ data SourceModule = SourceModule
     -- runs the splices. A module with no splice to run has 'Nothing'.
     sourceModuleSpliceRequest :: !(Maybe SpliceRequest)
   }
+
+-- | The result of a parse of the declarations of a module.
+data LoadedModule = LoadedModule
+  { loadedModuleTree :: Module,
+    -- | Finds the locations of the spans of the tree.
+    loadedModuleSource :: ModuleSource,
+    -- | The parse diagnostics of the module and of its boot file.
+    loadedModuleDiagnostics :: [Diagnostic],
+    loadedModuleWarnings :: ParserWarnings
+  }
+
+-- | The warnings of the parser for a module with their locations, in source
+-- order.
+type ParserWarnings = [(Maybe SourceLocation, ParserWarning)]
 
 -- | The @.hs-boot@ file of a module. A module that imports the module with
 -- a SOURCE pragma sees only the names, the fixities, and the facts of the
@@ -328,16 +341,19 @@ instance NFData FcModule where
 -- reused and the unit has to be resolved again before it can be checked. A
 -- unit whose resolution failed is not checked.
 data TypeInput
-  = TypeInputResolved ResolvedUnit
-  | TypeInputUnresolved ResolveFailure
-  | -- | The boot files that the unit imports, and the modules of the unit.
-    TypeInputParsed [ModuleUnit] [ModuleUnit]
+  = -- | The warnings of the parser for each module of the unit.
+    TypeInputResolved [ParserWarnings] ResolvedUnit
+  | TypeInputUnresolved [ParserWarnings] ResolveFailure
+  | -- | The boot files that the unit imports, the warnings of the
+    -- parser, and the modules of the unit.
+    TypeInputParsed [ModuleUnit] [ParserWarnings] [ModuleUnit]
   | -- | The boot files that the unit imports, and an action that parses
-    -- the modules of the unit, runs their splices, and gives the modules.
+    -- the modules of the unit, runs their splices, and gives the warnings
+    -- of the parser and the modules.
     -- The resolve artifacts of the unit were reused. The type-check task
     -- runs the action only when it cannot reuse the type artifacts of the
     -- unit.
-    TypeInputDeferred [ModuleUnit] (IO [ModuleUnit])
+    TypeInputDeferred [ModuleUnit] (IO ([ParserWarnings], [ModuleUnit]))
 
 -- | The System FC of a unit, as the backend task takes it from the
 -- type-check task. The Haskell AST is gone by the time this exists.
@@ -425,7 +441,8 @@ data TypeUnitResult = TypeUnitResult
 data UnitCheck
   = -- | Reuse the artifacts of the unit, or check it. The units above get
     -- the result.
-    UnitCheckFirst
+    -- The desugar step of the unit goes into the reference.
+    UnitCheckFirst !(IORef (IO (IO (Maybe PendingBackend))))
   | -- | Check a unit whose type artifacts agree with the stamp, but whose
     -- objects hold a part of an optimizer interface that changed. The
     -- units above already have its type result from the stamp. They can
@@ -444,7 +461,7 @@ data UnitFacts = UnitFacts
     -- that reused its artifacts does not have them: a merge for each such
     -- unit is quadratic in the number of units. See
     -- 'importedInstanceFacts'.
-    unitFactsInstanceInterface :: !(Maybe TcInterface),
+    unitFactsInstances :: !(Maybe InstanceFacts),
     -- | The modules whose instances the unit sees, as a consumer in the
     -- same graph takes them.
     unitFactsInstanceProviders :: !(Set.Set InstanceProvider),
@@ -887,6 +904,8 @@ data InstallShared = InstallShared
     -- | The slots of the tasks of the graph. The additional threads of a
     -- large module also use them. See 'compileFcModules'.
     sharedWorkerSlots :: !WorkerSlots,
+    -- | The machine code that the modules of the build share.
+    sharedTemplates :: !TemplateCache,
     -- | Held while the splices of one module run. Each run builds packages
     -- and starts an engine, so the modules take turns. The first run builds
     -- the packages of the engine image for @wasm32-wasip3@ and the next

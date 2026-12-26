@@ -33,6 +33,9 @@ module Aihc.Native.Object
     emitItems,
     emitAlign,
     sealFunction,
+    Template (..),
+    captureTemplate,
+    placeTemplate,
     layoutObject,
     layoutObjectWith,
     mergeImages,
@@ -74,7 +77,7 @@ import Data.IntMap.Strict qualified as IntMap
 import Data.List (mapAccumL, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Primitive.ByteArray (ByteArray (..), MutableByteArray (..), copyByteArray, moveByteArray, newPinnedByteArray, readByteArray, unsafeFreezeByteArray, writeByteArray)
+import Data.Primitive.ByteArray (ByteArray (..), MutableByteArray (..), copyByteArray, copyMutableByteArray, moveByteArray, newByteArray, newPinnedByteArray, readByteArray, sizeofByteArray, unsafeFreezeByteArray, writeByteArray)
 import Data.Primitive.MutVar (MutVar, modifyMutVar', newMutVar, readMutVar, writeMutVar)
 import Data.Primitive.PrimArray (MutablePrimArray, newPrimArray, readPrimArray, setPrimArray, writePrimArray)
 import Data.Set qualified as Set
@@ -552,10 +555,12 @@ emitWord section width value = do
 
 -- | Append bytes.
 emitBytes :: Section s -> ByteString -> ST s ()
-emitBytes section value = go 0
+emitBytes section value = emitByteArray section (case toShort value of SBS array -> ByteArray array) (BS.length value)
+
+-- | Append the given count of bytes from the start of an array.
+emitByteArray :: Section s -> ByteArray -> Int -> ST s ()
+emitByteArray section source total = go 0
   where
-    source = case toShort value of SBS array -> ByteArray array
-    total = BS.length value
     go done =
       when (done < total) $ do
         size <- sectionSize section
@@ -880,6 +885,98 @@ resolveLocal object section fixup = do
         else do
           target <- readColumn (objectLocalOffsets object) identifier
           patchLocal section (localText identifier) target fixup
+
+-- Templates
+
+-- | The machine code of a function that 'sealFunction' has finished. The
+-- code does not depend on its position. The names stand for the symbols
+-- that its fixups name, and each fixup gives the position of its name.
+data Template name = Template
+  { templateBytes :: !ByteArray,
+    templateOffsets :: !(U.Vector Int),
+    templateAddends :: !(U.Vector Int64),
+    templateKinds :: !(U.Vector Word8),
+    templateTargets :: !(U.Vector Int),
+    templateNames :: ![name]
+  }
+
+-- | The template of the last function of the text section, from its symbol
+-- to the end of the section. The list gives a name for each symbol that the
+-- function can refer to. When a fixup has a different target, there is no
+-- template.
+captureTemplate :: Object s -> Text -> [(Text, name)] -> ST s (Maybe (Template name))
+captureTemplate object symbol candidates = do
+  ids <- readMutVar (objectSymbolIds object)
+  current <- readMutVar (objectCurrent object)
+  case (current, Map.lookup symbol ids) of
+    (Just section, Just identifier) | sectionRole section == TextSection -> do
+      start <- readColumn (objectSymbolOffsets object) identifier
+      size <- sectionSize section
+      count <- readPrimArray (sectionCounters section) counterFixups
+      let known = IntMap.fromList [(number, name) | (text, name) <- candidates, Just number <- [Map.lookup text ids]]
+          collect row rows
+            | row < 0 = pure rows
+            | otherwise = do
+                fixup <- readFixup section row
+                if fixupRowOffset fixup < start then pure rows else collect (row - 1) (fixup : rows)
+      rows <- collect (count - 1) []
+      let used = IntMap.fromList (zip (map fixupRowTarget rows) (repeat ()))
+          positions = IntMap.fromList (zip (IntMap.keys used) [0 ..])
+      case mapM (`IntMap.lookup` known) (IntMap.keys used) of
+        Nothing -> pure Nothing
+        Just names -> do
+          bytes <- newByteArray (size - start)
+          readBytes section start size bytes
+          frozen <- unsafeFreezeByteArray bytes
+          pure $!
+            Just
+              Template
+                { templateBytes = frozen,
+                  templateOffsets = U.fromList [fixupRowOffset fixup - start | fixup <- rows],
+                  templateAddends = U.fromList (map fixupRowAddend rows),
+                  templateKinds = U.fromList (map (fromIntegral . fromEnum . fixupRowKind) rows),
+                  templateTargets = U.fromList [positions IntMap.! fixupRowTarget fixup | fixup <- rows],
+                  templateNames = names
+                }
+    _ -> pure Nothing
+
+-- | Copy the bytes of a section from an offset to a second offset.
+readBytes :: Section s -> Int -> Int -> MutableByteArray s -> ST s ()
+readBytes section start end destination = go start
+  where
+    go from =
+      when (from < end) $ do
+        let within = from .&. chunkMask
+            count = min (end - from) (chunkBytes - within)
+        chunk <- chunkAt section (from `shiftR` chunkShift)
+        copyMutableByteArray destination (from - start) chunk within count
+        go (from + count)
+
+-- | Append a function to the current section. The template has the text of
+-- each symbol. The function has no private labels, so it needs no
+-- 'sealFunction'.
+placeTemplate :: Object s -> Template Text -> ST s (Either ObjectError ())
+placeTemplate object template = do
+  current <- readMutVar (objectCurrent object)
+  case current of
+    Nothing -> pure (Left ObjectNoSection)
+    Just section -> do
+      identifiers <- U.fromList <$> mapM (internSymbol object) (templateNames template)
+      start <- sectionSize section
+      emitByteArray section (templateBytes template) (sizeofByteArray (templateBytes template))
+      row <- readPrimArray (sectionCounters section) counterFixups
+      let count = U.length (templateOffsets template)
+          go index =
+            when (index < count) $ do
+              writeColumn (fixupOffsets section) (row + index) (start + U.unsafeIndex (templateOffsets template) index)
+              writeColumn (fixupAddends section) (row + index) (U.unsafeIndex (templateAddends template) index)
+              writeColumn (fixupTargets section) (row + index) (U.unsafeIndex identifiers (U.unsafeIndex (templateTargets template) index))
+              writeColumn (fixupKinds section) (row + index) (U.unsafeIndex (templateKinds template) index)
+              go (index + 1)
+      go 0
+      writePrimArray (sectionCounters section) counterFixups (row + count)
+      writePrimArray (sectionCounters section) counterSealed (row + count)
+      pure ok
 
 -- | Whether 'relaxBranches' can make a branch fixup shorter.
 relaxableBranch :: FixupKind -> Bool

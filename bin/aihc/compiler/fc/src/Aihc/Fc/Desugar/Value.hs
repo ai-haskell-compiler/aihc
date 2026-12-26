@@ -8247,42 +8247,19 @@ matchDictionary classTyCon scrutinee caseBinder resultType fields body = do
               | name == classDictTypeName classTyCon -> Just arguments
             _ -> Nothing
 
--- | One entry of the call stack of an occurrence with @HasCallStack@.
+-- | One entry of the call stack of an occurrence with @HasCallStack@. The
+-- site is two literals, and the pushCallSite# function of
+-- @GHC.Internal.Stack.Types@ reads them. The occurrences of a module share
+-- the second literal. A program has many occurrences, so an expression that
+-- makes the location here would be a large part of its code.
 desugarCallStackPush :: (Text, Text) -> Text -> Ev.CallSite -> Ev.EvTerm -> ValueM Expr
 desugarCallStackPush (packageName, moduleName') function site parent = do
-  intHashType <- TyCon <$> primitiveName "GHC.Prim" "Int#" SortTypeConstructor
   parent' <- desugarEvidence parent
   (currentPackage, currentModule) <- gets vsModuleOrigin
-  functionText <- desugarStringValue function
-  packageText <- desugarStringValue (packageIdText currentPackage)
-  moduleText <- desugarStringValue currentModule
-  fileText <- desugarStringValue (Ev.callSiteFile site)
-  kinds <- valueKinds
-  intRepresentation <- convertRuntimeRep (intRep kinds)
-  intConstructor <- primitiveName "GHC.Types" "I#" SortDataConstructor
-  charName <- primitiveName "GHC.Types" "Char" SortTypeConstructor
-  listName <- primitiveName "GHC.Types" "[]" SortTypeConstructor
-  pairConstructor <- primitiveName "GHC.Tuple" "(,)" SortDataConstructor
-  let libraryName name sort = Name name sort (OriginTop (PackageId packageName) moduleName')
-      boxedInt value = ExApp (ExVar intConstructor) (ExLit (LitInt intRepresentation (toInteger value)) intHashType)
-      stringType = TyApp (TyCon listName) (TyCon charName)
-      locationType = TyCon (libraryName "SrcLoc" SortTypeConstructor)
-      -- GHC's pushCallStack takes the call site as a pair.
-      callSite srcLoc =
-        foldl ExApp (ExTyApp (ExTyApp (ExVar pairConstructor) stringType) locationType) [functionText, srcLoc]
-      location =
-        foldl
-          ExApp
-          (ExVar (libraryName "SrcLoc" SortDataConstructor))
-          [ packageText,
-            moduleText,
-            fileText,
-            boxedInt (Ev.callSiteStartLine site),
-            boxedInt (Ev.callSiteStartColumn site),
-            boxedInt (Ev.callSiteEndLine site),
-            boxedInt (Ev.callSiteEndColumn site)
-          ]
-  pure (foldl ExApp (ExVar (libraryName "pushCallStack" SortValue)) [callSite location, parent'])
+  let number select = T.pack (show (select site))
+  siteLiteral <- desugarUtf8AddrLiteral (T.intercalate "\n" [function, number Ev.callSiteStartLine, number Ev.callSiteStartColumn, number Ev.callSiteEndLine, number Ev.callSiteEndColumn])
+  fileLiteral <- desugarUtf8AddrLiteral (T.intercalate "\n" [packageIdText currentPackage, currentModule, Ev.callSiteFile site])
+  pure (foldl ExApp (ExVar (Name "pushCallSite#" SortValue (OriginTop (PackageId packageName) moduleName'))) [siteLiteral, fileLiteral, parent'])
 
 -- | The call stack of an occurrence that starts a new stack.
 desugarCallStackEmpty :: (Text, Text) -> ValueM Expr

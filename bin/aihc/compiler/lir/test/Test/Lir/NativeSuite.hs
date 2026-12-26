@@ -23,6 +23,7 @@ import Aihc.Lir.Interpret (Value (..), renderValues)
 import Aihc.Lir.Lower (LowerTarget, ModuleSettings (..), defaultModuleSettings, heapErasCArguments, lowerEntry, lowerModule, runtimeLirUnit)
 import Aihc.Llvm.Lir (CodeGoal (..))
 import Aihc.Native (NativeTarget (..), executableEntryName, renderNativeTarget)
+import Aihc.Native.Template (newTemplateCache)
 import Aihc.Parser.Syntax (Extension (ExtendedLiterals, MagicHash, UnboxedSums, UnboxedTuples))
 import Aihc.Resolve (PackageId (..))
 import Aihc.Testing.ExceptionProgram (synchronousExceptionProgram)
@@ -482,6 +483,12 @@ programTest backend expected program = do
 -- zero gives parts to this small program. The object must be the same with
 -- one thread and with four threads, and the program must link and give the
 -- correct output.
+--
+-- With a template cache, an object must not depend on the modules that the
+-- build compiled before it. Thus the object must be the same with an empty
+-- cache and with a cache that has the machine code of the functions already.
+-- The program with its functions in the reverse order fills that cache, so
+-- the names of the values are different.
 partsProgramTest :: NativeBackend -> String -> GrinProgram -> IO ()
 partsProgramTest backend expected program =
   when (backendTarget backend `elem` [AppleArm64, LinuxAmd64]) $ do
@@ -492,19 +499,27 @@ partsProgramTest backend expected program =
                 | global <- grinGlobals program
                 ]
             }
-    gc <- either (assertFailure . show) (pure . lowerGc) (toCpsGrin linkedProgram)
+        reversedProgram = linkedProgram {grinFunctions = reverse (grinFunctions linkedProgram)}
+        object threads templates source = withTempDirectory "aihc-grin-parts" $ \directory -> do
+          gc <- either (assertFailure . show) (pure . lowerGc) (toCpsGrin source)
+          let path = directory </> "parts.o"
+          _ <- compileGrinToFor Wasm.Static (Just (ModuleParts 0 threads id templates)) Nothing False defaultModuleSettings FastCode (backendTarget backend) Nothing gc (directory </> "parts.s") path
+          bytes <- BL.readFile path
+          _ <- evaluate (BL.length bytes)
+          pure bytes
     entryLir <- either (assertFailure . show) pure (lowerEntry (backendLowerTarget backend) False [])
-    [oneThread, fourThreads] <- forM [1, 4] $ \threads -> withTempDirectory "aihc-grin-parts" $ \directory -> do
-      let path = directory </> "parts.o"
-      _ <- compileGrinToFor Wasm.Static (Just (ModuleParts 0 threads id)) Nothing False defaultModuleSettings FastCode (backendTarget backend) Nothing gc (directory </> "parts.s") path
-      bytes <- BL.readFile path
-      _ <- evaluate (BL.length bytes)
-      pure bytes
+    oneThread <- object 1 Nothing linkedProgram
+    fourThreads <- object 4 Nothing linkedProgram
+    emptyCache <- newTemplateCache
+    compiled <- object 1 (Just emptyCache) linkedProgram
+    filledCache <- newTemplateCache
+    _ <- object 1 (Just filledCache) reversedProgram
+    copied <- object 1 (Just filledCache) linkedProgram
     assertBool "the object does not depend on the number of threads" (oneThread == fourThreads)
-    let moduleUnit = BackendObject fourThreads
+    assertBool "the object does not depend on the content of the template cache" (compiled == copied)
     entryUnit <- compileUnit backend entryLir
-    when (backendRuns backend) $
-      withProgramExecutable backend [moduleUnit, entryUnit] $ \executablePath -> do
+    when (backendRuns backend) . forM_ [fourThreads, copied] $ \bytes ->
+      withProgramExecutable backend [BackendObject bytes, entryUnit] $ \executablePath -> do
         (programExit, programOut, programErr) <- readProcessWithExitCode executablePath [] ""
         assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
         assertEqual "program stdout" expected programOut

@@ -21,31 +21,38 @@ import Aihc.Grin.Gc (GcGrinProgram)
 import Aihc.Lir.Lint qualified as Lint
 import Aihc.Lir.Lower qualified as Lower
 import Aihc.Lir.Pretty (renderModule)
+import Aihc.Lir.Shape (Shape (..), canonicalFunction, functionShape)
 import Aihc.Lir.Syntax
 import Aihc.Native.Lir
-import Aihc.Native.Object (Image, Object, ObjectError, layoutObject, layoutObjectWith, mergeImages, newObject, sealFunction)
+import Aihc.Native.Object (Image, Object, ObjectError, Template (..), captureTemplate, layoutObject, layoutObjectWith, mergeImages, newObject, placeTemplate, sealFunction)
 import Aihc.Native.ObjectWriter (withObjectWriter, writeObjectBytes)
 import Aihc.Native.ObjectWriter qualified as ObjectWriter
+import Aihc.Native.Template (Reference (..), TemplateCache, addTemplate, findTemplate)
 import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (modifyMVar, modifyMVar_, newEmptyMVar, newMVar, putMVar, takeMVar)
-import Control.Exception (SomeAsyncException (..), fromException, onException, throwIO, try)
+import Control.Exception (SomeAsyncException (..), evaluate, fromException, onException, throwIO, try)
 import Control.Monad (forM, forM_, replicateM_, when)
 import Control.Monad.ST (RealWorld, ST, runST, stToIO)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
+import Data.Array (listArray, (!))
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
+import Data.List (mapAccumL)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text.IO qualified as TIO
-import Data.Word (Word64)
+import Data.Word (Word64, Word8)
 import System.IO (IOMode (WriteMode), withFile)
 
 -- | The instruction encoder and object format are specific to each target.
 data ObjectBackend statement register error = ObjectBackend
   { obNative :: !(NativeBackend statement register error),
     obLowerTarget :: !Lower.LowerTarget,
+    -- | The number of the target. A 'TemplateCache' can hold the code of
+    -- more than one target.
+    obTarget :: !Word8,
     obStatement :: !(forall s. Object s -> statement -> ST s (Either ObjectError ())),
     -- | Encode the image. The flag asks for a named symbol for each private
     -- function. An object format that writes each defined symbol can ignore
@@ -139,15 +146,50 @@ timeConsumer (Just (NativeSteps clock ref)) consumed step action = do
 
 -- | Select one item, then encode its statements, with the time of each step.
 -- The selection is evaluated before the first statement goes to the object.
-emitItem :: (Ord register, Show error) => Maybe NativeSteps -> IORef Word64 -> ObjectBackend statement register error -> Object RealWorld -> Map.Map Symbol Signature -> Item -> SelectionState statement -> IO (SelectionState statement)
+--
+-- With a cache, a function whose shape the build has compiled before gets a
+-- copy of that machine code. The first function of a shape gets canonical
+-- names, so its code depends on the shape only. Thus the object is the same
+-- if the cache has the shape or not. A stub has its own fast path.
+emitItem :: (Ord register, Show error) => Maybe NativeSteps -> IORef Word64 -> Maybe TemplateCache -> ObjectBackend statement register error -> Object RealWorld -> Map.Map Symbol Signature -> Item -> SelectionState statement -> IO (SelectionState statement)
 {-# INLINEABLE emitItem #-}
-emitItem steps consumed backend object signatures item current = do
-  (statements, next) <- timeConsumer steps consumed StepSelect (checked (selectNativeItem (obNative backend) signatures item current))
-  timeConsumer steps consumed StepEncode (mapM_ (writeStatement backend object) statements)
-  case item of
-    ItemFunction _ -> timeConsumer steps consumed StepSeal (seal object)
-    _ -> pure ()
-  pure next
+emitItem steps consumed templates backend object signatures item current = case item of
+  ItemFunction function
+    | Just cache <- templates,
+      not (isStub function) -> do
+        shape <- timeConsumer steps consumed StepSelect (evaluate (functionShape (obTarget backend) signatures function))
+        case shape of
+          Nothing -> compile item
+          Just known -> do
+            found <- timeConsumer steps consumed StepSelect (findTemplate cache known)
+            case found of
+              Just template -> timeConsumer steps consumed StepEncode (place function (listArray (0, length (shapeSymbols known) - 1) (shapeSymbols known)) template)
+              Nothing -> do
+                next <- compile (ItemFunction (canonicalFunction known function))
+                timeConsumer steps consumed StepEncode $ do
+                  let references =
+                        [(nbSymbol native symbol, ReferenceSymbol number) | (number, symbol) <- zip [0 ..] (shapeSymbols known)]
+                          <> [(label, ReferenceTrap message) | (label, message) <- selectionTraps next]
+                  stToIO (captureTemplate object (nbSymbol native (functionName function)) references) >>= mapM_ (addTemplate cache known)
+                pure next
+  _ -> compile item
+  where
+    native = obNative backend
+    compile selected = do
+      (statements, next) <- timeConsumer steps consumed StepSelect (checked (selectNativeItem native signatures selected current))
+      timeConsumer steps consumed StepEncode (mapM_ (writeStatement backend object) statements)
+      case selected of
+        ItemFunction _ -> timeConsumer steps consumed StepSeal (seal object)
+        _ -> pure ()
+      pure next
+    place function symbols template = do
+      mapM_ (writeStatement backend object) (functionPlace native function current)
+      let (next, names) = mapAccumL name (releaseHeldJump current) (templateNames template)
+          name state reference = case reference of
+            ReferenceSymbol number -> (state, nbSymbol native (symbols ! number))
+            ReferenceTrap message -> let (label, state') = referenceTrap message state in (state', label)
+      stToIO (placeTemplate object template {templateNames = names}) >>= ObjectWriter.checked
+      pure next
 
 -- | Assemble a module into object bytes.
 compileLirObjectWith :: (Ord register) => ObjectBackend statement register error -> Bool -> Module -> Either error BL.ByteString
@@ -170,9 +212,9 @@ writeLirObjectWith backend lint lirModule path =
     compileNativeTo lint (obNative backend) (writeStatement backend object) (seal object) lirModule >>= checked
 
 -- | Consume each LIR item as GC-GRIN conversion completes it.
-writeGrinObjectWith :: (Ord register, Show error) => ObjectBackend statement register error -> Maybe NativeSteps -> Bool -> Lower.ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
+writeGrinObjectWith :: (Ord register, Show error) => ObjectBackend statement register error -> Maybe TemplateCache -> Maybe NativeSteps -> Bool -> Lower.ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
 {-# INLINEABLE writeGrinObjectWith #-}
-writeGrinObjectWith backend steps lint settings dumpPath gcProgram path = do
+writeGrinObjectWith backend templates steps lint settings dumpPath gcProgram path = do
   -- The optional declaration pass repeats conversion without retention of bodies.
   symbols <- if lint then declarations else pure Map.empty
   consumed <- newIORef 0
@@ -184,7 +226,7 @@ writeGrinObjectWith backend steps lint settings dumpPath gcProgram path = do
             when lint (checkLint (Lint.lintItem symbols item))
             dump item
             current <- readIORef state
-            next <- emitItem steps consumed backend object signatures item current
+            next <- emitItem steps consumed templates backend object signatures item current
             -- The state is evaluated before the store. See 'storeState'.
             storeState state next
       timeLowering steps consumed (lowerItems output)
@@ -237,11 +279,14 @@ data ModuleParts = ModuleParts
     -- | Each additional thread writes a part in this action. The action can
     -- wait until the processor has no other work. The calling thread does
     -- not wait, so it can write all the parts alone.
-    modulePartsSlot :: !(IO () -> IO ())
+    modulePartsSlot :: !(IO () -> IO ()),
+    -- | The machine code of the functions that the build has compiled. The
+    -- modules without parts use it too.
+    modulePartsTemplates :: !(Maybe TemplateCache)
   }
 
 -- | Write only a large module in parts.
-largeModuleParts :: Int -> (IO () -> IO ()) -> ModuleParts
+largeModuleParts :: Int -> (IO () -> IO ()) -> Maybe TemplateCache -> ModuleParts
 largeModuleParts = ModuleParts Lower.partitionedModuleSize
 
 -- | 'writeGrinObjectWith' for a large module, on more than one thread. The
@@ -278,6 +323,7 @@ writeGrinObjectPartsWith backend steps lint settings moduleParts dumpPath gcProg
   | otherwise = Nothing
   where
     native = obNative backend
+    templates = modulePartsTemplates moduleParts
     debugSymbols = Lower.moduleDebugSymbols settings
     -- One part: lower it into a new object, then lay the object out with
     -- the text of each private name, so that the join can find the names.
@@ -298,7 +344,7 @@ writeGrinObjectPartsWith backend steps lint settings moduleParts dumpPath gcProg
     output (object, state, dumped, consumed) signatures item = do
       when (isJust dumpPath) (modifyIORef' dumped (item :))
       current <- readIORef state
-      next <- emitItem steps consumed backend object signatures item current
+      next <- emitItem steps consumed templates backend object signatures item current
       storeState state next
 
 -- | Run the actions on the threads of the parts, each action on the next

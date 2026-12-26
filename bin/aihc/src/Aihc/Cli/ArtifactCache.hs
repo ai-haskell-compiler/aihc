@@ -3,7 +3,6 @@
 module Aihc.Cli.ArtifactCache
   ( hashChunks,
     hashField,
-    hashFields,
     fileDigest,
     compilerBuildIdentity,
     locateTool,
@@ -42,7 +41,7 @@ field :: BS.ByteString -> [BS.ByteString]
 field bytes = [BS8.pack (show (BS.length bytes) <> ":"), bytes]
 
 -- | Some chunks with their length prefixes, as one string. A caller that
--- hashes the same chunks many times keeps this string for 'hashFields'.
+-- hashes many chunks together can hash this string.
 hashField :: [BS.ByteString] -> BS.ByteString
 hashField = BS.concat . concatMap field
 

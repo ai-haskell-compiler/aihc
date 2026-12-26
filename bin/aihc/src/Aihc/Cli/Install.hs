@@ -71,6 +71,7 @@ module Aihc.Cli.Install
     InstanceProvider,
     PackageInputs (..),
     SourceBoot (..),
+    LoadedModule (..),
     SourceModule (..),
     SourceUnit (..),
     UnitFacts (..),
@@ -178,12 +179,14 @@ import Aihc.Cli.StageReport
   )
 import Aihc.Cli.Store (defaultStoreRoot)
 import Aihc.Cli.TaskGraph
-  ( Task (..),
+  ( NextTask (..),
+    Task (..),
     TaskGraph,
     TaskId (..),
     TaskKind (..),
     addTasks,
     allocateTaskIds,
+    endTask,
     renderTaskTimeline,
     runTaskGraphWithSlots,
   )
@@ -198,6 +201,7 @@ import Aihc.Hackage.Unlit (LayoutChecks (..))
 import Aihc.Lir.Resolve qualified as Lir
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), defaultOptimizationLevel, nativeTargetHasFrameworks, nativeTargetStoreDirectory)
 import Aihc.Native.Emit (largeModuleParts)
+import Aihc.Native.Template (newTemplateCache)
 import Aihc.PackagePlan
   ( DependencyVersions,
     LockMode (..),
@@ -264,7 +268,7 @@ import Aihc.Wasm.Lir qualified as Wasm
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (async, wait)
 import Control.Concurrent.MVar (modifyMVar, newMVar, readMVar)
-import Control.Concurrent.STM (TMVar, atomically, modifyTVar', newEmptyTMVarIO, newTVarIO, putTMVar, readTMVar, readTVar, tryReadTMVar, tryTakeTMVar, writeTVar)
+import Control.Concurrent.STM (TMVar, atomically, modifyTVar', newEmptyTMVarIO, newTVarIO, putTMVar, readTMVar, readTVar, takeTMVar, tryReadTMVar, tryTakeTMVar, writeTVar)
 import Control.DeepSeq (force)
 import Control.Exception (ErrorCall (..), Handler (..), SomeAsyncException, SomeException, catches, evaluate, finally, fromException, throwIO, try)
 import Control.Monad (filterM, forM, forM_, unless, void, when, zipWithM)
@@ -313,6 +317,7 @@ import Aihc.Cli.Install.Types
     QuoteLibrary (..),
     ResolveUnitResult (..),
     SourceBoot (..),
+    LoadedModule (..),
     SourceModule (..),
     SourceUnit (..),
     TypeUnitResult (..),
@@ -980,7 +985,7 @@ newSessionCompiler reporter options adjust plan language = do
               taskStampRoots = stampRoots,
               taskUsedPackages = used,
               taskBuildCache = Nothing,
-              taskModuleParts = largeModuleParts 1 id,
+              taskModuleParts = largeModuleParts 1 id Nothing,
               taskBackendPhaseTimings = phaseTimings,
               taskSpliceLock = spliceLock,
               taskFinishedStaged = finishedStaged,
@@ -1007,7 +1012,7 @@ compileSessionModule compiler path = do
       versions = sessionCompilerVersions compiler
       resolvePackage = taskResolvePackage base
       fileInfo = sessionFileInfo compiler path
-  (source, _, _, _) <- parseSource (reportLog config) headerDirectory root versions fileInfo
+  (source, _, _) <- parseSource (reportLog config) headerDirectory root versions fileInfo
   known <- readIORef (sessionCompilerUnits compiler)
   identifier <- atomicModifyIORef' (sessionCompilerNext compiler) (\current -> (current + 1, current))
   let unitOfModule = Map.fromList [(sourceName other, sourceUnitId (runtimeUnit runtime)) | runtime <- Map.elems known, other <- sourceUnitSources (runtimeUnit runtime)]
@@ -1038,20 +1043,19 @@ compileSessionModule compiler path = do
       <*> newUnitClock
   let runtimes = Map.insert (UnitId identifier) runtime known
   runResolveUnit context runtimes runtime
-  runTypeUnit context runtimes runtime
+  step <- runTypeUnit context runtimes runtime
   resolved <- atomically (readTMVar (runtimeResolveResult runtime))
   typed <- atomically (readTMVar (runtimeTypeResult runtime))
   failure <-
     renderFrontendFailure
       (excerptSourceLoader headerDirectory root versions [fileInfo])
-      (sourceModuleParseDiagnostics source)
+      (resolveUnitParseDiagnostics resolved)
       (resolveUnitErrors resolved)
       [(unitLabel unit, diagnostic) | diagnostic <- typeUnitDiagnostics typed, diagSeverity (located diagnostic) == TcError]
   let message = dropWhileEnd (== '\n') failure
   unless (null message) (ioError (userError (message <> "\n")))
   unless (typeUnitSuccess typed) (ioError (userError ("The module " <> T.unpack (sourceName source) <> " does not compile.")))
-  runDesugarUnit runtime
-  runBackendUnit context runtime
+  runDesugarUnit runtime step >>= runBackendUnit context runtime
   modifyIORef' (sessionCompilerUnits compiler) (Map.insert (UnitId identifier) runtime)
   pure (outputObjectPath (moduleOutputPaths (taskStorePath context) (compileTarget config) (sourceName source)))
 
@@ -1084,7 +1088,7 @@ sessionScope compiler path = do
       config = taskModuleCompileConfig base
       resolvePackage = taskResolvePackage base
       provider = taskModuleProvider base
-  (source, _, _, _) <- parseSource (reportLog config) (compileHeaderDirectory config) (taskPackageRoot base) (sessionCompilerVersions compiler) (sessionFileInfo compiler path)
+  (source, _, _) <- parseSource (reportLog config) (compileHeaderDirectory config) (taskPackageRoot base) (sessionCompilerVersions compiler) (sessionFileInfo compiler path)
   known <- readIORef (sessionCompilerUnits compiler)
   let unitOfModule = Map.fromList [(sourceName other, sourceUnitId (runtimeUnit runtime)) | runtime <- Map.elems known, other <- sourceUnitSources (runtimeUnit runtime)]
       below = nub [unitId | name <- sourceLocalDependencyNames (packageName resolvePackage) source, Just unitId <- [Map.lookup name unitOfModule]]
@@ -1093,7 +1097,7 @@ sessionScope compiler path = do
   externalResolved <- externalResolvedFacts provider resolvePackage [sourceName source] dependencies
   let dependencyExports = moduleExportsWithOrigins [(key, providerModuleOrigin provider key) | (key, _) <- externalResolved] $ moduleExportsFromList [(key, resolvedModuleScope facts) | (key, facts) <- externalResolved]
       availableExports = localReexportExports base (mconcat (map resolveUnitExports dependencyResults) <> dependencyExports)
-  moduleUnits <- takePackageModuleUnits resolvePackage [source]
+  (_, moduleUnits) <- takePackageModuleUnits resolvePackage [source]
   case moduleUnits of
     [moduleUnit] -> pure (moduleTopLevelName (builtinFunctionScope resolvePackage availableExports) availableExports moduleUnit)
     _ -> ioError (userError "The session has no tree for the module.")
@@ -1174,6 +1178,7 @@ installGraph config locations plans components = do
   buildTools <- newMemo
   spliceOnce <- newMemo
   workerSlots <- newWorkerSlots capabilities
+  templates <- newTemplateCache
   buildCache <- openBuildCache (progressReport (compileProgress config) . ProgressLogOnce) (compileCacheSettings config) (Just workerSlots) (takeDirectory (locationStoreRoot locations)) (locationBuildRoot locations)
   let shared =
         InstallShared
@@ -1188,6 +1193,7 @@ installGraph config locations plans components = do
             sharedStagedDigests = stagedDigests,
             sharedBuildCache = buildCache,
             sharedWorkerSlots = workerSlots,
+            sharedTemplates = templates,
             sharedSpliceLock = spliceLock,
             sharedFinishedStaged = finishedStaged,
             sharedSpliceOnce = spliceOnce,
@@ -1337,7 +1343,7 @@ planSlot shared graph slotsRef root plan = do
               taskOrder = order,
               taskDependencies = Set.empty,
               taskCost = 0,
-              taskAction = inProgressItem (planProgressItem (slotPlan slot)) (readSlotInputs shared slot)
+              taskAction = endTask (inProgressItem (planProgressItem (slotPlan slot)) (readSlotInputs shared slot))
             },
           -- The name of a store entry needs only the names of the entries
           -- of the dependencies, not the entries. Thus each prefetch waits
@@ -1349,7 +1355,7 @@ planSlot shared graph slotsRef root plan = do
               taskOrder = order,
               taskDependencies = Set.fromList (slotConfigureTask slot : map slotIdentityTask dependencies),
               taskCost = 0,
-              taskAction = identifySlot shared slot
+              taskAction = endTask (identifySlot shared slot)
             },
           Task
             { taskId = slotPrefetchTask slot,
@@ -1357,7 +1363,7 @@ planSlot shared graph slotsRef root plan = do
               taskOrder = order,
               taskDependencies = Set.singleton (slotIdentityTask slot),
               taskCost = 0,
-              taskAction = inProgressItem (planProgressItem (slotPlan slot)) (prefetchSlot shared slot)
+              taskAction = endTask (inProgressItem (planProgressItem (slotPlan slot)) (prefetchSlot shared slot))
             },
           Task
             { taskId = slotScriptTask slot,
@@ -1365,7 +1371,7 @@ planSlot shared graph slotsRef root plan = do
               taskOrder = order,
               taskDependencies = Set.singleton (slotPrefetchTask slot),
               taskCost = 0,
-              taskAction = inProgressItem (planProgressItem (slotPlan slot)) (configureSlot shared slot)
+              taskAction = endTask (inProgressItem (planProgressItem (slotPlan slot)) (configureSlot shared slot))
             },
           Task
             { taskId = slotPrepareTask slot,
@@ -1373,7 +1379,7 @@ planSlot shared graph slotsRef root plan = do
               taskOrder = order,
               taskDependencies = Set.fromList (slotScriptTask slot : map slotPrepareTask dependencies),
               taskCost = 0,
-              taskAction = inProgressItem (planProgressItem (slotPlan slot)) (preparePackage shared graph slot)
+              taskAction = endTask (inProgressItem (planProgressItem (slotPlan slot)) (preparePackage shared graph slot))
             }
         ]
       pure slot
@@ -1508,7 +1514,7 @@ executableSlot shared graph order (component, dependencies) = do
           taskOrder = order,
           taskDependencies = Set.fromList (map slotPrepareTask closure),
           taskCost = 0,
-          taskAction = inProgressItem (componentItem component) (prepareExecutable shared graph slot)
+          taskAction = endTask (inProgressItem (componentItem component) (prepareExecutable shared graph slot))
         }
     ]
   pure slot
@@ -1665,7 +1671,7 @@ preparePackage shared graph slot = do
               taskOrder = order,
               taskDependencies = Set.fromList (map slotPartitionTask (slotDependencies slot)),
               taskCost = 0,
-              taskAction = pure ()
+              taskAction = pure Nothing
             },
           Task
             { taskId = slotFinishTask slot,
@@ -1675,7 +1681,7 @@ preparePackage shared graph slot = do
               -- builds, whose finish task is not in the graph yet.
               taskDependencies = Set.singleton (slotPartitionTask slot),
               taskCost = 0,
-              taskAction = releaseReaders (slot : slotClosure slot)
+              taskAction = endTask (releaseReaders (slot : slotClosure slot))
             }
         ]
     Just packageBuild -> addModuleBuild graph shared (packageModuleBuild shared slot installed packageBuild)
@@ -2424,7 +2430,7 @@ sourceFileModuleName config packageRoot dependencies file = do
   let versions =
         dependencyVersionsFromManifests
           [(installedName dependency, installedVersion dependency) | dependency <- dependencies]
-  sourceName . (\(source, _, _, _) -> source) <$> parseSource (reportLog config) (compileHeaderDirectory config) packageRoot versions (appendIncludeDirs headerDirs file)
+  sourceName . (\(source, _, _) -> source) <$> parseSource (reportLog config) (compileHeaderDirectory config) packageRoot versions (appendIncludeDirs headerDirs file)
 
 -- | The objects of a set of modules: one for each module when the modules
 -- have objects, the objects of the capi wrappers of the package, and the
@@ -2464,7 +2470,7 @@ addModuleBuild graph shared build = do
               taskOrder = order,
               taskDependencies = Set.empty,
               taskCost = 0,
-              taskAction = inItem (parseBuildFile shared build file >>= atomically . putTMVar slot)
+              taskAction = endTask (inItem (parseBuildFile shared build file >>= atomically . putTMVar slot))
             }
         | (index, file, slot) <- zip3 [0 ..] files sourceSlots
         ]
@@ -2475,14 +2481,14 @@ addModuleBuild graph shared build = do
             taskOrder = order,
             taskDependencies = Set.fromList (map taskId parseTasks <> moduleBuildPartitionAfter build),
             taskCost = 0,
-            taskAction = inItem (partitionModules graph shared build sourceSlots)
+            taskAction = endTask (inItem (partitionModules graph shared build sourceSlots))
           }
   addTasks graph (parseTasks <> [partitionTask])
 
 -- | Parse one source file of a module build.
 parseBuildFile :: InstallShared -> ModuleBuild -> HackageCabal.FileInfo -> IO SourceModule
 parseBuildFile shared build file = do
-  ((parsedSource, parsedModule, _, sourceText), parseNs) <- measureTime (parseSource (reportLog (moduleBuildConfig build)) (compileHeaderDirectory (moduleBuildConfig build)) (moduleBuildPackageRoot build) (moduleBuildVersions build) file)
+  ((parsedSource, parsedModule, sourceText), parseNs) <- measureTime (parseSource (reportLog (moduleBuildConfig build)) (compileHeaderDirectory (moduleBuildConfig build)) (moduleBuildPackageRoot build) (moduleBuildVersions build) file)
   -- The count is not part of the parse time.
   tokens <-
     if isJust (compileTimingReport (moduleBuildConfig build))
@@ -2614,7 +2620,7 @@ addQuoteImports library source modu
     moduleHasQuote modu || moduleHasTypedSplice modu =
       ( source
           { sourceModuleImports = nub (sourceModuleImports source <> [(Nothing, importDeclModule importDecl) | importDecl <- quoteImports]),
-            sourceModuleLoad = (\(parsed, moduleSource) -> (addImports parsed, moduleSource)) <$> sourceModuleLoad source
+            sourceModuleLoad = (\loaded -> loaded {loadedModuleTree = addImports (loadedModuleTree loaded)}) <$> sourceModuleLoad source
           },
         addImports modu
       )
@@ -2764,7 +2770,7 @@ partitionParsedModules graph shared build dependencies parsed = do
             taskCapiStubOptions = moduleBuildCapiOptions build,
             taskStampRoots = stampRoots,
             taskBuildCache = if temporary then Nothing else sharedBuildCache shared,
-            taskModuleParts = largeModuleParts (workerSlotCount (sharedWorkerSlots shared)) (withWorkerSlot (sharedWorkerSlots shared)),
+            taskModuleParts = largeModuleParts (workerSlotCount (sharedWorkerSlots shared)) (withWorkerSlot (sharedWorkerSlots shared)) (Just (sharedTemplates shared)),
             taskBackendPhaseTimings = sharedBackendPhaseTimings shared,
             taskSpliceLock = sharedSpliceLock shared,
             taskFinishedStaged = sharedFinishedStaged shared,
@@ -2816,6 +2822,10 @@ partitionParsedModules graph shared build dependencies parsed = do
             desugarCost = 30 * size
             backendCost = 850 * size
             below = localRuntimes unit <> importedRuntimes unit
+            desugarUnit step = do
+              pending <- inItem (runDesugarUnit runtime step)
+              pure (Just (NextTask (runtimeBackendTask runtime) (compileUnit pending) (atomically (putTMVar (runtimeBackendInput runtime) pending))))
+            compileUnit pending = endTask (inItem (runBackendUnit context runtime pending) >> reportCompiled unit)
          in [ Task
                 { taskId = runtimeResolveTask runtime,
                   taskKind = TaskResolve,
@@ -2841,7 +2851,7 @@ partitionParsedModules graph shared build dependencies parsed = do
                           else map runtimeResolveTask below
                       ),
                   taskCost = resolveCost,
-                  taskAction = inItem (timeStage (runtimeClock runtime) StageResolve (runResolveUnit context runtimeMap runtime))
+                  taskAction = endTask (inItem (timeStage (runtimeClock runtime) StageResolve (runResolveUnit context runtimeMap runtime)))
                 },
               Task
                 { taskId = runtimeTypeTask runtime,
@@ -2849,7 +2859,12 @@ partitionParsedModules graph shared build dependencies parsed = do
                   taskOrder = unitOrder,
                   taskDependencies = Set.fromList (runtimeResolveTask runtime : map runtimeTypeTask below),
                   taskCost = typeCost,
-                  taskAction = reportCompiling >> inItem (timeStage (runtimeClock runtime) StageTypeCheck (runTypeUnit context runtimeMap runtime)) >> when noCode (reportCompiled unit)
+                  taskAction = do
+                    reportCompiling
+                    step <- inItem (timeStage (runtimeClock runtime) StageTypeCheck (runTypeUnit context runtimeMap runtime))
+                    if noCode
+                      then Nothing <$ reportCompiled unit
+                      else pure (Just (NextTask (runtimeDesugarTask runtime) (desugarUnit step) (atomically (putTMVar (runtimeDesugarInput runtime) step))))
                 }
             ]
               <> concat
@@ -2866,7 +2881,7 @@ partitionParsedModules graph shared build dependencies parsed = do
                         -- of a unit ends after those of the units below it.
                         taskDependencies = Set.fromList (runtimeTypeTask runtime : map runtimeDesugarTask below),
                         taskCost = desugarCost,
-                        taskAction = inItem (runDesugarUnit runtime)
+                        taskAction = atomically (takeTMVar (runtimeDesugarInput runtime)) >>= desugarUnit
                       },
                     Task
                       { taskId = runtimeBackendTask runtime,
@@ -2874,7 +2889,7 @@ partitionParsedModules graph shared build dependencies parsed = do
                         taskOrder = negate size,
                         taskDependencies = Set.singleton (runtimeDesugarTask runtime),
                         taskCost = backendCost,
-                        taskAction = inItem (runBackendUnit context runtime) >> reportCompiled unit
+                        taskAction = atomically (takeTMVar (runtimeBackendInput runtime)) >>= compileUnit
                       }
                   ]
                 | not noCode
@@ -2890,7 +2905,7 @@ partitionParsedModules graph shared build dependencies parsed = do
                     <> moduleBuildFinishAfter build
                 ),
             taskCost = 0,
-            taskAction = inItem (finishModules build runtimes parsed >>= moduleBuildFinished build)
+            taskAction = endTask (inItem (finishModules build runtimes parsed >>= moduleBuildFinished build))
           }
   addTasks graph (concatMap unitTasks runtimes <> [finishTask])
   moduleBuildPartitioned build (Map.fromList [(sourceName source, runtime) | runtime <- runtimes, source <- sourceUnitSources (runtimeUnit runtime)])

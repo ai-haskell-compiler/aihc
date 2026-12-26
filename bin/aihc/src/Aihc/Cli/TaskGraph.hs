@@ -1,5 +1,6 @@
 module Aihc.Cli.TaskGraph
-  ( Task (..),
+  ( NextTask (..),
+    Task (..),
     TaskGraph,
     TaskId (..),
     TaskKind (..),
@@ -8,6 +9,7 @@ module Aihc.Cli.TaskGraph
     addTasks,
     noTaskObserver,
     allocateTaskIds,
+    endTask,
     renderDuration,
     renderTaskTimeline,
     runTaskGraph,
@@ -85,8 +87,27 @@ data Task = Task
     -- | An estimate of the time of the task, or 0 if there is no estimate.
     -- Only the ratio of two costs has a meaning. Refer to 'takeReadyTask'.
     taskCost :: !Int,
-    taskAction :: !(IO ())
+    -- | The work of the task. The result can name the task that uses the data
+    -- of this task. Refer to 'NextTask'.
+    taskAction :: !(IO (Maybe NextTask))
   }
+
+-- | A task that takes its input from the task that ends. If the next task
+-- waits only for the task that ends, the same worker runs it at once, with
+-- an action that has the input. The input then stays in the local heap of
+-- the worker. If the next task also waits for a different task, the store
+-- action puts the input where the 'taskAction' of the next task finds it.
+-- The collector copies a stored value into the global heap, and this copy
+-- is slow for a large tree.
+data NextTask = NextTask
+  { nextTaskId :: !TaskId,
+    nextTaskAction :: !(IO (Maybe NextTask)),
+    nextTaskStore :: !(IO ())
+  }
+
+-- | The work of a task that gives no data to a next task.
+endTask :: IO () -> IO (Maybe NextTask)
+endTask = (Nothing <$)
 
 data TaskTiming = TaskTiming
   { -- | The number of the worker slot that the task took when it started.
@@ -265,29 +286,59 @@ insertReady task state =
           else stateReadyChains state
     }
 
+removeReady :: ReadyTask -> TaskState -> TaskState
+removeReady ready@(ReadyTask _ _ identifier) state =
+  state
+    { stateReady = Set.delete ready (stateReady state),
+      stateReadyChains = Set.delete (chainOf state identifier, identifier) (stateReadyChains state)
+    }
+
 readyTask :: Task -> ReadyTask
 readyTask task = ReadyTask (taskKind task) (taskOrder task) (taskId task)
 
 runWorker :: TaskObserver -> WorkerSlots -> TaskGraph -> IO ()
 runWorker observer slots graph = do
   thread <- myThreadId
-  next <- atomically (takeReadyTask slots thread graph)
-  case next of
+  taken <- atomically (takeReadyTask slots thread graph)
+  case taken of
     Nothing -> pure ()
-    Just (ready@(ReadyTask kind _ identifier), slot) -> do
+    Just (ready@(ReadyTask _ _ identifier), slot) -> do
       taskMap <- readTVarIO (graphTasks graph)
       let task = fromMaybe (error "missing ready task") (Map.lookup identifier taskMap)
+      runTask slot ready (taskAction task)
+      atomically (giveWorkerSlot slots thread)
+      runWorker observer slots graph
+  where
+    runTask slot ready@(ReadyTask kind _ identifier) action = do
       observeTaskStart observer kind
       started <- getMonotonicTimeNSec
-      result <- try (taskAction task)
+      result <- try action
       ended <- getMonotonicTimeNSec
       observeTaskEnd observer kind
       atomicModifyIORef' (graphTimings graph) (\items -> (TaskTiming slot identifier kind started ended : items, ()))
       case result of
         Left exception -> throwIO (exception :: SomeException)
-        Right () -> do
-          atomically (completeTask graph ready >> giveWorkerSlot slots thread)
-          runWorker observer slots graph
+        Right Nothing -> atomically (completeTask graph ready)
+        Right (Just next) -> do
+          kept <- atomically (completeAndTakeNext graph ready (nextTaskId next))
+          case kept of
+            Just readyNext -> runTask slot readyNext (nextTaskAction next)
+            Nothing -> do
+              nextTaskStore next
+              atomically (completeTask graph ready)
+
+-- | Complete a task and take the next task, if the next task waits only for
+-- the task that ends. Otherwise, change nothing.
+completeAndTakeNext :: TaskGraph -> ReadyTask -> TaskId -> STM (Maybe ReadyTask)
+completeAndTakeNext graph ready next = do
+  state <- readTVar (graphState graph)
+  taskMap <- readTVar (graphTasks graph)
+  case Map.lookup next taskMap of
+    Just task | MonoidMap.get next (stateWaitCounts state) == Sum 1 -> do
+      completeTask graph ready
+      modifyTVar' (graphState graph) (removeReady (readyTask task))
+      pure (Just (readyTask task))
+    _ -> pure Nothing
 
 -- | Take a ready task and a slot for it, or nothing when the graph ended.
 -- The result has the number of the slot.
@@ -311,17 +362,12 @@ takeReadyTask slots thread graph = do
     Just first@(ReadyTask kind _ firstId) -> do
       slot <- takeWorkerSlot slots thread
       let critical chain = 3 * chain * workerSlotCount slots >= 2 * stateRemainingCost state
-          ready@(ReadyTask _ _ identifier) =
+          ready =
             case Set.lookupMax (stateReadyChains state) of
               Just (chain, longest)
                 | kind /= TaskPackage, longest /= firstId, critical chain -> maybe first readyTask (Map.lookup longest taskMap)
               _ -> first
-      writeTVar
-        stateVar
-        state
-          { stateReady = Set.delete ready (stateReady state),
-            stateReadyChains = Set.delete (chainOf state identifier, identifier) (stateReadyChains state)
-          }
+      writeTVar stateVar (removeReady ready state)
       pure (Just (ready, slot))
     Nothing
       | stateRemaining state == 0 -> pure Nothing
@@ -332,7 +378,7 @@ completeTask graph (ReadyTask _ _ identifier) = do
   taskMap <- readTVar (graphTasks graph)
   modifyTVar' (graphState graph) (complete taskMap)
   -- Keep task metadata for later dependencies, but release completed actions.
-  modifyTVar' (graphTasks graph) (Map.adjust (\task -> task {taskAction = pure ()}) identifier)
+  modifyTVar' (graphTasks graph) (Map.adjust (\task -> task {taskAction = pure Nothing}) identifier)
   where
     complete taskMap state =
       let dependents = MonoidMap.get identifier (stateDependents state)

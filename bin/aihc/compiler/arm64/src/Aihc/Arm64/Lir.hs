@@ -56,6 +56,7 @@ import Aihc.Native.Emit qualified as Emit
 import Aihc.Native.Lir
 import Aihc.Native.Lir qualified as Native
 import Aihc.Native.MachO (writeArm64MachO)
+import Aihc.Native.Template (TemplateCache)
 import Control.Applicative ((<|>))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
@@ -92,7 +93,7 @@ writeLirObjectWith :: Bool -> Module -> FilePath -> IO ()
 writeLirObjectWith = Emit.writeLirObjectWith objectBackend
 
 -- | Consume each LIR item as GC-GRIN conversion completes it.
-writeGrinObjectWith :: Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
+writeGrinObjectWith :: Maybe TemplateCache -> Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
 writeGrinObjectWith = Emit.writeGrinObjectWith objectBackend
 
 -- | 'writeGrinObjectWith' for a large module in parts. See
@@ -105,6 +106,7 @@ objectBackend =
   Emit.ObjectBackend
     { Emit.obNative = arm64Backend,
       Emit.obLowerTarget = appleArm64Target,
+      Emit.obTarget = 2,
       Emit.obStatement = applyStatement,
       Emit.obImage = const writeArm64MachO,
       Emit.obError = Arm64LirObjectError . T.pack . show

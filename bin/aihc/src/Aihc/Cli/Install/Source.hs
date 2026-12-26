@@ -70,7 +70,7 @@ import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Preprocessor (moduleIgnoreAsserts, moduleWarningOptions)
 import Aihc.PackagePlan (DependencyVersions)
 import Aihc.PackagePlan.Diagnostic (Diagnostic, DiagnosticSourceMap, isCppWarning, renderHumanDiagnostic)
-import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, moduleDepsDigest, interfaceParserConfig, parseInterfaceBytes, parseInterfaceSource)
+import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, moduleDepsDigest, interfaceParserConfig, parseInterfaceBytes, ParsedDeclarations (..), parseInterfaceDeclarations)
 import Aihc.Parser.Syntax (Extension (ImplicitPrelude), ImportDecl (..), Module)
 import Aihc.Parser.Syntax qualified as Syntax
 import Aihc.Prim.Wiring (builtinFunctionModules, primTcWiring)
@@ -121,7 +121,6 @@ import Aihc.Tc
   )
 import Aihc.Tc.Types (TyCon, kindsCharTyCon, kindsNaturalTyCon, kindsSymbolTyCon, tyConModuleName, tyConName, tyConNamespace, tyConPackageId)
 import Aihc.Util.Occurrences qualified as Occurrences
-import Control.Concurrent.MVar (newMVar, tryTakeMVar)
 import Control.DeepSeq (force)
 import Control.Exception (evaluate, try)
 import Control.Monad (forM, unless)
@@ -152,6 +151,7 @@ import Aihc.Cli.Install.Types
   ( ByModule,
     InstalledPackage (..),
     SourceBoot (..),
+    LoadedModule (..),
     SourceModule (..),
     SourceUnit (..),
     UnitId (..),
@@ -275,11 +275,11 @@ externalTypedDigests provider own unitNames dependencies =
   forM (externalModuleKeys provider own unitNames dependencies) $ \key ->
     (,) key <$> providerTypedDigests provider key
 
--- | Parse a module: its header fields, the tree of this parse, and the
--- text after CPP. The declarations of the tree and their diagnostics are
--- suspended until a caller demands them, see 'sourceModuleLoad'. The
--- first argument shows the CPP warnings.
-parseSource :: (String -> IO ()) -> FilePath -> FilePath -> DependencyVersions -> HackageCabal.FileInfo -> IO (SourceModule, Module, ModuleSource, Text)
+-- | Parse a module: its header fields, its tree, and the text after CPP.
+-- The declarations of the tree are suspended until a caller demands them. A
+-- caller that wants to keep a tree uses 'sourceModuleLoad'. The first
+-- argument shows the CPP warnings.
+parseSource :: (String -> IO ()) -> FilePath -> FilePath -> DependencyVersions -> HackageCabal.FileInfo -> IO (SourceModule, Module, Text)
 parseSource warn headerDir root versions fileInfo = do
   bytes <- BS.readFile (HackageCabal.fileInfoPath fileInfo)
   ParsedInterfaceFile
@@ -287,8 +287,7 @@ parseSource warn headerDir root versions fileInfo = do
       parsedFileModuleName = headerName,
       parsedFileImports = importDecls,
       parsedFileModule = modu,
-      parsedFileParseDiagnostics = parseDiagnostics,
-      parsedFileParserWarnings = parserWarnings,
+      parsedFileLiterateDiagnostics = literateDiagnostics,
       parsedFileCppDiagnostics = cppDiagnostics,
       parsedFileExtensions = extensions,
       parsedFileSource = sourceText,
@@ -304,27 +303,13 @@ parseSource warn headerDir root versions fileInfo = do
   -- Name resolution and the type checker take that set as data, so neither
   -- reads the pragmas again.
   let name = fromMaybe "Main" headerName
-      -- The second parse starts from the text that the first parse read.
-      -- The suspended parse keeps that text, so the source does not also
-      -- keep the bytes of the file.
-      parseAgain = withSource <$> evaluate (parseInterfaceSource (HackageCabal.fileInfoName fileInfo) extensions sourceText)
-      -- Each load gives a new source. Thus, the module does not keep the
-      -- source map after the last use of the tree.
-      withSource tree = (tree, mkModuleSource (interfaceParserConfig (HackageCabal.fileInfoName fileInfo) extensions) sourceText)
-      -- The parse task of a module with one of these extensions examines
-      -- the declarations for quotes and splices. That forces the tree long
-      -- before the resolve of the unit, so the source does not keep it.
-      examinedEarly = any (`elem` extensions) [Syntax.TemplateHaskell, Syntax.TemplateHaskellQuotes, Syntax.QuasiQuotes]
-      -- The warnings share the suspended parse with the tree, as the
-      -- diagnostics do. The fields of a warning and of a location are
-      -- strict, so the evaluation of each pair is sufficient.
-      forceParserWarnings = evaluate (foldr (\(at, warning) rest -> foldr seq () at `seq` warning `seq` rest) () parserWarnings)
   -- The header fields are forced in full. A lazy tail would keep the tree
   -- after the resolve task took it.
   imports <- evaluate (force [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- importDecls])
   sourceImports <- evaluate (force [importDeclModule importDecl | importDecl <- importDecls, isJust (importDeclSourcePragma importDecl)])
   boot <- bootFileInfo root fileInfo >>= traverse (parseBoot warn headerDir root versions name)
   bootDiagnostics <- evaluate (force (foldMap snd boot))
+  _ <- evaluate (force literateDiagnostics)
   -- GHC reads the OPTIONS_GHC pragmas before CPP, because CPP can put
   -- line markers before them. A literate file has its pragmas in code
   -- lines, thus the text after the unlit pass is the source of its
@@ -335,26 +320,27 @@ parseSource warn headerDir root versions fileInfo = do
         | otherwise = TE.decodeUtf8With lenientDecode bytes
   ignoreAsserts <- evaluate (force (moduleIgnoreAsserts (HackageCabal.fileInfoIgnoreAsserts fileInfo) pragmaText))
   warningOptions <- evaluate (force (moduleWarningOptions pragmaText))
-  load <-
-    if examinedEarly
-      then do
-        -- The diagnostics share the suspended parse with the tree. Forced
-        -- now, they do not keep the tree.
-        _ <- evaluate (force parseDiagnostics)
-        forceParserWarnings
-        pure parseAgain
-      else do
-        kept <- newMVar modu
-        pure $ do
-          taken <- tryTakeMVar kept
-          case taken of
-            Just tree -> do
-              -- The diagnostics share the suspended parse with the tree.
-              -- Forced now, they do not keep the tree after its last use.
-              _ <- evaluate (force parseDiagnostics)
-              forceParserWarnings
-              pure (withSource tree)
-            Nothing -> parseAgain
+  let fileName = HackageCabal.fileInfoName fileInfo
+      -- The errors and the warnings share the suspended parse with the tree.
+      -- Forced now, they do not keep the tree after its last use. The fields
+      -- of a warning and of a location are strict, so the evaluation of each
+      -- pair is sufficient.
+      --
+      -- Each load gives a new source. Thus, the module does not keep the
+      -- source map after the last use of the tree.
+      load = do
+        let parsed = parseInterfaceDeclarations fileName extensions sourceText
+            warnings = parsedDeclarationsWarnings parsed
+        errors <- evaluate (force (parsedDeclarationsErrors parsed))
+        evaluate (foldr (\(at, warning) rest -> foldr seq () at `seq` warning `seq` rest) () warnings)
+        tree <- evaluate (parsedDeclarationsModule parsed)
+        pure
+          LoadedModule
+            { loadedModuleTree = tree,
+              loadedModuleSource = mkModuleSource (interfaceParserConfig fileName extensions) sourceText,
+              loadedModuleDiagnostics = literateDiagnostics <> errors <> bootDiagnostics,
+              loadedModuleWarnings = warnings
+            }
   -- Built here rather than returned as a thunk: the strict fields below
   -- are what the phases after this one read instead of the parse tree,
   -- and they only run when the record is built. Left to 'pure', the
@@ -380,12 +366,10 @@ parseSource warn headerDir root versions fileInfo = do
           sourceModuleExtensions = extensions,
           sourceModuleIgnoreAsserts = ignoreAsserts,
           sourceModuleWarningOptions = warningOptions,
-          sourceModuleParseDiagnostics = parseDiagnostics <> bootDiagnostics,
-          sourceModuleParserWarnings = parserWarnings,
           sourceModuleDocs = moduleDocs (HackageCabal.fileInfoName fileInfo) extensions sourceText . spanLocation,
           sourceModuleSpliceRequest = Nothing
         }
-  pure (source, modu, snd (withSource modu), sourceText)
+  pure (source, modu, sourceText)
 
 -- | Parse the boot file of a module: the boot file record and the parse
 -- diagnostics of the boot file. The last argument is the name of the
@@ -748,11 +732,12 @@ renderTypeErrorKind kind =
 
 -- | Take the parse trees of the modules of a unit, as the later phases take
 -- them: each with the extension set that reading its source decided. The
--- resolve task of the unit calls this once.
-takePackageModuleUnits :: Package -> [SourceModule] -> IO [ModuleUnit]
+-- first list has what the parse of each module gave. The resolve task of
+-- the unit calls this once.
+takePackageModuleUnits :: Package -> [SourceModule] -> IO ([LoadedModule], [ModuleUnit])
 takePackageModuleUnits package sources = do
-  parsed <- mapM sourceModuleLoad sources
-  pure (modulesInPackage package [(modu, moduleSource, sourceModuleExtensions source) | (source, (modu, moduleSource)) <- zip sources parsed])
+  loaded <- mapM sourceModuleLoad sources
+  pure (loaded, modulesInPackage package [(loadedModuleTree modu, loadedModuleSource modu, sourceModuleExtensions source) | (source, modu) <- zip sources loaded])
 
 sourceDependencyNames :: SourceModule -> [Text]
 sourceDependencyNames = map snd . sourceDependencies
@@ -936,7 +921,7 @@ typeLiteralKindTyCons kinds =
 -- are in the module of that type.
 implicitParamHelpers :: [(Text, ([Text], [Text]))]
 implicitParamHelpers =
-  [ ("CallStack", (["pushCallStack", "emptyCallStack"], ["SrcLoc"])),
+  [ ("CallStack", (["pushCallSite#", "emptyCallStack"], [])),
     ("ExceptionContext", (["emptyExceptionContext"], []))
   ]
 
