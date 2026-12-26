@@ -1090,9 +1090,13 @@ expandPackage inputs config name version = do
   (_, gpd) <- descriptionOf inputs candidate
   let root = Map.lookup name (configRoots config)
       setup = flagSetup config name root gpd
-      self = (VarPackage name, Positive (Set.singleton version))
+      self = MonoidMap.singleton (VarPackage name) (Positive (Set.singleton version))
   forM_ (setupSearched setup) $ \flag ->
-    addIncompat (Incompat (MonoidMap.fromList [self, (VarFlag name flag, Negative flagVersions)]) (KindFlag name flag))
+    addIncompat
+      ( Incompat
+          (self <> MonoidMap.singleton (VarFlag name flag) (Negative flagVersions))
+          (KindFlag name flag)
+      )
   let assignments = sequence [[(flag, False), (flag, True)] | flag <- setupSearched setup]
   -- A different package uses the library of a package that is not a root.
   -- Thus the version is not possible when that library is not buildable on
@@ -1106,12 +1110,11 @@ expandPackage inputs config name version = do
           void $
             addIncompat
               ( Incompat
-                  ( MonoidMap.fromList
-                      ( self
-                          : [ (VarFlag name flag, Positive (Set.singleton (flagVersion value)))
-                            | (flag, value) <- flags
-                            ]
-                      )
+                  ( self
+                      <> MonoidMap.fromList
+                        [ (VarFlag name flag, Positive (Set.singleton (flagVersion value)))
+                        | (flag, value) <- flags
+                        ]
                   )
                   (KindUnbuildable name)
               )
