@@ -91,6 +91,7 @@ import Aihc.Cli.Warning (StoredSourceImport (..), Warning (..), WarningFile (..)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), encodeTypeArtifactParts)
 import Aihc.Fc (DesugarConfig (..))
 import Aihc.Fc qualified as Fc
+import Aihc.Native (OptimizationLevel (O0))
 import Aihc.Native.Emit (nativeStepName)
 import Aihc.PackagePlan (lookupCoreProvider)
 import Aihc.Parser.Syntax (ImportDecl (..), moduleName)
@@ -136,7 +137,7 @@ import Aihc.Tc
     MergeCheck (..),
     ModuleOrigin,
     TcDiagnostic (..),
-    TcConfig (tcConfigCoverage),
+    TcConfig (tcConfigCoverage, tcConfigDerivingTables),
     TcInterface (..),
     TcSeverity (..),
     InstanceFacts,
@@ -1339,7 +1340,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   checked =
                     either
                       (const ([], emptyTcInterface))
-                      (typecheckModuleSccWithFacts (primTcConfig primIdentity) {tcConfigCoverage = taskWarnings context} (factEnvWithBoots bootFacts factsBelow))
+                      (typecheckModuleSccWithFacts (primTcConfig primIdentity) {tcConfigCoverage = taskWarnings context, tcConfigDerivingTables = compileOptimization config == O0} (factEnvWithBoots bootFacts factsBelow))
                       resolved
                   -- An error in an imported boot file stops the unit. The unit of
                   -- the real module is above this unit, thus no other unit

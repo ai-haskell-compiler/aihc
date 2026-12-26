@@ -4756,7 +4756,7 @@ patSynBuilderVoidArgument variable =
 desugarTermReference :: Name -> [Type] -> [Expr] -> [TcType] -> ValueM Expr
 desugarTermReference variable types evidence termArgumentTypes = do
   magic <- isPrimitiveTerm variable "tagToEnum#"
-  dataTag <- or <$> mapM (isPrimitiveTerm variable) ["dataToTagSmall#", "dataToTagLarge#"]
+  dataTag <- or <$> mapM (isPrimitiveTerm variable) ["dataToTagSmall#", "dataToTagLarge#", "aihcDataField#"]
   if magic
     then desugarTagToEnum types
     else
@@ -4808,17 +4808,25 @@ desugarTagToEnum types =
 
 -- | Return the zero-based constructor index after the argument is
 -- evaluated. The primitive call reads the index of an evaluated value, so
--- the use evaluates the argument in a case first.
+-- the use evaluates the argument in a case first. @aihcDataField#@ also
+-- reads an evaluated value, and it has one more argument.
 desugarDataToTag :: Name -> [Type] -> [Expr] -> [TcType] -> ValueM Expr
 desugarDataToTag variable types evidence termArgumentTypes = do
   reference <- desugarOrdinaryTermReference variable types evidence termArgumentTypes
-  case reference of
-    ExLam evaluated call@ExForeignCall {} -> do
-      package <- gets (cePrimPackage . vsConvertEnv)
-      resultType <- convertCheckedType (TcTyCon (mkTyConWithOrigin package "GHC.Prim" "Int#" 0) [])
+  case lambdaBinders reference of
+    (evaluated : others, body@(ExForeignCall call _ _)) -> do
+      env <- gets vsTypeEnv
+      instantiated <- instantiateForeignType variable (foreignCallType call) types
+      let resultType = callResult env instantiated
       argument <- freshBinderFromType "_dataToTag_argument" (binderType evaluated)
-      pure (ExLam argument (caseFromList (ExVar (binderName argument)) (Just evaluated) resultType [Alt AltDefault [] [] call]))
-    _ -> failValue ("GHC.Prim." <> T.unpack (nameText variable) <> " needs one term argument")
+      pure (foldr ExLam (caseFromList (ExVar (binderName argument)) (Just evaluated) resultType [Alt AltDefault [] [] body]) (argument : others))
+    _ -> failValue ("GHC.Prim." <> T.unpack (nameText variable) <> " needs a term argument")
+  where
+    callResult env ty = maybe ty (\(_, _, _, result) -> callResult env result) (TypeOf.viewFun env ty)
+    lambdaBinders expr =
+      case expr of
+        ExLam binder body -> let (binders, inner) = lambdaBinders body in (binder : binders, inner)
+        _ -> ([], expr)
 
 -- | The enumeration type that @tagToEnum#@ builds: its constructors, the
 -- type arguments of each constructor, the type of the case that builds a

@@ -5282,6 +5282,14 @@ compilePrimitive ctx env vars runtimeRep name arguments =
           header <- loadConstructorInfo 0 object
           index <- loadInfoConstructorIndex (typedOperand header)
           bind [index]
+    -- The first argument is an evaluated value of a constructor with boxed
+    -- fields only. The fields start after the header word.
+    ("aihcDataField#", [value, position]) -> do
+      object <- pointerValue ctx env value >>= pointerAddress
+      offset <- word position >>= \index -> emitValue "field_offset" I64 (Binary Mul I64 index (OperandLiteral (LitInt 8)))
+      slot <- emitValue "field_slot" Ptr (PtrAdd object (typedOperand offset))
+      field <- loadSlot HeapRegion "field" I64 (typedOperand slot) 8
+      bind [field]
     ("not#", [value]) -> do
       operand <- word value
       result <- emitValue "result" I64 (Binary Xor I64 operand (OperandLiteral (LitInt (-1))))

@@ -74,6 +74,7 @@ module Aihc.Tc.Monad
     TcConfig (..),
     mkTcConfig,
     getDerivingReferences,
+    isDerivingTablesEnabled,
     getPrimPackage,
     getWiring,
     isCoverageEnabled,
@@ -559,7 +560,12 @@ data TcConfig = TcConfig
     tcConfigKinds :: !TcKinds,
     -- | Whether to run the check for incomplete patterns. The check costs
     -- time, so a build that shows no warning of the package omits it.
-    tcConfigCoverage :: !Bool
+    tcConfigCoverage :: !Bool,
+    -- | Whether a derived @Eq@, @Ord@, or @Show@ instance is a table that
+    -- library functions read, if the datatype permits it. The code of such
+    -- an instance is small, and the program is slower. Thus, a build
+    -- without optimization uses tables.
+    tcConfigDerivingTables :: !Bool
   }
   deriving (Show)
 
@@ -567,7 +573,7 @@ data TcConfig = TcConfig
 -- no default: every table names a library it does not itself define.
 mkTcConfig :: PackageId -> DerivingReferences -> TcWiring -> TcConfig
 mkTcConfig primPackage references wiring =
-  TcConfig primPackage references wiring (mkTcKinds wiring) False
+  TcConfig primPackage references wiring (mkTcKinds wiring) False False
 
 getDerivingReferences :: TcM DerivingReferences
 getDerivingReferences = asks (tcConfigDerivingReferences . tcEnvConfig)
@@ -576,6 +582,10 @@ getDerivingReferences = asks (tcConfigDerivingReferences . tcEnvConfig)
 -- body names its helpers from.
 getPrimPackage :: TcM PackageId
 getPrimPackage = asks (tcConfigPrimPackage . tcEnvConfig)
+
+-- | Whether the configuration writes derived instances as tables.
+isDerivingTablesEnabled :: TcM Bool
+isDerivingTablesEnabled = asks (tcConfigDerivingTables . tcEnvConfig)
 
 -- | Whether the configuration has the check for incomplete patterns.
 isCoverageEnabled :: TcM Bool
