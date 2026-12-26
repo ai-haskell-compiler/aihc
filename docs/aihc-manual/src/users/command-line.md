@@ -27,6 +27,9 @@ Use `aihc COMMAND --help` to get the full option list of each command.
 | Project target | `exe:aihc`, `aihc:test:spec`, or `aihc` | A package of `cabal.project`, or one of its executables or test suites. |
 | All packages | `all` | Every package of `cabal.project`. Only `aihc test` accepts this form. |
 
+The root directory of a project is not a package if it has no `.cabal` file.
+Then use a project target, and not `.`.
+
 ## Build
 
 ```bash

@@ -12,7 +12,7 @@ import Aihc.Cli.BuildCache (CacheEntry (..), CacheFile (..), CacheSettings (..),
 import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), directoryOperations, openRemote, serveStream, signV4, streamRemote)
 import Aihc.Cli.Coverage (ModuleCoverage (coverageName), findMixDirectories, loadCoverage, readTixFile, renderSummary, summarize)
 import Aihc.Cli.Flatten (flattenWith)
-import Aihc.Cli.Install (InstallLocations (..), InstallResult (..), ModuleCompileConfig (..), install, installPlanned, installWith, installWithConfig, newModuleCompileConfig, parsePackageTarget, planInstall)
+import Aihc.Cli.Install (InstallLocations (..), InstallResult (..), ModuleCompileConfig (..), install, installPlanned, installWith, installTargetRoot, installWithConfig, newModuleCompileConfig, parsePackageTarget, planInstall)
 import Aihc.Cli.Link (LinkBundle (..), linkBundleManifestPath, readLinkBundle, runLinkExe)
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.TaskGraph (Task (..), TaskGraph, TaskId (..), TaskKind (..), addTasks, noTaskObserver, renderTaskTimeline, runTaskGraphWithSlots)
@@ -185,6 +185,7 @@ tests =
                        testCase "gives a new toolchain identity when a C compiler at the same path adds a macro" test_toolchainIdentityMacro,
                        testCase "builds and runs the test suites of a Cabal package" (test_testSuites coreStore),
                        testCase "runs a test suite with the executable of its own package on the search path" (test_testSuiteOwnTool coreStore),
+                       testCase "refuses the root directory of a project and names the targets" test_projectRootTarget,
                        testCase "parses the test command" test_testCommandOptions,
                        testCase "parses the run command at level 1" test_runCommandOptions,
                        testCase "refuses to run a package with two executables" (test_runSelectsOneExecutable coreStore),
@@ -2943,6 +2944,21 @@ test_buildCacheUrlCredentials = do
     "a password in an ssh URL"
     (Left "user error (the port is not a number in ssh://***@cache.example.com/team. An ssh:// URL cannot have a password)")
     (either (Left . show) Right opened)
+
+-- | The root directory of a project can have no Cabal file of its own.
+-- Before, the command took a package below the directory, and it did not
+-- apply the project to that package. The error is the same when the
+-- working directory is not in the project.
+test_projectRootTarget :: Assertion
+test_projectRootTarget = do
+  fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/test-suites"
+  projectFile <- canonicalizePath (fixtureRoot </> "cabal.project")
+  forM_ [ProjectFileAt projectFile, ProjectSearch] $ \selection -> do
+    result <- try (void (installTargetRoot selection fixtureRoot)) :: IO (Either IOException ())
+    assertEqual
+      (show selection)
+      (Left (fixtureRoot <> " is the root of the project " <> projectFile <> " and not a package. In that directory, use one of these targets: checks, plain, twin"))
+      (either (Left . ioeGetErrorString) Right result)
 
 -- | A test suite can name an executable of its own package in
 -- @build-tool-depends@. The build makes the executable first, and the test
