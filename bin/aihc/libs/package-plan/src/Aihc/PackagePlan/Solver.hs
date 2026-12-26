@@ -398,7 +398,7 @@ type IncompatId = Int
 
 -- | A set of terms that cannot all hold.
 data Incompat = Incompat
-  { incTerms :: !(Map Var Term),
+  { incTerms :: !(MonoidMap Var Term),
     incKind :: !Kind
   }
   deriving (Eq, Show)
@@ -495,7 +495,7 @@ unsupportedDependencies failure =
         ( [(Nothing, [dependency]) | Incompat _ (KindRootNeeds dependency _ _) <- facts]
             <> [ (Just dependent, [dependency])
                | Incompat terms (KindDependency dependency _ _) <- facts,
-                 (VarPackage dependent, Positive _) <- Map.toList terms
+                 (VarPackage dependent, Positive _) <- MonoidMap.toList terms
                ]
         )
     needed =
@@ -697,7 +697,7 @@ data Relation
   deriving (Eq, Show)
 
 relationOf :: Partial -> Incompat -> Relation
-relationOf partial inc = go Satisfied (Map.toAscList (incTerms inc))
+relationOf partial inc = go Satisfied (MonoidMap.toList (incTerms inc))
   where
     go relation [] = relation
     go relation ((var, term) : rest) =
@@ -763,12 +763,12 @@ solveOnce inputs config =
   evalStateT start (St IntMap.empty 0 MonoidMap.empty Map.empty emptyPartial (Memo Map.empty Map.empty) Set.empty 0)
   where
     start = do
-      _ <- addIncompat (Incompat (Map.singleton VarRoot (Negative (Set.singleton rootVersion))) KindRoot)
+      _ <- addIncompat (Incompat (MonoidMap.singleton VarRoot (Negative (Set.singleton rootVersion))) KindRoot)
       forM_ [(alias config constrained, range) | ConstraintVersion constrained range <- configConstraints config] $ \(name, range) -> do
         universe <- universeOf inputs config (VarPackage name)
         let outside = Set.filter (\version -> not (withinRange version range)) universe
         unless (Set.null outside) $
-          void (addIncompat (Incompat (Map.singleton (VarPackage name) (Positive outside)) (KindConstraint name range)))
+          void (addIncompat (Incompat (MonoidMap.singleton (VarPackage name) (Positive outside)) (KindConstraint name range)))
       loop VarRoot
 
     loop var = do
@@ -795,12 +795,12 @@ store inc = do
 indexIncompat :: (Monad m) => IncompatId -> Solve m ()
 indexIncompat incId = do
   inc <- lookupIncompat incId
-  modify' (\st -> st {stIndex = foldr (MonoidMap.adjust (IntSet.insert incId)) (stIndex st) (Map.keys (incTerms inc))})
+  modify' (\st -> st {stIndex = foldr (MonoidMap.adjust (IntSet.insert incId)) (stIndex st) (MonoidMap.nonNullKeys (incTerms inc))})
 
 unindexIncompat :: (Monad m) => IncompatId -> Solve m ()
 unindexIncompat incId = do
   inc <- lookupIncompat incId
-  modify' (\st -> st {stIndex = foldr (MonoidMap.adjust (IntSet.delete incId)) (stIndex st) (Map.keys (incTerms inc))})
+  modify' (\st -> st {stIndex = foldr (MonoidMap.adjust (IntSet.delete incId)) (stIndex st) (MonoidMap.nonNullKeys (incTerms inc))})
 
 addIncompat :: (Monad m) => Incompat -> Solve m IncompatId
 addIncompat inc = do
@@ -882,7 +882,7 @@ derive var term cause =
 -- | An incompatibility that no plan satisfies: no term, or the root alone.
 isFailure :: Incompat -> Bool
 isFailure inc =
-  case Map.toList (incTerms inc) of
+  case MonoidMap.toList (incTerms inc) of
     [] -> True
     [(VarRoot, Positive _)] -> True
     _ -> False
@@ -905,7 +905,7 @@ resolveConflict config conflictId = do
         else do
           history <- gets (zip [0 :: Int ..] . reverse . partialHistory . stPartial)
           let satisfiedAt = firstSatisfying history
-              satisfiers = [(each, eachTerm, fromMaybe (error "solver: a conflict with an open term") (satisfiedAt each eachTerm)) | (each, eachTerm) <- Map.toAscList (incTerms inc)]
+              satisfiers = [(each, eachTerm, fromMaybe (error "solver: a conflict with an open term") (satisfiedAt each eachTerm)) | (each, eachTerm) <- MonoidMap.toList (incTerms inc)]
               (var, term, (_, satisfier)) = last (sortOn (\(_, _, (index, _)) -> index) satisfiers)
               difference = asgTerm satisfier <> negateTerm term
               previousLevel =
@@ -917,8 +917,12 @@ resolveConflict config conflictId = do
           case asgCause satisfier of
             Just causeId | previousLevel == asgLevel satisfier -> do
               cause <- lookupIncompat causeId
-              let others = Map.unionWith (<>) (Map.delete var (incTerms inc)) (Map.delete var (incTerms cause))
-                  terms = if isEmptyTerm difference then others else Map.insert var (negateTerm difference) others
+              let others =
+                    MonoidMap.unionWith
+                      (<>)
+                      (MonoidMap.nullify var (incTerms inc))
+                      (MonoidMap.nullify var (incTerms cause))
+                  terms = if isEmptyTerm difference then others else MonoidMap.set var (negateTerm difference) others
               newId <- store (Incompat (dropRoot terms) (KindDerived incId causeId))
               go True newId
             _ -> do
@@ -929,7 +933,7 @@ resolveConflict config conflictId = do
     -- The root is always in the plan, so a positive root term adds
     -- nothing to an incompatibility with other terms.
     dropRoot terms
-      | Map.size terms > 1, Positive _ <- Map.findWithDefault mempty VarRoot terms = Map.delete VarRoot terms
+      | MonoidMap.nonNullCount terms > 1, Positive _ <- MonoidMap.get VarRoot terms = MonoidMap.nullify VarRoot terms
       | otherwise = terms
 
 -- | The first assignment at which the terms of a variable so far satisfy
@@ -1075,7 +1079,7 @@ expand inputs config var version = do
           let wanted = Set.filter (`withinRange` range) universe
           addIncompat
             ( Incompat
-                (Map.fromList ((VarRoot, Positive (Set.singleton rootVersion)) : [(VarPackage name, Negative wanted) | not (Set.null wanted)]))
+                (MonoidMap.fromMap (Map.fromList ((VarRoot, Positive (Set.singleton rootVersion)) : [(VarPackage name, Negative wanted) | not (Set.null wanted)])))
                 (KindRootNeeds name range (Set.null universe))
             )
       VarPackage name -> expandPackage inputs config name version
@@ -1088,7 +1092,7 @@ expandPackage inputs config name version = do
       setup = flagSetup config name root gpd
       self = (VarPackage name, Positive (Set.singleton version))
   forM_ (setupSearched setup) $ \flag ->
-    addIncompat (Incompat (Map.fromList [self, (VarFlag name flag, Negative flagVersions)]) (KindFlag name flag))
+    addIncompat (Incompat (MonoidMap.fromMap (Map.fromList [self, (VarFlag name flag, Negative flagVersions)])) (KindFlag name flag))
   let assignments = sequence [[(flag, False), (flag, True)] | flag <- setupSearched setup]
   -- A different package uses the library of a package that is not a root.
   -- Thus the version is not possible when that library is not buildable on
@@ -1102,7 +1106,7 @@ expandPackage inputs config name version = do
           void $
             addIncompat
               ( Incompat
-                  (Map.fromList (self : [(VarFlag name flag, Positive (Set.singleton (flagVersion value))) | (flag, value) <- flags]))
+                  (MonoidMap.fromMap (Map.fromList (self : [(VarFlag name flag, Positive (Set.singleton (flagVersion value))) | (flag, value) <- flags])))
                   (KindUnbuildable name)
               )
   -- The dependencies under every assignment of the searched flags, grouped
@@ -1176,15 +1180,15 @@ addDependency name version flagTerms dependency range wanted unknown = do
   newId <- case existing of
     Just oldId -> do
       old <- lookupIncompat oldId
-      let versions = case Map.findWithDefault mempty (VarPackage name) (incTerms old) of
+      let versions = case MonoidMap.get (VarPackage name) (incTerms old) of
             Positive known -> known
             Negative _ -> Set.empty
       unindexIncompat oldId
-      addIncompat old {incTerms = Map.insert (VarPackage name) (Positive (Set.insert version versions)) (incTerms old)}
+      addIncompat old {incTerms = MonoidMap.set (VarPackage name) (Positive (Set.insert version versions)) (incTerms old)}
     Nothing ->
       addIncompat
         ( Incompat
-            (Map.unions [Map.singleton (VarPackage name) (Positive (Set.singleton version)), flagTerms, maybe Map.empty (Map.singleton (VarPackage dependency)) dependencyTerm])
+            (MonoidMap.fromMap (Map.unions [Map.singleton (VarPackage name) (Positive (Set.singleton version)), flagTerms, maybe Map.empty (Map.singleton (VarPackage dependency)) dependencyTerm]))
             (KindDependency dependency range unknown)
         )
   modify' (\st -> st {stMerge = Map.insert key newId (stMerge st)})
@@ -1359,14 +1363,14 @@ explain proof =
     noneSuffix inc dependency unknown
       | unknown, Map.member dependency (proofUnsupported proof) = ", which aihc cannot build"
       | unknown = ", which is an unknown package"
-      | Map.member (VarPackage dependency) (incTerms inc) = ""
+      | MonoidMap.nonNullKey (VarPackage dependency) (incTerms inc) = ""
       | otherwise = ", which no version of " <> unPackageName dependency <> " satisfies"
 
     -- The package and the flags of a dependency incompatibility.
     dependentsText inc =
       unwords
-        ( [renderPositive proof var versions | (var@(VarPackage _), Positive versions) <- Map.toAscList (incTerms inc)]
-            <> [(if versions == Set.singleton flagOn then "+" else "-") <> unFlagName flag | (VarFlag _ flag, Positive versions) <- Map.toAscList (incTerms inc)]
+        ( [renderPositive proof var versions | (var@(VarPackage _), Positive versions) <- MonoidMap.toList (incTerms inc)]
+            <> [(if versions == Set.singleton flagOn then "+" else "-") <> unFlagName flag | (VarFlag _ flag, Positive versions) <- MonoidMap.toList (incTerms inc)]
         )
 
 data Writer = Writer
@@ -1393,8 +1397,8 @@ describe proof inc =
     ([], _) -> "one of " <> intercalate ", " (map renderNeg negatives) <> " must be true"
     _ -> "if " <> intercalate " and " (map renderPos positives) <> " then " <> intercalate " or " (map renderNeg negatives)
   where
-    positives = [(var, versions) | (var, Positive versions) <- Map.toAscList (incTerms inc)]
-    negatives = [(var, versions) | (var, Negative versions) <- Map.toAscList (incTerms inc)]
+    positives = [(var, versions) | (var, Positive versions) <- MonoidMap.toList (incTerms inc)]
+    negatives = [(var, versions) | (var, Negative versions) <- MonoidMap.toList (incTerms inc)]
     renderPos = uncurry (renderPositive proof)
     renderNeg = uncurry (renderNegative proof)
 
