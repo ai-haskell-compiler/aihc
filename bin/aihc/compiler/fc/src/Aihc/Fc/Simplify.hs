@@ -32,6 +32,7 @@ module Aihc.Fc.Simplify
   ( -- * The standalone pass
     SimplifyReport (..),
     simplifyProgram,
+    simplifyProgramValues,
 
     -- * The simplifier
     Simpl (..),
@@ -148,7 +149,12 @@ data SimplifyReport = SimplifyReport
 -- inliner, which wraps a value in a lambda that applies the old body to
 -- the new parameter, under the casts of a newtype it unfolded.
 simplifyProgram :: PackageId -> Int -> Int -> Program -> (Program, SimplifyReport)
-simplifyProgram primPackage phase siteLimit program =
+simplifyProgram = simplifyProgramValues (const True)
+
+-- | 'simplifyProgram' for the values that the test selects. The other
+-- values keep their bodies, and they still give their facts to the walk.
+simplifyProgramValues :: (Name -> Bool) -> PackageId -> Int -> Int -> Program -> (Program, SimplifyReport)
+simplifyProgramValues selected primPackage phase siteLimit program =
   let env = typeEnvFromProgram primPackage program
       bodies = Map.fromList [(valName declaration, valBody declaration) | DeclVal declaration <- programDecls program]
       arities = Map.map functionArity bodies
@@ -201,7 +207,7 @@ simplifyProgram primPackage phase siteLimit program =
       callArities = topCallAritiesFrom escaping (map fst (Map.elems analyses))
       simplifyDecl decl =
         case decl of
-          DeclVal declaration ->
+          DeclVal declaration | selected (valName declaration) ->
             let credit = Map.findWithDefault 0 (valName declaration) callArities
                 credits
                   | credit == 0, Just (_, found) <- Map.lookup (valName declaration) analyses = found
