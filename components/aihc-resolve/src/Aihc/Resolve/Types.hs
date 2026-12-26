@@ -48,7 +48,7 @@ import Aihc.Parser.Syntax
   )
 import Aihc.Parser.Instances.NFData ()
 import Aihc.Resolve.Location (ModuleSource)
-import Control.DeepSeq (NFData)
+import Control.DeepSeq (NFData (..), rwhnf)
 import Data.Set qualified as Set
 import Data.String (IsString (..))
 import Data.Text qualified as T
@@ -286,19 +286,28 @@ data ResolutionNamespace
   | ResolutionNamespaceModule
   deriving (Eq, Ord, Show, Read, Generic)
 
-instance NFData PackageId
+-- The fields of the names and the entities are strict. Thus, a value in
+-- weak head normal form is a full value, and 'rnf' does not walk it.
 
-instance NFData Package
+instance NFData PackageId where
+  rnf = rwhnf
 
-instance NFData GlobalName
+instance NFData Package where
+  rnf = rwhnf
 
-instance NFData LocalId
+instance NFData GlobalName where
+  rnf = rwhnf
 
-instance NFData Entity
+instance NFData LocalId where
+  rnf = rwhnf
+
+instance NFData Entity where
+  rnf = rwhnf
 
 instance NFData Identifier
 
-instance NFData ResolutionNamespace
+instance NFData ResolutionNamespace where
+  rnf = rwhnf
 
 -- | A resolution that succeeded, attached to the syntax it resolves.
 data Resolved = Resolved

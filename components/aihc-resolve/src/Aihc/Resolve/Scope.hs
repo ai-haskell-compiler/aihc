@@ -134,7 +134,7 @@ import Aihc.Parser.Syntax
 import Aihc.Resolve.Span (peelExportSpecSpan, spanStartNameSpan)
 import Aihc.Resolve.Types
 import Control.Applicative ((<|>))
-import Control.DeepSeq (NFData)
+import Control.DeepSeq (NFData (..), rwhnf)
 import Data.Char (isDigit, isUpper)
 import Data.List qualified as List
 import Data.Map.Lazy qualified as LazyMap
@@ -194,7 +194,8 @@ data OperatorFixity = OperatorFixity
   }
   deriving (Eq, Show, Read, Generic)
 
-instance NFData OperatorFixity
+instance NFData OperatorFixity where
+  rnf = rwhnf
 
 data ModuleKey = ModuleKey
   { moduleKeyPackage :: !Package,
@@ -275,20 +276,52 @@ exportsEntries (Exports scope) =
     ]
 
 -- | The exports that some facts describe.
+--
+-- One walk sorts the facts by kind. A store gives the facts of each kind in
+-- ascending order, and 'Map.fromList' then makes the map in linear time.
+-- The maps are lazy, because an import uses only a few of them.
 exportsFromEntries :: [ExportEntry] -> Exports
-exportsFromEntries = Exports . List.foldl' add emptyScope
+exportsFromEntries entries =
+  Exports
+    emptyScope
+      { scopeTerms = table (foundTerms found),
+        scopeTypes = table (foundTypes found),
+        scopeConstructors = table (foundConstructors found),
+        scopeRecordFields = table (foundRecordFields found),
+        scopeMethods = table (foundMethods found),
+        scopeAssociatedTypes = table (foundAssociatedTypes found),
+        scopeFixities = table (foundFixities found),
+        scopeTypeFixities = table (foundTypeFixities found),
+        scopeMethodClasses = table (foundMethodClasses found)
+      }
   where
-    add scope entry =
+    !found = List.foldl' add (FoundEntries [] [] [] [] [] [] [] [] []) entries
+    table :: (Ord key) => [(key, value)] -> Map.Map key value
+    table = Map.fromList . reverse
+    add facts entry =
       case entry of
-        ExportTerm name entity -> scope {scopeTerms = Map.insert name entity (scopeTerms scope)}
-        ExportType name entity -> scope {scopeTypes = Map.insert name entity (scopeTypes scope)}
-        ExportConstructors name members -> scope {scopeConstructors = Map.insert name members (scopeConstructors scope)}
-        ExportRecordFields name members -> scope {scopeRecordFields = Map.insert name members (scopeRecordFields scope)}
-        ExportMethods name members -> scope {scopeMethods = Map.insert name members (scopeMethods scope)}
-        ExportAssociatedTypes name members -> scope {scopeAssociatedTypes = Map.insert name members (scopeAssociatedTypes scope)}
-        ExportFixity name fixity -> scope {scopeFixities = Map.insert name fixity (scopeFixities scope)}
-        ExportTypeFixity name fixity -> scope {scopeTypeFixities = Map.insert name fixity (scopeTypeFixities scope)}
-        ExportMethodClass method resolvedClass -> scope {scopeMethodClasses = Map.insert method resolvedClass (scopeMethodClasses scope)}
+        ExportTerm name entity -> facts {foundTerms = (name, entity) : foundTerms facts}
+        ExportType name entity -> facts {foundTypes = (name, entity) : foundTypes facts}
+        ExportConstructors name members -> facts {foundConstructors = (name, members) : foundConstructors facts}
+        ExportRecordFields name members -> facts {foundRecordFields = (name, members) : foundRecordFields facts}
+        ExportMethods name members -> facts {foundMethods = (name, members) : foundMethods facts}
+        ExportAssociatedTypes name members -> facts {foundAssociatedTypes = (name, members) : foundAssociatedTypes facts}
+        ExportFixity name fixity -> facts {foundFixities = (name, fixity) : foundFixities facts}
+        ExportTypeFixity name fixity -> facts {foundTypeFixities = (name, fixity) : foundTypeFixities facts}
+        ExportMethodClass method resolvedClass -> facts {foundMethodClasses = (method, resolvedClass) : foundMethodClasses facts}
+
+-- | The facts that 'exportsFromEntries' found, by kind, the last one first.
+data FoundEntries = FoundEntries
+  { foundTerms :: ![(Text, Entity)],
+    foundTypes :: ![(Text, Entity)],
+    foundConstructors :: ![(Text, [Text])],
+    foundRecordFields :: ![(Text, [Text])],
+    foundMethods :: ![(Text, [Text])],
+    foundAssociatedTypes :: ![(Text, [Text])],
+    foundFixities :: ![(Text, OperatorFixity)],
+    foundTypeFixities :: ![(Text, OperatorFixity)],
+    foundMethodClasses :: ![(Entity, Entity)]
+  }
 
 -- | The terms a module exports, by name.
 exportedTerms :: Exports -> Map.Map Text Entity
@@ -317,7 +350,10 @@ data Builtins = Builtins
     -- | The resolution of each name in 'builtinSyntaxTermNames'.
     builtinSyntaxTerms :: LazyMap.Map Text Resolution,
     -- | The resolution of the type @Integer@.
-    builtinIntegerType :: Resolution
+    builtinIntegerType :: Resolution,
+    -- | The names that the syntax reaches in each module without an import.
+    -- See 'implicitSyntaxScope'.
+    builtinImplicitScope :: Scope
   }
 
 -- | The builtins that some modules export, read as the given package
@@ -329,14 +365,16 @@ builtins currentPackage visibleExports names = found
     found =
       Builtins
         { builtinScopes = [lookupImportedModule currentPackage Nothing name visibleExports | name <- names],
-          builtinSyntaxTerms = LazyMap.fromSet (`builtinTerm` found) builtinSyntaxTermNames,
-          builtinIntegerType = builtinType "Integer" found
+          builtinSyntaxTerms = LazyMap.fromSet (\name -> firstBuiltin name scopeTerms found) builtinSyntaxTermNames,
+          builtinIntegerType = builtinType "Integer" found,
+          builtinImplicitScope = implicitSyntaxScope found `unionScope` builtinScope
         }
 
 -- | The entity of a term name of the builtins. The first module that
 -- exports the name gives the entity.
 builtinTerm :: Text -> Builtins -> Resolution
-builtinTerm name = firstBuiltin name scopeTerms
+builtinTerm name wired =
+  fromMaybe (firstBuiltin name scopeTerms wired) (Map.lookup name (builtinSyntaxTerms wired))
 
 -- | The same as 'builtinTerm', for type names.
 builtinType :: Text -> Builtins -> Resolution
@@ -344,11 +382,15 @@ builtinType name = firstBuiltin name scopeTypes
 
 firstBuiltin :: Text -> (Scope -> Map.Map Text Entity) -> Builtins -> Resolution
 firstBuiltin name entries wired =
-  case mapMaybe (Map.lookup name . entries) (builtinScopes wired) of
-    entity : _ -> Found entity
-    [] -> NotFound "unbound"
+  search (builtinScopes wired)
+  where
+    search scopes =
+      case scopes of
+        [] -> NotFound "unbound"
+        scope : rest -> maybe (search rest) Found (Map.lookup name (entries scope))
 
--- | The terms that the syntax applies.
+-- | The terms that the syntax applies, and the other terms that the resolver
+-- needs for many declarations.
 builtinSyntaxTermNames :: Set Text
 builtinSyntaxTermNames =
   Set.fromList
@@ -382,7 +424,9 @@ builtinSyntaxTermNames =
       "first",
       "app",
       "|||",
-      "loop"
+      "loop",
+      "pure",
+      "noMethodBindingError"
     ]
 
 moduleExportsFromList :: [(ModuleKey, Exports)] -> ModuleExports
@@ -1645,9 +1689,7 @@ moduleGroupScopes wired ModuleScopes {scopesPackage = package, scopesExtensions 
 -- give.
 withSyntaxScopes :: Builtins -> Scope -> Scope
 withSyntaxScopes wired topLevel =
-  topLevel
-    `unionScope` implicitSyntaxScope wired
-    `unionScope` builtinScope
+  topLevel `unionScope` builtinImplicitScope wired
 
 -- | The own top-level names of a module. They are also in scope qualified
 -- by the module name, so @M.x@ inside module @M@ names the local @x@.
@@ -1837,8 +1879,7 @@ bootScopesOnly = ModuleExports mempty Map.empty
 matchingModuleEntries :: Package -> Maybe Text -> Text -> ModuleExports -> [(ModuleKey, Scope)]
 matchingModuleEntries currentPackage requestedPackage moduleName' (ModuleExports byName origins _) =
   preferCurrentPackage $
-    List.nubBy
-      (\(left, _) (right, _) -> origin left == origin right)
+    differentOrigins
       [ (ModuleKey package moduleName', scope)
       | (package, scope) <- Map.toList (MonoidMap.get moduleName' byName),
         case requestedPackage of
@@ -1847,6 +1888,11 @@ matchingModuleEntries currentPackage requestedPackage moduleName' (ModuleExports
           Just requested -> packageName package == requested
       ]
   where
+    differentOrigins entries =
+      case entries of
+        -- Most module names have one entry.
+        _ : _ : _ -> List.nubBy (\(left, _) (right, _) -> origin left == origin right) entries
+        _ -> entries
     origin key@(ModuleKey package name) = Map.findWithDefault (packageId package, name) key origins
     preferCurrentPackage entries
       | Nothing <- requestedPackage,
