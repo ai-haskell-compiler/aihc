@@ -923,7 +923,7 @@ resolveConflict config conflictId = do
     -- The root is always in the plan, so a positive root term adds
     -- nothing to an incompatibility with other terms.
     dropRoot terms
-      | Map.size terms > 1, Just (Positive _) <- Map.lookup VarRoot terms = Map.delete VarRoot terms
+      | Map.size terms > 1, Positive _ <- Map.findWithDefault mempty VarRoot terms = Map.delete VarRoot terms
       | otherwise = terms
 
 -- | The first assignment at which the terms of a variable so far satisfy
@@ -1170,9 +1170,9 @@ addDependency name version flagTerms dependency range wanted unknown = do
   newId <- case existing of
     Just oldId -> do
       old <- lookupIncompat oldId
-      let versions = case Map.lookup (VarPackage name) (incTerms old) of
-            Just (Positive known) -> known
-            _ -> Set.empty
+      let versions = case Map.findWithDefault mempty (VarPackage name) (incTerms old) of
+            Positive known -> known
+            Negative _ -> Set.empty
       unindexIncompat oldId
       addIncompat old {incTerms = Map.insert (VarPackage name) (Positive (Set.insert version versions)) (incTerms old)}
     Nothing ->
