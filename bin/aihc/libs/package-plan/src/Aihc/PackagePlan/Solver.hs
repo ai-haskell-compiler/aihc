@@ -1200,7 +1200,7 @@ addDependency name version flagTerms dependency range wanted unknown = do
             ( mconcat
                 [ MonoidMap.singleton (VarPackage name) (Positive (Set.singleton version)),
                   flagTerms,
-                  maybe mempty (MonoidMap.singleton (VarPackage dependency)) dependencyTerm
+                  MonoidMap.singleton (VarPackage dependency) (fromMaybe mempty dependencyTerm)
                 ]
             )
             (KindDependency dependency range unknown)
