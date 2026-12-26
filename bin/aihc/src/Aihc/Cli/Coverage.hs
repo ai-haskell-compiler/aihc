@@ -33,6 +33,7 @@ import Data.Maybe (catMaybes, fromMaybe)
 import Data.Monoid (Sum (..))
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
+import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Word (Word32)
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory, makeAbsolute)
@@ -177,13 +178,13 @@ summarize module' =
     -- The two boxes of a test have the same span and kind.
     tests =
       Map.fromListWith
-        (\(a, b) (c, d) -> (a || c, b || d))
-        [ ((kind, spanOf box), (result && count > 0, not result && count > 0))
+        (<>)
+        [ ((kind, spanOf box), Set.fromList [result | count > 0])
         | (box@CoverageBox {boxLabel = BinBox kind result}, count) <- entries
         ]
     spanOf box = (boxStartLine box, boxStartColumn box, boxEndLine box, boxEndColumn box)
-    classify (onTrue, onFalse) =
-      case (onTrue, onFalse) of
+    classify results =
+      case (Set.member True results, Set.member False results) of
         (True, True) -> (1, 0, 0, 0)
         (True, False) -> (0, 1, 0, 0)
         (False, True) -> (0, 0, 1, 0)
