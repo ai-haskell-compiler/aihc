@@ -4,6 +4,10 @@
 
 - Make the exports of a module much faster to compute when the module has many imports and many export items.
 - Do not record a term as a method of a class only because the class has a method with the same name.
+- Do not give an exported member the fixity of a different imported operator with the same name.
+- Add `withQuoteExpansion`. It gives the expression that replaces an expression quote.
+  The resolver then resolves the new expression at the place of the quote.
+  Thus, a module with quotes is resolved one time.
 
 ## 0.6.0
 
