@@ -929,14 +929,14 @@ resolveConflict config conflictId = do
 -- | The first assignment at which the terms of a variable so far satisfy
 -- a term, with its position in the history.
 firstSatisfying :: [(Int, Assigned)] -> Var -> Term -> Maybe (Int, Assigned)
-firstSatisfying history var term = go Nothing history
+firstSatisfying history var term = go mempty history
   where
     go _ [] = Nothing
     go acc ((index, assigned) : rest)
       | asgVar assigned /= var = go acc rest
       | otherwise =
-          let acc' = asgTerm assigned <> fromMaybe mempty acc
-           in if subsetOf acc' term then Just (index, assigned) else go (Just acc') rest
+          let acc' = asgTerm assigned <> acc
+           in if subsetOf acc' term then Just (index, assigned) else go acc' rest
 
 -- | Pick the undecided variable with the fewest versions left and a version
 -- for it, add the incompatibilities of that version, and decide it unless
