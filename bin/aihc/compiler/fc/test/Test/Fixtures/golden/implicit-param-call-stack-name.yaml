@@ -25,20 +25,20 @@ modules:
   bound x = let ?foo = x in ?foo
 expected: |-
   scope 1 = "" Test
-  scope 2 = "aihc-prim" GHC.Tuple
+  scope 2 = "aihc-prim" GHC.Prim
   scope 3 = "aihc-prim" GHC.Types
 
   import headers
+    2.tAddr# :: tTYPE cAddrRep;
     constructors [3.cC#] 3.tChar :: sType;
     constructors [3.cI#] 3.tInt :: sType;
     constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
     3.sLiftedRep :: tRuntimeRep;
     constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
     3.tTYPE :: ∀(rep : tRuntimeRep). sType;
-    constructors [2.c(,)] 2.tTuple2 :: ∀(a1 : sType) (a2 : sType). sType;
     3.sType :: sType;
     constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
-    2.c(,) :: ∀(a1 : sType) (a2 : sType). a1 → a2 → tTuple2 a1 a2;
+    3.cAddrRep :: tRuntimeRep;
     3.cBoxedRep :: tLevity → tRuntimeRep;
     3.cLifted :: tLevity
 
@@ -58,10 +58,9 @@ expected: |-
   pub val 1.vemptyCallStack :: tCallStack
     = cEmptyCallStack
 
-  pub val 1.vpushCallStack :: tTuple2 (t[] tChar) tSrcLoc → tCallStack → tCallStack
-    = λ(x : tTuple2 (t[] tChar) tSrcLoc) (y : tCallStack).
-      let! c(,) (name : t[] tChar) (location : tSrcLoc) = x;
-      cPushCallStack name location y
+  pub val 1.vpushCallSite# :: FUN @cAddrRep @sLiftedRep tAddr# (FUN @cAddrRep @sLiftedRep tAddr# (tCallStack → tCallStack))
+    = λ(unused x : tAddr#) (unused y : tAddr#) (z : tCallStack).
+      z
 
   pub val 1.vrenamed :: tCallStack → tInt → tCallStack
     = λ(unused $d : tCallStack) (unused x : tInt).
