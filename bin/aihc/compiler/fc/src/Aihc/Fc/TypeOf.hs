@@ -378,11 +378,17 @@ addDecl env decl =
       env
         { teHeaders = List.foldl' addConstructor (Map.insert (typeName declaration) (headerType (typeBinders declaration) (typeResult declaration)) (teHeaders env)) (typeCons declaration),
           teConRepresentations = Map.fromList [(conName con, conRepresentation con) | con <- typeCons declaration, conRepresentation con /= HeapConstructor] `Map.union` teConRepresentations env,
-          teConStrictFields = Map.fromList [(conName con, conStrictFields con) | con <- typeCons declaration, not (null (conStrictFields con))] `Map.union` teConStrictFields env,
+          teConStrictFields = strictFields `Map.union` teConStrictFields env,
           teDataCons = if null (typeCons declaration) then teDataCons env else Map.insert (typeName declaration) (map conName (typeCons declaration)) (teDataCons env)
         }
       where
         addConstructor headers constructor = Map.insert (conName constructor) (conType constructor) headers
+        strictFields =
+          Map.fromList
+            [ (conName con, conStrictFields con)
+            | con <- typeCons declaration,
+              not (null (conStrictFields con))
+            ]
     DeclSynonym declaration ->
       env
         { teHeaders = Map.insert (synName declaration) (headerType (synBinders declaration) (synResult declaration)) (teHeaders env),

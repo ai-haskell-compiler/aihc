@@ -669,7 +669,9 @@ productConstructor env ty = do
 -- that is built again from such fields must evaluate them first.
 hasStrictLiftedField :: TypeEnv -> Name -> [Type] -> Bool
 hasStrictLiftedField env con fields =
-  any (\position -> any (isLiftedType env) (take 1 (drop position fields))) (Map.findWithDefault [] con (teConStrictFields env))
+  any (\position -> any (isLiftedType env) (take 1 (drop position fields))) strict
+  where
+    strict = Map.findWithDefault [] con (teConStrictFields env)
 
 -- | The most parameters that a worker can have when it takes the fields of
 -- a constructor with a lifted strict field. Such a value often goes on to
