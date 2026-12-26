@@ -42,6 +42,10 @@ data Closures
   | AllClosures
   deriving (Eq, Ord)
 
+-- | The closures of one application: the closures that the analysis found,
+-- and the large set that many applications share.
+data SiteClosures = SiteClosures !(Set GrinNodeTag) !Closures
+
 -- | An application function: its closures, the layout of its argument groups,
 -- and its result.
 data ApplyKey = ApplyKey !Closures ![[GrinRep]] !ApplyResult
@@ -61,15 +65,20 @@ data EnumerateState = EnumerateState
     enumerateUnique :: !Int,
     enumerateEvals :: !(Map (Set FunctionName) FunctionName),
     enumerateApplies :: !(Map ApplyKey FunctionName),
+    -- | The closures that agree with a layout: all closures of the program,
+    -- or the closures that escaped.
+    enumerateFitting :: !(Map (Bool, [[GrinRep]], String) (Set GrinNodeTag)),
     enumerateFunctions :: ![GrinFunction]
   }
 
 type EnumerateM = State EnumerateState
 
 -- | The most alternatives of a function that only a part of the thunks or
--- of the closures use. A larger set uses the function for all of them.
+-- of the closures use. A larger set uses the function for all of them. That
+-- function selects its alternative with a branch table, so its size does
+-- not change its time, and one copy keeps the code small.
 enumerateSetLimit :: Int
-enumerateSetLimit = 64
+enumerateSetLimit = 12
 
 -- | Make each evaluation and each application of a program call a function
 -- that selects the entry by the tag of the object. The set has the entries
@@ -90,7 +99,7 @@ enumerateEvalApply analysis thunks program =
     (functions, final) =
       runState
         (mapM enumerateFunction (grinFunctions program))
-        (EnumerateState names' (1 + maximumProgramVarUnique program) (Map.singleton thunks allThunks) Map.empty [])
+        (EnumerateState names' (1 + maximumProgramVarUnique program) (Map.singleton thunks allThunks) Map.empty Map.empty [])
     signatures =
       Map.fromList
         ( [(grinFunctionName function, (map grinVarRuntimeRep (grinFunctionParameters function), grinFunctionResultRep function)) | function <- grinFunctions program]
@@ -134,14 +143,17 @@ enumerateEvalApply analysis thunks program =
     siteThunks known =
       case known of
         Nothing -> thunks
-        Just (PossibleTags tags unknown) ->
-          Set.intersection thunks (Set.fromList [name | GrinThunk name <- Set.toList (if unknown then tags <> escaped else tags)])
+        Just (PossibleTags tags unknown)
+          | unknown, Set.size escapedThunks > enumerateSetLimit -> thunks
+          | otherwise -> thunkTags tags <> if unknown then escapedThunks else Set.empty
+    thunkTags tags = Set.intersection thunks (Set.fromList [name | GrinThunk name <- Set.toList tags])
+    escapedThunks = thunkTags escaped
 
     siteClosures known =
       case known of
-        Nothing -> AllClosures
+        Nothing -> SiteClosures Set.empty AllClosures
         Just (PossibleTags tags unknown) ->
-          SomeClosures (Set.filter isFunctionClosure tags <> if unknown then escapedClosures else Set.empty)
+          SiteClosures (Set.filter isFunctionClosure tags) (SomeClosures (if unknown then escapedClosures else Set.empty))
 
     evalFunction members
       | Set.size members > enumerateSetLimit = pure allThunks
@@ -154,14 +166,29 @@ enumerateEvalApply analysis thunks program =
               modify' (\state -> state {enumerateEvals = Map.insert members name (enumerateEvals state)})
               pure name
 
-    applyCall closures resultRep value groups
-      | Set.null fitting = pure (GrinApply resultRep value groups)
-      | otherwise = do
-          name <- applyFunction (if Set.size fitting > enumerateSetLimit then AllClosures else SomeClosures fitting) resultRep shape
+    applyCall (SiteClosures known shared) resultRep value groups = do
+      sharedFitting <- fittingClosures shared
+      let fitting = Set.filter (isJust . applicationOf resultRep shape) known <> sharedFitting
+      if Set.null fitting
+        then pure (GrinApply resultRep value groups)
+        else do
+          name <- applyFunction (if Set.size sharedFitting > enumerateSetLimit || Set.size fitting > enumerateSetLimit then AllClosures else SomeClosures fitting) resultRep shape
           pure (GrinCall resultRep name (value : concat groups))
       where
         shape = map (map grinValueRuntimeRep) groups
-        fitting = Set.filter (isJust . applicationOf resultRep shape) (membersOf closures)
+        -- Many sites have the same large set, thus the state keeps the part
+        -- of the set that agrees with a layout.
+        fittingClosures closures
+          | closures == SomeClosures Set.empty = pure Set.empty
+          | otherwise = do
+              let key = (closures == AllClosures, shape, show resultRep)
+              cached <- gets (Map.lookup key . enumerateFitting)
+              case cached of
+                Just fitting -> pure fitting
+                Nothing -> do
+                  let fitting = Set.filter (isJust . applicationOf resultRep shape) (membersOf closures)
+                  modify' (\state -> state {enumerateFitting = Map.insert key fitting (enumerateFitting state)})
+                  pure fitting
 
     applyFunction normal resultRep shape = do
       let key = ApplyKey normal shape (ApplyResult (show resultRep) resultRep)

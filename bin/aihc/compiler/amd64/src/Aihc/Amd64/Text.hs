@@ -78,6 +78,8 @@ instruction code =
     AmdMovsxWord destination source -> two "movsx" destination source
     AmdMovzx destination source -> two "movzx" destination source
     AmdMovzxWord destination source -> two "movzx" destination source
+    AmdLeaLabel destination target -> "lea " <> reg destination <> ", [rip + " <> T.unpack (nameText target) <> "]"
+    AmdJmpSlot target -> "jmp " <> T.unpack (nameText target)
     AmdLea destination source -> "lea " <> reg destination <> ", " <> addressText source
     AmdMovGot destination symbol -> "mov " <> reg destination <> ", [rip + " <> T.unpack symbol <> "@GOTPCREL]"
     AmdAdd destination source -> binary "add" destination source

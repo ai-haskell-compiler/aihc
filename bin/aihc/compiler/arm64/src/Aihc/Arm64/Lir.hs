@@ -287,6 +287,7 @@ arm64Backend =
         let (setup, test) = conditionTest ctx fused condition
          in pure (setup, BranchTest (\label -> pure [branchWhen test label]) (\label -> pure [branchUnless test label])),
       nbCompareAndBranches = compareAndBranches,
+      nbTableJump = arm64Instruction . ArmB,
       nbBranchTable = Just branchTable,
       nbCReturnFloat = \convention resultTypes ->
         case (convention, resultTypes) of

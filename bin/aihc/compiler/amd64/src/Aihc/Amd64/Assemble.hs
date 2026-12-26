@@ -232,6 +232,11 @@ data Amd64Instruction
   | -- | Zero-extend the low 16 bits of a register into a 64-bit register.
     AmdMovzxWord !Amd64Register !Amd64Rm
   | AmdLea !Amd64Register !Amd64Address
+  | -- | The address of a label of the function.
+    AmdLeaLabel !Amd64Register !Name
+  | -- | A @jmp@ that always has five bytes. A branch table has one for each
+    -- slot.
+    AmdJmpSlot !Name
   | -- | @mov reg, [rip + sym\@GOTPCREL]@: the address of a symbol from its
     -- Global Offset Table entry.
     AmdMovGot !Amd64Register !Text
@@ -497,6 +502,8 @@ encodeInstruction instruction =
     AmdMovzx destination source -> encodeRegisterSource True (Code 2 0xb60f) destination source
     AmdMovzxWord destination source -> encodeRegisterSource True (Code 2 0xb70f) destination source
     AmdLea destination source -> encodeLea destination source
+    AmdLeaLabel destination target -> encodeLeaName destination target
+    AmdJmpSlot target -> relativeBranch (Code 1 0xe9) X86Pc32 target
     AmdMovGot destination symbol -> encodeMovGot destination symbol
     AmdAdd destination source -> encodeBinary 0x01 0 destination source
     AmdAdc destination source -> encodeBinary 0x11 2 destination source
@@ -686,13 +693,17 @@ encodeGot opcode registerSource target =
 encodeLea :: Amd64Register -> Amd64Address -> [Item]
 encodeLea destinationSource source =
   case source of
-    Amd64RipAddress target ->
-      let prefix = rex True (registerNumber destination >= 8) False False
-          modrm = ((registerNumber destination .&. 7) `shiftL` 3) .|. 5
-       in bytes (codeOf [prefix, 0x8d, modrm]) <> [Apply (Fixup X86Pc32 (SymbolName target) (-4) 4 0)]
+    Amd64RipAddress target -> encodeLeaName destinationSource (SymbolName target)
     Amd64MemoryAddress memory -> encodeRm True (Code 1 0x8d) (registerNumber destination) (memoryOperand memory) False noCode
   where
     destination = registerInfo destinationSource
+
+encodeLeaName :: Amd64Register -> Name -> [Item]
+encodeLeaName register target =
+  let number = registerNumber (registerInfo register)
+      prefix = rex True (number >= 8) False False
+      modrm = ((number .&. 7) `shiftL` 3) .|. 5
+   in bytes (codeOf [prefix, 0x8d, modrm]) <> [Apply (Fixup X86Pc32 target (-4) 4 0)]
 
 encodeBinary :: Word8 -> Word8 -> Amd64Rm -> Amd64BinarySource -> [Item]
 encodeBinary opcode immediateGroup destination source =

@@ -130,7 +130,7 @@ This is the model of the original GRIN papers.
   The alternative calls the function of the closure, makes a larger closure, or calls and then applies the result.
 
 The points-to analysis gives the sets.
-A set with more than 64 tags uses the function for all tags of the program.
+A set with more than 12 tags uses the function for all tags of the program.
 Two sites with the same set use the same function.
 
 ```text

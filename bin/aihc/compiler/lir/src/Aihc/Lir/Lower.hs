@@ -40,6 +40,7 @@ module Aihc.Lir.Lower
     lowerEntryFor,
     EntryCalls (..),
     indirectEntryItems,
+    indirectEntryUnit,
     lowerModule,
     lowerModuleTo,
     LowerPartUses,
@@ -7241,6 +7242,12 @@ indirectEntryItems = do
       header <- loadObjectInfo HeapRegion address
       entry <- loadInfoCode "entry" (typedOperand header) infoBackendEntryIndex
       terminate (TailCallIndirect (typedOperand entry) (contextOperands context <> (object : continuation : arguments)) (Signature (contextTypes <> (Ptr : Ptr : map fst shape)) [] AihcConvention))
+
+-- | 'indirectEntryItems' as a unit, for a program that has no entry unit.
+indirectEntryUnit :: LowerTarget -> Either LowerError Module
+indirectEntryUnit target = do
+  gcProgram <- either (Left . LowerCpsError . T.pack . show) Right entryGcProgram
+  Module . snd <$> runLower (libraryOptions target defaultModuleSettings) gcProgram (const indirectEntryItems)
 
 runtimeEntry :: Symbol -> ApplyShape -> (Context -> Operand -> Operand -> [Operand] -> LowerM ()) -> LowerM ()
 runtimeEntry symbol shape body = do
