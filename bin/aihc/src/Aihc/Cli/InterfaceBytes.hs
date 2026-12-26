@@ -220,7 +220,7 @@ sectionText section number
     to = entryPosition section (sectionFirstText section + number + 1)
     -- The texts together are valid UTF-8. Thus a text is valid if a
     -- character starts at its first byte and at the byte after it.
-    characterStart position = position == sectionEnd section || byteAt array position .&. 0xC0 /= 0x80
+    characterStart position = position == sectionEnd section || sectionByte array position .&. 0xC0 /= 0x80
 
 -- | The text of each number, for a reader that needs almost all the texts.
 -- All uses of a number share one text.
@@ -302,8 +302,8 @@ byteCount :: ByteArray -> Int
 byteCount (ByteArray array) = I# (sizeofByteArray# array)
 
 -- | The byte at a position. The position must be in the array.
-byteAt :: ByteArray -> Int -> Word
-byteAt (ByteArray array) (I# position) = W# (word8ToWord# (indexWord8Array# array position))
+sectionByte :: ByteArray -> Int -> Word
+sectionByte (ByteArray array) (I# position) = W# (word8ToWord# (indexWord8Array# array position))
 
 word32At :: ByteArray -> Int -> Int
 word32At (ByteArray array) position@(I# start)
