@@ -45,7 +45,8 @@ fileInputChecks = do
   errors <- openErrorChecks path
   lineLoop <- lineLoopChecks path
   characterBuffer <- characterBufferChecks path
-  pure (textOk && binary && errors && lineLoop && characterBuffer)
+  fullCharacterBuffer <- fullCharacterBufferCheck path
+  pure (textOk && binary && errors && lineLoop && characterBuffer && fullCharacterBuffer)
 
 -- | A loop of hIsEOF and hGetLine reads all the lines. Each line has 8
 -- bytes, so a line ends at the end of the 8192-byte buffer. Before, hIsEOF
@@ -118,6 +119,28 @@ bufferLine handle =
             else do
               (rest, end) <- takeLine filled next
               pure (character : rest, end)
+
+-- | 'readTextDevice' copies runs of ASCII bytes. A run must stop when the
+-- character buffer is full, because the byte buffer holds more characters.
+fullCharacterBufferCheck :: FilePath -> IO Bool
+fullCharacterBufferCheck path = do
+  let text = replicate 5000 'x' ++ "\955\30028\128578" ++ replicate 9000 'y'
+  writeFile path text
+  found <- withFile path ReadMode readBuffers
+  pure (found == text)
+  where
+    readBuffers handle = do
+      end <- hIsEOF handle
+      if end
+        then pure []
+        else do
+          chunk <- wantReadableHandle_ "readBuffers" handle $ \handle_@Handle__ {haCharBuffer = reference} -> do
+            buffer <- readIORef reference
+            filled <- readTextDevice handle_ buffer {bufL = 0, bufR = 0}
+            characters <- mapM (fmap fst . readCharBuf (bufRaw filled)) [0 .. bufR filled - 1]
+            if bufR filled > bufSize filled then error "the character buffer is too full" else pure characters
+          rest <- readBuffers handle
+          pure (chunk ++ rest)
 
 -- | As in GHC, a binary or Latin-1 handle has one character for each byte.
 -- Before, each handle used UTF-8, and a byte that was not UTF-8 became

@@ -168,13 +168,18 @@ this way, so without the round every word read of a decoder stayed a call
 with a continuation closure. A copy made that late can expose a strict let
 that no earlier demand pass saw, so a demand pass runs after it.
 
+A copy made that late can also be a new loop that returns an `ST` action at
+each step. An example is `unstream` of `text`, whose pragma is `INLINE [0]`.
+Thus `-O2` runs the eta expansion again after this round. The loop then takes
+the state token as a parameter, and a step makes no closure.
+
 The plans are:
 
 | Level | Passes |
 | ----- | ------ |
 | `-O0` | none |
 | `-O1` | list producers, eta expand, specialise, inline `shrinkPolicy` [2], inline `growPolicy` [2], specialise top, worker/wrapper, simplify [1], specialise, inline `growPolicy` [1], eta expand, late worker/wrapper, inline `growPolicy` [0] for one round, strip imported, demand, unroll, simplify [0], call patterns [0], state tokens, cse, full laziness, lift constants |
-| `-O2` | the same as `-O1`, on the whole program, with demand before the first inline `growPolicy` [2], and with inline `shrinkPolicy` [2] and demand after specialise top |
+| `-O2` | the same as `-O1`, on the whole program, with demand before the first inline `growPolicy` [2], with inline `shrinkPolicy` [2] and demand after specialise top, and with eta expand after strip imported |
 | `-Os` | list producers, eta expand, specialise, inline `shrinkPolicy` [2], demand, specialise top, inline `shrinkPolicy` [2], inline `shrinkPolicy` [1], inline `shrinkPolicy` [0], eta expand, demand loop arguments, simplify [0], state tokens, cse, full laziness, lift constants |
 
 An inliner pass stops when a round makes no progress. At `-O1`, each inliner
@@ -487,6 +492,18 @@ call of a function with a signature evaluates the arguments the signature
 calls strict, and any other call evaluates only its head. A primitive
 call evaluates its arguments of unlifted type.
 
+A step of a loop in `ST` or `IO` gives the state token outside a cast, as in
+`((go x y) ▷ co) s`. The analysis counts the arguments outside the cast, so
+this call is saturated, and `x` and `y` get their demands.
+
+An `IO` effect can throw an exception or stop the program. The code after
+such an effect can never run, so it gives no strictness. In
+`do { putStrLn "a"; case x of ... }`, the program must print `a` before it
+evaluates `x`. This is the `IO` hack of GHC. An effect that only reads or
+writes memory of the program cannot throw, so it does not end the
+strictness. Examples are the operations on arrays, addresses and `MutVar#`,
+and an unsafe C call. The rule applies only to `State# RealWorld`.
+
 Top-level values get signatures in dependency order. A recursive group
 gets a fixpoint that starts from the guess that every parameter is strict
 and weakens the guess until it holds. The guess is what makes an
@@ -703,6 +720,11 @@ it copies a fused producer, such as `take n (iterate f x)`, into its
 consumer, the loop that results takes the count as a boxed `Int`. Eta
 expansion first gives such a loop all its lambdas, and then the split gives
 it an `Int#` counter.
+
+A local loop can contain another local loop that calls it. The inner loop
+splits first. It reads from the signature of the outer loop that the outer
+loop takes a parameter apart. Thus the inner loop gives the fields to the
+outer loop and builds no box.
 
 The growing inliner copies a large `INLINE` value only where the site
 policy finds the copy useful (see "Inline pragmas" below). Thus a call of

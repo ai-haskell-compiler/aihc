@@ -401,7 +401,14 @@ splitLocals takesApart0 = go takesApart0
           let env' = List.foldl' extendBinder env (map bindBinder binds)
               members = [(binderName (bindBinder bind), bindRhs bind) | bind <- binds]
               scope' = recursiveSignatures env' scope members
-          results <- traverse (\bind -> first (\rhs -> bind {bindRhs = rhs}) <$> go takesApart env' scope' (bindRhs bind)) binds
+              -- A function in a member can call a member with its own
+              -- parameter. The inner function splits first, so it reads
+              -- from the signatures that the member takes the parameter
+              -- apart.
+              memberTakes current =
+                let names = Set.fromList (map fst members)
+                 in takesApart {boxityTakes = \function position -> boxityTakes takesApart function position || (Set.member function names && maybe False (takesProduct position . signatureDemands) (Map.lookup function current))}
+          results <- traverse (\bind -> first (\rhs -> bind {bindRhs = rhs}) <$> go (memberTakes scope') env' scope' (bindRhs bind)) binds
           (body', b) <- go takesApart env' scope' body
           let binds' = map fst results
               report = List.foldl' addReports b (foldr ((:) . snd) [] results)
@@ -413,9 +420,7 @@ splitLocals takesApart0 = go takesApart0
           -- gives the fields straight to the worker.
           -- A member of the group that splits takes its parameters apart
           -- too.
-          let members' = Set.fromList (map (binderName . bindBinder) binds')
-              groupTakes = takesApart {boxityTakes = \function position -> boxityTakes takesApart function position || (Set.member function members' && maybe False (takesProduct position . signatureDemands) (Map.lookup function signatures))}
-          splits <- traverse (splitMember groupTakes env' signatures) binds'
+          splits <- traverse (splitMember (memberTakes signatures) env' signatures) binds'
           let wrappers = [(binderName (bindBinder bind), splitWrapper split) | (bind, Just (_, split)) <- zip binds' splits]
               replaceAll target = foldM (\current (name, wrapperBody) -> replaceCalls name wrapperBody current) target wrappers
           if null wrappers

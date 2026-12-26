@@ -60,6 +60,9 @@
 -- worker/wrapper pass, "Aihc.Fc.WorkerWrapper", passes the fields of such
 -- a parameter in its place.
 --
+-- An @IO@ effect that can throw ends the facts: the code after it can
+-- never run, thus that code gives no strictness (see 'mayThrow').
+--
 -- Field demands describe product cases that every path reaches.
 -- The analysis does not track divergence. A branch that calls @error@
 -- therefore contributes no strictness facts.
@@ -892,6 +895,14 @@ bothFacts :: Facts -> Facts -> Facts
 bothFacts (Facts leftStrict leftGroups) (Facts rightStrict rightGroups) =
   Facts (Set.union leftStrict rightStrict) (Map.unionWith meetGroupInfo leftGroups rightGroups)
 
+-- | The facts of the code that runs after an effect has given the binders.
+-- If the effect can throw, that code gives no strictness.
+afterEffect :: Env -> [Binder] -> Expr -> Facts -> Facts
+afterEffect env binders effect facts
+  | Set.null (factStrict facts) = facts
+  | mayThrow env binders effect = facts {factStrict = Set.empty}
+  | otherwise = facts
+
 -- | The facts of an expression without the given binders.
 withoutBinders :: [Name] -> Facts -> Facts
 withoutBinders names facts = facts {factStrict = List.foldl' (flip Set.delete) (factStrict facts) names}
@@ -921,13 +932,13 @@ analyse env expr =
     ExTyLam binder body -> analyse (extendType env binder) body
     ExCast body _ -> analyse env body
     ExAbsurd scrutinee _ -> analyse env scrutinee
-    ExApp {} -> analyseCall env (collectSpine expr)
-    ExTyApp {} -> analyseCall env (collectSpine expr)
+    ExApp {} -> analyseCall env 0 (collectSpine expr)
+    ExTyApp {} -> analyseCall env 0 (collectSpine expr)
     ExLet (Bind binder rhs) body ->
       let name = binderName binder
           rhsFacts = analyse env rhs
           bodyFacts = analyse (letEnv (extendType env binder) binder rhs (factStrict rhsFacts)) body
-          bodyWithout = withoutBinders [name] bodyFacts
+          bodyWithout = afterEffect env [binder] rhs (withoutBinders [name] bodyFacts)
        in if Set.member name (factStrict bodyFacts) || isStrictBinder (envTypes env) binder
             then bothFacts rhsFacts bodyWithout
             else case envNested env of
@@ -981,21 +992,137 @@ analyse env expr =
           branches = case filter ((`Set.notMember` excluded) . altCon) (NE.toList alternatives) of
             [] -> noFacts
             first : rest -> meetAll (alternativeFacts first) rest
-       in bothFacts (analyse env scrutinee) branches
+       in bothFacts (analyse env scrutinee) (afterEffect env (caseBinders binder alternatives) scrutinee branches)
     ExForeignCall call tys arguments ->
       List.foldl' bothFacts noFacts [analyse env argument | (argument, True) <- zip arguments (foreignEvaluates env call tys)]
 
 -- | The facts of a call: those of its head, of the body of the function,
--- and of each strict argument.
-analyseCall :: Env -> (Expr, [Either Type Expr]) -> Facts
-analyseCall env (function, arguments) =
+-- and of each strict argument. The count is the number of value arguments
+-- that the call gets outside a cast, see 'callDemands'.
+analyseCall :: Env -> Int -> (Expr, [Either Type Expr]) -> Facts
+analyseCall env outer (function, arguments) =
   let values = rights arguments
-      (demands, bodyStrict) = callDemands env function values
-      headFacts = analyse env function
+      (demands, bodyStrict) = callDemands env outer function values
+      headFacts = analyseHead env (outer + length values) function
       start = if Set.null bodyStrict then headFacts else headFacts {factStrict = Set.union (factStrict headFacts) bodyStrict}
-   in List.foldl' (\facts (argument, demand) -> if isStrict demand then bothFacts facts (analyse env argument) else facts) start (zip values demands)
+      facts = List.foldl' (\found (argument, demand) -> if isStrict demand then bothFacts found (analyse env argument) else found) start (zip values demands)
+   in if Set.null (factStrict facts) || not (stateMayThrow env values) then facts else facts {factStrict = Set.empty}
+
+-- | The facts of the head of a call that gives it the count of value
+-- arguments. A call under a cast is a part of that call.
+analyseHead :: Env -> Int -> Expr -> Facts
+analyseHead env outer function =
+  case function of
+    ExCast body _ -> analyseHead env outer body
+    ExApp {} -> analyseCall env outer (collectSpine function)
+    ExTyApp {} -> analyseCall env outer (collectSpine function)
+    _ -> analyse env function
 
 -- * The rules of the two walks
+
+-- | The binders that a case gives to its alternatives.
+caseBinders :: Maybe Binder -> NE.NonEmpty Alt -> [Binder]
+caseBinders binder alternatives = foldr (:) (concatMap altBinders alternatives) binder
+
+-- | Whether an expression that gives the binders is an @IO@ effect that can
+-- throw an exception or stop the program. The code after such an effect
+-- can never run:
+--
+-- > do putStrLn "a"
+-- >    case x of ...
+--
+-- If @x@ is an error, the program must print @a@ first. Thus this code is
+-- not strict in @x@. This is the @IO@ hack of GHC, see
+-- @Note [Precise exceptions and strictness analysis]@ there. An
+-- expression that gives no @State# RealWorld@ throws only imprecise
+-- exceptions, and their order is free.
+mayThrow :: Env -> [Binder] -> Expr -> Bool
+mayThrow env binders expr = any (hasWorldState (envTypes env) . binderType) binders && canThrow env expr
+
+-- | Whether the last argument of a call is a state token from an effect
+-- that can throw, as in @g y (f s)@. The effect runs before the body of
+-- the function.
+stateMayThrow :: Env -> [Expr] -> Bool
+stateMayThrow env values =
+  case reverse values of
+    state' : _
+      | compound state',
+        Just ty <- exprType (envTypes env) state' ->
+          hasWorldState (envTypes env) ty && canThrow env state'
+    _ -> False
+  where
+    compound expr =
+      case expr of
+        ExApp {} -> case collectSpine expr of
+          (ExVar name, _) -> not (isConstructorName name)
+          _ -> True
+        ExCase {} -> True
+        ExLet {} -> True
+        ExRec {} -> True
+        ExForeignCall {} -> True
+        _ -> False
+
+-- | Whether an effect can throw, see 'mayThrow'.
+canThrow :: Env -> Expr -> Bool
+canThrow env = throws
+  where
+    throws current =
+      case current of
+        ExVar {} -> False
+        ExLit {} -> False
+        ExCoercion {} -> False
+        ExLam {} -> False
+        ExTyLam _ body -> throws body
+        ExCast body _ -> throws body
+        ExLet (Bind binder rhs) body -> mayThrow env [binder] rhs || throws body
+        ExRec _ body -> throws body
+        ExCase scrutinee binder alternatives ->
+          mayThrow env (caseBinders binder alternatives) scrutinee || any (throws . altRhs) alternatives
+        ExAbsurd {} -> True
+        ExForeignCall call _ arguments ->
+          case (nameText (foreignCallName call), reverse arguments) of
+            ("keepAlive#", ExLam _ body : state' : _) -> throws state' || throws body
+            (_, state' : _) -> not (isQuietCall call) || throws state'
+            (_, []) -> not (isQuietCall call)
+        _ ->
+          case collectSpine current of
+            -- The state token is the first field of an unboxed tuple.
+            (ExVar name, arguments) | isConstructorName name -> any throws (take 1 (rights arguments))
+            _ -> True
+
+-- | Whether a type is the state token of @IO@ or an unboxed tuple that
+-- contains it. An effect that a let binds gives such a tuple. The token of
+-- an @ST@ action with an unknown state is not included, because @ST@ throws
+-- no precise exception.
+hasWorldState :: TypeEnv -> Type -> Bool
+hasWorldState types ty =
+  case nameText <$> reducedTypeHead types ty of
+    Just name
+      | name == "State#" -> not (any isVariable (arguments (reduceType types ty)))
+      | "Tuple" `T.isPrefixOf` name && "#" `T.isSuffixOf` name -> any (hasWorldState types) (arguments (reduceType types ty))
+    _ -> False
+  where
+    isVariable argument =
+      case reduceType types argument of
+        TyVar {} -> True
+        _ -> False
+    arguments current =
+      case current of
+        TyApp function argument -> argument : arguments function
+        _ -> []
+
+-- | Whether a foreign call only reads or writes memory of the program. Such
+-- a call throws nothing and has no effect outside the program. An unsafe C
+-- call cannot call Haskell code, so it throws nothing.
+isQuietCall :: ForeignCall -> Bool
+isQuietCall call =
+  case foreignCallConvention call of
+    CCall spec -> ccallSafety spec == ForeignUnsafe
+    Prim ->
+      any (`T.isInfixOf` name) ["Array", "OffAddr", "MutVar"]
+        || name `elem` ["touch#", "realWorld#", "noDuplicate#", "getMaskingState#"]
+  where
+    name = nameText (foreignCallName call)
 
 -- | The environment of the body of a let, from the environment that has
 -- the type of the binder and the free variables that the right-hand side
@@ -1042,8 +1169,17 @@ caseScope env scrutinee binder alternatives = (excluded, alternativeEnv)
 -- | The demand of each value argument of a call, and the free variables
 -- that the body of the function evaluates in the call. The function is
 -- the head of the spine that 'collectSpine' gives.
-callDemands :: Env -> Expr -> [Expr] -> ([Demand], Set Name)
-callDemands env function values = (demands, bodyStrict)
+--
+-- The count is the number of value arguments that the call gets outside a
+-- cast. A step of a loop in 'ST' or 'IO' is such a call:
+--
+-- > ((go x y) ▷ co) s
+--
+-- The arguments @x@ and @y@ have their demands because the count makes the
+-- call saturated. The outermost part of the call has all the arguments, so
+-- only that part gives what the body evaluates.
+callDemands :: Env -> Int -> Expr -> [Expr] -> ([Demand], Set Name)
+callDemands env outer function values = (demands, bodyStrict)
   where
     -- A cast can be between the head and some of its arguments, as in
     -- @((go y) ▷ co) stack@. The arguments under the cast come first in
@@ -1054,7 +1190,7 @@ callDemands env function values = (demands, bodyStrict)
     demands = case callee of
       ExVar name
         | Just signature <- Map.lookup name (envSignatures env),
-          length allValues >= length (signatureDemands signature) ->
+          length allValues + outer >= length (signatureDemands signature) ->
             drop (length innerValues) (signatureDemands signature) <> repeat Lazy
       _ -> repeat Lazy
     -- The free variables that a saturated call of a local function
@@ -1062,7 +1198,8 @@ callDemands env function values = (demands, bodyStrict)
     -- variable that the function body names.
     bodyStrict = case callee of
       ExVar name
-        | Just (arity, evaluates) <- Map.lookup name (envEvaluates env),
+        | outer == 0,
+          Just (arity, evaluates) <- Map.lookup name (envEvaluates env),
           length allValues >= arity ->
             fromMaybe evaluates (refinedEvaluates env name allValues)
       _ -> Set.empty
@@ -1119,15 +1256,15 @@ demandExpr env ty expr =
     ExCast body coercion -> do
       (body', strict) <- demandExpr env (fst <$> coercionEndpoints (envTypes env) coercion) body
       pure (ExCast body' coercion, strict)
-    ExApp {} -> demandApplication env ty (collectSpine expr)
-    ExTyApp {} -> demandApplication env ty (collectSpine expr)
+    ExApp {} -> demandApplication env 0 ty (collectSpine expr)
+    ExTyApp {} -> demandApplication env 0 ty (collectSpine expr)
     ExLet (Bind binder rhs) body -> do
       (rhs', rhsStrict) <- demandExpr env (Just (binderType binder)) rhs
       (body', bodyStrict) <- demandExpr (letEnv (extendType env binder) binder rhs rhsStrict) ty body
       let name = binderName binder
           evaluated = Set.member name bodyStrict
           strictHere = evaluated || isStrictBinder (envTypes env) binder
-          strict = (if strictHere then rhsStrict else Set.empty) <> Set.delete name bodyStrict
+          strict = (if strictHere then rhsStrict else Set.empty) <> strictAfter env [binder] rhs (Set.delete name bodyStrict)
       case ty of
         Just result
           | evaluated,
@@ -1157,11 +1294,17 @@ demandExpr env ty expr =
             | (alternative, (_, strict)) <- zip (NE.toList alternatives) (NE.toList results),
               altCon alternative `Set.notMember` excluded
             ]
-      pure (ExCase scrutinee' binder (fmap fst results), scrutineeStrict <> meets branches)
+      pure (ExCase scrutinee' binder (fmap fst results), scrutineeStrict <> strictAfter env (caseBinders binder alternatives) scrutinee (meets branches))
     ExForeignCall call tys arguments -> do
       results <- traverse (demandExpr env Nothing) arguments
       let strict = mconcat [set | ((_, set), True) <- zip results (foreignEvaluates env call tys)]
       pure (ExForeignCall call tys (map fst results), strict)
+
+-- | What the code after an effect evaluates, as 'afterEffect' finds it.
+strictAfter :: Env -> [Binder] -> Expr -> Set Name -> Set Name
+strictAfter env binders effect strict
+  | Set.null strict || not (mayThrow env binders effect) = strict
+  | otherwise = Set.empty
 
 -- | What every branch evaluates. No branch evaluates nothing.
 meets :: [Set Name] -> Set Name
@@ -1179,12 +1322,14 @@ demandAlt env result alternative = do
 -- | A call with strict arguments from the signature of its head.
 -- The pass evaluates selected arguments before the call.
 -- Each selected argument is lifted, captures a local value, and needs evaluation.
-demandApplication :: Env -> Maybe Type -> (Expr, [Either Type Expr]) -> DemandM (Expr, Set Name)
-demandApplication env ty (function, arguments) = do
-  (function', headStrict) <- demandExpr env (headType env function) function
+-- The count is the number of value arguments that the call gets outside a
+-- cast, see 'callDemands'.
+demandApplication :: Env -> Int -> Maybe Type -> (Expr, [Either Type Expr]) -> DemandM (Expr, Set Name)
+demandApplication env outer ty (function, arguments) = do
+  (function', headStrict) <- demandHead env (outer + length (rights arguments)) (headType env function) function
   let (argumentTypes, computedResult) = argumentTypesOf env (headType env function) arguments
       result = computedResult <|> ty
-      (demands, bodyStrict) = callDemands env function (rights arguments)
+      (demands, bodyStrict) = callDemands env outer function (rights arguments)
       (callee, _) = castedSpine function
   let argumentsAllowed = case envRewrites env of
         StrictLetsOnly -> False
@@ -1195,7 +1340,19 @@ demandApplication env ty (function, arguments) = do
   (arguments', strictSets, wraps) <- walkArguments env argumentsAllowed result (zip3 arguments argumentTypes (demandsByArgument arguments demands))
   let application = List.foldl' applyArgument function' arguments'
       wrapped = foldr (\(binder, scrutinee) body -> caseFromList scrutinee (Just binder) (fromMaybe (binderType binder) result) [Alt AltDefault [] [] body]) application wraps
-  pure (wrapped, headStrict <> bodyStrict <> mconcat strictSets)
+      strict = headStrict <> bodyStrict <> mconcat strictSets
+  pure (wrapped, if Set.null strict || not (stateMayThrow env (rights arguments)) then strict else Set.empty)
+
+-- | Rewrite the head of a call, as 'analyseHead' finds its facts.
+demandHead :: Env -> Int -> Maybe Type -> Expr -> DemandM (Expr, Set Name)
+demandHead env outer ty function =
+  case function of
+    ExCast body coercion -> do
+      (body', strict) <- demandHead env outer (fst <$> coercionEndpoints (envTypes env) coercion) body
+      pure (ExCast body' coercion, strict)
+    ExApp {} -> demandApplication env outer ty (collectSpine function)
+    ExTyApp {} -> demandApplication env outer ty (collectSpine function)
+    _ -> demandExpr env ty function
 
 -- | The free variables that the body of a local function evaluates in a
 -- saturated call, when an argument is a variable with excluded
