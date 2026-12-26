@@ -493,7 +493,7 @@ prepareEvalProgram sourceName program =
                           Fc.conName = constructorName,
                           Fc.conType = Fc.TyFun representation liftedRepresentation (Fc.valType declaration) resultType,
                           Fc.conRepresentation = Fc.HeapConstructor,
-                          Fc.conStrictFields = []
+                          Fc.conStrictFields = mempty
                         }
                     ]
                 }

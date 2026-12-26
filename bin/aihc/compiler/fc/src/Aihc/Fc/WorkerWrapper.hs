@@ -128,6 +128,7 @@ import Control.Monad (foldM, guard, mfilter, zipWithM)
 import Control.Monad.Trans.State.Strict (State, evalState, runState, state)
 import Data.Either (isRight, rights)
 import Data.Graph (SCC (..), stronglyConnComp)
+import Data.IntSet qualified as IntSet
 import Data.List (foldl')
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
@@ -528,9 +529,15 @@ strictFieldUses env names = go
         (function, arguments) ->
           let values = rights arguments
               taken = case function of
-                ExVar con
-                  | Just strict <- Map.lookup con (teConStrictFields env) ->
-                      Set.fromList [name | (position, value) <- zip [0 ..] values, position `elem` strict, ExVar name <- [uncast value], Set.member name names]
+                ExVar con ->
+                  let strict = MonoidMap.get con (teConStrictFields env)
+                   in Set.fromList
+                        [ name
+                        | (position, value) <- zip [0 ..] values,
+                          position `IntSet.member` strict,
+                          ExVar name <- [uncast value],
+                          Set.member name names
+                        ]
                 _ -> Set.empty
            in taken <> go function <> foldMap go values
 
@@ -1063,14 +1070,20 @@ splitFunction takesApart types self declaredType workerName demands function =
     takeStrictParameterApart env (Prepared (Unbox binder con _ fields) children) body
       | hasStrictLiftedField env con (map fst fields) =
           let names = map (binderName . preparedBinder) children
-              strict = Map.findWithDefault [] con (teConStrictFields env)
+              strict = MonoidMap.get con (teConStrictFields env)
               -- The fields that hold a value: the constructor evaluated
               -- each lifted strict field when it was built. The body does
               -- not say so where it builds a constructor from such a
               -- field again, so the worker evaluates each field that a
               -- construction takes as a lifted strict field one time, at
               -- its front. See 'buildProduct'.
-              values = Set.fromList [name | (position, (ty, _), name) <- zip3 [0 ..] fields names, position `elem` strict, isLiftedType env ty]
+              values =
+                Set.fromList
+                  [ name
+                  | (position, (ty, _), name) <- zip3 [0 ..] fields names,
+                    position `IntSet.member` strict,
+                    isLiftedType env ty
+                  ]
               apart = takeApart (binderName binder) con names body
            in foldr evaluateFirst apart (Set.toList (strictFieldUses env values apart))
     takeStrictParameterApart _ _ body = body
@@ -1083,8 +1096,13 @@ splitFunction takesApart types self declaredType workerName demands function =
         Nothing -> (\binder -> ([binder], ExVar (binderName binder), [])) . (`Binder` ty) <$> fresh "field"
         Just (Shape con arguments fields) -> do
           binders <- traverse (\(FieldShape fieldType _ _) -> (`Binder` fieldType) <$> fresh "field") fields
-          let strict = Map.findWithDefault [] con (teConStrictFields env)
-              evaluated = [binderName binder | (position, binder) <- zip [0 :: Int ..] binders, position `elem` strict, isLiftedType env (binderType binder)]
+          let strict = MonoidMap.get con (teConStrictFields env)
+              evaluated =
+                [ binderName binder
+                | (position, binder) <- zip [0 :: Int ..] binders,
+                  position `IntSet.member` strict,
+                  isLiftedType env (binderType binder)
+                ]
           pure (binders, construct con arguments (map (ExVar . binderName) binders), evaluated)
     reboxBindings _ (Prepared (Keep _) _) = []
     reboxBindings _ (Prepared (Absent _) _) = []

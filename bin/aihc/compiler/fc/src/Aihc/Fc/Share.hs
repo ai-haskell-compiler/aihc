@@ -16,6 +16,7 @@ import Aihc.Fc.Syntax
 import Control.Monad.Trans.State.Strict (State, evalState, gets, modify')
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.MonoidMap qualified as MonoidMap
 
 data ShareState = ShareState
   { shareNames :: !(Map Name (Int, Name)),
@@ -133,7 +134,7 @@ shareImports imports =
     <*> (Map.fromList <$> mapM (\(name, axiom) -> (,) <$> shareName name <*> shareAxiomDecl axiom) (Map.toList (importAxioms imports)))
     <*> shareTypeMap (importBinders imports)
     <*> (Map.fromList <$> mapM (\(name, representation) -> (,representation) <$> shareName name) (Map.toList (importConRepresentations imports)))
-    <*> (Map.fromList <$> mapM (\(name, fields) -> (,fields) <$> shareName name) (Map.toList (importConStrictFields imports)))
+    <*> (MonoidMap.fromList <$> mapM (\(name, fields) -> (,fields) <$> shareName name) (MonoidMap.toList (importConStrictFields imports)))
     <*> (Map.fromList <$> mapM (\(name, constructors) -> (,) <$> shareName name <*> mapM shareName constructors) (Map.toList (importDataCons imports)))
     <*> (Map.fromList <$> mapM (\(name, strict) -> (,strict) <$> shareName name) (Map.toList (importStrictParameters imports)))
   where

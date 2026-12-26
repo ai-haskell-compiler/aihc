@@ -105,9 +105,11 @@ import Aihc.Tc.Types
     pattern KTYPE,
   )
 import Control.Applicative ((<|>))
+import Data.IntSet qualified as IntSet
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
+import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -638,7 +640,8 @@ convertHeader convertEnv bindings source =
       Right
         headers
           { TypeOf.teConRepresentations = Map.fromList [(conName constructor, conRepresentation constructor) | conRepresentation constructor /= HeapConstructor],
-            TypeOf.teConStrictFields = Map.fromList [(conName constructor, conStrictFields constructor) | not (null (conStrictFields constructor))]
+            TypeOf.teConStrictFields =
+              MonoidMap.singleton (conName constructor) (conStrictFields constructor)
           }
     HeaderSynonym info ->
       declsEnv convertEnv =<< convertSynonym convertEnv info
@@ -910,7 +913,7 @@ convertClass env info = do
                     axiomRight = methodField
                   }
             ]
-    _ -> pure [typeDecl [ConDecl vis (classDictConName (ciTyCon info)) constructorType HeapConstructor []]]
+    _ -> pure [typeDecl [ConDecl vis (classDictConName (ciTyCon info)) constructorType HeapConstructor mempty]]
 
 convertMethodField :: ConvertEnv -> Text -> [TyVarId] -> (Text, TypeScheme) -> Either String Type
 convertMethodField env className classTyVars (_methodName, scheme) = do
@@ -1260,10 +1263,11 @@ convertConstructor env info = do
         -- The use-site wrapper forces each strict lifted leaf.
         -- The dictionaries come first. The index counts representation leaves.
         conStrictFields =
-          [ length predicates + position
-          | (position, (_, strict)) <- zip [0 ..] leaves,
-            strict
-          ]
+          IntSet.fromList
+            [ length predicates + position
+            | (position, (_, strict)) <- zip [0 ..] leaves,
+              strict
+            ]
       }
 
 constructorFun :: ConvertEnv -> [Maybe TcType] -> [Type] -> TcType -> Type -> Either String Type

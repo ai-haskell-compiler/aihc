@@ -12,6 +12,7 @@ import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf (typeHead)
 import Data.Map.Lazy (Map)
 import Data.Map.Lazy qualified as Map
+import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
 
@@ -137,7 +138,7 @@ pruneImportEntries reaches imports =
       importAxioms = kept (importAxioms imports),
       importBinders = kept (importBinders imports),
       importConRepresentations = kept (importConRepresentations imports),
-      importConStrictFields = kept (importConStrictFields imports),
+      importConStrictFields = MonoidMap.filterKeys reaches (importConStrictFields imports),
       importDataCons = kept (importDataCons imports),
       importStrictParameters = kept (importStrictParameters imports)
     }

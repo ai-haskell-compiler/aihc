@@ -40,13 +40,14 @@ import Aihc.Resolve (PackageId)
 import Data.List (foldl')
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
 
 type References = Set Name
 
 emptyImports :: Imports
-emptyImports = Imports Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty
+emptyImports = Imports Map.empty Map.empty Map.empty Map.empty Map.empty MonoidMap.empty Map.empty Map.empty
 
 -- | Convert each used name when the import closure first needs it.
 importsForProgramLookup :: PackageId -> (Name -> Either String (Maybe TypeEnv)) -> Program -> Either String Imports
@@ -318,7 +319,7 @@ importsForNames available names =
       importAxioms = Map.restrictKeys (teAxioms available) names,
       importBinders = Map.restrictKeys (teBinders available) names,
       importConRepresentations = Map.restrictKeys (teConRepresentations available) names,
-      importConStrictFields = Map.restrictKeys (teConStrictFields available) names,
+      importConStrictFields = MonoidMap.nullifyKeysNotIn names (teConStrictFields available),
       importDataCons = Map.restrictKeys (teDataCons available) names,
       importStrictParameters = Map.restrictKeys (teStrictParameters available) names
     }
@@ -332,7 +333,7 @@ restrictImports names imports =
       importAxioms = Map.restrictKeys (importAxioms imports) names,
       importBinders = Map.restrictKeys (importBinders imports) names,
       importConRepresentations = Map.restrictKeys (importConRepresentations imports) names,
-      importConStrictFields = Map.restrictKeys (importConStrictFields imports) names,
+      importConStrictFields = MonoidMap.nullifyKeysNotIn names (importConStrictFields imports),
       importDataCons = Map.restrictKeys (importDataCons imports) names,
       importStrictParameters = Map.restrictKeys (importStrictParameters imports) names
     }
@@ -346,7 +347,7 @@ importedNames imports =
       Map.keysSet (importAxioms imports),
       Map.keysSet (importBinders imports),
       Map.keysSet (importConRepresentations imports),
-      Map.keysSet (importConStrictFields imports),
+      MonoidMap.nonNullKeys (importConStrictFields imports),
       Map.keysSet (importDataCons imports),
       Map.keysSet (importStrictParameters imports)
     ]
@@ -359,7 +360,7 @@ mergeImports preferred fallback =
       importAxioms = Map.union (importAxioms preferred) (importAxioms fallback),
       importBinders = Map.union (importBinders preferred) (importBinders fallback),
       importConRepresentations = Map.union (importConRepresentations preferred) (importConRepresentations fallback),
-      importConStrictFields = Map.union (importConStrictFields preferred) (importConStrictFields fallback),
+      importConStrictFields = importConStrictFields preferred <> importConStrictFields fallback,
       importDataCons = Map.union (importDataCons preferred) (importDataCons fallback),
       importStrictParameters = Map.union (importStrictParameters preferred) (importStrictParameters fallback)
     }
@@ -692,7 +693,7 @@ pruneImports program = program {programImports = imports'}
           importAxioms = Map.filterWithKey (keepAxiom used) (importAxioms imports),
           importBinders = Map.filterWithKey (\name _ -> Set.member name used) (importBinders imports),
           importConRepresentations = Map.restrictKeys (importConRepresentations imports) used,
-          importConStrictFields = Map.restrictKeys (importConStrictFields imports) used,
+          importConStrictFields = MonoidMap.nullifyKeysNotIn used (importConStrictFields imports),
           importDataCons = Map.restrictKeys (importDataCons imports) used,
           importStrictParameters = Map.restrictKeys (importStrictParameters imports) used
         }

@@ -10,8 +10,9 @@ import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf (TypeEnv (..))
 import Aihc.Fc.Views (collectSpine, functionArity, isConstructorName)
 import Data.Either (rights)
+import Data.IntSet qualified as IntSet
 import Data.List.NonEmpty qualified as NE
-import Data.Map.Strict qualified as Map
+import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
 
@@ -69,13 +70,13 @@ strictFieldNames env selected = go Set.empty
           let (headExpr, arguments) = collectSpine expr
               values = rights arguments
               strict = case headExpr of
-                ExVar name | isConstructorName name -> Map.findWithDefault [] name (teConStrictFields env)
-                _ -> []
+                ExVar name | isConstructorName name -> MonoidMap.get name (teConStrictFields env)
+                _ -> mempty
               fields =
                 Set.fromList
                   [ name
                   | (position, argument) <- zip [0 :: Int ..] values,
-                    position `elem` strict,
+                    position `IntSet.member` strict,
                     Just name <- [variable argument],
                     selected name,
                     Set.notMember name evaluated,

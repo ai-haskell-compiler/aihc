@@ -25,11 +25,13 @@ import Control.Applicative ((<|>))
 import Control.Monad (foldM, forM, forM_, mfilter, unless, when, zipWithM)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT, get, gets, mapStateT, modify', put, runStateT)
+import Data.IntSet qualified as IntSet
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
+import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -1381,9 +1383,9 @@ lowerCallArguments env hint = go []
 -- field is strict.
 strictOperands :: LowerEnv -> Fc.Name -> [Fc.Expr] -> [(Bool, Fc.Expr)]
 strictOperands env name arguments =
-  [(position `elem` strict, argument) | (position, argument) <- zip [0 :: Int ..] arguments]
+  [(position `IntSet.member` strict, argument) | (position, argument) <- zip [0 :: Int ..] arguments]
   where
-    strict = Map.findWithDefault [] name (TypeOf.teConStrictFields (lowerTypes env))
+    strict = MonoidMap.get name (TypeOf.teConStrictFields (lowerTypes env))
 
 -- | The operand of a lifted strict field of a constructor, or 'Nothing' for
 -- an operand that is not lifted.
@@ -1425,7 +1427,7 @@ strictOperand env expression = do
 -- of a function that evaluates those arguments and builds the node.
 constructorNodeTag :: LowerEnv -> Fc.Name -> Int -> Int -> LowerM GrinNodeTag
 constructorNodeTag env name arity supplied
-  | supplied >= arity || not (any (>= supplied) strict) = pure (GrinConstructor tag (arity - supplied))
+  | supplied >= arity || isNothing (IntSet.lookupGE supplied strict) = pure (GrinConstructor tag (arity - supplied))
   | otherwise = do
       constructorType <- lookupNameType env name
       let (typeBinders, monotype) = splitForAlls constructorType
@@ -1433,7 +1435,7 @@ constructorNodeTag env name arity supplied
       fieldTypes <- liftEither (constructorArgumentTypes monotype)
       layouts <- mapM (liftEither . runtimeComponents constructorEnv) fieldTypes
       let isStrictLifted position layout =
-            position >= supplied && position `elem` strict && not (null layout) && all isLiftedRuntimeRep layout
+            position >= supplied && position `IntSet.member` strict && not (null layout) && all isLiftedRuntimeRep layout
       if length layouts /= arity || not (or (zipWith isStrictLifted [0 ..] layouts))
         then pure (GrinConstructor tag (arity - supplied))
         else do
@@ -1453,7 +1455,7 @@ constructorNodeTag env name arity supplied
           pure (GrinClosure entry (drop supplied layouts))
   where
     tag = constructorTag name
-    strict = Map.findWithDefault [] name (TypeOf.teConStrictFields (lowerTypes env))
+    strict = MonoidMap.get name (TypeOf.teConStrictFields (lowerTypes env))
 
 -- | Whether a node with this tag is a value in weak-head normal form.
 isValueNodeTag :: GrinNodeTag -> Bool
@@ -2157,9 +2159,14 @@ settledCallParameters env declarations candidates = loop (Map.map snd candidates
       let names = map Fc.binderName (Fc.altBinders alternative)
           strict = case Fc.altCon alternative of
             Fc.AltData name
-              | not (isUnboxedConstructor env name) -> Map.findWithDefault [] name (TypeOf.teConStrictFields (lowerTypes env))
-            _ -> []
-          values = [name | (position, name) <- zip [0 :: Int ..] names, position `elem` strict] <> maybe [] (pure . Fc.binderName) binder
+              | not (isUnboxedConstructor env name) -> MonoidMap.get name (TypeOf.teConStrictFields (lowerTypes env))
+            _ -> mempty
+          values =
+            [ name
+            | (position, name) <- zip [0 :: Int ..] names,
+              position `IntSet.member` strict
+            ]
+              <> maybe [] (pure . Fc.binderName) binder
        in foldr Set.insert (foldr Set.delete settled names) values
     isSettled settled argument =
       case stripValueWrappers argument of
@@ -2395,12 +2402,12 @@ lowerAlt env alternative = do
       -- 'strictOperand'.
       strict = case Fc.altCon alternative of
         Fc.AltData name
-          | not (isUnboxedConstructor env name) -> Map.findWithDefault [] name (TypeOf.teConStrictFields (lowerTypes env))
-        _ -> []
+          | not (isUnboxedConstructor env name) -> MonoidMap.get name (TypeOf.teConStrictFields (lowerTypes env))
+        _ -> mempty
       strictVars =
         [ variable
         | (position, [variable]) <- zip [0 :: Int ..] binderGroups,
-          position `elem` strict,
+          position `IntSet.member` strict,
           isLiftedRuntimeRep (grinVarRuntimeRep variable)
         ]
       bodyEnv = boundEnv {lowerValueVars = foldr Set.insert (lowerValueVars boundEnv) strictVars}

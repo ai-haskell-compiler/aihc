@@ -118,6 +118,7 @@ import Control.Monad (guard)
 import Control.Monad.Trans.State.Strict (State, modify', runState, state)
 import Data.Either (rights)
 import Data.Graph (SCC (..), stronglyConnComp)
+import Data.IntSet qualified as IntSet
 import Data.List (foldl')
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
@@ -669,7 +670,13 @@ productConstructor env ty = do
 -- that is built again from such fields must evaluate them first.
 hasStrictLiftedField :: TypeEnv -> Name -> [Type] -> Bool
 hasStrictLiftedField env con fields =
-  any (\position -> any (isLiftedType env) (take 1 (drop position fields))) (Map.findWithDefault [] con (teConStrictFields env))
+  or
+    [ isLiftedType env field
+    | (position, field) <- zip [0 ..] fields,
+      position `IntSet.member` strict
+    ]
+  where
+    strict = MonoidMap.get con (teConStrictFields env)
 
 -- | The most parameters that a worker can have when it takes the fields of
 -- a constructor with a lifted strict field. Such a value often goes on to
@@ -686,9 +693,16 @@ maxStrictWorkerArguments = 10
 -- evaluation only finds a value.
 buildProduct :: TypeEnv -> Name -> [Type] -> [(Type, Expr)] -> Expr
 buildProduct env con arguments fields =
-  foldr evaluate application [name | (position, (ty, ExVar name)) <- zip [0 ..] fields, position `elem` strict, isLiftedType env ty]
+  foldr
+    evaluate
+    application
+    [ name
+    | (position, (ty, ExVar name)) <- zip [0 ..] fields,
+      position `IntSet.member` strict,
+      isLiftedType env ty
+    ]
   where
-    strict = Map.findWithDefault [] con (teConStrictFields env)
+    strict = MonoidMap.get con (teConStrictFields env)
     application = List.foldl' ExApp (List.foldl' ExTyApp (ExVar con) arguments) (map snd fields)
     evaluate name inner = ExCase (ExVar name) Nothing (Alt AltDefault [] [] inner NE.:| [])
 
