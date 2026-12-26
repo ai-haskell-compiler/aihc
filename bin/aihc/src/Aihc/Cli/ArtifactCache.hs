@@ -11,11 +11,11 @@ module Aihc.Cli.ArtifactCache
   )
 where
 
+import Aihc.Cli.Sha256 qualified as SHA256
 import Control.Concurrent.Async (concurrently)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
 import Control.Exception (IOException, evaluate, try)
 import Control.Monad (forM)
-import Crypto.Hash.SHA256 qualified as SHA256
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.ByteString.Lazy qualified as BL

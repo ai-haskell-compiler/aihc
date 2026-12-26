@@ -302,6 +302,7 @@ library
     Aihc.Cli.RunStamp
     Aihc.Cli.SecondTry
     Aihc.Cli.Splice
+    Aihc.Cli.Sha256
     Aihc.Cli.StageReport
     Aihc.Cli.Store
     Aihc.Cli.TaskGraph
@@ -440,6 +441,7 @@ library
   c-sources:
     cbits/aihc_clone.c
     cbits/aihc_cpu_time.c
+    cbits/aihc_sha256.c
 
   hs-source-dirs:
     src

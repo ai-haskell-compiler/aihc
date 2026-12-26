@@ -26,6 +26,7 @@ import Aihc.Cli.Repl (ReplStreams (..), replSession)
 import Aihc.Cli.Run (runExecutable)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact, encodeResolveArtifact)
 import Aihc.Cli.SecondTry (RequestFailure (..), SecondTries (..), newSecondTries, requestOutcome, secondTryLimit, withSecondTry)
+import Aihc.Cli.Sha256 qualified as SHA256
 import Aihc.Cli.Splice (withNativeSplices, withSandboxedSplices, withSplices)
 import Aihc.Cli.Test (TestSuiteResult (..), buildTests, buildTestsWith, renderTestSummary, runTestSuites)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
@@ -54,6 +55,7 @@ import Control.Concurrent.Async (async, cancel, waitCatch)
 import Control.Exception (IOException, SomeException, bracket, displayException, try)
 import Control.Monad (foldM, forM, forM_, void, when, (>=>))
 import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BS8
 import Data.ByteString.Lazy qualified as BL
 import Data.Char (isDigit, isSpace)
 import Data.Functor ((<&>))
@@ -65,6 +67,7 @@ import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.Time (UTCTime (..), fromGregorian)
+import Numeric (showHex)
 import System.Directory
   ( canonicalizePath,
     createDirectory,
@@ -315,6 +318,7 @@ tests =
                      [ testCase "a cancelled memo owner gives no result to the tasks that wait" test_memoCancelledOwner,
                        testCase "the timeline has no more rows than slots" test_timelineSlotRows,
                        testCase "a task with a critical chain goes first" test_criticalChainFirst,
+                       testCase "gives the SHA-256 digest of a string in chunks" test_sha256Chunks,
                        testCase "a task with a short chain keeps its place" test_shortChainKeepsPlace
                      ],
                    testGroup
@@ -6076,10 +6080,18 @@ test_memoCancelledOwner = do
 test_timelineSlotRows :: Assertion
 test_timelineSlotRows = do
   slots <- newWorkerSlots 2
-  let task number = Task (TaskId number) TaskParse number Set.empty 0 (threadDelay 200)
+  let task number = Task (TaskId number) TaskParse number Set.empty 0 (Nothing <$ threadDelay 200)
   timings <- runTaskGraphWithSlots noTaskObserver slots 16 (`addTasks` map task [1 .. 64])
   let rows = [line | line <- lines (renderTaskTimeline False [] timings), " |" `isInfixOf` line]
   assertEqual "the rows of the timeline" 2 (length rows)
+
+-- | The long message of FIPS 180-4, in chunks that do not end with a block.
+-- A wrong digest gives no error in a build, but each cache key changes.
+test_sha256Chunks :: Assertion
+test_sha256Chunks = do
+  let message = BL.fromChunks (replicate 200 (BS8.replicate 4999 'a') <> [BS8.replicate 200 'a'])
+      digest = concatMap (\byte -> (if byte < 16 then "0" else "") <> showHex byte "") (BS.unpack (SHA256.hashlazy message))
+  assertEqual "the digest" "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0" digest
 
 -- | Task 2 is ready when task 0 adds task 3 above it. The chain of task 2
 -- is then longer than task 1, and most of the remaining time.
@@ -6108,6 +6120,6 @@ startOrder graphTasks = do
   slots <- newWorkerSlots 1
   started <- newIORef []
   let task number kind dependencies cost action =
-        Task (TaskId number) kind number (Set.fromList (map TaskId dependencies)) cost (modifyIORef' started (number :) >> action)
+        Task (TaskId number) kind number (Set.fromList (map TaskId dependencies)) cost (Nothing <$ (modifyIORef' started (number :) >> action))
   _ <- runTaskGraphWithSlots noTaskObserver slots 0 (\graph -> addTasks graph (graphTasks task graph))
   reverse <$> readIORef started
