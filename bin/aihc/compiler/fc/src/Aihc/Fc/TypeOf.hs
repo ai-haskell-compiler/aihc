@@ -1836,7 +1836,9 @@ injectiveParts env left right
     argumentParts leftArgument rightArgument
       | leftArgument == rightArgument = []
       | isOpen leftArgument || isOpen rightArgument = [(leftArgument, rightArgument)]
-      | otherwise = injectiveParts env leftArgument rightArgument
+      -- The arguments @f n@ and @f m@ have a variable at the head. The caller
+      -- splits their equality with 'applicationEqualities'.
+      | otherwise = fromMaybe [(leftArgument, rightArgument)] (parts leftArgument rightArgument)
     isOpen ty =
       case ty of
         TyVar {} -> True
