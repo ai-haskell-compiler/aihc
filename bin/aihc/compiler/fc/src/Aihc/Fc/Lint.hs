@@ -163,7 +163,7 @@ checkStrictField :: TypeEnv -> Expr -> Type -> Expr -> Either LintError ()
 checkStrictField env function expected argument =
   case applicationHead function of
     ExVar name
-      | Just strict <- Map.lookup name (teConStrictFields env),
+      | let strict = Map.findWithDefault [] name (teConStrictFields env),
         let position = valueArgumentCount function,
         position `elem` strict,
         isLiftedType env expected,

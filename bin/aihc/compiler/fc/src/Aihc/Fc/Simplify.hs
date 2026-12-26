@@ -6403,9 +6403,9 @@ strictFieldVariables env = go
               values = rights args
               direct =
                 case function of
-                  ExVar con
-                    | Just strict@(_ : _) <- Map.lookup con (teConStrictFields env) ->
-                        Set.fromList
+                  ExVar con ->
+                    let strict = Map.findWithDefault [] con (teConStrictFields env)
+                     in Set.fromList
                           [ name
                           | (position, value) <- zip [0 ..] values,
                             position `elem` strict,
