@@ -311,6 +311,10 @@ when no instruction between them can write the location: a store writes its
 own region, and a store without a region, a call, a fence, or an atomic
 access writes all of them. A load moves to the only branch that reads its
 value, when no such write is between the two places.
+The native backends replace a signed 64-bit division or remainder by a
+constant of 2 or more. A power of two gives a shift. Another constant gives
+the high half of a multiplication. A remainder uses the quotient of an
+earlier division of the same block with the same operands.
 `loadModule` reads, parses, and expands a file in one step, and
 `loadModuleWithIncludes` also reports the files it read, which a caller that
 fingerprints its inputs needs.
