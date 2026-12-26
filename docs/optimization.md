@@ -38,6 +38,13 @@ A dictionary of an instance with a type variable, such as `Monad (ST s)`, is als
 A method that the class default gives is an application of the default method.
 The interface copies such an application, because the copy does no more work than the call.
 
+A public `INLINE` value is offered also when its body is not a lambda.
+An example is `get = Parser $ \env i s -> OK# (I# s) i s` in a parser library.
+The consumer simplifies the body, and the body becomes a function under a newtype.
+The inliner copies the value only then.
+If the body does not become a function, each site keeps the name of the value.
+Thus, the work of the value stays shared.
+
 An offered body can reach a private value that a consumer cannot copy.
 Examples are a `NOINLINE` helper and an `INLINE` method that is larger than the body limit.
 The module makes such a value public before its passes, and a consumer calls it.
@@ -1075,6 +1082,14 @@ and each copy of `==` inside a copy of another `INLINE` value went free as
 well. The growing inliner made that program six times larger, and the
 compile ran out of memory at two gigabytes.
 
+A callee with a local loop keeps its call when the site does not make the
+loop better (`Aihc.Fc.Simplify.keepsLoop`). The copy of such a loop is a
+second loop of the same size. The rule does not apply to an `INLINE` value.
+Its pragma asks for the copy, and the limits of the policy still bound the
+copy. The parser of `aihc-parser` has an `INLINE` search for the next visible
+token that returns a `Maybe`. With the copy, the parser takes the result
+apart without the `Maybe` and without a call.
+
 ### Local functions
 
 A lifted, non-recursive local lambda that scrutinises a parameter is a
@@ -1570,6 +1585,14 @@ Nested closures also capture those values, rather than a recursive function clos
 Mutually recursive functions share the same capture list.
 Functions with partial applications retain their original environments.
 This restriction avoids extra argument transfers and larger partial applications.
+
+A recursive group that captures eight variables or more keeps them in one environment node.
+The code before the loop stores the node one time.
+Each function of the group takes the pointer of the node and fetches the variables at its start.
+A continuation frame in the loop then holds the pointer in place of the variables.
+A local function in the loop that needs many of the variables also takes the pointer.
+A smaller group keeps its variables as parameters, because they fit in registers.
+The main loop of the `aihc-parser` lexer captures more than ten variables.
 
 The points-to rewrite also exposes known partial applications as closure nodes.
 The GRIN simplifier can remove these nodes when later operations use only their fields.
