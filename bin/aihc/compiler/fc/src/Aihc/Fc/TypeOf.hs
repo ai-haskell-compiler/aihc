@@ -1744,7 +1744,15 @@ refineKind env ty
     rules = Map.fromListWith preferConstructor (definitions <> joined [] definitions)
     substitution = Map.fromList [(name, other) | (TyVar name, other) <- Map.toList rules]
     -- The rules for the variables also rewrite the left side of a family.
-    families = Map.fromListWith preferConstructor [(rewriteVariables family, other) | (family, other) <- Map.toList rules, isFamily family]
+    families = closeKeys (Map.size rules) (Map.fromListWith preferConstructor [(rewriteVariables family, other) | (family, other) <- Map.toList rules, isFamily family])
+    -- The rules for the families also rewrite the arguments of the left
+    -- side of another family. The rule for the left side as it was stays.
+    closeKeys :: Int -> Map Type Type -> Map Type Type
+    closeKeys fuel known
+      | fuel <= 0 || Map.keysSet next == Map.keysSet known = known
+      | otherwise = closeKeys (fuel - 1) next
+      where
+        next = Map.unionWith preferConstructor known (Map.fromListWith preferConstructor [(rewritten, other) | (family, other) <- Map.toList known, let rewritten = replaceParts known family, rewritten /= family])
     rewriteVariables = repeated (Map.size substitution + 1) (substTypes substitution)
     definitions = concatMap definition (localEqualities env)
     definition (left, right) =
@@ -1791,15 +1799,17 @@ refineKind env ty
         next = step current
     -- A binder can have the name of a variable in a left side, so the
     -- rewrite does not go below a binder.
-    replaceFamilies current
-      | Map.null families = current
-      | Just other <- Map.lookup current families = other
-      | otherwise =
-          case current of
-            TyApp function argument -> TyApp (replaceFamilies function) (replaceFamilies argument)
-            TyFun r1 r2 argument result -> TyFun (replaceFamilies r1) (replaceFamilies r2) (replaceFamilies argument) (replaceFamilies result)
-            TyEq left right -> TyEq (replaceFamilies left) (replaceFamilies right)
-            _ -> current
+    replaceFamilies = replaceWith families
+    replaceWith known current
+      | Map.null known = current
+      | Just other <- Map.lookup current known = other
+      | otherwise = replaceParts known current
+    replaceParts known current =
+      case current of
+        TyApp function argument -> TyApp (replaceWith known function) (replaceWith known argument)
+        TyFun r1 r2 argument result -> TyFun (replaceWith known r1) (replaceWith known r2) (replaceWith known argument) (replaceWith known result)
+        TyEq left right -> TyEq (replaceWith known left) (replaceWith known right)
+        _ -> current
 
 -- | The equalities of the parts of two equal applications of one injective
 -- type constructor. Two other types give no equality.

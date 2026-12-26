@@ -1,0 +1,57 @@
+extensions: [ConstraintKinds, DataKinds, FlexibleContexts, FlexibleInstances, GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies, UndecidableInstances]
+modules:
+  - |
+    {-# LANGUAGE ConstraintKinds, DataKinds, FlexibleContexts, FlexibleInstances, GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies, UndecidableInstances #-}
+    module Lib where
+    import GHC.Types (Constraint, Type)
+    data P (a :: k) = P
+    class R (a :: k) where
+      r :: P a -> Int
+    instance {-# OVERLAPPABLE #-} R (a :: k) where
+      r _ = 100
+    instance R (a :: Type) where
+      r _ = 1
+    instance R (a :: Bool) where
+      r _ = 2
+    type H :: Type -> Type
+    type family H x
+    data W (a :: k) = W
+    class S a where
+      s :: a -> Int
+    instance {-# OVERLAPPABLE #-} S a where
+      s _ = 200
+    instance R a => S (W (a :: Type)) where
+      s w = r (inner w)
+    inner :: W a -> P a
+    inner _ = P
+    class R a => Q (a :: k) where
+      q :: P a -> Int
+    instance {-# OVERLAPPABLE #-} Q (a :: k) where
+      q _ = 300
+    instance Q (a :: Type) where
+      q p = r p
+    direct :: forall a (b :: H a). (H a ~ Type) => P a -> P b -> Int
+    direct _ p = r p
+    chain :: forall k a (b :: k). (k ~ H a, H a ~ Type) => P a -> P b -> Int
+    chain _ p = r p
+    nested :: forall a (b :: H a). (H a ~ Type) => P a -> W b -> Int
+    nested _ w = s w
+    super :: forall a (b :: H a). (H a ~ Type) => P a -> P b -> Int
+    super _ p = q p
+  - |
+    {-# LANGUAGE ConstraintKinds, DataKinds, FlexibleContexts, FlexibleInstances, GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies, UndecidableInstances #-}
+    module Test where
+    import GHC.Types (Type)
+    import Lib
+    type instance H Int = Type
+    data Results = Results Int Int Int Int
+    result :: Results
+    result = Results (direct i p) (chain i p) (nested i W) (super i p)
+    i :: P Int
+    i = P
+    p :: P Char
+    p = P
+expression: result
+output: "Results (I# 1) (I# 1) (I# 1) (I# 1)"
+status: pass
+reason: The kind of b is equal to Type only by a given for a type family without equations in this module. The instance for Type is the one for b, directly, through a kind variable, in a nested instance, and with a superclass.
