@@ -267,7 +267,9 @@ cold slow(%slow_value: ptr):
 }
 
 ; The slow path of @aihc_lir_eval. It does each case, because the state of
-; the object can change between the two functions.
+; the object can change between the two functions. A program that enumerates
+; its thunks calls only this function, and only for a claimed thunk, an
+; interrupted evaluation, a safepoint, or a full stack chunk.
 ;
 ; A blackhole requires a heap reservation. A thunk pushes its update frame
 ; on the stack of the thread. The push fits in the current chunk when the
@@ -284,7 +286,7 @@ cold slow(%slow_value: ptr):
 ; evaluation with no reservation of its own, so this check is the one that
 ; collects after that charge. The value and the continuation are then the
 ; only roots, because the continuation frame holds every other live value.
-func @aihc_lir_eval_slow(%hp: ptr, %sp: ptr, %base: ptr, %value: ptr, %continuation: ptr) {
+export func @aihc_lir_eval_slow(%hp: ptr, %sp: ptr, %base: ptr, %value: ptr, %continuation: ptr) {
 entry:
   %roots = stack.alloc 16 align 8
   %hp_limit = call @aihc_heap_limit(%base)

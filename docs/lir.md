@@ -975,7 +975,8 @@ The lowering keeps the control model of CPS-GRIN:
   not compare the chunk of the frame with the stack limit. When the object
   is a thunk that no thread claimed, and the update frame fits in the chunk,
   the helper pushes the update frame and enters the thunk. Each other case
-  goes to `aihc_lir_eval_slow`. When `%hp` is above the heap limit, a value
+  goes to `aihc_lir_eval_slow`. A program that enumerates its thunks calls
+  only `aihc_lir_eval_slow`. When `%hp` is above the heap limit, a value
   and a thunk also go there, so each path is a safepoint.
 - A continue helper enters a frame: the frame becomes `%sp`. That pops the
   frame and every frame above it. When the end of the chunk of the frame

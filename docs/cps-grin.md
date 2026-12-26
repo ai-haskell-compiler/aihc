@@ -141,6 +141,16 @@ $apply f a = case f of
 ```
 
 The CPS transformation makes the functions of the evaluations, and one function for all thunks.
+The default alternative of such a function is for an object that is not one of its thunks.
+It returns the value of an evaluated thunk or of an indirection.
+Generated code does not call `aihc_lir_eval`.
+It calls `aihc_lir_eval_slow` only for these cases:
+
+- A different thread evaluates the thunk.
+- An exception interrupted the evaluation of the thunk.
+- The thread must stop at a safepoint.
+- The frame does not fit in the stack chunk.
+
 It also makes one function for each layout of the last argument group of a closure.
 The runtime calls these functions when it enters an object.
 

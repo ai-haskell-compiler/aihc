@@ -643,6 +643,10 @@ data LowerEnv = LowerEnv
 -- | Shared functions that lowered code tail-calls.
 data Helper
   = HelperEval
+  | -- | The runtime takes an object that the code of an enumeration cannot
+    -- finish: a claimed thunk, an interrupted evaluation, or any object when
+    -- the thread must stop or its stack chunk is full.
+    HelperEvalSlow
   | -- | Evaluation without an update frame, for a single-entry thunk.
     HelperEvalSingleEntry
   | -- | The update of a thunk with a value, for the continuation of its
@@ -693,6 +697,7 @@ helperSymbol :: Helper -> Symbol
 helperSymbol helper =
   Symbol $ case helper of
     HelperEval -> "aihc_lir_eval"
+    HelperEvalSlow -> "aihc_lir_eval_slow"
     HelperEvalSingleEntry -> "aihc_lir_eval_single_entry"
     HelperCpsUpdate -> "aihc_lir_cps_update"
     HelperResume -> "aihc_lir_resume"
@@ -1580,6 +1585,7 @@ requireHelper helper = do
 helperSignature :: Helper -> Signature
 helperSignature helper = case helper of
   HelperEval -> running [Ptr, Ptr]
+  HelperEvalSlow -> running [Ptr, Ptr]
   HelperEvalSingleEntry -> running [Ptr, Ptr]
   HelperCpsUpdate -> running [Ptr, Ptr, Ptr]
   HelperResume -> signature [Ptr, Ptr] []
@@ -3166,6 +3172,55 @@ evalWith helper value continuation = do
   running <- runningArguments
   terminate (TailCall eval (running <> [value, continuation]))
 
+-- | Give a pointer with a tag, which is a value, to a continuation. Another
+-- pointer goes to the block with the given label.
+continueTagged :: Operand -> Operand -> Label -> LowerM ()
+continueTagged value continuation otherLabel = do
+  valueLabel <- freshLabel "eval_value"
+  tag <- loadPointerTag value
+  tagged <- emitValue "tagged" I1 (Compare Ne I64 (typedOperand tag) (OperandLiteral (LitInt 0)))
+  terminate (Branch (typedOperand tagged) (Target valueLabel []) (Target otherLabel []))
+  beginBlock valueLabel []
+  branchWith (continueTransfer continuation [Typed value Ptr])
+
+-- | The end of an evaluation of an object that is not a thunk of the
+-- program. An evaluated thunk and an indirection give their value, and a
+-- constructor that replaced a thunk gets its tag. The states of a thunk and
+-- the fence are as in 'compileIfWhnfWith'. Each other object goes to the
+-- runtime: the evaluation must wait for the owner of a claimed thunk, or
+-- continue an interrupted evaluation.
+compileEvaluated :: Operand -> Operand -> LowerM ()
+compileEvaluated value continuation = do
+  objectLabel <- freshLabel "eval_object"
+  followLabel <- freshLabel "eval_follow"
+  plainLabel <- freshLabel "eval_plain"
+  retagLabel <- freshLabel "eval_retag"
+  otherLabel <- freshLabel "eval_other"
+  continueTagged value continuation objectLabel
+  beginBlock objectLabel []
+  headerWord <- loadSlotDependent HeapRegion "header_word" I64 value 0
+  header <- emitValue "header" Ptr (PtrFromInt (typedOperand headerWord))
+  needsEval <- loadInfoByte "needs_eval" (typedOperand header) infoNeedsEvalByte
+  follows <- emitValue "follows" I1 (Compare Eq I64 (typedOperand needsEval) (OperandLiteral (LitInt needsEvalFollow)))
+  terminate (Branch (typedOperand follows) (Target followLabel []) (Target plainLabel []))
+  beginBlock followLabel []
+  emit [] (Fence Acquire)
+  word <- loadSlotDependent HeapRegion "word" Ptr value 8
+  continueTagged (typedOperand word) continuation otherLabel
+  beginBlock plainLabel []
+  -- The header of a claimed thunk has a tag bit, and it does not give the
+  -- word of a constructor. See 'infoConstructorIndexField'.
+  tagWord <- loadInfoTagWord (typedOperand header)
+  isPlain <- infoTagWordIsConstructor (typedOperand tagWord)
+  isValue <- emitValue "value" I1 (Compare Eq I64 (typedOperand needsEval) (OperandLiteral (LitInt 0)))
+  plain <- emitValue "plain" I1 (Binary And I1 (typedOperand isPlain) (typedOperand isValue))
+  terminate (Branch (typedOperand plain) (Target retagLabel []) (Target otherLabel []))
+  beginBlock retagLabel []
+  retagged <- tagFromInfoTagWord value (typedOperand tagWord)
+  branchWith (continueTransfer continuation [Typed retagged Ptr])
+  beginColdBlock otherLabel []
+  evalWith HelperEvalSlow value continuation
+
 -- | The function that enters the closures of the program that need one more
 -- argument group of the given shape. See 'Enumeration'.
 enumeratedEntry :: LowerEnv -> ApplyShape -> Maybe FunctionName
@@ -3228,22 +3283,26 @@ compileExpr ctx env expression =
       valueOperand <- pointerValue ctx env value
       continuationOperand <- pointerValue ctx env continuation
       case update of
-        EvalUpdate -> evalWith HelperEval valueOperand continuationOperand
+        -- With an enumeration, only the default alternative of a function
+        -- that enters thunks has this mode.
+        EvalUpdate
+          | isJust (envEnumeration (ctxEnv ctx)) -> compileEvaluated valueOperand continuationOperand
+          | otherwise -> evalWith HelperEval valueOperand continuationOperand
         EvalSingleEntry -> evalWith HelperEvalSingleEntry valueOperand continuationOperand
-        -- A value and a thread that must stop go to the runtime.
         EvalEnter entry -> do
           enter <- functionTarget (ctxEnv ctx) entry
           context <- currentContext
-          tag <- loadPointerTag valueOperand
-          untagged <- emitValue "untagged" I1 (Compare Eq I64 (typedOperand tag) (OperandLiteral (LitInt 0)))
-          heapLimit <- loadHeapLimit context
-          heapFits <- emitValue "heap_fits" I1 (Compare LeU Ptr (contextHeap context) heapLimit)
-          enters <- emitValue "enters" I1 (Binary And I1 (typedOperand untagged) (typedOperand heapFits))
+          objectLabel <- freshLabel "eval_object"
           enterLabel <- freshLabel "eval_enter"
           otherLabel <- freshLabel "eval_other"
-          terminate (Branch (typedOperand enters) (Target enterLabel []) (Target otherLabel []))
+          continueTagged valueOperand continuationOperand objectLabel
+          beginBlock objectLabel []
+          -- The evaluation is a safepoint.
+          heapLimit <- loadHeapLimit context
+          heapFits <- emitValue "heap_fits" I1 (Compare LeU Ptr (contextHeap context) heapLimit)
+          terminate (Branch (typedOperand heapFits) (Target enterLabel []) (Target otherLabel []))
           beginColdBlock otherLabel []
-          evalWith HelperEval valueOperand continuationOperand
+          evalWith HelperEvalSlow valueOperand continuationOperand
           beginBlock enterLabel []
           terminate (TailCall enter (contextOperands context <> inParameterOrder (ctxEnv ctx) entry [valueOperand, continuationOperand]))
     GrinCall _ name arguments -> do
@@ -7582,7 +7641,7 @@ generateHelper env helper =
       info <- fresh "info"
       fields <- forM shape $ \ty -> (,ty) <$> fresh "field"
       beginBlock (Label "entry") []
-      pushEval HelperEval context value info fields
+      pushEval HelperEvalSlow context value info fields
       finishFunction symbol linkage (contextParameters <> [(value, Ptr), (info, Ptr)] <> fields) [] AihcConvention
     -- See 'compileForce'.
     HelperForce update shape -> do
