@@ -90,10 +90,8 @@ instance Semigroup Summary where
         localTotal = localTotal left + localTotal right,
         alternativesUsed = alternativesUsed left + alternativesUsed right,
         alternativesTotal = alternativesTotal left + alternativesTotal right,
-        booleans = Map.unionWith add4 (booleans left) (booleans right)
+        booleans = Map.unionWith (<>) (booleans left) (booleans right)
       }
-    where
-      add4 (a, b, c, d) (e, f, g, h) = (a + e, b + f, c + g, d + h)
 
 instance Monoid Summary where
   mempty = Summary 0 0 0 0 0 0 0 0 Map.empty
@@ -168,7 +166,7 @@ summarize module' =
       localTotal = Sum (length [() | (CoverageBox {boxLabel = LocalBox _}, _) <- entries]),
       alternativesUsed = used [() | (CoverageBox {boxLabel = ExpBox True}, count) <- entries, count > 0],
       alternativesTotal = Sum (length [() | (CoverageBox {boxLabel = ExpBox True}, _) <- entries]),
-      booleans = Map.fromListWith add [(kind, classify result) | ((kind, _), result) <- Map.toList tests]
+      booleans = Map.fromListWith (<>) [(kind, classify result) | ((kind, _), result) <- Map.toList tests]
     }
   where
     entries = coverageEntries module'
@@ -187,7 +185,6 @@ summarize module' =
         (True, False) -> (0, 1, 0, 0)
         (False, True) -> (0, 0, 1, 0)
         (False, False) -> (0, 0, 0, 1)
-    add (a, b, c, d) (e, f, g, h) = (a + e, b + f, c + g, d + h)
 
 -- | The text of a summary, in the form of @hpc report@.
 renderSummary :: Summary -> String
