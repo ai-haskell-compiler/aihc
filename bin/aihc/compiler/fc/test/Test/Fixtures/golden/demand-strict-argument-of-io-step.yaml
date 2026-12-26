@@ -1,0 +1,85 @@
+---
+extensions:
+- MagicHash
+- UnboxedTuples
+modules:
+- |
+  module Test (loop) where
+
+  import GHC.Prim ((+#), (-#))
+  import GHC.Types (IO (..), Int (..))
+
+  add :: Int -> Int -> Int
+  add x y = case x of
+    I# a -> case y of
+      I# b -> I# (a +# b)
+
+  -- Each step is a call of the loop under the cast of IO, and the state
+  -- token is outside the cast. The call is saturated, so the loop is
+  -- strict in the accumulator.
+  loop :: Int -> Int -> IO Int
+  loop n acc = IO (\s -> case n of
+    I# 0# -> case acc of
+      I# a -> (# s, I# (a +# 1#) #)
+    I# k -> case loop (I# (k -# 1#)) (add acc n) of
+      IO step -> step s)
+passes:
+- demand
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    +# = 2.v+# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#);
+    -# = 2.v-# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    3.tIO :: ∀(a : sType). sType;
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    2.tRealWorld :: sType;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    2.tState# :: ∀(s : sType). tTYPE (cTupleRep (c[] tRuntimeRep));
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    constructors [3.cTuple2#] 3.tTuple2# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2). tTYPE (cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c[] tRuntimeRep))));
+    3.sType :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    3.c: :: ∀(a : sType). a → t[] a → t[] a;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity;
+    unboxed-tuple 3.cTuple2# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2). FUN @r1 @sLiftedRep a1 (FUN @r2 @(cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c[] tRuntimeRep)))) a2 (tTuple2# r1 r2 a1 a2));
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  import axioms
+    3.$ax$IO (a : sType) : tIO a ~R FUN @(cTupleRep (c[] tRuntimeRep)) @(cTupleRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) (tState# tRealWorld) (tTuple2# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (tState# tRealWorld) a)
+
+  val 1.vadd :: tInt → tInt → tInt
+    = λ(x : tInt) (y : tInt).
+      let! cI# (a : tInt#) = x;
+      let! cI# (b : tInt#) = y;
+      cI# (prim +# a b)
+
+  pub val 1.vloop :: tInt → tInt → tIO tInt
+    = λ(x : tInt) (y : tInt).
+      (λ(s : tState# tRealWorld).
+        let! cI# (_pat : tInt#) = x;
+        case _pat of {
+          0#cIntRep →
+            let! cI# (a : tInt#) = y;
+            cTuple2# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @(tState# tRealWorld) @tInt s (cI# (prim +# a lit (1#cIntRep) :: tInt#));
+          _ →
+            ((let! _ as (argument : tInt) = vadd y x;
+            vloop (cI# (prim -# _pat lit (1#cIntRep) :: tInt#)) argument) ▷ axiom-co $ax$IO @tInt) s
+        }) ▷ sym (axiom-co $ax$IO @tInt)
+status: pass
+reason: "The state token is outside the cast of IO. The analysis counts it, so the call is saturated, and the pass evaluates the accumulator before the call."

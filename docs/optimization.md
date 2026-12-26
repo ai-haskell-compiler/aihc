@@ -487,6 +487,18 @@ call of a function with a signature evaluates the arguments the signature
 calls strict, and any other call evaluates only its head. A primitive
 call evaluates its arguments of unlifted type.
 
+A step of a loop in `ST` or `IO` gives the state token outside a cast, as in
+`((go x y) ▷ co) s`. The analysis counts the arguments outside the cast, so
+this call is saturated, and `x` and `y` get their demands.
+
+An `IO` effect can throw an exception or stop the program. The code after
+such an effect can never run, so it gives no strictness. In
+`do { putStrLn "a"; case x of ... }`, the program must print `a` before it
+evaluates `x`. This is the `IO` hack of GHC. An effect that only reads or
+writes memory of the program cannot throw, so it does not end the
+strictness. Examples are the operations on arrays, addresses and `MutVar#`,
+and an unsafe C call. The rule applies only to `State# RealWorld`.
+
 Top-level values get signatures in dependency order. A recursive group
 gets a fixpoint that starts from the guess that every parameter is strict
 and weakens the guess until it holds. The guess is what makes an
