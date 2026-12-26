@@ -1194,7 +1194,12 @@ addDependency name version flagTerms dependency range wanted unknown = do
     Nothing ->
       addIncompat
         ( Incompat
-            (MonoidMap.fromMap (Map.unions [Map.singleton (VarPackage name) (Positive (Set.singleton version)), flagTerms, maybe Map.empty (Map.singleton (VarPackage dependency)) dependencyTerm]))
+            ( mconcat
+                [ MonoidMap.singleton (VarPackage name) (Positive (Set.singleton version)),
+                  MonoidMap.fromMap flagTerms,
+                  maybe mempty (MonoidMap.singleton (VarPackage dependency)) dependencyTerm
+                ]
+            )
             (KindDependency dependency range unknown)
         )
   modify' (\st -> st {stMerge = Map.insert key newId (stMerge st)})
