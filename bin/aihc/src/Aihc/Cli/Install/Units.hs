@@ -1126,16 +1126,20 @@ reuseResolveUnit roots storePath stampPath inputs resolvePackage artifactPaths =
             )
     _ -> pure Nothing
 
-runTypeUnit :: PackageTaskContext -> Map.Map UnitId UnitRuntime -> UnitRuntime -> IO ()
+-- | The type-check task of a unit. The result is its desugar step. See
+-- 'runtimeDesugarInput'.
+runTypeUnit :: PackageTaskContext -> Map.Map UnitId UnitRuntime -> UnitRuntime -> IO (IO (IO (Maybe PendingBackend)))
 runTypeUnit context runtimes runtime = do
   resolvedOutput <- atomically (readTMVar (runtimeResolveResult runtime))
   -- The modules of the unit are this task's to check and then drop.
   typeInput <- atomically (takeTMVar (runtimeTypeInput runtime))
-  checkTypeUnit context runtimes runtime resolvedOutput UnitCheckFirst typeInput
+  step <- newIORef (pure (pure Nothing))
+  checkTypeUnit context runtimes runtime resolvedOutput (UnitCheckFirst step) typeInput
   -- A unit that reused its type artifacts did no type check.
   result <- atomically (tryReadTMVar (runtimeTypeResult runtime))
   when (maybe False (not . Set.null . typeUnitReused) result) $
     markStageReused (runtimeClock runtime) StageTypeCheck
+  readIORef step
 
 -- | The type-check task of a unit with its type input. A deferred input
 -- first tries to reuse the type artifacts. If it cannot, the task runs the
@@ -1251,7 +1255,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
       reuseInPlace = fmap (,False) <$> reuseType
       restoreFromCache = fmap (,True) <$> reuseFromCache context (unitCacheKey context unit inputs) stampPath reuseType
       isFirst = case check of
-        UnitCheckFirst -> True
+        UnitCheckFirst _ -> True
         UnitCheckAgain _ _ -> False
   reused <-
     if isFirst && resolveSuccess && dependencySuccess
@@ -1391,7 +1395,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
           Nothing
             | not resolveSuccess -> do
             verbose ("Skip type check after failed name resolution: " <> T.unpack (unitLabel unit))
-            atomically $ do
+            atomically $
               putTMVar
                 (runtimeTypeResult runtime)
                 TypeUnitResult
@@ -1415,7 +1419,6 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                     typeUnitSuccess = False,
                     typeUnitSettled = False
                   }
-              putTMVar (runtimeDesugarInput runtime) (pure (pure Nothing))
             pure Nothing
             | otherwise -> do
             ((checkedModules, checkedInterface), diagnostics, (checkWarnings, checkSourceImports), unitBootFacts) <- checkUnit
@@ -1608,9 +1611,9 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   files <- writeUnitStamp (taskStampRoots context) pending Nothing
                   publishToCache context (unitCacheKey context unit (pendingStampInputs pending)) (pendingStampPath pending) files
             case check of
-              UnitCheckFirst -> atomically $ do
-                putTMVar (runtimeTypeResult runtime) typeResult
-                putTMVar (runtimeDesugarInput runtime) (pure desugarUnit)
+              UnitCheckFirst step -> do
+                atomically (putTMVar (runtimeTypeResult runtime) typeResult)
+                writeIORef step (pure desugarUnit)
               UnitCheckAgain _ step -> writeIORef step desugarUnit
             pure Nothing
   case reused of
@@ -1648,7 +1651,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             current <- withExternalFiles recorded
             if isJust current then pure Nothing <$ reuseBackend else compileAgain
       unless (checksLater recorded) reuseBackend
-      atomically $ do
+      atomically $
         putTMVar
           (runtimeTypeResult runtime)
           TypeUnitResult
@@ -1663,20 +1666,22 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
               typeUnitSuccess = True,
               typeUnitSettled = settledBelow
             }
-        putTMVar (runtimeDesugarInput runtime) (if checksLater recorded then laterStep else pure (pure Nothing))
+      case check of
+        UnitCheckFirst step -> writeIORef step (if checksLater recorded then laterStep else pure (pure Nothing))
+        UnitCheckAgain _ _ -> pure ()
   where
     config = taskModuleCompileConfig context
     unit = runtimeUnit runtime
 
--- | Desugar a checked unit to System FC, and give the result to its
+-- | Desugar a checked unit to System FC. The result is the input of its
 -- backend task.
-runDesugarUnit :: UnitRuntime -> IO ()
-runDesugarUnit runtime = do
-  desugarUnit <- join (atomically (takeTMVar (runtimeDesugarInput runtime)))
+runDesugarUnit :: UnitRuntime -> IO (IO (Maybe PendingBackend)) -> IO (Maybe PendingBackend)
+runDesugarUnit runtime step = do
+  desugarUnit <- step
   (pending, desugarNs) <- measureTime desugarUnit
   -- A unit that reused its artifacts has no desugar step.
   when (isJust pending) (addStageTime (runtimeClock runtime) StageDesugar desugarNs)
-  atomically (putTMVar (runtimeBackendInput runtime) pending)
+  pure pending
 
 -- | The stamp of a unit whose type artifacts, and objects when code is
 -- wanted, were built from the same inputs and are still the recorded files.
@@ -1782,12 +1787,10 @@ reuseFromCache context key stampPath reuse =
           reuse `orFromCache` tryEntries cache rest
         else tryEntries cache rest
 
-runBackendUnit :: PackageTaskContext -> UnitRuntime -> IO ()
-runBackendUnit context runtime = do
+runBackendUnit :: PackageTaskContext -> UnitRuntime -> Maybe PendingBackend -> IO ()
+runBackendUnit context runtime pending = do
   started <- stageClockNSec
   result <- atomically (readTMVar (runtimeTypeResult runtime))
-  -- The FC of the unit is this task's: once it is compiled it is gone.
-  pending <- atomically (takeTMVar (runtimeBackendInput runtime))
   case pending of
     Just backend | typeUnitSuccess result -> do
       let unitConfig = taskModuleCompileConfig context

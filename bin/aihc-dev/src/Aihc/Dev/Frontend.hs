@@ -64,7 +64,7 @@ import Aihc.Cli.Install
 import Aihc.Cli.Progress (quietProgress)
 import Aihc.Cli.StageReport (stageClockNSec)
 import Aihc.Cli.Store (defaultStoreRoot)
-import Aihc.Cli.TaskGraph (Task (..), TaskId (..), TaskKind (..), renderDuration, runTaskGraph)
+import Aihc.Cli.TaskGraph (Task (..), TaskId (..), TaskKind (..), endTask, renderDuration, runTaskGraph)
 import Aihc.Cli.Warning (defaultWarningOptions)
 import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Package (mkFlagAssignment, packageNameOf, packageNameText, showVersion)
@@ -473,7 +473,7 @@ parseModules jobs headerDirectory root versions files = do
             taskOrder = order,
             taskDependencies = Set.empty,
             taskCost = 0,
-            taskAction = do
+            taskAction = endTask $ do
               (source, parsed, moduleSource, _) <- parseSource (hPutStrLn stderr) headerDirectory root versions fileInfo
               evaluate (rnf (parsed, sourceModuleParseDiagnostics source))
               -- Keep the tree: the resolve phase must not parse again,
@@ -615,7 +615,7 @@ unitTask kind unit action =
       taskOrder = sourceUnitOrder unit,
       taskDependencies = Set.fromList (map unitTaskId (sourceUnitDependencies unit)),
       taskCost = 0,
-      taskAction = action
+      taskAction = endTask action
     }
 
 unitTaskId :: UnitId -> TaskId

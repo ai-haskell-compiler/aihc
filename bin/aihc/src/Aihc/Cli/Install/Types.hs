@@ -427,7 +427,8 @@ data TypeUnitResult = TypeUnitResult
 data UnitCheck
   = -- | Reuse the artifacts of the unit, or check it. The units above get
     -- the result.
-    UnitCheckFirst
+    -- The desugar step of the unit goes into the reference.
+    UnitCheckFirst !(IORef (IO (IO (Maybe PendingBackend))))
   | -- | Check a unit whose type artifacts agree with the stamp, but whose
     -- objects hold a part of an optimizer interface that changed. The
     -- units above already have its type result from the stamp. They can
