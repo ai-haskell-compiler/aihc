@@ -17,9 +17,9 @@ import synonyms
 pub type 1.tZero :: 2.sType {}
 pub type 1.tOne :: 2.sType {}
 pub type 1.tProxy (a : 2.sType) :: 2.sType {}
-pub type 1.tSucc (a : 2.sType) :: 2.sType {}
-pub type 1.tPred (a : 2.sType) :: 2.sType {}
-pub type 1.tPlus (a : 2.sType) (b : 2.sType) :: 2.sType {}
+pub type family 1.tSucc (a : 2.sType) :: 2.sType {}
+pub type family 1.tPred (a : 2.sType) :: 2.sType {}
+pub type family 1.tPlus (a : 2.sType) (b : 2.sType) :: 2.sType {}
 
 axiom 1.$ax$Succ$0 : 1.tSucc 1.tZero ~N 1.tOne
 axiom 1.$ax$Pred$0 : 1.tPred 1.tOne ~N 1.tZero

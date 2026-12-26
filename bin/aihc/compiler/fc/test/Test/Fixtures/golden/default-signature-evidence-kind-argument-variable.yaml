@@ -38,9 +38,9 @@ expected: |-
     2.sLiftedRep = cBoxedRep cLifted;
     2.sType = tTYPE sLiftedRep
 
-  pub type 1.tP (k : sType) :: k → sType @N {}
+  pub type family 1.tP (k : sType) :: k → sType @N {}
 
-  pub type 1.tF (f : sType → sType) (a : sType) (x : f a) :: f a @N @N @N {}
+  pub type family 1.tF (f : sType → sType) (a : sType) (x : f a) :: f a @N @N @N {}
 
   pub type 1.t$Dict$C (f : sType → sType) :: sType {}
 

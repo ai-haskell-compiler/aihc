@@ -51,7 +51,7 @@ expected: |-
 
   axiom 1.$ax$K1 (k : sType) (c : sType) (p : k) : tK1 k c p ~R c
 
-  pub type 1.tRep (a : sType) :: sType → sType @N {}
+  pub type family 1.tRep (a : sType) :: sType → sType @N {}
 
   pub type 1.tIso (s : sType) (t : sType) (a : sType) (b : sType) :: sType {
     pub 1.cIso :: ∀(s : sType) (t : sType) (a : sType) (b : sType). (s → a) → (b → t) → tIso s t a b

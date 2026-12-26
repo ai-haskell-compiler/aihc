@@ -52,19 +52,19 @@ expected: |-
     pub 1.c:-> :: ∀(a : sType). tLbl → a → tLT a
   }
 
-  pub type 1.t.\/ (k : sType) (l : tRow k) (r : tRow k) :: tRow k @N @N @N {}
+  pub type family 1.t.\/ (k : sType) (l : tRow k) (r : tRow k) :: tRow k @N @N @N {}
 
   axiom 1.$ax$.\/$20 (k : sType) (x : tRow k) : t.\/ k x (cR k (c[] (tLT k))) ~N x
 
   axiom 1.$ax$.\/$21 (k : sType) (l : t[] (tLT k)) (r : t[] (tLT k)) : t.\/ k (cR k l) (cR k r) ~N cR k (tMinJoinR k l r)
 
-  pub type 1.tMinJoinR (k : sType) (l : t[] (tLT k)) (r : t[] (tLT k)) :: t[] (tLT k) @N @N @N {}
+  pub type family 1.tMinJoinR (k : sType) (l : t[] (tLT k)) (r : t[] (tLT k)) :: t[] (tLT k) @N @N @N {}
 
   axiom 1.$ax$MinJoinR$18 (k : sType) (r : t[] (tLT k)) : tMinJoinR k (c[] (tLT k)) r ~N r
 
   axiom 1.$ax$MinJoinR$19 (hl : tLbl) (k : sType) (al : k) (tl : t[] (tLT k)) (r : t[] (tLT k)) : tMinJoinR k (c: (tLT k) (c:-> k hl al) tl) r ~N tMinJoinRCase k hl al tl r
 
-  pub type 1.tMinJoinRCase (k : sType) (hl : tLbl) (al : k) (tl : t[] (tLT k)) (r : t[] (tLT k)) :: t[] (tLT k) @N @N @N @N @N {}
+  pub type family 1.tMinJoinRCase (k : sType) (hl : tLbl) (al : k) (tl : t[] (tLT k)) (r : t[] (tLT k)) :: t[] (tLT k) @N @N @N @N @N {}
 
   axiom 1.$ax$MinJoinRCase$17 (hl : tLbl) (k : sType) (al : k) (tl : t[] (tLT k)) (r : t[] (tLT k)) : tMinJoinRCase k hl al tl r ~N c: (tLT k) (c:-> k hl al) (tMinJoinR k tl r)
 status: pass

@@ -42,7 +42,7 @@ expected: |-
     2.sLiftedRep = cBoxedRep cLifted;
     2.sType = tTYPE sLiftedRep
 
-  pub type 1.tSing (k : sType) :: k → sType @N {}
+  pub type family 1.tSing (k : sType) :: k → sType @N {}
 
   pub type 1.tSList (k : sType) (xs : t[] k) :: sType {
     pub 1.cSNil :: ∀(k : sType) (xs : t[] k). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (xs ~ c[] k) (tSList k xs);
@@ -51,7 +51,7 @@ expected: |-
 
   axiom 1.$ax$Sing (_ : sType) : tSing (t[] _) ~N tSList _
 
-  pub type 1.tF (a : sType) (b : sType) (xs : t[] a) (y : b) :: t[] b @N @N @N @N {}
+  pub type family 1.tF (a : sType) (b : sType) (xs : t[] a) (y : b) :: t[] b @N @N @N @N {}
 
   axiom 1.$ax$F$17 (k0 : sType) (_ : sType) (y : k0) : tF _ k0 (c[] _) y ~N c: k0 y (c[] k0)
 

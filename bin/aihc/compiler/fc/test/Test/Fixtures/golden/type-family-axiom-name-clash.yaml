@@ -39,7 +39,7 @@ expected: |-
     pub 1.cOn :: tFlag
   }
 
-  pub type 1.tF (a : sType) :: sType @N {}
+  pub type family 1.tF (a : sType) :: sType @N {}
 
   axiom 1.$ax$F$Flag : tF tFlag ~N tFlag
   scope 1 = "" Second
@@ -63,7 +63,7 @@ expected: |-
     pub 1.cOn :: tFlag
   }
 
-  pub type 1.tF (a : sType) :: sType @N {}
+  pub type family 1.tF (a : sType) :: sType @N {}
 
   axiom 1.$ax$F$Flag : tF tFlag ~N tFlag
   scope 1 = "" Test

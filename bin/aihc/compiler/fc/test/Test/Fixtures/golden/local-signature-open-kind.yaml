@@ -40,7 +40,7 @@ expected: |-
   scope 4 = "aihc-prim" GHC.Types
 
   import headers
-    4.tAny :: ∀(k : sType). k;
+    family [1] 4.tAny :: ∀(k : sType). k;
     constructors [4.cLifted, 4.cUnlifted] 4.tLevity :: sType;
     4.sLiftedRep :: tRuntimeRep;
     constructors [1.cM] 1.tM :: ∀(k : sType) (f : k → sType) (a : k). sType;

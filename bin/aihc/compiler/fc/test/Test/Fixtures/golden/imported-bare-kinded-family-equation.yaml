@@ -45,7 +45,7 @@ expected: |-
     3.sLiftedRep = cBoxedRep cLifted;
     3.sType = tTYPE sLiftedRep
 
-  pub type 1.tSing (k : sType) :: k → sType @N {}
+  pub type family 1.tSing (k : sType) :: k → sType @N {}
 
   pub type 1.tTyFun ($parameter : sType) ($parameter{1} : sType) :: sType {}
 
@@ -66,7 +66,7 @@ expected: |-
     3.sLiftedRep :: tRuntimeRep;
     constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
     1.tSLambda :: ∀(k1 : sType) (k2 : sType) (f : tTyFun k1 k2 → sType). sType;
-    1.tSing :: ∀(k : sType). k → sType;
+    family [1] 1.tSing :: ∀(k : sType). k → sType;
     3.tTYPE :: ∀(rep : tRuntimeRep). sType;
     1.tTyFun :: ∀($parameter : sType) ($parameter{1} : sType). sType;
     3.sType :: sType;

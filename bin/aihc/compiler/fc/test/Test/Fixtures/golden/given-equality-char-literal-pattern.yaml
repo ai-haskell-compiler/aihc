@@ -43,7 +43,7 @@ expected: |-
     pub 1.cTrue :: tBool
   }
 
-  pub type 1.tElement (t : sType) :: sType @N {}
+  pub type family 1.tElement (t : sType) :: sType @N {}
 
   pub type 1.t$Dict$Textual (t : sType) :: sType {
     pub 1.c$Dict$Textual :: ∀(t : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tElement t ~ tChar) ((t → tElement t) → (t → tBool) → t$Dict$Textual t)

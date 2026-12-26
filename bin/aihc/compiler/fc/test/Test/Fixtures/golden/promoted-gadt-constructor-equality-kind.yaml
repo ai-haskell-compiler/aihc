@@ -40,7 +40,7 @@ expected: |-
     pub 1.cMethodA :: ∀(f : tD). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (f ~ cD1) (tMethod f)
   }
 
-  pub type 1.tParams (f : tD) (m : tMethod f) :: sType @N @N {}
+  pub type family 1.tParams (f : tD) (m : tMethod f) :: sType @N @N {}
 
   axiom 1.$ax$Params$17 : tParams cD1 cMethodA ~N tUnit
 status: pass

@@ -34,7 +34,7 @@ expected: |-
     3.sLiftedRep = cBoxedRep cLifted;
     3.sType = tTYPE sLiftedRep
 
-  pub type 1.tSecond (a : sType) (b : sType) (p : tTuple2 a b) (q : tTuple2 a b) :: tTuple2 a b @N @N @N @N {}
+  pub type family 1.tSecond (a : sType) (b : sType) (p : tTuple2 a b) (q : tTuple2 a b) :: tTuple2 a b @N @N @N @N {}
 
   axiom 1.$ax$Second$17 (k0 : sType) (k1 : sType) (x1 : k0) (y1 : k1) (x2 : k0) (y2 : k1) : tSecond k0 k1 (c(,) k0 k1 x1 y1) (c(,) k0 k1 x2 y2) ~N c(,) k0 k1 x1 y2
 

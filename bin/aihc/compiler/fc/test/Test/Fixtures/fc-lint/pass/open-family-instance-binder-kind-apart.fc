@@ -24,7 +24,7 @@ pub type 1.tReqOpts :: 2.sType {
     pub 1.cReqOpts :: 1.tReqOpts
 }
 
-pub type 1.tJSON (a : 2.sType) :: 2.sType {}
+pub type family 1.tJSON (a : 2.sType) :: 2.sType {}
 
 axiom 1.$ax$JSON$0 (f : 2.sType 2.→ 2.sType) (a : 2.sType) : 1.tJSON (f a) ~N f (1.tJSON a)
 axiom 1.$ax$JSON$1 : 1.tJSON (1.tOpts 2.cTrue) ~N 1.tReqOpts
