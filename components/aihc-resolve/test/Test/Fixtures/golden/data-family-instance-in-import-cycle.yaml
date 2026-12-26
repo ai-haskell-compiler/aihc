@@ -1,0 +1,39 @@
+extensions: [TypeFamilies]
+modules:
+- |
+  module Family (F(..)) where
+  import qualified Instances
+  data family F a
+- |
+  module Instances where
+  import {-# SOURCE #-} Family
+  data instance F () = MkF
+- |
+  module Main where
+  import Family
+  x = MkF
+boots:
+- |
+  module Family where
+  data family F a
+annotated:
+- |-
+  module Family (F(..)) where
+  import qualified Instances
+  data family F a
+              └─ t Family
+- |-
+  module Instances where
+  import {-# SOURCE #-} Family
+  data instance F () = MkF
+                │ │    └─ v Instances
+                │ └─ t Builtin ()
+                └─ t Family
+- |-
+  module Main where
+  import Family
+  x = MkF
+  │   └─ v Instances
+  └─ v Main
+status: pass
+reason: The export item of a data family gives the constructors of an instance from an import cycle.

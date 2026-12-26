@@ -1,0 +1,59 @@
+extensions: [TypeFamilies]
+modules:
+- |
+  module Base (C(..)) where
+  class C a where
+    type T a
+- |
+  module A (C) where
+  import Base
+- |
+  module B (T) where
+  import Base
+- |
+  module D (C) where
+  data family C a
+- |
+  module Prel (C(T)) where
+  import A
+  import B
+  import qualified D
+  data instance D.C () = MkD
+- |
+  module Main where
+  import Prel
+  type U = T
+annotated:
+- |-
+  module A (C) where
+  import Base
+- |-
+  module B (T) where
+  import Base
+- |-
+  module Base (C(..)) where
+  class C a where
+        └─ t Base
+    type T a
+         └─ t Base
+- |-
+  module D (C) where
+  data family C a
+              └─ t D
+- |-
+  module Main where
+  import Prel
+  type U = T
+       │   └─ t Base
+       └─ t Main
+- |-
+  module Prel (C(T)) where
+  import A
+  import B
+  import qualified D
+  data instance D.C () = MkD
+                │   │    └─ v Prel
+                │   └─ t Builtin ()
+                └─ t D
+status: pass
+reason: The constructors of a data family do not hide the associated type of a class with the same name.
