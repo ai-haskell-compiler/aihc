@@ -912,8 +912,7 @@ resolveConflict config conflictId = do
           case asgCause satisfier of
             Just causeId | previousLevel == asgLevel satisfier -> do
               cause <- lookupIncompat causeId
-              let others = MonoidMap.nullify var (incTerms inc <> incTerms cause)
-                  terms = MonoidMap.set var newTerm others
+              let terms = MonoidMap.set var newTerm (incTerms inc <> incTerms cause)
               newId <- store (Incompat (dropRoot terms) (KindDerived incId causeId))
               go True newId
             _ -> do
