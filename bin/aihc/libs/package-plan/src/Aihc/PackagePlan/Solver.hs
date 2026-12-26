@@ -1091,6 +1091,11 @@ expandPackage inputs config name version = do
   let root = Map.lookup name (configRoots config)
       setup = flagSetup config name root gpd
       self = MonoidMap.singleton (VarPackage name) (Positive (Set.singleton version))
+      flagTermsOf flags =
+        MonoidMap.fromList
+          [ (VarFlag name flag, Positive (Set.singleton (flagVersion value)))
+          | (flag, value) <- flags
+          ]
   forM_ (setupSearched setup) $ \flag ->
     addIncompat
       ( Incompat
@@ -1110,12 +1115,7 @@ expandPackage inputs config name version = do
           void $
             addIncompat
               ( Incompat
-                  ( self
-                      <> MonoidMap.fromList
-                        [ (VarFlag name flag, Positive (Set.singleton (flagVersion value)))
-                        | (flag, value) <- flags
-                        ]
-                  )
+                  (self <> flagTermsOf flags)
                   (KindUnbuildable name)
               )
   -- The dependencies under every assignment of the searched flags, grouped
@@ -1138,11 +1138,7 @@ expandPackage inputs config name version = do
       addDependency
         name
         version
-        ( MonoidMap.fromList
-            [ (VarFlag name flag, Positive (Set.singleton (flagVersion value)))
-            | (flag, value) <- Map.toAscList condition
-            ]
-        )
+        (flagTermsOf (Map.toAscList condition))
         dependency
         range
         wanted
