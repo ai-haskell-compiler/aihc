@@ -1,0 +1,44 @@
+program: |
+  constructor Pair [BoxedRep Lifted, BoxedRep Lifted]
+
+  $drop (first :: BoxedRep Lifted) (second :: BoxedRep Lifted) -> BoxedRep Lifted =
+    eval @(BoxedRep Lifted) (first :: BoxedRep Lifted)
+
+  $function (first :: BoxedRep Lifted) (second :: BoxedRep Lifted) (supplied :: BoxedRep Lifted) -> BoxedRep Lifted =
+    call @(BoxedRep Lifted) $drop (first :: BoxedRep Lifted) (second :: BoxedRep Lifted)
+
+  pub $entry (first :: BoxedRep Lifted) (second :: BoxedRep Lifted) -> BoxedRep Lifted =
+    closure :: BoxedRep Lifted <-
+      store (P$function/1 (first :: BoxedRep Lifted) (second :: BoxedRep Lifted))
+    suspended :: BoxedRep Lifted <-
+      store (F$drop (first :: BoxedRep Lifted) (second :: BoxedRep Lifted))
+    captured :: BoxedRep Lifted, removed :: BoxedRep Lifted <-
+      fetch (P$function/1) (closure :: BoxedRep Lifted)
+    again :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $drop (captured :: BoxedRep Lifted) (removed :: BoxedRep Lifted)
+    pair :: BoxedRep Lifted <-
+      store (CPair (suspended :: BoxedRep Lifted) (again :: BoxedRep Lifted))
+    apply @(BoxedRep Lifted) (closure :: BoxedRep Lifted) (pair :: BoxedRep Lifted)
+expected: |-
+  constructor Pair [BoxedRep Lifted, BoxedRep Lifted]
+
+  $drop (first :: BoxedRep Lifted) -> BoxedRep Lifted =
+    eval @(BoxedRep Lifted) (first :: BoxedRep Lifted)
+
+  $function (first :: BoxedRep Lifted) (supplied :: BoxedRep Lifted) -> BoxedRep Lifted =
+    call @(BoxedRep Lifted) $drop (first :: BoxedRep Lifted)
+
+  pub $entry (first :: BoxedRep Lifted) (second :: BoxedRep Lifted) -> BoxedRep Lifted =
+    closure :: BoxedRep Lifted <-
+      store (P$function/1 (first :: BoxedRep Lifted))
+    suspended :: BoxedRep Lifted <-
+      store (F$drop (first :: BoxedRep Lifted))
+    captured :: BoxedRep Lifted <-
+      fetch (P$function/1) (closure :: BoxedRep Lifted)
+    again :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $drop (captured :: BoxedRep Lifted)
+    pair :: BoxedRep Lifted <-
+      store (CPair (suspended :: BoxedRep Lifted) (again :: BoxedRep Lifted))
+    apply @(BoxedRep Lifted) (closure :: BoxedRep Lifted) (pair :: BoxedRep Lifted)
+status: pass
+reason: The second field goes from the closure, the thunk and the fetch. An application supplies the last parameter of the function, so that parameter stays although no code uses it.

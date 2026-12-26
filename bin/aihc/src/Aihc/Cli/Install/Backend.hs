@@ -499,7 +499,7 @@ optimizeGrinPointsTo probe verbose name program = do
       ((optimized, rewrites), rewriteNs) <- measureTime $ do
         let (rewritten, counts) = Grin.rewriteWithPointsTo result program
         finished <- either (ioError . userError . ("GRIN points-to rewrite failed: " <>)) pure (Grin.finishGrinProgram rewritten)
-        arrays <- either (ioError . userError . ("GRIN array loop rewrite failed: " <>)) pure (Grin.finishGrinProgram (Grin.optimizeArrayLoops finished))
+        arrays <- either (ioError . userError . ("GRIN array loop or unused parameter rewrite failed: " <>)) pure (Grin.finishGrinProgram (Grin.removeUnusedParameters (Grin.optimizeArrayLoops finished)))
         bundled <- either (ioError . userError . ("GRIN argument bundle rewrite failed: " <>)) pure (Grin.finishGrinProgram (Grin.bundleFetchedArguments arrays))
         (,) bundled <$> evaluate counts
       verbose (renderPointsToReport name (Grin.pointsToStats result) rewrites analysisNs rewriteNs)
