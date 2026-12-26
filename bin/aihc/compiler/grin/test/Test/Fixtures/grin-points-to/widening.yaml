@@ -143,4 +143,4 @@ rewrites:
   direct-calls: 0
   single-entry-evals: 0
 status: pass
-reason: a set node that gathers more locations than the widening limit gives the unknown location, so the eval of the widened parameter stays, and the closures it held escape, so the parameters of their functions are unknown and the J alternatives stay
+reason: the set nodes that gather more locations than the widening limit share one set, and here that set gets to the result of the entry, so all its locations escape, the evals stay, and the J alternatives stay

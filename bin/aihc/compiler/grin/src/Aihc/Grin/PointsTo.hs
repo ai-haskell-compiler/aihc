@@ -12,14 +12,18 @@
 -- at. It is the analysis of Boquist's GRIN thesis, in the inclusion-based
 -- form of Andersen's analysis.
 --
--- A @MutVar#@ or an @MVar#@ that a primitive makes is a location too. It
--- holds one cell node, and the field of that node holds the values that the
--- program puts in the cell. A read of the cell gives the values of that
--- field. Each other primitive that gets a reference to the cell makes it
--- escape, and then its field can hold any value.
+-- A mutable reference or a boxed array that a primitive makes is a location
+-- too. It holds one cell node, and the field of that node holds the values
+-- that the program puts in the cell. A read of the cell gives the values of
+-- that field. A weak object is such a location with three fields.
+-- 'primitiveEffects' lists the primitives
+-- that the analysis models. Each other primitive that gets a reference to
+-- the cell makes it escape, and then its field can hold any value.
 --
 -- A raised value does not escape. The runtime gives it only to the handlers
 -- of @catch#@, and the analysis applies each handler to all raised values.
+-- The exceptions that the runtime raises come from the program. A primitive
+-- gives them to the runtime, and they are raised values too.
 -- The runtime evaluates the action of a @catch#@ and applies it to the
 -- state, and the analysis does the same.
 --
@@ -42,8 +46,7 @@
 -- order. Thus a set node usually gets the locations of all its predecessors
 -- before it gives them to its successors. On the MicroHs -O2 benchmark, this
 -- order decreased the set nodes that the solver took from 2.05 million to
--- 0.99 million. Widening depends on the order, so the order also changes
--- which set nodes the solver widens.
+-- 0.99 million. The order also changes which set nodes join the large node.
 --
 -- Each location holds one node, from its creation. An @apply@ site makes
 -- one location for each shape of partial application that it makes: a
@@ -52,13 +55,13 @@
 -- keeps no list of the triggers that saw a location. Such lists held
 -- more memory than the location sets themselves.
 --
--- A set node that gathers more than 'widenLimit' locations is widened:
--- its set becomes the unknown location, and the locations it held escape.
--- The rewrites need every location of a variable, and a variable that can
--- point at thousands of them gives none of them, so the precision that the
--- widening loses is precision that no rewrite used. Without the limit, the
--- sets of a whole program that passes closures through continuations grew
--- past the memory of the compiler.
+-- A set node that gathers more than 'widenLimit' locations is widened: it
+-- joins the large node, which has the union of all such sets. Without the
+-- limit, the sets of a whole program that passes closures through
+-- continuations grew past the memory of the compiler. The locations of the
+-- large node do not escape, because only the program uses them. The large
+-- node has one trigger of each kind for all its operations. If its locations
+-- escaped, nearly all thunks of a large program became unknown.
 --
 -- The rewrites use the result:
 --
@@ -187,8 +190,7 @@ data PointsToStats = PointsToStats
     statsLocations :: !Int,
     statsSharedLocations :: !Int,
     statsSingleEntryThunks :: !Int,
-    -- | The number of set nodes that the solver widened to the unknown
-    -- location.
+    -- | The number of set nodes that joined the large node.
     statsWidenedNodes :: !Int,
     -- | The number of set nodes that the solver merged into a different
     -- set node of the same cycle.
@@ -196,15 +198,16 @@ data PointsToStats = PointsToStats
   }
   deriving (Eq, Show)
 
--- | The most locations a set node holds before the solver widens it. The
+-- | The most locations a set node holds before it joins the large node. The
 -- rewrites need every location of a variable: a case alternative is dead
 -- when no location holds its constructor, an @eval@ goes when every
 -- location is a value, and an @apply@ is a direct call when one closure
 -- is the only location. A variable that can point at this many places
--- gives none of them, and the sets of such variables, copied along every
+-- usually gives none of them, and the sets of such variables, copied along every
 -- edge, were what held the memory of a large whole program.
 --
--- On the aihc-parser-stackage benchmark, a limit of 512 in place of 1024
+-- Before the large node existed, on the aihc-parser-stackage benchmark, a
+-- limit of 512 in place of 1024
 -- decreased the peak memory of the analysis from 402 MB to 243 MB and
 -- lost 8 of about 17,900 rewrites. On three smaller benchmarks it lost
 -- none. A limit of 256 lost 10% of the dead alternatives of sha-digest.
@@ -284,36 +287,115 @@ isUnknownLocation location = location == unknownLocation || location == unknownV
 cellTag :: GrinNodeTag
 cellTag = GrinConstructor "$MutVar#" 0
 
--- | What a primitive does to a mutable cell.
-data CellOperation
-  = -- | Make a cell. Its pointer arguments, if any, are the initial value.
+-- | The tag of the one node of a weak object. Its fields hold the value, the
+-- Haskell finalizer, and the foreign finalizers, in the order of the fields
+-- of @aihcWeakRead#@. Nothing reads the key.
+weakTag :: GrinNodeTag
+weakTag = GrinConstructor "$Weak#" 0
+
+-- | Whether a location is a cell or a weak object. The program can write its
+-- fields, and the runtime can read them more than one time.
+isMutableTag :: GrinNodeTag -> Bool
+isMutableTag tag = tag == cellTag || tag == weakTag
+
+-- | What a primitive does with its pointer arguments. The analysis models
+-- these primitives. Each other primitive makes its arguments escape.
+data PrimitiveEffect
+  = -- | Make a cell. The pointer arguments are the initial values.
     CellNew
   | -- | Give a value of the cell, which is the one pointer argument.
     CellRead
-  | -- | Put the second pointer argument in the cell of the first.
+  | -- | Put the last pointer argument in the cell of the first. The pointer
+    -- arguments between them are only compared.
     CellWrite
+  | -- | Compare and swap: a write of the last pointer argument to the cell of
+    -- the first, and a read of that cell.
+    CellSwap
+  | -- | Put the values of the cell of the first pointer argument in the cell
+    -- of the second.
+    CellCopy
+  | -- | The result is the cell of the first pointer argument, or a copy of
+    -- it. The other pointer arguments are new values of the cell.
+    CellAlias
+  | -- | Make a weak object from a key, a value, and the two finalizers.
+    WeakNew
+  | -- | Give the field of a weak object that the last argument selects.
+    WeakRead
+  | -- | Put the last pointer argument in the foreign finalizers of a weak
+    -- object.
+    WeakWrite
+  | -- | Give a weak object of the program.
+    WeakTake
+  | -- | The runtime evaluates the action, applies it, and drops the result.
+    RunThread
+  | -- | The runtime evaluates the action, applies it, and gives the result.
+    RunAction
+  | -- | The runtime keeps the action, and applies it any number of times.
+    KeepAction
+  | -- | The runtime raises the last pointer argument.
+    RaiseLast
+  | -- | The primitive does not keep, enter, or give back its arguments.
+    NoEffect
 
--- | The primitives that the analysis models as operations on a cell. A
--- @MutVar#@ always holds a value and an @MVar#@ can be empty, but both
--- only give values that the program put in them.
-cellPrimitive :: Text -> Maybe CellOperation
-cellPrimitive name =
-  case name of
-    "newMutVar#" -> Just CellNew
-    "newMVar#" -> Just CellNew
-    "readMutVar#" -> Just CellRead
-    "takeMVar#" -> Just CellRead
-    "readMVar#" -> Just CellRead
-    "tryTakeMVar#" -> Just CellRead
-    "tryReadMVar#" -> Just CellRead
-    "writeMutVar#" -> Just CellWrite
-    "putMVar#" -> Just CellWrite
-    "tryPutMVar#" -> Just CellWrite
-    _ -> Nothing
+-- | A mutable reference, a transaction variable, and a boxed array are
+-- cells. The analysis has one set of values for all elements of
+-- an array. A frozen array is the same object as the mutable array, or a
+-- copy of it. An @MVar#@ can be empty, but it only gives values that the
+-- program put in it.
+primitiveEffect :: Text -> Maybe PrimitiveEffect
+primitiveEffect name = Map.lookup name primitiveEffects
+
+primitiveEffects :: Map Text PrimitiveEffect
+primitiveEffects =
+  Map.fromList
+    ( concat
+        [ [(name, CellNew) | name <- ["newMutVar#", "newMVar#", "newTVar#", "newDelayTVar#", "newArray#", "newSmallArray#"]],
+          [ (name, CellRead)
+          | name <-
+              ["readMutVar#", "takeMVar#", "readMVar#", "tryTakeMVar#", "tryReadMVar#", "readTVar#", "readTVarIO#"]
+                <> ["readArray#", "indexArray#", "readSmallArray#", "indexSmallArray#"]
+          ],
+          [ (name, CellWrite)
+          | name <- ["writeMutVar#", "putMVar#", "tryPutMVar#", "writeTVar#", "writeArray#", "writeSmallArray#"]
+          ],
+          [(name, CellSwap) | name <- ["casMutVar#", "casArray#", "casSmallArray#"]],
+          [(name, CellCopy) | name <- ["copyArray#", "copyMutableArray#", "copySmallArray#", "copySmallMutableArray#"]],
+          [ (name, CellAlias)
+          | name <-
+              ["unsafeFreezeArray#", "unsafeThawArray#", "cloneArray#", "cloneMutableArray#", "freezeArray#", "thawArray#"]
+                <> ["unsafeFreezeSmallArray#", "unsafeThawSmallArray#", "cloneSmallArray#", "cloneSmallMutableArray#"]
+                <> ["freezeSmallArray#", "thawSmallArray#", "resizeSmallMutableArray#"]
+          ],
+          [ ("aihcWeakNew#", WeakNew),
+            ("aihcWeakRead#", WeakRead),
+            ("aihcWeakSetForeignFinalizers#", WeakWrite),
+            ("aihcWeakTake#", WeakTake),
+            ("fork#", RunThread),
+            ("aihcSetSignalDispatch#", KeepAction),
+            ("aihcWeakSetDispatch#", KeepAction),
+            ("raise#", RaiseLast),
+            ("raiseIO#", RaiseLast),
+            ("killThread#", RaiseLast),
+            ("aihcSetDeadlockException#", RaiseLast)
+          ],
+          [(name, RunAction) | name <- ["maskAsyncExceptions#", "maskUninterruptible#", "unmaskAsyncExceptions#"]],
+          [ (name, NoEffect)
+          | name <-
+              ["touch#", "dataToTagSmall#", "dataToTagLarge#", "reallyUnsafePtrEquality#", "makeStableName#", "aihcInfoSource#"]
+                <> ["sameMutVar#", "sameMVar#", "sameTVar#", "sameMutableArray#", "sameSmallMutableArray#", "isEmptyMVar#"]
+                <> ["sizeofArray#", "sizeofMutableArray#", "sizeofSmallArray#", "sizeofSmallMutableArray#"]
+                <> ["getSizeofSmallMutableArray#", "shrinkSmallMutableArray#", "aihcWeakState#", "aihcWeakKill#"]
+          ]
+        ]
+    )
 
 -- | The set node of everything that escapes.
 escapeNode :: Int
 escapeNode = 0
+
+-- | The set node of all sets that are too large. See 'enlarge'.
+largeNode :: Int
+largeNode = 1
 
 -- | The set node of the values that the program raises. A handler of a
 -- @catch#@ receives them. The runtime does not make exceptions: each value
@@ -321,7 +403,17 @@ escapeNode = 0
 -- that the program raised. It does not look at an exception that no handler
 -- catches.
 raisedNode :: Int
-raisedNode = 1
+raisedNode = 2
+
+-- | The set node of the actions that the runtime keeps and applies any
+-- number of times: the signal action and the finalizer action.
+keptNode :: Int
+keptNode = 3
+
+-- | The set node of the weak objects. The runtime gives a dead weak object to
+-- the finalizer thread.
+weakNode :: Int
+weakNode = 4
 
 -- | What a location that reaches a set node does.
 data Trigger
@@ -340,6 +432,25 @@ data Trigger
     TriggerCellWrite !Int
   | -- | The location escapes.
     TriggerEscape
+  | -- | The location is in the set of the large node.
+    TriggerLarge
+
+-- | The set nodes that the triggers of the large node share.
+data Large = Large
+  { -- | The locations of the large node, by the tag of their node.
+    largeLocations :: !(Map GrinNodeTag [Int]),
+    -- | The fields of the nodes with a tag, for the tags that a trigger reads.
+    largeFields :: !(Map GrinNodeTag [Int]),
+    -- | The triggers that an unknown location of the large node fires. It is
+    -- 'Nothing' after the large node got such a location.
+    largeUnknown :: !(Maybe [Trigger]),
+    largeEval :: !(Maybe Int),
+    largeCellRead :: !(Maybe Int),
+    largeCellWrite :: !(Maybe Int),
+    -- | The arguments and the results of the applications, by the positions of
+    -- the pointers in the argument groups and in the results.
+    largeApplies :: !(Map ([[Bool]], Maybe [Int]) ([[Maybe Int]], Results))
+  }
 
 data Solver s = Solver
   { solverNodeCount :: !(STRef s Int),
@@ -368,14 +479,13 @@ data Solver s = Solver
     solverLocationNodes :: !(STRef s (MV.MVector s (Map GrinNodeTag [Int]))),
     -- | The location of each shape of partial application that an apply
     -- site makes, by the site.
-    solverShapes :: !(STRef s (MV.MVector s (Map GrinNodeTag Int))),
+    solverShapes :: !(STRef s (MV.MVector s (Map (GrinNodeTag, Int) Int))),
     -- | The set node of the result of each closure shape that an apply
     -- site calls with more arguments than it takes, by the site.
-    solverOverApplied :: !(STRef s (MV.MVector s (Map GrinNodeTag Int))),
-    -- | Whether each set node is widened to the unknown location.
-    solverWidened :: !(STRef s (MU.MVector s Bool)),
+    solverOverApplied :: !(STRef s (MV.MVector s (Map (GrinNodeTag, Int) Int))),
+    solverLarge :: !(STRef s Large),
     solverWidenedCount :: !(STRef s Int),
-    -- | The most locations a set node holds before the solver widens it.
+    -- | The most locations a set node holds before it joins the large node.
     solverWidenLimit :: !Int,
     solverEvalNodes :: !(STRef s (Map FunctionName Int)),
     solverGlobalNodes :: !(STRef s (Map Text Int)),
@@ -446,8 +556,13 @@ runAnalysis limit program = runST $ do
   escape <- newNode solver
   when (escape /= escapeNode) (error "points-to: the escape set node must come first")
   addTrigger solver escapeNode TriggerEscape
+  large <- newNode solver
   raised <- newNode solver
-  when (raised /= raisedNode) (error "points-to: the raised set node must come second")
+  when (large /= largeNode || raised /= raisedNode) (error "points-to: the large and the raised set nodes must come next")
+  modifyAt (solverTriggers solver) largeNode (TriggerLarge :)
+  kept <- newNode solver
+  weak <- newNode solver
+  when (kept /= keptNode || weak /= weakNode) (error "points-to: the set nodes of the runtime must come next")
   unknown <- newLocation solver
   unknownValue <- newLocation solver
   when (unknown /= unknownLocation || unknownValue /= unknownValueLocation) (error "points-to: the unknown locations must come first")
@@ -553,7 +668,7 @@ newSolver limit = do
     <*> (newSTRef =<< MV.replicate capacity Map.empty)
     <*> (newSTRef =<< MV.replicate capacity Map.empty)
     <*> (newSTRef =<< MV.replicate capacity Map.empty)
-    <*> (newSTRef =<< MU.replicate capacity False)
+    <*> newSTRef (Large Map.empty Map.empty (Just []) Nothing Nothing Nothing Map.empty)
     <*> newSTRef 0
     <*> pure limit
     <*> newSTRef Map.empty
@@ -600,7 +715,6 @@ newNode solver = do
   ensureUnboxedSize (solverPredecessor solver) 0 (node + 1)
   ensureUnboxedSize (solverOwnInput solver) False (node + 1)
   ensureUnboxedSize (solverQueued solver) False (node + 1)
-  ensureUnboxedSize (solverWidened solver) False (node + 1)
   ensureUnboxedSize (solverRepresentative solver) 0 (node + 1)
   ensureUnboxedSize (solverRank solver) 0 (node + 1)
   ranks <- readSTRef (solverRank solver)
@@ -626,14 +740,14 @@ newLocation solver = do
 
 -- | The location of one shape of partial application that an apply site
 -- makes. The first application of that shape makes the location.
-shapeLocation :: Solver s -> Int -> GrinNodeTag -> ST s Int
-shapeLocation solver site tag = do
+shapeLocation :: Solver s -> Int -> GrinNodeTag -> Int -> ST s Int
+shapeLocation solver site tag fieldCount = do
   shapes <- readAt (solverShapes solver) site
-  case Map.lookup tag shapes of
+  case Map.lookup (tag, fieldCount) shapes of
     Just location -> pure location
     Nothing -> do
       location <- newLocation solver
-      writeAt (solverShapes solver) site (Map.insert tag location shapes)
+      writeAt (solverShapes solver) site (Map.insert (tag, fieldCount) location shapes)
       pure location
 
 readAt :: STRef s (MV.MVector s a) -> Int -> ST s a
@@ -733,9 +847,106 @@ edgeToSlot solver from slot =
 addTrigger :: Solver s -> Int -> Trigger -> ST s ()
 addTrigger solver node0 trigger = do
   node <- representative solver node0
+  if node == largeNode
+    then addLargeTrigger solver trigger
+    else placeTrigger solver node trigger
+
+-- | Add a trigger to a representative set node.
+placeTrigger :: Solver s -> Int -> Trigger -> ST s ()
+placeTrigger solver node trigger = do
   modifyAt (solverTriggers solver) node (trigger :)
   current <- readAt (solverSets solver) node
   forSet_ current (seeLocation solver trigger)
+
+-- | Add a trigger to the large node. The large node has many locations and
+-- many triggers, thus the triggers of one kind share one trigger and its
+-- result. This loses nothing: each of them sees the same locations. Only
+-- the partial applications that they make have a common location.
+addLargeTrigger :: Solver s -> Trigger -> ST s ()
+addLargeTrigger solver trigger =
+  case trigger of
+    TriggerEval target -> do
+      node <- shared largeEval (\node large -> large {largeEval = Just node}) TriggerEval
+      addEdge solver node target
+    TriggerCellRead target -> do
+      node <- shared largeCellRead (\node large -> large {largeCellRead = Just node}) TriggerCellRead
+      addEdge solver node target
+    TriggerCellWrite value -> do
+      node <- shared largeCellWrite (\node large -> large {largeCellWrite = Just node}) TriggerCellWrite
+      addEdge solver value node
+    TriggerCase byConstructor _ -> do
+      forM_ (Map.toList byConstructor) $ \(name, binders) -> do
+        fields <- readFields (GrinConstructor name 0) (length binders)
+        zipWithM_ (edgeToSlot solver) fields binders
+      whenUnknown
+    TriggerFetch tag (ResultSlots slots) -> do
+      fields <- readFields tag (length slots)
+      zipWithM_ (edgeToSlot solver) fields slots
+      whenUnknown
+    -- The number of the fields is not known here.
+    TriggerFetch _ (ResultMerged _) -> placeTrigger solver largeNode trigger
+    TriggerApply _ arguments results -> do
+      let key =
+            ( map (map isJust) arguments,
+              case results of
+                ResultSlots slots -> Just [kindNumber (slotKind slot) | slot <- slots]
+                ResultMerged _ -> Nothing
+            )
+      known <- Map.lookup key . largeApplies <$> readSTRef (solverLarge solver)
+      (sharedArguments, sharedResults) <- case known of
+        Just nodes -> pure nodes
+        Nothing -> do
+          sharedArguments <- mapM (mapM (traverse (const (newNode solver)))) arguments
+          sharedResults <- case results of
+            ResultSlots slots -> ResultSlots <$> mapM (\slot -> (\node -> Slot node (slotKind slot)) <$> newNode solver) slots
+            ResultMerged _ -> ResultMerged <$> newNode solver
+          site <- newLocation solver
+          modifySTRef' (solverLarge solver) (\large -> large {largeApplies = Map.insert key (sharedArguments, sharedResults) (largeApplies large)})
+          placeTrigger solver largeNode (TriggerApply site sharedArguments sharedResults)
+          pure (sharedArguments, sharedResults)
+      zipWithM_ (zipWithM_ (\argument node -> for_ ((,) <$> argument <*> node) (uncurry (addEdge solver)))) arguments sharedArguments
+      flowResults solver sharedResults results
+    TriggerEscape -> placeTrigger solver largeNode trigger
+    TriggerLarge -> placeTrigger solver largeNode trigger
+  where
+    whenUnknown = do
+      waiting <- largeUnknown <$> readSTRef (solverLarge solver)
+      case waiting of
+        Just triggers -> modifySTRef' (solverLarge solver) (\large -> large {largeUnknown = Just (trigger : triggers)})
+        Nothing -> fireUnknown solver trigger
+    kindNumber kind =
+      case kind of
+        NotPointer -> 0
+        LiftedPointer -> 1
+        UnliftedPointer -> 2
+    shared field set make = do
+      known <- field <$> readSTRef (solverLarge solver)
+      case known of
+        Just node -> pure node
+        Nothing -> do
+          node <- newNode solver
+          modifySTRef' (solverLarge solver) (set node)
+          placeTrigger solver largeNode (make node)
+          pure node
+    -- The set nodes of the first fields of all nodes with a tag.
+    readFields tag count = do
+      large <- readSTRef (solverLarge solver)
+      case Map.lookup tag (largeFields large) of
+        Just fields | length fields >= count -> pure fields
+        known -> do
+          more <- mapM (const (newNode solver)) [1 .. count - maybe 0 length known]
+          let fields = fromMaybe [] known <> more
+          modifySTRef' (solverLarge solver) (\old -> old {largeFields = Map.insert tag fields (largeFields old)})
+          forM_ (Map.findWithDefault [] tag (largeLocations large)) (\location -> connectLargeFields solver location tag)
+          pure fields
+
+-- | Give the fields of a location of the large node to the common set nodes.
+connectLargeFields :: Solver s -> Int -> GrinNodeTag -> ST s ()
+connectLargeFields solver location tag = do
+  requested <- Map.lookup tag . largeFields <$> readSTRef (solverLarge solver)
+  for_ requested $ \targets -> do
+    fields <- Map.lookup tag <$> readAt (solverLocationNodes solver) location
+    for_ fields $ \nodes -> zipWithM_ (addEdge solver) nodes targets
 
 -- | The set nodes of the fields of the node that a location holds. The
 -- node gets its set nodes when the location is made, and a location holds
@@ -771,23 +982,18 @@ solve solver = do
         current <- readAt (solverSets solver) node
         let new = delta `IntSet.difference` current
         unless (IntSet.null new) $ do
-          widenedNodes <- readSTRef (solverWidened solver)
-          widened <- MU.read widenedNodes node
-          if widened
-            then escapeLocations solver new
+          modifySTRef' (solverIterations solver) (+ 1)
+          (merged, size) <- mergedSet solver node current new
+          if node /= escapeNode && node /= largeNode && size > solverWidenLimit solver
+            then enlarge solver node new
             else do
-              modifySTRef' (solverIterations solver) (+ 1)
-              (merged, size) <- mergedSet solver node current new
-              if node /= escapeNode && size > solverWidenLimit solver
-                then widen solver node merged
-                else do
-                  modifyAt (solverSets solver) node (const merged)
-                  sizes <- readSTRef (solverSetSizes solver)
-                  MU.write sizes node size
-                  successors <- readAt (solverSuccessors solver) node
-                  forSet_ successors $ \successor -> addPending solver successor new
-                  triggers <- readAt (solverTriggers solver) node
-                  forM_ triggers $ \trigger -> forSet_ new (seeLocation solver trigger)
+              modifyAt (solverSets solver) node (const merged)
+              sizes <- readSTRef (solverSetSizes solver)
+              MU.write sizes node size
+              successors <- readAt (solverSuccessors solver) node
+              forSet_ successors $ \successor -> addPending solver successor new
+              triggers <- readAt (solverTriggers solver) node
+              forM_ triggers $ \trigger -> forSet_ new (seeLocation solver trigger)
       solve solver
 
 -- | More than the number of set nodes. A key of the worklist is the rank
@@ -841,9 +1047,8 @@ checkCycles solver = do
     mapM_ (mergeCycle solver) components
 
 -- | The cycles of the graph of representative set nodes, each in order of
--- its set nodes. The search is Tarjan's algorithm. The escape set node and
--- widened set nodes are not in a cycle: the solver gives them special
--- treatment.
+-- its set nodes. The search is Tarjan's algorithm. The escape set node
+-- is not in a cycle: the solver gives it special treatment.
 cycles :: Solver s -> ST s ([[Int]], [Int])
 cycles solver = do
   count <- readSTRef (solverNodeCount solver)
@@ -854,12 +1059,9 @@ cycles solver = do
   stackRef <- newSTRef []
   componentsRef <- newSTRef []
   orderRef <- newSTRef []
-  widenedNodes <- readSTRef (solverWidened solver)
   representatives <- readSTRef (solverRepresentative solver)
   -- The caller gives a representative set node.
-  let eligible node = do
-        widened <- MU.read widenedNodes node
-        pure (node /= escapeNode && not widened)
+  let eligible node = node /= escapeNode
       start node = do
         index <- readSTRef counter
         writeSTRef counter (index + 1)
@@ -885,9 +1087,8 @@ cycles solver = do
           (node, successors) : outer
             | Just (successor0, rest) <- IntSet.minView successors -> do
                 successor <- representative solver successor0
-                ok <- eligible successor
                 index <- MU.read indices successor
-                if not ok || successor == node
+                if not (eligible successor) || successor == node
                   then loop ((node, rest) : outer)
                   else
                     if index < 0
@@ -908,9 +1109,8 @@ cycles solver = do
             loop outer
   forM_ [0 .. count - 1] $ \node -> do
     top <- MU.read representatives node
-    ok <- eligible node
     index <- MU.read indices node
-    when (top == node && ok && index < 0) (start node >>= \frame -> loop [frame])
+    when (top == node && eligible node && index < 0) (start node >>= \frame -> loop [frame])
   (,) <$> (reverse <$> readSTRef componentsRef) <*> readSTRef orderRef
 
 -- | Merge the set nodes of a cycle into the first of them. Each trigger
@@ -920,6 +1120,8 @@ mergeCycle :: Solver s -> [Int] -> ST s ()
 mergeCycle solver members =
   case members of
     [] -> pure ()
+    -- The large node is the smallest set node of its cycle.
+    target : others | target == largeNode -> forM_ others (\member -> enlarge solver member IntSet.empty)
     target : others -> do
       oldSets <- mapM (readAt (solverSets solver)) members
       oldSuccessors <- mapM (readAt (solverSuccessors solver)) members
@@ -950,7 +1152,11 @@ mergeCycle solver members =
         MU.write queued target True
         enqueue solver target
       if size > solverWidenLimit solver
-        then widen solver target union
+        then do
+          -- 'enlarge' gives the set, the successors, and the triggers of the
+          -- cycle to the large node.
+          writeAt (solverSets solver) target union
+          enlarge solver target IntSet.empty
         else do
           writeAt (solverSets solver) target union
           sizes <- readSTRef (solverSetSizes solver)
@@ -991,30 +1197,28 @@ mergedSet solver node current new = do
       size <- MU.read sizes node
       pure (current <> new, size + IntSet.size new)
 
--- | Widen a set node to the unknown location. The locations it held
--- escape, so what code could do with them through this node is what the
--- analysis assumes of an escaped location. Its successors get the unknown
--- location, and its triggers see it. A location that reaches the node
--- afterwards escapes too.
-widen :: Solver s -> Int -> IntSet -> ST s ()
-widen solver node locations = do
-  widenedNodes <- readSTRef (solverWidened solver)
-  MU.write widenedNodes node True
+-- | Join a set node with the large node, which has the union of all sets
+-- that are too large. The locations do not escape: the program is the only
+-- code that uses them, and the triggers of the large node show each use.
+-- The successors of a joined set node get the full set, thus they join too.
+enlarge :: Solver s -> Int -> IntSet -> ST s ()
+enlarge solver node new = do
   modifySTRef' (solverWidenedCount solver) (+ 1)
-  writeAt (solverSets solver) node (IntSet.singleton unknownLocation)
-  sizes <- readSTRef (solverSetSizes solver)
-  MU.write sizes node 1
-  escapeLocations solver locations
+  locations <- readAt (solverSets solver) node
+  pending <- readAt (solverDeltas solver) node
   successors <- readAt (solverSuccessors solver) node
-  forSet_ successors $ \successor -> addLocation solver successor unknownLocation
   triggers <- readAt (solverTriggers solver) node
-  forM_ triggers (fireUnknown solver)
-
--- | Locations escape: they go to the escape set node, whose trigger sees
--- each of them. The escape set node is never widened.
-escapeLocations :: Solver s -> IntSet -> ST s ()
-escapeLocations solver locations =
-  addLocations solver escapeNode (IntSet.filter (not . isUnknownLocation) locations)
+  writeAt (solverSets solver) node IntSet.empty
+  writeAt (solverDeltas solver) node IntSet.empty
+  writeAt (solverSuccessors solver) node IntSet.empty
+  writeAt (solverTriggers solver) node []
+  queued <- readSTRef (solverQueued solver)
+  MU.write queued node False
+  representatives <- readSTRef (solverRepresentative solver)
+  MU.write representatives node largeNode
+  addLocations solver largeNode (IntSet.unions [locations, pending, new])
+  forSet_ successors (addEdge solver largeNode)
+  forM_ triggers (addLargeTrigger solver)
 
 -- | A trigger sees a location for the first time.
 seeLocation :: Solver s -> Trigger -> Int -> ST s ()
@@ -1044,13 +1248,15 @@ fireNode solver trigger location tag fields =
         case results of
           ResultSlots slots -> zipWithM_ (edgeToSlot solver) fields slots
           ResultMerged merged -> forM_ fields (\field -> addEdge solver field merged)
-    TriggerCellRead target
-      | tag == cellTag -> forM_ fields (\field -> addEdge solver field target)
-      | otherwise -> fireUnknown solver trigger
-    TriggerCellWrite value
-      | tag == cellTag -> forM_ fields (addEdge solver value)
-      | otherwise -> fireUnknown solver trigger
+    -- Only a cell can get to an operation on a cell. The large node also
+    -- gives other locations.
+    TriggerCellRead target -> when (tag == cellTag) (forM_ fields (\field -> addEdge solver field target))
+    -- Of a weak object, the program can only write the last field.
+    TriggerCellWrite value -> when (isMutableTag tag) (forM_ (take 1 (reverse fields)) (addEdge solver value))
     TriggerEscape -> escapeNode' solver tag fields
+    TriggerLarge -> do
+      modifySTRef' (solverLarge solver) (\large -> large {largeLocations = Map.insertWith (<>) tag [location] (largeLocations large)})
+      connectLargeFields solver location tag
 
 -- | A trigger sees a location that the program cannot see.
 fireUnknown :: Solver s -> Trigger -> ST s ()
@@ -1060,11 +1266,17 @@ fireUnknown solver trigger =
     TriggerCase _ binders -> mapM_ (unknownSlot solver) binders
     TriggerApply _ arguments results -> do
       forM_ (concatMap catMaybes arguments) $ \argument -> addEdge solver argument escapeNode
+      -- The code of an unknown closure can raise any value.
+      addLocation solver raisedNode unknownLocation
       unknownResults solver results
     TriggerFetch _ results -> unknownResults solver results
     TriggerCellRead target -> addLocation solver target unknownLocation
     TriggerCellWrite value -> addEdge solver value escapeNode
     TriggerEscape -> pure ()
+    TriggerLarge -> do
+      waiting <- largeUnknown <$> readSTRef (solverLarge solver)
+      modifySTRef' (solverLarge solver) (\large -> large {largeUnknown = Nothing})
+      forM_ (concat waiting) (fireUnknown solver)
 
 -- | Apply argument groups to one location. A closure takes as many groups as
 -- it has stages left. When it takes all its stages before the groups end,
@@ -1086,7 +1298,7 @@ applyNode solver site groups results tag fields =
               zipWithM_ (\value slot -> for_ value (\node -> edgeToSlot solver node slot)) (map Just fields <> arguments) (functionParameters info)
               if null extra
                 then flowResults solver (functionResults info) results
-                else overApply solver site tag $ \applied -> do
+                else overApply solver site tag (length extra) $ \applied -> do
                   flowResults solver (functionResults info) (ResultMerged applied)
                   addTrigger solver applied (TriggerApply site extra results)
           | otherwise -> grow arguments (GrinClosure functionName remaining)
@@ -1095,7 +1307,7 @@ applyNode solver site groups results tag fields =
     _ -> pure ()
   where
     grow arguments grown = do
-      shape <- shapeLocation solver site grown
+      shape <- shapeLocation solver site grown (length fields + length arguments)
       grownFields <- addNode solver shape grown (length fields + length arguments)
       zipWithM_ (addEdge solver) fields grownFields
       zipWithM_ (\value field -> for_ value (\node -> addEdge solver node field)) arguments (drop (length fields) grownFields)
@@ -1109,12 +1321,16 @@ applyNode solver site groups results tag fields =
 -- repeated the same result set and the same trigger for each of them. On
 -- a program that passes many closures of one function to one site, those
 -- copies were most of the set nodes and the memory of the solver.
-overApply :: Solver s -> Int -> GrinNodeTag -> (Int -> ST s ()) -> ST s ()
-overApply solver site tag connect = do
+--
+-- One site can get the same shape with a different number of other groups:
+-- as its operand, and as the result of a part of its groups. Thus the number
+-- is a part of the key.
+overApply :: Solver s -> Int -> GrinNodeTag -> Int -> (Int -> ST s ()) -> ST s ()
+overApply solver site tag extraCount connect = do
   applied <- readAt (solverOverApplied solver) site
-  unless (Map.member tag applied) $ do
+  unless (Map.member (tag, extraCount) applied) $ do
     node <- newNode solver
-    writeAt (solverOverApplied solver) site (Map.insert tag node applied)
+    writeAt (solverOverApplied solver) site (Map.insert (tag, extraCount) node applied)
     connect node
 
 -- | A location escapes: code that the program cannot see can read its
@@ -1123,7 +1339,7 @@ escapeNode' :: Solver s -> GrinNodeTag -> [Int] -> ST s ()
 escapeNode' solver tag fields = do
   forM_ fields $ \field -> addEdge solver field escapeNode
   -- Code that the program cannot see can write any value to a cell.
-  when (tag == cellTag) (forM_ fields (\field -> addLocation solver field unknownLocation))
+  when (isMutableTag tag) (forM_ fields (\field -> addLocation solver field unknownLocation))
   case tag of
     GrinClosure functionName _ -> do
       known <- lookupFunction solver functionName
@@ -1232,8 +1448,10 @@ globalNode solver name = do
       pure node
 
 flowValue :: Solver s -> Map GrinVar Int -> GrinValue -> Slot -> ST s ()
-flowValue solver vars value slot =
-  unless (slotKind slot == NotPointer) $ do
+flowValue solver vars value slot
+  | slotKind slot == NotPointer = pure ()
+  | pointerKind (grinValueRuntimeRep value) == NotPointer = pure ()
+  | otherwise = do
     source <- valueNode solver vars value
     for_ source $ \node -> addEdge solver node (slotNode slot)
 
@@ -1263,7 +1481,11 @@ generateExpr solver varsRef results expression =
     GrinConstant values -> do
       vars <- readSTRef varsRef
       case results of
-        ResultSlots slots -> zipWithM_ (flowValue solver vars) values slots
+        ResultSlots slots -> zipWithM_ constantTo values slots
+          where
+            constantTo value slot
+              | pointerKind (grinValueRuntimeRep value) == NotPointer = unknownSlot solver slot
+              | otherwise = flowValue solver vars value slot
         ResultMerged merged -> forM_ values $ \value -> flowValue solver vars value (Slot merged LiftedPointer)
     GrinBind [] valueExpression body
       | isJust (forwardedResultUses body) -> generateExpr solver varsRef results valueExpression
@@ -1297,26 +1519,70 @@ generateExpr solver varsRef results expression =
     GrinPrimitiveCall _ name arguments -> do
       vars <- readSTRef varsRef
       argumentNodes <- mapM (valueNode solver vars) [argument | argument <- arguments, pointerKind (grinValueRuntimeRep argument) /= NotPointer]
-      case (cellPrimitive name, argumentNodes) of
-        (Just CellNew, initial)
-          | length initial <= 1,
-            all isJust initial -> do
-              location <- newLocation solver
-              fields <- addNode solver location cellTag 1
-              forM_ fields $ \field -> forM_ (catMaybes initial) (\value -> addEdge solver value field)
-              addLocationResult solver results location
-        (Just CellRead, [Just reference]) -> do
+      let known = catMaybes argumentNodes
+          runAction action target = do
+            evaluated <- newNode solver
+            site <- newLocation solver
+            addTrigger solver evaluated (TriggerApply site [[]] target)
+            addTrigger solver action (TriggerEval evaluated)
+          newCell = do
+            location <- newLocation solver
+            fields <- addNode solver location cellTag 1
+            forM_ fields $ \field -> forM_ known (\value -> addEdge solver value field)
+            addLocationResult solver results location
+          readCell reference = do
+            target <- evalTarget solver results
+            addTrigger solver reference (TriggerCellRead target)
+      case (primitiveEffect name, argumentNodes) of
+        (Just CellNew, _) | length known == length argumentNodes -> newCell
+        (Just WeakNew, [Just _, Just value, Just finalizer, Just foreignFinalizers]) -> do
+          location <- newLocation solver
+          fields <- addNode solver location weakTag 3
+          zipWithM_ (addEdge solver) [value, finalizer, foreignFinalizers] fields
+          addLocationResult solver results location
+          addLocation solver weakNode location
+        (Just WeakRead, [Just weak]) -> do
           target <- evalTarget solver results
-          addTrigger solver reference (TriggerCellRead target)
-        (Just CellWrite, [Just reference, Just value]) ->
-          addTrigger solver reference (TriggerCellWrite value)
-        _
-          | name == "raise#" || name == "raiseIO#" ->
-              forM_ (catMaybes argumentNodes) (\exception -> addEdge solver exception raisedNode)
-        -- The constructor index of an evaluated value comes from its info
-        -- table. The call does not keep, enter, or change the value.
-        _
-          | name `elem` ["dataToTagSmall#", "dataToTagLarge#"] -> unknownResults solver results
+          other <- newNode solver
+          let selected = case drop 1 arguments of
+                [GrinLitValue (GrinLitInt _ field)] -> [toInteger field]
+                _ -> [0, 1, 2]
+              slots = [Slot (if field `elem` selected then target else other) LiftedPointer | field <- [0 .. 2]]
+          addTrigger solver weak (TriggerFetch weakTag (ResultSlots slots))
+        (Just WeakWrite, Just weak : _ : _) -> do
+          for_ (last argumentNodes) (addTrigger solver weak . TriggerCellWrite)
+          unknownResults solver results
+        (Just WeakTake, []) -> do
+          target <- evalTarget solver results
+          addEdge solver weakNode target
+        (Just CellRead, [Just reference]) -> readCell reference
+        (Just CellWrite, Just reference : _ : _) ->
+          for_ (last argumentNodes) (addTrigger solver reference . TriggerCellWrite)
+        (Just CellSwap, Just reference : _ : _) -> do
+          for_ (last argumentNodes) (addTrigger solver reference . TriggerCellWrite)
+          readCell reference
+        (Just CellCopy, [Just source, Just target]) -> do
+          values <- newNode solver
+          addTrigger solver source (TriggerCellRead values)
+          addTrigger solver target (TriggerCellWrite values)
+        (Just CellAlias, Just reference : _) -> do
+          forM_ (drop 1 known) (addTrigger solver reference . TriggerCellWrite)
+          target <- evalTarget solver results
+          addEdge solver reference target
+        (Just RunThread, [Just action]) -> do
+          dropped <- newNode solver
+          runAction action (ResultMerged dropped)
+          unknownResults solver results
+        (Just RunAction, [Just action]) -> runAction action results
+        (Just KeepAction, [Just action]) -> do
+          addEdge solver action keptNode
+          dropped <- newNode solver
+          runAction action (ResultMerged dropped)
+          unknownResults solver results
+        (Just RaiseLast, _ : _) -> do
+          for_ (last argumentNodes) (\exception -> addEdge solver exception raisedNode)
+          unless (name == "raise#" || name == "raiseIO#") (unknownResults solver results)
+        (Just NoEffect, _) -> unknownResults solver results
         _ -> unknownCall arguments
     GrinApply _ function arguments -> do
       vars <- readSTRef varsRef
@@ -1360,10 +1626,17 @@ generateExpr solver varsRef results expression =
       slot <- newSlot solver (grinVarRuntimeRep var)
       modifySTRef' varsRef (Map.insert var (slotNode slot))
       pure slot
-    withValue value action = do
-      vars <- readSTRef varsRef
-      node <- valueNode solver vars value
-      for_ node action
+    -- An address or a word that the program changes to an object with a
+    -- coercion can be any object.
+    withValue value action
+      | pointerKind (grinValueRuntimeRep value) == NotPointer = do
+          node <- newNode solver
+          addLocation solver node unknownLocation
+          action node
+      | otherwise = do
+          vars <- readSTRef varsRef
+          node <- valueNode solver vars value
+          for_ node action
     unknownCall arguments = do
       vars <- readSTRef varsRef
       mapM_ (escapeValue solver vars) arguments
@@ -1470,12 +1743,14 @@ sharedLocations sets locationNodes functions evalNodes variables uses statics =
             -- Each handler that catches a raised value gets one more
             -- reference to it.
             : setOf raisedNode
+            -- The runtime applies such an action any number of times.
+            : setOf keptNode
             -- A cell keeps its value, and each read gives one more
             -- reference to it.
             : IntSet.unions
               [ setOf field
               | nodes <- V.toList locationNodes,
-                Just fields <- [Map.lookup cellTag nodes],
+                fields <- Map.elems (Map.filterWithKey (\tag _ -> isMutableTag tag) nodes),
                 field <- fields
               ]
             : [ setOf node

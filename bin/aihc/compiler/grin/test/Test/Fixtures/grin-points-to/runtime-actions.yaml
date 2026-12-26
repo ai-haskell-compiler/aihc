@@ -1,0 +1,77 @@
+program: |
+  primitive fork# :: TupleRep [TupleRep [],BoxedRep Unlifted]/2
+  primitive maskAsyncExceptions# :: TupleRep [TupleRep [],BoxedRep Lifted]/2
+  primitive touch# :: TupleRep []/2
+
+  constructor I# [IntRep]
+  constructor Just [BoxedRep Lifted]
+
+  pub global entry = (F$entry)
+
+  $forked (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    eval @(BoxedRep Lifted) (x :: BoxedRep Lifted)
+
+  $masked (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    store (CJust (x :: BoxedRep Lifted))
+
+  $entry -> BoxedRep Lifted =
+    one :: BoxedRep Lifted <-
+      store (CI# (1 :: IntRep))
+    () <-
+      primitive-call @(TupleRep []) touch# (one :: BoxedRep Lifted)
+    child :: BoxedRep Lifted <-
+      store (P$forked/[[]] (one :: BoxedRep Lifted))
+    _thread :: BoxedRep Unlifted <-
+      primitive-call @(TupleRep [TupleRep [],BoxedRep Unlifted]) fork# (child :: BoxedRep Lifted)
+    action :: BoxedRep Lifted <-
+      store (P$masked/[[]] (one :: BoxedRep Lifted))
+    result :: BoxedRep Lifted <-
+      primitive-call @(TupleRep [TupleRep [],BoxedRep Lifted]) maskAsyncExceptions# (action :: BoxedRep Lifted)
+    value :: BoxedRep Lifted <-
+      eval @(BoxedRep Lifted) (result :: BoxedRep Lifted)
+    case (value :: BoxedRep Lifted) as scrutinee :: BoxedRep Lifted of
+      data Just (x :: BoxedRep Lifted) ->
+        eval @(BoxedRep Lifted) (x :: BoxedRep Lifted)
+expected: |-
+  constructor I# [IntRep]
+
+  constructor Just [BoxedRep Lifted]
+
+  primitive fork# :: TupleRep [TupleRep [],BoxedRep Unlifted]/2
+
+  primitive maskAsyncExceptions# :: TupleRep [TupleRep [],BoxedRep Lifted]/2
+
+  primitive touch# :: TupleRep []/2
+
+  pub global entry = (F$entry)
+
+  $forked (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    constant (x :: BoxedRep Lifted)
+
+  $masked (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    store (CJust (x :: BoxedRep Lifted))
+
+  $entry -> BoxedRep Lifted =
+    one :: BoxedRep Lifted <-
+      store (CI# (1 :: IntRep))
+    () <-
+      primitive-call @(TupleRep []) touch# (one :: BoxedRep Lifted)
+    child :: BoxedRep Lifted <-
+      store (P$forked/[[]] (one :: BoxedRep Lifted))
+    _thread :: BoxedRep Unlifted <-
+      primitive-call @(TupleRep [TupleRep [],BoxedRep Unlifted]) fork# (child :: BoxedRep Lifted)
+    action :: BoxedRep Lifted <-
+      store (P$masked/[[]] (one :: BoxedRep Lifted))
+    result :: BoxedRep Lifted <-
+      primitive-call @(TupleRep [TupleRep [],BoxedRep Lifted]) maskAsyncExceptions# (action :: BoxedRep Lifted)
+    x :: BoxedRep Lifted <-
+      fetch (CJust) (result :: BoxedRep Lifted)
+    constant (x :: BoxedRep Lifted)
+rewrites:
+  dead-alternatives: 0
+  evals-of-values: 3
+  direct-calls: 0
+  single-entry-evals: 0
+  fetched-cases: 1
+status: pass
+reason: the runtime only evaluates and applies the action of fork# or of a mask primitive, so the action does not escape, and the result of a masked action is known

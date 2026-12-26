@@ -13,9 +13,11 @@
 -- Thus no call of a thunk or of a closure is indirect. Only the return to a
 -- continuation frame is.
 --
--- The default alternative of a function gives the object to the runtime. It
--- is for a blackhole, an indirection, a partial constructor, and an object
--- that the analysis did not find. The runtime calls the functions of
+-- The default alternative of an evaluation returns the value of an
+-- evaluated thunk or of an indirection. It gives a claimed thunk to the
+-- runtime. The default alternative of an application gives the object to the
+-- runtime: a partial constructor, or an object that the analysis did not
+-- find. The runtime calls the functions of
 -- 'Aihc.Grin.Cps.Enumeration', which have an alternative for each thunk and
 -- for each closure of the program.
 module Aihc.Grin.Enumerate
