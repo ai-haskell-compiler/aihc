@@ -38,6 +38,13 @@ A dictionary of an instance with a type variable, such as `Monad (ST s)`, is als
 A method that the class default gives is an application of the default method.
 The interface copies such an application, because the copy does no more work than the call.
 
+A public `INLINE` value is offered also when its body is not a lambda.
+An example is `get = Parser $ \env i s -> OK# (I# s) i s` in a parser library.
+The consumer simplifies the body, and the body becomes a function under a newtype.
+The inliner copies the value only then.
+If the body does not become a function, each site keeps the name of the value.
+Thus, the work of the value stays shared.
+
 An offered body can reach a private value that a consumer cannot copy.
 Examples are a `NOINLINE` helper and an `INLINE` method that is larger than the body limit.
 The module makes such a value public before its passes, and a consumer calls it.
@@ -1074,6 +1081,14 @@ that was free whatever its growth had no bound: the `text` package marks
 and each copy of `==` inside a copy of another `INLINE` value went free as
 well. The growing inliner made that program six times larger, and the
 compile ran out of memory at two gigabytes.
+
+A callee with a local loop keeps its call when the site does not make the
+loop better (`Aihc.Fc.Simplify.keepsLoop`). The copy of such a loop is a
+second loop of the same size. The rule does not apply to an `INLINE` value.
+Its pragma asks for the copy, and the limits of the policy still bound the
+copy. The parser of `aihc-parser` has an `INLINE` search for the next visible
+token that returns a `Maybe`. With the copy, the parser takes the result
+apart without the `Maybe` and without a call.
 
 ### Local functions
 

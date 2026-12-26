@@ -2955,13 +2955,17 @@ tailConstructors env = go . underLambdas
 -- This rule keeps such functions as @Data.Map.fromList@ and the loop of
 -- @++@ as calls, where earlier each site had a copy of the loop.
 --
--- The rule does not apply to a site of an @INLINE@ value that gives an
--- interesting argument, such as a known dictionary or a known parser.
--- GHC copies such a site, and the copy is a loop for that argument: the
--- methods of the dictionary are known in each turn, and a known
--- function is a direct call. @many@ of @parser-combinators@ is such a
--- value: a copy at each parser binds its own loop, where the call made
--- three continuation closures for each item.
+-- The rule does not apply to a site of an @INLINE@ value. GHC copies such
+-- a site, and the size limits of the policy still bound the copy. The
+-- copy is a loop for the arguments of the site. For example, @many@ of
+-- @parser-combinators@ at a known parser binds its own loop, where the
+-- call made three continuation closures for each item. The copy also
+-- shows the result of the loop to the site. For example, a parser takes
+-- apart the @Maybe@ of a search for the next visible token at once, and
+-- the copy then returns no @Maybe@. A value that the left-hand side of a
+-- rewrite rule names keeps its calls, so that the rule still matches
+-- them: the rule @iterateFB Cons = iterate@ undoes a fusion that did not
+-- happen.
 --
 -- The rule does not apply inside a template. A loop in a template makes
 -- the template large, and the sites of the template then keep it as a
@@ -2976,17 +2980,7 @@ keepsLoop env name candidate args reduction =
     && candidateSites candidate /= SitesUnconditional
     && reduction == NoReduction
     && not (givesCalledFunction env candidate args)
-    && not (requestedAtInterestingSite env name candidate args)
-
--- | Whether a site of an @INLINE@ value gives an interesting argument.
--- See 'keepsLoop'. A value that the left-hand side of a rewrite rule
--- names keeps its calls, so that the rule still matches them: the rule
--- @iterateFB Cons = iterate@ undoes a fusion that did not happen.
-requestedAtInterestingSite :: Simpl -> Name -> Candidate -> [Arg] -> Bool
-requestedAtInterestingSite env name candidate args =
-  candidateRequested candidate
-    && not (namedByRule env name)
-    && any (interestingArgument env) (rights args)
+    && not (candidateRequested candidate && not (namedByRule env name))
 
 -- | Whether a call gives a function to a parameter that the callee
 -- calls.
