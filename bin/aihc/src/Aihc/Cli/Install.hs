@@ -229,8 +229,10 @@ import Aihc.PackagePlan.Project
   ( Project (..),
     ProjectComponent (..),
     ProjectPackage (..),
-    ProjectSelection,
+    ProjectSelection (..),
+    loadProject,
     parseProjectTarget,
+    projectFileName,
     projectPackageAt,
     resolveProjectTarget,
     selectProject,
@@ -268,7 +270,7 @@ import Control.Monad (filterM, forM, forM_, unless, void, when, zipWithM)
 import Data.ByteString.Char8 qualified as BS8
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntSet qualified as IntSet
-import Data.List (dropWhileEnd, foldl', intercalate, isPrefixOf, nub, sortOn)
+import Data.List (dropWhileEnd, foldl', intercalate, isPrefixOf, isSuffixOf, nub, sortOn)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
@@ -277,7 +279,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import GHC.IO.Exception (IOException (..))
-import System.Directory (canonicalizePath, createDirectory, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getFileSize, makeAbsolute, removeDirectoryRecursive, removeFile, renameDirectory)
+import System.Directory (canonicalizePath, createDirectory, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getFileSize, listDirectory, makeAbsolute, removeDirectoryRecursive, removeFile, renameDirectory)
 import System.Exit (ExitCode (..))
 import System.FilePath (makeRelative, normalise, takeDirectory, takeFileName, (</>))
 import System.IO (hClose, openBinaryTempFile, stderr, stdout)
@@ -686,7 +688,8 @@ data TargetRoot = TargetRoot
 -- version, the solver selects one.
 --
 -- The project applies only to a root that is one of its packages, as
--- @cabal@ builds only the packages of a project in that project.
+-- @cabal@ builds only the packages of a project in that project. The root
+-- directory of a project that is not also a package is an error.
 installTargetRoot :: ProjectSelection -> String -> IO TargetRoot
 installTargetRoot selection given = do
   project <- selectProject selection
@@ -697,6 +700,7 @@ installTargetRoot selection given = do
   isDirectory <- doesDirectoryExist target
   if isDirectory
     then do
+      refuseProjectRoot selection project target
       (cabalFile, _) <- parseSourcePackageDescriptionAt target
       member <- maybe (pure Nothing) (`projectPackageAt` target) project
       pure (TargetRoot (RootLocal target) PlanLocal (Just (takeDirectory cabalFile)) [] (project <* member))
@@ -721,6 +725,37 @@ installTargetRoot selection given = do
             version <- forM requestedVersion $ \text ->
               maybe (ioError (userError ("Invalid version " <> text))) pure (parseVersionString text)
             pure (TargetRoot (RootHackage name version) PlanHackage Nothing [] Nothing)
+
+-- | Refuse a directory that is the root of a project and that has no Cabal
+-- file of its own. The search for a Cabal file continues in the
+-- subdirectories, so it takes one of the project packages. The user did not
+-- select that package, and the plan does not apply the project to it.
+refuseProjectRoot :: ProjectSelection -> Maybe Project -> FilePath -> IO ()
+refuseProjectRoot ProjectIgnored _ _ = pure ()
+refuseProjectRoot _ selected directory = do
+  isPackage <- any (".cabal" `isSuffixOf`) <$> listDirectory directory
+  unless isPackage $ do
+    root <- canonicalizePath directory
+    let file = root </> projectFileName
+    hasProject <- doesFileExist file
+    rooted <-
+      case selected of
+        Just project | projectRoot project == root -> pure (Just project)
+        _ | hasProject -> Just <$> loadProject file
+        _ -> pure Nothing
+    forM_ rooted $ \project -> do
+      let packages = projectPackages project
+          executables = ["exe:" <> name | package <- Map.elems packages, name <- projectPackageExecutables package]
+          targets = executables <> map unPackageName (Map.keys packages)
+      ioError
+        ( userError
+            ( directory
+                <> " is the root of the project "
+                <> projectFile project
+                <> " and not a package. In that directory, use one of these targets: "
+                <> intercalate ", " targets
+            )
+        )
 
 -- | Split a Hackage target into its package name and optional version.
 parsePackageTarget :: String -> Maybe (String, Maybe String)
