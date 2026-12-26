@@ -1183,7 +1183,7 @@ prefetchFor config name ranges =
 -- that the other versions of the package added for the same dependency.
 addDependency :: (Monad m) => PackageName -> Version -> MonoidMap Var Term -> PackageName -> VersionRange -> Set Version -> Bool -> Solve m ()
 addDependency name version flagTerms dependency range wanted unknown = do
-  let dependencyTerm = if Set.null wanted then mempty else Negative wanted
+  let dependencyTerm = Negative wanted
       key = (name, flagTerms, dependency, dependencyTerm, showVersionRange range)
   existing <- gets (Map.lookup key . stMerge)
   newId <- case existing of
