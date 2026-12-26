@@ -43,6 +43,7 @@ import GHC.Internal.Foreign.C.String qualified as C
 import GHC.Internal.Foreign.Marshal.Alloc (allocaBytes, mallocBytes)
 import GHC.Internal.Foreign.Marshal.Array (peekArray, peekArray0, pokeArray)
 import GHC.Internal.Foreign.Ptr (Ptr, castPtr, plusPtr)
+import GHC.Internal.Foreign.Storable (Storable (..))
 import GHC.Internal.IO (IO (..))
 import GHC.Internal.IO (throwIO)
 import GHC.Internal.IO.Encoding (TextEncoding, textEncodingName)
@@ -137,7 +138,7 @@ newCString :: TextEncoding -> String -> IO CString
 newCString encoding string =
   case codecOf encoding of
     Utf8 mode -> C.newCString =<< encodeChecked mode string
-    Utf8Roundtrip -> newBytes0 (encodeRoundtrip string)
+    Utf8Roundtrip -> newRoundtrip0 string
     Bytes -> C.newCAString string
     Units size order -> do
       let bytes = encodeUnits size order string ++ replicate size 0
@@ -152,7 +153,7 @@ newCStringLen :: TextEncoding -> String -> IO CStringLen
 newCStringLen encoding string =
   case codecOf encoding of
     Utf8 mode -> C.newCStringLen =<< encodeChecked mode string
-    Utf8Roundtrip -> newBytes (encodeRoundtrip string)
+    Utf8Roundtrip -> newRoundtrip string
     Bytes -> C.newCAStringLen string
     Units size order -> do
       let bytes = encodeUnits size order string
@@ -167,7 +168,7 @@ withCString :: TextEncoding -> String -> (CString -> IO a) -> IO a
 withCString encoding string action =
   case codecOf encoding of
     Utf8 mode -> encodeChecked mode string >>= \checked -> C.withCString checked action
-    Utf8Roundtrip -> withBytes0 (encodeRoundtrip string) action
+    Utf8Roundtrip -> withRoundtrip0 string action
     Bytes -> C.withCAString string action
     Units size order -> do
       let bytes = encodeUnits size order string ++ replicate size 0
@@ -181,7 +182,7 @@ withCStringLen :: TextEncoding -> String -> (CStringLen -> IO a) -> IO a
 withCStringLen encoding string action =
   case codecOf encoding of
     Utf8 mode -> encodeChecked mode string >>= \checked -> C.withCStringLen checked action
-    Utf8Roundtrip -> withBytes (encodeRoundtrip string) action
+    Utf8Roundtrip -> withRoundtrip string action
     Bytes -> C.withCAStringLen string action
     Units size order -> do
       let bytes = encodeUnits size order string
@@ -236,35 +237,79 @@ decodeRoundtrip bytes = decodeUtf8Roundtrip (map fromIntegral bytes)
 encodeRoundtrip :: String -> [Word8]
 encodeRoundtrip string = map fromIntegral (encodeUtf8Roundtrip string)
 
--- | Copy bytes and a NUL terminator into fresh storage.
-newBytes0 :: [Word8] -> IO CString
-newBytes0 bytes = do
-  pointer <- mallocBytes (length bytes + 1)
-  pokeArray pointer (bytes ++ [0])
+-- | The bytes of a string in the roundtrip encoding.
+--
+-- Each path that a program gives to the system goes through this encoding,
+-- and almost all paths are ASCII. Such a string has one byte for each
+-- character. Thus its bytes go to the memory with no list of bytes between.
+data RoundtripBytes
+  = -- | An ASCII string and its length.
+    AsciiBytes !Int String
+  | -- | The bytes of another string, and their number.
+    ListedBytes !Int [Word8]
+
+roundtripBytes :: String -> RoundtripBytes
+roundtripBytes string = go 0 string
+  where
+    go count characters =
+      case characters of
+        [] -> AsciiBytes count string
+        character : rest
+          | character < '\x80' -> go (count + 1) rest
+          | otherwise -> let bytes = encodeRoundtrip string in ListedBytes (length bytes) bytes
+
+roundtripSize :: RoundtripBytes -> Int
+roundtripSize bytes =
+  case bytes of
+    AsciiBytes count _ -> count
+    ListedBytes count _ -> count
+
+pokeRoundtrip :: Ptr Word8 -> RoundtripBytes -> IO ()
+pokeRoundtrip pointer bytes =
+  case bytes of
+    AsciiBytes _ string -> go 0 string
+    ListedBytes _ listed -> pokeArray pointer listed
+  where
+    go :: Int -> String -> IO ()
+    go offset characters =
+      case characters of
+        [] -> pure ()
+        character : rest -> pokeElemOff pointer offset (fromIntegral (ord character)) >> go (offset + 1) rest
+
+-- | Copy the bytes of a string and a NUL terminator into fresh storage.
+newRoundtrip0 :: String -> IO CString
+newRoundtrip0 string = do
+  let bytes = roundtripBytes string
+  pointer <- mallocBytes (roundtripSize bytes + 1)
+  pokeRoundtrip pointer bytes
+  pokeElemOff pointer (roundtripSize bytes) 0
   pure (castPtr pointer)
 
--- | Copy bytes into fresh storage.
-newBytes :: [Word8] -> IO CStringLen
-newBytes bytes = do
-  let byteCount = length bytes
-  pointer <- mallocBytes byteCount
-  pokeArray pointer bytes
-  pure (castPtr pointer, byteCount)
+-- | Copy the bytes of a string into fresh storage.
+newRoundtrip :: String -> IO CStringLen
+newRoundtrip string = do
+  let bytes = roundtripBytes string
+  pointer <- mallocBytes (roundtripSize bytes)
+  pokeRoundtrip pointer bytes
+  pure (castPtr pointer, roundtripSize bytes)
 
--- | Run an action on a temporary copy of bytes and a NUL terminator.
-withBytes0 :: [Word8] -> (CString -> IO a) -> IO a
-withBytes0 bytes action =
-  allocaBytes (length bytes + 1) $ \pointer -> do
-    pokeArray pointer (bytes ++ [0])
-    action (castPtr pointer)
+-- | Run an action on a temporary copy of the bytes of a string and a NUL
+-- terminator.
+withRoundtrip0 :: String -> (CString -> IO a) -> IO a
+withRoundtrip0 string action =
+  let bytes = roundtripBytes string
+   in allocaBytes (roundtripSize bytes + 1) $ \pointer -> do
+        pokeRoundtrip pointer bytes
+        pokeElemOff pointer (roundtripSize bytes) 0
+        action (castPtr pointer)
 
--- | Run an action on a temporary copy of bytes.
-withBytes :: [Word8] -> (CStringLen -> IO a) -> IO a
-withBytes bytes action =
-  let byteCount = length bytes
-   in allocaBytes byteCount $ \pointer -> do
-        pokeArray pointer bytes
-        action (castPtr pointer, byteCount)
+-- | Run an action on a temporary copy of the bytes of a string.
+withRoundtrip :: String -> (CStringLen -> IO a) -> IO a
+withRoundtrip string action =
+  let bytes = roundtripBytes string
+   in allocaBytes (roundtripSize bytes) $ \pointer -> do
+        pokeRoundtrip pointer bytes
+        action (castPtr pointer, roundtripSize bytes)
 
 -- | The number of code units before the terminator.
 unitCount :: Int -> Ptr a -> Int -> IO Int
