@@ -651,11 +651,18 @@ compileFcModules primPackage config probe verbose outputPaths moduleParts = fold
       when keepNative (writeFile (outputNativePath paths) "")
       verbose ("Write empty object: " <> T.unpack name)
 
+    lowerToGrin
+      -- A thunk of a compact program has no name of its own, thus a build
+      -- for a debugger or a profiler does not have a compact program.
+      | compileOptimization config == O0,
+        not (compileInfoTableMap config || compileProfile config || compileDebugSymbols config || compileTicky config || compileProfileAllocations config) =
+          Grin.lowerCompactProgram
+      | otherwise = Grin.lowerProgram
     lowerGrinModule name program = do
       let paths = outputPaths name
       verbose ("Lower GRIN: " <> T.unpack name)
       nextHeapEra
-      loweredProgram <- either (ioError . userError . ("GRIN generation failed: " <>)) pure (Grin.lowerProgram primPackage program)
+      loweredProgram <- either (ioError . userError . ("GRIN generation failed: " <>)) pure (lowerToGrin primPackage program)
       (plainProgram, pointsTo) <-
         if compileGrinPointsTo config
           then nextHeapEra >> optimizeGrinPointsTo probe verbose name loweredProgram
