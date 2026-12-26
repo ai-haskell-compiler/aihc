@@ -665,7 +665,7 @@ assign :: Assigned -> Partial -> Partial
 assign assigned partial =
   partial
     { partialHistory = assigned : partialHistory partial,
-      partialTerms = Map.insertWith intersectTerms (asgVar assigned) (asgTerm assigned) (partialTerms partial),
+      partialTerms = Map.insertWith (<>) (asgVar assigned) (asgTerm assigned) (partialTerms partial),
       partialDecisions =
         case (asgCause assigned, asgTerm assigned) of
           (Nothing, Positive versions) | [version] <- Set.toList versions -> Map.insert (asgVar assigned) version (partialDecisions partial)
@@ -904,7 +904,7 @@ resolveConflict config conflictId = do
           let satisfiedAt = firstSatisfying history
               satisfiers = [(each, eachTerm, fromMaybe (error "solver: a conflict with an open term") (satisfiedAt each eachTerm)) | (each, eachTerm) <- Map.toAscList (incTerms inc)]
               (var, term, (_, satisfier)) = last (sortOn (\(_, _, (index, _)) -> index) satisfiers)
-              difference = intersectTerms (asgTerm satisfier) (negateTerm term)
+              difference = asgTerm satisfier <> negateTerm term
               previousLevel =
                 maximum
                   ( 1
@@ -914,7 +914,7 @@ resolveConflict config conflictId = do
           case asgCause satisfier of
             Just causeId | previousLevel == asgLevel satisfier -> do
               cause <- lookupIncompat causeId
-              let others = Map.unionWith intersectTerms (Map.delete var (incTerms inc)) (Map.delete var (incTerms cause))
+              let others = Map.unionWith (<>) (Map.delete var (incTerms inc)) (Map.delete var (incTerms cause))
                   terms = if isEmptyTerm difference then others else Map.insert var (negateTerm difference) others
               newId <- store (Incompat (dropRoot terms) (KindDerived incId causeId))
               go True newId
@@ -938,7 +938,7 @@ firstSatisfying history var term = go Nothing history
     go acc ((index, assigned) : rest)
       | asgVar assigned /= var = go acc rest
       | otherwise =
-          let acc' = maybe (asgTerm assigned) (intersectTerms (asgTerm assigned)) acc
+          let acc' = maybe (asgTerm assigned) (asgTerm assigned <>) acc
            in if subsetOf acc' term then Just (index, assigned) else go (Just acc') rest
 
 -- | Pick the undecided variable with the fewest versions left and a version
