@@ -1079,7 +1079,11 @@ expand inputs config var version = do
           let wanted = Set.filter (`withinRange` range) universe
           addIncompat
             ( Incompat
-                (MonoidMap.fromList ((VarRoot, Positive (Set.singleton rootVersion)) : [(VarPackage name, Negative wanted) | not (Set.null wanted)]))
+                ( MonoidMap.fromList
+                    [ (VarRoot, Positive (Set.singleton rootVersion)),
+                      (VarPackage name, Negative wanted)
+                    ]
+                )
                 (KindRootNeeds name range (Set.null universe))
             )
       VarPackage name -> expandPackage inputs config name version
