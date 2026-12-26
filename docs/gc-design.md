@@ -297,9 +297,10 @@ The table gives the resident memory of the first 100 seconds of the
 
 | Collector | Resident memory |
 | --- | --- |
-| New segments only | 3,997 MB |
-| Full sweep before each cycle | 4,897 MB |
-| Full sweep and free slots, when gen2 is sparse | 1,905 MB |
+| New segments only | 6,686 MB |
+| Full sweep before each cycle only | 6,625 MB |
+| Free slots only | 5,612 MB |
+| Full sweep and free slots, when gen2 is sparse | 2,371 MB |
 
 The full sweep reads and writes the headers of the unswept segments in one
 pause. Only a sparse gen2 has this pause.
