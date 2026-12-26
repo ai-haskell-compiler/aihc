@@ -81,7 +81,6 @@ import Aihc.Resolve
     Located (..),
     ModuleExports,
     ModuleKey (..),
-    ModuleSource,
     ModuleUnit (..),
     Package (..),
     PackageId (..),

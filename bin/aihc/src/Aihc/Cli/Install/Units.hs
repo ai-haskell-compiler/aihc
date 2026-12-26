@@ -283,7 +283,9 @@ lookupRuntime runtimes identifier =
 
 readDependencyResults :: (UnitRuntime -> TMVar value) -> Map.Map UnitId UnitRuntime -> [UnitId] -> IO [value]
 readDependencyResults select runtimes =
-  mapM (atomically . readTMVar . select . lookupRuntime runtimes)
+  -- One transaction reads all the results. A unit can have thousands of
+  -- units below it, and a transaction costs more than a read.
+  atomically . mapM (readTMVar . select . lookupRuntime runtimes)
 
 -- | Add the local module aliases of the package to the exports. The
 -- identities of the entities do not change. See 'packageLocalReexports'.

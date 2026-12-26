@@ -55,10 +55,10 @@ import Control.Exception (IOException, SomeException, bracket, displayException,
 import Control.Monad (foldM, forM, forM_, void, when, (>=>))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
-import Data.Char (isSpace)
+import Data.Char (isDigit, isSpace)
 import Data.Functor ((<&>))
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
-import Data.List (find, isInfixOf, isPrefixOf, isSuffixOf, sort, stripPrefix)
+import Data.List (find, isInfixOf, isPrefixOf, isSuffixOf, sort, stripPrefix, tails)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Set qualified as Set
@@ -213,6 +213,8 @@ tests =
                        testCase "counts the tick boxes of a program with --coverage" (test_buildCoverage optimizedStore),
                        testCase "runs other threads during a safe foreign call" (test_buildSafeCallHandover coreStore),
                        testCase "ends an STM wait when a timer fires before the wait starts" (test_buildStmTimerWake coreStore),
+                       testCase "derives Eq, Ord, and Show from tables" (test_buildDerivedTables coreStore),
+                       testCase "frees the input that an old thunk consumes" (test_buildOldThunkInput coreStore),
                        testCase "ends an STM descriptor wait when the descriptor becomes ready" (test_buildStmDescriptorWake coreStore),
                        testCase "raises a deadlock exception only in the newest blocked thread" (test_buildStmDeadlock coreStore),
                        testCase "waits for the action of runInBoundThread after an exception" (test_buildBoundWait coreStore),
@@ -4001,6 +4003,100 @@ test_buildStmTimerWake getStore = do
         assertEqual "stm-timer-wake stderr" "" stderr
         assertEqual "stm-timer-wake exit status" ExitSuccess status
         assertEqual "stm-timer-wake stdout" "done\n" stdout
+
+-- At -O0, the derived instances are tables that shared functions interpret.
+-- The fixtures of the other test suites use the form with one function for
+-- each instance.
+test_buildDerivedTables :: IO SeedStore -> Assertion
+test_buildDerivedTables getStore =
+  buildAndRunFixture getStore "derived-tables" (const (pure ())) $
+    unlines
+      [ "Leaf",
+        "One (-1) Red",
+        "One 2 Blue",
+        "Rec (Record {count = -3, (+++) = True, color = Just Green})",
+        "(-4) :*: (5 :*: Leaf)",
+        "Leaf `Foo` 'c'",
+        "Pair (Pair Leaf Leaf) (One 6 Red)",
+        "[EQ,LT,LT,LT,LT,LT,LT]",
+        "[GT,EQ,LT,LT,LT,LT,LT]",
+        "[GT,GT,EQ,LT,LT,LT,LT]",
+        "[GT,GT,GT,EQ,LT,LT,LT]",
+        "[GT,GT,GT,GT,EQ,LT,LT]",
+        "[GT,GT,GT,GT,GT,EQ,LT]",
+        "[GT,GT,GT,GT,GT,GT,EQ]",
+        "[0,1,2,3,4,5,6]",
+        "Chain (Just 1) (Chain (Just (-2)) End)",
+        "(LT,True)",
+        "(False,LT)",
+        "Chain 'x' (Chain 'x' (Ch"
+      ]
+
+-- A thunk under evaluation does not need its free variables. When the thunk
+-- was old, a collection kept them until the evaluation ended. The program
+-- then held a list of 320 MB. The live data is now less than 10 MB.
+test_buildOldThunkInput :: IO SeedStore -> Assertion
+test_buildOldThunkInput getStore =
+  buildAndRunFixture getStore "old-thunk-input" checkLiveBytes "(6000000,6888897)\n"
+  where
+    checkLiveBytes statistics =
+      case stripPrefix "\"max_live_bytes\":" =<< find ("\"max_live_bytes\":" `isPrefixOf`) (tails statistics) of
+        Just value -> do
+          let bytes = read (takeWhile isDigit (dropWhile (== ' ') value)) :: Integer
+          assertBool ("live bytes: " <> show bytes) (bytes < 64 * 1000 * 1000)
+        Nothing -> assertFailure ("no live bytes in the statistics: " <> statistics)
+
+-- | Build a fixture with one program at -O0, run the program, and compare
+-- its output. Then check the statistics that the runtime writes.
+buildAndRunFixture :: IO SeedStore -> String -> (String -> Assertion) -> String -> Assertion
+buildAndRunFixture getStore name checkStatistics expected = do
+  fixtureRoot <- findFixtureRoot ("bin/aihc/test/Test/Fixtures/build" </> name)
+  withSandbox getStore ("aihc-build-" <> name) $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let buildRoot = sandboxRoot sandbox </> "build"
+        options =
+          BuildOptions
+            { buildInput = fixtureRoot,
+              buildSourceDirectories = [],
+              buildPackageConstraints = [],
+              buildTarget = buildHostTarget,
+              buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot,
+              buildWorkspace = Nothing,
+              buildKeepCore = False,
+              buildRemarks = False,
+              buildKeepGrin = False,
+              buildKeepLir = False,
+              buildKeepNative = False,
+              buildLint = False,
+              buildCheckPrimBounds = False,
+              buildProfileAllocations = False,
+              buildTicky = False,
+              buildCoverage = False,
+              buildProfile = False,
+              buildDebugSymbols = False,
+              buildInfoTableMap = False,
+              buildLto = False,
+              buildOptimization = O0,
+              buildNoLink = False,
+              buildOnlyDependencies = False,
+              buildNoPie = False,
+              buildEngineImage = False,
+              buildVerbose = False,
+              buildPrintTimings = False,
+              buildTimingReport = Nothing,
+              buildOutput = Nothing,
+              buildExecutables = [],
+              buildPlanOptions = defaultPlanOptions
+            }
+    outputs <- build options
+    case outputs of
+      [executable] -> do
+        let statisticsFile = sandboxRoot sandbox </> "statistics.json"
+        result <- timeout (30 * 1000000) (readCreateProcessWithExitCode ((proc executable []) {env = Just [("AIHC_RTS_STATS", statisticsFile)]}) "")
+        assertEqual (name <> " result") (Just (ExitSuccess, expected, "")) result
+        readFile statisticsFile >>= checkStatistics
+      _ -> assertFailure ("built executables: " <> show outputs)
 
 -- The transaction of threadWaitReadSTM retries while the descriptor is not
 -- ready. The runtime runs a transaction in retry again only when a variable

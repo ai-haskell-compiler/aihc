@@ -1260,11 +1260,11 @@ lowerApplication env function argument = do
     (_, (Fc.ExVar name, arguments@(_ : _)))
       | Just entry <- importedEntry env name,
         length arguments < length (publicEntryLayouts entry) -> do
-          (applier, function) <- partialApplier env name entry (length arguments)
+          (applier, appliedFunction) <- partialApplier env name entry (length arguments)
           lowerArgumentGroups env arguments $ \groups -> do
             when (map (map grinValueRuntimeRep) groups /= take (length arguments) (publicEntryLayouts entry)) $
               throwLower ("GRIN arguments do not match the public entry of " <> show name)
-            functionValue <- mapM (fmap GrinGlobalValue . lookupGlobalName env) function
+            functionValue <- mapM (fmap GrinGlobalValue . lookupGlobalName env) appliedFunction
             pure (GrinCall liftedResultRep applier (maybe id (:) functionValue (concat groups)))
     -- A foreign call whose result is a function of more arguments, such as
     -- an @IO@ action applied to the state token, takes them in one call.
