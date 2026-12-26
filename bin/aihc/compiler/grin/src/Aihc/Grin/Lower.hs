@@ -1426,7 +1426,7 @@ strictOperand env expression = do
 -- of a function that evaluates those arguments and builds the node.
 constructorNodeTag :: LowerEnv -> Fc.Name -> Int -> Int -> LowerM GrinNodeTag
 constructorNodeTag env name arity supplied
-  | supplied >= arity || not (any (>= supplied) (IntSet.toAscList strict)) = pure (GrinConstructor tag (arity - supplied))
+  | supplied >= arity || isNothing (IntSet.lookupGE supplied strict) = pure (GrinConstructor tag (arity - supplied))
   | otherwise = do
       constructorType <- lookupNameType env name
       let (typeBinders, monotype) = splitForAlls constructorType
