@@ -133,6 +133,8 @@ The points-to analysis gives the sets.
 An evaluation with more than 12 thunks uses the function for all thunks of the program.
 All applications with more than 12 closures and the same layout share one function.
 That function has only the closures that one of these applications can get.
+In that function, a closure that gets too many groups needs a frame for the other groups.
+All alternatives with the same number of first groups call one function that makes the frame.
 Two sites with the same set use the same function.
 The compiler merges identical functions before this change.
 After it, two copies of a function can call different functions, and then they are not identical.
