@@ -126,6 +126,15 @@ defaultInterfacePolicy = InterfacePolicy {policyBodyLimit = 80, policyTotalLimit
 --   A dictionary fact lets a case select a known method.
 --   The simplifier keeps costly dictionary fields shared.
 --   Other constants stay in their source module.
+-- * A public value whose pragma is @INLINE@ is a candidate too, whatever
+--   its body. The body can be a call that gives a function under a
+--   newtype. An example is the primitive @get@ of a parser library:
+--
+--   > get = Parser $ \env i s -> OK# (I# s) i s
+--
+--   The consumer simplifies the body. The inliner copies it only when it
+--   becomes a lambda. Otherwise each site keeps the name, so that the
+--   work of the value stays shared.
 -- * A value whose pragma is @INLINE@ or @INLINABLE@ is offered whatever
 --   its size, because the source asks for the copy. Another value is
 --   offered when its body is within the body limit.
@@ -210,7 +219,7 @@ moduleInterface primPackage policy program = withStrictParameters (restrictProgr
         Nothing -> select budget rest done
     offers declaration =
       Set.member (valName declaration) public
-        && copies declaration
+        && (copies declaration || offersConstant privateConstructors declaration)
         && (requested declaration || bodySize declaration <= policyBodyLimit policy)
     copies = copiesValue privateConstructors
     requested = requestsCopy
@@ -237,6 +246,17 @@ copiesValue privateConstructors declaration =
     && case valInline declaration of
       InlineNever _ -> False
       _ -> True
+
+-- | Whether the interface offers a value only for its @INLINE@ pragma: the
+-- body is no lambda. Only a public value is offered this way. A consumer
+-- does not keep a copy of a public value, so the consumers share the work
+-- of the body. The step 'exposeInterfaceHelpers' makes such a value public
+-- when an offered body names it.
+offersConstant :: Set Name -> ValDecl -> Bool
+offersConstant privateConstructors declaration =
+  case valInline declaration of
+    InlineAlways _ -> Set.disjoint privateConstructors (exprReferences (valBody declaration))
+    _ -> False
 
 -- | Whether the pragma of a value asks for a copy at each call.
 requestsCopy :: ValDecl -> Bool
@@ -277,7 +297,7 @@ exposeInterfaceHelpers primPackage policy program =
        in Map.fromList
             [ (valName declaration, result)
             | DeclVal declaration <- programDecls program,
-              copiesValue Set.empty declaration,
+              copiesValue Set.empty declaration || offersConstant Set.empty declaration,
               let result = nameMessages env0 declaration,
               not (null (snd result))
             ]
@@ -302,7 +322,9 @@ exposeInterfaceHelpers primPackage policy program =
     -- A private value that each consumer copies.
     copied declaration = copies declaration && bodySize declaration <= policyBodyLimit policy
     -- A value that the interface offers when it is public.
-    offered declaration = copies declaration && (requestsCopy declaration || bodySize declaration <= policyBodyLimit policy)
+    offered declaration =
+      (copies declaration && (requestsCopy declaration || bodySize declaration <= policyBodyLimit policy))
+        || offersConstant Set.empty declaration
     reaches declaration = Set.toList (exprValueNames (valBody declaration))
     roots = concat [reaches declaration | declaration <- Map.elems values, valVis declaration == Pub, offered declaration]
     -- A rule names its head and the values of its right-hand side. A

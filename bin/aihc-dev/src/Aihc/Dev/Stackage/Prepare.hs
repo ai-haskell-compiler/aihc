@@ -75,7 +75,7 @@ import Control.Concurrent.Async (forConcurrently)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
 import Control.Concurrent.STM (atomically, newTVarIO, readTVar, writeTVar)
 import Control.DeepSeq (force)
-import Control.Exception (SomeAsyncException, SomeException, bracket_, displayException, evaluate, fromException, onException, throwIO, try)
+import Control.Exception (SomeAsyncException, SomeException, bracket_, displayException, evaluate, fromException, mask, onException, throwIO, try)
 import Control.Monad (filterM, forM, forM_, unless, void, when)
 import Data.ByteString qualified as BS
 import Data.Char (isAlpha, isUpper)
@@ -303,7 +303,7 @@ prepareCorpus options paths snapshot = do
     unless hidden $ progress "  The compiler has no option --allow-hidden-names. The packages whose splices use a hidden name are not flat."
     progress ("Flatten " <> show (length pending) <> " packages with splices")
     complete <- newTVarIO (0 :: Int)
-    let needs plan = Map.findWithDefault Set.empty (plannedPackageName plan) closures
+    let needs plan = Set.map identityOf (Map.findWithDefault Set.empty (plannedPackageName plan) closures)
         report package written = do
           index <- atomically $ do
             index <- (+ 1) <$> readTVar complete
@@ -317,9 +317,10 @@ prepareCorpus options paths snapshot = do
       case earlier of
         Just written -> [] <$ report package written
         Nothing -> pure [(needs plan, (plan, package, digest))]
-    runBuilds (prepareFlattenJobs options) work $ \(plan, package, digest) -> do
-      written <- flattenPackage options hidden paths (constraintsFor (plannedPackageName plan)) (corpusIdentity package) digest
-      written <$ report package written
+    runBuilds (prepareFlattenJobs options) work $ \stored (plan, package, digest) -> do
+      written <- flattenPackage options hidden paths stored (constraintsFor (plannedPackageName plan)) (corpusIdentity package) digest
+      when written (stored (needs plan))
+      report package written
     -- A flat package changes its own text. Its hidden names change the text
     -- of the packages below it.
     void (replaceCorpus paths writeCorpus)
@@ -648,16 +649,19 @@ flattenFailedPath paths package = stateFlat paths </> "logs" </> takeFileName (T
 
 -- | Run @aihc flatten@ for a package. The compiler can write the names
 -- that no module exports when the flag is true. The result is whether the flat
--- package is there. Calls for different packages can run at once.
-flattenPackage :: PrepareOptions -> Bool -> StatePaths -> [String] -> Text -> Maybe String -> IO Bool
-flattenPackage options hidden paths constraints package patches = do
+-- package is there. Calls for different packages can run at once. The given
+-- action gets the packages that are in the store, also when the compiler fails.
+flattenPackage :: PrepareOptions -> Bool -> StatePaths -> (Set Text -> IO ()) -> [String] -> Text -> Maybe String -> IO Bool
+flattenPackage options hidden paths stored constraints package patches = do
   createDirectoryIfMissing True (takeDirectory logPath)
   createDirectoryIfMissing True (takeDirectory partialOutput)
   failed <- doesFileExist failedPath
   partial <- doesDirectoryExist partialOutput
   when partial (removeDirectoryRecursive partialOutput)
   when failed (removeFile failedPath)
-  code <- withFile logPath WriteMode $ \logHandle -> do
+  -- A stop between the start of the process and the handler must not leave
+  -- the process.
+  code <- withFile logPath WriteMode $ \logHandle -> mask $ \restore -> do
     -- Some packages use all the memory. The limit protects the machine.
     (_, _, _, process) <-
       createProcess
@@ -672,20 +676,27 @@ flattenPackage options hidden paths constraints package patches = do
     group <- getPid process
     -- A wait for the process stops all threads, thus this is a poll.
     started <- getMonotonicTime
-    let poll = do
+    let poll checked = do
           exit <- getProcessExitCode process
           now <- getMonotonicTime
           if isJust exit || now - started > fromIntegral (prepareFlattenSeconds options)
             then pure exit
-            else threadDelay 100000 >> poll
+            else do
+              threadDelay 100000
+              -- The compiler names a package of the store when it finds it.
+              if now - checked < 1 then poll checked else loggedPackages "store" >>= stored >> poll now
     let kill = forM_ group (attempt . signalProcessGroup sigKILL) >> waitForProcess process
-    finished <- poll `onException` kill
+    finished <- restore (poll started) `onException` kill
     if isJust finished
       then pure finished
       else do
         -- The process can end before the signal. Then its result counts.
         last' <- kill
         pure (if last' == ExitSuccess then Just last' else Nothing)
+  -- The compiler moves the packages that it built to the store when it
+  -- ends, also after an error. A killed process does not do that.
+  names <- if isJust code then (<>) <$> loggedPackages "store" <*> loggedPackages "built" else loggedPackages "store"
+  stored names
   written <- doesDirectoryExist partialOutput
   if code == Just ExitSuccess && written
     then do
@@ -700,4 +711,9 @@ flattenPackage options hidden paths constraints package patches = do
     output = stateFlat paths </> identity
     partialOutput = stateFlat paths </> ".partial" </> identity
     logPath = stateFlat paths </> "logs" </> takeFileName identity <> ".log"
+    -- The packages of the log lines that start with the word. The last line
+    -- can be incomplete.
+    loggedPackages word = do
+      text <- TE.decodeUtf8Lenient <$> BS.readFile logPath
+      pure (Set.fromList [name | line <- drop 1 (reverse (T.splitOn "\n" text)), found : name : _ <- [T.words line], found == word])
     failedPath = flattenFailedPath paths package

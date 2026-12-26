@@ -33,12 +33,20 @@ stackageTests =
     [ -- Defect: the parent starts the measured process again after a
       -- failure, and the units of the open package count two times.
       testCase "a package that starts again counts one time" $ do
-        let cost = UnitCost 1 2 3 4 5
+        let cost = UnitCost 9 1 1 8 1 2 3 7 1 2
+            setup = mempty {costResolve = 5, costResolvePackage = 5}
             unit = UnitFinished "a-1" "A" 1 100 10 cost
-            coverage = summarizeEvents [PackageStarted "a-1", unit, UnitStarted PhaseResolve "a-1" "B", PackageStarted "a-1", unit, UnitSkipped "a-1" 1 "known failure", PackageFinished "a-1"]
+            record = mempty {costResolve = 2, costResolvePackage = 2}
+            coverage = summarizeEvents [PackageStarted "a-1", PackagePrepared "a-1" setup, unit, UnitStarted PhaseResolve "a-1" "B", PackageStarted "a-1", PackagePrepared "a-1" setup, unit, UnitSkipped "a-1" 1 "known failure", PackageFinished "a-1" record]
         assertEqual "bytes" 100 (coverageBytes coverage)
-        assertEqual "cost" cost (coverageCost coverage)
+        assertEqual "cost" (cost <> setup <> record) (coverageCost coverage)
         assertEqual "left out" (Map.fromList [("known failure", 1)]) (coverageSkipped coverage),
+      -- Defect: the total adds the parts of a phase again.
+      testCase "the total contains each part of a phase one time" $ do
+        let second = 1000000000
+            cost = UnitCost (10 * second) second second (20 * second) second (2 * second) (3 * second) (30 * second) (4 * second) (5 * second)
+            report = renderReport PhaseTypecheck [] (summarizeEvents [PackageStarted "a-1", UnitFinished "a-1" "A" 1 100 10 cost]) 1 0
+        assertEqual "total" [["all", "60.00"]] [take 2 columns | columns@("all" : _) <- map T.words report],
       -- Defect: a column of the index moves, and a run reads a module with
       -- the extensions or the boot file of a different module.
       testCase "the index keeps the data of a package" $ do
@@ -116,17 +124,18 @@ stackageTests =
         writeText (stateFlat paths </> "a-1" </> ".aihc-patches") "patches 12\n"
         found <- sequence [hasFlatText (options flatten) paths "a-1" patches | (flatten, patches) <- [(True, Just "12"), (True, Just "34"), (True, Nothing), (False, Just "12")]]
         assertEqual "used" [True, False, False, False] found,
-      -- Defect: two builds compile the same dependency at the same time.
-      -- The first build ends only after the third, thus the third must also
-      -- start before the second.
+      -- Defects: two builds compile the same dependency at the same time, or
+      -- a build waits for a dependency that is in the store. The first build
+      -- ends only after the third, which needs a stored dependency. Thus the
+      -- third must start before the second.
       testCase "a build waits for a dependency that a different build compiles" $ do
         ended <- newMVar []
         thirdEnded <- newEmptyMVar
-        runBuilds 2 [(Set.fromList ["shared"], "first"), (Set.fromList ["shared", "own"], "second"), (Set.fromList ["other" :: String], "third")] $ \item -> do
+        runBuilds 2 [(Set.fromList ["shared", "old"], "first"), (Set.fromList ["shared"], "second"), (Set.fromList ["old" :: String], "third")] $ \stored item -> do
+          when (item == "first") (stored (Set.fromList ["old"]))
           when (item == "first") (readMVar thirdEnded)
           modifyMVar_ ended (pure . (item :))
           when (item == "third") (putMVar thirdEnded ())
-          pure True
         order <- readMVar ended
         assertEqual "the order of the ends" ["third", "first", "second" :: String] (reverse order)
     ]

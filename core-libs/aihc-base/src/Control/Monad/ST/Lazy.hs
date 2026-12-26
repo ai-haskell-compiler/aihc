@@ -1,5 +1,4 @@
--- | This module re-exports "GHC.Internal.Control.Monad.ST.Lazy". The code has the module name of
--- GHC's @ghc-internal@, so a later change can move it to @aihc-internal@.
+-- | This module re-exports "GHC.Internal.Control.Monad.ST.Lazy" of @aihc-internal@.
 module Control.Monad.ST.Lazy
   ( module GHC.Internal.Control.Monad.ST.Lazy,
   )

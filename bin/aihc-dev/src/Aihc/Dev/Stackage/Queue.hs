@@ -15,9 +15,10 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 
 data Queue name item = Queue
-  { -- | The packages that a complete build left in the store.
-    queueBuilt :: !(Set name),
-    -- | The packages that the current builds can compile.
+  { -- | The packages that are in the store.
+    queueStored :: !(Set name),
+    -- | The packages that the current builds can compile. Some of them can be
+    -- in the store now. A build that starts does not look for these.
     queueClaimed :: !(Set name),
     queueWaiting :: ![(Set name, item)]
   }
@@ -25,11 +26,16 @@ data Queue name item = Queue
 -- | Run a build for each item, and at most the given number at once. Each
 -- item has the packages that its build needs. The items start in the order
 -- of the list, but an item that waits for a claimed package does not stop
--- the items after it. The result of a build is whether it was successful.
-runBuilds :: (Ord name) => Int -> [(Set name, item)] -> (item -> IO Bool) -> IO ()
+-- the items after it.
+--
+-- A build gets an action that tells which packages are in the store. It
+-- can use the action many times. Then other builds do not wait for these
+-- packages.
+runBuilds :: (Ord name) => Int -> [(Set name, item)] -> ((Set name -> IO ()) -> item -> IO ()) -> IO ()
 runBuilds limit items build = do
   state <- newTVarIO (Queue Set.empty Set.empty items)
-  let worker = do
+  let stored names = atomically (modifyTVar' state (\queue -> queue {queueStored = queueStored queue <> names}))
+      worker = do
         next <- atomically $ do
           queue <- readTVar state
           case startNext queue of
@@ -41,8 +47,8 @@ runBuilds limit items build = do
         case next of
           Nothing -> pure ()
           Just (claims, item) -> do
-            successful <- build item
-            atomically (modifyTVar' state (endBuild successful claims))
+            build stored item
+            atomically (modifyTVar' state (endBuild claims))
             worker
   forConcurrently_ [1 .. max 1 limit] (const worker)
 
@@ -55,13 +61,10 @@ startNext queue =
        in Just (claims, item, queue {queueClaimed = queueClaimed queue <> claims, queueWaiting = before <> after})
     (_, []) -> Nothing
   where
-    claimsOf (needs, _) = needs Set.\\ queueBuilt queue
+    claimsOf (needs, _) = needs Set.\\ queueStored queue
 
--- | A build that failed does not tell which packages it compiled. Thus its
--- claims go to the next build that needs them.
-endBuild :: (Ord name) => Bool -> Set name -> Queue name item -> Queue name item
-endBuild successful claims queue =
-  queue
-    { queueBuilt = if successful then queueBuilt queue <> claims else queueBuilt queue,
-      queueClaimed = queueClaimed queue Set.\\ claims
-    }
+-- | A build ended, and the packages that it did not store go to the next
+-- build that needs them. A package that the build stored is not in the
+-- claims of a different build, because no build claims a stored package.
+endBuild :: (Ord name) => Set name -> Queue name item -> Queue name item
+endBuild claims queue = queue {queueClaimed = queueClaimed queue Set.\\ claims}

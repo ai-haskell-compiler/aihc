@@ -43,7 +43,7 @@ import Control.Concurrent.QSem
 import Control.Concurrent.QSemN
 import Control.Exception.Base (SomeException, mask, try, uninterruptibleMask_)
 import GHC.Conc.IO (threadDelay, threadWaitRead, threadWaitReadSTM, threadWaitWrite, threadWaitWriteSTM)
-import GHC.Conc.Sync (ThreadId (..), forkIO, getNumCapabilities, killThread, myThreadId, setNumCapabilities, threadCapability, throwTo, yield)
+import GHC.Conc.Sync (ThreadId (..), forkIO, mkWeakThreadId, getNumCapabilities, killThread, myThreadId, setNumCapabilities, threadCapability, throwTo, yield)
 import GHC.IO (IO (..), throwIO, unsafeUnmask)
 import GHC.IO.Unsafe (unsafePerformIO)
 import GHC.Internal.Base (Monad (..), ($), (++))
@@ -58,9 +58,8 @@ import GHC.Internal.Int (Int64)
 import GHC.Internal.Integer (Integer (..))
 import GHC.Internal.Integer (Integer)
 import GHC.Internal.Num (Num (..))
-import GHC.Prim (Int#, RealWorld, State#, ThreadId#, mkWeakNoFinalizer#)
+import GHC.Prim (Int#, RealWorld, State#, ThreadId#)
 import GHC.Types (Int (I#))
-import GHC.Weak (Weak (..))
 
 -- | Run the action in a child thread. Give its result to the callback.
 forkFinally :: IO a -> (Either SomeException a -> IO ()) -> IO ThreadId
@@ -204,12 +203,3 @@ foreign import prim aihcBindThread# :: ThreadId# -> State# RealWorld -> (# State
 
 -- | One when a thread is bound, and zero otherwise.
 foreign import prim aihcThreadBound# :: ThreadId# -> State# RealWorld -> (# State# RealWorld, Int# #)
-
--- | Make a weak pointer to a thread.
-mkWeakThreadId :: ThreadId -> IO (Weak ThreadId)
-mkWeakThreadId thread@(ThreadId rawThread) =
-  IO
-    ( \state ->
-        case mkWeakNoFinalizer# rawThread thread state of
-          (# nextState, weak #) -> (# nextState, Weak weak #)
-    )

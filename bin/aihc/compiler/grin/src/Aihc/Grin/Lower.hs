@@ -45,6 +45,9 @@ data LowerEnv = LowerEnv
     lowerGlobalNames :: !(Map Fc.Name Text),
     lowerConstructorArities :: !(Map Fc.Name Int),
     lowerLocalFunctions :: !(Map Fc.Name LocalFunction),
+    -- | The loop environments that the function has a pointer to, the
+    -- innermost first. See 'shareCaptures'.
+    lowerLoopEnvironments :: ![LoopEnvironment],
     -- | The constructors that the program declares. A fetch names the
     -- layout of its constructor, which the program must declare.
     lowerDeclaredConstructors :: !(Set Fc.Name),
@@ -69,6 +72,18 @@ data LowerEnv = LowerEnv
     -- that lowering works on, if it has one. A thunk or a closure takes
     -- this place. See 'grinSourceLocations'.
     lowerSource :: !(Maybe Fc.SourceLocation)
+  }
+
+-- | The environment node of a loop: the constructor of the node, and the
+-- variables that it holds, by the name of each one in System FC. See
+-- 'shareCaptures'.
+data LoopEnvironment = LoopEnvironment
+  { -- | The name that stands for the pointer of the node in 'lowerLocals'
+    -- and in the captures of a function.
+    loopEnvironmentName :: !Fc.Name,
+    loopEnvironmentPointer :: !GrinVar,
+    loopEnvironmentTag :: !GrinNodeTag,
+    loopEnvironmentFields :: ![(Fc.Name, [GrinVar])]
   }
 
 -- | The function that another unit calls directly for a saturated use of a
@@ -180,7 +195,7 @@ lowerProgram primPackage program = do
       globals = globalNameTable types
       constructorArities = constructorArityTable types
       declaredValues = Set.fromList [Fc.valName declaration | Fc.DeclVal declaration <- Fc.programDecls program]
-      typeEnv = LowerEnv types Map.empty Map.empty globals constructorArities Map.empty declaredConstructors (constructorIndexTable types) declaredValues Map.empty Set.empty types Nothing
+      typeEnv = LowerEnv types Map.empty Map.empty globals constructorArities Map.empty [] declaredConstructors (constructorIndexTable types) declaredValues Map.empty Set.empty types Nothing
       publicEntries =
         Map.fromList
           [ (Fc.valName declaration, entry)
@@ -1954,6 +1969,11 @@ data LazyOperand
 -- tells that the operand goes to a strict field of a constructor. See
 -- 'strictOperand'.
 classifyOperand :: LowerEnv -> (Bool, Fc.Expr) -> LowerM (Maybe LazyOperand)
+classifyOperand env (_, Fc.ExVar name)
+  -- The pointer of a loop environment is a capture that has no type in
+  -- System FC. It points to a stored node.
+  | Just environment <- List.find ((== name) . loopEnvironmentName) (lowerLoopEnvironments env) =
+      pure (Just (SettledOperand [GrinVarValue (loopEnvironmentPointer environment)]))
 classifyOperand env (strict, expression) = do
   representation <- expressionRuntimeRep env expression
   case stripValueWrappers expression of
@@ -2013,16 +2033,17 @@ lowerLetWith env binding body continuation
     saturatedUses (Map.singleton name arity) body = do
       let expand other = maybe [other] localFunctionCaptures (Map.lookup other (lowerLocalFunctions env))
           captureNames = lexicalNames (Set.fromList (concatMap expand (Set.toList (freeVariables rhs))))
-          captures = [other | other <- captureNames, Map.member other (lowerLocals env)]
+      (captures, fetchShared) <- shareCaptures env [other | other <- captureNames, Map.member other (lowerLocals env)]
       entry <- freshFunction "closure"
       shape <- closureShape (sourcedBy binder env) rhs
-      loweredBody <- lowerExpr (valueParameterEnv (valueParameters env rhs shape) shape) (closureBody shape)
+      let bodyEnv = enterFunction (concatMap (lowerLocals env Map.!) captures) (valueParameterEnv (valueParameters env rhs shape) shape)
+      loweredBody <- lowerExpr bodyEnv (closureBody shape)
       emitFunctionAt (lowerSource (closureBodyEnv shape))
         GrinFunction
           { grinFunctionName = entry,
             grinFunctionParameters = concatMap (lowerLocals env Map.!) captures <> concat (closureParameters shape),
             grinFunctionResultRep = closureResultRep shape,
-            grinFunctionBody = loweredBody
+            grinFunctionBody = fetchShared loweredBody
           }
       let function = LocalFunction entry (closureLayouts shape) (closureResultRep shape) False captures (valueParameters env rhs shape)
           env' = extendTermBinder binder env
@@ -2072,21 +2093,110 @@ lowerRec env bindings body
               free = Set.unions (map (freeVariables . Fc.bindRhs) bindings) `Set.difference` names
               captureNames = lexicalNames (Set.fromList (concatMap expand (Set.toList free)))
               expand name = maybe [name] localFunctionCaptures (Map.lookup name (lowerLocalFunctions env))
-              captures = [name | name <- captureNames, Map.member name (lowerLocals env)]
-              functions =
+          (shared, fetchShared) <- shareCaptures env [name | name <- captureNames, Map.member name (lowerLocals env)]
+          (loopEnv, captures, fetchOwn, storeOwn) <- makeLoopEnvironment env (head entries) shared
+          let functions =
                 Map.fromList
                   [ (Fc.binderName (Fc.bindBinder binding), LocalFunction entry (closureLayouts shape) (closureResultRep shape) False captures (valueParameters typedEnv (Fc.bindRhs binding) shape))
                   | (binding, entry, shape) <- zip3 bindings entries shapes
                   ]
-              liftedEnv = typedEnv {lowerLocalFunctions = functions <> lowerLocalFunctions env}
-              fields = concatMap (lowerLocals env Map.!) captures
+              -- The functions fetch the pointer of each shared environment
+              -- or take it as a parameter.
+              withLoop inner =
+                inner
+                  { lowerLocalFunctions = functions <> lowerLocalFunctions env,
+                    lowerLoopEnvironments = lowerLoopEnvironments loopEnv,
+                    lowerLocals = Map.union (lowerLocals inner) (lowerLocals loopEnv)
+                  }
+              fields = concatMap (lowerLocals loopEnv Map.!) captures
           forM_ (zip3 bindings entries shapes) $ \(binding, entry, shape) -> do
-            let bodyEnv = (valueParameterEnv (valueParameters typedEnv (Fc.bindRhs binding) shape) shape) {lowerLocalFunctions = lowerLocalFunctions liftedEnv}
+            let bodyEnv = enterFunction (fields <> concatMap (lowerLocals env Map.!) shared) (withLoop (valueParameterEnv (valueParameters typedEnv (Fc.bindRhs binding) shape) shape))
             lowered <- lowerExpr bodyEnv (closureBody shape)
-            emitFunctionAt (lowerSource (closureBodyEnv shape)) (GrinFunction entry (fields <> concat (closureParameters shape)) (closureResultRep shape) lowered)
-          lowerExpr liftedEnv body
+            emitFunctionAt (lowerSource (closureBodyEnv shape)) (GrinFunction entry (fields <> concat (closureParameters shape)) (closureResultRep shape) (fetchOwn (fetchShared lowered)))
+          storeOwn <$> lowerExpr (withLoop typedEnv) body
         else lowerRecBindings env bindings (`lowerExpr` body)
   | otherwise = lowerRecBindings env bindings (`lowerExpr` body)
+
+-- | The captures of a local function that takes its captured variables as
+-- parameters, when an enclosing loop has an environment node.
+--
+-- A local function with many captured variables takes the pointer of the
+-- environment node in place of the variables that the node holds, and it
+-- fetches them at its start. The result has the new captures, and the
+-- fetches to put before the body of the function. A variable that an
+-- alternative replaced by its evaluated value stays a parameter, because
+-- the node holds the pointer to the thunk.
+shareCaptures :: LowerEnv -> [Fc.Name] -> LowerM ([Fc.Name], GrinExpr -> GrinExpr)
+shareCaptures env captures
+  | captureCount env captures < loopEnvironmentThreshold = pure (captures, id)
+  | otherwise = foldM share (captures, id) (reverse (lowerLoopEnvironments env))
+  where
+    share (current, fetch) environment
+      | length held < 2 = pure (current, fetch)
+      | otherwise = do
+          fetchHeld <- fetchLoopEnvironment held environment
+          pure (loopEnvironmentName environment : filter (`notElem` loopEnvironmentName environment : held) current, fetchHeld . fetch)
+      where
+        held = [field | (field, variables) <- loopEnvironmentFields environment, field `elem` current, Map.lookup field (lowerLocals env) == Just variables]
+
+-- | The fetch of the given variables from a loop environment. Each other
+-- field gets a new name that nothing uses.
+fetchLoopEnvironment :: [Fc.Name] -> LoopEnvironment -> LowerM (GrinExpr -> GrinExpr)
+fetchLoopEnvironment held environment = do
+  binders <- forM (loopEnvironmentFields environment) $ \(field, variables) ->
+    if field `elem` held then pure variables else mapM (\variable -> freshVar (grinVarName variable) (grinVarRuntimeRep variable)) variables
+  pure (GrinBind (concat binders) (GrinFetch (loopEnvironmentTag environment) (GrinVarValue (loopEnvironmentPointer environment))))
+
+-- | The environment in the body of a function with the given captured
+-- variables: a loop environment stays only when the function has the
+-- pointer of its node.
+enterFunction :: [GrinVar] -> LowerEnv -> LowerEnv
+enterFunction captures env =
+  env {lowerLoopEnvironments = filter ((`elem` captures) . loopEnvironmentPointer) (lowerLoopEnvironments env)}
+
+captureCount :: LowerEnv -> [Fc.Name] -> Int
+captureCount env captures = sum [length (lowerLocals env Map.! capture) | capture <- captures]
+
+-- | The environment node of a recursive group of functions, which take
+-- their captured variables as parameters.
+--
+-- The captured variables of such a group are the same in each turn of the
+-- loop. When there are many of them, each call that is not a tail call
+-- writes them to a frame and reads them back. Thus a group with many
+-- captured variables keeps them in one environment node, and the
+-- functions take the pointer of the node. A frame of the loop then holds
+-- the pointer. See 'Aihc.Grin.Cps'.
+--
+-- The result has the environment that sees the node, the captures, the
+-- fetch to put before the body of each function, and the store to put
+-- before the body of the group.
+makeLoopEnvironment :: LowerEnv -> FunctionName -> [Fc.Name] -> LowerM (LowerEnv, [Fc.Name], GrinExpr -> GrinExpr, GrinExpr -> GrinExpr)
+makeLoopEnvironment env entry captures
+  | captureCount env captures < loopEnvironmentThreshold = pure (env, captures, id, id)
+  | otherwise = do
+      pointer <- freshVar "env" liftedGrinRep
+      let constructorName = unFunctionName entry <> "$env"
+          environment =
+            LoopEnvironment
+              { loopEnvironmentName = Fc.Name constructorName Fc.SortValue (Fc.OriginLocal (Unique 0)),
+                loopEnvironmentPointer = pointer,
+                loopEnvironmentTag = GrinConstructor constructorName 0,
+                loopEnvironmentFields = [(capture, lowerLocals env Map.! capture) | capture <- captures]
+              }
+          variables = concatMap snd (loopEnvironmentFields environment)
+          env' =
+            env
+              { lowerLocals = Map.insert (loopEnvironmentName environment) [pointer] (lowerLocals env),
+                lowerLoopEnvironments = environment : lowerLoopEnvironments env
+              }
+      modify' (\state -> state {lowerEnvironmentConstructorsRev = GrinConstructorDecl constructorName [[grinVarRuntimeRep variable] | variable <- variables] 0 GrinPrivate : lowerEnvironmentConstructorsRev state})
+      fetch <- fetchLoopEnvironment captures environment
+      pure (env', [loopEnvironmentName environment], fetch, storeEnvironments [(pointer, GrinNode (loopEnvironmentTag environment) (map GrinVarValue variables))])
+
+-- | The fewest captured variables that put the captures of a loop in an
+-- environment node. A call gives fewer variables in registers.
+loopEnvironmentThreshold :: Int
+loopEnvironmentThreshold = 8
 
 -- Lift only saturated calls. Partial applications can enlarge captured environments.
 saturatedUses :: Map Fc.Name Int -> Fc.Expr -> Bool
@@ -2439,7 +2549,7 @@ makeThunk env hint expression = do
     else do
       let captures = capturedVariables env expression
       functionName <- freshFunction (hint <> "_thunk")
-      body <- lowerExpr env expression
+      body <- lowerExpr (enterFunction captures env) expression
       emitFunctionAt (lowerSource env)
         GrinFunction
           { grinFunctionName = functionName,
@@ -2576,7 +2686,7 @@ makeClosureWith valueFlags env entry expression = do
   let captures = capturedVariables env expression
   functionName <- maybe (freshFunction "closure") pure entry
   shape <- closureShape env expression
-  loweredBody <- lowerExpr (valueParameterEnv valueFlags shape) (closureBody shape)
+  loweredBody <- lowerExpr (enterFunction captures (valueParameterEnv valueFlags shape)) (closureBody shape)
   if isNothing entry && length captures >= closureEnvironmentThreshold
     then do
       let environmentName = unFunctionName functionName <> "$env"

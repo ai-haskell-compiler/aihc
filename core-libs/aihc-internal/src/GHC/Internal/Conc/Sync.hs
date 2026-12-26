@@ -49,6 +49,7 @@ module GHC.Internal.Conc.Sync
     getUncaughtExceptionHandler,
     reportError,
     sharedCAF,
+    mkWeakThreadId,
   )
 where
 
@@ -78,6 +79,7 @@ import GHC.Internal.Num (Num (..))
 import GHC.Internal.Show (Show (..), showString)
 import GHC.Internal.Stable (castPtrToStablePtr, castStablePtrToPtr, deRefStablePtr, freeStablePtr, newStablePtr)
 import GHC.Internal.Word (Word64 (..))
+import GHC.Internal.Weak (Weak (..))
 import GHC.Prim
 import GHC.Prim (seq)
 import GHC.Types (Int (I#))
@@ -551,3 +553,12 @@ sharedCAF value getOrSet =
       else do
         freeStablePtr own
         deRefStablePtr (castPtrToStablePtr (castPtr shared))
+
+-- | Make a weak pointer to a thread.
+mkWeakThreadId :: ThreadId -> IO (Weak ThreadId)
+mkWeakThreadId thread@(ThreadId rawThread) =
+  IO
+    ( \state ->
+        case mkWeakNoFinalizer# rawThread thread state of
+          (# nextState, weak #) -> (# nextState, Weak weak #)
+    )

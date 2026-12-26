@@ -1,0 +1,103 @@
+---
+extensions: []
+modules:
+- |
+  module Test (search, use, List (..), Found (..)) where
+
+  data List = Nil | Stop List | Skip List
+  data Found = Missing | Found List
+
+  {-# INLINE search #-}
+  search :: List -> Found
+  search list = go list
+    where
+      go Nil = Missing
+      go (Stop rest) = Found rest
+      go (Skip rest) = go rest
+
+  use :: List -> List -> List
+  use x y = case search x of
+    Missing -> case search y of
+      Missing -> Nil
+      Found rest -> rest
+    Found rest -> rest
+passes:
+- inline: grow
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tList :: sType {
+    pub 1.cNil :: tList;
+    pub 1.cStop :: tList → tList;
+    pub 1.cSkip :: tList → tList
+  }
+
+  pub type 1.tFound :: sType {
+    pub 1.cMissing :: tFound;
+    pub 1.cFound :: tList → tFound
+  }
+
+  pub val 1.vsearch inline :: tList → tFound
+    = λ(x : tList).
+      rec {
+        go : tList → tFound =
+          λ(x{1} : tList).
+            case x{1} of {
+              cNil →
+                cMissing;
+              cStop (rest : tList) →
+                cFound rest;
+              cSkip (rest : tList) →
+                go rest
+            }
+      } in
+      go x
+
+  pub val 1.vuse :: tList → tList → tList
+    = λ(x : tList) (y : tList).
+      case rec {
+        go : tList → tFound =
+          λ(x{1} : tList).
+            case x{1} of {
+              cNil →
+                cMissing;
+              cStop (rest{1} : tList) →
+                cFound rest{1};
+              cSkip (rest{1} : tList) →
+                go rest{1}
+            }
+      } in
+      go x of {
+        cMissing →
+          rec {
+            go : tList → tList =
+              λ(x{1} : tList).
+                case x{1} of {
+                  cNil →
+                    cNil;
+                  cStop (rest : tList) →
+                    rest;
+                  cSkip (rest : tList) →
+                    go rest
+                }
+          } in
+          go y;
+        cFound (rest : tList) →
+          rest
+      }
+status: pass
+reason: The INLINE value search binds a local loop, and no site gives it a known argument. The pragma asks for the copy, so each site gets the loop, and use has no call of search.

@@ -1,5 +1,4 @@
--- | This module re-exports "GHC.Internal.Data.Data". The code has the module name of
--- GHC's @ghc-internal@, so a later change can move it to @aihc-internal@.
+-- | This module re-exports "GHC.Internal.Data.Data" of @aihc-internal@.
 module Data.Data
   ( module GHC.Internal.Data.Data,
   )

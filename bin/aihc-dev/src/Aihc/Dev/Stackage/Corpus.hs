@@ -335,15 +335,32 @@ renderFailure failure =
 oneLine :: Text -> Text
 oneLine = T.take 300 . T.unwords . T.split isSpace . T.strip
 
--- | The cost of one module group, in nanoseconds of CPU time.
+-- | The cost of one module group, or the cost of a package that belongs to
+-- no module group. The unit is one nanosecond of CPU time.
+--
+-- The cost of a phase contains all its work. The other fields are parts of
+-- the cost of their phase, thus a sum of the phases must not add them.
 data UnitCost = UnitCost
   { costParse :: !Word64,
+    -- | The part of 'costParse' that reads the text of the modules from the
+    -- disk.
+    costParseRead :: !Word64,
+    -- | The part of 'costParse' that parses only the imports of all modules,
+    -- to find the module groups and their order.
+    costParseImports :: !Word64,
     costResolve :: !Word64,
+    -- | The part of 'costResolve' that prepares a package: the module
+    -- groups, the packages below, and the record of the interfaces.
+    costResolvePackage :: !Word64,
+    -- | The part of 'costResolve' that reads interfaces from the disk.
+    costResolveRead :: !Word64,
+    -- | The part of 'costResolve' that writes interfaces to the disk.
+    costResolveWrite :: !Word64,
     costTypecheck :: !Word64,
-    -- | The time to read interfaces from the disk.
-    costRead :: !Word64,
-    -- | The time to write interfaces to the disk.
-    costWrite :: !Word64
+    -- | The part of 'costTypecheck' that reads interfaces from the disk.
+    costTypecheckRead :: !Word64,
+    -- | The part of 'costTypecheck' that writes interfaces to the disk.
+    costTypecheckWrite :: !Word64
   }
   deriving (Eq, Show)
 
@@ -351,14 +368,19 @@ instance Semigroup UnitCost where
   left <> right =
     UnitCost
       { costParse = costParse left + costParse right,
+        costParseRead = costParseRead left + costParseRead right,
+        costParseImports = costParseImports left + costParseImports right,
         costResolve = costResolve left + costResolve right,
+        costResolvePackage = costResolvePackage left + costResolvePackage right,
+        costResolveRead = costResolveRead left + costResolveRead right,
+        costResolveWrite = costResolveWrite left + costResolveWrite right,
         costTypecheck = costTypecheck left + costTypecheck right,
-        costRead = costRead left + costRead right,
-        costWrite = costWrite left + costWrite right
+        costTypecheckRead = costTypecheckRead left + costTypecheckRead right,
+        costTypecheckWrite = costTypecheckWrite left + costTypecheckWrite right
       }
 
 instance Monoid UnitCost where
-  mempty = UnitCost 0 0 0 0 0
+  mempty = UnitCost 0 0 0 0 0 0 0 0 0 0
 
 -- | What the measured process tells its parent, one event on each line. The
 -- parent reads the last event to find the work that does not end.
@@ -375,7 +397,12 @@ data Event
   | -- | A module group that the run left out: its number of modules, and
     -- the reason.
     UnitSkipped !Text !Int !Text
-  | PackageFinished !Text
+  | -- | The cost of a package before its first module group. A run that
+    -- stops in the package keeps this cost.
+    PackagePrepared !Text !UnitCost
+  | -- | A complete package, with the rest of its cost that belongs to no
+    -- module group.
+    PackageFinished !Text !UnitCost
   | RunFinished
   deriving (Eq, Show)
 
@@ -389,9 +416,23 @@ renderEvent event =
       UnitFinished package unit modules bytes tokens cost -> ["done", package, unit, number modules, number bytes, number tokens] <> costFields cost
       UnitFailed package unit modules cost -> ["failed", package, unit, number modules] <> costFields cost
       UnitSkipped package modules reason -> ["skipped", package, number modules, reason]
-      PackageFinished package -> ["finished", package]
+      PackagePrepared package cost -> ["prepared", package] <> costFields cost
+      PackageFinished package cost -> ["finished", package] <> costFields cost
       RunFinished -> ["end"]
-    costFields cost = map number [costParse cost, costResolve cost, costTypecheck cost, costRead cost, costWrite cost]
+    costFields cost =
+      map
+        (number . ($ cost))
+        [ costParse,
+          costParseRead,
+          costParseImports,
+          costResolve,
+          costResolvePackage,
+          costResolveRead,
+          costResolveWrite,
+          costTypecheck,
+          costTypecheckRead,
+          costTypecheckWrite
+        ]
     number :: (Show a) => a -> Text
     number = T.pack . show
 
@@ -403,13 +444,15 @@ parseEvent line =
     "done" : package : unit : modules : bytes : tokens : costs -> UnitFinished package unit (readNumber modules) (readNumber bytes) (readNumber tokens) <$> parseCost costs
     "failed" : package : unit : modules : costs -> UnitFailed package unit (readNumber modules) <$> parseCost costs
     ["skipped", package, modules, reason] -> Just (UnitSkipped package (readNumber modules) reason)
-    ["finished", package] -> Just (PackageFinished package)
+    "prepared" : package : costs -> PackagePrepared package <$> parseCost costs
+    "finished" : package : costs -> PackageFinished package <$> parseCost costs
     ["end"] -> Just RunFinished
     _ -> Nothing
   where
     parseCost costs =
       case map readNumber costs of
-        [parse, resolve, typecheck, readCost, writeCost] -> Just (UnitCost parse resolve typecheck readCost writeCost)
+        [parse, parseRead, imports, resolve, package, resolveRead, resolveWrite, typecheck, typecheckRead, typecheckWrite] ->
+          Just (UnitCost parse parseRead imports resolve package resolveRead resolveWrite typecheck typecheckRead typecheckWrite)
         _ -> Nothing
 
 -- | Read a UTF-8 file. The encoding does not depend on the locale.

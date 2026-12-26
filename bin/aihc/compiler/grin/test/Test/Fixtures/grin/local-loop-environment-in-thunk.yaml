@@ -1,0 +1,76 @@
+extensions: []
+source: |
+  module Test where
+  data Bs = Nil | Cons Bs
+  data Row = Row Bs Bs Bs Bs Bs Bs Bs Bs
+  data Rows = End | More Row Rows
+  rows :: Bs -> Bs -> Bs -> Bs -> Bs -> Bs -> Bs -> Bs -> Bs -> Rows
+  rows a b c d e f g h list = go list
+    where
+      go Nil = End
+      go (Cons rest) = More (let at Nil = Row a b c d e f g h
+                                 at (Cons more) = at more
+                              in at rest) (go rest)
+expected: |-
+  scope 1 = "" Test
+
+  pub constructor 1.Nil []
+
+  pub constructor 1.Cons%1 [BoxedRep Lifted]
+
+  pub constructor 1.Row [BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted]
+
+  pub constructor 1.End []
+
+  pub constructor 1.More%1 [BoxedRep Lifted, BoxedRep Lifted]
+
+  constructor 1.$rows_loop$env [BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted]
+
+  constructor 1.$rows_loop_2$env [BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted, BoxedRep Lifted]
+
+  pub global 1.rows = (P1.$rows$p_p_p_p_p_p_p_p_p$p/9)
+
+  1.$rows_loop_2 (env :: BoxedRep Lifted) (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    x%1 :: BoxedRep Lifted, x1 :: BoxedRep Lifted, x2 :: BoxedRep Lifted, x3 :: BoxedRep Lifted, x4 :: BoxedRep Lifted, x5 :: BoxedRep Lifted, y :: BoxedRep Lifted, z :: BoxedRep Lifted <-
+      fetch (C1.$rows_loop_2$env) (env :: BoxedRep Lifted)
+    case (x :: BoxedRep Lifted) as case_value :: BoxedRep Lifted of
+      data 1.Nil ->
+        store (C1.Row (x%1 :: BoxedRep Lifted) (y :: BoxedRep Lifted) (z :: BoxedRep Lifted) (x1 :: BoxedRep Lifted) (x2 :: BoxedRep Lifted) (x3 :: BoxedRep Lifted) (x4 :: BoxedRep Lifted) (x5 :: BoxedRep Lifted))
+      data 1.Cons%1 (more :: BoxedRep Lifted) ->
+        argument :: BoxedRep Lifted <-
+          eval @(BoxedRep Lifted) (more :: BoxedRep Lifted)
+        call @(BoxedRep Lifted) 1.$rows_loop_2 (env :: BoxedRep Lifted) (argument :: BoxedRep Lifted)
+
+  1.$rows_argument_thunk (rest :: BoxedRep Lifted) (x :: BoxedRep Lifted) (x1 :: BoxedRep Lifted) (x2 :: BoxedRep Lifted) (x3 :: BoxedRep Lifted) (x4 :: BoxedRep Lifted) (x5 :: BoxedRep Lifted) (y :: BoxedRep Lifted) (z :: BoxedRep Lifted) -> BoxedRep Lifted =
+    env :: BoxedRep Lifted <-
+      store (C1.$rows_loop_2$env (x :: BoxedRep Lifted) (x1 :: BoxedRep Lifted) (x2 :: BoxedRep Lifted) (x3 :: BoxedRep Lifted) (x4 :: BoxedRep Lifted) (x5 :: BoxedRep Lifted) (y :: BoxedRep Lifted) (z :: BoxedRep Lifted))
+    argument :: BoxedRep Lifted <-
+      eval @(BoxedRep Lifted) (rest :: BoxedRep Lifted)
+    call @(BoxedRep Lifted) 1.$rows_loop_2 (env :: BoxedRep Lifted) (argument :: BoxedRep Lifted)
+
+  1.$rows_argument_thunk_2 (env :: BoxedRep Lifted) (rest :: BoxedRep Lifted) -> BoxedRep Lifted =
+    argument :: BoxedRep Lifted <-
+      eval @(BoxedRep Lifted) (rest :: BoxedRep Lifted)
+    call @(BoxedRep Lifted) 1.$rows_loop (env :: BoxedRep Lifted) (argument :: BoxedRep Lifted)
+
+  1.$rows_loop (env :: BoxedRep Lifted) (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    x%1 :: BoxedRep Lifted, x1 :: BoxedRep Lifted, x2 :: BoxedRep Lifted, x3 :: BoxedRep Lifted, x4 :: BoxedRep Lifted, x5 :: BoxedRep Lifted, y :: BoxedRep Lifted, z :: BoxedRep Lifted <-
+      fetch (C1.$rows_loop$env) (env :: BoxedRep Lifted)
+    case (x :: BoxedRep Lifted) as case_value :: BoxedRep Lifted of
+      data 1.Nil ->
+        constant global-ref 1.End
+      data 1.Cons%1 (rest :: BoxedRep Lifted) ->
+        argument :: BoxedRep Lifted <-
+          store (F1.$rows_argument_thunk (rest :: BoxedRep Lifted) (x%1 :: BoxedRep Lifted) (x1 :: BoxedRep Lifted) (x2 :: BoxedRep Lifted) (x3 :: BoxedRep Lifted) (x4 :: BoxedRep Lifted) (x5 :: BoxedRep Lifted) (y :: BoxedRep Lifted) (z :: BoxedRep Lifted))
+        argument%1 :: BoxedRep Lifted <-
+          store (F1.$rows_argument_thunk_2 (env :: BoxedRep Lifted) (rest :: BoxedRep Lifted))
+        store (C1.More (argument :: BoxedRep Lifted) (argument%1 :: BoxedRep Lifted))
+
+  pub 1.$rows$p_p_p_p_p_p_p_p_p$p (x :: BoxedRep Lifted) (y :: BoxedRep Lifted) (z :: BoxedRep Lifted) (x1 :: BoxedRep Lifted) (x2 :: BoxedRep Lifted) (x3 :: BoxedRep Lifted) (x4 :: BoxedRep Lifted) (x5 :: BoxedRep Lifted) (x6 :: BoxedRep Lifted) -> BoxedRep Lifted =
+    env :: BoxedRep Lifted <-
+      store (C1.$rows_loop$env (x :: BoxedRep Lifted) (x1 :: BoxedRep Lifted) (x2 :: BoxedRep Lifted) (x3 :: BoxedRep Lifted) (x4 :: BoxedRep Lifted) (x5 :: BoxedRep Lifted) (y :: BoxedRep Lifted) (z :: BoxedRep Lifted))
+    argument :: BoxedRep Lifted <-
+      eval @(BoxedRep Lifted) (x6 :: BoxedRep Lifted)
+    call @(BoxedRep Lifted) 1.$rows_loop (env :: BoxedRep Lifted) (argument :: BoxedRep Lifted)
+status: pass
+reason: The thunk of the row does not capture the pointer of the environment node of the loop. Thus the inner loop in the thunk must not read that node.

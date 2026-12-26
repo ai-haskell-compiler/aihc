@@ -1,9 +1,7 @@
--- | The safe part of the marshalling interface.
--- This module re-exports all of "Foreign.Marshal".
--- Old versions of base had this module, and some packages still import it.
+-- | This module re-exports "GHC.Internal.Foreign.Marshal.Safe" of @aihc-internal@.
 module Foreign.Marshal.Safe
-  ( module Foreign.Marshal,
+  ( module GHC.Internal.Foreign.Marshal.Safe,
   )
 where
 
-import Foreign.Marshal
+import GHC.Internal.Foreign.Marshal.Safe
