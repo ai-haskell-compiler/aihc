@@ -5,7 +5,7 @@ module Test.Aihc.Spec (tests) where
 import Aihc.Capi (parseDependencyFile)
 import Aihc.Cli.ArtifactCache (locateTool, toolchainIdentity)
 import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildPlannedExecutable, buildWith, buildWithConfig)
-import Aihc.Cli.BuildStamp (fileOfUsedPackage, filesMatchStamps, newFileDigests, newStampRoots, stampExternalFiles, storeEntryName, usedPackages)
+import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), TypeDigests (..), fileOfUsedPackage, filesMatchStamps, newFileDigests, newStampRoots, readPackageDigests, stampExternalFiles, storeEntryName, usedPackages, writePackageDigests)
 import Aihc.Cli.BuildTool (withBuildTools)
 import Aihc.Cli.BuiltinTool (Hsc2hsSource (..))
 import Aihc.Cli.BuildCache (CacheEntry (..), CacheFile (..), CacheSettings (..), CacheStatistics (..), CollectOptions (..), CollectReport (..), cacheStatistics, collectGarbage, defaultCacheRoot, packEntry, unpackEntry)
@@ -317,7 +317,8 @@ tests =
                      ],
                    testGroup
                      "artifacts"
-                     [ testCase "resolve artifacts keep each kind of export entry" test_resolveArtifactRoundTrip
+                     [ testCase "resolve artifacts keep each kind of export entry" test_resolveArtifactRoundTrip,
+                       testCase "a damaged digests file gives no digests" test_damagedDigests
                      ],
                    testGroup
                      "sources"
@@ -632,6 +633,24 @@ test_resolveArtifactRoundTrip = do
   decoded <- either (assertFailure . ("invalid resolve artifact: " <>)) pure (decodeResolveArtifact bytes)
   assertEqual "export entries" (exportsEntries exports) (exportsEntries (resolveArtifactExports decoded))
   assertBool "resolve artifact round trip" (artifact == decoded)
+
+-- | A damaged digests file gives no digests, and it does not stop the
+-- compiler. No fixture can make such a file.
+test_damagedDigests :: Assertion
+test_damagedDigests =
+  withSystemTempDirectory "aihc-digests" $ \directory -> do
+    let path = directory </> "digests.cbor"
+        digests = PackageDigests (Map.singleton "Größe" (ModuleDigests "scope" (TypeDigests "public" "full") "facts"))
+        found bytes = BS.writeFile path bytes *> (isJust <$> readPackageDigests path)
+    writePackageDigests path digests
+    bytes <- BS.readFile path
+    complete <- found bytes
+    assertBool "a complete file gives the digests" complete
+    forM_ [0 .. BS.length bytes - 1] $ \size -> do
+      truncated <- found (BS.take size bytes)
+      assertBool ("the first " <> show size <> " bytes give no digests") (not truncated)
+    invalid <- found (BS.map (\byte -> if byte == 0xC3 then 0xFF else byte) bytes)
+    assertBool "a text that is not UTF-8 gives no digests" (not invalid)
 
 -- | Replace the duration of a progress line with @<time>@, so that a
 -- fixture can state the line.

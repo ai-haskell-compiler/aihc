@@ -29,7 +29,7 @@ import Aihc.Resolve (Entity (..), GlobalName, PackageId (..))
 import Aihc.Tc (TcInterface (..), TyCon, emptyTcInterface)
 import Aihc.Tc.Env (InstanceInfo, familyEquations, instanceIndexFromGroups, instanceIndexFromMap, instanceIndexGroups)
 import Aihc.Tc.Interface (InstanceFacts (..))
-import Control.Monad (forM)
+import Control.Monad (forM, unless)
 import Data.Bits (shiftL, testBit)
 import Data.ByteString qualified as BS
 import Data.IntSet qualified as IntSet
@@ -178,15 +178,17 @@ decodePackageTypes :: PackageId -> (Text -> TcInterface) -> BS.ByteString -> Eit
 decodePackageTypes identity interfaceOf bytes
   | BS.take magicSize bytes /= magic = Left "the file does not have the format of this compiler"
   | BS.length bytes < headerStart || BS.length bytes < factsStart = Left "the file is not complete"
-  | otherwise =
+  | otherwise = do
       let array = sectionBytes bytes
-          !header = openSection 5 array headerStart
-          getUnit = do
+      header <- openSection 5 array headerStart
+      unless (sectionEnd header == factsStart) $
+        Left "the file is not complete"
+      let getUnit = do
             offset <- getInt
             base <- getInt
             bound <- getInt
             maps <- getInt
-            pure (UnitTypes bound maps (readInterface base array (factsStart + offset)))
+            pure (UnitTypes bound maps (readInterfaceAt base array (factsStart + offset)))
           !units = tableArray header 1 getUnit
           entries = tableMap header 0 (keyedEntry getText getModule)
           getModule name = do
@@ -199,12 +201,12 @@ decodePackageTypes identity interfaceOf bytes
           classes = tableList header 2 (keyedEntry getGlobalName (\_ -> getList ((,) <$> getMaybe getGlobalName <*> getList getEntry)))
           families = tableList header 3 (keyedEntry getTyConDefinition (\_ -> getList getEntry))
           getEntry = (,) <$> getInt <*> getInt
-       in Right
-            PackageTypes
-              { packageTypesModules = LazyMap.map snd entries,
-                packageTypesPackages = tableList header 4 (PackageId <$> getText),
-                packageTypesInstances = \names -> instancesOf identity (arrayEntry units) classes families (IntSet.fromList (mapMaybe (\name -> fst <$> Map.lookup name entries) names))
-              }
+      Right
+        PackageTypes
+          { packageTypesModules = LazyMap.map snd entries,
+            packageTypesPackages = tableList header 4 (PackageId <$> getText),
+            packageTypesInstances = \names -> instancesOf identity (arrayEntry units) classes families (IntSet.fromList (mapMaybe (\name -> fst <$> Map.lookup name entries) names))
+          }
   where
     magicSize = BS.length magic
     headerStart = magicSize + 4

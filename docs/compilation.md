@@ -493,13 +493,13 @@ Section
 
 All offsets and sizes are little-endian u32 numbers. Each other number has a variable size (LEB128). A text in an entry is the number of the text.
 
-The first two fact tables have the type constructors and the shared type parts. An entry refers to them by number. The reader makes each of them one time, and all facts share the result.
+The facts section has 14 tables, with the numbers 0 to 13. Table 0 has one number, the bound of the uniques. Tables 1 and 2 have the type constructors and the shared type parts. An entry refers to them by number. The reader makes each of them one time, and all facts share the result.
 
-Each other fact table has the entries of one map of the interface, in the order of the keys. An entry starts with its key. The reader makes the keys of a map when the type checker first reads the map. It decodes a fact when the type checker looks it up.
+Each of the tables 3 to 12 has the entries of one map of the interface, in the order of the keys. An entry starts with its key. The reader makes the keys of a map when the type checker first reads the map. It decodes a fact when the type checker looks it up. Table 13 has the sets of the COMPLETE pragmas. Its entries have no key.
 
 The digest of a type artifact covers the bytes of `factsSection`.
 
-The reader checks the magic bytes and the file size. A file that does not agree is an unsupported or incomplete file. Change the magic bytes when the layout changes.
+The reader checks the magic bytes, the size of each section, and the UTF-8 encoding of the texts. A file that does not agree is an unsupported or incomplete file. Change the magic bytes when the layout changes.
 
 ### Known incomplete items
 

@@ -176,7 +176,9 @@ solveSimpleEquality ct = case ctPred ct of
   EqPred left right
     | null (ctBranchGivens ct),
       null (ctBranchSkolems ct) || null (ctBranchOuterMetas ct) -> do
-        givens <- getGivenPredicates
+        -- A given that is an open constraint variable can have an equality
+        -- as its solution.
+        givens <- getGivenPredicates >>= mapM zonkPred
         plain <- null <$> allGivenEqualities givens
         solved <- if plain then unifySimple (ctLoc ct) left right else pure False
         when solved $

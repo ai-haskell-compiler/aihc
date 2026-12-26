@@ -115,8 +115,8 @@ loadBundle bytes =
       unless (BS.length section == headerTypeBytes header) $
         Left "invalid bundle: the type section has the wrong length"
       exports <- traverse moduleExports (headerModules header)
-      let !interface = decodeTypeInterface 0 section
-          facts =
+      !interface <- either (Left . ("invalid bundle: " <>)) Right (decodeTypeInterface 0 section)
+      let facts =
             sum
               [ Map.size (tcInterfaceTermMap interface),
                 Map.size (tcInterfaceTyConMap interface),

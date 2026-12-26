@@ -548,8 +548,8 @@ writePackageDigests path digests = do
     putModule (name, ModuleDigests scope (TypeDigests public full) factsArtifact) =
       foldMap putText [name, scope, public, full, T.pack factsArtifact]
 
--- | Read the digests of a package. An absent file and a file of a different
--- format give no digests.
+-- | Read the digests of a package. An absent file, an incomplete file and a
+-- file of a different format give no digests.
 readPackageDigests :: FilePath -> IO (Maybe PackageDigests)
 readPackageDigests path = do
   exists <- doesFileExist path
@@ -558,10 +558,12 @@ readPackageDigests path = do
     else either (\failure -> const Nothing (failure :: IOException)) decode <$> try (BS.readFile path)
   where
     decode bytes
-      | BS.take start bytes /= packageDigestsMagic || BS.length bytes < start + 8 || sectionEnd section /= BS.length bytes = Nothing
-      | otherwise = Just (PackageDigests (tableMap section 0 (keyedEntry getText getModule)))
-      where
-        section = openSection 1 (sectionBytes bytes) start
+      | BS.take start bytes /= packageDigestsMagic = Nothing
+      | otherwise = case openSection 1 (sectionBytes bytes) start of
+          Right section
+            | sectionEnd section == BS.length bytes ->
+                Just (PackageDigests (tableMap section 0 (keyedEntry getText getModule)))
+          _ -> Nothing
     getModule _ = do
       scope <- getText
       types <- TypeDigests <$> getText <*> getText

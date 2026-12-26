@@ -20,7 +20,7 @@ module Aihc.Cli.TypeArtifact
 
     -- * Parts of the format, for "Aihc.Cli.PackageTypes"
     typeInterfaceBytes,
-    readInterface,
+    readInterfaceAt,
     putOrigin,
     getOrigin,
     putTermKey,
@@ -174,17 +174,19 @@ decodeTypeArtifact :: BS.ByteString -> Either String TypeArtifact
 decodeTypeArtifact bytes
   | BS.take magicSize bytes /= artifactMagic = Left "the file does not have the format of this compiler"
   | BS.length bytes < sectionsStart || BS.length bytes /= sectionsStart + headerSize + interfaceSize = Left "the file is not complete"
-  | otherwise =
+  | otherwise = do
       let array = sectionBytes bytes
-          !header = openSection 2 array sectionsStart
-          !artifact = readEntry header 0 getMain 0
+          interfaceStart = sectionsStart + headerSize
+      header <- sectionAt 2 array sectionsStart interfaceStart
+      facts <- sectionAt 14 array interfaceStart (interfaceStart + interfaceSize)
+      let !artifact = readEntry header 0 getMain 0
           getMain = do
             name <- getText
             imports <- getList getOrigin
             boots <- getList getText
             siblings <- getList getText
             uniqueBase <- getInt
-            let !interface = readInterface uniqueBase array (sectionsStart + headerSize)
+            let !interface = readInterface uniqueBase facts
             pure
               TypeArtifact
                 { typeArtifactModuleName = name,
@@ -195,7 +197,7 @@ decodeTypeArtifact bytes
                   typeArtifactUniqueBase = uniqueBase,
                   typeArtifactInterface = interface
                 }
-       in Right artifact
+      Right artifact
   where
     magicSize = BS.length artifactMagic
     sectionsStart = magicSize + 8
@@ -226,14 +228,25 @@ encodeTypeInterface base interface =
     tyCons = Set.toAscList (interfaceTyCons interface)
     (parts, index) = interfaceParts (Map.fromList (zip tyCons [0 ..])) interface
 
--- | The inverse of 'encodeTypeInterface'. The caller must know that the
--- bytes are complete.
-decodeTypeInterface :: Int -> BS.ByteString -> TcInterface
-decodeTypeInterface base bytes = readInterface base (sectionBytes bytes) 0
+-- | The inverse of 'encodeTypeInterface'. The function finds bytes that are
+-- not complete. It does not read the facts.
+decodeTypeInterface :: Int -> BS.ByteString -> Either String TcInterface
+decodeTypeInterface base bytes = readInterface base <$> sectionAt 14 (sectionBytes bytes) 0 (BS.length bytes)
 
--- | The interface of the section at a position.
-readInterface :: Int -> ByteArray -> Int -> TcInterface
-readInterface base array start =
+-- | The section with the given number of tables between two positions.
+sectionAt :: Int -> ByteArray -> Int -> Int -> Either String Section
+sectionAt tables array start end = do
+  section <- openSection tables array start
+  if sectionEnd section == end then Right section else Left "a section has the wrong size"
+
+-- | The interface at a position in the facts of a package. A consumer reads
+-- it on request, thus an incomplete section is an error here.
+readInterfaceAt :: Int -> ByteArray -> Int -> TcInterface
+readInterfaceAt base array start = either corrupt (readInterface base) (openSection 14 array start)
+
+-- | The interface of a section.
+readInterface :: Int -> Section -> TcInterface
+readInterface base section =
   tableTyCons table `seq` tableParts table `seq` TcInterface
     { tcInterfaceTermMap = tableMap section 3 (keyedEntry getTermKey (\_ -> getTypeScheme table)),
       tcInterfaceTyConMap = tableMap section 4 (byTyCon (getTyConInfo table)),
@@ -249,7 +262,6 @@ readInterface base array start =
       tcInterfaceUniqueBound = base + readEntry section 0 getInt 0
     }
   where
-    section = openSection 14 array start
     table = PartTable {tableTyCons = tableArray section 1 getTyConDefinition, tableParts = tableArray section 2 (getPart base table)}
     -- The key of the fact is the global name of its type constructor.
     byTyCon getInfo = keyedEntry (getTyCon table) getInfo >>= \(tyCon, info) -> pure (tyConKey tyCon, info)

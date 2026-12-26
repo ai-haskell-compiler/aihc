@@ -75,6 +75,7 @@ import Data.Primitive.Array (Array, createArray, indexArray, writeArray)
 import Data.Text (Text)
 import Data.Text.Encoding qualified as TE
 import Data.Text.Internal qualified as TI
+import Data.Text.Internal.Validate (isValidUtf8ByteArray)
 import Data.Word (Word64)
 import GHC.Exts (ByteArray#, Int (I#), Int#, Word (W#), indexWord8Array#, isTrue#, sizeofByteArray#, word8ToWord#, (+#), (<#), (>=#))
 import System.IO.Unsafe (unsafePerformIO)
@@ -162,7 +163,11 @@ data Section = Section
     -- | The number of the entries before the texts.
     sectionFirstText :: !Int,
     -- | The number of the texts.
-    sectionTextCount :: !Int
+    sectionTextCount :: !Int,
+    -- | The position of the first byte of the texts.
+    sectionTextStart :: !Int,
+    -- | The position after the last byte of the section.
+    sectionEnd :: !Int
   }
 
 -- | The bytes of a file as one object. The texts of its sections are
@@ -171,20 +176,33 @@ sectionBytes :: BS.ByteString -> ByteArray
 sectionBytes bytes = case SBS.toShort bytes of
   SBS.ShortByteString array -> array
 
--- | The section with the given number of tables at a position. The caller
--- must know that the section is complete.
-openSection :: Int -> ByteArray -> Int -> Section
-openSection tables array start =
-  Section
-    { sectionArray = array,
-      sectionStart = start,
-      sectionTables = tables,
-      sectionOffsets = offsets,
-      sectionEntries = offsets + 4 * (firstText + textCount + 1),
-      sectionFirstText = firstText,
-      sectionTextCount = textCount
-    }
+-- | The section with the given number of tables at a position. The function
+-- finds a section that is not complete, and texts that are not valid UTF-8.
+-- It does not read the entries. The caller must compare 'sectionEnd' with
+-- the end that it expects.
+openSection :: Int -> ByteArray -> Int -> Either String Section
+openSection tables array start
+  | start < 0 || offsets > size || entries > size = Left "a section is not complete"
+  | textStart < entries || end < textStart || end > size = Left "a section has invalid offsets"
+  | not (isValidUtf8ByteArray array textStart (end - textStart)) = Left "the texts of a section are not valid"
+  | otherwise =
+      Right
+        Section
+          { sectionArray = array,
+            sectionStart = start,
+            sectionTables = tables,
+            sectionOffsets = offsets,
+            sectionEntries = entries,
+            sectionFirstText = firstText,
+            sectionTextCount = textCount,
+            sectionTextStart = textStart,
+            sectionEnd = end
+          }
   where
+    size = byteCount array
+    entries = offsets + 4 * (firstText + textCount + 1)
+    textStart = entries + word32At array (offsets + 4 * firstText)
+    end = entries + word32At array (offsets + 4 * (firstText + textCount))
     count table = word32At array (start + 4 * table)
     offsets = start + 4 * (tables + 1)
     firstText = sum [count table | table <- [0 .. tables - 1]]
@@ -194,12 +212,15 @@ openSection tables array start =
 sectionText :: Section -> Int -> Text
 sectionText section number
   | number < 0 || number >= sectionTextCount section = corrupt "a number refers to no text"
-  | from < 0 || to < from || to > byteCount array = corrupt "a text has invalid offsets"
+  | from < sectionTextStart section || to < from || to > sectionEnd section || not (characterStart from && characterStart to) = corrupt "a text has invalid offsets"
   | otherwise = TI.text array from (to - from)
   where
     array = sectionArray section
     from = entryPosition section (sectionFirstText section + number)
     to = entryPosition section (sectionFirstText section + number + 1)
+    -- The texts together are valid UTF-8. Thus a text is valid if a
+    -- character starts at its first byte and at the byte after it.
+    characterStart position = position == sectionEnd section || byteAt array position .&. 0xC0 /= 0x80
 
 -- | The text of each number, for a reader that needs almost all the texts.
 -- All uses of a number share one text.
@@ -209,10 +230,6 @@ sectionTexts section = \number ->
   where
     size = sectionTextCount section
     !texts = buildStrictArray size (sectionText section)
-
--- | The position after the last byte of a section.
-sectionEnd :: Section -> Int
-sectionEnd section = entryPosition section (sectionFirstText section + sectionTextCount section)
 
 tableSize :: Section -> Int -> Int
 tableSize section table = word32At (sectionArray section) (sectionStart section + 4 * table)
@@ -283,6 +300,10 @@ arrayEntry (EntryArray size groups) number
 
 byteCount :: ByteArray -> Int
 byteCount (ByteArray array) = I# (sizeofByteArray# array)
+
+-- | The byte at a position. The position must be in the array.
+byteAt :: ByteArray -> Int -> Word
+byteAt (ByteArray array) (I# position) = W# (word8ToWord# (indexWord8Array# array position))
 
 word32At :: ByteArray -> Int -> Int
 word32At (ByteArray array) position@(I# start)
