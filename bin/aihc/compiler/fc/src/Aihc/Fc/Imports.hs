@@ -29,17 +29,23 @@ import Aihc.Fc.Name
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf
   ( TypeEnv (..),
+    dictionaryFields,
     emptyTypeEnv,
+    evidenceConstructor,
+    evidenceConstructorWith,
     familyAxioms,
+    isDictionaryType,
     typeEnvFromProgram,
     typeHead,
     unionTypeEnv,
   )
 import Aihc.Fc.Wired (equalityRep, unboxedTupleArity, unboxedTupleDecl)
 import Aihc.Resolve (PackageId)
+import Control.Monad (foldM)
 import Data.List (foldl')
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (mapMaybe)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -284,10 +290,23 @@ closeLookup lookupFact localNames primPackage = go Set.empty Set.empty (emptyTyp
               case lookupFact name of
                 Left message -> Left message
                 Right Nothing -> go (Set.insert name visited) selected env rest
-                Right (Just fragment) ->
-                  let env' = unionTypeEnv env fragment
-                      newNames = referencesForName env' name `Set.difference` localNames `Set.difference` visited
-                   in go (Set.insert name visited) (Set.insert name selected) env' (rest <> newNames)
+                Right (Just fragment) -> do
+                  env' <- loadDictionary Set.empty (unionTypeEnv env fragment) name
+                  let newNames = referencesForName env' name `Set.difference` localNames `Set.difference` visited
+                  go (Set.insert name visited) (Set.insert name selected) env' (rest <> newNames)
+    -- 'evidenceConstructor' needs the constructor of a dictionary type, and
+    -- the types at the heads of the fields.
+    loadDictionary seen env name
+      | isDictionaryType name,
+        Set.notMember name seen,
+        Just [constructor] <- Map.lookup name (teDataCons env) = do
+          env' <- load env constructor
+          let heads = maybe [] (mapMaybe typeHead . snd . dictionaryFields) (Map.lookup constructor (teHeaders env'))
+          foldM (\current headName -> load current headName >>= \next -> loadDictionary (Set.insert name seen) next headName) env' heads
+      | otherwise = Right env
+    load env name
+      | Set.member name localNames || nameInTypeEnv env name = Right env
+      | otherwise = maybe env (unionTypeEnv env) <$> lookupFact name
 
 nameInTypeEnv :: TypeEnv -> Name -> Bool
 nameInTypeEnv env name =
@@ -303,6 +322,13 @@ referencesForName available name =
     <> foldMap axiomReferences (Map.lookup name (teAxioms available))
     <> foldMap typeReferences (Map.lookup name (teBinders available))
     <> familyEquationNames available name
+    <> evidenceReferences available name
+
+-- | The constructor of a dictionary type that can hold evidence for an
+-- equality. A use of the type imports it. System FC then finds the equality
+-- in the fields of a dictionary that is in scope.
+evidenceReferences :: TypeEnv -> Name -> References
+evidenceReferences available = foldMap Set.singleton . evidenceConstructor available
 
 -- | The equations of a type family. A use of the family imports them, so
 -- the applications of the family reduce. The names come from the index of
@@ -381,7 +407,7 @@ unusedImports program =
     directReferences = foldl' (declRefs walks) Set.empty (programDecls program)
     importReferences = referencesFromImports imports
     referencedNames = directReferences <> importReferences
-    usedNames = referencedNames <> familyEquations
+    usedNames = referencedNames <> familyEquations <> evidenceConstructors
     -- An equation of a referenced family is in use through the family.
     familyEquations =
       Set.fromList
@@ -390,6 +416,14 @@ unusedImports program =
           axiomRole axiom == Nominal,
           Just family <- [typeHead (axiomLeft axiom)],
           Set.member family referencedNames
+        ]
+    -- The constructor of a dictionary type is in use through the type.
+    evidenceConstructors =
+      Set.fromList
+        [ constructor
+        | (dictionary, [constructor]) <- Map.toList (importDataCons imports),
+          isDictionaryType dictionary,
+          Set.member dictionary referencedNames
         ]
     importNames =
       Map.keys (importHeaders imports)
@@ -677,6 +711,15 @@ pruneImports program = program {programImports = imports'}
         <> foldMap typeReferences (Map.lookup name (importBinders imports))
         <> foldMap axiomReferences (Map.lookup name (importAxioms imports))
         <> foldMap axiomReferences (Map.findWithDefault [] name nominalEquations)
+        <> foldMap Set.singleton (evidenceConstructorOf name)
+    -- See 'evidenceReferences'.
+    evidenceConstructorOf =
+      evidenceConstructorWith
+        (`Set.member` equalityDictionaries)
+        (`Map.member` importFamilies imports)
+        (\name -> Map.lookup name (importDataCons imports))
+        (\name -> Map.lookup name (importHeaders imports))
+    equalityDictionaries = Set.filter ((`elem` ["$Dict$~", "$Dict$~~"]) . nameText) (Map.keysSet (importHeaders imports))
     -- The nominal equations, by each name of their left side.
     nominalEquations =
       Map.fromListWith

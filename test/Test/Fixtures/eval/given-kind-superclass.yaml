@@ -1,0 +1,50 @@
+extensions: [ConstraintKinds, DataKinds, FlexibleContexts, FlexibleInstances, GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies, UndecidableInstances, UndecidableSuperClasses]
+modules:
+  - |
+    {-# LANGUAGE ConstraintKinds, DataKinds, FlexibleContexts, FlexibleInstances, GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies, UndecidableInstances, UndecidableSuperClasses #-}
+    module Lib where
+    import GHC.Types (Constraint, Type)
+    data P (a :: k) = P
+    class R (a :: k) where
+      r :: P a -> Int
+    instance R (a :: Type) where
+      r _ = 1
+    instance R (a :: Bool) where
+      r _ = 2
+    type Dict :: Constraint -> Type
+    data Dict c where
+      Dict :: c => Dict c
+    type KindT :: k -> Constraint
+    class (k ~ Type) => KindT (a :: k) where
+      one :: P a -> Int
+    instance KindT (a :: Type) where
+      one _ = 10
+    class KindT a => KindU (a :: k) where
+      two :: P a -> Int
+    instance KindU (a :: Type) where
+      two _ = 20
+    type KindF :: (k -> Constraint) -> k -> Constraint
+    class c a => KindF c (a :: k)
+    instance c a => KindF c (a :: k)
+  - |
+    {-# LANGUAGE ConstraintKinds, DataKinds, FlexibleContexts, FlexibleInstances, GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies, UndecidableInstances, UndecidableSuperClasses #-}
+    module Test where
+    import GHC.Types (Type)
+    import Lib
+    data Results = Results Int Int Int Int
+    direct :: forall k (b :: k). KindT b => P b -> Int
+    direct p = r p
+    second :: forall k (b :: k). KindU b => P b -> Int
+    second p = r p
+    inDict :: forall k (b :: k). Dict (KindU b) -> P b -> Int
+    inDict Dict p = r p
+    parameter :: forall k (b :: k). KindF KindT b => P b -> Int
+    parameter p = r p
+    result :: Results
+    result = Results (direct p) (second p) (inDict Dict p) (parameter p)
+    p :: P Int
+    p = P
+expression: result
+output: "Results (I# 1) (I# 1) (I# 1) (I# 1)"
+status: pass
+reason: The kind of b is equal to Type only by a superclass of a given, directly, below another class, in a match, and through a class parameter. The classes are in another module.

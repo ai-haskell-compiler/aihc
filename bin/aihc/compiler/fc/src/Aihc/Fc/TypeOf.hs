@@ -42,6 +42,10 @@ module Aihc.Fc.TypeOf
     typesEqual,
     kindsEqual,
     canBeEquality,
+    dictionaryFields,
+    evidenceConstructor,
+    evidenceConstructorWith,
+    isDictionaryType,
     refineKind,
     typeUsesName,
     typeVariableNames,
@@ -1477,7 +1481,7 @@ typesEqual env left right =
     -- the two types need no kind. The test must not reduce the evidence.
     -- The evidence @Compare a b ~ 'LT@ needs the match of the equation
     -- @Compare a a@, and that match compares @a@ with @b@ here again.
-    canHaveEvidence = any (canBeEquality env) (teBinders env)
+    canHaveEvidence = any (canGiveEquality env) (teBinders env)
     evidence = localEqualities env
     arrow = functionArrowConstructor (tePrimPackage env)
     eq first second
@@ -1558,21 +1562,25 @@ runtimeRepresentationsEqual env evidence left right =
 -- @HRefl@ gives @k1 ~ Type@, @k2 ~ Type@ and @k ~ Type@. The same is true
 -- for two applications of one injective type constructor. The equality
 -- @'[k] ~ '[Type]@ gives @k ~ Type@.
+--
+-- A dictionary has the evidence of its superclasses in its fields. See
+-- 'evidenceEqualities'.
 localEqualities :: TypeEnv -> [(Type, Type)]
-localEqualities env =
+localEqualities env = impliedEqualities env (fst (localEvidence env))
+
+-- | The equalities of the binders in scope, and the types of the binders
+-- and fields that are a type family application which does not reduce.
+localEvidence :: TypeEnv -> ([(Type, Type)], [Type])
+localEvidence env = foldMap (evidenceEqualities env) (Map.elems (teBinders env))
+
+-- | The equalities, with those of their parts and of their kinds.
+impliedEqualities :: TypeEnv -> [(Type, Type)] -> [(Type, Type)]
+impliedEqualities env equalities =
   concat
     [ (left, right) : arrowEqualities left right <> variableKindEqualities left right <> applicationEqualities env left right <> injectiveParts env left right
-    | binderType <- Map.elems (teBinders env),
-      canBeEquality env binderType,
-      Just (left, right) <- [equalitySides (reduceType env binderType)]
+    | (left, right) <- equalities
     ]
   where
-    equalitySides ty =
-      case ty of
-        TyEq left right -> Just (left, right)
-        TyApp (TyApp function left) right
-          | Just name <- typeHead function, isEqualityDictionary env name -> Just (left, right)
-        _ -> Nothing
     -- An equality of two types is also an equality of their kinds. Two
     -- constructor applications have the same kind. A type variable and a
     -- type family application that does not reduce can have another kind
@@ -1589,6 +1597,101 @@ localEqualities env =
           Nothing -> False
     arrowEqualities left@TyFun {} right@TyFun {} = splitKinds env (reduceType env left) (reduceType env right)
     arrowEqualities _ _ = []
+
+-- | The equalities that a value of a type is evidence for. The type can be
+-- an equality or a dictionary with an equality in its fields. With @class (k
+-- ~ Type) => C k@, a dictionary of @C k@ gives @k ~ Type@. A dictionary of
+-- the constraint tuple @(k ~ Type, Show a)@ gives it too.
+--
+-- A class can be its own superclass through other classes, so a path of the
+-- search has each class at most 'superClassFuel' times. A field that is a
+-- parameter of the class has a part of the type, so it does not count.
+--
+-- The second result has the types that can become an equality or a
+-- dictionary when other equalities rewrite them. An example is the
+-- constraint @CF x k@ with the type family @CF@.
+evidenceEqualities :: TypeEnv -> Type -> ([(Type, Type)], [Type])
+evidenceEqualities env = evidence []
+  where
+    evidence seen ty
+      | canBeEquality env ty = equalities seen (reduceType env ty)
+      | otherwise = fields seen ty
+    equalities seen ty =
+      case ty of
+        TyEq left right -> ([(left, right)], [])
+        TyApp (TyApp function left) right
+          | Just name <- typeHead function, isEqualityDictionary env name -> ([(left, right)], [])
+        _
+          | maybe False (isFamilyName env) (typeHead ty) -> ([], [ty])
+          | otherwise -> fields seen ty
+    fields seen ty =
+      case typeHead ty of
+        Just name
+          | length (filter (== name) seen) < superClassFuel,
+            Just header <- lookupHeaderType env =<< evidenceConstructor env name,
+            let (parameters, types) = dictionaryFields header,
+            let instantiation = Map.fromList (zip parameters (typeArguments ty)) ->
+              foldMap (\field -> evidence (if isParameter field then seen else name : seen) (substTypes instantiation field)) types
+        _ -> ([], [])
+    isParameter field =
+      case field of
+        TyVar {} -> True
+        _ -> False
+
+-- | How many times one path through the superclasses of a dictionary can
+-- have the same class. The type checker uses the same number.
+superClassFuel :: Int
+superClassFuel = 3
+
+-- | The constructor of a dictionary type, if a field of it can be evidence
+-- for an equality. The equality can also be in the dictionary of a
+-- superclass. System FC does not show which fields are superclasses, so a
+-- field with a variable at its head counts, as in a constraint tuple.
+evidenceConstructor :: TypeEnv -> Name -> Maybe Name
+evidenceConstructor env =
+  evidenceConstructorWith (isEqualityDictionary env) (isFamilyName env) (\name -> Map.lookup name (teDataCons env)) (lookupHeaderType env)
+
+-- | 'evidenceConstructor' with the tests for the equality dictionaries and
+-- for the type families, the constructors of a type, and the headers.
+evidenceConstructorWith :: (Name -> Bool) -> (Name -> Bool) -> (Name -> Maybe [Name]) -> (Name -> Maybe Type) -> Name -> Maybe Name
+evidenceConstructorWith isEquality isFamily constructorsOf headerOf = search Set.empty
+  where
+    search seen name
+      | isDictionaryType name,
+        Set.notMember name seen,
+        not (isEquality name),
+        Just [constructor] <- constructorsOf name,
+        Just header <- headerOf constructor,
+        any (canHold (Set.insert name seen)) (snd (dictionaryFields header)) =
+          Just constructor
+      | otherwise = Nothing
+    canHold seen field =
+      case field of
+        TyEq {} -> True
+        TyVar {} -> True
+        TyApp function _
+          | hasVariableHead function -> True
+        _ -> case typeHead field of
+          Just name -> isEquality name || isFamily name || isJust (search seen name)
+          Nothing -> False
+    hasVariableHead ty =
+      case ty of
+        TyVar {} -> True
+        TyApp function _ -> hasVariableHead function
+        _ -> False
+
+-- | Whether a name is the type of the dictionaries of a class.
+isDictionaryType :: Name -> Bool
+isDictionaryType name = nameSort name == SortTypeConstructor && "$Dict$" `T.isPrefixOf` nameText name
+
+-- | The parameters and the types of the fields in the header of a
+-- dictionary constructor.
+dictionaryFields :: Type -> ([Name], [Type])
+dictionaryFields header =
+  case header of
+    TyForAll binder body -> let (parameters, fields) = dictionaryFields body in (binderName binder : parameters, fields)
+    TyFun _ _ field rest -> let (parameters, fields) = dictionaryFields rest in (parameters, field : fields)
+    _ -> ([], [])
 
 -- | The equalities of the parts of the kinds of two equal types.
 kindEqualities :: TypeEnv -> Type -> Type -> [(Type, Type)]
@@ -1648,6 +1751,11 @@ canBeEquality env ty =
   case ty of
     TyEq {} -> True
     _ -> headCanReduce env ty || maybe False (isEqualityDictionary env) (typeHead ty)
+
+-- | Whether a value of the type can give an equality: the type is an
+-- equality, or a dictionary with an equality in its fields.
+canGiveEquality :: TypeEnv -> Type -> Bool
+canGiveEquality env ty = canBeEquality env ty || isJust (evidenceConstructor env =<< typeHead ty)
 
 -- | Whether a name is the dictionary type of the class @~@ or @~~@. A type
 -- family can give such a constraint. With @Interpret ('Kon (~~) ':@: a
@@ -1716,8 +1824,25 @@ kindsEqual env expected actual =
 -- @as ~ (b1 : bs1)@ and @as ~ (b2 : bs2)@ of two matches gives @bs1 ~ bs2@.
 -- The evidence @k2 ~ k1@ and @k2 ~ Type@ gives @k1 ~ Type@. If neither side
 -- of an equality can be a left side, its parts give the equalities.
+--
+-- The equalities can also rewrite the type of a binder to an equality. With
+-- @type instance CF Int k = (k ~ Type)@, the evidence @x ~ Int@ and @CF x k@
+-- gives @k ~ Type@.
 refineKind :: TypeEnv -> Type -> Type
-refineKind env ty
+refineKind env = refineKindWith env (settle (length stuckTypes) equalities)
+  where
+    (equalities, stuckTypes) = localEvidence env
+    settle :: Int -> [(Type, Type)] -> [(Type, Type)]
+    settle fuel known
+      | fuel <= 0 || null new = implied
+      | otherwise = settle (fuel - 1) (known <> new)
+      where
+        implied = impliedEqualities env known
+        new = filter (`notElem` known) (concatMap (fst . evidenceEqualities env . refineKindWith env implied) stuckTypes)
+
+-- | 'refineKind' with the given equalities.
+refineKindWith :: TypeEnv -> [(Type, Type)] -> Type -> Type
+refineKindWith env equalities ty
   -- A type without a variable and without a type family stays as it is.
   -- Such a type, as @BoxedRep Lifted@, is the usual case, and the test does
   -- not reduce the type of each binder in scope.
@@ -1755,7 +1880,7 @@ refineKind env ty
       where
         next = Map.unionWith preferConstructor known (Map.fromListWith preferConstructor [(rewritten, other) | (family, other) <- Map.toList known, let rewritten = replaceParts known family, rewritten /= family])
     rewriteVariables = repeated (Map.size substitution + 1) (substTypes substitution)
-    definitions = concatMap definition (localEqualities env)
+    definitions = concatMap definition equalities
     definition (left, right) =
       case orient left right of
         [] | left /= right -> concatMap definition (injectiveParts env left right <> applicationEqualities env left right)
