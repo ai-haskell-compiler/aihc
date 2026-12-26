@@ -1,24 +1,36 @@
 {-# LANGUAGE OverloadedStrings #-}
 
+-- | The file that the store keeps of one module after name resolution.
+--
+-- The file has these parts:
+--
+-- 1. The magic bytes, with the version of the format.
+-- 2. The size of the module name, with 32 bits, and the module name.
+-- 3. A section with the exports. See "Aihc.Cli.InterfaceBytes" for its
+--    layout. It has one table with one entry: the facts of each kind, in
+--    the order of 'ExportTables'.
+--
+-- The entities of a module have the same package name and the same module
+-- name. The section has each distinct text one time, and the decoded facts
+-- share it.
 module Aihc.Cli.ResolveArtifact
   ( ResolveArtifact (..),
     decodeResolveArtifact,
     encodeResolveArtifact,
     encodeResolveArtifactParts,
-    encodeResolveExports,
   )
 where
 
-import Aihc.Cbor (cborArray, cborInt, cborText, cborWord, getArrayLength, getInt, getText, getWord)
+import Aihc.Cli.InterfaceBytes
+import Aihc.Cli.TypeArtifact (sizeAt, sizeBytes)
 import Aihc.Parser.Syntax (FixityAssoc (..))
-import Aihc.Resolve (Entity (..), ExportEntry (..), Exports, GlobalName (..), LocalId (..), OperatorFixity (..), PackageId (..), ResolutionNamespace (..), exportsEntries, exportsFromEntries)
-import Control.Monad (replicateM, (<$!>))
-import Data.Binary.Get qualified as Get
+import Aihc.Resolve (Entity (..), ExportTables (..), Exports, GlobalName (..), LocalId (..), OperatorFixity (..), PackageId (..), ResolutionNamespace (..), exportsFromTables, exportsTables)
 import Data.ByteString qualified as BS
-import Data.ByteString.Builder qualified as Builder
 import Data.ByteString.Lazy qualified as BL
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
 import Data.Text (Text)
-import Data.Word (Word64)
+import Data.Text.Encoding qualified as TE
 
 -- | What the store keeps of one module after name resolution: what the
 -- module exports, as the modules that import it see it.
@@ -28,6 +40,11 @@ data ResolveArtifact = ResolveArtifact
   }
   deriving (Eq)
 
+-- | The first bytes of each file. The last character is the version of the
+-- format. Change it when the layout changes.
+artifactMagic :: BS.ByteString
+artifactMagic = "aihcres1"
+
 encodeResolveArtifact :: ResolveArtifact -> BL.ByteString
 encodeResolveArtifact = fst . encodeResolveArtifactParts
 
@@ -36,141 +53,137 @@ encodeResolveArtifact = fst . encodeResolveArtifactParts
 -- anyway.
 encodeResolveArtifactParts :: ResolveArtifact -> (BL.ByteString, BL.ByteString)
 encodeResolveArtifactParts artifact =
-  ( Builder.toLazyByteString $
-      cborArray 3
-        <> cborText "aihc-resolve"
-        <> cborText (resolveArtifactModuleName artifact)
-        <> Builder.lazyByteString exportsBytes,
-    exportsBytes
+  ( BL.fromChunks [artifactMagic, sizeBytes (BS.length name), name, exportsBytes],
+    BL.fromStrict exportsBytes
   )
   where
-    exportsBytes = encodeResolveExports (resolveArtifactExports artifact)
+    name = TE.encodeUtf8 (resolveArtifactModuleName artifact)
+    exportsBytes = encodeSection [[putExports (resolveArtifactExports artifact)]]
 
-encodeResolveExports :: Exports -> BL.ByteString
-encodeResolveExports = Builder.toLazyByteString . encodeExports
-
+-- | Decode an artifact with all its facts. The function finds a file of a
+-- different format and an incomplete file.
 decodeResolveArtifact :: BS.ByteString -> Either String ResolveArtifact
-decodeResolveArtifact bytes =
-  case Get.runGetOrFail getArtifact (BL.fromStrict bytes) of
-    Left (_, _, message) -> Left message
-    Right (remaining, _, artifact)
-      | BL.null remaining -> Right artifact
-      | otherwise -> Left "invalid trailing data"
-
-getArtifact :: Get.Get ResolveArtifact
-getArtifact = do
-  3 <- getArrayLength
-  "aihc-resolve" <- getText
-  resolveArtifactModuleName <- getText
-  resolveArtifactExports <- getExports
-  pure ResolveArtifact {resolveArtifactModuleName, resolveArtifactExports}
-
--- | The exports as the list of facts that 'exportsEntries' gives, each
--- tagged by its kind.
-encodeExports :: Exports -> Builder.Builder
-encodeExports exports = cborArray (length entries) <> foldMap encodeEntry entries
+decodeResolveArtifact bytes
+  | BS.take magicSize bytes /= artifactMagic = Left "the file does not have the format of this compiler"
+  | BS.length bytes < sectionStart + directorySize || sectionEnd section /= BS.length bytes = Left "the file is not complete"
+  | otherwise =
+      case TE.decodeUtf8' (BS.take nameSize (BS.drop nameStart bytes)) of
+        Left _ -> Left "the module name is not valid"
+        Right name ->
+          let !exports = readEntry section 0 (getExports (sectionTexts section)) 0
+           in Right ResolveArtifact {resolveArtifactModuleName = name, resolveArtifactExports = exports}
   where
-    entries = exportsEntries exports
+    magicSize = BS.length artifactMagic
+    nameStart = magicSize + 4
+    nameSize = sizeAt bytes magicSize
+    sectionStart = nameStart + nameSize
+    section = openSection 1 (sectionBytes bytes) sectionStart
+    -- The number of entries, the number of texts, and the offsets of the
+    -- entry and of the end.
+    directorySize = 16
 
-getExports :: Get.Get Exports
-getExports = do
-  count <- getArrayLength
-  exportsFromEntries <$!> replicateM count getEntry
+putExports :: Exports -> Put
+putExports exports =
+  putTable putEntity (tableTerms tables)
+    <> putTable putEntity (tableTypes tables)
+    <> putTable putTexts (tableConstructors tables)
+    <> putTable putTexts (tableRecordFields tables)
+    <> putTable putTexts (tableMethods tables)
+    <> putTable putTexts (tableAssociatedTypes tables)
+    <> putTable putFixity (tableFixities tables)
+    <> putTable putFixity (tableTypeFixities tables)
+    <> putList (\(method, resolvedClass) -> putEntity method <> putEntity resolvedClass) (Map.toAscList (tableMethodClasses tables))
+  where
+    tables = exportsTables exports
+    putTexts = putList putText
+    putTable :: (value -> Put) -> Map Text value -> Put
+    putTable put table = putList (\(name, value) -> putText name <> put value) (Map.toAscList table)
 
-encodeEntry :: ExportEntry -> Builder.Builder
-encodeEntry entry =
-  case entry of
-    ExportTerm name entity -> cborArray 3 <> cborWord 0 <> cborText name <> encodeEntity entity
-    ExportType name entity -> cborArray 3 <> cborWord 1 <> cborText name <> encodeEntity entity
-    ExportConstructors name members -> cborArray 3 <> cborWord 2 <> cborText name <> encodeTextList members
-    ExportRecordFields name members -> cborArray 3 <> cborWord 3 <> cborText name <> encodeTextList members
-    ExportMethods name members -> cborArray 3 <> cborWord 4 <> cborText name <> encodeTextList members
-    ExportAssociatedTypes name members -> cborArray 3 <> cborWord 5 <> cborText name <> encodeTextList members
-    ExportFixity name fixity -> cborArray 3 <> cborWord 6 <> cborText name <> encodeFixity fixity
-    ExportMethodClass method resolvedClass -> cborArray 3 <> cborWord 7 <> encodeEntity method <> encodeEntity resolvedClass
-    ExportTypeFixity name fixity -> cborArray 3 <> cborWord 8 <> cborText name <> encodeFixity fixity
+-- | The reader of 'putExports'. The function gives the text of a number.
+-- The writer puts the entries in the order of the keys.
+getExports :: (Int -> Text) -> Reader Exports
+getExports textOf = do
+  terms <- getTable (getEntity name)
+  types <- getTable (getEntity name)
+  constructors <- getTable names
+  recordFields <- getTable names
+  methods <- getTable names
+  associatedTypes <- getTable names
+  fixities <- getTable getFixity
+  typeFixities <- getTable getFixity
+  methodClasses <- Map.fromDistinctAscList <$> getList (pair (getEntity name) (getEntity name))
+  pure $
+    exportsFromTables
+      ExportTables
+        { tableTerms = terms,
+          tableTypes = types,
+          tableConstructors = constructors,
+          tableRecordFields = recordFields,
+          tableMethods = methods,
+          tableAssociatedTypes = associatedTypes,
+          tableFixities = fixities,
+          tableTypeFixities = typeFixities,
+          tableMethodClasses = methodClasses
+        }
+  where
+    name = textOf <$> getWord
+    names = getList name
+    getTable :: Reader value -> Reader (Map Text value)
+    getTable value = Map.fromDistinctAscList <$> getList (pair name value)
+    pair :: Reader left -> Reader right -> Reader (left, right)
+    pair getLeft getRight = do
+      !left <- getLeft
+      !right <- getRight
+      pure (left, right)
 
-getEntry :: Get.Get ExportEntry
-getEntry = do
-  3 <- getArrayLength
-  tag <- getWord
-  case tag of
-    0 -> ExportTerm <$!> getText <*> getEntity
-    1 -> ExportType <$!> getText <*> getEntity
-    2 -> ExportConstructors <$!> getText <*> getTextList
-    3 -> ExportRecordFields <$!> getText <*> getTextList
-    4 -> ExportMethods <$!> getText <*> getTextList
-    5 -> ExportAssociatedTypes <$!> getText <*> getTextList
-    6 -> ExportFixity <$!> getText <*> getFixity
-    7 -> ExportMethodClass <$!> getEntity <*> getEntity
-    8 -> ExportTypeFixity <$!> getText <*> getFixity
-    _ -> fail "unsupported export entry"
-
-encodeEntity :: Entity -> Builder.Builder
-encodeEntity entity =
+-- | A global entity has the tag of its namespace.
+putEntity :: Entity -> Put
+putEntity entity =
   case entity of
-    EntityGlobal (GlobalName name (PackageId packageId) moduleName' namespace) ->
-      cborArray 5 <> cborWord 0 <> cborText name <> cborText packageId <> cborText moduleName' <> cborWord (namespaceTag namespace)
-    EntityLocal (LocalId unique) -> cborArray 2 <> cborWord 1 <> cborInt unique
-    EntitySyntax -> cborArray 1 <> cborWord 2
-
-getEntity :: Get.Get Entity
-getEntity = do
-  length' <- getArrayLength
-  tag <- getWord
-  case (length', tag) of
-    (5, 0) -> do
-      name <- getText
-      packageId <- PackageId <$!> getText
-      moduleName' <- getText
-      EntityGlobal . GlobalName name packageId moduleName' <$!> getNamespace
-    (2, 1) -> EntityLocal . LocalId <$!> getInt
-    (1, 2) -> pure EntitySyntax
-    _ -> fail "unsupported entity"
-
-namespaceTag :: ResolutionNamespace -> Word64
-namespaceTag namespace = case namespace of
-  ResolutionNamespaceTerm -> 0
-  ResolutionNamespaceType -> 1
-  ResolutionNamespaceModule -> 2
-
-getNamespace :: Get.Get ResolutionNamespace
-getNamespace = do
-  tag <- getWord
-  case tag of
-    0 -> pure ResolutionNamespaceTerm
-    1 -> pure ResolutionNamespaceType
-    2 -> pure ResolutionNamespaceModule
-    _ -> fail "unsupported namespace"
-
-encodeTextList :: [Text] -> Builder.Builder
-encodeTextList values = cborArray (length values) <> foldMap cborText values
-
-getTextList :: Get.Get [Text]
-getTextList = do
-  count <- getArrayLength
-  replicateM count getText
-
-encodeFixity :: OperatorFixity -> Builder.Builder
-encodeFixity (OperatorFixity association precedence) =
-  cborArray 2 <> cborWord (fixityTag association) <> cborWord (fromIntegral precedence)
+    EntityGlobal (GlobalName name (PackageId package) home namespace) ->
+      putWord (namespaceTag namespace) <> putText name <> putText package <> putText home
+    EntityLocal (LocalId unique) -> putWord 3 <> putInt unique
+    EntitySyntax -> putWord 4
   where
-    fixityTag Infix = 0
-    fixityTag InfixL = 1
-    fixityTag InfixR = 2
+    namespaceTag namespace =
+      case namespace of
+        ResolutionNamespaceTerm -> 0
+        ResolutionNamespaceType -> 1
+        ResolutionNamespaceModule -> 2
 
-getFixity :: Get.Get OperatorFixity
-getFixity = do
-  2 <- getArrayLength
-  association <- getFixityAssoc
-  precedence <- fromIntegral <$!> getWord
-  pure (OperatorFixity association precedence)
-
-getFixityAssoc :: Get.Get FixityAssoc
-getFixityAssoc = do
+getEntity :: Reader Text -> Reader Entity
+getEntity getName = do
   tag <- getWord
   case tag of
+    0 -> global ResolutionNamespaceTerm
+    1 -> global ResolutionNamespaceType
+    2 -> global ResolutionNamespaceModule
+    3 -> EntityLocal . LocalId <$> getInt
+    4 -> pure EntitySyntax
+    _ -> corrupt "an entity has an unknown tag"
+  where
+    global namespace = do
+      name <- getName
+      package <- getName
+      home <- getName
+      pure $! EntityGlobal (GlobalName name (PackageId package) home namespace)
+
+putFixity :: OperatorFixity -> Put
+putFixity (OperatorFixity association precedence) =
+  putWord (associationTag association) <> putInt precedence
+  where
+    associationTag tag =
+      case tag of
+        Infix -> 0
+        InfixL -> 1
+        InfixR -> 2
+
+getFixity :: Reader OperatorFixity
+getFixity = do
+  tag <- getWord
+  association <- case tag of
     0 -> pure Infix
     1 -> pure InfixL
     2 -> pure InfixR
-    _ -> fail "unsupported fixity association"
+    _ -> corrupt "a fixity has an unknown tag"
+  OperatorFixity association <$> getInt

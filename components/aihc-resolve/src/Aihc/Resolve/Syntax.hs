@@ -1,5 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternSynonyms #-}
+{-# LANGUAGE StrictData #-}
 
 -- | The syntax tree that name resolution gives.
 --
@@ -17,6 +18,10 @@
 -- The tree keeps the source span wrappers and the source span fields of the
 -- parser tree. A name that a Template Haskell splice binds to its
 -- definition has that definition in an explicit field.
+--
+-- The fields are strict, as the fields of the parser tree are. Thus, the
+-- resolver makes no suspended computation for the fields of a node, and a
+-- node keeps a source span without a box.
 --
 -- Types that cannot contain a name, such as 'Literal' and 'Pragma', are the
 -- types of the parser. This module exports them again.
@@ -263,7 +268,7 @@ import Aihc.Resolve.Types
   )
 import Aihc.Parser.Instances.Generic ()
 import Aihc.Parser.Instances.NFData ()
-import Control.DeepSeq (NFData)
+import Control.DeepSeq (NFData (..))
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
 import Data.Text (Text)
@@ -1663,10 +1668,21 @@ mapArithSeqMethod f arithSeq =
     ArithSeqSourceSpan ann inner -> ArithSeqSourceSpan ann (mapArithSeqMethod f inner)
 
 -- Deep evaluation
+--
+-- The types that make most of a module have direct instances. A generic
+-- instance makes a representation of each node before it evaluates the
+-- node. In a direct instance, @seq@ is sufficient for a field with no lazy
+-- parts, such as a text or a span.
 
-instance NFData Name
+instance NFData Name where
+  rnf value =
+    case value of
+      Name a b c d e f -> b `seq` c `seq` d `seq` rnf a `seq` rnf e `seq` rnf f
 
-instance NFData UnqualifiedName
+instance NFData UnqualifiedName where
+  rnf value =
+    case value of
+      UnqualifiedName a b c d e -> a `seq` b `seq` c `seq` rnf d `seq` rnf e
 
 instance NFData Module
 
@@ -1682,7 +1698,36 @@ instance NFData ImportSpec
 
 instance NFData ImportItem
 
-instance NFData Decl
+instance NFData Decl where
+  rnf value =
+    case value of
+      DeclSourceSpan a b -> a `seq` rnf b
+      DeclError a b -> rnf a `seq` rnf b
+      DeclValue a -> rnf a
+      DeclImplicitParam a b c -> a `seq` rnf b `seq` rnf c
+      DeclTypeSig a b -> rnf a `seq` rnf b
+      DeclPatSyn a -> rnf a
+      DeclPatSynSig a b -> rnf a `seq` rnf b
+      DeclStandaloneKindSig a b -> rnf a `seq` rnf b
+      DeclFixity a b c d -> a `seq` rnf b `seq` rnf c `seq` rnf d
+      DeclRoleAnnotation a -> rnf a
+      DeclTypeSyn a -> rnf a
+      DeclTypeData a -> rnf a
+      DeclData a -> rnf a
+      DeclNewtype a -> rnf a
+      DeclClass a -> rnf a
+      DeclInstance a -> rnf a
+      DeclStandaloneDeriving a -> rnf a
+      DeclDefault a -> rnf a
+      DeclSplice a -> rnf a
+      DeclForeign a -> rnf a
+      DeclTypeFamilyDecl a -> rnf a
+      DeclDataFamilyDecl a -> rnf a
+      DeclTypeFamilyInst a -> rnf a
+      DeclDataFamilyInst a -> rnf a
+      DeclPragma a -> rnf a
+      DeclRules a -> rnf a
+      DeclComplete a b -> rnf a `seq` rnf b
 
 instance NFData RuleDecl
 
@@ -1690,23 +1735,72 @@ instance NFData RuleBinder
 
 instance NFData MultiplicityTag
 
-instance NFData ValueDecl
+instance NFData ValueDecl where
+  rnf value =
+    case value of
+      FunctionBind a b -> rnf a `seq` rnf b
+      PatternBind a b c -> rnf a `seq` rnf b `seq` rnf c
 
-instance NFData Match
+instance NFData Match where
+  rnf value =
+    case value of
+      Match a b c d -> a `seq` b `seq` rnf c `seq` rnf d
 
 instance NFData PatSynDir
 
 instance NFData PatSynDecl
 
-instance (NFData body) => NFData (Rhs body)
+instance (NFData body) => NFData (Rhs body) where
+  rnf value =
+    case value of
+      UnguardedRhs a b c -> a `seq` rnf b `seq` rnf c
+      GuardedRhss a b c -> a `seq` rnf b `seq` rnf c
 
-instance (NFData body) => NFData (GuardedRhs body)
+instance (NFData body) => NFData (GuardedRhs body) where
+  rnf value =
+    case value of
+      GuardedRhs a b c -> a `seq` rnf b `seq` rnf c
 
-instance NFData GuardQualifier
+instance NFData GuardQualifier where
+  rnf value =
+    case value of
+      GuardSourceSpan a b -> a `seq` rnf b
+      GuardExpr a -> rnf a
+      GuardPat a b -> rnf a `seq` rnf b
+      GuardLet a -> rnf a
 
-instance (NFData a) => NFData (RecordField a)
+instance (NFData a) => NFData (RecordField a) where
+  rnf value =
+    case value of
+      RecordField a b c -> c `seq` rnf a `seq` rnf b
 
-instance NFData Pattern
+instance NFData Pattern where
+  rnf value =
+    case value of
+      PSourceSpan a b -> a `seq` rnf b
+      PVar a -> rnf a
+      PTypeBinder a -> rnf a
+      PTypeSyntax a b -> a `seq` rnf b
+      PWildcard -> ()
+      PLit a b -> rnf a `seq` rnf b
+      PQuasiQuote a b -> a `seq` b `seq` ()
+      PTuple a b -> a `seq` rnf b
+      PUnboxedSum a b c -> a `seq` b `seq` rnf c
+      PList a b -> rnf a `seq` rnf b
+      PCon a b c -> rnf a `seq` rnf b `seq` rnf c
+      PBuiltinCon a b c -> rnf a `seq` rnf b `seq` rnf c
+      PInfix a b c -> rnf a `seq` rnf b `seq` rnf c
+      PView a b -> rnf a `seq` rnf b
+      POr a -> rnf a
+      PAs a b -> rnf a `seq` rnf b
+      PStrict a -> rnf a
+      PIrrefutable a -> rnf a
+      PNegLit a b -> rnf a `seq` rnf b
+      PNPlusK a b c -> rnf a `seq` rnf b `seq` rnf c
+      PParen a -> rnf a
+      PRecord a b c -> c `seq` rnf a `seq` rnf b
+      PTypeSig a b -> rnf a `seq` rnf b
+      PSplice a -> rnf a
 
 instance NFData LiteralMatch
 
@@ -1716,7 +1810,11 @@ instance NFData NPlusKMatch
 
 instance NFData ListMatch
 
-instance NFData LiteralSyntax
+instance NFData LiteralSyntax where
+  rnf value =
+    case value of
+      LiteralSyntaxPrimitive a -> rnf a
+      LiteralSyntaxOverloaded a b -> rnf a `seq` rnf b
 
 instance NFData DoBindMethods
 
@@ -1728,11 +1826,42 @@ instance NFData ProcMethods
 
 instance NFData ForallTelescope
 
-instance NFData ArrowKind
+instance NFData ArrowKind where
+  rnf value =
+    case value of
+      ArrowUnrestricted -> ()
+      ArrowLinear -> ()
+      ArrowExplicit a -> rnf a
 
-instance NFData Type
+instance NFData Type where
+  rnf value =
+    case value of
+      TSourceSpan a b -> a `seq` rnf b
+      TVar a -> rnf a
+      TCon a b -> b `seq` rnf a
+      TBuiltinCon a b -> b `seq` rnf a
+      TImplicitParam a b -> a `seq` rnf b
+      TTypeLit a -> rnf a
+      TStar a -> a `seq` ()
+      TQuasiQuote a b -> a `seq` b `seq` ()
+      TForall a b -> rnf a `seq` rnf b
+      TApp a b -> rnf a `seq` rnf b
+      TTypeApp a b -> rnf a `seq` rnf b
+      TInfix a b c d -> c `seq` rnf a `seq` rnf b `seq` rnf d
+      TFun a b c -> rnf a `seq` rnf b `seq` rnf c
+      TTuple a b c d -> b `seq` c `seq` rnf a `seq` rnf d
+      TUnboxedSum a -> rnf a
+      TList a b c -> b `seq` rnf a `seq` rnf c
+      TParen a -> rnf a
+      TKindSig a b -> rnf a `seq` rnf b
+      TContext a b -> rnf a `seq` rnf b
+      TSplice a -> rnf a
+      TWildcard -> ()
 
-instance NFData TyVarBinder
+instance NFData TyVarBinder where
+  rnf value =
+    case value of
+      TyVarBinder a b c d e -> a `seq` b `seq` d `seq` e `seq` rnf c
 
 instance (NFData name) => NFData (BinderHead name)
 
@@ -1780,13 +1909,77 @@ instance NFData InstanceDeclItem
 
 instance NFData ForeignDecl
 
-instance NFData Expr
+instance NFData Expr where
+  rnf value =
+    case value of
+      ESourceSpan a b -> a `seq` rnf b
+      EVar a -> rnf a
+      EImplicitParam a -> a `seq` ()
+      ETypeSyntax a b -> a `seq` rnf b
+      EInt a b c d -> b `seq` c `seq` d `seq` rnf a
+      EFloat a b c d -> c `seq` d `seq` rnf a `seq` rnf b
+      EChar a b -> a `seq` b `seq` ()
+      ECharHash a b c -> b `seq` c `seq` rnf a
+      EString a b c -> b `seq` c `seq` rnf a
+      EStringHash a b c -> b `seq` c `seq` rnf a
+      EOverloadedLabel a b c -> b `seq` c `seq` rnf a
+      EQuasiQuote a b -> a `seq` b `seq` ()
+      EIf a b c d -> rnf a `seq` rnf b `seq` rnf c `seq` rnf d
+      EMultiWayIf a -> rnf a
+      ELambdaPats a b -> rnf a `seq` rnf b
+      ELambdaCase a -> rnf a
+      ELambdaCases a -> rnf a
+      EInfix a b c -> rnf a `seq` rnf b `seq` rnf c
+      EViewPat a b -> rnf a `seq` rnf b
+      ENegate a b -> rnf a `seq` rnf b
+      ESectionL a b -> rnf a `seq` rnf b
+      ESectionR a b -> rnf a `seq` rnf b
+      ELetDecls a b -> rnf a `seq` rnf b
+      ECase a b -> rnf a `seq` rnf b
+      EDo a b -> rnf a `seq` rnf b
+      EListComp a b -> rnf a `seq` rnf b
+      EListCompParallel a b -> rnf a `seq` rnf b
+      EArithSeq a b -> rnf a `seq` rnf b
+      ERecordCon a b c -> c `seq` rnf a `seq` rnf b
+      ERecordUpd a b -> rnf a `seq` rnf b
+      EGetField a b c -> rnf a `seq` rnf b `seq` rnf c
+      EGetFieldProjection a b -> rnf a `seq` rnf b
+      ETypeSig a b -> rnf a `seq` rnf b
+      EParen a -> rnf a
+      EList a b c -> rnf a `seq` rnf b `seq` rnf c
+      ETuple a b c -> b `seq` rnf a `seq` rnf c
+      EUnboxedSum a b c -> a `seq` b `seq` rnf c
+      ETypeApp a b -> rnf a `seq` rnf b
+      EApp a b -> rnf a `seq` rnf b
+      ETHExpQuote a -> rnf a
+      ETHTypedQuote a -> rnf a
+      ETHDeclQuote a -> rnf a
+      ETHTypeQuote a -> rnf a
+      ETHPatQuote a -> rnf a
+      ETHNameQuote a -> rnf a
+      ETHTypeNameQuote a -> rnf a
+      ETHSplice a -> rnf a
+      ETHTypedSplice a -> rnf a
+      EProc a b c -> rnf a `seq` rnf b `seq` rnf c
+      EStatic a b -> rnf a `seq` rnf b
+      EPragma a b -> rnf a `seq` rnf b
 
-instance (NFData body) => NFData (CaseAlt body)
+instance (NFData body) => NFData (CaseAlt body) where
+  rnf value =
+    case value of
+      CaseAlt a b c -> a `seq` rnf b `seq` rnf c
 
 instance NFData LambdaCaseAlt
 
-instance (NFData body) => NFData (DoStmt body)
+instance (NFData body) => NFData (DoStmt body) where
+  rnf value =
+    case value of
+      DoSourceSpan a b -> a `seq` rnf b
+      DoRecKnot a b -> rnf a `seq` rnf b
+      DoBind a b c -> rnf a `seq` rnf b `seq` rnf c
+      DoLetDecls a -> rnf a
+      DoExpr a b -> rnf a `seq` rnf b
+      DoRecStmt a b -> rnf a `seq` rnf b
 
 instance NFData Cmd
 

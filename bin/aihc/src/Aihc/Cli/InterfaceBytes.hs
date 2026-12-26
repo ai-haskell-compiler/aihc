@@ -38,6 +38,7 @@ module Aihc.Cli.InterfaceBytes
     openSection,
     sectionBytes,
     sectionEnd,
+    sectionTexts,
     tableSize,
     readEntry,
     tableList,
@@ -200,6 +201,15 @@ sectionText section number
     from = entryPosition section (sectionFirstText section + number)
     to = entryPosition section (sectionFirstText section + number + 1)
 
+-- | The text of each number, for a reader that needs almost all the texts.
+-- All uses of a number share one text.
+sectionTexts :: Section -> Int -> Text
+sectionTexts section = \number ->
+  if number >= 0 && number < size then indexArray texts number else corrupt "a number refers to no text"
+  where
+    size = sectionTextCount section
+    !texts = buildStrictArray size (sectionText section)
+
 -- | The position after the last byte of a section.
 sectionEnd :: Section -> Int
 sectionEnd section = entryPosition section (sectionFirstText section + sectionTextCount section)
@@ -252,6 +262,18 @@ buildArray size value =
           | otherwise = writeArray array position (value position) *> fill (position + 1)
      in fill 0
 
+-- | 'buildArray' with evaluated values.
+buildStrictArray :: Int -> (Int -> value) -> Array value
+buildStrictArray size value =
+  createArray size (corrupt "an array has no value") $ \array ->
+    let fill position
+          | position >= size = pure ()
+          | otherwise = do
+              let !item = value position
+              writeArray array position item
+              fill (position + 1)
+     in fill 0
+
 -- | The entry of an array that a number in the bytes refers to.
 arrayEntry :: EntryArray value -> Int -> value
 arrayEntry (EntryArray size groups) number
@@ -271,7 +293,7 @@ word32At (ByteArray array) position@(I# start)
 
 -- | Stop on bytes that no writer makes.
 corrupt :: String -> value
-corrupt message = error ("corrupt type artifact: " <> message)
+corrupt message = error ("corrupt interface artifact: " <> message)
 
 -- | A reader of the parts of an entry. It gives the position after the
 -- part, and the value in weak head normal form.

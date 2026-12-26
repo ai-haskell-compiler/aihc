@@ -453,7 +453,7 @@ newModuleProvider indexOf cache locator dependencies = do
                 bytes <- BS.readFile path
                 artifact <- either (ioError . userError . (("Invalid resolve artifact " <> path <> ": ") <>)) pure (decodeResolveArtifact bytes)
                 unless (resolveArtifactModuleName artifact == name) (ioError (userError ("Resolve artifact module name does not match " <> path)))
-                evaluate (force (resolveArtifactExports artifact))
+                evaluate (resolveArtifactExports artifact)
               pure (ResolvedModuleFacts scope (moduleScopeDigest digests) (T.pack (takeFileName directory)) True)
       typed key@(ModuleKey package name) = do
         let (identity, original) = Map.findWithDefault (packageId package, name) key reexports

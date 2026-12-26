@@ -3,6 +3,7 @@
 
 module Aihc.Resolve.Monad
   ( ResolveM,
+    direct,
     runResolveM,
     runResolveMWithWarnings,
     warnShadowing,
@@ -29,6 +30,7 @@ module Aihc.Resolve.Monad
     withExpressionQuote,
     withStaticOperand,
     isStaticOuterLocal,
+    localUsesRestricted,
     withOpenGroupLocals,
     StaticLocalUse (..),
     staticLocalUse,
@@ -43,6 +45,7 @@ where
 import Aihc.Parser.Syntax
   ( Extension (NamedFieldPuns, RecordWildCards),
     SourceSpan,
+    noSourceSpan,
   )
 import Aihc.Resolve.Scope
 import Aihc.Resolve.Span
@@ -60,7 +63,6 @@ data ResolveEnv = ResolveEnv
     -- label names a field, and a local binder cannot be a field.
     envModuleScope :: !Scope,
     envModuleInfo :: !ModuleInfo,
-    envSpan :: !(Maybe SourceSpan),
     -- | The type variables of the head of the class or the instance that
     -- the resolver is in. A term can name such a variable as a required
     -- type argument.
@@ -131,31 +133,35 @@ data ResolveState = ResolveState
 -- and a step evaluates its result. Thus, a step leaves no suspended work
 -- behind that keeps the environment or the parse tree. The unboxed tuple
 -- keeps the pair of a step off the heap.
+--
+-- The second argument is the span of the innermost syntax with a known
+-- span. It is not in the environment, because it changes at almost each
+-- node, and each change of the environment copies the full record.
 newtype ResolveM a = ResolveM
-  { unResolveM :: ResolveEnv -> ResolveState -> (# a, ResolveState #)
+  { unResolveM :: ResolveEnv -> Maybe SourceSpan -> ResolveState -> (# a, ResolveState #)
   }
 
 instance Functor ResolveM where
   fmap f action =
-    ResolveM $ \env state ->
-      case unResolveM action env state of
+    ResolveM $ \env ambient state ->
+      case unResolveM action env ambient state of
         (# result, state' #) -> let !result' = f result in (# result', state' #)
 
 instance Applicative ResolveM where
-  pure result = ResolveM $ \_ state -> (# result, state #)
+  pure result = ResolveM $ \_ _ state -> (# result, state #)
 
   fun <*> arg =
-    ResolveM $ \env state ->
-      case unResolveM fun env state of
+    ResolveM $ \env ambient state ->
+      case unResolveM fun env ambient state of
         (# f, state' #) ->
-          case unResolveM arg env state' of
+          case unResolveM arg env ambient state' of
             (# result, state'' #) -> let !result' = f result in (# result', state'' #)
 
 instance Monad ResolveM where
   action >>= next =
-    ResolveM $ \env state ->
-      case unResolveM action env state of
-        (# result, state' #) -> unResolveM (next result) env state'
+    ResolveM $ \env ambient state ->
+      case unResolveM action env ambient state of
+        (# result, state' #) -> unResolveM (next result) env ambient state'
 
 -- | Run a resolution, and give what it produced together with the next
 -- unused local number and every resolution that failed, in source order.
@@ -168,10 +174,10 @@ runResolveM scope moduleInfo nextLocal action =
 -- order, and the resolved declarations of each local group.
 runResolveMWithWarnings :: Scope -> ModuleInfo -> Int -> ResolveM a -> (Int, [ResolveError], [ResolveWarning], [[R.Decl]], a)
 runResolveMWithWarnings scope moduleInfo nextLocal action =
-  let initialEnv = ResolveEnv {envScope = scope, envModuleScope = scope, envModuleInfo = moduleInfo, envSpan = Nothing, envHeadTypeVariables = Set.empty, envInExpressionQuote = False, envStaticOuterLocals = Set.empty, envOpenGroupLocals = Set.empty, envProcScope = Nothing, envArrowTails = []}
+  let initialEnv = ResolveEnv {envScope = scope, envModuleScope = scope, envModuleInfo = moduleInfo, envHeadTypeVariables = Set.empty, envInExpressionQuote = False, envStaticOuterLocals = Set.empty, envOpenGroupLocals = Set.empty, envProcScope = Nothing, envArrowTails = []}
       initialState = ResolveState {stateNextLocal = nextLocal, stateErrors = [], stateWarnings = [], stateLocalGroups = [], stateClosedLocals = Set.empty, statePendingStaticUses = []}
       (result, finalState) =
-        case unResolveM action initialEnv initialState of
+        case unResolveM action initialEnv Nothing initialState of
           (# value, state #) -> (value, state)
    in (stateNextLocal finalState, reverse (stateErrors finalState), reverse (stateWarnings finalState), stateLocalGroups finalState, result)
 
@@ -185,7 +191,7 @@ runResolveMWithWarnings scope moduleInfo nextLocal action =
 -- binder that a splice made gets no warning.
 warnShadowing :: Maybe SourceSpan -> Text -> ResolveM ()
 warnShadowing span' name =
-  ResolveM $ \env state ->
+  ResolveM $ \env _ state ->
     case shadowedBinding env of
       Nothing -> (# (), state #)
       Just origin ->
@@ -212,7 +218,7 @@ warnShadowing span' name =
 -- warnings about unused bindings. A group in a quote is not kept.
 recordLocalGroup :: [R.Decl] -> ResolveM ()
 recordLocalGroup decls =
-  ResolveM $ \env state ->
+  ResolveM $ \env _ state ->
     if envInExpressionQuote env || not (moduleInfoWarnings (envModuleInfo env))
       then (# (), state #)
       else (# (), state {stateLocalGroups = decls : stateLocalGroups state} #)
@@ -236,75 +242,107 @@ withResolution ::
   (ResolutionResult -> a) ->
   ResolveM a
 withResolution span' identifier namespace target attach =
-  ResolveM $ \_env state ->
+  ResolveM $ \_env _ state ->
     -- Settle whether this one failed now rather than leaving a thunk over
     -- the state behind for every name in the module.
     case target of
       Found entity ->
-        let !result = attach (ResolutionOk (Resolved span' identifier namespace entity))
+        let !resolved = ResolutionOk (Resolved span' identifier namespace entity)
+            !result = attach resolved
          in (# result, state #)
       NotFound message ->
-        let resolveError = resolveErrorAt span' identifier namespace message
+        let !resolveError = resolveErrorAt span' identifier namespace message
             !result = attach (ResolutionError resolveError)
-         in (# result, state {stateErrors = resolveError : stateErrors state} #)
+            !state' = state {stateErrors = resolveError : stateErrors state}
+         in (# result, state' #)
 {-# INLINE withResolution #-}
 
 -- | Record a resolution that failed, and give its error.
 resolveFailure :: Maybe SourceSpan -> Identifier -> ResolutionNamespace -> String -> ResolveM ResolveError
 resolveFailure span' identifier namespace message =
-  ResolveM $ \_env state ->
+  ResolveM $ \_env _ state ->
     let resolveError = resolveErrorAt span' identifier namespace message
      in (# resolveError, state {stateErrors = resolveError : stateErrors state} #)
+{-# INLINE resolveFailure #-}
 
 -- | The result of one resolution, when the caller has nothing to attach
 -- it to yet.
 resolution :: Maybe SourceSpan -> Identifier -> ResolutionNamespace -> Resolution -> ResolveM ResolutionResult
 resolution span' identifier namespace target =
   withResolution span' identifier namespace target id
+{-# INLINE resolution #-}
 
 asks :: (ResolveEnv -> a) -> ResolveM a
-asks f = ResolveM $ \env state -> let !result = f env in (# result, state #)
+asks f = ResolveM $ \env _ state -> let !result = f env in (# result, state #)
+{-# INLINE asks #-}
 
 gets :: (ResolveState -> a) -> ResolveM a
-gets f = ResolveM $ \_ state -> let !result = f state in (# result, state #)
+gets f = ResolveM $ \_ _ state -> let !result = f state in (# result, state #)
+{-# INLINE gets #-}
 
 modify' :: (ResolveState -> ResolveState) -> ResolveM ()
 modify' f =
-  ResolveM $ \_ state ->
+  ResolveM $ \_ _ state ->
     let state' = f state
      in state' `seq` (# (), state' #)
+{-# INLINE modify' #-}
+
+-- | An action that the environment and the state give directly. The result
+-- is the same action.
+--
+-- Without this function, a function such as @resolveExpr@ gives a closure
+-- for each node, and its caller applies the closure. The arity analysis
+-- keeps the closure because some case alternatives have work that is not
+-- cheap before their first step. Each action runs one time, thus the
+-- function does not repeat the work.
+--
+-- The argument is a function, because an action as an argument would be a
+-- suspended computation that the result keeps.
+direct :: (() -> ResolveM a) -> ResolveM a
+direct action = ResolveM $ \env ambient state -> unResolveM (action ()) env ambient state
+{-# INLINE direct #-}
 
 local :: (ResolveEnv -> ResolveEnv) -> ResolveM a -> ResolveM a
 local f action =
-  ResolveM $ \env state -> unResolveM action (f env) state
+  ResolveM $ \env ambient state -> let !env' = f env in unResolveM action env' ambient state
+{-# INLINE local #-}
 
+-- The actions without a parameter are lambdas. The compiler copies a lambda
+-- into its callers, but it does not copy an application of 'asks'.
 currentScope :: ResolveM Scope
-currentScope = asks envScope
+currentScope = ResolveM (\env _ state -> (# envScope env, state #))
+{-# INLINE currentScope #-}
 
 -- | The scope of the module, without local binders.
 currentModuleScope :: ResolveM Scope
-currentModuleScope = asks envModuleScope
+currentModuleScope = ResolveM (\env _ state -> (# envModuleScope env, state #))
+{-# INLINE currentModuleScope #-}
 
 currentModuleInfo :: ResolveM ModuleInfo
-currentModuleInfo = asks envModuleInfo
+currentModuleInfo = ResolveM (\env _ state -> (# envModuleInfo env, state #))
+{-# INLINE currentModuleInfo #-}
 
 currentSpan :: ResolveM (Maybe SourceSpan)
-currentSpan = asks envSpan
+currentSpan = ResolveM (\_ ambient state -> (# ambient, state #))
+{-# INLINE currentSpan #-}
 
 -- | Whether the resolver is in the body of an expression quote, and not in
 -- a splice in that body.
 inExpressionQuote :: ResolveM Bool
-inExpressionQuote = asks envInExpressionQuote
+inExpressionQuote = ResolveM (\env _ state -> (# envInExpressionQuote env, state #))
+{-# INLINE inExpressionQuote #-}
 
 -- | Resolve the items of a class or an instance whose head has the given
 -- type variables.
 withHeadTypeVariables :: Set.Set Text -> ResolveM a -> ResolveM a
 withHeadTypeVariables variables = local (\env -> env {envHeadTypeVariables = variables})
+{-# INLINE withHeadTypeVariables #-}
 
 -- | Whether the head of the class or the instance that the resolver is in
 -- has the type variable.
 isHeadTypeVariable :: Text -> ResolveM Bool
 isHeadTypeVariable name = asks (Set.member name . envHeadTypeVariables)
+{-# INLINE isHeadTypeVariable #-}
 
 -- | Resolve the body of an expression quote (with 'True'), or a splice in
 -- that body (with 'False').
@@ -317,6 +355,7 @@ withExpressionQuote inQuote =
         -- variables are not variables of the operand of a @static@ form.
         envStaticOuterLocals = if inQuote then envStaticOuterLocals env else Set.empty
       }
+{-# INLINE withExpressionQuote #-}
 
 -- | Resolve the operand of a @static@ form. The local binders of the
 -- current scope are outside the operand, thus the operand cannot use them.
@@ -326,9 +365,17 @@ withStaticOperand =
   local $ \env ->
     env {envStaticOuterLocals = Set.fromList [localId | EntityLocal localId <- Map.elems (scopeTerms (envScope env))]}
 
+-- | Whether the resolver is in a @static@ form or in the arrow of a
+-- command. Only there, a use of a local binder can be an error.
+localUsesRestricted :: ResolveM Bool
+localUsesRestricted =
+  ResolveM (\env _ state -> let !restricted = not (Set.null (envStaticOuterLocals env) && null (envArrowTails env)) in (# restricted, state #))
+{-# INLINE localUsesRestricted #-}
+
 -- | Whether a local binder is outside the innermost @static@ form.
 isStaticOuterLocal :: LocalId -> ResolveM Bool
 isStaticOuterLocal localId = asks (Set.member localId . envStaticOuterLocals)
+{-# INLINE isStaticOuterLocal #-}
 
 -- | Resolve the bindings of a @let@ or @where@ group with the given
 -- binders.
@@ -351,7 +398,7 @@ data StaticLocalUse
 -- outside the operand. The span is the span of the use.
 staticLocalUse :: Maybe SourceSpan -> LocalId -> ResolveM StaticLocalUse
 staticLocalUse span' localId =
-  ResolveM $ \env state ->
+  ResolveM $ \env _ state ->
     if Set.member localId (stateClosedLocals state)
       then (# StaticLocalClosed, state #)
       else
@@ -362,13 +409,14 @@ staticLocalUse span' localId =
 -- | The closed local binders.
 closedLocals :: ResolveM (Set.Set LocalId)
 closedLocals = gets stateClosedLocals
+{-# INLINE closedLocals #-}
 
 -- | Complete a @let@ or @where@ group. The first set has the binders of
 -- the group, and the second set has its closed binders. The result has
 -- the pending uses of the binders that are not closed.
 closeGroupLocals :: Set.Set LocalId -> Set.Set LocalId -> ResolveM [(LocalId, Maybe SourceSpan)]
 closeGroupLocals binders closed =
-  ResolveM $ \_ state ->
+  ResolveM $ \_ _ state ->
     let (own, others) = List.partition (\(localId, _) -> Set.member localId binders) (statePendingStaticUses state)
         refused = filter (\(localId, _) -> Set.notMember localId closed) own
      in (# refused, state {stateClosedLocals = Set.union closed (stateClosedLocals state), statePendingStaticUses = others} #)
@@ -396,9 +444,11 @@ isCommandLocal name localId = asks (any hidden . envArrowTails)
   where
     binds scope = Map.lookup name (scopeTerms scope) == Just (EntityLocal localId)
     hidden (procScope, tailScope) = binds tailScope && not (binds procScope)
+{-# INLINE isCommandLocal #-}
 
 withScope :: Scope -> ResolveM a -> ResolveM a
 withScope scope = local (\env -> env {envScope = scope})
+{-# INLINE withScope #-}
 
 -- | Resolve with a different scope of the module, such as the scope of
 -- one declaration group. The first scope must not have local binders. The
@@ -421,9 +471,12 @@ withModuleScope scope topLevel =
 
 extendScope :: Scope -> ResolveM a -> ResolveM a
 extendScope localScope = local (\env -> env {envScope = localScope `unionScope` envScope env})
+{-# INLINE extendScope #-}
 
 withAmbientSpan :: Maybe SourceSpan -> ResolveM a -> ResolveM a
-withAmbientSpan span' = local (\env -> env {envSpan = span'})
+withAmbientSpan span' action =
+  ResolveM $ \env _ state -> let !ambient = span' >>= knownSourceSpan in unResolveM action env ambient state
+{-# INLINE withAmbientSpan #-}
 
 -- | Resolve under @localSpan@ when the node carries one, and otherwise keep
 -- the span already in force.
@@ -432,15 +485,22 @@ withEffectiveSpan localSpan action =
   case localSpan of
     Nothing -> action
     Just _ -> withAmbientSpan localSpan action
+{-# INLINE withEffectiveSpan #-}
 
 withPushedSpan :: SourceSpan -> ResolveM a -> ResolveM a
-withPushedSpan ann = withEffectiveSpan (knownSourceSpan ann)
+withPushedSpan ann action =
+  ResolveM $ \env ambient state ->
+    let !pushed = if ann == noSourceSpan then ambient else Just ann in unResolveM action env pushed state
+{-# INLINE withPushedSpan #-}
 
 freshLocal :: ResolveM Entity
 freshLocal =
-  ResolveM $ \_ state ->
+  ResolveM $ \_ _ state ->
     let currentId = stateNextLocal state
-     in (# EntityLocal (LocalId currentId), state {stateNextLocal = currentId + 1} #)
+        !entity = EntityLocal (LocalId currentId)
+        !state' = state {stateNextLocal = currentId + 1}
+     in (# entity, state' #)
+{-# INLINE freshLocal #-}
 
 withResetLocalSupply :: ResolveM a -> ResolveM a
 withResetLocalSupply action = do

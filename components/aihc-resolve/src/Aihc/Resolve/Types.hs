@@ -1,3 +1,4 @@
+{-# LANGUAGE MagicHash #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternSynonyms #-}
 
@@ -49,12 +50,15 @@ import Aihc.Parser.Syntax
 import Aihc.Parser.Instances.NFData ()
 import Aihc.Resolve.Location (ModuleSource)
 import Control.DeepSeq (NFData (..), rwhnf)
+import Data.Bits (complement, (.&.))
 import Data.Set qualified as Set
 import Data.String (IsString (..))
 import Data.Text qualified as T
 import Data.Text.Array qualified as A
 import Data.Text.Internal (Text (..))
+import GHC.Exts (Int (..), indexWord8ArrayAsWord64#)
 import GHC.Generics (Generic)
+import GHC.Word (Word64 (..))
 
 -- | An opaque identity for one installed package instance.
 newtype PackageId = PackageId {packageIdText :: Text}
@@ -174,14 +178,23 @@ exactSeparator = "\NUL"
 
 -- | Whether a text has the separator. In UTF-8, only the NUL character has
 -- a zero byte. Thus, the function reads the bytes and decodes no character.
+--
+-- An exact text has three separators, a tag of four bytes or more, and an
+-- occurrence that is not empty. Thus, a text of less than eight bytes has no
+-- separator. The function reads a longer text in steps of eight bytes. The
+-- last step reads the last eight bytes, and can read some bytes again.
 hasExactSeparator :: Text -> Bool
-hasExactSeparator (Text array offset size) = go offset
+hasExactSeparator (Text (A.ByteArray array) offset size) = size >= 8 && go offset
   where
-    end = offset + size
+    lastStep = offset + size - 8
     go index
-      | index >= end = False
-      | A.unsafeIndex array index == 0 = True
-      | otherwise = go (index + 1)
+      | index >= lastStep = zeroByteAt lastStep
+      | otherwise = zeroByteAt index || go (index + 8)
+    zeroByteAt (I# index) = hasZeroByte (W64# (indexWord8ArrayAsWord64# array index))
+
+-- | Whether one of the eight bytes of a word is zero.
+hasZeroByte :: Word64 -> Bool
+hasZeroByte word = (word - 0x0101010101010101) .&. complement word .&. 0x8080808080808080 /= 0
 
 -- | The definition that a Template Haskell splice binds a name occurrence
 -- to, if the splice binds it.
@@ -216,12 +229,17 @@ exactType = exactInNamespace ResolutionNamespaceType . exactName
 -- 'exactNameText' puts into it. Name resolution reads a parser name with
 -- this function, and it reads the definition with 'exactName'.
 nameOccurrence :: Name -> Text
-nameOccurrence name = maybe (nameText name) globalNameText (exactName name)
+nameOccurrence = occurrenceOfText . nameText
 
 -- | The text of a binder without the definition that 'exactNameText' puts
 -- into it.
 unqualifiedNameOccurrence :: UnqualifiedName -> Text
-unqualifiedNameOccurrence name = maybe (unqualifiedNameText name) globalNameText (exactBinderName name)
+unqualifiedNameOccurrence = occurrenceOfText . unqualifiedNameText
+
+occurrenceOfText :: Text -> Text
+occurrenceOfText text
+  | hasExactSeparator text = maybe text globalNameText (decodeExactText text)
+  | otherwise = text
 
 -- | The rendered name occurrence with its qualifier, as 'renderName' gives
 -- it, without the definition that 'exactNameText' puts into it.
@@ -304,7 +322,8 @@ instance NFData LocalId where
 instance NFData Entity where
   rnf = rwhnf
 
-instance NFData Identifier
+instance NFData Identifier where
+  rnf = rwhnf
 
 instance NFData ResolutionNamespace where
   rnf = rwhnf
@@ -320,7 +339,9 @@ data Resolved = Resolved
   }
   deriving (Eq, Show, Generic)
 
-instance NFData Resolved
+-- The span is the only part that can be lazy.
+instance NFData Resolved where
+  rnf resolved = rnf (resolutionSpan resolved)
 
 -- | The outcome of one resolution in the syntax tree that the resolver
 -- gives: the resolution, or the error that the resolver found.
@@ -329,7 +350,11 @@ data ResolutionResult
   | ResolutionError !ResolveError
   deriving (Eq, Show, Generic)
 
-instance NFData ResolutionResult
+instance NFData ResolutionResult where
+  rnf result =
+    case result of
+      ResolutionOk resolved -> rnf resolved
+      ResolutionError resolveError -> rnf resolveError
 
 -- | The successful resolution of a result, if it is one.
 resolvedOf :: ResolutionResult -> Maybe Resolved
