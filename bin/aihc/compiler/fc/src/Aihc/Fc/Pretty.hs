@@ -243,7 +243,16 @@ prettyImports scopes imports =
       | (name, parameters) <- Map.toAscList (importStrictParameters imports)
       ]
     headerEntries =
-      map (\(name, ty) -> prettyDataCons scopes (Map.lookup name (importDataCons imports)) <> prettyConStrictFields (Map.findWithDefault [] name (importConStrictFields imports)) <> prettyConRepresentation (Map.findWithDefault HeapConstructor name (importConRepresentations imports)) <> prettyTopName scopes name <+> "::" <+> prettyTypeWith scopes PrecForAll ty) (importEntries (importHeaders imports))
+      map
+        ( \(name, ty) ->
+            prettyDataCons scopes (Map.lookup name (importDataCons imports))
+              <> prettyConStrictFields (Map.findWithDefault [] name (importConStrictFields imports))
+              <> prettyConRepresentation (Map.findWithDefault HeapConstructor name (importConRepresentations imports))
+              <> prettyTopName scopes name
+              <+> "::"
+              <+> prettyTypeWith scopes PrecForAll ty
+        )
+        (importEntries (importHeaders imports))
     synonymEntries =
       map (\(name, ty) -> prettyTopName scopes name <+> "=" <+> prettyTypeWith scopes PrecForAll ty) (importEntries (importSynonyms imports))
     axiomEntries =

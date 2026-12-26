@@ -126,7 +126,10 @@ importedHeader = do
         imports
           { importHeaders = Map.insert name ty (importHeaders imports),
             importConRepresentations = if representation == HeapConstructor then importConRepresentations imports else Map.insert name representation (importConRepresentations imports),
-            importConStrictFields = if null strictFields then importConStrictFields imports else Map.insert name strictFields (importConStrictFields imports),
+            importConStrictFields =
+              if null strictFields
+                then importConStrictFields imports
+                else Map.insert name strictFields (importConStrictFields imports),
             importDataCons = maybe (importDataCons imports) (\constructors -> Map.insert name constructors (importDataCons imports)) dataCons
           }
     )

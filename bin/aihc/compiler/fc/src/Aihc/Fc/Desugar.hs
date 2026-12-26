@@ -638,7 +638,11 @@ convertHeader convertEnv bindings source =
       Right
         headers
           { TypeOf.teConRepresentations = Map.fromList [(conName constructor, conRepresentation constructor) | conRepresentation constructor /= HeapConstructor],
-            TypeOf.teConStrictFields = Map.fromList [(conName constructor, conStrictFields constructor) | not (null (conStrictFields constructor))]
+            TypeOf.teConStrictFields =
+              Map.fromList
+                [ (conName constructor, conStrictFields constructor)
+                | not (null (conStrictFields constructor))
+                ]
           }
     HeaderSynonym info ->
       declsEnv convertEnv =<< convertSynonym convertEnv info

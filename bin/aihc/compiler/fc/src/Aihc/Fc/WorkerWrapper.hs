@@ -530,7 +530,13 @@ strictFieldUses env names = go
               taken = case function of
                 ExVar con
                   | Just strict <- Map.lookup con (teConStrictFields env) ->
-                      Set.fromList [name | (position, value) <- zip [0 ..] values, position `elem` strict, ExVar name <- [uncast value], Set.member name names]
+                      Set.fromList
+                        [ name
+                        | (position, value) <- zip [0 ..] values,
+                          position `elem` strict,
+                          ExVar name <- [uncast value],
+                          Set.member name names
+                        ]
                 _ -> Set.empty
            in taken <> go function <> foldMap go values
 
@@ -1070,7 +1076,13 @@ splitFunction takesApart types self declaredType workerName demands function =
               -- field again, so the worker evaluates each field that a
               -- construction takes as a lifted strict field one time, at
               -- its front. See 'buildProduct'.
-              values = Set.fromList [name | (position, (ty, _), name) <- zip3 [0 ..] fields names, position `elem` strict, isLiftedType env ty]
+              values =
+                Set.fromList
+                  [ name
+                  | (position, (ty, _), name) <- zip3 [0 ..] fields names,
+                    position `elem` strict,
+                    isLiftedType env ty
+                  ]
               apart = takeApart (binderName binder) con names body
            in foldr evaluateFirst apart (Set.toList (strictFieldUses env values apart))
     takeStrictParameterApart _ _ body = body
@@ -1084,7 +1096,12 @@ splitFunction takesApart types self declaredType workerName demands function =
         Just (Shape con arguments fields) -> do
           binders <- traverse (\(FieldShape fieldType _ _) -> (`Binder` fieldType) <$> fresh "field") fields
           let strict = Map.findWithDefault [] con (teConStrictFields env)
-              evaluated = [binderName binder | (position, binder) <- zip [0 :: Int ..] binders, position `elem` strict, isLiftedType env (binderType binder)]
+              evaluated =
+                [ binderName binder
+                | (position, binder) <- zip [0 :: Int ..] binders,
+                  position `elem` strict,
+                  isLiftedType env (binderType binder)
+                ]
           pure (binders, construct con arguments (map (ExVar . binderName) binders), evaluated)
     reboxBindings _ (Prepared (Keep _) _) = []
     reboxBindings _ (Prepared (Absent _) _) = []

@@ -714,7 +714,11 @@ lintAlt env scrutType expected alt =
           (envEx, substitution) <- foldM (bindExistential name) (env, universals) (zip existentials (altTypeBinders alt))
           envFields <- foldM (bindField name) envEx (zip3 (map (isKindEvidence constructorType) fields) (map (substTypes substitution) fields) (altBinders alt))
           let strict = Map.findWithDefault [] name (teConStrictFields env)
-              strictBinders = [binderName binder | (position, binder) <- zip [0 ..] (altBinders alt), position `elem` strict]
+              strictBinders =
+                [ binderName binder
+                | (position, binder) <- zip [0 ..] (altBinders alt),
+                  position `elem` strict
+                ]
               -- The scrutinee is a known application of this
               -- constructor, so each field binder holds its argument.
               isValueField field = either id (`Set.member` teEvaluated env) field

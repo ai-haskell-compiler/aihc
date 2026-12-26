@@ -216,7 +216,9 @@ genImports = do
   synonyms <- genMap (synonymNameTop . ("ImportedS" <>) <$> genSuffix) genType
   axioms <- Map.fromList <$> Gen.list (Range.linear 0 5) genImportedAxiom
   binders <- genMap genLocalName genType
-  strictFields <- Map.fromList <$> (traverse (\name -> (,) name <$> genStrictFields) =<< Gen.subsequence (Map.keys headers))
+  strictFields <-
+    Map.fromList
+      <$> (traverse (\name -> (,) name <$> genStrictFields) =<< Gen.subsequence (Map.keys headers))
   dataCons <- Map.fromList <$> (traverse (\name -> (,) name <$> Gen.list (Range.linear 0 3) (dataNameTop . ("ImportedC" <>) <$> genSuffix)) =<< Gen.subsequence [name | name <- Map.keys headers, nameSort name == SortTypeConstructor])
   strictParameters <- genMap (valueNameTop . ("strictV" <>) <$> genSuffix) (Gen.list (Range.linear 0 4) Gen.bool)
   pure (Imports headers synonyms axioms binders mempty (Map.filter (not . null) strictFields) dataCons strictParameters)

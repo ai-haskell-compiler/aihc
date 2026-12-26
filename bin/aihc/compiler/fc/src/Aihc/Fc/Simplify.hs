@@ -6405,7 +6405,12 @@ strictFieldVariables env = go
                 case function of
                   ExVar con
                     | Just strict@(_ : _) <- Map.lookup con (teConStrictFields env) ->
-                        Set.fromList [name | (position, value) <- zip [0 ..] values, position `elem` strict, ExVar name <- [peelCast value]]
+                        Set.fromList
+                          [ name
+                          | (position, value) <- zip [0 ..] values,
+                            position `elem` strict,
+                            ExVar name <- [peelCast value]
+                          ]
                   _ -> Set.empty
            in direct <> go function <> foldMap go values
         ExTyApp function _ -> go function

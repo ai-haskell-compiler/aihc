@@ -686,7 +686,14 @@ maxStrictWorkerArguments = 10
 -- evaluation only finds a value.
 buildProduct :: TypeEnv -> Name -> [Type] -> [(Type, Expr)] -> Expr
 buildProduct env con arguments fields =
-  foldr evaluate application [name | (position, (ty, ExVar name)) <- zip [0 ..] fields, position `elem` strict, isLiftedType env ty]
+  foldr
+    evaluate
+    application
+    [ name
+    | (position, (ty, ExVar name)) <- zip [0 ..] fields,
+      position `elem` strict,
+      isLiftedType env ty
+    ]
   where
     strict = Map.findWithDefault [] con (teConStrictFields env)
     application = List.foldl' ExApp (List.foldl' ExTyApp (ExVar con) arguments) (map snd fields)

@@ -214,7 +214,11 @@ constantType env constructor arguments = do
 -- weak-head normal form by its syntax.
 strictFieldsStatic :: TypeEnv -> Name -> [Expr] -> Bool
 strictFieldsStatic env constructor values =
-  and [isStaticValue env value | (position, value) <- zip [0 :: Int ..] values, position `elem` strict]
+  and
+    [ isStaticValue env value
+    | (position, value) <- zip [0 :: Int ..] values,
+      position `elem` strict
+    ]
   where
     strict = Map.findWithDefault [] constructor (teConStrictFields env)
 

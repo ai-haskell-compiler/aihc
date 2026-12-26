@@ -2159,7 +2159,12 @@ settledCallParameters env declarations candidates = loop (Map.map snd candidates
             Fc.AltData name
               | not (isUnboxedConstructor env name) -> Map.findWithDefault [] name (TypeOf.teConStrictFields (lowerTypes env))
             _ -> []
-          values = [name | (position, name) <- zip [0 :: Int ..] names, position `elem` strict] <> maybe [] (pure . Fc.binderName) binder
+          values =
+            [ name
+            | (position, name) <- zip [0 :: Int ..] names,
+              position `elem` strict
+            ]
+              <> maybe [] (pure . Fc.binderName) binder
        in foldr Set.insert (foldr Set.delete settled names) values
     isSettled settled argument =
       case stripValueWrappers argument of
