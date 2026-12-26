@@ -57,7 +57,6 @@ module Aihc.Fc.Interface
     restrictInterface,
     InterfacePart (..),
     interfaceParts,
-    interfaceFactNames,
     InterfaceIndex,
     interfaceIndex,
     indexOffers,
@@ -721,20 +720,16 @@ withValueTypes :: [Decl] -> Imports -> Imports
 withValueTypes decls imports =
   imports {importHeaders = Map.union (Map.fromList [(valName declaration, valType declaration) | DeclVal declaration <- decls]) (importHeaders imports)}
 
--- | The names for which an interface has facts: its imports, and the types
--- of the values that it offers.
-interfaceFactNames :: Program -> Set Name
-interfaceFactNames program = importedNames (withValueTypes (programDecls program) (programImports program))
-
 -- | One part of an interface, for a digest.
 data InterfacePart = InterfacePart
   { -- | The part is in the restricted interface only when one of these
     -- names is in the reach, or always when there is no list. See
     -- 'restrictInterface'.
     partTriggers :: !(Maybe [Name]),
-    -- | Whether the part holds the facts of its one trigger. Each
-    -- interface whose bodies name the trigger has such a part.
-    partIsFact :: !Bool,
+    -- | The kind of the facts, when the part holds facts of its one
+    -- trigger. Each interface whose bodies name the trigger has such a
+    -- part. Only copies of one kind can be compared.
+    partFactKind :: !(Maybe T.Text),
     -- | A program with one declaration, or with the facts of one name.
     partProgram :: Program
   }
@@ -746,14 +741,23 @@ data InterfacePart = InterfacePart
 -- equation brings the equation into the reach, see 'reachedNames'. Thus a
 -- new equation of a reached family is a new part for the unit, although
 -- the unit never saw the name of the equation.
+--
+-- The strict parameters of a value are a part of their own. Only the
+-- interface of the module that declares the value has them, but each
+-- interface whose bodies name the value has its type.
 interfaceParts :: Program -> [InterfacePart]
 interfaceParts program =
-  [InterfacePart (declTriggers decl) False (Program emptyImports [decl] Map.empty) | decl <- programDecls program]
-    <> [factsPart (name : equationNames axiom) False name | (name, axiom) <- Map.toAscList (importAxioms imports)]
-    <> [factsPart [name] True name | name <- Set.toAscList (importedNames imports), Map.notMember name (importAxioms imports)]
+  [InterfacePart (declTriggers decl) Nothing (Program emptyImports [decl] Map.empty) | decl <- programDecls program]
+    <> [factsPart imports (name : equationNames axiom) Nothing name | (name, axiom) <- Map.toAscList (importAxioms imports)]
+    <> [factsPart types [name] (Just (sortKind name)) name | name <- Set.toAscList (importedNames types), Map.notMember name (importAxioms imports)]
+    <> [factsPart strict [name] (Just "strict") name | name <- Set.toAscList (importedNames strict), Map.notMember name (importAxioms imports)]
   where
     imports = withValueTypes (programDecls program) (programImports program)
-    factsPart triggers isFact name = InterfacePart (Just triggers) isFact (Program (restrictImports (Set.singleton name) imports) [] Map.empty)
+    types = imports {importStrictParameters = Map.empty}
+    strict = emptyImports {importStrictParameters = importStrictParameters imports}
+    -- A type and its constructor can have the same text.
+    sortKind = T.pack . show . nameSort
+    factsPart facts triggers kind name = InterfacePart (Just triggers) kind (Program (restrictImports (Set.singleton name) facts) [] Map.empty)
 
 -- | The interfaces that a unit reads, in a form that each module of the
 -- unit can search. A unit builds this index one time. Each graft then
