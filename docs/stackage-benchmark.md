@@ -85,6 +85,17 @@ To try them again, use `--retry-failures`.
 - MB/s and toks/s use the size of the text after CPP and after the splices.
   One MB is 1,000,000 bytes.
 - The time is the CPU time of the phase.
-- The size and the time contain only the module groups that passed all phases of the run.
+- The size contains only the module groups that passed all phases of the run.
+  The time contains these module groups and the work for each package.
+- The row of a phase contains all the work of the phase.
+  An indented row is a part of the row of the phase above it.
 - `read interfaces` and `write interfaces` are the times to decode and to encode the interface files, with the disk access.
-- `all` is the sum of the rows.
+- `read source` is the time to read the text of the modules from the disk, and to make sure that it is valid UTF-8.
+- `parse imports` is the time to parse only the header and the imports of each module of a package.
+  The run needs the imports to find the module groups and their order.
+- `prepare package` is the time to find the module groups and the packages below, and to write the record of the interfaces.
+- `all` is the sum of the rows of the phases.
+
+A run does not parse all the modules first.
+It parses one module group, resolves it, and writes its interfaces.
+Then it does the same for the next module group, thus the syntax trees do not stay in memory.
