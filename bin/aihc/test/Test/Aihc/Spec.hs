@@ -87,7 +87,7 @@ import System.Directory
   )
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.Exit (ExitCode (..))
-import System.FilePath (isRelative, joinPath, splitDirectories, takeDirectory, takeExtension, (</>))
+import System.FilePath (isRelative, joinPath, splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO (hClose, openTempFile)
 import System.IO qualified as SystemIO
 import System.IO.Error (ioeGetErrorString)
@@ -294,6 +294,7 @@ tests =
                        testCase "compiles the importers of a module whose inlined body changed" (test_installCompilesImportersOfInlinedBody optimizedPrimStore),
                        testCase "compiles an importer only for a change to the part of an interface that it uses" (test_installInterfaceParts optimizedPrimStore),
                        testCase "keeps an importer when a different interface still has the same facts of a name" (test_installInterfaceFacts optimizedPrimStore),
+                       testCase "keeps an importer when an interface gets the facts of a name of a store package" (test_installStoreInterfaceFacts optimizedPrimStore),
                        testCase "keeps the object of a module after a new comment" (test_installKeepsObject optimizedPrimStore),
                        testCase "wraps a capi import of an RTS entry point" (test_installRtsCapi coreStore),
                        testCase "defines MIN_VERSION macros from the installed dependency versions" (test_installMinVersionMacros coreStore),
@@ -5796,6 +5797,54 @@ test_installInterfaceFacts getStore =
     check "a body that leaves an interface takes a second copy of the facts with it" "clean-2" ["A"]
     writeP ["pick One = Two", "pick Two = One"]
     check "new facts compile each module that uses them" "clean-3" ["A", "B", "C", "D", "P"]
+
+-- | An edit gives the interface of A the facts of a function of a store
+-- package. The importer B uses that function too, but it does not use the
+-- body of A that calls it. Thus the object of B stays the same. Before, B
+-- compiled again.
+--
+-- The interface of @GHC.Prim.Integer@ also has the strict parameter of
+-- @integerToInt#@. The interface of A has only its type, so the two
+-- interfaces have different facts of the name.
+--
+-- The seed store has @aihc-prim@ from an install of a local package, so the
+-- package has files with the digests of its interfaces. A package that a
+-- build adds to the store has no such files. Thus the test removes them.
+test_installStoreInterfaceFacts :: IO SeedStore -> Assertion
+test_installStoreInterfaceFacts getStore =
+  withSandbox getStore "aihc-install-store-interface-facts" $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    digests <- filter ((== "interface.digests.cbor") . takeFileName) <$> filesBelow storeRoot
+    assertBool "the seed store has digests of the interfaces" (not (null digests))
+    mapM_ removeFile digests
+    target <- hostBackendTarget
+    let sourceRoot = sandboxRoot sandbox </> "source"
+        options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O1 False False False False False Nothing target Nothing defaultPlanOptions
+        imports = ["import GHC.Classes (not)", "import GHC.Prim.Integer (Integer, integerToInt#)", "import GHC.Types (Bool, Int (..))"]
+        writeModule name body = writeFile (sourceRoot </> name <> ".hs") (unlines (["{-# LANGUAGE MagicHash #-}", "module " <> name <> " where"] <> body))
+        check label other expected = do
+          writeModule "A" (imports <> ["used :: Bool -> Bool", "used x = x", "flag :: Bool -> Bool", "number :: Integer -> Int -> Int"] <> other)
+          result <- installWithConfig (quietProgress SystemIO.stderr) options id
+          assertEqual label expected (sort (installWrittenModules result))
+    createDirectoryIfMissing True sourceRoot
+    writeFile
+      (sourceRoot </> "demo.cabal")
+      ( unlines
+          [ "cabal-version: 3.0",
+            "name: demo",
+            "version: 0.1.0.0",
+            "library",
+            "  exposed-modules: A B",
+            "  build-depends: aihc-prim",
+            "  default-language: Haskell2010",
+            "  default-extensions: NoImplicitPrelude"
+          ]
+      )
+    writeModule "B" (["import A (used)"] <> imports <> ["result :: Bool -> Bool", "result x = used (not x)", "size :: Integer -> Int", "size x = I# (integerToInt# x)"])
+    check "the first install compiles each module" ["flag x = x", "number _ y = y"] ["A", "B"]
+    check "the interface gets a function of the store" ["flag x = not x", "number _ y = y"] ["A"]
+    check "the interface gets a function of the store with a strict parameter" ["flag x = not x", "number x _ = I# (integerToInt# x)"] ["A"]
+    check "the two functions leave the interface" ["flag x = x", "number _ y = y"] ["A"]
 
 -- | A @capi@ entity may be a macro that reads through a pointer argument,
 -- as the signal-set macros of macOS do, and a @void *@ cannot be read

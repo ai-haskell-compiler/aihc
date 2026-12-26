@@ -48,7 +48,7 @@ import Aihc.Cli.BuildStamp
     writeRecord,
     writeStamp,
   )
-import Aihc.Cli.InterfaceReach (InterfacePartIndex, UnitReach (..), indexFileDigest, interfacePartIndex, reachDigest, reachedFactsDigest, recordReach)
+import Aihc.Cli.InterfaceReach (FactSource (..), InterfaceFacts, InterfacePartIndex, UnitReach (..), indexFacts, indexFileDigest, interfaceFacts, interfacePartIndex, reachDigest, reachedFactsDigest, recordReach)
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.ModuleProvider
   ( InstanceProvider,
@@ -69,6 +69,7 @@ import Aihc.Cli.ModuleProvider
     providerPackageRoot,
     providerPackagesOf,
     providerModuleNames,
+    providerInterfaceFacts,
     providerInterfaceParts,
     providerReadInterface,
     providerResolved,
@@ -1808,8 +1809,9 @@ runBackendUnit context runtime = do
           externalFiles <- stampExternalFiles (taskStampRoots context) externalPaths
           reachIndexes <-
             if recordsReach context
-              then forM (zip interfaces externalFiles) $ \((path, interface), file) ->
-                (fileStampKey file,) . maybe (Left (Fc.interfaceFactNames interface)) Right <$> readInterfaceParts context path file
+              then forM (zip offered externalFiles) $ \((path, interface), file) ->
+                readInterfaceParts context path file
+                  >>= fmap (fileStampKey file,) . maybe (Left <$> readInterfaceFacts context path (pure interface)) (pure . Right)
               else pure []
           let unitReach = recordReach (Fc.reachNames reach) reachIndexes
               code = backendCodeDigest context externalFiles unitReach unitCode
@@ -2024,7 +2026,6 @@ readUnitInterfaces context runtime programs
     config = taskModuleCompileConfig context
     unit = runtimeUnit runtime
     own = map sourceName (sourceUnitSources unit)
-    provider = taskModuleProvider context
     ownPackage = packageId (taskResolvePackage context)
     -- Many values come from one module, so the modules come first, and
     -- each module gives its path one time.
@@ -2055,24 +2056,27 @@ readUnitInterfaces context runtime programs
       if Map.null paths
         then pure (loaded, missing, search)
         else do
-          found <- mapM readInterface paths
+          found <- mapM (readInterface context) paths
           let more = catMaybes (Map.elems found)
               absent = [(packageIdText package, name) | ((package, name), Nothing) <- Map.toAscList found]
               (search', references') = Fc.extendInterfaceSearch (map snd more) search
           load (seen <> Map.keysSet paths) (loaded <> more) (missing <> absent) [] search' references'
-    readInterface path = do
-      exists <- doesFileExist path
-      if not exists
-        then pure Nothing
-        else do
-          program <- providerReadInterface provider path $ do
-            loaded <- Fc.readProgramFile path
-            case loaded of
-              Left message -> ioError (userError ("Invalid System FC interface " <> T.unpack message))
-              Right program -> do
-                compileVerbose config ("Read FC interface: " <> path)
-                pure program
-          pure (Just (path, program))
+
+-- | Read an optimizer interface, if the file exists.
+readInterface :: PackageTaskContext -> FilePath -> IO (Maybe (FilePath, Fc.Program))
+readInterface context path = do
+  exists <- doesFileExist path
+  if not exists
+    then pure Nothing
+    else do
+      program <- providerReadInterface (taskModuleProvider context) path $ do
+        loaded <- Fc.readProgramFile path
+        case loaded of
+          Left message -> ioError (userError ("Invalid System FC interface " <> T.unpack message))
+          Right program -> do
+            compileVerbose (taskModuleCompileConfig context) ("Read FC interface: " <> path)
+            pure program
+      pure (Just (path, program))
 
 unitStampDirectory :: FilePath
 unitStampDirectory = ".units"
@@ -2139,11 +2143,18 @@ withCurrentInterfaces context unit stamp recordedFiles =
       pure result
     -- The facts of the names of the unit, in all the interfaces that it
     -- read. The provider reads the digests of an interface one time for
-    -- all the units.
+    -- all the units. An interface without digests in the record did not
+    -- change, see 'samePart'.
     presentFacts reach files' = do
-      indexes <- forM [file | file <- files', Map.member (fileStampKey file) (unitReachDigests reach)] $ \file ->
-        fmap (snd (fileStampKey file),) <$> readInterfaceParts context (stampedPath roots file) file
-      pure (reachedFactsDigest reach <$> sequence indexes)
+      sources <- forM files' $ \file -> do
+        let path = stampedPath roots file
+        fmap (snd (fileStampKey file),)
+          <$> if Map.member (fileStampKey file) (unitReachDigests reach)
+            then fmap (ChangingFacts . indexFacts) <$> readInterfaceParts context path file
+            else do
+              interface <- readInterface context path
+              forM interface $ \(_, program) -> FixedFacts <$> readInterfaceFacts context path (pure program)
+      pure (reachedFactsDigest reach <$> sequence sources)
     -- The stamp of the interface file as it is now, when the file gives
     -- the unit the same parts as before.
     samePart reach file =
@@ -2184,6 +2195,12 @@ readInterfaceParts context interface file = do
   pure (parts >>= \index -> if indexFileDigest index == fileStampDigest file then Just index else Nothing)
   where
     path = interfaceDigestsPath interface
+
+-- | The facts of the interface at a path that has no digests of its parts,
+-- from the interface that the action gives.
+readInterfaceFacts :: PackageTaskContext -> FilePath -> IO Fc.Program -> IO InterfaceFacts
+readInterfaceFacts context path readProgram =
+  providerInterfaceFacts (taskModuleProvider context) path (interfaceFacts <$> readProgram)
 
 -- | Read the warnings of a unit. A file that is not there or that this
 -- compiler cannot read gives no warnings.
