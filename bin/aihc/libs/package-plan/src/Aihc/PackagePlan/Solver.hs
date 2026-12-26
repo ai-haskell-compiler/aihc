@@ -902,12 +902,12 @@ resolveConflict config conflictId = do
           let satisfiedAt = firstSatisfying history
               satisfiers = [(each, eachTerm, fromMaybe (error "solver: a conflict with an open term") (satisfiedAt each eachTerm)) | (each, eachTerm) <- MonoidMap.toList (incTerms inc)]
               (var, term, (_, satisfier)) = last (sortOn (\(_, _, (index, _)) -> index) satisfiers)
-              difference = asgTerm satisfier <> negateTerm term
+              newTerm = negateTerm (asgTerm satisfier <> negateTerm term)
               previousLevel =
                 maximum
                   ( 1
                       : [asgLevel other | (otherVar, _, (_, other)) <- satisfiers, otherVar /= var]
-                        <> [asgLevel earlier | not (MonoidNull.null (negateTerm difference)), Just (_, earlier) <- [satisfiedAt var (negateTerm difference)]]
+                        <> [asgLevel earlier | not (MonoidNull.null newTerm), Just (_, earlier) <- [satisfiedAt var newTerm]]
                   )
           case asgCause satisfier of
             Just causeId | previousLevel == asgLevel satisfier -> do
@@ -915,7 +915,7 @@ resolveConflict config conflictId = do
               let others =
                     MonoidMap.nullify var (incTerms inc)
                       <> MonoidMap.nullify var (incTerms cause)
-                  terms = MonoidMap.set var (negateTerm difference) others
+                  terms = MonoidMap.set var newTerm others
               newId <- store (Incompat (dropRoot terms) (KindDerived incId causeId))
               go True newId
             _ -> do
