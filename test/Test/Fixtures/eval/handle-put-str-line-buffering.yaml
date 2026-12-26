@@ -1,0 +1,24 @@
+modules:
+  - |
+    module Test where
+
+    import Control.Exception
+    import System.IO
+
+    -- GHC writes each complete line before it evaluates the next one.
+    main :: IO ()
+    main = do
+      hSetBuffering stdout LineBuffering
+      result <- try (putStr ("one\ntwo" ++ error "boom"))
+      case result of
+        Left (ErrorCall message) -> putStrLn message
+        Right () -> putStrLn "no error"
+expression: main
+stdout: |
+  one
+  boom
+output: |
+  ()
+status: pass
+reason: With line buffering, putStr writes each line before it evaluates the
+  remaining string, so an interactive program shows its output immediately

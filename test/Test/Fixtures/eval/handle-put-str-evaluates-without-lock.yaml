@@ -1,0 +1,19 @@
+modules:
+  - |
+    module Test where
+
+    import System.IO
+    import System.IO.Unsafe (unsafePerformIO)
+
+    main :: IO ()
+    main = do
+      hSetBuffering stdout LineBuffering
+      putStrLn ('a' : if unsafePerformIO (hIsOpen stdout) then " open" else " closed")
+expression: main
+stdout: |
+  a open
+output: |
+  ()
+status: pass
+reason: The evaluation of the string of putStr can use the same handle, so
+  putStr must not lock the handle during the evaluation

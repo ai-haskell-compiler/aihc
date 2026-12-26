@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE UnboxedTuples #-}
@@ -66,6 +67,7 @@ import GHC.Internal.IO.Types
 import GHC.Internal.IO.Types qualified as Buffered (fillReadBuffer, flushWriteBuffer)
 import GHC.Internal.IO.Types qualified as IODevice (ready)
 import GHC.Internal.IO.Types qualified as RawIO (read, write)
+import GHC.Internal.MVar (MVar, readMVar)
 import GHC.Internal.Num (Num (..))
 import GHC.Prim
   ( Addr#,
@@ -105,15 +107,15 @@ import GHC.Internal.Word (Word8)
 -- With no buffering, it flushes the output.
 -- With line buffering, it flushes the output after a newline.
 hPutChar :: Handle -> Char -> IO ()
-hPutChar handle character =
+hPutChar handle !character =
   wantWritableHandle "hPutChar" handle $ \handle_ -> do
-    writeChars handle_ [character]
+    writeChars handle_ 1 [character]
     flushForMode handle_ (character == '\n')
 
 -- | Write the string to the handle.
 -- The handle must be writable.
--- With no buffering, it flushes the output after the string.
--- With line buffering, it flushes the output if the string has a newline.
+-- With no buffering, it flushes the output after each line and after the string.
+-- With line buffering, it flushes the output after each newline.
 hPutStr :: Handle -> String -> IO ()
 hPutStr handle text = hPutStr' handle text False
 
@@ -123,15 +125,40 @@ hPutStr handle text = hPutStr' handle text False
 hPutStrLn :: Handle -> String -> IO ()
 hPutStrLn handle text = hPutStr' handle text True
 
+-- | Write the text in chunks. The evaluation of the text can use the same
+-- handle or can wait for input. Thus, each chunk is evaluated before the
+-- write operation locks the handle.
 hPutStr' :: Handle -> String -> Bool -> IO ()
-hPutStr' handle text addNewline =
-  wantWritableHandle "hPutStr" handle $ \handle_ -> do
-    newline <- writeChars handle_ text
-    case addNewline of
-      True -> do
-        _ <- writeChars handle_ "\n"
-        flushForMode handle_ True
-      False -> flushForMode handle_ newline
+hPutStr' handle text0 addNewline = do
+  handle0 <- readMVar (writeState handle)
+  bufferMode <- case haType handle0 of
+    WriteHandle -> return (haBufferMode handle0)
+    AppendHandle -> return (haBufferMode handle0)
+    _ -> wantWritableHandle "hPutStr" handle (\handle_ -> return (haBufferMode handle_))
+  let stopAtNewline = case bufferMode of
+        BlockBuffering _ -> False
+        _ -> True
+  let writeChunks text = do
+        Chunk count sawNewline isLast rest <- evaluateChunk stopAtNewline text
+        case isLast of
+          True ->
+            wantWritableHandle "hPutStr" handle $ \handle_ -> do
+              writeChars handle_ count text
+              case addNewline of
+                True -> do
+                  writeChars handle_ 1 "\n"
+                  flushForMode handle_ True
+                False -> flushForMode handle_ sawNewline
+          False -> do
+            wantWritableHandle "hPutStr" handle $ \handle_ -> do
+              writeChars handle_ count text
+              flushForMode handle_ sawNewline
+            writeChunks rest
+  writeChunks text0
+
+writeState :: Handle -> MVar Handle__
+writeState (FileHandle _ state) = state
+writeState (DuplexHandle _ _ state) = state
 
 -- | Flush the byte buffer when the buffer mode asks for it.
 flushForMode :: Handle__ -> Bool -> IO ()
@@ -144,14 +171,43 @@ flushForMode handle_@Handle__ {haBufferMode} sawNewline =
         False -> return ()
     BlockBuffering _ -> return ()
 
--- | Encode the characters as UTF-8 into the byte buffer. The result says
--- whether the text had a newline. The loop writes the buffer record back
--- only before a flush and at the end.
-writeChars :: Handle__ -> String -> IO Bool
-writeChars handle_@Handle__ {haByteBuffer} = fill False
+-- | The evaluated start of a text: the number of its characters, whether it
+-- has a newline, whether the text ends after it, and the remaining text.
+data Chunk = Chunk !Int !Bool !Bool String
+
+-- | Evaluate the start of the text, to a maximum of 2048 characters.
+-- When the first argument is true, the chunk also ends after a newline.
+evaluateChunk :: Bool -> String -> IO Chunk
+evaluateChunk stopAtNewline text =
+  IO
+    ( \state -> case evaluateChunk# stop 0# 0# text state of
+        (# state', count, newline, end, rest #) ->
+          (# state', Chunk (I# count) (isTrue# newline) (isTrue# end) rest #)
+    )
   where
-    fill newline [] = return newline
-    fill newline text = do
+    stop = case stopAtNewline of
+      True -> 1#
+      False -> 0#
+
+evaluateChunk# :: Int# -> Int# -> Int# -> String -> State# RealWorld -> (# State# RealWorld, Int#, Int#, Int#, String #)
+evaluateChunk# stop count newline text state =
+  case (count >=# 2048#) `orI#` (stop `andI#` newline) of
+    1# -> (# state, count, newline, 0#, text #)
+    _ -> case text of
+      [] -> (# state, count, newline, 1#, [] #)
+      C# character : rest ->
+        evaluateChunk# stop (count +# 1#) (newline `orI#` (ord# character ==# 10#)) rest state
+
+-- | Encode the first characters of the text as UTF-8 into the byte buffer.
+-- The count gives the number of characters. The text must have that number
+-- of characters, and the caller must evaluate them before it locks the
+-- handle. The loop writes the buffer record back only before a flush and
+-- at the end.
+writeChars :: Handle__ -> Int -> String -> IO ()
+writeChars handle_@Handle__ {haByteBuffer} = fill
+  where
+    fill 0 _ = return ()
+    fill count text = do
       buffer <- readIORef haByteBuffer
       buffer' <-
         case bufferAvailable buffer < 4 of
@@ -159,41 +215,40 @@ writeChars handle_@Handle__ {haByteBuffer} = fill False
             flushByteWriteBuffer handle_
             readIORef haByteBuffer
           False -> return buffer
-      Encoded rest offset newline' <-
+      Encoded rest offset count' <-
         withRawBuffer (bufRaw buffer') $ \pointer ->
-          encodeChars (byteMode handle_) pointer (bufSize buffer' - 4) (bufR buffer') newline text
+          encodeChars (byteMode handle_) pointer (bufSize buffer' - 4) (bufR buffer') count text
       writeIORef haByteBuffer $! buffer' {bufR = offset}
-      fill newline' rest
+      fill count' rest
 
--- | The result of 'encodeChars': the characters that did not fit, the
--- next offset, and whether the encoded characters had a newline.
-data Encoded = Encoded String !Int !Bool
+-- | The result of 'encodeChars': the text after the encoded characters, the
+-- next offset, and the number of characters that did not fit.
+data Encoded = Encoded String !Int !Int
 
--- | Encode characters at @offset@ until the text ends or the offset is
--- past @limit@. One character needs at most four bytes, so the buffer must
--- have four bytes after @limit@. In byte mode, each character is the byte
--- of its low eight bits, as in a GHC binary handle. Otherwise, the bytes
--- are UTF-8.
-encodeChars :: Bool -> Ptr Word8 -> Int -> Int -> Bool -> String -> IO Encoded
-encodeChars bytes (Ptr address) (I# limit) (I# offset) newline text =
+-- | Encode @count@ characters at @offset@ until the count is zero or the
+-- offset is past @limit@. One character needs at most four bytes, so the
+-- buffer must have four bytes after @limit@. In byte mode, each character is
+-- the byte of its low eight bits, as in a GHC binary handle. Otherwise, the
+-- bytes are UTF-8.
+encodeChars :: Bool -> Ptr Word8 -> Int -> Int -> Int -> String -> IO Encoded
+encodeChars bytes (Ptr address) (I# limit) (I# offset) (I# count) text =
   IO
-    ( \state -> case encodeChars# (flag bytes) address limit offset (flag newline) text state of
-        (# state', rest, offset', newline' #) -> (# state', Encoded rest (I# offset') (isTrue# newline') #)
+    ( \state -> case encodeChars# (flag bytes) address limit offset count text state of
+        (# state', rest, offset', count' #) -> (# state', Encoded rest (I# offset') (I# count') #)
     )
   where
     flag True = 1#
     flag False = 0#
 
 encodeChars# :: Int# -> Addr# -> Int# -> Int# -> Int# -> String -> State# RealWorld -> (# State# RealWorld, String, Int#, Int# #)
-encodeChars# bytes address limit offset newline text state =
-  case text of
-    [] -> (# state, [], offset, newline #)
-    C# character : rest -> case offset ># limit of
-      1# -> (# state, text, offset, newline #)
-      _ ->
-        let code = ord# character
-         in case encodeOne# bytes address offset code state of
-              (# state', offset' #) -> encodeChars# bytes address limit offset' (newline `orI#` (code ==# 10#)) rest state'
+encodeChars# bytes address limit offset count text state =
+  case (count ==# 0#) `orI#` (offset ># limit) of
+    1# -> (# state, text, offset, count #)
+    _ -> case text of
+      [] -> (# state, [], offset, 0# #)
+      C# character : rest ->
+        case encodeOne# bytes address offset (ord# character) state of
+          (# state', offset' #) -> encodeChars# bytes address limit offset' (count -# 1#) rest state'
 
 -- | Write one character and give the next offset.
 encodeOne# :: Int# -> Addr# -> Int# -> Int# -> State# RealWorld -> (# State# RealWorld, Int# #)
@@ -249,7 +304,7 @@ writeRawChars handle_ raw index count =
     True -> return ()
     False -> do
       (character, next) <- readCharBuf raw index
-      _ <- writeChars handle_ [character]
+      writeChars handle_ 1 [character]
       writeRawChars handle_ raw next count
 
 -- ---------------------------------------------------------------------
