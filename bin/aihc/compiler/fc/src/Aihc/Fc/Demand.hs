@@ -118,6 +118,7 @@ import Control.Monad (guard)
 import Control.Monad.Trans.State.Strict (State, modify', runState, state)
 import Data.Either (rights)
 import Data.Graph (SCC (..), stronglyConnComp)
+import Data.IntSet qualified as IntSet
 import Data.List (foldl')
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
@@ -672,7 +673,7 @@ hasStrictLiftedField env con fields =
   or
     [ isLiftedType env field
     | (position, field) <- zip [0 ..] fields,
-      position `elem` strict
+      position `IntSet.member` strict
     ]
   where
     strict = Map.findWithDefault mempty con (teConStrictFields env)
@@ -697,7 +698,7 @@ buildProduct env con arguments fields =
     application
     [ name
     | (position, (ty, ExVar name)) <- zip [0 ..] fields,
-      position `elem` strict,
+      position `IntSet.member` strict,
       isLiftedType env ty
     ]
   where

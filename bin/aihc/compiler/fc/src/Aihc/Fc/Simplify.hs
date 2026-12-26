@@ -114,6 +114,7 @@ import Control.Monad.Trans.State.Strict (State, get, gets, modify', put, runStat
 import Data.Bifunctor (first)
 import Data.Either (isLeft, isRight, lefts, rights)
 import Data.Graph (SCC (..), stronglyConnComp)
+import Data.IntSet qualified as IntSet
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Lazy qualified as LazyMap
@@ -1199,7 +1200,7 @@ simplifyRecursiveBinding env bind = do
         let values = rights args,
         length values == length fieldTypes,
         let strict = Map.findWithDefault mempty con (teConStrictFields (spEnv env)),
-        let lazyField index ty = index `notElem` strict && isLiftedType (spEnv env) ty,
+        let lazyField index ty = index `IntSet.notMember` strict && isLiftedType (spEnv env) ty,
         and [lazyField index ty || (isTrivial value && unused name value) | (index, ty, value) <- zip3 [0 ..] fieldTypes values] -> do
           let visible value
                 | isTrivial value && unused name value = value
@@ -1793,7 +1794,7 @@ shareFieldAlternatives types scrutinee binder alternatives
       case (altCon alternative, List.findIndex ((== field) . binderName) (altBinders alternative)) of
         (AltData con, Just position) ->
           maybe False (not . isLiftedType types) (fieldType alternative field)
-            || position `elem` Map.findWithDefault mempty con (teConStrictFields types)
+            || position `IntSet.member` Map.findWithDefault mempty con (teConStrictFields types)
         _ -> False
 
 -- | Share the right-hand side of alternatives that are the same up to the
@@ -2338,7 +2339,7 @@ nestedComponentCase env scrutinee binder alternatives
           strictFields =
             [ binderName field
             | (index, field) <- zip [0 :: Int ..] fields,
-              index `elem` strict,
+              index `IntSet.member` strict,
               isLiftedType types (binderType field),
               not (unused (binderName field) rest)
             ]
@@ -3797,7 +3798,7 @@ alternativeEnvIn context alternative =
       case rest of
         [] -> names
         field : more
-          | position `elem` strictPositions || not (isLiftedBinder types field) -> evaluatedFields (position + 1) more (Set.insert (binderName field) names)
+          | position `IntSet.member` strictPositions || not (isLiftedBinder types field) -> evaluatedFields (position + 1) more (Set.insert (binderName field) names)
           | otherwise -> evaluatedFields (position + 1) more names
     insertMaybe name names = maybe names (`Set.insert` names) name
     -- The case binder and the scrutinee variable hold the application.
@@ -4506,7 +4507,7 @@ floatStrictArgument env headExpr args =
           -- A constructor evaluates the argument of each lifted strict
           -- field when it builds the value.
           strictFields = Map.findWithDefault mempty name (teConStrictFields (spEnv env))
-          fields = [position `elem` strictFields | position <- [0 :: Int ..]]
+          fields = [position `IntSet.member` strictFields | position <- [0 :: Int ..]]
           withFields remaining positions =
             case (remaining, positions) of
               ((Nothing, strict) : rest, _) -> strict : withFields rest positions
@@ -6408,7 +6409,7 @@ strictFieldVariables env = go
                      in Set.fromList
                           [ name
                           | (position, value) <- zip [0 ..] values,
-                            position `elem` strict,
+                            position `IntSet.member` strict,
                             ExVar name <- [peelCast value]
                           ]
                   _ -> Set.empty
@@ -6636,7 +6637,7 @@ selectKnownFields env parameter argument0 body0 =
               let strict = Map.findWithDefault mempty con (teConStrictFields (spEnv env))
                   learned (index, field, value) =
                     not (opaqueVariable env value)
-                      || (Set.member value (spEvaluated env) && index `notElem` strict && isLiftedBinder (spEnv env) field)
+                      || (Set.member value (spEvaluated env) && index `IntSet.notMember` strict && isLiftedBinder (spEnv env) field)
                   more = Set.fromList [value | position@(_, _, value) <- zip3 [0 :: Int ..] fields values, learned position]
                   bound = Map.fromList ([(binderName named, argument) | Just named <- [caseBinder]] <> zip (map binderName fields) (map ExVar values))
                in go

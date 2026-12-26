@@ -128,6 +128,7 @@ import Control.Monad (foldM, guard, mfilter, zipWithM)
 import Control.Monad.Trans.State.Strict (State, evalState, runState, state)
 import Data.Either (isRight, rights)
 import Data.Graph (SCC (..), stronglyConnComp)
+import Data.IntSet qualified as IntSet
 import Data.List (foldl')
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
@@ -533,7 +534,7 @@ strictFieldUses env names = go
                    in Set.fromList
                         [ name
                         | (position, value) <- zip [0 ..] values,
-                          position `elem` strict,
+                          position `IntSet.member` strict,
                           ExVar name <- [uncast value],
                           Set.member name names
                         ]
@@ -1080,7 +1081,7 @@ splitFunction takesApart types self declaredType workerName demands function =
                 Set.fromList
                   [ name
                   | (position, (ty, _), name) <- zip3 [0 ..] fields names,
-                    position `elem` strict,
+                    position `IntSet.member` strict,
                     isLiftedType env ty
                   ]
               apart = takeApart (binderName binder) con names body
@@ -1099,7 +1100,7 @@ splitFunction takesApart types self declaredType workerName demands function =
               evaluated =
                 [ binderName binder
                 | (position, binder) <- zip [0 :: Int ..] binders,
-                  position `elem` strict,
+                  position `IntSet.member` strict,
                   isLiftedType env (binderType binder)
                 ]
           pure (binders, construct con arguments (map (ExVar . binderName) binders), evaluated)

@@ -62,6 +62,8 @@ import Aihc.Tc.Types (Unique (..))
 import Aihc.Tc.Types qualified as Tc
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, guard, zipWithM)
+import Data.IntSet (IntSet)
+import Data.IntSet qualified as IntSet
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Lazy qualified as LazyMap
@@ -87,7 +89,7 @@ data TypeEnv = TypeEnv
     teBinders :: Map Name Type,
     teConRepresentations :: Map Name ConRepresentation,
     -- | The strict fields of each constructor that has one.
-    teConStrictFields :: Map Name [Int],
+    teConStrictFields :: Map Name IntSet,
     -- | The strict value parameters of each imported value that has one.
     -- See 'importStrictParameters'.
     teStrictParameters :: Map Name [Bool],
@@ -387,7 +389,7 @@ addDecl env decl =
           Map.fromList
             [ (conName con, conStrictFields con)
             | con <- typeCons declaration,
-              not (null (conStrictFields con))
+              not (IntSet.null (conStrictFields con))
             ]
     DeclSynonym declaration ->
       env

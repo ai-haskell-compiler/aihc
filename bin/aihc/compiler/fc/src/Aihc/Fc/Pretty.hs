@@ -28,6 +28,8 @@ import Aihc.Resolve (PackageId (..), packageIdText)
 import Aihc.Tc.Types (Unique (..))
 import Data.ByteString qualified as BS
 import Data.Char (chr, isAscii, isPrint, ord)
+import Data.IntSet (IntSet)
+import Data.IntSet qualified as IntSet
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
@@ -338,10 +340,10 @@ prettyConDecl scopes declaration =
     <> " :: "
     <> prettyTypeWith scopes PrecForAll (conType declaration)
 
-prettyConStrictFields :: [Int] -> Doc ann
+prettyConStrictFields :: IntSet -> Doc ann
 prettyConStrictFields fields
-  | null fields = mempty
-  | otherwise = "strict [" <> hsep (punctuate "," (map pretty fields)) <> "] "
+  | IntSet.null fields = mempty
+  | otherwise = "strict [" <> hsep (punctuate "," (map pretty (IntSet.toAscList fields))) <> "] "
 
 prettyConRepresentation :: ConRepresentation -> Doc ann
 prettyConRepresentation representation = case representation of

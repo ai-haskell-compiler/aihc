@@ -25,6 +25,7 @@ import Control.Applicative ((<|>))
 import Control.Monad (foldM, forM, forM_, mfilter, unless, when, zipWithM)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT, get, gets, mapStateT, modify', put, runStateT)
+import Data.IntSet qualified as IntSet
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
@@ -1381,7 +1382,7 @@ lowerCallArguments env hint = go []
 -- field is strict.
 strictOperands :: LowerEnv -> Fc.Name -> [Fc.Expr] -> [(Bool, Fc.Expr)]
 strictOperands env name arguments =
-  [(position `elem` strict, argument) | (position, argument) <- zip [0 :: Int ..] arguments]
+  [(position `IntSet.member` strict, argument) | (position, argument) <- zip [0 :: Int ..] arguments]
   where
     strict = Map.findWithDefault mempty name (TypeOf.teConStrictFields (lowerTypes env))
 
@@ -1425,7 +1426,7 @@ strictOperand env expression = do
 -- of a function that evaluates those arguments and builds the node.
 constructorNodeTag :: LowerEnv -> Fc.Name -> Int -> Int -> LowerM GrinNodeTag
 constructorNodeTag env name arity supplied
-  | supplied >= arity || not (any (>= supplied) strict) = pure (GrinConstructor tag (arity - supplied))
+  | supplied >= arity || not (any (>= supplied) (IntSet.toAscList strict)) = pure (GrinConstructor tag (arity - supplied))
   | otherwise = do
       constructorType <- lookupNameType env name
       let (typeBinders, monotype) = splitForAlls constructorType
@@ -1433,7 +1434,7 @@ constructorNodeTag env name arity supplied
       fieldTypes <- liftEither (constructorArgumentTypes monotype)
       layouts <- mapM (liftEither . runtimeComponents constructorEnv) fieldTypes
       let isStrictLifted position layout =
-            position >= supplied && position `elem` strict && not (null layout) && all isLiftedRuntimeRep layout
+            position >= supplied && position `IntSet.member` strict && not (null layout) && all isLiftedRuntimeRep layout
       if length layouts /= arity || not (or (zipWith isStrictLifted [0 ..] layouts))
         then pure (GrinConstructor tag (arity - supplied))
         else do
@@ -2162,7 +2163,7 @@ settledCallParameters env declarations candidates = loop (Map.map snd candidates
           values =
             [ name
             | (position, name) <- zip [0 :: Int ..] names,
-              position `elem` strict
+              position `IntSet.member` strict
             ]
               <> maybe [] (pure . Fc.binderName) binder
        in foldr Set.insert (foldr Set.delete settled names) values
@@ -2405,7 +2406,7 @@ lowerAlt env alternative = do
       strictVars =
         [ variable
         | (position, [variable]) <- zip [0 :: Int ..] binderGroups,
-          position `elem` strict,
+          position `IntSet.member` strict,
           isLiftedRuntimeRep (grinVarRuntimeRep variable)
         ]
       bodyEnv = boundEnv {lowerValueVars = foldr Set.insert (lowerValueVars boundEnv) strictVars}

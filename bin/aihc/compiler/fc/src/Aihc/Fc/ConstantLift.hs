@@ -16,6 +16,7 @@ import Data.Char (isAlphaNum, isAscii, ord)
 import Data.Either (rights)
 import Data.Functor.Compose (Compose (..))
 import Data.Functor.Identity (Identity (..))
+import Data.IntSet qualified as IntSet
 import Data.List (foldl')
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -217,7 +218,7 @@ strictFieldsStatic env constructor values =
   and
     [ isStaticValue env value
     | (position, value) <- zip [0 :: Int ..] values,
-      position `elem` strict
+      position `IntSet.member` strict
     ]
   where
     strict = Map.findWithDefault mempty constructor (teConStrictFields env)

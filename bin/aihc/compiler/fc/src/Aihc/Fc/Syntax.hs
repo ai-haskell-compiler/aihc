@@ -50,6 +50,7 @@ where
 import Aihc.Fc.Name
 import Control.DeepSeq (NFData (..))
 import Data.ByteString (ByteString)
+import Data.IntSet (IntSet)
 import Data.List qualified as List
 import Data.List.NonEmpty (NonEmpty (..))
 import Control.Applicative ((<|>))
@@ -426,7 +427,7 @@ data Imports = Imports
     importBinders :: Map Name Type,
     importConRepresentations :: Map Name ConRepresentation,
     -- | The strict fields of each imported constructor that has one.
-    importConStrictFields :: Map Name [Int],
+    importConStrictFields :: Map Name IntSet,
     -- | Every constructor of each imported data type that has one. A
     -- type that is absent has constructors that no pass knows.
     importDataCons :: Map Name [Name],
@@ -505,7 +506,7 @@ data ConDecl = ConDecl
     -- Dictionary arguments come first and count as positions.
     -- A strict argument is in weak-head normal form at every construction.
     -- A case binder for a strict argument is evaluated.
-    conStrictFields :: [Int]
+    conStrictFields :: IntSet
   }
   deriving stock (Eq, Ord, Show, Read, Generic)
   deriving anyclass (NFData)

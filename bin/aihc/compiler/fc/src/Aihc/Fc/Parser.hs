@@ -21,6 +21,8 @@ import Data.ByteString qualified as BS
 import Data.Char (chr, digitToInt, isAlpha, isAlphaNum, isHexDigit, isSpace, ord)
 import Data.Either (isLeft, lefts, partitionEithers)
 import Data.Functor (($>))
+import Data.IntSet (IntSet)
+import Data.IntSet qualified as IntSet
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
@@ -127,7 +129,7 @@ importedHeader = do
           { importHeaders = Map.insert name ty (importHeaders imports),
             importConRepresentations = if representation == HeapConstructor then importConRepresentations imports else Map.insert name representation (importConRepresentations imports),
             importConStrictFields =
-              if null strictFields
+              if IntSet.null strictFields
                 then importConStrictFields imports
                 else Map.insert name strictFields (importConStrictFields imports),
             importDataCons = maybe (importDataCons imports) (\constructors -> Map.insert name constructors (importDataCons imports)) dataCons
@@ -209,9 +211,10 @@ constructorDecl = do
 
 -- | The strict fields of a constructor: @strict [0, 2]@, or nothing when
 -- every field is lazy.
-constructorStrictFields :: Parser [Int]
+constructorStrictFields :: Parser IntSet
 constructorStrictFields =
-  MP.option [] (keyword "strict" *> brackets (int `MP.sepBy` symbol ","))
+  IntSet.fromList
+    <$> MP.option [] (keyword "strict" *> brackets (int `MP.sepBy` symbol ","))
 
 constructorRepresentation :: Parser ConRepresentation
 constructorRepresentation =

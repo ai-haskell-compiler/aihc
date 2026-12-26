@@ -20,6 +20,7 @@ import Aihc.Fc.TypeOf hiding (coercionEndpoints)
 import Aihc.Fc.Wired
 import Aihc.Resolve (PackageId (..), packageIdText)
 import Control.Monad (foldM, unless, when)
+import Data.IntSet qualified as IntSet
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
@@ -165,7 +166,7 @@ checkStrictField env function expected argument =
     ExVar name
       | let strict = Map.findWithDefault mempty name (teConStrictFields env),
         let position = valueArgumentCount function,
-        position `elem` strict,
+        position `IntSet.member` strict,
         isLiftedType env expected,
         not (isValueExpr env argument) ->
           Left (UnevaluatedStrictField (take 600 (show argument)) name position)
@@ -717,7 +718,7 @@ lintAlt env scrutType expected alt =
               strictBinders =
                 [ binderName binder
                 | (position, binder) <- zip [0 ..] (altBinders alt),
-                  position `elem` strict
+                  position `IntSet.member` strict
                 ]
               -- The scrutinee is a known application of this
               -- constructor, so each field binder holds its argument.
