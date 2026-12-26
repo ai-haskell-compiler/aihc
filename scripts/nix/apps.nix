@@ -100,9 +100,8 @@
     }
   '';
 
-  # The tools that a build with an aihc compiler needs: a C toolchain, the
-  # preprocessors of the Hackage packages, and lz4 for the embedded core
-  # libraries of a release.
+  # The tools that a build with an aihc compiler needs: a C toolchain and the
+  # preprocessors of the Hackage packages.
   selfCompileInputs =
     [
       pkgs.bash
@@ -113,7 +112,6 @@
       pkgs.gzip
       pkgs.gawk
       pkgs.gnused
-      pkgs.lz4
       pkgs.llvmPackages.bintools
       pkgs.llvmPackages.clang
       pkgs.haskellPackages.hsc2hs
@@ -443,7 +441,6 @@ in {
       pkgs.gawk
       pkgs.gnugrep
       pkgs.gnused
-      pkgs.lz4
       pkgs.pkg-config
       pkgs.llvmPackages.bintools
       pkgs.llvmPackages.clang
@@ -490,7 +487,6 @@ in {
       pkgs.git
       pkgs.gnugrep
       pkgs.gnused
-      pkgs.lz4
       pkgs.pkg-config
       pkgs.llvmPackages.bintools
       pkgs.llvmPackages.clang

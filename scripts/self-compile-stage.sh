@@ -27,8 +27,7 @@ Usage: scripts/self-compile-stage.sh --work-dir DIR --output FILE [OPTION]...
                   to FILE.
   --embed-core-libs
                   Put the core-libs sources into the executable, for a
-                  release that needs no checkout. The option runs
-                  scripts/embed-core-libs.sh first.
+                  release that needs no checkout
   --help          Show this message
 
 The compiler is taken from $AIHC, and defaults to `aihc` on PATH.
@@ -151,10 +150,9 @@ aihc_build=(
 	--locked
 )
 
-# The embedded sources are a C file that the embed-core-libs flag of
-# the aihc package compiles. Each stage generates the same file.
+# cabal.project sets the embed-core-libs flag of the aihc package to false.
+# A constraint on the command line replaces that value.
 if [ "$embed_core_libs" -eq 1 ]; then
-	scripts/embed-core-libs.sh
 	aihc_build+=(--constraint "aihc +embed-core-libs")
 fi
 
