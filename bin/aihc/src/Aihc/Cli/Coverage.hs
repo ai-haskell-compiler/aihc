@@ -169,7 +169,7 @@ summarize module' =
       localTotal = Sum (length [() | (CoverageBox {boxLabel = LocalBox _}, _) <- entries]),
       alternativesUsed = used [() | (CoverageBox {boxLabel = ExpBox True}, count) <- entries, count > 0],
       alternativesTotal = Sum (length [() | (CoverageBox {boxLabel = ExpBox True}, _) <- entries]),
-      booleans = MonoidMap.fromListWith (<>) [(kind, classify result) | ((kind, _), result) <- Map.toList tests]
+      booleans = MonoidMap.fromList [(kind, classify result) | ((kind, _), result) <- Map.toList tests]
     }
   where
     entries = coverageEntries module'
