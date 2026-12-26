@@ -35,7 +35,7 @@ data Coverage = Coverage
     coverageModules :: !Int,
     coverageBytes :: !Int,
     coverageTokens :: !Int,
-    -- | The cost of the module groups that passed.
+    -- | The cost of the module groups that passed, and of the packages.
     coverageCost :: !UnitCost,
     coverageFailed :: !Int,
     -- | The cost of the module groups that failed.
@@ -59,7 +59,7 @@ summarizeEvents events = foldl' add (Coverage 0 0 0 0 mempty 0 mempty Map.empty 
         UnitFinished package _ _ _ _ _ -> keep package
         UnitFailed package _ _ _ -> keep package
         UnitSkipped package _ _ -> keep package
-        PackageFinished package -> keep package
+        PackageFinished package _ -> keep package
         RunFinished -> found
       where
         keep package = Map.insertWith (<>) package [event] found
@@ -75,7 +75,7 @@ summarizeEvents events = foldl' add (Coverage 0 0 0 0 mempty 0 mempty Map.empty 
             }
         UnitFailed _ _ modules cost -> coverage {coverageFailed = coverageFailed coverage + modules, coverageFailedCost = coverageFailedCost coverage <> cost}
         UnitSkipped _ modules reason -> coverage {coverageSkipped = Map.insertWith (+) reason modules (coverageSkipped coverage)}
-        PackageFinished _ -> coverage {coveragePackages = coveragePackages coverage + 1}
+        PackageFinished _ cost -> coverage {coveragePackages = coveragePackages coverage + 1, coverageCost = coverageCost coverage <> cost}
         PackageStarted _ -> coverage
         UnitStarted {} -> coverage
         RunFinished -> coverage
@@ -92,8 +92,9 @@ renderReport phase corpus coverage elapsed slowest =
          "",
          row "phase" ["CPU s", "MB/s", "toks/s"]
        ]
-    <> map phaseRow ([("parse", costParse)] <> [("resolve", costResolve) | phase >= PhaseResolve] <> [("typecheck", costTypecheck) | phase >= PhaseTypecheck])
-    <> [phaseRow entry | phase > PhaseParse, entry <- [("read interfaces", costRead), ("write interfaces", costWrite), ("all", totalCost)]]
+    -- A row that starts with spaces is a part of the row of its phase.
+    <> map phaseRow (concat [rows | (first, rows) <- phaseRows, phase >= first])
+    <> [phaseRow ("all", totalCost) | phase > PhaseParse]
     <> concat
       [ "" : "The slowest module groups:" : [decimals 2 (seconds (totalCost cost)) <> " s  " <> package <> " " <> unit | (package, unit, cost) <- take slowest (sortOn (\(_, _, cost) -> Down (totalCost cost)) (coverageUnits coverage))]
       | slowest > 0
@@ -102,7 +103,24 @@ renderReport phase corpus coverage elapsed slowest =
     total = sum [length (corpusModules package) + length [() | CorpusProblem (Just _) _ <- corpusProblems package] | package <- corpus]
     seconds :: Word64 -> Double
     seconds time = fromIntegral time / 1e9
-    totalCost cost = costParse cost + costResolve cost + costTypecheck cost + costRead cost + costWrite cost
+    totalCost cost = costParse cost + costResolve cost + costTypecheck cost
+    phaseRows =
+      [ (PhaseParse, [("parse", costParse)]),
+        ( PhaseResolve,
+          [ ("  read imports", costParseImports),
+            ("resolve", costResolve),
+            ("  prepare package", costResolvePackage),
+            ("  read interfaces", costResolveRead),
+            ("  write interfaces", costResolveWrite)
+          ]
+        ),
+        ( PhaseTypecheck,
+          [ ("typecheck", costTypecheck),
+            ("  read interfaces", costTypecheckRead),
+            ("  write interfaces", costTypecheckWrite)
+          ]
+        )
+      ]
     row label columns = T.justifyLeft 18 ' ' label <> T.concat (map (T.justifyRight 14 ' ') columns)
     phaseRow (label, select) =
       let time = seconds (select (coverageCost coverage))

@@ -126,7 +126,7 @@ measureCorpus phase paths selection = do
   failures <- readFailures (stateFailures paths)
   earlier <- readEvents (stateEvents paths)
   let hidden = Map.fromListWith Set.union [(failurePackage failure, Set.fromList (failureModules failure)) | failure <- failures, failureHides phase failure]
-      complete = Set.fromList [package | PackageFinished package <- earlier]
+      complete = Set.fromList [package | PackageFinished package _ <- earlier]
   createDirectoryIfMissing True (stateRun paths)
   withFile (stateEvents paths) AppendMode $ \events -> do
     hSetEncoding events utf8
@@ -145,8 +145,9 @@ measureCorpus phase paths selection = do
             if partial then removeDirectoryRecursive directory else pure ()
             createDirectoryIfMissing True directory
             writeEvent events (PackageStarted identity)
-            modules <- measurePackage phase paths (writeEvent events) (Map.findWithDefault Set.empty identity hidden) finished directory package
-            writeEvent events (PackageFinished identity)
+            clock <- newClock
+            modules <- measurePackage clock phase paths (writeEvent events) (Map.findWithDefault Set.empty identity hidden) finished directory package
+            writeEvent events . PackageFinished identity =<< clockCost clock
             pure modules
       let summary = package {corpusModules = []}
       -- The names must not keep the interfaces of the package.
@@ -170,9 +171,10 @@ selectPackages names corpus = filter ((`Set.member` wanted) . corpusName) corpus
     wanted = foldr (\package found -> if corpusName package `Set.member` found then found <> Set.fromList (corpusDependencies package) else found) (Set.fromList names) corpus
 
 -- | Run the phase over one package. The result is the modules whose
--- interfaces are on the disk.
-measurePackage :: Phase -> StatePaths -> (Event -> IO ()) -> Set Text -> Map Text Finished -> FilePath -> CorpusPackage -> IO (Set Text)
-measurePackage phase paths events hidden finished directory corpus = do
+-- interfaces are on the disk. The clock gets the cost that belongs to no
+-- module group.
+measurePackage :: Clock -> Phase -> StatePaths -> (Event -> IO ()) -> Set Text -> Map Text Finished -> FilePath -> CorpusPackage -> IO (Set Text)
+measurePackage clock phase paths events hidden finished directory corpus = do
   let resolvePackage = Package (corpusName corpus) (PackageId (corpusIdentity corpus))
       problems = Set.fromList (mapMaybe problemModule (corpusProblems corpus))
       -- The expansion of a splice runs code. The parser reads a splice, but
@@ -185,7 +187,7 @@ measurePackage phase paths events hidden finished directory corpus = do
       numbers = Map.fromList [(corpusModuleName modu, (corpusModuleBytes modu, corpusModuleTokens modu)) | modu <- corpusModules corpus]
   forM_ (Map.toList (Map.fromListWith (+) ([(reasonOf hidden modu, 1) | modu <- left] <> [("not in the corpus", 1) | _ <- Set.toList problems]))) $ \(reason, count) ->
     events (UnitSkipped (corpusIdentity corpus) count reason)
-  provider <- packageProvider corpus resolvePackage directory finished dependencies
+  provider <- charge clock resolvePackageCost $ packageProvider corpus resolvePackage directory finished dependencies
   let context =
         PackageContext
           { contextPhase = phase,
@@ -208,12 +210,14 @@ measurePackage phase paths events hidden finished directory corpus = do
   if phase == PhaseParse
     then Set.empty <$ mapM_ (parseOnly context) modules
     else do
-      loaded <- mapM (loadModule context) modules
-      let sources = [source | Just source <- loaded]
-          units = sourceModuleUnitsWithReexports (packageName resolvePackage) (corpusAliases corpus) sources
-      results <- foldM (measureUnit context) Map.empty units
+      loaded <- charge clock parseImportsCost $ mapM (loadModule context) modules
+      units <- charge clock resolvePackageCost $ do
+        let sources = [source | Just source <- loaded]
+            units = sourceModuleUnitsWithReexports (packageName resolvePackage) (corpusAliases corpus) sources
+        units <$ evaluate (sum (map (length . sourceUnitSources) units))
+      results <- foldM (measureUnit clock context) Map.empty units
       let digests = Map.unions (map resultDigests (Map.elems results))
-      writeRecord (packageDigestsPath directory) (PackageDigests digests)
+      charge clock resolvePackageCost $ writeRecord (packageDigestsPath directory) (PackageDigests digests)
       pure (Map.keysSet digests)
   where
     reasonOf known modu
@@ -275,13 +279,17 @@ packageProvider corpus resolvePackage directory finished dependencies = do
         <> [(resolvePackage, Map.keys external, external, StorePackage directory) | not (Map.null external)]
     )
 
--- | The clocks of one module group.
+-- | The clocks of one module group, or of the work of a package that
+-- belongs to no module group.
 newtype Clock = Clock (IORef UnitCost)
 
 newClock :: IO Clock
 newClock = Clock <$> newIORef mempty
 
--- | Run an action, and add its CPU time to the cost of the module group.
+clockCost :: Clock -> IO UnitCost
+clockCost (Clock cost) = readIORef cost
+
+-- | Run an action, and add its CPU time to the cost of the clock.
 -- The action must make the values that it measures. The optimizer can
 -- evaluate a value from outside the action before the clock starts.
 charge :: Clock -> (Word64 -> UnitCost) -> IO value -> IO value
@@ -293,12 +301,20 @@ charge (Clock cost) toCost action = do
   either (throwIO :: SomeException -> IO value) pure result
 {-# NOINLINE charge #-}
 
-parseCost, resolveCost, typecheckCost, readCost, writeCost :: Word64 -> UnitCost
+parseCost, parseImportsCost, resolveCost, resolvePackageCost, typecheckCost :: Word64 -> UnitCost
 parseCost time = mempty {costParse = time}
+parseImportsCost time = mempty {costParse = time, costParseImports = time}
 resolveCost time = mempty {costResolve = time}
+resolvePackageCost time = mempty {costResolve = time, costResolvePackage = time}
 typecheckCost time = mempty {costTypecheck = time}
-readCost time = mempty {costRead = time}
-writeCost time = mempty {costWrite = time}
+
+-- | The interfaces of a phase. The clock of the phase also runs during
+-- these actions, thus they add nothing to the cost of the phase.
+resolveReadCost, resolveWriteCost, typecheckReadCost, typecheckWriteCost :: Word64 -> UnitCost
+resolveReadCost time = mempty {costResolveRead = time}
+resolveWriteCost time = mempty {costResolveWrite = time}
+typecheckReadCost time = mempty {costTypecheckRead = time}
+typecheckWriteCost time = mempty {costTypecheckWrite = time}
 
 -- | Why a module group stopped.
 data Stop = Stop !Phase !Text !Text
@@ -310,14 +326,14 @@ runUnit context label modules action = do
   let identity = corpusIdentity (contextCorpus context)
       count = length modules
       sizes = [Map.findWithDefault (0, 0) name (contextNumbers context) | name <- modules]
-  clock@(Clock cost) <- newClock
+  clock <- newClock
   current <- newIORef PhaseParse
   let enter phase = do
         writeIORef current phase
         contextEvents context (UnitStarted phase identity label)
   enter PhaseParse
   outcome <- try (action clock enter)
-  spent <- readIORef cost
+  spent <- clockCost clock
   phase <- readIORef current
   let failed (Stop stopPhase kind message) = do
         appendFailure (contextFailures context) (Failure stopPhase identity modules kind message)
@@ -437,13 +453,15 @@ loadModule context modu = do
        in force imports
 
 -- | Resolve, and perhaps type check, one module group. The map has the
--- groups that the package completed.
-measureUnit :: PackageContext -> Map UnitId UnitResult -> SourceUnit -> IO (Map UnitId UnitResult)
-measureUnit context done unit
-  | blocked = do
+-- groups that the package completed. The clock is the clock of the package.
+measureUnit :: Clock -> PackageContext -> Map UnitId UnitResult -> SourceUnit -> IO (Map UnitId UnitResult)
+measureUnit packageClock context done unit = do
+  skipped <- charge packageClock resolvePackageCost (evaluate blocked)
+  if skipped
+    then do
       contextEvents context (UnitSkipped (corpusIdentity corpus) (length sources) "blocked by a failure below")
       pure done
-  | otherwise = do
+    else do
       result <- runUnit context (unitLabel unit) unitNames $ \clock enter -> do
         resolved <- resolveStep context clock enter below unit
         case resolved of
@@ -496,11 +514,11 @@ resolveStep context clock enter below unit = do
     pure found
   bootUnits <- charge clock parseCost (takeUnitBootUnits package sources)
   enter PhaseResolve
-  external <- charge clock readCost $ do
-    found <- externalResolvedFacts provider package unitNames (unitDependencies unit)
-    forM_ found (evaluate . resolvedModuleScope . snd)
-    pure found
-  (exports, outcome) <- charge clock resolveCost $ do
+  charge clock resolveCost $ do
+    external <- charge clock resolveReadCost $ do
+      found <- externalResolvedFacts provider package unitNames (unitDependencies unit)
+      forM_ found (evaluate . resolvedModuleScope . snd)
+      pure found
     let dependencyExports = moduleExportsWithOrigins [(key, providerModuleOrigin provider key) | (key, _) <- external] $ moduleExportsFromList [(key, resolvedModuleScope facts) | (key, facts) <- external]
         available = aliasedExports package aliases (mconcat (map resultExports below) <> dependencyExports)
         prepared = preparePackageUnit package aliases available bootUnits packageModules
@@ -510,13 +528,12 @@ resolveStep context clock enter below unit = do
     -- The resolver is lazy. The names in the bodies belong to its time.
     evaluate (either (const ()) (\resolved -> rnf (map resolvedModuleSyntax (resolvedModules resolved <> resolvedBoots resolved))) outcome)
     evaluate (either (length . failureErrors) (const 0) outcome)
-    pure (exports, outcome)
-  case outcome of
-    Left failure -> pure (Left (Stop PhaseResolve "error" (maybe "name resolution failed" resolveMessage (firstOf (failureErrors failure)))))
-    Right resolved -> do
-      charge clock writeCost . forM_ sources $ \source ->
-        writeArtifact (const (pure ())) exports package (contextDirectory context </> sourceModuleDirectory source </> "resolve.cbor") source
-      pure (Right (exports, resolved))
+    case outcome of
+      Left failure -> pure (Left (Stop PhaseResolve "error" (maybe "name resolution failed" resolveMessage (firstOf (failureErrors failure)))))
+      Right resolved -> do
+        charge clock resolveWriteCost . forM_ sources $ \source ->
+          writeArtifact (const (pure ())) exports package (contextDirectory context </> sourceModuleDirectory source </> "resolve.cbor") source
+        pure (Right (exports, resolved))
   where
     package = contextPackage context
     provider = contextProvider context
@@ -536,25 +553,23 @@ located' at = maybe "" (\place -> locationSourceName place <> ":" <> T.pack (sho
 -- | Type check a module group as an install does. See
 -- 'Aihc.Cli.Install.checkTypeUnit'.
 typecheckStep :: PackageContext -> Clock -> [UnitResult] -> SourceUnit -> ModuleExports -> ResolvedUnit -> IO (Either Stop UnitFacts)
-typecheckStep context clock below unit exports resolved = do
-  external <- charge clock readCost (externalTypedFacts provider package unitNames dependencies)
-  instances <- charge clock readCost (completeInstanceFacts provider topFacts external)
+typecheckStep context clock below unit exports resolved = charge clock typecheckCost $ do
+  external <- charge clock typecheckReadCost (externalTypedFacts provider package unitNames dependencies)
+  instances <- charge clock typecheckReadCost (completeInstanceFacts provider topFacts external)
   let importedInstances = maybe emptyTcInterface id instances
       instanceProviders = Set.unions (map unitFactsInstanceProviders topFacts <> [typedModuleInstanceProviders facts | (_, facts) <- external])
       reaches = importedModuleReaches (corpusAliases (contextCorpus context)) package unitNames dependencies belowFacts external
       inheritedBoots = Map.withoutKeys (Map.unions (map unitFactsBootFacts belowFacts)) (Set.fromList ownOrigins)
-  (errors, interface, bootFacts) <- charge clock typecheckCost $ do
-    let importedFacts = factEnvFromModules (Map.map moduleFactsInterface (reachModules reaches)) importedInstances
-        factsBelow = factEnvWithBoots inheritedBoots importedFacts
-        (bootDiagnostics, bootFacts) = typecheckImportedBoots config factsBelow resolved
-        (checkedModules, interface) = typecheckModuleSccWithFacts config (factEnvWithBoots bootFacts factsBelow) resolved
-        errors = [diagnostic | diagnostic@(Located _ found) <- bootDiagnostics <> concatMap tcModuleLocatedDiagnostics checkedModules, diagSeverity found == TcError]
-    evaluate (length errors)
-    evaluate (rnf interface)
-    pure (errors, interface, bootFacts)
+      importedFacts = factEnvFromModules (Map.map moduleFactsInterface (reachModules reaches)) importedInstances
+      factsBelow = factEnvWithBoots inheritedBoots importedFacts
+      (bootDiagnostics, bootFacts) = typecheckImportedBoots config factsBelow resolved
+      (checkedModules, interface) = typecheckModuleSccWithFacts config (factEnvWithBoots bootFacts factsBelow) resolved
+      errors = [diagnostic | diagnostic@(Located _ found) <- bootDiagnostics <> concatMap tcModuleLocatedDiagnostics checkedModules, diagSeverity found == TcError]
+  evaluate (length errors)
+  evaluate (rnf interface)
   case errors of
     Located at diagnostic : _ -> pure (Left (Stop PhaseTypecheck "error" (located' at <> T.pack (renderTypeErrorKind (diagKind diagnostic)))))
-    [] -> charge clock writeCost $ do
+    [] -> charge clock typecheckWriteCost $ do
       let base = unitUniqueBase package unitNames
           -- A package with no splices does not name a private value of a
           -- module below, thus only the public facts go to the disk.
