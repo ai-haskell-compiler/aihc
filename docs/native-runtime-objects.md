@@ -386,6 +386,11 @@ lazy sweep. A static object keeps its remembered set entry. When gen2
 has doubled since the snapshot while a cycle is active, the next collection
 is a full one: this is the degradation mode.
 
+A cycle keeps some garbage: the promotions of the cycle, and what a dead
+young object names at the snapshot. The next limit is a multiple of the kept
+bytes. If a cycle keeps more than two times the live bytes of the last full
+collection, and more than 128 MiB, the next cycle is a full collection.
+
 When the collector scans an object of generation k, it copies each referent
 that moves into generation k at least. Thus an old object points only at old
 objects after one scan. When a referent still ends younger, because an

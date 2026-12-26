@@ -268,6 +268,16 @@ mark buffer empty. No final stop-the-world phase exists. Roots that change
 after the snapshot reference objects that are either newer than the snapshot
 or reachable at the snapshot, and the barrier covers every deletion.
 
+**Exact collections.** An incremental cycle also keeps garbage: all
+promotions of the cycle, and all objects that a dead young object names at
+the snapshot. One dead cell of a lazy list keeps the consumed part of the list
+after it. In one test of the Parun test suite, a cycle kept 811 MB, but a full
+collection found 77 MB. The next limit is a multiple of the kept bytes, so
+gen2 grew in each cycle. Thus a full collection follows a cycle that kept more
+than two times the bytes of the last full collection. The rule does not apply
+to a cycle that kept less than 128 MiB. A program whose live data grows has
+one such pause for each doubling of the data.
+
 **Weak references.** At the end of the cycle, stable names with an unmarked
 referent and unmarked pinned blocks are dropped. The lists are short, and the work is one bounded slice.
 
@@ -358,7 +368,8 @@ A minor collection costs the sum of these terms:
 | Mark slice | The slice cap |
 
 No term depends on the live data in gen2, on the depth of a stack, or on the
-size of a large object. The degradation mode is the one exception.
+size of a large object. Two full collections are the exceptions: the
+degradation mode, and the exact collection of an inflated gen2.
 
 A stack growth charges each new young chunk to the nursery, as a large object
 does. The charge lowers the heap limit, and the push loads the heap limit

@@ -696,6 +696,12 @@ struct AihcMachine {
   /* The segment bytes below which gen2 is not sparse. See
      aihc_gen2_reuse. */
   uint64_t gen2_sparse_bytes;
+  /* The bytes of the occupied gen2 slots at the end of the last cycle, and
+     at the end of the last cycle that a full collection ran. See
+     aihc_gen2_inflated. */
+  uint64_t gen2_kept_bytes;
+  uint64_t gen2_exact_bytes;
+  int gen2_cycle_full;
   uint64_t gen2_factor;
   uint64_t gc_minor_count;
   uint64_t gc_gen1_count;

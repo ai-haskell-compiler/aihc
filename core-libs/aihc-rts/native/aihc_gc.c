@@ -85,6 +85,9 @@
 #define AIHC_CARD_GROUP_SHIFT 6
 #define AIHC_CARD_GROUP_CARDS (UINT64_C(1) << AIHC_CARD_GROUP_SHIFT)
 
+/* The least live gen2 bytes that aihc_gen2_inflated uses. */
+#define AIHC_EXACT_MINIMUM_BYTES (UINT64_C(64) << 20)
+
 typedef struct AihcSegment {
   struct AihcSegment *link;
   /* The gen2 cycle whose marks the mark bitmap holds. A segment with an
@@ -5354,8 +5357,9 @@ static void aihc_mark_copies(AihcCapability *capability,
    bounded by the nursery size. */
 static void aihc_cycle_start(AihcCapability *capability, uint64_t root_count,
                              AihcSlot *roots, const AihcSrt *srt) {
-  aihc_gen2_begin_marking(capability);
   AihcMachine *machine = capability->machine;
+  machine->gen2_cycle_full = 0;
+  aihc_gen2_begin_marking(capability);
   for (uint64_t index = 0; index < machine->capability_count; ++index) {
     AihcCapability *other = machine->capabilities[index];
     for (const AihcHeapBlock *block = other->gen1.first; block != NULL;
@@ -5632,6 +5636,10 @@ static void aihc_cycle_finish(AihcCapability *capability) {
   aihc_gen2_end_reuse(capability->machine);
   capability->machine->gen2_cycle_active = 0;
   capability->machine->gen2.bytes = capability->machine->gen2_marked_bytes;
+  capability->machine->gen2_kept_bytes = capability->machine->gen2.bytes;
+  if (capability->machine->gen2_cycle_full) {
+    capability->machine->gen2_exact_bytes = capability->machine->gen2.bytes;
+  }
   capability->machine->gc_marked_bytes +=
       capability->machine->gen2_marked_bytes;
   /* The factor is at most AIHC_GEN2_FACTOR_MAX, so the product fits when
@@ -5794,6 +5802,23 @@ void aihc_gc_record_peak(AihcCapability *capability) {
   }
 }
 
+/* Whether the last cycle kept more than two times the bytes that the last
+   full collection found live.
+
+   An incremental cycle also keeps garbage: all promotions of the cycle, and
+   all objects that a dead young object names at the snapshot. One dead cell
+   of a lazy list keeps the consumed part of the list after it. The next
+   limit is a multiple of the kept bytes, so this garbage makes the next
+   limit larger, and gen2 grows without limit. Thus the next collection is a
+   full one. It finds the exact live bytes, so a program whose live data
+   grows has one such pause for each doubling of the data. */
+static int aihc_gen2_inflated(const AihcMachine *machine) {
+  uint64_t exact = machine->gen2_exact_bytes < AIHC_EXACT_MINIMUM_BYTES
+                       ? AIHC_EXACT_MINIMUM_BYTES
+                       : machine->gen2_exact_bytes;
+  return machine->gen2_kept_bytes / 2 > exact;
+}
+
 /* The oldest generation the next collection copies. Gen1 goes when its
    survivors have stayed for the -B count of collections, gen2 when it has
    grown past its limit, and everything when the -M limit is near. The size
@@ -5833,7 +5858,7 @@ static unsigned aihc_choose_generation(const AihcCapability *capability,
       __atomic_fetch_add(&capability->machine->gc_gen2_limit_count, 1,
                          __ATOMIC_RELAXED);
     }
-    generation = 1;
+    generation = aihc_gen2_inflated(capability->machine) ? 2 : 1;
   }
   if (capability->machine->gen2_cycle_active) {
     /* A cycle that has not finished when gen2 has doubled since its
@@ -6241,6 +6266,7 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
     }
   }
   if (collected == 2) {
+    machine->gen2_cycle_full = 1;
     aihc_gen2_begin_marking(capability);
   }
 
@@ -7622,6 +7648,8 @@ void aihc_heap_reset(AihcCapability *capability, size_t nursery_bytes) {
   aihc_address_set_clear(&aihc_cycle_statics);
   aihc_clear_srt_stamps();
   aihc_srt_worklist.count = 0;
+  capability->machine->gen2_kept_bytes = 0;
+  capability->machine->gen2_exact_bytes = 0;
   capability->machine->gen2_cycle_active = 0;
   capability->machine->gen2_marked_bytes = 0;
   capability->machine->mark_debt = 0;
