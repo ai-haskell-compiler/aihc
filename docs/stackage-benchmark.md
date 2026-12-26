@@ -44,6 +44,7 @@ Each package can use 8 GB of memory, thus use a lower number on a machine with l
 A package waits if a different package can compile one of its dependencies.
 If the patches that aihc has for a package change, step 4 runs again for that package.
 A change to the patches of a dependency does not start step 4 again.
+Step 4 deletes the build output of a package when the package is complete.
 To flatten a package again, delete its directory in `flat` in the state directory.
 If you stop the command, the next run continues.
 If you stop it while it writes the text of the corpus, a measured run needs a new preparation first.
