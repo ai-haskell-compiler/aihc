@@ -1477,7 +1477,24 @@ closeGraph context (ClosingVertices numbers graphNumbers indexed) projections = 
     -- signature: the same constructor and connected parts, or connected
     -- functions and arguments. Thus a round groups the vertices by their
     -- signatures, and tests only the pairs in a group. A vertex with a
-    -- part that has no number can pass the test with any vertex.
+    -- part that has no number is not in all its groups. See 'wildPairs'.
+    keyed = IntMap.toList indexed
+    -- The vertices with a part that has no number, each with the vertices
+    -- that can pass the test with it: the same constructor with the same
+    -- number of parts, or two applications. Such a vertex is mostly a
+    -- constructor with only kind arguments, as @'[] \@Type@. A test of this
+    -- vertex with each vertex was the largest cost of the closure for the
+    -- instances of @generics-sop@.
+    wildPairs =
+      [ (index, IntSet.toAscList (IntSet.union sameHead applications))
+      | (index, (_, _, constructor, application')) <- keyed,
+        maybe False (elem Nothing . snd) constructor || maybe False (\(function, argument) -> isNothing function || isNothing argument) application',
+        let sameHead = maybe IntSet.empty (\part -> Map.findWithDefault IntSet.empty (constructorHead part) byHead) constructor
+            applications = if isNothing application' then IntSet.empty else allApplications
+      ]
+    constructorHead (constructor, parts) = (fmap tyConKey constructor, length parts)
+    byHead = Map.fromListWith IntSet.union [(constructorHead part, IntSet.singleton index) | (index, (_, _, Just part, _)) <- keyed]
+    allApplications = IntSet.fromList [index | (index, (_, _, _, Just _)) <- keyed]
     pairsOf rootId =
       let partIds = traverse (fmap rootId)
           constructorKey (_, _, constructorPart', _) = case constructorPart' of
@@ -1486,8 +1503,6 @@ closeGraph context (ClosingVertices numbers graphNumbers indexed) projections = 
           applicationKey (_, _, _, application') = case application' of
             Just (function, argument) -> Just ((,) <$> fmap rootId function <*> fmap rootId argument)
             Nothing -> Nothing
-          keyed = IntMap.toList indexed
-          wild = [index | (index, vertex) <- keyed, constructorKey vertex == Just Nothing || applicationKey vertex == Just Nothing]
           groups key = Map.elems (Map.fromListWith (<>) [(found, [index]) | (index, vertex) <- keyed, Just (Just found) <- [key vertex]])
           -- A pair of two vertices with one root is known to be connected.
           -- Thus a group is split into buckets by root, and only pairs of
@@ -1512,11 +1527,10 @@ closeGraph context (ClosingVertices numbers graphNumbers indexed) projections = 
               ]
             _ -> []
           grouped = concatMap (bucketLinks . byRoot) (groups constructorKey <> groups applicationKey)
-          allByRoot = Map.fromListWith (flip (<>)) [(rootId index, [index]) | index <- IntMap.keys indexed]
           withWild =
             [ [(a, b) | b <- bucket]
-            | a <- wild,
-              (root, bucket) <- Map.toList allByRoot,
+            | (a, others) <- wildPairs,
+              (root, bucket) <- Map.toList (Map.fromListWith (flip (<>)) [(rootId index, [index]) | index <- others]),
               root /= rootId a
             ]
           candidate (a, b) =
