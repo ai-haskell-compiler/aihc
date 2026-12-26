@@ -31,6 +31,8 @@ import Data.List (isPrefixOf, sort, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe)
 import Data.Monoid (Sum (..))
+import Data.MonoidMap (MonoidMap)
+import Data.MonoidMap qualified as MonoidMap
 import Data.Text qualified as T
 import Data.Word (Word32)
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory, makeAbsolute)
@@ -76,7 +78,7 @@ data Summary = Summary
     alternativesTotal :: !(Sum Int),
     -- | For each kind of Boolean test: the tests with both results, with
     -- only 'True', with only 'False', and with no evaluation.
-    booleans :: !(Map.Map CondBox (Sum Int, Sum Int, Sum Int, Sum Int))
+    booleans :: !(MonoidMap CondBox (Sum Int, Sum Int, Sum Int, Sum Int))
   }
   deriving (Eq, Show)
 
@@ -91,11 +93,11 @@ instance Semigroup Summary where
         localTotal = localTotal left + localTotal right,
         alternativesUsed = alternativesUsed left + alternativesUsed right,
         alternativesTotal = alternativesTotal left + alternativesTotal right,
-        booleans = Map.unionWith (<>) (booleans left) (booleans right)
+        booleans = MonoidMap.unionWith (<>) (booleans left) (booleans right)
       }
 
 instance Monoid Summary where
-  mempty = Summary 0 0 0 0 0 0 0 0 Map.empty
+  mempty = Summary 0 0 0 0 0 0 0 0 MonoidMap.empty
 
 -- | Run a @coverage@ command.
 runCoverage :: CoverageOptions -> IO ()
@@ -167,7 +169,7 @@ summarize module' =
       localTotal = Sum (length [() | (CoverageBox {boxLabel = LocalBox _}, _) <- entries]),
       alternativesUsed = used [() | (CoverageBox {boxLabel = ExpBox True}, count) <- entries, count > 0],
       alternativesTotal = Sum (length [() | (CoverageBox {boxLabel = ExpBox True}, _) <- entries]),
-      booleans = Map.fromListWith (<>) [(kind, classify result) | ((kind, _), result) <- Map.toList tests]
+      booleans = MonoidMap.fromListWith (<>) [(kind, classify result) | ((kind, _), result) <- Map.toList tests]
     }
   where
     entries = coverageEntries module'
@@ -196,7 +198,7 @@ renderSummary summary =
       ]
         <> [ "     " <> line both (both + onlyTrue + onlyFalse + none) name <> details onlyTrue onlyFalse none
            | (kind, name) <- [(GuardBinBox, "guards"), (CondBinBox, "'if' conditions"), (QualBinBox, "qualifiers")],
-             let (both, onlyTrue, onlyFalse, none) = Map.findWithDefault mempty kind (booleans summary)
+             let (both, onlyTrue, onlyFalse, none) = MonoidMap.get kind (booleans summary)
            ]
         <> [ line (alternativesUsed summary) (alternativesTotal summary) "alternatives used",
              line (localUsed summary) (localTotal summary) "local declarations used",
