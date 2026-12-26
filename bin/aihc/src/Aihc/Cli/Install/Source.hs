@@ -478,7 +478,7 @@ sourceModuleUnitsWithReexports ownName reexports parsedSources = withBelow (zipW
     sources = attachImportedBoots parsedSources
     node source = (source, sourceName source, moduleDependencies source)
     moduleDependencies source =
-      nub (filter (/= sourceName source) wiredTypeModules <> map (\name -> Map.findWithDefault name name reexports) (sourceLocalDependencyNames ownName source))
+      filter (/= sourceName source) wiredTypeModules <> map (\name -> Map.findWithDefault name name reexports) (sourceLocalDependencyNames ownName source)
     flatten (AcyclicSCC value) = [value]
     flatten (CyclicSCC values) = values
     components = map (sortOn sourceName . flatten) (stronglyConnComp (map node sources))
@@ -518,14 +518,15 @@ sourceModuleUnitsWithReexports ownName reexports parsedSources = withBelow (zipW
 
 -- | The components in dependency order. Of the components that are ready,
 -- the one with the smallest label comes first. Each component waits for a
--- number of components, and it is ready when that number is zero.
+-- number of components, and it is ready when that number is zero. The list
+-- of the dependencies of a component names each of them one time.
 canonicalTopologicalOrder :: [[SourceModule]] -> Map.Map Int [Int] -> ([SourceModule] -> Text) -> [Int]
 canonicalTopologicalOrder components dependencies label = go initialWaits initialReady 0 []
   where
     componentCount = length components
     labels = IntMap.fromDistinctAscList (zip [0 ..] (map label components))
     entry index = (labels IntMap.! index, index)
-    edges = [(index, nub (Map.findWithDefault [] index dependencies)) | index <- [0 .. componentCount - 1]]
+    edges = [(index, Map.findWithDefault [] index dependencies) | index <- [0 .. componentCount - 1]]
     initialWaits = IntMap.fromDistinctAscList [(index, length below) | (index, below) <- edges]
     dependents = IntMap.fromListWith (<>) [(below, [index]) | (index, belows) <- edges, below <- belows]
     initialReady = Set.fromList [entry index | (index, []) <- edges]

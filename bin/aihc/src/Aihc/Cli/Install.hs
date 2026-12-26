@@ -264,6 +264,7 @@ import Aihc.Resolve
 import Aihc.Tc (TcDiagnostic (..), TcSeverity (..), emptyTcInterface)
 import Aihc.Th.Quote (moduleHasQuote, quoteImports, quoteLibraryModules)
 import Aihc.Th.Splices (PackageFile (..), SpliceRequest (..), moduleHasTypedSplice, moduleSplices)
+import Aihc.Util.Parallel (parallelMapIO)
 import Aihc.Wasm.Lir qualified as Wasm
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (async, wait)
@@ -271,7 +272,7 @@ import Control.Concurrent.MVar (modifyMVar, newMVar, readMVar)
 import Control.Concurrent.STM (TMVar, atomically, modifyTVar', newEmptyTMVarIO, newTVarIO, putTMVar, readTMVar, readTVar, takeTMVar, tryReadTMVar, tryTakeTMVar, writeTVar)
 import Control.DeepSeq (force)
 import Control.Exception (ErrorCall (..), Handler (..), SomeAsyncException, SomeException, catches, evaluate, finally, fromException, throwIO, try)
-import Control.Monad (filterM, forM, forM_, unless, void, when, zipWithM)
+import Control.Monad (forM, forM_, unless, void, when, zipWithM)
 import Data.ByteString.Char8 qualified as BS8
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntSet qualified as IntSet
@@ -2370,7 +2371,7 @@ finishPackageBuild digests config build compiled = do
         then pure Nothing
         else do
           canonicalRoot <- canonicalizePath storePath
-          members <- forM moduleObjects $ \object -> do
+          members <- flip parallelMapIO moduleObjects $ \object -> do
             let member = makeRelative storePath object
             digest <- knownFileDigest digests (canonicalRoot </> member)
             pure (T.pack member, digest)
@@ -2447,10 +2448,13 @@ moduleObjectPaths :: Bool -> FilePath -> NativeTarget -> [Text] -> IO [FilePath]
 moduleObjectPaths withModuleObjects root target names = do
   capiObjects <- capiWrapperObjects root
   foreignObjects <- spliceForeignObjects root
-  moduleObjects <- filterM (fmap (> 0) . getFileSize) [outputObjectPath (paths name) | withModuleObjects, name <- names]
+  moduleObjects <- catMaybes <$> parallelMapIO existing [outputObjectPath (paths name) | withModuleObjects, name <- names]
   pure (sortOn id (moduleObjects <> capiObjects <> foreignObjects))
   where
     paths = moduleOutputPaths root target
+    existing object = do
+      size <- getFileSize object
+      pure (if size > 0 then Just object else Nothing)
 
 -- | Add the parse tasks and the partition task of a module build.
 addModuleBuild :: TaskGraph -> InstallShared -> ModuleBuild -> IO ()
@@ -2528,7 +2532,10 @@ addUnlistedModules shared build dependencies listed =
       files <- catMaybes <$> mapM (moduleBuildFindModule build) wanted
       added <- mapM (parseBuildFile shared build) files
       let known' = known <> Set.fromList wanted <> Set.fromList (map sourceModuleName added)
-      (moreSources, moreFiles) <- go known' (pending <> added)
+          -- Most modules add nothing. An append for each module would make
+          -- the walk quadratic.
+          pending' = if null added then pending else pending <> added
+      (moreSources, moreFiles) <- go known' pending'
       pure (added <> moreSources, files <> moreFiles)
 
 -- | The request that runs the splices of a module, when the build runs
@@ -2907,7 +2914,10 @@ partitionParsedModules graph shared build dependencies parsed = do
             taskCost = 0,
             taskAction = endTask (inItem (finishModules build runtimes parsed >>= moduleBuildFinished build))
           }
-  addTasks graph (concatMap unitTasks runtimes <> [finishTask])
+  -- To find the units that a unit imports is most of the work, and it does
+  -- not depend on the other units.
+  tasks <- parallelMapIO (\runtime -> let own = unitTasks runtime in own <$ mapM_ evaluate own) runtimes
+  addTasks graph (concat tasks <> [finishTask])
   moduleBuildPartitioned build (Map.fromList [(sourceName source, runtime) | runtime <- runtimes, source <- sourceUnitSources (runtimeUnit runtime)])
 
 -- | Put the name of a package or component in front of the message of an

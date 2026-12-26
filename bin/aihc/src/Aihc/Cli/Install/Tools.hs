@@ -159,7 +159,7 @@ capiWrapperObjects root = do
 -- keep one: its directory must be the same in each place.
 compileCapiWrappers :: ModuleCompileConfig -> CapiStubOptions -> Bool -> FilePath -> [Text] -> IO Bool
 compileCapiWrappers config options keepStamp root names = do
-  sources <- fmap catMaybes . forM (sortOn id names) $ \name -> do
+  sources <- fmap catMaybes . flip parallelMapIO (sortOn id names) $ \name -> do
     let path = outputCapiSourcePath (moduleOutputPaths root target name)
     exists <- doesFileExist path
     if exists then Just . (,) name <$> BS.readFile path else pure Nothing

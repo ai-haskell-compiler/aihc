@@ -213,7 +213,7 @@ addTasks graph tasks = do
   let added = Map.fromList [(taskId task, task) | task <- tasks]
       duplicateCount = length tasks - Map.size added
       duplicates = Map.keysSet (Map.intersection known added)
-      missingIds = Set.unions (map taskDependencies tasks) Set.\\ (Map.keysSet known <> Map.keysSet added)
+      missingIds = Set.fromList [identifier | task <- tasks, identifier <- Set.toList (taskDependencies task), Map.notMember identifier added, Map.notMember identifier known]
   when (duplicateCount /= 0 || not (Set.null duplicates)) $
     ioError (userError "Task graph has duplicate task identifiers")
   unless (Set.null missingIds) $
