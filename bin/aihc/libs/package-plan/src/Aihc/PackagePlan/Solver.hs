@@ -918,10 +918,8 @@ resolveConflict config conflictId = do
             Just causeId | previousLevel == asgLevel satisfier -> do
               cause <- lookupIncompat causeId
               let others =
-                    MonoidMap.unionWith
-                      (<>)
-                      (MonoidMap.nullify var (incTerms inc))
-                      (MonoidMap.nullify var (incTerms cause))
+                    MonoidMap.nullify var (incTerms inc)
+                      <> MonoidMap.nullify var (incTerms cause)
                   terms = if isEmptyTerm difference then others else MonoidMap.set var (negateTerm difference) others
               newId <- store (Incompat (dropRoot terms) (KindDerived incId causeId))
               go True newId
