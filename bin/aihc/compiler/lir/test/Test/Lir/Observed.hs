@@ -47,6 +47,7 @@ lowerObservedProgram target gcStress entryName gcProgram = do
     lowerUnitItems env
     continuationInfoItems (ContinuationSpec threadDoneInfo threadDoneTarget [] [Ptr] ContinuationFrameStop)
     threadDoneContinuation threadDoneTarget
+    indirectEntryItems
     continuationInfoItems (ContinuationSpec snapshotInfo snapshotTarget [] resultTypes ContinuationFrameStop)
     snapshotContinuation resultTypes
     observedMain

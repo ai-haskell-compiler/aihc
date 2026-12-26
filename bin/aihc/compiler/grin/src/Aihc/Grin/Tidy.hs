@@ -77,6 +77,7 @@ tidyExpr expression =
     GrinStoreRecUnchecked bindings body -> tidyStoreRec GrinStoreRecUnchecked bindings body
     GrinUpdate pointer value -> GrinUpdate <$> useValue pointer <*> useValue value
     GrinUpdateBlackhole pointer value -> GrinUpdateBlackhole <$> useValue pointer <*> useValue value
+    GrinCpsUpdate name place node -> GrinCpsUpdate name <$> useValues place <*> useNode node
     GrinEval update runtimeRep value -> GrinEval update runtimeRep <$> useValue value
     GrinCpsEval update runtimeRep value continuation ->
       GrinCpsEval update runtimeRep <$> useValue value <*> useValue continuation

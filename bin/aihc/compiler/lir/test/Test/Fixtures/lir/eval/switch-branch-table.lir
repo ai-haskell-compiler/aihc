@@ -1,0 +1,150 @@
+; expect: 576540
+; A switch with 40 dense cases uses a branch table of five-byte jumps on AMD64.
+; The loop goes to each slot, and to the default on the two sides of the table.
+; The blocks are in the opposite order, so the last slots have near targets, and
+; a short jump in these slots would move the other slots.
+; The result is the sum of the squares of the case values.
+func @select(%value: i64) -> i64 {
+entry:
+  switch i64 %value {
+    100 -> case0
+    101 -> case1
+    102 -> case2
+    103 -> case3
+    104 -> case4
+    105 -> case5
+    106 -> case6
+    107 -> case7
+    108 -> case8
+    109 -> case9
+    110 -> case10
+    111 -> case11
+    112 -> case12
+    113 -> case13
+    114 -> case14
+    115 -> case15
+    116 -> case16
+    117 -> case17
+    118 -> case18
+    119 -> case19
+    120 -> case20
+    121 -> case21
+    122 -> case22
+    123 -> case23
+    124 -> case24
+    125 -> case25
+    126 -> case26
+    127 -> case27
+    128 -> case28
+    129 -> case29
+    130 -> case30
+    131 -> case31
+    132 -> case32
+    133 -> case33
+    134 -> case34
+    135 -> case35
+    136 -> case36
+    137 -> case37
+    138 -> case38
+    139 -> case39
+    default -> other
+  }
+case39:
+  return 139
+case38:
+  return 138
+case37:
+  return 137
+case36:
+  return 136
+case35:
+  return 135
+case34:
+  return 134
+case33:
+  return 133
+case32:
+  return 132
+case31:
+  return 131
+case30:
+  return 130
+case29:
+  return 129
+case28:
+  return 128
+case27:
+  return 127
+case26:
+  return 126
+case25:
+  return 125
+case24:
+  return 124
+case23:
+  return 123
+case22:
+  return 122
+case21:
+  return 121
+case20:
+  return 120
+case19:
+  return 119
+case18:
+  return 118
+case17:
+  return 117
+case16:
+  return 116
+case15:
+  return 115
+case14:
+  return 114
+case13:
+  return 113
+case12:
+  return 112
+case11:
+  return 111
+case10:
+  return 110
+case9:
+  return 109
+case8:
+  return 108
+case7:
+  return 107
+case6:
+  return 106
+case5:
+  return 105
+case4:
+  return 104
+case3:
+  return 103
+case2:
+  return 102
+case1:
+  return 101
+case0:
+  return 100
+other:
+  return 0
+}
+
+func @main() -> i64 {
+entry:
+  jump loop(0, 0)
+loop(%value: i64, %sum: i64):
+  %done = eq i64 %value, 200
+  br %done, finish(%sum), body
+body:
+  %selected = call @select(%value)
+  %product = mul i64 %selected, %value
+  %next = add i64 %sum, %product
+  %following = add i64 %value, 1
+  jump loop(%following, %next)
+finish(%total: i64):
+  return %total
+}

@@ -1,0 +1,83 @@
+program: |
+  constructor I# [IntRep]
+  constructor R [BoxedRep Lifted, BoxedRep Lifted]
+
+  pub global entry = (F$entry)
+
+  $delayed -> BoxedRep Lifted =
+    store (CI# (2 :: IntRep))
+
+  $last (r :: BoxedRep Lifted) (y :: BoxedRep Lifted) -> BoxedRep Lifted =
+    apply @(BoxedRep Lifted) (r :: BoxedRep Lifted) (y :: BoxedRep Lifted)
+
+  $second (r :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case (r :: BoxedRep Lifted) as scrutinee :: BoxedRep Lifted of
+      data R (_x :: BoxedRep Lifted) (y :: BoxedRep Lifted) ->
+        eval @(BoxedRep Lifted) (y :: BoxedRep Lifted)
+
+  $entry -> BoxedRep Lifted =
+    one :: BoxedRep Lifted <-
+      store (CI# (1 :: IntRep))
+    lazy :: BoxedRep Lifted <-
+      store (F$delayed)
+    empty :: BoxedRep Lifted <-
+      store (CR/2)
+    short :: BoxedRep Lifted <-
+      apply @(BoxedRep Lifted) (empty :: BoxedRep Lifted) ()
+    _short :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $last (short :: BoxedRep Lifted) (one :: BoxedRep Lifted)
+    long :: BoxedRep Lifted <-
+      apply @(BoxedRep Lifted) (empty :: BoxedRep Lifted) (one :: BoxedRep Lifted)
+    full :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $last (long :: BoxedRep Lifted) (lazy :: BoxedRep Lifted)
+    _known :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $second (full :: BoxedRep Lifted)
+    value :: BoxedRep Lifted <-
+      store (CR (one :: BoxedRep Lifted) (one :: BoxedRep Lifted))
+    call @(BoxedRep Lifted) $second (value :: BoxedRep Lifted)
+expected: |-
+  constructor I# [IntRep]
+
+  constructor R [BoxedRep Lifted, BoxedRep Lifted]
+
+  pub global entry = (F$entry)
+
+  $delayed -> BoxedRep Lifted =
+    store (CI# (2 :: IntRep))
+
+  $last (r :: BoxedRep Lifted) (y :: BoxedRep Lifted) -> BoxedRep Lifted =
+    apply @(BoxedRep Lifted) (r :: BoxedRep Lifted) (y :: BoxedRep Lifted)
+
+  $second (r :: BoxedRep Lifted) -> BoxedRep Lifted =
+    _x :: BoxedRep Lifted, y :: BoxedRep Lifted <-
+      fetch (CR) (r :: BoxedRep Lifted)
+    eval-once @(BoxedRep Lifted) (y :: BoxedRep Lifted)
+
+  $entry -> BoxedRep Lifted =
+    one :: BoxedRep Lifted <-
+      store (CI# (1 :: IntRep))
+    lazy :: BoxedRep Lifted <-
+      store (F$delayed)
+    empty :: BoxedRep Lifted <-
+      store (CR/2)
+    short :: BoxedRep Lifted <-
+      apply @(BoxedRep Lifted) (empty :: BoxedRep Lifted) ()
+    _short :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $last (short :: BoxedRep Lifted) (one :: BoxedRep Lifted)
+    long :: BoxedRep Lifted <-
+      apply @(BoxedRep Lifted) (empty :: BoxedRep Lifted) (one :: BoxedRep Lifted)
+    full :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $last (long :: BoxedRep Lifted) (lazy :: BoxedRep Lifted)
+    _known :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $second (full :: BoxedRep Lifted)
+    value :: BoxedRep Lifted <-
+      store (CR (one :: BoxedRep Lifted) (one :: BoxedRep Lifted))
+    call @(BoxedRep Lifted) $second (value :: BoxedRep Lifted)
+rewrites:
+  dead-alternatives: 0
+  evals-of-values: 0
+  direct-calls: 0
+  single-entry-evals: 1
+  fetched-cases: 1
+status: pass
+reason: one apply site makes the same constructor from a partial application with a missing field and from one with all fields, and the last argument of each gets to its own field, so the eval of the second field stays

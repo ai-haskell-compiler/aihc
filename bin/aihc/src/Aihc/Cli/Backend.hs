@@ -9,6 +9,7 @@ module Aihc.Cli.Backend
     compileLirTo,
     compileLirObject,
     compileEntryObject,
+    compileEntryObjectFor,
     compileGrinTo,
     compileGrinToFor,
     lirModuleDefinesCode,
@@ -126,8 +127,12 @@ lirModuleDefinesCode lirModule = any definesCode (moduleItems lirModule)
 -- same, so it is generated rather than read from a source. With the
 -- cost-centre flag, the entry starts the cost-centre profiler. The entry also holds the default RTS options of the executable.
 compileEntryObject :: Bool -> Bool -> [Text] -> NativeTarget -> FilePath -> FilePath -> IO ()
-compileEntryObject lto profileCostCentres runtimeOptions target directory object = do
-  entryModule <- either (ioError . userError . ("Lir entry generation failed: " <>) . show) pure (Lower.lowerEntry (lowerTargetFor target) profileCostCentres runtimeOptions)
+compileEntryObject = compileEntryObjectFor Lower.IndirectEntries
+
+-- | 'compileEntryObject' for a program with the given entry calls.
+compileEntryObjectFor :: Lower.EntryCalls -> Bool -> Bool -> [Text] -> NativeTarget -> FilePath -> FilePath -> IO ()
+compileEntryObjectFor calls lto profileCostCentres runtimeOptions target directory object = do
+  entryModule <- either (ioError . userError . ("Lir entry generation failed: " <>) . show) pure (Lower.lowerEntryFor calls (lowerTargetFor target) profileCostCentres runtimeOptions)
   compileLirObject lto target (takeBaseName object) entryModule directory object
 
 -- | Compile GC-GRIN to the object at @path@, or to the source at

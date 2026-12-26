@@ -124,6 +124,7 @@ amd64BranchTargets statement =
   case statement of
     Amd64Code (AmdJmp (Amd64JumpLabel name)) -> Just ([name], False)
     Amd64Code (AmdJmp (Amd64JumpRegister _)) -> Just ([], False)
+    Amd64Code (AmdJmpSlot name) -> Just ([name], False)
     Amd64Code (AmdJe name) -> Just ([name], True)
     Amd64Code (AmdJne name) -> Just ([name], True)
     Amd64Code (AmdJcc _ name) -> Just ([name], True)
@@ -236,9 +237,8 @@ amd64Backend =
       nbCompareAndBranches = \ctx ty register value branches ->
         compareWith ctx ty False register (OperandLiteral (LitInt value))
           <> [amd64Instruction (switchJump op label) | (op, label) <- branches],
-      -- A jump on AMD64 is two or five bytes, so a table of jumps has no
-      -- fixed slot size.
-      nbBranchTable = Nothing,
+      nbTableJump = amd64Instruction . AmdJmpSlot,
+      nbBranchTable = Just branchTable,
       nbCReturnFloat = \convention resultTypes ->
         case (convention, resultTypes) of
           (CConvention, [F64]) -> [amd64Instruction (AmdMovqToXmm 0 RAX)]
@@ -419,6 +419,8 @@ instructionEffect instruction =
     AmdCall _ -> Forgets
     AmdCallRegister _ -> Forgets
     AmdJmp _ -> Forgets
+    AmdJmpSlot _ -> Forgets
+    AmdLeaLabel destination _ -> writes [destination]
     AmdJe _ -> Writes []
     AmdJne _ -> Writes []
     AmdJcc _ _ -> Writes []
@@ -766,6 +768,28 @@ floatFlags ctx op ty left right =
           Ne -> (ucomis a b, AmdNotEqual)
           _ -> (ucomis a b, AmdEqual)
    in (loads <> loads' <> order, flags)
+
+-- | The dispatch of a branch table of five-byte jumps. The unsigned compare
+-- also sends a value below the first slot to the no-match label. A small
+-- table is not faster than a binary search with predicted branches.
+branchTable :: Ctx Amd64Register -> Type -> Amd64Register -> Integer -> Int -> Name -> Name -> Maybe [Amd64Statement]
+branchTable ctx ty register low slots noMatch table
+  | low < 0 || low >= 2 ^ (30 :: Int) || slots < branchTableSlots || typeBits ty < 64 = Nothing
+  | otherwise =
+      Just
+        ( [amd64Instruction (AmdLea scratchLeft (Amd64MemoryAddress (Amd64Memory register (fromInteger (negate low)))))]
+            <> compareWith ctx ty False scratchLeft (OperandLiteral (LitInt (toInteger slots - 1)))
+            <> [ amd64Instruction (AmdJcc AmdAbove noMatch),
+                 amd64Instruction (AmdLea scratchLeft (Amd64MemoryAddress (Amd64IndexedMemory scratchLeft scratchLeft 2 0))),
+                 amd64Instruction (AmdLeaLabel scratchRight table),
+                 amd64Instruction (AmdAdd (Amd64RmRegister scratchLeft) (Amd64BinaryRegister scratchRight)),
+                 amd64Instruction (AmdJmp (Amd64JumpRegister scratchLeft))
+               ]
+        )
+
+-- | A branch table has this many slots or more.
+branchTableSlots :: Int
+branchTableSlots = 32
 
 -- | The jump of one branch of a switch test. See 'nbCompareAndBranches'.
 switchJump :: CompareOp -> Name -> Amd64Instruction

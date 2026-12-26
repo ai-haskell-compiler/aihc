@@ -359,6 +359,12 @@ words. The other fields start at offset four words plus `0`, `2`, `3`, `4`,
 every target. The table is 40 bytes on a 64-bit target and 24 bytes on
 wasm32.
 
+In a whole-program build with enumerated eval and apply, `backend_entry` of a
+thunk and of a closure is a number and not an address. A dispatch function
+selects its alternative with this number. The table of a continuation frame
+keeps its code address. See the section about enumerated eval and apply in
+[cps-grin.md](cps-grin.md).
+
 A partial constructor, and a closure that takes two or more argument groups,
 have one more `ptr` field, `next`, at offset four words plus `8`
 (`@AIHC_INFO_NEXT_OFFSET`). No other table has this field, so read it only for
@@ -969,7 +975,8 @@ The lowering keeps the control model of CPS-GRIN:
   not compare the chunk of the frame with the stack limit. When the object
   is a thunk that no thread claimed, and the update frame fits in the chunk,
   the helper pushes the update frame and enters the thunk. Each other case
-  goes to `aihc_lir_eval_slow`. When `%hp` is above the heap limit, a value
+  goes to `aihc_lir_eval_slow`. A program that enumerates its thunks calls
+  only `aihc_lir_eval_slow`. When `%hp` is above the heap limit, a value
   and a thunk also go there, so each path is a safepoint.
 - A continue helper enters a frame: the frame becomes `%sp`. That pops the
   frame and every frame above it. When the end of the chunk of the frame

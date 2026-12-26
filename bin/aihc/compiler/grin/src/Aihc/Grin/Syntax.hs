@@ -28,6 +28,7 @@ module Aihc.Grin.Syntax
     FunctionName (..),
     GrinVar (..),
     GrinExpr (..),
+    grinUpdateFrameFunction,
     GrinEvalUpdate (..),
     forwardedResultUses,
     GrinValue (..),
@@ -60,6 +61,7 @@ module Aihc.Grin.Syntax
     grinExprFunctionNames,
     grinNodeFunctionNames,
     grinExprNodes,
+    mapExprNodes,
     grinExprConstructorTags,
     grinNodeConstructorTags,
     grinValueRuntimeRep,
@@ -417,6 +419,13 @@ data GrinExpr
     -- from an ordinary explicit heap update so the runtime can enforce the
     -- thunk-update protocol.
     GrinUpdateBlackhole !GrinValue !GrinValue
+  | -- | CPS-only return of a new node from a thunk that updates itself. The
+    -- function is the entry of the thunk. The values give the place of the
+    -- thunk: one value is the update frame, and two values are the thunk
+    -- and the continuation of its evaluation. The node replaces the thunk
+    -- when the thunk is young and no thread claimed it. Otherwise the
+    -- result is a new object, and the runtime updates the thunk.
+    GrinCpsUpdate !FunctionName ![GrinValue] !GrinNode
   | -- | Terminate CPS execution with the supplied observable result values.
     GrinHalt ![GrinValue]
   | -- | Terminate the process with an already-unboxed machine status.
@@ -440,6 +449,11 @@ data GrinExpr
 grinApplyGroupLimit :: Int
 grinApplyGroupLimit = 6
 
+-- | The name that a node of an update frame has in place of a continuation
+-- function. The runtime has the code and the info table of the frame.
+grinUpdateFrameFunction :: FunctionName
+grinUpdateFrameFunction = FunctionName "$update_frame"
+
 -- | What an evaluation does with a thunk that it enters.
 data GrinEvalUpdate
   = -- | Write the result of the thunk back into the thunk, so that each
@@ -449,6 +463,10 @@ data GrinEvalUpdate
     -- no other evaluation can get to the same thunk. The heap points-to
     -- analysis finds these evaluations.
     EvalSingleEntry
+  | -- | Enter the thunk through the named function, which has one
+    -- alternative for each thunk that the evaluation can get. The thunk
+    -- writes its result into itself. See 'Aihc.Grin.Enumerate'.
+    EvalEnter !FunctionName
   deriving (Eq, Ord, Show, Read)
 
 -- | Atomic operands in the strict language.
@@ -503,6 +521,11 @@ isMatchFailure expression =
 -- a module that matches an imported constructor gets it from its imports.
 data GrinAltCon
   = GrinDataAlt !Text !Int
+  | -- | A function closure or a thunk with this tag. The binders are the
+    -- fields that the object holds. A thunk that an evaluation claimed does
+    -- not match. The case does not evaluate its scrutinee, so it must have
+    -- a default alternative for each other object.
+    GrinTagAlt !GrinNodeTag
   | GrinLitAlt !GrinLiteral
   | GrinDefaultAlt
   deriving (Eq, Show, Read)
@@ -585,6 +608,7 @@ exprTagNames expression =
     GrinBind _ valueExpression body -> exprTagNames valueExpression <> exprTagNames body
     GrinStore node -> nodeTagNames node
     GrinStoreUnchecked node -> nodeTagNames node
+    GrinCpsUpdate _ _ node -> nodeTagNames node
     GrinFetch tag _ -> nodeTagNames (GrinNode tag [])
     GrinStoreRec bindings body -> concatMap (nodeTagNames . snd) bindings <> exprTagNames body
     GrinStoreRecUnchecked bindings body -> concatMap (nodeTagNames . snd) bindings <> exprTagNames body
@@ -636,6 +660,7 @@ grinProgramLiterals program =
         GrinContinue continuation values -> valueLiterals continuation <> concatMap valueLiterals values
         GrinCpsRaise exception continuation -> valueLiterals exception <> valueLiterals continuation
         GrinUpdateBlackhole pointer value -> valueLiterals pointer <> valueLiterals value
+        GrinCpsUpdate _ place node -> concatMap valueLiterals place <> nodeLiterals node
         GrinHalt values -> concatMap valueLiterals values
         GrinExit status -> valueLiterals status
         GrinIfWhnf value ready slow -> valueLiterals value <> exprLiterals ready <> exprLiterals slow
@@ -690,6 +715,7 @@ grinExprGlobalReferences = exprReferences
         GrinContinue continuation values -> valueReferences continuation <> valuesReferences values
         GrinCpsRaise exception continuation -> valueReferences exception <> valueReferences continuation
         GrinUpdateBlackhole pointer value -> valueReferences pointer <> valueReferences value
+        GrinCpsUpdate _ place node -> valuesReferences place <> nodeReferences node
         GrinHalt values -> valuesReferences values
         GrinExit status -> valueReferences status
         GrinIfWhnf value ready slow -> valueReferences value <> exprReferences ready <> exprReferences slow
@@ -722,15 +748,31 @@ grinExprFunctionNames = exprNames
     exprNames expression =
       case expression of
         GrinCall _ name _ -> [name]
+        GrinEval (EvalEnter name) _ _ -> [name]
+        GrinCpsEval (EvalEnter name) _ _ _ -> [name]
         GrinBind _ valueExpression body -> exprNames valueExpression <> exprNames body
         GrinStore node -> grinNodeFunctionNames node
         GrinFetch tag _ -> grinNodeFunctionNames (GrinNode tag [])
         GrinStoreUnchecked node -> grinNodeFunctionNames node
+        GrinCpsUpdate name _ node -> name : grinNodeFunctionNames node
         GrinStoreRec bindings body -> concatMap (grinNodeFunctionNames . snd) bindings <> exprNames body
         GrinStoreRecUnchecked bindings body -> concatMap (grinNodeFunctionNames . snd) bindings <> exprNames body
         GrinIfWhnf _ ready slow -> exprNames ready <> exprNames slow
         GrinCase _ _ alternatives -> concatMap (exprNames . grinAltRhs) alternatives
         _ -> []
+
+-- | Rewrite each node that an expression builds.
+mapExprNodes :: (GrinNode -> GrinNode) -> GrinExpr -> GrinExpr
+mapExprNodes rewrite = go
+  where
+    go expression =
+      case expression of
+        GrinBind vars value body -> GrinBind vars (go value) (go body)
+        GrinStore node -> GrinStore (rewrite node)
+        GrinStoreRec bindings body -> GrinStoreRec [(var, rewrite node) | (var, node) <- bindings] (go body)
+        GrinIfWhnf value ready slow -> GrinIfWhnf value (go ready) (go slow)
+        GrinCase scrutinee binder alternatives -> GrinCase scrutinee binder [alternative {grinAltRhs = go (grinAltRhs alternative)} | alternative <- alternatives]
+        _ -> expression
 
 -- | The nodes one expression builds: the node of every store, and the
 -- nodes of every recursive group.
@@ -742,6 +784,7 @@ grinExprNodes = exprNodes
         GrinBind _ valueExpression body -> exprNodes valueExpression <> exprNodes body
         GrinStore node -> [node]
         GrinStoreUnchecked node -> [node]
+        GrinCpsUpdate _ _ node -> [node]
         GrinStoreRec bindings body -> map snd bindings <> exprNodes body
         GrinStoreRecUnchecked bindings body -> map snd bindings <> exprNodes body
         GrinIfWhnf _ ready slow -> exprNodes ready <> exprNodes slow

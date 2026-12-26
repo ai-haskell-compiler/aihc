@@ -221,6 +221,7 @@ data NativeBackend statement register error = NativeBackend
     -- that follows is one 'nbJump' for each slot, so a backend that has a
     -- table needs jumps of one fixed size. 'Nothing' when the backend has no
     -- table or cannot dispatch these slots.
+    nbTableJump :: Name -> statement,
     nbBranchTable :: !(Maybe (Ctx register -> Type -> register -> Integer -> Int -> Name -> Name -> Maybe [statement])),
     nbCReturnFloat :: CallingConvention -> [Type] -> [statement],
     -- | Select a logical operation with a constant rotated right operand.
@@ -1915,12 +1916,14 @@ switchChecks backend ctx ty register noMatch cases = do
       | length sorted >= switchTableThreshold,
         let high = fst (last sorted),
         high - low < toInteger (switchTableDensity * length sorted),
-        let slots = fromInteger (high - low + 1) -> do
+        let slots = fromInteger (high - low + 1),
+        -- A backend can refuse a table, and then no label gets a number.
+        isJust (dispatch ctx ty register low slots noMatch noMatch) -> do
           table <- freshLabel "switch_table"
           let targets = Map.fromList sorted
               slotLabel value = Map.findWithDefault noMatch value targets
           case dispatch ctx ty register low slots noMatch table of
-            Just lines' -> pure (lines' <> [nbLabel backend table] <> [nbJump backend (slotLabel value) | value <- [low .. high]])
+            Just lines' -> pure (lines' <> [nbLabel backend table] <> [nbTableJump backend (slotLabel value) | value <- [low .. high]])
             Nothing -> searchOrChain sorted
     _ -> searchOrChain sorted
   where

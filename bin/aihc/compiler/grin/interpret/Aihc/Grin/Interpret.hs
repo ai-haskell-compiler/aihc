@@ -526,6 +526,11 @@ evalScheduledExpr env expr continue =
       result <- updateValue pointerValue updatedValue
       continue [result]
     GrinUpdateBlackhole {} -> rejectCpsExpression
+    GrinCpsUpdate {} -> rejectCpsExpression
+    -- The function of an enumerated evaluation is a function of the CPS
+    -- program. The meaning of the evaluation is the same without it.
+    GrinEval (EvalEnter _) _ value ->
+      materializeValue env value >>= \runtimeValue -> forceScheduledValue runtimeValue (continue . (: []))
     GrinEval EvalUpdate _ value -> do
       runtimeValue <- materializeValue env value
       forceScheduledValue runtimeValue (continue . (: []))
@@ -3697,6 +3702,10 @@ matchAlt original inspected alt =
     (GrinLitAlt expected, RuntimeLit actual)
       | expected == actual -> Just Map.empty
     (GrinDataAlt expected _, RuntimeNode (GrinConstructor actual 0) fields)
+      | expected == actual,
+        length fields == length (grinAltBinders alt) ->
+          Just (Map.fromList (zip (grinAltBinders alt) fields))
+    (GrinTagAlt expected, RuntimeNode actual fields)
       | expected == actual,
         length fields == length (grinAltBinders alt) ->
           Just (Map.fromList (zip (grinAltBinders alt) fields))

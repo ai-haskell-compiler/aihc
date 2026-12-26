@@ -116,6 +116,61 @@ Thus nothing must evaluate that result again.
 An indirection or a blackhole goes to `aihc_lir_eval`.
 These objects do not occur when the proof is correct.
 
+### Enumerated eval and apply
+
+With `-O2`, `-Os`, or `--lto`, a program that uses pointer tags has no indirect call of a thunk or of a closure.
+The compiler has the whole program, thus it knows each thunk and each closure.
+This is the model of the original GRIN papers.
+
+`Aihc.Grin.Enumerate` changes the direct GRIN program:
+
+- `eval-enter NAME` is an evaluation with a function of its own.
+  The function has one `tag` alternative for each thunk that the evaluation can get.
+- An application is a call of a function with one `tag` alternative for each closure that the applied value can be.
+  The alternative calls the function of the closure, makes a larger closure, or calls and then applies the result.
+
+The points-to analysis gives the sets.
+A set with more than 12 tags uses the function for all tags of the program.
+Two sites with the same set use the same function.
+
+```text
+$apply f a = case f of
+  tag (CgetInt [[lifted]]) x -> call getInt x a
+  tag (Cplus [[lifted]]) x y -> call plus x y a
+  _ -> apply f [[a]]
+```
+
+The CPS transformation makes the functions of the evaluations, and one function for all thunks.
+The default alternative of such a function is for an object that is not one of its thunks.
+It returns the value of an evaluated thunk or of an indirection.
+Generated code does not call `aihc_lir_eval`.
+It calls `aihc_lir_eval_slow` only for these cases:
+
+- A different thread evaluates the thunk.
+- An exception interrupted the evaluation of the thunk.
+- The thread must stop at a safepoint.
+- The frame does not fit in the stack chunk.
+
+It also makes one function for each layout of the last argument group of a closure.
+The runtime calls these functions when it enters an object.
+
+Each thunk updates itself.
+Its entry takes the pointer of the thunk after its fields.
+Thus an update frame holds the pointer only when the evaluation of the body needs a frame.
+
+The info table of a thunk or a closure holds the number of its tag in place of its entry.
+A function with many alternatives selects one with a switch on that number.
+
+These indirect transfers stay:
+
+- The return to a continuation frame.
+- The start of a function again after a collection. See `HelperReplayEntry`.
+- The call of a foreign function pointer.
+- The branch table of a large switch, which stays in its function.
+
+A program without pointer tags or without the points-to analysis uses the entry in the info table.
+The entry unit of the executable then defines the functions that the runtime calls.
+
 ### Fetch
 
 `fetch (TAG) value` reads the fields of a node in weak-head normal form.

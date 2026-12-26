@@ -58,6 +58,8 @@
 -- the ANF normalizer that follows it folds them.
 module Aihc.Grin.Simplify
   ( simplifyGrinProgram,
+    renameBody,
+    freshGrinVar,
   )
 where
 

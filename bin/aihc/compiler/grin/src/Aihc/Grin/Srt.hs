@@ -300,21 +300,32 @@ functionDirectObjects untracedNames function =
 -- | Code references include calls and the entry functions of future objects.
 -- Existing objects carry their own tables. Future objects need an edge from
 -- the active function before an allocation can cause a collection.
+--
+-- An alternative for a closure or a thunk calls the function of the object.
+-- The object is an existing object, so the call needs no edge. Without this
+-- rule, a function that enters many closures would keep all static objects
+-- of all their functions alive.
 bodyReferences :: GrinExpr -> Set FunctionName
-bodyReferences expression =
+bodyReferences = referencesWithout Nothing
+
+referencesWithout :: Maybe FunctionName -> GrinExpr -> Set FunctionName
+referencesWithout entered expression =
   case expression of
-    GrinCall _ name _ -> Set.singleton name
-    GrinBind _ valueExpression body -> bodyReferences valueExpression <> bodyReferences body
-    GrinStoreRec bindings body -> foldMap (nodeReferences . snd) bindings <> bodyReferences body
-    GrinStoreRecUnchecked bindings body -> foldMap (nodeReferences . snd) bindings <> bodyReferences body
-    GrinIfWhnf _ ready slow -> bodyReferences ready <> bodyReferences slow
-    GrinCase _ _ alternatives -> foldMap (bodyReferences . grinAltRhs) alternatives
+    GrinCall _ name _
+      | Just name == entered -> Set.empty
+      | otherwise -> Set.singleton name
+    GrinBind _ valueExpression body -> referencesWithout entered valueExpression <> referencesWithout entered body
+    GrinStoreRec bindings body -> foldMap (nodeReferences . snd) bindings <> referencesWithout entered body
+    GrinStoreRecUnchecked bindings body -> foldMap (nodeReferences . snd) bindings <> referencesWithout entered body
+    GrinIfWhnf _ ready slow -> referencesWithout entered ready <> referencesWithout entered slow
+    GrinCase _ _ alternatives -> foldMap alternativeReferences alternatives
     GrinConstant {} -> Set.empty
     GrinStore node -> nodeReferences node
     GrinEnsureHeap {} -> Set.empty
     GrinAllocate {} -> Set.empty
     GrinSafepoint {} -> Set.empty
     GrinStoreUnchecked node -> nodeReferences node
+    GrinCpsUpdate _ _ node -> nodeReferences node
     GrinUpdate {} -> Set.empty
     GrinEval {} -> Set.empty
     GrinCpsEval {} -> Set.empty
@@ -332,11 +343,20 @@ bodyReferences expression =
     GrinThrow {} -> Set.empty
     GrinCatch {} -> Set.empty
     GrinForeignCallExpr {} -> Set.empty
+  where
+    alternativeReferences alternative =
+      let entered' = case grinAltCon alternative of
+            GrinTagAlt (GrinClosure name _) -> Just name
+            GrinTagAlt (GrinThunk name) -> Just name
+            _ -> entered
+       in referencesWithout entered' (grinAltRhs alternative)
 
 -- | Constructor nodes have no entry function.
 nodeReferences :: GrinNode -> Set FunctionName
 nodeReferences node =
   case grinNodeTag node of
     GrinThunk name -> Set.singleton name
-    GrinClosure name _ -> Set.singleton name
+    GrinClosure name _
+      | name == grinUpdateFrameFunction -> Set.empty
+      | otherwise -> Set.singleton name
     GrinConstructor {} -> Set.empty

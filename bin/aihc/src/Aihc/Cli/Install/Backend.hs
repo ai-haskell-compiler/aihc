@@ -15,7 +15,7 @@ module Aihc.Cli.Install.Backend
   )
 where
 
-import Aihc.Cli.Backend (compileGrinToFor)
+import Aihc.Cli.Backend (compileGrinToFor, lowerTargetFor)
 import Aihc.Cli.BuildStamp (bytesDigest, writeRecord)
 import Aihc.Cli.CapiStub (CapiStubOptions (..))
 import Aihc.Cli.InterfaceReach (interfaceDigests)
@@ -666,7 +666,7 @@ compileFcModules primPackage config probe verbose outputPaths moduleParts = fold
       when keepGrin $ do
         writeGrinFile (outputGrinPath paths) plainProgram
         verbose ("Write GRIN: " <> T.unpack name)
-      cpsProgram <- either (ioError . userError . ("CPS-GRIN generation failed: " <>) . show) pure (Grin.toCpsGrin plainProgram)
+      cpsProgram <- either (ioError . userError . ("CPS-GRIN generation failed: " <>) . show) pure (convertCps plainProgram)
       when keepGrin $ do
         writeGrinFile (outputCpsGrinPath paths) (Grin.cpsGrinProgram cpsProgram)
         verbose ("Write CPS-GRIN: " <> T.unpack name)
@@ -680,6 +680,16 @@ compileFcModules primPackage config probe verbose outputPaths moduleParts = fold
         writeGrinFile (outputGcGrinPath paths) (Grin.gcGrinProgram gcProgram)
         verbose ("Write GC-GRIN: " <> T.unpack name)
       pure (plainProgram, cpsProgram, gcProgram, pointsTo)
+
+    -- A thunk that updates itself needs the whole program and pointer tags.
+    convertCps program
+      | compileGrinPointsTo config && Lower.lowerPointerTags (lowerTargetFor target) =
+          -- The new entries have variables that the first analysis does not
+          -- know, thus the program with the entries gets its own analysis.
+          let (separate, entries) = Grin.separateThunkEntries program
+              (enumerated, dispatch) = Grin.enumerateEvalApply (Grin.analyzePointsTo separate) entries separate
+           in Grin.toCpsGrinWith (Grin.ThunkUpdates dispatch) enumerated
+      | otherwise = Grin.toCpsGrin program
 
     writeGrinFile path program = do
       createDirectoryIfMissing True (takeDirectory path)

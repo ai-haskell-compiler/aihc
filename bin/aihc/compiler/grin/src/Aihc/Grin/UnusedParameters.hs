@@ -157,6 +157,7 @@ expressionUses self parametersOf = go
         GrinSafepoint top values -> operands (maybe values (: values) top)
         GrinUpdate pointer value -> operands [pointer, value]
         GrinUpdateBlackhole pointer value -> operands [pointer, value]
+        GrinCpsUpdate _ place node -> operands place <> resultNodeUses node
         GrinEval _ _ value -> operands [value]
         GrinCpsEval _ _ value continuation -> operands [value, continuation]
         GrinFetch tag pointer -> operands [pointer] <> Uses (maybe [] parametersOf (tagFunction tag)) []
