@@ -29,6 +29,7 @@ import Data.Char (isDigit, isSpace)
 import Data.List (isPrefixOf, sort, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe)
+import Data.Monoid (Sum (..))
 import Data.Text qualified as T
 import Data.Word (Word32)
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory, makeAbsolute)
@@ -64,17 +65,17 @@ data ModuleCoverage = ModuleCoverage
 
 -- | The counts of a report, as @hpc report@ gives them.
 data Summary = Summary
-  { expressionsUsed :: !Int,
-    expressionsTotal :: !Int,
-    topLevelUsed :: !Int,
-    topLevelTotal :: !Int,
-    localUsed :: !Int,
-    localTotal :: !Int,
-    alternativesUsed :: !Int,
-    alternativesTotal :: !Int,
+  { expressionsUsed :: !(Sum Int),
+    expressionsTotal :: !(Sum Int),
+    topLevelUsed :: !(Sum Int),
+    topLevelTotal :: !(Sum Int),
+    localUsed :: !(Sum Int),
+    localTotal :: !(Sum Int),
+    alternativesUsed :: !(Sum Int),
+    alternativesTotal :: !(Sum Int),
     -- | For each kind of Boolean test: the tests with both results, with
     -- only 'True', with only 'False', and with no evaluation.
-    booleans :: !(Map.Map CondBox (Int, Int, Int, Int))
+    booleans :: !(Map.Map CondBox (Sum Int, Sum Int, Sum Int, Sum Int))
   }
   deriving (Eq, Show)
 
@@ -160,18 +161,18 @@ summarize :: ModuleCoverage -> Summary
 summarize module' =
   mempty
     { expressionsUsed = used [() | (CoverageBox {boxLabel = ExpBox _}, count) <- entries, count > 0],
-      expressionsTotal = length [() | (CoverageBox {boxLabel = ExpBox _}, _) <- entries],
+      expressionsTotal = Sum (length [() | (CoverageBox {boxLabel = ExpBox _}, _) <- entries]),
       topLevelUsed = used [() | (CoverageBox {boxLabel = TopLevelBox _}, count) <- entries, count > 0],
-      topLevelTotal = length [() | (CoverageBox {boxLabel = TopLevelBox _}, _) <- entries],
+      topLevelTotal = Sum (length [() | (CoverageBox {boxLabel = TopLevelBox _}, _) <- entries]),
       localUsed = used [() | (CoverageBox {boxLabel = LocalBox _}, count) <- entries, count > 0],
-      localTotal = length [() | (CoverageBox {boxLabel = LocalBox _}, _) <- entries],
+      localTotal = Sum (length [() | (CoverageBox {boxLabel = LocalBox _}, _) <- entries]),
       alternativesUsed = used [() | (CoverageBox {boxLabel = ExpBox True}, count) <- entries, count > 0],
-      alternativesTotal = length [() | (CoverageBox {boxLabel = ExpBox True}, _) <- entries],
+      alternativesTotal = Sum (length [() | (CoverageBox {boxLabel = ExpBox True}, _) <- entries]),
       booleans = Map.fromListWith add [(kind, classify result) | ((kind, _), result) <- Map.toList tests]
     }
   where
     entries = coverageEntries module'
-    used = length
+    used = Sum . length
     -- The two boxes of a test have the same span and kind.
     tests =
       Map.fromListWith
@@ -208,8 +209,8 @@ renderSummary summary =
     counts = Map.elems (booleans summary)
     bothTotal = sum [both | (both, _, _, _) <- counts]
     testTotal = sum [a + b + c + d | (a, b, c, d) <- counts]
-    line usedCount total name = printf "%3d%% %s (%d/%d)" (percent usedCount total) (name :: String) usedCount total
-    details onlyTrue onlyFalse none =
+    line (Sum usedCount) (Sum total) name = printf "%3d%% %s (%d/%d)" (percent usedCount total) (name :: String) usedCount total
+    details (Sum onlyTrue) (Sum onlyFalse) (Sum none) =
       concat
         ( [", " <> show onlyTrue <> " always True" | onlyTrue > 0]
             <> [", " <> show onlyFalse <> " always False" | onlyFalse > 0]
@@ -232,8 +233,8 @@ renderModuleTable modules =
           ]
     )
   where
-    cell :: Int -> Int -> String
-    cell usedCount total = printf "%3d%% %5d/%-5d" (percent usedCount total) usedCount total
+    cell :: Sum Int -> Sum Int -> String
+    cell (Sum usedCount) (Sum total) = printf "%3d%% %5d/%-5d" (percent usedCount total) usedCount total
 
 percent :: Int -> Int -> Int
 percent usedCount total
