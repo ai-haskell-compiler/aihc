@@ -32,10 +32,10 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 515
-- Packages that compile with aihc: 482
+- Packages that compile with aihc: 481
 - Packages that do not compile with GHC: 411
 - Packages whose test suites pass with aihc: 237
-- Packages whose test suites fail with aihc: 26
+- Packages whose test suites fail with aihc: 25
 - Packages whose test suites fail with GHC: 65
 
 ## Packages that compile with GHC
@@ -400,7 +400,7 @@ compile again the packages that failed with aihc, give the option
 | random | 1.3.1 | pass | pass |  |
 | ratel | 2.0.0.19 | pass | pass |  |
 | rattletrap | 14.1.4 | pass | ghc fail |  |
-| reactive-banana | 1.3.2.0 | pass | fail | Test suite unit: FAIL (exit code 1) |
+| reactive-banana | 1.3.2.0 | fail | - | In vault-0.3.2.0: FC lint failed after inline shrink [2] Data.Vault.Lazy: |
 | rebase | 1.23 | pass | none |  |
 | recursion-schemes | 5.2.3 | pass | pass |  |
 | recv | 0.1.3 | pass | pass |  |
