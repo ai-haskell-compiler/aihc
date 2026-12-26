@@ -672,7 +672,8 @@ hasStrictLiftedField env con fields =
   or
     [ isLiftedType env field
     | position <- strict,
-      field <- take 1 (drop position fields)
+      (index, field) <- zip [0 ..] fields,
+      index == position
     ]
   where
     strict = Map.findWithDefault [] con (teConStrictFields env)
