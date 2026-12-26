@@ -144,20 +144,25 @@ encodeTypeArtifactParts artifact =
 
 -- | Decode an artifact. The function finds an incomplete file and a file
 -- of a different format. It does not read the facts.
+--
+-- The result has the tables of each section, but not their entries. Thus
+-- the reader of the file makes the tables, and not the first threads that
+-- need a fact.
 decodeTypeArtifact :: BS.ByteString -> Either String TypeArtifact
 decodeTypeArtifact bytes
   | BS.take magicSize bytes /= artifactMagic = Left "the file does not have the format of this compiler"
   | BS.length bytes < sectionsStart || BS.length bytes /= sectionsStart + headerSize + interfaceSize = Left "the file is not complete"
   | otherwise =
       let array = sectionBytes bytes
-          header = openSection 2 array sectionsStart
-          artifact = readEntry header 0 getMain 0
+          !header = openSection 2 array sectionsStart
+          !artifact = readEntry header 0 getMain 0
           getMain = do
             name <- getText
             imports <- getList getOrigin
             boots <- getList getText
             siblings <- getList getText
             uniqueBase <- getInt
+            let !interface = readInterface uniqueBase array (sectionsStart + headerSize)
             pure
               TypeArtifact
                 { typeArtifactModuleName = name,
@@ -166,7 +171,7 @@ decodeTypeArtifact bytes
                   typeArtifactBoots = boots,
                   typeArtifactSiblings = siblings,
                   typeArtifactUniqueBase = uniqueBase,
-                  typeArtifactInterface = readInterface uniqueBase array (sectionsStart + headerSize)
+                  typeArtifactInterface = interface
                 }
        in Right artifact
   where
@@ -208,7 +213,7 @@ decodeTypeInterface base bytes = readInterface base (sectionBytes bytes) 0
 -- | The interface of the section at a position.
 readInterface :: Int -> ByteArray -> Int -> TcInterface
 readInterface base array start =
-  TcInterface
+  tableTyCons table `seq` tableParts table `seq` TcInterface
     { tcInterfaceTermMap = tableMap section 3 (keyedEntry getTermKey (\_ -> getTypeScheme table)),
       tcInterfaceTyConMap = tableMap section 4 (byTyCon (getTyConInfo table)),
       tcInterfaceDataTypeMap = tableMap section 5 (byTyCon (getDataTypeInfo table)),

@@ -164,9 +164,10 @@ sectionBytes bytes = case SBS.toShort bytes of
   SBS.ShortByteString array -> array
 
 -- | The section with the given number of tables at a position. The caller
--- must know that the section is complete.
+-- must know that the section is complete. The result has the table of the
+-- texts, but not the texts.
 openSection :: Int -> ByteArray -> Int -> Section
-openSection tables array start = section
+openSection tables array start = sectionTexts section `seq` section
   where
     counts = [word32At array (start + 4 * table) | table <- [0 .. tables]]
     offsets = start + 4 * (tables + 1)
