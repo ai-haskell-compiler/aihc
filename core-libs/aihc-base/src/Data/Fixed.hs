@@ -28,7 +28,7 @@ module Data.Fixed
 where
 
 import Data.Data (Constr, Data (..), DataType, Fixity (..), Typeable, mkConstr, mkDataType)
-import GHC.Internal.Base (Maybe (..), Monad (..), String, (++), (.))
+import GHC.Internal.Base (Maybe (..), Monad (..), String, (++), (.), (<$>))
 import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.Data.Bool (Bool (..), (&&))
 import GHC.Internal.Enum (Enum (..))
@@ -43,6 +43,10 @@ import GHC.Internal.Real (Fractional (..), Integral (..), Real (..), RealFrac (.
 import GHC.Internal.Show (Show (..), showParen, showString)
 import Text.ParserCombinators.ReadPrec (ReadPrec, pfail)
 import Text.Read.Lex (Lexeme (..), numberToFixed)
+import Data.Proxy (Proxy (..))
+import GHC.Internal.Data.Typeable (tyConModule, tyConPackage, typeRep, typeRepTyCon)
+import GHC.Internal.TH.Lift (Lift (..))
+import GHC.Internal.TH.Syntax (Exp (..), Name, mkNameG_d, unsafeCodeCoerce)
 
 -- | Generalized integral division for real values.
 div' :: (Real a, Integral b) => a -> a -> b
@@ -281,3 +285,13 @@ instance HasResolution E12 where
 
 -- | A fixed-point type with twelve fractional digits.
 type Pico = Fixed E12
+
+-- | @since template-haskell-2.17.0.0
+instance Lift (Fixed a) where
+  liftTyped x = unsafeCodeCoerce (lift x)
+  lift (MkFixed units) = AppE (ConE mkFixedName) <$> lift units
+
+mkFixedName :: Name
+mkFixedName = mkNameG_d (tyConPackage tyCon) (tyConModule tyCon) "MkFixed"
+  where
+    tyCon = typeRepTyCon (typeRep (Proxy :: Proxy (Fixed ())))

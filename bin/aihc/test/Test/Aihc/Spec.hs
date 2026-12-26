@@ -231,6 +231,7 @@ tests =
                        testGroup
                          "splices"
                          [ testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices templateHaskellStore),
+                           testCase "gives the messages of a splice to the progress reporter" (test_buildSpliceMessages templateHaskellStore),
                            testCase "flattens a splice that names a module that its module does not import" (test_flattenOwnModule templateHaskellStore),
                            testCase "compiles and links the foreign source files that a splice adds" (test_buildSpliceForeignSource templateHaskellStore),
                            testCase "builds against two packages that define one C symbol" (test_buildSharedCSymbol templateHaskellStore),
@@ -346,7 +347,7 @@ nativeArtifactExtension target =
 hostBackendTarget :: IO NativeTarget
 hostBackendTarget = maybe (assertFailure "the host has a native aihc backend") pure hostNativeTarget
 
--- | The POSIX widths @aihc-base@ assumes are the widths the platform's own
+-- | The POSIX widths @aihc-internal@ assumes are the widths the platform's own
 -- headers give.
 --
 -- @GHC.Internal.System.Posix.Types.Repr@ states, per platform, how wide each POSIX type is
@@ -370,11 +371,11 @@ test_posixTypeWidths = do
   target <- case hostNativeTarget of
     Just hostTarget -> pure hostTarget
     Nothing -> assertFailure "the POSIX widths are stated for a host aihc has a target for"
-  -- The sources of aihc-base, not of the compiler: the width modules belong
+  -- The sources of aihc-internal, not of the compiler: the width modules belong
   -- to the library, and a nix build hands each its own store path.
-  baseRoot <- packageSourceRoot "AIHC_BASE_SRC" "aihc-base"
+  internalRoot <- packageSourceRoot "AIHC_INTERNAL_SRC" "aihc-internal"
   let platformDirectory = posixWidthModuleDirectory
-  widths <- readPosixTypeWidths (baseRoot </> platformDirectory </> "GHC" </> "Internal" </> "System" </> "Posix" </> "Types" </> "Repr.hs")
+  widths <- readPosixTypeWidths (internalRoot </> platformDirectory </> "GHC" </> "Internal" </> "System" </> "Posix" </> "Types" </> "Repr.hs")
   assertEqual "every POSIX alias has a width" (sort (map fst posixTypeCNames)) (sort (map fst widths))
   (compiler, targetArguments) <- backendCompiler target
   withTempDir "aihc-posix-type-widths" $ \directory -> do
@@ -384,7 +385,7 @@ test_posixTypeWidths = do
       readProcessWithExitCode compiler (targetArguments <> ["-std=c11", "-fsyntax-only", source]) ""
     assertEqual ("the platform headers agree with " <> platformDirectory <> "\n" <> out <> err) ExitSuccess status
 
--- | The @errno@ numbers @aihc-base@ states for this platform are the numbers
+-- | The @errno@ numbers @aihc-internal@ states for this platform are the numbers
 -- the platform's own @errno.h@ gives.
 --
 -- @GHC.Internal.Foreign.C.Error.Repr@ states them per platform for the same reason the
@@ -400,9 +401,9 @@ test_errnoNumbers = do
   target <- case hostNativeTarget of
     Just hostTarget -> pure hostTarget
     Nothing -> assertFailure "the errno numbers are stated for a host aihc has a target for"
-  baseRoot <- packageSourceRoot "AIHC_BASE_SRC" "aihc-base"
+  internalRoot <- packageSourceRoot "AIHC_INTERNAL_SRC" "aihc-internal"
   let platformDirectory = posixWidthModuleDirectory
-  numbers <- readErrnoNumbers (baseRoot </> platformDirectory </> "GHC" </> "Internal" </> "Foreign" </> "C" </> "Error" </> "Repr.hs")
+  numbers <- readErrnoNumbers (internalRoot </> platformDirectory </> "GHC" </> "Internal" </> "Foreign" </> "C" </> "Error" </> "Repr.hs")
   assertBool "the platform module states errno numbers" (not (null numbers))
   (compiler, targetArguments) <- backendCompiler target
   withTempDir "aihc-errno-numbers" $ \directory -> do
@@ -431,18 +432,18 @@ renderErrnoAssertions numbers =
     assertion (name, number)
       | number == negate 1 =
           [ "#ifdef " <> name,
-            "_Static_assert(0, \"" <> name <> " is defined here, but aihc-base gives it -1\");",
+            "_Static_assert(0, \"" <> name <> " is defined here, but aihc-internal gives it -1\");",
             "#endif"
           ]
       | otherwise =
           [ "#ifndef " <> name,
-            "_Static_assert(0, \"" <> name <> " is not defined here, but aihc-base gives it " <> show number <> "\");",
+            "_Static_assert(0, \"" <> name <> " is not defined here, but aihc-internal gives it " <> show number <> "\");",
             "#else",
             "_Static_assert(" <> name <> " == " <> show number <> ", \"" <> name <> "\");",
             "#endif"
           ]
 
--- | The @sigset_t@ size @aihc-base@ assumes is the size the platform's own
+-- | The @sigset_t@ size @aihc-internal@ assumes is the size the platform's own
 -- headers give.
 --
 -- @GHC.Internal.System.Posix.Internals.Repr@ states it per platform for the same reason
@@ -458,9 +459,9 @@ test_sigsetSize = do
   target <- case hostNativeTarget of
     Just hostTarget -> pure hostTarget
     Nothing -> assertFailure "the sigset_t size is stated for a host aihc has a target for"
-  baseRoot <- packageSourceRoot "AIHC_BASE_SRC" "aihc-base"
+  internalRoot <- packageSourceRoot "AIHC_INTERNAL_SRC" "aihc-internal"
   let platformDirectory = posixWidthModuleDirectory
-  size <- readSigsetSize (baseRoot </> platformDirectory </> "GHC" </> "Internal" </> "System" </> "Posix" </> "Internals" </> "Repr.hs")
+  size <- readSigsetSize (internalRoot </> platformDirectory </> "GHC" </> "Internal" </> "System" </> "Posix" </> "Internals" </> "Repr.hs")
   (compiler, targetArguments) <- backendCompiler target
   withTempDir "aihc-sigset-size" $ \directory -> do
     let source = directory </> "sigset.c"
@@ -1120,6 +1121,34 @@ test_buildNativeSplices getStore =
     assertEqual "exit status" ExitSuccess status
     assertEqual "stdout" "64\n3\nLabel \"text\"\n5\nFirst 4\n[7,1,1]\n2\n(True,False)\n\"String\"\n3\n" out
     assertEqual "stderr" "" err
+
+-- | The warnings and the output of a splice, and the CPP warnings of the
+-- build of its splice package, go to the progress reporter. Before, they
+-- went directly to the terminal, below the live frame. Then the next frame
+-- did not replace the first line of the old frame.
+--
+-- The output of the splice has a CRLF line end. The reporter removes the
+-- carriage return, because the live frame erases a line that ends with it.
+test_buildSpliceMessages :: IO SeedStore -> Assertion
+test_buildSpliceMessages getStore =
+  withBuildModuleSandbox getStore "aihc-splice-messages" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/splice-messages"
+    (progressPath, progressHandle) <- openTempFile (sandboxRoot sandbox) "progress.txt"
+    _ <- withProgress progressHandle $ \progress ->
+      buildWithConfig
+        progress
+        options
+          { buildInput = fixtureRoot </> "Main.hs",
+            buildSourceDirectories = [fixtureRoot],
+            buildPackageConstraints = buildPackageConstraints options <> ["template-haskell"]
+          }
+        (withNativeSplices [(mkPackageName "program", Nothing)])
+    hClose progressHandle
+    output <- lines <$> readFile progressPath
+    let expect message = assertBool (message <> " is in:\n" <> unlines output) (message `elem` output)
+    expect "src/Helper.hs:7: Warning: the helper has a warning"
+    expect "warning: Template Haskell in module Main: the splice reports a warning"
+    expect "the splice writes to its output"
 
 -- | A splice adds a foreign source file to its module, as @inline-c@ does.
 -- The library of the fixture adds a C file with @addForeignSource@. The
@@ -1854,7 +1883,7 @@ withEngineFixture getStore constraints name action = do
             { installPositionIndependent = True
             }
       linkSharedModule shared [] [installStorePath result </> "lib" </> "libengine-" <> name <> ".a"]
-      withEngine (Just fixtureRoot) image $ \engine -> do
+      withEngine (SystemIO.hPutStrLn SystemIO.stderr) (Just fixtureRoot) image $ \engine -> do
         startGuest engine
         loadSharedModule engine shared
         action engine
@@ -2904,10 +2933,10 @@ test_buildCacheUrlCredentials = do
     ]
     $ \(url, expected) -> do
       tries <- newSecondTries secondTryLimit
-      remote <- openRemote tries Nothing url
+      remote <- openRemote (const (pure ())) tries Nothing url
       assertEqual url expected (remoteDescription remote)
   sshTries <- newSecondTries secondTryLimit
-  opened <- try (void (openRemote sshTries Nothing "ssh://user:secret@cache.example.com/team")) :: IO (Either IOException ())
+  opened <- try (void (openRemote (const (pure ())) sshTries Nothing "ssh://user:secret@cache.example.com/team")) :: IO (Either IOException ())
   assertEqual
     "a password in an ssh URL"
     (Left "user error (the port is not a number in ssh://***@cache.example.com/team. An ssh:// URL cannot have a password)")

@@ -176,7 +176,7 @@ ticky units and normal units cannot select the wrong helper.
 ### 6.1 The flag
 
 `aihc build --ticky` instruments all units of the build, also the
-dependencies. Add `ticky` to the store key in `Aihc.Cli.Install`, beside
+dependencies. Add `ticky` to the store key in `Aihc.Cli.Install.Types`, beside
 `profile-allocations` and `profile`. A ticky unit then has its own store
 entry.
 

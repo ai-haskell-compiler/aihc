@@ -270,15 +270,15 @@ collectLibraryFiles = collectLibraryFilesFor buildOS buildArch
 
 -- | Collect source files from buildable library components for one platform.
 collectLibraryFilesFor :: OS -> Arch -> Package -> FilePath -> IO [FileInfo]
-collectLibraryFilesFor os arch = collectLibraryFilesIn (buildContextFor os arch)
+collectLibraryFilesFor os arch = collectLibraryFilesIn warnToStderr (buildContextFor os arch)
 
 -- | Collect source files from buildable library components under the
--- conditions of one build context.
-collectLibraryFilesIn :: BuildContext -> Package -> FilePath -> IO [FileInfo]
-collectLibraryFilesIn context package packageRoot = do
+-- conditions of one build context. The function gets each warning.
+collectLibraryFilesIn :: (String -> IO ()) -> BuildContext -> Package -> FilePath -> IO [FileInfo]
+collectLibraryFilesIn warn context package packageRoot = do
   let evalCond = conditionEvaluatorIn context package
       libraryTrees = installedLibraryTrees evalCond (contextSubLibraries context) package
-  libraryFiles <- fmap concat (mapM (uncurry (libraryFilesFor (contextPlatform context) package evalCond packageRoot)) libraryTrees)
+  libraryFiles <- fmap concat (mapM (uncurry (libraryFilesFor warn (contextPlatform context) package evalCond packageRoot)) libraryTrees)
   pure (map (withPlatformCppOptions context package) (dedupeFiles libraryFiles))
 
 -- | Collect C compile inputs from buildable library components for the host.
@@ -556,7 +556,7 @@ collectExecutableFiles package packageRoot = do
   executableFiles <-
     fmap
       concat
-      (sequence [executableFilesFor (buildOS, buildArch) package evalCond packageRoot "-exe-" name tree | Component (Executable name) tree <- packageComponents package])
+      (sequence [executableFilesFor warnToStderr (buildOS, buildArch) package evalCond packageRoot "-exe-" name tree | Component (Executable name) tree <- packageComponents package])
   pure (dedupeFiles executableFiles)
 
 -- | One buildable executable of a package, as the active conditions of one
@@ -605,19 +605,20 @@ unlistedProgramModuleFile packageRoot program name =
 -- | The buildable executables of a package for one platform, in the order
 -- the Cabal file declares them.
 collectExecutablesFor :: OS -> Arch -> Package -> FilePath -> IO [ExecutableInfo]
-collectExecutablesFor os arch = collectExecutablesIn (buildContextFor os arch)
+collectExecutablesFor os arch = collectExecutablesIn warnToStderr (buildContextFor os arch)
 
 -- | The buildable executables of a package under the conditions of one
--- build context, in the order the Cabal file declares them.
-collectExecutablesIn :: BuildContext -> Package -> FilePath -> IO [ExecutableInfo]
-collectExecutablesIn context package packageRoot =
-  concat <$> sequence [programInfo context package packageRoot "-exe-" name tree | Component (Executable name) tree <- packageComponents package]
+-- build context, in the order the Cabal file declares them. The function
+-- gets each warning.
+collectExecutablesIn :: (String -> IO ()) -> BuildContext -> Package -> FilePath -> IO [ExecutableInfo]
+collectExecutablesIn warn context package packageRoot =
+  concat <$> sequence [programInfo warn context package packageRoot "-exe-" name tree | Component (Executable name) tree <- packageComponents package]
 
 -- | The buildable test suites of a package, each as the program that runs
 -- it. Only an @exitcode-stdio-1.0@ test suite is a program: a buildable
--- test suite of another type is an error.
-collectTestSuitesIn :: BuildContext -> Package -> FilePath -> IO [ExecutableInfo]
-collectTestSuitesIn context package packageRoot =
+-- test suite of another type is an error. The function gets each warning.
+collectTestSuitesIn :: (String -> IO ()) -> BuildContext -> Package -> FilePath -> IO [ExecutableInfo]
+collectTestSuitesIn warn context package packageRoot =
   concat <$> sequence [testSuiteInfo name tree | Component (TestSuite name) tree <- packageComponents package]
   where
     evalCond = conditionEvaluatorIn context package
@@ -626,15 +627,15 @@ collectTestSuitesIn context package packageRoot =
           testType = map fieldText (Map.findWithDefault [] (T.pack "type") (extraFields build))
       when (isBuildable build && testType /= [T.pack "exitcode-stdio-1.0"]) $
         ioError (userError ("The test suite " <> T.unpack name <> " has the type " <> T.unpack (T.intercalate (T.pack ", ") testType) <> ", and aihc runs exitcode-stdio-1.0 test suites only"))
-      programInfo context package packageRoot "-test-" name tree
+      programInfo warn context package packageRoot "-test-" name tree
 
 -- | One executable or test suite, when it is buildable. The suffix names
 -- the component in its generated @Paths_@ module.
-programInfo :: BuildContext -> Package -> FilePath -> String -> Text -> Conditional BuildInfo -> IO [ExecutableInfo]
-programInfo context package packageRoot suffix exeName tree = do
+programInfo :: (String -> IO ()) -> BuildContext -> Package -> FilePath -> String -> Text -> Conditional BuildInfo -> IO [ExecutableInfo]
+programInfo warn context package packageRoot suffix exeName tree = do
   let evalCond = conditionEvaluatorIn context package
       build = collectMergedBuildInfo evalCond tree
-  files <- executableFilesFor (contextPlatform context) package evalCond packageRoot suffix exeName tree
+  files <- executableFilesFor warn (contextPlatform context) package evalCond packageRoot suffix exeName tree
   mainFiles <- executableMainFiles packageRoot build
   cInfo <- either (ioError . userError) pure (cCompileInfoFromBuild (cabalVersion package) packageRoot build)
   pure
@@ -704,27 +705,27 @@ dedupeFiles = go Set.empty
       | Set.member (fileInfoPath f) seen = go seen fs
       | otherwise = f : go (Set.insert (fileInfoPath f) seen) fs
 
-libraryFilesFor :: (OS, Arch) -> Package -> (Condition -> Bool) -> FilePath -> Maybe Text -> Conditional BuildInfo -> IO [FileInfo]
-libraryFilesFor platform package evalCond packageRoot libName tree = do
+libraryFilesFor :: (String -> IO ()) -> (OS, Arch) -> Package -> (Condition -> Bool) -> FilePath -> Maybe Text -> Conditional BuildInfo -> IO [FileInfo]
+libraryFilesFor warn platform package evalCond packageRoot libName tree = do
   let build = collectMergedBuildInfo evalCond tree
       moduleNames = nub (exposedModules build <> otherModules build <> autogenModules build)
   if not (isBuildable build)
     then pure []
     else do
-      paths <- listedModuleFiles package (maybe "the library" (("the library " <>) . T.unpack) libName) packageRoot build moduleNames
+      paths <- listedModuleFiles warn package (maybe "the library" (("the library " <>) . T.unpack) libName) packageRoot build moduleNames
       generatedPaths <- generatedPathsFiles platform packageRoot package (maybe "" (("-lib-" <>) . T.unpack) libName) moduleNames
       pure $
         [sourceFileInfo packageRoot build path | path <- paths]
           <> [generatedPathsFileInfo packageRoot path | path <- generatedPaths]
 
-executableFilesFor :: (OS, Arch) -> Package -> (Condition -> Bool) -> FilePath -> String -> Text -> Conditional BuildInfo -> IO [FileInfo]
-executableFilesFor platform package evalCond packageRoot suffix exeName tree = do
+executableFilesFor :: (String -> IO ()) -> (OS, Arch) -> Package -> (Condition -> Bool) -> FilePath -> String -> Text -> Conditional BuildInfo -> IO [FileInfo]
+executableFilesFor warn platform package evalCond packageRoot suffix exeName tree = do
   let build = collectMergedBuildInfo evalCond tree
       moduleNames = nub (otherModules build <> autogenModules build)
   if not (isBuildable build)
     then pure []
     else do
-      moduleFiles <- listedModuleFiles package ("the program " <> T.unpack exeName) packageRoot build moduleNames
+      moduleFiles <- listedModuleFiles warn package ("the program " <> T.unpack exeName) packageRoot build moduleNames
       mainFiles <- executableMainFiles packageRoot build
       generatedPaths <- generatedPathsFiles platform packageRoot package (suffix <> T.unpack exeName) moduleNames
       pure $
@@ -741,9 +742,9 @@ executableFilesFor platform package evalCond packageRoot suffix exeName tree = d
 -- a @Paths_@ or @PackageInfo_@ module. Many packages list the last two only
 -- in @other-modules@. The setup program or the configure script of a package
 -- can also make a module, so a package that is not @Simple@ only gets a
--- warning.
-listedModuleFiles :: Package -> String -> FilePath -> BuildInfo -> [Text] -> IO [FilePath]
-listedModuleFiles package component packageRoot build moduleNames = do
+-- warning, which the function gets.
+listedModuleFiles :: (String -> IO ()) -> Package -> String -> FilePath -> BuildInfo -> [Text] -> IO [FilePath]
+listedModuleFiles warn package component packageRoot build moduleNames = do
   found <- moduleFilesForBuildInfo packageRoot build moduleNames
   let missing = [name | (name, Nothing) <- found, not (isGenerated name)]
       message =
@@ -760,12 +761,17 @@ listedModuleFiles package component packageRoot build moduleNames = do
   unless (null missing) $
     if packageBuildType package == Simple
       then ioError (userError message)
-      else hPutStrLn stderr ("warning: " <> message)
+      else warn ("warning: " <> message)
   pure (mapMaybe snd found)
   where
     isGenerated name =
       name `elem` autogenModules build
         || any ((`T.isPrefixOf` name) . T.pack) ["Paths_", "PackageInfo_"]
+
+-- | Show a warning on the standard error. A command with a live progress
+-- frame must give its warnings to its progress reporter instead.
+warnToStderr :: String -> IO ()
+warnToStderr = hPutStrLn stderr
 
 -- | The @main-is@ file of an executable in each source directory that has it.
 executableMainFiles :: FilePath -> BuildInfo -> IO [FileInfo]

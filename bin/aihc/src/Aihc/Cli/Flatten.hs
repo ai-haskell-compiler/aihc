@@ -43,10 +43,13 @@ flattenWith reporter adjust options = do
       ioError (userError ("The output directory " <> output <> " is not empty."))
   -- The flat text comes from the parse and the splices of each module.
   -- Thus the command builds the package again. The splices need the code
-  -- of the dependencies, so the build makes code.
+  -- of the dependencies, but not the code of the package: a splice package
+  -- compiles its own copies of the modules that a splice uses. Thus the
+  -- build makes code only for the dependencies. See
+  -- 'Aihc.Cli.Install.dependencyCompileConfig'.
   let install = (flattenInstall options) {installReinstall = True}
   plan <- planInstall reporter install
-  void (installPlanned reporter install (\config -> (adjust config) {compileFlatRoot = Just output, compileFlatHidden = flattenAllowHidden options}) plan)
+  void (installPlanned reporter install (\config -> (adjust config) {compileNoCode = True, compileFlatRoot = Just output, compileFlatHidden = flattenAllowHidden options}) plan)
   copyPackageFiles (planSourcePath plan) output
   pure output
 

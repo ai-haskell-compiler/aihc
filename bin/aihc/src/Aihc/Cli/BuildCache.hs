@@ -119,7 +119,7 @@ import System.Directory
   )
 import System.Environment (lookupEnv)
 import System.FilePath (isRelative, splitDirectories, takeDirectory, takeFileName, (<.>), (</>))
-import System.IO (IOMode (ReadWriteMode), hClose, hPutStrLn, openBinaryTempFile, openFile, stderr)
+import System.IO (IOMode (ReadWriteMode), hClose, openBinaryTempFile, openFile)
 
 foreign import ccall unsafe "aihc_clone_file"
   c_aihc_clone_file :: CString -> CString -> IO CInt
@@ -147,7 +147,9 @@ data BuildCache = BuildCache
     cacheDownloadSlots :: !QSem,
     -- | The slots of the task graph that uses the cache. A request to the
     -- remote store gives back the slot of its task. See 'withRemote'.
-    cacheWorkerSlots :: !(Maybe WorkerSlots)
+    cacheWorkerSlots :: !(Maybe WorkerSlots),
+    -- | Show a warning.
+    cacheWarn :: !(String -> IO ())
   }
 
 data RemoteState
@@ -282,9 +284,10 @@ defaultGracePeriod = 3600
 -- | Open the cache of a store root for a build root, or nothing when the
 -- cache is off. A cache that AIHC cannot make is off, so that a read-only
 -- file system does not stop a build. The worker slots are those of the
--- task graph that does the lookups, if there is one.
-openBuildCache :: Maybe CacheSettings -> Maybe WorkerSlots -> FilePath -> FilePath -> IO (Maybe BuildCache)
-openBuildCache given workerSlots storeRoot buildRoot = do
+-- task graph that does the lookups, if there is one. The function shows a
+-- warning.
+openBuildCache :: (String -> IO ()) -> Maybe CacheSettings -> Maybe WorkerSlots -> FilePath -> FilePath -> IO (Maybe BuildCache)
+openBuildCache warn given workerSlots storeRoot buildRoot = do
   settings <- maybe (readCacheSettings storeRoot) pure given
   case settingsRoot settings of
     Nothing -> pure Nothing
@@ -302,7 +305,7 @@ openBuildCache given workerSlots storeRoot buildRoot = do
           uploads <- newTVarIO 0
           slots <- newQSem maxConcurrentUploads
           downloads <- newQSem maxConcurrentDownloads
-          pure (Just (BuildCache root settings buildRoot registered hits misses added remote secondTries uploads slots downloads workerSlots))
+          pure (Just (BuildCache root settings buildRoot registered hits misses added remote secondTries uploads slots downloads workerSlots warn))
 
 -- | The most blob downloads from the remote store at one time. A request
 -- to a remote store takes a long time and uses little processor time.
@@ -547,11 +550,11 @@ withRemote :: BuildCache -> (Remote -> IO a) -> IO (Maybe a)
 withRemote cache action = do
   state <- modifyMVar (cacheRemote cache) $ \current -> case current of
     RemoteClosed url -> do
-      opened <- trySync (openRemote (cacheSecondTries cache) (settingsRemotePublicUrl (cacheSettings cache)) url)
+      opened <- trySync (openRemote (cacheWarn cache) (cacheSecondTries cache) (settingsRemotePublicUrl (cacheSettings cache)) url)
       case opened of
         Right remote -> pure (RemoteOpen remote, RemoteOpen remote)
         Left (failure :: SomeException) -> do
-          warnRemote (hideUrlCredentials url) failure
+          warnRemote cache (hideUrlCredentials url) failure
           pure (RemoteFailed, RemoteFailed)
     other -> pure (other, other)
   case state of
@@ -564,16 +567,16 @@ withRemote cache action = do
             RemoteOpen _ -> pure (RemoteFailed, True)
             other -> pure (other, False)
           when failed $ do
-            warnRemote (remoteDescription remote) failure
+            warnRemote cache (remoteDescription remote) failure
             ignoreErrors (remoteClose remote)
           pure Nothing
     _ -> pure Nothing
 
 -- | Show the warning for a remote store that failed. The description must
 -- not have a credential.
-warnRemote :: String -> SomeException -> IO ()
-warnRemote description failure =
-  hPutStrLn stderr ("warning: the remote build cache " <> description <> " failed, and this build does not use it again: " <> take 300 (unwords (words (displayException failure))))
+warnRemote :: BuildCache -> String -> SomeException -> IO ()
+warnRemote cache description failure =
+  cacheWarn cache ("warning: the remote build cache " <> description <> " failed, and this build does not use it again: " <> take 300 (unwords (words (displayException failure))))
 
 -- | Put the artifacts of an entry in the build directory of a package and
 -- write its stamp. The result is false when a blob is not there. Then the

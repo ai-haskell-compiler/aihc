@@ -134,7 +134,7 @@ pass.
 
 A pass is a value of `Aihc.Fc.Pass.Pass`. Each one is a pure function from a
 program to a program and a report, run by `runPass` with the roots of the
-scope. The driver in `Aihc.Cli.Install.optimizeFcProgram` runs the passes of
+scope. The driver in `Aihc.Cli.Install.Backend.optimizeFcProgram` runs the passes of
 the plan in order, logs each report under `--verbose`, and lints the program
 after each pass under `--lint`.
 
@@ -1292,7 +1292,7 @@ read and ignored. A recursive value is never copied whatever its pragma.
 `Aihc.Grin.PointsTo` is the heap points-to analysis of Boquist's GRIN
 thesis, in the inclusion-based form of Andersen's analysis. It runs on the
 GRIN of a whole program, after lowering and before the CPS conversion.
-`Aihc.Cli.Install.optimizeGrinPointsTo` runs it when the plan sets
+`Aihc.Cli.Install.Backend.optimizeGrinPointsTo` runs it when the plan sets
 `planGrinPointsTo`, and it prints one report line under `--verbose`.
 
 The analysis finds the heap locations that each pointer variable can point

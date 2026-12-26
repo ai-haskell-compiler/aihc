@@ -305,8 +305,8 @@ evaluateEvalCase env evaluator tc =
 -- @Foreign.C.Error@ does, so the wrappers are compiled with the include
 -- directory an install would give them.
 coreLibraryCapiStubOptions :: FilePath -> CapiStubOptions
-coreLibraryCapiStubOptions baseRoot =
-  noCapiStubOptions {capiStubIncludeDirs = [baseRoot </> "include"]}
+coreLibraryCapiStubOptions internalRoot =
+  noCapiStubOptions {capiStubIncludeDirs = [internalRoot </> "include"]}
 
 -- | Build the C wrappers of the capi imports of a fixture and load them into
 -- this process.
@@ -638,15 +638,18 @@ moduleKey = fromMaybe "Main" . R.moduleName
 wiredTypeModules :: [Text]
 wiredTypeModules = ["GHC.Prim", "GHC.Tuple", "GHC.Types"]
 
--- | Compile the complete aihc-prim and aihc-base packages. Any failure is
--- fatal: every fixture depends on this environment.
+-- | Compile the complete aihc-prim and aihc-base packages, and the modules
+-- of aihc-internal that aihc-base needs. Any failure is fatal: every fixture
+-- depends on this environment.
 loadEvalEnvironment :: IO EvalEnvironment
 loadEvalEnvironment = do
   primRoot <- packageSourceRoot "AIHC_PRIM_SRC" "aihc-prim"
+  internalRoot <- packageSourceRoot "AIHC_INTERNAL_SRC" "aihc-internal"
   baseRoot <- packageSourceRoot "AIHC_BASE_SRC" "aihc-base"
   primModules <- loadPackageModules primPackage primRoot
+  internalModules <- loadPackageModules unnamedPackage internalRoot
   baseModules <- loadPackageModules unnamedPackage baseRoot
-  let packageModules = orderPackageModules (primModules <> baseModules)
+  let packageModules = orderPackageModules (primModules <> importedModules baseModules internalModules <> baseModules)
   let prepared = prepareUnit mempty packageModules
       exports = preparedOwnExports prepared
       builtinScope = evalBuiltinScope prepared
@@ -670,7 +673,7 @@ loadEvalEnvironment = do
       -- The core libraries declare capi imports of their own, and every
       -- fixture reaches them, so their wrappers are compiled and opened once
       -- here rather than per fixture.
-      loadedCore <- loadCapiWrappers (coreLibraryCapiStubOptions baseRoot) (interfaceCapiWrappers interface)
+      loadedCore <- loadCapiWrappers (coreLibraryCapiStubOptions internalRoot) (interfaceCapiWrappers interface)
       case loadedCore of
         Left errMsg -> fail ("core library capi wrappers: " <> errMsg)
         Right () -> pure ()
@@ -728,10 +731,10 @@ packageSourceDirectories root = do
   present <- filterM (doesDirectoryExist . (root </>)) platformModuleDirectories
   pure (map (root </>) present <> [root </> "src"])
 
--- | The directories of @aihc-base@ that hold the modules only some platforms
--- get, most specific first.
+-- | The directories of a core library that hold the modules only some
+-- platforms get, most specific first.
 --
--- @aihc-base.cabal@ says the same thing as a condition on @hs-source-dirs@,
+-- @aihc-internal.cabal@ and @aihc-base.cabal@ say the same thing as a condition on @hs-source-dirs@,
 -- and nothing here can read it, so a new platform directory has to be added
 -- in both places. Every host aihc runs on is a POSIX one, so @src-posix@ is
 -- always among them; wasm32 is a target, never a host. The architecture
@@ -740,7 +743,7 @@ packageSourceDirectories root = do
 platformModuleDirectories :: [FilePath]
 platformModuleDirectories = [posixWidthModuleDirectory, "src-posix", "src-" <> Info.arch]
 
--- | The directory of @aihc-base@ that holds the modules stating something
+-- | The directory of @aihc-internal@ that holds the modules stating something
 -- only this platform's headers know, such as the width of @mode_t@.
 posixWidthModuleDirectory :: FilePath
 posixWidthModuleDirectory =
@@ -761,6 +764,25 @@ listSourceFiles dir = do
             then listSourceFiles path
             else pure [path | takeExtension path == ".hs"]
       )
+
+-- | The modules of a library that the given modules import, directly or
+-- through other modules of the library. The eval environment does not need
+-- the other modules of aihc-internal, such as the quote library and the
+-- empty placeholders.
+importedModules :: [ModuleUnit] -> [ModuleUnit] -> [ModuleUnit]
+importedModules importers library =
+  filter ((`Set.member` reached) . unitName) library
+  where
+    byName = Map.fromList [(name, entry) | entry <- library, Just name <- [Surface.moduleName (moduleUnitAst entry)]]
+    unitName = fromMaybe "" . Surface.moduleName . moduleUnitAst
+    importsOf = map importDeclModule . moduleImports . moduleUnitAst
+    reached = visit Set.empty (concatMap importsOf importers)
+    visit seen names = case names of
+      [] -> seen
+      name : rest
+        | name `Set.member` seen -> visit seen rest
+        | Just entry <- Map.lookup name byName -> visit (Set.insert name seen) (importsOf entry <> rest)
+        | otherwise -> visit seen rest
 
 -- | Order the modules depth first along their imports, so that a module
 -- follows everything it imports unless the import is part of a cycle. The

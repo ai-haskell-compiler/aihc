@@ -35,6 +35,10 @@ The compiler of step 4 is `aihc`, and the option `--aihc` gives a different comp
 A compiler with no option `--allow-hidden-names` cannot flatten a package that uses a hidden name.
 
 Step 4 can take hours, but it runs only one time for each package.
+It flattens many packages at once.
+The option `--flatten-jobs` sets the number, and the default is one half of the cores.
+Each package can use 8 GB of memory, thus use a lower number on a machine with little memory.
+A package waits if a different package compiles one of its dependencies.
 If the patches that aihc has for a package change, step 4 runs again for that package.
 The compiler of step 4 must have the same patches.
 A change to the patches of a dependency does not start step 4 again.
