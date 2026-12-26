@@ -49,7 +49,7 @@ module Aihc.Native.Lir
   )
 where
 
-import Aihc.Lir.Division (lowerWideDivision)
+import Aihc.Lir.Division (lowerConstantDivision, lowerWideDivision)
 import Aihc.Lir.Inline (prepareCheckedModule, prepareModule)
 import Aihc.Lir.Lint (LintError)
 import Aihc.Lir.RegAlloc (Allocation (..), Interval (..), RegisterTables, allocateRegistersFor, operationReads, readCounts, terminatorReads)
@@ -852,7 +852,7 @@ selectFunction backend signatures index input state =
     Left err -> Left err
     Right (chunks, next) -> Right (releaseStatements backend (concat chunks), next)
   where
-    forwarded = forwardCopies (lowerWideDivision (isJust (nbQuotRemWide backend)) input)
+    forwarded = forwardCopies (lowerWideDivision (isJust (nbQuotRemWide backend)) (lowerConstantDivision input))
     (lowered, allocations) = sinkStackAllocations forwarded
     -- The reads are counted once. A pass that removes a value of one read
     -- names it, and the count of every other value stays the same.
