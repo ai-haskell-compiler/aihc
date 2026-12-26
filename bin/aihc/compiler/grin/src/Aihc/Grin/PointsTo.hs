@@ -90,6 +90,10 @@ module Aihc.Grin.PointsTo
     widenLimit,
     pointsToStats,
     rewriteWithPointsTo,
+    PossibleTags (..),
+    valueTags,
+    resultTags,
+    escapedTags,
     totalPointsToRewrites,
   )
 where
@@ -127,10 +131,51 @@ data PointsTo = PointsTo
     resultLocationNodes :: !(V.Vector (Map GrinNodeTag [Int])),
     -- | The set node of each variable of each function.
     resultVariables :: !(MonoidMap FunctionName (Map GrinVar Int)),
+    -- | The set nodes of the results of each function.
+    resultFunctionResults :: !(Map FunctionName [Int]),
     -- | The thunk locations that one evaluation at most enters.
     resultSingleEntry :: !IntSet,
     resultStats :: !PointsToStats
   }
+
+pointerResultNodes :: Results -> [Int]
+pointerResultNodes results =
+  case results of
+    ResultSlots slots -> [slotNode slot | slot <- slots, slotKind slot /= NotPointer]
+    ResultMerged node -> [node]
+
+-- | The tags of the objects that a value can point at.
+data PossibleTags = PossibleTags
+  { possibleTags :: !(Set GrinNodeTag),
+    -- | The value can also point at an object that escaped, or at an object
+    -- that the program cannot see.
+    possibleUnknown :: !Bool
+  }
+  deriving (Eq, Ord, Show)
+
+nodeTags :: PointsTo -> [Int] -> PossibleTags
+nodeTags analysis nodes = PossibleTags (locationTags analysis locations) (IntSet.member unknownLocation locations || IntSet.member unknownValueLocation locations)
+  where
+    locations = IntSet.unions [set | node <- nodes, Just set <- [resultSets analysis V.!? node]]
+
+locationTags :: PointsTo -> IntSet -> Set GrinNodeTag
+locationTags analysis locations =
+  Set.fromList [tag | location <- IntSet.toList locations, Just nodes <- [resultLocationNodes analysis V.!? location], tag <- Map.keys nodes]
+
+-- | The tags of the objects that a variable of a function can point at. The
+-- analysis can have no set for a variable.
+valueTags :: PointsTo -> FunctionName -> GrinVar -> Maybe PossibleTags
+valueTags analysis function var = do
+  node <- Map.lookup var (MonoidMap.get function (resultVariables analysis))
+  pure (nodeTags analysis [node])
+
+-- | The tags of the objects that a function can return.
+resultTags :: PointsTo -> FunctionName -> Maybe PossibleTags
+resultTags analysis function = nodeTags analysis <$> Map.lookup function (resultFunctionResults analysis)
+
+-- | The tags of the objects that escaped.
+escapedTags :: PointsTo -> Set GrinNodeTag
+escapedTags analysis = maybe Set.empty (locationTags analysis) (resultSets analysis V.!? escapeNode)
 
 -- | What the analysis did.
 data PointsToStats = PointsToStats
@@ -386,6 +431,7 @@ supportedExpr expression =
     GrinStoreRecUnchecked {} -> False
     GrinUpdate {} -> False
     GrinUpdateBlackhole {} -> False
+    GrinCpsUpdate {} -> False
     GrinCpsEval {} -> False
     GrinIfWhnf {} -> False
     GrinCpsPrimitiveCall {} -> False
@@ -470,6 +516,7 @@ runAnalysis limit program = runST $ do
       { resultSets = sets,
         resultLocationNodes = locationNodes,
         resultVariables = variables,
+        resultFunctionResults = Map.map (pointerResultNodes . functionResults) functions,
         resultSingleEntry = singleEntry,
         resultStats =
           PointsToStats
@@ -1379,6 +1426,7 @@ exprOperands expression =
     GrinSafepoint top roots -> maybe roots (: roots) top
     GrinUpdate pointer value -> [pointer, value]
     GrinUpdateBlackhole pointer value -> [pointer, value]
+    GrinCpsUpdate _ place node -> place <> grinNodeFields node
     GrinEval _ _ value -> [value]
     GrinCpsEval _ _ value continuation -> [value, continuation]
     GrinFetch _ value -> [value]
@@ -1642,6 +1690,7 @@ rewriteExpr analysis declared constructors vars = go
               GrinDataAlt name _ -> Set.member name nameSet
               GrinDefaultAlt -> not (Set.null (nameSet `Set.difference` explicit))
               GrinLitAlt {} -> True
+              GrinTagAlt {} -> True
           kept = filter live alternatives
       guard (not (null kept) && length kept < length alternatives)
       pure kept

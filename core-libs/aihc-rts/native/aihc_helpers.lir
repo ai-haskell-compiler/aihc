@@ -18,6 +18,14 @@ include "aihc_object.lir"
 const @WORD_BITS = 64
 const @WORD_HIGH_BIT = 63
 
+; Enter a thunk, or a closure that needs one more argument group. A program
+; with enumerated evaluation defines them with a direct call for each thunk
+; and closure. The entry unit defines them for each other program.
+extern func @aihc_program_enter_thunk(ptr, ptr, ptr, ptr, ptr)
+extern func @aihc_program_enter_closure_(ptr, ptr, ptr, ptr, ptr)
+extern func @aihc_program_enter_closure_i(ptr, ptr, ptr, ptr, ptr, i64)
+extern func @aihc_program_enter_closure_p(ptr, ptr, ptr, ptr, ptr, ptr)
+
 extern func @aihc_lir_take_resume(ptr, ptr, ptr) cc c
 
 extern func @aihc_apply_slow(ptr, ptr, i64, i64, ptr, ptr) -> ptr cc c
@@ -59,6 +67,46 @@ entry:
   return %limit
 }
 
+; The pointer to a value with its tag, from the info table of the value. A
+; thunk that updates itself can become a value in place, and the pointers to
+; it have no tag then. aihc_info_tag in aihc_runtime.h has the same rules.
+inline func @aihc_pointer_with_tag(%object: ptr, %header: ptr) -> ptr {
+entry:
+  %kind = call @aihc_info_kind(%header)
+  switch i64 %kind {
+    @AIHC_OBJECT_NODE -> node
+    @AIHC_OBJECT_CLOSURE -> closure
+    @AIHC_OBJECT_PARTIAL_CONSTRUCTOR -> partial
+    default -> plain
+  }
+
+node:
+  %index_half = load.invariant i16 [%header + @AIHC_INFO_CONSTRUCTOR_INDEX_OFFSET] align 2
+  %index = zext i16 %index_half to i64
+  %no_index = eq i64 %index, @AIHC_INFO_NO_CONSTRUCTOR_INDEX
+  %next_index = add i64 %index, 1
+  br %no_index, plain, tag(%next_index)
+
+closure:
+  %arity = call @aihc_info_arity(%header)
+  %frame_kind = load.invariant i8 [%header + @AIHC_INFO_FRAME_OFFSET] align 1
+  %is_function = eq i8 %frame_kind, @AIHC_FRAME_NONE
+  br %is_function, tag(%arity), plain
+
+partial:
+  jump tag(7)
+
+tag(%wanted: i64):
+  %small = lt.u i64 %wanted, 7
+  %limited = select i64 %small, %wanted, 7
+  %bits = and i64 %limited, @AIHC_POINTER_TAG_BITS
+  %pointer = ptr.add %object, %bits
+  return %pointer
+
+plain:
+  return %object
+}
+
 ; Evaluate an object and give the value to a continuation. This entry does
 ; the usual cases, and it makes no C stack frame. @aihc_lir_eval_slow does
 ; each other case.
@@ -90,19 +138,23 @@ entry:
 
 loop(%current: ptr):
   %tagged = call @aihc_pointer_is_tagged(%current)
-  br %tagged, value, header
+  br %tagged, value(%current), header
 
 header:
   %header_word = call @aihc_object_header_word_dependent(%current)
   %raw_header = ptr.from_int %header_word
   %needs_eval = load.invariant i8 [%raw_header + @AIHC_INFO_NEEDS_EVAL_OFFSET] align 1
   %is_value = eq i8 %needs_eval, @AIHC_NEEDS_EVAL_NONE
-  br %is_value, value, not_value
+  br %is_value, plain_value, not_value
 
-value:
+plain_value:
+  %with_tag = call @aihc_pointer_with_tag(%current, %raw_header)
+  jump value(%with_tag)
+
+value(%ready_value: ptr):
   %value_hp_limit = call @aihc_heap_limit(%base)
   %value_heap_fits = le.u ptr %hp, %value_hp_limit
-  br %value_heap_fits, return, slow(%current)
+  br %value_heap_fits, return, slow(%ready_value)
 
 return:
   %frame_header = call @aihc_info_table(%continuation)
@@ -111,16 +163,30 @@ return:
   br %forward, continue, enter
 
 enter:
-  tailcall.indirect %frame_entry(%hp, %continuation, %base, %continuation, %current) : (ptr, ptr, ptr, ptr, ptr)
+  tailcall.indirect %frame_entry(%hp, %continuation, %base, %continuation, %ready_value) : (ptr, ptr, ptr, ptr, ptr)
 
 cold continue:
-  tailcall @aihc_lir_continue_p(%hp, %sp, %base, %continuation, %current)
+  tailcall @aihc_lir_continue_p(%hp, %sp, %base, %continuation, %ready_value)
 
 not_value:
   %is_thunk = eq i8 %needs_eval, @AIHC_NEEDS_EVAL_ENTER
   br %is_thunk, thunk, evaluated
 
+; A thunk that updates itself gets no update frame.
 thunk:
+  %thunk_arity = load.invariant i8 [%raw_header + @AIHC_INFO_ARITY_OFFSET] align 1
+  %self_updating = eq i8 %thunk_arity, @AIHC_THUNK_SELF_UPDATING
+  br %self_updating, self_thunk, frame_thunk
+
+self_thunk:
+  %self_hp_limit = call @aihc_heap_limit(%base)
+  %self_heap_fits = le.u ptr %hp, %self_hp_limit
+  br %self_heap_fits, self_enter, slow(%current)
+
+self_enter:
+  tailcall @aihc_program_enter_thunk(%hp, %sp, %base, %current, %continuation)
+
+frame_thunk:
   %pushed_sp = ptr.add %sp, @AIHC_UPDATE_FRAME_BYTES
   %sp_limit = call @aihc_stack_limit(%base)
   %update_fits = le.u ptr %pushed_sp, %sp_limit
@@ -140,8 +206,14 @@ push:
   store i64 %parent_word, [%sp + 8] align 8
   %thunk_word = ptr.to_int %current
   store i64 %thunk_word, [%sp + 16] align 8
-  %entry = call @aihc_info_entry(%raw_header)
-  tailcall.indirect %entry(%hp, %pushed_sp, %base, %current, %sp) : (ptr, ptr, ptr, ptr, ptr)
+  %interrupted = eq ptr %raw_header, @aihc_lir_ap_stack_info
+  br %interrupted, push_interrupted, push_program
+
+cold push_interrupted:
+  tailcall @aihc_lir_ap_stack_entry(%hp, %pushed_sp, %base, %current, %sp)
+
+push_program:
+  tailcall @aihc_program_enter_thunk(%hp, %pushed_sp, %base, %current, %sp)
 
 evaluated:
   %follows = eq i8 %needs_eval, @AIHC_NEEDS_EVAL_FOLLOW
@@ -154,18 +226,22 @@ follow:
   fence acquire
   %word = call @aihc_thunk_field_zero(%current)
   %word_tagged = call @aihc_pointer_is_tagged(%word)
-  br %word_tagged, word_value, word_header
+  br %word_tagged, word_value(%word), word_header
 
 word_header:
   %word_header_word = call @aihc_object_header_word_dependent(%word)
   %word_raw_header = ptr.from_int %word_header_word
   %word_needs_eval = load.invariant i8 [%word_raw_header + @AIHC_INFO_NEEDS_EVAL_OFFSET] align 1
   %word_is_value = eq i8 %word_needs_eval, @AIHC_NEEDS_EVAL_NONE
-  br %word_is_value, word_value, follow_more
+  br %word_is_value, word_plain, follow_more
+
+word_plain:
+  %word_with_tag = call @aihc_pointer_with_tag(%word, %word_raw_header)
+  jump word_value(%word_with_tag)
 
 ; The same steps as in the value block. A second copy keeps each object in
 ; its register.
-word_value:
+word_value(%value_word: ptr):
   %word_hp_limit = call @aihc_heap_limit(%base)
   %word_heap_fits = le.u ptr %hp, %word_hp_limit
   br %word_heap_fits, word_return, slow(%current)
@@ -177,10 +253,10 @@ word_return:
   br %word_forward, word_continue, word_enter
 
 word_enter:
-  tailcall.indirect %word_frame_entry(%hp, %continuation, %base, %continuation, %word) : (ptr, ptr, ptr, ptr, ptr)
+  tailcall.indirect %word_frame_entry(%hp, %continuation, %base, %continuation, %value_word) : (ptr, ptr, ptr, ptr, ptr)
 
 cold word_continue:
-  tailcall @aihc_lir_continue_p(%hp, %sp, %base, %continuation, %word)
+  tailcall @aihc_lir_continue_p(%hp, %sp, %base, %continuation, %value_word)
 
 follow_more:
   %has_owner = eq i8 %word_needs_eval, @AIHC_NEEDS_EVAL_OWNER
@@ -241,7 +317,7 @@ cold entry_collected:
 
 loop(%current: ptr):
   %tagged = call @aihc_pointer_is_tagged(%current)
-  br %tagged, ready, header
+  br %tagged, ready(%current), header
 
 header:
   %header_word = call @aihc_object_header_word_dependent(%current)
@@ -287,10 +363,23 @@ inspect:
     @AIHC_OBJECT_THUNK -> thunk
     @AIHC_OBJECT_INDIRECTION -> indirection
     @AIHC_OBJECT_BLACKHOLE -> blackhole
-    default -> ready
+    default -> plain_value
   }
 
+plain_value:
+  %with_tag = call @aihc_pointer_with_tag(%current, %header)
+  jump ready(%with_tag)
+
+; A thunk that updates itself gets no update frame.
 thunk:
+  %thunk_arity = call @aihc_info_arity(%header)
+  %self_updating = eq i64 %thunk_arity, @AIHC_THUNK_SELF_UPDATING
+  br %self_updating, self_enter, frame_thunk
+
+self_enter:
+  tailcall @aihc_program_enter_thunk(%hp, %sp, %base, %current, %continuation)
+
+frame_thunk:
   %update_end = ptr.add %sp, @AIHC_UPDATE_FRAME_BYTES
   %sp_limit = call @aihc_stack_limit(%base)
   %update_fits = le.u ptr %update_end, %sp_limit
@@ -350,8 +439,14 @@ push(%update: ptr, %pushed_sp: ptr, %parent: ptr):
   store i64 %value_word, [%update + 16] align 8
   ; The entry writes nothing into the thunk. A pause claims it later, when
   ; the evaluation has not ended by then.
-  %entry = call @aihc_info_entry(%header)
-  tailcall.indirect %entry(%hp, %pushed_sp, %base, %current, %update) : (ptr, ptr, ptr, ptr, ptr)
+  %interrupted = eq ptr %header, @aihc_lir_ap_stack_info
+  br %interrupted, push_interrupted, push_program
+
+cold push_interrupted:
+  tailcall @aihc_lir_ap_stack_entry(%hp, %pushed_sp, %base, %current, %update)
+
+push_program:
+  tailcall @aihc_program_enter_thunk(%hp, %pushed_sp, %base, %current, %update)
 
 indirection:
   %next = call @aihc_indirection_target(%current)
@@ -396,8 +491,8 @@ block(%live_value: ptr, %live_continuation: ptr):
   %result = call @aihc_block_on_blackhole(%base, %live_value, %live_continuation)
   tailcall @aihc_lir_resume(%base, %result)
 
-ready:
-  tailcall @aihc_lir_continue_p(%hp, %sp, %base, %continuation, %current)
+ready(%value_ready: ptr):
+  tailcall @aihc_lir_continue_p(%hp, %sp, %base, %continuation, %value_ready)
 }
 
 ; Evaluate a value whose thunk, if it has one, no other evaluation reaches.
@@ -426,8 +521,11 @@ thunk:
   br %heap_fits, enter, other
 
 enter:
-  %entry = call @aihc_info_entry(%raw_header)
-  tailcall.indirect %entry(%hp, %sp, %base, %value, %continuation) : (ptr, ptr, ptr, ptr, ptr)
+  %interrupted = eq ptr %raw_header, @aihc_lir_ap_stack_info
+  br %interrupted, other, enter_program
+
+enter_program:
+  tailcall @aihc_program_enter_thunk(%hp, %sp, %base, %value, %continuation)
 
 other:
   tailcall @aihc_lir_eval(%hp, %sp, %base, %value, %continuation)
@@ -778,7 +876,15 @@ other:
 
 fast:
   %entry = call @aihc_info_entry(%header)
-  tailcall.indirect %entry(%hp, %sp, %base, %current, %continuation) : (ptr, ptr, ptr, ptr, ptr)
+  %replay = eq code %entry, @aihc_lir_replay_enter
+  br %replay, enter_replay, enter_program
+
+; The state of an interrupted function. Only the runtime applies it.
+cold enter_replay:
+  tailcall @aihc_lir_replay_enter(%hp, %sp, %base, %current, %continuation)
+
+enter_program:
+  tailcall @aihc_program_enter_closure_(%hp, %sp, %base, %current, %continuation)
 
 partial:
   tailcall @aihc_lir_apply_partial(%hp, %sp, %base, %current, %continuation, 0, 0)
@@ -825,8 +931,7 @@ other:
   br %partial, partial, slow
 
 fast:
-  %entry = call @aihc_info_entry(%header)
-  tailcall.indirect %entry(%hp, %sp, %base, %current, %continuation, %value) : (ptr, ptr, ptr, ptr, ptr, i64)
+  tailcall @aihc_program_enter_closure_i(%hp, %sp, %base, %current, %continuation, %value)
 
 partial:
   tailcall @aihc_lir_apply_partial(%hp, %sp, %base, %current, %continuation, 1, %value)
@@ -874,8 +979,7 @@ other:
   br %partial, partial, slow
 
 fast:
-  %entry = call @aihc_info_entry(%header)
-  tailcall.indirect %entry(%hp, %sp, %base, %current, %continuation, %value) : (ptr, ptr, ptr, ptr, ptr, ptr)
+  tailcall @aihc_program_enter_closure_p(%hp, %sp, %base, %current, %continuation, %value)
 
 partial:
   %partial_word = ptr.to_int %value
@@ -1026,13 +1130,16 @@ entry:
 ; thunks are young, and no pause claimed them, so the two stores do the
 ; update here. An old thunk goes to the C update, which records it in the
 ; remembered set. A claimed thunk goes there as well, and the C update wakes
-; the waiters of its queue. An object that is not a thunk also goes to the C
-; update, which stops the program.
+; the waiters of its queue. The needs_eval byte, read through the header without
+; a mask, selects an unclaimed thunk. A thunk that updates itself can be a
+; value here, when another evaluation of it finished first. The C update
+; then does nothing.
 inline func @aihc_update_blackhole_inline(%base: ptr, %outer: ptr, %blackhole: ptr, %result: ptr) -> i1 {
 entry:
   %header_word = call @aihc_object_header_word(%blackhole)
-  %tag = and i64 %header_word, @AIHC_HEADER_TAG_MASK
-  %unclaimed = eq i64 %tag, 0
+  %raw_header = ptr.from_int %header_word
+  %needs_eval = load.invariant i8 [%raw_header + @AIHC_INFO_NEEDS_EVAL_OFFSET] align 1
+  %unclaimed = eq i8 %needs_eval, @AIHC_NEEDS_EVAL_ENTER
   %young = call @aihc_object_is_young(%base, %blackhole)
   %plain = and i1 %unclaimed, %young
   br %plain, plain, waiters
@@ -1090,6 +1197,12 @@ entry:
   jump update(%hp, %outer, %blackhole, %result)
 
 update(%current_hp: ptr, %current_outer: ptr, %current_blackhole: ptr, %current_result: ptr):
+  ; A collection can have followed a finished thunk to its value. The pointer
+  ; then has a tag, and no update is necessary.
+  %finished = call @aihc_pointer_is_tagged(%current_blackhole)
+  br %finished, check, store
+
+store:
   %updated = call @aihc_update_blackhole_inline(%base, %current_outer, %current_blackhole, %current_result)
   br %updated, check, collect
 
@@ -1131,10 +1244,13 @@ entry:
   %outer = ptr.from_int %outer_word
   %blackhole_word = load i64 [%frame + 16] align 8
   %blackhole = ptr.from_int %blackhole_word
-  ; Each state of a thunk after the state Thunk has bit zero.
+  ; Only a thunk that no thread claimed has this byte. See
+  ; @aihc_update_blackhole_inline.
   %header_word = call @aihc_object_header_word(%blackhole)
-  %claimed = call @aihc_header_is_evaluating(%header_word)
-  br %claimed, shared, young_check
+  %raw_header = ptr.from_int %header_word
+  %needs_eval = load.invariant i8 [%raw_header + @AIHC_INFO_NEEDS_EVAL_OFFSET] align 1
+  %unclaimed = eq i8 %needs_eval, @AIHC_NEEDS_EVAL_ENTER
+  br %unclaimed, young_check, shared
 
 ; The usual update: a young thunk that no pause claimed, and a result that
 ; is a value. The update and the return to the parent continuation happen

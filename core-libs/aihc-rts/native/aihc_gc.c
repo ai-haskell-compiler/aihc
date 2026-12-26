@@ -2683,6 +2683,27 @@ aihc_gc_nursery_owner(const AihcGcContext *context, const void *value) {
    the age of the chunk. */
 #define AIHC_EVACUATED_FRAME (AIHC_GENERATION_STATIC + 1)
 
+/* The slot that names a moved object. The result keeps the tag of the slot.
+   A thunk that updates itself becomes a value in place, and the pointers to
+   it have no tag. The collection gives them the tag of the value, so that
+   compiled code uses them without a load. The thunk field of an update frame
+   and a pointer to a replay closure stay without a tag. */
+static inline AihcSlot aihc_moved_slot(const AihcGcContext *context,
+                                       const AihcValue *object, unsigned tag) {
+#if defined(AIHC_POINTER_TAGS)
+  if (tag == 0 && !context->keep_thunk) {
+    const AihcInfo *info = aihc_value_info_table(object);
+    if (info->object_kind != AIHC_OBJECT_THUNK &&
+        info->srt != &aihc_replay_srt) {
+      tag = aihc_info_tag(info);
+    }
+  }
+#else
+  (void)context;
+#endif
+  return aihc_tag_pointer(object, tag);
+}
+
 /* Copy or mark one object and return where it lives now. target is the
    lowest generation a copied object may land in, or zero when the referrer
    makes no demand. Heap indirections in a from-space are followed and not
@@ -2790,7 +2811,7 @@ static __attribute__((noinline)) AihcSlot aihc_evacuate_slow(
     if (aihc_header_is_forward(header)) {
       /* An earlier reference copied the object into gen1 or gen2. */
       *where = aihc_header_forward_generation(header);
-      return aihc_tag_pointer(aihc_header_forward(header), tag);
+      return aihc_moved_slot(context, aihc_header_forward(header), tag);
     }
     if (!context->keep_thunk && aihc_follows_to_field_zero(value)) {
       slot = value->fields[0];
@@ -2813,7 +2834,7 @@ static __attribute__((noinline)) AihcSlot aihc_evacuate_slow(
     if (source == 1) {
       aihc_record_old(context, copy, *where);
     }
-    return aihc_tag_pointer(copy, tag);
+    return aihc_moved_slot(context, copy, tag);
   }
 }
 
@@ -2843,7 +2864,7 @@ static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_at(
       AihcSlot header = value->header;
       if (aihc_header_is_forward(header)) {
         *where = aihc_header_forward_generation(header);
-        return aihc_tag_pointer(aihc_header_forward(header), tag);
+        return aihc_moved_slot(context, aihc_header_forward(header), tag);
       }
       if ((header & AIHC_HEADER_TAG_MASK) == 0 &&
           aihc_value_info_table(value)->object_kind !=
@@ -2853,8 +2874,9 @@ static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_at(
         if (generation > 2) {
           generation = 2;
         }
-        return aihc_tag_pointer(
-            aihc_copy_young(context, value, generation, owner, where), tag);
+        return aihc_moved_slot(
+            context, aihc_copy_young(context, value, generation, owner, where),
+            tag);
       }
       if (!context->keep_thunk && aihc_follows_to_field_zero(value)) {
         /* An evaluated thunk or an indirection in the nursery: the slot
@@ -2882,7 +2904,7 @@ static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_at(
         AihcSlot header = value->header;
         if (aihc_header_is_forward(header)) {
           *where = aihc_header_forward_generation(header);
-          return aihc_tag_pointer(aihc_header_forward(header), tag);
+          return aihc_moved_slot(context, aihc_header_forward(header), tag);
         }
         if ((header & AIHC_HEADER_TAG_MASK) == 0 &&
             aihc_value_info_table(value)->object_kind !=
@@ -2895,7 +2917,7 @@ static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_at(
           AihcValue *copy = aihc_copy_young(context, value, generation,
                                             context->capability, where);
           aihc_record_old(context, copy, *where);
-          return aihc_tag_pointer(copy, tag);
+          return aihc_moved_slot(context, copy, tag);
         }
       }
     }
@@ -8890,7 +8912,9 @@ static AihcSlot aihc_verify_slot(AihcSlot slot, void *context) {
       aihc_verify_fail("verifier: a function closure wants no argument", value);
     }
     unsigned expected = info->srt == &aihc_replay_srt ? 0 : aihc_info_tag(info);
-    if (aihc_tag_of(slot) != expected) {
+    /* A thunk that updates itself became this value in place. Compiled code
+       reads the table of a value whose pointer has no tag. */
+    if (aihc_tag_of(slot) != expected && aihc_tag_of(slot) != 0) {
       fprintf(stderr, "aihc verifier: tag %u, expected tag %u, kind %d\n",
               aihc_tag_of(slot), expected, (int)info->object_kind);
       aihc_verify_fail("verifier: a pointer has the wrong tag", value);

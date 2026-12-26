@@ -149,10 +149,12 @@ prettyExprWith scopes expr =
       "update" <+> prettyValue scopes pointer <+> prettyValue scopes value
     GrinUpdateBlackhole pointer value ->
       "update-blackhole" <+> prettyValue scopes pointer <+> prettyValue scopes value
+    GrinCpsUpdate functionName place node ->
+      "cps-update" <+> prettyFunctionName scopes functionName <> prettyValues scopes place <+> "<-" <+> prettyNode scopes node
     GrinEval update runtimeRep value ->
-      evalKeyword update "eval" <+> "@" <> prettyRuntimeRepArgument runtimeRep <+> prettyValue scopes value
+      evalKeyword scopes update "eval" <+> "@" <> prettyRuntimeRepArgument runtimeRep <+> prettyValue scopes value
     GrinCpsEval update runtimeRep value continuation ->
-      evalKeyword update "cps-eval"
+      evalKeyword scopes update "cps-eval"
         <+> "@"
         <> prettyRuntimeRepArgument runtimeRep
         <+> hsep (map (prettyValue scopes) [value, continuation])
@@ -232,11 +234,12 @@ prettyExprWith scopes expr =
         <> prettyValues scopes arguments
 
 -- | A single-entry evaluation prints with the suffix @-once@.
-evalKeyword :: GrinEvalUpdate -> Doc ann -> Doc ann
-evalKeyword update keyword =
+evalKeyword :: Scopes -> GrinEvalUpdate -> Doc ann -> Doc ann
+evalKeyword scopes update keyword =
   case update of
     EvalUpdate -> keyword
     EvalSingleEntry -> keyword <> "-once"
+    EvalEnter name -> keyword <> "-enter" <+> prettyFunctionName scopes name
 
 prettyStoreRec :: Scopes -> Doc ann -> [(GrinVar, GrinNode)] -> GrinExpr -> Doc ann
 prettyStoreRec scopes name bindings body =
@@ -277,6 +280,7 @@ prettyAltCon :: Scopes -> GrinAltCon -> Doc ann
 prettyAltCon scopes altCon =
   case altCon of
     GrinDataAlt name index -> "data" <+> prettyName scopes name <> prettyIndex index
+    GrinTagAlt tag -> "tag" <+> parens (prettyNodeTag scopes tag)
     GrinLitAlt literal -> prettyLiteral literal
     GrinDefaultAlt -> "_"
 

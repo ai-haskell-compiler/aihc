@@ -312,6 +312,7 @@ alternativeAt indentation binder = do
 altConstructor :: GrinVar -> Parser GrinAltCon
 altConstructor binder =
   MP.try (GrinDataAlt <$> (keyword "data" *> horizontal1 *> scopedName) <*> constructorIndex)
+    <|> MP.try (GrinTagAlt <$> (keyword "tag" *> horizontal1 *> betweenHorizontal '(' ')' nodeTag))
     <|> GrinDefaultAlt <$ MPC.char '_'
     <|> MP.try (GrinLitAlt <$> grinLiteral)
     <|> MP.try (GrinLitAlt . GrinLitInt (grinVarRuntimeRep binder) <$> signedInteger)
@@ -367,8 +368,11 @@ atomicExpr =
       safepointExpr,
       twoValuesExpr "update-blackhole" GrinUpdateBlackhole,
       twoValuesExpr "update" GrinUpdate,
+      cpsUpdateExpr,
+      MP.try (keyword "eval-enter" *> horizontal1 *> (EvalEnter . FunctionName <$> scopedName) <* horizontal1 >>= evalOperands),
       MP.try (runtimeRepValueExpr "eval-once" (GrinEval EvalSingleEntry)),
       runtimeRepValueExpr "eval" (GrinEval EvalUpdate),
+      MP.try (keyword "cps-eval-enter" *> horizontal1 *> (EvalEnter . FunctionName <$> scopedName) <* horizontal1 >>= cpsEvalOperands),
       MP.try (cpsEvalExpr "cps-eval-once" EvalSingleEntry),
       cpsEvalExpr "cps-eval" EvalUpdate,
       fetchExpr,
@@ -448,6 +452,14 @@ runtimeRepValueExpr expressionName constructor = do
   lineEnd
   pure (constructor representation value)
 
+evalOperands :: GrinEvalUpdate -> Parser GrinExpr
+evalOperands update = do
+  representation <- runtimeRepArgument
+  horizontal1
+  value <- grinValue
+  lineEnd
+  pure (GrinEval update representation value)
+
 twoValuesExpr :: Text -> (GrinValue -> GrinValue -> GrinExpr) -> Parser GrinExpr
 twoValuesExpr expressionName constructor = do
   keyword expressionName
@@ -462,6 +474,10 @@ cpsEvalExpr :: Text -> GrinEvalUpdate -> Parser GrinExpr
 cpsEvalExpr expressionName update = do
   keyword expressionName
   horizontal1
+  cpsEvalOperands update
+
+cpsEvalOperands :: GrinEvalUpdate -> Parser GrinExpr
+cpsEvalOperands update = do
   representation <- runtimeRepArgument
   horizontal1
   value <- grinValue
@@ -469,6 +485,19 @@ cpsEvalExpr expressionName update = do
   continuation <- grinValue
   lineEnd
   pure (GrinCpsEval update representation value continuation)
+
+cpsUpdateExpr :: Parser GrinExpr
+cpsUpdateExpr = do
+  keyword "cps-update"
+  horizontal1
+  functionName <- FunctionName <$> scopedName
+  place <- grinValues
+  horizontal1
+  _ <- MPC.string "<-"
+  horizontal1
+  node <- grinNode
+  lineEnd
+  pure (GrinCpsUpdate functionName place node)
 
 fetchExpr :: Parser GrinExpr
 fetchExpr = do

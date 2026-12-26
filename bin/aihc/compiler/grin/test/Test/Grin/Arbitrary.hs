@@ -119,6 +119,7 @@ genExpr =
       GrinContinue <$> genValue <*> smallList genValue,
       GrinCpsRaise <$> genValue <*> genValue,
       GrinUpdateBlackhole <$> genValue <*> genValue,
+      GrinCpsUpdate <$> genFunctionName <*> smallList genValue <*> genNode,
       GrinHalt <$> smallList genValue,
       GrinExit <$> genValue,
       GrinThrow <$> genValue,
@@ -133,7 +134,7 @@ genExpr =
     ]
 
 genEvalUpdate :: Gen GrinEvalUpdate
-genEvalUpdate = Gen.element [EvalUpdate, EvalSingleEntry]
+genEvalUpdate = Gen.choice [pure EvalUpdate, pure EvalSingleEntry, EvalEnter <$> genFunctionName]
 
 genAlt :: Gen GrinExpr -> Gen GrinAlt
 genAlt rhs = GrinAlt <$> genAltCon <*> smallList genVar <*> rhs
@@ -142,6 +143,7 @@ genAltCon :: Gen GrinAltCon
 genAltCon =
   Gen.choice
     [ GrinDataAlt <$> genName <*> Gen.int (Range.linear 0 300),
+      GrinTagAlt <$> genNodeTag,
       GrinLitAlt <$> genLiteral,
       pure GrinDefaultAlt
     ]

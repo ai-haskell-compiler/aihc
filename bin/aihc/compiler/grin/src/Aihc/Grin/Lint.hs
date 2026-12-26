@@ -8,8 +8,8 @@ module Aihc.Grin.Lint
   )
 where
 
-import Aihc.Grin.Cps (ContinuationFrameKind (..), CpsGrinProgram, cpsContinuationFrames, cpsFunctionContinuations, cpsGrinProgram)
-import Aihc.Grin.Gc (GcGrinProgram, dynamicReservation, gcContinuationFrames, gcContinuationFunctions, gcFunctionContinuations, gcGrinProgram, nodeWords)
+import Aihc.Grin.Cps (ContinuationFrameKind (..), CpsGrinProgram, cpsContinuationFrames, cpsFunctionContinuations, cpsGrinProgram, cpsUpdatingThunks)
+import Aihc.Grin.Gc (GcGrinProgram, dynamicReservation, gcContinuationFrames, gcContinuationFunctions, gcFunctionContinuations, gcGrinProgram, gcUpdatingThunks, nodeWords)
 import Aihc.Grin.Primitive (primitiveAllocates, primitiveHeapWords, primitiveInitializes, uncheckedByteArrayLimit, uncheckedByteArrayPrimitive, uncheckedByteArrayWords)
 import Aihc.Grin.Syntax
 import Data.Map.Strict (Map)
@@ -73,22 +73,23 @@ data LintEnv = LintEnv
     lintConstructorLayouts :: !(Map Text [[GrinRep]]),
     lintConstructorIndices :: !(Map Text Int),
     lintForeignCalls :: !(Map Text GrinForeignCall),
+    lintUpdatingThunks :: !(Set FunctionName),
     lintForwardedResult :: !Bool
   }
 
 -- | Validate direct GRIN. No function has a hidden continuation parameter.
 lintProgram :: GrinProgram -> [GrinLintError]
-lintProgram = lintProgramWith 0 Map.empty Map.empty
+lintProgram = lintProgramWith 0 Set.empty Map.empty Map.empty
 
 -- | Validate CPS-GRIN. The program metadata gives the hidden continuation
 -- parameter of every computation entry.
 lintCpsProgram :: CpsGrinProgram -> [GrinLintError]
-lintCpsProgram cps = lintProgramWith 1 (cpsFunctionContinuations cps) (cpsContinuationFrames cps) (cpsGrinProgram cps)
+lintCpsProgram cps = lintProgramWith 1 (cpsUpdatingThunks cps) (cpsFunctionContinuations cps) (cpsContinuationFrames cps) (cpsGrinProgram cps)
 
 -- | Validate GC-GRIN. The GC phase keeps the CPS metadata unchanged.
 lintGcProgram :: GcGrinProgram -> [GrinLintError]
 lintGcProgram gc =
-  lintProgramWith 1 (gcFunctionContinuations gc) (gcContinuationFrames gc) (gcGrinProgram gc)
+  lintProgramWith 1 (gcUpdatingThunks gc) (gcFunctionContinuations gc) (gcContinuationFrames gc) (gcGrinProgram gc)
     <> concatMap (lintHeapReservations (gcContinuationFunctions gc) . grinFunctionBody) (grinFunctions (gcGrinProgram gc))
 
 -- | Nursery checks grant a word budget. Dynamic allocation returns an address.
@@ -114,6 +115,7 @@ lintHeapReservations frames expression =
       GrinAllocate {} -> barrier
       GrinSafepoint {} -> barrier
       GrinStoreUnchecked node -> consume (allocationWords node) budget
+      GrinCpsUpdate _ _ node -> consume (allocationWords node) budget
       GrinStoreRecUnchecked bindings body ->
         let (errors, remaining) = consume (sum (map (allocationWords . snd) bindings)) budget
             (bodyErrors, final) = check remaining body
@@ -193,8 +195,8 @@ lintNodeArities program = concatMap checkNode nodes
 -- adds that parameter to the entry, but it does not add a field to the thunk
 -- and closure nodes that name the entry. A node therefore supplies one value
 -- less than the entry has parameters.
-lintProgramWith :: Int -> Map FunctionName GrinVar -> Map FunctionName ContinuationFrameKind -> GrinProgram -> [GrinLintError]
-lintProgramWith externHiddenParameters continuations frames program =
+lintProgramWith :: Int -> Set FunctionName -> Map FunctionName GrinVar -> Map FunctionName ContinuationFrameKind -> GrinProgram -> [GrinLintError]
+lintProgramWith externHiddenParameters updating continuations frames program =
   duplicateFunctionErrors
     <> duplicateGlobalErrors
     <> continuationParameterErrors
@@ -216,6 +218,7 @@ lintProgramWith externHiddenParameters continuations frames program =
     env =
       LintEnv
         { lintForwardedResult = False,
+          lintUpdatingThunks = updating,
           lintFunctionArities =
             Map.fromList
               ( [ (grinFunctionName function, length (grinFunctionParameters function))
@@ -326,6 +329,10 @@ lintExpr env bound expr =
     GrinAllocate requiredWords pinned roots -> lintValue bound requiredWords <> lintValue bound pinned <> concatMap (lintValue bound) roots
     GrinSafepoint top roots -> concatMap (lintValue bound) (maybe roots (: roots) top)
     GrinStoreUnchecked node -> lintNode env bound node
+    GrinCpsUpdate name place node ->
+      [GrinLintUnknownFunction name | name `Set.notMember` lintUpdatingThunks env]
+        <> concatMap (lintValue bound) place
+        <> lintNode env bound node
     GrinStoreRec bindings body ->
       let recursiveBound = Set.fromList (map fst bindings) <> bound
        in concatMap (lintNode env recursiveBound . snd) bindings
@@ -345,8 +352,9 @@ lintExpr env bound expr =
     GrinEval _ _ value ->
       [GrinLintEvalNonLifted runtimeRep | let runtimeRep = grinValueRuntimeRep value, runtimeRep /= liftedGrinRep]
         <> lintValue bound value
-    GrinCpsEval _ _ value continuation ->
-      [GrinLintEvalNonLifted runtimeRep | let runtimeRep = grinValueRuntimeRep value, runtimeRep /= liftedGrinRep]
+    GrinCpsEval update _ value continuation ->
+      [GrinLintUnknownFunction name | EvalEnter name <- [update], Map.notMember name (lintFunctionArities env)]
+        <> [GrinLintEvalNonLifted runtimeRep | let runtimeRep = grinValueRuntimeRep value, runtimeRep /= liftedGrinRep]
         <> lintValue bound value
         <> lintValue bound continuation
     GrinFetch tag value ->
@@ -456,6 +464,8 @@ lintAlt env bound alt =
           | Just declared <- Map.lookup name (lintConstructorIndices env),
             declared /= index ->
               [GrinLintConstructorIndex name declared index]
+        GrinTagAlt (GrinThunk name) -> [GrinLintUnknownFunction name | Map.notMember name (lintFunctionArities env)]
+        GrinTagAlt (GrinClosure name _) -> [GrinLintUnknownFunction name | Map.notMember name (lintFunctionArities env)]
         _ -> []
 
 lintArgumentGroups :: Set GrinVar -> [[GrinValue]] -> [GrinLintError]
@@ -498,7 +508,14 @@ lintConstructorFields env node =
 lintNodeFunction :: LintEnv -> GrinNode -> [GrinLintError]
 lintNodeFunction env node =
   case grinNodeTag node of
-    GrinThunk functionName -> checkFunctionArity functionName fieldCount <> checkThunkResult functionName
+    -- A thunk that updates itself also gives its own pointer to its entry.
+    -- Its node can have more fields, which make room for the result.
+    GrinThunk functionName
+      | functionName `Set.member` lintUpdatingThunks env,
+        Just expected <- Map.lookup functionName (lintFunctionNodeArities env) ->
+          [GrinLintFunctionArity functionName expected (fieldCount + 1) | fieldCount + 1 < expected] <> checkThunkResult functionName
+      | otherwise -> checkFunctionArity functionName fieldCount <> checkThunkResult functionName
+    GrinClosure functionName _ | functionName == grinUpdateFrameFunction -> []
     GrinClosure functionName argumentLayouts -> checkClosureArity functionName argumentLayouts
     _ -> []
   where
@@ -566,6 +583,7 @@ exprResults env expr =
     GrinForward -> [Forwarded]
     GrinCpsApply {} -> []
     GrinContinue {} -> []
+    GrinCpsUpdate {} -> []
     GrinCpsRaise {} -> []
     GrinHalt {} -> []
     GrinExit {} -> []

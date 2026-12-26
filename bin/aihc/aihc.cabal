@@ -376,6 +376,8 @@ library
     Aihc.Grin.Simplify
     Aihc.Grin.Srt
     Aihc.Grin.Syntax
+    Aihc.Grin.Enumerate
+    Aihc.Grin.ThunkEntry
     Aihc.Grin.Tidy
     Aihc.Grin.UnusedParameters
     Aihc.Lir

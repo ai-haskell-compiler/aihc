@@ -86,6 +86,7 @@ nodeHolders program =
         GrinBind _ value body -> stores value <> stores body
         GrinStore node -> single node
         GrinStoreUnchecked node -> single node
+        GrinCpsUpdate _ _ node -> single node
         GrinStoreRec bindings body -> group bindings <> stores body
         GrinStoreRecUnchecked bindings body -> group bindings <> stores body
         GrinIfWhnf _ ready slow -> stores ready <> stores slow
@@ -131,6 +132,7 @@ freeExprVars expression =
     GrinStoreRecUnchecked bindings body -> freeStoreRecVars bindings body
     GrinUpdate pointer value -> freeValueVars pointer <> freeValueVars value
     GrinUpdateBlackhole pointer value -> freeValueVars pointer <> freeValueVars value
+    GrinCpsUpdate _ place node -> foldMap freeValueVars place <> freeNodeVars node
     GrinEval _ _ value -> freeValueVars value
     GrinFetch _ value -> freeValueVars value
     GrinCpsEval _ _ value continuation ->
@@ -250,6 +252,7 @@ foldProgramVars program range0 =
         GrinStoreRecUnchecked bound body -> expr (bindings range bound) body
         GrinUpdate pointer updated -> value (value range pointer) updated
         GrinUpdateBlackhole pointer updated -> value (value range pointer) updated
+        GrinCpsUpdate _ place stored -> node (values range place) stored
         GrinEval _ _ evaluated -> value range evaluated
         GrinCpsEval _ _ evaluated continuation -> value (value range evaluated) continuation
         GrinFetch _ fetched -> value range fetched

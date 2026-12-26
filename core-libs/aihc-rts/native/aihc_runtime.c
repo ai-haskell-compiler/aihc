@@ -2689,6 +2689,12 @@ static void aihc_suspend_result(AihcThread *thread, AihcValue *continuation,
   if (aihc_value_info_table(object)->needs_eval != AIHC_NEEDS_EVAL_NONE) {
     aihc_suspend_eval(thread, object, continuation);
   } else {
+    /* A thunk that updates itself can be a value now, and the pointers to
+       it have no tag. */
+    if (aihc_tag_of(value) == 0) {
+      value = aihc_tag_pointer(object,
+                               aihc_info_tag(aihc_value_info_table(object)));
+    }
     aihc_suspend_continue(thread, continuation, 1, value);
   }
 }
@@ -4522,9 +4528,11 @@ const AihcResume *aihc_no_duplicate(AihcCapability *capability,
       continue;
     }
     AihcValue *thunk = (AihcValue *)(uintptr_t)frame->fields[1];
-    if (aihc_value_info_table(thunk)->object_kind == AIHC_OBJECT_INDIRECTION) {
+    if (aihc_value_info_table(thunk)->object_kind == AIHC_OBJECT_INDIRECTION ||
+        aihc_value_info_table(thunk)->needs_eval == AIHC_NEEDS_EVAL_NONE) {
       /* Another evaluation finished the thunk, and a collection made it an
-         indirection. Field zero is the value. */
+         indirection. Field zero is the value. A thunk that updates itself
+         is the value. */
       lowest = frame;
     } else {
       if ((aihc_thunk_settled_header(thunk) & AIHC_HEADER_TAG_MASK) == 0) {
@@ -4570,6 +4578,11 @@ const AihcResume *aihc_no_duplicate(AihcCapability *capability,
   }
   AihcValue *thunk = (AihcValue *)(uintptr_t)lowest->fields[1];
   AihcValue *parent = (AihcValue *)(uintptr_t)lowest->fields[0];
+  if (aihc_value_info_table(thunk)->needs_eval == AIHC_NEEDS_EVAL_NONE) {
+    aihc_object_unlock(machine);
+    aihc_suspend_result(current, parent, (AihcSlot)(uintptr_t)thunk);
+    return aihc_select_thread(capability, current);
+  }
   AihcBlackholeQueue *queue = NULL;
   AihcThread *owner = aihc_thunk_owner(thunk, &queue);
   if (owner == NULL) {
@@ -4699,6 +4712,11 @@ static AihcValue *aihc_update_blackhole_mode(AihcCapability *capability,
     /* Another evaluation of the thunk finished first, and a collection
        made the thunk an indirection to that value. The value stands. That
        update woke the waiters, and nothing claims an indirection. */
+    return value;
+  }
+  if (aihc_value_info_table(object)->needs_eval == AIHC_NEEDS_EVAL_NONE) {
+    /* A thunk that updates itself is a value now, because another evaluation
+       of it finished first. That value stands. */
     return value;
   }
   if (kind != AIHC_OBJECT_THUNK) {
@@ -4860,6 +4878,7 @@ static int aihc_thunk_claimed_by_current(AihcCapability *capability,
 
 extern const AihcInfo aihc_lir_restore_mask_info;
 extern const AihcInfo aihc_lir_ap_stack_info;
+extern const AihcInfo aihc_lir_cps_update_info;
 
 /* The words of a restore-mask frame: the header, the parent, the state. */
 #define AIHC_RESTORE_MASK_WORDS 3
@@ -5984,6 +6003,18 @@ const AihcResume *aihc_ap_stack_enter(AihcCapability *capability, AihcValue *ap,
   ap->fields[2] = 0;
   ap->fields[3] = 0;
   aihc_stack_resume_after(capability, continuation);
+  /* An evaluation that pushes no update frame leaves the update to the thunk.
+     See selfUpdatingThunkArity in the Lir lowering. */
+  if (aihc_value_info_table(continuation)->frame_kind != AIHC_FRAME_UPDATE ||
+      continuation->fields[1] != (AihcSlot)(uintptr_t)ap) {
+    AihcValue *parent = continuation;
+    AihcValue *frame = aihc_stack_push(
+        capability, 3, &parent); /* the header, the parent, and the thunk */
+    frame->header = (AihcSlot)(uintptr_t)&aihc_lir_cps_update_info;
+    frame->fields[0] = (AihcSlot)(uintptr_t)parent;
+    frame->fields[1] = (AihcSlot)(uintptr_t)ap;
+    continuation = frame;
+  }
   /* The frozen work ran with its own masking state. A restore-mask frame
      gives the state of this thread back when the work returns. */
   if (thread->mask_state != mask) {

@@ -20,6 +20,7 @@ module Aihc.Grin.Merge
   )
 where
 
+import Aihc.Grin.Cps (mapEnumeration)
 import Aihc.Grin.Gc (GcGrinProgram (..))
 import Aihc.Grin.Syntax
 import Aihc.Util.Parallel (parallelMap)
@@ -179,7 +180,9 @@ replaceFunctions replacements gc =
           },
       gcContinuationFunctions = Set.filter (`Map.notMember` replacements) (gcContinuationFunctions gc),
       gcContinuationFrames = Map.withoutKeys (gcContinuationFrames gc) removed,
-      gcFunctionContinuations = Map.withoutKeys (gcFunctionContinuations gc) removed
+      gcFunctionContinuations = Map.withoutKeys (gcFunctionContinuations gc) removed,
+      gcUpdatingThunks = Set.filter (`Map.notMember` replacements) (gcUpdatingThunks gc),
+      gcEnumeration = mapEnumeration rename <$> gcEnumeration gc
     }
   where
     program = gcGrinProgram gc
@@ -194,14 +197,25 @@ replaceExpr rename = go
         GrinBind vars value body -> GrinBind vars (go value) (go body)
         GrinStore node -> GrinStore (replaceNode rename node)
         GrinStoreUnchecked node -> GrinStoreUnchecked (replaceNode rename node)
+        GrinCpsUpdate name place node -> GrinCpsUpdate (rename name) place (replaceNode rename node)
         GrinStoreRec bindings body -> GrinStoreRec (bindings' bindings) (go body)
         GrinStoreRecUnchecked bindings body -> GrinStoreRecUnchecked (bindings' bindings) (go body)
         GrinFetch tag value -> GrinFetch (replaceTag rename tag) value
         GrinIfWhnf value ready slow -> GrinIfWhnf value (go ready) (go slow)
         GrinCall rep name arguments -> GrinCall rep (rename name) arguments
         GrinCase scrutinee binder alternatives ->
-          GrinCase scrutinee binder [alternative {grinAltRhs = go (grinAltRhs alternative)} | alternative <- alternatives]
+          GrinCase scrutinee binder [alternative {grinAltCon = altCon (grinAltCon alternative), grinAltRhs = go (grinAltRhs alternative)} | alternative <- alternatives]
+        GrinEval mode rep value -> GrinEval (update mode) rep value
+        GrinCpsEval mode rep value continuation -> GrinCpsEval (update mode) rep value continuation
         _ -> expression
+    altCon con =
+      case con of
+        GrinTagAlt tag -> GrinTagAlt (replaceTag rename tag)
+        _ -> con
+    update mode =
+      case mode of
+        EvalEnter name -> EvalEnter (rename name)
+        _ -> mode
     bindings' bindings = [(var, replaceNode rename node) | (var, node) <- bindings]
 
 replaceNode :: (FunctionName -> FunctionName) -> GrinNode -> GrinNode
@@ -292,6 +306,7 @@ functionKey gc function =
                 KeyResult (grinFunctionResultRep function),
                 KeyInt (frameCode (Map.lookup name (gcContinuationFrames gc))),
                 KeyInt (if Set.member name (gcContinuationFunctions gc) then 1 else 0),
+                KeyInt (if Set.member name (gcUpdatingThunks gc) then 1 else 0),
                 maybe (KeyNode 0 []) (KeyNode 1 . pure) continuation,
                 body
               ]
@@ -326,7 +341,11 @@ exprKey self = go
         GrinClosure name layouts -> node 1 [function name, pure (KeyNode 0 [KeyNode 0 (map KeyRep layout) | layout <- layouts])]
         GrinThunk name -> node 2 [function name]
     bindings entries = KeyNode 0 <$> mapM (\(var, value) -> node 0 [varKey var, nodeKey value]) entries
-    update mode = pure (KeyInt (if mode == EvalUpdate then 0 else 1))
+    update mode =
+      case mode of
+        EvalUpdate -> pure (KeyInt 0)
+        EvalSingleEntry -> pure (KeyInt 1)
+        EvalEnter name -> function name
     go expression =
       case expression of
         GrinConstant vs -> node 0 [values vs]
@@ -353,6 +372,7 @@ exprKey self = go
         GrinCpsRaise exception continuation -> node 21 [valueKey exception, valueKey continuation]
         GrinUpdateBlackhole pointer value -> node 22 [valueKey pointer, valueKey value]
         GrinHalt vs -> node 23 [values vs]
+        GrinCpsUpdate name place n -> node 29 [function name, values place, nodeKey n]
         GrinExit status -> node 24 [valueKey status]
         GrinCase scrutinee binder alternatives -> node 25 [valueKey scrutinee, varKey binder, KeyNode 0 <$> mapM alternativeKey alternatives]
         GrinThrow exception -> node 26 [valueKey exception]
@@ -360,12 +380,13 @@ exprKey self = go
         -- A foreign call has no order. Its printed form identifies it, and
         -- foreign calls are rare.
         GrinForeignCallExpr call arguments -> node 28 [pure (KeyText (T.pack (show call))), values arguments]
-    alternativeKey (GrinAlt con binders rhs) = node 0 [pure (altConKey con), vars binders, go rhs]
+    alternativeKey (GrinAlt con binders rhs) = node 0 [altConKey con, vars binders, go rhs]
     altConKey con =
       case con of
-        GrinDataAlt name index -> KeyNode 0 [KeyText name, KeyInt (toInteger index)]
-        GrinLitAlt literal -> KeyNode 1 [literalKey literal]
-        GrinDefaultAlt -> KeyNode 2 []
+        GrinDataAlt name index -> pure (KeyNode 0 [KeyText name, KeyInt (toInteger index)])
+        GrinLitAlt literal -> pure (KeyNode 1 [literalKey literal])
+        GrinDefaultAlt -> pure (KeyNode 2 [])
+        GrinTagAlt tag -> KeyNode 3 . pure <$> tagKey tag
 
 valueKey :: GrinValue -> KeyM Key
 valueKey value =

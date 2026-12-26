@@ -15,7 +15,19 @@ module Aihc.Grin.Cps
     cpsContinuationFunctions,
     cpsFunctionContinuations,
     cpsGrinProgram,
+    cpsUpdatingThunks,
+    cpsEnumeration,
+    ThunkUpdate (..),
+    EvalDispatch (..),
+    Enumeration (..),
+    mapEnumeration,
+    SlotClass (..),
+    slotClass,
     toCpsGrin,
+    toCpsGrinWith,
+    returnedNode,
+    updateNodeWords,
+    grinExprSize,
   )
 where
 
@@ -25,11 +37,12 @@ import Aihc.Grin.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
 import Control.Monad (foldM)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (StateT, evalState, get, gets, modify', put, runStateT)
+import Control.Monad.Trans.State.Strict (StateT, evalState, evalStateT, get, gets, modify', put, runStateT)
 import Data.Foldable (for_)
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (maybeToList)
 import Data.Monoid (Sum)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
@@ -44,7 +57,14 @@ data CpsGrinProgram = CpsGrinProgram
   { cpsGrinProgram :: !GrinProgram,
     cpsContinuationFunctions :: !(Set FunctionName),
     cpsContinuationFrames :: !(Map FunctionName ContinuationFrameKind),
-    cpsFunctionContinuations :: !(Map FunctionName GrinVar)
+    cpsFunctionContinuations :: !(Map FunctionName GrinVar),
+    -- | The entries of the thunks that update themselves. Such an entry
+    -- takes the pointer of its thunk after the fields, and then the hidden
+    -- continuation. See 'toCpsGrinWith'.
+    cpsUpdatingThunks :: !(Set FunctionName),
+    -- | The functions that enter the thunks and the closures of the program
+    -- for the runtime. See 'Enumeration'.
+    cpsEnumeration :: !(Maybe Enumeration)
   }
   deriving (Eq, Show, Read)
 
@@ -108,26 +128,105 @@ data CpsState = CpsState
     -- | The fields that keep their own node alive. See 'nodeHolders'.
     cpsNodeHolders :: !NodeHolders,
     -- | The functions that never return. See 'neverReturns'.
-    cpsDiverging :: !(Set FunctionName)
+    cpsDiverging :: !(Set FunctionName),
+    -- | The entries of the thunks that update themselves.
+    cpsSelfUpdating :: !(Set FunctionName),
+    -- | The function that enters all thunks, if the thunks are enumerated.
+    cpsEvalEntry :: !(Maybe FunctionName),
+    -- | The continuation variables that are update frames, or a forward
+    -- frame of the stack in front of one, with the entry of the thunk.
+    cpsUpdateFrames :: !(Map GrinVar FunctionName),
+    -- | The words of the largest node that replaces a thunk of an entry.
+    cpsUpdateWords :: !(Map FunctionName Int)
   }
+
+-- | The functions that select the function of an object by the tag of the
+-- object, and call it. The program has no indirect call of a thunk or of a
+-- closure when it has these functions.
+data Enumeration = Enumeration
+  { -- | Takes an object and a continuation, and calls the entry of the
+    -- object if the object is a thunk of the program.
+    enumerationThunks :: !FunctionName,
+    -- | Takes a closure that needs one more argument group, the values of
+    -- the group, and a continuation. There is one function for each layout
+    -- of the last group of a closure of the program.
+    enumerationClosures :: !(Map [SlotClass] FunctionName)
+  }
+  deriving (Eq, Show, Read)
+
+mapEnumeration :: (FunctionName -> FunctionName) -> Enumeration -> Enumeration
+mapEnumeration rename enumeration =
+  Enumeration
+    { enumerationThunks = rename (enumerationThunks enumeration),
+      enumerationClosures = Map.map rename (enumerationClosures enumeration)
+    }
+
+-- | The kinds of argument that an application distinguishes.
+data SlotClass
+  = SlotObject
+  | SlotAddress
+  | SlotWord
+  deriving (Eq, Ord, Show, Read)
+
+slotClass :: GrinRep -> SlotClass
+slotClass runtimeRep =
+  case runtimeRep of
+    BoxedRep _ -> SlotObject
+    AddrRep -> SlotAddress
+    _ -> SlotWord
+
+-- | The thunks of a program and the functions that enter them. See
+-- 'Aihc.Grin.Enumerate.enumerateEvalApply'.
+data EvalDispatch = EvalDispatch
+  { -- | The entries of all thunks. Only thunks use them.
+    dispatchThunks :: !(Set FunctionName),
+    -- | The thunks that each function of an 'EvalEnter' can get.
+    dispatchEvals :: !(Map FunctionName (Set FunctionName)),
+    -- | The name of the function for all thunks.
+    dispatchAll :: !FunctionName
+  }
+  deriving (Eq, Show)
+
+-- | How a program writes the result of a thunk into the thunk.
+data ThunkUpdate
+  = -- | Each evaluation pushes an update frame, and the thunk becomes an
+    -- indirection to its result.
+    EvaluationUpdates
+  | -- | Each thunk updates itself. The entry of a thunk gets the pointer of
+    -- the thunk. When the entry makes a new node, the node replaces the
+    -- thunk. This needs the whole program: a thunk of another unit does
+    -- not update itself, and no evaluation does it. Each evaluation selects
+    -- the entry of its thunk by the tag of the thunk.
+    ThunkUpdates !EvalDispatch
+  deriving (Eq, Show)
 
 type CpsM = StateT CpsState (Either CpsGrinError)
 
 toCpsGrin :: GrinProgram -> Either CpsGrinError CpsGrinProgram
-toCpsGrin sourceProgram = do
+toCpsGrin = toCpsGrinWith EvaluationUpdates
+
+toCpsGrinWith :: ThunkUpdate -> GrinProgram -> Either CpsGrinError CpsGrinProgram
+toCpsGrinWith thunkUpdate sourceProgram = do
   (functions, finalState) <- runStateT (mapM transformFunction sourceFunctions) initialState
   let continuationFrames = cpsContinuationFramesState finalState
-      (merged, continuations) =
+      (joined, joinedContinuations) =
         mergeFrameContinuations
           (Map.keysSet continuationFrames)
           (grinGlobals program)
           (functions <> reverse (cpsGeneratedFunctionsRev finalState))
           (cpsComputationContinuations finalState)
+      pad = padThunkNode (cpsUpdateWords finalState)
+  (dispatchers, enumeration) <- case thunkUpdate of
+    EvaluationUpdates -> pure ([], Nothing)
+    ThunkUpdates dispatch -> evalStateT (dispatchFunctions dispatch program (Map.keysSet continuationFrames) joined) finalState
+  let merged = joined <> map fst dispatchers
+      continuations = Map.fromList [(grinFunctionName function, continuation) | (function, continuation) <- dispatchers] <> joinedContinuations
   pure
     CpsGrinProgram
       { cpsGrinProgram =
           program
-            { grinFunctions = merged,
+            { grinFunctions = [function {grinFunctionBody = mapExprNodes pad (grinFunctionBody function)} | function <- merged],
+              grinGlobals = [global {grinGlobalNode = pad (grinGlobalNode global)} | global <- grinGlobals program],
               -- An extern function is a computation entry of its own unit,
               -- so it takes the continuation as its last parameter too.
               grinExternFunctions =
@@ -137,25 +236,109 @@ toCpsGrin sourceProgram = do
             },
         cpsContinuationFunctions = Map.keysSet continuationFrames,
         cpsContinuationFrames = continuationFrames,
-        cpsFunctionContinuations = continuations
+        cpsFunctionContinuations = continuations,
+        cpsUpdatingThunks = updatingThunks,
+        cpsEnumeration = enumeration
       }
   where
-    program = normalizeGrinProgram sourceProgram
+    (program, updatingThunks) =
+      case thunkUpdate of
+        EvaluationUpdates -> (normalizeGrinProgram sourceProgram, Set.empty)
+        ThunkUpdates dispatch -> (normalizeGrinProgram sourceProgram, dispatchThunks dispatch)
     sourceFunctions = grinFunctions program
+    (dispatchNames, evalEntry) =
+      case thunkUpdate of
+        EvaluationUpdates -> (Set.empty, Nothing)
+        ThunkUpdates dispatch -> (Set.insert (dispatchAll dispatch) (Map.keysSet (dispatchEvals dispatch)), Just (dispatchAll dispatch))
     initialState =
       CpsState
         { cpsNextVarUnique = 1 + maximumProgramVarUnique program,
-          cpsUsedFunctionNames = functionNamesFrom (Set.fromList (map grinFunctionName sourceFunctions <> map grinExternName (grinExternFunctions program))),
+          cpsUsedFunctionNames = functionNamesFrom (dispatchNames <> Set.fromList (map grinFunctionName sourceFunctions <> map grinExternName (grinExternFunctions program))),
           cpsGeneratedFunctionsRev = [],
-          cpsContinuationFramesState = Map.empty,
+          cpsContinuationFramesState = Map.fromList [(grinUpdateFrameFunction, ContinuationFrameUpdate) | thunkUpdate /= EvaluationUpdates],
           cpsComputationContinuations = Map.empty,
           cpsParameterOrder = Map.empty,
           cpsFetchedFields = Map.empty,
           cpsEvaluated = Map.empty,
           cpsFetchedFrom = Map.empty,
           cpsNodeHolders = nodeHolders program,
-          cpsDiverging = neverReturns sourceFunctions
+          cpsDiverging = neverReturns sourceFunctions,
+          cpsSelfUpdating = updatingThunks,
+          cpsEvalEntry = evalEntry,
+          cpsUpdateFrames = Map.empty,
+          cpsUpdateWords = Map.empty
         }
+
+-- | The functions that enter the thunks and the closures of a program, with
+-- their continuation parameters. See 'Enumeration'.
+dispatchFunctions :: EvalDispatch -> GrinProgram -> Set FunctionName -> [GrinFunction] -> CpsM ([(GrinFunction, GrinVar)], Maybe Enumeration)
+dispatchFunctions dispatch program frames functions = do
+  evals <- traverse (uncurry enterThunks) (Map.toList (Map.insert (dispatchAll dispatch) (dispatchThunks dispatch) (dispatchEvals dispatch)))
+  closures <- Map.traverseWithKey enterClosures lastGroups
+  pure
+    ( evals <> Map.elems closures,
+      Just
+        Enumeration
+          { enumerationThunks = dispatchAll dispatch,
+            enumerationClosures = Map.map (grinFunctionName . fst) closures
+          }
+    )
+  where
+    parameters =
+      Map.fromList
+        ( [(grinFunctionName function, grinFunctionParameters function) | function <- functions]
+            <> [ (grinExternName extern, [GrinVar "$extern" index rep | (index, rep) <- zip [0 ..] (grinExternParameters extern)] <> [GrinVar "$extern_return" 0 liftedGrinRep])
+               | extern <- grinExternFunctions program
+               ]
+        )
+    nodes = map grinGlobalNode (grinGlobals program) <> concatMap (grinExprNodes . grinFunctionBody) functions
+    -- The closures of the program by the layout of their last group.
+    lastGroups =
+      Map.fromListWith
+        (<>)
+        [ (map slotClass (last layouts), Map.singleton name (last layouts))
+        | GrinNode (GrinClosure name layouts@(_ : _)) _ <- nodes,
+          Set.notMember name frames
+        ]
+    copy var = freshVar (grinVarName var) (grinVarRuntimeRep var)
+    enterThunks name thunks = do
+      object <- freshVar "$thunk" liftedGrinRep
+      binder <- freshVar "$thunk" liftedGrinRep
+      continuation <- freshVar "$cps_return" liftedGrinRep
+      alternatives <- mapM (thunkAlternative object continuation) [(thunk, vars) | thunk <- Set.toAscList thunks, Just vars <- [Map.lookup thunk parameters]]
+      let other = GrinAlt GrinDefaultAlt [] (GrinCpsEval EvalUpdate liftedGrinRep (GrinVarValue object) (GrinVarValue continuation))
+      pure (dispatcher name [object] continuation (GrinCase (GrinVarValue object) binder (alternatives <> [other])))
+    -- The entry of a thunk takes the thunk and the continuation after the
+    -- fields.
+    thunkAlternative object continuation (thunk, vars) = do
+      fields <- mapM copy (take (length vars - 2) vars)
+      pure (GrinAlt (GrinTagAlt (GrinThunk thunk)) fields (GrinCall (ResultRep cpsResultRep) thunk (map GrinVarValue (fields <> [object, continuation]))))
+    enterClosures shape members = do
+      name <- freshFunctionName "$enter_closure"
+      function <- freshVar "$function" liftedGrinRep
+      binder <- freshVar "$function" liftedGrinRep
+      arguments <- mapM (freshVar "$argument" . classRep) shape
+      continuation <- freshVar "$cps_return" liftedGrinRep
+      alternatives <- mapM (closureAlternative arguments continuation) [(member, layout, vars) | (member, layout) <- Map.toAscList members, Just vars <- [Map.lookup member parameters]]
+      let other = GrinAlt GrinDefaultAlt [] (GrinCase (GrinVarValue function) binder [])
+      pure (dispatcher name (function : arguments) continuation (GrinCase (GrinVarValue function) binder (alternatives <> [other])))
+    closureAlternative arguments continuation (member, layout, vars) = do
+      fields <- mapM copy (take (length vars - length layout - 1) vars)
+      pure (GrinAlt (GrinTagAlt (GrinClosure member [layout])) fields (GrinCall (ResultRep cpsResultRep) member (map GrinVarValue (fields <> arguments <> [continuation]))))
+    dispatcher name arguments continuation body =
+      ( GrinFunction
+          { grinFunctionName = name,
+            grinFunctionParameters = arguments <> [continuation],
+            grinFunctionResultRep = ResultRep cpsResultRep,
+            grinFunctionBody = body
+          },
+        continuation
+      )
+    classRep slot =
+      case slot of
+        SlotObject -> liftedGrinRep
+        SlotAddress -> AddrRep
+        SlotWord -> WordRep
 
 -- | Put the body of a continuation function in the entry of its frame,
 -- when the body of that entry is only a call of the function and nothing
@@ -208,15 +391,103 @@ mergeFrameContinuations frames globals functions continuations =
         Just continuation -> Map.insert frame continuation (Map.delete (grinFunctionName target) current)
         Nothing -> current
 
+-- | Make a thunk large enough for the nodes that can replace it. The new
+-- fields are zero, and the entry of the thunk does not read them.
+padThunkNode :: Map FunctionName Int -> GrinNode -> GrinNode
+padThunkNode updateWords node =
+  case grinNodeTag node of
+    GrinThunk name
+      | Just required <- Map.lookup name updateWords ->
+          -- A thunk has a header and an owner word before its fields.
+          node {grinNodeFields = fields <> replicate (required - 2 - length fields) (GrinLitValue (GrinLitInt IntRep 0))}
+    _ -> node
+  where
+    fields = grinNodeFields node
+
+-- | The words of a node that can replace a thunk: a saturated constructor or
+-- a function closure of a moderate size. A larger node would make each
+-- thunk of the entry too large.
+updateNodeWords :: GrinNode -> Maybe Int
+updateNodeWords node =
+  case grinNodeTag node of
+    GrinConstructor _ 0 | fits -> Just nodeSize
+    GrinClosure _ (_ : _) | fits -> Just nodeSize
+    _ -> Nothing
+  where
+    nodeSize = 1 + length (grinNodeFields node)
+    fits = nodeSize > 1 && nodeSize <= updateNodeLimit
+
+updateNodeLimit :: Int
+updateNodeLimit = 8
+
+-- | End a thunk with a new node. See 'GrinCpsUpdate'.
+updateWithNode :: FunctionName -> [GrinValue] -> GrinNode -> Int -> CpsM GrinExpr
+updateWithNode entry place node nodeSize = do
+  modify' (\state -> state {cpsUpdateWords = Map.insertWith max entry nodeSize (cpsUpdateWords state)})
+  pure (GrinCpsUpdate entry place node)
+
+-- | The new node that an expression returns, if it does nothing else.
+returnedNode :: GrinExpr -> Maybe GrinNode
+returnedNode expression =
+  case expression of
+    GrinStore node -> Just node
+    GrinBind [var] (GrinStore node) (GrinConstant [GrinVarValue result]) | result == var -> Just node
+    _ -> Nothing
+
+-- | Transform the body of a thunk that updates itself. The body needs no
+-- update frame while it runs only direct code. Each path that ends in a new
+-- node replaces the thunk and continues. Another path pushes an update frame
+-- at the first operation that is not direct.
+transformThunk :: FunctionName -> GrinVar -> Set GrinVar -> GrinResultRep -> GrinValue -> GrinExpr -> CpsM GrinExpr
+transformThunk entry thunk bound resultRep continuation expression =
+  case expression of
+    _
+      | Just node <- returnedNode expression,
+        Just nodeSize <- updateNodeWords node ->
+          updateWithNode entry [GrinVarValue thunk, continuation] node nodeSize
+    GrinBind resultVars valueExpression body
+      | isDirectExpression valueExpression -> do
+          recordFetch resultVars valueExpression
+          GrinBind resultVars valueExpression <$> transformThunk entry thunk (bound <> Set.fromList resultVars) resultRep continuation body
+    GrinStoreRec bindings body ->
+      GrinStoreRec bindings <$> transformThunk entry thunk (bound <> Set.fromList (map fst bindings)) resultRep continuation body
+    GrinCase scrutinee binder alternatives ->
+      GrinCase scrutinee binder <$> mapM transformAlternative alternatives
+      where
+        transformAlternative alternative = do
+          rhs <-
+            withAlternativeFacts scrutinee binder alternative $
+              transformThunk entry thunk (bound <> Set.fromList (binder : grinAltBinders alternative)) resultRep continuation (grinAltRhs alternative)
+          pure alternative {grinAltRhs = rhs}
+    _ -> do
+      frame <- freshVar "$cps_update" liftedGrinRep
+      modify' (\state -> state {cpsUpdateFrames = Map.insert frame entry (cpsUpdateFrames state)})
+      body <- transformTail entry (Set.insert frame bound) resultRep (GrinVarValue frame) expression
+      pure (GrinBind [frame] (GrinStore (GrinNode (GrinClosure grinUpdateFrameFunction [[liftedGrinRep]]) [continuation, GrinVarValue thunk])) body)
+
+-- | Remember the fields that a fetch read. See 'rematerialize'.
+recordFetch :: [GrinVar] -> GrinExpr -> CpsM ()
+recordFetch resultVars valueExpression =
+  case valueExpression of
+    GrinFetch tag (GrinVarValue pointer)
+      | immutableTag tag ->
+          modify' $ \state ->
+            state
+              { cpsFetchedFields = List.foldl' (\current var -> Map.insert var (tag, pointer, resultVars) current) (cpsFetchedFields state) resultVars,
+                cpsFetchedFrom = Map.insertWith (<>) pointer [resultVars] (cpsFetchedFrom state)
+              }
+    _ -> pure ()
+
 transformFunction :: GrinFunction -> CpsM GrinFunction
 transformFunction function = do
   continuation <- freshVar "$cps_return" liftedGrinRep
-  let parameters = grinFunctionParameters function
+  updating <- gets (Set.member (grinFunctionName function) . cpsSelfUpdating)
+  thunk <- if updating then Just <$> freshVar "$cps_thunk" liftedGrinRep else pure Nothing
+  let parameters = grinFunctionParameters function <> maybeToList thunk
       bound = Set.fromList (continuation : parameters)
   modify' (\state -> state {cpsParameterOrder = Map.fromList (zip (parameters <> [continuation]) [0 ..]), cpsFetchedFields = Map.empty, cpsEvaluated = Map.empty, cpsFetchedFrom = Map.empty})
   body <-
-    transformTail
-      (grinFunctionName function)
+    maybe (transformTail (grinFunctionName function)) (transformThunk (grinFunctionName function)) thunk
       bound
       (grinFunctionResultRep function)
       (GrinVarValue continuation)
@@ -233,8 +504,16 @@ transformFunction function = do
       }
 
 transformTail :: FunctionName -> Set GrinVar -> GrinResultRep -> GrinValue -> GrinExpr -> CpsM GrinExpr
-transformTail parent bound resultRep continuation expression =
+transformTail parent bound resultRep continuation expression = do
+  updateFrames <- gets cpsUpdateFrames
+  evalEntry <- gets cpsEvalEntry
   case expression of
+    _
+      | GrinVarValue frame <- continuation,
+        Just entry <- Map.lookup frame updateFrames,
+        Just node <- returnedNode expression,
+        Just nodeSize <- updateNodeWords node ->
+          updateWithNode entry [continuation] node nodeSize
     GrinConstant values -> pure (GrinContinue continuation values)
     GrinBind resultVars (GrinCase scrutinee binder alternatives) body -> do
       -- The continuation of the bind runs after every alternative. Copying
@@ -262,7 +541,7 @@ transformTail parent bound resultRep continuation expression =
         shareBody = do
           (joinBody, joinCaptures) <- rematerialize bound Set.empty Nothing body
           ordered <- orderCaptures (Set.toAscList joinCaptures)
-          joinName <- liftJoinPoint parent resultRep ordered resultVars joinBody
+          joinName <- liftJoinPoint parent resultRep continuation ordered resultVars joinBody
           pure (GrinCall resultRep joinName (map GrinVarValue (ordered <> resultVars)))
         -- What the shared body needs from the scope around the case. The
         -- results of the bind are not in that scope; they are the other
@@ -279,15 +558,7 @@ transformTail parent bound resultRep continuation expression =
             && (copies - 1) * grinExprSize body > copies * callSize
     GrinBind resultVars valueExpression body
       | isDirectExpression valueExpression -> do
-          case valueExpression of
-            GrinFetch tag (GrinVarValue pointer)
-              | immutableTag tag ->
-                  modify' $ \state ->
-                    state
-                      { cpsFetchedFields = List.foldl' (\current var -> Map.insert var (tag, pointer, resultVars) current) (cpsFetchedFields state) resultVars,
-                        cpsFetchedFrom = Map.insertWith (<>) pointer [resultVars] (cpsFetchedFrom state)
-                      }
-            _ -> pure ()
+          recordFetch resultVars valueExpression
           transformedBody <-
             transformTail
               parent
@@ -320,6 +591,7 @@ transformTail parent bound resultRep continuation expression =
               resultVars
               ( case valueExpression of
                   GrinEval EvalUpdate _ (GrinVarValue var) -> Just var
+                  GrinEval (EvalEnter _) _ (GrinVarValue var) -> Just var
                   _ -> Nothing
               )
               body
@@ -353,9 +625,10 @@ transformTail parent bound resultRep continuation expression =
       continueDirect (grinValueRuntimeRep value) continuation (GrinUpdate pointer value)
     GrinUpdateBlackhole pointer value ->
       continueDirect (grinValueRuntimeRep value) continuation (GrinUpdateBlackhole pointer value)
-    GrinEval update runtimeRep value -> pure (GrinCpsEval update runtimeRep value continuation)
+    GrinEval update runtimeRep value -> pure (GrinCpsEval (evalMode evalEntry update) runtimeRep value continuation)
     GrinIfWhnf {} -> alreadyTransformed
     GrinCpsEval {} -> alreadyTransformed
+    GrinCpsUpdate {} -> alreadyTransformed
     GrinCall _ functionName arguments ->
       pure (GrinCall (ResultRep cpsResultRep) functionName (arguments <> [continuation]))
     GrinPrimitiveCall runtimeRep name [tag, action]
@@ -477,10 +750,13 @@ bindAtTail resultVars expression body =
 -- transferred to, so it needs no closure on the heap. 'reifyContinuation'
 -- describes both a frame and a direct entry. Evaluation selects the direct
 -- entry when its argument is already in WHNF.
-liftJoinPoint :: FunctionName -> GrinResultRep -> [GrinVar] -> [GrinVar] -> GrinExpr -> CpsM FunctionName
-liftJoinPoint parent resultRep captures resultVars body = do
+liftJoinPoint :: FunctionName -> GrinResultRep -> GrinValue -> [GrinVar] -> [GrinVar] -> GrinExpr -> CpsM FunctionName
+liftJoinPoint parent resultRep outerContinuation captures resultVars body = do
   joinName <- freshFunctionName (unFunctionName parent <> "_join")
   joinContinuation <- freshVar "$cps_join" liftedGrinRep
+  case outerContinuation of
+    GrinVarValue outer -> modify' (\state -> state {cpsUpdateFrames = maybe id (Map.insert joinContinuation) (Map.lookup outer (cpsUpdateFrames state)) (cpsUpdateFrames state)})
+    _ -> pure ()
   let parameters = captures <> resultVars <> [joinContinuation]
   transformedBody <-
     transformTail
@@ -692,6 +968,7 @@ withAlternativeFacts scrutinee binder alternative action = do
         GrinVarValue var -> Map.insertWith (<>) var [binder] values
         _ -> values
       withFields = case grinAltCon alternative of
+        GrinTagAlt (GrinClosure _ _) -> Map.insertWith (<>) binder [grinAltBinders alternative] fetches
         GrinDataAlt {} -> Map.insertWith (<>) binder [grinAltBinders alternative] fetches
         _ -> fetches
   modify' (\state -> state {cpsEvaluated = withBinder, cpsFetchedFrom = withFields})
@@ -758,6 +1035,16 @@ data ReifiedContinuation = ReifiedContinuation
     reifiedCaptures :: ![GrinValue],
     reifiedNode :: !GrinNode
   }
+
+-- | An evaluation of a program with enumerated thunks names a function that
+-- enters them. An evaluation without a function of its own uses the function
+-- for all thunks.
+evalMode :: Maybe FunctionName -> GrinEvalUpdate -> GrinEvalUpdate
+evalMode evalEntry update =
+  case (evalEntry, update) of
+    (Nothing, _) -> update
+    (Just _, EvalEnter _) -> update
+    (Just entry, _) -> EvalEnter entry
 
 continueDirect :: GrinRep -> GrinValue -> GrinExpr -> CpsM GrinExpr
 continueDirect runtimeRep continuation directExpression = do
