@@ -1,5 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RankNTypes #-}
+{-# LANGUAGE UnboxedTuples #-}
 
 -- | The type checker monad and state.
 module Aihc.Tc.Monad
@@ -261,7 +262,6 @@ module Aihc.Tc.Monad
     sameTypeFamilyLeftSide,
     getTypeFamilyInstances,
     getTypeFamilyEquations,
-    setTypeFamilyInstances,
     updateTypeFamilyInstances,
     addClass,
     lookupClass,
@@ -294,23 +294,23 @@ import Aihc.Resolve (ModuleSource, PackageId (..), ResolutionNamespace (..), Res
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
 import Aihc.Tc.Constraint (Ct, TcLevel (..))
 import Aihc.Tc.Deriving.References (DerivingReferences)
-import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RequiredTypeArgument, RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvAfter, instanceEnvForClass, instanceEnvForClassArguments, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
+import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RequiredTypeArgument, RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvAdded, equationFamily, instanceEnvForClass, instanceEnvForClassArguments, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
 import Aihc.Tc.Evidence
-import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvInstanceCount, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvRequiredTypeArguments, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
+import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvRequiredTypeArguments, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
 import Aihc.Tc.Solve.ProofGraph (Components, ProofGraph)
 import Aihc.Tc.Syntax (Name (..), SourceSpan, TupleFlavor (..), UnqualifiedName (..), binderResolved, nameText, resolvedNameOrigin, termResolved, typeResolved, unqualifiedNameText)
 import Aihc.Tc.TypeScheme (equivalentTypeSchemes)
 import Aihc.Tc.Types
 import Aihc.Tc.Wiring (BuiltinDataCon, TcWiring (..), builtinDataCon, mkTcKinds, tupleDataCon, tupleTyCon)
 import Control.Applicative ((<|>))
+import Control.Exception (Exception, evaluate, throw, try)
 import Control.Monad (foldM, forM_, unless, when)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.List (find)
-import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
@@ -320,6 +320,7 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
+import System.IO.Unsafe (unsafeDupablePerformIO)
 
 -- | The type checker monad.
 --
@@ -327,39 +328,34 @@ import Data.Text qualified as T
 -- state (fresh name supply, meta-variable solutions, evidence bindings,
 -- diagnostics) from step to step. It is one function and not a stack of
 -- monad transformers, because each bind of the checker goes through it.
--- Each step completes its state before the next step. A result stays lazy.
-newtype TcM a = TcM {unTcM :: TcEnv -> TcState -> TcResult a}
-
--- | The result of a step: a fatal abort, or a value and the next state.
-data TcResult a
-  = TcAborted !TcAbort
-  | TcDone a !TcState
+-- Each step completes its state before the next step. The value of a step
+-- can be a thunk, and the state cannot.
+--
+-- The unboxed tuple keeps the result and the state of a step off the heap.
+-- An abort is an exception, so that a step does not test the result of the
+-- step before it. See 'abortTc' and 'runTcM'.
+newtype TcM a = TcM {unTcM :: TcEnv -> TcState -> (# a, TcState #)}
 
 instance Functor TcM where
   fmap f (TcM run) = TcM $ \env state ->
     case run env state of
-      TcDone value state' -> TcDone (f value) state'
-      TcAborted abort -> TcAborted abort
+      (# value, state' #) -> let !result = f value in (# result, state' #)
 
 instance Applicative TcM where
-  pure value = TcM $ \_ state -> TcDone value state
+  pure value = TcM $ \_ state -> (# value, state #)
   TcM runFunction <*> TcM runArgument = TcM $ \env state ->
     case runFunction env state of
-      TcDone f state' ->
+      (# f, state' #) ->
         case runArgument env state' of
-          TcDone value state'' -> TcDone (f value) state''
-          TcAborted abort -> TcAborted abort
-      TcAborted abort -> TcAborted abort
+          (# value, state'' #) -> let !result = f value in (# result, state'' #)
   TcM first *> TcM second = TcM $ \env state ->
     case first env state of
-      TcDone _ state' -> second env state'
-      TcAborted abort -> TcAborted abort
+      (# _, state' #) -> second env state'
 
 instance Monad TcM where
   TcM run >>= next = TcM $ \env state ->
     case run env state of
-      TcDone value state' -> unTcM (next value) env state'
-      TcAborted abort -> TcAborted abort
+      (# value, state' #) -> unTcM (next value) env state'
   (>>) = (*>)
 
 -- | One part of the local environment. The part is evaluated now. A lazy
@@ -367,7 +363,7 @@ instance Monad TcM where
 -- environment.
 asks :: (TcEnv -> a) -> TcM a
 asks select = TcM $ \env state -> case select env of
-  !part -> TcDone part state
+  !part -> (# part, state #)
 
 -- | Run an action with a changed local environment.
 local :: (TcEnv -> TcEnv) -> TcM a -> TcM a
@@ -375,20 +371,21 @@ local change (TcM run) = TcM $ \env state -> run (change env) state
 
 -- | The current state.
 getTcState :: TcM TcState
-getTcState = TcM $ \_ state -> TcDone state state
+getTcState = TcM $ \_ state -> (# state, state #)
 
 -- | One part of the current state.
 getsTcState :: (TcState -> a) -> TcM a
 getsTcState select = TcM $ \_ state -> case select state of
-  !part -> TcDone part state
+  !part -> (# part, state #)
 
 -- | Replace the current state.
 putTcState :: TcState -> TcM ()
-putTcState state = TcM $ \_ _ -> TcDone () state
+putTcState !state = TcM $ \_ _ -> (# (), state #)
 
 -- | Change the current state.
 modifyTcState :: (TcState -> TcState) -> TcM ()
-modifyTcState change = TcM $ \_ state -> TcDone () (change state)
+modifyTcState change = TcM $ \_ state -> case change state of
+  !changed -> (# (), changed #)
 
 -- | One part of the tables of the state.
 getsTables :: (TcTables -> a) -> TcM a
@@ -412,12 +409,18 @@ modifyDeclarations change = modifyTcState (\state -> state {tcsDeclarations = ch
 data TcAbort = TcAbort String [TcDiagnostic]
   deriving (Show)
 
+instance Exception TcAbort
+
 -- | Run the type checker computation.
+--
+-- The function catches the abort of 'abortTc'. The state of the result is
+-- complete, thus no step runs after the function. Only the same arguments
+-- give the abort, and the function changes nothing outside.
 runTcM :: TcEnv -> TcState -> TcM a -> Either TcAbort (a, TcState)
 runTcM env st m =
-  case unTcM m env st of
-    TcDone value st' -> Right (value, st')
-    TcAborted abort -> Left abort
+  unsafeDupablePerformIO . try . evaluate $
+    case unTcM m env st of
+      (# value, st' #) -> (value, st')
 
 -- | A run of an action from one saved state. The result is 'Nothing' when
 -- the action stops. The changes that the action makes to the state are lost.
@@ -426,10 +429,13 @@ newtype Snapshot = Snapshot (forall a. TcM a -> Maybe a)
 -- | Save the state for lookups from pure code.
 takeSnapshot :: TcM Snapshot
 takeSnapshot =
-  TcM $ \env state -> TcDone (Snapshot (either (const Nothing) (Just . fst) . runTcM env state)) state
+  TcM $ \env state -> (# Snapshot (either (const Nothing) (Just . fst) . runTcM env state), state #)
 
 abortTc :: String -> TcM a
-abortTc msg = TcM $ \_ state -> TcAborted (TcAbort msg (reverse (tcsDiagnostics (tcsDeclarations state))))
+abortTc msg = TcM $ \_ state ->
+  -- The tuple has a state that is evaluated, so the exception occurs now.
+  case throw (TcAbort msg (reverse (tcsDiagnostics (tcsDeclarations state)))) of
+    !never -> (# error msg, never #)
 
 tcAbortMessage :: TcAbort -> String
 tcAbortMessage (TcAbort msg _) = msg
@@ -523,7 +529,9 @@ data TcEnv = TcEnv
     -- | The sources of the modules of the check. Their ranges of offsets
     -- are different.
     tcEnvSources :: ![ModuleSource],
-    tcEnvVisibleTerms :: !(Set.Set Entity),
+    -- The set is lazy: only the solvers of @Coercible@ and @HasField@
+    -- read it.
+    tcEnvVisibleTerms :: Set.Set Entity,
     -- | Whether the uses of the local binders of the group that is being
     -- checked came first, so that their placeholder types are what the
     -- equations are checked against.
@@ -981,7 +989,7 @@ data TcDeclarations = TcDeclarations
     tcsTypeFamilyInstances :: !(Map TcAxiomKey TypeFamilyInstanceInfo),
     -- | The same equations by the family of their left-hand side, so that
     -- a reduction reads the equations of one family without a walk over
-    -- every equation. 'setTypeFamilyInstances' keeps the two in step. The
+    -- every equation. 'updateTypeFamilyInstances' keeps the two in step. The
     -- equations of an imported family are lazy, because a module sees many
     -- families but reduces only a few of them.
     tcsFamilyEquations :: !(Map TyCon (Map TcAxiomKey TypeFamilyInstanceInfo)),
@@ -1115,7 +1123,8 @@ initTcState =
 freshUnique :: TcM Unique
 freshUnique = TcM $ \_ state ->
   let !next = tcsNextUnique state
-   in TcDone (Unique next) state {tcsNextUnique = next + 1}
+      !changed = state {tcsNextUnique = next + 1}
+   in (# Unique next, changed #)
 
 -- | Allocate a fresh meta (unification) type variable.
 freshMetaTv :: TcM TcType
@@ -1127,14 +1136,14 @@ freshMetaTv = do
   TcM $ \_ state ->
     let !kindKey = tcsNextUnique state
         !key = kindKey + 1
-     in TcDone
-          (TcMetaTv (Unique key))
+        !changed =
           state
             { tcsNextUnique = key + 1,
               tcsMetaKinds = IntMap.insert key (TcMetaTv (Unique kindKey)) (IntMap.insert kindKey (typeKind kinds) (tcsMetaKinds state)),
               tcsTrackedKindMetas = IntSet.insert kindKey (tcsTrackedKindMetas state),
               tcsMetaLevels = IntMap.insert key level (IntMap.insert kindKey level (tcsMetaLevels state))
             }
+     in (# TcMetaTv (Unique key), changed #)
 
 freshMetaTvOfKind :: TcType -> TcM TcType
 freshMetaTvOfKind kind = do
@@ -1144,13 +1153,13 @@ freshMetaTvOfKind kind = do
   TcLevel level <- getTcLevel
   TcM $ \_ state ->
     let !key = tcsNextUnique state
-     in TcDone
-          (TcMetaTv (Unique key))
+        !changed =
           state
             { tcsNextUnique = key + 1,
               tcsMetaKinds = IntMap.insert key kind (tcsMetaKinds state),
               tcsMetaLevels = IntMap.insert key level (tcsMetaLevels state)
             }
+     in (# TcMetaTv (Unique key), changed #)
 
 -- | Allocate a fresh skolem (rigid) type variable.
 freshSkolemTv :: Text -> TcM TyVarId
@@ -2340,7 +2349,7 @@ addInstance instanceInfo = do
 -- the search does not read all of them.
 getModuleInstances :: (Text, Text) -> TcM [InstanceInfo]
 getModuleInstances origin = getsDeclarations $ \state ->
-  filter ((== origin) . iiDictOrigin) (instanceEnvAfter (factEnvInstanceCount (tcsFacts state)) (tcsInstances state))
+  filter ((== origin) . iiDictOrigin) (instanceEnvAdded (tcsInstances state))
     <> factEnvInstancesOfModule origin (tcsFacts state)
 
 -- | The instances of the boot files of the module group.
@@ -2485,24 +2494,6 @@ getTypeFamilyInstances = getsDeclarations (Map.elems . tcsTypeFamilyInstances)
 getTypeFamilyEquations :: TyCon -> TcM (Map TcAxiomKey TypeFamilyInstanceInfo)
 getTypeFamilyEquations tyCon = getsDeclarations (Map.findWithDefault Map.empty tyCon . tcsFamilyEquations)
 
--- | Replace the type-family equations in scope, and index them by family.
-setTypeFamilyInstances :: Map TcAxiomKey TypeFamilyInstanceInfo -> TcDeclarations -> TcDeclarations
-setTypeFamilyInstances instances declarations =
-  declarations
-    { tcsTypeFamilyInstances = instances,
-      tcsFamilyEquations = LazyMap.map Map.fromDistinctAscList byFamily
-    }
-  where
-    -- 'Map.fromListWith' puts each new entry in front. The walk goes from
-    -- the last key to the first key, so each list has ascending keys.
-    byFamily =
-      Map.fromListWith
-        (<>)
-        [ (family, [entry])
-        | entry@(_, info) <- Map.toDescList instances,
-          Just family <- [equationFamily info]
-        ]
-
 -- | Add type-family equations, or replace the equations that have the same
 -- keys. The index changes only for the families of these equations.
 updateTypeFamilyInstances :: Map TcAxiomKey TypeFamilyInstanceInfo -> TcDeclarations -> TcDeclarations
@@ -2516,14 +2507,6 @@ updateTypeFamilyInstances changed declarations =
       case equationFamily info of
         Just family -> Map.insertWith (\_ equations -> Map.insert key info equations) family (Map.singleton key info) index
         Nothing -> index
-
--- | The family that an equation belongs to: the head of its left-hand side.
-equationFamily :: TypeFamilyInstanceInfo -> Maybe TyCon
-equationFamily info =
-  case tfiiLeft info of
-    TcTyCon family _ -> Just family
-    TcKindedTyCon family _ -> Just family
-    _ -> Nothing
 
 addClass :: ClassInfo -> TcM ()
 addClass classInfo = do

@@ -8,6 +8,7 @@ module Aihc.Cli.ModuleProvider
   ( InstanceProvider,
     PackageLocator,
     PackageSource (..),
+    storePackage,
     ModuleProvider,
     ProviderCache,
     ResolvedModuleFacts (..),
@@ -15,6 +16,8 @@ module Aihc.Cli.ModuleProvider
     TypedModuleDigests (..),
     ModuleReach (..),
     moduleReach,
+    unitModuleReaches,
+    ReachedModules (..),
     reachModules,
     ModuleFacts (..),
     newModuleProvider,
@@ -49,7 +52,7 @@ import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
 import Aihc.Fc (interfaceFileName)
 import Aihc.Fc qualified as Fc
 import Aihc.Resolve (Exports, ModuleKey (..), Package (..), PackageId (..), packageIdText)
-import Aihc.Tc (CompleteSet (..), DataFamilyInstanceInfo (..), InstanceInfo (..), MergeCheck (..), ModuleOrigin, TcInterface (..), TypeFamilyInstanceInfo (..), mergeTcInterfaces, tcInterfaceDataFamilyInstances, tcInterfaceInstances, tcInterfaceTypeFamilyInstances)
+import Aihc.Tc (CompleteSet (..), DataFamilyInstanceInfo (..), InstanceFacts, InstanceInfo (..), MergeCheck (..), ModuleOrigin, TcInterface (..), TypeFamilyInstanceInfo (..), instanceFacts, mergeTcInterfaces, tcInterfaceDataFamilyInstances, tcInterfaceInstances, tcInterfaceTypeFamilyInstances)
 import Aihc.Tc.Types (tyConModuleName, tyConPackageId)
 import Control.DeepSeq (force)
 import Control.Exception (evaluate)
@@ -77,7 +80,9 @@ type PackageLocator = Map PackageId PackageSource
 -- | Where the facts of the modules of a package come from: its directory
 -- in the store, or the units that compile it in the same graph.
 data PackageSource
-  = StorePackage !FilePath
+  = -- | The directory, and the same directory as the key of a table.
+    -- Use 'storePackage' to make the value.
+    StorePackage !FilePath !Text
   | GraphPackage
       { -- | Where the units of the package write the artifacts of their
         -- modules, as a store directory holds them.
@@ -90,6 +95,10 @@ data PackageSource
         -- unit gives its facts one time.
         graphOwnFacts :: [Text] -> IO [TcInterface]
       }
+
+-- | A package in a directory of the store.
+storePackage :: FilePath -> PackageSource
+storePackage directory = StorePackage directory (T.pack directory)
 
 -- | What the resolve phase of a consumer takes from a module.
 data ResolvedModuleFacts = ResolvedModuleFacts
@@ -152,7 +161,11 @@ data ModuleReach = ModuleReach
     -- | The facts of the modules of the module group of this module.
     reachOwn :: ![(ModuleOrigin, ModuleFacts)],
     -- | The modules of other module groups that this group imports.
-    reachImports :: ![ModuleReach]
+    reachImports :: ![ModuleReach],
+    -- | The result of 'reachModules' for this node, when a unit that is
+    -- checked made it. A unit above starts from this result. A module of a
+    -- store package has no result.
+    reachKnown :: Maybe ReachedModules
   }
 
 -- | A node with its lists in weak head normal form, so that it keeps
@@ -161,7 +174,32 @@ moduleReach :: ModuleOrigin -> [(ModuleOrigin, ModuleFacts)] -> [ModuleReach] ->
 moduleReach origin own imports =
   foldr (\(name, facts) rest -> name `seq` facts `seq` rest) () own `seq`
     foldr seq () imports `seq`
-      ModuleReach origin own imports
+      ModuleReach origin own imports Nothing
+
+-- | The nodes of the modules of one unit that is checked. The nodes share
+-- the modules that they reach.
+unitModuleReaches :: [(ModuleOrigin, ModuleFacts)] -> [ModuleReach] -> [ModuleReach]
+unitModuleReaches own imports =
+  [(moduleReach origin own imports) {reachKnown = Just known} | (origin, _) <- own]
+  where
+    known = addReachedModules own (reachModules imports)
+
+-- | The modules that a unit can refer to. Each field is lazy: the type
+-- checker and the desugarer use different fields.
+data ReachedModules = ReachedModules
+  { reachedFacts :: Map ModuleOrigin ModuleFacts,
+    reachedInterfaces :: Map ModuleOrigin TcInterface,
+    -- | A number above each unique in the interfaces.
+    reachedUniqueBound :: Int
+  }
+
+addReachedModules :: [(ModuleOrigin, ModuleFacts)] -> ReachedModules -> ReachedModules
+addReachedModules modules reached =
+  ReachedModules
+    { reachedFacts = foldl' (\known (origin, facts) -> Map.insert origin facts known) (reachedFacts reached) modules,
+      reachedInterfaces = foldl' (\known (origin, facts) -> Map.insert origin (moduleFactsInterface facts) known) (reachedInterfaces reached) modules,
+      reachedUniqueBound = foldl' (\bound (_, facts) -> max bound (tcInterfaceUniqueBound (moduleFactsInterface facts))) (reachedUniqueBound reached) modules
+    }
 
 -- | The modules and each module below them, with their facts.
 --
@@ -169,13 +207,29 @@ moduleReach origin own imports =
 -- The other modules of the group are then known, and the function does not
 -- read their imports. Thus 'reachImports' of each module must have the
 -- imports of the full group, and not only of the module.
-reachModules :: [ModuleReach] -> Map ModuleOrigin ModuleFacts
-reachModules = foldl' visit Map.empty
+--
+-- The visit starts from the largest result of the units below. Most of the
+-- modules are in that result, because the units of a package import almost
+-- the same modules. A new visit of each module for each unit is quadratic
+-- in the number of modules.
+reachModules :: [ModuleReach] -> ReachedModules
+reachModules reaches = addReachedModules (snd (visitAll (Map.empty, []) reaches)) base
   where
-    visit known reach
-      | Map.member (reachOrigin reach) known = known
-      | otherwise = foldl' visit (foldl' (\modules (origin, facts) -> Map.insert origin facts modules) known (reachOwn reach)) (reachImports reach)
-
+    -- The new modules, as a table for the test and as a list.
+    visitAll = foldl' visit
+    visit found@(new, _) reach
+      | Map.member origin (reachedInterfaces base) || Map.member origin new = found
+      | otherwise = visitAll (foldl' add found (reachOwn reach)) (reachImports reach)
+      where
+        origin = reachOrigin reach
+    add (new, modules) entry@(origin, _) = (Map.insert origin () new, entry : modules)
+    base =
+      case [found | reach <- reaches, Just found <- [reachKnown reach]] of
+        [] -> ReachedModules Map.empty Map.empty 0
+        first : rest -> foldl' larger first rest
+    larger left right
+      | Map.size (reachedInterfaces right) > Map.size (reachedInterfaces left) = right
+      | otherwise = left
 -- | The facts that a module declares, and the tables that the desugarer
 -- reads from them. The tables are lazy: the first unit that desugars a
 -- reference to the module makes them, and each later unit shares them.
@@ -199,7 +253,7 @@ data ModuleProvider = ModuleProvider
     -- | The instance facts of the given providers, merged as a unit merges
     -- the facts of the units below it. The provider keeps the result for
     -- each set of providers.
-    providerInstanceFacts :: Set InstanceProvider -> IO TcInterface,
+    providerInstanceFacts :: Set InstanceProvider -> IO InstanceFacts,
     -- | Decode an optimizer interface with the given action one time for
     -- each path. The caller reads only a file that exists, so the cache
     -- never holds an interface that a running unit has not written yet.
@@ -270,12 +324,13 @@ providerOriginInterfacePath provider identity name =
 -- all of its packages can share the facts. Without this cache, each
 -- package keeps its own copy of the facts of the same dependencies.
 data ProviderCache = ProviderCache
-  { cacheDigests :: FilePath -> IO PackageDigests -> IO PackageDigests,
+  { -- | The key is the package directory.
+    cacheDigests :: Text -> IO PackageDigests -> IO PackageDigests,
     -- | The key is the module name and the package directory. The name
     -- is first: the directories of a store have a long common prefix, and
     -- a comparison of two keys read all of it.
-    cacheResolved :: (Text, FilePath) -> IO ResolvedModuleFacts -> IO ResolvedModuleFacts,
-    cacheTyped :: (Text, FilePath) -> IO TypedModuleFacts -> IO TypedModuleFacts,
+    cacheResolved :: (Text, Text) -> IO ResolvedModuleFacts -> IO ResolvedModuleFacts,
+    cacheTyped :: (Text, Text) -> IO TypedModuleFacts -> IO TypedModuleFacts,
     cacheFacts :: FilePath -> IO TypeArtifact -> IO TypeArtifact,
     -- | The key is the path of an optimizer interface. Each unit reads the
     -- interfaces of the modules it imports, and many units import one
@@ -287,18 +342,13 @@ data ProviderCache = ProviderCache
 
 -- | An empty cache for the providers of one graph.
 newProviderCache :: IO ProviderCache
-newProviderCache = ProviderCache <$> newPathMemo <*> newModuleMemo <*> newModuleMemo <*> newPathMemo <*> newPathMemo <*> newPathMemo
+newProviderCache = ProviderCache <$> newMemo <*> newMemo <*> newMemo <*> newPathMemo <*> newPathMemo <*> newPathMemo
 
 -- | A memo table with a path as its key. The paths of a store have a long
 -- common prefix, and a comparison of two keys reads all of it. Thus the
 -- table keeps the keys as texts and not as strings.
 newPathMemo :: IO (FilePath -> IO value -> IO value)
 newPathMemo = (. T.pack) <$> newMemo
-
--- | A memo table with a module name and the directory of its package as its
--- key. See 'newPathMemo'.
-newModuleMemo :: IO ((Text, FilePath) -> IO value -> IO value)
-newModuleMemo = (. fmap T.pack) <$> newMemo
 
 -- | The cache for one more graph, from a cache that an earlier graph used.
 -- The graph keeps the facts of the store packages, because a published
@@ -327,7 +377,7 @@ newModuleProvider indexOf cache locator dependencies = do
       packages = Map.union sources locator
       sourceRoot source =
         case source of
-          StorePackage directory -> Just directory
+          StorePackage directory _ -> Just directory
           GraphPackage {graphOutputRoot} -> Just graphOutputRoot
       modules =
         Map.fromListWith
@@ -351,12 +401,12 @@ newModuleProvider indexOf cache locator dependencies = do
         let (identity, original) = Map.findWithDefault (packageId package, name) key reexports
         source <- locate identity
         pure (source, original)
-      packageDigests directory =
-        digestsMemo directory $
+      packageDigests directory directoryKey =
+        digestsMemo directoryKey $
           readStamp (packageDigestsPath directory)
             >>= maybe (ioError (userError ("The installed package has no digests: " <> directory))) pure
-      moduleDigests directory name = do
-        digests <- packageDigests directory
+      moduleDigests directory directoryKey name = do
+        digests <- packageDigests directory directoryKey
         maybe
           (ioError (userError ("The installed package has no digests for module " <> T.unpack name <> ": " <> directory)))
           pure
@@ -368,9 +418,9 @@ newModuleProvider indexOf cache locator dependencies = do
         (source, name) <- moduleSource key
         case source of
           GraphPackage {graphResolved} -> graphResolved name
-          StorePackage directory ->
-            cacheResolved cache (name, directory) $ do
-              digests <- moduleDigests directory name
+          StorePackage directory directoryKey ->
+            cacheResolved cache (name, directoryKey) $ do
+              digests <- moduleDigests directory directoryKey name
               let path = directory </> moduleNameDirectory name </> "resolve.cbor"
               -- A store package does not change while the graph runs, so
               -- the read can wait until a unit needs the exports.
@@ -389,8 +439,8 @@ newModuleProvider indexOf cache locator dependencies = do
         source <- locate identity
         case source of
           GraphPackage {graphTypedDigests} -> graphTypedDigests name
-          StorePackage directory -> do
-            digests <- moduleDigests directory name
+          StorePackage directory directoryKey -> do
+            digests <- moduleDigests directory directoryKey name
             pure (TypedModuleDigests (visibleFact (packageIdText identity) name (moduleTypeDigests digests)) True True)
       -- The type artifact of a module of a store package. The memo of the
       -- facts artifacts also holds these, by their path.
@@ -402,9 +452,9 @@ newModuleProvider indexOf cache locator dependencies = do
       typedAt identity source name =
         case source of
           GraphPackage {graphTyped} -> graphTyped name
-          StorePackage directory ->
-            cacheTyped cache (name, directory) $ do
-              digests <- moduleDigests directory name
+          StorePackage directory directoryKey ->
+            cacheTyped cache (name, directoryKey) $ do
+              digests <- moduleDigests directory directoryKey name
               artifact <- moduleArtifact directory name
               facts <- factsArtifact (directory </> moduleFactsArtifact digests)
               -- The modules of one module group import each other, so
@@ -427,19 +477,19 @@ newModuleProvider indexOf cache locator dependencies = do
                   bootFacts = LazyMap.unions (LazyMap.fromList boots : map typedModuleBootFacts imports)
               evaluate (TypedModuleFacts interface reach bootFacts (moduleTypeDigests digests) providers True)
       -- Many units of a package see the same providers.
-      instanceFacts providers = instanceMemo providers $ do
+      providedInstances providers = instanceMemo providers $ do
         let byPackage = Map.fromListWith (<>) [(packageId', [name]) | (packageId', name) <- Set.toList providers]
         interfaces <- forM (Map.toList byPackage) $ \(packageId', names) -> do
           source <- locate packageId'
           case source of
             GraphPackage {graphOwnFacts} -> graphOwnFacts names
-            StorePackage directory -> do
-              digests <- packageDigests directory
+            StorePackage directory directoryKey -> do
+              digests <- packageDigests directory directoryKey
               let paths = nub [moduleFactsArtifact entry | name <- names, Just entry <- [Map.lookup name (packageDigestsModules digests)]]
               forM paths $ \path -> typeArtifactInterface <$> factsArtifact (directory </> path)
         -- The facts of each unit are complete, so the merge needs no walk
         -- of the facts.
-        evaluate (mergeTcInterfaces TrustMergedFacts (concat interfaces))
+        evaluate (instanceFacts (mergeTcInterfaces TrustMergedFacts (concat interfaces)))
   pure
     ModuleProvider
       { providerModules = modules,
@@ -448,7 +498,7 @@ newModuleProvider indexOf cache locator dependencies = do
         providerTypedDigests = typedDigests,
         providerRoots = Map.mapMaybe sourceRoot packages,
         providerReexports = reexports,
-        providerInstanceFacts = instanceFacts,
+        providerInstanceFacts = providedInstances,
         providerReadInterface = cacheInterfaces cache,
         providerInterfaceParts = cacheInterfaceParts cache
       }

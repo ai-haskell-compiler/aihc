@@ -46,7 +46,7 @@ import Aihc.Cli.Install
     writeArtifact,
     writeTypeArtifact,
   )
-import Aihc.Cli.ModuleProvider (ModuleFacts (..), ModuleProvider, PackageLocator, PackageSource (..), ResolvedModuleFacts (..), TypedModuleFacts (..), moduleNameDirectory, moduleReach, newModuleProvider, newProviderCache, providerModuleOrigin, providerPackagesOf, reachModules, reachOrigin)
+import Aihc.Cli.ModuleProvider (ModuleFacts (..), ModuleProvider, PackageLocator, storePackage, ResolvedModuleFacts (..), TypedModuleFacts (..), moduleNameDirectory, newModuleProvider, newProviderCache, providerModuleOrigin, providerPackagesOf, ReachedModules (..), reachModules, reachOrigin, unitModuleReaches)
 import Aihc.Cli.StageReport (stageClockNSec)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), encodeTypeArtifactParts)
 import Aihc.Dev.Stackage.Corpus
@@ -57,7 +57,7 @@ import Aihc.Parser.Instances.NFData ()
 import Aihc.Parser.Syntax (Extension (ImplicitPrelude), ImportDecl (..), Module (..), SourceSpan)
 import Aihc.Prim.Wiring (primTcConfig)
 import Aihc.Resolve (Located (..), ModuleExports, Package (..), PackageId (..), ResolveError (..), ResolveFailure (failureErrors), ResolvedModule (..), ResolvedUnit, SourceLocation (..), mkModuleSource, moduleExportsFromList, moduleExportsWithOrigins, preparedBuiltins, preparedOwnExports, resolvedBoots, resolvedModules)
-import Aihc.Tc (MergeCheck (..), TcDiagnostic (..), TcInterface, TcSeverity (..), emptyTcInterface, factEnvFromModules, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
+import Aihc.Tc (MergeCheck (..), TcDiagnostic (..), TcInterface, TcSeverity (..), emptyTcInterface, factEnvFromModulesBounded, factEnvWithBoots, instanceFacts, mergeInstanceFacts, mergeTcInterfaces, partitionTcInterfaceByModule, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
 import Aihc.Tc.Share (PublishedInterface (..), publishTcInterface)
 import Aihc.Th.Prepare (resolveUnitQuotes)
 import Aihc.Th.Quote (quoteImports, quoteLibraryModules)
@@ -257,12 +257,12 @@ packageProvider corpus resolvePackage directory finished dependencies = do
   cache <- newProviderCache
   let primitive = primitiveOf resolvePackage dependencies
       locator :: PackageLocator
-      locator = Map.fromList [(PackageId (corpusIdentity (finishedPackage found)), StorePackage (finishedDirectory found)) | found <- Map.elems finished]
+      locator = Map.fromList [(PackageId (corpusIdentity (finishedPackage found)), storePackage (finishedDirectory found)) | found <- Map.elems finished]
       source found names =
         ( Package (corpusName (finishedPackage found)) (PackageId (corpusIdentity (finishedPackage found))),
           filter (finishedHas finished found) names,
           corpusReexports (finishedPackage found),
-          StorePackage (finishedDirectory found)
+          storePackage (finishedDirectory found)
         )
       quoteLibrary = [source found quoteLibraryModules | corpusQuoteLibraryBelow corpus, any corpusModuleQuotes (corpusModules corpus), Just found <- [Map.lookup "aihc-internal" finished]]
       external = Map.filter (originalHas finished) (externalReexports corpus)
@@ -272,7 +272,7 @@ packageProvider corpus resolvePackage directory finished dependencies = do
     locator
     ( [source found (corpusExposed (finishedPackage found)) | found <- dependencies]
         <> quoteLibrary
-        <> [(resolvePackage, Map.keys external, external, StorePackage directory) | not (Map.null external)]
+        <> [(resolvePackage, Map.keys external, external, storePackage directory) | not (Map.null external)]
     )
 
 -- | The clocks of one module group.
@@ -539,12 +539,13 @@ typecheckStep :: PackageContext -> Clock -> [UnitResult] -> SourceUnit -> Module
 typecheckStep context clock below unit exports resolved = do
   external <- charge clock readCost (externalTypedFacts provider package unitNames dependencies)
   instances <- charge clock readCost (completeInstanceFacts provider topFacts external)
-  let importedInstances = maybe emptyTcInterface id instances
+  let importedInstances = maybe (instanceFacts emptyTcInterface) id instances
       instanceProviders = Set.unions (map unitFactsInstanceProviders topFacts <> [typedModuleInstanceProviders facts | (_, facts) <- external])
       reaches = importedModuleReaches (corpusAliases (contextCorpus context)) package unitNames dependencies belowFacts external
       inheritedBoots = Map.withoutKeys (Map.unions (map unitFactsBootFacts belowFacts)) (Set.fromList ownOrigins)
   (errors, interface, bootFacts) <- charge clock typecheckCost $ do
-    let importedFacts = factEnvFromModules (Map.map moduleFactsInterface (reachModules reaches)) importedInstances
+    let reached = reachModules reaches
+        importedFacts = factEnvFromModulesBounded (reachedUniqueBound reached) (reachedInterfaces reached) importedInstances
         factsBelow = factEnvWithBoots inheritedBoots importedFacts
         (bootDiagnostics, bootFacts) = typecheckImportedBoots config factsBelow resolved
         (checkedModules, interface) = typecheckModuleSccWithFacts config (factEnvWithBoots bootFacts factsBelow) resolved
@@ -574,9 +575,9 @@ typecheckStep context clock below unit exports resolved = do
         <$> evaluate
           UnitFacts
             { unitFactsTypes = ownModules package (Map.fromList (zip unitNames unitTypes)),
-              unitFactsReach = ownModules package (Map.fromList [(name, moduleReach (name, packageId package) own reaches) | name <- unitNames]),
+              unitFactsReach = ownModules package (Map.fromList (zip unitNames (unitModuleReaches own reaches))),
               unitFactsOwnInstanceInterface = ownInstances,
-              unitFactsInstanceInterface = Just (mergeTcInterfaces TrustMergedFacts [importedInstances, ownInstances]),
+              unitFactsInstanceInterface = Just (mergeInstanceFacts [importedInstances, instanceFacts ownInstances]),
               unitFactsInstanceProviders = providers,
               unitFactsBootFacts = Map.union (Map.withoutKeys bootFacts (Set.fromList ownOrigins)) inheritedBoots
             }

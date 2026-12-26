@@ -152,6 +152,7 @@ import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.ModuleProvider
   ( InstanceProvider,
     PackageSource (..),
+    storePackage,
     ResolvedModuleFacts (..),
     TypedModuleDigests (..),
     TypedModuleFacts (..),
@@ -911,8 +912,8 @@ newSessionCompiler reporter options adjust plan language = do
     newModuleProvider
       (Fc.factIndex (primKinds primIdentity) primIdentity)
       cache
-      (Map.fromList [(identityOf installed, StorePackage (storePathOf installed)) | installed <- closure])
-      [ (Package (installedName installed) (identityOf installed), packageManifestModules manifest, packageManifestReexports manifest, StorePackage (storePathOf installed))
+      (Map.fromList [(identityOf installed, storePackage (storePathOf installed)) | installed <- closure])
+      [ (Package (installedName installed) (identityOf installed), packageManifestModules manifest, packageManifestReexports manifest, storePackage (storePathOf installed))
       | installed <- direct,
         let manifest = installedManifest installed
       ]
@@ -1602,7 +1603,7 @@ preparePackage shared graph slot = do
   let identity = PackageId (packageManifestUnitId (installedManifest installed))
       package = Package (installedName installed) identity
   source <- case build of
-    Nothing -> pure (StorePackage (installStorePath (installedResult installed)))
+    Nothing -> pure (storePackage (installStorePath (installedResult installed)))
     Just graphBuild -> do
       code <- packageCodeKey config graphBuild
       pure (graphPackageSource package code (buildPath graphBuild) (slotUnits slot))
@@ -1739,7 +1740,7 @@ slotDependency slot = do
     PreparedDependency
       { dependencyPackage = Package (installedName installed) identity,
         dependencyExposed = Set.fromList (preparedExposedModules prepared),
-        dependencySource = fromMaybe (StorePackage (installStorePath (installedResult installed))) (Map.lookup identity (preparedLocator prepared)),
+        dependencySource = fromMaybe (storePackage (installStorePath (installedResult installed))) (Map.lookup identity (preparedLocator prepared)),
         dependencyReexports = packageManifestReexports (installedManifest installed),
         dependencyUnits = Map.unions unitMaps,
         dependencyLocator = preparedLocator prepared
@@ -2663,7 +2664,7 @@ partitionParsedModules graph shared build dependencies parsed = do
       ( [ (dependencyPackage dependency, Set.toAscList (dependencyExposed dependency), dependencyReexports dependency, dependencySource dependency)
         | dependency <- dependencies
         ]
-          <> [(resolvePackage, Map.keys externalReexports, externalReexports, StorePackage (moduleBuildOutputRoot build)) | not (Map.null externalReexports)]
+          <> [(resolvePackage, Map.keys externalReexports, externalReexports, storePackage (moduleBuildOutputRoot build)) | not (Map.null externalReexports)]
       )
   unitBase <- allocateTaskIds graph (4 * length units)
   runtimes <-
