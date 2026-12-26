@@ -139,7 +139,7 @@ import Data.Char (isDigit, isUpper)
 import Data.List qualified as List
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, mapMaybe, maybeToList)
+import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
 import Data.Monoid (Sum)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
@@ -802,11 +802,17 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
         importedEntries
           | null importedEntities = []
           | otherwise =
-              Map.toList
-                ( Map.restrictKeys
-                    (Map.unions (map methodClasses (ownScope : imported : Map.elems (scopeQualifiedModules imported))))
-                    (Set.fromList importedEntities)
-                )
+              Map.toList (Map.unions (map (methodClassesOf importedSet importedNames) (ownScope : imported : Map.elems (scopeQualifiedModules imported))))
+        importedSet = Set.fromList importedEntities
+        -- The names that a scope can have for the entities. The occurrence
+        -- name of a unique name from a splice is also such a name.
+        importedNames =
+          Set.fromList
+            [ name
+            | names <- Map.keys (scopeTerms scope) : Map.keys (scopeTypes scope) : [[globalNameText global | EntityGlobal global <- importedEntities]],
+              key <- names,
+              name <- key : maybeToList (uniqueOccurrence key)
+            ]
     -- A class and its methods have the same defining module. Thus, the own
     -- scope has the class of each method that the module declares.
     isOwnEntity entity =
@@ -842,10 +848,9 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
         separateMethods =
           Map.fromList
             [ (className, exportedMethods)
-            | (className, resolvedClass) <- Map.toList (scopeTypes scope),
-              candidate <- availableScope : Map.elems (scopeQualifiedModules availableScope),
+            | candidate <- availableScope : Map.elems (scopeQualifiedModules availableScope),
+              (className, (resolvedClass, methods)) <- Map.toList (Map.intersectionWith (,) (scopeTypes scope) (scopeMethods candidate)),
               Map.lookup className (scopeTypes candidate) == Just resolvedClass,
-              Just methods <- [Map.lookup className (scopeMethods candidate)],
               let exportedMethods =
                     [ method
                     | method <- methods,
@@ -866,10 +871,9 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
         separateAssociatedTypes =
           Map.fromList
             [ (className, exportedAssociatedTypes)
-            | (className, resolvedClass) <- Map.toList (scopeTypes scope),
-              candidate <- availableScope : Map.elems (scopeQualifiedModules availableScope),
+            | candidate <- availableScope : Map.elems (scopeQualifiedModules availableScope),
+              (className, (resolvedClass, associatedTypes)) <- Map.toList (Map.intersectionWith (,) (scopeTypes scope) (scopeAssociatedTypes candidate)),
               Map.lookup className (scopeTypes candidate) == Just resolvedClass,
-              Just associatedTypes <- [Map.lookup className (scopeAssociatedTypes candidate)],
               let exportedAssociatedTypes =
                     [ associatedType
                     | associatedType <- associatedTypes,
@@ -942,10 +946,19 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
         ExportAbs _ (Just namespace) name
           | isTermNamespace namespace -> selectTerm (nameOccurrence name) (exportSource name)
         ExportAbs _ _ name -> selectType (nameOccurrence name) (exportSource name)
-        ExportAll _ _ name -> selectTypeWithMembers (nameOccurrence name) (bundledMemberScope name) (allTypeMembers (nameOccurrence name) (bundledMemberScope name))
-        ExportWith _ _ name members -> selectTypeWithMembers (nameOccurrence name) (bundledMemberScope name) (map exportBundledMemberName members)
-        ExportWithAll _ _ name _ members ->
-          selectTypeWithMembers (nameOccurrence name) (bundledMemberScope name) (map exportBundledMemberName members <> allTypeMembers (nameOccurrence name) (bundledMemberScope name))
+        ExportAll _ _ name -> selectBundled name [] True
+        ExportWith _ _ name members -> selectBundled name (map exportBundledMemberName members) False
+        ExportWithAll _ _ name _ members -> selectBundled name (map exportBundledMemberName members) True
+
+    -- A type item with the members that it lists and, if the flag is set,
+    -- all the members of the type.
+    selectBundled name listed withAll =
+      selectTypeWithMembers typeName scope (scopeMemberNames complete) (listed <> (if withAll then allTypeMembers typeName scope else []))
+      where
+        typeName = nameOccurrence name
+        sources = bundledMemberScopes name
+        scope = typeMemberScope typeName listed sources
+        complete = unionScopes sources
 
     -- @module X@ re-exports every name that the module has in scope both
     -- unqualified and qualified by @X@, where both spellings name the same
@@ -1003,15 +1016,17 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
     -- @import qualified M as Q@ puts the constructors of @T@ in scope as
     -- @Q.C@ only, and an item @T (..)@ exports them, as in GHC. The
     -- qualified scopes come last, thus an unqualified member wins.
-    bundledMemberScope name =
-      List.foldl' unionScope directMemberScope (qualifiedMemberScopes name <> hiddenTypeMemberScopes name)
+    --
+    -- The result is the scopes in the order of their priority.
+    bundledMemberScopes name =
+      directMemberScopes <> qualifiedMemberScopes name <> hiddenTypeMemberScopes name
       where
-        directMemberScope =
+        directMemberScopes =
           case nameQualifier name of
             Nothing -> importedTypeFirst availableScope
             Just qualifier
               | qualifier == moduleKey modu -> importedTypeFirst availableScope
-              | otherwise -> exportSource name `unionScope` availableScope
+              | otherwise -> [exportSource name, availableScope]
         -- The fields of an imported type are entities of the module that
         -- declares the type. The module can declare duplicate fields with
         -- the same labels: @Data.Bytes.Types@ of @byteslice@ re-exports
@@ -1036,10 +1051,9 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
                     | importScope <- Map.elems (scopeQualifiedModules imported),
                       Map.lookup (nameOccurrence name) (scopeTypes importScope) == Just resolvedType
                     ]
-                  source = List.foldl' unionScope emptyScope typeImports `unionScope` imported
-               in emptyScope {scopeTerms = Map.restrictKeys (scopeTerms source) (Set.fromList (allTypeMembers (nameOccurrence name) source))}
-                    `unionScope` scope
-          | otherwise = scope
+                  source = typeMemberScope (nameOccurrence name) [] (typeImports <> [imported])
+               in [emptyScope {scopeTerms = Map.restrictKeys (scopeTerms source) (Set.fromList (allTypeMembers (nameOccurrence name) source))}, scope]
+          | otherwise = [scope]
 
     qualifiedMemberScopes name =
       case Map.lookup (nameOccurrence name) (scopeTypes (exportSource name)) of
@@ -1111,8 +1125,11 @@ restrictToKey name entries =
 -- | Select a type with its bundled members. A bundled member that is a
 -- term but not a constructor, a record field, or a method of the type is a
 -- pattern synonym. It becomes a constructor of the exported type.
-selectTypeWithMembers :: Text -> Scope -> [Text] -> Scope
-selectTypeWithMembers name scope members =
+--
+-- The scope can be the result of 'typeMemberScope'. The set has the names
+-- that are record fields or methods of any type in the full scope.
+selectTypeWithMembers :: Text -> Scope -> Set Text -> [Text] -> Scope
+selectTypeWithMembers name scope otherMembers members =
   selectType name scope
     `unionScope` emptyScope
       { scopeTerms = Map.unions [ownedSelectors, selectorNames, Map.restrictKeys (scopeTerms scope) (memberSet `Set.difference` fieldOnlyLabels)],
@@ -1172,12 +1189,53 @@ selectTypeWithMembers name scope members =
     bundledPatternSynonyms
       | null foreignMembers = []
       | otherwise = filter (`Set.notMember` otherMembers) foreignMembers
-    otherMembers =
-      Set.fromList (concat (Map.elems (scopeRecordFields scope)) <> concat (Map.elems (scopeMethods scope)))
     bundledConstructors
       | Map.member name (scopeConstructors scope) || not (null bundledPatternSynonyms) =
           Map.singleton name (existingConstructors <> bundledPatternSynonyms)
       | otherwise = Map.empty
+
+-- | The names that are record fields or methods of any type in the scope.
+scopeMemberNames :: Scope -> Set Text
+scopeMemberNames scope =
+  Set.fromList (concat (Map.elems (scopeRecordFields scope)) <> concat (Map.elems (scopeMethods scope)))
+
+-- | The union of scopes. An earlier scope shadows a later scope.
+unionScopes :: [Scope] -> Scope
+unionScopes = List.foldl' unionScope emptyScope
+
+-- | The part of 'unionScopes' that 'selectTypeWithMembers' reads for a type
+-- and the listed members. The union of the full scopes has the same result,
+-- but it is much larger. A module with many type items made this union for
+-- each item.
+typeMemberScope :: Text -> [Text] -> [Scope] -> Scope
+typeMemberScope name listed scopes =
+  unionScopes (map restrict scopes)
+  where
+    entriesOf facts key = concatMap (Map.findWithDefault [] key . facts) scopes
+    constructors = List.nub (entriesOf scopeConstructors name)
+    fields = concatMap (entriesOf scopeRecordFields) constructors
+    members =
+      Set.fromList (listed <> constructors <> fields <> entriesOf scopeMethods name <> entriesOf scopeAssociatedTypes name)
+    termNames =
+      Set.union members . Set.fromList $
+        [ selector
+        | constructor <- constructors,
+          member <- List.nub (listed <> fields),
+          selector <- [fieldSelectorName member constructor, fieldOnlyName member constructor]
+        ]
+    typeNames = Set.insert name members
+    restrict scope =
+      emptyScope
+        { scopeTerms = Map.restrictKeys (scopeTerms scope) termNames,
+          scopeTypes = Map.restrictKeys (scopeTypes scope) typeNames,
+          scopeConstructors = restrictToKey name (scopeConstructors scope),
+          scopeRecordFields = Map.restrictKeys (scopeRecordFields scope) members,
+          scopeMethods = restrictToKey name (scopeMethods scope),
+          scopeAssociatedTypes = restrictToKey name (scopeAssociatedTypes scope),
+          scopeFixities = Map.restrictKeys (scopeFixities scope) members,
+          scopeTypeFixities = Map.restrictKeys (scopeTypeFixities scope) typeNames,
+          scopeMethodClasses = scopeMethodClasses scope
+        }
 
 -- | The type names of the given names that are constructors of a type data
 -- declaration. An item @T(..)@ gives such a constructor as a term. The
@@ -1705,9 +1763,15 @@ qualifiedOwnScope modu unqualifiedOwnScope =
 -- @~@. Imported and local names shadow these names.
 implicitSyntaxScope :: Builtins -> Scope
 implicitSyntaxScope wired =
-  select (selectTerm ":") `unionScope` select (selectType "~")
+  emptyScope
+    { scopeTerms = first ":" scopeTerms,
+      scopeFixities = first ":" scopeFixities,
+      scopeTypes = first "~" scopeTypes,
+      scopeTypeFixities = first "~" scopeTypeFixities
+    }
   where
-    select one = foldr (unionScope . one) emptyScope (builtinScopes wired)
+    first :: Text -> (Scope -> Map.Map Text value) -> Map.Map Text value
+    first name facts = maybe Map.empty (Map.singleton name) (listToMaybe (mapMaybe (Map.lookup name . facts) (builtinScopes wired)))
 
 -- | The scopes that the imports and the declarations of one module make.
 --
@@ -1905,15 +1969,28 @@ matchingModuleEntries currentPackage requestedPackage moduleName' (ModuleExports
 methodClasses :: Scope -> Map.Map Entity Entity
 methodClasses scope = scopeMethodClasses scope `Map.union` listedMethodClasses scope
 
+-- | The part of 'methodClasses' for some entities. The second set has all
+-- the names that the scope can have for them.
+methodClassesOf :: Set Entity -> Set Text -> Scope -> Map.Map Entity Entity
+methodClassesOf wanted names scope =
+  Map.restrictKeys (scopeMethodClasses scope) wanted
+    `Map.union` Map.restrictKeys (listedMethodClassesWith (`Set.member` names) scope) wanted
+
 -- | The class of each method and associated type that a member list of the
 -- scope gives.
 listedMethodClasses :: Scope -> Map.Map Entity Entity
-listedMethodClasses scope =
+listedMethodClasses = listedMethodClassesWith (const True)
+
+-- | The classes that 'listedMethodClasses' gives for the member names that
+-- pass a test.
+listedMethodClassesWith :: (Text -> Bool) -> Scope -> Map.Map Entity Entity
+listedMethodClassesWith keep scope =
   Map.fromList (members scopeMethods scopeTerms <> members scopeAssociatedTypes scopeTypes)
   where
     members memberLists entities =
       [ (member, resolvedClass)
-      | (className, names) <- Map.toList (memberLists scope),
+      | (className, allNames) <- Map.toList (memberLists scope),
+        names@(_ : _) <- [filter keep allNames],
         Just resolvedClass <- [Map.lookup className (scopeTypes scope)],
         name <- names,
         Just member <- [Map.lookup name (entities scope)]
