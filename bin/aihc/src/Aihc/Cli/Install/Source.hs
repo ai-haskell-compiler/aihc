@@ -936,7 +936,7 @@ typeLiteralKindTyCons kinds =
 -- are in the module of that type.
 implicitParamHelpers :: [(Text, ([Text], [Text]))]
 implicitParamHelpers =
-  [ ("CallStack", (["pushCallStack", "emptyCallStack"], ["SrcLoc"])),
+  [ ("CallStack", (["pushCallSite#", "emptyCallStack"], [])),
     ("ExceptionContext", (["emptyExceptionContext"], []))
   ]
 

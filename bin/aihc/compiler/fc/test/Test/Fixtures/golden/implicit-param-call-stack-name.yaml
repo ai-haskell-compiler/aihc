@@ -2,9 +2,11 @@
 extensions:
 - ImplicitParams
 - ConstraintKinds
+- MagicHash
 modules:
 - |
   module Test where
+  import GHC.Prim (Addr#)
   import GHC.Types (Char, Int)
   data SrcLoc = SrcLoc [Char] [Char] [Char] Int Int Int Int
   data CallStack = EmptyCallStack | PushCallStack [Char] SrcLoc CallStack
@@ -13,8 +15,8 @@ modules:
   emptyCallStack :: CallStack
   emptyCallStack = EmptyCallStack
 
-  pushCallStack :: ([Char], SrcLoc) -> CallStack -> CallStack
-  pushCallStack (name, location) stack = PushCallStack name location stack
+  pushCallSite# :: Addr# -> Addr# -> CallStack -> CallStack
+  pushCallSite# _ _ stack = stack
 
   renamed :: HasCallStack => Int -> CallStack
   renamed _ = ?callstack
