@@ -1,0 +1,32 @@
+program: |
+  $force (value :: BoxedRep Lifted) -> BoxedRep Lifted =
+    eval @(BoxedRep Lifted) (value :: BoxedRep Lifted)
+
+  $loop (value :: BoxedRep Lifted) (unused :: BoxedRep Lifted) -> BoxedRep Lifted =
+    next :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $force (value :: BoxedRep Lifted)
+    call @(BoxedRep Lifted) $loop (next :: BoxedRep Lifted) (unused :: BoxedRep Lifted)
+
+  $start (value :: BoxedRep Lifted) (other :: BoxedRep Lifted) -> BoxedRep Lifted =
+    suspended :: BoxedRep Lifted <-
+      store (F$force (other :: BoxedRep Lifted))
+    call @(BoxedRep Lifted) $loop (value :: BoxedRep Lifted) (suspended :: BoxedRep Lifted)
+
+  pub $entry (value :: BoxedRep Lifted) (other :: BoxedRep Lifted) -> BoxedRep Lifted =
+    call @(BoxedRep Lifted) $start (value :: BoxedRep Lifted) (other :: BoxedRep Lifted)
+expected: |-
+  $force (value :: BoxedRep Lifted) -> BoxedRep Lifted =
+    eval @(BoxedRep Lifted) (value :: BoxedRep Lifted)
+
+  $loop (value :: BoxedRep Lifted) -> BoxedRep Lifted =
+    next :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $force (value :: BoxedRep Lifted)
+    call @(BoxedRep Lifted) $loop (next :: BoxedRep Lifted)
+
+  $start (value :: BoxedRep Lifted) -> BoxedRep Lifted =
+    call @(BoxedRep Lifted) $loop (value :: BoxedRep Lifted)
+
+  pub $entry (value :: BoxedRep Lifted) (other :: BoxedRep Lifted) -> BoxedRep Lifted =
+    call @(BoxedRep Lifted) $start (value :: BoxedRep Lifted)
+status: pass
+reason: The loop gives the thunk only to its next iteration, so the thunk goes. The start then needs no other value. Another unit calls the entry, so the entry keeps its parameters.

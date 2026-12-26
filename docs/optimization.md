@@ -1366,6 +1366,33 @@ marks a thunk that a single-entry evaluation entered, and a second evaluation
 of it fails. A fixture that exercises sharing or evaluation order opts in with
 `evaluators: [fc, grin, grin-points-to]`.
 
+## Unused parameters
+
+`Aihc.Grin.UnusedParameters` removes the parameters of functions that no code
+needs. It runs after the points-to rewrites and the array loop rewrite, and
+before the argument bundle rewrite. The normalization and the simplification
+that follow it are the same ones that the array loop rewrite needs.
+
+The worker/wrapper pass removes absent parameters in System FC. Parameters
+without a use also occur later. Lowering changes the free values of a join
+point into parameters. The points-to rewrites then change applications into
+direct calls and remove alternatives. A caller of such a function builds each
+argument, which can be a thunk or a closure that no code reads.
+
+The pass finds the necessary variables of the whole program. An argument of a
+direct call is necessary only when the callee needs the parameter. The same
+rule applies to a field of a thunk node or a closure node. The pass starts
+with no necessary parameter. Thus, it also removes a parameter that a loop
+only gives to its next iteration.
+
+These parameters always stay:
+
+- The parameters of an exported function.
+- The parameters of a function that a global names.
+- The parameters of a closure that an application supplies.
+
+The fixtures are in `compiler/grin/test/Test/Fixtures/grin-unused-parameters`.
+
 ## Identical functions
 
 `Aihc.Grin.Merge` merges identical functions of a GC-GRIN program. It runs
