@@ -547,8 +547,6 @@ data RuntimeInfo = RuntimeInfo
     -- | The index of a constructor in its data declaration, and zero for
     -- every other object.
     infoConstructorIndex :: !Int,
-    -- | The slot that a selector thunk selects. See 'selectorThunks'.
-    infoSelector :: !(Maybe Int),
     -- | The function or constructor whose cost centre the table names when
     -- the unit has cost centres. See 'lowerProfileCostCentres'.
     infoCostCentre :: !(Maybe FunctionName),
@@ -1084,7 +1082,6 @@ lowerEnvironment options gcProgram =
               infoObjectKind = runtimeInfoKeyObjectKind key,
               infoSrt = Nothing,
               infoConstructorIndex = Map.findWithDefault 0 name constructorIndices,
-              infoSelector = Nothing,
               -- With cost centres, the saturated table names a descriptor
               -- with the name of the constructor, so a heap profile by info
               -- table can name its objects. The partial table has its next
@@ -1125,9 +1122,6 @@ lowerEnvironment options gcProgram =
               infoObjectKind = runtimeInfoKeyObjectKind key,
               infoSrt = Map.lookup name srtSymbols,
               infoConstructorIndex = 0,
-              infoSelector = case key of
-                ThunkRuntimeInfo _ [_] -> Map.lookup name selectors
-                _ -> Nothing,
               infoCostCentre = if name `Set.member` forwardingFunctions then Nothing else Just (costCentreFunction continuationFunctions name),
               infoSource =
                 let binding = costCentreFunction continuationFunctions name
@@ -1141,7 +1135,6 @@ lowerEnvironment options gcProgram =
     frameEntries
       | lowerExposeFunctions options = Map.empty
       | otherwise = directFrameEntries continuationFunctions forwardingFunctions functionParameters shapes called
-    selectors = selectorThunks program
     thunkEntries
       | lowerExposeFunctions options = Map.empty
       | otherwise = directThunkEntries functionParameters shapes called program
@@ -1201,53 +1194,6 @@ directFrameEntries frames forwards parameters shapes called =
       length layouts <= grinApplyGroupLimit,
       Map.lookup name parameters == Just (map repType (fields <> concat layouts))
     ]
-
--- | The functions that evaluate their one parameter, and then give one
--- pointer field of that constructor, with the slot of the field. The
--- collector does the selection of a thunk of such a function when the
--- constructor is evaluated. Only a type with one constructor gives this
--- code, because another type needs a case on the constructor. The functions
--- are in continuation-passing style: the evaluation is a direct call of its
--- continuation or a frame for it, and both name the same function.
-selectorThunks :: GrinProgram -> Map FunctionName Int
-selectorThunks program = Map.fromList (mapMaybe selector (grinFunctions program))
-  where
-    functions = Map.fromList [(grinFunctionName function, function) | function <- grinFunctions program]
-    selector function =
-      case (grinFunctionParameters function, grinFunctionBody function) of
-        ([record, return'], GrinIfWhnf (GrinVarValue scrutinee) ready _)
-          | scrutinee == record -> (grinFunctionName function,) <$> ready' record return' ready
-        _ -> Nothing
-    ready' record return' body =
-      case body of
-        GrinCall _ name arguments
-          | Just continuation <- Map.lookup name functions,
-            Just [record'] <- Just [parameter | (parameter, GrinVarValue argument) <- zip (grinFunctionParameters continuation) arguments, argument == record],
-            Just [return''] <- Just [parameter | (parameter, GrinVarValue argument) <- zip (grinFunctionParameters continuation) arguments, argument == return'] ->
-              select record' return'' (grinFunctionBody continuation)
-        _ -> select record return' body
-    select record return' body =
-      case body of
-        GrinBind fields (GrinFetch (GrinConstructor _ 0) (GrinVarValue fetched)) rest
-          | fetched == record,
-            Just field <- selected return' rest,
-            Just slot <- List.elemIndex field fields,
-            slot < infoSelectorSlotLimit,
-            isPointerRuntimeRep (grinVarRuntimeRep field) ->
-              Just slot
-        _ -> Nothing
-    -- An evaluation of the field, or the return of a field that is a value.
-    selected return' expression =
-      case expression of
-        GrinCpsEval _ _ (GrinVarValue field) (GrinVarValue target) | target == return' -> Just field
-        GrinContinue (GrinVarValue target) [GrinVarValue field] | target == return' -> Just field
-        GrinIfWhnf (GrinVarValue field) (GrinContinue (GrinVarValue target) [GrinVarValue result]) slow
-          | target == return', result == field, Just field == selected return' slow -> Just field
-        _ -> Nothing
-
--- | The slots that the low byte of 'infoSelectorIndex' can hold.
-infoSelectorSlotLimit :: Int
-infoSelectorSlotLimit = 255
 
 -- | The functions that a direct call of the program names.
 calledFunctions :: GrinProgram -> Set FunctionName
@@ -2542,7 +2488,7 @@ lowerInfo info = do
                 byte (continuationFrameKindCode (infoFrameKind info)),
                 DataInt I8 (objectKindNeedsEval (infoObjectKind info)),
                 byte (infoObjectKind info),
-                DataInt I16 (maybe (infoConstructorIndexField (infoObjectKind info) (infoConstructorIndex info)) infoSelectorIndex (infoSelector info))
+                DataInt I16 (infoConstructorIndexField (infoObjectKind info) (infoConstructorIndex info))
               ]
                 <> [maybe DataNull (`DataSymbol` 0) (infoNext info) | hasNext]
                 <> [DataSymbol symbol 0 | Just symbol <- [costCentre]]
@@ -2633,7 +2579,6 @@ continuationInfoItems spec = lowerInfo info
           infoObjectKind = runtimeObjectClosure,
           infoSrt = Nothing,
           infoConstructorIndex = 0,
-          infoSelector = Nothing,
           infoCostCentre = Nothing,
           infoSource = Nothing
         }
@@ -7424,13 +7369,6 @@ infoConstructorIndexField :: Int -> Int -> Integer
 infoConstructorIndexField kind index
   | objectKindNeedsEval kind /= 0 = infoNotValueIndex
   | otherwise = toInteger index
-
--- | The constructor_index field of a selector thunk: a mark in the high
--- byte, and the slot plus one in the low byte. Thus both bytes are not zero,
--- as in 'infoNotValueIndex'. The runtime has the same encoding in
--- @AIHC_INFO_SELECTOR_MARK@.
-infoSelectorIndex :: Int -> Integer
-infoSelectorIndex slot = 0xfe00 + toInteger slot + 1
 
 infoNotValueIndex :: Integer
 infoNotValueIndex = 65535
