@@ -71,6 +71,7 @@ module Aihc.Cli.Install
     InstanceProvider,
     PackageInputs (..),
     SourceBoot (..),
+    LoadedModule (..),
     SourceModule (..),
     SourceUnit (..),
     UnitFacts (..),
@@ -316,6 +317,7 @@ import Aihc.Cli.Install.Types
     QuoteLibrary (..),
     ResolveUnitResult (..),
     SourceBoot (..),
+    LoadedModule (..),
     SourceModule (..),
     SourceUnit (..),
     TypeUnitResult (..),
@@ -1010,7 +1012,7 @@ compileSessionModule compiler path = do
       versions = sessionCompilerVersions compiler
       resolvePackage = taskResolvePackage base
       fileInfo = sessionFileInfo compiler path
-  (source, _, _, _) <- parseSource (reportLog config) headerDirectory root versions fileInfo
+  (source, _, _) <- parseSource (reportLog config) headerDirectory root versions fileInfo
   known <- readIORef (sessionCompilerUnits compiler)
   identifier <- atomicModifyIORef' (sessionCompilerNext compiler) (\current -> (current + 1, current))
   let unitOfModule = Map.fromList [(sourceName other, sourceUnitId (runtimeUnit runtime)) | runtime <- Map.elems known, other <- sourceUnitSources (runtimeUnit runtime)]
@@ -1047,7 +1049,7 @@ compileSessionModule compiler path = do
   failure <-
     renderFrontendFailure
       (excerptSourceLoader headerDirectory root versions [fileInfo])
-      (sourceModuleParseDiagnostics source)
+      (resolveUnitParseDiagnostics resolved)
       (resolveUnitErrors resolved)
       [(unitLabel unit, diagnostic) | diagnostic <- typeUnitDiagnostics typed, diagSeverity (located diagnostic) == TcError]
   let message = dropWhileEnd (== '\n') failure
@@ -1086,7 +1088,7 @@ sessionScope compiler path = do
       config = taskModuleCompileConfig base
       resolvePackage = taskResolvePackage base
       provider = taskModuleProvider base
-  (source, _, _, _) <- parseSource (reportLog config) (compileHeaderDirectory config) (taskPackageRoot base) (sessionCompilerVersions compiler) (sessionFileInfo compiler path)
+  (source, _, _) <- parseSource (reportLog config) (compileHeaderDirectory config) (taskPackageRoot base) (sessionCompilerVersions compiler) (sessionFileInfo compiler path)
   known <- readIORef (sessionCompilerUnits compiler)
   let unitOfModule = Map.fromList [(sourceName other, sourceUnitId (runtimeUnit runtime)) | runtime <- Map.elems known, other <- sourceUnitSources (runtimeUnit runtime)]
       below = nub [unitId | name <- sourceLocalDependencyNames (packageName resolvePackage) source, Just unitId <- [Map.lookup name unitOfModule]]
@@ -1095,7 +1097,7 @@ sessionScope compiler path = do
   externalResolved <- externalResolvedFacts provider resolvePackage [sourceName source] dependencies
   let dependencyExports = moduleExportsWithOrigins [(key, providerModuleOrigin provider key) | (key, _) <- externalResolved] $ moduleExportsFromList [(key, resolvedModuleScope facts) | (key, facts) <- externalResolved]
       availableExports = localReexportExports base (mconcat (map resolveUnitExports dependencyResults) <> dependencyExports)
-  moduleUnits <- takePackageModuleUnits resolvePackage [source]
+  (_, moduleUnits) <- takePackageModuleUnits resolvePackage [source]
   case moduleUnits of
     [moduleUnit] -> pure (moduleTopLevelName (builtinFunctionScope resolvePackage availableExports) availableExports moduleUnit)
     _ -> ioError (userError "The session has no tree for the module.")
@@ -2428,7 +2430,7 @@ sourceFileModuleName config packageRoot dependencies file = do
   let versions =
         dependencyVersionsFromManifests
           [(installedName dependency, installedVersion dependency) | dependency <- dependencies]
-  sourceName . (\(source, _, _, _) -> source) <$> parseSource (reportLog config) (compileHeaderDirectory config) packageRoot versions (appendIncludeDirs headerDirs file)
+  sourceName . (\(source, _, _) -> source) <$> parseSource (reportLog config) (compileHeaderDirectory config) packageRoot versions (appendIncludeDirs headerDirs file)
 
 -- | The objects of a set of modules: one for each module when the modules
 -- have objects, the objects of the capi wrappers of the package, and the
@@ -2486,7 +2488,7 @@ addModuleBuild graph shared build = do
 -- | Parse one source file of a module build.
 parseBuildFile :: InstallShared -> ModuleBuild -> HackageCabal.FileInfo -> IO SourceModule
 parseBuildFile shared build file = do
-  ((parsedSource, parsedModule, _, sourceText), parseNs) <- measureTime (parseSource (reportLog (moduleBuildConfig build)) (compileHeaderDirectory (moduleBuildConfig build)) (moduleBuildPackageRoot build) (moduleBuildVersions build) file)
+  ((parsedSource, parsedModule, sourceText), parseNs) <- measureTime (parseSource (reportLog (moduleBuildConfig build)) (compileHeaderDirectory (moduleBuildConfig build)) (moduleBuildPackageRoot build) (moduleBuildVersions build) file)
   -- The count is not part of the parse time.
   tokens <-
     if isJust (compileTimingReport (moduleBuildConfig build))
@@ -2618,7 +2620,7 @@ addQuoteImports library source modu
     moduleHasQuote modu || moduleHasTypedSplice modu =
       ( source
           { sourceModuleImports = nub (sourceModuleImports source <> [(Nothing, importDeclModule importDecl) | importDecl <- quoteImports]),
-            sourceModuleLoad = (\(parsed, moduleSource) -> (addImports parsed, moduleSource)) <$> sourceModuleLoad source
+            sourceModuleLoad = (\loaded -> loaded {loadedModuleTree = addImports (loadedModuleTree loaded)}) <$> sourceModuleLoad source
           },
         addImports modu
       )

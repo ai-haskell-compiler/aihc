@@ -173,6 +173,7 @@ import Control.Concurrent.STM (TMVar, atomically, putTMVar, readTMVar, takeTMVar
 import Control.DeepSeq (NFData (..), force)
 import Control.Exception (SomeAsyncException, SomeException, evaluate, fromException, try, tryJust)
 import Control.Monad (forM, forM_, join, unless, void, when, zipWithM)
+import Data.Bifunctor (bimap)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.ByteString.Lazy qualified as BL
@@ -212,6 +213,8 @@ import Aihc.Cli.Install.Types
     SourceModule (..),
     SourceUnit (..),
     TypeInput (..),
+    LoadedModule (..),
+    ParserWarnings,
     TypeUnitResult (..),
     UnitCheck (..),
     UnitFacts (..),
@@ -384,18 +387,16 @@ runResolveUnit context runtimes runtime = do
       resolvePath source = sourceModuleDirectory source </> "resolve.cbor"
       docsPath source = sourceModuleDirectory source </> docArtifactName
       stampPath = storePath </> unitResolveStampPath unit
-      -- The parse diagnostics share the suspended parse with the tree.
-      -- Thus this value parses the declarations of each module.
-      parseDiagnostics = concatMap sourceModuleParseDiagnostics sources
       dependenciesSucceeded = all resolveUnitSuccess dependencyResults && all (resolvedModuleSuccess . snd) externalResolved
   -- This task owns the parse trees from here: they leave with the type
   -- input, and nothing else holds them.
   bootUnits <- takeUnitBootUnits resolvePackage sources
-  -- The first load of a tree parses the declarations of the module.
   let expand = do
-        parsedModules <- timeStage (runtimeClock runtime) StageParse (takePackageModuleUnits resolvePackage sources)
-        (if unitHasSplices then timeStage (runtimeClock runtime) StageSplice else id)
-          (expandUnitSplices context runtimes unit availableExports bootUnits sources parsedModules)
+        (loaded, parsedModules) <- parseModules
+        (,) loaded
+          <$> (if unitHasSplices then timeStage (runtimeClock runtime) StageSplice else id)
+            (expandUnitSplices context runtimes unit availableExports bootUnits sources parsedModules)
+      parseModules = timeStage (runtimeClock runtime) StageParse (takePackageModuleUnits resolvePackage sources)
   let inputs = inputsWith recordedFileInputs
       reuseResolve = reuseResolveUnit (taskStampRoots context) storePath stampPath inputs resolvePackage (map resolvePath sources)
   -- The stamp check comes before the parse of the declarations. A stamp
@@ -427,7 +428,7 @@ runResolveUnit context runtimes runtime = do
               resolveUnitSuccess = True,
               resolveUnitSplicesMissing = False
             },
-          TypeInputDeferred bootUnits (fst <$> expand)
+          TypeInputDeferred bootUnits (bimap (map loadedModuleWarnings) fst <$> expand)
         )
     Nothing -> do
       -- A splice above a module with an error does not get the facts of that
@@ -440,9 +441,11 @@ runResolveUnit context runtimes runtime = do
         if unitHasSplices && not missingBelow
           then (\types -> not dependenciesSucceeded || not (all typeUnitSuccess types)) <$> readDependencyResults runtimeTypeResult runtimes (sourceUnitDependencies unit)
           else pure missingBelow
-      (packageModules, dependentFiles) <- if splicesMissing then (,[]) <$> takePackageModuleUnits resolvePackage sources else expand
+      (loaded, (packageModules, dependentFiles)) <- if splicesMissing then fmap (,[]) <$> parseModules else expand
       fileInputs <- dependentFileInputs context dependentFiles
-      let parseSuccess = null parseDiagnostics
+      let parseDiagnostics = concatMap loadedModuleDiagnostics loaded
+          parserWarnings = map loadedModuleWarnings loaded
+          parseSuccess = null parseDiagnostics
           prepared = prepareInstallUnit context availableExports bootUnits packageModules
           unitExports = preparedOwnExports prepared
           outcome = resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared
@@ -478,7 +481,7 @@ runResolveUnit context runtimes runtime = do
               resolveUnitSuccess = success,
               resolveUnitSplicesMissing = splicesMissing
             },
-          either TypeInputUnresolved TypeInputResolved outcome
+          either (TypeInputUnresolved parserWarnings) (TypeInputResolved parserWarnings) outcome
         )
   atomically $ do
     putTMVar (runtimeResolveResult runtime) result
@@ -965,9 +968,19 @@ exactTypedFacts provider keys =
 typeInputExactNames :: TypeInput -> [GlobalName]
 typeInputExactNames typeInput =
   case typeInput of
-    TypeInputResolved resolved -> concatMap (resolvedExactNames . resolvedModuleSyntax) (resolvedModules resolved)
-    TypeInputUnresolved failure -> concatMap (resolvedExactNames . resolvedModuleSyntax) (failureModules failure)
-    TypeInputParsed _ modules -> concatMap (parsedExactNames . moduleUnitAst) modules
+    TypeInputResolved _ resolved -> concatMap (resolvedExactNames . resolvedModuleSyntax) (resolvedModules resolved)
+    TypeInputUnresolved _ failure -> concatMap (resolvedExactNames . resolvedModuleSyntax) (failureModules failure)
+    TypeInputParsed _ _ modules -> concatMap (parsedExactNames . moduleUnitAst) modules
+    TypeInputDeferred _ _ -> []
+
+-- | The warnings of the parser for each module of the unit, in the order of
+-- its sources.
+typeInputParserWarnings :: TypeInput -> [ParserWarnings]
+typeInputParserWarnings typeInput =
+  case typeInput of
+    TypeInputResolved warnings _ -> warnings
+    TypeInputUnresolved warnings _ -> warnings
+    TypeInputParsed _ warnings _ -> warnings
     TypeInputDeferred _ _ -> []
 
 -- | The names that the exact marks of a parsed syntax tree give, in
@@ -1307,12 +1320,12 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             checkUnit = do
               let resolved =
                     case typeInput of
-                      TypeInputResolved result -> Right result
-                      TypeInputUnresolved failure -> Left failure
+                      TypeInputResolved _ result -> Right result
+                      TypeInputUnresolved _ failure -> Left failure
                       -- The task runs the splices of a deferred input before
                       -- it checks the unit.
                       TypeInputDeferred _ _ -> error "checkTypeUnit: a deferred type input reached the type check"
-                      TypeInputParsed bootUnits packageModules ->
+                      TypeInputParsed bootUnits _ packageModules ->
                         let prepared = prepareInstallUnit context availableExports bootUnits packageModules
                          in -- The unit resolved when its artifacts were written, and the
                             -- same inputs resolve the same way.
@@ -1367,10 +1380,10 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             -- unit above reads the facts.
             reusedBootFacts =
               case typeInput of
-                TypeInputResolved result -> checkReusedBoots (Right result)
-                TypeInputParsed bootUnits _ -> checkReusedBoots (resolveBoots bootUnits)
+                TypeInputResolved _ result -> checkReusedBoots (Right result)
+                TypeInputParsed bootUnits _ _ -> checkReusedBoots (resolveBoots bootUnits)
                 TypeInputDeferred bootUnits _ -> checkReusedBoots (resolveBoots bootUnits)
-                TypeInputUnresolved _ -> Map.empty
+                TypeInputUnresolved _ _ -> Map.empty
             resolveBoots bootUnits =
               let imported = [boot | boot <- bootUnits, maybe True (`notElem` unitNames) (moduleName (moduleUnitAst boot))]
                   prepared = prepareInstallUnit context availableExports imported []
@@ -1457,8 +1470,8 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                 warnings =
                   [ Warning (Just (parserWarningFlag warning)) at (unitLabel unit) (parserWarningMessage warning) (sourceModuleWarningOptions source)
                   | unitWarnings,
-                    source <- sources,
-                    (at, warning) <- sourceModuleParserWarnings source
+                    (source, moduleWarnings) <- zip sources (typeInputParserWarnings typeInput),
+                    (at, warning) <- moduleWarnings
                   ]
                     <> (if unitWarnings then checkWarnings else [])
                 unitSourceImports = if unitWarnings then checkSourceImports else []
@@ -1629,8 +1642,8 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
     -- has its own errors to report in this same run.
     Nothing
       | TypeInputDeferred bootUnits expand <- typeInput -> do
-          packageModules <- expand
-          checkTypeUnit context runtimes runtime resolvedOutput check (TypeInputParsed bootUnits packageModules)
+          (parserWarnings, packageModules) <- expand
+          checkTypeUnit context runtimes runtime resolvedOutput check (TypeInputParsed bootUnits parserWarnings packageModules)
       | otherwise -> void (factsTask Nothing)
     Just (recorded, restored) -> do
       WarningFile storedWarnings storedSourceImports <- if taskWarnings context then readWarningFile (storePath </> warningsPath) else pure (WarningFile [] [])

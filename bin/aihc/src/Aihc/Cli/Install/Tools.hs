@@ -961,8 +961,13 @@ preprocessPackage config versions root storePath siblings configureScript toolDi
     [] -> pure ()
   finished <- Map.fromList <$> forM (zip [0 :: Int ..] files) (\(index, _) -> (,) index <$> newEmptyMVar)
   let finish index = putMVar (finished Map.! index) ()
+      -- A thread for each file costs more than the test of a file that has
+      -- no preprocessor.
+      overFiles
+        | any (isJust . HackageCabal.fileInfoPreprocessor) files = mapConcurrently
+        | otherwise = mapM
   results <-
-    mapConcurrently
+    overFiles
       ( \(index, file, targets) -> do
           -- The wait is before the semaphore, so that a file that waits does
           -- not keep a tool slot from the files it waits for.

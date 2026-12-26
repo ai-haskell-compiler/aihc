@@ -18,6 +18,7 @@ where
 import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), TypeDigests (..), packageDigestsPath, readStamp, writeRecord)
 import Aihc.Cli.Install
   ( SourceBoot (..),
+    LoadedModule (..),
     SourceModule (..),
     SourceUnit (..),
     UnitFacts (..),
@@ -416,7 +417,13 @@ loadModule clock context modu = do
               sourceModuleHash = "",
               sourceModuleLoad = do
                 tree <- parsed file (corpusModuleExtensions modu) text
-                pure (tree {moduleImports = moduleImports tree <> quoted}, sourceOf file (corpusModuleExtensions modu) text),
+                pure
+                  LoadedModule
+                    { loadedModuleTree = tree {moduleImports = moduleImports tree <> quoted},
+                      loadedModuleSource = sourceOf file (corpusModuleExtensions modu) text,
+                      loadedModuleDiagnostics = [],
+                      loadedModuleWarnings = []
+                    },
               sourceModuleName = corpusModuleName modu,
               sourceModuleDirectory = moduleNameDirectory (corpusModuleName modu),
               sourceModuleImports = nub (importPairs imports <> importPairs quoted),
@@ -426,8 +433,6 @@ loadModule clock context modu = do
               sourceModuleExtensions = corpusModuleExtensions modu,
               sourceModuleIgnoreAsserts = Nothing,
               sourceModuleWarningOptions = [],
-              sourceModuleParseDiagnostics = [],
-              sourceModuleParserWarnings = [],
               sourceModuleDocs = \_ _ -> emptyModuleDocs,
               sourceModuleSpliceRequest = Nothing
             }
@@ -519,7 +524,7 @@ unitDependencies unit = nub (concatMap sourceDependencies (sourceUnitSources uni
 resolveStep :: PackageContext -> Clock -> (Phase -> IO ()) -> [UnitResult] -> SourceUnit -> IO (Either Stop (ModuleExports, ResolvedUnit))
 resolveStep context clock enter below unit = do
   packageModules <- charge clock parseCost $ do
-    found <- takePackageModuleUnits package sources
+    (_, found) <- takePackageModuleUnits package sources
     evaluate (length found)
     pure found
   bootUnits <- charge clock parseCost (takeUnitBootUnits package sources)
