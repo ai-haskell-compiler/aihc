@@ -16,11 +16,13 @@ import Data.Char (isAlphaNum, isAscii, ord)
 import Data.Either (rights)
 import Data.Functor.Compose (Compose (..))
 import Data.Functor.Identity (Identity (..))
+import Data.IntSet qualified as IntSet
 import Data.List (foldl')
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, isNothing)
 import Data.Monoid (All (..))
+import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text qualified as T
@@ -214,9 +216,13 @@ constantType env constructor arguments = do
 -- weak-head normal form by its syntax.
 strictFieldsStatic :: TypeEnv -> Name -> [Expr] -> Bool
 strictFieldsStatic env constructor values =
-  and [isStaticValue env value | (position, value) <- zip [0 :: Int ..] values, position `elem` strict]
+  and
+    [ isStaticValue env value
+    | (position, value) <- zip [0 :: Int ..] values,
+      position `IntSet.member` strict
+    ]
   where
-    strict = Map.findWithDefault [] constructor (teConStrictFields env)
+    strict = MonoidMap.get constructor (teConStrictFields env)
 
 -- | The top-level values that are in weak-head normal form by their
 -- syntax. A value whose body names another top-level value is not one:

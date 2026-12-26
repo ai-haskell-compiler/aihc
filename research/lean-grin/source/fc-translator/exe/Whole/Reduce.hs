@@ -482,7 +482,7 @@ dropFields program
         _ -> one
     constructor con =
       case Map.lookup (conName con) dropped of
-        Just gone -> con {conType = dropArrows gone 0 (conType con), conStrictFields = []}
+        Just gone -> con {conType = dropArrows gone 0 (conType con), conStrictFields = mempty}
         Nothing -> con
     dropArrows gone index ty =
       case ty of

@@ -28,9 +28,12 @@ import Aihc.Resolve (PackageId (..), packageIdText)
 import Aihc.Tc.Types (Unique (..))
 import Data.ByteString qualified as BS
 import Data.Char (chr, isAscii, isPrint, ord)
+import Data.IntSet (IntSet)
+import Data.IntSet qualified as IntSet
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
+import Data.MonoidMap qualified as MonoidMap
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -243,7 +246,16 @@ prettyImports scopes imports =
       | (name, parameters) <- Map.toAscList (importStrictParameters imports)
       ]
     headerEntries =
-      map (\(name, ty) -> prettyDataCons scopes (Map.lookup name (importDataCons imports)) <> prettyConStrictFields (Map.findWithDefault [] name (importConStrictFields imports)) <> prettyConRepresentation (Map.findWithDefault HeapConstructor name (importConRepresentations imports)) <> prettyTopName scopes name <+> "::" <+> prettyTypeWith scopes PrecForAll ty) (importEntries (importHeaders imports))
+      map
+        ( \(name, ty) ->
+            prettyDataCons scopes (Map.lookup name (importDataCons imports))
+              <> prettyConStrictFields (MonoidMap.get name (importConStrictFields imports))
+              <> prettyConRepresentation (Map.findWithDefault HeapConstructor name (importConRepresentations imports))
+              <> prettyTopName scopes name
+              <+> "::"
+              <+> prettyTypeWith scopes PrecForAll ty
+        )
+        (importEntries (importHeaders imports))
     synonymEntries =
       map (\(name, ty) -> prettyTopName scopes name <+> "=" <+> prettyTypeWith scopes PrecForAll ty) (importEntries (importSynonyms imports))
     axiomEntries =
@@ -329,10 +341,10 @@ prettyConDecl scopes declaration =
     <> " :: "
     <> prettyTypeWith scopes PrecForAll (conType declaration)
 
-prettyConStrictFields :: [Int] -> Doc ann
+prettyConStrictFields :: IntSet -> Doc ann
 prettyConStrictFields fields
-  | null fields = mempty
-  | otherwise = "strict [" <> hsep (punctuate "," (map pretty fields)) <> "] "
+  | IntSet.null fields = mempty
+  | otherwise = "strict [" <> hsep (punctuate "," (map pretty (IntSet.toAscList fields))) <> "] "
 
 prettyConRepresentation :: ConRepresentation -> Doc ann
 prettyConRepresentation representation = case representation of

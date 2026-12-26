@@ -45,11 +45,14 @@ import Data.ByteString.Lazy qualified as BL
 import Data.Char (chr, ord)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
+import Data.IntSet (IntSet)
+import Data.IntSet qualified as IntSet
 import Data.Ix (inRange)
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (listToMaybe, maybeToList)
+import Data.MonoidMap qualified as MonoidMap
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)
@@ -296,7 +299,7 @@ encodeImports encoder imports = do
   encodeMap encoder encodeAxiomDecl (importAxioms imports)
   encodeMap encoder encodeType (importBinders imports)
   encodeMap encoder encodeConRepresentation (importConRepresentations imports)
-  encodeMap encoder encodeInts (importConStrictFields imports)
+  encodeMap encoder encodeIntSet (MonoidMap.toMap (importConStrictFields imports))
   encodeMap encoder (`encodeList` encodeName) (importDataCons imports)
   encodeMap encoder (\inner -> encodeInts inner . map fromEnum) (importStrictParameters imports)
 
@@ -309,6 +312,9 @@ encodeMap encoder encode values = do
 
 encodeInts :: Encoder -> [Int] -> IO ()
 encodeInts encoder = encodeList encoder bodyInt
+
+encodeIntSet :: Encoder -> IntSet -> IO ()
+encodeIntSet encoder = encodeInts encoder . IntSet.toAscList
 
 encodeDecl :: Encoder -> Decl -> IO ()
 encodeDecl encoder decl =
@@ -352,7 +358,7 @@ encodeConDecl encoder declaration = do
   encodeName encoder (conName declaration)
   encodeType encoder (conType declaration)
   encodeConRepresentation encoder (conRepresentation declaration)
-  encodeInts encoder (conStrictFields declaration)
+  encodeIntSet encoder (conStrictFields declaration)
 
 encodeAxiomDecl :: Encoder -> AxiomDecl -> IO ()
 encodeAxiomDecl encoder declaration = do
@@ -696,7 +702,7 @@ getImports tables =
       <*!> getMap (getAxiomDecl tables)
       <*!> getMap (getType tables)
       <*!> getMap getConRepresentation
-      <*!> getMap getInts
+      <*!> (MonoidMap.fromMap <$!> getMap getIntSet)
       <*!> getMap (getList (getName tables))
       <*!> getMap (map (/= 0) <$!> getInts)
   where
@@ -704,6 +710,9 @@ getImports tables =
 
 getInts :: Decode [Int]
 getInts = getList getInt
+
+getIntSet :: Decode IntSet
+getIntSet = IntSet.fromDistinctAscList <$!> getInts
 
 getDecl :: Decoded -> Decode Decl
 getDecl tables = do
@@ -758,7 +767,7 @@ getConDecl tables =
       <*!> getName tables
       <*!> getType tables
       <*!> getConRepresentation
-      <*!> getInts
+      <*!> getIntSet
 
 getAxiomDecl :: Decoded -> Decode AxiomDecl
 getAxiomDecl tables =

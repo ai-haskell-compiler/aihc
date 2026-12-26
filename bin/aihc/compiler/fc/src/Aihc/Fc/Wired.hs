@@ -146,7 +146,7 @@ unboxedTupleDecl package arity =
               conName = con,
               conType = foldr TyForAll fields (reps <> values),
               conRepresentation = UnboxedTupleConstructor,
-              conStrictFields = []
+              conStrictFields = mempty
             }
         ]
     }

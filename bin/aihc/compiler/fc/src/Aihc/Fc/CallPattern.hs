@@ -70,12 +70,14 @@ import Aihc.Tc.Types (Unique (..))
 import Aihc.Util.Parallel (parallelMap)
 import Control.Monad.Trans.State.Strict (State, evalState, runState, state)
 import Data.Either (lefts, rights)
+import Data.IntSet qualified as IntSet
 import Data.List (foldl')
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
+import Data.MonoidMap qualified as MonoidMap
 import Data.Set qualified as Set
 import Data.Text (Text)
 
@@ -311,7 +313,7 @@ specialiseLoop original env lets (Bind binder rhs) body =
                   strictFields p =
                     [ binderName field
                     | (index, field) <- zip [0 :: Int ..] (positionFieldBinders p),
-                      index `elem` Map.findWithDefault [] (positionConstructor p) (teConStrictFields env'),
+                      index `IntSet.member` MonoidMap.get (positionConstructor p) (teConStrictFields env'),
                       isLiftedType env' (binderType field)
                     ]
                   evaluate field inner' = ExCase (ExVar field) Nothing (Alt AltDefault [] [] inner' NE.:| [])

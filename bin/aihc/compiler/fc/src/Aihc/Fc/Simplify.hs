@@ -114,6 +114,7 @@ import Control.Monad.Trans.State.Strict (State, get, gets, modify', put, runStat
 import Data.Bifunctor (first)
 import Data.Either (isLeft, isRight, lefts, rights)
 import Data.Graph (SCC (..), stronglyConnComp)
+import Data.IntSet qualified as IntSet
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Lazy qualified as LazyMap
@@ -1198,8 +1199,8 @@ simplifyRecursiveBinding env bind = do
         Just (fieldTypes, _) <- constructorFields (spEnv env) con (lefts args),
         let values = rights args,
         length values == length fieldTypes,
-        let strict = Map.findWithDefault [] con (teConStrictFields (spEnv env)),
-        let lazyField index ty = index `notElem` strict && isLiftedType (spEnv env) ty,
+        let strict = MonoidMap.get con (teConStrictFields (spEnv env)),
+        let lazyField index ty = index `IntSet.notMember` strict && isLiftedType (spEnv env) ty,
         and [lazyField index ty || (isTrivial value && unused name value) | (index, ty, value) <- zip3 [0 ..] fieldTypes values] -> do
           let visible value
                 | isTrivial value && unused name value = value
@@ -1793,7 +1794,7 @@ shareFieldAlternatives types scrutinee binder alternatives
       case (altCon alternative, List.findIndex ((== field) . binderName) (altBinders alternative)) of
         (AltData con, Just position) ->
           maybe False (not . isLiftedType types) (fieldType alternative field)
-            || position `elem` Map.findWithDefault [] con (teConStrictFields types)
+            || position `IntSet.member` MonoidMap.get con (teConStrictFields types)
         _ -> False
 
 -- | Share the right-hand side of alternatives that are the same up to the
@@ -2334,11 +2335,11 @@ nestedComponentCase env scrutinee binder alternatives
       -- evaluates each such field that the rest uses, which only tests
       -- the value. A constructor in the rest can then take the field as
       -- a strict field again.
-      let strict = Map.findWithDefault [] con (teConStrictFields types)
+      let strict = MonoidMap.get con (teConStrictFields types)
           strictFields =
             [ binderName field
             | (index, field) <- zip [0 :: Int ..] fields,
-              index `elem` strict,
+              index `IntSet.member` strict,
               isLiftedType types (binderType field),
               not (unused (binderName field) rest)
             ]
@@ -3797,7 +3798,7 @@ alternativeEnvIn context alternative =
       case rest of
         [] -> names
         field : more
-          | position `elem` strictPositions || not (isLiftedBinder types field) -> evaluatedFields (position + 1) more (Set.insert (binderName field) names)
+          | position `IntSet.member` strictPositions || not (isLiftedBinder types field) -> evaluatedFields (position + 1) more (Set.insert (binderName field) names)
           | otherwise -> evaluatedFields (position + 1) more names
     insertMaybe name names = maybe names (`Set.insert` names) name
     -- The case binder and the scrutinee variable hold the application.
@@ -3838,8 +3839,8 @@ alternativeEnvIn context alternative =
     -- The positions of the strict fields of the constructor.
     strictPositions =
       case altCon alternative of
-        AltData con -> Map.findWithDefault [] con (teConStrictFields (spEnv env))
-        _ -> []
+        AltData con -> MonoidMap.get con (teConStrictFields (spEnv env))
+        _ -> mempty
 
 -- | Strip the casts on an expression. The coercions come innermost
 -- first, in the order the casts apply.
@@ -4505,8 +4506,8 @@ floatStrictArgument env headExpr args =
                  in (demand || isUnliftedArgument (spEnv env) ty) : go rest more
           -- A constructor evaluates the argument of each lifted strict
           -- field when it builds the value.
-          strictFields = Map.findWithDefault [] name (teConStrictFields (spEnv env))
-          fields = [position `elem` strictFields | position <- [0 :: Int ..]]
+          strictFields = MonoidMap.get name (teConStrictFields (spEnv env))
+          fields = [position `IntSet.member` strictFields | position <- [0 :: Int ..]]
           withFields remaining positions =
             case (remaining, positions) of
               ((Nothing, strict) : rest, _) -> strict : withFields rest positions
@@ -6403,9 +6404,14 @@ strictFieldVariables env = go
               values = rights args
               direct =
                 case function of
-                  ExVar con
-                    | Just strict@(_ : _) <- Map.lookup con (teConStrictFields env) ->
-                        Set.fromList [name | (position, value) <- zip [0 ..] values, position `elem` strict, ExVar name <- [peelCast value]]
+                  ExVar con ->
+                    let strict = MonoidMap.get con (teConStrictFields env)
+                     in Set.fromList
+                          [ name
+                          | (position, value) <- zip [0 ..] values,
+                            position `IntSet.member` strict,
+                            ExVar name <- [peelCast value]
+                          ]
                   _ -> Set.empty
            in direct <> go function <> foldMap go values
         ExTyApp function _ -> go function
@@ -6628,10 +6634,10 @@ selectKnownFields env parameter argument0 body0 =
             known == con,
             length (rights args) == length fields,
             Just values <- mapM variable (rights args) ->
-              let strict = Map.findWithDefault [] con (teConStrictFields (spEnv env))
+              let strict = MonoidMap.get con (teConStrictFields (spEnv env))
                   learned (index, field, value) =
                     not (opaqueVariable env value)
-                      || (Set.member value (spEvaluated env) && index `notElem` strict && isLiftedBinder (spEnv env) field)
+                      || (Set.member value (spEvaluated env) && index `IntSet.notMember` strict && isLiftedBinder (spEnv env) field)
                   more = Set.fromList [value | position@(_, _, value) <- zip3 [0 :: Int ..] fields values, learned position]
                   bound = Map.fromList ([(binderName named, argument) | Just named <- [caseBinder]] <> zip (map binderName fields) (map ExVar values))
                in go
