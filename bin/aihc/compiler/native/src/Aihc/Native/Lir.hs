@@ -1245,7 +1245,7 @@ sinkStackAllocations function
          in ((made', after), addresses <> [Instruction results (mapOperation (operand live') operation)])
     -- Compute each address that the reads need and that no value holds.
     require state reads' =
-      let (state', added) = List.mapAccumL compute state (List.nub reads') in (state', concat added)
+      let (state', added) = List.mapAccumL compute state (List.nub (filter (`Map.member` allocations) reads')) in (state', concat added)
     compute state@(made, live) var = case Map.lookup var allocations of
       Just (size, alignment)
         | Map.notMember var live ->

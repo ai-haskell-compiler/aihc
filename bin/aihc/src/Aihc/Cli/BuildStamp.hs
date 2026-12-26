@@ -181,8 +181,11 @@ saveFileDigests digests =
       -- the same build root. It wrote its entries after this one started.
       latest <- readStamp path
       let recorded = maybe (digestsRecorded digests) (\entries -> Map.fromList [(name, time) | TimeEntry name time <- entries]) latest
-      entries <- filterM (doesFileExist . T.unpack . fst) (Map.toAscList (Map.union known recorded))
-      _ <- try (writeRecord path (map (uncurry TimeEntry) entries)) :: IO (Either IOException ())
+      -- This build read the known files. Thus the check is only for the
+      -- entries of earlier builds.
+      earlier <- filterM (doesFileExist . T.unpack . fst) (Map.toAscList (Map.difference recorded known))
+      let entries = Map.union known (Map.fromDistinctAscList earlier)
+      _ <- try (writeRecord path (map (uncurry TimeEntry) (Map.toAscList entries))) :: IO (Either IOException ())
       pure ()
 
 -- | The roots of a package build: the build directory, the directory of

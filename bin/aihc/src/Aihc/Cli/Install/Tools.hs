@@ -72,6 +72,7 @@ import Aihc.PackagePlan
 import Aihc.Th.Request (ForeignSourceLanguage (..))
 import Aihc.Th.Run (foreignFilesFromTree)
 import Aihc.Th.Wire (decodeTree)
+import Aihc.Util.Parallel (parallelMapIO)
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (mapConcurrently)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar)
@@ -965,7 +966,7 @@ preprocessPackage config versions root storePath siblings configureScript toolDi
       -- no preprocessor.
       overFiles
         | any (isJust . HackageCabal.fileInfoPreprocessor) files = mapConcurrently
-        | otherwise = mapM
+        | otherwise = parallelMapIO
   results <-
     overFiles
       ( \(index, file, targets) -> do
