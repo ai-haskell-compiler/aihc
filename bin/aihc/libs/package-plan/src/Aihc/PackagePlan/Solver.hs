@@ -920,7 +920,7 @@ resolveConflict config conflictId = do
               let others =
                     MonoidMap.nullify var (incTerms inc)
                       <> MonoidMap.nullify var (incTerms cause)
-                  terms = if isEmptyTerm difference then others else MonoidMap.set var (negateTerm difference) others
+                  terms = MonoidMap.set var (negateTerm difference) others
               newId <- store (Incompat (dropRoot terms) (KindDerived incId causeId))
               go True newId
             _ -> do
