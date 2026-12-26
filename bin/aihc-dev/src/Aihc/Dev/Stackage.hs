@@ -248,6 +248,7 @@ supervise options phase paths corpus deadline = loop
         UnitFinished package _ _ _ _ _ -> whole loads package
         UnitFailed package _ _ _ -> whole loads package
         UnitSkipped package _ _ -> whole loads package
+        PackagePrepared package _ -> whole loads package
         PackageFinished package _ -> whole False package
         RunFinished -> Nothing
       where

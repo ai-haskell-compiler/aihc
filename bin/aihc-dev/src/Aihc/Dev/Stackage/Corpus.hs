@@ -342,8 +342,11 @@ oneLine = T.take 300 . T.unwords . T.split isSpace . T.strip
 -- the cost of their phase, thus a sum of the phases must not add them.
 data UnitCost = UnitCost
   { costParse :: !Word64,
-    -- | The part of 'costParse' that reads the imports of all modules, to
-    -- find the module groups and their order.
+    -- | The part of 'costParse' that reads the text of the modules from the
+    -- disk.
+    costParseRead :: !Word64,
+    -- | The part of 'costParse' that parses only the imports of all modules,
+    -- to find the module groups and their order.
     costParseImports :: !Word64,
     costResolve :: !Word64,
     -- | The part of 'costResolve' that prepares a package: the module
@@ -365,6 +368,7 @@ instance Semigroup UnitCost where
   left <> right =
     UnitCost
       { costParse = costParse left + costParse right,
+        costParseRead = costParseRead left + costParseRead right,
         costParseImports = costParseImports left + costParseImports right,
         costResolve = costResolve left + costResolve right,
         costResolvePackage = costResolvePackage left + costResolvePackage right,
@@ -376,7 +380,7 @@ instance Semigroup UnitCost where
       }
 
 instance Monoid UnitCost where
-  mempty = UnitCost 0 0 0 0 0 0 0 0 0
+  mempty = UnitCost 0 0 0 0 0 0 0 0 0 0
 
 -- | What the measured process tells its parent, one event on each line. The
 -- parent reads the last event to find the work that does not end.
@@ -393,7 +397,11 @@ data Event
   | -- | A module group that the run left out: its number of modules, and
     -- the reason.
     UnitSkipped !Text !Int !Text
-  | -- | A complete package, with its cost that belongs to no module group.
+  | -- | The cost of a package before its first module group. A run that
+    -- stops in the package keeps this cost.
+    PackagePrepared !Text !UnitCost
+  | -- | A complete package, with the rest of its cost that belongs to no
+    -- module group.
     PackageFinished !Text !UnitCost
   | RunFinished
   deriving (Eq, Show)
@@ -408,12 +416,14 @@ renderEvent event =
       UnitFinished package unit modules bytes tokens cost -> ["done", package, unit, number modules, number bytes, number tokens] <> costFields cost
       UnitFailed package unit modules cost -> ["failed", package, unit, number modules] <> costFields cost
       UnitSkipped package modules reason -> ["skipped", package, number modules, reason]
+      PackagePrepared package cost -> ["prepared", package] <> costFields cost
       PackageFinished package cost -> ["finished", package] <> costFields cost
       RunFinished -> ["end"]
     costFields cost =
       map
         (number . ($ cost))
         [ costParse,
+          costParseRead,
           costParseImports,
           costResolve,
           costResolvePackage,
@@ -434,14 +444,15 @@ parseEvent line =
     "done" : package : unit : modules : bytes : tokens : costs -> UnitFinished package unit (readNumber modules) (readNumber bytes) (readNumber tokens) <$> parseCost costs
     "failed" : package : unit : modules : costs -> UnitFailed package unit (readNumber modules) <$> parseCost costs
     ["skipped", package, modules, reason] -> Just (UnitSkipped package (readNumber modules) reason)
+    "prepared" : package : costs -> PackagePrepared package <$> parseCost costs
     "finished" : package : costs -> PackageFinished package <$> parseCost costs
     ["end"] -> Just RunFinished
     _ -> Nothing
   where
     parseCost costs =
       case map readNumber costs of
-        [parse, imports, resolve, package, resolveRead, resolveWrite, typecheck, typecheckRead, typecheckWrite] ->
-          Just (UnitCost parse imports resolve package resolveRead resolveWrite typecheck typecheckRead typecheckWrite)
+        [parse, parseRead, imports, resolve, package, resolveRead, resolveWrite, typecheck, typecheckRead, typecheckWrite] ->
+          Just (UnitCost parse parseRead imports resolve package resolveRead resolveWrite typecheck typecheckRead typecheckWrite)
         _ -> Nothing
 
 -- | Read a UTF-8 file. The encoding does not depend on the locale.

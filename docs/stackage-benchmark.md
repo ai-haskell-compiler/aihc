@@ -90,7 +90,8 @@ To try them again, use `--retry-failures`.
 - The row of a phase contains all the work of the phase.
   An indented row is a part of the row of the phase above it.
 - `read interfaces` and `write interfaces` are the times to decode and to encode the interface files, with the disk access.
-- `read imports` is the time to read the text of each module of a package, and to parse its imports.
+- `read source` is the time to read the text of the modules from the disk, and to make sure that it is valid UTF-8.
+- `parse imports` is the time to parse only the header and the imports of each module of a package.
   The run needs the imports to find the module groups and their order.
 - `prepare package` is the time to find the module groups and the packages below, and to write the record of the interfaces.
 - `all` is the sum of the rows of the phases.

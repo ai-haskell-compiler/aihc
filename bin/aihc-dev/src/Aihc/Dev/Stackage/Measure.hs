@@ -147,7 +147,7 @@ measureCorpus phase paths selection = do
             writeEvent events (PackageStarted identity)
             clock <- newClock
             modules <- measurePackage clock phase paths (writeEvent events) (Map.findWithDefault Set.empty identity hidden) finished directory package
-            writeEvent events . PackageFinished identity =<< clockCost clock
+            writeEvent events . PackageFinished identity =<< takeCost clock
             pure modules
       let summary = package {corpusModules = []}
       -- The names must not keep the interfaces of the package.
@@ -210,11 +210,12 @@ measurePackage clock phase paths events hidden finished directory corpus = do
   if phase == PhaseParse
     then Set.empty <$ mapM_ (parseOnly context) modules
     else do
-      loaded <- charge clock parseImportsCost $ mapM (loadModule context) modules
+      loaded <- charge clock parseCost $ mapM (loadModule clock context) modules
       units <- charge clock resolvePackageCost $ do
         let sources = [source | Just source <- loaded]
             units = sourceModuleUnitsWithReexports (packageName resolvePackage) (corpusAliases corpus) sources
         units <$ evaluate (sum (map (length . sourceUnitSources) units))
+      events . PackagePrepared (corpusIdentity corpus) =<< takeCost clock
       results <- foldM (measureUnit clock context) Map.empty units
       let digests = Map.unions (map resultDigests (Map.elems results))
       charge clock resolvePackageCost $ writeRecord (packageDigestsPath directory) (PackageDigests digests)
@@ -286,8 +287,10 @@ newtype Clock = Clock (IORef UnitCost)
 newClock :: IO Clock
 newClock = Clock <$> newIORef mempty
 
-clockCost :: Clock -> IO UnitCost
-clockCost (Clock cost) = readIORef cost
+-- | The cost since the start of the clock, or since the last use of this
+-- function.
+takeCost :: Clock -> IO UnitCost
+takeCost (Clock cost) = readIORef cost <* writeIORef cost mempty
 
 -- | Run an action, and add its CPU time to the cost of the clock.
 -- The action must make the values that it measures. The optimizer can
@@ -301,16 +304,17 @@ charge (Clock cost) toCost action = do
   either (throwIO :: SomeException -> IO value) pure result
 {-# NOINLINE charge #-}
 
-parseCost, parseImportsCost, resolveCost, resolvePackageCost, typecheckCost :: Word64 -> UnitCost
+parseCost, resolveCost, resolvePackageCost, typecheckCost :: Word64 -> UnitCost
 parseCost time = mempty {costParse = time}
-parseImportsCost time = mempty {costParse = time, costParseImports = time}
 resolveCost time = mempty {costResolve = time}
 resolvePackageCost time = mempty {costResolve = time, costResolvePackage = time}
 typecheckCost time = mempty {costTypecheck = time}
 
--- | The interfaces of a phase. The clock of the phase also runs during
--- these actions, thus they add nothing to the cost of the phase.
-resolveReadCost, resolveWriteCost, typecheckReadCost, typecheckWriteCost :: Word64 -> UnitCost
+-- | The parts of a phase. The clock of the phase also runs during these
+-- actions, thus they add nothing to the cost of the phase.
+readSourceCost, parseImportsCost, resolveReadCost, resolveWriteCost, typecheckReadCost, typecheckWriteCost :: Word64 -> UnitCost
+readSourceCost time = mempty {costParseRead = time}
+parseImportsCost time = mempty {costParseImports = time}
 resolveReadCost time = mempty {costResolveRead = time}
 resolveWriteCost time = mempty {costResolveWrite = time}
 typecheckReadCost time = mempty {costTypecheckRead = time}
@@ -333,7 +337,7 @@ runUnit context label modules action = do
         contextEvents context (UnitStarted phase identity label)
   enter PhaseParse
   outcome <- try (action clock enter)
-  spent <- clockCost clock
+  spent <- takeCost clock
   phase <- readIORef current
   let failed (Stop stopPhase kind message) = do
         appendFailure (contextFailures context) (Failure stopPhase identity modules kind message)
@@ -383,11 +387,15 @@ parseOutcome errors = do
     (_, message) : _ -> Left (Stop PhaseParse "error" message)
 
 -- | Read the imports of a module. The load of the module parses it.
-loadModule :: PackageContext -> CorpusModule -> IO (Maybe SourceModule)
-loadModule context modu = do
-  text <- readText (corpusModuleText modu)
-  boot <- forM (corpusModuleBoot modu) $ \(path, extensions) -> (,) extensions <$> readText path
-  result <- try . evaluate $ importsOf file (corpusModuleExtensions modu) text
+loadModule :: Clock -> PackageContext -> CorpusModule -> IO (Maybe SourceModule)
+loadModule clock context modu = do
+  (text, boot) <- charge clock readSourceCost $ do
+    text <- evaluate =<< readText (corpusModuleText modu)
+    boot <- forM (corpusModuleBoot modu) $ \(path, extensions) -> (,) extensions <$> (evaluate =<< readText path)
+    pure (text, bootOf <$> boot)
+  result <- try . charge clock parseImportsCost $ do
+    forM_ boot (evaluate . rnf . sourceBootImports)
+    evaluate (importsOf file (corpusModuleExtensions modu) text)
   case result of
     Left failure
       | Just asynchronous <- fromException failure -> throwIO (asynchronous :: SomeAsyncException)
@@ -411,7 +419,7 @@ loadModule context modu = do
               sourceModuleDirectory = moduleNameDirectory (corpusModuleName modu),
               sourceModuleImports = nub (importPairs imports <> importPairs quoted),
               sourceModuleSourceImports = sourceImports imports,
-              sourceModuleBoot = bootOf <$> boot,
+              sourceModuleBoot = boot,
               sourceModuleImportedBoots = [],
               sourceModuleExtensions = corpusModuleExtensions modu,
               sourceModuleIgnoreAsserts = Nothing,

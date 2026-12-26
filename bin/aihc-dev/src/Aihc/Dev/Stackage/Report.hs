@@ -59,6 +59,7 @@ summarizeEvents events = foldl' add (Coverage 0 0 0 0 mempty 0 mempty Map.empty 
         UnitFinished package _ _ _ _ _ -> keep package
         UnitFailed package _ _ _ -> keep package
         UnitSkipped package _ _ -> keep package
+        PackagePrepared package _ -> keep package
         PackageFinished package _ -> keep package
         RunFinished -> found
       where
@@ -75,6 +76,7 @@ summarizeEvents events = foldl' add (Coverage 0 0 0 0 mempty 0 mempty Map.empty 
             }
         UnitFailed _ _ modules cost -> coverage {coverageFailed = coverageFailed coverage + modules, coverageFailedCost = coverageFailedCost coverage <> cost}
         UnitSkipped _ modules reason -> coverage {coverageSkipped = Map.insertWith (+) reason modules (coverageSkipped coverage)}
+        PackagePrepared _ cost -> coverage {coverageCost = coverageCost coverage <> cost}
         PackageFinished _ cost -> coverage {coveragePackages = coveragePackages coverage + 1, coverageCost = coverageCost coverage <> cost}
         PackageStarted _ -> coverage
         UnitStarted {} -> coverage
@@ -107,7 +109,8 @@ renderReport phase corpus coverage elapsed slowest =
     phaseRows =
       [ (PhaseParse, [("parse", costParse)]),
         ( PhaseResolve,
-          [ ("  read imports", costParseImports),
+          [ ("  read source", costParseRead),
+            ("  parse imports", costParseImports),
             ("resolve", costResolve),
             ("  prepare package", costResolvePackage),
             ("  read interfaces", costResolveRead),

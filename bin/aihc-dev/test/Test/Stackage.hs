@@ -33,17 +33,18 @@ stackageTests =
     [ -- Defect: the parent starts the measured process again after a
       -- failure, and the units of the open package count two times.
       testCase "a package that starts again counts one time" $ do
-        let cost = UnitCost 9 1 8 1 2 3 7 1 2
+        let cost = UnitCost 9 1 1 8 1 2 3 7 1 2
             setup = mempty {costResolve = 5, costResolvePackage = 5}
             unit = UnitFinished "a-1" "A" 1 100 10 cost
-            coverage = summarizeEvents [PackageStarted "a-1", unit, UnitStarted PhaseResolve "a-1" "B", PackageStarted "a-1", unit, UnitSkipped "a-1" 1 "known failure", PackageFinished "a-1" setup]
+            record = mempty {costResolve = 2, costResolvePackage = 2}
+            coverage = summarizeEvents [PackageStarted "a-1", PackagePrepared "a-1" setup, unit, UnitStarted PhaseResolve "a-1" "B", PackageStarted "a-1", PackagePrepared "a-1" setup, unit, UnitSkipped "a-1" 1 "known failure", PackageFinished "a-1" record]
         assertEqual "bytes" 100 (coverageBytes coverage)
-        assertEqual "cost" (cost <> setup) (coverageCost coverage)
+        assertEqual "cost" (cost <> setup <> record) (coverageCost coverage)
         assertEqual "left out" (Map.fromList [("known failure", 1)]) (coverageSkipped coverage),
       -- Defect: the total adds the parts of a phase again.
       testCase "the total contains each part of a phase one time" $ do
         let second = 1000000000
-            cost = UnitCost (10 * second) second (20 * second) second (2 * second) (3 * second) (30 * second) (4 * second) (5 * second)
+            cost = UnitCost (10 * second) second second (20 * second) second (2 * second) (3 * second) (30 * second) (4 * second) (5 * second)
             report = renderReport PhaseTypecheck [] (summarizeEvents [PackageStarted "a-1", UnitFinished "a-1" "A" 1 100 10 cost]) 1 0
         assertEqual "total" [["all", "60.00"]] [take 2 columns | columns@("all" : _) <- map T.words report],
       -- Defect: a column of the index moves, and a run reads a module with
