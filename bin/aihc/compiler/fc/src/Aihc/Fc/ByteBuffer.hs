@@ -12,6 +12,7 @@ module Aihc.Fc.ByteBuffer
     putInteger,
     putBytes,
     putText,
+    putArray,
   )
 where
 
@@ -112,6 +113,10 @@ putText :: ByteBuffer -> Text -> IO ()
 putText buffer text = putMajor buffer 3 (fromIntegral (BS.length bytes)) *> putRaw buffer bytes
   where
     bytes = TE.encodeUtf8 text
+
+-- | Write the start of an array with the given number of items.
+putArray :: ByteBuffer -> Word64 -> IO ()
+putArray buffer = putMajor buffer 4
 
 putRaw :: ByteBuffer -> BS.ByteString -> IO ()
 putRaw buffer bytes =

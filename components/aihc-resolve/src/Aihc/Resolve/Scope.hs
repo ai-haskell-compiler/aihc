@@ -11,6 +11,9 @@ module Aihc.Resolve.Scope
     ExportEntry (..),
     exportsEntries,
     exportsFromEntries,
+    ExportTables (..),
+    exportsTables,
+    exportsFromTables,
     exportedTerms,
     exportedTypes,
     exportedMemberNames,
@@ -305,6 +308,51 @@ exportedTypes (Exports scope) = scopeTypes scope
 -- a class.
 exportedMemberNames :: Text -> Exports -> [Text]
 exportedMemberNames name (Exports scope) = allTypeMembers name scope
+
+-- | The facts of what a module exports, as one map for each kind of fact.
+-- The kinds are those of 'ExportEntry'. A store writes and reads these maps
+-- without an intermediate list.
+data ExportTables = ExportTables
+  { exportTableTerms :: !(Map.Map Text Entity),
+    exportTableTypes :: !(Map.Map Text Entity),
+    exportTableConstructors :: !(Map.Map Text [Text]),
+    exportTableRecordFields :: !(Map.Map Text [Text]),
+    exportTableMethods :: !(Map.Map Text [Text]),
+    exportTableAssociatedTypes :: !(Map.Map Text [Text]),
+    exportTableFixities :: !(Map.Map Text OperatorFixity),
+    exportTableTypeFixities :: !(Map.Map Text OperatorFixity),
+    exportTableMethodClasses :: !(Map.Map Entity Entity)
+  }
+
+exportsTables :: Exports -> ExportTables
+exportsTables (Exports scope) =
+  ExportTables
+    { exportTableTerms = scopeTerms scope,
+      exportTableTypes = scopeTypes scope,
+      exportTableConstructors = scopeConstructors scope,
+      exportTableRecordFields = scopeRecordFields scope,
+      exportTableMethods = scopeMethods scope,
+      exportTableAssociatedTypes = scopeAssociatedTypes scope,
+      exportTableFixities = scopeFixities scope,
+      exportTableTypeFixities = scopeTypeFixities scope,
+      exportTableMethodClasses = scopeMethodClasses scope
+    }
+
+-- | The match on the record gives evaluated maps to the scope.
+exportsFromTables :: ExportTables -> Exports
+exportsFromTables (ExportTables terms types constructors recordFields methods associatedTypes fixities typeFixities methodClasses) =
+  Exports
+    emptyScope
+      { scopeTerms = terms,
+        scopeTypes = types,
+        scopeConstructors = constructors,
+        scopeRecordFields = recordFields,
+        scopeMethods = methods,
+        scopeAssociatedTypes = associatedTypes,
+        scopeFixities = fixities,
+        scopeTypeFixities = typeFixities,
+        scopeMethodClasses = methodClasses
+      }
 
 -- | The names that every module sees without an import: the terms that
 -- desugared syntax applies, such as @fromInteger@, the types of primitive
