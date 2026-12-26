@@ -696,8 +696,8 @@ relationOf partial inc = go Satisfied (MonoidMap.toList (incTerms inc))
   where
     go relation [] = relation
     go relation ((var, term) : rest) =
-      case Map.lookup var (partialTerms partial) of
-        Just assigned
+      case Map.findWithDefault mempty var (partialTerms partial) of
+        assigned
           | subsetOf assigned term -> go relation rest
           | disjointTerms assigned term -> Contradicted
         _ -> case relation of
