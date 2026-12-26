@@ -143,7 +143,7 @@ encodeSection tables = unsafePerformIO $ do
 
 -- | A section in memory: the bytes, the number of tables without the
 -- texts, the place of the directory, the place of the entries, and the
--- texts.
+-- place of the texts.
 data Section = Section
   { sectionArray :: !ByteArray,
     -- | The position of the first number of the directory.
@@ -153,8 +153,10 @@ data Section = Section
     sectionOffsets :: !Int,
     -- | The position of the first entry.
     sectionEntries :: !Int,
-    -- | Each text is a slice of the bytes.
-    sectionTexts :: Array Text
+    -- | The number of the entries before the texts.
+    sectionFirstText :: !Int,
+    -- | The number of the texts.
+    sectionTextCount :: !Int
   }
 
 -- | The bytes of a file as one object. The texts of its sections are
@@ -164,33 +166,38 @@ sectionBytes bytes = case SBS.toShort bytes of
   SBS.ShortByteString array -> array
 
 -- | The section with the given number of tables at a position. The caller
--- must know that the section is complete. The result has the table of the
--- texts, but not the texts.
+-- must know that the section is complete.
 openSection :: Int -> ByteArray -> Int -> Section
-openSection tables array start = sectionTexts section `seq` section
+openSection tables array start =
+  Section
+    { sectionArray = array,
+      sectionStart = start,
+      sectionTables = tables,
+      sectionOffsets = offsets,
+      sectionEntries = offsets + 4 * (firstText + textCount + 1),
+      sectionFirstText = firstText,
+      sectionTextCount = textCount
+    }
   where
-    counts = [word32At array (start + 4 * table) | table <- [0 .. tables]]
+    count table = word32At array (start + 4 * table)
     offsets = start + 4 * (tables + 1)
-    section =
-      Section
-        { sectionArray = array,
-          sectionStart = start,
-          sectionTables = tables,
-          sectionOffsets = offsets,
-          sectionEntries = offsets + 4 * (sum counts + 1),
-          sectionTexts = buildArray (tableSize section tables) textAt
-        }
-    firstText = tableFirst section tables
-    textAt number =
-      let from = entryPosition section (firstText + number)
-          to = entryPosition section (firstText + number + 1)
-       in if from < 0 || to < from || to > byteCount array
-            then corrupt "a text has invalid offsets"
-            else TI.text array from (to - from)
+    firstText = sum [count table | table <- [0 .. tables - 1]]
+    textCount = count tables
+
+-- | A text of a section, as a slice of the bytes.
+sectionText :: Section -> Int -> Text
+sectionText section number
+  | number < 0 || number >= sectionTextCount section = corrupt "a number refers to no text"
+  | from < 0 || to < from || to > byteCount array = corrupt "a text has invalid offsets"
+  | otherwise = TI.text array from (to - from)
+  where
+    array = sectionArray section
+    from = entryPosition section (sectionFirstText section + number)
+    to = entryPosition section (sectionFirstText section + number + 1)
 
 -- | The position after the last byte of a section.
 sectionEnd :: Section -> Int
-sectionEnd section = entryPosition section (tableFirst section (sectionTables section + 1))
+sectionEnd section = entryPosition section (sectionFirstText section + sectionTextCount section)
 
 tableSize :: Section -> Int -> Int
 tableSize section table = word32At (sectionArray section) (sectionStart section + 4 * table)
@@ -309,7 +316,7 @@ getText :: Reader Text
 getText = do
   number <- getWord
   section <- getSection
-  pure $! arrayEntry (sectionTexts section) number
+  pure $! sectionText section number
 
 getList :: Reader value -> Reader [value]
 getList (Reader reader) = Reader $ \section position -> case getWord of
