@@ -695,14 +695,13 @@ relationOf :: Partial -> Incompat -> Relation
 relationOf partial inc = go Satisfied (MonoidMap.toList (incTerms inc))
   where
     go relation [] = relation
-    go relation ((var, term) : rest) =
-      case Map.findWithDefault mempty var (partialTerms partial) of
-        assigned
-          | subsetOf assigned term -> go relation rest
-          | disjointTerms assigned term -> Contradicted
-        _ -> case relation of
-          Satisfied -> go (AlmostSatisfied var term) rest
-          _ -> go Inconclusive rest
+    go relation ((var, term) : rest)
+      | subsetOf assigned term = go relation rest
+      | disjointTerms assigned term = Contradicted
+      | Satisfied <- relation = go (AlmostSatisfied var term) rest
+      | otherwise = go Inconclusive rest
+      where
+        assigned = Map.findWithDefault mempty var (partialTerms partial)
 
 -- | The key under which the dependency incompatibilities of the versions
 -- of one package merge: the package, its flag terms, the dependency and
