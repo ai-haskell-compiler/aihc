@@ -647,6 +647,9 @@ data Helper
     -- finish: a claimed thunk, an interrupted evaluation, or any object when
     -- the thread must stop or its stack chunk is full.
     HelperEvalSlow
+  | -- | The end of an evaluation of an object that is not a thunk of the
+    -- program. See 'compileEvaluated'.
+    HelperEvaluated
   | -- | Evaluation without an update frame, for a single-entry thunk.
     HelperEvalSingleEntry
   | -- | The update of a thunk with a value, for the continuation of its
@@ -698,6 +701,7 @@ helperSymbol helper =
   Symbol $ case helper of
     HelperEval -> "aihc_lir_eval"
     HelperEvalSlow -> "aihc_lir_eval_slow"
+    HelperEvaluated -> "aihc_lir_evaluated"
     HelperEvalSingleEntry -> "aihc_lir_eval_single_entry"
     HelperCpsUpdate -> "aihc_lir_cps_update"
     HelperResume -> "aihc_lir_resume"
@@ -1586,6 +1590,7 @@ helperSignature :: Helper -> Signature
 helperSignature helper = case helper of
   HelperEval -> running [Ptr, Ptr]
   HelperEvalSlow -> running [Ptr, Ptr]
+  HelperEvaluated -> running [Ptr, Ptr]
   HelperEvalSingleEntry -> running [Ptr, Ptr]
   HelperCpsUpdate -> running [Ptr, Ptr, Ptr]
   HelperResume -> signature [Ptr, Ptr] []
@@ -1623,6 +1628,7 @@ sharedHelperSignature helper =
     HelperReplayEntry _ -> shaped
     HelperForce _ _ -> shaped
     HelperPushEval _ -> Nothing
+    HelperEvaluated -> Nothing
     _ -> Just (helperSignature helper)
   where
     common shape = shape `elem` [[], [Ptr], [I64]]
@@ -3188,7 +3194,8 @@ continueTagged value continuation otherLabel = do
 -- constructor that replaced a thunk gets its tag. The states of a thunk and
 -- the fence are as in 'compileIfWhnfWith'. Each other object goes to the
 -- runtime: the evaluation must wait for the owner of a claimed thunk, or
--- continue an interrupted evaluation.
+-- continue an interrupted evaluation. The functions that enter thunks share
+-- this code, because each of them needs it.
 compileEvaluated :: Operand -> Operand -> LowerM ()
 compileEvaluated value continuation = do
   objectLabel <- freshLabel "eval_object"
@@ -3286,7 +3293,7 @@ compileExpr ctx env expression =
         -- With an enumeration, only the default alternative of a function
         -- that enters thunks has this mode.
         EvalUpdate
-          | isJust (envEnumeration (ctxEnv ctx)) -> compileEvaluated valueOperand continuationOperand
+          | isJust (envEnumeration (ctxEnv ctx)) -> evalWith HelperEvaluated valueOperand continuationOperand
           | otherwise -> evalWith HelperEval valueOperand continuationOperand
         EvalSingleEntry -> evalWith HelperEvalSingleEntry valueOperand continuationOperand
         EvalEnter entry -> do
@@ -3463,9 +3470,11 @@ compileIfWhnfWith ctx env value ready slow = do
   tags <- pointerTagsM
   -- Only a variable can take the target. Another value keeps the slow
   -- branch for an indirection. Without the fast paths of evaluation, a
-  -- variable keeps the slow branch too. See 'lowerInlineForce'.
+  -- variable keeps the slow branch too. See 'lowerInlineForce'. With an
+  -- enumeration, the slow branch calls a function that enters thunks, and
+  -- that function also gives the target of an indirection.
   let follows = case value of
-        GrinVarValue var | lowerInlineForce (envOptions (ctxEnv ctx)) -> Just var
+        GrinVarValue var | lowerInlineForce (envOptions (ctxEnv ctx)), isNothing (envEnumeration (ctxEnv ctx)) -> Just var
         _ -> Nothing
       direct = tags && isNothing follows
   -- A check that follows no target has one entry, so it needs no block. The
@@ -3519,19 +3528,6 @@ compileIfWhnfWith ctx env value ready slow = do
       -- between the two loads, so the second load is also a correct state.
       (coldHeaderWord, coldHeader) <- loadObjectHeaderDependent HeapRegion current
       coldNeedsEval <- loadInfoByte "needs_eval" (typedOperand coldHeader) infoNeedsEvalByte
-      unless (Map.null (envUpdatingThunks (ctxEnv ctx)) || not tags) $ do
-        -- A value replaced a thunk that updates itself. The pointers to
-        -- that thunk have no tag, so the code computes it from the table.
-        -- Another object without a tag goes on.
-        plainLabel <- freshLabel "eval_plain"
-        otherLabel <- freshLabel "eval_other"
-        word <- loadInfoTagWord (typedOperand coldHeader)
-        isPlain <- infoTagWordIsConstructor (typedOperand word)
-        terminate (Branch (typedOperand isPlain) (Target plainLabel []) (Target otherLabel []))
-        beginColdBlock plainLabel []
-        retagged <- tagFromInfoTagWord current (typedOperand word)
-        terminate (Jump (Target checkLabel [retagged]))
-        beginColdBlock otherLabel []
       isIndirection <- emitValue "indirection" I1 (Compare Eq I64 (typedOperand coldNeedsEval) (OperandLiteral (LitInt needsEvalFollow)))
       terminate (Branch (typedOperand isIndirection) (Target followLabel []) (Target thunkLabel []))
       beginColdBlock thunkLabel []
@@ -3619,13 +3615,12 @@ compileCpsUpdate ctx env entry place node = do
         (object, parent) <- allocateNode ctx env node
         initializeFields ctx env object parent node
         tagPointer tag object
-      replace thunk continuation other = case thunkInfo of
-        Nothing -> other
+      replace thunk continuation otherLabel = case thunkInfo of
+        Nothing -> terminate (Jump (Target otherLabel []))
         Just symbol -> do
           target <- targetM
           youngLabel <- freshLabel "update_young"
           placeLabel <- freshLabel "update_place"
-          otherLabel <- freshLabel "update_other"
           header <- loadSlot HeapRegion "thunk_header" Ptr thunk 0
           unclaimed <- emitValue "unclaimed" I1 (Compare Eq Ptr (typedOperand header) (OperandLiteral (LitSymbol symbol)))
           terminate (Branch (typedOperand unclaimed) (Target youngLabel []) (Target otherLabel []))
@@ -3644,36 +3639,33 @@ compileCpsUpdate ctx env entry place node = do
             initializeFields ctx env (Typed thunk Ptr) Nothing node
             tagged <- tagPointer tag (Typed thunk Ptr)
             continueTransfer continuation [tagged]
-          beginColdBlock otherLabel []
-          other
+  otherLabel <- freshLabel "update_other"
   case place of
     [thunkValue, continuationValue] -> do
       thunk <- pointerValue ctx env thunkValue
       continuation <- pointerValue ctx env continuationValue
-      replace thunk continuation $ do
-        result <- allocated
-        update <- requireHelper HelperCpsUpdate
-        context <- currentContext
-        terminate (TailCall update (contextOperands context <> [continuation, thunk, typedOperand result]))
+      replace thunk continuation otherLabel
+      beginColdBlock otherLabel []
+      result <- allocated
+      update <- requireHelper HelperCpsUpdate
+      context <- currentContext
+      terminate (TailCall update (contextOperands context <> [continuation, thunk, typedOperand result]))
     [frameValue] -> do
       frame <- pointerValue ctx env frameValue
-      let other = do
-            result <- allocated
-            continueTransfer frame [result]
       -- The first frame of a stack chunk is a forward frame, which names
       -- the update frame.
       updateLabel <- freshLabel "update_frame"
-      forwardLabel <- freshLabel "update_forward"
       requireExternData updateFrameInfo
       header <- loadObjectInfo StackRegion frame
       isUpdate <- emitValue "update" I1 (Compare Eq Ptr (typedOperand header) (OperandLiteral (LitSymbol updateFrameInfo)))
-      terminate (Branch (typedOperand isUpdate) (Target updateLabel []) (Target forwardLabel []))
-      beginColdBlock forwardLabel []
-      branchWith other
+      terminate (Branch (typedOperand isUpdate) (Target updateLabel []) (Target otherLabel []))
       beginBlock updateLabel []
       continuation <- loadSlot StackRegion "parent" Ptr frame 8
       thunk <- loadSlot StackRegion "thunk" Ptr frame 16
-      replace (typedOperand thunk) (typedOperand continuation) other
+      replace (typedOperand thunk) (typedOperand continuation) otherLabel
+      beginColdBlock otherLabel []
+      result <- allocated
+      continueTransfer frame [result]
     _ -> failWith (LowerUnsupportedExpression "internal: the place of an update has one or two values")
 
 -- | A WHNF test whose slow branch pushes the frame of a continuation and
@@ -7635,6 +7627,14 @@ generateHelper env helper =
       code <- emitValue "code" Code (Load Code (slotAddress AnyRegion capability slots) (byteAlignment 8))
       terminate (TailCallIndirect (typedOperand code) (contextOperands context <> arguments) (Signature (contextTypes <> shape) [] AihcConvention))
       finishFunction symbol linkage contextParameters [] AihcConvention
+    HelperEvaluated -> do
+      (context, contextParameters) <- freshContext
+      value <- fresh "value"
+      continuation <- fresh "continuation"
+      beginBlock (Label "entry") []
+      setContext context
+      compileEvaluated (OperandVar value) (OperandVar continuation)
+      finishFunction symbol linkage (contextParameters <> [(value, Ptr), (continuation, Ptr)]) [] AihcConvention
     HelperPushEval shape -> do
       (context, contextParameters) <- freshContext
       value <- fresh "value"

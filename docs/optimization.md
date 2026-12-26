@@ -1460,6 +1460,9 @@ Inlining, CPS conversion, and closure conversion make many functions with the
 same code. Examples are a continuation for each call site of an inlined
 function, and a closure for each copy of a lambda.
 
+A program that enumerates its thunks and closures also gets the pass before the
+enumeration. See `docs/cps-grin.md`.
+
 Two functions are identical when these items are the same:
 
 - The parameters, the result, and the body, after a consistent renaming of

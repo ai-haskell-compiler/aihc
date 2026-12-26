@@ -130,8 +130,12 @@ This is the model of the original GRIN papers.
   The alternative calls the function of the closure, makes a larger closure, or calls and then applies the result.
 
 The points-to analysis gives the sets.
-A set with more than 12 tags uses the function for all tags of the program.
+An evaluation with more than 12 thunks uses the function for all thunks of the program.
+All applications with more than 12 closures and the same layout share one function.
+That function has only the closures that one of these applications can get.
 Two sites with the same set use the same function.
+The compiler merges identical functions before this change.
+After it, two copies of a function can call different functions, and then they are not identical.
 
 ```text
 $apply f a = case f of
@@ -142,7 +146,9 @@ $apply f a = case f of
 
 The CPS transformation makes the functions of the evaluations, and one function for all thunks.
 The default alternative of such a function is for an object that is not one of its thunks.
-It returns the value of an evaluated thunk or of an indirection.
+It goes to `aihc_lir_evaluated`, which returns the value of an evaluated thunk or of an indirection.
+An evaluation site tests only the tag of the pointer.
+Each object without a tag goes to the function, thus the site has little code.
 Generated code does not call `aihc_lir_eval`.
 It calls `aihc_lir_eval_slow` only for these cases:
 
