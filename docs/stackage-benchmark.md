@@ -9,6 +9,7 @@ Run the preparation in the `stackage` shell.
 This shell has the preprocessors and the C libraries that the packages need.
 
 ```sh
+nix develop --command aihc build aihc-dev --locked -O1 --executable aihc-dev -o .aihc-target/bin
 nix develop .#stackage --command .aihc-target/bin/aihc-dev stackage prepare
 ```
 
@@ -31,8 +32,10 @@ Thus the corpus has some exports that the package on Hackage does not have.
 A module with an open import of a new export can have the same name.
 The preparation then hides the new export in that import.
 
-The compiler of step 4 is `aihc`, and the option `--aihc` gives a different compiler.
-A compiler with no option `--allow-hidden-names` cannot flatten a package that uses a hidden name.
+The compiler of step 4 is a part of `aihc-dev`.
+Thus it is always the compiler of the checkout, and never a released `aihc`.
+Build `aihc-dev` again after a change of the compiler.
+A change of the compiler starts step 4 again for each package that failed.
 
 Step 4 can take hours, but it runs only one time for each package.
 It flattens many packages at once.
@@ -40,7 +43,6 @@ The option `--flatten-jobs` sets the number, and the default is one half of the 
 Each package can use 8 GB of memory, thus use a lower number on a machine with little memory.
 A package waits if a different package can compile one of its dependencies.
 If the patches that aihc has for a package change, step 4 runs again for that package.
-The compiler of step 4 must have the same patches.
 A change to the patches of a dependency does not start step 4 again.
 To flatten a package again, delete its directory in `flat` in the state directory.
 If you stop the command, the next run continues.
