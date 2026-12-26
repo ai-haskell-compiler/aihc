@@ -29,7 +29,7 @@ mergePrograms programs =
     imports =
       Imports
         { importConRepresentations = notDeclared (Map.unions (map (importConRepresentations . programImports) programs)),
-          importConStrictFields = MonoidMap.nullifyKeysIn declared (mconcat (map (importConStrictFields . programImports) programs)),
+          importConStrictFields = MonoidMap.nullifyKeysIn declared (foldMap (importConStrictFields . programImports) programs),
           importDataCons = notDeclared (Map.unions (map (importDataCons . programImports) programs)),
           importHeaders = notDeclared (Map.unions (map (importHeaders . programImports) programs)),
           importSynonyms = notDeclared (Map.unions (map (importSynonyms . programImports) programs)),
