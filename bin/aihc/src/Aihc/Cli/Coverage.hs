@@ -93,7 +93,7 @@ instance Semigroup Summary where
         localTotal = localTotal left + localTotal right,
         alternativesUsed = alternativesUsed left + alternativesUsed right,
         alternativesTotal = alternativesTotal left + alternativesTotal right,
-        booleans = MonoidMap.unionWith (<>) (booleans left) (booleans right)
+        booleans = booleans left <> booleans right
       }
 
 instance Monoid Summary where
