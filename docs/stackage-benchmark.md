@@ -5,13 +5,13 @@ It uses one core.
 
 ## Prepare the corpus
 
-Run the preparation in the `stackage` shell.
-This shell has the preprocessors and the C libraries that the packages need.
-
 ```sh
-nix develop --command aihc build aihc-dev --locked -O1 --executable aihc-dev -o .aihc-target/bin
-nix develop .#stackage --command .aihc-target/bin/aihc-dev stackage prepare
+just stackage prepare
 ```
+
+This command builds `aihc-dev`, and it runs `aihc-dev stackage prepare` in the `stackage` shell.
+This shell has the preprocessors and the C libraries that the packages need.
+Put the options of `aihc-dev` after `prepare`.
 
 The command does these steps for the library of each package:
 
@@ -34,7 +34,7 @@ The preparation then hides the new export in that import.
 
 The compiler of step 4 is a part of `aihc-dev`.
 Thus it is always the compiler of the checkout, and never a released `aihc`.
-Build `aihc-dev` again after a change of the compiler.
+`just stackage` builds `aihc-dev` again after a change of the compiler.
 A change of the compiler starts step 4 again for each package that failed.
 
 Step 4 can take hours, but it runs only one time for each package.
@@ -53,9 +53,9 @@ Then a run of `resolve` or `typecheck` leaves out each module with a splice, and
 ## Measure
 
 ```sh
-.aihc-target/bin/aihc-dev stackage parse
-.aihc-target/bin/aihc-dev stackage resolve
-.aihc-target/bin/aihc-dev stackage typecheck
+just stackage parse
+just stackage resolve
+just stackage typecheck
 ```
 
 These commands do not prepare the corpus.

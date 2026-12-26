@@ -76,9 +76,20 @@ bench-o2 *COMPILER:
 # Compile each package of a Stackage snapshot with the aihc of this checkout at -O2.
 # The script posts a summary to issue #4305. Give --help to see the options.
 # Usage: just stackage [--snapshot lts-25] [-j N] [--packages NAME...] [--no-post]
+#
+# With a command, build aihc-dev and run `aihc-dev stackage COMMAND`, the
+# front-end benchmark of docs/stackage-benchmark.md. The two forms use the
+# shell with the preprocessors and the C libraries of the packages.
+# Usage: just stackage prepare|parse|resolve|typecheck [ARGS]
 [positional-arguments]
 stackage *ARGS:
-  nix develop .#stackage --quiet --command python3 scripts/stackage-build.py "$@"
+  #!/usr/bin/env bash
+  set -euo pipefail
+  case "${1:-}" in
+    "" | -*) exec nix develop .#stackage --quiet --command python3 scripts/stackage-build.py "$@" ;;
+  esac
+  nix develop --quiet --command aihc build aihc-dev --locked -O1 {{aihc_warnings}} --executable aihc-dev -o .aihc-target/bin >&2
+  exec nix develop .#stackage --quiet --command .aihc-target/bin/aihc-dev stackage "$@"
 
 # Regenerate the committed Unicode tables from pinned UCD inputs.
 generate-unicode:
