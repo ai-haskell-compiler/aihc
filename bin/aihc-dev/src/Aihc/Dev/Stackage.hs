@@ -65,7 +65,6 @@ data StackageOptions = StackageOptions
     stackageRetryFailures :: !Bool,
     -- | Expand the splices of the corpus.
     stackageFlatten :: !Bool,
-    stackageCompiler :: !FilePath,
     -- | The most time to flatten one package, in seconds.
     stackageFlattenTimeout :: !Int,
     -- | The number of packages to flatten at once. The default is one half
@@ -96,8 +95,6 @@ runStackage options = do
           snapshot <- loadSnapshot (stateRoot paths) name
           target <- maybe (ioError (userError "This host is not a supported target. Give --target.")) pure (firstJust (stackageTarget options) hostNativeTarget)
           TIO.putStrLn ("Prepare " <> name)
-          -- The flatten step runs the compiler in a different directory.
-          compiler <- (if '/' `elem` stackageCompiler options then makeAbsolute else pure) (stackageCompiler options)
           -- A measured run uses this name, and it needs no network.
           writeText aliasFile name
           cores <- getNumCapabilities
@@ -105,7 +102,6 @@ runStackage options = do
             PrepareOptions
               { prepareTarget = target,
                 prepareFlatten = stackageFlatten options,
-                prepareCompiler = compiler,
                 prepareFlattenSeconds = stackageFlattenTimeout options,
                 prepareFlattenJobs = fromMaybe (max 1 (cores `div` 2)) (stackageFlattenJobs options),
                 prepareRetry = stackageRetryFailures options

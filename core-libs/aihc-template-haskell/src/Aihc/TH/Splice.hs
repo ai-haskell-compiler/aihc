@@ -103,6 +103,7 @@ type SpliceClosure = IO ()
 runSplice :: (Data a) => Q a -> IO ()
 runSplice splice = do
   writeIORef locatedLocation Nothing
+  writeIORef reifiedInfos []
   result <- spliceAction (runQ splice)
   isLast <- readIORef lastSpliceRuns
   when isLast (spliceAction runModFinalizers)
@@ -229,6 +230,26 @@ sendRequest request =
       else allocaBytes replySize $ \reply -> do
         engineReply reply
         peekArray replySize reply
+
+-- | The facts that the running splice got with @reify@. The facts do not
+-- change while a splice runs. The facts of a class have all its instances,
+-- so they can be large, and a splice can ask for the same class one time
+-- for each instance that it makes.
+reifiedInfos :: IORef [(Name, Info)]
+reifiedInfos = unsafePerformIO (newIORef [])
+{-# NOINLINE reifiedInfos #-}
+
+-- | The facts of a name, from 'reifiedInfos' or from the compiler. The
+-- string is the name of the operation, for an error message.
+askInfo :: String -> Name -> IO Info
+askInfo operation name = do
+  known <- readIORef reifiedInfos
+  case lookup name known of
+    Just info -> pure info
+    Nothing -> do
+      info <- askFacts operation (Reify name)
+      modifyIORef' reifiedInfos ((name, info) :)
+      pure info
 
 -- | The reports of each 'qRecover' that is in progress, with the last one
 -- first. The reports of the code in a 'qRecover' only go to the compiler
@@ -371,12 +392,12 @@ instance Quasi Splice where
         Nothing -> do
           report True "The reply of the compiler to `lookupName' is not valid."
           fail "Template Haskell failure"
-  qReify name = Splice (askFacts "reify" (Reify name) :: IO Info)
+  qReify name = Splice (askInfo "reify" name)
   qReifyFixity name = Splice (askFacts "reifyFixity" (ReifyFixity name) :: IO (Maybe Fixity))
   qReifyType name = Splice (askFacts "reifyType" (ReifyType name) :: IO Type)
   qReifyInstances name types =
     Splice $ do
-      info <- askFacts "reifyInstances" (Reify name)
+      info <- askInfo "reifyInstances" name
       case info of
         ClassI _ instances -> pure (filter (instanceUnifies types) instances)
         -- The facts of an open family have its instances. A closed type
