@@ -131,7 +131,7 @@ importedHeader = do
             importConStrictFields =
               if IntSet.null strictFields
                 then importConStrictFields imports
-                else Map.insert name strictFields (importConStrictFields imports),
+                else Map.insertWith (<>) name strictFields (importConStrictFields imports),
             importDataCons = maybe (importDataCons imports) (\constructors -> Map.insert name constructors (importDataCons imports)) dataCons
           }
     )

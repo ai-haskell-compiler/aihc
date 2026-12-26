@@ -298,7 +298,7 @@ unionTypeEnv left right =
       teReducibleHeads = Map.unionWith unionHead (teReducibleHeads left) (teReducibleHeads right),
       teBinders = teBinders left `Map.union` teBinders right,
       teConRepresentations = teConRepresentations left `Map.union` teConRepresentations right,
-      teConStrictFields = teConStrictFields left `Map.union` teConStrictFields right,
+      teConStrictFields = Map.unionWith (<>) (teConStrictFields left) (teConStrictFields right),
       teStrictParameters = teStrictParameters left `Map.union` teStrictParameters right,
       teDataCons = teDataCons left `Map.union` teDataCons right,
       teEvaluated = teEvaluated left `Set.union` teEvaluated right,
@@ -368,7 +368,7 @@ addImports env imports =
           (Map.elems (importAxioms imports)),
       teBinders = importBinders imports `Map.union` teBinders env,
       teConRepresentations = importConRepresentations imports `Map.union` teConRepresentations env,
-      teConStrictFields = importConStrictFields imports `Map.union` teConStrictFields env,
+      teConStrictFields = Map.unionWith (<>) (importConStrictFields imports) (teConStrictFields env),
       teStrictParameters = importStrictParameters imports `Map.union` teStrictParameters env,
       teDataCons = importDataCons imports `Map.union` teDataCons env
     }
@@ -380,13 +380,14 @@ addDecl env decl =
       env
         { teHeaders = List.foldl' addConstructor (Map.insert (typeName declaration) (headerType (typeBinders declaration) (typeResult declaration)) (teHeaders env)) (typeCons declaration),
           teConRepresentations = Map.fromList [(conName con, conRepresentation con) | con <- typeCons declaration, conRepresentation con /= HeapConstructor] `Map.union` teConRepresentations env,
-          teConStrictFields = strictFields `Map.union` teConStrictFields env,
+          teConStrictFields = Map.unionWith (<>) strictFields (teConStrictFields env),
           teDataCons = if null (typeCons declaration) then teDataCons env else Map.insert (typeName declaration) (map conName (typeCons declaration)) (teDataCons env)
         }
       where
         addConstructor headers constructor = Map.insert (conName constructor) (conType constructor) headers
         strictFields =
-          Map.fromList
+          Map.fromListWith
+            (<>)
             [ (conName con, conStrictFields con)
             | con <- typeCons declaration,
               not (IntSet.null (conStrictFields con))

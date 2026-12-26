@@ -359,7 +359,7 @@ mergeImports preferred fallback =
       importAxioms = Map.union (importAxioms preferred) (importAxioms fallback),
       importBinders = Map.union (importBinders preferred) (importBinders fallback),
       importConRepresentations = Map.union (importConRepresentations preferred) (importConRepresentations fallback),
-      importConStrictFields = Map.union (importConStrictFields preferred) (importConStrictFields fallback),
+      importConStrictFields = Map.unionWith (<>) (importConStrictFields preferred) (importConStrictFields fallback),
       importDataCons = Map.union (importDataCons preferred) (importDataCons fallback),
       importStrictParameters = Map.union (importStrictParameters preferred) (importStrictParameters fallback)
     }
