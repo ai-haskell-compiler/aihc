@@ -195,7 +195,7 @@ renderSummary summary =
       ]
         <> [ "     " <> line both (both + onlyTrue + onlyFalse + none) name <> details onlyTrue onlyFalse none
            | (kind, name) <- [(GuardBinBox, "guards"), (CondBinBox, "'if' conditions"), (QualBinBox, "qualifiers")],
-             let (both, onlyTrue, onlyFalse, none) = Map.findWithDefault (0, 0, 0, 0) kind (booleans summary)
+             let (both, onlyTrue, onlyFalse, none) = Map.findWithDefault mempty kind (booleans summary)
            ]
         <> [ line (alternativesUsed summary) (alternativesTotal summary) "alternatives used",
              line (localUsed summary) (localTotal summary) "local declarations used",
