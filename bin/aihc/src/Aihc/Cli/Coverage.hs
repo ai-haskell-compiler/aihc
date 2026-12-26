@@ -33,6 +33,7 @@ import Data.Maybe (catMaybes, fromMaybe)
 import Data.Monoid (Sum (..))
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
+import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Word (Word32)
@@ -77,9 +78,9 @@ data Summary = Summary
     localTotal :: !(Sum Int),
     alternativesUsed :: !(Sum Int),
     alternativesTotal :: !(Sum Int),
-    -- | For each kind of Boolean test: the tests with both results, with
-    -- only 'True', with only 'False', and with no evaluation.
-    booleans :: !(MonoidMap CondBox (Sum Int, Sum Int, Sum Int, Sum Int))
+    -- | For each kind of Boolean test, and each set of results: the number
+    -- of tests that gave exactly these results.
+    booleans :: !(MonoidMap CondBox (MonoidMap (Set Bool) (Sum Int)))
   }
   deriving (Eq, Show)
 
@@ -170,7 +171,7 @@ summarize module' =
       localTotal = Sum (length [() | (CoverageBox {boxLabel = LocalBox _}, _) <- entries]),
       alternativesUsed = used [() | (CoverageBox {boxLabel = ExpBox True}, count) <- entries, count > 0],
       alternativesTotal = Sum (length [() | (CoverageBox {boxLabel = ExpBox True}, _) <- entries]),
-      booleans = MonoidMap.fromList [(kind, classify result) | ((kind, _), result) <- Map.toList tests]
+      booleans = MonoidMap.fromList [(kind, MonoidMap.singleton results 1) | ((kind, _), results) <- Map.toList tests]
     }
   where
     entries = coverageEntries module'
@@ -183,12 +184,6 @@ summarize module' =
         | (box@CoverageBox {boxLabel = BinBox kind result}, count) <- entries
         ]
     spanOf box = (boxStartLine box, boxStartColumn box, boxEndLine box, boxEndColumn box)
-    classify results =
-      case (Set.member True results, Set.member False results) of
-        (True, True) -> (1, 0, 0, 0)
-        (True, False) -> (0, 1, 0, 0)
-        (False, True) -> (0, 0, 1, 0)
-        (False, False) -> (0, 0, 0, 1)
 
 -- | The text of a summary, in the form of @hpc report@.
 renderSummary :: Summary -> String
@@ -197,9 +192,13 @@ renderSummary summary =
     ( [ line (expressionsUsed summary) (expressionsTotal summary) "expressions used",
         line bothTotal testTotal "boolean coverage"
       ]
-        <> [ "     " <> line both (both + onlyTrue + onlyFalse + none) name <> details onlyTrue onlyFalse none
+        <> [ "     " <> line both (sum counts) name <> details onlyTrue onlyFalse none
            | (kind, name) <- [(GuardBinBox, "guards"), (CondBinBox, "'if' conditions"), (QualBinBox, "qualifiers")],
-             let (both, onlyTrue, onlyFalse, none) = MonoidMap.get kind (booleans summary)
+             let counts = MonoidMap.get kind (booleans summary)
+                 both = count [True, False] counts
+                 onlyTrue = count [True] counts
+                 onlyFalse = count [False] counts
+                 none = count [] counts
            ]
         <> [ line (alternativesUsed summary) (alternativesTotal summary) "alternatives used",
              line (localUsed summary) (localTotal summary) "local declarations used",
@@ -207,8 +206,10 @@ renderSummary summary =
            ]
     )
   where
-    (bothTotal, trueTotal, falseTotal, noneTotal) = fold (booleans summary)
-    testTotal = bothTotal + trueTotal + falseTotal + noneTotal
+    count results = MonoidMap.get (Set.fromList results)
+    totals = fold (booleans summary)
+    bothTotal = count [True, False] totals
+    testTotal = sum totals
     line (Sum usedCount) (Sum total) name = printf "%3d%% %s (%d/%d)" (percent usedCount total) (name :: String) usedCount total
     details (Sum onlyTrue) (Sum onlyFalse) (Sum none) =
       concat
@@ -227,8 +228,9 @@ renderModuleTable modules =
         : [ printf "%-50s %16s %16s %16s" (coverageName module') (cell (expressionsUsed s) (expressionsTotal s)) (cell (topLevelUsed s) (topLevelTotal s)) (cell both total)
           | module' <- sortOn coverageName modules,
             let s = summarize module'
-                (both, onlyTrue, onlyFalse, none) = fold (booleans s)
-                total = both + onlyTrue + onlyFalse + none
+                counts = fold (booleans s)
+                both = MonoidMap.get (Set.fromList [True, False]) counts
+                total = sum counts
           ]
     )
   where
