@@ -141,6 +141,7 @@ import Aihc.Resolve.Types
 import Control.Applicative ((<|>))
 import Control.DeepSeq (NFData (..), rwhnf)
 import Data.Char (isDigit, isUpper)
+import Data.Containers.ListUtils (nubOrd)
 import Data.List qualified as List
 import Data.Map.Internal (Map (Bin, Tip), link)
 import Data.Map.Lazy qualified as LazyMap
@@ -891,7 +892,7 @@ resolvedExportTerm export name =
    in Map.lookup name (scopeTerms scope)
 
 exportedScopeFor :: ModuleScopes -> Maybe [ExportSpec] -> Scope
-exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, scopesImportOwn = importOwn, scopesOwn = ownScope, scopesImported = imported, scopesTopLevel = topLevel, scopesImports = importScopes} =
+exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, scopesImportOwn = importOwn, scopesOwn = ownScope, scopesImported = imported, scopesTopLevel = topLevel, scopesImports = importScopes, scopesTypeImports = typeImports} =
   withExportedMethodClasses . withoutConflicts . \case
     Nothing -> withInstanceFamilies ownScope
     Just specs -> withPatternSynonymFields (withSeparatelyExportedFields (withSeparatelyExportedAssociatedTypes (withSeparatelyExportedMethods (exportItemScopes (exportSpecScopes specs)))))
@@ -1040,24 +1041,39 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
           scopeRecordFields = Map.unionWith (\bundled separate -> List.nub (bundled <> separate)) (scopeRecordFields scope) (Map.fromListWith (<>) [(constructor, fields) | (_, constructor, fields) <- separateFields])
         }
       where
+        -- The sort keeps the order of the sources for each type.
         separateFields =
-          List.nub
-            [ (typeName, constructor, exportedFields)
-            | (typeName, resolvedType) <- Map.toList (scopeTypes scope),
-              candidate <- candidateScopes [resolvedType],
-              Map.lookup typeName (scopeTypes candidate) == Just resolvedType,
-              constructor <- Map.findWithDefault [] typeName (scopeConstructors candidate),
-              let bundledFields = Map.findWithDefault [] constructor (scopeRecordFields scope),
-              Just fields <- [Map.lookup constructor (scopeRecordFields candidate)],
-              let exportedFields =
-                    [ field
-                    | field <- fields,
-                      field `notElem` bundledFields,
-                      Just resolvedField <- [Map.lookup field (scopeTerms candidate)],
-                      Map.lookup field (scopeTerms scope) == Just resolvedField
-                    ],
-              not (null exportedFields)
-            ]
+          nubOrd
+            ( List.sortOn
+                (\(typeName, _, _) -> typeName)
+                [ (typeName, constructor, exportedFields)
+                | (candidate, types) <- fieldSources,
+                  not (Map.null (scopeRecordFields candidate)),
+                  (typeName, (resolvedType, constructors)) <- Map.toList (Map.intersectionWith (,) types (scopeConstructors candidate)),
+                  Map.lookup typeName (scopeTypes candidate) == Just resolvedType,
+                  constructor <- constructors,
+                  Just fields <- [Map.lookup constructor (scopeRecordFields candidate)],
+                  let bundledFields = Map.findWithDefault [] constructor (scopeRecordFields scope),
+                  fields /= bundledFields,
+                  let exportedFields =
+                        [ field
+                        | field <- fields,
+                          field `notElem` bundledFields,
+                          Just resolvedField <- [Map.lookup field (scopeTerms candidate)],
+                          Map.lookup field (scopeTerms scope) == Just resolvedField
+                        ],
+                  not (null exportedFields)
+                ]
+            )
+        -- The scopes that can have facts about the exported types, each
+        -- with these types. See 'candidateScopes'.
+        fieldSources =
+          [(ownScope, ownTypes) | not (Map.null ownTypes)]
+            <> [ (candidate, importedTypes)
+               | not (Map.null importedTypes),
+                 candidate <- availableScope : Map.elems (scopeQualifiedModules availableScope)
+               ]
+        (importedTypes, ownTypes) = Map.partition fromImports (scopeTypes scope)
 
     -- A record pattern synonym that no type bundles has no type that owns
     -- its fields, and the export list gives the synonym and its fields as
@@ -1241,23 +1257,21 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
         importedTypeFirst scope
           | Map.notMember (nameOccurrence name) (scopeTypes ownScope),
             Just resolvedType <- Map.lookup (nameOccurrence name) (scopeTypes imported) =
-              let typeImports =
-                    [ importScope
-                    | importScope <- Map.elems (scopeQualifiedModules imported),
-                      Map.lookup (nameOccurrence name) (scopeTypes importScope) == Just resolvedType
-                    ]
-                  source = typeMemberScope (nameOccurrence name) [] (typeImports <> [imported])
+              let source = typeMemberScope (nameOccurrence name) [] (importsOfType name resolvedType <> [imported])
                in [emptyScope {scopeTerms = Map.restrictKeys (scopeTerms source) (Set.fromList (allTypeMembers (nameOccurrence name) source))}, scope]
           | otherwise = [scope]
 
     qualifiedMemberScopes name =
       case Map.lookup (nameOccurrence name) (scopeTypes (exportSource name)) of
         Nothing -> []
-        Just resolvedType ->
-          [ qualifiedScope
-          | qualifiedScope <- Map.elems (scopeQualifiedModules availableScope),
-            Map.lookup (nameOccurrence name) (scopeTypes qualifiedScope) == Just resolvedType
-          ]
+        Just resolvedType -> importsOfType name resolvedType
+
+    -- The qualified scopes that give a type of an export item.
+    importsOfType name resolvedType =
+      [ importScope
+      | importScope <- Map.findWithDefault [] (nameOccurrence name) (importsWithType typeImports),
+        Map.lookup (nameOccurrence name) (scopeTypes importScope) == Just resolvedType
+      ]
 
     -- An import can put the members of a type in scope without the type.
     -- @import M (T)@ with @import qualified M as Q hiding (T)@ puts the
@@ -1270,9 +1284,8 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
         Nothing -> []
         Just resolvedType ->
           [ hiddenTypeMembers (nameOccurrence name) full filtered
-          | ImportScope {importScopeFull = full, importScopeNames = filtered} <- importScopes,
-            Map.lookup (nameOccurrence name) (scopeTypes full) == Just resolvedType,
-            Map.notMember (nameOccurrence name) (scopeTypes filtered)
+          | ImportScope {importScopeFull = full, importScopeNames = filtered} <- Map.findWithDefault [] (nameOccurrence name) (importsWithoutType typeImports),
+            Map.lookup (nameOccurrence name) (scopeTypes full) == Just resolvedType
           ]
 
 -- | The part of a qualified scope that a @module X@ export item names: the
@@ -2066,7 +2079,19 @@ data ModuleScopes = ModuleScopes
     -- | The own names, unqualified and qualified by the name of the module,
     -- and the imported names. Two different entities of one name make a use
     -- of the name ambiguous.
-    scopesTopLevel :: Scope
+    scopesTopLevel :: Scope,
+    scopesTypeImports :: TypeImports
+  }
+
+-- | The imports of each type that an export item gives with members. A
+-- module can have hundreds of imports and hundreds of these items. Thus,
+-- an item must not look at all the imports.
+data TypeImports = TypeImports
+  { -- | The qualified scopes that give the type, in the order of the
+    -- qualifiers.
+    importsWithType :: Map.Map Text [Scope],
+    -- | The imports that do not give the type, but whose module exports it.
+    importsWithoutType :: Map.Map Text [ImportScope]
   }
 
 -- | The scopes of one import declaration.
@@ -2094,9 +2119,34 @@ moduleScopes package exports extensions modu =
       scopesImports = imports,
       scopesOwn = ownScope,
       scopesImported = imported,
-      scopesTopLevel = qualifiedOwnScope modu ownScope `combineScope` imported
+      scopesTopLevel = qualifiedOwnScope modu ownScope `combineScope` imported,
+      scopesTypeImports = typeImports
     }
   where
+    typeImports =
+      TypeImports
+        { importsWithType =
+            sourcesByType [(scope, scopeTypes scope `Map.restrictKeys` bundledTypes) | scope <- Map.elems (scopeQualifiedModules imported)],
+          importsWithoutType =
+            sourcesByType
+              [ (importScope, (scopeTypes (importScopeFull importScope) `Map.restrictKeys` bundledTypes) `Map.difference` scopeTypes (importScopeNames importScope))
+              | importScope <- imports,
+                isJust (importDeclSpec (importScopeDecl importScope))
+              ]
+        }
+    -- The types that the module exports with members.
+    bundledTypes = Set.fromList (mapMaybe bundledType (fromMaybe [] (moduleExports modu)))
+    bundledType spec =
+      case spec of
+        ExportSourceSpan _ inner -> bundledType inner
+        ExportAll _ _ name -> Just (nameOccurrence name)
+        ExportWith _ _ name _ -> Just (nameOccurrence name)
+        ExportWithAll _ _ name _ _ -> Just (nameOccurrence name)
+        _ -> Nothing
+    sourcesByType :: [(source, Map.Map Text Entity)] -> Map.Map Text [source]
+    sourcesByType sources
+      | Set.null bundledTypes = Map.empty
+      | otherwise = Map.fromListWith (flip (<>)) [(name, [source]) | (source, types) <- sources, name <- Map.keys types]
     imports =
       [ ImportScope importDecl full (filterImportSpec (importDeclSpec importDecl) full)
       | importDecl <- moduleImports modu,
