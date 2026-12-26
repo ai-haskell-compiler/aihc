@@ -641,8 +641,7 @@ convertHeader convertEnv bindings source =
         headers
           { TypeOf.teConRepresentations = Map.fromList [(conName constructor, conRepresentation constructor) | conRepresentation constructor /= HeapConstructor],
             TypeOf.teConStrictFields =
-              MonoidMap.fromListWith
-                (<>)
+              MonoidMap.fromList
                 [ (conName constructor, conStrictFields constructor)
                 | not (IntSet.null (conStrictFields constructor))
                 ]

@@ -388,8 +388,7 @@ addDecl env decl =
       where
         addConstructor headers constructor = Map.insert (conName constructor) (conType constructor) headers
         strictFields =
-          MonoidMap.fromListWith
-            (<>)
+          MonoidMap.fromList
             [ (conName con, conStrictFields con)
             | con <- typeCons declaration,
               not (IntSet.null (conStrictFields con))

@@ -134,7 +134,7 @@ shareImports imports =
     <*> (Map.fromList <$> mapM (\(name, axiom) -> (,) <$> shareName name <*> shareAxiomDecl axiom) (Map.toList (importAxioms imports)))
     <*> shareTypeMap (importBinders imports)
     <*> (Map.fromList <$> mapM (\(name, representation) -> (,representation) <$> shareName name) (Map.toList (importConRepresentations imports)))
-    <*> (MonoidMap.fromListWith (<>) <$> mapM (\(name, fields) -> (,fields) <$> shareName name) (MonoidMap.toList (importConStrictFields imports)))
+    <*> (MonoidMap.fromList <$> mapM (\(name, fields) -> (,fields) <$> shareName name) (MonoidMap.toList (importConStrictFields imports)))
     <*> (Map.fromList <$> mapM (\(name, constructors) -> (,) <$> shareName name <*> mapM shareName constructors) (Map.toList (importDataCons imports)))
     <*> (Map.fromList <$> mapM (\(name, strict) -> (,strict) <$> shareName name) (Map.toList (importStrictParameters imports)))
   where
