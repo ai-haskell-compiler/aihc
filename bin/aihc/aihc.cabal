@@ -364,6 +364,7 @@ library
     Aihc.Grin.Bundle
     Aihc.Grin.Cps
     Aihc.Grin.Dce
+    Aihc.Grin.Enumerate
     Aihc.Grin.Gc
     Aihc.Grin.Heap
     Aihc.Grin.Lint
@@ -376,7 +377,6 @@ library
     Aihc.Grin.Simplify
     Aihc.Grin.Srt
     Aihc.Grin.Syntax
-    Aihc.Grin.Enumerate
     Aihc.Grin.ThunkEntry
     Aihc.Grin.Tidy
     Aihc.Grin.UnusedParameters
