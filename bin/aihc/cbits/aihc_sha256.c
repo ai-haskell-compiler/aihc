@@ -46,11 +46,11 @@ static void blocks_portable(uint32_t state[8], const uint8_t *data,
                             uint64_t count) {
   for (; count != 0; --count, data += 64) {
     uint32_t w[64];
-    for (unsigned i = 0; i < 16; ++i) {
+    for (size_t i = 0; i < 16; ++i) {
       w[i] = (uint32_t)data[4 * i] << 24 | (uint32_t)data[4 * i + 1] << 16 |
              (uint32_t)data[4 * i + 2] << 8 | (uint32_t)data[4 * i + 3];
     }
-    for (unsigned i = 16; i < 64; ++i) {
+    for (size_t i = 16; i < 64; ++i) {
       uint32_t low = w[i - 15];
       uint32_t high = w[i - 2];
       w[i] = w[i - 16] + (rotate(low, 7) ^ rotate(low, 18) ^ (low >> 3)) +
@@ -58,7 +58,7 @@ static void blocks_portable(uint32_t state[8], const uint8_t *data,
     }
     uint32_t v[8];
     memcpy(v, state, sizeof(v));
-    for (unsigned i = 0; i < 64; ++i) {
+    for (size_t i = 0; i < 64; ++i) {
       uint32_t first =
           v[7] + (rotate(v[4], 6) ^ rotate(v[4], 11) ^ rotate(v[4], 25)) +
           ((v[4] & v[5]) ^ (~v[4] & v[6])) + round_constants[i] + w[i];
@@ -69,7 +69,7 @@ static void blocks_portable(uint32_t state[8], const uint8_t *data,
       v[4] += first;
       v[0] = first + second;
     }
-    for (unsigned i = 0; i < 8; ++i) {
+    for (size_t i = 0; i < 8; ++i) {
       state[i] += v[i];
     }
   }
@@ -96,8 +96,8 @@ __attribute__((target("sha,ssse3,sse4.1"))) static void
 blocks_instructions(uint32_t state[8], const uint8_t *data, uint64_t count) {
   const __m128i swap =
       _mm_set_epi64x(0x0c0d0e0f08090a0bLL, 0x0405060700010203LL);
-  __m128i low = _mm_loadu_si128((const __m128i *)(const void *)state);
-  __m128i high = _mm_loadu_si128((const __m128i *)(const void *)(state + 4));
+  __m128i low = _mm_loadu_si128((const __m128i *)state);
+  __m128i high = _mm_loadu_si128((const __m128i *)(state + 4));
   low = _mm_shuffle_epi32(low, 0xb1);
   high = _mm_shuffle_epi32(high, 0x1b);
   __m128i abef = _mm_alignr_epi8(low, high, 8);
@@ -106,11 +106,10 @@ blocks_instructions(uint32_t state[8], const uint8_t *data, uint64_t count) {
     const __m128i abef_start = abef;
     const __m128i cdgh_start = cdgh;
     __m128i w[4];
-    for (unsigned i = 0; i < 16; ++i) {
+    for (size_t i = 0; i < 16; ++i) {
       if (i < 4) {
         w[i] = _mm_shuffle_epi8(
-            _mm_loadu_si128((const __m128i *)(const void *)(data + 16 * i)),
-            swap);
+            _mm_loadu_si128((const __m128i *)(data + 16 * i)), swap);
       } else {
         __m128i last = w[(i + 3) & 3];
         __m128i sum =
@@ -120,8 +119,7 @@ blocks_instructions(uint32_t state[8], const uint8_t *data, uint64_t count) {
       }
       __m128i words = _mm_add_epi32(
           w[i & 3],
-          _mm_loadu_si128((const __m128i *)(const void *)(round_constants +
-                                                          4 * (size_t)i)));
+          _mm_loadu_si128((const __m128i *)(round_constants + 4 * i)));
       cdgh = _mm_sha256rnds2_epu32(cdgh, abef, words);
       abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(words, 0x0e));
     }
@@ -130,9 +128,8 @@ blocks_instructions(uint32_t state[8], const uint8_t *data, uint64_t count) {
   }
   low = _mm_shuffle_epi32(abef, 0x1b);
   high = _mm_shuffle_epi32(cdgh, 0xb1);
-  _mm_storeu_si128((__m128i *)(void *)state, _mm_blend_epi16(low, high, 0xf0));
-  _mm_storeu_si128((__m128i *)(void *)(state + 4),
-                   _mm_alignr_epi8(high, low, 8));
+  _mm_storeu_si128((__m128i *)state, _mm_blend_epi16(low, high, 0xf0));
+  _mm_storeu_si128((__m128i *)(state + 4), _mm_alignr_epi8(high, low, 8));
 }
 
 #elif defined(AIHC_SHA256_ARM)
@@ -149,7 +146,7 @@ static void blocks_instructions(uint32_t state[8], const uint8_t *data,
     const uint32x4_t abcd_start = abcd;
     const uint32x4_t efgh_start = efgh;
     uint32x4_t w[4];
-    for (unsigned i = 0; i < 16; ++i) {
+    for (size_t i = 0; i < 16; ++i) {
       if (i < 4) {
         w[i] = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(data + 16 * i)));
       } else {
@@ -157,7 +154,7 @@ static void blocks_instructions(uint32_t state[8], const uint8_t *data,
                                    w[(i + 2) & 3], w[(i + 3) & 3]);
       }
       uint32x4_t words =
-          vaddq_u32(w[i & 3], vld1q_u32(round_constants + 4 * (size_t)i));
+          vaddq_u32(w[i & 3], vld1q_u32(round_constants + 4 * i));
       const uint32x4_t before = abcd;
       abcd = vsha256hq_u32(abcd, efgh, words);
       efgh = vsha256h2q_u32(efgh, before, words);
@@ -236,11 +233,11 @@ void aihc_sha256_finish(AihcSha256 *context, uint8_t digest[32]) {
   uint64_t held = context->length % 64;
   uint8_t padding[72] = {0x80};
   uint64_t zeros = held < 56 ? 56 - held : 120 - held;
-  for (unsigned i = 0; i < 8; ++i) {
+  for (size_t i = 0; i < 8; ++i) {
     padding[zeros + i] = (uint8_t)(bits >> (56 - 8 * i));
   }
   aihc_sha256_update(context, padding, zeros + 8);
-  for (unsigned i = 0; i < 32; ++i) {
+  for (size_t i = 0; i < 32; ++i) {
     digest[i] = (uint8_t)(context->state[i / 4] >> (24 - 8 * (i % 4)));
   }
 }
