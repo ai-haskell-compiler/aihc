@@ -2895,7 +2895,8 @@ static __attribute__((noinline)) AihcSlot aihc_evacuate_slow(
       *where = aihc_header_forward_generation(header);
       return aihc_tag_pointer(aihc_header_forward(header), tag);
     }
-    if (!context->keep_thunk && (aihc_follows_to_field_zero(value) || aihc_selector_reduce(value))) {
+    if (!context->keep_thunk &&
+        (aihc_follows_to_field_zero(value) || aihc_selector_reduce(value))) {
       slot = value->fields[0];
       tag = aihc_tag_of(slot);
       value = aihc_untag(slot);
