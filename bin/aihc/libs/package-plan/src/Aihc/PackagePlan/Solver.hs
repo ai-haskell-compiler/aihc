@@ -935,7 +935,7 @@ firstSatisfying history var term = go Nothing history
     go acc ((index, assigned) : rest)
       | asgVar assigned /= var = go acc rest
       | otherwise =
-          let acc' = maybe (asgTerm assigned) (asgTerm assigned <>) acc
+          let acc' = asgTerm assigned <> fromMaybe mempty acc
            in if subsetOf acc' term then Just (index, assigned) else go (Just acc') rest
 
 -- | Pick the undecided variable with the fewest versions left and a version
