@@ -1,3 +1,5 @@
+{-# LANGUAGE DerivingVia #-}
+
 -- | The @coverage@ command: reports of the @.tix@ file of a program that
 -- @--coverage@ built, with the @.mix@ files of its modules.
 --
@@ -37,6 +39,7 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Word (Word32)
+import GHC.Generics (Generic, Generically (..))
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory, makeAbsolute)
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
@@ -82,25 +85,8 @@ data Summary = Summary
     -- of tests that gave exactly these results.
     booleans :: !(MonoidMap CondBox (MonoidMap (Set Bool) (Sum Int)))
   }
-  deriving (Eq, Show)
-
-instance Semigroup Summary where
-  left <> right =
-    Summary
-      { expressionsUsed = expressionsUsed left <> expressionsUsed right,
-        expressionsTotal = expressionsTotal left <> expressionsTotal right,
-        topLevelUsed = topLevelUsed left <> topLevelUsed right,
-        topLevelTotal = topLevelTotal left <> topLevelTotal right,
-        localUsed = localUsed left <> localUsed right,
-        localTotal = localTotal left <> localTotal right,
-        alternativesUsed = alternativesUsed left <> alternativesUsed right,
-        alternativesTotal = alternativesTotal left <> alternativesTotal right,
-        booleans = booleans left <> booleans right
-      }
-
-instance Monoid Summary where
-  mempty =
-    Summary mempty mempty mempty mempty mempty mempty mempty mempty mempty
+  deriving (Eq, Generic, Show)
+  deriving (Semigroup, Monoid) via Generically Summary
 
 -- | Run a @coverage@ command.
 runCoverage :: CoverageOptions -> IO ()
