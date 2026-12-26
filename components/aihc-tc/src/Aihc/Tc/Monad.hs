@@ -522,7 +522,9 @@ data TcEnv = TcEnv
     -- | The sources of the modules of the check. Their ranges of offsets
     -- are different.
     tcEnvSources :: ![ModuleSource],
-    tcEnvVisibleTerms :: !(Set.Set Entity),
+    -- The set is lazy: a module sees thousands of terms, and most modules
+    -- have no Coercible constraint.
+    tcEnvVisibleTerms :: Set.Set Entity,
     -- | Whether the uses of the local binders of the group that is being
     -- checked came first, so that their placeholder types are what the
     -- equations are checked against.

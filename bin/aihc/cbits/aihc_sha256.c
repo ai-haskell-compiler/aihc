@@ -62,8 +62,9 @@ static void blocks_portable(uint32_t state[8], const uint8_t *data,
       uint32_t first =
           v[7] + (rotate(v[4], 6) ^ rotate(v[4], 11) ^ rotate(v[4], 25)) +
           ((v[4] & v[5]) ^ (~v[4] & v[6])) + round_constants[i] + w[i];
-      uint32_t second = (rotate(v[0], 2) ^ rotate(v[0], 13) ^ rotate(v[0], 22)) +
-                        ((v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]));
+      uint32_t second =
+          (rotate(v[0], 2) ^ rotate(v[0], 13) ^ rotate(v[0], 22)) +
+          ((v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]));
       memmove(v + 1, v, 7 * sizeof(v[0]));
       v[4] += first;
       v[0] = first + second;
@@ -118,8 +119,9 @@ blocks_instructions(uint32_t state[8], const uint8_t *data, uint64_t count) {
         w[i & 3] = _mm_sha256msg2_epu32(sum, last);
       }
       __m128i words = _mm_add_epi32(
-          w[i & 3], _mm_loadu_si128((const __m128i *)(const void *)(
-                        round_constants + 4 * (size_t)i)));
+          w[i & 3],
+          _mm_loadu_si128((const __m128i *)(const void *)(round_constants +
+                                                          4 * (size_t)i)));
       cdgh = _mm_sha256rnds2_epu32(cdgh, abef, words);
       abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(words, 0x0e));
     }
@@ -178,8 +180,17 @@ static void blocks_instructions(uint32_t state[8], const uint8_t *data,
 
 #endif
 
+/* Two threads can make the choice at the same time. Both make the same one.
+   The program keeps the choice, because the question to the processor is
+   slow in a virtual machine: it stops the machine each time. */
 static void blocks(uint32_t state[8], const uint8_t *data, uint64_t count) {
-  if (has_instructions()) {
+  static int choice = 0;
+  int chosen = __atomic_load_n(&choice, __ATOMIC_RELAXED);
+  if (chosen == 0) {
+    chosen = has_instructions() ? 1 : 2;
+    __atomic_store_n(&choice, chosen, __ATOMIC_RELAXED);
+  }
+  if (chosen == 1) {
     blocks_instructions(state, data, count);
   } else {
     blocks_portable(state, data, count);
