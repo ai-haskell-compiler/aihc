@@ -4655,6 +4655,23 @@ AihcValue *aihc_update_blackhole(AihcCapability *capability, AihcValue *object,
                                     NULL);
 }
 
+/* The update popped its frame, so the thunk is a plain root here. While this
+   capability waits for the collection, another evaluation can finish the
+   thunk. The collection then follows the thunk to that value, and an update
+   must not write into the value. The value stands, as it does for an
+   indirection in aihc_update_blackhole_mode. The value can be an AP_STACK
+   thunk of a frozen evaluation. That thunk continues the same evaluation, so
+   its update with this result is correct. */
+uint64_t aihc_update_collect(AihcCapability *capability, AihcSlot *roots) {
+  aihc_escape_collect(capability, 3, roots, NULL);
+  if (aihc_tag_of(roots[1]) != 0) {
+    return 0;
+  }
+  AihcObjectKind kind =
+      aihc_value_info_table((AihcValue *)(uintptr_t)roots[1])->object_kind;
+  return kind == AIHC_OBJECT_THUNK || kind == AIHC_OBJECT_INDIRECTION;
+}
+
 /* Update a thunk that was in the state Thunk with the given header, without
    the object lock. The result is zero when the thunk is in a different state
    now, and the update then stored nothing.
