@@ -29,24 +29,21 @@ import Aihc.Resolve
     Package (..),
     PreparedUnit,
     ResolveFailure,
-    ResolvedModule (..),
     ResolvedUnit,
     mapPreparedModules,
     moduleTopLevelName,
-    preparedModules,
+    ownPackageImport,
     resolvePreparedUnit,
     resolveSpliceBodies,
-    resolvedModules,
     spliceBodyImports,
     spliceBodyUses,
-    ownPackageImport,
+    withQuoteExpansion,
   )
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace, decodeExactText, exactNameText)
-import Aihc.Th.Quote (bindSpliceNameQuotes, desugarModuleQuotes, desugarSpliceBody, localBinderNames, quoteAlias, renameQuotedPackage, resolvedModuleHasQuote)
+import Aihc.Th.Quote (bindSpliceNameQuotes, desugarQuote, desugarSpliceBody, localBinderNames, quoteAlias, renameQuotedPackage)
 import Aihc.Th.Splices (Splice (..), expressionHasSplice, moduleSpliceSpans, moduleSplices, quasiQuoteSplices)
 import Aihc.Th.Walk (gmapT)
 import Data.Data (Data)
-import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Set (Set)
 import Data.Text (Text)
@@ -172,38 +169,29 @@ withBody splice body =
     TypeSplice _ -> TypeSplice body
     PatternSplice _ -> PatternSplice body
 
--- | Resolve a unit, and change the expression quotes of its modules. A
--- quote needs the result of name resolution, and its new expression has
--- names that are not resolved. Thus, a unit with a quote resolves two
--- times. The second time starts from the parsed modules, with the new
--- expressions in the positions of the quotes.
+-- | Resolve a unit, and change the quotes of its modules. A quote needs the
+-- result of name resolution, and its new expression has names that are not
+-- resolved. Thus, the resolver changes each quote where it finds it, and
+-- resolves the new expression in the scope of the quote.
 --
 -- A splice package has copies of the modules of a different package. The
 -- optional pair has the package id of the splice package and the package
 -- id of that original package. A name of the copies in a quote then gets
 -- the id of the original package, as the splices of the original package
 -- see it.
---
--- Both changes keep the top-level declarations and the export lists of the
--- modules, thus the exports of the prepared unit stay correct.
 resolveUnitQuotes :: Maybe (Text, Text) -> Builtins -> PreparedUnit -> Either ResolveFailure ResolvedUnit
 resolveUnitQuotes quotePackage builtinScope parsed =
-  case resolvePreparedUnit builtinScope prepared of
-    Right resolvedUnit
-      | or [hasQuoteImports (moduleUnitAst unit) && resolvedModuleHasQuote (resolvedModuleSyntax modu) | (unit, modu) <- resolvedPairs] ->
-          -- The modules of a unit have different keys, thus the key finds
-          -- the resolved syntax of each module.
-          let desugared = Map.fromList [(unitKey unit, modu) | (unit, modu) <- resolvedPairs]
-              desugar unit =
-                case Map.lookup (unitKey unit) desugared of
-                  Just modu -> unit {moduleUnitAst = renamed (desugarModuleQuotes (moduleUnitAst unit) (resolvedModuleSyntax modu))}
-                  Nothing -> unit
-           in resolvePreparedUnit builtinScope (mapPreparedModules desugar prepared)
-      where
-        resolvedPairs = zip modules (resolvedModules resolvedUnit)
-    result -> result
+  resolvePreparedUnit builtinScope (withQuoteExpansion expansion prepared)
   where
-    renamed = maybe id (uncurry renameQuotedPackage) quotePackage
+    -- Only a module that got 'quoteImports' has the import with the
+    -- alias of the quote library. The new expressions need these imports.
+    expansion modu
+      | any ((== Just quoteAlias) . importDeclAs) (moduleImports modu) = Just changed
+      | otherwise = Nothing
+    changed =
+      case quotePackage of
+        Nothing -> desugarQuote
+        Just (own, original) -> \quote resolved -> renameQuotedPackage own original (desugarQuote quote resolved)
     -- A splice result can name an entity of the original package, because
     -- the quotes give that id. In the splice package, the entity is in a
     -- copy, which has the id of the splice package.
@@ -211,15 +199,6 @@ resolveUnitQuotes quotePackage builtinScope parsed =
       case quotePackage of
         Nothing -> parsed
         Just (own, original) -> mapPreparedModules (\unit -> unit {moduleUnitAst = renameExactPackage original own (moduleUnitAst unit)}) parsed
-    modules = preparedModules prepared
-    unitKey unit = (moduleUnitPackage unit, moduleName (moduleUnitAst unit))
-    -- Only a module that got 'quoteImports' has the import with the
-    -- alias of the quote library. Many modules import "Data.Maybe" or
-    -- "GHC.Base" for other reasons, and the search for a quote examines
-    -- the full syntax tree. The search uses the resolved form of the
-    -- module, because its walk is much faster than the generic walk of the
-    -- parsed form.
-    hasQuoteImports modu = any ((== Just quoteAlias) . importDeclAs) (moduleImports modu)
 
 -- | Change the package of each name that a Template Haskell splice binds
 -- to a definition (see 'exactNameText'), from the first package id to the

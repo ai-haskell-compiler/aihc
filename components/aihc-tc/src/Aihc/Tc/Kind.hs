@@ -102,7 +102,9 @@ import Aihc.Tc.Syntax
 import Aihc.Tc.Types
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, forM_, replicateM, when, zipWithM, zipWithM_, (>=>))
+import Data.IntMap.Lazy qualified as LazyIntMap
 import Data.IntMap.Strict qualified as IntMap
+import Data.IntSet qualified as IntSet
 import Data.List (find, nub, tails)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -2239,17 +2241,18 @@ joinedEqualities isFamily equalities =
 rewriteGivenKind :: [(TcType, TcType)] -> TcType -> TcType
 rewriteGivenKind equalities = rewrite (acyclicRewrites equalities) Set.empty
   where
-    rewrite rewrites visited ty
-      | ty `Set.member` visited = ty
-      | otherwise =
-          case [replacement | (left, right) <- rewrites, Just replacement <- [replace ty left right]] of
-            replacement : _ -> rewrite rewrites (Set.insert ty visited) replacement
-            [] -> case ty of
-              TcKindedTyCon {} -> ty
-              TcTyConApp constructor kindArguments arguments -> TcTyConApp constructor (map recur kindArguments) (map recur arguments)
-              TcFunTy argument result -> TcFunTy (recur argument) (recur result)
-              TcAppTy function argument -> TcAppTy (recur function) (recur argument)
-              _ -> ty
+    -- An equality replaces only a variable.
+    rewrite rewrites visited ty =
+      case ty of
+        TcTyVar {}
+          | ty `Set.notMember` visited,
+            replacement : _ <- [replacement | (left, right) <- rewrites, Just replacement <- [replace ty left right]] ->
+              rewrite rewrites (Set.insert ty visited) replacement
+        TcKindedTyCon {} -> ty
+        TcTyConApp constructor kindArguments arguments -> TcTyConApp constructor (map recur kindArguments) (map recur arguments)
+        TcFunTy argument result -> TcFunTy (recur argument) (recur result)
+        TcAppTy function argument -> TcAppTy (recur function) (recur argument)
+        _ -> ty
       where
         recur = rewrite rewrites visited
     replace ty left@(TcTyVar a) right@(TcTyVar b)
@@ -2279,15 +2282,25 @@ acyclicRewrites equalities =
     rewriteSource (TcTyVar a, right) = Just (a, right)
     rewriteSource (left, TcTyVar b) = Just (b, left)
     rewriteSource _ = Nothing
-    rewrites = catMaybes sources
-    successors (_, target) = [source | source@(variable, _) <- rewrites, typeMentionsTyVar variable target]
-    onCycle start = go Set.empty (successors start)
+    variables = IntSet.fromList [key variable | (variable, _) <- catMaybes sources]
+    -- The rewritten variables that the target of each variable mentions. A
+    -- variable with more than one rewrite uses the first one.
+    --
+    -- A walk of each target for each variable was the largest cost of
+    -- @DataFrame.Internal.Interpreter.Closure@ in @dataframe-core@.
+    successors = LazyIntMap.fromListWith (\_ first -> first) [(key variable, mentioned target) | (variable, target) <- catMaybes sources]
+    mentioned target = IntSet.intersection variables (typesMentionedUniques [target])
+    key variable = let Unique unique = tvUnique variable in unique
+    onCycle (variable, target) = go IntSet.empty (mentioned target)
       where
-        go _ [] = False
-        go seen (next@(variable, _) : rest)
-          | tvUnique variable == tvUnique (fst start) = True
-          | tvUnique variable `Set.member` seen = go seen rest
-          | otherwise = go (Set.insert (tvUnique variable) seen) (successors next <> rest)
+        start = key variable
+        go seen fresh
+          | IntSet.member start fresh = True
+          | IntSet.null fresh = False
+          | otherwise =
+              let seen' = IntSet.union seen fresh
+                  next = IntSet.unions [LazyIntMap.findWithDefault IntSet.empty found successors | found <- IntSet.toList fresh]
+               in go seen' (IntSet.difference next seen')
 
 -- | The equalities of the parts of given equalities between applications.
 -- The kinds of the parts can be different, thus the parts give kind

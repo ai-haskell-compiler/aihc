@@ -301,7 +301,8 @@ quoteBodySplices =
   runCollect
     ( walk
         idWalk
-          { walkExpr = \children expr ->
+          { walkPlainNames = False,
+            walkExpr = \children expr ->
               case expr of
                 ETHSplice inner -> collected [inner]
                 _

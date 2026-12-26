@@ -1,7 +1,7 @@
-{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DerivingVia #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE UnboxedTuples #-}
 
 module Aihc.Resolve.Scope
   ( Scope (..),
@@ -42,7 +42,7 @@ module Aihc.Resolve.Scope
     resolvedExportTerm,
     exportedLocalNames,
     moduleScope,
-    ModuleScopes,
+    ModuleScopes (scopesModule),
     moduleScopes,
     moduleScopeWithTopLevel,
     moduleGroupScopes,
@@ -73,6 +73,7 @@ module Aihc.Resolve.Scope
     lookupFixity,
     defaultOperatorFixity,
     resolveTermName,
+    resolvePlainTermName,
     resolveTypeName,
     resolveFixityName,
     resolveTypeFixityName,
@@ -138,20 +139,22 @@ import Aihc.Parser.Syntax
 import Aihc.Resolve.Span (peelExportSpecSpan, spanStartNameSpan)
 import Aihc.Resolve.Types
 import Control.Applicative ((<|>))
-import Control.DeepSeq (NFData)
+import Control.DeepSeq (NFData (..), rwhnf)
 import Data.Char (isDigit, isUpper)
 import Data.Containers.ListUtils (nubOrd)
 import Data.List qualified as List
+import Data.Map.Internal (Map (Bin, Tip), link)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe, maybeToList)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.Monoid (Sum)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
-import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Array qualified as A
+import Data.Text.Internal (Text (..))
 import GHC.Generics (Generic, Generically (..))
 
 data Scope = Scope
@@ -191,7 +194,24 @@ data Scope = Scope
   }
   deriving (Eq, Generic)
 
-instance NFData Scope
+-- | The maps are strict. Thus, a map with entities or fixities has no lazy
+-- parts after the evaluation of the map.
+instance NFData Scope where
+  rnf scope =
+    scopeTerms scope
+      `seq` scopeTypes scope
+      `seq` scopeFixities scope
+      `seq` scopeTypeFixities scope
+      `seq` scopeTermConflicts scope
+      `seq` scopeTypeConflicts scope
+      `seq` scopeMethodClasses scope
+      `seq` rnfMembers (scopeConstructors scope)
+      `seq` rnfMembers (scopeRecordFields scope)
+      `seq` rnfMembers (scopeMethods scope)
+      `seq` rnfMembers (scopeAssociatedTypes scope)
+      `seq` rnf (scopeQualifiedModules scope)
+    where
+      rnfMembers = Map.foldr (\names rest -> List.foldl' (\_ name -> name `seq` ()) () names `seq` rest) ()
 
 data OperatorFixity = OperatorFixity
   { operatorFixityAssoc :: !FixityAssoc,
@@ -199,7 +219,8 @@ data OperatorFixity = OperatorFixity
   }
   deriving (Eq, Show, Read, Generic)
 
-instance NFData OperatorFixity
+instance NFData OperatorFixity where
+  rnf = rwhnf
 
 data ModuleKey = ModuleKey
   { moduleKeyPackage :: !Package,
@@ -280,20 +301,52 @@ exportsEntries (Exports scope) =
     ]
 
 -- | The exports that some facts describe.
+--
+-- One walk sorts the facts by kind. A store gives the facts of each kind in
+-- ascending order, and 'Map.fromList' then makes the map in linear time.
+-- The maps are lazy, because an import uses only a few of them.
 exportsFromEntries :: [ExportEntry] -> Exports
-exportsFromEntries = Exports . List.foldl' add emptyScope
+exportsFromEntries entries =
+  Exports
+    emptyScope
+      { scopeTerms = table (foundTerms found),
+        scopeTypes = table (foundTypes found),
+        scopeConstructors = table (foundConstructors found),
+        scopeRecordFields = table (foundRecordFields found),
+        scopeMethods = table (foundMethods found),
+        scopeAssociatedTypes = table (foundAssociatedTypes found),
+        scopeFixities = table (foundFixities found),
+        scopeTypeFixities = table (foundTypeFixities found),
+        scopeMethodClasses = table (foundMethodClasses found)
+      }
   where
-    add scope entry =
+    !found = List.foldl' add (FoundEntries [] [] [] [] [] [] [] [] []) entries
+    table :: (Ord key) => [(key, value)] -> Map.Map key value
+    table = Map.fromList . reverse
+    add facts entry =
       case entry of
-        ExportTerm name entity -> scope {scopeTerms = Map.insert name entity (scopeTerms scope)}
-        ExportType name entity -> scope {scopeTypes = Map.insert name entity (scopeTypes scope)}
-        ExportConstructors name members -> scope {scopeConstructors = Map.insert name members (scopeConstructors scope)}
-        ExportRecordFields name members -> scope {scopeRecordFields = Map.insert name members (scopeRecordFields scope)}
-        ExportMethods name members -> scope {scopeMethods = Map.insert name members (scopeMethods scope)}
-        ExportAssociatedTypes name members -> scope {scopeAssociatedTypes = Map.insert name members (scopeAssociatedTypes scope)}
-        ExportFixity name fixity -> scope {scopeFixities = Map.insert name fixity (scopeFixities scope)}
-        ExportTypeFixity name fixity -> scope {scopeTypeFixities = Map.insert name fixity (scopeTypeFixities scope)}
-        ExportMethodClass method resolvedClass -> scope {scopeMethodClasses = Map.insert method resolvedClass (scopeMethodClasses scope)}
+        ExportTerm name entity -> facts {foundTerms = (name, entity) : foundTerms facts}
+        ExportType name entity -> facts {foundTypes = (name, entity) : foundTypes facts}
+        ExportConstructors name members -> facts {foundConstructors = (name, members) : foundConstructors facts}
+        ExportRecordFields name members -> facts {foundRecordFields = (name, members) : foundRecordFields facts}
+        ExportMethods name members -> facts {foundMethods = (name, members) : foundMethods facts}
+        ExportAssociatedTypes name members -> facts {foundAssociatedTypes = (name, members) : foundAssociatedTypes facts}
+        ExportFixity name fixity -> facts {foundFixities = (name, fixity) : foundFixities facts}
+        ExportTypeFixity name fixity -> facts {foundTypeFixities = (name, fixity) : foundTypeFixities facts}
+        ExportMethodClass method resolvedClass -> facts {foundMethodClasses = (method, resolvedClass) : foundMethodClasses facts}
+
+-- | The facts that 'exportsFromEntries' found, by kind, the last one first.
+data FoundEntries = FoundEntries
+  { foundTerms :: ![(Text, Entity)],
+    foundTypes :: ![(Text, Entity)],
+    foundConstructors :: ![(Text, [Text])],
+    foundRecordFields :: ![(Text, [Text])],
+    foundMethods :: ![(Text, [Text])],
+    foundAssociatedTypes :: ![(Text, [Text])],
+    foundFixities :: ![(Text, OperatorFixity)],
+    foundTypeFixities :: ![(Text, OperatorFixity)],
+    foundMethodClasses :: ![(Entity, Entity)]
+  }
 
 -- | The terms a module exports, by name.
 exportedTerms :: Exports -> Map.Map Text Entity
@@ -367,7 +420,10 @@ data Builtins = Builtins
     -- | The resolution of each name in 'builtinSyntaxTermNames'.
     builtinSyntaxTerms :: LazyMap.Map Text Resolution,
     -- | The resolution of the type @Integer@.
-    builtinIntegerType :: Resolution
+    builtinIntegerType :: Resolution,
+    -- | The names that the syntax reaches in each module without an import.
+    -- See 'implicitSyntaxScope'.
+    builtinImplicitScope :: Scope
   }
 
 -- | The builtins that some modules export, read as the given package
@@ -379,14 +435,16 @@ builtins currentPackage visibleExports names = found
     found =
       Builtins
         { builtinScopes = [lookupImportedModule currentPackage Nothing name visibleExports | name <- names],
-          builtinSyntaxTerms = LazyMap.fromSet (`builtinTerm` found) builtinSyntaxTermNames,
-          builtinIntegerType = builtinType "Integer" found
+          builtinSyntaxTerms = LazyMap.fromSet (\name -> firstBuiltin name scopeTerms found) builtinSyntaxTermNames,
+          builtinIntegerType = builtinType "Integer" found,
+          builtinImplicitScope = implicitSyntaxScope found `unionScope` builtinScope
         }
 
 -- | The entity of a term name of the builtins. The first module that
 -- exports the name gives the entity.
 builtinTerm :: Text -> Builtins -> Resolution
-builtinTerm name = firstBuiltin name scopeTerms
+builtinTerm name wired =
+  fromMaybe (firstBuiltin name scopeTerms wired) (Map.lookup name (builtinSyntaxTerms wired))
 
 -- | The same as 'builtinTerm', for type names.
 builtinType :: Text -> Builtins -> Resolution
@@ -394,11 +452,15 @@ builtinType name = firstBuiltin name scopeTypes
 
 firstBuiltin :: Text -> (Scope -> Map.Map Text Entity) -> Builtins -> Resolution
 firstBuiltin name entries wired =
-  case mapMaybe (Map.lookup name . entries) (builtinScopes wired) of
-    entity : _ -> Found entity
-    [] -> NotFound "unbound"
+  search (builtinScopes wired)
+  where
+    search scopes =
+      case scopes of
+        [] -> NotFound "unbound"
+        scope : rest -> maybe (search rest) Found (Map.lookup name (entries scope))
 
--- | The terms that the syntax applies.
+-- | The terms that the syntax applies, and the other terms that the resolver
+-- needs for many declarations.
 builtinSyntaxTermNames :: Set Text
 builtinSyntaxTermNames =
   Set.fromList
@@ -432,7 +494,9 @@ builtinSyntaxTermNames =
       "first",
       "app",
       "|||",
-      "loop"
+      "loop",
+      "pure",
+      "noMethodBindingError"
     ]
 
 moduleExportsFromList :: [(ModuleKey, Exports)] -> ModuleExports
@@ -505,7 +569,7 @@ collectModuleExports = collectModuleExportsWithDeps mempty
 -- compares only those. A comparison of the dependency scopes finds no
 -- difference, and they are much more numerous than the local scopes.
 collectModuleExportsWithDeps :: ModuleExports -> [ModuleUnit] -> ModuleExports
-collectModuleExportsWithDeps depExports packageModules = unitExports (collectUnitScopes depExports packageModules [])
+collectModuleExportsWithDeps depExports packageModules = unitExports (collectUnitScopes False depExports packageModules [])
 
 -- | What 'collectUnitScopes' finds for a unit.
 data UnitExports = UnitExports
@@ -531,14 +595,17 @@ collectUnitExports :: ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> (ModuleEx
 collectUnitExports depExports packageModules bootModules =
   (unitExports found, unitBootScopes found)
   where
-    found = collectUnitScopes depExports packageModules bootModules
+    found = collectUnitScopes False depExports packageModules bootModules
 
--- | The exports of 'collectUnitExports', and the scopes of the modules.
-collectUnitScopes :: ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> UnitExports
-collectUnitScopes depExports packageModules bootModules
-  | null bootModules && not (any importsSibling packageModules) = exportScopes emptyLocalScopes Map.empty
+-- | The exports of 'collectUnitExports', and the scopes of the modules. The
+-- first argument tells if the given exports can have entities of the modules
+-- of the unit. An alias of a module of the unit has them.
+collectUnitScopes :: Bool -> ModuleExports -> [ModuleUnit] -> [ModuleUnit] -> UnitExports
+collectUnitScopes ownAliases depExports packageModules bootModules
+  | not siblings = exportScopes emptyLocalScopes Map.empty
   | otherwise = closeExports emptyLocalScopes Map.empty
   where
+    siblings = not (null bootModules) || any importsSibling packageModules
     siblingNames =
       Set.fromList [moduleKey modu | ModuleUnit {moduleUnitAst = modu} <- packageModules]
     importsSibling ModuleUnit {moduleUnitExtensions = extensions, moduleUnitAst = modu} =
@@ -556,7 +623,7 @@ collectUnitScopes depExports packageModules bootModules
     exportScopes localScopes bootScopes =
       let exports = localScopes <> bootScopesOnly bootScopes <> depExports
           scopesOf ModuleUnit {moduleUnitPackage = package, moduleUnitExtensions = extensions, moduleUnitAst = modu} =
-            moduleScopes package exports extensions modu
+            (moduleScopes package exports extensions modu) {scopesImportOwn = siblings || ownAliases}
           scopeOf unit scopes =
             (exportKey (moduleUnitPackage unit) (moduleUnitAst unit), exportedScope scopes)
           packageScopes = map scopesOf packageModules
@@ -642,7 +709,7 @@ resolveExportList exports (ModuleUnit package extensions modu _ _ _) =
 
 -- | 'resolveExportList' for a module with known scopes.
 resolveModuleExportList :: ModuleScopes -> Maybe [ResolvedExport]
-resolveModuleExportList scopes@ModuleScopes {scopesPackage = package, scopesExports = exports, scopesExtensions = extensions, scopesModule = modu, scopesTopLevel = visibleScope} =
+resolveModuleExportList scopes@ModuleScopes {scopesOwn = ownScope, scopesImportOwn = importOwn, scopesPackage = package, scopesExports = exports, scopesExtensions = extensions, scopesModule = modu, scopesTopLevel = visibleScope} =
   map resolve <$> moduleExports modu
   where
     select = exportedScopeFor scopes
@@ -673,15 +740,17 @@ resolveModuleExportList scopes@ModuleScopes {scopesPackage = package, scopesExpo
         -- The members are only checked when the type or class resolves.
         withMemberErrors name members =
           case nameErrors ResolutionNamespaceType name of
-            [] -> concatMap (memberErrors name) (filter (not . isVisibleMember) members)
+            [] -> concatMap (memberErrors name) members
             errors -> errors
-          where
-            -- Almost all members are members of the type in the visible
-            -- scope. Only the other members need all the scopes.
-            isVisibleMember member =
-              ieBundledMemberNamespace member /= Just IEBundledNamespaceType && nameOccurrence (ieBundledMemberName member) `Set.member` visibleMembers
-            visibleMembers = Set.fromList (allTypeMembers (nameOccurrence name) visibleScope)
         memberErrors name member
+          -- The own members of an own type are correct. This test does not
+          -- need the merge of all the scopes.
+          | not isTypeMember,
+            isNothing (nameQualifier name),
+            not importOwn,
+            Map.member (nameOccurrence name) (scopeTypes ownScope),
+            memberText `elem` allTypeMembers (nameOccurrence name) ownScope =
+              []
           | memberText `elem` typeMembers = []
           | isAssociatedType (nameOccurrence name) memberScope memberText = []
           | isTypeMember = [memberError]
@@ -752,6 +821,37 @@ resolveModuleExportList scopes@ModuleScopes {scopesPackage = package, scopesExpo
     unique [entry] = [entry]
     unique _ = []
 
+-- | The union of the scopes of export items, as 'unionScope' gives it, but
+-- without conflicts. An export list can have hundreds of items. Thus, make
+-- each field of the union in one step.
+unionExportScopes :: [Scope] -> Scope
+unionExportScopes items =
+  case items of
+    [item] -> item
+    _ ->
+      Scope
+        { scopeTerms = unions scopeTerms,
+          scopeTypes = unions scopeTypes,
+          scopeConstructors = snd (List.foldl' addConstructors (Map.empty, Map.empty) items),
+          scopeRecordFields = Map.unionsWith appendNew (map scopeRecordFields items),
+          scopeMethods = unions scopeMethods,
+          scopeAssociatedTypes = unions scopeAssociatedTypes,
+          scopeFixities = unions scopeFixities,
+          scopeTypeFixities = unions scopeTypeFixities,
+          scopeQualifiedModules = Map.unionsWith combineScope (map scopeQualifiedModules items),
+          scopeTermConflicts = Map.empty,
+          scopeTypeConflicts = Map.empty,
+          scopeMethodClasses = unions scopeMethodClasses
+        }
+  where
+    unions :: (Ord key) => (Scope -> Map.Map key value) -> Map.Map key value
+    unions facts = Map.unions (map facts items)
+    addConstructors (types, constructors) item
+      | Map.null (scopeConstructors item) = (types', constructors)
+      | otherwise = (types', unionConstructors types constructors (scopeTypes item) (scopeConstructors item))
+      where
+        types' = types `Map.union` scopeTypes item
+
 -- | The names of all the items of an export list.
 --
 -- Two items can give different fields with one label. The module @Chart@
@@ -761,39 +861,22 @@ resolveModuleExportList scopes@ModuleScopes {scopesPackage = package, scopesExpo
 -- 'fieldSelectorName', as the duplicate fields of one module have.
 exportItemScopes :: [Scope] -> Scope
 exportItemScopes items
-  | null duplicateLabels = exported
+  | null duplicates = exported
   | otherwise = exported {scopeTerms = scopeTerms exported `Map.union` Map.fromList duplicates}
   where
-    -- The items have no conflicts and no qualified scopes that the exports
-    -- need, and 'exportedScopeFor' finds the classes of the methods.
-    exported =
-      emptyScope
-        { scopeTerms = Map.unions (map scopeTerms items),
-          scopeTypes = Map.unions (map scopeTypes items),
-          scopeConstructors = snd (List.foldl' addConstructors (Map.empty, Map.empty) items),
-          scopeRecordFields = Map.unionsWith mergeNames (map scopeRecordFields items),
-          scopeMethods = Map.unions (map scopeMethods items),
-          scopeAssociatedTypes = Map.unions (map scopeAssociatedTypes items),
-          scopeFixities = Map.unions (map scopeFixities items),
-          scopeTypeFixities = Map.unions (map scopeTypeFixities items)
-        }
-    addConstructors (types, constructors) item =
-      let !types' = types `Map.union` scopeTypes item
-          !constructors' = unionConstructors types constructors (scopeTypes item) (scopeConstructors item)
-       in (types', constructors')
-    duplicates = [(fieldSelectorName label constructor, entity) | (label, constructor, entity) <- fields (const True), label `Set.member` duplicateLabels]
-    duplicateLabels = Set.fromList [label | (label, _, _) <- fields isDuplicate]
-    isDuplicate (label, entity) = Map.lookup label (scopeTerms exported) /= Just entity
-    -- The names of the selectors are the last check, because each one is a
-    -- new text.
-    fields wanted =
-      [ (label, constructor, entity)
+    exported = unionExportScopes items
+    duplicates
+      | Set.null duplicateLabels = []
+      | otherwise = [(fieldSelectorName label constructor, entity) | field@(_, label, constructor, entity) <- fields, label `Set.member` duplicateLabels, hasNoSelectorName field]
+    duplicateLabels = Set.fromList [label | field@(_, label, _, entity) <- fields, Map.lookup label (scopeTerms exported) /= Just entity, hasNoSelectorName field]
+    hasNoSelectorName (item, label, constructor, _) =
+      all ((`Map.notMember` scopeTerms item) . ($ constructor) . ($ label)) [fieldSelectorName, fieldOnlyName]
+    fields =
+      [ (item, label, constructor, entity)
       | item <- items,
         (constructor, labels) <- Map.toList (scopeRecordFields item),
         label <- labels,
-        Just entity <- [Map.lookup label (scopeTerms item)],
-        wanted (label, entity),
-        all ((`Map.notMember` scopeTerms item) . ($ constructor) . ($ label)) [fieldSelectorName, fieldOnlyName]
+        Just entity <- [Map.lookup label (scopeTerms item)]
       ]
 
 -- | The term entity that one export item gives to a name. A member that
@@ -804,10 +887,10 @@ resolvedExportTerm export name =
    in Map.lookup name (scopeTerms scope)
 
 exportedScopeFor :: ModuleScopes -> Maybe [ExportSpec] -> Scope
-exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, scopesOwn = ownScope, scopesImported = imported, scopesTopLevel = topLevel, scopesImports = importScopes, scopesTypeImports = typeImports, scopesHiddenTypes = hiddenTypes, scopesImplicitPrelude = implicitPrelude} =
+exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, scopesImportOwn = importOwn, scopesOwn = ownScope, scopesImported = imported, scopesTopLevel = topLevel, scopesImports = importScopes, scopesTypeImports = typeImports} =
   withExportedMethodClasses . withoutConflicts . \case
     Nothing -> withInstanceFamilies ownScope
-    Just specs -> withPatternSynonymFields (withSeparatelyExportedFields (withSeparatelyExportedAssociatedTypes (withSeparatelyExportedMethods (exportItemScopes (map exportSpecScope specs)))))
+    Just specs -> withPatternSynonymFields (withSeparatelyExportedFields (withSeparatelyExportedAssociatedTypes (withSeparatelyExportedMethods (exportItemScopes (exportSpecScopes specs)))))
   where
     -- Each exported method keeps its class, also when the exports do not
     -- give the class. For example, @module Grow (grow) where import Cls@
@@ -828,79 +911,59 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
         listed = listedMethodClasses scope
         (ownEntities, importedEntities) = List.partition isOwnEntity (Map.elems (scopeTerms scope) <> Map.elems (scopeTypes scope))
         ownClasses = methodClasses ownScope
-        -- Most modules declare no class. Then no own entity has a class.
-        ownEntries
-          | Map.null ownClasses = []
-          | otherwise = Map.toList (Map.restrictKeys ownClasses (Set.fromList ownEntities))
+        ownEntries = [(method, resolvedClass) | not (Map.null ownClasses), method <- ownEntities, Just resolvedClass <- [Map.lookup method ownClasses]]
         -- Most modules export only their own names. Then the methods of the
         -- imports are not necessary.
         importedEntries
           | null importedEntities = []
-          | otherwise = concatMap (exportedClasses (Set.fromList importedEntities)) (ownScope : implicitPrelude : map importScopeFull importScopes)
-        -- The entries of the exported entities only. A union of all the
-        -- entries of the imports is much larger. An import list can remove
-        -- the class of a method, thus the full exports of each import give
-        -- the classes.
-        exportedClasses entities source =
-          memberClasses scopeAssociatedTypes scopeTypes
-            <> memberClasses scopeMethods scopeTerms
-            <> Map.toList (Map.restrictKeys (scopeMethodClasses source) entities)
-          where
-            memberClasses memberLists entries =
-              [ (member, resolvedClass)
-              | (className, names) <- Map.toList (memberLists source),
-                name <- names,
-                Map.member name (entries scope),
-                Just member <- [Map.lookup name (entries source)],
-                Map.lookup name (entries scope) == Just member,
-                Just resolvedClass <- [Map.lookup className (scopeTypes source)]
-              ]
+          | otherwise =
+              Map.toList (Map.unions (map (methodClassesOf importedSet isImportedName) (ownScope : importedModules)))
+        -- Each imported module has the classes of its own exports. The
+        -- union of the imports is much larger.
+        importedModules = map importScopeFull importScopes <> maybeToList (Map.lookup "Prelude" (scopeQualifiedModules imported))
+        importedSet = Set.fromList importedEntities
+        -- Whether a scope can have the name for one of the entities: the
+        -- exported name, or the name at the definition. The occurrence name
+        -- of a unique name from a splice is also such a name.
+        isImportedName name =
+          Map.member name (scopeTerms scope) || Map.member name (scopeTypes scope) || Set.member name otherNames
+        otherNames =
+          Set.fromList
+            [ name
+            | (key, entity) <- Map.toList (scopeTerms scope) <> Map.toList (scopeTypes scope),
+              name <-
+                case entity of
+                  EntityGlobal global
+                    | globalNameText global /= key -> globalNameText global : mapMaybe uniqueOccurrence [key, globalNameText global]
+                  _ -> maybeToList (uniqueOccurrence key)
+            ]
     -- A class and its methods have the same defining module. Thus, the own
     -- scope has the class of each method that the module declares.
     isOwnEntity entity =
       case entity of
         EntityGlobal global -> globalNameModule global == moduleKey modu && globalNamePackage global == packageId package
         _ -> False
+    -- Whether the imports can have facts about an entity that the module
+    -- exports. Most modules export only their own entities, and then only
+    -- the own scope has facts about them.
+    fromImports entity = importOwn || not (isOwnEntity entity)
 
-    -- The scopes that can give members to the exported names, each with the
-    -- names that it can add members to. The available scope has all the
-    -- members of the own types and constructors, but a module of an import
-    -- cycle can add members to an own type. Thus, almost always only an
-    -- imported name can have more members in a qualified scope.
-    memberSources entries scope =
-      (availableScope, entries scope)
-        : [ (qualified, names)
-          | (qualified, hasOwnType) <- qualifiedSources,
-            let names = if hasOwnType then entries scope else importedNames,
-            not (Map.null names)
-          ]
-      where
-        importedNames = Map.filter (not . isOwnEntity) (entries scope)
-    -- The members of each exported name in one source. The result has only
-    -- the names that the source gives the same entity.
-    sourceMembers entries memberLists (source, names) =
-      [ (name, members)
-      | (name, (members, resolved)) <- Map.toList (Map.intersectionWith (,) (memberLists source) names),
-        Map.lookup name (entries source) == Just resolved
-      ]
-
-    -- The qualified scopes, and whether each one gives a type that this
-    -- module declares. Only an import cycle has such a scope.
-    qualifiedSources =
-      [(qualified, givesOwnType qualified) | qualified <- Map.elems (scopeQualifiedModules availableScope)]
-    givesOwnType scope =
-      or (Map.intersectionWith (==) (scopeTypes ownScope) (scopeTypes scope))
-    -- The imports that can hide a type that this module declares.
-    ownTypeImports =
-      [ importScope
-      | importScope <- importScopes,
-        isJust (importDeclSpec (importScopeDecl importScope)),
-        givesOwnType (importScopeFull importScope)
-      ]
+    -- The scopes that can have facts about the entities of a map.
+    candidateScopes entities
+      | any fromImports entities = availableScope : Map.elems (scopeQualifiedModules availableScope)
+      | otherwise = [ownScope]
 
     -- The own names and the imported names. The top-level scope also has
     -- the own names qualified by the name of the module.
-    availableScope = topLevel {scopeQualifiedModules = scopeQualifiedModules imported}
+    --
+    -- The top-level scope can have the fixity of an imported operator for an
+    -- own operator without a fixity declaration. The exports of the own
+    -- operator must not give this fixity.
+    availableScope =
+      topLevel
+        { scopeQualifiedModules = scopeQualifiedModules imported,
+          scopeFixities = scopeFixities ownScope `Map.union` (scopeFixities topLevel `Map.withoutKeys` hiddenFixities ownScope imported)
+        }
 
     -- A module without an export list exports the data family of each
     -- data instance that it declares, also when it imports the family, as
@@ -922,14 +985,20 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
     -- of the class: an import item @C(..)@ names it (Haskell 2010 5.3.1),
     -- and an instance of the class can bind it.
     withSeparatelyExportedMethods scope =
-      scope {scopeMethods = Map.unionWith mergeNames (scopeMethods scope) separateMethods}
+      scope {scopeMethods = Map.unionWith (\bundled separate -> List.nub (bundled <> separate)) (scopeMethods scope) separateMethods}
       where
         separateMethods =
           Map.fromList
             [ (className, exportedMethods)
-            | source@(candidate, _) <- memberSources scopeTypes scope,
-              (className, methods) <- sourceMembers scopeTypes scopeMethods source,
-              let exportedMethods = exportedNames scopeTerms candidate scope methods,
+            | candidate <- candidateScopes (scopeTypes scope),
+              (className, (resolvedClass, methods)) <- Map.toList (Map.intersectionWith (,) (scopeTypes scope) (scopeMethods candidate)),
+              Map.lookup className (scopeTypes candidate) == Just resolvedClass,
+              let exportedMethods =
+                    [ method
+                    | method <- methods,
+                      Just resolvedMethod <- [Map.lookup method (scopeTerms candidate)],
+                      Map.lookup method (scopeTerms scope) == Just resolvedMethod
+                    ],
               not (null exportedMethods)
             ]
 
@@ -939,24 +1008,22 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
     -- associated type of the class: an item @C(..)@ in a module that
     -- imports both names it, as in GHC.
     withSeparatelyExportedAssociatedTypes scope =
-      scope {scopeAssociatedTypes = Map.unionWith mergeNames (scopeAssociatedTypes scope) separateAssociatedTypes}
+      scope {scopeAssociatedTypes = Map.unionWith (\bundled separate -> List.nub (bundled <> separate)) (scopeAssociatedTypes scope) separateAssociatedTypes}
       where
         separateAssociatedTypes =
           Map.fromList
             [ (className, exportedAssociatedTypes)
-            | source@(candidate, _) <- memberSources scopeTypes scope,
-              (className, associatedTypes) <- sourceMembers scopeTypes scopeAssociatedTypes source,
-              let exportedAssociatedTypes = exportedNames scopeTypes candidate scope associatedTypes,
+            | candidate <- candidateScopes (scopeTypes scope),
+              (className, (resolvedClass, associatedTypes)) <- Map.toList (Map.intersectionWith (,) (scopeTypes scope) (scopeAssociatedTypes candidate)),
+              Map.lookup className (scopeTypes candidate) == Just resolvedClass,
+              let exportedAssociatedTypes =
+                    [ associatedType
+                    | associatedType <- associatedTypes,
+                      Just resolvedType <- [Map.lookup associatedType (scopeTypes candidate)],
+                      Map.lookup associatedType (scopeTypes scope) == Just resolvedType
+                    ],
               not (null exportedAssociatedTypes)
             ]
-
-    -- The names that the candidate and the exports give the same entity.
-    exportedNames entries candidate scope names =
-      [ name
-      | name <- names,
-        Just resolved <- [Map.lookup name (entries scope)],
-        Map.lookup name (entries candidate) == Just resolved
-      ]
 
     -- A type item without members exports the type alone, but a separate
     -- item can export a record field of it. The field stays a field of the
@@ -965,8 +1032,8 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
     -- has an owner. The constructor term stays hidden.
     withSeparatelyExportedFields scope =
       scope
-        { scopeConstructors = Map.unionWith mergeNames (scopeConstructors scope) (Map.fromListWith (<>) [(typeName, [constructor]) | (typeName, constructor, _) <- separateFields]),
-          scopeRecordFields = Map.unionWith mergeNames (scopeRecordFields scope) (Map.fromListWith (<>) [(constructor, fields) | (_, constructor, fields) <- separateFields])
+        { scopeConstructors = Map.unionWith (\bundled separate -> List.nub (bundled <> separate)) (scopeConstructors scope) (Map.fromListWith (<>) [(typeName, [constructor]) | (typeName, constructor, _) <- separateFields]),
+          scopeRecordFields = Map.unionWith (\bundled separate -> List.nub (bundled <> separate)) (scopeRecordFields scope) (Map.fromListWith (<>) [(constructor, fields) | (_, constructor, fields) <- separateFields])
         }
       where
         -- The sort keeps the order of the sources for each type.
@@ -975,37 +1042,87 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
             ( List.sortOn
                 (\(typeName, _, _) -> typeName)
                 [ (typeName, constructor, exportedFields)
-                | source@(candidate, _) <- memberSources scopeTypes scope,
+                | (candidate, types) <- fieldSources,
                   not (Map.null (scopeRecordFields candidate)),
-                  (typeName, constructors) <- sourceMembers scopeTypes scopeConstructors source,
+                  (typeName, (resolvedType, constructors)) <- Map.toList (Map.intersectionWith (,) types (scopeConstructors candidate)),
+                  Map.lookup typeName (scopeTypes candidate) == Just resolvedType,
                   constructor <- constructors,
                   Just fields <- [Map.lookup constructor (scopeRecordFields candidate)],
-                  let exportedFields = separateNames constructor (exportedNames scopeTerms candidate scope fields),
+                  let bundledFields = Map.findWithDefault [] constructor (scopeRecordFields scope),
+                  fields /= bundledFields,
+                  let exportedFields =
+                        [ field
+                        | field <- fields,
+                          field `notElem` bundledFields,
+                          Just resolvedField <- [Map.lookup field (scopeTerms candidate)],
+                          Map.lookup field (scopeTerms scope) == Just resolvedField
+                        ],
                   not (null exportedFields)
                 ]
             )
-        separateNames constructor fields =
-          case Map.lookup constructor (scopeRecordFields scope) of
-            Nothing -> fields
-            Just bundled
-              | bundled == fields -> []
-              | otherwise -> filter (`Set.notMember` Set.fromList bundled) fields
+        -- The scopes that can have facts about the exported types, each
+        -- with these types. See 'candidateScopes'.
+        fieldSources =
+          [(ownScope, ownTypes) | not (Map.null ownTypes)]
+            <> [ (candidate, importedTypes)
+               | not (Map.null importedTypes),
+                 candidate <- availableScope : Map.elems (scopeQualifiedModules availableScope)
+               ]
+        (importedTypes, ownTypes) = Map.partition fromImports (scopeTypes scope)
 
     -- A record pattern synonym that no type bundles has no type that owns
     -- its fields, and the export list gives the synonym and its fields as
     -- separate items. The fields stay fields of the synonym: a record
     -- wildcard @P{..}@ in an importing module names them, as in GHC.
     withPatternSynonymFields scope =
-      scope {scopeRecordFields = Map.unionWith mergeNames (scopeRecordFields scope) synonymFields}
+      scope {scopeRecordFields = Map.unionWith (\bundled separate -> List.nub (bundled <> separate)) (scopeRecordFields scope) synonymFields}
       where
         synonymFields =
           Map.fromListWith
             (<>)
             [ (constructor, exportedFields)
-            | source@(candidate, _) <- memberSources scopeTerms scope,
-              (constructor, fields) <- sourceMembers scopeTerms scopeRecordFields source,
-              let exportedFields = exportedNames scopeTerms candidate scope fields,
+            | candidate <- candidateScopes (scopeTerms scope),
+              (constructor, fields) <- Map.toList (scopeRecordFields candidate `Map.intersection` scopeTerms scope),
+              Map.lookup constructor (scopeTerms candidate) == Map.lookup constructor (scopeTerms scope),
+              let exportedFields =
+                    [ field
+                    | field <- fields,
+                      Just resolvedField <- [Map.lookup field (scopeTerms candidate)],
+                      Map.lookup field (scopeTerms scope) == Just resolvedField
+                    ],
               not (null exportedFields)
+            ]
+
+    -- One scope has the terms of all adjacent term items.
+    exportSpecScopes specs =
+      case specs of
+        [] -> []
+        spec : rest
+          | isJust (exportSpecTerm spec) ->
+              let (terms, others) = List.span (isJust . exportSpecTerm) specs
+               in selectTerms (mapMaybe exportSpecTerm terms) : exportSpecScopes others
+          | otherwise -> exportSpecScope spec : exportSpecScopes rest
+
+    -- The name of an item that exports one term.
+    exportSpecTerm spec =
+      case spec of
+        ExportSourceSpan _ inner -> exportSpecTerm inner
+        ExportVar _ _ name -> Just name
+        ExportAbs _ (Just namespace) name | isTermNamespace namespace -> Just name
+        _ -> Nothing
+
+    -- An earlier item has priority over a later item with the same name.
+    selectTerms names =
+      emptyScope {scopeTerms = select scopeTerms, scopeFixities = select scopeFixities}
+      where
+        select :: (Scope -> Map.Map Text value) -> Map.Map Text value
+        select facts =
+          Map.fromListWith
+            (\_ first -> first)
+            [ (occurrence, value)
+            | name <- names,
+              let occurrence = nameOccurrence name,
+              Just value <- [Map.lookup occurrence (facts (exportSource name))]
             ]
 
     exportSpecScope spec =
@@ -1018,12 +1135,25 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
         ExportAbs _ (Just namespace) name
           | isTermNamespace namespace -> selectTerm (nameOccurrence name) (exportSource name)
         ExportAbs _ _ name -> selectType (nameOccurrence name) (exportSource name)
-        ExportAll _ _ name -> selectBundle name (allTypeMembersAmong (nameOccurrence name))
-        ExportWith _ _ name members -> selectBundle name (const (map exportBundledMemberName members))
-        ExportWithAll _ _ name _ members -> selectBundle name (\sources -> map exportBundledMemberName members <> allTypeMembersAmong (nameOccurrence name) sources)
-    selectBundle name members =
-      let sources = bundledMemberScopes name
-       in selectTypeWithMembers (nameOccurrence name) sources (members sources)
+        ExportAll _ _ name -> selectBundled name [] True
+        ExportWith _ _ name members -> selectBundled name (map exportBundledMemberName members) False
+        ExportWithAll _ _ name _ members -> selectBundled name (map exportBundledMemberName members) True
+
+    -- A type item with the members that it lists and, if the flag is set,
+    -- all the members of the type.
+    selectBundled name listed withAll =
+      selectTypeWithMembers typeName scope (scopeMemberNames complete) (listed <> (if withAll then allTypeMembers typeName scope else []))
+      where
+        typeName = nameOccurrence name
+        -- An import has no member of an own type. But the item can list a
+        -- pattern synonym that an import gives.
+        sources
+          | maybe False (not . fromImports) (Map.lookup typeName (scopeTypes (exportSource name))),
+            all (\member -> Map.member member (scopeTerms ownScope) || Map.member member (scopeTypes ownScope)) listed =
+              [ownScope]
+          | otherwise = bundledMemberScopes name
+        scope = typeMemberScope typeName listed sources
+        complete = unionScopes sources
 
     -- @module X@ re-exports every name that the module has in scope both
     -- unqualified and qualified by @X@, where both spellings name the same
@@ -1037,23 +1167,28 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
     -- is ambiguous, but the unqualified @empty@ names the method of
     -- 'Alternative', and the first import makes @X.empty@ name it too. Thus
     -- @module X@ re-exports it, as in GHC.
-    reexportedQualifier qualifier =
-      case aliased of
-        -- The scope of the qualifier is the scope of its only import.
-        [single] | not implicitQualifier -> reexportedImport single
-        _ ->
+    reexportedQualifier qualifier
+      -- One import has the alias in almost all modules. The import is then
+      -- the full qualified scope. If the import is not qualified, each of
+      -- its names is also in scope unqualified.
+      | [ImportScope {importScopeDecl = importDecl, importScopeNames = importScope}] <- aliased,
+        qualifier /= "Prelude" =
+          if isQualifiedImport importDecl
+            then reexportedModuleScope importScope unqualifiedScopes
+            else ownNamesScope importScope
+      | otherwise =
           List.foldl'
             unionScope
-            (reexportedModuleScope (Map.findWithDefault emptyScope qualifier (scopeQualifiedModules availableScope)) unqualifiedScopes)
-            (map reexportedImport aliased)
+            (reexportedModuleScope qualifiedScope unqualifiedScopes)
+            [reexportedModuleScope (importScopeNames importScope) unqualifiedScopes | importScope <- aliased]
       where
-        aliased = [importScope | importScope <- importScopes, importQualifier (importScopeDecl importScope) == qualifier]
-        -- The implicit import of the Prelude is not in the list.
-        implicitQualifier = qualifier == "Prelude"
-    reexportedImport ImportScope {importScopeDecl = importDecl, importScopeNames = names}
-      | isQualifiedImport importDecl = reexportedModuleScope names unqualifiedScopes
-      -- An unqualified import gives each of its names unqualified.
-      | otherwise = scopeOfNamed names
+        qualifiedScope = Map.findWithDefault emptyScope qualifier (scopeQualifiedModules availableScope)
+        aliased =
+          [ importScope
+          | importScope@ImportScope {importScopeDecl = importDecl} <- importScopes,
+            fromMaybe (importDeclModule importDecl) (importDeclAs importDecl) == qualifier
+          ]
+    isQualifiedImport importDecl = importDeclQualified importDecl || importDeclQualifiedPost importDecl
 
     -- Each scope that gives names unqualified. Two imports can give one
     -- name: HsLua of hslua imports 'error' from the Prelude and from
@@ -1088,22 +1223,16 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
     -- @Q.C@ only, and an item @T (..)@ exports them, as in GHC. The
     -- qualified scopes come last, thus an unqualified member wins.
     --
-    -- The result is the scopes in the order of their priority. A union of
-    -- the scopes has a cost for each name of the module, and an item needs
-    -- only the members of one type.
-    bundledMemberScopes name
-      | isUnqualified,
-        Just resolvedType <- Map.lookup occurrence (scopeTypes ownScope) =
-          availableScope
-            : [qualified | (qualified, True) <- qualifiedSources, Map.lookup occurrence (scopeTypes qualified) == Just resolvedType]
-              <> hiddenMembers resolvedType ownTypeImports
-      | otherwise = directScopes <> qualifiedMemberScopes <> hiddenTypeMemberScopes
+    -- The result is the scopes in the order of their priority.
+    bundledMemberScopes name =
+      directMemberScopes <> qualifiedMemberScopes name <> hiddenTypeMemberScopes name
       where
-        occurrence = nameOccurrence name
-        isUnqualified = maybe True (== moduleKey modu) (nameQualifier name)
-        directScopes
-          | isUnqualified = importedTypeFirst
-          | otherwise = [exportSource name, availableScope]
+        directMemberScopes =
+          case nameQualifier name of
+            Nothing -> importedTypeFirst availableScope
+            Just qualifier
+              | qualifier == moduleKey modu -> importedTypeFirst availableScope
+              | otherwise -> [exportSource name, availableScope]
         -- The fields of an imported type are entities of the module that
         -- declares the type. The module can declare duplicate fields with
         -- the same labels: @Data.Bytes.Types@ of @byteslice@ re-exports
@@ -1120,35 +1249,38 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
         -- gives the field @path@ of @Scope@. The item @Scope (..)@ exports
         -- the field of @Scope@. The union of all imports has only one
         -- @path@, thus it comes last.
-        importedTypeFirst
-          | Map.notMember occurrence (scopeTypes ownScope),
-            Just resolvedType <- Map.lookup occurrence (scopeTypes imported) =
-              let sources = importsOfType resolvedType <> [imported]
-                  members = Set.fromList (allTypeMembersAmong occurrence sources)
-               in [emptyScope {scopeTerms = selectKeysAmong scopeTerms members sources}, availableScope]
-          | otherwise = [availableScope]
-        importsOfType resolvedType =
-          [ importScope
-          | importScope <- Map.findWithDefault [] occurrence typeImports,
-            Map.lookup occurrence (scopeTypes importScope) == Just resolvedType
-          ]
-        qualifiedMemberScopes =
-          maybe [] importsOfType (Map.lookup occurrence (scopeTypes (exportSource name)))
-        -- An import can put the members of a type in scope without the type.
-        -- @import M (T)@ with @import qualified M as Q hiding (T)@ puts the
-        -- field @f@ of @T@ in scope as @Q.f@ only. The item @T (..)@ exports
-        -- it, as in GHC (Haskell 2010 5.2). The import does not give the type,
-        -- thus the full exports of the module give the members of the type.
-        -- A member counts only if the import gives the same entity.
-        hiddenTypeMemberScopes =
-          case Map.lookup occurrence (scopeTypes (exportSource name)) of
-            Nothing -> []
-            Just resolvedType -> hiddenMembers resolvedType (Map.findWithDefault [] occurrence hiddenTypes)
-        hiddenMembers resolvedType sources =
-          [ hiddenTypeMembers occurrence full filtered
-          | ImportScope {importScopeFull = full, importScopeNames = filtered} <- sources,
-            Map.lookup occurrence (scopeTypes full) == Just resolvedType,
-            Map.notMember occurrence (scopeTypes filtered)
+        importedTypeFirst scope
+          | Map.notMember (nameOccurrence name) (scopeTypes ownScope),
+            Just resolvedType <- Map.lookup (nameOccurrence name) (scopeTypes imported) =
+              let source = typeMemberScope (nameOccurrence name) [] (importsOfType name resolvedType <> [imported])
+               in [emptyScope {scopeTerms = Map.restrictKeys (scopeTerms source) (Set.fromList (allTypeMembers (nameOccurrence name) source))}, scope]
+          | otherwise = [scope]
+
+    qualifiedMemberScopes name =
+      case Map.lookup (nameOccurrence name) (scopeTypes (exportSource name)) of
+        Nothing -> []
+        Just resolvedType -> importsOfType name resolvedType
+
+    -- The qualified scopes that give a type of an export item.
+    importsOfType name resolvedType =
+      [ importScope
+      | importScope <- Map.findWithDefault [] (nameOccurrence name) (importsWithType typeImports),
+        Map.lookup (nameOccurrence name) (scopeTypes importScope) == Just resolvedType
+      ]
+
+    -- An import can put the members of a type in scope without the type.
+    -- @import M (T)@ with @import qualified M as Q hiding (T)@ puts the
+    -- field @f@ of @T@ in scope as @Q.f@ only. The item @T (..)@ exports
+    -- it, as in GHC (Haskell 2010 5.2). The import does not give the type,
+    -- thus the full exports of the module give the members of the type.
+    -- A member counts only if the import gives the same entity.
+    hiddenTypeMemberScopes name =
+      case Map.lookup (nameOccurrence name) (scopeTypes (exportSource name)) of
+        Nothing -> []
+        Just resolvedType ->
+          [ hiddenTypeMembers (nameOccurrence name) full filtered
+          | ImportScope {importScopeFull = full, importScopeNames = filtered} <- Map.findWithDefault [] (nameOccurrence name) (importsWithoutType typeImports),
+            Map.lookup (nameOccurrence name) (scopeTypes full) == Just resolvedType
           ]
 
 -- | The part of a qualified scope that a @module X@ export item names: the
@@ -1170,10 +1302,11 @@ reexportedModuleScope qualified availableScopes =
     sameEntity (Just qualifiedName) (Just availableName) = qualifiedName == availableName
     sameEntity _ _ = False
 
--- | The result of 'reexportedModuleScope' for a scope that is one of the
--- unqualified scopes: all the terms and types, and the facts about them.
-scopeOfNamed :: Scope -> Scope
-scopeOfNamed scope =
+-- | 'reexportedModuleScope' for a scope whose names are all in scope
+-- unqualified. All the terms and types stay. A fact about a name stays only
+-- when the scope gives the name.
+ownNamesScope :: Scope -> Scope
+ownNamesScope scope =
   scope
     { scopeConstructors = named (scopeConstructors scope),
       scopeRecordFields = named (scopeRecordFields scope),
@@ -1185,7 +1318,7 @@ scopeOfNamed scope =
     }
   where
     named :: Map.Map Text value -> Map.Map Text value
-    named = Map.filterWithKey (\name _ -> Map.member name (scopeTerms scope) || Map.member name (scopeTypes scope))
+    named = Map.filterWithKey (\name _ -> Map.member name (scopeTypes scope) || Map.member name (scopeTerms scope))
 
 selectTerm :: Text -> Scope -> Scope
 selectTerm name scope =
@@ -1210,168 +1343,154 @@ restrictToKey name entries =
     Nothing -> Map.empty
     Just value -> Map.singleton name value
 
+-- | The entries of a map for some names, as 'Map.restrictKeys' gives them.
+-- An item has few names and a scope has many. Thus, look each name up.
+restrictToNames :: Map.Map Text value -> Set Text -> Map.Map Text value
+restrictToNames entries names
+  | Map.null entries = Map.empty
+  | otherwise = Map.fromDistinctAscList [(name, value) | name <- Set.toAscList names, Just value <- [Map.lookup name entries]]
+
 -- | Select a type with its bundled members. A bundled member that is a
 -- term but not a constructor, a record field, or a method of the type is a
 -- pattern synonym. It becomes a constructor of the exported type.
 --
--- The scopes are in the order of their priority. The result is the same as
--- for their union, but the function makes no union of full scopes.
-selectTypeWithMembers :: Text -> [Scope] -> [Text] -> Scope
-selectTypeWithMembers name scopes members =
-  emptyScope
-    { scopeTerms = Map.unions [ownedSelectors, selectorNames, selectKeysAmong scopeTerms (memberSet `Set.difference` fieldOnlyLabels) scopes],
-      scopeTypes = Map.unions [selectKeysAmong scopeTypes (Set.singleton name) scopes, selectKeysAmong scopeTypes associatedSet scopes, dataConstructorTypes],
-      scopeConstructors = bundledConstructors,
-      scopeRecordFields = selectNames recordFieldsAmong memberSet `Map.union` exportedFields,
-      scopeMethods = maybe Map.empty (Map.singleton name) (firstEntry scopeMethods name scopes),
-      scopeAssociatedTypes =
-        if null bundledAssociatedTypes then Map.empty else Map.singleton name bundledAssociatedTypes,
-      scopeFixities = selectKeysAmong scopeFixities memberSet scopes,
-      scopeTypeFixities = selectKeysAmong scopeTypeFixities (Set.insert name associatedSet) scopes
-    }
+-- The scope can be the result of 'typeMemberScope'. The set has the names
+-- that are record fields or methods of any type in the full scope.
+selectTypeWithMembers :: Text -> Scope -> Set Text -> [Text] -> Scope
+selectTypeWithMembers name scope otherMembers members =
+  selectType name scope
+    `unionScope` emptyScope
+      { scopeTerms = Map.unions [ownedSelectors, selectorNames, restrictToNames (scopeTerms scope) (memberSet `Set.difference` fieldOnlyLabels)],
+        scopeTypes = restrictToNames (scopeTypes scope) (Set.fromList bundledAssociatedTypes) `Map.union` typeDataConstructorTypes memberSet scope,
+        scopeConstructors = bundledConstructors,
+        scopeRecordFields = restrictToNames (scopeRecordFields scope) memberSet `Map.union` exportedFields,
+        scopeMethods = restrictToKey name (scopeMethods scope),
+        scopeAssociatedTypes =
+          if null bundledAssociatedTypes then Map.empty else Map.singleton name bundledAssociatedTypes,
+        scopeFixities = restrictToNames (scopeFixities scope) memberSet,
+        scopeTypeFixities = restrictToNames (scopeTypeFixities scope) (Set.fromList bundledAssociatedTypes)
+      }
   where
     memberSet = Set.fromList members
-    uniqueMembers = nubNames members
-    associatedSet = Set.fromList bundledAssociatedTypes
-    knownConstructors = constructorsAmong name scopes
-    existingConstructors = fromMaybe [] knownConstructors
-    selectNames select names = Map.mapMaybe id (Map.fromSet (`select` scopes) names)
+    existingConstructors = Map.findWithDefault [] name (scopeConstructors scope)
     -- An item such as @T(f)@ exports the field @f@ but not the constructor
     -- of @T@. The field stays a field of the constructor, so that an
     -- import item @T(..)@ in a different module gives the field.
     exportedFields =
       Map.filter
         (not . null)
-        (Map.map (filter (`Set.member` memberSet)) (selectNames recordFieldsAmong (Set.fromList existingConstructors)))
-    -- The type data constructors among the members. See
-    -- 'typeDataConstructorTypes'.
-    dataConstructorTypes =
-      Map.filterWithKey
-        (\member entity -> isTypeDataEntity entity && firstEntry scopeTerms member scopes == Just entity)
-        (selectKeysAmong scopeTypes memberSet scopes)
+        (Map.map (filter (`Set.member` memberSet)) (restrictToNames (scopeRecordFields scope) (Set.fromList existingConstructors)))
     -- A duplicate field label names the selector of this type, not the
     -- selector of the other type that has the same label.
-    fieldSelectors = selectorsNamed fieldSelectorName
+    fieldSelectors =
+      [ (member, selector, entity)
+      | hasFieldSelectorNames scope,
+        member <- List.nub members,
+        constructor <- existingConstructors,
+        let selector = fieldSelectorName member constructor,
+        Just entity <- [Map.lookup selector (scopeTerms scope)]
+      ]
     ownedSelectors = Map.fromListWith (\_ first -> first) [(member, entity) | (member, _, entity) <- fieldSelectors]
     selectorNames = Map.fromList ([(selector, entity) | (_, selector, entity) <- fieldSelectors] <> fieldOnlyEntries)
     -- A field without a selector function keeps its own name, and its label
     -- stays out of the term namespace.
-    fieldOnlyFields = selectorsNamed fieldOnlyName
+    fieldOnlyFields =
+      [ (member, selector, entity)
+      | hasFieldOnlyNames scope,
+        member <- List.nub members,
+        constructor <- existingConstructors,
+        let selector = fieldOnlyName member constructor,
+        Just entity <- [Map.lookup selector (scopeTerms scope)]
+      ]
     fieldOnlyEntries = [(selector, entity) | (_, selector, entity) <- fieldOnlyFields]
-    -- Almost no scope has a selector with a name of its own. Thus, search for
-    -- the start of the name before a search for each constructor.
-    selectorsNamed selectorName
-      | not (hasName (T.dropEnd 1 (selectorName "" ""))) = []
-      | otherwise =
-          [ (member, selector, entity)
-          | member <- uniqueMembers,
-            hasName (selectorName member ""),
-            constructor <- existingConstructors,
-            let selector = selectorName member constructor,
-            Just entity <- [firstEntry scopeTerms selector scopes]
-          ]
-    hasName start = any (maybe False ((start `T.isPrefixOf`) . fst) . Map.lookupGE start . scopeTerms) scopes
     -- The label of a field without a selector function is not a term of
     -- the type. A term with the same label in the scope is a different
     -- entity, for example an imported class method, and the item does not
     -- give it.
     fieldOnlyLabels = Set.fromList [member | (member, _, _) <- fieldOnlyFields]
     bundledAssociatedTypes =
-      nubNames ([member | member <- fromMaybe [] (firstEntry scopeAssociatedTypes name scopes), member `Set.member` memberSet] <> filter isAssociated members)
-    -- See 'isAssociatedType'. A data family can have the name of the
-    -- class, thus the constructors do not show that the type is no class.
-    isAssociated member =
-      case (firstEntry scopeTypes name scopes, firstEntry scopeTypes member scopes) of
-        (Just resolvedClass, Just resolvedType) -> firstEntry scopeMethodClasses resolvedType scopes == Just resolvedClass
-        _ -> False
+      List.nub ([member | member <- associatedTypeMembers name scope, member `Set.member` memberSet] <> filter (isAssociatedType name scope) members)
     -- The members that the type itself does not have. Almost all items have
     -- none. Only the other items need the fields and the methods of all the
     -- types in the scope.
     foreignMembers =
-      [member | member <- uniqueMembers, member `Set.notMember` ownMembers, isJust (firstEntry scopeTerms member scopes)]
-    ownMembers = Set.fromList (allTypeMembersAmong name scopes)
+      List.nub [member | member <- members, member `Set.notMember` ownMembers, Map.member member (scopeTerms scope)]
+    ownMembers = Set.fromList (allTypeMembers name scope)
     bundledPatternSynonyms
       | null foreignMembers = []
       | otherwise = filter (`Set.notMember` otherMembers) foreignMembers
-    otherMembers =
-      Set.fromList (concat [names | scope <- scopes, names <- Map.elems (scopeRecordFields scope) <> Map.elems (scopeMethods scope)])
     bundledConstructors
-      | isJust knownConstructors || not (null bundledPatternSynonyms) =
+      | Map.member name (scopeConstructors scope) || not (null bundledPatternSynonyms) =
           Map.singleton name (existingConstructors <> bundledPatternSynonyms)
       | otherwise = Map.empty
 
--- | Whether the entity of a type name is a constructor of a type data
--- declaration.
-isTypeDataEntity :: Entity -> Bool
-isTypeDataEntity entity =
-  case entity of
-    EntityGlobal global -> globalNameNamespace global == ResolutionNamespaceTerm
-    _ -> False
+-- | The names that are record fields or methods of any type in the scope.
+scopeMemberNames :: Scope -> Set Text
+scopeMemberNames scope =
+  Set.fromList (concat (Map.elems (scopeRecordFields scope)) <> concat (Map.elems (scopeMethods scope)))
 
--- | The entry of the first scope that has the key.
-firstEntry :: (Ord key) => (Scope -> Map.Map key value) -> key -> [Scope] -> Maybe value
-firstEntry entries key = go
+-- | The union of scopes. An earlier scope shadows a later scope.
+unionScopes :: [Scope] -> Scope
+unionScopes = List.foldl' unionScope emptyScope
+
+-- | The operators of the second scope that have a fixity, and that a
+-- different term of the first scope hides. The hidden operator does not
+-- give its fixity to the other term.
+hiddenFixities :: Scope -> Scope -> Set Text
+hiddenFixities first second =
+  Map.keysSet (Map.filterWithKey isHidden (scopeFixities second))
   where
-    go [] = Nothing
-    go (scope : rest) =
-      case Map.lookup key (entries scope) of
-        Nothing -> go rest
-        found -> found
+    isHidden name _ =
+      case Map.lookup name (scopeTerms first) of
+        Nothing -> False
+        entity -> entity /= Map.lookup name (scopeTerms second)
 
--- | The entries of a set of keys. The first scope that has a key gives its
--- entry.
-selectKeysAmong :: (Scope -> Map.Map Text value) -> Set Text -> [Scope] -> Map.Map Text value
-selectKeysAmong entries keys scopes =
-  Map.mapMaybe id (Map.fromSet (\key -> firstEntry entries key scopes) keys)
-
--- | The constructors of a type in the union of some scopes, as
--- 'unionConstructors' combines them.
-constructorsAmong :: Text -> [Scope] -> Maybe [Text]
-constructorsAmong name = go Nothing Nothing
+-- | The part of 'unionScopes' that 'selectTypeWithMembers' reads for a type
+-- and the listed members. The union of the full scopes has the same result,
+-- but it is much larger. A module with many type items made this union for
+-- each item.
+typeMemberScope :: Text -> [Text] -> [Scope] -> Scope
+typeMemberScope name listed scopes =
+  case scopes of
+    -- Almost all items have one scope. It is its own union.
+    [scope] -> scope
+    _ -> List.foldl' addScope emptyScope (map restrict scopes)
   where
-    go _ found [] = found
-    go leftType found (scope : rest) =
-      let rightType = Map.lookup name (scopeTypes scope)
-          combined =
-            case (found, Map.lookup name (scopeConstructors scope)) of
-              (Just left, Just right) -> Just (sameTypeConstructors leftType rightType left right)
-              (left, right) -> left <|> right
-       in go (leftType <|> rightType) combined rest
-
--- | The record fields of a constructor in the union of some scopes.
-recordFieldsAmong :: Text -> [Scope] -> Maybe [Text]
-recordFieldsAmong constructor scopes =
-  case mapMaybe (Map.lookup constructor . scopeRecordFields) scopes of
-    [] -> Nothing
-    first : rest -> Just (List.foldl' mergeNames first rest)
-
--- | 'allTypeMembers' for the union of some scopes.
-allTypeMembersAmong :: Text -> [Scope] -> [Text]
-allTypeMembersAmong name scopes =
-  constructors <> recordFields <> membersOf scopeMethods <> membersOf scopeAssociatedTypes
-  where
-    constructors = fromMaybe [] (constructorsAmong name scopes)
-    recordFields = concatMap (\constructor -> fromMaybe [] (recordFieldsAmong constructor scopes)) constructors
-    membersOf entries = fromMaybe [] (firstEntry entries name scopes)
-
--- | The names of the first list, and then the names that only the second
--- list has. The result has each name one time.
-mergeNames :: [Text] -> [Text] -> [Text]
-mergeNames left right = nubNames (left <> right)
-
--- | The same as 'List.nub'. A type can have more than 1000 constructors or
--- fields, thus a long list uses a set.
-nubNames :: [Text] -> [Text]
-nubNames names
-  | null (drop 8 names) = List.nub names
-  | otherwise = nubOrd names
+    addScope earlier later =
+      earlier `unionScope` later {scopeFixities = scopeFixities later `Map.withoutKeys` hiddenFixities earlier later}
+    entriesOf facts key = concatMap (Map.findWithDefault [] key . facts) scopes
+    constructors = List.nub (entriesOf scopeConstructors name)
+    fields = concatMap (entriesOf scopeRecordFields) constructors
+    members =
+      Set.fromList (listed <> constructors <> fields <> entriesOf scopeMethods name <> entriesOf scopeAssociatedTypes name)
+    termNames =
+      Set.union members . Set.fromList $
+        [ selector
+        | any (\scope -> hasFieldSelectorNames scope || hasFieldOnlyNames scope) scopes,
+          constructor <- constructors,
+          member <- List.nub (listed <> fields),
+          selector <- [fieldSelectorName member constructor, fieldOnlyName member constructor]
+        ]
+    typeNames = Set.insert name members
+    restrict scope =
+      emptyScope
+        { scopeTerms = restrictToNames (scopeTerms scope) termNames,
+          scopeTypes = restrictToNames (scopeTypes scope) typeNames,
+          scopeConstructors = restrictToKey name (scopeConstructors scope),
+          scopeRecordFields = restrictToNames (scopeRecordFields scope) members,
+          scopeMethods = restrictToKey name (scopeMethods scope),
+          scopeAssociatedTypes = restrictToKey name (scopeAssociatedTypes scope),
+          scopeFixities = restrictToNames (scopeFixities scope) members,
+          scopeTypeFixities = restrictToNames (scopeTypeFixities scope) typeNames,
+          scopeMethodClasses = scopeMethodClasses scope
+        }
 
 -- | The type names of the given names that are constructors of a type data
 -- declaration. An item @T(..)@ gives such a constructor as a term. The
 -- constructor is also a type name, with the same entity.
 typeDataConstructorTypes :: Set Text -> Scope -> Map.Map Text Entity
 typeDataConstructorTypes names scope =
-  Map.filterWithKey isTypeDataConstructor (Map.restrictKeys (scopeTypes scope) names)
+  Map.filterWithKey isTypeDataConstructor (restrictToNames (scopeTypes scope) names)
   where
     isTypeDataConstructor name entity@(EntityGlobal global) =
       globalNameNamespace global == ResolutionNamespaceTerm && Map.lookup name (scopeTerms scope) == Just entity
@@ -1423,7 +1542,8 @@ associatedTypeMembers name scope = Map.findWithDefault [] name (scopeAssociatedT
 isAssociatedType :: Text -> Scope -> Text -> Bool
 isAssociatedType className scope name =
   case (Map.lookup className (scopeTypes scope), Map.lookup name (scopeTypes scope)) of
-    (Just resolvedClass, Just resolvedType) -> Map.lookup resolvedType (scopeMethodClasses scope) == Just resolvedClass
+    -- A constructor with the name of its type also gives the type here.
+    (Just resolvedClass, Just resolvedType) -> resolvedType /= resolvedClass && Map.lookup resolvedType (scopeMethodClasses scope) == Just resolvedClass
     _ -> False
 
 -- | The @pattern@ and @data@ namespace keywords select a term in an import
@@ -1453,76 +1573,90 @@ topLevelScope imported package extensions modu =
 -- selector as in the full module: a field label that a declaration of a
 -- later group also declares names a selector of its own.
 topLevelScopeAmong :: [Decl] -> Scope -> Package -> [Extension] -> Module -> Scope
-topLevelScopeAmong allDecls imported package extensions modu
-  | FieldSelectors `elem` extensions =
-      withUniqueOccurrences (List.foldl' addSelector (List.foldl' addDecl emptyScope (moduleDecls modu)) (duplicateFieldSelectorsAmong allDecls (moduleDecls modu)))
-  | otherwise =
-      withUniqueOccurrences (List.foldl' addFieldOnly (List.foldl' addDecl emptyScope (moduleDecls modu)) (concatMap declRecordFieldOwners (moduleDecls modu)))
+topLevelScopeAmong allDecls imported package extensions modu =
+  withUniqueOccurrences
+    emptyScope
+      { scopeTerms = Map.fromList (concatMap termEntries declared <> fieldEntries),
+        scopeTypes = Map.fromList (concatMap typeEntries declared),
+        -- Each data instance of a data family adds constructors to the
+        -- entry of the family, so keep the constructors of all instances.
+        scopeConstructors = Map.fromListWith (flip (<>)) (concatMap (Map.toList . declaredConstructors . snd) declared),
+        scopeRecordFields = lastOf declaredRecordFields,
+        scopeMethods = lastOf declaredMethods,
+        scopeAssociatedTypes = lastOf declaredAssociatedTypes,
+        -- A fixity declaration gives the fixity to each entity of the
+        -- module with that name. A name that the module declares only as a
+        -- type gets no term fixity, and a name that it declares only as a
+        -- term gets no type fixity. Thus the fixity of an imported entity
+        -- of the other namespace stays.
+        scopeFixities = lastOf declaredFixities `Map.withoutKeys` (ownTypes `Set.difference` ownTerms),
+        scopeTypeFixities = lastOf declaredFixities `Map.withoutKeys` (ownTerms `Set.difference` ownTypes)
+      }
   where
     moduleKeyText = moduleKey modu
-    -- A field label that two declarations of the module declare names two
-    -- selectors. Each selector gets its own name, and the label names one
-    -- of them. A record export or a field declaration finds each selector
-    -- by its own name.
-    addSelector scope (label, selector) =
-      let entity = EntityGlobal (GlobalName selector (packageId package) moduleKeyText ResolutionNamespaceTerm)
-       in insertTerm label entity (insertTerm selector entity scope)
-    -- With NoFieldSelectors, a record field is not a term: its label does
-    -- not name the selector. Each field gets a name of its own, and only a
-    -- record update, a record export, or a field declaration finds it.
-    addFieldOnly scope (constructor, labels) =
-      List.foldl'
-        ( \acc label ->
+    decls = moduleDecls modu
+    declared = [(decl, declExportedNames visibleFields decl) | decl <- decls]
+    -- The last declaration of a name gives its facts.
+    lastOf :: (DeclExports -> Map.Map Text value) -> Map.Map Text value
+    lastOf facts = Map.fromList (concatMap (Map.toList . facts . snd) declared)
+    term name = EntityGlobal (GlobalName name (packageId package) moduleKeyText ResolutionNamespaceTerm)
+    termEntries (decl, names) =
+      [ (occurrence, term occurrence)
+      | name <- declaredTerms names,
+        let occurrence = unqualifiedNameOccurrence name,
+        occurrence `notElem` hidden
+      ]
+      where
+        -- With NoFieldSelectors, the labels of the record fields of a
+        -- declaration are not terms of the module.
+        hidden
+          | fieldSelectors = []
+          | otherwise = concatMap snd (declRecordFieldOwners decl)
+    -- A constructor of a type data declaration is a type name. It keeps the
+    -- entity of the term namespace: the type checker knows it as a promoted
+    -- constructor.
+    typeEntries (_, names) =
+      [ (occurrence, term occurrence)
+      | name <- declaredTypeDataConstructors names,
+        let occurrence = unqualifiedNameOccurrence name
+      ]
+        <> [ (occurrence, EntityGlobal (GlobalName occurrence (packageId package) moduleKeyText ResolutionNamespaceType))
+           | name <- declaredTypes names,
+             let occurrence = unqualifiedNameOccurrence name
+           ]
+    fieldSelectors = FieldSelectors `elem` extensions
+    fieldEntries
+      -- A field label that two declarations of the module declare names two
+      -- selectors. Each selector gets its own name, and the label names one
+      -- of them. A record export or a field declaration finds each selector
+      -- by its own name.
+      | fieldSelectors =
+          [ entry
+          | (label, selector) <- duplicateFieldSelectorsAmong allDecls decls,
+            entry <- [(selector, term selector), (label, term selector)]
+          ]
+      -- With NoFieldSelectors, a record field is not a term: its label does
+      -- not name the selector. Each field gets a name of its own, and only a
+      -- record update, a record export, or a field declaration finds it.
+      | otherwise =
+          [ (name, term name)
+          | (constructor, labels) <- concatMap declRecordFieldOwners decls,
+            label <- labels,
             let name = fieldOnlyName label constructor
-             in insertTerm name (EntityGlobal (GlobalName name (packageId package) moduleKeyText ResolutionNamespaceTerm)) acc
-        )
-        scope
-        labels
-    -- The labels of the record fields of a declaration. With NoFieldSelectors
-    -- they are not terms of the module.
-    selectorLabels decl
-      | FieldSelectors `elem` extensions = []
-      | otherwise = concatMap snd (declRecordFieldOwners decl)
-    qualify namespace name = EntityGlobal (GlobalName (unqualifiedNameOccurrence name) (packageId package) moduleKeyText namespace)
+          ]
     -- A pattern binding can come before the data declaration that gives it
     -- the record fields, so collect all fields of the module first.
     visibleFields =
       imported
         { scopeRecordFields =
             Map.unions
-              ( [fields | decl <- moduleDecls modu, let fields = declaredRecordFields (declExportedNames emptyScope decl)]
+              ( [fields | decl <- decls, let fields = declaredRecordFields (declExportedNames emptyScope decl)]
                   <> [scopeRecordFields imported]
               )
         }
-    addDecl scope decl =
-      let declared = declExportedNames visibleFields decl
-          scope' = List.foldl' (\acc name -> insertTerm (unqualifiedNameOccurrence name) (qualify ResolutionNamespaceTerm name) acc) scope [name | name <- declaredTerms declared, unqualifiedNameOccurrence name `notElem` selectorLabels decl]
-          -- A constructor of a type data declaration is a type name. It
-          -- keeps the entity of the term namespace: the type checker knows
-          -- it as a promoted constructor.
-          typeDataScope = List.foldl' (\acc name -> insertType (unqualifiedNameOccurrence name) (qualify ResolutionNamespaceTerm name) acc) scope' (declaredTypeDataConstructors declared)
-          scope'' = List.foldl' (\acc name -> insertType (unqualifiedNameOccurrence name) (qualify ResolutionNamespaceType name) acc) typeDataScope (declaredTypes declared)
-          -- Each data instance of a data family adds constructors to the
-          -- entry of the family, so keep the constructors of all instances.
-          scope''' = scope'' {scopeConstructors = Map.unionWith (<>) (scopeConstructors scope'') (declaredConstructors declared)}
-          scope'''' = scope''' {scopeRecordFields = declaredRecordFields declared `Map.union` scopeRecordFields scope'''}
-          scope''''' = scope'''' {scopeMethods = declaredMethods declared `Map.union` scopeMethods scope''''}
-          scope'''''' = scope''''' {scopeAssociatedTypes = declaredAssociatedTypes declared `Map.union` scopeAssociatedTypes scope'''''}
-          fixities = declaredFixities declared
-       in scope''''''
-            { scopeFixities = Map.withoutKeys fixities onlyTypes `Map.union` scopeFixities scope'''''',
-              scopeTypeFixities = Map.withoutKeys fixities onlyTerms `Map.union` scopeTypeFixities scope''''''
-            }
-    -- A fixity declaration gives the fixity to each entity of the module
-    -- with that name. A name that the module declares only as a type gets
-    -- no term fixity, and a name that it declares only as a term gets no
-    -- type fixity. Thus the fixity of an imported entity of the other
-    -- namespace stays.
     ownDeclared = map (declExportedNames visibleFields) allDecls
     ownTerms = Set.fromList (map unqualifiedNameOccurrence (concatMap declaredTerms ownDeclared))
-    ownTypes = Set.fromList (map unqualifiedNameOccurrence (concatMap (\declared -> declaredTypes declared <> declaredTypeDataConstructors declared) ownDeclared))
-    onlyTypes = ownTypes `Set.difference` ownTerms
-    onlyTerms = ownTerms `Set.difference` ownTypes
+    ownTypes = Set.fromList (map unqualifiedNameOccurrence (concatMap (\names -> declaredTypes names <> declaredTypeDataConstructors names) ownDeclared))
 
 -- | The names that one declaration adds to the module scope: terms, types,
 -- constructors by type, record fields by constructor, methods by class,
@@ -1744,6 +1878,21 @@ fieldSelectorName label constructor = "$sel:" <> label <> ":" <> constructor
 fieldOnlyName :: Text -> Text -> Text
 fieldOnlyName label constructor = "$fld:" <> label <> ":" <> constructor
 
+-- | Whether a scope has a name from 'fieldSelectorName'. Almost no scope
+-- has one. Then it is not necessary to make such names and to look them up.
+hasFieldSelectorNames :: Scope -> Bool
+hasFieldSelectorNames = hasTermWithPrefix "$sel:"
+
+-- | 'hasFieldSelectorNames' for the names from 'fieldOnlyName'.
+hasFieldOnlyNames :: Scope -> Bool
+hasFieldOnlyNames = hasTermWithPrefix "$fld:"
+
+hasTermWithPrefix :: Text -> Scope -> Bool
+hasTermWithPrefix prefix scope =
+  case Map.lookupGE prefix (scopeTerms scope) of
+    Just (name, _) -> prefix `T.isPrefixOf` name
+    Nothing -> False
+
 -- | Each record field with this label that a module declares with
 -- NoFieldSelectors, if a scope has one. Each item has the first
 -- constructor of the declaration that owns the field. Two data types can
@@ -1876,9 +2025,7 @@ moduleGroupScopes wired ModuleScopes {scopesPackage = package, scopesExtensions 
 -- give.
 withSyntaxScopes :: Builtins -> Scope -> Scope
 withSyntaxScopes wired topLevel =
-  topLevel
-    `unionScope` implicitSyntaxScope wired
-    `unionScope` builtinScope
+  topLevel `unionScope` builtinImplicitScope wired
 
 -- | The own top-level names of a module. They are also in scope qualified
 -- by the module name, so @M.x@ inside module @M@ names the local @x@.
@@ -1894,9 +2041,15 @@ qualifiedOwnScope modu unqualifiedOwnScope =
 -- @~@. Imported and local names shadow these names.
 implicitSyntaxScope :: Builtins -> Scope
 implicitSyntaxScope wired =
-  select (selectTerm ":") `unionScope` select (selectType "~")
+  emptyScope
+    { scopeTerms = first ":" scopeTerms,
+      scopeFixities = first ":" scopeFixities,
+      scopeTypes = first "~" scopeTypes,
+      scopeTypeFixities = first "~" scopeTypeFixities
+    }
   where
-    select one = foldr (unionScope . one) emptyScope (builtinScopes wired)
+    first :: Text -> (Scope -> Map.Map Text value) -> Map.Map Text value
+    first name facts = maybe Map.empty (Map.singleton name) (listToMaybe (mapMaybe (Map.lookup name . facts) (builtinScopes wired)))
 
 -- | The scopes that the imports and the declarations of one module make.
 --
@@ -1909,10 +2062,11 @@ data ModuleScopes = ModuleScopes
     scopesExports :: ModuleExports,
     scopesExtensions :: [Extension],
     scopesModule :: !Module,
+    -- | Whether an import can give an entity of the module itself. This is
+    -- possible only when the modules of a unit import each other.
+    scopesImportOwn :: !Bool,
     -- | The names of each import declaration, in source order.
     scopesImports :: [ImportScope],
-    -- | The names of the implicit Prelude import, or no names.
-    scopesImplicitPrelude :: Scope,
     -- | The names that the declarations of the module bind.
     scopesOwn :: Scope,
     -- | The names that all the imports give, with the implicit Prelude.
@@ -1921,14 +2075,18 @@ data ModuleScopes = ModuleScopes
     -- and the imported names. Two different entities of one name make a use
     -- of the name ambiguous.
     scopesTopLevel :: Scope,
-    -- | The qualified scopes of the imports that give each type of the
-    -- export list, in the order of the qualifiers. The map has only the
-    -- types that an export item gives with members, and not the types that
-    -- the module declares.
-    scopesTypeImports :: Map.Map Text [Scope],
-    -- | The imports that do not give a type of the export list, but whose
-    -- module exports it. The map has the types of 'scopesTypeImports'.
-    scopesHiddenTypes :: Map.Map Text [ImportScope]
+    scopesTypeImports :: TypeImports
+  }
+
+-- | The imports of each type that an export item gives with members. A
+-- module can have hundreds of imports and hundreds of these items. Thus,
+-- an item must not look at all the imports.
+data TypeImports = TypeImports
+  { -- | The qualified scopes that give the type, in the order of the
+    -- qualifiers.
+    importsWithType :: Map.Map Text [Scope],
+    -- | The imports that do not give the type, but whose module exports it.
+    importsWithoutType :: Map.Map Text [ImportScope]
   }
 
 -- | The scopes of one import declaration.
@@ -1952,39 +2110,37 @@ moduleScopes package exports extensions modu =
       scopesExports = exports,
       scopesExtensions = extensions,
       scopesModule = modu,
+      scopesImportOwn = True,
       scopesImports = imports,
-      scopesImplicitPrelude = implicitPrelude,
       scopesOwn = ownScope,
       scopesImported = imported,
       scopesTopLevel = qualifiedOwnScope modu ownScope `combineScope` imported,
-      scopesTypeImports =
-        sourcesByType [(scope, Map.restrictKeys (scopeTypes scope) bundledImports) | scope <- Map.elems (scopeQualifiedModules imported)],
-      scopesHiddenTypes =
-        sourcesByType
-          [ (importScope, Map.restrictKeys (scopeTypes (importScopeFull importScope)) bundledImports `Map.difference` scopeTypes (importScopeNames importScope))
-          | importScope <- imports,
-            isJust (importDeclSpec (importScopeDecl importScope))
-          ]
+      scopesTypeImports = typeImports
     }
   where
-    -- The types that the module exports with members and does not declare.
-    -- A qualified item can name an imported type with the name of an own
-    -- type.
-    bundledImports =
-      Set.fromList (mapMaybe bundledImport (fromMaybe [] (moduleExports modu)))
-    bundledImport spec =
+    typeImports =
+      TypeImports
+        { importsWithType =
+            sourcesByType [(scope, scopeTypes scope `Map.restrictKeys` bundledTypes) | scope <- Map.elems (scopeQualifiedModules imported)],
+          importsWithoutType =
+            sourcesByType
+              [ (importScope, (scopeTypes (importScopeFull importScope) `Map.restrictKeys` bundledTypes) `Map.difference` scopeTypes (importScopeNames importScope))
+              | importScope <- imports,
+                isJust (importDeclSpec (importScopeDecl importScope))
+              ]
+        }
+    -- The types that the module exports with members.
+    bundledTypes = Set.fromList (mapMaybe bundledType (fromMaybe [] (moduleExports modu)))
+    bundledType spec =
       case spec of
-        ExportSourceSpan _ inner -> bundledImport inner
-        ExportAll _ _ name -> importedType name
-        ExportWith _ _ name _ -> importedType name
-        ExportWithAll _ _ name _ _ -> importedType name
+        ExportSourceSpan _ inner -> bundledType inner
+        ExportAll _ _ name -> Just (nameOccurrence name)
+        ExportWith _ _ name _ -> Just (nameOccurrence name)
+        ExportWithAll _ _ name _ _ -> Just (nameOccurrence name)
         _ -> Nothing
-    importedType name
-      | isNothing (nameQualifier name), Map.member (nameOccurrence name) (scopeTypes ownScope) = Nothing
-      | otherwise = Just (nameOccurrence name)
     sourcesByType :: [(source, Map.Map Text Entity)] -> Map.Map Text [source]
     sourcesByType sources
-      | Set.null bundledImports = Map.empty
+      | Set.null bundledTypes = Map.empty
       | otherwise = Map.fromListWith (flip (<>)) [(name, [source]) | (source, types) <- sources, name <- Map.keys types]
     imports =
       [ ImportScope importDecl full (filterImportSpec (importDeclSpec importDecl) full)
@@ -2017,21 +2173,14 @@ importedScope =
   List.foldl' addImport emptyScope
   where
     addImport acc ImportScope {importScopeDecl = importDecl, importScopeNames = imported}
-      | isQualifiedImport importDecl =
+      | importDeclQualified importDecl || importDeclQualifiedPost importDecl =
           insertQualifiedModule qualifier imported acc
       | otherwise =
           let qualifiedAcc = insertQualifiedModule qualifier imported acc
            in combineScope qualifiedAcc imported
       where
-        qualifier = importQualifier importDecl
-
--- | Whether an import gives its names only with a qualifier.
-isQualifiedImport :: ImportDecl -> Bool
-isQualifiedImport importDecl = importDeclQualified importDecl || importDeclQualifiedPost importDecl
-
--- | The qualifier of the names of an import.
-importQualifier :: ImportDecl -> Text
-importQualifier importDecl = fromMaybe (importDeclModule importDecl) (importDeclAs importDecl)
+        originModule = importDeclModule importDecl
+        qualifier = fromMaybe originModule (importDeclAs importDecl)
 
 lookupImportedModule :: Package -> Maybe Text -> Text -> ModuleExports -> Scope
 lookupImportedModule currentPackage requestedPackage moduleName' exports =
@@ -2113,8 +2262,7 @@ bootScopesOnly = ModuleExports mempty Map.empty
 matchingModuleEntries :: Package -> Maybe Text -> Text -> ModuleExports -> [(ModuleKey, Scope)]
 matchingModuleEntries currentPackage requestedPackage moduleName' (ModuleExports byName origins _) =
   preferCurrentPackage $
-    List.nubBy
-      (\(left, _) (right, _) -> origin left == origin right)
+    differentOrigins
       [ (ModuleKey package moduleName', scope)
       | (package, scope) <- Map.toList (MonoidMap.get moduleName' byName),
         case requestedPackage of
@@ -2123,6 +2271,11 @@ matchingModuleEntries currentPackage requestedPackage moduleName' (ModuleExports
           Just requested -> packageName package == requested
       ]
   where
+    differentOrigins entries =
+      case entries of
+        -- Most module names have one entry.
+        _ : _ : _ -> List.nubBy (\(left, _) (right, _) -> origin left == origin right) entries
+        _ -> entries
     origin key@(ModuleKey package name) = Map.findWithDefault (packageId package, name) key origins
     preferCurrentPackage entries
       | Nothing <- requestedPackage,
@@ -2135,15 +2288,28 @@ matchingModuleEntries currentPackage requestedPackage moduleName' (ModuleExports
 methodClasses :: Scope -> Map.Map Entity Entity
 methodClasses scope = scopeMethodClasses scope `Map.union` listedMethodClasses scope
 
+-- | The part of 'methodClasses' for some entities. The test accepts all the
+-- names that the scope can have for them.
+methodClassesOf :: Set Entity -> (Text -> Bool) -> Scope -> Map.Map Entity Entity
+methodClassesOf wanted isName scope =
+  Map.restrictKeys (scopeMethodClasses scope) wanted
+    `Map.union` Map.restrictKeys (listedMethodClassesWith isName scope) wanted
+
 -- | The class of each method and associated type that a member list of the
 -- scope gives.
 listedMethodClasses :: Scope -> Map.Map Entity Entity
-listedMethodClasses scope =
+listedMethodClasses = listedMethodClassesWith (const True)
+
+-- | The classes that 'listedMethodClasses' gives for the member names that
+-- pass a test.
+listedMethodClassesWith :: (Text -> Bool) -> Scope -> Map.Map Entity Entity
+listedMethodClassesWith keep scope =
   Map.fromList (members scopeMethods scopeTerms <> members scopeAssociatedTypes scopeTypes)
   where
     members memberLists entities =
       [ (member, resolvedClass)
-      | (className, names) <- Map.toList (memberLists scope),
+      | (className, allNames) <- Map.toList (memberLists scope),
+        names@(_ : _) <- [filter keep allNames],
         Just resolvedClass <- [Map.lookup className (scopeTypes scope)],
         name <- names,
         Just member <- [Map.lookup name (entities scope)]
@@ -2156,7 +2322,7 @@ filterImportSpec maybeSpec exported =
     Just ImportSpec {importSpecHiding = False, importSpecItems} ->
       let allowedTypes = Set.fromList (allowedTypeNames scope importSpecItems)
           allowedTerms = Set.fromList (allowedTermNames scope importSpecItems)
-          allowedConstructors = Map.restrictKeys (scopeConstructors scope) allowedTypes
+          allowedConstructors = restrictToNames (scopeConstructors scope) allowedTypes
           -- Each import item names the fields of its own type. Two items
           -- can name types that have fields with the same label:
           -- @import Data.Bytes.Types (Bytes (Bytes, array), BytesN (BytesN))@
@@ -2191,7 +2357,8 @@ filterImportSpec maybeSpec exported =
           -- selector of that type, as an export item does.
           fieldSelectors =
             [ (label, selector, entity)
-            | (label, constructors) <- itemFields,
+            | hasFieldSelectorNames scope,
+              (label, constructors) <- itemFields,
               constructor <- constructors,
               let selector = fieldSelectorName label constructor,
               Just entity <- [Map.lookup selector (scopeTerms scope)]
@@ -2202,24 +2369,25 @@ filterImportSpec maybeSpec exported =
           -- its label stays out of the term namespace.
           fieldOnlyEntries =
             [ (selector, entity)
-            | (label, constructors) <- itemFields,
+            | hasFieldOnlyNames scope,
+              (label, constructors) <- itemFields,
               constructor <- constructors,
               let selector = fieldOnlyName label constructor,
               Just entity <- [Map.lookup selector (scopeTerms scope)]
             ]
        in Scope
-            { scopeTerms = Map.unions [ownedSelectors, selectorNames, Map.restrictKeys (scopeTerms scope) allowedTerms],
-              scopeTypes = Map.restrictKeys (scopeTypes scope) allowedTypes `Map.union` typeDataConstructorTypes allowedTerms scope,
+            { scopeTerms = Map.unions [ownedSelectors, selectorNames, restrictToNames (scopeTerms scope) allowedTerms],
+              scopeTypes = restrictToNames (scopeTypes scope) allowedTypes `Map.union` typeDataConstructorTypes allowedTerms scope,
               scopeConstructors = allowedConstructors,
-              scopeRecordFields = Map.restrictKeys (scopeRecordFields scope) allowedTerms `Map.union` importedFields,
-              scopeMethods = Map.restrictKeys (scopeMethods scope) allowedTypes,
+              scopeRecordFields = restrictToNames (scopeRecordFields scope) allowedTerms `Map.union` importedFields,
+              scopeMethods = restrictToNames (scopeMethods scope) allowedTypes,
               -- As with the methods, the associated types of a class
               -- stay complete. An instance of the class can define an
               -- associated type that the import list does not name, as
               -- in GHC.
-              scopeAssociatedTypes = Map.restrictKeys (scopeAssociatedTypes scope) allowedTypes,
-              scopeFixities = Map.restrictKeys (scopeFixities scope) allowedTerms,
-              scopeTypeFixities = Map.restrictKeys (scopeTypeFixities scope) allowedTypes,
+              scopeAssociatedTypes = restrictToNames (scopeAssociatedTypes scope) allowedTypes,
+              scopeFixities = restrictToNames (scopeFixities scope) allowedTerms,
+              scopeTypeFixities = restrictToNames (scopeTypeFixities scope) allowedTypes,
               scopeQualifiedModules = scopeQualifiedModules scope,
               -- The exported scope of a module has no conflicts.
               scopeTermConflicts = Map.empty,
@@ -2321,23 +2489,31 @@ resolveTermName :: Scope -> Name -> Resolution
 resolveTermName scope name =
   case nameQualifier name of
     Just qualifier ->
-      resolveQualifiedName scope lookupTerm qualifier name
+      resolveQualifiedName scope lookupTerm qualifier (nameOccurrence name)
     Nothing ->
       lookupTerm (nameOccurrence name) scope
+
+-- | 'resolveTermName' for a name without the definition that
+-- 'exactNameText' puts into its text. The text is then the occurrence.
+resolvePlainTermName :: Scope -> Name -> Resolution
+resolvePlainTermName scope name =
+  case nameQualifier name of
+    Just qualifier -> resolveQualifiedName scope lookupTerm qualifier (nameText name)
+    Nothing -> lookupTerm (nameText name) scope
 
 resolveTypeName :: Scope -> Name -> Resolution
 resolveTypeName scope name =
   case nameQualifier name of
     Just qualifier ->
-      resolveQualifiedName scope lookupType qualifier name
+      resolveQualifiedName scope lookupType qualifier (nameOccurrence name)
     Nothing ->
       lookupType (nameOccurrence name) scope
 
-resolveQualifiedName :: Scope -> (Text -> Scope -> Resolution) -> Text -> Name -> Resolution
-resolveQualifiedName scope lookupName qualifier name =
+resolveQualifiedName :: Scope -> (Text -> Scope -> Resolution) -> Text -> Text -> Resolution
+resolveQualifiedName scope lookupName qualifier occurrence =
   case Map.lookup qualifier (scopeQualifiedModules scope) of
     Nothing -> NotFound ("unknown qualified import: " <> T.unpack qualifier)
-    Just qualifiedScope -> lookupName (nameOccurrence name) qualifiedScope
+    Just qualifiedScope -> lookupName occurrence qualifiedScope
 
 moduleKey :: Module -> Text
 moduleKey modu = fromMaybe (T.pack "Main") (moduleName modu)
@@ -2401,8 +2577,10 @@ unionScope left right
           if Map.null (scopeTerms left)
             then right {scopeTypes = types, scopeTypeConflicts = typeConflicts}
             else right {scopeTerms = terms, scopeTermConflicts = termConflicts, scopeTypes = types, scopeTypeConflicts = typeConflicts}
-  | otherwise = mergeScopes shadowConflicts left right
+  | otherwise = mergeScopes shadowed left right
   where
+    shadowed entries conflicts entries' conflicts' =
+      (entries `Map.union` entries', shadowConflicts entries conflicts entries' conflicts')
     terms = scopeTerms left `Map.union` scopeTerms right
     types = scopeTypes left `Map.union` scopeTypes right
     termConflicts = shadowConflicts (scopeTerms left) (scopeTermConflicts left) (scopeTerms right) (scopeTermConflicts right)
@@ -2426,7 +2604,7 @@ onlyNames scope =
 -- of the module. Thus, give the top-level declarations of the module as the
 -- left scope.
 combineScope :: Scope -> Scope -> Scope
-combineScope = mergeScopes candidateConflicts
+combineScope = mergeScopes unionCandidates
 
 -- | The conflicts of a merge where the left names shadow the right names.
 shadowConflicts :: Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text (Set Entity)
@@ -2435,40 +2613,82 @@ shadowConflicts leftEntries leftConflicts _ rightConflicts
   | otherwise =
       leftConflicts `Map.union` (rightConflicts `Map.withoutKeys` Map.keysSet leftEntries)
 
--- | The conflicts of a merge where the names of both sides stay candidates.
-candidateConflicts :: Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text (Set Entity)
-candidateConflicts leftEntries leftConflicts rightEntries rightConflicts =
-  Map.mergeWithKey shared (const Map.empty) (const Map.empty) leftEntries rightEntries
-    `Map.union` leftConflicts
-    `Map.union` rightConflicts
+-- | The entities and the conflicts of a merge where the names of both sides
+-- stay candidates. The entity of the left side stays the entry of a name.
+unionCandidates :: Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text Entity -> Map.Map Text (Set Entity) -> (Map.Map Text Entity, Map.Map Text (Set Entity))
+unionCandidates leftEntries leftConflicts rightEntries rightConflicts
+  -- This is the usual case. One pass gives the entries and the conflicts.
+  | Map.null leftConflicts && Map.null rightConflicts =
+      case unionDifferent leftEntries rightEntries [] of
+        (# entries, different #) -> (entries, Map.fromDistinctAscList different)
+  | otherwise =
+      ( leftEntries `Map.union` rightEntries,
+        Map.mergeWithKey shared (const Map.empty) (const Map.empty) leftEntries rightEntries
+          `Map.union` leftConflicts
+          `Map.union` rightConflicts
+      )
   where
-    noConflicts = Map.null leftConflicts && Map.null rightConflicts
-    -- Most shared names have the same entity on both sides, for example a
-    -- name that two imports both reexport.
-    shared name leftEntity rightEntity
-      | noConflicts && leftEntity == rightEntity = Nothing
-      | otherwise =
-          let entities = candidates leftConflicts name leftEntity `Set.union` candidates rightConflicts name rightEntity
-           in if Set.size entities > 1 then Just entities else Nothing
+    shared name leftEntity rightEntity =
+      let entities = candidates leftConflicts name leftEntity `Set.union` candidates rightConflicts name rightEntity
+       in if Set.size entities > 1 then Just entities else Nothing
     candidates conflicts name entity = Map.findWithDefault (Set.singleton entity) name conflicts
 
+-- | 'Map.union', with the names that the two maps give different entities.
+-- The function adds these names to the front of the list, in ascending
+-- order. Most names that the two maps share have the same entity, for
+-- example a name that two imports both reexport.
+unionDifferent :: Map.Map Text Entity -> Map.Map Text Entity -> [(Text, Set Entity)] -> (# Map.Map Text Entity, [(Text, Set Entity)] #)
+unionDifferent left right different =
+  case (left, right) of
+    (_, Tip) -> (# left, different #)
+    (Tip, _) -> (# right, different #)
+    (_, Bin 1 name entity _ _) ->
+      case Map.lookup name left of
+        Nothing -> let !entries = Map.insert name entity left in (# entries, different #)
+        Just other -> (# left, addDifferent name other entity different #)
+    (Bin 1 name entity _ _, _) ->
+      case Map.lookup name right of
+        Just other
+          | other == entity -> (# right, different #)
+          | otherwise -> let !entries = Map.insert name entity right in (# entries, addDifferent name entity other different #)
+        Nothing -> let !entries = Map.insert name entity right in (# entries, different #)
+    (Bin _ name entity lower upper, _) ->
+      case Map.splitLookup name right of
+        (rightLower, other, rightUpper) ->
+          case unionDifferent upper rightUpper different of
+            (# upper', afterUpper #) ->
+              case unionDifferent lower rightLower (maybe afterUpper (\found -> addDifferent name entity found afterUpper) other) of
+                (# lower', different' #)
+                  -- The right map gives no new name. Thus, the left map is
+                  -- the union, and there is no new map.
+                  | Map.size lower' == Map.size lower,
+                    Map.size upper' == Map.size upper ->
+                      (# left, different' #)
+                  | otherwise -> let !entries = link name entity lower' upper' in (# entries, different' #)
+  where
+    addDifferent name entity other rest
+      | entity == other = rest
+      | otherwise = (name, Set.fromList [entity, other]) : rest
+
+-- | Merge two scopes. The function gives the entries and the conflicts of
+-- the terms and of the types.
 mergeScopes ::
-  (Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text (Set Entity)) ->
+  (Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text Entity -> Map.Map Text (Set Entity) -> (Map.Map Text Entity, Map.Map Text (Set Entity))) ->
   Scope ->
   Scope ->
   Scope
-mergeScopes conflicts left right =
+mergeScopes merged left right =
   Scope
-    { scopeTerms = scopeTerms left `Map.union` scopeTerms right,
-      scopeTypes = scopeTypes left `Map.union` scopeTypes right,
-      scopeTermConflicts = conflicts (scopeTerms left) (scopeTermConflicts left) (scopeTerms right) (scopeTermConflicts right),
-      scopeTypeConflicts = conflicts (scopeTypes left) (scopeTypeConflicts left) (scopeTypes right) (scopeTypeConflicts right),
+    { scopeTerms = terms,
+      scopeTypes = types,
+      scopeTermConflicts = termConflicts,
+      scopeTypeConflicts = typeConflicts,
       scopeConstructors = unionConstructors (scopeTypes left) (scopeConstructors left) (scopeTypes right) (scopeConstructors right),
       -- Two imports can give different fields of one constructor. The
       -- module @module B (T, f) where@ gives only the field @f@ of the
       -- constructor of @T@, and the module that declares @T@ gives all
       -- fields. A record wildcard binds the fields of the two imports.
-      scopeRecordFields = Map.unionWith mergeNames (scopeRecordFields left) (scopeRecordFields right),
+      scopeRecordFields = Map.unionWith appendNew (scopeRecordFields left) (scopeRecordFields right),
       scopeMethods = scopeMethods left `Map.union` scopeMethods right,
       scopeAssociatedTypes = scopeAssociatedTypes left `Map.union` scopeAssociatedTypes right,
       scopeFixities = scopeFixities left `Map.union` scopeFixities right,
@@ -2481,33 +2701,37 @@ mergeScopes conflicts left right =
       scopeQualifiedModules = Map.unionWith combineScope (scopeQualifiedModules left) (scopeQualifiedModules right),
       scopeMethodClasses = scopeMethodClasses left `Map.union` scopeMethodClasses right
     }
+  where
+    (terms, termConflicts) = merged (scopeTerms left) (scopeTermConflicts left) (scopeTerms right) (scopeTermConflicts right)
+    (types, typeConflicts) = merged (scopeTypes left) (scopeTypeConflicts left) (scopeTypes right) (scopeTypeConflicts right)
+
+-- | The names of the first list, and then the names that only the second
+-- list has.
+appendNew :: [Text] -> [Text] -> [Text]
+appendNew left right
+  | left == right = List.nub left
+  | otherwise = List.nub (left <> right)
 
 -- | The constructors of the types of two scopes. The arguments are the
--- types and the constructors of the left scope, and then those of the right
--- scope.
-unionConstructors :: Map.Map Text Entity -> Map.Map Text [Text] -> Map.Map Text Entity -> Map.Map Text [Text] -> Map.Map Text [Text]
-unionConstructors leftTypes leftConstructors rightTypes =
-  Map.unionWithKey
-    (\name -> sameTypeConstructors (Map.lookup name leftTypes) (Map.lookup name rightTypes))
-    leftConstructors
-
--- | The constructors of one type name in two scopes. The first two arguments
--- are the entities of the name.
+-- types and the constructors of the left scope and of the right scope.
 --
--- Two scopes can have constructors for the same data family, for
--- example from two modules that each declare a data instance. A module
--- that declares a data instance of an imported family has constructors
--- for the family but no type entry for it. If the two type entries are
--- different types, the left scope shadows the right scope. Otherwise,
--- keep the constructors of both scopes.
-sameTypeConstructors :: Maybe Entity -> Maybe Entity -> [Text] -> [Text] -> [Text]
-sameTypeConstructors leftType rightType leftConstructors rightConstructors
-  | leftConstructors == rightConstructors = leftConstructors
-  | otherwise =
-      case (leftType, rightType) of
-        (Just left, Just right)
-          | left /= right -> leftConstructors
-        _ -> mergeNames leftConstructors rightConstructors
+-- Two scopes can have constructors for the same data family, for example
+-- from two modules that each declare a data instance. A module that
+-- declares a data instance of an imported family has constructors for the
+-- family but no type entry for it. If the two type entries are different
+-- types, the left scope shadows the right scope. Otherwise, keep the
+-- constructors of both scopes.
+unionConstructors :: Map.Map Text Entity -> Map.Map Text [Text] -> Map.Map Text Entity -> Map.Map Text [Text] -> Map.Map Text [Text]
+unionConstructors leftTypes left rightTypes =
+  Map.unionWithKey sameTypeConstructors left
+  where
+    sameTypeConstructors name leftConstructors rightConstructors
+      | leftConstructors == rightConstructors = leftConstructors
+      | otherwise =
+          case (Map.lookup name leftTypes, Map.lookup name rightTypes) of
+            (Just leftType, Just rightType)
+              | leftType /= rightType -> leftConstructors
+            _ -> List.nub (leftConstructors <> rightConstructors)
 
 -- | Add a term binder to the scope.
 --
@@ -2538,14 +2762,17 @@ insertTerm name resolved scope =
 -- occurrence name itself hides the unique binder. If two unique binders
 -- have the same occurrence name, the occurrence name stays unbound.
 withUniqueOccurrences :: Scope -> Scope
-withUniqueOccurrences scope =
-  scope
-    { scopeTerms = Map.union (scopeTerms scope) (Map.mapMaybe (`Map.lookup` scopeTerms scope) termKeys),
-      scopeTypes = Map.union (scopeTypes scope) (Map.mapMaybe (`Map.lookup` scopeTypes scope) typeKeys),
-      scopeConstructors = Map.union (scopeConstructors scope) (Map.mapMaybe (`Map.lookup` scopeConstructors scope) typeKeys),
-      scopeMethods = Map.union (scopeMethods scope) (Map.mapMaybe (`Map.lookup` scopeMethods scope) typeKeys),
-      scopeAssociatedTypes = Map.union (scopeAssociatedTypes scope) (Map.mapMaybe (`Map.lookup` scopeAssociatedTypes scope) typeKeys)
-    }
+withUniqueOccurrences scope
+  -- Almost no module has a unique binder at the top level.
+  | Map.null termKeys && Map.null typeKeys = scope
+  | otherwise =
+      scope
+        { scopeTerms = Map.union (scopeTerms scope) (Map.mapMaybe (`Map.lookup` scopeTerms scope) termKeys),
+          scopeTypes = Map.union (scopeTypes scope) (Map.mapMaybe (`Map.lookup` scopeTypes scope) typeKeys),
+          scopeConstructors = Map.union (scopeConstructors scope) (Map.mapMaybe (`Map.lookup` scopeConstructors scope) typeKeys),
+          scopeMethods = Map.union (scopeMethods scope) (Map.mapMaybe (`Map.lookup` scopeMethods scope) typeKeys),
+          scopeAssociatedTypes = Map.union (scopeAssociatedTypes scope) (Map.mapMaybe (`Map.lookup` scopeAssociatedTypes scope) typeKeys)
+        }
   where
     termKeys = occurrenceKeys (scopeTerms scope)
     typeKeys = occurrenceKeys (scopeTypes scope)
@@ -2569,7 +2796,7 @@ withUniqueOccurrences scope =
 uniqueOccurrence :: Text -> Maybe Text
 uniqueOccurrence name
   -- This runs for each binder, and almost no name ends in a digit.
-  | T.null name || not (isDigit (T.last name)) = Nothing
+  | not (endsInDigit name) = Nothing
   | otherwise =
       case T.breakOnEnd "#u" name of
         (prefix, number)
@@ -2578,6 +2805,13 @@ uniqueOccurrence name
             T.all isDigit number ->
               Just (T.dropEnd 2 prefix)
         _ -> Nothing
+
+-- | Whether the last character of a text is an ASCII digit. In UTF-8, the
+-- last byte of a different character is not the byte of a digit.
+endsInDigit :: Text -> Bool
+endsInDigit (Text array offset size) = size > 0 && last' >= 0x30 && last' <= 0x39
+  where
+    last' = A.unsafeIndex array (offset + size - 1)
 
 insertType :: Text -> Entity -> Scope -> Scope
 insertType name resolved scope =
@@ -2596,21 +2830,27 @@ insertQualifiedModule qualifier imported scope =
 
 -- | The entity that a use of a term name names.
 lookupTerm :: Text -> Scope -> Resolution
-lookupTerm name scope = lookupUse name (scopeTerms scope) (scopeTermConflicts scope)
+lookupTerm !name !scope =
+  case Map.lookup name (scopeTerms scope) of
+    Nothing -> NotFound "unbound"
+    Just entity -> unambiguous name (scopeTermConflicts scope) entity
 
 -- | The entity that a use of a type name names.
 lookupType :: Text -> Scope -> Resolution
-lookupType name scope = lookupUse name (scopeTypes scope) (scopeTypeConflicts scope)
-
-lookupUse :: Text -> Map.Map Text Entity -> Map.Map Text (Set Entity) -> Resolution
-lookupUse name entries conflicts =
-  case Map.lookup name entries of
+lookupType !name !scope =
+  case Map.lookup name (scopeTypes scope) of
     Nothing -> NotFound "unbound"
-    Just entity
-      | Just candidates <- Map.lookup name conflicts,
-        Set.size candidates > 1 ->
-          NotFound ("ambiguous: it can name " <> List.intercalate " or " (map renderCandidate (Set.toList candidates)))
-      | otherwise -> Found entity
+    Just entity -> unambiguous name (scopeTypeConflicts scope) entity
+
+-- | The resolution of a use of a name that has an entity in a scope. The
+-- map has the conflicts of the scope.
+unambiguous :: Text -> Map.Map Text (Set Entity) -> Entity -> Resolution
+unambiguous name conflicts entity
+  | Map.null conflicts = Found entity
+  | Just candidates <- Map.lookup name conflicts,
+    Set.size candidates > 1 =
+      NotFound ("ambiguous: it can name " <> List.intercalate " or " (map renderCandidate (Set.toList candidates)))
+  | otherwise = Found entity
   where
     renderCandidate = \case
       EntityGlobal global -> T.unpack (globalNameModule global <> "." <> globalNameText global)

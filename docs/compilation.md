@@ -76,6 +76,8 @@ Use this logical layout:
 ```text
 {pkg_name}-{pkg_version}-{dephash}/
 ├── package.cbor
+├── digests.cbor
+├── types.cbor
 ├── modules/
 │   ├── Data/
 │   │   └── List/
@@ -97,6 +99,8 @@ Use this logical layout:
 Map module-name components to directory components. Do not use the host path separator inside a module identity.
 
 `package.cbor` is a store index. It is not an object link manifest.
+
+`types.cbor` is an index of the type interfaces of the package. It has the import graph of the modules and tables of the instances. A consumer finds the instances of a class or of a type constructor in these tables. It does not read each `type.cbor` for this.
 
 The package index must contain:
 
@@ -130,7 +134,7 @@ The package plan selects dependency libraries. Their exposed-module maps resolve
 
 ## CBOR encoding
 
-Use deterministic CBOR for all compiler-owned stored data.
+Use deterministic CBOR for all compiler-owned stored data, except the type artifacts and the package indexes. `type.cbor`, `type.private.cbor`, `types.cbor` and `digests.cbor` have a layout of their own. See "File layout" in "Type interface".
 
 Each top-level value must start with an artifact kind. Do not put a format version in an artifact file.
 
@@ -466,6 +470,36 @@ DataFamilyInstanceInterface
 Store each exported data-family instance because dependent type checking needs its representation type and equality axiom.
 
 Use the axiom identity to remove duplicate entries for the same family instance.
+
+### File layout
+
+A module can see hundreds of type interfaces, but it uses only a few facts of each. Thus the layout lets the reader decode one fact without the other facts.
+
+```text
+TypeArtifactFile
+  magic               8 bytes, with the version of the layout
+  headerSize          u32
+  factsSize           u32
+  headerSection       module name, imports, boot modules, SCC modules,
+                      instance providers
+  factsSection        the facts
+
+Section
+  directory           the number of entries of each table, and the number
+                      of texts
+  offsets             the start of each entry, and then of each text
+  entries             the bytes of the entries, and then of the texts
+```
+
+All offsets and sizes are little-endian u32 numbers. Each other number has a variable size (LEB128). A text in an entry is the number of the text.
+
+The facts section has 14 tables, with the numbers 0 to 13. Table 0 has one number, the bound of the uniques. Tables 1 and 2 have the type constructors and the shared type parts. An entry refers to them by number. The reader makes each of them one time, and all facts share the result.
+
+Each of the tables 3 to 12 has the entries of one map of the interface, in the order of the keys. An entry starts with its key. The reader makes the keys of a map when the type checker first reads the map. It decodes a fact when the type checker looks it up. Table 13 has the sets of the COMPLETE pragmas. Its entries have no key.
+
+The digest of a type artifact covers the bytes of `factsSection`.
+
+The reader checks the magic bytes, the size of each section, and the UTF-8 encoding of the texts. A file that does not agree is an unsupported or incomplete file. Change the magic bytes when the layout changes.
 
 ### Known incomplete items
 

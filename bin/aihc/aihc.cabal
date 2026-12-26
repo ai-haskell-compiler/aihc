@@ -292,6 +292,7 @@ library
     Aihc.Cli.OptimizationPlan
     Aihc.Cli.Options
     Aihc.Cli.PackageManifest
+    Aihc.Cli.PackageTypes
     Aihc.Cli.Plan
     Aihc.Cli.PlayBundle
     Aihc.Cli.PlayBundleStore
@@ -410,6 +411,7 @@ library
 
   other-modules:
     Aihc.Cbor
+    Aihc.Cli.InterfaceBytes
     Aihc.Cli.InterfaceParts
     Aihc.Cli.InterfaceTyCons
     Aihc.DataFiles

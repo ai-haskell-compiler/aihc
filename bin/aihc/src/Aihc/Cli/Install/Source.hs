@@ -1137,8 +1137,8 @@ writeArtifact verbose exports package path source = do
 
 -- | Read a type artifact and report its path if the bytes are not valid.
 readTypeArtifactFile :: FilePath -> IO TypeArtifact
-readTypeArtifactFile path = BL.readFile path >>= readTypeArtifact path
+readTypeArtifactFile path = BS.readFile path >>= readTypeArtifact path
 
-readTypeArtifact :: FilePath -> BL.ByteString -> IO TypeArtifact
+readTypeArtifact :: FilePath -> BS.ByteString -> IO TypeArtifact
 readTypeArtifact path bytes =
   either (ioError . userError . (("Invalid type artifact " <> path <> ": ") <>)) pure (decodeTypeArtifact bytes)

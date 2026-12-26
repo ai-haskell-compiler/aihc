@@ -46,7 +46,7 @@ import Aihc.Tc.Env (DataFamilyInstanceInfo, TypeFamilyInstanceInfo)
 import Aihc.Tc.Syntax
 import Aihc.Tc.Types (TcType)
 import Control.Monad (join)
-import Data.Maybe (catMaybes)
+import Data.Maybe (catMaybes, isNothing)
 
 -- | The hooks of one walk. 'idWalk' walks every node and leaves it as it
 -- is. A caller sets the hooks it needs.
@@ -70,6 +70,10 @@ data Walk f = Walk
     -- | Every source span field of a node, such as a name or a module.
     -- The argument walks the span with 'walkSourceSpan'.
     walkSourceSpanField :: (SourceSpan -> f SourceSpan) -> SourceSpan -> f SourceSpan,
+    -- | Whether a hook reads the source span or the resolution of a name.
+    -- With 'False', the walk does not go into a name without type checker
+    -- information. Most names of a module are such names or have no hook.
+    walkPlainNames :: !Bool,
     walkName :: (Name -> f Name) -> Name -> f Name,
     walkExpr :: (Expr -> f Expr) -> Expr -> f Expr,
     walkPattern :: (Pattern -> f Pattern) -> Pattern -> f Pattern,
@@ -135,6 +139,7 @@ idWalk =
       walkCheckedType = pure,
       walkFacts = idFactWalk,
       walkSourceSpanField = id,
+      walkPlainNames = True,
       walkName = id,
       walkExpr = id,
       walkPattern = id,
@@ -166,7 +171,7 @@ walkSpanField w = walkSourceSpanField w (walkSourceSpan w)
 -- order: the type, the type arguments, and the term argument types of
 -- each annotation, and each type that a node holds in a field of its own.
 collectTcTypes :: (Walkable a) => a -> [TcType]
-collectTcTypes = runCollect (walk idWalk {walkTcAnnotation = annotation, walkCheckedType = \ty -> Collect (Just (ty :))})
+collectTcTypes = runCollect (walk idWalk {walkPlainNames = False, walkTcAnnotation = annotation, walkCheckedType = \ty -> Collect (Just (ty :))})
   where
     annotation item = Collect (Just ((tcAnnType item : tcAnnTypeArgs item <> tcAnnTermArgTypes item) ++))
 
@@ -306,18 +311,25 @@ instance (Walkable a, Walkable b) => Walkable (a, b) where
 
 instance Walkable Name where
   walk w = walkName w $ \name ->
-    (\anns resolution annotation cast -> name {nameSourceSpan = anns, nameResolution = resolution, nameTc = annotation, nameCast = cast})
-      <$> walkSpanField w (nameSourceSpan name)
-      <*> walkMaybeResolution w (nameResolution name)
-      <*> traverse (walkAnn w) (nameTc name)
-      <*> walkRemovable (factCast (walkFacts w)) (nameCast name)
+    if not (walkPlainNames w) && isNothing (nameTc name) && isNothing (nameCast name)
+      then pure name
+      else walkFields name
+    where
+      walkFields name =
+        (\anns resolution annotation cast -> name {nameSourceSpan = anns, nameResolution = resolution, nameTc = annotation, nameCast = cast})
+          <$> walkSpanField w (nameSourceSpan name)
+          <*> walkMaybeResolution w (nameResolution name)
+          <*> traverse (walkAnn w) (nameTc name)
+          <*> walkRemovable (factCast (walkFacts w)) (nameCast name)
 
 instance Walkable UnqualifiedName where
-  walk w name =
-    (\anns resolution annotation -> name {unqualifiedNameSourceSpan = anns, unqualifiedNameResolution = resolution, unqualifiedNameTc = annotation})
-      <$> walkSpanField w (unqualifiedNameSourceSpan name)
-      <*> walkMaybeResolution w (unqualifiedNameResolution name)
-      <*> traverse (walkAnn w) (unqualifiedNameTc name)
+  walk w name
+    | not (walkPlainNames w), isNothing (unqualifiedNameTc name) = pure name
+    | otherwise =
+        (\anns resolution annotation -> name {unqualifiedNameSourceSpan = anns, unqualifiedNameResolution = resolution, unqualifiedNameTc = annotation})
+          <$> walkSpanField w (unqualifiedNameSourceSpan name)
+          <*> walkMaybeResolution w (unqualifiedNameResolution name)
+          <*> traverse (walkAnn w) (unqualifiedNameTc name)
 
 -- Modules, exports, and imports
 

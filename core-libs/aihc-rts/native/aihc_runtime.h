@@ -1238,6 +1238,10 @@ AihcValue *aihc_update(AihcCapability *capability, AihcValue *object,
                        AihcValue *value);
 AihcValue *aihc_update_blackhole(AihcCapability *capability, AihcValue *object,
                                  AihcValue *value);
+/* The collection between the two tries of the update of an update frame. The
+   roots are the parent continuation, the thunk, and the result. The result
+   is zero when the thunk needs no second try. */
+uint64_t aihc_update_collect(AihcCapability *capability, AihcSlot *roots);
 /* Delimited continuations. See "Delimited continuations" in
    docs/exceptions.md. A prompt tag is a heap node without fields, compared
    by address. control0# walks the continuation to the nearest prompt frame

@@ -15,7 +15,7 @@ module Aihc.Dev.Stackage.Measure
   )
 where
 
-import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), TypeDigests (..), packageDigestsPath, readStamp, writeRecord)
+import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), TypeDigests (..), packageDigestsPath, readPackageDigests, writePackageDigests)
 import Aihc.Cli.Install
   ( SourceBoot (..),
     SourceModule (..),
@@ -46,7 +46,8 @@ import Aihc.Cli.Install
     writeArtifact,
     writeTypeArtifact,
   )
-import Aihc.Cli.ModuleProvider (ModuleFacts (..), ModuleProvider, PackageLocator, PackageSource, ResolvedModuleFacts (..), TypedModuleFacts (..), moduleNameDirectory, moduleReach, newModuleProvider, newProviderCache, providerModuleOrigin, providerPackagesOf, reachModules, reachOrigin, storePackage)
+import Aihc.Cli.ModuleProvider (ModuleFacts, interfaceModuleFacts, ModuleProvider, PackageLocator, PackageSource, storePackage, ResolvedModuleFacts (..), TypedModuleFacts (..), moduleNameDirectory, newModuleProvider, newProviderCache, providerModuleOrigin, providerPackagesOf, ReachedModules (..), reachModules, reachOrigin, unitModuleReaches)
+import Aihc.Cli.PackageTypes (writePackageTypes)
 import Aihc.Cli.StageReport (stageClockNSec)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), encodeTypeArtifactParts)
 import Aihc.Dev.Stackage.Corpus
@@ -57,13 +58,13 @@ import Aihc.Parser.Instances.NFData ()
 import Aihc.Parser.Syntax (Extension (ImplicitPrelude), ImportDecl (..), Module (..), SourceSpan)
 import Aihc.Prim.Wiring (primTcConfig)
 import Aihc.Resolve (Located (..), ModuleExports, Package (..), PackageId (..), ResolveError (..), ResolveFailure (failureErrors), ResolvedModule (..), ResolvedUnit, SourceLocation (..), mkModuleSource, moduleExportsFromList, moduleExportsWithOrigins, preparedBuiltins, preparedOwnExports, resolvedBoots, resolvedModules)
-import Aihc.Tc (MergeCheck (..), TcDiagnostic (..), TcInterface, TcSeverity (..), emptyTcInterface, factEnvFromModules, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
+import Aihc.Tc (MergeCheck (..), TcDiagnostic (..), TcInterface, TcSeverity (..), emptyTcInterface, factEnvFromModulesBounded, factEnvWithBoots, instanceFacts, mergeInstanceFacts, mergeTcInterfaces, partitionTcInterfaceByModule, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
 import Aihc.Tc.Share (PublishedInterface (..), publishTcInterface)
 import Aihc.Th.Prepare (resolveUnitQuotes)
 import Aihc.Th.Quote (quoteImports, quoteLibraryModules)
 import Control.DeepSeq (force, rnf)
 import Control.Exception (SomeAsyncException, SomeException, displayException, evaluate, fromException, throwIO, try)
-import Control.Monad (foldM, foldM_, forM, forM_, void, zipWithM_)
+import Control.Monad (foldM, foldM_, forM, forM_, void, when, zipWithM_)
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntSet qualified as IntSet
@@ -140,7 +141,7 @@ measureCorpus phase paths selection = do
           directory = stateRun paths </> "interfaces" </> T.unpack identity
       done <-
         if identity `Set.member` complete
-          then maybe Set.empty (Map.keysSet . packageDigestsModules) <$> readStamp (packageDigestsPath directory)
+          then maybe Set.empty (Map.keysSet . packageDigestsModules) <$> readPackageDigests (packageDigestsPath directory)
           else do
             -- An earlier process can have stopped in this package.
             partial <- doesDirectoryExist directory
@@ -220,7 +221,9 @@ measurePackage clock phase paths events hidden finished directory corpus = do
       events . PackagePrepared (corpusIdentity corpus) =<< takeCost clock
       results <- foldM (measureUnit clock context) Map.empty units
       let digests = Map.unions (map resultDigests (Map.elems results))
-      charge clock resolvePackageCost $ writeRecord (packageDigestsPath directory) (PackageDigests digests)
+      charge clock resolvePackageCost $ writePackageDigests (packageDigestsPath directory) (PackageDigests digests)
+      when (phase == PhaseTypecheck) $
+        charge clock typecheckWriteCost $ writePackageTypes directory [(name, moduleNameDirectory name </> "type.cbor", moduleFactsArtifact found) | (name, found) <- Map.toList digests]
       pure (Map.keysSet digests)
   where
     reasonOf known modu
@@ -566,11 +569,12 @@ typecheckStep :: PackageContext -> Clock -> [UnitResult] -> SourceUnit -> Module
 typecheckStep context clock below unit exports resolved = charge clock typecheckCost $ do
   external <- charge clock typecheckReadCost (externalTypedFacts provider package unitNames dependencies)
   instances <- charge clock typecheckReadCost (completeInstanceFacts provider topFacts external)
-  let importedInstances = maybe emptyTcInterface id instances
+  let importedInstances = maybe (instanceFacts emptyTcInterface) id instances
       instanceProviders = Set.unions (map unitFactsInstanceProviders topFacts <> [typedModuleInstanceProviders facts | (_, facts) <- external])
       reaches = importedModuleReaches (corpusAliases (contextCorpus context)) package unitNames dependencies belowFacts external
       inheritedBoots = Map.withoutKeys (Map.unions (map unitFactsBootFacts belowFacts)) (Set.fromList ownOrigins)
-      importedFacts = factEnvFromModules (Map.map moduleFactsInterface (reachModules reaches)) importedInstances
+      reached = reachModules reaches
+      importedFacts = factEnvFromModulesBounded (reachedUniqueBound reached) (reachedInterfaces reached) importedInstances
       factsBelow = factEnvWithBoots inheritedBoots importedFacts
       (bootDiagnostics, bootFacts) = typecheckImportedBoots config factsBelow resolved
       (checkedModules, interface) = typecheckModuleSccWithFacts config (factEnvWithBoots bootFacts factsBelow) resolved
@@ -599,9 +603,9 @@ typecheckStep context clock below unit exports resolved = charge clock typecheck
         <$> evaluate
           UnitFacts
             { unitFactsTypes = ownModules package (Map.fromList (zip unitNames unitTypes)),
-              unitFactsReach = ownModules package (Map.fromList [(name, moduleReach (name, packageId package) own reaches) | name <- unitNames]),
+              unitFactsReach = ownModules package (Map.fromList (zip unitNames (unitModuleReaches own reaches))),
               unitFactsOwnInstanceInterface = ownInstances,
-              unitFactsInstanceInterface = Just (mergeTcInterfaces TrustMergedFacts [importedInstances, ownInstances]),
+              unitFactsInstanceInterface = Just (mergeInstanceFacts [importedInstances, instanceFacts ownInstances]),
               unitFactsInstanceProviders = providers,
               unitFactsBootFacts = Map.union (Map.withoutKeys bootFacts (Set.fromList ownOrigins)) inheritedBoots
             }
@@ -618,4 +622,4 @@ typecheckStep context clock below unit exports resolved = charge clock typecheck
     belowOthers = IntSet.unions (map (sourceUnitBelow . resultUnit) below)
     topFacts = [facts | result <- below, let UnitId identifier = sourceUnitId (resultUnit result), not (identifier `IntSet.member` belowOthers), Just facts <- [resultFacts result]]
     moduleFacts :: TcInterface -> ModuleFacts
-    moduleFacts types = ModuleFacts types (Fc.factIndex (primKinds primitive) primitive types)
+    moduleFacts = interfaceModuleFacts (Fc.factIndex (primKinds primitive) primitive)

@@ -53,6 +53,7 @@ import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.ModuleProvider
   ( InstanceProvider,
     ModuleFacts (..),
+    interfaceModuleFacts,
     ModuleProvider,
     ModuleReach (..),
     ResolvedModuleFacts (..),
@@ -60,7 +61,8 @@ import Aihc.Cli.ModuleProvider
     TypedModuleFacts (..),
     interfaceInstanceProviders,
     moduleNameDirectory,
-    moduleReach,
+    ReachedModules (..),
+    unitModuleReaches,
     providerInstanceFacts,
     providerInterfacePaths,
     providerModuleOrigin,
@@ -139,8 +141,12 @@ import Aihc.Tc
     TcConfig (tcConfigCoverage),
     TcInterface (..),
     TcSeverity (..),
+    InstanceFacts,
+    instanceFacts,
+    instanceFactsInterface,
+    mergeInstanceFacts,
     emptyTcInterface,
-    factEnvFromModules,
+    factEnvFromModulesBounded,
     factEnvInterface,
     factEnvWithBoots,
     mergeTcInterfaces,
@@ -999,12 +1005,14 @@ unitImportedTypes context runtimes unit = do
   dependencyFacts <- mapM typeUnitFacts dependencyResults
   (importedInstanceInterface, _) <- importedInstanceFacts provider runtimes resolvePackage unit dependencyFacts externalTyped
   let reaches = importedModuleReaches (taskLocalReexports context) resolvePackage unitNames dependencies dependencyFacts externalTyped
+      reached = reachModules reaches
   -- A splice needs one interface, so this merges the facts of each module
   -- that the unit can refer to.
   pure $
     factEnvInterface
-      ( factEnvFromModules
-          (Map.map moduleFactsInterface (reachModules reaches))
+      ( factEnvFromModulesBounded
+          (reachedUniqueBound reached)
+          (reachedInterfaces reached)
           importedInstanceInterface
       )
 
@@ -1024,7 +1032,7 @@ unitImportedTypes context runtimes unit = do
 -- that it sees. If each such dependency has them, a merge of a few
 -- interfaces is sufficient. If one of them reused its artifacts, the merge
 -- takes the own facts of each unit below.
-importedInstanceFacts :: ModuleProvider -> Map.Map UnitId UnitRuntime -> Package -> SourceUnit -> [UnitFacts] -> [(ModuleKey, TypedModuleFacts)] -> IO (TcInterface, Set.Set InstanceProvider)
+importedInstanceFacts :: ModuleProvider -> Map.Map UnitId UnitRuntime -> Package -> SourceUnit -> [UnitFacts] -> [(ModuleKey, TypedModuleFacts)] -> IO (InstanceFacts, Set.Set InstanceProvider)
 importedInstanceFacts provider runtimes resolvePackage unit dependencyFacts externalTyped = do
   found <- completeInstanceFacts provider topFacts externalTyped
   case found of
@@ -1033,7 +1041,7 @@ importedInstanceFacts provider runtimes resolvePackage unit dependencyFacts exte
       external <- providerInstanceFacts provider (Set.difference providers belowModules)
       below <- readDependencyResults runtimeTypeResult runtimes unitsBelow
       own <- mapM (fmap unitFactsOwnInstanceInterface . typeUnitFacts) below
-      pure (mergeTcInterfaces TrustMergedFacts (external : own), providers)
+      pure (mergeInstanceFacts (external : [instanceFacts (mergeTcInterfaces TrustMergedFacts own)]), providers)
   where
     providers = Set.unions (externalProviders : map unitFactsInstanceProviders topFacts)
     unitsBelow = map UnitId (IntSet.toAscList (sourceUnitBelow unit))
@@ -1050,14 +1058,16 @@ importedInstanceFacts provider runtimes resolvePackage unit dependencyFacts exte
 -- | The instance facts that a unit sees, when each unit that it imports has
 -- its complete instance facts. The units are the highest units below the
 -- unit: a unit that is also below a different unit of the list adds no facts.
-completeInstanceFacts :: ModuleProvider -> [UnitFacts] -> [(ModuleKey, TypedModuleFacts)] -> IO (Maybe TcInterface)
+completeInstanceFacts :: ModuleProvider -> [UnitFacts] -> [(ModuleKey, TypedModuleFacts)] -> IO (Maybe InstanceFacts)
 completeInstanceFacts provider topFacts externalTyped =
   forM (mapM unitFactsInstanceInterface topFacts) $ \complete -> do
+    -- The units below have the facts of each provider that they see.
+    let missing = foldl' Set.difference externalProviders (map unitFactsInstanceProviders topFacts)
     external <-
-      if any (Set.isSubsetOf externalProviders . unitFactsInstanceProviders) topFacts
+      if Set.null missing
         then pure []
-        else pure <$> providerInstanceFacts provider externalProviders
-    pure (mergeTcInterfaces TrustMergedFacts (external <> complete))
+        else pure <$> providerInstanceFacts provider missing
+    pure (mergeInstanceFacts (complete <> external))
   where
     externalProviders = Set.unions [typedModuleInstanceProviders facts | (_, facts) <- externalTyped]
 
@@ -1245,7 +1255,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
         dependencyFacts <- mapM typeUnitFacts dependencyResults
         -- A reused unit has its instances in its artifact. It needs the
         -- instances from below only when it checks a boot file.
-        instanceFacts <-
+        importedInstances <-
           (if isJust reusedStamp then unsafeInterleaveIO else id) $
             importedInstanceFacts provider runtimes resolvePackage unit dependencyFacts externalTyped
         -- Only the result of a splice can name a private value of a module
@@ -1255,29 +1265,34 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             then pure []
             else exactPrivateValues context exactTyped
         let
-            (importedInstanceInterface, importedInstanceProviders) = instanceFacts
+            (importedInstanceInterface, importedInstanceProviders) = importedInstances
             -- The modules that the unit imports, and the modules that the result
             -- of a splice names. The facts of the unit can refer to the facts of
             -- these modules and of the modules below them.
             importedReaches =
               importedModuleReaches (taskLocalReexports context) resolvePackage unitNames dependencies dependencyFacts externalTyped
                 <> map (typedModuleReach . snd) exactTyped
-            importedModules = foldl' (\modules (origin, private) -> Map.adjust (withPrivateValues private) origin modules) (reachModules importedReaches) exactPrivate
+            reachedModules = reachModules importedReaches
+            importedModules = foldl' (\modules (origin, private) -> Map.adjust (withPrivateValues private) origin modules) (reachedFacts reachedModules) exactPrivate
+            importedInterfaces
+              | null exactPrivate = reachedInterfaces reachedModules
+              | otherwise = Map.map moduleFactsInterface importedModules
+            importedUniqueBound = foldl' (\bound (_, private) -> max bound (tcInterfaceUniqueBound private)) (reachedUniqueBound reachedModules) exactPrivate
             withPrivateValues private facts =
               let interface = mergeTcInterfaces TrustMergedFacts [moduleFactsInterface facts, private]
-               in ModuleFacts interface (indexOf interface)
+               in interfaceModuleFacts indexOf interface
             importedOrigins = Set.toAscList (Set.fromList [(package', name') | (name', package') <- map reachOrigin importedReaches])
             -- No merge of the imported facts: a lookup finds a fact in the
             -- interface of the module that declares it. The instances are the
             -- extra facts, because an instance search reads all of them.
-            importedFacts = factEnvFromModules (Map.map moduleFactsInterface importedModules) importedInstanceInterface
+            importedFacts = factEnvFromModulesBounded importedUniqueBound importedInterfaces importedInstanceInterface
             indexOf = Fc.factIndex (primKinds primIdentity) primIdentity
             ownOrigin name = (name, packageId resolvePackage) :: ModuleOrigin
             unitReach interfaces =
               ownModules
                 resolvePackage
-                ( let own = [(ownOrigin name, ModuleFacts interface (indexOf interface)) | (name, interface) <- zip unitNames interfaces]
-                   in Map.fromList [(name, moduleReach (ownOrigin name) own importedReaches) | name <- unitNames]
+                ( let own = [(ownOrigin name, interfaceModuleFacts indexOf interface) | (name, interface) <- zip unitNames interfaces]
+                   in Map.fromList (zip unitNames (unitModuleReaches own importedReaches))
                 )
             checkUnit = do
               let resolved =
@@ -1409,7 +1424,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                         LazyMap.union
                           (LazyMap.map moduleFactsIndex importedModules)
                           (LazyMap.map indexOf (Map.union unitBootFacts inheritedBoots)),
-                      Fc.desugarFactsExtra = indexOf (tcInterfaceWithoutInstanceFacts importedInstanceInterface)
+                      Fc.desugarFactsExtra = indexOf (tcInterfaceWithoutInstanceFacts (instanceFactsInterface importedInstanceInterface))
                     }
                 -- The modules above get facts with their own numbers of the
                 -- uniques. The desugarer of this unit reads the facts of the
@@ -1423,7 +1438,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                 -- facts that have no module of the unit as their origin.
                 ownInstanceInterface = mergeTcInterfaces TrustMergedFacts [tcInterfaceInstanceFacts publicInterface, foreignFacts]
                 unitTypes = [Map.findWithDefault emptyTcInterface name ownInterfaces | name <- unitNames]
-                completeInstanceInterface = mergeTcInterfaces TrustMergedFacts [importedInstanceInterface, ownInstanceInterface]
+                completeInstanceInterface = mergeInstanceFacts [importedInstanceInterface, instanceFacts ownInstanceInterface]
                 instanceProviders = Set.union (interfaceInstanceProviders ownInstanceInterface) importedInstanceProviders
                 typeSuccess = not (any ((== TcError) . diagSeverity . located) diagnostics)
                 -- The user cannot change the generated entry module. Thus the

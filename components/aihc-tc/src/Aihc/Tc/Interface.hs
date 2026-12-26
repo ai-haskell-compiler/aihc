@@ -13,6 +13,7 @@ module Aihc.Tc.Interface
     tcInterfaceForeignImports,
     tcInterfaceFromLists,
     emptyTcInterface,
+    evaluateTcInterfaceMaps,
     MergeCheck (..),
     mergeTcInterface,
     mergeTcInterfaces,
@@ -23,16 +24,23 @@ module Aihc.Tc.Interface
     partitionTcInterfaceByModule,
     tcInterfaceOfModule,
 
+    -- * Instance facts
+    InstanceFacts (..),
+    instanceFacts,
+    mergeInstanceFacts,
+
     -- * Facts by the module of their origin
     ModuleOrigin,
     FactEnv,
     emptyFactEnv,
     factEnvFromInterface,
     factEnvFromModules,
+    factEnvFromModulesBounded,
     factEnvWithBoots,
     factEnvHasModule,
     factEnvUniqueBound,
     factEnvExtra,
+    factEnvInstances,
     factEnvInterface,
     entityOrigin,
     globalNameOrigin,
@@ -42,7 +50,6 @@ module Aihc.Tc.Interface
     factEnvTyCon,
     factEnvTypeFamily,
     factEnvTypeSynonym,
-    factEnvInstanceCount,
     factEnvInstancesOfModule,
     factEnvKindPolymorphicTyCon,
     factEnvDataType,
@@ -64,6 +71,7 @@ import Aihc.Tc.Env
 import Aihc.Tc.Types
 import Control.DeepSeq (NFData)
 import Data.List qualified as List
+import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
 import Data.Set qualified as Set
@@ -76,22 +84,25 @@ import GHC.Generics (Generic)
 -- Each map uses global identities as keys.
 -- Map operations can share unchanged subtrees with the checker state.
 -- The list views below use key order.
+--
+-- The maps are lazy fields, because an interface can come from a file. The
+-- decoder makes a map when a consumer first reads it.
 data TcInterface = TcInterface
-  { tcInterfaceTermMap :: !(Map.Map Entity TypeScheme),
-    tcInterfaceTyConMap :: !(Map.Map GlobalName TyConInfo),
-    tcInterfaceDataTypeMap :: !(Map.Map GlobalName DataTypeInfo),
-    tcInterfaceClassMap :: !(Map.Map GlobalName ClassInfo),
-    tcInterfaceInstanceMap :: !(Map.Map InstanceKey InstanceInfo),
-    tcInterfaceDataFamilyInstanceMap :: !(Map.Map TcAxiomKey DataFamilyInstanceInfo),
-    tcInterfaceTypeFamilyInstanceMap :: !(Map.Map TcAxiomKey TypeFamilyInstanceInfo),
-    tcInterfacePatSynMap :: !(Map.Map Entity PatSynInfo),
+  { tcInterfaceTermMap :: Map.Map Entity TypeScheme,
+    tcInterfaceTyConMap :: Map.Map GlobalName TyConInfo,
+    tcInterfaceDataTypeMap :: Map.Map GlobalName DataTypeInfo,
+    tcInterfaceClassMap :: Map.Map GlobalName ClassInfo,
+    tcInterfaceInstanceMap :: Map.Map InstanceKey InstanceInfo,
+    tcInterfaceDataFamilyInstanceMap :: Map.Map TcAxiomKey DataFamilyInstanceInfo,
+    tcInterfaceTypeFamilyInstanceMap :: Map.Map TcAxiomKey TypeFamilyInstanceInfo,
+    tcInterfacePatSynMap :: Map.Map Entity PatSynInfo,
     -- | The checked calling convention of each foreign import.
-    tcInterfaceForeignImportMap :: !(Map.Map Entity TcForeignImportInfo),
+    tcInterfaceForeignImportMap :: Map.Map Entity TcForeignImportInfo,
     -- | The required type arguments of each function that has some.
-    tcInterfaceRequiredArgumentMap :: !(Map.Map Entity [RequiredTypeArgument]),
+    tcInterfaceRequiredArgumentMap :: Map.Map Entity [RequiredTypeArgument],
     -- | The @COMPLETE@ pragmas. As in GHC, a pragma applies in each module
     -- that can see its module, as an instance does.
-    tcInterfaceCompleteSets :: !(Set.Set CompleteSet),
+    tcInterfaceCompleteSets :: Set.Set CompleteSet,
     -- | A number above each unique in the facts. Each type checker run
     -- starts its unique supply at 0, so two runs can give one unique to two
     -- variables. A run that imports these facts starts its supply here, so
@@ -101,9 +112,6 @@ data TcInterface = TcInterface
   deriving (Eq, Show, Read, Generic)
 
 instance NFData TcInterface
-
--- | The identity of an instance: its dictionary origin and name.
-type InstanceKey = ((Text, Text), Text)
 
 tcInterfaceTerms :: TcInterface -> [(Entity, TypeScheme)]
 tcInterfaceTerms = Map.toList . tcInterfaceTermMap
@@ -174,6 +182,22 @@ emptyTcInterface =
       tcInterfaceUniqueBound = 0
     }
 
+-- | The same interface, with each map in weak head normal form.
+evaluateTcInterfaceMaps :: TcInterface -> TcInterface
+evaluateTcInterfaceMaps interface =
+  tcInterfaceTermMap interface `seq`
+    tcInterfaceTyConMap interface `seq`
+      tcInterfaceDataTypeMap interface `seq`
+        tcInterfaceClassMap interface `seq`
+          tcInterfaceInstanceMap interface `seq`
+            tcInterfaceDataFamilyInstanceMap interface `seq`
+              tcInterfaceTypeFamilyInstanceMap interface `seq`
+                tcInterfacePatSynMap interface `seq`
+                  tcInterfaceForeignImportMap interface `seq`
+                    tcInterfaceRequiredArgumentMap interface `seq`
+                      tcInterfaceCompleteSets interface `seq`
+                        interface
+
 -- | The policy for facts with the same identity.
 --
 -- 'CheckMergedFacts' compares facts with the same identity on both sides.
@@ -241,6 +265,62 @@ tcInterfaceWithoutInstanceFacts interface =
       tcInterfaceTypeFamilyInstanceMap = Map.empty,
       tcInterfaceCompleteSets = Set.empty
     }
+
+-- | An interface with instance facts, and the tables that an instance
+-- search reads from them. The tables are lazy.
+--
+-- 'mergeInstanceFacts' merges the tables of its arguments. The module
+-- groups of a package see almost the same instances, and a new table for
+-- each group costs time in proportion to all the instances below it.
+data InstanceFacts = InstanceFacts
+  { instanceFactsInterface :: !TcInterface,
+    instanceFactsIndex :: InstanceIndex,
+    -- | The instances by the package that declares them.
+    instanceFactsPackages :: Map.Map Text (Map.Map InstanceKey InstanceInfo),
+    -- | The type family equations, by the family.
+    instanceFactsEquations :: Map.Map TyCon (Map.Map TcAxiomKey TypeFamilyInstanceInfo)
+  }
+  deriving (Show)
+
+-- | The tables of the instances of an interface.
+instanceFacts :: TcInterface -> InstanceFacts
+instanceFacts interface =
+  InstanceFacts
+    { instanceFactsInterface = interface,
+      instanceFactsIndex = instanceIndexFromMap (tcInterfaceInstanceMap interface),
+      instanceFactsPackages = LazyMap.fromDistinctAscList (byPackage (tcInterfaceInstanceMap interface)),
+      instanceFactsEquations = familyEquations (tcInterfaceTypeFamilyInstanceMap interface)
+    }
+  where
+    -- The key of an instance starts with its package.
+    byPackage instances =
+      case Map.lookupMin instances of
+        Nothing -> []
+        Just (((package, _), _), _) ->
+          let (own, rest) = Map.spanAntitone ((== package) . fst . fst) instances
+           in (package, own) : byPackage rest
+
+-- | Merge facts that agree on each shared identity. Put the facts with the
+-- most instances first.
+mergeInstanceFacts :: [InstanceFacts] -> InstanceFacts
+mergeInstanceFacts facts =
+  case facts of
+    [] -> instanceFacts emptyTcInterface
+    first : rest -> List.foldl' merge first rest
+  where
+    merge left right =
+      InstanceFacts
+        { instanceFactsInterface = mergeTcInterface TrustMergedFacts (instanceFactsInterface left) (instanceFactsInterface right),
+          instanceFactsIndex =
+            if instanceIndexNull (instanceFactsIndex right)
+              then instanceFactsIndex left
+              else mergeInstanceIndex (instanceFactsIndex left) (instanceFactsIndex right),
+          instanceFactsPackages = LazyMap.unionWith Map.union (instanceFactsPackages left) (instanceFactsPackages right),
+          instanceFactsEquations =
+            if Map.null (instanceFactsEquations right)
+              then instanceFactsEquations left
+              else LazyMap.unionWith Map.union (instanceFactsEquations left) (instanceFactsEquations right)
+        }
 
 -- | Split the interface of a unit by the module that declares each fact.
 --
@@ -330,32 +410,43 @@ type ModuleOrigin = (Text, PackageId)
 -- registered for a type constructor of a different module.
 data FactEnv = FactEnv
   { factEnvModules :: !(Map.Map ModuleOrigin TcInterface),
-    factEnvExtra :: !TcInterface,
+    -- | The extra interface, with the tables of its instances.
+    factEnvInstances :: !InstanceFacts,
     -- | A number above each unique in the facts.
     factEnvUniqueBound :: !Int
   }
   deriving (Show)
 
 -- | An environment of the given facts.
-mkFactEnv :: Map.Map ModuleOrigin TcInterface -> TcInterface -> Int -> FactEnv
+mkFactEnv :: Map.Map ModuleOrigin TcInterface -> InstanceFacts -> Int -> FactEnv
 mkFactEnv modules extra bound =
   FactEnv
     { factEnvModules = modules,
-      factEnvExtra = extra,
+      factEnvInstances = extra,
       factEnvUniqueBound = bound
     }
 
+-- | The extra interface of an environment.
+factEnvExtra :: FactEnv -> TcInterface
+factEnvExtra = instanceFactsInterface . factEnvInstances
+
 emptyFactEnv :: FactEnv
-emptyFactEnv = mkFactEnv Map.empty emptyTcInterface 0
+emptyFactEnv = factEnvFromInterface emptyTcInterface
 
 -- | The facts of one merged interface. Each lookup reads that interface.
 factEnvFromInterface :: TcInterface -> FactEnv
-factEnvFromInterface interface = mkFactEnv Map.empty interface (tcInterfaceUniqueBound interface)
+factEnvFromInterface interface = mkFactEnv Map.empty (instanceFacts interface) (tcInterfaceUniqueBound interface)
 
 -- | The facts of the given modules, and the extra facts.
 factEnvFromModules :: Map.Map ModuleOrigin TcInterface -> TcInterface -> FactEnv
 factEnvFromModules modules extra =
-  mkFactEnv modules extra (Map.foldl' (\bound interface -> max bound (tcInterfaceUniqueBound interface)) (tcInterfaceUniqueBound extra) modules)
+  factEnvFromModulesBounded (Map.foldl' (\bound interface -> max bound (tcInterfaceUniqueBound interface)) 0 modules) modules (instanceFacts extra)
+
+-- | The facts of the given modules, and the extra facts. The first argument
+-- is a number above each unique in the facts of the modules.
+factEnvFromModulesBounded :: Int -> Map.Map ModuleOrigin TcInterface -> InstanceFacts -> FactEnv
+factEnvFromModulesBounded bound modules extra =
+  mkFactEnv modules extra (max bound (tcInterfaceUniqueBound (instanceFactsInterface extra)))
 
 -- | Add the facts of boot files to an environment. Each interface has the
 -- facts that the boot file of one module declares. The facts of a module
@@ -369,7 +460,7 @@ factEnvWithBoots boots env
   | otherwise =
       mkFactEnv
         (Map.union (factEnvModules env) added)
-        (mergeTcInterfaces TrustMergedFacts (factEnvExtra env : map tcInterfaceInstanceFacts (Map.elems added)))
+        (mergeInstanceFacts (factEnvInstances env : map (instanceFacts . tcInterfaceInstanceFacts) (Map.elems added)))
         (Map.foldl' (\bound interface -> max bound (tcInterfaceUniqueBound interface)) (factEnvUniqueBound env) added)
   where
     added = Map.difference boots (factEnvModules env)
@@ -460,20 +551,16 @@ factEnvKindPolymorphicTyCon key env
       Just info
   | otherwise = Nothing
 
--- | The number of instances in the facts.
-factEnvInstanceCount :: FactEnv -> Int
-factEnvInstanceCount = Map.size . tcInterfaceInstanceMap . factEnvExtra
-
 -- | The instances in the facts that the given module declares, in the
 -- order of 'tcInterfaceInstances'. The key of an instance starts with its
--- module, thus the instances of one module are next to each other.
+-- module, thus the instances of one module are next to each other. The
+-- function reads only the instances of the package of the module.
 factEnvInstancesOfModule :: (Text, Text) -> FactEnv -> [InstanceInfo]
-factEnvInstancesOfModule origin =
-  Map.elems
-    . Map.takeWhileAntitone ((== origin) . fst)
-    . Map.dropWhileAntitone ((< origin) . fst)
-    . tcInterfaceInstanceMap
-    . factEnvExtra
+factEnvInstancesOfModule origin@(package, _) =
+  maybe [] (Map.elems . Map.takeWhileAntitone ((== origin) . fst) . Map.dropWhileAntitone ((< origin) . fst))
+    . Map.lookup package
+    . instanceFactsPackages
+    . factEnvInstances
 
 factEnvDataType :: GlobalName -> FactEnv -> Maybe DataTypeInfo
 factEnvDataType key = lookupFact tcInterfaceDataTypeMap (Just (globalNameOrigin key)) key

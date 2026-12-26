@@ -27,8 +27,12 @@ newMemo = do
 
 -- The owner masks from the claim of its slot to the put, so a slot that
 -- is in the table always gets a result.
+--
+-- The evaluation of a key can ask a memo table for a value. Thus evaluate it
+-- before the transaction, because a transaction cannot start in a different
+-- transaction.
 memoize :: (Ord key) => TVar (Map key (TMVar (MemoResult value))) -> key -> IO value -> IO value
-memoize table key action =
+memoize table !key action =
   join $ mask $ \restore -> do
     (slot, owner) <- atomically $ do
       entries <- readTVar table
