@@ -82,12 +82,12 @@ peekCharBuf raw index =
 -- | Read the character at an element index of a raw character buffer.
 -- Return the character and the next index.
 readCharBuf :: RawCharBuffer -> Int -> IO (Char, Int)
-readCharBuf raw index = withForeignPtr raw (`readCharBufPtr` index)
+readCharBuf raw index = unsafeWithForeignPtr raw (`readCharBufPtr` index)
 
 -- | Write a character at an element index of a raw character buffer.
 -- Return the next index.
 writeCharBuf :: RawCharBuffer -> Int -> Char -> IO Int
-writeCharBuf raw index character = withForeignPtr raw (\pointer -> writeCharBufPtr pointer index character)
+writeCharBuf raw index character = unsafeWithForeignPtr raw (\pointer -> writeCharBufPtr pointer index character)
 
 -- | Read the character at an element index from a pointer.
 -- Return the character and the next index.
