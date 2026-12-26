@@ -5636,9 +5636,10 @@ static void aihc_cycle_finish(AihcCapability *capability) {
   aihc_gen2_end_reuse(capability->machine);
   capability->machine->gen2_cycle_active = 0;
   capability->machine->gen2.bytes = capability->machine->gen2_marked_bytes;
-  capability->machine->gen2_kept_bytes = capability->machine->gen2.bytes;
+  capability->machine->gen2_kept_bytes = aihc_gen2_bytes(capability);
   if (capability->machine->gen2_cycle_full) {
-    capability->machine->gen2_exact_bytes = capability->machine->gen2.bytes;
+    capability->machine->gen2_exact_bytes =
+        capability->machine->gen2_kept_bytes;
   }
   capability->machine->gc_marked_bytes +=
       capability->machine->gen2_marked_bytes;

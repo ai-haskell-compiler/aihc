@@ -543,6 +543,7 @@ writes no file. An empty value counts as an unset variable.
 - `gc_count` is the number of collections.
 - `gc_time_ns` is the monotonic time the collections took, in nanoseconds.
 - `gc_max_pause_ns` is the monotonic time of the longest collection, in nanoseconds.
+  It does not include the stop after a concurrent local collection, which starts a gen2 cycle or marks a slice.
 - `live_bytes` is the occupied count (see `peak_heap_bytes`) directly
   after the last collection. It counts the objects of the old generations
   and the pinned blocks. Before the next gen2 cycle ends, it also counts

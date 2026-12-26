@@ -368,8 +368,10 @@ A minor collection costs the sum of these terms:
 | Mark slice | The slice cap |
 
 No term depends on the live data in gen2, on the depth of a stack, or on the
-size of a large object. Two full collections are the exceptions: the
-degradation mode, and the exact collection of an inflated gen2.
+size of a large object. Three steps are the exceptions. Two
+of them are full collections: the degradation mode, and the exact collection of
+an inflated gen2. The third step is the sweep of a sparse gen2 before a cycle,
+which visits each unswept segment.
 
 A stack growth charges each new young chunk to the nursery, as a large object
 does. The charge lowers the heap limit, and the push loads the heap limit
