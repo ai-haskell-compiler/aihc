@@ -671,9 +671,8 @@ hasStrictLiftedField :: TypeEnv -> Name -> [Type] -> Bool
 hasStrictLiftedField env con fields =
   or
     [ isLiftedType env field
-    | position <- strict,
-      (index, field) <- zip [0 ..] fields,
-      index == position
+    | (position, field) <- zip [0 ..] fields,
+      position `elem` strict
     ]
   where
     strict = Map.findWithDefault [] con (teConStrictFields env)
