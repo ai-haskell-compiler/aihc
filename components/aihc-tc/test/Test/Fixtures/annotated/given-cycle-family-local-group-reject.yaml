@@ -1,0 +1,17 @@
+extensions: [GADTs, PolyKinds, DataKinds, TypeFamilies, FlexibleContexts, FlexibleInstances, UndecidableInstances, StarIsType, AllowAmbiguousTypes]
+modules:
+- |
+  {-# LANGUAGE GADTs, NoMonoLocalBinds, TypeFamilies, FlexibleInstances, FlexibleContexts, UndecidableInstances #-}
+  module Test where
+  data P a = P
+  data Result = General | Special
+  type family F a
+  class C a where
+    c :: P a -> Result
+  instance C a => C [a] where
+    c _ = Special
+  f :: (F a ~ [F a]) => P a -> P (F a) -> Result
+  f _ p = let { g _ = c p } in g General
+typechecks: [false]
+status: pass
+reason: The wanted C (F a) becomes C [F a] and then C (F a) again. The type checker must reject it and must not build a dictionary that contains itself. The local group has no signature.

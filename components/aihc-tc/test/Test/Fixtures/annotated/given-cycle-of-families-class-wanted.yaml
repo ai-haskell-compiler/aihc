@@ -1,0 +1,20 @@
+extensions: [GADTs, DataKinds, KindSignatures, PolyKinds, TypeFamilies, FlexibleContexts, StarIsType, AllowAmbiguousTypes]
+modules:
+- |
+  module Test where
+  data Eql a b where
+    Refl :: Eql a a
+  data P a b = P
+  data B a = B
+  data L a = L
+  data Int = Int
+  type family F a
+  type family G a
+  class C a where
+    c :: a -> Int
+  instance C (L a) where
+    c _ = Int
+  f :: P x x -> Eql x (P (F b) (G b)) -> Eql y x -> Eql y (P (L (G b)) (B (F b))) -> F b -> Int
+  f _ Refl Refl Refl v = c v
+status: pass
+reason: The givens give the cycle F b ~ L (G b) and G b ~ B (F b). The class wanted C (F b) becomes C (L (G b)) and finds the instance, as in GHC. Without AllowAmbiguousTypes, GHC rejects the type of f, because the signature does not fix b.

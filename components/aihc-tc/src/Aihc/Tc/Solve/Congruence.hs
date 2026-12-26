@@ -5,9 +5,13 @@ module Aihc.Tc.Solve.Congruence
     givenEqualities,
     allGivenEqualities,
     applyGivenSubst,
+    applicationPrefix,
     rewriteApplicationPrefix,
     rewriteTyConArguments,
-    stuckGivenConstraints,
+    rewriteCarriedKinds,
+    rewrittenKindArguments,
+    kindArgumentProofs,
+    proveKindWithRules,
     KindContext,
     currentKindContext,
     plainSuperClasses,
@@ -16,22 +20,23 @@ where
 
 import Aihc.Tc.Env (ClassInfo (..), TyConFlavor (..), TyConInfo (..), classFieldTypes, superClassPred)
 import Aihc.Tc.Evidence
-import Aihc.Tc.Kind (givenKindEqualities, predicateKindsMentionMeta, rewriteGivenKind, tcTypeKind, typeVariableUniques)
+import Aihc.Tc.Kind (givenKindEqualities, predicateKindsMentionMeta, rewriteGivenKind, typeVariableUniques)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, isApplicationSplit)
+import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, isApplicationSplit, projectApplication)
 import Aihc.Tc.Solve.Family (isTypeFamilyApplication, isTypeFamilyTyCon, reduceTypeFamilies)
 import Aihc.Tc.Solve.KindMatch (matchInstanceKinds)
 import Aihc.Tc.Solve.ProofGraph
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkType)
-import Control.Applicative ((<|>))
-import Control.Monad (filterM, unless, when, zipWithM)
+import Control.Applicative (Alternative (..))
+import Control.Monad (MonadPlus, filterM, guard, mapAndUnzipM, unless, when, zipWithM)
+import Data.Functor.Identity (Identity (..))
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isNothing, listToMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
 import Data.Ord (comparing)
 import Data.Set qualified as Set
 
@@ -477,45 +482,23 @@ proveFromEqualitiesDirect written left right
       -- application, as 'isApplicationSplit' tells.
       (TcTyCon {}, TcTyCon {}) -> do
         split <- isApplicationSplit a b
-        if split then projectApplication a b else project a b
+        if split then projectSplit a b else project a b
       (TcFunTy {}, TcFunTy {}) -> project a b
-      (TcAppTy {}, TcAppTy {}) -> projectApplication a b
-      (TcAppTy {}, TcFunTy {}) -> projectApplication a b
-      (TcFunTy {}, TcAppTy {}) -> projectApplication a b
-      (TcAppTy {}, TcTyCon {}) -> projectApplication a b
-      (TcTyCon {}, TcAppTy {}) -> projectApplication a b
+      (TcAppTy {}, TcAppTy {}) -> projectSplit a b
+      (TcAppTy {}, TcFunTy {}) -> projectSplit a b
+      (TcFunTy {}, TcAppTy {}) -> projectSplit a b
+      (TcAppTy {}, TcTyCon {}) -> projectSplit a b
+      (TcTyCon {}, TcAppTy {}) -> projectSplit a b
       _ -> pure []
     project a b = do
       children <- decomposeNominalEquality a b
       pure [(a, b, NthCo index, x, y) | pairs <- maybe [] pure children, (index, (x, y)) <- zip [0 ..] (reverse pairs)]
-    -- A given @f a ~ T b c@ from a GADT match proves @f ~ T b@ and
-    -- @a ~ c@. A family application does not split. The arguments can have
-    -- different kinds, as @a :: k@ and @c :: Type@. The split then also
-    -- proves @k ~ Type@.
-    projectApplication a b = do
+    -- A family application does not split.
+    projectSplit a b = do
       children <- decomposeNominalEquality a b
       case children of
-        Just [(leftFunction, rightFunction), (leftArgument, rightArgument)] -> do
-          leftKind <- tcTypeKind leftArgument >>= zonkType
-          rightKind <- tcTypeKind rightArgument >>= zonkType
-          leftTakes <- takesKind leftFunction leftKind
-          rightTakes <- takesKind rightFunction rightKind
-          let sameKind = sameType leftKind rightKind
-          pure
-            ( [(a, b, LeftCo, leftFunction, rightFunction) | sameKind || (leftTakes && rightTakes)]
-                <> [(a, b, RightCo, leftArgument, rightArgument)]
-                <> [(a, b, KindCo . RightCo, leftKind, rightKind) | not sameKind, leftTakes, rightTakes]
-            )
+        Just [functions, arguments] -> map (\(x, y, project') -> (a, b, project', x, y)) <$> projectApplication sameType functions arguments
         _ -> pure []
-    -- The graph has types that are equal only up to their kinds. With the
-    -- given @t ~ '[] \@a@, it has @Sing \@[b] t@ for the type @Sing \@[b]
-    -- ('[] \@b)@. The kind of @t@ is @[a]@, thus the application is
-    -- ill-kinded, and it proves nothing about @a@ and @b@.
-    takesKind function argumentKind = do
-      functionKind <- tcTypeKind function >>= zonkType
-      pure $ case functionKind of
-        TcFunTy domain _ -> sameType domain argumentKind
-        _ -> False
     addGiven graph (a, b, proof) = addProof a b proof graph
 
 -- | The meta variables of a type at rigid positions. A position is rigid
@@ -587,32 +570,38 @@ typeMentionsMetaUnique unique = go
 -- An application that keeps its kind arguments gets the kind arguments
 -- that the rewritten arguments give. A kind argument that the arguments
 -- do not give, as a kind that only the result kind has, stays.
-rewriteTyConArguments :: KindContext -> [(TcType, TcType, Coercion)] -> TyCon -> [TcType] -> [TcType] -> [TcType] -> [Coercion] -> (TcType, Coercion)
-rewriteTyConArguments context rules constructor kindArguments arguments rewritten proofs
+--
+-- The caller gives the prover of two kinds. The rewrite fails if the prover
+-- does not prove two kind arguments equal.
+rewriteTyConArguments :: (MonadPlus f) => KindContext -> (TcType -> TcType -> f Coercion) -> TyCon -> [TcType] -> [TcType] -> [TcType] -> [Coercion] -> f (TcType, Coercion)
+rewriteTyConArguments context proveKind constructor kindArguments arguments rewritten proofs
   | tyConKeepsKindArguments constructor && not (null kindArguments) =
-      case kindArgumentProofs context proveKind constructor arguments rewritten of
-        _
-          -- The left side of each proof is the kind argument that the
-          -- application carries. The arguments before the rewrite do not
-          -- always give it. In @HeadLoT \@k \@Type ts@, the given @LoT k' ~
-          -- LoT (k -> Type)@ can relate the kind of the tail @ts :: LoT
-          -- k'@ to the kind that @HeadLoT@ needs.
-          | rewrittenKinds <- rewrittenKindArguments context constructor kindArguments rewritten,
-            Just kindProofs <- zipWithM proveKind kindArguments rewrittenKinds ->
-              (TcTyConApp constructor rewrittenKinds rewritten, tyConAppCongruence constructor arguments proofs kindProofs)
-        Just kindProofs@(_ : _)
-          | length kindProofs == length kindArguments ->
-              (TcTyConApp constructor (rewrittenKindArguments context constructor kindArguments rewritten) rewritten, tyConAppCongruence constructor arguments proofs (zipWith carriedProof kindArguments kindProofs))
-        _ -> (TcTyConApp constructor kindArguments rewritten, tyConAppCongruence constructor arguments proofs (map Refl kindArguments))
+      carriedKinds <|> argumentKinds
   | otherwise =
-      case kindArgumentProofs context proveKind constructor arguments rewritten of
-        Just [] -> (TcTyConApp constructor kindArguments rewritten, TyConAppCo constructor arguments proofs (map Refl kindArguments))
-        Just kindProofs -> (TcTyConApp constructor [] rewritten, TyConAppCo constructor arguments proofs kindProofs)
-        -- The rules can lack the kind equality, as a rewrite of a
-        -- dictionary with the family rules alone. The rewrite then keeps
-        -- reflexive kind proofs, as before the kind arguments had proofs.
-        Nothing -> (TcTyConApp constructor kindArguments rewritten, TyConAppCo constructor arguments proofs (map Refl kindArguments))
+      bareKinds
   where
+    rewrittenKinds = rewrittenKindArguments context constructor kindArguments rewritten
+    -- The left side of each proof is the kind argument that the
+    -- application carries. The arguments before the rewrite do not always
+    -- give it. In @HeadLoT \@k \@Type ts@, the given @LoT k' ~ LoT (k ->
+    -- Type)@ can relate the kind of the tail @ts :: LoT k'@ to the kind
+    -- that @HeadLoT@ needs.
+    carriedKinds = do
+      kindProofs <- zipWithM proveKind kindArguments rewrittenKinds
+      pure (TcTyConApp constructor rewrittenKinds rewritten, tyConAppCongruence constructor arguments proofs kindProofs)
+    argumentKinds = do
+      kindProofs <- kindArgumentProofs context proveKind constructor arguments rewritten
+      if null kindProofs
+        then pure (keepKindArguments constructor kindArguments arguments rewritten proofs)
+        else do
+          guard (length kindProofs == length kindArguments)
+          pure (TcTyConApp constructor rewrittenKinds rewritten, tyConAppCongruence constructor arguments proofs (zipWith carriedProof kindArguments kindProofs))
+    bareKinds = do
+      kindProofs <- kindArgumentProofs context proveKind constructor arguments rewritten
+      pure $
+        if null kindProofs
+          then keepKindArguments constructor kindArguments arguments rewritten proofs
+          else (TcTyConApp constructor [] rewritten, TyConAppCo constructor arguments proofs kindProofs)
     -- A reflexive kind proof keeps the kind that the application carries.
     -- A kind argument that no side determines gets the proof 'Refl' of the
     -- scheme binder, and 'rewrittenKindArguments' keeps the carried kind.
@@ -620,6 +609,46 @@ rewriteTyConArguments context rules constructor kindArguments arguments rewritte
       case proof of
         Refl {} -> Refl carried
         _ -> proof
+
+-- | The rewritten application with the kind arguments that it had, and
+-- with reflexive proofs for them. 'reduceRewrittenWith' also uses it if a
+-- kind proof is missing. Its rules can lack the kind equality, as a rewrite
+-- of a dictionary with the family rules alone.
+keepKindArguments :: TyCon -> [TcType] -> [TcType] -> [TcType] -> [Coercion] -> (TcType, Coercion)
+keepKindArguments constructor kindArguments arguments rewritten proofs =
+  (TcTyConApp constructor kindArguments rewritten, tyConAppCongruence constructor arguments proofs (map Refl kindArguments))
+
+-- | Rewrite the kind arguments that an application carries. The arguments
+-- are the rewrite, the application and the proof of the rewrites before.
+--
+-- A family equation and an instance head also compare these kind arguments.
+-- The visible arguments do not always give them. The promoted @'IZ \@a
+-- \@as@ of @IZ :: Index (a ': as) a@ has no visible argument. The kind of
+-- a variable can also give a kind argument, as the @as@ of @'IS \@b \@as
+-- i@ for @i :: Index as a@. No rule rewrites the kind of a variable.
+rewriteCarriedKinds :: (Applicative f) => (TcType -> f (TcType, Coercion)) -> (TcType, Coercion) -> f (TcType, Coercion)
+rewriteCarriedKinds rewrite (current, before) =
+  case current of
+    TcTyConApp constructor kindArguments@(_ : _) arguments
+      | tyConKeepsKindArguments constructor ->
+          withKinds constructor kindArguments arguments <$> mapAndUnzipM rewrite kindArguments
+    _ -> pure (current, before)
+  where
+    withKinds constructor kindArguments arguments (rewritten, proofs)
+      | and (zipWith sameType rewritten kindArguments) = (current, before)
+      | otherwise =
+          ( TcTyConApp constructor rewritten arguments,
+            before `andThen` tyConAppCongruence constructor arguments (map Refl arguments) proofs
+          )
+    andThen first second =
+      case first of
+        Refl _ -> second
+        _ -> Trans first second
+
+-- | A proof that two kinds are equal, from the rules and their parts.
+proveKindWithRules :: KindContext -> [(TcType, TcType, Coercion)] -> TcType -> TcType -> Maybe Coercion
+proveKindWithRules context rules = proveKind
+  where
     proveKind left right
       | sameType left right = Just (Refl left)
       | otherwise = provenKind left right <|> congruentKind left right
@@ -630,6 +659,12 @@ rewriteTyConArguments context rules constructor kindArguments arguments rewritte
       case (left, right) of
         (TcFunTy leftArgument leftResult, TcFunTy rightArgument rightResult) ->
           FunCo <$> proveKind leftArgument rightArgument <*> proveKind leftResult rightResult
+        (TcTyCon leftCon leftArgs, TcTyCon rightCon rightArgs)
+          | leftCon == rightCon,
+            length leftArgs == length rightArgs ->
+              tyConAppCongruence leftCon leftArgs
+                <$> zipWithM proveKind leftArgs rightArgs
+                <*> kindArgumentProofs context proveKind leftCon leftArgs rightArgs
         _ -> Nothing
     provenKind left right =
       listToMaybe [proof | (a, b, proof) <- concatMap kindParts both, sameType a left, sameType b right]
@@ -931,10 +966,13 @@ reduceRewrittenWith context equalities representatives = do
                  in (List.foldl' mkAppTy to' extra', List.foldl' AppCo proof' extraProofs)
           TcTyConApp constructor kindArguments arguments ->
             let (rewritten, proofs) = unzip (map (rewrite rule) arguments)
-             in rewriteCarriedKinds rule $
+             in runIdentity . rewriteCarriedKinds (Identity . rewrite rule) $
                   if and (zipWith sameType rewritten arguments)
                     then (current, Refl current)
-                    else rewriteTyConArguments context rules constructor kindArguments arguments rewritten proofs
+                    else
+                      fromMaybe
+                        (keepKindArguments constructor kindArguments arguments rewritten proofs)
+                        (rewriteTyConArguments context (proveKindWithRules context rules) constructor kindArguments arguments rewritten proofs)
           TcFunTy argument result ->
             let (argument', argumentProof) = rewrite rule argument
                 (result', resultProof) = rewrite rule result
@@ -948,26 +986,6 @@ reduceRewrittenWith context equalities representatives = do
                   then (current, Refl current)
                   else (mkAppTy function' argument', AppCo functionProof argumentProof)
           _ -> (current, Refl current)
-    -- A family equation also compares the kind arguments that an
-    -- application carries, thus the rule rewrites them too. The visible
-    -- arguments do not always give them. The promoted @'IZ \@a \@as@ of
-    -- @IZ :: Index (a ': as) a@ has no visible argument. The kind of a
-    -- variable can also give a kind argument, as the @as@ of @'IS \@b \@as
-    -- i@ for @i :: Index as a@. No rule rewrites the kind of a variable.
-    rewriteCarriedKinds rule (current, before) =
-      case current of
-        TcTyConApp constructor kindArguments@(_ : _) arguments
-          | tyConKeepsKindArguments constructor,
-            (rewritten, proofs) <- unzip (map (rewrite rule) kindArguments),
-            not (and (zipWith sameType rewritten kindArguments)) ->
-              ( TcTyConApp constructor rewritten arguments,
-                before `andThen` tyConAppCongruence constructor arguments (map Refl arguments) proofs
-              )
-        _ -> (current, before)
-    andThen before after =
-      case before of
-        Refl _ -> after
-        _ -> Trans before after
 
 -- | Whether the head of a type, under its applications, is a type family.
 familyHead :: (TyCon -> Bool) -> TcType -> Bool
@@ -1023,7 +1041,7 @@ occursApplied needle = go
     go ty = case ty of
       TcAppTy function argument -> sameType needle function || go function || go argument
       TcTyConApp constructor kindArguments arguments ->
-        any (\count -> sameType needle (TcTyConApp constructor kindArguments (take count arguments))) [0 .. length arguments - 1]
+        isJust (applicationPrefix needle constructor kindArguments arguments)
           || any go arguments
       TcFunTy argument result -> go argument || go result
       TcForAllTy _ body -> go body
@@ -1034,29 +1052,43 @@ occursApplied needle = go
 -- family @V@ has arity one, and @V t Int@ is the application of @V t@ to
 -- @Int@. Thus the given @V t ~ P@ rewrites @V t Int@ to @P Int@. The
 -- result gives the right side of the rule, its proof, and the arguments
--- after the prefix.
+-- after the prefix. The rule with the shortest prefix comes first.
 rewriteApplicationPrefix :: [(TcType, TcType, Coercion)] -> TyCon -> [TcType] -> [TcType] -> Maybe (TcType, Coercion, [TcType])
 rewriteApplicationPrefix rules constructor kindArguments arguments =
-  case matches of
-    match : _ -> Just match
+  case List.sortOn fst matches of
+    (count, (to, proof)) : _ -> Just (to, proof, drop count arguments)
     [] -> Nothing
   where
     matches =
-      [ (to, proof, drop count arguments)
-      | count <- [0 .. length arguments - 1],
-        let prefix = TcTyConApp constructor kindArguments (take count arguments),
-        (from, to, proof) <- rules,
-        sameType from prefix,
-        sameHeadKinds from prefix
+      [ (count, (to, proof))
+      | (from, to, proof) <- rules,
+        Just count <- [applicationPrefix from constructor kindArguments arguments]
       ]
-    -- 'sameType' takes a bare constructor at each kind. A rule for
-    -- @ApplyTyCon \@k \@Type \@Type@ must not rewrite @ApplyTyCon \@k
-    -- \@Type \@r f@, so the kind arguments agree when both have them.
-    sameHeadKinds from prefix =
-      case (from, prefix) of
-        (TcTyConApp _ fromKinds _, TcTyConApp _ prefixKinds _) ->
-          all (uncurry sameType) (pairedKindArguments fromKinds prefixKinds)
-        _ -> True
+
+-- | The number of arguments in the proper prefix of an application that is
+-- equal to a type. A family without parameters, as @type family F :: Type
+-- -> Type@, is a prefix of @F Int@ with no arguments.
+--
+-- This is the only test for such an occurrence. The rewrite and the search
+-- for the left side of a rule must agree. If not, a set of rules looks
+-- complete, but a rule still rewrites the left side of another one.
+applicationPrefix :: TcType -> TyCon -> [TcType] -> [TcType] -> Maybe Int
+applicationPrefix from constructor kindArguments arguments =
+  case from of
+    TcTyConApp fromConstructor fromKinds fromArguments
+      | let count = length fromArguments,
+        fromConstructor == constructor,
+        count < length arguments,
+        TcTyConApp _ prefixKinds _ <- prefix count,
+        sameType from (prefix count),
+        -- 'sameType' takes a bare constructor at each kind. A rule for
+        -- @ApplyTyCon \@k \@Type \@Type@ must not rewrite @ApplyTyCon \@k
+        -- \@Type \@r f@, so the kind arguments agree when both have them.
+        all (uncurry sameType) (pairedKindArguments fromKinds prefixKinds) ->
+          Just count
+    _ -> Nothing
+  where
+    prefix count = TcTyConApp constructor kindArguments (take count arguments)
 
 -- | The largest number of expansions of the congruence graph with family
 -- reductions for one wanted. See 'proveFromEqualitiesDirect'.
@@ -1616,13 +1648,13 @@ congruence context prove left right =
 -- @m ~ 'MN@. The proof of @C \@t m ~ C \@'KN 'MN@ then needs @t ~ 'KN@,
 -- which the projection of the first given gives. A reflexive kind proof
 -- would give an ill-kinded coercion.
-kindArgumentProofs :: KindContext -> (TcType -> TcType -> Maybe Coercion) -> TyCon -> [TcType] -> [TcType] -> Maybe [Coercion]
+kindArgumentProofs :: (Alternative f) => KindContext -> (TcType -> TcType -> f Coercion) -> TyCon -> [TcType] -> [TcType] -> f [Coercion]
 kindArgumentProofs (KindContext kinds kindEnv refineKind) prove tyCon leftArgs rightArgs =
   case (kindEnv (tyConKey tyCon), kindArguments leftArgs, kindArguments rightArgs) of
     (Just (ForAll quantified _ _), Right leftKinds, Right rightKinds)
       | any (differs leftKinds rightKinds) quantified ->
           traverse (proof leftKinds rightKinds) quantified
-    _ -> Just []
+    _ -> pure []
   where
     -- The arguments alone do not always determine a kind argument. In
     -- the partial application @M1 (K1 a)@, the kind of @K1 a@ contains
@@ -1641,11 +1673,11 @@ kindArgumentProofs (KindContext kinds kindEnv refineKind) prove tyCon leftArgs r
     proof leftKinds rightKinds tyVar =
       case (Map.lookup (tvUnique tyVar) leftKinds, Map.lookup (tvUnique tyVar) rightKinds) of
         (Just leftKind, Just rightKind)
-          | sameType leftKind rightKind -> Just (Refl leftKind)
-          | otherwise -> prove leftKind rightKind <|> givenKindProof refineKind leftKind rightKind
-        (Just leftKind, Nothing) -> Just (Refl leftKind)
-        (Nothing, Just rightKind) -> Just (Refl rightKind)
-        _ -> Just (Refl (TcTyVar tyVar))
+          | sameType leftKind rightKind -> pure (Refl leftKind)
+          | otherwise -> prove leftKind rightKind <|> maybe empty pure (givenKindProof refineKind leftKind rightKind)
+        (Just leftKind, Nothing) -> pure (Refl leftKind)
+        (Nothing, Just rightKind) -> pure (Refl rightKind)
+        _ -> pure (Refl (TcTyVar tyVar))
 
 -- | The kind arguments of an application whose arguments a rewrite
 -- changed. A kind argument that the new arguments give takes that kind.

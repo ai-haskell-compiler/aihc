@@ -3,6 +3,7 @@ module Aihc.Tc.Solve.Decompose
   ( decomposeNominalEquality,
     isApplicationSplit,
     projectNominalEquality,
+    projectApplication,
     predicateArgumentPairs,
   )
 where
@@ -162,23 +163,51 @@ splitKindApplication function application = do
 -- The projection numbers the arguments from the last one, as 'NthCo' does.
 -- A split of an application @f a ~ g b@ gives the function and the
 -- argument, not the constructor arguments. 'NthCo' numbers the arguments of
--- the outer constructor, so these parts use 'LeftCo' and 'RightCo'. The
--- function part is sound only when the two arguments have one kind.
-projectNominalEquality :: TcType -> TcType -> Coercion -> TcM (Maybe [(TcType, TcType, Coercion)])
-projectNominalEquality left right proof = do
+-- the outer constructor, so these parts come from 'projectApplication'.
+projectNominalEquality :: (TcType -> TcType -> Bool) -> TcType -> TcType -> Coercion -> TcM (Maybe [(TcType, TcType, Coercion)])
+projectNominalEquality equalKinds left right proof = do
   children <- decomposeNominalEquality left right
   split <- isApplicationSplit left right
   case children of
     Nothing -> pure Nothing
-    Just [(leftFunction, rightFunction), (leftArgument, rightArgument)]
-      | split -> do
-          leftKind <- tcTypeKind leftArgument >>= zonkType
-          rightKind <- tcTypeKind rightArgument >>= zonkType
-          pure . Just $
-            [(leftFunction, rightFunction, LeftCo proof) | sameType leftKind rightKind]
-              <> [(leftArgument, rightArgument, RightCo proof)]
+    Just [functions, arguments]
+      | split -> Just . map (\(childLeft, childRight, project) -> (childLeft, childRight, project proof)) <$> projectApplication equalKinds functions arguments
     Just pairs ->
       pure (Just [(childLeft, childRight, NthCo index proof) | (index, (childLeft, childRight)) <- zip [0 ..] (reverse pairs)])
+
+-- | The equalities that @f a ~ g b@ proves, each with the projection of its
+-- proof. The arguments are the pairs of the functions and of the arguments.
+--
+-- A given @f a ~ T b c@ from a GADT match proves @f ~ T b@ and @a ~ c@. The
+-- arguments can have different kinds, as @a :: k@ and @c :: Type@. The split
+-- then also proves @k ~ Type@.
+--
+-- The caller can have types that are equal only up to their kinds. With the
+-- given @t ~ '[] \@a@, it has @Sing \@[b] t@ for the type @Sing \@[b]
+-- ('[] \@b)@. The kind of @t@ is @[a]@, thus the application is ill-kinded,
+-- and it proves nothing about @a@ and @b@. The function part is then missing.
+--
+-- The first argument tells whether the givens make two kinds equal. With the
+-- given @k2 ~ k1@, the application @g a@ of @g :: k2 -> Type@ to @a :: k1@ is
+-- well-kinded.
+projectApplication :: (TcType -> TcType -> Bool) -> (TcType, TcType) -> (TcType, TcType) -> TcM [(TcType, TcType, Coercion -> Coercion)]
+projectApplication equalKinds (leftFunction, rightFunction) (leftArgument, rightArgument) = do
+  leftKind <- tcTypeKind leftArgument >>= zonkType
+  rightKind <- tcTypeKind rightArgument >>= zonkType
+  leftTakes <- takesKind leftFunction leftKind
+  rightTakes <- takesKind rightFunction rightKind
+  let sameKind = sameType leftKind rightKind
+  pure
+    ( [(leftFunction, rightFunction, LeftCo) | sameKind || (leftTakes && rightTakes)]
+        <> [(leftArgument, rightArgument, RightCo)]
+        <> [(leftKind, rightKind, KindCo . RightCo) | not sameKind, leftTakes, rightTakes]
+    )
+  where
+    takesKind function argumentKind = do
+      functionKind <- tcTypeKind function >>= zonkType
+      pure $ case functionKind of
+        TcFunTy domain _ -> sameType domain argumentKind || equalKinds domain argumentKind
+        _ -> False
 
 -- | The type equalities that make two predicates equal. A quantified
 -- predicate binds variables, so it must be the same predicate already.

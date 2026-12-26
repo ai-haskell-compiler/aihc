@@ -1,0 +1,26 @@
+extensions: [FlexibleContexts, FlexibleInstances, GADTs, KindSignatures, RankNTypes, ScopedTypeVariables, TypeFamilies, UndecidableInstances]
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, FlexibleInstances, GADTs, KindSignatures, RankNTypes, ScopedTypeVariables, TypeFamilies, UndecidableInstances #-}
+  module Test where
+  data P a = P
+  data Char = Char
+  data Result = General | Special
+  data Is a b where
+    Refl :: Is a a
+
+  class O a where
+    o :: P a -> Result
+  instance {-# OVERLAPPABLE #-} O a where
+    o _ = General
+  instance O Char where
+    o _ = Special
+  data Some where
+    Some :: P c -> c -> Some
+  equal :: Is a b
+  equal = equal
+  f :: forall s. s -> Some -> Result
+  f _ (Some (p :: P c) _) = (\(r :: Is c b) (t :: Is s b) -> case r of { Refl -> case t of { Refl -> o p } }) equal equal
+typechecks: [false]
+status: pass
+reason: The givens c ~ b0 and s ~ b0 make the existential variable c equal to the variable s of the signature. The caller selects s, so the general instance is not correct for O c.

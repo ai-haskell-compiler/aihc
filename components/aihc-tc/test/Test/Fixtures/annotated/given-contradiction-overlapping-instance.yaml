@@ -1,0 +1,20 @@
+extensions: [GADTs, FlexibleInstances, FlexibleContexts, UndecidableInstances]
+modules:
+- |
+  module Test where
+  data Int = Int
+  data Char = Char
+  data Bool = True
+  data Is a b where
+    Refl :: Is a a
+  class D a
+  class O a where
+    o :: a -> Int
+  instance {-# OVERLAPPABLE #-} O a where
+    o _ = Int
+  instance D Bool => O Bool where
+    o _ = Int
+  f :: Is t Char -> Is t Bool -> t -> Int
+  f Refl Refl x = o x
+status: pass
+reason: The givens t ~ Char and t ~ Bool have no solution, so no program can run this match. The type Bool must not select the instance for Bool, which needs D Bool. GHC accepts the program.

@@ -20,7 +20,7 @@ annotated:
     │     └─ type: m a → Q m a; type-args: m, a
     └─ str ∷ Q m a
   instance (Gen (m a), a ~ ()) => Gen (Q m a) where
-  └─ $fGenQma ∷ ∀ m a. (Gen (m a), a ~ ()) ⇒ Gen (Q m a) [superclasses: $fStrQma @m @a (super[0](cast(given Gen m a, Gen app (refl m) (given a ~ ()))), given a ~ ())]
+  └─ $fGenQma ∷ ∀ m a. (Gen (m a), a ~ ()) ⇒ Gen (Q m a) [superclasses: cast($fStrQma @m @() (super[0](cast(given Gen m a, Gen app (refl m) (given a ~ ()))), refl ()), sym (Str Q refl m given a ~ ()))]
     gen x = x
     │   └─ type: Q m a
     └─ gen ∷ Q m a → Q m a

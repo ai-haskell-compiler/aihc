@@ -1,0 +1,126 @@
+extensions: [GADTs, FlexibleInstances, TypeOperators]
+annotated:
+- |-
+  {-# LANGUAGE GADTs, NoMonoLocalBinds, FlexibleInstances, TypeOperators #-}
+  module Test where
+  data Bool = True
+       │      └─ type: Bool
+       └─ type: Type
+  data Char = Char
+       │      └─ type: Char
+       └─ type: Type
+  data Result = General | Special
+       │        │         └─ type: Result
+       │        └─ type: Result
+       └─ type: Type
+  data Is a b where
+       └─ type: Type → Type → Type
+    Refl :: Is a a
+    └─ type: ∀ a b. (b ~ a) ⇒ Is a b
+  data Some where
+       └─ type: Type
+    Some :: a -> Is a Char -> Some
+    └─ type: ∀ a. a → Is a Char → Some
+  class O a where
+  └─ class methods: o ∷ ∀ a. (O a) ⇒ a → Result
+    o :: a -> Result
+  instance {-# OVERLAPPABLE #-} O a where
+  └─ $fOa ∷ ∀ a. () ⇒ O a
+    o _ = General
+    │ └─ type: a
+    └─ o ∷ a → Result
+  instance O Char where
+  └─ $fOChar ∷ () ⇒ O Char
+    o _ = Special
+    │ └─ type: Char
+    └─ o ∷ Char → Result
+  data Box a = Box a
+       │       └─ type: ∀ a. a → Box a
+       └─ type: Type → Type
+  class M a where
+  └─ class methods: m ∷ ∀ a. (M a) ⇒ a → Result
+    m :: a -> Result
+  instance (a ~ Char) => M (Box a) where
+  └─ $fMBoxa ∷ ∀ a. (a ~ Char) ⇒ M (Box a)
+    m (Box x) = let { g _ = o x } in g True
+    │  │   └─ type: a │ │   │        └─ type: Bool → Result; type-args: Bool
+    │  └─ type: Box a │ │   └─ type: a → Result; type-args: a; evidence: $fOa @a
+    │                 │ └─ type: a
+    │                 └─ type: ∀ a. a → Result
+    └─ m ∷ Box a → Result
+  existential :: Some -> Result
+  existential (Some x Refl) = let { g _ = o x } in g True
+  │            │    │ │             │ │   │        └─ type: Bool → Result; type-args: Bool
+  │            │    │ │             │ │   └─ type: a → Result; type-args: a; evidence: $fOa @a
+  │            │    │ │             │ └─ type: a
+  │            │    │ │             └─ type: ∀ a. a → Result
+  │            │    │ └─ type: Is a Char; type-args: a, Char; evidence: given Char ~ a
+  │            │    └─ type: a
+  │            └─ type: a → Is a Char → Some; type-args: a
+  └─ type: Some → Result
+  afterGroup :: Some -> Result
+  afterGroup (Some x Refl) = let { g _ = o x } in case g True of { _ -> o x }
+  │           │    │ │             │ │   │        │    │           │    └─ type: a → Result; type-args: a; evidence: cast($fOChar, sym (O sym (given Char ~ a)))
+  │           │    │ │             │ │   │        │    │           └─ type: Result
+  │           │    │ │             │ │   │        │    └─ type: Bool → Result; type-args: Bool
+  │           │    │ │             │ │   │        └─ type: Result
+  │           │    │ │             │ │   └─ type: a → Result; type-args: a; evidence: $fOa @a
+  │           │    │ │             │ └─ type: a
+  │           │    │ │             └─ type: ∀ a. a → Result
+  │           │    │ └─ type: Is a Char; type-args: a, Char; evidence: given Char ~ a
+  │           │    └─ type: a
+  │           └─ type: a → Is a Char → Some; type-args: a
+  └─ type: Some → Result
+  ownMatch :: Some -> Result
+  ownMatch (Some x r) = let { g _ = case r of { Refl -> o x } :: Result } in g True
+  │         │    │ │          │ │   │           │       │                    └─ type: Bool → Result; type-args: Bool
+  │         │    │ │          │ │   │           │       └─ type: a → Result; type-args: a; evidence: cast($fOChar, sym (O sym (given Char ~ a)))
+  │         │    │ │          │ │   │           └─ type: Is a Char; type-args: a, Char; evidence: given Char ~ a
+  │         │    │ │          │ │   └─ type: Result
+  │         │    │ │          │ └─ type: a
+  │         │    │ │          └─ type: ∀ a. a → Result
+  │         │    │ └─ type: Is a Char
+  │         │    └─ type: a
+  │         └─ type: a → Is a Char → Some; type-args: a
+  └─ type: Some → Result
+  signature :: a -> Is a Char -> Result
+  signature x Refl = let { g _ = o x } in g True
+  │         │ │            │ │   │        └─ type: Bool → Result; type-args: Bool
+  │         │ │            │ │   └─ type: a → Result; type-args: a; evidence: cast($fOChar, sym (O sym (given Char ~ a)))
+  │         │ │            │ └─ type: a
+  │         │ │            └─ type: ∀ a. a → Result
+  │         │ └─ type: Is a Char; type-args: a, Char; evidence: given Char ~ a
+  │         └─ type: a
+  └─ type: ∀ a. a → Is a Char → Result
+modules:
+- |
+  {-# LANGUAGE GADTs, NoMonoLocalBinds, FlexibleInstances, TypeOperators #-}
+  module Test where
+  data Bool = True
+  data Char = Char
+  data Result = General | Special
+  data Is a b where
+    Refl :: Is a a
+  data Some where
+    Some :: a -> Is a Char -> Some
+  class O a where
+    o :: a -> Result
+  instance {-# OVERLAPPABLE #-} O a where
+    o _ = General
+  instance O Char where
+    o _ = Special
+  data Box a = Box a
+  class M a where
+    m :: a -> Result
+  instance (a ~ Char) => M (Box a) where
+    m (Box x) = let { g _ = o x } in g True
+  existential :: Some -> Result
+  existential (Some x Refl) = let { g _ = o x } in g True
+  afterGroup :: Some -> Result
+  afterGroup (Some x Refl) = let { g _ = o x } in case g True of { _ -> o x }
+  ownMatch :: Some -> Result
+  ownMatch (Some x r) = let { g _ = case r of { Refl -> o x } :: Result } in g True
+  signature :: a -> Is a Char -> Result
+  signature x Refl = let { g _ = o x } in g True
+status: pass
+reason: The wanted O a of a local group without a signature does not see the given a ~ Char that encloses the group. So an existential variable or a variable of an instance head takes the general instance, as in GHC. A signature variable, a match in the group, and a use after the group take the instance of Char.

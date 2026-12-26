@@ -1,0 +1,175 @@
+extensions: [GADTs, PolyKinds, DataKinds, TypeFamilies, FlexibleContexts, FlexibleInstances, UndecidableInstances, StarIsType, AllowAmbiguousTypes, QuantifiedConstraints, RankNTypes, KindSignatures, MultiParamTypeClasses, FunctionalDependencies]
+annotated:
+- |-
+  {-# LANGUAGE GADTs, NoMonoLocalBinds, TypeFamilies, FlexibleInstances, FlexibleContexts, UndecidableInstances, QuantifiedConstraints, RankNTypes, KindSignatures #-}
+  module Test where
+  data Int = Int
+       │     └─ type: Int
+       └─ type: Type
+  data Bool = True
+       │      └─ type: Bool
+       └─ type: Type
+  data P a = P
+       │     └─ type: ∀ a. P a
+       └─ type: Type → Type
+  data Pair a b = Pair a b
+       │          └─ type: ∀ a b. a → b → Pair a b
+       └─ type: Type → Type → Type
+  type family F a
+              └─ type: Type → Type
+  type family G a
+              └─ type: Type → Type
+  data E a where
+       └─ type: Type → Type
+    E :: (F a ~ [G (F a)]) => E a
+    └─ type: ∀ a. ((F a) ~ [G (F a)]) ⇒ E a
+  data I x where
+       └─ type: Type → Type
+    II :: I Int
+    └─ type: ∀ x. (x ~ Int) ⇒ I x
+    IB :: I Bool
+    └─ type: ∀ x. (x ~ Bool) ⇒ I x
+  data D a where
+       └─ type: Type → Type
+    D :: C (G (F a)) => D a
+    └─ type: ∀ a. (C (G (F a))) ⇒ D a
+  class C a where
+  └─ class methods: c ∷ ∀ a. (C a) ⇒ P a → Bool
+    c :: P a -> Bool
+  instance C a => C [a] where
+  └─ $fCList ∷ ∀ a. (C a) ⇒ C [a]
+    c _ = True
+    │ └─ type: P [a]
+    └─ c ∷ P [a] → Bool
+  class K a (b :: *) where
+  └─ class methods: k ∷ ∀ a b. (K a b) ⇒ P a → P b → Bool
+    k :: P a -> P b -> Bool
+  instance C a => K a b where
+  └─ $fKab ∷ ∀ a b. (C a) ⇒ K a b
+    k p _ = c p
+    │ │ │   └─ type: P a → Bool; type-args: a; evidence: given C a
+    │ │ └─ type: P b
+    │ └─ type: P a
+    └─ k ∷ P a → P b → Bool
+  class M a b | a -> b where
+  └─ class methods: m ∷ ∀ a b. (M a b) ⇒ P a → b; fundeps: a → b
+    m :: P a -> b
+  instance M a (P a) => M [a] (P a) where
+  └─ $fMListPa ∷ ∀ a. (M a (P a)) ⇒ M [a] (P a)
+    m _ = P
+    │ │   └─ type: P a; type-args: a
+    │ └─ type: P [a]
+    └─ m ∷ P [a] → P a
+  snd :: Pair a b -> b
+  snd (Pair _ b) = b
+  │    │    │ └─ type: b
+  │    │    └─ type: a
+  │    └─ type: Pair a b
+  └─ type: ∀ a b. Pair a b → b
+  fst :: Pair a b -> a
+  fst (Pair a _) = a
+  │    │    │ └─ type: b
+  │    │    └─ type: a
+  │    └─ type: Pair a b
+  └─ type: ∀ a b. Pair a b → a
+  localGroup :: C (G (F a)) => E a -> P (F a) -> Bool
+  localGroup E p = let { g q = Pair q (c p) } in snd (g True)
+  │          │ │         │ │   │       │         └─ type: Pair Bool Bool → Bool; type-args: Bool, Bool
+  │          │ │         │ │   │       └─ type: P (F a) → Bool; type-args: F a; evidence: cast($fCList @G (F a) (cast(given C G (F a), trans (C G given F a ~ [G (F a)]) (C sym (G given F a ~ [G (F a)])))), sym (C given F a ~ [G (F a)]))
+  │          │ │         │ │   └─ type: Bool → Bool → Pair Bool Bool; type-args: Bool, Bool
+  │          │ │         │ └─ type: Bool
+  │          │ │         └─ type: Bool → Pair Bool Bool
+  │          │ └─ type: P (F a)
+  │          └─ type: E a; type-args: a; evidence: given F a ~ [G (F a)]
+  └─ type: ∀ a. (C (G (F a))) ⇒ E a → P (F a) → Bool
+  localType :: E a -> F a -> [G (F a)]
+  localType E x = let { h y = Pair x y } in fst (h True)
+  │         │ │         │ │   │             └─ type: Pair [G (F a)] Bool → [G (F a)]; type-args: [G (F a)], Bool
+  │         │ │         │ │   └─ type: F a → Bool → Pair (F a) Bool; type-args: F a, Bool
+  │         │ │         │ └─ type: Bool
+  │         │ │         └─ type: Bool → Pair [G (F a)] Bool
+  │         │ └─ type: F a
+  │         └─ type: E a; type-args: a; evidence: given F a ~ [G (F a)]
+  └─ type: ∀ a. E a → F a → [G (F a)]
+  nestedBranch :: E a -> I x -> D a -> P (F a) -> Bool
+  nestedBranch E i d p = case i of { II -> case d of { D -> c p }; IB -> case d of { D -> c p } }
+  │            │ │ │ │   │           │     │           │    │      │     │           │    └─ type: P (F a) → Bool; type-args: F a; evidence: cast($fCList @G (F a) (cast(given C G (F a), trans (C G given F a ~ [G (F a)]) (C sym (G given F a ~ [G (F a)])))), sym (C given F a ~ [G (F a)]))
+  │            │ │ │ │   │           │     │           │    │      │     │           └─ type: D a; type-args: a; evidence: given C G (F a)
+  │            │ │ │ │   │           │     │           │    │      │     └─ type: Bool
+  │            │ │ │ │   │           │     │           │    │      └─ type: I x; type-args: x; evidence: given x ~ Bool
+  │            │ │ │ │   │           │     │           │    └─ type: P (F a) → Bool; type-args: F a; evidence: cast($fCList @G (F a) (cast(given C G (F a), trans (C G given F a ~ [G (F a)]) (C sym (G given F a ~ [G (F a)])))), sym (C given F a ~ [G (F a)]))
+  │            │ │ │ │   │           │     │           └─ type: D a; type-args: a; evidence: given C G (F a)
+  │            │ │ │ │   │           │     └─ type: Bool
+  │            │ │ │ │   │           └─ type: I x; type-args: x; evidence: given x ~ Int
+  │            │ │ │ │   └─ type: Bool
+  │            │ │ │ └─ type: P (F a)
+  │            │ │ └─ type: D a
+  │            │ └─ type: I x
+  │            └─ type: E a; type-args: a; evidence: given F a ~ [G (F a)]
+  └─ type: ∀ a x. E a → I x → D a → P (F a) → Bool
+  forAll :: (forall b. K t b) => P t -> Bool
+  forAll p = k p (P :: P Bool)
+  │      │   │    └─ type: P Bool; type-args: Bool
+  │      │   └─ type: P t → P Bool → Bool; type-args: t, Bool; evidence: (given forall b. K t b) @Bool
+  │      └─ type: P t
+  └─ type: ∀ t. (∀ b. K t b) ⇒ P t → Bool
+  quantified :: C (G (F a)) => E a -> P (F a) -> Bool
+  quantified E p = forAll p
+  │          │ │   └─ type: P (F a) → Bool; type-args: F a; evidence: Λb. cast($fKab @[G (F a)] @b ($fCList @G (F a) (cast(given C G (F a), trans (C G given F a ~ [G (F a)]) (C sym (G given F a ~ [G (F a)]))))), sym (K given F a ~ [G (F a)] refl b))
+  │          │ └─ type: P (F a)
+  │          └─ type: E a; type-args: a; evidence: given F a ~ [G (F a)]
+  └─ type: ∀ a. (C (G (F a))) ⇒ E a → P (F a) → Bool
+  deferred :: M (G (F a)) (P (G (F a))) => E a -> P (F a) -> P (G (F a))
+  deferred E p = let { r = m p } in r
+  │        │ │         │   └─ type: P (F a) → P (G [G (F a)]); type-args: F a, P (G [G (F a)]); evidence: cast($fMListPa @G (F a) (cast(given M G (F a) P (G (F a)), trans (M G given F a ~ [G (F a)] P G given F a ~ [G (F a)]) (M sym (G given F a ~ [G (F a)]) P sym (G given F a ~ [G (F a)])))), sym (M given F a ~ [G (F a)] trans (trans (P G [] G given F a ~ [G (F a)]) (P G [] sym (G given F a ~ [G (F a)]))) (P sym (G given F a ~ [G (F a)]))))
+  │        │ │         └─ type: P (G [G (F a)])
+  │        │ └─ type: P (F a)
+  │        └─ type: E a; type-args: a; evidence: given F a ~ [G (F a)]
+  └─ type: ∀ a. (M (G (F a)) (P (G (F a)))) ⇒ E a → P (F a) → P (G (F a))
+modules:
+- |
+  {-# LANGUAGE GADTs, NoMonoLocalBinds, TypeFamilies, FlexibleInstances, FlexibleContexts, UndecidableInstances, QuantifiedConstraints, RankNTypes, KindSignatures #-}
+  module Test where
+  data Int = Int
+  data Bool = True
+  data P a = P
+  data Pair a b = Pair a b
+  type family F a
+  type family G a
+  data E a where
+    E :: (F a ~ [G (F a)]) => E a
+  data I x where
+    II :: I Int
+    IB :: I Bool
+  data D a where
+    D :: C (G (F a)) => D a
+  class C a where
+    c :: P a -> Bool
+  instance C a => C [a] where
+    c _ = True
+  class K a (b :: *) where
+    k :: P a -> P b -> Bool
+  instance C a => K a b where
+    k p _ = c p
+  class M a b | a -> b where
+    m :: P a -> b
+  instance M a (P a) => M [a] (P a) where
+    m _ = P
+  snd :: Pair a b -> b
+  snd (Pair _ b) = b
+  fst :: Pair a b -> a
+  fst (Pair a _) = a
+  localGroup :: C (G (F a)) => E a -> P (F a) -> Bool
+  localGroup E p = let { g q = Pair q (c p) } in snd (g True)
+  localType :: E a -> F a -> [G (F a)]
+  localType E x = let { h y = Pair x y } in fst (h True)
+  nestedBranch :: E a -> I x -> D a -> P (F a) -> Bool
+  nestedBranch E i d p = case i of { II -> case d of { D -> c p }; IB -> case d of { D -> c p } }
+  forAll :: (forall b. K t b) => P t -> Bool
+  forAll p = k p (P :: P Bool)
+  quantified :: C (G (F a)) => E a -> P (F a) -> Bool
+  quantified E p = forAll p
+  deferred :: M (G (F a)) (P (G (F a))) => E a -> P (F a) -> P (G (F a))
+  deferred E p = let { r = m p } in r
+status: pass
+reason: The given F a ~ [G (F a)] contains its own left side. Wanteds below it are in a local group without a signature, in a nested GADT branch, under a quantified constraint and in a functional dependency. The solver breaks the cycle with a variable of its own. No type and no evidence can contain that variable.

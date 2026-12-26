@@ -1,0 +1,23 @@
+extensions: [GADTs, PolyKinds, DataKinds, TypeFamilies, FlexibleContexts, FlexibleInstances, UndecidableInstances, StarIsType, AllowAmbiguousTypes]
+modules:
+- |
+  module Test where
+  data Eql a b where
+    Refl :: Eql a a
+  data P a = P
+  data L a = L
+  data Char = Char
+  data Int = Int
+  data Result = General | Special | Deep
+  type family F a
+  class O a where
+    o :: P a -> Result
+  instance {-# OVERLAPPABLE #-} O a where
+    o _ = General
+  instance O (L Char) where
+    o _ = Special
+  f :: (F a ~ L (F a), b ~ a) => P (F b) -> P b -> Result
+  f x _ = o x
+typechecks: [false]
+status: pass
+reason: The given F a ~ L (F a) contains its own left side, and the type checker must stop. The given b ~ a only gives another name to a. The normal form of the wanted O (F b) is O (L c), where the cycle breaker c stands for F a. A later instance of F can make the instance for L Char match. The type checker must not select the general instance.

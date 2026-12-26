@@ -16,10 +16,13 @@ module Aihc.Tc.Evidence
     -- * Coercions
     Coercion (..),
     tyConAppCongruence,
+    applySubstCoercion,
   )
 where
 
 import Aihc.Tc.Types
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 
 -- | An evidence variable, uniquely identified.
@@ -192,3 +195,29 @@ tyConAppCongruence tyCon arguments argumentProofs kindProofs =
     reflexiveType proof = case proof of
       Refl ty -> Just ty
       _ -> Nothing
+
+-- | Apply a substitution for type variables to the types of a coercion. A
+-- given in the coercion stays as it is, so the variables must not occur in
+-- the givens.
+applySubstCoercion :: Map Unique TcType -> Coercion -> Coercion
+applySubstCoercion substitution coercion =
+  case coercion of
+    CoVar {} -> coercion
+    GivenCo {} -> coercion
+    EvidenceCo {} -> coercion
+    Refl ty -> Refl (applySubst substitution ty)
+    Sym proof -> Sym (go proof)
+    Trans first second -> Trans (go first) (go second)
+    TyConAppCo tyCon arguments proofs kindProofs -> TyConAppCo tyCon (map (applySubst substitution) arguments) (map go proofs) (map go kindProofs)
+    AppCo function argument -> AppCo (go function) (go argument)
+    FunCo domain range -> FunCo (go domain) (go range)
+    ForAllCo variable body ->
+      let scoped = Map.delete (tvUnique variable) substitution
+       in ForAllCo (setTyVarKind (applySubst scoped (tvKind variable)) variable) (applySubstCoercion scoped body)
+    NthCo index proof -> NthCo index (go proof)
+    LeftCo proof -> LeftCo (go proof)
+    RightCo proof -> RightCo (go proof)
+    KindCo proof -> KindCo (go proof)
+    AxiomInstCo axiom arguments -> AxiomInstCo axiom (map (applySubst substitution) arguments)
+  where
+    go = applySubstCoercion substitution

@@ -1,0 +1,37 @@
+extensions: [FlexibleContexts, FlexibleInstances, GADTs, KindSignatures, MultiParamTypeClasses, RankNTypes, ScopedTypeVariables]
+modules:
+  - |
+    {-# LANGUAGE FlexibleContexts, FlexibleInstances, GADTs, KindSignatures, MultiParamTypeClasses, NoMonoLocalBinds, RankNTypes, ScopedTypeVariables #-}
+    module Test where
+
+    import Data.Kind (Type)
+    import Data.Proxy
+    import Unsafe.Coerce (unsafeCoerce)
+
+    data Is a b where
+      Refl :: Is a a
+    data Result = General | Special
+    class O a where
+      o :: Proxy a -> Result
+    instance {-# OVERLAPPABLE #-} O a where
+      o _ = General
+    instance O Char where
+      o _ = Special
+    data Some where
+      Some :: Proxy (c :: Type) -> Some
+    anyEqual :: Is a b
+    anyEqual = unsafeCoerce (Refl :: Is () ())
+    isChar :: Proxy Char -> ()
+    isChar _ = ()
+    f1, f2, f3, f4, f5 :: forall (c :: Type). Proxy c -> Result
+    f1 p = (\(r :: Is c b) (s :: Is c Char) -> case r of { Refl -> case s of { Refl -> o p } }) anyEqual anyEqual
+    f2 p = (\(r :: Is c b) (s :: Is c Char) -> case s of { Refl -> case r of { Refl -> o p } }) anyEqual anyEqual
+    f3 p = (\(r :: Is b c) (s :: Is Char b) -> case r of { Refl -> case s of { Refl -> o p } }) anyEqual anyEqual
+    f4 p = (\(r :: Is c b) (s :: Is b Char) -> case s of { Refl -> case r of { Refl -> o p } }) anyEqual anyEqual
+    f5 p = (\(r :: Is c b) (q :: Proxy b) -> fst (case r of { Refl -> o p }, isChar q)) anyEqual Proxy
+    g :: Some -> Result
+    g (Some (p :: Proxy c)) = case (anyEqual :: Is c b) of { Refl -> o p }
+expression: (f1 Proxy, f2 Proxy, f3 Proxy, f4 Proxy, f5 Proxy, g (Some Proxy))
+output: (Special,Special,Special,Special,Special,General)
+status: pass
+reason: A given with an unsolved meta variable must not hide another given, in each order of the givens. In f5, the meta variable gets its type after the wanted. In g, it gets no type, and the type of an existential variable blocks no instance, as in GHC.

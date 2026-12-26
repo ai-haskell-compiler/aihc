@@ -1,0 +1,88 @@
+extensions: [GADTs, PolyKinds, DataKinds, TypeFamilies, FlexibleContexts, FlexibleInstances, UndecidableInstances, StarIsType, AllowAmbiguousTypes]
+annotated:
+- |
+  module Test where
+  data Eql a b where
+       └─ type: Type → Type → Type
+    Refl :: Eql a a
+    └─ type: ∀ a b. (b ~ a) ⇒ Eql a b
+  data P a = P
+       │     └─ type: ∀ a. P a
+       └─ type: Type → Type
+  data L a = L
+       │     └─ type: ∀ a. L a
+       └─ type: Type → Type
+  data Char = Char
+       │      └─ type: Char
+       └─ type: Type
+  data Int = Int
+       │     └─ type: Int
+       └─ type: Type
+  data Result = General | Special | Deep
+       │        │         │         └─ type: Result
+       │        │         └─ type: Result
+       │        └─ type: Result
+       └─ type: Type
+  type family F a
+              └─ type: Type → Type
+  class O a where
+  └─ class methods: o ∷ ∀ a. (O a) ⇒ P a → Result
+    o :: P a -> Result
+  instance {-# OVERLAPPABLE #-} O a where
+  └─ $fOa ∷ ∀ a. () ⇒ O a
+    o _ = General
+    │ └─ type: P a
+    └─ o ∷ P a → Result
+  instance O (L a) where
+  └─ $fOLa ∷ ∀ a. () ⇒ O (L a)
+    o _ = Special
+    │ └─ type: P (L a)
+    └─ o ∷ P (L a) → Result
+  f :: (F a ~ L (F a), b ~ a) => P (F b) -> P (L (F b)) -> P (F a) -> Result
+  f x _ _ = o x
+  │ │ │ │   └─ type: P (F b) → Result; type-args: F b; evidence: cast($fOLa @F a, sym (O trans (F given b ~ a) (given F a ~ L (F a))))
+  │ │ │ └─ type: P (F a)
+  │ │ └─ type: P (L (F b))
+  │ └─ type: P (F b)
+  └─ type: ∀ a b. ((F a) ~ (L (F a)), b ~ a) ⇒ P (F b) → P (L (F b)) → P (F a) → Result
+  type family K a
+              └─ type: Type → Type
+  type instance K (L a) = F a
+  g :: (F a ~ L (K b), b ~ L a) => P (F a) -> P b -> Result
+  g x _ = o x
+  │ │ │   └─ type: P (F a) → Result; type-args: F a; evidence: cast($fOLa @F a, sym (O trans (given F a ~ L (K b)) (L K given b ~ L a)))
+  │ │ └─ type: P b
+  │ └─ type: P (F a)
+  └─ type: ∀ a b. ((F a) ~ (L (K b)), b ~ (L a)) ⇒ P (F a) → P b → Result
+  h :: (a ~ L (F a)) => P a -> Result
+  h x = o x
+  │ │   └─ type: P a → Result; type-args: a; evidence: cast($fOLa @F a, sym (O given a ~ L (F a)))
+  │ └─ type: P a
+  └─ type: ∀ a. (a ~ (L (F a))) ⇒ P a → Result
+modules:
+- |
+  module Test where
+  data Eql a b where
+    Refl :: Eql a a
+  data P a = P
+  data L a = L
+  data Char = Char
+  data Int = Int
+  data Result = General | Special | Deep
+  type family F a
+  class O a where
+    o :: P a -> Result
+  instance {-# OVERLAPPABLE #-} O a where
+    o _ = General
+  instance O (L a) where
+    o _ = Special
+  f :: (F a ~ L (F a), b ~ a) => P (F b) -> P (L (F b)) -> P (F a) -> Result
+  f x _ _ = o x
+  type family K a
+  type instance K (L a) = F a
+  g :: (F a ~ L (K b), b ~ L a) => P (F a) -> P b -> Result
+  g x _ = o x
+  h :: (a ~ L (F a)) => P a -> Result
+  h x = o x
+status: pass
+reason: The given F a ~ L (F a) has no fixed point. With b ~ a, a rewrite of F b that uses the given makes a larger type each time. In g, the cycle goes through a type instance. In h, it goes through a variable. The type checker must stop, and it must find the instance for L a, as in GHC.

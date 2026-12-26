@@ -1,0 +1,25 @@
+extensions: [FlexibleContexts, FlexibleInstances, GADTs, KindSignatures, MultiParamTypeClasses, RankNTypes, ScopedTypeVariables]
+modules:
+  - |
+    {-# LANGUAGE FlexibleContexts, FlexibleInstances, GADTs, KindSignatures, MultiParamTypeClasses, NoMonoLocalBinds, RankNTypes, ScopedTypeVariables #-}
+    module Test where
+
+    data Is a b where
+      Refl :: Is a a
+    data Result = General | Special
+    class K a b where
+      k :: a -> b -> Result
+    instance K a b where
+      k _ _ = General
+    instance {-# OVERLAPPING #-} K Char Bool where
+      k _ _ = Special
+    apply :: (b -> r) -> b -> r
+    apply g v = g v
+
+    -- The type of y becomes Bool only after the binding of h.
+    f :: K Char b => Is c Char -> c -> b -> Result
+    f Refl x b = apply (\y -> let h = k x y in fst (h, [y, b])) undefined
+expression: f Refl 'q' True
+output: Special
+status: pass
+reason: The wanted K c y0 of a local binding waits for the given K Char b. The test for a given that can match later must use the given c ~ Char. The dictionary of the caller is for K Char Bool.

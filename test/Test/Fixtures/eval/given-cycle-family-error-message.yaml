@@ -1,0 +1,22 @@
+extensions: [AllowAmbiguousTypes, FlexibleContexts, FlexibleInstances, GADTs, TypeFamilies, UndecidableInstances]
+modules:
+  - |
+    module Test where
+    data P a = P
+    type family F a
+    type family G a
+    type instance F Bool = [Int]
+    type instance G [Int] = Int
+    class C a where
+      c :: P a -> Int
+    instance C a => C [a] where
+      c _ = 1
+    f :: (F a ~ [G (F a)]) => P a -> P (F a) -> Int
+    f _ p = c p
+    result :: Int
+    result = f (P :: P Bool) P
+expression: result
+output: ""
+error: "typecheck error: Test: unsolved constraint C (F a)"
+status: fail
+reason: The given F a ~ [G (F a)] contains its own left side. The message must show the wanted of the source, not a variable of the solver.

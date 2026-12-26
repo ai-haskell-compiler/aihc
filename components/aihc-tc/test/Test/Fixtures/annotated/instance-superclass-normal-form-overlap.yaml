@@ -1,0 +1,48 @@
+extensions: [GADTs, FlexibleInstances]
+annotated:
+- |-
+  module Test where
+  data Char = Char
+       │      └─ type: Char
+       └─ type: Type
+  data Box a = Box a
+       │       └─ type: ∀ a. a → Box a
+       └─ type: Type → Type
+  class S a where
+  └─ class methods: s ∷ ∀ a. (S a) ⇒ a → Char
+    s :: a -> Char
+  instance {-# OVERLAPPABLE #-} S (Box a) where
+  └─ $fSBoxa ∷ ∀ a. () ⇒ S (Box a)
+    s _ = Char
+    │ └─ type: Box a
+    └─ s ∷ Box a → Char
+  instance S (Box Char) where
+  └─ $fSBoxChar ∷ () ⇒ S (Box Char)
+    s _ = Char
+    │ └─ type: Box Char
+    └─ s ∷ Box Char → Char
+  class S a => K a where
+  └─ class methods: k ∷ ∀ a. (K a) ⇒ a → Char
+    k :: a -> Char
+  instance (a ~ Char) => K (Box a) where
+  └─ $fKBoxa ∷ ∀ a. (a ~ Char) ⇒ K (Box a) [superclasses: cast($fSBoxChar, sym (S Box given a ~ Char))]
+    k _ = Char
+    │ └─ type: Box a
+    └─ k ∷ Box a → Char
+modules:
+- |
+  module Test where
+  data Char = Char
+  data Box a = Box a
+  class S a where
+    s :: a -> Char
+  instance {-# OVERLAPPABLE #-} S (Box a) where
+    s _ = Char
+  instance S (Box Char) where
+    s _ = Char
+  class S a => K a where
+    k :: a -> Char
+  instance (a ~ Char) => K (Box a) where
+    k _ = Char
+status: pass
+reason: The given a ~ Char of the instance context gives the superclass S (Box Char). The superclass must use the instance of Box Char and not the general instance.

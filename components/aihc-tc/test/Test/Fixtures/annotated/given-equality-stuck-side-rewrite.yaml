@@ -57,14 +57,14 @@ annotated:
     │    └─ type: T f xs
     └─ type: S xs; type-args: k, xs, y, ys; evidence: given xs ~ ': y ys
       N -> This fa
-      │    │    └─ type: f y; type-args: y; evidence: super[0](super[0](cast(given All c xs, All refl c given xs ~ ': y ys)))
+      │    │    └─ type: f y; type-args: y; evidence: super[0](super[0](cast(given All c xs, All refl c trans (given xs ~ ': y ys) (: refl y trans (sym (Tail given xs ~ ': y ys)) (given Tail xs ~ '[])))))
       │    └─ type: f y → T f xs; type-args: k, f, xs, y, '[]; evidence: trans (given xs ~ ': y ys) (: refl y trans (sym (Tail given xs ~ ': y ys)) (given Tail xs ~ '[]))
       └─ type: S (Tail xs); type-args: k, Tail xs; evidence: given Tail xs ~ '[]
       C -> These fa (pureT p fa)
-      │    │     │   └─ type: Proxy c → (∀ a. (c a) ⇒ f a) → T f ('GHC.Types.: y ys); type-args: k, c, ': y ys, f; evidence: $fAllc:xxs @k @c @y @ys (super[0](cast(super[0](super[1](cast(super[0](given All c xs), AllF refl c given xs ~ ': y ys))), AllF refl c trans (sym (Tail given xs ~ ': y ys)) (given Tail xs ~ ': y ys))), super[1](cast(super[0](super[1](cast(super[0](given All c xs), AllF refl c given xs ~ ': y ys))), AllF refl c trans (sym (Tail given xs ~ ': y ys)) (given Tail xs ~ ': y ys))))
+      │    │     │   └─ type: Proxy c → (∀ a. (c a) ⇒ f a) → T f ('GHC.Types.: y ys); type-args: k, c, ': y ys, f; evidence: super[1](super[0](cast(given All c xs, All refl c trans (given xs ~ ': y ys) (: refl y trans (sym (Tail given xs ~ ': y ys)) (given Tail xs ~ ': y ys)))))
       │    │     │   └─ type: ∀ a. (c a) ⇒ f a
       │    │     │   └─ type: f a; type-args: a; evidence: given c a
-      │    │     └─ type: f y; type-args: y; evidence: super[0](super[0](cast(given All c xs, All refl c given xs ~ ': y ys)))
+      │    │     └─ type: f y; type-args: y; evidence: super[0](super[0](cast(given All c xs, All refl c trans (given xs ~ ': y ys) (: refl y trans (sym (Tail given xs ~ ': y ys)) (given Tail xs ~ ': y ys)))))
       │    └─ type: f y → T f ('GHC.Types.: y ys) → T f xs; type-args: k, f, xs, y, ': y ys; evidence: trans (given xs ~ ': y ys) (: refl y trans (sym (Tail given xs ~ ': y ys)) (given Tail xs ~ ': y ys))
       └─ type: S (Tail xs); type-args: k, Tail xs, y, ys; evidence: given Tail xs ~ ': y ys
 extensions: []

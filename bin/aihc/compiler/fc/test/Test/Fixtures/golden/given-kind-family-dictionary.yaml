@@ -1,0 +1,81 @@
+extensions: []
+modules:
+  - |
+    {-# LANGUAGE AllowAmbiguousTypes, DataKinds, FlexibleContexts, FlexibleInstances, GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies #-}
+    module Test where
+    import GHC.Types (Constraint, Type)
+    type Eql :: k1 -> k2 -> Type
+    data Eql a b where
+      Refl :: Eql a a
+    type P :: k -> Type
+    data P a = P
+    type G :: Type -> Type
+    type family G x where
+      G Unit = Type
+    data Unit = Unit
+    type C :: k -> Constraint
+    class C a where
+      c :: P a -> Unit
+    type D :: Constraint -> Type
+    data D x where
+      D :: x => D x
+    f :: forall x (a :: G x) (b :: Type). Eql x Unit -> Eql a b -> D (C a) -> P b -> Unit
+    f Refl Refl D p = c p
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity;
+    2.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  pub type 1.tEql (k1 : sType) (k2 : sType) (a : k1) (b : k2) :: sType {
+    pub 1.cRefl :: ∀(k1 : sType) (a : k1) (k2 : sType) (b : k2). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (k2 ~ k1) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (b ~ a) (tEql k1 k2 a b))
+  }
+
+  pub type 1.tP (k : sType) (a : k) :: sType {
+    pub 1.cP :: ∀(k : sType) (a : k). tP k a
+  }
+
+  pub type 1.tG (x : sType) :: sType @N {}
+
+  axiom 1.$ax$G$17 : tG tUnit ~N sType
+
+  pub type 1.tUnit :: sType {
+    pub 1.cUnit :: tUnit
+  }
+
+  pub type 1.t$Dict$C (k : sType) (a : k) :: sType {}
+
+  axiom 1.$ax$Dict$C (k : sType) (a : k) : t$Dict$C k a ~R tP k a → tUnit
+
+  pub type 1.tD (x : sType) :: sType {
+    pub 1.cD :: ∀(x : sType). x → tD x
+  }
+
+  pub val 1.vc :: ∀(k : sType) (a : k). t$Dict$C k a → tP k a → tUnit
+    = Λ(k : sType) (a : k). λ($dC : t$Dict$C k a).
+      $dC ▷ axiom-co $ax$Dict$C @k @a
+
+  pub val 1.vf :: ∀(x : sType) (a : tG x) (b : sType). tEql sType sType x tUnit → tEql (tG x) sType a b → tD (t$Dict$C (tG x) a) → tP sType b → tUnit
+    = Λ(x : sType) (a : tG x) (b : sType). λ(x{1} : tEql sType sType x tUnit) (y : tEql (tG x) sType a b)
+    (z : tD (t$Dict$C (tG x) a)) (x1 : tP sType b).
+      let! cRefl (unused $co : sType ~ sType) ($co{1} : tUnit ~ x) = x{1};
+      let! cRefl (unused $co{2} : sType ~ tG x) ($co{3} : b ~ a) = y;
+      let! cD ($dC : t$Dict$C (tG x) a) = z;
+      vc @sType @b ($dC ▷ tycon-co t$Dict$C (tycon-co tG (sym ($co{1}))) (sym ($co{3}))) x1
+status: pass
+reason: >-
+  The kinds G x and Type of a and b are equal only through the given x ~ Int and the family G. The proof that casts the given C a to C b must have a proof for the kind argument.
