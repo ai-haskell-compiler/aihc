@@ -1,0 +1,134 @@
+---
+extensions:
+- MagicHash
+- UnboxedTuples
+modules:
+- |
+  module Test (step, depthAfter, both) where
+
+  import GHC.Prim ((*#), (+#), (<#))
+  import GHC.Types (Bool (..), Int (..))
+
+  data State = State !Bool Int
+
+  data Pair a b = Pair a b
+
+  -- The worker returns the fields in an unboxed pair, which this value
+  -- declares.
+  both :: Int -> (# Int, Int #)
+  both n = (# n, n #)
+
+  -- Each tail is a call of the join point 'next', or the constructor.
+  close :: State -> Int -> Pair Int State
+  close state k = case state of
+    State open depth -> case k of
+      I# n ->
+        let next i = Pair (I# (i *# 2#)) (State open (I# (i +# n)))
+         in case depth of
+              I# 0# -> next 1#
+              I# d -> case d <# n of
+                1# -> next d
+                _ -> Pair k state
+  {-# INLINE close #-}
+
+  step :: State -> Int -> Int
+  step state k = case close state k of
+    Pair (I# a) (State _ (I# b)) -> I# (a +# b)
+
+  depthAfter :: State -> Int -> Int
+  depthAfter state k = case close state k of
+    Pair _ (State _ d) -> d
+passes:
+- inline:
+    policy: grow
+    site-limit: 1
+    requested-site-limit: 0
+    reducing-site-limit: 0
+- worker-wrapper: local
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    *# = 2.v*# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#);
+    +# = 2.v+# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#);
+    <# = 2.v<# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    constructors [3.cFalse, 3.cTrue] 3.tBool :: sType;
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    constructors [3.cTuple2#] 3.tTuple2# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2). tTYPE (cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c[] tRuntimeRep))));
+    3.sType :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    3.c: :: ∀(a : sType). a → t[] a → t[] a;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity;
+    unboxed-tuple 3.cTuple2# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2). FUN @r1 @sLiftedRep a1 (FUN @r2 @(cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c[] tRuntimeRep)))) a2 (tTuple2# r1 r2 a1 a2));
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  type 1.tState :: sType {
+    pub strict [0] 1.cState :: tBool → tInt → tState
+  }
+
+  type 1.tPair (a : sType) (b : sType) :: sType {
+    pub 1.cPair :: ∀(a : sType) (b : sType). a → b → tPair a b
+  }
+
+  pub val 1.vboth :: FUN @sLiftedRep @(cTupleRep (c: tRuntimeRep sLiftedRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) tInt (tTuple2# sLiftedRep sLiftedRep tInt tInt)
+    = λ(x : tInt).
+      cTuple2# @sLiftedRep @sLiftedRep @tInt @tInt x x
+
+  val 1.vclose inline :: tState → tInt → tPair tInt tState
+    = λ(x : tState) (y : tInt).
+      let! cTuple2# (field : tInt) (field{1} : tState) = v$wclose x y;
+      cPair @tInt @tState field field{1}
+
+  val 1.v$wclose inline :: tState → FUN @sLiftedRep @(cTupleRep (c: tRuntimeRep sLiftedRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) tInt (tTuple2# sLiftedRep sLiftedRep tInt tState)
+    = λ(x : tState) (y : tInt).
+      let! cState (open : tBool) (depth : tInt) = x;
+      let! cI# (n : tInt#) = y;
+      let! cI# (_pat : tInt#) = depth;
+      let next : FUN @cIntRep @(cTupleRep (c: tRuntimeRep sLiftedRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) tInt# (tTuple2# sLiftedRep sLiftedRep tInt tState) =
+        λ(x{1} : tInt#).
+          cTuple2# @sLiftedRep @sLiftedRep @tInt @tState (cI# (prim *# x{1} lit (2#cIntRep) :: tInt#)) (cState open (cI# (prim +# x{1} n)));
+      case _pat of {
+        0#cIntRep →
+          next lit (1#cIntRep) :: tInt#;
+        _ →
+          case prim <# _pat n of {
+            1#cIntRep →
+              next _pat;
+            _ →
+              cTuple2# @sLiftedRep @sLiftedRep @tInt @tState y x
+          }
+      }
+
+  pub val 1.vstep :: tState → tInt → tInt
+    = λ(x : tState) (y : tInt).
+      let! cTuple2# (field : tInt) (field{1} : tState) = v$wclose x y;
+      let! cI# (a : tInt#) = field;
+      let! cState (unused _pat : tBool) (_pat{1} : tInt) = field{1};
+      let! cI# (b : tInt#) = _pat{1};
+      cI# (prim +# a b)
+
+  pub val 1.vdepthAfter :: tState → tInt → tInt
+    = λ(x : tState) (y : tInt).
+      let! cTuple2# (unused field : tInt) (field{1} : tState) = v$wclose x y;
+      let! cState (unused _pat : tBool) (d : tInt) = field{1};
+      d
+status: pass
+reason: The site limits keep both calls of the INLINE function 'close'. No inliner follows the local split, so the split of 'close' is safe. The worker and its join point 'next' return an unboxed pair, and each call takes the fields from the worker. No Pair is built.

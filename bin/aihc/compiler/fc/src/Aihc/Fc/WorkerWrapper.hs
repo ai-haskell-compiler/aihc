@@ -91,9 +91,14 @@
 -- worker as it decided each copy of the function. The late run leaves
 -- the other top-level functions as they are.
 --
--- An @INLINE@ value with a stable unfolding does not split in any run,
--- as in GHC. A site of the value gets a copy of the unfolding, so the
--- inliner does not need a wrapper to copy. See 'Aihc.Fc.Pass.Unfoldings'.
+-- An @INLINE@ value with a stable unfolding does not split in a run that
+-- the inliner follows, as in GHC. A site of the value gets a copy of the
+-- unfolding, so the inliner does not need a wrapper to copy. See
+-- 'Aihc.Fc.Pass.Unfoldings'. The local run comes after the last run of the
+-- inliner. A call of an @INLINE@ function that is still there stays a
+-- call, because the function is larger than the limits of the policy.
+-- Thus the local run also splits such a top-level function, and each call
+-- becomes a copy of the wrapper.
 module Aihc.Fc.WorkerWrapper
   ( SplitScope (..),
     WorkerWrapperReport (..),
@@ -132,6 +137,7 @@ import Data.IntSet qualified as IntSet
 import Data.List (foldl')
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
+import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
 import Data.MonoidMap qualified as MonoidMap
@@ -164,17 +170,19 @@ data SplitScope
   | -- | The local recursive functions, and the top-level functions with an
     -- @INLINE@ pragma that another value still calls.
     SplitLateFunctions
-  | -- | The local functions only. The last round of the growing inliner
-    -- makes new local loops, and a split of a local function needs no
-    -- inliner after it: each call becomes a copy of the wrapper.
+  | -- | The local functions, and the top-level functions with an @INLINE@
+    -- pragma that another value still calls. The last round of the
+    -- growing inliner makes new local loops, and a split needs no inliner
+    -- after it: each call becomes a copy of the wrapper.
     SplitLocalFunctions
   deriving (Eq, Show)
 
 -- | Split every function in the scope that has a parameter with a
 -- 'StrictProduct' demand, or a constructed product result, into a worker
--- and a wrapper. The given values stay whole: a value with a stable
--- unfolding keeps its body, as in GHC, because a site of the value gets a
--- copy of the unfolding and not of a wrapper.
+-- and a wrapper. The given values stay whole, except in the local run: a
+-- value with a stable unfolding keeps its body, as in GHC, because a site
+-- of the value gets a copy of the unfolding and not of a wrapper. No
+-- inliner reads an unfolding after the local run.
 workerWrapperProgram :: PackageId -> Home -> SplitScope -> Set Name -> Program -> (Program, WorkerWrapperReport)
 workerWrapperProgram primPackage home scope whole program =
   let types = withUnboxedTuples (typeEnvFromProgram primPackage program)
@@ -184,7 +192,7 @@ workerWrapperProgram primPackage home scope whole program =
       -- time for them.
       valueNames = topValueNames decls
       signatures = topLevelSignaturesWith types valueNames
-      excluded = ruleNames decls <> whole
+      excluded = ruleNames decls <> (if scope == SplitLocalFunctions then Set.empty else whole)
       groups = recursiveGroups valueNames
       taken = Set.fromList [valName declaration | DeclVal declaration <- decls]
       called = calledValues valueNames
@@ -236,7 +244,7 @@ workerWrapperProgram primPackage home scope whole program =
          in go (reverse (Map.keys shapes)) (sum (map width (Map.keys shapes))) positions
       takesIn current function position = Set.member position (MonoidMap.get function current)
       takers = settle initial
-      takesApart = Boxity (scope /= SplitAllFunctions) (takesIn takers) Set.empty (scope == SplitLocalFunctions)
+      takesApart = Boxity (scope /= SplitAllFunctions) (takesIn takers) Set.empty Nothing
       -- The members of a recursive group often give a parameter whole to
       -- each other, such as the record of a traversal. The worker of
       -- such a member takes a product apart only where its body does not
@@ -248,6 +256,15 @@ workerWrapperProgram primPackage home scope whole program =
       -- final numbers. A step gives its report, the wrapper that it made,
       -- its declarations, and its supply at the end.
       supply0 = maxLocalUnique program + 1
+      -- The local functions of a top-level body. The local run does not
+      -- split the join points of the body for their results: the body
+      -- returns such a result as it is.
+      splitBody body =
+        let (_, _, inner) = splitLambdas body
+            boxity
+              | scope == SplitLocalFunctions = takesApart {boxityWholeLets = Just (tailJoins inner)}
+              | otherwise = takesApart
+         in splitLocals boxity types signatures body
       step decl =
         case decl of
           -- An imported public function keeps its worker in its own module.
@@ -257,8 +274,15 @@ workerWrapperProgram primPackage home scope whole program =
               Just origin <- home,
               nameOrigin (valName original) /= origin ->
                 (noSplits, Nothing, [decl], supply0)
+          -- The local run splits the top-level function first. A copy of
+          -- the wrapper of a local function would hide a constructed tail.
+          DeclVal original
+            | scope == SplitLocalFunctions,
+              Just ((supply', counts), [DeclVal wrapper, DeclVal worker]) <- splitTopLevel supply0 original ->
+                let ((body, local), supply'') = runState (splitBody (valBody worker)) supply'
+                 in (addReports local counts, Just (valName wrapper, (valName worker, valBody wrapper)), [DeclVal wrapper, DeclVal worker {valBody = body}], supply'')
           DeclVal original ->
-            let ((body, local), supply') = runState (splitLocals takesApart types signatures (valBody original)) supply0
+            let ((body, local), supply') = runState (splitBody (valBody original)) supply0
                 declaration = original {valBody = body}
              in case splitTopLevel supply' declaration of
                   Just ((supply'', counts), decls'@[DeclVal wrapper, DeclVal worker]) ->
@@ -313,11 +337,16 @@ workerWrapperProgram primPackage home scope whole program =
       workers = Map.fromList [(worker, original) | (original, (worker, _)) <- Map.toList wrappers]
       groupCalls declaration =
         let member = Map.findWithDefault (valName declaration) (valName declaration) workers
-            others = [(name, wrapperBody) | name <- maybe [] Set.toList (Map.lookup member groups), name /= member, Just (_, wrapperBody) <- [Map.lookup name wrappers]]
+            others = Map.map snd (Map.restrictKeys wrappers (Set.delete member callees))
+            -- No inliner follows the local run, so every call becomes a
+            -- copy of the wrapper.
+            callees
+              | scope == SplitLocalFunctions = exprValueNames (valBody declaration)
+              | otherwise = Map.findWithDefault Set.empty member groups
             isWrapper = Map.member (valName declaration) wrappers
-         in if isWrapper || isDictionaryValueBody (valBody declaration) || null others
+         in if isWrapper || isDictionaryValueBody (valBody declaration) || Map.null others
               then pure declaration
-              else (\body -> declaration {valBody = body}) <$> foldM (\current (name, wrapperBody) -> replaceCalls name wrapperBody current) (valBody declaration) others
+              else (\body -> declaration {valBody = body}) <$> replaceCallsOf others (valBody declaration)
       rewritten = parallelMap id [case decl of DeclVal declaration -> DeclVal (evalState (groupCalls declaration) supply1); _ -> decl | decl <- concat splits]
    in -- A pass that splits nothing leaves each body as it is, so it does
       -- not tidy the program again.
@@ -382,7 +411,7 @@ splitLocals takesApart0 = go takesApart0
           -- call has a constructed result too, thus the body knows of
           -- the split before it splits its own functions.
           constructedSplit <- case Map.lookup (binderName binder) scope' of
-            Just signature | boxitySplitsLets takesApart, isFunction rhs' -> do
+            Just signature | Just tailCalled <- boxityWholeLets takesApart, Set.notMember (binderName binder) tailCalled, isFunction rhs' -> do
               workerName <- freshLocal (derivedLocalText "$w" (nameText (binderName binder)))
               split <- splitFunction takesApart env (binderName binder) (binderType binder) workerName (signatureDemands signature) rhs'
               pure [(workerName, result) | Just result <- [split], splitConstructed result]
@@ -461,11 +490,16 @@ data Boxity = Boxity
     -- A tail call of such a function is a constructed tail. See
     -- 'constructedTails'.
     boxityConstructed :: Set Name,
-    -- | Whether a local function that is not recursive splits for a
-    -- constructed result. Only the local run does this: in another run,
-    -- a copy of the wrapper at a call of a join point would hide the
-    -- constructed tail from the split of the enclosing function.
-    boxitySplitsLets :: Bool
+    -- | The local functions that are not recursive and do not split for a
+    -- constructed result. 'Nothing' keeps all of them whole. Only the
+    -- local run splits such functions: in another run, a copy of the
+    -- wrapper at a call of a join point would hide the constructed tail
+    -- from the split of the enclosing function. The local run keeps the
+    -- join points of a top-level body whole. The body returns the result
+    -- of such a join point as it is, so a copy of the wrapper in the tail
+    -- would only build the product again. A product with a strict field
+    -- in an unboxed tuple would then be a thunk that evaluates the field.
+    boxityWholeLets :: Maybe (Set Name)
   }
 
 -- | Whether a binder is a value of a one-constructor type with a lifted
@@ -624,13 +658,15 @@ recursiveGroups valueNames =
 -- run splits the functions with an @INLINE@ pragma that another value
 -- still calls: the growing inliner did not copy such a large value at
 -- those calls, and the round of the inliner that follows copies the small
--- wrapper there. Neither run splits a @NOINLINE@ function.
+-- wrapper there. The local run splits the same functions, because no
+-- inliner copies them later. No run splits a @NOINLINE@ function.
 splitsTopLevel :: SplitScope -> Set Name -> ValDecl -> Bool
 splitsTopLevel scope called declaration =
   case (scope, valInline declaration) of
     (SplitAllFunctions, InlineDefault) -> True
     (SplitAllFunctions, InlineWhenUseful _) -> True
     (SplitLateFunctions, InlineAlways _) -> Set.member (valName declaration) called
+    (SplitLocalFunctions, InlineAlways _) -> Set.member (valName declaration) called
     _ -> False
 
 -- | Whether a parameter stays whole.
@@ -1332,41 +1368,49 @@ constructedTails self unboxed constructedLocals joins con body = all acceptable 
 -- that goes takes the tails of its body with it, so a use there no longer
 -- counts as a call.
 tailJoins :: Expr -> Set Name
-tailJoins body = fixpoint (Map.keysSet candidates)
+tailJoins body = fixpoint (Set.fromList (tailLambdas body))
   where
-    candidates = Map.fromList (tailLambdas body)
     fixpoint current =
-      let calls = Map.fromListWith (+) [(name, 1 :: Int) | leaf <- tailLeaves current body, Just name <- [joinCall leaf]]
+      let calls = Map.fromListWith (+) [(name, 1 :: Int) | (arities, leaf) <- tailLeaves current Map.empty body, Just name <- [joinCall arities leaf]]
           kept = Set.filter (\name -> Map.lookup name calls == Just (nameOccurrences name body)) current
        in if kept == current then current else fixpoint kept
-    joinCall leaf =
+    joinCall arities leaf =
       case collectSpine leaf of
         (ExVar name, spine)
-          | Just arity <- Map.lookup name candidates,
+          | Just arity <- Map.lookup name arities,
             all isRight spine,
             length spine == arity ->
               Just name
         _ -> Nothing
-    -- The lets of a lambda in the tails, with the number of lambdas. A
-    -- let whose type does not show the arrows cannot get a new result.
+    -- The lets of a lambda in the tails.
     tailLambdas expr =
       case expr of
         ExCase _ _ alternatives -> concatMap (tailLambdas . altRhs) alternatives
         ExLet (Bind binder rhs) inner
-          | (parameters@(_ : _), joinBody) <- valueLambdas rhs,
-            arrowCount (binderType binder) >= length parameters ->
-              (binderName binder, length parameters) : tailLambdas joinBody <> tailLambdas inner
+          | Just _ <- joinArity binder rhs -> binderName binder : tailLambdas (snd (valueLambdas rhs)) <> tailLambdas inner
         ExLet _ inner -> tailLambdas inner
         ExRec _ inner -> tailLambdas inner
         _ -> []
-    tailLeaves current expr =
+    -- The number of lambdas of a let that can be a join point. A let whose
+    -- type does not show the arrows cannot get a new result.
+    joinArity binder rhs =
+      case valueLambdas rhs of
+        (parameters@(_ : _), _) | arrowCount (binderType binder) >= length parameters -> Just (length parameters)
+        _ -> Nothing
+    -- The tails, each with the number of lambdas of the joins in its scope.
+    -- Two joins in different branches can have the same name, so a table
+    -- for the whole body would mix them.
+    tailLeaves current arities expr =
       case expr of
-        ExCase _ _ alternatives -> concatMap (tailLeaves current . altRhs) alternatives
+        ExCase _ _ alternatives -> concatMap (tailLeaves current arities . altRhs) alternatives
         ExLet (Bind binder rhs) inner
-          | Set.member (binderName binder) current -> tailLeaves current (snd (valueLambdas rhs)) <> tailLeaves current inner
-        ExLet _ inner -> tailLeaves current inner
-        ExRec _ inner -> tailLeaves current inner
-        _ -> [expr]
+          | Set.member name current -> tailLeaves current arities (snd (valueLambdas rhs)) <> tailLeaves current bound inner
+          | otherwise -> tailLeaves current bound inner
+          where
+            name = binderName binder
+            bound = Map.alter (const (joinArity binder rhs)) name arities
+        ExRec _ inner -> tailLeaves current arities inner
+        _ -> [(arities, expr)]
     arrowCount ty =
       case ty of
         TyFun _ _ _ result -> 1 + arrowCount result
@@ -1627,15 +1671,19 @@ workerType env tyBinders parameters arrows result = do
             (Just (TyFun lastRep finalRep lastType inner))
             earlier
 
--- | Replace each occurrence of a top-level value with a fresh copy of an
--- expression.
+-- | Replace each occurrence of a value with a fresh copy of an expression.
 replaceCalls :: Name -> Expr -> Expr -> FreshM Expr
-replaceCalls name replacement = go
+replaceCalls name replacement = replaceCallsOf (Map.singleton name replacement)
+
+-- | Replace each occurrence of each given value with a fresh copy of its
+-- expression.
+replaceCallsOf :: Map Name Expr -> Expr -> FreshM Expr
+replaceCallsOf replacements = go
   where
     go expr =
       case expr of
         ExVar var
-          | var == name -> state (`freshenExprFrom` replacement)
+          | Just replacement <- Map.lookup var replacements -> state (`freshenExprFrom` replacement)
           | otherwise -> pure expr
         ExLit {} -> pure expr
         ExCoercion {} -> pure expr

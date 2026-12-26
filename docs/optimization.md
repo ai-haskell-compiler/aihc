@@ -151,7 +151,7 @@ after each pass under `--lint`.
 | `PassStateTokens` | Use the value of an earlier read of a `MutVar#` for a read that takes its token, and remove a `touch#` that a later `touch#` of the same object makes redundant. `Aihc.Fc.StateToken`. |
 | `PassCse` | Use a let in scope for an equal pure expression, and bind a safe primitive call that one path calculates more than one time. `Aihc.Fc.Cse`. |
 | `PassDemand rewrites` | Demand analysis, then a case for every strict let, and with `StrictLetsAndArguments` for every strict argument of a saturated call. `Aihc.Fc.Demand`. |
-| `PassWorkerWrapper scope` | Split each function in the scope that takes apart a strict parameter of a type with one constructor, or that returns a constructor of such a type, into a worker that takes and returns fields and an `INLINE` wrapper. The scope is every function without a pragma, or, in the late run, the local recursive functions and the top-level `INLINE` functions that another value calls. `Aihc.Fc.WorkerWrapper`. |
+| `PassWorkerWrapper scope` | Split each function in the scope that takes apart a strict parameter of a type with one constructor, or that returns a constructor of such a type, into a worker that takes and returns fields and an `INLINE` wrapper. The scope is every function without a pragma, or, in the late run and in the local run, the local functions and the top-level `INLINE` functions that another value calls. `Aihc.Fc.WorkerWrapper`. |
 | `PassSpecialise` | Copy each local function, recursive or not, whose calls give a constant dictionary, with the dictionary in place of the parameter. `Aihc.Fc.Specialise`. |
 | `PassTopSpecialise` | Specialize closed dictionary calls before the final fusion and worker/wrapper passes. `Aihc.Fc.Specialise`. |
 | `PassCallPatterns phase` | Copy each local loop whose calls give a constructor in a position, with the fields in place of the parameter, in rounds with a simplifying walk in a phase. `Aihc.Fc.CallPattern`. |
@@ -751,6 +751,26 @@ The split costs code in one place. The late run also splits `showsPrec` of
 wrapper and the worker both stay, and each example program has 468 more
 bytes of code.
 
+An `INLINE` value with a stable unfolding does not split in the late run,
+because the inliner of phase 0 copies its unfolding. The local run comes
+after that inliner, and no later pass reads an unfolding. A call of an
+`INLINE` value that is still there stays a call. Thus the local run also
+splits each `INLINE` value that another value still calls, and puts a copy
+of the wrapper at each call.
+
+The local run splits the top-level function first, and then the local
+functions in its worker. A copy of the wrapper of a join point in a tail
+would hide the constructor from the split of the top-level function. The
+join points of a top-level body do not split for their results. The body
+returns such a result as it is, so a copy of the wrapper in a tail would
+only build the product again.
+
+The benchmark `aihc-parser-stackage-v1` parses 1,240 modules at `-O2`. Its
+layout functions `closeBeforeToken`, `openPendingLayout` and
+`layoutTransition` are such `INLINE` values. Each one returned a boxed
+pair or triple for each token. With this split, the benchmark allocates
+2,813.8 MB in place of 2,864.7 MB (1.8% less).
+
 The pass does not split:
 
 - a top-level function in a recursive group of more than one value;
@@ -791,7 +811,8 @@ such as `Box` too early.
 The report gives the number of workers, the number of parameters they
 take as fields, and the number of workers that return fields. The fixtures are the `worker-wrapper-*.yaml` files; a
 `worker-wrapper` entry in `passes:` runs the first run, and
-`worker-wrapper: late` runs the late run.
+`worker-wrapper: late` runs the late run. `worker-wrapper: local` runs the
+local run.
 
 ## Specialisation
 
@@ -1039,6 +1060,15 @@ A value that is copied at every use and then dropped is exempt from the
 callee limit and from the growth of the value it lands in: the copies
 together are no larger than the value, so the program shrinks whatever the
 value's size.
+
+Such a copy can still add code to its context: a case in bind position
+gets a copy of its alternatives at each new tail leaf. Only this extra
+growth must fit the allowance. An earlier version compared the sum of the
+growth of the copy and the extra growth with the allowance. Thus a value
+with one use could stay a call. In `aihc-parser-stackage-v1`, the scanner
+step `scanOneToken` has one call, and it returned a `Just` of a pair for
+each token. With the correct check, the call goes away, and the benchmark
+allocates 2,717.3 MB in place of 2,813.8 MB (3.4% less).
 
 A site reduces when it gives a known constructor to a parameter that the
 callee scrutinises. In the copy, the case on the parameter selects its
