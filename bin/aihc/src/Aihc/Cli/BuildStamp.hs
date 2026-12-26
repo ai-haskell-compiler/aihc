@@ -42,6 +42,8 @@ module Aihc.Cli.BuildStamp
     visibleFact,
     visibleDigests,
     packageDigestsPath,
+    readPackageDigests,
+    writePackageDigests,
     readStamp,
     writeStamp,
     writeRecord,
@@ -59,8 +61,10 @@ module Aihc.Cli.BuildStamp
   )
 where
 
-import Aihc.Cbor (Cbor (..), cborArray, cborText, decodeCbor, encodeCbor, expectArray, getText, (<*!>))
+import Aihc.Cbor (Cbor (..), cborArray, cborText, decodeCbor, encodeCbor, expectArray, (<*!>))
+import Aihc.Cbor qualified as Cbor
 import Aihc.Cli.ArtifactCache (hashField, hashFields)
+import Aihc.Cli.InterfaceBytes (encodeSection, getText, keyedEntry, openSection, putText, sectionBytes, sectionEnd, tableMap)
 import Control.Exception (IOException, evaluate, try)
 import Control.Monad (filterM, forM, forM_, unless, (<$!>))
 import Crypto.Hash.SHA256 qualified as SHA256
@@ -428,7 +432,7 @@ instance Cbor FileStamp where
       <> toCbor (fileStampDigest value)
   fromCbor = do
     expectArray 5
-    "aihc-filestamp-2" <- getText
+    "aihc-filestamp-2" <- Cbor.getText
     FileStamp
       <$!> fromCbor
         <*!> fromCbor
@@ -445,7 +449,7 @@ instance Cbor StampBase where
         BaseSource -> "source"
         BaseAbsolute -> "absolute"
   fromCbor = do
-    name <- getText
+    name <- Cbor.getText
     case name of
       "package" -> pure BasePackage
       "siblings" -> pure BaseSiblings
@@ -477,7 +481,7 @@ instance Cbor ResolveStamp where
       <> toCbor (resolveStampFiles value)
   fromCbor = do
     expectArray 4
-    "aihc-resolvestamp-1" <- getText
+    "aihc-resolvestamp-1" <- Cbor.getText
     ResolveStamp
       <$!> fromCbor
         <*!> fromCbor
@@ -495,7 +499,7 @@ instance Cbor BackendStamp where
       <> toCbor (backendStampMissing value)
   fromCbor = do
     expectArray 7
-    "aihc-backendstamp-3" <- getText
+    "aihc-backendstamp-3" <- Cbor.getText
     BackendStamp
       <$!> fromCbor
         <*!> fromCbor
@@ -514,7 +518,7 @@ instance Cbor UnitStamp where
       <> toCbor (unitStampBackend value)
   fromCbor = do
     expectArray 5
-    "aihc-unitstamp-3" <- getText
+    "aihc-unitstamp-3" <- Cbor.getText
     UnitStamp
       <$!> fromCbor
         <*!> fromCbor
@@ -525,33 +529,44 @@ instance Cbor TypeDigests where
   toCbor value = cborArray 2 <> toCbor (typeDigestPublic value) <> toCbor (typeDigestFull value)
   fromCbor = expectArray 2 >> (TypeDigests <$!> fromCbor <*!> fromCbor)
 
-instance Cbor ModuleDigests where
-  toCbor value =
-    cborArray 4
-      <> cborText "aihc-moduledigests-3"
-      <> toCbor (moduleScopeDigest value)
-      <> toCbor (moduleTypeDigests value)
-      <> toCbor (moduleFactsArtifact value)
-  fromCbor = do
-    expectArray 4
-    "aihc-moduledigests-3" <- getText
-    ModuleDigests
-      <$!> fromCbor
-        <*!> fromCbor
-        <*!> fromCbor
-
-instance Cbor PackageDigests where
-  toCbor value =
-    cborArray 2
-      <> cborText "aihc-packagedigests-1"
-      <> toCbor (packageDigestsModules value)
-  fromCbor = do
-    expectArray 2
-    "aihc-packagedigests-1" <- getText
-    PackageDigests <$!> fromCbor
-
 packageDigestsPath :: FilePath -> FilePath
 packageDigestsPath packageRoot = packageRoot </> "digests.cbor"
+
+-- | The first bytes of the digests file. The last character is the version
+-- of the format.
+packageDigestsMagic :: BS.ByteString
+packageDigestsMagic = "aihcdig1"
+
+-- | Write the digests of a package. A consumer needs the digests of a few
+-- modules only. Thus the file has a table with an entry for each module, and
+-- a reader does not decode the other entries. See "Aihc.Cli.InterfaceBytes".
+writePackageDigests :: FilePath -> PackageDigests -> IO ()
+writePackageDigests path digests = do
+  createDirectoryIfMissing True (takeDirectory path)
+  writeAtomic path (BL.fromChunks [packageDigestsMagic, encodeSection [map putModule (Map.toAscList (packageDigestsModules digests))]])
+  where
+    putModule (name, ModuleDigests scope (TypeDigests public full) factsArtifact) =
+      foldMap putText [name, scope, public, full, T.pack factsArtifact]
+
+-- | Read the digests of a package. An absent file and a file of a different
+-- format give no digests.
+readPackageDigests :: FilePath -> IO (Maybe PackageDigests)
+readPackageDigests path = do
+  exists <- doesFileExist path
+  if not exists
+    then pure Nothing
+    else either (\failure -> const Nothing (failure :: IOException)) decode <$> try (BS.readFile path)
+  where
+    decode bytes
+      | BS.take start bytes /= packageDigestsMagic || BS.length bytes < start + 8 || sectionEnd section /= BS.length bytes = Nothing
+      | otherwise = Just (PackageDigests (tableMap section 0 (keyedEntry getText getModule)))
+      where
+        section = openSection 1 (sectionBytes bytes) start
+    getModule _ = do
+      scope <- getText
+      types <- TypeDigests <$> getText <*> getText
+      ModuleDigests scope types . T.unpack <$> getText
+    start = BS.length packageDigestsMagic
 
 -- | Read a stamp. An absent or unreadable stamp is no stamp: the artifacts
 -- it would describe are rebuilt.
@@ -569,7 +584,7 @@ readStamp path = do
 writeStamp :: (Cbor stamp) => FilePath -> stamp -> IO ()
 writeStamp = writeRecord
 
--- | Write a record that describes no files, such as 'PackageDigests'.
+-- | Write a record that describes no files.
 writeRecord :: (Cbor record) => FilePath -> record -> IO ()
 writeRecord path record = do
   createDirectoryIfMissing True (takeDirectory path)

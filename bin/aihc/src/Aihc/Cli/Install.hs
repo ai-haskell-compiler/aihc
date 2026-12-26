@@ -139,10 +139,10 @@ import Aihc.Cli.BuildStamp
     newFileDigests,
     newStampRoots,
     packageDigestsPath,
+    writePackageDigests,
     saveFileDigests,
     storeEntryName,
     usedPackages,
-    writeRecord,
   )
 import Aihc.Cli.BuiltinTool (defaultHsc2hsLocator)
 import Aihc.Cli.CapiStub (noCapiStubOptions)
@@ -167,6 +167,7 @@ import Aihc.Cli.ModuleProvider
 import Aihc.Cli.OptimizationPlan (OptimizationPlan (..), optimizationPlan)
 import Aihc.Cli.Options (InstallOptions (..), PlanOptions (..))
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageArtifactFormatVersion, packageManifestPath, readPackageManifest, writePackageManifest)
+import Aihc.Cli.PackageTypes (writePackageTypes)
 import Aihc.Cli.Progress (ProgressEvent (..), ProgressItem (..), ProgressReporter (..), progressTaskObserver, quietProgress, renderProgressItem, withProgress)
 import Aihc.Cli.StageReport
   ( Stage (..),
@@ -2942,7 +2943,7 @@ finishModules build runtimes parsed = do
           ]
   -- A consumer takes the digests from here rather than encoding the
   -- interfaces again, and finds the facts artifact of each module here.
-  writeRecord
+  writePackageDigests
     (packageDigestsPath outputRoot)
     PackageDigests
       { packageDigestsModules =
@@ -2954,6 +2955,12 @@ finishModules build runtimes parsed = do
               Just factsArtifact <- [Map.lookup (sourceName source) factsArtifacts]
             ]
       }
+  writePackageTypes
+    outputRoot
+    [ (sourceName source, sourceModuleDirectory source </> "type.cbor", factsArtifact)
+    | source <- parsed,
+      Just factsArtifact <- [Map.lookup (sourceName source) factsArtifacts]
+    ]
   pure
     CompiledPackageModules
       { compiledSources = parsed,

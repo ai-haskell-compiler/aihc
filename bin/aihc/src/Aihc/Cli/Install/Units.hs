@@ -53,6 +53,7 @@ import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.ModuleProvider
   ( InstanceProvider,
     ModuleFacts (..),
+    interfaceModuleFacts,
     ModuleProvider,
     ModuleReach (..),
     ResolvedModuleFacts (..),
@@ -1279,7 +1280,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             importedUniqueBound = foldl' (\bound (_, private) -> max bound (tcInterfaceUniqueBound private)) (reachedUniqueBound reachedModules) exactPrivate
             withPrivateValues private facts =
               let interface = mergeTcInterfaces TrustMergedFacts [moduleFactsInterface facts, private]
-               in ModuleFacts interface (indexOf interface)
+               in interfaceModuleFacts indexOf interface
             importedOrigins = Set.toAscList (Set.fromList [(package', name') | (name', package') <- map reachOrigin importedReaches])
             -- No merge of the imported facts: a lookup finds a fact in the
             -- interface of the module that declares it. The instances are the
@@ -1290,7 +1291,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             unitReach interfaces =
               ownModules
                 resolvePackage
-                ( let own = [(ownOrigin name, ModuleFacts interface (indexOf interface)) | (name, interface) <- zip unitNames interfaces]
+                ( let own = [(ownOrigin name, interfaceModuleFacts indexOf interface) | (name, interface) <- zip unitNames interfaces]
                    in Map.fromList (zip unitNames (unitModuleReaches own importedReaches))
                 )
             checkUnit = do

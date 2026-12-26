@@ -20,6 +20,7 @@ module Aihc.Cli.ModuleProvider
     ReachedModules (..),
     reachModules,
     ModuleFacts (..),
+    interfaceModuleFacts,
     newModuleProvider,
     newProviderCache,
     providerCacheForGraph,
@@ -44,31 +45,32 @@ module Aihc.Cli.ModuleProvider
   )
 where
 
-import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), TypeDigests (..), VisibleFacts, packageDigestsPath, readStamp, visibleFact)
+import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), TypeDigests (..), VisibleFacts, packageDigestsPath, readPackageDigests, visibleFact)
 import Aihc.Cli.InterfaceReach (InterfacePartIndex)
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact)
+import Aihc.Cli.PackageTypes (ModuleTypes (..), PackageTypes (..), readPackageTypes)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
 import Aihc.Fc (interfaceFileName)
 import Aihc.Fc qualified as Fc
 import Aihc.Resolve (Exports, ModuleKey (..), Package (..), PackageId (..), packageIdText)
-import Aihc.Tc (CompleteSet (..), DataFamilyInstanceInfo (..), InstanceFacts, InstanceInfo (..), MergeCheck (..), ModuleOrigin, TcInterface (..), TypeFamilyInstanceInfo (..), instanceFacts, mergeTcInterfaces, tcInterfaceDataFamilyInstances, tcInterfaceInstances, tcInterfaceTypeFamilyInstances)
+import Aihc.Tc (CompleteSet (..), DataFamilyInstanceInfo (..), InstanceFacts, InstanceInfo (..), ModuleOrigin, TcInterface (..), TypeFamilyInstanceInfo (..), instanceFacts, mergeInstanceFacts, tcInterfaceDataFamilyInstances, tcInterfaceInstances, tcInterfaceTypeFamilyInstances)
 import Aihc.Tc.Types (tyConModuleName, tyConPackageId)
 import Control.DeepSeq (force)
-import Control.Exception (evaluate)
+import Control.Exception (evaluate, throw)
 import Control.Monad (forM, unless)
 import Data.ByteString qualified as BS
-import Data.List (nub)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import System.Directory (doesFileExist)
 import System.FilePath (takeFileName, (</>))
-import System.IO.Unsafe (unsafeInterleaveIO)
+import System.IO.Unsafe (unsafeInterleaveIO, unsafePerformIO)
 
 -- | The package and module that declare an instance.
 type InstanceProvider = (PackageId, Text)
@@ -116,8 +118,9 @@ data ResolvedModuleFacts = ResolvedModuleFacts
 
 -- | What the type phase of a consumer takes from a module.
 data TypedModuleFacts = TypedModuleFacts
-  { -- | The facts that the module declares.
-    typedModuleInterface :: !TcInterface,
+  { -- | The facts that the module declares. The field is lazy, see
+    -- 'ModuleFacts'.
+    typedModuleInterface :: TcInterface,
     -- | The module with its package, and the facts of each module that
     -- its facts can refer to.
     typedModuleReach :: !ModuleReach,
@@ -127,8 +130,9 @@ data TypedModuleFacts = TypedModuleFacts
     -- modules do not need it.
     typedModuleBootFacts :: Map ModuleOrigin TcInterface,
     -- | The digests of the facts of the unit of the module and of each unit
-    -- below it.
-    typedModuleTypeDigests :: !TypeDigests,
+    -- below it. The field is lazy, because most of the consumers do not need
+    -- it.
+    typedModuleTypeDigests :: TypeDigests,
     -- | The modules whose instances the module sees. The field is lazy,
     -- because a unit needs it only for the modules that it imports.
     typedModuleInstanceProviders :: Set InstanceProvider,
@@ -197,8 +201,8 @@ addReachedModules :: [(ModuleOrigin, ModuleFacts)] -> ReachedModules -> ReachedM
 addReachedModules modules reached =
   ReachedModules
     { reachedFacts = foldl' (\known (origin, facts) -> Map.insert origin facts known) (reachedFacts reached) modules,
-      reachedInterfaces = foldl' (\known (origin, facts) -> Map.insert origin (moduleFactsInterface facts) known) (reachedInterfaces reached) modules,
-      reachedUniqueBound = foldl' (\bound (_, facts) -> max bound (tcInterfaceUniqueBound (moduleFactsInterface facts))) (reachedUniqueBound reached) modules
+      reachedInterfaces = foldl' (\known (origin, facts) -> LazyMap.insert origin (moduleFactsInterface facts) known) (reachedInterfaces reached) modules,
+      reachedUniqueBound = foldl' (\bound (_, facts) -> max bound (moduleFactsUniqueBound facts)) (reachedUniqueBound reached) modules
     }
 
 -- | The modules and each module below them, with their facts.
@@ -233,10 +237,20 @@ reachModules reaches = addReachedModules (snd (visitAll (Map.empty, []) reaches)
 -- | The facts that a module declares, and the tables that the desugarer
 -- reads from them. The tables are lazy: the first unit that desugars a
 -- reference to the module makes them, and each later unit shares them.
+--
+-- The interface is also lazy: for a module of a store package, the first use
+-- of a fact reads the type artifact of the module.
 data ModuleFacts = ModuleFacts
-  { moduleFactsInterface :: !TcInterface,
+  { moduleFactsInterface :: TcInterface,
+    -- | A number above each unique in the facts.
+    moduleFactsUniqueBound :: !Int,
     moduleFactsIndex :: Fc.FactIndex
   }
+
+-- | The facts of a module whose interface is in memory. The first argument
+-- makes the tables for the desugarer.
+interfaceModuleFacts :: (TcInterface -> Fc.FactIndex) -> TcInterface -> ModuleFacts
+interfaceModuleFacts indexOf interface = ModuleFacts interface (tcInterfaceUniqueBound interface) (indexOf interface)
 
 -- | The modules of the dependency packages, by name, and their facts on
 -- request.
@@ -330,7 +344,8 @@ data ProviderCache = ProviderCache
     -- is first: the directories of a store have a long common prefix, and
     -- a comparison of two keys read all of it.
     cacheResolved :: (Text, Text) -> IO ResolvedModuleFacts -> IO ResolvedModuleFacts,
-    cacheTyped :: (Text, Text) -> IO TypedModuleFacts -> IO TypedModuleFacts,
+    -- | The key is the package directory.
+    cacheStoreTypes :: Text -> IO StoreTypes -> IO StoreTypes,
     cacheFacts :: FilePath -> IO TypeArtifact -> IO TypeArtifact,
     -- | The key is the path of an optimizer interface. Each unit reads the
     -- interfaces of the modules it imports, and many units import one
@@ -338,6 +353,14 @@ data ProviderCache = ProviderCache
     cacheInterfaces :: FilePath -> IO Fc.Program -> IO Fc.Program,
     -- | The key is the path of the digests of an optimizer interface.
     cacheInterfaceParts :: FilePath -> IO (Maybe InterfacePartIndex) -> IO (Maybe InterfacePartIndex)
+  }
+
+-- | The type facts of a store package.
+data StoreTypes = StoreTypes
+  { storeTypesIndex :: !PackageTypes,
+    -- | What a consumer takes from each module. The values are lazy, and
+    -- they share the import graph.
+    storeTypesModules :: !(Map Text TypedModuleFacts)
   }
 
 -- | An empty cache for the providers of one graph.
@@ -367,7 +390,9 @@ newModuleProvider :: (TcInterface -> Fc.FactIndex) -> ProviderCache -> PackageLo
 newModuleProvider indexOf cache locator dependencies = do
   instanceMemo <- newMemo
   let digestsMemo = cacheDigests cache
-      moduleFacts interface = ModuleFacts interface (indexOf interface)
+      moduleFacts types =
+        let interface = moduleTypesInterface types
+         in ModuleFacts interface (moduleTypesUniqueBound types) (indexOf interface)
       factsMemo = cacheFacts cache
       sources =
         Map.fromList
@@ -403,7 +428,7 @@ newModuleProvider indexOf cache locator dependencies = do
         pure (source, original)
       packageDigests directory directoryKey =
         digestsMemo directoryKey $
-          readStamp (packageDigestsPath directory)
+          readPackageDigests (packageDigestsPath directory)
             >>= maybe (ioError (userError ("The installed package has no digests: " <> directory))) pure
       moduleDigests directory directoryKey name = do
         digests <- packageDigests directory directoryKey
@@ -442,54 +467,73 @@ newModuleProvider indexOf cache locator dependencies = do
           StorePackage directory directoryKey -> do
             digests <- moduleDigests directory directoryKey name
             pure (TypedModuleDigests (visibleFact (packageIdText identity) name (moduleTypeDigests digests)) True True)
-      -- The type artifact of a module of a store package. The memo of the
-      -- facts artifacts also holds these, by their path.
-      moduleArtifact directory name = do
+      moduleInterface directory name = do
         let path = directory </> moduleNameDirectory name </> "type.cbor"
-        artifact <- factsArtifact path
+        artifact <- readTypeArtifactFile path
         unless (typeArtifactModuleName artifact == name) (ioError (userError ("Type artifact module name does not match " <> path)))
-        pure artifact
+        pure (typeArtifactInterface artifact)
       typedAt identity source name =
         case source of
           GraphPackage {graphTyped} -> graphTyped name
-          StorePackage directory directoryKey ->
-            cacheTyped cache (name, directoryKey) $ do
-              digests <- moduleDigests directory directoryKey name
-              artifact <- moduleArtifact directory name
-              facts <- factsArtifact (directory </> moduleFactsArtifact digests)
-              -- The modules of one module group import each other, so
-              -- the reach takes their facts and not their reach.
-              siblings <- forM (typeArtifactSiblings artifact) $ \sibling ->
-                (,) (sibling, identity) . moduleFacts . typeArtifactInterface <$> moduleArtifact directory sibling
-              imports <- forM (typeArtifactImports artifact) $ \(importIdentity, importName) -> do
-                importSource <- locate importIdentity
-                typedAt importIdentity importSource importName
-              -- A module of a SOURCE import can be above this module. Thus
-              -- take its facts and not its reach. The package is complete, so
-              -- the artifact of the real module is there.
-              boots <- forM (typeArtifactBoots artifact) $ \boot -> do
-                bootInterface <- unsafeInterleaveIO (typeArtifactInterface <$> moduleArtifact directory boot)
-                pure ((boot, identity), bootInterface)
-              let providers = Set.fromDistinctAscList (Map.findWithDefault [] name (typeArtifactInstanceProviders facts))
-                  interface = typeArtifactInterface artifact
-                  origin = (name, identity)
-                  reach = moduleReach origin ((origin, moduleFacts interface) : siblings) (map typedModuleReach imports)
-                  bootFacts = LazyMap.unions (LazyMap.fromList boots : map typedModuleBootFacts imports)
-              evaluate (TypedModuleFacts interface reach bootFacts (moduleTypeDigests digests) providers True)
+          StorePackage directory directoryKey -> do
+            types <- storeTypes identity directory directoryKey
+            evaluate (storeModule directory types name)
+      storeModule directory types name =
+        fromMaybe
+          (throw (userError ("The installed package has no types for module " <> T.unpack name <> ": " <> directory)))
+          (Map.lookup name (storeTypesModules types))
+      -- A store package does not change while the graph runs, so the read
+      -- of a package below and of the facts of a module can wait until a
+      -- unit needs them.
+      storeTypes identity directory directoryKey =
+        cacheStoreTypes cache directoryKey $ do
+          index <- readPackageTypes identity (moduleInterface directory) directory
+          digests <- unsafeInterleaveIO (packageDigests directory directoryKey)
+          below <- forM (packageTypesPackages index) $ \package -> do
+            find <-
+              unsafeInterleaveIO $
+                locate package >>= \source -> case source of
+                  GraphPackage {graphTyped} -> pure (unsafePerformIO . graphTyped)
+                  StorePackage belowDirectory belowKey -> storeModule belowDirectory <$> storeTypes package belowDirectory belowKey
+            pure (package, find)
+          let imported = LazyMap.fromList ((identity, storeModule directory types) : below)
+              types = StoreTypes index (LazyMap.mapWithKey typedModule (packageTypesModules index))
+              facts = LazyMap.map moduleFacts (packageTypesModules index)
+              typedModule name entry =
+                let origin = (name, identity)
+                    imports = [(imported Map.! package) importName | (package, importName) <- moduleTypesImports entry]
+                    -- The modules of one module group import each other, so
+                    -- the reach takes their facts and not their reach.
+                    own = [((member, identity), facts Map.! member) | member <- name : moduleTypesSiblings entry]
+                    -- A module of a SOURCE import can be above this module.
+                    -- Thus take its facts and not its reach.
+                    boots = [((boot, identity), moduleTypesInterface (packageTypesModules index Map.! boot)) | boot <- moduleTypesBoots entry]
+                    moduleDigest = fromMaybe (throw (userError ("The installed package has no digests for module " <> T.unpack name <> ": " <> directory))) (Map.lookup name (packageDigestsModules digests))
+                 in TypedModuleFacts
+                      { typedModuleInterface = moduleTypesInterface entry,
+                        typedModuleReach = moduleReach origin own (map typedModuleReach imports),
+                        typedModuleBootFacts = LazyMap.unions (LazyMap.fromList boots : map typedModuleBootFacts imports),
+                        typedModuleTypeDigests = moduleTypeDigests moduleDigest,
+                        -- Only a unit that imports the module needs its
+                        -- providers.
+                        typedModuleInstanceProviders =
+                          Set.fromDistinctAscList (Map.findWithDefault [] name (typeArtifactInstanceProviders (unsafePerformIO (factsArtifact (directory </> moduleFactsArtifact moduleDigest))))),
+                        typedModuleSuccess = True
+                      }
+          pure types
       -- Many units of a package see the same providers.
       providedInstances providers = instanceMemo providers $ do
         let byPackage = Map.fromListWith (<>) [(packageId', [name]) | (packageId', name) <- Set.toList providers]
-        interfaces <- forM (Map.toList byPackage) $ \(packageId', names) -> do
+        found <- forM (Map.toList byPackage) $ \(packageId', names) -> do
           source <- locate packageId'
           case source of
-            GraphPackage {graphOwnFacts} -> graphOwnFacts names
+            GraphPackage {graphOwnFacts} -> map instanceFacts <$> graphOwnFacts names
             StorePackage directory directoryKey -> do
-              digests <- packageDigests directory directoryKey
-              let paths = nub [moduleFactsArtifact entry | name <- names, Just entry <- [Map.lookup name (packageDigestsModules digests)]]
-              forM paths $ \path -> typeArtifactInterface <$> factsArtifact (directory </> path)
+              types <- storeTypes packageId' directory directoryKey
+              pure [packageTypesInstances (storeTypesIndex types) names]
         -- The facts of each unit are complete, so the merge needs no walk
         -- of the facts.
-        evaluate (instanceFacts (mergeTcInterfaces TrustMergedFacts (concat interfaces)))
+        evaluate (mergeInstanceFacts (concat found))
   pure
     ModuleProvider
       { providerModules = modules,

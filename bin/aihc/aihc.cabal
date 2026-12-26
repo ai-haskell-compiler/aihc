@@ -281,6 +281,7 @@ library
     Aihc.Cli.Options
     Aihc.Cli.PackageManifest
     Aihc.Cli.Plan
+    Aihc.Cli.PackageTypes
     Aihc.Cli.PlayBundle
     Aihc.Cli.PlayBundleStore
     Aihc.Cli.Progress

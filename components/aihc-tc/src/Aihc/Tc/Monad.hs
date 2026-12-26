@@ -294,7 +294,7 @@ import Aihc.Resolve (ModuleSource, PackageId (..), ResolutionNamespace (..), Res
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
 import Aihc.Tc.Constraint (Ct, TcLevel (..))
 import Aihc.Tc.Deriving.References (DerivingReferences)
-import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RequiredTypeArgument, RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvAdded, equationFamily, instanceEnvForClass, instanceEnvForClassArguments, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
+import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RequiredTypeArgument, RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvAdded, equationFamily, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvHasDictionary, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
 import Aihc.Tc.Evidence
 import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvRequiredTypeArguments, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
@@ -2331,15 +2331,11 @@ lookupDataType tyCon =
 addInstance :: InstanceInfo -> TcM ()
 addInstance instanceInfo = do
   instances <- getsDeclarations tcsInstances
-  -- The check reads the instances of the same class only. A check of
-  -- all instances for each new instance was quadratic. The dictionary
-  -- name contains the name of the class, and the allocation of the name
-  -- makes it unique among all instances.
-  when (any sameKey (instanceEnvForClass (iiClass instanceInfo) instances)) $
+  -- The allocation of the dictionary name makes it unique among all
+  -- instances.
+  when (instanceEnvHasDictionary instanceInfo instances) $
     abortTc ("duplicate instance state key: " <> show (iiDictName instanceInfo))
   modifyDeclarations $ \state -> state {tcsInstances = addInstanceEnv instanceInfo instances}
-  where
-    sameKey known = iiDictName known == iiDictName instanceInfo && iiDictOrigin known == iiDictOrigin instanceInfo
 
 -- | The instances in scope that the given module declares, most recent
 -- first.

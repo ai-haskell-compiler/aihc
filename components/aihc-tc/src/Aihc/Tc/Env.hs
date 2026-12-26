@@ -56,6 +56,9 @@ module Aihc.Tc.Env
     familyEquations,
     equationFamily,
     InstanceIndex,
+    instanceIndexFromGroups,
+    instanceIndexGroups,
+    instanceIndexNull,
     instanceIndexFromMap,
     mergeInstanceIndex,
     instanceEnvFromIndex,
@@ -63,6 +66,7 @@ module Aihc.Tc.Env
     addInstanceEnv,
     instanceEnvSince,
     instanceEnvForClass,
+    instanceEnvHasDictionary,
     instanceEnvForClassArguments,
 
     -- * Data family instances
@@ -718,6 +722,31 @@ instanceIndexFromMap instances =
               Map.fromListWith (<>) [(key, [entry]) | entry@(_, info) <- reverse entries, Just key <- [instanceHeadKey info]]
         }
 
+-- | The index of instances that are already in groups: for each class, the
+-- instances by the type constructor at the head of the first argument. The
+-- classes are in ascending order. The function reads a group only when a
+-- consumer looks up the class.
+instanceIndexFromGroups :: [(GlobalName, [(Maybe GlobalName, [InstanceInfo])])] -> InstanceIndex
+instanceIndexFromGroups = InstanceIndex . LazyMap.fromDistinctAscList . map (fmap index)
+  where
+    index groups =
+      IndexedInstances
+        { indexedAll = entries (concatMap snd groups),
+          indexedOpen = entries (concat [infos | (Nothing, infos) <- groups]),
+          indexedByHead = LazyMap.fromList [(key, entries infos) | (Just key, infos) <- groups]
+        }
+    entries infos = Map.fromList [(instanceInfoKey info, info) | info <- infos]
+
+-- | The groups of an index, as 'instanceIndexFromGroups' reads them.
+instanceIndexGroups :: InstanceIndex -> [(GlobalName, [(Maybe GlobalName, [InstanceKey])])]
+instanceIndexGroups (InstanceIndex classes) =
+  [ (key, [(Nothing, Map.keys (indexedOpen instances)) | not (Map.null (indexedOpen instances))] <> [(Just headKey, Map.keys found) | (headKey, found) <- Map.toAscList (indexedByHead instances)])
+  | (key, instances) <- Map.toAscList classes
+  ]
+
+instanceIndexNull :: InstanceIndex -> Bool
+instanceIndexNull (InstanceIndex classes) = Map.null classes
+
 -- | The instances of two indexes. For an instance in the two indexes, the
 -- result has the value of the first one.
 mergeInstanceIndex :: InstanceIndex -> InstanceIndex -> InstanceIndex
@@ -821,6 +850,24 @@ instanceEnvForClass classTyCon env =
   where
     key = tyConKey classTyCon
     InstanceIndex imported = instanceEnvImported env
+
+-- | Whether an instance of the same class has the dictionary of the given
+-- instance.
+--
+-- The name of a dictionary has the head type constructor of the first
+-- argument. Thus the search reads only the instances with the same head. The
+-- check runs for each new instance, and a class such as 'Show' has hundreds
+-- of imported instances.
+instanceEnvHasDictionary :: InstanceInfo -> InstanceEnv -> Bool
+instanceEnvHasDictionary instanceInfo env =
+  any (any ((== instanceInfoKey instanceInfo) . instanceInfoKey . snd) . added) (Map.lookup classKey (instanceEnvByClass env))
+    || any (Map.member (instanceInfoKey instanceInfo) . known) (Map.lookup classKey imported)
+  where
+    classKey = tyConKey (iiClass instanceInfo)
+    InstanceIndex imported = instanceEnvImported env
+    added instances = maybe (classInstancesOpen instances) (\key -> Map.findWithDefault [] key (classInstancesByHead instances)) headKey
+    known instances = maybe (indexedOpen instances) (\key -> Map.findWithDefault Map.empty key (indexedByHead instances)) headKey
+    headKey = instanceHeadKey instanceInfo
 
 -- | The instances of the exact class that can match the arguments now or
 -- after a meta variable of the arguments gets a type, most recent first.

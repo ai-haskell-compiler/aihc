@@ -76,6 +76,8 @@ Use this logical layout:
 ```text
 {pkg_name}-{pkg_version}-{dephash}/
 ├── package.cbor
+├── digests.cbor
+├── types.cbor
 ├── modules/
 │   ├── Data/
 │   │   └── List/
@@ -97,6 +99,8 @@ Use this logical layout:
 Map module-name components to directory components. Do not use the host path separator inside a module identity.
 
 `package.cbor` is a store index. It is not an object link manifest.
+
+`types.cbor` is an index of the type interfaces of the package. It has the import graph of the modules and tables of the instances. A consumer finds the instances of a class or of a type constructor in these tables. It does not read each `type.cbor` for this.
 
 The package index must contain:
 
@@ -130,7 +134,7 @@ The package plan selects dependency libraries. Their exposed-module maps resolve
 
 ## CBOR encoding
 
-Use deterministic CBOR for all compiler-owned stored data, except the type artifacts. `type.cbor` and `type.private.cbor` have a layout of their own. See "File layout" in "Type interface".
+Use deterministic CBOR for all compiler-owned stored data, except the type artifacts and the package indexes. `type.cbor`, `type.private.cbor`, `types.cbor` and `digests.cbor` have a layout of their own. See "File layout" in "Type interface".
 
 Each top-level value must start with an artifact kind. Do not put a format version in an artifact file.
 

@@ -15,7 +15,7 @@ module Aihc.Dev.Stackage.Measure
   )
 where
 
-import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), TypeDigests (..), packageDigestsPath, readStamp, writeRecord)
+import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), TypeDigests (..), packageDigestsPath, readPackageDigests, writePackageDigests)
 import Aihc.Cli.Install
   ( SourceBoot (..),
     SourceModule (..),
@@ -46,7 +46,8 @@ import Aihc.Cli.Install
     writeArtifact,
     writeTypeArtifact,
   )
-import Aihc.Cli.ModuleProvider (ModuleFacts (..), ModuleProvider, PackageLocator, storePackage, ResolvedModuleFacts (..), TypedModuleFacts (..), moduleNameDirectory, newModuleProvider, newProviderCache, providerModuleOrigin, providerPackagesOf, ReachedModules (..), reachModules, reachOrigin, unitModuleReaches)
+import Aihc.Cli.ModuleProvider (ModuleFacts, interfaceModuleFacts, ModuleProvider, PackageLocator, storePackage, ResolvedModuleFacts (..), TypedModuleFacts (..), moduleNameDirectory, newModuleProvider, newProviderCache, providerModuleOrigin, providerPackagesOf, ReachedModules (..), reachModules, reachOrigin, unitModuleReaches)
+import Aihc.Cli.PackageTypes (writePackageTypes)
 import Aihc.Cli.StageReport (stageClockNSec)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), encodeTypeArtifactParts)
 import Aihc.Dev.Stackage.Corpus
@@ -63,7 +64,7 @@ import Aihc.Th.Prepare (resolveUnitQuotes)
 import Aihc.Th.Quote (quoteImports, quoteLibraryModules)
 import Control.DeepSeq (force, rnf)
 import Control.Exception (SomeAsyncException, SomeException, displayException, evaluate, fromException, throwIO, try)
-import Control.Monad (foldM, foldM_, forM, forM_, void, zipWithM_)
+import Control.Monad (foldM, foldM_, forM, forM_, void, when, zipWithM_)
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntSet qualified as IntSet
@@ -138,7 +139,7 @@ measureCorpus phase paths selection = do
           directory = stateRun paths </> "interfaces" </> T.unpack identity
       done <-
         if identity `Set.member` complete
-          then maybe Set.empty (Map.keysSet . packageDigestsModules) <$> readStamp (packageDigestsPath directory)
+          then maybe Set.empty (Map.keysSet . packageDigestsModules) <$> readPackageDigests (packageDigestsPath directory)
           else do
             -- An earlier process can have stopped in this package.
             partial <- doesDirectoryExist directory
@@ -213,7 +214,9 @@ measurePackage phase paths events hidden finished directory corpus = do
           units = sourceModuleUnitsWithReexports (packageName resolvePackage) (corpusAliases corpus) sources
       results <- foldM (measureUnit context) Map.empty units
       let digests = Map.unions (map resultDigests (Map.elems results))
-      writeRecord (packageDigestsPath directory) (PackageDigests digests)
+      writePackageDigests (packageDigestsPath directory) (PackageDigests digests)
+      when (phase == PhaseTypecheck) $
+        writePackageTypes directory [(name, moduleNameDirectory name </> "type.cbor", moduleFactsArtifact found) | (name, found) <- Map.toList digests]
       pure (Map.keysSet digests)
   where
     reasonOf known modu
@@ -594,4 +597,4 @@ typecheckStep context clock below unit exports resolved = do
     belowOthers = IntSet.unions (map (sourceUnitBelow . resultUnit) below)
     topFacts = [facts | result <- below, let UnitId identifier = sourceUnitId (resultUnit result), not (identifier `IntSet.member` belowOthers), Just facts <- [resultFacts result]]
     moduleFacts :: TcInterface -> ModuleFacts
-    moduleFacts types = ModuleFacts types (Fc.factIndex (primKinds primitive) primitive types)
+    moduleFacts = interfaceModuleFacts (Fc.factIndex (primKinds primitive) primitive)

@@ -25,10 +25,7 @@ module Aihc.Tc.Interface
     tcInterfaceOfModule,
 
     -- * Instance facts
-    InstanceFacts,
-    instanceFactsInterface,
-    instanceFactsIndex,
-    instanceFactsEquations,
+    InstanceFacts (..),
     instanceFacts,
     mergeInstanceFacts,
 
@@ -278,6 +275,8 @@ tcInterfaceWithoutInstanceFacts interface =
 data InstanceFacts = InstanceFacts
   { instanceFactsInterface :: !TcInterface,
     instanceFactsIndex :: InstanceIndex,
+    -- | The instances by the package that declares them.
+    instanceFactsPackages :: Map.Map Text (Map.Map InstanceKey InstanceInfo),
     -- | The type family equations, by the family.
     instanceFactsEquations :: Map.Map TyCon (Map.Map TcAxiomKey TypeFamilyInstanceInfo)
   }
@@ -289,8 +288,17 @@ instanceFacts interface =
   InstanceFacts
     { instanceFactsInterface = interface,
       instanceFactsIndex = instanceIndexFromMap (tcInterfaceInstanceMap interface),
+      instanceFactsPackages = LazyMap.fromDistinctAscList (byPackage (tcInterfaceInstanceMap interface)),
       instanceFactsEquations = familyEquations (tcInterfaceTypeFamilyInstanceMap interface)
     }
+  where
+    -- The key of an instance starts with its package.
+    byPackage instances =
+      case Map.lookupMin instances of
+        Nothing -> []
+        Just (((package, _), _), _) ->
+          let (own, rest) = Map.spanAntitone ((== package) . fst . fst) instances
+           in (package, own) : byPackage rest
 
 -- | Merge facts that agree on each shared identity. Put the facts with the
 -- most instances first.
@@ -304,15 +312,15 @@ mergeInstanceFacts facts =
       InstanceFacts
         { instanceFactsInterface = mergeTcInterface TrustMergedFacts (instanceFactsInterface left) (instanceFactsInterface right),
           instanceFactsIndex =
-            if noFacts tcInterfaceInstanceMap right
+            if instanceIndexNull (instanceFactsIndex right)
               then instanceFactsIndex left
               else mergeInstanceIndex (instanceFactsIndex left) (instanceFactsIndex right),
+          instanceFactsPackages = LazyMap.unionWith Map.union (instanceFactsPackages left) (instanceFactsPackages right),
           instanceFactsEquations =
-            if noFacts tcInterfaceTypeFamilyInstanceMap right
+            if Map.null (instanceFactsEquations right)
               then instanceFactsEquations left
               else LazyMap.unionWith Map.union (instanceFactsEquations left) (instanceFactsEquations right)
         }
-    noFacts select = Map.null . select . instanceFactsInterface
 
 -- | Split the interface of a unit by the module that declares each fact.
 --
@@ -545,14 +553,14 @@ factEnvKindPolymorphicTyCon key env
 
 -- | The instances in the facts that the given module declares, in the
 -- order of 'tcInterfaceInstances'. The key of an instance starts with its
--- module, thus the instances of one module are next to each other.
+-- module, thus the instances of one module are next to each other. The
+-- function reads only the instances of the package of the module.
 factEnvInstancesOfModule :: (Text, Text) -> FactEnv -> [InstanceInfo]
-factEnvInstancesOfModule origin =
-  Map.elems
-    . Map.takeWhileAntitone ((== origin) . fst)
-    . Map.dropWhileAntitone ((< origin) . fst)
-    . tcInterfaceInstanceMap
-    . factEnvExtra
+factEnvInstancesOfModule origin@(package, _) =
+  maybe [] (Map.elems . Map.takeWhileAntitone ((== origin) . fst) . Map.dropWhileAntitone ((< origin) . fst))
+    . Map.lookup package
+    . instanceFactsPackages
+    . factEnvInstances
 
 factEnvDataType :: GlobalName -> FactEnv -> Maybe DataTypeInfo
 factEnvDataType key = lookupFact tcInterfaceDataTypeMap (Just (globalNameOrigin key)) key

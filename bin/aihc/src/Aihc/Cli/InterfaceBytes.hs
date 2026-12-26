@@ -40,6 +40,10 @@ module Aihc.Cli.InterfaceBytes
     sectionEnd,
     tableSize,
     readEntry,
+    tableList,
+    tableMap,
+    keyedEntry,
+    EntryArray,
     tableArray,
     arrayEntry,
     Reader,
@@ -63,9 +67,10 @@ import Data.Bits (shiftL, shiftR, xor, (.&.), (.|.))
 import Data.ByteString qualified as BS
 import Data.ByteString.Short qualified as SBS
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Primitive.Array (Array, createArray, indexArray, sizeofArray, writeArray)
+import Data.Primitive.Array (Array, createArray, indexArray, writeArray)
 import Data.Text (Text)
 import Data.Text.Encoding qualified as TE
 import Data.Text.Internal qualified as TI
@@ -215,10 +220,29 @@ readEntry section table reader =
   let first = tableFirst section table
    in \number -> runReader section reader (entryPosition section (first + number))
 
+-- | The entries of a table by their numbers. Each entry is a lazy value
+-- that all consumers share.
+--
+-- The entries are in groups, and the first use of an entry makes the thunks
+-- of its group only. A consumer uses a few entries of a large table.
+data EntryArray value = EntryArray !Int !(Array (Array value))
+
+-- | The number of entries in a group is 2 to the power of this number.
+groupBits :: Int
+groupBits = 4
+
 -- | A table as an array. The reader decodes an entry when a consumer
 -- first needs it.
-tableArray :: Section -> Int -> Reader value -> Array value
-tableArray section table reader = buildArray (tableSize section table) (readEntry section table reader)
+tableArray :: Section -> Int -> Reader value -> EntryArray value
+tableArray section table reader =
+  EntryArray size (buildArray ((size + groupSize - 1) `shiftR` groupBits) group)
+  where
+    size = tableSize section table
+    groupSize = 1 `shiftL` groupBits
+    entry = readEntry section table reader
+    group number =
+      let first = number `shiftL` groupBits
+       in buildArray (min groupSize (size - first)) (\position -> entry (first + position))
 
 buildArray :: Int -> (Int -> value) -> Array value
 buildArray size value =
@@ -229,9 +253,9 @@ buildArray size value =
      in fill 0
 
 -- | The entry of an array that a number in the bytes refers to.
-arrayEntry :: Array value -> Int -> value
-arrayEntry array number
-  | number >= 0 && number < sizeofArray array = indexArray array number
+arrayEntry :: EntryArray value -> Int -> value
+arrayEntry (EntryArray size groups) number
+  | number >= 0 && number < size = indexArray (indexArray groups (number `shiftR` groupBits)) (number .&. (1 `shiftL` groupBits - 1))
   | otherwise = corrupt "a number refers to no entry"
 {-# INLINE arrayEntry #-}
 
@@ -341,3 +365,21 @@ data Later value = Later value
 -- part of the entry, because it gives no position.
 later :: Reader value -> Reader (Later value)
 later reader = Reader $ \section position -> (# position, Later (runReader section reader (I# position)) #)
+
+-- | The key of an entry, and its value on request.
+keyedEntry :: Reader key -> (key -> Reader value) -> Reader (key, value)
+keyedEntry getKey getValue = do
+  key <- getKey
+  Later value <- later (getValue key)
+  pure (key, value)
+{-# INLINE keyedEntry #-}
+
+-- | A table as a map. The writer puts the entries in the order of the keys.
+tableMap :: Section -> Int -> Reader (key, value) -> Map key value
+tableMap section number reader = LazyMap.fromDistinctAscList (tableList section number reader)
+{-# INLINE tableMap #-}
+
+-- | The entries of a table.
+tableList :: Section -> Int -> Reader value -> [value]
+tableList section number reader = map (readEntry section number reader) [0 .. tableSize section number - 1]
+{-# INLINE tableList #-}

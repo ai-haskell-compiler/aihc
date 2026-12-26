@@ -17,6 +17,18 @@ module Aihc.Cli.TypeArtifact
     encodeTypeArtifactParts,
     encodeTypeInterface,
     decodeTypeInterface,
+
+    -- * Parts of the format, for "Aihc.Cli.PackageTypes"
+    typeInterfaceBytes,
+    readInterface,
+    putOrigin,
+    getOrigin,
+    putTermKey,
+    getTermKey,
+    putTyConDefinition,
+    getTyConDefinition,
+    sizeBytes,
+    sizeAt,
   )
 where
 
@@ -72,11 +84,9 @@ import Data.Array.Byte (ByteArray)
 import Data.Bits (shiftL, shiftR, testBit)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
-import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (listToMaybe, maybeToList)
-import Data.Primitive.Array (Array)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -110,8 +120,8 @@ data TypeArtifact = TypeArtifact
 -- the parts of the artifact. The decoder makes an entry of these tables when
 -- a fact first refers to it, and all facts share the entry.
 data PartTable = PartTable
-  { tableTyCons :: Array TyCon,
-    tableParts :: Array InterfacePart
+  { tableTyCons :: EntryArray TyCon,
+    tableParts :: EntryArray InterfacePart
   }
 
 -- | The first bytes of each file. The last character is the version of the
@@ -140,7 +150,19 @@ encodeTypeArtifactParts artifact =
           ],
           [putText name <> putList putOrigin providers | (name, providers) <- Map.toAscList (typeArtifactInstanceProviders artifact)]
         ]
-    sizeBytes size = BS.pack [fromIntegral (size `shiftR` (8 * byte)) | byte <- [0 .. 3]]
+
+-- | A size in the start of a file: 32 bits, the least significant byte
+-- first.
+sizeBytes :: Int -> BS.ByteString
+sizeBytes size = BS.pack [fromIntegral (size `shiftR` (8 * byte)) | byte <- [0 .. 3]]
+
+-- | The size at a position. The bytes after the end count as zero.
+sizeAt :: BS.ByteString -> Int -> Int
+sizeAt bytes position = sum [maybe 0 fromIntegral (BS.indexMaybe bytes (position + byte)) `shiftL` (8 * byte) | byte <- [0 .. 3]]
+
+-- | The section with the facts in the bytes of a type artifact.
+typeInterfaceBytes :: BS.ByteString -> BS.ByteString
+typeInterfaceBytes bytes = BS.takeEnd (sizeAt bytes (BS.length artifactMagic + 4)) bytes
 
 -- | Decode an artifact. The function finds an incomplete file and a file
 -- of a different format. It does not read the facts.
@@ -177,9 +199,8 @@ decodeTypeArtifact bytes
   where
     magicSize = BS.length artifactMagic
     sectionsStart = magicSize + 8
-    headerSize = sizeAt magicSize
-    interfaceSize = sizeAt (magicSize + 4)
-    sizeAt position = sum [fromIntegral (BS.index bytes (position + byte)) `shiftL` (8 * byte) | byte <- [0 .. 3]]
+    headerSize = sizeAt bytes magicSize
+    interfaceSize = sizeAt bytes (magicSize + 4)
 
 -- | The section with the facts of an interface. The bytes have each unique
 -- as its difference from the given number.
@@ -224,7 +245,7 @@ readInterface base array start =
       tcInterfacePatSynMap = tableMap section 10 (keyedEntry getTermKey (\_ -> getPatSynInfo table)),
       tcInterfaceForeignImportMap = tableMap section 11 (keyedEntry getTermKey (\_ -> getForeignImportInfo table)),
       tcInterfaceRequiredArgumentMap = tableMap section 12 (keyedEntry getTermKey (\_ -> getList getRequiredTypeArgument)),
-      tcInterfaceCompleteSets = Set.fromDistinctAscList (map (readEntry section 13 getCompleteSet) [0 .. tableSize section 13 - 1]),
+      tcInterfaceCompleteSets = Set.fromDistinctAscList (tableList section 13 getCompleteSet),
       tcInterfaceUniqueBound = base + readEntry section 0 getInt 0
     }
   where
@@ -232,20 +253,6 @@ readInterface base array start =
     table = PartTable {tableTyCons = tableArray section 1 getTyConDefinition, tableParts = tableArray section 2 (getPart base table)}
     -- The key of the fact is the global name of its type constructor.
     byTyCon getInfo = keyedEntry (getTyCon table) getInfo >>= \(tyCon, info) -> pure (tyConKey tyCon, info)
-
--- | The key of an entry, and its value on request.
-keyedEntry :: Reader key -> (key -> Reader value) -> Reader (key, value)
-keyedEntry getKey getValue = do
-  key <- getKey
-  Later value <- later (getValue key)
-  pure (key, value)
-{-# INLINE keyedEntry #-}
-
--- | A table as a map. The writer puts the entries in the order of the keys.
-tableMap :: Section -> Int -> Reader (key, value) -> Map key value
-tableMap section number reader =
-  LazyMap.fromDistinctAscList (map (readEntry section number reader) [0 .. tableSize section number - 1])
-{-# INLINE tableMap #-}
 
 -- | Write the required type arguments of one function.
 putRequiredTypeArguments :: (Entity, [RequiredTypeArgument]) -> Put
