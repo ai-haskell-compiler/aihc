@@ -26,6 +26,7 @@ import Aihc.Cli.Options (CoverageAction (..), CoverageOptions (..))
 import Aihc.Fc.Coverage (BoxLabel (..), CondBox (..), CoverageBox (..))
 import Control.Monad (filterM, forM, unless, when)
 import Data.Char (isDigit, isSpace)
+import Data.Foldable (fold)
 import Data.List (isPrefixOf, sort, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe)
@@ -203,9 +204,8 @@ renderSummary summary =
            ]
     )
   where
-    counts = Map.elems (booleans summary)
-    bothTotal = sum [both | (both, _, _, _) <- counts]
-    testTotal = sum [a + b + c + d | (a, b, c, d) <- counts]
+    (bothTotal, trueTotal, falseTotal, noneTotal) = fold (booleans summary)
+    testTotal = bothTotal + trueTotal + falseTotal + noneTotal
     line (Sum usedCount) (Sum total) name = printf "%3d%% %s (%d/%d)" (percent usedCount total) (name :: String) usedCount total
     details (Sum onlyTrue) (Sum onlyFalse) (Sum none) =
       concat
@@ -224,9 +224,8 @@ renderModuleTable modules =
         : [ printf "%-50s %16s %16s %16s" (coverageName module') (cell (expressionsUsed s) (expressionsTotal s)) (cell (topLevelUsed s) (topLevelTotal s)) (cell both total)
           | module' <- sortOn coverageName modules,
             let s = summarize module'
-                counts = Map.elems (booleans s)
-                both = sum [a | (a, _, _, _) <- counts]
-                total = sum [a + b + c + d | (a, b, c, d) <- counts]
+                (both, onlyTrue, onlyFalse, none) = fold (booleans s)
+                total = both + onlyTrue + onlyFalse + none
           ]
     )
   where
