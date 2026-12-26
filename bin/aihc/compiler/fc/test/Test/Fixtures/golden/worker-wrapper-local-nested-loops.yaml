@@ -1,0 +1,81 @@
+---
+extensions:
+- MagicHash
+modules:
+- |
+  module Test (run) where
+
+  import GHC.Prim ((+#), (-#))
+  import GHC.Types (Int (..))
+
+  -- The inner loop takes its accumulator apart only through the call of
+  -- the outer loop. The outer loop is recursive and contains the inner loop.
+  run :: Int -> Int -> Int
+  run step n0 = outer n0 (I# 0#)
+    where
+      outer n acc = case n of
+        I# 0# -> case acc of
+          I# a -> I# (a +# 1#)
+        I# k -> case acc of
+          I# a -> inner k (I# (a +# 1#))
+            where
+              inner m b = case step of
+                I# s -> case m -# s of
+                  0# -> outer (I# (k -# 1#)) b
+                  j -> inner j b
+passes:
+- worker-wrapper: local
+- simplify: 1
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    +# = 2.v+# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#);
+    -# = 2.v-# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub val 1.vrun :: tInt → tInt → tInt
+    = λ(x : tInt) (y : tInt).
+      let! cI# (x{1} : tInt#) = y;
+      rec {
+        $wouter : FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @sLiftedRep tInt# tInt) =
+          λ(x{2} : tInt#) (y{1} : tInt#).
+            case x{2} of {
+              0#cIntRep →
+                cI# (prim +# y{1} lit (1#cIntRep) :: tInt#);
+              _ →
+                rec {
+                  $winner : FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @sLiftedRep tInt# tInt) =
+                    λ(x{3} : tInt#) (y{2} : tInt#).
+                      let! cI# (s : tInt#) = x;
+                      case prim -# x{3} s as (_scrut : tInt#) of {
+                        0#cIntRep →
+                          $wouter (prim -# x{2} lit (1#cIntRep) :: tInt#) y{2};
+                        _ →
+                          $winner _scrut y{2}
+                      }
+                } in
+                $winner x{2} (prim +# y{1} lit (1#cIntRep) :: tInt#)
+            }
+      } in
+      $wouter x{1} lit (0#cIntRep) :: tInt#
+status: pass
+reason: "The inner loop gives its accumulator to the outer loop, which takes it apart. The worker of the inner loop takes the field, and the inner loop builds no box."

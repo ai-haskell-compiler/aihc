@@ -716,6 +716,11 @@ consumer, the loop that results takes the count as a boxed `Int`. Eta
 expansion first gives such a loop all its lambdas, and then the split gives
 it an `Int#` counter.
 
+A local loop can contain another local loop that calls it. The inner loop
+splits first. It reads from the signature of the outer loop that the outer
+loop takes a parameter apart. Thus the inner loop gives the fields to the
+outer loop and builds no box.
+
 The growing inliner copies a large `INLINE` value only where the site
 policy finds the copy useful (see "Inline pragmas" below). Thus a call of
 such a value can stay a call that builds a box for each argument. The first
