@@ -1586,6 +1586,14 @@ Mutually recursive functions share the same capture list.
 Functions with partial applications retain their original environments.
 This restriction avoids extra argument transfers and larger partial applications.
 
+A recursive group that captures eight variables or more keeps them in one environment node.
+The code before the loop stores the node one time.
+Each function of the group takes the pointer of the node and fetches the variables at its start.
+A continuation frame in the loop then holds the pointer in place of the variables.
+A local function in the loop that needs many of the variables also takes the pointer.
+A smaller group keeps its variables as parameters, because they fit in registers.
+The main loop of the `aihc-parser` lexer captures more than ten variables.
+
 The points-to rewrite also exposes known partial applications as closure nodes.
 The GRIN simplifier can remove these nodes when later operations use only their fields.
 This rewrite does not move intervening effects.
