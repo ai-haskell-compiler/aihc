@@ -137,6 +137,7 @@ shareImports imports =
     <*> (MonoidMap.fromList <$> mapM (\(name, fields) -> (,fields) <$> shareName name) (MonoidMap.toList (importConStrictFields imports)))
     <*> (Map.fromList <$> mapM (\(name, constructors) -> (,) <$> shareName name <*> mapM shareName constructors) (Map.toList (importDataCons imports)))
     <*> (Map.fromList <$> mapM (\(name, strict) -> (,strict) <$> shareName name) (Map.toList (importStrictParameters imports)))
+    <*> (Map.fromList <$> mapM (\(name, arity) -> (,arity) <$> shareName name) (Map.toList (importFamilies imports)))
   where
     shareTypeMap table =
       Map.fromList <$> mapM (\(name, ty) -> (,) <$> shareName name <*> shareType ty) (Map.toList table)
@@ -146,7 +147,7 @@ shareDecl decl =
   case decl of
     DeclType typeDecl ->
       DeclType
-        <$> ( TypeDecl (typeVis typeDecl)
+        <$> ( TypeDecl (typeVis typeDecl) (typeIsFamily typeDecl)
                 <$> shareName (typeName typeDecl)
                 <*> mapM shareBinder (typeBinders typeDecl)
                 <*> shareType (typeResult typeDecl)

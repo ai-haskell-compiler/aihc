@@ -43,13 +43,13 @@ expected: |-
     pub 1.cProxy :: ∀(k : sType) (a : k). tProxy k a
   }
 
-  pub type 1.tParams (n : tName) :: sType @N {}
+  pub type family 1.tParams (n : tName) :: sType @N {}
 
   pub type 1.tD (n : tName) (ks : tParams n) ($parameter : tProxy (tParams n) ks) :: sType {}
 
   pub type 1.sS (n : tName) (ks : tParams n) (p : tProxy (tParams n) ks) :: sType =
     tD n ks p
 
-  pub type 1.tF (x : sType) :: sType @N {}
+  pub type family 1.tF (x : sType) :: sType @N {}
 
   axiom 1.$ax$F$D$n$p (n : tName) (k0 : tParams n) (p : tProxy (tParams n) k0) : tF (tD n k0 p) ~N tD n k0 p

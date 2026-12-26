@@ -25,9 +25,9 @@ expected: |-
     2.sLiftedRep = cBoxedRep cLifted;
     2.sType = tTYPE sLiftedRep
 
-  pub type 1.tStuck (k : sType) (j : sType) (t : k) :: j @N @N @N {}
+  pub type family 1.tStuck (k : sType) (j : sType) (t : k) :: j @N @N @N {}
 
-  pub type 1.tNoInstance (k0 : sType) (k1 : sType) (t : k0) :: k1 @N @N @N {}
+  pub type family 1.tNoInstance (k0 : sType) (k1 : sType) (t : k0) :: k1 @N @N @N {}
 
   axiom 1.$ax$NoInstance$17 (k0 : sType) (k1 : sType) (t : k0) : tNoInstance k0 k1 t ~N tStuck k0 k1 t
 status: pass

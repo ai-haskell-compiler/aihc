@@ -31,6 +31,6 @@ expected: |-
     pub 1.cP :: ∀(k : sType) (a : k). tP k a
   }
 
-  pub type 1.tRep (k : sType) (f : k) :: sType @N @N {}
+  pub type family 1.tRep (k : sType) (f : k) :: sType @N @N {}
 
   axiom 1.$ax$Rep$P$k (k : sType) : tRep (k → sType) (tP k) ~N k

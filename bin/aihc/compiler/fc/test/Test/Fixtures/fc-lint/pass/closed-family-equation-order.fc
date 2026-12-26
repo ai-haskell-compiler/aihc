@@ -23,14 +23,14 @@ pub type 1.tCon (c : 2.sType) :: 2.sType {
     pub 1.cCon :: ∀(c : 2.sType). 1.tCon c
 }
 
-pub type 1.tAssert (check : 2.tBool) (message : 2.sType) :: 2.sType {}
+pub type family 1.tAssert (check : 2.tBool) (message : 2.sType) :: 2.sType {}
 
 axiom 1.$ax$Assert$0 (_ : 2.sType) : 1.tAssert 2.cTrue _ ~N 3.t$Dict$CTuple0
 axiom 1.$ax$Assert$1 (message : 2.sType) (_ : 2.tBool) : 1.tAssert _ message ~N message
 
 pub type 1.tInt :: 2.sType {}
 
-pub type 1.tCheck (g : 2.sType) :: 2.tBool {}
+pub type family 1.tCheck (g : 2.sType) :: 2.tBool {}
 
 axiom 1.$ax$Check$Int : 1.tCheck 1.tInt ~N 2.cTrue
 

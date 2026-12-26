@@ -43,7 +43,7 @@ expected: |-
     pub 1.cNP :: ∀(k : sType) (f : k → sType) (xs : t[] k). tNP k f xs
   }
 
-  pub type 1.tSame (k1 : sType) (l1 : sType) (k2 : sType) (l2 : sType) (h : (k1 → sType) → l1 → sType) :: (k2 → sType) → l2 → sType @N @N @N @N @N {}
+  pub type family 1.tSame (k1 : sType) (l1 : sType) (k2 : sType) (l2 : sType) (h : (k1 → sType) → l1 → sType) :: (k2 → sType) → l2 → sType @N @N @N @N @N {}
 
   axiom 1.$ax$Same$NP (_ : sType) (k2 : sType) : tSame _ (t[] _) k2 (t[] k2) (tNP _) ~N tNP k2
 

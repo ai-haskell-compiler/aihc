@@ -38,7 +38,7 @@ expected: |-
     3.sLiftedRep = cBoxedRep cLifted;
     3.sType = tTYPE sLiftedRep
 
-  pub type 1.t.! (r : t[] sType) (l : tSymbol) :: sType @N @N {}
+  pub type family 1.t.! (r : t[] sType) (l : tSymbol) :: sType @N @N {}
 
   pub type 1.t$Dict$HasType (l : tSymbol) (a : sType) (r : t[] sType) :: sType {
     pub 1.c$Dict$HasType :: ∀(l : tSymbol) (a : sType) (r : t[] sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (t.! r l ~ a) (t$Dict$HasType l a r)

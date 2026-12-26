@@ -43,7 +43,7 @@ expected: |-
 
   axiom 1.$ax$Dict$Firstable (a : sType) : t$Dict$Firstable a ~R a → tProductFirst a
 
-  pub type 1.tProductFirst (a : sType) :: sType @N {}
+  pub type family 1.tProductFirst (a : sType) :: sType @N {}
 
   axiom 1.$ax$ProductFirst$(,)$a$b (a : sType) (b : sType) : tProductFirst (2.tTuple2 a b) ~N a
 

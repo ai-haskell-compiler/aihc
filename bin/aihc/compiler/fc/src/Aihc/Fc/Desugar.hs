@@ -659,7 +659,8 @@ convertHeader convertEnv bindings source =
       (headerName, headerType') <- convertTyConHeader convertEnv info
       equationDecls <- mapM (convertTypeFamilyEquation convertEnv) equations
       equationEnv <- declsEnv convertEnv equationDecls
-      Right (TypeOf.unionTypeEnv (headerOnly (cePrimPackage convertEnv) headerName headerType') equationEnv)
+      let header = (headerOnly (cePrimPackage convertEnv) headerName headerType') {TypeOf.teFamilies = Map.singleton headerName (familyArity info)}
+      Right (TypeOf.unionTypeEnv header equationEnv)
     HeaderDataFamily info ->
       let tyCon = dfiiRepresentationTyCon info
        in declsEnv convertEnv =<< convertDataFamilyInst convertEnv (tyConPackageId tyCon) (tyConModuleName tyCon) bindings info
@@ -892,6 +893,7 @@ convertClass env info = do
         DeclType
           TypeDecl
             { typeVis = vis,
+              typeIsFamily = False,
               typeName = dictName,
               typeBinders = binders,
               typeResult = result,
@@ -958,6 +960,7 @@ convertNewtype env info = do
     [ DeclType
         TypeDecl
           { typeVis = exportedVis env ResolutionNamespaceType (dtiName info),
+            typeIsFamily = False,
             typeName = typeName,
             typeBinders = binders,
             typeResult = result,
@@ -974,6 +977,15 @@ convertNewtype env info = do
             axiomRight = representation
           }
     ]
+
+-- | The number of arguments of a type family in System FC. It is the number
+-- of binders that 'convertEmptyFamily' gives to the declaration, so it
+-- counts the kind arguments too.
+familyArity :: TyConInfo -> Int
+familyArity info = length (telescopeArguments scheme (length arguments) (const ()) (map (const ()) arguments))
+  where
+    scheme@(ForAll _ _ constructorKind) = tciKindScheme info
+    arguments = take (tciArity info) (visibleArgKinds constructorKind)
 
 convertEmptyFamily :: ConvertEnv -> [Text] -> Role -> TyConInfo -> Either String Decl
 convertEmptyFamily env paramNames roles info = do
@@ -1007,6 +1019,7 @@ convertEmptyFamily env paramNames roles info = do
     ( DeclType
         TypeDecl
           { typeVis = exportedVis env ResolutionNamespaceType (tciName info),
+            typeIsFamily = tciFlavor info == TypeFamilyTyCon,
             typeName = tyConNameFc env tyCon,
             typeBinders = binders,
             typeResult = result,
@@ -1080,6 +1093,7 @@ convertDataFamilyInst env package moduleName' bindings info = do
         [ DeclType
             TypeDecl
               { typeVis = Private,
+                typeIsFamily = False,
                 typeName = representationName,
                 typeBinders = binders,
                 typeResult = result,
@@ -1103,6 +1117,7 @@ convertDataFamilyInst env package moduleName' bindings info = do
         [ DeclType
             TypeDecl
               { typeVis = Private,
+                typeIsFamily = False,
                 typeName = representationName,
                 typeBinders = binders,
                 typeResult = result,
@@ -1206,6 +1221,7 @@ convertDataType env info = do
     ( DeclType
         TypeDecl
           { typeVis = exportedVis env ResolutionNamespaceType (dtiName info),
+            typeIsFamily = False,
             typeName = tyConNameFc env tyCon,
             typeBinders = binders,
             typeResult = result,

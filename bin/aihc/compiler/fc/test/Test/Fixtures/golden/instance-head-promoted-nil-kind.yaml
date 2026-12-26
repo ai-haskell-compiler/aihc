@@ -41,7 +41,7 @@ expected: |-
     pub 1.cProxy :: ∀(k : sType) (a : k). tProxy k a
   }
 
-  pub type 1.tProducts (as{0} : t[] sType) :: sType @N {}
+  pub type family 1.tProducts (as{0} : t[] sType) :: sType @N {}
 
   axiom 1.$ax$Products$17 : tProducts (c[] sType) ~N tUnit
 

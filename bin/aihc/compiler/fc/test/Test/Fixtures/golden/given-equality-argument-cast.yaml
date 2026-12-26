@@ -36,7 +36,7 @@ expected: |-
     pub 1.c$Dict$Assoc :: ∀(m : sType). ((tSt m → tSt m) → m) → (m → tSt m → tSt m) → t$Dict$Assoc m
   }
 
-  pub type 1.tSt (m : sType) :: sType @N {}
+  pub type family 1.tSt (m : sType) :: sType @N {}
 
   pub val 1.vwrap :: ∀(m : sType). t$Dict$Assoc m → (tSt m → tSt m) → m
     = Λ(m : sType). λ($dAssoc : t$Dict$Assoc m).
