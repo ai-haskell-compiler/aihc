@@ -529,7 +529,7 @@ strictFieldUses env names = go
           let values = rights arguments
               taken = case function of
                 ExVar con ->
-                  let strict = Map.findWithDefault [] con (teConStrictFields env)
+                  let strict = Map.findWithDefault mempty con (teConStrictFields env)
                    in Set.fromList
                         [ name
                         | (position, value) <- zip [0 ..] values,
@@ -1069,7 +1069,7 @@ splitFunction takesApart types self declaredType workerName demands function =
     takeStrictParameterApart env (Prepared (Unbox binder con _ fields) children) body
       | hasStrictLiftedField env con (map fst fields) =
           let names = map (binderName . preparedBinder) children
-              strict = Map.findWithDefault [] con (teConStrictFields env)
+              strict = Map.findWithDefault mempty con (teConStrictFields env)
               -- The fields that hold a value: the constructor evaluated
               -- each lifted strict field when it was built. The body does
               -- not say so where it builds a constructor from such a
@@ -1095,7 +1095,7 @@ splitFunction takesApart types self declaredType workerName demands function =
         Nothing -> (\binder -> ([binder], ExVar (binderName binder), [])) . (`Binder` ty) <$> fresh "field"
         Just (Shape con arguments fields) -> do
           binders <- traverse (\(FieldShape fieldType _ _) -> (`Binder` fieldType) <$> fresh "field") fields
-          let strict = Map.findWithDefault [] con (teConStrictFields env)
+          let strict = Map.findWithDefault mempty con (teConStrictFields env)
               evaluated =
                 [ binderName binder
                 | (position, binder) <- zip [0 :: Int ..] binders,

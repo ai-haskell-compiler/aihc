@@ -220,7 +220,7 @@ strictFieldsStatic env constructor values =
       position `elem` strict
     ]
   where
-    strict = Map.findWithDefault [] constructor (teConStrictFields env)
+    strict = Map.findWithDefault mempty constructor (teConStrictFields env)
 
 -- | The top-level values that are in weak-head normal form by their
 -- syntax. A value whose body names another top-level value is not one:

@@ -246,7 +246,7 @@ prettyImports scopes imports =
       map
         ( \(name, ty) ->
             prettyDataCons scopes (Map.lookup name (importDataCons imports))
-              <> prettyConStrictFields (Map.findWithDefault [] name (importConStrictFields imports))
+              <> prettyConStrictFields (Map.findWithDefault mempty name (importConStrictFields imports))
               <> prettyConRepresentation (Map.findWithDefault HeapConstructor name (importConRepresentations imports))
               <> prettyTopName scopes name
               <+> "::"

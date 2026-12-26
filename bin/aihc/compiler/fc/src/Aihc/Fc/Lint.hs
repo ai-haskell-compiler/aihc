@@ -163,7 +163,7 @@ checkStrictField :: TypeEnv -> Expr -> Type -> Expr -> Either LintError ()
 checkStrictField env function expected argument =
   case applicationHead function of
     ExVar name
-      | let strict = Map.findWithDefault [] name (teConStrictFields env),
+      | let strict = Map.findWithDefault mempty name (teConStrictFields env),
         let position = valueArgumentCount function,
         position `elem` strict,
         isLiftedType env expected,
@@ -713,7 +713,7 @@ lintAlt env scrutType expected alt =
           -- declaration; substituting in two passes would capture it.
           (envEx, substitution) <- foldM (bindExistential name) (env, universals) (zip existentials (altTypeBinders alt))
           envFields <- foldM (bindField name) envEx (zip3 (map (isKindEvidence constructorType) fields) (map (substTypes substitution) fields) (altBinders alt))
-          let strict = Map.findWithDefault [] name (teConStrictFields env)
+          let strict = Map.findWithDefault mempty name (teConStrictFields env)
               strictBinders =
                 [ binderName binder
                 | (position, binder) <- zip [0 ..] (altBinders alt),

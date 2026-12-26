@@ -1383,7 +1383,7 @@ strictOperands :: LowerEnv -> Fc.Name -> [Fc.Expr] -> [(Bool, Fc.Expr)]
 strictOperands env name arguments =
   [(position `elem` strict, argument) | (position, argument) <- zip [0 :: Int ..] arguments]
   where
-    strict = Map.findWithDefault [] name (TypeOf.teConStrictFields (lowerTypes env))
+    strict = Map.findWithDefault mempty name (TypeOf.teConStrictFields (lowerTypes env))
 
 -- | The operand of a lifted strict field of a constructor, or 'Nothing' for
 -- an operand that is not lifted.
@@ -1453,7 +1453,7 @@ constructorNodeTag env name arity supplied
           pure (GrinClosure entry (drop supplied layouts))
   where
     tag = constructorTag name
-    strict = Map.findWithDefault [] name (TypeOf.teConStrictFields (lowerTypes env))
+    strict = Map.findWithDefault mempty name (TypeOf.teConStrictFields (lowerTypes env))
 
 -- | Whether a node with this tag is a value in weak-head normal form.
 isValueNodeTag :: GrinNodeTag -> Bool
@@ -2157,8 +2157,8 @@ settledCallParameters env declarations candidates = loop (Map.map snd candidates
       let names = map Fc.binderName (Fc.altBinders alternative)
           strict = case Fc.altCon alternative of
             Fc.AltData name
-              | not (isUnboxedConstructor env name) -> Map.findWithDefault [] name (TypeOf.teConStrictFields (lowerTypes env))
-            _ -> []
+              | not (isUnboxedConstructor env name) -> Map.findWithDefault mempty name (TypeOf.teConStrictFields (lowerTypes env))
+            _ -> mempty
           values =
             [ name
             | (position, name) <- zip [0 :: Int ..] names,
@@ -2400,8 +2400,8 @@ lowerAlt env alternative = do
       -- 'strictOperand'.
       strict = case Fc.altCon alternative of
         Fc.AltData name
-          | not (isUnboxedConstructor env name) -> Map.findWithDefault [] name (TypeOf.teConStrictFields (lowerTypes env))
-        _ -> []
+          | not (isUnboxedConstructor env name) -> Map.findWithDefault mempty name (TypeOf.teConStrictFields (lowerTypes env))
+        _ -> mempty
       strictVars =
         [ variable
         | (position, [variable]) <- zip [0 :: Int ..] binderGroups,

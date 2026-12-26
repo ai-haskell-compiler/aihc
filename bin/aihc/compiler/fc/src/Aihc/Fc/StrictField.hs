@@ -69,8 +69,8 @@ strictFieldNames env selected = go Set.empty
           let (headExpr, arguments) = collectSpine expr
               values = rights arguments
               strict = case headExpr of
-                ExVar name | isConstructorName name -> Map.findWithDefault [] name (teConStrictFields env)
-                _ -> []
+                ExVar name | isConstructorName name -> Map.findWithDefault mempty name (teConStrictFields env)
+                _ -> mempty
               fields =
                 Set.fromList
                   [ name

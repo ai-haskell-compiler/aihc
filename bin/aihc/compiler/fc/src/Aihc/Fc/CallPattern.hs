@@ -311,7 +311,7 @@ specialiseLoop original env lets (Bind binder rhs) body =
                   strictFields p =
                     [ binderName field
                     | (index, field) <- zip [0 :: Int ..] (positionFieldBinders p),
-                      index `elem` Map.findWithDefault [] (positionConstructor p) (teConStrictFields env'),
+                      index `elem` Map.findWithDefault mempty (positionConstructor p) (teConStrictFields env'),
                       isLiftedType env' (binderType field)
                     ]
                   evaluate field inner' = ExCase (ExVar field) Nothing (Alt AltDefault [] [] inner' NE.:| [])
