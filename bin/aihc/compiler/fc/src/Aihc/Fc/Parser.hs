@@ -130,9 +130,7 @@ importedHeader = do
           { importHeaders = Map.insert name ty (importHeaders imports),
             importConRepresentations = if representation == HeapConstructor then importConRepresentations imports else Map.insert name representation (importConRepresentations imports),
             importConStrictFields =
-              if IntSet.null strictFields
-                then importConStrictFields imports
-                else MonoidMap.adjust (strictFields <>) name (importConStrictFields imports),
+              MonoidMap.adjust (strictFields <>) name (importConStrictFields imports),
             importDataCons = maybe (importDataCons imports) (\constructors -> Map.insert name constructors (importDataCons imports)) dataCons
           }
     )

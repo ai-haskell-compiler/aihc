@@ -223,7 +223,7 @@ genImports = do
       <$> (traverse (\name -> (,) name <$> genStrictFields) =<< Gen.subsequence (Map.keys headers))
   dataCons <- Map.fromList <$> (traverse (\name -> (,) name <$> Gen.list (Range.linear 0 3) (dataNameTop . ("ImportedC" <>) <$> genSuffix)) =<< Gen.subsequence [name | name <- Map.keys headers, nameSort name == SortTypeConstructor])
   strictParameters <- genMap (valueNameTop . ("strictV" <>) <$> genSuffix) (Gen.list (Range.linear 0 4) Gen.bool)
-  pure (Imports headers synonyms axioms binders mempty (MonoidMap.filter (not . IntSet.null) strictFields) dataCons strictParameters)
+  pure (Imports headers synonyms axioms binders mempty strictFields dataCons strictParameters)
   where
     genMap makeName makeValue = Map.fromList <$> Gen.list (Range.linear 0 5) ((,) <$> makeName <*> makeValue)
     genHeaderName = do

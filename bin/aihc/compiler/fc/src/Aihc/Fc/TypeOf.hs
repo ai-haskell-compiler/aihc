@@ -63,7 +63,6 @@ import Aihc.Tc.Types qualified as Tc
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, guard, zipWithM)
 import Data.IntSet (IntSet)
-import Data.IntSet qualified as IntSet
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Lazy qualified as LazyMap
@@ -90,7 +89,7 @@ data TypeEnv = TypeEnv
     teReducibleHeads :: Map Name ReducibleHead,
     teBinders :: Map Name Type,
     teConRepresentations :: Map Name ConRepresentation,
-    -- | The strict fields of each constructor that has one.
+    -- | The strict fields of each constructor.
     teConStrictFields :: MonoidMap Name IntSet,
     -- | The strict value parameters of each imported value that has one.
     -- See 'importStrictParameters'.
@@ -390,8 +389,7 @@ addDecl env decl =
         strictFields =
           MonoidMap.fromList
             [ (conName con, conStrictFields con)
-            | con <- typeCons declaration,
-              not (IntSet.null (conStrictFields con))
+            | con <- typeCons declaration
             ]
     DeclSynonym declaration ->
       env

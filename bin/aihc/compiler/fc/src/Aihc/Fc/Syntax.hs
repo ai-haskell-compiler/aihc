@@ -427,7 +427,7 @@ data Imports = Imports
     importAxioms :: Map Name AxiomDecl,
     importBinders :: Map Name Type,
     importConRepresentations :: Map Name ConRepresentation,
-    -- | The strict fields of each imported constructor that has one.
+    -- | The strict fields of each imported constructor.
     importConStrictFields :: MonoidMap Name IntSet,
     -- | Every constructor of each imported data type that has one. A
     -- type that is absent has constructors that no pass knows.
