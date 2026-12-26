@@ -278,9 +278,34 @@ collections. Unmarked `LARGE` regions return to `FREE` at the end of the
 cycle.
 
 **Free slots during a cycle.** While a cycle marks, the promotion allocator
-takes only new segments. It does not use the free slots of the segments that
-the last sweep visited. Two changes that use these slots were measured in
-December 2026 and rejected:
+usually takes only new segments. It does not use the free slots of the
+segments that the last sweep visited. This rule has no limit for the memory.
+If most promotions occur during a cycle, a small number of live objects can
+hold each new segment. If the cycles are close together, the lazy sweep does
+not reach all of the segments before the next cycle.
+
+The Parun test suite showed this growth in December 2026. Its gen2 segments
+took 4,797 MB for 343 MB of occupied slots. At the start of a cycle, 2,926 of
+3,917 unswept segments were less than 10% full.
+
+Thus a sparse gen2 uses its free slots. Gen2 is sparse when its segments take
+64 MiB or more, and at least 1.5 times the bytes of its occupied slots. Then
+`aihc_gen2_reuse` sweeps all of the unswept segments before the cycle, and
+the cycle fills the available segments. The two steps are necessary together.
+The table gives the resident memory of the first 100 seconds of the
+`Parun.Oracle.Syntax.` tests, with the same test order:
+
+| Collector | Resident memory |
+| --- | --- |
+| New segments only | 3,997 MB |
+| Full sweep before each cycle | 4,897 MB |
+| Full sweep and free slots, when gen2 is sparse | 1,905 MB |
+
+The full sweep reads and writes the headers of the unswept segments in one
+pause. Only a sparse gen2 has this pause.
+
+Two changes that always use the free slots were measured in December 2026 and
+rejected:
 
 - Change A uses each free slot of these segments.
 - Change B uses only the segments with half of their slots free or more.

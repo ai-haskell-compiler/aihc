@@ -693,6 +693,9 @@ struct AihcMachine {
      in bytes. */
   uint64_t barrier_budget;
   uint64_t gen2_limit_bytes;
+  /* The segment bytes below which gen2 is not sparse. See
+     aihc_gen2_reuse. */
+  uint64_t gen2_sparse_bytes;
   uint64_t gen2_factor;
   uint64_t gc_minor_count;
   uint64_t gc_gen1_count;

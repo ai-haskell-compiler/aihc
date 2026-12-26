@@ -296,10 +296,17 @@ nothing for each segment. It sets the bit of each gen2 object it reaches
 and queues the object for a scan: gen2 has no Cheney cursor, because its
 slots are not in allocation order. While the collection traces, objects
 copied into gen2 go to new segments only, because the marks of an older
-segment are not final until the trace ends.
+segment are not final until the trace ends. A sparse gen2 is the exception.
 
-The sweep is lazy. At the start of a full collection every segment goes to
-the unswept list of its class. The allocator sweeps an unswept segment of a
+Gen2 is sparse when its segments take 64 MiB or more, and at least 1.5 times
+the bytes of its occupied slots. Before a cycle of a sparse gen2, the
+collector sweeps each unswept segment. The available segments then stay
+available during the cycle, with clear marks and a `reused` flag in the
+header. Such a segment can hold dead objects, so it goes to the unswept list
+when it is full or when the cycle ends.
+
+The sweep is lazy. At the start of a full collection every other segment goes
+to the unswept list of its class. The allocator sweeps an unswept segment of a
 class when the class has no segment with room, and every collection sweeps
 a bounded slice of 64 unswept segments when it ends. A sweep counts the set
 bits: a segment with none, and a segment whose epoch is older than the last
