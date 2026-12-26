@@ -1079,7 +1079,7 @@ expand inputs config var version = do
           let wanted = Set.filter (`withinRange` range) universe
           addIncompat
             ( Incompat
-                (MonoidMap.fromMap (Map.fromList ((VarRoot, Positive (Set.singleton rootVersion)) : [(VarPackage name, Negative wanted) | not (Set.null wanted)])))
+                (MonoidMap.fromList ((VarRoot, Positive (Set.singleton rootVersion)) : [(VarPackage name, Negative wanted) | not (Set.null wanted)]))
                 (KindRootNeeds name range (Set.null universe))
             )
       VarPackage name -> expandPackage inputs config name version
@@ -1092,7 +1092,7 @@ expandPackage inputs config name version = do
       setup = flagSetup config name root gpd
       self = (VarPackage name, Positive (Set.singleton version))
   forM_ (setupSearched setup) $ \flag ->
-    addIncompat (Incompat (MonoidMap.fromMap (Map.fromList [self, (VarFlag name flag, Negative flagVersions)])) (KindFlag name flag))
+    addIncompat (Incompat (MonoidMap.fromList [self, (VarFlag name flag, Negative flagVersions)]) (KindFlag name flag))
   let assignments = sequence [[(flag, False), (flag, True)] | flag <- setupSearched setup]
   -- A different package uses the library of a package that is not a root.
   -- Thus the version is not possible when that library is not buildable on
@@ -1106,7 +1106,13 @@ expandPackage inputs config name version = do
           void $
             addIncompat
               ( Incompat
-                  (MonoidMap.fromMap (Map.fromList (self : [(VarFlag name flag, Positive (Set.singleton (flagVersion value))) | (flag, value) <- flags])))
+                  ( MonoidMap.fromList
+                      ( self
+                          : [ (VarFlag name flag, Positive (Set.singleton (flagVersion value)))
+                            | (flag, value) <- flags
+                            ]
+                      )
+                  )
                   (KindUnbuildable name)
               )
   -- The dependencies under every assignment of the searched flags, grouped
