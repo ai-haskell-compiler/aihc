@@ -3013,7 +3013,9 @@ hasRecursiveGroup expr =
 
 -- | Decide a site from its expected growth, before any copy is made.
 --
--- An unconditional site is taken whatever its growth. A reducing site
+-- An unconditional site is taken whatever its growth: the copies replace
+-- the value, so the program does not grow. Only what the context adds
+-- must fit the allowance, see 'siteExtra'. A reducing site
 -- that is not unconditional is taken free of the allowance when its
 -- expected growth is within the site limit, or within the reducing site
 -- limit for a strong reduction of a requested value. A requested site
@@ -3034,9 +3036,9 @@ decideSite env candidate reduction growth extra = do
   case verdict of
     Right charge | extra > 0 -> do
       allowance <- gets ssAllowance
-      let fits = case charge of
-            ChargeAllowance -> max 0 growth + extra <= allowance
-            ChargeExempt -> extra <= allowance
+      let fits
+            | charge == ChargeExempt || candidateSites candidate == SitesUnconditional = extra <= allowance
+            | otherwise = max 0 growth + extra <= allowance
       pure (if fits then verdict else Left (ContextAboveAllowance growth extra allowance))
     _ -> pure verdict
   where
