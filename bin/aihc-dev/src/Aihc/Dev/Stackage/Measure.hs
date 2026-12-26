@@ -46,7 +46,7 @@ import Aihc.Cli.Install
     writeArtifact,
     writeTypeArtifact,
   )
-import Aihc.Cli.ModuleProvider (ModuleFacts (..), ModuleProvider, PackageLocator, PackageSource, ResolvedModuleFacts (..), TypedModuleFacts (..), moduleNameDirectory, groupReaches, newModuleProvider, newProviderCache, providerModuleOrigin, providerPackagesOf, reachModules, reachOrigin, storePackage)
+import Aihc.Cli.ModuleProvider (ModuleFacts (..), ModuleProvider, PackageLocator, PackageSource, ResolvedModuleFacts (..), groupReaches, moduleNameDirectory, newModuleProvider, newProviderCache, providerModuleOrigin, providerPackagesOf, reachModules, reachOrigin, storePackage)
 import Aihc.Cli.StageReport (stageClockNSec)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), encodeTypeArtifactParts)
 import Aihc.Dev.Stackage.Corpus
