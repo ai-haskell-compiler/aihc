@@ -87,19 +87,20 @@ data Summary = Summary
 instance Semigroup Summary where
   left <> right =
     Summary
-      { expressionsUsed = expressionsUsed left + expressionsUsed right,
-        expressionsTotal = expressionsTotal left + expressionsTotal right,
-        topLevelUsed = topLevelUsed left + topLevelUsed right,
-        topLevelTotal = topLevelTotal left + topLevelTotal right,
-        localUsed = localUsed left + localUsed right,
-        localTotal = localTotal left + localTotal right,
-        alternativesUsed = alternativesUsed left + alternativesUsed right,
-        alternativesTotal = alternativesTotal left + alternativesTotal right,
+      { expressionsUsed = expressionsUsed left <> expressionsUsed right,
+        expressionsTotal = expressionsTotal left <> expressionsTotal right,
+        topLevelUsed = topLevelUsed left <> topLevelUsed right,
+        topLevelTotal = topLevelTotal left <> topLevelTotal right,
+        localUsed = localUsed left <> localUsed right,
+        localTotal = localTotal left <> localTotal right,
+        alternativesUsed = alternativesUsed left <> alternativesUsed right,
+        alternativesTotal = alternativesTotal left <> alternativesTotal right,
         booleans = booleans left <> booleans right
       }
 
 instance Monoid Summary where
-  mempty = Summary 0 0 0 0 0 0 0 0 MonoidMap.empty
+  mempty =
+    Summary mempty mempty mempty mempty mempty mempty mempty mempty mempty
 
 -- | Run a @coverage@ command.
 runCoverage :: CoverageOptions -> IO ()
