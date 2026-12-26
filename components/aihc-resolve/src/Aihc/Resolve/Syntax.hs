@@ -212,6 +212,8 @@ module Aihc.Resolve.Syntax
   )
 where
 
+import Aihc.Parser.Instances.Generic ()
+import Aihc.Parser.Instances.NFData ()
 import Aihc.Parser.Syntax
   ( ArrAppType (..),
     BuiltinCon (..),
@@ -256,7 +258,6 @@ import Aihc.Parser.Syntax
   )
 import Aihc.Resolve.Types
   ( Entity (..),
-    exactInNamespace,
     GlobalName (..),
     PackageId,
     RecKnotVariables (..),
@@ -264,10 +265,9 @@ import Aihc.Resolve.Types
     ResolutionResult (..),
     ResolveError (..),
     Resolved (..),
+    exactInNamespace,
     resolvedOf,
   )
-import Aihc.Parser.Instances.Generic ()
-import Aihc.Parser.Instances.NFData ()
 import Control.DeepSeq (NFData (..))
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)

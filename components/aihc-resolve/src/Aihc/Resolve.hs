@@ -3165,6 +3165,9 @@ duplicateValueErrors :: Scope -> [Decl] -> ResolveM [Maybe ResolveError]
 duplicateValueErrors fieldScope = go Set.empty Nothing
   where
     go _ _ [] = pure []
+    -- The first declaration of a group repeats no name. Many local groups
+    -- have only one declaration.
+    go defined _ [_] | Set.null defined = pure [Nothing]
     go defined previous (decl : rest) = do
       let equation = functionEquation decl
           continues = isJust equation && equation == previous
@@ -3959,7 +3962,8 @@ nameWithResult name result =
 resolveTermUse :: Name -> ResolveM R.Name
 resolveTermUse name = do
   scope <- currentScope
-  resolveTermUseTo (termUseResolution scope name) name
+  let !target = termUseResolution scope name
+  resolveTermUseTo target name
 
 -- | 'resolveTermUse' for a name with a known resolution in the scope.
 resolveTermUseTo :: Resolution -> Name -> ResolveM R.Name
@@ -4001,6 +4005,14 @@ termUseResolution scope name =
       | globalNameNamespace global == ResolutionNamespaceTerm -> Found (EntityGlobal global)
       | otherwise -> resolveTermName scope name
 
+-- | The span of the token of a name. A name without a span takes the start
+-- of the syntax around it, which has the given span.
+nameTokenSpan :: Maybe SourceSpan -> Name -> Maybe SourceSpan
+nameTokenSpan enclosing name =
+  case knownSourceSpan (nameSourceSpan name) of
+    Nothing -> spanStartNameSpan enclosing (nameOccurrence name)
+    known -> known
+
 -- | Resolve a term name that has its own place in the source, such as an
 -- infix operator. The parser gives the name the span of its token. A name
 -- without a span takes the start of the enclosing syntax.
@@ -4008,8 +4020,9 @@ resolveTermUseAtName :: Name -> ResolveM R.Name
 resolveTermUseAtName name = do
   sp <- currentSpan
   scope <- currentScope
-  let nameSpan = knownSourceSpan (nameSourceSpan name) <|> spanStartNameSpan sp (nameOccurrence name)
-  resolved <- closedTermUse nameSpan name (termUseResolution scope name)
+  let !nameSpan = nameTokenSpan sp name
+      !target = termUseResolution scope name
+  resolved <- closedTermUse nameSpan name target
   resolveNameTo nameSpan ResolutionNamespaceTerm resolved name
 
 -- | Resolve the label of a record field in a record update. A field
@@ -4063,7 +4076,7 @@ fieldOnlyCandidates scope name =
 resolveFieldEntityAtName :: Name -> Entity -> ResolveM R.Name
 resolveFieldEntityAtName name entity = do
   sp <- currentSpan
-  let nameSpan = knownSourceSpan (nameSourceSpan name) <|> spanStartNameSpan sp (nameOccurrence name)
+  let !nameSpan = nameTokenSpan sp name
   resolveNameTo nameSpan ResolutionNamespaceTerm (Found entity) name
 
 resolveInfixExpr :: Expr -> ResolveM R.Expr
@@ -4227,8 +4240,9 @@ resolveTypeUseAtName :: Name -> ResolveM R.Name
 resolveTypeUseAtName name = do
   sp <- currentSpan
   scope <- currentScope
-  let nameSpan = knownSourceSpan (nameSourceSpan name) <|> spanStartNameSpan sp (nameOccurrence name)
-  resolveNameTo nameSpan ResolutionNamespaceType (resolveTypeName scope name) name
+  let !nameSpan = nameTokenSpan sp name
+      !target = resolveTypeName scope name
+  resolveNameTo nameSpan ResolutionNamespaceType target name
 
 resolveScopedTypeVariableUse :: UnqualifiedName -> ResolveM R.UnqualifiedName
 resolveScopedTypeVariableUse name = do

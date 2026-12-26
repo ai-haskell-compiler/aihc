@@ -1,6 +1,7 @@
 {-# LANGUAGE DerivingVia #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE UnboxedTuples #-}
 
 module Aihc.Resolve.Scope
   ( Scope (..),
@@ -141,6 +142,7 @@ import Control.Applicative ((<|>))
 import Control.DeepSeq (NFData (..), rwhnf)
 import Data.Char (isDigit, isUpper)
 import Data.List qualified as List
+import Data.Map.Internal (Map (Bin, Tip), link)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
@@ -919,19 +921,25 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
         importedEntries
           | null importedEntities = []
           | otherwise =
-              Map.toList (Map.unions (map (methodClassesOf importedSet importedNames) (ownScope : importedModules)))
+              Map.toList (Map.unions (map (methodClassesOf importedSet isImportedName) (ownScope : importedModules)))
         -- Each imported module has the classes of its own exports. The
         -- union of the imports is much larger.
         importedModules = map importScopeFull importScopes <> maybeToList (Map.lookup "Prelude" (scopeQualifiedModules imported))
         importedSet = Set.fromList importedEntities
-        -- The names that a scope can have for the entities. The occurrence
-        -- name of a unique name from a splice is also such a name.
-        importedNames =
+        -- Whether a scope can have the name for one of the entities: the
+        -- exported name, or the name at the definition. The occurrence name
+        -- of a unique name from a splice is also such a name.
+        isImportedName name =
+          Map.member name (scopeTerms scope) || Map.member name (scopeTypes scope) || Set.member name otherNames
+        otherNames =
           Set.fromList
             [ name
-            | names <- Map.keys (scopeTerms scope) : Map.keys (scopeTypes scope) : [[globalNameText global | EntityGlobal global <- importedEntities]],
-              key <- names,
-              name <- key : maybeToList (uniqueOccurrence key)
+            | (key, entity) <- Map.toList (scopeTerms scope) <> Map.toList (scopeTypes scope),
+              name <-
+                case entity of
+                  EntityGlobal global
+                    | globalNameText global /= key -> globalNameText global : mapMaybe uniqueOccurrence [key, globalNameText global]
+                  _ -> maybeToList (uniqueOccurrence key)
             ]
     -- A class and its methods have the same defining module. Thus, the own
     -- scope has the class of each method that the module declares.
@@ -951,7 +959,15 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
 
     -- The own names and the imported names. The top-level scope also has
     -- the own names qualified by the name of the module.
-    availableScope = topLevel {scopeQualifiedModules = scopeQualifiedModules imported}
+    --
+    -- The top-level scope can have the fixity of an imported operator for an
+    -- own operator without a fixity declaration. The exports of the own
+    -- operator must not give this fixity.
+    availableScope =
+      topLevel
+        { scopeQualifiedModules = scopeQualifiedModules imported,
+          scopeFixities = scopeFixities ownScope `Map.union` (scopeFixities topLevel `Map.withoutKeys` hiddenFixities ownScope imported)
+        }
 
     -- A module without an export list exports the data family of each
     -- data instance that it declares, also when it imports the family, as
@@ -1150,11 +1166,10 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
             then reexportedModuleScope importScope unqualifiedScopes
             else ownNamesScope importScope
       | otherwise =
-      List.foldl'
-        unionScope
-        (reexportedModuleScope qualifiedScope unqualifiedScopes)
-        [reexportedModuleScope (importScopeNames importScope) unqualifiedScopes | importScope <- aliased]
-
+          List.foldl'
+            unionScope
+            (reexportedModuleScope qualifiedScope unqualifiedScopes)
+            [reexportedModuleScope (importScopeNames importScope) unqualifiedScopes | importScope <- aliased]
       where
         qualifiedScope = Map.findWithDefault emptyScope qualifier (scopeQualifiedModules availableScope)
         aliased =
@@ -1410,6 +1425,18 @@ scopeMemberNames scope =
 unionScopes :: [Scope] -> Scope
 unionScopes = List.foldl' unionScope emptyScope
 
+-- | The operators of the second scope that have a fixity, and that a
+-- different term of the first scope hides. The hidden operator does not
+-- give its fixity to the other term.
+hiddenFixities :: Scope -> Scope -> Set Text
+hiddenFixities first second =
+  Map.keysSet (Map.filterWithKey isHidden (scopeFixities second))
+  where
+    isHidden name _ =
+      case Map.lookup name (scopeTerms first) of
+        Nothing -> False
+        entity -> entity /= Map.lookup name (scopeTerms second)
+
 -- | The part of 'unionScopes' that 'selectTypeWithMembers' reads for a type
 -- and the listed members. The union of the full scopes has the same result,
 -- but it is much larger. A module with many type items made this union for
@@ -1419,8 +1446,10 @@ typeMemberScope name listed scopes =
   case scopes of
     -- Almost all items have one scope. It is its own union.
     [scope] -> scope
-    _ -> unionScopes (map restrict scopes)
+    _ -> List.foldl' addScope emptyScope (map restrict scopes)
   where
+    addScope earlier later =
+      earlier `unionScope` later {scopeFixities = scopeFixities later `Map.withoutKeys` hiddenFixities earlier later}
     entriesOf facts key = concatMap (Map.findWithDefault [] key . facts) scopes
     constructors = List.nub (entriesOf scopeConstructors name)
     fields = concatMap (entriesOf scopeRecordFields) constructors
@@ -2214,12 +2243,12 @@ matchingModuleEntries currentPackage requestedPackage moduleName' (ModuleExports
 methodClasses :: Scope -> Map.Map Entity Entity
 methodClasses scope = scopeMethodClasses scope `Map.union` listedMethodClasses scope
 
--- | The part of 'methodClasses' for some entities. The second set has all
--- the names that the scope can have for them.
-methodClassesOf :: Set Entity -> Set Text -> Scope -> Map.Map Entity Entity
-methodClassesOf wanted names scope =
+-- | The part of 'methodClasses' for some entities. The test accepts all the
+-- names that the scope can have for them.
+methodClassesOf :: Set Entity -> (Text -> Bool) -> Scope -> Map.Map Entity Entity
+methodClassesOf wanted isName scope =
   Map.restrictKeys (scopeMethodClasses scope) wanted
-    `Map.union` Map.restrictKeys (listedMethodClassesWith (`Set.member` names) scope) wanted
+    `Map.union` Map.restrictKeys (listedMethodClassesWith isName scope) wanted
 
 -- | The class of each method and associated type that a member list of the
 -- scope gives.
@@ -2503,8 +2532,10 @@ unionScope left right
           if Map.null (scopeTerms left)
             then right {scopeTypes = types, scopeTypeConflicts = typeConflicts}
             else right {scopeTerms = terms, scopeTermConflicts = termConflicts, scopeTypes = types, scopeTypeConflicts = typeConflicts}
-  | otherwise = mergeScopes shadowConflicts left right
+  | otherwise = mergeScopes shadowed left right
   where
+    shadowed entries conflicts entries' conflicts' =
+      (entries `Map.union` entries', shadowConflicts entries conflicts entries' conflicts')
     terms = scopeTerms left `Map.union` scopeTerms right
     types = scopeTypes left `Map.union` scopeTypes right
     termConflicts = shadowConflicts (scopeTerms left) (scopeTermConflicts left) (scopeTerms right) (scopeTermConflicts right)
@@ -2528,7 +2559,7 @@ onlyNames scope =
 -- of the module. Thus, give the top-level declarations of the module as the
 -- left scope.
 combineScope :: Scope -> Scope -> Scope
-combineScope = mergeScopes candidateConflicts
+combineScope = mergeScopes unionCandidates
 
 -- | The conflicts of a merge where the left names shadow the right names.
 shadowConflicts :: Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text (Set Entity)
@@ -2537,45 +2568,76 @@ shadowConflicts leftEntries leftConflicts _ rightConflicts
   | otherwise =
       leftConflicts `Map.union` (rightConflicts `Map.withoutKeys` Map.keysSet leftEntries)
 
--- | The conflicts of a merge where the names of both sides stay candidates.
-candidateConflicts :: Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text (Set Entity)
-candidateConflicts leftEntries leftConflicts rightEntries rightConflicts
-  -- This is the usual case. Look each name of the smaller map up in the
-  -- larger map, because this makes no new maps.
-  | noConflicts =
-      if Map.size leftEntries <= Map.size rightEntries
-        then differentEntities leftEntries rightEntries
-        else differentEntities rightEntries leftEntries
+-- | The entities and the conflicts of a merge where the names of both sides
+-- stay candidates. The entity of the left side stays the entry of a name.
+unionCandidates :: Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text Entity -> Map.Map Text (Set Entity) -> (Map.Map Text Entity, Map.Map Text (Set Entity))
+unionCandidates leftEntries leftConflicts rightEntries rightConflicts
+  -- This is the usual case. One pass gives the entries and the conflicts.
+  | Map.null leftConflicts && Map.null rightConflicts =
+      case unionDifferent leftEntries rightEntries [] of
+        (# entries, different #) -> (entries, Map.fromDistinctAscList different)
   | otherwise =
-  Map.mergeWithKey shared (const Map.empty) (const Map.empty) leftEntries rightEntries
-    `Map.union` leftConflicts
-    `Map.union` rightConflicts
+      ( leftEntries `Map.union` rightEntries,
+        Map.mergeWithKey shared (const Map.empty) (const Map.empty) leftEntries rightEntries
+          `Map.union` leftConflicts
+          `Map.union` rightConflicts
+      )
   where
-    noConflicts = Map.null leftConflicts && Map.null rightConflicts
-    -- Most shared names have the same entity on both sides, for example a
-    -- name that two imports both reexport.
-    differentEntities smaller larger =
-      Map.fromDistinctAscList (Map.foldrWithKey (addDifferent larger) [] smaller)
-    addDifferent larger name entity rest =
-      case Map.lookup name larger of
-        Just other | other /= entity -> (name, Set.fromList [entity, other]) : rest
-        _ -> rest
     shared name leftEntity rightEntity =
       let entities = candidates leftConflicts name leftEntity `Set.union` candidates rightConflicts name rightEntity
        in if Set.size entities > 1 then Just entities else Nothing
     candidates conflicts name entity = Map.findWithDefault (Set.singleton entity) name conflicts
 
+-- | 'Map.union', with the names that the two maps give different entities.
+-- The function adds these names to the front of the list, in ascending
+-- order. Most names that the two maps share have the same entity, for
+-- example a name that two imports both reexport.
+unionDifferent :: Map.Map Text Entity -> Map.Map Text Entity -> [(Text, Set Entity)] -> (# Map.Map Text Entity, [(Text, Set Entity)] #)
+unionDifferent left right different =
+  case (left, right) of
+    (_, Tip) -> (# left, different #)
+    (Tip, _) -> (# right, different #)
+    (_, Bin 1 name entity _ _) ->
+      case Map.lookup name left of
+        Nothing -> let !entries = Map.insert name entity left in (# entries, different #)
+        Just other -> (# left, addDifferent name other entity different #)
+    (Bin 1 name entity _ _, _) ->
+      case Map.lookup name right of
+        Just other
+          | other == entity -> (# right, different #)
+          | otherwise -> let !entries = Map.insert name entity right in (# entries, addDifferent name entity other different #)
+        Nothing -> let !entries = Map.insert name entity right in (# entries, different #)
+    (Bin _ name entity lower upper, _) ->
+      case Map.splitLookup name right of
+        (rightLower, other, rightUpper) ->
+          case unionDifferent upper rightUpper different of
+            (# upper', afterUpper #) ->
+              case unionDifferent lower rightLower (maybe afterUpper (\found -> addDifferent name entity found afterUpper) other) of
+                (# lower', different' #)
+                  -- The right map gives no new name. Thus, the left map is
+                  -- the union, and there is no new map.
+                  | Map.size lower' == Map.size lower,
+                    Map.size upper' == Map.size upper ->
+                      (# left, different' #)
+                  | otherwise -> let !entries = link name entity lower' upper' in (# entries, different' #)
+  where
+    addDifferent name entity other rest
+      | entity == other = rest
+      | otherwise = (name, Set.fromList [entity, other]) : rest
+
+-- | Merge two scopes. The function gives the entries and the conflicts of
+-- the terms and of the types.
 mergeScopes ::
-  (Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text (Set Entity)) ->
+  (Map.Map Text Entity -> Map.Map Text (Set Entity) -> Map.Map Text Entity -> Map.Map Text (Set Entity) -> (Map.Map Text Entity, Map.Map Text (Set Entity))) ->
   Scope ->
   Scope ->
   Scope
-mergeScopes conflicts left right =
+mergeScopes merged left right =
   Scope
-    { scopeTerms = scopeTerms left `Map.union` scopeTerms right,
-      scopeTypes = scopeTypes left `Map.union` scopeTypes right,
-      scopeTermConflicts = conflicts (scopeTerms left) (scopeTermConflicts left) (scopeTerms right) (scopeTermConflicts right),
-      scopeTypeConflicts = conflicts (scopeTypes left) (scopeTypeConflicts left) (scopeTypes right) (scopeTypeConflicts right),
+    { scopeTerms = terms,
+      scopeTypes = types,
+      scopeTermConflicts = termConflicts,
+      scopeTypeConflicts = typeConflicts,
       scopeConstructors = unionConstructors (scopeTypes left) (scopeConstructors left) (scopeTypes right) (scopeConstructors right),
       -- Two imports can give different fields of one constructor. The
       -- module @module B (T, f) where@ gives only the field @f@ of the
@@ -2594,6 +2656,9 @@ mergeScopes conflicts left right =
       scopeQualifiedModules = Map.unionWith combineScope (scopeQualifiedModules left) (scopeQualifiedModules right),
       scopeMethodClasses = scopeMethodClasses left `Map.union` scopeMethodClasses right
     }
+  where
+    (terms, termConflicts) = merged (scopeTerms left) (scopeTermConflicts left) (scopeTerms right) (scopeTermConflicts right)
+    (types, typeConflicts) = merged (scopeTypes left) (scopeTypeConflicts left) (scopeTypes right) (scopeTypeConflicts right)
 
 -- | The names of the first list, and then the names that only the second
 -- list has.
@@ -2656,13 +2721,13 @@ withUniqueOccurrences scope
   -- Almost no module has a unique binder at the top level.
   | Map.null termKeys && Map.null typeKeys = scope
   | otherwise =
-  scope
-    { scopeTerms = Map.union (scopeTerms scope) (Map.mapMaybe (`Map.lookup` scopeTerms scope) termKeys),
-      scopeTypes = Map.union (scopeTypes scope) (Map.mapMaybe (`Map.lookup` scopeTypes scope) typeKeys),
-      scopeConstructors = Map.union (scopeConstructors scope) (Map.mapMaybe (`Map.lookup` scopeConstructors scope) typeKeys),
-      scopeMethods = Map.union (scopeMethods scope) (Map.mapMaybe (`Map.lookup` scopeMethods scope) typeKeys),
-      scopeAssociatedTypes = Map.union (scopeAssociatedTypes scope) (Map.mapMaybe (`Map.lookup` scopeAssociatedTypes scope) typeKeys)
-    }
+      scope
+        { scopeTerms = Map.union (scopeTerms scope) (Map.mapMaybe (`Map.lookup` scopeTerms scope) termKeys),
+          scopeTypes = Map.union (scopeTypes scope) (Map.mapMaybe (`Map.lookup` scopeTypes scope) typeKeys),
+          scopeConstructors = Map.union (scopeConstructors scope) (Map.mapMaybe (`Map.lookup` scopeConstructors scope) typeKeys),
+          scopeMethods = Map.union (scopeMethods scope) (Map.mapMaybe (`Map.lookup` scopeMethods scope) typeKeys),
+          scopeAssociatedTypes = Map.union (scopeAssociatedTypes scope) (Map.mapMaybe (`Map.lookup` scopeAssociatedTypes scope) typeKeys)
+        }
   where
     termKeys = occurrenceKeys (scopeTerms scope)
     typeKeys = occurrenceKeys (scopeTypes scope)
@@ -2720,21 +2785,27 @@ insertQualifiedModule qualifier imported scope =
 
 -- | The entity that a use of a term name names.
 lookupTerm :: Text -> Scope -> Resolution
-lookupTerm name scope = lookupUse name (scopeTerms scope) (scopeTermConflicts scope)
+lookupTerm !name !scope =
+  case Map.lookup name (scopeTerms scope) of
+    Nothing -> NotFound "unbound"
+    Just entity -> unambiguous name (scopeTermConflicts scope) entity
 
 -- | The entity that a use of a type name names.
 lookupType :: Text -> Scope -> Resolution
-lookupType name scope = lookupUse name (scopeTypes scope) (scopeTypeConflicts scope)
-
-lookupUse :: Text -> Map.Map Text Entity -> Map.Map Text (Set Entity) -> Resolution
-lookupUse name entries conflicts =
-  case Map.lookup name entries of
+lookupType !name !scope =
+  case Map.lookup name (scopeTypes scope) of
     Nothing -> NotFound "unbound"
-    Just entity
-      | Just candidates <- Map.lookup name conflicts,
-        Set.size candidates > 1 ->
-          NotFound ("ambiguous: it can name " <> List.intercalate " or " (map renderCandidate (Set.toList candidates)))
-      | otherwise -> Found entity
+    Just entity -> unambiguous name (scopeTypeConflicts scope) entity
+
+-- | The resolution of a use of a name that has an entity in a scope. The
+-- map has the conflicts of the scope.
+unambiguous :: Text -> Map.Map Text (Set Entity) -> Entity -> Resolution
+unambiguous name conflicts entity
+  | Map.null conflicts = Found entity
+  | Just candidates <- Map.lookup name conflicts,
+    Set.size candidates > 1 =
+      NotFound ("ambiguous: it can name " <> List.intercalate " or " (map renderCandidate (Set.toList candidates)))
+  | otherwise = Found entity
   where
     renderCandidate = \case
       EntityGlobal global -> T.unpack (globalNameModule global <> "." <> globalNameText global)

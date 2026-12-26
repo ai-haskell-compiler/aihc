@@ -1,0 +1,46 @@
+extensions: []
+modules:
+- |
+  module Origin where
+  infix 4 +++
+  x +++ y = x
+- |
+  module Own (Vector (..)) where
+  import Origin
+  class Vector v where
+    (+++) :: v -> v -> v
+- |
+  module Main where
+  import Own
+  sum3 x y z = x +++ y +++ z
+annotated:
+- |-
+  module Main where
+  import Own
+  sum3 x y z = x +++ y +++ z
+  │    │ │ │   │ │   │ │   └─ v 4
+  │    │ │ │   │ │   │ └─ v Own
+  │    │ │ │   │ │   └─ v 3
+  │    │ │ │   │ └─ v Own
+  │    │ │ │   └─ v 2
+  │    │ │ └─ v 4
+  │    │ └─ v 3
+  │    └─ v 2
+  └─ v Main
+- |-
+  module Origin where
+  infix 4 +++
+  x +++ y = x
+  │ │   │   └─ v 0
+  │ │   └─ v 1
+  │ └─ v Origin
+  └─ v 0
+- |-
+  module Own (Vector (..)) where
+  import Origin
+  class Vector v where
+        └─ t Own
+    (+++) :: v -> v -> v
+     └─ v Own
+reason: A method that a module declares does not get the fixity of an imported operator with the same name. The method has the default fixity, thus a chain of the operator is not ambiguous. Reduced from numbers Data.Number.Vectorspace, where a method got the fixity of "*>" from Prelude.
+status: pass

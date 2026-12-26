@@ -32,11 +32,11 @@ import Aihc.Resolve
     ResolvedUnit,
     mapPreparedModules,
     moduleTopLevelName,
+    ownPackageImport,
     resolvePreparedUnit,
     resolveSpliceBodies,
     spliceBodyImports,
     spliceBodyUses,
-    ownPackageImport,
     withQuoteExpansion,
   )
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace, decodeExactText, exactNameText)

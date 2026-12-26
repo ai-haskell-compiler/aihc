@@ -316,18 +316,19 @@ local f action =
 {-# INLINE local #-}
 
 -- The actions without a parameter are lambdas. The compiler copies a lambda
--- into its callers, but it does not copy an application of 'asks'.
+-- into its callers, but it does not copy an application of 'asks'. Each
+-- lambda reads its field at once, because the field is already evaluated.
 currentScope :: ResolveM Scope
-currentScope = ResolveM (\env _ state -> (# envScope env, state #))
+currentScope = ResolveM (\env _ state -> let !scope = envScope env in (# scope, state #))
 {-# INLINE currentScope #-}
 
 -- | The scope of the module, without local binders.
 currentModuleScope :: ResolveM Scope
-currentModuleScope = ResolveM (\env _ state -> (# envModuleScope env, state #))
+currentModuleScope = ResolveM (\env _ state -> let !scope = envModuleScope env in (# scope, state #))
 {-# INLINE currentModuleScope #-}
 
 currentModuleInfo :: ResolveM ModuleInfo
-currentModuleInfo = ResolveM (\env _ state -> (# envModuleInfo env, state #))
+currentModuleInfo = ResolveM (\env _ state -> let !info = envModuleInfo env in (# info, state #))
 {-# INLINE currentModuleInfo #-}
 
 currentSpan :: ResolveM (Maybe SourceSpan)
@@ -337,7 +338,7 @@ currentSpan = ResolveM (\_ ambient state -> (# ambient, state #))
 -- | Whether the resolver is in the body of an expression quote, and not in
 -- a splice in that body.
 inExpressionQuote :: ResolveM Bool
-inExpressionQuote = ResolveM (\env _ state -> (# envInExpressionQuote env, state #))
+inExpressionQuote = ResolveM (\env _ state -> let !inQuote = envInExpressionQuote env in (# inQuote, state #))
 {-# INLINE inExpressionQuote #-}
 
 -- | Resolve the items of a class or an instance whose head has the given

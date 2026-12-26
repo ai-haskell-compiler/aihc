@@ -38,16 +38,16 @@ module Aihc.Resolve.Types
   )
 where
 
+import Aihc.Parser.Instances.NFData ()
 import Aihc.Parser.Syntax
   ( Extension,
     Module (..),
     Name (..),
     SourceSpan,
     TupleFlavor (..),
-    noSourceSpan,
     UnqualifiedName (..),
+    noSourceSpan,
   )
-import Aihc.Parser.Instances.NFData ()
 import Aihc.Resolve.Location (ModuleSource)
 import Control.DeepSeq (NFData (..), rwhnf)
 import Data.Bits (complement, (.&.))
@@ -199,12 +199,12 @@ hasZeroByte word = (word - 0x0101010101010101) .&. complement word .&. 0x8080808
 -- | The definition that a Template Haskell splice binds a name occurrence
 -- to, if the splice binds it.
 exactName :: Name -> Maybe GlobalName
-exactName = decodeExactText . nameText
+exactName name = let !text = nameText name in decodeExactText text
 
 -- | The definition that a Template Haskell splice binds a binder to, if
 -- the splice binds it.
 exactBinderName :: UnqualifiedName -> Maybe GlobalName
-exactBinderName = decodeExactText . unqualifiedNameText
+exactBinderName name = let !text = unqualifiedNameText name in decodeExactText text
 
 -- | The definition, if it is in the namespace.
 exactInNamespace :: ResolutionNamespace -> Maybe GlobalName -> Maybe GlobalName
@@ -229,12 +229,12 @@ exactType = exactInNamespace ResolutionNamespaceType . exactName
 -- 'exactNameText' puts into it. Name resolution reads a parser name with
 -- this function, and it reads the definition with 'exactName'.
 nameOccurrence :: Name -> Text
-nameOccurrence = occurrenceOfText . nameText
+nameOccurrence name = let !text = nameText name in occurrenceOfText text
 
 -- | The text of a binder without the definition that 'exactNameText' puts
 -- into it.
 unqualifiedNameOccurrence :: UnqualifiedName -> Text
-unqualifiedNameOccurrence = occurrenceOfText . unqualifiedNameText
+unqualifiedNameOccurrence name = let !text = unqualifiedNameText name in occurrenceOfText text
 
 occurrenceOfText :: Text -> Text
 occurrenceOfText text
