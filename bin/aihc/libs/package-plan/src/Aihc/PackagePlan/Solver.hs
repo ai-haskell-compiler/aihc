@@ -712,7 +712,7 @@ relationOf partial inc = go Satisfied (MonoidMap.toList (incTerms inc))
 -- | The key under which the dependency incompatibilities of the versions
 -- of one package merge: the package, its flag terms, the dependency and
 -- its term, and the range as written, for the explanation.
-type MergeKey = (PackageName, Map Var Term, PackageName, Maybe Term, String)
+type MergeKey = (PackageName, MonoidMap Var Term, PackageName, Maybe Term, String)
 
 data St = St
   { stIncompats :: !(IntMap Incompat),
@@ -1135,7 +1135,11 @@ expandPackage inputs config name version = do
       addDependency
         name
         version
-        (Map.fromList [(VarFlag name flag, Positive (Set.singleton (flagVersion value))) | (flag, value) <- Map.toAscList condition])
+        ( MonoidMap.fromList
+            [ (VarFlag name flag, Positive (Set.singleton (flagVersion value)))
+            | (flag, value) <- Map.toAscList condition
+            ]
+        )
         dependency
         range
         wanted
@@ -1178,7 +1182,7 @@ prefetchFor config name ranges =
 
 -- | Add a dependency incompatibility, or widen the versions of the one
 -- that the other versions of the package added for the same dependency.
-addDependency :: (Monad m) => PackageName -> Version -> Map Var Term -> PackageName -> VersionRange -> Set Version -> Bool -> Solve m ()
+addDependency :: (Monad m) => PackageName -> Version -> MonoidMap Var Term -> PackageName -> VersionRange -> Set Version -> Bool -> Solve m ()
 addDependency name version flagTerms dependency range wanted unknown = do
   let dependencyTerm = if Set.null wanted then Nothing else Just (Negative wanted)
       key = (name, flagTerms, dependency, dependencyTerm, showVersionRange range)
@@ -1196,7 +1200,7 @@ addDependency name version flagTerms dependency range wanted unknown = do
         ( Incompat
             ( mconcat
                 [ MonoidMap.singleton (VarPackage name) (Positive (Set.singleton version)),
-                  MonoidMap.fromMap flagTerms,
+                  flagTerms,
                   maybe mempty (MonoidMap.singleton (VarPackage dependency)) dependencyTerm
                 ]
             )
