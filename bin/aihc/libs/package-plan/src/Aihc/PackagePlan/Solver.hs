@@ -389,11 +389,6 @@ disjointTerms (Positive a) (Negative b) = Set.isSubsetOf a b
 disjointTerms (Negative a) (Positive b) = Set.isSubsetOf b a
 disjointTerms (Negative _) (Negative _) = False
 
--- | A positive term with no version: nothing satisfies it.
-isEmptyTerm :: Term -> Bool
-isEmptyTerm (Positive versions) = Set.null versions
-isEmptyTerm (Negative _) = False
-
 type IncompatId = Int
 
 -- | A set of terms that cannot all hold.
@@ -912,7 +907,7 @@ resolveConflict config conflictId = do
                 maximum
                   ( 1
                       : [asgLevel other | (otherVar, _, (_, other)) <- satisfiers, otherVar /= var]
-                        <> [asgLevel earlier | not (isEmptyTerm difference), Just (_, earlier) <- [satisfiedAt var (negateTerm difference)]]
+                        <> [asgLevel earlier | not (MonoidNull.null (negateTerm difference)), Just (_, earlier) <- [satisfiedAt var (negateTerm difference)]]
                   )
           case asgCause satisfier of
             Just causeId | previousLevel == asgLevel satisfier -> do
