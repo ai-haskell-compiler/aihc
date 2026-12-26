@@ -60,7 +60,7 @@ import Aihc.Cli.ModuleProvider
     TypedModuleFacts (..),
     interfaceInstanceProviders,
     moduleNameDirectory,
-    moduleReach,
+    groupReaches,
     providerInstanceFacts,
     providerInterfacePaths,
     providerModuleOrigin,
@@ -139,10 +139,15 @@ import Aihc.Tc
     TcConfig (tcConfigCoverage),
     TcInterface (..),
     TcSeverity (..),
+    InstanceFacts,
+    addInstanceFacts,
     emptyTcInterface,
+    factEnvFromInstanceFacts,
     factEnvFromModules,
     factEnvInterface,
     factEnvWithBoots,
+    instanceFactsFromInterface,
+    instanceFactsInterface,
     mergeTcInterfaces,
     partitionTcInterfaceByModule,
     tcInterfaceInstanceFacts,
@@ -179,8 +184,9 @@ import Data.Either (fromRight)
 import Data.List (find, foldl', nub, partition, sortOn)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, fromMaybe, isJust, mapMaybe, maybeToList)
+import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
 import Data.MonoidMap qualified as MonoidMap
+import Data.Ord (Down (..))
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -997,7 +1003,7 @@ unitImportedTypes context runtimes unit = do
       dependencies = nub (concatMap sourceDependencies sources <> map (Nothing,) wiredInterfaceModules)
   externalTyped <- externalTypedFacts provider resolvePackage unitNames dependencies
   dependencyFacts <- mapM typeUnitFacts dependencyResults
-  (importedInstanceInterface, _) <- importedInstanceFacts provider runtimes resolvePackage unit dependencyFacts externalTyped
+  (importedInstances, _) <- importedInstanceFacts provider runtimes resolvePackage unit dependencyFacts externalTyped
   let reaches = importedModuleReaches (taskLocalReexports context) resolvePackage unitNames dependencies dependencyFacts externalTyped
   -- A splice needs one interface, so this merges the facts of each module
   -- that the unit can refer to.
@@ -1005,61 +1011,73 @@ unitImportedTypes context runtimes unit = do
     factEnvInterface
       ( factEnvFromModules
           (Map.map moduleFactsInterface (reachModules reaches))
-          importedInstanceInterface
+          (instanceFactsInterface importedInstances)
       )
 
 -- | The instance facts that a unit sees from the units below it and from
 -- the dependency packages, and the modules that declare these instances.
 -- The facts of the units are in the order of 'sourceUnitDependencies'.
 --
--- The facts of a unit contain the facts of each unit below it. Thus the
--- merge leaves out a dependency that is below a different dependency.
+-- A unit that is checked in this build has all the instance facts that it
+-- sees. The function starts with the largest of these facts. Then it adds the
+-- own facts of the units that this unit does not have below it. Thus the
+-- cost does not depend on the number of all units below. If each dependency
+-- reused its artifacts, the function takes the own facts of each unit below.
 --
 -- The facts of the dependency packages come from the providers of the
 -- modules that the unit imports, which can be in packages below the
--- dependencies. A provider gives all the facts of its unit. Thus, when a
--- dependency sees each of these providers, it has all of these facts.
---
--- A dependency that is checked in this build has all the instance facts
--- that it sees. If each such dependency has them, a merge of a few
--- interfaces is sufficient. If one of them reused its artifacts, the merge
--- takes the own facts of each unit below.
-importedInstanceFacts :: ModuleProvider -> Map.Map UnitId UnitRuntime -> Package -> SourceUnit -> [UnitFacts] -> [(ModuleKey, TypedModuleFacts)] -> IO (TcInterface, Set.Set InstanceProvider)
-importedInstanceFacts provider runtimes resolvePackage unit dependencyFacts externalTyped = do
-  found <- completeInstanceFacts provider topFacts externalTyped
-  case found of
-    Just complete -> pure (complete, providers)
-    Nothing -> do
-      external <- providerInstanceFacts provider (Set.difference providers belowModules)
-      below <- readDependencyResults runtimeTypeResult runtimes unitsBelow
-      own <- mapM (fmap unitFactsOwnInstanceInterface . typeUnitFacts) below
-      pure (mergeTcInterfaces TrustMergedFacts (external : own), providers)
+-- dependencies. A provider gives all the facts of its unit. Thus, when the
+-- largest facts have each of these providers, they have all of these facts.
+importedInstanceFacts :: ModuleProvider -> Map.Map UnitId UnitRuntime -> Package -> SourceUnit -> [UnitFacts] -> [(ModuleKey, TypedModuleFacts)] -> IO (InstanceFacts, Set.Set InstanceProvider)
+importedInstanceFacts provider runtimes resolvePackage unit dependencyFacts externalTyped =
+  completeInstanceFacts provider resolvePackage unitBelow ownFacts unit (zip (sourceUnitDependencies unit) dependencyFacts) externalTyped
   where
-    providers = Set.unions (externalProviders : map unitFactsInstanceProviders topFacts)
-    unitsBelow = map UnitId (IntSet.toAscList (sourceUnitBelow unit))
-    belowModules =
-      Set.fromList
-        [ (packageId resolvePackage, sourceName source)
-        | identifier <- unitsBelow,
-          source <- sourceUnitSources (runtimeUnit (lookupRuntime runtimes identifier))
-        ]
-    externalProviders = Set.unions [typedModuleInstanceProviders facts | (_, facts) <- externalTyped]
-    belowDependencies = IntSet.unions [sourceUnitBelow (runtimeUnit (lookupRuntime runtimes dependency)) | dependency <- sourceUnitDependencies unit]
-    topFacts = [facts | (UnitId dependency, facts) <- zip (sourceUnitDependencies unit) dependencyFacts, not (dependency `IntSet.member` belowDependencies)]
+    unitBelow = sourceUnitBelow . runtimeUnit . lookupRuntime runtimes
+    ownFacts missing = do
+      results <- readDependencyResults runtimeTypeResult runtimes missing
+      mapM (fmap unitFactsOwnInstanceInterface . typeUnitFacts) results
 
--- | The instance facts that a unit sees, when each unit that it imports has
--- its complete instance facts. The units are the highest units below the
--- unit: a unit that is also below a different unit of the list adds no facts.
-completeInstanceFacts :: ModuleProvider -> [UnitFacts] -> [(ModuleKey, TypedModuleFacts)] -> IO (Maybe TcInterface)
-completeInstanceFacts provider topFacts externalTyped =
-  forM (mapM unitFactsInstanceInterface topFacts) $ \complete -> do
-    external <-
-      if any (Set.isSubsetOf externalProviders . unitFactsInstanceProviders) topFacts
-        then pure []
-        else pure <$> providerInstanceFacts provider externalProviders
-    pure (mergeTcInterfaces TrustMergedFacts (external <> complete))
+-- | 'importedInstanceFacts' for a caller that keeps its units in a different
+-- form. The arguments give the units below a unit, and the own instance
+-- facts of units.
+completeInstanceFacts :: ModuleProvider -> Package -> (UnitId -> IntSet.IntSet) -> ([UnitId] -> IO [TcInterface]) -> SourceUnit -> [(UnitId, UnitFacts)] -> [(ModuleKey, TypedModuleFacts)] -> IO (InstanceFacts, Set.Set InstanceProvider)
+completeInstanceFacts provider resolvePackage unitBelow ownFacts unit dependencyFacts externalTyped = do
+  own <- ownFacts (map UnitId (IntSet.toAscList missing))
+  let baseProviders = maybe Set.empty (\(_, _, providers) -> providers) base
+      baseFacts = fmap (\(_, facts, _) -> facts) base
+  start <-
+    if externalProviders `Set.isSubsetOf` baseProviders
+      then pure (fromMaybe (instanceFactsFromInterface emptyTcInterface) baseFacts)
+      else do
+        external <- providerInstanceFacts provider externalProviders
+        pure (maybe external (`addInstanceFacts` instanceFactsInterface external) baseFacts)
+  pure
+    ( foldl' addInstanceFacts start own,
+      Set.unions (baseProviders : externalProviders : map interfaceInstanceProviders own)
+    )
   where
-    externalProviders = Set.unions [typedModuleInstanceProviders facts | (_, facts) <- externalTyped]
+    -- A dependency that is below a different dependency adds no facts.
+    belowDependencies = IntSet.unions [unitBelow dependency | (dependency, _) <- dependencyFacts]
+    topDependencies = [dependency | dependency@(UnitId identifier, _) <- dependencyFacts, not (identifier `IntSet.member` belowDependencies)]
+    -- The units that a dependency with complete facts covers, its facts, and
+    -- their providers.
+    base =
+      listToMaybe . sortOn (\(covered, _, _) -> Down (IntSet.size covered)) $
+        [ (IntSet.insert identifier (unitBelow dependency), complete, unitFactsInstanceProviders facts)
+        | (dependency@(UnitId identifier), facts) <- topDependencies,
+          Just complete <- [unitFactsInstances facts]
+        ]
+    missing = maybe id (\(covered, _, _) -> (`IntSet.difference` covered)) base (sourceUnitBelow unit)
+    externalProviders =
+      Set.unions
+        ( [typedModuleInstanceProviders facts | (_, facts) <- externalTyped]
+            <> [otherProviders (unitFactsInstanceProviders facts) | (_, facts) <- topDependencies]
+        )
+    -- The providers of the other packages. The package is the first part of
+    -- a provider, so the providers of one package are next to each other.
+    otherProviders providers =
+      let (before, rest) = Set.spanAntitone ((< packageId resolvePackage) . fst) providers
+       in Set.union before (Set.dropWhileAntitone ((== packageId resolvePackage) . fst) rest)
 
 -- | The reach of each module that the modules of a unit import. Every
 -- package that holds an imported module contributes its module: the keys
@@ -1168,7 +1186,10 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
       -- those of each module that it imports from a store package. The table
       -- does not have the import structure, see 'VisibleFacts'. The digests
       -- of the scopes cover the names that each import gives.
-      visibleBelow = Map.unions (map typeUnitVisible dependencyResults <> map (typedDigestVisible . snd) externalDigests)
+      -- A dependency that is below a different dependency adds no entries.
+      visibleBelow = mconcat (map typeUnitVisible topResults <> map (typedDigestVisible . snd) externalDigests)
+      topResults = [result | (UnitId dependency, result) <- zip (sourceUnitDependencies unit) dependencyResults, not (dependency `IntSet.member` belowDependencies)]
+      belowDependencies = IntSet.unions [sourceUnitBelow (runtimeUnit (lookupRuntime runtimes dependency)) | dependency <- sourceUnitDependencies unit]
       visibleTypes = visibleDigests visibleBelow
       -- The result of a splice can name a private value of a module below, so
       -- a unit with a splice needs all facts.
@@ -1255,7 +1276,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             then pure []
             else exactPrivateValues context exactTyped
         let
-            (importedInstanceInterface, importedInstanceProviders) = instanceFacts
+            (importedInstances, importedInstanceProviders) = instanceFacts
             -- The modules that the unit imports, and the modules that the result
             -- of a splice names. The facts of the unit can refer to the facts of
             -- these modules and of the modules below them.
@@ -1270,14 +1291,14 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             -- No merge of the imported facts: a lookup finds a fact in the
             -- interface of the module that declares it. The instances are the
             -- extra facts, because an instance search reads all of them.
-            importedFacts = factEnvFromModules (Map.map moduleFactsInterface importedModules) importedInstanceInterface
+            importedFacts = factEnvFromInstanceFacts (Map.map moduleFactsInterface importedModules) importedInstances
             indexOf = Fc.factIndex (primKinds primIdentity) primIdentity
             ownOrigin name = (name, packageId resolvePackage) :: ModuleOrigin
             unitReach interfaces =
               ownModules
                 resolvePackage
                 ( let own = [(ownOrigin name, ModuleFacts interface (indexOf interface)) | (name, interface) <- zip unitNames interfaces]
-                   in Map.fromList [(name, moduleReach (ownOrigin name) own importedReaches) | name <- unitNames]
+                   in Map.fromList (zip unitNames (groupReaches (map ownOrigin unitNames) own importedReaches))
                 )
             checkUnit = do
               let resolved =
@@ -1363,7 +1384,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   { unitFactsTypes = ownModules resolvePackage (Map.fromList (zip unitNames interfaces)),
                     unitFactsReach = unitReach interfaces,
                     unitFactsOwnInstanceInterface = ownFacts,
-                    unitFactsInstanceInterface = Nothing,
+                    unitFactsInstances = Nothing,
                     unitFactsInstanceProviders = Set.fromList (concat (Map.elems (typeArtifactInstanceProviders factsArtifact))),
                     unitFactsBootFacts = passedBoots reusedBootFacts
                   }
@@ -1374,7 +1395,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
               putTMVar
                 (runtimeTypeResult runtime)
                 TypeUnitResult
-                  { typeUnitVisible = Map.empty,
+                  { typeUnitVisible = mempty,
                     typeUnitDigests = noTypeDigests,
                     typeUnitFacts =
                       pure
@@ -1382,7 +1403,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                           { unitFactsTypes = MonoidMap.empty,
                             unitFactsReach = MonoidMap.empty,
                             unitFactsOwnInstanceInterface = emptyTcInterface,
-                            unitFactsInstanceInterface = Just importedInstanceInterface,
+                            unitFactsInstances = Just importedInstances,
                             unitFactsInstanceProviders = importedInstanceProviders,
                             unitFactsBootFacts = Map.empty
                           },
@@ -1409,7 +1430,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                         LazyMap.union
                           (LazyMap.map moduleFactsIndex importedModules)
                           (LazyMap.map indexOf (Map.union unitBootFacts inheritedBoots)),
-                      Fc.desugarFactsExtra = indexOf (tcInterfaceWithoutInstanceFacts importedInstanceInterface)
+                      Fc.desugarFactsExtra = indexOf (tcInterfaceWithoutInstanceFacts (instanceFactsInterface importedInstances))
                     }
                 -- The modules above get facts with their own numbers of the
                 -- uniques. The desugarer of this unit reads the facts of the
@@ -1423,7 +1444,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                 -- facts that have no module of the unit as their origin.
                 ownInstanceInterface = mergeTcInterfaces TrustMergedFacts [tcInterfaceInstanceFacts publicInterface, foreignFacts]
                 unitTypes = [Map.findWithDefault emptyTcInterface name ownInterfaces | name <- unitNames]
-                completeInstanceInterface = mergeTcInterfaces TrustMergedFacts [importedInstanceInterface, ownInstanceInterface]
+                completeInstances = addInstanceFacts importedInstances ownInstanceInterface
                 instanceProviders = Set.union (interfaceInstanceProviders ownInstanceInterface) importedInstanceProviders
                 typeSuccess = not (any ((== TcError) . diagSeverity . located) diagnostics)
                 -- The user cannot change the generated entry module. Thus the
@@ -1563,7 +1584,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   { unitFactsTypes = ownModules resolvePackage (Map.fromList (zip unitNames unitTypes)),
                     unitFactsReach = unitReach unitTypes,
                     unitFactsOwnInstanceInterface = ownInstanceInterface,
-                    unitFactsInstanceInterface = Just completeInstanceInterface,
+                    unitFactsInstances = Just completeInstances,
                     unitFactsInstanceProviders = instanceProviders,
                     unitFactsBootFacts = passedBoots unitBootFacts
                   }
@@ -1915,6 +1936,9 @@ backendUnitDigest context backend
 -- 'readUnitInterfaces'. When the digest of the unit is empty, this digest is
 -- empty also.
 --
+-- A build that reads no interfaces has no search. Then the digest is only
+-- the digest of the unit.
+--
 -- The identity of a package is only its name and its version. The name of
 -- its directory also has the fingerprint of a store entry. The full path is
 -- not in the digest, because the stamps of a store package must be the same
@@ -1922,6 +1946,7 @@ backendUnitDigest context backend
 backendStartDigest :: PackageTaskContext -> UnitRuntime -> Text -> Text
 backendStartDigest context runtime unitCode
   | T.null unitCode = ""
+  | not (compileModuleInterfaces (taskModuleCompileConfig context)) = unitCode
   | otherwise =
       T.pack . stableHash $
         TE.encodeUtf8 unitCode

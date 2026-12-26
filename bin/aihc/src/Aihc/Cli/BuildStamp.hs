@@ -60,7 +60,7 @@ module Aihc.Cli.BuildStamp
 where
 
 import Aihc.Cbor (Cbor (..), cborArray, cborText, decodeCbor, encodeCbor, expectArray, getText, (<*!>))
-import Aihc.Cli.ArtifactCache (hashField, hashFields)
+import Aihc.Cli.ArtifactCache (hashField)
 import Control.Exception (IOException, evaluate, try)
 import Control.Monad (filterM, forM, forM_, unless, (<$!>))
 import Crypto.Hash.SHA256 qualified as SHA256
@@ -75,6 +75,7 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
+import Data.Word (Word64)
 import Numeric (showHex)
 import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, renameFile)
 import System.FilePath (joinPath, splitDirectories, takeDirectory, takeFileName, (</>))
@@ -373,31 +374,69 @@ data TypeDigests = TypeDigests
 -- The table does not have the import structure. Thus a unit below can
 -- import one more module, and a unit that sees the module already keeps its
 -- inputs.
-type VisibleFacts = Map.Map Text VisibleFact
-
--- | One entry of 'VisibleFacts': the name and a digest, in the form that
--- the hash of the table reads. Each unit makes that hash for all units below
--- it, so an entry is encoded one time only.
-data VisibleFact = VisibleFact
-  { visibleFactPublic :: BS.ByteString,
-    visibleFactFull :: BS.ByteString
+--
+-- Each unit makes a table, and a table can have an entry for each module of a
+-- large package. Thus a table shares the entries of a table below it, and
+-- the digest of a table is the sum of the digests of its entries. A new
+-- entry then costs the same for a small table and for a large table.
+data VisibleFacts = VisibleFacts
+  { -- | The public digest of each entry, by its full digest.
+    visibleEntries :: !(Map.Map EntryDigest EntryDigest),
+    visiblePublic :: !EntryDigest,
+    visibleFull :: !EntryDigest
   }
+
+instance Semigroup VisibleFacts where
+  left <> right
+    | Map.size (visibleEntries left) < Map.size (visibleEntries right) = addVisible right left
+    | otherwise = addVisible left right
+
+instance Monoid VisibleFacts where
+  mempty = VisibleFacts Map.empty noDigest noDigest
+
+-- | Add the entries of the second table that the first table does not have.
+addVisible :: VisibleFacts -> VisibleFacts -> VisibleFacts
+addVisible large small =
+  Map.foldlWithKey' add large (Map.difference (visibleEntries small) (visibleEntries large))
+  where
+    add (VisibleFacts entries public full) entryFull entryPublic =
+      VisibleFacts (Map.insert entryFull entryPublic entries) (addDigest public entryPublic) (addDigest full entryFull)
+
+-- | A SHA-256 digest, or the sum of some digests, as four words.
+data EntryDigest = EntryDigest !Word64 !Word64 !Word64 !Word64
+  deriving (Eq, Ord)
+
+noDigest :: EntryDigest
+noDigest = EntryDigest 0 0 0 0
+
+addDigest :: EntryDigest -> EntryDigest -> EntryDigest
+addDigest (EntryDigest a b c d) (EntryDigest a' b' c' d') = EntryDigest (a + a') (b + b') (c + c') (d + d')
+
+entryDigest :: [BS.ByteString] -> EntryDigest
+entryDigest chunks = EntryDigest (word 0) (word 8) (word 16) (word 24)
+  where
+    digest = SHA256.hash (hashField chunks)
+    word offset = BS.foldl' (\number byte -> number * 256 + fromIntegral byte) 0 (BS.take 8 (BS.drop offset digest))
 
 -- | The entry of a unit, by its package id and its label, or of a module of
 -- a store package, by its package id and its name. The digests of a store
 -- module cover its unit and each unit below it.
 visibleFact :: Text -> Text -> TypeDigests -> VisibleFacts
-visibleFact package label digests = Map.singleton key (VisibleFact (entry typeDigestPublic) (entry typeDigestFull))
+visibleFact package label digests = VisibleFacts (Map.singleton full public) public full
   where
-    key = package <> ":" <> label
-    entry select = hashField [TE.encodeUtf8 key, TE.encodeUtf8 (select digests)]
+    public = entry "public" typeDigestPublic
+    full = entry "full" typeDigestFull
+    entry kind select = entryDigest [kind, TE.encodeUtf8 (package <> ":" <> label), TE.encodeUtf8 (select digests)]
 
--- | The digests of all the facts of a table. The table is a map, so the
--- order of the imports has no effect.
+-- | The digests of all the facts of a table. The order of the imports has no
+-- effect.
 visibleDigests :: VisibleFacts -> TypeDigests
-visibleDigests facts = TypeDigests (digest visibleFactPublic) (digest visibleFactFull)
+visibleDigests facts = TypeDigests (digestText visiblePublic) (digestText visibleFull)
   where
-    digest select = T.pack (hashFields (map select (Map.elems facts)))
+    digestText select =
+      let EntryDigest a b c d = select facts
+       in T.pack (concatMap hexWord [a, b, c, d])
+    hexWord word = let digits = showHex word "" in replicate (16 - length digits) '0' <> digits
 
 -- | The digests of the interfaces of one module of an installed package.
 data ModuleDigests = ModuleDigests

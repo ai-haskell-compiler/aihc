@@ -58,6 +58,11 @@ module Aihc.Tc
     FactEnv,
     emptyFactEnv,
     factEnvFromModules,
+    factEnvFromInstanceFacts,
+    InstanceFacts,
+    instanceFactsInterface,
+    instanceFactsFromInterface,
+    addInstanceFacts,
     factEnvFromInterface,
     factEnvInterface,
     factEnvWithBoots,
@@ -149,7 +154,7 @@ import Aihc.Tc.Annotations (TcAnnotation (..), TcDerivingContext (..), TcDerivin
 import Aihc.Tc.Bindings (moduleBindings, moduleDiagnostics)
 import Aihc.Tc.Deriving.References (DataReferences (..), DerivingReference (..), DerivingReferences (..), GenericReferences (..), ReferencePackage (..), StockClassLocation (..), UnliftedFieldReferences (..), derivingReferenceList)
 import Aihc.Tc.Diagnostics (annotateModuleDiagnostics, attachSccDiagnostics, internalAbortDiagnostic)
-import Aihc.Tc.Env (classInfoKey, AssociatedTypeInfo (..), CType (..), ClassInfo (..), CompleteSet (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), FunDep (..), InstanceInfo (..), PatSynDirection (..), PatSynInfo (..), RequiredTypeArgument (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), applySubstRep, dataConArgTypes, dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, dataTypeKey, instanceEnvFromList, instanceEnvSince, instanceInfoKey, patSynKey, repHasUnpack, repLeaves, typeFamilyAxiomIndex, typeFamilyAxiomKey, typeFamilyAxiomName)
+import Aihc.Tc.Env (classInfoKey, AssociatedTypeInfo (..), CType (..), ClassInfo (..), CompleteSet (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), FunDep (..), InstanceInfo (..), PatSynDirection (..), PatSynInfo (..), RequiredTypeArgument (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), applySubstRep, dataConArgTypes, dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, dataTypeKey, instanceEnvFromIndex, instanceEnvSince, instanceInfoKey, patSynKey, repHasUnpack, repLeaves, typeFamilyAxiomIndex, typeFamilyAxiomKey, typeFamilyAxiomName)
 import Aihc.Tc.Error (TcDiagnostic (..), TcErrorKind (..), TcSeverity (..))
 import Aihc.Tc.Generate.Decl (TcBindingResult (..), defaultMethodName, tcBootModules, tcModule, tcModuleScc, withModuleIdentity, workingSyntax)
 import Aihc.Tc.Interface
@@ -409,7 +414,7 @@ initialTcState facts =
       tcsDeclarations =
         (setTypeFamilyInstances (tcInterfaceTypeFamilyInstanceMap imported) (tcsDeclarations initTcState))
           { tcsFacts = facts,
-            tcsInstances = instanceEnvFromList (tcInterfaceInstances imported),
+            tcsInstances = instanceEnvFromIndex (factEnvInstances facts),
             tcsDataFamilyInstances = tcInterfaceDataFamilyInstanceMap imported
           }
     }

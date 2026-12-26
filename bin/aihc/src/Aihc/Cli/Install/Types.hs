@@ -125,6 +125,7 @@ import Aihc.Resolve
   )
 import Aihc.Tc
   ( DerivingReference (..),
+    InstanceFacts,
     ModuleOrigin,
     TcDiagnostic (..),
     TcInterface (..),
@@ -444,7 +445,7 @@ data UnitFacts = UnitFacts
     -- that reused its artifacts does not have them: a merge for each such
     -- unit is quadratic in the number of units. See
     -- 'importedInstanceFacts'.
-    unitFactsInstanceInterface :: !(Maybe TcInterface),
+    unitFactsInstances :: !(Maybe InstanceFacts),
     -- | The modules whose instances the unit sees, as a consumer in the
     -- same graph takes them.
     unitFactsInstanceProviders :: !(Set.Set InstanceProvider),
