@@ -356,7 +356,10 @@ data Term
 
 -- | The intersection of two terms.
 instance Semigroup Term where
-  (<>) = intersectTerms
+  Positive a <> Positive b = Positive (Set.intersection a b)
+  Positive a <> Negative b = Positive (Set.difference a b)
+  Negative a <> Positive b = Positive (Set.difference b a)
+  Negative a <> Negative b = Negative (Set.union a b)
 
 -- | The term that excludes nothing.
 instance Monoid Term where
@@ -365,12 +368,6 @@ instance Monoid Term where
 negateTerm :: Term -> Term
 negateTerm (Positive versions) = Negative versions
 negateTerm (Negative versions) = Positive versions
-
-intersectTerms :: Term -> Term -> Term
-intersectTerms (Positive a) (Positive b) = Positive (Set.intersection a b)
-intersectTerms (Positive a) (Negative b) = Positive (Set.difference a b)
-intersectTerms (Negative a) (Positive b) = Positive (Set.difference b a)
-intersectTerms (Negative a) (Negative b) = Negative (Set.union a b)
 
 -- | Every value that satisfies the first term satisfies the second.
 subsetOf :: Term -> Term -> Bool
