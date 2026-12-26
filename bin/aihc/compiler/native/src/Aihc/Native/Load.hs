@@ -52,7 +52,8 @@ import Data.ByteString.Unsafe qualified as BSU
 import Data.Int (Int64)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (foldl', mapAccumL, nub)
+import Data.IntSet qualified as IntSet
+import Data.List (foldl', mapAccumL)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe)
 import Data.Text (Text)
@@ -165,19 +166,29 @@ readLoadObject bytes
 -- repeats.
 loadUndefinedNames :: LoadObject -> [Text]
 loadUndefinedNames object =
-  nub
-    [ loadSymbolName symbol
-    | section <- loadSections object,
-      relocation <- loadSectionRelocations section,
-      Just symbol <- [symbolAt object (loadRelocationSymbol relocation)],
+  Map.keys . Map.fromList $
+    [ (loadSymbolName symbol, ())
+    | index <- distinct [loadRelocationSymbol relocation | section <- loadSections object, relocation <- loadSectionRelocations section],
+      Just symbol <- [IntMap.lookup index symbols],
       loadSymbolPlace symbol == Nothing
     ]
+  where
+    symbols = symbolPositions object
 
-symbolAt :: LoadObject -> Int -> Maybe LoadSymbol
-symbolAt object index =
-  case drop index (loadSymbols object) of
-    symbol : _ | index >= 0 -> Just symbol
-    _ -> Nothing
+-- | The symbols of an object by their position. An object can have many
+-- thousands of symbols and relocations. Thus, a function that looks up the
+-- symbol of each relocation makes this map one time.
+symbolPositions :: LoadObject -> IntMap LoadSymbol
+symbolPositions object = IntMap.fromDistinctAscList (zip [0 ..] (loadSymbols object))
+
+-- | The numbers without repeats, in the order of their first position.
+distinct :: [Int] -> [Int]
+distinct = go IntSet.empty
+  where
+    go _ [] = []
+    go seen (number : rest)
+      | IntSet.member number seen = go seen rest
+      | otherwise = number : go (IntSet.insert number seen) rest
 
 -- | Where each part of an object goes in its block.
 data LoadLayout = LoadLayout
@@ -219,18 +230,19 @@ layoutLoadObject object =
         start
         [entry | entry@(_, section) <- indexed, loadSectionAccess section == access]
     (codeSectionsEnd, codeSections) = placeSections 0 AccessCode
-    stubSymbols = nub [loadRelocationSymbol relocation | (_, section) <- indexed, relocation <- loadSectionRelocations section, loadRelocationKind relocation `elem` [RelocationArm64Branch26, RelocationAmd64Plt32], isUndefined (loadRelocationSymbol relocation)]
+    stubSymbols = distinct [loadRelocationSymbol relocation | (_, section) <- indexed, relocation <- loadSectionRelocations section, loadRelocationKind relocation `elem` [RelocationArm64Branch26, RelocationAmd64Plt32], isUndefined (loadRelocationSymbol relocation)]
     stubStart = alignTo 16 codeSectionsEnd
     stubs = [(symbol, stubStart + 16 * fromIntegral position) | (position, symbol) <- zip [0 :: Int ..] stubSymbols]
     codeEnd = alignTo loadPageSize (stubStart + 16 * fromIntegral (length stubSymbols))
     (readOnlySectionsEnd, readOnlySections) = placeSections codeEnd AccessReadOnly
-    slotSymbols = nub [loadRelocationSymbol relocation | (_, section) <- indexed, relocation <- loadSectionRelocations section, loadRelocationKind relocation `elem` [RelocationArm64GotPage21, RelocationArm64GotPageOffset12, RelocationAmd64GotPc32]]
+    slotSymbols = distinct [loadRelocationSymbol relocation | (_, section) <- indexed, relocation <- loadSectionRelocations section, loadRelocationKind relocation `elem` [RelocationArm64GotPage21, RelocationArm64GotPageOffset12, RelocationAmd64GotPc32]]
     slotStart = alignTo 8 readOnlySectionsEnd
     slots = [(symbol, slotStart + 8 * fromIntegral position) | (position, symbol) <- zip [0 :: Int ..] slotSymbols]
     readOnlyEnd = alignTo loadPageSize (slotStart + 8 * fromIntegral (length slotSymbols))
     (dataSectionsEnd, dataSections) = placeSections readOnlyEnd AccessData
     dataEnd = alignTo loadPageSize dataSectionsEnd
-    isUndefined index = maybe False ((== Nothing) . loadSymbolPlace) (symbolAt object index)
+    isUndefined index = maybe False ((== Nothing) . loadSymbolPlace) (IntMap.lookup index symbols)
+    symbols = symbolPositions object
 
 alignTo :: Word64 -> Word64 -> Word64
 alignTo alignment value
@@ -286,7 +298,7 @@ linkLoadObject object layout base lookupSymbol = do
           stub = (base +) <$> IntMap.lookup (loadRelocationSymbol relocation) (layoutStubs layout)
           slot = (base +) <$> IntMap.lookup (loadRelocationSymbol relocation) (layoutSlots layout)
           addend = loadRelocationAddend relocation
-          name = maybe "?" loadSymbolName (symbolAt object (loadRelocationSymbol relocation))
+          name = maybe "?" loadSymbolName (IntMap.lookup (loadRelocationSymbol relocation) symbols)
       original <- instructionAt section (loadRelocationOffset relocation) (loadRelocationKind relocation)
       patch <- either (\message -> Left ("The relocation to " <> name <> " in " <> loadSectionName section <> ": " <> message)) pure (relocate (loadRelocationKind relocation) place target addend stub slot original)
       pure (start + loadRelocationOffset relocation, patch)
@@ -305,6 +317,7 @@ linkLoadObject object layout base lookupSymbol = do
         ]
   pure LinkedObject {linkedBytes = bytes, linkedGlobals = globals}
   where
+    symbols = symbolPositions object
     usedSymbols = IntMap.fromList [(loadRelocationSymbol relocation, ()) | section <- loadSections object, relocation <- loadSectionRelocations section]
     used index = IntMap.member index usedSymbols
 
