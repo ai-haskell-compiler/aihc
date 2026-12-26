@@ -712,7 +712,7 @@ relationOf partial inc = go Satisfied (MonoidMap.toList (incTerms inc))
 -- | The key under which the dependency incompatibilities of the versions
 -- of one package merge: the package, its flag terms, the dependency and
 -- its term, and the range as written, for the explanation.
-type MergeKey = (PackageName, MonoidMap Var Term, PackageName, Maybe Term, String)
+type MergeKey = (PackageName, MonoidMap Var Term, PackageName, Term, String)
 
 data St = St
   { stIncompats :: !(IntMap Incompat),
@@ -1183,7 +1183,7 @@ prefetchFor config name ranges =
 -- that the other versions of the package added for the same dependency.
 addDependency :: (Monad m) => PackageName -> Version -> MonoidMap Var Term -> PackageName -> VersionRange -> Set Version -> Bool -> Solve m ()
 addDependency name version flagTerms dependency range wanted unknown = do
-  let dependencyTerm = if Set.null wanted then Nothing else Just (Negative wanted)
+  let dependencyTerm = if Set.null wanted then mempty else Negative wanted
       key = (name, flagTerms, dependency, dependencyTerm, showVersionRange range)
   existing <- gets (Map.lookup key . stMerge)
   newId <- case existing of
@@ -1200,7 +1200,7 @@ addDependency name version flagTerms dependency range wanted unknown = do
             ( mconcat
                 [ MonoidMap.singleton (VarPackage name) (Positive (Set.singleton version)),
                   flagTerms,
-                  MonoidMap.singleton (VarPackage dependency) (fromMaybe mempty dependencyTerm)
+                  MonoidMap.singleton (VarPackage dependency) dependencyTerm
                 ]
             )
             (KindDependency dependency range unknown)
