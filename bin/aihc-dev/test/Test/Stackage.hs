@@ -116,17 +116,18 @@ stackageTests =
         writeText (stateFlat paths </> "a-1" </> ".aihc-patches") "patches 12\n"
         found <- sequence [hasFlatText (options flatten) paths "a-1" patches | (flatten, patches) <- [(True, Just "12"), (True, Just "34"), (True, Nothing), (False, Just "12")]]
         assertEqual "used" [True, False, False, False] found,
-      -- Defect: two builds compile the same dependency at the same time.
-      -- The first build ends only after the third, thus the third must also
-      -- start before the second.
+      -- Defects: two builds compile the same dependency at the same time, or
+      -- a build waits for a dependency that is in the store. The first build
+      -- ends only after the third, which needs a stored dependency. Thus the
+      -- third must start before the second.
       testCase "a build waits for a dependency that a different build compiles" $ do
         ended <- newMVar []
         thirdEnded <- newEmptyMVar
-        runBuilds 2 [(Set.fromList ["shared"], "first"), (Set.fromList ["shared", "own"], "second"), (Set.fromList ["other" :: String], "third")] $ \item -> do
+        runBuilds 2 [(Set.fromList ["shared", "old"], "first"), (Set.fromList ["shared"], "second"), (Set.fromList ["old" :: String], "third")] $ \stored item -> do
+          when (item == "first") (stored (Set.fromList ["old"]))
           when (item == "first") (readMVar thirdEnded)
           modifyMVar_ ended (pure . (item :))
           when (item == "third") (putMVar thirdEnded ())
-          pure True
         order <- readMVar ended
         assertEqual "the order of the ends" ["third", "first", "second" :: String] (reverse order)
     ]
