@@ -592,9 +592,6 @@ uint64_t aihc_compact_set_pointer(AihcValue *copy, uint64_t field,
 AihcValue *aihc_compact_clone(AihcCapability *capability, AihcValue *compact,
                               AihcValue *tagged);
 
-/* Give a block of the pinned list back: a region run to the region table, a
-   C allocation to the C allocator. */
-void aihc_pinned_block_release(AihcPinnedBlock *block);
 /* The byte array of a fixed block whose payload holds an address, or NULL.
    The address can be the end of the payload. The result gives the payload
    address and the size as the test read them. The time does not depend on
