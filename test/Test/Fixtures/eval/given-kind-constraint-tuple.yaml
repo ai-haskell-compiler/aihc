@@ -1,0 +1,31 @@
+extensions: [ConstraintKinds, DataKinds, FlexibleContexts, FlexibleInstances, GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies, UndecidableInstances, UndecidableSuperClasses]
+modules:
+  - |
+    {-# LANGUAGE ConstraintKinds, DataKinds, FlexibleContexts, FlexibleInstances, GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies, UndecidableInstances, UndecidableSuperClasses #-}
+    module Test where
+    import GHC.Types (Constraint, Type)
+    data P (a :: k) = P
+    class R (a :: k) where
+      r :: P a -> Int
+    instance {-# OVERLAPPABLE #-} R (a :: k) where
+      r _ = 100
+    instance R (a :: Type) where
+      r _ = 1
+    instance R (a :: Bool) where
+      r _ = 2
+    type Dict :: Constraint -> Type
+    data Dict c where
+      Dict :: c => Dict c
+    class C a
+    instance C Int
+    f :: forall k (b :: k). Dict (k ~ Type, C Int) -> P b -> Int
+    f Dict p = r p
+    g :: forall k (b :: k). Dict (C Int, (C Int, k ~ Type)) -> P b -> Int
+    g Dict p = r p
+    data Results = Results Int Int
+    result :: Results
+    result = Results (f Dict (P :: P Int)) (g Dict (P :: P Int))
+expression: result
+output: "Results (I# 1) (I# 1)"
+status: pass
+reason: A match on the dictionary of a constraint tuple gives a kind equality that is a part of the tuple.

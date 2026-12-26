@@ -15,6 +15,7 @@ module Aihc.Tc.Solve.Congruence
     KindContext,
     currentKindContext,
     plainSuperClasses,
+    superClassFuel,
   )
 where
 
@@ -1278,7 +1279,7 @@ stuckGivenConstraints :: [TyCon] -> (Pred, EvTerm) -> TcM [(TcType, EvTerm)]
 stuckGivenConstraints visited (predicate, evidence) = case predicate of
   IrredPred constraint -> stuckFamily constraint
   ClassPred tyCon arguments
-    | tyCon `notElem` visited -> do
+    | mayExpandClass visited tyCon -> do
         family <- isTypeFamilyApplication (TcTyCon tyCon arguments)
         maybeInfo <- if family then pure Nothing else lookupClass tyCon
         case maybeInfo of
@@ -1304,7 +1305,7 @@ stuckGivenConstraints visited (predicate, evidence) = case predicate of
             ]
       concat
         <$> traverse
-          (\(index, super) -> stuckGivenConstraints (tyCon : visited) (super, EvSuperClass evidence (ciOrigin info) predicate fields index))
+          (\(index, super) -> stuckGivenConstraints (expandedClasses kinds tyCon visited) (super, EvSuperClass evidence (ciOrigin info) predicate fields index))
           superItems
     -- A family can return a class that takes more arguments. The given
     -- @Element arr b@ applies the family @Element@ of arity one to two
@@ -1344,7 +1345,7 @@ givenEqualities visited (predicate, evidence) = case predicate of
       Just classPredicate@ClassPred {} -> givenEqualities visited (classPredicate, evidence)
       _ -> pure []
   ClassPred tyCon arguments
-    | tyCon `notElem` visited -> do
+    | mayExpandClass visited tyCon -> do
         maybeInfo <- lookupClass tyCon
         case maybeInfo of
           Nothing -> pure []
@@ -1363,8 +1364,27 @@ givenEqualities visited (predicate, evidence) = case predicate of
           supers = map (superClassPred kinds substitution) (ciSuperClassTypes info)
       concat
         <$> traverse
-          (\(index, super) -> givenEqualities (tyCon : visited) (super, EvSuperClass evidence (ciOrigin info) predicate fields index))
+          (\(index, super) -> givenEqualities (expandedClasses kinds tyCon visited) (super, EvSuperClass evidence (ciOrigin info) predicate fields index))
           [(index, super) | (index, Just super) <- zip [0 ..] supers]
+
+-- | How many times one chain of superclasses can have the same class. GHC
+-- uses the same number for givens (@-fgivens-expansion-fuel@).
+superClassFuel :: Int
+superClassFuel = 3
+
+-- | Whether a search through the superclasses of a given can enter the
+-- class. The list has the classes on the path to it. A class can be its own
+-- superclass, so the path has each class at most 'superClassFuel' times.
+mayExpandClass :: [TyCon] -> TyCon -> Bool
+mayExpandClass visited tyCon = length (filter (== tyCon) visited) < superClassFuel
+
+-- | The path of 'mayExpandClass' for the superclasses of the class. The
+-- parts of a constraint tuple are smaller than the tuple, so a tuple does
+-- not count.
+expandedClasses :: TcKinds -> TyCon -> [TyCon] -> [TyCon]
+expandedClasses kinds tyCon visited
+  | isConstraintTupleTyCon kinds tyCon = visited
+  | otherwise = tyCon : visited
 
 -- | Whether each superclass of the class, at each depth, is a class with
 -- a known type constructor. Such a class gives no equality and no stuck

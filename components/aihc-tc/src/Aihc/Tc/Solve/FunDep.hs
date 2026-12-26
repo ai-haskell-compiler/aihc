@@ -24,7 +24,6 @@ module Aihc.Tc.Solve.FunDep
     improveFromGivens,
     improveFunDepsEarly,
     superClassClosure,
-    superClassFuel,
     superClassEqualities,
     improveSuperClassEqualities,
     improveEntailedEquality,
@@ -37,7 +36,7 @@ import Aihc.Tc.Env (ClassInfo (..), FunDep (..), InstanceInfo (..))
 import Aihc.Tc.FunDep (atPositions, classDependencyArguments, dependencyDeterminers)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, getClassInstances, getKinds, getTcState, lookupClass, putTcState, useFunDepFuel)
-import Aihc.Tc.Solve.Congruence (applyGivenSubst)
+import Aihc.Tc.Solve.Congruence (applyGivenSubst, superClassFuel)
 import Aihc.Tc.Solve.Equality (givenRewrites, rewriteByGivens)
 import Aihc.Tc.Solve.Family (isTypeFamilyApplication, reducePredFamilies, reduceTypeFamilies)
 import Aihc.Tc.Solve.KindMatch (matchInstanceKinds)
@@ -131,11 +130,6 @@ superClassClosure givens = reverse <$> foldM (add []) [] givens
     expand chain seen predicate = do
       parents <- superClassesOf predicate
       foldM (add chain) (predicate : seen) parents
-
--- | How many times one chain of superclasses can have the same class. GHC
--- uses the same number for givens (@-fgivens-expansion-fuel@).
-superClassFuel :: Int
-superClassFuel = 3
 
 -- | The givens, together with a copy of each class given for each given
 -- equality that names a type variable, with that variable replaced by the
