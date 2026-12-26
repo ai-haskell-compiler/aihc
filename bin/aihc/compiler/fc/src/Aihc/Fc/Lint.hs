@@ -26,6 +26,7 @@ import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, isJust, listToMaybe, mapMaybe)
+import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -164,7 +165,7 @@ checkStrictField :: TypeEnv -> Expr -> Type -> Expr -> Either LintError ()
 checkStrictField env function expected argument =
   case applicationHead function of
     ExVar name
-      | let strict = Map.findWithDefault mempty name (teConStrictFields env),
+      | let strict = MonoidMap.get name (teConStrictFields env),
         let position = valueArgumentCount function,
         position `IntSet.member` strict,
         isLiftedType env expected,
@@ -714,7 +715,7 @@ lintAlt env scrutType expected alt =
           -- declaration; substituting in two passes would capture it.
           (envEx, substitution) <- foldM (bindExistential name) (env, universals) (zip existentials (altTypeBinders alt))
           envFields <- foldM (bindField name) envEx (zip3 (map (isKindEvidence constructorType) fields) (map (substTypes substitution) fields) (altBinders alt))
-          let strict = Map.findWithDefault mempty name (teConStrictFields env)
+          let strict = MonoidMap.get name (teConStrictFields env)
               strictBinders =
                 [ binderName binder
                 | (position, binder) <- zip [0 ..] (altBinders alt),

@@ -33,6 +33,7 @@ import Data.IntSet qualified as IntSet
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
+import Data.MonoidMap qualified as MonoidMap
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -248,7 +249,7 @@ prettyImports scopes imports =
       map
         ( \(name, ty) ->
             prettyDataCons scopes (Map.lookup name (importDataCons imports))
-              <> prettyConStrictFields (Map.findWithDefault mempty name (importConStrictFields imports))
+              <> prettyConStrictFields (MonoidMap.get name (importConStrictFields imports))
               <> prettyConRepresentation (Map.findWithDefault HeapConstructor name (importConRepresentations imports))
               <> prettyTopName scopes name
               <+> "::"

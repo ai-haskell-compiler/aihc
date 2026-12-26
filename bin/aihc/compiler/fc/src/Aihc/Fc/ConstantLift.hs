@@ -22,6 +22,7 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, isNothing)
 import Data.Monoid (All (..))
+import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text qualified as T
@@ -221,7 +222,7 @@ strictFieldsStatic env constructor values =
       position `IntSet.member` strict
     ]
   where
-    strict = Map.findWithDefault mempty constructor (teConStrictFields env)
+    strict = MonoidMap.get constructor (teConStrictFields env)
 
 -- | The top-level values that are in weak-head normal form by their
 -- syntax. A value whose body names another top-level value is not one:

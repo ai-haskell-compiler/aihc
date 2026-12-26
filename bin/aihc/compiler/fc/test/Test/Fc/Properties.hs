@@ -11,6 +11,7 @@ import Aihc.Tc.Types (Unique (..))
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.Map.Strict qualified as Map
+import Data.MonoidMap qualified as MonoidMap
 import Data.Text (Text)
 import Data.Text qualified as T
 import Hedgehog (Gen, Property, annotate, failure, forAll, property, (===))
@@ -218,11 +219,11 @@ genImports = do
   axioms <- Map.fromList <$> Gen.list (Range.linear 0 5) genImportedAxiom
   binders <- genMap genLocalName genType
   strictFields <-
-    Map.fromListWith (<>)
+    MonoidMap.fromListWith (<>)
       <$> (traverse (\name -> (,) name <$> genStrictFields) =<< Gen.subsequence (Map.keys headers))
   dataCons <- Map.fromList <$> (traverse (\name -> (,) name <$> Gen.list (Range.linear 0 3) (dataNameTop . ("ImportedC" <>) <$> genSuffix)) =<< Gen.subsequence [name | name <- Map.keys headers, nameSort name == SortTypeConstructor])
   strictParameters <- genMap (valueNameTop . ("strictV" <>) <$> genSuffix) (Gen.list (Range.linear 0 4) Gen.bool)
-  pure (Imports headers synonyms axioms binders mempty (Map.filter (not . IntSet.null) strictFields) dataCons strictParameters)
+  pure (Imports headers synonyms axioms binders mempty (MonoidMap.filter (not . IntSet.null) strictFields) dataCons strictParameters)
   where
     genMap makeName makeValue = Map.fromList <$> Gen.list (Range.linear 0 5) ((,) <$> makeName <*> makeValue)
     genHeaderName = do

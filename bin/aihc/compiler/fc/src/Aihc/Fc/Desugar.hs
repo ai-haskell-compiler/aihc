@@ -109,6 +109,7 @@ import Data.IntSet qualified as IntSet
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
+import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -640,7 +641,7 @@ convertHeader convertEnv bindings source =
         headers
           { TypeOf.teConRepresentations = Map.fromList [(conName constructor, conRepresentation constructor) | conRepresentation constructor /= HeapConstructor],
             TypeOf.teConStrictFields =
-              Map.fromListWith
+              MonoidMap.fromListWith
                 (<>)
                 [ (conName constructor, conStrictFields constructor)
                 | not (IntSet.null (conStrictFields constructor))

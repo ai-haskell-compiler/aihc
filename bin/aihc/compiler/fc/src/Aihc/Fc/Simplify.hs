@@ -1199,7 +1199,7 @@ simplifyRecursiveBinding env bind = do
         Just (fieldTypes, _) <- constructorFields (spEnv env) con (lefts args),
         let values = rights args,
         length values == length fieldTypes,
-        let strict = Map.findWithDefault mempty con (teConStrictFields (spEnv env)),
+        let strict = MonoidMap.get con (teConStrictFields (spEnv env)),
         let lazyField index ty = index `IntSet.notMember` strict && isLiftedType (spEnv env) ty,
         and [lazyField index ty || (isTrivial value && unused name value) | (index, ty, value) <- zip3 [0 ..] fieldTypes values] -> do
           let visible value
@@ -1794,7 +1794,7 @@ shareFieldAlternatives types scrutinee binder alternatives
       case (altCon alternative, List.findIndex ((== field) . binderName) (altBinders alternative)) of
         (AltData con, Just position) ->
           maybe False (not . isLiftedType types) (fieldType alternative field)
-            || position `IntSet.member` Map.findWithDefault mempty con (teConStrictFields types)
+            || position `IntSet.member` MonoidMap.get con (teConStrictFields types)
         _ -> False
 
 -- | Share the right-hand side of alternatives that are the same up to the
@@ -2335,7 +2335,7 @@ nestedComponentCase env scrutinee binder alternatives
       -- evaluates each such field that the rest uses, which only tests
       -- the value. A constructor in the rest can then take the field as
       -- a strict field again.
-      let strict = Map.findWithDefault mempty con (teConStrictFields types)
+      let strict = MonoidMap.get con (teConStrictFields types)
           strictFields =
             [ binderName field
             | (index, field) <- zip [0 :: Int ..] fields,
@@ -3839,7 +3839,7 @@ alternativeEnvIn context alternative =
     -- The positions of the strict fields of the constructor.
     strictPositions =
       case altCon alternative of
-        AltData con -> Map.findWithDefault mempty con (teConStrictFields (spEnv env))
+        AltData con -> MonoidMap.get con (teConStrictFields (spEnv env))
         _ -> mempty
 
 -- | Strip the casts on an expression. The coercions come innermost
@@ -4506,7 +4506,7 @@ floatStrictArgument env headExpr args =
                  in (demand || isUnliftedArgument (spEnv env) ty) : go rest more
           -- A constructor evaluates the argument of each lifted strict
           -- field when it builds the value.
-          strictFields = Map.findWithDefault mempty name (teConStrictFields (spEnv env))
+          strictFields = MonoidMap.get name (teConStrictFields (spEnv env))
           fields = [position `IntSet.member` strictFields | position <- [0 :: Int ..]]
           withFields remaining positions =
             case (remaining, positions) of
@@ -6405,7 +6405,7 @@ strictFieldVariables env = go
               direct =
                 case function of
                   ExVar con ->
-                    let strict = Map.findWithDefault mempty con (teConStrictFields env)
+                    let strict = MonoidMap.get con (teConStrictFields env)
                      in Set.fromList
                           [ name
                           | (position, value) <- zip [0 ..] values,
@@ -6634,7 +6634,7 @@ selectKnownFields env parameter argument0 body0 =
             known == con,
             length (rights args) == length fields,
             Just values <- mapM variable (rights args) ->
-              let strict = Map.findWithDefault mempty con (teConStrictFields (spEnv env))
+              let strict = MonoidMap.get con (teConStrictFields (spEnv env))
                   learned (index, field, value) =
                     not (opaqueVariable env value)
                       || (Set.member value (spEvaluated env) && index `IntSet.notMember` strict && isLiftedBinder (spEnv env) field)

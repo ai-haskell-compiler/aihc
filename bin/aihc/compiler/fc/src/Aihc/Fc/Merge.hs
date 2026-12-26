@@ -7,6 +7,7 @@ where
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
 import Data.Map.Strict qualified as Map
+import Data.MonoidMap qualified as MonoidMap
 import Data.Set qualified as Set
 
 -- | One program that holds the declarations of every given program.
@@ -28,7 +29,7 @@ mergePrograms programs =
     imports =
       Imports
         { importConRepresentations = notDeclared (Map.unions (map (importConRepresentations . programImports) programs)),
-          importConStrictFields = notDeclared (Map.unionsWith (<>) (map (importConStrictFields . programImports) programs)),
+          importConStrictFields = MonoidMap.nullifyKeysIn declared (mconcat (map (importConStrictFields . programImports) programs)),
           importDataCons = notDeclared (Map.unions (map (importDataCons . programImports) programs)),
           importHeaders = notDeclared (Map.unions (map (importHeaders . programImports) programs)),
           importSynonyms = notDeclared (Map.unions (map (importSynonyms . programImports) programs)),

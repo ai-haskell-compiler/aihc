@@ -56,6 +56,7 @@ import Data.List.NonEmpty (NonEmpty (..))
 import Control.Applicative ((<|>))
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.MonoidMap (MonoidMap)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -427,7 +428,7 @@ data Imports = Imports
     importBinders :: Map Name Type,
     importConRepresentations :: Map Name ConRepresentation,
     -- | The strict fields of each imported constructor that has one.
-    importConStrictFields :: Map Name IntSet,
+    importConStrictFields :: MonoidMap Name IntSet,
     -- | Every constructor of each imported data type that has one. A
     -- type that is absent has constructors that no pass knows.
     importDataCons :: Map Name [Name],

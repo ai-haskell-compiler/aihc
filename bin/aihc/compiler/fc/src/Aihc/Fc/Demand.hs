@@ -676,7 +676,7 @@ hasStrictLiftedField env con fields =
       position `IntSet.member` strict
     ]
   where
-    strict = Map.findWithDefault mempty con (teConStrictFields env)
+    strict = MonoidMap.get con (teConStrictFields env)
 
 -- | The most parameters that a worker can have when it takes the fields of
 -- a constructor with a lifted strict field. Such a value often goes on to
@@ -702,7 +702,7 @@ buildProduct env con arguments fields =
       isLiftedType env ty
     ]
   where
-    strict = Map.findWithDefault mempty con (teConStrictFields env)
+    strict = MonoidMap.get con (teConStrictFields env)
     application = List.foldl' ExApp (List.foldl' ExTyApp (ExVar con) arguments) (map snd fields)
     evaluate name inner = ExCase (ExVar name) Nothing (Alt AltDefault [] [] inner NE.:| [])
 

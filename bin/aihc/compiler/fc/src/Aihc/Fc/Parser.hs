@@ -26,6 +26,7 @@ import Data.IntSet qualified as IntSet
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
+import Data.MonoidMap qualified as MonoidMap
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Void (Void)
@@ -81,7 +82,7 @@ program = do
     imports <- foldr ($) emptyImports . concat <$> MP.many importGroup
     (\decls -> Program imports decls Map.empty) <$> MP.many declaration
   where
-    emptyImports = Imports Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty
+    emptyImports = Imports Map.empty Map.empty Map.empty Map.empty Map.empty MonoidMap.empty Map.empty Map.empty
 
 primitiveEntry :: Parser (Name, ForeignCall)
 primitiveEntry = do
@@ -131,7 +132,7 @@ importedHeader = do
             importConStrictFields =
               if IntSet.null strictFields
                 then importConStrictFields imports
-                else Map.insertWith (<>) name strictFields (importConStrictFields imports),
+                else MonoidMap.adjust (strictFields <>) name (importConStrictFields imports),
             importDataCons = maybe (importDataCons imports) (\constructors -> Map.insert name constructors (importDataCons imports)) dataCons
           }
     )
