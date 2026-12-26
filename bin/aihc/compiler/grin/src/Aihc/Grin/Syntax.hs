@@ -740,8 +740,8 @@ grinNodeFunctionNames node =
     GrinThunk name -> [name]
     GrinConstructor {} -> []
 
--- | The functions one expression names: the target of a call, and the entry
--- of every node it builds.
+-- | The functions one expression names: the target of a call, the entry of
+-- every node it builds, and the entry of every tag it matches.
 grinExprFunctionNames :: GrinExpr -> [FunctionName]
 grinExprFunctionNames = exprNames
   where
@@ -758,8 +758,12 @@ grinExprFunctionNames = exprNames
         GrinStoreRec bindings body -> concatMap (grinNodeFunctionNames . snd) bindings <> exprNames body
         GrinStoreRecUnchecked bindings body -> concatMap (grinNodeFunctionNames . snd) bindings <> exprNames body
         GrinIfWhnf _ ready slow -> exprNames ready <> exprNames slow
-        GrinCase _ _ alternatives -> concatMap (exprNames . grinAltRhs) alternatives
+        GrinCase _ _ alternatives -> concatMap alternativeNames alternatives
         _ -> []
+    alternativeNames alternative =
+      case grinAltCon alternative of
+        GrinTagAlt tag -> grinNodeFunctionNames (GrinNode tag []) <> exprNames (grinAltRhs alternative)
+        _ -> exprNames (grinAltRhs alternative)
 
 -- | Rewrite each node that an expression builds.
 mapExprNodes :: (GrinNode -> GrinNode) -> GrinExpr -> GrinExpr
