@@ -31,6 +31,7 @@ module Aihc.Fc.Inline
     shrinkPolicy,
     quickPolicy,
     growPolicy,
+    largeGrowPolicy,
     InlineConfig (..),
     InlineReport (..),
     inlineProgram,
@@ -125,7 +126,11 @@ data InlinePolicy = InlinePolicy
     -- | Whether a walk can copy an offered body that the program does
     -- not declare. See "Aihc.Fc.Offers". Without it, a site copies only
     -- the bodies that the graft gave.
-    policyOfferedBodies :: !Bool
+    policyOfferedBodies :: !Bool,
+    -- | Whether the callees of a copy are candidates at each depth. See
+    -- 'decideValue'. Without it, only the references of a value and
+    -- their callees are candidates.
+    policyDeepCandidates :: !Bool
   }
   deriving (Eq, Show)
 
@@ -148,7 +153,8 @@ shrinkPolicy =
       policyExemptGrowth = 0,
       policyExemptSlack = 0,
       policyWalkImported = True,
-      policyOfferedBodies = True
+      policyOfferedBodies = True,
+      policyDeepCandidates = False
     }
 
 -- | The shrinking policy without a walk of the copies of the values of
@@ -216,8 +222,24 @@ growPolicy =
       policyExemptGrowth = 100,
       policyExemptSlack = 1024,
       policyWalkImported = True,
-      policyOfferedBodies = True
+      policyOfferedBodies = True,
+      policyDeepCandidates = False
     }
+
+-- | The growing policy of @-O2@, with a larger reducing site limit.
+--
+-- The functions of the @vector@ package that write a stream to a vector
+-- are large @INLINE@ values. The inliner first copies other values into
+-- their specialised versions. A copy of such a version in a loop then
+-- grows the loop by 230 to 430 nodes. With the limit of 'growPolicy', the
+-- loop kept the call, and the call ran an unknown step function for each
+-- element. With the larger limit, a loop that smooths a vector of
+-- doubles ran up to nine times fewer instructions.
+--
+-- @-O1@ keeps the smaller limit, because such loops did not get faster
+-- there.
+largeGrowPolicy :: InlinePolicy
+largeGrowPolicy = growPolicy {policyReducingSiteLimit = 450}
 
 data InlineConfig = InlineConfig
   { inlinePolicy :: !InlinePolicy,
@@ -911,6 +933,12 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
           -- call can reduce, so the callees of the candidates are
           -- candidates too. Deeper callees are not: every level would
           -- try copies of copies at each site, for little more.
+          --
+          -- The last growing pass of @-O2@ also takes the deeper
+          -- callees. A copy in that pass can expose a call that no later
+          -- pass can copy. For example, a loop of @vector@ then called
+          -- @primitive_@ with a known dictionary for each element.
+          --
           -- The references and their callees, each one time. A map
           -- of the candidates collects them without a set of all of
           -- them first.
@@ -918,7 +946,28 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
             List.foldl'
               (\found callee -> maybe found (\candidate -> Map.insert callee candidate found) (candidateOf callee))
               Map.empty
-              (Set.toList references <> concatMap (Set.toList . copiedReferences st) (Set.toList references))
+              (if policyDeepCandidates policy then Set.toList deepReferences else direct)
+          direct = Set.toList references <> concatMap calleesOf (Set.toList references)
+          calleesOf = Set.toList . copiedReferences st
+          -- Follow a callee only when a copy exposes its calls again: it
+          -- is an @INLINE@ value, which gives its source body to each
+          -- site, or a known value, such as a dictionary, whose methods a
+          -- site selects.
+          deepReferences = follow directSet (concatMap calleesOf (filter exposesCalls (Set.toList directSet)))
+          directSet = Set.fromList direct
+          follow visited pending =
+            case pending of
+              [] -> visited
+              callee : rest
+                | Set.member callee visited -> follow visited rest
+                | exposesCalls callee -> follow (Set.insert callee visited) (calleesOf callee <> rest)
+                | otherwise -> follow (Set.insert callee visited) rest
+          exposesCalls callee =
+            Map.member callee known
+              || ( Map.member callee (inUnfoldings st)
+                     && inliningRequested (inlinePhase config) (Map.findWithDefault InlineDefault callee (inSpecs st))
+                     && Set.notMember callee blocked
+                 )
           candidateOf callee =
             listToMaybe
               [ Candidate calleeBody sites requested calleeGuidance
