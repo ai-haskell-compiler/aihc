@@ -1300,6 +1300,9 @@ data Command
     CGen2Limit Int
   | -- | Set the upper limit of gen1 of each capability, in bytes.
     CGen1Limit Int
+  | -- | Set the gen2 bytes from which a cycle can fill the free slots of old
+    -- segments, in bytes.
+    CSparseLimit Int
   | -- | Allocate the objects of later commands in the nursery of this
     -- capability. Runtime operations allocate in the first nursery.
     CHeap Int
@@ -1365,6 +1368,7 @@ renderCommand command = unwords $ case command of
   CCapabilities count -> ["capabilities", show count]
   CGen2Limit bytes -> ["gen2limit", show bytes]
   CGen1Limit bytes -> ["gen1limit", show bytes]
+  CSparseLimit bytes -> ["sparselimit", show bytes]
   CHeap index -> ["heap", show index]
   CSrt index objects children -> ["srt", show index, show (length objects), show (length children)] <> map (('s' :) . show) objects <> map show children
   CCurrentSrt srt -> ["current_srt", renderSrt srt]
@@ -1438,6 +1442,7 @@ applyCommand command model = case command of
   CCapabilities count -> model {mCapabilities = count}
   CGen2Limit _ -> model {mGen2Limit = True}
   CGen1Limit _ -> model {mGen1Limit = True}
+  CSparseLimit _ -> model
   CHeap index -> model {mHeapIndex = index}
   CFill _ -> model
   CReserve _ -> model
@@ -2721,7 +2726,10 @@ genScript = do
   -- With a small limit, the local collections of a script often move the old
   -- objects of gen1 into gen2. With zero, each of them does.
   gen1Limit <- Gen.element [Nothing, Just 0, Just 0, Just 64, Just 256, Just 4096]
-  let limits = [CGen1Limit bytes | capabilities > 1, Just bytes <- [gen1Limit]]
+  -- With zero, a gen2 cycle fills the free slots of old segments. The gen2 of
+  -- a script does not reach the default limit, so it then takes new segments.
+  sparseLimits <- Gen.element [[], [CSparseLimit 0]]
+  let limits = [CGen1Limit bytes | capabilities > 1, Just bytes <- [gen1Limit]] <> sparseLimits
       setup = [CMachine globals roots (8 * spaceWords) slice] <> [CCapabilities capabilities | capabilities > 1] <> limits <> srts <> staticSrts <> [current, CPush 1 FSStop]
   epochCount <- Gen.int (Range.constant 1 (pEpochMax profile))
   epochs <- genEpochs profile (applyCommands setup emptyModel) epochCount

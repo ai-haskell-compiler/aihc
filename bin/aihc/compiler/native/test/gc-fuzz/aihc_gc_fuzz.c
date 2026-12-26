@@ -2510,6 +2510,11 @@ static void run_command(char **tokens, size_t count) {
       fail("gen2limit expects one argument");
     }
     capability->machine->gen2_limit_bytes = parse_unsigned(tokens[1]);
+  } else if (strcmp(name, "sparselimit") == 0) {
+    if (count != 2) {
+      fail("sparselimit expects one argument");
+    }
+    capability->machine->gen2_sparse_bytes = parse_unsigned(tokens[1]);
   } else if (strcmp(name, "capabilities") == 0) {
     if (count != 2) {
       fail("capabilities expects one argument");
