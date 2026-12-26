@@ -1,0 +1,105 @@
+; expect: 0
+; Signed division by a constant. Each function compares the constant division
+; with a division by a parameter, and returns the number of differences. The
+; divisors are powers of two, a divisor with a small multiplier, and a divisor
+; whose multiplier needs all 64 bits.
+
+func @two(%n: i64, %d: i64) -> i64 {
+entry:
+  %first = rem.s i64 %n, 2
+  %q = div.s i64 %n, 2
+  %r = rem.s i64 %n, 2
+  %expected_q = div.s i64 %n, %d
+  %expected_r = rem.s i64 %n, %d
+  %wrong_first = ne i64 %first, %expected_r
+  %wrong_q = ne i64 %q, %expected_q
+  %wrong_r = ne i64 %r, %expected_r
+  %count_first = zext i1 %wrong_first to i64
+  %count_q = zext i1 %wrong_q to i64
+  %count_r = zext i1 %wrong_r to i64
+  %sum = add i64 %count_first, %count_q
+  %total = add i64 %sum, %count_r
+  return %total
+}
+
+func @large_power(%n: i64, %d: i64) -> i64 {
+entry:
+  %first = rem.s i64 %n, 4611686018427387904
+  %q = div.s i64 %n, 4611686018427387904
+  %r = rem.s i64 %n, 4611686018427387904
+  %expected_q = div.s i64 %n, %d
+  %expected_r = rem.s i64 %n, %d
+  %wrong_first = ne i64 %first, %expected_r
+  %wrong_q = ne i64 %q, %expected_q
+  %wrong_r = ne i64 %r, %expected_r
+  %count_first = zext i1 %wrong_first to i64
+  %count_q = zext i1 %wrong_q to i64
+  %count_r = zext i1 %wrong_r to i64
+  %sum = add i64 %count_first, %count_q
+  %total = add i64 %sum, %count_r
+  return %total
+}
+
+func @small_multiplier(%n: i64, %d: i64) -> i64 {
+entry:
+  %first = rem.s i64 %n, 24
+  %q = div.s i64 %n, 24
+  %r = rem.s i64 %n, 24
+  %expected_q = div.s i64 %n, %d
+  %expected_r = rem.s i64 %n, %d
+  %wrong_first = ne i64 %first, %expected_r
+  %wrong_q = ne i64 %q, %expected_q
+  %wrong_r = ne i64 %r, %expected_r
+  %count_first = zext i1 %wrong_first to i64
+  %count_q = zext i1 %wrong_q to i64
+  %count_r = zext i1 %wrong_r to i64
+  %sum = add i64 %count_first, %count_q
+  %total = add i64 %sum, %count_r
+  return %total
+}
+
+func @wide_multiplier(%n: i64, %d: i64) -> i64 {
+entry:
+  %first = rem.s i64 %n, 15
+  %q = div.s i64 %n, 15
+  %r = rem.s i64 %n, 15
+  %expected_q = div.s i64 %n, %d
+  %expected_r = rem.s i64 %n, %d
+  %wrong_first = ne i64 %first, %expected_r
+  %wrong_q = ne i64 %q, %expected_q
+  %wrong_r = ne i64 %r, %expected_r
+  %count_first = zext i1 %wrong_first to i64
+  %count_q = zext i1 %wrong_q to i64
+  %count_r = zext i1 %wrong_r to i64
+  %sum = add i64 %count_first, %count_q
+  %total = add i64 %sum, %count_r
+  return %total
+}
+
+func @check(%n: i64) -> i64 {
+entry:
+  %c0 = call @two(%n, 2)
+  %c1 = call @large_power(%n, 4611686018427387904)
+  %c2 = call @small_multiplier(%n, 24)
+  %c3 = call @wide_multiplier(%n, 15)
+  %s0 = add i64 %c0, %c1
+  %s1 = add i64 %s0, %c2
+  %s2 = add i64 %s1, %c3
+  return %s2
+}
+
+func @main() -> i64 {
+entry:
+  %c0 = call @check(9223372036854775807)
+  %c1 = call @check(-9223372036854775808)
+  %c2 = call @check(0)
+  %c3 = call @check(-1)
+  %c4 = call @check(47)
+  %c5 = call @check(-48)
+  %s1 = add i64 %c0, %c1
+  %s2 = add i64 %s1, %c2
+  %s3 = add i64 %s2, %c3
+  %s4 = add i64 %s3, %c4
+  %s5 = add i64 %s4, %c5
+  return %s5
+}

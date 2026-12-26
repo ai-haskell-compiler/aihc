@@ -4,6 +4,7 @@ module Aihc.Grin
     normalizeGrinProgram,
     optimizeArrayLoops,
     bundleFetchedArguments,
+    removeUnusedParameters,
     normalizeGrinExpr,
     CpsGrinProgram,
     CpsGrinError (..),
@@ -69,3 +70,4 @@ import Aihc.Grin.Parser (GrinParseError, parseExpr, parseProgram, renderParseErr
 import Aihc.Grin.PointsTo (PointsTo, PointsToRewrites (..), PointsToStats (..), analyzePointsTo, analyzePointsToWith, pointsToStats, rewriteWithPointsTo, totalPointsToRewrites, widenLimit)
 import Aihc.Grin.Pretty (prettyProgram, prettyProgramSections)
 import Aihc.Grin.Syntax
+import Aihc.Grin.UnusedParameters (removeUnusedParameters)

@@ -1011,7 +1011,8 @@ repeatedPromotionSource =
 -- object that it puts in the remembered set. When the work reaches the -R
 -- budget, the heap limit goes below the nursery, and the next reservation
 -- collects instead of a block refill. A reference of one element has three
--- words, so the third entry reaches a budget of 64 bytes.
+-- words, so the third entry reaches a budget of 64 bytes. An object that is
+-- already in the set does not count again.
 barrierBudgetSource :: String
 barrierBudgetSource =
   unlines
@@ -1020,24 +1021,27 @@ barrierBudgetSource =
       "  aihc_program_arguments_initialize(argc, argv);",
       "  AihcCapability *capability = aihc_machine_new(0);",
       "  if (capability->machine->barrier_budget != 64) return 1;",
-      "  aihc_ensure_heap(capability, 16, 0, NULL, NULL);",
-      "  AihcSlot roots[2];",
+      "  aihc_ensure_heap(capability, 24, 0, NULL, NULL);",
+      "  AihcSlot roots[3];",
       "  roots[0] = (AihcSlot)(uintptr_t)aihc_mutvar_new(capability, 0);",
       "  roots[1] = (AihcSlot)(uintptr_t)aihc_mutvar_new(capability, 0);",
-      "  aihc_gc_collect_generation(capability, 2, 2, roots, NULL);",
-      "  aihc_gc_collect_generation(capability, 2, 2, roots, NULL);",
+      "  roots[2] = (AihcSlot)(uintptr_t)aihc_mutvar_new(capability, 0);",
+      "  aihc_gc_collect_generation(capability, 2, 3, roots, NULL);",
+      "  aihc_gc_collect_generation(capability, 2, 3, roots, NULL);",
       "  AihcValue *first = (AihcValue *)(uintptr_t)roots[0];",
       "  AihcValue *second = (AihcValue *)(uintptr_t)roots[1];",
+      "  AihcValue *third = (AihcValue *)(uintptr_t)roots[2];",
       "  if (aihc_region_kind(first) != AIHC_REGION_GEN2) return 2;",
       "  if (capability->barrier_work != 0) return 3;",
       "  uint64_t collections = capability->machine->gc_count;",
       "  aihc_write_barrier_store(capability, first, 0);",
       "  aihc_write_barrier_store(capability, second, 0);",
+      "  aihc_write_barrier_store(capability, first, 0);",
       "  if (capability->barrier_work != 48) return 4;",
       "  if (capability->heap_limit < capability->heap_next) return 5;",
-      "  aihc_write_barrier_store(capability, first, 0);",
+      "  aihc_write_barrier_store(capability, third, 0);",
       "  if (capability->heap_limit >= capability->heap_start) return 6;",
-      "  aihc_heap_collect(capability, 2, 2, roots, NULL);",
+      "  aihc_heap_collect(capability, 2, 3, roots, NULL);",
       "  if (capability->machine->gc_count != collections + 1) return 7;",
       "  if (capability->barrier_work != 0) return 8;",
       "  return 0;",

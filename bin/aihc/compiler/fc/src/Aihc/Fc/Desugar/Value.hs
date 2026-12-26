@@ -2228,11 +2228,23 @@ instanceInlineSpecs items = Map.fromList (mapMaybe itemSpec items)
 
 -- | The name and the inline spec of an @INLINE@, @INLINABLE@ or
 -- @NOINLINE@ pragma: @INLINE [1] f@, @NOINLINE CONLIKE (<>)@.
+--
+-- The space before the phase is optional. The parser gives @INLINE[1] f@ as
+-- an unknown pragma, because the phase is part of the first word.
 inlinePragmaSpec :: Syn.Pragma -> Maybe (Text, InlineSpec)
 inlinePragmaSpec pragma =
   case Syn.pragmaType pragma of
-    Syn.PragmaInline kind body -> do
-      let (activations, names) = List.partition (T.isPrefixOf "[") (filter (/= "CONLIKE") (T.words body))
+    Syn.PragmaInline kind body -> inlineSpec kind (pragmaWords body)
+    Syn.PragmaUnknown rawText
+      | Just body <- T.stripPrefix "{-#" (T.strip rawText) >>= T.stripSuffix "#-}",
+        kind : arguments <- pragmaWords body ->
+          inlineSpec kind arguments
+    _ -> Nothing
+  where
+    -- A phase is a word of its own, also when it has no space beside it.
+    pragmaWords = T.words . T.replace "[" " [" . T.replace "]" "] "
+    inlineSpec kind arguments = do
+      let (activations, names) = List.partition (T.isPrefixOf "[") (filter (/= "CONLIKE") arguments)
       name <- case names of
         [single] -> Just (T.dropAround (`elem` ("()" :: String)) single)
         _ -> Nothing
@@ -2252,7 +2264,6 @@ inlinePragmaSpec pragma =
         "NOINLINEABLE" -> Just (InlineNever (activation NeverActive))
         _ -> Nothing
       pure (name, spec)
-    _ -> Nothing
 
 -- | @[2]@, @[~2]@ or @[~]@.
 pragmaActivation :: Text -> Maybe RuleActivation

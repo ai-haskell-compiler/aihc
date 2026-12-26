@@ -2119,12 +2119,23 @@ static void aihc_barrier_charge(AihcCapability *capability, uint64_t bytes) {
   }
 }
 
+/* Empty the filter of aihc_remember. Do this each time an object can leave
+   the remembered set. */
+static void aihc_remembered_recent_clear(AihcCapability *capability) {
+  memset(capability->remembered_recent, 0,
+         sizeof(capability->remembered_recent));
+}
+
 void aihc_remember(AihcCapability *capability, AihcValue *object) {
-  if (capability->remembered_count != 0 &&
-      capability->remembered[capability->remembered_count - 1] == object) {
-    /* A loop that stores into one object enters it once. */
+  /* A loop that stores into a small number of objects enters each one once.
+     An object has at least two words of eight bytes. */
+  AihcValue **recent =
+      &capability->remembered_recent[((uintptr_t)object >> 4) %
+                                     AIHC_REMEMBERED_RECENT_COUNT];
+  if (*recent == object) {
     return;
   }
+  *recent = object;
   /* The next collection scans the object, or only its dirty cards when it
      has them: the cards count on their own. */
   aihc_barrier_charge(capability,
@@ -3532,6 +3543,7 @@ static void aihc_scan_remembered_of(AihcGcContext *context,
   capability->remembered = NULL;
   capability->remembered_count = 0;
   capability->remembered_capacity = 0;
+  aihc_remembered_recent_clear(capability);
   for (uint64_t index = 0; index < count; ++index) {
     AihcValue *object = aihc_untag_pointer(entries[index]);
     if (aihc_in_any_nursery(capability->machine, object)) {
@@ -5369,6 +5381,7 @@ static void aihc_remembered_purge(AihcCapability *capability) {
     }
   }
   capability->remembered_count = kept;
+  aihc_remembered_recent_clear(capability);
 }
 
 /* The key of a weak object of the old list at the end of a cycle, or null
@@ -7516,6 +7529,7 @@ void aihc_heap_reset(AihcCapability *capability, size_t nursery_bytes) {
     each->remembered_count = 0;
     each->remembered_capacity = 0;
     each->remembered_repeatable = 0;
+    aihc_remembered_recent_clear(each);
     each->weak_young[0] = NULL;
     each->weak_young[1] = NULL;
     each->weak_queue_count = 0;
