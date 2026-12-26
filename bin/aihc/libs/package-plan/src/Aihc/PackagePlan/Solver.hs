@@ -139,6 +139,8 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isNothing)
 import Data.Monoid (Sum)
+import Data.Monoid.Null (MonoidNull)
+import Data.Monoid.Null qualified as MonoidNull
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
@@ -364,6 +366,10 @@ instance Semigroup Term where
 -- | The term that excludes nothing.
 instance Monoid Term where
   mempty = Negative Set.empty
+
+instance MonoidNull Term where
+  null (Positive _) = False
+  null (Negative versions) = Set.null versions
 
 negateTerm :: Term -> Term
 negateTerm (Positive versions) = Negative versions
