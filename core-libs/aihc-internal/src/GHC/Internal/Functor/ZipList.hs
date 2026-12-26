@@ -1,8 +1,8 @@
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 
--- | The 'ZipList' applicative functor. The module has the module name of GHC's @ghc-internal@, so a
--- later change can move it to @aihc-internal@.
+-- | The 'ZipList' applicative functor.
+-- The module has the module name of GHC's @ghc-internal@.
 module GHC.Internal.Functor.ZipList
   ( ZipList (..),
   )

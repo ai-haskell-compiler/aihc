@@ -146,7 +146,7 @@ groupWith key values = groupBy (\left right -> key left == key right) (sortWith 
 -- variable never yields between the read and the write, so a single-threaded
 -- run cannot observe the intermediate state.
 --
--- The type is GHC\'s: the pair the function gives is not visible in it, so
+-- The type is GHC's: the pair the function gives is not visible in it, so
 -- the coercion below is where the pair comes back.
 atomicModifyMutVar# :: MutVar# d a -> (a -> b) -> State# d -> (# State# d, c #)
 atomicModifyMutVar# reference modify state =

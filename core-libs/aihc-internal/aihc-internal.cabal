@@ -55,6 +55,7 @@ library
     GHC.Internal.Data.Data
     GHC.Internal.Data.Dynamic
     GHC.Internal.Data.Either
+    GHC.Internal.Data.Enum
     GHC.Internal.Data.Eq
     GHC.Internal.Data.Foldable
     GHC.Internal.Data.Function
@@ -160,6 +161,8 @@ library
     GHC.Internal.IO.Handle.FD
     GHC.Internal.IO.Handle.Internals
     GHC.Internal.IO.Handle.Lock
+    GHC.Internal.IO.Handle.Lock.Common
+    GHC.Internal.IO.Handle.Lock.Descriptor
     GHC.Internal.IO.Handle.Read
     GHC.Internal.IO.Handle.Text
     GHC.Internal.IO.Handle.Types
@@ -212,6 +215,7 @@ library
     GHC.Internal.Stack.CloneStack
     GHC.Internal.Stack.Types
     GHC.Internal.StaticPtr
+    GHC.Internal.StaticPtr.Internal
     GHC.Internal.Stats
     GHC.Internal.Storable
     GHC.Internal.System.Environment

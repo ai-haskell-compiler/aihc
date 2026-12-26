@@ -1,5 +1,7 @@
--- | Safe coercions between types that have the same representation.
-module Data.Coerce (Coercible, coerce) where
+-- | This module re-exports "GHC.Internal.Data.Coerce" of @aihc-internal@.
+module Data.Coerce
+  ( module GHC.Internal.Data.Coerce,
+  )
+where
 
-import GHC.Prim (coerce)
-import GHC.Types (Coercible)
+import GHC.Internal.Data.Coerce

@@ -1,6 +1,7 @@
+-- | This module re-exports "GHC.Internal.Foreign.ForeignPtr.Unsafe" of @aihc-internal@.
 module Foreign.ForeignPtr.Unsafe
-  ( unsafeForeignPtrToPtr,
+  ( module GHC.Internal.Foreign.ForeignPtr.Unsafe,
   )
 where
 
-import GHC.ForeignPtr (unsafeForeignPtrToPtr)
+import GHC.Internal.Foreign.ForeignPtr.Unsafe

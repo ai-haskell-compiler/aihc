@@ -1,5 +1,5 @@
 -- | The types that every implementation of "GHC.IO.Handle.Lock" shares.
-module GHC.IO.Handle.Lock.Common
+module GHC.Internal.IO.Handle.Lock.Common
   ( FileLockingNotSupported (..),
     LockMode (..),
   )

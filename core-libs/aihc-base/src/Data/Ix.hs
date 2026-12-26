@@ -1,7 +1,7 @@
--- | The 'Ix' class for index types.
+-- | This module re-exports "GHC.Internal.Data.Ix" of @aihc-internal@.
 module Data.Ix
-  ( Ix (range, index, inRange, rangeSize),
+  ( module GHC.Internal.Data.Ix,
   )
 where
 
-import GHC.Ix (Ix (inRange, index, range, rangeSize))
+import GHC.Internal.Data.Ix

@@ -1,6 +1,7 @@
+-- | This module re-exports "GHC.Internal.Maybe" of @aihc-internal@.
 module GHC.Maybe
-  ( Maybe (..),
+  ( module GHC.Internal.Maybe,
   )
 where
 
-import GHC.Internal.Base (Maybe (..))
+import GHC.Internal.Maybe

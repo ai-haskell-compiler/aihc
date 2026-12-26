@@ -1,10 +1,7 @@
--- | Device classes. The definitions live in "GHC.Internal.IO.Types".
+-- | This module re-exports "GHC.Internal.IO.Device" of @aihc-internal@.
 module GHC.IO.Device
-  ( RawIO (..),
-    IODevice (..),
-    IODeviceType (..),
-    SeekMode (..),
+  ( module GHC.Internal.IO.Device,
   )
 where
 
-import GHC.Internal.IO.Types (IODevice (..), IODeviceType (..), RawIO (..), SeekMode (..))
+import GHC.Internal.IO.Device
