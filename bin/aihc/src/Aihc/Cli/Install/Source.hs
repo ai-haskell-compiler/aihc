@@ -1131,9 +1131,9 @@ writeArtifact verbose exports package path source = do
   let name = sourceModuleName source
       scope = fromMaybe (error "missing resolve scope") (lookupModuleExport (ModuleKey package name) exports)
       (artifactBytes, scopeBytes) = encodeResolveArtifactParts (ResolveArtifact name scope)
-  BL.writeFile path artifactBytes
+  BS.writeFile path artifactBytes
   verbose ("Write resolve context: " <> T.unpack name)
-  pure (name, T.pack (stableHash [BL.toStrict scopeBytes]))
+  pure (name, T.pack (stableHash [scopeBytes]))
 
 -- | Read a type artifact and report its path if the bytes are not valid.
 readTypeArtifactFile :: FilePath -> IO TypeArtifact

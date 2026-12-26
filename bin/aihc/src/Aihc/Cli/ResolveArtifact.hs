@@ -1,18 +1,27 @@
+{-# LANGUAGE MagicHash #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE UnboxedTuples #-}
 
--- | The file that the store keeps of one module after name resolution.
+-- | The file @resolve.cbor@: what a module exports.
 --
--- The file has these parts:
+-- Most of the names of a module occur many times in its exports: as the key
+-- of a term, as the name of its entity, and in the list of a type. Almost
+-- all the entities also have the same package and module. Thus the file has
+-- each distinct text one time and each distinct origin one time, and all
+-- other items are numbers.
 --
--- 1. The magic bytes, with the version of the format.
--- 2. The size of the module name, with 32 bits, and the module name.
--- 3. A section with the exports. See "Aihc.Cli.InterfaceBytes" for its
---    layout. It has one table with one entry: the facts of each kind, in
---    the order of 'ExportTables'.
+-- The exports are one CBOR array with these items:
 --
--- The entities of a module have the same package name and the same module
--- name. The section has each distinct text one time, and the decoded facts
--- share it.
+-- 1. The distinct texts in ascending order, as one text string.
+-- 2. The length in bytes of each text.
+-- 3. The origins. Each origin has three numbers: the text of the package
+--    identity, the text of the module, and the namespace.
+-- 4. The tables of 'ExportTables', in the order of its fields. Each table is
+--    an array of numbers. The first number is the number of entries, and the
+--    entries are in the order of the keys.
+--
+-- The reader makes the full value at once. Each text is a slice of the bytes
+-- of the file.
 module Aihc.Cli.ResolveArtifact
   ( ResolveArtifact (..),
     decodeResolveArtifact,
@@ -21,16 +30,30 @@ module Aihc.Cli.ResolveArtifact
   )
 where
 
-import Aihc.Cli.InterfaceBytes
-import Aihc.Cli.TypeArtifact (sizeAt, sizeBytes)
+import Aihc.Cbor (cborArray, cborText)
+import Aihc.Fc.ByteBuffer (byteBufferBytes, newByteBuffer, putArray, putText, putWord)
 import Aihc.Parser.Syntax (FixityAssoc (..))
 import Aihc.Resolve (Entity (..), ExportTables (..), Exports, GlobalName (..), LocalId (..), OperatorFixity (..), PackageId (..), ResolutionNamespace (..), exportsFromTables, exportsTables)
+import Control.Monad (forM_)
+import Data.Array.Byte (ByteArray (..))
+import Data.Bits (shiftL, shiftR, xor, (.&.), (.|.))
 import Data.ByteString qualified as BS
+import Data.ByteString.Builder qualified as Builder
 import Data.ByteString.Lazy qualified as BL
+import Data.ByteString.Short qualified as SBS
+import Data.Map.Internal qualified as MapInternal
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Primitive.Array (Array, arrayFromListN, indexArray, sizeofArray)
+import Data.Set qualified as Set
 import Data.Text (Text)
-import Data.Text.Encoding qualified as TE
+import Data.Text qualified as T
+import Data.Text.Internal qualified as TI
+import Data.Text.Internal.Validate (isValidUtf8ByteArray)
+import Data.Text.Unsafe (lengthWord8)
+import Data.Word (Word64)
+import GHC.Exts (ByteArray#, Int (I#), Int#, Word (W#), indexWord8Array#, isTrue#, sizeofByteArray#, word8ToWord#, (+#), (<#), (>=#))
+import System.IO.Unsafe (unsafePerformIO)
 
 -- | What the store keeps of one module after name resolution: what the
 -- module exports, as the modules that import it see it.
@@ -40,150 +63,343 @@ data ResolveArtifact = ResolveArtifact
   }
   deriving (Eq)
 
--- | The first bytes of each file. The last character is the version of the
--- format. Change it when the layout changes.
-artifactMagic :: BS.ByteString
-artifactMagic = "aihcres1"
+-- * Write
 
-encodeResolveArtifact :: ResolveArtifact -> BL.ByteString
+encodeResolveArtifact :: ResolveArtifact -> BS.ByteString
 encodeResolveArtifact = fst . encodeResolveArtifactParts
 
 -- | The artifact bytes together with the bytes of the exports inside them,
 -- so that the writer can take the exports digest from bytes it encodes
 -- anyway.
-encodeResolveArtifactParts :: ResolveArtifact -> (BL.ByteString, BL.ByteString)
-encodeResolveArtifactParts artifact =
-  ( BL.fromChunks [artifactMagic, sizeBytes (BS.length name), name, exportsBytes],
-    BL.fromStrict exportsBytes
-  )
+encodeResolveArtifactParts :: ResolveArtifact -> (BS.ByteString, BS.ByteString)
+encodeResolveArtifactParts artifact = (header <> exports, exports)
   where
-    name = TE.encodeUtf8 (resolveArtifactModuleName artifact)
-    exportsBytes = encodeSection [[putExports (resolveArtifactExports artifact)]]
+    header = BL.toStrict (Builder.toLazyByteString (cborArray 3 <> cborText artifactKind <> cborText (resolveArtifactModuleName artifact)))
+    exports = encodeExports (exportsTables (resolveArtifactExports artifact))
 
--- | Decode an artifact with all its facts. The function finds a file of a
--- different format and an incomplete file.
+artifactKind :: Text
+artifactKind = "aihc-resolve"
+
+-- | The package identity, the module, and the namespace of an entity.
+type Origin = (Text, Text, Word64)
+
+-- | The bytes of the exports. The action writes only to its own buffer, thus
+-- the result depends only on the argument.
+encodeExports :: ExportTables -> BS.ByteString
+encodeExports tables = unsafePerformIO $ do
+  buffer <- newByteBuffer
+  let number = putWord buffer
+      signed value = number (signedNumber value)
+      array size = putArray buffer (fromIntegral size)
+      text value = number (Map.findWithDefault 0 value textNumbers)
+      -- The number of the items of all entries, then the entries.
+      table :: Int -> Map key value -> (key -> value -> IO ()) -> IO ()
+      table size entries entry = do
+        array (size + 1)
+        number (fromIntegral (Map.size entries))
+        Map.foldrWithKey (\key value rest -> entry key value *> rest) (pure ()) entries
+      named entries = table (3 * Map.size entries) entries $ \name entity -> do
+        let key = Map.findWithDefault 0 name textNumbers
+        number key
+        case entity of
+          -- Most of the entities have the name of the key.
+          EntityGlobal global | globalNameText global == name -> origin global *> number key
+          _ -> writeEntity entity
+      members entries = table (Map.foldl' (\size names -> size + 2 + length names) 0 entries) entries $ \name names -> do
+        text name
+        number (fromIntegral (length names))
+        mapM_ text names
+      fixities entries = table (3 * Map.size entries) entries $ \name (OperatorFixity association precedence) -> do
+        text name
+        number (fixityTag association)
+        signed precedence
+      origin global = number (2 + Map.findWithDefault 0 (entityOrigin global) origins)
+      writeEntity entity = case entity of
+        EntitySyntax -> number 0 *> number 0
+        EntityLocal (LocalId unique) -> number 1 *> signed unique
+        EntityGlobal global -> origin global *> text (globalNameText global)
+  array (12 :: Int)
+  putText buffer (T.concat texts)
+  array (length texts)
+  mapM_ (number . fromIntegral . lengthWord8) texts
+  array (3 * Map.size origins)
+  forM_ (Map.keys origins) $ \(package, modu, namespace) -> text package *> text modu *> number namespace
+  named (exportTableTerms tables)
+  named (exportTableTypes tables)
+  mapM_ members memberTables
+  fixities (exportTableFixities tables)
+  fixities (exportTableTypeFixities tables)
+  let classes = exportTableMethodClasses tables
+  table (4 * Map.size classes) classes $ \method resolvedClass -> writeEntity method *> writeEntity resolvedClass
+  byteBufferBytes buffer
+  where
+    memberTables = [exportTableConstructors tables, exportTableRecordFields tables, exportTableMethods tables, exportTableAssociatedTypes tables]
+    classEntities = concat [[method, resolvedClass] | (method, resolvedClass) <- Map.toList (exportTableMethodClasses tables)]
+    origins = numbered (foldl' addOrigin (foldl' addOrigin (foldl' addOrigin Set.empty (exportTableTerms tables)) (exportTableTypes tables)) classEntities)
+    addOrigin found entity = case entity of
+      EntityGlobal global -> addNew found (entityOrigin global)
+      _ -> found
+    textNumbers = numbered textSet
+    texts = Set.toAscList textSet
+    -- Most of the texts are keys of the terms and of the types.
+    textSet =
+      foldl' addNew keys $
+        [globalNameText global | entries <- [exportTableTerms tables, exportTableTypes tables], (name, EntityGlobal global) <- Map.toList entries, globalNameText global /= name]
+          <> [globalNameText global | EntityGlobal global <- classEntities]
+          <> concat [concat (Map.elems entries) | entries <- memberTables]
+          <> concat [[package, modu] | (package, modu, _) <- Map.keys origins]
+    keys =
+      Set.unions $
+        [Map.keysSet (exportTableTerms tables), Map.keysSet (exportTableTypes tables), Map.keysSet (exportTableFixities tables), Map.keysSet (exportTableTypeFixities tables)]
+          <> map Map.keysSet memberTables
+    -- Most of the values are in the set.
+    addNew :: (Ord value) => Set.Set value -> value -> Set.Set value
+    addNew found value
+      | Set.member value found = found
+      | otherwise = Set.insert value found
+{-# NOINLINE encodeExports #-}
+
+-- | The position of each member of a set.
+numbered :: Set.Set key -> Map key Word64
+numbered members = Map.fromDistinctAscList (zip (Set.toAscList members) [0 ..])
+
+entityOrigin :: GlobalName -> Origin
+entityOrigin global = (packageIdText (globalNamePackage global), globalNameModule global, namespaceTag (globalNameNamespace global))
+
+-- | A signed number. The least significant bit is the sign.
+signedNumber :: Int -> Word64
+signedNumber value = fromIntegral ((value `shiftL` 1) `xor` (value `shiftR` 63))
+
+namespaceTag :: ResolutionNamespace -> Word64
+namespaceTag namespace = case namespace of
+  ResolutionNamespaceTerm -> 0
+  ResolutionNamespaceType -> 1
+  ResolutionNamespaceModule -> 2
+
+fixityTag :: FixityAssoc -> Word64
+fixityTag association = case association of
+  Infix -> 0
+  InfixL -> 1
+  InfixR -> 2
+
+-- * Read
+
 decodeResolveArtifact :: BS.ByteString -> Either String ResolveArtifact
-decodeResolveArtifact bytes
-  | BS.take magicSize bytes /= artifactMagic = Left "the file does not have the format of this compiler"
-  | BS.length bytes < sectionStart + directorySize || sectionEnd section /= BS.length bytes = Left "the file is not complete"
-  | otherwise =
-      case TE.decodeUtf8' (BS.take nameSize (BS.drop nameStart bytes)) of
-        Left _ -> Left "the module name is not valid"
-        Right name ->
-          let !exports = readEntry section 0 (getExports (sectionTexts section)) 0
-           in Right ResolveArtifact {resolveArtifactModuleName = name, resolveArtifactExports = exports}
-  where
-    magicSize = BS.length artifactMagic
-    nameStart = magicSize + 4
-    nameSize = sizeAt bytes magicSize
-    sectionStart = nameStart + nameSize
-    section = openSection 1 (sectionBytes bytes) sectionStart
-    -- The number of entries, the number of texts, and the offsets of the
-    -- entry and of the end.
-    directorySize = 16
+decodeResolveArtifact bytes =
+  case SBS.toShort bytes of
+    SBS.ShortByteString (ByteArray array) -> case getArtifact of
+      Reader reader -> case reader array 0# of
+        (# position, artifact #)
+          | isTrue# (position <# 0#) -> Left "invalid resolve artifact"
+          | I# position /= BS.length bytes -> Left "invalid trailing data"
+          | otherwise -> Right artifact
 
-putExports :: Exports -> Put
-putExports exports =
-  putTable putEntity (tableTerms tables)
-    <> putTable putEntity (tableTypes tables)
-    <> putTable putTexts (tableConstructors tables)
-    <> putTable putTexts (tableRecordFields tables)
-    <> putTable putTexts (tableMethods tables)
-    <> putTable putTexts (tableAssociatedTypes tables)
-    <> putTable putFixity (tableFixities tables)
-    <> putTable putFixity (tableTypeFixities tables)
-    <> putList (\(method, resolvedClass) -> putEntity method <> putEntity resolvedClass) (Map.toAscList (tableMethodClasses tables))
-  where
-    tables = exportsTables exports
-    putTexts = putList putText
-    putTable :: (value -> Put) -> Map Text value -> Put
-    putTable put table = putList (\(name, value) -> putText name <> put value) (Map.toAscList table)
+getArtifact :: Reader ResolveArtifact
+getArtifact = do
+  getHeader 4 3
+  kind <- getText
+  require (kind == artifactKind)
+  name <- getText
+  ResolveArtifact name <$> getExports
 
--- | The reader of 'putExports'. The function gives the text of a number.
--- The writer puts the entries in the order of the keys.
-getExports :: (Int -> Text) -> Reader Exports
-getExports textOf = do
-  terms <- getTable (getEntity name)
-  types <- getTable (getEntity name)
-  constructors <- getTable names
-  recordFields <- getTable names
-  methods <- getTable names
-  associatedTypes <- getTable names
-  fixities <- getTable getFixity
-  typeFixities <- getTable getFixity
-  methodClasses <- Map.fromDistinctAscList <$> getList (pair (getEntity name) (getEntity name))
-  pure $
-    exportsFromTables
-      ExportTables
-        { tableTerms = terms,
-          tableTypes = types,
-          tableConstructors = constructors,
-          tableRecordFields = recordFields,
-          tableMethods = methods,
-          tableAssociatedTypes = associatedTypes,
-          tableFixities = fixities,
-          tableTypeFixities = typeFixities,
-          tableMethodClasses = methodClasses
-        }
-  where
-    name = textOf <$> getWord
-    names = getList name
-    getTable :: Reader value -> Reader (Map Text value)
-    getTable value = Map.fromDistinctAscList <$> getList (pair name value)
-    pair :: Reader left -> Reader right -> Reader (left, right)
-    pair getLeft getRight = do
-      !left <- getLeft
-      !right <- getRight
-      pure (left, right)
+getExports :: Reader Exports
+getExports = do
+  getHeader 4 12
+  blob <- getText
+  textCount <- getItem 4
+  texts <- arrayFromListN textCount <$> getTexts blob 0 textCount
+  originSize <- getItem 4
+  require (originSize `rem` 3 == 0)
+  let originCount = originSize `quot` 3
+      text = arrayEntry texts
+  origins <- arrayFromListN originCount <$> getMany originCount (getOrigin text)
+  let entity = getEntity text origins
+      named = getTable $ do
+        name <- text
+        Pair name <$> entity
+      members = getTable $ do
+        name <- text
+        count <- getNumber
+        Pair name <$> getMany count text
+      fixities = getTable $ do
+        name <- text
+        association <- getFixityAssoc
+        Pair name . OperatorFixity association <$> getSigned
+  terms <- named
+  types <- named
+  constructors <- members
+  recordFields <- members
+  methods <- members
+  associatedTypes <- members
+  termFixities <- fixities
+  typeFixities <- fixities
+  methodClasses <- getTable (Pair <$> entity <*> entity)
+  pure (exportsFromTables (ExportTables terms types constructors recordFields methods associatedTypes termFixities typeFixities methodClasses))
 
--- | A global entity has the tag of its namespace.
-putEntity :: Entity -> Put
-putEntity entity =
-  case entity of
-    EntityGlobal (GlobalName name (PackageId package) home namespace) ->
-      putWord (namespaceTag namespace) <> putText name <> putText package <> putText home
-    EntityLocal (LocalId unique) -> putWord 3 <> putInt unique
-    EntitySyntax -> putWord 4
+-- | The texts, as slices of the text that holds all of them.
+getTexts :: Text -> Int -> Int -> Reader [Text]
+getTexts blob@(TI.Text array start size) = go
   where
-    namespaceTag namespace =
-      case namespace of
-        ResolutionNamespaceTerm -> 0
-        ResolutionNamespaceType -> 1
-        ResolutionNamespaceModule -> 2
+    go offset remaining
+      | remaining <= 0 = [] <$ require (offset == size)
+      | otherwise = do
+          length' <- getNumber
+          require (length' <= size - offset && characterStart blob offset)
+          let text = TI.text array (start + offset) length'
+          rest <- go (offset + length') (remaining - 1)
+          pure (text : rest)
 
-getEntity :: Reader Text -> Reader Entity
-getEntity getName = do
-  tag <- getWord
+-- | Whether a character of the text starts at the offset, or the text ends
+-- there.
+characterStart :: Text -> Int -> Bool
+characterStart (TI.Text (ByteArray array) (I# start) size) offset@(I# distance) =
+  offset == size || W# (word8ToWord# (indexWord8Array# array (start +# distance))) .&. 0xC0 /= 0x80
+
+-- | The package identity, the module, and the namespace of an entity.
+data EntityOrigin = EntityOrigin !PackageId !Text !ResolutionNamespace
+
+getOrigin :: Reader Text -> Reader EntityOrigin
+getOrigin text = do
+  package <- text
+  modu <- text
+  tag <- getNumber
   case tag of
-    0 -> global ResolutionNamespaceTerm
-    1 -> global ResolutionNamespaceType
-    2 -> global ResolutionNamespaceModule
-    3 -> EntityLocal . LocalId <$> getInt
-    4 -> pure EntitySyntax
-    _ -> corrupt "an entity has an unknown tag"
-  where
-    global namespace = do
-      name <- getName
-      package <- getName
-      home <- getName
-      pure $! EntityGlobal (GlobalName name (PackageId package) home namespace)
+    0 -> pure (EntityOrigin (PackageId package) modu ResolutionNamespaceTerm)
+    1 -> pure (EntityOrigin (PackageId package) modu ResolutionNamespaceType)
+    2 -> pure (EntityOrigin (PackageId package) modu ResolutionNamespaceModule)
+    _ -> invalid
 
-putFixity :: OperatorFixity -> Put
-putFixity (OperatorFixity association precedence) =
-  putWord (associationTag association) <> putInt precedence
-  where
-    associationTag tag =
-      case tag of
-        Infix -> 0
-        InfixL -> 1
-        InfixR -> 2
+getEntity :: Reader Text -> Array EntityOrigin -> Reader Entity
+getEntity text origins = do
+  tag <- getNumber
+  case tag of
+    0 -> EntitySyntax <$ getNumber
+    1 -> EntityLocal . LocalId <$> getSigned
+    _
+      | tag - 2 < sizeofArray origins -> do
+          name <- text
+          case indexArray origins (tag - 2) of
+            EntityOrigin package modu namespace -> pure (EntityGlobal (GlobalName name package modu namespace))
+      | otherwise -> invalid
 
-getFixity :: Reader OperatorFixity
-getFixity = do
-  tag <- getWord
-  association <- case tag of
+getFixityAssoc :: Reader FixityAssoc
+getFixityAssoc = do
+  tag <- getNumber
+  case tag of
     0 -> pure Infix
     1 -> pure InfixL
     2 -> pure InfixR
-    _ -> corrupt "a fixity has an unknown tag"
-  OperatorFixity association <$> getInt
+    _ -> invalid
+
+data Pair key value = Pair !key !value
+
+-- | A table as a map. The writer puts the entries in the order of the keys,
+-- and the number of the entries is known. Thus the reader makes the nodes of
+-- a balanced map directly, without a comparison of keys.
+getTable :: Reader (Pair key value) -> Reader (Map key value)
+getTable entry = do
+  _ <- getItem 4
+  count <- getNumber
+  go count
+  where
+    go count
+      | count <= 0 = pure MapInternal.Tip
+      | otherwise = do
+          let left = (count - 1) `quot` 2
+          smaller <- go left
+          Pair key value <- entry
+          larger <- go (count - 1 - left)
+          pure (MapInternal.Bin count key value smaller larger)
+
+-- | The entry of a table that a number refers to.
+arrayEntry :: Array value -> Reader value
+arrayEntry entries = do
+  number <- getNumber
+  if number < sizeofArray entries then pure (indexArray entries number) else invalid
+
+-- | A reader of the bytes of a file. It gives the position after the item,
+-- and the item in weak head normal form. After bytes that are not valid, the
+-- position is negative and nothing uses the item.
+newtype Reader value = Reader (ByteArray# -> Int# -> (# Int#, value #))
+
+instance Functor Reader where
+  fmap f reader = reader >>= \value -> pure (f value)
+  {-# INLINE fmap #-}
+
+instance Applicative Reader where
+  pure value = Reader (\_ position -> let !result = value in (# position, result #))
+  {-# INLINE pure #-}
+  readFunction <*> readArgument = readFunction >>= \function -> readArgument >>= \argument -> pure (function argument)
+  {-# INLINE (<*>) #-}
+
+instance Monad Reader where
+  Reader reader >>= continue = Reader $ \array position -> case reader array position of
+    (# next, value #)
+      | isTrue# (next <# 0#) -> (# next, noValue #)
+      | otherwise -> case continue value of
+          Reader rest -> rest array next
+  {-# INLINE (>>=) #-}
+
+noValue :: value
+noValue = error "invalid resolve artifact"
+{-# NOINLINE noValue #-}
+
+invalid :: Reader value
+invalid = Reader (\_ _ -> (# -1#, noValue #))
+
+require :: Bool -> Reader ()
+require condition = if condition then pure () else invalid
+{-# INLINE require #-}
+
+getMany :: Int -> Reader value -> Reader [value]
+getMany count reader
+  | count <= 0 = pure []
+  | otherwise = do
+      value <- reader
+      rest <- getMany (count - 1) reader
+      pure (value : rest)
+
+-- | The first item of a CBOR value with the given major type.
+getItem :: Int -> Reader Int
+getItem major = Reader (readItem major)
+{-# INLINE getItem #-}
+
+readItem :: Int -> ByteArray# -> Int# -> (# Int#, Int #)
+readItem major array position
+  | isTrue# (position >=# size) || initial `shiftR` 5 /= major = (# -1#, 0 #)
+  | info < 24 = (# position +# 1#, info #)
+  | info == 24 = more 1# 0 (position +# 1#)
+  | info == 25 = more 2# 0 (position +# 1#)
+  | info == 26 = more 4# 0 (position +# 1#)
+  | info == 27 = more 8# 0 (position +# 1#)
+  | otherwise = (# -1#, 0 #)
+  where
+    size = sizeofByteArray# array
+    byteAt offset = fromIntegral (W# (word8ToWord# (indexWord8Array# array offset))) :: Int
+    initial = byteAt position
+    info = initial .&. 31
+    more count total offset
+      | isTrue# (count <# 1#) = if total < 0 then (# -1#, 0 #) else (# offset, total #)
+      | isTrue# (offset >=# size) = (# -1#, 0 #)
+      | otherwise = let !next = (total `shiftL` 8) .|. byteAt offset in more (count +# -1#) next (offset +# 1#)
+
+getHeader :: Int -> Int -> Reader ()
+getHeader major expected = getItem major >>= \found -> require (found == expected)
+
+getNumber :: Reader Int
+getNumber = getItem 0
+{-# INLINE getNumber #-}
+
+getSigned :: Reader Int
+getSigned = (\value -> (value `shiftR` 1) `xor` negate (value .&. 1)) <$> getNumber
+
+-- | A text string, as a slice of the bytes.
+getText :: Reader Text
+getText = do
+  length' <- getItem 3
+  Reader $ \array position ->
+    let !(I# size) = length'
+        !end = position +# size
+     in if length' <= I# (sizeofByteArray# array) - I# position && isValidUtf8ByteArray (ByteArray array) (I# position) length'
+          then (# end, TI.text (ByteArray array) (I# position) length' #)
+          else (# -1#, noValue #)

@@ -54,6 +54,7 @@ module Aihc.Fc
     shrinkPolicy,
     quickPolicy,
     growPolicy,
+    largeGrowPolicy,
     InlineReport (..),
     SimplifyReport (..),
     Pass (..),
@@ -101,7 +102,7 @@ import Aihc.Fc.Binary (decodeProgram, encodeProgram, encodeProgramWithoutLocatio
 import Aihc.Fc.Canonical (canonicalForeignCalls)
 import Aihc.Fc.Demand (DemandReport (..), DemandRewrites (..), demandProgram)
 import Aihc.Fc.Desugar (DesugarConfig (..), DesugarFacts (..), FactIndex, FcDesugarResult (..), RuntimeErrorFunctions (..), allPublicDesugarConfig, desugarModuleFc, desugarModuleFcWith, factIndex, moduleDesugarConfig, resolvedModuleOrigin, withBuiltinRuntimeErrors, withIgnoredAsserts)
-import Aihc.Fc.Inline (InlineConfig (..), InlinePolicy (..), InlineReport (..), growPolicy, inlineProgram, quickPolicy, shrinkPolicy)
+import Aihc.Fc.Inline (InlineConfig (..), InlinePolicy (..), InlineReport (..), growPolicy, inlineProgram, largeGrowPolicy, quickPolicy, shrinkPolicy)
 import Aihc.Fc.Interface (Grafted (..), InterfaceIndex, InterfacePart (..), InterfaceReach (..), InterfaceSearch, extendInterfaceSearch, interfaceFactNames, interfaceParts, interfaceReach, restrictInterface, startInterfaceSearch, InterfacePolicy (..), defaultInterfacePolicy, exposeInterfaceHelpers, graftIndexed, graftMore, interfaceIndex, moduleInterface, stripInterfaces)
 import Aihc.Fc.Lint (LintError (..), ModuleLoader, lintProgram, loadScopeClosure, storeModuleLoader)
 import Aihc.Fc.Merge (mergePrograms)

@@ -46,7 +46,7 @@ import Aihc.Cli.Install
     writeArtifact,
     writeTypeArtifact,
   )
-import Aihc.Cli.ModuleProvider (ModuleFacts, interfaceModuleFacts, ModuleProvider, PackageLocator, storePackage, ResolvedModuleFacts (..), TypedModuleFacts (..), moduleNameDirectory, newModuleProvider, newProviderCache, providerModuleOrigin, providerPackagesOf, ReachedModules (..), reachModules, reachOrigin, unitModuleReaches)
+import Aihc.Cli.ModuleProvider (ModuleFacts, interfaceModuleFacts, ModuleProvider, PackageLocator, PackageSource, storePackage, ResolvedModuleFacts (..), TypedModuleFacts (..), moduleNameDirectory, newModuleProvider, newProviderCache, providerModuleOrigin, providerPackagesOf, ReachedModules (..), reachModules, reachOrigin, unitModuleReaches)
 import Aihc.Cli.PackageTypes (writePackageTypes)
 import Aihc.Cli.StageReport (stageClockNSec)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), encodeTypeArtifactParts)
@@ -87,6 +87,8 @@ import System.IO (Handle, IOMode (AppendMode), hFlush, hSetEncoding, utf8, withF
 data Finished = Finished
   { finishedPackage :: !CorpusPackage,
     finishedDirectory :: !FilePath,
+    -- | The same directory as a source of interfaces.
+    finishedSource :: !PackageSource,
     -- | The modules whose interfaces are on the disk.
     finishedModules :: !(Set Text)
   }
@@ -153,7 +155,7 @@ measureCorpus phase paths selection = do
       let summary = package {corpusModules = []}
       -- The names must not keep the interfaces of the package.
       evaluate (rnf done)
-      pure $! Map.insert (corpusName package) (Finished summary directory done) finished
+      pure $! Map.insert (corpusName package) (Finished summary directory (storePackage directory) done) finished
 
 readEvents :: FilePath -> IO [Event]
 readEvents path = do
@@ -265,12 +267,12 @@ packageProvider corpus resolvePackage directory finished dependencies = do
   cache <- newProviderCache
   let primitive = primitiveOf resolvePackage dependencies
       locator :: PackageLocator
-      locator = Map.fromList [(PackageId (corpusIdentity (finishedPackage found)), storePackage (finishedDirectory found)) | found <- Map.elems finished]
+      locator = Map.fromList [(PackageId (corpusIdentity (finishedPackage found)), finishedSource found) | found <- Map.elems finished]
       source found names =
         ( Package (corpusName (finishedPackage found)) (PackageId (corpusIdentity (finishedPackage found))),
           filter (finishedHas finished found) names,
           corpusReexports (finishedPackage found),
-          storePackage (finishedDirectory found)
+          finishedSource found
         )
       quoteLibrary = [source found quoteLibraryModules | corpusQuoteLibraryBelow corpus, any corpusModuleQuotes (corpusModules corpus), Just found <- [Map.lookup "aihc-internal" finished]]
       external = Map.filter (originalHas finished) (externalReexports corpus)

@@ -1,5 +1,6 @@
 module Main (main) where
 
+import Aihc.Cli qualified as Cli
 import Aihc.Cli.Lto (demoteToEntry, entryName, readPrograms)
 import Aihc.Cli.OptimizationPlan (OptimizationPlan (..), optimizationPlan)
 import Aihc.Cli.PlayBundle (BundleStats (..), LoadedBundle (..), loadBundle)
@@ -10,6 +11,7 @@ import Aihc.Dev.Fuzz qualified as Fuzz
 import Aihc.Dev.Fuzz.CLI qualified as FuzzCLI
 import Aihc.Dev.PipelineExamples (PipelineExamplesOptions (..), runPipelineExamples)
 import Aihc.Dev.Remarks qualified as Remarks
+import Aihc.Dev.Stackage.Prepare (compilerCommand)
 import Aihc.Dev.Stackage (StackageAction (..), StackageOptions (..), runStackage, runStackageWorker)
 import Aihc.Dev.Stackage.Corpus (Phase (..), parsePhase)
 import Aihc.Dev.Ticky qualified as Ticky
@@ -28,13 +30,17 @@ import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import GHC.Clock (getMonotonicTime)
 import Options.Applicative
+import System.Environment (getArgs, withArgs)
 import System.Exit (exitFailure)
 import System.IO (stderr)
 
 main :: IO ()
 main = do
-  cmd <- execParser opts
-  runCommand cmd
+  arguments <- getArgs
+  case arguments of
+    -- The arguments after this command are the arguments of aihc.
+    command' : compilerArguments | command' == compilerCommand -> withArgs compilerArguments Cli.main
+    _ -> execParser opts >>= runCommand
   where
     opts =
       info
@@ -166,7 +172,6 @@ stackageParser =
         <*> option auto (long "unit-timeout" <> metavar "SECONDS" <> value 60 <> showDefault <> help "Stop a module group after SECONDS, and store it as a failure")
         <*> switch (long "retry-failures" <> help "Try the stored failures again: the failures of the phase, or the modules and the packages that 'prepare' could not make")
         <*> preparing True (not <$> switch (long "no-flatten" <> help "Do not expand splices, and do not use the splices that an earlier preparation expanded"))
-        <*> preparing "aihc" (strOption (long "aihc" <> metavar "FILE" <> value "aihc" <> showDefault <> help "The compiler that expands the splices"))
         <*> preparing 1800 (option auto (long "flatten-timeout" <> metavar "SECONDS" <> value 1800 <> showDefault <> help "The most time to flatten one package"))
         <*> preparing Nothing (optional (option auto (long "flatten-jobs" <> metavar "N" <> help "The number of packages to flatten at once. Each one can use 8 GB of memory (default: one half of the cores)")))
         <*> many (T.pack <$> strOption (long "package" <> metavar "NAME" <> help "Use only the package NAME and the packages below it. Use the option again to add a package"))

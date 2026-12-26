@@ -13,6 +13,7 @@ module Aihc.Fc.ByteBuffer
     putInteger,
     putBytes,
     putText,
+    putArray,
 
     -- * Items without a CBOR form
     putRaw,
@@ -122,6 +123,10 @@ putText :: ByteBuffer -> Text -> IO ()
 putText buffer text = putMajor buffer 3 (fromIntegral (BS.length bytes)) *> putRaw buffer bytes
   where
     bytes = TE.encodeUtf8 text
+
+-- | Write the start of an array with the given number of items.
+putArray :: ByteBuffer -> Word64 -> IO ()
+putArray buffer = putMajor buffer 4
 
 -- | Write the bytes alone, without their number.
 putRaw :: ByteBuffer -> BS.ByteString -> IO ()

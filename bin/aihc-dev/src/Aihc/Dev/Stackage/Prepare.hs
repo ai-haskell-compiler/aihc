@@ -15,11 +15,16 @@ module Aihc.Dev.Stackage.Prepare
   ( PrepareOptions (..),
     prepareCorpus,
     hasFlatText,
+    flattenedBefore,
+    flattenFailedPath,
+    failureRecord,
+    compilerCommand,
     applyHiddenNames,
   )
 where
 
 import Aihc.Cabal qualified as Cabal
+import Aihc.Cli.ArtifactCache (compilerBuildIdentity)
 import Aihc.Cli.Hackage (defaultHackageSource)
 import Aihc.Cli.Install
   ( InstallResult (..),
@@ -80,7 +85,7 @@ import Control.Monad (filterM, forM, forM_, unless, void, when)
 import Data.ByteString qualified as BS
 import Data.Char (isAlpha, isUpper)
 import Data.Either (lefts, rights)
-import Data.List (isInfixOf, nub, partition, sortOn)
+import Data.List (nub, partition, sortOn)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -93,23 +98,19 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import GHC.Clock (getMonotonicTime)
 import GHC.Conc (getNumCapabilities, threadDelay)
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeDirectoryRecursive, removeFile, renameDirectory)
-import System.Environment (setEnv)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, makeAbsolute, removeDirectoryRecursive, removeFile, renameDirectory)
+import System.Environment (getExecutablePath, setEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (dropExtension, replaceExtension, splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO (IOMode (WriteMode), hFlush, stdout, withFile)
 import System.Posix.Signals (sigKILL, signalProcessGroup)
-import System.Process (CreateProcess (..), StdStream (..), createProcess, getPid, getProcessExitCode, proc, readProcessWithExitCode, waitForProcess)
+import System.Process (CreateProcess (..), StdStream (..), createProcess, getPid, getProcessExitCode, proc, waitForProcess)
 
 data PrepareOptions = PrepareOptions
   { prepareTarget :: !NativeTarget,
     -- | Expand the splices with @aihc flatten@. With 'False', the corpus also
     -- does not use the flat text of an earlier preparation.
     prepareFlatten :: !Bool,
-    -- | The aihc that runs @aihc flatten@.
-    -- | The name of a program, or an absolute path. The program does not
-    -- run in the current directory.
-    prepareCompiler :: !FilePath,
     -- | The most time to flatten one package, in seconds.
     prepareFlattenSeconds :: !Int,
     -- | The number of packages to flatten at once.
@@ -145,7 +146,11 @@ prepareCorpus options paths snapshot = do
   storeRoot <- defaultStoreRoot
   config <- newModuleCompileConfig (prepareTarget options) (storeRoot </> nativeTargetStoreDirectory (prepareTarget options)) False O0
   hackage <- defaultHackageSource False (const (pure ())) >>= maybe (ioError (userError "This build of aihc has no Hackage support")) pure
-  patches <- Just <$> packagePatchesPath
+  patchesPath <- packagePatchesPath >>= makeAbsolute
+  -- The flatten step runs in a different directory, and it must use the
+  -- same core libraries: the path is ROOT/core-libs/aihc-data/patches.
+  setEnv "AIHC_CORE_LIBS_ROOT" (takeDirectory (takeDirectory (takeDirectory patchesPath)))
+  let patches = Just patchesPath
   let releases =
         [ (canonicalPackageName name, name, version)
         | (nameText, versionText) <- Map.toList (snapshotPackages snapshot),
@@ -297,10 +302,10 @@ prepareCorpus options paths snapshot = do
         -- packages with the most modules above them come first.
         modulesAbove name = sum [length (corpusModules above) | (plan, above) <- zip planned prepared, name `Set.member` Map.findWithDefault Set.empty (plannedPackageName plan) closures]
         pending = sortOn (Down . modulesAbove . plannedPackageName . fst) [(plan, package) | (plan, package) <- zip planned prepared, any corpusModuleSplices (corpusModules package), plannedPackageName plan `Set.notMember` coreNames]
-    -- An older compiler does not have this option.
-    (_, help, _) <- readProcessWithExitCode (prepareCompiler options) ["flatten", "--help"] ""
-    let hidden = "--allow-hidden-names" `isInfixOf` help
-    unless hidden $ progress "  The compiler has no option --allow-hidden-names. The packages whose splices use a hidden name are not flat."
+    compiler <- compilerBuildIdentity
+    -- A new build can replace the executable while this step runs, and the
+    -- path of a running program that has no file is not correct.
+    executable <- getExecutablePath
     progress ("Flatten " <> show (length pending) <> " packages with splices")
     complete <- newTVarIO (0 :: Int)
     let needs plan = Set.map identityOf (Map.findWithDefault Set.empty (plannedPackageName plan) closures)
@@ -313,12 +318,12 @@ prepareCorpus options paths snapshot = do
     -- part in the queue, and it does not tell what the store has.
     work <- fmap concat . forM pending $ \(plan, package) -> do
       let digest = either (const Nothing) patchesOf (sources Map.! plannedPackageName plan)
-      earlier <- flattenedBefore options paths (corpusIdentity package) digest
+      earlier <- flattenedBefore options paths compiler (corpusIdentity package) digest
       case earlier of
         Just written -> [] <$ report package written
         Nothing -> pure [(needs plan, (plan, package, digest))]
     runBuilds (prepareFlattenJobs options) work $ \stored (plan, package, digest) -> do
-      written <- flattenPackage options hidden paths stored (constraintsFor (plannedPackageName plan)) (corpusIdentity package) digest
+      written <- flattenPackage options executable compiler paths stored (constraintsFor (plannedPackageName plan)) (corpusIdentity package) digest
       when written (stored (needs plan))
       report package written
     -- A flat package changes its own text. Its hidden names change the text
@@ -629,12 +634,14 @@ moduleNameOfFile path =
 
 -- | The result of an earlier preparation for a package with the same
 -- patches: whether the flat package is there. The result is nothing if the
--- preparation must flatten the package now.
-flattenedBefore :: PrepareOptions -> StatePaths -> Text -> Maybe String -> IO (Maybe Bool)
-flattenedBefore options paths package patches = do
+-- preparation must flatten the package now. A failure counts only for the
+-- compiler with the same identity, because a change of the compiler can
+-- correct it.
+flattenedBefore :: PrepareOptions -> StatePaths -> String -> Text -> Maybe String -> IO (Maybe Bool)
+flattenedBefore options paths compiler package patches = do
   done <- hasFlatText options paths package patches
   failed <- doesFileExist failedPath
-  failedBefore <- if failed then (patchRecord patches `elem`) . T.lines <$> readText failedPath else pure False
+  failedBefore <- if failed then (== failureRecord compiler patches) . T.unlines . drop 1 . T.lines <$> readText failedPath else pure False
   pure $
     if
       | done -> Just True
@@ -647,12 +654,24 @@ flattenedBefore options paths package patches = do
 flattenFailedPath :: StatePaths -> Text -> FilePath
 flattenFailedPath paths package = stateFlat paths </> "logs" </> takeFileName (T.unpack package) <> ".failed"
 
--- | Run @aihc flatten@ for a package. The compiler can write the names
--- that no module exports when the flag is true. The result is whether the flat
--- package is there. Calls for different packages can run at once. The given
+-- | The compiler and the patches of a failure. In the file, they follow the
+-- line with the kind of the failure.
+failureRecord :: String -> Maybe String -> Text
+failureRecord compiler patches = T.unlines ["compiler " <> T.pack compiler, patchRecord patches]
+
+-- | The internal command of @aihc-dev@ that is @aihc@. The flatten step
+-- runs its own executable with this command. Thus the compiler is always
+-- the compiler of the checkout, and never an @aihc@ of the machine.
+compilerCommand :: String
+compilerCommand = "stackage-compiler"
+
+-- | Run @aihc flatten@ for a package. The arguments after the options are
+-- the executable with the 'compilerCommand' and the identity of its
+-- compiler.
+-- The result is whether the flat package is there. Calls for different packages can run at once. The given
 -- action gets the packages that are in the store, also when the compiler fails.
-flattenPackage :: PrepareOptions -> Bool -> StatePaths -> (Set Text -> IO ()) -> [String] -> Text -> Maybe String -> IO Bool
-flattenPackage options hidden paths stored constraints package patches = do
+flattenPackage :: PrepareOptions -> FilePath -> String -> StatePaths -> (Set Text -> IO ()) -> [String] -> Text -> Maybe String -> IO Bool
+flattenPackage options executable compiler paths stored constraints package patches = do
   createDirectoryIfMissing True (takeDirectory logPath)
   createDirectoryIfMissing True (takeDirectory partialOutput)
   failed <- doesFileExist failedPath
@@ -665,7 +684,7 @@ flattenPackage options hidden paths stored constraints package patches = do
     -- Some packages use all the memory. The limit protects the machine.
     (_, _, _, process) <-
       createProcess
-        (proc (prepareCompiler options) (["flatten", "-w", "-O0", "--ignore-project", "--unsafe-allow-known-bad-libraries", "-o", partialOutput] <> ["--allow-hidden-names" | hidden] <> [identity, "--target", renderNativeTarget (prepareTarget options)] <> concat [["--constraint", constraint] | constraint <- constraints] <> ["+RTS", "-M8G", "-RTS"]))
+        (proc executable ([compilerCommand, "flatten", "--allow-hidden-names", "-w", "-O0", "--ignore-project", "--unsafe-allow-known-bad-libraries", "-o", partialOutput, identity, "--target", renderNativeTarget (prepareTarget options)] <> concat [["--constraint", constraint] | constraint <- constraints] <> ["+RTS", "-T", "-M8G", "-RTS"]))
           { -- This directory has no directory with the name of a package.
             cwd = Just (takeDirectory logPath),
             std_in = NoStream,
@@ -705,7 +724,7 @@ flattenPackage options hidden paths stored constraints package patches = do
       old <- doesDirectoryExist output
       when old (removeDirectoryRecursive output)
       True <$ renameDirectory partialOutput output
-    else False <$ writeText failedPath ((if isJust code then "failed\n" else "timeout\n") <> patchRecord patches <> "\n")
+    else False <$ writeText failedPath ((if isJust code then "failed\n" else "timeout\n") <> failureRecord compiler patches)
   where
     identity = T.unpack package
     output = stateFlat paths </> identity

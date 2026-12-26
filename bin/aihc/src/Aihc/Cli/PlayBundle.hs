@@ -80,7 +80,7 @@ data BundleStats = BundleStats
   deriving (Show)
 
 bundleMagic :: Text
-bundleMagic = "aihc-play-bundle-5"
+bundleMagic = "aihc-play-bundle-6"
 
 -- | Write a bundle: the primitive package identity, the modules, and the
 -- type interfaces of the modules.
