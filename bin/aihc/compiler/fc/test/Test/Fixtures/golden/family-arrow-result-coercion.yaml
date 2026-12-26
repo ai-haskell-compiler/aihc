@@ -44,7 +44,7 @@ expected: |-
     2.sLiftedRep = cBoxedRep cLifted;
     2.sType = tTYPE sLiftedRep
 
-  pub type 1.tV (a : sType) :: sType → sType @N {}
+  pub type family 1.tV (a : sType) :: sType → sType @N {}
 
   pub type 1.tM (n : sType) (a : sType) :: sType {
     pub 1.cM :: ∀(n : sType) (a : sType). a → tM n a
@@ -61,7 +61,7 @@ expected: |-
     constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
     3.tTYPE :: ∀(rep : tRuntimeRep). sType;
     3.sType :: sType;
-    1.tV :: sType → sType → sType;
+    family [1] 1.tV :: sType → sType → sType;
     constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
     3.cBoxedRep :: tLevity → tRuntimeRep;
     3.cLifted :: tLevity;

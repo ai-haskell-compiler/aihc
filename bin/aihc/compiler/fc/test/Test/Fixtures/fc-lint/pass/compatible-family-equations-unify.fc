@@ -17,8 +17,8 @@ import synonyms
   2.sLiftedRep = 2.cBoxedRep 2.cLifted;
   2.sType = 2.tTYPE 2.sLiftedRep
 
-pub type 1.tAnd (a : 2.tBool) (b : 2.tBool) :: 2.tBool {}
-pub type 1.tG (a : 2.tBool) :: 2.tBool {}
+pub type family 1.tAnd (a : 2.tBool) (b : 2.tBool) :: 2.tBool {}
+pub type family 1.tG (a : 2.tBool) :: 2.tBool {}
 pub type 1.tProxy (a : 2.tBool) :: 2.sType {}
 
 axiom 1.$ax$And$0 (a : 2.tBool) : 1.tAnd a 2.cFalse ~N 2.cFalse

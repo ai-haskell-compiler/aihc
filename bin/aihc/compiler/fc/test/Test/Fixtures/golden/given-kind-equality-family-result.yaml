@@ -50,11 +50,11 @@ expected: |-
     pub 1.cP :: ∀(j : sType) (k : sType) (a : k). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (j ~ k) (tP k j a)
   }
 
-  pub type 1.tId (a : sType) :: sType @N {}
+  pub type family 1.tId (a : sType) :: sType @N {}
 
   axiom 1.$ax$Id$18 (a : sType) : tId a ~N a
 
-  pub type 1.tFst (k1 : sType) (k2 : sType) (p : tTuple2 k1 k2) :: k1 @N @N @N {}
+  pub type family 1.tFst (k1 : sType) (k2 : sType) (p : tTuple2 k1 k2) :: k1 @N @N @N {}
 
   axiom 1.$ax$Fst$17 (k0 : sType) (k1 : sType) (a : k0) (b : k1) : tFst k0 k1 (c(,) k0 k1 a b) ~N a
 

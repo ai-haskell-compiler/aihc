@@ -54,7 +54,7 @@ expected: |-
 
   axiom 1.$ax$K1 (k : sType) (c : sType) (p : k) : tK1 k c p ~R c
 
-  pub type 1.tRep (a : sType) :: sType → sType @N {}
+  pub type family 1.tRep (a : sType) :: sType → sType @N {}
 
   pub type 1.t$Dict$Functor (f : sType → sType) :: sType {}
 

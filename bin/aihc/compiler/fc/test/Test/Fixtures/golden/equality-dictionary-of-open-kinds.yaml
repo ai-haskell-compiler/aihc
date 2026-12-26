@@ -57,7 +57,7 @@ expected: |-
     pub 1.cApp :: ∀(d : sType) (k2 : sType) (k1 : sType). tAt d (k1 → k2) → tAt d k1 → tAt d k2
   }
 
-  pub type 1.tInt (d : sType) (k : sType) (t : tAt d k) (x : d) :: k @N @N @N @N {}
+  pub type family 1.tInt (d : sType) (k : sType) (t : tAt d k) (x : d) :: k @N @N @N @N {}
 
   axiom 1.$ax$Int$17 (k0 : sType) (k1 : sType) (t : k0) (x : k1) : tInt k1 k0 (cKon k1 k0 t) x ~N t
 

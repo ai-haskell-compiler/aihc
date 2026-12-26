@@ -68,13 +68,13 @@ expected: |-
 
   axiom 1.$ax$Vector$VUnit : tVector tUnit ~R t$R$Vector$VUnit
 
-  pub type 1.tMutable (v : sType → sType) :: sType → sType → sType @N {}
+  pub type family 1.tMutable (v : sType → sType) :: sType → sType → sType @N {}
 
   axiom 1.$ax$Mutable$Array : tMutable tArray ~N tMutableArray
 
   axiom 1.$ax$Mutable$Vector : tMutable tVector ~N tMVector
 
-  pub type 1.tItem (l : sType) :: sType @N {}
+  pub type family 1.tItem (l : sType) :: sType @N {}
 
   axiom 1.$ax$Item$Array$a (a : sType) : tItem (tArray a) ~N a
 

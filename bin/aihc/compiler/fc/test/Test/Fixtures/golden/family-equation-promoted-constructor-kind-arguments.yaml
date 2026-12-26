@@ -37,7 +37,7 @@ expected: |-
     pub 1.cCustom :: ∀(f : tD). tSymbol → tMethod f
   }
 
-  pub type 1.tParams (f : tD) (m : tMethod f) :: sType @N @N {}
+  pub type family 1.tParams (f : tD) (m : tMethod f) :: sType @N @N {}
 
   axiom 1.$ax$Params$17 (s : tSymbol) (k0 : tD) : tParams k0 (cCustom k0 s) ~N tUnit
 status: pass

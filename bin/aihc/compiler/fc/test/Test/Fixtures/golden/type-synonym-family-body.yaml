@@ -42,11 +42,11 @@ expected: |-
     pub 1.cInt :: tInt
   }
 
-  pub type 1.tRep (a : sType) :: sType → sType @N {}
+  pub type family 1.tRep (a : sType) :: sType → sType @N {}
 
   axiom 1.$ax$Rep$Int : tRep tInt ~N tBox
 
-  pub type 1.tSwap (r : sType → sType) :: sType → sType @N {}
+  pub type family 1.tSwap (r : sType → sType) :: sType → sType @N {}
 
   axiom 1.$ax$Swap$Box : tSwap tBox ~N tBox
 

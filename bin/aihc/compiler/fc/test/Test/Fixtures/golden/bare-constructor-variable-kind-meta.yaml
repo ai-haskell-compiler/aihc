@@ -36,7 +36,7 @@ expected: |-
     2.sLiftedRep = cBoxedRep cLifted;
     2.sType = tTYPE sLiftedRep
 
-  pub type 1.tSing (k : sType) :: k → sType @N {}
+  pub type family 1.tSing (k : sType) :: k → sType @N {}
 
   pub type 1.tWrappedSing (k : sType) (a : k) :: sType {}
 

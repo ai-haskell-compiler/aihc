@@ -18,7 +18,7 @@ pub type 1.tUnit :: 2.sType {
     pub 1.cUnit :: 1.tUnit
 }
 
-pub type 1.tResult :: 2.sType {}
+pub type family 1.tResult :: 2.sType {}
 
 axiom 1.$ax$Result$0 : 1.tResult ~N 1.tUnit
 

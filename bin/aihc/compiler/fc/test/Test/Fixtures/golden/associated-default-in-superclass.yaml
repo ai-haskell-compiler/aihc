@@ -45,7 +45,7 @@ expected: |-
     pub 1.c$Dict$Component :: ∀(m : sType) (a : sType). t$Dict$Store a (tStorage a) → t$Dict$Component m a
   }
 
-  pub type 1.tStorage (a : sType) :: sType @N {}
+  pub type family 1.tStorage (a : sType) :: sType @N {}
 
   pub type 1.tNat :: sType {
     pub 1.cZ :: tNat

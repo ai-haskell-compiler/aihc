@@ -51,7 +51,7 @@ expected: |-
 
   axiom 1.$ax$Dict$Order (a : sType) (b : sType) : t$Dict$Order a b ~R a → b → tOC a b
 
-  pub type 1.tOC (a : sType) (b : sType) :: sType @N @N {}
+  pub type family 1.tOC (a : sType) (b : sType) :: sType @N @N {}
 
   pub type 1.tN :: sType {
     pub 1.cN :: tN

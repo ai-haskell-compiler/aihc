@@ -58,7 +58,7 @@ expected: |-
 
   axiom 1.$ax$Dict$K (s : t[] tN) : t$Dict$K s ~R tA s → tA s
 
-  pub type 1.tOne (k : sType) (s : t[] k) :: t[] k @N @N {}
+  pub type family 1.tOne (k : sType) (s : t[] k) :: t[] k @N @N {}
 
   axiom 1.$ax$One$17 (k0 : sType) (x : k0) (xs : t[] k0) : tOne k0 (c: k0 x xs) ~N c: k0 x (c[] k0)
 

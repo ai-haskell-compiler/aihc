@@ -167,12 +167,13 @@ localValueWith unique text = Name text SortValue (OriginLocal (Unique unique))
 identityProgram :: Program
 identityProgram =
   Program
-    { programImports = Imports mempty mempty mempty mempty mempty mempty mempty mempty,
+    { programImports = Imports mempty mempty mempty mempty mempty mempty mempty mempty mempty,
       programLocations = Map.empty,
       programDecls =
         [ DeclType
             TypeDecl
               { typeVis = Pub,
+                typeIsFamily = False,
                 typeName = typeNameTop "Bool",
                 typeBinders = [],
                 typeResult = TyCon (typeWired "Type"),
@@ -223,7 +224,8 @@ genImports = do
       <$> (traverse (\name -> (,) name <$> genStrictFields) =<< Gen.subsequence (Map.keys headers))
   dataCons <- Map.fromList <$> (traverse (\name -> (,) name <$> Gen.list (Range.linear 0 3) (dataNameTop . ("ImportedC" <>) <$> genSuffix)) =<< Gen.subsequence [name | name <- Map.keys headers, nameSort name == SortTypeConstructor])
   strictParameters <- genMap (valueNameTop . ("strictV" <>) <$> genSuffix) (Gen.list (Range.linear 0 4) Gen.bool)
-  pure (Imports headers synonyms axioms binders mempty strictFields dataCons strictParameters)
+  families <- Map.fromList <$> (traverse (\name -> (,) name <$> Gen.int (Range.linear 0 4)) =<< Gen.subsequence [name | name <- Map.keys headers, nameSort name == SortTypeConstructor])
+  pure (Imports headers synonyms axioms binders mempty strictFields dataCons strictParameters families)
   where
     genMap makeName makeValue = Map.fromList <$> Gen.list (Range.linear 0 5) ((,) <$> makeName <*> makeValue)
     genHeaderName = do
@@ -257,6 +259,7 @@ genTypeDecl = do
   roles <- traverse (const genRole) binders
   TypeDecl
     <$> genVis
+    <*> Gen.bool
     <*> pure name
     <*> pure binders
     <*> genType
@@ -462,7 +465,7 @@ genTidyProgram = do
       functionType = TyFun lifted lifted valueType valueType
   pure
     Program
-      { programImports = Imports mempty mempty mempty mempty mempty mempty mempty mempty,
+      { programImports = Imports mempty mempty mempty mempty mempty mempty mempty mempty mempty,
         programLocations = Map.empty,
         programDecls =
           [ DeclVal

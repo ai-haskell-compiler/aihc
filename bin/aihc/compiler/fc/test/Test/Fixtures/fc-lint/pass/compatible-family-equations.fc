@@ -16,7 +16,7 @@ import synonyms
   2.sType = 2.tTYPE 2.sLiftedRep
 
 pub type 1.tIndex (a : 2.sType) :: 2.sType {}
-pub type 1.tDimension (a : 2.sType) :: 2.sType {}
+pub type family 1.tDimension (a : 2.sType) :: 2.sType {}
 pub type 1.tProxy (a : 2.sType) :: 2.sType {}
 
 axiom 1.$ax$Dimension$0 : 1.tDimension (1.tIndex 2.tBool) ~N 2.tBool
