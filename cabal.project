@@ -16,7 +16,7 @@ packages:
   tooling/aihc-tc-tooling-common
 
 -- A build in the repository reads the core libraries from the checkout.
--- scripts/embed-core-libs.sh writes the C file that this flag compiles.
+-- With this flag, the executable contains the core libraries.
 package aihc
   flags: -embed-core-libs
 

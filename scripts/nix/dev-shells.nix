@@ -36,7 +36,6 @@
       pkgs.zlib
       # terminfo links curses.
       pkgs.ncurses
-      pkgs.lz4
       pkgs.python3Packages.mkdocs-material
       (mkEditorGrammars pkgs)
     ]

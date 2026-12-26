@@ -41,6 +41,18 @@ extra-source-files:
   compiler/native/test/Test/Fixtures/source-snapshot/*.yaml
   compiler/native/test/Test/Runtime/aihc_snapshot.c
   compiler/native/test/Test/Runtime/aihc_snapshot.h
+  libs/package-plan/core-libs/**/*.c
+  libs/package-plan/core-libs/**/*.cabal
+  libs/package-plan/core-libs/**/*.h
+  libs/package-plan/core-libs/**/*.hs
+  libs/package-plan/core-libs/**/*.lir
+  libs/package-plan/core-libs/**/*.mjs
+  libs/package-plan/core-libs/**/*.patch
+  libs/package-plan/core-libs/**/*.unicode
+  libs/package-plan/core-libs/**/*.wit
+  libs/package-plan/core-libs/aihc-heap/UNLICENSE
+  libs/package-plan/core-libs/aihc-template-haskell/LICENSE
+  libs/package-plan/core-libs/aihc-template-haskell/UNLICENSE
   libs/package-plan/test/fixtures/locks/hackage/dep-1.0.cabal
   libs/package-plan/test/fixtures/locks/local/root.cabal
   test/Test/Fixtures/build/asm-sources/app/Main.hs
@@ -197,10 +209,9 @@ source-repository head
 flag embed-core-libs
   description:
     Put the core-libs sources into the package-plan library. Then the
-    executable needs no checkout. The source archive of a release contains
-    the C file with these sources. In the repository, the file is not
-    present until scripts/embed-core-libs.sh writes it. Thus, cabal.project
-    sets this flag to false.
+    executable needs no checkout. In the repository, a development build
+    reads the core libraries from the checkout. Thus, cabal.project sets this
+    flag to false.
 
   default: True
   manual: True
@@ -674,6 +685,9 @@ library package-plan
     cryptohash-sha256 >=0.11 && <0.12,
     deepseq >=1.4 && <1.6,
     directory >=1.2.3 && <1.5,
+    -- Only the embed-core-libs flag uses file-embed. The dependency does not
+    -- depend on the flag, so that one lock file is correct for each value.
+    file-embed >=0.0.15 && <0.1,
     filepath >=1.3.0.1 && <1.6,
     megaparsec >=9.0 && <10,
     monoid-subclasses >=1.2.6 && <1.3,
@@ -688,9 +702,6 @@ library package-plan
 
   if flag(embed-core-libs)
     hs-source-dirs: libs/package-plan/src-embedded
-    c-sources: libs/package-plan/cbits/generated/core_libs.c
-    build-depends:
-      primitive >=0.9 && <0.10
   else
     hs-source-dirs: libs/package-plan/src-not-embedded
 
