@@ -56,7 +56,6 @@ import Aihc.Fc qualified as Fc
 import Aihc.Resolve (Exports, ModuleKey (..), Package (..), PackageId (..), packageIdText)
 import Aihc.Tc (CompleteSet (..), DataFamilyInstanceInfo (..), InstanceFacts, InstanceInfo (..), ModuleOrigin, TcInterface (..), TypeFamilyInstanceInfo (..), instanceFacts, mergeInstanceFacts, tcInterfaceDataFamilyInstances, tcInterfaceInstances, tcInterfaceTypeFamilyInstances)
 import Aihc.Tc.Types (tyConModuleName, tyConPackageId)
-import Control.DeepSeq (force)
 import Control.Exception (evaluate, throw)
 import Control.Monad (forM, unless)
 import Data.ByteString qualified as BS

@@ -13,6 +13,8 @@ module Aihc.Resolve
     preparedBuiltins,
     mapPreparedModules,
     withResolveWarnings,
+    QuoteExpansion,
+    withQuoteExpansion,
     resolvePreparedUnit,
     ResolvedUnit,
     resolvedModules,
@@ -162,7 +164,9 @@ data PreparedUnit = PreparedUnit
     -- | The scopes of each module, in the order of the modules.
     preparedModuleScopes :: [ModuleScopes],
     -- | Whether the resolution finds warnings. See 'withResolveWarnings'.
-    preparedWarnings :: Bool
+    preparedWarnings :: Bool,
+    -- | The change of the quotes of each module. See 'withQuoteExpansion'.
+    preparedQuoteExpansion :: Module -> Maybe QuoteExpansion
   }
 
 -- | Prepare a unit against the exports of its dependencies. The unit has
@@ -201,7 +205,8 @@ preparedWith aliases dependencyExports boots modules UnitExports {unitExports = 
       preparedOwnExports = ownExports,
       preparedVisibleExports = bootScopesOnly bootScopes <> aliases (ownExports <> dependencyExports),
       preparedModuleScopes = scopes,
-      preparedWarnings = False
+      preparedWarnings = False,
+      preparedQuoteExpansion = const Nothing
     }
 
 -- | Find the warnings of each module when the unit resolves. Each
@@ -209,6 +214,14 @@ preparedWith aliases dependencyExports boots modules UnitExports {unitExports = 
 -- warnings, and the resolution keeps no extra data for them.
 withResolveWarnings :: PreparedUnit -> PreparedUnit
 withResolveWarnings prepared = prepared {preparedWarnings = True}
+
+-- | Change the Template Haskell quotes of the modules when the unit
+-- resolves. The function gives the change for each module that has one.
+-- The resolver applies it to each quote that is not in a different quote,
+-- and resolves the new expression in the scope of the quote. The boot files
+-- keep their quotes.
+withQuoteExpansion :: (Module -> Maybe QuoteExpansion) -> PreparedUnit -> PreparedUnit
+withQuoteExpansion expansion prepared = prepared {preparedQuoteExpansion = expansion}
 
 -- | The builtins of a prepared unit: the names that the given modules
 -- export, as the given package sees them.
@@ -261,7 +274,7 @@ unitScopes exports unit =
 -- an "unbound" error that hides the cause.
 resolvePreparedUnit :: Builtins -> PreparedUnit -> Either ResolveFailure ResolvedUnit
 resolvePreparedUnit builtinScope prepared =
-  resolveUnit (preparedWarnings prepared) builtinScope (preparedVisibleExports prepared) (preparedBoots prepared) (zip (preparedModules prepared) (preparedModuleScopes prepared))
+  resolveUnit (preparedWarnings prepared) (preparedQuoteExpansion prepared) builtinScope (preparedVisibleExports prepared) (preparedBoots prepared) (zip (preparedModules prepared) (preparedModuleScopes prepared))
 
 -- | The key of a resolved module: its package and its name.
 resolvedModuleKey :: ResolvedModule -> ModuleKey
@@ -284,8 +297,8 @@ selectResolvedModules keys unit =
 -- Thus their declarations name the entities of the real modules. A module
 -- of the unit with a boot file must export each name of the boot file.
 -- The only warnings of a boot file are those of 'bootFixityWarnings'.
-resolveUnit :: Bool -> Builtins -> ModuleExports -> [ModuleUnit] -> [(ModuleUnit, ModuleScopes)] -> Either ResolveFailure ResolvedUnit
-resolveUnit findWarnings wired exports bootUnits scopedModules
+resolveUnit :: Bool -> (Module -> Maybe QuoteExpansion) -> Builtins -> ModuleExports -> [ModuleUnit] -> [(ModuleUnit, ModuleScopes)] -> Either ResolveFailure ResolvedUnit
+resolveUnit findWarnings quoteExpansion wired exports bootUnits scopedModules
   | not (null spliceErrors) = Left (ResolveFailure spliceErrors spliceModules)
   | null errors = Right (ResolvedUnit modules boots)
   | otherwise = Left (ResolveFailure errors modules)
@@ -299,10 +312,10 @@ resolveUnit findWarnings wired exports bootUnits scopedModules
         (\unit (_, modu) -> ResolvedModule (moduleUnitPackage unit) (moduleUnitExtensions unit) modu [] [] [] (moduleUnitSource unit))
         packageModules
         spliceChecks
-    step warnings currentNextLocal (unit, scopes) =
-      resolveModule warnings wired (moduleUnitPackage unit) exports (moduleUnitExtensions unit) (moduleUnitSpliceUses unit) (moduleUnitGroupStarts unit) currentNextLocal scopes (moduleUnitAst unit)
-    (nextLocal, resolved) = mapAccumL (step findWarnings) 0 scopedModules
-    (_, resolvedBootUnits) = mapAccumL (step False) nextLocal [(unit, unitScopes exports unit) | unit <- map withoutBootBodies bootUnits]
+    step warnings expansion currentNextLocal (unit, scopes) =
+      resolveModule warnings (expansion (moduleUnitAst unit)) wired (moduleUnitPackage unit) exports (moduleUnitExtensions unit) (moduleUnitSpliceUses unit) (moduleUnitGroupStarts unit) currentNextLocal scopes (moduleUnitAst unit)
+    (nextLocal, resolved) = mapAccumL (step findWarnings quoteExpansion) 0 scopedModules
+    (_, resolvedBootUnits) = mapAccumL (step False (const Nothing)) nextLocal [(unit, unitScopes exports unit) | unit <- map withoutBootBodies bootUnits]
     errors =
       concat (zipWith resolutionErrors packageModules resolved)
         <> concat (zipWith resolutionErrors bootUnits resolvedBootUnits)
@@ -470,8 +483,8 @@ ownPackageImport exports unit importDecl =
         <> [entry | isSourceImport importDecl, entry <- matchingBootEntries (moduleUnitPackage unit) (importDeclPackage importDecl) (importDeclModule importDecl) exports]
     )
 
-resolveModule :: Bool -> Builtins -> Package -> ModuleExports -> [Extension] -> Set.Set GlobalName -> [Int] -> Int -> ModuleScopes -> Module -> (Int, ([ResolveError], [GlobalName], R.Module, [ResolveWarning], [SourceImport (Maybe SourceSpan)]))
-resolveModule findWarnings wired package exports extensions spliceUses groupStarts nextLocal scopes modu =
+resolveModule :: Bool -> Maybe QuoteExpansion -> Builtins -> Package -> ModuleExports -> [Extension] -> Set.Set GlobalName -> [Int] -> Int -> ModuleScopes -> Module -> (Int, ([ResolveError], [GlobalName], R.Module, [ResolveWarning], [SourceImport (Maybe SourceSpan)]))
+resolveModule findWarnings quoteExpansion wired package exports extensions spliceUses groupStarts nextLocal scopes modu =
   let (imports', importErrors) = resolveModuleImports package exports (moduleImports modu)
       (scope, topLevelScope) = moduleScopeWithTopLevel wired scopes
       -- Each declaration group, with the number of its declarations and
@@ -482,6 +495,7 @@ resolveModule findWarnings wired package exports extensions spliceUses groupStar
       info =
         (moduleInfo wired extensions modu)
           { moduleInfoWarnings = findWarnings,
+            moduleInfoQuoteExpansion = quoteExpansion,
             moduleInfoTopLevelTerms = scopeTerms topLevelScope,
             moduleInfoFieldNames = Set.fromList (concat (Map.elems (scopeRecordFields topLevelScope)))
           }
@@ -636,6 +650,7 @@ moduleInfo wired extensions modu =
         any ((== "Prelude") . importDeclModule) (moduleImports modu),
       moduleInfoBuiltins = wired,
       moduleInfoWarnings = False,
+      moduleInfoQuoteExpansion = Nothing,
       moduleInfoTopLevelTerms = Map.empty,
       moduleInfoFieldNames = Set.empty
     }
@@ -1731,17 +1746,17 @@ resolveExpr expr =
       (bounds, branches') <- mapAndUnzipM resolveCompStmtsBinding branches
       body' <- extendScope (foldr unionScope emptyScope bounds) (resolveExpr body)
       pure (R.EListCompParallel body' branches')
-    -- Template Haskell quotes compile to a runtime error. The quoted
-    -- syntax stays unresolved because nothing consumes it.
+    -- With a change for the quotes of the module, 'expandQuote' puts a new
+    -- expression in the place of each quote below.
     -- The body of an expression quote is code for a later stage, but its
     -- names have the scope of the quote. The change of a quote into an
     -- expression that builds its syntax tree reads their resolutions.
     ETHExpQuote inner ->
-      R.ETHExpQuote <$> withExpressionQuote True (resolveExpr inner)
+      expandQuote resolveExpr expr $ R.ETHExpQuote <$> withExpressionQuote True (resolveExpr inner)
     -- The names of a typed expression quote also have the scope of the
     -- quote, as the names of an untyped expression quote.
     ETHTypedQuote inner ->
-      R.ETHTypedQuote <$> withExpressionQuote True (resolveExpr inner)
+      expandQuote resolveExpr expr $ R.ETHTypedQuote <$> withExpressionQuote True (resolveExpr inner)
     -- The names of a declaration quote with only the declarations of
     -- 'resolvedQuoteDecl' have the scope of the quote, as the names of an
     -- expression quote. The binders
@@ -1750,26 +1765,26 @@ resolveExpr expr =
     -- declaration quote stays unresolved. But each splice in the body is an expression at the
     -- level of the quote, and the type checker examines it.
     ETHDeclQuote decls
-      | all resolvedQuoteDecl decls -> do
+      | all resolvedQuoteDecl decls -> expandQuote resolveExpr expr $ do
           (binderAnnotations, localScope) <- allocateLocalDeclBinders decls
           typeScope <- allocateQuoteTypeBinders decls
           R.ETHDeclQuote <$> withExpressionQuote True (extendScope (unionScope typeScope localScope) (resolveBoundDecls binderAnnotations Map.empty decls))
       | otherwise ->
-          R.ETHDeclQuote <$> mapM (convertDecl quoteSpliceHooks) decls
+          expandQuote resolveExpr expr $ R.ETHDeclQuote <$> mapM (convertDecl quoteSpliceHooks) decls
     -- The names of a type quote have the scope of the quote, as the names
     -- of an expression quote. The change of the quote reads them.
     ETHTypeQuote ty ->
-      R.ETHTypeQuote <$> resolveType ty
+      expandQuote resolveExpr expr $ R.ETHTypeQuote <$> resolveType ty
     -- The names of a pattern quote have the scope of the quote. The
     -- change of the quote reads them.
     ETHPatQuote pat ->
-      R.ETHPatQuote . snd <$> withExpressionQuote True (bindPattern pat)
+      expandQuote resolveExpr expr $ R.ETHPatQuote . snd <$> withExpressionQuote True (bindPattern pat)
     -- A name quote gives the name of a term or of a type. The change of
     -- the quote into a Template Haskell name reads the resolution.
     ETHNameQuote inner ->
-      R.ETHNameQuote <$> resolveExpr inner
+      expandQuote resolveExpr expr $ R.ETHNameQuote <$> resolveExpr inner
     ETHTypeNameQuote ty ->
-      R.ETHTypeNameQuote <$> resolveType ty
+      expandQuote resolveExpr expr $ R.ETHTypeNameQuote <$> resolveType ty
     EProc pat command -> do
       methods <- procMethods command
       withProcCommand $ do

@@ -28,6 +28,8 @@ module Aihc.Resolve.Monad
     isHeadTypeVariable,
     inExpressionQuote,
     withExpressionQuote,
+    QuoteExpansion,
+    expandQuote,
     withStaticOperand,
     isStaticOuterLocal,
     localUsesRestricted,
@@ -43,7 +45,8 @@ module Aihc.Resolve.Monad
 where
 
 import Aihc.Parser.Syntax
-  ( Extension (NamedFieldPuns, RecordWildCards),
+  ( Expr,
+    Extension (NamedFieldPuns, RecordWildCards),
     SourceSpan,
     noSourceSpan,
   )
@@ -82,7 +85,10 @@ data ResolveEnv = ResolveEnv
     -- | One pair for each arrow that the resolver is in: the scope at the
     -- start of its @proc@ expression and the scope at the arrow. The arrow
     -- cannot use a local binder that only the second scope has.
-    envArrowTails :: ![(Scope, Scope)]
+    envArrowTails :: ![(Scope, Scope)],
+    -- | The change of a quote that 'expandQuote' applies. In a quote and
+    -- in the new expression, there is no change.
+    envQuoteExpansion :: !(Maybe QuoteExpansion)
   }
 
 data ModuleInfo = ModuleInfo
@@ -100,6 +106,8 @@ data ModuleInfo = ModuleInfo
     moduleInfoBuiltins :: !Builtins,
     -- | Whether the resolution finds warnings.
     moduleInfoWarnings :: !Bool,
+    -- | The change of the quotes of the module, if there is one.
+    moduleInfoQuoteExpansion :: !(Maybe QuoteExpansion),
     -- | The unqualified term names of the declarations of the module and
     -- of its imports. A local binder with one of these names hides a
     -- top-level name. The builtin names are not in the map, because
@@ -174,7 +182,7 @@ runResolveM scope moduleInfo nextLocal action =
 -- order, and the resolved declarations of each local group.
 runResolveMWithWarnings :: Scope -> ModuleInfo -> Int -> ResolveM a -> (Int, [ResolveError], [ResolveWarning], [[R.Decl]], a)
 runResolveMWithWarnings scope moduleInfo nextLocal action =
-  let initialEnv = ResolveEnv {envScope = scope, envModuleScope = scope, envModuleInfo = moduleInfo, envHeadTypeVariables = Set.empty, envInExpressionQuote = False, envStaticOuterLocals = Set.empty, envOpenGroupLocals = Set.empty, envProcScope = Nothing, envArrowTails = []}
+  let initialEnv = ResolveEnv {envScope = scope, envModuleScope = scope, envModuleInfo = moduleInfo, envHeadTypeVariables = Set.empty, envInExpressionQuote = False, envStaticOuterLocals = Set.empty, envOpenGroupLocals = Set.empty, envProcScope = Nothing, envArrowTails = [], envQuoteExpansion = moduleInfoQuoteExpansion moduleInfo}
       initialState = ResolveState {stateNextLocal = nextLocal, stateErrors = [], stateWarnings = [], stateLocalGroups = [], stateClosedLocals = Set.empty, statePendingStaticUses = []}
       (result, finalState) =
         case unResolveM action initialEnv Nothing initialState of
@@ -356,6 +364,31 @@ withExpressionQuote inQuote =
         envStaticOuterLocals = if inQuote then envStaticOuterLocals env else Set.empty
       }
 {-# INLINE withExpressionQuote #-}
+
+-- | The change of a Template Haskell quote into an expression that builds
+-- its syntax tree. The arguments are the parsed form and the resolved form
+-- of the quote. The names of the new expression are not resolved.
+type QuoteExpansion = Expr -> R.Expr -> Expr
+
+-- | Resolve a quote, change it, and resolve the new expression in the scope
+-- of the quote. Without a change for the module, the result is the resolved
+-- quote. A quote also stays when a name of the module does not resolve.
+--
+-- The program has only the new expression. Thus, the resolution of the
+-- quote gives no warnings, and only its local numbers stay in use: the
+-- new expression can have names that contain these numbers.
+expandQuote :: (Expr -> ResolveM R.Expr) -> Expr -> ResolveM R.Expr -> ResolveM R.Expr
+expandQuote resolveExpanded quote resolveQuote =
+  ResolveM $ \env ambient state ->
+    case envQuoteExpansion env of
+      Nothing -> unResolveM resolveQuote env ambient state
+      Just expand ->
+        let !inside = env {envQuoteExpansion = Nothing}
+         in case unResolveM resolveQuote inside ambient state of
+              (# resolved, state' #)
+                | null (stateErrors state') ->
+                    unResolveM (resolveExpanded (expand quote resolved)) inside ambient state {stateNextLocal = stateNextLocal state'}
+                | otherwise -> (# resolved, state' #)
 
 -- | Resolve the operand of a @static@ form. The local binders of the
 -- current scope are outside the operand, thus the operand cannot use them.
