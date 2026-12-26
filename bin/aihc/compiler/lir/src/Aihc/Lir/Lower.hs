@@ -607,8 +607,8 @@ data LowerEnv = LowerEnv
     -- directly.
     envThunkEntries :: !(Map FunctionName Int),
     -- | The entries of the thunks that update themselves, with the info
-    -- table of the thunk.
-    envUpdatingThunks :: !(Map FunctionName Symbol),
+    -- table and the words of the thunk.
+    envUpdatingThunks :: !(Map FunctionName (Symbol, Int)),
     -- | The continuation parameter of each function that takes one.
     envFunctionContinuations :: !(Map FunctionName GrinVar),
     envForwardingFunctions :: !(Set FunctionName),
@@ -1024,7 +1024,7 @@ lowerEnvironment options gcProgram =
       envContinuationFunctions = continuationFunctions,
       envFrameEntries = frameEntries,
       envThunkEntries = thunkEntries,
-      envUpdatingThunks = Map.fromList [(name, symbol) | (ThunkRuntimeInfo name _, symbol) <- Map.toList infoSymbols, Set.member name updatingThunks],
+      envUpdatingThunks = Map.fromList [(name, (symbol, nodeWords (GrinNode (GrinThunk name) [GrinLitValue (GrinLitInt rep 0) | rep <- fields]))) | (ThunkRuntimeInfo name fields, symbol) <- Map.toList infoSymbols, Set.member name updatingThunks],
       envFunctionContinuations = gcFunctionContinuations gcProgram,
       envForwardingFunctions = forwardingFunctions,
       envExportedFunctions = exportedFunctions,
@@ -3617,7 +3617,7 @@ compileCpsUpdate ctx env entry place node = do
         tagPointer tag object
       replace thunk continuation otherLabel = case thunkInfo of
         Nothing -> terminate (Jump (Target otherLabel []))
-        Just symbol -> do
+        Just (symbol, thunkWords) -> do
           target <- targetM
           youngLabel <- freshLabel "update_young"
           placeLabel <- freshLabel "update_place"
@@ -3637,6 +3637,10 @@ compileCpsUpdate ctx env entry place node = do
           branchWith $ do
             storeSlot HeapRegion Ptr (OperandLiteral (LitSymbol info)) thunk 0
             initializeFields ctx env (Typed thunk Ptr) Nothing node
+            -- The rest of the thunk becomes zero words, as in aihc_update. A
+            -- walk of the nursery reads each other word as a header.
+            forM_ [nodeWords node .. thunkWords - 1] $ \index ->
+              storeSlot HeapRegion I64 (OperandLiteral (LitInt 0)) thunk (toInteger (8 * index))
             tagged <- tagPointer tag (Typed thunk Ptr)
             continueTransfer continuation [tagged]
   otherLabel <- freshLabel "update_other"
@@ -7040,12 +7044,12 @@ bindCaseAlternative alternative typed env' =
 -- | Go to the label of the tag of a thunk or of a closure. The object has
 -- the address without a pointer tag. Few tables compare the header, which is
 -- different from each table when a thread claimed the thunk. More tables use
--- the number of the tag, which is in the table. A tag without a table has no
--- object.
+-- the number of the tag, which is in the table when the program has an
+-- enumeration. A tag without a table has no object.
 objectTagChecks :: LowerEnv -> Operand -> [(GrinNodeTag, Label)] -> Label -> LowerM ()
 objectTagChecks env object tests fallback = do
   word <- loadSlot HeapRegion "header_word" I64 object 0
-  if length symbols <= tableCompareLimit
+  if length symbols <= tableCompareLimit || isNothing (envEnumeration env)
     then do
       header <- emitValue "header" Ptr (PtrFromInt (typedOperand word))
       compareTables header symbols
