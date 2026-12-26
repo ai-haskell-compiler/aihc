@@ -613,6 +613,8 @@ test_resolveArtifactRoundTrip = do
         [ ExportTerm "here" (EntityLocal (LocalId 7)),
           ExportTerm "syntax" EntitySyntax,
           ExportTerm "value" (EntityGlobal (GlobalName "value" (PackageId "demo") "Demo" ResolutionNamespaceTerm)),
+          -- A name that is not ASCII, and an entity with a different name.
+          ExportTerm "größe" (EntityGlobal (GlobalName "size" (PackageId "other") "Other" ResolutionNamespaceTerm)),
           ExportType "Box" (EntityGlobal (GlobalName "Box" (PackageId "demo") "Demo" ResolutionNamespaceType)),
           ExportConstructors "Box" ["MkBox"],
           ExportRecordFields "MkBox" ["unBox"],
@@ -625,7 +627,7 @@ test_resolveArtifactRoundTrip = do
         ]
       exports = exportsFromEntries entries
       artifact = ResolveArtifact "Demo" exports
-      bytes = BL.toStrict (encodeResolveArtifact artifact)
+      bytes = encodeResolveArtifact artifact
   decoded <- either (assertFailure . ("invalid resolve artifact: " <>)) pure (decodeResolveArtifact bytes)
   assertEqual "export entries" (exportsEntries exports) (exportsEntries (resolveArtifactExports decoded))
   assertBool "resolve artifact round trip" (artifact == decoded)

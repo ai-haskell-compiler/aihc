@@ -8,6 +8,7 @@ module Aihc.Cli.ModuleProvider
   ( InstanceProvider,
     PackageLocator,
     PackageSource (..),
+    storePackage,
     ModuleProvider,
     ProviderCache,
     ResolvedModuleFacts (..),
@@ -65,7 +66,7 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import System.Directory (doesFileExist)
-import System.FilePath (takeFileName, (</>))
+import System.FilePath (pathSeparator, (</>))
 import System.IO.Unsafe (unsafeInterleaveIO)
 
 -- | The package and module that declare an instance.
@@ -78,7 +79,10 @@ type PackageLocator = Map PackageId PackageSource
 -- | Where the facts of the modules of a package come from: its directory
 -- in the store, or the units that compile it in the same graph.
 data PackageSource
-  = StorePackage !FilePath
+  = -- | The directory, and the same directory as the key of a table. The
+    -- key is lazy, because a unit uses only a few of the packages. Use
+    -- 'storePackage' to make the value.
+    StorePackage !FilePath Text
   | GraphPackage
       { -- | Where the units of the package write the artifacts of their
         -- modules, as a store directory holds them.
@@ -92,12 +96,18 @@ data PackageSource
         graphOwnFacts :: [Text] -> IO [TcInterface]
       }
 
+-- | A package in a directory of the store.
+storePackage :: FilePath -> PackageSource
+storePackage directory = StorePackage directory (T.pack directory)
+
 -- | What the resolve phase of a consumer takes from a module.
 data ResolvedModuleFacts = ResolvedModuleFacts
   { -- | The exports of the module. The field is lazy: a unit that reuses
     -- its artifacts needs only the digest.
     resolvedModuleScope :: Exports,
-    resolvedModuleScopeDigest :: !Text,
+    -- | The field is lazy: only a unit that can reuse its artifacts needs the
+    -- digest.
+    resolvedModuleScopeDigest :: Text,
     -- | The digest of the code that a splice runs when it uses the module:
     -- the sources of the module and of each module below it. The name of a
     -- store entry identifies the code of a store package.
@@ -274,8 +284,8 @@ data ProviderCache = ProviderCache
     -- | The key is the module name and the package directory. The name
     -- is first: the directories of a store have a long common prefix, and
     -- a comparison of two keys read all of it.
-    cacheResolved :: (Text, FilePath) -> IO ResolvedModuleFacts -> IO ResolvedModuleFacts,
-    cacheTyped :: (Text, FilePath) -> IO TypedModuleFacts -> IO TypedModuleFacts,
+    cacheResolved :: (Text, Text) -> IO ResolvedModuleFacts -> IO ResolvedModuleFacts,
+    cacheTyped :: (Text, Text) -> IO TypedModuleFacts -> IO TypedModuleFacts,
     cacheFacts :: FilePath -> IO TypeArtifact -> IO TypeArtifact,
     -- | The key is the path of an optimizer interface. Each unit reads the
     -- interfaces of the modules it imports, and many units import one
@@ -287,18 +297,13 @@ data ProviderCache = ProviderCache
 
 -- | An empty cache for the providers of one graph.
 newProviderCache :: IO ProviderCache
-newProviderCache = ProviderCache <$> newPathMemo <*> newModuleMemo <*> newModuleMemo <*> newPathMemo <*> newPathMemo <*> newPathMemo
+newProviderCache = ProviderCache <$> newPathMemo <*> newMemo <*> newMemo <*> newPathMemo <*> newPathMemo <*> newPathMemo
 
 -- | A memo table with a path as its key. The paths of a store have a long
 -- common prefix, and a comparison of two keys reads all of it. Thus the
 -- table keeps the keys as texts and not as strings.
 newPathMemo :: IO (FilePath -> IO value -> IO value)
 newPathMemo = (. T.pack) <$> newMemo
-
--- | A memo table with a module name and the directory of its package as its
--- key. See 'newPathMemo'.
-newModuleMemo :: IO ((Text, FilePath) -> IO value -> IO value)
-newModuleMemo = (. fmap T.pack) <$> newMemo
 
 -- | The cache for one more graph, from a cache that an earlier graph used.
 -- The graph keeps the facts of the store packages, because a published
@@ -327,15 +332,9 @@ newModuleProvider indexOf cache locator dependencies = do
       packages = Map.union sources locator
       sourceRoot source =
         case source of
-          StorePackage directory -> Just directory
+          StorePackage directory _ -> Just directory
           GraphPackage {graphOutputRoot} -> Just graphOutputRoot
-      modules =
-        Map.fromListWith
-          (flip (<>))
-          [ (name, [package])
-          | (package, names, _, _) <- dependencies,
-            name <- names
-          ]
+      modules = LazyMap.map (map fst) moduleSources
       locate packageId' =
         maybe
           (ioError (userError ("The package unit is not available: " <> T.unpack (packageIdText packageId'))))
@@ -347,10 +346,28 @@ newModuleProvider indexOf cache locator dependencies = do
           | (package, _, aliases, _) <- dependencies,
             (name, (identity, original)) <- Map.toList aliases
           ]
-      moduleSource key@(ModuleKey package name) = do
+      -- The package that defines each exposed module, and the name of the
+      -- module there. Each unit asks for all of its imports, thus the table
+      -- keeps the result. An entry is lazy: a package uses only a few of
+      -- the exposed modules.
+      moduleSources =
+        LazyMap.fromListWith
+          (flip (<>))
+          [ (name, [(package, definingSource (ModuleKey package name))])
+          | (package, names, _, _) <- dependencies,
+            name <- names
+          ]
+      definingSource key@(ModuleKey package name) = do
         let (identity, original) = Map.findWithDefault (packageId package, name) key reexports
-        source <- locate identity
-        pure (source, original)
+        source <- Map.lookup identity packages
+        Just (source, original)
+      moduleSource key@(ModuleKey package name) =
+        case lookup package (Map.findWithDefault [] name moduleSources) of
+          Just (Just found) -> pure found
+          _ -> do
+            let (identity, original) = Map.findWithDefault (packageId package, name) key reexports
+            source <- locate identity
+            pure (source, original)
       packageDigests directory =
         digestsMemo directory $
           readStamp (packageDigestsPath directory)
@@ -370,9 +387,9 @@ newModuleProvider indexOf cache locator dependencies = do
         (source, name) <- moduleSource key
         case source of
           GraphPackage {graphResolved} -> graphResolved name
-          StorePackage directory ->
-            cacheResolved cache (name, directory) $ do
-              digests <- moduleDigests directory name
+          StorePackage directory directoryKey ->
+            cacheResolved cache (name, directoryKey) $ do
+              digest <- unsafeInterleaveIO (moduleScopeDigest <$> moduleDigests directory name)
               let path = directory </> moduleNameDirectory name </> "resolve.cbor"
               -- A store package does not change while the graph runs, so
               -- the read can wait until a unit needs the exports.
@@ -380,8 +397,8 @@ newModuleProvider indexOf cache locator dependencies = do
                 bytes <- BS.readFile path
                 artifact <- either (ioError . userError . (("Invalid resolve artifact " <> path <> ": ") <>)) pure (decodeResolveArtifact bytes)
                 unless (resolveArtifactModuleName artifact == name) (ioError (userError ("Resolve artifact module name does not match " <> path)))
-                evaluate (force (resolveArtifactExports artifact))
-              pure (ResolvedModuleFacts scope (moduleScopeDigest digests) (T.pack (takeFileName directory)) True)
+                evaluate (resolveArtifactExports artifact)
+              pure (ResolvedModuleFacts scope digest (T.takeWhileEnd (/= pathSeparator) directoryKey) True)
       typed key@(ModuleKey package name) = do
         let (identity, original) = Map.findWithDefault (packageId package, name) key reexports
         source <- locate identity
@@ -391,7 +408,7 @@ newModuleProvider indexOf cache locator dependencies = do
         source <- locate identity
         case source of
           GraphPackage {graphTypedDigests} -> graphTypedDigests name
-          StorePackage directory -> do
+          StorePackage directory _ -> do
             digests <- moduleDigests directory name
             pure (TypedModuleDigests (visibleFact (packageIdText identity) name (moduleTypeDigests digests)) True True)
       -- The type artifact of a module of a store package. The memo of the
@@ -404,8 +421,8 @@ newModuleProvider indexOf cache locator dependencies = do
       typedAt identity source name =
         case source of
           GraphPackage {graphTyped} -> graphTyped name
-          StorePackage directory ->
-            cacheTyped cache (name, directory) $ do
+          StorePackage directory directoryKey ->
+            cacheTyped cache (name, directoryKey) $ do
               digests <- moduleDigests directory name
               artifact <- moduleArtifact directory name
               facts <- factsArtifact (directory </> moduleFactsArtifact digests)
@@ -435,7 +452,7 @@ newModuleProvider indexOf cache locator dependencies = do
           source <- locate packageId'
           case source of
             GraphPackage {graphOwnFacts} -> graphOwnFacts names
-            StorePackage directory -> do
+            StorePackage directory _ -> do
               digests <- packageDigests directory
               let paths = nub [moduleFactsArtifact entry | name <- names, Just entry <- [Map.lookup name (packageDigestsModules digests)]]
               forM paths $ \path -> typeArtifactInterface <$> factsArtifact (directory </> path)

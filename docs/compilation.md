@@ -232,6 +232,12 @@ An exported module item expands to its exported entities before storage. The sto
 
 Store entries in stable order by namespace, visible name, entity kind, and definition identity.
 
+A name occurs many times in the exports of one module. Thus, `resolve.cbor` contains each distinct text one time, in one table.
+
+It also contains each distinct origin one time. An origin is a package identity, a module, and a namespace.
+
+The entries refer to these tables by number. The entries are in the order of their keys, so a reader makes each map without key comparisons.
+
 `sourceHash` is the hash of the Haskell module that produced the file.
 
 `dependencyScopes` records the module identity and scope hash for each direct module dependency.
