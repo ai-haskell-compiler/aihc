@@ -1890,6 +1890,24 @@ void aihc_thunk_claim(AihcValue *thunk, AihcThread *owner) {
 static void aihc_pause_locked(AihcCapability *capability, AihcThread *thread,
                               AihcValue *frame);
 
+static void aihc_drop_free_variables(AihcCapability *capability,
+                                     unsigned collected, AihcValue *object);
+
+/* Claim a thunk in a pause of its thread. On one capability, no other thread
+   can be between the entry of the thunk and the loads of its free variables.
+   Thus the free variables are dead now, and the claim deletes them. A young
+   collection does not scan an old thunk, and the marker traces what it
+   finds. Without this step, an old thunk under evaluation kept alive all of
+   its input until its update. */
+static void aihc_pause_claim(AihcCapability *capability, AihcThread *thread,
+                             AihcValue *thunk) {
+  aihc_write_barrier(capability, thunk);
+  aihc_thunk_claim(thunk, thread);
+  if (capability->machine->capability_count == 1) {
+    aihc_drop_free_variables(capability, 0, thunk);
+  }
+}
+
 /* With workers, the claims take the object lock, as the updates and the
    attach of a waiter do. Only the thread of the stack marks its frames,
    and only the threads of this capability reach a young thunk, so a claim
@@ -1909,8 +1927,7 @@ static void aihc_pause(AihcCapability *capability, AihcThread *thread,
            AIHC_HEADER_TAG_MASK) != 0) {
         /* Claimed or evaluated: the claim leaves it as it is. */
       } else if (aihc_value_is_young(capability->machine, thunk)) {
-        aihc_write_barrier(capability, thunk);
-        aihc_thunk_claim(thunk, thread);
+        aihc_pause_claim(capability, thread, thunk);
       } else {
         aihc_object_lock(capability->machine);
         aihc_pause_locked(capability, thread, frame);
@@ -1936,8 +1953,7 @@ static void aihc_pause_locked(AihcCapability *capability, AihcThread *thread,
     if (info->frame_kind == AIHC_FRAME_UPDATE) {
       AihcValue *thunk = (AihcValue *)(uintptr_t)frame->fields[1];
       if ((thunk->header & AIHC_HEADER_TAG_MASK) == 0) {
-        aihc_write_barrier(capability, thunk);
-        aihc_thunk_claim(thunk, thread);
+        aihc_pause_claim(capability, thread, thunk);
       }
     }
     frame->header |= AIHC_FRAME_PROCESSED;
@@ -3356,6 +3372,13 @@ static void aihc_scan_one(AihcGcContext *context, AihcValue *object,
       context->claims[context->claim_count++] = (AihcValue *)thread;
     } else {
       aihc_thunk_claim(thunk, thread);
+      if (aihc_value_kind(thunk) == AIHC_OBJECT_BLACKHOLE &&
+          !aihc_thunk_is_evaluated(thunk)) {
+        /* This collection does not scan an old thunk, so the scan does not
+           delete its free variables. */
+        aihc_drop_free_variables(context->capability, context->collected,
+                                 thunk);
+      }
     }
     object->header |= AIHC_FRAME_PROCESSED;
   }
