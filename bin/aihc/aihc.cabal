@@ -391,6 +391,7 @@ library
     Aihc.Native
     Aihc.Native.ChildOutput
     Aihc.Native.Load
+    Aihc.Native.Template
     Aihc.Prim.Wiring
     Aihc.Th.Convert
     Aihc.Th.Flatten
@@ -419,6 +420,7 @@ library
     Aihc.Lir.Division
     Aihc.Lir.Flat
     Aihc.Lir.Names
+    Aihc.Lir.Shape
     Aihc.Lir.Simplify
     Aihc.Native.Elf
     Aihc.Native.Emit

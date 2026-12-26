@@ -198,6 +198,7 @@ import Aihc.Hackage.Unlit (LayoutChecks (..))
 import Aihc.Lir.Resolve qualified as Lir
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), defaultOptimizationLevel, nativeTargetHasFrameworks, nativeTargetStoreDirectory)
 import Aihc.Native.Emit (largeModuleParts)
+import Aihc.Native.Template (newTemplateCache)
 import Aihc.PackagePlan
   ( DependencyVersions,
     LockMode (..),
@@ -980,7 +981,7 @@ newSessionCompiler reporter options adjust plan language = do
               taskStampRoots = stampRoots,
               taskUsedPackages = used,
               taskBuildCache = Nothing,
-              taskModuleParts = largeModuleParts 1 id,
+              taskModuleParts = largeModuleParts 1 id Nothing,
               taskBackendPhaseTimings = phaseTimings,
               taskSpliceLock = spliceLock,
               taskFinishedStaged = finishedStaged,
@@ -1174,6 +1175,7 @@ installGraph config locations plans components = do
   buildTools <- newMemo
   spliceOnce <- newMemo
   workerSlots <- newWorkerSlots capabilities
+  templates <- newTemplateCache
   buildCache <- openBuildCache (progressReport (compileProgress config) . ProgressLogOnce) (compileCacheSettings config) (Just workerSlots) (takeDirectory (locationStoreRoot locations)) (locationBuildRoot locations)
   let shared =
         InstallShared
@@ -1188,6 +1190,7 @@ installGraph config locations plans components = do
             sharedStagedDigests = stagedDigests,
             sharedBuildCache = buildCache,
             sharedWorkerSlots = workerSlots,
+            sharedTemplates = templates,
             sharedSpliceLock = spliceLock,
             sharedFinishedStaged = finishedStaged,
             sharedSpliceOnce = spliceOnce,
@@ -2764,7 +2767,7 @@ partitionParsedModules graph shared build dependencies parsed = do
             taskCapiStubOptions = moduleBuildCapiOptions build,
             taskStampRoots = stampRoots,
             taskBuildCache = if temporary then Nothing else sharedBuildCache shared,
-            taskModuleParts = largeModuleParts (workerSlotCount (sharedWorkerSlots shared)) (withWorkerSlot (sharedWorkerSlots shared)),
+            taskModuleParts = largeModuleParts (workerSlotCount (sharedWorkerSlots shared)) (withWorkerSlot (sharedWorkerSlots shared)) (Just (sharedTemplates shared)),
             taskBackendPhaseTimings = sharedBackendPhaseTimings shared,
             taskSpliceLock = sharedSpliceLock shared,
             taskFinishedStaged = sharedFinishedStaged shared,

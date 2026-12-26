@@ -107,6 +107,7 @@ import Aihc.Hackage.Package (PackageName, Version)
 import Aihc.Lir.Lower qualified as Lower
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), backendArchiver, backendCompiler, defaultOptimizationLevel, renderOptimizationLevel)
 import Aihc.Native.Emit (ModuleParts, NativeStep)
+import Aihc.Native.Template (TemplateCache)
 import Aihc.PackagePlan (DependencyVersions, PackagePlan (..), ToolPlan (..))
 import Aihc.PackagePlan.Diagnostic (Diagnostic)
 import Aihc.Parser.Syntax (Extension, Module)
@@ -888,6 +889,8 @@ data InstallShared = InstallShared
     -- | The slots of the tasks of the graph. The additional threads of a
     -- large module also use them. See 'compileFcModules'.
     sharedWorkerSlots :: !WorkerSlots,
+    -- | The machine code that the modules of the build share.
+    sharedTemplates :: !TemplateCache,
     -- | Held while the splices of one module run. Each run builds packages
     -- and starts an engine, so the modules take turns. The first run builds
     -- the packages of the engine image for @wasm32-wasip3@ and the next
