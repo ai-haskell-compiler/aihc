@@ -1,6 +1,8 @@
 ; expect: 576540
 ; A switch with 40 dense cases uses a branch table of five-byte jumps on AMD64.
 ; The loop goes to each slot, and to the default on the two sides of the table.
+; The blocks are in the opposite order, so the last slots have near targets, and
+; a short jump in these slots would move the other slots.
 ; The result is the sum of the squares of the case values.
 func @select(%value: i64) -> i64 {
 entry:
@@ -47,86 +49,86 @@ entry:
     139 -> case39
     default -> other
   }
-case0:
-  return 100
-case1:
-  return 101
-case2:
-  return 102
-case3:
-  return 103
-case4:
-  return 104
-case5:
-  return 105
-case6:
-  return 106
-case7:
-  return 107
-case8:
-  return 108
-case9:
-  return 109
-case10:
-  return 110
-case11:
-  return 111
-case12:
-  return 112
-case13:
-  return 113
-case14:
-  return 114
-case15:
-  return 115
-case16:
-  return 116
-case17:
-  return 117
-case18:
-  return 118
-case19:
-  return 119
-case20:
-  return 120
-case21:
-  return 121
-case22:
-  return 122
-case23:
-  return 123
-case24:
-  return 124
-case25:
-  return 125
-case26:
-  return 126
-case27:
-  return 127
-case28:
-  return 128
-case29:
-  return 129
-case30:
-  return 130
-case31:
-  return 131
-case32:
-  return 132
-case33:
-  return 133
-case34:
-  return 134
-case35:
-  return 135
-case36:
-  return 136
-case37:
-  return 137
-case38:
-  return 138
 case39:
   return 139
+case38:
+  return 138
+case37:
+  return 137
+case36:
+  return 136
+case35:
+  return 135
+case34:
+  return 134
+case33:
+  return 133
+case32:
+  return 132
+case31:
+  return 131
+case30:
+  return 130
+case29:
+  return 129
+case28:
+  return 128
+case27:
+  return 127
+case26:
+  return 126
+case25:
+  return 125
+case24:
+  return 124
+case23:
+  return 123
+case22:
+  return 122
+case21:
+  return 121
+case20:
+  return 120
+case19:
+  return 119
+case18:
+  return 118
+case17:
+  return 117
+case16:
+  return 116
+case15:
+  return 115
+case14:
+  return 114
+case13:
+  return 113
+case12:
+  return 112
+case11:
+  return 111
+case10:
+  return 110
+case9:
+  return 109
+case8:
+  return 108
+case7:
+  return 107
+case6:
+  return 106
+case5:
+  return 105
+case4:
+  return 104
+case3:
+  return 103
+case2:
+  return 102
+case1:
+  return 101
+case0:
+  return 100
 other:
   return 0
 }
