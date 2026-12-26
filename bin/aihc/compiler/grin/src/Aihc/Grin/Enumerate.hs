@@ -29,7 +29,9 @@ import Aihc.Grin.Analysis (maximumProgramVarUnique)
 import Aihc.Grin.Cps (EvalDispatch (..), slotClass)
 import Aihc.Grin.PointsTo (PointsTo, PossibleTags (..), escapedTags, resultTags, valueTags)
 import Aihc.Grin.Syntax
+import Control.Monad (forM_)
 import Control.Monad.Trans.State.Strict (State, gets, modify', runState)
+import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
@@ -49,9 +51,23 @@ data Closures
 data SiteClosures = SiteClosures !(Set GrinNodeTag) !Closures
 
 -- | An application function: its closures, the layout of its argument groups,
--- and its result.
-data ApplyKey = ApplyKey !Closures ![[GrinRep]] !ApplyResult
+-- and its result. The function for the large sets of a layout has no
+-- closures in its key.
+data ApplyKey = ApplyKey !(Maybe (Set GrinNodeTag)) ![[GrinRep]] !ApplyResult
   deriving (Eq, Ord)
+
+-- | An application function. The function for the large sets of a layout
+-- gets an alternative for a closure when the first application needs it.
+data ApplyFunction = ApplyFunction
+  { applyName :: !FunctionName,
+    applyFunctionVar :: !GrinVar,
+    applyBinder :: !GrinVar,
+    applyGroups :: ![[GrinVar]],
+    -- | The closures that have an alternative, or for which the enumeration
+    -- makes one now.
+    applyMembers :: !(Set GrinNodeTag),
+    applyAlternatives :: !(Map GrinNodeTag GrinAlt)
+  }
 
 -- | 'GrinResultRep' has no order, so its text is the key.
 data ApplyResult = ApplyResult !String !GrinResultRep
@@ -66,19 +82,19 @@ data EnumerateState = EnumerateState
   { enumerateNames :: !FunctionNames,
     enumerateUnique :: !Int,
     enumerateEvals :: !(Map (Set FunctionName) FunctionName),
-    enumerateApplies :: !(Map ApplyKey FunctionName),
+    enumerateApplies :: !(Map ApplyKey ApplyFunction),
     -- | The closures that agree with a layout: all closures of the program,
     -- or the closures that escaped.
-    enumerateFitting :: !(Map (Bool, [[GrinRep]], String) (Set GrinNodeTag)),
-    enumerateFunctions :: ![GrinFunction]
+    enumerateFitting :: !(Map (Bool, [[GrinRep]], String) (Set GrinNodeTag))
   }
 
 type EnumerateM = State EnumerateState
 
--- | The most alternatives of a function that only a part of the thunks or
--- of the closures use. A larger set uses the function for all of them. That
--- function selects its alternative with a branch table, so its size does
--- not change its time, and one copy keeps the code small.
+-- | The most alternatives of a function for one set of thunks or closures.
+-- A larger set of thunks uses the function for all thunks. All larger sets
+-- of closures with one layout share a function that has the closures of
+-- these sets. Such a function selects its alternative with a branch table,
+-- so its size does not change its time, and one copy keeps the code small.
 enumerateSetLimit :: Int
 enumerateSetLimit = 12
 
@@ -88,7 +104,7 @@ enumerateSetLimit = 12
 -- analysis, each site can get each object.
 enumerateEvalApply :: Maybe PointsTo -> Set FunctionName -> GrinProgram -> (GrinProgram, EvalDispatch)
 enumerateEvalApply analysis thunks program =
-  ( program {grinFunctions = functions <> reverse (enumerateFunctions final)},
+  ( program {grinFunctions = functions <> List.sortOn grinFunctionName [applyDefinition key function | (key, function) <- Map.toList (enumerateApplies final)]},
     EvalDispatch
       { dispatchThunks = thunks,
         dispatchEvals = Map.fromList [(name, members) | (members, name) <- Map.toList (enumerateEvals final), name /= allThunks],
@@ -101,7 +117,7 @@ enumerateEvalApply analysis thunks program =
     (functions, final) =
       runState
         (mapM enumerateFunction (grinFunctions program))
-        (EnumerateState names' (1 + maximumProgramVarUnique program) (Map.singleton thunks allThunks) Map.empty Map.empty [])
+        (EnumerateState names' (1 + maximumProgramVarUnique program) (Map.singleton thunks allThunks) Map.empty Map.empty)
     signatures =
       Map.fromList
         ( [(grinFunctionName function, (map grinVarRuntimeRep (grinFunctionParameters function), grinFunctionResultRep function)) | function <- grinFunctions program]
@@ -174,7 +190,7 @@ enumerateEvalApply analysis thunks program =
       if Set.null fitting
         then pure (GrinApply resultRep value groups)
         else do
-          name <- applyFunction (if Set.size sharedFitting > enumerateSetLimit || Set.size fitting > enumerateSetLimit then AllClosures else SomeClosures fitting) resultRep shape
+          name <- applyFunction fitting resultRep shape
           pure (GrinCall resultRep name (value : concat groups))
       where
         shape = map (map grinValueRuntimeRep) groups
@@ -192,55 +208,67 @@ enumerateEvalApply analysis thunks program =
                   modify' (\state -> state {enumerateFitting = Map.insert key fitting (enumerateFitting state)})
                   pure fitting
 
-    applyFunction normal resultRep shape = do
-      let key = ApplyKey normal shape (ApplyResult (show resultRep) resultRep)
+    applyFunction fitting resultRep shape = do
+      let shared = Set.size fitting > enumerateSetLimit
+          key = ApplyKey (if shared then Nothing else Just fitting) shape (ApplyResult (show resultRep) resultRep)
       known <- gets (Map.lookup key . enumerateApplies)
-      case known of
-        Just name -> pure name
-        Nothing -> do
-          name <- freshName "$apply"
-          modify' (\state -> state {enumerateApplies = Map.insert key name (enumerateApplies state)})
-          function <- freshVar "$function" liftedGrinRep
-          binder <- freshVar "$function" liftedGrinRep
-          groups <- mapM (mapM (freshVar "$argument")) shape
-          alternatives <- concat <$> mapM (closureAlternative normal resultRep groups) (Set.toAscList (membersOf normal))
-          let values = map (map GrinVarValue) groups
-              other = GrinAlt GrinDefaultAlt [] (GrinApply resultRep (GrinVarValue function) values)
-              generated =
-                GrinFunction
-                  { grinFunctionName = name,
-                    grinFunctionParameters = function : concat groups,
-                    grinFunctionResultRep = resultRep,
-                    grinFunctionBody = GrinCase (GrinVarValue function) binder (alternatives <> [other])
-                  }
-          modify' (\state -> state {enumerateFunctions = generated : enumerateFunctions state})
-          pure name
+      function <- case known of
+        Just function -> pure function
+        Nothing ->
+          ApplyFunction
+            <$> freshName "$apply"
+            <*> freshVar "$function" liftedGrinRep
+            <*> freshVar "$function" liftedGrinRep
+            <*> mapM (mapM (freshVar "$argument")) shape
+            <*> pure Set.empty
+            <*> pure Map.empty
+      -- An alternative can apply its result with this function, so the
+      -- state has the closures before their alternatives.
+      let added = fitting `Set.difference` applyMembers function
+      modify' (\state -> state {enumerateApplies = Map.insert key function {applyMembers = applyMembers function <> added} (enumerateApplies state)})
+      forM_ (Set.toAscList added) $ \tag -> do
+        alternative <- closureAlternative shared resultRep (applyGroups function) tag
+        forM_ alternative $ \made ->
+          modify' (\state -> state {enumerateApplies = Map.adjust (\current -> current {applyAlternatives = Map.insert tag made (applyAlternatives current)}) key (enumerateApplies state)})
+      pure (applyName function)
+
+    applyDefinition (ApplyKey _ _ (ApplyResult _ resultRep)) function =
+      GrinFunction
+        { grinFunctionName = applyName function,
+          grinFunctionParameters = applyFunctionVar function : concat (applyGroups function),
+          grinFunctionResultRep = resultRep,
+          grinFunctionBody =
+            GrinCase
+              (GrinVarValue (applyFunctionVar function))
+              (applyBinder function)
+              (Map.elems (applyAlternatives function) <> [GrinAlt GrinDefaultAlt [] (GrinApply resultRep (GrinVarValue (applyFunctionVar function)) (map (map GrinVarValue) (applyGroups function)))])
+        }
 
     membersOf closures =
       case closures of
         SomeClosures tags -> tags
         AllClosures -> allClosures
 
-    closureAlternative closures resultRep groups tag =
+    closureAlternative shared resultRep groups tag =
       case applicationOf resultRep (map (map grinVarRuntimeRep) groups) tag of
-        Nothing -> pure []
+        Nothing -> pure Nothing
         Just (Application name stored use) -> do
           fields <- mapM (freshVar "$field") stored
           let values = map (map GrinVarValue) groups
               alternative = GrinAlt (GrinTagAlt tag) fields
               call rep taken = GrinCall rep name (map GrinVarValue fields <> concat taken)
           case use of
-            ApplyExact -> pure [alternative (call resultRep values)]
-            -- The function for all closures lets the runtime make the
+            ApplyExact -> pure (Just (alternative (call resultRep values)))
+            -- The function for the large sets lets the runtime make the
             -- larger closures, because their number is large.
             ApplyPartial remaining
-              | closures == AllClosures -> pure []
-              | otherwise -> pure [alternative (GrinStore (GrinNode (GrinClosure name remaining) (map GrinVarValue fields <> concat values)))]
+              | shared -> pure Nothing
+              | otherwise -> pure (Just (alternative (GrinStore (GrinNode (GrinClosure name remaining) (map GrinVarValue fields <> concat values)))))
             ApplyOver count -> do
               let (taken, rest) = splitAt count values
               result <- freshVar "$applied" liftedGrinRep
               next <- applyCall (siteClosures (analysis >>= \known -> resultTags known name)) resultRep (GrinVarValue result) rest
-              pure [alternative (GrinBind [result] (call liftedResultRep taken) next)]
+              pure (Just (alternative (GrinBind [result] (call liftedResultRep taken) next)))
 
     -- What an application does with a closure, if the layouts agree. Each
     -- other closure cannot get to the application.

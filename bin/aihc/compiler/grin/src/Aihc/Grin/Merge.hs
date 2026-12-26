@@ -15,12 +15,18 @@
 --
 -- Another unit can call an exported function by its name, so the pass does
 -- not merge exported functions.
+--
+-- A program that enumerates its thunks and closures also needs the pass
+-- before the enumeration. After it, two copies of a function call different
+-- dispatchers, and two copies of a thunk entry update different thunks.
+-- Thus they are not identical any more.
 module Aihc.Grin.Merge
   ( mergeIdenticalFunctions,
+    mergeIdenticalPlainFunctions,
   )
 where
 
-import Aihc.Grin.Cps (mapEnumeration)
+import Aihc.Grin.Cps (ContinuationFrameKind, mapEnumeration)
 import Aihc.Grin.Gc (GcGrinProgram (..))
 import Aihc.Grin.Syntax
 import Aihc.Util.Parallel (parallelMap)
@@ -61,7 +67,31 @@ mergeIdenticalFunctions gc
   | Map.null replacements = gc
   | otherwise = replaceFunctions replacements gc
   where
-    program = gcGrinProgram gc
+    replacements = identicalFunctions facts (gcGrinProgram gc)
+    facts name =
+      FunctionFacts
+        { factsContinuation = Map.lookup name (gcFunctionContinuations gc),
+          factsFrame = Map.lookup name (gcContinuationFrames gc),
+          factsIsContinuation = Set.member name (gcContinuationFunctions gc),
+          factsUpdates = Set.member name (gcUpdatingThunks gc)
+        }
+
+-- | Merge the identical functions of a program before CPS conversion.
+mergeIdenticalPlainFunctions :: GrinProgram -> GrinProgram
+mergeIdenticalPlainFunctions program = replaceProgramFunctions (identicalFunctions (const (FunctionFacts Nothing Nothing False False)) program) program
+
+-- | The CPS and GC facts of a function.
+data FunctionFacts = FunctionFacts
+  { factsContinuation :: !(Maybe GrinVar),
+    factsFrame :: !(Maybe ContinuationFrameKind),
+    factsIsContinuation :: !Bool,
+    factsUpdates :: !Bool
+  }
+
+-- | The functions to remove, each with the identical function that stays.
+identicalFunctions :: (FunctionName -> FunctionFacts) -> GrinProgram -> Map FunctionName FunctionName
+identicalFunctions facts program = mergeRounds candidates groups users (MonoidMap.nonNullKeys groups) Map.empty
+  where
     exported = Set.fromList (grinExportedFunctions program)
     -- The candidates in program order. The first function of a group in
     -- program order stays.
@@ -71,7 +101,7 @@ mergeIdenticalFunctions gc
     eligible = [(index, function) | (index, function) <- zip [0 ..] (grinFunctions program), not (Set.member (grinFunctionName function) exported)]
     candidates =
       IntMap.fromList
-        (zip (map fst eligible) (zip (map (grinFunctionName . snd) eligible) (parallelMap (hashedKey . functionKey gc . snd) eligible)))
+        (zip (map fst eligible) (zip (map (grinFunctionName . snd) eligible) (parallelMap (hashedKey . functionKey facts . snd) eligible)))
     groups = positionsByKey candidates
     users =
       MonoidMap.fromList
@@ -79,7 +109,6 @@ mergeIdenticalFunctions gc
         | (index, (_, key)) <- IntMap.toList candidates,
           referenced <- keyFunctions (unhashedKey key)
         ]
-    replacements = mergeRounds candidates groups users (MonoidMap.nonNullKeys groups) Map.empty
 
 -- | The state of the merge rounds: the key of each remaining candidate by its
 -- position in the program, the candidates of each key, and the candidates
@@ -166,18 +195,7 @@ renameKey self rename = go
 replaceFunctions :: Map FunctionName FunctionName -> GcGrinProgram -> GcGrinProgram
 replaceFunctions replacements gc =
   gc
-    { gcGrinProgram =
-        program
-          { grinFunctions =
-              [ function {grinFunctionBody = replaceExpr rename (grinFunctionBody function)}
-              | function <- grinFunctions program,
-                not (Map.member (grinFunctionName function) replacements)
-              ],
-            grinGlobals =
-              [ global {grinGlobalNode = replaceNode rename (grinGlobalNode global)}
-              | global <- grinGlobals program
-              ]
-          },
+    { gcGrinProgram = replaceProgramFunctions replacements (gcGrinProgram gc),
       gcContinuationFunctions = Set.filter (`Map.notMember` replacements) (gcContinuationFunctions gc),
       gcContinuationFrames = Map.withoutKeys (gcContinuationFrames gc) removed,
       gcFunctionContinuations = Map.withoutKeys (gcFunctionContinuations gc) removed,
@@ -185,8 +203,23 @@ replaceFunctions replacements gc =
       gcEnumeration = mapEnumeration rename <$> gcEnumeration gc
     }
   where
-    program = gcGrinProgram gc
     removed = Map.keysSet replacements
+    rename name = Map.findWithDefault name name replacements
+
+replaceProgramFunctions :: Map FunctionName FunctionName -> GrinProgram -> GrinProgram
+replaceProgramFunctions replacements program =
+  program
+    { grinFunctions =
+        [ function {grinFunctionBody = replaceExpr rename (grinFunctionBody function)}
+        | function <- grinFunctions program,
+          not (Map.member (grinFunctionName function) replacements)
+        ],
+      grinGlobals =
+        [ global {grinGlobalNode = replaceNode rename (grinGlobalNode global)}
+        | global <- grinGlobals program
+        ]
+    }
+  where
     rename name = Map.findWithDefault name name replacements
 
 replaceExpr :: (FunctionName -> FunctionName) -> GrinExpr -> GrinExpr
@@ -292,21 +325,21 @@ hashKey = go 0x0bf29ce484222325
 -- | The number of each variable, in the order of its first occurrence.
 type KeyM = State (Map GrinVar Int)
 
-functionKey :: GcGrinProgram -> GrinFunction -> Key
-functionKey gc function =
+functionKey :: (FunctionName -> FunctionFacts) -> GrinFunction -> Key
+functionKey facts function =
   evalState
     ( do
         parameters <- mapM varKey (grinFunctionParameters function)
-        continuation <- traverse varKey (Map.lookup name (gcFunctionContinuations gc))
+        continuation <- traverse varKey continuationVar
         body <- exprKey name (grinFunctionBody function)
         pure
           ( KeyNode
               0
               [ KeyNode 0 parameters,
                 KeyResult (grinFunctionResultRep function),
-                KeyInt (frameCode (Map.lookup name (gcContinuationFrames gc))),
-                KeyInt (if Set.member name (gcContinuationFunctions gc) then 1 else 0),
-                KeyInt (if Set.member name (gcUpdatingThunks gc) then 1 else 0),
+                KeyInt (frameCode frame),
+                KeyInt (if isContinuation then 1 else 0),
+                KeyInt (if updates then 1 else 0),
                 maybe (KeyNode 0 []) (KeyNode 1 . pure) continuation,
                 body
               ]
@@ -315,6 +348,7 @@ functionKey gc function =
     Map.empty
   where
     name = grinFunctionName function
+    FunctionFacts continuationVar frame isContinuation updates = facts name
     frameCode = maybe (-1) (toInteger . fromEnum)
 
 varKey :: GrinVar -> KeyM Key

@@ -686,7 +686,9 @@ compileFcModules primPackage config probe verbose outputPaths moduleParts = fold
       | compileGrinPointsTo config && Lower.lowerPointerTags (lowerTargetFor target) =
           -- The new entries have variables that the first analysis does not
           -- know, thus the program with the entries gets its own analysis.
-          let (separate, entries) = Grin.separateThunkEntries program
+          -- The dispatchers make copies of a function different, thus the
+          -- merge comes first.
+          let (separate, entries) = Grin.separateThunkEntries (Grin.mergeIdenticalPlainFunctions program)
               (enumerated, dispatch) = Grin.enumerateEvalApply (Grin.analyzePointsTo separate) entries separate
            in Grin.toCpsGrinWith (Grin.ThunkUpdates dispatch) enumerated
       | otherwise = Grin.toCpsGrin program
