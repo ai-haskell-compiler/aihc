@@ -340,7 +340,7 @@ exportsTables (Exports scope) =
 
 -- | The match on the record gives evaluated maps to the scope.
 exportsFromTables :: ExportTables -> Exports
-exportsFromTables (ExportTables terms types constructors recordFields methods associatedTypes fixities typeFixities methodClasses) =
+exportsFromTables (ExportTables terms types constructors recordFields methods associatedTypes fixities typeFixities classesOfMethods) =
   Exports
     emptyScope
       { scopeTerms = terms,
@@ -351,7 +351,7 @@ exportsFromTables (ExportTables terms types constructors recordFields methods as
         scopeAssociatedTypes = associatedTypes,
         scopeFixities = fixities,
         scopeTypeFixities = typeFixities,
-        scopeMethodClasses = methodClasses
+        scopeMethodClasses = classesOfMethods
       }
 
 -- | The names that every module sees without an import: the terms that
