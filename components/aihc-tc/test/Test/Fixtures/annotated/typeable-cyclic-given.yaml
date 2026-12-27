@@ -1,0 +1,43 @@
+annotated:
+- |
+  module Main where
+  import Type.Reflection (Typeable)
+  data Bad
+       └─ type: Type
+  data Alpha a
+       └─ type: Type → Type
+  type family Opaque a where
+              └─ type: Type → Type
+    Opaque (Alpha (Alpha a)) = Bad
+    Opaque (Alpha a) = a
+  need :: Typeable a => a -> ()
+  need _ = ()
+  │    │   └─ type: ()
+  │    └─ type: a
+  └─ type: ∀ a. (Type.Reflection.Typeable a) ⇒ a → ()
+  use :: (a ~ Alpha (Opaque a)) => a -> ()
+  use x = need x
+          └─ error: unsolved constraint Typeable a
+- |
+  module Type.Reflection where
+  class Typeable a where
+  └─ class methods:
+extensions: [TypeFamilies, GADTs]
+modules:
+- |
+  module Type.Reflection where
+  class Typeable a where
+- |
+  module Main where
+  import Type.Reflection (Typeable)
+  data Bad
+  data Alpha a
+  type family Opaque a where
+    Opaque (Alpha (Alpha a)) = Bad
+    Opaque (Alpha a) = a
+  need :: Typeable a => a -> ()
+  need _ = ()
+  use :: (a ~ Alpha (Opaque a)) => a -> ()
+  use x = need x
+reason: "the solver keeps the wanteds that it already visited for the parts of a Typeable wanted, thus the loop from Typeable a to its part Typeable (Opaque a) and back stops"
+status: pass
