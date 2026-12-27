@@ -1528,6 +1528,7 @@ typeVariablesOf ty =
     TVar name -> Set.singleton (unqualifiedNameOccurrence name)
     TImplicitParam _ inner -> typeVariablesOf inner
     TForall telescope inner -> typeVariablesOf inner `Set.difference` Set.fromList (map tyVarBinderName (forallTelescopeBinders telescope))
+    TExists binders inner -> typeVariablesOf inner `Set.difference` Set.fromList (map tyVarBinderName binders)
     TApp function argument -> typeVariablesOf function <> typeVariablesOf argument
     TTypeApp function argument -> typeVariablesOf function <> typeVariablesOf argument
     TInfix left _ _ right -> typeVariablesOf left <> typeVariablesOf right
@@ -3808,6 +3809,12 @@ resolveType ty =
       R.TSplice <$> withExpressionQuote False (resolveExpr expr)
     TWildcard -> pure R.TWildcard
     TQuasiQuote {} -> fromParserType ty <$ unhandledSyntax ResolutionNamespaceType "TQuasiQuote"
+    -- The type checker does not have the erased existential type yet.
+    TExists {} -> do
+      sp <- currentSpan
+      resolveError <- resolveFailure sp (IdentifierNamed "exists") ResolutionNamespaceType "existential types are not supported"
+      let name = (R.mkName Nothing NameVarId "exists") {R.nameSourceSpan = fromMaybe noSourceSpan sp, R.nameResolution = Just (ResolutionError resolveError)}
+      pure (R.TCon name Unpromoted)
 
 -- | The promotion of a list or a boxed tuple in a type. Without
 -- @ListTuplePuns@, the brackets and the parentheses in a type are the data
