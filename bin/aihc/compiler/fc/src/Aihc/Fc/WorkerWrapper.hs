@@ -131,7 +131,7 @@ import Aihc.Fc.Size (isLiftedType)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (TypeEnv (..), coercionEndpoints, evaluateTypeEnv, extendBinder, lookupHeaderType, reduceType, repOf, substType, typeEnvFromProgram, viewForAll, viewFun, withUnboxedTuples)
-import Aihc.Fc.Wired (maxUnboxedSumArity, wiredGhcTypes)
+import Aihc.Fc.Wired (liftedRepName, maxUnboxedSumArity, wiredGhcTypes)
 import Aihc.Prim.Wiring (unboxedSumDataConName, unboxedSumTyConName)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
@@ -550,7 +550,7 @@ data Boxity = Boxity
     boxityMatched :: Set Name,
     -- | The functions in scope with a constructed sum result that split,
     -- or did split. A tail call of such a function is a constructed tail.
-    boxitySums :: Map Name ResultProduct
+    boxitySums :: Map Name SumResult
   }
 
 -- | The functions of which every use is a call whose result a case takes
@@ -652,43 +652,80 @@ bindingUses owner = binding
           (ExVar name, _ : _) | nameSort name /= SortDataConstructor -> [name]
           _ -> []
 
+-- | A constructed sum result: the fields of its constructors that the
+-- worker returns as the fields of a product, by the constructor and the
+-- position, and what the worker returns.
+data SumResult = SumResult !(Set (Name, Int)) !ResultProduct
+
 -- | A function that can have a constructed sum result.
 data SumCandidate = SumCandidate
   { -- | The constructors of the result with the types of their fields.
     candidateConstructors :: [(Name, [Type])],
+    -- | The fields that the worker can return as the fields of a product:
+    -- the constructor and the position of the field, the constructor of
+    -- the product, and the types of its fields.
+    candidateNested :: [((Name, Int), (Name, [Type]))],
     -- | The tails of the body, and its join points.
-    candidateLeaves :: [Expr],
+    candidateLeaves :: [(Set Name, Map Name Expr, Expr)],
     candidateJoins :: Set Name,
-    -- | What the worker returns.
-    candidateResult :: ResultProduct
+    candidateEnv :: TypeEnv,
+    -- | What the worker returns when it returns the given fields as the
+    -- fields of a product.
+    candidateResult :: Set (Name, Int) -> ResultProduct
   }
 
--- | What the candidates with a constructed sum result return. A candidate
--- can return through a call of another one, so the result is a greatest
--- fixpoint: a round takes away the candidates with another tail.
-settleSums :: Map Name SumCandidate -> Map Name ResultProduct
-settleSums = Map.map candidateResult . settle
+-- | The candidates with a constructed sum result. A candidate can return
+-- through a call of another one, so the result is a greatest fixpoint: at
+-- the start each candidate returns each possible field as the fields of a
+-- product. A round takes away what the tails do not give.
+settleSums :: Map Name SumCandidate -> Map Name SumResult
+settleSums candidates = settle (Map.map (Set.fromList . map fst . candidateNested) candidates)
   where
     settle current
-      | Map.size next == Map.size current = current
+      | next == current = Map.intersectionWith (\candidate nested -> SumResult nested (candidateResult candidate nested)) candidates current
       | otherwise = settle next
       where
-        next = Map.filter (constructedSum (`Map.member` current)) current
+        next = Map.mapMaybeWithKey (\name _ -> constructedSum (`Map.lookup` current) =<< Map.lookup name candidates) current
 
--- | Whether every tail of a candidate is a constructor. A tail can also be
--- an absurd case, a call of a join point, or a call of a function that
--- returns the same sum. The argument knows such functions.
-constructedSum :: (Name -> Bool) -> SumCandidate -> Bool
-constructedSum known candidate = all accepted (candidateLeaves candidate)
+-- | The fields that a candidate returns as the fields of a product, or
+-- 'Nothing' when a tail is not a constructor. A tail can also be an
+-- absurd case, a call of a join point, or a call of a function that
+-- returns the same sum. The argument gives the fields that such a
+-- function returns as the fields of a product.
+--
+-- A field is lazy, so the worker must not evaluate anything for it that a
+-- tail left for later. Thus the rules for a field that the worker returns
+-- as the fields of a product are the rules of 'nestedFieldTails'.
+constructedSum :: (Name -> Maybe (Set (Name, Int))) -> SumCandidate -> Maybe (Set (Name, Int))
+constructedSum known candidate = do
+  called <- concat <$> traverse accepted leaves
+  pure (Set.fromList [field | (field, product') <- candidateNested candidate, all (Set.member field) called, all (builds field product') leaves])
   where
-    accepted leaf =
+    leaves = candidateLeaves candidate
+    -- What a tail that is a call returns, or no value for another tail.
+    accepted (_, _, leaf) =
       case leaf of
-        ExAbsurd {} -> True
+        ExAbsurd {} -> Just []
         _ -> case castedSpine leaf of
           (ExVar name, spine)
-            | Just fields <- List.lookup name (candidateConstructors candidate) -> length (rights spine) == length fields
-            | otherwise -> Set.member name (candidateJoins candidate) || known name
-          _ -> False
+            | Just fields <- List.lookup name (candidateConstructors candidate) -> [] <$ guard (length (rights spine) == length fields)
+            | Set.member name (candidateJoins candidate) -> Just []
+            | otherwise -> (: []) <$> known name
+          _ -> Nothing
+    builds (con, index) (fieldCon, fieldFields) (_, lets, leaf) =
+      case collectSpine leaf of
+        (ExVar name, spine)
+          | name == con,
+            field : _ <- drop index (rights spine) ->
+              case constructorArguments lets fieldCon (length fieldFields) field of
+                Just values -> and (zipWith safeField fieldFields values)
+                Nothing -> False
+        -- A constructor under a cast does not show its field.
+        _ -> case castedSpine leaf of
+          (ExVar name, _) -> name /= con
+          _ -> True
+    safeField ty value = isLiftedType env ty || isTrivial value || isJust (safePrimitiveCall env value)
+    env = candidateEnv candidate
 
 -- | A function with a result of a type with more than one constructor.
 -- The arguments are the number of its parameters, its type, and its body.
@@ -702,23 +739,38 @@ sumCandidate types count declaredType function = do
   guard (all ((<= maxStrictWorkerArguments) . length . snd) constructors)
   reps <- traverse (traverse (repOf env) . snd) constructors
   let arity = length constructors
-      alternative ordinal (con, fields) fieldReps =
-        let payload = case zip fields fieldReps of
+      nestedFields =
+        [ ((con, index), (Shape fieldCon fieldArguments [FieldShape ty rep Nothing | (ty, rep) <- zip fieldFields fieldReps], (fieldCon, fieldFields)))
+        | (con, fields) <- constructors,
+          -- The limit reads the types only, so that all the functions of a
+          -- type agree on the fields.
+          (index, fieldType) <- take 1 [(index, fieldType) | (index, fieldType) <- zip [0 ..] fields, Just (_, _, fieldFields) <- [productConstructor env fieldType], length fields + length fieldFields <= maxStrictWorkerArguments],
+          Just (fieldCon, fieldArguments, fieldFields) <- [productConstructor env fieldType],
+          Just fieldReps <- [traverse (repOf env) fieldFields]
+        ]
+      alternative nested ordinal (con, fields) fieldReps =
+        let shape' = Shape con arguments [FieldShape ty rep (if Set.member (con, index) nested then fst <$> List.lookup (con, index) nestedFields else Nothing) | (index, ty, rep) <- zip3 [0 ..] fields fieldReps]
+            payload = case shapeFields shape' of
               [(ty, _)] -> PayloadField ty
-              _ -> PayloadTuple (wired ("Tuple" <> T.pack (show (length fields)) <> "#") SortDataConstructor) (fieldReps <> fields)
-         in SumAlternative (wired (unboxedSumDataConName ordinal arity) SortDataConstructor) (Shape con arguments [FieldShape ty rep Nothing | (ty, rep) <- zip fields fieldReps]) payload
-      alternatives = zipWith3 alternative [1 ..] constructors reps
-      payloads = map payloadType alternatives
-  payloadReps <- traverse (repOf env) payloads
-  let sumArguments = payloadReps <> payloads
-      sumType = List.foldl' TyApp (TyCon (wired (unboxedSumTyConName arity) SortTypeConstructor)) sumArguments
-  _ <- repOf env sumType
+              flat -> PayloadTuple (wired ("Tuple" <> T.pack (show (length flat)) <> "#") SortDataConstructor) (map snd flat <> map fst flat)
+         in SumAlternative (wired (unboxedSumDataConName ordinal arity) SortDataConstructor) shape' payload
+      result nested =
+        let alternatives = zipWith3 (alternative nested) [1 ..] constructors reps
+            payloads = map payloadType alternatives
+            sumArguments = map (fromMaybe (TyCon (liftedRepName primPackage)) . repOf env) payloads <> payloads
+         in ResultSum alternatives sumArguments (List.foldl' TyApp (TyCon (wired (unboxedSumTyConName arity) SortTypeConstructor)) sumArguments)
+      known nested = case result nested of
+        ResultSum alternatives _ ty -> isJust (repOf env ty) && and [isJust (repOf env (payloadType payload)) | payload <- alternatives]
+        _ -> False
+  guard (known Set.empty && known (Set.fromList (map fst nestedFields)))
   pure
     SumCandidate
       { candidateConstructors = constructors,
-        candidateLeaves = [leaf | (_, _, leaf) <- tupleLeaves joins inner],
+        candidateNested = [(field, product') | (field, (_, product')) <- nestedFields],
+        candidateLeaves = tupleLeaves joins inner,
         candidateJoins = joins,
-        candidateResult = ResultSum alternatives sumArguments sumType
+        candidateEnv = env,
+        candidateResult = result
       }
   where
     primPackage = tePrimPackage types
@@ -1163,7 +1215,7 @@ data Split = Split
     -- | What the worker returns, when only the result changes.
     splitResultOnly :: !(Maybe ResultKind),
     -- | The constructed sum that the worker returns.
-    splitSumResult :: !(Maybe ResultProduct)
+    splitSumResult :: !(Maybe SumResult)
   }
 
 -- | The lambdas of a function, with the lambdas of a newtype result.
@@ -1265,8 +1317,12 @@ splitFunction takesApart types self declaredType workerName demands function =
       | Just found <- Map.lookup self (boxitySums takesApart) = Just found
       | Set.member self (boxityMatched takesApart) = do
           candidate <- sumCandidate types (length demands) declaredType function
-          guard (constructedSum (\name -> name == self || Map.member name (boxitySums takesApart)) candidate)
-          pure (candidateResult candidate)
+          let inScope name = (\(SumResult nested _) -> nested) <$> Map.lookup name (boxitySums takesApart)
+              settle nested = do
+                next <- constructedSum (\name -> if name == self then Just nested else inScope name) candidate
+                if next == nested then pure nested else settle next
+          nested <- settle (Set.fromList (map fst (candidateNested candidate)))
+          pure (SumResult nested (candidateResult candidate nested))
       | otherwise = Nothing
     plan = do
       lambdas <- functionShape types (length demands) declaredType function
@@ -1296,7 +1352,7 @@ splitFunction takesApart types self declaredType workerName demands function =
           -- A join point returns what the worker returns, so its type
           -- gets the representation of the fields.
           retypes shape = Set.null joins || isJust (snd =<< returnedOf env shape)
-          resultProduct = mfilter retypes (flatResult <|> nestedResult <|> selfSum)
+          resultProduct = mfilter retypes (flatResult <|> nestedResult <|> sumResult)
           flatResult = do
             (con, arguments, fields) <- productConstructor env result
             guard (withinStrictLimit env con fields)
@@ -1342,6 +1398,9 @@ splitFunction takesApart types self declaredType workerName demands function =
             _ <- lookupHeaderType env returnedCon
             _ <- lookupHeaderType env returnedTyCon
             pure (ResultNested tupleCon tupleArguments components returnedCon returnedArguments (List.foldl' TyApp (TyCon returnedTyCon) returnedArguments))
+          -- Each constructor becomes an alternative of an unboxed sum. See
+          -- 'constructedSum'.
+          sumResult = (\(SumResult _ shaped) -> shaped) <$> selfSum
       guard (not (Set.null unboxedNames) || isJust resultProduct)
       pure (tyBinders, parameters, shapeCastLayers lambdas, shapeArrows lambdas, result, resultProduct, inner)
     -- One unlifted field is returned as it is. More fields are returned in

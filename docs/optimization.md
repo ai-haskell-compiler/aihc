@@ -803,8 +803,10 @@ name {-# INLINE #-} = λn k. case $wname n k of
   Sum2_2# a -> Just a
 ```
 
-A field of a constructor is lazy, and the payload is lazy too. A product
-in a field, such as the pair in `Just (a, b)`, stays an object.
+A field of a constructor is lazy, and the payload is lazy too. The worker
+returns the fields of a product, such as the pair in `Just (a, b)`, only
+when every tail with that constructor builds the product. The rules for
+such a field are the rules of a nested constructed result.
 
 A top-level function can call another one in a tail. Thus the pass finds
 the constructed sum results of the whole program as a greatest fixpoint.
