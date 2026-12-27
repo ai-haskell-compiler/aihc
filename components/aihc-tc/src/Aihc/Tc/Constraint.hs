@@ -17,6 +17,7 @@ module Aihc.Tc.Constraint
     -- * Constraints
     Ct (..),
     mkWantedCt,
+    applyValueArguments,
     mkWantedEqCt,
     ctEqProvenance,
 
@@ -132,9 +133,31 @@ data Ct = Ct
     -- kind can tell more than its solution does: the solution @(:~~:)
     -- Int@ of @f :: Type -> Type@ does not keep the kind of its next
     -- argument.
-    ctWrittenPred :: !Pred
+    ctWrittenPred :: !Pred,
+    -- | The number of value arguments that the occurrence must still get
+    -- before it reaches the context that this wanted comes from. The
+    -- number is zero for each other wanted.
+    --
+    -- A signature keeps its nested contexts in prenex form. With @via ::
+    -- T -> forall a. C a => a -> Int@, the scheme of @via@ is @forall a. C
+    -- a => T -> a -> Int@. The occurrence @via@ without an argument gives
+    -- the wanted @C a0@ with the number one. GHC does not instantiate the
+    -- nested quantifier there, thus the monomorphism restriction does not
+    -- apply to this wanted.
+    ctNestedDepth :: !Int
   }
   deriving (Show)
+
+-- | Decrease the nested depth of each simple wanted by the number of value
+-- arguments that its expression gets (see 'ctNestedDepth').
+applyValueArguments :: Int -> WantedConstraints -> WantedConstraints
+applyValueArguments count wanteds
+  | count <= 0 = wanteds
+  | otherwise = wanteds {wcSimple = map reach (wcSimple wanteds)}
+  where
+    reach ct
+      | ctNestedDepth ct == 0 = ct
+      | otherwise = ct {ctNestedDepth = max 0 (ctNestedDepth ct - count)}
 
 -- | Create a wanted constraint.
 mkWantedCt :: Pred -> EvVar -> CtOrigin -> Maybe SourceSpan -> Ct
@@ -149,7 +172,8 @@ mkWantedCt p ev orig loc =
       ctBranchGivens = [],
       ctBranchSkolems = [],
       ctBranchOuterMetas = [],
-      ctWrittenPred = p
+      ctWrittenPred = p,
+      ctNestedDepth = 0
     }
 
 -- | Create a wanted equality constraint with expected-vs-actual diagnostic
@@ -174,7 +198,8 @@ mkWantedEqCt actual expected ev orig loc =
       ctBranchGivens = [],
       ctBranchSkolems = [],
       ctBranchOuterMetas = [],
-      ctWrittenPred = EqPred (typeTraceType actual) (typeTraceType expected)
+      ctWrittenPred = EqPred (typeTraceType actual) (typeTraceType expected),
+      ctNestedDepth = 0
     }
 
 ctEqProvenance :: Ct -> Maybe EqProvenance
