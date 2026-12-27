@@ -38,13 +38,13 @@ expected: |-
     pub 1.cZ :: tN
   }
 
-  pub type 1.tG (k : sType) (n : tN) (c : k → sType) (b : (k → sType) → sType) :: sType @N @N @N @N {}
+  pub type family 1.tG (k : sType) (n : tN) (c : k → sType) (b : (k → sType) → sType) :: sType @N @N @N @N {}
 
   pub type 1.t$Dict$C (k : sType) (b : (k → sType) → sType) :: sType {
     pub 1.c$Dict$C :: ∀(k : sType) (b : (k → sType) → sType). t$Dict$C k b
   }
 
-  pub type 1.tAllB (k : sType) (c : k → sType) (b : (k → sType) → sType) :: sType @N @N @N {}
+  pub type family 1.tAllB (k : sType) (c : k → sType) (b : (k → sType) → sType) :: sType @N @N @N {}
 
   pub type 1.tUnit (k : sType) (f : k → sType) :: sType {
     pub 1.cUnit :: ∀(k : sType) (f : k → sType). tUnit k f

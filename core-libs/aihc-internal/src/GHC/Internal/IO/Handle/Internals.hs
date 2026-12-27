@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE NamedFieldPuns #-}
 
 -- | The handle operations that the public handle modules share: the
@@ -48,6 +49,7 @@ module GHC.Internal.IO.Handle.Internals
 where
 
 import Data.Typeable.Internal (Typeable)
+import GHC.Internal.Char (chr)
 import GHC.Internal.Data.Bool (Bool (..), (||))
 import GHC.Internal.Data.Maybe (Maybe (..), isJust)
 import GHC.Internal.Exception.Type (SomeException)
@@ -56,6 +58,7 @@ import GHC.Internal.IO.Buffer
   ( Buffer (..),
     BufferState (..),
     CharBuffer,
+    RawBuffer,
     bufferElems,
     isEmptyBuffer,
     isFullCharBuffer,
@@ -69,7 +72,7 @@ import GHC.Internal.IO.Buffer
     writeWord8Buf,
   )
 import GHC.Internal.Base (Monad (..), String, ($), ($!), (++))
-import GHC.Internal.Classes (Ord (..))
+import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.Exception.Type (ExceptionWithContext (..))
 import GHC.Internal.IO.Encoding.Types (TextEncoding)
 import GHC.Internal.IO.Handle.Read (byteMode, characterBytes, fillIfEmpty, readChar)
@@ -640,12 +643,35 @@ readTextDevice handle_@Handle__ {haByteBuffer} buffer = do
   where
     takeBuffered filled = do
       bytes <- readIORef haByteBuffer
-      case isEmptyBuffer bytes || isFullCharBuffer filled of
-        True -> return filled
+      (left, index) <-
+        copyAscii (bufRaw bytes) (bufR bytes) (bufRaw filled) (bufSize filled) (bufL bytes) (bufR filled)
+      writeIORef haByteBuffer $! bytes {bufL = left}
+      let filled' = filled {bufR = index}
+      case left == bufR bytes || isFullCharBuffer filled' of
+        True -> return filled'
         False -> do
           character <- readChar handle_
           case character of
-            Nothing -> return filled
+            Nothing -> return filled'
             Just next -> do
-              index <- writeCharBuf (bufRaw filled) (bufR filled) next
-              takeBuffered filled {bufR = index}
+              index' <- writeCharBuf (bufRaw filled') (bufR filled') next
+              takeBuffered filled' {bufR = index'}
+
+-- | Copy a run of ASCII bytes to a character buffer, and give the two
+-- indices after the run. The run stops at a byte that is not ASCII, at the
+-- end of the bytes, or when the character buffer is full. The runtime
+-- decodes only Latin-1 and UTF-8 (see 'byteMode'), and the two give an
+-- ASCII byte the same character.
+copyAscii :: RawBuffer Word8 -> Int -> RawCharBuffer -> Int -> Int -> Int -> IO (Int, Int)
+copyAscii source sourceEnd target targetEnd = go
+  where
+    go !left !index =
+      case left >= sourceEnd || index >= targetEnd of
+        True -> return (left, index)
+        False -> do
+          byte <- readWord8Buf source left
+          case byte < 0x80 of
+            False -> return (left, index)
+            True -> do
+              index' <- writeCharBuf target index (chr (fromIntegral byte))
+              go (left + 1) index'

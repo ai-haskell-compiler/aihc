@@ -1,6 +1,6 @@
 format = 2
 compiler = "ghc-9.12.4"
-index-state = "2026-12-26T08:14:24Z"
+index-state = "2026-12-26T09:32:18Z"
 
 [platforms]
 linux-x86_64 = [
@@ -18,7 +18,7 @@ linux-x86_64 = [
   {name = "aihc-experimental", version = "9.1204.0", source = "core", depends = ["aihc-base", "aihc-prim"]},
   {name = "aihc-heap", version = "9.12.4", source = "core", depends = ["aihc-base", "aihc-internal", "aihc-prim"]},
   {name = "aihc-internal", version = "9.1204.0", source = "core", depends = ["aihc-base", "aihc-prim"]},
-  {name = "aihc-parser", version = "11.0.0.0", source = "hackage", revision = 0, sha256 = "86285666b6156b76565ab4334c8f20ead67963f35113214ca0e207fdad4dc78e", cabal-sha256 = "9f973c935d89cb9b5b588331ca2606698b890c9382b003dba948fcd17240732d", depends = ["aihc-base", "aihc-prim", "array", "bytestring", "containers", "deepseq", "megaparsec", "prettyprinter", "text"]},
+  {name = "aihc-parser", version = "11.0.0.1", source = "hackage", revision = 0, sha256 = "6472408144d1ff5176b05beee0509e57120c4b6d72e9b1d47a3d44f9cecd0084", cabal-sha256 = "5c517a11b0f23c7e3492d0b43566ae28153abc4e017095688ad742053a643e25", depends = ["aihc-base", "aihc-prim", "array", "bytestring", "containers", "deepseq", "megaparsec", "prettyprinter", "text"]},
   {name = "aihc-prim", version = "0.13.0", source = "core", depends = ["aihc-rts"]},
   {name = "aihc-resolve", version = "0.6.0", source = "local", depends = ["aihc-base", "aihc-parser", "aihc-prim", "containers", "deepseq", "monoidmap", "text"]},
   {name = "aihc-rts", version = "1.0.2", source = "core", depends = []},

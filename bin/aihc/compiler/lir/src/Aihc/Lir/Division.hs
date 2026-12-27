@@ -1,12 +1,117 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Wide division with a word fast path and a portable normalized algorithm.
-module Aihc.Lir.Division (lowerWideDivision) where
+-- | Wide division with a word fast path and a portable normalized algorithm,
+-- and signed division by a constant.
+module Aihc.Lir.Division (lowerWideDivision, lowerConstantDivision) where
 
 import Aihc.Lir.Inline (inlineModule)
 import Aihc.Lir.Syntax
+import Data.Bits (countTrailingZeros, popCount)
+import Data.List (mapAccumL)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as T
+import Data.Word (Word64)
+
+-- | Replace a signed 64-bit division or remainder by a literal of 2 or more.
+--
+-- A division instruction is much slower than a multiplication, and it needs
+-- tests for the divisors 0 and -1. A power of two gives an arithmetic shift.
+-- Another divisor gives the high half of a multiplication. Both round down,
+-- so a correction of a negative dividend makes them round toward zero.
+--
+-- A remainder uses the quotient of an earlier division of the same block
+-- with the same operands.
+--
+-- Only the native backends use this pass. LLVM and the engines of
+-- WebAssembly do this themselves, and WebAssembly has no instruction for the
+-- high half.
+lowerConstantDivision :: Function -> Function
+lowerConstantDivision function
+  | not (any (any isCandidate . blockInstructions) (functionBlocks function)) = function
+  | otherwise = function {functionBlocks = map rewriteBlock (functionBlocks function)}
+  where
+    isCandidate instruction = case instructionOperation instruction of
+      Binary op I64 _ (OperandLiteral (LitInt divisor)) -> op `elem` [DivS, RemS] && inRange divisor
+      _ -> False
+    inRange divisor = divisor >= 2 && divisor < 2 ^ (63 :: Int)
+    rewriteBlock block = block {blockInstructions = concat (snd (mapAccumL rewrite Map.empty (blockInstructions block)))}
+    -- The map holds the quotient of each dividend and divisor so far.
+    rewrite :: Map (Operand, Integer) Operand -> Instruction -> (Map (Operand, Integer) Operand, [Instruction])
+    rewrite quotients instruction = case instruction of
+      Instruction [result] (Binary DivS I64 value (OperandLiteral (LitInt divisor)))
+        | inRange divisor ->
+            (Map.insert (value, divisor) (OperandVar result) quotients, quotientOf result value divisor result)
+      Instruction [result] (Binary RemS I64 value (OperandLiteral (LitInt divisor)))
+        | inRange divisor ->
+            let part = temporary result
+                (before, multiple) = case (Map.lookup (value, divisor) quotients, exponentOf divisor) of
+                  (Just quotient, _) -> ([], Binary Mul I64 quotient (literal divisor))
+                  (Nothing, Just count) -> (biased result value count, Binary And I64 (OperandVar (part "biased")) (literal (negate divisor)))
+                  (Nothing, Nothing) -> (quotientOf result value divisor (part "quotient"), Binary Mul I64 (OperandVar (part "quotient")) (literal divisor))
+             in ( quotients,
+                  before
+                    <> [ Instruction [part "multiple"] multiple,
+                         Instruction [result] (Binary Sub I64 value (OperandVar (part "multiple")))
+                       ]
+                )
+      _ -> (quotients, [instruction])
+    quotientOf owner value divisor target = case exponentOf divisor of
+      Just count -> biased owner value count <> [Instruction [target] (Binary ShrS I64 (OperandVar (part "biased")) (literal count))]
+      Nothing ->
+        let (magic, count) = signedMagic divisor
+            wraps = magic >= 2 ^ (63 :: Int)
+            high = OperandVar (part "high")
+         in [Instruction [part "low", part "high"] (Wide MulWideS I64 value (literal (if wraps then magic - 2 ^ (64 :: Int) else magic)))]
+              -- The multiplication reads a large number as the number minus
+              -- 2^64. The addition of the dividend corrects the high half.
+              <> [Instruction [part "corrected"] (Binary Add I64 high value) | wraps]
+              <> [ Instruction [part "floor"] (Binary ShrS I64 (if wraps then OperandVar (part "corrected") else high) (literal count)),
+                   Instruction [part "sign"] (Binary ShrU I64 value (literal 63)),
+                   Instruction [target] (Binary Add I64 (OperandVar (part "floor")) (OperandVar (part "sign")))
+                 ]
+      where
+        part = temporary owner
+    -- Add the divisor minus one to a negative dividend.
+    biased owner value count =
+      [ Instruction [part "mask"] (Binary ShrS I64 value (literal 63)),
+        Instruction [part "bias"] (Binary ShrU I64 (OperandVar (part "mask")) (literal (64 - count))),
+        Instruction [part "biased"] (Binary Add I64 value (OperandVar (part "bias")))
+      ]
+      where
+        part = temporary owner
+    literal = OperandLiteral . LitInt
+    -- The first separator that is in no variable of the function.
+    temporary (Var owner) suffix = Var (owner <> separator <> suffix)
+    separator = freshSeparator 0
+    freshSeparator :: Int -> T.Text
+    freshSeparator index =
+      let candidate = "$div" <> T.pack (show index) <> "_"
+       in if any (T.isInfixOf candidate . unVar) variables then freshSeparator (index + 1) else candidate
+    variables = map fst (functionParameters function) <> concat [map fst (blockParameters block) <> concatMap instructionResults (blockInstructions block) | block <- functionBlocks function]
+
+-- | The exponent of a power of two.
+exponentOf :: Integer -> Maybe Integer
+exponentOf divisor
+  | popCount divisor == 1 = Just (toInteger (countTrailingZeros (fromInteger divisor :: Word64)))
+  | otherwise = Nothing
+
+-- | A multiplier @m@ below @2^64@ and the smallest shift @s@ that divide by
+-- @d@. Let @f@ be the floor of @n * m / 2^(64 + s)@ for a signed 64-bit @n@.
+-- The quotient rounded toward zero is @f@, or @f + 1@ when @n@ is negative.
+-- This holds when @m * d@ is more than @2^(64 + s)@ by at most @2^(s + 1)@.
+-- See "Division by Invariant Integers using Multiplication" by Granlund and
+-- Montgomery.
+signedMagic :: Integer -> (Integer, Integer)
+signedMagic divisor = go 0
+  where
+    go shift
+      | magic * divisor - power <= 2 ^ (shift + 1) = (magic, shift)
+      | otherwise = go (shift + 1)
+      where
+        power = 2 ^ (64 + shift)
+        magic = power `div` divisor + 1
 
 -- | Splice division before register allocation or backend control-flow analysis.
 -- The hardware path retains one wide operation after its input checks.

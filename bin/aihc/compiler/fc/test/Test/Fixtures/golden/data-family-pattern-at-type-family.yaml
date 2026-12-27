@@ -41,7 +41,7 @@ expected: |-
 
   axiom 1.$ax$Payload$PayloadUnit : tPayload tUnit ~R t$R$Payload$PayloadUnit
 
-  pub type 1.tWrap (a : sType) :: sType @N {}
+  pub type family 1.tWrap (a : sType) :: sType @N {}
 
   axiom 1.$ax$Wrap$Unit : tWrap tUnit ~N tPayload tUnit
 

@@ -1,3 +1,5 @@
+{-# LANGUAGE DerivingVia #-}
+
 -- | The @coverage@ command: reports of the @.tix@ file of a program that
 -- @--coverage@ built, with the @.mix@ files of its modules.
 --
@@ -26,11 +28,18 @@ import Aihc.Cli.Options (CoverageAction (..), CoverageOptions (..))
 import Aihc.Fc.Coverage (BoxLabel (..), CondBox (..), CoverageBox (..))
 import Control.Monad (filterM, forM, unless, when)
 import Data.Char (isDigit, isSpace)
+import Data.Foldable (fold)
 import Data.List (isPrefixOf, sort, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe)
+import Data.Monoid (Sum (..))
+import Data.MonoidMap (MonoidMap)
+import Data.MonoidMap qualified as MonoidMap
+import Data.Set (Set)
+import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Word (Word32)
+import GHC.Generics (Generic, Generically (..))
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory, makeAbsolute)
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
@@ -64,38 +73,20 @@ data ModuleCoverage = ModuleCoverage
 
 -- | The counts of a report, as @hpc report@ gives them.
 data Summary = Summary
-  { expressionsUsed :: !Int,
-    expressionsTotal :: !Int,
-    topLevelUsed :: !Int,
-    topLevelTotal :: !Int,
-    localUsed :: !Int,
-    localTotal :: !Int,
-    alternativesUsed :: !Int,
-    alternativesTotal :: !Int,
-    -- | For each kind of Boolean test: the tests with both results, with
-    -- only 'True', with only 'False', and with no evaluation.
-    booleans :: !(Map.Map CondBox (Int, Int, Int, Int))
+  { expressionsUsed :: !(Sum Int),
+    expressionsTotal :: !(Sum Int),
+    topLevelUsed :: !(Sum Int),
+    topLevelTotal :: !(Sum Int),
+    localUsed :: !(Sum Int),
+    localTotal :: !(Sum Int),
+    alternativesUsed :: !(Sum Int),
+    alternativesTotal :: !(Sum Int),
+    -- | For each kind of Boolean test, and each set of results: the number
+    -- of tests that gave exactly these results.
+    booleans :: !(MonoidMap CondBox (MonoidMap (Set Bool) (Sum Int)))
   }
-  deriving (Eq, Show)
-
-instance Semigroup Summary where
-  left <> right =
-    Summary
-      { expressionsUsed = expressionsUsed left + expressionsUsed right,
-        expressionsTotal = expressionsTotal left + expressionsTotal right,
-        topLevelUsed = topLevelUsed left + topLevelUsed right,
-        topLevelTotal = topLevelTotal left + topLevelTotal right,
-        localUsed = localUsed left + localUsed right,
-        localTotal = localTotal left + localTotal right,
-        alternativesUsed = alternativesUsed left + alternativesUsed right,
-        alternativesTotal = alternativesTotal left + alternativesTotal right,
-        booleans = Map.unionWith add4 (booleans left) (booleans right)
-      }
-    where
-      add4 (a, b, c, d) (e, f, g, h) = (a + e, b + f, c + g, d + h)
-
-instance Monoid Summary where
-  mempty = Summary 0 0 0 0 0 0 0 0 Map.empty
+  deriving (Eq, Generic, Show)
+  deriving (Semigroup, Monoid) via Generically Summary
 
 -- | Run a @coverage@ command.
 runCoverage :: CoverageOptions -> IO ()
@@ -160,33 +151,26 @@ summarize :: ModuleCoverage -> Summary
 summarize module' =
   mempty
     { expressionsUsed = used [() | (CoverageBox {boxLabel = ExpBox _}, count) <- entries, count > 0],
-      expressionsTotal = length [() | (CoverageBox {boxLabel = ExpBox _}, _) <- entries],
+      expressionsTotal = Sum (length [() | (CoverageBox {boxLabel = ExpBox _}, _) <- entries]),
       topLevelUsed = used [() | (CoverageBox {boxLabel = TopLevelBox _}, count) <- entries, count > 0],
-      topLevelTotal = length [() | (CoverageBox {boxLabel = TopLevelBox _}, _) <- entries],
+      topLevelTotal = Sum (length [() | (CoverageBox {boxLabel = TopLevelBox _}, _) <- entries]),
       localUsed = used [() | (CoverageBox {boxLabel = LocalBox _}, count) <- entries, count > 0],
-      localTotal = length [() | (CoverageBox {boxLabel = LocalBox _}, _) <- entries],
+      localTotal = Sum (length [() | (CoverageBox {boxLabel = LocalBox _}, _) <- entries]),
       alternativesUsed = used [() | (CoverageBox {boxLabel = ExpBox True}, count) <- entries, count > 0],
-      alternativesTotal = length [() | (CoverageBox {boxLabel = ExpBox True}, _) <- entries],
-      booleans = Map.fromListWith add [(kind, classify result) | ((kind, _), result) <- Map.toList tests]
+      alternativesTotal = Sum (length [() | (CoverageBox {boxLabel = ExpBox True}, _) <- entries]),
+      booleans = MonoidMap.fromList [(kind, MonoidMap.singleton results 1) | ((kind, _), results) <- Map.toList tests]
     }
   where
     entries = coverageEntries module'
-    used = length
+    used = Sum . length
     -- The two boxes of a test have the same span and kind.
     tests =
       Map.fromListWith
-        (\(a, b) (c, d) -> (a || c, b || d))
-        [ ((kind, spanOf box), (result && count > 0, not result && count > 0))
+        (<>)
+        [ ((kind, spanOf box), Set.fromList [result | count > 0])
         | (box@CoverageBox {boxLabel = BinBox kind result}, count) <- entries
         ]
     spanOf box = (boxStartLine box, boxStartColumn box, boxEndLine box, boxEndColumn box)
-    classify (onTrue, onFalse) =
-      case (onTrue, onFalse) of
-        (True, True) -> (1, 0, 0, 0)
-        (True, False) -> (0, 1, 0, 0)
-        (False, True) -> (0, 0, 1, 0)
-        (False, False) -> (0, 0, 0, 1)
-    add (a, b, c, d) (e, f, g, h) = (a + e, b + f, c + g, d + h)
 
 -- | The text of a summary, in the form of @hpc report@.
 renderSummary :: Summary -> String
@@ -195,9 +179,13 @@ renderSummary summary =
     ( [ line (expressionsUsed summary) (expressionsTotal summary) "expressions used",
         line bothTotal testTotal "boolean coverage"
       ]
-        <> [ "     " <> line both (both + onlyTrue + onlyFalse + none) name <> details onlyTrue onlyFalse none
+        <> [ "     " <> line both (sum counts) name <> details onlyTrue onlyFalse none
            | (kind, name) <- [(GuardBinBox, "guards"), (CondBinBox, "'if' conditions"), (QualBinBox, "qualifiers")],
-             let (both, onlyTrue, onlyFalse, none) = Map.findWithDefault (0, 0, 0, 0) kind (booleans summary)
+             let counts = MonoidMap.get kind (booleans summary)
+                 both = count [True, False] counts
+                 onlyTrue = count [True] counts
+                 onlyFalse = count [False] counts
+                 none = count [] counts
            ]
         <> [ line (alternativesUsed summary) (alternativesTotal summary) "alternatives used",
              line (localUsed summary) (localTotal summary) "local declarations used",
@@ -205,11 +193,12 @@ renderSummary summary =
            ]
     )
   where
-    counts = Map.elems (booleans summary)
-    bothTotal = sum [both | (both, _, _, _) <- counts]
-    testTotal = sum [a + b + c + d | (a, b, c, d) <- counts]
-    line usedCount total name = printf "%3d%% %s (%d/%d)" (percent usedCount total) (name :: String) usedCount total
-    details onlyTrue onlyFalse none =
+    count results = MonoidMap.get (Set.fromList results)
+    totals = fold (booleans summary)
+    bothTotal = count [True, False] totals
+    testTotal = sum totals
+    line (Sum usedCount) (Sum total) name = printf "%3d%% %s (%d/%d)" (percent usedCount total) (name :: String) usedCount total
+    details (Sum onlyTrue) (Sum onlyFalse) (Sum none) =
       concat
         ( [", " <> show onlyTrue <> " always True" | onlyTrue > 0]
             <> [", " <> show onlyFalse <> " always False" | onlyFalse > 0]
@@ -226,14 +215,14 @@ renderModuleTable modules =
         : [ printf "%-50s %16s %16s %16s" (coverageName module') (cell (expressionsUsed s) (expressionsTotal s)) (cell (topLevelUsed s) (topLevelTotal s)) (cell both total)
           | module' <- sortOn coverageName modules,
             let s = summarize module'
-                counts = Map.elems (booleans s)
-                both = sum [a | (a, _, _, _) <- counts]
-                total = sum [a + b + c + d | (a, b, c, d) <- counts]
+                counts = fold (booleans s)
+                both = MonoidMap.get (Set.fromList [True, False]) counts
+                total = sum counts
           ]
     )
   where
-    cell :: Int -> Int -> String
-    cell usedCount total = printf "%3d%% %5d/%-5d" (percent usedCount total) usedCount total
+    cell :: Sum Int -> Sum Int -> String
+    cell (Sum usedCount) (Sum total) = printf "%3d%% %5d/%-5d" (percent usedCount total) usedCount total
 
 percent :: Int -> Int -> Int
 percent usedCount total

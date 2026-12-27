@@ -62,7 +62,7 @@ import GHC.Internal.Exception.Type (Exception (toException))
 -- module hides the primitive compareInt#, which gives an Int#.
 -- GHC.Base of GHC does not export these names. The names after
 -- dataToTagSmall# are primitive operations of aihc only.
-import GHC.Internal.Base hiding (compareInt#, dataToTagLarge#, dataToTagSmall#, aihcInfoSource#, newDelayTVar#, resizeSmallMutableArray#, stmAbort#, stmActive#, stmBegin#, stmCommit#, unsafeCoerce#)
+import GHC.Internal.Base hiding (aihcDataField#, compareInt#, dataToTagLarge#, dataToTagSmall#, aihcInfoSource#, newDelayTVar#, resizeSmallMutableArray#, stmAbort#, stmActive#, stmBegin#, stmCommit#, unsafeCoerce#)
 import GHC.Internal.Data.NonEmpty (NonEmpty (..))
 import GHC.Magic (inline, lazy, noinline, runRW#)
 import GHC.Prim (divInt#, quotInt#, raiseIO#, remInt#, (*#), (-#))

@@ -50,7 +50,7 @@ expected: |-
     pub 1.cE :: ∀(s : sType) (a : sType). tE s a
   }
 
-  pub type 1.tW (s : sType) (t : sType) (a : sType) :: sType @N @N @N {}
+  pub type family 1.tW (s : sType) (t : sType) (a : sType) :: sType @N @N @N {}
 
   axiom 1.$ax$W$s$t$E$s$a (s : sType) (t : sType) (a : sType) : tW s t (tE s a) ~N tE t a
 

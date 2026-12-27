@@ -38,7 +38,7 @@ expected: |-
   pub type 1.sExp (a : sType) :: sType =
     a → sType
 
-  pub type 1.tEval (a : sType) (e : a → sType) :: a @N @N {}
+  pub type family 1.tEval (a : sType) (e : a → sType) :: a @N @N {}
 
   pub type 1.tPure2 (a : sType) (b : sType) (c : sType) ($parameter : a → b → c) ($parameter{1} : a) ($parameter{2} : b) ($parameter{3} : c) :: sType {}
 

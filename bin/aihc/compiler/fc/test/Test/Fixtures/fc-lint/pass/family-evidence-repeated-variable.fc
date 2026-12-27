@@ -23,7 +23,7 @@ import synonyms
 pub type 1.sIdentity (a : 2.sType) :: 2.sType =
  a
 
-pub type 1.tSame (left : 2.sType) (right : 2.sType) :: 2.tBool {}
+pub type family 1.tSame (left : 2.sType) (right : 2.sType) :: 2.tBool {}
 
 axiom 1.$ax$Same (same : 2.sType) : 1.tSame same same ~N 2.cTrue
 

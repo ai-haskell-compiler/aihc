@@ -16,7 +16,7 @@ expected: |-
   scope 2 = "aihc-prim" GHC.Types
 
   import headers
-    2.tAny :: ∀(k : sType). k;
+    family [1] 2.tAny :: ∀(k : sType). k;
     constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
     2.sLiftedRep :: tRuntimeRep;
     constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;

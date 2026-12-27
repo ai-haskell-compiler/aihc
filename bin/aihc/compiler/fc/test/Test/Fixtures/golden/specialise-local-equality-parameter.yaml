@@ -56,7 +56,7 @@ expected: |-
 
   axiom 1.$ax$Dict$Mon (m : sType → sType) : t$Dict$Mon m ~R ∀(a : sType). a → m a
 
-  type 1.tSt (m : sType → sType) :: sType @N {}
+  type family 1.tSt (m : sType → sType) :: sType @N {}
 
   axiom 1.$ax$St$M$s (s : sType) : tSt (tM s) ~N s
 

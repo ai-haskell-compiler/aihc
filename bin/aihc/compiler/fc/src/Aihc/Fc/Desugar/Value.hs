@@ -2228,11 +2228,23 @@ instanceInlineSpecs items = Map.fromList (mapMaybe itemSpec items)
 
 -- | The name and the inline spec of an @INLINE@, @INLINABLE@ or
 -- @NOINLINE@ pragma: @INLINE [1] f@, @NOINLINE CONLIKE (<>)@.
+--
+-- The space before the phase is optional. The parser gives @INLINE[1] f@ as
+-- an unknown pragma, because the phase is part of the first word.
 inlinePragmaSpec :: Syn.Pragma -> Maybe (Text, InlineSpec)
 inlinePragmaSpec pragma =
   case Syn.pragmaType pragma of
-    Syn.PragmaInline kind body -> do
-      let (activations, names) = List.partition (T.isPrefixOf "[") (filter (/= "CONLIKE") (T.words body))
+    Syn.PragmaInline kind body -> inlineSpec kind (pragmaWords body)
+    Syn.PragmaUnknown rawText
+      | Just body <- T.stripPrefix "{-#" (T.strip rawText) >>= T.stripSuffix "#-}",
+        kind : arguments <- pragmaWords body ->
+          inlineSpec kind arguments
+    _ -> Nothing
+  where
+    -- A phase is a word of its own, also when it has no space beside it.
+    pragmaWords = T.words . T.replace "[" " [" . T.replace "]" "] "
+    inlineSpec kind arguments = do
+      let (activations, names) = List.partition (T.isPrefixOf "[") (filter (/= "CONLIKE") arguments)
       name <- case names of
         [single] -> Just (T.dropAround (`elem` ("()" :: String)) single)
         _ -> Nothing
@@ -2252,7 +2264,6 @@ inlinePragmaSpec pragma =
         "NOINLINEABLE" -> Just (InlineNever (activation NeverActive))
         _ -> Nothing
       pure (name, spec)
-    _ -> Nothing
 
 -- | @[2]@, @[~2]@ or @[~]@.
 pragmaActivation :: Text -> Maybe RuleActivation
@@ -4745,7 +4756,7 @@ patSynBuilderVoidArgument variable =
 desugarTermReference :: Name -> [Type] -> [Expr] -> [TcType] -> ValueM Expr
 desugarTermReference variable types evidence termArgumentTypes = do
   magic <- isPrimitiveTerm variable "tagToEnum#"
-  dataTag <- or <$> mapM (isPrimitiveTerm variable) ["dataToTagSmall#", "dataToTagLarge#"]
+  dataTag <- or <$> mapM (isPrimitiveTerm variable) ["dataToTagSmall#", "dataToTagLarge#", "aihcDataField#"]
   if magic
     then desugarTagToEnum types
     else
@@ -4797,17 +4808,25 @@ desugarTagToEnum types =
 
 -- | Return the zero-based constructor index after the argument is
 -- evaluated. The primitive call reads the index of an evaluated value, so
--- the use evaluates the argument in a case first.
+-- the use evaluates the argument in a case first. @aihcDataField#@ also
+-- reads an evaluated value, and it has one more argument.
 desugarDataToTag :: Name -> [Type] -> [Expr] -> [TcType] -> ValueM Expr
 desugarDataToTag variable types evidence termArgumentTypes = do
   reference <- desugarOrdinaryTermReference variable types evidence termArgumentTypes
-  case reference of
-    ExLam evaluated call@ExForeignCall {} -> do
-      package <- gets (cePrimPackage . vsConvertEnv)
-      resultType <- convertCheckedType (TcTyCon (mkTyConWithOrigin package "GHC.Prim" "Int#" 0) [])
+  case lambdaBinders reference of
+    (evaluated : others, body@(ExForeignCall call _ _)) -> do
+      env <- gets vsTypeEnv
+      instantiated <- instantiateForeignType variable (foreignCallType call) types
+      let resultType = callResult env instantiated
       argument <- freshBinderFromType "_dataToTag_argument" (binderType evaluated)
-      pure (ExLam argument (caseFromList (ExVar (binderName argument)) (Just evaluated) resultType [Alt AltDefault [] [] call]))
-    _ -> failValue ("GHC.Prim." <> T.unpack (nameText variable) <> " needs one term argument")
+      pure (foldr ExLam (caseFromList (ExVar (binderName argument)) (Just evaluated) resultType [Alt AltDefault [] [] body]) (argument : others))
+    _ -> failValue ("GHC.Prim." <> T.unpack (nameText variable) <> " needs a term argument")
+  where
+    callResult env ty = maybe ty (\(_, _, _, result) -> callResult env result) (TypeOf.viewFun env ty)
+    lambdaBinders expr =
+      case expr of
+        ExLam binder body -> let (binders, inner) = lambdaBinders body in (binder : binders, inner)
+        _ -> ([], expr)
 
 -- | The enumeration type that @tagToEnum#@ builds: its constructors, the
 -- type arguments of each constructor, the type of the case that builds a
@@ -8236,42 +8255,19 @@ matchDictionary classTyCon scrutinee caseBinder resultType fields body = do
               | name == classDictTypeName classTyCon -> Just arguments
             _ -> Nothing
 
--- | One entry of the call stack of an occurrence with @HasCallStack@.
+-- | One entry of the call stack of an occurrence with @HasCallStack@. The
+-- site is two literals, and the pushCallSite# function of
+-- @GHC.Internal.Stack.Types@ reads them. The occurrences of a module share
+-- the second literal. A program has many occurrences, so an expression that
+-- makes the location here would be a large part of its code.
 desugarCallStackPush :: (Text, Text) -> Text -> Ev.CallSite -> Ev.EvTerm -> ValueM Expr
 desugarCallStackPush (packageName, moduleName') function site parent = do
-  intHashType <- TyCon <$> primitiveName "GHC.Prim" "Int#" SortTypeConstructor
   parent' <- desugarEvidence parent
   (currentPackage, currentModule) <- gets vsModuleOrigin
-  functionText <- desugarStringValue function
-  packageText <- desugarStringValue (packageIdText currentPackage)
-  moduleText <- desugarStringValue currentModule
-  fileText <- desugarStringValue (Ev.callSiteFile site)
-  kinds <- valueKinds
-  intRepresentation <- convertRuntimeRep (intRep kinds)
-  intConstructor <- primitiveName "GHC.Types" "I#" SortDataConstructor
-  charName <- primitiveName "GHC.Types" "Char" SortTypeConstructor
-  listName <- primitiveName "GHC.Types" "[]" SortTypeConstructor
-  pairConstructor <- primitiveName "GHC.Tuple" "(,)" SortDataConstructor
-  let libraryName name sort = Name name sort (OriginTop (PackageId packageName) moduleName')
-      boxedInt value = ExApp (ExVar intConstructor) (ExLit (LitInt intRepresentation (toInteger value)) intHashType)
-      stringType = TyApp (TyCon listName) (TyCon charName)
-      locationType = TyCon (libraryName "SrcLoc" SortTypeConstructor)
-      -- GHC's pushCallStack takes the call site as a pair.
-      callSite srcLoc =
-        foldl ExApp (ExTyApp (ExTyApp (ExVar pairConstructor) stringType) locationType) [functionText, srcLoc]
-      location =
-        foldl
-          ExApp
-          (ExVar (libraryName "SrcLoc" SortDataConstructor))
-          [ packageText,
-            moduleText,
-            fileText,
-            boxedInt (Ev.callSiteStartLine site),
-            boxedInt (Ev.callSiteStartColumn site),
-            boxedInt (Ev.callSiteEndLine site),
-            boxedInt (Ev.callSiteEndColumn site)
-          ]
-  pure (foldl ExApp (ExVar (libraryName "pushCallStack" SortValue)) [callSite location, parent'])
+  let number select = T.pack (show (select site))
+  siteLiteral <- desugarUtf8AddrLiteral (T.intercalate "\n" [function, number Ev.callSiteStartLine, number Ev.callSiteStartColumn, number Ev.callSiteEndLine, number Ev.callSiteEndColumn])
+  fileLiteral <- desugarUtf8AddrLiteral (T.intercalate "\n" [packageIdText currentPackage, currentModule, Ev.callSiteFile site])
+  pure (foldl ExApp (ExVar (Name "pushCallSite#" SortValue (OriginTop (PackageId packageName) moduleName'))) [siteLiteral, fileLiteral, parent'])
 
 -- | The call stack of an occurrence that starts a new stack.
 desugarCallStackEmpty :: (Text, Text) -> ValueM Expr

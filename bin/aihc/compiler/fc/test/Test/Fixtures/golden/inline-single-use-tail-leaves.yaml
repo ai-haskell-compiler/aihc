@@ -1,0 +1,99 @@
+---
+extensions: []
+modules:
+- |
+  module Test (count) where
+  import GHC.Types (Bool (..))
+
+  data Step = Done | Next Bool Bool
+
+  other :: Bool -> Step
+  other x = other x
+  {-# NOINLINE other #-}
+
+  next :: Bool -> Bool -> Bool -> Step
+  next x y z = case x of
+    True -> case y of
+      True -> Next z y
+      False -> other z
+    False -> case z of
+      True -> Next y x
+      False -> Done
+
+  count :: Bool -> Bool -> Bool -> Bool
+  count x y z = case next x y z of
+    Done -> False
+    Next a b -> case a of
+      True -> b
+      False -> x
+passes:
+- inline:
+    policy: grow
+    value-growth: 0
+    value-slack: 30
+    rounds: 1
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cFalse, 2.cTrue] 2.tBool :: sType;
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cFalse :: tBool;
+    2.cLifted :: tLevity;
+    2.cTrue :: tBool
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  type 1.tStep :: sType {
+    1.cDone :: tStep;
+    1.cNext :: tBool → tBool → tStep
+  }
+
+  val 1.vother noinline :: tBool → tStep
+    = λ(x : tBool).
+      vother x
+
+  pub val 1.vcount :: tBool → tBool → tBool → tBool
+    = λ(x : tBool) (y : tBool) (z : tBool).
+      case x of {
+        cTrue →
+          case y of {
+            cTrue →
+              case z of {
+                cTrue →
+                  y;
+                cFalse →
+                  x
+              };
+            cFalse →
+              case vother z of {
+                cDone →
+                  cFalse;
+                cNext (a : tBool) (b : tBool) →
+                  case a of {
+                    cTrue →
+                      b;
+                    cFalse →
+                      x
+                  }
+              }
+          };
+        cFalse →
+          case z of {
+            cTrue →
+              let! _ = y;
+              x;
+            cFalse →
+              cFalse
+          }
+      }
+status: pass
+reason: The call in 'count' is the only use of 'next', so a copy replaces 'next' and the program does not grow. Only the copies of the alternatives at the tails of 'next' must fit the allowance. The growth of the copy alone does not count, and no Step is built for the known tails.

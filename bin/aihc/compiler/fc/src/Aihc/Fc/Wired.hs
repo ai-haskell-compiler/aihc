@@ -136,6 +136,7 @@ unboxedTupleDecl :: PackageId -> Int -> TypeDecl
 unboxedTupleDecl package arity =
   TypeDecl
     { typeVis = Private,
+      typeIsFamily = False,
       typeName = tyCon,
       typeBinders = reps <> values,
       typeResult = TyApp (TyCon (typeConstructor package)) tupleRep,

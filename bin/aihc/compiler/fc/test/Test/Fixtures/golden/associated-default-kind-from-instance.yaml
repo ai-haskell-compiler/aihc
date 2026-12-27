@@ -40,7 +40,7 @@ expected: |-
     pub 1.cTrue :: tBool
   }
 
-  pub type 1.tTF (a : sType) (x : a) :: tBool @N @N {}
+  pub type family 1.tTF (a : sType) (x : a) :: tBool @N @N {}
 
   axiom 1.$ax$TF$17 (k0 : sType) (x : k0) : tTF k0 x ~N cTrue
 
@@ -48,7 +48,7 @@ expected: |-
     pub 1.c$Dict$PEq :: ∀(a : sType). t$Dict$PEq a
   }
 
-  pub type 1.tN (a : sType) (x : a) :: tBool @N @N {}
+  pub type family 1.tN (a : sType) (x : a) :: tBool @N @N {}
 
   axiom 1.$ax$N$PEqMaybeb (b : sType) (a : tMaybe b) : tN (tMaybe b) a ~N tTF (tMaybe b) a
 

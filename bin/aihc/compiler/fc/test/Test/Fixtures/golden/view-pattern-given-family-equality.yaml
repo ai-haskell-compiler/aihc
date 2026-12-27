@@ -43,9 +43,9 @@ expected: |-
     pub 1.c$Dict$C :: ∀(s : sType). (s → tBox (tW s) (tM s)) → (tBox (tW s) (tM s) → s) → t$Dict$C s
   }
 
-  pub type 1.tM (s : sType) :: sType @N {}
+  pub type family 1.tM (s : sType) :: sType @N {}
 
-  pub type 1.tW (s : sType) :: sType @N {}
+  pub type family 1.tW (s : sType) :: sType @N {}
 
   pub val 1.vtoB :: ∀(s : sType). t$Dict$C s → s → tBox (tW s) (tM s)
     = Λ(s : sType). λ($dC : t$Dict$C s).

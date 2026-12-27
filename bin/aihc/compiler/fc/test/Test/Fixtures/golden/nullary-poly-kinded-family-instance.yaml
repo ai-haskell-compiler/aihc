@@ -28,7 +28,7 @@ expected: |-
     2.sLiftedRep = cBoxedRep cLifted;
     2.sType = tTYPE sLiftedRep
 
-  pub type 1.tF (k : sType) :: k → sType @N {}
+  pub type family 1.tF (k : sType) :: k → sType @N {}
 
   axiom 1.$ax$F (_ : sType) : tF _ ~N t$Dict$C _
 

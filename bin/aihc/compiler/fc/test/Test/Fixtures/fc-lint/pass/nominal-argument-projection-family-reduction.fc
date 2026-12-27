@@ -21,7 +21,7 @@ pub type 1.tMaybe (a : 2.sType) :: 2.sType {
     pub 1.cNothing :: ∀(a : 2.sType). 1.tMaybe a
 }
 
-pub type 1.tWrap (a : 2.sType) :: 2.sType {}
+pub type family 1.tWrap (a : 2.sType) :: 2.sType {}
 
 axiom 1.$ax$Wrap$0 (a : 2.sType) : 1.tWrap a ~N 1.tMaybe a
 

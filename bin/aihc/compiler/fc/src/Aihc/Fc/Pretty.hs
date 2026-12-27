@@ -248,7 +248,8 @@ prettyImports scopes imports =
     headerEntries =
       map
         ( \(name, ty) ->
-            prettyDataCons scopes (Map.lookup name (importDataCons imports))
+            prettyFamily (Map.lookup name (importFamilies imports))
+              <> prettyDataCons scopes (Map.lookup name (importDataCons imports))
               <> prettyConStrictFields (MonoidMap.get name (importConStrictFields imports))
               <> prettyConRepresentation (Map.findWithDefault HeapConstructor name (importConRepresentations imports))
               <> prettyTopName scopes name
@@ -283,6 +284,12 @@ prettyDataCons :: ScopeIndex -> Maybe [Name] -> Doc ann
 prettyDataCons scopes =
   maybe mempty (\constructors -> "constructors [" <> hsep (punctuate "," (map (prettyTopName scopes) constructors)) <> "] ")
 
+-- | The number of arguments of an imported type family: @family [1]@ in
+-- front of its header, or nothing for another name.
+prettyFamily :: Maybe Int -> Doc ann
+prettyFamily =
+  maybe mempty (\arity -> "family [" <> pretty arity <> "] ")
+
 prettyImportGroup :: Doc ann -> [Doc ann] -> [Doc ann]
 prettyImportGroup _ [] = []
 prettyImportGroup header entries =
@@ -312,6 +319,7 @@ prettyTypeDecl :: ScopeIndex -> TypeDecl -> Doc ann
 prettyTypeDecl scopes declaration =
   prettyVis (typeVis declaration)
     <> "type "
+    <> (if typeIsFamily declaration then "family " else mempty)
     <> prettyTopName scopes (typeName declaration)
     <> prettyHeaderBinders scopes (typeBinders declaration)
     <> " :: "

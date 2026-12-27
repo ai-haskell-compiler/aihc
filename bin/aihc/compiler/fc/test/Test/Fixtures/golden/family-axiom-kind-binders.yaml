@@ -69,7 +69,7 @@ expected: |-
 
   pub type 1.tParam (k : sType) (n : tN) (a : k) :: k @N @N @N {}
 
-  pub type 1.tIndexed (k : sType) (t : k) (i : tN) :: k @N @N @N {}
+  pub type family 1.tIndexed (k : sType) (t : k) (i : tN) :: k @N @N @N {}
 
   axiom 1.$ax$Indexed$17 (k0 : sType) (k1 : sType) (i : tN) (t : k0 → k1) (a : k0) : tIndexed k1 (t a) i ~N tIndexed (k0 → k1) t (cS i) (tParam k0 i a)
 

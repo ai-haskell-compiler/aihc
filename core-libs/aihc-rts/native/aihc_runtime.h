@@ -304,6 +304,9 @@ typedef struct AihcCallbackSlot AihcCallbackSlot;
 _Static_assert(sizeof(AihcForeignFrame) <= 40,
                "foreign frame exceeds its LIR stack space");
 
+/* The number of places of the remembered_recent filter of a capability. */
+#define AIHC_REMEMBERED_RECENT_COUNT 16
+
 /* The execution state of one capability. */
 struct AihcCapability {
   AihcMachine *machine;
@@ -398,6 +401,10 @@ struct AihcCapability {
      those can repeat an object: an update and the collector each add an
      object once. */
   uint64_t remembered_repeatable;
+  /* A filter of the objects that aihc_remember added last. The address of
+     an object selects its place. Each object here is in the remembered set.
+     Thus a store into such an object does not add it again. */
+  AihcValue *remembered_recent[AIHC_REMEMBERED_RECENT_COUNT];
   /* The bytes of fixed allocations and of new young stack chunks since the
      last collection. */
   uint64_t fixed_since_gc;
@@ -686,6 +693,14 @@ struct AihcMachine {
      in bytes. */
   uint64_t barrier_budget;
   uint64_t gen2_limit_bytes;
+  /* The segment bytes below which gen2 is not sparse. See
+     aihc_gen2_reuse. */
+  uint64_t gen2_sparse_bytes;
+  /* The bytes of the occupied gen2 slots at the end of the last cycle, and
+     at the end of the last cycle that a full collection ran. See
+     aihc_gen2_inflated. */
+  uint64_t gen2_kept_bytes;
+  uint64_t gen2_exact_bytes;
   uint64_t gen2_factor;
   uint64_t gc_minor_count;
   uint64_t gc_gen1_count;
@@ -695,6 +710,8 @@ struct AihcMachine {
      since the last slice ask for. See docs/gc-design.md. */
   uint64_t gen2_epoch;
   uint64_t gen2_cycle_active;
+  /* Whether a full collection started the last cycle. */
+  uint64_t gen2_cycle_full;
   uint64_t gen2_marked_bytes;
   uint64_t mark_debt;
   uint64_t mark_factor;

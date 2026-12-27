@@ -44,7 +44,7 @@ expected: |-
     pub 1.cCons :: ∀($parameter : t[] sType) (x : sType) (xs : t[] sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep ($parameter ~ c: sType x xs) (x → tL xs → tL $parameter)
   }
 
-  pub type 1.tSameShapeAs (xs : t[] sType) (ys : t[] sType) :: sType @N @N {}
+  pub type family 1.tSameShapeAs (xs : t[] sType) (ys : t[] sType) :: sType @N @N {}
 
   axiom 1.$ax$SameShapeAs$17 (ys : t[] sType) : tSameShapeAs (c[] sType) ys ~N t$Dict$~ (t[] sType) ys (c[] sType)
 

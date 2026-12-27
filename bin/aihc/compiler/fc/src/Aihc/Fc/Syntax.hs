@@ -436,7 +436,11 @@ data Imports = Imports
     -- each value whose module found a strict parameter. The module that
     -- defines the value finds this, and a caller can evaluate a strict
     -- argument before the call. See 'Aihc.Fc.Interface.moduleInterface'.
-    importStrictParameters :: Map Name [Bool]
+    importStrictParameters :: Map Name [Bool],
+    -- | The declared number of arguments of each imported type family, with
+    -- its kind arguments. A data family is not in this map, because it is
+    -- injective. See 'typeIsFamily'.
+    importFamilies :: Map Name Int
   }
   deriving stock (Eq, Ord, Show, Read, Generic)
   deriving anyclass (NFData)
@@ -480,6 +484,10 @@ data RuleActivation
 
 data TypeDecl = TypeDecl
   { typeVis :: Vis,
+    -- | Whether the declaration is a type family. The binders are then the
+    -- arguments that the family takes. A saturated application of a family
+    -- is not injective, also when no equation of the family is in scope.
+    typeIsFamily :: Bool,
     typeName :: Name,
     typeBinders :: [Binder],
     typeResult :: Type,

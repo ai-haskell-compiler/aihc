@@ -66,7 +66,7 @@ formatMagic = "aihc-system-fc"
 
 -- | The version of the format. Change it when the layout changes.
 formatVersion :: Int
-formatVersion = 8
+formatVersion = 9
 
 -- | The name of the System FC file in the directory of a module.
 --
@@ -302,6 +302,7 @@ encodeImports encoder imports = do
   encodeMap encoder encodeIntSet (MonoidMap.toMap (importConStrictFields imports))
   encodeMap encoder (`encodeList` encodeName) (importDataCons imports)
   encodeMap encoder (\inner -> encodeInts inner . map fromEnum) (importStrictParameters imports)
+  encodeMap encoder bodyInt (importFamilies imports)
 
 -- | A map keyed by names, in the order of its keys. The decoder rebuilds
 -- the map from that order.
@@ -322,6 +323,7 @@ encodeDecl encoder decl =
     DeclType declaration -> do
       bodyTag encoder 0
       bodyTag encoder (visTag (typeVis declaration))
+      bodyTag encoder (if typeIsFamily declaration then 1 else 0)
       encodeName encoder (typeName declaration)
       encodeList encoder encodeBinder (typeBinders declaration)
       encodeType encoder (typeResult declaration)
@@ -705,6 +707,7 @@ getImports tables =
       <*!> (MonoidMap.fromMap <$!> getMap getIntSet)
       <*!> getMap (getList (getName tables))
       <*!> getMap (map (/= 0) <$!> getInts)
+      <*!> getMap getInt
   where
     getMap getValue = Map.fromDistinctAscList <$!> getList ((,) <$!> getName tables <*!> getValue)
 
@@ -722,6 +725,7 @@ getDecl tables = do
       DeclType
         <$!> ( TypeDecl
                  <$!> getVis
+                   <*!> getFamilyMark
                    <*!> getName tables
                    <*!> getList (getBinder tables)
                    <*!> getType tables
@@ -925,6 +929,10 @@ getSort = getEnumeration "sort" [SortTypeConstructor, SortDataConstructor, SortV
 
 getVis :: Decode Vis
 getVis = getEnumeration "visibility" [Pub, Private]
+
+-- | Whether a type declaration is a type family.
+getFamilyMark :: Decode Bool
+getFamilyMark = getEnumeration "family mark" [False, True]
 
 getRole :: Decode Role
 getRole = getEnumeration "role" [Nominal, Representational, Phantom]

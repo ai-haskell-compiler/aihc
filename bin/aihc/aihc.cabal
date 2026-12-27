@@ -28,6 +28,7 @@ extra-source-files:
   compiler/grin/test/Test/Fixtures/grin-lint/*.yaml
   compiler/grin/test/Test/Fixtures/grin-simplify/*.yaml
   compiler/grin/test/Test/Fixtures/grin-snapshot/*.yaml
+  compiler/grin/test/Test/Fixtures/grin-unused-parameters/*.yaml
   compiler/grin/test/Test/Fixtures/grin/*.yaml
   compiler/lir/test/Test/Fixtures/lir/asm/*.lir
   compiler/lir/test/Test/Fixtures/lir/asm/*.s
@@ -300,6 +301,7 @@ library
     Aihc.Cli.Run
     Aihc.Cli.RunStamp
     Aihc.Cli.SecondTry
+    Aihc.Cli.Sha256
     Aihc.Cli.Splice
     Aihc.Cli.StageReport
     Aihc.Cli.Store
@@ -376,6 +378,7 @@ library
     Aihc.Grin.Srt
     Aihc.Grin.Syntax
     Aihc.Grin.Tidy
+    Aihc.Grin.UnusedParameters
     Aihc.Lir
     Aihc.Lir.Inline
     Aihc.Lir.Lint
@@ -389,6 +392,7 @@ library
     Aihc.Native
     Aihc.Native.ChildOutput
     Aihc.Native.Load
+    Aihc.Native.Template
     Aihc.Prim.Wiring
     Aihc.Th.Convert
     Aihc.Th.Flatten
@@ -417,6 +421,7 @@ library
     Aihc.Lir.Division
     Aihc.Lir.Flat
     Aihc.Lir.Names
+    Aihc.Lir.Shape
     Aihc.Lir.Simplify
     Aihc.Native.Elf
     Aihc.Native.Emit
@@ -436,6 +441,7 @@ library
   c-sources:
     cbits/aihc_clone.c
     cbits/aihc_cpu_time.c
+    cbits/aihc_sha256.c
 
   hs-source-dirs:
     src

@@ -1070,6 +1070,8 @@ the scan work it adds: one object for a remembered set entry, and one run
 for a card that it turns dirty. The card store is an exchange, so the
 barrier sees whether the card was clean. A hot object that enters the
 remembered set again does not count, because the compaction removes it.
+A small filter of recent objects in the capability finds most of these
+stores, thus the object does not go into the list again.
 The budget is the RTS option `-R<size>`, with the nursery size as the
 default. The deletion barrier has the same budget for its mark buffer.
 

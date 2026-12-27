@@ -49,7 +49,7 @@ expected: |-
     pub 1.cLCons :: ∀(k : sType) (k{1} : sType) (ks : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (k ~ (k{1} → ks)) (k{1} → tLoT ks → tLoT k)
   }
 
-  pub type 1.tHeadLoT (k : sType) (k1 : sType) (tys : tLoT (k → k1)) :: k @N @N @N {}
+  pub type family 1.tHeadLoT (k : sType) (k1 : sType) (tys : tLoT (k → k1)) :: k @N @N @N {}
 
   axiom 1.$ax$HeadLoT$17 (k0 : sType) (k1 : sType) (a : k0) (as{0} : tLoT k1) : tHeadLoT k0 k1 (cLCons k0 k1 a as{0}) ~N a
 
@@ -57,7 +57,7 @@ expected: |-
     pub 1.cVZ :: ∀(d : sType) (x : sType) (xs : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (d ~ (x → xs)) (tTyVar d x)
   }
 
-  pub type 1.tIV (d : sType) (k : sType) (t : tTyVar d k) (tys : tLoT d) :: k @N @N @N @N {}
+  pub type family 1.tIV (d : sType) (k : sType) (t : tTyVar d k) (tys : tLoT d) :: k @N @N @N @N {}
 
   axiom 1.$ax$IV$18 (_ : sType) (_{1} : sType) (tys : tLoT (_ → _{1})) : tIV (_ → _{1}) _ (cVZ _ _{1}) tys ~N tHeadLoT _ _{1} tys
 

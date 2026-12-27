@@ -324,7 +324,8 @@ specialiseLoop original env lets (Bind binder rhs) body =
                     | hasStrictLiftedField env' (positionConstructor p) (map fst (positionFields p)) =
                         takeApart (binderName (positionBinder p)) (positionConstructor p) (map binderName (positionFieldBinders p)) inner'
                     | otherwise = inner'
-                  copyBody = foldr evaluate (foldr (ExLet . rebuild) (foldr apart copyInner (Map.elems chosen)) (Map.elems chosen)) (concatMap strictFields (Map.elems chosen))
+                  rebuildAll use = foldr evaluate (foldr (ExLet . rebuild) (foldr apart use (Map.elems chosen)) (Map.elems chosen)) (concatMap strictFields (Map.elems chosen))
+                  copyBody = underLambdas rebuildAll copyInner
                   copyRhs = foldr ExTyLam (foldr ExLam copyBody (concatMap parameterBinders parameters)) tyBinders
                   originalRhs = foldr ExTyLam (foldr ExLam originalInner valueBinders) tyBinders
                   copyBind = Bind (Binder copyName copyType) copyRhs
@@ -372,6 +373,28 @@ specialiseLoop original env lets (Bind binder rhs) body =
         Unbox {} -> fields
         Absent _ -> []
     mentions var = exprMentionsAny (Set.singleton var)
+
+-- | Change the body below the leading lambdas of an expression, where a cast
+-- can hide a lambda.
+--
+-- A loop in @IO@ is @λx. (λs. ...) ▷ co@, and a call gives both arguments.
+-- A let between the two lambdas makes the first one end the arity of the
+-- loop: each call then allocates a partial application. No eta expansion
+-- runs after this pass, so the copy must not get such a let. The move
+-- agrees with "Aihc.Fc.Arity": a constructor application and the test of an
+-- evaluated variable are cheap, and cheap work can move below each lambda.
+underLambdas :: (Expr -> Expr) -> Expr -> Expr
+underLambdas change expr =
+  case expr of
+    ExLam binder body -> ExLam binder (underLambdas change body)
+    ExCast body coercion | startsWithLambda body -> ExCast (underLambdas change body) coercion
+    _ -> change expr
+  where
+    startsWithLambda current =
+      case current of
+        ExLam {} -> True
+        ExCast body _ -> startsWithLambda body
+        _ -> False
 
 -- | The calls of a loop in an expression that give it all its value
 -- arguments: the type arguments and the value arguments of each. An

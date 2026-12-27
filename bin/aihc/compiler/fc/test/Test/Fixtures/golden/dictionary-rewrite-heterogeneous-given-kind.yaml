@@ -70,7 +70,7 @@ expected: |-
     pub 1.cSMB :: ∀(f : tF) (t : tT) (m : tMethod f t). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tMethod f t ~ tMethod cFS cTR) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (m ~ cMB) (tSMethod f t m))
   }
 
-  pub type 1.tCap (f : tF) (t : tT) (m : tMethod f t) :: sType @N @N @N {}
+  pub type family 1.tCap (f : tF) (t : tT) (m : tMethod f t) :: sType @N @N @N {}
 
   axiom 1.$ax$Cap$17 : tCap cFC cTN cMA ~N tBool
 

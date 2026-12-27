@@ -1,0 +1,10 @@
+; A signed division by a constant uses no division instruction. The remainder
+; uses the quotient of the division.
+
+func @main(%n: i64) -> (i64, i64, i64) {
+entry:
+  %q = div.s i64 %n, 24
+  %r = rem.s i64 %n, 24
+  %bit = rem.s i64 %n, 2
+  return %q, %r, %bit
+}

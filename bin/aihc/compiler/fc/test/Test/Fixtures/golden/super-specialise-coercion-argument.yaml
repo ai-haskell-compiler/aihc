@@ -57,7 +57,7 @@ expected: |-
 
   axiom 1.$ax$Dict$Toggle (a : sType) : t$Dict$Toggle a ~R a → a
 
-  type 1.tBase (p : sType) :: sType @N {}
+  type family 1.tBase (p : sType) :: sType @N {}
 
   type 1.tPixel :: sType {
     pub 1.cPixel :: tPixel

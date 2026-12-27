@@ -34,7 +34,7 @@ The preparation then hides the new export in that import.
 
 The compiler of step 4 is a part of `aihc-dev`.
 Thus it is always the compiler of the checkout, and never a released `aihc`.
-`just stackage` builds `aihc-dev` again after a change of the compiler.
+`just stackage prepare` builds `aihc-dev` again after a change of the compiler.
 A change of the compiler starts step 4 again for each package that failed.
 
 Step 4 can take hours, but it runs only one time for each package.

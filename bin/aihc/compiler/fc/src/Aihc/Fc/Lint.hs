@@ -271,6 +271,7 @@ lintTypeDecl env declaration =
     Right binderEnv ->
       eitherToList (lintType binderEnv (typeResult declaration))
         <> concatMap (eitherToList . lintType env . conType) (typeCons declaration)
+        <> [LintFailure ("type family " <> T.unpack (nameText (typeName declaration)) <> " has a constructor") | typeIsFamily declaration, not (null (typeCons declaration))]
 
 lintSynonymDecl :: TypeEnv -> SynonymDecl -> [LintError]
 lintSynonymDecl env declaration =
@@ -298,6 +299,14 @@ lintAxiomDecl env declaration =
           -- that binds every parameter with a forall. The two spell the
           -- same non-dependent kind function.
           [KindMismatch "axiom sides" leftKind rightKind | not (kindsEqual binderEnv leftKind rightKind)]
+            <> [LintFailure (T.unpack (nameText (axiomName declaration)) <> ": the left side of a nominal axiom is not a saturated type family application") | axiomRole declaration == Nominal, not (isEquationSide (axiomLeft declaration))]
+  where
+    -- A nominal axiom is an equation of a type family. Without the mark,
+    -- the lint would take the family as an injective type constructor.
+    isEquationSide left =
+      case typeHead left of
+        Just name -> Map.lookup name (teFamilies env) == Just (length (typeArguments left))
+        Nothing -> False
 
 bindLocal :: TypeEnv -> Binder -> Either LintError TypeEnv
 bindLocal env binder = do

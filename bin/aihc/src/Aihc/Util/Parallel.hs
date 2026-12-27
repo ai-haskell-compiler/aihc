@@ -10,6 +10,7 @@
 -- result is in normal form when the map returns it.
 module Aihc.Util.Parallel
   ( parallelMap,
+    parallelMapIO,
   )
 where
 
@@ -35,6 +36,14 @@ parallelMap f inputs = unsafePerformIO $ do
     then evaluate (force (map f inputs))
     else concat <$> runChunks capabilities (map (\chunk -> evaluate (force (map f chunk))) chunks)
 {-# NOINLINE parallelMap #-}
+
+-- | Run an action for each element of a list, on all the capabilities. The
+-- results keep the order of the list. An exception of an action goes to the
+-- caller, as in 'parallelMap'.
+parallelMapIO :: (a -> IO b) -> [a] -> IO [b]
+parallelMapIO action inputs = do
+  capabilities <- getNumCapabilities
+  concat <$> runChunks capabilities (map (mapM action) (chunksOf (chunkSize capabilities (length inputs)) inputs))
 
 -- | The size of a chunk. Each capability gets approximately eight chunks,
 -- so that a slow chunk does not hold the other threads. A chunk holds at

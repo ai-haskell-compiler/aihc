@@ -73,7 +73,7 @@ expected: |-
 
   axiom 1.$ax$Dict$HasDict (c : sType) (e : sType) : t$Dict$HasDict c e ~R e → tDict c
 
-  pub type 1.tSel (r : sType) :: sType @N {}
+  pub type family 1.tSel (r : sType) :: sType @N {}
 
   pub type 1.tVar (r : sType) :: sType {
     pub 1.cVar :: ∀(r : sType). tVar r

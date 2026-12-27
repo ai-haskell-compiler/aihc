@@ -34,7 +34,7 @@ expected: |-
     2.sLiftedRep = cBoxedRep cLifted;
     2.sType = tTYPE sLiftedRep
 
-  pub type 1.tElement (mono : sType) :: sType @N {}
+  pub type family 1.tElement (mono : sType) :: sType @N {}
 
   pub type 1.t$Dict$Eq (a : sType) :: sType {}
 

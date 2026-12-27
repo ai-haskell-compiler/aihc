@@ -61,9 +61,9 @@ module Aihc.Cli.InterfaceReach
 where
 
 import Aihc.Cbor (Cbor (..), cborArray, cborBytes, cborText, encodeCbor, expectArray, getArrayLength, getBytes, getText, (<*!>))
+import Aihc.Cli.Sha256 qualified as SHA256
 import Aihc.Fc qualified as Fc
 import Control.Monad (replicateM, (<$!>))
-import Crypto.Hash.SHA256 qualified as SHA256
 import Data.Array (Array, listArray, (!))
 import Data.ByteString qualified as BS
 import Data.Foldable (fold)

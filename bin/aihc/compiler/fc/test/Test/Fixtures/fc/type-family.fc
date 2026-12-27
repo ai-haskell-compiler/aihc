@@ -1,0 +1,14 @@
+scope 1 = "" Test
+scope 2 = "aihc-base" Library
+scope 3 = "aihc-prim" GHC.Types
+
+import headers
+  family [2] 2.tG :: 3.tType 3.→ 3.tType 3.→ 3.tType 3.→ 3.tType
+
+pub type 1.tInt :: 3.tType {}
+
+pub type family 1.tF (a : 3.tType) :: 3.tType 3.→ 3.tType {}
+
+type family 1.tH :: 3.tType {}
+
+axiom 1.$ax$F$Int : tF tInt ~N tG tInt tInt

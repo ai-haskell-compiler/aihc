@@ -52,7 +52,7 @@ expected: |-
 
   axiom 1.$ax$Dict$Kem (k : sType) : t$Dict$Kem k ~R k → tBox (tTuple2 (tCt k) tUnit)
 
-  pub type 1.tCt (k : sType) :: sType @N {}
+  pub type family 1.tCt (k : sType) :: sType @N {}
 
   pub type 1.tMCt (p : sType) :: sType {}
 
@@ -79,7 +79,7 @@ expected: |-
     1.t$Dict$Kem :: ∀(k : sType). sType;
     constructors [1.c$Dict$Ml] 1.t$Dict$Ml :: ∀(p : sType). sType;
     constructors [1.cBox] 1.tBox :: ∀(a : sType). sType;
-    1.tCt :: sType → sType;
+    family [1] 1.tCt :: sType → sType;
     constructors [4.cLifted, 4.cUnlifted] 4.tLevity :: sType;
     4.sLiftedRep :: tRuntimeRep;
     1.tMCt :: ∀(p : sType). sType;

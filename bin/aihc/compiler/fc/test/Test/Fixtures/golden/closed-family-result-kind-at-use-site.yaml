@@ -33,7 +33,7 @@ expected: |-
     3.sLiftedRep = cBoxedRep cLifted;
     3.sType = tTYPE sLiftedRep
 
-  pub type 1.tFst (k : sType) (k' : sType) (t : k) :: k' @N @N @N {}
+  pub type family 1.tFst (k : sType) (k' : sType) (t : k) :: k' @N @N @N {}
 
   axiom 1.$ax$Fst$17 (k' : sType) (k0 : sType) (x : k') (y : k0) : tFst (tTuple2 k' k0) k' (c(,) k' k0 x y) ~N x
 

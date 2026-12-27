@@ -151,7 +151,7 @@ after each pass under `--lint`.
 | `PassStateTokens` | Use the value of an earlier read of a `MutVar#` for a read that takes its token, and remove a `touch#` that a later `touch#` of the same object makes redundant. `Aihc.Fc.StateToken`. |
 | `PassCse` | Use a let in scope for an equal pure expression, and bind a safe primitive call that one path calculates more than one time. `Aihc.Fc.Cse`. |
 | `PassDemand rewrites` | Demand analysis, then a case for every strict let, and with `StrictLetsAndArguments` for every strict argument of a saturated call. `Aihc.Fc.Demand`. |
-| `PassWorkerWrapper scope` | Split each function in the scope that takes apart a strict parameter of a type with one constructor, or that returns a constructor of such a type, into a worker that takes and returns fields and an `INLINE` wrapper. The scope is every function without a pragma, or, in the late run, the local recursive functions and the top-level `INLINE` functions that another value calls. `Aihc.Fc.WorkerWrapper`. |
+| `PassWorkerWrapper scope` | Split each function in the scope that takes apart a strict parameter of a type with one constructor, or that returns a constructor of such a type, into a worker that takes and returns fields and an `INLINE` wrapper. The scope is every function without a pragma, or, in the late run and in the local run, the local functions and the top-level `INLINE` functions that another value calls. `Aihc.Fc.WorkerWrapper`. |
 | `PassSpecialise` | Copy each local function, recursive or not, whose calls give a constant dictionary, with the dictionary in place of the parameter. `Aihc.Fc.Specialise`. |
 | `PassTopSpecialise` | Specialize closed dictionary calls before the final fusion and worker/wrapper passes. `Aihc.Fc.Specialise`. |
 | `PassCallPatterns phase` | Copy each local loop whose calls give a constructor in a position, with the fields in place of the parameter, in rounds with a simplifying walk in a phase. `Aihc.Fc.CallPattern`. |
@@ -168,13 +168,18 @@ this way, so without the round every word read of a decoder stayed a call
 with a continuation closure. A copy made that late can expose a strict let
 that no earlier demand pass saw, so a demand pass runs after it.
 
+A copy made that late can also be a new loop that returns an `ST` action at
+each step. An example is `unstream` of `text`, whose pragma is `INLINE [0]`.
+Thus `-O2` runs the eta expansion again after this round. The loop then takes
+the state token as a parameter, and a step makes no closure.
+
 The plans are:
 
 | Level | Passes |
 | ----- | ------ |
 | `-O0` | none |
 | `-O1` | list producers, eta expand, specialise, inline `shrinkPolicy` [2], inline `growPolicy` [2], specialise top, worker/wrapper, simplify [1], specialise, inline `growPolicy` [1], eta expand, late worker/wrapper, inline `growPolicy` [0] for one round, strip imported, demand, unroll, simplify [0], call patterns [0], state tokens, cse, full laziness, lift constants |
-| `-O2` | the same as `-O1`, on the whole program, with demand before the first inline `growPolicy` [2], and with inline `shrinkPolicy` [2] and demand after specialise top |
+| `-O2` | the same as `-O1`, on the whole program, with demand before the first inline `growPolicy` [2], with inline `shrinkPolicy` [2] and demand after specialise top, and with eta expand after strip imported |
 | `-Os` | list producers, eta expand, specialise, inline `shrinkPolicy` [2], demand, specialise top, inline `shrinkPolicy` [2], inline `shrinkPolicy` [1], inline `shrinkPolicy` [0], eta expand, demand loop arguments, simplify [0], state tokens, cse, full laziness, lift constants |
 
 An inliner pass stops when a round makes no progress. At `-O1`, each inliner
@@ -375,6 +380,14 @@ list in its interface, and the desugarer copies it into the imports. A type
 with no constructor, such as a primitive type, has no list, so its
 constructors are not known.
 
+System FC also knows which names are type families, and how many arguments
+each family takes. The number includes the kind arguments. A local
+declaration has the mark `type family`. An imported family carries the number
+in front of its header, as `family [1] 3.tElem :: 3.sType 3.→ 3.sType`. A
+family can have no equation in scope, so the equations do not give this fact.
+An application of a family to at most that number of arguments is not
+injective.
+
 The simplifier uses the list to speculate a case. An argument of a call can
 be a case on an evaluated variable with one alternative, whose constructor
 is the only constructor of its type. Such a case cannot fail and evaluates
@@ -486,6 +499,18 @@ body evaluates the binder or when the binder is unlifted. A saturated
 call of a function with a signature evaluates the arguments the signature
 calls strict, and any other call evaluates only its head. A primitive
 call evaluates its arguments of unlifted type.
+
+A step of a loop in `ST` or `IO` gives the state token outside a cast, as in
+`((go x y) ▷ co) s`. The analysis counts the arguments outside the cast, so
+this call is saturated, and `x` and `y` get their demands.
+
+An `IO` effect can throw an exception or stop the program. The code after
+such an effect can never run, so it gives no strictness. In
+`do { putStrLn "a"; case x of ... }`, the program must print `a` before it
+evaluates `x`. This is the `IO` hack of GHC. An effect that only reads or
+writes memory of the program cannot throw, so it does not end the
+strictness. Examples are the operations on arrays, addresses and `MutVar#`,
+and an unsafe C call. The rule applies only to `State# RealWorld`.
 
 Top-level values get signatures in dependency order. A recursive group
 gets a fixpoint that starts from the guess that every parameter is strict
@@ -704,6 +729,11 @@ consumer, the loop that results takes the count as a boxed `Int`. Eta
 expansion first gives such a loop all its lambdas, and then the split gives
 it an `Int#` counter.
 
+A local loop can contain another local loop that calls it. The inner loop
+splits first. It reads from the signature of the outer loop that the outer
+loop takes a parameter apart. Thus the inner loop gives the fields to the
+outer loop and builds no box.
+
 The growing inliner copies a large `INLINE` value only where the site
 policy finds the copy useful (see "Inline pragmas" below). Thus a call of
 such a value can stay a call that builds a box for each argument. The first
@@ -728,6 +758,26 @@ The split costs code in one place. The late run also splits `showsPrec` of
 `Show IOException`, which the dictionary keeps as a value. Thus the
 wrapper and the worker both stay, and each example program has 468 more
 bytes of code.
+
+An `INLINE` value with a stable unfolding does not split in the late run,
+because the inliner of phase 0 copies its unfolding. The local run comes
+after that inliner, and no later pass reads an unfolding. A call of an
+`INLINE` value that is still there stays a call. Thus the local run also
+splits each `INLINE` value that another value still calls, and puts a copy
+of the wrapper at each call.
+
+The local run splits the top-level function first, and then the local
+functions in its worker. A copy of the wrapper of a join point in a tail
+would hide the constructor from the split of the top-level function. The
+join points of a top-level body do not split for their results. The body
+returns such a result as it is, so a copy of the wrapper in a tail would
+only build the product again.
+
+The benchmark `aihc-parser-stackage-v1` parses 1,240 modules at `-O2`. Its
+layout functions `closeBeforeToken`, `openPendingLayout` and
+`layoutTransition` are such `INLINE` values. Each one returned a boxed
+pair or triple for each token. With this split, the benchmark allocates
+2,813.8 MB in place of 2,864.7 MB (1.8% less).
 
 The pass does not split:
 
@@ -769,7 +819,8 @@ such as `Box` too early.
 The report gives the number of workers, the number of parameters they
 take as fields, and the number of workers that return fields. The fixtures are the `worker-wrapper-*.yaml` files; a
 `worker-wrapper` entry in `passes:` runs the first run, and
-`worker-wrapper: late` runs the late run.
+`worker-wrapper: late` runs the late run. `worker-wrapper: local` runs the
+local run.
 
 ## Specialisation
 
@@ -1017,6 +1068,15 @@ A value that is copied at every use and then dropped is exempt from the
 callee limit and from the growth of the value it lands in: the copies
 together are no larger than the value, so the program shrinks whatever the
 value's size.
+
+Such a copy can still add code to its context: a case in bind position
+gets a copy of its alternatives at each new tail leaf. Only this extra
+growth must fit the allowance. An earlier version compared the sum of the
+growth of the copy and the extra growth with the allowance. Thus a value
+with one use could stay a call. In `aihc-parser-stackage-v1`, the scanner
+step `scanOneToken` has one call, and it returned a `Just` of a pair for
+each token. With the correct check, the call goes away, and the benchmark
+allocates 2,717.3 MB in place of 2,813.8 MB (3.4% less).
 
 A site reduces when it gives a known constructor to a parameter that the
 callee scrutinises. In the copy, the case on the parameter selects its
@@ -1365,6 +1425,33 @@ as whole programs with the rewrites, in the GRIN interpreter. The interpreter
 marks a thunk that a single-entry evaluation entered, and a second evaluation
 of it fails. A fixture that exercises sharing or evaluation order opts in with
 `evaluators: [fc, grin, grin-points-to]`.
+
+## Unused parameters
+
+`Aihc.Grin.UnusedParameters` removes the parameters of functions that no code
+needs. It runs after the points-to rewrites and the array loop rewrite, and
+before the argument bundle rewrite. The normalization and the simplification
+that follow it are the same ones that the array loop rewrite needs.
+
+The worker/wrapper pass removes absent parameters in System FC. Parameters
+without a use also occur later. Lowering changes the free values of a join
+point into parameters. The points-to rewrites then change applications into
+direct calls and remove alternatives. A caller of such a function builds each
+argument, which can be a thunk or a closure that no code reads.
+
+The pass finds the necessary variables of the whole program. An argument of a
+direct call is necessary only when the callee needs the parameter. The same
+rule applies to a field of a thunk node or a closure node. The pass starts
+with no necessary parameter. Thus, it also removes a parameter that a loop
+only gives to its next iteration.
+
+These parameters always stay:
+
+- The parameters of an exported function.
+- The parameters of a function that a global names.
+- The parameters of a closure that an application supplies.
+
+The fixtures are in `compiler/grin/test/Test/Fixtures/grin-unused-parameters`.
 
 ## Identical functions
 
