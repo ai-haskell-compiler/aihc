@@ -656,6 +656,10 @@ They stay zero with one capability.
 - `promotion_blocked_count` counts the promotions that needed an escape collection.
 - `escape_collection_bytes` is a histogram of the bytes that each escape collection moved into gen2 for its escape values.
 - `push_collection_bytes` is the same histogram for the threads that a push moves.
+- `push_copy_bytes` is a histogram of the bytes that each promotion of a pushed thread by a copy moved into gen2.
+  Such a thread needs no collection.
+- `push_copy_blocked_count` counts the pushed threads whose promotion by a copy stopped.
+  A collection then moved their young graphs.
 
 These members count the cold path of the write barrier.
 The object of the store is not in a nursery.
