@@ -7600,6 +7600,40 @@ typedef struct {
   int rewrite;
 } AihcPushCopy;
 
+/* Stop the copy before an object that it must not take: an object with
+   pointer fields in a large or pinned block, which has no gen2 slot, and an
+   object that makes the copies larger than the limit. Thus the limit is
+   also the limit of the work under the lock. */
+static void aihc_push_copy_guard(AihcPushCopy *push, AihcSlot slot) {
+  AihcMachine *machine = push->copy.machine;
+  AihcValue *value = aihc_untag(aihc_promote_copy_follow(machine, slot));
+  if (!aihc_promote_is_young(machine, value) ||
+      aihc_header_is_forward(value->header) ||
+      (value->header & AIHC_HEADER_TAG_MASK) != 0 ||
+      aihc_promote_rule(value, push->copy.copy_thunks) != AIHC_PROMOTE_COPY ||
+      aihc_promoted_copy(push->copy.capability, value) != NULL) {
+    /* Not young, forwarded or claimed, or not for a copy into a slot. */
+    return;
+  }
+  AihcRegionKind region = aihc_region_kind(value);
+  uint64_t bytes = sizeof(AihcSlot) * aihc_gc_words(value);
+  if (region == AIHC_REGION_LARGE || region == AIHC_REGION_PINNED ||
+      region == AIHC_REGION_OUTSIDE ||
+      push->copy.copied_bytes + push->frame_bytes + bytes >
+          AIHC_PUSH_COPY_BYTES) {
+    push->copy.blocked = 1;
+  }
+}
+
+/* The visitor for the fields of a copy. */
+static AihcSlot aihc_push_copy_child(AihcSlot slot, void *opaque) {
+  AihcPushCopy *push = opaque;
+  if (!push->copy.blocked) {
+    aihc_push_copy_guard(push, slot);
+  }
+  return push->copy.blocked ? slot : aihc_promote_slot(slot, &push->copy);
+}
+
 static AihcSlot aihc_push_copy_slot(AihcSlot slot, void *opaque) {
   AihcPushCopy *push = opaque;
   AihcValue *value = aihc_untag(slot);
@@ -7615,6 +7649,12 @@ static AihcSlot aihc_push_copy_slot(AihcSlot slot, void *opaque) {
       aihc_value_worklist_push(&push->frames, value);
     }
     return slot;
+  }
+  if (!push->rewrite) {
+    aihc_push_copy_guard(push, slot);
+    if (push->copy.blocked) {
+      return slot;
+    }
   }
   AihcSlot promoted = aihc_promote_slot(slot, &push->copy);
   return push->rewrite ? promoted : slot;
@@ -7694,7 +7734,7 @@ int aihc_promote_thread_copy(AihcCapability *capability, AihcThread *thread) {
       aihc_push_copy_frame(&push, push.frames.items[push.next++]);
     } else if (push.copy.pending->count != 0) {
       AihcValue *object = push.copy.pending->items[--push.copy.pending->count];
-      aihc_visit_plain_fields(object, aihc_promote_slot, &push.copy);
+      aihc_visit_plain_fields(object, aihc_push_copy_child, &push);
     } else {
       break;
     }
@@ -7879,10 +7919,9 @@ void aihc_promote_threads(AihcCapability *capability, AihcThread **threads,
     return;
   }
   AihcGcWork *work = &aihc_gc_works[capability->index];
-  unsigned collected = aihc_choose_generation(capability, 0);
-  if (collected == 0 && aihc_push_reaches_gen1(capability, threads, count)) {
-    collected = 1;
-  }
+  /* The push does not use the generation rule of the other collections:
+     a full collection would make each young survivor global. */
+  unsigned collected = aihc_push_reaches_gen1(capability, threads, count);
   work->promote_threads = threads;
   work->promote_thread_count = count;
   aihc_collect(capability, AIHC_GC_REASON_PUSH, collected, 0,
