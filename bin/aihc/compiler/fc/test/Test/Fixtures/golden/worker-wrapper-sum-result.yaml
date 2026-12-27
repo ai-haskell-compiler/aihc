@@ -112,21 +112,21 @@ expected: |-
           cNone @tInt @tInt;
         cSum3_2# (field : tInt) →
           cOne @tInt @tInt field;
-        cSum3_3# (payload : tTuple2# sLiftedRep sLiftedRep tInt tInt) →
-          let! cTuple2# (field : tInt) (field{1} : tInt) = payload;
-          cTwo @tInt @tInt field field{1}
+        cSum3_3# (payload : tTuple2# cIntRep sLiftedRep tInt# tInt) →
+          let! cTuple2# (field : tInt#) (field{1} : tInt) = payload;
+          cTwo @tInt @tInt (cI# field) field{1}
       }
 
-  val 1.v$wtoken :: tInt → FUN @sLiftedRep @(cSumRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c: tRuntimeRep (cTupleRep (c: tRuntimeRep sLiftedRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) (c[] tRuntimeRep))))) tInt (tSum3# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (cTupleRep (c: tRuntimeRep sLiftedRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) tTuple0# tInt (tTuple2# sLiftedRep sLiftedRep tInt tInt))
+  val 1.v$wtoken :: tInt → FUN @sLiftedRep @(cSumRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c: tRuntimeRep (cTupleRep (c: tRuntimeRep cIntRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) (c[] tRuntimeRep))))) tInt (tSum3# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (cTupleRep (c: tRuntimeRep cIntRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) tTuple0# tInt (tTuple2# cIntRep sLiftedRep tInt# tInt))
     = λ(x : tInt) (y : tInt).
       let! cI# (_pat : tInt#) = x;
       case _pat of {
         0#cIntRep →
-          cSum3_1# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @(cTupleRep (c: tRuntimeRep sLiftedRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) @tTuple0# @tInt @(tTuple2# sLiftedRep sLiftedRep tInt tInt) cTuple0#;
+          cSum3_1# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @(cTupleRep (c: tRuntimeRep cIntRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) @tTuple0# @tInt @(tTuple2# cIntRep sLiftedRep tInt# tInt) cTuple0#;
         _ →
           case prim <# _pat lit (9#cIntRep) :: tInt# of {
             1#cIntRep →
-              cSum3_3# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @(cTupleRep (c: tRuntimeRep sLiftedRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) @tTuple0# @tInt @(tTuple2# sLiftedRep sLiftedRep tInt tInt) (cTuple2# @sLiftedRep @sLiftedRep @tInt @tInt (cI# (prim +# _pat lit (1#cIntRep) :: tInt#)) y);
+              cSum3_3# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @(cTupleRep (c: tRuntimeRep cIntRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) @tTuple0# @tInt @(tTuple2# cIntRep sLiftedRep tInt# tInt) (cTuple2# @cIntRep @sLiftedRep @tInt# @tInt (prim +# _pat lit (1#cIntRep) :: tInt#) y);
             _ →
               v$wname x y
           }
@@ -139,19 +139,19 @@ expected: |-
           cNone @tInt @tInt;
         cSum3_2# (field : tInt) →
           cOne @tInt @tInt field;
-        cSum3_3# (payload : tTuple2# sLiftedRep sLiftedRep tInt tInt) →
-          let! cTuple2# (field : tInt) (field{1} : tInt) = payload;
-          cTwo @tInt @tInt field field{1}
+        cSum3_3# (payload : tTuple2# cIntRep sLiftedRep tInt# tInt) →
+          let! cTuple2# (field : tInt#) (field{1} : tInt) = payload;
+          cTwo @tInt @tInt (cI# field) field{1}
       }
 
-  val 1.v$wname :: tInt → FUN @sLiftedRep @(cSumRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c: tRuntimeRep (cTupleRep (c: tRuntimeRep sLiftedRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) (c[] tRuntimeRep))))) tInt (tSum3# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (cTupleRep (c: tRuntimeRep sLiftedRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) tTuple0# tInt (tTuple2# sLiftedRep sLiftedRep tInt tInt))
+  val 1.v$wname :: tInt → FUN @sLiftedRep @(cSumRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c: tRuntimeRep (cTupleRep (c: tRuntimeRep cIntRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) (c[] tRuntimeRep))))) tInt (tSum3# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (cTupleRep (c: tRuntimeRep cIntRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) tTuple0# tInt (tTuple2# cIntRep sLiftedRep tInt# tInt))
     = λ(x : tInt) (y : tInt).
       let! cI# (_pat : tInt#) = x;
       case _pat of {
         7#cIntRep →
-          cSum3_1# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @(cTupleRep (c: tRuntimeRep sLiftedRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) @tTuple0# @tInt @(tTuple2# sLiftedRep sLiftedRep tInt tInt) cTuple0#;
+          cSum3_1# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @(cTupleRep (c: tRuntimeRep cIntRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) @tTuple0# @tInt @(tTuple2# cIntRep sLiftedRep tInt# tInt) cTuple0#;
         _ →
-          cSum3_2# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @(cTupleRep (c: tRuntimeRep sLiftedRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) @tTuple0# @tInt @(tTuple2# sLiftedRep sLiftedRep tInt tInt) y
+          cSum3_2# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @(cTupleRep (c: tRuntimeRep cIntRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) @tTuple0# @tInt @(tTuple2# cIntRep sLiftedRep tInt# tInt) y
       }
 
   pub val 1.vstep :: tInt → tInt → tInt
@@ -161,26 +161,25 @@ expected: |-
           y;
         cSum3_2# (field : tInt) →
           field;
-        cSum3_3# (payload : tTuple2# sLiftedRep sLiftedRep tInt tInt) →
-          let! cTuple2# (field : tInt) (field{1} : tInt) = payload;
-          let! cI# (a : tInt#) = field;
+        cSum3_3# (payload : tTuple2# cIntRep sLiftedRep tInt# tInt) →
+          let! cTuple2# (field : tInt#) (field{1} : tInt) = payload;
           let! cI# (b : tInt#) = field{1};
-          cI# (prim +# a b)
+          cI# (prim +# field b)
       }
 
   pub val 1.vfind :: tInt → tInt → tInt
     = λ(x : tInt) (y : tInt).
       let! cI# (start : tInt#) = x;
       rec {
-        $wgo : FUN @cIntRep @(cSumRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c: tRuntimeRep (cTupleRep (c: tRuntimeRep sLiftedRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) (c[] tRuntimeRep))))) tInt# (tSum3# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (cTupleRep (c: tRuntimeRep sLiftedRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) tTuple0# tInt (tTuple2# sLiftedRep sLiftedRep tInt tInt)) =
+        $wgo : FUN @cIntRep @(cSumRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep cIntRep (c: tRuntimeRep (cTupleRep (c: tRuntimeRep cIntRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) (c[] tRuntimeRep))))) tInt# (tSum3# (cTupleRep (c[] tRuntimeRep)) cIntRep (cTupleRep (c: tRuntimeRep cIntRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) tTuple0# tInt# (tTuple2# cIntRep sLiftedRep tInt# tInt)) =
           λ(x{1} : tInt#).
-            let next : FUN @cIntRep @(cSumRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c: tRuntimeRep (cTupleRep (c: tRuntimeRep sLiftedRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) (c[] tRuntimeRep))))) tInt# (tSum3# (cTupleRep (c[] tRuntimeRep)) sLiftedRep (cTupleRep (c: tRuntimeRep sLiftedRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) tTuple0# tInt (tTuple2# sLiftedRep sLiftedRep tInt tInt)) =
+            let next : FUN @cIntRep @(cSumRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep cIntRep (c: tRuntimeRep (cTupleRep (c: tRuntimeRep cIntRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) (c[] tRuntimeRep))))) tInt# (tSum3# (cTupleRep (c[] tRuntimeRep)) cIntRep (cTupleRep (c: tRuntimeRep cIntRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) tTuple0# tInt# (tTuple2# cIntRep sLiftedRep tInt# tInt)) =
               λ(x{2} : tInt#).
                 case x{2} of {
                   0#cIntRep →
-                    cSum3_1# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @(cTupleRep (c: tRuntimeRep sLiftedRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) @tTuple0# @tInt @(tTuple2# sLiftedRep sLiftedRep tInt tInt) cTuple0#;
+                    cSum3_1# @(cTupleRep (c[] tRuntimeRep)) @cIntRep @(cTupleRep (c: tRuntimeRep cIntRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) @tTuple0# @tInt# @(tTuple2# cIntRep sLiftedRep tInt# tInt) cTuple0#;
                   _ →
-                    cSum3_3# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @(cTupleRep (c: tRuntimeRep sLiftedRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) @tTuple0# @tInt @(tTuple2# sLiftedRep sLiftedRep tInt tInt) (cTuple2# @sLiftedRep @sLiftedRep @tInt @tInt (cI# x{2}) y)
+                    cSum3_3# @(cTupleRep (c[] tRuntimeRep)) @cIntRep @(cTupleRep (c: tRuntimeRep cIntRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) @tTuple0# @tInt# @(tTuple2# cIntRep sLiftedRep tInt# tInt) (cTuple2# @cIntRep @sLiftedRep @tInt# @tInt x{2} y)
                 };
             case x{1} of {
               9#cIntRep →
@@ -194,11 +193,15 @@ expected: |-
       case $wgo start of {
         cSum3_1# (unused payload : tTuple0#) →
           y;
-        cSum3_2# (field : tInt) →
-          field;
-        cSum3_3# (payload : tTuple2# sLiftedRep sLiftedRep tInt tInt) →
-          let! cTuple2# (field : tInt) (unused field{1} : tInt) = payload;
-          field
+        cSum3_2# (field : tInt#) →
+          let a : tInt =
+            cI# field;
+          a;
+        cSum3_3# (payload : tTuple2# cIntRep sLiftedRep tInt# tInt) →
+          let! cTuple2# (field : tInt#) (unused field{1} : tInt) = payload;
+          let a : tInt =
+            cI# field;
+          a
       }
 status: pass
 reason: A worker returns a type with more than one constructor as an unboxed sum, also when a tail calls another such function.
