@@ -78,6 +78,7 @@ tests =
       runtimeProgramTest "a large environment leaves no stale words in the global table" [] largeEnvironmentSource,
       runtimeProgramTest "a store of a local value into a global object counts an escape" [] escapeCountSource,
       runtimeProgramTest "a frozen byte array escapes by a copy and without a collection" [] frozenByteArrayEscapeSource,
+      runtimeProgramTest "a thunk that another evaluation finished before the collection gets no second update" [] finishedThunkSource,
       runtimeProgramTest "a new weak object moves only the graph of its fields into gen2" [] weakPromotionSource,
       runtimeProgramTest "a local collection finds the dead key of a local weak object" [] localWeakSource,
       runtimeProgramTest "a second promotion of a young original takes its first copy" [] repeatedPromotionSource,
@@ -821,6 +822,39 @@ frozenByteArrayEscapeSource =
       "}"
     ]
 
+-- | An update can need a collection, and another evaluation can finish the
+-- thunk before that collection. The collection then replaces the thunk by its
+-- value, and the update must not run again. The defect was a second update
+-- that wrote into the value and stopped the program with a segmentation
+-- fault.
+finishedThunkSource :: String
+finishedThunkSource =
+  unlines
+    [ "#include \"aihc_runtime_internal.h\"",
+      "static const uint8_t is_pointer[] = {1};",
+      "static const AihcInfo thunk_info = {.identity = 1, .field_is_pointer = is_pointer, .field_count = 1, .frame_kind = AIHC_FRAME_NONE, .object_kind = AIHC_OBJECT_THUNK, .needs_eval = AIHC_NEEDS_EVAL_ENTER, .constructor_index = AIHC_INFO_NOT_VALUE_INDEX};",
+      "static AihcSlot place_thunk(AihcCapability *capability, AihcSlot field) {",
+      "  AihcValue *thunk = (AihcValue *)capability->heap_next;",
+      "  capability->heap_next += 16;",
+      "  thunk->header = (AihcSlot)(uintptr_t)&thunk_info;",
+      "  thunk->fields[0] = field;",
+      "  return (AihcSlot)(uintptr_t)thunk;",
+      "}",
+      "int main(void) {",
+      "  AihcCapability *capability = aihc_machine_new(0);",
+      "  aihc_ensure_heap(capability, 32, 0, NULL, NULL);",
+      "  AihcSlot value = (AihcSlot)(uintptr_t)aihc_mutvar_new(capability, 0);",
+      "  AihcSlot roots[3] = {0, place_thunk(capability, value), value};",
+      "  if (aihc_update_blackhole(capability, aihc_untag(roots[1]), aihc_untag(roots[2])) == NULL) return 1;",
+      "  if (aihc_update_collect(capability, roots) != 0) return 2;",
+      "  if (roots[1] != roots[2]) return 3;",
+      "  aihc_ensure_heap(capability, 2, 3, roots, NULL);",
+      "  roots[1] = place_thunk(capability, roots[2]);",
+      "  if (aihc_update_collect(capability, roots) == 0) return 4;",
+      "  return 0;",
+      "}"
+    ]
+
 -- | With two capabilities, the weak object of a thread is global. Thus the
 -- collection before its construction moves its value and its finalizer into
 -- gen2, and one collection is sufficient for all of them. The other young
@@ -1308,9 +1342,20 @@ runtimeStatisticsTest name requested ending =
         then do
           assertBool "the statistics file exists" present
           members <- readJsonObject "statistics" (statisticsFile directory)
-          statistics <- Map.fromList <$> traverse (integerMember "statistics") members :: IO (Map String Integer)
+          -- The collector profile is one object. Each other member is a number.
+          statistics <- Map.fromList <$> traverse (integerMember "statistics") (filter ((/= "collector") . fst) members) :: IO (Map String Integer)
+          collector <- case lookup "collector" members of
+            Just (J.Object collectorMembers) -> pure collectorMembers
+            _ -> assertFailure "statistics JSON: the member collector is not an object"
+          let histogramCount key = case lookup key collector of
+                Just (J.Object histogram) | Just (J.Array counts) <- lookup "log2" histogram -> sum <$> traverse (fmap snd . integerMember "statistics" . (,) key) counts
+                _ -> assertFailure ("statistics JSON: " <> T.unpack key <> " is not a histogram")
+          collectionCounts <- traverse histogramCount ["minor_ns", "gen1_ns", "full_ns"]
+          assertEqual "each collection is in one histogram of the collector profile" (Map.lookup "gc_count" statistics) (Just (sum collectionCounts))
+          pauseCount <- histogramCount "mutator_pause_ns"
+          assertBool "each pause of the mutator holds one collection or more" (pauseCount >= 1 && pauseCount <= sum collectionCounts)
           assertEqual "field names" ["allocated_bytes", "compact_max_bytes", "escape_count", "free_max_bytes", "gc_barrier_count", "gc_copied_gen1_bytes", "gc_copied_gen2_bytes", "gc_count", "gc_escape_count", "gc_full_count", "gc_full_time_ns", "gc_gen1_count", "gc_gen1_time_ns", "gc_gen2_limit_count", "gc_heap_limit_count", "gc_large_count", "gc_mark_time_ns", "gc_marked_bytes", "gc_max_pause_ns", "gc_minor_count", "gc_minor_time_ns", "gc_nursery_count", "gc_push_count", "gc_request_count", "gc_sweep_time_ns", "gc_swept_free_bytes", "gc_time_ns", "gen1_max_bytes", "gen2_max_bytes", "gen2_peak_segment_bytes", "gen2_peak_slot_bytes", "large_max_bytes", "live_bytes", "mapped_bytes", "mapped_max_bytes", "max_live_bytes", "nursery_max_bytes", "peak_heap_bytes", "pinned_c_bytes", "pinned_c_max_bytes", "pinned_max_bytes", "push_count", "resident_max_bytes", "schema", "stack_max_bytes", "stm_commit_count", "stm_wait_count", "stm_wake_count"] (Map.keys statistics)
-          assertEqual "schema" (Just 6) (Map.lookup "schema" statistics)
+          assertEqual "schema" (Just 7) (Map.lookup "schema" statistics)
           -- After the counter reset, one leaf and 1000 cells use 8 + 1000 * 16 bytes.
           assertEqual "allocated_bytes" (Just 16008) (Map.lookup "allocated_bytes" statistics)
           assertBool "peak_heap_bytes holds the live list" (Map.lookup "peak_heap_bytes" statistics >= Just 16008)
