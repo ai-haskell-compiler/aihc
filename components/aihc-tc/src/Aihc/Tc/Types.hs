@@ -1249,7 +1249,7 @@ canonicalApplications ty =
       | (TcKindedTyCon tyCon _, arguments@(_ : _)) <- collectTypeApplications ty,
         not (tyConKeepsKindArguments tyCon) ->
           TcTyCon tyCon (map canonicalApplications arguments)
-      | otherwise -> TcAppTy (canonicalApplications function) (canonicalApplications argument)
+      | otherwise -> spine function argument
     -- A bare constructor with its kinds, such as the @Proxy \@Type@ that a
     -- given got from its use site, is the same constructor without them.
     TcKindedTyCon tyCon _
@@ -1257,6 +1257,14 @@ canonicalApplications ty =
     TcTyConApp tyCon kindArguments arguments -> TcTyConApp tyCon (map canonicalApplications kindArguments) (map canonicalApplications arguments)
     TcFunTy argument result -> TcFunTy (canonicalApplications argument) (canonicalApplications result)
     _ -> ty
+  where
+    -- The head of this application gives nothing, thus the walk does not
+    -- find it again for each function part.
+    spine function argument = TcAppTy (spinePart function) (canonicalApplications argument)
+    spinePart function =
+      case function of
+        TcAppTy inner argument -> spine inner argument
+        _ -> canonicalApplications function
 
 -- | The kind vocabulary, resolved to the module that declares it.
 --
