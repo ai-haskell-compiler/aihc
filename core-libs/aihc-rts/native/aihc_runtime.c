@@ -594,7 +594,7 @@ static char *aihc_append_histogram(char *cursor, const char *name,
 
 /* The most bytes that aihc_append_collector writes: 12 histograms of at
    most 1100 bytes each, and 22 numbers with their names. */
-#define AIHC_COLLECTOR_TEXT_BYTES 16384
+#define AIHC_COLLECTOR_TEXT_BYTES 20480
 
 /* The collector profile as one JSON member. See "Collector profile" in
    docs/native-runtime-objects.md. */
@@ -626,6 +626,8 @@ static char *aihc_append_collector(char *cursor, const AihcMachine *machine) {
                                  &profile->push_collection_bytes);
   cursor = aihc_append_histogram(
       cursor, ",\n  \"push_copy_bytes\": ", &profile->push_copy_bytes);
+  cursor = aihc_append_histogram(
+      cursor, ",\n  \"publish_bytes\": ", &profile->publish_bytes);
   const struct {
     const char *name;
     uint64_t value;
@@ -637,6 +639,8 @@ static char *aihc_append_collector(char *cursor, const AihcMachine *machine) {
       {", \"promotion_gen1_bytes\": ", profile->promotion_gen1_bytes},
       {", \"promotion_blocked_count\": ", profile->promotion_blocked_count},
       {", \"push_copy_blocked_count\": ", profile->push_copy_blocked_count},
+      {", \"publish_all_count\": ", profile->publish_all_count},
+      {", \"publish_push_count\": ", profile->publish_push_count},
       {",\n  \"update_gen1_count\": ", profile->update_gen1_count},
       {", \"update_old_count\": ", profile->update_old_count},
       {", \"store_gen1_count\": ", profile->store_gen1_count},
