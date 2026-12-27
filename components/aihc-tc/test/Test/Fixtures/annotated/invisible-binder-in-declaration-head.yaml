@@ -1,0 +1,40 @@
+extensions:
+  - KindSignatures
+  - PolyKinds
+  - StandaloneKindSignatures
+  - TypeAbstractions
+modules:
+  - |
+    {-# LANGUAGE KindSignatures, PolyKinds, StandaloneKindSignatures, TypeAbstractions #-}
+    module Test where
+    import GHC.Types
+    type D :: forall k. k -> Type
+    data D @j a = MkD (Proxy (a :: j))
+    data Proxy (a :: k) = MkProxy
+    type N :: forall k. k -> Type
+    newtype N @j a = MkN (Proxy (a :: j))
+    type C :: forall k. k -> Constraint
+    class C @j a where
+      m :: Proxy (a :: j) -> D a
+annotated:
+  - |-
+    {-# LANGUAGE KindSignatures, PolyKinds, StandaloneKindSignatures, TypeAbstractions #-}
+    module Test where
+    import GHC.Types
+    type D :: forall k. k -> Type
+    data D @j a = MkD (Proxy (a :: j))
+         │        └─ type: ∀ k a. Proxy a → D a
+         └─ type: k → Type
+    data Proxy (a :: k) = MkProxy
+         │                └─ type: ∀ k a. Proxy a
+         └─ type: k → Type
+    type N :: forall k. k -> Type
+    newtype N @j a = MkN (Proxy (a :: j))
+            │        └─ type: ∀ k a. Proxy a → N a
+            └─ type: k → Type
+    type C :: forall k. k -> Constraint
+    class C @j a where
+    └─ class methods: m ∷ ∀ k a. (C a) ⇒ Proxy a → D a
+      m :: Proxy (a :: j) -> D a
+status: pass
+reason: the head of a data, newtype, or class declaration can have an invisible binder that names a variable of the kind signature
