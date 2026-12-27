@@ -266,6 +266,7 @@ tests =
                              testCase "clears the words behind a value that replaces a larger thunk" (test_ltoReplacedThunkWords ltoStore),
                              testCase "applies an unknown partial constructor to more than one argument" (test_ltoPartialConstructorApplication ltoStore),
                              testCase "starts a thunk again after a collection or a switch of the thread" (test_ltoReplayedThunk ltoStore),
+                             testCase "makes a partial application for an abstract result" (test_ltoAbstractResultApply ltoStore),
                              testCase "removes the assertions that the level and the options ignore" (test_ltoIgnoreAsserts ltoStore)
                            ],
                        -- The llvm target links a --lto build through LLVM's own
@@ -2277,6 +2278,28 @@ test_ltoReplayedThunk getStore =
     (status, stdout, stderr) <- readProcessWithExitCode program [] ""
     assertEqual "exit status" ExitSuccess status
     assertEqual "stdout" "(20,True,-8630422051038917504)\n" stdout
+    assertEqual "stderr" "" stderr
+
+-- | An application function has one alternative for each closure that can get
+-- there. A partial application with an abstract result has no alternative, so
+-- it needs the default alternative. Without it, the function of a different
+-- closure started.
+test_ltoAbstractResultApply :: IO SeedStore -> Assertion
+test_ltoAbstractResultApply getStore =
+  withBuildModuleSandbox getStore "aihc-lto-abstract-result-apply" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/abstract-result-apply"
+    let program = sandboxRoot sandbox </> "program"
+        ltoOptions =
+          options
+            { buildInput = fixtureRoot </> "Main.hs",
+              buildSourceDirectories = [fixtureRoot],
+              buildOptimization = O2,
+              buildOutput = Just program
+            }
+    void (build ltoOptions)
+    (status, stdout, stderr) <- readProcessWithExitCode program [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "([13,3],[22,2])\n" stdout
     assertEqual "stderr" "" stderr
 
 -- | At @-O2@, a module ignores its assertions, as GHC does with

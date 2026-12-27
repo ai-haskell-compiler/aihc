@@ -25,6 +25,7 @@ module Aihc.Grin.Cps
     slotClass,
     toCpsGrin,
     toCpsGrinWith,
+    restrictDispatch,
     returnedNode,
     updateNodeWords,
     grinExprSize,
@@ -186,6 +187,16 @@ data EvalDispatch = EvalDispatch
     dispatchAll :: !FunctionName
   }
   deriving (Eq, Show)
+
+-- | The dispatch data without the thunks that the program does not have.
+restrictDispatch :: GrinProgram -> EvalDispatch -> EvalDispatch
+restrictDispatch program dispatch =
+  dispatch
+    { dispatchThunks = Set.intersection defined (dispatchThunks dispatch),
+      dispatchEvals = Map.map (Set.intersection defined) (dispatchEvals dispatch)
+    }
+  where
+    defined = Set.fromList (map grinFunctionName (grinFunctions program))
 
 -- | How a program writes the result of a thunk into the thunk.
 data ThunkUpdate

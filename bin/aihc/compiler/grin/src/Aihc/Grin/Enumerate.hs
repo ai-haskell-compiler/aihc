@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TupleSections #-}
 
 -- | Eval and apply as GRIN code, as in the original GRIN papers.
 --
@@ -17,7 +18,8 @@
 -- evaluated thunk or of an indirection. It gives a claimed thunk to the
 -- runtime. The default alternative of an application gives the object to the
 -- runtime: a partial constructor, or an object that the analysis did not
--- find. The runtime calls the functions of
+-- find. An application that cannot get such an object has no default
+-- alternative. The runtime calls the functions of
 -- 'Aihc.Grin.Cps.Enumeration', which have an alternative for each thunk and
 -- for each closure of the program.
 module Aihc.Grin.Enumerate
@@ -34,7 +36,7 @@ import Control.Monad.Trans.State.Strict (State, gets, modify', runState)
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -47,13 +49,15 @@ data Closures
   deriving (Eq, Ord)
 
 -- | The closures of one application: the closures that the analysis found,
--- and the large set that many applications share.
-data SiteClosures = SiteClosures !(Set GrinNodeTag) !Closures
+-- and the large set that many applications share. The flag tells if the
+-- application can also get a different object, such as a partial constructor.
+data SiteClosures = SiteClosures !Bool !(Set GrinNodeTag) !Closures
 
 -- | An application function: its closures, the layout of its argument groups,
--- and its result. The function for the large sets of a layout has no
--- closures in its key.
-data ApplyKey = ApplyKey !(Maybe (Set GrinNodeTag)) ![[GrinRep]] !ApplyResult
+-- and its result. The flag tells if the function can also get a different
+-- object. The function for the large sets of a layout has no closures in its
+-- key.
+data ApplyKey = ApplyKey !(Maybe (Bool, Set GrinNodeTag)) ![[GrinRep]] !ApplyResult
   deriving (Eq, Ord)
 
 -- | An application function. The function for the large sets of a layout
@@ -172,9 +176,9 @@ enumerateEvalApply analysis thunks program =
 
     siteClosures known =
       case known of
-        Nothing -> SiteClosures Set.empty AllClosures
+        Nothing -> SiteClosures True Set.empty AllClosures
         Just (PossibleTags tags unknown) ->
-          SiteClosures (Set.filter isFunctionClosure tags) (SomeClosures (if unknown then escapedClosures else Set.empty))
+          SiteClosures (unknown || not (all isFunctionClosure tags)) (Set.filter isFunctionClosure tags) (SomeClosures (if unknown then escapedClosures else Set.empty))
 
     evalFunction members
       | Set.size members > enumerateSetLimit = pure allThunks
@@ -187,13 +191,15 @@ enumerateEvalApply analysis thunks program =
               modify' (\state -> state {enumerateEvals = Map.insert members name (enumerateEvals state)})
               pure name
 
-    applyCall (SiteClosures known shared) resultRep value groups = do
+    applyCall (SiteClosures open known shared) resultRep value groups = do
       sharedFitting <- fittingClosures shared
-      let fitting = Set.filter (isJust . applicationOf resultRep shape) known <> sharedFitting
+      -- A closure without an alternative goes to the default alternative.
+      let (fits, others) = Set.partition (isJust . applicationOf resultRep shape) known
+          fitting = fits <> sharedFitting
       if Set.null fitting
         then pure (GrinApply resultRep value groups)
         else do
-          name <- applyFunction (Set.size fitting > enumerateSetLimit) fitting resultRep shape
+          name <- applyFunction (if Set.size fitting > enumerateSetLimit then Nothing else Just (open || not (Set.null others))) fitting resultRep shape
           pure (GrinCall resultRep name (value : concat groups))
       where
         shape = map (map grinValueRuntimeRep) groups
@@ -211,8 +217,10 @@ enumerateEvalApply analysis thunks program =
                   modify' (\state -> state {enumerateFitting = Map.insert key fitting (enumerateFitting state)})
                   pure fitting
 
-    applyFunction shared fitting resultRep shape = do
-      let key = ApplyKey (if shared then Nothing else Just fitting) shape (ApplyResult (show resultRep) resultRep)
+    -- A function for the large sets has no flag.
+    applyFunction small fitting resultRep shape = do
+      let shared = isNothing small
+          key = ApplyKey ((,fitting) <$> small) shape (ApplyResult (show resultRep) resultRep)
       known <- gets (Map.lookup key . enumerateApplies)
       function <- case known of
         Just function -> pure function
@@ -234,7 +242,7 @@ enumerateEvalApply analysis thunks program =
           modify' (\state -> state {enumerateApplies = Map.adjust (\current -> current {applyAlternatives = Map.insert tag made (applyAlternatives current)}) key (enumerateApplies state)})
       pure (applyName function)
 
-    applyDefinition (ApplyKey _ _ (ApplyResult _ resultRep)) function =
+    applyDefinition (ApplyKey members _ (ApplyResult _ resultRep)) function =
       GrinFunction
         { grinFunctionName = applyName function,
           grinFunctionParameters = applyFunctionVar function : concat (applyGroups function),
@@ -243,7 +251,7 @@ enumerateEvalApply analysis thunks program =
             GrinCase
               (GrinVarValue (applyFunctionVar function))
               (applyBinder function)
-              (Map.elems (applyAlternatives function) <> [GrinAlt GrinDefaultAlt [] (GrinApply resultRep (GrinVarValue (applyFunctionVar function)) (map (map GrinVarValue) (applyGroups function)))])
+              (Map.elems (applyAlternatives function) <> [GrinAlt GrinDefaultAlt [] (GrinApply resultRep (GrinVarValue (applyFunctionVar function)) (map (map GrinVarValue) (applyGroups function))) | maybe True fst members])
         }
 
     membersOf closures =
@@ -284,9 +292,9 @@ enumerateEvalApply analysis thunks program =
     overFunction count resultRep shape tag callee = do
       let (taken, rest) = splitAt count shape
           key = (count, shape, ApplyResult (show resultRep) resultRep)
-          SiteClosures known others = siteClosures (analysis >>= \result -> resultTags result callee)
-      first <- applyFunction True (Set.singleton tag) liftedResultRep taken
-      second <- applyFunction True (Set.filter (isJust . applicationOf resultRep rest) (known <> membersOf others)) resultRep rest
+          SiteClosures _ known others = siteClosures (analysis >>= \result -> resultTags result callee)
+      first <- applyFunction Nothing (Set.singleton tag) liftedResultRep taken
+      second <- applyFunction Nothing (Set.filter (isJust . applicationOf resultRep rest) (known <> membersOf others)) resultRep rest
       existing <- gets (Map.lookup key . enumerateOvers)
       case existing of
         Just over -> pure (grinFunctionName over)

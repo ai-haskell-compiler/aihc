@@ -371,6 +371,7 @@ library
     Aihc.Grin.Lint
     Aihc.Grin.Lower
     Aihc.Grin.Merge
+    Aihc.Grin.NodeResults
     Aihc.Grin.Parser
     Aihc.Grin.PointsTo
     Aihc.Grin.Pretty

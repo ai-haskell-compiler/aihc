@@ -688,8 +688,10 @@ compileFcModules primPackage config probe verbose outputPaths moduleParts = fold
           -- The dispatchers make copies of a function different, thus the
           -- merge comes first.
           let (separate, entries) = Grin.separateThunkEntries (Grin.mergeIdenticalPlainFunctions program)
-              (enumerated, dispatch) = Grin.enumerateEvalApply (Grin.analyzePointsTo separate) entries separate
-           in Grin.toCpsGrinWith (Grin.ThunkUpdates dispatch) enumerated
+              pointsTo = Grin.analyzePointsTo separate
+              (enumerated, dispatch) = Grin.enumerateEvalApply pointsTo entries separate
+              registers = Grin.returnNodesInRegisters pointsTo entries enumerated
+           in Grin.toCpsGrinWith (Grin.ThunkUpdates (Grin.restrictDispatch registers dispatch)) registers
       | otherwise = Grin.toCpsGrin program
 
     writeGrinFile path program = do

@@ -146,6 +146,9 @@ $apply f a = case f of
   _ -> apply f [[a]]
 ```
 
+The default alternative is for an object without an alternative.
+If each object in a complete set has an alternative, the function has no default alternative.
+
 The CPS transformation makes the functions of the evaluations, and one function for all thunks.
 The default alternative of such a function is for an object that is not one of its thunks.
 It goes to `aihc_lir_evaluated`, which returns the value of an evaluated thunk or of an indirection.
@@ -186,6 +189,38 @@ These indirect transfers stay:
 
 A program without pointer tags or without the points-to analysis uses the entry in the info table.
 The entry unit of the executable then defines the functions that the runtime calls.
+
+### Constructors in registers
+
+`Aihc.Grin.NodeResults` runs after the enumeration and before the CPS transformation.
+Before it, each function returns a constructor as a heap pointer.
+Many callers examine the constructor immediately, and then the object is garbage.
+
+A function gets a second version when each of its tails gives a known constructor.
+The second version returns the constructor in registers, with the layout of an unboxed sum:
+
+- The first register holds the number of the constructor. A set with one constructor has no such register.
+- The subsequent registers hold the fields. Constructors with fields of the same representation use the same registers.
+- A result can use a maximum of eight registers. If a constructor needs more, the function has no second version.
+
+```text
+$find_node key value -> (# int, lifted #) = case key of
+  0 -> constant 1 0
+  1 -> constant 0 value
+  _ -> call $find_node (key - 2) value
+```
+
+A call uses the second version when its caller examines the result.
+The caller tests the number, and it reads the fields from the registers.
+If a path of the caller needs the object, the caller stores the object on that path only.
+
+A thunk must keep its value, thus the evaluation of a thunk returns a heap pointer.
+If a thunk body ends with a call, the body also uses the second version.
+The new object then replaces the thunk in place, and the thunk is not an indirection.
+
+If all callers use the second version, the first version goes.
+If a large function needs both versions, the first version calls the second version and stores the object.
+A function with an abstract result keeps its body, because `forward` cannot return a new object.
 
 ### Fetch
 

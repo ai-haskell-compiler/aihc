@@ -4,7 +4,7 @@ module Test.Grin.Spec (tests) where
 
 import Aihc.Fc qualified as Fc
 import Aihc.Fc.TypeOf qualified as FcType
-import Aihc.Grin (GrinConstructorDecl (..), GrinExternFunction (..), GrinFunction (..), GrinGlobal (..), GrinLintError (..), GrinProgram (..), GrinVis (..), PointsToRewrites (..), analyzePointsTo, bundleFetchedArguments, analyzePointsToWith, finishGrinProgram, lintProgram, lowerProgram, normalizeGrinProgram, prettyProgram, removeUnusedParameters, rewriteWithPointsTo, widenLimit)
+import Aihc.Grin (GrinConstructorDecl (..), GrinExternFunction (..), GrinFunction (..), GrinGlobal (..), GrinLintError (..), GrinProgram (..), GrinVis (..), PointsToRewrites (..), analyzePointsTo, bundleFetchedArguments, analyzePointsToWith, finishGrinProgram, lintProgram, lowerProgram, normalizeGrinProgram, prettyProgram, removeUnusedParameters, returnNodesInRegisters, rewriteWithPointsTo, widenLimit)
 import Aihc.Grin.Cps (toCpsGrin)
 import Aihc.Grin.Dce (sweptGrinProgram)
 import Aihc.Grin.Gc (gcGrinProgram, lowerGc)
@@ -25,6 +25,7 @@ import Data.List (sort)
 import Data.Map.Strict qualified as Map
 import Data.List qualified as List
 import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import GrinGolden qualified
@@ -54,6 +55,7 @@ tests = do
   simplifyFixtures <- loadSimplifyFixtures
   bundleFixtures <- loadBundleFixtures
   unusedParameterFixtures <- loadUnusedParameterFixtures
+  nodeResultFixtures <- loadNodeResultFixtures
   pointsToFixtures <- loadPointsToFixtures
   gcFixtures <- loadGcFixtures
   fixtures <- GrinGolden.loadGrinCases
@@ -71,6 +73,7 @@ tests = do
           testGroup "GRIN simplify fixtures" simplifyFixtures,
           testGroup "GRIN bundle fixtures" bundleFixtures,
           testGroup "GRIN unused parameter fixtures" unusedParameterFixtures,
+          testGroup "GRIN node result fixtures" nodeResultFixtures,
           testGroup "GRIN points-to fixtures" pointsToFixtures,
           testGroup "GRIN GC fixtures" gcFixtures,
           Srt.tests,
@@ -165,6 +168,15 @@ loadBundleFixtures = loadTransformFixtures "grin-bundle" bundleFetchedArguments
 -- needs.
 loadUnusedParameterFixtures :: IO [TestTree]
 loadUnusedParameterFixtures = loadTransformFixtures "grin-unused-parameters" removeUnusedParameters
+
+-- | The same check for the pass that returns constructors in registers.
+loadNodeResultFixtures :: IO [TestTree]
+loadNodeResultFixtures = loadTransformFixtures "grin-node-results" returnNodes
+
+-- | Return constructors in registers. No function is the entry of only
+-- thunks.
+returnNodes :: GrinProgram -> GrinProgram
+returnNodes program = returnNodesInRegisters (analyzePointsTo program) Set.empty program
 
 loadTransformFixtures :: FilePath -> (GrinProgram -> GrinProgram) -> IO [TestTree]
 loadTransformFixtures name transform = do
@@ -279,7 +291,8 @@ checkPointsToFixture path = do
 
 -- | Make the binding the one public global of a whole program, drop what it
 -- does not reach, run the points-to analysis and its rewrites, and remove
--- the unused parameters, as a whole-program build does.
+-- the unused parameters, as a whole-program build does. Then the calls get
+-- constructors in registers.
 optimizeWholeProgram :: Text -> GrinProgram -> Either String GrinProgram
 optimizeWholeProgram binding program = do
   swept <-
@@ -292,7 +305,7 @@ optimizeWholeProgram binding program = do
     Nothing -> Left "the points-to analysis refused the program"
     Just analysis -> do
       finished <- finishGrinProgram (fst (rewriteWithPointsTo analysis swept))
-      finishGrinProgram (removeUnusedParameters finished)
+      finishGrinProgram . returnNodes =<< finishGrinProgram (removeUnusedParameters finished)
 
 -- | Check explicit roots and relocated results after the GC stage.
 loadGcFixtures :: IO [TestTree]

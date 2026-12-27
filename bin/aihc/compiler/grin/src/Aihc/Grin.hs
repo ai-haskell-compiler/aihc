@@ -19,6 +19,8 @@ module Aihc.Grin
     toCpsGrinWith,
     EvalDispatch (..),
     enumerateEvalApply,
+    returnNodesInRegisters,
+    restrictDispatch,
     separateThunkEntries,
     GcGrinProgram,
     entryGcProgram,
@@ -66,6 +68,7 @@ import Aihc.Grin.Cps
   ( ContinuationFrameKind (..),
     CpsGrinError (..),
     CpsGrinProgram,
+    restrictDispatch,
     continuationFrameKindCode,
     cpsContinuationFrames,
     cpsContinuationFunctions,
@@ -87,5 +90,6 @@ import Aihc.Grin.PointsTo (PointsTo, PointsToRewrites (..), PointsToStats (..), 
 import Aihc.Grin.Pretty (prettyProgram, prettyProgramSections)
 import Aihc.Grin.Syntax
 import Aihc.Grin.Enumerate (enumerateEvalApply)
+import Aihc.Grin.NodeResults (returnNodesInRegisters)
 import Aihc.Grin.ThunkEntry (separateThunkEntries)
 import Aihc.Grin.UnusedParameters (removeUnusedParameters)
