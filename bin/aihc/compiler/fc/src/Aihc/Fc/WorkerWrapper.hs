@@ -45,6 +45,13 @@
 -- of the product in place of the product. The component is lazy, so each
 -- unlifted field must be safe to evaluate early.
 --
+-- A function whose result has a type with more than one constructor, such
+-- as a 'Maybe', has a constructed sum result when every tail is a
+-- constructor. Its worker returns an unboxed sum with one alternative for
+-- each constructor, and the payload of an alternative is the fields. The
+-- first run does not split a function for such a result. See
+-- 'boxitySums'.
+--
 -- A recursive call in the body of the worker calls a copy of the wrapper,
 -- so the worker calls itself with the fields, and the wrapper is not part
 -- of a recursive group, which the inliner would never copy.
@@ -101,6 +108,7 @@
 -- becomes a copy of the wrapper.
 module Aihc.Fc.WorkerWrapper
   ( SplitScope (..),
+    SumResults (..),
     WorkerWrapperReport (..),
     workerWrapperProgram,
 
@@ -115,7 +123,7 @@ module Aihc.Fc.WorkerWrapper
   )
 where
 
-import Aihc.Fc.Demand (Demand (..), DemandShape (..), Signature (..), Signatures, buildProduct, evaluateSignatures, functionSignature, hasStrictLiftedField, maxStrictWorkerArguments, productConstructor, recursiveSignatures, splitTypeApplication, topLevelSignaturesWith, topValueNames)
+import Aihc.Fc.Demand (Demand (..), DemandShape (..), Signature (..), Signatures, buildProduct, evaluateSignatures, functionSignature, hasStrictLiftedField, maxStrictWorkerArguments, productConstructor, recursiveSignatures, splitTypeApplication, sumConstructors, topLevelSignaturesWith, topValueNames)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Simplify (castedSpine, coercionVariables, collectSpine, exprValueNames, freshenExprFrom, isDictionaryValueBody, isTrivial, maxLocalUnique, safePrimitiveCall, substExpr)
@@ -123,7 +131,8 @@ import Aihc.Fc.Size (isLiftedType)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (TypeEnv (..), coercionEndpoints, evaluateTypeEnv, extendBinder, lookupHeaderType, reduceType, repOf, substType, typeEnvFromProgram, viewForAll, viewFun, withUnboxedTuples)
-import Aihc.Fc.Wired (wiredGhcTypes)
+import Aihc.Fc.Wired (liftedRepName, maxUnboxedSumArity, wiredGhcTypes)
+import Aihc.Prim.Wiring (unboxedSumDataConName, unboxedSumTyConName)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
 import Aihc.Util.Parallel (parallelMap)
@@ -139,7 +148,7 @@ import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust)
+import Data.Maybe (fromMaybe, isJust)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -177,16 +186,38 @@ data SplitScope
     SplitLocalFunctions
   deriving (Eq, Show)
 
+-- | Whether a worker returns a result of a type with more than one
+-- constructor as an unboxed sum. The first run ignores this choice.
+data SumResults
+  = KeepSumResults
+  | SplitSumResults
+  deriving (Eq, Show)
+
 -- | Split every function in the scope that has a parameter with a
 -- 'StrictProduct' demand, or a constructed product result, into a worker
 -- and a wrapper. The given values stay whole, except in the local run: a
 -- value with a stable unfolding keeps its body, as in GHC, because a site
 -- of the value gets a copy of the unfolding and not of a wrapper. No
 -- inliner reads an unfolding after the local run.
-workerWrapperProgram :: PackageId -> Home -> SplitScope -> Set Name -> Program -> (Program, WorkerWrapperReport)
-workerWrapperProgram primPackage home scope whole program =
-  let types = withUnboxedTuples (typeEnvFromProgram primPackage program)
-      decls = programDecls program
+workerWrapperProgram :: PackageId -> Home -> SplitScope -> SumResults -> Set Name -> Program -> (Program, WorkerWrapperReport)
+workerWrapperProgram primPackage home scope sumResults whole program =
+  let splitsSums = scope /= SplitAllFunctions && sumResults == SplitSumResults
+      types = withUnboxedTuples (typeEnvFromProgram primPackage program)
+      -- The tidy gives the binders in different scopes the same name. The
+      -- search for join points reads names, so two local functions with one
+      -- name would stop it. In a run that splits for sum results, each
+      -- binder of such a body gets its own name.
+      freshened = parallelMap fresh (programDecls program)
+      fresh decl =
+        case decl of
+          DeclVal declaration
+            | splitsSums,
+              repeatsLocalFunction (valBody declaration) ->
+                let (body, supply) = freshenExprFrom start (valBody declaration)
+                 in (supply, (decl, DeclVal declaration {valBody = body}))
+          _ -> (start, (decl, decl))
+      start = maxLocalUnique program + 1
+      decls = map (snd . snd) freshened
       -- The signatures, the recursive groups, and the called values all
       -- read the names that each body uses, so each body is walked one
       -- time for them.
@@ -244,7 +275,30 @@ workerWrapperProgram primPackage home scope whole program =
          in go (reverse (Map.keys shapes)) (sum (map width (Map.keys shapes))) positions
       takesIn current function position = Set.member position (MonoidMap.get function current)
       takers = settle initial
-      takesApart = Boxity (scope /= SplitAllFunctions) (takesIn takers) Set.empty Nothing
+      takesApart = Boxity (scope /= SplitAllFunctions) (takesIn takers) Set.empty Nothing matched sums
+      -- The first run does not see the final calls, and its workers would
+      -- hide the constructors from the inliner.
+      matched
+        | splitsSums = matchedFunctions [(valName declaration, valBody declaration) | DeclVal declaration <- decls]
+        | otherwise = Set.empty
+      -- The constructed sum results of the top-level functions that this
+      -- run splits.
+      sums =
+        settleSums
+          ( Map.fromList
+              [ (valName declaration, candidate)
+              | DeclVal declaration <- decls,
+                Set.member (valName declaration) matched,
+                not (importedPublic declaration),
+                Set.notMember (valName declaration) excluded,
+                Set.notMember (workerNameOf declaration) taken,
+                splitsTopLevel scope called declaration || inlineOrDefault declaration,
+                Just signature <- [Map.lookup (valName declaration) signatures],
+                Just candidate <- [sumCandidate types (length (signatureDemands signature)) (valType declaration) (valBody declaration)]
+              ]
+          )
+      importedPublic declaration = valVis declaration == Pub && maybe False (nameOrigin (valName declaration) /=) home
+      workerNameOf declaration = derivedTopName home (valName declaration) ("$w" <> nameText (valName declaration))
       -- The members of a recursive group often give a parameter whole to
       -- each other, such as the record of a traversal. The worker of
       -- such a member takes a product apart only where its body does not
@@ -255,7 +309,7 @@ workerWrapperProgram primPackage home scope whole program =
       -- declaration, and the tidy at the end gives the local names their
       -- final numbers. A step gives its report, the wrapper that it made,
       -- its declarations, and its supply at the end.
-      supply0 = maxLocalUnique program + 1
+      supply0 = List.foldl' max start (map fst freshened)
       -- The local functions of a top-level body. The local run does not
       -- split the join points of the body for their results: the body
       -- returns such a result as it is.
@@ -265,14 +319,13 @@ workerWrapperProgram primPackage home scope whole program =
               | scope == SplitLocalFunctions = takesApart {boxityWholeLets = Just (tailJoins inner)}
               | otherwise = takesApart
          in splitLocals boxity types signatures body
-      step decl =
-        case decl of
+      -- A declaration that the pass does not split stays the same object.
+      step (decl, renamed) =
+        case renamed of
           -- An imported public function keeps its worker in its own module.
           -- A split here would copy that worker into each consumer.
           DeclVal original
-            | valVis original == Pub,
-              Just origin <- home,
-              nameOrigin (valName original) /= origin ->
+            | importedPublic original ->
                 (noSplits, Nothing, [decl], supply0)
           -- The local run splits the top-level function first. A copy of
           -- the wrapper of a local function would hide a constructed tail.
@@ -297,7 +350,7 @@ workerWrapperProgram primPackage home scope whole program =
       splitTopLevel supply declaration = do
         guard (Set.notMember (valName declaration) excluded)
         signature <- Map.lookup (valName declaration) signatures
-        let workerName = derivedTopName home (valName declaration) ("$w" <> nameText (valName declaration))
+        let workerName = workerNameOf declaration
         guard (Set.notMember workerName taken)
         if splitsTopLevel scope called declaration
           then case runState (splitValue (boxityOf (valName declaration)) types workerName (signatureDemands signature) declaration) supply of
@@ -310,15 +363,16 @@ workerWrapperProgram primPackage home scope whole program =
             -- only under the lambdas that eta expansion later moves to
             -- the front, so it cannot return the fields of that result.
             -- The parameters stay as they are: the first run decided them.
-            guard (lateResultSplit scope declaration)
+            guard (lateResultSplit scope declaration || (inlineOrDefault declaration && Map.member (valName declaration) sums))
             case runState (splitValue (boxityOf (valName declaration)) types workerName (map (const Lazy) (signatureDemands signature)) declaration) supply of
-              (Just (wrapper, worker, 0, True, True), supply') ->
-                Just ((supply', WorkerWrapperReport 1 0 1), [DeclVal wrapper, DeclVal worker])
+              (Just (wrapper, worker, 0, True, Just kind), supply')
+                | kind == OnlySum || lateResultSplit scope declaration ->
+                    Just ((supply', WorkerWrapperReport 1 0 1), [DeclVal wrapper, DeclVal worker])
               _ -> Nothing
       -- The threads share the facts of the program. They are evaluated
       -- first, so that no two threads evaluate the same fact.
-      shared = evaluateTypeEnv types `seq` evaluateSignatures signatures `seq` takers `seq` groups `seq` called `seq` excluded `seq` taken
-      steps = shared `seq` parallelMap step decls
+      shared = evaluateTypeEnv types `seq` evaluateSignatures signatures `seq` takers `seq` groups `seq` called `seq` excluded `seq` taken `seq` sums
+      steps = shared `seq` parallelMap (step . snd) freshened
       final = List.foldl' addReports noSplits [report | (report, _, _, _) <- steps]
       wrappers = Map.fromList [wrapper | (_, Just wrapper, _, _) <- steps]
       splits = [decls' | (_, _, decls', _) <- steps]
@@ -400,7 +454,7 @@ splitLocals takesApart0 = go takesApart0
           results <- traverse (\alternative -> first (\rhs -> alternative {altRhs = rhs}) <$> go takesApart (List.foldl' extendBinder inner (altTypeBinders alternative <> altBinders alternative)) scope (altRhs alternative)) alternatives
           pure (ExCase scrutinee' binder (fmap fst results), List.foldl' addReports a (foldr ((:) . snd) [] results))
         ExLet (Bind binder rhs) body -> do
-          (rhs', a) <- go takesApart env scope rhs
+          (rhs', a) <- go (keepJoins rhs takesApart) env scope rhs
           let scope'
                 | isFunction rhs' = Map.insert (binderName binder) (functionSignature env scope rhs') scope
                 | otherwise = scope
@@ -418,7 +472,9 @@ splitLocals takesApart0 = go takesApart0
             _ -> pure []
           let inner = case constructedSplit of
                 [] -> takesApart
-                _ -> takesApart {boxityConstructed = Set.insert (binderName binder) (boxityConstructed takesApart)}
+                (_, result) : _ -> case splitSumResult result of
+                  Just found -> takesApart {boxitySums = Map.insert (binderName binder) found (boxitySums takesApart)}
+                  Nothing -> takesApart {boxityConstructed = Set.insert (binderName binder) (boxityConstructed takesApart)}
           (body', b) <- go inner (extendBinder env binder) scope' body
           case constructedSplit of
             [(workerName, result)] -> do
@@ -437,7 +493,7 @@ splitLocals takesApart0 = go takesApart0
               memberTakes current =
                 let names = Set.fromList (map fst members)
                  in takesApart {boxityTakes = \function position -> boxityTakes takesApart function position || (Set.member function names && maybe False (takesProduct position . signatureDemands) (Map.lookup function current))}
-          results <- traverse (\bind -> first (\rhs -> bind {bindRhs = rhs}) <$> go (memberTakes scope') env' scope' (bindRhs bind)) binds
+          results <- traverse (\bind -> first (\rhs -> bind {bindRhs = rhs}) <$> go (keepJoins (bindRhs bind) (memberTakes scope')) env' scope' (bindRhs bind)) binds
           (body', b) <- go takesApart env' scope' body
           let binds' = map fst results
               report = List.foldl' addReports b (foldr ((:) . snd) [] results)
@@ -495,12 +551,241 @@ data Boxity = Boxity
     -- local run splits such functions: in another run, a copy of the
     -- wrapper at a call of a join point would hide the constructed tail
     -- from the split of the enclosing function. The local run keeps the
-    -- join points of a top-level body whole. The body returns the result
+    -- join points of each function whole. The body returns the result
     -- of such a join point as it is, so a copy of the wrapper in the tail
     -- would only build the product again. A product with a strict field
     -- in an unboxed tuple would then be a thunk that evaluates the field.
-    boxityWholeLets :: Maybe (Set Name)
+    boxityWholeLets :: Maybe (Set Name),
+    -- | The functions whose result a case takes apart. Only such a
+    -- function splits for a constructed sum result. A wrapper at another
+    -- call only builds the constructor that the function built. See
+    -- 'matchedFunctions'.
+    boxityMatched :: Set Name,
+    -- | The functions in scope with a constructed sum result that split,
+    -- or did split. A tail call of such a function is a constructed tail.
+    boxitySums :: Map Name SumResult
   }
+
+-- | The functions with a call whose result a case takes apart. The tails
+-- of a scrutinee count too: the case of a case puts the case there. A
+-- tail call in such a function gives its result to the same case, so the
+-- function that it calls counts too.
+matchedFunctions :: [(Name, Expr)] -> Set Name
+matchedFunctions values = close Set.empty (concatMap fst walks)
+  where
+    walks = parallelMap id [calls name body | (name, body) <- values]
+    tailCalls = Map.fromListWith (<>) (concatMap snd walks)
+    close done pending =
+      case pending of
+        [] -> done
+        name : rest
+          | Set.member name done -> close done rest
+          | otherwise -> close (Set.insert name done) (Map.findWithDefault [] name tailCalls <> rest)
+    calls name body = foldBinding name body ([], [])
+    foldBinding name body found =
+      case splitLambdas body of
+        (_, _ : _, _) -> let (matched, edges) = go body found in (matched, (name, heads body) : edges)
+        _ -> go body found
+    go expr found =
+      case expr of
+        ExVar {} -> found
+        ExLit {} -> found
+        ExCoercion {} -> found
+        ExApp function argument -> go function (go argument found)
+        ExTyApp function _ -> go function found
+        ExLam _ body -> go body found
+        ExTyLam _ body -> go body found
+        ExLet (Bind binder rhs) body -> foldBinding (binderName binder) rhs (go body found)
+        ExRec binds body -> foldr (\(Bind binder rhs) -> foldBinding (binderName binder) rhs) (go body found) binds
+        ExCase scrutinee _ alternatives ->
+          let (matched, edges) = go scrutinee (foldr (go . altRhs) found alternatives)
+           in (if any (isMatch . altCon) alternatives then heads scrutinee <> matched else matched, edges)
+        ExAbsurd scrutinee _ -> go scrutinee found
+        ExCast body _ -> go body found
+        ExForeignCall _ _ arguments -> foldr go found arguments
+    isMatch con =
+      case con of
+        AltData _ -> True
+        _ -> False
+    -- The functions that the tails call. A local function can be a join
+    -- point, so its tails count too.
+    heads expr =
+      case expr of
+        ExLam _ body -> heads body
+        ExTyLam _ body -> heads body
+        ExCast body@(ExLam {}) _ -> heads body
+        ExCase _ _ alternatives -> concatMap (heads . altRhs) (NE.toList alternatives)
+        ExLet (Bind _ rhs) body
+          | (_ : _, _) <- valueLambdas rhs -> heads rhs <> heads body
+          | otherwise -> heads body
+        ExRec _ body -> heads body
+        _ -> case castedSpine expr of
+          (ExVar name, _ : _) | nameSort name /= SortDataConstructor -> [name]
+          _ -> []
+
+-- | A constructed sum result: the fields of its constructors that the
+-- worker returns as the fields of a product, by the constructor and the
+-- position, and what the worker returns.
+data SumResult = SumResult !(Set (Name, Int)) !ResultProduct
+
+-- | A function that can have a constructed sum result.
+data SumCandidate = SumCandidate
+  { -- | The constructors of the result with the types of their fields.
+    candidateConstructors :: [(Name, [Type])],
+    -- | The fields that the worker can return as the fields of a product:
+    -- the constructor and the position of the field, the constructor of
+    -- the product, and the types of its fields.
+    candidateNested :: [((Name, Int), (Name, [Type]))],
+    -- | The tails of the body, and its join points.
+    candidateLeaves :: [(Set Name, Map Name Expr, Expr)],
+    candidateJoins :: Set Name,
+    candidateEnv :: TypeEnv,
+    -- | What the worker returns when it returns the given fields as the
+    -- fields of a product.
+    candidateResult :: Set (Name, Int) -> ResultProduct
+  }
+
+-- | The candidates with a constructed sum result. A candidate can return
+-- through a call of another one, so the result is a greatest fixpoint: at
+-- the start each candidate returns each possible field as the fields of a
+-- product. A round takes away what the tails do not give.
+settleSums :: Map Name SumCandidate -> Map Name SumResult
+settleSums candidates = settle (Map.map (Set.fromList . map fst . candidateNested) candidates)
+  where
+    settle current
+      | next == current = Map.intersectionWith (\candidate nested -> SumResult nested (candidateResult candidate nested)) candidates current
+      | otherwise = settle next
+      where
+        next = Map.mapMaybeWithKey (\name _ -> constructedSum (`Map.lookup` current) =<< Map.lookup name candidates) current
+
+-- | The fields that a candidate returns as the fields of a product, or
+-- 'Nothing' when a tail is not a constructor. A tail can also be an
+-- absurd case, a call of a join point, or a call of a function that
+-- returns the same sum. The argument gives the fields that such a
+-- function returns as the fields of a product.
+--
+-- A field is lazy, so the worker must not evaluate anything for it that a
+-- tail left for later. Thus the rules for a field that the worker returns
+-- as the fields of a product are the rules of 'nestedFieldTails'.
+constructedSum :: (Name -> Maybe (Set (Name, Int))) -> SumCandidate -> Maybe (Set (Name, Int))
+constructedSum known candidate = do
+  called <- concat <$> traverse accepted leaves
+  pure (Set.fromList [field | (field, product') <- candidateNested candidate, all (Set.member field) called, all (builds field product') leaves])
+  where
+    leaves = candidateLeaves candidate
+    -- What a tail that is a call returns, or no value for another tail.
+    accepted (_, _, leaf) =
+      case leaf of
+        ExAbsurd {} -> Just []
+        _ -> case castedSpine leaf of
+          (ExVar name, spine)
+            | Just fields <- List.lookup name (candidateConstructors candidate) -> [] <$ guard (length (rights spine) == length fields)
+            | Set.member name (candidateJoins candidate) -> Just []
+            | otherwise -> (: []) <$> known name
+          _ -> Nothing
+    builds (con, index) (fieldCon, fieldFields) (_, lets, leaf) =
+      case collectSpine leaf of
+        (ExVar name, spine)
+          | name == con,
+            field : _ <- drop index (rights spine) ->
+              case constructorArguments lets fieldCon (length fieldFields) field of
+                Just values -> and (zipWith safeField fieldFields values)
+                Nothing -> False
+        _ -> True
+    safeField ty value = isLiftedType env ty || isTrivial value || isJust (safePrimitiveCall env value)
+    env = candidateEnv candidate
+
+-- | A function with a result of a type with more than one constructor.
+-- The arguments are the number of its parameters, its type, and its body.
+sumCandidate :: TypeEnv -> Int -> Type -> Expr -> Maybe SumCandidate
+sumCandidate types count declaredType function = do
+  shape <- functionShape types count declaredType function
+  let env = List.foldl' extendBinder types (shapeTypeBinders shape)
+      inner = shapeBody shape
+      joins = tailJoins inner
+  (arguments, constructors) <- sumConstructors env maxUnboxedSumArity (shapeResult shape)
+  guard (all ((<= maxStrictWorkerArguments) . length . snd) constructors)
+  reps <- traverse (traverse (repOf env) . snd) constructors
+  let arity = length constructors
+      nestedFields =
+        [ ((con, index), (Shape fieldCon fieldArguments [FieldShape ty rep Nothing | (ty, rep) <- zip fieldFields fieldReps], (fieldCon, fieldFields)))
+        | (con, fields) <- constructors,
+          -- The limit reads the types only, so that all the functions of a
+          -- type agree on the fields.
+          (index, fieldType) <- take 1 [(index, fieldType) | (index, fieldType) <- zip [0 ..] fields, Just (_, _, fieldFields) <- [productConstructor env fieldType], length fields + length fieldFields <= maxStrictWorkerArguments],
+          Just (fieldCon, fieldArguments, fieldFields) <- [productConstructor env fieldType],
+          Just fieldReps <- [traverse (repOf env) fieldFields]
+        ]
+      alternative nested ordinal (con, fields) fieldReps =
+        let shape' = Shape con arguments [FieldShape ty rep (if Set.member (con, index) nested then fst <$> List.lookup (con, index) nestedFields else Nothing) | (index, ty, rep) <- zip3 [0 ..] fields fieldReps]
+            payload = case shapeFields shape' of
+              [(ty, _)] -> PayloadField ty
+              flat -> PayloadTuple (wired ("Tuple" <> T.pack (show (length flat)) <> "#") SortDataConstructor) (map snd flat <> map fst flat)
+         in SumAlternative (wired (unboxedSumDataConName ordinal arity) SortDataConstructor) shape' payload
+      result nested =
+        let alternatives = zipWith3 (alternative nested) [1 ..] constructors reps
+            payloads = map payloadType alternatives
+            sumArguments = map (fromMaybe (TyCon (liftedRepName primPackage)) . repOf env) payloads <> payloads
+         in ResultSum alternatives sumArguments (List.foldl' TyApp (TyCon (wired (unboxedSumTyConName arity) SortTypeConstructor)) sumArguments)
+      known nested = case result nested of
+        ResultSum alternatives _ ty -> isJust (repOf env ty) && and [isJust (repOf env (payloadType payload)) | payload <- alternatives]
+        _ -> False
+  guard (known Set.empty && known (Set.fromList (map fst nestedFields)))
+  pure
+    SumCandidate
+      { candidateConstructors = constructors,
+        candidateNested = [(field, product') | (field, (_, product')) <- nestedFields],
+        candidateLeaves = tupleLeaves joins inner,
+        candidateJoins = joins,
+        candidateEnv = env,
+        candidateResult = result
+      }
+  where
+    primPackage = tePrimPackage types
+    wired = wiredGhcTypes primPackage
+
+-- | The type of the payload of an alternative of an unboxed sum.
+payloadType :: SumAlternative -> Type
+payloadType (SumAlternative _ _ payload) =
+  case payload of
+    PayloadField ty -> ty
+    PayloadTuple tupleCon arguments -> List.foldl' TyApp (TyCon tupleCon {nameSort = SortTypeConstructor}) arguments
+
+-- | Whether two local functions of an expression have the same name.
+repeatsLocalFunction :: Expr -> Bool
+repeatsLocalFunction expr = Set.size (Set.fromList names) /= length names
+  where
+    names = go expr []
+    go current rest =
+      case current of
+        ExVar {} -> rest
+        ExLit {} -> rest
+        ExCoercion {} -> rest
+        ExApp function argument -> go function (go argument rest)
+        ExTyApp function _ -> go function rest
+        ExLam _ body -> go body rest
+        ExTyLam _ body -> go body rest
+        ExLet bind body -> bound bind (go body rest)
+        ExRec binds body -> foldr bound (go body rest) binds
+        ExCase scrutinee _ alternatives -> go scrutinee (foldr (go . altRhs) rest alternatives)
+        ExAbsurd scrutinee _ -> go scrutinee rest
+        ExCast body _ -> go body rest
+        ExForeignCall _ _ arguments -> foldr go rest arguments
+    bound (Bind binder rhs) rest = case valueLambdas rhs of
+      ([], _) -> go rhs rest
+      _ -> binderName binder : go rhs rest
+
+-- | Keep the join points of a local function whole in the local run, with
+-- the join points that stay whole already. Without the splits for sum
+-- results, only the join points of a top-level body stay whole.
+keepJoins :: Expr -> Boxity -> Boxity
+keepJoins function boxity =
+  case boxityWholeLets boxity of
+    Just whole
+      | not (Set.null (boxityMatched boxity)),
+        (_, _ : _, inner) <- splitLambdas function ->
+          boxity {boxityWholeLets = Just (whole <> tailJoins inner)}
+    _ -> boxity
 
 -- | Whether a binder is a value of a one-constructor type with a lifted
 -- strict field.
@@ -757,12 +1042,15 @@ absentParameters self joins parameters body =
 -- only: a function that 'splitsTopLevel' does not split in the late run,
 -- and that has no @INLINE@ or @NOINLINE@ pragma.
 lateResultSplit :: SplitScope -> ValDecl -> Bool
-lateResultSplit scope declaration =
-  scope == SplitLateFunctions
-    && case valInline declaration of
-      InlineDefault -> True
-      InlineWhenUseful _ -> True
-      _ -> False
+lateResultSplit scope declaration = scope == SplitLateFunctions && inlineOrDefault declaration
+
+-- | Whether a value has no @INLINE@ or @NOINLINE@ pragma.
+inlineOrDefault :: ValDecl -> Bool
+inlineOrDefault declaration =
+  case valInline declaration of
+    InlineDefault -> True
+    InlineWhenUseful _ -> True
+    _ -> False
 
 -- | The values that the body of another value names. The values come
 -- with the names that their bodies use, as 'topValueNames' gives them.
@@ -826,6 +1114,25 @@ data ResultProduct
     -- arguments, the components, and the constructor, the type arguments,
     -- and the type of the tuple that the worker returns.
     ResultNested !Name ![Type] ![Component] !Name ![Type] !Type
+  | -- | The constructors of the result, returned as an unboxed sum with one
+    -- alternative for each constructor: the alternatives, the type
+    -- arguments of the sum, and its type.
+    ResultSum ![SumAlternative] ![Type] !Type
+
+-- | A constructor that the worker returns as an alternative of an unboxed
+-- sum: the constructor of the sum, the constructor with its fields, and
+-- the payload.
+data SumAlternative = SumAlternative !Name !Shape !Payload
+
+-- | What an alternative of an unboxed sum has for the fields of a
+-- constructor.
+data Payload
+  = -- | The one field itself, with its type. The payload of an alternative
+    -- is lazy, as the field is.
+    PayloadField !Type
+  | -- | An unboxed tuple of the fields, which can be empty: its
+    -- constructor and its type arguments.
+    PayloadTuple !Name ![Type]
 
 -- | A component of an unboxed tuple result: its type, its
 -- representation, and the one constructor of a product that the worker
@@ -862,7 +1169,7 @@ type FreshM = State Int
 -- the worker takes as fields, and whether the worker returns the fields
 -- of its result. 'Nothing' when the value does not have the shape the
 -- split needs, a type is not known, or the worker would change nothing.
-splitValue :: Boxity -> TypeEnv -> Name -> [Demand] -> ValDecl -> FreshM (Maybe (ValDecl, ValDecl, Int, Bool, Bool))
+splitValue :: Boxity -> TypeEnv -> Name -> [Demand] -> ValDecl -> FreshM (Maybe (ValDecl, ValDecl, Int, Bool, Maybe ResultKind))
 splitValue takesApart types workerName demands declaration = do
   result <- splitFunction takesApart types (valName declaration) (valType declaration) workerName demands (valBody declaration)
   pure $ case result of
@@ -876,7 +1183,16 @@ splitValue takesApart types workerName demands declaration = do
                 valBody = splitWorker split,
                 valInline = valInline declaration
               }
-       in Just (declaration {valBody = splitWrapper split, valInline = InlineAlways AlwaysActive}, worker, splitUnboxed split, splitConstructed split, splitNested split)
+       in Just (declaration {valBody = splitWrapper split, valInline = InlineAlways AlwaysActive}, worker, splitUnboxed split, splitConstructed split, splitResultOnly split)
+
+-- | A result that a worker returns in a changed form while it takes each
+-- parameter whole.
+data ResultKind
+  = -- | A product in a component of an unboxed tuple.
+    NestedResult
+  | -- | An unboxed sum.
+    OnlySum
+  deriving (Eq)
 
 -- | A function split in two.
 data Split = Split
@@ -888,10 +1204,61 @@ data Split = Split
     splitUnboxed :: !Int,
     -- | Whether the worker returns the fields of its result.
     splitConstructed :: !Bool,
-    -- | Whether the worker returns the fields of a product in a
-    -- component of an unboxed tuple result.
-    splitNested :: !Bool
+    -- | What the worker returns, when only the result changes.
+    splitResultOnly :: !(Maybe ResultKind),
+    -- | The constructed sum that the worker returns.
+    splitSumResult :: !(Maybe SumResult)
   }
+
+-- | The lambdas of a function, with the lambdas of a newtype result.
+data FunctionShape = FunctionShape
+  { shapeTypeBinders :: [Binder],
+    -- | The value binders, also those under casts.
+    shapeBinders :: [Binder],
+    -- | The coercion and the number of lambdas of each cast, the outermost
+    -- cast first.
+    shapeCastLayers :: [(Coercion, Int)],
+    -- | The representations of the arrows of the value binders.
+    shapeArrows :: [(Type, Type)],
+    shapeResult :: Type,
+    shapeBody :: Expr
+  }
+
+-- | The shape of a function with the given number of parameters.
+--
+-- A function whose result is a newtype of a function, such as an IO
+-- action, shows the lambdas of that function under a cast, and the demand
+-- analysis counts them. The worker takes those parameters too, and the
+-- cases of the wrapper stand under them, so the wrapper evaluates nothing
+-- before the action runs. A monad transformer over such a newtype, such
+-- as @StateT s (ST s')@, gives one cast for each layer.
+functionShape :: TypeEnv -> Int -> Type -> Expr -> Maybe FunctionShape
+functionShape types count declaredType function = do
+  let (tyBinders, outerBinders, outerBody) = splitLambdas function
+      env = List.foldl' extendBinder types tyBinders
+  declared <- instantiate env declaredType tyBinders
+  (outerArrows, outerResult) <- takeArrows env declared (length outerBinders)
+  (castLayers, innerBinders, inner, innerArrows, result) <-
+    underCasts env (count - length outerBinders) outerBody outerResult
+  let valueBinders = outerBinders <> innerBinders
+  guard (not (null valueBinders) && length valueBinders == count)
+  pure (FunctionShape tyBinders valueBinders castLayers (outerArrows <> innerArrows) result inner)
+
+-- | The layers of casts and lambdas over the body of a function, the
+-- outermost layer first, until the lambdas are the given count: the
+-- coercion and the count of lambdas of each layer, the binders of all
+-- the layers, the body under them, and their arrows and result type.
+underCasts :: TypeEnv -> Int -> Expr -> Type -> Maybe ([(Coercion, Int)], [Binder], Expr, [(Type, Type)], Type)
+underCasts env count body result
+  | count == 0 = Just ([], [], body, [], result)
+  | ExCast lambdas coercion <- body,
+    (binders@(_ : _), innerBody) <- valueLambdas lambdas,
+    length binders <= count = do
+      (source, _) <- coercionEndpoints env coercion
+      (arrows, innerResult) <- takeArrows env source (length binders)
+      (layers, deeperBinders, deepest, deeperArrows, finalResult) <- underCasts env (count - length binders) innerBody innerResult
+      Just ((coercion, length binders) : layers, binders <> deeperBinders, deepest, arrows <> deeperArrows, finalResult)
+  | otherwise = Nothing
 
 -- | The wrapper and the worker of a function with a name, a declared type,
 -- and a body. A recursive call in the body of the worker calls a copy of
@@ -904,19 +1271,20 @@ splitFunction takesApart types self declaredType workerName demands function =
     Just (tyBinders, planned, castLayers, arrows, result, resultProduct, inner) -> do
       let joins = tailJoins inner
           resultOnly = case resultProduct of
-            Just ResultNested {} -> all isKept planned
-            _ -> False
-          absent = if resultOnly then absentParameters self joins planned inner else Set.empty
+            Just ResultNested {} | all isKept planned -> Just NestedResult
+            Just ResultSum {} | all isKept planned -> Just OnlySum
+            _ -> Nothing
+          absent = if isJust resultOnly then absentParameters self joins planned inner else Set.empty
           parameters = [if Set.member index absent then Absent (parameterBinder parameter) else parameter | (index, parameter) <- zip [0 ..] planned]
       workerParameters <- zipWithM (workerParameter (List.foldl' extendBinder types tyBinders)) demands parameters
       wrapperBody <- wrapper tyBinders parameters castLayers result resultProduct
       -- When the worker takes each parameter whole and returns the fields
-      -- of a product in an unboxed tuple, a recursive call in a tail calls
-      -- the worker directly and gives its tuple back. A call through the
-      -- wrapper would build the product again and take it apart, and the
-      -- evaluations of its lifted strict fields would follow the call, so
-      -- that the call is no longer a tail call.
-      let direct = if resultOnly then directTailCalls self workerName (length parameters) absent joins inner else inner
+      -- of a product in an unboxed tuple, or an unboxed sum, a recursive
+      -- call in a tail calls the worker directly and gives its result
+      -- back. A call through the wrapper would build the product again and
+      -- take it apart, and the evaluations of its lifted strict fields
+      -- would follow the call, so that the call is no longer a tail call.
+      let direct = if isJust resultOnly then directTailCalls self workerName (length parameters) absent joins inner else inner
       replaced <- replaceCalls self wrapperBody direct
       let env = List.foldl' extendBinder types tyBinders
           (returnedType, arrows') = case resultProduct of
@@ -929,26 +1297,32 @@ splitFunction takesApart types self declaredType workerName demands function =
           let apart = foldr (takeStrictParameterApart env) inner' workerParameters
               rebox = foldr ExLet apart (concatMap (reboxBindings env) workerParameters)
               body = foldr ExTyLam (foldr ExLam rebox (concatMap preparedBinders workerParameters)) tyBinders
-           in pure (Just (Split wrapperBody ty body (length [() | Unbox {} <- parameters]) (isJust resultProduct) resultOnly))
+              returnedSum = case resultProduct of
+                Just ResultSum {} -> selfSum
+                _ -> Nothing
+           in pure (Just (Split wrapperBody ty body (length [() | Unbox {} <- parameters]) (isJust resultProduct) resultOnly returnedSum))
   where
     primPackage = tePrimPackage types
+    -- The result of a top-level function is known. A local function gets
+    -- it here, from the functions in scope and from itself.
+    selfSum
+      | Just found <- Map.lookup self (boxitySums takesApart) = Just found
+      | Set.member self (boxityMatched takesApart) = do
+          candidate <- sumCandidate types (length demands) declaredType function
+          let inScope name = (\(SumResult nested _) -> nested) <$> Map.lookup name (boxitySums takesApart)
+              settle nested = do
+                next <- constructedSum (\name -> if name == self then Just nested else inScope name) candidate
+                if next == nested then pure nested else settle next
+          nested <- settle (Set.fromList (map fst (candidateNested candidate)))
+          pure (SumResult nested (candidateResult candidate nested))
+      | otherwise = Nothing
     plan = do
-      let (tyBinders, outerBinders, outerBody) = splitLambdas function
+      lambdas <- functionShape types (length demands) declaredType function
+      let tyBinders = shapeTypeBinders lambdas
+          valueBinders = shapeBinders lambdas
+          inner = shapeBody lambdas
+          result = shapeResult lambdas
           env = List.foldl' extendBinder types tyBinders
-      declared <- instantiate env declaredType tyBinders
-      (outerArrows, outerResult) <- takeArrows env declared (length outerBinders)
-      -- A function whose result is a newtype of a function, such as an
-      -- IO action, shows the lambdas of that function under a cast, and
-      -- the demand analysis counts them. The worker takes those
-      -- parameters too, and the cases of the wrapper stand under them, so
-      -- the wrapper evaluates nothing before the action runs. A monad
-      -- transformer over such a newtype, such as @StateT s (ST s')@, gives
-      -- one cast for each layer.
-      (castLayers, innerBinders, inner, innerArrows, result) <-
-        underCasts env (length demands - length outerBinders) outerBody outerResult
-      let valueBinders = outerBinders <> innerBinders
-          arrows = outerArrows <> innerArrows
-      guard (not (null valueBinders) && length valueBinders == length demands)
       candidates <-
         sequence
           [ case (demand, productConstructor env (binderType binder)) of
@@ -970,7 +1344,7 @@ splitFunction takesApart types self declaredType workerName demands function =
           -- A join point returns what the worker returns, so its type
           -- gets the representation of the fields.
           retypes shape = Set.null joins || isJust (snd =<< returnedOf env shape)
-          resultProduct = mfilter retypes (flatResult <|> nestedResult)
+          resultProduct = mfilter retypes (flatResult <|> nestedResult <|> sumResult)
           flatResult = do
             (con, arguments, fields) <- productConstructor env result
             guard (withinStrictLimit env con fields)
@@ -1016,22 +1390,11 @@ splitFunction takesApart types self declaredType workerName demands function =
             _ <- lookupHeaderType env returnedCon
             _ <- lookupHeaderType env returnedTyCon
             pure (ResultNested tupleCon tupleArguments components returnedCon returnedArguments (List.foldl' TyApp (TyCon returnedTyCon) returnedArguments))
+          -- Each constructor becomes an alternative of an unboxed sum. See
+          -- 'constructedSum'.
+          sumResult = (\(SumResult _ shaped) -> shaped) <$> selfSum
       guard (not (Set.null unboxedNames) || isJust resultProduct)
-      pure (tyBinders, parameters, castLayers, arrows, result, resultProduct, inner)
-    -- The layers of casts and lambdas over the body of a function, the
-    -- outermost layer first, until the lambdas are the given count: the
-    -- coercion and the count of lambdas of each layer, the binders of all
-    -- the layers, the body under them, and their arrows and result type.
-    underCasts env count body result
-      | count == 0 = Just ([], [], body, [], result)
-      | ExCast lambdas coercion <- body,
-        (binders@(_ : _), innerBody) <- valueLambdas lambdas,
-        length binders <= count = do
-          (source, _) <- coercionEndpoints env coercion
-          (arrows, innerResult) <- takeArrows env source (length binders)
-          (layers, deeperBinders, deepest, deeperArrows, finalResult) <- underCasts env (count - length binders) innerBody innerResult
-          Just ((coercion, length binders) : layers, binders <> deeperBinders, deepest, arrows <> deeperArrows, finalResult)
-      | otherwise = Nothing
+      pure (tyBinders, parameters, shapeCastLayers lambdas, shapeArrows lambdas, result, resultProduct, inner)
     -- One unlifted field is returned as it is. More fields are returned in
     -- an unboxed tuple of that size.
     returnedKind env fields =
@@ -1057,6 +1420,7 @@ splitFunction takesApart types self declaredType workerName demands function =
         (ReturnTuple _ ty, _) -> Just (ty, repOf env ty)
         _ -> Nothing
     returnedOf env (ResultNested _ _ _ _ _ ty) = Just (ty, repOf env ty)
+    returnedOf env (ResultSum _ _ ty) = Just (ty, repOf env ty)
     productDemand (Strict Product) = True
     productDemand (Strict ProductFields {}) = True
     productDemand _ = False
@@ -1173,6 +1537,36 @@ splitFunction takesApart types self declaredType workerName demands function =
       case resultShape of
         ResultProduct con arguments fields returned -> \body -> returnProduct result con arguments fields returned returnedRep (tailJoins body) body
         ResultNested tupleCon _ components returnedCon returnedArguments returnedType -> \body -> returnNested tupleCon components returnedCon returnedArguments returnedType returnedRep (tailJoins body) body
+        ResultSum alternatives sumArguments returnedType -> \body -> returnSum result alternatives sumArguments returnedType returnedRep (tailJoins body) body
+    returnSum result alternatives sumArguments returnedType returnedRep joins = go
+      where
+        go expr =
+          case expr of
+            _
+              | (ExVar head', _) <- collectSpine expr,
+                head' == workerName || Set.member head' joins ->
+                  pure expr
+            ExAbsurd scrutinee _ -> pure (ExAbsurd scrutinee returnedType)
+            ExCase scrutinee binder (NE.toList -> branches) -> caseFromList scrutinee binder returnedType <$> traverse (\branch -> (\rhs -> branch {altRhs = rhs}) <$> go (altRhs branch)) branches
+            ExLet bind body
+              | Just joined <- joinWith go returnedRep returnedType joins bind -> ExLet <$> joined <*> go body
+            ExLet bind body -> ExLet bind <$> go body
+            ExRec binds body -> ExRec binds <$> go body
+            _
+              | (ExVar head', spine) <- collectSpine expr,
+                found : _ <- [alternative | alternative@(SumAlternative _ (Shape con _ _) _) <- alternatives, con == head'] ->
+                  alternativeValue found (rights spine)
+              | otherwise -> do
+                  caseBinder <- (`Binder` result) <$> fresh "result"
+                  caseFromList expr (Just caseBinder) returnedType <$> traverse takeAlternative alternatives
+        takeAlternative alternative@(SumAlternative _ (Shape con _ fields) _) = do
+          binders <- traverse (\(FieldShape ty _ _) -> (`Binder` ty) <$> fresh "field") fields
+          Alt (AltData con) [] binders <$> alternativeValue alternative (map (ExVar . binderName) binders)
+        alternativeValue (SumAlternative sumCon (Shape _ _ fields) payload) values = do
+          (wrap, flat) <- takeFields returnedType fields values
+          pure . wrap . construct sumCon sumArguments $ case (payload, flat) of
+            (PayloadTuple tupleCon arguments, _) -> [construct tupleCon arguments flat]
+            (PayloadField _, _) -> flat
     returnProduct result con arguments fields returned returnedRep joins = go
       where
         returnedType = case (returned, fields) of
@@ -1234,22 +1628,22 @@ splitFunction takesApart types self declaredType workerName demands function =
         flatten values = do
           pieces <- zipWithM piece components values
           pure (foldr (\(wrap, _) inner -> wrap inner) (construct returnedCon returnedArguments (concatMap snd pieces)) pieces)
-        piece (Component _ _ shape) value = maybe (pure (id, [value])) (`takeShape` value) shape
-        -- The fields of a product: the arguments of the constructor, or
-        -- the binders of a case on the value. A nested product in a field
-        -- is taken apart in the same way.
-        takeShape (Shape con _ fields) value
-          | (ExVar head', spine) <- collectSpine value,
-            head' == con,
-            length (rights spine) == length fields =
-              takeFields fields (rights spine)
-          | otherwise = do
-              binders <- traverse (\(FieldShape ty _ _) -> (`Binder` ty) <$> fresh "field") fields
-              (wrap, values) <- takeFields fields (map (ExVar . binderName) binders)
-              pure (\inner -> caseFromList value Nothing returnedType [Alt (AltData con) [] binders (wrap inner)], values)
-        takeFields fields values = do
-          results <- zipWithM (\(FieldShape _ _ nested) value -> maybe (pure (id, [value])) (`takeShape` value) nested) fields values
-          pure (foldr ((.) . fst) id results, concatMap snd results)
+        piece (Component _ _ shape) value = maybe (pure (id, [value])) (\taken -> takeShape returnedType taken value) shape
+    -- The fields of a product: the arguments of the constructor, or
+    -- the binders of a case on the value. A nested product in a field
+    -- is taken apart in the same way.
+    takeShape returnedType (Shape con _ fields) value
+      | (ExVar head', spine) <- collectSpine value,
+        head' == con,
+        length (rights spine) == length fields =
+          takeFields returnedType fields (rights spine)
+      | otherwise = do
+          binders <- traverse (\(FieldShape ty _ _) -> (`Binder` ty) <$> fresh "field") fields
+          (wrap, values) <- takeFields returnedType fields (map (ExVar . binderName) binders)
+          pure (\inner -> caseFromList value Nothing returnedType [Alt (AltData con) [] binders (wrap inner)], values)
+    takeFields returnedType fields values = do
+      results <- zipWithM (\(FieldShape _ _ nested) value -> maybe (pure (id, [value])) (\shape -> takeShape returnedType shape value) nested) fields values
+      pure (foldr ((.) . fst) id results, concatMap snd results)
     -- The wrapper takes each unboxed parameter apart, calls the worker with
     -- the fields, and builds the result from what the worker returns. The
     -- parameters under a cast stay under it, with the cases inside them.
@@ -1296,6 +1690,27 @@ splitFunction takesApart types self declaredType workerName demands function =
               components
           let (binders, values, evaluated) = unzip3 pieces
           pure (caseFromList call Nothing result [Alt (AltData returnedCon) [] (concat binders) (foldr evaluateFirst (construct tupleCon tupleArguments values) (concat evaluated))])
+        -- The wrapper builds the constructor of each alternative from the
+        -- payload. The case has a binder, so that the simplifier knows the
+        -- type of the sum when each alternative gives its value back.
+        Just (ResultSum alternatives _ sumType) -> do
+          caseBinder <- (`Binder` sumType) <$> fresh "returned"
+          caseFromList call (Just caseBinder) result
+            <$> traverse
+              ( \alternative@(SumAlternative sumCon (Shape con arguments fields) payload) -> do
+                  parts <- traverse (rebuildField wrapperEnv) fields
+                  let (binders, values, evaluated) = unzip3 parts
+                      rebuiltValue = foldr evaluateFirst (buildProduct wrapperEnv con arguments (zip [ty | FieldShape ty _ _ <- fields] values)) (concat evaluated)
+                  case payload of
+                    PayloadField _ -> pure (Alt (AltData sumCon) [] (concat binders) rebuiltValue)
+                    PayloadTuple tupleCon _ -> do
+                      payloadBinder <- (`Binder` payloadType alternative) <$> fresh "payload"
+                      let taken
+                            | null (concat binders) = rebuiltValue
+                            | otherwise = caseFromList (ExVar (binderName payloadBinder)) Nothing result [Alt (AltData tupleCon) [] (concat binders) rebuiltValue]
+                      pure (Alt (AltData sumCon) [] [payloadBinder] taken)
+              )
+              alternatives
       let cases = foldr (\(parameter, named) -> unpackParameter result named parameter) rebuilt (zip unpacked scrutinees)
           original = map preparedBinder unpacked
           layered = foldr (\(coercion, count) inside binders -> let (here, rest) = splitAt count binders in ExCast (foldr ExLam (inside rest) here) coercion) (const cases) castLayers

@@ -745,9 +745,9 @@ call. The worker keeps the pragma of the value, so the inliner decides each
 copy of the worker as it decided each copy of the value. A small worker
 can thus be copied into its wrapper again.
 
-The late run does not split another top-level function. The first run
-already split a function without a pragma when it could, and the round in
-phase 0 only copies `INLINE` values.
+The first run already split a function without a pragma when it could.
+Thus the late run splits such a function only for a nested constructed
+result or for a constructed sum result (see below).
 
 On the `snappy-roundtrip` benchmark at `-O2`, `Snappy.copyOverlap` is
 `INLINE` and has four parameters. It stayed a call with three `I#` boxes at
@@ -769,7 +769,7 @@ of the wrapper at each call.
 The local run splits the top-level function first, and then the local
 functions in its worker. A copy of the wrapper of a join point in a tail
 would hide the constructor from the split of the top-level function. The
-join points of a top-level body do not split for their results. The body
+join points of a function do not split for their results. The function
 returns such a result as it is, so a copy of the wrapper in a tail would
 only build the product again.
 
@@ -778,6 +778,59 @@ layout functions `closeBeforeToken`, `openPendingLayout` and
 `layoutTransition` are such `INLINE` values. Each one returned a boxed
 pair or triple for each token. With this split, the benchmark allocates
 2,813.8 MB in place of 2,864.7 MB (1.8% less).
+
+### Constructed sum results
+
+A function has a constructed sum result when its result type has two to
+four constructors, such as a `Maybe`, and every tail of its body is one of
+them. A tail can also be an absurd case, a call of a join point, a
+recursive call, or a call of another function with the same constructed
+sum result. The worker returns an unboxed sum with one alternative for
+each constructor. The payload of an alternative is the field itself when
+there is one, and an unboxed tuple of the fields otherwise:
+
+```text
+name = λn k. case n of I# 7# -> Nothing; I# i -> Just (k, I# (i -# 1#))
+
+$wname = λn k. case n of
+  I# 7# -> Sum2_1# Tuple0#
+  I# i -> Sum2_2# (# k, I# (i -# 1#) #)
+name {-# INLINE #-} = λn k. case $wname n k of
+  Sum2_1# _ -> Nothing
+  Sum2_2# p -> case p of (# a, b #) -> Just (a, b)
+```
+
+A field of a constructor is lazy, and the payload is lazy too. The worker
+returns the fields of a product, such as the pair in the example, only
+when every tail with that constructor builds the product. The rules for
+such a field are the rules of a nested constructed result.
+
+A top-level function can call another one in a tail. Thus the pass finds
+the constructed sum results of the whole program as a greatest fixpoint.
+
+The split is useful only where a case takes the result apart. At another
+call, the wrapper only builds the constructor that the function built.
+Thus the pass splits a function for a sum only when one of its results
+goes to a case. A tail call gives its result to the case of the caller,
+so the pass follows the tail calls.
+
+The first run does not split for a sum. Its workers would hide the
+constructors from the inliner. The late run and the local run do it, at
+`-O2` only. At `-O1`, the self-compile of `aihc` allocated 1.1% more with
+these splits. The compiler that it made allocated 1.4% less. Thus the
+gain only paid the cost.
+
+The search for join points reads names, and the tidy gives binders in
+different scopes the same name. Two binders with one name would hide a
+join point. Thus the late run and the local run first give each binder
+its own name, if a body has two local functions with one name.
+
+On the `aihc-parser-stackage-v1` benchmark at `-O2`, `lexIdentifier`,
+`lexOperator` and `lexMinusOperator` return a `Maybe` of a pair for each
+token. With this split, the benchmark allocates 2,648.6 MB in place of
+2,691.4 MB (1.6% less). The code size stays the same.
+
+### Limits
 
 The pass does not split:
 
@@ -820,7 +873,8 @@ The report gives the number of workers, the number of parameters they
 take as fields, and the number of workers that return fields. The fixtures are the `worker-wrapper-*.yaml` files; a
 `worker-wrapper` entry in `passes:` runs the first run, and
 `worker-wrapper: late` runs the late run. `worker-wrapper: local` runs the
-local run.
+local run. `late-sums` and `local-sums` run them with the splits for sum
+results.
 
 ## Specialisation
 

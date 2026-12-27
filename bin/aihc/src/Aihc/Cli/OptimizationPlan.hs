@@ -138,7 +138,7 @@ optimizationPlan lto level =
     -- so -Os does not split. A worker body is new, and the growing
     -- inliner does not walk a body that calls no candidate, so a
     -- simplifying walk in the phase of the growing inliner follows.
-    split = [Fc.PassWorkerWrapper Fc.SplitAllFunctions, Fc.PassSimplify 1]
+    split = [Fc.PassWorkerWrapper Fc.SplitAllFunctions Fc.KeepSumResults, Fc.PassSimplify 1]
     -- The growing inliner makes new local loops, such as a fused take of
     -- an iterate, whose counter is still boxed. The eta expansion gives
     -- such a loop all its lambdas, the local split then takes the box
@@ -160,12 +160,18 @@ optimizationPlan lto level =
     -- such as a fold whose result is a strict pair. The growing inliner
     -- in phase 0 is the last pass that copies the values of other
     -- modules, so their copies go away directly after it.
-    grow = [Fc.PassFloatRootLets, Fc.PassSpecialise, Fc.PassInline growing rounds 1, Fc.PassEtaExpand, Fc.PassWorkerWrapper Fc.SplitLateFunctions, Fc.PassInline lastGrowing 1 0, Fc.PassStripImported] <> lateEta <> [Fc.PassWorkerWrapper Fc.SplitLocalFunctions, Fc.PassDemand Fc.StrictLetsAndArguments, Fc.PassUnroll, Fc.PassSimplify 0, Fc.PassCallPatterns 0 (Fc.policySiteLimit Fc.growPolicy), Fc.PassStateTokens, Fc.PassCse, Fc.PassFullLaziness, Fc.PassLiftConstants]
+    grow = [Fc.PassFloatRootLets, Fc.PassSpecialise, Fc.PassInline growing rounds 1, Fc.PassEtaExpand, Fc.PassWorkerWrapper Fc.SplitLateFunctions sumResults, Fc.PassInline lastGrowing 1 0, Fc.PassStripImported] <> lateEta <> [Fc.PassWorkerWrapper Fc.SplitLocalFunctions sumResults, Fc.PassDemand Fc.StrictLetsAndArguments, Fc.PassUnroll, Fc.PassSimplify 0, Fc.PassCallPatterns 0 (Fc.policySiteLimit Fc.growPolicy), Fc.PassStateTokens, Fc.PassCse, Fc.PassFullLaziness, Fc.PassLiftConstants]
     -- The inliner in phase 0 copies values such as 'unstream' of 'text',
     -- whose loop returns an @ST@ action at each step. At @-O2@, the eta
     -- expansion gives such a loop the state token, so that a step makes no
     -- closure. The local split must see the new lambdas.
     lateEta = [Fc.PassEtaExpand | level == O2]
+    -- The workers return a result such as a 'Maybe' as an unboxed sum at
+    -- @-O2@ only. At @-O1@, the self-compile of aihc allocated 1.1% more,
+    -- and the compiler that it made allocated only 1.4% less.
+    sumResults = case level of
+      O2 -> Fc.SplitSumResults
+      _ -> Fc.KeepSumResults
     -- The specialization of -Os. A specialized copy replaces the calls
     -- that give a known dictionary, and the shrinking inliner then
     -- removes the dictionary selections in it. On the -Os benchmarks this

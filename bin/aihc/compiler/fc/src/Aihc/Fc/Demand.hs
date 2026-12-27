@@ -100,6 +100,7 @@ module Aihc.Fc.Demand
     functionSignature,
     recursiveSignatures,
     productConstructor,
+    sumConstructors,
     hasStrictLiftedField,
     maxStrictWorkerArguments,
     buildProduct,
@@ -641,18 +642,43 @@ productConstructor env ty = do
   tyConHead <- reducedTypeHead env ty
   guard (not ("$Dict$" `T.isPrefixOf` nameText tyConHead))
   [_] <- Map.lookup tyConHead (teDataCons env)
+  (arguments, constructors) <- plainConstructors env ty
+  [(con, fields)] <- Just constructors
+  guard (not (null fields))
+  pure (con, arguments, fields)
+
+-- | The constructors of a lifted data type with more than one
+-- constructor, each with the types of its fields, and the type arguments
+-- of the type. No constructor has an existential type or an equality, and
+-- one or more constructors have a field. The number of constructors is
+-- not more than the given limit.
+sumConstructors :: TypeEnv -> Int -> Type -> Maybe ([Type], [(Name, [Type])])
+sumConstructors env limit ty = do
+  tyConHead <- reducedTypeHead env ty
+  found <- length <$> Map.lookup tyConHead (teDataCons env)
+  guard (found > 1 && found <= limit)
+  (arguments, constructors) <- plainConstructors env ty
+  guard (not (all (null . snd) constructors))
+  pure (arguments, constructors)
+
+-- | The type arguments of a lifted data type and its constructors, when
+-- no constructor has an existential type or an equality.
+plainConstructors :: TypeEnv -> Type -> Maybe ([Type], [(Name, [Type])])
+plainConstructors env ty = do
   let reduced = reduceType env ty
   (tyCon, arguments) <- splitTypeApplication reduced
   guard (isLiftedType env reduced)
-  [con] <- Map.lookup tyCon (teDataCons env)
-  conType <- lookupHeaderType env con
-  instantiated <- instantiate conType arguments
-  let (fields, result) = arrows instantiated
-  guard (not (null fields))
-  guard (not (any isEquality fields))
-  guard (isResult result)
-  pure (con, arguments, fields)
+  cons <- Map.lookup tyCon (teDataCons env)
+  constructors <- traverse (constructorFields arguments) cons
+  pure (arguments, constructors)
   where
+    constructorFields arguments con = do
+      conType <- lookupHeaderType env con
+      instantiated <- instantiate conType arguments
+      let (fields, result) = arrows instantiated
+      guard (not (any isEquality fields))
+      guard (isResult result)
+      pure (con, fields)
     instantiate current arguments =
       case arguments of
         [] -> Just current
