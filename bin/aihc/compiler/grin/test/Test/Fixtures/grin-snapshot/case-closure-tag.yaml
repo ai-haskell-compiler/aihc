@@ -1,0 +1,32 @@
+entry: $entry
+program: |
+  constructor Pair/2 [IntRep, IntRep]
+
+  $delayed (value%1 :: IntRep) -> BoxedRep Lifted =
+    store (CPair (value%1 :: IntRep) (value%1 :: IntRep))
+
+  $add (left%2 :: IntRep) (right%3 :: IntRep) -> IntRep =
+    constant (left%2 :: IntRep)
+
+  $single (closure%4 :: BoxedRep Lifted) -> IntRep =
+    case (closure%4 :: BoxedRep Lifted) as object%5 :: BoxedRep Lifted of
+      tag (P$add/[[IntRep]]) (captured%6 :: IntRep) ->
+        constant (captured%6 :: IntRep)
+
+  $last (closure%7 :: BoxedRep Lifted) -> IntRep =
+    case (closure%7 :: BoxedRep Lifted) as object%8 :: BoxedRep Lifted of
+      tag (F$delayed) (delayed%9 :: IntRep) ->
+        constant (delayed%9 :: IntRep)
+      tag (P$add/[[IntRep]]) (captured%10 :: IntRep) ->
+        constant (captured%10 :: IntRep)
+
+  $entry -> BoxedRep Lifted =
+    (closure%11 :: BoxedRep Lifted) <- store (P$add/[[IntRep]] (10 :: IntRep))
+    (first%12 :: IntRep) <- call @IntRep $single (closure%11 :: BoxedRep Lifted)
+    (second%13 :: IntRep) <- call @IntRep $last (closure%11 :: BoxedRep Lifted)
+    store (CPair (first%12 :: IntRep) (second%13 :: IntRep))
+return: "@0"
+heap: |
+  @0 = CPair 10 10
+status: pass
+reason: the last alternative of a case, which has no test, loads the fields of a closure from the address without the pointer tag

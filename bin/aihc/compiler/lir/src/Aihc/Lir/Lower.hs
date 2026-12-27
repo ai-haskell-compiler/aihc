@@ -7069,7 +7069,8 @@ compileCase _ _ _ _ [] = do
 compileCase ctx env scrutinee binder [alternative] = do
   typed <- materialize ctx env scrutinee
   binderValue <- coerceTo (repType (grinVarRuntimeRep binder)) typed
-  env' <- bindCaseAlternative alternative typed (Map.insert binder binderValue env)
+  address <- alternativesObject [alternative] typed
+  env' <- bindCaseAlternative alternative address (Map.insert binder binderValue env)
   compileExpr ctx env' (grinAltRhs alternative)
 compileCase ctx env scrutinee binder alternatives = do
   typed <- materialize ctx env scrutinee
@@ -7087,10 +7088,7 @@ compileCase ctx env scrutinee binder alternatives = do
           label : _ -> (label, explicit)
           [] -> (snd (last explicit), init explicit)
       tagged = [(tag, label) | (alternative, label) <- tested, GrinTagAlt tag <- [grinAltCon alternative]]
-  address <-
-    if any (isClosureTag . fst) tagged
-      then Typed <$> pointerAddress (typedOperand typed) <*> pure Ptr
-      else pure typed
+  address <- alternativesObject alternatives typed
   if not (null tagged)
     then objectTagChecks (ctxEnv ctx) (typedOperand address) tagged fallback
     else if isPointer
@@ -7157,16 +7155,20 @@ compileCase ctx env scrutinee binder alternatives = do
           unless (null rest) $ do
             beginBlock next []
             pointerChecks identity rest fallback
-    isClosureTag tag =
-      case tag of
-        GrinClosure {} -> True
-        _ -> False
     firstCases = go Set.empty
       where
         go _ [] = []
         go seen (switchCase : rest)
           | switchCaseValue switchCase `Set.member` seen = go seen rest
           | otherwise = switchCase : go (Set.insert (switchCaseValue switchCase) seen) rest
+
+-- | The scrutinee for the tests and the fields of tag alternatives. A pointer
+-- to a closure has a pointer tag, and these alternatives use the address
+-- without it.
+alternativesObject :: [GrinAlt] -> Typed -> LowerM Typed
+alternativesObject alternatives typed
+  | or [True | GrinTagAlt GrinClosure {} <- map grinAltCon alternatives] = Typed <$> pointerAddress (typedOperand typed) <*> pure Ptr
+  | otherwise = pure typed
 
 -- | The environment of an alternative: its fields, loaded from the
 -- scrutinee when the alternative uses them.
