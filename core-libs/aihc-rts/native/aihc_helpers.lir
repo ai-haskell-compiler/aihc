@@ -1204,7 +1204,7 @@ update(%current_hp: ptr, %current_outer: ptr, %current_blackhole: ptr, %current_
   ; A collection can have followed a finished thunk to its value. The pointer
   ; then has a tag, and no update is necessary.
   %finished = call @aihc_pointer_is_tagged(%current_blackhole)
-  br %finished, check, store
+  br %finished, stored, store
 
 store:
   %updated = call @aihc_update_blackhole_inline(%base, %current_outer, %current_blackhole, %current_result)
