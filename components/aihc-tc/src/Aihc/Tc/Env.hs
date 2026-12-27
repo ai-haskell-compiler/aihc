@@ -38,7 +38,6 @@ module Aihc.Tc.Env
     ClassInfo (..),
     AssociatedTypeInfo (..),
     FunDep (..),
-    RequiredTypeArgument (..),
     classInfoKey,
     classFieldTypes,
     superClassPred,
@@ -511,7 +510,7 @@ methodFieldType classInfo substitution (ForAll typeVariables predicates body) =
     renameVariables _ current [] = ([], current)
     renameVariables next current (variable : rest)
       | tvUnique variable `Set.member` capturable =
-          let renamed = setTyVarVisible (tvVisible variable) (mkTyVarId (tvName variable) (Unique next) kind)
+          let renamed = copyTyVarVisibility variable (mkTyVarId (tvName variable) (Unique next) kind)
               (others, final) = renameVariables (next + 1) (Map.insert (tvUnique variable) (TcTyVar renamed) current) rest
            in (renamed : others, final)
       | otherwise =
@@ -573,20 +572,6 @@ data FunDep = FunDep
   deriving (Eq, Show, Read, Generic)
 
 instance NFData FunDep
-
--- | A required type argument of a function. In @f :: forall k. forall (a ::
--- k) -> a -> Int@, the variable @a@ takes the value argument 0, and it is
--- the type argument 1.
-data RequiredTypeArgument = RequiredTypeArgument
-  { -- | The position between the value arguments.
-    requiredArgumentPosition :: !Int,
-    -- | The position between the type arguments that a visible type
-    -- application can give.
-    requiredArgumentTypeIndex :: !Int
-  }
-  deriving (Eq, Show, Read, Generic)
-
-instance NFData RequiredTypeArgument
 
 -- | An associated type family of a class.
 data AssociatedTypeInfo = AssociatedTypeInfo

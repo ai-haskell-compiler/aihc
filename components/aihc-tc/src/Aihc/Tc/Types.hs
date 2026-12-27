@@ -15,6 +15,10 @@ module Aihc.Tc.Types
     mkTyVarId,
     tvVisible,
     setTyVarVisible,
+    tvRequiredSlot,
+    setTyVarRequiredSlot,
+    copyTyVarVisibility,
+    schemeRequiredTypeArguments,
     tvKind,
     sameTyVar,
     KindedShape (..),
@@ -218,11 +222,16 @@ instance NFData Unique where
 -- the kind of a variable in scope) are two values. Code that asks whether
 -- two occurrences are the same variable uses 'sameTyVar'.
 --
--- The last field tells whether the variable is the binder of a visible
--- @forall@, as in the kind @forall (x :: a) -> F x@. An application of a
--- type of this kind gives @x@ as a visible argument. The field is not part
--- of the identity: 'Eq' and 'Ord' do not read it.
-data TyVarId = TyVarIdInternal !Text !Unique !TcType !Bool
+-- The last field is the visibility flag of a binder. It is negative for the
+-- binder of an invisible @forall@. For the binder of a visible @forall@, as
+-- in the kind @forall (x :: a) -> F x@, it is the slot of the binder: the
+-- number of visible arguments that the written type has before the binder.
+-- An application gives such a binder as a visible argument. A type scheme
+-- has all its binders at the front, thus only the slot tells where the
+-- argument goes: in @Int -> forall a -> a@, the slot of @a@ is 1. See
+-- 'tvRequiredSlot'. The field is not part of the identity: 'Eq' and 'Ord'
+-- do not read it.
+data TyVarId = TyVarIdInternal !Text !Unique !TcType !Int
   deriving (Show, Read, Generic)
 
 instance Ord TyVarId where
@@ -252,14 +261,35 @@ pattern TyVarId {tvName, tvUnique} <- TyVarIdInternal tvName tvUnique _ _
 
 -- | A type variable of one name, unique and kind.
 mkTyVarId :: Text -> Unique -> TcType -> TyVarId
-mkTyVarId name unique kind = TyVarIdInternal name unique kind False
+mkTyVarId name unique kind = TyVarIdInternal name unique kind (-1)
 
 -- | Whether the variable is the binder of a visible @forall@.
 tvVisible :: TyVarId -> Bool
-tvVisible (TyVarIdInternal _ _ _ visible) = visible
+tvVisible (TyVarIdInternal _ _ _ slot) = slot >= 0
 
+-- | Make the variable the binder of a visible or an invisible @forall@. A
+-- binder that is visible already keeps its slot. A new visible binder gets
+-- the slot 0.
 setTyVarVisible :: Bool -> TyVarId -> TyVarId
-setTyVarVisible visible (TyVarIdInternal name unique kind _) = TyVarIdInternal name unique kind visible
+setTyVarVisible visible (TyVarIdInternal name unique kind slot)
+  | visible = TyVarIdInternal name unique kind (max 0 slot)
+  | otherwise = TyVarIdInternal name unique kind (-1)
+
+-- | The slot of the binder of a visible @forall@: the number of visible
+-- arguments before the binder. The arguments are the function arguments
+-- and the other visible binders of the written type. An invisible binder
+-- has no slot.
+tvRequiredSlot :: TyVarId -> Maybe Int
+tvRequiredSlot (TyVarIdInternal _ _ _ slot)
+  | slot >= 0 = Just slot
+  | otherwise = Nothing
+
+setTyVarRequiredSlot :: Maybe Int -> TyVarId -> TyVarId
+setTyVarRequiredSlot slot (TyVarIdInternal name unique kind _) = TyVarIdInternal name unique kind (fromMaybe (-1) slot)
+
+-- | Give the second variable the visibility flag of the first variable.
+copyTyVarVisibility :: TyVarId -> TyVarId -> TyVarId
+copyTyVarVisibility from = setTyVarRequiredSlot (tvRequiredSlot from)
 
 tvKind :: TyVarId -> TcType
 tvKind (TyVarIdInternal _ _ kind _) = kind
@@ -829,6 +859,15 @@ defaultMethodWorkerScheme ordinaryScheme scheme@(Scheme inferred specified predi
   case ordinaryScheme of
     ForAll _ (classPredicate : _) _ -> withPredDepths (0 : schemePredDepths scheme) (Scheme inferred specified (classPredicate : predicates) body)
     _ -> scheme
+
+-- | The required type arguments of a term scheme. Each has the position of
+-- the argument between the value arguments, and the position of its binder
+-- between the type arguments that a visible type application can give. In
+-- @f :: forall k. forall (a :: k) -> a -> Int@, the variable @a@ takes the
+-- value argument 0, and it is the type argument 1.
+schemeRequiredTypeArguments :: TypeScheme -> [(Int, Int)]
+schemeRequiredTypeArguments (Scheme _ specified _ _) =
+  [(slot, index) | (index, binder) <- zip [0 ..] specified, Just slot <- [tvRequiredSlot binder]]
 
 typeSchemeInferred :: TypeScheme -> [TyVarId]
 typeSchemeInferred (Scheme inferred _ _ _) = inferred
