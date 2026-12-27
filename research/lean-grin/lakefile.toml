@@ -65,31 +65,3 @@ globs = [
 name = "Tests"
 srcDir = "tests"
 globs = ["Coverage", "Examples", "Axioms"]
-
-# The first translator and its tests. No proof uses them, and they are not
-# default targets. The translator does not support the present `aihc-base`.
-[[lean_lib]]
-name = "Hs"
-srcDir = "runtime"
-globs = ["Hs", "Hs.+"]
-
-# `regenerate.sh` writes the files of the next three libraries.
-[[lean_lib]]
-name = "GHC"
-srcDir = "generated"
-globs = ["GHC.+"]
-
-[[lean_lib]]
-name = "Data"
-srcDir = "generated"
-globs = ["Data.+"]
-
-[[lean_lib]]
-name = "Aihc"
-srcDir = "generated"
-globs = ["Aihc.+"]
-
-[[lean_lib]]
-name = "Compare"
-srcDir = "tests"
-globs = ["Compare.Check", "Compare.Fixtures", "Compare.Random"]

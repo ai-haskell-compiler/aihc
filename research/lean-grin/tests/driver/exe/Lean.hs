@@ -1,8 +1,8 @@
 -- | GRIN values as Lean terms.
 --
--- Each translation has its own types for lists, texts, and maps. The terms use
--- small functions such as @list@ and @entries@, and the file @Check.lean@ of
--- each comparison defines them.
+-- The translation has its own types for lists, texts, and maps. The terms use
+-- small functions such as @list@ and @entries@, and the file
+-- @tests/Whole/Check.lean@ defines them.
 module Lean
   ( Lean (..),
     plainList,

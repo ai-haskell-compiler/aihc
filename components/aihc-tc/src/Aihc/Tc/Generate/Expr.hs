@@ -17,7 +17,7 @@ where
 import Aihc.Resolve (RecKnotVariables (..), Resolved (..), displayIdentifier, resolvedOf)
 import Aihc.Tc.Annotations (TcAbstraction (..), TcAnnotated (..), TcAnnotation (..), TcOccurrence (..), TcRecStmt (..), TcWrapped (..), TcWrapper (..), abstractionWrapper, composeWrappers, instantiationWrapper, pendingAnnotation, pendingCast, CastDirection (..), pendingTypeLambdaAnnotation)
 import Aihc.Tc.Constraint
-import Aihc.Tc.Env (DataConFieldInfo (..), DataConInfo (..), DataTypeInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), RequiredTypeArgument (..), TyConInfo (..))
+import Aihc.Tc.Env (DataConFieldInfo (..), DataConInfo (..), DataTypeInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (EvTerm (..), EvVar)
 import Aihc.Tc.Generate.Bind (checkGuardedRhss, checkLocalDecls, freeVarsCompStmts, freeVarsExpr, inferGuardQualifiers, inferGuardedRhss, inferLocalDecls, localSigToScheme, prepareScrutinee)
@@ -37,6 +37,7 @@ import Aihc.Tc.Solve.InertSet (InertSet (..))
 import Aihc.Tc.Syntax
   ( noSourceSpan, SourceSpan, mkUnqualifiedName, nameResolved,
     ArithSeq (..),
+    ArrowKind (..),
     CaseAlt (..),
     Cmd (..),
     CompStmt (..),
@@ -97,7 +98,7 @@ import Data.Bifunctor qualified as Bifunctor
 import Data.Char (isLower, isUpper)
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
-import Data.List (find, nubBy, partition)
+import Data.List (nubBy, partition)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing, mapMaybe, maybeToList)
 import Data.Set qualified as Set
@@ -1419,8 +1420,8 @@ collectSpine = go []
 -- @f t@ is the same as @f \@_ \@t@.
 --
 -- The argument is a type variable, a constructor, a string, a natural
--- number, a type after the keyword @type@, or an application, a list or a
--- tuple of these.
+-- number, a type after the keyword @type@, or an application, a list, a
+-- tuple, a function type or a kind signature of these.
 --
 -- An infix application with a required type argument becomes a prefix
 -- application: @a =: v@ is @(=:) \@a v@.
@@ -1447,19 +1448,23 @@ requiredTypeFrames spineHead frames =
       case frame of
         SpineTypeArg {} -> (frame :) <$> go required position (typeIndex + 1) rest
         SpineValueArg sp argument
-          | Just index <- requiredArgumentTypeIndex <$> find ((== position) . requiredArgumentPosition) required -> do
+          | Just index <- lookup position required -> do
               ty <- maybe (TWildcard <$ emitError sp unsupported) pure (typeOfArgument argument)
               ((replicate (index - typeIndex) (SpineTypeArg sp TWildcard) <> [SpineTypeArg sp ty]) <>)
                 <$> go required (position + 1) (index + 1) rest
           | otherwise -> (frame :) <$> go required (position + 1) typeIndex rest
         SpineInfixRhs {} -> (frame :) <$> go required (position + 1) typeIndex rest
         _ -> (frame :) <$> go required position typeIndex rest
-    unsupported = OtherError "unsupported: a required type argument can only be a name, a literal, a type after the keyword type, or an application, a list or a tuple of these"
+    unsupported = OtherError "unsupported: a required type argument can only be a name, a literal, a type after the keyword type, or an application, a list, a tuple, a function type or a kind signature of these"
     typeOfArgument argument =
       case argument of
         ESourceSpan _ inner -> typeOfArgument inner
         EParen inner -> typeOfArgument inner
         ETypeSyntax _ ty -> Just ty
+        -- The parser gives the arrow of @(a -> b)@ in a term as the arrow
+        -- of a view pattern.
+        EViewPat domain result -> TFun ArrowUnrestricted <$> typeOfArgument domain <*> typeOfArgument result
+        ETypeSig inner kind -> (`TKindSig` kind) <$> typeOfArgument inner
         EApp function inner -> TApp <$> typeOfArgument function <*> typeOfArgument inner
         EInfix left name right | nameType name `elem` [NameConId, NameConSym] -> typeOfArgument (EApp (EApp (EVar name) left) right)
         EList _ name _ elements -> TList name Promoted <$> mapM typeOfArgument elements

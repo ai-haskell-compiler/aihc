@@ -1042,6 +1042,9 @@ void aihc_escape_collect(AihcCapability *capability, uint64_t root_count,
    survivors local. */
 void aihc_promote_threads(AihcCapability *capability, AihcThread **threads,
                           uint64_t count);
+/* Promote the young graph of a suspended thread by a copy. The result is
+   zero when the graph needs a collection. */
+int aihc_promote_thread_copy(AihcCapability *capability, AihcThread *thread);
 void aihc_promote_all(AihcCapability *capability, AihcGcReason reason,
                       uint64_t root_count, AihcSlot *roots, const AihcSrt *srt);
 /* Give the chunks of a stack back. No frame of the stack can be live. */
@@ -1456,6 +1459,11 @@ typedef struct AihcGcProfile {
      and for the threads of a push, before it visited its other roots. */
   AihcHistogram escape_collection_bytes;
   AihcHistogram push_collection_bytes;
+  /* The bytes that each promotion of a pushed thread by a copy moved into
+     gen2, and the pushed threads that needed a collection after such a
+     promotion stopped. */
+  AihcHistogram push_copy_bytes;
+  uint64_t push_copy_blocked_count;
   /* The copied bytes whose original was in a nursery, or in gen1. */
   uint64_t nursery_survivor_bytes;
   uint64_t gen1_survivor_bytes;

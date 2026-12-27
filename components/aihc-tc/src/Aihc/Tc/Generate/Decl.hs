@@ -47,7 +47,7 @@ import Aihc.Tc.Deriving (annotateAttachedDerivingTc, annotateDataFamilyInstDeriv
 import Aihc.Tc.Deriving.Cast (checkCoercedInstance)
 import Aihc.Tc.Deriving.Context (functorClassTyCon, inferDerivingContexts, isContextFreeStockPlan, settleContextFreePlans, typeTyVars)
 import Aihc.Tc.Deriving.Generate (generateDerivedInstances)
-import Aihc.Tc.Env (AssociatedTypeInfo (..), CType (..), ClassInfo (..), CompleteSet (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), FunDep (..), InstanceEnv, InstanceInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), RequiredTypeArgument (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo (..), addInstanceEnv, dataConArgTypes, dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, instanceEnvSince, instanceIsForClass, typeFamilyAxiomKey, typeFamilyAxiomName)
+import Aihc.Tc.Env (AssociatedTypeInfo (..), CType (..), ClassInfo (..), CompleteSet (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), FunDep (..), InstanceEnv, InstanceInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo (..), addInstanceEnv, dataConArgTypes, dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, instanceEnvSince, instanceIsForClass, typeFamilyAxiomKey, typeFamilyAxiomName)
 import Aihc.Tc.Env qualified as Env (Role (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..), EvVar)
@@ -244,12 +244,7 @@ data CheckedSig = CheckedSig
     -- | Whether the context of the signature has the extra-constraints
     -- wildcard, as in @_ => a@. Then the binding is inferred, with the
     -- signature as the shape of its type.
-    checkedSigExtraConstraints :: !Bool,
-    -- | The argument positions of the visible binders of the signature,
-    -- with the names of the binders, as position 0 and @a@ of @forall a ->
-    -- a -> Int@. An equation binds each of these arguments with a
-    -- wildcard pattern or a variable pattern.
-    checkedSigRequiredPositions :: ![(Int, Text)]
+    checkedSigExtraConstraints :: !Bool
   }
   deriving (Show)
 
@@ -715,15 +710,8 @@ generalizeSchemeKinds partial scheme@(Scheme inferred specified predicates body)
 registerCheckedSig :: Entity -> CheckedSig -> TcM ()
 registerCheckedSig key sig = do
   extendTermKeyEnvPermanent key (TcIdBinder scheme Closed)
-  unless (null required) $
-    modifyDeclarations (\state -> state {tcsRequiredTypeArguments = Map.insert key required (tcsRequiredTypeArguments state)})
   where
-    scheme@(Scheme _ specified _ _) = flattenSchemeContexts (checkedSigScheme sig)
-    required =
-      [ RequiredTypeArgument position index
-      | (position, name) <- checkedSigRequiredPositions sig,
-        Just index <- [List.findIndex ((== name) . tvName) specified]
-      ]
+    scheme = flattenSchemeContexts (checkedSigScheme sig)
 
 -- | Merge nested contexts into one context. A pattern synonym signature
 -- @req => prov => body@ keeps the split in its checked signature, but its
@@ -3849,27 +3837,8 @@ checkUserSig userSig = do
         checkedSigSpan = userSigSpan userSig,
         checkedSigScopedNames = explicitForallNames (userSigType userSig),
         checkedSigPartial = hasWildcardType (userSigType userSig),
-        checkedSigExtraConstraints = hasExtraConstraintsWildcard (userSigType userSig),
-        checkedSigRequiredPositions = requiredTypeArgumentPositions (userSigType userSig)
+        checkedSigExtraConstraints = hasExtraConstraintsWildcard (userSigType userSig)
       }
-
--- | The argument positions of the visible binders of a signature, with
--- the names of the binders. A visible binder, as @bean@ in @forall bean ->
--- Typeable bean => r bean -> C@, takes one argument position, as an arrow
--- does.
-requiredTypeArgumentPositions :: Type -> [(Int, Text)]
-requiredTypeArgumentPositions = go 0
-  where
-    go position ty =
-      case ty of
-        TSourceSpan _ inner -> go position inner
-        TParen inner -> go position inner
-        TContext _ inner -> go position inner
-        TForall (ForallTelescope ForallVisible binders) inner ->
-          zip [position ..] (map tyVarBinderName binders) <> go (position + length binders) inner
-        TForall _ inner -> go position inner
-        TFun _ _ result -> go (position + 1) result
-        _ -> []
 
 -- | Order type variables so that a variable comes after every variable its
 -- kind mentions: @instance C (TypeRep (a :: k))@ quantifies @k@ before
@@ -4376,7 +4345,7 @@ tcPatSynDecl sigs groupId decl patSyn = do
         Just layout -> do
           let scheme = patSynLayoutScheme layout
           when (Map.notMember key sigs) $
-            registerCheckedSig key (CheckedSig name scheme nameSpan [] False False [])
+            registerCheckedSig key (CheckedSig name scheme nameSpan [] False False)
           -- As in GHC, the universal variables of the explicit @forall@ of
           -- the signature scope over the pattern, and all its variables
           -- scope over the builder equations.
@@ -4403,7 +4372,7 @@ tcPatSynDecl sigs groupId decl patSyn = do
                     let Scheme inferred specified predicates body = patSynLayoutBuilderScheme layout
                     pure (Scheme inferred specified predicates (TcFunTy (TcTyCon unitTyCon []) body))
                   else pure (patSynLayoutBuilderScheme layout)
-              let builderSig = CheckedSig builderName builderScheme nameSpan explicitNames False False []
+              let builderSig = CheckedSig builderName builderScheme nameSpan explicitNames False False
                   withVoidArgument matches
                     | voidBuilder = [match {matchPats = PWildcard : matchPats match} | match <- matches]
                     | otherwise = matches
@@ -4680,7 +4649,7 @@ patSynMatcherSig matcherName sp layout = do
       continuation = foldr TcForAllTy qualifiedContinuation (patSynLayoutExistentials layout)
       failure = TcFunTy unitTy resultTy
       matcherTy = TcFunTy (patSynLayoutResultType layout) (TcFunTy continuation (TcFunTy failure resultTy))
-  pure (CheckedSig matcherName (specifiedScheme (patSynLayoutUniversals layout <> [representation, result]) (patSynLayoutRequired layout) matcherTy) sp [] False False [])
+  pure (CheckedSig matcherName (specifiedScheme (patSynLayoutUniversals layout <> [representation, result]) (patSynLayoutRequired layout) matcherTy) sp [] False False)
 
 -- | Give a checked matcher or builder the type of its checked body. The
 -- signature check closes the body over fresh skolems, and the desugarer
@@ -4786,7 +4755,7 @@ tcPatSynRecordSelectors sigs package moduleName' nameSpan layout args pat argBin
           sig <- case Map.lookup key sigs of
             Just userSig -> pure userSig
             Nothing -> do
-              let sig = CheckedSig field scheme nameSpan [] False False []
+              let sig = CheckedSig field scheme nameSpan [] False False
               registerCheckedSig key sig
               pure sig
           (maybeMatches, results) <- tcFunctionWithSig key field sig [patSynSelectorMatch pat argBinder]
@@ -5139,7 +5108,7 @@ tcFunctionWithSig key displayName sig matchesWithTypeArguments = do
   -- equations do not bind them, and the patterns for types go away. Such a
   -- pattern gives its name to the type variable of the binder in its
   -- equation.
-  (matches, matchAliases) <- mapAndUnzipM (dropTypePatterns (checkedSigRequiredPositions sig) (map tvName specified)) matchesWithTypeArguments
+  (matches, matchAliases) <- mapAndUnzipM (dropTypePatterns [(slot, tvName binder) | binder <- specified, Just slot <- [tvRequiredSlot binder]] (map tvName specified)) matchesWithTypeArguments
   ((skolems, sigPreds, sigTy, matches'), failed) <-
     withErrorTracking $ do
       -- Open the scheme with skolems (not metas) for checking.

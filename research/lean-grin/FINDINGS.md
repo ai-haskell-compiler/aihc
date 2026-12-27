@@ -29,9 +29,9 @@ report of the included functions. The third one moved the proofs to the
 translation of the whole program.
 
 AIHC had no Haskell-to-Lean translator before. This study wrote two. The first
-one reads the surface syntax, and experiments 2 to 7 used it. The second one
-reads System FC, and experiments 9 and 10 describe it. The proofs now use only the
-second one. It is a part of the trusted base.
+one read the surface syntax, and experiments 2 to 7 used it. The second one
+reads System FC, and experiments 9 and 10 describe it. It replaced the first one,
+and it is a part of the trusted base.
 
 ## Experiment 1: the optimization
 
@@ -68,87 +68,28 @@ default alternative. The two differ when a default alternative stands before a
 data alternative. The fixtures have no such code, and the lint does not check
 it. `tests/Examples.lean` has an example.
 
-## Experiment 2: the translation
+## Experiment 2: the first translation
 
-This experiment is about the first translator. The proofs do not use it any more.
+The first translator started after the type checker of AIHC, with the surface
+syntax. Experiments 2 to 7 used it. The repository does not have it any more,
+because Experiment 10 replaced it. [PR 4716](https://github.com/ai-haskell-compiler/aihc/pull/4716)
+has its source. These are its results:
 
-The translator starts after the type checker of AIHC. Names are resolved, and
-each binder has a type.
-
-| Haskell feature | Translation |
-| --- | --- |
-| Data type | Inductive type, with the names of the source |
-| Record | Structure. The type checker changes a record update to a `case`, and the translator finds it again. |
-| Pattern match with guards | `match` and `if`. A guard that fails goes to a local function `next1`. |
-| Structural recursion | A normal Lean function. Recursion through a list needs a termination argument in the table `terminationHint`. |
-| General recursion | A function in the `Option` monad, with `partial_fixpoint`. `none` means that the function does not end. |
-| Local function | A top-level function. The captured variables become parameters. |
-| Library function | A translation of its source in `aihc-base` |
-| Method of `Foldable`, `Traversable`, or `Bifunctor` | The method of the instance for lists or pairs, or the default method |
-| `Map` and `Set` | `Std.TreeMap` and `Std.TreeSet`, through `runtime/Hs.lean` |
-| Derived `Eq` | A generated function. Lean could derive it, but then a proof cannot open it. |
-| Type class with an instance | `BEq` and `Ord` only |
-
-### Recursion was the most difficult feature
-
-`simplifyExpr` calls itself on expressions that it makes. No argument becomes
-smaller, so Lean does not accept it as a total function. `partial_fixpoint`
-solves this. Lean gives an equation for the function, and a proof can use it.
-The cost is that each result has the type `Option`. The theorem
-`simplifyExpr_correct` proves that the function ends for the included code.
-
-### The libraries
-
-At first, a person wrote all library functions in `runtime/Hs.lean`. Now this
-file has 85 lines, and it had 218. The table shows where each part comes from.
-
-| Part | Origin |
-| --- | --- |
-| `map`, `foldr`, `foldl'`, `foldMap`, `traverse`, `all`, `any`, `find`, `zip`, and similar functions | Translated from `aihc-base` |
-| `Map` and `Set` | By hand: one line for each function, on the trees of the Lean library |
-| `show` for `Int`, and `pack` | By hand |
-| The order on pairs, `Text`, and `ByteString` | By hand |
-| `stronglyConnComp` | An opaque name. The proofs are true for each function of its type. |
-
-The termination rules in `runtime/Hs/Termination.lean` are theorems, so they are
-not trusted. The code of `stronglyConnComp` in `runtime/Hs/Graph.lean` runs only
-in the tests.
-
-The translated functions have small internal functions, such as a loop with an
-accumulator for `length`. `proofs/Grin/Library.lean` proves one time that they are
-equal to the list functions of Lean. The other proofs did not change much.
-
-The next candidate is `Data.Map` and `Data.Set` of `containers`. Their source has
-these parts that the translator does not support:
-
-- `ptrEq`, which compares two addresses,
-- branches with `error` in the functions that balance a tree,
-- a builder for `fromList`, with a stack of trees.
-
-The proofs then also need the invariant of the search trees. This removes about
-30 more lines from the trusted base.
-
-### Features without support
-
-The translator stops with an error for these features. It never writes a part of
-a file.
-
-- Partial functions, `error`, incomplete matches, and `IO`
-- Type classes that the tables in `Lean/Names.hs` do not have
-- GADTs, type families, and existential types
-- Functions that are used at two instances of `Num`, `Foldable`, `Traversable`,
-  `Applicative`, or `Bifunctor`. The translator uses `Int`, `List`, `List`,
-  `Option`, and pairs for them. Lean rejects a use at a different type.
-- View patterns, `mapM_`, and monads other than `Maybe`
-
-### What can differ from Haskell
-
-- `Int` has no overflow in Lean. The simplifier adds and compares small numbers.
-- Lean evaluates all arguments. If the Lean function gives `some r`, then the
-  Haskell function also gives `r`, because lazy evaluation does less work. The
-  converse is not certain.
-- A set can keep a different element when two variables have the same name but
-  different representations.
+- **General recursion was the most difficult feature.** `simplifyExpr` calls itself
+  on expressions that it makes. No argument becomes smaller, so Lean does not
+  accept it as a total function. `partial_fixpoint` solves this, and a proof can
+  use the equation that Lean gives. The cost is a result with the type `Option`.
+  The present translator uses the same method.
+- **Each Haskell feature needs a rule.** The surface syntax has records, guards,
+  classes, and local functions. The translator stopped at view patterns, GADTs,
+  type families, and most monads.
+- **Tables connect the libraries.** The translator had tables for library names,
+  instances, and termination arguments. It read the list functions from
+  `aihc-base`.
+- **A part of the libraries was by hand.** `Map` and `Set` used the trees of the Lean
+  library. The order on `Text` and pairs was also by hand. `stronglyConnComp` was
+  an opaque name in the proofs.
+- **`Int` had no overflow.** The present translation has 64 bits.
 
 ### The trust boundary
 
@@ -390,9 +331,8 @@ workers. The two methods can use the same machine.
 
 ## Experiment 9: the whole program
 
-The first translator reads the surface syntax. It has tables for `Map`, `Set`,
-and `Text`, and `runtime/Hs.lean` has these types by hand. This experiment asks if
-AIHC can translate the library code also.
+The first translator had tables for `Map`, `Set`, and `Text`, and these types were by
+hand. This experiment asks if AIHC can translate the library code also.
 
 With `--lto --keep-core`, the compiler writes the System FC of each module before
 it optimizes the program. `aihc-fc-lean` reads these files and merges them into
@@ -423,7 +363,7 @@ the byte arrays of `text` are thus the real code. The functions by hand are
 - A named function takes all its arguments in one step. A function that cannot
   fail has no `Option`.
 - A `let` that the program does not always evaluate is a lazy value.
-- A machine integer has 64 bits and wraps. The first translator uses numbers
+- A machine integer has 64 bits and wraps. The first translator used numbers
   without a limit, so this version is nearer to Haskell.
 - The translator first makes the program smaller. It selects the methods of known
   instances, and it removes error messages. These reductions are trusted.
@@ -552,16 +492,17 @@ then the proofs about the changed functions can need a repair.
 
 ### Conclusion
 
-The method works. It is
-not specific to the simplifier, and it removes the tables and the library code by hand. The cost is Lean code that is longer and less
+The method works. It is not specific to the simplifier, and it removes the tables
+and the library code by hand. The cost is Lean code that is longer and less
 similar to the Haskell source. The proofs must use lemmas that hide this code.
 
 ## Experiment 10: the proofs on the whole program
 
 All theorems of Experiment 5 are now about the translation of the whole program.
-The first translator, `runtime/Hs.lean`, and the maps of the Lean library have no
-part in them. The method of the proofs did not change: the machine, the evaluator,
-and the relation between the heaps are the same.
+The first translator, its library code by hand, and the maps of the Lean library
+have no part in them, so the repository does not have them any more. The method
+of the proofs did not change: the machine, the evaluator, and the relation
+between the heaps are the same.
 
 ### What the new code needs
 
@@ -674,9 +615,6 @@ These checks are cheap, and they also protect the other passes.
 
 By the report, no more than 34 more bodies then come into the class. Some of them
 also have another form that stays outside.
-
-**The translation of the whole program.** The proofs use the new code now. One
-step remains: remove the first translator and `runtime/Hs.lean`.
 
 **Estimate.** The second milestone made the proofs about 2000 lines longer, and
 it changed most files. The next milestone has a similar size, because it also

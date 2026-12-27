@@ -349,6 +349,12 @@ optimizeFcProgram env0 config probe verbose name remarksPath graft0 input = do
         _ -> current
     step (state0, grafted0, env1, reports, times) pass = do
       let (state, grafted, env) = graftFor pass (state0, grafted0, env1)
+      -- The graft is evaluated here. A whole program has no graft, thus no
+      -- pass reads this value. An unevaluated value keeps the triple of
+      -- this step, and the triple keeps the state before this pass. The
+      -- value of the next step keeps this value. Then the state of each
+      -- pass stays in the heap until the last pass ends.
+      () <$ evaluate (maybe () (`seq` ()) grafted)
       -- Each state is evaluated completely before the next pass runs. A
       -- part that is not evaluated keeps the input and the state of its
       -- pass. See 'Fc.forcePassState'.

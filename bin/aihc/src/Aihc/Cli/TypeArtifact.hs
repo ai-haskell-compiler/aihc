@@ -37,7 +37,6 @@ import Aihc.Tc
     Entity (..),
     FieldRep (..),
     FunDep (..),
-    RequiredTypeArgument (..),
     InstanceInfo (..),
     Pred (..),
     TcInterface (..),
@@ -67,7 +66,7 @@ import Aihc.Tc
   )
 import Aihc.Tc.Annotations (TcForeignAbiType (..), TcForeignCApi (..), TcForeignCApiKind (..), TcForeignEffect (..), TcForeignImportAnnotation (..), TcForeignImportInfo (..), TcForeignMarshal (..), TcForeignSafety (..), TcForeignTarget (..))
 import Aihc.Tc.Env (CType (..), PatSynDirection (..), PatSynInfo (..), Role (..), TypeSynonymInfo (..))
-import Aihc.Tc.Types (Exact (..), TcAxiomKey (..), TyLit (..), schemePredDepths, withPredDepths, tyConKey, mkTyConWithNamespace, mkTyVarId, setTyConDeclaredFacts, setTyVarVisible, tvVisible, setTyConKeepsKindArguments, tyConIsGenerative, tyConIsMonokinded, tyConKeepsKindArguments, tyConModuleName, tyConNamespace, tyConPackageId)
+import Aihc.Tc.Types (Exact (..), TcAxiomKey (..), TyLit (..), schemePredDepths, withPredDepths, tyConKey, mkTyConWithNamespace, mkTyVarId, setTyConDeclaredFacts, setTyVarRequiredSlot, tvRequiredSlot, setTyConKeepsKindArguments, tyConIsGenerative, tyConIsMonokinded, tyConKeepsKindArguments, tyConModuleName, tyConNamespace, tyConPackageId)
 import Data.Array.Byte (ByteArray)
 import Data.Bits (shiftL, shiftR, testBit)
 import Data.ByteString qualified as BS
@@ -162,7 +161,7 @@ decodeTypeArtifact bytes
       let array = sectionBytes bytes
           interfaceStart = sectionsStart + headerSize
       header <- sectionAt 2 array sectionsStart interfaceStart
-      facts <- sectionAt 14 array interfaceStart (interfaceStart + interfaceSize)
+      facts <- sectionAt 13 array interfaceStart (interfaceStart + interfaceSize)
       let !artifact = readEntry header 0 getMain 0
           getMain = do
             name <- getText
@@ -205,7 +204,6 @@ encodeTypeInterface base interface =
       map (\info -> putAxiomKey (typeFamilyAxiomKey info) <> putTypeFamilyInstanceInfo index info) (tcInterfaceTypeFamilyInstances interface),
       map (\info -> putTermKey (patSynKey info) <> putPatSynInfo index info) (tcInterfacePatSyns interface),
       map (putForeignImport index) (tcInterfaceForeignImports interface),
-      map putRequiredTypeArguments (Map.toList (tcInterfaceRequiredArgumentMap interface)),
       map putCompleteSet (Set.toList (tcInterfaceCompleteSets interface))
     ]
   where
@@ -215,7 +213,7 @@ encodeTypeInterface base interface =
 -- | The inverse of 'encodeTypeInterface'. The function finds bytes that are
 -- not complete. It does not read the facts.
 decodeTypeInterface :: Int -> BS.ByteString -> Either String TcInterface
-decodeTypeInterface base bytes = readInterface base <$> sectionAt 14 (sectionBytes bytes) 0 (BS.length bytes)
+decodeTypeInterface base bytes = readInterface base <$> sectionAt 13 (sectionBytes bytes) 0 (BS.length bytes)
 
 -- | The section with the given number of tables between two positions.
 sectionAt :: Int -> ByteArray -> Int -> Int -> Either String Section
@@ -236,23 +234,13 @@ readInterface base section =
       tcInterfaceTypeFamilyInstanceMap = tableMap section 9 (keyedEntry getAxiomKey (\_ -> getTypeFamilyInstanceInfo table)),
       tcInterfacePatSynMap = tableMap section 10 (keyedEntry getTermKey (\_ -> getPatSynInfo table)),
       tcInterfaceForeignImportMap = tableMap section 11 (keyedEntry getTermKey (\_ -> getForeignImportInfo table)),
-      tcInterfaceRequiredArgumentMap = tableMap section 12 (keyedEntry getTermKey (\_ -> getList getRequiredTypeArgument)),
-      tcInterfaceCompleteSets = Set.fromDistinctAscList (tableList section 13 getCompleteSet),
+      tcInterfaceCompleteSets = Set.fromDistinctAscList (tableList section 12 getCompleteSet),
       tcInterfaceUniqueBound = base + readEntry section 0 getInt 0
     }
   where
     table = PartTable {tableTyCons = tableArray section 1 getTyConDefinition, tableParts = tableArray section 2 (getPart base table)}
     -- The key of the fact is the global name of its type constructor.
     byTyCon getInfo = keyedEntry (getTyCon table) getInfo >>= \(tyCon, info) -> pure (tyConKey tyCon, info)
-
--- | Write the required type arguments of one function.
-putRequiredTypeArguments :: (Entity, [RequiredTypeArgument]) -> Put
-putRequiredTypeArguments (key, arguments) = putTermKey key <> putList putArgument arguments
-  where
-    putArgument argument = putInt (requiredArgumentPosition argument) <> putInt (requiredArgumentTypeIndex argument)
-
-getRequiredTypeArgument :: Reader RequiredTypeArgument
-getRequiredTypeArgument = RequiredTypeArgument <$> getInt <*> getInt
 
 putCompleteSet :: CompleteSet -> Put
 putCompleteSet set =
@@ -613,9 +601,12 @@ putNumber what = maybe (error ("missing interface " <> what <> " number")) putWo
 -- pass over the table is enough to read it.
 putPart :: Int -> PartIndex -> InterfacePart -> Put
 putPart base index part = case part of
-  -- The binder of a visible @forall@ has a form of its own.
+  -- The binder of a visible @forall@ has a form of its own. The last
+  -- field is the slot of the binder.
   PartTyVar variable ->
-    putWord (if tvVisible variable then 16 else 0) <> putText (tvName variable) <> putUnique base (tvUnique variable) <> putType index (tvKind variable)
+    putWord (maybe 0 (const 16) slot) <> putText (tvName variable) <> putUnique base (tvUnique variable) <> putType index (tvKind variable) <> maybe mempty putInt slot
+    where
+      slot = tvRequiredSlot variable
   PartType ty -> case ty of
     TcTyVar variable -> sum1 1 (putTyVar index variable)
     TcMetaTv unique -> sum1 2 (putUnique base unique)
@@ -684,7 +675,10 @@ getPart base table = do
   tag <- getWord
   case tag of
     0 -> PartTyVar <$> tyVarFields
-    16 -> PartTyVar . setTyVarVisible True <$> tyVarFields
+    16 -> do
+      variable <- tyVarFields
+      slot <- getInt
+      pure (PartTyVar (setTyVarRequiredSlot (Just slot) variable))
     1 -> typePart (TcTyVar <$> getTyVar table)
     2 -> typePart (TcMetaTv <$> getUnique base)
     3 -> typePart (TcTyCon <$> getTyCon table <*> getList (getType table))

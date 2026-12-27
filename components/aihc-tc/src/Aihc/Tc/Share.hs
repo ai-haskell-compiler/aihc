@@ -57,12 +57,11 @@ publishTcInterface base isPrivate interface =
     Result published _ -> published
   where
     publish = do
-      public <- shareInterface interface {tcInterfaceTermMap = publicTerms, tcInterfaceForeignImportMap = publicImports, tcInterfaceRequiredArgumentMap = publicRequired} >>= withBound
-      private <- shareInterface emptyTcInterface {tcInterfaceTermMap = privateTerms, tcInterfaceForeignImportMap = privateImports, tcInterfaceRequiredArgumentMap = privateRequired} >>= withBound
+      public <- shareInterface interface {tcInterfaceTermMap = publicTerms, tcInterfaceForeignImportMap = publicImports} >>= withBound
+      private <- shareInterface emptyTcInterface {tcInterfaceTermMap = privateTerms, tcInterfaceForeignImportMap = privateImports} >>= withBound
       pure (PublishedInterface public private)
     (privateTerms, publicTerms) = Map.partitionWithKey (\key _ -> isPrivate key) (tcInterfaceTermMap interface)
     (privateImports, publicImports) = Map.partitionWithKey (\key _ -> isPrivate key) (tcInterfaceForeignImportMap interface)
-    (privateRequired, publicRequired) = Map.partitionWithKey (\key _ -> isPrivate key) (tcInterfaceRequiredArgumentMap interface)
     withBound shared = Share (\state -> Result shared {tcInterfaceUniqueBound = maybe base numbersNext (stateNumbers state)} state)
 
 -- | Give the uniques of an interface the numbers from 0 up.
@@ -111,7 +110,7 @@ data SeenTyVar = SeenTyVar !TyVarId !(Int, TyVarId)
 
 -- | A type variable as its unique, the identity of its kind, and its name.
 -- The unique comes first, because it is the cheapest part to compare.
-data TyVarKey = TyVarKey !Unique !Int !Text !Bool
+data TyVarKey = TyVarKey !Unique !Int !Text !(Maybe Int)
   deriving (Eq, Ord)
 
 -- | A type as its constructor and the identities of its shared parts. Two
@@ -262,8 +261,8 @@ shareTyVarParts variable = do
   (kindId, kind) <- shareTypeKeyed (tvKind variable)
   unique <- shareUnique (tvUnique variable)
   let name = tvName variable
-      visible = tvVisible variable
-  intern stateTyVars (\table state -> state {stateTyVars = table}) (TyVarKey unique kindId name visible) (setTyVarVisible visible (mkTyVarId name unique kind))
+      slot = tvRequiredSlot variable
+  intern stateTyVars (\table state -> state {stateTyVars = table}) (TyVarKey unique kindId name slot) (setTyVarRequiredSlot slot (mkTyVarId name unique kind))
 
 shareType :: TcType -> Share TcType
 shareType ty = snd <$> shareTypeKeyed ty
@@ -376,7 +375,6 @@ shareInterface interface =
     <*> traverse shareTypeFamilyInstanceInfo (tcInterfaceTypeFamilyInstanceMap interface)
     <*> traverse sharePatSynInfo (tcInterfacePatSynMap interface)
     <*> traverse shareForeignImportInfo (tcInterfaceForeignImportMap interface)
-    <*> pure (tcInterfaceRequiredArgumentMap interface)
     <*> pure (tcInterfaceCompleteSets interface)
     <*> pure (tcInterfaceUniqueBound interface)
 

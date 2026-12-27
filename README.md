@@ -71,7 +71,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 To keep this setting, add the line to the startup file of your shell, for example `~/.zshrc` or `~/.bashrc`.
 
-A release after 1.3.0 can replace itself with the latest release. Run `aihc upgrade`.
+A release after 1.3.0 can install the latest release and keep the older versions. Run `aihc upgrade`.
 
 **Fedora**
 

@@ -1,0 +1,27 @@
+modules:
+  - |
+    module Test where
+
+    import Foreign.C.String (withCString)
+    import System.IO
+    import System.Posix.Internals (c_unlink)
+    import Prelude
+
+    main :: IO ()
+    main = do
+      (path, handle) <- openTempFile "/tmp" "aihc-lazy-read-closes.txt"
+      hPutStr handle "hello"
+      hClose handle
+      reader <- openFile path ReadMode
+      text <- hGetContents reader
+      before <- hIsClosed reader
+      after <- length text `seq` hIsClosed reader
+      _ <- withCString path c_unlink
+      print (before, after, text)
+stdout: |
+  (False,True,"hello")
+output: |
+  ()
+expression: main
+status: pass
+reason: a lazy hGetContents closes the handle when the text reaches the end of the input, thus the file descriptor does not stay open

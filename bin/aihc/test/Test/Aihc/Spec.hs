@@ -30,7 +30,7 @@ import Aihc.Cli.Sha256 qualified as SHA256
 import Aihc.Cli.Splice (withNativeSplices, withSandboxedSplices, withSplices)
 import Aihc.Cli.Test (TestSuiteResult (..), buildTests, buildTestsWith, renderTestSummary, runTestSuites)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
-import Aihc.Cli.Upgrade (packageManagerAdvice, releaseInSums, replaceExecutable)
+import Aihc.Cli.Upgrade (addVersion, packageManagerAdvice, releaseInSums, selectVersion)
 import Aihc.Fc qualified as Fc
 import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Json.Decode qualified as D
@@ -327,7 +327,7 @@ tests =
                      "upgrade"
                      [ testCase "reads the version and the digest of a target from SHA256SUMS" test_upgradeReleaseInSums,
                        testCase "finds the executables of a package manager" test_upgradePackageManagers,
-                       testCase "keeps the old executable if the new one is not correct" test_upgradeKeepsOldExecutable
+                       testCase "keeps each version and selects one with a link" test_upgradeVersions
                      ],
                    testGroup
                      "artifacts"
@@ -369,24 +369,35 @@ test_upgradePackageManagers = do
   forM_ ["/usr/local/bin/aihc", "/home/user/.local/bin/aihc"] $ \path ->
     assertEqual path Nothing (packageManagerAdvice path)
 
--- | The scripts stand for executables of aihc. Only a new executable that
--- prints the correct version replaces the old one.
-test_upgradeKeepsOldExecutable :: Assertion
-test_upgradeKeepsOldExecutable =
+-- | The scripts stand for executables of aihc. The test starts with the
+-- plain file of the install instructions.
+test_upgradeVersions :: Assertion
+test_upgradeVersions =
   withSystemTempDirectory "aihc-upgrade" $ \directory -> do
     let path = directory </> "aihc"
         script version = "#!/bin/sh\necho 'aihc " <> version <> "'\n"
+        add = addVersion directory 0o755 "2.0.0"
+        assertFiles files = assertEqual "the files of the directory" files . sort =<< listDirectory directory
+        assertRuns version = assertEqual "the selected version" ("aihc " <> version <> "\n") =<< readProcess path ["--version"] ""
+        assertFails action = try action >>= either (\err -> const (pure ()) (err :: IOException)) (const (assertFailure "the step did not fail"))
     BL.writeFile path (script "1.0.0")
     setPermissions path (setOwnerReadable True (setOwnerWritable True (setOwnerExecutable True emptyPermissions)))
     forM_ [script "1.1.0", "not an executable"] $ \bytes -> do
-      result <- try (replaceExecutable path "2.0.0" bytes)
-      case result of
-        Left (_ :: IOException) -> pure ()
-        Right () -> assertFailure "an incorrect executable replaced aihc"
-      assertEqual "the old executable" (script "1.0.0") =<< BL.readFile path
-      assertEqual "the files of the directory" ["aihc"] =<< listDirectory directory
-    replaceExecutable path "2.0.0" (script "2.0.0")
-    assertEqual "the new executable" "aihc 2.0.0\n" =<< readProcess path ["--version"] ""
+      assertFails (add bytes)
+      assertFiles ["aihc"]
+    add (script "2.0.0")
+    assertRuns "1.0.0"
+    selectVersion directory "2.0.0"
+    assertFiles ["aihc", "aihc-1.0.0", "aihc-2.0.0"]
+    assertRuns "2.0.0"
+    selectVersion directory "1.0.0"
+    assertFiles ["aihc", "aihc-1.0.0", "aihc-2.0.0"]
+    assertRuns "1.0.0"
+    -- A file that is not aihc stays.
+    removeFile path
+    BL.writeFile path "notes"
+    assertFails (selectVersion directory "2.0.0")
+    assertEqual "the other file" "notes" =<< BL.readFile path
 
 -- | The suffix the backend adds beside the object file it emits.
 nativeArtifactExtension :: NativeTarget -> FilePath
