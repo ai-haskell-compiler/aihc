@@ -167,8 +167,8 @@ optimizationPlan lto level =
     -- closure. The local split must see the new lambdas.
     lateEta = [Fc.PassEtaExpand | level == O2]
     -- The workers return a result such as a 'Maybe' as an unboxed sum at
-    -- @-O2@ only. At @-O1@, the self-compile of aihc allocated 1.1% more,
-    -- and the compiler that it made allocated only 1.4% less.
+    -- @-O2@ only. At @-O1@, the self-compile of aihc allocated 0.7% more,
+    -- and the compiler that it made allocated only 1.2% less.
     sumResults = case level of
       O2 -> Fc.SplitSumResults
       _ -> Fc.KeepSumResults

@@ -809,16 +809,18 @@ A top-level function can call another one in a tail. Thus the pass finds
 the constructed sum results of the whole program as a greatest fixpoint.
 
 The split is useful only where a case takes the result apart. At another
-call, the wrapper only builds the constructor that the function built.
-Thus the pass splits a function for a sum only when one of its results
-goes to a case. A tail call gives its result to the case of the caller,
-so the pass follows the tail calls.
+use, the wrapper only builds the constructor that the function built.
+Thus the pass splits a function for a sum only when every use is a call
+whose result goes to a case. A tail call gives its result to the case of
+the caller, so the pass follows the tail calls. A split of each function
+with one such call made MicroHs 4.5% larger, and its self-compile ran 2.0%
+more instructions.
 
 The first run does not split for a sum. Its workers would hide the
 constructors from the inliner. The late run and the local run do it, at
-`-O2` only. At `-O1`, the self-compile of `aihc` allocated 1.1% more with
-these splits. The compiler that it made allocated 1.4% less. Thus the
-gain only paid the cost.
+`-O2` only. At `-O1`, the self-compile of `aihc` allocated 0.7% more with
+these splits. The compiler that it made allocated 1.2% less, but its run
+time did not change.
 
 The search for join points reads names, and the tidy gives binders in
 different scopes the same name. Two binders with one name would hide a
@@ -827,8 +829,8 @@ its own name, if a body has two local functions with one name.
 
 On the `aihc-parser-stackage-v1` benchmark at `-O2`, `lexIdentifier`,
 `lexOperator` and `lexMinusOperator` return a `Maybe` of a pair for each
-token. With this split, the benchmark allocates 2,648.6 MB in place of
-2,691.4 MB (1.6% less). The code size stays the same.
+token. With this split, the benchmark allocates 2,651.1 MB in place of
+2,691.4 MB (1.5% less), and its code is 0.3% smaller.
 
 ### Limits
 

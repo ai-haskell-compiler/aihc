@@ -1,0 +1,94 @@
+---
+extensions:
+- MagicHash
+- UnboxedTuples
+modules:
+- |
+  module Test (use, give, both) where
+
+  import GHC.Types (Int (..))
+
+  data Option a = None | Some a
+
+  -- The pass needs the constructor of a tuple representation, which this
+  -- value brings into the program.
+  both :: Int -> (# Int, Int #)
+  both n = (# n, n #)
+
+  pick :: Int -> Int -> Option Int
+  pick n k = case n of
+    I# 0# -> None
+    _ -> Some k
+
+  use :: Int -> Int -> Int
+  use n k = case pick n k of
+    None -> n
+    Some r -> r
+
+  -- This call needs the constructor.
+  give :: Int -> Option Int
+  give n = pick n n
+passes:
+- worker-wrapper: local-sums
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    constructors [3.cTuple2#] 3.tTuple2# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2). tTYPE (cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c[] tRuntimeRep))));
+    3.sType :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    3.c: :: ∀(a : sType). a → t[] a → t[] a;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity;
+    unboxed-tuple 3.cTuple2# :: ∀(r1 : tRuntimeRep) (r2 : tRuntimeRep) (a1 : tTYPE r1) (a2 : tTYPE r2). FUN @r1 @sLiftedRep a1 (FUN @r2 @(cTupleRep (c: tRuntimeRep r1 (c: tRuntimeRep r2 (c[] tRuntimeRep)))) a2 (tTuple2# r1 r2 a1 a2));
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  type 1.tOption (a : sType) :: sType {
+    1.cNone :: ∀(a : sType). tOption a;
+    1.cSome :: ∀(a : sType). a → tOption a
+  }
+
+  pub val 1.vboth :: FUN @sLiftedRep @(cTupleRep (c: tRuntimeRep sLiftedRep (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) tInt (tTuple2# sLiftedRep sLiftedRep tInt tInt)
+    = λ(x : tInt).
+      cTuple2# @sLiftedRep @sLiftedRep @tInt @tInt x x
+
+  val 1.vpick :: tInt → tInt → tOption tInt
+    = λ(x : tInt) (y : tInt).
+      let! cI# (_pat : tInt#) = x;
+      case _pat of {
+        0#cIntRep →
+          cNone @tInt;
+        _ →
+          cSome @tInt y
+      }
+
+  pub val 1.vuse :: tInt → tInt → tInt
+    = λ(x : tInt) (y : tInt).
+      case vpick x y of {
+        cNone →
+          x;
+        cSome (r : tInt) →
+          r
+      }
+
+  pub val 1.vgive :: tInt → tOption tInt
+    = λ(x : tInt).
+      vpick x x
+status: pass
+reason: A function returns its constructor as it is when one of its callers needs the constructor.

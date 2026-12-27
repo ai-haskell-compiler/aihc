@@ -275,12 +275,13 @@ workerWrapperProgram primPackage home scope sumResults whole program =
          in go (reverse (Map.keys shapes)) (sum (map width (Map.keys shapes))) positions
       takesIn current function position = Set.member position (MonoidMap.get function current)
       takers = settle initial
-      takesApart = Boxity (scope /= SplitAllFunctions) (takesIn takers) Set.empty Nothing matched sums
+      takesApart = Boxity (scope /= SplitAllFunctions) (takesIn takers) Set.empty Nothing Set.empty sums
       -- The first run does not see the final calls, and its workers would
       -- hide the constructors from the inliner.
       matched
         | splitsSums = matchedFunctions [(valName declaration, valBody declaration) | DeclVal declaration <- decls]
-        | otherwise = Set.empty
+        | otherwise = Map.empty
+      matchedIn name = Map.findWithDefault Set.empty name matched
       -- The constructed sum results of the top-level functions that this
       -- run splits.
       sums =
@@ -288,7 +289,7 @@ workerWrapperProgram primPackage home scope sumResults whole program =
           ( Map.fromList
               [ (valName declaration, candidate)
               | DeclVal declaration <- decls,
-                Set.member (valName declaration) matched,
+                Set.member (valName declaration) (matchedIn (valName declaration)),
                 not (importedPublic declaration),
                 Set.notMember (valName declaration) excluded,
                 Set.notMember (workerNameOf declaration) taken,
@@ -303,7 +304,7 @@ workerWrapperProgram primPackage home scope sumResults whole program =
       -- each other, such as the record of a traversal. The worker of
       -- such a member takes a product apart only where its body does not
       -- need it whole, so that it does not build the value again.
-      boxityOf name = if Map.member name groups then takesApart {boxityAll = True} else takesApart
+      boxityOf name = takesApart {boxityAll = boxityAll takesApart || Map.member name groups, boxityMatched = matchedIn name}
       -- Each declaration gets its own walk, with its own supply from the
       -- same start. A local name only has to be unique in its own
       -- declaration, and the tidy at the end gives the local names their
@@ -313,11 +314,12 @@ workerWrapperProgram primPackage home scope sumResults whole program =
       -- The local functions of a top-level body. The local run does not
       -- split the join points of the body for their results: the body
       -- returns such a result as it is.
-      splitBody body =
-        let (_, _, inner) = splitLambdas body
+      splitBody name body =
+        let current = takesApart {boxityMatched = matchedIn name}
+            (_, _, inner) = splitLambdas body
             boxity
-              | scope == SplitLocalFunctions = takesApart {boxityWholeLets = Just (tailJoins inner)}
-              | otherwise = takesApart
+              | scope == SplitLocalFunctions = current {boxityWholeLets = Just (tailJoins inner)}
+              | otherwise = current
          in splitLocals boxity types signatures body
       -- A declaration that the pass does not split stays the same object.
       step (decl, renamed) =
@@ -332,10 +334,10 @@ workerWrapperProgram primPackage home scope sumResults whole program =
           DeclVal original
             | scope == SplitLocalFunctions,
               Just ((supply', counts), [DeclVal wrapper, DeclVal worker]) <- splitTopLevel supply0 original ->
-                let ((body, local), supply'') = runState (splitBody (valBody worker)) supply'
+                let ((body, local), supply'') = runState (splitBody (valName original) (valBody worker)) supply'
                  in (addReports local counts, Just (valName wrapper, (valName worker, valBody wrapper)), [DeclVal wrapper, DeclVal worker {valBody = body}], supply'')
           DeclVal original ->
-            let ((body, local), supply') = runState (splitBody (valBody original)) supply0
+            let ((body, local), supply') = runState (splitBody (valName original) (valBody original)) supply0
                 declaration = original {valBody = body}
              in case splitTopLevel supply' declaration of
                   Just ((supply'', counts), decls'@[DeclVal wrapper, DeclVal worker]) ->
@@ -556,68 +558,110 @@ data Boxity = Boxity
     -- would only build the product again. A product with a strict field
     -- in an unboxed tuple would then be a thunk that evaluates the field.
     boxityWholeLets :: Maybe (Set Name),
-    -- | The functions whose result a case takes apart. Only such a
-    -- function splits for a constructed sum result. A wrapper at another
-    -- call only builds the constructor that the function built. See
-    -- 'matchedFunctions'.
+    -- | The functions of which every use takes the result apart with a
+    -- case. Only such a function splits for a constructed sum result. A
+    -- wrapper at another use only builds the constructor that the
+    -- function built. See 'matchedFunctions'.
     boxityMatched :: Set Name,
     -- | The functions in scope with a constructed sum result that split,
     -- or did split. A tail call of such a function is a constructed tail.
     boxitySums :: Map Name SumResult
   }
 
--- | The functions with a call whose result a case takes apart. The tails
--- of a scrutinee count too: the case of a case puts the case there. A
--- tail call in such a function gives its result to the same case, so the
--- function that it calls counts too.
-matchedFunctions :: [(Name, Expr)] -> Set Name
-matchedFunctions values = close Set.empty (concatMap fst walks)
+-- | The functions of which every use is a call whose result a case takes
+-- apart. The result has the local functions of each value, and the value
+-- itself, by the name of the value. The names of two local functions of
+-- different values can be equal.
+--
+-- The tails of a scrutinee count too: the case of a case puts the case
+-- there. A function gives the result of a tail call to its own callers.
+-- Thus such a use counts when the function that has the tail is one of
+-- the functions. The result is a greatest fixpoint: a round takes away
+-- the functions with another use.
+matchedFunctions :: [(Name, Expr)] -> Map Name (Set Name)
+matchedFunctions values = Map.fromListWith (<>) [(fromMaybe name owner, Set.singleton name) | (owner, name) <- Set.toList (settle candidates)]
   where
-    walks = parallelMap id [calls name body | (name, body) <- values]
-    tailCalls = Map.fromListWith (<>) (concatMap snd walks)
-    close done pending =
-      case pending of
-        [] -> done
-        name : rest
-          | Set.member name done -> close done rest
-          | otherwise -> close (Set.insert name done) (Map.findWithDefault [] name tailCalls <> rest)
-    calls name body = foldBinding name body ([], [])
-    foldBinding name body found =
+    -- The counts of the uses of each function. A walk of a body counts
+    -- each use one time as 'AnyUse', and counts it again when its result
+    -- goes to a case or is the result of another function.
+    counts = Map.unionsWith (Map.unionWith (+)) (parallelMap id [walk name body | (name, body) <- values])
+    walk owner body = Map.fromListWith (Map.unionWith (+)) [(function, Map.singleton use (1 :: Int)) | (function, use) <- bindingUses owner owner body []]
+    candidates = Map.keysSet (Map.filter (any (/= AnyUse) . Map.keys) counts)
+    settle current
+      | next == current = current
+      | otherwise = settle next
+      where
+        next = Set.filter (maybe False balanced . (`Map.lookup` counts)) current
+        balanced uses = Map.lookup AnyUse uses == Just (sum [count | (use, count) <- Map.toList uses, matching use])
+        matching use =
+          case use of
+            AnyUse -> False
+            MatchedUse -> True
+            TailUse caller -> Set.member caller current
+
+-- | A function: the value that has it, for a local function, and its name.
+type FunctionKey = (Maybe Name, Name)
+
+-- | A use of a function. See 'matchedFunctions'.
+data FunctionUse
+  = -- | Each use.
+    AnyUse
+  | -- | A call whose result goes to a case.
+    MatchedUse
+  | -- | A call in a tail of the given function.
+    TailUse !FunctionKey
+  deriving (Eq, Ord)
+
+instance NFData FunctionUse where
+  rnf use =
+    case use of
+      AnyUse -> ()
+      MatchedUse -> ()
+      TailUse caller -> rnf caller
+
+-- | The uses of functions in the right-hand side of a binder of a value,
+-- in front of the given uses.
+bindingUses :: Name -> Name -> Expr -> [(FunctionKey, FunctionUse)] -> [(FunctionKey, FunctionUse)]
+bindingUses owner = binding
+  where
+    key name = case nameOrigin name of
+      OriginLocal {} -> (Just owner, name)
+      _ -> (Nothing, name)
+    binding name body rest =
       case splitLambdas body of
-        (_, _ : _, _) -> let (matched, edges) = go body found in (matched, (name, heads body) : edges)
-        _ -> go body found
-    go expr found =
+        (_, _ : _, _) -> [(key callee, TailUse (key name)) | callee <- heads body] <> go body rest
+        _ -> go body rest
+    go expr rest =
       case expr of
-        ExVar {} -> found
-        ExLit {} -> found
-        ExCoercion {} -> found
-        ExApp function argument -> go function (go argument found)
-        ExTyApp function _ -> go function found
-        ExLam _ body -> go body found
-        ExTyLam _ body -> go body found
-        ExLet (Bind binder rhs) body -> foldBinding (binderName binder) rhs (go body found)
-        ExRec binds body -> foldr (\(Bind binder rhs) -> foldBinding (binderName binder) rhs) (go body found) binds
+        ExVar name
+          | nameSort name == SortDataConstructor -> rest
+          | otherwise -> (key name, AnyUse) : rest
+        ExLit {} -> rest
+        ExCoercion {} -> rest
+        ExApp function argument -> go function (go argument rest)
+        ExTyApp function _ -> go function rest
+        ExLam _ body -> go body rest
+        ExTyLam _ body -> go body rest
+        ExLet (Bind binder rhs) body -> binding (binderName binder) rhs (go body rest)
+        ExRec binds body -> foldr (\(Bind binder rhs) -> binding (binderName binder) rhs) (go body rest) binds
         ExCase scrutinee _ alternatives ->
-          let (matched, edges) = go scrutinee (foldr (go . altRhs) found alternatives)
-           in (if any (isMatch . altCon) alternatives then heads scrutinee <> matched else matched, edges)
-        ExAbsurd scrutinee _ -> go scrutinee found
-        ExCast body _ -> go body found
-        ExForeignCall _ _ arguments -> foldr go found arguments
+          [(key callee, MatchedUse) | any (isMatch . altCon) alternatives, callee <- heads scrutinee]
+            <> go scrutinee (foldr (go . altRhs) rest alternatives)
+        ExAbsurd scrutinee _ -> go scrutinee rest
+        ExCast body _ -> go body rest
+        ExForeignCall _ _ arguments -> foldr go rest arguments
     isMatch con =
       case con of
         AltData _ -> True
         _ -> False
-    -- The functions that the tails call. A local function can be a join
-    -- point, so its tails count too.
+    -- The functions that the tails call.
     heads expr =
       case expr of
         ExLam _ body -> heads body
         ExTyLam _ body -> heads body
         ExCast body@(ExLam {}) _ -> heads body
         ExCase _ _ alternatives -> concatMap (heads . altRhs) (NE.toList alternatives)
-        ExLet (Bind _ rhs) body
-          | (_ : _, _) <- valueLambdas rhs -> heads rhs <> heads body
-          | otherwise -> heads body
+        ExLet _ body -> heads body
         ExRec _ body -> heads body
         _ -> case castedSpine expr of
           (ExVar name, _ : _) | nameSort name /= SortDataConstructor -> [name]
