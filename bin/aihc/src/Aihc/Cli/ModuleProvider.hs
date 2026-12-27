@@ -34,8 +34,6 @@ module Aihc.Cli.ModuleProvider
     providerTypedDigests,
     providerInstanceFacts,
     interfaceInstanceProviders,
-    providerInterfaceParts,
-    providerInterfaceFacts,
     providerReadInterface,
     moduleNameDirectory,
     readTypeArtifactFile,
@@ -45,7 +43,6 @@ module Aihc.Cli.ModuleProvider
 where
 
 import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), TypeDigests (..), VisibleFacts, packageDigestsPath, readStamp, visibleFact)
-import Aihc.Cli.InterfaceReach (InterfaceFacts, InterfacePartIndex)
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
@@ -237,15 +234,7 @@ data ModuleProvider = ModuleProvider
     -- | Decode an optimizer interface with the given action one time for
     -- each path. The caller reads only a file that exists, so the cache
     -- never holds an interface that a running unit has not written yet.
-    providerReadInterface :: FilePath -> IO Fc.Program -> IO Fc.Program,
-    -- | Read the digests of the parts of an optimizer interface with the
-    -- given action one time for each path. The rule for a file that a
-    -- running unit writes is that of 'providerReadInterface'.
-    providerInterfaceParts :: FilePath -> IO (Maybe InterfacePartIndex) -> IO (Maybe InterfacePartIndex),
-    -- | The digests of the facts of an optimizer interface without a file of
-    -- digests, from the given action, one time for each path. The rule for a
-    -- file that a running unit writes is that of 'providerReadInterface'.
-    providerInterfaceFacts :: FilePath -> IO InterfaceFacts -> IO InterfaceFacts
+    providerReadInterface :: FilePath -> IO Fc.Program -> IO Fc.Program
   }
 
 -- | The modules that declare an instance, a family instance or a
@@ -318,16 +307,12 @@ data ProviderCache = ProviderCache
     -- | The key is the path of an optimizer interface. Each unit reads the
     -- interfaces of the modules it imports, and many units import one
     -- module, so the cache decodes each interface one time.
-    cacheInterfaces :: FilePath -> IO Fc.Program -> IO Fc.Program,
-    -- | The key is the path of the digests of an optimizer interface.
-    cacheInterfaceParts :: FilePath -> IO (Maybe InterfacePartIndex) -> IO (Maybe InterfacePartIndex),
-    -- | The key is the path of an optimizer interface.
-    cacheInterfaceFacts :: FilePath -> IO InterfaceFacts -> IO InterfaceFacts
+    cacheInterfaces :: FilePath -> IO Fc.Program -> IO Fc.Program
   }
 
 -- | An empty cache for the providers of one graph.
 newProviderCache :: IO ProviderCache
-newProviderCache = ProviderCache <$> newPathMemo <*> newMemo <*> newMemo <*> newPathMemo <*> newPathMemo <*> newPathMemo <*> newPathMemo
+newProviderCache = ProviderCache <$> newPathMemo <*> newMemo <*> newMemo <*> newPathMemo <*> newPathMemo
 
 -- | A memo table with a path as its key. The paths of a store have a long
 -- common prefix, and a comparison of two keys reads all of it. Thus the
@@ -341,7 +326,7 @@ newPathMemo = (. T.pack) <$> newMemo
 -- table: the key of an interface is its path, and a later graph can write
 -- a different interface of the package that it builds at the same path.
 providerCacheForGraph :: ProviderCache -> IO ProviderCache
-providerCacheForGraph cache = (\interfaces parts facts -> cache {cacheInterfaces = interfaces, cacheInterfaceParts = parts, cacheInterfaceFacts = facts}) <$> newPathMemo <*> newPathMemo <*> newPathMemo
+providerCacheForGraph cache = (\interfaces -> cache {cacheInterfaces = interfaces}) <$> newPathMemo
 
 -- | A provider over the dependencies of a package, each with the modules
 -- it exposes and where its facts come from, and the locator for every
@@ -498,9 +483,7 @@ newModuleProvider indexOf cache locator dependencies = do
         providerRoots = Map.mapMaybe sourceRoot packages,
         providerReexports = reexports,
         providerInstanceFacts = instanceFacts,
-        providerReadInterface = cacheInterfaces cache,
-        providerInterfaceParts = cacheInterfaceParts cache,
-        providerInterfaceFacts = cacheInterfaceFacts cache
+        providerReadInterface = cacheInterfaces cache
       }
 
 readTypeArtifactFile :: FilePath -> IO TypeArtifact

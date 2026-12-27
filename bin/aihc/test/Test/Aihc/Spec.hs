@@ -90,7 +90,7 @@ import System.Directory
   )
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.Exit (ExitCode (..))
-import System.FilePath (isRelative, joinPath, splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
+import System.FilePath (isRelative, joinPath, splitDirectories, takeDirectory, takeExtension, (</>))
 import System.IO (hClose, openTempFile)
 import System.IO qualified as SystemIO
 import System.IO.Error (ioeGetErrorString)
@@ -5906,17 +5906,10 @@ test_installInterfaceFacts getStore =
 -- The interface of @GHC.Prim.Integer@ also has the strict parameter of
 -- @integerToInt#@. The interface of A has only its type, so the two
 -- interfaces have different facts of the name.
---
--- The seed store has @aihc-prim@ from an install of a local package, so the
--- package has files with the digests of its interfaces. A package that a
--- build adds to the store has no such files. Thus the test removes them.
 test_installStoreInterfaceFacts :: IO SeedStore -> Assertion
 test_installStoreInterfaceFacts getStore =
   withSandbox getStore "aihc-install-store-interface-facts" $ \sandbox -> do
     storeRoot <- sandboxStore sandbox "store"
-    digests <- filter ((== "interface.digests.cbor") . takeFileName) <$> filesBelow storeRoot
-    assertBool "the seed store has digests of the interfaces" (not (null digests))
-    mapM_ removeFile digests
     target <- hostBackendTarget
     let sourceRoot = sandboxRoot sandbox </> "source"
         options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O1 False False False False False Nothing target Nothing defaultPlanOptions

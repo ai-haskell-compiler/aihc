@@ -10,7 +10,6 @@ module Aihc.Cli.Install.Tools
     compileSpliceForeignFiles,
     packageUnitIdentity,
     moduleOutputPaths,
-    interfaceDigestsPath,
     withFinalNewline,
     CapiStubOutput (..),
     capiStubOptions,
@@ -365,7 +364,6 @@ moduleOutputPaths storePath target name =
     { outputFcPath = directory </> Fc.programFileName,
       outputRemarksPath = directory </> Fc.remarkFileName,
       outputInterfacePath = directory </> Fc.interfaceFileName,
-      outputInterfaceDigestsPath = interfaceDigestsPath (directory </> Fc.interfaceFileName),
       outputGrinPath = directory </> "plain.grin",
       outputCpsGrinPath = directory </> "cps.grin",
       outputGcGrinPath = directory </> "gc.grin",
@@ -381,11 +379,6 @@ moduleOutputPaths storePath target name =
     directory = storePath </> moduleNameDirectory name
     objectPath = directory </> T.unpack name <> ".o"
     capiPath = directory </> T.unpack name <> ".capi"
-
--- | The file with the digests of the parts of an interface, next to the
--- interface.
-interfaceDigestsPath :: FilePath -> FilePath
-interfaceDigestsPath interface = takeDirectory interface </> "interface.digests.cbor"
 
 withFinalNewline :: String -> String
 withFinalNewline rendered
