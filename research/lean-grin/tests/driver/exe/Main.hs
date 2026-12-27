@@ -32,7 +32,7 @@ main = do
   case arguments of
     output : directories@(_ : _) -> do
       programs <- concat <$> mapM readFixtures directories
-      mapM_ (createDirectoryIfMissing True . (output </>)) ["Compare", "Whole"]
+      createDirectoryIfMissing True (output </> "Whole")
       writeCases output "Fixtures" True (zip [0 ..] programs) $ \(_, program) ->
         map grinFunctionBody (grinFunctions program)
       writeCases output "Random" False (zip [0 ..] [(name, program) | (name, program) <- programs, name `elem` randomPrograms]) $ \(_, program) ->
@@ -60,22 +60,20 @@ readFixture path = do
     Left problem -> die (path <> ": " <> renderParseError problem)
     Right program -> pure program
 
--- | One file of cases for each translation. When @withFunctions@ is true, the file also has the
+-- | A file of cases. When @withFunctions@ is true, the file also has the
 -- functions of each program, with their unfoldings.
 writeCases :: FilePath -> String -> Bool -> [(Int, (String, GrinProgram))] -> ((String, GrinProgram) -> [GrinExpr]) -> IO ()
 writeCases output name withFunctions programs expressions = do
-  let write directory = writeFile (output </> directory </> name <.> "lean") (unlines (header directory <> concatMap section programs <> summary <> ["", "end " <> directory <> "." <> name]))
-  write "Compare"
-  write "Whole"
+  writeFile (output </> "Whole" </> name <.> "lean") (unlines (header <> concatMap section programs <> summary <> ["", "end Whole." <> name]))
   where
-    header directory =
-      [ "import " <> directory <> ".Check",
+    header =
+      [ "import Whole.Check",
         "",
         "/-! `aihc-lean-compare` wrote this file. Do not edit it. -/",
         "",
-        "namespace " <> directory <> "." <> name,
+        "namespace Whole." <> name,
         "",
-        if directory == "Whole" then "open Fc.Aihc.Grin.Syntax Fc.Aihc.Grin.Simplify" else "open Aihc.Grin.Syntax Aihc.Grin.Simplify"
+        "open Fc.Aihc.Grin.Syntax Fc.Aihc.Grin.Simplify"
       ]
     section (index, program) =
       let env = programEnv (snd program)
