@@ -264,6 +264,7 @@ tests =
                            [ testCase "compiles the merged program of each executable once" (test_lto ltoStore),
                              testCase "reads an Integer from memory after the writes before it" (test_ltoIntegerFromAddress ltoStore),
                              testCase "clears the words behind a value that replaces a larger thunk" (test_ltoReplacedThunkWords ltoStore),
+                             testCase "applies an unknown partial constructor to more than one argument" (test_ltoPartialConstructorApplication ltoStore),
                              testCase "removes the assertions that the level and the options ignore" (test_ltoIgnoreAsserts ltoStore)
                            ],
                        -- The llvm target links a --lto build through LLVM's own
@@ -2231,6 +2232,27 @@ test_ltoReplacedThunkWords getStore =
     (status, stdout, stderr) <- readProcessWithExitCode program ["+RTS", "-N2", "-RTS"] ""
     assertEqual "exit status" ExitSuccess status
     assertEqual "stdout" "1500000\n1125000750000\n176376300000\n" stdout
+    assertEqual "stderr" "" stderr
+
+-- | At @-O2@, the program has its own copy of the helper that applies a
+-- partial constructor to two arguments. The copy of the runtime unit does
+-- not know the tag words of the program, and the program crashed with it.
+test_ltoPartialConstructorApplication :: IO SeedStore -> Assertion
+test_ltoPartialConstructorApplication getStore =
+  withBuildModuleSandbox getStore "aihc-lto-partial-constructor" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/partial-constructor-application"
+    let program = sandboxRoot sandbox </> "program"
+        ltoOptions =
+          options
+            { buildInput = fixtureRoot </> "Main.hs",
+              buildSourceDirectories = [fixtureRoot],
+              buildOptimization = O2,
+              buildOutput = Just program
+            }
+    void (build ltoOptions)
+    (status, stdout, stderr) <- readProcessWithExitCode program [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "[(0,1,2),(2,0,1)]\n" stdout
     assertEqual "stderr" "" stderr
 
 -- | At @-O2@, a module ignores its assertions, as GHC does with

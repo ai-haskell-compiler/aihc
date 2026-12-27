@@ -840,6 +840,8 @@ data UnitState = UnitState
     unitCostCentres :: !(Map FunctionName Symbol),
     -- | See 'lowerInfoTableMap'.
     unitInfoTableMap :: !Bool,
+    -- | Whether the program has an enumeration of its thunks and closures.
+    unitEnumerated :: !Bool,
     -- | Each info table of the unit so far with its source, latest first.
     -- See 'lowerInfoSources'.
     unitInfoSources :: ![(Symbol, InfoSource)],
@@ -971,6 +973,7 @@ initialLowerState options env gcProgram =
             unitSimplify = lowerSimplify options,
             unitCostCentres = Map.empty,
             unitInfoTableMap = lowerInfoTableMap options,
+            unitEnumerated = isJust (envEnumeration env),
             unitInfoSources = [],
             unitProfileSites = Map.empty,
             unitTickyFunctions = Map.empty,
@@ -1589,7 +1592,8 @@ referenceConstructorInfo name stage = do
 requireHelper :: Helper -> LowerM Symbol
 requireHelper helper = do
   let symbol = helperSymbol helper
-  case sharedHelperSignature helper of
+  enumerated <- getsUnit unitEnumerated
+  case if enumerated && not (sharedWithEnumeration helper) then Nothing else sharedHelperSignature helper of
     Just signature ->
       modifyUnit $ \unit ->
         unit
@@ -1659,6 +1663,15 @@ sharedHelperSignature helper =
     shaped
       | helper `Set.member` runtimeShapeHelpers = Just (helperSignature helper)
       | otherwise = Nothing
+
+-- | Whether a program with an enumeration uses the copy of the runtime unit.
+-- An application there enters a closure through the functions of the program,
+-- and the runtime unit has no enumeration. Thus the program has its own copy
+-- of the applications in 'runtimeApplyGroups'.
+sharedWithEnumeration :: Helper -> Bool
+sharedWithEnumeration helper = case helper of
+  HelperApply _ -> helper `Set.notMember` runtimeShapeHelpers
+  _ -> True
 
 -- | The helpers that push a frame or replay a function with a usual number
 -- of words, and the frequent applications. The runtime unit has the only copy
@@ -7896,7 +7909,10 @@ generateHelper env helper =
   where
     symbol = helperSymbol helper
     -- The runtime unit exports the shapes that it has for all modules.
-    linkage = if helper `Set.member` runtimeShapeHelpers then Export else Internal
+    linkage
+      | isJust (envEnumeration env) && not (sharedWithEnumeration helper) = Internal
+      | helper `Set.member` runtimeShapeHelpers = Export
+      | otherwise = Internal
     loadHeader region object = typedOperand <$> loadObjectInfo region object
     loadHeapHeader object = do
       word <- loadSlot HeapRegion "header_word" I64 object 0
