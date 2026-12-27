@@ -1,0 +1,36 @@
+extensions: [ConstraintKinds, DataKinds, FlexibleContexts, FlexibleInstances, GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies, UndecidableInstances]
+modules:
+  - |
+    {-# LANGUAGE ConstraintKinds, DataKinds, FlexibleContexts, FlexibleInstances, GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies, UndecidableInstances #-}
+    module Lib where
+    import GHC.Types (Constraint, Type)
+    data P (a :: k) = P
+    class R (a :: k) where
+      r :: P a -> Int
+    instance {-# OVERLAPPABLE #-} R (a :: k) where
+      r _ = 100
+    instance R (a :: Type) where
+      r _ = 1
+    instance R (a :: Bool) where
+      r _ = 2
+    type G :: Type -> Type
+    type family G x
+    type H :: Type -> Type
+    type family H x
+    data E a where
+      E :: (G a ~ Int, H (G a) ~ Type) => E a
+    f :: forall a (b :: H Int). E a -> P b -> Int
+    f E p = r p
+  - |
+    {-# LANGUAGE ConstraintKinds, DataKinds, FlexibleContexts, FlexibleInstances, GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies, UndecidableInstances #-}
+    module Test where
+    import GHC.Types (Type)
+    import Lib
+    type instance G Bool = Int
+    type instance H Int = Type
+    result :: Int
+    result = f (E :: E Bool) (P :: P Char)
+expression: result
+output: "I# 1"
+status: pass
+reason: The left side of a given contains the left side of another given. The kind H Int of b is equal to Type through both.

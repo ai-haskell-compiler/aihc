@@ -320,6 +320,9 @@ arityType env expr =
       | "$ax$Dict$" `T.isPrefixOf` nameText axiom -> topArityType
     -- A coercion has no run-time content, so it hides no lambda.
     ExCast body _ -> arityType env body
+    -- A package is its payload at run time. The type of the binder that
+    -- holds the package trims the result.
+    ExPack _ _ body -> arityType env body
     ExTyApp function _ -> arityType env function
     ExApp function argument -> arityApp (arityType env function) (exprCost env argument)
     ExLam binder body -> arityLam env binder (arityType (shadow env (binderName binder)) body)
@@ -328,6 +331,10 @@ arityType env expr =
       floatIn
         (exprCost env (bindRhs bind))
         (arityType (extendSig env (binderName (bindBinder bind)) (arityType env (bindRhs bind))) body)
+    ExUnpack typeBinder binder package body ->
+      floatIn
+        (exprCost env package)
+        (arityType (extendSig (extendType env typeBinder) (binderName binder) (arityType env package)) body)
     -- A local group has the arities that 'recursiveArities' finds, as
     -- 'expandLocals' gives it. The manifest arities are too low when a
     -- member calls an enclosing group, as a nested loop does:
@@ -392,6 +399,7 @@ isCheap env expr =
     ExLam {} -> True
     ExTyLam _ body -> isCheap env body
     ExCast body _ -> isCheap env body
+    ExPack _ _ body -> isCheap env body
     ExTyApp body _ -> isCheap env body
     ExApp {} ->
       case collectSpine expr of
@@ -410,6 +418,9 @@ isCheap env expr =
     ExLet bind body ->
       isCheap env (bindRhs bind)
         && isCheap (extendSig env (binderName (bindBinder bind)) (arityType env (bindRhs bind))) body
+    ExUnpack typeBinder binder package body ->
+      isCheap env package
+        && isCheap (extendSig (extendType env typeBinder) (binderName binder) (arityType env package)) body
     ExRec binds body ->
       let inner = recSigs env binds
        in all (isCheap inner . bindRhs) binds && isCheap inner body
@@ -764,10 +775,12 @@ withinNodes limit expr = go limit [expr] >= 0
         ExLam _ inner -> [inner]
         ExTyLam _ inner -> [inner]
         ExLet bind inner -> [bindRhs bind, inner]
+        ExUnpack _ _ package inner -> [package, inner]
         ExRec binds inner -> inner : map bindRhs binds
         ExCase scrutinee _ alternatives -> scrutinee : map altRhs (NE.toList alternatives)
         ExAbsurd scrutinee _ -> [scrutinee]
         ExCast inner _ -> [inner]
+        ExPack _ _ inner -> [inner]
         ExForeignCall _ _ arguments -> arguments
         _ -> []
 
@@ -796,10 +809,12 @@ renameValues names
         ExLam binder inner -> ExLam binder (go inner)
         ExTyLam binder inner -> ExTyLam binder (go inner)
         ExLet bind inner -> ExLet bind {bindRhs = go (bindRhs bind)} (go inner)
+        ExUnpack typeBinder binder package inner -> ExUnpack typeBinder binder (go package) (go inner)
         ExRec binds inner -> ExRec [bind {bindRhs = go (bindRhs bind)} | bind <- binds] (go inner)
         ExCase scrutinee binder alternatives -> ExCase (go scrutinee) binder (fmap (\alternative -> alternative {altRhs = go (altRhs alternative)}) alternatives)
         ExAbsurd scrutinee ty -> ExAbsurd (go scrutinee) ty
         ExCast inner coercion -> ExCast (go inner) coercion
+        ExPack package witness inner -> ExPack package witness (go inner)
         ExForeignCall call tys arguments -> ExForeignCall call tys (map go arguments)
 
 -- | The local functions in the body of a top-level value whose types show
@@ -810,6 +825,7 @@ localCandidates env owner = go
     go expr =
       case expr of
         ExLet bind inner -> here bind <> go (bindRhs bind) <> go inner
+        ExUnpack _ _ package inner -> go package <> go inner
         ExRec binds inner -> foldMap here binds <> foldMap (go . bindRhs) binds <> go inner
         ExApp function argument -> go function <> go argument
         ExTyApp function _ -> go function
@@ -817,6 +833,7 @@ localCandidates env owner = go
         ExTyLam _ inner -> go inner
         ExCase scrutinee _ alternatives -> go scrutinee <> foldMap (go . altRhs) alternatives
         ExCast inner _ -> go inner
+        ExPack _ _ inner -> go inner
         ExAbsurd scrutinee _ -> go scrutinee
         ExForeignCall _ _ arguments -> foldMap go arguments
         _ -> []
@@ -932,6 +949,7 @@ occurrenceViolations env arities candidates rejected self parameter body =
                         (walk aliases Applied rhs (askAll asked acc), aliases)
                     | otherwise -> (walk aliases Inner rhs acc, aliases)
              in walk aliases' position inner acc'
+          ExUnpack _ _ package inner -> walk aliases position inner (walk aliases Inner package acc)
           ExRec binds inner ->
             let members = [bind | bind <- binds, isLocalCandidate env bind, accepted (localKey bind)]
                 aliases' = List.foldl' (\current bind -> Map.insert (binderName (bindBinder bind)) (localKey bind, manifestArity env (bindRhs bind)) current) aliases members
@@ -948,6 +966,9 @@ occurrenceViolations env arities candidates rejected self parameter body =
                 walk aliases position rhs (walk aliases Applied scrutinee (askAll asked acc))
           ExCase scrutinee _ alternatives -> walkAll aliases position (map altRhs (NE.toList alternatives)) (walk aliases Inner scrutinee acc)
           ExCast inner _ -> walk aliases position inner acc
+          -- The code that opens a package can apply the payload more than
+          -- once. Thus, the payload is not in the tail.
+          ExPack _ _ inner -> walk aliases Inner inner acc
           ExTyLam _ inner -> walk aliases position inner acc
           -- A result lambda of a value of the set is entered at most once,
           -- and its body is in the tail of the value too.
@@ -981,10 +1002,12 @@ occurrenceViolations env arities candidates rejected self parameter body =
             ExLam _ inner -> go inner
             ExTyLam _ inner -> go inner
             ExLet {} -> True
+            ExUnpack {} -> True
             ExRec {} -> True
             ExCase scrutinee _ alternatives -> go scrutinee || any (go . altRhs) alternatives
             ExAbsurd scrutinee _ -> go scrutinee
             ExCast inner _ -> go inner
+            ExPack _ _ inner -> go inner
             ExForeignCall _ _ arguments -> any go arguments
     -- A local function of the set: its body is in the tail of the
     -- function, and each use of its binder is a use of the function.
@@ -1074,6 +1097,8 @@ occurrenceViolations env arities candidates rejected self parameter body =
                         let Occ count applied asked' = occurrences deep targets Applied rhs acc
                          in occurrences deep visible position inner (Occ count applied (Set.union asked asked'))
                     | otherwise -> occurrences deep visible position inner (occurrences deep targets Inner rhs acc)
+          ExUnpack _ binder package inner ->
+            occurrences deep (Map.delete (binderName binder) targets) position inner (occurrences deep targets Inner package acc)
           ExRec binds inner ->
             let visible = List.foldl' (flip (Map.delete . binderName . bindBinder)) targets binds
                 Occ count applied asked = occurrencesAll deep visible (map bindRhs binds) (Occ Zero True askedIn)
@@ -1091,6 +1116,7 @@ occurrenceViolations env arities candidates rejected self parameter body =
                 Occ count1 applied1 asked1 = List.foldl' branch (Occ Zero True asked0) (NE.toList alternatives)
              in Occ (addCount count0 count1) (applied0 && applied1) asked1
           ExCast inner _ -> occurrences deep targets position inner acc
+          ExPack _ _ inner -> occurrences deep targets Inner inner acc
           ExTyLam _ inner -> occurrences deep targets position inner acc
           ExLam lambda inner ->
             let Occ count applied asked = occurrences deep (Map.delete (binderName lambda) targets) Inner inner (Occ Zero True askedIn)
@@ -1174,6 +1200,7 @@ occurrenceViolations env arities candidates rejected self parameter body =
         (function, arguments) | not (null arguments) || isVar function -> absent (function : rights arguments)
         _ -> case expr of
           ExLet bind inner -> absent [bindRhs bind] >> tailCalls binder lambdas inner
+          ExUnpack _ _ package inner -> absent [package] >> tailCalls binder lambdas inner
           ExRec binds inner -> absent (map bindRhs binds) >> tailCalls binder lambdas inner
           ExCase scrutinee _ alternatives -> absent [scrutinee] >> (and <$> traverse (tailCalls binder lambdas . altRhs) (NE.toList alternatives))
           ExCast inner _ -> tailCalls binder lambdas inner
@@ -1256,6 +1283,10 @@ joinVerdicts expr0 = snd (tailUses expr0 Map.empty)
             let (rhsUses, table1) = otherUses [bindRhs bind] table
                 (innerUses, table2) = tailUses inner table1
              in (rhsUses <> innerUses, recordJoin bind innerUses table2)
+          ExUnpack _ _ package inner ->
+            let (packageUses, table1) = otherUses [package] table
+                (innerUses, table2) = tailUses inner table1
+             in (packageUses <> innerUses, table2)
           ExRec binds inner ->
             let (rhsUses, table1) = otherUses (map bindRhs binds) table
                 (innerUses, table2) = tailUses inner table1
@@ -1266,6 +1297,7 @@ joinVerdicts expr0 = snd (tailUses expr0 Map.empty)
                    in (uses <> uses', next)
              in List.foldl' step (otherUses [scrutinee] table) (NE.toList alternatives)
           ExCast inner _ -> tailUses inner table
+          ExPack _ _ inner -> otherUses [inner] table
           ExLam _ inner -> otherUses [inner] table
           ExTyLam _ inner -> otherUses [inner] table
           ExAbsurd scrutinee _ -> otherUses [scrutinee] table
@@ -1444,6 +1476,7 @@ isAlias expr =
     ExTyApp inner _ -> isAlias inner
     ExTyLam _ inner -> isAlias inner
     ExCast inner _ -> isAlias inner
+    ExPack _ _ inner -> isAlias inner
     _ -> False
 
 -- | Count one expansion in the report.
@@ -1477,11 +1510,17 @@ expandLocals env expr =
     ExTyLam binder body -> ExTyLam binder <$> expandLocals (extendType env binder) body
     ExAbsurd scrutinee resultType -> (`ExAbsurd` resultType) <$> expandLocals env scrutinee
     ExCast body coercion -> (`ExCast` coercion) <$> expandLocals env body
+    ExPack package witness body -> ExPack package witness <$> expandLocals env body
     ExLet bind body -> do
       rhs <- expandLocal False env bind
       let binder = bindBinder bind
           inner = extendSig (bindTerm env binder) (binderName binder) (bindingArityType env binder rhs)
       ExLet bind {bindRhs = rhs} <$> expandLocals inner body
+    ExUnpack typeBinder binder package body -> do
+      package' <- expandLocals env package
+      let scoped = extendType env typeBinder
+          inner = extendSig (bindTerm scoped binder) (binderName binder) (trimArityType scoped (binderType binder) (arityType env package'))
+      ExUnpack typeBinder binder package' <$> expandLocals inner body
     ExRec binds body -> do
       -- The group is analysed with the arities that 'recursiveArities'
       -- finds for its members, both in their right sides and in the body.
@@ -1647,6 +1686,7 @@ expandLocalValueWith inCycle adjust env ty expr
     isApplication current =
       case current of
         ExCast inner _ -> isApplication inner
+        ExPack _ _ inner -> isApplication inner
         _ -> case collectSpine current of
           (ExVar _, _ : _) -> True
           _ -> False
@@ -1673,8 +1713,10 @@ syntacticType env expr =
     ExAbsurd {} -> known
     ExCase {} -> known
     ExLet binding body -> syntacticType env {envTypes = extendBinder (envTypes env) (bindBinder binding)} body
+    ExUnpack typeBinder binder _ body -> syntacticType env {envTypes = extendBinder (extendBinder (envTypes env) typeBinder) binder} body
     ExRec bindings body -> syntacticType env {envTypes = List.foldl' extendBinder (envTypes env) (map bindBinder bindings)} body
     ExCast {} -> known
+    ExPack {} -> known
     _ -> Nothing
   where
     known = exprType (envTypes env) expr
@@ -1739,6 +1781,9 @@ applyToVar :: Env -> Expr -> Name -> Expr
 applyToVar env expr arg =
   case expr of
     ExLet bind body -> ExLet bind (applyToVar (bindTerm env (bindBinder bind)) body arg)
+    -- The type of the body does not mention the binders, and the variable
+    -- is new. Thus, the application can go into the body.
+    ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder package (applyToVar (bindTerm (extendType env typeBinder) binder) body arg)
     ExRec binds body -> ExRec binds (applyToVar (List.foldl' bindTerm env (map bindBinder binds)) body arg)
     ExCase scrutinee binder (NE.toList -> alternatives)
       | Just resultType <- exprType (envTypes env) expr,
@@ -1784,9 +1829,13 @@ substVar from to = go
         ExTyLam binder body -> ExTyLam binder (go body)
         ExAbsurd scrutinee resultType -> ExAbsurd (go scrutinee) resultType
         ExCast body coercion -> ExCast (go body) (goCoercion coercion)
+        ExPack package witness body -> ExPack package witness (go body)
         ExLet bind body
           | binderName (bindBinder bind) == from -> ExLet bind {bindRhs = go (bindRhs bind)} body
           | otherwise -> ExLet bind {bindRhs = go (bindRhs bind)} (go body)
+        ExUnpack typeBinder binder package body
+          | binderName binder == from -> ExUnpack typeBinder binder (go package) body
+          | otherwise -> ExUnpack typeBinder binder (go package) (go body)
         ExRec binds body
           | any ((== from) . binderName . bindBinder) binds -> expr
           | otherwise -> ExRec [bind {bindRhs = go (bindRhs bind)} | bind <- binds] (go body)
@@ -1852,7 +1901,9 @@ maxLocalUnique program = List.foldl' go 0 [valBody declaration | DeclVal declara
         ExTyLam bound body -> go (binder largest bound) body
         ExAbsurd scrutinee _ -> go largest scrutinee
         ExCast body _ -> go largest body
+        ExPack _ _ body -> go largest body
         ExLet bind body -> go (binding largest bind) body
+        ExUnpack typeBinder bound package body -> go (binder (binder (go largest package) typeBinder) bound) body
         ExRec binds body -> go (List.foldl' binding largest binds) body
         ExCase scrutinee bound alternatives -> List.foldl' alternative (List.foldl' binder (go largest scrutinee) bound) alternatives
         ExForeignCall _ _ arguments -> List.foldl' go largest arguments

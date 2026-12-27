@@ -1,0 +1,30 @@
+extensions: [FlexibleContexts, FlexibleInstances, GADTs, KindSignatures, MultiParamTypeClasses, RankNTypes, ScopedTypeVariables]
+modules:
+  - |
+    {-# LANGUAGE FlexibleContexts, FlexibleInstances, GADTs, KindSignatures, MultiParamTypeClasses, NoMonoLocalBinds, RankNTypes, ScopedTypeVariables #-}
+    module Test where
+
+    import Data.Kind (Type)
+    import Data.Proxy
+    import Unsafe.Coerce (unsafeCoerce)
+
+    data Is a b where
+      Refl :: Is a a
+    data Result = General | Special
+    class O a where
+      o :: Proxy a -> Result
+    instance {-# OVERLAPPABLE #-} O a where
+      o _ = General
+    instance O (Char, y) where
+      o _ = Special
+    anyEqual :: Is a b
+    anyEqual = unsafeCoerce (Refl :: Is () ())
+    run :: (forall (s :: Type). Proxy s -> Result) -> Result
+    run g = g (Proxy :: Proxy ())
+    f :: forall (c :: Type). Is c Char -> Result
+    f Refl = case (anyEqual :: Is c b) of
+      Refl -> run (\(_ :: Proxy s) -> o (Proxy :: Proxy (c, s)))
+expression: f Refl
+output: Special
+status: pass
+reason: The wanted O (c, s) leaves an argument with a polymorphic type. The solver must use the given c ~ Char there too, and the given c ~ b0 must not hide it.

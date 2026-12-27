@@ -1,0 +1,88 @@
+extensions: [GADTs, PolyKinds, DataKinds, TypeFamilies, FlexibleContexts, FlexibleInstances, UndecidableInstances, StarIsType, AllowAmbiguousTypes]
+annotated:
+- |-
+  module Test where
+  data Int = Int
+       │     └─ type: Int
+       └─ type: Type
+  data Char = Char
+       │      └─ type: Char
+       └─ type: Type
+  data Result = General | IntResult | CharResult
+       │        │         │           └─ type: Result
+       │        │         └─ type: Result
+       │        └─ type: Result
+       └─ type: Type
+  data I x where
+       └─ type: Type → Type
+    II :: I Int
+    └─ type: ∀ x. (x ~ Int) ⇒ I x
+    IC :: I Char
+    └─ type: ∀ x. (x ~ Char) ⇒ I x
+  class O a where
+  └─ class methods: o ∷ ∀ a. (O a) ⇒ a → Result
+    o :: a -> Result
+  instance {-# OVERLAPPABLE #-} O a where
+  └─ $fOa ∷ ∀ a. () ⇒ O a
+    o _ = General
+    │ └─ type: a
+    └─ o ∷ a → Result
+  instance O Int where
+  └─ $fOInt ∷ () ⇒ O Int
+    o _ = IntResult
+    │ └─ type: Int
+    └─ o ∷ Int → Result
+  instance O Char where
+  └─ $fOChar ∷ () ⇒ O Char
+    o _ = CharResult
+    │ └─ type: Char
+    └─ o ∷ Char → Result
+  f :: I t -> I t -> t -> Result
+  f a b x = case a of { II -> case b of { II -> o x; IC -> General }; IC -> case b of { II -> General; IC -> o x } }
+  │ │ │ │   │           │     │           │     │    │                │     │           │              │     └─ type: t → Result; type-args: t; evidence: cast($fOChar, sym (O given t ~ Char))
+  │ │ │ │   │           │     │           │     │    │                │     │           │              └─ type: I t; type-args: t; evidence: given t ~ Char
+  │ │ │ │   │           │     │           │     │    │                │     │           └─ type: I t; type-args: t; evidence: given t ~ Int
+  │ │ │ │   │           │     │           │     │    │                │     └─ type: Result
+  │ │ │ │   │           │     │           │     │    │                └─ type: I t; type-args: t; evidence: given t ~ Char
+  │ │ │ │   │           │     │           │     │    └─ type: I t; type-args: t; evidence: given t ~ Char
+  │ │ │ │   │           │     │           │     └─ type: t → Result; type-args: t; evidence: cast($fOInt, sym (O given t ~ Int))
+  │ │ │ │   │           │     │           └─ type: I t; type-args: t; evidence: given t ~ Int
+  │ │ │ │   │           │     └─ type: Result
+  │ │ │ │   │           └─ type: I t; type-args: t; evidence: given t ~ Int
+  │ │ │ │   └─ type: Result
+  │ │ │ └─ type: t
+  │ │ └─ type: I t
+  │ └─ type: I t
+  └─ type: ∀ t. I t → I t → t → Result
+  g :: (t ~ Int) => I t -> t -> Result
+  g i x = case i of { II -> o x; IC -> General }
+  │ │ │   │           │     │    └─ type: I t; type-args: t; evidence: given t ~ Char
+  │ │ │   │           │     └─ type: t → Result; type-args: t; evidence: cast($fOInt, sym (O given t ~ Int))
+  │ │ │   │           └─ type: I t; type-args: t; evidence: given t ~ Int
+  │ │ │   └─ type: Result
+  │ │ └─ type: t
+  │ └─ type: I t
+  └─ type: ∀ t. (t ~ Int) ⇒ I t → t → Result
+modules:
+- |
+  module Test where
+  data Int = Int
+  data Char = Char
+  data Result = General | IntResult | CharResult
+  data I x where
+    II :: I Int
+    IC :: I Char
+  class O a where
+    o :: a -> Result
+  instance {-# OVERLAPPABLE #-} O a where
+    o _ = General
+  instance O Int where
+    o _ = IntResult
+  instance O Char where
+    o _ = CharResult
+  f :: I t -> I t -> t -> Result
+  f a b x = case a of { II -> case b of { II -> o x; IC -> General }; IC -> case b of { II -> General; IC -> o x } }
+  g :: (t ~ Int) => I t -> t -> Result
+  g i x = case i of { II -> o x; IC -> General }
+status: pass
+reason: Some GADT branches have givens that contradict each other. The other branches must still take the instance for Int or for Char.

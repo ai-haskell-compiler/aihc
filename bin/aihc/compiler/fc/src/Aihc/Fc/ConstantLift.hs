@@ -68,6 +68,7 @@ liftDecl env declaration =
         walkRoot expression =
           case expression of
             ExCast inner coercion -> (`ExCast` coercion) <$> walkRoot inner
+            ExPack package witness inner -> ExPack package witness <$> walkRoot inner
             _ -> traverseChildren (\part -> liftExpr env (valName value) part >>= settle (valName value)) expression
     _ -> pure declaration
 
@@ -138,6 +139,7 @@ isOperand expression =
     ExCoercion {} -> True
     ExTyApp body _ -> isOperand body
     ExCast body _ -> isOperand body
+    ExPack _ _ payload -> isOperand payload
     _ -> False
 
 -- | Lift a constant that no other constant holds.
@@ -175,6 +177,8 @@ traverseChildren walk expression =
     ExCase scrutinee binder alternatives -> (`ExCase` binder) <$> walk scrutinee <*> traverse walkAlt alternatives
     ExAbsurd scrutinee resultType -> (`ExAbsurd` resultType) <$> walk scrutinee
     ExCast body coercion -> (`ExCast` coercion) <$> walk body
+    ExPack package witness payload -> ExPack package witness <$> walk payload
+    ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder <$> walk package <*> walk body
     ExForeignCall call types arguments -> ExForeignCall call types <$> traverse walk arguments
   where
     walkBind binding = (\rhs -> binding {bindRhs = rhs}) <$> walk (bindRhs binding)
@@ -243,6 +247,7 @@ isStaticValue env expression =
     ExTyLam _ body -> isStaticValue env body
     ExTyApp body _ -> isStaticValue env body
     ExCast body _ -> isStaticValue env body
+    ExPack _ _ payload -> isStaticValue env payload
     ExVar name -> isConstructorName name || Set.member name (teEvaluated env)
     ExApp {} ->
       case collectSpine expression of

@@ -34,6 +34,7 @@ data TypeKey
   | KeyApp !Int !Int
   | KeyFun !Int !Int !Int !Int
   | KeyForAll !Int !Int !Int
+  | KeyExists !Int !Int !Int
   | KeyEq !Int !Int
   | KeyLit !Int !TyLit
   deriving (Eq, Ord)
@@ -105,6 +106,11 @@ shareTypeKeyed ty =
       (k, binderType') <- shareTypeKeyed binderType
       (b, body') <- shareTypeKeyed body
       intern (KeyForAll n k b) (TyForAll (Binder binderName' binderType') body')
+    TyExists (Binder binderName binderType) body -> do
+      (n, binderName') <- shareNameKeyed binderName
+      (k, binderType') <- shareTypeKeyed binderType
+      (b, body') <- shareTypeKeyed body
+      intern (KeyExists n k b) (TyExists (Binder binderName' binderType') body')
     TyEq left right -> do
       (l, left') <- shareTypeKeyed left
       (r, right') <- shareTypeKeyed right
@@ -208,6 +214,9 @@ shareExpr expr =
     ExCase scrutinee binder alts ->
       ExCase <$> shareExpr scrutinee <*> traverse shareBinder binder <*> mapM shareAlt alts
     ExCast body coercion -> ExCast <$> shareExpr body <*> shareCoercion coercion
+    ExPack package witness payload -> ExPack <$> shareType package <*> shareType witness <*> shareExpr payload
+    ExUnpack typeBinder binder package body ->
+      ExUnpack <$> shareBinder typeBinder <*> shareBinder binder <*> shareExpr package <*> shareExpr body
     ExCoercion coercion -> ExCoercion <$> shareCoercion coercion
     ExForeignCall call tys arguments ->
       ExForeignCall <$> shareForeignCall call <*> mapM shareType tys <*> mapM shareExpr arguments

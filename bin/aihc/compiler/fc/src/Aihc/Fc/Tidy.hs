@@ -236,6 +236,9 @@ tidyType env ty =
     TyForAll binder body ->
       let !(binder', bodyEnv) = tidyBinder env binder
        in rebuild2 TyForAll binder binder' body (tidyType bodyEnv body)
+    TyExists binder body ->
+      let !(binder', bodyEnv) = tidyBinder env binder
+       in rebuild2 TyExists binder binder' body (tidyType bodyEnv body)
     TyEq left right -> rebuild2 TyEq left (tidyType env left) right (tidyType env right)
     TyLit kindName literal -> rebuild1 (`TyLit` literal) kindName (tidyUse env kindName)
 
@@ -302,6 +305,24 @@ tidyExpr env expr =
     ExCoercion proof -> rebuild1 ExCoercion proof (tidyCoercion env proof)
     ExCast body coercion ->
       rebuild2 ExCast body (tidyExpr env body) coercion (tidyCoercion env coercion)
+    ExPack package witness payload ->
+      rebuild3 ExPack package (tidyType env package) witness (tidyType env witness) payload (tidyExpr env payload)
+    ExUnpack typeBinder binder package body ->
+      let !(typeBinder', typeEnv) = tidyBinder env typeBinder
+          !(binder', bodyEnv) = tidyBinder typeEnv binder
+          -- The binders are not in scope in the package. As for a let, the
+          -- package does not use the numbers of the binders.
+          packageEnv = env {tidyUsed = tidyUsed bodyEnv}
+       in rebuild4
+            ExUnpack
+            typeBinder
+            typeBinder'
+            binder
+            binder'
+            package
+            (tidyExpr packageEnv package)
+            body
+            (tidyExpr bodyEnv body)
 
 -- | The new names of the binders of an alternative.
 alternativeNames :: TidyEnv -> Alt -> [Name]

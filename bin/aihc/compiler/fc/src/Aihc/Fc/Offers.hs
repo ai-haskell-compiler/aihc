@@ -296,6 +296,8 @@ expandWrappersWith wrapper = substitute
         ExCase scrutinee binder alternatives -> ExCase <$> substitute scrutinee <*> pure binder <*> mapM substituteAlt alternatives
         ExAbsurd scrutinee ty -> (`ExAbsurd` ty) <$> substitute scrutinee
         ExCast body coercion -> (`ExCast` coercion) <$> substitute body
+        ExPack package witness payload -> ExPack package witness <$> substitute payload
+        ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder <$> substitute package <*> substitute body
         ExForeignCall call types arguments -> ExForeignCall call types <$> mapM substitute arguments
         ExLit {} -> pure expression
         ExCoercion {} -> pure expression
@@ -321,6 +323,8 @@ expandDictionariesWith dictionary = substitute
         ExCase scrutinee binder alternatives -> ExCase (substitute scrutinee) binder (NE.map substituteAlt alternatives)
         ExAbsurd scrutinee ty -> ExAbsurd (substitute scrutinee) ty
         ExCast body coercion -> ExCast (substitute body) coercion
+        ExPack package witness payload -> ExPack package witness (substitute payload)
+        ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder (substitute package) (substitute body)
         ExForeignCall call types arguments -> ExForeignCall call types (map substitute arguments)
         ExLit {} -> expression
         ExCoercion {} -> expression

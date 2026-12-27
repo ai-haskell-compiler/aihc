@@ -3773,6 +3773,10 @@ resolveType ty =
       (binderScope, binders') <- bindTyVarBinders (forallTelescopeBinders telescope)
       inner' <- extendScope binderScope (resolveType inner)
       pure (R.TForall (R.ForallTelescope (forallTelescopeVisibility telescope) binders') inner')
+    TExists binders inner -> do
+      (binderScope, binders') <- bindTyVarBinders binders
+      inner' <- extendScope binderScope (resolveType inner)
+      pure (R.TExists binders' inner')
     -- A splice gives a list type as the applied constructor @[]@. This form
     -- is a type also without @ListTuplePuns@: a source type cannot apply the
     -- data constructor @[]@ to an argument.
@@ -3809,12 +3813,6 @@ resolveType ty =
       R.TSplice <$> withExpressionQuote False (resolveExpr expr)
     TWildcard -> pure R.TWildcard
     TQuasiQuote {} -> fromParserType ty <$ unhandledSyntax ResolutionNamespaceType "TQuasiQuote"
-    -- The type checker does not have the erased existential type yet.
-    TExists {} -> do
-      sp <- currentSpan
-      resolveError <- resolveFailure sp (IdentifierNamed "exists") ResolutionNamespaceType "existential types are not supported"
-      let name = (R.mkName Nothing NameVarId "exists") {R.nameSourceSpan = fromMaybe noSourceSpan sp, R.nameResolution = Just (ResolutionError resolveError)}
-      pure (R.TCon name Unpromoted)
 
 -- | The promotion of a list or a boxed tuple in a type. Without
 -- @ListTuplePuns@, the brackets and the parentheses in a type are the data

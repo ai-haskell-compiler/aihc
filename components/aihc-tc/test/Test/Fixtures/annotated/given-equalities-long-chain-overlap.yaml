@@ -1,0 +1,114 @@
+extensions: [GADTs, PolyKinds, DataKinds, TypeFamilies, FlexibleContexts, FlexibleInstances, UndecidableInstances, StarIsType, AllowAmbiguousTypes]
+annotated:
+- |-
+  module Test where
+  data Char = Char
+       │      └─ type: Char
+       └─ type: Type
+  data Result = General | Special
+       │        │         └─ type: Result
+       │        └─ type: Result
+       └─ type: Type
+  data P a = P
+       │     └─ type: ∀ a. P a
+       └─ type: Type → Type
+  type family R a
+              └─ type: Type → Type
+  type family E1 a
+              └─ type: Type → Type
+  data B1 x
+       └─ type: Type → Type
+  type family E2 a
+              └─ type: Type → Type
+  data B2 x
+       └─ type: Type → Type
+  type family E3 a
+              └─ type: Type → Type
+  data B3 x
+       └─ type: Type → Type
+  type family E4 a
+              └─ type: Type → Type
+  data B4 x
+       └─ type: Type → Type
+  type family E5 a
+              └─ type: Type → Type
+  data B5 x
+       └─ type: Type → Type
+  type family E6 a
+              └─ type: Type → Type
+  data B6 x
+       └─ type: Type → Type
+  type family E7 a
+              └─ type: Type → Type
+  data B7 x
+       └─ type: Type → Type
+  type family E8 a
+              └─ type: Type → Type
+  data B8 x
+       └─ type: Type → Type
+  type instance R (B1 x) = E2 x
+  type instance R (B2 x) = E3 x
+  type instance R (B3 x) = E4 x
+  type instance R (B4 x) = E5 x
+  type instance R (B5 x) = E6 x
+  type instance R (B6 x) = E7 x
+  type instance R (B7 x) = E8 x
+  class O a where
+  └─ class methods: o ∷ ∀ a. (O a) ⇒ P a → Result
+    o :: P a -> Result
+  instance {-# OVERLAPPABLE #-} O a where
+  └─ $fOa ∷ ∀ a. () ⇒ O a
+    o _ = General
+    │ └─ type: P a
+    └─ o ∷ P a → Result
+  instance O Char where
+  └─ $fOChar ∷ () ⇒ O Char
+    o _ = Special
+    │ └─ type: P Char
+    └─ o ∷ P Char → Result
+  f :: (E1 a ~ B1 a, E2 a ~ B2 a, E3 a ~ B3 a, E4 a ~ B4 a, E5 a ~ B5 a, E6 a ~ B6 a, E7 a ~ B7 a, E8 a ~ Char) => P a -> P (R (R (R (R (R (R (R (E1 a)))))))) -> Result
+  f _ p = o p
+  │ │ │   └─ type: P (R (R (R (R (R (R (R (E1 a)))))))) → Result; type-args: R (R (R (R (R (R (R (E1 a))))))); evidence: cast($fOChar, sym (O trans (trans (trans (trans (trans (trans (trans (R R R R R R R given E1 a ~ B1 a) (R R R R R R given E2 a ~ B2 a)) (R R R R R given E3 a ~ B3 a)) (R R R R given E4 a ~ B4 a)) (R R R given E5 a ~ B5 a)) (R R given E6 a ~ B6 a)) (R given E7 a ~ B7 a)) (given E8 a ~ Char)))
+  │ │ └─ type: P (R (R (R (R (R (R (R (E1 a))))))))
+  │ └─ type: P a
+  └─ type: ∀ a. ((E1 a) ~ (B1 a), (E2 a) ~ (B2 a), (E3 a) ~ (B3 a), (E4 a) ~ (B4 a), (E5 a) ~ (B5 a), (E6 a) ~ (B6 a), (E7 a) ~ (B7 a), (E8 a) ~ Char) ⇒ P a → P (R (R (R (R (R (R (R (E1 a)))))))) → Result
+modules:
+- |
+  module Test where
+  data Char = Char
+  data Result = General | Special
+  data P a = P
+  type family R a
+  type family E1 a
+  data B1 x
+  type family E2 a
+  data B2 x
+  type family E3 a
+  data B3 x
+  type family E4 a
+  data B4 x
+  type family E5 a
+  data B5 x
+  type family E6 a
+  data B6 x
+  type family E7 a
+  data B7 x
+  type family E8 a
+  data B8 x
+  type instance R (B1 x) = E2 x
+  type instance R (B2 x) = E3 x
+  type instance R (B3 x) = E4 x
+  type instance R (B4 x) = E5 x
+  type instance R (B5 x) = E6 x
+  type instance R (B6 x) = E7 x
+  type instance R (B7 x) = E8 x
+  class O a where
+    o :: P a -> Result
+  instance {-# OVERLAPPABLE #-} O a where
+    o _ = General
+  instance O Char where
+    o _ = Special
+  f :: (E1 a ~ B1 a, E2 a ~ B2 a, E3 a ~ B3 a, E4 a ~ B4 a, E5 a ~ B5 a, E6 a ~ B6 a, E7 a ~ B7 a, E8 a ~ Char) => P a -> P (R (R (R (R (R (R (R (E1 a)))))))) -> Result
+  f _ p = o p
+status: pass
+reason: The normal form of the wanted is O Char, but each step needs one more given and one more instance of R. The type checker must not stop before the end and select the general instance.

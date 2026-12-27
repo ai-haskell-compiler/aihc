@@ -420,8 +420,10 @@ productShape env name con body = maybe Product ProductFields (fields env (Set.si
              in foldl1 meetFields <$> traverse (fields current inner . altRhs) alternatives
       ExLet (Bind binder rhs) inner
         | not (isStrictBinder (envTypes current) binder) -> fields (lazySignature current binder rhs) aliases inner
+      ExUnpack typeBinder _ _ inner -> fields (extendTypes current [typeBinder]) aliases inner
       ExRec binds inner -> fields (lazyRecursiveSignatures current binds) aliases inner
       ExCast inner _ -> fields current aliases inner
+      ExPack _ _ inner -> fields current aliases inner
       _ -> Nothing
     -- A new field case must not move before a state operation.
     beforeEffects current field expression = case expression of
@@ -429,8 +431,10 @@ productShape env name con body = maybe Product ProductFields (fields env (Set.si
       ExCase (ExVar found) _ _ | found == field -> True
       ExCase scrutinee _ alternatives | passive scrutinee -> all (beforeEffects current field . altRhs) alternatives
       ExLet (Bind binder _) inner | not (isStrictBinder (envTypes current) binder) -> beforeEffects current field inner
+      ExUnpack typeBinder _ _ inner -> beforeEffects (extendTypes current [typeBinder]) field inner
       ExRec _ inner -> beforeEffects current field inner
       ExCast inner _ -> beforeEffects current field inner
+      ExPack _ _ inner -> beforeEffects current field inner
       _ -> False
     passive ExVar {} = True
     passive ExLit {} = True
@@ -518,6 +522,7 @@ takenApartWalk local con = go
         ExLam _ body -> go env aliases body
         ExTyLam _ body -> go env aliases body
         ExLet (Bind binder rhs) body -> goRhs env aliases binder rhs || go (bindLet env binder rhs) aliases body
+        ExUnpack _ binder package body -> goRhs env aliases binder package || go (bindLet env binder package) aliases body
         ExRec binds body ->
           let inner = bindRec env binds
            in any (\bind -> goRhs inner aliases (bindBinder bind) (bindRhs bind)) binds || go inner aliases body
@@ -525,6 +530,7 @@ takenApartWalk local con = go
         ExTyApp {} -> goCall env aliases expr
         ExAbsurd scrutinee _ -> go env aliases scrutinee
         ExCast body _ -> go env aliases body
+        ExPack _ _ body -> go env aliases body
         ExForeignCall _ _ arguments -> any (go env aliases) arguments
         _ -> False
     -- A right-hand side that mentions no alias cannot take one apart: a
@@ -586,6 +592,10 @@ localMentions decls = snd (List.foldl' declaration (Set.empty, Map.empty) decls)
           let (rhsNames, afterRhs) = go found rhs
               (bodyNames, afterBody) = go (record binder rhsNames afterRhs) body
            in (Set.union rhsNames bodyNames, afterBody)
+        ExUnpack _ binder package body ->
+          let (packageNames, afterPackage) = go found package
+              (bodyNames, afterBody) = go (record binder packageNames afterPackage) body
+           in (Set.union packageNames bodyNames, afterBody)
         ExRec binds body ->
           let step (names, current) bind =
                 let (rhsNames, after) = go current (bindRhs bind)
@@ -600,6 +610,7 @@ localMentions decls = snd (List.foldl' declaration (Set.empty, Map.empty) decls)
             alternatives
         ExAbsurd scrutinee _ -> go found scrutinee
         ExCast body _ -> go found body
+        ExPack _ _ body -> go found body
         ExForeignCall _ _ arguments ->
           List.foldl' (\(names, current) argument -> let (argNames, after) = go current argument in (Set.union names argNames, after)) (Set.empty, found) arguments
     both found left right =
@@ -957,6 +968,7 @@ analyse env expr =
     ExLam {} -> noFacts
     ExTyLam binder body -> analyse (extendType env binder) body
     ExCast body _ -> analyse env body
+    ExPack _ _ body -> analyse env body
     ExAbsurd scrutinee _ -> analyse env scrutinee
     ExApp {} -> analyseCall env 0 (collectSpine expr)
     ExTyApp {} -> analyseCall env 0 (collectSpine expr)
@@ -970,6 +982,17 @@ analyse env expr =
             else case envNested env of
               Nothing -> bodyWithout
               Just _ -> bodyWithout {factGroups = Map.unionWith meetGroupInfo (factGroups rhsFacts) (factGroups bodyWithout)}
+    -- The form is lazy for each type of the value binder.
+    ExUnpack typeBinder binder package body ->
+      let name = binderName binder
+          packageFacts = analyse env package
+          bodyFacts = analyse (letEnv (extendType (extendType env typeBinder) binder) binder package (factStrict packageFacts)) body
+          bodyWithout = afterEffect env [binder] package (withoutBinders [name] bodyFacts)
+       in if Set.member name (factStrict bodyFacts)
+            then bothFacts packageFacts bodyWithout
+            else case envNested env of
+              Nothing -> bodyWithout
+              Just _ -> bodyWithout {factGroups = Map.unionWith meetGroupInfo (factGroups packageFacts) (factGroups bodyWithout)}
     ExRec binds body
       | Just guesses <- envNested env ->
           let group = [(binderName (bindBinder bind), bindRhs bind) | bind <- binds]
@@ -1084,6 +1107,7 @@ stateMayThrow env values =
           _ -> True
         ExCase {} -> True
         ExLet {} -> True
+        ExUnpack {} -> True
         ExRec {} -> True
         ExForeignCall {} -> True
         _ -> False
@@ -1100,7 +1124,9 @@ canThrow env = throws
         ExLam {} -> False
         ExTyLam _ body -> throws body
         ExCast body _ -> throws body
+        ExPack _ _ body -> throws body
         ExLet (Bind binder rhs) body -> mayThrow env [binder] rhs || throws body
+        ExUnpack _ binder package body -> mayThrow env [binder] package || throws body
         ExRec _ body -> throws body
         ExCase scrutinee binder alternatives ->
           mayThrow env (caseBinders binder alternatives) scrutinee || any (throws . altRhs) alternatives
@@ -1282,6 +1308,12 @@ demandExpr env ty expr =
     ExCast body coercion -> do
       (body', strict) <- demandExpr env (fst <$> coercionEndpoints (envTypes env) coercion) body
       pure (ExCast body' coercion, strict)
+    ExPack package witness body -> do
+      let payload = case package of
+            TyExists binder inner -> Just (substType (binderName binder) witness inner)
+            _ -> Nothing
+      (body', strict) <- demandExpr env payload body
+      pure (ExPack package witness body', strict)
     ExApp {} -> demandApplication env 0 ty (collectSpine expr)
     ExTyApp {} -> demandApplication env 0 ty (collectSpine expr)
     ExLet (Bind binder rhs) body -> do
@@ -1299,6 +1331,13 @@ demandExpr env ty expr =
               modify' (\st -> st {dsStrictLets = dsStrictLets st + 1})
               pure (caseFromList rhs' (Just binder) result [Alt AltDefault [] [] body'], strict)
         _ -> pure (ExLet (Bind binder rhs') body', strict)
+    -- The package stays lazy, also when the body evaluates the binder.
+    ExUnpack typeBinder binder package body -> do
+      (package', packageStrict) <- demandExpr env (Just (TyExists typeBinder (binderType binder))) package
+      (body', bodyStrict) <- demandExpr (letEnv (extendType (extendType env typeBinder) binder) binder package packageStrict) ty body
+      let name = binderName binder
+          strict = (if Set.member name bodyStrict then packageStrict else Set.empty) <> strictAfter env [binder] package (Set.delete name bodyStrict)
+      pure (ExUnpack typeBinder binder package' body', strict)
     ExRec binds body -> do
       let inner = bindRecursiveSignatures (extendTypes env (map bindBinder binds)) binds
           loops = inner {envLoops = envLoops env <> Set.fromList (map (binderName . bindBinder) binds)}
@@ -1469,6 +1508,7 @@ isValueLike env expr =
     ExTyLam _ body -> isValueLike env body
     ExTyApp body _ -> isValueLike env body
     ExCast body _ -> isValueLike env body
+    ExPack _ _ body -> isValueLike env body
     ExApp {} ->
       case castedSpine expr of
         (ExVar name, arguments)

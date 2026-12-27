@@ -44,6 +44,8 @@ expression expr = case expr of
     ExCase (expression scrutinee) binder (NE.fromList [alternative {altRhs = expression (altRhs alternative)} | alternative <- alternatives])
   ExAbsurd scrutinee resultType -> ExAbsurd (expression scrutinee) resultType
   ExCast body proof -> ExCast (expression body) proof
+  ExPack package witness payload -> ExPack package witness (expression payload)
+  ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder (expression package) (expression body)
   ExForeignCall call types arguments ->
     ExForeignCall call {foreignCallType = canonicalForeignType (foreignCallType call)} types (map expression arguments)
   _ -> expr
@@ -66,6 +68,7 @@ canonicalForeignType ty
       TyFun r1 r2 argument result -> foldMap freeVariables [r1, r2, argument, result]
       TyEq left right -> freeVariables left <> freeVariables right
       TyForAll (Binder name kind) body -> freeVariables kind <> Set.delete name (freeVariables body)
+      TyExists (Binder name kind) body -> freeVariables kind <> Set.delete name (freeVariables body)
       _ -> mempty
     go :: Map.Map Name Name -> Int -> Type -> (Type, Int)
     go renaming count current = case current of
@@ -84,12 +87,17 @@ canonicalForeignType ty
         let (left', count1) = go renaming count left
             (right', count2) = go renaming count1 right
          in (TyEq left' right', count2)
-      TyForAll (Binder name kind) body ->
-        let (kind', count1) = go renaming count kind
-            name' = Name (binderText count1) (nameSort name) (OriginLocal (Unique 0))
-            (body', count2) = go (Map.insert name name' renaming) (count1 + 1) body
-         in (TyForAll (Binder name' kind') body', count2)
+      TyForAll binder body -> quantified TyForAll binder body
+      TyExists binder body -> quantified TyExists binder body
       _ -> (current, count)
+      where
+        -- A forall type or an existential type. The first argument makes
+        -- the type again.
+        quantified quantifier (Binder name kind) body =
+          let (kind', count1) = go renaming count kind
+              name' = Name (binderText count1) (nameSort name) (OriginLocal (Unique 0))
+              (body', count2) = go (Map.insert name name' renaming) (count1 + 1) body
+           in (quantifier (Binder name' kind') body', count2)
 
 -- | The text of the binder at a position: @a@ … @z@, then @aa@, @ab@, ….
 binderText :: Int -> Text

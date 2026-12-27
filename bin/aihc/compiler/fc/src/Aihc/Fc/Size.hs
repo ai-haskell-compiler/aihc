@@ -121,12 +121,8 @@ boundedSize env0 limit0 expr0 = go env0 limit0 expr0
         ExTyApp function _ -> go env limit function
         ExLam _ body -> (1 +) <$> go env (limit - 1) body
         ExTyLam binder body -> go (extendBinder env binder) limit body
-        ExLet bind body
-          | isStrictBinder env (bindBinder bind) -> do
-              rhsSize <- go env (limit - 1) (bindRhs bind)
-              bodySize <- go env (limit - 1 - rhsSize) body
-              Just (1 + rhsSize + saturatingProduct (tailLeaves env (bindRhs bind)) bodySize)
-          | otherwise -> (1 +) <$> parts env (limit - 1) [bindRhs bind, body]
+        ExLet bind body -> letNode env env limit (bindBinder bind) (bindRhs bind) body
+        ExUnpack typeBinder binder package body -> letNode env (extendBinder env typeBinder) limit binder package body
         ExRec binds body -> (1 +) <$> parts env (limit - 1) (map bindRhs binds <> [body])
         ExCase scrutinee _ alternatives -> do
           scrutineeSize <- go env limit scrutinee
@@ -139,7 +135,20 @@ boundedSize env0 limit0 expr0 = go env0 limit0 expr0
           Just (scrutineeSize + saturatingProduct (tailLeaves env scrutinee) continuationSize')
         ExAbsurd scrutinee _ -> (1 +) <$> go env (limit - 1) scrutinee
         ExCast body _ -> go env limit body
+        ExPack _ _ payload -> go env limit payload
         ExForeignCall _ _ arguments -> (1 +) <$> parts env (limit - 1) arguments
+    -- A let, or the let that an unpack is at run time. The first
+    -- environment is that of the right-hand side. The second one is that
+    -- of the binder and the body.
+    letNode env inner limit binder rhs body
+      | isStrictBinder inner binder = do
+          rhsSize <- go env (limit - 1) rhs
+          bodySize <- go inner (limit - 1 - rhsSize) body
+          Just (1 + rhsSize + saturatingProduct (tailLeaves env rhs) bodySize)
+      | otherwise = do
+          rhsSize <- go env (limit - 1) rhs
+          bodySize <- go inner (limit - 1 - rhsSize) body
+          Just (1 + rhsSize + bodySize)
 
 -- | The number of nodes of an expression in the lowered code, as the
 -- inliner counts them. The GRIN CPS conversion copies a small
@@ -191,9 +200,8 @@ sizeWith model = go
         ExTyApp function _ -> go env known function
         ExLam _ body -> 1 + go env known body
         ExTyLam binder body -> go (extendBinder env binder) known body
-        ExLet bind body
-          | isStrictBinder env (bindBinder bind) -> 1 + go env known (bindRhs bind) + continuation (leavesOf env known (bindRhs bind)) [body] (go env known body)
-          | otherwise -> 1 + go env known (bindRhs bind) + go env known body
+        ExLet bind body -> letNode env env known (bindBinder bind) (bindRhs bind) body
+        ExUnpack typeBinder binder package body -> letNode env (extendBinder env typeBinder) known binder package body
         ExRec binds body -> 1 + sum (map (go env known . bindRhs) binds) + go env known body
         ExCase scrutinee binder alternatives
           | Just (alternative, known') <- selected known scrutinee binder alternatives -> altSize env known' alternative
@@ -201,7 +209,14 @@ sizeWith model = go
               go env known scrutinee + continuation (leavesOf env known scrutinee) (map altRhs (NE.toList alternatives)) (sum [1 + altSize env known alternative | alternative <- NE.toList alternatives])
         ExAbsurd scrutinee _ -> 1 + go env known scrutinee
         ExCast body _ -> go env known body
+        ExPack _ _ payload -> go env known payload
         ExForeignCall _ _ arguments -> 1 + sum (map (go env known) arguments)
+    -- A let, or the let that an unpack is at run time. The first
+    -- environment is that of the right-hand side. The second one is that
+    -- of the binder and the body.
+    letNode env inner known binder rhs body
+      | isStrictBinder inner binder = 1 + go env known rhs + continuation (leavesOf env known rhs) [body] (go inner known body)
+      | otherwise = 1 + go env known rhs + go inner known body
     altSize env known alternative = go (List.foldl' extendBinder env (altTypeBinders alternative)) known (altRhs alternative)
 
 -- | The alternative a known scrutinee selects, when the map knows the
@@ -231,6 +246,7 @@ scrutineeVariable expr =
   case expr of
     ExVar name -> Just name
     ExCast body _ -> scrutineeVariable body
+    ExPack _ _ payload -> scrutineeVariable payload
     _ -> Nothing
 
 -- | The number of paths through the tail of an expression, as
@@ -264,14 +280,20 @@ leavesWith model = go
         ExCase scrutinee binder alternatives
           | Just (alternative, known') <- selected known scrutinee binder alternatives -> altLeaves env known' alternative
           | otherwise -> max 1 (sum [altLeaves env known alternative | alternative <- NE.toList alternatives])
-        ExLet bind body
-          | isStrictBinder env (bindBinder bind) -> saturatingProduct (copies (go env known (bindRhs bind)) [body]) (go env known body)
-          | otherwise -> go env known body
+        ExLet bind body -> letLeaves env env known (bindBinder bind) (bindRhs bind) body
+        ExUnpack typeBinder binder package body -> letLeaves env (extendBinder env typeBinder) known binder package body
         ExRec _ body -> go env known body
         ExCast body _ -> go env known body
+        ExPack _ _ payload -> go env known payload
         ExTyLam binder body -> go (extendBinder env binder) known body
         _ -> 1
     altLeaves env known alternative = go (List.foldl' extendBinder env (altTypeBinders alternative)) known (altRhs alternative)
+    -- A let, or the let that an unpack is at run time. The first
+    -- environment is that of the right-hand side. The second one is that
+    -- of the binder and the body.
+    letLeaves env inner known binder rhs body
+      | isStrictBinder inner binder = saturatingProduct (copies (go env known rhs) [body]) (go inner known body)
+      | otherwise = go inner known body
     copies leaves rest =
       case model of
         CopiedContinuations -> leaves
@@ -384,6 +406,8 @@ continuationShape = go 0 Set.empty Set.empty
                     (scrutinee : map altRhs (NE.toList alternatives) <> rest)
                 ExAbsurd scrutinee _ -> go (count + 1) used bound (scrutinee : rest)
                 ExCast body _ -> go count used bound (body : rest)
+                ExPack _ _ payload -> go count used bound (payload : rest)
+                ExUnpack _ binder package body -> go (count + 1) used (Set.insert (binderName binder) bound) (package : body : rest)
                 ExForeignCall _ _ arguments -> go (count + 1) used bound (arguments <> rest)
                 _ -> go (count + 1) used bound rest
 

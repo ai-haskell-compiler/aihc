@@ -122,6 +122,7 @@ floatRootLets env owner here body
       ExLam {} -> True
       ExTyLam _ inner -> rootFunction inner
       ExCast inner _ -> rootFunction inner
+      ExPack _ _ inner -> rootFunction inner
       _ -> False
     isTop name = case nameOrigin name of
       OriginTop {} -> True
@@ -149,11 +150,18 @@ walk env owner here inside expr
       ExApp function argument -> ExApp <$> child function <*> value argument
       ExTyApp function ty -> (`ExTyApp` ty) <$> child function
       ExCast body proof -> (`ExCast` proof) <$> child body
+      ExPack package witness payload -> ExPack package witness <$> child payload
       ExAbsurd body ty -> (`ExAbsurd` ty) <$> child body
       ExLet bind body -> do
         rhs <- walkValue (binderHere (bindBinder bind) here) (bindRhs bind)
         body' <- walk (extendBinder env (bindBinder bind)) owner here inside body
         pure (ExLet bind {bindRhs = rhs} body')
+      -- A part of the body that uses one of the two binders is not closed,
+      -- thus it stays in the body.
+      ExUnpack typeBinder binder package body -> do
+        package' <- walk env owner (binderHere binder here) inside package
+        body' <- walk (extendBinder (extendBinder env typeBinder) binder) owner here inside body
+        pure (ExUnpack typeBinder binder package' body')
       ExRec binds body -> do
         let inner = List.foldl' extendBinder env (map bindBinder binds)
         binds' <- mapM (\bind -> (\rhs -> bind {bindRhs = rhs}) <$> walk inner owner (binderHere (bindBinder bind) here) inside (bindRhs bind)) binds
@@ -206,6 +214,7 @@ lambdaHere expression here =
     ExLam binder _ -> binderHere binder here
     ExTyLam _ body -> lambdaHere body here
     ExCast body _ -> lambdaHere body here
+    ExPack _ _ payload -> lambdaHere payload here
     _ -> here
 
 -- | Evaluate, in front of a closed expression, each top-level value that
@@ -241,6 +250,7 @@ closedFunctionType env expr = do
       ExLam {} -> True
       ExTyLam _ body -> lambdaHead body
       ExCast body _ -> lambdaHead body
+      ExPack _ _ body -> lambdaHead body
       _ -> False
     isTop name = case nameOrigin name of
       OriginTop {} -> True
@@ -266,6 +276,7 @@ candidateType env expr = do
     computation ExLam {} = False
     computation ExTyLam {} = False
     computation (ExCast body _) = computation body
+    computation (ExPack _ _ body) = computation body
     computation expression = case collectSpine expression of
       (ExVar name, _) | isConstructorName name -> False
       _ -> True
@@ -293,6 +304,8 @@ closedReferences = go Set.empty
       ExApp function argument -> go bound function && go bound argument
       ExTyApp function ty -> go bound function && allowed bound (typeReferences ty)
       ExCast body proof -> go bound body && allowed bound (exprReferences (ExCoercion proof))
+      ExPack package witness payload -> go bound payload && allowed bound (typeReferences package) && allowed bound (typeReferences witness)
+      ExUnpack typeBinder binder package body -> go bound package && scoped bound [typeBinder, binder] (`go` body)
       ExAbsurd body ty -> go bound body && allowed bound (typeReferences ty)
       ExForeignCall call types arguments -> allowed bound (exprReferences (ExForeignCall call types [])) && all (go bound) arguments
       _ -> allowed bound (exprReferences expr)
@@ -319,6 +332,8 @@ pureExpr env expr = case expr of
   ExRec binds body -> all (pureChild . bindRhs) binds && pureChild body
   ExCase scrutinee _ alternatives -> pureChild scrutinee && all (pureChild . altRhs) alternatives
   ExCast body _ -> pureChild body
+  ExPack _ _ payload -> pureChild payload
+  ExUnpack _ _ package body -> pureChild package && pureChild body
   ExAbsurd body _ -> pureChild body
   _ -> True
   where
@@ -331,6 +346,7 @@ stateType env ty = case reduceType env ty of
   TyApp function argument -> stateType env function || stateType env argument
   TyFun _ _ argument result -> stateType env argument || stateType env result
   TyForAll binder body -> stateType env (binderType binder) || stateType env body
+  TyExists binder body -> stateType env (binderType binder) || stateType env body
   TyEq left right -> stateType env left || stateType env right
   _ -> False
 

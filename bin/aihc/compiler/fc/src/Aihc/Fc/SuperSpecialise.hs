@@ -129,6 +129,11 @@ walk definitions scope expression = case expression of
     rhs <- walk definitions scope (bindRhs binding)
     body' <- walk (addDefinition binding definitions) (bindScope (bindBinder binding) scope) body
     pure (ExLet binding {bindRhs = rhs} body')
+  -- The package is not a definition, thus the pass makes no copy for it.
+  ExUnpack typeBinder binder package body -> do
+    package' <- walk definitions scope package
+    body' <- walk definitions (bindScope binder (bindScope typeBinder scope)) body
+    pure (ExUnpack typeBinder binder package' body')
   ExRec bindings body -> do
     let innerDefinitions = List.foldl' (flip addDefinition) definitions bindings
         innerScope = scope <> Set.fromList (map (binderName . bindBinder) bindings)
@@ -142,6 +147,7 @@ walk definitions scope expression = case expression of
     pure (ExCase scrutinee' binder alternatives')
   ExAbsurd scrutinee ty -> (`ExAbsurd` ty) <$> walk definitions scope scrutinee
   ExCast body coercion -> (`ExCast` coercion) <$> walk definitions scope body
+  ExPack package witness payload -> ExPack package witness <$> walk definitions scope payload
   ExForeignCall call types arguments -> ExForeignCall call types <$> mapM (walk definitions scope) arguments
   where
     application = do
@@ -330,6 +336,8 @@ mentionedNames expression = case expression of
   ExCase scrutinee _ alternatives -> mentionedNames scrutinee <> foldMap (mentionedNames . altRhs) alternatives
   ExAbsurd scrutinee _ -> mentionedNames scrutinee
   ExCast body _ -> mentionedNames body
+  ExPack _ _ payload -> mentionedNames payload
+  ExUnpack _ _ package body -> mentionedNames package <> mentionedNames body
   ExForeignCall _ _ arguments -> foldMap mentionedNames arguments
   _ -> Set.empty
 
@@ -433,6 +441,7 @@ typeNames ty = case ty of
   TyApp function argument -> typeNames function <> typeNames argument
   TyFun r1 r2 argument result -> foldMap typeNames [r1, r2, argument, result]
   TyForAll binder body -> typeNames (binderType binder) <> Set.delete (binderName binder) (typeNames body)
+  TyExists binder body -> typeNames (binderType binder) <> Set.delete (binderName binder) (typeNames body)
   TyEq left right -> typeNames left <> typeNames right
   _ -> Set.empty
 
@@ -464,6 +473,8 @@ nodes expression =
     ExCase scrutinee _ alternatives -> nodes scrutinee + sum (fmap (nodes . altRhs) alternatives)
     ExAbsurd scrutinee _ -> nodes scrutinee
     ExCast body _ -> nodes body
+    ExPack _ _ payload -> nodes payload
+    ExUnpack _ _ package body -> nodes package + nodes body
     ExForeignCall _ _ arguments -> sum (map nodes arguments)
     _ -> 0
 
@@ -479,6 +490,7 @@ typeNodes ty =
     TyApp function argument -> typeNodes function + typeNodes argument
     TyFun r1 r2 argument result -> sum (map typeNodes [r1, r2, argument, result])
     TyForAll binder body -> typeNodes (binderType binder) + typeNodes body
+    TyExists binder body -> typeNodes (binderType binder) + typeNodes body
     TyEq left right -> typeNodes left + typeNodes right
     _ -> 0
 
@@ -496,6 +508,7 @@ knownValue definitions = go (16 :: Int)
       ExTyApp inner _ -> go depth inner
       ExApp function argument -> go depth function && go depth argument
       ExCast inner _ -> go depth inner
+      ExPack _ _ inner -> go depth inner
       _ -> False
 
 -- | Bind local copies in dependency order. Only a recursive group gets a

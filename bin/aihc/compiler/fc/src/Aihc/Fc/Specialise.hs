@@ -426,6 +426,7 @@ typeVariablesInOrder = List.nub . go Set.empty
         TyApp function argument -> go bound function <> go bound argument
         TyFun left right argument result -> concatMap (go bound) [left, right, argument, result]
         TyForAll binder body -> go bound (binderType binder) <> go (Set.insert (binderName binder) bound) body
+        TyExists binder body -> go bound (binderType binder) <> go (Set.insert (binderName binder) bound) body
         TyEq left right -> go bound left <> go bound right
 
 -- | The type of a partial copy without the quantifiers of the canonical
@@ -472,6 +473,10 @@ walkCallsTyped action = go Map.empty Map.empty
               | isDictionaryType (binderType binder), staticKey Set.empty [Right argument] = Map.insert (binderName binder) argument inner
               | otherwise = inner
         ExLet (Bind binder rhs') <$> go types next body
+      -- The value binder does not become an alias of the package.
+      ExUnpack typeBinder binder package body -> do
+        package' <- go types aliases package
+        ExUnpack typeBinder binder package' <$> go (Map.insert (binderName typeBinder) typeBinder types) (forget [typeBinder, binder] aliases) body
       ExRec binds body -> do
         let inner = forget (map bindBinder binds) aliases
         ExRec <$> mapM (\(Bind binder rhs) -> Bind binder <$> go types inner rhs) binds <*> go types inner body
@@ -484,6 +489,7 @@ walkCallsTyped action = go Map.empty Map.empty
         ExCase <$> go types aliases scrutinee <*> pure binder <*> traverse onAlt alternatives
       ExAbsurd scrutinee resultType -> (`ExAbsurd` resultType) <$> go types aliases scrutinee
       ExCast body coercion -> (`ExCast` coercion) <$> go types aliases body
+      ExPack package witness payload -> ExPack package witness <$> go types aliases payload
       ExForeignCall call types' arguments -> ExForeignCall call types' <$> mapM (go types aliases) arguments
     spine types aliases expr = do
       let (function, arguments) = collectSpine expr
@@ -603,6 +609,10 @@ walkCalls action = go Map.empty
               | isDictionaryType (binderType binder), staticKey Set.empty [Right argument] = Map.insert (binderName binder) argument inner
               | otherwise = inner
         ExLet (Bind binder rhs') <$> go next body
+      -- The value binder does not become an alias of the package.
+      ExUnpack typeBinder binder package body -> do
+        package' <- go aliases package
+        ExUnpack typeBinder binder package' <$> go (forget [typeBinder, binder] aliases) body
       ExRec binds body -> do
         let inner = forget (map bindBinder binds) aliases
         ExRec <$> mapM (\(Bind binder rhs) -> Bind binder <$> go inner rhs) binds <*> go inner body
@@ -614,6 +624,7 @@ walkCalls action = go Map.empty
         ExCase <$> go aliases scrutinee <*> pure binder <*> traverse onAlt alternatives
       ExAbsurd scrutinee resultType -> (`ExAbsurd` resultType) <$> go aliases scrutinee
       ExCast body coercion -> (`ExCast` coercion) <$> go aliases body
+      ExPack package witness payload -> ExPack package witness <$> go aliases payload
       ExForeignCall call types arguments -> ExForeignCall call types <$> mapM (go aliases) arguments
     spine aliases expr = do
       let (function, arguments) = collectSpine expr
@@ -642,6 +653,8 @@ foldCalls action = go Map.empty Map.empty
               | isDictionaryType (binderType binder), staticKey Set.empty [Right argument] = Map.insert (binderName binder) argument inner
               | otherwise = inner
          in go types next (go types aliases found rhs) body
+      ExUnpack typeBinder binder package body ->
+        go (Map.insert (binderName typeBinder) typeBinder types) (forget binder (forget typeBinder aliases)) (go types aliases found package) body
       ExRec binds body ->
         let inner = List.foldl' (flip (forget . bindBinder)) aliases binds
          in go types inner (List.foldl' (\current bind -> go types inner current (bindRhs bind)) found binds) body
@@ -656,6 +669,7 @@ foldCalls action = go Map.empty Map.empty
          in foldl' onAlt (go types aliases found scrutinee) alternatives
       ExAbsurd scrutinee _ -> go types aliases found scrutinee
       ExCast body _ -> go types aliases found body
+      ExPack _ _ payload -> go types aliases found payload
       ExForeignCall _ _ arguments -> List.foldl' (go types aliases) found arguments
     spine types aliases found expr =
       let (function, arguments) = collectSpine expr
@@ -682,6 +696,9 @@ specialiseExpr scope expr =
       rhs' <- specialiseExpr scope rhs
       body' <- specialiseExpr (bind binder scope) body
       specialiseBinding False scope (Bind binder rhs') body'
+    -- The package is not a function, thus it gets no copy.
+    ExUnpack typeBinder binder package body ->
+      ExUnpack typeBinder binder <$> specialiseExpr scope package <*> specialiseExpr (bind binder (bind typeBinder scope)) body
     ExRec binds body -> do
       let inner = List.foldl' (flip (bind . bindBinder)) scope binds
       binds' <- mapM (\(Bind binder rhs) -> Bind binder <$> specialiseExpr inner rhs) binds
@@ -699,6 +716,7 @@ specialiseExpr scope expr =
       ExCase scrutinee' binder <$> mapM onAlt alternatives
     ExAbsurd scrutinee resultType -> (`ExAbsurd` resultType) <$> specialiseExpr scope scrutinee
     ExCast body coercion -> (`ExCast` coercion) <$> specialiseExpr scope body
+    ExPack package witness payload -> ExPack package witness <$> specialiseExpr scope payload
     ExForeignCall call types arguments -> ExForeignCall call types <$> mapM (specialiseExpr scope) arguments
   where
     bind binder = Set.insert (binderName binder)
@@ -843,6 +861,8 @@ occurrences target count = go
         ExCase scrutinee _ (NE.toList -> alternatives) -> (<>) <$> go scrutinee <*> (concat <$> mapM (go . altRhs) alternatives)
         ExAbsurd scrutinee _ -> go scrutinee
         ExCast body _ -> go body
+        ExPack _ _ payload -> go payload
+        ExUnpack _ _ package body -> (<>) <$> go package <*> go body
         ExForeignCall _ _ arguments -> concat <$> mapM go arguments
     spine expr =
       let (function, arguments) = collectSpine expr
@@ -873,6 +893,8 @@ rewriteCalls target count choose = go
           ExCase (go scrutinee) binder (fmap (\alternative -> alternative {altRhs = go (altRhs alternative)}) alternatives)
         ExAbsurd scrutinee resultType -> ExAbsurd (go scrutinee) resultType
         ExCast body coercion -> ExCast (go body) coercion
+        ExPack package witness payload -> ExPack package witness (go payload)
+        ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder (go package) (go body)
         ExForeignCall call types arguments -> ExForeignCall call types (map go arguments)
     spine expr =
       let (function, arguments) = collectSpine expr
@@ -902,6 +924,7 @@ staticKey scope = all static
         ExTyApp function ty -> exprStatic function && typeStatic ty
         ExApp function argument -> exprStatic function && exprStatic argument
         ExCast body coercion -> exprStatic body && coercionStatic coercion
+        ExPack package witness payload -> exprStatic payload && typeStatic package && typeStatic witness
         ExCoercion coercion -> coercionStatic coercion
         _ -> False
     nameStatic name =
@@ -934,6 +957,7 @@ typeVariables ty =
     TyApp function argument -> typeVariables function <> typeVariables argument
     TyFun r1 r2 argument result -> Set.unions (map typeVariables [r1, r2, argument, result])
     TyForAll binder body -> Set.delete (binderName binder) (typeVariables body) <> typeVariables (binderType binder)
+    TyExists binder body -> Set.delete (binderName binder) (typeVariables body) <> typeVariables (binderType binder)
     TyEq left right -> typeVariables left <> typeVariables right
 
 -- | The type of a copy: the type of the binding at the types of the
