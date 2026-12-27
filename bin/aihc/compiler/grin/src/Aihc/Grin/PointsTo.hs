@@ -94,6 +94,10 @@ module Aihc.Grin.PointsTo
     pointsToStats,
     rewriteWithPointsTo,
     PossibleTags (..),
+    PointsToSet,
+    valueSet,
+    resultSet,
+    setTags,
     valueTags,
     resultTags,
     escapedTags,
@@ -123,12 +127,18 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Vector qualified as V
 import Data.Vector.Mutable qualified as MV
+import Data.Vector.Unboxed qualified as U
 import Data.Vector.Unboxed.Mutable qualified as MU
 
 -- | The result of the analysis of one program.
 data PointsTo = PointsTo
   { -- | The locations of each set node.
     resultSets :: !(V.Vector IntSet),
+    -- | The representative of each set node.
+    resultRepresentatives :: !(U.Vector Int),
+    -- | The tags of the objects of the large node. Many variables have this
+    -- set, and it can have thousands of tags, so it is made one time.
+    resultLargeTags :: PossibleTags,
     -- | The nodes that each location can hold, and the set node of each
     -- field of each such node.
     resultLocationNodes :: !(V.Vector (Map GrinNodeTag [Int])),
@@ -156,29 +166,50 @@ data PossibleTags = PossibleTags
   }
   deriving (Eq, Ord, Show)
 
-nodeTags :: PointsTo -> [Int] -> PossibleTags
-nodeTags analysis nodes = PossibleTags (locationTags analysis locations) (IntSet.member unknownLocation locations || IntSet.member unknownValueLocation locations)
-  where
-    locations = IntSet.unions [set | node <- nodes, Just set <- [resultSets analysis V.!? node]]
+-- | A set of the analysis. Two values with the same 'PointsToSet' have the
+-- same objects.
+newtype PointsToSet = PointsToSet [Int]
+  deriving (Eq, Ord)
 
-locationTags :: PointsTo -> IntSet -> Set GrinNodeTag
-locationTags analysis locations =
-  Set.fromList [tag | location <- IntSet.toList locations, Just nodes <- [resultLocationNodes analysis V.!? location], tag <- Map.keys nodes]
+nodesSet :: PointsTo -> [Int] -> PointsToSet
+nodesSet analysis nodes = PointsToSet (IntSet.toAscList (IntSet.fromList [fromMaybe node (resultRepresentatives analysis U.!? node) | node <- nodes]))
 
--- | The tags of the objects that a variable of a function can point at. The
--- analysis can have no set for a variable.
-valueTags :: PointsTo -> FunctionName -> GrinVar -> Maybe PossibleTags
-valueTags analysis function var = do
+-- | The tags of the objects of a set.
+setTags :: PointsTo -> PointsToSet -> PossibleTags
+setTags analysis (PointsToSet nodes)
+  | nodes == [largeNode] = resultLargeTags analysis
+  | otherwise = locationsTags (resultLocationNodes analysis) (IntSet.unions [set | node <- nodes, Just set <- [resultSets analysis V.!? node]])
+
+locationsTags :: V.Vector (Map GrinNodeTag [Int]) -> IntSet -> PossibleTags
+locationsTags locationNodes locations =
+  PossibleTags (locationTags locationNodes locations) (IntSet.member unknownLocation locations || IntSet.member unknownValueLocation locations)
+
+locationTags :: V.Vector (Map GrinNodeTag [Int]) -> IntSet -> Set GrinNodeTag
+locationTags locationNodes locations =
+  Set.fromList [tag | location <- IntSet.toList locations, Just nodes <- [locationNodes V.!? location], tag <- Map.keys nodes]
+
+-- | The set of a variable of a function. The analysis can have no set for a
+-- variable.
+valueSet :: PointsTo -> FunctionName -> GrinVar -> Maybe PointsToSet
+valueSet analysis function var = do
   node <- Map.lookup var (MonoidMap.get function (resultVariables analysis))
-  pure (nodeTags analysis [node])
+  pure (nodesSet analysis [node])
+
+-- | The set of the results of a function.
+resultSet :: PointsTo -> FunctionName -> Maybe PointsToSet
+resultSet analysis function = nodesSet analysis <$> Map.lookup function (resultFunctionResults analysis)
+
+-- | The tags of the objects that a variable of a function can point at.
+valueTags :: PointsTo -> FunctionName -> GrinVar -> Maybe PossibleTags
+valueTags analysis function var = setTags analysis <$> valueSet analysis function var
 
 -- | The tags of the objects that a function can return.
 resultTags :: PointsTo -> FunctionName -> Maybe PossibleTags
-resultTags analysis function = nodeTags analysis <$> Map.lookup function (resultFunctionResults analysis)
+resultTags analysis function = setTags analysis <$> resultSet analysis function
 
 -- | The tags of the objects that escaped.
 escapedTags :: PointsTo -> Set GrinNodeTag
-escapedTags analysis = maybe Set.empty (locationTags analysis) (resultSets analysis V.!? escapeNode)
+escapedTags analysis = maybe Set.empty (locationTags (resultLocationNodes analysis)) (resultSets analysis V.!? escapeNode)
 
 -- | What the analysis did.
 data PointsToStats = PointsToStats
@@ -608,9 +639,10 @@ runAnalysis limit program = runST $ do
   solve solver
   nodeCount <- readSTRef (solverNodeCount solver)
   -- Each set node of a merged cycle holds the set of its representative.
-  forM_ [0 .. nodeCount - 1] $ \node -> do
+  tops <- fmap (U.fromListN nodeCount) $ forM [0 .. nodeCount - 1] $ \node -> do
     top <- representative solver node
     when (top /= node) (writeAt (solverSets solver) node =<< readAt (solverSets solver) top)
+    pure top
   mergedCount <- readSTRef (solverMergedCount solver)
   locationCount <- readSTRef (solverLocationCount solver)
   sets <- V.freeze . MV.take nodeCount =<< readSTRef (solverSets solver)
@@ -629,6 +661,8 @@ runAnalysis limit program = runST $ do
   pure
     PointsTo
       { resultSets = sets,
+        resultRepresentatives = tops,
+        resultLargeTags = maybe (PossibleTags Set.empty False) (locationsTags locationNodes) (sets V.!? largeNode),
         resultLocationNodes = locationNodes,
         resultVariables = variables,
         resultFunctionResults = Map.map (pointerResultNodes . functionResults) functions,

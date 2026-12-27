@@ -29,7 +29,7 @@ where
 
 import Aihc.Grin.Analysis (maximumProgramVarUnique)
 import Aihc.Grin.Cps (EvalDispatch (..), slotClass)
-import Aihc.Grin.PointsTo (PointsTo, PossibleTags (..), escapedTags, resultTags, valueTags)
+import Aihc.Grin.PointsTo (PointsTo, PointsToSet, PossibleTags (..), escapedTags, resultSet, setTags, valueSet)
 import Aihc.Grin.Syntax
 import Control.Monad (forM_)
 import Control.Monad.Trans.State.Strict (State, gets, modify', runState)
@@ -52,6 +52,12 @@ data Closures
 -- and the large set that many applications share. The flag tells if the
 -- application can also get a different object, such as a partial constructor.
 data SiteClosures = SiteClosures !Bool !(Set GrinNodeTag) !Closures
+
+-- | The objects of a value: a set of the analysis, or tags that are known
+-- without the analysis.
+data SiteObjects
+  = KnownSet !PointsToSet
+  | OtherObjects !(Maybe PossibleTags)
 
 -- | An application function: its closures, the layout of its argument groups,
 -- and its result. The flag tells if the function can also get a different
@@ -90,6 +96,15 @@ data EnumerateState = EnumerateState
     -- | The closures that agree with a layout: all closures of the program,
     -- or the closures that escaped.
     enumerateFitting :: !(Map (Bool, [[GrinRep]], String) (Set GrinNodeTag)),
+    -- | The function of each evaluation of a set of the analysis. Many
+    -- sites have the same set, and a set can have thousands of tags.
+    enumerateSetEvals :: !(Map PointsToSet FunctionName),
+    -- | The function of each application of a set of the analysis, if a
+    -- closure of the set agrees with the layout.
+    enumerateSetApplies :: !(Map (PointsToSet, [[GrinRep]], ApplyResult) (Maybe FunctionName)),
+    -- | The function for the large sets of a layout that has the closures of
+    -- a set of the analysis.
+    enumerateSetOvers :: !(Map (PointsToSet, [[GrinRep]], ApplyResult) FunctionName),
     -- | The functions that apply a closure to its groups and the result to
     -- the other groups, by the number of the first groups.
     enumerateOvers :: !(Map (Int, [[GrinRep]], ApplyResult) GrinFunction)
@@ -124,7 +139,7 @@ enumerateEvalApply analysis thunks program =
     (functions, final) =
       runState
         (mapM enumerateFunction (grinFunctions program))
-        (EnumerateState names' (1 + maximumProgramVarUnique program) (Map.singleton thunks allThunks) Map.empty Map.empty Map.empty)
+        (EnumerateState names' (1 + maximumProgramVarUnique program) (Map.singleton thunks allThunks) Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty)
     signatures =
       Map.fromList
         ( [(grinFunctionName function, (map grinVarRuntimeRep (grinFunctionParameters function), grinFunctionResultRep function)) | function <- grinFunctions program]
@@ -149,20 +164,24 @@ enumerateEvalApply analysis thunks program =
         GrinCase scrutinee binder alternatives ->
           GrinCase scrutinee binder <$> mapM (\alternative -> (\rhs -> alternative {grinAltRhs = rhs}) <$> enumerate function (grinAltRhs alternative)) alternatives
         GrinEval _ runtimeRep value -> do
-          entry <- evalFunction (siteThunks (siteTags function value))
+          entry <- siteEval (siteObjects function value)
           pure (GrinEval (EvalEnter entry) runtimeRep value)
         GrinApply resultRep value groups ->
-          applyCall (siteClosures (siteTags function value)) resultRep value groups
+          applyCall (siteObjects function value) resultRep value groups
         _ -> pure expression
 
-    -- The tags of the objects of a value, if the analysis has them.
-    siteTags function value =
+    -- The objects of a value, if the analysis has them.
+    siteObjects function value =
       case value of
         GrinVarValue var
-          | Just tags <- analysis >>= \result -> valueTags result function var -> Just tags
-          | otherwise -> globalTags (grinVarName var)
-        GrinGlobalValue name -> globalTags name
-        GrinLitValue {} -> Nothing
+          | Just set <- analysis >>= \result -> valueSet result function var -> KnownSet set
+          | otherwise -> OtherObjects (globalTags (grinVarName var))
+        GrinGlobalValue name -> OtherObjects (globalTags name)
+        GrinLitValue {} -> OtherObjects Nothing
+    objectTags objects =
+      case objects of
+        KnownSet set -> (`setTags` set) <$> analysis
+        OtherObjects tags -> tags
     globalTags name = (\node -> PossibleTags (Set.singleton (grinNodeTag node)) False) <$> Map.lookup name globalNodes
 
     siteThunks known =
@@ -180,6 +199,18 @@ enumerateEvalApply analysis thunks program =
         Just (PossibleTags tags unknown) ->
           SiteClosures (unknown || not (all isFunctionClosure tags)) (Set.filter isFunctionClosure tags) (SomeClosures (if unknown then escapedClosures else Set.empty))
 
+    siteEval objects =
+      case objects of
+        OtherObjects tags -> evalFunction (siteThunks tags)
+        KnownSet set -> do
+          known <- gets (Map.lookup set . enumerateSetEvals)
+          case known of
+            Just name -> pure name
+            Nothing -> do
+              name <- evalFunction (siteThunks (objectTags objects))
+              modify' (\state -> state {enumerateSetEvals = Map.insert set name (enumerateSetEvals state)})
+              pure name
+
     evalFunction members
       | Set.size members > enumerateSetLimit = pure allThunks
       | otherwise = do
@@ -191,18 +222,36 @@ enumerateEvalApply analysis thunks program =
               modify' (\state -> state {enumerateEvals = Map.insert members name (enumerateEvals state)})
               pure name
 
-    applyCall (SiteClosures open known shared) resultRep value groups = do
+    applyCall objects resultRep value groups = do
+      selected <- case objects of
+        OtherObjects tags -> selectFunction (siteClosures tags)
+        KnownSet set -> do
+          let key = (set, shape, ApplyResult (show resultRep) resultRep)
+          known <- gets (Map.lookup key . enumerateSetApplies)
+          case known of
+            Just name -> pure name
+            Nothing -> do
+              name <- selectFunction (siteClosures (objectTags objects))
+              modify' (\state -> state {enumerateSetApplies = Map.insert key name (enumerateSetApplies state)})
+              pure name
+      pure $ case selected of
+        Nothing -> GrinApply resultRep value groups
+        Just name -> GrinCall resultRep name (value : concat groups)
+      where
+        shape = map (map grinValueRuntimeRep) groups
+        selectFunction = applySelection resultRep shape
+
+    -- The function that applies one of the closures, if one of them agrees
+    -- with the layout.
+    applySelection resultRep shape (SiteClosures open known shared) = do
       sharedFitting <- fittingClosures shared
       -- A closure without an alternative goes to the default alternative.
       let (fits, others) = Set.partition (isJust . applicationOf resultRep shape) known
           fitting = fits <> sharedFitting
       if Set.null fitting
-        then pure (GrinApply resultRep value groups)
-        else do
-          name <- applyFunction (if Set.size fitting > enumerateSetLimit then Nothing else Just (open || not (Set.null others))) fitting resultRep shape
-          pure (GrinCall resultRep name (value : concat groups))
+        then pure Nothing
+        else Just <$> applyFunction (if Set.size fitting > enumerateSetLimit then Nothing else Just (open || not (Set.null others))) fitting resultRep shape
       where
-        shape = map (map grinValueRuntimeRep) groups
         -- Many sites have the same large set, thus the state keeps the part
         -- of the set that agrees with a layout.
         fittingClosures closures
@@ -281,7 +330,7 @@ enumerateEvalApply analysis thunks program =
             ApplyOver count -> do
               let (taken, rest) = splitAt count values
               result <- freshVar "$applied" liftedGrinRep
-              next <- applyCall (siteClosures (analysis >>= \known -> resultTags known name)) resultRep (GrinVarValue result) rest
+              next <- applyCall (maybe (OtherObjects Nothing) KnownSet (analysis >>= \known -> resultSet known name)) resultRep (GrinVarValue result) rest
               pure (Just (alternative (GrinBind [result] (call liftedResultRep taken) next)))
 
     -- An application with too many groups needs a frame for the other
@@ -292,9 +341,8 @@ enumerateEvalApply analysis thunks program =
     overFunction count resultRep shape tag callee = do
       let (taken, rest) = splitAt count shape
           key = (count, shape, ApplyResult (show resultRep) resultRep)
-          SiteClosures _ known others = siteClosures (analysis >>= \result -> resultTags result callee)
       first <- applyFunction Nothing (Set.singleton tag) liftedResultRep taken
-      second <- applyFunction Nothing (Set.filter (isJust . applicationOf resultRep rest) (known <> membersOf others)) resultRep rest
+      second <- resultFunction resultRep rest callee
       existing <- gets (Map.lookup key . enumerateOvers)
       case existing of
         Just over -> pure (grinFunctionName over)
@@ -317,6 +365,25 @@ enumerateEvalApply analysis thunks program =
                   }
           modify' (\state -> state {enumerateOvers = Map.insert key over (enumerateOvers state)})
           pure name
+
+    -- The function for the large sets that applies the result of a function.
+    -- Thousands of functions can return the same set.
+    resultFunction resultRep shape callee =
+      case analysis >>= (`resultSet` callee) of
+        Nothing -> make Nothing
+        Just set -> do
+          let key = (set, shape, ApplyResult (show resultRep) resultRep)
+          known <- gets (Map.lookup key . enumerateSetOvers)
+          case known of
+            Just name -> pure name
+            Nothing -> do
+              name <- make (objectTags (KnownSet set))
+              modify' (\state -> state {enumerateSetOvers = Map.insert key name (enumerateSetOvers state)})
+              pure name
+      where
+        make tags = do
+          let SiteClosures _ known others = siteClosures tags
+          applyFunction Nothing (Set.filter (isJust . applicationOf resultRep shape) (known <> membersOf others)) resultRep shape
 
     -- What an application does with a closure, if the layouts agree. Each
     -- other closure cannot get to the application.
