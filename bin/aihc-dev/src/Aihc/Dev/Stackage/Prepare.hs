@@ -80,7 +80,7 @@ import Control.Concurrent.Async (forConcurrently)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
 import Control.Concurrent.STM (atomically, newTVarIO, readTVar, writeTVar)
 import Control.DeepSeq (force)
-import Control.Exception (SomeAsyncException, SomeException, bracket_, displayException, evaluate, fromException, mask, onException, throwIO, try)
+import Control.Exception (SomeAsyncException, SomeException, bracket_, displayException, evaluate, finally, fromException, mask, onException, throwIO, try)
 import Control.Monad (filterM, forM, forM_, unless, void, when)
 import Data.ByteString qualified as BS
 import Data.Char (isAlpha, isUpper)
@@ -322,8 +322,12 @@ prepareCorpus options paths snapshot = do
       case earlier of
         Just written -> [] <$ report package written
         Nothing -> pure [(needs plan, (plan, package, digest))]
+    -- A killed preparation can leave build output.
+    removeBuildOutput (flattenBuildRoot paths)
     runBuilds (prepareFlattenJobs options) work $ \stored (plan, package, digest) -> do
-      written <- flattenPackage options executable compiler paths stored (constraintsFor (plannedPackageName plan)) (corpusIdentity package) digest
+      written <-
+        flattenPackage options executable compiler paths stored (constraintsFor (plannedPackageName plan)) (corpusIdentity package) digest
+          `finally` removeBuildOutput (packageBuildRoot paths (corpusIdentity package))
       when written (stored (needs plan))
       report package written
     -- A flat package changes its own text. Its hidden names change the text
@@ -654,6 +658,24 @@ flattenedBefore options paths compiler package patches = do
 flattenFailedPath :: StatePaths -> Text -> FilePath
 flattenFailedPath paths package = stateFlat paths </> "logs" </> takeFileName (T.unpack package) <> ".failed"
 
+-- | The directory for the build output of the packages that the preparation
+-- flattens now.
+flattenBuildRoot :: StatePaths -> FilePath
+flattenBuildRoot paths = stateFlat paths </> ".build"
+
+-- | The build output of one package. Without this directory, the compiler
+-- uses the directory of the source, and no one deletes the output. It is
+-- approximately 100 MB for each package.
+packageBuildRoot :: StatePaths -> Text -> FilePath
+packageBuildRoot paths package = flattenBuildRoot paths </> takeFileName (T.unpack package)
+
+-- | Delete build output. An error here must not stop the preparation. The
+-- next preparation deletes the files that remain.
+removeBuildOutput :: FilePath -> IO ()
+removeBuildOutput directory = do
+  found <- doesDirectoryExist directory
+  when found (void (attempt (removeDirectoryRecursive directory)))
+
 -- | The compiler and the patches of a failure. In the file, they follow the
 -- line with the kind of the failure.
 failureRecord :: String -> Maybe String -> Text
@@ -684,7 +706,7 @@ flattenPackage options executable compiler paths stored constraints package patc
     -- Some packages use all the memory. The limit protects the machine.
     (_, _, _, process) <-
       createProcess
-        (proc executable ([compilerCommand, "flatten", "--allow-hidden-names", "-w", "-O0", "--ignore-project", "--unsafe-allow-known-bad-libraries", "-o", partialOutput, identity, "--target", renderNativeTarget (prepareTarget options)] <> concat [["--constraint", constraint] | constraint <- constraints] <> ["+RTS", "-T", "-M8G", "-RTS"]))
+        (proc executable ([compilerCommand, "flatten", "--allow-hidden-names", "-w", "-O0", "--ignore-project", "--unsafe-allow-known-bad-libraries", "--build-root", packageBuildRoot paths package, "-o", partialOutput, identity, "--target", renderNativeTarget (prepareTarget options)] <> concat [["--constraint", constraint] | constraint <- constraints] <> ["+RTS", "-T", "-M8G", "-RTS"]))
           { -- This directory has no directory with the name of a package.
             cwd = Just (takeDirectory logPath),
             std_in = NoStream,

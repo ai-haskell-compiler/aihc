@@ -342,6 +342,10 @@ data BackendStamp = BackendStamp
     -- from the options. See 'backendCodeDigest' of "Aihc.Cli.Install". It
     -- is an empty text for a store package.
     backendStampCode :: !Text,
+    -- | The digest of the part of the optimizer interfaces that the backend
+    -- used, see "Aihc.Cli.InterfaceSlice". It is an empty text for a store
+    -- package, and for a build without interfaces.
+    backendStampSlice :: !Text,
     backendStampFiles :: ![FileStamp],
     -- | The files outside the unit that its backend read, by path: the
     -- headers the capi wrappers included, and the optimizer interfaces of
@@ -527,19 +531,21 @@ instance Cbor ResolveStamp where
 
 instance Cbor BackendStamp where
   toCbor value =
-    cborArray 7
-      <> cborText "aihc-backendstamp-3"
+    cborArray 8
+      <> cborText "aihc-backendstamp-4"
       <> toCbor (backendStampOptions value)
       <> toCbor (backendStampStart value)
       <> toCbor (backendStampCode value)
+      <> toCbor (backendStampSlice value)
       <> toCbor (backendStampFiles value)
       <> toCbor (backendStampExternalFiles value)
       <> toCbor (backendStampMissing value)
   fromCbor = do
-    expectArray 7
-    "aihc-backendstamp-3" <- getText
+    expectArray 8
+    "aihc-backendstamp-4" <- getText
     BackendStamp
       <$!> fromCbor
+        <*!> fromCbor
         <*!> fromCbor
         <*!> fromCbor
         <*!> fromCbor

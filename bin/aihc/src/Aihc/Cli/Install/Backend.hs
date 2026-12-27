@@ -16,9 +16,7 @@ module Aihc.Cli.Install.Backend
 where
 
 import Aihc.Cli.Backend (compileGrinToFor, lowerTargetFor)
-import Aihc.Cli.BuildStamp (bytesDigest, writeRecord)
 import Aihc.Cli.CapiStub (CapiStubOptions (..))
-import Aihc.Cli.InterfaceReach (interfaceDigests)
 import Aihc.Cli.LiveHeap (measureLiveHeap, renderLiveHeap)
 import Aihc.Cli.StageReport (stageClockNSec)
 import Aihc.Cli.TaskGraph (renderDuration)
@@ -119,11 +117,8 @@ configMergeCheck config
 -- With @--coverage@, it also writes the @.mix@ file of each module. The
 -- file names the source of the module, relative to the root of its
 -- package.
---
--- The flag gives each interface the file with the digests of its parts,
--- see "Aihc.Cli.InterfaceReach".
-desugarCheckedModules :: ModuleCompileConfig -> Bool -> (String -> IO ()) -> PackageId -> Fc.DesugarFacts -> (Text -> ModuleOutputPaths) -> (Text -> FilePath) -> Map.Map Text DesugarConfig -> [TcSyntax.Module] -> IO [FcModule]
-desugarCheckedModules config withDigests verbose primIdentity interface outputPaths sourceFile desugarConfigs checkedModules = do
+desugarCheckedModules :: ModuleCompileConfig -> (String -> IO ()) -> PackageId -> Fc.DesugarFacts -> (Text -> ModuleOutputPaths) -> (Text -> FilePath) -> Map.Map Text DesugarConfig -> [TcSyntax.Module] -> IO [FcModule]
+desugarCheckedModules config verbose primIdentity interface outputPaths sourceFile desugarConfigs checkedModules = do
   let moduleNames = map (fromMaybe "Main" . TcSyntax.moduleName) checkedModules
   do
     let kinds = primKinds primIdentity
@@ -194,11 +189,8 @@ desugarCheckedModules config withDigests verbose primIdentity interface outputPa
       let name = fcModuleName fcModule
           path = outputInterfacePath (outputPaths name)
           offered = Fc.moduleInterface primIdentity Fc.defaultInterfacePolicy (fcProgram fcModule)
-          bytes = Fc.encodeProgram offered
       createDirectoryIfMissing True (takeDirectory path)
-      BL.writeFile path bytes
-      when withDigests $
-        writeRecord (outputInterfaceDigestsPath (outputPaths name)) (interfaceDigests (bytesDigest bytes) offered)
+      BL.writeFile path (Fc.encodeProgram offered)
       verbose ("Write FC interface: " <> T.unpack name <> ", " <> show (length (Fc.programDecls offered)) <> " declarations")
 
     writeFcModule fcModule = do
