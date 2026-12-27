@@ -20,6 +20,7 @@ module Aihc.Cli.Options
     SpliceOptions (..),
     ThSandboxing (..),
     TestOptions (..),
+    UpgradeOptions (..),
     defaultPlanOptions,
     parseCommandIO,
     parseCommandPure,
@@ -31,7 +32,7 @@ where
 import Aihc.Cli.BuildCache (parseSize)
 import Aihc.Cli.BuiltinTool (Hsc2hsSource, parseHsc2hsSource)
 import Aihc.Cli.Warning (WarningOptions (..), parseWarningSetting)
-import Aihc.Hackage.Package (PackageName, Version, parsePackageIdentifier)
+import Aihc.Hackage.Package (PackageName, Version, parsePackageIdentifier, parseVersionString)
 import Aihc.Native (NativeTarget, OptimizationLevel (..), defaultOptimizationLevel, hostNativeTarget, parseNativeTarget, parseOptimizationLevel, renderNativeTarget, renderOptimizationLevel)
 import Aihc.PackagePlan (CoreLibsMode (..), parseCoreLibsMode, renderCoreLibsMode)
 import Aihc.PackagePlan.Project (ProjectSelection (..))
@@ -52,7 +53,17 @@ data Command
   | CmdRepl !ReplOptions
   | CmdRun !SpliceOptions !WarningOptions !(Maybe Hsc2hsSource) !RunOptions
   | CmdTest !SpliceOptions !WarningOptions !(Maybe Hsc2hsSource) !TestOptions
+  | CmdUpgrade !UpgradeOptions
   | CmdVersion
+  deriving (Eq, Show)
+
+-- | Replace the executable of aihc with a release.
+data UpgradeOptions = UpgradeOptions
+  { -- | Only tell the user if a newer release is available.
+    upgradeCheckOnly :: !Bool,
+    -- | The release to install. The default is the latest release.
+    upgradeToVersion :: !(Maybe Version)
+  }
   deriving (Eq, Show)
 
 -- | A report of the @.tix@ file of a program that @--coverage@ built.
@@ -524,7 +535,29 @@ commandParser =
               (CmdTest <$> spliceOptionsParser <*> warningOptionsParser <*> hsc2hsOption <*> testOptionsParser OA.<**> OA.helper)
               (OA.progDesc "Build the test suites of a Cabal package, or of every package of the project with all, at optimization level 1 by default, and run each of them")
           )
+        <> OA.command
+          "upgrade"
+          ( OA.info
+              (CmdUpgrade <$> upgradeOptionsParser OA.<**> OA.helper)
+              (OA.progDesc "Download the latest release of aihc, and replace this executable with it")
+          )
     )
+
+upgradeOptionsParser :: OA.Parser UpgradeOptions
+upgradeOptionsParser =
+  UpgradeOptions
+    <$> OA.switch
+      ( OA.long "check"
+          <> OA.help "Only tell if a newer release is available, and change nothing"
+      )
+    <*> OA.optional
+      ( OA.option
+          (OA.eitherReader (\text -> maybe (Left ("incorrect version: " <> text)) Right (parseVersionString text)))
+          ( OA.long "version"
+              <> OA.metavar "VERSION"
+              <> OA.help "Install the release VERSION. It can be older than this aihc"
+          )
+      )
 
 coverageOptionsParser :: OA.Parser CoverageOptions
 coverageOptionsParser =
