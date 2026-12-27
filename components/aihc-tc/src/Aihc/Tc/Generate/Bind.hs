@@ -1088,6 +1088,7 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
   envMetaVars <- filterM isOuterMeta (nubOrd (concatMap (predKindedMetaVars . ctPred) residualCts))
   typeBinderInfos <- traverse (binderMetaInfo placeholders) binders
   arities <- concat <$> mapM groupArity groups
+  complexPatternBinders <- complexPatternBinderKeys groups
   -- Haskell 2010 rule 1 restricts a whole declaration group: when one
   -- binding of the group is a pattern binding or a binding without
   -- arguments and without a signature, no binder of the group abstracts
@@ -1143,7 +1144,12 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
       -- A type variable that an other constraint of a restricted binder
       -- constrains stays monomorphic. Thus a nested wanted that mentions
       -- such a variable is a constraint like the others.
-      (nestedCts, plainCts) = List.partition (\ct -> ctNestedDepth ct > 0 && abstractable ct) residualCts
+      --
+      -- A pattern binding with a pattern that is not a variable stays
+      -- restricted. A part of its pattern cannot have a type with a nested
+      -- quantifier, thus GHC rejects such a binding.
+      ownedByComplexPattern ct = any (`Set.member` complexPatternBinders) (ownersOf (generalizableMetas (ctPred ct)))
+      (nestedCts, plainCts) = List.partition (\ct -> ctNestedDepth ct > 0 && abstractable ct && not (ownedByComplexPattern ct)) residualCts
       settleNested plain candidates =
         let (_, constrained) = restrictedGroupOf (classConstraintsOf plain) restricted
             (free, held) = List.partition (not . any (`Set.member` constrained) . generalizableMetas . ctPred) candidates
@@ -1289,7 +1295,24 @@ restrictedBinderKeys groups = do
   restriction <- tcMonomorphismRestriction
   if restriction
     then Set.fromList . concat <$> mapM restrictedKeys groups
-    else Set.fromList . concat <$> mapM complexPatternKeys groups
+    else complexPatternBinderKeys groups
+  where
+    restrictedKeys group =
+      case group of
+        MergedFunctionBind name _ (match : _)
+          | null (matchPats match) -> (: []) <$> resolvedLocalTermKey name
+        MergedFunctionBind {} -> pure []
+        SingleDecl decl ->
+          case peelDeclSourceSpan decl of
+            DeclValue (PatternBind _ pat _) -> patternBinderKeyList pat
+            DeclValue (FunctionBind name (match : _))
+              | null (matchPats match) -> (: []) <$> resolvedLocalTermKey name
+            _ -> pure []
+
+-- | The binders of the pattern bindings with a pattern that is not a
+-- variable.
+complexPatternBinderKeys :: [DeclGroup] -> TcM (Set.Set Entity)
+complexPatternBinderKeys groups = Set.fromList . concat <$> mapM complexPatternKeys groups
   where
     complexPatternKeys group =
       case group of
@@ -1306,17 +1329,6 @@ restrictedBinderKeys groups = do
         PParen inner -> isVariablePattern inner
         PVar {} -> True
         _ -> False
-    restrictedKeys group =
-      case group of
-        MergedFunctionBind name _ (match : _)
-          | null (matchPats match) -> (: []) <$> resolvedLocalTermKey name
-        MergedFunctionBind {} -> pure []
-        SingleDecl decl ->
-          case peelDeclSourceSpan decl of
-            DeclValue (PatternBind _ pat _) -> patternBinderKeyList pat
-            DeclValue (FunctionBind name (match : _))
-              | null (matchPats match) -> (: []) <$> resolvedLocalTermKey name
-            _ -> pure []
 
 -- | Free meta-variables of a zonked type.
 typeMetaVars :: TcType -> [Unique]

@@ -1,0 +1,20 @@
+extensions:
+- RankNTypes
+modules:
+- |
+  module Test where
+  data Bool = False | True
+  data Pair a b = Pair a b
+  class C a where
+    m :: a -> Bool
+  via :: Bool -> forall a. C a => a -> Bool
+  via x _ = x
+  local :: Bool
+  local = True
+    where
+      Pair f g = Pair via via
+reason: a part of a pattern cannot have a type with a nested quantifier,
+  thus the monomorphism restriction applies to the wanted of the nested
+  context, and FC generation gets no pattern binding with a predicate
+typechecks: [false]
+status: pass
