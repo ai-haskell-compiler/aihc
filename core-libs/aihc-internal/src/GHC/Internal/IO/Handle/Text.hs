@@ -44,10 +44,12 @@ import GHC.Internal.IO.Handle.Internals
   ( flushByteWriteBuffer,
     flushCharReadBuffer,
     flushWriteBuffer,
+    hClose_help,
     ioe_EOF,
     wantReadableHandle,
     wantReadableHandle_,
     wantWritableHandle,
+    withHandle,
   )
 import GHC.Internal.IO.Unsafe (unsafeInterleaveIO)
 import GHC.Internal.IORef (readIORef, writeIORef)
@@ -412,28 +414,40 @@ hGetContents :: Handle -> IO String
 hGetContents handle =
   wantReadableHandle "hGetContents" handle $ \handle_ -> do
     flushCharReadBuffer handle_
-    text <- lazyRead handle_
+    text <- lazyRead handle
     return (handle_ {haType = SemiClosedHandle}, text)
 
 -- | Each step decodes all the complete characters in the byte buffer, as
 -- the GHC 'hGetContents' does. Thus a step, and its 'unsafeInterleaveIO',
 -- is for one buffer and not for one character.
-lazyRead :: Handle__ -> IO String
-lazyRead handle_ = unsafeInterleaveIO (lazyReadBuffer handle_)
+--
+-- Each step takes the state of the handle again. Thus a step sees a close
+-- of the handle, and then the text stops, as in GHC.
+lazyRead :: Handle -> IO String
+lazyRead handle =
+  unsafeInterleaveIO $
+    withHandle "hGetContents" handle $ \handle_ ->
+      case haType handle_ of
+        SemiClosedHandle -> lazyReadBuffer handle handle_
+        ClosedHandle -> return (handle_, [])
+        _ -> ioException (IOError (Just handle) IllegalOperation "hGetContents" "illegal handle type" Nothing Nothing)
 
-lazyReadBuffer :: Handle__ -> IO String
-lazyReadBuffer handle_@Handle__ {haByteBuffer} = do
+-- | Read one buffer. At the end of the input, close the handle, as GHC
+-- does. If not, each lazy read to the end keeps its file descriptor open.
+lazyReadBuffer :: Handle -> Handle__ -> IO (Handle__, String)
+lazyReadBuffer handle handle_@Handle__ {haByteBuffer} = do
   filled <- fillIfEmpty handle_
   case filled of
-    False -> return []
+    False -> lazyReadEnd handle_
     True -> do
       buffer@Buffer {bufRaw, bufL, bufR} <- readIORef haByteBuffer
-      rest <- lazyRead handle_
+      rest <- lazyRead handle
       withRawBuffer bufRaw $ \pointer -> case byteMode handle_ of
         -- Each byte is one character.
         True -> do
           writeIORef haByteBuffer $! buffer {bufL = bufR}
-          decodeBytes pointer bufL bufR rest
+          text <- decodeBytes pointer bufL bufR rest
+          return (handle_, text)
         False -> do
           stop <- completeUtf8 pointer bufL bufR
           case stop == bufL of
@@ -441,10 +455,19 @@ lazyReadBuffer handle_@Handle__ {haByteBuffer} = do
             -- 'readChar' reads them across the refill.
             True -> do
               next <- readChar handle_
-              return (maybe [] (: rest) next)
+              case next of
+                Nothing -> lazyReadEnd handle_
+                Just char -> return (handle_, char : rest)
             False -> do
               writeIORef haByteBuffer $! buffer {bufL = stop}
-              decodeUtf8 pointer bufL stop rest
+              text <- decodeUtf8 pointer bufL stop rest
+              return (handle_, text)
+
+-- | The end of a lazy read: close the handle and give no more text.
+lazyReadEnd :: Handle__ -> IO (Handle__, String)
+lazyReadEnd handle_ = do
+  (closed, _) <- hClose_help handle_
+  return (closed, [])
 
 -- | The characters of the bytes from @index@ to @stop@ in front of @rest@,
 -- one character for each byte.
