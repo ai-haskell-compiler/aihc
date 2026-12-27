@@ -19,6 +19,9 @@ A level names what the build is for. Nothing else about it is fixed here.
 | `-O2` | Produce fast code with the standard optimization passes. | The whole program, merged into one System FC program. |
 | `-Os` | Produce a small executable, with the whole program in view. | The whole program. |
 
+[optimization-levels.md](optimization-levels.md) gives the rule that puts a
+pass in the plan of a level.
+
 `-O2` and `-Os` merge the System FC of every module of the program, drop the
 declarations the entry does not reach, and run the passes once on the result.
 `-O0` and `-O1` run the passes on each module as it is lowered. `--lto` at
