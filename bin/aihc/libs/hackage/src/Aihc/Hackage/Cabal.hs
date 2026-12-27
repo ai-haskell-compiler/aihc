@@ -142,6 +142,7 @@ import Aihc.Hackage.Util (existingPaths, moduleFilesForBuildInfo, moduleNameFile
 import Control.Exception (bracket)
 import Control.Monad (unless, when)
 import Data.ByteString qualified as BS
+import Data.Containers.ListUtils (nubOrd)
 import Data.List (intercalate, isPrefixOf, nub, stripPrefix)
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
@@ -466,7 +467,7 @@ collectLibraryExposedModules = collectLibraryExposedModulesIn hostBuildContext
 -- conditions of one build context.
 collectLibraryExposedModulesIn :: BuildContext -> Package -> [Text]
 collectLibraryExposedModulesIn context package =
-  nub [moduleName | build <- activeLibraryBuildInfos context package, moduleName <- exposedModules build]
+  nubOrd [moduleName | build <- activeLibraryBuildInfos context package, moduleName <- exposedModules build]
 
 -- | A module reexport from a Cabal library.
 data ModuleReexport = ModuleReexport
@@ -708,20 +709,20 @@ dedupeFiles = go Set.empty
 libraryFilesFor :: (String -> IO ()) -> (OS, Arch) -> Package -> (Condition -> Bool) -> FilePath -> Maybe Text -> Conditional BuildInfo -> IO [FileInfo]
 libraryFilesFor warn platform package evalCond packageRoot libName tree = do
   let build = collectMergedBuildInfo evalCond tree
-      moduleNames = nub (exposedModules build <> otherModules build <> autogenModules build)
+      moduleNames = nubOrd (exposedModules build <> otherModules build <> autogenModules build)
   if not (isBuildable build)
     then pure []
     else do
       paths <- listedModuleFiles warn package (maybe "the library" (("the library " <>) . T.unpack) libName) packageRoot build moduleNames
       generatedPaths <- generatedPathsFiles platform packageRoot package (maybe "" (("-lib-" <>) . T.unpack) libName) moduleNames
       pure $
-        [sourceFileInfo packageRoot build path | path <- paths]
+        sourceFileInfos packageRoot build paths
           <> [generatedPathsFileInfo packageRoot path | path <- generatedPaths]
 
 executableFilesFor :: (String -> IO ()) -> (OS, Arch) -> Package -> (Condition -> Bool) -> FilePath -> String -> Text -> Conditional BuildInfo -> IO [FileInfo]
 executableFilesFor warn platform package evalCond packageRoot suffix exeName tree = do
   let build = collectMergedBuildInfo evalCond tree
-      moduleNames = nub (otherModules build <> autogenModules build)
+      moduleNames = nubOrd (otherModules build <> autogenModules build)
   if not (isBuildable build)
     then pure []
     else do
@@ -729,7 +730,7 @@ executableFilesFor warn platform package evalCond packageRoot suffix exeName tre
       mainFiles <- executableMainFiles packageRoot build
       generatedPaths <- generatedPathsFiles platform packageRoot package (suffix <> T.unpack exeName) moduleNames
       pure $
-        [sourceFileInfo packageRoot build path | path <- moduleFiles]
+        sourceFileInfos packageRoot build moduleFiles
           <> mainFiles
           <> [generatedPathsFileInfo packageRoot path | path <- generatedPaths]
 
@@ -777,25 +778,29 @@ warnToStderr = hPutStrLn stderr
 executableMainFiles :: FilePath -> BuildInfo -> IO [FileInfo]
 executableMainFiles packageRoot build = do
   paths <- existingPaths [dir </> mainPath | dir <- sourceDirs packageRoot build, mainPath <- maybe [] pure (mainIs build)]
-  pure [sourceFileInfo packageRoot build path | path <- paths]
+  pure (sourceFileInfos packageRoot build paths)
 
-sourceFileInfo :: FilePath -> BuildInfo -> FilePath -> FileInfo
-sourceFileInfo packageRoot build path =
-  FileInfo
-    { fileInfoPath = path,
-      fileInfoName = packageRelativeName packageRoot path,
-      fileInfoExtensions = extractExtensions build,
-      fileInfoCppOptions = map T.unpack (cppOptions build),
-      fileInfoIncludeDirs = extractIncludeDirs packageRoot build,
-      fileInfoLanguage = extractLanguage build,
-      fileInfoDependencies = extractDependencies build,
-      fileInfoBuildTools = nub [toolName tool | tool <- buildTools build],
-      fileInfoPreprocessor = filePreprocessor path,
-      fileInfoC2hsHeader = extractC2hsHeader build,
-      fileInfoLiterateFilter = literateFilter (map T.unpack (ghcOptions build)),
-      fileInfoLayoutChecks = layoutChecksOption (map T.unpack (ghcOptions build)),
-      fileInfoIgnoreAsserts = ignoreAssertsOption (map T.unpack (ghcOptions build))
-    }
+-- | The files of a component. The files share the settings of the
+-- component: a component can have thousands of files.
+sourceFileInfos :: FilePath -> BuildInfo -> [FilePath] -> [FileInfo]
+sourceFileInfos packageRoot build paths = [settings {fileInfoPath = path, fileInfoName = packageRelativeName packageRoot path, fileInfoPreprocessor = filePreprocessor path} | path <- paths]
+  where
+    settings =
+      FileInfo
+        { fileInfoPath = packageRoot,
+          fileInfoName = "",
+          fileInfoExtensions = extractExtensions build,
+          fileInfoCppOptions = map T.unpack (cppOptions build),
+          fileInfoIncludeDirs = extractIncludeDirs packageRoot build,
+          fileInfoLanguage = extractLanguage build,
+          fileInfoDependencies = extractDependencies build,
+          fileInfoBuildTools = nub [toolName tool | tool <- buildTools build],
+          fileInfoPreprocessor = Nothing,
+          fileInfoC2hsHeader = extractC2hsHeader build,
+          fileInfoLiterateFilter = literateFilter (map T.unpack (ghcOptions build)),
+          fileInfoLayoutChecks = layoutChecksOption (map T.unpack (ghcOptions build)),
+          fileInfoIgnoreAsserts = ignoreAssertsOption (map T.unpack (ghcOptions build))
+        }
 
 -- | The name of a file of a package in the compiler output: its path
 -- relative to the package root. A file outside the package root keeps its

@@ -225,6 +225,7 @@ module GHC.Prim
     compactAllocateBlock#,
     compactFixupPointers#,
     anyToAddr#,
+    aihcDataField#,
     aihcInfoSource#,
     addrToAny#,
     compactAdd#,
@@ -837,6 +838,13 @@ foreign import prim dataToTagSmall# :: forall {l :: Levity} (a :: TYPE ('BoxedRe
 
 -- | See 'dataToTagSmall#'.
 foreign import prim dataToTagLarge# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)). a -> Int#
+
+-- | Give the field of a value at a zero-based position in its constructor.
+-- The compiler evaluates the first argument first. All the fields of the
+-- constructor must be boxed, and the constructor must have no constraints.
+-- The position must be the one of a field, and the result type must be the
+-- type of that field. The tables of "GHC.Prim.Deriving" use it.
+foreign import prim aihcDataField# :: forall {l :: Levity} (a :: TYPE ('BoxedRep l)) b. a -> Int# -> (# b #)
 
 infixr 0 `seq`
 

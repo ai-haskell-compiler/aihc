@@ -20,7 +20,7 @@ import Data.ByteString.Unsafe qualified as BU
 import Data.Int (Int64)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
-import Data.List (foldl', mapAccumL)
+import Data.List (foldl', mapAccumL, scanl')
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
@@ -28,7 +28,9 @@ import Data.MonoidMap qualified as MonoidMap
 import Data.Primitive.ByteArray (ByteArray (..), MutableByteArray, newPinnedByteArray, setByteArray, unsafeFreezeByteArray, writeByteArray)
 import Data.Set qualified as Set
 import Data.Text (Text)
+import Data.Text qualified as T
 import Data.Text.Encoding qualified as Text
+import Data.Text.Unsafe (lengthWord8)
 import Data.Vector.Unboxed qualified as U
 import Data.Vector.Unboxed.Mutable qualified as MU
 import Data.Word (Word32, Word64, Word8)
@@ -579,14 +581,10 @@ writeTableSectionHeader buffer offset name sectionType tableOffset size link inf
 
 buildStringTable :: [Text] -> (Map Text Word32, ByteString)
 buildStringTable names =
-  let uniqueNames = Map.keys (Map.fromList [(name, ()) | name <- names])
-      (_, entries) = mapAccumL add 1 uniqueNames
-      table = BS.cons 0 (BS.concat [bytes <> BS.singleton 0 | (_, bytes) <- entries])
-   in (Map.fromList [(name, offset) | (name, (offset, _)) <- zip uniqueNames entries], table)
-  where
-    add offset name =
-      let bytes = Text.encodeUtf8 name
-       in (offset + BS.length bytes + 1, (fromIntegral offset, bytes))
+  let uniqueNames = Set.toAscList (Set.fromList names)
+      offsets = scanl' (\offset name -> offset + fromIntegral (lengthWord8 name) + 1) 1 uniqueNames
+      table = Text.encodeUtf8 (T.concat ("\0" : concatMap (\name -> [name, "\0"]) uniqueNames))
+   in (Map.fromDistinctAscList (zip uniqueNames offsets), table)
 
 alignUp :: Word64 -> Word64 -> Word64
 alignUp alignment value = (value + alignment - 1) .&. (maxBound - (alignment - 1))

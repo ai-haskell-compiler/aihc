@@ -23,12 +23,19 @@ module Aihc.Tc.Interface
     partitionTcInterfaceByModule,
     tcInterfaceOfModule,
 
+    -- * Instance facts with an index
+    InstanceFacts,
+    instanceFactsInterface,
+    instanceFactsFromInterface,
+    addInstanceFacts,
+
     -- * Facts by the module of their origin
     ModuleOrigin,
     FactEnv,
     emptyFactEnv,
     factEnvFromInterface,
     factEnvFromModules,
+    factEnvFromInstanceFacts,
     factEnvWithBoots,
     factEnvHasModule,
     factEnvUniqueBound,
@@ -42,7 +49,7 @@ module Aihc.Tc.Interface
     factEnvTyCon,
     factEnvTypeFamily,
     factEnvTypeSynonym,
-    factEnvInstanceCount,
+    factEnvInstances,
     factEnvInstancesOfModule,
     factEnvKindPolymorphicTyCon,
     factEnvDataType,
@@ -101,9 +108,6 @@ data TcInterface = TcInterface
   deriving (Eq, Show, Read, Generic)
 
 instance NFData TcInterface
-
--- | The identity of an instance: its dictionary origin and name.
-type InstanceKey = ((Text, Text), Text)
 
 tcInterfaceTerms :: TcInterface -> [(Entity, TypeScheme)]
 tcInterfaceTerms = Map.toList . tcInterfaceTermMap
@@ -313,6 +317,29 @@ tcInterfaceOfModule package name interface =
       | instancePackage == packageIdText package = Just instanceModule
       | otherwise = Nothing
 
+-- | The instance facts that a module group sees, with an index of the
+-- instances by their class.
+--
+-- 'addInstanceFacts' shares the maps and the index of the first argument.
+-- Thus the facts of a unit cost time only for the facts that the units below
+-- it do not have.
+data InstanceFacts = InstanceFacts
+  { instanceFactsInterface :: !TcInterface,
+    instanceFactsIndex :: InstanceIndex
+  }
+
+instanceFactsFromInterface :: TcInterface -> InstanceFacts
+instanceFactsFromInterface interface =
+  InstanceFacts interface (addInstanceIndex (tcInterfaceInstanceMap interface) emptyInstanceIndex)
+
+-- | Add the facts of an interface. The interfaces must agree on each fact
+-- that they share.
+addInstanceFacts :: InstanceFacts -> TcInterface -> InstanceFacts
+addInstanceFacts (InstanceFacts known index) added =
+  InstanceFacts
+    (mergeTcInterface TrustMergedFacts known added)
+    (addInstanceIndex (Map.difference (tcInterfaceInstanceMap added) (tcInterfaceInstanceMap known)) index)
+
 -- | The module that declares a fact: its name and its package. The name
 -- comes first, because two module names differ sooner than two package
 -- identities.
@@ -331,31 +358,38 @@ type ModuleOrigin = (Text, PackageId)
 data FactEnv = FactEnv
   { factEnvModules :: !(Map.Map ModuleOrigin TcInterface),
     factEnvExtra :: !TcInterface,
+    -- | The instances of the extra interface, by their class.
+    factEnvInstances :: InstanceIndex,
     -- | A number above each unique in the facts.
     factEnvUniqueBound :: !Int
   }
   deriving (Show)
 
 -- | An environment of the given facts.
-mkFactEnv :: Map.Map ModuleOrigin TcInterface -> TcInterface -> Int -> FactEnv
+mkFactEnv :: Map.Map ModuleOrigin TcInterface -> InstanceFacts -> Int -> FactEnv
 mkFactEnv modules extra bound =
   FactEnv
     { factEnvModules = modules,
-      factEnvExtra = extra,
+      factEnvExtra = instanceFactsInterface extra,
+      factEnvInstances = instanceFactsIndex extra,
       factEnvUniqueBound = bound
     }
 
 emptyFactEnv :: FactEnv
-emptyFactEnv = mkFactEnv Map.empty emptyTcInterface 0
+emptyFactEnv = mkFactEnv Map.empty (instanceFactsFromInterface emptyTcInterface) 0
 
 -- | The facts of one merged interface. Each lookup reads that interface.
 factEnvFromInterface :: TcInterface -> FactEnv
-factEnvFromInterface interface = mkFactEnv Map.empty interface (tcInterfaceUniqueBound interface)
+factEnvFromInterface interface = mkFactEnv Map.empty (instanceFactsFromInterface interface) (tcInterfaceUniqueBound interface)
 
 -- | The facts of the given modules, and the extra facts.
 factEnvFromModules :: Map.Map ModuleOrigin TcInterface -> TcInterface -> FactEnv
-factEnvFromModules modules extra =
-  mkFactEnv modules extra (Map.foldl' (\bound interface -> max bound (tcInterfaceUniqueBound interface)) (tcInterfaceUniqueBound extra) modules)
+factEnvFromModules modules = factEnvFromInstanceFacts modules . instanceFactsFromInterface
+
+-- | 'factEnvFromModules' for extra facts that have an index already.
+factEnvFromInstanceFacts :: Map.Map ModuleOrigin TcInterface -> InstanceFacts -> FactEnv
+factEnvFromInstanceFacts modules extra =
+  mkFactEnv modules extra (Map.foldl' (\bound interface -> max bound (tcInterfaceUniqueBound interface)) (tcInterfaceUniqueBound (instanceFactsInterface extra)) modules)
 
 -- | Add the facts of boot files to an environment. Each interface has the
 -- facts that the boot file of one module declares. The facts of a module
@@ -369,7 +403,7 @@ factEnvWithBoots boots env
   | otherwise =
       mkFactEnv
         (Map.union (factEnvModules env) added)
-        (mergeTcInterfaces TrustMergedFacts (factEnvExtra env : map tcInterfaceInstanceFacts (Map.elems added)))
+        (List.foldl' addInstanceFacts (InstanceFacts (factEnvExtra env) (factEnvInstances env)) (map tcInterfaceInstanceFacts (Map.elems added)))
         (Map.foldl' (\bound interface -> max bound (tcInterfaceUniqueBound interface)) (factEnvUniqueBound env) added)
   where
     added = Map.difference boots (factEnvModules env)
@@ -459,10 +493,6 @@ factEnvKindPolymorphicTyCon key env
     ForAll (_ : _) _ _ <- tciKindScheme info =
       Just info
   | otherwise = Nothing
-
--- | The number of instances in the facts.
-factEnvInstanceCount :: FactEnv -> Int
-factEnvInstanceCount = Map.size . tcInterfaceInstanceMap . factEnvExtra
 
 -- | The instances in the facts that the given module declares, in the
 -- order of 'tcInterfaceInstances'. The key of an instance starts with its

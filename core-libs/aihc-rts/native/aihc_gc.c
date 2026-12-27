@@ -1960,6 +1960,24 @@ void aihc_thunk_claim(AihcValue *thunk, AihcThread *owner) {
 static void aihc_pause_locked(AihcCapability *capability, AihcThread *thread,
                               AihcValue *frame);
 
+static void aihc_drop_free_variables(AihcCapability *capability,
+                                     unsigned collected, AihcValue *object);
+
+/* Claim a thunk in a pause of its thread. On one capability, no other thread
+   can be between the entry of the thunk and the loads of its free variables.
+   Thus the free variables are dead now, and the claim deletes them. A young
+   collection does not scan an old thunk, and the marker traces what it
+   finds. Without this step, an old thunk under evaluation kept alive all of
+   its input until its update. */
+static void aihc_pause_claim(AihcCapability *capability, AihcThread *thread,
+                             AihcValue *thunk) {
+  aihc_write_barrier(capability, thunk);
+  aihc_thunk_claim(thunk, thread);
+  if (capability->machine->capability_count == 1) {
+    aihc_drop_free_variables(capability, 0, thunk);
+  }
+}
+
 /* With workers, the claims take the object lock, as the updates and the
    attach of a waiter do. Only the thread of the stack marks its frames,
    and only the threads of this capability reach a young thunk, so a claim
@@ -1979,8 +1997,7 @@ static void aihc_pause(AihcCapability *capability, AihcThread *thread,
            AIHC_HEADER_TAG_MASK) != 0) {
         /* Claimed or evaluated: the claim leaves it as it is. */
       } else if (aihc_value_is_young(capability->machine, thunk)) {
-        aihc_write_barrier(capability, thunk);
-        aihc_thunk_claim(thunk, thread);
+        aihc_pause_claim(capability, thread, thunk);
       } else {
         aihc_object_lock(capability->machine);
         aihc_pause_locked(capability, thread, frame);
@@ -2006,8 +2023,7 @@ static void aihc_pause_locked(AihcCapability *capability, AihcThread *thread,
     if (info->frame_kind == AIHC_FRAME_UPDATE) {
       AihcValue *thunk = (AihcValue *)(uintptr_t)frame->fields[1];
       if ((thunk->header & AIHC_HEADER_TAG_MASK) == 0) {
-        aihc_write_barrier(capability, thunk);
-        aihc_thunk_claim(thunk, thread);
+        aihc_pause_claim(capability, thread, thunk);
       }
     }
     frame->header |= AIHC_FRAME_PROCESSED;
@@ -3426,6 +3442,13 @@ static void aihc_scan_one(AihcGcContext *context, AihcValue *object,
       context->claims[context->claim_count++] = (AihcValue *)thread;
     } else {
       aihc_thunk_claim(thunk, thread);
+      if (aihc_value_kind(thunk) == AIHC_OBJECT_BLACKHOLE &&
+          !aihc_thunk_is_evaluated(thunk)) {
+        /* This collection does not scan an old thunk, so the scan does not
+           delete its free variables. */
+        aihc_drop_free_variables(context->capability, context->collected,
+                                 thunk);
+      }
     }
     object->header |= AIHC_FRAME_PROCESSED;
   }
@@ -4299,9 +4322,19 @@ typedef struct AihcPinnedFree {
 
 static AihcPinnedFree
     *aihc_pinned_pool[AIHC_PINNED_POOL_LIMIT / AIHC_PINNED_POOL_STEP];
-/* Several capabilities allocate, and a collection frees, so the lists
-   take a lock. It is rarely contended. */
+/* The shared lists take a lock. They have the blocks that a full collection
+   frees. A block that the sweep of a young list frees goes to the lists of
+   its capability, which need no lock: only the thread of the capability or a
+   collection that stopped the machine uses them. With one list for all the
+   capabilities, four capabilities of the aihc compiler took 4 % of their time
+   for the lock. */
 static int aihc_pinned_pool_lock;
+/* The largest number of blocks that a capability takes from a shared list
+   at one time. */
+#define AIHC_PINNED_POOL_BATCH 32
+static AihcPinnedFree
+    *aihc_pinned_own_pool[AIHC_CAPABILITY_MAX]
+                         [AIHC_PINNED_POOL_LIMIT / AIHC_PINNED_POOL_STEP];
 
 static size_t aihc_pinned_pool_class(size_t bytes) {
   return (bytes + AIHC_PINNED_POOL_STEP - 1) / AIHC_PINNED_POOL_STEP - 1;
@@ -4343,7 +4376,8 @@ static uint64_t aihc_pinned_c_size(uint64_t bytes, uint64_t alignment) {
 
 /* A C allocation of at least the given bytes, from the pool when the size
    is small. The content is unspecified. */
-static void *aihc_pinned_pool_take(size_t bytes) {
+static void *aihc_pinned_pool_take(const AihcCapability *capability,
+                                   size_t bytes) {
   if (bytes > AIHC_PINNED_POOL_LIMIT) {
     void *allocation = malloc(bytes);
     if (allocation != NULL) {
@@ -4352,13 +4386,24 @@ static void *aihc_pinned_pool_take(size_t bytes) {
     return allocation;
   }
   size_t size_class = aihc_pinned_pool_class(bytes);
-  aihc_pinned_pool_acquire();
-  AihcPinnedFree *entry = aihc_pinned_pool[size_class];
-  if (entry != NULL) {
-    aihc_pinned_pool[size_class] = entry->next;
+  AihcPinnedFree **own = &aihc_pinned_own_pool[capability->index][size_class];
+  if (*own == NULL && __atomic_load_n(&aihc_pinned_pool[size_class],
+                                      __ATOMIC_RELAXED) != NULL) {
+    aihc_pinned_pool_acquire();
+    AihcPinnedFree **end = &aihc_pinned_pool[size_class];
+    *own = *end;
+    for (size_t count = 0; count < AIHC_PINNED_POOL_BATCH && *end != NULL;
+         ++count) {
+      end = &(*end)->next;
+    }
+    AihcPinnedFree *rest = *end;
+    *end = NULL;
+    __atomic_store_n(&aihc_pinned_pool[size_class], rest, __ATOMIC_RELAXED);
+    aihc_pinned_pool_release();
   }
-  aihc_pinned_pool_release();
+  AihcPinnedFree *entry = *own;
   if (entry != NULL) {
+    *own = entry->next;
     return entry;
   }
   void *allocation = malloc((size_class + 1) * AIHC_PINNED_POOL_STEP);
@@ -4378,36 +4423,53 @@ static void *aihc_pinned_pool_take(size_t bytes) {
    block is the page of its header. A C allocation is smaller than
    AIHC_LARGE_OBJECT_BYTES, so the block that holds an address starts in the
    page of the address or in one of the pages before it. Several
-   capabilities allocate, and a collection frees, so the table takes a lock.
-   The lock is the last lock that a thread takes. */
+   capabilities allocate, and a collection frees, so a table takes a lock.
+   The lock is the last lock that a thread takes, and a thread has only one
+   of them. The page of a block selects one of many tables, thus two
+   capabilities rarely wait for the same lock. */
 #define AIHC_PINNED_INDEX_PAGE_SHIFT 12
-#define AIHC_PINNED_INDEX_MINIMUM ((size_t)1024)
+#define AIHC_PINNED_INDEX_MINIMUM ((size_t)64)
+#define AIHC_PINNED_INDEX_TABLE_BITS 6
 
-static AihcPinnedBlock **aihc_pinned_index_slots;
-/* Zero or a power of two. */
-static size_t aihc_pinned_index_capacity;
-static size_t aihc_pinned_index_count;
-static int aihc_pinned_index_lock;
+typedef struct {
+  /* Each table has a cache line of its own. */
+  _Alignas(64) AihcPinnedBlock **slots;
+  /* Zero or a power of two. */
+  size_t capacity;
+  size_t count;
+  int lock;
+} AihcPinnedIndex;
 
-static void aihc_pinned_index_acquire(void) {
-  while (__atomic_exchange_n(&aihc_pinned_index_lock, 1, __ATOMIC_ACQUIRE)) {
-    while (__atomic_load_n(&aihc_pinned_index_lock, __ATOMIC_RELAXED)) {
+static AihcPinnedIndex aihc_pinned_index[1 << AIHC_PINNED_INDEX_TABLE_BITS];
+
+static void aihc_pinned_index_acquire(AihcPinnedIndex *table) {
+  while (__atomic_exchange_n(&table->lock, 1, __ATOMIC_ACQUIRE)) {
+    while (__atomic_load_n(&table->lock, __ATOMIC_RELAXED)) {
     }
   }
 }
 
-static void aihc_pinned_index_release(void) {
-  __atomic_store_n(&aihc_pinned_index_lock, 0, __ATOMIC_RELEASE);
+static void aihc_pinned_index_release(AihcPinnedIndex *table) {
+  __atomic_store_n(&table->lock, 0, __ATOMIC_RELEASE);
 }
 
 static uint64_t aihc_pinned_index_page(const void *address) {
   return (uint64_t)(uintptr_t)address >> AIHC_PINNED_INDEX_PAGE_SHIFT;
 }
 
-/* The first slot of the probes for a page. The multiplier spreads
-   consecutive pages over the table. */
+/* The multiplier spreads consecutive pages. */
+static uint64_t aihc_pinned_index_hash(uint64_t page) {
+  return page * UINT64_C(0x9E3779B97F4A7C15);
+}
+
+static AihcPinnedIndex *aihc_pinned_index_table(uint64_t page) {
+  return &aihc_pinned_index[aihc_pinned_index_hash(page) >>
+                            (64 - AIHC_PINNED_INDEX_TABLE_BITS)];
+}
+
+/* The first slot of the probes for a page. */
 static size_t aihc_pinned_index_home(uint64_t page, size_t mask) {
-  return (size_t)((page * UINT64_C(0x9E3779B97F4A7C15)) >> 32) & mask;
+  return (size_t)(aihc_pinned_index_hash(page) >> 32) & mask;
 }
 
 static void aihc_pinned_index_place(AihcPinnedBlock **slots, size_t mask,
@@ -4420,10 +4482,9 @@ static void aihc_pinned_index_place(AihcPinnedBlock **slots, size_t mask,
 }
 
 /* Keep the load at or below one half. */
-static void aihc_pinned_index_grow_locked(void) {
-  size_t capacity = aihc_pinned_index_capacity == 0
-                        ? AIHC_PINNED_INDEX_MINIMUM
-                        : 2 * aihc_pinned_index_capacity;
+static void aihc_pinned_index_grow_locked(AihcPinnedIndex *table) {
+  size_t capacity =
+      table->capacity == 0 ? AIHC_PINNED_INDEX_MINIMUM : 2 * table->capacity;
   if (capacity > SIZE_MAX / sizeof(AihcPinnedBlock *)) {
     aihc_fail("pinned block index is too large");
   }
@@ -4431,57 +4492,59 @@ static void aihc_pinned_index_grow_locked(void) {
   if (slots == NULL) {
     aihc_fail("out of memory for the pinned block index");
   }
-  for (size_t index = 0; index < aihc_pinned_index_capacity; ++index) {
-    if (aihc_pinned_index_slots[index] != NULL) {
-      aihc_pinned_index_place(slots, capacity - 1,
-                              aihc_pinned_index_slots[index]);
+  for (size_t index = 0; index < table->capacity; ++index) {
+    if (table->slots[index] != NULL) {
+      aihc_pinned_index_place(slots, capacity - 1, table->slots[index]);
     }
   }
-  free(aihc_pinned_index_slots);
-  aihc_pinned_index_slots = slots;
-  aihc_pinned_index_capacity = capacity;
+  free(table->slots);
+  table->slots = slots;
+  table->capacity = capacity;
 }
 
 static void aihc_pinned_index_insert(AihcPinnedBlock *block) {
-  aihc_pinned_index_acquire();
-  if (2 * (aihc_pinned_index_count + 1) > aihc_pinned_index_capacity) {
-    aihc_pinned_index_grow_locked();
+  AihcPinnedIndex *table =
+      aihc_pinned_index_table(aihc_pinned_index_page(block));
+  aihc_pinned_index_acquire(table);
+  if (2 * (table->count + 1) > table->capacity) {
+    aihc_pinned_index_grow_locked(table);
   }
-  aihc_pinned_index_place(aihc_pinned_index_slots,
-                          aihc_pinned_index_capacity - 1, block);
-  ++aihc_pinned_index_count;
-  aihc_pinned_index_release();
+  aihc_pinned_index_place(table->slots, table->capacity - 1, block);
+  ++table->count;
+  aihc_pinned_index_release(table);
 }
 
 /* Remove a block. The removal moves each later entry of the probe sequence
    back into the empty slot when its first slot is not after the empty
    slot, so a lookup can stop at the first empty slot. */
 static void aihc_pinned_index_remove(AihcPinnedBlock *block) {
-  aihc_pinned_index_acquire();
-  if (aihc_pinned_index_capacity == 0) {
+  AihcPinnedIndex *table =
+      aihc_pinned_index_table(aihc_pinned_index_page(block));
+  aihc_pinned_index_acquire(table);
+  if (table->capacity == 0) {
     aihc_fail("pinned block is not in the pinned block index");
   }
-  size_t mask = aihc_pinned_index_capacity - 1;
+  size_t mask = table->capacity - 1;
   size_t empty = aihc_pinned_index_home(aihc_pinned_index_page(block), mask);
-  while (aihc_pinned_index_slots[empty] != block) {
-    if (aihc_pinned_index_slots[empty] == NULL) {
+  while (table->slots[empty] != block) {
+    if (table->slots[empty] == NULL) {
       aihc_fail("pinned block is not in the pinned block index");
     }
     empty = (empty + 1) & mask;
   }
-  aihc_pinned_index_slots[empty] = NULL;
-  for (size_t slot = (empty + 1) & mask; aihc_pinned_index_slots[slot] != NULL;
+  table->slots[empty] = NULL;
+  for (size_t slot = (empty + 1) & mask; table->slots[slot] != NULL;
        slot = (slot + 1) & mask) {
     size_t home = aihc_pinned_index_home(
-        aihc_pinned_index_page(aihc_pinned_index_slots[slot]), mask);
+        aihc_pinned_index_page(table->slots[slot]), mask);
     if (((slot - home) & mask) >= ((slot - empty) & mask)) {
-      aihc_pinned_index_slots[empty] = aihc_pinned_index_slots[slot];
-      aihc_pinned_index_slots[slot] = NULL;
+      table->slots[empty] = table->slots[slot];
+      table->slots[slot] = NULL;
       empty = slot;
     }
   }
-  --aihc_pinned_index_count;
-  aihc_pinned_index_release();
+  --table->count;
+  aihc_pinned_index_release(table);
 }
 
 /* The byte array of a block when its payload holds an address. The address
@@ -4541,30 +4604,35 @@ AihcByteArray *aihc_pinned_array_containing(const void *buffer,
     return NULL;
   }
   AihcByteArray *found = NULL;
-  aihc_pinned_index_acquire();
-  if (aihc_pinned_index_capacity != 0) {
-    size_t mask = aihc_pinned_index_capacity - 1;
-    uint64_t last = aihc_pinned_index_page(buffer);
-    uint64_t first = aihc_pinned_index_page(
-        (const void *)(address < AIHC_LARGE_OBJECT_BYTES
-                           ? 0
-                           : address - AIHC_LARGE_OBJECT_BYTES));
-    for (uint64_t page = first; page <= last && found == NULL; ++page) {
+  uint64_t last = aihc_pinned_index_page(buffer);
+  uint64_t first = aihc_pinned_index_page(
+      (const void *)(address < AIHC_LARGE_OBJECT_BYTES
+                         ? 0
+                         : address - AIHC_LARGE_OBJECT_BYTES));
+  for (uint64_t page = first; page <= last && found == NULL; ++page) {
+    AihcPinnedIndex *table = aihc_pinned_index_table(page);
+    aihc_pinned_index_acquire(table);
+    if (table->capacity != 0) {
+      size_t mask = table->capacity - 1;
       for (size_t slot = aihc_pinned_index_home(page, mask);
-           aihc_pinned_index_slots[slot] != NULL && found == NULL;
+           table->slots[slot] != NULL && found == NULL;
            slot = (slot + 1) & mask) {
-        AihcPinnedBlock *block = aihc_pinned_index_slots[slot];
+        AihcPinnedBlock *block = table->slots[slot];
         if (aihc_pinned_index_page(block) == page) {
           found = aihc_block_array_at(block, address, start_out, size_out);
         }
       }
     }
+    aihc_pinned_index_release(table);
   }
-  aihc_pinned_index_release();
   return found;
 }
 
-void aihc_pinned_block_release(AihcPinnedBlock *block) {
+/* Give a block back: a region run to the region table, a small C allocation
+   to a pool, and another one to the C allocator. The owner is the capability
+   whose young list had the block, or NULL. See aihc_pinned_own_pool. */
+static void aihc_pinned_block_release(const AihcCapability *owner,
+                                      AihcPinnedBlock *block) {
   if (aihc_region_kind(block) == AIHC_REGION_COMPACT) {
     aihc_compact_release_blocks(aihc_region_run_base(block));
     return;
@@ -4577,9 +4645,15 @@ void aihc_pinned_block_release(AihcPinnedBlock *block) {
         bytes <= AIHC_PINNED_POOL_LIMIT) {
       AihcPinnedFree *entry = allocation;
       size_t size_class = aihc_pinned_pool_class(bytes);
+      if (owner != NULL) {
+        AihcPinnedFree **own = &aihc_pinned_own_pool[owner->index][size_class];
+        entry->next = *own;
+        *own = entry;
+        return;
+      }
       aihc_pinned_pool_acquire();
       entry->next = aihc_pinned_pool[size_class];
-      aihc_pinned_pool[size_class] = entry;
+      __atomic_store_n(&aihc_pinned_pool[size_class], entry, __ATOMIC_RELAXED);
       aihc_pinned_pool_release();
       return;
     }
@@ -4614,11 +4688,19 @@ static AihcPinnedBlock **aihc_pinned_list_link(AihcMachine *machine,
              : &machine->pinned_blocks;
 }
 
+static const AihcCapability *aihc_pinned_list_owner(const AihcMachine *machine,
+                                                    uint64_t index) {
+  return index < machine->capability_count ? machine->capabilities[index]
+                                           : NULL;
+}
+
 /* Free the blocks of one pinned list that are in the collected generations
-   and that nothing reached, and clear the marks of the others. On a young
-   list, a block that is now in gen2 moves to the gen2 list. */
+   and that nothing reached, and clear the marks of the others. On the young
+   list of a capability, a block that is now in gen2 moves to the gen2 list.
+   The gen2 list has no owner. */
 static void aihc_sweep_pinned_list(AihcGcContext *context,
-                                   AihcPinnedBlock **link, int young,
+                                   AihcPinnedBlock **link,
+                                   const AihcCapability *owner,
                                    const AihcPinnedBlock *stop) {
   AihcCapability *capability = context->capability;
   AihcMachine *machine = capability->machine;
@@ -4634,10 +4716,10 @@ static void aihc_sweep_pinned_list(AihcGcContext *context,
          of collected. */
       *link = block->next;
       aihc_fixed_uncharge(capability, block);
-      aihc_pinned_block_release(block);
+      aihc_pinned_block_release(owner, block);
       continue;
     }
-    if (young && generation == 2) {
+    if (owner != NULL && generation == 2) {
       *link = block->next;
       block->next = machine->pinned_blocks;
       machine->pinned_blocks = block;
@@ -4655,13 +4737,13 @@ static void aihc_sweep_pinned_list(AihcGcContext *context,
 static void aihc_sweep_pinned(AihcGcContext *context) {
   AihcMachine *machine = context->capability->machine;
   if (context->collected == 2) {
-    aihc_sweep_pinned_list(context, &machine->pinned_blocks, 0, NULL);
+    aihc_sweep_pinned_list(context, &machine->pinned_blocks, NULL, NULL);
   }
   for (uint64_t index = 0; index < machine->capability_count; ++index) {
     AihcCapability *other = machine->capabilities[index];
     if (context->local == NULL || other == context->local) {
       AihcGcWork *work = &aihc_gc_works[other->index];
-      aihc_sweep_pinned_list(context, &other->young_pinned, 1,
+      aihc_sweep_pinned_list(context, &other->young_pinned, other,
                              context->collected == 0 ? work->pinned_seen
                                                      : NULL);
       work->pinned_seen = other->young_pinned;
@@ -4695,7 +4777,8 @@ static void aihc_sweep_pinned_cycle(AihcCapability *capability) {
       } else {
         *link = block->next;
         aihc_fixed_uncharge(capability, block);
-        aihc_pinned_block_release(block);
+        aihc_pinned_block_release(aihc_pinned_list_owner(machine, index),
+                                  block);
       }
     }
   }
@@ -7665,7 +7748,7 @@ void aihc_heap_reset(AihcCapability *capability, size_t nursery_bytes) {
     while (*link != NULL) {
       AihcPinnedBlock *block = *link;
       *link = block->next;
-      aihc_pinned_block_release(block);
+      aihc_pinned_block_release(NULL, block);
     }
   }
   capability->machine->fixed_bytes = 0;
@@ -8679,7 +8762,7 @@ static AihcValue *aihc_gc_allocate_pinned_block(AihcCapability *capability,
       aihc_fail("unchecked pinned allocation exceeded reserved heap");
     }
     if (offset == 0) {
-      allocation = aihc_pinned_pool_take(bytes);
+      allocation = aihc_pinned_pool_take(capability, bytes);
       if (allocation != NULL && zero_payload) {
         memset(allocation, 0, bytes);
       }

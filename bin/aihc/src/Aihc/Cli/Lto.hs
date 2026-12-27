@@ -125,7 +125,7 @@ compileLtoProgram primPackage config buildRoot corePaths = do
       -- all the capabilities, also when it is smaller than a large module
       -- of a package. The object does not depend on their number.
       capabilities <- getNumCapabilities
-      lowered <- compileFcModules primPackage config probe verbose (const paths) ModuleParts {modulePartsLeastSize = 8192, modulePartsThreads = capabilities, modulePartsSlot = id} [FcModule "program" Nothing pruned]
+      lowered <- compileFcModules primPackage config probe verbose (const paths) ModuleParts {modulePartsLeastSize = 8192, modulePartsThreads = capabilities, modulePartsSlot = id, modulePartsTemplates = Nothing} [FcModule "program" Nothing pruned]
       writeFile stampPath current
       finished <- getMonotonicTimeNSec
       forM_ (compilePrintTimings config) $ \printTimings ->
