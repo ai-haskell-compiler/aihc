@@ -250,6 +250,7 @@ runFrontend options = do
             compileLto = False,
             compilePasses = [],
             compileGrinPointsTo = False,
+            compileGrinNodeResults = False,
             compileModuleInterfaces = False,
             compileProfileAllocations = False,
             compileProfile = False,

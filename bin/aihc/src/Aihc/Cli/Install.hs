@@ -572,6 +572,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileLto = planWholeProgram plan,
         compilePasses = planPasses plan,
         compileGrinPointsTo = planGrinPointsTo plan,
+        compileGrinNodeResults = planGrinNodeResults plan,
         compileModuleInterfaces = planModuleInterfaces plan,
         compileProfileAllocations = False,
         compileProfile = False,

@@ -530,6 +530,8 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- | Run the heap points-to analysis of GRIN and its rewrites on each
     -- program that the backend lowers. Only a whole-program plan sets it.
     compileGrinPointsTo :: !Bool,
+    -- | Whether a function can return a constructor in registers.
+    compileGrinNodeResults :: !Bool,
     -- | Write the optimizer interface of each module, and read the
     -- interfaces of the modules it imports. Only a plan that optimizes
     -- each module on its own sets it. See "Aihc.Fc.Interface".

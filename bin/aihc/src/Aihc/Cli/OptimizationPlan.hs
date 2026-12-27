@@ -28,6 +28,9 @@ data OptimizationPlan = OptimizationPlan
     -- | Whether the whole program gets the heap points-to analysis of GRIN
     -- and the rewrites that its result permits.
     planGrinPointsTo :: !Bool,
+    -- | Return constructors in registers. The whole-program GRIN must have
+    -- the enumerated eval and apply.
+    planGrinNodeResults :: !Bool,
     -- | Whether each module publishes its optimizer interface, and reads
     -- the interfaces of the modules it imports. Only a plan that
     -- optimizes each module on its own has a use for them: a
@@ -68,7 +71,9 @@ data OptimizationPlan = OptimizationPlan
 -- its rewrites removes code or replaces a runtime dispatch with a direct
 -- jump, so it serves a small executable as well as a fast one. @-O2@
 -- adds 'superSpecialisation', which makes copies of functions for known
--- dictionaries and function arguments.
+-- dictionaries and function arguments. Only @-O2@ returns constructors in
+-- registers. A function can then have two versions, which makes the text 1%
+-- to 9% larger.
 --
 -- @-O1@ does not run the super-specialisation. Each module makes its own
 -- copies, also of the values that it copies from the interfaces of its
@@ -107,10 +112,10 @@ optimizationPlan lto level =
   case level of
     O0 -> plan {planWholeProgram = lto, planPasses = [Fc.PassInline Fc.quickPolicy 1 0]}
     O1 -> withInterfaces plan {planWholeProgram = lto, planPasses = shrink <> specialise <> split <> grow}
-    O2 -> withInterfaces plan {planWholeProgram = True, planPasses = superSpecialisation (shrink <> evaluate <> specialise <> reduce <> split <> grow), planGrinPointsTo = True}
+    O2 -> withInterfaces plan {planWholeProgram = True, planPasses = superSpecialisation (shrink <> evaluate <> specialise <> reduce <> split <> grow), planGrinPointsTo = True, planGrinNodeResults = True}
     Os -> withInterfaces plan {planWholeProgram = True, planPasses = shrink <> evaluate <> specialiseSmall <> finish, planGrinPointsTo = True}
   where
-    plan = OptimizationPlan {planWholeProgram = False, planPasses = [], planGrinPointsTo = False, planModuleInterfaces = False}
+    plan = OptimizationPlan {planWholeProgram = False, planPasses = [], planGrinPointsTo = False, planGrinNodeResults = False, planModuleInterfaces = False}
     -- The interfaces serve the plans that optimize each module on its
     -- own. A whole-program plan sees every module already, and a plan
     -- without passes copies nothing. @-O0@ does not use them.

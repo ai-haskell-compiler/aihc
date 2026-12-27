@@ -690,7 +690,9 @@ compileFcModules primPackage config probe verbose outputPaths moduleParts = fold
           let (separate, entries) = Grin.separateThunkEntries (Grin.mergeIdenticalPlainFunctions program)
               pointsTo = Grin.analyzePointsTo separate
               (enumerated, dispatch) = Grin.enumerateEvalApply pointsTo entries separate
-              registers = Grin.returnNodesInRegisters pointsTo entries enumerated
+              registers
+                | compileGrinNodeResults config = Grin.returnNodesInRegisters pointsTo entries enumerated
+                | otherwise = enumerated
            in Grin.toCpsGrinWith (Grin.ThunkUpdates (Grin.restrictDispatch registers dispatch)) registers
       | otherwise = Grin.toCpsGrin program
 
