@@ -1254,6 +1254,34 @@ coercionEndpoints env coercion =
   where
     swap (left, right) = (right, left)
 
+-- | The right endpoint of a checked coercion. The result is the second
+-- endpoint of 'coercionEndpoints'.
+--
+-- A composition needs only the target of its last part. The function does
+-- not compare the middle types, because the lint does that. The type of a
+-- nested case is the type of its innermost alternative. Thus each level
+-- asks for the target of the same cast. In @recover-rtti@, the cast of a
+-- match with 62 levels has a large proof, and the comparisons at each level
+-- were the largest cost of the GRIN stage.
+coercionTarget :: TypeEnv -> Coercion -> Maybe Type
+coercionTarget env coercion =
+  case coercion of
+    CoSym inner -> coercionSource env inner
+    CoTrans _ second -> coercionTarget env second
+    CoApp function argument -> TyApp <$> coercionTarget env function <*> coercionTarget env argument
+    CoTyConApp name arguments -> foldl TyApp (TyCon name) <$> traverse (coercionTarget env) arguments
+    _ -> snd <$> coercionEndpoints env coercion
+
+-- | The left endpoint of a checked coercion. See 'coercionTarget'.
+coercionSource :: TypeEnv -> Coercion -> Maybe Type
+coercionSource env coercion =
+  case coercion of
+    CoSym inner -> coercionTarget env inner
+    CoTrans first _ -> coercionSource env first
+    CoApp function argument -> TyApp <$> coercionSource env function <*> coercionSource env argument
+    CoTyConApp name arguments -> foldl TyApp (TyCon name) <$> traverse (coercionSource env) arguments
+    _ -> fst <$> coercionEndpoints env coercion
+
 -- | Split both sides of an application equality into the function parts
 -- and the argument parts. A saturated application of a family is not
 -- injective, so it does not split. A family application with more
@@ -1876,7 +1904,7 @@ exprTypeVia quantified substitution env expression =
     ExRec bindings body -> exprTypeVia quantified substitution (List.foldl' extendBinder env (map (onBinder . bindBinder) bindings)) body
     ExCase _ binder alternatives -> caseResultTypeVia quantified substitution env binder alternatives
     ExAbsurd _ result -> Just (onType result)
-    ExCast _ coercion -> onType . snd <$> coercionEndpoints env coercion
+    ExCast _ coercion -> onType <$> coercionTarget env coercion
     ExCoercion coercion -> do
       (left, right) <- coercionEndpoints env coercion
       pure (TyEq (onType left) (onType right))
