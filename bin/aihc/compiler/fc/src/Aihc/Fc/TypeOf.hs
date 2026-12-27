@@ -326,8 +326,9 @@ extendTypeEnvWithPrograms = List.foldl' addProgram
   where
     addProgram env program = List.foldl' addDecl (addImports env (programImports program)) (programDecls program)
 
--- | Add the declaration of each unboxed tuple that the environment does
--- not know, when it knows the names that such a declaration uses.
+-- | Add the declaration of each unboxed tuple, and of each unboxed sum that
+-- a pass makes, that the environment does not know, when it knows the
+-- names that such a declaration uses.
 --
 -- A module has a header only for the tuples that it uses. A pass that
 -- makes a larger tuple, such as a worker that returns the fields of a
@@ -343,19 +344,20 @@ withUnboxedTuples env
   | all (`Map.member` teHeaders env) [runtimeRepConstructor package, typeConstructor package, wired "TupleRep", wired ":", wired "[]"],
     Map.member (liftedRepName package) (teSynonyms env) =
       env
-        { teHeaders = LazyMap.fromList (concat [[(typeName declaration, headerType (typeBinders declaration) (typeResult declaration)), (conName constructor, conType constructor)] | (declaration, constructor) <- tuples]) `Map.union` teHeaders env,
+        { teHeaders = LazyMap.fromList (sumRep <> concat [[(typeName declaration, headerType (typeBinders declaration) (typeResult declaration)), (conName constructor, conType constructor)] | (declaration, constructor) <- tuples]) `Map.union` teHeaders env,
           teConRepresentations = Map.fromList [(conName constructor, conRepresentation constructor) | (_, constructor) <- tuples] `Map.union` teConRepresentations env,
-          teDataCons = Map.fromList [(typeName declaration, [conName constructor]) | (declaration, constructor) <- tuples] `Map.union` teDataCons env
+          teDataCons = Map.fromList [(typeName declaration, map conName (typeCons declaration)) | (declaration, _) <- tuples] `Map.union` teDataCons env
         }
   | otherwise = env
   where
     package = tePrimPackage env
     wired name = wiredGhcTypes package name SortDataConstructor
-    -- The declaration of each tuple that the environment does not know.
+    -- The two constructors of a representation from a list have one type.
+    sumRep = [(wired "SumRep", header) | Just header <- [Map.lookup (wired "TupleRep") (teHeaders env)]]
+    -- Each declaration that the environment does not know.
     tuples =
       [ (declaration, constructor)
-      | arity <- [2 .. maxUnboxedTupleArity],
-        let declaration = unboxedTupleDecl package arity,
+      | declaration <- map (unboxedTupleDecl package) [2 .. maxUnboxedTupleArity] <> unboxedSumDecls package,
         Map.notMember (typeName declaration) (teHeaders env),
         constructor <- typeCons declaration
       ]
@@ -1254,6 +1256,34 @@ coercionEndpoints env coercion =
   where
     swap (left, right) = (right, left)
 
+-- | The right endpoint of a checked coercion. The result is the second
+-- endpoint of 'coercionEndpoints'.
+--
+-- A composition needs only the target of its last part. The function does
+-- not compare the middle types, because the lint does that. The type of a
+-- nested case is the type of its innermost alternative. Thus each level
+-- asks for the target of the same cast. In @recover-rtti@, the cast of a
+-- match with 62 levels has a large proof, and the comparisons at each level
+-- were the largest cost of the GRIN stage.
+coercionTarget :: TypeEnv -> Coercion -> Maybe Type
+coercionTarget env coercion =
+  case coercion of
+    CoSym inner -> coercionSource env inner
+    CoTrans _ second -> coercionTarget env second
+    CoApp function argument -> TyApp <$> coercionTarget env function <*> coercionTarget env argument
+    CoTyConApp name arguments -> foldl TyApp (TyCon name) <$> traverse (coercionTarget env) arguments
+    _ -> snd <$> coercionEndpoints env coercion
+
+-- | The left endpoint of a checked coercion. See 'coercionTarget'.
+coercionSource :: TypeEnv -> Coercion -> Maybe Type
+coercionSource env coercion =
+  case coercion of
+    CoSym inner -> coercionTarget env inner
+    CoTrans first _ -> coercionSource env first
+    CoApp function argument -> TyApp <$> coercionSource env function <*> coercionSource env argument
+    CoTyConApp name arguments -> foldl TyApp (TyCon name) <$> traverse (coercionSource env) arguments
+    _ -> fst <$> coercionEndpoints env coercion
+
 -- | Split both sides of an application equality into the function parts
 -- and the argument parts. A saturated application of a family is not
 -- injective, so it does not split. A family application with more
@@ -1876,7 +1906,7 @@ exprTypeVia quantified substitution env expression =
     ExRec bindings body -> exprTypeVia quantified substitution (List.foldl' extendBinder env (map (onBinder . bindBinder) bindings)) body
     ExCase _ binder alternatives -> caseResultTypeVia quantified substitution env binder alternatives
     ExAbsurd _ result -> Just (onType result)
-    ExCast _ coercion -> onType . snd <$> coercionEndpoints env coercion
+    ExCast _ coercion -> onType <$> coercionTarget env coercion
     ExCoercion coercion -> do
       (left, right) <- coercionEndpoints env coercion
       pure (TyEq (onType left) (onType right))

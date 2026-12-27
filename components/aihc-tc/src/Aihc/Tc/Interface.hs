@@ -56,7 +56,6 @@ module Aihc.Tc.Interface
     factEnvClass,
     factEnvPatSyn,
     factEnvForeignImport,
-    factEnvRequiredTypeArguments,
     factEnvTyCons,
     factEnvDataTypes,
     factEnvClasses,
@@ -94,8 +93,6 @@ data TcInterface = TcInterface
     tcInterfacePatSynMap :: !(Map.Map Entity PatSynInfo),
     -- | The checked calling convention of each foreign import.
     tcInterfaceForeignImportMap :: !(Map.Map Entity TcForeignImportInfo),
-    -- | The required type arguments of each function that has some.
-    tcInterfaceRequiredArgumentMap :: !(Map.Map Entity [RequiredTypeArgument]),
     -- | The @COMPLETE@ pragmas. As in GHC, a pragma applies in each module
     -- that can see its module, as an instance does.
     tcInterfaceCompleteSets :: !(Set.Set CompleteSet),
@@ -141,8 +138,8 @@ tcInterfaceForeignImports = Map.toList . tcInterfaceForeignImportMap
 -- each unique in the facts. The next check gets new uniques from this
 -- number, so a bound that is too low lets two type variables share one
 -- unique.
-tcInterfaceFromLists :: Int -> [(Entity, TypeScheme)] -> [TyConInfo] -> [DataTypeInfo] -> [ClassInfo] -> [InstanceInfo] -> [DataFamilyInstanceInfo] -> [TypeFamilyInstanceInfo] -> [PatSynInfo] -> [(Entity, TcForeignImportInfo)] -> [(Entity, [RequiredTypeArgument])] -> [CompleteSet] -> TcInterface
-tcInterfaceFromLists uniqueBound terms tyCons dataTypes classes instances dataFamilyInstances typeFamilyInstances patSyns foreignImports requiredArguments completeSets =
+tcInterfaceFromLists :: Int -> [(Entity, TypeScheme)] -> [TyConInfo] -> [DataTypeInfo] -> [ClassInfo] -> [InstanceInfo] -> [DataFamilyInstanceInfo] -> [TypeFamilyInstanceInfo] -> [PatSynInfo] -> [(Entity, TcForeignImportInfo)] -> [CompleteSet] -> TcInterface
+tcInterfaceFromLists uniqueBound terms tyCons dataTypes classes instances dataFamilyInstances typeFamilyInstances patSyns foreignImports completeSets =
   TcInterface
     { tcInterfaceTermMap = fromListChecked "term interface" id terms,
       tcInterfaceTyConMap = fromListChecked "type constructor interface" (keyed (tyConKey . tciTyCon)) tyCons,
@@ -153,7 +150,6 @@ tcInterfaceFromLists uniqueBound terms tyCons dataTypes classes instances dataFa
       tcInterfaceTypeFamilyInstanceMap = fromListChecked "type family instance interface" (keyed typeFamilyAxiomKey) typeFamilyInstances,
       tcInterfacePatSynMap = fromListChecked "pattern synonym interface" (keyed patSynKey) patSyns,
       tcInterfaceForeignImportMap = fromListChecked "foreign import interface" id foreignImports,
-      tcInterfaceRequiredArgumentMap = fromListChecked "required type argument interface" id requiredArguments,
       tcInterfaceCompleteSets = Set.fromList completeSets,
       tcInterfaceUniqueBound = uniqueBound
     }
@@ -173,7 +169,6 @@ emptyTcInterface =
       tcInterfaceTypeFamilyInstanceMap = Map.empty,
       tcInterfacePatSynMap = Map.empty,
       tcInterfaceForeignImportMap = Map.empty,
-      tcInterfaceRequiredArgumentMap = Map.empty,
       tcInterfaceCompleteSets = Set.empty,
       tcInterfaceUniqueBound = 0
     }
@@ -208,7 +203,6 @@ mergeTcInterface check left right =
       tcInterfaceTypeFamilyInstanceMap = merge "type family instance interface" tcInterfaceTypeFamilyInstanceMap,
       tcInterfacePatSynMap = merge "pattern synonym interface" tcInterfacePatSynMap,
       tcInterfaceForeignImportMap = merge "foreign import interface" tcInterfaceForeignImportMap,
-      tcInterfaceRequiredArgumentMap = merge "required type argument interface" tcInterfaceRequiredArgumentMap,
       tcInterfaceCompleteSets = Set.union (tcInterfaceCompleteSets left) (tcInterfaceCompleteSets right),
       tcInterfaceUniqueBound = max (tcInterfaceUniqueBound left) (tcInterfaceUniqueBound right)
     }
@@ -273,7 +267,6 @@ partitionTcInterfaceByModule package unitNames interface =
           tcInterfaceClassMap = Map.filterWithKey (foreign' globalOrigin) (tcInterfaceClassMap interface),
           tcInterfacePatSynMap = Map.filterWithKey (foreign' termOrigin) (tcInterfacePatSynMap interface),
           tcInterfaceForeignImportMap = Map.filterWithKey (foreign' termOrigin) (tcInterfaceForeignImportMap interface),
-          tcInterfaceRequiredArgumentMap = Map.filterWithKey (foreign' termOrigin) (tcInterfaceRequiredArgumentMap interface),
           tcInterfaceUniqueBound = tcInterfaceUniqueBound interface
         }
     moduleFacts name
@@ -298,7 +291,6 @@ tcInterfaceOfModule package name interface =
       tcInterfaceTypeFamilyInstanceMap = Map.filterWithKey (own axiomOrigin) (tcInterfaceTypeFamilyInstanceMap interface),
       tcInterfacePatSynMap = Map.filterWithKey (own termOrigin) (tcInterfacePatSynMap interface),
       tcInterfaceForeignImportMap = Map.filterWithKey (own termOrigin) (tcInterfaceForeignImportMap interface),
-      tcInterfaceRequiredArgumentMap = Map.filterWithKey (own termOrigin) (tcInterfaceRequiredArgumentMap interface),
       tcInterfaceCompleteSets = Set.filter ((\(origin, moduleName') -> origin /= package || moduleName' == name) . completeSetOrigin) (tcInterfaceCompleteSets interface)
     }
   where
@@ -516,9 +508,6 @@ factEnvPatSyn key = lookupFact tcInterfacePatSynMap (entityOrigin key) key
 
 factEnvForeignImport :: Entity -> FactEnv -> Maybe TcForeignImportInfo
 factEnvForeignImport key = lookupFact tcInterfaceForeignImportMap (entityOrigin key) key
-
-factEnvRequiredTypeArguments :: Entity -> FactEnv -> Maybe [RequiredTypeArgument]
-factEnvRequiredTypeArguments key = lookupFact tcInterfaceRequiredArgumentMap (entityOrigin key) key
 
 -- | Each fact of one table: the extra facts first, then each module.
 -- A fact can be in the extra facts and in a module.

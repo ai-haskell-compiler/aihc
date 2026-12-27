@@ -428,6 +428,10 @@ convertType hooks ty =
     P.TStar text -> pure (TStar text)
     P.TQuasiQuote quoter body -> pure (TQuasiQuote quoter body)
     P.TForall telescope inner -> TForall <$> convertForallTelescope hooks telescope <*> convertType hooks inner
+    -- The resolved syntax has no existential type. The resolver gives an
+    -- error for the type. A copy without resolution has a quasi-quote, which
+    -- the type checker does not accept.
+    P.TExists _ _ -> pure (TQuasiQuote "exists" "")
     P.TApp left right -> TApp <$> convertType hooks left <*> convertType hooks right
     P.TTypeApp left right -> TTypeApp <$> convertType hooks left <*> convertType hooks right
     P.TInfix left name promotion right ->

@@ -10,7 +10,7 @@ main :: IO ()
 main = do
   -- The text of a program needs each constructor of the syntax. Without it, the
   -- compiler removes the constructors that the simplifier does not name.
-  print (simplifyGrinProgram (GrinProgram [] [] [] [] [] [] [] mempty))
+  print (simplifyGrinProgram (GrinProgram [] [] [] [] [] [] [] mempty mempty))
   mapM_
     print
     [ length (textMap [("", ())]),

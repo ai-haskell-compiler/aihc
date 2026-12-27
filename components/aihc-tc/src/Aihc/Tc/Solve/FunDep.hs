@@ -45,6 +45,8 @@ import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Monad (filterM, foldM, forM, forM_, unless, void, when, zipWithM_, (<=<))
+import Data.Function (on)
+import Data.List (nubBy)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, mapMaybe)
 import Data.Set qualified as Set
@@ -95,7 +97,11 @@ improveFunDepsEarly = improveFunDepsWith True
 
 improveFunDepsWith :: Bool -> [Pred] -> [Ct] -> TcM Bool
 improveFunDepsWith early givens constraints = do
-  improvable <- concat <$> mapM constraintFunDeps constraints
+  -- The loop below compares each predicate with all the others. A large
+  -- binding group with no signatures has many equal predicates, such as
+  -- @Stream s m Char@ for each use of a parser. Two equal predicates give
+  -- the same improvement, thus one of them is sufficient.
+  improvable <- nubBy ((==) `on` fst) . concat <$> mapM constraintFunDeps constraints
   if null improvable
     then pure False
     else do

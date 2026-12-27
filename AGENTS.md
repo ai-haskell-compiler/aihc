@@ -30,9 +30,10 @@ If ASD-STE100 and another writing rule disagree, use ASD-STE100.
 - Use the development environment of `nix develop`.
   It has the released `aihc`, and it does not have GHC or Cabal.
 - The released `aihc` builds and tests the project.
-- For a fast local test, use `just test`.
+- For a full local test, use `just test`.
 - To run `aihc-dev`, use `just aihc-dev ARGS`.
-- For a fast check of all items, use `just check`.
+- For a fast check, use `just check`.
+  It does not run the slow tests, but CI runs them.
 - For a slow check in an isolated sandbox, use `nix flake check`.
 
 ## Component Boundaries
@@ -97,7 +98,10 @@ Use these commands:
 - `just replay "<seed>"` runs one Hedgehog case again.
   Example: `just replay "3:b2 Seed 10332913068362713902 1302058653756691475"`.
 - `just hedgehog` runs 10,000 Hedgehog tests in a continuous cycle until a test fails.
-- `just check` runs the format checks, the C lint, and the full test suite.
+- `just check` runs the format checks, the C lint, and the fast tests.
+  It does not run the slow tests, for example the tests that build and run programs.
+  CI runs all tests.
+  If a change can affect a slow test, run that test or `just test`.
 
 ## Branch Policy
 

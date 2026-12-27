@@ -1,184 +1,270 @@
-import GHC.Internal.Base
-import GHC.Internal.Data.Foldable
-import GHC.Internal.Foldable
-import GHC.Internal.List
-import GHC.Internal.Traversable
-import Hs.Termination
-import Std.Data.TreeMap.Lemmas
-import Std.Data.TreeSet.Lemmas
+import Fc.Aihc.Grin.Simplify
+import Grin.Containers.Facts
 
 /-!
 # Facts about the library functions
 
 The translated list functions give the same results as the list functions of
-Lean. The code also uses sets and maps. These lemmas say which elements a set
-has and what a map gives for a key. They need an order that is transitive.
-Two keys are the same key when `compare` gives `.eq`.
+Lean. A translated function can have no result, so each theorem also says that
+the function has one. The premise is that the argument function has a result for
+each element of the list.
 -/
 
-namespace Hs
+namespace Fc
+open Containers GHC.Internal
 
-instance {α β : Type} [Ord α] [Ord β] [Std.TransOrd α] [Std.TransOrd β] :
-    Std.TransOrd (α × β) :=
-  inferInstanceAs (Std.TransCmp (compareLex (compareOn Prod.fst) (compareOn Prod.snd)))
+/-- One step of a computation with a partial result. -/
+theorem bind_eq {a b : Type} {result : Option a} {x : a} {answer : Option b} {next : a → Option b} (h : result = some x)
+    (h' : next x = answer) :
+    result.bind next = answer := by rw [h, Option.bind_some, h']
 
-/-! ## Lists
+/-! ## Lists -/
 
-The generated functions of `aihc-base` have the meaning of the functions of
-Lean. -/
+/-- The Haskell list with these elements. -/
+def Containers.haskell {a : Type} : List a → GHC.Types.«[]» a
+  | [] => .«[]»
+  | x :: xs => .«:» x (haskell xs)
 
-section
-open GHC.Internal
+variable {a b c : Type}
 
-@[simp] theorem map_eq {α β : Type} (f : α → β) (list : List α) : Base.map f list = List.map f list := by
+@[simp] theorem items_haskell (list : List a) : items (haskell list) = list := by
   induction list with
   | nil => rfl
-  | cons _ _ ih => exact congrArg (_ :: ·) ih
+  | cons x xs ih => simp [haskell, items, ih]
 
-@[simp] theorem foldr_eq {α β : Type} (f : α → β → β) (start : β) (list : List α) :
-    Foldable.foldr f start list = List.foldr f start list := by
+@[simp] theorem haskell_items (list : GHC.Types.«[]» a) : haskell (items list) = list := by
   induction list with
-  | nil => rfl
-  | cons _ _ ih => exact congrArg (f _) ih
+  | «[]» => rfl
+  | «:» x xs ih => simp [haskell, items, ih]
 
-@[simp] theorem foldl'_eq {α β : Type} (f : β → α → β) (start : β) (list : List α) :
-    Foldable.foldl' f start list = List.foldl f start list := by
-  induction list generalizing start with
-  | nil => rfl
-  | cons _ _ ih => exact ih _
+theorem items_injective {xs ys : GHC.Types.«[]» a} (h : items xs = items ys) : xs = ys := by
+  rw [← haskell_items xs, h, haskell_items]
 
-@[simp] theorem any_eq {α : Type} (p : α → Bool) (list : List α) : Data.Foldable.any p list = List.any list p := by
+theorem map_eq {f : a → Option b} {g : a → b} {list : GHC.Types.«[]» a} (h : ∀ x ∈ items list, f x = some (g x)) :
+    Base.map a b f list = some (haskell ((items list).map g)) := by
   induction list with
-  | nil => rfl
-  | cons _ _ ih => exact congrArg (p _ || ·) ih
+  | «[]» => rw [Base.map.eq_def]; rfl
+  | «:» x rest ih =>
+    simp only [items, List.mem_cons, forall_eq_or_imp] at h
+    rw [Base.map.eq_def]
+    simp only [h.1, Option.bind_some, ih h.2]
+    rfl
 
-@[simp] theorem find_eq {α : Type} (p : α → Bool) (list : List α) : Data.Foldable.find p list = List.find? p list := by
+theorem foldr_eq {f : a → Option (b → Option b)} {g : a → b → b} {start : b} {list : GHC.Types.«[]» a}
+    (h : ∀ x ∈ items list, ∀ y, (f x).bind (fun k => k y) = some (g x y)) :
+    Base.«foldr.go» a b f start list = some ((items list).foldr g start) := by
   induction list with
+  | «[]» => rw [Base.«foldr.go».eq_def]; rfl
+  | «:» x rest ih =>
+    simp only [items, List.mem_cons, forall_eq_or_imp] at h
+    rw [Base.«foldr.go».eq_def]
+    simp only [ih h.2, Option.bind_some, h.1]
+    rfl
+
+theorem boolean_or (x y : Bool) : GHC.Classes.«||» (boolean x) (boolean y) = boolean (x || y) := by
+  cases x <;> cases y <;> rfl
+theorem boolean_and (x y : Bool) : GHC.Classes.«&&» (boolean x) (boolean y) = boolean (x && y) := by
+  cases x <;> cases y <;> rfl
+theorem boolean_not (x : Bool) : GHC.Classes.not (boolean x) = boolean (!x) := by cases x <;> rfl
+
+@[simp] theorem boolean_true : boolean x = .True ↔ x = true := by cases x <;> simp [boolean]
+@[simp] theorem boolean_false : boolean x = .False ↔ x = false := by cases x <;> simp [boolean]
+
+/-- `any p list`. -/
+theorem any_eq {p : a → Option GHC.Types.Bool} {q : a → Bool} {list : GHC.Types.«[]» a} (h : ∀ x ∈ items list, p x = some (boolean (q x))) :
+    ((GHC.Internal.Data.Foldable.any GHC.Types.«[]» a Foldable.«$fFoldable[]» p).bind fun f => f list) = some (boolean ((items list).any q)) := by
+  have step := foldr_eq (list := list) (start := GHC.Types.Bool.False) (g := fun x y => GHC.Classes.«||» (boolean (q x)) y)
+    (f := fun value => some fun result => (p value).bind fun v => some (GHC.Classes.«||» v result))
+    (fun x member y => by simp [h x member])
+  refine step.trans (congrArg some ?_)
+  clear step h
+  induction items list with
+  | nil => rfl
+  | cons x xs ih => rw [List.foldr_cons, ih, boolean_or, List.any_cons]
+
+/-- `all p list`. -/
+theorem all_eq {p : a → Option GHC.Types.Bool} {q : a → Bool} {list : GHC.Types.«[]» a} (h : ∀ x ∈ items list, p x = some (boolean (q x))) :
+    ((GHC.Internal.Data.Foldable.all GHC.Types.«[]» a Foldable.«$fFoldable[]» p).bind fun f => f list) = some (boolean ((items list).all q)) := by
+  have step := foldr_eq (list := list) (start := GHC.Types.Bool.True) (g := fun x y => GHC.Classes.«&&» (boolean (q x)) y)
+    (f := fun value => some fun result => (p value).bind fun v => some (GHC.Classes.«&&» v result))
+    (fun x member y => by simp [h x member])
+  refine step.trans (congrArg some ?_)
+  clear step h
+  induction items list with
+  | nil => rfl
+  | cons x xs ih => rw [List.foldr_cons, ih, boolean_and, List.all_cons]
+
+/-- `notElem x list`. -/
+theorem notElem_eq {dEq : GHC.Classes.«$Dict$Eq» a} {q : a → Bool} {x : a} {list : GHC.Types.«[]» a}
+    (h : ∀ y ∈ items list, ((GHC.Classes.«==» a dEq) y).bind (fun f => f x) = some (boolean (q y))) :
+    GHC.Internal.Data.Foldable.notElem GHC.Types.«[]» a Foldable.«$fFoldable[]» dEq x list = some (boolean (!(items list).any q)) := by
+  have step := foldr_eq (list := list) (start := GHC.Types.Bool.False) (g := fun x y => GHC.Classes.«||» (boolean (q x)) y)
+    (f := fun value => some fun rest => (((GHC.Classes.«==» a dEq) value).bind fun f => f x).bind fun v => some (GHC.Classes.«||» v rest))
+    (fun x member y => by simp only [Option.bind_some, h x member])
+  have total : (items list).foldr (fun x y => GHC.Classes.«||» (boolean (q x)) y) GHC.Types.Bool.False = boolean ((items list).any q) := by
+    clear step h
+    induction items list with
+    | nil => rfl
+    | cons x xs ih => rw [List.foldr_cons, ih, boolean_or, List.any_cons]
+  show (Base.«foldr.go» _ _ _ _ _).bind _ = _
+  rw [step, total, ← boolean_not]
+  rfl
+
+/-- The code of `find`. -/
+theorem find_eq {q : a → Bool} {list : GHC.Types.«[]» a}
+    {f : a → Option (GHC.Prim.Base.Maybe a → Option (GHC.Prim.Base.Maybe a))}
+    (h : ∀ x ∈ items list, ∀ y, (f x).bind (fun k => k y) = some (if q x then .Just x else y)) :
+    Base.«foldr.go» a (GHC.Prim.Base.Maybe a) f .Nothing list = some (maybe ((items list).find? q)) := by
+  rw [foldr_eq h]
+  clear h
+  congr 1
+  induction items list with
   | nil => rfl
   | cons x xs ih =>
-    have step : Data.Foldable.find p (x :: xs) = Data.Foldable.find_choose p x (Data.Foldable.find p xs) := rfl
-    rw [step, ih, List.find?_cons]
-    simp only [Data.Foldable.find_choose]
-    cases p x <;> rfl
+    rw [List.foldr_cons, ih, List.find?_cons]
+    cases q x <;> rfl
 
-@[simp] theorem zip_eq {α β : Type} (left : List α) (right : List β) :
-    GHC.Internal.List.zip left right = _root_.List.zip left right := by
+theorem zip_eq (left : GHC.Types.«[]» a) (right : GHC.Types.«[]» b) :
+    GHC.Internal.List.zip a b left right = some (haskell (List.zipWith .«(,)» (items left) (items right))) := by
   induction left generalizing right with
-  | nil => cases right <;> rfl
-  | cons _ _ ih => cases right with
-    | nil => rfl
-    | cons _ _ => exact congrArg (_ :: ·) (ih _)
+  | «[]» => rw [GHC.Internal.List.zip.eq_def]; rfl
+  | «:» x xs ih =>
+    rw [GHC.Internal.List.zip.eq_def]
+    cases right with
+    | «[]» => rfl
+    | «:» y ys => simp only [ih]; rfl
 
-@[simp] theorem length_eq {α : Type} (list : List α) : Foldable.length list = (list.length : Int) := by
-  have from_count : ∀ (list : List α) (count : Int), Foldable.listLengthFrom list count = count + list.length := by
+theorem zipWith_eq {f : a → Option (b → Option c)} {g : a → b → c} (h : ∀ x y, (f x).bind (fun k => k y) = some (g x y))
+    (left : GHC.Types.«[]» a) (right : GHC.Types.«[]» b) :
+    GHC.Internal.List.zipWith a b c f left right = some (haskell (List.zipWith g (items left) (items right))) := by
+  induction left generalizing right with
+  | «[]» => rw [GHC.Internal.List.zipWith.eq_def]; rfl
+  | «:» x xs ih =>
+    rw [GHC.Internal.List.zipWith.eq_def]
+    cases right with
+    | «[]» => rfl
+    | «:» y ys => simp only [ih, h]; rfl
+
+theorem append_eq (left right : GHC.Types.«[]» a) : Base.«++» a left right = some (haskell (items left ++ items right)) := by
+  induction left with
+  | «[]» => rw [Base.«++».eq_def]; simp [items]
+  | «:» x xs ih => rw [Base.«++».eq_def]; simp [ih, items, haskell]
+
+theorem length_eq (list : GHC.Types.«[]» a) : Foldable.listLength a list = some (.«I#» (int (items list).length)) := by
+  have from_count : ∀ (list : GHC.Types.«[]» a) (count : Nat), Foldable.listLengthFrom a list (int count) = some (int (count + (items list).length)) := by
     intro list
     induction list with
-    | nil => intro count; simp [Foldable.listLengthFrom]
-    | cons _ _ ih => intro count; simp only [Foldable.listLengthFrom, ih, List.length_cons]; omega
-  simpa [Foldable.length, Foldable.listLength] using from_count list 0
+    | «[]» => intro count; rw [Foldable.listLengthFrom.eq_def]; rfl
+    | «:» x xs ih =>
+      intro count
+      rw [Foldable.listLengthFrom.eq_def]
+      simp only [Primop.«+#»]
+      rw [show int count + 1 = int (count + 1) from int_plus, ih]
+      simp only [items, List.length_cons]
+      congr 2; omega
+  simp only [Foldable.listLength]
+  rw [int_zero, from_count, Nat.zero_add]
+  rfl
 
-@[simp] theorem traverse_eq {α β : Type} (f : α → Option β) (list : List α) :
-    Traversable.traverse f list = list.mapM f := by
-  induction list with
-  | nil => rfl
-  | cons x xs ih =>
-    have step : Traversable.traverse f (x :: xs) = ((f x).map (· :: ·) <*> Traversable.traverse f xs) := rfl
-    rw [step, ih, List.mapM_cons]
-    cases f x <;> cases xs.mapM f <;> rfl
+theorem intEq_eq {x y : Primop.«Int#»} : GHC.Internal.Classes.«$fEqInt$c==» (.«I#» x) (.«I#» y) = boolean (x == y) := by
+  simp only [GHC.Internal.Classes.«$fEqInt$c==», Primop.«==#», Primop.truth]
+  by_cases h : (x == y) = true
+  · simp only [h, ite_true]; rfl
+  · have h := Bool.eq_false_iff.mpr h; simp only [h]; rfl
 
-end
+/-- The test for equal lengths. It is only correct when the counter of the
+length does not start again at zero. -/
+theorem length_test {left : GHC.Types.«[]» a} {right : GHC.Types.«[]» b} (hl : (items left).length < limit) (hr : (items right).length < limit) :
+    GHC.Internal.Classes.«$fEqInt$c==» (.«I#» (int (items left).length)) (.«I#» (int (items right).length)) =
+      boolean (decide ((items left).length = (items right).length)) := by
+  rw [intEq_eq]
+  simp only [limit] at hl hr
+  have same := int_inj (x := (items left).length) (y := (items right).length) (by omega) (by omega)
+  congr 1
+  rw [Bool.eq_iff_iff, beq_iff_eq, same, decide_eq_true_iff]
 
-variable {α β : Type} [Ord α] [Std.TransOrd α]
+/-- A left fold that has a result for each step. `Keep` is true for each state. -/
+theorem foldl_keeps {f : b → Option (c → Option b)} {Keep : List c → b → Prop} {list : GHC.Types.«[]» c}
+    (next : ∀ before x state, x ∈ items list → Keep before state → ∃ state', ((f state).bind fun g => g x) = some state' ∧ Keep (before ++ [x]) state')
+    {state : b} (keep : Keep [] state) :
+    ∃ state', Foldable.«listFoldlEvaluated.loop» b c f state list = some state' ∧ Keep (items list) state' := by
+  suffices ∀ before, Keep before state → ∃ state', Foldable.«listFoldlEvaluated.loop» b c f state list = some state' ∧
+      Keep (before ++ items list) state' from this [] keep
+  clear keep
+  induction list generalizing state with
+  | «[]» => intro before keep; rw [Foldable.«listFoldlEvaluated.loop».eq_def]; exact ⟨state, rfl, by simpa [items] using keep⟩
+  | «:» x rest ih =>
+    intro before keep
+    simp only [items, List.mem_cons] at next
+    obtain ⟨state', eq, keep'⟩ := next before x state (.inl rfl) keep
+    obtain ⟨last, eq', keep''⟩ := ih (fun before y state member => next before y state (.inr member)) (before ++ [x]) keep'
+    rw [Foldable.«listFoldlEvaluated.loop».eq_def]
+    exact ⟨last, by simp only [eq, Option.bind_some, eq'], by simpa [items] using keep''⟩
 
-/-! ## Sets -/
+/-! ## The order of lists -/
 
-/-- Membership as a proposition. -/
-def Set.Has (set : Set α) (x : α) : Prop := set.member x = true
+def listOrder (cmp : a → a → Ordering) (xs ys : GHC.Types.«[]» a) : Ordering := List.compareLex cmp (items xs) (items ys)
 
-theorem Set.has_congr {set : Set α} (same : compare x y = .eq) : set.Has x ↔ set.Has y := by
-  simp only [Set.Has, Set.member]
-  rw [Std.TreeSet.contains_congr same]
+instance {cmp : a → a → Ordering} [Std.TransCmp cmp] : Std.TransCmp (listOrder cmp) where
+  eq_swap := Std.OrientedCmp.eq_swap (cmp := List.compareLex cmp)
+  isLE_trans := Std.TransCmp.isLE_trans (cmp := List.compareLex cmp)
 
-omit [Std.TransOrd α] in
-@[simp] theorem Set.has_empty : ¬(Set.empty : Set α).Has x := by
-  simp [Set.Has, Set.member, Set.empty]
+theorem list_orders {dOrd : GHC.Classes.«$Dict$Ord» a} {cmp : a → a → Ordering} (each : Orders dOrd cmp) :
+    Orders (GHC.Internal.Classes.«$fOrdList» a dOrd) (listOrder cmp) := by
+  intro xs ys
+  show GHC.Internal.Classes.compareList a dOrd xs ys = _
+  induction xs generalizing ys with
+  | «[]» => rw [GHC.Internal.Classes.compareList.eq_def]; cases ys <;> rfl
+  | «:» x xs ih =>
+    rw [GHC.Internal.Classes.compareList.eq_def]
+    cases ys with
+    | «[]» => rfl
+    | «:» y ys =>
+      simp only [each x y, Option.bind_some, listOrder, items, List.compareLex_cons_cons]
+      cases cmp x y <;> simp only [ordering, Ordering.then]
+      exact ih ys
 
-omit [Std.TransOrd α] in
-@[simp] theorem Set.has_emptyCollection : ¬(∅ : Set α).Has x := Set.has_empty
+/-! ## The size of a set
 
-@[simp] theorem Set.has_insert {set : Set α} :
-    (Set.insert y set).Has x ↔ compare y x = .eq ∨ set.Has x := by
-  simp [Set.Has, Set.member, Set.insert, Std.TreeSet.contains_insert]
+The elements of a set are different. The set is thus not larger than a list with
+the names of all its elements. -/
 
-@[simp] theorem Set.has_singleton : (Set.singleton y : Set α).Has x ↔ compare y x = .eq := by
-  have := Set.has_insert (set := (∅ : Set α)) (x := x) (y := y)
-  simpa [Set.insert, Set.singleton] using this
+theorem length_le_of_nodup {k : Type} : ∀ {xs names : List k}, xs.Nodup → (∀ x ∈ xs, x ∈ names) → xs.length ≤ names.length
+  | [], _, _, _ => Nat.zero_le _
+  | x :: xs, names, distinct, inside => by
+    obtain ⟨left, right, rfl⟩ := List.append_of_mem (inside x (.head _))
+    have distinct := List.nodup_cons.mp distinct
+    have := length_le_of_nodup (xs := xs) (names := left ++ right) distinct.2 fun y member => by
+      have := inside y (.tail _ member)
+      simp only [List.mem_append, List.mem_cons] at this ⊢
+      rcases this with h | rfl | h
+      · exact .inl h
+      · exact absurd member distinct.1
+      · exact .inr h
+    simp only [List.length_append, List.length_cons] at this ⊢
+    omega
 
-theorem Set.has_foldl_insert {elements : List α} {set : Set α} :
-    (elements.foldl (fun set element => Set.insert element set) set).Has x ↔
-      set.Has x ∨ ∃ y ∈ elements, compare y x = .eq := by
-  induction elements generalizing set with
-  | nil => simp
-  | cons y ys ih => simp [ih, or_assoc, or_left_comm]
+theorem length_le_of_sorted {k : Type} {cmp : a → a → Ordering} [Std.TransCmp cmp] {name : a → k} (same : ∀ x y, cmp x y = .eq ↔ name x = name y)
+    {xs : List a} (sorted : Sorted cmp xs) {names : List k} (inside : ∀ x ∈ xs, name x ∈ names) : xs.length ≤ names.length := by
+  rw [← List.length_map (f := name)]
+  refine length_le_of_nodup (List.pairwise_map.mpr (sorted.imp fun {x y} less eq => ?_)) (by simpa using inside)
+  rw [(same x y).mpr eq] at less
+  contradiction
 
-@[simp] theorem Set.has_fromList {elements : List α} :
-    (Set.fromList elements).Has x ↔ ∃ y ∈ elements, compare y x = .eq := by
-  simp [Set.fromList, Set.has_foldl_insert]
+/-- A pair of a map with sorted keys is the answer for its key. -/
+theorem find_of_mem {k : Type} {cmp : k → k → Ordering} [Std.TransCmp cmp] {xs : List (k × a)} {p : k × a} (sorted : Sorted (onKeys cmp) xs)
+    (member : p ∈ xs) : find cmp xs p.1 = some p.2 := by
+  induction xs with
+  | nil => simp at member
+  | cons q xs ih =>
+    obtain ⟨y, v⟩ := q
+    have sorted := List.pairwise_cons.mp sorted
+    rw [find_cons]
+    cases member with
+    | head => rw [ite_eq_left self]
+    | tail _ member =>
+      have less : cmp y p.1 = .lt := sorted.1 p member
+      rw [ite_eq_right (by rw [gt_of_lt less]; simp)]
+      exact ih sorted.2 member
 
-@[simp] theorem Set.has_append {left right : Set α} :
-    (left ++ right).Has x ↔ left.Has x ∨ right.Has x := by
-  change (Set.union left right).Has x ↔ _
-  simp [Set.Has, Set.member, Set.union]
-
-@[simp] theorem Set.has_difference {left right : Set α} :
-    (Set.difference left right).Has x ↔ left.Has x ∧ ¬right.Has x := by
-  simp only [Set.Has, Set.member, Set.difference, Std.TreeSet.contains_iff_mem, Std.TreeSet.mem_filter]
-  constructor
-  · rintro ⟨inside, keep⟩
-    refine ⟨inside, ?_⟩
-    have same : compare (left.get x inside) x = .eq := Std.TreeSet.compare_get_self inside
-    simpa [Std.TreeSet.contains_congr same, ← Std.TreeSet.contains_iff_mem] using keep
-  · rintro ⟨inside, outside⟩
-    refine ⟨inside, ?_⟩
-    have same : compare (left.get x inside) x = .eq := Std.TreeSet.compare_get_self inside
-    simpa [Std.TreeSet.contains_congr same, ← Std.TreeSet.contains_iff_mem] using outside
-
-@[simp] theorem Set.has_foldMap {γ : Type} {f : γ → Set α} {list : List γ} :
-    (GHC.Internal.Foldable.foldMap f list).Has x ↔ ∃ y ∈ list, (f y).Has x := by
-  rw [foldMap_eq]
-  induction list with
-  | nil => simp
-  | cons y ys ih => simp [ih]
-
-/-! ## Maps -/
-
-@[simp] theorem Map.lookup_emptyCollection : (∅ : Map α β).lookup x = none := by
-  simp [Map.lookup]
-
-theorem Map.lookup_insert {map : Map α β} :
-    (Map.insert y v map).lookup x = if compare y x = .eq then some v else map.lookup x := by
-  simp [Map.lookup, Map.insert, Std.TreeMap.getElem?_insert]
-
-theorem Map.lookup_delete {map : Map α β} :
-    (Map.delete y map).lookup x = if compare y x = .eq then none else map.lookup x := by
-  simp [Map.lookup, Map.delete, Std.TreeMap.getElem?_erase]
-
-theorem Map.lookup_delete_all {map : Map α β} {keys : List α} :
-    (GHC.Internal.Foldable.foldl' (GHC.Internal.Base.flip Map.delete) map keys).lookup x =
-      if ∃ y ∈ keys, compare y x = .eq then none else map.lookup x := by
-  rw [foldl'_eq]
-  induction keys generalizing map with
-  | nil => simp
-  | cons y ys ih =>
-    rw [List.foldl_cons, ih]
-    simp only [GHC.Internal.Base.flip, Map.lookup_delete]
-    by_cases first : compare y x = .eq <;> simp [first]
-
-theorem Map.lookup_filterWithKey {map : Map α β} (h : (Map.filterWithKey keep map).lookup x = some v) :
-    map.lookup x = some v := by
-  simp only [Map.lookup, Map.filterWithKey] at h ⊢
-  rw [Std.TreeMap.getElem?_filter] at h
-  obtain ⟨same, _⟩ := Option.pfilter_eq_some_iff.mp h
-  exact same
-
-end Hs
+end Fc

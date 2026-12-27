@@ -1,0 +1,13 @@
+extensions: [DependentTypes]
+modules:
+- |
+  module Main where
+  type T = exists a. a
+annotated:
+- |-
+  module Main where
+  type T = exists a. a
+       │   └─ t Error existential types are not supported
+       └─ t Main
+status: pass
+reason: The type checker does not have the erased existential type yet, thus the resolver gives an error for it.
