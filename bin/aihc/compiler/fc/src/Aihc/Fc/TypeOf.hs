@@ -21,6 +21,7 @@ module Aihc.Fc.TypeOf
     unfoldType,
     representationFromKind,
     repOf,
+    viewExists,
     viewForAll,
     viewForAllUnreduced,
     viewFun,
@@ -595,6 +596,10 @@ typeOf env ty =
       Just (typeSynonym (tePrimPackage env))
     TyForAll binder body ->
       typeOf (extendBinder env binder) body
+    -- An existential type has the kind of its body. The package is the
+    -- payload at run time, thus the two have the same representation.
+    TyExists binder body ->
+      typeOf (extendBinder env binder) body
     TyEq {} ->
       Just (TyApp (TyCon (typeConstructor (tePrimPackage env))) (equalityRep (tePrimPackage env)))
 
@@ -693,28 +698,33 @@ substType target replacement = go
               !argument' = go argument
               !result' = go result
            in if sameObject r1 r1' && sameObject r2 r2' && sameObject argument argument' && sameObject result result' then ty else TyFun r1' r2' argument' result'
-        TyForAll binder body
-          | binderName binder == target -> rebuildForAll ty binder (go (binderType binder)) body
-          | binderName binder `elem` typeVariableNames replacement ->
-              let freshName = freshTypeVariableName (binderName binder) (target : typeVariableNames replacement <> typeVariableNames body)
-                  freshBinder = binder {binderName = freshName, binderType = go (binderType binder)}
-                  freshBody = substType (binderName binder) (TyVar freshName) body
-               in TyForAll freshBinder (go freshBody)
-          | otherwise ->
-              let !kind' = go (binderType binder)
-                  !body' = go body
-               in if sameObject (binderType binder) kind' && sameObject body body' then ty else TyForAll binder {binderType = kind'} body'
+        TyForAll binder body -> quantified TyForAll binder body
+        TyExists binder body -> quantified TyExists binder body
         TyEq left right ->
           let !left' = go left
               !right' = go right
            in if sameObject left left' && sameObject right right' then ty else TyEq left' right'
+      where
+        -- A forall type or an existential type. The first argument makes
+        -- the type again.
+        quantified quantifier binder body
+          | binderName binder == target = rebuildQuantified quantifier ty binder (go (binderType binder)) body
+          | binderName binder `elem` typeVariableNames replacement =
+              let freshName = freshTypeVariableName (binderName binder) (target : typeVariableNames replacement <> typeVariableNames body)
+                  freshBinder = binder {binderName = freshName, binderType = go (binderType binder)}
+                  freshBody = substType (binderName binder) (TyVar freshName) body
+               in quantifier freshBinder (go freshBody)
+          | otherwise =
+              let !kind' = go (binderType binder)
+                  !body' = go body
+               in if sameObject (binderType binder) kind' && sameObject body body' then ty else quantifier binder {binderType = kind'} body'
 
--- | A forall whose body stays, with a new kind of its binder when the
--- kind changed.
-rebuildForAll :: Type -> Binder -> Type -> Type -> Type
-rebuildForAll ty binder kind' body
+-- | A quantified type whose body stays, with a new kind of its binder when
+-- the kind changed.
+rebuildQuantified :: (Binder -> Type -> Type) -> Type -> Binder -> Type -> Type -> Type
+rebuildQuantified quantifier ty binder kind' body
   | sameObject (binderType binder) kind' = ty
-  | otherwise = TyForAll binder {binderType = kind'} body
+  | otherwise = quantifier binder {binderType = kind'} body
 
 -- | Substitute types at the same time.
 substTypes :: Map Name Type -> Type -> Type
@@ -737,23 +747,28 @@ substTypes = go
                   !argument' = go current argument
                   !result' = go current result
                in if sameObject r1 r1' && sameObject r2 r2' && sameObject argument argument' && sameObject result result' then ty else TyFun r1' r2' argument' result'
-            TyForAll binder body
-              | binderName binder `elem` concatMap typeVariableNames (Map.elems bodySubstitutions) ->
-                  let usedNames = Map.keys current <> concatMap typeVariableNames (Map.elems current) <> typeVariableNames body
-                      freshName = freshTypeVariableName (binderName binder) usedNames
-                      freshBinder = binder {binderName = freshName, binderType = go current (binderType binder)}
-                      freshBody = substType (binderName binder) (TyVar freshName) body
-                   in TyForAll freshBinder (go (Map.delete freshName bodySubstitutions) freshBody)
-              | otherwise ->
-                  let !kind' = go current (binderType binder)
-                      !body' = go bodySubstitutions body
-                   in if sameObject (binderType binder) kind' && sameObject body body' then ty else TyForAll binder {binderType = kind'} body'
-              where
-                bodySubstitutions = Map.delete (binderName binder) current
+            TyForAll binder body -> quantified TyForAll binder body
+            TyExists binder body -> quantified TyExists binder body
             TyEq left right ->
               let !left' = go current left
                   !right' = go current right
                in if sameObject left left' && sameObject right right' then ty else TyEq left' right'
+          where
+            -- A forall type or an existential type. The first argument
+            -- makes the type again.
+            quantified quantifier binder body
+              | binderName binder `elem` concatMap typeVariableNames (Map.elems bodySubstitutions) =
+                  let usedNames = Map.keys current <> concatMap typeVariableNames (Map.elems current) <> typeVariableNames body
+                      freshName = freshTypeVariableName (binderName binder) usedNames
+                      freshBinder = binder {binderName = freshName, binderType = go current (binderType binder)}
+                      freshBody = substType (binderName binder) (TyVar freshName) body
+                   in quantifier freshBinder (go (Map.delete freshName bodySubstitutions) freshBody)
+              | otherwise =
+                  let !kind' = go current (binderType binder)
+                      !body' = go bodySubstitutions body
+                   in if sameObject (binderType binder) kind' && sameObject body body' then ty else quantifier binder {binderType = kind'} body'
+              where
+                bodySubstitutions = Map.delete (binderName binder) current
 
 typeVariableNames :: Type -> [Name]
 typeVariableNames ty =
@@ -764,6 +779,7 @@ typeVariableNames ty =
     TyApp function argument -> typeVariableNames function <> typeVariableNames argument
     TyFun r1 r2 argument result -> concatMap typeVariableNames [r1, r2, argument, result]
     TyForAll binder body -> binderName binder : typeVariableNames (binderType binder) <> typeVariableNames body
+    TyExists binder body -> binderName binder : typeVariableNames (binderType binder) <> typeVariableNames body
     TyEq left right -> typeVariableNames left <> typeVariableNames right
 
 freshTypeVariableName :: Name -> [Name] -> Name
@@ -793,6 +809,19 @@ viewForAll env ty =
       case reduceType env ty of
         TyForAll binder body -> Just (binder, body)
         _ -> Nothing
+
+-- | The binder and the body of an existential type, under synonyms and
+-- type family applications.
+viewExists :: TypeEnv -> Type -> Maybe (Binder, Type)
+viewExists env ty =
+  case ty of
+    TyExists binder body -> Just (binder, body)
+    _
+      | headCanReduce env ty ->
+          case reduceType env ty of
+            TyExists binder body -> Just (binder, body)
+            _ -> Nothing
+      | otherwise -> Nothing
 
 viewFun :: TypeEnv -> Type -> Maybe (Type, Type, Type, Type)
 viewFun env ty =
@@ -882,20 +911,24 @@ reduceChanged families env = go
         -- The binder is in scope in the body. It can shadow a type
         -- variable of the environment, and a family reduction reads the
         -- kind of each variable that it matches.
-        TyForAll binder body ->
-          case go (binderType binder) of
-            Just kind ->
-              let binder' = binder {binderType = kind}
-               in Just $! TyForAll binder' (reduceTypeWith families (extendBinder env binder') body)
-            Nothing -> case reduceChanged families (extendBinder env binder) body of
-              Just body' -> Just $! TyForAll binder body'
-              Nothing -> Nothing
+        TyForAll binder body -> quantified TyForAll binder body
+        TyExists binder body -> quantified TyExists binder body
         TyEq left right ->
           case go left of
             Just left' -> Just $! TyEq left' (reduce right)
             Nothing -> case go right of
               Just right' -> Just $! TyEq left right'
               Nothing -> Nothing
+    -- A forall type or an existential type. The first argument makes the
+    -- type again.
+    quantified quantifier binder body =
+      case go (binderType binder) of
+        Just kind ->
+          let binder' = binder {binderType = kind}
+           in Just $! quantifier binder' (reduceTypeWith families (extendBinder env binder') body)
+        Nothing -> case reduceChanged families (extendBinder env binder) body of
+          Just body' -> Just $! quantifier binder body'
+          Nothing -> Nothing
     -- An application whose function is reduced. A type lambda takes the
     -- argument as it is, before its reduction, and the result reduces
     -- again. Other functions take the reduced argument.
@@ -1029,6 +1062,9 @@ applyFamilyEquations env equations source = snd <$> select equations
         (TyForAll binder1 body1, TyForAll binder2 body2) ->
           synonymsEqual (binderType binder1) (binderType binder2)
             && synonymsEqual body1 (substType (binderName binder2) (TyVar (binderName binder1)) body2)
+        (TyExists binder1 body1, TyExists binder2 body2) ->
+          synonymsEqual (binderType binder1) (binderType binder2)
+            && synonymsEqual body1 (substType (binderName binder2) (TyVar (binderName binder1)) body2)
         (TyApp function1 argument1, TyApp function2 argument2) ->
           synonymsEqual function1 function2 && synonymsEqual argument1 argument2
         (TyFun r1a r2a a1 b1, TyFun r1b r2b a2 b2) ->
@@ -1093,6 +1129,7 @@ applyFamilyEquations env equations source = snd <$> select equations
     open ty = case ty of
       TyVar _ -> True
       TyForAll {} -> True
+      TyExists {} -> True
       _ -> isFamilyApplication ty
     takesKindArgument function =
       case reduceType env <$> typeOf env function of
@@ -1463,6 +1500,7 @@ matchAxiomWith inKind env = matchTypes inKind
                         >>= \s3 -> matchTypes isKind s3 result actualResult
             _ -> Nothing
         TyForAll {} -> Nothing
+        TyExists {} -> Nothing
         TyEq left right ->
           case actualType of
             TyEq actualLeft actualRight ->
@@ -1547,6 +1585,9 @@ typesEqual env left right =
     eq (TyApp (TyApp (TyCon name) a1) b1) (TyFun _ _ a2 b2)
       | name == arrow = eq a1 a2 && eq b1 b2
     eq (TyForAll binder1 body1) (TyForAll binder2 body2) =
+      eq (binderType binder1) (binderType binder2)
+        && typesEqual (extendBinder env binder1) body1 (substType (binderName binder2) (TyVar (binderName binder1)) body2)
+    eq (TyExists binder1 body1) (TyExists binder2 body2) =
       eq (binderType binder1) (binderType binder2)
         && typesEqual (extendBinder env binder1) body1 (substType (binderName binder2) (TyVar (binderName binder1)) body2)
     eq (TyEq a1 b1) (TyEq a2 b2) = eq a1 a2 && eq b1 b2
@@ -1895,6 +1936,7 @@ refineKindWith env equalities ty
           TyFun r1 r2 argument result -> any (hasPart part) [r1, r2, argument, result]
           TyEq left right -> hasPart part left || hasPart part right
           TyForAll _ body -> hasPart part body
+          TyExists _ body -> hasPart part body
           _ -> False
     isFamily = maybe False (isFamilyName env) . typeHead
     rules = Map.fromListWith preferConstructor (definitions <> joined [] definitions)
@@ -2009,6 +2051,7 @@ hasTypeVariable ty =
     TyApp function argument -> hasTypeVariable function || hasTypeVariable argument
     TyFun r1 r2 argument result -> hasTypeVariable r1 || hasTypeVariable r2 || hasTypeVariable argument || hasTypeVariable result
     TyForAll {} -> True
+    TyExists {} -> True
     TyEq left right -> hasTypeVariable left || hasTypeVariable right
 
 kindFunctionsEqual :: TypeEnv -> Type -> Type -> Bool
@@ -2040,10 +2083,13 @@ typeUsesName target ty =
     TyLit {} -> False
     TyApp function argument -> typeUsesName target function || typeUsesName target argument
     TyFun r1 r2 argument result -> any (typeUsesName target) [r1, r2, argument, result]
-    TyForAll binder body
-      | binderName binder == target -> typeUsesName target (binderType binder)
-      | otherwise -> typeUsesName target (binderType binder) || typeUsesName target body
+    TyForAll binder body -> quantified binder body
+    TyExists binder body -> quantified binder body
     TyEq left right -> typeUsesName target left || typeUsesName target right
+  where
+    quantified binder body
+      | binderName binder == target = typeUsesName target (binderType binder)
+      | otherwise = typeUsesName target (binderType binder) || typeUsesName target body
 
 -- | Get the type of a checked FC expression.
 exprType :: TypeEnv -> Expr -> Maybe Type
@@ -2103,6 +2149,13 @@ exprTypeVia quantified substitution env expression =
     ExCase _ binder alternatives -> caseResultTypeVia quantified substitution env binder alternatives
     ExAbsurd _ result -> Just (onType result)
     ExCast _ coercion -> onType <$> coercionTarget env coercion
+    ExPack package _ _ -> Just (onType package)
+    -- The type binder is not free in the type of the body.
+    ExUnpack typeBinder binder _ body ->
+      let namedType = onBinder typeBinder
+          scoped = Map.delete (binderName typeBinder) substitution
+          named = binder {binderType = substTypes scoped (binderType binder)}
+       in exprTypeVia quantified scoped (extendBinder (extendBinder env namedType) named) body
     ExCoercion coercion -> do
       (left, right) <- coercionEndpoints env coercion
       pure (TyEq (onType left) (onType right))

@@ -551,6 +551,7 @@ functionArity expression =
     Fc.ExLam _ body -> 1 + functionArity body
     Fc.ExTyLam _ body -> functionArity body
     Fc.ExCast body _ -> functionArity body
+    Fc.ExPack _ _ body -> functionArity body
     _ -> 0
 
 -- | Lower a foreign call. A call that gives every argument of the import
@@ -740,6 +741,7 @@ lowerForeignExport env call specification arguments = do
         Fc.ExVar variable -> Just variable
         Fc.ExTyApp inner _ -> exportedVariable inner
         Fc.ExCast inner _ -> exportedVariable inner
+        Fc.ExPack _ _ inner -> exportedVariable inner
         _ -> Nothing
 
 -- | The function of a foreign import that takes every argument of the
@@ -1145,6 +1147,11 @@ lowerExpr env expression =
         pure (GrinCase value binder [])
     Fc.ExCoercion _ -> pure (GrinConstant [])
     Fc.ExCast inner _ -> lowerExpr env inner
+    -- A package is its payload at run time.
+    Fc.ExPack _ _ payload -> lowerExpr env payload
+    -- An unpack is a lazy let of the value binder at run time.
+    Fc.ExUnpack typeBinder binder package body ->
+      lowerLet (extendTypeBinder env typeBinder) (Fc.Bind binder package) body
     Fc.ExForeignCall call types arguments -> lowerForeignCallExpr env call types arguments
 
 lowerVariable :: LowerEnv -> Fc.Name -> LowerM GrinExpr
@@ -1301,6 +1308,7 @@ dropValueArguments count expression
         Fc.ExApp function _ -> dropValueArguments (count - 1) function
         Fc.ExTyApp function _ -> dropValueArguments count function
         Fc.ExCast function _ -> dropValueArguments count function
+        Fc.ExPack _ _ function -> dropValueArguments count function
         _ -> expression
 
 collectApplications :: Fc.Expr -> (Fc.Expr, [Fc.Expr])
@@ -1309,6 +1317,7 @@ collectApplications expression = go expression []
     go (Fc.ExApp function argument) arguments = go function (argument : arguments)
     go (Fc.ExTyApp function _) arguments = go function arguments
     go (Fc.ExCast function _) arguments = go function arguments
+    go (Fc.ExPack _ _ function) arguments = go function arguments
     go function arguments = (function, arguments)
 
 -- | Constructor semantics come from System FC declarations and imports.
@@ -1981,6 +1990,10 @@ stripLazyWrappers env expression =
     Fc.ExTyApp inner _ -> stripLazyWrappers env inner
     Fc.ExTyLam binder body -> stripLazyWrappers (extendTypeBinder env binder) body
     Fc.ExCast inner _ -> stripLazyWrappers env inner
+    Fc.ExPack _ _ inner -> stripLazyWrappers env inner
+    -- An unpack is a let at run time. The callers then handle it as a let.
+    Fc.ExUnpack typeBinder binder package body ->
+      (extendTypeBinder env typeBinder, Fc.ExLet (Fc.Bind binder package) body)
     _ -> (env, expression)
 
 -- | The node an application allocates to when it needs no code of its own,
@@ -2318,6 +2331,8 @@ saturatedUses arities expression =
       Fc.ExRec bindings inner -> all (check . Fc.bindRhs) bindings && check inner
       Fc.ExCase scrutinee _ alternatives -> check scrutinee && all (check . Fc.altRhs) alternatives
       Fc.ExCast inner _ -> check inner
+      Fc.ExPack _ _ inner -> check inner
+      Fc.ExUnpack _ _ package inner -> check package && check inner
       Fc.ExAbsurd inner _ -> check inner
       Fc.ExForeignCall _ _ arguments -> all check arguments
       _ -> True
@@ -2363,6 +2378,8 @@ settledCallParameters env declarations candidates = loop (Map.map snd candidates
             refutes flags settled scrutinee
               <> foldMap (\alternative -> refutes flags (alternativeSettled settled binder alternative) (Fc.altRhs alternative)) alternatives
           Fc.ExCast inner _ -> refutes flags settled inner
+          Fc.ExPack _ _ inner -> refutes flags settled inner
+          Fc.ExUnpack _ binder package inner -> refutes flags settled package <> refutes flags (Set.delete (Fc.binderName binder) settled) inner
           Fc.ExAbsurd inner _ -> refutes flags settled inner
           Fc.ExForeignCall _ _ arguments -> foldMap (refutes flags settled) arguments
           _ -> Set.empty
@@ -2404,6 +2421,8 @@ unsaturatedUses arities expression =
       Fc.ExRec bindings inner -> foldMap (check . Fc.bindRhs) bindings <> check inner
       Fc.ExCase scrutinee _ alternatives -> check scrutinee <> foldMap (check . Fc.altRhs) alternatives
       Fc.ExCast inner _ -> check inner
+      Fc.ExPack _ _ inner -> check inner
+      Fc.ExUnpack _ _ package inner -> check package <> check inner
       Fc.ExAbsurd inner _ -> check inner
       Fc.ExForeignCall _ _ arguments -> foldMap check arguments
       _ -> Set.empty
@@ -2504,6 +2523,7 @@ lowerCase env scrutinee binder alternatives = do
       case expression of
         Fc.ExVar name -> Just name
         Fc.ExCast inner _ -> scrutineeVariable inner
+        Fc.ExPack _ _ inner -> scrutineeVariable inner
         _ -> Nothing
 
 -- | The alternative of a case on a type of one constructor, which every
@@ -2669,6 +2689,7 @@ stripValueWrappers expression =
   case expression of
     Fc.ExTyApp inner _ -> stripValueWrappers inner
     Fc.ExCast inner _ -> stripValueWrappers inner
+    Fc.ExPack _ _ inner -> stripValueWrappers inner
     _ -> expression
 
 -- | The parameters, result and body of a lambda expression.
@@ -2740,6 +2761,7 @@ strictVariablesWith everyAlternative = go Set.empty
     go bound expression =
       case expression of
         Fc.ExCast inner _ -> go bound inner
+        Fc.ExPack _ _ inner -> go bound inner
         Fc.ExCase scrutinee binder alternatives
           | Just name <- variable scrutinee ->
               let inAlternative alternative =
@@ -2755,6 +2777,7 @@ strictVariablesWith everyAlternative = go Set.empty
       case expression of
         Fc.ExVar name -> Just name
         Fc.ExCast inner _ -> variable inner
+        Fc.ExPack _ _ inner -> variable inner
         _ -> Nothing
 
 closureShape :: LowerEnv -> Fc.Expr -> LowerM ClosureShape
@@ -2840,6 +2863,8 @@ collectLambdas env expression =
     -- two types of one representation, so the parameters of the closure
     -- are the same on either side of it. See 'functionArity'.
     Fc.ExCast body _ -> collectLambdas env body
+    -- A package is its payload at run time, as for a cast.
+    Fc.ExPack _ _ body -> collectLambdas env body
     _ -> (env, [], expression)
 
 -- | Keep closure fields in lexical order, independent of lookup order.
@@ -2875,6 +2900,8 @@ freeVariables expression =
     Fc.ExCoercion _ -> Set.empty
     Fc.ExAbsurd scrutinee _ -> freeVariables scrutinee
     Fc.ExCast inner _ -> freeVariables inner
+    Fc.ExPack _ _ inner -> freeVariables inner
+    Fc.ExUnpack _ binder package body -> freeVariables package <> Set.delete (Fc.binderName binder) (freeVariables body)
     Fc.ExForeignCall _ _ arguments -> foldMap freeVariables arguments
 
 freeAltVariables :: Fc.Alt -> Set Fc.Name

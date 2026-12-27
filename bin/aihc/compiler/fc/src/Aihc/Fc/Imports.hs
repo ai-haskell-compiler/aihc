@@ -499,6 +499,7 @@ walksWith equality insert = Walks axiomRefs binderRefs typeRefs exprRefs
         TyApp function argument -> typeRefs (typeRefs refs function) argument
         TyFun r1 r2 argument result -> typeRefs (typeRefs (typeRefs (typeRefs refs r1) r2) argument) result
         TyForAll binder body -> typeRefs (binderRefs refs binder) body
+        TyExists binder body -> typeRefs (binderRefs refs binder) body
         TyEq left right -> equality (typeRefs (typeRefs refs left) right)
         TyLit kindName _ -> insert kindName refs
 
@@ -517,6 +518,9 @@ walksWith equality insert = Walks axiomRefs binderRefs typeRefs exprRefs
         ExCoercion proof -> coercionRefs refs proof
         ExAbsurd scrutinee resultType -> typeRefs (exprRefs refs scrutinee) resultType
         ExCast body coercion -> coercionRefs (exprRefs refs body) coercion
+        ExPack package witness payload -> exprRefs (typeRefs (typeRefs refs package) witness) payload
+        ExUnpack typeBinder binder package body ->
+          exprRefs (exprRefs (binderRefs (binderRefs refs typeBinder) binder) package) body
         ExForeignCall call types arguments ->
           foldl' exprRefs (foldl' typeRefs (foreignCallRefs refs call) types) arguments
 

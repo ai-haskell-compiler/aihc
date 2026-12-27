@@ -285,6 +285,8 @@ freeTypeVariables ty =
     TyFun r1 r2 argument result -> foldMap freeTypeVariables [r1, r2, argument, result]
     TyForAll binder body ->
       Set.delete (binderName binder) (freeTypeVariables body) <> freeTypeVariables (binderType binder)
+    TyExists binder body ->
+      Set.delete (binderName binder) (freeTypeVariables body) <> freeTypeVariables (binderType binder)
     TyEq left right -> freeTypeVariables left <> freeTypeVariables right
     TyLit _ _ -> Set.empty
 

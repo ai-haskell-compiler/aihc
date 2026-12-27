@@ -418,6 +418,9 @@ forallType =
     [ flip (foldr TyForAll)
         <$> (symbol "∀" *> MP.some openPiBinder <* symbol ".")
         <*> forallType,
+      flip (foldr TyExists)
+        <$> (symbol "∃" *> MP.some openPiBinder <* symbol ".")
+        <*> forallType,
       funType
     ]
 
@@ -511,6 +514,7 @@ expression =
       recExpr,
       caseExpr,
       absurdExpr,
+      unpackExpr,
       castOrApp
     ]
 
@@ -591,11 +595,25 @@ castOrApp = do
     _ <- symbol "▷"
     ExCast function <$> coercion
 
+-- | Make a package of an existential type: @pack (∃(a : k). t) \@w e@.
+packExpr :: Parser Expr
+packExpr = ExPack <$> (keyword "pack" *> parens fcType) <*> (symbol "@" *> typeAtom) <*> exprAtom
+
+-- | Open a package of an existential type:
+-- @unpack (a : k) (x : t) = e; body@.
+unpackExpr :: Parser Expr
+unpackExpr =
+  ExUnpack
+    <$> (keyword "unpack" *> openPiBinder)
+    <*> openTermBinder SortValue
+    <*> (symbol "=" *> expression)
+    <*> (symbol ";" *> expression)
+
 literalExpr :: Parser Expr
 literalExpr = ExLit <$> (keyword "lit" *> parens literal) <*> (symbol "::" *> typeAtom)
 
 appExpr :: Parser Expr
-appExpr = primitiveCallExpr <|> foreignCallExpr <|> (foldl applyArg <$> exprAtom <*> MP.many appArgument)
+appExpr = primitiveCallExpr <|> foreignCallExpr <|> packExpr <|> (foldl applyArg <$> exprAtom <*> MP.many appArgument)
   where
     applyArg function argument =
       case argument of

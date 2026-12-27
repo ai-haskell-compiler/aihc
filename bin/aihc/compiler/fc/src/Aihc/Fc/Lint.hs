@@ -113,7 +113,9 @@ valueExpr bound env expr =
     ExTyLam _ body -> valueExpr bound env body
     ExTyApp body _ -> valueExpr bound env body
     ExCast body _ -> valueExpr bound env body
+    ExPack _ _ payload -> valueExpr bound env payload
     ExLet _ body -> valueExpr bound env body
+    ExUnpack _ _ _ body -> valueExpr bound env body
     ExRec _ body -> valueExpr bound env body
     ExApp {} ->
       case applicationHead expr of
@@ -128,6 +130,7 @@ valueExpr bound env expr =
         ExLit {} -> True
         ExCoercion {} -> True
         ExCast inner _ -> isAtom inner
+        ExPack _ _ inner -> isAtom inner
         ExTyApp inner _ -> isAtom inner
         _ -> False
 
@@ -353,6 +356,13 @@ lintType env ty =
     TyForAll binder body -> do
       binderEnv <- bindTypeLocal env binder
       lintType binderEnv body
+    -- An existential type has the kind of its body. The binder is not in
+    -- scope outside the type, thus that kind cannot name it.
+    TyExists binder body -> do
+      binderEnv <- bindTypeLocal env binder
+      bodyKind <- lintType binderEnv body
+      when (typeUsesName (binderName binder) bodyKind) (Left (LintFailure ("the kind of an existential type names its binder: " <> show (binderName binder))))
+      Right bodyKind
     TyEq left right -> do
       -- Equality evidence can relate types with different kinds.
       _ <- lintType env left
@@ -561,6 +571,34 @@ lintExpr env expr =
       (source, target) <- coercionEndpoints env coercion
       checkExpr env "cast source" source body
       Right target
+    -- The payload has the body type of the package type, with the witness
+    -- for the binder.
+    ExPack package witness payload -> do
+      _ <- lintType env package
+      witnessKind <- lintType env witness
+      case viewExists env package of
+        Just (binder, body) -> do
+          unless (typesEqual env (binderType binder) witnessKind) (Left (KindMismatch "pack witness" (binderType binder) witnessKind))
+          checkExpr env "pack payload" (substType (binderName binder) witness body) payload
+          Right package
+        Nothing -> Left (LintFailure ("pack to a type that is not an existential type: " <> show package))
+    -- The value binder has the body type of the package type, with the
+    -- type binder for the binder of the package type. The type binder is
+    -- not free in the type of the body.
+    ExUnpack typeBinder binder package body -> do
+      packageType <- lintExpr env package
+      unless (nameSort (binderName typeBinder) == SortTypeVariable) (Left (LintFailure ("unpack type binder has an invalid name sort: " <> show (binderName typeBinder))))
+      case viewExists env packageType of
+        Just (expectedBinder, expectedBody) -> do
+          unless (typesEqual env (binderType expectedBinder) (binderType typeBinder)) (Left (KindMismatch "unpack type binder" (binderType expectedBinder) (binderType typeBinder)))
+          typeEnv <- bindLocal env typeBinder
+          let payloadType = substType (binderName expectedBinder) (TyVar (binderName typeBinder)) expectedBody
+          unless (typesEqual typeEnv payloadType (binderType binder)) (Left (TypeMismatch "unpack value binder" payloadType (binderType binder)))
+          bodyEnv <- bindLocal typeEnv binder
+          bodyType <- lintExpr bodyEnv body
+          when (typeUsesName (binderName typeBinder) bodyType) (Left (LintFailure ("the type binder of an unpack is free in the type of its body: " <> show (binderName typeBinder))))
+          Right bodyType
+        Nothing -> Left (LintFailure ("unpack of a type that is not an existential type: " <> show packageType))
     ExForeignCall call types arguments -> lintForeignCall env call types arguments
 
 -- | A foreign call instantiates every leading binder of the foreign type and
@@ -753,6 +791,7 @@ scrutineeVariable scrutinee =
   case scrutinee of
     ExVar name -> [name]
     ExCast body _ -> scrutineeVariable body
+    ExPack _ _ payload -> scrutineeVariable payload
     _ -> []
 
 -- | The variable that a case on the scrutinee evaluates. The code
@@ -763,6 +802,7 @@ evaluatedVariable scrutinee =
   case scrutinee of
     ExVar name -> [name]
     ExCast body _ -> evaluatedVariable body
+    ExPack _ _ payload -> evaluatedVariable payload
     ExTyLam _ body -> evaluatedVariable body
     ExTyApp body _ -> evaluatedVariable body
     _ -> []

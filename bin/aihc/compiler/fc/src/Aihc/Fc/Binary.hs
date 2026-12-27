@@ -106,6 +106,7 @@ data TypeKey
   | KeyApp !Int !Int
   | KeyFun !Int !Int !Int !Int
   | KeyForAll !Int !Int !Int
+  | KeyExists !Int !Int !Int
   | KeyEq !Int !Int
   | KeyLit !Int !TyLit
   deriving (Eq, Ord)
@@ -242,6 +243,10 @@ typeIndex encoder ty = do
         name <- nameIndex encoder (binderName binder)
         kind <- typeIndex encoder (binderType binder)
         KeyForAll name kind <$> typeIndex encoder body
+      TyExists binder body -> do
+        name <- nameIndex encoder (binderName binder)
+        kind <- typeIndex encoder (binderType binder)
+        KeyExists name kind <$> typeIndex encoder body
       TyEq left right -> do
         leftIndex <- typeIndex encoder left
         KeyEq leftIndex <$> typeIndex encoder right
@@ -264,6 +269,7 @@ encodeTypeKey encoder key =
     KeyFun r1 r2 argument result -> tag 3 *> int r1 *> int r2 *> int argument *> int result
     KeyForAll name kind body -> tag 4 *> int name *> int kind *> int body
     KeyEq left right -> tag 5 *> int left *> int right
+    KeyExists name kind body -> tag 7 *> int name *> int kind *> int body
     KeyLit kindName literal -> do
       tag 6
       int kindName
@@ -415,6 +421,9 @@ encodeExpr encoder expr =
       bodyTag encoder 12 *> encodeExpr encoder scrutinee *> encodeList encoder encodeAlt alternatives
     ExCast body coercion -> bodyTag encoder 9 *> encodeExpr encoder body *> encodeCoercion encoder coercion
     ExCoercion coercion -> bodyTag encoder 10 *> encodeCoercion encoder coercion
+    ExPack package witness payload -> bodyTag encoder 14 *> encodeType encoder package *> encodeType encoder witness *> encodeExpr encoder payload
+    ExUnpack typeBinder binder package body ->
+      bodyTag encoder 15 *> encodeBinder encoder typeBinder *> encodeBinder encoder binder *> encodeExpr encoder package *> encodeExpr encoder body
     ExForeignCall call types arguments -> do
       bodyTag encoder 11
       encodeForeignCall encoder call
@@ -656,6 +665,9 @@ getTypes texts names = do
           binder <- Binder <$!> name <*!> child
           TyForAll binder <$!> child
         5 -> TyEq <$!> child <*!> child
+        7 -> do
+          binder <- Binder <$!> name <*!> child
+          TyExists binder <$!> child
         6 -> do
           kindName <- name
           literalTag <- getWord
@@ -830,6 +842,8 @@ getExpr tables = do
     10 -> ExCoercion <$!> getCoercion tables
     11 -> ExForeignCall <$!> getForeignCall tables <*!> getList (getType tables) <*!> getList (getExpr tables)
     13 -> ExAbsurd <$!> getExpr tables <*!> getType tables
+    14 -> ExPack <$!> getType tables <*!> getType tables <*!> getExpr tables
+    15 -> ExUnpack <$!> getBinder tables <*!> getBinder tables <*!> getExpr tables <*!> getExpr tables
     _ -> fail "unknown expression"
 
 getNonEmpty :: Decode a -> Decode (NE.NonEmpty a)

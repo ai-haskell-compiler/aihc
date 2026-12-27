@@ -55,6 +55,10 @@ normalizeExpr env expr =
        in ExCase (normalizeExpr env scrutinee) binder (fmap (normalizeAlt env) kept)
     ExAbsurd scrutinee resultType -> ExAbsurd (normalizeExpr env scrutinee) resultType
     ExCast body coercion -> ExCast (normalizeExpr env body) coercion
+    ExPack package witness payload -> ExPack package witness (normalizeExpr env payload)
+    -- An unpack stays. The rule of 'normalizeLet' is only for a let.
+    ExUnpack typeBinder binder package body ->
+      ExUnpack typeBinder binder (normalizeExpr env package) (normalizeExpr (extendBinder env typeBinder) body)
     ExForeignCall call types arguments -> ExForeignCall call types (map (normalizeExpr env) arguments)
     _ -> expr
 
@@ -122,6 +126,8 @@ inLazyArgument env name expr = go expr == UsedLazily
         ExCase scrutinee _ (NE.toList -> alternatives) -> go scrutinee <> foldMap (go . altRhs) alternatives
         ExAbsurd scrutinee _ -> go scrutinee
         ExCast body _ -> go body
+        ExPack _ _ payload -> go payload
+        ExUnpack _ _ package body -> go package <> go body
         ExCoercion {} -> Unused
         ExForeignCall _ _ arguments -> foldMap go arguments
     markLazy lazy use =
@@ -145,6 +151,8 @@ hasLazyArgument env = go
         ExCase scrutinee _ alternatives -> go scrutinee || any (go . altRhs) alternatives
         ExAbsurd scrutinee _ -> go scrutinee
         ExCast body _ -> go body
+        ExPack _ _ payload -> go payload
+        ExUnpack _ _ package body -> go package || go body
         ExForeignCall _ _ arguments -> any go arguments
         _ -> False
 
@@ -175,6 +183,7 @@ trivialArgument expr =
     ExCoercion {} -> True
     ExTyApp function _ -> trivialArgument function
     ExCast body _ -> trivialArgument body
+    ExPack _ _ payload -> trivialArgument payload
     _ -> False
 
 isLiftedBinder :: TypeEnv -> Binder -> Bool
@@ -219,6 +228,8 @@ occurrences name = go
         ExCase scrutinee _ (NE.toList -> alternatives) -> go scrutinee <> foldMap (go . altRhs) alternatives
         ExAbsurd scrutinee _ -> go scrutinee
         ExCast body _ -> go body
+        ExPack _ _ payload -> go payload
+        ExUnpack _ _ package body -> go package <> go body
         ExCoercion {} -> mempty
         ExForeignCall _ _ arguments -> foldMap go arguments
     repeated (Occurrences count _) = Occurrences count (count > 0)
@@ -250,6 +261,8 @@ substExpr name replacement = go
           ExCase (go scrutinee) binder (fmap substAlt alternatives)
         ExAbsurd scrutinee resultType -> ExAbsurd (go scrutinee) resultType
         ExCast body coercion -> ExCast (go body) coercion
+        ExPack package witness payload -> ExPack package witness (go payload)
+        ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder (go package) (go body)
         ExCoercion {} -> expr
         ExForeignCall call types arguments -> ExForeignCall call types (map go arguments)
     substBind bind = bind {bindRhs = go (bindRhs bind)}

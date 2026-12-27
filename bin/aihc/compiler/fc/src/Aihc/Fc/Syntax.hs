@@ -91,6 +91,8 @@ exprMentionsFree name = go
         ExCase scrutinee binder alternatives -> go scrutinee || (all ((/= name) . binderName) binder && any alternative alternatives)
         ExAbsurd scrutinee _ -> go scrutinee
         ExCast body _ -> go body
+        ExPack _ _ payload -> go payload
+        ExUnpack _ binder package body -> go package || (binderName binder /= name && go body)
         ExForeignCall _ _ arguments -> any go arguments
     alternative alt = all ((/= name) . binderName) (altBinders alt) && go (altRhs alt)
 
@@ -119,6 +121,8 @@ exprHasFreeName test = go Set.empty
            in go bound scrutinee || any (\alt -> go (List.foldl' (\scope field -> Set.insert (binderName field) scope) inner (altBinders alt)) (altRhs alt)) alternatives
         ExAbsurd scrutinee _ -> go bound scrutinee
         ExCast body _ -> go bound body
+        ExPack _ _ payload -> go bound payload
+        ExUnpack _ binder package body -> go bound package || go (Set.insert (binderName binder) bound) body
         ExForeignCall _ _ arguments -> any (go bound) arguments
 
 -- | A type. Kinds are types.
@@ -129,6 +133,10 @@ data Type
   | -- | @FUN r1 r2 a b@.
     TyFun !Type !Type !Type !Type
   | TyForAll !Binder !Type
+  | -- | The erased existential type @exists (a :: k). t@. The binder is in
+    -- scope in the body. A value of this type is a value of the body type
+    -- for one witness type, and it has no runtime field for the witness.
+    TyExists !Binder !Type
   | TyEq !Type !Type
   | -- | A type-level literal, and the type constructor that is its kind:
     -- @Natural@, @Symbol@ or @Char@. It is a form of its own rather than
@@ -243,6 +251,17 @@ data Expr
   | -- | Evaluate the scrutinee. If evaluation returns, report a match failure.
     ExAbsurd Expr Type
   | ExCast Expr Coercion
+  | -- | Make a package of an existential type: the package type, the
+    -- witness type, and the payload. For the package type @exists a. t@
+    -- and the witness @w@, the payload has the type @t[a := w]@. The form
+    -- has no runtime operation: the package is the payload.
+    ExPack Type Type Expr
+  | -- | Open a package of an existential type: the type binder, the value
+    -- binder, the package, and the body. The type binder is in scope in
+    -- the type of the value binder and in the body. Neither binder is free
+    -- in the type of the body. The form is lazy: it does not evaluate the
+    -- package, and at run time it is a @let@ of the value binder.
+    ExUnpack Binder Binder Expr Expr
   | -- | Equality evidence has no runtime fields.
     ExCoercion Coercion
   | -- | A saturated call of a foreign import. The type arguments instantiate
@@ -268,6 +287,8 @@ instance NFData Expr where
       ExCase scrutinee binder (first :| rest) -> rnf scrutinee `seq` rnf binder `seq` rnf first `seq` rnf rest
       ExAbsurd scrutinee ty -> ty `seq` rnf scrutinee
       ExCast body coercion -> rnf coercion `seq` rnf body
+      ExPack package witness payload -> package `seq` witness `seq` rnf payload
+      ExUnpack typeBinder binder package body -> typeBinder `seq` binder `seq` rnf package `seq` rnf body
       ExCoercion coercion -> rnf coercion
       ExForeignCall call types arguments -> rnf call `seq` rnf types `seq` rnf arguments
 
@@ -685,5 +706,7 @@ exprFreeNames expr0 = go Set.empty Set.empty expr0
            in List.foldl' (alternative inner) (go bound found scrutinee) (first : rest)
         ExAbsurd scrutinee _ -> go bound found scrutinee
         ExCast body _ -> go bound found body
+        ExPack _ _ payload -> go bound found payload
+        ExUnpack _ binder package body -> go (Set.insert (binderName binder) bound) (go bound found package) body
         ExForeignCall _ _ arguments -> List.foldl' (go bound) found arguments
     alternative bound found alt = go (List.foldl' (\names named -> Set.insert (binderName named) names) bound (altBinders alt)) found (altRhs alt)

@@ -404,6 +404,7 @@ genType =
     [ TyApp <$> genType <*> genType,
       TyFun <$> genType <*> genType <*> genType <*> genType,
       TyForAll <$> genTypeBinder <*> genType,
+      TyExists <$> genTypeBinder <*> genType,
       TyEq <$> genType <*> genType
     ]
 
