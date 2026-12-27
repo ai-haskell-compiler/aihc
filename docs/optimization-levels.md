@@ -64,12 +64,14 @@ product of the changes of each step.
 
 ## The command
 
-`just opt-score` compares the work tree with `origin/main`.
+`just opt-score` compares the work tree with the commit where the branch left
+`origin/main`.
 
 ```sh
 just opt-score
-just opt-score --level O0 --level O1 --markdown
-just opt-score HEAD~1 --bench fgl-queries-v1
+just opt-score --level O1 --bench fgl-queries-v1
+just opt-score --markdown
+just opt-score HEAD~1
 ```
 
 The first argument can be a different reference commit. All other arguments
@@ -78,14 +80,19 @@ go to `aihc-bench score` of the `benchmarks` submodule. Use `--help` after
 
 The command does these steps:
 
-1. It builds the compiler of the reference commit (side A) and the compiler
-   of the work tree (side B). The work tree includes changes that are not
-   committed. It does not include files that Git does not track.
-2. It compiles each benchmark with the two compilers, one after the other.
-   It does this three times for each level where `c` is not zero.
-3. It runs each program with the two compilers in turn.
-4. It prints the change of the score of each level, a 95% interval, and a
+1. It builds the compiler of the work tree (side B) with the `aihc` of the
+   development shell. This build is incremental.
+2. It gets the numbers of the reference commit (side A). If a stored
+   baseline has them, it does not build or measure side A.
+3. It compiles each benchmark at each level. For a level where `c` is not
+   zero, it does this two times.
+4. It runs each program two times.
+5. It prints the change of the score of each level, a 95% interval, and a
    verdict.
+
+On a machine without instruction counters, the command cannot use a stored
+baseline. It then measures the two sides in turn, with three compiles and
+five runs for each side.
 
 The verdict is for side B:
 
@@ -98,6 +105,26 @@ The verdict is for side B:
 
 The command also prints the change of each benchmark. Read these lines. A
 geometric mean can hide one benchmark that becomes much worse.
+
+## A fast iteration
+
+Most of the time of a measurement is compile time. Do these steps to keep an
+iteration short:
+
+- While you look for a good change, give `--level` for the plan that you
+  change. Give `--bench` for two or three benchmarks that show the effect.
+- Do not change the reference commit during the work. The default reference
+  stays the same until you merge `origin/main` into the branch.
+- Let the first run store the baseline. Each later run measures side B only.
+- Before you open the PR, run the command one time for all levels and all
+  benchmarks. Only this result decides.
+
+The stored baseline is for one machine, one commit, and one version of each
+benchmark. `--fresh-baseline` measures side A again.
+
+`--nix-build` builds the compiler of the work tree with Nix from the tracked
+files, as the command does for side A. Use it if you think that the
+incremental build is the cause of a difference.
 
 ## The rule
 
@@ -135,13 +162,13 @@ gives the reason for the pass. Give the change of the score in that comment.
 - If the report says that the cost is CPU time, a small change gets no
   verdict. The cloud containers have no counters.
 - Do not run other work on the machine during the measurement.
-- Use all benchmarks for a result in a PR. Use `--bench` and `--level` only
-  to find a cause.
+- Use all benchmarks and all levels for the result in a PR.
 - Do not change the exponents, the minimum change, or the benchmark set to
   get a verdict.
 
-The first run on a machine builds the toolchains and two compilers. This
-takes a long time. A later run uses the Nix store again.
+The first run on a machine builds the toolchains and the compiler of the
+reference commit. This takes a long time. A later run uses the Nix store and
+the stored baseline.
 
 ## Limits
 
