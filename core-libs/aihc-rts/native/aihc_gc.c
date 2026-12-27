@@ -7926,7 +7926,10 @@ static void aihc_publish_threads(AihcPublish *publish, AihcThread **threads,
     aihc_visit_one_thread_roots(machine, thread, aihc_publish_root, publish);
     for (const AihcStack *stack = machine->stacks; stack != NULL;
          stack = stack->next) {
-      if (stack->thread == thread) {
+      /* A stack in operation has a stale top. Its frames are roots of
+         its capability. */
+      if (stack->thread == thread &&
+          aihc_running_capability(machine, stack) == NULL) {
         aihc_publish_frames(publish, stack->top);
       }
     }
@@ -7946,7 +7949,10 @@ static void aihc_publish_all(AihcCapability *capability, uint64_t root_count,
                          &publish);
   for (const AihcStack *stack = machine->stacks; stack != NULL;
        stack = stack->next) {
+    /* The roots of the capability give the frames of its stack in
+       operation, and the top of that stack is stale. */
     if (stack->top != NULL &&
+        aihc_running_capability(machine, stack) == NULL &&
         aihc_stack_chunk_of(stack->top)->capability == capability) {
       aihc_publish_frames(&publish, stack->top);
     }
