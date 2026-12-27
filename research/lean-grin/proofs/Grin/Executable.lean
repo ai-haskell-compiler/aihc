@@ -9,7 +9,7 @@ import Grin.Evaluator
 
 namespace Grin
 
-open Aihc.Grin.Syntax
+open Fc Fc.Containers Fc.Aihc.Grin.Syntax
 
 variable {P : Program}
 

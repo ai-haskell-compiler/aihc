@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Translate the GRIN simplifier to Lean, and write the result to `generated`.
 # The repository does not have these files.
+#
+# The translator does not support the present `aihc-base`, whose modules are in
+# `aihc-internal`. No proof uses its result. `whole.sh` replaces this script.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 repository=$(git rev-parse --show-toplevel)

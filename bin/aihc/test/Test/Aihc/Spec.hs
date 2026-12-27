@@ -30,11 +30,12 @@ import Aihc.Cli.Sha256 qualified as SHA256
 import Aihc.Cli.Splice (withNativeSplices, withSandboxedSplices, withSplices)
 import Aihc.Cli.Test (TestSuiteResult (..), buildTests, buildTestsWith, renderTestSummary, runTestSuites)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
+import Aihc.Cli.Upgrade (packageManagerAdvice, releaseInSums, replaceExecutable)
 import Aihc.Fc qualified as Fc
 import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Json.Decode qualified as D
 import Aihc.Json.Value qualified as J
-import Aihc.Hackage.Package (mkPackageName)
+import Aihc.Hackage.Package (mkPackageName, showVersion)
 import Aihc.Hackage.Release (BootLibrary (..), emulatedGhc, lookupBootLibrary)
 import Aihc.Hackage.Unlit (LayoutChecks (..))
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), PositionIndependence (..), backendArchiver, backendCompiler, executableLinkArguments, hostNativeTarget, nativeTargetStoreDirectory)
@@ -323,6 +324,12 @@ tests =
                        testCase "a task with a short chain keeps its place" test_shortChainKeepsPlace
                      ],
                    testGroup
+                     "upgrade"
+                     [ testCase "reads the version and the digest of a target from SHA256SUMS" test_upgradeReleaseInSums,
+                       testCase "finds the executables of a package manager" test_upgradePackageManagers,
+                       testCase "keeps the old executable if the new one is not correct" test_upgradeKeepsOldExecutable
+                     ],
+                   testGroup
                      "artifacts"
                      [ testCase "resolve artifacts keep each kind of export entry" test_resolveArtifactRoundTrip
                      ],
@@ -335,6 +342,51 @@ tests =
                        testCase "reads the headers out of a compiler dependency file" test_parseDependencyFile
                      ]
                  ]
+
+-- | A release has each executable also with a name that has no version, and
+-- it has packages. Neither gives the version of the release.
+test_upgradeReleaseInSums :: Assertion
+test_upgradeReleaseInSums = do
+  assertEqual "linux-amd64" (Just ("1.10.0", "d2")) (release "linux-amd64")
+  assertEqual "apple-arm64" (Just ("1.10.0", "d1")) (release "apple-arm64")
+  assertEqual "a host without a release" Nothing (release "wasm32-wasip3")
+  where
+    release target = (\(version, digest) -> (showVersion version, digest)) <$> releaseInSums target sums
+    sums =
+      unlines
+        [ "d3  aihc-apple-arm64.gz",
+          "d4  aihc-linux-amd64.gz",
+          "d1  aihc-1.10.0-apple-arm64.gz",
+          "d2  aihc-1.10.0-linux-amd64.gz",
+          "d5  aihc-1.10.0-web.tar.gz",
+          "d6  aihc_1.10.0-1_amd64.deb"
+        ]
+
+test_upgradePackageManagers :: Assertion
+test_upgradePackageManagers = do
+  forM_ ["/nix/store/abc-aihc-1.3.0/bin/aihc", "/opt/homebrew/Cellar/aihc/1.3.0/bin/aihc", "/usr/bin/aihc"] $ \path ->
+    assertBool path (isJust (packageManagerAdvice path))
+  forM_ ["/usr/local/bin/aihc", "/home/user/.local/bin/aihc"] $ \path ->
+    assertEqual path Nothing (packageManagerAdvice path)
+
+-- | The scripts stand for executables of aihc. Only a new executable that
+-- prints the correct version replaces the old one.
+test_upgradeKeepsOldExecutable :: Assertion
+test_upgradeKeepsOldExecutable =
+  withSystemTempDirectory "aihc-upgrade" $ \directory -> do
+    let path = directory </> "aihc"
+        script version = "#!/bin/sh\necho 'aihc " <> version <> "'\n"
+    BL.writeFile path (script "1.0.0")
+    setPermissions path (setOwnerReadable True (setOwnerWritable True (setOwnerExecutable True emptyPermissions)))
+    forM_ [script "1.1.0", "not an executable"] $ \bytes -> do
+      result <- try (replaceExecutable path "2.0.0" bytes)
+      case result of
+        Left (_ :: IOException) -> pure ()
+        Right () -> assertFailure "an incorrect executable replaced aihc"
+      assertEqual "the old executable" (script "1.0.0") =<< BL.readFile path
+      assertEqual "the files of the directory" ["aihc"] =<< listDirectory directory
+    replaceExecutable path "2.0.0" (script "2.0.0")
+    assertEqual "the new executable" "aihc 2.0.0\n" =<< readProcess path ["--version"] ""
 
 -- | The suffix the backend adds beside the object file it emits.
 nativeArtifactExtension :: NativeTarget -> FilePath

@@ -59,7 +59,7 @@ import Aihc.Tc
   )
 import Aihc.Tc.Annotations (TcForeignAbiType (..), TcForeignCApi (..), TcForeignCApiKind (..), TcForeignEffect (..), TcForeignImportAnnotation (..), TcForeignImportInfo (..), TcForeignMarshal (..), TcForeignSafety (..), TcForeignTarget (..))
 import Aihc.Tc.Env (CType (..), PatSynDirection (..), PatSynInfo (..), Role (..), TypeSynonymInfo (..))
-import Aihc.Tc.Types (Exact (..), TyLit (..), mkTyConWithNamespace, mkTyVarId, setTyConDeclaredFacts, setTyVarRequiredSlot, tvRequiredSlot, tvVisible, setTyConKeepsKindArguments, tyConIsGenerative, tyConIsMonokinded, tyConKeepsKindArguments, tyConModuleName, tyConNamespace, tyConPackageId)
+import Aihc.Tc.Types (Exact (..), TyLit (..), schemePredDepths, withPredDepths, mkTyConWithNamespace, mkTyVarId, setTyConDeclaredFacts, setTyVarRequiredSlot, tvRequiredSlot, tvVisible, setTyConKeepsKindArguments, tyConIsGenerative, tyConIsMonokinded, tyConKeepsKindArguments, tyConModuleName, tyConNamespace, tyConPackageId)
 import Control.Monad (replicateM, unless, when, (<$!>))
 import Data.Array (Array, listArray, (!))
 import Data.Binary.Get qualified as Get
@@ -635,8 +635,13 @@ putPart base index part = case part of
       cborArray 4 <> cborWord 11 <> encodeList (putTyVar index) variables <> encodeList (putPred index) antecedents <> putPred index consequent
     IParamPred name payload -> sum2 12 (cborText name) (putType index payload)
     IrredPred constraint -> sum1 14 (putType index constraint)
-  PartScheme (Scheme inferred specified predicates body) ->
-    cborArray 5 <> cborWord 13 <> encodeList (putTyVar index) inferred <> encodeList (putTyVar index) specified <> encodeList (putPred index) predicates <> putType index body
+  -- A scheme where each predicate depth is zero keeps the form of earlier
+  -- interfaces. One with a depth has a form of its own.
+  PartScheme scheme@(Scheme inferred specified predicates body)
+    | all (== 0) (schemePredDepths scheme) ->
+        cborArray 5 <> cborWord 13 <> encodeList (putTyVar index) inferred <> encodeList (putTyVar index) specified <> encodeList (putPred index) predicates <> putType index body
+    | otherwise ->
+        cborArray 6 <> cborWord 19 <> encodeList cborInt (schemePredDepths scheme) <> encodeList (putTyVar index) inferred <> encodeList (putTyVar index) specified <> encodeList (putPred index) predicates <> putType index body
 
 -- | Which sort of literal, and its value as text. A natural is decimal.
 tyLitSortTag :: TyLit -> Word64
@@ -704,6 +709,9 @@ getPart base tyCons parts = do
     (3, 15) -> typePart (TcTyLit <$!> (getWord >>= getTyLit))
     (4, 17) -> typePart (TcTyConApp <$!> refTyCon <*!> getList refType <*!> getList refType)
     (5, 13) -> PartScheme <$!> (Scheme <$!> getList refTyVar <*!> getList refTyVar <*!> getList refPred <*!> refType)
+    (6, 19) -> do
+      depths <- getList getInt
+      PartScheme . withPredDepths depths <$!> (Scheme <$!> getList refTyVar <*!> getList refTyVar <*!> getList refPred <*!> refType)
     _ -> fail "unsupported interface part"
   where
     typePart getValue = PartType <$!> getValue

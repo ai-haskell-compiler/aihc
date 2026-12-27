@@ -1,6 +1,6 @@
 # Command line
 
-The `aihc` executable has eight commands.
+The `aihc` executable has these commands.
 
 | Command | Purpose |
 | --- | --- |
@@ -12,6 +12,7 @@ The `aihc` executable has eight commands.
 | `aihc plan INPUT` | Solve the dependency plan of a Cabal package and print it. |
 | `aihc repl` | Read Haskell inputs and evaluate each of them in one session. |
 | `aihc test INPUT` | Build the test suites of a Cabal package and run each of them. |
+| `aihc upgrade` | Replace `aihc` with the latest release. |
 
 Use `aihc COMMAND --help` to get the full option list of each command.
 
@@ -78,6 +79,27 @@ The command compiles the test suites and their dependencies at `-O1` by default,
 | `-WFLAG`, `-w` | Select the warnings of the local packages. See [Warnings](warnings.md). |
 | `--coverage` | Count the evaluations of each part of the local packages, and show the coverage of each test suite. See [Program coverage](coverage.md). |
 | `--verbose` | Print each build step. |
+
+## Upgrade
+
+```bash
+aihc upgrade [OPTIONS]
+```
+
+The command downloads the latest release of `aihc` for the host from GitHub.
+It checks the SHA-256 digest and starts the new executable one time.
+Then, it replaces the executable that you started.
+If a step fails, the old executable does not change.
+
+If you cannot write to the directory of the executable, the command stops.
+Then, it shows the command to run with `sudo`.
+If the executable is from Nix, Homebrew, or a system package, the command stops.
+Then, use that package manager to upgrade `aihc`.
+
+| Option | Meaning |
+| --- | --- |
+| `--check` | Only tell if a newer release is available. |
+| `--version VERSION` | Install the release `VERSION`. It can be older than the current `aihc`. |
 
 ## Repl
 

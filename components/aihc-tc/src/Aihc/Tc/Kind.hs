@@ -167,9 +167,12 @@ signatureScheme floatResult ty = do
   -- gives the predicates that the wildcard stands for.
   preds <- surfaceContextToPreds tvEnv (filter (not . isWildcardItem) (flattenSurfaceContext context))
   let (floatedTvs, floatedPreds, tcTy)
-        | floatResult = floatResultQuantifiersFrom (length (catMaybes explicitSlots)) checkedBody
+        | floatResult = floatResultContextsFrom (length (catMaybes explicitSlots)) checkedBody
         | otherwise = ([], [], checkedBody)
-  pure (Scheme inferredTvs (implicitTvs <> specifiedTvs <> floatedTvs) (preds <> floatedPreds) tcTy)
+      -- The scheme records where each moved context was (see
+      -- 'schemePredDepths').
+      depths = map (const 0) preds <> map snd floatedPreds
+  pure (withPredDepths depths (Scheme inferredTvs (implicitTvs <> specifiedTvs <> floatedTvs) (preds <> map fst floatedPreds) tcTy))
 
 -- | Move the quantifiers and contexts of a function result to the front of
 -- the type. A type synonym can put them there: with @type Action a =
@@ -177,29 +180,39 @@ signatureScheme floatResult ty = do
 -- @forall m. Monad m => Bool -> m Bool@. The binding is then checked like
 -- a signature that has the quantifiers at the front.
 floatResultQuantifiers :: TcType -> ([TyVarId], [Pred], TcType)
-floatResultQuantifiers = floatResultQuantifiersFrom 0
+floatResultQuantifiers ty =
+  let (tyVars, predicates, body) = floatResultContexts ty
+   in (tyVars, map fst predicates, body)
 
--- | 'floatResultQuantifiers' for a type that comes after a number of
--- visible arguments. The binder of a visible @forall@ gets its slot: the
--- number of visible arguments before it (see 'tvRequiredSlot'). Thus the
--- move to the front keeps the position of the argument.
-floatResultQuantifiersFrom :: Int -> TcType -> ([TyVarId], [Pred], TcType)
-floatResultQuantifiersFrom slot ty =
-  case ty of
-    TcForAllTy tyVar inner
-      | tvVisible tyVar ->
-          let (tyVars, predicates, body) = floatResultQuantifiersFrom (slot + 1) inner
-           in (setTyVarRequiredSlot (Just slot) tyVar : tyVars, predicates, body)
-      | otherwise ->
-          let (tyVars, predicates, body) = floatResultQuantifiersFrom slot inner
-           in (tyVar : tyVars, predicates, body)
-    TcQualTy predicates inner ->
-      let (tyVars, morePredicates, body) = floatResultQuantifiersFrom slot inner
-       in (tyVars, predicates <> morePredicates, body)
-    TcFunTy argument result ->
-      let (tyVars, predicates, body) = floatResultQuantifiersFrom (slot + 1) result
-       in (tyVars, predicates, TcFunTy argument body)
-    _ -> ([], [], ty)
+-- | 'floatResultQuantifiers' with the depth of each predicate: the number
+-- of arguments that come before its context in the type.
+floatResultContexts :: TcType -> ([TyVarId], [(Pred, Int)], TcType)
+floatResultContexts = floatResultContextsFrom 0
+
+-- | 'floatResultContexts' for a type that comes after a number of visible
+-- arguments. The binder of a visible @forall@ gets its slot: the number of
+-- visible arguments before it (see 'tvRequiredSlot'). Thus the move to the
+-- front keeps the position of the argument.
+floatResultContextsFrom :: Int -> TcType -> ([TyVarId], [(Pred, Int)], TcType)
+floatResultContextsFrom = go 0
+  where
+    go :: Int -> Int -> TcType -> ([TyVarId], [(Pred, Int)], TcType)
+    go depth slot ty =
+      case ty of
+        TcForAllTy tyVar inner
+          | tvVisible tyVar ->
+              let (tyVars, predicates, body) = go depth (slot + 1) inner
+               in (setTyVarRequiredSlot (Just slot) tyVar : tyVars, predicates, body)
+          | otherwise ->
+              let (tyVars, predicates, body) = go depth slot inner
+               in (tyVar : tyVars, predicates, body)
+        TcQualTy predicates inner ->
+          let (tyVars, morePredicates, body) = go depth slot inner
+           in (tyVars, map (,depth) predicates <> morePredicates, body)
+        TcFunTy argument result ->
+          let (tyVars, predicates, body) = go (depth + 1) (slot + 1) result
+           in (tyVars, predicates, TcFunTy argument body)
+        _ -> ([], [], ty)
 
 -- | Put a polytype in prenex form, as 'floatResultQuantifiers' does for a
 -- signature. A function argument of type @forall a. C a => a -> forall b.

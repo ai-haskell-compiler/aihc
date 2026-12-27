@@ -757,12 +757,15 @@ absentParameters self joins parameters body =
 -- only: a function that 'splitsTopLevel' does not split in the late run,
 -- and that has no @INLINE@ or @NOINLINE@ pragma.
 lateResultSplit :: SplitScope -> ValDecl -> Bool
-lateResultSplit scope declaration =
-  scope == SplitLateFunctions
-    && case valInline declaration of
-      InlineDefault -> True
-      InlineWhenUseful _ -> True
-      _ -> False
+lateResultSplit scope declaration = scope == SplitLateFunctions && inlineOrDefault declaration
+
+-- | Whether a value has no @INLINE@ or @NOINLINE@ pragma.
+inlineOrDefault :: ValDecl -> Bool
+inlineOrDefault declaration =
+  case valInline declaration of
+    InlineDefault -> True
+    InlineWhenUseful _ -> True
+    _ -> False
 
 -- | The values that the body of another value names. The values come
 -- with the names that their bodies use, as 'topValueNames' gives them.
@@ -893,6 +896,56 @@ data Split = Split
     splitNested :: !Bool
   }
 
+-- | The lambdas of a function, with the lambdas of a newtype result.
+data FunctionShape = FunctionShape
+  { shapeTypeBinders :: [Binder],
+    -- | The value binders, also those under casts.
+    shapeBinders :: [Binder],
+    -- | The coercion and the number of lambdas of each cast, the outermost
+    -- cast first.
+    shapeCastLayers :: [(Coercion, Int)],
+    -- | The representations of the arrows of the value binders.
+    shapeArrows :: [(Type, Type)],
+    shapeResult :: Type,
+    shapeBody :: Expr
+  }
+
+-- | The shape of a function with the given number of parameters.
+--
+-- A function whose result is a newtype of a function, such as an IO
+-- action, shows the lambdas of that function under a cast, and the demand
+-- analysis counts them. The worker takes those parameters too, and the
+-- cases of the wrapper stand under them, so the wrapper evaluates nothing
+-- before the action runs. A monad transformer over such a newtype, such
+-- as @StateT s (ST s')@, gives one cast for each layer.
+functionShape :: TypeEnv -> Int -> Type -> Expr -> Maybe FunctionShape
+functionShape types count declaredType function = do
+  let (tyBinders, outerBinders, outerBody) = splitLambdas function
+      env = List.foldl' extendBinder types tyBinders
+  declared <- instantiate env declaredType tyBinders
+  (outerArrows, outerResult) <- takeArrows env declared (length outerBinders)
+  (castLayers, innerBinders, inner, innerArrows, result) <-
+    underCasts env (count - length outerBinders) outerBody outerResult
+  let valueBinders = outerBinders <> innerBinders
+  guard (not (null valueBinders) && length valueBinders == count)
+  pure (FunctionShape tyBinders valueBinders castLayers (outerArrows <> innerArrows) result inner)
+
+-- | The layers of casts and lambdas over the body of a function, the
+-- outermost layer first, until the lambdas are the given count: the
+-- coercion and the count of lambdas of each layer, the binders of all
+-- the layers, the body under them, and their arrows and result type.
+underCasts :: TypeEnv -> Int -> Expr -> Type -> Maybe ([(Coercion, Int)], [Binder], Expr, [(Type, Type)], Type)
+underCasts env count body result
+  | count == 0 = Just ([], [], body, [], result)
+  | ExCast lambdas coercion <- body,
+    (binders@(_ : _), innerBody) <- valueLambdas lambdas,
+    length binders <= count = do
+      (source, _) <- coercionEndpoints env coercion
+      (arrows, innerResult) <- takeArrows env source (length binders)
+      (layers, deeperBinders, deepest, deeperArrows, finalResult) <- underCasts env (count - length binders) innerBody innerResult
+      Just ((coercion, length binders) : layers, binders <> deeperBinders, deepest, arrows <> deeperArrows, finalResult)
+  | otherwise = Nothing
+
 -- | The wrapper and the worker of a function with a name, a declared type,
 -- and a body. A recursive call in the body of the worker calls a copy of
 -- the wrapper. 'Nothing' when the function does not have the shape the
@@ -933,22 +986,12 @@ splitFunction takesApart types self declaredType workerName demands function =
   where
     primPackage = tePrimPackage types
     plan = do
-      let (tyBinders, outerBinders, outerBody) = splitLambdas function
+      lambdas <- functionShape types (length demands) declaredType function
+      let tyBinders = shapeTypeBinders lambdas
+          valueBinders = shapeBinders lambdas
+          inner = shapeBody lambdas
+          result = shapeResult lambdas
           env = List.foldl' extendBinder types tyBinders
-      declared <- instantiate env declaredType tyBinders
-      (outerArrows, outerResult) <- takeArrows env declared (length outerBinders)
-      -- A function whose result is a newtype of a function, such as an
-      -- IO action, shows the lambdas of that function under a cast, and
-      -- the demand analysis counts them. The worker takes those
-      -- parameters too, and the cases of the wrapper stand under them, so
-      -- the wrapper evaluates nothing before the action runs. A monad
-      -- transformer over such a newtype, such as @StateT s (ST s')@, gives
-      -- one cast for each layer.
-      (castLayers, innerBinders, inner, innerArrows, result) <-
-        underCasts env (length demands - length outerBinders) outerBody outerResult
-      let valueBinders = outerBinders <> innerBinders
-          arrows = outerArrows <> innerArrows
-      guard (not (null valueBinders) && length valueBinders == length demands)
       candidates <-
         sequence
           [ case (demand, productConstructor env (binderType binder)) of
@@ -1017,21 +1060,7 @@ splitFunction takesApart types self declaredType workerName demands function =
             _ <- lookupHeaderType env returnedTyCon
             pure (ResultNested tupleCon tupleArguments components returnedCon returnedArguments (List.foldl' TyApp (TyCon returnedTyCon) returnedArguments))
       guard (not (Set.null unboxedNames) || isJust resultProduct)
-      pure (tyBinders, parameters, castLayers, arrows, result, resultProduct, inner)
-    -- The layers of casts and lambdas over the body of a function, the
-    -- outermost layer first, until the lambdas are the given count: the
-    -- coercion and the count of lambdas of each layer, the binders of all
-    -- the layers, the body under them, and their arrows and result type.
-    underCasts env count body result
-      | count == 0 = Just ([], [], body, [], result)
-      | ExCast lambdas coercion <- body,
-        (binders@(_ : _), innerBody) <- valueLambdas lambdas,
-        length binders <= count = do
-          (source, _) <- coercionEndpoints env coercion
-          (arrows, innerResult) <- takeArrows env source (length binders)
-          (layers, deeperBinders, deepest, deeperArrows, finalResult) <- underCasts env (count - length binders) innerBody innerResult
-          Just ((coercion, length binders) : layers, binders <> deeperBinders, deepest, arrows <> deeperArrows, finalResult)
-      | otherwise = Nothing
+      pure (tyBinders, parameters, shapeCastLayers lambdas, shapeArrows lambdas, result, resultProduct, inner)
     -- One unlifted field is returned as it is. More fields are returned in
     -- an unboxed tuple of that size.
     returnedKind env fields =
@@ -1234,22 +1263,22 @@ splitFunction takesApart types self declaredType workerName demands function =
         flatten values = do
           pieces <- zipWithM piece components values
           pure (foldr (\(wrap, _) inner -> wrap inner) (construct returnedCon returnedArguments (concatMap snd pieces)) pieces)
-        piece (Component _ _ shape) value = maybe (pure (id, [value])) (`takeShape` value) shape
-        -- The fields of a product: the arguments of the constructor, or
-        -- the binders of a case on the value. A nested product in a field
-        -- is taken apart in the same way.
-        takeShape (Shape con _ fields) value
-          | (ExVar head', spine) <- collectSpine value,
-            head' == con,
-            length (rights spine) == length fields =
-              takeFields fields (rights spine)
-          | otherwise = do
-              binders <- traverse (\(FieldShape ty _ _) -> (`Binder` ty) <$> fresh "field") fields
-              (wrap, values) <- takeFields fields (map (ExVar . binderName) binders)
-              pure (\inner -> caseFromList value Nothing returnedType [Alt (AltData con) [] binders (wrap inner)], values)
-        takeFields fields values = do
-          results <- zipWithM (\(FieldShape _ _ nested) value -> maybe (pure (id, [value])) (`takeShape` value) nested) fields values
-          pure (foldr ((.) . fst) id results, concatMap snd results)
+        piece (Component _ _ shape) value = maybe (pure (id, [value])) (\taken -> takeShape returnedType taken value) shape
+    -- The fields of a product: the arguments of the constructor, or
+    -- the binders of a case on the value. A nested product in a field
+    -- is taken apart in the same way.
+    takeShape returnedType (Shape con _ fields) value
+      | (ExVar head', spine) <- collectSpine value,
+        head' == con,
+        length (rights spine) == length fields =
+          takeFields returnedType fields (rights spine)
+      | otherwise = do
+          binders <- traverse (\(FieldShape ty _ _) -> (`Binder` ty) <$> fresh "field") fields
+          (wrap, values) <- takeFields returnedType fields (map (ExVar . binderName) binders)
+          pure (\inner -> caseFromList value Nothing returnedType [Alt (AltData con) [] binders (wrap inner)], values)
+    takeFields returnedType fields values = do
+      results <- zipWithM (\(FieldShape _ _ nested) value -> maybe (pure (id, [value])) (\shape -> takeShape returnedType shape value) nested) fields values
+      pure (foldr ((.) . fst) id results, concatMap snd results)
     -- The wrapper takes each unboxed parameter apart, calls the worker with
     -- the fields, and builds the result from what the worker returns. The
     -- parameters under a cast stay under it, with the cases inside them.

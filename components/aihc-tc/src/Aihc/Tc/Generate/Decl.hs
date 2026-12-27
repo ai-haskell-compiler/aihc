@@ -705,7 +705,7 @@ generalizeSchemeKinds partial scheme@(Scheme inferred specified predicates body)
         body' <- zonkType body
         predicates' <- mapM defaultPredKinds predicates
         pure (Scheme inferred' specified' predicates' body')
-  pure (withInventedKindVariables (Scheme (constructorKindVariables <> inferred') specified' predicates' body'))
+  pure (keepPredDepths scheme (withInventedKindVariables (Scheme (constructorKindVariables <> inferred') specified' predicates' body')))
 
 registerCheckedSig :: Entity -> CheckedSig -> TcM ()
 registerCheckedSig key sig = do
@@ -719,8 +719,8 @@ registerCheckedSig key sig = do
 flattenSchemeContexts :: TypeScheme -> TypeScheme
 flattenSchemeContexts scheme@(Scheme inferred specified predicates body) =
   case body of
-    TcForAllTy variable inner -> flattenSchemeContexts (Scheme inferred (specified <> [variable]) predicates inner)
-    TcQualTy more inner -> flattenSchemeContexts (Scheme inferred specified (predicates <> more) inner)
+    TcForAllTy variable inner -> flattenSchemeContexts (keepPredDepths scheme (Scheme inferred (specified <> [variable]) predicates inner))
+    TcQualTy more inner -> flattenSchemeContexts (keepPredDepths scheme (Scheme inferred specified (predicates <> more) inner))
     _ -> scheme
 
 data PendingModule = PendingModule
@@ -1497,8 +1497,8 @@ inventedKindVariablesFirst variables =
 -- CatType (cat :: Cat) a@. The order must be @k0 cat a@ there, or the type
 -- arguments of a use site are in the wrong order.
 withInventedKindVariables :: TypeScheme -> TypeScheme
-withInventedKindVariables (Scheme inferred specified predicates body) =
-  Scheme (filter (not . isSpecified) ordered) (filter isSpecified ordered) predicates body
+withInventedKindVariables scheme@(Scheme inferred specified predicates body) =
+  keepPredDepths scheme (Scheme (filter (not . isSpecified) ordered) (filter isSpecified ordered) predicates body)
   where
     ordered = inventedKindVariablesFirst (inferred <> specified)
     isSpecified = (`memberTyVar` specifiedKeys)
@@ -5228,12 +5228,17 @@ tcFunctionInferWith shape key displayName matches = do
         shapeEvidence <- freshEvVar
         pure (mkWantedCt predicate shapeEvidence (LetOrigin Nothing) Nothing)
       solveResult <- (if restricted then solveWanteds else solveInferredWanteds) (simpleWanteds (tie : shapeCts) <> cts')
-      residualPreds <- (if restricted then restrictedResidualPreds else generalizableResidualPreds) ty solveResult
+      residualPreds <- (if restricted then restrictedResidualContexts True else generalizableResidualContexts) ty solveResult
       pure (matches', ty, residualPreds)
   if failed
     then pure (Nothing, [])
     else do
-      scheme <- generalizeAndCommit ty residualPreds
+      -- A predicate of a nested context is deeper in the type of the
+      -- binding by the number of the parameters of the binding (see
+      -- 'schemePredDepths').
+      let arity = maybe 0 (length . matchPats) (listToMaybe matches)
+          depths = [if depth > 0 then arity + depth else 0 | (_, depth) <- residualPreds]
+      scheme <- withPredDepths depths <$> generalizeAndCommit ty (map fst residualPreds)
       let schemeTy = schemeToType scheme
       zonkedTy <- zonkType schemeTy
       finalizeInferredTermEnvPermanent key placeholderTy scheme
@@ -5241,7 +5246,12 @@ tcFunctionInferWith shape key displayName matches = do
       pure (Just matches'', [TcBindingResult key displayName zonkedTy])
 
 generalizableResidualPreds :: TcType -> SolveResult -> TcM [Pred]
-generalizableResidualPreds inferredType solveResult = do
+generalizableResidualPreds inferredType solveResult = map fst <$> generalizableResidualContexts inferredType solveResult
+
+-- | 'generalizableResidualPreds' with the nested depth of each predicate
+-- (see 'ctNestedDepth').
+generalizableResidualContexts :: TcType -> SolveResult -> TcM [(Pred, Int)]
+generalizableResidualContexts inferredType solveResult = do
   (openCts, trappedCts) <- openResidualCts inferredType solveResult
   -- A trapped constraint is not a part of the context. It waits for the end
   -- of the module if it mentions a type variable of a restricted top-level
@@ -5263,7 +5273,17 @@ generalizableResidualPreds inferredType solveResult = do
   -- one constraint in the generalized type. The proof of an equality is
   -- the coercion that the caller gives for it.
   forM_ polymorphicCts bindGivenEvidence
-  pure (map ctPred (nubBy sameCtPred polymorphicCts))
+  pure (nestedContexts polymorphicCts)
+
+-- | The different predicates of some wanteds, each with its nested depth.
+-- A predicate that also has a wanted without a nested depth gets the
+-- depth zero.
+nestedContexts :: [Ct] -> [(Pred, Int)]
+nestedContexts cts
+  | all ((== 0) . ctNestedDepth) cts = [(ctPred ct, 0) | ct <- distinct]
+  | otherwise = [(ctPred ct, minimum [ctNestedDepth other | other <- cts, sameCtPred ct other]) | ct <- distinct]
+  where
+    distinct = nubBy sameCtPred cts
 
 -- | The residual constraints of a binding that the monomorphism restriction
 -- applies to.
@@ -5280,9 +5300,34 @@ generalizableResidualPreds inferredType solveResult = do
 -- with @square = "square"@ under OverloadedStrings, the result type of
 -- @shape@ is the type variable of @square@.
 restrictedResidualPreds :: TcType -> SolveResult -> TcM [Pred]
-restrictedResidualPreds inferredType solveResult = do
+restrictedResidualPreds inferredType solveResult = map fst <$> restrictedResidualContexts False inferredType solveResult
+
+-- | 'restrictedResidualPreds' with the nested depth of each predicate.
+--
+-- With the flag, the binding also abstracts over a wanted of a nested
+-- context that the binding does not reach (see 'ctNestedDepth'). In GHC,
+-- the quantifier of that context stays in the type of the binding, and
+-- the restriction does not apply to it. With @via :: T -> forall a. C a
+-- => a -> Int@, the binding @eq = via@ has the type @T -> forall a. C a
+-- => a -> Int@. Here, its scheme is @forall a. C a => T -> a -> Int@.
+--
+-- A type variable that an other constraint of the binding constrains
+-- stays monomorphic. Thus a nested wanted that mentions such a variable
+-- waits with the other constraints.
+restrictedResidualContexts :: Bool -> TcType -> SolveResult -> TcM [(Pred, Int)]
+restrictedResidualContexts nested inferredType solveResult = do
   (openCts, trappedCts) <- openResidualCts inferredType solveResult
-  let (parameterCts, constraintCts) = partition (isImplicitParam . ctPred) openCts
+  let (implicitCts, classCts) = partition (isImplicitParam . ctPred) openCts
+  (reachedCts, constraintCts) <-
+    if nested && any ((> 0) . ctNestedDepth) classCts
+      then do
+        let (nestedCts, plainCts) = partition ((> 0) . ctNestedDepth) classCts
+        constrained <- concat <$> mapM (headNormalForm . ctPred) (plainCts <> trappedCts)
+        outer <- filterM isOuterMeta (nubOrd (concatMap (predMetaVars . ctPred) nestedCts))
+        let (free, held) = settleNested (Set.fromList (outer <> concatMap predMetaVars constrained)) nestedCts
+        pure (free, plainCts <> held)
+      else pure ([], classCts)
+  let parameterCts = implicitCts <> reachedCts
       deferredCts = constraintCts <> trappedCts
   deferTopLevelCts deferredCts
   forM_ parameterCts bindGivenEvidence
@@ -5291,8 +5336,21 @@ restrictedResidualPreds inferredType solveResult = do
   -- @MonadPlus (ParsecT e s m)@ only constrains @s@, so @m@ generalizes.
   reduced <- concat <$> mapM (headNormalForm . ctPred) deferredCts
   promoteTypes (TcLevel 0) (map TcMetaTv (nubOrd (concatMap predMetaVars reduced)))
-  pure (map ctPred (nubBy sameCtPred parameterCts))
+  pure (nestedContexts parameterCts)
   where
+    -- The nested wanteds that mention no constrained type variable, and
+    -- the others. A nested wanted that stays constrains its type
+    -- variables too.
+    settleNested constrained candidates =
+      let isFree ct =
+            let metas = predMetaVars (ctPred ct)
+             in not (null metas) && not (any (`Set.member` constrained) metas)
+          (free, held) = partition isFree candidates
+       in if null held
+            then (free, [])
+            else
+              let (free', held') = settleNested (Set.union constrained (Set.fromList (concatMap (predMetaVars . ctPred) held))) free
+               in (free', held <> held')
     isImplicitParam predicate =
       case predicate of
         IParamPred {} -> True
@@ -5357,10 +5415,10 @@ zonkGlobalTermBinder :: Entity -> TcM ()
 zonkGlobalTermBinder key = do
   binder <- lookupTermKey key
   case binder of
-    Just (TcIdBinder (Scheme inferred specified predicates body) closedness) -> do
+    Just (TcIdBinder scheme@(Scheme inferred specified predicates body) closedness) -> do
       predicates' <- mapM zonkPred predicates
       body' <- zonkType body
-      replaceTermKeyEnvPermanent key (TcIdBinder (Scheme inferred specified predicates' body') closedness)
+      replaceTermKeyEnvPermanent key (TcIdBinder (keepPredDepths scheme (Scheme inferred specified predicates' body')) closedness)
     _ -> pure ()
 
 -- | The residual constraints of a binding that a caller can still supply.
