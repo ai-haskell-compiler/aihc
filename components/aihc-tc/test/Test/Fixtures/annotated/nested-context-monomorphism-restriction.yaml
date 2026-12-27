@@ -1,0 +1,24 @@
+extensions:
+- RankNTypes
+modules:
+- |
+  module Test where
+  data Bool = False | True
+  class C a where
+    m :: a -> Bool
+  via :: (b -> b -> Bool) -> b -> forall a. C a => a -> Bool
+  via f x _ = f x x
+  same :: Bool -> Bool -> Bool
+  same _ _ = True
+  top = via same
+  wrapped f = via f
+  local :: Bool
+  local = use eq
+    where
+      eq = wrapped same
+  use :: (Bool -> forall a. C a => a -> Bool) -> Bool
+  use _ = True
+reason: an occurrence with fewer arguments than the depth of a nested
+  context does not reach that context, thus the monomorphism restriction
+  does not apply to its wanted, as in GHC
+status: pass

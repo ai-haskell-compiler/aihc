@@ -192,7 +192,7 @@ localSigToScheme ty = do
     else (if hasWildcardType ty then defaultPartialSchemeKinds else defaultTypeSchemeKinds) scheme
 
 generalizeLocalSigKinds :: TypeScheme -> TcM TypeScheme
-generalizeLocalSigKinds (Scheme inferred specified predicates body) = do
+generalizeLocalSigKinds scheme@(Scheme inferred specified predicates body) = do
   scoped <- getScopedTyVars
   scopedKinds <- mapM (zonkKind . snd) (Map.elems scoped)
   environment <- reachableKindMetas (concatMap collectMetaVars scopedKinds)
@@ -206,7 +206,7 @@ generalizeLocalSigKinds (Scheme inferred specified predicates body) = do
   specified' <- mapM deferTyVarKind specified
   predicates' <- mapM zonkPred predicates
   body' <- zonkType body
-  pure (Scheme (kindVariables <> inferred') specified' predicates' body')
+  pure (keepPredDepths scheme (Scheme (kindVariables <> inferred') specified' predicates' body'))
   where
     deferTyVarKind tyVar = do
       kind <- deferKindMetas deferKindMeta (tvKind tyVar)
@@ -975,8 +975,17 @@ generalizedBinders :: GroupQuantification -> Map Entity TypeScheme -> Map Entity
 generalizedBinders quantification sigs placeholders residuals binders = do
   classified <- traverse classify binders
   schemes <- generalizeGroupAndCommit quantification (localResidualMonoMetas residuals) [(ty, preds) | Right (_, ty, preds) <- classified]
-  pure (assemble classified schemes)
+  depths <- sequence [binderDepths name preds | Right (name, _, preds) <- classified]
+  pure (assemble classified (zipWith withPredDepths depths schemes))
   where
+    -- A predicate of a nested context is deeper in the type of a binder by
+    -- the number of the parameters of the binder (see 'schemePredDepths').
+    binderDepths name preds
+      | null (localResidualNested residuals) = pure []
+      | otherwise = do
+          key <- resolvedLocalTermKey name
+          let arity = Map.findWithDefault 0 key (localResidualArities residuals)
+          pure [maybe 0 (+ arity) (lookup predicate (localResidualNested residuals)) | predicate <- preds]
     classify name = do
       key <- resolvedLocalTermKey name
       case Map.lookup key sigs of
@@ -1011,7 +1020,12 @@ data LocalResiduals = LocalResiduals
     -- meta-variable that such a constraint mentions would turn it into a
     -- skolem the enclosing scope can never fix, so the group leaves it
     -- alone; a later use of the binder settles it.
-    localResidualMonoMetas :: [Unique]
+    localResidualMonoMetas :: [Unique],
+    -- | The predicates of nested contexts that the binders abstract over,
+    -- each with its nested depth (see 'ctNestedDepth').
+    localResidualNested :: [(Pred, Int)],
+    -- | The number of parameters of each function binder.
+    localResidualArities :: Map Entity Int
   }
 
 -- | Split the residual constraints of a local binding group.
@@ -1067,6 +1081,7 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
   -- See 'TcLevel'.
   envMetaVars <- filterM isOuterMeta (nubOrd (concatMap (predKindedMetaVars . ctPred) residualCts))
   typeBinderInfos <- traverse (binderMetaInfo placeholders) binders
+  arities <- concat <$> mapM groupArity groups
   -- Haskell 2010 rule 1 restricts a whole declaration group: when one
   -- binding of the group is a pattern binding or a binding without
   -- arguments and without a signature, no binder of the group abstracts
@@ -1111,7 +1126,25 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
          in if Set.size grown == Set.size metas then metas else growMetas grown
       binderInfos = [(key, Set.toList (growMetas (Set.fromList binderMetas))) | (key, binderMetas) <- typeBinderInfos]
       ownersOf metas = [key | (key, binderMetas) <- binderInfos, any (`elem` binderMetas) metas]
-      classConstraints = [(generalizable, ownersOf generalizable) | ct <- residualCts, abstractable ct, let generalizable = generalizableMetas (ctPred ct), not (null generalizable)]
+      classConstraintsOf cts = [(generalizable, ownersOf generalizable) | ct <- cts, abstractable ct, let generalizable = generalizableMetas (ctPred ct), not (null generalizable)]
+      -- The restriction does not apply to a wanted of a nested context
+      -- that the binding does not reach (see 'ctNestedDepth'). In GHC, the
+      -- quantifier of that context stays in the type of the binding. With
+      -- @via :: T -> forall a. C a => a -> Int@, the binding @eq = via@
+      -- has the type @T -> forall a. C a => a -> Int@. Here, its scheme is
+      -- @forall a. C a => T -> a -> Int@.
+      --
+      -- A type variable that an other constraint of a restricted binder
+      -- constrains stays monomorphic. Thus a nested wanted that mentions
+      -- such a variable is a constraint like the others.
+      (nestedCts, plainCts) = List.partition (\ct -> ctNestedDepth ct > 0 && abstractable ct) residualCts
+      settleNested plain candidates =
+        let (_, constrained) = restrictedGroupOf (classConstraintsOf plain) restricted
+            (free, held) = List.partition (not . any (`Set.member` constrained) . generalizableMetas . ctPred) candidates
+         in if null held then (plain, free) else settleNested (plain <> held) free
+      (constrainingCts, reachedCts) = settleNested plainCts nestedCts
+      reachedEvidence = map ctEvVar reachedCts
+      classConstraints = classConstraintsOf constrainingCts
       -- Haskell 2010 rule 1 keeps the constrained type variables of a
       -- restricted group monomorphic. A binder that shares such a variable
       -- belongs to the restricted group too, so its constraints also keep
@@ -1119,16 +1152,16 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
       -- fromIntegral (h (f undefined))@, the result variable of @f@ stays
       -- open because @m@ constrains it. The unconstrained type variables of
       -- every binder still generalize.
-      restrictedGroup group =
-        let constrained = Set.fromList (concat [metas | (metas, owners) <- classConstraints, any (`Set.member` group) owners])
+      restrictedGroupOf constraints group =
+        let constrained = Set.fromList (concat [metas | (metas, owners) <- constraints, any (`Set.member` group) owners])
             group' = Set.union restricted (Set.fromList (ownersOf (Set.toList constrained)))
-         in if group' == group then (group, constrained) else restrictedGroup group'
-      (restrictedBinders, constrainedMetaVars) = restrictedGroup restricted
+         in if group' == group then (group, constrained) else restrictedGroupOf constraints group'
+      (restrictedBinders, constrainedMetaVars) = restrictedGroupOf classConstraints restricted
       step (preds, outerCts, givens) ct =
         let predicate = ctPred ct
             generalizable = generalizableMetas predicate
             owners = ownersOf generalizable
-         in if null generalizable || null owners || not (abstractable ct) || any (`Set.member` restrictedBinders) owners
+         in if null generalizable || null owners || not (abstractable ct) || (any (`Set.member` restrictedBinders) owners && ctEvVar ct `notElem` reachedEvidence)
               then (preds, outerCts ++ [ct], givens)
               else (foldr (MonoidMap.adjust (addPredicate predicate)) preds owners, outerCts, givens ++ [ct])
       -- Each occurrence of a predicate gets evidence from the same given.
@@ -1156,12 +1189,27 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
         -- simple wanted of the enclosing scope. It stays in its implication.
         localResidualOuterCts = filter (not . isFloated) outer,
         localResidualImplications = removeImplicationWanteds [ctEvVar ct | ct <- givenCts, isFloated ct] implications,
-        localResidualMonoMetas = Set.toList (Set.fromList monoMetaVars <> constrainedMetaVars)
+        localResidualMonoMetas = Set.toList (Set.fromList monoMetaVars <> constrainedMetaVars),
+        localResidualNested = [(ctPred ct, ctNestedDepth ct) | ct <- givenCts, ctNestedDepth ct > 0, not (any (plainTwin ct) givenCts)],
+        localResidualArities = Map.fromList arities
       }
   where
     zonkCtPred ct = do
       predicate <- zonkPred (ctPred ct)
       pure (ct {ctPred = predicate})
+    plainTwin ct other = ctNestedDepth other == 0 && ctPred other == ctPred ct
+    -- The number of parameters of a function binder.
+    groupArity group =
+      case group of
+        MergedFunctionBind name _ (match : _) -> functionArity name match
+        MergedFunctionBind {} -> pure []
+        SingleDecl decl ->
+          case peelDeclSourceSpan decl of
+            DeclValue (FunctionBind name (match : _)) -> functionArity name match
+            _ -> pure []
+    functionArity name match = do
+      key <- resolvedLocalTermKey name
+      pure [(key, length (matchPats match))]
     -- A chain of instance contexts is short. The limit stops a chain
     -- that does not end.
     reductionFuel = 20 :: Int

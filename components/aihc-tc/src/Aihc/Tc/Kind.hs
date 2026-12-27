@@ -163,9 +163,12 @@ signatureScheme floatResult ty = do
   -- gives the predicates that the wildcard stands for.
   preds <- surfaceContextToPreds tvEnv (filter (not . isWildcardItem) (flattenSurfaceContext context))
   let (floatedTvs, floatedPreds, tcTy)
-        | floatResult = floatResultQuantifiers checkedBody
+        | floatResult = floatResultContexts checkedBody
         | otherwise = ([], [], checkedBody)
-  pure (Scheme inferredTvs (implicitTvs <> specifiedTvs <> floatedTvs) (preds <> floatedPreds) tcTy)
+      -- The scheme records where each moved context was (see
+      -- 'schemePredDepths').
+      depths = map (const 0) preds <> map snd floatedPreds
+  pure (withPredDepths depths (Scheme inferredTvs (implicitTvs <> specifiedTvs <> floatedTvs) (preds <> map fst floatedPreds) tcTy))
 
 -- | Move the quantifiers and contexts of a function result to the front of
 -- the type. A type synonym can put them there: with @type Action a =
@@ -174,17 +177,27 @@ signatureScheme floatResult ty = do
 -- a signature that has the quantifiers at the front.
 floatResultQuantifiers :: TcType -> ([TyVarId], [Pred], TcType)
 floatResultQuantifiers ty =
-  case ty of
-    TcForAllTy tyVar inner ->
-      let (tyVars, predicates, body) = floatResultQuantifiers inner
-       in (tyVar : tyVars, predicates, body)
-    TcQualTy predicates inner ->
-      let (tyVars, morePredicates, body) = floatResultQuantifiers inner
-       in (tyVars, predicates <> morePredicates, body)
-    TcFunTy argument result ->
-      let (tyVars, predicates, body) = floatResultQuantifiers result
-       in (tyVars, predicates, TcFunTy argument body)
-    _ -> ([], [], ty)
+  let (tyVars, predicates, body) = floatResultContexts ty
+   in (tyVars, map fst predicates, body)
+
+-- | 'floatResultQuantifiers' with the depth of each predicate: the number
+-- of arguments that come before its context in the type.
+floatResultContexts :: TcType -> ([TyVarId], [(Pred, Int)], TcType)
+floatResultContexts = go 0
+  where
+    go :: Int -> TcType -> ([TyVarId], [(Pred, Int)], TcType)
+    go depth ty =
+      case ty of
+        TcForAllTy tyVar inner ->
+          let (tyVars, predicates, body) = go depth inner
+           in (tyVar : tyVars, predicates, body)
+        TcQualTy predicates inner ->
+          let (tyVars, morePredicates, body) = go depth inner
+           in (tyVars, map (,depth) predicates <> morePredicates, body)
+        TcFunTy argument result ->
+          let (tyVars, predicates, body) = go (depth + 1) result
+           in (tyVars, predicates, TcFunTy argument body)
+        _ -> ([], [], ty)
 
 -- | Put a polytype in prenex form, as 'floatResultQuantifiers' does for a
 -- signature. A function argument of type @forall a. C a => a -> forall b.
