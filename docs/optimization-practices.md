@@ -56,6 +56,10 @@ To test a pass, remove it from the -O1 plan in stage 1. Then build stage 2 and
 measure the stage 2 self-compile. This number contains the cost and the
 benefit.
 
+[optimization-levels.md](optimization-levels.md) gives the rule for the plan
+of each level, with all programs of the `benchmarks` submodule. If the two
+rules disagree, use the rule of that document.
+
 ### Default RTS options
 
 Do not give special RTS options to AIHC. A measurement also uses the default

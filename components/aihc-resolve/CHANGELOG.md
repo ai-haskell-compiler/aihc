@@ -4,6 +4,8 @@
 
 - Make the exports of a module much faster to compute when the module has many imports and many export items.
 - Do not record a term as a method of a class only because the class has a method with the same name.
+- Do not give an exported operator the fixity of a different imported operator with the same name.
+- Do not give an exported constructor the record fields of a different imported constructor with the same name.
 
 ## 0.6.0
 
