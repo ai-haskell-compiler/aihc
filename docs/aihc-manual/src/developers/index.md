@@ -23,7 +23,7 @@ The repository uses `just` as its command runner.
 | --- | --- |
 | `just fmt` | Format all Nix, Cabal, and C files. |
 | `just test` | Run all tests and hide successful results. |
-| `just check` | Run the format check and the full test suite. |
+| `just check` | Run the format check and the fast tests. CI also runs the slow tests. |
 | `just docs` | Serve this manual at `http://127.0.0.1:8000/`. |
 | `just docs-examples` | Compile the [pipeline examples](pipeline/examples.md) of this manual with `aihc-dev pipeline-examples`. `just docs` does this first. |
 

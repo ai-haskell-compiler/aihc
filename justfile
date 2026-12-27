@@ -12,6 +12,13 @@
 aihc_warnings := "-Wall -Werror"
 aihc_test := "nix develop --quiet --command aihc test all -O1 " + aihc_warnings + " --test-option=--hide-successes"
 
+# The tasty pattern of the tests that `just check` runs. It leaves out the
+# groups that build, link, and run many programs, and the other slowest tests.
+# CI runs all tests: see scripts/ci-aihc-tests.sh. `just test` does too.
+# The spec group is out as a whole. If one of its tests runs, the group makes
+# its seeded stores first, and that takes longer than its fast tests.
+fast_tests := '!($2 == "spec" || $4 == "optimizer growth" || $4 == "native runtime" || $4 == "generational collector fuzz" || $4 == "callback source fixtures" || /heap snapshots through Lir/ || /programs through Lir/ || /cull keeps each edge/)'
+
 # Run all tests with hidden successes (1000 Hedgehog tests per property)
 test:
   TASTY_HEDGEHOG_TESTS=1000 TASTY_HEDGEHOG_SHRINKS=10000 AIHC_SPEC_PARTS=on {{aihc_test}}
@@ -35,7 +42,8 @@ hedgehog1:
 fmt:
   nix develop --quiet --command bash -c 'set -o pipefail; scripts/repository-files.sh "*.nix" | xargs -0 -r alejandra || exit 1; scripts/repository-files.sh "*.cabal" | xargs -0 -r -n 1 cabal-gild --mode format --io || exit 1; find components tooling bin core-libs scripts test -type f \( -name "*.c" -o -name "*.h" \) -not -path "*/dist-newstyle/*" -not -path "*/.aihc-target/*" -not -path "*/test/Test/Fixtures/*" -not -path "*/generated/*" -print0 | xargs -0 -r clang-format -i'
 
-# Run full CI check: format, C lint, the warnings of the core libraries, then tests
+# Run the local check: format, C lint, the warnings of the core libraries, then the fast tests
+# CI also runs the slow tests. Use `just test` to run all tests locally.
 # The manual is not part of this check. CI builds it with `scripts/ci-aihc-tests.sh`.
 check:
   nix build .#aihc-grammars --no-link
@@ -45,7 +53,7 @@ check:
   nix develop --quiet --command scripts/clang-tidy-all.sh
   nix develop --quiet --command scripts/update-wit-bindings.sh --check
   just core-libs-warnings
-  TASTY_HEDGEHOG_TESTS=1000 AIHC_SPEC_PARTS=on {{aihc_test}}
+  TASTY_HEDGEHOG_TESTS=1000 {{aihc_test}} --test-option=--pattern --test-option='{{fast_tests}}'
 
 # Build aihc from this checkout. Then compile each core library with it, with -Wall -Werror.
 # The core libraries work only with the aihc of this checkout, not with the released aihc.
