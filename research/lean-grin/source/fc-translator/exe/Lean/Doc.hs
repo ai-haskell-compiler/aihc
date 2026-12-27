@@ -10,7 +10,6 @@ module Lean.Doc
     parens,
     prefixed,
     suffixed,
-    infixed,
     render,
   )
 where
@@ -94,14 +93,6 @@ hang :: Text -> Doc -> Doc
 hang header body
   | isOneLine body && T.length header + T.length (T.concat body) < 100 = [header <> " " <> T.concat body]
   | otherwise = header : indent 2 body
-
--- | Two operands around an operator.
-infixed :: Text -> Doc -> Doc -> Doc
-infixed operator left right
-  | isOneLine left && isOneLine right && T.length joined <= 100 = [joined]
-  | otherwise = suffixed (" " <> operator) (atom left) <> indent 2 (atom right)
-  where
-    joined = T.unwords (concat [atom left, [operator], atom right])
 
 render :: Doc -> Text
 render = T.unlines

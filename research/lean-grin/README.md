@@ -16,10 +16,6 @@ the limits, and the recommendation.
 - The proofs are about the generated function `simplifyExpr`, and not about a
   copy that a person wrote.
 
-An earlier translator, `aihc-lean`, reads the surface syntax. The proofs do not
-use it any more, and `check.sh` does not run it. It does not support the present
-`aihc-base`. A later change will remove it.
-
 This is not a part of the compiler, and CI does not run it.
 
 ## Directories
@@ -37,7 +33,6 @@ This is not a part of the compiler, and CI does not run it.
 | `tests/` | Examples, the comparison with Haskell, and the axiom check | By hand |
 | `tests/Whole/` | `Fixtures.lean`, `Random.lean`, and `Runs.lean` have the test data | `aihc-lean-compare`, not in the repository |
 | `scripts/` | The commands below | By hand |
-| `source/translator/`, `source/slice/`, `runtime/Hs.lean`, `runtime/Hs/`, `tests/Compare/`, `scripts/regenerate.sh` | The earlier translator and its tests | By hand, not used |
 
 Start with `source/OPTIMIZATION.md`, `model/README.md`, and `proofs/README.md`.
 The last theorem of `proofs/Grin/WholeProgram.lean` is the main result.
