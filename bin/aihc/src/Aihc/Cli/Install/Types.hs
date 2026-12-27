@@ -302,9 +302,6 @@ data ModuleOutputPaths = ModuleOutputPaths
     -- | The optimizer interface of the module: what the modules below it
     -- read when each module is optimized on its own.
     outputInterfacePath :: !FilePath,
-    -- | The digests of the parts of the interface, see
-    -- "Aihc.Cli.InterfaceReach". Only a local package has this file.
-    outputInterfaceDigestsPath :: !FilePath,
     outputGrinPath :: !FilePath,
     outputCpsGrinPath :: !FilePath,
     outputGcGrinPath :: !FilePath,

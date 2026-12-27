@@ -8,10 +8,9 @@ module Aihc.Fc.Imports
     declTopReferences,
     exprReferences,
     emptyImports,
-    equationNames,
     equationsByName,
-    importedNames,
     importsForProgramLookup,
+    mergeImports,
     missingImports,
     pruneImports,
     reachedNames,
@@ -340,21 +339,8 @@ restrictImports names imports =
       importFamilies = Map.restrictKeys (importFamilies imports) names
     }
 
--- | Each name that has an import.
-importedNames :: Imports -> Set Name
-importedNames imports =
-  Set.unions
-    [ Map.keysSet (importHeaders imports),
-      Map.keysSet (importSynonyms imports),
-      Map.keysSet (importAxioms imports),
-      Map.keysSet (importBinders imports),
-      Map.keysSet (importConRepresentations imports),
-      MonoidMap.nonNullKeys (importConStrictFields imports),
-      Map.keysSet (importDataCons imports),
-      Map.keysSet (importStrictParameters imports),
-      Map.keysSet (importFamilies imports)
-    ]
-
+-- | The facts of two sets of imports. The first set gives a fact that both
+-- have.
 mergeImports :: Imports -> Imports -> Imports
 mergeImports preferred fallback =
   Imports

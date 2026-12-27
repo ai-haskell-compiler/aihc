@@ -282,7 +282,7 @@ library
     Aihc.Cli.Install.Tools
     Aihc.Cli.Install.Types
     Aihc.Cli.Install.Units
-    Aihc.Cli.InterfaceReach
+    Aihc.Cli.InterfaceSlice
     Aihc.Cli.LineEdit
     Aihc.Cli.Link
     Aihc.Cli.LiveHeap
