@@ -166,8 +166,10 @@ Each thunk updates itself.
 Its entry takes the pointer of the thunk after its fields.
 Thus an update frame holds the pointer only when the evaluation of the body needs a frame.
 
-The info table of a thunk or a closure holds the number of its tag in place of its entry.
+The header of each thunk, closure, and constructor is a tag word, which includes the number of its tag.
 A function with many alternatives selects one with a switch on that number.
+Thus the function does not read an info table.
+See the section about tag words in [native-runtime-objects.md](native-runtime-objects.md).
 
 These indirect transfers stay:
 

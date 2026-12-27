@@ -276,8 +276,12 @@ static const AihcCostCentre *aihc_cost_thunk_centre(AihcCostTree *tree,
       return NULL;
     }
   }
-  uintptr_t info = (uintptr_t)((const AihcValue *)thunk)->header &
-                   ~(uintptr_t)AIHC_HEADER_TAG_MASK;
+  AihcSlot header = ((const AihcValue *)thunk)->header;
+  if (aihc_header_is_tag_word(header) &&
+      header >> AIHC_HEADER_NUMBER_SHIFT > (uintptr_t)aihc_program_infos[0]) {
+    return NULL;
+  }
+  uintptr_t info = (uintptr_t)aihc_header_info_table(header);
   const AihcCostCentre *centre = NULL;
   (void)aihc_cost_info(tree, info, &centre);
   return centre;

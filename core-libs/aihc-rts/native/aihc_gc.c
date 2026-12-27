@@ -1856,7 +1856,7 @@ void aihc_thunk_claim(AihcValue *thunk, AihcThread *owner) {
   /* A thunk that another evaluation finished can be an indirection now,
      which also has no tag. Its field zero is the value, so a claim must
      not touch it. */
-  if (((const AihcInfo *)(uintptr_t)header)->object_kind != AIHC_OBJECT_THUNK) {
+  if (aihc_header_info_table(header)->object_kind != AIHC_OBJECT_THUNK) {
     return;
   }
   /* The swap takes the state Claiming. A failed swap found another state,
@@ -2421,6 +2421,13 @@ static unsigned aihc_header_forward_generation(AihcSlot header) {
   return (header & AIHC_HEADER_FORWARD_GEN2) != 0 ? 2 : 1;
 }
 
+/* Whether a header that is not a forwarding header is of an indirection.
+   Only the runtime makes an indirection, so its header is an address. */
+static inline int aihc_header_is_indirection(AihcSlot header) {
+  return !aihc_header_is_tag_word(header) &&
+         aihc_header_info_table(header)->object_kind == AIHC_OBJECT_INDIRECTION;
+}
+
 /* Whether a thunk with bit zero alone is evaluated: field zero is the value,
    and not the owner. The caller excludes the state Claiming, in which field
    zero can be null. The owner is a thread record or a blackhole queue, and no
@@ -2431,8 +2438,12 @@ static int aihc_thunk_is_evaluated(const AihcValue *thunk) {
   AihcSlot header = word->header;
   if (aihc_header_is_forward(header)) {
     word = aihc_header_forward(header);
+    header = word->header;
   }
-  AihcObjectKind kind = aihc_value_info_table(word)->object_kind;
+  if (aihc_header_is_tag_word(header)) {
+    return 1;
+  }
+  AihcObjectKind kind = aihc_header_info_table(header)->object_kind;
   return kind != AIHC_OBJECT_THREAD && kind != AIHC_OBJECT_BLACKHOLE_QUEUE;
 }
 
@@ -2443,7 +2454,7 @@ static int aihc_follows_to_field_zero(const AihcValue *value) {
   if ((header & AIHC_HEADER_TAG_MASK) == AIHC_HEADER_EVALUATING) {
     return aihc_thunk_is_evaluated(value);
   }
-  return aihc_value_info_table(value)->object_kind == AIHC_OBJECT_INDIRECTION;
+  return aihc_header_is_indirection(header);
 }
 
 /* Delete the free variables of a claimed thunk. The entry of the thunk
@@ -2493,6 +2504,10 @@ _Static_assert(AIHC_OBJECT_NODE == 0 && AIHC_OBJECT_CLOSURE == 1 &&
                    AIHC_OBJECT_THUNK == 2,
                "aihc_gc_words fast path");
 static inline uint64_t aihc_gc_words(const AihcValue *value) {
+  unsigned shape = aihc_header_shape(value->header);
+  if (shape != 0) {
+    return 1 + aihc_shape_count(shape) + AIHC_ERA_WORDS;
+  }
   const AihcInfo *info = aihc_value_info_table(value);
   AihcObjectKind table_kind = info->object_kind;
   if (table_kind <= AIHC_OBJECT_THUNK) {
@@ -2692,6 +2707,17 @@ static inline AihcSlot aihc_moved_slot(const AihcGcContext *context,
                                        const AihcValue *object, unsigned tag) {
 #if defined(AIHC_POINTER_TAGS)
   if (tag == 0 && !context->keep_thunk) {
+    AihcSlot header = object->header;
+    if (aihc_header_is_tag_word(header)) {
+      AihcObjectKind kind = aihc_header_kind(header);
+      if (kind == AIHC_OBJECT_THUNK) {
+        return aihc_tag_pointer(object, 0);
+      }
+      if (kind == AIHC_OBJECT_NODE) {
+        return aihc_tag_pointer(object, (header >> AIHC_HEADER_NUMBER_SHIFT) &
+                                            AIHC_POINTER_TAG_MASK);
+      }
+    }
     const AihcInfo *info = aihc_value_info_table(object);
     if (info->object_kind != AIHC_OBJECT_THUNK &&
         info->srt != &aihc_replay_srt) {
@@ -2867,8 +2893,7 @@ static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_at(
         return aihc_moved_slot(context, aihc_header_forward(header), tag);
       }
       if ((header & AIHC_HEADER_TAG_MASK) == 0 &&
-          aihc_value_info_table(value)->object_kind !=
-              AIHC_OBJECT_INDIRECTION) {
+          !aihc_header_is_indirection(header)) {
         unsigned generation =
             context->young_target < target ? target : context->young_target;
         if (generation > 2) {
@@ -2907,8 +2932,7 @@ static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_at(
           return aihc_moved_slot(context, aihc_header_forward(header), tag);
         }
         if ((header & AIHC_HEADER_TAG_MASK) == 0 &&
-            aihc_value_info_table(value)->object_kind !=
-                AIHC_OBJECT_INDIRECTION) {
+            !aihc_header_is_indirection(header)) {
           unsigned generation =
               context->gen1_target < target ? target : context->gen1_target;
           if (generation > 2) {
@@ -3431,7 +3455,32 @@ static inline __attribute__((always_inline)) void
 aihc_scan_heap_object(AihcGcContext *context, AihcValue *object,
                       unsigned generation) {
   AihcSlot header = object->header;
-  const AihcInfo *info = aihc_value_info_table(object);
+  unsigned shape = aihc_header_shape(header);
+  if (shape != 0 && (header & AIHC_HEADER_EVALUATING) == 0 &&
+      context->collected < 2) {
+    /* The tag word gives the pointer fields. */
+    unsigned pointers = aihc_shape_pointers(shape);
+    if (pointers == 0) {
+      return;
+    }
+    AihcScanContext scan = {
+        .gc = context,
+        .target = generation,
+        .youngest = AIHC_GENERATION_STATIC,
+        .from_frame = 0,
+    };
+    unsigned count = aihc_shape_count(shape);
+    for (unsigned index = 0; index < count; ++index) {
+      if ((pointers >> index) & 1) {
+        aihc_visit_slot(&object->fields[index], aihc_scan_slot, &scan);
+      }
+    }
+    if (scan.youngest < generation) {
+      aihc_gc_keep(context, object);
+    }
+    return;
+  }
+  const AihcInfo *info = aihc_header_info_table(header);
   AihcObjectKind kind = info->object_kind;
   const uint8_t *pointers = info->field_is_pointer;
   if ((header & AIHC_HEADER_EVALUATING) == 0 && context->collected < 2 &&
@@ -4448,8 +4497,7 @@ static AihcByteArray *aihc_block_array_at(AihcPinnedBlock *block,
   AihcValue *object = (AihcValue *)block->object;
   AihcSlot header = __atomic_load_n(&object->header, __ATOMIC_RELAXED);
   if (header == 0 ||
-      ((const AihcInfo *)(uintptr_t)(header & ~AIHC_HEADER_TAG_MASK))
-              ->object_kind != AIHC_OBJECT_BYTE_ARRAY) {
+      aihc_header_info_table(header)->object_kind != AIHC_OBJECT_BYTE_ARRAY) {
     return NULL;
   }
   AihcByteArray *array = (AihcByteArray *)object;
@@ -5117,8 +5165,7 @@ static void aihc_shade_fields(AihcCapability *capability, AihcValue *object) {
     return;
   }
   AihcSlot header = __atomic_load_n(&object->header, __ATOMIC_ACQUIRE);
-  const AihcInfo *info =
-      (const AihcInfo *)(uintptr_t)(header & ~AIHC_HEADER_TAG_MASK);
+  const AihcInfo *info = aihc_header_info_table(header);
   AihcObjectKind kind = info->object_kind;
   if (kind == AIHC_OBJECT_NODE || kind == AIHC_OBJECT_CLOSURE ||
       kind == AIHC_OBJECT_THUNK) {
@@ -5610,6 +5657,22 @@ static void aihc_mark_slice_work(AihcCapability *capability, uint64_t budget) {
     if (aihc_mark_stack.count != 0) {
       AihcMarkEntry entry = aihc_mark_stack.items[--aihc_mark_stack.count];
       AihcValue *object = entry.object;
+      unsigned shape = aihc_header_shape(object->header);
+      if (shape != 0 && (object->header & AIHC_HEADER_EVALUATING) == 0) {
+        /* The tag word gives the pointer fields. */
+        if ((object->header & AIHC_HEADER_HAS_SRT) != 0) {
+          aihc_walk_srt(aihc_value_info_table(object)->srt);
+        }
+        for (unsigned pointers = aihc_shape_pointers(shape); pointers != 0;
+             pointers &= pointers - 1) {
+          aihc_mark_old(
+              capability,
+              (AihcValue *)(uintptr_t)object->fields[__builtin_ctz(pointers)]);
+        }
+        done +=
+            sizeof(AihcSlot) * (1 + aihc_shape_count(shape) + AIHC_ERA_WORDS);
+        continue;
+      }
       const AihcInfo *info = aihc_value_info_table(object);
       AihcObjectKind kind = info->object_kind;
       const uint8_t *pointers = info->field_is_pointer;
@@ -8195,16 +8258,32 @@ static int aihc_compact_relocation_order(const void *left, const void *right) {
 /* Check a serialized header before the runtime reads the info table. */
 static size_t aihc_compact_import_words(AihcValue *value, size_t words,
                                         uintptr_t slide) {
-  if (value->header > UINTPTR_MAX ||
-      (value->header & AIHC_HEADER_TAG_MASK) != 0) {
+  if ((value->header & AIHC_HEADER_TAG_MASK) != 0) {
     return 0;
   }
-  uintptr_t address = (uintptr_t)value->header + slide;
-  if (address % _Alignof(AihcInfo) != 0) {
-    return 0;
+  const AihcInfo *info;
+  if (aihc_header_is_tag_word(value->header)) {
+    /* The number of a tag word does not depend on the address of the
+       executable. */
+    AihcSlot number = value->header >> AIHC_HEADER_NUMBER_SHIFT;
+    if (number == 0 || number > (uintptr_t)aihc_program_infos[0]) {
+      return 0;
+    }
+    info = aihc_program_infos[number];
+    if (info == NULL || aihc_info_header(info) != value->header) {
+      return 0;
+    }
+  } else {
+    if (value->header > UINTPTR_MAX) {
+      return 0;
+    }
+    uintptr_t address = (uintptr_t)value->header + slide;
+    if (address % _Alignof(AihcInfo) != 0) {
+      return 0;
+    }
+    value->header = (AihcSlot)address;
+    info = (const AihcInfo *)address;
   }
-  value->header = (AihcSlot)address;
-  const AihcInfo *info = (const AihcInfo *)address;
   /* A copy in a compact has the era word of a profile build. */
   if (info == &aihc_frozen_array_info) {
     return words >= 2 + AIHC_ERA_WORDS &&
@@ -8225,7 +8304,9 @@ static size_t aihc_compact_import_words(AihcValue *value, size_t words,
       info->identity != (uintptr_t)info ||
       info->object_kind != AIHC_OBJECT_NODE ||
       info->needs_eval != AIHC_NEEDS_EVAL_NONE || info->srt != NULL ||
-      info->frame_kind != AIHC_FRAME_NONE || info->backend_entry != NULL ||
+      info->frame_kind != AIHC_FRAME_NONE ||
+      (info->backend_entry != NULL &&
+       !aihc_header_is_tag_word(value->header)) ||
       info->remaining_arity != 0 ||
       info->field_count + AIHC_ERA_WORDS >= words) {
     return 0;

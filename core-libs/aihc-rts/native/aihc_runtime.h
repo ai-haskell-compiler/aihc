@@ -186,9 +186,10 @@ struct AihcSrt {
    field k at offset k words and byte field j at offset 4 words + j on every
    target. A table that names a next stage has one more word after the byte
    fields. See AihcInfoWithNext and the "Info tables" section of
-   docs/lir.md. */
+   docs/lir.md. The alignment is eight bytes on every target, because bit two
+   of a header tells an address from a tag word. */
 struct AihcInfo {
-  uintptr_t identity;
+  _Alignas(8) uintptr_t identity;
   /* One byte per slot of the saturated object. A partial constructor indexes
      the same array as the finished one: the slots it has filled are a prefix
      of the slots the saturated constructor holds. */
@@ -855,8 +856,94 @@ void aihc_lir_take_resume(AihcCapability *capability, AihcResume *resume,
    record is not a constructor, so a pointer to it has no tag. */
 #define AIHC_INFO_NO_CONSTRUCTOR_INDEX UINT16_C(0xffff)
 
+/* A program with an enumeration of its thunks and closures puts a tag word
+   into the header of each object that its code makes, and not the address of
+   an info table. The word holds the facts that the collector and compiled
+   code read most, so they read no info table. Bit two is one in a tag word
+   and zero in an address. From the low bits to the high bits:
+
+   - bits 0 and 1: the state of a thunk, as in each other header
+   - bit 2: one
+   - bit 3: the info table has a static reference table
+   - bits 4 and 5: the object kind, which is one of the first four kinds
+   - bits 6 to 14: the shape, or zero for an object that does not have one
+   - the bits from bit 15: the number of the info table in
+     aihc_program_infos
+
+   The shape has one bit for each field, which is one for a pointer, and one
+   more bit after them. The position of the highest bit is thus the field
+   count. A partial constructor and an object with more than eight fields
+   have no shape. The low three bits of the number of a saturated constructor
+   are the tag of its pointers. A program with fewer than 65536 numbers has
+   tag words of 31 bits, which compiled code stores as an immediate operand.
+   See headerTagWord in the Lir lowering.
+
+   Each other object keeps the address of its info table: a frame, a runtime
+   record, and each object of a program without an enumeration. */
+#define AIHC_HEADER_TAG_WORD UINT64_C(4)
+#define AIHC_HEADER_HAS_SRT UINT64_C(8)
+#define AIHC_HEADER_KIND_SHIFT 4
+#define AIHC_HEADER_KIND_MASK UINT64_C(3)
+#define AIHC_HEADER_SHAPE_SHIFT 6
+#define AIHC_HEADER_SHAPE_MASK UINT64_C(0x1ff)
+#define AIHC_HEADER_NUMBER_SHIFT 15
+
+/* The info tables of the tag words. The first word is the largest number, and
+   the table of number n is at index n. A number without a table has a null
+   pointer. The program defines this array. */
+extern const AihcInfo *const aihc_program_infos[];
+
+static inline int aihc_header_is_tag_word(AihcSlot header) {
+  return (header & AIHC_HEADER_TAG_WORD) != 0;
+}
+
+static inline AihcObjectKind aihc_header_kind(AihcSlot header) {
+  return (AihcObjectKind)((header >> AIHC_HEADER_KIND_SHIFT) &
+                          AIHC_HEADER_KIND_MASK);
+}
+
+/* The shape of a tag word. The result is zero for an address too. */
+static inline unsigned aihc_header_shape(AihcSlot header) {
+  return aihc_header_is_tag_word(header)
+             ? (unsigned)(header >> AIHC_HEADER_SHAPE_SHIFT) &
+                   (unsigned)AIHC_HEADER_SHAPE_MASK
+             : 0;
+}
+
+/* The field count of a shape that is not zero. */
+static inline unsigned aihc_shape_count(unsigned shape) {
+  return 31 - (unsigned)__builtin_clz(shape);
+}
+
+/* The pointer fields of a shape that is not zero, one bit for each. */
+static inline unsigned aihc_shape_pointers(unsigned shape) {
+  return shape ^ (1U << aihc_shape_count(shape));
+}
+
+/* The info table of a header that is not a forwarding header. */
+static inline const AihcInfo *aihc_header_info_table(AihcSlot header) {
+  if (aihc_header_is_tag_word(header)) {
+    return aihc_program_infos[header >> AIHC_HEADER_NUMBER_SHIFT];
+  }
+  return (const AihcInfo *)(uintptr_t)(header & ~AIHC_HEADER_TAG_MASK);
+}
+
+/* The header of a new object with an info table. A table with a number has
+   its tag word in place of its entry. The entry of each other
+   table is an address, so the array decides whether the word is a tag word. */
+static inline AihcSlot aihc_info_header(const AihcInfo *info) {
+  AihcSlot word = (AihcSlot)(uintptr_t)info->backend_entry;
+  AihcSlot number = word >> AIHC_HEADER_NUMBER_SHIFT;
+  if (!aihc_header_is_tag_word(word) || number == 0 ||
+      number > (uintptr_t)aihc_program_infos[0] ||
+      aihc_program_infos[number] != info) {
+    return (AihcSlot)(uintptr_t)info;
+  }
+  return word;
+}
+
 static inline const AihcInfo *aihc_value_info_table(const AihcValue *value) {
-  return (const AihcInfo *)(uintptr_t)(value->header & ~AIHC_HEADER_TAG_MASK);
+  return aihc_header_info_table(value->header);
 }
 
 /* A replay closure holds the state of a function that a heap check
@@ -942,9 +1029,11 @@ static inline unsigned aihc_info_tag(const AihcInfo *info) {
 }
 
 static inline AihcObjectKind aihc_value_kind(const AihcValue *value) {
-  return (value->header & AIHC_HEADER_EVALUATING) != 0
-             ? AIHC_OBJECT_BLACKHOLE
-             : aihc_value_info_table(value)->object_kind;
+  AihcSlot header = value->header;
+  return (header & AIHC_HEADER_EVALUATING) != 0 ? AIHC_OBJECT_BLACKHOLE
+         : aihc_header_is_tag_word(header)
+             ? aihc_header_kind(header)
+             : aihc_header_info_table(header)->object_kind;
 }
 
 static inline uintptr_t aihc_value_info(const AihcValue *value) {
@@ -977,6 +1066,10 @@ aihc_partial_fields_const(const AihcValue *value) {
 }
 
 static inline uint64_t aihc_value_count(const AihcValue *value) {
+  unsigned shape = aihc_header_shape(value->header);
+  if (shape != 0) {
+    return aihc_shape_count(shape);
+  }
   if (aihc_value_kind(value) == AIHC_OBJECT_PARTIAL_CONSTRUCTOR) {
     return aihc_partial_applied(value);
   }

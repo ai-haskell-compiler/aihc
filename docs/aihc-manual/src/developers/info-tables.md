@@ -2,6 +2,8 @@
 
 AIHC uses an info table to describe each type of object in managed memory.
 An object header ordinarily points to one info table.
+In a program with enumerated eval and apply, the header of a constructor, a closure, or a thunk is a tag word.
+The tag word gives the kind, the pointer fields, and the number of the info table.
 Thus, an object does not contain a copy of its run-time description.
 
 Generated info tables are immutable.

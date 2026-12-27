@@ -347,7 +347,8 @@ Runtime helpers read fields with direct loads. Byte fields use zero extension.
 The offsets use the target word size on 32-bit and 64-bit targets.
 
 An info table describes one kind of heap object. The header of a heap object
-is the address of its info table. GC-GRIN emits one info table per object kind
+is the address of its info table, or a tag word in a build with enumerated
+eval and apply. GC-GRIN emits one info table per object kind
 as a read-only data object, so every backend receives the same layout and emits
 it as bytes. No backend computes an info table of its own.
 
@@ -355,15 +356,17 @@ An info table is four word-wide fields followed by one `i16` field, four
 byte-wide fields, and one more `i16` field. A pointer field is `ptr` and a
 code field is `code`; a kind is an `i8`. Word field `k` starts at offset `k`
 words. The other fields start at offset four words plus `0`, `2`, `3`, `4`,
-`5`, and `6`. The table is aligned to the word size, so the same text suits
-every target. The table is 40 bytes on a 64-bit target and 24 bytes on
+`5`, and `6`. The table is aligned to eight bytes on every target, so bit two
+of its address is zero. The table is 40 bytes on a 64-bit target and 24 bytes on
 wasm32.
 
-In a whole-program build with enumerated eval and apply, `backend_entry` of a
-thunk and of a closure is a number and not an address. A dispatch function
-selects its alternative with this number. The table of a continuation frame
-keeps its code address. See the section about enumerated eval and apply in
-[cps-grin.md](cps-grin.md).
+In a whole-program build with enumerated eval and apply, the header of a
+constructor, a closure, or a thunk is a tag word and not an address. The
+`backend_entry` of its table is the same word. Thus the runtime can get the
+header from the table. A dispatch function and a case select their alternative
+with the number in the tag word. The table of a continuation frame keeps its
+code address. See the section about tag words in
+[native-runtime-objects.md](native-runtime-objects.md).
 
 A partial constructor, and a closure that takes two or more argument groups,
 have one more `ptr` field, `next`, at offset four words plus `8`

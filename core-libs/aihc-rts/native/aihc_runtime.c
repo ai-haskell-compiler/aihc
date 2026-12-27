@@ -282,7 +282,7 @@ static AihcSlot aihc_make_header(const AihcInfo *info) {
   case AIHC_OBJECT_THUNK:
   case AIHC_OBJECT_NODE:
   case AIHC_OBJECT_PARTIAL_CONSTRUCTOR:
-    return (AihcSlot)(uintptr_t)info;
+    return aihc_info_header(info);
   default:
     aihc_fail("attempted to allocate an invalid object kind");
   }

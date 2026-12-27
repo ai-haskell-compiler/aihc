@@ -907,11 +907,50 @@ Timer variables remain garbage collection roots throughout the wait.
 
 Native heap objects have an eight-byte header followed by payload slots.
 The header contains an info-table address and two low tag bits.
-Info tables have at least four-byte alignment on every target.
+A program with enumerated eval and apply has a tag word in place of the address.
+Info tables have eight-byte alignment on every target.
 In a thunk, bit zero alone marks a claimed or an evaluated thunk.
 Both bits mark a claim between its two stores, which one capability never shows.
 In an update frame, bit one marks a frame that a pause processed.
 Header readers mask both bits before they read the info table.
+
+### Tag words
+
+A program with enumerated eval and apply knows each constructor, closure, and thunk that its code makes.
+The header of these objects is a tag word, and not the address of an info table.
+The tag word holds the facts that the collector and compiled code read most.
+Thus the collector copies and scans most objects, and a dispatch function selects its alternative, without a load from an info table.
+The object does not become larger.
+
+| Bits | Contents |
+| --- | --- |
+| 0 and 1 | The state of a thunk, as in each other header |
+| 2 | One. This bit is zero in the address of an info table |
+| 3 | One if the info table has a static reference table |
+| 4 and 5 | The object kind: saturated constructor, closure, thunk, or partial constructor |
+| 6 to 14 | The shape: one bit for each field, which is one for a pointer, and then one more bit |
+| From 15 | The number of the info table |
+
+The position of the highest bit of the shape is the number of fields.
+A partial constructor and an object with more than eight fields have the shape zero.
+The collector reads the info table of such an object.
+
+The program defines the array `aihc_program_infos`.
+The first word of the array is the largest number, and the table of number `n` is at index `n`.
+The low three bits of the number of a saturated constructor are the pointer tag of the constructor.
+Thus the numbers of the constructors have gaps, and the array has a null pointer in each gap.
+A case with the pointer tag seven selects its alternative with the other bits of the number.
+
+A program with fewer than 65536 numbers has tag words of 31 bits.
+Compiled code stores such a word with one instruction, and it needs no relocation.
+The `backend_entry` field of the info table holds the tag word, because no code enters the object through its table.
+The application of a closure takes the header of the next stage from this field.
+
+These headers stay addresses of info tables:
+
+- The header of a stack frame.
+- The header of an indirection, an array, a thread record, and each other runtime object.
+- Each header of a program without enumerated eval and apply. Its array is empty.
 
 ### Pointer tags
 

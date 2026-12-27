@@ -31,6 +31,7 @@ extern func @aihc_lir_take_resume(ptr, ptr, ptr) cc c
 extern func @aihc_apply_slow(ptr, ptr, i64, i64, ptr, ptr) -> ptr cc c
 ; The era of the heap census -he. Only a profile build reads it.
 extern data @aihc_heap_era
+extern data @aihc_program_infos
 
 extern func @aihc_block_on_blackhole(ptr, ptr, ptr) -> ptr cc c
 
@@ -142,13 +143,13 @@ loop(%current: ptr):
 
 header:
   %header_word = call @aihc_object_header_word_dependent(%current)
-  %raw_header = ptr.from_int %header_word
-  %needs_eval = load.invariant i8 [%raw_header + @AIHC_INFO_NEEDS_EVAL_OFFSET] align 1
-  %is_value = eq i8 %needs_eval, @AIHC_NEEDS_EVAL_NONE
+  %needs_eval = call @aihc_header_needs_eval(%header_word)
+  %is_value = eq i64 %needs_eval, @AIHC_NEEDS_EVAL_NONE
   br %is_value, plain_value, not_value
 
 plain_value:
-  %with_tag = call @aihc_pointer_with_tag(%current, %raw_header)
+  %value_table = call @aihc_info_table_of_header(%header_word)
+  %with_tag = call @aihc_pointer_with_tag(%current, %value_table)
   jump value(%with_tag)
 
 value(%ready_value: ptr):
@@ -157,7 +158,7 @@ value(%ready_value: ptr):
   br %value_heap_fits, return, slow(%ready_value)
 
 return:
-  %frame_header = call @aihc_info_table(%continuation)
+  %frame_header = call @aihc_frame_info_table(%continuation)
   %frame_entry = call @aihc_info_entry(%frame_header)
   %forward = eq code %frame_entry, null
   br %forward, continue, enter
@@ -169,13 +170,14 @@ cold continue:
   tailcall @aihc_lir_continue_p(%hp, %sp, %base, %continuation, %ready_value)
 
 not_value:
-  %is_thunk = eq i8 %needs_eval, @AIHC_NEEDS_EVAL_ENTER
+  %is_thunk = eq i64 %needs_eval, @AIHC_NEEDS_EVAL_ENTER
   br %is_thunk, thunk, evaluated
 
 ; A thunk that updates itself gets no update frame.
 thunk:
-  %thunk_arity = load.invariant i8 [%raw_header + @AIHC_INFO_ARITY_OFFSET] align 1
-  %self_updating = eq i8 %thunk_arity, @AIHC_THUNK_SELF_UPDATING
+  %thunk_table = call @aihc_info_table_of_header(%header_word)
+  %thunk_arity = call @aihc_info_arity(%thunk_table)
+  %self_updating = eq i64 %thunk_arity, @AIHC_THUNK_SELF_UPDATING
   br %self_updating, self_thunk, frame_thunk
 
 self_thunk:
@@ -206,6 +208,7 @@ push:
   store i64 %parent_word, [%sp + 8] align 8
   %thunk_word = ptr.to_int %current
   store i64 %thunk_word, [%sp + 16] align 8
+  %raw_header = ptr.from_int %header_word
   %interrupted = eq ptr %raw_header, @aihc_lir_ap_stack_info
   br %interrupted, push_interrupted, push_program
 
@@ -216,7 +219,7 @@ push_program:
   tailcall @aihc_program_enter_thunk(%hp, %pushed_sp, %base, %current, %sp)
 
 evaluated:
-  %follows = eq i8 %needs_eval, @AIHC_NEEDS_EVAL_FOLLOW
+  %follows = eq i64 %needs_eval, @AIHC_NEEDS_EVAL_FOLLOW
   br %follows, follow, slow(%current)
 
 ; The states of a thunk and the fence are as in @aihc_lir_eval_slow. The
@@ -230,13 +233,13 @@ follow:
 
 word_header:
   %word_header_word = call @aihc_object_header_word_dependent(%word)
-  %word_raw_header = ptr.from_int %word_header_word
-  %word_needs_eval = load.invariant i8 [%word_raw_header + @AIHC_INFO_NEEDS_EVAL_OFFSET] align 1
-  %word_is_value = eq i8 %word_needs_eval, @AIHC_NEEDS_EVAL_NONE
+  %word_needs_eval = call @aihc_header_needs_eval(%word_header_word)
+  %word_is_value = eq i64 %word_needs_eval, @AIHC_NEEDS_EVAL_NONE
   br %word_is_value, word_plain, follow_more
 
 word_plain:
-  %word_with_tag = call @aihc_pointer_with_tag(%word, %word_raw_header)
+  %word_table = call @aihc_info_table_of_header(%word_header_word)
+  %word_with_tag = call @aihc_pointer_with_tag(%word, %word_table)
   jump word_value(%word_with_tag)
 
 ; The same steps as in the value block. A second copy keeps each object in
@@ -247,7 +250,7 @@ word_value(%value_word: ptr):
   br %word_heap_fits, word_return, slow(%current)
 
 word_return:
-  %word_frame_header = call @aihc_info_table(%continuation)
+  %word_frame_header = call @aihc_frame_info_table(%continuation)
   %word_frame_entry = call @aihc_info_entry(%word_frame_header)
   %word_forward = eq code %word_frame_entry, null
   br %word_forward, word_continue, word_enter
@@ -259,7 +262,7 @@ cold word_continue:
   tailcall @aihc_lir_continue_p(%hp, %sp, %base, %continuation, %value_word)
 
 follow_more:
-  %has_owner = eq i8 %word_needs_eval, @AIHC_NEEDS_EVAL_OWNER
+  %has_owner = eq i64 %word_needs_eval, @AIHC_NEEDS_EVAL_OWNER
   br %has_owner, slow(%current), loop(%word)
 
 cold slow(%slow_value: ptr):
@@ -512,9 +515,8 @@ entry:
 
 header:
   %header_word = call @aihc_object_header_word_dependent(%value)
-  %raw_header = ptr.from_int %header_word
-  %needs_eval = load.invariant i8 [%raw_header + @AIHC_INFO_NEEDS_EVAL_OFFSET] align 1
-  %is_thunk = eq i8 %needs_eval, @AIHC_NEEDS_EVAL_ENTER
+  %needs_eval = call @aihc_header_needs_eval(%header_word)
+  %is_thunk = eq i64 %needs_eval, @AIHC_NEEDS_EVAL_ENTER
   br %is_thunk, thunk, other
 
 thunk:
@@ -523,6 +525,7 @@ thunk:
   br %heap_fits, enter, other
 
 enter:
+  %raw_header = ptr.from_int %header_word
   %interrupted = eq ptr %raw_header, @aihc_lir_ap_stack_info
   br %interrupted, other, enter_program
 
@@ -648,7 +651,7 @@ entry:
   jump loop(%continuation)
 
 loop(%current: ptr):
-  %header = call @aihc_info_table(%current)
+  %header = call @aihc_frame_info_table(%current)
   %entry = call @aihc_info_entry(%header)
   %forward = eq code %entry, null
   br %forward, forward, enter
@@ -686,7 +689,7 @@ entry:
   jump loop(%continuation)
 
 loop(%current: ptr):
-  %header = call @aihc_info_table(%current)
+  %header = call @aihc_frame_info_table(%current)
   %entry = call @aihc_info_entry(%header)
   %forward = eq code %entry, null
   br %forward, forward, enter
@@ -724,7 +727,7 @@ entry:
   jump loop(%continuation)
 
 loop(%current: ptr):
-  %header = call @aihc_info_table(%current)
+  %header = call @aihc_frame_info_table(%current)
   %entry = call @aihc_info_entry(%header)
   %forward = eq code %entry, null
   br %forward, forward, enter
@@ -804,7 +807,7 @@ field:
   jump copy(%following)
 
 done:
-  %next_word = ptr.to_int %next_header
+  %next_word = call @aihc_header_of_info(%next_header)
   store i64 %next_word, [%hp] align 8
   %has_era = ne i64 @AIHC_ERA_WORDS, 0
   br %has_era, era, fields
@@ -1011,7 +1014,7 @@ entry:
   jump loop(%continuation)
 
 loop(%current: ptr):
-  %header = call @aihc_info_table(%current)
+  %header = call @aihc_frame_info_table(%current)
   %frame_entry = call @aihc_info_entry(%header)
   %forward = eq code %frame_entry, null
   br %forward, forward, check
@@ -1139,9 +1142,7 @@ entry:
 inline func @aihc_update_blackhole_inline(%base: ptr, %outer: ptr, %blackhole: ptr, %result: ptr) -> i1 {
 entry:
   %header_word = call @aihc_object_header_word(%blackhole)
-  %raw_header = ptr.from_int %header_word
-  %needs_eval = load.invariant i8 [%raw_header + @AIHC_INFO_NEEDS_EVAL_OFFSET] align 1
-  %unclaimed = eq i8 %needs_eval, @AIHC_NEEDS_EVAL_ENTER
+  %unclaimed = call @aihc_header_is_unclaimed_thunk(%header_word)
   %young = call @aihc_object_is_young(%base, %blackhole)
   %plain = and i1 %unclaimed, %young
   br %plain, plain, waiters
@@ -1183,9 +1184,8 @@ value:
 
 header:
   %header_word = call @aihc_object_header_word(%result)
-  %raw_header = ptr.from_int %header_word
-  %needs_eval = load.invariant i8 [%raw_header + @AIHC_INFO_NEEDS_EVAL_OFFSET] align 1
-  %ready = eq i8 %needs_eval, @AIHC_NEEDS_EVAL_NONE
+  %needs_eval = call @aihc_header_needs_eval(%header_word)
+  %ready = eq i64 %needs_eval, @AIHC_NEEDS_EVAL_NONE
   return %ready
 }
 
@@ -1249,9 +1249,7 @@ entry:
   ; Only a thunk that no thread claimed has this byte. See
   ; @aihc_update_blackhole_inline.
   %header_word = call @aihc_object_header_word(%blackhole)
-  %raw_header = ptr.from_int %header_word
-  %needs_eval = load.invariant i8 [%raw_header + @AIHC_INFO_NEEDS_EVAL_OFFSET] align 1
-  %unclaimed = eq i8 %needs_eval, @AIHC_NEEDS_EVAL_ENTER
+  %unclaimed = call @aihc_header_is_unclaimed_thunk(%header_word)
   br %unclaimed, young_check, shared
 
 ; The usual update: a young thunk that no pause claimed, and a result that
@@ -1274,7 +1272,7 @@ update:
   store i64 %evaluated_word, [%blackhole] align 8
   ; A frame with an entry is in the chunk of the stack pointer: a chunk
   ; boundary has a forward frame, which goes to the continue helper.
-  %outer_header = call @aihc_info_table(%outer)
+  %outer_header = call @aihc_frame_info_table(%outer)
   %entry = call @aihc_info_entry(%outer_header)
   %forward = eq code %entry, null
   br %forward, continue, enter
