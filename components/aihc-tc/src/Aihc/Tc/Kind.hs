@@ -103,7 +103,7 @@ import Aihc.Tc.Types
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, forM_, replicateM, when, zipWithM, zipWithM_, (>=>))
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (find, nub, tails)
+import Data.List (find, mapAccumL, nub, tails)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isNothing)
@@ -142,7 +142,9 @@ signatureScheme floatResult ty = do
   let implicitTvs = zipWith setTyVarKind kinds rawTvs
   let implicitEnv = scoped <> Map.fromList (zip freeVars (zip implicitTvs kinds))
   explicitParams <- makeParamEnvWith implicitEnv explicitBinders
-  let explicitTvs = map paramTyVar explicitParams
+  -- The binder of a visible @forall@ keeps its slot. See 'tvRequiredSlot'.
+  let explicitSlots = sigmaRequiredSlots ty
+      explicitTvs = zipWith setTyVarRequiredSlot explicitSlots (map paramTyVar explicitParams)
       -- A binder written as @forall {k}@ is inferred, as in GHC: a visible
       -- type application skips it.
       inferredTvs = [tyVar | (binder, tyVar) <- zip explicitBinders explicitTvs, tyVarBinderSpecificity binder == TyVarBInferred]
@@ -163,7 +165,7 @@ signatureScheme floatResult ty = do
   -- gives the predicates that the wildcard stands for.
   preds <- surfaceContextToPreds tvEnv (filter (not . isWildcardItem) (flattenSurfaceContext context))
   let (floatedTvs, floatedPreds, tcTy)
-        | floatResult = floatResultQuantifiers checkedBody
+        | floatResult = floatResultQuantifiersFrom (length (catMaybes explicitSlots)) checkedBody
         | otherwise = ([], [], checkedBody)
   pure (Scheme inferredTvs (implicitTvs <> specifiedTvs <> floatedTvs) (preds <> floatedPreds) tcTy)
 
@@ -173,16 +175,27 @@ signatureScheme floatResult ty = do
 -- @forall m. Monad m => Bool -> m Bool@. The binding is then checked like
 -- a signature that has the quantifiers at the front.
 floatResultQuantifiers :: TcType -> ([TyVarId], [Pred], TcType)
-floatResultQuantifiers ty =
+floatResultQuantifiers = floatResultQuantifiersFrom 0
+
+-- | 'floatResultQuantifiers' for a type that comes after a number of
+-- visible arguments. The binder of a visible @forall@ gets its slot: the
+-- number of visible arguments before it (see 'tvRequiredSlot'). Thus the
+-- move to the front keeps the position of the argument.
+floatResultQuantifiersFrom :: Int -> TcType -> ([TyVarId], [Pred], TcType)
+floatResultQuantifiersFrom slot ty =
   case ty of
-    TcForAllTy tyVar inner ->
-      let (tyVars, predicates, body) = floatResultQuantifiers inner
-       in (tyVar : tyVars, predicates, body)
+    TcForAllTy tyVar inner
+      | tvVisible tyVar ->
+          let (tyVars, predicates, body) = floatResultQuantifiersFrom (slot + 1) inner
+           in (setTyVarRequiredSlot (Just slot) tyVar : tyVars, predicates, body)
+      | otherwise ->
+          let (tyVars, predicates, body) = floatResultQuantifiersFrom slot inner
+           in (tyVar : tyVars, predicates, body)
     TcQualTy predicates inner ->
-      let (tyVars, morePredicates, body) = floatResultQuantifiers inner
+      let (tyVars, morePredicates, body) = floatResultQuantifiersFrom slot inner
        in (tyVars, predicates <> morePredicates, body)
     TcFunTy argument result ->
-      let (tyVars, predicates, body) = floatResultQuantifiers result
+      let (tyVars, predicates, body) = floatResultQuantifiersFrom (slot + 1) result
        in (tyVars, predicates, TcFunTy argument body)
     _ -> ([], [], ty)
 
@@ -577,7 +590,7 @@ checkForallKind tvEnv ty expected = do
     openAgainst converted actual kind =
       case kind of
         TcForAllTy binder body -> do
-          variable <- setTyVarVisible (tvVisible binder) <$> freshSkolemTvOfKind (tvName binder) (tvKind binder)
+          variable <- copyTyVarVisibility binder <$> freshSkolemTvOfKind (tvName binder) (tvKind binder)
           case actual of
             TcForAllTy actualBinder _ -> unifyKindsAt (surfaceTypeSpan ty) (tvKind binder) (tvKind actualBinder)
             TcFunTy domain _ | tvVisible binder -> unifyKindsAt (surfaceTypeSpan ty) (tvKind binder) domain
@@ -1383,7 +1396,7 @@ bindAvoidingCapture avoid substitution tyVar = do
   let kind = applySubst substitution (tvKind tyVar)
   binder <-
     if tvUnique tyVar `Set.member` avoid
-      then setTyVarVisible (tvVisible tyVar) <$> freshSkolemTvOfKind (tvName tyVar) kind
+      then copyTyVarVisibility tyVar <$> freshSkolemTvOfKind (tvName tyVar) kind
       else pure (setTyVarKind kind tyVar)
   pure (binder, Map.insert (tvUnique tyVar) (TcTyVar binder) substitution)
 
@@ -3069,6 +3082,33 @@ splitSigma ty =
       (context, body) = splitContext qualifiedBody
       (innerBinders, innerBody) = splitForalls body
    in (binders <> innerBinders, context, innerBody)
+
+-- | The slot of each binder that 'splitSigma' gives, in the same order. The
+-- binder of a visible @forall@ has a slot, and the slot is the number of
+-- such binders before it. See 'tvRequiredSlot'.
+sigmaRequiredSlots :: Type -> [Maybe Int]
+sigmaRequiredSlots ty =
+  let (outer, qualifiedBody) = splitForallVisibilities ty
+      (_, body) = splitContext qualifiedBody
+      (inner, _) = splitForallVisibilities body
+   in snd (mapAccumL slotOf 0 (outer <> inner))
+  where
+    slotOf next visible
+      | visible = (next + 1, Just next)
+      | otherwise = (next, Nothing)
+
+-- | For each binder that 'splitForalls' gives, whether its @forall@ is
+-- visible.
+splitForallVisibilities :: Type -> ([Bool], Type)
+splitForallVisibilities ty =
+  case ty of
+    TSourceSpan _ inner -> splitForallVisibilities inner
+    TParen inner -> splitForallVisibilities inner
+    TForall telescope inner ->
+      let (visibilities, body) = splitForallVisibilities inner
+          visible = forallTelescopeVisibility telescope == ForallVisible
+       in (map (const visible) (forallTelescopeBinders telescope) <> visibilities, body)
+    _ -> ([], ty)
 
 splitForalls :: Type -> ([TyVarBinder], Type)
 splitForalls ty =

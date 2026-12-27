@@ -42,14 +42,13 @@ where
 import Aihc.Cbor (cborArray, cborBytes, cborInt, cborText, getArrayLength, getInt, getMajor, getText, (<*!>))
 import Aihc.Cli.InterfaceTyCons (interfaceTyCons)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact)
-import Aihc.Cli.TypeArtifact (decodeTypeInterfaceBody, encodeTypeInterfaceBody, getRequiredTypeArguments, getTermKey, getTyConDefinition, getTyConFlavor, putRequiredTypeArguments, putTermKey, putTyConDefinition, putTyConFlavor)
+import Aihc.Cli.TypeArtifact (decodeTypeInterfaceBody, encodeTypeInterfaceBody, getTermKey, getTyConDefinition, getTyConFlavor, putTermKey, putTyConDefinition, putTyConFlavor)
 import Aihc.Resolve (Entity (..), ModuleExports, ModuleKey (..), Package (..), PackageId (..), moduleExportsFromList)
 import Aihc.Tc
   ( ClassInfo (..),
     DataTypeInfo (..),
     InstanceInfo (..),
     MergeCheck (..),
-    RequiredTypeArgument,
     TcAxiomKey (..),
     TcInterface (..),
     TyCon,
@@ -122,9 +121,7 @@ data Index = Index
     indexDataFamilyInstances :: [(TcAxiomKey, Place)],
     indexTypeFamilyInstances :: [(TcAxiomKey, Place)],
     indexPatSyns :: [(Entity, Place)],
-    indexForeignImports :: [(Entity, Place)],
-    -- | The required type arguments are small, thus the index has them.
-    indexRequiredArguments :: [(Entity, [RequiredTypeArgument])]
+    indexForeignImports :: [(Entity, Place)]
   }
 
 -- | Write a bundle: the primitive package identity, the modules, and the
@@ -180,8 +177,7 @@ encodeTypeSection tyConTable interface =
             indexDataFamilyInstances = [(key, place) | (key, _, place) <- fst dataFamilies],
             indexTypeFamilyInstances = [(key, place) | (key, _, place) <- fst typeFamilies],
             indexPatSyns = [(key, place) | (key, _, place) <- fst patSyns],
-            indexForeignImports = [(key, place) | (key, _, place) <- fst foreignImports],
-            indexRequiredArguments = Map.toAscList (tcInterfaceRequiredArgumentMap interface)
+            indexForeignImports = [(key, place) | (key, _, place) <- fst foreignImports]
           }
       section = snd terms <> snd tyCons <> snd dataTypes <> snd classes <> snd instances <> snd dataFamilies <> snd typeFamilies <> snd patSyns <> snd foreignImports
    in afterForeignImports `seq` (index, Builder.toLazyByteString section)
@@ -201,7 +197,7 @@ encodeTypeSection tyConTable interface =
 
 putIndex :: Index -> Builder.Builder
 putIndex index =
-  cborArray 10
+  cborArray 9
     <> encodeList (\(key, place) -> cborArray 3 <> putTermKey key <> putPlace place) (indexTerms index)
     <> encodeList (\(number, name, flavor, place) -> cborArray 5 <> cborInt number <> cborText name <> putTyConFlavor flavor <> putPlace place) (indexTyCons index)
     <> encodeList (\(number, place) -> cborArray 3 <> cborInt number <> putPlace place) (indexDataTypes index)
@@ -211,14 +207,13 @@ putIndex index =
     <> encodeList (\(key, place) -> cborArray 5 <> putAxiomKey key <> putPlace place) (indexTypeFamilyInstances index)
     <> encodeList (\(key, place) -> cborArray 3 <> putTermKey key <> putPlace place) (indexPatSyns index)
     <> encodeList (\(key, place) -> cborArray 3 <> putTermKey key <> putPlace place) (indexForeignImports index)
-    <> encodeList putRequiredTypeArguments (indexRequiredArguments index)
   where
     putPlace (Place offset size) = cborInt offset <> cborInt size
     putAxiomKey (TcAxiomKey package moduleName name) = putPackageId package <> cborText moduleName <> cborText name
 
 getIndex :: Get.Get Index
 getIndex = do
-  expectArray 10
+  expectArray 9
   Index
     <$!> getList (expectArray 3 >> ((,) <$!> getTermKey <*!> getPlace))
       <*!> getList (expectArray 5 >> ((,,,) <$!> getInt <*!> getText <*!> getTyConFlavor <*!> getPlace))
@@ -229,7 +224,6 @@ getIndex = do
       <*!> getList (expectArray 5 >> ((,) <$!> getAxiomKey <*!> getPlace))
       <*!> getList (expectArray 3 >> ((,) <$!> getTermKey <*!> getPlace))
       <*!> getList (expectArray 3 >> ((,) <$!> getTermKey <*!> getPlace))
-      <*!> getList getRequiredTypeArguments
   where
     getPlace = Place <$!> getInt <*!> getInt
     getAxiomKey = TcAxiomKey <$!> getPackageId <*!> getText <*!> getText
@@ -300,7 +294,6 @@ loadBundle bytes =
                 tcInterfaceTypeFamilyInstanceMap = byKey tcInterfaceTypeFamilyInstanceMap (indexTypeFamilyInstances index),
                 tcInterfacePatSynMap = byKey tcInterfacePatSynMap (indexPatSyns index),
                 tcInterfaceForeignImportMap = byKey tcInterfaceForeignImportMap (indexForeignImports index),
-                tcInterfaceRequiredArgumentMap = Map.fromDistinctAscList (indexRequiredArguments index),
                 -- Only the check of incomplete patterns reads these facts, and
                 -- the playground does not run it.
                 tcInterfaceCompleteSets = Set.empty,
