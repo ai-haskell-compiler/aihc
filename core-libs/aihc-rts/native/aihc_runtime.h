@@ -756,6 +756,11 @@ struct AihcMachine {
   uint64_t gc_reason_counts[AIHC_GC_REASON_COUNT];
   /* The collections that copy gen1 only because gen2 is above its limit. */
   uint64_t gc_gen2_limit_count;
+  /* The soft memory limit in bytes, or zero for none, and the collections
+     that started early because of it. See "Soft memory limit" in
+     docs/gc-design.md. */
+  uint64_t soft_limit_bytes;
+  uint64_t gc_soft_limit_count;
   /* The gen2 bytes that each finished cycle marked, and the gen2 slot
      bytes that the sweep freed, as sums over the program. The end of a
      cycle and the gen2 lock guard them. */

@@ -1100,7 +1100,7 @@ solveNormalizedDictWith kindContext visited givens ct
           evidence <- case info of
             -- A class of the same name from a different module is not the
             -- class of the literals.
-            Just classInfo | isJust (typeLitClassSort wiring (ciTyCon classInfo)) -> solveSubPred [ctPred ct] (ClassPred (ciTyCon classInfo) [ty])
+            Just classInfo | isJust (typeLitClassSort wiring (ciTyCon classInfo)) -> solveSubPred (ctPred ct : visited) (ClassPred (ciTyCon classInfo) [ty])
             _ -> pure Nothing
           case evidence of
             Just singleton -> do
@@ -1133,7 +1133,7 @@ solveNormalizedDictWith kindContext visited givens ct
                     TcFunTy argumentKind _ -> Just argumentKind
                     _ -> Nothing
               kindedArgument <- kindedTypeableArgument formal argument
-              functionEvidence <- solveSubPred [ctPred ct] (ClassPred typeableTyCon [function])
+              functionEvidence <- solveSubPred (ctPred ct : visited) (ClassPred typeableTyCon [function])
               argumentEvidence <- typeableArgumentEvidence typeableTyCon classOrigin kindedArgument
               case (functionEvidence, argumentEvidence) of
                 (Just functionTerm, Just argumentTerm) -> do
@@ -1148,7 +1148,7 @@ solveNormalizedDictWith kindContext visited givens ct
           case sequence argumentEvidence of
             Just evidence -> do
               (constructor, kindArguments) <- typeableConstructor ty
-              kindEvidence <- mapM (solveSubPred [ctPred ct] . ClassPred typeableTyCon . (: [])) kindArguments
+              kindEvidence <- mapM (solveSubPred (ctPred ct : visited) . ClassPred typeableTyCon . (: [])) kindArguments
               case sequence kindEvidence of
                 Just solvedKinds -> do
                   bindEvidence (ctEvVar ct) (EvTypeable classOrigin ty constructor (zip kindArguments solvedKinds) evidence)
@@ -1163,10 +1163,10 @@ solveNormalizedDictWith kindContext visited givens ct
       case collectTypeApplications argument of
         (TcKindedTyCon {}, arguments@(_ : _)) -> do
           (constructor, kindArguments) <- typeableConstructor argument
-          kindEvidence <- mapM (solveSubPred [ctPred ct] . ClassPred typeableTyCon . (: [])) kindArguments
-          argumentEvidence <- mapM (solveSubPred [ctPred ct] . ClassPred typeableTyCon . (: [])) arguments
+          kindEvidence <- mapM (solveSubPred (ctPred ct : visited) . ClassPred typeableTyCon . (: [])) kindArguments
+          argumentEvidence <- mapM (solveSubPred (ctPred ct : visited) . ClassPred typeableTyCon . (: [])) arguments
           pure (EvTypeable classOrigin argument constructor . zip kindArguments <$> sequence kindEvidence <*> sequence argumentEvidence)
-        _ -> solveSubPred [ctPred ct] (ClassPred typeableTyCon [argument])
+        _ -> solveSubPred (ctPred ct : visited) (ClassPred typeableTyCon [argument])
 
     -- An inner pair of a @Coercible@ wanted can follow from a quantified
     -- given, such as the superclass @forall a b. Coercible a b =>

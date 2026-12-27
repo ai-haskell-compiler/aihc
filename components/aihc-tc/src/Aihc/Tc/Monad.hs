@@ -2407,7 +2407,19 @@ lookupRequiredTypeArguments key = do
   pure $
     case binder of
       Just (TcIdBinder scheme _) -> schemeRequiredTypeArguments scheme
+      -- A variable with a type of higher rank, as the @f@ of @\\f -> f t x@
+      -- with @f :: forall a -> a -> a@. Its type keeps its written form,
+      -- thus only the binders at the front take arguments here.
+      Just (TcMonoIdBinder ty) -> frontRequired 0 0 ty
       _ -> []
+  where
+    frontRequired :: Int -> Int -> TcType -> [(Int, Int)]
+    frontRequired slot index ty =
+      case ty of
+        TcForAllTy binder body
+          | tvVisible binder -> (slot, index) : frontRequired (slot + 1) (index + 1) body
+          | otherwise -> frontRequired slot (index + 1) body
+        _ -> []
 
 lookupPatSyn :: Entity -> TcM (Maybe PatSynInfo)
 lookupPatSyn key =

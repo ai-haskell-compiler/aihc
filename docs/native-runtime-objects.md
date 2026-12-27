@@ -34,6 +34,14 @@ metadata, or static objects.
 When a collection cannot bring the heap below the limit, the collector runs a
 full collection, and the program stops if the heap is still above it.
 
+The `-Ms<size>` option sets the soft memory limit of the process.
+The size has the same form as the size of `-M`.
+Near this limit, the collector collects earlier, and it gives free memory back to the host.
+The program does not stop at this limit.
+Without the option, the soft limit is nine tenths of the memory limit of the control group of the process, on Linux.
+`-Ms0` turns the soft limit off.
+See "Soft memory limit" in `gc-design.md`.
+
 The `-A<size>` option sets the size of the nursery, 4 MiB by default.
 The runtime rounds this size up to a power of two and aligns the nursery arena to that size.
 The machine owns the arena, and the capability keeps its allocation cursor.
@@ -520,7 +528,7 @@ runtime statistics of a program. When the program exits normally, the runtime
 writes one JSON object to that file:
 
 ```json
-{"schema": 7, "peak_heap_bytes": 0, "allocated_bytes": 0, "gc_count": 0, "gc_time_ns": 0, "gc_max_pause_ns": 0, "live_bytes": 0, "gc_minor_count": 0, "gc_gen1_count": 0, "gc_full_count": 0, "escape_count": 0, "push_count": 0, "gc_nursery_count": 0, "gc_barrier_count": 0, "gc_large_count": 0, "gc_escape_count": 0, "gc_push_count": 0, "gc_heap_limit_count": 0, "gc_request_count": 0, "gc_gen2_limit_count": 0, "gc_copied_gen1_bytes": 0, "gc_copied_gen2_bytes": 0, "gc_minor_time_ns": 0, "gc_gen1_time_ns": 0, "gc_full_time_ns": 0, "gc_mark_time_ns": 0, "gc_sweep_time_ns": 0, "gc_marked_bytes": 0, "gc_swept_free_bytes": 0, "stm_commit_count": 0, "stm_wait_count": 0, "stm_wake_count": 0, "max_live_bytes": 0, "resident_max_bytes": 0, "mapped_bytes": 0, "mapped_max_bytes": 0, "free_max_bytes": 0, "nursery_max_bytes": 0, "gen1_max_bytes": 0, "gen2_max_bytes": 0, "large_max_bytes": 0, "pinned_max_bytes": 0, "stack_max_bytes": 0, "compact_max_bytes": 0, "pinned_c_bytes": 0, "pinned_c_max_bytes": 0, "gen2_peak_segment_bytes": 0, "gen2_peak_slot_bytes": 0, "collector": {}}
+{"schema": 8, "peak_heap_bytes": 0, "allocated_bytes": 0, "gc_count": 0, "gc_time_ns": 0, "gc_max_pause_ns": 0, "live_bytes": 0, "gc_minor_count": 0, "gc_gen1_count": 0, "gc_full_count": 0, "escape_count": 0, "push_count": 0, "gc_nursery_count": 0, "gc_barrier_count": 0, "gc_large_count": 0, "gc_escape_count": 0, "gc_push_count": 0, "gc_heap_limit_count": 0, "gc_request_count": 0, "gc_gen2_limit_count": 0, "gc_soft_limit_count": 0, "gc_copied_gen1_bytes": 0, "gc_copied_gen2_bytes": 0, "gc_minor_time_ns": 0, "gc_gen1_time_ns": 0, "gc_full_time_ns": 0, "gc_mark_time_ns": 0, "gc_sweep_time_ns": 0, "gc_marked_bytes": 0, "gc_swept_free_bytes": 0, "stm_commit_count": 0, "stm_wait_count": 0, "stm_wake_count": 0, "max_live_bytes": 0, "resident_max_bytes": 0, "mapped_bytes": 0, "mapped_max_bytes": 0, "free_max_bytes": 0, "nursery_max_bytes": 0, "gen1_max_bytes": 0, "gen2_max_bytes": 0, "large_max_bytes": 0, "pinned_max_bytes": 0, "stack_max_bytes": 0, "compact_max_bytes": 0, "pinned_c_bytes": 0, "pinned_c_max_bytes": 0, "gen2_peak_segment_bytes": 0, "gen2_peak_slot_bytes": 0, "collector": {}}
 ```
 
 A normal exit is a return from `main` or an `exitWith` call. A runtime failure
@@ -573,6 +581,9 @@ writes no file. An empty value counts as an unset variable.
   the program or of the runtime start.
 - `gc_gen2_limit_count` counts the collections that copied gen1 only
   because gen2 was above its limit.
+- `gc_soft_limit_count` counts the gen1 copies and the gen2 cycles that
+  started early because the process was at its soft memory limit. See "Soft
+  memory limit" in `gc-design.md`.
 - `gc_copied_gen1_bytes` and `gc_copied_gen2_bytes` count the bytes that
   the collector copied into gen1 and into gen2. The gen2 count also holds
   the copies of a promotion. A pinned block that moves into gen2 in place
@@ -656,6 +667,10 @@ They stay zero with one capability.
 - `promotion_blocked_count` counts the promotions that needed an escape collection.
 - `escape_collection_bytes` is a histogram of the bytes that each escape collection moved into gen2 for its escape values.
 - `push_collection_bytes` is the same histogram for the threads that a push moves.
+- `push_copy_bytes` is a histogram of the bytes that each promotion of a pushed thread by a copy moved into gen2.
+  Such a thread needs no collection.
+- `push_copy_blocked_count` counts the pushed threads whose promotion by a copy stopped.
+  A collection then moved their young graphs.
 
 These members count the cold path of the write barrier.
 The object of the store is not in a nursery.

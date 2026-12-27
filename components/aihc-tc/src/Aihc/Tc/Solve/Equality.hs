@@ -19,12 +19,12 @@ import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..))
 import Aihc.Tc.Evidence
 import Aihc.Tc.Kind (kindedTyConAt, predicateKindsMentionMeta, tcTypeKind, unifyKindsAt, zonkKind)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve.Congruence (allGivenEqualities, applyGivenSubst, proveFromEqualities)
+import Aihc.Tc.Solve.Congruence (allGivenEqualities, applyGivenSubst, applyGivenSubstKeeping, cycleBreakers, proveFromEqualities)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, predicateArgumentPairs)
 import Aihc.Tc.Solve.Family (isFamilyHeadedApplication, isTypeFamilyApplication, isTypeFamilyTyCon, occursOutsideFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies, unsaturateFamilyApplication, waitsForReduction)
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkPred, zonkType)
-import Control.Monad (replicateM, unless, when, zipWithM, zipWithM_, (<=<))
+import Control.Monad (replicateM, unless, when, zipWithM, zipWithM_)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
 
@@ -450,9 +450,14 @@ keepKindArguments sources = go
 -- families. The rewrites repeat while the type changes. See
 -- 'solveRewrittenByGivens' for the reasons.
 rewriteByGivens :: [(TcType, TcType)] -> TcType -> TcM TcType
-rewriteByGivens substitution =
-  rewriteRounds (length repeatable) repeatable <=< reduceTypeFamilies . applyGivenSubst folding
+rewriteByGivens substitution ty = do
+  -- The solver also rewrites each part of a wanted. Thus the first round must
+  -- not rewrite the result of an earlier rewrite again.
+  kept <- concat <$> mapM (uncurry cycleBreakers) cyclic
+  reduced <- reduceTypeFamilies (applyGivenSubstKeeping kept folding ty)
+  rewriteRounds (length repeatable) repeatable reduced
   where
+    cyclic = filter (uncurry containsType) folding
     folding = filter (`notElem` unfoldingRewrites substitution) substitution
     repeatable = filter (\(source, result) -> not (containsType source result)) substitution
 

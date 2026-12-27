@@ -18,7 +18,8 @@
 # the compiler from the tracked files, which takes longer.
 #
 # OPTIONS go to `aihc-bench score` of the benchmarks submodule, for example
-# --bench ID, --markdown, or --json.
+# --quick, --bench ID, --markdown, or --json. --quick measures 4 benchmarks
+# with low noise. Use it while you look for a good change.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -59,9 +60,12 @@ fi
 echo "opt-score: the reference is $(git -C "$root" log -1 --format='%h %s' "$reference")" >&2
 echo "opt-score: $(git -C "$root" rev-list --count "$reference..HEAD") commits are between the reference and HEAD" >&2
 
-# Keep the commit of a submodule that has the score command. A developer can
-# have a newer one. Get the commit of this checkout in all other cases.
-if [ ! -f "$root/benchmarks/aihc_bench/score.py" ]; then
+# Keep the commit of a submodule that contains the commit of this checkout. A
+# developer can have a newer one. Get the commit of this checkout in all other
+# cases, because an older score command measures in a different way.
+pinned=$(git -C "$root" ls-files --stage benchmarks | cut -d ' ' -f 2)
+if [ ! -f "$root/benchmarks/aihc_bench/score.py" ] ||
+  ! git -C "$root/benchmarks" merge-base --is-ancestor "$pinned" HEAD 2>/dev/null; then
   git -C "$root" submodule update --init benchmarks
 fi
 

@@ -104,7 +104,13 @@ Each thread record names its capability, and a woken thread goes back to that ca
 Another capability puts a pushed or woken thread into the inbox of the capability, which has its own lock.
 The worker moves its inbox into its run queue at each schedule.
 At a schedule, a capability with two or more runnable threads keeps one and pushes each other thread to an idle capability, one thread to each, as GHC does.
-Before the push, a collection moves the young graphs of the pushed threads into gen2: the roots of each thread record and its stack. The other survivors of the local heap stay local.
+Before the push, the young graph of each pushed thread goes into gen2: the roots of its thread record and the frames of the young chunks of its stack.
+A promotion by a copy moves a graph of at most 1 MiB, as a store into a global object does.
+The copy stops at an object that only a collection promotes: a mutable object, a claimed thunk, or the young thunk of an update frame.
+When the capability runs a thread, the copy also stops at each thunk, because that thread can have entered it.
+For each thread whose copy stopped, a collection moves the young graphs. The other survivors of the local heap stay local.
+That collection copies the nursery alone when the threads reach no object of gen1 and no frame of a chunk that survived a collection.
+A check of the young graphs finds this. It stops at the first such object, so the nursery is the limit of its work.
 A pushed thread gets the new capability in each chunk of its stack.
 A capability without runnable threads waits in its idle wait.
 The wait polls the pending IO requests and a wake-up pipe.

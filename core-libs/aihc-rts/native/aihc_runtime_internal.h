@@ -838,6 +838,12 @@ void aihc_host_discard_regions(void *base, size_t count);
    of the process, in bytes. A host that cannot tell gives zero. */
 uint64_t aihc_host_resident_bytes(void);
 uint64_t aihc_host_resident_max_bytes(void);
+/* The resident bytes that the host cannot drop: the resident bytes without
+   the pages of files. Zero when the host does not give the figure. */
+uint64_t aihc_host_private_bytes(void);
+/* The most memory that the host lets the process use, or zero when the
+   host sets no such limit or does not give it. */
+uint64_t aihc_host_memory_limit_bytes(void);
 
 /* Add an object to the remembered set. */
 void aihc_remember(AihcCapability *capability, AihcValue *object);
@@ -1042,6 +1048,9 @@ void aihc_escape_collect(AihcCapability *capability, uint64_t root_count,
    survivors local. */
 void aihc_promote_threads(AihcCapability *capability, AihcThread **threads,
                           uint64_t count);
+/* Promote the young graph of a suspended thread by a copy. The result is
+   zero when the graph needs a collection. */
+int aihc_promote_thread_copy(AihcCapability *capability, AihcThread *thread);
 void aihc_promote_all(AihcCapability *capability, AihcGcReason reason,
                       uint64_t root_count, AihcSlot *roots, const AihcSrt *srt);
 /* Give the chunks of a stack back. No frame of the stack can be live. */
@@ -1127,6 +1136,9 @@ uint64_t aihc_stable_name_take_hash(AihcCapability *capability);
    the arguments the host passed. */
 uint64_t aihc_rts_heap_max_bytes(void);
 uint64_t aihc_rts_heap_limit_enabled(void);
+/* The -Ms option. Without the option, the host gives the soft limit. */
+uint64_t aihc_rts_soft_limit_bytes(void);
+uint64_t aihc_rts_soft_limit_set(void);
 /* The -A, -B, and -F options, or zero for the default. */
 uint64_t aihc_rts_nursery_bytes(void);
 uint64_t aihc_rts_nursery_block_bytes(void);
@@ -1137,6 +1149,9 @@ uint64_t aihc_rts_gen2_factor(void);
 uint64_t aihc_rts_barrier_budget_bytes(void);
 uint64_t aihc_rts_capabilities(void);
 uint64_t aihc_rts_mark_factor(void);
+/* The soft memory limit of the process: the -Ms option, or a part of the
+   memory limit of the host, or zero for none. */
+uint64_t aihc_gc_soft_limit(void);
 /* Apply the parsed collector options to a capability whose nursery is empty. */
 void aihc_gc_apply_options(AihcCapability *capability);
 /* Cap the nursery at the -M limit once the limit applies, so a reservation
@@ -1456,6 +1471,11 @@ typedef struct AihcGcProfile {
      and for the threads of a push, before it visited its other roots. */
   AihcHistogram escape_collection_bytes;
   AihcHistogram push_collection_bytes;
+  /* The bytes that each promotion of a pushed thread by a copy moved into
+     gen2, and the pushed threads that needed a collection after such a
+     promotion stopped. */
+  AihcHistogram push_copy_bytes;
+  uint64_t push_copy_blocked_count;
   /* The copied bytes whose original was in a nursery, or in gen1. */
   uint64_t nursery_survivor_bytes;
   uint64_t gen1_survivor_bytes;

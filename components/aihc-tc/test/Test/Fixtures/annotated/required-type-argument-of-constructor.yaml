@@ -1,0 +1,47 @@
+extensions:
+  - DataKinds
+  - GADTs
+  - RankNTypes
+  - RequiredTypeArguments
+  - ScopedTypeVariables
+modules:
+  - |
+    {-# LANGUAGE DataKinds, GADTs, RankNTypes, RequiredTypeArguments, ScopedTypeVariables #-}
+    module Test where
+    data U = MkU
+    data W a where
+      MkW :: forall a -> U -> W a
+    g :: W U
+    g = MkW U MkU
+    h :: W a -> U
+    h (MkW _ u) = u
+    k :: W a -> [a] -> [a]
+    k (MkW t _) xs = (xs :: [t])
+annotated:
+  - |-
+    {-# LANGUAGE DataKinds, GADTs, RankNTypes, RequiredTypeArguments, ScopedTypeVariables #-}
+    module Test where
+    data U = MkU
+         │   └─ type: U
+         └─ type: Type
+    data W a where
+         └─ type: Type → Type
+      MkW :: forall a -> U -> W a
+      └─ type: ∀ a. U → W a
+    g :: W U
+    g = MkW U MkU
+    │   └─ type: U → W U; type-args: U
+    └─ type: W U
+    h :: W a -> U
+    h (MkW _ u) = u
+    │  │     └─ type: U
+    │  └─ type: W a
+    └─ type: ∀ a. W a → U
+    k :: W a -> [a] -> [a]
+    k (MkW t _) xs = (xs :: [t])
+    │  │     │  └─ type: [a]
+    │  │     └─ type: U
+    │  └─ type: W a
+    └─ type: ∀ a. W a → [a] → [a]
+status: pass
+reason: a data constructor takes a required type argument in an expression and in a pattern
