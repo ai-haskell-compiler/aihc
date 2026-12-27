@@ -1,0 +1,36 @@
+extensions:
+  - DataKinds
+  - GADTs
+  - RankNTypes
+  - RequiredTypeArguments
+modules:
+  - |
+    {-# LANGUAGE DataKinds, GADTs, RankNTypes, RequiredTypeArguments #-}
+    module Test where
+    data U = MkU
+    data V = MkV
+    pick :: U -> forall a -> a -> a
+    pick _ _ x = x
+    g :: V
+    g = pick MkU V MkV
+annotated:
+  - |-
+    {-# LANGUAGE DataKinds, GADTs, RankNTypes, RequiredTypeArguments #-}
+    module Test where
+    data U = MkU
+         │   └─ type: U
+         └─ type: Type
+    data V = MkV
+         │   └─ type: V
+         └─ type: Type
+    pick :: U -> forall a -> a -> a
+    pick _ _ x = x
+    │    │   └─ type: a
+    │    └─ type: U
+    └─ type: ∀ a. U → a → a
+    g :: V
+    g = pick MkU V MkV
+    │   └─ type: U → V → V; type-args: V
+    └─ type: V
+status: pass
+reason: a required type argument can come after a value argument
