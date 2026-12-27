@@ -295,6 +295,8 @@ struct AihcGcContext {
   /* The bytes this collection copied. The mark slice at its end may do as
      much work. */
   uint64_t copied_bytes;
+  /* The part of copied_bytes whose original was in gen1. */
+  uint64_t gen1_copied_bytes;
   /* Set while the thunk field of an update frame is scanned. An evaluated
      thunk is then kept, not followed to its value, because a second update
      of the thunk must not write into the value. See "Indirections and
@@ -501,6 +503,74 @@ typedef struct AihcGcWork {
 } AihcGcWork;
 
 static AihcGcWork aihc_gc_works[AIHC_CAPABILITY_MAX];
+
+/* The collector profile of each capability. */
+static AihcGcProfile aihc_gc_profiles[AIHC_CAPABILITY_MAX];
+
+static void aihc_histogram_sum(AihcHistogram *sum, const AihcHistogram *part) {
+  for (unsigned index = 0; index < AIHC_HISTOGRAM_BUCKETS; ++index) {
+    sum->counts[index] += part->counts[index];
+  }
+  sum->sum += part->sum;
+  if (part->maximum > sum->maximum) {
+    sum->maximum = part->maximum;
+  }
+}
+
+void aihc_gc_profile_sum(const AihcMachine *machine, AihcGcProfile *sum) {
+  *sum = (AihcGcProfile){0};
+  for (uint64_t index = 0; index < machine->capability_count; ++index) {
+    const AihcGcProfile *part =
+        &aihc_gc_profiles[machine->capabilities[index]->index];
+    for (unsigned kind = 0; kind < 3; ++kind) {
+      aihc_histogram_sum(&sum->collection_ns[kind], &part->collection_ns[kind]);
+    }
+    aihc_histogram_sum(&sum->mutator_pause_ns, &part->mutator_pause_ns);
+    aihc_histogram_sum(&sum->survivor_bytes, &part->survivor_bytes);
+    aihc_histogram_sum(&sum->promotion_bytes, &part->promotion_bytes);
+    aihc_histogram_sum(&sum->escape_collection_bytes,
+                       &part->escape_collection_bytes);
+    aihc_histogram_sum(&sum->push_collection_bytes,
+                       &part->push_collection_bytes);
+    sum->nursery_survivor_bytes += part->nursery_survivor_bytes;
+    sum->gen1_survivor_bytes += part->gen1_survivor_bytes;
+    sum->gen1_collected_bytes += part->gen1_collected_bytes;
+    sum->promotion_nursery_bytes += part->promotion_nursery_bytes;
+    sum->promotion_gen1_bytes += part->promotion_gen1_bytes;
+    sum->promotion_blocked_count += part->promotion_blocked_count;
+    sum->update_gen1_count += part->update_gen1_count;
+    sum->update_old_count += part->update_old_count;
+    sum->store_gen1_count += part->store_gen1_count;
+    sum->store_old_count += part->store_old_count;
+    for (unsigned cause = 0; cause < AIHC_FULL_CAUSE_COUNT; ++cause) {
+      sum->full_cause_counts[cause] += part->full_cause_counts[cause];
+    }
+    sum->cycle_count += part->cycle_count;
+    sum->cycle_start_bytes += part->cycle_start_bytes;
+    sum->cycle_promoted_bytes += part->cycle_promoted_bytes;
+    sum->cycle_kept_bytes += part->cycle_kept_bytes;
+    sum->exact_count += part->exact_count;
+    sum->exact_before_bytes += part->exact_before_bytes;
+    sum->exact_live_bytes += part->exact_live_bytes;
+  }
+}
+
+/* The bytes that the capabilities had copied into gen2 when the active
+   cycle started, and whether the last cycle that ended was not a
+   collection of every generation. A stop or the single capability guards
+   them, as it guards the start and the end of a cycle. */
+static uint64_t aihc_cycle_copied_start;
+static int aihc_cycle_before_full;
+
+/* The bytes that every capability copied into gen2. The caller stopped the
+   other capabilities, or the machine has one capability. */
+static uint64_t aihc_gen2_copied_bytes(const AihcMachine *machine) {
+  uint64_t bytes = 0;
+  for (uint64_t index = 0; index < machine->capability_count; ++index) {
+    bytes += machine->capabilities[index]->gc_copied_bytes[2];
+  }
+  return bytes;
+}
 /* The promote_all argument of a collection that moves only the young
    graph of the escape value of its capability into gen2. See
    aihc_escape_collect. */
@@ -1398,6 +1468,7 @@ static void aihc_gen2_begin_marking(AihcCapability *capability) {
   capability->machine->gen2_cycle_active = 1;
   capability->machine->gen2_marked_bytes = 0;
   capability->machine->gen2_cycle_start_bytes = aihc_gen2_bytes(capability);
+  aihc_cycle_copied_start = aihc_gen2_copied_bytes(capability->machine);
   capability->machine->mark_debt = 0;
   aihc_mark_stack.count = 0;
   /* The shades of a cycle that is given up belong to its snapshot. */
@@ -2298,6 +2369,11 @@ static void aihc_write_barrier_update_unlocked(AihcCapability *capability,
   if (object == NULL || aihc_in_any_nursery(capability->machine, object)) {
     return;
   }
+  if (aihc_region_kind(object) == AIHC_REGION_GEN1) {
+    ++aihc_gc_profiles[capability->index].update_gen1_count;
+  } else {
+    ++aihc_gc_profiles[capability->index].update_old_count;
+  }
   if (capability->machine->gen2_cycle_active) {
     aihc_shade_fields(capability, object);
   }
@@ -2360,11 +2436,23 @@ void aihc_write_barrier_update_local(AihcCapability *capability,
   aihc_barrier_finish(capability);
 }
 
+/* Count the cold path of the barrier of a pointer store that is not the
+   update of a thunk. */
+static void aihc_count_store(const AihcCapability *capability,
+                             const AihcValue *object) {
+  if (aihc_region_kind(object) == AIHC_REGION_GEN1) {
+    ++aihc_gc_profiles[capability->index].store_gen1_count;
+  } else {
+    ++aihc_gc_profiles[capability->index].store_old_count;
+  }
+}
+
 static void aihc_write_barrier_unlocked(AihcCapability *capability,
                                         AihcValue *object) {
   if (object == NULL || aihc_in_any_nursery(capability->machine, object)) {
     return;
   }
+  aihc_count_store(capability, object);
   if (capability->machine->gen2_cycle_active) {
     aihc_shade_fields(capability, object);
   }
@@ -2424,6 +2512,7 @@ static void aihc_write_barrier_at_unlocked(AihcCapability *capability,
   if (object == NULL || aihc_in_any_nursery(capability->machine, object)) {
     return;
   }
+  aihc_count_store(capability, object);
   if (capability->machine->gen2_cycle_active) {
     aihc_shade_elements(capability, object, index, index + 1);
   }
@@ -2450,6 +2539,7 @@ static void aihc_write_barrier_range_unlocked(AihcCapability *capability,
       aihc_in_any_nursery(capability->machine, object)) {
     return;
   }
+  aihc_count_store(capability, object);
   if (capability->machine->gen2_cycle_active) {
     aihc_shade_elements(capability, object, offset, offset + count);
   }
@@ -2894,9 +2984,11 @@ static __attribute__((noinline)) AihcSlot aihc_evacuate_slow(
     }
     /* A survivor of gen1 goes to gen2, which has no owner, or back to the
        gen1 of the collecting capability in a local collection. */
+    uint64_t copied_before = context->copied_bytes;
     AihcValue *copy = aihc_copy_young(
         context, value, generation, owner != NULL ? owner : capability, where);
     if (source == 1) {
+      context->gen1_copied_bytes += context->copied_bytes - copied_before;
       aihc_record_old(context, copy, *where);
     }
     return aihc_tag_pointer(copy, tag);
@@ -2978,8 +3070,10 @@ static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_at(
           if (generation > 2) {
             generation = 2;
           }
+          uint64_t copied_before = context->copied_bytes;
           AihcValue *copy = aihc_copy_young(context, value, generation,
                                             context->capability, where);
+          context->gen1_copied_bytes += context->copied_bytes - copied_before;
           aihc_record_old(context, copy, *where);
           return aihc_tag_pointer(copy, tag);
         }
@@ -5719,10 +5813,25 @@ static void aihc_cycle_finish(AihcCapability *capability) {
   aihc_gen2_end_reuse(capability->machine);
   capability->machine->gen2_cycle_active = 0;
   capability->machine->gen2.bytes = capability->machine->gen2_marked_bytes;
+  uint64_t kept_before = capability->machine->gen2_kept_bytes;
   capability->machine->gen2_kept_bytes = aihc_gen2_bytes(capability);
+  AihcGcProfile *profile = &aihc_gc_profiles[capability->index];
   if (capability->machine->gen2_cycle_full) {
     capability->machine->gen2_exact_bytes =
         capability->machine->gen2_kept_bytes;
+    if (aihc_cycle_before_full) {
+      ++profile->exact_count;
+      profile->exact_before_bytes += kept_before;
+      profile->exact_live_bytes += capability->machine->gen2_kept_bytes;
+    }
+    aihc_cycle_before_full = 0;
+  } else {
+    ++profile->cycle_count;
+    profile->cycle_start_bytes += capability->machine->gen2_cycle_start_bytes;
+    profile->cycle_promoted_bytes +=
+        aihc_gen2_copied_bytes(capability->machine) - aihc_cycle_copied_start;
+    profile->cycle_kept_bytes += capability->machine->gen2_kept_bytes;
+    aihc_cycle_before_full = 1;
   }
   capability->machine->gc_marked_bytes +=
       capability->machine->gen2_marked_bytes;
@@ -5920,6 +6029,7 @@ static unsigned aihc_choose_generation(const AihcCapability *capability,
      one pause. */
   unsigned generation =
       capability->gen1_age >= capability->machine->gen1_collections ? 1 : 0;
+  AihcFullCause cause = AIHC_FULL_CAUSE_OTHER;
   if (capability->machine->capability_count > 1) {
     uint64_t limit = capability->gen1_limit_bytes;
     if (limit < capability->nursery_bytes) {
@@ -5943,6 +6053,9 @@ static unsigned aihc_choose_generation(const AihcCapability *capability,
                          __ATOMIC_RELAXED);
     }
     generation = aihc_gen2_inflated(capability->machine) ? 2 : 1;
+    if (generation == 2) {
+      cause = AIHC_FULL_CAUSE_INFLATED;
+    }
   }
   if (capability->machine->gen2_cycle_active) {
     /* A cycle that has not finished when gen2 has doubled since its
@@ -5956,12 +6069,14 @@ static unsigned aihc_choose_generation(const AihcCapability *capability,
     uint64_t doubled = start > UINT64_MAX / 2 ? UINT64_MAX : 2 * start;
     if (aihc_gen2_bytes(capability) >= doubled) {
       generation = 2;
+      cause = AIHC_FULL_CAUSE_DEGRADED;
     }
   }
   if (capability->machine->heap_limit_enabled &&
       aihc_old_bytes(capability) + required_bytes >
           capability->machine->heap_max_bytes) {
     generation = 2;
+    cause = AIHC_FULL_CAUSE_LIMIT;
   }
   /* A heap profile takes its census in a full collection. When the census
      interval ended, the next collection is a full collection. */
@@ -5969,6 +6084,8 @@ static unsigned aihc_choose_generation(const AihcCapability *capability,
       aihc_heap_profile_due()) {
     generation = 2;
   }
+  /* The next collection of the capability reads the cause. */
+  aihc_gc_profiles[capability->index].full_cause = cause;
   return generation;
 }
 
@@ -6031,6 +6148,7 @@ static void aihc_collect(AihcCapability *capability, AihcGcReason reason,
                          unsigned collected, int start_cycle, int promote_all,
                          int local, uint64_t root_count, AihcSlot *roots,
                          const AihcSrt *srt) {
+  uint64_t started_ns = aihc_host_monotonic_ns();
   ++capability->profile_collecting;
   AihcGcWork *work = &aihc_gc_works[capability->index];
   uint64_t maximum = capability->machine->gen1_maximum_bytes;
@@ -6051,6 +6169,8 @@ static void aihc_collect(AihcCapability *capability, AihcGcReason reason,
     work->old_objects = (AihcValueWorklist){0};
   }
   --capability->profile_collecting;
+  aihc_histogram_add(&aihc_gc_profiles[capability->index].mutator_pause_ns,
+                     aihc_host_monotonic_ns() - started_ns);
 }
 
 static void aihc_collect_marked(AihcCapability *capability, AihcGcReason reason,
@@ -6338,6 +6458,7 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
     AihcGeneration *gen1 = &machine->capabilities[index]->gen1;
     if (collected >= 1 &&
         (only == NULL || machine->capabilities[index] == only)) {
+      aihc_gc_profiles[capability->index].gen1_collected_bytes += gen1->bytes;
       aihc_blocks_set_kind(gen1->first, AIHC_REGION_FROM1);
       from1[index] = gen1->first;
       gen1->first = NULL;
@@ -6416,6 +6537,16 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
     }
     aihc_trace(&context);
     aihc_weak_promote_keys(&context);
+    /* The graph went into gen2, so the copied bytes are its size. */
+    if (escape_value_count != 0) {
+      aihc_histogram_add(
+          &aihc_gc_profiles[capability->index].escape_collection_bytes,
+          context.copied_bytes);
+    } else if (promote_thread_count != 0) {
+      aihc_histogram_add(
+          &aihc_gc_profiles[capability->index].push_collection_bytes,
+          context.copied_bytes);
+    }
     context.young_target = young_target;
     context.gen1_target = gen1_target;
   }
@@ -6555,6 +6686,17 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
   if (pause_ns > capability->machine->gc_max_pause_ns) {
     capability->machine->gc_max_pause_ns = pause_ns;
   }
+  AihcGcProfile *profile = &aihc_gc_profiles[capability->index];
+  aihc_histogram_add(&profile->collection_ns[collected < 2 ? collected : 2],
+                     pause_ns);
+  aihc_histogram_add(&profile->survivor_bytes, context.copied_bytes);
+  profile->gen1_survivor_bytes += context.gen1_copied_bytes;
+  profile->nursery_survivor_bytes +=
+      context.copied_bytes - context.gen1_copied_bytes;
+  if (collected == 2) {
+    ++profile->full_cause_counts[profile->full_cause];
+  }
+  profile->full_cause = AIHC_FULL_CAUSE_OTHER;
   /* A full collection ran a whole gen2 cycle, so the heap holds only live
      objects. The census is not in the collection time. */
   if (collected == 2 && !capability->machine->gen2_cycle_active &&
@@ -6580,6 +6722,7 @@ static void aihc_collect_for(AihcCapability *capability, AihcGcReason reason,
       aihc_old_bytes(capability) + required_bytes >
           capability->machine->heap_max_bytes) {
     if (collected < 2) {
+      aihc_gc_profiles[capability->index].full_cause = AIHC_FULL_CAUSE_LIMIT;
       aihc_collect(capability, AIHC_GC_REASON_HEAP_LIMIT, 2, 0, 0, 0,
                    root_count, roots, srt);
     }
@@ -7188,6 +7331,10 @@ typedef struct {
      the copies took. */
   AihcCapability *capability;
   uint64_t gen2_slot_bytes;
+  /* The bytes of the copies, and the part whose original was in the
+     nursery of the capability. */
+  uint64_t copied_bytes;
+  uint64_t nursery_bytes;
   AihcValueWorklist *originals;
   AihcValueWorklist *pending;
   /* Whether the pause walk ran, so an unclaimed thunk is not under
@@ -7268,6 +7415,10 @@ static AihcValue *aihc_promote_object(AihcPromoteCopy *state,
     memcpy(copy, original, bytes);
   }
   state->capability->gc_copied_bytes[2] += bytes;
+  state->copied_bytes += bytes;
+  if (aihc_in_nursery(state->capability, original)) {
+    state->nursery_bytes += bytes;
+  }
   original->header = (AihcSlot)(uintptr_t)copy | AIHC_HEADER_FORWARD |
                      AIHC_HEADER_FORWARD_GEN2;
   aihc_value_worklist_push(state->originals, original);
@@ -7415,10 +7566,15 @@ static AihcSlot aihc_promote_copy(AihcCapability *capability, AihcSlot slot,
   }
   aihc_promote_restore(&state);
   aihc_gen2_account(machine, state.gen2_slot_bytes);
+  AihcGcProfile *profile = &aihc_gc_profiles[capability->index];
   if (state.blocked) {
+    ++profile->promotion_blocked_count;
     aihc_escape_request(capability, &slot, 1, copy_thunks);
     return 0;
   }
+  aihc_histogram_add(&profile->promotion_bytes, state.copied_bytes);
+  profile->promotion_nursery_bytes += state.nursery_bytes;
+  profile->promotion_gen1_bytes += state.copied_bytes - state.nursery_bytes;
   /* The verifier of the next collection checks the copies. The nursery is
      not empty here, so the verifier cannot run now. */
   return aihc_tag_pointer(copy, aihc_tag_of(slot));
