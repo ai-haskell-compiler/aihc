@@ -77,7 +77,7 @@ bench-o2 *COMPILER:
 # LEVEL is O0, O1, O2, Os, or all. Use `all` only as the last check of the work.
 # The default REFERENCE is the merge base of HEAD and origin/main.
 # docs/optimization-levels.md gives the score and the rule.
-# Usage: just opt-score LEVEL [REFERENCE] [--nix-build] [--bench ID] [--markdown]
+# Usage: just opt-score LEVEL [REFERENCE] [--nix-build] [--quick] [--bench ID] [--markdown]
 [positional-arguments]
 opt-score *ARGS:
   scripts/opt-score.sh "$@"
