@@ -588,6 +588,7 @@ instance Walkable Type where
     TStar text -> pure (TStar text)
     TQuasiQuote quoter body -> pure (TQuasiQuote quoter body)
     TForall telescope inner -> TForall <$> walk w telescope <*> walk w inner
+    TExists binders inner -> TExists <$> walk w binders <*> walk w inner
     TApp function argument -> TApp <$> walk w function <*> walk w argument
     TTypeApp function argument -> TTypeApp <$> walk w function <*> walk w argument
     TInfix lhs name promotion rhs ->

@@ -877,6 +877,12 @@ convertNonSynonymTypeWithKinds tvEnv ty = do
             ForallTelescope ForallVisible _ -> True
             ForallTelescope ForallInvisible _ -> False
       pure (foldr (TcForAllTy . setTyVarVisible visible . paramTyVar) innerTy params, innerKind)
+    -- The parser gives this form with @DependentTypes@. The type checker
+    -- does not have existential types yet.
+    TExists {} -> do
+      emitError Nothing (OtherError "the type checker does not support an exists type")
+      meta <- freshMetaTv
+      pure (meta, typeKind kinds)
     _ -> do
       emitError Nothing (OtherError ("unsupported surface type in kind checker: " <> take 80 (show ty)))
       meta <- freshMetaTv

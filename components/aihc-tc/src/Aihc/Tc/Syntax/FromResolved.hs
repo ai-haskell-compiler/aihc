@@ -471,6 +471,7 @@ instance FromResolved R.Type where
       R.TStar x1 -> TStar (fromResolved x1)
       R.TQuasiQuote x1 x2 -> TQuasiQuote (fromResolved x1) (fromResolved x2)
       R.TForall x1 x2 -> TForall (fromResolved x1) (fromResolved x2)
+      R.TExists x1 x2 -> TExists (fromResolved x1) (fromResolved x2)
       R.TApp x1 x2 -> TApp (fromResolved x1) (fromResolved x2)
       R.TTypeApp x1 x2 -> TTypeApp (fromResolved x1) (fromResolved x2)
       R.TInfix x1 x2 x3 x4 -> TInfix (fromResolved x1) (fromResolved x2) (fromResolved x3) (fromResolved x4)

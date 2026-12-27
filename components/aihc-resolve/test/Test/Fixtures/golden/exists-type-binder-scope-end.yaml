@@ -1,0 +1,14 @@
+extensions: [DependentTypes]
+modules:
+- |
+  module Main where
+  type U = [exists a. a] -> a
+annotated:
+- |-
+  module Main where
+  type U = [exists a. a] -> a
+       │   │          └─ t 0
+       │   └─ t Builtin []
+       └─ t Main
+status: pass
+reason: The variable of an exists type is not in scope after the body of the type.
