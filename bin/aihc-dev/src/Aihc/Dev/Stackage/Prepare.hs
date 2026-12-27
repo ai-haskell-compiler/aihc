@@ -68,7 +68,7 @@ import Aihc.PackagePlan
     unsupportedPackages,
   )
 import Aihc.PackagePlan.Diagnostic (isCppWarning, renderHumanDiagnostic)
-import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, parseInterfaceFile)
+import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, parseInterfaceFile, parseInterfaceSourceWithErrors)
 import Aihc.Parser.Token qualified as Token
 import Aihc.Parser.Syntax (Extension (..), sourceSpanEndOffset, sourceSpanStartOffset)
 import Aihc.Parser.Syntax qualified as Syntax
@@ -83,13 +83,13 @@ import Control.DeepSeq (force)
 import Control.Exception (SomeAsyncException, SomeException, bracket_, displayException, evaluate, finally, fromException, mask, onException, throwIO, try)
 import Control.Monad (filterM, forM, forM_, unless, void, when)
 import Data.ByteString qualified as BS
-import Data.Char (isAlpha, isUpper)
+import Data.Char (isAlpha, isAlphaNum, isUpper)
 import Data.Either (lefts, rights)
 import Data.List (nub, partition, sortOn)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
 import Data.Ord (Down (..))
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -244,7 +244,7 @@ prepareCorpus options paths snapshot = do
             flat <- hasFlatText options paths (identityOf name) (patchesOf source)
             if flat then hiddenNamesOf (stateFlat paths </> T.unpack (identityOf name)) else pure Set.empty
           _ -> pure Set.empty
-      write (used, owned) package = do
+      write fresh (used, owned) package = do
         let name = plannedPackageName package
             -- The packages of the hidden names of this package. The code of
             -- a splice comes from the packages below, thus these packages
@@ -276,18 +276,19 @@ prepareCorpus options paths snapshot = do
           (Right source, Right exposure) -> do
             includes <- filterM doesDirectoryExist (nub (concat [sourceIncludeDirs below | dependency <- dependencies <> Set.toList (closure Set.\\ Set.fromList dependencies), Just (Right below) <- [Map.lookup dependency sources]]))
             let versions = dependencyVersionsFromManifests [(T.pack (unPackageName dependency), versionOf dependency) | dependency <- dependencies]
-                stamp = T.pack (show (corpusFormat, plannedPackageFlags package, plannedPackageSubLibraries package, map identityOf dependencies, sourceRoot source) <> concat [show (Map.toList hiddenBelow) | not (Map.null hiddenBelow)])
+                stamp = T.pack (show (corpusFormat, plannedPackageFlags package, plannedPackageSubLibraries package, map identityOf dependencies, sourceRoot source))
                 complete = blank {corpusExposed = nub (exposureModules exposure <> Map.keys hiddenHere), corpusReexports = exposureReexports exposure, corpusAliases = exposureAliases exposure}
-            result <- attempt (preparePackage options config paths (name `Set.member` coreNames) stamp hiddenHere hiddenBelow versions includes source identity)
+            result <- attempt (preparePackage options config paths fresh (name `Set.member` coreNames) stamp hiddenHere hiddenBelow versions includes source identity)
             pure $ case result of
               Left problem -> broken problem
               Right (modules, problems) -> complete {corpusModules = modules, corpusProblems = problems}
   progress ("Preprocess " <> show (length planned) <> " packages")
-  let writeCorpus = do
-        packages <- readHidden >>= inParallel (2 * capabilities) planned . write
+  -- The second call of a preparation is fresh: this process wrote the text.
+  let writeCorpus fresh = do
+        packages <- readHidden >>= inParallel (2 * capabilities) planned . write fresh
         pure (packages, filter hasContent packages)
       hasContent package = not (null (corpusModules package) && null (corpusProblems package) && null (corpusExposed package))
-  prepared <- replaceCorpus paths writeCorpus
+  prepared <- replaceCorpus paths (writeCorpus False)
   when (prepareFlatten options) $ do
     let constraintsOf plan package
           | plannedPackageName plan `Set.member` coreNames = []
@@ -332,12 +333,13 @@ prepareCorpus options paths snapshot = do
       report package written
     -- A flat package changes its own text. Its hidden names change the text
     -- of the packages below it.
-    void (replaceCorpus paths writeCorpus)
+    progress "Write the packages that the flat text changed"
+    void (replaceCorpus paths (writeCorpus True))
 
 -- | The format of the prepared text. A change of the format prepares each
 -- package again.
 corpusFormat :: Int
-corpusFormat = 4
+corpusFormat = 5
 
 progress :: String -> IO ()
 progress message = putStrLn message >> hFlush stdout
@@ -397,28 +399,48 @@ packageExposure identity source dependencies =
 
 -- | Write the text of the modules of a package. A package that did not
 -- change keeps its text. The sources of a core library can change, thus the
--- preparation always writes them again.
-preparePackage :: PrepareOptions -> ModuleCompileConfig -> StatePaths -> Bool -> Text -> Map Text (Set GlobalName) -> Map Text (Set GlobalName) -> DependencyVersions -> [FilePath] -> Source -> Text -> IO ([CorpusModule], [CorpusProblem])
-preparePackage options config paths isCore stamp hidden hiddenBelow versions includes source identity = do
+-- first pass of a preparation always writes them again. The second pass is
+-- fresh, and it does not.
+--
+-- The stamp has two lines. The first line is for the source and the
+-- preprocessors. The second line is for the flat text and the hidden names.
+-- If only the second line is different, 'updateModule' changes the modules,
+-- and no preprocessor runs again.
+preparePackage :: PrepareOptions -> ModuleCompileConfig -> StatePaths -> Bool -> Bool -> Text -> Map Text (Set GlobalName) -> Map Text (Set GlobalName) -> DependencyVersions -> [FilePath] -> Source -> Text -> IO ([CorpusModule], [CorpusProblem])
+preparePackage options config paths fresh isCore stamp hidden hiddenBelow versions includes source identity = do
   flat <- hasFlatText options paths identity (patchesOf source)
-  let fullStamp = T.unwords (T.words stamp <> ["flat" | flat]) <> "\n"
+  let sourceStamp = T.unwords (T.words stamp)
+      textStamp = T.unwords (["flat" | flat] <> T.words (T.pack (concat [show (Map.toList hiddenBelow) | not (Map.null hiddenBelow)])))
+      complete (modules, problems) = do
+        let part = CorpusPackage {corpusName = identity, corpusVersion = "", corpusDependencies = [], corpusAbsent = [], corpusQuoteLibraryBelow = False, corpusExposed = [], corpusReexports = Map.empty, corpusAliases = Map.empty, corpusModules = modules, corpusProblems = problems}
+        writeText partPath (renderCorpusPackage part)
+        writeText recordPath (T.unlines [sourceStamp, textStamp])
+        pure (modules, problems)
+      prepareAll = do
+        exists <- doesDirectoryExist textRoot
+        when exists (removeDirectoryRecursive textRoot)
+        createDirectoryIfMissing True textRoot
+        (files, toolProblems) <- preprocess
+        results <- forM (zip [0 :: Int ..] files) (\(index, file) -> writeModule flat index file)
+        complete (rights results, toolProblems <> lefts results)
   current <- doesFileExist recordPath
-  recorded <- if current && not isCore then readText recordPath else pure ""
-  before <- if recorded == fullStamp then readCorpus partPath else pure []
-  if not (null before) && not (prepareRetry options && any (not . null . corpusProblems) before)
-    then pure (concatMap corpusModules before, concatMap corpusProblems before)
-    else do
-      exists <- doesDirectoryExist textRoot
-      when exists (removeDirectoryRecursive textRoot)
-      createDirectoryIfMissing True textRoot
-      (files, toolProblems) <- preprocess
-      results <- forM (zip [0 :: Int ..] files) (\(index, file) -> writeModule flat index file)
-      let modules = rights results
-          problems = toolProblems <> lefts results
-          part = CorpusPackage {corpusName = identity, corpusVersion = "", corpusDependencies = [], corpusAbsent = [], corpusQuoteLibraryBelow = False, corpusExposed = [], corpusReexports = Map.empty, corpusAliases = Map.empty, corpusModules = modules, corpusProblems = problems}
-      writeText partPath (renderCorpusPackage part)
-      writeText recordPath fullStamp
-      pure (modules, problems)
+  recorded <- if current && (fresh || not isCore) then T.lines <$> readText recordPath else pure []
+  before <- if take 1 recorded == [sourceStamp] then readCorpus partPath else pure []
+  let modulesBefore = concatMap corpusModules before
+      problemsBefore = concatMap corpusProblems before
+      flatBefore = any ((== ["flat"]) . take 1 . T.words) (drop 1 recorded)
+      again = null before || not fresh && prepareRetry options && not (null problemsBefore)
+  if
+    | again -> prepareAll
+    | drop 1 recorded == [textStamp] -> pure (modulesBefore, problemsBefore)
+    -- An update cannot get back a splice that the flat text replaced. It
+    -- also does not try the modules that have a problem again.
+    | flatBefore /= flat && (flatBefore || not (null problemsBefore)) -> prepareAll
+    | otherwise -> do
+        -- A preparation that stops here must not leave the old stamp.
+        removeFile recordPath
+        updated <- attempt (forM modulesBefore (updateModule flat))
+        either (const prepareAll) (\modules -> complete (modules, problemsBefore)) updated
   where
     textRoot = stateText paths </> T.unpack identity
     flatRoot = stateFlat paths </> T.unpack identity
@@ -456,28 +478,11 @@ preparePackage options config paths isCore stamp hidden hiddenBelow versions inc
       result <- attempt $ do
         parsed <- loadFile root file
         splices <- evaluate (hasSplices parsed)
-        let flatFile = flatRoot </> replaceExtension (HackageCabal.fileInfoName file) "hs"
-        expanded <- if splices && flat then doesFileExist flatFile else pure False
-        final <-
-          if expanded
-            then
-              loadFile
-                flatRoot
-                file
-                  { HackageCabal.fileInfoPath = flatFile,
-                    HackageCabal.fileInfoPreprocessor = Nothing,
-                    -- CPP ran before, and the flat text has no splice. It
-                    -- can have a quote.
-                    HackageCabal.fileInfoExtensions = [if extension == "TemplateHaskell" then "TemplateHaskellQuotes" else extension | extension <- HackageCabal.fileInfoExtensions file, extension `notElem` ["CPP", "QuasiQuotes"]]
-                  }
-            else pure parsed
+        flatText <- if splices then loadFlatFile flat file else pure Nothing
         let textPath = textRoot </> show index <> ".hs"
+            final = fromMaybe parsed flatText
             extensions = parsedFileExtensions final
-            finalText
-              | Map.null hiddenBelow = parsedFileSource final
-              | otherwise = applyHiddenNames extensions hidden hiddenBelow (parsedFileModule final) (parsedFileSource final)
-            bytes = TE.encodeUtf8 finalText
-        BS.writeFile textPath bytes
+        (size, tokens) <- writeModuleText textPath extensions (parsedFileModule final) (parsedFileSource final)
         boot <- bootFileInfo root file
         bootText <- forM boot $ \bootFile -> do
           parsedBoot <- loadFile root bootFile
@@ -491,13 +496,75 @@ preparePackage options config paths isCore stamp hidden hiddenBelow versions inc
               corpusModuleFile = HackageCabal.fileInfoName file,
               corpusModuleText = textPath,
               corpusModuleBoot = bootText,
-              corpusModuleBytes = BS.length bytes,
-              corpusModuleTokens = countSourceTokens extensions finalText,
+              corpusModuleBytes = size,
+              corpusModuleTokens = tokens,
               corpusModuleExtensions = extensions,
-              corpusModuleSplices = splices && not expanded,
+              corpusModuleSplices = splices && isNothing flatText,
               corpusModuleQuotes = hasQuotes final
             }
       pure (either (Left . problemOf file) Right result)
+    -- Change a module of an earlier pass for the flat text and the hidden
+    -- names of this pass. The boot file does not change.
+    updateModule flat modu = do
+      let textPath = corpusModuleText modu
+          name = corpusModuleFile modu
+      flatText <- if corpusModuleSplices modu then maybe (pure Nothing) (loadFlatFile flat) (Map.lookup name filesByName) else pure Nothing
+      case flatText of
+        Just final -> do
+          let extensions = parsedFileExtensions final
+          (size, tokens) <- writeModuleText textPath extensions (parsedFileModule final) (parsedFileSource final)
+          evaluate . force' $ modu {corpusModuleBytes = size, corpusModuleTokens = tokens, corpusModuleExtensions = extensions, corpusModuleSplices = False, corpusModuleQuotes = hasQuotes final}
+        Nothing -> do
+          edited <- doesFileExist (plainPath textPath)
+          text <- readText (if edited then plainPath textPath else textPath)
+          -- Most modules import no module with hidden names. The parser does
+          -- not read these modules again.
+          if not edited && not (any (`Map.member` hiddenBelow) (T.split (not . inModuleName) text))
+            then pure modu
+            else do
+              let extensions = corpusModuleExtensions modu
+                  (_, _, _, parsed) = parseInterfaceSourceWithErrors name extensions text
+              (size, tokens) <- writeModuleText textPath extensions parsed text
+              evaluate modu {corpusModuleBytes = size, corpusModuleTokens = tokens}
+    filesByName = Map.fromList [(HackageCabal.fileInfoName file, file) | file <- ownFiles]
+    inModuleName char = isAlphaNum char || char `elem` ("._'" :: String)
+
+    -- Write the text of a module with its hidden names, and give its size
+    -- and its tokens. If the hidden names change the text, a second file
+    -- keeps the plain text for a later update.
+    writeModuleText textPath extensions modu plain = do
+      let final
+            | Map.null hiddenBelow = plain
+            | otherwise = applyHiddenNames extensions hidden hiddenBelow modu plain
+          bytes = TE.encodeUtf8 final
+      BS.writeFile textPath bytes
+      if final == plain
+        then do
+          edited <- doesFileExist (plainPath textPath)
+          when edited (removeFile (plainPath textPath))
+        else writeText (plainPath textPath) plain
+      tokens <- evaluate (countSourceTokens extensions final)
+      pure (BS.length bytes, tokens)
+    plainPath = (<> "-plain")
+
+    -- The flat text of a file with a splice, if it is there.
+    loadFlatFile flat file = do
+      let flatFile = flatRoot </> replaceExtension (HackageCabal.fileInfoName file) "hs"
+      expanded <- if flat then doesFileExist flatFile else pure False
+      if expanded
+        then
+          Just
+            <$> loadFile
+              flatRoot
+              file
+                { HackageCabal.fileInfoPath = flatFile,
+                  HackageCabal.fileInfoPreprocessor = Nothing,
+                  -- CPP ran before, and the flat text has no splice. It
+                  -- can have a quote.
+                  HackageCabal.fileInfoExtensions = [if extension == "TemplateHaskell" then "TemplateHaskellQuotes" else extension | extension <- HackageCabal.fileInfoExtensions file, extension `notElem` ["CPP", "QuasiQuotes"]]
+                }
+        else pure Nothing
+
     -- The record keeps the parse tree until its fields have their values.
     force' modu = T.length (corpusModuleName modu) `seq` length (corpusModuleExtensions modu) `seq` maybe 0 (length . snd) (corpusModuleBoot modu) `seq` modu
 
