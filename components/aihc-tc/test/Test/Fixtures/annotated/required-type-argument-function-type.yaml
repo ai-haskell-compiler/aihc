@@ -1,0 +1,41 @@
+extensions:
+  - DataKinds
+  - KindSignatures
+  - PolyKinds
+  - RankNTypes
+  - RequiredTypeArguments
+modules:
+  - |
+    {-# LANGUAGE DataKinds, KindSignatures, PolyKinds, RankNTypes, RequiredTypeArguments #-}
+    module Test where
+    data U = MkU
+    data M a = MkM
+    f :: forall k. forall (a :: k) -> U
+    f _ = MkU
+    g :: U
+    g = f (U -> M U)
+    h :: U
+    h = f (MkU :: U)
+annotated:
+  - |-
+    {-# LANGUAGE DataKinds, KindSignatures, PolyKinds, RankNTypes, RequiredTypeArguments #-}
+    module Test where
+    data U = MkU
+         │   └─ type: U
+         └─ type: Type
+    data M a = MkM
+         │     └─ type: ∀ k0 a. M a
+         └─ type: k0 → Type
+    f :: forall k. forall (a :: k) -> U
+    f _ = MkU
+    └─ type: ∀ k a. U
+    g :: U
+    g = f (U -> M U)
+    │   └─ type: U; type-args: Type, U → M U
+    └─ type: U
+    h :: U
+    h = f (MkU :: U)
+    │   └─ type: U; type-args: U, 'MkU
+    └─ type: U
+status: pass
+reason: a call gives a required type argument as a function type or as a type with a kind signature
