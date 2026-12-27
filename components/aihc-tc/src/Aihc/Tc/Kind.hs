@@ -11,6 +11,8 @@ module Aihc.Tc.Kind
     checkSurfaceType,
     checkRuntimeType,
     floatResultQuantifiers,
+    floatResultQuantifiersFrom,
+    sigmaRequiredSlots,
     substituteAvoidingCapture,
     substitutePredAvoidingCapture,
     unboxedSumType,
@@ -182,6 +184,13 @@ signatureScheme floatResult ty = do
 floatResultQuantifiers :: TcType -> ([TyVarId], [Pred], TcType)
 floatResultQuantifiers ty =
   let (tyVars, predicates, body) = floatResultContexts ty
+   in (tyVars, map fst predicates, body)
+
+-- | 'floatResultQuantifiers' for a type that comes after a number of
+-- visible arguments. See 'floatResultContextsFrom'.
+floatResultQuantifiersFrom :: Int -> TcType -> ([TyVarId], [Pred], TcType)
+floatResultQuantifiersFrom slot ty =
+  let (tyVars, predicates, body) = floatResultContextsFrom slot ty
    in (tyVars, map fst predicates, body)
 
 -- | 'floatResultQuantifiers' with the depth of each predicate: the number

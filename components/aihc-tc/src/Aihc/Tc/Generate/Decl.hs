@@ -60,7 +60,7 @@ import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (solvePatternBranch)
 import Aihc.Tc.Instantiate (Instantiation (..), instantiate, instantiateWithArgs)
 import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeKindMetas, generalizeKindMetasExcept, generalizeMetasOfKinds, metasWithKindMetas)
-import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, prenexPolytype, checkRuntimeType, checkSurfaceType, checkClassArguments, convertSurfaceTypeWithKinds, inlineDeclaredKind, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasExtraConstraintsWildcard, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForallsFrom, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, completeHeaderKindScheme, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, expandResultKindArrows, expandTcTypeSynonyms, hasPendingSynonymResult, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
+import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, floatResultQuantifiersFrom, sigmaRequiredSlots, prenexPolytype, checkRuntimeType, checkSurfaceType, checkClassArguments, convertSurfaceTypeWithKinds, inlineDeclaredKind, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasExtraConstraintsWildcard, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForallsFrom, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, completeHeaderKindScheme, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, expandResultKindArrows, expandTcTypeSynonyms, hasPendingSynonymResult, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), partitionTrappedCts, solveInferredWanteds, solveWanteds, solveWithImpls)
@@ -3451,9 +3451,12 @@ tcInstanceItemBody instanceScope schemes givens signatures item =
       InstanceItemSourceSpan ann <$> tcInstanceItemBody instanceScope schemes givens signatures inner
     InstanceItemError err inner ->
       InstanceItemError err <$> tcInstanceItemBody instanceScope schemes givens signatures inner
-    InstanceItemBind _ (FunctionBind name matches) -> do
+    InstanceItemBind _ (FunctionBind name matchesWithTypeArguments) -> do
       scheme <- instanceMethodScheme schemes (unqualifiedNameText name)
       let ForAll methodTyVars methodGivens methodTy = scheme
+      -- A method can have required type arguments. Its equations give a
+      -- pattern for each, as the equations of a function do.
+      (matches, matchAliases) <- dropSchemeTypePatterns (typeSchemeSpecified scheme) matchesWithTypeArguments
       scope <- instanceMethodScope instanceScope signatures (unqualifiedNameText name) givens scheme matches
       (results, failed) <-
         withErrorTracking $ withScopedTyVars scope $ do
@@ -3461,7 +3464,12 @@ tcInstanceItemBody instanceScope schemes givens signatures item =
           -- The instance context and the method's own context are givens for
           -- the body, so a pattern-match implication inside it can discharge
           -- a wanted against them.
-          results <- withGivenPredicates (givens <> methodGivens) (mapM (tcMatchEquation Nothing argTys resTy) arityMatches)
+          results <-
+            withGivenPredicates (givens <> methodGivens) $
+              zipWithM
+                (\aliases -> withTypePatternAliases methodTyVars aliases . tcMatchEquation Nothing argTys resTy)
+                matchAliases
+                arityMatches
           solveInstanceBodyConstraints (givens <> methodGivens) (simpleWanteds arityCts : map snd results)
           pure results
       -- A body with a type error keeps pending annotations that have no
@@ -3616,7 +3624,7 @@ freshMethodSchemes classInfo headTys =
     freshBinders substitution =
       foldM
         ( \(done, current) tyVar -> do
-            fresh <- freshSkolemTvOfKind (tvName tyVar) (applySubst current (tvKind tyVar))
+            fresh <- copyTyVarVisibility tyVar <$> freshSkolemTvOfKind (tvName tyVar) (applySubst current (tvKind tyVar))
             pure (done <> [fresh], Map.insert (tvUnique tyVar) (TcTyVar fresh) current)
         )
         ([], substitution)
@@ -5108,7 +5116,7 @@ tcFunctionWithSig key displayName sig matchesWithTypeArguments = do
   -- equations do not bind them, and the patterns for types go away. Such a
   -- pattern gives its name to the type variable of the binder in its
   -- equation.
-  (matches, matchAliases) <- mapAndUnzipM (dropTypePatterns [(slot, tvName binder) | binder <- specified, Just slot <- [tvRequiredSlot binder]] (map tvName specified)) matchesWithTypeArguments
+  (matches, matchAliases) <- dropSchemeTypePatterns specified matchesWithTypeArguments
   ((skolems, sigPreds, sigTy, matches'), failed) <-
     withErrorTracking $ do
       -- Open the scheme with skolems (not metas) for checking.
@@ -5144,6 +5152,21 @@ tcFunctionWithSig key displayName sig matchesWithTypeArguments = do
           checkedTy = foldr TcForAllTy qualifiedTy skolems
       zonkedTy <- zonkType checkedTy
       pure (Just matches', [TcBindingResult key displayName zonkedTy])
+
+-- | 'dropTypePatterns' for each equation of a binding whose scheme has the
+-- given specified binders.
+dropSchemeTypePatterns :: [TyVarId] -> [Match] -> TcM ([Match], [[(Text, Text)]])
+dropSchemeTypePatterns specified =
+  mapAndUnzipM (dropTypePatterns [(slot, tvName binder) | binder <- specified, Just slot <- [tvRequiredSlot binder]] (map tvName specified))
+
+-- | Bring the names of the patterns for types of one equation into scope.
+-- Each name is the type variable of its binder (see 'dropTypePatterns').
+withTypePatternAliases :: [TyVarId] -> [(Text, Text)] -> TcM a -> TcM a
+withTypePatternAliases binders aliases
+  | null aliases = id
+  | otherwise =
+      withImpliedScopedTyVars
+        (Map.fromList [(alias, (tyVar, tvKind tyVar)) | (alias, name) <- aliases, Just tyVar <- [find ((== name) . tvName) binders]])
 
 -- | Remove the patterns for types of an equation. These are the patterns at
 -- the positions of the visible binders of the signature, and the type
@@ -6346,7 +6369,10 @@ classSignatureScheme classTvEnv classTyVars ty = do
   let extraTyVars = zipWith setTyVarKind extraKinds rawExtraTyVars
       implicitEnv = classTvEnv <> Map.fromList (zip freeVars (zip extraTyVars extraKinds))
   explicitParams <- makeParamEnvWith implicitEnv explicitBinders
-  let explicitTyVars = map paramTyVar explicitParams
+  -- The binder of a visible @forall@ keeps its slot, as in a signature
+  -- of a function.
+  let explicitSlots = sigmaRequiredSlots ty
+      explicitTyVars = zipWith setTyVarRequiredSlot explicitSlots (map paramTyVar explicitParams)
       -- A binder of the explicit @forall@ hides a class variable with
       -- the same name. In @class C (s :: k -> Type) where m :: forall k.
       -- s k -> s k@, the @k@ of the method is its own binder.
@@ -6359,7 +6385,7 @@ classSignatureScheme classTvEnv classTyVars ty = do
   kinds <- getKinds
   checkedBody <- checkSurfaceType tvEnv body (typeKind kinds)
   contextPreds <- surfaceContextToPreds tvEnv context
-  let (floatedTyVars, floatedPreds, methodBody) = floatResultQuantifiers checkedBody
+  let (floatedTyVars, floatedPreds, methodBody) = floatResultQuantifiersFrom (length (catMaybes explicitSlots)) checkedBody
   pure (specifiedScheme (classTyVars <> extraTyVars <> explicitTyVars <> floatedTyVars) (contextPreds <> floatedPreds) methodBody)
 
 -- | Report a type family application in an instance head, as GHC does. A
@@ -8498,7 +8524,21 @@ registerDataConWithResult isNewtype gadtHiddenNames paramInfos resTy con = case 
           | null forallBinders = concatMap freeTypeVars (context <> argSurfTys <> [resultSurfTy])
           | otherwise = map paramName explicitParams
         writtenUniques = [tvUnique tyVar | name <- writtenNames, Just (tyVar, _) <- [Map.lookup name constructorEnv]]
-        (inferredTyVars, specifiedTyVars) = break ((`elem` writtenUniques) . tvUnique) (closeKindVariables quantifiedTyVars)
+        (inferredTyVars, unslottedTyVars) = break ((`elem` writtenUniques) . tvUnique) (closeKindVariables quantifiedTyVars)
+        -- The binder of a visible @forall@ takes a required type argument.
+        -- All such binders come before the fields, thus the slot of a
+        -- binder is the number of visible binders before it (see
+        -- 'tvRequiredSlot').
+        requiredSlots =
+          Map.fromList
+            ( zip
+                [ tvUnique (paramTyVar param)
+                | (param, ForallVisible) <- zip explicitParams (concatMap (\telescope -> map (const (forallTelescopeVisibility telescope)) (forallTelescopeBinders telescope)) forallBinders)
+                ]
+                [0 :: Int ..]
+            )
+        withRequiredSlot tyVar = setTyVarRequiredSlot (Map.lookup (tvUnique tyVar) requiredSlots) tyVar
+        specifiedTyVars = map withRequiredSlot unslottedTyVars
         gadtScheme = Scheme inferredTyVars specifiedTyVars predicates conTy
         -- A visible type application instantiates the written binders in
         -- the written order, as in GHC. The scheme can have them in

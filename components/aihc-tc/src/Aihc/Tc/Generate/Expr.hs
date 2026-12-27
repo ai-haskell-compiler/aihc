@@ -1440,21 +1440,47 @@ requiredTypeFrames spineHead frames =
     namedFrames name prefixFrames =
       case nameResolved name of
         Just resolved -> do
-          required <- lookupRequiredTypeArguments (resolutionTarget resolved)
-          if null required then unchanged else (SpineHeadExpr (EVar name),) <$> go required 0 0 prefixFrames
+          required <- headRequiredTypeArguments name (resolutionTarget resolved)
+          if null required then unchanged else (SpineHeadExpr (EVar name),) . typeArgumentsFirst <$> go required 0 0 prefixFrames
         Nothing -> unchanged
+    -- Each frame has a mark: 'True' for a type argument that comes from a
+    -- required type argument.
+    -- A visible type application of a data constructor gives the visible
+    -- binders of the constructor, which can be other binders than the
+    -- specified binders of its scheme (see 'visibleTypeArgs'). Thus the
+    -- type index of a required argument is its place between them.
+    headRequiredTypeArguments name target
+      | nameType name `elem` [NameConId, NameConSym] = do
+          binder <- lookupResolvedTerm (nameToText name) target
+          case binder of
+            Just (TcIdBinder scheme@(ForAll _ _ body) _) -> do
+              visible <- constructorVisibleTyVars target body
+              pure [(slot, index) | (index, tyVar) <- zip [0 ..] (fromMaybe (typeSchemeSpecified scheme) visible), Just slot <- [tvRequiredSlot tyVar]]
+            _ -> pure []
+      | otherwise = lookupRequiredTypeArguments target
     go _ _ _ [] = pure []
     go required position typeIndex (frame : rest) =
       case frame of
-        SpineTypeArg {} -> (frame :) <$> go required position (typeIndex + 1) rest
+        SpineTypeArg {} -> ((False, frame) :) <$> go required position (typeIndex + 1) rest
         SpineValueArg sp argument
           | Just index <- lookup position required -> do
               ty <- maybe (TWildcard <$ emitError sp unsupported) pure (typeOfArgument argument)
-              ((replicate (index - typeIndex) (SpineTypeArg sp TWildcard) <> [SpineTypeArg sp ty]) <>)
+              (map (True,) (replicate (index - typeIndex) (SpineTypeArg sp TWildcard) <> [SpineTypeArg sp ty]) <>)
                 <$> go required (position + 1) (index + 1) rest
-          | otherwise -> (frame :) <$> go required (position + 1) typeIndex rest
-        SpineInfixRhs {} -> (frame :) <$> go required (position + 1) typeIndex rest
-        _ -> (frame :) <$> go required position typeIndex rest
+          | otherwise -> ((False, frame) :) <$> go required (position + 1) typeIndex rest
+        SpineInfixRhs {} -> ((False, frame) :) <$> go required (position + 1) typeIndex rest
+        _ -> ((False, frame) :) <$> go required position typeIndex rest
+    -- The scheme of the function has all its binders at the front. Thus
+    -- the type argument of @Int -> forall a -> a@ comes before the value
+    -- argument: @f 1 t@ is @f \@t 1@.
+    typeArgumentsFirst marked =
+      let (front, back) = break (isValueFrame . snd) marked
+       in map snd front <> [frame | (True, frame) <- back] <> [frame | (False, frame) <- back]
+    isValueFrame frame =
+      case frame of
+        SpineValueArg {} -> True
+        SpineInfixRhs {} -> True
+        _ -> False
     unsupported = OtherError "unsupported: a required type argument can only be a name, a literal, a type after the keyword type, or an application, a list, a tuple, a function type or a kind signature of these"
     typeOfArgument argument =
       case argument of
