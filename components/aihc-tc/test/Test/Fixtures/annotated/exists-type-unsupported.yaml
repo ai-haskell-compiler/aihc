@@ -1,0 +1,20 @@
+extensions:
+  - DependentTypes
+modules:
+  - |
+    {-# LANGUAGE DependentTypes #-}
+    module Test where
+    f :: (exists a. [a]) -> ()
+    f _ = ()
+annotated:
+  - |-
+    {-# LANGUAGE DependentTypes #-}
+    module Test where
+    └─ error: the type checker does not support an exists type
+    f :: (exists a. [a]) -> ()
+    f _ = ()
+    │ │   └─ type: ()
+    │ └─ type: ()
+    └─ type: () → ()
+status: pass
+reason: the type checker does not have the erased existential type yet, thus it gives an error for an exists type

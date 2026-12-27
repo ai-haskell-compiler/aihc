@@ -1198,6 +1198,8 @@ data Type
     TQuasiQuote Text Text
   | -- | @forall a. ty@
     TForall ForallTelescope Type
+  | -- | @exists a. ty@
+    TExists [TyVarBinder] Type
   | -- | @Maybe a@
     TApp Type Type
   | -- | @Proxy \@Type@
