@@ -17,7 +17,7 @@ import Aihc.Parser.Syntax (SourceSpan)
 import Aihc.Tc.Constraint
 import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..))
 import Aihc.Tc.Evidence
-import Aihc.Tc.Kind (kindedTyConAt, tcTypeKind, unifyKindsAt, zonkKind)
+import Aihc.Tc.Kind (kindedTyConAt, predicateKindsMentionMeta, tcTypeKind, unifyKindsAt, zonkKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Congruence (allGivenEqualities, applyGivenSubst, proveFromEqualities)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, predicateArgumentPairs)
@@ -178,13 +178,24 @@ solveSimpleEquality ct = case ctPred ct of
       null (ctBranchSkolems ct) || null (ctBranchOuterMetas ct) -> do
         -- A given that is an open constraint variable can have an equality
         -- as its solution.
+        --
+        -- The solver keeps the equalities of the givens only when no kind
+        -- in the givens is open. Without this test, each wanted of a match
+        -- on a GADT collected the equalities of its givens again.
         givens <- getGivenPredicates >>= mapM zonkPred
-        plain <- null <$> allGivenEqualities givens
+        plain <-
+          if any isEquality givens || any predicateKindsMentionMeta givens
+            then pure False
+            else null <$> allGivenEqualities givens
         solved <- if plain then unifySimple (ctLoc ct) left right else pure False
         when solved $
           bindEvidence (ctEvVar ct) (EvCoercion (Refl (reflexiveWitness left right)))
         pure solved
   _ -> pure False
+  where
+    isEquality predicate = case predicate of
+      EqPred {} -> True
+      _ -> False
 
 -- | Unify two types that have no type family application, no quantifier,
 -- and no open kind at the places that the walk visits. The result is

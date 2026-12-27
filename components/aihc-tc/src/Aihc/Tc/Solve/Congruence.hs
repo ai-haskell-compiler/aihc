@@ -31,7 +31,7 @@ import Data.IntSet qualified as IntSet
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isNothing, listToMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
 import Data.Ord (comparing)
 import Data.Set qualified as Set
 
@@ -1485,13 +1485,19 @@ closeGraph context (ClosingVertices numbers graphNumbers indexed) projections = 
     -- constructor with only kind arguments, as @'[] \@Type@. A test of this
     -- vertex with each vertex was the largest cost of the closure for the
     -- instances of @generics-sop@.
+    --
+    -- Many such vertices have the same constructor. Thus each vertex has
+    -- the key of its set, and 'wildOthers' has each set one time.
     wildPairs =
-      [ (index, IntSet.toAscList (IntSet.union sameHead applications))
+      [ (index, (fmap constructorHead constructor, isJust application'))
       | (index, (_, _, constructor, application')) <- keyed,
-        maybe False (elem Nothing . snd) constructor || maybe False (\(function, argument) -> isNothing function || isNothing argument) application',
-        let sameHead = maybe IntSet.empty (\part -> Map.findWithDefault IntSet.empty (constructorHead part) byHead) constructor
-            applications = if isNothing application' then IntSet.empty else allApplications
+        maybe False (elem Nothing . snd) constructor || maybe False (\(function, argument) -> isNothing function || isNothing argument) application'
       ]
+    wildOthers =
+      Map.fromList
+        [ (key, IntSet.toAscList (IntSet.union (maybe IntSet.empty (\part -> Map.findWithDefault IntSet.empty part byHead) sameHead) (if isApplication then allApplications else IntSet.empty)))
+        | (_, key@(sameHead, isApplication)) <- wildPairs
+        ]
     constructorHead (constructor, parts) = (fmap tyConKey constructor, length parts)
     byHead = Map.fromListWith IntSet.union [(constructorHead part, IntSet.singleton index) | (index, (_, _, Just part, _)) <- keyed]
     allApplications = IntSet.fromList [index | (index, (_, _, _, Just _)) <- keyed]
@@ -1527,10 +1533,11 @@ closeGraph context (ClosingVertices numbers graphNumbers indexed) projections = 
               ]
             _ -> []
           grouped = concatMap (bucketLinks . byRoot) (groups constructorKey <> groups applicationKey)
+          wildBuckets = Map.map (\others -> Map.toList (Map.fromListWith (flip (<>)) [(rootId index, [index]) | index <- others])) wildOthers
           withWild =
             [ [(a, b) | b <- bucket]
-            | (a, others) <- wildPairs,
-              (root, bucket) <- Map.toList (Map.fromListWith (flip (<>)) [(rootId index, [index]) | index <- others]),
+            | (a, key) <- wildPairs,
+              (root, bucket) <- wildBuckets Map.! key,
               root /= rootId a
             ]
           candidate (a, b) =
