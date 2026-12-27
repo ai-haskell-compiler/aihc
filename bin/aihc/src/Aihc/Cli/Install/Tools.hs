@@ -10,7 +10,6 @@ module Aihc.Cli.Install.Tools
     compileSpliceForeignFiles,
     packageUnitIdentity,
     moduleOutputPaths,
-    interfaceDigestsPath,
     withFinalNewline,
     CapiStubOutput (..),
     capiStubOptions,
@@ -72,6 +71,7 @@ import Aihc.PackagePlan
 import Aihc.Th.Request (ForeignSourceLanguage (..))
 import Aihc.Th.Run (foreignFilesFromTree)
 import Aihc.Th.Wire (decodeTree)
+import Aihc.Util.Parallel (parallelMapIO)
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (mapConcurrently)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar)
@@ -158,7 +158,7 @@ capiWrapperObjects root = do
 -- keep one: its directory must be the same in each place.
 compileCapiWrappers :: ModuleCompileConfig -> CapiStubOptions -> Bool -> FilePath -> [Text] -> IO Bool
 compileCapiWrappers config options keepStamp root names = do
-  sources <- fmap catMaybes . forM (sortOn id names) $ \name -> do
+  sources <- fmap catMaybes . flip parallelMapIO (sortOn id names) $ \name -> do
     let path = outputCapiSourcePath (moduleOutputPaths root target name)
     exists <- doesFileExist path
     if exists then Just . (,) name <$> BS.readFile path else pure Nothing
@@ -364,7 +364,6 @@ moduleOutputPaths storePath target name =
     { outputFcPath = directory </> Fc.programFileName,
       outputRemarksPath = directory </> Fc.remarkFileName,
       outputInterfacePath = directory </> Fc.interfaceFileName,
-      outputInterfaceDigestsPath = interfaceDigestsPath (directory </> Fc.interfaceFileName),
       outputGrinPath = directory </> "plain.grin",
       outputCpsGrinPath = directory </> "cps.grin",
       outputGcGrinPath = directory </> "gc.grin",
@@ -380,11 +379,6 @@ moduleOutputPaths storePath target name =
     directory = storePath </> moduleNameDirectory name
     objectPath = directory </> T.unpack name <> ".o"
     capiPath = directory </> T.unpack name <> ".capi"
-
--- | The file with the digests of the parts of an interface, next to the
--- interface.
-interfaceDigestsPath :: FilePath -> FilePath
-interfaceDigestsPath interface = takeDirectory interface </> "interface.digests.cbor"
 
 withFinalNewline :: String -> String
 withFinalNewline rendered
@@ -961,8 +955,13 @@ preprocessPackage config versions root storePath siblings configureScript toolDi
     [] -> pure ()
   finished <- Map.fromList <$> forM (zip [0 :: Int ..] files) (\(index, _) -> (,) index <$> newEmptyMVar)
   let finish index = putMVar (finished Map.! index) ()
+      -- A thread for each file costs more than the test of a file that has
+      -- no preprocessor.
+      overFiles
+        | any (isJust . HackageCabal.fileInfoPreprocessor) files = mapConcurrently
+        | otherwise = parallelMapIO
   results <-
-    mapConcurrently
+    overFiles
       ( \(index, file, targets) -> do
           -- The wait is before the semaphore, so that a file that waits does
           -- not keep a tool slot from the files it waits for.

@@ -1,6 +1,6 @@
 # Command line
 
-The `aihc` executable has eight commands.
+The `aihc` executable has these commands.
 
 | Command | Purpose |
 | --- | --- |
@@ -12,6 +12,7 @@ The `aihc` executable has eight commands.
 | `aihc plan INPUT` | Solve the dependency plan of a Cabal package and print it. |
 | `aihc repl` | Read Haskell inputs and evaluate each of them in one session. |
 | `aihc test INPUT` | Build the test suites of a Cabal package and run each of them. |
+| `aihc upgrade` | Install the latest release and keep the older versions. |
 
 Use `aihc COMMAND --help` to get the full option list of each command.
 
@@ -78,6 +79,44 @@ The command compiles the test suites and their dependencies at `-O1` by default,
 | `-WFLAG`, `-w` | Select the warnings of the local packages. See [Warnings](warnings.md). |
 | `--coverage` | Count the evaluations of each part of the local packages, and show the coverage of each test suite. See [Program coverage](coverage.md). |
 | `--verbose` | Print each build step. |
+
+## Upgrade
+
+```bash
+aihc upgrade [OPTIONS]
+```
+
+The command downloads the latest release of `aihc` for the host from GitHub.
+It checks the SHA-256 digest and starts the new executable one time.
+The command writes to the directory of the executable that you started.
+Each version has its own file, and the symbolic link `aihc` selects a version:
+
+```text
+aihc -> aihc-1.5.0
+aihc-1.4.0
+aihc-1.5.0
+```
+
+If `aihc` is a plain file, the first upgrade keeps it as the file of its version.
+If a step fails, `aihc` does not change.
+
+To change to a version, use `--version`.
+If the file of that version is in the directory, the command does not download the executable again.
+Releases up to 1.3.0 do not have the command `upgrade`.
+If `aihc` is one of these releases, start a newer version by its name, for example `aihc-1.5.0 upgrade`.
+
+The command does not delete old versions.
+It shows their names, and you can delete the files that you do not need.
+
+If you cannot write to the directory of the executable, the command stops.
+Then, it shows the command to run with `sudo`.
+If the executable is from Nix, Homebrew, or a system package, the command stops.
+Then, use that package manager to upgrade `aihc`.
+
+| Option | Meaning |
+| --- | --- |
+| `--check` | Only tell if a newer release is available. |
+| `--version VERSION` | Install or select the release `VERSION`. It can be older than the current `aihc`. |
 
 ## Repl
 

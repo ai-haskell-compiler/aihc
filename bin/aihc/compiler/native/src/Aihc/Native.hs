@@ -54,17 +54,17 @@ where
 
 import Aihc.Grin.Syntax
 import Control.Monad (filterM)
+import Control.Monad.ST (ST, runST)
 import Data.Bits (shiftR, (.&.))
-import Data.Char (isDigit)
 import Data.ByteString (ByteString)
-import Data.ByteString qualified as BS
-import Data.ByteString.Char8 qualified as BS8
+import Data.Char (isDigit)
 import Data.List (intercalate, sort)
 import Data.Maybe (catMaybes, fromMaybe, listToMaybe, maybeToList)
 import Data.Set qualified as Set
-import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Text.Encoding qualified as Text
+import Data.Text.Array qualified as TA
+import Data.Text.Internal (Text (..))
+import Data.Text.Unsafe qualified as TU
 import Data.Word (Word8)
 import System.Directory (doesDirectoryExist, doesFileExist, findExecutable, listDirectory)
 import System.Environment (lookupEnv)
@@ -131,35 +131,58 @@ parseNativeTarget value =
 -- a module, and a base name. An empty one would put two separators in a row,
 -- and a run of underscores cannot say how it was split.
 --
--- The symbol is the concatenation of short pieces: the intact runs of the
--- name and the escapes between them. A name is short, so the pieces go
--- into one buffer of their total size, with no builder between.
+-- The compiler makes the symbol of each function that a module defines or
+-- uses. Thus the bytes of the name go through one loop into one array, with
+-- no intermediate string. An escape has at most five bytes for each byte of
+-- the name, and this gives the size of the array.
 renderLinkedFunctionSymbol :: Text -> Text
-renderLinkedFunctionSymbol logicalName =
-  Text.decodeUtf8 (BS.concat rendered)
+renderLinkedFunctionSymbol (Text source offset size)
+  | size == 0 = T.empty
+  | otherwise = runST $ do
+      target <- TA.new (TU.lengthWord8 unstructuredPrefix + 5 * size)
+      start <- if structured offset then pure 0 else writeText target 0 unstructuredPrefix
+      written <- render target start offset
+      TA.shrinkM target written
+      array <- TA.unsafeFreeze target
+      pure (Text array 0 written)
   where
-    rendered =
-      case BS.split 0 (Text.encodeUtf8 logicalName) of
-        [unstructured] -> BS8.pack "aihc_entry_" : renderComponent unstructured
-        components -> intercalate [BS.singleton underscore] (map renderComponent components)
-    -- Copy the run of bytes that stay intact, then escape the run of the byte
-    -- that stops it. Almost every name is one such intact run.
-    renderComponent bytes =
-      case BS.span asciiAlphaNumeric bytes of
-        (intact, rest) ->
-          intact : case BS.uncons rest of
-            Nothing -> []
-            Just (byte, remaining) ->
-              case BS.span (== byte) remaining of
-                (repeated, following) ->
-                  renderRun byte (1 + BS.length repeated) <> renderComponent following
-    -- A count of one stays implicit so that every name has one spelling.
-    renderRun byte count =
-      BS8.pack "__" : [BS8.pack (show count) | count /= 1] <> [renderCode byte]
-    renderCode byte =
+    end = offset + size
+    structured index
+      | index >= end = False
+      | TA.unsafeIndex source index == 0 = True
+      | otherwise = structured (index + 1)
+    -- Copy a byte that stays intact, and escape the run of another byte.
+    render :: TA.MArray s -> Int -> Int -> ST s Int
+    render target position index
+      | index >= end = pure position
+      | asciiAlphaNumeric byte = TA.unsafeWrite target position byte *> render target (position + 1) (index + 1)
+      | byte == 0 = TA.unsafeWrite target position underscore *> render target (position + 1) (index + 1)
+      | otherwise = do
+          let after = runEnd byte (index + 1)
+              count = after - index
+          TA.unsafeWrite target position underscore
+          TA.unsafeWrite target (position + 1) underscore
+          -- A count of one stays implicit so that every name has one spelling.
+          next <- if count == 1 then pure (position + 2) else writeText target (position + 2) (T.pack (show count))
+          next' <- writeCode target next byte
+          render target next' after
+      where
+        byte = TA.unsafeIndex source index
+    runEnd byte index
+      | index < end && TA.unsafeIndex source index == byte = runEnd byte (index + 1)
+      | otherwise = index
+    writeCode :: TA.MArray s -> Int -> Word8 -> ST s Int
+    writeCode target position byte =
       case lookup byte escapeCodes of
-        Just code -> BS.singleton code
-        Nothing -> BS.pack [lowerX, hexDigit (byte `shiftR` 4), hexDigit (byte .&. 0x0f)]
+        Just code -> (position + 1) <$ TA.unsafeWrite target position code
+        Nothing -> do
+          TA.unsafeWrite target position lowerX
+          TA.unsafeWrite target (position + 1) (hexDigit (byte `shiftR` 4))
+          TA.unsafeWrite target (position + 2) (hexDigit (byte .&. 0x0f))
+          pure (position + 3)
+    writeText :: TA.MArray s -> Int -> Text -> ST s Int
+    writeText target position (Text array from count) =
+      (position + count) <$ TA.copyI count target position array from
     hexDigit nibble
       | nibble < 10 = 48 + nibble
       | otherwise = 87 + nibble
@@ -169,6 +192,10 @@ renderLinkedFunctionSymbol logicalName =
         || (byte >= 97 && byte <= 122)
     underscore = 95
     lowerX = 120
+
+-- | The start of the symbol of a name with no components.
+unstructuredPrefix :: Text
+unstructuredPrefix = "aihc_entry_"
 
 -- | Short escape codes for the bytes that Haskell names use most, measured
 -- over the installed store. A coded escape costs three bytes where the hex

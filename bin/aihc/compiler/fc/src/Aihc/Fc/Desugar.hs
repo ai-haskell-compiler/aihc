@@ -630,8 +630,17 @@ convertHeader convertEnv bindings source =
     HeaderTyCon info -> do
       (headerName, headerType') <- convertTyConHeader convertEnv info
       Right (headerOnly (cePrimPackage convertEnv) headerName headerType')
-    HeaderDataType info ->
-      declsEnv convertEnv . (: []) =<< convertDataType convertEnv info
+    HeaderDataType info -> do
+      -- A type can have hundreds of constructors, and a module names a few of
+      -- them. The type gives only their names, and the lookup of a
+      -- constructor converts its type.
+      headers <- declsEnv convertEnv . (: []) =<< convertDataType convertEnv info {dtiConstructors = []}
+      let constructorNames =
+            [ Name (dciName constructor) SortDataConstructor (OriginTop package moduleName')
+            | constructor <- dtiConstructors info,
+              let (package, moduleName') = dciOrigin constructor
+            ]
+      Right headers {TypeOf.teDataCons = Map.fromList [(tyConNameFc convertEnv (dtiTyCon info), constructorNames) | not (null constructorNames)]}
     HeaderClass info ->
       declsEnv convertEnv =<< convertClass convertEnv info
     HeaderDataCon info -> do

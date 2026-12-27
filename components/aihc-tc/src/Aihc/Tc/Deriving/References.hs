@@ -28,6 +28,7 @@ module Aihc.Tc.Deriving.References
     GenericReferences (..),
     DataReferences (..),
     UnliftedFieldReferences (..),
+    TableReferences (..),
     StockClassLocation (..),
     referenceIdentity,
     unliftedFieldReferenceList,
@@ -36,6 +37,7 @@ module Aihc.Tc.Deriving.References
     genericTermReferences,
     generic1TermReferences,
     dataReferenceList,
+    tableReferenceList,
   )
 where
 
@@ -207,6 +209,9 @@ data DerivingReferences = DerivingReferences
     -- | The descriptions and casts of @Data.Data@, which a derived @Data@
     -- instance builds its constructors and its data type with.
     derivingData :: !DataReferences,
+    -- | The tables that a build without optimization writes a derived
+    -- @Eq@, @Ord@, or @Show@ instance with.
+    derivingTables :: !TableReferences,
     -- | The classes that stock deriving writes code for, and where each is
     -- declared. A location that names a package makes all three agree, so a
     -- user module that repeats a core-library module name does not make its
@@ -283,6 +288,69 @@ dataReferenceList =
     dataInfix,
     dataGcast1,
     dataGcast2
+  ]
+
+-- | The names of @GHC.Prim.Deriving@ that a derived @Eq@, @Ord@, or @Show@
+-- instance in the form of a table mentions. That module describes them.
+data TableReferences = TableReferences
+  { -- | The primitive @Addr#@ type, which types the texts of a derived
+    -- @Show@.
+    tableAddr :: !DerivingReference,
+    tableEqEnd :: !DerivingReference,
+    tableEqField :: !DerivingReference,
+    tableEqNone :: !DerivingReference,
+    tableEqConstructor :: !DerivingReference,
+    tableEqByIndex :: !DerivingReference,
+    tableEqByTable :: !DerivingReference,
+    tableEqByFields :: !DerivingReference,
+    tableOrdEnd :: !DerivingReference,
+    tableOrdField :: !DerivingReference,
+    tableOrdNone :: !DerivingReference,
+    tableOrdConstructor :: !DerivingReference,
+    tableCompareByIndex :: !DerivingReference,
+    tableCompareByTable :: !DerivingReference,
+    tableCompareByFields :: !DerivingReference,
+    tableShowEnd :: !DerivingReference,
+    tableShowText :: !DerivingReference,
+    tableShowField :: !DerivingReference,
+    tableShowNone :: !DerivingReference,
+    tableShowName :: !DerivingReference,
+    tableShowConstructor :: !DerivingReference,
+    tableShowsPrecByTable :: !DerivingReference,
+    tableShowOnlyName :: !DerivingReference,
+    tableShowOutput :: !DerivingReference,
+    tableShowsPrecByOutput :: !DerivingReference
+  }
+  deriving (Eq, Show)
+
+-- | Every name of 'TableReferences'.
+tableReferenceList :: [TableReferences -> DerivingReference]
+tableReferenceList =
+  [ tableAddr,
+    tableEqEnd,
+    tableEqField,
+    tableEqNone,
+    tableEqConstructor,
+    tableEqByIndex,
+    tableEqByTable,
+    tableEqByFields,
+    tableOrdEnd,
+    tableOrdField,
+    tableOrdNone,
+    tableOrdConstructor,
+    tableCompareByIndex,
+    tableCompareByTable,
+    tableCompareByFields,
+    tableShowEnd,
+    tableShowText,
+    tableShowField,
+    tableShowNone,
+    tableShowName,
+    tableShowConstructor,
+    tableShowsPrecByTable,
+    tableShowOnlyName,
+    tableShowOutput,
+    tableShowsPrecByOutput
   ]
 
 -- | The names of @GHC.Generics@ that a derived @Generic@ instance mentions.
@@ -484,3 +552,4 @@ derivingReferenceList references =
     <> concatMap unliftedFieldReferenceList (derivingUnliftedFields references)
     <> genericReferenceList (derivingGeneric references)
     <> map ($ derivingData references) dataReferenceList
+    <> map ($ derivingTables references) tableReferenceList

@@ -23,12 +23,19 @@ module Aihc.Tc.Interface
     partitionTcInterfaceByModule,
     tcInterfaceOfModule,
 
+    -- * Instance facts with an index
+    InstanceFacts,
+    instanceFactsInterface,
+    instanceFactsFromInterface,
+    addInstanceFacts,
+
     -- * Facts by the module of their origin
     ModuleOrigin,
     FactEnv,
     emptyFactEnv,
     factEnvFromInterface,
     factEnvFromModules,
+    factEnvFromInstanceFacts,
     factEnvWithBoots,
     factEnvHasModule,
     factEnvUniqueBound,
@@ -42,14 +49,13 @@ module Aihc.Tc.Interface
     factEnvTyCon,
     factEnvTypeFamily,
     factEnvTypeSynonym,
-    factEnvInstanceCount,
+    factEnvInstances,
     factEnvInstancesOfModule,
     factEnvKindPolymorphicTyCon,
     factEnvDataType,
     factEnvClass,
     factEnvPatSyn,
     factEnvForeignImport,
-    factEnvRequiredTypeArguments,
     factEnvTyCons,
     factEnvDataTypes,
     factEnvClasses,
@@ -87,8 +93,6 @@ data TcInterface = TcInterface
     tcInterfacePatSynMap :: !(Map.Map Entity PatSynInfo),
     -- | The checked calling convention of each foreign import.
     tcInterfaceForeignImportMap :: !(Map.Map Entity TcForeignImportInfo),
-    -- | The required type arguments of each function that has some.
-    tcInterfaceRequiredArgumentMap :: !(Map.Map Entity [RequiredTypeArgument]),
     -- | The @COMPLETE@ pragmas. As in GHC, a pragma applies in each module
     -- that can see its module, as an instance does.
     tcInterfaceCompleteSets :: !(Set.Set CompleteSet),
@@ -101,9 +105,6 @@ data TcInterface = TcInterface
   deriving (Eq, Show, Read, Generic)
 
 instance NFData TcInterface
-
--- | The identity of an instance: its dictionary origin and name.
-type InstanceKey = ((Text, Text), Text)
 
 tcInterfaceTerms :: TcInterface -> [(Entity, TypeScheme)]
 tcInterfaceTerms = Map.toList . tcInterfaceTermMap
@@ -137,8 +138,8 @@ tcInterfaceForeignImports = Map.toList . tcInterfaceForeignImportMap
 -- each unique in the facts. The next check gets new uniques from this
 -- number, so a bound that is too low lets two type variables share one
 -- unique.
-tcInterfaceFromLists :: Int -> [(Entity, TypeScheme)] -> [TyConInfo] -> [DataTypeInfo] -> [ClassInfo] -> [InstanceInfo] -> [DataFamilyInstanceInfo] -> [TypeFamilyInstanceInfo] -> [PatSynInfo] -> [(Entity, TcForeignImportInfo)] -> [(Entity, [RequiredTypeArgument])] -> [CompleteSet] -> TcInterface
-tcInterfaceFromLists uniqueBound terms tyCons dataTypes classes instances dataFamilyInstances typeFamilyInstances patSyns foreignImports requiredArguments completeSets =
+tcInterfaceFromLists :: Int -> [(Entity, TypeScheme)] -> [TyConInfo] -> [DataTypeInfo] -> [ClassInfo] -> [InstanceInfo] -> [DataFamilyInstanceInfo] -> [TypeFamilyInstanceInfo] -> [PatSynInfo] -> [(Entity, TcForeignImportInfo)] -> [CompleteSet] -> TcInterface
+tcInterfaceFromLists uniqueBound terms tyCons dataTypes classes instances dataFamilyInstances typeFamilyInstances patSyns foreignImports completeSets =
   TcInterface
     { tcInterfaceTermMap = fromListChecked "term interface" id terms,
       tcInterfaceTyConMap = fromListChecked "type constructor interface" (keyed (tyConKey . tciTyCon)) tyCons,
@@ -149,7 +150,6 @@ tcInterfaceFromLists uniqueBound terms tyCons dataTypes classes instances dataFa
       tcInterfaceTypeFamilyInstanceMap = fromListChecked "type family instance interface" (keyed typeFamilyAxiomKey) typeFamilyInstances,
       tcInterfacePatSynMap = fromListChecked "pattern synonym interface" (keyed patSynKey) patSyns,
       tcInterfaceForeignImportMap = fromListChecked "foreign import interface" id foreignImports,
-      tcInterfaceRequiredArgumentMap = fromListChecked "required type argument interface" id requiredArguments,
       tcInterfaceCompleteSets = Set.fromList completeSets,
       tcInterfaceUniqueBound = uniqueBound
     }
@@ -169,7 +169,6 @@ emptyTcInterface =
       tcInterfaceTypeFamilyInstanceMap = Map.empty,
       tcInterfacePatSynMap = Map.empty,
       tcInterfaceForeignImportMap = Map.empty,
-      tcInterfaceRequiredArgumentMap = Map.empty,
       tcInterfaceCompleteSets = Set.empty,
       tcInterfaceUniqueBound = 0
     }
@@ -204,7 +203,6 @@ mergeTcInterface check left right =
       tcInterfaceTypeFamilyInstanceMap = merge "type family instance interface" tcInterfaceTypeFamilyInstanceMap,
       tcInterfacePatSynMap = merge "pattern synonym interface" tcInterfacePatSynMap,
       tcInterfaceForeignImportMap = merge "foreign import interface" tcInterfaceForeignImportMap,
-      tcInterfaceRequiredArgumentMap = merge "required type argument interface" tcInterfaceRequiredArgumentMap,
       tcInterfaceCompleteSets = Set.union (tcInterfaceCompleteSets left) (tcInterfaceCompleteSets right),
       tcInterfaceUniqueBound = max (tcInterfaceUniqueBound left) (tcInterfaceUniqueBound right)
     }
@@ -269,7 +267,6 @@ partitionTcInterfaceByModule package unitNames interface =
           tcInterfaceClassMap = Map.filterWithKey (foreign' globalOrigin) (tcInterfaceClassMap interface),
           tcInterfacePatSynMap = Map.filterWithKey (foreign' termOrigin) (tcInterfacePatSynMap interface),
           tcInterfaceForeignImportMap = Map.filterWithKey (foreign' termOrigin) (tcInterfaceForeignImportMap interface),
-          tcInterfaceRequiredArgumentMap = Map.filterWithKey (foreign' termOrigin) (tcInterfaceRequiredArgumentMap interface),
           tcInterfaceUniqueBound = tcInterfaceUniqueBound interface
         }
     moduleFacts name
@@ -294,7 +291,6 @@ tcInterfaceOfModule package name interface =
       tcInterfaceTypeFamilyInstanceMap = Map.filterWithKey (own axiomOrigin) (tcInterfaceTypeFamilyInstanceMap interface),
       tcInterfacePatSynMap = Map.filterWithKey (own termOrigin) (tcInterfacePatSynMap interface),
       tcInterfaceForeignImportMap = Map.filterWithKey (own termOrigin) (tcInterfaceForeignImportMap interface),
-      tcInterfaceRequiredArgumentMap = Map.filterWithKey (own termOrigin) (tcInterfaceRequiredArgumentMap interface),
       tcInterfaceCompleteSets = Set.filter ((\(origin, moduleName') -> origin /= package || moduleName' == name) . completeSetOrigin) (tcInterfaceCompleteSets interface)
     }
   where
@@ -312,6 +308,29 @@ tcInterfaceOfModule package name interface =
     instanceOrigin ((instancePackage, instanceModule), _)
       | instancePackage == packageIdText package = Just instanceModule
       | otherwise = Nothing
+
+-- | The instance facts that a module group sees, with an index of the
+-- instances by their class.
+--
+-- 'addInstanceFacts' shares the maps and the index of the first argument.
+-- Thus the facts of a unit cost time only for the facts that the units below
+-- it do not have.
+data InstanceFacts = InstanceFacts
+  { instanceFactsInterface :: !TcInterface,
+    instanceFactsIndex :: InstanceIndex
+  }
+
+instanceFactsFromInterface :: TcInterface -> InstanceFacts
+instanceFactsFromInterface interface =
+  InstanceFacts interface (addInstanceIndex (tcInterfaceInstanceMap interface) emptyInstanceIndex)
+
+-- | Add the facts of an interface. The interfaces must agree on each fact
+-- that they share.
+addInstanceFacts :: InstanceFacts -> TcInterface -> InstanceFacts
+addInstanceFacts (InstanceFacts known index) added =
+  InstanceFacts
+    (mergeTcInterface TrustMergedFacts known added)
+    (addInstanceIndex (Map.difference (tcInterfaceInstanceMap added) (tcInterfaceInstanceMap known)) index)
 
 -- | The module that declares a fact: its name and its package. The name
 -- comes first, because two module names differ sooner than two package
@@ -331,31 +350,38 @@ type ModuleOrigin = (Text, PackageId)
 data FactEnv = FactEnv
   { factEnvModules :: !(Map.Map ModuleOrigin TcInterface),
     factEnvExtra :: !TcInterface,
+    -- | The instances of the extra interface, by their class.
+    factEnvInstances :: InstanceIndex,
     -- | A number above each unique in the facts.
     factEnvUniqueBound :: !Int
   }
   deriving (Show)
 
 -- | An environment of the given facts.
-mkFactEnv :: Map.Map ModuleOrigin TcInterface -> TcInterface -> Int -> FactEnv
+mkFactEnv :: Map.Map ModuleOrigin TcInterface -> InstanceFacts -> Int -> FactEnv
 mkFactEnv modules extra bound =
   FactEnv
     { factEnvModules = modules,
-      factEnvExtra = extra,
+      factEnvExtra = instanceFactsInterface extra,
+      factEnvInstances = instanceFactsIndex extra,
       factEnvUniqueBound = bound
     }
 
 emptyFactEnv :: FactEnv
-emptyFactEnv = mkFactEnv Map.empty emptyTcInterface 0
+emptyFactEnv = mkFactEnv Map.empty (instanceFactsFromInterface emptyTcInterface) 0
 
 -- | The facts of one merged interface. Each lookup reads that interface.
 factEnvFromInterface :: TcInterface -> FactEnv
-factEnvFromInterface interface = mkFactEnv Map.empty interface (tcInterfaceUniqueBound interface)
+factEnvFromInterface interface = mkFactEnv Map.empty (instanceFactsFromInterface interface) (tcInterfaceUniqueBound interface)
 
 -- | The facts of the given modules, and the extra facts.
 factEnvFromModules :: Map.Map ModuleOrigin TcInterface -> TcInterface -> FactEnv
-factEnvFromModules modules extra =
-  mkFactEnv modules extra (Map.foldl' (\bound interface -> max bound (tcInterfaceUniqueBound interface)) (tcInterfaceUniqueBound extra) modules)
+factEnvFromModules modules = factEnvFromInstanceFacts modules . instanceFactsFromInterface
+
+-- | 'factEnvFromModules' for extra facts that have an index already.
+factEnvFromInstanceFacts :: Map.Map ModuleOrigin TcInterface -> InstanceFacts -> FactEnv
+factEnvFromInstanceFacts modules extra =
+  mkFactEnv modules extra (Map.foldl' (\bound interface -> max bound (tcInterfaceUniqueBound interface)) (tcInterfaceUniqueBound (instanceFactsInterface extra)) modules)
 
 -- | Add the facts of boot files to an environment. Each interface has the
 -- facts that the boot file of one module declares. The facts of a module
@@ -369,7 +395,7 @@ factEnvWithBoots boots env
   | otherwise =
       mkFactEnv
         (Map.union (factEnvModules env) added)
-        (mergeTcInterfaces TrustMergedFacts (factEnvExtra env : map tcInterfaceInstanceFacts (Map.elems added)))
+        (List.foldl' addInstanceFacts (InstanceFacts (factEnvExtra env) (factEnvInstances env)) (map tcInterfaceInstanceFacts (Map.elems added)))
         (Map.foldl' (\bound interface -> max bound (tcInterfaceUniqueBound interface)) (factEnvUniqueBound env) added)
   where
     added = Map.difference boots (factEnvModules env)
@@ -460,10 +486,6 @@ factEnvKindPolymorphicTyCon key env
       Just info
   | otherwise = Nothing
 
--- | The number of instances in the facts.
-factEnvInstanceCount :: FactEnv -> Int
-factEnvInstanceCount = Map.size . tcInterfaceInstanceMap . factEnvExtra
-
 -- | The instances in the facts that the given module declares, in the
 -- order of 'tcInterfaceInstances'. The key of an instance starts with its
 -- module, thus the instances of one module are next to each other.
@@ -486,9 +508,6 @@ factEnvPatSyn key = lookupFact tcInterfacePatSynMap (entityOrigin key) key
 
 factEnvForeignImport :: Entity -> FactEnv -> Maybe TcForeignImportInfo
 factEnvForeignImport key = lookupFact tcInterfaceForeignImportMap (entityOrigin key) key
-
-factEnvRequiredTypeArguments :: Entity -> FactEnv -> Maybe [RequiredTypeArgument]
-factEnvRequiredTypeArguments key = lookupFact tcInterfaceRequiredArgumentMap (entityOrigin key) key
 
 -- | Each fact of one table: the extra facts first, then each module.
 -- A fact can be in the extra facts and in a module.

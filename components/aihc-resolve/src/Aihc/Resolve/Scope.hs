@@ -900,7 +900,21 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
 
     -- The own names and the imported names. The top-level scope also has
     -- the own names qualified by the name of the module.
-    availableScope = topLevel {scopeQualifiedModules = scopeQualifiedModules imported}
+    --
+    -- An own name hides the imported name, thus the facts about the imported
+    -- name are not facts about the own name. For example, an own operator
+    -- without a fixity declaration must not export the fixity of an imported
+    -- operator.
+    availableScope =
+      topLevel
+        { scopeQualifiedModules = scopeQualifiedModules imported,
+          scopeFixities = ownFacts scopeTerms scopeFixities,
+          scopeTypeFixities = ownFacts scopeTypes scopeTypeFixities,
+          scopeRecordFields = ownFacts scopeTerms scopeRecordFields
+        }
+    ownFacts :: (Scope -> Map.Map Text Entity) -> (Scope -> Map.Map Text facts) -> Map.Map Text facts
+    ownFacts names facts =
+      facts ownScope `Map.union` (facts imported `Map.withoutKeys` Map.keysSet (names ownScope))
 
     -- A module without an export list exports the data family of each
     -- data instance that it declares, also when it imports the family, as

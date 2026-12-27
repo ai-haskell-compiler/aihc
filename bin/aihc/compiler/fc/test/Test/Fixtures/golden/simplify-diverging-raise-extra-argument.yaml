@@ -1,0 +1,42 @@
+---
+extensions:
+- MagicHash
+modules:
+- |
+  module Test (use) where
+
+  import GHC.Prim (raise#, (+#))
+  import GHC.Types (Int (..))
+
+  use :: Int -> Int -> Int
+  use code value = case (raise# code :: Int -> Int) value of
+    I# result -> I# (result +# 1#)
+passes:
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    raise# = 2.vraise# :: ∀(a : tRuntimeRep) (b : sType) (c : tTYPE a). FUN @sLiftedRep @a b c
+
+  import headers
+    constructors [3.cI#] 3.tInt :: sType;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub val 1.vuse :: tInt → tInt → tInt
+    = λ(x : tInt) (unused y : tInt).
+      absurd prim raise# @sLiftedRep @tInt @(tInt → tInt) x return (tInt)
+status: pass
+reason: The code after a raise# that has more arguments than it takes never runs.

@@ -18,13 +18,13 @@
 -- * A variable that the code outside the quote binds becomes a call of
 --   @lift@, which makes the syntax tree of the value of the variable.
 --
--- The new expression has names that are not resolved, so name resolution
--- runs again on the module. The second time must start from the module as
--- the parser gave it: the resolver adds annotations around some syntax, and
--- the type checker does not accept such annotations two times. Thus,
--- 'desugarModuleQuotes' takes the two forms of the module. It reads the
--- resolutions from the resolved form and puts the new expressions into the
--- parsed form.
+-- The new expression has names that are not resolved, so the resolver
+-- resolves it in the scope of the quote. The new expression must have the
+-- form that the parser gives: the resolver adds annotations around some
+-- syntax, and the type checker does not accept such annotations two times.
+-- Thus, 'desugarQuote' takes the two forms of the quote. It reads the
+-- resolutions from the resolved form, and takes the bodies of the splices
+-- from the parsed form.
 --
 -- The new expression refers to the Template Haskell library through the
 -- module aliases of 'quoteImports'. A module that has a quote gets these
@@ -34,11 +34,10 @@
 -- outside the subset stays as it is.
 module Aihc.Th.Quote
   ( moduleHasQuote,
-    resolvedModuleHasQuote,
     quoteAlias,
     quoteImports,
     quoteLibraryModules,
-    desugarModuleQuotes,
+    desugarQuote,
     desugarSpliceBody,
     localBinderNames,
     renameQuotedPackage,
@@ -97,12 +96,6 @@ moduleHasQuote = any hasQuote . moduleDecls
         ETHPatQuote {} -> True
         ETHTypedQuote {} -> True
         _ -> False
-
--- | Whether a resolved module has an expression quote or a name quote. The
--- result is the same as the result of 'moduleHasQuote' for the parsed form
--- of the module, and this function does not use a generic walk.
-resolvedModuleHasQuote :: R.Module -> Bool
-resolvedModuleHasQuote = not . null . resolvedModuleQuotes
 
 -- | The alias of the modules that the new expressions refer to.
 quoteAlias :: Text
@@ -188,22 +181,12 @@ data ResolvedQuote
   | ResolvedPatternQuote R.Pattern
   | ResolvedTypedQuote R.Expr
 
--- | Change each quote of a module that is in the subset. The first module
--- is the parsed form, and the second module is the resolved form of the
--- same module. The result is the parsed form with the new expressions. A
--- quote in an expression quote stays, with the quote that contains it.
---
--- The resolver keeps the declarations and their order. The generic walk of
--- a parsed declaration costs much more than the walk of its resolved form.
--- Thus, the resolved form selects the declarations that the function
--- changes.
-desugarModuleQuotes :: Module -> R.Module -> Module
-desugarModuleQuotes modu resolved =
-  modu {moduleDecls = zipWith desugarDecl (moduleDecls modu) (R.moduleDecls resolved)}
-  where
-    desugarDecl parsedDecl resolvedDecl
-      | null (resolvedModuleQuotes resolvedDecl) = parsedDecl
-      | otherwise = desugarQuotes Set.empty mempty parsedDecl resolvedDecl
+-- | Change a quote of a module that is in the subset. The first expression
+-- is the parsed form of the quote, and the second expression is its
+-- resolved form. The result is the new expression, in the parsed form. The
+-- quotes in the splices of the quote also change.
+desugarQuote :: Expr -> R.Expr -> Expr
+desugarQuote = desugarQuotes Set.empty mempty
 
 -- | Change each quote of a splice body that is in the subset. The second
 -- body is the parsed form, and the third body is the same body that the
@@ -359,7 +342,7 @@ quotedModuleNames package home modu
         _ -> expr
 
 -- | Change each quote of a syntax tree that is in the subset, as
--- 'desugarModuleQuotes' does. The set has the binders of the quotes that
+-- 'desugarSpliceBody' does. The set has the binders of the quotes that
 -- contain the syntax tree. A quote in the body of a splice of a quote can
 -- use a variable that the outer quote binds. Such a variable becomes a
 -- name with no module, as in the outer quote.

@@ -1519,7 +1519,7 @@ sharedHelperSignature helper =
     HelperExit -> Nothing
     HelperContinue shape | not (common shape) -> Nothing
     HelperApply [shape] | commonApply shape -> Just (helperSignature helper)
-    HelperApply _ -> Nothing
+    HelperApply _ -> shaped
     HelperApplyFrame _ -> Nothing
     HelperCollectReplay _ -> shaped
     HelperReplayEntry _ -> shaped
@@ -1533,14 +1533,31 @@ sharedHelperSignature helper =
       | otherwise = Nothing
 
 -- | The helpers that push a frame or replay a function with a usual number
--- of words. The runtime unit has the only copy of each of them, and
+-- of words, and the frequent applications. The runtime unit has the only copy
+-- of each of them, and
 -- 'runtimeLirUnit' makes the code. Each word has the type 'Ptr'. A helper of
 -- another shape stays in the module that uses it. A target with 64-bit
 -- pointers needs the local copies only above the limit, because
 -- 'helperShape' gives each word the type 'Ptr' there.
 runtimeShapeHelpers :: Set Helper
 runtimeShapeHelpers =
-  Set.fromList [make (replicate count Ptr) | count <- [0 .. runtimeShapeLimit], make <- [HelperForce EvalUpdate, HelperCollectReplay, HelperReplayEntry]]
+  Set.fromList $
+    [make (replicate count Ptr) | count <- [0 .. runtimeShapeLimit], make <- [HelperForce EvalUpdate, HelperCollectReplay, HelperReplayEntry]]
+      <> map HelperApply runtimeApplyGroups
+
+-- | The argument groups of the frequent applications. Each argument is a
+-- root, or the first arguments are addresses, as in an application of a
+-- function to a string literal. The runtime files give the applications to
+-- no argument, one root, and one integer. The frames that these helpers push
+-- are private to the runtime unit. A module with its own apply helper has
+-- its own frames.
+runtimeApplyGroups :: [[ApplyShape]]
+runtimeApplyGroups =
+  [replicate count root | count <- [2 .. grinApplyGroupLimit]]
+    <> [replicate addresses address <> replicate roots root | addresses <- [1, 2], roots <- [0, 1]]
+  where
+    root = [(Ptr, True)]
+    address = [(Ptr, False)]
 
 -- | The most words of a helper that the runtime unit has. In the @aihc@
 -- program at @-O1@, 97% of the code of these helpers is within this limit.
@@ -5282,6 +5299,14 @@ compilePrimitive ctx env vars runtimeRep name arguments =
           header <- loadConstructorInfo 0 object
           index <- loadInfoConstructorIndex (typedOperand header)
           bind [index]
+    -- The first argument is an evaluated value of a constructor with boxed
+    -- fields only. The fields start after the header word.
+    ("aihcDataField#", [value, position]) -> do
+      object <- pointerValue ctx env value >>= pointerAddress
+      offset <- word position >>= \index -> emitValue "field_offset" I64 (Binary Mul I64 index (OperandLiteral (LitInt 8)))
+      slot <- emitValue "field_slot" Ptr (PtrAdd object (typedOperand offset))
+      field <- loadSlot HeapRegion "field" I64 (typedOperand slot) 8
+      bind [field]
     ("not#", [value]) -> do
       operand <- word value
       result <- emitValue "result" I64 (Binary Xor I64 operand (OperandLiteral (LitInt (-1))))
@@ -6997,7 +7022,7 @@ generateHelper env helper =
         storeSlot AnyRegion ty (OperandVar var) arguments (toInteger (8 * index))
       capability <- capabilityOperand context
       applySlow capability context current continuation continuationSlot arguments 1 (length shape)
-      finishFunction symbol Internal (contextParameters <> ((function, Ptr) : (continuation, Ptr) : values)) [] AihcConvention
+      finishFunction symbol linkage (contextParameters <> ((function, Ptr) : (continuation, Ptr) : values)) [] AihcConvention
     -- Several groups, as the eval/apply model of GHC does it. A closure
     -- whose remaining arity equals the group count takes every value in its
     -- entry. A closure that takes k < n groups gets the first k groups, and
@@ -7063,7 +7088,7 @@ generateHelper env helper =
         storeSlot AnyRegion ty (OperandVar var) arguments (toInteger (8 * index))
       capability <- capabilityOperand context
       applySlow capability context current continuation continuationSlot arguments count (length values)
-      finishFunction symbol Internal (contextParameters <> ((function, Ptr) : (continuation, Ptr) : values)) [] AihcConvention
+      finishFunction symbol linkage (contextParameters <> ((function, Ptr) : (continuation, Ptr) : values)) [] AihcConvention
     -- The frame applies the function that arrives to the groups it holds,
     -- with the parent as the continuation.
     HelperApplyFrame groups -> do

@@ -1,5 +1,6 @@
 {-# LANGUAGE ConstraintKinds #-}
 {-# LANGUAGE ImplicitParams #-}
+{-# LANGUAGE MagicHash #-}
 
 module GHC.Internal.Stack.Types
   ( SrcLoc (..),
@@ -9,14 +10,17 @@ module GHC.Internal.Stack.Types
     freezeCallStack,
     fromCallSiteList,
     getCallStack,
+    pushCallSite#,
     pushCallStack,
   )
 where
 
+import GHC.CString (unpackCStringUtf8#)
 import GHC.Internal.Data.Bool ((&&))
 import GHC.Internal.Base (String)
 import GHC.Internal.Classes (Eq (..))
-import GHC.Types (Int, List (..))
+import GHC.Prim
+import GHC.Types (Char (..), Int (..), List (..))
 
 -- | A source location for one call site.
 data SrcLoc = SrcLoc
@@ -75,3 +79,51 @@ getCallStack (FreezeCallStack stack) = getCallStack stack
 pushCallStack :: (String, SrcLoc) -> CallStack -> CallStack
 pushCallStack _ stack@(FreezeCallStack _) = stack
 pushCallStack (name, location) stack = PushCallStack name location stack
+
+-- | Add the call site of an occurrence unless the call stack is frozen.
+--
+-- The compiler writes a call of this function for each occurrence of a
+-- function with 'HasCallStack'. A program has many such occurrences, so the
+-- call has only two string literals. The first literal has five lines: the
+-- name of the function, the start line, the start column, the end line, and
+-- the end column. The second literal is the same for all the occurrences of
+-- a source file. It has three parts: the package, the module, and the file.
+-- The file is all the text after the second line, because the name of a file
+-- can contain a newline.
+pushCallSite# :: Addr# -> Addr# -> CallStack -> CallStack
+pushCallSite# _ _ stack@(FreezeCallStack _) = stack
+pushCallSite# site file stack = PushCallStack (siteLine 0# site) location stack
+  where
+    location =
+      SrcLoc
+        (siteLine 0# file)
+        (siteLine 1# file)
+        (siteRest 2# (unpackCStringUtf8# file))
+        (siteNumber 1# site)
+        (siteNumber 2# site)
+        (siteNumber 3# site)
+        (siteNumber 4# site)
+
+-- | One line of a literal. The first line has the number zero.
+siteLine :: Int# -> Addr# -> String
+siteLine number literal = line (siteRest number (unpackCStringUtf8# literal))
+  where
+    line (C# '\n'# : _) = []
+    line (character : text) = character : line text
+    line [] = []
+
+-- | The text after a number of lines.
+siteRest :: Int# -> String -> String
+siteRest 0# text = text
+siteRest count text = siteRest (count -# 1#) (rest text)
+  where
+    rest (C# '\n'# : later) = later
+    rest (_ : later) = rest later
+    rest [] = []
+
+-- | The decimal number on one line of a literal.
+siteNumber :: Int# -> Addr# -> Int
+siteNumber number literal = value 0# (siteLine number literal)
+  where
+    value total (C# digit : digits) = value (total *# 10# +# (ord# digit -# 48#)) digits
+    value total [] = I# total

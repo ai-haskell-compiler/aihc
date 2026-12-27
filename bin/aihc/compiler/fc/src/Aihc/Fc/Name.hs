@@ -44,7 +44,7 @@ data Sort
   | SortTypeVariable
   | SortAxiom
   | SortSynonym
-  deriving stock (Eq, Ord, Show, Read, Generic)
+  deriving stock (Eq, Ord, Enum, Show, Read, Generic)
   deriving anyclass (NFData)
 
 -- | Equality class for a name. A free @t@ name may match a synonym.

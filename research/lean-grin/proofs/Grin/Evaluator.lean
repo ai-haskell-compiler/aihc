@@ -18,7 +18,7 @@ theorems for the reader use only the machine.
 
 namespace Grin
 
-open Aihc.Grin.Syntax
+open Fc Fc.Containers Fc.Aihc.Grin.Syntax
 
 /-- How an evaluation with a limit ends. -/
 inductive Res where
@@ -40,7 +40,7 @@ structure Level where
   force : Addr → Heap → Res
 
 /-- Enter a function with its arguments. -/
-def callWith (P : Program) (L : Level) (f : FunctionName) (ws : List Val) (H : Heap) : Res :=
+def callWith (P : Program) (L : Level) (f : Name) (ws : List Val) (H : Heap) : Res :=
   match P.functions f with
   | some (parameters, body) =>
     if parameters.length = ws.length then L.run (Rho.empty.bind parameters ws) body H else .err
@@ -80,9 +80,9 @@ def evalWith (P : Program) (L : Level) (mode : GrinEvalUpdate) (w : Val) (H : He
 theorem fetched_iff : fetched tag c = some ws ↔ c = storedCell tag ws := by
   constructor
   · intro h
-    cases c <;> cases tag <;> simp_all [fetched, storedCell]
+    cases c <;> cases tag <;> simp_all [fetched, storedCell, sameTag_iff]
   · rintro rfl
-    cases tag <;> simp [fetched, storedCell]
+    cases tag <;> simp [fetched, storedCell, sameTag_iff]
 
 mutual
 /-- The evaluation of an expression. `L` evaluates the functions and the cells
@@ -90,31 +90,31 @@ that the expression enters. -/
 def exec (P : Program) (L : Level) (ρ : Rho) (e : GrinExpr) (H : Heap) : Res :=
   match e with
   | .GrinConstant vs =>
-    match values P ρ vs with
+    match values P ρ (items vs) with
     | some ws => .ok ws H
     | none => .err
   | .GrinBind xs e body =>
     (exec P L ρ e H).andThen fun ws H₁ =>
-      if xs.length = ws.length then exec P L (ρ.bind xs ws) body H₁ else .err
+      if (items xs).length = ws.length then exec P L (ρ.bind (items xs) ws) body H₁ else .err
   | .GrinStore n =>
-    match values P ρ n.grinNodeFields with
-    | some ws => .ok [.loc H.length] (H ++ [storedCell n.grinNodeTag ws])
+    match values P ρ (items (grinNodeFields n)) with
+    | some ws => .ok [.loc H.length] (H ++ [storedCell (tagOf (grinNodeTag n)) ws])
     | none => .err
   | .GrinFetch tag v =>
     match value P ρ v with
     | some (.loc a) =>
-      match H[a]?.bind (fetched tag) with
+      match H[a]?.bind (fetched (tagOf tag)) with
       | some ws => .ok ws H
       | none => .err
     | _ => .err
   | .GrinCall _ f vs =>
-    match values P ρ vs with
-    | some ws => callWith P L f ws H
+    match values P ρ (items vs) with
+    | some ws => callWith P L (nameOf f) ws H
     | none => .err
   | .GrinPrimitiveCall _ name vs =>
-    match values P ρ vs with
+    match values P ρ (items vs) with
     | some ws =>
-      match P.prim name ws H with
+      match P.prim (nameOf name) ws H with
       | some (rs, H₁) => .ok rs H₁
       | none => .err
     | none => .err
@@ -133,19 +133,19 @@ def exec (P : Program) (L : Level) (ρ : Rho) (e : GrinExpr) (H : Heap) : Res :=
 termination_by structural e
 
 /-- The evaluation of the first alternative that matches. -/
-def execAlts (P : Program) (L : Level) (ρ : Rho) (w : Val) (i : Inspected) (alternatives : List GrinAlt)
+def execAlts (P : Program) (L : Level) (ρ : Rho) (w : Val) (i : Inspected) (alternatives : GHC.Types.«[]» GrinAlt)
     (H : Heap) : Res :=
   match alternatives with
-  | [] => .err
-  | alternative :: rest =>
+  | .«[]» => .err
+  | .«:» alternative rest =>
     match matchAlt w i alternative with
-    | some fields => execAlt P L (ρ.bind alternative.grinAltBinders fields) alternative H
+    | some fields => execAlt P L (ρ.bind (items (grinAltBinders alternative)) fields) alternative H
     | none => execAlts P L ρ w i rest H
 termination_by structural alternatives
 
 def execAlt (P : Program) (L : Level) (ρ : Rho) (alternative : GrinAlt) (H : Heap) : Res :=
   match alternative with
-  | .mk _ _ rhs => exec P L ρ rhs H
+  | .GrinAlt _ _ rhs => exec P L ρ rhs H
 termination_by structural alternative
 end
 
@@ -278,18 +278,43 @@ theorem evalWith_meets (L : Adequate P n l) (found : value P ρ v = some w) (K :
           exact .steps (.one (.singleOther found cell fun f ws same => other f ws rfl (same ▸ cell)))
             (forceWith_meets L _ K H)
 
-theorem execAlts_select (alternatives : List GrinAlt) : execAlts P l ρ w i alternatives H =
-    match select w i alternatives with
+theorem execAlts_select (alternatives : GHC.Types.«[]» GrinAlt) : execAlts P l ρ w i alternatives H =
+    match select w i (items alternatives) with
     | some (alternative, fields) =>
-      exec P l (ρ.bind alternative.grinAltBinders fields) alternative.grinAltRhs H
+      exec P l (ρ.bind (items (grinAltBinders alternative)) fields) (grinAltRhs alternative) H
     | none => .err := by
   induction alternatives with
-  | nil => simp [execAlts, select]
-  | cons alternative rest ih =>
-    rw [execAlts, select]
+  | «[]» => simp [execAlts, select, items]
+  | «:» alternative rest ih =>
+    rw [execAlts, items, select]
     split
-    · next found => simp only [found]; cases alternative; rw [execAlt]
+    · next found => simp only [found]; cases alternative; rw [execAlt]; rfl
     · next found => simp only [found]; exact ih
+
+theorem select_mem (h : select w i alternatives = some (alternative, fields)) : alternative ∈ alternatives := by
+  induction alternatives with
+  | nil => simp [select] at h
+  | cons first rest ih =>
+    simp only [select] at h
+    split at h
+    · cases h; exact .head _
+    · exact .tail _ (ih h)
+
+theorem smaller_item {a : Type} [SizeOf a] {x : a} {list : GHC.Types.«[]» a} (member : x ∈ items list) : sizeOf x < sizeOf list := by
+  induction list with
+  | «[]» => simp [items] at member
+  | «:» y rest ih =>
+    simp only [items, List.mem_cons] at member
+    rcases member with rfl | member
+    · simp; omega
+    · have := ih member; simp; omega
+
+theorem smaller_rhs {alternatives : GHC.Types.«[]» GrinAlt} (member : alternative ∈ items alternatives) :
+    sizeOf (grinAltRhs alternative) < sizeOf alternatives := by
+  have := smaller_item member
+  cases alternative
+  simp [grinAltRhs] at this ⊢
+  omega
 
 theorem exec_meets (L : Adequate P n l) : ∀ (e : GrinExpr) (ρ : Rho) (K : Stack) (H : Heap),
     Meets P (n + 1) ⟨.run ρ e, K, H⟩ K (exec P l ρ e H) := by
@@ -372,19 +397,10 @@ theorem exec_meets (L : Adequate P n l) : ∀ (e : GrinExpr) (ρ : Rho) (K : Sta
           rw [execAlts_select]
           split
           · next alternative fields selected =>
-            have member : alternative ∈ alternatives := by
-              clear ih h
-              induction alternatives with
-              | nil => simp [select] at selected
-              | cons first rest ih =>
-                simp only [select] at selected
-                split at selected
-                · cases selected; exact .head _
-                · exact .tail _ (ih selected)
-            have smaller : sizeOf alternative.grinAltRhs < size := by
-              have := List.sizeOf_lt_of_mem member
-              cases alternative
-              simp at h this ⊢
+            have member : alternative ∈ items alternatives := select_mem selected
+            have smaller : sizeOf (grinAltRhs alternative) < size := by
+              have := smaller_rhs member
+              simp at h
               omega
             exact .steps (.one (.case found seen selected)) (ih _ smaller _ rfl _ K H)
           · next none => exact wrong fun t step => by cases step; simp_all

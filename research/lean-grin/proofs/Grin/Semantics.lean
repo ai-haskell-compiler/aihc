@@ -11,7 +11,7 @@ This file has the facts that do not depend on the simplifier:
 
 namespace Grin
 
-open Aihc.Grin.Syntax
+open Fc Fc.Containers Fc.Aihc.Grin.Syntax
 
 variable {P : Program}
 
@@ -51,7 +51,7 @@ theorem storedCell_injective (h : storedCell tag ws = storedCell tag ws') : ws =
 theorem Step.deterministic (h : Step P s t) (h' : Step P s u) : t = u := by
   cases h <;> cases h' <;> simp_all
   case fetch.fetch cell _ _ cell' => exact storedCell_injective cell'
-  case singleThunk.singleOther other _ same => exact other _ _ same.symm
+  case singleThunk.singleOther => grind
 
 theorem Final.no_step (h : Final s) : ¬Step P s t := by
   obtain ⟨ws, H, rfl⟩ := h

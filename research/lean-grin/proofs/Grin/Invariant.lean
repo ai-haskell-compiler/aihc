@@ -1,6 +1,6 @@
-import Aihc.Grin.Simplify
+import Fc.Aihc.Grin.Simplify
 import Grin.Heap
-import Grin.Library
+import Grin.Scope
 
 /-!
 # What the simplifier knows
@@ -13,34 +13,16 @@ heap. This is always the heap of the source program.
 * `isEvaluated_whnf`: the test of the rule for `eval` is correct.
 * `EnvOK.later`: the claims stay true when the heap changes.
 * `bindResults_ok`: the claims that a bind adds are true.
+
+`EnvIn` says that the sets and the maps of an `Env` are correct trees, and that
+their variables are in scope.
 -/
 
 namespace Grin
 
-open Aihc.Grin.Syntax Aihc.Grin.Analysis Aihc.Grin.Simplify
+open Fc Fc.Containers Fc.Aihc.Grin.Syntax Fc.Aihc.Grin.Analysis Fc.Aihc.Grin.Simplify
 
 variable {P : Program}
-
-/-! ## Variables
-
-The generated instances compare the name and the unique of a variable. -/
-
-theorem compare_key (x y : GrinVar) : compare x y = compare (key x) (key y) := rfl
-
-instance : Std.TransOrd GrinVar :=
-  inferInstanceAs (Std.TransCmp (compareOn key))
-
-instance : Std.TransOrd FunctionName :=
-  inferInstanceAs (Std.TransCmp (compareOn FunctionName.unFunctionName))
-
-theorem compare_eq {x y : GrinVar} : compare x y = .eq ↔ key x = key y := by
-  rw [compare_key]
-  change (compareLex (compareOn Prod.fst) (compareOn Prod.snd)) (key x) (key y) = .eq ↔ _
-  simp [compareLex, compareOn, Ordering.then_eq_eq, Prod.ext_iff]
-
-theorem beq_eq {x y : GrinVar} : (x == y) = true ↔ key x = key y := by
-  change ((x.grinVarName == y.grinVarName) && (x.grinVarUnique == y.grinVarUnique)) = true ↔ _
-  simp [key]
 
 /-! ## Environments -/
 
@@ -99,17 +81,9 @@ theorem values_bound {ρ : Rho} (distinct : (xs.map key).Nodup) (length : xs.len
 
 /-! ## The claims -/
 
-/-- The variables that are in scope, by their identity. -/
-abbrev Scope := List (String × Int)
-
-/-- The variables of an operand are in scope. -/
-def ValueIn (S : Scope) : GrinValue → Prop
-  | .GrinVarValue x => key x ∈ S
-  | _ => True
-
 /-- The cell at an address holds this node, or it held this node when the node
 is a thunk. -/
-def NodeAt (H : Heap) (a : Addr) (tag : GrinNodeTag) (ws : List Val) : Prop :=
+def NodeAt (H : Heap) (a : Addr) (tag : Tag) (ws : List Val) : Prop :=
   ∃ c, H[a]? = some c ∧ (storedCell tag ws).Later c
 
 /-- A value in weak-head normal form: a literal, or a pointer that points
@@ -120,31 +94,47 @@ def Whnf (H : Heap) : Val → Prop
 
 /-- The claim that a value points at a known node. -/
 def Points (P : Program) (H : Heap) (ρ : Rho) (v : GrinValue) (n : GrinNode) : Prop :=
-  ∃ a ws, value P ρ v = some (.loc a) ∧ values P ρ n.grinNodeFields = some ws ∧
-    NodeAt H a n.grinNodeTag ws
+  ∃ a ws, value P ρ v = some (.loc a) ∧ values P ρ (items (grinNodeFields n)) = some ws ∧
+    NodeAt H a (tagOf (grinNodeTag n)) ws
+
+/-- The keys of `envPointers`: a constructor and the variables of its fields. -/
+abbrev PointerKey := GHC.Tuple.Tuple2 Data.Text.Internal.Text (GHC.Types.«[]» GrinVar)
+
+def pointerOrder : PointerKey → PointerKey → Ordering := pairOrder textOrder (listOrder varOrder)
+
+instance : Std.TransCmp pointerOrder := inferInstanceAs (Std.TransCmp (pairOrder textOrder (listOrder varOrder)))
+
+theorem pointer_orders : Orders «$dOrd$2» pointerOrder := pair_orders text_orders (list_orders grinVar_orders)
 
 /-- The node that a key of `envPointers` describes. -/
-def pointerNode (k : Hs.Text × List GrinVar) : GrinNode :=
-  ⟨.GrinConstructor k.1 0, k.2.map .GrinVarValue⟩
+def pointerNode (k : PointerKey) : GrinNode :=
+  .GrinNode (.GrinConstructor (pairValue k).1 0) (haskell ((items (pairValue k).2).map .GrinVarValue))
 
-/-- The claims of an `Env` name only variables in scope, and the static nodes
-name no variables. -/
+/-- The sets and maps of an `Env` are correct. Its claims name only variables in
+scope, and the static nodes name no variables. A node has fewer fields than
+`limit`, because the code compares the numbers of fields as machine integers. -/
 structure EnvIn (env : Env) (S : Scope) : Prop where
-  known : ∀ x n, env.envKnown.lookup x = some n → key x ∈ S ∧ ∀ v ∈ n.grinNodeFields, ValueIn S v
-  evaluated : ∀ x, env.envEvaluated.Has x → key x ∈ S
-  pointers : ∀ k y, env.envPointers.lookup k = some y → key y ∈ S ∧ ∀ x ∈ k.2, key x ∈ S
-  statics : ∀ name n, env.envStatics.lookup name = some n → ∀ v ∈ n.grinNodeFields, ValueIn [] v
+  knownGood : GoodMap varOrder (envKnown env)
+  evaluatedIn : SetIn S (envEvaluated env)
+  pointersGood : GoodMap pointerOrder (envPointers env)
+  pointerVars : SetIn S (envPointerVars env)
+  staticsGood : GoodMap textOrder (envStatics env)
+  known : ∀ x n, (envKnown env).get varOrder x = some n →
+    key x ∈ S ∧ (∀ v ∈ items (grinNodeFields n), ValueIn S v) ∧ (items (grinNodeFields n)).length < limit
+  pointers : ∀ k y, (envPointers env).get pointerOrder k = some y → key y ∈ S ∧ ∀ x ∈ items (pairValue k).2, key x ∈ S
+  statics : ∀ name n, (envStatics env).get textOrder name = some n →
+    (∀ v ∈ items (grinNodeFields n), ValueIn [] v) ∧ (items (grinNodeFields n)).length < limit
 
 /-- Each static node is at the address of its global. -/
-def StaticsOK (P : Program) (statics : Hs.Map Hs.Text GrinNode) (H : Heap) : Prop :=
-  ∀ name n, statics.lookup name = some n → Points P H Rho.empty (.GrinGlobalValue name) n
+def StaticsOK (P : Program) (statics : Data.Map.Internal.Map Data.Text.Internal.Text GrinNode) (H : Heap) : Prop :=
+  ∀ name n, statics.get textOrder name = some n → Points P H Rho.empty (.GrinGlobalValue name) n
 
 /-- The claims of an `Env` are true. -/
 structure EnvOK (P : Program) (env : Env) (ρ : Rho) (H : Heap) : Prop where
-  known : ∀ x n, env.envKnown.lookup x = some n → Points P H ρ (.GrinVarValue x) n
-  evaluated : ∀ x, env.envEvaluated.Has x → ∃ w, ρ (key x) = some w ∧ Whnf H w
-  pointers : ∀ k y, env.envPointers.lookup k = some y → Points P H ρ (.GrinVarValue y) (pointerNode k)
-  statics : StaticsOK P env.envStatics H
+  known : ∀ x n, (envKnown env).get varOrder x = some n → Points P H ρ (.GrinVarValue x) n
+  evaluated : ∀ k, In (envEvaluated env) k → ∃ w, ρ k = some w ∧ Whnf H w
+  pointers : ∀ k y, (envPointers env).get pointerOrder k = some y → Points P H ρ (.GrinVarValue y) (pointerNode k)
+  statics : StaticsOK P (envStatics env) H
 
 theorem NodeAt.later (h : NodeAt H a tag ws) (change : Heap.Later H H') : NodeAt H' a tag ws := by
   obtain ⟨c, cell, stored⟩ := h
@@ -181,36 +171,64 @@ theorem EnvOK.later (h : EnvOK P env ρ H) (change : Heap.Later H H') : EnvOK P 
 
 /-! ## The test of the rule -/
 
-theorem knownNode_points (ok : EnvOK P env ρ H) (h : knownNode env v = some n) :
-    Points P H ρ v n := by
+/-- The node that the claims give for an operand. -/
+def knownAt (env : Env) : GrinValue → Option GrinNode
+  | .GrinVarValue x => (envKnown env).get varOrder x
+  | .GrinGlobalValue name => (envStatics env).get textOrder name
+  | .GrinLitValue _ => none
+
+theorem knownNode_eq (inside : EnvIn env S) (v : GrinValue) : knownNode env v = some (maybe (knownAt env v)) := by
+  cases v with
+  | GrinVarValue x => exact inside.knownGood.lookup grinVar_orders
+  | GrinGlobalValue name => exact inside.staticsGood.lookup text_orders
+  | GrinLitValue l => rfl
+
+theorem knownNode_points (ok : EnvOK P env ρ H) (h : knownAt env v = some n) : Points P H ρ v n := by
   cases v with
   | GrinVarValue x => exact ok.known x n h
   | GrinGlobalValue name => exact (ok.statics name n h).mono (by simp [Rho.empty])
-  | GrinLitValue l => simp [knownNode] at h
+  | GrinLitValue l => simp [knownAt] at h
 
-theorem isValueNode_whnf (h : NodeAt H a n.grinNodeTag ws) (isValue : isValueNode n = true) :
-    H[a]? = some (.node n.grinNodeTag ws) := by
+theorem isValueNode_whnf (h : NodeAt H a (tagOf (grinNodeTag n)) ws) (isValue : isValueNode n = .True) :
+    H[a]? = some (.node (tagOf (grinNodeTag n)) ws) := by
   obtain ⟨c, cell, stored⟩ := h
   revert isValue stored
   unfold isValueNode
-  cases n.grinNodeTag <;> simp_all [storedCell, Cell.Later]
+  cases grinNodeTag n <;> simp_all [storedCell, Cell.Later, tagOf]
 
-/-- The two reasons for which `isEvaluated` accepts a value. Only this proof
-depends on the form of the generated code. -/
-theorem isEvaluated_reason (h : isEvaluated env v = true) :
-    (∃ n, knownNode env v = some n ∧ isValueNode n = true) ∨
-      ∃ x, v = .GrinVarValue x ∧ env.envEvaluated.Has x := by
-  unfold isEvaluated at h
-  try simp only [] at h
-  repeat' split at h
-  all_goals simp_all [Hs.Set.Has]
+/-- The two reasons for which `isEvaluated` accepts a value. -/
+def EvaluatedAt (env : Env) (v : GrinValue) : Prop :=
+  (∃ n, knownAt env v = some n ∧ isValueNode n = .True) ∨ ∃ x, v = .GrinVarValue x ∧ In (envEvaluated env) (key x)
 
-/-- The test `isEvaluated` is correct: the value is in weak-head normal form. -/
-theorem isEvaluated_whnf (ok : EnvOK P env ρ H) (h : isEvaluated env v = true) :
-    ∃ w, value P ρ v = some w ∧ Whnf H w := by
-  rcases isEvaluated_reason h with ⟨n, known, isValue⟩ | ⟨x, rfl, has⟩
+/-- `isEvaluated` always has an answer. Only this proof depends on the form of
+the generated code. -/
+theorem isEvaluated_eq (inside : EnvIn env S) (v : GrinValue) :
+    ∃ answer, isEvaluated env v = some (boolean answer) ∧ (answer = true → EvaluatedAt env v) := by
+  unfold isEvaluated
+  simp only [knownNode_eq inside, Option.bind_some]
+  cases found : knownAt env v with
+  | some n =>
+    cases value : isValueNode n with
+    | True => exact ⟨true, congrArg some value, fun _ => .inl ⟨n, found, value⟩⟩
+    | False => exact ⟨false, congrArg some value, by simp⟩
+  | none =>
+    cases v with
+    | GrinVarValue x =>
+      obtain ⟨answer, eq, iff⟩ := inside.evaluatedIn.member x
+      exact ⟨answer, eq, fun yes => .inr ⟨x, rfl, iff.mp yes⟩⟩
+    | _ => exact ⟨false, rfl, by simp⟩
+
+theorem EvaluatedAt.whnf (ok : EnvOK P env ρ H) (h : EvaluatedAt env v) : ∃ w, value P ρ v = some w ∧ Whnf H w := by
+  rcases h with ⟨n, known, isValue⟩ | ⟨x, rfl, has⟩
   · obtain ⟨a, ws, pointer, fields, node⟩ := knownNode_points ok known
     exact ⟨_, pointer, _, _, isValueNode_whnf node isValue⟩
-  · exact ok.evaluated x has
+  · exact ok.evaluated _ has
+
+/-- The test `isEvaluated` is correct: the value is in weak-head normal form. -/
+theorem isEvaluated_whnf (inside : EnvIn env S) (ok : EnvOK P env ρ H) (h : isEvaluated env v = some .True) :
+    ∃ w, value P ρ v = some w ∧ Whnf H w := by
+  obtain ⟨answer, eq, reason⟩ := isEvaluated_eq inside v
+  rw [eq, Option.some.injEq, boolean_true] at h
+  exact (reason h).whnf ok
 
 end Grin

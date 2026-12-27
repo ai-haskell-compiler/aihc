@@ -150,8 +150,8 @@ compileGrinTo = compileGrinToFor Wasm.Static Nothing Nothing
 -- native step to it. The other targets do not read the clock.
 compileGrinToFor :: Wasm.CodeModel -> Maybe ModuleParts -> Maybe NativeSteps -> Bool -> Lower.ModuleSettings -> Llvm.CodeGoal -> NativeTarget -> Maybe FilePath -> GcGrinProgram -> FilePath -> FilePath -> IO Bool
 compileGrinToFor model parts steps lint settings goal target lirPath gcProgram sourcePath path = case target of
-  AppleArm64 -> fromMaybe (Arm64.writeGrinObjectWith steps lint settings lirPath gcProgram path) (parts >>= \moduleParts -> Arm64.writeGrinObjectPartsWith steps lint settings moduleParts lirPath gcProgram path) >> pure False
-  LinuxAmd64 -> fromMaybe (Amd64.writeGrinObjectWith steps lint settings lirPath gcProgram path) (parts >>= \moduleParts -> Amd64.writeGrinObjectPartsWith steps lint settings moduleParts lirPath gcProgram path) >> pure False
+  AppleArm64 -> fromMaybe (Arm64.writeGrinObjectWith (parts >>= modulePartsTemplates) steps lint settings lirPath gcProgram path) (parts >>= \moduleParts -> Arm64.writeGrinObjectPartsWith steps lint settings moduleParts lirPath gcProgram path) >> pure False
+  LinuxAmd64 -> fromMaybe (Amd64.writeGrinObjectWith (parts >>= modulePartsTemplates) steps lint settings lirPath gcProgram path) (parts >>= \moduleParts -> Amd64.writeGrinObjectPartsWith steps lint settings moduleParts lirPath gcProgram path) >> pure False
   Wasm32Wasip3 -> do
     let produce output = Lower.lowerModuleTo (lowerTargetFor target) settings (const output) gcProgram >>= either (ioError . userError . ("Lir generation failed: " <>) . show) pure
     Wasm.writeLirItems model lint produce lirPath sourcePath

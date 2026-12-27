@@ -11,7 +11,7 @@ expressions, and this theorem is the reason that these are correct.
 
 namespace Grin
 
-open Aihc.Grin.Syntax Aihc.Grin.Analysis
+open Fc Fc.Containers Fc.Aihc.Grin.Syntax
 
 variable {P P' : Program} {Inv : Heap → Prop} {R R₁ : Rel} {L L' : Level}
 
@@ -19,17 +19,8 @@ variable {P P' : Program} {Inv : Heap → Prop} {R R₁ : Rel} {L L' : Level}
 
 /-- The two environments have related values for the variables with the
 property `K`. -/
-def ERel (R : Rel) (K : String × Int → Prop) (ρ ρ' : Rho) : Prop :=
+def ERel (R : Rel) (K : Name × Int → Prop) (ρ ρ' : Rho) : Prop :=
   ∀ k, K k → ∀ w, ρ k = some w → ∃ w', ρ' k = some w' ∧ VRel R w w'
-
-/-- The variables of a set. -/
-def In (fv : Hs.Set GrinVar) (k : String × Int) : Prop := ∃ x, fv.Has x ∧ key x = k
-
-theorem has_key {fv : Hs.Set GrinVar} (h : fv.Has x) (same : key x = key y) : fv.Has y :=
-  (Hs.Set.has_congr (compare_eq.mpr same)).mp h
-
-theorem in_key : In fv (key x) ↔ fv.Has x :=
-  ⟨fun ⟨_, has, same⟩ => has_key has same, fun has => ⟨x, has, rfl⟩⟩
 
 theorem ERel.sub (h : ERel R K ρ ρ') (fewer : ∀ k, K' k → K k) (more : R.Sub R₁) :
     ERel R₁ K' ρ ρ' := fun k has w found =>
@@ -56,12 +47,9 @@ theorem Rho.bind_related {ρ ρ' : Rho} (results : VRels R ws ws') (length : xs.
         | tail _ member => exact other y member
 
 /-- The environment after a bind. -/
-theorem ERel.bind (h : ERel R (In (Hs.Set.difference fv (Hs.Set.fromList xs))) ρ ρ') (results : VRels R ws ws')
-    (length : xs.length = ws.length) : ERel R (In fv) (ρ.bind xs ws) (ρ'.bind xs ws') := by
-  rintro k ⟨x, has, rfl⟩
-  refine Rho.bind_related results length fun other => h _ (in_key.mpr ?_)
-  simp only [Hs.Set.has_difference, Hs.Set.has_fromList, compare_eq, not_exists, not_and]
-  exact ⟨has, other⟩
+theorem ERel.bind (h : ERel R (fun k => K k ∧ ∀ x ∈ xs, key x ≠ k) ρ ρ') (results : VRels R ws ws')
+    (length : xs.length = ws.length) : ERel R K (ρ.bind xs ws) (ρ'.bind xs ws') :=
+  fun k has => Rho.bind_related results length fun other => h k ⟨has, other⟩
 
 /-- The environment after a bind, when all variables are related. -/
 theorem ERel.bind_all (h : ERel R (fun _ => True) ρ ρ') (results : VRels R ws ws') :
@@ -78,19 +66,16 @@ theorem ERel.bind_all (h : ERel R (fun _ => True) ρ ρ') (results : VRels R ws 
       · next same => simp only [same, ite_true] at found; cases found; exact ⟨w₀', rfl, results.1⟩
       · next other => simp only [other, ite_false] at found; exact h k trivial w found
 
-theorem has_freeValueVars : (freeValueVars v).Has x ↔ ∃ y, v = .GrinVarValue y ∧ key y = key x := by
-  cases v <;> simp [freeValueVars, compare_eq]
-
 theorem value_related (set : Setting P P' Inv) (conf : Conf P Inv R H H') (env : ERel R K ρ ρ')
-    (has : ∀ x, (freeValueVars v).Has x → K (key x)) (found : value P ρ v = some w) :
+    (has : ∀ k, Occurs [v] k → K k) (found : value P ρ v = some w) :
     ∃ w', value P' ρ' v = some w' ∧ VRel R w w' := by
   cases v with
-  | GrinVarValue x => exact env (key x) (has x (has_freeValueVars.mpr ⟨x, rfl, rfl⟩)) w found
-  | GrinGlobalValue g => exact ⟨w, by simpa [value, set.globals] using found, conf.globals g w found⟩
+  | GrinVarValue x => exact env (key x) (has _ (occurs_var.mpr rfl)) w found
+  | GrinGlobalValue g => exact ⟨w, by simpa [value, set.globals] using found, conf.globals _ w found⟩
   | GrinLitValue l => cases found; exact ⟨_, rfl, rfl⟩
 
 theorem values_related (set : Setting P P' Inv) (conf : Conf P Inv R H H') (env : ERel R K ρ ρ')
-    (has : ∀ x, (GHC.Internal.Foldable.foldMap freeValueVars vs).Has x → K (key x)) (found : values P ρ vs = some ws) :
+    (has : ∀ k, Occurs vs k → K k) (found : values P ρ vs = some ws) :
     ∃ ws', values P' ρ' vs = some ws' ∧ VRels R ws ws' := by
   induction vs generalizing ws with
   | nil => cases found; exact ⟨[], rfl, trivial⟩
@@ -100,10 +85,8 @@ theorem values_related (set : Setting P P' Inv) (conf : Conf P Inv R H H') (env 
     · next first rest =>
       cases found
       obtain ⟨w', first', rel⟩ := value_related set conf env
-        (fun x h => has x (Hs.Set.has_foldMap.mpr ⟨v, .head _, h⟩)) first
-      obtain ⟨ws', rest', rels⟩ := ih (fun x h => has x (by
-        obtain ⟨u, member, h⟩ := Hs.Set.has_foldMap.mp h
-        exact Hs.Set.has_foldMap.mpr ⟨u, .tail _ member, h⟩)) rest
+        (fun k h => has k (occurs_cons.mpr (.inl h))) first
+      obtain ⟨ws', rest', rels⟩ := ih (fun k h => has k (occurs_cons.mpr (.inr h))) rest
       exact ⟨w' :: ws', by simp [first', rest'], rel, rels⟩
     · simp at found
 
@@ -129,21 +112,21 @@ theorem inspect_related (h : HRel R H H') (rel : VRel R w w') (seen : inspect H 
 
 /-- A related value matches the same alternatives. -/
 theorem matchAlt_related {alternative alternative' : GrinAlt} (rel : VRel R w w') (seen : IRel R i i')
-    (con : alternative'.grinAltCon = alternative.grinAltCon)
-    (binders : alternative'.grinAltBinders = alternative.grinAltBinders) :
+    (con : grinAltCon alternative' = grinAltCon alternative)
+    (binders : grinAltBinders alternative' = grinAltBinders alternative) :
     match matchAlt w i alternative with
     | some fields => ∃ fields', matchAlt w' i' alternative' = some fields' ∧ VRels R fields fields'
     | none => matchAlt w' i' alternative' = none := by
   obtain ⟨c, xs, rhs⟩ := alternative
   obtain ⟨c', xs', rhs'⟩ := alternative'
-  simp only at con binders
+  simp only [grinAltCon, grinAltBinders] at con binders
   subst con binders
   unfold matchAlt
-  simp only []
+  simp only [grinAltCon, grinAltBinders]
   cases c' with
   | GrinDefaultAlt =>
     refine ⟨_, rfl, ?_⟩
-    induction xs' with
+    induction items xs' with
     | nil => trivial
     | cons x xs ih => exact ⟨rel, ih⟩
   | GrinLitAlt l =>
@@ -155,16 +138,11 @@ theorem matchAlt_related {alternative alternative' : GrinAlt} (rel : VRel R w w'
     | .lit _, .lit _, _ => rfl
     | .node tag ws, .node _ ws', ⟨rfl, fields⟩ =>
       cases tag with
-      | GrinConstructor actual remaining =>
-        by_cases zero : remaining = 0
-        · subst zero
-          simp only [← fields.length]
-          by_cases same : name = actual ∧ ws.length = xs'.length
-          · simp [same, fields]
-          · simp [same]
-        · split
-          · next matched => split at matched <;> simp_all
-          · split <;> simp_all
+      | con actual remaining =>
+        simp only [← fields.length]
+        by_cases same : nameOf name = actual ∧ remaining = 0 ∧ ws.length = (items xs').length
+        · simp only [same, and_self, ite_true]; exact ⟨ws', rfl, fields⟩
+        · simp only [same, ite_false]
       | _ => rfl
 
 /-- Two lists with related elements. -/
@@ -175,18 +153,18 @@ def Pairs (Q : α → β → Prop) : List α → List β → Prop
 
 theorem execAlts_related (rel : VRel R w w') (seen : IRel R i i')
     (h : Pairs (fun alternative alternative' : GrinAlt =>
-      alternative'.grinAltCon = alternative.grinAltCon ∧
-      alternative'.grinAltBinders = alternative.grinAltBinders ∧
+      grinAltCon alternative' = grinAltCon alternative ∧
+      grinAltBinders alternative' = grinAltBinders alternative ∧
       ∀ fields fields', matchAlt w i alternative = some fields → VRels R fields fields' →
-        Related P Inv R (exec P L (ρ.bind alternative.grinAltBinders fields) alternative.grinAltRhs H)
-          (exec P' L' (ρ'.bind alternative.grinAltBinders fields') alternative'.grinAltRhs H'))
-      alternatives alternatives') :
+        Related P Inv R (exec P L (ρ.bind (items (grinAltBinders alternative)) fields) (grinAltRhs alternative) H)
+          (exec P' L' (ρ'.bind (items (grinAltBinders alternative)) fields') (grinAltRhs alternative') H'))
+      (items alternatives) (items alternatives')) :
     Related P Inv R (execAlts P L ρ w i alternatives H) (execAlts P' L' ρ' w' i' alternatives' H') := by
   induction alternatives generalizing alternatives' with
-  | nil => trivial
-  | cons alternative rest ih =>
+  | «[]» => rw [execAlts]; trivial
+  | «:» alternative rest ih =>
     match alternatives', h with
-    | alternative' :: rest', ⟨⟨con, binders, same⟩, h⟩ =>
+    | .«:» alternative' rest', ⟨⟨con, binders, same⟩, h⟩ =>
       have both := matchAlt_related rel seen con binders
       rw [execAlts, execAlts]
       split
@@ -198,7 +176,7 @@ theorem execAlts_related (rel : VRel R w w') (seen : IRel R i i')
         cases alternative
         cases alternative'
         simp only [execAlt]
-        simp only at binders
+        simp only [grinAltBinders] at binders
         subst binders
         exact this
       · next matched =>
@@ -213,13 +191,20 @@ def Atomic : GrinExpr → Prop
   | .GrinBind _ _ _ | .GrinCase _ _ _ => False
   | _ => True
 
+/-- The operands of an expression without parts. The list is empty for the
+expressions that the machine does not have. -/
+def operands : GrinExpr → List GrinValue
+  | .GrinConstant vs | .GrinCall _ _ vs | .GrinPrimitiveCall _ _ vs => items vs
+  | .GrinStore n => items (grinNodeFields n)
+  | .GrinEval _ _ v | .GrinFetch _ v => [v]
+  | _ => []
+
 theorem atomic_related (set : Setting P P' Inv) (levels : LevelRel P P' Inv L L') (ok : LevelOK L)
-    (conf : Conf P Inv R H H') (env : ERel R K ρ ρ') (atomic : Atomic e)
-    (has : ∀ x, (freeExprVars e).Has x → K (key x)) :
+    (conf : Conf P Inv R H H') (env : ERel R K ρ ρ') (atomic : Atomic e) (has : ∀ k, Occurs (operands e) k → K k) :
     Related P Inv R (exec P L ρ e H) (exec P' L' ρ' e H') := by
   have later : ∀ {ws H₁}, exec P L ρ e H = .ok ws H₁ → Heap.Later H H₁ := exec_later set.keeps ok e
   cases e <;> simp only [Atomic] at atomic <;> simp only [exec] at later ⊢ <;>
-    simp only [freeExprVars, freeNodeVars] at has <;> try trivial
+    simp only [operands] at has <;> try trivial
   case GrinConstant =>
     split
     · next found =>

@@ -30,8 +30,8 @@ import Aihc.Parser.Syntax
     SourceSpan,
     pattern SourceSpan,
   )
-import Control.Applicative ((<|>))
 import Aihc.Resolve.Types (knownSourceSpan)
+import Control.Applicative ((<|>))
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Unsafe (lengthWord8)
@@ -46,7 +46,7 @@ pushSourceSpan cur span' = knownSourceSpan span' <|> cur
 peelDeclSpan :: Decl -> (Maybe SourceSpan, Decl)
 peelDeclSpan = go Nothing
   where
-    go ambient (DeclSourceSpan ann inner) = go (pushSourceSpan ambient ann) inner
+    go !ambient (DeclSourceSpan ann inner) = go (pushSourceSpan ambient ann) inner
     go ambient decl = (ambient, decl)
 
 peelPatternSpan :: Pattern -> Maybe SourceSpan
@@ -82,7 +82,10 @@ rhsSpan rhs =
 -- | Narrow a span to the name that starts at it. There is nothing to narrow
 -- when the syntax had no span to begin with.
 spanStartNameSpan :: Maybe SourceSpan -> Text -> Maybe SourceSpan
-spanStartNameSpan span' name = flip spanStartNameSpanAt name <$> span'
+spanStartNameSpan span' name =
+  case span' of
+    Nothing -> Nothing
+    Just known -> let !narrowed = spanStartNameSpanAt known name in Just narrowed
 
 spanStartNameSpanAt :: SourceSpan -> Text -> SourceSpan
 spanStartNameSpanAt (SourceSpan startOffset endOffset) name =

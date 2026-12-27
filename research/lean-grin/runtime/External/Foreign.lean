@@ -1,8 +1,8 @@
 import Primop
-import Fc.Foreign.C.Types
-import Fc.GHC.Ptr
+import Fc.GHC.Internal.Foreign.C.Types
+import Fc.GHC.Internal.Ptr
 import Fc.GHC.Types
-import Fc.GHC.Word
+import Fc.GHC.Internal.Word
 
 /-!
 # The C functions that the program calls
@@ -14,7 +14,7 @@ namespace External
 
 open Primop
 
-def memcmp (x y : Fc.GHC.Ptr.Ptr Fc.GHC.Word.Word8) (count : Fc.Foreign.C.Types.CSize) : Fc.GHC.Types.IO Fc.Foreign.C.Types.CInt :=
+def memcmp (x y : Fc.GHC.Internal.Ptr.Ptr Fc.GHC.Internal.Word.Word8) (count : Fc.GHC.Internal.Foreign.C.Types.CSize) : Fc.GHC.Types.IO Fc.GHC.Internal.Foreign.C.Types.CInt :=
   fun state =>
     match x, y, count with
     | .Ptr x, .Ptr y, .«W64#» count =>

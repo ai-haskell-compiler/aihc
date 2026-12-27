@@ -73,11 +73,13 @@ import Aihc.Tc.Syntax
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Types
 import Control.Monad (foldM, forM, guard, zipWithM)
+import Data.Char (isAscii)
 import Data.Foldable (find, foldrM)
 import Data.Functor ((<&>))
 import Data.List (nub)
+import Data.List qualified as List
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 
@@ -91,20 +93,21 @@ generateDerivedInstances selected origin modu = do
   references <- getDerivingReferences
   primPackage <- getPrimPackage
   unlifted <- unliftedFieldReferences
-  concat <$> mapM (declDerivedInstances selected references primPackage unlifted origin) (moduleDecls modu)
+  tables <- isDerivingTablesEnabled
+  concat <$> mapM (declDerivedInstances tables selected references primPackage unlifted origin) (moduleDecls modu)
 
-declDerivedInstances :: (TcDerivingPlan -> Bool) -> DerivingReferences -> PackageId -> [(UnliftedFieldType, UnliftedFieldReferences)] -> (Text, Text) -> Decl -> TcM [Decl]
-declDerivedInstances selected references primPackage unlifted origin decl =
+declDerivedInstances :: Bool -> (TcDerivingPlan -> Bool) -> DerivingReferences -> PackageId -> [(UnliftedFieldType, UnliftedFieldReferences)] -> (Text, Text) -> Decl -> TcM [Decl]
+declDerivedInstances tables selected references primPackage unlifted origin decl =
   case decl of
-    DeclSourceSpan _ inner -> declDerivedInstances selected references primPackage unlifted origin inner
-    DeclTc _ inner -> declDerivedInstances selected references primPackage unlifted origin inner
-    DeclError _ inner -> declDerivedInstances selected references primPackage unlifted origin inner
+    DeclSourceSpan _ inner -> declDerivedInstances tables selected references primPackage unlifted origin inner
+    DeclTc _ inner -> declDerivedInstances tables selected references primPackage unlifted origin inner
+    DeclError _ inner -> declDerivedInstances tables selected references primPackage unlifted origin inner
     _ ->
       case filter selected (declDerivingPlans decl) of
         [] -> pure []
         plans -> do
           kinds <- getKinds
-          catMaybes <$> mapM (generatePlan kinds references primPackage unlifted origin decl) plans
+          catMaybes <$> mapM (generatePlan tables kinds references primPackage unlifted origin decl) plans
 
 -- | The generation context of one plan.
 data Gen = Gen
@@ -116,14 +119,16 @@ data Gen = Gen
     -- | The unlifted field types that a derived @Eq@ or @Ord@ compares
     -- with primitive operators, by identity.
     genUnliftedFields :: ![(UnliftedFieldType, UnliftedFieldReferences)],
+    -- | Whether an instance can be a table. See 'tableConstructors'.
+    genTables :: !Bool,
     genPlan :: !TcDerivingPlan,
     -- | Package and module of the class, where its methods live, and where
     -- a reference of the class package comes from.
     genClassOrigin :: !(Text, Text)
   }
 
-generatePlan :: TcKinds -> DerivingReferences -> PackageId -> [(UnliftedFieldType, UnliftedFieldReferences)] -> (Text, Text) -> Decl -> TcDerivingPlan -> TcM (Maybe Decl)
-generatePlan kinds references primPackage unlifted origin sourceDecl plan =
+generatePlan :: Bool -> TcKinds -> DerivingReferences -> PackageId -> [(UnliftedFieldType, UnliftedFieldReferences)] -> (Text, Text) -> Decl -> TcDerivingPlan -> TcM (Maybe Decl)
+generatePlan tables kinds references primPackage unlifted origin sourceDecl plan =
   case supportedStrategy of
     Left message -> do
       emitWarning Nothing (tcDerivingSourceSpan plan) (OtherError message)
@@ -185,6 +190,7 @@ generatePlan kinds references primPackage unlifted origin sourceDecl plan =
           genReferences = references,
           genPrimPackage = primPackage,
           genUnliftedFields = unlifted,
+          genTables = tables,
           genPlan = plan,
           genClassOrigin = fromMaybe origin (tcDerivingClassOrigin plan)
         }
@@ -431,9 +437,9 @@ generateItems gen =
         (Right fieldTypes, Just dataType) ->
           let constructors = dtiConstructors dataType
            in case stockClassMethodsOf (tcDerivingClassName plan) of
-                Just StockEqMethods -> Just <$> eqItems gen (zip constructors fieldTypes)
-                Just StockOrdMethods -> Just <$> ordItems gen (zip constructors fieldTypes)
-                Just StockShowMethods -> Just <$> showItems gen (zip constructors fieldTypes)
+                Just StockEqMethods -> Just <$> maybe (eqItems gen (zip constructors fieldTypes)) (eqTableItems gen) (tableConstructors gen (zip constructors fieldTypes))
+                Just StockOrdMethods -> Just <$> maybe (ordItems gen (zip constructors fieldTypes)) (ordTableItems gen) (tableConstructors gen (zip constructors fieldTypes))
+                Just StockShowMethods -> Just <$> maybe (showItems gen (zip constructors fieldTypes)) (showTableItems gen) (tableConstructors gen (zip constructors fieldTypes))
                 Just StockReadMethods -> Just <$> readItems gen constructors
                 Just StockBoundedMethods -> boundedItems gen constructors
                 Just StockEnumMethods -> enumItems gen constructors
@@ -474,12 +480,135 @@ referencesAvailable gen = do
           | Just stockClass <- [lookupStockClass (tcDerivingClassName (genPlan gen))],
             select <- stockClassReferences stockClass
           ]
+            <> [ select (derivingTables references)
+               | genTables gen,
+                 stockClassMethodsOf (tcDerivingClassName (genPlan gen)) `elem` [Just StockEqMethods, Just StockOrdMethods, Just StockShowMethods],
+                 select <- tableReferenceList,
+                 referenceNamespace (select (derivingTables references)) == ResolutionNamespaceTerm
+               ]
         _ -> []
     describe reference = T.unpack (referenceModule reference <> "." <> referenceName reference)
     listToMaybe candidates =
       case candidates of
         [] -> Nothing
         candidate : _ -> Just candidate
+
+-- * Tables
+
+-- | The constructors of a datatype with the types of their fields as source
+-- syntax, if the instance can use "GHC.Prim.Deriving".
+--
+-- The library functions read a field by its position. Thus each field is
+-- one boxed word of the constructor, and a constructor has no evidence.
+tableConstructors :: Gen -> [(DataConInfo, [TcType])] -> Maybe [(DataConInfo, [Type])]
+tableConstructors gen constructors = do
+  guard (genTables gen)
+  guard (not (null constructors))
+  dataType <- tcDerivingDataType (genPlan gen)
+  guard (dtiFlavor dataType /= NewtypeTyCon)
+  forM constructors $ \(constructor, fieldTypes) -> do
+    guard (null (dciExTyVars constructor) && null (dciTheta constructor))
+    guard (not (any (repHasUnpack . dcfiRep) (dciFields constructor)))
+    -- A primitive string literal holds bytes, thus the names are ASCII.
+    guard (T.all isAscii (T.concat (dciName constructor : mapMaybe dcfiLabel (dciFields constructor))))
+    surfaceTypes <- forM fieldTypes $ \fieldType -> do
+      guard (isNothing (unliftedFieldOperators gen fieldType))
+      surfaceType (genSpan gen) fieldType
+    pure (constructor, surfaceTypes)
+
+-- | Whether all uses of the instance share one table. An instance with a
+-- context makes a value again for each dictionary of the context.
+sharesTable :: Gen -> Bool
+sharesTable gen =
+  case tcDerivingContext (genPlan gen) of
+    TcDerivingExplicitContext [] -> True
+    _ -> False
+
+-- | A name of "GHC.Prim.Deriving", applied to arguments.
+tableApp :: Gen -> (TableReferences -> DerivingReference) -> [Expr] -> Expr
+tableApp gen select = applyN gen (referenceExpr gen (select . derivingTables))
+
+-- | A binary search tree of the entries, which are in the order of their
+-- keys.
+tableTree :: Expr -> (entry -> Expr -> Expr -> Expr) -> [entry] -> Expr
+tableTree empty branch = go
+  where
+    go entries =
+      case splitAt (length entries `div` 2) entries of
+        (lower, entry : higher) -> branch entry (go lower) (go higher)
+        _ -> empty
+
+-- | A function from the constructor index. The last expression is the
+-- result for each index without an entry.
+indexFunction :: Gen -> [(Integer, Expr)] -> Maybe Expr -> TcM Expr
+indexFunction gen entries other = do
+  index <- freshLocal gen "i"
+  let alternatives =
+        case (other, reverse entries) of
+          (Nothing, (_, final) : earlier) -> map literal (reverse earlier) <> [(atPattern gen PWildcard, final)]
+          _ -> map literal entries <> [(atPattern gen PWildcard, result) | Just result <- [other]]
+      literal (key, result) = (intHashPattern gen key, result)
+  pure (lambda gen index (caseOf gen (localExpr gen index) alternatives))
+
+-- | The names of "GHC.Prim.Deriving" that a derived @Eq@ or @Ord@ uses.
+data FieldTable = FieldTable
+  { fieldTableNone :: TableReferences -> DerivingReference,
+    fieldTableNode :: TableReferences -> DerivingReference,
+    fieldTableEnd :: TableReferences -> DerivingReference,
+    fieldTableField :: TableReferences -> DerivingReference,
+    fieldTableByIndex :: TableReferences -> DerivingReference,
+    fieldTableByTable :: TableReferences -> DerivingReference,
+    fieldTableByFields :: TableReferences -> DerivingReference
+  }
+
+-- | The method of a derived @Eq@ or @Ord@. The entries are the constructors
+-- with fields.
+fieldTableMethod :: Gen -> FieldTable -> [(DataConInfo, [Type])] -> TcM Expr
+fieldTableMethod gen names constructors
+  | null entries = pure (tableApp gen (fieldTableByIndex names) [])
+  | sharesTable gen = pure (tableApp gen (fieldTableByTable names) [tableTree (tableApp gen (fieldTableNone names) []) branch entries])
+  | otherwise = do
+      function <- indexFunction gen entries (if length entries == length constructors then Nothing else Just end)
+      pure (tableApp gen (fieldTableByFields names) [function])
+  where
+    entries = [(index, foldr fieldEntry end fieldTypes) | (index, (_, fieldTypes)) <- zip [0 ..] constructors, not (null fieldTypes)]
+    end = tableApp gen (fieldTableEnd names) []
+    branch (index, fields) lower higher = tableApp gen (fieldTableNode names) [intHashLiteral gen index, fields, lower, higher]
+    fieldEntry fieldType rest = applyN gen (at gen (ETypeApp (tableApp gen (fieldTableField names) []) fieldType)) [rest]
+
+eqTableItems :: Gen -> [(DataConInfo, [Type])] -> TcM [InstanceDeclItem]
+eqTableItems gen constructors = do
+  body <- fieldTableMethod gen (FieldTable tableEqNone tableEqConstructor tableEqEnd tableEqField tableEqByIndex tableEqByTable tableEqByFields) constructors
+  pure [methodBind gen "==" [simpleMatch gen [] body]]
+
+ordTableItems :: Gen -> [(DataConInfo, [Type])] -> TcM [InstanceDeclItem]
+ordTableItems gen constructors = do
+  body <- fieldTableMethod gen (FieldTable tableOrdNone tableOrdConstructor tableOrdEnd tableOrdField tableCompareByIndex tableCompareByTable tableCompareByFields) constructors
+  pure [methodBind gen "compare" [simpleMatch gen [] body]]
+
+showTableItems :: Gen -> [(DataConInfo, [Type])] -> TcM [InstanceDeclItem]
+showTableItems gen constructors = do
+  body <-
+    if sharesTable gen
+      then pure (tableApp gen tableShowsPrecByTable [tableTree (tableApp gen tableShowNone []) branch entries])
+      else (\function -> tableApp gen tableShowsPrecByOutput [function]) <$> indexFunction gen [(index, output entry) | (index, entry) <- entries] Nothing
+  pure [methodBind gen "showsPrec" [simpleMatch gen [] body]]
+  where
+    entries = zip [0 ..] constructors
+    output (constructor, fieldTypes)
+      | null fieldTypes = tableApp gen tableShowOnlyName [text (prefixConstructorText constructor)]
+      | otherwise = tableApp gen tableShowOutput (constructorOutput constructor fieldTypes)
+    branch (index, (constructor, fieldTypes)) lower higher
+      | null fieldTypes = tableApp gen tableShowName [intHashLiteral gen index, text (prefixConstructorText constructor), lower, higher]
+      | otherwise = tableApp gen tableShowConstructor ([intHashLiteral gen index] <> constructorOutput constructor fieldTypes <> [lower, higher])
+    constructorOutput constructor fieldTypes =
+      let (precedence, parts) = showParts constructor fieldTypes
+       in [intHashLiteral gen precedence, foldr piece (tableApp gen tableShowEnd []) parts]
+    piece part rest =
+      case part of
+        Left value -> tableApp gen tableShowText [text value, rest]
+        Right (precedence, fieldType) -> applyN gen (at gen (ETypeApp (tableApp gen tableShowField []) fieldType)) [intHashLiteral gen precedence, rest]
+    text value = at gen (EStringHash Nothing (referenceSyntax gen (tableAddr . derivingTables)) value (T.pack (show (T.unpack value)) <> "#"))
 
 -- * Eq
 
@@ -702,7 +831,8 @@ showItems gen constructors
           suffix <- freshLocal gen "s"
           rendering <- freshLocal gen "k"
           tail' <- freshLocal gen "t"
-          let (parenPrecedence, pieces) = constructorPieces constructor (zip fields fieldTypes)
+          let (parenPrecedence, parts) = showParts constructor (zip fields fieldTypes)
+              pieces = map (either showStringPiece (uncurry showsPrecPiece)) parts
           rendered <- chainPieces pieces (localExpr gen tail')
           let -- @showParen (d >= p) k s@, with the rendering @k@ bound once
               -- so the pieces are not written out for both branches.
@@ -720,32 +850,6 @@ showItems gen constructors
                     )
                     [lambda gen tail' rendered]
           pure (simpleMatch gen [atPattern gen (PVar precedence), constructorPattern gen constructor (map Just fields)] body)
-    -- The pieces of the rendering, each applied to the rest of the output,
-    -- with the precedence above which the whole needs parentheses.
-    constructorPieces constructor fields =
-      case dciSourceForm constructor of
-        RecordDataCon ->
-          ( 11,
-            showStringPiece (prefixConstructorText constructor <> " {")
-              : concat
-                [ [showStringPiece (separator <> fieldLabelText label <> " = "), showsPrecPiece 0 field]
-                | (index, (label, field)) <- zip [0 :: Int ..] (zip (map dcfiLabel (dciFields constructor)) fields),
-                  let separator = if index == 0 then "" else ", "
-                ]
-                <> [showStringPiece "}"]
-          )
-        InfixDataCon
-          | [left, right] <- fields ->
-              -- Without fixity information every infix constructor takes
-              -- the default fixity 9.
-              ( 10,
-                [showsPrecPiece 10 left, showStringPiece (" " <> infixConstructorText constructor <> " "), showsPrecPiece 10 right]
-              )
-        _ ->
-          ( 11,
-            showStringPiece (prefixConstructorText constructor <> " ")
-              : intersperseWith (showStringPiece " ") (map (showsPrecPiece 11) fields)
-          )
     -- Apply each piece to the rest of the output, from the last piece to
     -- the first. The rest of the output is the lazy argument of a
     -- @showsPrec@ piece. If the rest is not a variable, a @let@ binds it
@@ -776,11 +880,34 @@ showItems gen constructors
       suffix <- freshLocal gen "s"
       pure (lambda gen suffix (showStringText text (localExpr gen suffix)))
     cons character rest = applyN gen (referenceExpr gen derivingCons) [at gen (EChar Nothing character (T.pack (show character))), rest]
-    intersperseWith separator pieces =
-      case pieces of
-        [] -> []
-        [piece] -> [piece]
-        piece : rest -> piece : separator : intersperseWith separator rest
+
+-- | The precedence from which the output of a constructor with fields needs
+-- parentheses, and the parts of the output: a text, or a field with the
+-- precedence of its context.
+showParts :: DataConInfo -> [field] -> (Integer, [Either Text (Integer, field)])
+showParts constructor fields =
+  case dciSourceForm constructor of
+    RecordDataCon ->
+      ( 11,
+        Left (prefixConstructorText constructor <> " {")
+          : concat
+            [ [Left (separator <> fieldLabelText label <> " = "), Right (0, field)]
+            | (index, (label, field)) <- zip [0 :: Int ..] (zip (map dcfiLabel (dciFields constructor)) fields),
+              let separator = if index == 0 then "" else ", "
+            ]
+            <> [Left "}"]
+      )
+    InfixDataCon
+      | [left, right] <- fields ->
+          -- Without fixity information every infix constructor takes
+          -- the default fixity 9.
+          ( 10,
+            [Right (10, left), Left (" " <> infixConstructorText constructor <> " "), Right (10, right)]
+          )
+    _ ->
+      ( 11,
+        Left (prefixConstructorText constructor <> " ") : List.intersperse (Left " ") [Right (11, field) | field <- fields]
+      )
 
 prefixConstructorText :: DataConInfo -> Text
 prefixConstructorText constructor

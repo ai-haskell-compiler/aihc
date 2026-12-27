@@ -68,7 +68,7 @@ import Aihc.Http (httpGet)
 import Aihc.Json.Decode qualified as Decode
 import Aihc.Json.Parse qualified as Json
 import Control.Concurrent.MVar (MVar, newEmptyMVar, newMVar, putMVar, readMVar, withMVar)
-import Control.Exception (SomeException, displayException, mask, throwIO, try)
+import Control.Exception (SomeAsyncException (..), SomeException, displayException, fromException, mask, throwIO, try, uninterruptibleMask_)
 import Control.Monad (unless, when)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BSC
@@ -192,11 +192,13 @@ data QueryVersion = QueryVersion
 -- | Create a handle that asks Hackage as questions arrive.
 --
 -- Threads that ask at the same time show their messages one at a time.
--- Otherwise the characters of two messages can mix on stderr.
+-- Otherwise the characters of two messages can mix on stderr. A thread
+-- that gets an asynchronous exception shows its message fully first.
+-- Thus the caller that stops the thread never sees a part of a message.
 newHackageQueries :: QueryOptions -> IO HackageQueries
 newHackageQueries opts = do
   lock <- newMVar ()
-  let message text = withMVar lock (\() -> queryMessage opts text)
+  let message text = withMVar lock (\() -> uninterruptibleMask_ (queryMessage opts text))
   HackageQueries opts {queryMessage = message} <$> getHackageUrl <*> newIORef Map.empty <*> newIORef Map.empty
 
 -- | A cache name that stays distinct when the file system ignores case.
@@ -371,7 +373,12 @@ fetchCached queries path url description freshness = do
                 removeIfPresent path
                 pure NotFound
             | otherwise -> fallback failure
-          Left (err :: SomeException) -> fallback (displayException err)
+          Left (err :: SomeException)
+            -- An asynchronous exception stops this thread. It is not a
+            -- failure of the request, thus it gives no warning and no
+            -- cached answer.
+            | Just (SomeAsyncException _) <- fromException err -> throwIO err
+            | otherwise -> fallback (displayException err)
   where
     opts = queryOptions queries
     missingPath = path <> ".not-found"

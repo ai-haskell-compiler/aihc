@@ -6,7 +6,8 @@
 -- An expression diverges when each evaluation of it raises an exception.
 -- A call of @raise#@ or @raiseIO#@ diverges. A call of a top-level value
 -- that diverges diverges too, when the call gives the value at least the
--- arguments that its body takes before it diverges. A case diverges when
+-- arguments that its body takes before it diverges. An application of an
+-- expression that diverges diverges too. A case diverges when
 -- its scrutinee diverges or when each alternative diverges, and a let
 -- diverges when its body diverges, or when it is strict and its
 -- right-hand side diverges.
@@ -123,6 +124,11 @@ divergesWith env known expr =
         (ExVar name, args)
           | Just arity <- known name -> length (rights args) >= arity
           | [Left _] <- args -> isBottomType (exprType env (ExVar name))
+        (ExVar _, _) -> False
+        -- A call evaluates its function first. Thus a function expression
+        -- that diverges, such as a @raise#@ at a function type or at an
+        -- @IO@ type, never uses the arguments.
+        (function, _ : _) -> divergesWith env known function
         _ -> False
 
 -- | Whether a type is @forall a. a@. No value has this type, thus an

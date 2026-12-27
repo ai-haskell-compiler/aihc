@@ -1398,7 +1398,8 @@ constructorGiven sp constructorName predicate = do
         ctBranchGivens = [],
         ctBranchSkolems = [],
         ctBranchOuterMetas = [],
-        ctWrittenPred = predicate
+        ctWrittenPred = predicate,
+        ctNestedDepth = 0
       }
 
 instantiateConstructorPattern :: TcType -> TypeScheme -> TcM (TcType, [TcType], [Pred], [TyVarId])

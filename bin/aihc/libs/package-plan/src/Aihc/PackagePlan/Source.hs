@@ -12,7 +12,8 @@ module Aihc.PackagePlan.Source
     moduleDepsDigest,
     parseInterfaceFile,
     parseInterfaceBytes,
-    parseInterfaceSource,
+    ParsedDeclarations (..),
+    parseInterfaceDeclarations,
     parseInterfaceSourceWithErrors,
     interfaceParserConfig,
     bootFileInfo,
@@ -61,15 +62,38 @@ import System.Directory (doesFileExist)
 import System.Environment (lookupEnv)
 import System.FilePath (addTrailingPathSeparator, isRelative, makeRelative, normalise, replaceExtension, splitDirectories, splitSearchPath, takeDirectory, takeExtension, (</>))
 
+-- | What one parse of the full text of a module gives. The fields share the
+-- suspended parse.
+data ParsedDeclarations = ParsedDeclarations
+  { parsedDeclarationsModule :: Module,
+    parsedDeclarationsErrors :: [Diagnostic],
+    -- | The warnings of the parser with their locations, in source order.
+    parsedDeclarationsWarnings :: [(Maybe SourceLocation, ParserWarning)]
+  }
+
 -- | Parse the source text of a module that 'parseInterfaceBytes' read. The
 -- arguments are the file name in spans, 'parsedFileExtensions', and
--- 'parsedFileSource'. The result is equal to 'parsedFileModule'. A caller
--- that dropped the first tree can thus get it again without a second run
--- of the preprocessor.
-parseInterfaceSource :: FilePath -> [Extension] -> Text -> Module
-parseInterfaceSource path extensions source =
-  let (_, _, _, modu) = parseInterfaceSourceWithErrors path extensions source
-   in modu
+-- 'parsedFileSource'. The module is equal to 'parsedFileModule'. A caller
+-- can thus get its own tree without a second run of the preprocessor.
+parseInterfaceDeclarations :: FilePath -> [Extension] -> Text -> ParsedDeclarations
+parseInterfaceDeclarations path extensions source =
+  let (_, errors, warnings, modu) = parseInterfaceSourceWithErrors path extensions source
+   in locatedDeclarations path extensions source errors warnings modu
+
+-- | Give the errors and the warnings of a parse their locations.
+locatedDeclarations :: FilePath -> [Extension] -> Text -> [(SourceSpan, Text)] -> [ParserWarning] -> Module -> ParsedDeclarations
+locatedDeclarations path extensions source errors warnings modu =
+  ParsedDeclarations
+    { parsedDeclarationsModule = modu,
+      parsedDeclarationsErrors =
+        [ maybe (ParseDiagnostic path 1 1) (\at -> ParseDiagnostic path (locationStartLine at) (locationStartCol at)) (locateSpan sourceMap span') message
+        | (span', message) <- errors
+        ],
+      parsedDeclarationsWarnings = [(locateSpan sourceMap (parserWarningSpan warning), warning) | warning <- warnings]
+    }
+  where
+    -- The map is lazy. A module without errors and warnings makes no map.
+    sourceMap = mkSourceMap (interfaceParserConfig path extensions) source
 
 -- | The configuration of the parser for a module, from the file name in
 -- spans and 'parsedFileExtensions'.
@@ -111,8 +135,9 @@ data ParsedInterfaceFile = ParsedInterfaceFile
     -- consumer that renders no excerpt never builds it.
     parsedFileSourceLines :: DiagnosticSourceMap,
     parsedFileParseDiagnostics :: [Diagnostic],
-    -- | The warnings of the parser with their locations, in source order.
-    parsedFileParserWarnings :: [(Maybe SourceLocation, ParserWarning)],
+    -- | The problems of the literate markup. They are also in
+    -- 'parsedFileParseDiagnostics', but they do not demand the parse.
+    parsedFileLiterateDiagnostics :: [Diagnostic],
     parsedFileCppDiagnostics :: [Diagnostic],
     parsedFileExtensions :: [Extension],
     parsedFileSource :: !Text,
@@ -234,13 +259,7 @@ parseInterfaceBytes headerDir packageRoot versions fileInfo bytes = do
   -- and so is the set.
   let extensions = if cppEnabled then extensionsOf source else normalizedExtensions
       ((moduleHeader, imports), parseErrs, parserWarnings, modu) = parseInterfaceSourceWithErrors path extensions source
-      -- The map is lazy. A module without errors and warnings makes no map.
-      sourceMap = mkSourceMap (interfaceParserConfig path extensions) source
-      parseDiagnostics =
-        literateDiagnostics
-          <> [ maybe (ParseDiagnostic path 1 1) (\at -> ParseDiagnostic path (locationStartLine at) (locationStartCol at)) (locateSpan sourceMap span') message
-             | (span', message) <- parseErrs
-             ]
+      parseDiagnostics = literateDiagnostics <> parsedDeclarationsErrors (locatedDeclarations path extensions source parseErrs parserWarnings modu)
       sourceLines = diagnosticSourceMap path source
       dependencies = HackageCabal.fileInfoDependencies fileInfo
       deps =
@@ -286,7 +305,7 @@ parseInterfaceBytes headerDir packageRoot versions fileInfo bytes = do
         parsedFileModule = modu,
         parsedFileSourceLines = sourceLines,
         parsedFileParseDiagnostics = parseDiagnostics,
-        parsedFileParserWarnings = [(locateSpan sourceMap (parserWarningSpan warning), warning) | warning <- parserWarnings],
+        parsedFileLiterateDiagnostics = literateDiagnostics,
         parsedFileCppDiagnostics = cppDiagnostics,
         parsedFileExtensions = extensions,
         parsedFileSource = source,

@@ -100,7 +100,7 @@ import GHC.Internal.Ptr (FunPtr (..), Ptr (..))
 import GHC.Internal.Word (Word (..))
 import GHC.Prim (seq)
 import GHC.Prim qualified as Prim (aihcAddWeakFinalizer#)
-import GHC.Prim hiding (aihcAddWeakFinalizer#, aihcInfoSource#, compareInt#, dataToTagLarge#, dataToTagSmall#, divInt#, newDelayTVar#, stmAbort#, stmActive#, stmBegin#, stmCommit#)
+import GHC.Prim hiding (aihcAddWeakFinalizer#, aihcDataField#, aihcInfoSource#, compareInt#, dataToTagLarge#, dataToTagSmall#, divInt#, newDelayTVar#, stmAbort#, stmActive#, stmBegin#, stmCommit#)
 import GHC.Prim.PtrEq (eqStableName#, reallyUnsafePtrEquality, sameArray#, sameByteArray#, sameSmallArray#, unsafePtrEquality#)
 import GHC.Types (Any, Bool (..), FUN, Coercible, Constraint, Double (..), Float (..), IO (..), Int (..), Levity (..), LiftedRep, Multiplicity (..), RuntimeRep (..), SPEC (..), TYPE, UnliftedRep, UnliftedType, VecCount (..), VecElem (..), isTrue#, type (~~))
 

@@ -14,10 +14,13 @@ A level names what the build is for. Nothing else about it is fixed here.
 
 | Level | Purpose | Scope |
 | ----- | ------- | ----- |
-| `-O0` | Finish as soon as possible. No pass runs that is not needed for correctness. | Each module on its own. |
+| `-O0` | Finish as soon as possible. A pass runs only if it pays for its compile cost. | Each module on its own. |
 | `-O1` | Optimize without whole-program transformations. | Each module uses the interfaces of its imports and resolved value references. |
 | `-O2` | Produce fast code with the standard optimization passes. | The whole program, merged into one System FC program. |
 | `-Os` | Produce a small executable, with the whole program in view. | The whole program. |
+
+[optimization-levels.md](optimization-levels.md) gives the rule that puts a
+pass in the plan of a level.
 
 `-O2` and `-Os` merge the System FC of every module of the program, drop the
 declarations the entry does not reach, and run the passes once on the result.
@@ -177,7 +180,7 @@ The plans are:
 
 | Level | Passes |
 | ----- | ------ |
-| `-O0` | none |
+| `-O0` | inline `quickPolicy` [0] for one round |
 | `-O1` | list producers, eta expand, specialise, inline `shrinkPolicy` [2], inline `growPolicy` [2], specialise top, worker/wrapper, simplify [1], specialise, inline `growPolicy` [1], eta expand, late worker/wrapper, inline `growPolicy` [0] for one round, strip imported, demand, unroll, simplify [0], call patterns [0], state tokens, cse, full laziness, lift constants |
 | `-O2` | the same as `-O1`, on the whole program, with demand before the first inline `growPolicy` [2], with inline `shrinkPolicy` [2] and demand after specialise top, and with eta expand after strip imported |
 | `-Os` | list producers, eta expand, specialise, inline `shrinkPolicy` [2], demand, specialise top, inline `shrinkPolicy` [2], inline `shrinkPolicy` [1], inline `shrinkPolicy` [0], eta expand, demand loop arguments, simplify [0], state tokens, cse, full laziness, lift constants |

@@ -84,7 +84,12 @@ expected: |-
         cEnd →
           cState lit (0#cIntRep) :: tInt# cEnd;
         cBytes (n : tInt#) →
-          cState lit (7#cIntRep) :: tInt# (cBytes (prim -# n lit (1#cIntRep) :: tInt#))
+          let argument : tInt# =
+            prim -# n lit (1#cIntRep) :: tInt#;
+          let _strict_field : tBytes =
+            cBytes argument;
+          let! _ = _strict_field;
+          cState lit (7#cIntRep) :: tInt# _strict_field
       }
 
   pub val 1.vdecode :: FUN @cIntRep @sLiftedRep tInt# (tBytes → tOut)

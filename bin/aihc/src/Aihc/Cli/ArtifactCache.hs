@@ -3,7 +3,6 @@
 module Aihc.Cli.ArtifactCache
   ( hashChunks,
     hashField,
-    hashFields,
     fileDigest,
     compilerBuildIdentity,
     locateTool,
@@ -12,11 +11,11 @@ module Aihc.Cli.ArtifactCache
   )
 where
 
+import Aihc.Cli.Sha256 qualified as SHA256
 import Control.Concurrent.Async (concurrently)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
 import Control.Exception (IOException, evaluate, try)
 import Control.Monad (forM)
-import Crypto.Hash.SHA256 qualified as SHA256
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.ByteString.Lazy qualified as BL
@@ -42,7 +41,7 @@ field :: BS.ByteString -> [BS.ByteString]
 field bytes = [BS8.pack (show (BS.length bytes) <> ":"), bytes]
 
 -- | Some chunks with their length prefixes, as one string. A caller that
--- hashes the same chunks many times keeps this string for 'hashFields'.
+-- hashes many chunks together can hash this string.
 hashField :: [BS.ByteString] -> BS.ByteString
 hashField = BS.concat . concatMap field
 

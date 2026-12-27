@@ -16,9 +16,7 @@ module Aihc.Cli.Install.Backend
 where
 
 import Aihc.Cli.Backend (compileGrinToFor)
-import Aihc.Cli.BuildStamp (bytesDigest, writeRecord)
 import Aihc.Cli.CapiStub (CapiStubOptions (..))
-import Aihc.Cli.InterfaceReach (interfaceDigests)
 import Aihc.Cli.LiveHeap (measureLiveHeap, renderLiveHeap)
 import Aihc.Cli.StageReport (stageClockNSec)
 import Aihc.Cli.TaskGraph (renderDuration)
@@ -119,11 +117,8 @@ configMergeCheck config
 -- With @--coverage@, it also writes the @.mix@ file of each module. The
 -- file names the source of the module, relative to the root of its
 -- package.
---
--- The flag gives each interface the file with the digests of its parts,
--- see "Aihc.Cli.InterfaceReach".
-desugarCheckedModules :: ModuleCompileConfig -> Bool -> (String -> IO ()) -> PackageId -> Fc.DesugarFacts -> (Text -> ModuleOutputPaths) -> (Text -> FilePath) -> Map.Map Text DesugarConfig -> [TcSyntax.Module] -> IO [FcModule]
-desugarCheckedModules config withDigests verbose primIdentity interface outputPaths sourceFile desugarConfigs checkedModules = do
+desugarCheckedModules :: ModuleCompileConfig -> (String -> IO ()) -> PackageId -> Fc.DesugarFacts -> (Text -> ModuleOutputPaths) -> (Text -> FilePath) -> Map.Map Text DesugarConfig -> [TcSyntax.Module] -> IO [FcModule]
+desugarCheckedModules config verbose primIdentity interface outputPaths sourceFile desugarConfigs checkedModules = do
   let moduleNames = map (fromMaybe "Main" . TcSyntax.moduleName) checkedModules
   do
     let kinds = primKinds primIdentity
@@ -194,11 +189,8 @@ desugarCheckedModules config withDigests verbose primIdentity interface outputPa
       let name = fcModuleName fcModule
           path = outputInterfacePath (outputPaths name)
           offered = Fc.moduleInterface primIdentity Fc.defaultInterfacePolicy (fcProgram fcModule)
-          bytes = Fc.encodeProgram offered
       createDirectoryIfMissing True (takeDirectory path)
-      BL.writeFile path bytes
-      when withDigests $
-        writeRecord (outputInterfaceDigestsPath (outputPaths name)) (interfaceDigests (bytesDigest bytes) offered)
+      BL.writeFile path (Fc.encodeProgram offered)
       verbose ("Write FC interface: " <> T.unpack name <> ", " <> show (length (Fc.programDecls offered)) <> " declarations")
 
     writeFcModule fcModule = do
@@ -357,6 +349,12 @@ optimizeFcProgram env0 config probe verbose name remarksPath graft0 input = do
         _ -> current
     step (state0, grafted0, env1, reports, times) pass = do
       let (state, grafted, env) = graftFor pass (state0, grafted0, env1)
+      -- The graft is evaluated here. A whole program has no graft, thus no
+      -- pass reads this value. An unevaluated value keeps the triple of
+      -- this step, and the triple keeps the state before this pass. The
+      -- value of the next step keeps this value. Then the state of each
+      -- pass stays in the heap until the last pass ends.
+      () <$ evaluate (maybe () (`seq` ()) grafted)
       -- Each state is evaluated completely before the next pass runs. A
       -- part that is not evaluated keeps the input and the state of its
       -- pass. See 'Fc.forcePassState'.
@@ -651,11 +649,18 @@ compileFcModules primPackage config probe verbose outputPaths moduleParts = fold
       when keepNative (writeFile (outputNativePath paths) "")
       verbose ("Write empty object: " <> T.unpack name)
 
+    lowerToGrin
+      -- A thunk of a compact program has no name of its own, thus a build
+      -- for a debugger or a profiler does not have a compact program.
+      | compileOptimization config == O0,
+        not (compileInfoTableMap config || compileProfile config || compileDebugSymbols config || compileTicky config || compileProfileAllocations config) =
+          Grin.lowerCompactProgram
+      | otherwise = Grin.lowerProgram
     lowerGrinModule name program = do
       let paths = outputPaths name
       verbose ("Lower GRIN: " <> T.unpack name)
       nextHeapEra
-      loweredProgram <- either (ioError . userError . ("GRIN generation failed: " <>)) pure (Grin.lowerProgram primPackage program)
+      loweredProgram <- either (ioError . userError . ("GRIN generation failed: " <>)) pure (lowerToGrin primPackage program)
       (plainProgram, pointsTo) <-
         if compileGrinPointsTo config
           then nextHeapEra >> optimizeGrinPointsTo probe verbose name loweredProgram

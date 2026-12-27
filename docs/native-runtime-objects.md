@@ -520,7 +520,7 @@ runtime statistics of a program. When the program exits normally, the runtime
 writes one JSON object to that file:
 
 ```json
-{"schema": 6, "peak_heap_bytes": 0, "allocated_bytes": 0, "gc_count": 0, "gc_time_ns": 0, "gc_max_pause_ns": 0, "live_bytes": 0, "gc_minor_count": 0, "gc_gen1_count": 0, "gc_full_count": 0, "escape_count": 0, "push_count": 0, "gc_nursery_count": 0, "gc_barrier_count": 0, "gc_large_count": 0, "gc_escape_count": 0, "gc_push_count": 0, "gc_heap_limit_count": 0, "gc_request_count": 0, "gc_gen2_limit_count": 0, "gc_copied_gen1_bytes": 0, "gc_copied_gen2_bytes": 0, "gc_minor_time_ns": 0, "gc_gen1_time_ns": 0, "gc_full_time_ns": 0, "gc_mark_time_ns": 0, "gc_sweep_time_ns": 0, "gc_marked_bytes": 0, "gc_swept_free_bytes": 0, "stm_commit_count": 0, "stm_wait_count": 0, "stm_wake_count": 0, "max_live_bytes": 0, "resident_max_bytes": 0, "mapped_bytes": 0, "mapped_max_bytes": 0, "free_max_bytes": 0, "nursery_max_bytes": 0, "gen1_max_bytes": 0, "gen2_max_bytes": 0, "large_max_bytes": 0, "pinned_max_bytes": 0, "stack_max_bytes": 0, "compact_max_bytes": 0, "pinned_c_bytes": 0, "pinned_c_max_bytes": 0, "gen2_peak_segment_bytes": 0, "gen2_peak_slot_bytes": 0}
+{"schema": 7, "peak_heap_bytes": 0, "allocated_bytes": 0, "gc_count": 0, "gc_time_ns": 0, "gc_max_pause_ns": 0, "live_bytes": 0, "gc_minor_count": 0, "gc_gen1_count": 0, "gc_full_count": 0, "escape_count": 0, "push_count": 0, "gc_nursery_count": 0, "gc_barrier_count": 0, "gc_large_count": 0, "gc_escape_count": 0, "gc_push_count": 0, "gc_heap_limit_count": 0, "gc_request_count": 0, "gc_gen2_limit_count": 0, "gc_copied_gen1_bytes": 0, "gc_copied_gen2_bytes": 0, "gc_minor_time_ns": 0, "gc_gen1_time_ns": 0, "gc_full_time_ns": 0, "gc_mark_time_ns": 0, "gc_sweep_time_ns": 0, "gc_marked_bytes": 0, "gc_swept_free_bytes": 0, "stm_commit_count": 0, "stm_wait_count": 0, "stm_wake_count": 0, "max_live_bytes": 0, "resident_max_bytes": 0, "mapped_bytes": 0, "mapped_max_bytes": 0, "free_max_bytes": 0, "nursery_max_bytes": 0, "gen1_max_bytes": 0, "gen2_max_bytes": 0, "large_max_bytes": 0, "pinned_max_bytes": 0, "stack_max_bytes": 0, "compact_max_bytes": 0, "pinned_c_bytes": 0, "pinned_c_max_bytes": 0, "gen2_peak_segment_bytes": 0, "gen2_peak_slot_bytes": 0, "collector": {}}
 ```
 
 A normal exit is a return from `main` or an `exitWith` call. A runtime failure
@@ -544,6 +544,7 @@ writes no file. An empty value counts as an unset variable.
 - `gc_time_ns` is the monotonic time the collections took, in nanoseconds.
 - `gc_max_pause_ns` is the monotonic time of the longest collection, in nanoseconds.
   It does not include the stop after a concurrent local collection, which starts a gen2 cycle or marks a slice.
+  The collector profile gives that stop.
 - `live_bytes` is the occupied count (see `peak_heap_bytes`) directly
   after the last collection. It counts the objects of the old generations
   and the pinned blocks. Before the next gen2 cycle ends, it also counts
@@ -604,6 +605,87 @@ writes no file. An empty value counts as an unset variable.
   gives the same value.
 - The fields from `resident_max_bytes` to `gen2_peak_slot_bytes` are the
   memory accounts. Refer to "Memory accounts" below.
+- `collector` is the collector profile. Refer to "Collector profile" below.
+
+### Collector profile
+
+The member `collector` of the statistics file is one JSON object.
+It gives the pauses of the collector and the counts of the heap.
+The runtime keeps one profile for each capability, and the file gives the sum.
+
+A histogram is an object with three members.
+`max` is the largest value, and `sum` is the sum of the values.
+`log2` is an array of counts.
+Entry zero counts the value zero.
+Entry `k` counts each value `v` with `2^(k-1) <= v < 2^k`.
+The array ends at the last entry that is not zero.
+For a time in nanoseconds, entry 20 is about one millisecond, and entry 30 is about one second.
+
+These histograms give the pauses:
+
+| Member | One value for each | Value |
+| --- | --- | --- |
+| `minor_ns`, `gen1_ns`, `full_ns` | Collection, by the oldest generation that it copied | The time of the collection. `gc_time_ns` is the sum. |
+| `mutator_pause_ns` | Collection request of a capability | The time that the mutator of that capability lost: the waits for the stop and the locks, the collections, and the gen2 steps after them |
+| `stop_ns` | Stop of the machine | The time from the request to the end of the stop |
+| `stop_wait_ns` | Stop of the machine | The time from the request until every other running capability parked |
+| `park_ns` | Capability that parked for a stop | The time that it parked |
+
+`gc_max_pause_ns` does not include the stop that starts a gen2 cycle or marks a slice after a local collection.
+`mutator_pause_ns` includes that stop for the capability that leads it.
+`park_ns` includes it for each other capability.
+A machine with one capability has no stops, so the three stop histograms are empty.
+
+These members give the survivors:
+
+- `survivor_bytes` is a histogram of the bytes that each collection copied.
+- `nursery_survivor_bytes` is the sum of the copied bytes whose original was in a nursery.
+  Divide it by `allocated_bytes` to get the part of the allocation that survives one collection.
+- `gen1_survivor_bytes` is the sum of the copied bytes whose original was in gen1.
+- `gen1_collected_bytes` is the sum of the bytes of gen1 before each collection that copied it.
+  Divide `gen1_survivor_bytes` by it to get the part of gen1 that survives.
+
+These members give the escapes.
+They stay zero with one capability.
+
+- `promotion_bytes` is a histogram of the bytes that each promotion by a copy moved into gen2.
+  A promotion whose value has a copy already has the value zero.
+- `promotion_nursery_bytes` and `promotion_gen1_bytes` are the sums of these bytes.
+  The first is for originals in the nursery of the capability.
+  The second is for originals in the other parts of its local heap.
+- `promotion_blocked_count` counts the promotions that needed an escape collection.
+- `escape_collection_bytes` is a histogram of the bytes that each escape collection moved into gen2 for its escape values.
+- `push_collection_bytes` is the same histogram for the threads that a push moves.
+
+These members count the cold path of the write barrier.
+The object of the store is not in a nursery.
+
+- `update_gen1_count` and `update_old_count` count the updates of a thunk in gen1, and of an older thunk.
+- `store_gen1_count` and `store_old_count` count each other pointer store into an object in gen1, and into an older object.
+  A copy into an array counts one time.
+  The stores of the runtime into its records are in these counts.
+
+Divide these counts by `allocated_bytes` to get the rate of stores into old objects.
+
+These members give the garbage that a gen2 cycle keeps.
+An incremental cycle is a cycle that ended without a collection of every generation.
+
+- `cycle_count` counts the incremental cycles.
+- `cycle_start_bytes` is the sum of the bytes of gen2 at the snapshot of each such cycle.
+- `cycle_promoted_bytes` is the sum of the bytes that collections and promotions copied into gen2 while each such cycle marked.
+  The cycle keeps all of these bytes.
+- `cycle_kept_bytes` is the sum of the bytes of gen2 at the end of each such cycle.
+- `exact_count` counts the collections of every generation that came directly after an incremental cycle.
+- `exact_before_bytes` is the sum of the bytes that the cycle before each such collection kept.
+- `exact_live_bytes` is the sum of the bytes that each such collection found live.
+  The difference from `exact_before_bytes` is garbage that the cycles kept, less the change of the live data between the two.
+
+These members count the collections of every generation by their cause:
+
+- `full_inflated_count`: the last cycle kept more than two times the bytes of the last such collection.
+- `full_degraded_count`: gen2 doubled while a cycle marked.
+- `full_limit_count`: the `-M` limit.
+- `full_other_count`: a request of the program, a heap profile, or the runtime.
 
 ### Memory accounts
 

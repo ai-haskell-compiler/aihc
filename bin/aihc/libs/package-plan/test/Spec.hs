@@ -4,6 +4,7 @@ import Aihc.Cabal (Package, packageVersion)
 import Aihc.Hackage.Cabal (FileInfo (..))
 import Aihc.Hackage.Cache (HackageCache (..), hackageCacheUnder)
 import Aihc.Hackage.Fetch (hackageSourceFor, newOfflineHackageSource)
+import Aihc.Hackage.Source (HackageSource (..))
 import Aihc.Hackage.Package
   ( Arch (..),
     OS (..),
@@ -31,8 +32,10 @@ import Aihc.PackagePlan.Project
 import Aihc.PackagePlan.Solver
 import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, parseInterfaceBytes)
 import Aihc.Parser.Syntax (ImportDecl (..), Module (..))
-import Control.Exception (IOException, bracket, try)
-import Control.Monad (forM_)
+import Control.Concurrent (myThreadId)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar, tryPutMVar)
+import Control.Exception (IOException, bracket, onException, try)
+import Control.Monad (forM_, void)
 import Data.ByteString.Char8 qualified as BSC
 import Data.ByteString.Lazy.Char8 qualified as BLC
 import Data.Either (fromLeft, isRight)
@@ -97,6 +100,7 @@ main =
       testCase "installs only the selected components of a whole project package" test_installsSelectedComponents,
       testCase "plans a project package that a root depends on as its library" test_plansWholeProjectDependency,
       testCase "ignores the core library ranges only with flexible core libraries" test_coreLibsMode,
+      testCase "stops the background questions when the plan fails" test_stopsBackgroundQuestions,
       testProperty "finds a plan exactly when one exists" prop_solvesExactlyWhenPlanExists
     ]
 
@@ -1965,6 +1969,70 @@ test_plansWholeProjectDependency =
 
 -- The root needs versions of base and template-haskell that aihc does not
 -- have. A strict plan fails. A flexible plan takes the standins.
+-- | A plan that fails stops its background questions before it gives the
+-- failure. Otherwise, a background thread shows a message while the caller
+-- shows the failure, and the characters of the two mix on stderr.
+--
+-- The root needs a version of dep that Hackage does not have. The solver
+-- gives a hint for dep, and a background thread asks for the versions of
+-- dep. That thread waits in its question until the plan ends. It must not
+-- continue then.
+test_stopsBackgroundQuestions :: Assertion
+test_stopsBackgroundQuestions =
+  withTempDir "aihc-package-plan" $ \directory -> do
+    let root = directory </> "root"
+        queryDirectory = hackageQueryDir (testCache directory)
+    createDirectoryIfMissing True root
+    createDirectoryIfMissing True (queryDirectory </> "versions")
+    writeFile (root </> "root.cabal") (cabalFile "root" "0.1" [] ["build-depends: base, dep ==2.0"])
+    writeFile (queryDirectory </> "versions" </> "dep.json") "{\"1.0\":\"normal\"}"
+    queries <- newHackageQueries (offlineQueries directory)
+    planThread <- myThreadId
+    asked <- newEmptyMVar
+    planEnded <- newEmptyMVar
+    outcome <- newEmptyMVar
+    let source = hackageSourceFor queries
+        -- The solver asks only after a background thread asked. The
+        -- background thread answers only after the plan ended.
+        releases name = do
+          self <- myThreadId
+          if self == planThread
+            then readMVar asked
+            else do
+              _ <- tryPutMVar asked ()
+              (readMVar planEnded >> void (tryPutMVar outcome "continued"))
+                `onException` tryPutMVar outcome "stopped"
+          hackageReleases source name
+        request =
+          PlanRequest
+            { requestRoots = [RootLocal root],
+              requestGoals = [],
+              requestExecutables = Nothing,
+              requestTestSuites = False,
+              requestCheckBuildTools = True,
+              requestProjectPackages = Map.empty,
+              requestWholePackages = Set.empty,
+              requestWorkspaces = [],
+              requestHackage = Just source {hackageReleases = releases},
+              requestPlatform = (Linux, X86_64),
+              requestConstraints = [],
+              requestPatches = Nothing,
+              requestCoreLibs = CoreLibsFlexible,
+              requestPins = Map.empty,
+              requestLockFile = Nothing,
+              requestLockMode = LockNormal,
+              requestAllowKnownBad = False,
+              requestPkgConfigModules = Nothing,
+              requestVerbose = const (pure ())
+            }
+    planned <- try (planPackages request)
+    case planned of
+      Right _ -> assertFailure "the plan must fail: Hackage has no dep ==2.0"
+      Left err -> assertBool (show err) ("dep" `isInfixOf` show (err :: IOException))
+    putMVar planEnded ()
+    result <- takeMVar outcome
+    assertEqual "the background question after the plan" "stopped" result
+
 test_coreLibsMode :: Assertion
 test_coreLibsMode =
   withTempDir "aihc-package-core-libs" $ \directory -> do

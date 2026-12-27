@@ -32,6 +32,7 @@ import Aihc.Cli.Install
   ( InstanceProvider,
     ModuleCompileConfig (..),
     PackageInputs (..),
+    LoadedModule (..),
     SourceModule (..),
     SourceUnit (..),
     UnitId (..),
@@ -64,7 +65,7 @@ import Aihc.Cli.Install
 import Aihc.Cli.Progress (quietProgress)
 import Aihc.Cli.StageReport (stageClockNSec)
 import Aihc.Cli.Store (defaultStoreRoot)
-import Aihc.Cli.TaskGraph (Task (..), TaskId (..), TaskKind (..), renderDuration, runTaskGraph)
+import Aihc.Cli.TaskGraph (Task (..), TaskId (..), TaskKind (..), endTask, renderDuration, runTaskGraph)
 import Aihc.Cli.Warning (defaultWarningOptions)
 import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Package (mkFlagAssignment, packageNameOf, packageNameText, showVersion)
@@ -393,9 +394,9 @@ runPackage options isFlat config jobs headerDirectory dependencies root = do
     reportPhase "preprocess" preprocessTime (show preprocessed <> " " <> plural preprocessed "file")
     let loader = excerptSourceLoader headerDirectory root versions files
     -- Parse: every module, in parallel, forced to the last leaf.
-    (sources, parseTime) <- timed (parseModules jobs headerDirectory root versions files)
+    ((sources, parseDiagnostics), parseTime) <- timed (parseModules jobs headerDirectory root versions files)
     reportPhase "parse" parseTime (show (length sources) <> " " <> plural (length sources) "module")
-    stopOnFailure loader (concatMap sourceModuleParseDiagnostics sources) [] []
+    stopOnFailure loader (concat parseDiagnostics) [] []
     -- Resolve: every unit, in dependency order, against the exports of
     -- the units below it and of the packages before this one.
     let units = sourceModuleUnits (packageName resolvePackage) sources
@@ -463,7 +464,7 @@ packageNameAndVersion gpd =
 -- | Parse every source of the package, each on its own task, and force
 -- the whole tree of each: the parser is lazy past the module header, and
 -- the time of the rest belongs to this phase, not to the resolver.
-parseModules :: Int -> FilePath -> FilePath -> DependencyVersions -> [HackageCabal.FileInfo] -> IO [SourceModule]
+parseModules :: Int -> FilePath -> FilePath -> DependencyVersions -> [HackageCabal.FileInfo] -> IO ([SourceModule], [[Diagnostic]])
 parseModules jobs headerDirectory root versions files = do
   results <- mapM (const newEmptyTMVarIO) files
   let task order fileInfo result =
@@ -473,15 +474,16 @@ parseModules jobs headerDirectory root versions files = do
             taskOrder = order,
             taskDependencies = Set.empty,
             taskCost = 0,
-            taskAction = do
-              (source, parsed, moduleSource, _) <- parseSource (hPutStrLn stderr) headerDirectory root versions fileInfo
-              evaluate (rnf (parsed, sourceModuleParseDiagnostics source))
+            taskAction = endTask $ do
+              (source, _, _) <- parseSource (hPutStrLn stderr) headerDirectory root versions fileInfo
+              loaded <- sourceModuleLoad source
+              evaluate (rnf (loadedModuleTree loaded, loadedModuleDiagnostics loaded))
               -- Keep the tree: the resolve phase must not parse again,
               -- or its time would include a parse.
-              atomically (putTMVar result source {sourceModuleLoad = pure (parsed, moduleSource)})
+              atomically (putTMVar result (source {sourceModuleLoad = pure loaded}, loadedModuleDiagnostics loaded))
           }
   _ <- runTaskGraph jobs (zipWith3 task [0 ..] files results)
-  mapM (atomically . readTMVar) results
+  unzip <$> mapM (atomically . readTMVar) results
 
 -- | Resolve every unit, each once the units it imports are resolved. The
 -- second result is the time of each unit.
@@ -493,7 +495,7 @@ resolveUnits jobs resolvePackage dependencyExports units = do
           started <- stageClockNSec
           below <- readBelow results unit
           let availableExports = mconcat (map (resolvedUnitExports . fst) below) <> dependencyExports
-          packageModules <- takePackageModuleUnits resolvePackage (sourceUnitSources unit)
+          (_, packageModules) <- takePackageModuleUnits resolvePackage (sourceUnitSources unit)
           bootUnits <- takeUnitBootUnits resolvePackage (sourceUnitSources unit)
           let prepared = prepareUnitWithBoots availableExports bootUnits packageModules
               exports = preparedOwnExports prepared
@@ -615,7 +617,7 @@ unitTask kind unit action =
       taskOrder = sourceUnitOrder unit,
       taskDependencies = Set.fromList (map unitTaskId (sourceUnitDependencies unit)),
       taskCost = 0,
-      taskAction = action
+      taskAction = endTask action
     }
 
 unitTaskId :: UnitId -> TaskId

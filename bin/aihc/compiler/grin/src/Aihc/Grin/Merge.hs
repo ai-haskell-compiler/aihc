@@ -66,11 +66,13 @@ mergeIdenticalFunctions gc
     -- program order stays.
     --
     -- The key of each function is a walk of its body, so the keys are made
-    -- on all the capabilities.
+    -- on all the capabilities. The threads cost more than the walks of a
+    -- small program, such as one module.
     eligible = [(index, function) | (index, function) <- zip [0 ..] (grinFunctions program), not (Set.member (grinFunctionName function) exported)]
     candidates =
       IntMap.fromList
-        (zip (map fst eligible) (zip (map (grinFunctionName . snd) eligible) (parallelMap (hashedKey . functionKey gc . snd) eligible)))
+        (zip (map fst eligible) (zip (map (grinFunctionName . snd) eligible) (keysOf (hashedKey . functionKey gc . snd) eligible)))
+    keysOf = if null (drop 4096 eligible) then map else parallelMap
     groups = positionsByKey candidates
     users =
       MonoidMap.fromList

@@ -284,7 +284,7 @@ library
     Aihc.Cli.Install.Tools
     Aihc.Cli.Install.Types
     Aihc.Cli.Install.Units
-    Aihc.Cli.InterfaceReach
+    Aihc.Cli.InterfaceSlice
     Aihc.Cli.LineEdit
     Aihc.Cli.Link
     Aihc.Cli.LiveHeap
@@ -303,6 +303,7 @@ library
     Aihc.Cli.Run
     Aihc.Cli.RunStamp
     Aihc.Cli.SecondTry
+    Aihc.Cli.Sha256
     Aihc.Cli.Splice
     Aihc.Cli.StageReport
     Aihc.Cli.Store
@@ -310,6 +311,7 @@ library
     Aihc.Cli.Terminal
     Aihc.Cli.Test
     Aihc.Cli.TypeArtifact
+    Aihc.Cli.Upgrade
     Aihc.Cli.Warning
     Aihc.Cli.WorkerSlots
     Aihc.Fc
@@ -393,6 +395,7 @@ library
     Aihc.Native
     Aihc.Native.ChildOutput
     Aihc.Native.Load
+    Aihc.Native.Template
     Aihc.Prim.Wiring
     Aihc.Th.Convert
     Aihc.Th.Flatten
@@ -421,6 +424,7 @@ library
     Aihc.Lir.Division
     Aihc.Lir.Flat
     Aihc.Lir.Names
+    Aihc.Lir.Shape
     Aihc.Lir.Simplify
     Aihc.Native.Elf
     Aihc.Native.Emit
@@ -440,6 +444,7 @@ library
   c-sources:
     cbits/aihc_clone.c
     cbits/aihc_cpu_time.c
+    cbits/aihc_sha256.c
 
   hs-source-dirs:
     src
@@ -460,7 +465,7 @@ library
     aihc:package-plan,
     aihc-cabal-syntax >=2.0 && <2.1,
     aihc-cpp >=2.0 && <2.1,
-    aihc-parser:{aihc-parser, data, flat, generic, nfdata} ^>=11.0.0.0,
+    aihc-parser:{aihc-parser, data, flat, generic, nfdata} ^>=12.0.0.0,
     aihc-resolve ==0.6.0,
     aihc-tc ==0.7.0,
     array >=0.5 && <0.6,
@@ -554,7 +559,7 @@ library doc
 
   hs-source-dirs: libs/doc/src
   build-depends:
-    aihc-parser ^>=11.0.0.0,
+    aihc-parser ^>=12.0.0.0,
     base >=4.20 && <4.23,
     containers >=0.5 && <0.9,
     monoidmap >=0.2.0.0 && <0.3,
@@ -684,7 +689,7 @@ library package-plan
     aihc:hackage,
     aihc-cabal-syntax >=2.0 && <2.1,
     aihc-cpp >=2.0 && <2.1,
-    aihc-parser:{aihc-parser, data, flat, generic, nfdata} ^>=11.0.0.0,
+    aihc-parser:{aihc-parser, data, flat, generic, nfdata} ^>=12.0.0.0,
     base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,
@@ -846,7 +851,7 @@ test-suite spec
     aihc:hackage,
     aihc:json,
     aihc:package-plan,
-    aihc-parser:{aihc-parser, data, flat, generic, nfdata} ^>=11.0.0.0,
+    aihc-parser:{aihc-parser, data, flat, generic, nfdata} ^>=12.0.0.0,
     aihc-resolve ==0.6.0,
     aihc-tc ==0.7.0,
     async >=2.2 && <3,
@@ -925,7 +930,7 @@ test-suite package-plan-spec
     aihc:hackage-fetch,
     aihc:package-plan,
     aihc-cabal-syntax >=2.0 && <2.1,
-    aihc-parser:{aihc-parser, data, generic, nfdata} ^>=11.0.0.0,
+    aihc-parser:{aihc-parser, data, generic, nfdata} ^>=12.0.0.0,
     base >=4.20 && <4.23,
     bytestring >=0.10.8 && <0.13,
     containers >=0.5 && <0.9,

@@ -16,6 +16,7 @@ module Aihc.Cli.ModuleProvider
     TypedModuleDigests (..),
     ModuleReach (..),
     moduleReach,
+    groupReaches,
     reachModules,
     ModuleFacts (..),
     newModuleProvider,
@@ -33,7 +34,6 @@ module Aihc.Cli.ModuleProvider
     providerTypedDigests,
     providerInstanceFacts,
     interfaceInstanceProviders,
-    providerInterfaceParts,
     providerReadInterface,
     moduleNameDirectory,
     readTypeArtifactFile,
@@ -43,14 +43,13 @@ module Aihc.Cli.ModuleProvider
 where
 
 import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), TypeDigests (..), VisibleFacts, packageDigestsPath, readStamp, visibleFact)
-import Aihc.Cli.InterfaceReach (InterfacePartIndex)
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
 import Aihc.Fc (interfaceFileName)
 import Aihc.Fc qualified as Fc
 import Aihc.Resolve (Exports, ModuleKey (..), Package (..), PackageId (..), packageIdText)
-import Aihc.Tc (CompleteSet (..), DataFamilyInstanceInfo (..), InstanceInfo (..), MergeCheck (..), ModuleOrigin, TcInterface (..), TypeFamilyInstanceInfo (..), mergeTcInterfaces, tcInterfaceDataFamilyInstances, tcInterfaceInstances, tcInterfaceTypeFamilyInstances)
+import Aihc.Tc (CompleteSet (..), DataFamilyInstanceInfo (..), InstanceFacts, InstanceInfo (..), MergeCheck (..), ModuleOrigin, TcInterface (..), TypeFamilyInstanceInfo (..), instanceFactsFromInterface, mergeTcInterfaces, tcInterfaceDataFamilyInstances, tcInterfaceInstances, tcInterfaceTypeFamilyInstances)
 import Aihc.Tc.Types (tyConModuleName, tyConPackageId)
 import Control.DeepSeq (NFData (..), force)
 import Control.Exception (evaluate)
@@ -154,24 +153,40 @@ data TypedModuleDigests = TypedModuleDigests
 -- facts of each module below it in the import graph. There is one
 -- interface for each module, and all consumers share that interface.
 --
--- The value is a node of the import graph. A map of all the modules below,
--- for each module, is quadratic in the number of modules. Thus only a unit
--- that is checked makes that map, with 'reachModules'.
+-- The value is a node of the import graph. The map of all the modules below
+-- shares its parts with the map of a node below, see 'reachModules'. Thus
+-- the maps of all nodes are not quadratic in the number of modules.
 data ModuleReach = ModuleReach
   { reachOrigin :: !ModuleOrigin,
     -- | The facts of the modules of the module group of this module.
     reachOwn :: ![(ModuleOrigin, ModuleFacts)],
     -- | The modules of other module groups that this group imports.
-    reachImports :: ![ModuleReach]
+    reachImports :: ![ModuleReach],
+    -- | The modules of the module group and each module below them. The
+    -- field is lazy: only a unit that is checked needs the map.
+    reachBelow :: Map ModuleOrigin ModuleFacts
   }
 
--- | A node with its lists in weak head normal form, so that it keeps
--- nothing else alive.
-moduleReach :: ModuleOrigin -> [(ModuleOrigin, ModuleFacts)] -> [ModuleReach] -> ModuleReach
-moduleReach origin own imports =
+-- | The node of each module of a module group, with the lists in weak head
+-- normal form, so that a node keeps nothing else alive. The modules of the
+-- group have one map of the modules below.
+groupReaches :: [ModuleOrigin] -> [(ModuleOrigin, ModuleFacts)] -> [ModuleReach] -> [ModuleReach]
+groupReaches origins own imports =
   foldr (\(name, facts) rest -> name `seq` facts `seq` rest) () own `seq`
     foldr seq () imports `seq`
-      ModuleReach origin own imports
+      [ModuleReach origin own imports below | origin <- origins]
+  where
+    below = addOwnFacts own (reachModules imports)
+
+-- | The node of one module.
+moduleReach :: ModuleOrigin -> [(ModuleOrigin, ModuleFacts)] -> [ModuleReach] -> ModuleReach
+moduleReach origin own imports =
+  case groupReaches [origin] own imports of
+    reach : _ -> reach
+    [] -> error "moduleReach: a module has no node"
+
+addOwnFacts :: [(ModuleOrigin, ModuleFacts)] -> Map ModuleOrigin ModuleFacts -> Map ModuleOrigin ModuleFacts
+addOwnFacts own known = foldl' (\modules (origin, facts) -> Map.insert origin facts modules) known own
 
 -- | The modules and each module below them, with their facts.
 --
@@ -179,12 +194,18 @@ moduleReach origin own imports =
 -- The other modules of the group are then known, and the function does not
 -- read their imports. Thus 'reachImports' of each module must have the
 -- imports of the full group, and not only of the module.
+--
+-- The function starts with the largest map of a module of the list. It
+-- visits only the modules that this map does not have.
 reachModules :: [ModuleReach] -> Map ModuleOrigin ModuleFacts
-reachModules = foldl' visit Map.empty
+reachModules reaches = foldl' visit (foldl' larger Map.empty (map reachBelow reaches)) reaches
   where
+    larger left right
+      | Map.size right > Map.size left = right
+      | otherwise = left
     visit known reach
       | Map.member (reachOrigin reach) known = known
-      | otherwise = foldl' visit (foldl' (\modules (origin, facts) -> Map.insert origin facts modules) known (reachOwn reach)) (reachImports reach)
+      | otherwise = foldl' visit (addOwnFacts (reachOwn reach) known) (reachImports reach)
 
 -- | The facts that a module declares, and the tables that the desugarer
 -- reads from them. The tables are lazy: the first unit that desugars a
@@ -209,15 +230,11 @@ data ModuleProvider = ModuleProvider
     -- | The instance facts of the given providers, merged as a unit merges
     -- the facts of the units below it. The provider keeps the result for
     -- each set of providers.
-    providerInstanceFacts :: Set InstanceProvider -> IO TcInterface,
+    providerInstanceFacts :: Set InstanceProvider -> IO InstanceFacts,
     -- | Decode an optimizer interface with the given action one time for
     -- each path. The caller reads only a file that exists, so the cache
     -- never holds an interface that a running unit has not written yet.
-    providerReadInterface :: FilePath -> IO Fc.Program -> IO Fc.Program,
-    -- | Read the digests of the parts of an optimizer interface with the
-    -- given action one time for each path. The rule for a file that a
-    -- running unit writes is that of 'providerReadInterface'.
-    providerInterfaceParts :: FilePath -> IO (Maybe InterfacePartIndex) -> IO (Maybe InterfacePartIndex)
+    providerReadInterface :: FilePath -> IO Fc.Program -> IO Fc.Program
   }
 
 -- | The modules that declare an instance, a family instance or a
@@ -290,14 +307,12 @@ data ProviderCache = ProviderCache
     -- | The key is the path of an optimizer interface. Each unit reads the
     -- interfaces of the modules it imports, and many units import one
     -- module, so the cache decodes each interface one time.
-    cacheInterfaces :: FilePath -> IO Fc.Program -> IO Fc.Program,
-    -- | The key is the path of the digests of an optimizer interface.
-    cacheInterfaceParts :: FilePath -> IO (Maybe InterfacePartIndex) -> IO (Maybe InterfacePartIndex)
+    cacheInterfaces :: FilePath -> IO Fc.Program -> IO Fc.Program
   }
 
 -- | An empty cache for the providers of one graph.
 newProviderCache :: IO ProviderCache
-newProviderCache = ProviderCache <$> newPathMemo <*> newMemo <*> newMemo <*> newPathMemo <*> newPathMemo <*> newPathMemo
+newProviderCache = ProviderCache <$> newPathMemo <*> newMemo <*> newMemo <*> newPathMemo <*> newPathMemo
 
 -- | A memo table with a path as its key. The paths of a store have a long
 -- common prefix, and a comparison of two keys reads all of it. Thus the
@@ -311,7 +326,7 @@ newPathMemo = (. T.pack) <$> newMemo
 -- table: the key of an interface is its path, and a later graph can write
 -- a different interface of the package that it builds at the same path.
 providerCacheForGraph :: ProviderCache -> IO ProviderCache
-providerCacheForGraph cache = (\interfaces parts -> cache {cacheInterfaces = interfaces, cacheInterfaceParts = parts}) <$> newPathMemo <*> newPathMemo
+providerCacheForGraph cache = (\interfaces -> cache {cacheInterfaces = interfaces}) <$> newPathMemo
 
 -- | A provider over the dependencies of a package, each with the modules
 -- it exposes and where its facts come from, and the locator for every
@@ -458,7 +473,7 @@ newModuleProvider indexOf cache locator dependencies = do
               forM paths $ \path -> typeArtifactInterface <$> factsArtifact (directory </> path)
         -- The facts of each unit are complete, so the merge needs no walk
         -- of the facts.
-        evaluate (mergeTcInterfaces TrustMergedFacts (concat interfaces))
+        evaluate (instanceFactsFromInterface (mergeTcInterfaces TrustMergedFacts (concat interfaces)))
   pure
     ModuleProvider
       { providerModules = modules,
@@ -468,8 +483,7 @@ newModuleProvider indexOf cache locator dependencies = do
         providerRoots = Map.mapMaybe sourceRoot packages,
         providerReexports = reexports,
         providerInstanceFacts = instanceFacts,
-        providerReadInterface = cacheInterfaces cache,
-        providerInterfaceParts = cacheInterfaceParts cache
+        providerReadInterface = cacheInterfaces cache
       }
 
 readTypeArtifactFile :: FilePath -> IO TypeArtifact

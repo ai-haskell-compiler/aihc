@@ -5,6 +5,7 @@
 -- | Conservative lowering from System FC to GRIN.
 module Aihc.Grin.Lower
   ( lowerProgram,
+    lowerCompactProgram,
     finishGrinProgram,
   )
 where
@@ -71,7 +72,10 @@ data LowerEnv = LowerEnv
     -- | The place in the source of the innermost local binding or lambda
     -- that lowering works on, if it has one. A thunk or a closure takes
     -- this place. See 'grinSourceLocations'.
-    lowerSource :: !(Maybe Fc.SourceLocation)
+    lowerSource :: !(Maybe Fc.SourceLocation),
+    -- | Whether partial applications of different imported values share a
+    -- function. See 'partialApplier'.
+    lowerCompact :: !Bool
   }
 
 -- | The environment node of a loop: the constructor of the node, and the
@@ -160,7 +164,10 @@ data LowerState = LowerState
     lowerExportGlobals :: !(Map Text GrinNode),
     -- | Each function that lowering made, with the place in the source
     -- that it comes from. See 'grinSourceLocations'.
-    lowerFunctionValuesRev :: ![(FunctionName, FunctionSource)]
+    lowerFunctionValuesRev :: ![(FunctionName, FunctionSource)],
+    -- | The functions that apply a value to arguments with these layouts.
+    -- See 'sharedApplier'.
+    lowerSharedAppliers :: !(Map [GrinRep] FunctionName)
   }
 
 -- | The place in the source of a function that lowering made.
@@ -190,12 +197,21 @@ instance Monoid TopParts where
   mempty = TopParts [] []
 
 lowerProgram :: PackageId -> Fc.Program -> Either String GrinProgram
-lowerProgram primPackage program = do
+lowerProgram = lowerProgramWith False
+
+-- | Lower a program for a build without optimization. The program has fewer
+-- functions than the one of 'lowerProgram', and an analysis learns less
+-- from it. See 'partialApplier'.
+lowerCompactProgram :: PackageId -> Fc.Program -> Either String GrinProgram
+lowerCompactProgram = lowerProgramWith True
+
+lowerProgramWith :: Bool -> PackageId -> Fc.Program -> Either String GrinProgram
+lowerProgramWith compact primPackage program = do
   let types = TypeOf.typeEnvFromProgram primPackage program
       globals = globalNameTable types
       constructorArities = constructorArityTable types
       declaredValues = Set.fromList [Fc.valName declaration | Fc.DeclVal declaration <- Fc.programDecls program]
-      typeEnv = LowerEnv types Map.empty Map.empty globals constructorArities Map.empty [] declaredConstructors (constructorIndexTable types) declaredValues Map.empty Set.empty types Nothing
+      typeEnv = LowerEnv types Map.empty Map.empty globals constructorArities Map.empty [] declaredConstructors (constructorIndexTable types) declaredValues Map.empty Set.empty types Nothing compact
       publicEntries =
         Map.fromList
           [ (Fc.valName declaration, entry)
@@ -205,7 +221,7 @@ lowerProgram primPackage program = do
           ]
       baseEnv = typeEnv {lowerPublicEntries = publicEntries}
       declaredConstructors = Set.fromList [Fc.conName con | Fc.DeclType declaration <- Fc.programDecls program, con <- Fc.typeCons declaration]
-      initialState = LowerState (-1000000000) Nothing (functionNamesFrom Set.empty) [] Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Set.empty [] Map.empty []
+      initialState = LowerState (-1000000000) Nothing (functionNamesFrom Set.empty) [] Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Set.empty [] Map.empty [] Map.empty
   (parts, finalState) <- flip runStateT initialState $ do
     -- The public entries take their names first: another unit spells the
     -- same names, so no other function of the module can have one.
@@ -434,15 +450,21 @@ publicWrapper env name entry =
 emitGlobalApplication :: LowerEnv -> Fc.Name -> FunctionName -> [[GrinRep]] -> GrinResultRep -> LowerM ()
 emitGlobalApplication env name functionName layouts resultRep = do
   globalName <- lookupGlobalName env name
+  emitApplication functionName [] (GrinGlobalValue globalName) layouts resultRep
+
+-- | Emit a function with this name that evaluates a value and applies it to
+-- arguments of these layouts. The given parameters are before the arguments.
+emitApplication :: FunctionName -> [GrinVar] -> GrinValue -> [[GrinRep]] -> GrinResultRep -> LowerM ()
+emitApplication functionName parameters value layouts resultRep = do
   groups <- mapM (mapM (freshVar "argument")) layouts
   function <- freshVar "function_whnf" liftedGrinRep
   applied <- applyArgumentGroups resultRep (GrinVarValue function) (map (map GrinVarValue) groups)
   emitFunction
     GrinFunction
       { grinFunctionName = functionName,
-        grinFunctionParameters = concat groups,
+        grinFunctionParameters = parameters <> concat groups,
         grinFunctionResultRep = resultRep,
-        grinFunctionBody = GrinBind [function] (GrinEval EvalUpdate liftedGrinRep (GrinGlobalValue globalName)) applied
+        grinFunctionBody = GrinBind [function] (GrinEval EvalUpdate liftedGrinRep value) applied
       }
 
 -- | The public entry of a value with this declared type, or 'Nothing' when
@@ -1238,11 +1260,12 @@ lowerApplication env function argument = do
     (_, (Fc.ExVar name, arguments@(_ : _)))
       | Just entry <- importedEntry env name,
         length arguments < length (publicEntryLayouts entry) -> do
-          applier <- partialApplier env name entry (length arguments)
+          (applier, appliedFunction) <- partialApplier env name entry (length arguments)
           lowerArgumentGroups env arguments $ \groups -> do
             when (map (map grinValueRuntimeRep) groups /= take (length arguments) (publicEntryLayouts entry)) $
               throwLower ("GRIN arguments do not match the public entry of " <> show name)
-            pure (GrinCall liftedResultRep applier (concat groups))
+            functionValue <- mapM (fmap GrinGlobalValue . lookupGlobalName env) appliedFunction
+            pure (GrinCall liftedResultRep applier (maybe id (:) functionValue (concat groups)))
     -- A foreign call whose result is a function of more arguments, such as
     -- an @IO@ action applied to the state token, takes them in one call.
     (_, (Fc.ExForeignCall call types callArguments, arguments)) ->
@@ -1566,16 +1589,75 @@ declareImportedEntry env name entry = do
 -- comes from the type, and the code of the value can do work between its
 -- arguments. Such a closure does this work in each call, but the partial
 -- application shares it.
-partialApplier :: LowerEnv -> Fc.Name -> PublicEntry -> Int -> LowerM FunctionName
-partialApplier env name entry count = do
-  known <- gets (Map.lookup (name, count) . lowerPartialAppliers)
+--
+-- A compact program has one function for all the values with the same number
+-- of lifted arguments. The value is then the first argument of the function,
+-- and the second result gives it. Without this, each default method of each
+-- instance needs a function.
+partialApplier :: LowerEnv -> Fc.Name -> PublicEntry -> Int -> LowerM (FunctionName, Maybe Fc.Name)
+partialApplier env name entry count
+  | lowerCompact env,
+    Just single <- traverse singleLayout layouts = do
+      applier <- sharedApplier single
+      pure (applier, Just name)
+  | otherwise = do
+      known <- gets (Map.lookup (name, count) . lowerPartialAppliers)
+      applier <- maybe ownApplier pure known
+      pure (applier, Nothing)
+  where
+    layouts = take count (publicEntryLayouts entry)
+    ownApplier = do
+      applier <- freshFunction (Fc.nameText name <> "_partial")
+      modify' (\state -> state {lowerPartialAppliers = Map.insert (name, count) applier (lowerPartialAppliers state)})
+      emitGlobalApplication env name applier layouts liftedResultRep
+      pure applier
+-- | The representation of an argument that is one value.
+singleLayout :: [GrinRep] -> Maybe GrinRep
+singleLayout layout =
+  case layout of
+    [rep] -> Just rep
+    _ -> Nothing
+
+-- | The function of this module that evaluates its first argument and
+-- applies it to the other arguments, which have the given layouts. Its
+-- thunk node is the lazy form of an application in a compact program.
+sharedApplier :: [GrinRep] -> LowerM FunctionName
+sharedApplier layouts = do
+  known <- gets (Map.lookup layouts . lowerSharedAppliers)
   case known of
     Just applier -> pure applier
     Nothing -> do
-      applier <- freshFunction (Fc.nameText name <> "_partial")
-      modify' (\state -> state {lowerPartialAppliers = Map.insert (name, count) applier (lowerPartialAppliers state)})
-      emitGlobalApplication env name applier (take count (publicEntryLayouts entry)) liftedResultRep
+      applier <- freshFunction ("apply" <> T.pack (show (length layouts)))
+      modify' (\state -> state {lowerSharedAppliers = Map.insert layouts applier (lowerSharedAppliers state)})
+      value <- freshVar "function" liftedGrinRep
+      emitApplication applier [value] (GrinVarValue value) (map (: []) layouts) liftedResultRep
       pure applier
+
+-- | The most applications that one lazy node of a compact program holds.
+-- The node of an application holds the nodes of its arguments, and a
+-- program makes all of them together. A larger expression is suspended in a
+-- function, and its parts can be nodes there. The limit keeps the cost of
+-- an argument that the program does not use small.
+compactNodeLimit :: Int
+compactNodeLimit = 24
+
+-- | Whether an expression has at most 'compactNodeLimit' applications
+-- outside its lambdas, cases, and lets. The check stops at the limit.
+isSmallApplication :: Fc.Expr -> Bool
+isSmallApplication expression = go compactNodeLimit [expression] >= 0
+  where
+    go :: Int -> [Fc.Expr] -> Int
+    go remaining pending
+      | remaining < 0 = remaining
+      | otherwise =
+          case pending of
+            [] -> remaining
+            next : rest ->
+              case collectApplications next of
+                (Fc.ExVar _, []) -> go remaining rest
+                (Fc.ExLit _ _, []) -> go remaining rest
+                (Fc.ExVar _, arguments) -> go (remaining - 1) (arguments <> rest)
+                _ -> go (remaining - 1) rest
 
 -- | Apply a function value in weak-head normal form to arguments. Each
 -- argument is one group, and one application takes all the groups, so that
@@ -1926,6 +2008,7 @@ lazyNodeShape env expression =
           -- of a value parameter must already point to a value. If not, the
           -- call is suspended in a function of its own, which evaluates the
           -- argument when it runs.
+          applied <- if Fc.nameSort name == Fc.SortValue && isTopLevel name && not (or (localFunctionValueParameters function)) then compactApplication name arguments else pure Nothing
           settled <- forM (zip (localFunctionValueParameters function) arguments) $ \(isValue, argument) ->
             if isValue then maybe False (isJust . settledOperand) <$> strictOperand env argument else pure True
           pure
@@ -1935,7 +2018,7 @@ lazyNodeShape env expression =
                 EQ
                   | localFunctionResultRep function == liftedResultRep ->
                       Just (GrinThunk (localFunctionEntry function), map lazy (map Fc.ExVar (localFunctionCaptures function) <> arguments))
-                _ -> Nothing
+                _ -> applied
             )
       -- Each field must have the layout of its parameter, and an operand
       -- of a lazy node is one lifted value.
@@ -1944,11 +2027,32 @@ lazyNodeShape env expression =
         count > 0,
         count < length (publicEntryLayouts entry),
         all (== [liftedGrinRep]) (take count (publicEntryLayouts entry)) -> do
-          applier <- partialApplier env name entry count
-          pure (Just (GrinThunk applier, map lazy arguments))
+          (applier, function) <- partialApplier env name entry count
+          pure (Just (GrinThunk applier, map lazy (maybe id ((:) . Fc.ExVar) function arguments)))
+      | Map.member name (lowerLocals env) || (isTopLevel name && hasValueGlobal env name) -> compactApplication name arguments
     _ -> pure Nothing
   where
     lazy operand = (False, operand)
+    isTopLevel name =
+      case Fc.nameOrigin name of
+        Fc.OriginTop {} -> True
+        _ -> False
+    -- In a compact program, the thunk of an application of a function value
+    -- is a node with the function and the arguments. All these thunks share
+    -- the code of 'sharedApplier'. Without this, most of the functions of a
+    -- program are thunks that make one call.
+    compactApplication name arguments
+      | lowerCompact env,
+        not (null arguments),
+        length arguments <= grinApplyGroupLimit,
+        isSmallApplication expression = do
+          layouts <- mapM (fmap runtimeRepComponents . expressionRuntimeRep env) arguments
+          case traverse singleLayout layouts of
+            Just single -> do
+              applier <- sharedApplier single
+              pure (Just (GrinThunk applier, map lazy (Fc.ExVar name : arguments)))
+            Nothing -> pure Nothing
+      | otherwise = pure Nothing
 
 -- | An operand of a lazily allocated node.
 data LazyOperand
