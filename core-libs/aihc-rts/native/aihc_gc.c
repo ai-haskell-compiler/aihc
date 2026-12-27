@@ -532,6 +532,8 @@ void aihc_gc_profile_sum(const AihcMachine *machine, AihcGcProfile *sum) {
                        &part->escape_collection_bytes);
     aihc_histogram_sum(&sum->push_collection_bytes,
                        &part->push_collection_bytes);
+    aihc_histogram_sum(&sum->push_copy_bytes, &part->push_copy_bytes);
+    sum->push_copy_blocked_count += part->push_copy_blocked_count;
     sum->nursery_survivor_bytes += part->nursery_survivor_bytes;
     sum->gen1_survivor_bytes += part->gen1_survivor_bytes;
     sum->gen1_collected_bytes += part->gen1_collected_bytes;
@@ -7580,6 +7582,145 @@ static AihcSlot aihc_promote_copy(AihcCapability *capability, AihcSlot slot,
   return aihc_tag_pointer(copy, aihc_tag_of(slot));
 }
 
+/* The most bytes of frames and of copies for the promotion of a pushed
+   thread by a copy. A larger graph takes the collection. */
+#define AIHC_PUSH_COPY_BYTES (UINT64_C(1) << 20)
+
+/* The state of the promotion of a pushed thread by a copy. */
+typedef struct {
+  AihcPromoteCopy copy;
+  /* The frames of the young chunks of the stack, each one time. The
+     first pass visits the frames from next. */
+  AihcAddressSet seen;
+  AihcValueWorklist frames;
+  size_t next;
+  uint64_t frame_bytes;
+  /* Zero in the first pass, which copies the young graph and changes no
+     root. Not zero in the second pass, which gives each root its copy. */
+  int rewrite;
+} AihcPushCopy;
+
+static AihcSlot aihc_push_copy_slot(AihcSlot slot, void *opaque) {
+  AihcPushCopy *push = opaque;
+  AihcValue *value = aihc_untag(slot);
+  if (value == NULL || push->copy.blocked) {
+    return slot;
+  }
+  if (aihc_region_kind(value) == AIHC_REGION_STACK) {
+    /* A frame does not move. The frames of an old chunk name no young
+       object. */
+    if (!push->rewrite &&
+        aihc_chunk_generation(aihc_stack_chunk_of(value)) < 2 &&
+        aihc_address_set_insert(&push->seen, value)) {
+      aihc_value_worklist_push(&push->frames, value);
+    }
+    return slot;
+  }
+  AihcSlot promoted = aihc_promote_slot(slot, &push->copy);
+  return push->rewrite ? promoted : slot;
+}
+
+static void aihc_push_copy_frame(AihcPushCopy *push, AihcValue *frame) {
+  const AihcInfo *info = aihc_value_info_table(frame);
+  if (info->frame_kind == AIHC_FRAME_STOP || info->field_count == 0) {
+    return;
+  }
+  if (!push->rewrite) {
+    /* The pause of the thread marked each frame and claimed the thunk of
+       each update frame. A frame without the mark can have a thunk under
+       evaluation that no claim protects. The thunk field of an update
+       frame is not shortened, and a young thunk there is claimed or
+       evaluated, so the collection takes it. */
+    if ((frame->header & AIHC_FRAME_PROCESSED) == 0 ||
+        (info->frame_kind == AIHC_FRAME_UPDATE &&
+         aihc_promote_is_young(push->copy.machine,
+                               aihc_untag(frame->fields[1])))) {
+      push->copy.blocked = 1;
+      return;
+    }
+    push->frame_bytes += sizeof(AihcSlot) * aihc_frame_words(frame);
+  }
+  aihc_visit_plain_fields(frame, aihc_push_copy_slot, push);
+}
+
+static void aihc_push_copy_roots(AihcPushCopy *push, AihcThread *thread) {
+  aihc_visit_one_thread_roots(push->copy.machine, thread, aihc_push_copy_slot,
+                              push);
+  for (const AihcStack *stack = push->copy.machine->stacks; stack != NULL;
+       stack = stack->next) {
+    if (stack->thread == thread) {
+      (void)aihc_push_copy_slot((AihcSlot)(uintptr_t)stack->top, push);
+    }
+  }
+}
+
+/* Promote the young graph of a suspended thread by a copy, before a push
+   of the thread to another capability. The result is zero when the graph
+   needs a collection, and the call then changed nothing. Most pushed
+   threads reach few young objects or none, and the collection of a push
+   copies the gen1 of the capability. See "Thread movement" in
+   docs/multi-threaded-rts-design.md.
+
+   The roots are the fields of the thread record and the frames of the
+   young chunks of its stack. The first pass copies the graph into gen2, as
+   aihc_promote_copy does for a store. It stops at an object that only a
+   collection promotes, and at the byte limit. The second pass gives each
+   root its copy. Each original has its forwarding header until the end of
+   the second pass.
+
+   When the capability runs no thread, each of its threads has paused and
+   claimed the thunks of its update frames. Thus an unclaimed thunk is not
+   under evaluation, and the copy can take it. A running thread can have
+   entered an unclaimed thunk, so the copy then stops at each thunk. */
+int aihc_promote_thread_copy(AihcCapability *capability, AihcThread *thread) {
+  AihcMachine *machine = capability->machine;
+  if (machine->capability_count < 2) {
+    return 0;
+  }
+  AihcGcWork *work = &aihc_gc_works[capability->index];
+  AihcPushCopy push = {
+      .copy = {.machine = machine,
+               .capability = capability,
+               .originals = &work->promote_originals,
+               .pending = &work->promote_pending,
+               .copy_thunks = capability->current_thread == NULL}};
+  /* Other capabilities add stacks to the machine list under the lock. */
+  aihc_object_lock(machine);
+  aihc_push_copy_roots(&push, thread);
+  while (!push.copy.blocked) {
+    if (push.copy.copied_bytes + push.frame_bytes > AIHC_PUSH_COPY_BYTES) {
+      push.copy.blocked = 1;
+    } else if (push.next < push.frames.count) {
+      aihc_push_copy_frame(&push, push.frames.items[push.next++]);
+    } else if (push.copy.pending->count != 0) {
+      AihcValue *object = push.copy.pending->items[--push.copy.pending->count];
+      aihc_visit_plain_fields(object, aihc_promote_slot, &push.copy);
+    } else {
+      break;
+    }
+  }
+  int copied = !push.copy.blocked;
+  if (copied) {
+    push.rewrite = 1;
+    aihc_push_copy_roots(&push, thread);
+    for (size_t index = 0; index < push.frames.count; ++index) {
+      aihc_push_copy_frame(&push, push.frames.items[index]);
+    }
+  }
+  aihc_promote_restore(&push.copy);
+  aihc_object_unlock(machine);
+  aihc_gen2_account(machine, push.copy.gen2_slot_bytes);
+  free(push.seen.slots);
+  free(push.frames.items);
+  AihcGcProfile *profile = &aihc_gc_profiles[capability->index];
+  if (copied) {
+    aihc_histogram_add(&profile->push_copy_bytes, push.copy.copied_bytes);
+  } else {
+    ++profile->push_copy_blocked_count;
+  }
+  return copied;
+}
+
 /* The escape collection after a promotion that needed one. It moves the
    young graph of that value into gen2 and keeps the other survivors local,
    so the rest of the local heap does not become global. Otherwise each
@@ -7606,6 +7747,131 @@ void aihc_escape_collect(AihcCapability *capability, uint64_t root_count,
                AIHC_PROMOTE_ESCAPE, 1, root_count, roots, srt);
 }
 
+/* The state of the check of the threads of a push. */
+typedef struct {
+  AihcPromotion promotion;
+  AihcThread *thread;
+} AihcPushCheck;
+
+static AihcSlot aihc_push_check_slot(AihcSlot slot, void *opaque) {
+  AihcPushCheck *check = opaque;
+  AihcPromotion *promotion = &check->promotion;
+  AihcValue *value = aihc_untag(slot);
+  if (value == NULL || promotion->reaches_gen1 ||
+      aihc_region_kind(value) == AIHC_REGION_STACK) {
+    return slot;
+  }
+  if (!aihc_in_any_nursery(promotion->machine, value)) {
+    /* The check does not walk gen1, which can be large. */
+    promotion->reaches_gen1 = aihc_promote_is_young(promotion->machine, value);
+    return slot;
+  }
+  return aihc_promote_check_slot(slot, promotion);
+}
+
+/* Visit the fields of one nursery object of the check. */
+static void aihc_push_check_object(AihcPushCheck *check, AihcValue *object) {
+  AihcPromotion *promotion = &check->promotion;
+  if ((object->header & AIHC_HEADER_TAG_MASK) != 0) {
+    /* A claimed thunk: the check does not know its fields. */
+    promotion->reaches_gen1 = 1;
+    return;
+  }
+  switch (aihc_value_info_table(object)->object_kind) {
+  case AIHC_OBJECT_NODE:
+  case AIHC_OBJECT_CLOSURE:
+  case AIHC_OBJECT_PARTIAL_CONSTRUCTOR:
+  case AIHC_OBJECT_THUNK:
+  case AIHC_OBJECT_ARRAY:
+    aihc_visit_plain_fields(object, aihc_push_check_slot, check);
+    break;
+  case AIHC_OBJECT_BYTE_ARRAY:
+    break;
+  case AIHC_OBJECT_MVAR:
+    (void)aihc_visit_runtime_object(object, aihc_push_check_slot, check);
+    break;
+  case AIHC_OBJECT_WEAK: {
+    const AihcWeak *weak = (const AihcWeak *)object;
+    const AihcSlot fields[] = {(AihcSlot)(uintptr_t)weak->key, weak->value,
+                               weak->finalizer, weak->foreign_finalizers};
+    for (size_t index = 0; index < sizeof(fields) / sizeof(*fields); ++index) {
+      (void)aihc_push_check_slot(fields[index], check);
+    }
+    break;
+  }
+  default:
+    promotion->reaches_gen1 = 1;
+    break;
+  }
+}
+
+/* Whether the collection of a push must copy gen1. A collection of the
+   nursery alone moves the young graphs of the threads into gen2 when they
+   hold no object of gen1 and no frame of an older chunk. The check stops
+   at the first such object, so its work has the nursery as its limit. It
+   is conservative: it also reports an object whose fields it does not
+   know. Most pushed threads hold a mutable object, which only a
+   collection promotes, and a collection of gen1 for each push copied the
+   gen1 of the capability again and again. */
+static int aihc_push_reaches_gen1(AihcCapability *capability,
+                                  AihcThread **threads, uint64_t count) {
+  AihcMachine *machine = capability->machine;
+  AihcPushCheck check = {
+      .promotion = {.machine = machine, .capability = capability}};
+  AihcPromotion *promotion = &check.promotion;
+  aihc_object_lock(machine);
+  for (uint64_t index = 0; index < count && !promotion->reaches_gen1; ++index) {
+    AihcThread *thread = threads[index];
+    aihc_visit_one_thread_roots(machine, thread, aihc_push_check_slot, &check);
+    for (const AihcStack *stack = machine->stacks; stack != NULL;
+         stack = stack->next) {
+      if (stack->thread != thread) {
+        continue;
+      }
+      AihcValue *frame = stack->top;
+      while (frame != NULL && aihc_region_kind(frame) == AIHC_REGION_STACK &&
+             !promotion->reaches_gen1) {
+        unsigned generation = aihc_chunk_generation(aihc_stack_chunk_of(frame));
+        const AihcInfo *info = aihc_value_info_table(frame);
+        if (generation >= 2 || info->frame_kind == AIHC_FRAME_STOP ||
+            info->field_count == 0) {
+          break;
+        }
+        if (generation == 1) {
+          /* A collection of the nursery does not scan this chunk. */
+          promotion->reaches_gen1 = 1;
+          break;
+        }
+        aihc_visit_plain_fields(frame, aihc_push_check_slot, &check);
+        frame = aihc_untag(frame->fields[0]);
+      }
+    }
+  }
+  int found;
+  do {
+    while (promotion->check.count != 0 && !promotion->reaches_gen1) {
+      aihc_push_check_object(&check,
+                             promotion->check.items[--promotion->check.count]);
+    }
+    /* The weak objects of the keys follow, as in aihc_escape_request. */
+    found = 0;
+    for (AihcWeak *weak = capability->weak_young[0];
+         weak != NULL && !promotion->reaches_gen1; weak = weak->link) {
+      if ((weak->state & AIHC_WEAK_STATE_MASK) == AIHC_WEAK_LIVE &&
+          aihc_address_set_contains(&promotion->seen, weak->key) &&
+          aihc_address_set_insert(&promotion->seen, (AihcValue *)weak)) {
+        aihc_value_worklist_push(&promotion->check, (AihcValue *)weak);
+        found = 1;
+      }
+    }
+  } while (found && !promotion->reaches_gen1);
+  aihc_object_unlock(machine);
+  int reaches_gen1 = promotion->reaches_gen1;
+  free(promotion->seen.slots);
+  free(promotion->check.items);
+  return reaches_gen1;
+}
+
 void aihc_promote_threads(AihcCapability *capability, AihcThread **threads,
                           uint64_t count) {
   if (capability->machine->capability_count < 2 || count == 0) {
@@ -7613,10 +7879,14 @@ void aihc_promote_threads(AihcCapability *capability, AihcThread **threads,
     return;
   }
   AihcGcWork *work = &aihc_gc_works[capability->index];
+  unsigned collected = aihc_choose_generation(capability, 0);
+  if (collected == 0 && aihc_push_reaches_gen1(capability, threads, count)) {
+    collected = 1;
+  }
   work->promote_threads = threads;
   work->promote_thread_count = count;
-  aihc_collect(capability, AIHC_GC_REASON_PUSH, 1, 0, AIHC_PROMOTE_ESCAPE, 1, 0,
-               NULL, NULL);
+  aihc_collect(capability, AIHC_GC_REASON_PUSH, collected, 0,
+               AIHC_PROMOTE_ESCAPE, 1, 0, NULL, NULL);
   work->promote_threads = NULL;
   work->promote_thread_count = 0;
 }

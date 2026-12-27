@@ -592,8 +592,8 @@ static char *aihc_append_histogram(char *cursor, const char *name,
   return aihc_append_text(cursor, "]}");
 }
 
-/* The most bytes that aihc_append_collector writes: 11 histograms of at
-   most 1100 bytes each, and 21 numbers with their names. */
+/* The most bytes that aihc_append_collector writes: 12 histograms of at
+   most 1100 bytes each, and 22 numbers with their names. */
 #define AIHC_COLLECTOR_TEXT_BYTES 16384
 
 /* The collector profile as one JSON member. See "Collector profile" in
@@ -624,6 +624,8 @@ static char *aihc_append_collector(char *cursor, const AihcMachine *machine) {
                                  &profile->escape_collection_bytes);
   cursor = aihc_append_histogram(cursor, ",\n  \"push_collection_bytes\": ",
                                  &profile->push_collection_bytes);
+  cursor = aihc_append_histogram(
+      cursor, ",\n  \"push_copy_bytes\": ", &profile->push_copy_bytes);
   const struct {
     const char *name;
     uint64_t value;
@@ -634,6 +636,7 @@ static char *aihc_append_collector(char *cursor, const AihcMachine *machine) {
       {",\n  \"promotion_nursery_bytes\": ", profile->promotion_nursery_bytes},
       {", \"promotion_gen1_bytes\": ", profile->promotion_gen1_bytes},
       {", \"promotion_blocked_count\": ", profile->promotion_blocked_count},
+      {", \"push_copy_blocked_count\": ", profile->push_copy_blocked_count},
       {",\n  \"update_gen1_count\": ", profile->update_gen1_count},
       {", \"update_old_count\": ", profile->update_old_count},
       {", \"store_gen1_count\": ", profile->store_gen1_count},
@@ -3043,10 +3046,12 @@ static int aihc_promote_unstarted_thread(AihcCapability *capability,
 /* Move at most a number of threads from the end of the run queue to idle
    capabilities, one thread to each. A moved thread must name no object of
    this local heap. A thread that has not run gets a copy of its closure.
-   For the other threads, a collection first moves the young objects that
-   they reach into gen2. The other survivors of the local heap stay local:
-   a collection that moved every survivor made each later store of the
-   threads that stay here an escape. */
+   Each other thread gets a copy of its young graph, when the graph is small
+   and a copy can promote each object of it. For the remaining threads, a
+   collection first moves the young objects that they reach into gen2.
+   That collection copies gen1 only when a thread reaches an object of it. The
+   other survivors of the local heap stay local: a collection that moved every
+   survivor made each later store of the threads that stay here an escape. */
 static void aihc_move_threads(AihcCapability *capability, uint64_t pushes) {
   AihcMachine *machine = capability->machine;
   uint64_t targets = 0;
@@ -3083,7 +3088,8 @@ static void aihc_move_threads(AihcCapability *capability, uint64_t pushes) {
       continue;
     }
     if (position >= queued - pushes &&
-        !aihc_promote_unstarted_thread(capability, thread)) {
+        !aihc_promote_unstarted_thread(capability, thread) &&
+        !aihc_promote_thread_copy(capability, thread)) {
       promoted[promoted_count++] = thread;
     }
     ++position;
