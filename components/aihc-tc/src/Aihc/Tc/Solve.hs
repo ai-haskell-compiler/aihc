@@ -39,7 +39,7 @@ import Aihc.Tc.Solve.Canonicalize
 import Aihc.Tc.Solve.Congruence (applyGivenSubst, currentKindContext)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, projectNominalEquality)
 import Aihc.Tc.Solve.Dict (DictResult (..), reduceByInstance, reportUnsolvedDict, rewritePredicateWithRules, solveDict, solveDictWithGivens, splitTypeable)
-import Aihc.Tc.Solve.Equality (EqResult (..), givenRewrites, solveEquality)
+import Aihc.Tc.Solve.Equality (EqResult (..), givenRewrites, solveEquality, solveSimpleEquality)
 import Aihc.Tc.Solve.Family (familyArgumentMentionsMeta, isTypeFamilyApplication, isTypeFamilyTyCon, reducePredFamilies, reduceTypeFamilies)
 import Aihc.Tc.Solve.FunDep (dependencyEqualities, improveEntailedEquality, improveFunDeps, improveSuperClassEqualities, superClassEqualities)
 import Aihc.Tc.Solve.InertSet (InertSet (..), addInertDict, addInertEq, emptyInertSet)
@@ -711,6 +711,12 @@ partitionProgress stuckCts = do
 -- | Process a single constraint from the worklist.
 processConstraint :: Ct -> WorkList -> InertSet -> TcM SolveResult
 processConstraint ct wl inerts = do
+  solved <- solveSimpleEquality ct
+  if solved then solveLoop wl inerts else processGeneral ct wl inerts
+
+-- | Process a constraint that 'solveSimpleEquality' does not solve.
+processGeneral :: Ct -> WorkList -> InertSet -> TcM SolveResult
+processGeneral ct wl inerts = do
   predicate <- zonkPred (ctPred ct) >>= reducePredFamilies
   case predicate of
     -- Keep the parent evidence variable for the complete equality.

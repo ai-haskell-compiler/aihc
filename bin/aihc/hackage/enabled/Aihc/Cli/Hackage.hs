@@ -7,13 +7,16 @@
 module Aihc.Cli.Hackage
   ( defaultHackageSource,
     toolArchiveFetch,
+    releaseFileFetch,
+    releaseExecutableFetch,
   )
 where
 
 import Aihc.Hackage.Cache (getHackageCache)
 import Aihc.Hackage.Fetch (newHackageSource, newOfflineHackageSource)
 import Aihc.Hackage.Source (HackageSource)
-import Aihc.Hackage.ToolArchive (fetchToolArchive)
+import Aihc.Hackage.ToolArchive (fetchReleaseExecutable, fetchReleaseFile, fetchToolArchive)
+import Data.ByteString.Lazy qualified as LBS
 
 -- | Query Hackage for the packages a plan resolves and download the
 -- releases it chooses. The function shows the progress messages and the
@@ -29,3 +32,12 @@ defaultHackageSource offline message = do
 -- "Aihc.Hackage.ToolArchive".
 toolArchiveFetch :: Maybe (String -> String -> FilePath -> IO ())
 toolArchiveFetch = Just fetchToolArchive
+
+-- | Download a file of a release from its URL.
+releaseFileFetch :: Maybe (String -> IO LBS.ByteString)
+releaseFileFetch = Just fetchReleaseFile
+
+-- | Download a @.gz@ file with an executable: the URL, and the SHA-256
+-- digest of the file. The result is the uncompressed executable.
+releaseExecutableFetch :: Maybe (String -> String -> IO LBS.ByteString)
+releaseExecutableFetch = Just fetchReleaseExecutable

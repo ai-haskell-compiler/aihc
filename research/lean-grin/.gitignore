@@ -3,7 +3,7 @@
 /whole/
 /tests/Compare/Fixtures.lean
 /tests/Compare/Random.lean
-/tests/Compare/Runs.lean
+/tests/Whole/Runs.lean
 /tests/Whole/Fixtures.lean
 /tests/Whole/Random.lean
 /.lake/

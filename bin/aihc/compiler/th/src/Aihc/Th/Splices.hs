@@ -765,13 +765,17 @@ spliceModuleText request =
 -- | The names in the scope of the first splice of a module, from the
 -- top-level names of the module. A local variable around the splice hides
 -- a top-level name, as in GHC.
+--
+-- The function finds the local variables one time, for all the names. The
+-- search walks the full module, and a splice can ask for thousands of names.
 spliceNameLookup :: (ResolutionNamespace -> Name -> Maybe GlobalName) -> Module -> NameLookup
-spliceNameLookup topLevel modu namespace name
-  | namespace == ResolutionNamespaceTerm,
-    isNothing (nameQualifier name),
-    nameText name `Set.member` locals =
-      Just ScopedLocal
-  | otherwise = ScopedGlobal <$> topLevel namespace name
+spliceNameLookup topLevel modu =
+  \namespace name ->
+    if namespace == ResolutionNamespaceTerm
+      && isNothing (nameQualifier name)
+      && nameText name `Set.member` locals
+      then Just ScopedLocal
+      else ScopedGlobal <$> topLevel namespace name
   where
     locals = firstSpliceLocals modu
 

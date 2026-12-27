@@ -49,16 +49,29 @@ See [perf.aihc.app](https://perf.aihc.app/) for the build times, the executable 
 **macOS on Apple silicon**
 
 ```bash
-curl -L https://github.com/ai-haskell-compiler/aihc/releases/latest/download/aihc-apple-arm64.gz | gunzip > aihc
-sudo install aihc /usr/local/bin/aihc
+mkdir -p ~/.local/bin
+curl -fL https://github.com/ai-haskell-compiler/aihc/releases/latest/download/aihc-apple-arm64.gz | gunzip > ~/.local/bin/aihc
+chmod +x ~/.local/bin/aihc
 ```
 
 **Linux on AMD64**
 
 ```bash
-curl -L https://github.com/ai-haskell-compiler/aihc/releases/latest/download/aihc-linux-amd64.gz | gunzip > aihc
-sudo install aihc /usr/local/bin/aihc
+mkdir -p ~/.local/bin
+curl -fL https://github.com/ai-haskell-compiler/aihc/releases/latest/download/aihc-linux-amd64.gz | gunzip > ~/.local/bin/aihc
+chmod +x ~/.local/bin/aihc
 ```
+
+These commands do not need `sudo`.
+If your shell does not find `aihc`, add `~/.local/bin` to your `PATH`:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+To keep this setting, add the line to the startup file of your shell, for example `~/.zshrc` or `~/.bashrc`.
+
+A release after 1.3.0 can replace itself with the latest release. Run `aihc upgrade`.
 
 **Fedora**
 

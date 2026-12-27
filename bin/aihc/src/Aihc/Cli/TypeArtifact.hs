@@ -67,7 +67,7 @@ import Aihc.Tc
   )
 import Aihc.Tc.Annotations (TcForeignAbiType (..), TcForeignCApi (..), TcForeignCApiKind (..), TcForeignEffect (..), TcForeignImportAnnotation (..), TcForeignImportInfo (..), TcForeignMarshal (..), TcForeignSafety (..), TcForeignTarget (..))
 import Aihc.Tc.Env (CType (..), PatSynDirection (..), PatSynInfo (..), Role (..), TypeSynonymInfo (..))
-import Aihc.Tc.Types (Exact (..), TcAxiomKey (..), TyLit (..), tyConKey, mkTyConWithNamespace, mkTyVarId, setTyConDeclaredFacts, setTyVarVisible, tvVisible, setTyConKeepsKindArguments, tyConIsGenerative, tyConIsMonokinded, tyConKeepsKindArguments, tyConModuleName, tyConNamespace, tyConPackageId)
+import Aihc.Tc.Types (Exact (..), TcAxiomKey (..), TyLit (..), schemePredDepths, withPredDepths, tyConKey, mkTyConWithNamespace, mkTyVarId, setTyConDeclaredFacts, setTyVarVisible, tvVisible, setTyConKeepsKindArguments, tyConIsGenerative, tyConIsMonokinded, tyConKeepsKindArguments, tyConModuleName, tyConNamespace, tyConPackageId)
 import Data.Array.Byte (ByteArray)
 import Data.Bits (shiftL, shiftR, testBit)
 import Data.ByteString qualified as BS
@@ -643,8 +643,13 @@ putPart base index part = case part of
       putWord 11 <> putList (putTyVar index) variables <> putList (putPred index) antecedents <> putPred index consequent
     IParamPred name payload -> sum2 12 (putText name) (putType index payload)
     IrredPred constraint -> sum1 14 (putType index constraint)
-  PartScheme (Scheme inferred specified predicates body) ->
-    putWord 13 <> putList (putTyVar index) inferred <> putList (putTyVar index) specified <> putList (putPred index) predicates <> putType index body
+  -- Most schemes have only predicates of depth zero. A scheme with a
+  -- different depth has a form of its own.
+  PartScheme scheme@(Scheme inferred specified predicates body)
+    | all (== 0) (schemePredDepths scheme) -> putWord 13 <> parts
+    | otherwise -> putWord 19 <> putList putInt (schemePredDepths scheme) <> parts
+    where
+      parts = putList (putTyVar index) inferred <> putList (putTyVar index) specified <> putList (putPred index) predicates <> putType index body
 
 -- | Which sort of literal, and its value as text. A natural is decimal.
 tyLitSortTag :: TyLit -> Word64
@@ -696,12 +701,16 @@ getPart base table = do
     14 -> predPart (IrredPred <$> getType table)
     15 -> typePart (TcTyLit <$> (getWord >>= getTyLit))
     17 -> typePart (TcTyConApp <$> getTyCon table <*> getList (getType table) <*> getList (getType table))
-    13 -> PartScheme <$> (Scheme <$> getList (getTyVar table) <*> getList (getTyVar table) <*> getList (getPred table) <*> getType table)
+    13 -> PartScheme <$> schemeFields
+    19 -> do
+      depths <- getList getInt
+      PartScheme . withPredDepths depths <$> schemeFields
     _ -> corrupt "unsupported interface part"
   where
     typePart getValue = PartType <$> getValue
     predPart getValue = PartPred <$> getValue
     tyVarFields = mkTyVarId <$> getText <*> getUnique base <*> getType table
+    schemeFields = Scheme <$> getList (getTyVar table) <*> getList (getTyVar table) <*> getList (getPred table) <*> getType table
 
 putTyConInfo :: PartIndex -> TyConInfo -> Put
 putTyConInfo table info = putTyCon table (tciTyCon info) <> putText (tciName info) <> putInt (tciArity info) <> putTypeScheme table (tciKindScheme info) <> putTyConFlavor (tciFlavor info) <> putMaybe (putTypeSynonymInfo table) (tciTypeSynonym info) <> putMaybe (putList putInt) (tciInjectivity info)

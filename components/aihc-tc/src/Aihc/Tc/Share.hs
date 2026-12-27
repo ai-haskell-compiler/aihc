@@ -140,7 +140,7 @@ data PredKey
 
 -- | A scheme as the identities of its inferred binders, specified binders,
 -- predicates, and body.
-data SchemeKey = SchemeKey ![Int] ![Int] ![Int] !Int
+data SchemeKey = SchemeKey ![Int] ![Int] ![Int] ![Int] !Int
   deriving (Eq, Ord)
 
 emptyState :: Map GlobalName TyConInfo -> ShareState
@@ -348,13 +348,13 @@ sharePredKeyed predicate =
     record = intern statePreds (\table state -> state {statePreds = table})
 
 shareScheme :: TypeScheme -> Share TypeScheme
-shareScheme (Scheme inferred specified predicates body) = do
+shareScheme scheme@(Scheme inferred specified predicates body) = do
   (is, inferred') <- mapAndUnzipM shareTyVarKeyed inferred
   (ss, specified') <- mapAndUnzipM shareTyVarKeyed specified
   (ps, predicates') <- mapAndUnzipM sharePredKeyed predicates
   (b, body') <- shareTypeKeyed body
-  let key = SchemeKey is ss ps b
-      rebuilt = Scheme inferred' specified' predicates' body'
+  let key = SchemeKey (schemePredDepths scheme) is ss ps b
+      rebuilt = keepPredDepths scheme (Scheme inferred' specified' predicates' body')
   Share
     ( \state ->
         case Map.lookup key (stateSchemes state) of

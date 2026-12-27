@@ -102,7 +102,9 @@ import Aihc.Tc.Syntax
 import Aihc.Tc.Types
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, forM_, replicateM, when, zipWithM, zipWithM_, (>=>))
+import Data.IntMap.Lazy qualified as LazyIntMap
 import Data.IntMap.Strict qualified as IntMap
+import Data.IntSet qualified as IntSet
 import Data.List (find, nub, tails)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -163,9 +165,12 @@ signatureScheme floatResult ty = do
   -- gives the predicates that the wildcard stands for.
   preds <- surfaceContextToPreds tvEnv (filter (not . isWildcardItem) (flattenSurfaceContext context))
   let (floatedTvs, floatedPreds, tcTy)
-        | floatResult = floatResultQuantifiers checkedBody
+        | floatResult = floatResultContexts checkedBody
         | otherwise = ([], [], checkedBody)
-  pure (Scheme inferredTvs (implicitTvs <> specifiedTvs <> floatedTvs) (preds <> floatedPreds) tcTy)
+      -- The scheme records where each moved context was (see
+      -- 'schemePredDepths').
+      depths = map (const 0) preds <> map snd floatedPreds
+  pure (withPredDepths depths (Scheme inferredTvs (implicitTvs <> specifiedTvs <> floatedTvs) (preds <> map fst floatedPreds) tcTy))
 
 -- | Move the quantifiers and contexts of a function result to the front of
 -- the type. A type synonym can put them there: with @type Action a =
@@ -174,17 +179,27 @@ signatureScheme floatResult ty = do
 -- a signature that has the quantifiers at the front.
 floatResultQuantifiers :: TcType -> ([TyVarId], [Pred], TcType)
 floatResultQuantifiers ty =
-  case ty of
-    TcForAllTy tyVar inner ->
-      let (tyVars, predicates, body) = floatResultQuantifiers inner
-       in (tyVar : tyVars, predicates, body)
-    TcQualTy predicates inner ->
-      let (tyVars, morePredicates, body) = floatResultQuantifiers inner
-       in (tyVars, predicates <> morePredicates, body)
-    TcFunTy argument result ->
-      let (tyVars, predicates, body) = floatResultQuantifiers result
-       in (tyVars, predicates, TcFunTy argument body)
-    _ -> ([], [], ty)
+  let (tyVars, predicates, body) = floatResultContexts ty
+   in (tyVars, map fst predicates, body)
+
+-- | 'floatResultQuantifiers' with the depth of each predicate: the number
+-- of arguments that come before its context in the type.
+floatResultContexts :: TcType -> ([TyVarId], [(Pred, Int)], TcType)
+floatResultContexts = go 0
+  where
+    go :: Int -> TcType -> ([TyVarId], [(Pred, Int)], TcType)
+    go depth ty =
+      case ty of
+        TcForAllTy tyVar inner ->
+          let (tyVars, predicates, body) = go depth inner
+           in (tyVar : tyVars, predicates, body)
+        TcQualTy predicates inner ->
+          let (tyVars, morePredicates, body) = go depth inner
+           in (tyVars, map (,depth) predicates <> morePredicates, body)
+        TcFunTy argument result ->
+          let (tyVars, predicates, body) = go (depth + 1) result
+           in (tyVars, predicates, TcFunTy argument body)
+        _ -> ([], [], ty)
 
 -- | Put a polytype in prenex form, as 'floatResultQuantifiers' does for a
 -- signature. A function argument of type @forall a. C a => a -> forall b.
@@ -2239,17 +2254,18 @@ joinedEqualities isFamily equalities =
 rewriteGivenKind :: [(TcType, TcType)] -> TcType -> TcType
 rewriteGivenKind equalities = rewrite (acyclicRewrites equalities) Set.empty
   where
-    rewrite rewrites visited ty
-      | ty `Set.member` visited = ty
-      | otherwise =
-          case [replacement | (left, right) <- rewrites, Just replacement <- [replace ty left right]] of
-            replacement : _ -> rewrite rewrites (Set.insert ty visited) replacement
-            [] -> case ty of
-              TcKindedTyCon {} -> ty
-              TcTyConApp constructor kindArguments arguments -> TcTyConApp constructor (map recur kindArguments) (map recur arguments)
-              TcFunTy argument result -> TcFunTy (recur argument) (recur result)
-              TcAppTy function argument -> TcAppTy (recur function) (recur argument)
-              _ -> ty
+    -- An equality replaces only a variable.
+    rewrite rewrites visited ty =
+      case ty of
+        TcTyVar {}
+          | ty `Set.notMember` visited,
+            replacement : _ <- [replacement | (left, right) <- rewrites, Just replacement <- [replace ty left right]] ->
+              rewrite rewrites (Set.insert ty visited) replacement
+        TcKindedTyCon {} -> ty
+        TcTyConApp constructor kindArguments arguments -> TcTyConApp constructor (map recur kindArguments) (map recur arguments)
+        TcFunTy argument result -> TcFunTy (recur argument) (recur result)
+        TcAppTy function argument -> TcAppTy (recur function) (recur argument)
+        _ -> ty
       where
         recur = rewrite rewrites visited
     replace ty left@(TcTyVar a) right@(TcTyVar b)
@@ -2279,15 +2295,25 @@ acyclicRewrites equalities =
     rewriteSource (TcTyVar a, right) = Just (a, right)
     rewriteSource (left, TcTyVar b) = Just (b, left)
     rewriteSource _ = Nothing
-    rewrites = catMaybes sources
-    successors (_, target) = [source | source@(variable, _) <- rewrites, typeMentionsTyVar variable target]
-    onCycle start = go Set.empty (successors start)
+    variables = IntSet.fromList [key variable | (variable, _) <- catMaybes sources]
+    -- The rewritten variables that the target of each variable mentions. A
+    -- variable with more than one rewrite uses the first one.
+    --
+    -- A walk of each target for each variable was the largest cost of
+    -- @DataFrame.Internal.Interpreter.Closure@ in @dataframe-core@.
+    successors = LazyIntMap.fromListWith (\_ first -> first) [(key variable, mentioned target) | (variable, target) <- catMaybes sources]
+    mentioned target = IntSet.intersection variables (typesMentionedUniques [target])
+    key variable = let Unique unique = tvUnique variable in unique
+    onCycle (variable, target) = go IntSet.empty (mentioned target)
       where
-        go _ [] = False
-        go seen (next@(variable, _) : rest)
-          | tvUnique variable == tvUnique (fst start) = True
-          | tvUnique variable `Set.member` seen = go seen rest
-          | otherwise = go (Set.insert (tvUnique variable) seen) (successors next <> rest)
+        start = key variable
+        go seen fresh
+          | IntSet.member start fresh = True
+          | IntSet.null fresh = False
+          | otherwise =
+              let seen' = IntSet.union seen fresh
+                  next = IntSet.unions [LazyIntMap.findWithDefault IntSet.empty found successors | found <- IntSet.toList fresh]
+               in go seen' (IntSet.difference next seen')
 
 -- | The equalities of the parts of given equalities between applications.
 -- The kinds of the parts can be different, thus the parts give kind

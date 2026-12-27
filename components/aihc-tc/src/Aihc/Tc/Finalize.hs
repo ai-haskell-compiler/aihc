@@ -50,6 +50,7 @@ import Aihc.Tc.Types
     Unique (..),
     constraintKind,
     isEqualityTyCon,
+    keepPredDepths,
     tvKind,
     tvUnique,
     typeApplicationKindsWith,
@@ -81,7 +82,8 @@ finalizeSyntax :: (Walkable a) => a -> TcM a
 finalizeSyntax =
   walk
     idWalk
-      { walkTcAnnotation = finalizeAnnotation,
+      { walkPlainNames = False,
+        walkTcAnnotation = finalizeAnnotation,
         walkCheckedType = fmap tcAnnType . finalizeAnnotation . typeAnnotation,
         walkFacts =
           FactWalk
@@ -368,7 +370,7 @@ recordSchemeKindArguments :: TypeScheme -> TcM TypeScheme
 recordSchemeKindArguments scheme@(Scheme inferred specified predicates body) = do
   recorded <- recordKindArguments Nothing (TcQualTy predicates body)
   pure $ case recorded of
-    TcQualTy predicates' body' -> Scheme inferred specified predicates' body'
+    TcQualTy predicates' body' -> keepPredDepths scheme (Scheme inferred specified predicates' body')
     _ -> scheme
 
 -- | Record the kind arguments of a saturated type constructor application
