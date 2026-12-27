@@ -863,8 +863,8 @@ void aihc_runtime_statistics_report(void) {
   }
   AihcMemoryAccounts accounts;
   aihc_memory_accounts(&accounts);
-  /* The fixed text is less than 1300 bytes and the forty-five numbers take
-     at most 900. An allocation entry takes its name, which can double
+  /* The fixed text is less than 1350 bytes and the forty-six numbers take
+     at most 920. An allocation entry takes its name, which can double
      with escapes, and at most 90 more bytes. */
   size_t capacity = 2560 + AIHC_COLLECTOR_TEXT_BYTES;
   uint64_t entry_count = 0;
@@ -877,7 +877,7 @@ void aihc_runtime_statistics_report(void) {
     aihc_fail("out of memory");
   }
   char *cursor = text;
-  cursor = aihc_append_text(cursor, "{\"schema\": 7, \"peak_heap_bytes\": ");
+  cursor = aihc_append_text(cursor, "{\"schema\": 8, \"peak_heap_bytes\": ");
   cursor = aihc_append_decimal(cursor, capability->machine->heap_peak_bytes);
   cursor = aihc_append_text(cursor, ", \"allocated_bytes\": ");
   cursor = aihc_append_decimal(cursor, allocated);
@@ -912,6 +912,9 @@ void aihc_runtime_statistics_report(void) {
   cursor = aihc_append_text(cursor, ", \"gc_gen2_limit_count\": ");
   cursor =
       aihc_append_decimal(cursor, capability->machine->gc_gen2_limit_count);
+  cursor = aihc_append_text(cursor, ", \"gc_soft_limit_count\": ");
+  cursor =
+      aihc_append_decimal(cursor, capability->machine->gc_soft_limit_count);
   cursor = aihc_append_text(cursor, ", \"gc_copied_gen1_bytes\": ");
   cursor = aihc_append_decimal(cursor, copied[1]);
   cursor = aihc_append_text(cursor, ", \"gc_copied_gen2_bytes\": ");
@@ -2644,6 +2647,7 @@ AihcCapability *aihc_machine_new(uint64_t global_count) {
   aihc_gc_apply_options(capability);
   capability->machine->heap_max_bytes = aihc_rts_heap_max_bytes();
   capability->machine->heap_limit_enabled = aihc_rts_heap_limit_enabled() != 0;
+  capability->machine->soft_limit_bytes = aihc_gc_soft_limit();
   aihc_gc_apply_limit(capability);
   aihc_gc_collect(capability, 0, 0, NULL, NULL);
   /* The capabilities exist now, and the main thread does not. */

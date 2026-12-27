@@ -85,6 +85,10 @@
 #define AIHC_CARD_GROUP_SHIFT 6
 #define AIHC_CARD_GROUP_CARDS (UINT64_C(1) << AIHC_CARD_GROUP_SHIFT)
 
+/* The least free bytes that a collection at the soft limit gives back to
+   the host. */
+#define AIHC_SOFT_LIMIT_TRIM_BYTES (UINT64_C(16) << 20)
+
 /* The least live gen2 bytes that aihc_gen2_inflated uses. */
 #define AIHC_EXACT_MINIMUM_BYTES (UINT64_C(64) << 20)
 
@@ -6012,6 +6016,57 @@ static int aihc_gen2_inflated(const AihcMachine *machine) {
   return machine->gen2_kept_bytes / 2 > exact;
 }
 
+/* The soft memory limit. See "Soft memory limit" in docs/gc-design.md.
+
+   The -Ms option gives the limit. Without the option, the limit is the
+   memory limit of the host less one tenth. That part is for the copy of
+   one more collection, and for the memory that is not heap. */
+uint64_t aihc_gc_soft_limit(void) {
+  if (aihc_rts_soft_limit_set() != 0) {
+    return aihc_rts_soft_limit_bytes();
+  }
+  uint64_t limit = aihc_host_memory_limit_bytes();
+  return limit - limit / 10;
+}
+
+/* Whether the process is at its soft limit when it gets the extra bytes.
+   The call reads a figure of the host, so a caller first does each test
+   that needs no such read. */
+static int aihc_soft_limit_near(const AihcMachine *machine, uint64_t extra) {
+  uint64_t limit = machine->soft_limit_bytes;
+  if (limit == 0) {
+    return 0;
+  }
+  uint64_t used = aihc_host_private_bytes();
+  return used != 0 && (extra >= limit || used >= limit - extra);
+}
+
+/* The room that a generation gets above the bytes that its last
+   collection kept, while the process is at its soft limit. The minimum
+   stops a collection after each small allocation. */
+static uint64_t aihc_soft_limit_room(uint64_t kept, uint64_t minimum) {
+  return kept / 8 < minimum ? minimum : kept / 8;
+}
+
+/* The gen2 bytes that start a cycle. This is the limit of the growth
+   factor. At the soft limit, it is the bytes that the last cycle kept and
+   a small room, when that is less. */
+static uint64_t aihc_gen2_cycle_limit(const AihcCapability *capability,
+                                      int *soft) {
+  const AihcMachine *machine = capability->machine;
+  uint64_t limit = machine->gen2_limit_bytes;
+  uint64_t kept = machine->gen2_kept_bytes;
+  uint64_t room = aihc_soft_limit_room(kept, AIHC_GEN2_MINIMUM_BYTES);
+  *soft = 0;
+  if (kept < limit && room < limit - kept &&
+      aihc_gen2_bytes(capability) >= kept + room &&
+      aihc_soft_limit_near(machine, 0)) {
+    *soft = 1;
+    return kept + room;
+  }
+  return limit;
+}
+
 /* The oldest generation the next collection copies. Gen1 goes when its
    survivors have stayed for the -B count of collections, gen2 when it has
    grown past its limit, and everything when the -M limit is near. The size
@@ -6041,8 +6096,24 @@ static unsigned aihc_choose_generation(const AihcCapability *capability,
     if (capability->gen1.bytes >= capability->machine->gen1_maximum_bytes) {
       generation = 1;
     }
+    if (generation == 0) {
+      /* At the soft limit, gen1 does not wait until it has doubled. Its
+         copy needs the bytes that it keeps one more time, so the copy
+         comes while the process has that room. */
+      uint64_t kept = capability->gen1_limit_bytes / 2;
+      uint64_t room =
+          aihc_soft_limit_room(kept, 4 * (uint64_t)capability->nursery_bytes);
+      if (capability->gen1.bytes >= kept + room &&
+          aihc_soft_limit_near(capability->machine,
+                               kept + capability->nursery_bytes)) {
+        generation = 1;
+        __atomic_fetch_add(&capability->machine->gc_soft_limit_count, 1,
+                           __ATOMIC_RELAXED);
+      }
+    }
   }
-  uint64_t limit = capability->machine->gen2_limit_bytes;
+  int soft = 0;
+  uint64_t limit = aihc_gen2_cycle_limit(capability, &soft);
   if (aihc_gen2_bytes(capability) >= limit &&
       !capability->machine->gen2_cycle_active) {
     /* Gen2 is above its limit. A gen1 collection copies gen1 into gen2,
@@ -6167,6 +6238,14 @@ static void aihc_collect(AihcCapability *capability, AihcGcReason reason,
        limit again. */
     free(work->old_objects.items);
     work->old_objects = (AihcValueWorklist){0};
+  }
+  /* The free list keeps the regions that the collection freed, with their
+     pages. At the soft limit, the pages go back to the host. */
+  if (collected >= 1 &&
+      aihc_regions_account_bytes(AIHC_ACCOUNT_FREE) >=
+          AIHC_SOFT_LIMIT_TRIM_BYTES &&
+      aihc_soft_limit_near(capability->machine, 0)) {
+    aihc_regions_trim();
   }
   --capability->profile_collecting;
   aihc_histogram_add(&aihc_gc_profiles[capability->index].mutator_pause_ns,
@@ -6634,9 +6713,15 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
     aihc_collect_finish_heaps(&context, from1);
   }
   int follow = 0;
+  int soft = 0;
   if (collected == 1 && !capability->machine->gen2_cycle_active &&
-      (start_cycle ||
-       aihc_gen2_bytes(capability) >= capability->machine->gen2_limit_bytes)) {
+      (start_cycle || aihc_gen2_bytes(capability) >=
+                          aihc_gen2_cycle_limit(capability, &soft))) {
+    if (soft) {
+      /* A cycle that the soft limit started. */
+      __atomic_fetch_add(&capability->machine->gc_soft_limit_count, 1,
+                         __ATOMIC_RELAXED);
+    }
     if (context.concurrent) {
       /* The start scans every local heap and every stack. */
       follow |= AIHC_FOLLOW_CYCLE_START;

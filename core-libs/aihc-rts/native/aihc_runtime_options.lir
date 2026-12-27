@@ -72,6 +72,10 @@ global @aihc_program_environment_bytes: i64
 ; initializes the arguments, so a program without options gets the defaults.
 global @aihc_rts_option_heap_max_bytes: i64
 global @aihc_rts_option_heap_limit_enabled: i64
+; -Ms sets the soft memory limit. Without the option, the host gives the
+; limit. A limit of zero bytes turns the soft limit off.
+global @aihc_rts_option_soft_limit_bytes: i64
+global @aihc_rts_option_soft_limit_set: i64
 ; The generational collector: -A sets the nursery bytes, -F the growth
 ; factor of gen2, and -k the mark work for each promoted byte. Zero means the
 ; default.
@@ -137,6 +141,18 @@ entry:
 export func @aihc_rts_heap_limit_enabled() -> i64 cc c {
 entry:
   %value = global.get @aihc_rts_option_heap_limit_enabled
+  return %value
+}
+
+export func @aihc_rts_soft_limit_bytes() -> i64 cc c {
+entry:
+  %value = global.get @aihc_rts_option_soft_limit_bytes
+  return %value
+}
+
+export func @aihc_rts_soft_limit_set() -> i64 cc c {
+entry:
+  %value = global.get @aihc_rts_option_soft_limit_set
   return %value
 }
 
@@ -360,7 +376,20 @@ letter:
   %second = load i8 [%argument + 1] align 1
   %size_text = ptr.add %argument, 2
   %is_heap_limit = eq i8 %second, 'M'
-  br %is_heap_limit, heap_limit, nursery_option
+  br %is_heap_limit, limit_kind, nursery_option
+
+; -Ms<size> is the soft memory limit, and -M<size> is the heap limit.
+limit_kind:
+  %limit_letter = load i8 [%size_text] align 1
+  %is_soft_limit = eq i8 %limit_letter, 's'
+  br %is_soft_limit, soft_limit, heap_limit
+
+soft_limit:
+  %soft_text = ptr.add %argument, 3
+  %soft_size = call @aihc_rts_parse_heap_size(%soft_text)
+  global.set @aihc_rts_option_soft_limit_bytes, %soft_size
+  global.set @aihc_rts_option_soft_limit_set, 1
+  return
 
 heap_limit:
   %size = call @aihc_rts_parse_heap_size(%size_text)
@@ -766,6 +795,8 @@ rejected:
 reset:
   global.set @aihc_rts_option_heap_max_bytes, 0
   global.set @aihc_rts_option_heap_limit_enabled, 0
+  global.set @aihc_rts_option_soft_limit_bytes, 0
+  global.set @aihc_rts_option_soft_limit_set, 0
   ; The default options come first, so the options of the buffer replace them.
   call @aihc_rts_apply_default_options()
   ; An empty argument list still owns one byte, so the buffer is never null.

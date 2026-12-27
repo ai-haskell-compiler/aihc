@@ -838,6 +838,12 @@ void aihc_host_discard_regions(void *base, size_t count);
    of the process, in bytes. A host that cannot tell gives zero. */
 uint64_t aihc_host_resident_bytes(void);
 uint64_t aihc_host_resident_max_bytes(void);
+/* The resident bytes that the host cannot drop: the resident bytes without
+   the pages of files. Zero when the host does not give the figure. */
+uint64_t aihc_host_private_bytes(void);
+/* The most memory that the host lets the process use, or zero when the
+   host sets no such limit or does not give it. */
+uint64_t aihc_host_memory_limit_bytes(void);
 
 /* Add an object to the remembered set. */
 void aihc_remember(AihcCapability *capability, AihcValue *object);
@@ -1127,6 +1133,9 @@ uint64_t aihc_stable_name_take_hash(AihcCapability *capability);
    the arguments the host passed. */
 uint64_t aihc_rts_heap_max_bytes(void);
 uint64_t aihc_rts_heap_limit_enabled(void);
+/* The -Ms option. Without the option, the host gives the soft limit. */
+uint64_t aihc_rts_soft_limit_bytes(void);
+uint64_t aihc_rts_soft_limit_set(void);
 /* The -A, -B, and -F options, or zero for the default. */
 uint64_t aihc_rts_nursery_bytes(void);
 uint64_t aihc_rts_nursery_block_bytes(void);
@@ -1137,6 +1146,9 @@ uint64_t aihc_rts_gen2_factor(void);
 uint64_t aihc_rts_barrier_budget_bytes(void);
 uint64_t aihc_rts_capabilities(void);
 uint64_t aihc_rts_mark_factor(void);
+/* The soft memory limit of the process: the -Ms option, or a part of the
+   memory limit of the host, or zero for none. */
+uint64_t aihc_gc_soft_limit(void);
 /* Apply the parsed collector options to a capability whose nursery is empty. */
 void aihc_gc_apply_options(AihcCapability *capability);
 /* Cap the nursery at the -M limit once the limit applies, so a reservation
