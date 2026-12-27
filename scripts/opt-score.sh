@@ -49,8 +49,15 @@ for argument in "$@"; do
   fi
 done
 if [ -z "$reference" ]; then
+  # An old origin/main gives a merge base that is before the start of the
+  # branch. Then the score also contains the changes of other commits.
+  if ! git -C "$root" fetch --quiet origin main; then
+    echo "opt-score: cannot fetch origin/main. The reference can be too old." >&2
+  fi
   reference=$(git -C "$root" merge-base HEAD origin/main)
 fi
+echo "opt-score: the reference is $(git -C "$root" log -1 --format='%h %s' "$reference")" >&2
+echo "opt-score: $(git -C "$root" rev-list --count "$reference..HEAD") commits are between the reference and HEAD" >&2
 
 # Keep the commit of a submodule that has the score command. A developer can
 # have a newer one. Get the commit of this checkout in all other cases.
