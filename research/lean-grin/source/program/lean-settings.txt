@@ -12,7 +12,7 @@ root Containers.varSetElements
 # The code of these functions uses mutable arrays of objects. `Primop.lean` does
 # not have them, because its memory cannot hold a value of each type.
 # `runtime/External` has the functions with lists. It uses the two roots.
-external GHC.Arr.listArray
-external GHC.Arr.accumArray
-root GHC.Arr.safeRangeSize
-root GHC.Arr.safeIndex
+external GHC.Internal.Arr.listArray
+external GHC.Internal.Arr.accumArray
+root GHC.Internal.Arr.safeRangeSize
+root GHC.Internal.Arr.safeIndex

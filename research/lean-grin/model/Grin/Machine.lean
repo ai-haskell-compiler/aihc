@@ -1,11 +1,11 @@
-import Hs
-import Aihc.Grin.Syntax
+import Grin.View
 
 /-!
 # A small abstract machine for GRIN
 
 The syntax is the generated translation of `Aihc.Grin.Syntax`. The machine is
-written by hand. Its reference is the Haskell interpreter,
+written by hand. It reads the names and the lists of the syntax with the
+functions of `Grin.View`. Its reference is the Haskell interpreter,
 `bin/aihc/compiler/grin/interpret/Aihc/Grin/Interpret.hs`. The name of the
 Haskell function is in the comment of each group of rules.
 
@@ -22,7 +22,7 @@ theorem about safe programs thus makes no claim about them.
 
 namespace Grin
 
-open Aihc.Grin.Syntax
+open Fc Fc.Containers Fc.Aihc.Grin.Syntax
 
 /-! ## Values and the heap -/
 
@@ -32,40 +32,38 @@ abbrev Addr := Nat
 inductive Val where
   | lit : GrinLiteral → Val
   | loc : Addr → Val
-  deriving Repr
 
 /-- One heap cell. The Haskell name is in the comment. -/
 inductive Cell where
   /-- `HeapValue (RuntimeNode tag fields)`: a constructor or a closure. -/
-  | node : GrinNodeTag → List Val → Cell
+  | node : Tag → List Val → Cell
   /-- `HeapSuspended f arguments`: a thunk that no evaluation entered. -/
-  | susp : FunctionName → List Val → Cell
+  | susp : Name → List Val → Cell
   /-- `HeapValue (RuntimeLocation a)`: an indirection. -/
   | ind : Addr → Cell
   /-- `HeapBlackhole`: a thunk whose evaluation is not complete. -/
   | blackhole : Cell
   /-- `HeapEntered`: a thunk that a single-entry evaluation used. -/
   | entered : Cell
-  deriving Repr
 
 /-- The heap. The address of a cell is its position. An allocation puts a cell
 at the end. -/
 abbrev Heap := List Cell
 
 /-- `storedCell`: a thunk node becomes a suspended cell. -/
-def storedCell (tag : GrinNodeTag) (fields : List Val) : Cell :=
+def storedCell (tag : Tag) (fields : List Val) : Cell :=
   match tag with
-  | .GrinThunk f => .susp f fields
+  | .thunk f => .susp f fields
   | _ => .node tag fields
 
 /-! ## Environments -/
 
 /-- The identity of a variable. The Haskell instances of `Eq` and `Ord` compare
 the name and the unique, and ignore the runtime representation. -/
-def key (x : GrinVar) : String × Int := (x.grinVarName, x.grinVarUnique)
+def key (x : GrinVar) : Name × Int := (nameOf (grinVarName x), intValue (grinVarUnique x))
 
 /-- The values of the variables in scope. -/
-abbrev Rho := String × Int → Option Val
+abbrev Rho := Name × Int → Option Val
 
 def Rho.empty : Rho := fun _ => none
 
@@ -83,16 +81,16 @@ def Rho.bind (ρ : Rho) : List GrinVar → List Val → Rho
 /-- The parts of a program that do not change. -/
 structure Program where
   /-- The parameters and the body of each function. -/
-  functions : FunctionName → Option (List GrinVar × GrinExpr)
+  functions : Name → Option (List GrinVar × GrinExpr)
   /-- The value of each global: a pointer to its static object. -/
-  globals : String → Option Val
+  globals : Name → Option Val
   /-- A primitive operation. It can read and change the heap. -/
-  prim : String → List Val → Heap → Option (List Val × Heap)
+  prim : Name → List Val → Heap → Option (List Val × Heap)
 
 /-- `materializeValue`: the runtime value of an operand. -/
 def value (P : Program) (ρ : Rho) : GrinValue → Option Val
   | .GrinVarValue x => ρ (key x)
-  | .GrinGlobalValue name => P.globals name
+  | .GrinGlobalValue name => P.globals (nameOf name)
   | .GrinLitValue literal => some (.lit literal)
 
 def values (P : Program) (ρ : Rho) : List GrinValue → Option (List Val)
@@ -129,7 +127,7 @@ structure State where
 /-- What a case sees of its scrutinee. -/
 inductive Inspected where
   | lit : GrinLiteral → Inspected
-  | node : GrinNodeTag → List Val → Inspected
+  | node : Tag → List Val → Inspected
 
 /-- `inspectCaseValue`: a pointer must point at a node. -/
 def inspect (H : Heap) : Val → Option Inspected
@@ -139,14 +137,20 @@ def inspect (H : Heap) : Val → Option Inspected
     | some (.node tag fields) => some (.node tag fields)
     | _ => none
 
+/-- The operator `==` of the literals. It is the generated translation. -/
+def sameLiteral (x y : GrinLiteral) : Bool :=
+  match «$fEqGrinLiteral$c==» x y with
+  | some .True => true
+  | _ => false
+
 /-- `matchAlt`: the values for the binders of a matching alternative. -/
 def matchAlt (w : Val) (i : Inspected) (alternative : GrinAlt) : Option (List Val) :=
-  match alternative.grinAltCon, i with
-  | .GrinDefaultAlt, _ => some (alternative.grinAltBinders.map fun _ => w)
+  match grinAltCon alternative, i with
+  | .GrinDefaultAlt, _ => some ((items (grinAltBinders alternative)).map fun _ => w)
   | .GrinLitAlt expected, .lit actual =>
-    if expected == actual then some [] else none
-  | .GrinDataAlt expected _, .node (.GrinConstructor actual 0) fields =>
-    if expected = actual ∧ fields.length = alternative.grinAltBinders.length then some fields else none
+    if sameLiteral expected actual then some [] else none
+  | .GrinDataAlt expected _, .node (.con actual missing) fields =>
+    if nameOf expected = actual ∧ missing = 0 ∧ fields.length = (items (grinAltBinders alternative)).length then some fields else none
   | _, _ => none
 
 /-- `matchScheduledAlternative`: the first alternative that matches. -/
@@ -160,26 +164,26 @@ def select (w : Val) (i : Inspected) : List GrinAlt → Option (GrinAlt × List 
 /-- One step of the machine. -/
 inductive Step (P : Program) : State → State → Prop where
   -- `evalScheduledExpr`
-  | constant : values P ρ vs = some ws →
+  | constant : values P ρ (items vs) = some ws →
       Step P ⟨.run ρ (.GrinConstant vs), K, H⟩ ⟨.ret ws, K, H⟩
   | bind :
-      Step P ⟨.run ρ (.GrinBind xs e body), K, H⟩ ⟨.run ρ e, .bind xs body ρ :: K, H⟩
+      Step P ⟨.run ρ (.GrinBind xs e body), K, H⟩ ⟨.run ρ e, .bind (items xs) body ρ :: K, H⟩
   | bound : xs.length = ws.length →
       Step P ⟨.ret ws, .bind xs body ρ :: K, H⟩ ⟨.run (ρ.bind xs ws) body, K, H⟩
-  | store : values P ρ fields = some ws →
-      Step P ⟨.run ρ (.GrinStore ⟨tag, fields⟩), K, H⟩
-        ⟨.ret [.loc H.length], K, H ++ [storedCell tag ws]⟩
-  | fetch : value P ρ v = some (.loc a) → H[a]? = some (storedCell tag ws) →
+  | store : values P ρ (items (grinNodeFields node)) = some ws →
+      Step P ⟨.run ρ (.GrinStore node), K, H⟩
+        ⟨.ret [.loc H.length], K, H ++ [storedCell (tagOf (grinNodeTag node)) ws]⟩
+  | fetch : value P ρ v = some (.loc a) → H[a]? = some (storedCell (tagOf tag) ws) →
       Step P ⟨.run ρ (.GrinFetch tag v), K, H⟩ ⟨.ret ws, K, H⟩
-  | call : values P ρ vs = some ws → P.functions f = some (parameters, body) →
+  | call : values P ρ (items vs) = some ws → P.functions (nameOf f) = some (parameters, body) →
       parameters.length = ws.length →
       Step P ⟨.run ρ (.GrinCall rep f vs), K, H⟩ ⟨.run (Rho.empty.bind parameters ws) body, K, H⟩
-  | prim : values P ρ vs = some ws → P.prim name ws H = some (rs, H') →
+  | prim : values P ρ (items vs) = some ws → P.prim (nameOf name) ws H = some (rs, H') →
       Step P ⟨.run ρ (.GrinPrimitiveCall rep name vs), K, H⟩ ⟨.ret rs, K, H'⟩
   | case : value P ρ v = some w → inspect H w = some i →
-      select w i alternatives = some (alternative, fields) →
+      select w i (items alternatives) = some (alternative, fields) →
       Step P ⟨.run ρ (.GrinCase v binder alternatives), K, H⟩
-        ⟨.run ((ρ.set binder w).bind alternative.grinAltBinders fields) alternative.grinAltRhs, K, H⟩
+        ⟨.run ((ρ.set binder w).bind (items (grinAltBinders alternative)) fields) (grinAltRhs alternative), K, H⟩
   -- `GrinEval`, for a literal and for a pointer
   | evalLit : value P ρ v = some (.lit l) →
       Step P ⟨.run ρ (.GrinEval mode rep v), K, H⟩ ⟨.ret [.lit l], K, H⟩
