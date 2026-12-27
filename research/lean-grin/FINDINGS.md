@@ -5,12 +5,13 @@
 AIHC can translate a real optimization to Lean, and Lean can prove properties
 of the translated code.
 
-- The translator reads the present `simplifyExpr`, and all functions and types
-  that it uses. The Haskell code did not change for this study.
-- The generated code has 24 types and 51 functions, without the equality tests.
-  Lean accepts it without a manual change.
-- The translator also reads the library `aihc-base`. The 34 library functions for
-  lists, pairs, and `Maybe` thus come from their Haskell source.
+- The translator reads the System FC of the whole program. It translates the
+  present `simplifyExpr`, and all library code that it uses. The Haskell code did
+  not change for this study.
+- The generated code has 101 types and 481 values. Lean accepts it without a
+  manual change.
+- The code of `containers`, `text`, and `base` thus comes from its Haskell source.
+  Only 287 lines for primitive operations and arrays are by hand.
 - The generated and the Haskell functions gave the same result for 332 inputs.
 - Lean proves that `simplifyExpr` is correct for code with binds, `case`,
   stores, evaluations, and direct calls. The proof has no `sorry` and uses only
@@ -19,19 +20,18 @@ of the translated code.
   only 6 of the 32 bodies that the simplifier changes. Inlined calls and `apply`
   are the largest missing parts.
 - The machine gives the same result as the Haskell interpreter for 219 programs.
-- A second translator reads the System FC of the whole program. It translates the
-  simplifier with all its library code. The result is the same for the 332
-  inputs. No proof uses this code yet.
 - The study found two unwritten preconditions of the simplifier. When one of
   them is false, the simplifier gives a wrong program.
 
-The work had two milestones. The first one proved straight-line code. The second
-one added `case` and stores, the comparison with the interpreter, and the report
-of the included functions.
+The work had three milestones. The first one proved straight-line code. The
+second one added `case` and stores, the comparison with the interpreter, and the
+report of the included functions. The third one moved the proofs to the
+translation of the whole program.
 
-AIHC had no Haskell-to-Lean translator before. This study wrote one, with about
-2000 lines of Haskell. It includes only the Haskell features that the simplifier
-uses. It is a part of the trusted base.
+AIHC had no Haskell-to-Lean translator before. This study wrote two. The first
+one reads the surface syntax, and experiments 2 to 7 used it. The second one
+reads System FC, and experiments 9 and 10 describe it. The proofs now use only the
+second one. It is a part of the trusted base.
 
 ## Experiment 1: the optimization
 
@@ -69,6 +69,8 @@ data alternative. The fixtures have no such code, and the lint does not check
 it. `tests/Examples.lean` has an example.
 
 ## Experiment 2: the translation
+
+This experiment is about the first translator. The proofs do not use it any more.
 
 The translator starts after the type checker of AIHC. Names are resolved, and
 each binder has a type.
@@ -154,8 +156,10 @@ A translated file that Lean accepts is not a proof that it agrees with Haskell.
 The theorems are true for the compiler only if these parts are correct:
 
 1. The parser, the resolver, and the type checker of AIHC.
-2. The translator, with its tables in `Lean/Names.hs`.
-3. `runtime/Hs.lean`, as a description of `containers` and `text`.
+2. The desugaring to System FC, and the translator `aihc-fc-lean` with its
+   reductions.
+3. `runtime/Primop.lean` and `runtime/External`, as a description of the primitive
+   operations and of arrays.
 4. The machine in `model/`, as a description of GRIN.
 5. The compiler that builds AIHC, and the kernel of Lean.
 
@@ -185,7 +189,7 @@ These points needed a decision, because GRIN has no written semantics:
 
 ### Agreement with the interpreter
 
-`tests/Compare/Runs.lean` has 219 programs, and the text that the Haskell
+`tests/Whole/Runs.lean` has 219 programs, and the text that the Haskell
 interpreter prints for each result. The machine gives the same text for all of
 them. A larger set with 300 random programs also had no difference.
 
@@ -230,10 +234,11 @@ change the result of such an operation.
 | `eval_rule_correct` | The rule, in the generated code |
 | `bindResults_ok` | The facts that the simplifier adds are true |
 | `simplifyExpr_correct` | The generated `simplifyExpr` on code that passes `inFragment` |
-| `simplifyProgram_correct` | All function bodies that pass `inFragment`, at the same time |
+| `simplifyProgram_correct` | All function bodies that pass `bodyInFragment`, at the same time |
 
-The model and the proofs have about 4600 lines. The first milestone had 2500.
-The rule for `eval` itself needs about 100 lines.
+The model and the proofs had 2500 lines after the first milestone, and 4600 lines
+after the second one. Now they have 6100 lines, and 2600 more lines about `Map`
+and `Set`. The rule for `eval` itself needs about 100 lines.
 
 The proofs of the first milestone compared the steps of the machine. This did not
 work well with two heaps, so the second milestone uses an evaluator with a limit
@@ -285,14 +290,15 @@ Tests are not proofs. They look for defects in the trusted parts.
 
 - `tests/Examples.lean` runs the machine and the rule: nodes, thunks, chains of
   indirections, blackholes, bad addresses, false facts, and shared nodes.
-- `tests/Compare` has the results of the Haskell functions. It has 86 function
+- `tests/Whole` has the results of the Haskell functions. It has 86 function
   bodies, 86 unfoldings, and 160 random expressions. The simplifier changes 125
   of the 246 expressions.
-- `tests/Compare/Runs.lean` compares the machine with the interpreter, as
+- `tests/Whole/Runs.lean` compares the machine with the interpreter, as
   Experiment 3 shows.
 - `step?_iff` proves that the executable machine is the relation of the proofs.
 
-We also put defects into the generated code to see which check finds them:
+We also put defects into the generated code to see which check finds them. The
+table is from the present translation:
 
 | Defect | Proofs | Fixture inputs | Random inputs |
 | --- | --- | --- | --- |
@@ -300,17 +306,18 @@ We also put defects into the generated code to see which check finds them:
 | The rule ignores its condition | fail | fail | fail |
 | `forget` keeps known nodes | fail | **pass** | fail |
 | Wrong free variables of a bind | fail | fail | fail |
-| A known `case` takes the default alternative | fail | fail | pass |
+| A known `case` takes the default alternative, when there is one | fail | **pass** | **pass** |
+| A known `case` never takes the data alternative | fail | fail | pass |
 | Two nodes with different constructors share a cell | fail | **pass** | **pass** |
 | An evaluation without a use disappears | fail | fail | fail |
 | The library function `any` uses `&&` in place of `||` | fail | fail | fail |
 | A proof uses `sorry` | the axiom check fails | pass | pass |
 
-Two rows are important:
+Two results are important:
 
 - The fixtures do not find the defect in `forget`. The proofs find it.
-- Only the proofs find the defect in the shared nodes. The fixtures and the
-  random expressions do not show it.
+- Only the proofs find the defects in the shared nodes and in the known `case`.
+  The fixtures and the random expressions do not show them.
 
 In the first milestone, the proofs did not find the defect in the `case` rule,
 because the theorem did not include `case`. Now they find it.
@@ -321,8 +328,8 @@ can find it.
 
 ## Experiment 7: drift
 
-The workflow is: change Haskell, run `regenerate.sh`, and run `lean.sh`. We
-changed a copy of the Haskell source in three ways:
+The workflow is: change Haskell, translate, and run `lean.sh`. We used the first
+translator, and changed a copy of the Haskell source in three ways:
 
 | Change | Result |
 | --- | --- |
@@ -348,13 +355,13 @@ We repeated the experiment after the second milestone, with the same results.
 
 `scripts/check.sh` has the steps:
 
-1. Build `aihc-lean` with the released `aihc`, and use the build cache.
-2. Translate the present Haskell code, with both translators.
+1. Build the compiler of the checkout and `aihc-fc-lean`, and use the build cache.
+2. Translate the present Haskell code.
 3. Run the Haskell simplifier and the Haskell interpreter on the test inputs.
 4. Run Lean on all files. This includes the axiom check.
 
-Automatic: steps 1 to 4. Manual and trusted: the tables of the translator,
-`runtime/Hs.lean`, and the model. A change of the interpreter must also change
+Automatic: steps 1 to 4. Manual and trusted: the settings of the translator,
+`runtime/Primop.lean`, `runtime/External`, and the model. A change of the interpreter must also change
 the model. Step 4 compares the results of step 3 with Lean. This comparison finds
 many differences, but not all.
 
@@ -387,23 +394,23 @@ The first translator reads the surface syntax. It has tables for `Map`, `Set`,
 and `Text`, and `runtime/Hs.lean` has these types by hand. This experiment asks if
 AIHC can translate the library code also.
 
-The compiler can merge the System FC of all modules into one program. The command
-is `aihc build --lto -O0 --keep-core`. `aihc-fc-lean` reads this file. System FC
-has only 13 forms of expressions, and no classes, guards, or records.
+With `--lto --keep-core`, the compiler writes the System FC of each module before
+it optimizes the program. `aihc-fc-lean` reads these files and merges them into
+one program. System FC has only 13 forms of expressions, and no classes, guards,
+or records.
 
 ### Results
 
 | Measure | Number |
 | --- | --- |
-| Values that the simplifier reaches | 1204 |
-| Values after the reductions | 480 |
-| Values of AIHC / `base` / `containers` / `text` / `array` / `bytestring` | 146 / 170 / 115 / 28 / 18 / 3 |
+| Values that the simplifier reaches | 1209 |
+| Values after the reductions | 481 |
 | Types after the reductions | 101 |
 | Primitive operations after the reductions | 62 |
-| Lines of Lean | 10568 |
+| Lines of Lean | 10674 |
 | Recursive functions that Lean can unfold in a proof | 107 of 107 |
 | Time of the translation / of the check by Lean | 0.7 / 10 seconds |
-| Lines by hand in `runtime/Primop.lean` and `runtime/External` | 277 |
+| Lines by hand in `runtime/Primop.lean` and `runtime/External` | 287 |
 
 Lean accepts the output without a manual change. All 332 inputs give the same
 result as in Haskell, on the first run. The balanced trees of `containers` and
@@ -426,7 +433,7 @@ the byte arrays of `text` are thus the real code. The functions by hand are
 
 `stronglyConnComp` of `Data.Graph` uses arrays of objects. An array that does not
 change is a list in Lean. The program changes such an array only in `listArray`
-and `accumArray`, inside `runST`. Thus, `runtime/External/GHC/Arr.lean` has these
+and `accumArray`, inside `runST`. Thus, `runtime/External/GHC/Internal/Arr.lean` has these
 two functions with lists. The visited vertices of the depth-first search are bits
 in a byte array, and that code is the real code.
 
@@ -474,10 +481,8 @@ The program needs only 8 copies. These are `foldr` (3 times), the loop of `foldl
 (2 times), `map`, and the list `==` (2 times). The name gives the caller and the
 function, for example `simplifyExpr.map`.
 
-The pass is trusted. But Lean can prove that a copy is correct. In
-`proofs/Grin/FromCore.lean`, `simplifyExpr_map` shows that `simplifyExpr.map` is
-equal to the library `map` with the known function. This proof has two lines, and
-a theorem about `map` then also applies to the copy.
+The pass is trusted. The proofs are about the copies themselves, so an incorrect
+copy in the included code stops a proof.
 
 A copy of `foldr` can give a value where the library function gives `none`. The
 library function evaluates the result for the other elements first. The
@@ -547,12 +552,59 @@ then the proofs about the changed functions can need a repair.
 
 ### Conclusion
 
-The method works. It removes the tables and the library code by hand, and it is
-not specific to the simplifier. The cost is Lean code that is longer and less
+The method works. It is
+not specific to the simplifier, and it removes the tables and the library code by hand. The cost is Lean code that is longer and less
 similar to the Haskell source. The proofs must use lemmas that hide this code.
 
-The format of `core.fc` must be the same in the released `aihc` and in this
-checkout. After a change of the format, use one compiler for both steps.
+## Experiment 10: the proofs on the whole program
+
+All theorems of Experiment 5 are now about the translation of the whole program.
+The first translator, `runtime/Hs.lean`, and the maps of the Lean library have no
+part in them. The method of the proofs did not change: the machine, the evaluator,
+and the relation between the heaps are the same.
+
+### What the new code needs
+
+The theorems have three new preconditions. The first translation hid them:
+
+| Precondition | Reason |
+| --- | --- |
+| The size of a function body is less than 2^58. | A set or a map has a size field with 64 bits. |
+| The comparison of a literal with an alternative has a result. | The `==` of address literals reads the memory. |
+| The maps for unfoldings, box workers, and constructors are correct search trees. | `Map.lookup` gives a wrong result for other trees. |
+
+A real program satisfies the first and the third one. `GoodMap.fromList` proves
+the third one for the maps that `Map.fromList` makes. The second one excludes a
+`case` on an address literal. The fixtures have no such code, so the theorem
+includes the same 41 bodies as before.
+
+The generated functions have the result type `Option`. The theorems prove that
+`simplifyExpr` and each function that it calls have a result for the included
+code.
+
+### The cost
+
+- The proofs about the simplifier have 5700 lines, and they had 4300 lines before.
+- The lemma for each generated function changed. The theorems about programs
+  changed only in their preconditions.
+- Lean checks the generated code, the proofs, and the tests in 70 seconds.
+
+### Drift between two steps
+
+Other work changed the compiler between two steps of this study. The changes
+broke five things in this directory:
+
+| Change in the compiler | Effect | Correction |
+| --- | --- | --- |
+| `GrinProgram` has a new field | The program and the test driver did not compile | One line in each |
+| A new format of `core.fc` | The released `aihc` writes a file that the checkout cannot read | `whole.sh` builds the compiler of the checkout, and uses it |
+| The linker runs the inliner at `-O0` | Functions such as `functionUnfolding` were not in the merged program | The translator reads the files of the modules. The compiler writes them before all passes. |
+| `-O0` gives derived instances that use tables | The generated `==` had a different form | `whole.sh` uses `-O1`, because an optimized compiler does not have these tables |
+| Modules moved from `aihc-base` to `aihc-internal` | Library names changed. The first translator stopped. | New names in the proofs |
+
+The bodies of the generated functions of `containers` did not change. Thus the
+proofs about them needed new names only. The input is now independent of the optimizer, so changes of the
+optimizer do not change the Lean code.
 
 ## Answers
 
@@ -560,8 +612,8 @@ checkout. After a change of the format, use one compiler for both steps.
 
 - *Can AIHC translate real compiler code to Lean?* Yes, for pure code with data
   types, pattern matches, maps, and recursion.
-- *How much manual work is necessary?* None in the output. The translator has
-  tables for library names and four termination hints.
+- *How much manual work is necessary?* None in the output. The settings file has
+  the names of the functions to translate.
 - *Which features give problems?* General recursion, recursion through library
   functions, guards that go to a later alternative, and inferred class
   constraints of local functions.
@@ -623,13 +675,8 @@ These checks are cheap, and they also protect the other passes.
 By the report, no more than 34 more bodies then come into the class. Some of them
 also have another form that stays outside.
 
-**The translation of the whole program.** Before the proofs move to the new code:
-
-1. Prove the operations of `Map` and `Set` one time, for all passes. This step is
-   complete.
-2. Move the lemmas about the generated functions to the new code. The machine and
-   the theorems about programs do not change.
-3. Remove the first translator and `runtime/Hs.lean`.
+**The translation of the whole program.** The proofs use the new code now. One
+step remains: remove the first translator and `runtime/Hs.lean`.
 
 **Estimate.** The second milestone made the proofs about 2000 lines longer, and
 it changed most files. The next milestone has a similar size, because it also

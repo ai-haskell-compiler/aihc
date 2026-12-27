@@ -1,6 +1,9 @@
 -- | Translate a whole System FC program to Lean.
 --
--- Usage: @aihc-fc-lean CORE OUTPUT SETTINGS@
+-- Usage: @aihc-fc-lean OUTPUT SETTINGS CORE...@
+--
+-- The files @CORE@ are the System FC of all modules of the program and of its
+-- packages. The compiler did not optimize them.
 --
 -- Each line of the settings file has a keyword and the name of a value:
 --
@@ -9,6 +12,7 @@
 module Main (main) where
 
 import Aihc.Fc.Binary (readProgramFile)
+import Aihc.Fc.Merge (mergePrograms)
 import Aihc.Fc.Name
 import Aihc.Fc.Pretty (renderProgram)
 import Aihc.Fc.Syntax
@@ -34,9 +38,9 @@ main :: IO ()
 main = do
   arguments <- getArgs
   case arguments of
-    [core, output, settingsFile] -> do
-      loaded <- readProgramFile core
-      program <- either (die . T.unpack) pure loaded
+    output : settingsFile : cores@(_ : _) -> do
+      loaded <- mapM readProgramFile cores
+      program <- either (die . T.unpack) (pure . mergePrograms) (sequence loaded)
       settings <- T.lines <$> TIO.readFile settingsFile
       let setting keyword = [T.strip rest | Just rest <- map (T.stripPrefix (keyword <> " ")) settings]
       roots <- mapM (find' program) (setting "root")
@@ -53,7 +57,7 @@ main = do
       TIO.writeFile (output </> "program.fc.txt") (renderProgram final)
       let externalTypes = Map.fromList [(valName declaration, valType declaration) | DeclVal declaration <- programDecls program, valName declaration `Set.member` external]
       mapM_ (writeModule output) (emitProgram package externalTypes final)
-    _ -> die "Usage: aihc-fc-lean CORE OUTPUT SETTINGS"
+    _ -> die "Usage: aihc-fc-lean OUTPUT SETTINGS CORE..."
 
 -- | Make the copies for the recursive calls in arguments, and reduce them. A
 -- reduction can show a new argument with a recursive call.

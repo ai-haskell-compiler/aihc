@@ -502,11 +502,6 @@ theorem union_builds (orders : Orders dOrd cmp) {s t : Set a} (validS : s.Valid)
 
 /-! ## From a list -/
 
-/-- The elements of a Haskell list. -/
-def Containers.items {b : Type} : GHC.Types.«[]» b → List b
-  | .«[]» => []
-  | .«:» x rest => x :: items rest
-
 /-- A left fold that has a result for each step. `Keep` is true for each state,
 and `view` gives the meaning of a state. -/
 theorem Containers.fold_builds {b c d : Type} {f : b → Option (c → Option b)} {view : b → d} {step : d → c → d} {Keep : Nat → b → Prop}

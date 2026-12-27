@@ -41,7 +41,7 @@ main = do
           (map grinFunctionName (grinFunctions program))
           [(grinConstructorName constructor, length (grinConstructorLayouts constructor)) | constructor <- grinConstructors program]
           (map grinGlobalName (grinGlobals program) <> ["unknown"])
-      writeRuns (output </> "Compare" </> "Runs.lean") (explicitRuns <> [(name, run) | (name, program) <- programs, run <- fixtureRuns program] <> [("random", run) | run <- randomRuns 100])
+      writeRuns (output </> "Whole" </> "Runs.lean") (explicitRuns <> [(name, run) | (name, program) <- programs, run <- fixtureRuns program] <> [("random", run) | run <- randomRuns 100])
     _ -> die "Usage: aihc-lean-compare OUTPUT FIXTURES..."
   where
     randomPrograms = ["box-worker-direct-call", "case-known-constructor", "eval-known-value", "inline-single-operation"]
@@ -114,16 +114,16 @@ writeCases output name withFunctions programs expressions = do
 writeRuns :: FilePath -> [(String, GrinProgram)] -> IO ()
 writeRuns path runs = do
   cases <- mapM runCase runs
-  writeFile path (unlines (header <> concat cases <> ["", "end Compare.Runs"]))
+  writeFile path (unlines (header <> concat cases <> ["", "end Whole.Runs"]))
   where
     header =
-      [ "import Compare.Run",
+      [ "import Whole.Run",
         "",
         "/-! `aihc-lean-compare` wrote this file. Do not edit it. -/",
         "",
-        "namespace Compare.Runs",
+        "namespace Whole.Runs",
         "",
-        "open Aihc.Grin.Syntax"
+        "open Fc.Aihc.Grin.Syntax"
       ]
     streams = ProgramStreams {programStdin = stdin, programStdout = stdout, programStderr = stderr}
     runCase (name, program) = do

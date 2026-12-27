@@ -1,8 +1,12 @@
 # The GRIN machine
 
 `Grin/Machine.lean` defines a small-step semantics for a part of GRIN. The
-syntax comes from the generated file `generated/Aihc/Grin/Syntax.lean`, so the
+syntax comes from the generated file `whole/Fc/Aihc/Grin/Syntax.lean`, so the
 model and the optimizer use the same types. `Grin/Run.lean` has an executable form.
+
+`Grin/View.lean` connects the generated types with the types of Lean. The
+function `items` gives the elements of a Haskell list. The function `nameOf`
+gives the bytes of a `Text`, because two equal texts can have different arrays.
 
 ## State
 
@@ -62,7 +66,7 @@ An evaluation of a thunk has these steps:
 
 ## The comparison with the interpreter
 
-`tests/Compare/Runs.lean` has closed programs with the text that the Haskell
+`tests/Whole/Runs.lean` has closed programs with the text that the Haskell
 interpreter prints for them. Lean runs `Grin.run` on each program and compares
 the text. A program with a runtime error must be stuck.
 
