@@ -7836,14 +7836,8 @@ mkCase env scrutinee binder originalAlternatives
 --
 -- The type arguments of a rebuilt constructor must be the type arguments
 -- of the scrutinee type, because a constructor with a phantom parameter
--- can change the type. The arguments of an unboxed sum follow from the
--- payload types of all its alternatives. An alternative that binds an
--- existential type keeps the case.
---
--- The payload of an alternative of an unboxed sum can be an unboxed
--- tuple. An alternative that takes the tuple apart and builds it again
--- gives back the payload. The empty unboxed tuple is the only value of its
--- type.
+-- can change the type. An alternative that binds an existential type
+-- keeps the case.
 rebuildsScrutinee :: TypeEnv -> Expr -> Maybe Binder -> [Alt] -> Bool
 rebuildsScrutinee env scrutinee binder alternatives =
   not (null alternatives) && all rebuilds alternatives
@@ -7866,33 +7860,8 @@ rebuildsScrutinee env scrutinee binder alternatives =
                 (ExVar rebuilt, spine) <- collectSpine (altRhs alternative),
                 rebuilt == con,
                 rights spine == map (ExVar . binderName) (altBinders alternative) ->
-                  null (lefts spine) || (map (reduceType env) <$> scrutineeArguments) == Just (map (reduceType env) (lefts spine)) || coversSum con
-              | [payload] <- altBinders alternative,
-                coversSum con ->
-                  rebuildsPayload con payload (altRhs alternative)
+                  null (lefts spine) || (map (reduceType env) <$> scrutineeArguments) == Just (map (reduceType env) (lefts spine))
             _ -> False
-    -- Whether the alternatives are all the constructors of an unboxed sum.
-    coversSum con =
-      case Map.lookup con (teConRepresentations env) of
-        Just (UnboxedSumConstructor _ arity) -> length alternatives == arity
-        _ -> False
-    rebuildsPayload con payload rhs =
-      case rhs of
-        ExCase (ExVar taken) Nothing (Alt (AltData tupleCon) [] fields inner NE.:| [])
-          | taken == binderName payload,
-            Just value <- payloadOf con inner,
-            (ExVar rebuilt, spine) <- collectSpine value ->
-              rebuilt == tupleCon && rights spine == map (ExVar . binderName) fields
-        _
-          | Just (ExVar value) <- payloadOf con rhs ->
-              value == binderName payload || (isEmptyTuple value && maybe False isEmptyTuple (typeHead (reduceType env (binderType payload))))
-        _ -> False
-    -- The constructor and the type of the empty unboxed tuple.
-    isEmptyTuple name = name == wiredGhcTypes (tePrimPackage env) "Tuple0#" (nameSort name)
-    payloadOf con expr =
-      case collectSpine expr of
-        (ExVar rebuilt, spine) | rebuilt == con, [value] <- rights spine -> Just value
-        _ -> Nothing
 
 -- | 'mkCase' for a case that is not its scrutinee.
 mkCaseAlternatives :: TypeEnv -> Expr -> Maybe Binder -> NE.NonEmpty Alt -> [Alt] -> Expr

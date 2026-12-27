@@ -61,7 +61,6 @@ module Aihc.Fc
     finishPasses,
     PassReport (..),
     SplitScope (..),
-    SumResults (..),
     passName,
     PassState (..),
     forcePassState,
@@ -116,4 +115,4 @@ import Aihc.Fc.Simplify (SimplifyReport (..), simplifyProgram)
 import Aihc.Fc.Size (programSize)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.WorkerWrapper (SplitScope (..), SumResults (..))
+import Aihc.Fc.WorkerWrapper (SplitScope (..))

@@ -13,7 +13,7 @@ module FcGolden
   )
 where
 
-import Aihc.Fc (DemandRewrites (..), DesugarConfig, FcDesugarResult (..), InlinePolicy (..), Pass (..), PassEnv (..), PassReport (..), Program (..), SplitScope (..), SumResults (..), declaredHome, decodeProgram, desugarModuleFc, encodeProgram, growPolicy, lintProgram, mergePrograms, moduleDesugarConfig, parseProgram, remarkRecord, renderParseError, renderProgram, renderRecord, runGraftedPasses, runPasses, shrinkPolicy)
+import Aihc.Fc (DemandRewrites (..), DesugarConfig, FcDesugarResult (..), InlinePolicy (..), Pass (..), PassEnv (..), PassReport (..), Program (..), SplitScope (..), declaredHome, decodeProgram, desugarModuleFc, encodeProgram, growPolicy, lintProgram, mergePrograms, moduleDesugarConfig, parseProgram, remarkRecord, renderParseError, renderProgram, renderRecord, runGraftedPasses, runPasses, shrinkPolicy)
 import Aihc.Fc.Interface (Grafted (..), defaultInterfacePolicy, exposeInterfaceHelpers, graftIndexed, interfaceIndex, moduleInterface, stripInterfaces)
 import Aihc.Json.Decode qualified as D
 import Aihc.Json.Value qualified as J
@@ -252,11 +252,9 @@ parsePass value =
     J.String "state-tokens" -> pure PassStateTokens
     J.String "cse" -> pure PassCse
     J.String "eta" -> pure PassEtaExpand
-    J.String "worker-wrapper" -> pure (PassWorkerWrapper SplitAllFunctions KeepSumResults)
-    J.Object obj | Just (J.String "late") <- lookup "worker-wrapper" obj -> pure (PassWorkerWrapper SplitLateFunctions KeepSumResults)
-    J.Object obj | Just (J.String "late-sums") <- lookup "worker-wrapper" obj -> pure (PassWorkerWrapper SplitLateFunctions SplitSumResults)
-    J.Object obj | Just (J.String "local") <- lookup "worker-wrapper" obj -> pure (PassWorkerWrapper SplitLocalFunctions KeepSumResults)
-    J.Object obj | Just (J.String "local-sums") <- lookup "worker-wrapper" obj -> pure (PassWorkerWrapper SplitLocalFunctions SplitSumResults)
+    J.String "worker-wrapper" -> pure (PassWorkerWrapper SplitAllFunctions)
+    J.Object obj | Just (J.String "late") <- lookup "worker-wrapper" obj -> pure (PassWorkerWrapper SplitLateFunctions)
+    J.Object obj | Just (J.String "local") <- lookup "worker-wrapper" obj -> pure (PassWorkerWrapper SplitLocalFunctions)
     J.String "super-specialise" -> pure PassSuperSpecialise
     J.String "specialise" -> pure PassSpecialise
     J.String "list-producers" -> pure PassListFusion

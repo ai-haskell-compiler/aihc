@@ -53,7 +53,7 @@ import Aihc.Fc.SuperSpecialise (SuperReport (..), superSpecialiseProgram)
 import Aihc.Fc.Syntax (Decl (..), Expr, InlineSpec (..), Program (..), ValDecl (..))
 import Aihc.Fc.Views (exprValueNames)
 import Aihc.Fc.Unroll (UnrollReport (..), unrollProgram)
-import Aihc.Fc.WorkerWrapper (SplitScope (..), SumResults (..), WorkerWrapperReport (..), workerWrapperProgram)
+import Aihc.Fc.WorkerWrapper (SplitScope (..), WorkerWrapperReport (..), workerWrapperProgram)
 import Aihc.Resolve (PackageId)
 import Control.DeepSeq (rnf)
 import Data.List qualified as List
@@ -137,7 +137,7 @@ data Pass
   | -- | Split each function in the scope that takes apart a strict
     -- parameter of a type with one constructor into a worker that takes
     -- the fields and an @INLINE@ wrapper. @Aihc.Fc.WorkerWrapper@.
-    PassWorkerWrapper !SplitScope !SumResults
+    PassWorkerWrapper !SplitScope
   | -- | Copy each local recursive function whose calls give a constant
     -- dictionary, with the dictionary in place of the parameter.
     -- @Aihc.Fc.Specialise@.
@@ -173,7 +173,7 @@ passPhase pass =
     PassCse -> Nothing
     PassEtaExpand -> Nothing
     PassDemand _ -> Nothing
-    PassWorkerWrapper _ _ -> Nothing
+    PassWorkerWrapper _ -> Nothing
     PassSuperSpecialise -> Nothing
     PassTopSpecialise -> Nothing
     PassSpecialise -> Nothing
@@ -210,9 +210,9 @@ passName pass =
     PassDemand StrictLetsOnly -> "demand"
     PassDemand StrictLetsAndArguments -> "demand arguments"
     PassDemand StrictLetsAndLoopArguments -> "demand loop arguments"
-    PassWorkerWrapper SplitAllFunctions _ -> "worker/wrapper"
-    PassWorkerWrapper SplitLateFunctions _ -> "worker/wrapper late"
-    PassWorkerWrapper SplitLocalFunctions _ -> "worker/wrapper local"
+    PassWorkerWrapper SplitAllFunctions -> "worker/wrapper"
+    PassWorkerWrapper SplitLateFunctions -> "worker/wrapper late"
+    PassWorkerWrapper SplitLocalFunctions -> "worker/wrapper local"
     PassSuperSpecialise -> "super-specialise"
     PassTopSpecialise -> "specialise top"
     PassSpecialise -> "specialise"
@@ -324,8 +324,8 @@ runPassWith offers env pass (PassState program (Unfoldings unfoldings) known) =
        in ( PassState inlined (refreshUnfoldings (envPrimPackage env) inlined (keepUnfoldings program inlined unfoldings')) (Just after),
             inlineReport pass before after report
           )
-    PassWorkerWrapper scope sums ->
-      let (split, report) = workerWrapperProgram (envPrimPackage env) (envHome env) scope sums (Map.keysSet unfoldings) program
+    PassWorkerWrapper scope ->
+      let (split, report) = workerWrapperProgram (envPrimPackage env) (envHome env) scope (Map.keysSet unfoldings) program
           after = programSize (envPrimPackage env) split
        in ( PassState split (keepUnfoldings program split unfoldings) (Just after),
             PassReport
@@ -466,8 +466,8 @@ runProgramPass env pass before after program =
                 reportRemarks = []
               }
           )
-    PassWorkerWrapper scope sums ->
-      let (split, report) = workerWrapperProgram primPackage home scope sums Set.empty program
+    PassWorkerWrapper scope ->
+      let (split, report) = workerWrapperProgram primPackage home scope Set.empty program
        in ( split,
             PassReport
               { reportPass = passName pass,

@@ -13,22 +13,17 @@ module Aihc.Fc.Wired
     unliftedRepName,
     equalityRep,
     ghcTypesModule,
-    unboxedConstructorDecl,
     unboxedTupleArity,
     unboxedTupleDecl,
-    unboxedSumDecls,
     maxUnboxedTupleArity,
-    maxUnboxedSumArity,
     passTypeNames,
   )
 where
 
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
-import Aihc.Prim.Wiring (unboxedSumDataConName, unboxedSumTyConName)
 import Aihc.Resolve (PackageId (..))
 import Aihc.Tc.Types (Unique (..))
-import Data.List (find)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Read qualified as T
@@ -128,80 +123,6 @@ unboxedTupleArity name =
           Just (package, arity)
     _ -> Nothing
 
--- | The declarations of the unboxed sums that a pass makes, and of the
--- empty unboxed tuple, which is the payload of an alternative without
--- fields.
-unboxedSumDecls :: PackageId -> [TypeDecl]
-unboxedSumDecls package = unboxedTupleDecl package 0 : map (unboxedSumDecl package) [2 .. maxUnboxedSumArity]
-
--- | The largest unboxed sum that a pass makes.
-maxUnboxedSumArity :: Int
-maxUnboxedSumArity = 4
-
--- | The declaration of the unboxed tuple or the unboxed sum with this type
--- or data constructor, when a pass can make it.
-unboxedConstructorDecl :: Name -> Maybe TypeDecl
-unboxedConstructorDecl name
-  | Just (package, arity) <- unboxedTupleArity name = Just (unboxedTupleDecl package arity)
-  | OriginTop package moduleName <- nameOrigin name,
-    moduleName == ghcTypesModule,
-    nameSort name == SortTypeConstructor || nameSort name == SortDataConstructor,
-    nameText name == "Tuple0#" || "Sum" `T.isPrefixOf` nameText name =
-      find (\declaration -> name `elem` (typeName declaration : map conName (typeCons declaration))) (unboxedSumDecls package)
-  | otherwise = Nothing
-
--- | The declaration of an unboxed sum of an arity, as @GHC.Types@
--- declares it:
---
--- > data SumN# (a1 :: TYPE r1) ... (aN :: TYPE rN) = (# a1 | ... #) | ... | (# ... | aN #)
-unboxedSumDecl :: PackageId -> Int -> TypeDecl
-unboxedSumDecl package arity =
-  TypeDecl
-    { typeVis = Private,
-      typeIsFamily = False,
-      typeName = tyCon,
-      typeBinders = reps <> values,
-      typeResult = TyApp (TyCon (typeConstructor package)) sumRep,
-      typeRoles = replicate (2 * arity) Representational,
-      typeCons =
-        [ ConDecl
-            { conVis = Private,
-              conName = wiredGhcTypes package (unboxedSumDataConName alternative arity) SortDataConstructor,
-              conType = foldr TyForAll (TyFun (TyVar rep) sumRep (TyVar value) result) (reps <> values),
-              conRepresentation = UnboxedSumConstructor alternative arity,
-              conStrictFields = mempty
-            }
-        | (alternative, rep, value) <- zip3 [1 ..] repVariables valueVariables
-        ]
-    }
-  where
-    tyCon = wiredGhcTypes package (unboxedSumTyConName arity) SortTypeConstructor
-    (repVariables, valueVariables, reps, values) = unboxedBinders package arity
-    sumRep = TyApp (TyCon (wiredGhcTypes package "SumRep" SortDataConstructor)) (repList package repVariables)
-    result = foldl TyApp (TyCon tyCon) (map TyVar (repVariables <> valueVariables))
-
--- | The representation variables and the value variables of an unboxed
--- tuple or sum of an arity, and their binders.
-unboxedBinders :: PackageId -> Int -> ([Name], [Name], [Binder], [Binder])
-unboxedBinders package arity =
-  ( repVariables,
-    valueVariables,
-    [Binder name (TyCon (runtimeRepConstructor package)) | name <- repVariables],
-    [Binder name (TyApp (TyCon (typeConstructor package)) (TyVar rep)) | (name, rep) <- zip valueVariables repVariables]
-  )
-  where
-    variable prefix index = Name (prefix <> T.pack (show index)) SortTypeVariable (OriginLocal (Unique 0))
-    repVariables = [variable "r" index | index <- [1 .. arity]]
-    valueVariables = [variable "a" index | index <- [1 .. arity]]
-
--- | The type-level list of the given representation variables.
-repList :: PackageId -> [Name] -> Type
-repList package = foldr (TyApp . TyApp (TyApp cons runtimeRep) . TyVar) nil
-  where
-    runtimeRep = TyCon (runtimeRepConstructor package)
-    cons = TyCon (wiredGhcTypes package ":" SortDataConstructor)
-    nil = TyApp (TyCon (wiredGhcTypes package "[]" SortDataConstructor)) runtimeRep
-
 -- | The declaration of an unboxed tuple of an arity, as @GHC.Types@
 -- declares it:
 --
@@ -234,8 +155,15 @@ unboxedTupleDecl package arity =
     count = T.pack (show arity)
     tyCon = wiredGhcTypes package ("Tuple" <> count <> "#") SortTypeConstructor
     con = wiredGhcTypes package ("Tuple" <> count <> "#") SortDataConstructor
-    (repVariables, valueVariables, reps, values) = unboxedBinders package arity
-    tupleRep = TyApp (TyCon (wiredGhcTypes package "TupleRep" SortDataConstructor)) (repList package repVariables)
+    variable prefix index = Name (prefix <> T.pack (show index)) SortTypeVariable (OriginLocal (Unique 0))
+    repVariables = [variable "r" index | index <- [1 .. arity]]
+    valueVariables = [variable "a" index | index <- [1 .. arity]]
+    runtimeRep = TyCon (runtimeRepConstructor package)
+    reps = [Binder name runtimeRep | name <- repVariables]
+    values = [Binder name (TyApp (TyCon (typeConstructor package)) (TyVar rep)) | (name, rep) <- zip valueVariables repVariables]
+    cons = TyCon (wiredGhcTypes package ":" SortDataConstructor)
+    nil = TyApp (TyCon (wiredGhcTypes package "[]" SortDataConstructor)) runtimeRep
+    tupleRep = TyApp (TyCon (wiredGhcTypes package "TupleRep" SortDataConstructor)) (foldr (TyApp . TyApp (TyApp cons runtimeRep) . TyVar) nil repVariables)
     result = foldl TyApp (TyCon tyCon) (map TyVar (repVariables <> valueVariables))
     -- Each arrow but the last returns a function, which is lifted.
     fields = foldr field result (zip3 [1 :: Int ..] repVariables valueVariables)

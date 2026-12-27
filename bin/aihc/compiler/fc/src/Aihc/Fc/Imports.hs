@@ -34,7 +34,7 @@ import Aihc.Fc.TypeOf
     typeHead,
     unionTypeEnv,
   )
-import Aihc.Fc.Wired (equalityRep, unboxedConstructorDecl, wiredGhcTypes)
+import Aihc.Fc.Wired (equalityRep, unboxedTupleArity, unboxedTupleDecl)
 import Aihc.Resolve (PackageId)
 import Data.List (foldl')
 import Data.Map.Strict (Map)
@@ -583,7 +583,7 @@ insertTop name refs =
     OriginLocal {} -> refs
     OriginTop {} -> insertNew name refs
 
--- | Add the imports of each unboxed tuple or sum that the declarations name and
+-- | Add the imports of each unboxed tuple that the declarations name and
 -- that the program neither imports nor declares. A pass can make an
 -- unboxed tuple that the program did not use before, and the passes that
 -- follow need its type.
@@ -600,7 +600,7 @@ insertTop name refs =
 addTupleImports :: Program -> Program
 addTupleImports program
   | null newTuples = program
-  | otherwise = program {programImports = importDeclarations newTuples (programImports program)}
+  | otherwise = program {programImports = foldr (mergeImports . tupleImportsFor) (programImports program) newTuples}
   where
     tuples = foldl' (declRefs tupleWalks) Set.empty (programDecls program)
     imported = importHeaders (programImports program)
@@ -609,53 +609,29 @@ addTupleImports program
     newTuples =
       if null candidates
         then []
-        else newUnboxedDecls [name | name <- candidates, Set.notMember name declared]
+        else Set.toList (Set.fromList [found | name <- candidates, Set.notMember name declared, Just found <- [unboxedTupleArity name]])
     tupleWalks = walksWith id insertTuple
     insertTuple name refs =
       case nameSort name of
         SortTypeConstructor | isTuple name -> Set.insert name refs
         SortDataConstructor | isTuple name -> Set.insert name refs
         _ -> refs
-    isTuple name = case unboxedConstructorDecl name of
+    isTuple name = case unboxedTupleArity name of
       Just _ -> True
       Nothing -> False
 
--- | The declarations of the unboxed tuples and sums with the given names,
--- each one time.
-newUnboxedDecls :: [Name] -> [TypeDecl]
-newUnboxedDecls names = Map.elems (Map.fromList [(typeName declaration, declaration) | Just declaration <- map unboxedConstructorDecl names])
-
--- | Add the imports of declarations of unboxed tuples and sums. A sum also
--- needs the constructor of its representation. That constructor has the
--- type of the constructor of a tuple representation.
-importDeclarations :: [TypeDecl] -> Imports -> Imports
-importDeclarations declarations imports = foldr (mergeImports . importsOf) withSumRep declarations
-  where
-    packages = [(package, declaration) | declaration <- declarations, OriginTop package _ <- [nameOrigin (typeName declaration)]]
-    withSumRep = imports {importHeaders = Map.union (importHeaders imports) (Map.fromList sumReps)}
-    sumReps =
-      [ (wiredGhcTypes package "SumRep" SortDataConstructor, header)
-      | (package, declaration) <- packages,
-        any (isSum . conRepresentation) (typeCons declaration),
-        Just header <- [Map.lookup (wiredGhcTypes package "TupleRep" SortDataConstructor) (importHeaders imports)]
-      ]
-    isSum representation =
-      case representation of
-        UnboxedSumConstructor {} -> True
-        _ -> False
-    importsOf declaration =
-      case nameOrigin (typeName declaration) of
-        OriginTop package _ ->
-          let env = typeEnvFromProgram package (Program emptyImports [DeclType declaration] Map.empty)
-           in importsForNames env (Set.fromList (typeName declaration : map conName (typeCons declaration)))
-        OriginLocal {} -> emptyImports
+-- | The imports of the unboxed tuple of a package and an arity.
+tupleImportsFor :: (PackageId, Int) -> Imports
+tupleImportsFor (package, arity) =
+  let declaration = unboxedTupleDecl package arity
+      env = typeEnvFromProgram package (Program emptyImports [DeclType declaration] Map.empty)
+   in importsForNames env (Set.fromList (typeName declaration : map conName (typeCons declaration)))
 
 -- | Keep only the imports that the declarations reach. Normalization and
 -- inlining drop bindings, and with them the last use of an import.
 --
 -- A pass can also make an unboxed tuple that the program did not use
--- before. Such a tuple gets its imports here, from
--- 'unboxedConstructorDecl'. An unboxed sum gets them in the same way.
+-- before. Such a tuple gets its imports here, from 'unboxedTupleDecl'.
 pruneImports :: Program -> Program
 pruneImports program = program {programImports = imports'}
   where
@@ -664,15 +640,14 @@ pruneImports program = program {programImports = imports'}
     direct = foldl' (declRefs walks) Set.empty (programDecls program)
     declared = Set.fromList (concatMap declaredNames (programDecls program))
     newTuples =
-      newUnboxedDecls
-        [ name
+      Set.fromList
+        [ found
         | name <- Set.toList direct,
           Map.notMember name (importHeaders (programImports program)),
-          Set.notMember name declared
+          Set.notMember name declared,
+          Just found <- [unboxedTupleArity name]
         ]
-    imports
-      | null newTuples = programImports program
-      | otherwise = importDeclarations newTuples (programImports program)
+    imports = foldr (mergeImports . tupleImportsFor) (programImports program) (Set.toList newTuples)
     used = close Set.empty (Set.toList direct)
     -- Each name comes in one time, and brings the references of its own
     -- imports. A nominal equation comes in with a name of its left side.
