@@ -4,6 +4,7 @@ extensions:
 - UnboxedTuples
 modules:
 - |
+  {-# LANGUAGE GADTs, ScopedTypeVariables #-}
   module Test (use, both) where
 
   import GHC.Prim ((+#))
@@ -32,6 +33,14 @@ modules:
     I# 1# -> Some (Pair n k)
     _ -> Some (loop k)
 
+  -- The last tail is a constructor under a cast, and it does not build the
+  -- pair.
+  cast :: forall a. (a ~ Pair) => a -> Int -> Option Pair
+  cast p n = case n of
+    I# 0# -> None
+    I# 1# -> Some (Pair n n)
+    _ -> (Some p :: Option a)
+
   loop :: Int -> Pair
   loop k = case k of
     I# 0# -> Pair k k
@@ -41,9 +50,9 @@ modules:
   use n k = case split n k of
     None -> case whole n k of
       None -> k
-      Some p -> case n of
-        I# 2# -> n
-        _ -> case p of Pair a _ -> a
+      Some p -> case cast (loop k) n of
+        None -> n
+        Some _ -> case p of Pair a _ -> a
     Some (Pair a _) -> a
 passes:
 - worker-wrapper: local-sums
@@ -141,6 +150,27 @@ expected: |-
           cSum2_2# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @tTuple0# @tPair (vloop y)
       }
 
+  val 1.vcast inline :: ∀(a : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (a ~ tPair) (a → tInt → tOption tPair)
+    = Λ(a : sType). λ($co : a ~ tPair) (x : a) (y : tInt).
+      case v$wcast @a $co x y of {
+        cSum2_1# (unused payload : tTuple0#) →
+          cNone @tPair;
+        cSum2_2# (field : tPair) →
+          cSome @tPair field
+      }
+
+  val 1.v$wcast :: ∀(a : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @(cBoxedRep cLifted) (a ~ tPair) (FUN @(cBoxedRep cLifted) @(cBoxedRep cLifted) a (FUN @(cBoxedRep cLifted) @(cSumRep (c: tRuntimeRep (cTupleRep (c[] tRuntimeRep)) (c: tRuntimeRep sLiftedRep (c[] tRuntimeRep)))) tInt (tSum2# (cTupleRep (c[] tRuntimeRep)) sLiftedRep tTuple0# tPair)))
+    = Λ(a : sType). λ($co : a ~ tPair) (x : a) (y : tInt).
+      let! cI# (_pat : tInt#) = y;
+      case _pat of {
+        0#cIntRep →
+          cSum2_1# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @tTuple0# @tPair cTuple0#;
+        1#cIntRep →
+          cSum2_2# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @tTuple0# @tPair (cPair y y);
+        _ →
+          cSum2_2# @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep @tTuple0# @tPair (x ▷ $co)
+      }
+
   val 1.vloop :: tInt → tPair
     = λ(x : tInt).
       let! cI# (_pat : tInt#) = x;
@@ -159,12 +189,11 @@ expected: |-
             cSum2_1# (unused payload{1} : tTuple0#) →
               y;
             cSum2_2# (field : tPair) →
-              let! cI# (_pat : tInt#) = x;
-              case _pat of {
-                2#cIntRep →
+              case v$wcast @tPair (coercion (refl tPair)) (vloop y) x of {
+                cSum2_1# (unused payload{1} : tTuple0#) →
                   x;
-                _ →
-                  let! cPair (a : tInt) (unused _pat{1} : tInt) = field;
+                cSum2_2# (unused field{1} : tPair) →
+                  let! cPair (a : tInt) (unused _pat : tInt) = field;
                   a
               }
           };

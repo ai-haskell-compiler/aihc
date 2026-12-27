@@ -720,7 +720,10 @@ constructedSum known candidate = do
               case constructorArguments lets fieldCon (length fieldFields) field of
                 Just values -> and (zipWith safeField fieldFields values)
                 Nothing -> False
-        _ -> True
+        -- A constructor under a cast does not show its field.
+        _ -> case castedSpine leaf of
+          (ExVar name, _) -> name /= con
+          _ -> True
     safeField ty value = isLiftedType env ty || isTrivial value || isJust (safePrimitiveCall env value)
     env = candidateEnv candidate
 
