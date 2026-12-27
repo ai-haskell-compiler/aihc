@@ -840,10 +840,11 @@ token. With this split, the benchmark allocates 2,651.1 MB in place of
 The pass does not split:
 
 - a top-level function in a recursive group of more than one value;
-- a function with an `INLINABLE` or `NOINLINE` pragma, or that a rewrite
-  rule names;
-- in the first run, a function with an `INLINE` pragma, and in the late
-  run, a function without one;
+- a function with a `NOINLINE` pragma, or that a rewrite rule names;
+- in the first run, a function with an `INLINE` pragma;
+- in the late run and the local run, a top-level function without an
+  `INLINE` pragma. The exceptions are a nested constructed result in the
+  late run, and a constructed sum result in the two runs;
 - a function whose lambdas are not type lambdas followed by value lambdas;
 - a parameter of a type with more than one constructor, an existential
   type or an equality, a class dictionary, or a constructor with a lifted

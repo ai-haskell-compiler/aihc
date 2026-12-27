@@ -1,0 +1,28 @@
+---
+extensions:
+- MagicHash
+- UnboxedSums
+- UnboxedTuples
+modules:
+- |
+  module Test (alternative, same) where
+
+  import GHC.Types (Int)
+
+  -- Each branch keeps the alternative and drops the payload, so the case is
+  -- not its scrutinee.
+  alternative :: (# Int | Int #) -> (# (# #) | (# #) #)
+  alternative sum = case sum of
+    (# _ | #) -> (# (# #) | #)
+    (# | _ #) -> (# | (# #) #)
+
+  -- This case is its scrutinee.
+  same :: (# (# #) | Int #) -> (# (# #) | Int #)
+  same sum = case sum of
+    (# (# #) | #) -> (# (# #) | #)
+    (# | n #) -> (# | n #)
+passes:
+- simplify
+expected: ""
+status: pass
+reason: A case that replaces the payload of an unboxed sum with an empty tuple stays.

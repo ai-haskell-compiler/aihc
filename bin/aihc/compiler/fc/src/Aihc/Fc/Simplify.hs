@@ -7842,7 +7842,8 @@ mkCase env scrutinee binder originalAlternatives
 --
 -- The payload of an alternative of an unboxed sum can be an unboxed
 -- tuple. An alternative that takes the tuple apart and builds it again
--- gives back the payload.
+-- gives back the payload. The empty unboxed tuple is the only value of its
+-- type.
 rebuildsScrutinee :: TypeEnv -> Expr -> Maybe Binder -> [Alt] -> Bool
 rebuildsScrutinee env scrutinee binder alternatives =
   not (null alternatives) && all rebuilds alternatives
@@ -7868,7 +7869,7 @@ rebuildsScrutinee env scrutinee binder alternatives =
                   null (lefts spine) || (map (reduceType env) <$> scrutineeArguments) == Just (map (reduceType env) (lefts spine)) || coversSum con
               | [payload] <- altBinders alternative,
                 coversSum con ->
-                  rebuildsPayload con (binderName payload) (altRhs alternative)
+                  rebuildsPayload con payload (altRhs alternative)
             _ -> False
     -- Whether the alternatives are all the constructors of an unboxed sum.
     coversSum con =
@@ -7878,14 +7879,16 @@ rebuildsScrutinee env scrutinee binder alternatives =
     rebuildsPayload con payload rhs =
       case rhs of
         ExCase (ExVar taken) Nothing (Alt (AltData tupleCon) [] fields inner NE.:| [])
-          | taken == payload,
+          | taken == binderName payload,
             Just value <- payloadOf con inner,
             (ExVar rebuilt, spine) <- collectSpine value ->
               rebuilt == tupleCon && rights spine == map (ExVar . binderName) fields
         _
           | Just (ExVar value) <- payloadOf con rhs ->
-              value == payload || (nameText value == "Tuple0#" && Map.lookup value (teConRepresentations env) == Just UnboxedTupleConstructor)
+              value == binderName payload || (isEmptyTuple value && maybe False isEmptyTuple (typeHead (reduceType env (binderType payload))))
         _ -> False
+    -- The constructor and the type of the empty unboxed tuple.
+    isEmptyTuple name = name == wiredGhcTypes (tePrimPackage env) "Tuple0#" (nameSort name)
     payloadOf con expr =
       case collectSpine expr of
         (ExVar rebuilt, spine) | rebuilt == con, [value] <- rights spine -> Just value

@@ -327,7 +327,8 @@ extendTypeEnvWithPrograms = List.foldl' addProgram
     addProgram env program = List.foldl' addDecl (addImports env (programImports program)) (programDecls program)
 
 -- | Add the declaration of each unboxed tuple, and of each unboxed sum that
--- a pass makes, that the environment does not know, when it knows the names that such a declaration uses.
+-- a pass makes, that the environment does not know, when it knows the
+-- names that such a declaration uses.
 --
 -- A module has a header only for the tuples that it uses. A pass that
 -- makes a larger tuple, such as a worker that returns the fields of a
@@ -345,7 +346,7 @@ withUnboxedTuples env
       env
         { teHeaders = LazyMap.fromList (sumRep <> concat [[(typeName declaration, headerType (typeBinders declaration) (typeResult declaration)), (conName constructor, conType constructor)] | (declaration, constructor) <- tuples]) `Map.union` teHeaders env,
           teConRepresentations = Map.fromList [(conName constructor, conRepresentation constructor) | (_, constructor) <- tuples] `Map.union` teConRepresentations env,
-          teDataCons = Map.fromList [(typeName declaration, [conName constructor]) | (declaration, constructor) <- tuples] `Map.union` teDataCons env
+          teDataCons = Map.fromList [(typeName declaration, map conName (typeCons declaration)) | (declaration, _) <- tuples] `Map.union` teDataCons env
         }
   | otherwise = env
   where
