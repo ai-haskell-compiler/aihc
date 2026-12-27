@@ -1,0 +1,23 @@
+extensions: [DataKinds, FlexibleContexts, FlexibleInstances, GADTs, KindSignatures, PolyKinds, RankNTypes, ScopedTypeVariables, TypeFamilies, TypeOperators, UndecidableInstances]
+modules:
+  - |
+    {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, GADTs, KindSignatures, PolyKinds, RankNTypes, ScopedTypeVariables, TypeFamilies, TypeOperators, UndecidableInstances #-}
+    module Test where
+
+    import Data.Kind (Type)
+    import Data.Type.Equality
+
+    data P (f :: k) = P
+    data Result = General | Arrow
+    class C (f :: k) where
+      c :: P f -> Result
+    instance {-# OVERLAPPABLE #-} C f where
+      c _ = General
+    instance C ((->) b) where
+      c _ = Arrow
+    g :: forall k (f :: k -> Type) (a :: k) b c. (f a :~: (b -> c)) -> P f -> Result
+    g Refl p = c p
+expression: "g Refl (P :: P ((->) Int))"
+output: Arrow
+status: pass
+reason: The arguments in f a ~ (b -> c) have different kinds. The solver must still get f ~ (->) b from it, and k ~ Type.

@@ -1,0 +1,102 @@
+extensions: [GADTs, PolyKinds, DataKinds, TypeFamilies, FlexibleContexts, FlexibleInstances, UndecidableInstances, StarIsType, AllowAmbiguousTypes]
+annotated:
+- |
+  module Test where
+  import GHC.Types (Type)
+  data Eql (a :: k) (b :: k) where
+       └─ type: k → k → Type
+    Refl :: Eql a a
+    └─ type: ∀ k a b. (b ~ a) ⇒ Eql a b
+  data P a = P
+       │     └─ type: ∀ a. P a
+       └─ type: Type → Type
+  data Maybe a = Nothing | Just a
+       │         │         └─ type: ∀ a. a → Maybe a
+       │         └─ type: ∀ a. Maybe a
+       └─ type: Type → Type
+  data Char = Char
+       │      └─ type: Char
+       └─ type: Type
+  data Int = Int
+       │     └─ type: Int
+       └─ type: Type
+  data Result = General | Special | Deep
+       │        │         │         └─ type: Result
+       │        │         └─ type: Result
+       │        └─ type: Result
+       └─ type: Type
+  class O a where
+  └─ class methods: o ∷ ∀ a. (O a) ⇒ P a → Result
+    o :: P a -> Result
+  instance {-# OVERLAPPABLE #-} O a where
+  └─ $fOa ∷ ∀ a. () ⇒ O a
+    o _ = General
+    │ └─ type: P a
+    └─ o ∷ P a → Result
+  data T a b = T
+       │       └─ type: ∀ a b. T a b
+       └─ type: Type → Type → Type
+  instance {-# OVERLAPPABLE #-} O (T a b) where
+  └─ $fOTab ∷ ∀ a b. () ⇒ O (T a b)
+    o _ = Special
+    │ └─ type: P (T a b)
+    └─ o ∷ P (T a b) → Result
+  instance O (T a Char) where
+  └─ $fOTaChar ∷ ∀ a. () ⇒ O (T a Char)
+    o _ = Deep
+    │ └─ type: P (T a Char)
+    └─ o ∷ P (T a Char) → Result
+  type family F :: Type -> Type
+              └─ type: Type → Type
+  type family H a
+              └─ type: Type → Type
+  other :: Eql F (T (F Int)) -> P (F Int) -> Result
+  other Refl x = o x
+  │     │    │   └─ type: P (F Int) → Result; type-args: F Int; evidence: cast($fOTab @F Int @Int, sym (O app (sym (given T (F Int) ~ F)) (refl Int)))
+  │     │    └─ type: P (F Int)
+  │     └─ type: Eql F (T (F Int)); type-args: Type → Type, F, T (F Int); evidence: given T (F Int) ~ F
+  └─ type: Eql F (T (F Int)) → P (F Int) → Result
+  specific :: Eql F (T (F Int)) -> P (F Char) -> Result
+  specific Refl x = o x
+  │        │    │   └─ type: P (F Char) → Result; type-args: F Char; evidence: cast($fOTaChar @F Int, sym (O app (sym (given T (F Int) ~ F)) (refl Char)))
+  │        │    └─ type: P (F Char)
+  │        └─ type: Eql F (T (F Int)); type-args: Type → Type, F, T (F Int); evidence: given T (F Int) ~ F
+  └─ type: Eql F (T (F Int)) → P (F Char) → Result
+  hidden :: Eql (H (F Int)) Char -> Eql F (T (H (F Int))) -> P (F Char) -> Result
+  hidden first second x = case first of { Refl -> case second of { Refl -> o x } }
+  │      │     │      │   └─ type: Result │       └─ type: Result  │       └─ type: P (F Char) → Result; type-args: F Char; evidence: cast($fOTaChar @Char, sym (O app (trans (sym (given T (H (F Int)) ~ F)) (T sym (trans (given Char ~ H (F Int)) (trans (H app (sym (given T (H (F Int)) ~ F)) (refl Int)) (sym (H app (sym (given T (H (F Int)) ~ F)) (refl Int))))))) (refl Char)))
+  │      │     │      └─ type: P (F Char) │                        └─ type: Eql F (T (H (F Int))); type-args: Type → Type, F, T (H (F Int)); evidence: given T (H (F Int)) ~ F
+  │      │     │                          └─ type: Eql (H (F Int)) Char; type-args: Type, H (F Int), Char; evidence: given Char ~ H (F Int)
+  │      │     └─ type: Eql F (T (H (F Int)))
+  │      └─ type: Eql (H (F Int)) Char
+  └─ type: Eql (H (F Int)) Char → Eql F (T (H (F Int))) → P (F Char) → Result
+modules:
+- |
+  module Test where
+  import GHC.Types (Type)
+  data Eql (a :: k) (b :: k) where
+    Refl :: Eql a a
+  data P a = P
+  data Maybe a = Nothing | Just a
+  data Char = Char
+  data Int = Int
+  data Result = General | Special | Deep
+  class O a where
+    o :: P a -> Result
+  instance {-# OVERLAPPABLE #-} O a where
+    o _ = General
+  data T a b = T
+  instance {-# OVERLAPPABLE #-} O (T a b) where
+    o _ = Special
+  instance O (T a Char) where
+    o _ = Deep
+  type family F :: Type -> Type
+  type family H a
+  other :: Eql F (T (F Int)) -> P (F Int) -> Result
+  other Refl x = o x
+  specific :: Eql F (T (F Int)) -> P (F Char) -> Result
+  specific Refl x = o x
+  hidden :: Eql (H (F Int)) Char -> Eql F (T (H (F Int))) -> P (F Char) -> Result
+  hidden first second x = case first of { Refl -> case second of { Refl -> o x } }
+status: pass
+reason: The family F has no parameters, and the given F ~ T (F Int) has F in its right side, applied to an argument. The given rewrites F one time, so F Char becomes T (F Int) Char and takes its instance, as in GHC. In the function hidden, the other given removes the cycle.

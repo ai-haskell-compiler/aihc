@@ -1,0 +1,18 @@
+extensions: [GADTs, PolyKinds, DataKinds, TypeFamilies, FlexibleContexts, FlexibleInstances, UndecidableInstances, StarIsType, AllowAmbiguousTypes]
+modules:
+- |
+  module Test where
+  data P a = P
+  data Result = General | Special
+  type family F a
+  class O a where
+    o :: P a -> Result
+  instance {-# OVERLAPPABLE #-} O a where
+    o _ = General
+  instance O [Result] where
+    o _ = Special
+  f :: (F a ~ [F a], b ~ a) => P a -> P (F b) -> Result
+  f _ p = o p
+typechecks: [false]
+status: pass
+reason: The normal form of the wanted O (F b) is O [F a]. A later instance of F can make the instance for [Result] match. The type checker must stop on the cycle and must not select the general instance.

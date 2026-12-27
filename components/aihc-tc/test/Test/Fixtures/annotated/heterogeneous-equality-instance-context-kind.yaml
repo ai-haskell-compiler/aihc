@@ -42,7 +42,7 @@ annotated:
       │      └─ type: f a; type-args: f, a; evidence: super[0](given Plus f)
       └─ plus ∷ ∀ f a. (Plus f) ⇒ f a
     instance (v ~~ v', Zero v') => Plus (Codensity (v :: k -> TYPE rep))
-    └─ $fPlusCodensityv ∷ ∀ k rep v' v. (v ~ v', Zero v') ⇒ Plus (Codensity v) [superclasses: $fZeroCodensityv @k @rep @v' @v (given v ~ v', given Zero v')]
+    └─ $fPlusCodensityv ∷ ∀ k rep v' v. (v ~ v', Zero v') ⇒ Plus (Codensity v) [superclasses: cast($fZeroCodensityv @Type @'BoxedRep 'Lifted @v' @v' (refl v', given Zero v'), sym (Zero Codensity given v ~ v'))]
 
 extensions:
   - PolyKinds

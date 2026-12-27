@@ -1,0 +1,30 @@
+extensions: [AllowAmbiguousTypes, DataKinds, FlexibleContexts, FlexibleInstances, QuantifiedConstraints, RankNTypes, ScopedTypeVariables, TypeFamilies, UndecidableInstances, UndecidableSuperClasses]
+modules:
+  - |
+    {-# LANGUAGE AllowAmbiguousTypes, DataKinds, FlexibleContexts, FlexibleInstances, QuantifiedConstraints, RankNTypes, ScopedTypeVariables, TypeFamilies, UndecidableInstances, UndecidableSuperClasses #-}
+    module Test where
+    data N = Z | S N
+    type S6 n = 'S ('S ('S ('S ('S ('S n)))))
+    type S36 n = S6 (S6 (S6 (S6 (S6 (S6 n)))))
+    type S216 n = S36 (S36 (S36 (S36 (S36 (S36 n)))))
+    type family G a
+    type family Big (n :: N) x where
+      Big 'Z x = x
+      Big ('S n) x = Big n (G x)
+    data P a = P
+    class C a where
+      c :: P a -> Int
+    instance {-# OVERLAPPABLE #-} C a where
+      c _ = 1
+    instance C Int where
+      c _ = 2
+    class C (Big (S216 'Z) a) => V a b
+    f :: forall a. (forall b. V a b, G a ~ a) => P a -> Int
+    f _ = c (P :: P Int)
+    result :: Int
+    result = 0
+expression: result
+output: ""
+error: "typecheck error: Test: unsolved constraint C Int"
+status: fail
+reason: The rewrite of the superclass C (Big (S216 Z) a) of the quantified given stops at its limit. The normal form of the superclass is not known, so the solver must not select an instance for a wanted of this class.

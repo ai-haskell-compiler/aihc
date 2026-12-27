@@ -1,0 +1,56 @@
+extensions: [GADTs, PolyKinds, DataKinds, TypeFamilies, FlexibleContexts, FlexibleInstances, UndecidableInstances, StarIsType, AllowAmbiguousTypes, ConstraintKinds]
+annotated:
+- |-
+  module Test where
+  import GHC.Types (Constraint)
+  data Eql a b where
+       └─ type: Type → Type → Type
+    Refl :: Eql a a
+    └─ type: ∀ a b. (b ~ a) ⇒ Eql a b
+  data Char = Char
+       │      └─ type: Char
+       └─ type: Type
+  data Result = General | Special
+       │        │         └─ type: Result
+       │        └─ type: Result
+       └─ type: Type
+  type family Cs a :: Constraint
+              └─ type: Type → GHC.Types.Constraint
+  type instance Cs [x] = C x
+  class D a
+  └─ class methods:
+  class C a where
+  └─ class methods: c ∷ ∀ a. (C a) ⇒ a → Result
+    c :: a -> Result
+  instance D a => C a where
+  │               └─ error: the constraint D of the instance context is no smaller than the instance head (UndecidableInstances permits it)
+  └─ $fCa ∷ ∀ a. (D a) ⇒ C a
+    c _ = General
+    │ └─ type: a
+    └─ c ∷ a → Result
+  f :: Cs s => Eql s [t] -> Eql t Char -> t -> Result
+  f Refl Refl x = c x
+  │ │    │    │   └─ type: t → Result; type-args: t; evidence: cast(cast(given Cs s, Cs trans (sym (given [t] ~ s)) ([] sym (given Char ~ t))), sym (C sym (given Char ~ t)))
+  │ │    │    └─ type: t
+  │ │    └─ type: Eql t Char; type-args: t, Char; evidence: given Char ~ t
+  │ └─ type: Eql s [t]; type-args: s, [t]; evidence: given [t] ~ s
+  └─ type: ∀ s t. (Cs s) ⇒ Eql s [t] → Eql t Char → t → Result
+modules:
+- |
+  module Test where
+  import GHC.Types (Constraint)
+  data Eql a b where
+    Refl :: Eql a a
+  data Char = Char
+  data Result = General | Special
+  type family Cs a :: Constraint
+  type instance Cs [x] = C x
+  class D a
+  class C a where
+    c :: a -> Result
+  instance D a => C a where
+    c _ = General
+  f :: Cs s => Eql s [t] -> Eql t Char -> t -> Result
+  f Refl Refl x = c x
+status: pass
+reason: The given Cs s reduces to C Char after the givens s ~ [t] and t ~ Char. It solves the wanted C t. The type checker must not select the general instance, because no instance D Char exists.
