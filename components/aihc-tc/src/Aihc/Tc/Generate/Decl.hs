@@ -5446,10 +5446,10 @@ zonkGlobalTermBinder :: Entity -> TcM ()
 zonkGlobalTermBinder key = do
   binder <- lookupTermKey key
   case binder of
-    Just (TcIdBinder (Scheme inferred specified predicates body) closedness) -> do
+    Just (TcIdBinder scheme@(Scheme inferred specified predicates body) closedness) -> do
       predicates' <- mapM zonkPred predicates
       body' <- zonkType body
-      replaceTermKeyEnvPermanent key (TcIdBinder (Scheme inferred specified predicates' body') closedness)
+      replaceTermKeyEnvPermanent key (TcIdBinder (keepPredDepths scheme (Scheme inferred specified predicates' body')) closedness)
     _ -> pure ()
 
 -- | The residual constraints of a binding that a caller can still supply.

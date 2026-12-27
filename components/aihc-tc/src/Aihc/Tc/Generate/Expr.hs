@@ -2502,6 +2502,8 @@ inferSectionL sp inner op = do
   postfix <- tcPostfixOperators
   if postfix then inferPostfixSection sp inner op else inferBinarySectionL sp inner op
 
+-- The operand of a left section is one value argument of the operator
+-- (see 'ctNestedDepth').
 inferPostfixSection :: Maybe SourceSpan -> Expr -> Name -> TcM (Expr, TcType, WantedConstraints)
 inferPostfixSection sp inner op = do
   (op', opTy, opCts) <- inferOperator sp op
@@ -2512,7 +2514,7 @@ inferPostfixSection sp inner op = do
       pending = pendingAnnotation resultTy [] [] []
       wanted = mkWantedCt (EqPred opTy operatorTy) evidence (AppOrigin sp) sp
       op'' = annotateOperatorCast operatorTy evidence op'
-  pure (atSpan sp (ESectionL (Just (fromTcAnnotation pending)) inner' op''), resultTy, simpleWanteds opCts <> innerCts <> simpleWanted wanted)
+  pure (atSpan sp (ESectionL (Just (fromTcAnnotation pending)) inner' op''), resultTy, applyValueArguments 1 (simpleWanteds opCts) <> innerCts <> simpleWanted wanted)
 
 -- | A section operand of a polymorphic parameter type, such as a lens
 -- in @(.^ l)@, is checked against that polytype like an application
@@ -2532,7 +2534,7 @@ inferBinarySectionL sp inner op = do
       | isPolyType innerExpected || isPolyType argumentTy -> do
           (inner', innerCts) <- checkHigherRankArgument sp innerExpected inner
           let pending = pendingAnnotation sectionTy [] [] [argumentTy]
-          pure (atSpan sp (ESectionL (Just (fromTcAnnotation pending)) inner' op'), sectionTy, simpleWanteds opCts <> innerCts)
+          pure (atSpan sp (ESectionL (Just (fromTcAnnotation pending)) inner' op'), sectionTy, applyValueArguments 1 (simpleWanteds opCts) <> innerCts)
     _ -> do
       (inner', innerTy, innerCts) <- case zonkedOpTy of
         TcFunTy innerExpected _ -> inferSectionOperand innerExpected inner
@@ -2545,10 +2547,13 @@ inferBinarySectionL sp inner op = do
           pending = pendingAnnotation sectionTy [] [] [argumentTy]
           wanted = mkWantedCt (EqPred opTy operatorTy) evidence (AppOrigin sp) sp
           op'' = annotateOperatorCast operatorTy evidence op'
-      pure (atSpan sp (ESectionL (Just (fromTcAnnotation pending)) inner' op''), sectionTy, simpleWanteds opCts <> innerCts <> simpleWanted wanted)
+      pure (atSpan sp (ESectionL (Just (fromTcAnnotation pending)) inner' op''), sectionTy, applyValueArguments 1 (simpleWanteds opCts) <> innerCts <> simpleWanted wanted)
 
 -- | A right section. Each operand of a polymorphic parameter type is
 -- handled as in 'inferBinarySectionL'.
+--
+-- The section is a function of the left operand, thus each wanted of the
+-- operator gets the nested depth zero (see 'ctNestedDepth').
 inferSectionR :: Maybe SourceSpan -> Name -> Expr -> TcM (Expr, TcType, WantedConstraints)
 inferSectionR sp op inner = do
   (op', opTy, opCts) <- inferOperator sp op
@@ -2559,7 +2564,7 @@ inferSectionR sp op inner = do
           (inner', innerCts) <- checkHigherRankArgument sp innerExpected inner
           let sectionTy = TcFunTy argumentTy resultTy
               pending = pendingAnnotation sectionTy [] [] [argumentTy]
-          pure (atSpan sp (ESectionR (Just (fromTcAnnotation pending)) op' inner'), sectionTy, simpleWanteds opCts <> innerCts)
+          pure (atSpan sp (ESectionR (Just (fromTcAnnotation pending)) op' inner'), sectionTy, applyValueArguments maxBound (simpleWanteds opCts) <> innerCts)
     _ -> do
       (inner', innerTy, innerCts) <- case zonkedOpTy of
         TcFunTy _ (TcFunTy innerExpected _) -> inferSectionOperand innerExpected inner
@@ -2572,7 +2577,7 @@ inferSectionR sp op inner = do
           pending = pendingAnnotation sectionTy [] [] [argumentTy]
           wanted = mkWantedCt (EqPred opTy operatorTy) evidence (AppOrigin sp) sp
           op'' = annotateOperatorCast operatorTy evidence op'
-      pure (atSpan sp (ESectionR (Just (fromTcAnnotation pending)) op'' inner'), sectionTy, simpleWanteds opCts <> innerCts <> simpleWanted wanted)
+      pure (atSpan sp (ESectionR (Just (fromTcAnnotation pending)) op'' inner'), sectionTy, applyValueArguments maxBound (simpleWanteds opCts) <> innerCts <> simpleWanted wanted)
 
 -- | Infer a section operand. An operand that uses an expected type gets the
 -- parameter type of the operator, as an application argument does. In @((\(x

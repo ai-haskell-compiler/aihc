@@ -985,7 +985,13 @@ generalizedBinders quantification sigs placeholders residuals binders = do
       | otherwise = do
           key <- resolvedLocalTermKey name
           let arity = Map.findWithDefault 0 key (localResidualArities residuals)
-          pure [maybe 0 (+ arity) (lookup predicate (localResidualNested residuals)) | predicate <- preds]
+          -- Equal predicates can have different depths. The smallest
+          -- depth is the first context that an application reaches.
+          pure
+            [ if null found then 0 else arity + minimum found
+            | predicate <- preds,
+              let found = [depth | (known, depth) <- localResidualNested residuals, known == predicate]
+            ]
     classify name = do
       key <- resolvedLocalTermKey name
       case Map.lookup key sigs of
