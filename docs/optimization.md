@@ -180,7 +180,7 @@ The plans are:
 
 | Level | Passes |
 | ----- | ------ |
-| `-O0` | none |
+| `-O0` | inline `quickPolicy` [0] for one round |
 | `-O1` | list producers, eta expand, specialise, inline `shrinkPolicy` [2], inline `growPolicy` [2], specialise top, worker/wrapper, simplify [1], specialise, inline `growPolicy` [1], eta expand, late worker/wrapper, inline `growPolicy` [0] for one round, strip imported, demand, unroll, simplify [0], call patterns [0], state tokens, cse, full laziness, lift constants |
 | `-O2` | the same as `-O1`, on the whole program, with demand before the first inline `growPolicy` [2], with inline `shrinkPolicy` [2] and demand after specialise top, and with eta expand after strip imported |
 | `-Os` | list producers, eta expand, specialise, inline `shrinkPolicy` [2], demand, specialise top, inline `shrinkPolicy` [2], inline `shrinkPolicy` [1], inline `shrinkPolicy` [0], eta expand, demand loop arguments, simplify [0], state tokens, cse, full laziness, lift constants |

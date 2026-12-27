@@ -73,10 +73,11 @@ aihc-dev *ARGS:
 bench-o2 *COMPILER:
   nix develop --quiet --command scripts/bench-o2.sh "$@"
 
-# Print, for each optimization level, if the work tree is better than REFERENCE.
+# Print if the work tree is better than REFERENCE for the optimization level LEVEL.
+# LEVEL is O0, O1, O2, Os, or all. Use `all` only as the last check of the work.
 # The default REFERENCE is the merge base of HEAD and origin/main.
 # docs/optimization-levels.md gives the score and the rule.
-# Usage: just opt-score [REFERENCE] [--nix-build] [--level O0|O1|O2|Os] [--bench ID] [--markdown]
+# Usage: just opt-score LEVEL [REFERENCE] [--nix-build] [--bench ID] [--markdown]
 [positional-arguments]
 opt-score *ARGS:
   scripts/opt-score.sh "$@"

@@ -3,7 +3,11 @@
 # better than the compiler of a reference commit. docs/optimization-levels.md
 # gives the score and the rule.
 #
-# Usage: scripts/opt-score.sh [REFERENCE] [--nix-build] [OPTIONS]
+# Usage: scripts/opt-score.sh LEVEL [REFERENCE] [--nix-build] [OPTIONS]
+#
+# LEVEL is O0, O1, O2, or Os: the level whose plan you change. LEVEL can
+# also be `all`. Use `all` one time at the end of the work, to see that no
+# other level became worse.
 #
 # REFERENCE is a commit, a branch, or a tag. The default is the merge base
 # of HEAD and origin/main. That commit stays the same while you work on a
@@ -14,10 +18,22 @@
 # the compiler from the tracked files, which takes longer.
 #
 # OPTIONS go to `aihc-bench score` of the benchmarks submodule, for example
-# --level O0, --bench ID, --markdown, or --json.
+# --bench ID, --markdown, or --json.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+
+options=()
+case "${1:-}" in
+O0 | O1 | O2 | Os) options+=(--level "$1") ;;
+all) options+=(--level O0 --level O1 --level O2 --level Os) ;;
+*)
+  echo "Usage: scripts/opt-score.sh LEVEL [REFERENCE] [--nix-build] [OPTIONS]" >&2
+  echo "LEVEL is O0, O1, O2, Os, or all." >&2
+  exit 2
+  ;;
+esac
+shift
 
 reference=
 if [ $# -gt 0 ] && [[ $1 != -* ]]; then
@@ -25,7 +41,6 @@ if [ $# -gt 0 ] && [[ $1 != -* ]]; then
   shift
 fi
 nix_build=false
-options=()
 for argument in "$@"; do
   if [ "$argument" = --nix-build ]; then
     nix_build=true
@@ -49,4 +64,4 @@ if [ "$nix_build" = false ]; then
   options+=(--compiler "$root/.aihc-target/bin/aihc")
 fi
 
-exec "$root/benchmarks/bench" score "$reference" --worktree "$root" --aihc-repo "$root" ${options[@]+"${options[@]}"}
+exec "$root/benchmarks/bench" score "$reference" --worktree "$root" --aihc-repo "$root" "${options[@]}"

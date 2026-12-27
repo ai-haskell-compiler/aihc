@@ -69,19 +69,23 @@ product of the changes of each step.
 
 ## The command
 
-`just opt-score` compares the work tree with the commit where the branch left
-`origin/main`.
+`just opt-score LEVEL` measures one level. It compares the work tree with the
+commit where the branch left `origin/main`.
 
 ```sh
-just opt-score
-just opt-score --level O1 --bench fgl-queries-v1
-just opt-score --markdown
-just opt-score HEAD~1
+just opt-score O1
+just opt-score O1 --bench fgl-queries-v1
+just opt-score O1 HEAD~1
+just opt-score all --markdown
 ```
 
-The first argument can be a different reference commit. All other arguments
-go to `aihc-bench score` of the `benchmarks` submodule. Use `--help` after
-`score` to see them.
+`LEVEL` is `O0`, `O1`, `O2`, `Os`, or `all`. A change to the optimizer has
+one level as its target. Measure only that level during the work. Use `all`
+one time at the end. It shows if a different level became worse.
+
+The argument after `LEVEL` can be a different reference commit. All other
+arguments go to `aihc-bench score` of the `benchmarks` submodule. Use
+`--help` after `score` to see them.
 
 The command does these steps:
 
@@ -89,10 +93,10 @@ The command does these steps:
    development shell. This build is incremental.
 2. It gets the numbers of the reference commit (side A). If a stored
    baseline has them, it does not build or measure side A.
-3. It compiles each benchmark at each level. For a level where `c` is not
+3. It compiles each benchmark at the level. For a level where `c` is not
    zero, it does this two times.
 4. It runs each program two times.
-5. It prints the change of the score of each level, a 95% interval, and a
+5. It prints the change of the score of the level, a 95% interval, and a
    verdict.
 
 On a machine without instruction counters, the command cannot use a stored
@@ -116,13 +120,15 @@ geometric mean can hide one benchmark that becomes much worse.
 Most of the time of a measurement is compile time. Do these steps to keep an
 iteration short:
 
-- While you look for a good change, give `--level` for the plan that you
-  change. Give `--bench` for two or three benchmarks that show the effect.
+- Measure only the level that is the target of the change.
+- While you look for a good change, give `--bench` for two or three
+  benchmarks that show the effect.
 - Do not change the reference commit during the work. The default reference
   stays the same until you merge `origin/main` into the branch.
 - Let the first run store the baseline. Each later run measures side B only.
-- Before you open the PR, run the command one time for all levels and all
-  benchmarks. Only this result decides.
+- Before you open the PR, run the target level one time with all benchmarks.
+  Only this result decides.
+- Then run `just opt-score all` one time.
 
 The stored baseline is for one machine, one commit, and one version of each
 benchmark. `--fresh-baseline` measures side A again.
@@ -133,13 +139,20 @@ incremental build is the cause of a difference.
 
 ## The rule
 
-Apply the rule to each level separately.
+The verdict of the target level decides the change:
 
-| Verdict of the level | Action |
-| -------------------- | ------ |
+| Verdict of the target level | Action |
+| --------------------------- | ------ |
 | `better` | Make the change in the plan of this level. |
-| `worse` | Do not make the change in the plan of this level. |
-| `no difference` | Do not change the plan of this level. |
+| `worse` | Do not make the change. |
+| `no difference` | Do not make the change. |
+
+The last check with `all` protects the other levels:
+
+| Verdict of a different level | Action |
+| ---------------------------- | ------ |
+| `better` or `no difference` | No action. |
+| `worse` | Keep the change out of the plan of that level. Then run the check again. |
 
 Obey these instructions:
 
@@ -148,11 +161,9 @@ Obey these instructions:
 - To examine a pass that a level has, remove it from the plan in the work
   tree. Then run the command. Remove the pass only if the verdict is
   `better`.
-- If the verdicts of two levels are different, change only the plans of the
-  levels with `better`.
 - If a change is in the code of a pass, make it a parameter of the pass. Then
   each plan can select it. No pass reads the level.
-- Put the Markdown output of the command in the PR description.
+- Put the Markdown output of the last check in the PR description.
 - Do not use this rule for a change that keeps the compiler output the same.
   For that change, refer to
   [optimization-practices.md](optimization-practices.md).
@@ -167,7 +178,7 @@ gives the reason for the pass. Give the change of the score in that comment.
 - If the report says that the cost is CPU time, a small change gets no
   verdict. The cloud containers have no counters.
 - Do not run other work on the machine during the measurement.
-- Use all benchmarks and all levels for the result in a PR.
+- Use all benchmarks for the result in a PR.
 - Do not change the exponents, the minimum change, or the benchmark set to
   get a verdict.
 
