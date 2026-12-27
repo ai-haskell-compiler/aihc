@@ -7,6 +7,8 @@
 - Add `withQuoteExpansion`. It gives the expression that replaces an expression quote.
   The resolver then resolves the new expression at the place of the quote.
   Thus, a module with quotes is resolved one time.
+- Do not give an exported operator the fixity of a different imported operator with the same name.
+- Do not give an exported constructor the record fields of a different imported constructor with the same name.
 
 ## 0.6.0
 

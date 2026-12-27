@@ -78,6 +78,7 @@ tests =
       runtimeProgramTest "a large environment leaves no stale words in the global table" [] largeEnvironmentSource,
       runtimeProgramTest "a store of a local value into a global object counts an escape" [] escapeCountSource,
       runtimeProgramTest "a frozen byte array escapes by a copy and without a collection" [] frozenByteArrayEscapeSource,
+      runtimeProgramTest "a thunk that another evaluation finished before the collection gets no second update" [] finishedThunkSource,
       runtimeProgramTest "a new weak object moves only the graph of its fields into gen2" [] weakPromotionSource,
       runtimeProgramTest "a local collection finds the dead key of a local weak object" [] localWeakSource,
       runtimeProgramTest "a second promotion of a young original takes its first copy" [] repeatedPromotionSource,
@@ -817,6 +818,39 @@ frozenByteArrayEscapeSource =
       "    if (aihc_byte_array_payload(copy)[index] != 7) return 6;",
       "  }",
       "  if (aihc_write_barrier_store(capability, global, (AihcSlot)(uintptr_t)mutable) != AIHC_ESCAPE_COLLECT) return 7;",
+      "  return 0;",
+      "}"
+    ]
+
+-- | An update can need a collection, and another evaluation can finish the
+-- thunk before that collection. The collection then replaces the thunk by its
+-- value, and the update must not run again. The defect was a second update
+-- that wrote into the value and stopped the program with a segmentation
+-- fault.
+finishedThunkSource :: String
+finishedThunkSource =
+  unlines
+    [ "#include \"aihc_runtime_internal.h\"",
+      "static const uint8_t is_pointer[] = {1};",
+      "static const AihcInfo thunk_info = {.identity = 1, .field_is_pointer = is_pointer, .field_count = 1, .frame_kind = AIHC_FRAME_NONE, .object_kind = AIHC_OBJECT_THUNK, .needs_eval = AIHC_NEEDS_EVAL_ENTER, .constructor_index = AIHC_INFO_NOT_VALUE_INDEX};",
+      "static AihcSlot place_thunk(AihcCapability *capability, AihcSlot field) {",
+      "  AihcValue *thunk = (AihcValue *)capability->heap_next;",
+      "  capability->heap_next += 16;",
+      "  thunk->header = (AihcSlot)(uintptr_t)&thunk_info;",
+      "  thunk->fields[0] = field;",
+      "  return (AihcSlot)(uintptr_t)thunk;",
+      "}",
+      "int main(void) {",
+      "  AihcCapability *capability = aihc_machine_new(0);",
+      "  aihc_ensure_heap(capability, 32, 0, NULL, NULL);",
+      "  AihcSlot value = (AihcSlot)(uintptr_t)aihc_mutvar_new(capability, 0);",
+      "  AihcSlot roots[3] = {0, place_thunk(capability, value), value};",
+      "  if (aihc_update_blackhole(capability, aihc_untag(roots[1]), aihc_untag(roots[2])) == NULL) return 1;",
+      "  if (aihc_update_collect(capability, roots) != 0) return 2;",
+      "  if (roots[1] != roots[2]) return 3;",
+      "  aihc_ensure_heap(capability, 2, 3, roots, NULL);",
+      "  roots[1] = place_thunk(capability, roots[2]);",
+      "  if (aihc_update_collect(capability, roots) == 0) return 4;",
       "  return 0;",
       "}"
     ]
