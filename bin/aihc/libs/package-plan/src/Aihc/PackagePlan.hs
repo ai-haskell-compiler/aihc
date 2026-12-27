@@ -94,10 +94,10 @@ import Aihc.PackagePlan.EmbeddedCoreLibs (embeddedCoreLibs)
 import Aihc.PackagePlan.Lock
 import Aihc.PackagePlan.Patch
 import Aihc.PackagePlan.Solver
-import Control.Concurrent (forkIO)
+import Control.Concurrent (ThreadId, forkIO, killThread, myThreadId)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.QSem (QSem, newQSem, signalQSem, waitQSem)
-import Control.Exception (IOException, SomeException, bracket_, displayException, onException, throwIO, try)
+import Control.Exception (IOException, SomeException, bracket_, displayException, finally, onException, throwIO, try)
 import Control.Monad (filterM, forM, forM_, unless, void, when)
 import Crypto.Hash.SHA256 qualified as SHA256
 import Data.ByteString qualified as BS
@@ -469,6 +469,7 @@ planWith toolPath finish request = do
   descriptions <- newIORef Map.empty
   prefetchSlots <- newQSem prefetchLimit
   prefetched <- newIORef Set.empty
+  prefetchThreads <- newIORef (Just Set.empty)
   let localRoots = Map.fromList [(name, path) | (name, Left (path, _, _)) <- roots]
       -- The package itself and its siblings resolve before the workspace,
       -- and the workspace before Hackage.
@@ -493,18 +494,28 @@ planWith toolPath finish request = do
             configSubLibraries = mempty,
             configMaxConflicts = 10000
           }
-      inputs = solverInputs request descriptions (Prefetcher prefetchSlots prefetched) localRoots localDirectories
+      prefetcher = Prefetcher prefetchSlots prefetched prefetchThreads
+      inputs = solverInputs request descriptions prefetcher localRoots localDirectories
   forM_ (Map.toList localRoots) $ \(name, path) ->
     when (Map.member name packageAliases) $
       ioError (userError ("The package " <> unPackageName name <> " at " <> path <> " has the name of a boot library"))
-  (solution, solved) <- solveWithLock request inputs config localDirectories
-  checkKnownBad request (map fst roots <> map fst (requestGoals request)) solution
-  (toolPlans, componentToolPlans) <-
-    if requestCheckBuildTools request
-      then do
-        checkBuildTools request inputs config solution
-        solveBuildTools toolPath request inputs (configRoots config) solution
-      else pure (Map.empty, Map.empty)
+  -- The background questions help only the solver. They stop when the
+  -- solver stops, with a plan or with a failure. Otherwise, a background
+  -- thread shows a message at the same time as the build or as the report
+  -- of the failure, and the characters of the two mix on stderr.
+  (solution, solved, toolPlans, componentToolPlans) <-
+    ( do
+        (solution, solved) <- solveWithLock request inputs config localDirectories
+        checkKnownBad request (map fst roots <> map fst (requestGoals request)) solution
+        (toolPlans, componentToolPlans) <-
+          if requestCheckBuildTools request
+            then do
+              checkBuildTools request inputs config solution
+              solveBuildTools toolPath request inputs (configRoots config) solution
+            else pure (Map.empty, Map.empty)
+        pure (solution, solved, toolPlans, componentToolPlans)
+    )
+      `finally` stopPrefetcher prefetcher
   result <- finish request inputs (installDependencies config (Set.fromList (map fst roots))) toolPlans componentToolPlans solution (map fst roots)
   when (any usesHackage (Map.elems solution) && requestLockMode request /= LockLocked) $
     writeLock request solved solution
@@ -845,8 +856,19 @@ prefetchLimit :: Int
 prefetchLimit = 16
 
 -- | The state of the background questions of one plan: the slots of
--- 'prefetchLimit', and the packages that have had a hint.
-data Prefetcher = Prefetcher !QSem !(IORef (Set.Set PackageName))
+-- 'prefetchLimit', the packages that have had a hint, and the threads that
+-- ask now. The threads are 'Nothing' after 'stopPrefetcher'.
+data Prefetcher = Prefetcher !QSem !(IORef (Set.Set PackageName)) !(IORef (Maybe (Set.Set ThreadId)))
+
+-- | Stop the background questions of a plan. When this returns, no
+-- background thread asks Hackage or shows a message, and no new background
+-- thread starts. A question that a stopped thread asked has no answer in
+-- the source, thus a later question asks again.
+stopPrefetcher :: Prefetcher -> IO ()
+stopPrefetcher (Prefetcher _ _ threads) = do
+  running <- atomicModifyIORef' threads (\known -> (Nothing, maybe [] Set.toList known))
+  -- 'killThread' returns when the thread has the exception.
+  mapM_ killThread running
 
 -- | The candidates and cabal files the solver reads: core standins, the
 -- roots, the project packages, the siblings of the roots and the
@@ -859,7 +881,7 @@ data Prefetcher = Prefetcher !QSem !(IORef (Set.Set PackageName))
 -- the solver asks again when it needs the answer, and then it sees the
 -- failure.
 solverInputs :: PlanRequest -> IORef (Map FilePath (FilePath, Package)) -> Prefetcher -> Map PackageName FilePath -> [FilePath] -> SolverInputs IO
-solverInputs request descriptions (Prefetcher prefetchSlots prefetched) localRoots localDirectories =
+solverInputs request descriptions (Prefetcher prefetchSlots prefetched prefetchThreads) localRoots localDirectories =
   SolverInputs
     { inputsCandidates = candidates,
       inputsPinnedCandidates = pinnedCandidates,
@@ -889,12 +911,19 @@ solverInputs request descriptions (Prefetcher prefetchSlots prefetched) localRoo
                 inBackground (void (hackageCabalFile source (unPackageName (candidateName candidate)) (candidateVersion candidate) (candidateRevision candidate)))
               _ -> pure ()
 
+    -- The thread records itself before it asks, and it does not start
+    -- after 'stopPrefetcher'. Thus 'stopPrefetcher' finds each thread that
+    -- can ask.
     inBackground action =
-      void . forkIO . bracket_ (waitQSem prefetchSlots) (signalQSem prefetchSlots) $ do
-        answer <- try action
-        case answer of
-          Left (_ :: SomeException) -> pure ()
-          Right () -> pure ()
+      void . forkIO $ do
+        self <- myThreadId
+        started <- atomicModifyIORef' prefetchThreads (\known -> (Set.insert self <$> known, isJust known))
+        when started $ do
+          answer <- try (bracket_ (waitQSem prefetchSlots) (signalQSem prefetchSlots) action)
+          case answer of
+            Left (_ :: SomeException) -> pure ()
+            Right () -> pure ()
+          atomicModifyIORef' prefetchThreads (\known -> (Set.delete self <$> known, ()))
 
     -- A package that is not on Hackage for this plan. The check of the
     -- local directories reads the disk, so it is in the background thread.
