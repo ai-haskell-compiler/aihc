@@ -10,17 +10,30 @@ run programs with `run`.
 
 namespace Grin
 
-open Aihc.Grin.Syntax
+open Fc Fc.Containers Fc.Aihc.Grin.Syntax
+
+/-- The operator `==` for the shapes of a closure. It is the generated
+translation. -/
+def sameShapes (x y : GHC.Types.«[]» (GHC.Types.«[]» GrinRep)) : Bool :=
+  match GHC.Internal.Classes.«$fEqList$c==» _ «$dEq$2» x y with
+  | some .True => true
+  | _ => false
+
+def sameTag : Tag → Tag → Bool
+  | .con x missing, .con y missing' => x = y ∧ missing = missing'
+  | .closure f shapes, .closure g shapes' => f = g && sameShapes shapes shapes'
+  | .thunk f, .thunk g => f = g
+  | _, _ => false
 
 /-- The fields that a fetch with a tag reads from a cell. -/
-def fetched (tag : GrinNodeTag) (c : Cell) : Option (List Val) :=
+def fetched (tag : Tag) (c : Cell) : Option (List Val) :=
   match c with
-  | .susp f ws => if tag == .GrinThunk f then some ws else none
-  | .node actual ws => if tag == actual && !(tag matches .GrinThunk _) then some ws else none
+  | .susp f ws => if sameTag tag (.thunk f) then some ws else none
+  | .node actual ws => if sameTag tag actual && !(tag matches .thunk _) then some ws else none
   | _ => none
 
 /-- Enter a function with its arguments. -/
-def enter (P : Program) (f : FunctionName) (ws : List Val) (K : Stack) (H : Heap) : Option State := do
+def enter (P : Program) (f : Name) (ws : List Val) (K : Stack) (H : Heap) : Option State := do
   let (parameters, body) ← P.functions f
   guard (parameters.length = ws.length)
   pure ⟨.run (Rho.empty.bind parameters ws) body, K, H⟩
@@ -31,30 +44,30 @@ def step? (P : Program) (s : State) : Option State :=
   let H := s.heap
   match s.control with
   | .run ρ (.GrinConstant vs) => do
-    let ws ← values P ρ vs
+    let ws ← values P ρ (items vs)
     pure ⟨.ret ws, K, H⟩
-  | .run ρ (.GrinBind xs e body) => pure ⟨.run ρ e, .bind xs body ρ :: K, H⟩
+  | .run ρ (.GrinBind xs e body) => pure ⟨.run ρ e, .bind (items xs) body ρ :: K, H⟩
   | .run ρ (.GrinStore n) => do
-    let ws ← values P ρ n.grinNodeFields
-    pure ⟨.ret [.loc H.length], K, H ++ [storedCell n.grinNodeTag ws]⟩
+    let ws ← values P ρ (items (grinNodeFields n))
+    pure ⟨.ret [.loc H.length], K, H ++ [storedCell (tagOf (grinNodeTag n)) ws]⟩
   | .run ρ (.GrinFetch tag v) =>
     match value P ρ v with
     | some (.loc a) => do
-      let ws ← H[a]?.bind (fetched tag)
+      let ws ← H[a]?.bind (fetched (tagOf tag))
       pure ⟨.ret ws, K, H⟩
     | _ => none
   | .run ρ (.GrinCall _ f vs) => do
-    let ws ← values P ρ vs
-    enter P f ws K H
+    let ws ← values P ρ (items vs)
+    enter P (nameOf f) ws K H
   | .run ρ (.GrinPrimitiveCall _ name vs) => do
-    let ws ← values P ρ vs
-    let (rs, H') ← P.prim name ws H
+    let ws ← values P ρ (items vs)
+    let (rs, H') ← P.prim (nameOf name) ws H
     pure ⟨.ret rs, K, H'⟩
   | .run ρ (.GrinCase v binder alternatives) => do
     let w ← value P ρ v
     let i ← inspect H w
-    let (alternative, fields) ← select w i alternatives
-    pure ⟨.run ((ρ.set binder w).bind alternative.grinAltBinders fields) alternative.grinAltRhs, K, H⟩
+    let (alternative, fields) ← select w i (items alternatives)
+    pure ⟨.run ((ρ.set binder w).bind (items (grinAltBinders alternative)) fields) (grinAltRhs alternative), K, H⟩
   | .run ρ (.GrinEval mode _ v) =>
     match value P ρ v with
     | some (.lit l) => pure ⟨.ret [.lit l], K, H⟩

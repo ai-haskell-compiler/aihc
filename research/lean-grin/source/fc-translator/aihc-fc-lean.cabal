@@ -7,10 +7,7 @@ synopsis: A research tool that translates a whole System FC program to Lean 4
 
 executable aihc-fc-lean
   main-is: Main.hs
-  hs-source-dirs:
-    exe
-    ../translator/doc
-
+  hs-source-dirs: exe
   other-modules:
     Lean.Doc
     Whole.Emit

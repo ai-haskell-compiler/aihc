@@ -280,22 +280,22 @@ defaultTypeSchemeKinds = defaultSchemeKinds defaultTypeKinds
 -- kinds of the signature stay open. In @Proxy _@, the kind argument of
 -- @Proxy@ is the kind of the wildcard, and the binding gives it.
 defaultPartialSchemeKinds :: TypeScheme -> TcM TypeScheme
-defaultPartialSchemeKinds (Scheme inferred specified predicates body) = do
+defaultPartialSchemeKinds scheme@(Scheme inferred specified predicates body) = do
   inferred' <- mapM defaultTyVarKinds inferred
   specified' <- mapM defaultTyVarKinds specified
-  Scheme inferred' specified' <$> mapM zonkPred predicates <*> zonkType body
+  keepPredDepths scheme <$> (Scheme inferred' specified' <$> mapM zonkPred predicates <*> zonkType body)
 
 defaultTyConKindScheme :: TypeScheme -> TcM TypeScheme
 defaultTyConKindScheme = defaultSchemeKinds (defaultKindMetas >=> zonkKind)
 
 -- Complete each field before the next field can retain its deferred result.
 defaultSchemeKinds :: (TcType -> TcM TcType) -> TypeScheme -> TcM TypeScheme
-defaultSchemeKinds onBody (Scheme inferred specified predicates body) = do
+defaultSchemeKinds onBody scheme@(Scheme inferred specified predicates body) = do
   inferred' <- settledList defaultTyVarKinds inferred
   specified' <- settledList defaultTyVarKinds specified
   predicates' <- settledList defaultPredKinds predicates
   body' <- onBody body
-  pure $! Scheme inferred' specified' predicates' body'
+  pure $! keepPredDepths scheme (Scheme inferred' specified' predicates' body')
   where
     settledList _ [] = pure []
     settledList settle (value : rest) = do

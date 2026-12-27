@@ -309,6 +309,7 @@ library
     Aihc.Cli.Terminal
     Aihc.Cli.Test
     Aihc.Cli.TypeArtifact
+    Aihc.Cli.Upgrade
     Aihc.Cli.Warning
     Aihc.Cli.WorkerSlots
     Aihc.Fc
