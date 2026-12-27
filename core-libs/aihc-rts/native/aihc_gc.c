@@ -7951,8 +7951,7 @@ static void aihc_publish_all(AihcCapability *capability, uint64_t root_count,
        stack = stack->next) {
     /* The roots of the capability give the frames of its stack in
        operation, and the top of that stack is stale. */
-    if (stack->top != NULL &&
-        aihc_running_capability(machine, stack) == NULL &&
+    if (stack->top != NULL && aihc_running_capability(machine, stack) == NULL &&
         aihc_stack_chunk_of(stack->top)->capability == capability) {
       aihc_publish_frames(&publish, stack->top);
     }
