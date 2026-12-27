@@ -5602,7 +5602,9 @@ registerTypeDeclHeader _ kindSchemes (DeclClass classDecl) = do
   -- parameter to 'Type' before a method such as @m ()@ could say otherwise.
   let classHead = classDeclHead classDecl
       classBinder = binderHeadName classHead
-      classParamNames = map tyVarBinderName (binderHeadParams classHead)
+      -- An invisible binder of the head is not a parameter (see
+      -- 'invisibleHeadBinders').
+      classParamNames = map tyVarBinderName (visibleHeadParams (binderHeadParams classHead))
   sharedKinds <- classParamKinds classHead
   -- The kind variables of the class head, as @k@ in @class C (r :: k ->
   -- Type)@. An associated family shares them with the class.
@@ -5628,7 +5630,7 @@ registerTypeDeclHeader _ kindSchemes (DeclClass classDecl) = do
   -- kinds of its associated families together with it.
   let inferredClassKind =
         isNothing (resolvedTypeKey classBinder >>= (`Map.lookup` kindSchemes))
-          && any (isNothing . tyVarBinderKind) (binderHeadParams classHead)
+          && any (isNothing . tyVarBinderKind) (visibleHeadParams (binderHeadParams classHead))
   mapM_
     ( \familyDecl ->
         registerTypeFamilyDeclHeaderWith
@@ -5649,7 +5651,7 @@ registerTypeDeclHeader _ _ _ = pure ()
 classParamKinds :: BinderHead UnqualifiedName -> TcM (Map Text TcType)
 classParamKinds classHead = do
   let classBinder = binderHeadName classHead
-      classParamNames = map tyVarBinderName (binderHeadParams classHead)
+      classParamNames = map tyVarBinderName (visibleHeadParams (binderHeadParams classHead))
   classTyCon <- mkDeclaredTyCon classBinder (unqualifiedNameText classBinder) (length classParamNames)
   predeclared <- lookupTyConByIdentity classTyCon
   let kinds = maybe [] (takeVisibleArgumentKinds (length classParamNames) . typeSchemeBody . tciKindScheme) predeclared
@@ -5726,7 +5728,7 @@ completeClassHeaderSchemes signed declarations = do
         DeclClass classDecl
           | Just key <- resolvedTypeKey (binderHeadName (classDeclHead classDecl)),
             Set.notMember key signed,
-            let params = binderHeadParams (classDeclHead classDecl)
+            let params = visibleHeadParams (binderHeadParams (classDeclHead classDecl))
                 names = map tyVarBinderName params,
             not (null params),
             Just annotations <- mapM tyVarBinderKind params,
@@ -5760,7 +5762,7 @@ predeclareTypeConstructor knownScheme declaration =
        in predeclare binder (unqualifiedNameText binder) (length (binderHeadParams (dataFamilyDeclHead familyDeclaration))) DataFamilyTyCon
     DeclClass classDeclaration -> do
       let binder = binderHeadName (classDeclHead classDeclaration)
-      predeclare binder (unqualifiedNameText binder) (length (binderHeadParams (classDeclHead classDeclaration))) ClassTyCon
+      predeclare binder (unqualifiedNameText binder) (length (visibleHeadParams (binderHeadParams (classDeclHead classDeclaration)))) ClassTyCon
       mapM_ (predeclareTypeConstructor knownScheme . DeclTypeFamilyDecl) (classDeclTypeFamilies classDeclaration)
     DeclTypeFamilyDecl familyDeclaration ->
       case typeFamilyHeadName (typeFamilyDeclHead familyDeclaration) of
@@ -5943,7 +5945,10 @@ registerClassDecl :: (Text, Text) -> ClassDecl -> TcM [TcBindingResult]
 registerClassDecl origin classDecl = do
   let classBinder = binderHeadName (classDeclHead classDecl)
       className = unqualifiedNameText classBinder
-      params = binderHeadParams (classDeclHead classDecl)
+      headBinders = binderHeadParams (classDeclHead classDecl)
+      -- An invisible binder of the head, as the @j@ of @class C \@j a@, is
+      -- not a parameter (see 'invisibleHeadBinders').
+      params = visibleHeadParams headBinders
   classTyCon <- mkDeclaredTyCon classBinder className (length params)
   -- A kind variable that only a binder annotation mentions, as @r@ in
   -- @class IsCode q (a :: TYPE r) c@, is a kind parameter of the class,
@@ -5958,7 +5963,9 @@ registerClassDecl origin classDecl = do
   -- signature (see 'convertStandaloneKindSignatures').
   provisional <- lookupTyConByIdentity classTyCon
   let signatureBinders = signatureKindBinders provisional
-  implicitParams <- map (signatureKindParam signatureBinders) <$> implicitBinderKindParams params
+  -- The name of an invisible binder of the head is not an implicit kind
+  -- parameter. It is a name of a variable of the signature.
+  implicitParams <- map (signatureKindParam signatureBinders) <$> implicitBinderKindParams headBinders
   -- The kind variables of a standalone kind signature are parameters of
   -- the class in the order of the signature, also when no binder names
   -- them. In @type C :: forall kw kt. (kw -> Constraint) -> (kt -> kw) ->
@@ -5978,7 +5985,15 @@ registerClassDecl origin classDecl = do
       kindParams =
         signatureParams
           <> [param | param <- implicitParams, tvUnique (paramTyVar param) `notElem` map (tvUnique . paramTyVar) signatureParams]
-  paramInfos <- makeParamEnvWith (paramKindEnv kindParams) params
+  -- Each invisible binder of the head is a second name of a specified
+  -- variable of the signature. The class uses this name.
+  let invisibleEnv =
+        Map.fromList
+          [ (name, (variable, tvKind variable))
+          | Just scheme <- [tciKindScheme <$> provisional],
+            (name, variable) <- invisibleHeadBinders scheme headBinders
+          ]
+  paramInfos <- makeParamEnvWith (invisibleEnv <> paramKindEnv kindParams) params
   -- The signature gives the kind of each parameter.
   case tciKindScheme <$> provisional of
     Just scheme@(ForAll (_ : _) _ body)
@@ -5989,7 +6004,7 @@ registerClassDecl origin classDecl = do
   -- class, as in GHC. In @type C :: (k -> Type) -> Constraint@ and @class C
   -- t where m :: t k@, the @k@ of the method is a new variable. Only a kind
   -- variable that the class head writes is in scope.
-  let kindEnv = paramKindEnv implicitParams
+  let kindEnv = invisibleEnv <> paramKindEnv implicitParams
       paramTyVars = map paramTyVar paramInfos
       allClassTyVars = map paramTyVar kindParams <> paramTyVars
       paramKinds = map paramKind paramInfos
@@ -7494,11 +7509,17 @@ typeFamilyEquationParams extraBinders equation = do
 --   - @True :: Bool@
 --   - @False :: Bool@
 typeDeclParamInfos :: Maybe TypeScheme -> [TyVarBinder] -> TcM ([ParamInfo], [ParamInfo])
-typeDeclParamInfos maybeKindScheme params =
+typeDeclParamInfos maybeKindScheme headBinders =
   case maybeKindScheme of
-    Nothing -> ([],) <$> makeParamEnv params
+    Nothing -> ([],) <$> makeParamEnv headBinders
     Just scheme@(ForAll kindTyVars _ _) -> do
-      let kindParams = map kindParam kindTyVars
+      -- An invisible binder of the head, as the @j@ of @data P \@j a@, is
+      -- not a parameter. It is a second name of a specified variable of
+      -- the kind signature (see 'invisibleHeadBinders'), and the
+      -- declaration uses this name.
+      let params = visibleHeadParams headBinders
+          headNames = Map.fromList [(tvUnique variable, name) | (name, variable) <- invisibleHeadBinders scheme headBinders]
+          kindParams = [(kindParam tyVar) {paramName = Map.findWithDefault (tvName tyVar) (tvUnique tyVar) headNames} | tyVar <- kindTyVars]
           kindEnv = Map.fromList [(paramName param, (paramTyVar param, paramKind param)) | param <- kindParams]
       writtenParams <- makeParamEnvWith kindEnv params
       -- A visible dependent binder of the kind, as the @s@ of @data P (s ::
@@ -7634,12 +7655,12 @@ dataHeadParamInfos maybeKindScheme binders maybeResultKind =
 -- visible argument gives the kind @a@.
 dataDeclArity :: DataDecl -> Int
 dataDeclArity declaration =
-  length (binderHeadParams (dataDeclHead declaration)) + resultKindArity (dataDeclKind declaration)
+  length (visibleHeadParams (binderHeadParams (dataDeclHead declaration))) + resultKindArity (dataDeclKind declaration)
 
 -- | The visible arity of a newtype. See 'dataDeclArity'.
 newtypeDeclArity :: NewtypeDecl -> Int
 newtypeDeclArity declaration =
-  length (binderHeadParams (newtypeDeclHead declaration)) + resultKindArity (newtypeDeclKind declaration)
+  length (visibleHeadParams (binderHeadParams (newtypeDeclHead declaration))) + resultKindArity (newtypeDeclKind declaration)
 
 -- | The number of visible arguments of a declared result kind.
 resultKindArity :: Maybe Type -> Int
