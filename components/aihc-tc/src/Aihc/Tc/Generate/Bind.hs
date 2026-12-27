@@ -295,7 +295,7 @@ annotateRecursiveOccurrences binders decls = do
 annotateRecursiveTermOccurrences :: (Walkable syntax) => Map Entity TypeScheme -> [syntax] -> TcM [syntax]
 annotateRecursiveTermOccurrences recursiveSchemes decls
   | Map.null recursiveSchemes = pure decls
-  | otherwise = mapM (walk idWalk {walkExpr = \children expr -> children expr >>= annotateExpr recursiveSchemes}) decls
+  | otherwise = mapM (walk idWalk {walkPlainNames = False, walkExpr = \children expr -> children expr >>= annotateExpr recursiveSchemes}) decls
   where
     -- An infix application and an operator section name the binder in an
     -- operator field and not in an 'EVar' node. The annotation of such an
@@ -352,9 +352,9 @@ declTermReferences decl = do
   pure (Set.fromList (named <> updated))
   where
     collectNames :: Walk (Collect Name)
-    collectNames = idWalk {walkName = \children name -> collected [name] *> children name}
+    collectNames = idWalk {walkPlainNames = False, walkName = \children name -> collected [name] *> children name}
     collectUpdatedLabels :: Walk (Collect Text)
-    collectUpdatedLabels = idWalk {walkExpr = \children expr -> collected (updatedLabels expr) *> children expr}
+    collectUpdatedLabels = idWalk {walkPlainNames = False, walkExpr = \children expr -> collected (updatedLabels expr) *> children expr}
     updatedLabels expr =
       case expr of
         ERecordUpd _ fields -> map (nameText . recordFieldName) fields
@@ -1869,10 +1869,11 @@ mentionsScopedTypeVariable decls = do
     bound = names boundNames
     names walker = Set.fromList (concatMap (runCollect (walk walker)) bindings)
     usedNames, boundNames :: Walk (Collect Text)
-    usedNames = idWalk {walkType = \children ty -> collected [unqualifiedNameText name | TVar name <- [ty]] *> children ty}
+    usedNames = idWalk {walkPlainNames = False, walkType = \children ty -> collected [unqualifiedNameText name | TVar name <- [ty]] *> children ty}
     boundNames =
       idWalk
-        { walkType = \children ty -> collected [tyVarBinderName binder | TForall telescope _ <- [ty], binder <- forallTelescopeBinders telescope] *> children ty,
+        { walkPlainNames = False,
+          walkType = \children ty -> collected [tyVarBinderName binder | TForall telescope _ <- [ty], binder <- forallTelescopeBinders telescope] *> children ty,
           walkPattern = \children pat -> collected [tyVarBinderName binder | PTypeBinder binder <- [pat]] *> children pat
         }
 
