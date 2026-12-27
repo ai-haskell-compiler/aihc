@@ -94,6 +94,8 @@ primitiveAliases program = Map.fromList (concatMap aliases (Map.elems grouped))
       ExCase scrutinee _ (NE.toList -> alternatives) -> expressionCalls scrutinee <> foldMap (expressionCalls . altRhs) alternatives
       ExAbsurd scrutinee _ -> expressionCalls scrutinee
       ExCast body _ -> expressionCalls body
+      ExPack _ _ payload -> expressionCalls payload
+      ExUnpack _ _ package body -> expressionCalls package <> expressionCalls body
       ExForeignCall call _ arguments -> (if foreignCallConvention call == Prim then Set.singleton call else mempty) <> foldMap expressionCalls arguments
       _ -> mempty
 
@@ -144,6 +146,7 @@ typeLocals ty = case ty of
   TyApp function argument -> typeLocals function <> typeLocals argument
   TyFun r1 r2 argument result -> foldMap typeLocals [r1, r2, argument, result]
   TyForAll binder body -> binderLocals binder <> typeLocals body
+  TyExists binder body -> binderLocals binder <> typeLocals body
   TyEq left right -> typeLocals left <> typeLocals right
   _ -> mempty
 
@@ -160,6 +163,8 @@ expressionLocals expression = case expression of
   ExCoercion proof -> coercionLocals proof
   ExAbsurd scrutinee resultType -> expressionLocals scrutinee <> typeLocals resultType
   ExCast body proof -> expressionLocals body <> coercionLocals proof
+  ExPack package witness payload -> typeLocals package <> typeLocals witness <> expressionLocals payload
+  ExUnpack typeBinder binder package body -> binderLocals typeBinder <> binderLocals binder <> expressionLocals package <> expressionLocals body
   ExForeignCall call types arguments -> typeLocals (foreignCallType call) <> foldMap typeLocals types <> foldMap expressionLocals arguments
   _ -> mempty
   where
@@ -571,6 +576,13 @@ prettyTypeWith scopes prec ty =
             <> prettyPiBinder scopes binder
             <> prettyForallTail scopes body
         )
+    TyExists binder body ->
+      parenthesize
+        (prec < PrecForAll)
+        ( "∃"
+            <> prettyPiBinder scopes binder
+            <> prettyExistsTail scopes body
+        )
     TyEq left right ->
       parenthesize (prec < PrecEq) (prettyTypeWith scopes PrecApp left <+> "~" <+> prettyTypeWith scopes PrecApp right)
 
@@ -596,6 +608,13 @@ prettyForallTail scopes ty =
   case ty of
     TyForAll binder body ->
       space <> prettyPiBinder scopes binder <> prettyForallTail scopes body
+    _ -> ". " <> prettyTypeWith scopes PrecForAll ty
+
+prettyExistsTail :: ScopeIndex -> Type -> Doc ann
+prettyExistsTail scopes ty =
+  case ty of
+    TyExists binder body ->
+      space <> prettyPiBinder scopes binder <> prettyExistsTail scopes body
     _ -> ". " <> prettyTypeWith scopes PrecForAll ty
 
 prettyPiBinder :: ScopeIndex -> Binder -> Doc ann
@@ -651,6 +670,22 @@ prettyExprWith scopes expr =
     ExCoercion proof -> "coercion " <> parens (prettyCoercion scopes proof)
     ExCast body coercion ->
       prettyExprAtom scopes body <+> "▷" <+> prettyCoercion scopes coercion
+    ExPack package witness payload ->
+      "pack"
+        <+> parens (prettyTypeWith scopes PrecForAll package)
+        <+> ("@" <> prettyTypeWith scopes PrecAtom witness)
+        <+> prettyExprAtom scopes payload
+    ExUnpack typeBinder binder package body ->
+      "unpack "
+        <> prettyPiBinder scopes typeBinder
+        <> space
+        <> prettyPiBinder scopes binder
+        <> " ="
+        <> hardline
+        <> indent 2 (prettyExprWith scopes package)
+        <> ";"
+        <> hardline
+        <> prettyExprWith scopes body
     ExForeignCall call types arguments ->
       hsep
         ( prettyForeignCall scopes call
@@ -777,6 +812,9 @@ expressionFree expression = case expression of
     expressionFree scrutinee <> foldr binderScope (foldMap alternativeFree alternatives) binder
   ExAbsurd scrutinee resultType -> expressionFree scrutinee <> typeFree resultType
   ExCast body proof -> expressionFree body <> coercionFree proof
+  ExPack package witness payload -> typeFree package <> typeFree witness <> expressionFree payload
+  ExUnpack typeBinder binder package body ->
+    expressionFree package <> binderScope typeBinder (binderScope binder (expressionFree body))
   ExCoercion proof -> coercionFree proof
   ExForeignCall call types arguments -> typeFree (foreignCallType call) <> foldMap typeFree types <> foldMap expressionFree arguments
 
@@ -795,6 +833,7 @@ typeFree ty = case ty of
   TyApp function argument -> typeFree function <> typeFree argument
   TyFun r1 r2 argument result -> foldMap typeFree [r1, r2, argument, result]
   TyForAll binder body -> binderScope binder (typeFree body)
+  TyExists binder body -> binderScope binder (typeFree body)
   TyEq left right -> typeFree left <> typeFree right
   _ -> mempty
 
@@ -968,6 +1007,8 @@ reservedWords =
     "in",
     "case",
     "absurd",
+    "pack",
+    "unpack",
     "return",
     "as",
     "return",

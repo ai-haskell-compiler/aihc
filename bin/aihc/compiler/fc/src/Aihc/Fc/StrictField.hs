@@ -41,11 +41,13 @@ evaluateStrictFieldNames env selected expr = underBinders expr
         ExLam binder body -> ExLam binder (underBinders body)
         ExTyLam binder body -> ExTyLam binder (underBinders body)
         ExCast body proof | functionArity (snd (splitTypeLambdas body)) > 0 -> ExCast (underBinders body) proof
+        ExPack package witness body | functionArity (snd (splitTypeLambdas body)) > 0 -> ExPack package witness (underBinders body)
         _ -> foldr (\name body -> ExCase (ExVar name) Nothing (Alt AltDefault [] [] body NE.:| [])) current names
     splitTypeLambdas current =
       case current of
         ExTyLam binder body -> let (binders, inner) = splitTypeLambdas body in (binder : binders, inner)
         ExCast body _ -> splitTypeLambdas body
+        ExPack _ _ body -> splitTypeLambdas body
         _ -> ([] :: [Binder], current)
 
 -- | The selected names that an expression gives to a lifted strict field
@@ -59,8 +61,10 @@ strictFieldNames env selected = go Set.empty
         ExTyLam _ body -> go evaluated body
         ExTyApp function _ -> go evaluated function
         ExCast body _ -> go evaluated body
+        ExPack _ _ body -> go evaluated body
         ExAbsurd body _ -> go evaluated body
         ExLet bind body -> go evaluated (bindRhs bind) <> go evaluated body
+        ExUnpack _ _ package body -> go evaluated package <> go evaluated body
         ExRec binds body -> foldMap (go evaluated . bindRhs) binds <> go evaluated body
         ExCase scrutinee _ alternatives ->
           let inner = maybe evaluated (`Set.insert` evaluated) (variable scrutinee)
@@ -88,6 +92,7 @@ strictFieldNames env selected = go Set.empty
     variable expr =
       case expr of
         ExCast body _ -> variable body
+        ExPack _ _ body -> variable body
         ExTyApp body _ -> variable body
         ExVar name | not (isConstructorName name) -> Just name
         _ -> Nothing

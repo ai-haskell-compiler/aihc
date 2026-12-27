@@ -422,6 +422,8 @@ expandDictionariesIn decls = substitute
         ExCase scrutinee binder alternatives -> ExCase (substitute scrutinee) binder (NE.map substituteAlt alternatives)
         ExAbsurd scrutinee ty -> ExAbsurd (substitute scrutinee) ty
         ExCast body coercion -> ExCast (substitute body) coercion
+        ExPack package witness payload -> ExPack package witness (substitute payload)
+        ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder (substitute package) (substitute body)
         ExForeignCall call types arguments -> ExForeignCall call types (map substitute arguments)
         ExLit {} -> expression
         ExCoercion {} -> expression
@@ -873,6 +875,7 @@ loopBreakers config st recursive = fixed <> foldMap choose (components remaining
       case body of
         ExTyLam _ inner -> recordConsumer parameter inner
         ExCast inner _ -> recordConsumer parameter inner
+        ExPack _ _ inner -> recordConsumer parameter inner
         ExLam binder inner | Nothing <- parameter -> recordConsumer (Just (binderName binder)) inner
         ExCase scrutinee _ (Alt (AltData _) _ fields _ NE.:| [])
           | not (null fields),
@@ -1446,6 +1449,7 @@ countTopCalls arities expr0 = go mempty expr0
         ExApp function argument -> spine (go counts argument) (values + 1) function
         ExTyApp function _ -> spine counts values function
         ExCast body _ -> spine counts values body
+        ExPack _ _ payload -> spine counts values payload
         ExVar name
           | Just arity <- Map.lookup name arities,
             values >= arity ->
@@ -1455,6 +1459,7 @@ countTopCalls arities expr0 = go mempty expr0
         ExLam _ body -> go counts body
         ExTyLam _ body -> go counts body
         ExLet bind body -> go (go counts (bindRhs bind)) body
+        ExUnpack _ _ package body -> go (go counts package) body
         ExRec binds body -> List.foldl' (\current bind -> go current (bindRhs bind)) (go counts body) binds
         ExCase scrutinee _ alternatives -> List.foldl' (\current alternative -> go current (altRhs alternative)) (go counts scrutinee) (NE.toList alternatives)
         ExForeignCall _ _ args -> List.foldl' go counts args
@@ -1477,10 +1482,12 @@ countTopUses expr0 = go mempty expr0
         ExLam _ body -> go counts body
         ExTyLam _ body -> go counts body
         ExLet bind body -> go (go counts (bindRhs bind)) body
+        ExUnpack _ _ package body -> go (go counts package) body
         ExRec binds body -> List.foldl' (\current bind -> go current (bindRhs bind)) (go counts body) binds
         ExCase scrutinee _ alternatives -> List.foldl' (\current alternative -> go current (altRhs alternative)) (go counts scrutinee) (NE.toList alternatives)
         ExAbsurd scrutinee _ -> go counts scrutinee
         ExCast body _ -> go counts body
+        ExPack _ _ payload -> go counts payload
         ExForeignCall _ _ arguments -> List.foldl' go counts arguments
     isTop name =
       case nameOrigin name of
@@ -1595,6 +1602,7 @@ countTopApplications expr0 = go mempty expr0
         ExApp function argument -> spine (go counts argument) (values + 1) function
         ExTyApp function _ -> spine counts values function
         ExCast body _ -> spine counts values body
+        ExPack _ _ payload -> spine counts values payload
         ExVar name
           | values > 0, OriginTop {} <- nameOrigin name, not (isConstructorName name) -> MonoidMap.adjust (+ 1) name counts
           | otherwise -> counts
@@ -1602,6 +1610,7 @@ countTopApplications expr0 = go mempty expr0
         ExLam _ body -> go counts body
         ExTyLam _ body -> go counts body
         ExLet bind body -> go (go counts (bindRhs bind)) body
+        ExUnpack _ _ package body -> go (go counts package) body
         ExRec binds body -> List.foldl' (\current bind -> go current (bindRhs bind)) (go counts body) binds
         ExCase scrutinee _ alternatives -> List.foldl' (\current alternative -> go current (altRhs alternative)) (go counts scrutinee) (NE.toList alternatives)
         ExForeignCall _ _ args -> List.foldl' go counts args

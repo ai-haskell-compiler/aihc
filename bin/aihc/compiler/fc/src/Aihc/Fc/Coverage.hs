@@ -128,6 +128,8 @@ finishCoverage name boxes declarations =
           ExCase (expression scrutinee) binder (fmap (\alternative -> alternative {altRhs = expression (altRhs alternative)}) alternatives)
         ExAbsurd scrutinee resultType -> ExAbsurd (expression scrutinee) resultType
         ExCast body proof -> ExCast (expression body) proof
+        ExPack package witness payload -> ExPack package witness (expression payload)
+        ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder (expression package) (expression body)
         ExVar {} -> expr
         ExLit {} -> expr
         ExCoercion {} -> expr

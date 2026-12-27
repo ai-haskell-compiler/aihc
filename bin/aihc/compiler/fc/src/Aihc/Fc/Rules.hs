@@ -177,6 +177,10 @@ matchExpr matcher scope subst template target =
     (ExCast body proof, ExCast targetBody targetProof) -> do
       guard (proof == targetProof)
       matchExpr matcher scope subst body targetBody
+    (ExPack package witness payload, ExPack targetPackage targetWitness targetPayload) -> do
+      subst' <- matchType matcher scope subst package targetPackage
+      subst'' <- matchType matcher scope subst' witness targetWitness
+      matchExpr matcher scope subst'' payload targetPayload
     (ExCase scrutinee binder (NE.toList -> alternatives), ExCase targetScrutinee targetBinder (NE.toList -> targetAlternatives)) -> do
       guard (length alternatives == length targetAlternatives)
       subst' <- matchExpr matcher scope subst scrutinee targetScrutinee
@@ -304,6 +308,8 @@ exprNames expr =
       exprNames scrutinee <> foldMap (exprNames . altRhs) alternatives
     ExAbsurd scrutinee resultType -> exprNames scrutinee <> typeNames resultType
     ExCast body _ -> exprNames body
+    ExPack package witness payload -> typeNames package <> typeNames witness <> exprNames payload
+    ExUnpack typeBinder _ package body -> typeNames (binderType typeBinder) <> exprNames package <> exprNames body
     ExForeignCall _ types arguments -> foldMap typeNames types <> foldMap exprNames arguments
 
 typeNames :: Type -> Set Name
@@ -314,5 +320,6 @@ typeNames ty =
     TyApp function argument -> typeNames function <> typeNames argument
     TyFun rep1 rep2 argument result -> foldMap typeNames [rep1, rep2, argument, result]
     TyForAll binder body -> typeNames (binderType binder) <> typeNames body
+    TyExists binder body -> typeNames (binderType binder) <> typeNames body
     TyEq left right -> typeNames left <> typeNames right
     TyLit {} -> Set.empty
