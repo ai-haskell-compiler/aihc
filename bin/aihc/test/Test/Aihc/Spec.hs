@@ -3200,7 +3200,7 @@ test_buildKindChangeCast getStore =
     assertEqual "built executables" [binDirectory </> "kind-cast"] outputs
     (status, stdout, stderr) <- readProcessWithExitCode (binDirectory </> "kind-cast") [] ""
     assertEqual "kind-cast exit status" ExitSuccess status
-    assertEqual "kind-cast stdout" "maybe\n" stdout
+    assertEqual "kind-cast stdout" "maybe\nint\n" stdout
     assertEqual "kind-cast stderr" "" stderr
 
 -- | A module can import a module of its own name from a dependency with a
