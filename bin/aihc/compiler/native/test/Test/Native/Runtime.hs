@@ -52,6 +52,8 @@ tests =
         (const (pure ())),
       runtimeProgramTest "semispace grows when live data exceeds the initial space" [] growthSource,
       runtimeProgramTest "semispace stops at the heap limit" ["+RTS", "-M256", "-RTS"] heapLimitSource,
+      runtimeProgramTest "-Ms starts a gen2 cycle before gen2 reaches its growth factor" ["+RTS", "-Ms1", "-RTS"] softLimitSource,
+      runtimeProgramTest "-Ms0 keeps the growth factor of gen2" ["+RTS", "-Ms0", "-RTS"] softLimitSource,
       runtimeProgramTest
         "static reference roots collect a static object no table names"
         []
@@ -169,6 +171,50 @@ mutVarSource =
       "  aihc_array_copy(capability, mutvar, 0, array, 1, 1);",
       "  if (aihc_array_elements(array)[1] != 7) return 5;",
       "  if (aihc_array_elements(array)[0] != 9) return 6;",
+      "  return 0;",
+      "}"
+    ]
+
+-- | The defect: a process near the memory limit of its host lets gen2 grow
+-- to two times the bytes that the last cycle kept, and the host stops the
+-- process (issue #3975). With a soft limit of one byte, the process is
+-- always at its soft limit. The program keeps a chain of 64 arrays of
+-- 16 KiB, and a full collection makes that chain the kept bytes of gen2.
+-- Then 32 more arrays go into gen2. Each one stays live for two
+-- collections, so it gets to gen2, and then it is dead. Gen2 is then
+-- 1.5 times the kept bytes. At the soft limit, a cycle starts at
+-- 1.125 times. With @-Ms0@ there is no soft limit, and no cycle starts
+-- below 2 times. The soft limit reads the resident memory, which Linux,
+-- macOS, and FreeBSD give. The cost is two runs of a small C program,
+-- below one second.
+softLimitSource :: String
+softLimitSource =
+  unlines
+    [ "#include \"aihc_runtime.h\"",
+      "#include \"aihc_runtime_internal.h\"",
+      "int main(int argc, char *const argv[]) {",
+      "  aihc_program_arguments_initialize(argc, argv);",
+      "  AihcCapability *capability = aihc_machine_new(0);",
+      "  AihcMachine *machine = capability->machine;",
+      "  int soft = machine->soft_limit_bytes != 0;",
+      "  if (soft && machine->soft_limit_bytes != 1) return 1;",
+      "  AihcSlot roots[3] = {0, 0, 0};",
+      "  for (int index = 0; index < 64; ++index) {",
+      "    aihc_ensure_heap(capability, aihc_array_words(2000), 3, roots, NULL);",
+      "    roots[0] = (AihcSlot)(uintptr_t)aihc_array_new(capability, 2000, roots[0]);",
+      "  }",
+      "  aihc_gc_collect_generation(capability, 2, 3, roots, NULL);",
+      "  if (machine->gen2_cycle_active) return 2;",
+      "  uint64_t cycles = machine->gc_full_count;",
+      "  uint64_t early = machine->gc_soft_limit_count;",
+      "  for (int index = 0; index < 32; ++index) {",
+      "    aihc_ensure_heap(capability, aihc_array_words(2000), 3, roots, NULL);",
+      "    roots[2] = roots[1];",
+      "    roots[1] = (AihcSlot)(uintptr_t)aihc_array_new(capability, 2000, 0);",
+      "  }",
+      "  int started = machine->gen2_cycle_active || machine->gc_full_count != cycles;",
+      "  if (started != soft) return 3;",
+      "  if ((machine->gc_soft_limit_count != early) != soft) return 4;",
       "  return 0;",
       "}"
     ]
@@ -1354,8 +1400,8 @@ runtimeStatisticsTest name requested ending =
           assertEqual "each collection is in one histogram of the collector profile" (Map.lookup "gc_count" statistics) (Just (sum collectionCounts))
           pauseCount <- histogramCount "mutator_pause_ns"
           assertBool "each pause of the mutator holds one collection or more" (pauseCount >= 1 && pauseCount <= sum collectionCounts)
-          assertEqual "field names" ["allocated_bytes", "compact_max_bytes", "escape_count", "free_max_bytes", "gc_barrier_count", "gc_copied_gen1_bytes", "gc_copied_gen2_bytes", "gc_count", "gc_escape_count", "gc_full_count", "gc_full_time_ns", "gc_gen1_count", "gc_gen1_time_ns", "gc_gen2_limit_count", "gc_heap_limit_count", "gc_large_count", "gc_mark_time_ns", "gc_marked_bytes", "gc_max_pause_ns", "gc_minor_count", "gc_minor_time_ns", "gc_nursery_count", "gc_push_count", "gc_request_count", "gc_sweep_time_ns", "gc_swept_free_bytes", "gc_time_ns", "gen1_max_bytes", "gen2_max_bytes", "gen2_peak_segment_bytes", "gen2_peak_slot_bytes", "large_max_bytes", "live_bytes", "mapped_bytes", "mapped_max_bytes", "max_live_bytes", "nursery_max_bytes", "peak_heap_bytes", "pinned_c_bytes", "pinned_c_max_bytes", "pinned_max_bytes", "push_count", "resident_max_bytes", "schema", "stack_max_bytes", "stm_commit_count", "stm_wait_count", "stm_wake_count"] (Map.keys statistics)
-          assertEqual "schema" (Just 7) (Map.lookup "schema" statistics)
+          assertEqual "field names" ["allocated_bytes", "compact_max_bytes", "escape_count", "free_max_bytes", "gc_barrier_count", "gc_copied_gen1_bytes", "gc_copied_gen2_bytes", "gc_count", "gc_escape_count", "gc_full_count", "gc_full_time_ns", "gc_gen1_count", "gc_gen1_time_ns", "gc_gen2_limit_count", "gc_heap_limit_count", "gc_large_count", "gc_mark_time_ns", "gc_marked_bytes", "gc_max_pause_ns", "gc_minor_count", "gc_minor_time_ns", "gc_nursery_count", "gc_push_count", "gc_request_count", "gc_soft_limit_count", "gc_sweep_time_ns", "gc_swept_free_bytes", "gc_time_ns", "gen1_max_bytes", "gen2_max_bytes", "gen2_peak_segment_bytes", "gen2_peak_slot_bytes", "large_max_bytes", "live_bytes", "mapped_bytes", "mapped_max_bytes", "max_live_bytes", "nursery_max_bytes", "peak_heap_bytes", "pinned_c_bytes", "pinned_c_max_bytes", "pinned_max_bytes", "push_count", "resident_max_bytes", "schema", "stack_max_bytes", "stm_commit_count", "stm_wait_count", "stm_wake_count"] (Map.keys statistics)
+          assertEqual "schema" (Just 8) (Map.lookup "schema" statistics)
           -- After the counter reset, one leaf and 1000 cells use 8 + 1000 * 16 bytes.
           assertEqual "allocated_bytes" (Just 16008) (Map.lookup "allocated_bytes" statistics)
           assertBool "peak_heap_bytes holds the live list" (Map.lookup "peak_heap_bytes" statistics >= Just 16008)

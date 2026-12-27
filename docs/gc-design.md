@@ -117,6 +117,49 @@ If gen2 reaches the `-M` limit while a cycle is active, the collector finishes
 the cycle in one stop-the-world step. This is the only unbounded pause, and it
 is the degradation mode. A heap that is still full after it fails as today.
 
+### Soft memory limit
+
+A container gives a process a memory limit, and the host stops a process that
+uses more. The two rules above let each generation grow to two times the bytes
+that it keeps, and a copy of gen1 needs those bytes one more time. Thus a
+program with 600 MiB of live data can use more than 2 GiB.
+
+The soft memory limit makes the collector use more time and less memory when
+the process is near the limit of its host. The `-Ms<size>` option sets the soft
+limit. Without the option, the soft limit is nine tenths of the memory limit of
+the control group of the process, on Linux. A process without such a limit has
+no soft limit. `-Ms0` turns the soft limit off.
+
+The collector compares the soft limit with the private bytes of the process.
+These are the resident bytes without the pages of files, because the host can
+drop those pages. The collector reads this figure only after each cheaper test
+passed. A process is at its soft limit when the private bytes, and the bytes
+that the next step needs, are at the soft limit or above it.
+
+At the soft limit, three rules change:
+
+- With several capabilities, gen1 does not wait until it has doubled. A
+  collection copies gen1 when it holds one eighth more than its last copy
+  kept, and at least four nurseries more. The test adds the kept bytes to the
+  private bytes, because the copy needs them one more time.
+- A gen2 cycle starts when gen2 holds one eighth more than the last cycle
+  kept, and at least the gen2 minimum more.
+- After a collection that copied gen1, the free list gives its pages back to
+  the host, when it holds 16 MiB or more.
+
+The soft limit is not a guarantee. A copying collection needs its survivors
+two times, and no rule changes that. A program whose live data does not fit
+continues above the soft limit, and the host can stop it. The `-M` limit
+stays the limit that stops the program itself.
+
+The statistic `gc_soft_limit_count` counts the gen1 copies and the gen2 cycles
+that started early because of the soft limit.
+
+For the `-O2` build of `aihc-parser-stackage` in a control group of 2 GiB with
+4 capabilities, the host stopped the compiler without the soft limit. With the
+soft limit, three of three builds completed. The largest resident memory was
+1,914 MiB to 2,068 MiB, files included, and about 60 collections started early.
+
 ## Minor collection
 
 A minor collection is a Cheney copy. Its roots are:
@@ -398,6 +441,7 @@ least one chunk of stack growth.
 | `-F<factor>` | Gen2 growth factor between cycles | 2 |
 | `-k<factor>` | Mark work for each byte promoted into gen2 | 2 |
 | `-M<size>` | Heap limit, as today | Off |
+| `-Ms<size>` | Soft memory limit, zero for none | Nine tenths of the memory limit of the host |
 
 The statistics file has `gc_max_pause_ns`, the longest collection, and
 `live_bytes`, the occupied space after the last collection. It gains the
