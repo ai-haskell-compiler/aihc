@@ -1,0 +1,38 @@
+extensions:
+  - DataKinds
+  - GADTs
+  - RankNTypes
+  - RequiredTypeArguments
+modules:
+  - |
+    {-# LANGUAGE DataKinds, GADTs, RankNTypes, RequiredTypeArguments #-}
+    module Test where
+    data U = MkU
+    class C a where
+      m :: forall b -> a -> b -> b
+    instance C U where
+      m _ _ y = y
+    g :: U
+    g = m U MkU MkU
+annotated:
+  - |-
+    {-# LANGUAGE DataKinds, GADTs, RankNTypes, RequiredTypeArguments #-}
+    module Test where
+    data U = MkU
+         │   └─ type: U
+         └─ type: Type
+    class C a where
+    └─ class methods: m ∷ ∀ a b. (C a) ⇒ a → b → b
+      m :: forall b -> a -> b -> b
+    instance C U where
+    └─ $fCU ∷ () ⇒ C U
+      m _ _ y = y
+      │   │ └─ type: b
+      │   └─ type: U
+      └─ m ∷ ∀ b. U → b → b
+    g :: U
+    g = m U MkU MkU
+    │   └─ type: U → U → U; type-args: U, U; evidence: $fCU
+    └─ type: U
+status: pass
+reason: a class method takes a required type argument
