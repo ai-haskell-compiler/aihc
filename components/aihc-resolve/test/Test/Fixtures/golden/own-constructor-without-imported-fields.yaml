@@ -1,0 +1,33 @@
+extensions: [RecordWildCards]
+modules:
+- |
+  module Origin where
+  data Other a = Error { code :: a, label :: a }
+- |
+  module Own (T (..), code) where
+  import Origin
+  data T a = Error a
+- |
+  module Main where
+  import Own
+  f Error {..} = code
+annotated:
+- |-
+  module Main where
+  import Own
+  f Error {..} = code
+  │ └─ v Own     └─ v Origin
+  └─ v Main
+- |-
+  module Origin where
+  data Other a = Error { code :: a, label :: a }
+       │         └─ v Origin
+       └─ t Origin
+- |-
+  module Own (T (..), code) where
+  import Origin
+  data T a = Error a
+       │     └─ v Own
+       └─ t Own
+reason: A constructor that a module declares does not get the record fields of an imported constructor with the same name. Thus the record wildcard binds no field, and the use of "code" names the function of the module Origin.
+status: pass
