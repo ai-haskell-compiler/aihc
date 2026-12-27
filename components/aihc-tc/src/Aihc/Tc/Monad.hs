@@ -296,10 +296,10 @@ import Aihc.Resolve (ModuleSource, PackageId (..), ResolutionNamespace (..), Res
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
 import Aihc.Tc.Constraint (Ct, TcLevel (..))
 import Aihc.Tc.Deriving.References (DerivingReferences)
-import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RequiredTypeArgument, RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvLocal, instanceEnvMember, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
+import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvLocal, instanceEnvMember, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
 import Aihc.Tc.Evidence
-import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvRequiredTypeArguments, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
+import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
 import Aihc.Tc.Solve.ProofGraph (Components, ProofGraph)
 import Aihc.Tc.Syntax (Name (..), SourceSpan, TupleFlavor (..), UnqualifiedName (..), binderResolved, nameText, resolvedNameOrigin, termResolved, typeResolved, unqualifiedNameText)
 import Aihc.Tc.TypeScheme (equivalentTypeSchemes)
@@ -964,9 +964,6 @@ data TcDeclarations = TcDeclarations
     -- Global keys store the package, module, and identifier selected by
     -- @aihc-resolve@.
     tcsGlobalTerms :: !(Map Entity TcBinder),
-    -- | The required type arguments of the functions of the module group.
-    -- See 'RequiredTypeArgument'.
-    tcsRequiredTypeArguments :: !(Map Entity [RequiredTypeArgument]),
     -- | Global type constructors accumulated by top-level declarations.
     tcsGlobalTyCons :: !(Map GlobalName TyConInfo),
     -- | The imported type constructors that the module group replaced in
@@ -1106,7 +1103,6 @@ initTcState =
           { tcsDiagnostics = [],
             tcsFacts = emptyFactEnv,
             tcsGlobalTerms = Map.empty,
-            tcsRequiredTypeArguments = Map.empty,
             tcsGlobalTyCons = Map.empty,
             tcsReplacedImports = Set.empty,
             tcsBootInstances = [],
@@ -2310,11 +2306,15 @@ recordPatSynHeads = getsDeclarations $ \state ->
    in Map.elems (Map.union (tcsDeclaredRecordPatSyns state) imported)
 
 -- | The required type arguments of a function that the module group
--- declares or imports.
-lookupRequiredTypeArguments :: Entity -> TcM [RequiredTypeArgument]
-lookupRequiredTypeArguments key =
-  getsDeclarations $ \state ->
-    fromMaybe [] (Map.lookup key (tcsRequiredTypeArguments state) <|> factEnvRequiredTypeArguments key (tcsFacts state))
+-- declares or imports. The scheme of the function gives them. See
+-- 'schemeRequiredTypeArguments'.
+lookupRequiredTypeArguments :: Entity -> TcM [(Int, Int)]
+lookupRequiredTypeArguments key = do
+  binder <- lookupTermKey key
+  pure $
+    case binder of
+      Just (TcIdBinder scheme _) -> schemeRequiredTypeArguments scheme
+      _ -> []
 
 lookupPatSyn :: Entity -> TcM (Maybe PatSynInfo)
 lookupPatSyn key =

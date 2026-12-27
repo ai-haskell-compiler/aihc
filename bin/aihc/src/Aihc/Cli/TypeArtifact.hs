@@ -12,8 +12,6 @@ module Aihc.Cli.TypeArtifact
     getTyConFlavor,
     putTermKey,
     getTermKey,
-    putRequiredTypeArguments,
-    getRequiredTypeArguments,
   )
 where
 
@@ -34,7 +32,6 @@ import Aihc.Tc
     Entity (..),
     FieldRep (..),
     FunDep (..),
-    RequiredTypeArgument (..),
     InstanceInfo (..),
     Pred (..),
     TcInterface (..),
@@ -62,7 +59,7 @@ import Aihc.Tc
   )
 import Aihc.Tc.Annotations (TcForeignAbiType (..), TcForeignCApi (..), TcForeignCApiKind (..), TcForeignEffect (..), TcForeignImportAnnotation (..), TcForeignImportInfo (..), TcForeignMarshal (..), TcForeignSafety (..), TcForeignTarget (..))
 import Aihc.Tc.Env (CType (..), PatSynDirection (..), PatSynInfo (..), Role (..), TypeSynonymInfo (..))
-import Aihc.Tc.Types (Exact (..), TyLit (..), schemePredDepths, withPredDepths, mkTyConWithNamespace, mkTyVarId, setTyConDeclaredFacts, setTyVarVisible, tvVisible, setTyConKeepsKindArguments, tyConIsGenerative, tyConIsMonokinded, tyConKeepsKindArguments, tyConModuleName, tyConNamespace, tyConPackageId)
+import Aihc.Tc.Types (Exact (..), TyLit (..), schemePredDepths, withPredDepths, mkTyConWithNamespace, mkTyVarId, setTyConDeclaredFacts, setTyVarRequiredSlot, tvRequiredSlot, tvVisible, setTyConKeepsKindArguments, tyConIsGenerative, tyConIsMonokinded, tyConKeepsKindArguments, tyConModuleName, tyConNamespace, tyConPackageId)
 import Control.Monad (replicateM, unless, when, (<$!>))
 import Data.Array (Array, listArray, (!))
 import Data.Binary.Get qualified as Get
@@ -193,7 +190,7 @@ runInterface base tyCons bytes =
 
 putInterface :: Int -> PartIndex -> TcInterface -> Builder.Builder
 putInterface base table interface =
-  cborArray 12
+  cborArray 11
     <> encodeList (putTerm table) (tcInterfaceTerms interface)
     <> encodeList (putTyConInfo table) (tcInterfaceTyCons interface)
     <> encodeList (putDataTypeInfo table) (tcInterfaceDataTypes interface)
@@ -205,7 +202,6 @@ putInterface base table interface =
     <> encodeList (putForeignImport table) (tcInterfaceForeignImports interface)
     <> encodeList putCompleteSet (Set.toList (tcInterfaceCompleteSets interface))
     <> cborInt (tcInterfaceUniqueBound interface - base)
-    <> encodeList putRequiredTypeArguments (Map.toList (tcInterfaceRequiredArgumentMap interface))
 
 getInterface :: Int -> PartTable -> Get.Get TcInterface
 getInterface base table = do
@@ -236,24 +232,9 @@ getInterface base table = do
     if length' >= 10
       then (base +) <$!> getInt
       else pure 0
-  requiredArguments <-
-    if length' >= 12
-      then getList getRequiredTypeArguments
-      else pure []
-  when (length' < 6 || length' > 12) $
+  when (length' < 6 || length' > 11) $
     fail ("unsupported type interface array length: " <> show length')
-  pure (tcInterfaceFromLists uniqueBound terms tyCons dataTypes classes instances dataFamilyInstances typeFamilyInstances patSyns foreignImports requiredArguments completeSets)
-
--- | Write the required type arguments of one function.
-putRequiredTypeArguments :: (Entity, [RequiredTypeArgument]) -> Builder.Builder
-putRequiredTypeArguments (key, arguments) = cborArray 2 <> putTermKey key <> encodeList putArgument arguments
-  where
-    putArgument argument = cborArray 2 <> cborInt (requiredArgumentPosition argument) <> cborInt (requiredArgumentTypeIndex argument)
-
-getRequiredTypeArguments :: Get.Get (Entity, [RequiredTypeArgument])
-getRequiredTypeArguments = expectArray 2 >> ((,) <$!> getTermKey <*!> getList getArgument)
-  where
-    getArgument = expectArray 2 >> (RequiredTypeArgument <$!> getInt <*!> getInt)
+  pure (tcInterfaceFromLists uniqueBound terms tyCons dataTypes classes instances dataFamilyInstances typeFamilyInstances patSyns foreignImports completeSets)
 
 putCompleteSet :: CompleteSet -> Builder.Builder
 putCompleteSet set =
@@ -623,9 +604,10 @@ putNumber what = maybe (error ("missing interface " <> what <> " number")) cborW
 -- pass over the table is enough to read it.
 putPart :: Int -> PartIndex -> InterfacePart -> Builder.Builder
 putPart base index part = case part of
-  -- The binder of a visible @forall@ has a form of its own.
+  -- The binder of a visible @forall@ has a form of its own. The last
+  -- field is the slot of the binder plus one.
   PartTyVar variable ->
-    cborArray (if tvVisible variable then 5 else 4) <> cborWord 0 <> cborText (tvName variable) <> putUnique base (tvUnique variable) <> putType index (tvKind variable) <> (if tvVisible variable then cborWord 1 else mempty)
+    cborArray (if tvVisible variable then 5 else 4) <> cborWord 0 <> cborText (tvName variable) <> putUnique base (tvUnique variable) <> putType index (tvKind variable) <> maybe mempty (cborWord . fromIntegral . (+ 1)) (tvRequiredSlot variable)
   PartType ty -> case ty of
     TcTyVar variable -> sum1 1 (putTyVar index variable)
     TcMetaTv unique -> sum1 2 (putUnique base unique)
@@ -708,8 +690,8 @@ getPart base tyCons parts = do
     (4, 0) -> PartTyVar <$!> tyVarFields
     (5, 0) -> do
       variable <- tyVarFields
-      visible <- getWord
-      pure $! PartTyVar (setTyVarVisible (visible == 1) variable)
+      slot <- getWord
+      pure $! PartTyVar (setTyVarRequiredSlot (Just (fromIntegral slot - 1)) variable)
     (2, 1) -> typePart (TcTyVar <$!> refTyVar)
     (2, 2) -> typePart (TcMetaTv <$!> getUnique base)
     (3, 3) -> typePart (TcTyCon <$!> refTyCon <*!> getList refType)

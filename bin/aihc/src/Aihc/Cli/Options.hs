@@ -57,7 +57,7 @@ data Command
   | CmdVersion
   deriving (Eq, Show)
 
--- | Replace the executable of aihc with a release.
+-- | Install a release of aihc, and make the link @aihc@ select it.
 data UpgradeOptions = UpgradeOptions
   { -- | Only tell the user if a newer release is available.
     upgradeCheckOnly :: !Bool,
@@ -539,7 +539,7 @@ commandParser =
           "upgrade"
           ( OA.info
               (CmdUpgrade <$> upgradeOptionsParser OA.<**> OA.helper)
-              (OA.progDesc "Download the latest release of aihc, and replace this executable with it")
+              (OA.progDesc "Install the latest release of aihc as aihc-VERSION beside this executable, and make the link aihc select it. The older versions stay")
           )
     )
 
@@ -555,7 +555,7 @@ upgradeOptionsParser =
           (OA.eitherReader (\text -> maybe (Left ("incorrect version: " <> text)) Right (parseVersionString text)))
           ( OA.long "version"
               <> OA.metavar "VERSION"
-              <> OA.help "Install the release VERSION. It can be older than this aihc"
+              <> OA.help "Install or select the release VERSION. It can be older than this aihc"
           )
       )
 
