@@ -50,11 +50,16 @@ module Aihc.Tc.Env
     instanceIsForClass,
 
     -- * Instance environment
+    InstanceKey,
+    InstanceIndex,
+    emptyInstanceIndex,
+    addInstanceIndex,
     InstanceEnv,
     emptyInstanceEnv,
-    instanceEnvFromList,
+    instanceEnvFromIndex,
     addInstanceEnv,
-    instanceEnvAfter,
+    instanceEnvMember,
+    instanceEnvLocal,
     instanceEnvSince,
     instanceEnvForClass,
     instanceEnvForClassArguments,
@@ -77,10 +82,9 @@ import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types
 import Control.DeepSeq (NFData)
 import Data.Char (digitToInt, isDigit)
-import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isNothing)
+import Data.Maybe (fromMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -638,7 +642,10 @@ data InstanceInfo = InstanceInfo
 
 instance NFData InstanceInfo
 
-instanceInfoKey :: InstanceInfo -> ((Text, Text), Text)
+-- | The identity of an instance: its dictionary origin and name.
+type InstanceKey = ((Text, Text), Text)
+
+instanceInfoKey :: InstanceInfo -> InstanceKey
 instanceInfoKey instanceInfo = (iiDictOrigin instanceInfo, iiDictName instanceInfo)
 
 -- | The exact class type constructor of an instance.
@@ -650,19 +657,75 @@ instanceIsForClass :: TyCon -> InstanceInfo -> Bool
 instanceIsForClass classTyCon instanceInfo =
   tyConKey (iiClass instanceInfo) == tyConKey classTyCon
 
--- | The class instances in scope.
+-- | The instances that a module group imports, by the exact class type
+-- constructor.
+--
+-- A unit sees the instances of all units below it. Thus a unit takes the
+-- index of a unit below and adds only the instances that this index does
+-- not have, with 'addInstanceIndex'. The two indexes share the other parts.
+type InstanceIndex = Map GlobalName IndexedInstances
+
+-- | The imported instances of one class.
+--
+-- The heads are lazy: a module group uses only a few of the classes that
+-- it sees.
+data IndexedInstances = IndexedInstances
+  { indexedAll :: !(Map InstanceKey InstanceInfo),
+    indexedHeads :: InstanceHeads
+  }
+  deriving (Show)
+
+-- | The instances of one class by the type constructor at the head of the
+-- first argument of the instance. An instance whose first argument has no
+-- such type constructor is open.
+data InstanceHeads = InstanceHeads
+  { headsOpen :: !(Map InstanceKey InstanceInfo),
+    headsByTyCon :: !(Map GlobalName (Map InstanceKey InstanceInfo))
+  }
+  deriving (Show)
+
+emptyInstanceIndex :: InstanceIndex
+emptyInstanceIndex = Map.empty
+
+-- | Add instances to an index. The index must not have the instances.
+addInstanceIndex :: Map InstanceKey InstanceInfo -> InstanceIndex -> InstanceIndex
+addInstanceIndex added index =
+  Map.foldlWithKey' addClass index byClass
+  where
+    byClass =
+      Map.fromListWith
+        (<>)
+        [ (tyConKey (iiClass info), [entry])
+        | entry@(_, info) <- Map.toDescList added
+        ]
+    addClass classes classKey entries = Map.alter (Just . addEntries entries . fromMaybe noInstances) classKey classes
+    noInstances = IndexedInstances Map.empty (InstanceHeads Map.empty Map.empty)
+    addEntries entries (IndexedInstances instances heads) =
+      IndexedInstances
+        (Map.union instances (Map.fromDistinctAscList entries))
+        (foldl' addHead heads entries)
+    addHead (InstanceHeads open byTyCon) (key, info) =
+      case instanceHeadTyCon info of
+        Just tyCon -> InstanceHeads open (Map.insertWith (\_ -> Map.insert key info) tyCon (Map.singleton key info) byTyCon)
+        Nothing -> InstanceHeads (Map.insert key info open) byTyCon
+
+-- | The class instances in scope: the imported instances, and the instances
+-- that the module group added.
 --
 -- Instance search looks only at the instances of one class, so the
--- instances are also grouped by the exact class type constructor. Both
--- views list the most recent instance first.
+-- instances are also grouped by the exact class type constructor. A search
+-- gives the added instances first, the most recent first. Then it gives the
+-- imported instances in the order of their keys.
 data InstanceEnv = InstanceEnv
-  { instanceEnvSize :: !Int,
-    instanceEnvAll :: ![InstanceInfo],
+  { instanceEnvImported :: !InstanceIndex,
+    instanceEnvSize :: !Int,
+    -- | The instances that the module group added, most recent first.
+    instanceEnvLocal :: ![InstanceInfo],
     instanceEnvByClass :: !(Map GlobalName ClassInstances)
   }
   deriving (Show)
 
--- | The instances of one class, most recent first.
+-- | The added instances of one class, most recent first.
 --
 -- The instances are also grouped by the type constructor at the head of
 -- the first argument of the instance. An instance whose first argument has
@@ -676,69 +739,51 @@ data ClassInstances = ClassInstances
   deriving (Show)
 
 emptyInstanceEnv :: InstanceEnv
-emptyInstanceEnv = InstanceEnv 0 [] Map.empty
+emptyInstanceEnv = instanceEnvFromIndex emptyInstanceIndex
 
--- | Build an environment that lists the instances in the given order.
---
--- The result is the same as from 'addInstanceEnv' for each instance. The
--- groups of a class are lazy: a module group sees the instances of all
--- modules below it, but it uses only a few classes.
-instanceEnvFromList :: [InstanceInfo] -> InstanceEnv
-instanceEnvFromList instances =
-  InstanceEnv
-    { instanceEnvSize = count,
-      instanceEnvAll = instances,
-      instanceEnvByClass = LazyMap.map group byClass
-    }
-  where
-    count = length instances
-    -- The oldest instance has position 0. 'Map.fromListWith' puts each new
-    -- entry in front, so each list has the most recent instance first.
-    byClass =
-      Map.fromListWith
-        (<>)
-        [ (tyConKey (iiClass info), [(position, info)])
-        | (position, info) <- zip [0 ..] (reverse instances)
-        ]
-    group entries =
-      ClassInstances
-        { classInstancesAll = map snd entries,
-          classInstancesOpen = [entry | entry@(_, info) <- entries, isNothing (headKey info)],
-          classInstancesByHead =
-            Map.fromListWith
-              (<>)
-              [ (key, [entry])
-              | entry@(_, info) <- reverse entries,
-                Just key <- [headKey info]
-              ]
-        }
-    headKey info = case iiHead info of
-      first : _ -> typeHeadTyCon first
-      [] -> Nothing
+-- | An environment of the imported instances.
+instanceEnvFromIndex :: InstanceIndex -> InstanceEnv
+instanceEnvFromIndex index = InstanceEnv index 0 [] Map.empty
 
 addInstanceEnv :: InstanceInfo -> InstanceEnv -> InstanceEnv
 addInstanceEnv instanceInfo env =
-  InstanceEnv
+  env
     { instanceEnvSize = position + 1,
-      instanceEnvAll = instanceInfo : instanceEnvAll env,
+      instanceEnvLocal = instanceInfo : instanceEnvLocal env,
       instanceEnvByClass = Map.alter (Just . add . fromMaybe (ClassInstances [] [] Map.empty)) (tyConKey (iiClass instanceInfo)) (instanceEnvByClass env)
     }
   where
     position = instanceEnvSize env
     entry = (position, instanceInfo)
     add instances =
-      case iiHead instanceInfo of
-        first : _
-          | Just key <- typeHeadTyCon first ->
-              instances
-                { classInstancesAll = instanceInfo : classInstancesAll instances,
-                  classInstancesByHead = Map.insertWith (<>) key [entry] (classInstancesByHead instances)
-                }
-        _ ->
+      case instanceHeadTyCon instanceInfo of
+        Just key ->
+          instances
+            { classInstancesAll = instanceInfo : classInstancesAll instances,
+              classInstancesByHead = Map.insertWith (<>) key [entry] (classInstancesByHead instances)
+            }
+        Nothing ->
           instances
             { classInstancesAll = instanceInfo : classInstancesAll instances,
               classInstancesOpen = entry : classInstancesOpen instances
             }
+
+-- | Whether the environment has an instance with the class and the key of
+-- the given instance.
+instanceEnvMember :: InstanceInfo -> InstanceEnv -> Bool
+instanceEnvMember info env =
+  maybe False (Map.member key . indexedAll) (Map.lookup classKey (instanceEnvImported env))
+    || maybe False (any ((== key) . instanceInfoKey) . classInstancesAll) (Map.lookup classKey (instanceEnvByClass env))
+  where
+    key = instanceInfoKey info
+    classKey = tyConKey (iiClass info)
+
+-- | The type constructor at the head of the first argument of an instance.
+instanceHeadTyCon :: InstanceInfo -> Maybe GlobalName
+instanceHeadTyCon info =
+  case iiHead info of
+    first : _ -> typeHeadTyCon first
+    [] -> Nothing
 
 -- | The type constructor at the head of a type, if the type has one.
 --
@@ -755,35 +800,36 @@ typeHeadTyCon ty =
 -- | The instances added after a snapshot, most recent first.
 -- The current environment must extend the snapshot without removal or reorder.
 instanceEnvSince :: InstanceEnv -> InstanceEnv -> [InstanceInfo]
-instanceEnvSince current previous = instanceEnvAfter (instanceEnvSize previous) current
+instanceEnvSince current previous =
+  take (instanceEnvSize current - instanceEnvSize previous) (instanceEnvLocal current)
 
--- | The instances added after the first instances of the given number, most
--- recent first.
-instanceEnvAfter :: Int -> InstanceEnv -> [InstanceInfo]
-instanceEnvAfter previousSize current =
-  take (instanceEnvSize current - previousSize) (instanceEnvAll current)
-
--- | The instances of the exact class, most recent first.
+-- | The instances of the exact class, the added instances first.
 instanceEnvForClass :: TyCon -> InstanceEnv -> [InstanceInfo]
-instanceEnvForClass classTyCon = maybe [] classInstancesAll . Map.lookup (tyConKey classTyCon) . instanceEnvByClass
+instanceEnvForClass classTyCon env =
+  maybe [] classInstancesAll (Map.lookup classKey (instanceEnvByClass env))
+    <> maybe [] (Map.elems . indexedAll) (Map.lookup classKey (instanceEnvImported env))
+  where
+    classKey = tyConKey classTyCon
 
 -- | The instances of the exact class that can match the arguments now or
--- after a meta variable of the arguments gets a type, most recent first.
+-- after a meta variable of the arguments gets a type, in the order of
+-- 'instanceEnvForClass'.
 --
 -- The result leaves out an instance only if the first argument of the
 -- instance and the first wanted argument have different head type
 -- constructors.
 instanceEnvForClassArguments :: TyCon -> [TcType] -> InstanceEnv -> [InstanceInfo]
 instanceEnvForClassArguments classTyCon arguments env =
-  case Map.lookup (tyConKey classTyCon) (instanceEnvByClass env) of
-    Nothing -> []
-    Just instances ->
-      case arguments of
-        first : _
-          | Just key <- typeHeadTyCon first ->
-              mergeRecent (Map.findWithDefault [] key (classInstancesByHead instances)) (classInstancesOpen instances)
-        _ -> classInstancesAll instances
+  case arguments of
+    first : _
+      | Just key <- typeHeadTyCon first ->
+          maybe [] (addedWithHead key) (Map.lookup classKey (instanceEnvByClass env))
+            <> maybe [] (importedWithHead key . indexedHeads) (Map.lookup classKey (instanceEnvImported env))
+    _ -> instanceEnvForClass classTyCon env
   where
+    classKey = tyConKey classTyCon
+    addedWithHead key instances = mergeRecent (Map.findWithDefault [] key (classInstancesByHead instances)) (classInstancesOpen instances)
+    importedWithHead key heads = Map.elems (maybe id Map.union (Map.lookup key (headsByTyCon heads)) (headsOpen heads))
     mergeRecent left [] = map snd left
     mergeRecent [] right = map snd right
     mergeRecent left@((leftPosition, leftInstance) : leftRest) right@((rightPosition, rightInstance) : rightRest)

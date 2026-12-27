@@ -58,7 +58,7 @@ expected: |-
 
   axiom 1.$ax$Dict$KnownCtxt (c : sType → sType) : t$Dict$KnownCtxt c ~R ∀(a : sType). c a → tProxy (sType → sType) c → a → tBool
 
-  pub type 1.tCtxt (b : tBool) :: sType → sType @N {}
+  pub type family 1.tCtxt (b : tBool) :: sType → sType @N {}
 
   axiom 1.$ax$Ctxt$17 (b : tBool) : tCtxt b ~N t$Dict$Truthy
 

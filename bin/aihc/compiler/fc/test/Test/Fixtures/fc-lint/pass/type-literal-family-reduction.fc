@@ -14,8 +14,8 @@ import headers
   2.tOrdering :: 2.sType;
   2.cLT :: 2.tOrdering;
   3.tNatural :: 2.sType;
-  4.tCmpNat :: 3.tNatural 2.→ 3.tNatural 2.→ 2.tOrdering;
-  4.t+ :: 3.tNatural 2.→ 3.tNatural 2.→ 3.tNatural
+  family [2] 4.tCmpNat :: 3.tNatural 2.→ 3.tNatural 2.→ 2.tOrdering;
+  family [2] 4.t+ :: 3.tNatural 2.→ 3.tNatural 2.→ 3.tNatural
 
 import synonyms
   2.sLiftedRep = 2.cBoxedRep 2.cLifted;

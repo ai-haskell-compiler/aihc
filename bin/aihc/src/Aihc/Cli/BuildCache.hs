@@ -65,6 +65,7 @@ import Aihc.Cli.ArtifactCache (hashChunks)
 import Aihc.Cli.BuildStamp (StampRoots, rememberFileDigest)
 import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), compressBlob, decompressBlob, openRemote)
 import Aihc.Cli.SecondTry (SecondTries (..), newSecondTries, secondTryLimit)
+import Aihc.Cli.Sha256 qualified as SHA256
 import Aihc.Cli.WorkerSlots (WorkerSlots, withoutWorkerSlot)
 import Aihc.Hackage.Url (hideUrlCredentials)
 import Control.Concurrent (forkIO)
@@ -75,7 +76,6 @@ import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVa
 import Aihc.PackagePlan.Toml (Value (..), parseToml)
 import Control.Exception (IOException, SomeAsyncException, SomeException, bracket, bracket_, displayException, evaluate, finally, fromException, onException, throwIO, try)
 import Control.Monad (filterM, foldM, forM, forM_, join, unless, void, when)
-import Crypto.Hash.SHA256 qualified as SHA256
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.Char (isDigit, isSpace, toLower)

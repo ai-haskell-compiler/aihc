@@ -53,7 +53,7 @@ expected: |-
 
   axiom 1.$ax$Dict$Render (a : sType) : t$Dict$Render a ~R a → tBody a → 1.tUnit
 
-  pub type 1.tBody (a : sType) :: sType @N {}
+  pub type family 1.tBody (a : sType) :: sType @N {}
 
   axiom 1.$ax$Body$R$ct$a (ct : sType) (a : sType) : tBody (tR sType ct a) ~N tBytes
 

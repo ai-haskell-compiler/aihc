@@ -12,6 +12,7 @@ module Aihc.Fc.TypeOf
     extendTypeEnvWithPrograms,
     withUnboxedTuples,
     typeHead,
+    typeArguments,
     typeOf,
     exprType,
     exprTypeWith,
@@ -83,6 +84,11 @@ data TypeEnv = TypeEnv
     -- | The nominal axioms of each type family, by family name, in
     -- declaration order. They reduce a family application.
     teFamilyAxioms :: Map Name FamilyEquations,
+    -- | The declared number of arguments of each type family, with its kind
+    -- arguments. A family without an equation in scope is here too. Its
+    -- applications do not reduce, but they are not applications of an
+    -- injective type constructor. See 'isFamilyName'.
+    teFamilies :: Map Name Int,
     -- | Each name that is a key of 'teSynonyms' or of 'teFamilyAxioms'.
     -- A reduction tests each type constructor, and most of them have
     -- nothing to reduce, so one lookup here replaces a lookup in each map.
@@ -127,8 +133,6 @@ data TypeEnv = TypeEnv
 data FamilyEquations = FamilyEquations
   { -- | All the equations, in declaration order.
     familyAxioms :: [AxiomDecl],
-    -- | The largest number of arguments on a left-hand side.
-    familyArity :: Int,
     -- | The position of the key argument, from zero.
     familyKeyPosition :: Int,
     -- | For each head of a key argument, the equations that can match it or
@@ -147,7 +151,6 @@ indexFamily :: [AxiomDecl] -> FamilyEquations
 indexFamily equations =
   FamilyEquations
     { familyAxioms = equations,
-      familyArity = maximum (0 : map length arguments),
       familyKeyPosition = position,
       familyKeyed = Map.map (map snd . withUnkeyed) keyed,
       familyUnkeyed = map snd unkeyed
@@ -182,8 +185,7 @@ candidateEquations :: TypeEnv -> FamilyEquations -> Type -> [AxiomDecl]
 candidateEquations env family source =
   case typeHead =<< listToMaybe (drop (familyKeyPosition family) (typeArguments source)) of
     Just name
-      | not (Map.member name (teFamilyAxioms env)),
-        not (builtinFamilyName name) ->
+      | not (isFamilyName env name) ->
           Map.findWithDefault (familyUnkeyed family) name (familyKeyed family)
     _ -> familyAxioms family
 
@@ -207,7 +209,7 @@ canMatchEquation env family source =
     [] -> matches (familyUnkeyed family)
     key : _
       | Just name <- typeHead key,
-        Map.member name (teFamilyAxioms env) || builtinFamilyName name ->
+        isFamilyName env name ->
           matches (Map.findWithDefault (familyUnkeyed family) name (familyKeyed family))
       | variableHead key -> matches (familyUnkeyed family)
       | otherwise -> True
@@ -236,6 +238,7 @@ evaluateTypeEnv env =
     `seq` teSynonyms env
     `seq` teAxioms env
     `seq` teFamilyAxioms env
+    `seq` teFamilies env
     `seq` teReducibleHeads env
     `seq` teBinders env
     `seq` teConRepresentations env
@@ -277,6 +280,7 @@ emptyTypeEnv primPackage =
       teSynonyms = Map.empty,
       teAxioms = Map.empty,
       teFamilyAxioms = Map.empty,
+      teFamilies = Map.empty,
       teReducibleHeads = Map.empty,
       teBinders = Map.empty,
       teConRepresentations = Map.empty,
@@ -296,6 +300,7 @@ unionTypeEnv left right =
       teSynonyms = teSynonyms left `Map.union` teSynonyms right,
       teAxioms = teAxioms left `Map.union` teAxioms right,
       teFamilyAxioms = Map.unionWith (\first second -> indexFamily (List.foldl' (flip insertEquation) (familyAxioms first) (familyAxioms second))) (teFamilyAxioms left) (teFamilyAxioms right),
+      teFamilies = teFamilies left `Map.union` teFamilies right,
       teReducibleHeads = Map.unionWith unionHead (teReducibleHeads left) (teReducibleHeads right),
       teBinders = teBinders left `Map.union` teBinders right,
       teConRepresentations = teConRepresentations left `Map.union` teConRepresentations right,
@@ -362,6 +367,7 @@ addImports env imports =
       teSynonyms = importSynonyms imports `Map.union` teSynonyms env,
       teAxioms = importAxioms imports `Map.union` teAxioms env,
       teFamilyAxioms = addImportedFamilyAxioms (teFamilyAxioms env) (Map.elems (importAxioms imports)),
+      teFamilies = importFamilies imports `Map.union` teFamilies env,
       teReducibleHeads =
         List.foldl'
           addFamilyHead
@@ -380,6 +386,7 @@ addDecl env decl =
     DeclType declaration ->
       env
         { teHeaders = List.foldl' addConstructor (Map.insert (typeName declaration) (headerType (typeBinders declaration) (typeResult declaration)) (teHeaders env)) (typeCons declaration),
+          teFamilies = if typeIsFamily declaration then Map.insert (typeName declaration) (length (typeBinders declaration)) (teFamilies env) else teFamilies env,
           teConRepresentations = Map.fromList [(conName con, conRepresentation con) | con <- typeCons declaration, conRepresentation con /= HeapConstructor] `Map.union` teConRepresentations env,
           teConStrictFields = strictFields <> teConStrictFields env,
           teDataCons = if null (typeCons declaration) then teDataCons env else Map.insert (typeName declaration) (map conName (typeCons declaration)) (teDataCons env)
@@ -522,6 +529,7 @@ promotedKind env header
         (TyCon rightCon, rightArguments) <- spine (reduceSynonyms env right),
         leftCon == rightCon,
         Map.notMember leftCon (teReducibleHeads env),
+        not (isFamilyName env leftCon),
         length leftArguments == length rightArguments =
           foldM (\current (a, b) -> equalValues current (substTypes current a) (substTypes current b)) found (zip leftArguments rightArguments)
       | otherwise = Nothing
@@ -1086,9 +1094,31 @@ applyFamilyEquations env equations source = snd <$> select equations
         _ -> False
     isFamilyApplication ty =
       case typeHead ty of
-        Just name -> Map.member name (teFamilyAxioms env) || builtinFamilyHead name
+        Just name -> isFamilyName env name
         Nothing -> False
-    builtinFamilyHead = builtinFamilyName
+
+-- | Whether a name is a type family, with or without an equation in scope.
+-- To ask whether an application can reduce, use 'teReducibleHeads'.
+isFamilyName :: TypeEnv -> Name -> Bool
+isFamilyName env name = Map.member name (teFamilies env)
+
+-- | Whether a type is the application of a type family to at most the
+-- arguments that the family takes. Such an application is not injective.
+-- With more arguments, it is an application of the saturated part, and that
+-- application splits as each other application.
+isSaturatedFamily :: TypeEnv -> Type -> Bool
+isSaturatedFamily env ty =
+  case (`Map.lookup` teFamilies env) =<< typeHead ty of
+    Just arity -> length (typeArguments ty) <= arity
+    Nothing -> False
+
+-- | Whether a reduced type has no parts that an equality can give. It is a
+-- saturated family application, or its head is not an injective constructor.
+-- An application of a family to more arguments than it takes has parts.
+hasNoInjectiveParts :: TypeEnv -> Type -> Bool
+hasNoInjectiveParts env ty
+  | maybe False (isFamilyName env) (typeHead ty) = isSaturatedFamily env ty
+  | otherwise = headCanReduce env ty
 
 -- | Whether a name is the head of a built-in type-literal family.
 builtinFamilyName :: Name -> Bool
@@ -1234,8 +1264,8 @@ projectApplication :: TypeEnv -> (Type, Type) -> Maybe ((Type, Type), (Type, Typ
 projectApplication env (left, right) =
   case (asApplication left, asApplication right) of
     (TyApp leftFunction leftArgument, TyApp rightFunction rightArgument)
-      | not (saturatedFamily left),
-        not (saturatedFamily right) ->
+      | not (isSaturatedFamily env left),
+        not (isSaturatedFamily env right) ->
           Just ((leftFunction, rightFunction), (leftArgument, rightArgument))
     _ -> Nothing
   where
@@ -1244,14 +1274,6 @@ projectApplication env (left, right) =
     asApplication ty = case ty of
       TyFun _ _ argument result -> TyApp (TyApp (TyCon (wiredGhcTypes (tePrimPackage env) "(->)" SortTypeConstructor)) argument) result
       _ -> ty
-    saturatedFamily ty = case spine (0 :: Int) ty of
-      (TyCon name, count) | Just equations <- Map.lookup name (teFamilyAxioms env) ->
-        case familyAxioms equations of
-          equation : _ -> count <= snd (spine 0 (axiomLeft equation))
-          [] -> True
-      _ -> False
-    spine count (TyApp function _) = spine (count + 1) function
-    spine count ty = (ty, count)
 
 -- | Project equal nominal arguments from the same outer constructor.
 -- Zero selects the last argument, after any implicit kind arguments.
@@ -1275,11 +1297,13 @@ projectWrittenNominalArgument env index (left, right)
         select [leftDomain, leftRange] [rightDomain, rightRange]
       _ -> case (spine [] left, spine [] right) of
         ((TyCon leftHead, leftArgs), (TyCon rightHead, rightArgs))
-          | leftHead == rightHead,
-            leftHead `Map.notMember` teFamilyAxioms env ->
-              select leftArgs rightArgs
+          | leftHead == rightHead ->
+              -- Only the arguments after those that a family takes are
+              -- equal.
+              select (extraArguments leftHead leftArgs) (extraArguments leftHead rightArgs)
         _ -> Nothing
   where
+    extraArguments = drop . (\name -> Map.findWithDefault 0 name (teFamilies env))
     select leftArgs rightArgs
       | length leftArgs == length rightArgs && index < length leftArgs =
           Just (reverse leftArgs !! index, reverse rightArgs !! index)
@@ -1433,12 +1457,7 @@ matchAxiomWith inKind env = matchTypes inKind
     -- over-applied family, as @F s b@ for @F@ with one argument, is an
     -- application of @F s@.
     splitsFamilyApplication patternType actualType =
-      case typeHead actualType of
-        Just family
-          | Just equations <- Map.lookup family (teFamilyAxioms env),
-            typeHead patternType /= Just family ->
-              length (typeArguments actualType) <= familyArity equations
-        _ -> False
+      isSaturatedFamily env actualType && typeHead patternType /= typeHead actualType
 
 typesEqual :: TypeEnv -> Type -> Type -> Bool
 typesEqual env left right =
@@ -1564,7 +1583,7 @@ localEqualities env =
       case ty of
         TyVar {} -> True
         _ -> case typeHead ty of
-          Just name -> Map.member name (teFamilyAxioms env) || builtinFamilyName name
+          Just name -> isFamilyName env name
           Nothing -> False
     arrowEqualities left@TyFun {} right@TyFun {} = splitKinds (reduceType env left) (reduceType env right)
     arrowEqualities _ _ = []
@@ -1733,9 +1752,13 @@ refineKind env ty
 -- type constructor. Two other types give no equality.
 injectiveParts :: TypeEnv -> Type -> Type -> [(Type, Type)]
 injectiveParts env left right
-  | headCanReduce env left || headCanReduce env right = []
+  | hasNoInjectiveParts env left || hasNoInjectiveParts env right = []
   | otherwise = fromMaybe [] (parts left right)
   where
+    -- The saturated part of an application of a family to more arguments
+    -- than it takes has no parts.
+    parts left' right'
+      | isSaturatedFamily env left' || isSaturatedFamily env right' = Just [(left', right') | left' /= right']
     parts (TyCon leftName) (TyCon rightName)
       | leftName == rightName = Just []
     parts (TyApp leftFunction leftArgument) (TyApp rightFunction rightArgument) =

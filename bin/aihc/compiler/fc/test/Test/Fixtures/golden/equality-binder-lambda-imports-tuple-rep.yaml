@@ -42,11 +42,11 @@ expected: |-
     2.sLiftedRep = cBoxedRep cLifted;
     2.sType = tTYPE sLiftedRep
 
-  pub type 1.tF (a : sType) :: sType @N {}
+  pub type family 1.tF (a : sType) :: sType @N {}
 
   axiom 1.$ax$F$Unit : tF tUnit ~N tUnit
 
-  pub type 1.tG (a : sType) :: sType @N {}
+  pub type family 1.tG (a : sType) :: sType @N {}
 
   axiom 1.$ax$G$Unit : tG tUnit ~N tUnit
 

@@ -35,7 +35,7 @@ expected: |-
     pub 1.cCon :: ∀(r : tRuntimeRep) (k : tTYPE r). tV r k → tAtom r k
   }
 
-  pub type 1.tF (k : sType) (a : tAtom sLiftedRep k) :: sType @N @N {}
+  pub type family 1.tF (k : sType) (a : tAtom sLiftedRep k) :: sType @N @N {}
 
   axiom 1.$ax$F$17 (k0 : sType) (i : tV sLiftedRep k0) : tF k0 (cCon sLiftedRep k0 i) ~N tUnit
 status: pass

@@ -80,7 +80,7 @@ expected: |-
 
   axiom 1.$ax$Dict$HasDict (c : sType) (e : sType) : t$Dict$HasDict c e ~R e → tDict c
 
-  pub type 1.tStM (m : sType → sType) (a : sType) :: sType @N @N {}
+  pub type family 1.tStM (m : sType → sType) (a : sType) :: sType @N @N {}
 
   pub type 1.t$Dict$Pure (m : sType → sType) (a : sType) :: sType {
     pub 1.c$Dict$Pure :: ∀(m : sType → sType) (a : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (tStM m a ~ a) (t$Dict$Pure m a)

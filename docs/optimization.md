@@ -380,6 +380,14 @@ list in its interface, and the desugarer copies it into the imports. A type
 with no constructor, such as a primitive type, has no list, so its
 constructors are not known.
 
+System FC also knows which names are type families, and how many arguments
+each family takes. The number includes the kind arguments. A local
+declaration has the mark `type family`. An imported family carries the number
+in front of its header, as `family [1] 3.tElem :: 3.sType 3.→ 3.sType`. A
+family can have no equation in scope, so the equations do not give this fact.
+An application of a family to at most that number of arguments is not
+injective.
+
 The simplifier uses the list to speculate a case. An argument of a call can
 be a case on an evaluated variable with one alternative, whose constructor
 is the only constructor of its type. Such a case cannot fail and evaluates

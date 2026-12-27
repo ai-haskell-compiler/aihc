@@ -1876,6 +1876,13 @@ evalPrimitive name [value]
         RuntimeNode (GrinConstructor constructor _) _
           | Just index <- Map.lookup constructor indices -> pure [intRuntimeValue (toInteger index)]
         _ -> throwInterpret (InterpretPrimitiveTypeError name value)
+evalPrimitive "aihcDataField#" [value, position] = do
+  inspected <- inspectCaseValue value
+  index <- expectIntPrimitiveArgument "aihcDataField#" position
+  case inspected of
+    RuntimeNode (GrinConstructor _ _) fields
+      | field : _ <- drop (fromInteger (toInteger index)) fields -> pure [field]
+    _ -> throwInterpret (InterpretPrimitiveTypeError "aihcDataField#" value)
 evalPrimitive "reallyUnsafePtrEquality#" [left, right] =
   pure [intRuntimeValue (if left == right then 1 else 0)]
 evalPrimitive "sameMutVar#" [left, right] = do

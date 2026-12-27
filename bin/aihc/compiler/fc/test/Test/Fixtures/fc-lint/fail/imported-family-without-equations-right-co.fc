@@ -1,0 +1,25 @@
+scope 1 = "" Test
+scope 2 = "aihc-prim" GHC.Types
+scope 3 = "test" Library
+
+import headers
+  2.tLevity :: 2.sType;
+  2.sLiftedRep :: 2.tRuntimeRep;
+  2.tRuntimeRep :: 2.sType;
+  2.tTYPE :: ∀(rep : 2.tRuntimeRep). 2.sType;
+  2.sType :: 2.sType;
+  2.cBoxedRep :: 2.tLevity 2.→ 2.tRuntimeRep;
+  2.cLifted :: 2.tLevity;
+  2.t[] :: ∀(a : 2.sType). 2.sType;
+  2.c[] :: ∀(a : 2.sType). 2.t[] a;
+  2.cTupleRep :: 2.t[] 2.tRuntimeRep 2.→ 2.tRuntimeRep;
+  family [1] 3.tG :: 2.sType 2.→ 2.sType
+
+import synonyms
+  2.sLiftedRep = 2.cBoxedRep 2.cLifted;
+  2.sType = 2.tTYPE 2.sLiftedRep
+
+val 1.vcast :: ∀(a : 2.sType). ∀(b : 2.sType). FUN @(2.cTupleRep (2.c[] 2.tRuntimeRep)) @2.sLiftedRep (3.tG a ~ 3.tG b) (a 2.→ b)
+ = Λ(a : 2.sType). Λ(b : 2.sType).
+  λ(c : 3.tG a ~ 3.tG b). λ(x : a).
+    x ▷ right-co (c)

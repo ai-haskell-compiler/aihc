@@ -31,13 +31,13 @@ expected: |-
     2.sLiftedRep = cBoxedRep cLifted;
     2.sType = tTYPE sLiftedRep
 
-  pub type 1.tSing (k : sType) :: k → sType @N {}
+  pub type family 1.tSing (k : sType) :: k → sType @N {}
 
   pub type 1.tWrappedSing (k : sType) (a : k) :: sType {}
 
   axiom 1.$ax$WrappedSing (k : sType) (a : k) : tWrappedSing k a ~R tSing k a
 
-  pub type 1.tU (k : sType) (a : k) (ws : tWrappedSing k a) :: tSing k a @N @N @N {}
+  pub type family 1.tU (k : sType) (a : k) (ws : tWrappedSing k a) :: tSing k a @N @N @N {}
 
   axiom 1.$ax$U$17 (k0 : sType) (a : k0) (s : tSing k0 a) : tU k0 a (cWrapSing k0 a s) ~N s
 status: pass

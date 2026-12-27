@@ -26,6 +26,7 @@ import Aihc.Cli.Repl (ReplStreams (..), replSession)
 import Aihc.Cli.Run (runExecutable)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact, encodeResolveArtifact)
 import Aihc.Cli.SecondTry (RequestFailure (..), SecondTries (..), newSecondTries, requestOutcome, secondTryLimit, withSecondTry)
+import Aihc.Cli.Sha256 qualified as SHA256
 import Aihc.Cli.Splice (withNativeSplices, withSandboxedSplices, withSplices)
 import Aihc.Cli.Test (TestSuiteResult (..), buildTests, buildTestsWith, renderTestSummary, runTestSuites)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
@@ -54,17 +55,19 @@ import Control.Concurrent.Async (async, cancel, waitCatch)
 import Control.Exception (IOException, SomeException, bracket, displayException, try)
 import Control.Monad (foldM, forM, forM_, void, when, (>=>))
 import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BS8
 import Data.ByteString.Lazy qualified as BL
-import Data.Char (isSpace)
+import Data.Char (isDigit, isSpace)
 import Data.Functor ((<&>))
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
-import Data.List (find, isInfixOf, isPrefixOf, isSuffixOf, sort, stripPrefix)
+import Data.List (find, isInfixOf, isPrefixOf, isSuffixOf, sort, stripPrefix, tails)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.Time (UTCTime (..), fromGregorian)
+import Numeric (showHex)
 import System.Directory
   ( canonicalizePath,
     createDirectory,
@@ -213,6 +216,8 @@ tests =
                        testCase "counts the tick boxes of a program with --coverage" (test_buildCoverage optimizedStore),
                        testCase "runs other threads during a safe foreign call" (test_buildSafeCallHandover coreStore),
                        testCase "ends an STM wait when a timer fires before the wait starts" (test_buildStmTimerWake coreStore),
+                       testCase "derives Eq, Ord, and Show from tables" (test_buildDerivedTables coreStore),
+                       testCase "frees the input that an old thunk consumes" (test_buildOldThunkInput coreStore),
                        testCase "ends an STM descriptor wait when the descriptor becomes ready" (test_buildStmDescriptorWake coreStore),
                        testCase "raises a deadlock exception only in the newest blocked thread" (test_buildStmDeadlock coreStore),
                        testCase "waits for the action of runInBoundThread after an exception" (test_buildBoundWait coreStore),
@@ -314,6 +319,7 @@ tests =
                      [ testCase "a cancelled memo owner gives no result to the tasks that wait" test_memoCancelledOwner,
                        testCase "the timeline has no more rows than slots" test_timelineSlotRows,
                        testCase "a task with a critical chain goes first" test_criticalChainFirst,
+                       testCase "gives the SHA-256 digest of a string in chunks" test_sha256Chunks,
                        testCase "a task with a short chain keeps its place" test_shortChainKeepsPlace
                      ],
                    testGroup
@@ -4025,6 +4031,100 @@ test_buildStmTimerWake getStore = do
         assertEqual "stm-timer-wake exit status" ExitSuccess status
         assertEqual "stm-timer-wake stdout" "done\n" stdout
 
+-- At -O0, the derived instances are tables that shared functions interpret.
+-- The fixtures of the other test suites use the form with one function for
+-- each instance.
+test_buildDerivedTables :: IO SeedStore -> Assertion
+test_buildDerivedTables getStore =
+  buildAndRunFixture getStore "derived-tables" (const (pure ())) $
+    unlines
+      [ "Leaf",
+        "One (-1) Red",
+        "One 2 Blue",
+        "Rec (Record {count = -3, (+++) = True, color = Just Green})",
+        "(-4) :*: (5 :*: Leaf)",
+        "Leaf `Foo` 'c'",
+        "Pair (Pair Leaf Leaf) (One 6 Red)",
+        "[EQ,LT,LT,LT,LT,LT,LT]",
+        "[GT,EQ,LT,LT,LT,LT,LT]",
+        "[GT,GT,EQ,LT,LT,LT,LT]",
+        "[GT,GT,GT,EQ,LT,LT,LT]",
+        "[GT,GT,GT,GT,EQ,LT,LT]",
+        "[GT,GT,GT,GT,GT,EQ,LT]",
+        "[GT,GT,GT,GT,GT,GT,EQ]",
+        "[0,1,2,3,4,5,6]",
+        "Chain (Just 1) (Chain (Just (-2)) End)",
+        "(LT,True)",
+        "(False,LT)",
+        "Chain 'x' (Chain 'x' (Ch"
+      ]
+
+-- A thunk under evaluation does not need its free variables. When the thunk
+-- was old, a collection kept them until the evaluation ended. The program
+-- then held a list of 320 MB. The live data is now less than 10 MB.
+test_buildOldThunkInput :: IO SeedStore -> Assertion
+test_buildOldThunkInput getStore =
+  buildAndRunFixture getStore "old-thunk-input" checkLiveBytes "(6000000,6888897)\n"
+  where
+    checkLiveBytes statistics =
+      case stripPrefix "\"max_live_bytes\":" =<< find ("\"max_live_bytes\":" `isPrefixOf`) (tails statistics) of
+        Just value -> do
+          let bytes = read (takeWhile isDigit (dropWhile (== ' ') value)) :: Integer
+          assertBool ("live bytes: " <> show bytes) (bytes < 64 * 1000 * 1000)
+        Nothing -> assertFailure ("no live bytes in the statistics: " <> statistics)
+
+-- | Build a fixture with one program at -O0, run the program, and compare
+-- its output. Then check the statistics that the runtime writes.
+buildAndRunFixture :: IO SeedStore -> String -> (String -> Assertion) -> String -> Assertion
+buildAndRunFixture getStore name checkStatistics expected = do
+  fixtureRoot <- findFixtureRoot ("bin/aihc/test/Test/Fixtures/build" </> name)
+  withSandbox getStore ("aihc-build-" <> name) $ \sandbox -> do
+    storeRoot <- sandboxStore sandbox "store"
+    let buildRoot = sandboxRoot sandbox </> "build"
+        options =
+          BuildOptions
+            { buildInput = fixtureRoot,
+              buildSourceDirectories = [],
+              buildPackageConstraints = [],
+              buildTarget = buildHostTarget,
+              buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot,
+              buildWorkspace = Nothing,
+              buildKeepCore = False,
+              buildRemarks = False,
+              buildKeepGrin = False,
+              buildKeepLir = False,
+              buildKeepNative = False,
+              buildLint = False,
+              buildCheckPrimBounds = False,
+              buildProfileAllocations = False,
+              buildTicky = False,
+              buildCoverage = False,
+              buildProfile = False,
+              buildDebugSymbols = False,
+              buildInfoTableMap = False,
+              buildLto = False,
+              buildOptimization = O0,
+              buildNoLink = False,
+              buildOnlyDependencies = False,
+              buildNoPie = False,
+              buildEngineImage = False,
+              buildVerbose = False,
+              buildPrintTimings = False,
+              buildTimingReport = Nothing,
+              buildOutput = Nothing,
+              buildExecutables = [],
+              buildPlanOptions = defaultPlanOptions
+            }
+    outputs <- build options
+    case outputs of
+      [executable] -> do
+        let statisticsFile = sandboxRoot sandbox </> "statistics.json"
+        result <- timeout (30 * 1000000) (readCreateProcessWithExitCode ((proc executable []) {env = Just [("AIHC_RTS_STATS", statisticsFile)]}) "")
+        assertEqual (name <> " result") (Just (ExitSuccess, expected, "")) result
+        readFile statisticsFile >>= checkStatistics
+      _ -> assertFailure ("built executables: " <> show outputs)
+
 -- The transaction of threadWaitReadSTM retries while the descriptor is not
 -- ready. The runtime runs a transaction in retry again only when a variable
 -- that it read changes. Before, the transaction started a timer but did not
@@ -6003,10 +6103,18 @@ test_memoCancelledOwner = do
 test_timelineSlotRows :: Assertion
 test_timelineSlotRows = do
   slots <- newWorkerSlots 2
-  let task number = Task (TaskId number) TaskParse number Set.empty 0 (threadDelay 200)
+  let task number = Task (TaskId number) TaskParse number Set.empty 0 (Nothing <$ threadDelay 200)
   timings <- runTaskGraphWithSlots noTaskObserver slots 16 (`addTasks` map task [1 .. 64])
   let rows = [line | line <- lines (renderTaskTimeline False [] timings), " |" `isInfixOf` line]
   assertEqual "the rows of the timeline" 2 (length rows)
+
+-- | The long message of FIPS 180-4, in chunks that do not end with a block.
+-- A wrong digest gives no error in a build, but each cache key changes.
+test_sha256Chunks :: Assertion
+test_sha256Chunks = do
+  let message = BL.fromChunks (replicate 200 (BS8.replicate 4999 'a') <> [BS8.replicate 200 'a'])
+      digest = concatMap (\byte -> (if byte < 16 then "0" else "") <> showHex byte "") (BS.unpack (SHA256.hashlazy message))
+  assertEqual "the digest" "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0" digest
 
 -- | Task 2 is ready when task 0 adds task 3 above it. The chain of task 2
 -- is then longer than task 1, and most of the remaining time.
@@ -6035,6 +6143,6 @@ startOrder graphTasks = do
   slots <- newWorkerSlots 1
   started <- newIORef []
   let task number kind dependencies cost action =
-        Task (TaskId number) kind number (Set.fromList (map TaskId dependencies)) cost (modifyIORef' started (number :) >> action)
+        Task (TaskId number) kind number (Set.fromList (map TaskId dependencies)) cost (Nothing <$ (modifyIORef' started (number :) >> action))
   _ <- runTaskGraphWithSlots noTaskObserver slots 0 (\graph -> addTasks graph (graphTasks task graph))
   reverse <$> readIORef started

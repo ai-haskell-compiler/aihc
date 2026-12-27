@@ -85,14 +85,14 @@ expected: |-
     3.sLiftedRep = cBoxedRep cLifted;
     3.sType = tTYPE sLiftedRep
 
-  pub type 1.tSing (k : sType) :: k → sType @N {}
+  pub type family 1.tSing (k : sType) :: k → sType @N {}
 
   pub type 1.tTyFun ($parameter : sType) ($parameter{1} : sType) :: sType {}
 
   pub type 1.s~> (a : sType) (b : sType) :: sType =
     tTyFun a b → sType
 
-  pub type 1.tApply (k1 : sType) (k2 : sType) (f : tTyFun k1 k2 → sType) (x : k1) :: k2 @N @N @N @N {}
+  pub type family 1.tApply (k1 : sType) (k2 : sType) (f : tTyFun k1 k2 → sType) (x : k1) :: k2 @N @N @N @N {}
 
   pub type 1.tSigma (s : sType) ($parameter : tTyFun s sType → sType) :: sType {
     pub 1.c:&: :: ∀(s : sType) (t : tTyFun s sType → sType) (fst : s). tSing s fst → tApply s sType t fst → tSigma s t
@@ -108,11 +108,11 @@ expected: |-
 
   axiom 1.$ax$Sing$Sigma$s$t (s : sType) (t : tTyFun s sType → sType) : tSing (tSigma s t) ~N tSSigma s t
 
-  pub type 1.tFstSigma (s : sType) (t : tTyFun s sType → sType) (sig : tSigma s t) :: s @N @N @N {}
+  pub type family 1.tFstSigma (s : sType) (t : tTyFun s sType → sType) (sig : tSigma s t) :: s @N @N @N {}
 
   axiom 1.$ax$FstSigma$18 (k0 : sType) (fst : k0) (a : tTyFun k0 sType → sType) (_ : tSing k0 fst) (_{1} : tApply k0 sType a fst) : tFstSigma k0 a (c:&: k0 a fst _ _{1}) ~N fst
 
-  pub type 1.tSndSigma (s : sType) (t : tTyFun s sType → sType) (sig : tSigma s t) :: tApply s sType t (tFstSigma s t sig) @N @N @N {}
+  pub type family 1.tSndSigma (s : sType) (t : tTyFun s sType → sType) (sig : tSigma s t) :: tApply s sType t (tFstSigma s t sig) @N @N @N {}
 
   axiom 1.$ax$SndSigma$19 (k0 : sType) (a : tTyFun k0 sType → sType) (a{1} : k0) (b : tApply k0 sType a a{1}) (_ : tSing k0 a{1}) : tSndSigma k0 a (c:&: k0 a a{1} _ b) ~N b
 
@@ -215,7 +215,7 @@ expected: |-
     constructors [1.c:%&:] 1.tSSigma :: ∀(s : sType) (t : tTyFun s sType → sType) ($parameter : tSigma s t). sType;
     1.tSWrappedSing :: ∀(k : sType) (a : k) (ws : tWrappedSing k a). sType;
     constructors [1.c:&:] 1.tSigma :: ∀(s : sType) ($parameter : tTyFun s sType → sType). sType;
-    1.tSing :: ∀(k : sType). k → sType;
+    family [1] 1.tSing :: ∀(k : sType). k → sType;
     3.tTYPE :: ∀(rep : tRuntimeRep). sType;
     1.tTyFun :: ∀($parameter : sType) ($parameter{1} : sType). sType;
     3.sType :: sType;

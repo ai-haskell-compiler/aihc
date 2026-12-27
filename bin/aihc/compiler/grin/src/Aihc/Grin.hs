@@ -34,6 +34,7 @@ module Aihc.Grin
     mergeIdenticalFunctions,
     mergeIdenticalPlainFunctions,
     lowerProgram,
+    lowerCompactProgram,
     finishGrinProgram,
     PointsTo,
     PointsToStats (..),
@@ -79,7 +80,7 @@ import Aihc.Grin.Cps
   )
 import Aihc.Grin.Gc (GcGrinProgram, entryGcProgram, gcContinuationFrames, gcContinuationFunctions, gcFunctionContinuations, gcGrinProgram, gcUpdatingThunks, gcEnumeration, lowerGc)
 import Aihc.Grin.Lint (GrinLintError (..), lintCpsProgram, lintGcProgram, lintNodeArities, lintProgram)
-import Aihc.Grin.Lower (finishGrinProgram, lowerProgram)
+import Aihc.Grin.Lower (finishGrinProgram, lowerCompactProgram, lowerProgram)
 import Aihc.Grin.Merge (mergeIdenticalFunctions, mergeIdenticalPlainFunctions)
 import Aihc.Grin.Parser (GrinParseError, parseExpr, parseProgram, renderParseError)
 import Aihc.Grin.PointsTo (PointsTo, PointsToRewrites (..), PointsToStats (..), analyzePointsTo, analyzePointsToWith, pointsToStats, rewriteWithPointsTo, totalPointsToRewrites, widenLimit)

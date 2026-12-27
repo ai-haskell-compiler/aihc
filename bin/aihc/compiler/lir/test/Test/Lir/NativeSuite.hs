@@ -23,6 +23,7 @@ import Aihc.Lir.Interpret (Value (..), renderValues)
 import Aihc.Lir.Lower (LowerTarget, ModuleSettings (..), defaultModuleSettings, heapErasCArguments, lowerEntry, lowerModule, runtimeLirUnit)
 import Aihc.Llvm.Lir (CodeGoal (..))
 import Aihc.Native (NativeTarget (..), executableEntryName, renderNativeTarget)
+import Aihc.Native.Template (newTemplateCache)
 import Aihc.Parser.Syntax (Extension (ExtendedLiterals, MagicHash, UnboxedSums, UnboxedTuples))
 import Aihc.Resolve (PackageId (..))
 import Aihc.Testing.ExceptionProgram (synchronousExceptionProgram)
@@ -105,6 +106,7 @@ tests backend = do
             [ testCase "runs fork# and yield# with FIFO scheduling" (programTest backend "PCAB" schedulerProgram),
               testCase "catches a synchronous exception" (programTest backend "E" synchronousExceptionProgram),
               testCase "runs a program whose object is written in parts" (partsProgramTest backend "PCAB" schedulerProgram),
+              testCase "copies functions that refer to the trap messages in different orders" (either (assertFailure . Grin.renderParseError) (partsProgramTest backend "K") (parseProgram trapOrderProgram)),
               testCase "blocks and wakes threads that enter a shared blackhole" (programTest backend "TA" blackholeSchedulerProgram),
               testCase "waits for stdin and resumes an async stdio continuation" (stdioTest backend),
               testCase "writes the cost-centre profile of a program built with cost centres" (costCentreProfileTest backend),
@@ -482,6 +484,12 @@ programTest backend expected program = do
 -- zero gives parts to this small program. The object must be the same with
 -- one thread and with four threads, and the program must link and give the
 -- correct output.
+--
+-- With a template cache, an object must not depend on the modules that the
+-- build compiled before it. Thus the object must be the same with an empty
+-- cache and with a cache that has the machine code of the functions already.
+-- The program with its functions in the reverse order fills that cache, so
+-- the names of the values are different.
 partsProgramTest :: NativeBackend -> String -> GrinProgram -> IO ()
 partsProgramTest backend expected program =
   when (backendTarget backend `elem` [AppleArm64, LinuxAmd64]) $ do
@@ -492,22 +500,67 @@ partsProgramTest backend expected program =
                 | global <- grinGlobals program
                 ]
             }
-    gc <- either (assertFailure . show) (pure . lowerGc) (toCpsGrin linkedProgram)
+        reversedProgram = linkedProgram {grinFunctions = reverse (grinFunctions linkedProgram)}
+        object threads templates source = withTempDirectory "aihc-grin-parts" $ \directory -> do
+          gc <- either (assertFailure . show) (pure . lowerGc) (toCpsGrin source)
+          let path = directory </> "parts.o"
+          _ <- compileGrinToFor Wasm.Static (Just (ModuleParts 0 threads id templates)) Nothing False defaultModuleSettings FastCode (backendTarget backend) Nothing gc (directory </> "parts.s") path
+          bytes <- BL.readFile path
+          _ <- evaluate (BL.length bytes)
+          pure bytes
     entryLir <- either (assertFailure . show) pure (lowerEntry (backendLowerTarget backend) False [])
-    [oneThread, fourThreads] <- forM [1, 4] $ \threads -> withTempDirectory "aihc-grin-parts" $ \directory -> do
-      let path = directory </> "parts.o"
-      _ <- compileGrinToFor Wasm.Static (Just (ModuleParts 0 threads id)) Nothing False defaultModuleSettings FastCode (backendTarget backend) Nothing gc (directory </> "parts.s") path
-      bytes <- BL.readFile path
-      _ <- evaluate (BL.length bytes)
-      pure bytes
+    oneThread <- object 1 Nothing linkedProgram
+    fourThreads <- object 4 Nothing linkedProgram
+    emptyCache <- newTemplateCache
+    compiled <- object 1 (Just emptyCache) linkedProgram
+    filledCache <- newTemplateCache
+    _ <- object 1 (Just filledCache) reversedProgram
+    copied <- object 1 (Just filledCache) linkedProgram
     assertBool "the object does not depend on the number of threads" (oneThread == fourThreads)
-    let moduleUnit = BackendObject fourThreads
+    assertBool "the object does not depend on the content of the template cache" (compiled == copied)
     entryUnit <- compileUnit backend entryLir
-    when (backendRuns backend) $
-      withProgramExecutable backend [moduleUnit, entryUnit] $ \executablePath -> do
+    when (backendRuns backend) . forM_ [fourThreads, copied] $ \bytes ->
+      withProgramExecutable backend [BackendObject bytes, entryUnit] $ \executablePath -> do
         (programExit, programOut, programErr) <- readProcessWithExitCode executablePath [] ""
         assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
         assertEqual "program stdout" expected programOut
+
+-- | The number of a trap message in an object comes from the first function
+-- that refers to it. @convert@ refers to the conversion message and then to
+-- the division message. @divide@ refers to the division message only, and it
+-- is before @convert@ in the reversed program that fills the cache.
+trapOrderProgram :: Text
+trapOrderProgram =
+  T.unlines
+    [ "primitive quotWord# :: WordRep/2",
+      "primitive double2Int# :: IntRep/1",
+      "primitive int2Double# :: DoubleRep/1",
+      "primitive int2Word# :: WordRep/1",
+      "constructor Nil/0 []",
+      "foreign $ffi$putchar = unsafe \"putchar\" :: (int32) -> int32 ! pure",
+      "pub global main = (P$main/[[]])",
+      "",
+      "$convert (n :: IntRep) (d :: WordRep) -> WordRep =",
+      "  (x :: DoubleRep) <- primitive-call @DoubleRep int2Double# (n :: IntRep)",
+      "  (i :: IntRep) <- primitive-call @IntRep double2Int# (x :: DoubleRep)",
+      "  (w :: WordRep) <- primitive-call @WordRep int2Word# (i :: IntRep)",
+      "  (q :: WordRep) <- primitive-call @WordRep quotWord# (w :: WordRep) (d :: WordRep)",
+      "  constant (q :: WordRep)",
+      "",
+      "$divide (n :: WordRep) (d :: WordRep) -> WordRep =",
+      "  (q :: WordRep) <- primitive-call @WordRep quotWord# (n :: WordRep) (d :: WordRep)",
+      "  constant (q :: WordRep)",
+      "",
+      "$main -> BoxedRep Lifted =",
+      "  (a :: WordRep) <- call @WordRep $convert (42 :: IntRep) (2 :: WordRep)",
+      "  (b :: WordRep) <- call @WordRep $divide (a :: WordRep) (3 :: WordRep)",
+      "  case (b :: WordRep) as tested :: WordRep of",
+      "    7 ->",
+      "      (out :: Int32Rep) <- foreign-call $ffi$putchar = unsafe \"putchar\" :: (int32) -> int32 ! pure with (75 :: Int32Rep)",
+      "      store (CNil)",
+      "    _ ->",
+      "      store (CNil)"
+    ]
 
 -- | A program built with cost centres writes the report and the folded
 -- stacks at exit. The allocation samples are the same on each run, so the

@@ -49,7 +49,7 @@ expected: |-
     pub 1.cVector :: ∀(a : sType). a → tVector a
   }
 
-  pub type 1.tMutable (v : sType → sType) :: sType → sType → sType @N {}
+  pub type family 1.tMutable (v : sType → sType) :: sType → sType → sType @N {}
 
   axiom 1.$ax$Mutable$Vector : tMutable tVector ~N tMVector
 

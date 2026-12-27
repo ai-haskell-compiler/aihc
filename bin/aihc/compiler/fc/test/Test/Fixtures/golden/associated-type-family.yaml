@@ -45,7 +45,7 @@ expected: |-
 
   axiom 1.$ax$Dict$Container (c : sType) : t$Dict$Container c ~R c → tNat
 
-  pub type 1.tElem (c : sType) :: sType @N {}
+  pub type family 1.tElem (c : sType) :: sType @N {}
 
   axiom 1.$ax$Elem$Bag : tElem tBag ~N tBag
 

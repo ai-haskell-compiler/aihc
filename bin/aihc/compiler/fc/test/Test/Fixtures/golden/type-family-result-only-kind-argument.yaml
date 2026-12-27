@@ -45,9 +45,9 @@ expected: |-
   pub type 1.s~> (a : sType) (b : sType) :: sType =
     tTyFun a b → sType
 
-  pub type 1.tApply (k1 : sType) (k2 : sType) (f : tTyFun k1 k2 → sType) (x : k1) :: k2 @N @N @N @N {}
+  pub type family 1.tApply (k1 : sType) (k2 : sType) (f : tTyFun k1 k2 → sType) (x : k1) :: k2 @N @N @N @N {}
 
-  pub type 1.tF (k1 : sType) (k2 : sType) (r : sType) :: (k1 → k2) → tTyFun k1 r → sType @N @N @N {}
+  pub type family 1.tF (k1 : sType) (k2 : sType) (r : sType) :: (k1 → k2) → tTyFun k1 r → sType @N @N @N {}
 
   pub type 1.tProxy (k : sType) (a : k) :: sType {
     pub 1.cProxy :: ∀(k : sType) (a : k). tProxy k a

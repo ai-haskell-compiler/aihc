@@ -49,7 +49,7 @@ expected: |-
     3.sLiftedRep = cBoxedRep cLifted;
     3.sType = tTYPE sLiftedRep
 
-  type 1.tF (a : sType) :: sType @N {}
+  type family 1.tF (a : sType) :: sType @N {}
 
   axiom 1.$ax$F$aihc-prim:GHC.Types.Int : tF tInt ~N tInt
 

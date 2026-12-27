@@ -492,6 +492,7 @@ prepareEvalProgram sourceName program =
             Fc.DeclType
               Fc.TypeDecl
                 { Fc.typeVis = Fc.Private,
+                  Fc.typeIsFamily = False,
                   Fc.typeName = resultTypeName,
                   Fc.typeBinders = [],
                   Fc.typeResult = Fc.TyApp (Fc.TyCon typeName) liftedRepresentation,

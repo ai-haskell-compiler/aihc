@@ -140,7 +140,8 @@ pruneImportEntries reaches imports =
       importConRepresentations = kept (importConRepresentations imports),
       importConStrictFields = MonoidMap.filterKeys reaches (importConStrictFields imports),
       importDataCons = kept (importDataCons imports),
-      importStrictParameters = kept (importStrictParameters imports)
+      importStrictParameters = kept (importStrictParameters imports),
+      importFamilies = kept (importFamilies imports)
     }
   where
     kept :: Map Name a -> Map Name a

@@ -56,6 +56,7 @@ import Aihc.Native.Emit qualified as Emit
 import Aihc.Native.Lir
 import Aihc.Native.Lir qualified as Native
 import Aihc.Native.Move (orderMoves)
+import Aihc.Native.Template (TemplateCache)
 import Control.Monad (when)
 import Data.Array (Array, listArray, (!))
 import Data.Bits (shiftR)
@@ -96,7 +97,7 @@ writeLirObjectWith :: Bool -> Module -> FilePath -> IO ()
 writeLirObjectWith = Emit.writeLirObjectWith objectBackend
 
 -- | Consume each LIR item as GC-GRIN conversion completes it.
-writeGrinObjectWith :: Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
+writeGrinObjectWith :: Maybe TemplateCache -> Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
 writeGrinObjectWith = Emit.writeGrinObjectWith objectBackend
 
 -- | 'writeGrinObjectWith' for a large module in parts. See
@@ -109,6 +110,7 @@ objectBackend =
   Emit.ObjectBackend
     { Emit.obNative = amd64Backend,
       Emit.obLowerTarget = amd64Target,
+      Emit.obTarget = 1,
       Emit.obStatement = applyStatement,
       Emit.obImage = writeAmd64ElfWith,
       Emit.obError = Amd64LirObjectError . T.pack . show

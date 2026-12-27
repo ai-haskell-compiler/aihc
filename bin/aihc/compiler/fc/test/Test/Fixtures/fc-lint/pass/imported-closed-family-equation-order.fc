@@ -12,7 +12,7 @@ import headers
   2.cLifted :: 2.tLevity;
   2.tBool :: 2.sType;
   2.cFalse :: 2.tBool;
-  3.tAnd :: ∀(a : 2.tBool). ∀(b : 2.tBool). 2.tBool
+  family [2] 3.tAnd :: ∀(a : 2.tBool). ∀(b : 2.tBool). 2.tBool
 
 import synonyms
   2.sLiftedRep = 2.cBoxedRep 2.cLifted;

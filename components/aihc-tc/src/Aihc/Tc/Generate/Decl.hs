@@ -3333,8 +3333,13 @@ tcInstanceDeclBodies (DeclInstance instanceDecl)
             map tyVarBinderName (instanceDeclForall instanceDecl)
               <> concatMap freeTypeVars (instanceDeclHead instanceDecl : instanceDeclContext instanceDecl)
           instanceScope = tyVarScope (filter ((`elem` sourceNames) . tvName) (tcInstanceTyVars annotation))
+          -- A generated body can name the variables of the instance head in
+          -- each language edition.
+          inScope
+            | isJust (instanceDeclDerived instanceDecl) = withImpliedScopedTyVars instanceScope
+            | otherwise = withScopedTyVars instanceScope
       items <-
-        withScopedTyVars instanceScope $
+        inScope $
           mapM (tcInstanceItemBody instanceScope schemes givens (instanceMethodSignatures (instanceDeclItems instanceDecl))) (instanceDeclItems instanceDecl)
       pure (DeclInstance (instanceDecl {instanceDeclItems = items}))
 tcInstanceDeclBodies (DeclTc info inner) = DeclTc info <$> tcInstanceDeclBodies inner

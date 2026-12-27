@@ -35,7 +35,7 @@ expected: |-
 
   axiom 1.$ax$Dict$Ind (sh : sType) : t$Dict$Ind sh ~R sh → tIx sh → tUnit
 
-  pub type 1.tIx (sh : sType) :: sType @N {}
+  pub type family 1.tIx (sh : sType) :: sType @N {}
 
   pub type 1.tK (tag : sType) :: sType {}
 

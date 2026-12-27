@@ -301,6 +301,7 @@ library
     Aihc.Cli.Run
     Aihc.Cli.RunStamp
     Aihc.Cli.SecondTry
+    Aihc.Cli.Sha256
     Aihc.Cli.Splice
     Aihc.Cli.StageReport
     Aihc.Cli.Store
@@ -393,6 +394,7 @@ library
     Aihc.Native
     Aihc.Native.ChildOutput
     Aihc.Native.Load
+    Aihc.Native.Template
     Aihc.Prim.Wiring
     Aihc.Th.Convert
     Aihc.Th.Flatten
@@ -421,6 +423,7 @@ library
     Aihc.Lir.Division
     Aihc.Lir.Flat
     Aihc.Lir.Names
+    Aihc.Lir.Shape
     Aihc.Lir.Simplify
     Aihc.Native.Elf
     Aihc.Native.Emit
@@ -440,6 +443,7 @@ library
   c-sources:
     cbits/aihc_clone.c
     cbits/aihc_cpu_time.c
+    cbits/aihc_sha256.c
 
   hs-source-dirs:
     src

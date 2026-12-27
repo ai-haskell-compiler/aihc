@@ -82,7 +82,7 @@ program = do
     imports <- foldr ($) emptyImports . concat <$> MP.many importGroup
     (\decls -> Program imports decls Map.empty) <$> MP.many declaration
   where
-    emptyImports = Imports Map.empty Map.empty Map.empty Map.empty Map.empty MonoidMap.empty Map.empty Map.empty
+    emptyImports = Imports Map.empty Map.empty Map.empty Map.empty Map.empty MonoidMap.empty Map.empty Map.empty Map.empty
 
 primitiveEntry :: Parser (Name, ForeignCall)
 primitiveEntry = do
@@ -119,6 +119,7 @@ importEntries entry = entry `MP.sepBy1` symbol ";"
 
 importedHeader :: Parser (Imports -> Imports)
 importedHeader = do
+  family <- MP.optional (keyword "family" *> brackets int)
   dataCons <- MP.optional (keyword "constructors" *> brackets (topName SortDataConstructor `MP.sepBy` symbol ","))
   strictFields <- constructorStrictFields
   representation <- constructorRepresentation
@@ -131,7 +132,8 @@ importedHeader = do
             importConRepresentations = if representation == HeapConstructor then importConRepresentations imports else Map.insert name representation (importConRepresentations imports),
             importConStrictFields =
               MonoidMap.adjust (strictFields <>) name (importConStrictFields imports),
-            importDataCons = maybe (importDataCons imports) (\constructors -> Map.insert name constructors (importDataCons imports)) dataCons
+            importDataCons = maybe (importDataCons imports) (\constructors -> Map.insert name constructors (importDataCons imports)) dataCons,
+            importFamilies = maybe (importFamilies imports) (\arity -> Map.insert name arity (importFamilies imports)) family
           }
     )
 
@@ -180,6 +182,7 @@ typeOrSynonym :: Parser Decl
 typeOrSynonym = do
   vis <- optionalPub
   _ <- keyword "type"
+  family <- MP.option False (True <$ keyword "family")
   name <- topName SortTypeConstructor
   binders <- MP.many openPiBinder
   _ <- symbol "::"
@@ -187,12 +190,13 @@ typeOrSynonym = do
   roles <- MP.option [] roleList
   MP.choice
     [ do
+        when family (fail "a type family has no right-hand side")
         _ <- symbol "="
         DeclSynonym
           . SynonymDecl vis name {nameSort = SortSynonym} binders result
           <$> fcType,
       DeclType
-        . TypeDecl vis name binders result (defaultRoles binders roles)
+        . TypeDecl vis family name binders result (defaultRoles binders roles)
         <$> constructorBlock
     ]
 

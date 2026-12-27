@@ -39,6 +39,7 @@ import Aihc.Tc
     TcConfig,
     TcWiring (..),
     TyCon,
+    TableReferences (..),
     UnliftedFieldReferences (..),
     mkTcConfig,
     mkTyConWithNamespace,
@@ -224,11 +225,40 @@ primDerivingReferences prim =
       derivingLiftCodeCoerce = classTerm thSyntaxModule NameVarId "unsafeCodeCoerce",
       derivingGeneric = genericReferences,
       derivingData = dataReferences,
+      derivingTables =
+        TableReferences
+          { tableAddr = primType "Addr#",
+            tableEqEnd = table NameConId "EqEnd",
+            tableEqField = table NameConId "EqField",
+            tableEqNone = table NameConId "EqNone",
+            tableEqConstructor = table NameConId "EqConstructor",
+            tableEqByIndex = table NameVarId "eqByIndex",
+            tableEqByTable = table NameVarId "eqByTable",
+            tableEqByFields = table NameVarId "eqByFields",
+            tableOrdEnd = table NameConId "OrdEnd",
+            tableOrdField = table NameConId "OrdField",
+            tableOrdNone = table NameConId "OrdNone",
+            tableOrdConstructor = table NameConId "OrdConstructor",
+            tableCompareByIndex = table NameVarId "compareByIndex",
+            tableCompareByTable = table NameVarId "compareByTable",
+            tableCompareByFields = table NameVarId "compareByFields",
+            tableShowEnd = table NameConId "ShowEnd",
+            tableShowText = table NameConId "ShowText",
+            tableShowField = table NameConId "ShowField",
+            tableShowNone = table NameConId "ShowNone",
+            tableShowName = table NameConId "ShowName",
+            tableShowConstructor = table NameConId "ShowConstructor",
+            tableShowsPrecByTable = table NameVarId "showsPrecByTable",
+            tableShowOnlyName = table NameConId "ShowOnlyName",
+            tableShowOutput = table NameConId "ShowOutput",
+            tableShowsPrecByOutput = table NameVarId "showsPrecByOutput"
+          },
       derivingStockClasses = coreStockClasses prim,
       derivingRecognizedClasses = coreRecognizedClasses
     }
   where
     readModule = "GHC.Prim.Read"
+    table = term "GHC.Prim.Deriving"
     thSyntaxModule = "GHC.Internal.TH.Syntax"
     term moduleName nameType name =
       DerivingReference ReferencePrimPackage moduleName name nameType ResolutionNamespaceTerm

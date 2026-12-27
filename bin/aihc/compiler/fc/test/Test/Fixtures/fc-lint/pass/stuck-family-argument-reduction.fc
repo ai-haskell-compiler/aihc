@@ -18,9 +18,9 @@ pub type 1.tUnit :: 2.sType {
     pub 1.cUnit :: 1.tUnit
 }
 
-pub type 1.tInner (a : 2.sType) :: 2.sType {}
+pub type family 1.tInner (a : 2.sType) :: 2.sType {}
 
-pub type 1.tOuter (a : 2.sType) :: 2.sType {}
+pub type family 1.tOuter (a : 2.sType) :: 2.sType {}
 
 axiom 1.$ax$Inner$0 : 1.tInner 1.tUnit ~N 1.tUnit
 
