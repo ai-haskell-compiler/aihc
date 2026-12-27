@@ -16,6 +16,13 @@ modules:
     type C :: forall k. k -> Constraint
     class C @j a where
       m :: Proxy (a :: j) -> D a
+    type K :: forall k. k -> Constraint
+    class K @j (a :: j) where
+      n :: Proxy a
+    type F :: forall k. (k -> Type) -> Constraint
+    class F @j f where
+      type R f :: Type
+      r :: Proxy f -> R f
 annotated:
   - |-
     {-# LANGUAGE KindSignatures, PolyKinds, StandaloneKindSignatures, TypeAbstractions #-}
@@ -36,5 +43,15 @@ annotated:
     class C @j a where
     └─ class methods: m ∷ ∀ k a. (C a) ⇒ Proxy a → D a
       m :: Proxy (a :: j) -> D a
+    type K :: forall k. k -> Constraint
+    class K @j (a :: j) where
+    └─ class methods: n ∷ ∀ k a. (K a) ⇒ Proxy a
+      n :: Proxy a
+    type F :: forall k. (k -> Type) -> Constraint
+    class F @j f where
+    └─ class methods: r ∷ ∀ k f. (F f) ⇒ Proxy f → R f
+      type R f :: Type
+           └─ type: (k → Type) → Type
+      r :: Proxy f -> R f
 status: pass
 reason: the head of a data, newtype, or class declaration can have an invisible binder that names a variable of the kind signature

@@ -5595,7 +5595,9 @@ registerTypeDeclHeader _ kindSchemes (DeclClass classDecl) = do
   -- parameter to 'Type' before a method such as @m ()@ could say otherwise.
   let classHead = classDeclHead classDecl
       classBinder = binderHeadName classHead
-      classParamNames = map tyVarBinderName (binderHeadParams classHead)
+      -- An invisible binder of the head is not a parameter (see
+      -- 'invisibleHeadBinders').
+      classParamNames = map tyVarBinderName (visibleHeadParams (binderHeadParams classHead))
   sharedKinds <- classParamKinds classHead
   -- The kind variables of the class head, as @k@ in @class C (r :: k ->
   -- Type)@. An associated family shares them with the class.
@@ -5621,7 +5623,7 @@ registerTypeDeclHeader _ kindSchemes (DeclClass classDecl) = do
   -- kinds of its associated families together with it.
   let inferredClassKind =
         isNothing (resolvedTypeKey classBinder >>= (`Map.lookup` kindSchemes))
-          && any (isNothing . tyVarBinderKind) (binderHeadParams classHead)
+          && any (isNothing . tyVarBinderKind) (visibleHeadParams (binderHeadParams classHead))
   mapM_
     ( \familyDecl ->
         registerTypeFamilyDeclHeaderWith
@@ -5642,7 +5644,7 @@ registerTypeDeclHeader _ _ _ = pure ()
 classParamKinds :: BinderHead UnqualifiedName -> TcM (Map Text TcType)
 classParamKinds classHead = do
   let classBinder = binderHeadName classHead
-      classParamNames = map tyVarBinderName (binderHeadParams classHead)
+      classParamNames = map tyVarBinderName (visibleHeadParams (binderHeadParams classHead))
   classTyCon <- mkDeclaredTyCon classBinder (unqualifiedNameText classBinder) (length classParamNames)
   predeclared <- lookupTyConByIdentity classTyCon
   let kinds = maybe [] (takeVisibleArgumentKinds (length classParamNames) . typeSchemeBody . tciKindScheme) predeclared
@@ -5719,7 +5721,7 @@ completeClassHeaderSchemes signed declarations = do
         DeclClass classDecl
           | Just key <- resolvedTypeKey (binderHeadName (classDeclHead classDecl)),
             Set.notMember key signed,
-            let params = binderHeadParams (classDeclHead classDecl)
+            let params = visibleHeadParams (binderHeadParams (classDeclHead classDecl))
                 names = map tyVarBinderName params,
             not (null params),
             Just annotations <- mapM tyVarBinderKind params,
@@ -5954,7 +5956,9 @@ registerClassDecl origin classDecl = do
   -- signature (see 'convertStandaloneKindSignatures').
   provisional <- lookupTyConByIdentity classTyCon
   let signatureBinders = signatureKindBinders provisional
-  implicitParams <- map (signatureKindParam signatureBinders) <$> implicitBinderKindParams params
+  -- The name of an invisible binder of the head is not an implicit kind
+  -- parameter. It is a name of a variable of the signature.
+  implicitParams <- map (signatureKindParam signatureBinders) <$> implicitBinderKindParams headBinders
   -- The kind variables of a standalone kind signature are parameters of
   -- the class in the order of the signature, also when no binder names
   -- them. In @type C :: forall kw kt. (kw -> Constraint) -> (kt -> kw) ->
