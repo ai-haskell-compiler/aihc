@@ -781,7 +781,7 @@ resolveBindingDecl termDefinition signatureScopes decl = do
 
 resolveDeclWithSignatureScope :: TermDefinition -> Map.Map Text Scope -> Decl -> ResolveM (Map.Map Text Scope, R.Decl)
 resolveDeclWithSignatureScope termDefinition signatureScopes decl =
-  case decl of
+  direct $ \() -> case decl of
     DeclSourceSpan ann inner ->
       withPushedSpan ann $ do
         (signatureScopes', inner') <- resolveDeclWithSignatureScope termDefinition signatureScopes inner
@@ -806,7 +806,7 @@ resolveDeclWithSignatureScope termDefinition signatureScopes decl =
 
 resolveDecl :: TermDefinition -> Decl -> ResolveM R.Decl
 resolveDecl termDefinition (DeclSourceSpan ann inner) =
-  withPushedSpan ann (resolveDecl termDefinition inner)
+  direct (\() -> withPushedSpan ann (resolveDecl termDefinition inner))
 resolveDecl termDefinition decl =
   resolveDeclCore termDefinition decl
 
@@ -819,7 +819,7 @@ unhandledSyntax namespace constructor = do
 
 resolveDeclCore :: TermDefinition -> Decl -> ResolveM R.Decl
 resolveDeclCore termDefinition decl =
-  case decl of
+  direct $ \() -> case decl of
     DeclSourceSpan ann inner ->
       withPushedSpan ann (resolveDeclCore termDefinition inner)
     DeclValue valueDecl ->
@@ -902,7 +902,7 @@ resolveDeclCore termDefinition decl =
 -- variable applied to arguments; anything else is an error on the rule.
 resolveRuleDecl :: RuleDecl -> ResolveM R.RuleDecl
 resolveRuleDecl rule =
-  withEffectiveSpan (knownSourceSpan (ruleSourceSpan rule)) $
+  direct $ \() -> withEffectiveSpan (knownSourceSpan (ruleSourceSpan rule)) $
     withResetLocalSupply $ do
       (typeScope, typeBinders') <- bindTyVarBinders (ruleTypeBinders rule)
       extendScope typeScope $ do
@@ -1185,7 +1185,7 @@ resolveClassDecl classDecl = do
 
 resolveClassDeclItem :: ClassDeclItem -> ResolveM R.ClassDeclItem
 resolveClassDeclItem classDeclItem =
-  case classDeclItem of
+  direct $ \() -> case classDeclItem of
     ClassItemSourceSpan ann inner -> R.ClassItemSourceSpan ann <$> withPushedSpan ann (resolveClassDeclItem inner)
     ClassItemTypeSig names ty -> do
       scope <- currentScope
@@ -1209,7 +1209,7 @@ resolveClassDeclItem classDeclItem =
     ClassItemDefaultTypeInst familyInst -> R.ClassItemDefaultTypeInst <$> resolveTypeFamilyInst familyInst
 
 resolveInstanceDecl :: InstanceDecl -> ResolveM R.InstanceDecl
-resolveInstanceDecl instanceDecl = do
+resolveInstanceDecl instanceDecl = direct $ \() -> do
   (forallScope, forallBinders') <- bindTyVarBinders (instanceDeclForall instanceDecl)
   (context', head', items') <-
     extendScope forallScope $ do
@@ -1368,7 +1368,7 @@ typeHeadConstructorName ty =
 
 resolveInstanceDeclItem :: Maybe (Text, Entity) -> InstanceDeclItem -> ResolveM R.InstanceDeclItem
 resolveInstanceDeclItem headClass instanceDeclItem =
-  case instanceDeclItem of
+  direct $ \() -> case instanceDeclItem of
     InstanceItemSourceSpan ann inner -> R.InstanceItemSourceSpan ann <$> withPushedSpan ann (resolveInstanceDeclItem headClass inner)
     InstanceItemBind valueDecl -> do
       scope <- currentScope
@@ -1397,7 +1397,7 @@ resolveInstanceDeclItem headClass instanceDeclItem =
       | otherwise -> R.InstanceItemError <$> unhandledSyntax ResolutionNamespaceTerm "InstanceItemPragma" <*> pure (fromParserInstanceDeclItem instanceDeclItem)
 
 resolveStandaloneDerivingDecl :: StandaloneDerivingDecl -> ResolveM R.StandaloneDerivingDecl
-resolveStandaloneDerivingDecl derivingDecl = do
+resolveStandaloneDerivingDecl derivingDecl = direct $ \() -> do
   (forallScope, forallBinders') <- bindTyVarBinders (standaloneDerivingForall derivingDecl)
   (strategy', context', head') <-
     extendScope forallScope $
@@ -1562,7 +1562,7 @@ termAsType scope name = do
 
 resolveExpr :: Expr -> ResolveM R.Expr
 resolveExpr expr =
-  case expr of
+  direct $ \() -> case expr of
     ESourceSpan ann inner ->
       R.ESourceSpan ann <$> withPushedSpan ann (resolveExpr inner)
     EVar name -> do
@@ -1571,7 +1571,8 @@ resolveExpr expr =
       -- GHC accepts a variable or a constructor that is not in scope in
       -- an expression quote. The quote gives an unbound variable, and the
       -- code that gets the syntax tree finds its binder.
-      case termUseResolution scope name of
+      let resolved = termUseResolution scope name
+      case resolved of
         NotFound _
           | inQuote,
             isNothing (nameQualifier name) ->
@@ -1582,8 +1583,8 @@ resolveExpr expr =
             -- The name is a part of a required type argument. The syntax
             -- @f a@ is then the same as @f (type a)@.
             Just ty -> R.ETypeSyntax TypeSyntaxExplicitNamespace <$> resolveType ty
-            Nothing -> R.EVar <$> resolveTermUse name
-        _ -> R.EVar <$> resolveTermUse name
+            Nothing -> R.EVar <$> resolveTermUseTo resolved name
+        _ -> R.EVar <$> resolveTermUseTo resolved name
     -- An implicit parameter has no lexical binder. The type checker
     -- connects the use to a binding through constraint solving.
     EImplicitParam _ -> pure (fromParserExpr expr)
@@ -1914,7 +1915,7 @@ numDecimalsIntegralValue value = do
 -- becomes zero.
 limitedFloatValue :: FloatValue -> Text -> ResolveM FloatValue
 limitedFloatValue value text =
-  case value of
+  direct $ \() -> case value of
     FloatValue _ expo base | abs expo > maxFloatExponent -> do
       sp <- currentSpan
       _ <- resolveFailure sp (IdentifierNamed text) ResolutionNamespaceTerm "the exponent of the literal is too large"
@@ -2129,7 +2130,7 @@ rebindableSyntaxTerm info scope name =
     resolved -> resolved
 
 resolveMaybeExpr :: Maybe Expr -> ResolveM (Maybe R.Expr)
-resolveMaybeExpr = traverse resolveExpr
+resolveMaybeExpr expr = direct (\() -> traverse resolveExpr expr)
 
 resolveCompStmts :: [CompStmt] -> ResolveM (Scope, [R.CompStmt])
 resolveCompStmts stmts = do
@@ -2158,7 +2159,7 @@ resolveCompStmtsBinding stmts = do
 -- the binders of the statement.
 resolveCompStmt :: CompStmt -> ResolveM (Scope, R.CompStmt)
 resolveCompStmt stmt =
-  case stmt of
+  direct $ \() -> case stmt of
     CompSourceSpan ann inner -> do
       (bound, inner') <- withPushedSpan ann (resolveCompStmt inner)
       pure (bound, R.CompSourceSpan ann inner')
@@ -2251,7 +2252,7 @@ monadCompSyntaxVar name = do
   pure (R.EVar ((R.mkName Nothing NameVarId name) {R.nameResolution = Just ann}))
 
 resolveCaseAlt :: CaseAlt Expr -> ResolveM (R.CaseAlt R.Expr)
-resolveCaseAlt = resolveCaseAltWith resolveExpr
+resolveCaseAlt alt = direct (\() -> resolveCaseAltWith resolveExpr alt)
 
 resolveCaseAltWith :: (Walkable resolved) => (body -> ResolveM resolved) -> CaseAlt body -> ResolveM (R.CaseAlt resolved)
 resolveCaseAltWith resolveBody alt =
@@ -2262,7 +2263,7 @@ resolveCaseAltWith resolveBody alt =
 
 resolveLambdaCaseAlt :: LambdaCaseAlt -> ResolveM R.LambdaCaseAlt
 resolveLambdaCaseAlt alt =
-  withEffectiveSpan (knownSourceSpan (lambdaCaseAltSourceSpan alt)) $ do
+  direct $ \() -> withEffectiveSpan (knownSourceSpan (lambdaCaseAltSourceSpan alt)) $ do
     (patScope, pats') <- bindPatterns (lambdaCaseAltPats alt)
     rhs' <- extendScope patScope (resolveRhs (lambdaCaseAltRhs alt))
     pure (R.LambdaCaseAlt (lambdaCaseAltSourceSpan alt) pats' rhs')
@@ -2555,7 +2556,7 @@ overloadedListPattern items = do
 -- recursive use does not need a 'MonadFix' instance.
 resolveMdoStmts :: DoQualifier -> [DoStmt Expr] -> ResolveM [R.DoStmt R.Expr]
 resolveMdoStmts qualifier stmts =
-  case List.unsnoc stmts of
+  direct $ \() -> case List.unsnoc stmts of
     Nothing -> pure []
     Just (body, final) -> do
       (targets, recScope) <- allocateDoStmtBinders body
@@ -2672,7 +2673,7 @@ resolveRecGroupStmt qualifier targets stmt =
 -- @proc@ expression, thus a statement of a command has no methods.
 resolveCmd :: Cmd -> ResolveM R.Cmd
 resolveCmd command =
-  case command of
+  direct $ \() -> case command of
     CmdSourceSpan ann inner ->
       R.CmdSourceSpan ann <$> withPushedSpan ann (resolveCmd inner)
     -- The arrow of @-\<\<@ is a part of the input, thus it can use the
@@ -2722,7 +2723,7 @@ resolveCmdStmts stmts =
 -- statement.
 resolveCmdStmt :: DoStmt Cmd -> ResolveM (Scope, R.DoStmt R.Cmd)
 resolveCmdStmt stmt =
-  case stmt of
+  direct $ \() -> case stmt of
     DoSourceSpan ann inner -> do
       (scope, inner') <- withPushedSpan ann (resolveCmdStmt inner)
       pure (scope, R.DoSourceSpan ann inner')
@@ -2941,7 +2942,7 @@ patternMayFail pat =
 
 resolveArithSeq :: ArithSeq -> ResolveM R.ArithSeq
 resolveArithSeq arithSeq =
-  case arithSeq of
+  direct $ \() -> case arithSeq of
     ArithSeqSourceSpan ann inner ->
       R.ArithSeqSourceSpan ann <$> withPushedSpan ann (resolveArithSeq inner)
     ArithSeqFrom from -> do
@@ -3148,6 +3149,9 @@ duplicateValueErrors :: Scope -> [Decl] -> ResolveM [Maybe ResolveError]
 duplicateValueErrors fieldScope = go Set.empty Nothing
   where
     go _ _ [] = pure []
+    -- The first declaration of a group repeats no name. Many local groups
+    -- have only one declaration.
+    go defined _ [_] | Set.null defined = pure [Nothing]
     go defined previous (decl : rest) = do
       let equation = functionEquation decl
           continues = isJust equation && equation == previous
@@ -3191,7 +3195,7 @@ declSignatureScope decl signatureScopes =
 -- sees the variables that the patterns before it bind, so
 -- @f egr (find egr -> i)@ and @(x, f x -> y)@ resolve as GHC scopes them.
 bindPatterns :: [Pattern] -> ResolveM (Scope, [R.Pattern])
-bindPatterns = bindLeftToRight bindPattern
+bindPatterns pats = direct (\() -> bindLeftToRight bindPattern pats)
 
 -- | Bind the elements of a structure left to right. Each element sees the
 -- variables that the elements before it bind. The result is the union of
@@ -3205,7 +3209,7 @@ bindLeftToRight bind = mapAccumM step emptyScope
 
 bindPattern :: Pattern -> ResolveM (Scope, R.Pattern)
 bindPattern pat =
-  case pat of
+  direct $ \() -> case pat of
     PSourceSpan ann inner ->
       withPushedSpan ann $ do
         (scope, inner') <- bindPattern inner
@@ -3338,7 +3342,7 @@ termScope key entity =
 
 resolvePatternDefinition :: TermDefinition -> Pattern -> ResolveM R.Pattern
 resolvePatternDefinition termDefinition pat =
-  case pat of
+  direct $ \() -> case pat of
     PSourceSpan ann inner ->
       R.PSourceSpan ann <$> withPushedSpan ann (resolvePatternDefinition termDefinition inner)
     PVar name -> do
@@ -3454,7 +3458,7 @@ resolveDataDecl keyword dataDecl = do
       }
 
 resolveTypeFamilyDecl :: TypeFamilyDecl -> ResolveM R.TypeFamilyDecl
-resolveTypeFamilyDecl familyDecl = do
+resolveTypeFamilyDecl familyDecl = direct $ \() -> do
   (paramScope, params') <- bindTyVarBinders (typeFamilyDeclParams familyDecl)
   scope <- currentScope
   -- The head is the binder of the family. It names the declaration of the
@@ -3541,7 +3545,7 @@ resolveTypeFamilyEq equation = do
       }
 
 resolveTypeFamilyInst :: TypeFamilyInst -> ResolveM R.TypeFamilyInst
-resolveTypeFamilyInst = resolveTypeFamilyInstWithLhsScope emptyScope
+resolveTypeFamilyInst inst = direct (\() -> resolveTypeFamilyInstWithLhsScope emptyScope inst)
 
 -- | Resolve a type family equation. The extra scope applies to the left
 -- side only. An associated type instance names its family there without
@@ -3651,7 +3655,7 @@ resolveNewtypeDecl newtypeDecl = do
 -- resolves them.
 resolveDataConDecl :: DataConDecl -> ResolveM R.DataConDecl
 resolveDataConDecl dataConDecl =
-  case dataConDecl of
+  direct $ \() -> case dataConDecl of
     DataConSourceSpan ann inner -> R.DataConSourceSpan ann <$> withPushedSpan ann (resolveDataConDecl inner)
     PrefixCon forallVars context name bangTypes -> do
       (forallScope, forallVars') <- bindTyVarBinders forallVars
@@ -3710,7 +3714,7 @@ resolveFieldDecl fieldDecl = do
 -- | Bind the type variables of a chain of @forall@ telescopes.
 -- Each telescope is in the scope of the telescopes before it.
 bindForallTelescopes :: [ForallTelescope] -> ResolveM (Scope, [R.ForallTelescope])
-bindForallTelescopes = foldM step (emptyScope, [])
+bindForallTelescopes telescopes = direct (\() -> foldM step (emptyScope, []) telescopes)
   where
     step (scope, acc) telescope = do
       (binderScope, binders') <- extendScope scope (bindTyVarBinders (forallTelescopeBinders telescope))
@@ -3730,7 +3734,7 @@ resolveGadtBody body =
 
 resolveType :: Type -> ResolveM R.Type
 resolveType ty =
-  case ty of
+  direct $ \() -> case ty of
     TSourceSpan ann inner -> withPushedSpan ann (resolveType inner)
     TVar name ->
       R.TVar <$> resolveScopedTypeVariableUse name
@@ -3801,14 +3805,14 @@ punPromotion written = do
 
 resolveArrowKind :: ArrowKind -> ResolveM R.ArrowKind
 resolveArrowKind arrowKind =
-  case arrowKind of
+  direct $ \() -> case arrowKind of
     ArrowUnrestricted -> pure R.ArrowUnrestricted
     ArrowLinear -> pure R.ArrowLinear
     ArrowExplicit ty -> R.ArrowExplicit <$> resolveType ty
 
 resolveTypeSignature :: Type -> ResolveM (Scope, R.Type)
 resolveTypeSignature ty =
-  case ty of
+  direct $ \() -> case ty of
     -- Type signatures may carry span-only 'TSourceSpan' wrappers (see 'typeAnnSpan'); peel
     -- them so we still allocate scoped type variables and advance 'nextLocal'.
     TSourceSpan ann sub -> withPushedSpan ann (resolveTypeSignature sub)
@@ -3827,8 +3831,8 @@ annotateTypeSpan :: Maybe SourceSpan -> R.Type -> R.Type
 annotateTypeSpan sp = maybe id R.TSourceSpan sp
 
 bindTyVarBinders :: [TyVarBinder] -> ResolveM (Scope, [R.TyVarBinder])
-bindTyVarBinders =
-  foldM step (emptyScope, [])
+bindTyVarBinders binders =
+  direct (\() -> foldM step (emptyScope, []) binders)
   where
     step (boundScope, acc) binder = do
       binder' <- extendScope boundScope (resolveTyVarBinderKind binder)
@@ -3920,13 +3924,19 @@ resolveTermDefinitionAt span' termDefinition name =
 
 resolveUnqualifiedNameTo :: Maybe SourceSpan -> ResolutionNamespace -> Resolution -> UnqualifiedName -> ResolveM R.UnqualifiedName
 resolveUnqualifiedNameTo span' namespace resolved name =
-  withResolution span' (IdentifierNamed (unqualifiedNameOccurrence name)) namespace resolved $
-    \result -> (fromParserUnqualifiedName name) {R.unqualifiedNameResolution = Just result}
+  withResolution span' (IdentifierNamed (R.unqualifiedNameText copy)) namespace resolved $
+    \result -> copy {R.unqualifiedNameResolution = Just result}
+  where
+    -- The text of the copy is the occurrence.
+    !copy = fromParserUnqualifiedName name
 
 resolveNameTo :: Maybe SourceSpan -> ResolutionNamespace -> Resolution -> Name -> ResolveM R.Name
 resolveNameTo span' namespace resolved name =
-  withResolution span' (IdentifierNamed (nameOccurrence name)) namespace resolved $
-    \result -> nameWithResult name result
+  withResolution span' (IdentifierNamed (R.nameText copy)) namespace resolved $
+    \result -> copy {R.nameResolution = Just result}
+  where
+    -- The text of the copy is the occurrence.
+    !copy = fromParserName name
 
 -- | A name occurrence with its resolution result.
 nameWithResult :: Name -> ResolutionResult -> R.Name
@@ -3935,9 +3945,15 @@ nameWithResult name result =
 
 resolveTermUse :: Name -> ResolveM R.Name
 resolveTermUse name = do
-  sp <- currentSpan
   scope <- currentScope
-  resolved <- closedTermUse sp name (termUseResolution scope name)
+  let !target = termUseResolution scope name
+  resolveTermUseTo target name
+
+-- | 'resolveTermUse' for a name with a known resolution in the scope.
+resolveTermUseTo :: Resolution -> Name -> ResolveM R.Name
+resolveTermUseTo target name = do
+  sp <- currentSpan
+  resolved <- closedTermUse sp name target
   resolveNameTo sp ResolutionNamespaceTerm resolved name
 
 -- | Refuse a use of a local binder from outside the operand of the
@@ -3947,6 +3963,11 @@ closedTermUse :: Maybe SourceSpan -> Name -> Resolution -> ResolveM Resolution
 closedTermUse span' name resolved =
   case resolved of
     Found (EntityLocal localId) -> do
+      restricted <- localUsesRestricted
+      if restricted then localUse localId else pure resolved
+    _ -> pure resolved
+  where
+    localUse localId = do
       outside <- isStaticOuterLocal localId
       commandLocal <- isCommandLocal (nameOccurrence name) localId
       -- A closed binder from outside the operand is permitted.
@@ -3957,13 +3978,24 @@ closedTermUse span' name resolved =
           _
             | commandLocal -> NotFound ("the arrow of a command cannot use the variable " <> T.unpack (nameOccurrence name) <> ", because the proc expression binds it")
             | otherwise -> resolved
-    _ -> pure resolved
 
 -- | The resolution of a term occurrence: the term of its 'ExactTerm' mark,
 -- or the term that the scope gives for its name.
 termUseResolution :: Scope -> Name -> Resolution
 termUseResolution scope name =
-  maybe (resolveTermName scope name) (Found . EntityGlobal) (exactTerm name)
+  case exactName name of
+    Nothing -> resolveTermName scope name
+    Just global
+      | globalNameNamespace global == ResolutionNamespaceTerm -> Found (EntityGlobal global)
+      | otherwise -> resolveTermName scope name
+
+-- | The span of the token of a name. A name without a span takes the start
+-- of the syntax around it, which has the given span.
+nameTokenSpan :: Maybe SourceSpan -> Name -> Maybe SourceSpan
+nameTokenSpan enclosing name =
+  case knownSourceSpan (nameSourceSpan name) of
+    Nothing -> spanStartNameSpan enclosing (nameOccurrence name)
+    known -> known
 
 -- | Resolve a term name that has its own place in the source, such as an
 -- infix operator. The parser gives the name the span of its token. A name
@@ -3972,8 +4004,9 @@ resolveTermUseAtName :: Name -> ResolveM R.Name
 resolveTermUseAtName name = do
   sp <- currentSpan
   scope <- currentScope
-  let nameSpan = knownSourceSpan (nameSourceSpan name) <|> spanStartNameSpan sp (nameOccurrence name)
-  resolved <- closedTermUse nameSpan name (termUseResolution scope name)
+  let !nameSpan = nameTokenSpan sp name
+      !target = termUseResolution scope name
+  resolved <- closedTermUse nameSpan name target
   resolveNameTo nameSpan ResolutionNamespaceTerm resolved name
 
 -- | Resolve the label of a record field in a record update. A field
@@ -4027,7 +4060,7 @@ fieldOnlyCandidates scope name =
 resolveFieldEntityAtName :: Name -> Entity -> ResolveM R.Name
 resolveFieldEntityAtName name entity = do
   sp <- currentSpan
-  let nameSpan = knownSourceSpan (nameSourceSpan name) <|> spanStartNameSpan sp (nameOccurrence name)
+  let !nameSpan = nameTokenSpan sp name
   resolveNameTo nameSpan ResolutionNamespaceTerm (Found entity) name
 
 resolveInfixExpr :: Expr -> ResolveM R.Expr
@@ -4091,7 +4124,7 @@ ambiguousFixityName ambient name = do
 
 -- | Apply operator fixities to a type chain and keep each promotion.
 resolveInfixType :: Type -> ResolveM R.Type
-resolveInfixType ty = do
+resolveInfixType ty = direct $ \() -> do
   operands <- traverse resolveType (flattenInfix split ty)
   scope <- currentScope
   ambient <- currentSpan
@@ -4151,7 +4184,7 @@ flattenInfixPattern = flattenInfix split
 
 resolveTypeConstructorUse :: TypePromotion -> Name -> ResolveM R.Name
 resolveTypeConstructorUse promotion name =
-  case promotion of
+  direct $ \() -> case promotion of
     -- A splice can give a data constructor with no promotion mark, as
     -- singletons-th does for @SBox (Box n)@. As in GHC, the constructor
     -- of its exact mark is the use, also if a type has the same name.
@@ -4191,8 +4224,9 @@ resolveTypeUseAtName :: Name -> ResolveM R.Name
 resolveTypeUseAtName name = do
   sp <- currentSpan
   scope <- currentScope
-  let nameSpan = knownSourceSpan (nameSourceSpan name) <|> spanStartNameSpan sp (nameOccurrence name)
-  resolveNameTo nameSpan ResolutionNamespaceType (resolveTypeName scope name) name
+  let !nameSpan = nameTokenSpan sp name
+      !target = resolveTypeName scope name
+  resolveNameTo nameSpan ResolutionNamespaceType target name
 
 resolveScopedTypeVariableUse :: UnqualifiedName -> ResolveM R.UnqualifiedName
 resolveScopedTypeVariableUse name = do
@@ -4209,8 +4243,8 @@ resolveScopedTypeVariableUse name = do
 -- | Resolve the constructor names and the field selectors of a constructor
 -- declaration, after 'resolveDataConDecl' resolved its types.
 resolveDataConDefinitions :: Scope -> Maybe Text -> R.DataConDecl -> ResolveM R.DataConDecl
-resolveDataConDefinitions scope firstConstructor =
-  go Nothing
+resolveDataConDefinitions scope firstConstructor dataCon =
+  direct (\() -> go Nothing dataCon)
   where
     go ambient current =
       case current of
