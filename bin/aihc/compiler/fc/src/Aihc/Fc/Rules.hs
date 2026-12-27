@@ -181,10 +181,6 @@ matchExpr matcher scope subst template target =
       subst' <- matchType matcher scope subst package targetPackage
       subst'' <- matchType matcher scope subst' witness targetWitness
       matchExpr matcher scope subst'' payload targetPayload
-    (ExUnpack typeBinder binder package body, ExUnpack targetTypeBinder targetBinder targetPackage targetBody) -> do
-      subst' <- matchExpr matcher scope subst package targetPackage
-      (scope', subst'') <- matchBinders matcher scope subst' [typeBinder, binder] [targetTypeBinder, targetBinder]
-      matchExpr matcher scope' subst'' body targetBody
     (ExCase scrutinee binder (NE.toList -> alternatives), ExCase targetScrutinee targetBinder (NE.toList -> targetAlternatives)) -> do
       guard (length alternatives == length targetAlternatives)
       subst' <- matchExpr matcher scope subst scrutinee targetScrutinee
@@ -252,9 +248,6 @@ matchType matcher scope subst template target =
           subst' <- matchType matcher scope subst left targetLeft
           matchType matcher scope subst' right targetRight
         (TyForAll binder body, TyForAll targetBinder targetBody) -> do
-          (scope', subst') <- matchBinder matcher scope subst binder targetBinder
-          matchType matcher scope' subst' body targetBody
-        (TyExists binder body, TyExists targetBinder targetBody) -> do
           (scope', subst') <- matchBinder matcher scope subst binder targetBinder
           matchType matcher scope' subst' body targetBody
         _

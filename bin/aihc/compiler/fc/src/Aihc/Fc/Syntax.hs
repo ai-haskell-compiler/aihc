@@ -260,7 +260,8 @@ data Expr
     -- binder, the package, and the body. The type binder is in scope in
     -- the type of the value binder and in the body. Neither binder is free
     -- in the type of the body. The form is lazy: it does not evaluate the
-    -- package, and at run time it is a @let@ of the value binder.
+    -- package, and at run time it is a @let@ of the value binder. Thus the
+    -- value binder has a lifted type, and the lint rejects an unlifted one.
     ExUnpack Binder Binder Expr Expr
   | -- | Equality evidence has no runtime fields.
     ExCoercion Coercion

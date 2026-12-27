@@ -431,7 +431,7 @@ productShape env name con body = maybe Product ProductFields (fields env (Set.si
       ExCase (ExVar found) _ _ | found == field -> True
       ExCase scrutinee _ alternatives | passive scrutinee -> all (beforeEffects current field . altRhs) alternatives
       ExLet (Bind binder _) inner | not (isStrictBinder (envTypes current) binder) -> beforeEffects current field inner
-      ExUnpack _ _ _ inner -> beforeEffects current field inner
+      ExUnpack typeBinder _ _ inner -> beforeEffects (extendTypes current [typeBinder]) field inner
       ExRec _ inner -> beforeEffects current field inner
       ExCast inner _ -> beforeEffects current field inner
       ExPack _ _ inner -> beforeEffects current field inner

@@ -810,6 +810,21 @@ viewForAll env ty =
         TyForAll binder body -> Just (binder, body)
         _ -> Nothing
 
+-- | The bodies of two quantified types with one name for the two binders,
+-- and the binder with that name. The second body can name a free variable
+-- that has the name of the first binder. Then the two binders get a new
+-- name, thus that free variable does not become the bound variable.
+sameBinderBodies :: Binder -> Type -> Binder -> Type -> (Binder, Type, Type)
+sameBinderBodies binder1 body1 binder2 body2
+  | name1 == name2 = (binder1, body1, body2)
+  | typeUsesName name1 body2 =
+      let fresh = freshTypeVariableName name1 (name2 : typeVariableNames body1 <> typeVariableNames body2)
+       in (binder1 {binderName = fresh}, substType name1 (TyVar fresh) body1, substType name2 (TyVar fresh) body2)
+  | otherwise = (binder1, body1, substType name2 (TyVar name1) body2)
+  where
+    name1 = binderName binder1
+    name2 = binderName binder2
+
 -- | The binder and the body of an existential type, under synonyms and
 -- type family applications.
 viewExists :: TypeEnv -> Type -> Maybe (Binder, Type)
@@ -1063,8 +1078,8 @@ applyFamilyEquations env equations source = snd <$> select equations
           synonymsEqual (binderType binder1) (binderType binder2)
             && synonymsEqual body1 (substType (binderName binder2) (TyVar (binderName binder1)) body2)
         (TyExists binder1 body1, TyExists binder2 body2) ->
-          synonymsEqual (binderType binder1) (binderType binder2)
-            && synonymsEqual body1 (substType (binderName binder2) (TyVar (binderName binder1)) body2)
+          let (_, sameBody1, sameBody2) = sameBinderBodies binder1 body1 binder2 body2
+           in synonymsEqual (binderType binder1) (binderType binder2) && synonymsEqual sameBody1 sameBody2
         (TyApp function1 argument1, TyApp function2 argument2) ->
           synonymsEqual function1 function2 && synonymsEqual argument1 argument2
         (TyFun r1a r2a a1 b1, TyFun r1b r2b a2 b2) ->
@@ -1588,8 +1603,8 @@ typesEqual env left right =
       eq (binderType binder1) (binderType binder2)
         && typesEqual (extendBinder env binder1) body1 (substType (binderName binder2) (TyVar (binderName binder1)) body2)
     eq (TyExists binder1 body1) (TyExists binder2 body2) =
-      eq (binderType binder1) (binderType binder2)
-        && typesEqual (extendBinder env binder1) body1 (substType (binderName binder2) (TyVar (binderName binder1)) body2)
+      let (binder, sameBody1, sameBody2) = sameBinderBodies binder1 body1 binder2 body2
+       in eq (binderType binder1) (binderType binder2) && typesEqual (extendBinder env binder) sameBody1 sameBody2
     eq (TyEq a1 b1) (TyEq a2 b2) = eq a1 a2 && eq b1 b2
     eq _ _ = False
 
@@ -2155,7 +2170,18 @@ exprTypeVia quantified substitution env expression =
       let namedType = onBinder typeBinder
           scoped = Map.delete (binderName typeBinder) substitution
           named = binder {binderType = substTypes scoped (binderType binder)}
-       in exprTypeVia quantified scoped (extendBinder (extendBinder env namedType) named) body
+          inner = extendBinder (extendBinder env namedType) named
+          escapes = typeUsesName (binderName typeBinder)
+       in do
+            result <- exprTypeVia quantified scoped inner body
+            -- A synonym or a family can drop the type binder. See the
+            -- rule for an unpack in 'Aihc.Fc.Lint.lintExpr'.
+            if not (escapes result)
+              then pure result
+              else do
+                let reduced = reduceType inner result
+                guard (not (escapes reduced))
+                pure reduced
     ExCoercion coercion -> do
       (left, right) <- coercionEndpoints env coercion
       pure (TyEq (onType left) (onType right))

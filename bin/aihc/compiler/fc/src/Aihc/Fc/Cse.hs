@@ -305,8 +305,11 @@ share env expr =
       pure (ExLet bind {bindRhs = rhs} body', c1 <> c2)
     ExUnpack typeBinder binder package body -> do
       (package', c1) <- sharePosition env [] package
-      (body', c2) <- sharePosition env [typeBinder, binder] body
-      pure (ExUnpack typeBinder binder package' body', c1 <> c2)
+      -- No call goes out of the body. The filter of 'sharePosition' reads
+      -- only value names, and a call can name the type binder in a type
+      -- argument.
+      (body', _) <- sharePosition env [typeBinder, binder] body
+      pure (ExUnpack typeBinder binder package' body', c1)
     ExRec binds body -> do
       let binders = map bindBinder binds
       results <- mapM (sharePosition env binders . bindRhs) binds

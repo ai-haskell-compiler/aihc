@@ -240,6 +240,7 @@ failClass name
   | "unevaluated-strict-field" `isInfixOf` name = Just isUnevaluatedStrictField
   | "exists-pack-payload" `isInfixOf` name = Just isTypeMismatch
   | "exists-unpack-escape" `isInfixOf` name = Just isLintFailure
+  | "exists-unpack-unlifted" `isInfixOf` name = Just isLintFailure
   | otherwise = Nothing
 
 isUnevaluatedStrictField :: LintError -> Bool

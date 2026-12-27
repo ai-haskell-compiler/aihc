@@ -844,6 +844,9 @@ keyword value = MP.try . lexeme $ do
   case following of
     Just character
       | identContinue character -> fail "keyword prefix"
+      -- A local name with the text of a keyword has its unique, as
+      -- @pack{0}@. It is a name and not the keyword.
+      | character == '{' -> fail "keyword prefix"
     _ -> pure value
 
 int :: Parser Int

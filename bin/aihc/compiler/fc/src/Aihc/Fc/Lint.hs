@@ -594,10 +594,21 @@ lintExpr env expr =
           typeEnv <- bindLocal env typeBinder
           let payloadType = substType (binderName expectedBinder) (TyVar (binderName typeBinder)) expectedBody
           unless (typesEqual typeEnv payloadType (binderType binder)) (Left (TypeMismatch "unpack value binder" payloadType (binderType binder)))
+          -- An unpack is lazy, and a binding of an unlifted type is
+          -- strict. Thus the value binder has a lifted type.
+          unless (isLiftedType typeEnv (binderType binder)) (Left (LintFailure ("the value binder of an unpack has an unlifted type: " <> show (binderName binder))))
           bodyEnv <- bindLocal typeEnv binder
           bodyType <- lintExpr bodyEnv body
-          when (typeUsesName (binderName typeBinder) bodyType) (Left (LintFailure ("the type binder of an unpack is free in the type of its body: " <> show (binderName typeBinder))))
-          Right bodyType
+          -- The type of the body can name the type binder in the argument
+          -- of a synonym or of a family that drops it. The reduced type is
+          -- then the type outside the unpack.
+          let escapes = typeUsesName (binderName typeBinder)
+              reduced = reduceType bodyEnv bodyType
+          if not (escapes bodyType)
+            then Right bodyType
+            else do
+              when (escapes reduced) (Left (LintFailure ("the type binder of an unpack is free in the type of its body: " <> show (binderName typeBinder))))
+              Right reduced
         Nothing -> Left (LintFailure ("unpack of a type that is not an existential type: " <> show packageType))
     ExForeignCall call types arguments -> lintForeignCall env call types arguments
 
