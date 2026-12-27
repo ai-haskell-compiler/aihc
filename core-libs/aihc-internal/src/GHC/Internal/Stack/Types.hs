@@ -117,8 +117,8 @@ siteRest :: Int# -> String -> String
 siteRest 0# text = text
 siteRest count text = siteRest (count -# 1#) (rest text)
   where
-    rest (C# '\n'# : text) = text
-    rest (_ : text) = rest text
+    rest (C# '\n'# : later) = later
+    rest (_ : later) = rest later
     rest [] = []
 
 -- | The decimal number on one line of a literal.
