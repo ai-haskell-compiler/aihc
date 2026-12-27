@@ -4350,6 +4350,11 @@ static void aihc_weak_trace_young(AihcGcContext *context) {
       }
       AihcWeak *copy = (AihcWeak *)(uintptr_t)aihc_evacuate_root(
           (AihcSlot)(uintptr_t)weak, context);
+      /* The copy of a weak object is not null. The test is explicit for
+         the static analyzer, which loses the value through the slot. */
+      if (copy == NULL) {
+        aihc_fail("a weak object has no copy");
+      }
       copy->key = key;
       aihc_weak_place(context->capability, copy,
                       aihc_weak_scan_fields(context, copy));
