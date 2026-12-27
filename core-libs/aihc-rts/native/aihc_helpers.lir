@@ -1004,7 +1004,7 @@ extern func @aihc_eval_collect(ptr, i64, ptr) -> ptr cc c
 extern func @aihc_restore_mask(ptr, ptr, i64) -> ptr cc c
 extern func @aihc_ap_stack_enter(ptr, ptr, ptr) -> ptr cc c
 extern func @aihc_update_blackhole(ptr, ptr, ptr) -> ptr cc c
-extern func @aihc_escape_collect(ptr, i64, ptr, ptr) cc c
+extern func @aihc_update_collect(ptr, ptr) -> i64 cc c
 extern func @aihc_write_barrier(ptr, ptr) cc c
 extern func @aihc_stack_enter_chunk(ptr, ptr) cc c
 
@@ -1083,7 +1083,9 @@ header:
 ; Update the blackhole with the result of its thunk. When the update is an
 ; escape whose promotion needs a collection, the collection moves every
 ; young survivor into gen2, and the update runs again. The parent
-; continuation, the blackhole, and the result are the roots.
+; continuation, the blackhole, and the result are the roots. The update does
+; not run again when another capability finished the thunk before the
+; collection. See @aihc_update_collect.
 export func @aihc_lir_cps_update(%hp: ptr, %sp: ptr, %base: ptr, %outer: ptr, %blackhole: ptr, %result: ptr) {
 entry:
   %roots = stack.alloc 24 align 8
@@ -1091,17 +1093,20 @@ entry:
 
 update(%current_hp: ptr, %current_outer: ptr, %current_blackhole: ptr, %current_result: ptr):
   %updated = call @aihc_update_blackhole_inline(%base, %current_outer, %current_blackhole, %current_result)
-  br %updated, check, collect
+  br %updated, stored, collect
 
-check:
-  %ready = call @aihc_result_ready(%current_result)
+stored:
+  jump check(%current_hp, %current_outer, %current_result)
+
+check(%checked_hp: ptr, %checked_outer: ptr, %checked_result: ptr):
+  %ready = call @aihc_result_ready(%checked_result)
   br %ready, ready, evaluate
 
 ready:
-  tailcall @aihc_lir_continue_p(%current_hp, %sp, %base, %current_outer, %current_result)
+  tailcall @aihc_lir_continue_p(%checked_hp, %sp, %base, %checked_outer, %checked_result)
 
 evaluate:
-  tailcall @aihc_lir_eval(%current_hp, %sp, %base, %current_result, %current_outer)
+  tailcall @aihc_lir_eval(%checked_hp, %sp, %base, %checked_result, %checked_outer)
 
 cold collect:
   store ptr %current_hp, [%base + @AIHC_CAPABILITY_HEAP_NEXT_OFFSET] align 1 word
@@ -1112,7 +1117,8 @@ cold collect:
   store i64 %blackhole_word, [%roots + 8] align 8
   %result_word = ptr.to_int %current_result
   store i64 %result_word, [%roots + 16] align 8
-  call @aihc_escape_collect(%base, 3, %roots, null)
+  %again_word = call @aihc_update_collect(%base, %roots)
+  %again = ne i64 %again_word, 0
   %moved_outer_word = load i64 [%roots] align 8
   %moved_outer = ptr.from_int %moved_outer_word
   %moved_blackhole_word = load i64 [%roots + 8] align 8
@@ -1120,7 +1126,13 @@ cold collect:
   %moved_result_word = load i64 [%roots + 16] align 8
   %moved_result = ptr.from_int %moved_result_word
   %collected_hp = load ptr [%base + @AIHC_CAPABILITY_HEAP_NEXT_OFFSET] align 1 word
+  br %again, retry, finished
+
+retry:
   jump update(%collected_hp, %moved_outer, %moved_blackhole, %moved_result)
+
+finished:
+  jump check(%collected_hp, %moved_outer, %moved_result)
 }
 
 ; The backend entry of the update frame. A continue helper enters the frame
