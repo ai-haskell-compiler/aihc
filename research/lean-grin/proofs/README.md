@@ -7,17 +7,22 @@
 | `Grin/Executable.lean` | The executable machine agrees with the relation. |
 | `Grin/Heap.lean` | How a cell can change. |
 | `Grin/Relation.lean` | `HRel`: the relation between two heaps. Two evaluations that go on together. |
-| `Grin/Library.lean` | The meaning of the translated list functions. Membership in sets and lookup in maps. |
+| `Grin/Library.lean` | The meaning of the translated list functions. |
+| `Grin/Scope.lean` | The scope of an expression, and the facts of the simplifier about it. |
 | `Grin/Equality.lean` | The meaning of the generated `==` functions. |
 | `Grin/Invariant.lean` | `EnvOK`: the facts of the simplifier are true for a heap. |
 | `Grin/EqualCode.lean` | One expression in two related states. |
+| `Grin/Operations.lean` | The generated functions that change the facts: `forget`, `know`, and `evaluated`. |
 | `Grin/BindResults.lean` | The generated `bindResults` adds true facts only. |
 | `Grin/Fragment.lean` | `inFragment`: the test for the code that the theorem includes. |
+| `Grin/FreeVariables.lean` | The generated functions that find the free variables. |
+| `Grin/Correct.lean` | What a correct result is. The rules without parts: constants, stores, fetches, evaluations, and calls. |
+| `Grin/BindRules.lean` | The rules for a bind that do not apply to the included code. |
+| `Grin/SimplifyBind.lean` | The generated `bindSimplified`. |
 | `Grin/SimplifyCase.lean` | The selection of an alternative, and the facts in an alternative. |
 | `Grin/Simplify.lean` | The theorem about the generated `simplifyExpr`. |
 | `Grin/EvalRule.lean` | The rule for `eval`, without the simplifier around it. |
 | `Grin/Refinement.lean` | The correctness property. |
-| `Grin/FromCore.lean` | The first theorems about the code that comes from System FC. |
 | `Grin/Containers/Sorted.lean` | Sorted lists: the meaning of the operations on sets and maps. |
 | `Grin/Containers/Order.lean` | The generated `Ord` instances have a transitive order. |
 | `Grin/Containers/Tree.lean` | The generated functions that join and balance trees of `Data.Set`. |
@@ -124,15 +129,25 @@ These forms are not in the class:
    - Each binder is a new name.
    - A default alternative is the last one.
    - Each variable has a value.
-2. `EnvOK`: the facts in the `Env` are true. At the start of a program, only the
+   - The comparison of a literal with an alternative has a result (`comparable`).
+     The comparison of two address literals reads the memory, and the model does
+     not have this memory.
+2. A limit for the size. The number of variables in scope and the weight of the
+   expression are together less than 2^58. The generated sets and maps have size
+   fields with 64 bits. A set with more than 2^60 elements can have an incorrect
+   size field. `bodyInFragment` has this test.
+3. `Tables`: the maps for unfoldings, box workers, and constructors are correct
+   search trees. `GoodMap.fromList` proves this for each map that `Map.fromList`
+   makes.
+4. `EnvOK`: the facts in the `Env` are true. At the start of a program, only the
    facts about globals are necessary (`Initial` and `StaticsOK`).
-3. `PrimsKeepNodes`: a primitive operation does not change a node.
-4. `PrimsRespect`: the result of a primitive operation does not depend on an
+5. `PrimsKeepNodes`: a primitive operation does not change a node.
+6. `PrimsRespect`: the result of a primitive operation does not depend on an
    address.
-5. `Closed`: no pointer leaves the heap at the start.
-6. `Safe`: the source has no runtime error. This is a premise in `Refines`.
+7. `Closed`: no pointer leaves the heap at the start.
+8. `Safe`: the source has no runtime error. This is a premise in `Refines`.
 
-`tests/Examples.lean` proves 3 and 4 for the operations on integers. Thus the
+`tests/Examples.lean` proves 5 and 6 for the operations on integers. Thus the
 assumptions do not make the theorem empty.
 
 The interpreter takes the first alternative that matches. The simplifier looks
@@ -168,6 +183,10 @@ proofs use only this lemma.
 
 The library functions have the same method. For example, `foldr_eq` says that the
 translated `foldr` is equal to `List.foldr` of Lean.
+
+A generated function can fail, so its result has the type `Option`. A lemma thus
+says also that the function has a result. A proof about a function first proves
+each part, and then connects the parts with `bind_eq`.
 
 ## Trusted parts
 

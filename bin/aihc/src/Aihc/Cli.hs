@@ -20,6 +20,7 @@ import Aihc.Cli.Repl (runReplWith)
 import Aihc.Cli.Run (runRun)
 import Aihc.Cli.Splice (withSandboxedSplices, withSpliceOptions)
 import Aihc.Cli.Test (runTest)
+import Aihc.Cli.Upgrade (runUpgrade)
 import Aihc.Cli.Warning (WarningOptions)
 import Aihc.Hackage.Package (showVersion, unPackageName)
 import Aihc.Version (aihcVersion)
@@ -92,6 +93,7 @@ runCommand (CmdTest splices warnings hsc2hs opts) = do
   locator <- hsc2hsLocator hsc2hs (planOffline (testPlanOptions opts))
   warnNativeSplices (spliceNativePackages splices)
   runTest (withBuildTools (withHsc2hs locator . withWarningOptions warnings . withSpliceOptions splices)) opts
+runCommand (CmdUpgrade opts) = runUpgrade opts
 
 -- | The change of the compile config that the options of a build command
 -- ask for. The function also warns of splices that have no sandbox.

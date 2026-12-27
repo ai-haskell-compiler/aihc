@@ -10,7 +10,7 @@ the same time refines the program.
 
 namespace Grin
 
-open Aihc.Grin.Syntax Aihc.Grin.Simplify
+open Fc Fc.Containers Fc.Aihc.Grin.Syntax Fc.Aihc.Grin.Simplify
 
 variable {P P' : Program} {Inv : Heap → Prop} {E : Env}
 
@@ -18,37 +18,46 @@ variable {P P' : Program} {Inv : Heap → Prop} {E : Env}
 def Program.mapBodies (P : Program) (new : List GrinVar → GrinExpr → GrinExpr) : Program :=
   { P with functions := fun f => (P.functions f).map fun (parameters, body) => (parameters, new parameters body) }
 
-/-- The theorem includes the body of a function. -/
+/-- The theorem includes the body of a function. The size of the body and of
+the environment has a limit of `2^58`. -/
 def bodyInFragment (E : Env) (parameters : List GrinVar) (body : GrinExpr) : Bool :=
-  inFragment E (Scope.add [] parameters) body
+  inFragment E (Scope.add [] parameters) body && parameters.length + weight body < space
 
 /-- The generated simplifier on a function body, when the class has the body.
 Other bodies stay. -/
 def simplifyBody (E : Env) (parameters : List GrinVar) (body : GrinExpr) : GrinExpr :=
   if bodyInFragment E parameters body then
     match simplifyExpr E body with
-    | some (body', _) => body'
+    | some (.«(,)» body' _) => body'
     | none => body
   else body
 
-/-- The environment at the start of a function body. It has claims about
-globals only. -/
+/-- The environment at the start of a function body, as `simplifyProgram` makes
+it. It has claims about globals only. -/
 structure Initial (E : Env) : Prop where
-  known : ∀ x, E.envKnown.lookup x = none
-  evaluated : ∀ x, ¬E.envEvaluated.Has x
-  pointers : ∀ k, E.envPointers.lookup k = none
-  statics : ∀ name n, E.envStatics.lookup name = some n → ∀ v ∈ n.grinNodeFields, ValueIn [] v
+  tables : Tables E
+  known : envKnown E = .Tip
+  evaluated : envEvaluated E = .Tip
+  pointers : envPointers E = .Tip
+  pointerVars : envPointerVars E = .Tip
+  staticsGood : GoodMap textOrder (envStatics E)
+  statics : ∀ name n, (envStatics E).get textOrder name = some n →
+    (∀ v ∈ items (grinNodeFields n), ValueIn [] v) ∧ (items (grinNodeFields n)).length < limit
 
 theorem Initial.scope (start : Initial E) : EnvIn E S where
-  known := by simp [start.known]
-  evaluated x has := absurd has (start.evaluated x)
-  pointers := by simp [start.pointers]
+  knownGood := start.known ▸ .empty
+  evaluatedIn := start.evaluated ▸ setIn_empty
+  pointersGood := start.pointers ▸ .empty
+  pointerVars := start.pointerVars ▸ setIn_empty
+  staticsGood := start.staticsGood
+  known := by simp [start.known, Map.get_empty]
+  pointers := by simp [start.pointers, Map.get_empty]
   statics := start.statics
 
-theorem Initial.claims (start : Initial E) (statics : StaticsOK P E.envStatics H) : EnvOK P E ρ H where
-  known := by simp [start.known]
-  evaluated x has := absurd has (start.evaluated x)
-  pointers := by simp [start.pointers]
+theorem Initial.claims (start : Initial E) (statics : StaticsOK P (envStatics E) H) : EnvOK P E ρ H where
+  known := by simp [start.known, Map.get_empty]
+  evaluated k has := absurd (start.evaluated ▸ has) in_empty
+  pointers := by simp [start.pointers, Map.get_empty]
   statics := statics
 
 /-- New bodies are correct when each pair of bodies has related evaluations.
@@ -68,24 +77,26 @@ theorem level_related (set : Setting P P' Inv)
 
 /-- The simplification of an expression, in a program that stays. -/
 theorem simplifyExpr_refines (keeps : P.PrimsKeepNodes) (respects : P.PrimsRespect)
-    (inside : inFragment E S e = true) (scope : EnvIn E S) (claims : EnvOK P E ρ H) (closed : Closed P ρ H) :
-    ∃ e' fv, simplifyExpr E e = some (e', fv) ∧ Refines P ρ e H P ρ e' H := by
-  have set : Setting P P (StaticsOK P E.envStatics) := ⟨keeps, respects, rfl, rfl, fun _ => rfl, .later⟩
+    (tables : Tables E)
+    (inside : inFragment E S e = true) (size : S.length + weight e < space) (pointers : (envPointers E).count + weight e < space)
+    (scope : EnvIn E S) (claims : EnvOK P E ρ H) (closed : Closed P ρ H) :
+    ∃ e' fv, simplifyExpr E e = some (.«(,)» e' fv) ∧ Refines P ρ e H P ρ e' H := by
+  have set : Setting P P (StaticsOK P (envStatics E)) := ⟨keeps, respects, rfl, rfl, fun _ => rfl, .later⟩
   have empty : ∀ {R K}, ERel R K Rho.empty Rho.empty := fun _ _ _ h => by simp [Rho.empty] at h
   have levels := level_related set (by
     intro f parameters body body' found found' L L' R ws ws' H H' levels ok conf results
     cases found.symm.trans found'
     exact exec_equal set levels ok body conf (empty.bind_all results))
-  obtain ⟨e', fv, result, _, correct⟩ := simplifyExpr_correct set inside ⟨rfl, rfl, rfl⟩ scope
+  obtain ⟨e', fv, result, _, correct⟩ := simplifyExpr_correct set tables inside ⟨rfl, rfl, rfl⟩ scope size pointers
   exact ⟨e', fv, result, refines_of_related fun n =>
     correct.related (levels n) (level_ok keeps n) claims (closed.conf claims.statics) closed.variables_same⟩
 
 /-- The simplification of all functions in the class at the same time refines
 each expression. -/
 theorem simplifyProgram_correct (keeps : P.PrimsKeepNodes) (respects : P.PrimsRespect) (start : Initial E)
-    (statics : StaticsOK P E.envStatics H) (closed : Closed P ρ H) :
+    (statics : StaticsOK P (envStatics E) H) (closed : Closed P ρ H) :
     Refines P ρ e H (P.mapBodies (simplifyBody E)) ρ e H := by
-  have set : Setting P (P.mapBodies (simplifyBody E)) (StaticsOK P E.envStatics) :=
+  have set : Setting P (P.mapBodies (simplifyBody E)) (StaticsOK P (envStatics E)) :=
     ⟨keeps, respects, rfl, rfl, fun f => by simp [Program.mapBodies, Function.comp_def], .later⟩
   have empty : ∀ {R K}, ERel R K Rho.empty Rho.empty := fun _ _ _ h => by simp [Rho.empty] at h
   have levels := level_related set (by
@@ -96,7 +107,10 @@ theorem simplifyProgram_correct (keeps : P.PrimsKeepNodes) (respects : P.PrimsRe
     unfold simplifyBody
     split
     · next inside =>
-      obtain ⟨body', fv, result, _, correct⟩ := simplifyExpr_correct set inside ⟨rfl, rfl, rfl⟩ start.scope
+      simp only [bodyInFragment, Bool.and_eq_true, decide_eq_true_eq] at inside
+      obtain ⟨body', fv, result, _, correct⟩ := simplifyExpr_correct set start.tables inside.1 ⟨rfl, rfl, rfl⟩ start.scope
+        (by simpa [Scope.length_add] using inside.2)
+        (by rw [start.pointers]; show 0 + _ < _; omega)
       rw [result]
       exact correct.related levels ok (start.claims conf.inv) conf
         ((empty.bind_all results).sub (fun _ _ => trivial) (.refl _))

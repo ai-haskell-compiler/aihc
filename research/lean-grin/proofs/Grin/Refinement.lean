@@ -10,7 +10,7 @@ proof.
 
 namespace Grin
 
-open Aihc.Grin.Syntax
+open Fc Fc.Containers Fc.Aihc.Grin.Syntax
 
 /-- Two results are the same when a relation between the addresses connects
 them. Related literals are equal. Related cells have the same form and related

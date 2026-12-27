@@ -1,4 +1,4 @@
-import Fc.Aihc.Grin.Syntax
+import Grin.View
 import Std.Data.TreeMap.Lemmas
 
 /-!
@@ -27,9 +27,6 @@ def Orders {a : Type} (dOrd : GHC.Classes.«$Dict$Ord» a) (cmp : a → a → _r
 
 /-! ## `Int` -/
 
-def intValue : GHC.Types.Int → _root_.Int
-  | .«I#» x => x.toInt
-
 def intOrder : GHC.Types.Int → GHC.Types.Int → _root_.Ordering := compareOn intValue
 
 instance : Std.TransCmp intOrder := inferInstanceAs (Std.TransCmp (compareOn intValue))
@@ -50,17 +47,6 @@ theorem int_orders : Orders «$fOrdInt» intOrder := fun x y => congrArg some (c
 
 The order of a text is the order of its bytes, and then the order of its length.
 The length is only important when a text is not correct: its length is negative. -/
-
-/-- The bytes from a position. -/
-def bytesFrom (bytes : ByteArray) (start : Nat) : Nat → List UInt8
-  | 0 => []
-  | count + 1 => Primop.byte bytes start :: bytesFrom bytes (start + 1) count
-
-def textBytes : Data.Text.Internal.Text → List UInt8
-  | .Text bytes start length => bytesFrom bytes (Primop.position start) (Primop.position length)
-
-def textLength : Data.Text.Internal.Text → _root_.Int
-  | .Text _ _ length => length.toInt
 
 def textOrder : Data.Text.Internal.Text → Data.Text.Internal.Text → _root_.Ordering :=
   compareLex (compareOn textBytes) (compareOn textLength)
@@ -144,10 +130,10 @@ instance {a b : Type} (first : a → a → _root_.Ordering) (second : b → b �
 
 theorem pair_orders {a b : Type} {first : a → a → _root_.Ordering} {second : b → b → _root_.Ordering}
     {dOrd dOrd' : _} (hf : Orders dOrd first) (hs : Orders dOrd' second) :
-    Orders (Prelude.«$fOrdTuple2ab» a b dOrd dOrd') (pairOrder first second) := by
+    Orders (GHC.Internal.Classes.«$fOrdTuple2ab» a b dOrd dOrd') (pairOrder first second) := by
   rintro ⟨x, y⟩ ⟨x', y'⟩
-  simp only [GHC.Classes.compare, Prelude.«$fOrdTuple2ab», Option.bind_some]
-  simp only [Prelude.comparePair, hf x x', Option.bind_some, pairOrder, pairValue]
+  simp only [GHC.Classes.compare, GHC.Internal.Classes.«$fOrdTuple2ab», Option.bind_some]
+  simp only [GHC.Internal.Classes.comparePair, hf x x', Option.bind_some, pairOrder, pairValue]
   cases first x x' <;> simp only [ordering, Ordering.then]
   exact hs y y'
 

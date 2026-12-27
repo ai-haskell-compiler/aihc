@@ -15,6 +15,10 @@ module Aihc.Tc.Types
     mkTyVarId,
     tvVisible,
     setTyVarVisible,
+    tvRequiredSlot,
+    setTyVarRequiredSlot,
+    copyTyVarVisibility,
+    schemeRequiredTypeArguments,
     tvKind,
     sameTyVar,
     KindedShape (..),
@@ -62,7 +66,10 @@ module Aihc.Tc.Types
     tyConNamespace,
     mkTyConWithOrigin,
     mkTyConWithNamespace,
-    TypeScheme (.., ForAll),
+    TypeScheme (.., ForAll, Scheme),
+    schemePredDepths,
+    withPredDepths,
+    keepPredDepths,
     specifiedScheme,
     traverseScheme,
     defaultMethodWorkerScheme,
@@ -215,11 +222,16 @@ instance NFData Unique where
 -- the kind of a variable in scope) are two values. Code that asks whether
 -- two occurrences are the same variable uses 'sameTyVar'.
 --
--- The last field tells whether the variable is the binder of a visible
--- @forall@, as in the kind @forall (x :: a) -> F x@. An application of a
--- type of this kind gives @x@ as a visible argument. The field is not part
--- of the identity: 'Eq' and 'Ord' do not read it.
-data TyVarId = TyVarIdInternal !Text !Unique !TcType !Bool
+-- The last field is the visibility flag of a binder. It is negative for the
+-- binder of an invisible @forall@. For the binder of a visible @forall@, as
+-- in the kind @forall (x :: a) -> F x@, it is the slot of the binder: the
+-- number of visible arguments that the written type has before the binder.
+-- An application gives such a binder as a visible argument. A type scheme
+-- has all its binders at the front, thus only the slot tells where the
+-- argument goes: in @Int -> forall a -> a@, the slot of @a@ is 1. See
+-- 'tvRequiredSlot'. The field is not part of the identity: 'Eq' and 'Ord'
+-- do not read it.
+data TyVarId = TyVarIdInternal !Text !Unique !TcType !Int
   deriving (Show, Read, Generic)
 
 instance Ord TyVarId where
@@ -249,14 +261,35 @@ pattern TyVarId {tvName, tvUnique} <- TyVarIdInternal tvName tvUnique _ _
 
 -- | A type variable of one name, unique and kind.
 mkTyVarId :: Text -> Unique -> TcType -> TyVarId
-mkTyVarId name unique kind = TyVarIdInternal name unique kind False
+mkTyVarId name unique kind = TyVarIdInternal name unique kind (-1)
 
 -- | Whether the variable is the binder of a visible @forall@.
 tvVisible :: TyVarId -> Bool
-tvVisible (TyVarIdInternal _ _ _ visible) = visible
+tvVisible (TyVarIdInternal _ _ _ slot) = slot >= 0
 
+-- | Make the variable the binder of a visible or an invisible @forall@. A
+-- binder that is visible already keeps its slot. A new visible binder gets
+-- the slot 0.
 setTyVarVisible :: Bool -> TyVarId -> TyVarId
-setTyVarVisible visible (TyVarIdInternal name unique kind _) = TyVarIdInternal name unique kind visible
+setTyVarVisible visible (TyVarIdInternal name unique kind slot)
+  | visible = TyVarIdInternal name unique kind (max 0 slot)
+  | otherwise = TyVarIdInternal name unique kind (-1)
+
+-- | The slot of the binder of a visible @forall@: the number of visible
+-- arguments before the binder. The arguments are the function arguments
+-- and the other visible binders of the written type. An invisible binder
+-- has no slot.
+tvRequiredSlot :: TyVarId -> Maybe Int
+tvRequiredSlot (TyVarIdInternal _ _ _ slot)
+  | slot >= 0 = Just slot
+  | otherwise = Nothing
+
+setTyVarRequiredSlot :: Maybe Int -> TyVarId -> TyVarId
+setTyVarRequiredSlot slot (TyVarIdInternal name unique kind _) = TyVarIdInternal name unique kind (fromMaybe (-1) slot)
+
+-- | Give the second variable the visibility flag of the first variable.
+copyTyVarVisibility :: TyVarId -> TyVarId -> TyVarId
+copyTyVarVisibility from = setTyVarRequiredSlot (tvRequiredSlot from)
 
 tvKind :: TyVarId -> TcType
 tvKind (TyVarIdInternal _ _ kind _) = kind
@@ -664,8 +697,9 @@ instance ExactOrd Pred where
       _ -> compare left right
 
 instance ExactOrd TypeScheme where
-  compareExactly (Scheme leftInferred leftSpecified leftPredicates leftBody) (Scheme rightInferred rightSpecified rightPredicates rightBody) =
-    compareExactly leftInferred rightInferred
+  compareExactly left@(Scheme leftInferred leftSpecified leftPredicates leftBody) right@(Scheme rightInferred rightSpecified rightPredicates rightBody) =
+    compare (schemePredDepths left) (schemePredDepths right)
+      <> compareExactly leftInferred rightInferred
       <> compareExactly leftSpecified rightSpecified
       <> compareExactly leftPredicates rightPredicates
       <> compareExactly leftBody rightBody
@@ -746,12 +780,58 @@ instance NFData TyLit where
 -- explicit @\@@ argument instantiates the first of those. Instantiation
 -- allocates all of them, inferred first, since a specified binder's kind
 -- may mention an inferred one.
-data TypeScheme = Scheme ![TyVarId] ![TyVarId] ![Pred] !TcType
-  deriving (Eq, Ord, Show, Read, Generic)
+--
+-- The first field is the depth of each predicate, in the order of the
+-- predicates. An empty list means that each depth is zero. The depth is
+-- the number of value arguments that come before the context of the
+-- predicate in the written type. The signature @T -> forall a. C a => a
+-- -> Int@ has the scheme @forall a. C a => T -> a -> Int@, and the depth
+-- of @C a@ is one. An occurrence with fewer value arguments than the
+-- depth does not reach the context in GHC (see 'Aihc.Tc.Constraint.ctNestedDepth').
+data TypeScheme = NestedScheme ![Int] ![TyVarId] ![TyVarId] ![Pred] !TcType
+  deriving (Show, Read, Generic)
+
+-- | The depths do not change the type that a scheme stands for. Thus two
+-- schemes with different depths are equal.
+instance Eq TypeScheme where
+  Scheme leftInferred leftSpecified leftPredicates leftBody == Scheme rightInferred rightSpecified rightPredicates rightBody =
+    (leftInferred, leftSpecified, leftPredicates, leftBody) == (rightInferred, rightSpecified, rightPredicates, rightBody)
+
+instance Ord TypeScheme where
+  compare (Scheme leftInferred leftSpecified leftPredicates leftBody) (Scheme rightInferred rightSpecified rightPredicates rightBody) =
+    compare (leftInferred, leftSpecified, leftPredicates, leftBody) (rightInferred, rightSpecified, rightPredicates, rightBody)
+
+-- | A scheme without its predicate depths. As a constructor, it makes a
+-- scheme where each depth is zero.
+pattern Scheme :: [TyVarId] -> [TyVarId] -> [Pred] -> TcType -> TypeScheme
+pattern Scheme inferred specified predicates body <- NestedScheme _ inferred specified predicates body
+  where
+    Scheme inferred specified predicates body = NestedScheme [] inferred specified predicates body
+
+{-# COMPLETE Scheme #-}
+
+-- | The depth of each predicate of a scheme, one for each predicate.
+schemePredDepths :: TypeScheme -> [Int]
+schemePredDepths (NestedScheme depths _ _ predicates _) = take (length predicates) (depths <> repeat 0)
+
+-- | Give a scheme the depths of its predicates, in the order of the
+-- predicates.
+withPredDepths :: [Int] -> TypeScheme -> TypeScheme
+withPredDepths depths (Scheme inferred specified predicates body)
+  | all (== 0) kept = NestedScheme [] inferred specified predicates body
+  | otherwise = NestedScheme kept inferred specified predicates body
+  where
+    kept = take (length predicates) (depths <> repeat 0)
+
+-- | Give a changed scheme the depths of the scheme that it comes from.
+-- The change must keep the order of the predicates. New predicates at the
+-- end get the depth zero.
+keepPredDepths :: TypeScheme -> TypeScheme -> TypeScheme
+keepPredDepths original = withPredDepths (schemePredDepths original)
 
 instance NFData TypeScheme where
-  rnf (Scheme inferred specified predicates body) =
-    rnf inferred `seq` rnf specified `seq` rnf predicates `seq` rnf body
+  rnf (NestedScheme depths inferred specified predicates body) =
+    rnf depths `seq` rnf inferred `seq` rnf specified `seq` rnf predicates `seq` rnf body
 
 -- | Every binder of a scheme, inferred first. This is how a scheme is
 -- read; building one names the two kinds of binder apart.
@@ -769,16 +849,25 @@ specifiedScheme = Scheme []
 
 -- | Rebuild a scheme part by part, keeping which binders are inferred.
 traverseScheme :: (Applicative f) => (TyVarId -> f TyVarId) -> (Pred -> f Pred) -> (TcType -> f TcType) -> TypeScheme -> f TypeScheme
-traverseScheme onTyVar onPred onBody (Scheme inferred specified predicates body) =
-  Scheme <$> traverse onTyVar inferred <*> traverse onTyVar specified <*> traverse onPred predicates <*> onBody body
+traverseScheme onTyVar onPred onBody (NestedScheme depths inferred specified predicates body) =
+  NestedScheme depths <$> traverse onTyVar inferred <*> traverse onTyVar specified <*> traverse onPred predicates <*> onBody body
 
 -- | The scheme of a default method's worker: the default signature's,
 -- with the class predicate of the ordinary method signature in front.
 defaultMethodWorkerScheme :: TypeScheme -> TypeScheme -> TypeScheme
 defaultMethodWorkerScheme ordinaryScheme scheme@(Scheme inferred specified predicates body) =
   case ordinaryScheme of
-    ForAll _ (classPredicate : _) _ -> Scheme inferred specified (classPredicate : predicates) body
+    ForAll _ (classPredicate : _) _ -> withPredDepths (0 : schemePredDepths scheme) (Scheme inferred specified (classPredicate : predicates) body)
     _ -> scheme
+
+-- | The required type arguments of a term scheme. Each has the position of
+-- the argument between the value arguments, and the position of its binder
+-- between the type arguments that a visible type application can give. In
+-- @f :: forall k. forall (a :: k) -> a -> Int@, the variable @a@ takes the
+-- value argument 0, and it is the type argument 1.
+schemeRequiredTypeArguments :: TypeScheme -> [(Int, Int)]
+schemeRequiredTypeArguments (Scheme _ specified _ _) =
+  [(slot, index) | (index, binder) <- zip [0 ..] specified, Just slot <- [tvRequiredSlot binder]]
 
 typeSchemeInferred :: TypeScheme -> [TyVarId]
 typeSchemeInferred (Scheme inferred _ _ _) = inferred
@@ -1249,7 +1338,7 @@ canonicalApplications ty =
       | (TcKindedTyCon tyCon _, arguments@(_ : _)) <- collectTypeApplications ty,
         not (tyConKeepsKindArguments tyCon) ->
           TcTyCon tyCon (map canonicalApplications arguments)
-      | otherwise -> TcAppTy (canonicalApplications function) (canonicalApplications argument)
+      | otherwise -> spine function argument
     -- A bare constructor with its kinds, such as the @Proxy \@Type@ that a
     -- given got from its use site, is the same constructor without them.
     TcKindedTyCon tyCon _
@@ -1257,6 +1346,14 @@ canonicalApplications ty =
     TcTyConApp tyCon kindArguments arguments -> TcTyConApp tyCon (map canonicalApplications kindArguments) (map canonicalApplications arguments)
     TcFunTy argument result -> TcFunTy (canonicalApplications argument) (canonicalApplications result)
     _ -> ty
+  where
+    -- The head of this application gives nothing, thus the walk does not
+    -- find it again for each function part.
+    spine function argument = TcAppTy (spinePart function) (canonicalApplications argument)
+    spinePart function =
+      case function of
+        TcAppTy inner argument -> spine inner argument
+        _ -> canonicalApplications function
 
 -- | The kind vocabulary, resolved to the module that declares it.
 --

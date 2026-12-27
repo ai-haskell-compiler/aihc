@@ -50,7 +50,7 @@ The released `aihc` builds and tests the project.
 | `just aihc-dev ARGS` | Build `aihc-dev` and run it with `ARGS`. |
 | `just fmt` | Format all Nix, Cabal, and C files. |
 | `just test` | Run all tests and hide successful results. In a new checkout, run `just core-libs-warnings` first. |
-| `just check` | Run the format check and the full test suite. |
+| `just check` | Run the format check and the fast tests. CI also runs the slow tests. |
 | `just replay "<seed>"` | Run one Hedgehog case again. |
 | `just hedgehog` | Run 10,000 Hedgehog tests in a continuous cycle until a test fails. |
 | `nix flake check` | Run the slow check in an isolated sandbox. |

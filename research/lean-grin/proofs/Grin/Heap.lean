@@ -10,7 +10,7 @@ the simplifier keep what it knows about a pointer.
 
 namespace Grin
 
-open Aihc.Grin.Syntax
+open Fc Fc.Containers Fc.Aihc.Grin.Syntax
 
 /-- The contents that a cell can have later. -/
 def Cell.Later : Cell → Cell → Prop

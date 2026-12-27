@@ -4,13 +4,16 @@ import Fc.Containers
 /-!
 # The comparison of Haskell with the translation of the whole program
 
-`Fixtures.lean` and `Random.lean` have the same inputs and results as the files
-in `tests/Compare`. Here, each `#guard` runs the code that `aihc-fc-lean` made
-from the System FC of the program: the simplifier, `containers`, `text`, and
-`base`. No library function has a Lean version of its own, except those in
+`Fixtures.lean` and `Random.lean` have inputs, and the results of the Haskell
+functions. Each `#guard` runs the code that `aihc-fc-lean` made from the System
+FC of the program: the simplifier, `containers`, `text`, and `base`. No library function has a Lean version of its own, except those in
 `runtime/Primop.lean` and `runtime/External`.
 
-The comparison uses the printed form of a result.
+The comparison uses the printed form of a result, because the generated `==`
+ignores the runtime representation of a variable.
+
+These are tests and not proofs. They look for defects of the translator and of
+the operations in `runtime`.
 -/
 
 namespace Whole

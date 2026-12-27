@@ -5,6 +5,8 @@ module Aihc.Tc.Solve.Congruence
     givenEqualities,
     allGivenEqualities,
     applyGivenSubst,
+    applyGivenSubstKeeping,
+    cycleBreakers,
     rewriteApplicationPrefix,
     rewriteTyConArguments,
     stuckGivenConstraints,
@@ -19,7 +21,7 @@ import Aihc.Tc.Evidence
 import Aihc.Tc.Kind (givenKindEqualities, predicateKindsMentionMeta, rewriteGivenKind, tcTypeKind, typeVariableUniques)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, isApplicationSplit)
-import Aihc.Tc.Solve.Family (isTypeFamilyApplication, isTypeFamilyTyCon, reduceTypeFamilies)
+import Aihc.Tc.Solve.Family (isFamilyHeadedApplication, isTypeFamilyApplication, isTypeFamilyTyCon, reduceTypeFamilies)
 import Aihc.Tc.Solve.KindMatch (matchInstanceKinds)
 import Aihc.Tc.Solve.ProofGraph
 import Aihc.Tc.Types
@@ -31,7 +33,7 @@ import Data.IntSet qualified as IntSet
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isNothing, listToMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
 import Data.Ord (comparing)
 import Data.Set qualified as Set
 
@@ -696,12 +698,13 @@ reduceRewritten equalities representatives = do
 reduceRewrittenWith :: KindContext -> [(TcType, TcType, Coercion)] -> [(TcType, TcType, Coercion)] -> TcM (TcType -> TcM [(TcType, TcType, Coercion)])
 reduceRewrittenWith context equalities representatives = do
   family <- isTypeFamilyTyCon
-  searchRules <- filterM (notIntoStuckFamily family) (filter (towardReduction family) rules)
+  searchRules <- selectedRules family (filter (towardReduction family) rules)
   pure $ \ty ->
     if not (any (mentionsFamily family) (ty : sides))
       then pure []
       else do
-        first <- firstReduction ty rules
+        let mentionedByType = typesMentionedUniques [ty]
+        first <- firstReduction ty [rule | (required, rule) <- preparedRules, canOccur required mentionedByType]
         together <- variableReduction family ty
         rest <- go ty (relevantRules family searchRules) rewriteDepth [ty] [(ty, Nothing)]
         pure (first <> together <> rest)
@@ -733,13 +736,20 @@ reduceRewrittenWith context equalities representatives = do
             ]
               <> representatives
           kindRewrites = Map.fromListWith (\_ first -> first) [(tvUnique tyVar, to) | (TcTyVar tyVar, to, _) <- variableRules]
-          step (current, proof) rule =
-            let (rewritten, stepProof) = rewrite rule current
-             in if sameType rewritten current then (current, proof) else (rewritten, Just (maybe stepProof (`Trans` stepProof) proof))
+          -- The state has the variables of the type for 'canOccur'.
+          step state@(current, mentioned, proof) (required, rule)
+            | not (canOccur required mentioned) = state
+            | otherwise =
+                let (rewritten, stepProof) = rewrite rule current
+                 in if sameType rewritten current then state else (rewritten, typesMentionedUniques [rewritten], Just (maybe stepProof (`Trans` stepProof) proof))
+          steps applied (current, proof) =
+            let (rewritten, _, proof') = List.foldl' step (current, typesMentionedUniques [current], proof) applied
+             in (rewritten, proof')
+          preparedVariableRules = map prepared variableRules
           passes count state
             | count <= (0 :: Int) = state
             | otherwise =
-                let next = List.foldl' step state variableRules
+                let next = steps preparedVariableRules state
                  in if sameType (fst next) (fst state) then next else passes (count - 1) next
           normalize current = passes (length variableRules) (current, Nothing)
           -- A given can also give a type to a family application, as
@@ -749,7 +759,7 @@ reduceRewrittenWith context equalities representatives = do
           -- A given to a type with a family application does not apply. A
           -- chain of such givens can double the type at each rule.
           familyRules =
-            [ (from', to', maybe id (Trans . Sym) fromProof (maybe proof (Trans proof) toProof))
+            [ prepared (from', to', maybe id (Trans . Sym) fromProof (maybe proof (Trans proof) toProof))
             | (from, to, proof) <- rules,
               familyHead family from,
               not (isVariable to),
@@ -762,7 +772,7 @@ reduceRewrittenWith context equalities representatives = do
           reductions count state
             | count <= (0 :: Int) = pure []
             | otherwise =
-                case List.foldl' step (passes (length variableRules) state) familyRules of
+                case steps familyRules (passes (length variableRules) state) of
                   (_, Nothing) -> pure []
                   (rewritten, Just proof) -> do
                     reduced <- withFamilyKindRewrites kindRewrites (reduceTypeFamilies rewritten)
@@ -812,6 +822,20 @@ reduceRewrittenWith context equalities representatives = do
               not (mentionsFamily family other),
               tvUnique tyVar `notElem` typeVariableUniques other
             ]
+    -- The rules that 'notIntoStuckFamily' keeps. A result with a kind
+    -- conflict depends on 'withExactFamilyKinds', thus the table does not
+    -- get it.
+    selectedRules family candidates
+      | any typeMentionsMeta sides = filterM (notIntoStuckFamily family) candidates
+      | otherwise = do
+          known <- lookupSearchRules sides
+          selected <- case known of
+            Just selected -> pure selected
+            Nothing -> do
+              (selected, conflict) <- observingKindConflict (traverse (notIntoStuckFamily family) candidates)
+              unless conflict (recordSearchRules sides selected)
+              pure selected
+          pure [rule | (rule, True) <- zip candidates selected]
     -- A rule from a side without a family to a stuck family application
     -- cannot help a reduction. A family equation does not match a family
     -- application, and the rule in the other direction makes the two sides
@@ -889,6 +913,22 @@ reduceRewrittenWith context equalities representatives = do
         Just (_, Just reduced, proof) -> pure [(ty, reduced, proof)]
         _ -> firstReduction ty rest
     rules = equalities <> [(b, a, Sym proof) | (a, b, proof) <- equalities]
+    -- A rule can rewrite a type only when the type mentions each variable of
+    -- the left side of the rule. The test of the variables is cheap, and
+    -- 'rewrite' examines each part of the type. With the 62 nested matches
+    -- of @recover-rtti@, almost all rules fail this test.
+    preparedRules = map prepared rules
+    prepared rule@(from, _, _) = (requiredVariables from, rule)
+    canOccur required mentioned = IntSet.isSubsetOf required mentioned
+    -- The variables that each type with the same form as this type has. Two
+    -- types can have the same form, but different kinds of their variables.
+    -- Thus the variables of a kind do not count.
+    requiredVariables ty = case ty of
+      TcTyVar tyVar -> let Unique key = tvUnique tyVar in IntSet.singleton key
+      TcTyConApp _ _ arguments -> IntSet.unions (map requiredVariables arguments)
+      TcFunTy argument result -> IntSet.union (requiredVariables argument) (requiredVariables result)
+      TcAppTy function argument -> IntSet.union (requiredVariables function) (requiredVariables argument)
+      _ -> IntSet.empty
     go :: TcType -> (TcType -> [(TcType, TcType, Coercion)]) -> Int -> [TcType] -> [(TcType, Maybe Coercion)] -> TcM [(TcType, TcType, Coercion)]
     go ty rulesFor depth seen frontier
       | depth <= 0 || null frontier = pure []
@@ -1078,14 +1118,14 @@ rewriteDepth = 3
 allGivenEqualities :: [Pred] -> TcM [(TcType, TcType, Coercion)]
 allGivenEqualities predicates
   | null predicates = pure []
-  | any predicateKindsMentionMeta predicates = collectGivenEqualities predicates
+  | any predicateKindsMentionMeta predicates = fst <$> collectGivenEqualities predicates
   | otherwise = do
       known <- lookupGivenEqualities predicates
       case known of
         Just equalities -> pure equalities
         Nothing -> do
           before <- getUniqueBoundary
-          equalities <- collectGivenEqualities predicates
+          (equalities, asWritten) <- collectGivenEqualities predicates
           after <- getUniqueBoundary
           -- The reduction of a family can give a fresh kind meta-variable,
           -- and each use of the equalities needs its own. The variable can
@@ -1093,28 +1133,38 @@ allGivenEqualities predicates
           -- that mentions it, and a superclass equality of that constraint
           -- does not. The givens have no meta variable. Thus, with no new
           -- unique, no side and no proof has one.
-          when (before == after) $
+          --
+          -- The same is true when each equality comes from the givens as
+          -- written. A match on @Shape@ of @sop-core@ gives @SListI xs@
+          -- with the stuck superclass @AllF Top xs@. Its reduction gives a
+          -- fresh kind, but no equality.
+          when (before == after || asWritten) $
             recordGivenEqualities predicates equalities
           pure equalities
 
--- | The equalities of 'allGivenEqualities', without the table.
-collectGivenEqualities :: [Pred] -> TcM [(TcType, TcType, Coercion)]
+-- | The equalities of 'allGivenEqualities', without the table. The second
+-- result tells whether each equality comes from the givens as written, with
+-- no new unique. A family reduction then has no part in the equalities.
+collectGivenEqualities :: [Pred] -> TcM ([(TcType, TcType, Coercion)], Bool)
 collectGivenEqualities predicates = do
   let roots = [(predicate, EvGiven predicate) | predicate <- predicates]
+  before <- getUniqueBoundary
   written <- concat <$> traverse (givenEqualities []) roots
+  after <- getUniqueBoundary
   reduced <- concat <$> traverse reducedGivenEquality written
   let equalities = distinctEqualities (sharedVariableEqualities (distinctEqualities (written <> reduced)))
   stuck <- concat <$> traverse (stuckGivenConstraints []) roots
   family <- isTypeFamilyTyCon
   let stuckSides = [equality | equality@(left, right, _) <- equalities, familyHead family left || familyHead family right]
+      asWritten = before == after && null reduced
   if null stuck && null stuckSides
-    then pure equalities
+    then pure (equalities, asWritten)
     else do
       kinds <- getKinds
       reduceConstraint <- reduceRewritten equalities []
-      derived <- concat <$> traverse (rewrittenEqualities kinds reduceConstraint rewriteDepth) stuck
+      derived <- fst <$> rewrittenEqualities kinds reduceConstraint rewriteDepth Map.empty stuck
       sides <- concat <$> traverse (rewrittenSides reduceConstraint) stuckSides
-      pure (distinctEqualities (equalities <> derived <> sides))
+      pure (distinctEqualities (equalities <> derived <> sides), asWritten && null derived && null sides)
   where
     -- A side of a given equality can be a stuck family application that
     -- reduces after the other givens rewrite it, as GHC rewrites each
@@ -1135,37 +1185,71 @@ collectGivenEqualities predicates = do
       pure $
         [(left', right, Trans (Sym step) proof) | (_, left', step) <- lefts, not (mentionsFamily family left'), not (sameType left' right)]
           <> [(left, right', Trans proof step) | (_, right', step) <- rights, not (mentionsFamily family right'), not (sameType left right')]
-    rewrittenEqualities :: TcKinds -> (TcType -> TcM [(TcType, TcType, Coercion)]) -> Int -> (TcType, EvTerm) -> TcM [(TcType, TcType, Coercion)]
-    rewrittenEqualities kinds reduceConstraint fuel (constraint, evidence) = do
-      -- A given such as @SameShapeAs '[] ys@ can also reduce as it
-      -- stands, without a rewrite. The System FC lint compares the types
-      -- up to the same reductions, so the evidence needs no cast.
-      direct <- reduceTypeFamilies constraint
-      let directReductions = [(constraint, direct, Refl constraint) | not (sameType direct constraint)]
-      rewritten <- reduceConstraint constraint
-      concat
-        <$> traverse
-          ( \(_, reduced, proof) ->
-              let cast = case proof of
-                    Refl {} -> evidence
-                    _ -> EvCast evidence proof
-               in case constraintTypeToPred kinds reduced of
-                    Just equality@(EqPred left right) ->
-                      pure [(left, right, EvidenceCo equality (EvSuperClass cast Nothing (IrredPred reduced) [reduced] 0))]
-                    -- The class can have stuck superclasses of its own. In
-                    -- @htrans@ of @nthese@, the given @AllZipN (Prod NThese)
-                    -- c xs ys@ reduces to @AllZip c xs ys@. Its superclass
-                    -- @SameShapeAs xs ys@ reduces only after a match gives
-                    -- @xs ~ (x ': xs')@. The fuel stops a class that gives
-                    -- a stuck superclass again without an end.
-                    Just classPredicate@ClassPred {} -> do
-                      direct' <- givenEqualities [] (classPredicate, cast)
-                      deeper <- if fuel <= 0 then pure [] else stuckGivenConstraints [] (classPredicate, cast)
-                      nested <- concat <$> traverse (rewrittenEqualities kinds reduceConstraint (fuel - 1)) deeper
-                      pure (direct' <> nested)
-                    _ -> pure []
-          )
-          (directReductions <> rewritten)
+    -- The equalities that the stuck constraints give after the other givens
+    -- rewrite them.
+    --
+    -- Many constraints give the same constraint again. Each match on
+    -- @ShapeCons :: SListI xs => Shape xs -> Shape (x ': xs)@ of @sop-core@
+    -- gives a stuck @AllF Top xs@. The search reduces it in several ways,
+    -- and each result has the constraint of the next match as a superclass.
+    -- Without the table, the 62 nested matches of @recover-rtti@ expanded
+    -- each constraint many times.
+    --
+    -- The table has the reductions of each constraint, and the largest fuel
+    -- of its expansions. An expansion with the same fuel or less gives only
+    -- equalities that an earlier expansion gave. 'distinctEqualities' keeps
+    -- only the first ones, thus the walk skips the repeat.
+    rewrittenEqualities ::
+      TcKinds ->
+      (TcType -> TcM [(TcType, TcType, Coercion)]) ->
+      Int ->
+      Map KindedShape (Int, [(TcType, TcType, Coercion)]) ->
+      [(TcType, EvTerm)] ->
+      TcM ([(TcType, TcType, Coercion)], Map KindedShape (Int, [(TcType, TcType, Coercion)]))
+    rewrittenEqualities _ _ _ expanded [] = pure ([], expanded)
+    rewrittenEqualities kinds reduceConstraint fuel expanded ((constraint, evidence) : rest) = do
+      (found, expanded') <- case Map.lookup key expanded of
+        Just (earlierFuel, reductions)
+          | earlierFuel >= fuel -> pure ([], expanded)
+          | otherwise -> expandWith reductions
+        Nothing -> do
+          -- A given such as @SameShapeAs '[] ys@ can also reduce as it
+          -- stands, without a rewrite. The System FC lint compares the types
+          -- up to the same reductions, so the evidence needs no cast.
+          direct <- reduceTypeFamilies constraint
+          let directReductions = [(constraint, direct, Refl constraint) | not (sameType direct constraint)]
+          rewritten <- reduceConstraint constraint
+          expandWith (directReductions <> rewritten)
+      (others, expanded'') <- rewrittenEqualities kinds reduceConstraint fuel expanded' rest
+      pure (found <> others, expanded'')
+      where
+        key = KindedShape constraint
+        expandWith reductions = reducts (Map.insert key (fuel, reductions) expanded) reductions
+        reducts table [] = pure ([], table)
+        reducts table ((_, reduced, proof) : others) = do
+          (found, table') <- reduct table reduced proof
+          (more, table'') <- reducts table' others
+          pure (found <> more, table'')
+        reduct table reduced proof =
+          case constraintTypeToPred kinds reduced of
+            Just equality@(EqPred left right) ->
+              pure ([(left, right, EvidenceCo equality (EvSuperClass cast Nothing (IrredPred reduced) [reduced] 0))], table)
+            -- The class can have stuck superclasses of its own. In
+            -- @htrans@ of @nthese@, the given @AllZipN (Prod NThese)
+            -- c xs ys@ reduces to @AllZip c xs ys@. Its superclass
+            -- @SameShapeAs xs ys@ reduces only after a match gives
+            -- @xs ~ (x ': xs')@. The fuel stops a class that gives
+            -- a stuck superclass again without an end.
+            Just classPredicate@ClassPred {} -> do
+              direct <- givenEqualities [] (classPredicate, cast)
+              deeper <- if fuel <= 0 then pure [] else stuckGivenConstraints [] (classPredicate, cast)
+              (nested, table') <- rewrittenEqualities kinds reduceConstraint (fuel - 1) table deeper
+              pure (direct <> nested, table')
+            _ -> pure ([], table)
+          where
+            cast = case proof of
+              Refl {} -> evidence
+              _ -> EvCast evidence proof
 
 -- | A given equality whose sides reduce, as GHC canonicalizes it. The
 -- reduced sides with the same constructor head give the equalities of
@@ -1463,7 +1547,30 @@ closeGraph context (ClosingVertices numbers graphNumbers indexed) projections = 
     -- signature: the same constructor and connected parts, or connected
     -- functions and arguments. Thus a round groups the vertices by their
     -- signatures, and tests only the pairs in a group. A vertex with a
-    -- part that has no number can pass the test with any vertex.
+    -- part that has no number is not in all its groups. See 'wildPairs'.
+    keyed = IntMap.toList indexed
+    -- The vertices with a part that has no number, each with the vertices
+    -- that can pass the test with it: the same constructor with the same
+    -- number of parts, or two applications. Such a vertex is mostly a
+    -- constructor with only kind arguments, as @'[] \@Type@. A test of this
+    -- vertex with each vertex was the largest cost of the closure for the
+    -- instances of @generics-sop@.
+    --
+    -- Many such vertices have the same constructor. Thus each vertex has
+    -- the key of its set, and 'wildOthers' has each set one time.
+    wildPairs =
+      [ (index, (fmap constructorHead constructor, isJust application'))
+      | (index, (_, _, constructor, application')) <- keyed,
+        maybe False (elem Nothing . snd) constructor || maybe False (\(function, argument) -> isNothing function || isNothing argument) application'
+      ]
+    wildOthers =
+      Map.fromList
+        [ (key, IntSet.toAscList (IntSet.union (maybe IntSet.empty (\part -> Map.findWithDefault IntSet.empty part byHead) sameHead) (if isApplication then allApplications else IntSet.empty)))
+        | (_, key@(sameHead, isApplication)) <- wildPairs
+        ]
+    constructorHead (constructor, parts) = (fmap tyConKey constructor, length parts)
+    byHead = Map.fromListWith IntSet.union [(constructorHead part, IntSet.singleton index) | (index, (_, _, Just part, _)) <- keyed]
+    allApplications = IntSet.fromList [index | (index, (_, _, _, Just _)) <- keyed]
     pairsOf rootId =
       let partIds = traverse (fmap rootId)
           constructorKey (_, _, constructorPart', _) = case constructorPart' of
@@ -1472,8 +1579,6 @@ closeGraph context (ClosingVertices numbers graphNumbers indexed) projections = 
           applicationKey (_, _, _, application') = case application' of
             Just (function, argument) -> Just ((,) <$> fmap rootId function <*> fmap rootId argument)
             Nothing -> Nothing
-          keyed = IntMap.toList indexed
-          wild = [index | (index, vertex) <- keyed, constructorKey vertex == Just Nothing || applicationKey vertex == Just Nothing]
           groups key = Map.elems (Map.fromListWith (<>) [(found, [index]) | (index, vertex) <- keyed, Just (Just found) <- [key vertex]])
           -- A pair of two vertices with one root is known to be connected.
           -- Thus a group is split into buckets by root, and only pairs of
@@ -1498,11 +1603,11 @@ closeGraph context (ClosingVertices numbers graphNumbers indexed) projections = 
               ]
             _ -> []
           grouped = concatMap (bucketLinks . byRoot) (groups constructorKey <> groups applicationKey)
-          allByRoot = Map.fromListWith (flip (<>)) [(rootId index, [index]) | index <- IntMap.keys indexed]
+          wildBuckets = Map.map (\others -> Map.toList (Map.fromListWith (flip (<>)) [(rootId index, [index]) | index <- others])) wildOthers
           withWild =
             [ [(a, b) | b <- bucket]
-            | a <- wild,
-              (root, bucket) <- Map.toList allByRoot,
+            | (a, key) <- wildPairs,
+              (root, bucket) <- wildBuckets Map.! key,
               root /= rootId a
             ]
           candidate (a, b) =
@@ -1704,13 +1809,46 @@ subterms ty =
         TcTyConApp _ _ (_ : _) -> not (null (typeVariableUniques kind))
         _ -> False
 
+-- | The family applications in the result of a rewrite that the same
+-- rewrite must not change. The rewrite goes from a variable to a type.
+--
+-- A given can name its variable in a family argument of its other side, as
+-- @cs ~ Alpha (Opaque cs)@ of @massiv-io@ does. The rewrite of @cs@ also
+-- applies to the @cs@ in its result. When @Opaque (Alpha (Opaque cs))@ does
+-- not reduce, each rewrite makes the type larger. The solver rewrites each
+-- new wanted and each part of a wanted, thus the types grew without an end.
+--
+-- GHC puts a cycle-breaker variable in the place of @Opaque cs@. Here, the
+-- caller keeps @Opaque cs@ as it is. This is only for an application that
+-- the rewrite makes larger or gives back. After a rewrite with @ys ~ (Head
+-- ys ': Tail ys)@, the application @F ys@ can reduce to a different type.
+-- The rewrite must then apply to it.
+cycleBreakers :: TcType -> TcType -> TcM [TcType]
+cycleBreakers variable result = case variable of
+  TcTyVar tyVar -> filterM grows [part | part <- Map.elems (subterms result), tvUnique tyVar `elem` typeVariableUniques part]
+  _ -> pure []
+  where
+    grows part = do
+      family <- isFamilyHeadedApplication part
+      if not family
+        then pure False
+        else do
+          reduced <- reduceTypeFamilies (applyGivenSubst [(variable, result)] part)
+          stuck <- isFamilyHeadedApplication reduced
+          pure (stuck && Map.member (KindedShape part) (subterms reduced))
+
 -- | Apply a list of given equalities as a substitution to a type.
 -- Each given @(lhs, rhs)@ rewrites occurrences of @lhs@ with @rhs@.
 applyGivenSubst :: [(TcType, TcType)] -> TcType -> TcType
-applyGivenSubst givens ty = foldr applyOne ty givens
+applyGivenSubst = applyGivenSubstKeeping []
+
+-- | 'applyGivenSubst' that does not change the given types, at any position.
+applyGivenSubstKeeping :: [TcType] -> [(TcType, TcType)] -> TcType -> TcType
+applyGivenSubstKeeping kept givens ty = foldr applyOne ty givens
   where
     applyOne (lhs, rhs) t
       | t == lhs = rhs
+      | t `elem` kept = t
       -- An over-applied family application is one application with more
       -- arguments than the left side. The given @Response m ~ Identity@
       -- makes @Response m a@ equal to @Identity a@, as in GHC.
