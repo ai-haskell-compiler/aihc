@@ -48,7 +48,10 @@
 -- The rewrite of an outer loop can show the constructor in a call of an
 -- inner loop, after the simplifier reduces the cases on the parameter
 -- that the copy builds again. So the pass runs in rounds, with a
--- simplifying walk after each round that changes the program.
+-- simplifying walk after each round that changes the program. The walk
+-- and the next round visit only the top-level values that got a copy of a
+-- loop. In the other values, the round found no loop to copy, and their
+-- bodies did not change.
 module Aihc.Fc.CallPattern
   ( CallPatternReport (..),
     callPatternProgram,
@@ -58,7 +61,7 @@ where
 
 import Aihc.Fc.Demand (hasStrictLiftedField, productConstructor)
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (collectSpine, freshenExprFrom, isTrivial, maxLocalUnique, safePrimitiveCall, simplifyProgram, substExpr)
+import Aihc.Fc.Simplify (collectSpine, freshenExprFrom, isTrivial, maxLocalUnique, safePrimitiveCall, simplifyProgramValues, substExpr)
 import Aihc.Fc.Size (isLiftedBinder, isLiftedType)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
@@ -98,22 +101,25 @@ callPatternRounds = 3
 
 -- | Specialise the local loops of a program on the constructors that their
 -- calls give, in rounds, with a simplifying walk in the given phase after
--- each round that changes the program. The walk copies a local function
--- at a reducing site within the given site limit: a copy of a loop can
--- give a constructor to a local function that the loop calls, where the
--- original gave it an unknown parameter.
+-- each round that changes the program. The walk visits only the values
+-- that the round changed, and so does the next round. The walk copies a
+-- local function at a reducing site within the given site limit: a copy
+-- of a loop can give a constructor to a local function that the loop
+-- calls, where the original gave it an unknown parameter.
 callPatternProgram :: PackageId -> Int -> Int -> Program -> (Program, CallPatternReport)
-callPatternProgram primPackage phase siteLimit = go 0 (CallPatternReport 0 0 0)
+callPatternProgram primPackage phase siteLimit = go (const True) 0 (CallPatternReport 0 0 0)
   where
-    go rounds report program
+    go selected rounds report program
       | rounds >= callPatternRounds = (program, report)
       | otherwise =
-          let (specialised, loops, calls) = specialiseRound primPackage program
+          let (specialised, loops, calls, changed) = specialiseRound selected primPackage program
            in if loops == 0
                 then (program, report)
                 else
-                  let (simplified, _) = simplifyProgram primPackage phase siteLimit specialised
+                  let isChanged name = Set.member name changed
+                      (simplified, _) = simplifyProgramValues isChanged primPackage phase siteLimit specialised
                    in go
+                        isChanged
                         (rounds + 1)
                         report
                           { reportCallPatternLoops = reportCallPatternLoops report + loops,
@@ -124,17 +130,18 @@ callPatternProgram primPackage phase siteLimit = go 0 (CallPatternReport 0 0 0)
 
 type FreshM = State Int
 
--- | One walk over every body: the number of loops that got a copy and the
--- number of calls that name a copy.
-specialiseRound :: PackageId -> Program -> (Program, Int, Int)
-specialiseRound primPackage program =
+-- | One walk over each body that the test selects: the number of loops that
+-- got a copy, the number of calls that name a copy, and the values that
+-- have such a loop.
+specialiseRound :: (Name -> Bool) -> PackageId -> Program -> (Program, Int, Int, Set.Set Name)
+specialiseRound selected primPackage program =
   let types = typeEnvFromProgram primPackage program
       -- Each declaration gets its own supply from the same start. The
       -- tidy at the end gives the same names as one supply for all.
       supply = maxLocalUnique program + 1
       step decl =
         case decl of
-          DeclVal declaration ->
+          DeclVal declaration | selected (valName declaration) ->
             let (body, counts) = evalState (walk types Map.empty (valBody declaration)) supply
              in (DeclVal declaration {valBody = body}, counts)
           _ -> (decl, (0, 0))
@@ -142,9 +149,10 @@ specialiseRound primPackage program =
       results = evaluateTypeEnv types `seq` parallelMap step (programDecls program)
       loops = sum (map (fst . snd) results)
       calls = sum (map (snd . snd) results)
+      changed = Set.fromList [valName declaration | (DeclVal declaration, (count, _)) <- results, count > 0]
    in if loops == 0
-        then (program, 0, 0)
-        else (tidyProgram program {programDecls = map fst results}, loops, calls)
+        then (program, 0, 0, changed)
+        else (tidyProgram program {programDecls = map fst results}, loops, calls, changed)
 
 -- | Specialise the loops of an expression, inner loops first. The map
 -- holds the lazy lets in scope whose right-hand side is a constructor of
