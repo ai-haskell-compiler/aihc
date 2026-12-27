@@ -5,6 +5,8 @@ module Aihc.Tc.Solve.Congruence
     givenEqualities,
     allGivenEqualities,
     applyGivenSubst,
+    applyGivenSubstKeeping,
+    cycleBreakers,
     rewriteApplicationPrefix,
     rewriteTyConArguments,
     stuckGivenConstraints,
@@ -19,7 +21,7 @@ import Aihc.Tc.Evidence
 import Aihc.Tc.Kind (givenKindEqualities, predicateKindsMentionMeta, rewriteGivenKind, tcTypeKind, typeVariableUniques)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, isApplicationSplit)
-import Aihc.Tc.Solve.Family (isTypeFamilyApplication, isTypeFamilyTyCon, reduceTypeFamilies)
+import Aihc.Tc.Solve.Family (isFamilyHeadedApplication, isTypeFamilyApplication, isTypeFamilyTyCon, reduceTypeFamilies)
 import Aihc.Tc.Solve.KindMatch (matchInstanceKinds)
 import Aihc.Tc.Solve.ProofGraph
 import Aihc.Tc.Types
@@ -1739,13 +1741,46 @@ subterms ty =
         TcTyConApp _ _ (_ : _) -> not (null (typeVariableUniques kind))
         _ -> False
 
+-- | The family applications in the result of a rewrite that the same
+-- rewrite must not change. The rewrite goes from a variable to a type.
+--
+-- A given can name its variable in a family argument of its other side, as
+-- @cs ~ Alpha (Opaque cs)@ of @massiv-io@ does. The rewrite of @cs@ also
+-- applies to the @cs@ in its result. When @Opaque (Alpha (Opaque cs))@ does
+-- not reduce, each rewrite makes the type larger. The solver rewrites each
+-- new wanted and each part of a wanted, thus the types grew without an end.
+--
+-- GHC puts a cycle-breaker variable in the place of @Opaque cs@. Here, the
+-- caller keeps @Opaque cs@ as it is. This is only for an application that
+-- the rewrite makes larger or gives back. After a rewrite with @ys ~ (Head
+-- ys ': Tail ys)@, the application @F ys@ can reduce to a different type.
+-- The rewrite must then apply to it.
+cycleBreakers :: TcType -> TcType -> TcM [TcType]
+cycleBreakers variable result = case variable of
+  TcTyVar tyVar -> filterM grows [part | part <- Map.elems (subterms result), tvUnique tyVar `elem` typeVariableUniques part]
+  _ -> pure []
+  where
+    grows part = do
+      family <- isFamilyHeadedApplication part
+      if not family
+        then pure False
+        else do
+          reduced <- reduceTypeFamilies (applyGivenSubst [(variable, result)] part)
+          stuck <- isFamilyHeadedApplication reduced
+          pure (stuck && Map.member (KindedShape part) (subterms reduced))
+
 -- | Apply a list of given equalities as a substitution to a type.
 -- Each given @(lhs, rhs)@ rewrites occurrences of @lhs@ with @rhs@.
 applyGivenSubst :: [(TcType, TcType)] -> TcType -> TcType
-applyGivenSubst givens ty = foldr applyOne ty givens
+applyGivenSubst = applyGivenSubstKeeping []
+
+-- | 'applyGivenSubst' that does not change the given types, at any position.
+applyGivenSubstKeeping :: [TcType] -> [(TcType, TcType)] -> TcType -> TcType
+applyGivenSubstKeeping kept givens ty = foldr applyOne ty givens
   where
     applyOne (lhs, rhs) t
       | t == lhs = rhs
+      | t `elem` kept = t
       -- An over-applied family application is one application with more
       -- arguments than the left side. The given @Response m ~ Identity@
       -- makes @Response m a@ equal to @Identity a@, as in GHC.

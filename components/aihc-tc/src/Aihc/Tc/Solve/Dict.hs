@@ -35,7 +35,7 @@ import Aihc.Tc.Kind (bindKindMeta, kindMentionsMeta, refineKeptKindArguments, tc
 import Aihc.Tc.Match (matchInstanceHead, matchTypes, openHeadKinds)
 import Aihc.Tc.Monad ( sourceLocation,TcM, TcState (..), TcTables (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, getClassInstancesForArguments, getDataFamilyInstances, getGivenPredicates, getKinds, getRecursiveDictionaries, getRecursiveGroup, getTcState, getWiring, getsTables, implicitParamType, injectivityFuel, injectivityFuelUsed, isFailedDict, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTermPackages, lookupTyConByIdentity, modifyTcState, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
 import Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercibleFromGivens)
-import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, currentKindContext, proveGivenEquality, rewriteApplicationPrefix, rewriteTyConArguments, stuckGivenConstraints)
+import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, currentKindContext, cycleBreakers, proveGivenEquality, rewriteApplicationPrefix, rewriteTyConArguments, stuckGivenConstraints)
 import Aihc.Tc.Solve.Decompose (projectNominalEquality)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
 import Aihc.Tc.Solve.Family (irreduciblePred, isFamilyHeadedApplication, isTypeFamilyApplication, isTypeFamilyTyCon, normalizeFamilyPred, reclassifyIrreduciblePred, reducePredFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies)
@@ -1218,7 +1218,7 @@ solveNormalizedDictWith kindContext visited givens ct
           evidence <- case info of
             -- A class of the same name from a different module is not the
             -- class of the literals.
-            Just classInfo | isJust (typeLitClassSort wiring (ciTyCon classInfo)) -> solveSubPred [ctPred ct] (ClassPred (ciTyCon classInfo) [ty])
+            Just classInfo | isJust (typeLitClassSort wiring (ciTyCon classInfo)) -> solveSubPred (ctPred ct : visited) (ClassPred (ciTyCon classInfo) [ty])
             _ -> pure Nothing
           case evidence of
             Just singleton -> do
@@ -1251,7 +1251,7 @@ solveNormalizedDictWith kindContext visited givens ct
                     TcFunTy argumentKind _ -> Just argumentKind
                     _ -> Nothing
               kindedArgument <- kindedTypeableArgument formal argument
-              functionEvidence <- solveSubPred [ctPred ct] (ClassPred typeableTyCon [function])
+              functionEvidence <- solveSubPred (ctPred ct : visited) (ClassPred typeableTyCon [function])
               argumentEvidence <- typeableArgumentEvidence typeableTyCon classOrigin kindedArgument
               case (functionEvidence, argumentEvidence) of
                 (Just functionTerm, Just argumentTerm) -> do
@@ -1266,7 +1266,7 @@ solveNormalizedDictWith kindContext visited givens ct
           case sequence argumentEvidence of
             Just evidence -> do
               (constructor, kindArguments) <- typeableConstructor ty
-              kindEvidence <- mapM (solveSubPred [ctPred ct] . ClassPred typeableTyCon . (: [])) kindArguments
+              kindEvidence <- mapM (solveSubPred (ctPred ct : visited) . ClassPred typeableTyCon . (: [])) kindArguments
               case sequence kindEvidence of
                 Just solvedKinds -> do
                   bindEvidence (ctEvVar ct) (EvTypeable classOrigin ty constructor (zip kindArguments solvedKinds) evidence)
@@ -1281,10 +1281,10 @@ solveNormalizedDictWith kindContext visited givens ct
       case collectTypeApplications argument of
         (TcKindedTyCon {}, arguments@(_ : _)) -> do
           (constructor, kindArguments) <- typeableConstructor argument
-          kindEvidence <- mapM (solveSubPred [ctPred ct] . ClassPred typeableTyCon . (: [])) kindArguments
-          argumentEvidence <- mapM (solveSubPred [ctPred ct] . ClassPred typeableTyCon . (: [])) arguments
+          kindEvidence <- mapM (solveSubPred (ctPred ct : visited) . ClassPred typeableTyCon . (: [])) kindArguments
+          argumentEvidence <- mapM (solveSubPred (ctPred ct : visited) . ClassPred typeableTyCon . (: [])) arguments
           pure (EvTypeable classOrigin argument constructor . zip kindArguments <$> sequence kindEvidence <*> sequence argumentEvidence)
-        _ -> solveSubPred [ctPred ct] (ClassPred typeableTyCon [argument])
+        _ -> solveSubPred (ctPred ct : visited) (ClassPred typeableTyCon [argument])
 
     -- An inner pair of a @Coercible@ wanted can follow from a quantified
     -- given, such as the superclass @forall a b. Coercible a b =>
@@ -1668,6 +1668,12 @@ typeableArguments ty =
 --
 -- Each later set adds one rule to the family rules. A rigid variable equal
 -- to a type that is not a variable rewrites to that type.
+--
+-- The last set adds one rule for each such variable. The rules also rewrite
+-- the superclasses of a given, and one of them can need more than one rule.
+-- With the givens @ColorModel cs e@, @cs ~ Alpha b@ and @e ~ Word8@ of
+-- @massiv-io@, the superclass @Storable (Color cs e)@ solves the wanted
+-- @Storable (Color (Alpha b) Word8)@ only after the two rewrites.
 givenRewriteRuleSets :: [Pred] -> TcM [[(TcType, TcType, Coercion)]]
 givenRewriteRuleSets givens = do
   kindContext <- currentKindContext
@@ -1697,8 +1703,18 @@ givenRewriteRuleSets givens = do
               (to', toProof) = rewriteWithRules kindContext renaming to,
           not (sameType from' from && sameType to' to)
         ]
-  pure (familyRules : renamingRules <> [familyRules <> [rule] <> kindRules variableRules rule | rule <- variableRules])
+      -- The first rule of each variable.
+      firstRules = List.nubBy (\(left, _, _) (right, _, _) -> sameType left right) variableRules
+      variableSets = [([rule], kindRules variableRules rule) | rule <- variableRules] <> [(firstRules, []) | _ : _ : _ <- [firstRules]]
+  variableRuleSets <- mapM (\(rules, ruleKinds) -> (\breakers -> familyRules <> breakers <> rules <> ruleKinds) . concat <$> mapM breakerRules rules) variableSets
+  pure (familyRules : renamingRules <> variableRuleSets)
   where
+    -- The first rule that matches a type rewrites it. Thus an identity rule
+    -- before the rule of the variable keeps an application as it is. See
+    -- 'cycleBreakers'.
+    breakerRules (variable, to, _) = do
+      breakers <- cycleBreakers variable to
+      pure [(application, application, Refl application) | application <- breakers]
     -- A heterogeneous given changes the kind of its variable. The match on
     -- @SMA :: SMethod 'MA@ gives @m ~ 'MA@ with @m :: Method k0 k1@, and
     -- the kind equality gives @k0 ~ 'FC@ and @k1 ~ 'TN@. The rewrite of

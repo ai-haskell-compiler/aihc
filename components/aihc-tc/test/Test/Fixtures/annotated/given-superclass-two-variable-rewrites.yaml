@@ -1,0 +1,40 @@
+annotated:
+- |
+  module Test where
+  data Flag = On
+       │      └─ type: Flag
+       └─ type: Type
+  data Alpha a
+       └─ type: Type → Type
+  data Pixel a e
+       └─ type: Type → Type → Type
+  class Store a where
+  └─ class methods: store ∷ ∀ a. (Store a) ⇒ a → Flag
+    store :: a -> Flag
+  class Store (Pixel a e) => Model a e
+  └─ class methods:
+  onAlpha :: Store (Pixel (Alpha a) Flag) => Pixel (Alpha a) Flag -> Flag
+  onAlpha = store
+  │         └─ type: Pixel (Alpha a) Flag → Flag; type-args: Pixel (Alpha a) Flag; evidence: given Store Pixel (Alpha a) Flag
+  └─ type: ∀ a. (Store (Pixel (Alpha a) Flag)) ⇒ Pixel (Alpha a) Flag → Flag
+  use :: (Model a e, a ~ Alpha b, e ~ Flag) => Pixel a e -> Flag
+  use x = onAlpha x
+  │   │   └─ type: Pixel (Alpha b) Flag → Flag; type-args: b; evidence: super[0](cast(given Model a e, Model given a ~ Alpha b given e ~ Flag))
+  │   └─ type: Pixel a e
+  └─ type: ∀ a e b. (Model a e, a ~ (Alpha b), e ~ Flag) ⇒ Pixel a e → Flag
+extensions: [TypeFamilies, GADTs, MultiParamTypeClasses, FlexibleContexts]
+modules:
+- |
+  module Test where
+  data Flag = On
+  data Alpha a
+  data Pixel a e
+  class Store a where
+    store :: a -> Flag
+  class Store (Pixel a e) => Model a e
+  onAlpha :: Store (Pixel (Alpha a) Flag) => Pixel (Alpha a) Flag -> Flag
+  onAlpha = store
+  use :: (Model a e, a ~ Alpha b, e ~ Flag) => Pixel a e -> Flag
+  use x = onAlpha x
+reason: "the superclass Store (Pixel a e) of a given solves the wanted Store (Pixel (Alpha b) Flag) only after the rewrites of a and of e"
+status: pass

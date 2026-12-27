@@ -1,0 +1,47 @@
+annotated:
+- |
+  module Test where
+  data Flag = On
+       │      └─ type: Flag
+       └─ type: Type
+  data Bad
+       └─ type: Type
+  data Alpha a
+       └─ type: Type → Type
+  data family Pixel a
+              └─ type: Type → Type
+  type family Opaque a where
+              └─ type: Type → Type
+    Opaque (Alpha (Alpha a)) = Bad
+    Opaque (Alpha a) = a
+  class Store a where
+  └─ class methods: store ∷ ∀ a. (Store a) ⇒ a → Flag
+    store :: a -> Flag
+  onAlpha :: Store (Pixel (Alpha a)) => Pixel (Alpha a) -> Flag
+  onAlpha = store
+  │         └─ type: Pixel (Alpha a) → Flag; type-args: Pixel (Alpha a); evidence: given Store Pixel (Alpha a)
+  └─ type: ∀ a. (Store (Pixel (Alpha a))) ⇒ Pixel (Alpha a) → Flag
+  use :: (a ~ Alpha (Opaque a), Store (Pixel a)) => Pixel a -> Flag
+  use x = onAlpha x
+  │   │   └─ type: Pixel (Alpha (Opaque a)) → Flag; type-args: Opaque a; evidence: cast(given Store Pixel a, Store Pixel given a ~ Alpha (Opaque a))
+  │   └─ type: Pixel a
+  └─ type: ∀ a. (a ~ (Alpha (Opaque a)), Store (Pixel a)) ⇒ Pixel a → Flag
+extensions: [TypeFamilies, GADTs]
+modules:
+- |
+  module Test where
+  data Flag = On
+  data Bad
+  data Alpha a
+  data family Pixel a
+  type family Opaque a where
+    Opaque (Alpha (Alpha a)) = Bad
+    Opaque (Alpha a) = a
+  class Store a where
+    store :: a -> Flag
+  onAlpha :: Store (Pixel (Alpha a)) => Pixel (Alpha a) -> Flag
+  onAlpha = store
+  use :: (a ~ Alpha (Opaque a), Store (Pixel a)) => Pixel a -> Flag
+  use x = onAlpha x
+reason: "the given a ~ Alpha (Opaque a) rewrites the wanted Pixel (Alpha b) ~ Pixel a one time, so that b becomes Opaque a and the given Store (Pixel a) solves the constraint"
+status: pass

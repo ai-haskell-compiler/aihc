@@ -1,0 +1,43 @@
+annotated:
+- |
+  module Test where
+  data Flag = On
+       │      └─ type: Flag
+       └─ type: Type
+  data Bad
+       └─ type: Type
+  data Alpha a
+       └─ type: Type → Type
+  type family Opaque a where
+              └─ type: Type → Type
+    Opaque (Alpha (Alpha a)) = Bad
+    Opaque (Alpha a) = a
+  class Loop a where
+  └─ class methods: loop ∷ ∀ a. (Loop a) ⇒ a → Flag
+    loop :: a -> Flag
+  instance Loop a => Loop (Alpha a) where
+  └─ $fLoopAlphaa ∷ ∀ a. (Loop a) ⇒ Loop (Alpha a)
+    loop _ = On
+    │    └─ type: Alpha a
+    └─ loop ∷ Alpha a → Flag
+  use :: (a ~ Alpha (Opaque a)) => a -> Flag
+  use x = loop x
+          └─ error: unsolved constraint Loop a
+extensions: [TypeFamilies, GADTs]
+modules:
+- |
+  module Test where
+  data Flag = On
+  data Bad
+  data Alpha a
+  type family Opaque a where
+    Opaque (Alpha (Alpha a)) = Bad
+    Opaque (Alpha a) = a
+  class Loop a where
+    loop :: a -> Flag
+  instance Loop a => Loop (Alpha a) where
+    loop _ = On
+  use :: (a ~ Alpha (Opaque a)) => a -> Flag
+  use x = loop x
+reason: "the given a ~ Alpha (Opaque a) names a in a stuck family application of its result; the solver rewrites a one time, and the wanted Loop (Opaque a) has no instance"
+status: pass
