@@ -1478,6 +1478,15 @@ typedef struct AihcGcProfile {
   AihcHistogram publish_bytes;
   uint64_t publish_all_count;
   uint64_t publish_push_count;
+  /* The local collections of the private old space: the collections of the
+     owner, the marks that the leader of a stop did for another capability,
+     the time, the private bytes that stayed, and the bytes that became
+     free. */
+  uint64_t local_collection_count;
+  uint64_t local_behalf_count;
+  uint64_t local_time_ns;
+  uint64_t local_live_bytes;
+  uint64_t local_freed_bytes;
   /* The copied bytes whose original was in a nursery, or in gen1. */
   uint64_t nursery_survivor_bytes;
   uint64_t gen1_survivor_bytes;
