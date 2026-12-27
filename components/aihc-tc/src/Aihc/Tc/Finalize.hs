@@ -81,7 +81,8 @@ finalizeSyntax :: (Walkable a) => a -> TcM a
 finalizeSyntax =
   walk
     idWalk
-      { walkTcAnnotation = finalizeAnnotation,
+      { walkPlainNames = False,
+        walkTcAnnotation = finalizeAnnotation,
         walkCheckedType = fmap tcAnnType . finalizeAnnotation . typeAnnotation,
         walkFacts =
           FactWalk

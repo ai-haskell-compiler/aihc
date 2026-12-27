@@ -60,12 +60,22 @@ canReduceIn state ty =
     TcTyConApp tyCon kindArguments arguments ->
       isFamily tyCon || anyCanReduceIn state kindArguments || anyCanReduceIn state arguments
     TcFunTy argument result -> canReduceIn state argument || canReduceIn state result
-    TcAppTy function argument ->
-      not (plainApplication function) || canReduceIn state function || canReduceIn state argument
+    TcAppTy function argument -> canReduceIn state argument || spine 1 function
     TcForAllTy _ body -> canReduceIn state body
     TcQualTy predicates body -> any predicateCanReduce predicates || canReduceIn state body
     _ -> False
   where
+    -- The function of an application that has the given number of arguments.
+    -- The result includes the test of 'plainApplication' for each part of the
+    -- application, with one walk of the application.
+    spine :: Int -> TcType -> Bool
+    spine count function =
+      case function of
+        TcAppTy TcArrowTy _ -> True
+        TcAppTy inner argument -> canReduceIn state argument || spine (count + 1) inner
+        TcKindedTyCon tyCon _ -> count >= tyConArity tyCon || canReduceIn state function
+        TcTyConApp {} -> True
+        _ -> canReduceIn state function
     isFamily tyCon =
       case stateTypeFamily tyCon state of
         Just info -> tciFlavor info == TypeFamilyTyCon
