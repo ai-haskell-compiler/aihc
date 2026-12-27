@@ -326,8 +326,9 @@ extendTypeEnvWithPrograms = List.foldl' addProgram
   where
     addProgram env program = List.foldl' addDecl (addImports env (programImports program)) (programDecls program)
 
--- | Add the declaration of each unboxed tuple that the environment does
--- not know, when it knows the names that such a declaration uses.
+-- | Add the declaration of each unboxed tuple, and of each unboxed sum that
+-- a pass makes, that the environment does not know, when it knows the
+-- names that such a declaration uses.
 --
 -- A module has a header only for the tuples that it uses. A pass that
 -- makes a larger tuple, such as a worker that returns the fields of a
@@ -343,19 +344,20 @@ withUnboxedTuples env
   | all (`Map.member` teHeaders env) [runtimeRepConstructor package, typeConstructor package, wired "TupleRep", wired ":", wired "[]"],
     Map.member (liftedRepName package) (teSynonyms env) =
       env
-        { teHeaders = LazyMap.fromList (concat [[(typeName declaration, headerType (typeBinders declaration) (typeResult declaration)), (conName constructor, conType constructor)] | (declaration, constructor) <- tuples]) `Map.union` teHeaders env,
+        { teHeaders = LazyMap.fromList (sumRep <> concat [[(typeName declaration, headerType (typeBinders declaration) (typeResult declaration)), (conName constructor, conType constructor)] | (declaration, constructor) <- tuples]) `Map.union` teHeaders env,
           teConRepresentations = Map.fromList [(conName constructor, conRepresentation constructor) | (_, constructor) <- tuples] `Map.union` teConRepresentations env,
-          teDataCons = Map.fromList [(typeName declaration, [conName constructor]) | (declaration, constructor) <- tuples] `Map.union` teDataCons env
+          teDataCons = Map.fromList [(typeName declaration, map conName (typeCons declaration)) | (declaration, _) <- tuples] `Map.union` teDataCons env
         }
   | otherwise = env
   where
     package = tePrimPackage env
     wired name = wiredGhcTypes package name SortDataConstructor
-    -- The declaration of each tuple that the environment does not know.
+    -- The two constructors of a representation from a list have one type.
+    sumRep = [(wired "SumRep", header) | Just header <- [Map.lookup (wired "TupleRep") (teHeaders env)]]
+    -- Each declaration that the environment does not know.
     tuples =
       [ (declaration, constructor)
-      | arity <- [2 .. maxUnboxedTupleArity],
-        let declaration = unboxedTupleDecl package arity,
+      | declaration <- map (unboxedTupleDecl package) [2 .. maxUnboxedTupleArity] <> unboxedSumDecls package,
         Map.notMember (typeName declaration) (teHeaders env),
         constructor <- typeCons declaration
       ]
