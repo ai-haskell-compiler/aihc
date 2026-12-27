@@ -419,6 +419,8 @@ Forward frames and externally exposed functions keep their existing entries.
 A thunk can also use its body as the `backend_entry`, when the body has no direct caller and no GC reservation.
 The body accepts the thunk and the continuation, and loads the free variables after the owner word.
 A thunk body with a reservation keeps its stub: a replay could not load the free variables again, because another capability can update the thunk in the meantime, and the collector does not scan the free variables of an evaluated thunk.
+In a build with enumerated eval and apply, a thunk body with a reservation also loads its free variables.
+Its replay goes to the runtime entry for thunks, which evaluates the thunk again.
 
 The lowering puts a stub directly before its function.
 If a function has more than one stub, only the first one goes there.

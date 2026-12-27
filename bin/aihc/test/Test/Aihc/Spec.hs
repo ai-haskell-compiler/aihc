@@ -265,6 +265,7 @@ tests =
                              testCase "reads an Integer from memory after the writes before it" (test_ltoIntegerFromAddress ltoStore),
                              testCase "clears the words behind a value that replaces a larger thunk" (test_ltoReplacedThunkWords ltoStore),
                              testCase "applies an unknown partial constructor to more than one argument" (test_ltoPartialConstructorApplication ltoStore),
+                             testCase "starts a thunk again after a collection or a switch of the thread" (test_ltoReplayedThunk ltoStore),
                              testCase "removes the assertions that the level and the options ignore" (test_ltoIgnoreAsserts ltoStore)
                            ],
                        -- The llvm target links a --lto build through LLVM's own
@@ -2253,6 +2254,28 @@ test_ltoPartialConstructorApplication getStore =
     (status, stdout, stderr) <- readProcessWithExitCode program [] ""
     assertEqual "exit status" ExitSuccess status
     assertEqual "stdout" "[(0,1,2),(2,0,1)]\n" stdout
+    assertEqual "stderr" "" stderr
+
+-- | At @-O2@, a thunk body loads its own fields. A reservation at its start
+-- can switch to a thread that evaluates the same thunk. Thus the body must
+-- start again through the evaluation of the thunk, which can have a value
+-- then. The collector can also replace the thunk with that value.
+test_ltoReplayedThunk :: IO SeedStore -> Assertion
+test_ltoReplayedThunk getStore =
+  withBuildModuleSandbox getStore "aihc-lto-replayed-thunk" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/replayed-thunk"
+    let program = sandboxRoot sandbox </> "program"
+        ltoOptions =
+          options
+            { buildInput = fixtureRoot </> "Main.hs",
+              buildSourceDirectories = [fixtureRoot],
+              buildOptimization = O2,
+              buildOutput = Just program
+            }
+    void (build ltoOptions)
+    (status, stdout, stderr) <- readProcessWithExitCode program [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "(20,True,-8630422051038917504)\n" stdout
     assertEqual "stderr" "" stderr
 
 -- | At @-O2@, a module ignores its assertions, as GHC does with

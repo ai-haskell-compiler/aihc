@@ -151,6 +151,8 @@ The default alternative of such a function is for an object that is not one of i
 It goes to `aihc_lir_evaluated`, which returns the value of an evaluated thunk or of an indirection.
 An evaluation site tests only the tag of the pointer.
 Each object without a tag goes to the function, thus the site has little code.
+The address of a static thunk never has a tag.
+Thus the evaluation of a static thunk reads its header, and it uses the value of an evaluated thunk without a frame.
 Generated code does not call `aihc_lir_eval`.
 It calls `aihc_lir_eval_slow` only for these cases:
 
@@ -163,11 +165,15 @@ It also makes one function for each layout of the last argument group of a closu
 The runtime calls these functions when it enters an object.
 
 Each thunk updates itself.
-Its entry takes the pointer of the thunk after its fields.
-Thus an update frame holds the pointer only when the evaluation of the body needs a frame.
+Its entry takes the pointer of the thunk and the continuation, and it loads the fields.
+Thus an alternative of the function is only a jump to the entry.
+An update frame holds the pointer of the thunk only when the evaluation of the body needs a frame.
+A reservation at the start of the entry can run a collection or a different thread.
+Then the runtime evaluates the thunk again, because the thunk can have a value.
 
 The header of each thunk, closure, and constructor is a tag word, which includes the number of its tag.
 A function with many alternatives selects one with a switch on that number.
+The numbers of the tags in one large case are together, thus its branch table has few empty slots.
 Thus the function does not read an info table.
 See the section about tag words in [native-runtime-objects.md](native-runtime-objects.md).
 
@@ -176,7 +182,7 @@ These indirect transfers stay:
 - The return to a continuation frame.
 - The start of a function again after a collection. See `HelperReplayEntry`.
 - The call of a foreign function pointer.
-- The branch table of a large switch, which stays in its function.
+- The branch table of a large switch. A slot whose block only calls a function jumps directly to that function.
 
 A program without pointer tags or without the points-to analysis uses the entry in the info table.
 The entry unit of the executable then defines the functions that the runtime calls.

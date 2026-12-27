@@ -609,6 +609,10 @@ data LowerEnv = LowerEnv
     -- | The entries of the thunks that update themselves, with the info
     -- table and the words of the thunk.
     envUpdatingThunks :: !(Map FunctionName (Symbol, Int)),
+    -- | The static thunks of the unit. The symbol of such an object is an
+    -- address without a pointer tag. The symbol of a static constructor can
+    -- contain the tag.
+    envStaticThunks :: !(Set Symbol),
     -- | The continuation parameter of each function that takes one.
     envFunctionContinuations :: !(Map FunctionName GrinVar),
     envForwardingFunctions :: !(Set FunctionName),
@@ -1031,6 +1035,7 @@ lowerEnvironment options gcProgram =
       envFrameEntries = frameEntries,
       envThunkEntries = thunkEntries,
       envUpdatingThunks = Map.fromList [(name, (symbol, nodeWords (GrinNode (GrinThunk name) [GrinLitValue (GrinLitInt rep 0) | rep <- fields]))) | (ThunkRuntimeInfo name fields, symbol) <- Map.toList infoSymbols, Set.member name updatingThunks],
+      envStaticThunks = Set.fromList [globalSymbol (grinGlobalName global) | global <- grinGlobals program, GrinNode (GrinThunk _) _ <- [grinGlobalNode global]],
       envFunctionContinuations = gcFunctionContinuations gcProgram,
       envForwardingFunctions = forwardingFunctions,
       envExportedFunctions = exportedFunctions,
@@ -1062,7 +1067,8 @@ lowerEnvironment options gcProgram =
         ]
     infoEntries = constructorEntries <> functionEntries
     -- The thunks and the closures have the first numbers, because a branch
-    -- table has one entry for each number between its first and its last. The
+    -- table has one entry for each number between its first and its last. For
+    -- the same reason, the tags of one case stay together. See 'tagPlaces'. The
     -- low three bits of the number of a constructor are the tag of its
     -- pointers. Thus the numbers of the constructors have gaps. The
     -- constructors of one type that have the tag seven stay together, because
@@ -1071,7 +1077,9 @@ lowerEnvironment options gcProgram =
       | isNothing enumeration = Map.empty
       | otherwise = Map.fromList (zip entered [1 ..] <> constructorNumbers)
       where
-        entered = concat (Map.elems tagInfos)
+        entered = concatMap snd (List.sortOn (place . fst) (Map.toAscList tagInfos))
+        place tag = Map.findWithDefault [maxBound] tag places
+        places = tagPlaces program
         firstGroup = toInteger (length entered) `div` 8 + 1
         constructorNumbers =
           [ (symbol, 8 * group + tag)
@@ -1241,8 +1249,8 @@ lowerEnvironment options gcProgram =
       | lowerExposeFunctions options = Map.empty
       | otherwise = directFrameEntries continuationFunctions forwardingFunctions functionParameters shapes called
     thunkEntries
-      | lowerExposeFunctions options || isJust enumeration = Map.empty
-      | otherwise = directThunkEntries updatingThunks functionParameters shapes called program
+      | lowerExposeFunctions options = Map.empty
+      | otherwise = directThunkEntries (isJust enumeration) updatingThunks functionParameters shapes called program
     parameterPositions
       | lowerExposeFunctions options = Map.empty
       | otherwise = privateParameterPositions exportedFunctions continuationFunctions (frameEntries <> thunkEntries) shapes called program
@@ -1302,13 +1310,54 @@ directFrameEntries frames forwards parameters shapes called =
       Map.lookup name parameters == Just (map repType (fields <> concat layouts))
     ]
 
--- | The functions that a direct call of the program names.
+-- | The functions that a direct call of the program names. The call of the
+-- entry of a thunk from the case that selects it is not such a call, because
+-- that case has the thunk. See 'thunkEntryCall'.
 calledFunctions :: GrinProgram -> Set FunctionName
 calledFunctions program = foldl' (\names function -> calls names (grinFunctionBody function)) Set.empty (grinFunctions program)
   where
     calls names expression = case expression of
       GrinCall _ name _ -> Set.insert name names
+      GrinCase scrutinee _ alternatives -> foldl' calls names [grinAltRhs alternative | alternative <- alternatives, isNothing (thunkEntryCall scrutinee alternative)]
       _ -> foldl' calls names (grinSubexpressions expression)
+
+-- | A key for each tag of a thunk or of a closure in a case. The order of the
+-- keys keeps the tags of one case together: first the tags of the largest
+-- case, and in them the tags of the next one. A key is the ascending list of
+-- the ranks of the cases with the tag. Each list has a last element that is
+-- larger than each rank, thus a tag of more cases comes first.
+tagPlaces :: GrinProgram -> Map (FunctionName, Maybe Int) [Int]
+tagPlaces program =
+  Map.map
+    (<> [maxBound])
+    (Map.fromListWith (flip (<>)) [(tag, [rank]) | (rank, tags) <- zip [0 ..] ranked, tag <- Set.toAscList tags])
+  where
+    ranked = List.sortOn (negate . Set.size) (Set.toAscList (foldl' cases Set.empty (map grinFunctionBody (grinFunctions program))))
+    cases known expression = foldl' cases (known' expression) (grinSubexpressions expression)
+      where
+        known' (GrinCase _ _ alternatives)
+          | tags <- Set.fromList [tag | GrinTagAlt node <- map grinAltCon alternatives, Just tag <- [tagOf node]],
+            Set.size tags > tableCompareLimit =
+              Set.insert tags known
+        known' _ = known
+    tagOf node = case node of
+      GrinThunk name -> Just (name, Nothing)
+      GrinClosure name layouts -> Just (name, Just (length layouts))
+      GrinConstructor {} -> Nothing
+
+-- | The entry that an alternative calls when it only enters the thunk of the
+-- case: the arguments are the fields of the thunk, the thunk, and the
+-- continuation. The result also has the last two arguments.
+thunkEntryCall :: GrinValue -> GrinAlt -> Maybe (FunctionName, [GrinValue])
+thunkEntryCall scrutinee alternative =
+  case (grinAltCon alternative, grinAltRhs alternative) of
+    (GrinTagAlt (GrinThunk name), GrinCall _ callee arguments)
+      | callee == name,
+        (fields, supplied@[object, _]) <- splitAt (length arguments - 2) arguments,
+        fields == map GrinVarValue (grinAltBinders alternative),
+        object == scrutinee ->
+          Just (name, supplied)
+    _ -> Nothing
 
 -- | The expressions directly in an expression.
 grinSubexpressions :: GrinExpr -> [GrinExpr]
@@ -1432,14 +1481,16 @@ privateParameterPositions exported frames directEntries shapes called program =
 -- with a reservation keeps its stub: a replay could not load the free
 -- variables again, because another capability can update the thunk in the
 -- meantime, and the collector does not scan the free variables of an
--- evaluated thunk.
-directThunkEntries :: Set FunctionName -> Map FunctionName [Type] -> Map FunctionName [RuntimeInfoKey] -> Set FunctionName -> GrinProgram -> Map FunctionName Int
-directThunkEntries updating parameters shapes called program =
+-- evaluated thunk. In a program with an enumeration, the replay evaluates
+-- the thunk again, thus each body can load the free variables. See
+-- 'enterThunkSymbol'.
+directThunkEntries :: Bool -> Set FunctionName -> Map FunctionName [Type] -> Map FunctionName [RuntimeInfoKey] -> Set FunctionName -> GrinProgram -> Map FunctionName Int
+directThunkEntries enumerated updating parameters shapes called program =
   Map.fromList
     [ (name, length stored)
     | (name, [ThunkRuntimeInfo _ fields]) <- Map.toList shapes,
       Set.notMember name called,
-      Set.notMember name reserved,
+      enumerated || Set.notMember name reserved,
       let stored = thunkEntryFields updating parameters name fields,
       Map.lookup name parameters == Just (stored <> [Ptr | Set.member name updating] <> [Ptr])
     ]
@@ -3056,7 +3107,14 @@ lowerFunction env function = do
   countFuzzEdge env (grinFunctionName function)
   let ctx = FunctionCtx {ctxEnv = env, ctxFunctionName = grinFunctionName function, ctxSrt = srt, ctxRoots = roots, ctxCodeSlot = codeSlot, ctxCompactResult = compactResult, ctxForeignFrame = foreignFrame}
       valueEnv = Map.fromList [(var, Typed (OperandVar lirVar) ty) | (var, lirVar, ty) <- parameters]
-      replay = Replay symbol [(OperandVar lirVar, ty, isPointerRuntimeRep (grinVarRuntimeRep var)) | (var, lirVar, ty) <- parameters] Nothing
+      -- The fields of the thunk can go before the replay. An evaluation of
+      -- the thunk by another capability or by the collector then gives the
+      -- value.
+      replay
+        | Just _ <- thunk,
+          isJust (envEnumeration env) =
+            Replay enterThunkSymbol [(OperandVar lirVar, ty, True) | (lirVar, ty) <- entryParameters] Nothing
+        | otherwise = Replay symbol [(OperandVar lirVar, ty, isPointerRuntimeRep (grinVarRuntimeRep var)) | (var, lirVar, ty) <- parameters] Nothing
   -- A replay would count the edges of the function again, and the time of a
   -- collection would then change the counts. Thus code that counts edges
   -- continues after the collection.
@@ -3334,18 +3392,16 @@ continueTagged value continuation otherLabel = do
 -- the fence are as in 'compileIfWhnfWith'. Each other object goes to the
 -- runtime: the evaluation must wait for the owner of a claimed thunk, or
 -- continue an interrupted evaluation. The functions that enter thunks share
--- this code, because each of them needs it.
+-- this code, because each of them needs it. An evaluation calls such a
+-- function only with a pointer without a tag, so this code does not test it.
 compileEvaluated :: Operand -> Operand -> LowerM ()
 compileEvaluated value continuation = do
-  objectLabel <- freshLabel "eval_object"
   followLabel <- freshLabel "eval_follow"
   plainLabel <- freshLabel "eval_plain"
   retagLabel <- freshLabel "eval_retag"
   otherLabel <- freshLabel "eval_other"
   addressLabel <- freshLabel "eval_address"
   tableLabel <- freshLabel "eval_table"
-  continueTagged value continuation objectLabel
-  beginBlock objectLabel []
   headerWord <- loadSlotDependent HeapRegion "header_word" I64 value 0
   -- The bits of the state and the kind, and the bit of a tag word.
   form <- emitValue "header_form" I64 (Binary And I64 (typedOperand headerWord) (OperandLiteral (LitInt (headerForm 3 3))))
@@ -3614,6 +3670,38 @@ compileIfWhnf ctx env value ready slow = compileIfWhnfWith ctx env value ready (
 compileIfWhnfWith :: FunctionCtx -> ValueEnv -> GrinValue -> GrinExpr -> (ValueEnv -> LowerM (Typed, Typed) -> LowerM ()) -> LowerM ()
 compileIfWhnfWith ctx env value ready slow = do
   object <- pointerValue ctx env value
+  case (value, object) of
+    (GrinVarValue var, OperandLiteral (LitSymbol symbol))
+      | isJust (envEnumeration (ctxEnv ctx)), Set.member symbol (envStaticThunks (ctxEnv ctx)) -> compileStaticIfWhnf ctx env var object ready slow
+    _ -> compileObjectIfWhnf ctx env value object ready slow
+
+-- | The WHNF test of a static thunk in a program with an enumeration. The
+-- address has no pointer tag, so the test reads the header. An evaluated
+-- thunk gives its value here, and the code pushes no frame. The states of a
+-- thunk and the fence are as in 'compileObjectIfWhnf'.
+compileStaticIfWhnf :: FunctionCtx -> ValueEnv -> GrinVar -> Operand -> GrinExpr -> (ValueEnv -> LowerM (Typed, Typed) -> LowerM ()) -> LowerM ()
+compileStaticIfWhnf ctx env var object ready slow = do
+  ownerLabel <- freshLabel "eval_owner"
+  readyLabel <- freshLabel "eval_ready"
+  slowLabel <- freshLabel "eval_slow"
+  headerWord <- loadSlotDependent HeapRegion "header_word" I64 object 0
+  state <- emitValue "state" I64 (Binary And I64 (typedOperand headerWord) (OperandLiteral (LitInt 3)))
+  claimed <- emitValue "claimed" I1 (Compare Eq I64 (typedOperand state) (OperandLiteral (LitInt 1)))
+  terminate (Branch (typedOperand claimed) (Target ownerLabel []) (Target slowLabel []))
+  beginBlock ownerLabel []
+  emit [] (Fence Acquire)
+  word <- loadSlotDependent HeapRegion "word" Ptr object 8
+  tag <- loadPointerTag (typedOperand word)
+  tagged <- emitValue "tagged" I1 (Compare Ne I64 (typedOperand tag) (OperandLiteral (LitInt 0)))
+  terminate (Branch (typedOperand tagged) (Target readyLabel []) (Target slowLabel []))
+  beginBlock readyLabel []
+  branchWith (compileExpr ctx (Map.insert var word env) ready)
+  beginColdBlock slowLabel []
+  branchWith (slow env (loadObjectHeaderDependent HeapRegion object))
+
+-- | The WHNF test of any other value. See 'compileIfWhnfWith'.
+compileObjectIfWhnf :: FunctionCtx -> ValueEnv -> GrinValue -> Operand -> GrinExpr -> (ValueEnv -> LowerM (Typed, Typed) -> LowerM ()) -> LowerM ()
+compileObjectIfWhnf ctx env value object ready slow = do
   checkLabel <- freshLabel "eval_check"
   readyLabel <- freshLabel "eval_ready"
   slowLabel <- freshLabel "eval_slow"
@@ -7142,9 +7230,21 @@ compileCase ctx env scrutinee binder alternatives = do
   forM_ targets $ \(alternative, label) -> branchWith $ do
     beginBlock label []
     countFuzzEdge (ctxEnv ctx) (ctxFunctionName ctx)
-    env'' <- bindCaseAlternative alternative (case grinAltCon alternative of GrinTagAlt _ -> address; _ -> typed) env'
-    compileExpr ctx env'' (grinAltRhs alternative)
+    enterAlternative env' alternative $ do
+      env'' <- bindCaseAlternative alternative (case grinAltCon alternative of GrinTagAlt _ -> address; _ -> typed) env'
+      compileExpr ctx env'' (grinAltRhs alternative)
   where
+    -- The entry of a thunk that loads its own fields takes only the thunk
+    -- and the continuation.
+    enterAlternative env' alternative other =
+      case thunkEntryCall scrutinee alternative of
+        Just (name, supplied)
+          | Map.member name (envThunkEntries (ctxEnv ctx)) -> do
+              target <- functionTarget (ctxEnv ctx) name
+              context <- currentContext
+              operands <- mapM (fmap typedOperand . materialize ctx env') supplied
+              terminate (TailCall target (contextOperands context <> operands))
+        _ -> other
     pointerChecks identity checks fallback =
       case checks of
         [] -> terminate (Jump (Target fallback []))
@@ -7462,7 +7562,16 @@ programInfosItem target infos =
 -- enumeration.
 lowerEnumerationEntries :: LowerEnv -> Enumeration -> LowerM ()
 lowerEnumerationEntries env enumeration = do
-  runtimeEntry enterThunkSymbol [] $ \context object continuation _ ->
+  -- A collection can follow an evaluated thunk to its value.
+  runtimeEntry enterThunkSymbol [] $ \context object continuation _ -> do
+    valueLabel <- freshLabel "enter_value"
+    enterLabel <- freshLabel "enter_object"
+    tag <- loadPointerTag object
+    isObject <- emitValue "is_object" I1 (Compare Eq I64 (typedOperand tag) (OperandLiteral (LitInt 0)))
+    terminate (Branch (typedOperand isObject) (Target enterLabel []) (Target valueLabel []))
+    beginBlock valueLabel []
+    branchWith (continueTransfer continuation [Typed object Ptr])
+    beginBlock enterLabel []
     enterClosure env context (enumerationThunks enumeration) object continuation []
   target <- targetM
   let infos = envNumberedInfos env
@@ -7498,11 +7607,13 @@ indirectEntryUnit target = do
 runtimeEntry :: Symbol -> ApplyShape -> (Context -> Operand -> Operand -> [Operand] -> LowerM ()) -> LowerM ()
 runtimeEntry symbol shape body = do
   (context, contextParameters) <- freshContext
+  setContext context
   object <- fresh "object"
   continuation <- fresh "continuation"
   values <- forM shape $ \(ty, _) -> (,ty) <$> fresh "value"
   beginBlock (Label "entry") []
   body context (OperandVar object) (OperandVar continuation) [OperandVar var | (var, _) <- values]
+  modify' (\state -> state {stateContext = Nothing})
   finishFunction symbol Export (contextParameters <> ((object, Ptr) : (continuation, Ptr) : values)) [] AihcConvention
 
 -- | Create the capability and its continuations and evaluate the entry. The

@@ -3551,7 +3551,8 @@ aihc_scan_heap_object(AihcGcContext *context, AihcValue *object,
   unsigned shape = aihc_header_shape(header);
   if (shape != 0 && (header & AIHC_HEADER_EVALUATING) == 0 &&
       context->collected < 2) {
-    /* The tag word gives the pointer fields. */
+    /* The tag word gives the pointer fields. The loop goes from one pointer
+       to the next. */
     unsigned pointers = aihc_shape_pointers(shape);
     if (pointers == 0) {
       return;
@@ -3562,11 +3563,9 @@ aihc_scan_heap_object(AihcGcContext *context, AihcValue *object,
         .youngest = AIHC_GENERATION_STATIC,
         .from_frame = 0,
     };
-    unsigned count = aihc_shape_count(shape);
-    for (unsigned index = 0; index < count; ++index) {
-      if ((pointers >> index) & 1) {
-        aihc_visit_slot(&object->fields[index], aihc_scan_slot, &scan);
-      }
+    for (; pointers != 0; pointers &= pointers - 1) {
+      aihc_visit_slot(&object->fields[__builtin_ctz(pointers)], aihc_scan_slot,
+                      &scan);
     }
     if (scan.youngest < generation) {
       aihc_gc_keep(context, object);

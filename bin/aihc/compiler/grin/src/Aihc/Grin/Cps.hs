@@ -42,7 +42,7 @@ import Data.Foldable (for_)
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (maybeToList)
+import Data.Maybe (isJust, maybeToList)
 import Data.Monoid (Sum)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
@@ -582,6 +582,16 @@ transformTail parent bound resultRep continuation expression = do
       | otherwise -> reified
       where
         reified = do
+          -- With an enumeration, a variable takes a global value first. The
+          -- test then binds the variable to the value of a static thunk that
+          -- is evaluated, and it pushes no frame.
+          named <- case valueExpression of
+            GrinEval update runtimeRep value@(GrinGlobalValue _)
+              | isJust evalEntry -> do
+                  var <- freshVar "$static" liftedGrinRep
+                  pure (Just (var, value, GrinEval update runtimeRep (GrinVarValue var)))
+            _ -> pure Nothing
+          let evaluation = maybe valueExpression (\(_, _, renamed) -> renamed) named
           next <-
             reifyContinuation
               parent
@@ -602,9 +612,9 @@ transformTail parent bound resultRep continuation expression = do
               (Set.insert nextVar bound)
               (ResultRep (varsRuntimeRep resultVars))
               (GrinVarValue nextVar)
-              valueExpression
+              evaluation
           let slow = GrinBind [nextVar] (GrinStore (reifiedNode next)) transformedValue
-          pure $ case valueExpression of
+          pure . maybe id (\(var, value, _) -> GrinBind [var] (GrinConstant [value])) named $ case evaluation of
             GrinEval _ _ value ->
               GrinIfWhnf
                 value

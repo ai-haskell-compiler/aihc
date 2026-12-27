@@ -66,7 +66,7 @@ import Aihc.Native.Object (Name (..), SectionRole (..))
 import Control.Applicative ((<|>))
 import Control.Monad (forM, when)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (StateT (..), get, modify, put, runStateT)
+import Control.Monad.Trans.State.Strict (StateT (..), get, gets, modify, put, runStateT)
 import Data.Bits qualified as Bits
 import Data.ByteString qualified as BS
 import Data.Either (fromRight)
@@ -76,7 +76,7 @@ import Data.List qualified as List
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust, isNothing, maybeToList)
+import Data.Maybe (catMaybes, isJust, isNothing, mapMaybe, maybeToList)
 import Data.Monoid (Sum)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
@@ -106,7 +106,10 @@ data ObjectState = ObjectState
     objectFunctionTraps :: !(Map Text (Int, Name)),
     -- | The trap messages that the function being compiled referenced, each
     -- one time, the last one first.
-    objectTrapOrder :: ![Text]
+    objectTrapOrder :: ![Text],
+    -- | The blocks of the function being compiled whose call is in a branch
+    -- table. See 'directCalls'.
+    objectSlotCalls :: !(Set Label)
   }
 
 type NativeM error = StateT ObjectState (Either error)
@@ -321,6 +324,8 @@ data Ctx register = Ctx
   { ctxFunction :: !Function,
     ctxLayout :: !(Layout register),
     ctxLabels :: !(Map Label Name),
+    -- | See 'directCalls'.
+    ctxDirectCalls :: !(Map Label Name),
     ctxBlockParameters :: !(MonoidMap Label [(Var, Type)]),
     ctxSignatures :: !(Map Symbol Signature),
     ctxIncomingOverflow :: Int,
@@ -510,7 +515,8 @@ initialObjectState backend =
       objectLocalTraps = isJust (nbTrapTrampoline backend),
       objectFunctionIndex = 0,
       objectFunctionTraps = Map.empty,
-      objectTrapOrder = []
+      objectTrapOrder = [],
+      objectSlotCalls = Set.empty
     }
 
 -- | The state of the selection of one object.
@@ -790,6 +796,7 @@ stubBody backend signatures function (StubShape parameters loads arguments _)
                 layoutBlockFrames = Nothing
               },
           ctxLabels = Map.empty,
+          ctxDirectCalls = Map.empty,
           ctxBlockParameters = MonoidMap.empty,
           ctxSignatures = signatures,
           ctxIncomingOverflow = 0,
@@ -928,6 +935,8 @@ selectFunction backend signatures index input state =
           firsts = scanl (+) 0 (map (length . blockInstructions) blocks)
           placed = layoutBlocks (zip blocks firsts)
           nonNull = nonNullCode function
+      direct <- directCalls backend ctx blocks
+      modify (\current -> current {objectSlotCalls = Set.empty})
       blockChunks <- forM (zip3 (True : repeat False) placed (map (Just . fst) (drop 1 placed) <> [Nothing])) $ \(entry, (block, first), next) -> do
         let (instructions, fused) = fuseCompare backend ctx (blockInstructions block) (blockTerminator block)
             framed = hasBlockFrame ctx (blockLabel block)
@@ -937,12 +946,12 @@ selectFunction backend signatures index input state =
             bias = if framed then nbBlockFrameDrop backend (layoutSize (ctxLayout ctx)) else 0
             blockCtx = ctx {ctxSlotBias = bias}
             tailCtx = jumpArgumentInPlace blockCtx (blockInstructions block) instructions (blockTerminator block)
-            terminatorCtx = tailCtx {ctxNonNullCode = Map.findWithDefault Set.empty (blockLabel block) nonNull, ctxSlotBias = 0}
+            terminatorCtx = tailCtx {ctxDirectCalls = direct, ctxNonNullCode = Map.findWithDefault Set.empty (blockLabel block) nonNull, ctxSlotBias = 0}
         selected <- forM (zip [first ..] instructions) $ \(number, instruction) ->
           let instructionCtx = if number == lastNumber then tailCtx else blockCtx
            in coldCallSaves backend instructionCtx number <$> compileInstruction backend instructionCtx instruction
         terminator <- compileTerminator backend terminatorCtx (blockLabel <$> next) fused (blockTerminator block)
-        pure $
+        pure . (,) (blockLabel block) $
           [nbLabel backend (ctxLabels ctx Map.! blockLabel block) | not entry]
             : (if framed then nbBlockFrameEnter backend (layoutSize (ctxLayout ctx)) else [])
             : selected
@@ -950,7 +959,28 @@ selectFunction backend signatures index input state =
                  terminator
                ]
       trampolines <- functionTrapTrampolines backend
-      pure (prefix : concat blockChunks <> [trampolines])
+      -- A block with only a call that is also in the slots of the one branch
+      -- table that names the block has no reader.
+      slotCalls <- gets objectSlotCalls
+      let uses = Map.fromListWith (+) [(targetLabel target, 1 :: Int) | not (Set.null slotCalls), block <- blocks, target <- terminatorTargets (blockTerminator block)]
+          unread label = Set.member label slotCalls && Map.lookup label uses == Just 1
+      pure (prefix : concat [chunks | (label, chunks) <- blockChunks, not (unread label)] <> [trampolines])
+
+-- | The blocks that only call another function, with no argument to move and
+-- no frame to leave. A slot of a branch table jumps directly to such a
+-- function. The result is empty in a function without a large switch.
+directCalls :: (Eq register) => NativeBackend statement register error -> Ctx register -> [Block] -> NativeM error (Map Label Name)
+directCalls backend ctx blocks
+  | isJust (nbBranchTable backend), or [length cases >= switchTableThreshold | Switch _ _ cases _ <- map blockTerminator blocks] = Map.fromList . catMaybes <$> mapM call blocks
+  | otherwise = pure Map.empty
+  where
+    call block = case blockTerminator block of
+      TailCall symbol _
+        | null (blockInstructions block),
+          null (blockParameters block) -> do
+            statements <- compileTerminator backend ctx Nothing Nothing (blockTerminator block)
+            pure (if length statements == 1 then Just (blockLabel block, SymbolName (nbSymbol backend symbol)) else Nothing)
+      _ -> pure Nothing
 
 -- | The statements that go to the output. A statement that only repeats a
 -- value that its register already holds goes away. A statement that the
@@ -1352,6 +1382,7 @@ prepareFunction backend signatures index functionReads allocations function = do
           { ctxFunction = function,
             ctxLayout = layout,
             ctxLabels = labels,
+            ctxDirectCalls = Map.empty,
             ctxBlockParameters = MonoidMap.fromList [(blockLabel block, blockParameters block) | block <- blocks],
             ctxSignatures = signatures,
             ctxIncomingOverflow = case functionConvention function of
@@ -1976,8 +2007,12 @@ switchChecks backend ctx ty register noMatch cases = do
           table <- freshLabel "switch_table"
           let targets = Map.fromList sorted
               slotLabel value = Map.findWithDefault noMatch value targets
+              -- The call of a slot block goes in the slot.
+              calls = Map.fromList [(ctxLabels ctx Map.! label, (label, name)) | (label, name) <- Map.toList (ctxDirectCalls ctx)]
+              slotTarget name = maybe name snd (Map.lookup name calls)
+          modify (\state -> state {objectSlotCalls = foldr (Set.insert . fst) (objectSlotCalls state) (mapMaybe (`Map.lookup` calls) (Map.elems targets))})
           case dispatch ctx ty register low slots noMatch table of
-            Just lines' -> pure (lines' <> [nbLabel backend table] <> [nbTableJump backend (slotLabel value) | value <- [low .. high]])
+            Just lines' -> pure (lines' <> [nbLabel backend table] <> [nbTableJump backend (slotTarget (slotLabel value)) | value <- [low .. high]])
             Nothing -> searchOrChain sorted
     _ -> searchOrChain sorted
   where
