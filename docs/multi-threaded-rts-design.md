@@ -1022,6 +1022,12 @@ copy. The same rule applies to the thunk field of a blackhole message.
 Every other reference follows the thunk to its value. GHC has the same rule
 in its `evacuate_BLACKHOLE`.
 
+An update pops its frame before it stores the value. When the update needs a
+collection, the thunk is thus a plain root, and the collection follows it.
+`aihc_update_collect` finds this condition: the root is not a thunk after the
+collection. The value of the first update stands, and the second update does
+not run.
+
 The second update then stores its value into field zero of the copy, which
 is the field that the follow path reads. Both results are the same value,
 because the thunk is pure. The continuation of the second thread receives

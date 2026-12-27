@@ -1397,6 +1397,112 @@ void aihc_safepoint(AihcCapability *capability, uint64_t root_count,
 void aihc_stop_begin(AihcCapability *capability, uint64_t root_count,
                      AihcSlot *roots);
 void aihc_stop_end(AihcCapability *capability);
+
+/* A histogram of durations or sizes. Entry zero counts the value zero.
+   Entry k counts each value from two to the power of k minus one up to,
+   and not including, two to the power of k. The last entry also counts
+   each larger value. */
+#define AIHC_HISTOGRAM_BUCKETS 44
+typedef struct AihcHistogram {
+  uint64_t counts[AIHC_HISTOGRAM_BUCKETS];
+  uint64_t sum;
+  uint64_t maximum;
+} AihcHistogram;
+
+static inline void aihc_histogram_add(AihcHistogram *histogram,
+                                      uint64_t value) {
+  unsigned bucket = value == 0 ? 0 : 64U - (unsigned)__builtin_clzll(value);
+  if (bucket >= AIHC_HISTOGRAM_BUCKETS) {
+    bucket = AIHC_HISTOGRAM_BUCKETS - 1;
+  }
+  ++histogram->counts[bucket];
+  histogram->sum += value;
+  if (value > histogram->maximum) {
+    histogram->maximum = value;
+  }
+}
+
+/* The reason for a collection of every generation. */
+typedef enum AihcFullCause {
+  /* A request of the program, a heap profile, or a collection of the
+     runtime. */
+  AIHC_FULL_CAUSE_OTHER,
+  /* The last cycle kept too much. See aihc_gen2_inflated. */
+  AIHC_FULL_CAUSE_INFLATED,
+  /* Gen2 doubled while a cycle marked. */
+  AIHC_FULL_CAUSE_DEGRADED,
+  /* The -M limit. */
+  AIHC_FULL_CAUSE_LIMIT,
+  AIHC_FULL_CAUSE_COUNT
+} AihcFullCause;
+
+/* The collector profile of one capability. Only the capability changes
+   its profile, and it holds no lock for that. The statistics file gives
+   the sum over the capabilities. See "Collector profile" in
+   docs/native-runtime-objects.md. */
+typedef struct AihcGcProfile {
+  /* The time of each collection, by the oldest generation that it copied.
+     gc_time_ns is the sum of these times. */
+  AihcHistogram collection_ns[3];
+  /* The time that the mutator of the capability lost for one collection:
+     the waits for the stop and the locks, the collection, and the gen2
+     steps that follow it. */
+  AihcHistogram mutator_pause_ns;
+  /* The bytes that each collection copied. */
+  AihcHistogram survivor_bytes;
+  /* The bytes that each promotion by a copy moved into gen2. */
+  AihcHistogram promotion_bytes;
+  /* The bytes that each collection moved into gen2 for its escape values,
+     and for the threads of a push, before it visited its other roots. */
+  AihcHistogram escape_collection_bytes;
+  AihcHistogram push_collection_bytes;
+  /* The copied bytes whose original was in a nursery, or in gen1. */
+  uint64_t nursery_survivor_bytes;
+  uint64_t gen1_survivor_bytes;
+  /* The bytes of gen1 before each collection that copied it. */
+  uint64_t gen1_collected_bytes;
+  /* The bytes of the promotions by a copy whose original was in the
+     nursery of the capability, or in another part of its local heap. */
+  uint64_t promotion_nursery_bytes;
+  uint64_t promotion_gen1_bytes;
+  /* The promotions by a copy that needed a collection. */
+  uint64_t promotion_blocked_count;
+  /* The cold paths of the write barrier: the update of a thunk and each
+     other pointer store, for an object in gen1 and for an older object. */
+  uint64_t update_gen1_count;
+  uint64_t update_old_count;
+  uint64_t store_gen1_count;
+  uint64_t store_old_count;
+  /* The cause that aihc_choose_generation found for a collection of every
+     generation, and the count of these collections for each cause. */
+  AihcFullCause full_cause;
+  uint64_t full_cause_counts[AIHC_FULL_CAUSE_COUNT];
+  /* The gen2 cycles that ended without a collection of every generation,
+     and three sums over them: the bytes of gen2 at the snapshot, the bytes
+     that went into gen2 while the cycle marked, and the bytes that the
+     cycle kept. */
+  uint64_t cycle_count;
+  uint64_t cycle_start_bytes;
+  uint64_t cycle_promoted_bytes;
+  uint64_t cycle_kept_bytes;
+  /* The collections of every generation that came after such a cycle, and
+     two sums over them: the bytes that the cycle before kept, and the
+     bytes that the collection found live. */
+  uint64_t exact_count;
+  uint64_t exact_before_bytes;
+  uint64_t exact_live_bytes;
+} AihcGcProfile;
+
+/* The sum of the collector profiles of all capabilities. */
+void aihc_gc_profile_sum(const AihcMachine *machine, AihcGcProfile *sum);
+
+/* The stops of the machine: the time from the request of a stop to its
+   end, the time from the request until every other capability parked, and
+   the time that each other capability parked. The stop lock guards
+   them. */
+extern AihcHistogram aihc_stop_ns;
+extern AihcHistogram aihc_stop_wait_ns;
+extern AihcHistogram aihc_park_ns;
 void aihc_host_sleep_ns(uint64_t duration);
 /* Start a host thread that calls aihc_machine_tick at each interval. A host
    without threads starts nothing. */

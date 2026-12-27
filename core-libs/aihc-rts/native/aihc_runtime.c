@@ -569,6 +569,99 @@ static char *aihc_append_decimal(char *cursor, uint64_t value) {
   return cursor;
 }
 
+/* A histogram as a JSON object. The array ends at the last entry that is
+   not zero. */
+static char *aihc_append_histogram(char *cursor, const char *name,
+                                   const AihcHistogram *histogram) {
+  cursor = aihc_append_text(cursor, name);
+  cursor = aihc_append_text(cursor, "{\"max\": ");
+  cursor = aihc_append_decimal(cursor, histogram->maximum);
+  cursor = aihc_append_text(cursor, ", \"sum\": ");
+  cursor = aihc_append_decimal(cursor, histogram->sum);
+  cursor = aihc_append_text(cursor, ", \"log2\": [");
+  unsigned used = AIHC_HISTOGRAM_BUCKETS;
+  while (used != 0 && histogram->counts[used - 1] == 0) {
+    --used;
+  }
+  for (unsigned index = 0; index < used; ++index) {
+    if (index != 0) {
+      cursor = aihc_append_text(cursor, ", ");
+    }
+    cursor = aihc_append_decimal(cursor, histogram->counts[index]);
+  }
+  return aihc_append_text(cursor, "]}");
+}
+
+/* The most bytes that aihc_append_collector writes: 11 histograms of at
+   most 1100 bytes each, and 21 numbers with their names. */
+#define AIHC_COLLECTOR_TEXT_BYTES 16384
+
+/* The collector profile as one JSON member. See "Collector profile" in
+   docs/native-runtime-objects.md. */
+static char *aihc_append_collector(char *cursor, const AihcMachine *machine) {
+  AihcGcProfile *profile = malloc(sizeof(*profile));
+  if (profile == NULL) {
+    aihc_fail("out of memory");
+  }
+  aihc_gc_profile_sum(machine, profile);
+  cursor = aihc_append_histogram(
+      cursor, ",\n \"collector\": {\"minor_ns\": ", &profile->collection_ns[0]);
+  cursor = aihc_append_histogram(
+      cursor, ",\n  \"gen1_ns\": ", &profile->collection_ns[1]);
+  cursor = aihc_append_histogram(
+      cursor, ",\n  \"full_ns\": ", &profile->collection_ns[2]);
+  cursor = aihc_append_histogram(
+      cursor, ",\n  \"mutator_pause_ns\": ", &profile->mutator_pause_ns);
+  cursor = aihc_append_histogram(cursor, ",\n  \"stop_ns\": ", &aihc_stop_ns);
+  cursor = aihc_append_histogram(cursor,
+                                 ",\n  \"stop_wait_ns\": ", &aihc_stop_wait_ns);
+  cursor = aihc_append_histogram(cursor, ",\n  \"park_ns\": ", &aihc_park_ns);
+  cursor = aihc_append_histogram(
+      cursor, ",\n  \"survivor_bytes\": ", &profile->survivor_bytes);
+  cursor = aihc_append_histogram(
+      cursor, ",\n  \"promotion_bytes\": ", &profile->promotion_bytes);
+  cursor = aihc_append_histogram(cursor, ",\n  \"escape_collection_bytes\": ",
+                                 &profile->escape_collection_bytes);
+  cursor = aihc_append_histogram(cursor, ",\n  \"push_collection_bytes\": ",
+                                 &profile->push_collection_bytes);
+  const struct {
+    const char *name;
+    uint64_t value;
+  } numbers[] = {
+      {",\n  \"nursery_survivor_bytes\": ", profile->nursery_survivor_bytes},
+      {", \"gen1_survivor_bytes\": ", profile->gen1_survivor_bytes},
+      {", \"gen1_collected_bytes\": ", profile->gen1_collected_bytes},
+      {",\n  \"promotion_nursery_bytes\": ", profile->promotion_nursery_bytes},
+      {", \"promotion_gen1_bytes\": ", profile->promotion_gen1_bytes},
+      {", \"promotion_blocked_count\": ", profile->promotion_blocked_count},
+      {",\n  \"update_gen1_count\": ", profile->update_gen1_count},
+      {", \"update_old_count\": ", profile->update_old_count},
+      {", \"store_gen1_count\": ", profile->store_gen1_count},
+      {", \"store_old_count\": ", profile->store_old_count},
+      {",\n  \"cycle_count\": ", profile->cycle_count},
+      {", \"cycle_start_bytes\": ", profile->cycle_start_bytes},
+      {", \"cycle_promoted_bytes\": ", profile->cycle_promoted_bytes},
+      {", \"cycle_kept_bytes\": ", profile->cycle_kept_bytes},
+      {",\n  \"exact_count\": ", profile->exact_count},
+      {", \"exact_before_bytes\": ", profile->exact_before_bytes},
+      {", \"exact_live_bytes\": ", profile->exact_live_bytes},
+      {",\n  \"full_other_count\": ",
+       profile->full_cause_counts[AIHC_FULL_CAUSE_OTHER]},
+      {", \"full_inflated_count\": ",
+       profile->full_cause_counts[AIHC_FULL_CAUSE_INFLATED]},
+      {", \"full_degraded_count\": ",
+       profile->full_cause_counts[AIHC_FULL_CAUSE_DEGRADED]},
+      {", \"full_limit_count\": ",
+       profile->full_cause_counts[AIHC_FULL_CAUSE_LIMIT]}};
+  for (size_t index = 0; index < sizeof(numbers) / sizeof(numbers[0]);
+       ++index) {
+    cursor = aihc_append_text(cursor, numbers[index].name);
+    cursor = aihc_append_decimal(cursor, numbers[index].value);
+  }
+  free(profile);
+  return aihc_append_text(cursor, "}");
+}
+
 /* The tables of the units that counted an object. Each unit adds its own
    table, from any capability. */
 static AihcAllocationTable *aihc_allocation_tables;
@@ -773,7 +866,7 @@ void aihc_runtime_statistics_report(void) {
   /* The fixed text is less than 1300 bytes and the forty-five numbers take
      at most 900. An allocation entry takes its name, which can double
      with escapes, and at most 90 more bytes. */
-  size_t capacity = 2560;
+  size_t capacity = 2560 + AIHC_COLLECTOR_TEXT_BYTES;
   uint64_t entry_count = 0;
   AihcAllocationEntry *entries = aihc_allocation_entries(&entry_count);
   for (uint64_t index = 0; index < entry_count; ++index) {
@@ -784,7 +877,7 @@ void aihc_runtime_statistics_report(void) {
     aihc_fail("out of memory");
   }
   char *cursor = text;
-  cursor = aihc_append_text(cursor, "{\"schema\": 6, \"peak_heap_bytes\": ");
+  cursor = aihc_append_text(cursor, "{\"schema\": 7, \"peak_heap_bytes\": ");
   cursor = aihc_append_decimal(cursor, capability->machine->heap_peak_bytes);
   cursor = aihc_append_text(cursor, ", \"allocated_bytes\": ");
   cursor = aihc_append_decimal(cursor, allocated);
@@ -845,6 +938,7 @@ void aihc_runtime_statistics_report(void) {
   cursor = aihc_append_text(cursor, ", \"stm_wake_count\": ");
   cursor = aihc_append_decimal(cursor, capability->machine->stm_wake_count);
   cursor = aihc_append_memory_accounts(cursor, capability->machine, &accounts);
+  cursor = aihc_append_collector(cursor, capability->machine);
   if (entries != NULL) {
     cursor = aihc_append_allocations(cursor, entries, entry_count);
     free(entries);
@@ -3450,16 +3544,25 @@ void aihc_object_unlock(AihcMachine *machine) {
   }
 }
 
+AihcHistogram aihc_stop_ns;
+AihcHistogram aihc_stop_wait_ns;
+AihcHistogram aihc_park_ns;
+/* The time of the request of the active stop. The leader of the stop
+   writes and reads it, with the stop lock. */
+static uint64_t aihc_stop_requested_ns;
+
 /* Park until the stop ends. The caller holds the stop lock and runs. A
    parked capability still counts as running, because its thread is in no
    queue, and the deadlock test must not miss it. */
 static void aihc_park(AihcMachine *machine) {
+  uint64_t started_ns = aihc_host_monotonic_ns();
   ++machine->parked_count;
   aihc_host_condition_broadcast(machine->stop_condition);
   while (machine->stop_requested) {
     aihc_host_condition_wait(machine->stop_condition, machine->stop_lock);
   }
   --machine->parked_count;
+  aihc_histogram_add(&aihc_park_ns, aihc_host_monotonic_ns() - started_ns);
 }
 
 void aihc_safepoint(AihcCapability *capability, uint64_t root_count,
@@ -3496,10 +3599,13 @@ void aihc_stop_begin(AihcCapability *capability, uint64_t root_count,
     aihc_park(machine);
   }
   __atomic_store_n(&machine->stop_requested, 1, __ATOMIC_RELEASE);
+  aihc_stop_requested_ns = aihc_host_monotonic_ns();
   /* Every running capability except the leader parks. */
   while (machine->parked_count + 1 != machine->running_count) {
     aihc_host_condition_wait(machine->stop_condition, machine->stop_lock);
   }
+  aihc_histogram_add(&aihc_stop_wait_ns,
+                     aihc_host_monotonic_ns() - aihc_stop_requested_ns);
   aihc_host_lock_release(machine->stop_lock);
   aihc_roots_leave(capability, &frame);
 }
@@ -3510,6 +3616,8 @@ void aihc_stop_end(AihcCapability *capability) {
     return;
   }
   aihc_host_lock_acquire(machine->stop_lock);
+  aihc_histogram_add(&aihc_stop_ns,
+                     aihc_host_monotonic_ns() - aihc_stop_requested_ns);
   __atomic_store_n(&machine->stop_requested, 0, __ATOMIC_RELEASE);
   aihc_host_condition_broadcast(machine->stop_condition);
   aihc_host_lock_release(machine->stop_lock);
@@ -4666,6 +4774,23 @@ AihcValue *aihc_update_blackhole(AihcCapability *capability, AihcValue *object,
                                  AihcValue *value) {
   return aihc_update_blackhole_mode(capability, object, value, AIHC_WAKE_VALUE,
                                     NULL);
+}
+
+/* The update popped its frame, so the thunk is a plain root here. While this
+   capability waits for the collection, another evaluation can finish the
+   thunk. The collection then follows the thunk to that value, and an update
+   must not write into the value. The value stands, as it does for an
+   indirection in aihc_update_blackhole_mode. The value can be an AP_STACK
+   thunk of a frozen evaluation. That thunk continues the same evaluation, so
+   its update with this result is correct. */
+uint64_t aihc_update_collect(AihcCapability *capability, AihcSlot *roots) {
+  aihc_escape_collect(capability, 3, roots, NULL);
+  if (aihc_tag_of(roots[1]) != 0) {
+    return 0;
+  }
+  AihcObjectKind kind =
+      aihc_value_info_table((AihcValue *)(uintptr_t)roots[1])->object_kind;
+  return kind == AIHC_OBJECT_THUNK || kind == AIHC_OBJECT_INDIRECTION;
 }
 
 /* Update a thunk that was in the state Thunk with the given header, without
