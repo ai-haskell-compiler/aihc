@@ -73,6 +73,15 @@ aihc-dev *ARGS:
 bench-o2 *COMPILER:
   nix develop --quiet --command scripts/bench-o2.sh "$@"
 
+# Print if the work tree is better than REFERENCE for the optimization level LEVEL.
+# LEVEL is O0, O1, O2, Os, or all. Use `all` only as the last check of the work.
+# The default REFERENCE is the merge base of HEAD and origin/main.
+# docs/optimization-levels.md gives the score and the rule.
+# Usage: just opt-score LEVEL [REFERENCE] [--nix-build] [--bench ID] [--markdown]
+[positional-arguments]
+opt-score *ARGS:
+  scripts/opt-score.sh "$@"
+
 # Compile each package of a Stackage snapshot with the aihc of this checkout at -O2.
 # The script posts a summary to issue #4305. Give --help to see the options.
 # Usage: just stackage [--snapshot lts-25] [-j N] [--packages NAME...] [--no-post]
