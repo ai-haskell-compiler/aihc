@@ -1,0 +1,42 @@
+extensions:
+  - RankNTypes
+  - RequiredTypeArguments
+  - ScopedTypeVariables
+  - TypeAbstractions
+modules:
+  - |
+    {-# LANGUAGE RankNTypes, RequiredTypeArguments, ScopedTypeVariables, TypeAbstractions #-}
+    module Test where
+    data U = MkU
+    app :: (forall a -> a -> a) -> U
+    app f = f U MkU
+    g :: U
+    g = app (\t x -> (x :: t))
+    h :: U
+    h = app (\_ x -> x)
+annotated:
+  - |-
+    {-# LANGUAGE RankNTypes, RequiredTypeArguments, ScopedTypeVariables, TypeAbstractions #-}
+    module Test where
+    data U = MkU
+         │   └─ type: U
+         └─ type: Type
+    app :: (forall a -> a -> a) -> U
+    app f = f U MkU
+    │   │   └─ type: U → U; type-args: U
+    │   └─ type: ∀ a. a → a
+    └─ type: (∀ a. a → a) → U
+    g :: U
+    g = app (\t x -> (x :: t))
+    │   │    │  └─ type: a
+    │   │    └─ type: a → a
+    │   └─ type: ∀ a. a → a
+    └─ type: U
+    h :: U
+    h = app (\_ x -> x)
+    │   │    │  └─ type: a
+    │   │    └─ type: a → a
+    │   └─ type: ∀ a. a → a
+    └─ type: U
+status: pass
+reason: a lambda binds the required type argument of its polytype as a type variable
