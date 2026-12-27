@@ -14,7 +14,7 @@ A level names what the build is for. Nothing else about it is fixed here.
 
 | Level | Purpose | Scope |
 | ----- | ------- | ----- |
-| `-O0` | Finish as soon as possible. No pass runs that is not needed for correctness. | Each module on its own. |
+| `-O0` | Finish as soon as possible. A pass runs only if it pays for its compile cost. | Each module on its own. |
 | `-O1` | Optimize without whole-program transformations. | Each module uses the interfaces of its imports and resolved value references. |
 | `-O2` | Produce fast code with the standard optimization passes. | The whole program, merged into one System FC program. |
 | `-Os` | Produce a small executable, with the whole program in view. | The whole program. |

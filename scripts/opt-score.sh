@@ -37,9 +37,9 @@ if [ -z "$reference" ]; then
   reference=$(git -C "$root" merge-base HEAD origin/main)
 fi
 
-# Keep the commit of a submodule that is already there. A developer can have
-# a newer one.
-if [ ! -x "$root/benchmarks/bench" ]; then
+# Keep the commit of a submodule that has the score command. A developer can
+# have a newer one. Get the commit of this checkout in all other cases.
+if [ ! -f "$root/benchmarks/aihc_bench/score.py" ]; then
   git -C "$root" submodule update --init benchmarks
 fi
 

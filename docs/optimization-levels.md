@@ -20,6 +20,9 @@ These rules do not depend on a measurement.
 | `-O2` | The whole program | None. |
 | `-Os` | The whole program | None. |
 
+The scopes are those of a build without `--lto`. With `--lto`, `-O0` and
+`-O1` merge the program, and they run the same passes.
+
 The rule for `-O0` keeps incremental builds fast. An interface contains the
 bodies of small values. If `-O0` reads interfaces, a change to one body
 compiles each importer again. The benchmarks measure full builds only, thus
@@ -55,8 +58,10 @@ Each level has its own exponents:
 | `-Os` | 0 | 0 | 1 | Only the size counts. |
 
 The exponents are a decision of the project and not a result of a
-measurement. They are in `LEVEL_WEIGHTS` in `benchmarks/aihc_bench/score.py`.
-If you change an exponent, change this table in the same PR.
+measurement. The values in the table are a first proposal. The project owner
+has not confirmed them. They are in `LEVEL_WEIGHTS` in
+`benchmarks/aihc_bench/score.py`. If you change an exponent, change this
+table in the same PR.
 
 The score is a product. Thus the change between two compilers needs no
 compiler without an optimizer as a reference. The change of two steps is the
