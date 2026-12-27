@@ -87,7 +87,9 @@ pushCallStack (name, location) stack = PushCallStack name location stack
 -- call has only two string literals. The first literal has five lines: the
 -- name of the function, the start line, the start column, the end line, and
 -- the end column. The second literal is the same for all the occurrences of
--- a source file. It has three lines: the package, the module, and the file.
+-- a source file. It has three parts: the package, the module, and the file.
+-- The file is all the text after the second line, because the name of a file
+-- can contain a newline.
 pushCallSite# :: Addr# -> Addr# -> CallStack -> CallStack
 pushCallSite# _ _ stack@(FreezeCallStack _) = stack
 pushCallSite# site file stack = PushCallStack (siteLine 0# site) location stack
@@ -96,7 +98,7 @@ pushCallSite# site file stack = PushCallStack (siteLine 0# site) location stack
       SrcLoc
         (siteLine 0# file)
         (siteLine 1# file)
-        (siteLine 2# file)
+        (siteRest 2# (unpackCStringUtf8# file))
         (siteNumber 1# site)
         (siteNumber 2# site)
         (siteNumber 3# site)
@@ -104,13 +106,17 @@ pushCallSite# site file stack = PushCallStack (siteLine 0# site) location stack
 
 -- | One line of a literal. The first line has the number zero.
 siteLine :: Int# -> Addr# -> String
-siteLine number literal = from number (unpackCStringUtf8# literal)
+siteLine number literal = line (siteRest number (unpackCStringUtf8# literal))
   where
-    from 0# text = line text
-    from count text = from (count -# 1#) (rest text)
     line (C# '\n'# : _) = []
     line (character : text) = character : line text
     line [] = []
+
+-- | The text after a number of lines.
+siteRest :: Int# -> String -> String
+siteRest 0# text = text
+siteRest count text = siteRest (count -# 1#) (rest text)
+  where
     rest (C# '\n'# : text) = text
     rest (_ : text) = rest text
     rest [] = []

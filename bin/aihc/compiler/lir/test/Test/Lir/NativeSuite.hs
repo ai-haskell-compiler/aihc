@@ -106,6 +106,7 @@ tests backend = do
             [ testCase "runs fork# and yield# with FIFO scheduling" (programTest backend "PCAB" schedulerProgram),
               testCase "catches a synchronous exception" (programTest backend "E" synchronousExceptionProgram),
               testCase "runs a program whose object is written in parts" (partsProgramTest backend "PCAB" schedulerProgram),
+              testCase "copies functions that refer to the trap messages in different orders" (either (assertFailure . Grin.renderParseError) (partsProgramTest backend "K") (parseProgram trapOrderProgram)),
               testCase "blocks and wakes threads that enter a shared blackhole" (programTest backend "TA" blackholeSchedulerProgram),
               testCase "waits for stdin and resumes an async stdio continuation" (stdioTest backend),
               testCase "writes the cost-centre profile of a program built with cost centres" (costCentreProfileTest backend),
@@ -523,6 +524,43 @@ partsProgramTest backend expected program =
         (programExit, programOut, programErr) <- readProcessWithExitCode executablePath [] ""
         assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
         assertEqual "program stdout" expected programOut
+
+-- | The number of a trap message in an object comes from the first function
+-- that refers to it. @convert@ refers to the conversion message and then to
+-- the division message. @divide@ refers to the division message only, and it
+-- is before @convert@ in the reversed program that fills the cache.
+trapOrderProgram :: Text
+trapOrderProgram =
+  T.unlines
+    [ "primitive quotWord# :: WordRep/2",
+      "primitive double2Int# :: IntRep/1",
+      "primitive int2Double# :: DoubleRep/1",
+      "primitive int2Word# :: WordRep/1",
+      "constructor Nil/0 []",
+      "foreign $ffi$putchar = unsafe \"putchar\" :: (int32) -> int32 ! pure",
+      "pub global main = (P$main/[[]])",
+      "",
+      "$convert (n :: IntRep) (d :: WordRep) -> WordRep =",
+      "  (x :: DoubleRep) <- primitive-call @DoubleRep int2Double# (n :: IntRep)",
+      "  (i :: IntRep) <- primitive-call @IntRep double2Int# (x :: DoubleRep)",
+      "  (w :: WordRep) <- primitive-call @WordRep int2Word# (i :: IntRep)",
+      "  (q :: WordRep) <- primitive-call @WordRep quotWord# (w :: WordRep) (d :: WordRep)",
+      "  constant (q :: WordRep)",
+      "",
+      "$divide (n :: WordRep) (d :: WordRep) -> WordRep =",
+      "  (q :: WordRep) <- primitive-call @WordRep quotWord# (n :: WordRep) (d :: WordRep)",
+      "  constant (q :: WordRep)",
+      "",
+      "$main -> BoxedRep Lifted =",
+      "  (a :: WordRep) <- call @WordRep $convert (42 :: IntRep) (2 :: WordRep)",
+      "  (b :: WordRep) <- call @WordRep $divide (a :: WordRep) (3 :: WordRep)",
+      "  case (b :: WordRep) as tested :: WordRep of",
+      "    7 ->",
+      "      (out :: Int32Rep) <- foreign-call $ffi$putchar = unsafe \"putchar\" :: (int32) -> int32 ! pure with (75 :: Int32Rep)",
+      "      store (CNil)",
+      "    _ ->",
+      "      store (CNil)"
+    ]
 
 -- | A program built with cost centres writes the report and the folded
 -- stacks at exit. The allocation samples are the same on each run, so the

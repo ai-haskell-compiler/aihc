@@ -27,7 +27,7 @@ import Aihc.Native.Lir
 import Aihc.Native.Object (Image, Object, ObjectError, Template (..), captureTemplate, layoutObject, layoutObjectWith, mergeImages, newObject, placeTemplate, sealFunction)
 import Aihc.Native.ObjectWriter (withObjectWriter, writeObjectBytes)
 import Aihc.Native.ObjectWriter qualified as ObjectWriter
-import Aihc.Native.Template (Reference (..), TemplateCache, addTemplate, findTemplate)
+import Aihc.Native.Template (Compiled (..), Reference (..), TemplateCache, addTemplate, findTemplate)
 import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (modifyMVar, modifyMVar_, newEmptyMVar, newMVar, putMVar, takeMVar)
 import Control.Exception (SomeAsyncException (..), evaluate, fromException, onException, throwIO, try)
@@ -163,14 +163,14 @@ emitItem steps consumed templates backend object signatures item current = case 
           Just known -> do
             found <- timeConsumer steps consumed StepSelect (findTemplate cache known)
             case found of
-              Just template -> timeConsumer steps consumed StepEncode (place function (listArray (0, length (shapeSymbols known) - 1) (shapeSymbols known)) template)
+              Just compiled -> timeConsumer steps consumed StepEncode (place function (listArray (0, length (shapeSymbols known) - 1) (shapeSymbols known)) compiled)
               Nothing -> do
                 next <- compile (ItemFunction (canonicalFunction known function))
                 timeConsumer steps consumed StepEncode $ do
                   let references =
                         [(nbSymbol native symbol, ReferenceSymbol number) | (number, symbol) <- zip [0 ..] (shapeSymbols known)]
                           <> [(label, ReferenceTrap message) | (label, message) <- selectionTraps next]
-                  stToIO (captureTemplate object (nbSymbol native (functionName function)) references) >>= mapM_ (addTemplate cache known)
+                  stToIO (captureTemplate object (nbSymbol native (functionName function)) references) >>= mapM_ (\template -> addTemplate cache known (Compiled template (selectionTrapOrder next)))
                 pure next
   _ -> compile item
   where
@@ -182,9 +182,10 @@ emitItem steps consumed templates backend object signatures item current = case 
         ItemFunction _ -> timeConsumer steps consumed StepSeal (seal object)
         _ -> pure ()
       pure next
-    place function symbols template = do
+    place function symbols (Compiled template traps) = do
       mapM_ (writeStatement backend object) (functionPlace native function current)
-      let (next, names) = mapAccumL name (releaseHeldJump current) (templateNames template)
+      let numbered = foldl' (\state message -> snd (referenceTrap message state)) (releaseHeldJump current) traps
+          (next, names) = mapAccumL name numbered (templateNames template)
           name state reference = case reference of
             ReferenceSymbol number -> (state, nbSymbol native (symbols ! number))
             ReferenceTrap message -> let (label, state') = referenceTrap message state in (state', label)

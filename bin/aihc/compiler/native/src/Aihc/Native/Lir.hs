@@ -33,6 +33,7 @@ module Aihc.Native.Lir
     functionPlace,
     referenceTrap,
     releaseHeldJump,
+    selectionTrapOrder,
     selectionTraps,
     displaceSource,
     elideSlotReloadsWith,
@@ -102,7 +103,10 @@ data ObjectState = ObjectState
     -- | The index of the function being compiled, and the traps it has
     -- referenced so far, by message.
     objectFunctionIndex :: !Int,
-    objectFunctionTraps :: !(Map Text (Int, Name))
+    objectFunctionTraps :: !(Map Text (Int, Name)),
+    -- | The trap messages that the function being compiled referenced, each
+    -- one time, the last one first.
+    objectTrapOrder :: ![Text]
   }
 
 type NativeM error = StateT ObjectState (Either error)
@@ -415,7 +419,8 @@ trapLabel :: Text -> NativeM error Name
 trapLabel message = do
   state <- get
   let index = trapIndex message state
-  put state {objectTraps = Map.insert message index (objectTraps state)}
+      order = objectTrapOrder state
+  put state {objectTraps = Map.insert message index (objectTraps state), objectTrapOrder = if message `elem` order then order else message : order}
   if objectLocalTraps state
     then case Map.lookup message (objectFunctionTraps state) of
       Just (_, name) -> pure name
@@ -503,7 +508,8 @@ initialObjectState backend =
       objectNextId = 0,
       objectLocalTraps = isJust (nbTrapTrampoline backend),
       objectFunctionIndex = 0,
-      objectFunctionTraps = Map.empty
+      objectFunctionTraps = Map.empty,
+      objectTrapOrder = []
     }
 
 -- | The state of the selection of one object.
@@ -636,6 +642,11 @@ isStub function = case functionBlocks function of
 -- each message.
 selectionTraps :: SelectionState statement -> [(Text, Text)]
 selectionTraps state = [(trapStubLabel index, message) | (message, index) <- Map.toList (objectTraps (selectionObject state))]
+
+-- | The trap messages that the last selected function referenced, in the
+-- order of the references. A new message gets its number in this order.
+selectionTrapOrder :: SelectionState statement -> [Text]
+selectionTrapOrder = reverse . objectTrapOrder . selectionObject
 
 -- | The label of the stub of a trap message, which the object writes at its
 -- end.
@@ -1324,7 +1335,7 @@ layoutBlocks blocks = case indexed of
 
 prepareFunction :: (Ord register) => NativeBackend statement register error -> Map Symbol Signature -> Int -> MonoidMap Var (Sum Int) -> [StackArea] -> Function -> NativeM error (Ctx register, [statement])
 prepareFunction backend signatures index functionReads allocations function = do
-  modify (\state -> state {objectFunctionIndex = index, objectFunctionTraps = Map.empty})
+  modify (\state -> state {objectFunctionIndex = index, objectFunctionTraps = Map.empty, objectTrapOrder = []})
   layout <- functionLayout backend signatures allocations function
   let blocks = functionBlocks function
   labels <-
