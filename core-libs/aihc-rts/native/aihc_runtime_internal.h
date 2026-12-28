@@ -1450,6 +1450,7 @@ void aihc_stop_end(AihcCapability *capability);
 void aihc_gc_snapshot_resume(AihcCapability *capability, uint64_t root_count,
                              AihcSlot *roots);
 void aihc_gc_stop_started(AihcCapability *capability, AihcStopCause cause);
+void aihc_gc_marker_main(AihcMachine *machine);
 void aihc_stop_phase_add(const AihcCapability *capability, AihcStopPhase phase,
                          uint64_t duration_ns);
 

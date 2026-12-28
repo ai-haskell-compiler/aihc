@@ -240,6 +240,9 @@ static int aihc_marker_saw_frame;
 /* A capability uses the state of the marker without a stop. An atomic
    exchange takes the flag. */
 static int aihc_marker_busy;
+/* Set by AIHC_MARKER_THREAD: a thread that is not a capability does the
+   mark work without a stop. */
+static int aihc_marker_thread;
 /* The slices without a stop have no work. The heap lock guards the flag. */
 static int aihc_remark_wanted;
 /* The objects that a slice in a stop scans again. The heap lock guards
@@ -6148,10 +6151,17 @@ static uint64_t aihc_mark_scan_shared(AihcCapability *capability,
 
 /* Do a mark slice without a stop. See "The prototype of a concurrent
    mark". The caller holds no lock and leads no stop. */
-static void aihc_mark_concurrent_slice(AihcCapability *capability) {
+static int aihc_mark_concurrent_slice(AihcCapability *capability,
+                                      int dedicated) {
   AihcMachine *machine = capability->machine;
-  if (__atomic_exchange_n(&aihc_marker_busy, 1, __ATOMIC_ACQUIRE) != 0) {
-    return;
+  if (__atomic_exchange_n(&aihc_marker_busy, 1, __ATOMIC_SEQ_CST) != 0) {
+    return 0;
+  }
+  if (dedicated &&
+      __atomic_load_n(&machine->stop_requested, __ATOMIC_SEQ_CST)) {
+    /* The leader of a stop waits for the flag. See aihc_gc_stop_started. */
+    __atomic_store_n(&aihc_marker_busy, 0, __ATOMIC_SEQ_CST);
+    return 0;
   }
   uint64_t started_ns = aihc_host_monotonic_ns();
   AihcGcProfile *profile = &aihc_gc_profiles[capability->index];
@@ -6162,12 +6172,19 @@ static void aihc_mark_concurrent_slice(AihcCapability *capability) {
     machine->deferred_mark_bytes = 0;
   }
   aihc_heap_unlock(machine);
+  if (dedicated) {
+    /* The marker thread is not paced. It releases the flag after each
+       piece, so a capability can mark a long buffer. */
+    budget = (uint64_t)4 << 20;
+  }
   uint64_t done = 0;
   int finished = 0;
   if (active) {
     aihc_marker_outside_stop = 1;
-    (void)aihc_mark_buffer_mark(capability,
-                                &aihc_mark_buffers[capability->index]);
+    if (!dedicated) {
+      (void)aihc_mark_buffer_mark(capability,
+                                  &aihc_mark_buffers[capability->index]);
+    }
     unsigned poll = 0;
     while (done < budget) {
       if (++poll == AIHC_CONCURRENT_POLL) {
@@ -6210,18 +6227,45 @@ static void aihc_mark_concurrent_slice(AihcCapability *capability) {
     aihc_heap_lock(machine);
     if (finished) {
       aihc_remark_wanted = 1;
-    } else if (done < budget) {
+    } else if (done < budget && !dedicated) {
       machine->deferred_mark_bytes += budget - done;
     }
     aihc_heap_unlock(machine);
   }
   uint64_t slice_ns = aihc_host_monotonic_ns() - started_ns;
-  capability->gc_mark_time_ns += slice_ns;
-  ++profile->concurrent_slice_count;
-  profile->concurrent_mark_ns += slice_ns;
-  profile->concurrent_mark_bytes += done;
-  __atomic_store_n(&aihc_marker_busy, 0, __ATOMIC_RELEASE);
+  if (dedicated) {
+    /* Only the marker thread writes these entries. */
+    profile->probe[146] += slice_ns;
+    profile->probe[147] += done;
+    ++profile->probe[148];
+  } else {
+    capability->gc_mark_time_ns += slice_ns;
+    ++profile->concurrent_slice_count;
+    profile->concurrent_mark_ns += slice_ns;
+    profile->concurrent_mark_bytes += done;
+  }
+  __atomic_store_n(&aihc_marker_busy, 0, __ATOMIC_SEQ_CST);
+  return active;
 }
+
+/* The marker thread of the prototype. It is not a capability, thus its
+   mark work is not a pause of a Haskell thread. It polls, because the
+   prototype has no wake signal. */
+void aihc_gc_marker_main(AihcMachine *machine) {
+  if (!aihc_marker_thread) {
+    return;
+  }
+  for (;;) {
+    int worked = 0;
+    if (machine->gen2_cycle_active && !aihc_remark_wanted &&
+        !__atomic_load_n(&machine->stop_requested, __ATOMIC_RELAXED)) {
+      worked = aihc_mark_concurrent_slice(machine->capabilities[0], 1);
+    }
+    aihc_host_sleep_ns(worked ? 10000 : 200000);
+  }
+}
+#else
+void aihc_gc_marker_main(AihcMachine *machine) { (void)machine; }
 #endif
 
 /* The budget of the slice at the end of a collection: the work the
@@ -6581,8 +6625,8 @@ static void aihc_collect_marked(AihcCapability *capability, AihcGcReason reason,
                              promote_all, local, 1, root_count, roots, srt);
     aihc_heap_unlock(machine);
     if ((follow & (AIHC_FOLLOW_CYCLE_START | AIHC_FOLLOW_MARK_SLICE)) == 0) {
-      if (follow != 0) {
-        aihc_mark_concurrent_slice(capability);
+      if (follow != 0 && !aihc_marker_thread) {
+        (void)aihc_mark_concurrent_slice(capability, 0);
       }
       return;
     }
@@ -7337,6 +7381,12 @@ static int aihc_snapshot_verify(AihcCapability *capability) {
 /* A stop that is not a gen2 step can move the objects of every local heap,
    so its leader first takes each pending snapshot. */
 void aihc_gc_stop_started(AihcCapability *capability, AihcStopCause cause) {
+  if (aihc_marker_thread) {
+    /* The marker thread ends its piece when it sees the stop. */
+    while (__atomic_load_n(&aihc_marker_busy, __ATOMIC_SEQ_CST)) {
+      aihc_host_sleep_ns(1000);
+    }
+  }
   if (!aihc_exact_snapshot || cause == AIHC_STOP_CAUSE_GEN2_STEP) {
     return;
   }
@@ -8669,9 +8719,10 @@ static void aihc_nursery_acquire(AihcCapability *capability, size_t bytes) {
       regions * machine->capability_count, regions, AIHC_REGION_NURSERY);
   machine->nursery_stride_bytes = stride;
   machine->gen1_maximum_bytes = AIHC_GEN1_MAXIMUM_BYTES;
-  if (getenv("AIHC_GEN1_MAX_MB") != NULL) {
-    machine->gen1_maximum_bytes =
-        (uint64_t)strtoull(getenv("AIHC_GEN1_MAX_MB"), NULL, 10) << 20;
+  const char *gen1_limit = getenv("AIHC_GEN1_MAX_MB");
+  if (gen1_limit != NULL) {
+    machine->gen1_maximum_bytes = (uint64_t)strtoull(gen1_limit, NULL, 10)
+                                  << 20;
   }
   for (uint64_t index = 0; index < machine->capability_count; ++index) {
     AihcCapability *window = machine->capabilities[index];
@@ -8905,6 +8956,8 @@ void aihc_gc_init(AihcCapability *capability) {
   capability->machine->mark_slice_floor = AIHC_MARK_SLICE_FLOOR;
   capability->machine->mark_slice_cap = AIHC_MARK_SLICE_CAP;
   aihc_concurrent_mark = getenv("AIHC_CONCURRENT_MARK") != NULL;
+  aihc_marker_thread =
+      aihc_concurrent_mark && getenv("AIHC_MARKER_THREAD") != NULL;
   aihc_exact_snapshot = getenv("AIHC_EXACT_SNAPSHOT") != NULL;
   aihc_verify_snapshot = getenv("AIHC_VERIFY_SNAPSHOT") != NULL;
   aihc_apply_barrier_budget(capability);

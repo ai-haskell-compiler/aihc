@@ -3659,7 +3659,7 @@ void aihc_stop_begin(AihcCapability *capability, AihcStopCause cause,
   while (machine->stop_requested) {
     aihc_park(machine);
   }
-  __atomic_store_n(&machine->stop_requested, 1, __ATOMIC_RELEASE);
+  __atomic_store_n(&machine->stop_requested, 1, __ATOMIC_SEQ_CST);
   aihc_stop_requested_ns = aihc_host_monotonic_ns();
   /* Every running capability except the leader parks. */
   while (machine->parked_count + 1 != machine->running_count) {

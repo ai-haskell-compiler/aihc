@@ -424,6 +424,11 @@ static void *aihc_ticker_main(void *argument) {
   return NULL;
 }
 
+static void *aihc_marker_thread_main(void *argument) {
+  aihc_gc_marker_main(argument);
+  return NULL;
+}
+
 void aihc_host_ticker_start(AihcMachine *machine) {
   pthread_attr_t attributes;
   aihc_posix_check(pthread_attr_init(&attributes), "ticker setup failed");
@@ -434,6 +439,9 @@ void aihc_host_ticker_start(AihcMachine *machine) {
   aihc_posix_check(
       pthread_create(&thread, &attributes, aihc_ticker_main, machine),
       "cannot start the ticker");
+  aihc_posix_check(
+      pthread_create(&thread, &attributes, aihc_marker_thread_main, machine),
+      "cannot start the marker");
   aihc_posix_check(pthread_attr_destroy(&attributes), "ticker setup failed");
 }
 
