@@ -24,11 +24,9 @@ expected: |
       cps-eval @(BoxedRep Lifted) (value :: BoxedRep Lifted) ($cps_continuation :: BoxedRep Lifted)
 
   both (left :: BoxedRep Lifted) (right :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted) -> BoxedRep Lifted =
-    $cps_return$gc :: BoxedRep Lifted, left$gc :: BoxedRep Lifted, right$gc :: BoxedRep Lifted <-
-      ensure-heap (0 :: WordRep) ($cps_return :: BoxedRep Lifted) (left :: BoxedRep Lifted) (right :: BoxedRep Lifted)
     $cps_continuation :: BoxedRep Lifted <-
-      store-unchecked (Pboth_cont/1 ($cps_return$gc :: BoxedRep Lifted) (right$gc :: BoxedRep Lifted))
-    call @(TupleRep []) forceA (left$gc :: BoxedRep Lifted) (right$gc :: BoxedRep Lifted) ($cps_continuation :: BoxedRep Lifted)
+      store-unchecked (Pboth_cont/1 ($cps_return :: BoxedRep Lifted) (right :: BoxedRep Lifted))
+    call @(TupleRep []) forceA (left :: BoxedRep Lifted) (right :: BoxedRep Lifted) ($cps_continuation :: BoxedRep Lifted)
 
   forceA_cont ($cps_return :: BoxedRep Lifted) (capture :: BoxedRep Lifted) (ready :: BoxedRep Lifted) -> BoxedRep Lifted =
     $cps_return$gc :: BoxedRep Lifted, capture$gc :: BoxedRep Lifted, ready$gc :: BoxedRep Lifted <-

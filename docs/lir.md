@@ -943,11 +943,14 @@ The lowering keeps the control model of CPS-GRIN:
   frame of the next chunk and sets the stack limit to the end of that
   chunk. The push stores `%hp` in the capability first, because the runtime
   charges the new chunk to the nursery and can lower the heap limit. The
-  new limit can be below `%hp`, and the next reservation then collects. The GC pass puts a reservation
-  of zero words before each push, so that reservation can be the next one.
-  A push whose frame only goes to an evaluation gets no reservation:
-  `aihc_lir_eval` and `aihc_lir_eval_single_entry` collect at their entry
-  when `%hp` is above the heap limit.
+  new limit can be below `%hp`, and the next reservation then collects.
+- A function that pushes frames without a heap reservation checks the stack
+  chunk alone, one time for all its frames. The cold path of that check
+  runs the function again, as the cold path of a reservation does. It
+  collects when `%hp` is above the heap limit. A push whose frame only goes
+  to an evaluation keeps its own check, because `aihc_lir_eval` and
+  `aihc_lir_eval_single_entry` collect at their entry when `%hp` is above
+  the heap limit.
 - The slow branch of a WHNF test that pushes a frame and evaluates the value
   enters a thunk directly. When the value is a thunk with no tag bits and
   the frame and the update frame fit in the stack chunk, the branch pushes

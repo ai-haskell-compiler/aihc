@@ -58,15 +58,11 @@ tests =
           "reservations"
           [("$entry", [2]), ("$entry_cont", [3])]
           reservations,
-      testCase "a frame push without a store reserves zero words" $ do
+      testCase "a frame push without a store has no reservation" $ do
         reservations <- allReservations frameOnlyProgram
-        -- The push of the continuation frame can grow the stack, and the
-        -- runtime charges a new stack chunk to the nursery. Thus the push
-        -- keeps a reservation of zero words, which can collect.
-        assertEqual
-          "reservations"
-          [("$entry", [0])]
-          reservations,
+        -- The continuation frame goes on the thread stack. The backend
+        -- checks the stack, thus the push takes nothing from the heap.
+        assertEqual "reservations" [] reservations,
       testCase "a primitive that allocates ends a reservation" $ do
         reservations <- entryReservations (betweenStoresProgram "newMutVar#" 1 "(0 :: IntRep)")
         -- The first reservation has two slots for the node and three for

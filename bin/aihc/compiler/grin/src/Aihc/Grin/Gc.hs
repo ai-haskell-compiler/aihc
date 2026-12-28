@@ -224,10 +224,9 @@ dynamicReservation name arguments = case (name, arguments) of
 
 -- | Give each managed store a reservation. A continuation frame is not a
 -- managed object: the backend pushes it on the stack of the thread, which
--- never collects. But the runtime charges a new stack chunk to the nursery,
--- because the next minor collection scans it. Thus a frame store gets a
--- reservation of zero words: a recursion that does not allocate then
--- collects after about one nursery of stack growth.
+-- never collects. Thus a frame store gets no reservation. The runtime
+-- charges a new stack chunk to the nursery, because the next minor
+-- collection scans it. The next reservation or evaluation then collects.
 insertHeapReservations :: Set FunctionName -> GrinProgram -> GrinProgram
 insertHeapReservations continuations program =
   program {grinFunctions = map (insertFunctionReservations continuations) (grinFunctions program)}
@@ -239,28 +238,9 @@ insertFunctionReservations continuations function =
 insertExprReservations :: Set FunctionName -> GrinExpr -> GrinExpr
 insertExprReservations continuations expression =
   case expression of
-    -- The evaluation helpers are safepoints: each collects at its entry when
-    -- the heap pointer is above the heap limit. Thus a frame that the code
-    -- pushes only to evaluate a value needs no reservation of its own. The
-    -- frame push stays the only code before the transfer, and the cold
-    -- collection with every live root goes out of the function.
-    GrinBind resultVars@[frame] (GrinStore node) body@(GrinCpsEval _ _ _ (GrinVarValue continuation))
-      | isFrame node,
-        continuation == frame ->
-          GrinBind resultVars (GrinStoreUnchecked node) body
-    -- A thunk pushes its update frame before the rest of its code. The
-    -- evaluation that entered the thunk was a safepoint, so the frame needs
-    -- no reservation.
-    GrinBind resultVars (GrinStore node) body
-      | GrinClosure name _ <- grinNodeTag node,
-        name == grinUpdateFrameFunction ->
-          GrinBind resultVars (GrinStoreUnchecked node) (insertExprReservations continuations body)
     GrinBind resultVars (GrinStore node) body
       | isFrame node ->
-          GrinBind
-            []
-            (GrinEnsureHeap (staticHeapWords 0) [])
-            (GrinBind resultVars (GrinStoreUnchecked node) (insertExprReservations continuations body))
+          GrinBind resultVars (GrinStoreUnchecked node) (insertExprReservations continuations body)
     GrinBind resultVars (GrinStore node) body ->
       GrinBind
         []
@@ -297,10 +277,7 @@ insertExprReservations continuations expression =
       GrinBind resultVars (insertExprReservations continuations valueExpression) (insertExprReservations continuations body)
     GrinStore node
       | isFrame node ->
-          GrinBind
-            []
-            (GrinEnsureHeap (staticHeapWords 0) [])
-            (GrinStoreUnchecked node)
+          GrinStoreUnchecked node
     GrinStore node ->
       GrinBind
         []

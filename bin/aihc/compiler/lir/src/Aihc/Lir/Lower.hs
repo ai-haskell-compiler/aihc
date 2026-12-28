@@ -3481,7 +3481,9 @@ compileExpr ctx env expression =
             GrinPrimitiveCall _ name _ -> isCheapPrimitive name
             GrinFetch tag _ -> not (isFrameNode (ctxEnv ctx) (GrinNode tag []))
             _ -> False
-      unless onlyReads endReplay
+      unless onlyReads $ do
+        reserveStack ctx expression
+        endReplay
       -- Only a replay reservation reads the words. The scan reads all the code
       -- after the reservation, so the other reservations do not do it.
       case value of
@@ -4562,8 +4564,8 @@ reserveHeap ctx env vars requiredWords words' roots rootOperands array = do
   context <- currentContext
   heapLimit <- loadHeapLimit context
   fits <- case requiredWords of
-    -- A reservation of zero words is the safepoint before a frame push. It
-    -- fails when a stack growth put the heap limit below the heap pointer.
+    -- A reservation of zero words is only a safepoint. It fails when a
+    -- stack growth put the heap limit below the heap pointer.
     GrinLitValue (GrinLitInt _ 0) ->
       emitValue "heap_fits" I1 (Compare LeU Ptr (contextHeap context) heapLimit)
     -- A fixed size is small, so the end of the reservation cannot wrap, and
@@ -4600,17 +4602,13 @@ reserveHeap ctx env vars requiredWords words' roots rootOperands array = do
     -- there would get other registers than the names before the
     -- reservation, because the cold path also reads those, and each entry
     -- of the function would then move every root to its new register.
-    Just (Replay code arguments repush) -> do
+    Just replayed -> do
       wanted <- gets stateStackWanted
       -- The frames that the code pushes after the reservation need room in
       -- the stack chunk. The two checks share one cold path.
-      -- When the runtime continues the stack in the next chunk, it copies the
-      -- own frame of the function there. The room thus contains that frame.
-      let ownWords = maybe 0 ((`div` 8) . snd) repush
-          ownBit = if ownWords > 0 then 1 else 0
-          (stackWords, packedWords) = case requiredWords of
+      let (stackWords, packedWords) = case requiredWords of
             GrinLitValue (GrinLitInt _ requested)
-              | wanted > 0 && ownWords + toInteger wanted <= stackCheckWordLimit -> (wanted, OperandLiteral (LitInt (requested + (2 * toInteger wanted + ownBit) * 2 ^ (48 :: Int))))
+              | Just packedStack <- packStackWords replayed wanted -> (wanted, OperandLiteral (LitInt (requested + packedStack)))
             _ -> (0, words')
       if stackWords == 0
         then terminate (Branch (typedOperand fits) (Target reserved []) (Target collect []))
@@ -4618,26 +4616,8 @@ reserveHeap ctx env vars requiredWords words' roots rootOperands array = do
           stackCheck <- freshLabel "stack_check"
           terminate (Branch (typedOperand fits) (Target stackCheck []) (Target collect []))
           beginBlock stackCheck []
-          end <- emitValue "sp_end" Ptr (PtrAdd (contextStack context) (OperandLiteral (LitInt (8 * toInteger stackWords))))
-          stackLimit <- loadStackLimit context
-          stackFits <- emitValue "stack_fits" I1 (Compare LeU Ptr (typedOperand end) stackLimit)
-          terminate (Branch (typedOperand stackFits) (Target reserved []) (Target collect []))
-      beginColdBlock collect []
-      endReplay
-      -- The function runs again from its entry and counts its entry again.
-      when (lowerTicky (envOptions (ctxEnv ctx)) && lowerUnitKind (envOptions (ctxEnv ctx)) == LibraryUnit) $
-        adjustTickyEntry (ctxFunctionName ctx) (-1)
-      target <- targetM
-      helper <- requireHelper (HelperCollectReplay (helperShape target [ty | (_, ty, _) <- arguments]))
-      info <- replayInfo [(ty, root) | (_, ty, root) <- arguments]
-      replayContext <- case repush of
-        Nothing -> pure context
-        Just (frame, bytes) -> do
-          stack <- emitValue "sp" Ptr (PtrAdd frame (OperandLiteral (LitInt bytes)))
-          pure context {contextStack = typedOperand stack}
-      srt <- useSrt ctx
-      values <- mapM (\(operand, ty, _) -> helperWord target (Typed operand ty)) arguments
-      terminate (TailCall helper (contextOperands replayContext <> values <> [OperandLiteral (LitSymbol code), srt, packedWords, info]))
+          branchStackFits context stackWords reserved collect
+      collectAndReplay ctx context replayed collect packedWords
       beginBlock reserved []
       modify' (\state -> state {stateStackRoom = 8 * toInteger stackWords})
       pure (Map.fromList [(var, Typed root Ptr) | (var, root) <- zip vars rootOperands] `Map.union` env)
@@ -4676,6 +4656,86 @@ reserveHeap ctx env vars requiredWords words' roots rootOperands array = do
           rename safepoint = safepoint {safepointRoots = map (\root -> Map.findWithDefault root root renamed) (safepointRoots safepoint)}
       modify' (\state -> state {stateSafepoint = rename <$> stateSafepoint state})
       pure (Map.fromList [(var, Typed (OperandVar parameter) Ptr) | (var, parameter) <- parameters] `Map.union` env)
+
+-- | The words of the frames that the code after a check pushes, in the form
+-- that the collection gets. When the runtime continues the stack in the next
+-- chunk, it copies the own frame of the function there. The room thus
+-- contains that frame. There is no check when the code pushes no frame or too
+-- many words.
+packStackWords :: Replay -> Int -> Maybe Integer
+packStackWords (Replay _ _ repush) wanted
+  | wanted > 0 && ownWords + toInteger wanted <= stackCheckWordLimit = Just ((2 * toInteger wanted + ownBit) * 2 ^ (48 :: Int))
+  | otherwise = Nothing
+  where
+    ownWords = maybe 0 ((`div` 8) . snd) repush
+    ownBit = if ownWords > 0 then 1 else 0
+
+-- | Go to the first label if the stack chunk has room for the given words.
+-- Otherwise go to the second label.
+branchStackFits :: Context -> Int -> Label -> Label -> LowerM ()
+branchStackFits context stackWords fits full = do
+  end <- emitValue "sp_end" Ptr (PtrAdd (contextStack context) (OperandLiteral (LitInt (8 * toInteger stackWords))))
+  stackLimit <- loadStackLimit context
+  stackFits <- emitValue "stack_fits" I1 (Compare LeU Ptr (typedOperand end) stackLimit)
+  terminate (Branch (typedOperand stackFits) (Target fits []) (Target full []))
+
+-- | The cold block of a check: collect, and run the function again from its
+-- entry.
+collectAndReplay :: FunctionCtx -> Context -> Replay -> Label -> Operand -> LowerM ()
+collectAndReplay ctx context (Replay code arguments repush) collect packedWords = do
+  beginColdBlock collect []
+  endReplay
+  -- The function runs again from its entry and counts its entry again.
+  when (lowerTicky (envOptions (ctxEnv ctx)) && lowerUnitKind (envOptions (ctxEnv ctx)) == LibraryUnit) $
+    adjustTickyEntry (ctxFunctionName ctx) (-1)
+  target <- targetM
+  helper <- requireHelper (HelperCollectReplay (helperShape target [ty | (_, ty, _) <- arguments]))
+  info <- replayInfo [(ty, root) | (_, ty, root) <- arguments]
+  replayContext <- case repush of
+    Nothing -> pure context
+    Just (frame, bytes) -> do
+      stack <- emitValue "sp" Ptr (PtrAdd frame (OperandLiteral (LitInt bytes)))
+      pure context {contextStack = typedOperand stack}
+  srt <- useSrt ctx
+  values <- mapM (\(operand, ty, _) -> helperWord target (Typed operand ty)) arguments
+  terminate (TailCall helper (contextOperands replayContext <> values <> [OperandLiteral (LitSymbol code), srt, packedWords, info]))
+
+-- | Check the stack chunk one time for all frames that an expression pushes,
+-- while the function can still run again from its entry. Without this check,
+-- each push has a check and a cold path of its own. The check also gives a
+-- recursion that does not allocate a place to collect: a stack growth charges
+-- the nursery, and the cold path collects when the charges used it.
+--
+-- A branch checks the stack for its own frames, so a branch without frames
+-- has no check.
+reserveStack :: FunctionCtx -> GrinExpr -> LowerM ()
+reserveStack ctx expression = do
+  replay <- gets stateReplay
+  case replay of
+    Just replayed
+      | pushesFrame expression,
+        Just packedStack <- packStackWords replayed wanted -> do
+          context <- currentContext
+          full <- freshLabel "stack_full"
+          reserved <- freshLabel "stack_reserved"
+          branchStackFits context wanted reserved full
+          collectAndReplay ctx context replayed full (OperandLiteral (LitInt packedStack))
+          beginBlock reserved []
+          modify' (\state -> state {stateStackRoom = 8 * toInteger wanted})
+    _ -> pure ()
+  where
+    wanted = pushedFrameWords (ctxEnv ctx) expression
+    -- Whether each path through the expression pushes a frame. A frame only
+    -- for an evaluation, and the update frame of a thunk, are often the one
+    -- push of a function. The plain growth of the stack is then the faster
+    -- cold path, and the evaluation is a safepoint.
+    pushesFrame current =
+      case current of
+        GrinBind [frame] (GrinStoreUnchecked _) (GrinCpsEval _ _ _ (GrinVarValue continuation)) | frame == continuation -> False
+        GrinBind _ (GrinStoreUnchecked (GrinNode (GrinClosure name _) _)) body | name == grinUpdateFrameFunction -> pushesFrame body
+        GrinBind _ (GrinStoreUnchecked node) _ | isFrameNode (ctxEnv ctx) node -> True
+        GrinBind _ _ body -> pushesFrame body
+        _ -> False
 
 -- | Bind the result variables of a direct expression, converting each value
 -- to the representation of its variable.
