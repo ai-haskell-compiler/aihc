@@ -1,0 +1,3 @@
+status: pass
+reason: HsBase.h includes the C and POSIX headers of GHC and declares the open flag functions. The cbits of rawfilepath include only HsBase.h.
+no-code: false

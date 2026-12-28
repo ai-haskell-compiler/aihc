@@ -1,0 +1,51 @@
+extensions: [TypeFamilies, DataKinds, KindSignatures, FlexibleContexts]
+annotated:
+- |
+  module Test where
+  import GHC.Types (Type)
+  data P = P
+       │   └─ type: P
+       └─ type: Type
+  data L a = L a
+       │     └─ type: ∀ a. a → L a
+       └─ type: Type → Type
+  data Int = Int
+       │     └─ type: Int
+       └─ type: Type
+  type family Anno a
+              └─ type: Type → Type
+  type instance Anno (L (body P)) = Int
+  type family Body b :: Type -> Type
+              └─ type: Type → Type → Type
+  class HasLoc a where
+  └─ class methods: loc ∷ ∀ a. (HasLoc a) ⇒ a → Int
+    loc :: a -> Int
+  instance HasLoc Int where
+  └─ $fHasLocInt ∷ () ⇒ HasLoc Int
+    loc x = x
+    │   └─ type: Int
+    └─ loc ∷ Int → Int
+  f :: (b ~ Body b P) => L b -> Anno (L b) -> Int
+  f _ a = loc a
+  │ │ │   └─ type: Anno (L b) → Int; type-args: Anno (L b); evidence: cast($fHasLocInt, sym (HasLoc Anno L given b ~ Body b P))
+  │ │ └─ type: Anno (L b)
+  │ └─ type: L b
+  └─ type: ∀ b. (b ~ (Body b P)) ⇒ L b → Anno (L b) → Int
+modules:
+- |
+  module Test where
+  import GHC.Types (Type)
+  data P = P
+  data L a = L a
+  data Int = Int
+  type family Anno a
+  type instance Anno (L (body P)) = Int
+  type family Body b :: Type -> Type
+  class HasLoc a where
+    loc :: a -> Int
+  instance HasLoc Int where
+    loc x = x
+  f :: (b ~ Body b P) => L b -> Anno (L b) -> Int
+  f _ a = loc a
+status: pass
+reason: The family Body takes one argument, so Body b P is an application of Body b and not a family application. The given b ~ Body b P thus rewrites b, as in GHC, and the instance of Anno for body P matches. ghc-lib-parser needs this for the class DisambECP.

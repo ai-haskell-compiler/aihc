@@ -1,0 +1,77 @@
+extensions:
+  - GADTs
+  - PolyKinds
+modules:
+  - |
+    {-# LANGUAGE GADTs, PolyKinds #-}
+    module Test where
+    import GHC.Types (Type)
+    data Same (a :: k1) (b :: k2) where
+      Same :: Same a a
+    data T (c :: k) = T
+    data Box a = Box
+    class C (t :: k -> Type) where
+      m :: t a -> ()
+    instance C (T :: k -> Type) where
+      m _ = ()
+    g :: forall k (f :: k -> Type) (x :: k). Same f Box -> T x -> ()
+    g r x = case r of
+      Same -> m x
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Tuple
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    constructors [2.c()] 2.tUnit :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    2.c() :: tUnit;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tSame (k1 : sType) (k2 : sType) (a : k1) (b : k2) :: sType {
+    pub 1.cSame :: ∀(k1 : sType) (a : k1) (k2 : sType) (b : k2). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (k2 ~ k1) (FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (b ~ a) (tSame k1 k2 a b))
+  }
+
+  pub type 1.tT (k : sType) (c : k) :: sType {
+    pub 1.cT :: ∀(k : sType) (c : k). tT k c
+  }
+
+  pub type 1.tBox (k0 : sType) (a : k0) :: sType {
+    pub 1.cBox :: ∀(k0 : sType) (a : k0). tBox k0 a
+  }
+
+  pub type 1.t$Dict$C (k : sType) (t : k → sType) :: sType {}
+
+  axiom 1.$ax$Dict$C (k : sType) (t : k → sType) : t$Dict$C k t ~R ∀(a : k). t a → tUnit
+
+  pub val 1.vm :: ∀(k : sType) (t : k → sType) (a : k). t$Dict$C k t → t a → tUnit
+    = Λ(k : sType) (t : k → sType) (a : k). λ($dC : t$Dict$C k t).
+      ($dC ▷ axiom-co $ax$Dict$C @k @t) @a
+
+  pub val 1.v$fCT :: ∀(k : sType). t$Dict$C k (tT k)
+    = Λ(k : sType).
+      (v$fCT$cm @k) ▷ sym (axiom-co $ax$Dict$C @k @(tT k))
+
+  val 1.v$fCT$cm :: ∀(k : sType) (a : k). tT k a → tUnit
+    = Λ(k : sType) (a : k). λ(unused x : tT k a).
+      c()
+
+  pub val 1.vg :: ∀(k0 : sType) (k : sType) (f : k → sType) (x : k). tSame (k → sType) (k0 → sType) f (tBox k0) → tT k x → tUnit
+    = Λ(k0 : sType) (k : sType) (f : k → sType) (x : k). λ(x{1} : tSame (k → sType) (k0 → sType) f (tBox k0))
+    (y : tT k x).
+      let! cSame (unused $co : (k0 → sType) ~ (k → sType)) ($co{1} : tBox k0 ~ f) = x{1};
+      vm @k @(tT k) @x ((v$fCT @k0) ▷ sym (tycon-co t$Dict$C (sym (nth-co 1 (kind-co ($co{1})))) (app-co (refl tT) (sym (nth-co 1 (kind-co ($co{1}))))))) y
+status: pass
+reason: The equality of f and Box proves k ~ Type through the kinds of the two sides. The kind of the constructor Box has a quantifier for its parameter, and the projection of a part of this kind must work. Before the fix, dataframe-core did not build.
