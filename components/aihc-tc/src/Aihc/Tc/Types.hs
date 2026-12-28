@@ -2076,12 +2076,12 @@ sameTypeShapes left right =
 sameKindArguments :: TcType -> TcType -> Bool
 sameKindArguments left right =
   case (left, right) of
-    -- A bare constructor is the same type whatever kinds it has, as its
-    -- shape says. A constructor that keeps its kind arguments is not: the
-    -- kind arguments are the only difference between @'EmptyCtx \@Type@
-    -- and @'EmptyCtx \@BaseType@, which have different kinds.
-    (TcTyConApp constructor leftKinds leftArguments, TcTyConApp _ rightKinds rightArguments) ->
-      ((null leftArguments && not (tyConKeepsKindArguments constructor)) || all (uncurry sameType) (pairedKindArguments leftKinds rightKinds))
+    -- A bare constructor can have kind arguments when its applications do
+    -- not keep them ('tyConKeepsKindArguments'), as the wired @'[]@. The
+    -- kind arguments are then the only difference between @'[] \@Type@ and
+    -- @'[] \@Bool@, which have different kinds.
+    (TcTyConApp _ leftKinds leftArguments, TcTyConApp _ rightKinds rightArguments) ->
+      all (uncurry sameType) (pairedKindArguments leftKinds rightKinds)
         && and (zipWith sameKindArguments leftArguments rightArguments)
     (TcFunTy leftArgument leftResult, TcFunTy rightArgument rightResult) ->
       sameKindArguments leftArgument rightArgument && sameKindArguments leftResult rightResult
