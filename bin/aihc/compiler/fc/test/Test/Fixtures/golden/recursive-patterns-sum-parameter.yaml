@@ -1,0 +1,84 @@
+---
+extensions:
+- MagicHash
+modules:
+- |
+  module Test (Tree (..), insert) where
+
+  import GHC.Prim (Int#, (<#))
+
+  data Tree = Nil | One Int# | Node Tree Int# Tree
+
+  insert :: Int# -> Tree -> Tree
+  insert k t0 = go t0
+    where
+      go t = case t of
+        Nil -> One k
+        One a -> go (Node Nil a Nil)
+        Node l a r -> case k <# a of
+          1# -> Node (go l) a r
+          _ -> Node l a (go r)
+passes:
+- simplify
+- recursive-patterns
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    <# = 2.v<# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tTree :: sType {
+    pub 1.cNil :: tTree;
+    pub 1.cOne :: FUN @cIntRep @sLiftedRep tInt# tTree;
+    pub 1.cNode :: tTree → FUN @cIntRep @sLiftedRep tInt# (tTree → tTree)
+  }
+
+  pub val 1.vinsert :: FUN @cIntRep @sLiftedRep tInt# (tTree → tTree)
+    = λ(x : tInt#) (y : tTree).
+      rec {
+        go : tTree → tTree =
+          λ(x{1} : tTree).
+            case x{1} of {
+              cNil →
+                cOne x;
+              cOne (a : tInt#) →
+                $sgo cNil a cNil;
+              cNode (l : tTree) (a : tInt#) (r : tTree) →
+                case prim <# x a of {
+                  1#cIntRep →
+                    cNode (go l) a r;
+                  _ →
+                    cNode l a (go r)
+                }
+            };
+        $sgo : tTree → FUN @cIntRep @sLiftedRep tInt# (tTree → tTree) =
+          λ(x{1} : tTree) (x{2} : tInt#) (x{3} : tTree).
+            case prim <# x x{2} of {
+              1#cIntRep →
+                cNode (go x{1}) x{2} x{3};
+              _ →
+                cNode x{1} x{2} (go x{3})
+            }
+      } in
+      go y
+status: pass
+lint: pass
+reason: A recursive call gives one constructor of a sum type, and the call from outside gives an unknown value. That recursive call must call the copy with the fields, and it must not build the constructor.
