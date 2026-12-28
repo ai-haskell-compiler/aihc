@@ -25,7 +25,6 @@ import Data.List (sort)
 import Data.Map.Strict qualified as Map
 import Data.List qualified as List
 import Data.Maybe (fromMaybe, listToMaybe)
-import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import GrinGolden qualified
@@ -173,10 +172,9 @@ loadUnusedParameterFixtures = loadTransformFixtures "grin-unused-parameters" rem
 loadNodeResultFixtures :: IO [TestTree]
 loadNodeResultFixtures = loadTransformFixtures "grin-node-results" returnNodes
 
--- | Return constructors in registers. No function is the entry of only
--- thunks.
+-- | Return constructors in registers.
 returnNodes :: GrinProgram -> GrinProgram
-returnNodes program = returnNodesInRegisters (analyzePointsTo program) Set.empty program
+returnNodes program = returnNodesInRegisters (analyzePointsTo program) program
 
 loadTransformFixtures :: FilePath -> (GrinProgram -> GrinProgram) -> IO [TestTree]
 loadTransformFixtures name transform = do

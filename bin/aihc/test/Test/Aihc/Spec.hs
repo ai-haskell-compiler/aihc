@@ -267,6 +267,7 @@ tests =
                              testCase "applies an unknown partial constructor to more than one argument" (test_ltoPartialConstructorApplication ltoStore),
                              testCase "starts a thunk again after a collection or a switch of the thread" (test_ltoReplayedThunk ltoStore),
                              testCase "makes a partial application for an abstract result" (test_ltoAbstractResultApply ltoStore),
+                             testCase "switches the thread in a loop that reads an evaluated thunk" (test_ltoEvaluatedLoop ltoStore),
                              testCase "removes the assertions that the level and the options ignore" (test_ltoIgnoreAsserts ltoStore)
                            ],
                        -- The llvm target links a --lto build through LLVM's own
@@ -2279,6 +2280,25 @@ test_ltoReplayedThunk getStore =
     assertEqual "exit status" ExitSuccess status
     assertEqual "stdout" "(20,True,-8630422051038917504)\n" stdout
     assertEqual "stderr" "" stderr
+
+-- | An evaluation is a safepoint, also when the thunk has a value. A loop that
+-- waits for a different thread can have no other safepoint. Without it, the
+-- program did not stop.
+test_ltoEvaluatedLoop :: IO SeedStore -> Assertion
+test_ltoEvaluatedLoop getStore =
+  withBuildModuleSandbox getStore "aihc-lto-evaluated-loop" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/evaluated-loop"
+    let program = sandboxRoot sandbox </> "program"
+        ltoOptions =
+          options
+            { buildInput = fixtureRoot </> "Main.hs",
+              buildSourceDirectories = [fixtureRoot],
+              buildOptimization = O2,
+              buildOutput = Just program
+            }
+    void (build ltoOptions)
+    result <- timeout (30 * 1000000) (readProcessWithExitCode program [] "")
+    assertEqual "result" (Just (ExitSuccess, "done\n", "")) result
 
 -- | An application function has one alternative for each closure that can get
 -- there. A partial application with an abstract result has no alternative, so

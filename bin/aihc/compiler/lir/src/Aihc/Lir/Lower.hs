@@ -3396,15 +3396,28 @@ continueTagged value continuation otherLabel = do
 -- function only with a pointer without a tag, so this code does not test it.
 compileEvaluated :: Operand -> Operand -> LowerM ()
 compileEvaluated value continuation = do
+  headerWord <- loadSlotDependent HeapRegion "header_word" I64 value 0
+  form <- headerFormOf headerWord
+  evaluatedChecks headerWord form value continuation
+
+-- | The bits of the state and the kind of a header word, and the bit of a tag
+-- word.
+headerFormOf :: Typed -> LowerM Typed
+headerFormOf headerWord = emitValue "header_form" I64 (Binary And I64 (typedOperand headerWord) (OperandLiteral (LitInt (headerForm 3 3))))
+
+headerForm :: Integer -> Int -> Integer
+headerForm state kind = headerTagBit + state + 2 ^ headerKindShift * toInteger kind
+
+-- | 'compileEvaluated' for an object with the given header word and its
+-- 'headerFormOf'.
+evaluatedChecks :: Typed -> Typed -> Operand -> Operand -> LowerM ()
+evaluatedChecks headerWord form value continuation = do
   followLabel <- freshLabel "eval_follow"
   plainLabel <- freshLabel "eval_plain"
   retagLabel <- freshLabel "eval_retag"
   otherLabel <- freshLabel "eval_other"
   addressLabel <- freshLabel "eval_address"
   tableLabel <- freshLabel "eval_table"
-  headerWord <- loadSlotDependent HeapRegion "header_word" I64 value 0
-  -- The bits of the state and the kind, and the bit of a tag word.
-  form <- emitValue "header_form" I64 (Binary And I64 (typedOperand headerWord) (OperandLiteral (LitInt (headerForm 3 3))))
   evaluated <- emitValue "evaluated" I1 (Compare Eq I64 (typedOperand form) (OperandLiteral (LitInt (headerForm 1 runtimeObjectThunk))))
   terminate (Branch (typedOperand evaluated) (Target followLabel []) (Target plainLabel []))
   beginBlock followLabel []
@@ -3430,8 +3443,6 @@ compileEvaluated value continuation = do
   terminate (Branch (typedOperand follows) (Target followLabel []) (Target otherLabel []))
   beginColdBlock otherLabel []
   evalWith HelperEvalSlow value continuation
-  where
-    headerForm state kind = headerTagBit + state + 2 ^ headerKindShift * toInteger (kind :: Int)
 
 -- | The function that enters the closures of the program that need one more
 -- argument group of the given shape. See 'Enumeration'.
@@ -3505,17 +3516,8 @@ compileExpr ctx env expression =
           enter <- functionTarget (ctxEnv ctx) entry
           context <- currentContext
           objectLabel <- freshLabel "eval_object"
-          enterLabel <- freshLabel "eval_enter"
-          otherLabel <- freshLabel "eval_other"
           continueTagged valueOperand continuationOperand objectLabel
           beginBlock objectLabel []
-          -- The evaluation is a safepoint.
-          heapLimit <- loadHeapLimit context
-          heapFits <- emitValue "heap_fits" I1 (Compare LeU Ptr (contextHeap context) heapLimit)
-          terminate (Branch (typedOperand heapFits) (Target enterLabel []) (Target otherLabel []))
-          beginColdBlock otherLabel []
-          evalWith HelperEvalSlow valueOperand continuationOperand
-          beginBlock enterLabel []
           terminate (TailCall enter (contextOperands context <> inParameterOrder (ctxEnv ctx) entry [valueOperand, continuationOperand]))
     GrinCall _ name arguments -> do
       target <- functionTarget (ctxEnv ctx) name
@@ -3986,11 +3988,15 @@ forcedFramesFit update context fieldCount = do
   -- The entry of a thunk is a safepoint, as in GHC. A tick or an
   -- interrupt stores zero to the heap limit, and the helper then reaches
   -- the entry check of the evaluation helper, where the thread can
-  -- switch or take an asynchronous exception and continue later.
-  heapLimit <- loadHeapLimit context
-  heapFits <- emitValue "heap_fits" I1 (Compare LeU Ptr (contextHeap context) heapLimit)
-  fits <- emitValue "fits" I1 (Binary And I1 (typedOperand stackFits) (typedOperand heapFits))
-  pure (end, fits)
+  -- switch or take an asynchronous exception and continue later. A function
+  -- that enters thunks has this test. See 'enterThunkChecks'.
+  case update of
+    EvalEnter _ -> pure (end, stackFits)
+    _ -> do
+      heapLimit <- loadHeapLimit context
+      heapFits <- emitValue "heap_fits" I1 (Compare LeU Ptr (contextHeap context) heapLimit)
+      fits <- emitValue "fits" I1 (Binary And I1 (typedOperand stackFits) (typedOperand heapFits))
+      pure (end, fits)
 
 -- | Push the frame of a continuation with the given info table and fields,
 -- push the update frame, and enter a thunk that no thread claimed. The frames
@@ -7177,8 +7183,17 @@ compileCase ctx env scrutinee binder alternatives = do
           [] -> (snd (last explicit), init explicit)
       tagged = [(tag, label) | (alternative, label) <- tested, GrinTagAlt tag <- [grinAltCon alternative]]
   address <- alternativesObject alternatives typed
+  -- Only a function that enters thunks has a case with thunk tags. Its default
+  -- alternative ends the evaluation of each other object.
+  let entersThunks = or [True | (GrinThunk _, _) <- tagged]
+      ends = [(value, continuation) | alternative <- alternatives, GrinAlt GrinDefaultAlt [] (GrinCpsEval EvalUpdate _ value continuation) <- [alternative]]
   if not (null tagged)
-    then objectTagChecks (ctxEnv ctx) (typedOperand address) tagged fallback
+    then case ends of
+      (value, continuation) : _ | entersThunks, isJust (envEnumeration (ctxEnv ctx)) -> do
+        object <- pointerValue ctx env value
+        parent <- pointerValue ctx env continuation
+        enterThunkChecks (ctxEnv ctx) (Just (ctxFunctionName ctx) == (enumerationThunks <$> envEnumeration (ctxEnv ctx))) object parent tagged fallback
+      _ -> objectTagChecks (ctxEnv ctx) (typedOperand address) tagged fallback
     else if isPointer
     then do
       constructors <- forM tested $ \(alternative, label) ->
@@ -7306,20 +7321,51 @@ bindCaseAlternative alternative typed env' =
 objectTagChecks :: LowerEnv -> Operand -> [(GrinNodeTag, Label)] -> Label -> LowerM ()
 objectTagChecks env object tests fallback = do
   word <- loadSlot HeapRegion "header_word" I64 object 0
-  if length symbols <= tableCompareLimit || isNothing (envEnumeration env)
-    then compareTables word symbols
+  if length (objectTagSymbols env tests) <= tableCompareLimit || isNothing (envEnumeration env)
+    then headerTagChecks env word tests fallback
     else do
       bits <- emitValue "claim_bits" I64 (Binary And I64 (typedOperand word) (OperandLiteral (LitInt (3 + headerTagBit))))
       unclaimed <- emitValue "unclaimed" I1 (Compare Eq I64 (typedOperand bits) (OperandLiteral (LitInt headerTagBit)))
       numbered <- freshLabel "numbered"
       terminate (Branch (typedOperand unclaimed) (Target numbered []) (Target fallback []))
       beginBlock numbered []
-      number <- emitValue "tag_number" I64 (Binary ShrU I64 (typedOperand word) (OperandLiteral (LitInt (toInteger headerNumberShift))))
-      terminate (Switch I64 (typedOperand number) [SwitchCase value (Target label []) | (value, label) <- numbers] (Just (Target fallback [])))
+      headerTagChecks env word tests fallback
+
+-- | The tests of a function that enters thunks. The object has no pointer
+-- tag. The function is a safepoint for each object, because a site of an
+-- evaluation does not test the heap limit. A loop that reads an evaluated
+-- thunk again and again can have no other safepoint. A thunk that no thread
+-- claimed goes to its entry. Each other object ends the evaluation. The function that enters all thunks has a copy
+-- of that code, because many evaluations get an object that has a value.
+enterThunkChecks :: LowerEnv -> Bool -> Operand -> Operand -> [(GrinNodeTag, Label)] -> Label -> LowerM ()
+enterThunkChecks env entersAll object continuation tests fallback = do
+  runLabel <- freshLabel "enter_run"
+  pauseLabel <- freshLabel "enter_pause"
+  thunkLabel <- freshLabel "enter_thunk"
+  otherLabel <- freshLabel "enter_other"
+  context <- currentContext
+  heapLimit <- loadHeapLimit context
+  heapFits <- emitValue "heap_fits" I1 (Compare LeU Ptr (contextHeap context) heapLimit)
+  terminate (Branch (typedOperand heapFits) (Target runLabel []) (Target pauseLabel []))
+  beginColdBlock pauseLabel []
+  evalWith HelperEvalSlow object continuation
+  beginBlock runLabel []
+  word <- loadSlotDependent HeapRegion "header_word" I64 object 0
+  form <- headerFormOf word
+  unclaimed <- emitValue "unclaimed" I1 (Compare Eq I64 (typedOperand form) (OperandLiteral (LitInt (headerForm 0 runtimeObjectThunk))))
+  terminate (Branch (typedOperand unclaimed) (Target thunkLabel []) (Target otherLabel []))
+  beginBlock otherLabel []
+  if entersAll
+    then branchWith (evaluatedChecks word form object continuation)
+    else terminate (Jump (Target fallback []))
+  beginBlock thunkLabel []
+  headerTagChecks env word tests fallback
+
+-- | The info tables of the tags that a case tests, with the labels.
+objectTagSymbols :: LowerEnv -> [(GrinNodeTag, Label)] -> [(Symbol, Label)]
+objectTagSymbols env tests = [(symbol, label) | (infos, label) <- distinct Set.empty tables, symbol <- infos]
   where
-    tables = distinct Set.empty [(infos, label) | (tag, label) <- tests, infos@(_ : _) <- [tagInfos tag]]
-    symbols = [(symbol, label) | (infos, label) <- tables, symbol <- infos]
-    numbers = [(header `div` 2 ^ headerNumberShift, label) | (symbol, label) <- symbols, Just header <- [Map.lookup symbol (envHeaderWords env)]]
+    tables = [(infos, label) | (tag, label) <- tests, infos@(_ : _) <- [tagInfos tag]]
     -- The merge of functions can give one tag to two alternatives.
     distinct _ [] = []
     distinct seen (entry@(infos, _) : rest)
@@ -7330,6 +7376,19 @@ objectTagChecks env object tests fallback = do
         GrinThunk name -> Map.findWithDefault [] (name, Nothing) (envTagInfos env)
         GrinClosure name layouts -> Map.findWithDefault [] (name, Just (length layouts)) (envTagInfos env)
         GrinConstructor {} -> []
+
+-- | Go to the label of a header word. See 'objectTagChecks'. When the tests
+-- are many, no thread claimed the object.
+headerTagChecks :: LowerEnv -> Typed -> [(GrinNodeTag, Label)] -> Label -> LowerM ()
+headerTagChecks env word tests fallback =
+  if length symbols <= tableCompareLimit || isNothing (envEnumeration env)
+    then compareTables word symbols
+    else do
+      number <- emitValue "tag_number" I64 (Binary ShrU I64 (typedOperand word) (OperandLiteral (LitInt (toInteger headerNumberShift))))
+      terminate (Switch I64 (typedOperand number) [SwitchCase value (Target label []) | (value, label) <- numbers] (Just (Target fallback [])))
+  where
+    symbols = objectTagSymbols env tests
+    numbers = [(header `div` 2 ^ headerNumberShift, label) | (symbol, label) <- symbols, Just header <- [Map.lookup symbol (envHeaderWords env)]]
     compareTables header checks =
       case checks of
         [] -> terminate (Jump (Target fallback []))

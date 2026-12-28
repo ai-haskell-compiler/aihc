@@ -118,7 +118,8 @@ These objects do not occur when the proof is correct.
 
 ### Enumerated eval and apply
 
-With `-O2`, `-Os`, or `--lto`, a program that uses pointer tags has no indirect call of a thunk or of a closure.
+With `-O2` or `-Os`, a program that uses pointer tags has no indirect call of a thunk or of a closure.
+`--lto` with `-O0` or `-O1` does not make this change.
 The compiler has the whole program, thus it knows each thunk and each closure.
 This is the model of the original GRIN papers.
 
@@ -161,7 +162,7 @@ It calls `aihc_lir_eval_slow` only for these cases:
 
 - A different thread evaluates the thunk.
 - An exception interrupted the evaluation of the thunk.
-- The thread must stop at a safepoint.
+- The thread must stop at a safepoint. The function tests this for each object, thus the site does not test it.
 - The frame does not fit in the stack chunk.
 
 It also makes one function for each layout of the last argument group of a closure.
@@ -216,8 +217,8 @@ The caller tests the number, and it reads the fields from the registers.
 If a path of the caller needs the object, the caller stores the object on that path only.
 
 A thunk must keep its value, thus the evaluation of a thunk returns a heap pointer.
-If a thunk body ends with a call, the body also uses the second version.
-The new object then replaces the thunk in place, and the thunk is not an indirection.
+If a thunk body ends with a call, the body uses the first version.
+The second version would need one more frame to store the object, and this makes programs slower.
 
 If all callers use the second version, the first version goes.
 If a large function needs both versions, the first version calls the second version and stores the object.

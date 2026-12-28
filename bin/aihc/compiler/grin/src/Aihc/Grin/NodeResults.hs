@@ -18,8 +18,8 @@
 -- the object stores it, and it does this as late as possible. Each other
 -- call uses the first version.
 --
--- The entry of a thunk whose tail is a call also uses this version, because
--- the stored node can then replace the thunk.
+-- A thunk whose tail is a call does not use this version. The stored node
+-- could then replace the thunk, but the entry would need one more frame.
 --
 -- The pass runs after 'Aihc.Grin.Enumerate'. Thus an application is a call
 -- of a function with an alternative for each closure, and it can also give
@@ -94,11 +94,10 @@ nodeResultLimit = 8
 copyLimit :: Int
 copyLimit = 30
 
--- | Make and use the versions that return in registers. The set has the
--- functions that only thunks use. The result has no function that the program
--- does not need.
-returnNodesInRegisters :: Maybe PointsTo -> Set FunctionName -> GrinProgram -> GrinProgram
-returnNodesInRegisters analysis thunks program = dceGrinProgram program {grinFunctions = functions <> versions}
+-- | Make and use the versions that return in registers. The result has no
+-- function that the program does not need.
+returnNodesInRegisters :: Maybe PointsTo -> GrinProgram -> GrinProgram
+returnNodesInRegisters analysis program = dceGrinProgram program {grinFunctions = functions <> versions}
   where
     ((functions, versions), _) =
       runState
@@ -171,7 +170,7 @@ returnNodesInRegisters analysis thunks program = dceGrinProgram program {grinFun
       Just (names, layout)
 
     plainFunction function = do
-      body <- rewrite (grinFunctionName function) (Set.member (grinFunctionName function) thunks) Nothing Map.empty (grinFunctionBody function)
+      body <- rewrite (grinFunctionName function) Nothing Map.empty (grinFunctionBody function)
       pure function {grinFunctionBody = body}
 
     -- A large function with a version calls this version, thus the program
@@ -205,13 +204,13 @@ returnNodesInRegisters analysis thunks program = dceGrinProgram program {grinFun
     versionFunction (name, names, version) = do
       let function = definitions Map.! name
           layout = fromMaybe (error "a node result has no layout") (layoutOf names)
-      body <- rewrite name False (Just (names, layout)) Map.empty (grinFunctionBody function)
+      body <- rewrite name (Just (names, layout)) Map.empty (grinFunctionBody function)
       pure function {grinFunctionName = version, grinFunctionResultRep = ResultRep (layoutRep layout), grinFunctionBody = body}
 
     -- Rewrite the calls of an expression. With a layout, the tails return
-    -- in registers. The flag marks the body of a thunk entry.
-    rewrite :: FunctionName -> Bool -> Maybe (Set Text, Layout) -> Known -> GrinExpr -> PassM GrinExpr
-    rewrite function thunk target known expression =
+    -- in registers.
+    rewrite :: FunctionName -> Maybe (Set Text, Layout) -> Known -> GrinExpr -> PassM GrinExpr
+    rewrite function target known expression =
       case expression of
         GrinBind [var] (GrinCall _ callee arguments) body
           | Just (names, layout) <- nodeResult callee,
@@ -219,33 +218,27 @@ returnNodesInRegisters analysis thunks program = dceGrinProgram program {grinFun
               version <- versionOf callee names
               (vars, tag, slots) <- resultVars layout
               consumed <- consume static var layout tag slots body
-              GrinBind vars (GrinCall (ResultRep (layoutRep layout)) version arguments) <$> rewrite function thunk target known consumed
+              GrinBind vars (GrinCall (ResultRep (layoutRep layout)) version arguments) <$> rewrite function target known consumed
         GrinBind [var] value@(GrinCase _ _ (_ : _)) body
           | consumes var body,
             Nodes True names <- foldMap (tailResult results (possibleNodes (analysis >>= \facts -> valueTags facts function var))) (functionTails globals known value),
             Just layout <- layoutOf names -> do
               (vars, tag, slots) <- resultVars layout
               consumed <- consume static var layout tag slots body
-              GrinBind vars <$> rewrite function False (Just (names, layout)) known value <*> rewrite function thunk target known consumed
+              GrinBind vars <$> rewrite function (Just (names, layout)) known value <*> rewrite function target known consumed
         GrinBind vars value body ->
-          GrinBind vars <$> rewrite function False Nothing known value <*> rewrite function thunk target (bindKnown globals vars value known) body
+          GrinBind vars <$> rewrite function Nothing known value <*> rewrite function target (bindKnown globals vars value known) body
         GrinStoreRec bindings body ->
-          GrinStoreRec bindings <$> rewrite function thunk target (groupKnown bindings known) body
+          GrinStoreRec bindings <$> rewrite function target (groupKnown bindings known) body
         GrinCase _ _ [] -> pure expression
         GrinCase scrutinee binder alternatives ->
           GrinCase scrutinee binder
             <$> mapM
-              (\alternative -> (\rhs -> alternative {grinAltRhs = rhs}) <$> rewrite function thunk target (alternativeKnown scrutinee binder alternative known) (grinAltRhs alternative))
+              (\alternative -> (\rhs -> alternative {grinAltRhs = rhs}) <$> rewrite function target (alternativeKnown scrutinee binder alternative known) (grinAltRhs alternative))
               alternatives
         _ -> case target of
           Just (names, layout) -> returnTail names layout known expression
-          Nothing
-            | thunk,
-              GrinCall _ callee arguments <- expression,
-              Just (names, layout) <- nodeResult callee -> do
-                version <- versionOf callee names
-                storeResult layout version arguments
-          _ -> pure expression
+          Nothing -> pure expression
 
     returnTail names layout known expression =
       case expression of

@@ -2875,29 +2875,29 @@ aihc_gc_nursery_owner(const AihcGcContext *context, const void *value) {
 #define AIHC_EVACUATED_FRAME (AIHC_GENERATION_STATIC + 1)
 
 /* The slot that names a moved object. The result keeps the tag of the slot.
-   A thunk that updates itself becomes a value in place, and the pointers to
-   it have no tag. The collection gives them the tag of the value, so that
-   compiled code uses them without a load. The thunk field of an update frame
-   and a pointer to a replay closure stay without a tag. */
+   In a program with an enumeration, a thunk that updates itself becomes a
+   value in place, and the pointers to it have no tag. The collection gives
+   them the tag of the value, so that compiled code uses them without a load.
+   Such a value has a tag word. No other program needs this, thus the
+   collector does not read the object there. The thunk field of an update
+   frame stays without a tag. */
 static inline AihcSlot aihc_moved_slot(const AihcGcContext *context,
                                        const AihcValue *object, unsigned tag) {
 #if defined(AIHC_POINTER_TAGS)
-  if (tag == 0 && !context->keep_thunk) {
+  if (tag == 0 && aihc_program_infos[0] != NULL && !context->keep_thunk) {
     AihcSlot header = object->header;
     if (aihc_header_is_tag_word(header)) {
-      AihcObjectKind kind = aihc_header_kind(header);
-      if (kind == AIHC_OBJECT_THUNK) {
-        return aihc_tag_pointer(object, 0);
+      switch (aihc_header_kind(header)) {
+      case AIHC_OBJECT_THUNK:
+        break;
+      case AIHC_OBJECT_NODE:
+        tag = (unsigned)(header >> AIHC_HEADER_NUMBER_SHIFT) &
+              (unsigned)AIHC_POINTER_TAG_MASK;
+        break;
+      default:
+        tag = aihc_info_tag(aihc_header_info_table(header));
+        break;
       }
-      if (kind == AIHC_OBJECT_NODE) {
-        return aihc_tag_pointer(object, (header >> AIHC_HEADER_NUMBER_SHIFT) &
-                                            AIHC_POINTER_TAG_MASK);
-      }
-    }
-    const AihcInfo *info = aihc_value_info_table(object);
-    if (info->object_kind != AIHC_OBJECT_THUNK &&
-        info->srt != &aihc_replay_srt) {
-      tag = aihc_info_tag(info);
     }
   }
 #else
@@ -3637,60 +3637,53 @@ static void aihc_scan_object(AihcGcContext *context, AihcValue *object,
 /* The scan of a copied object of a heap generation. The kinds that compiled
    code allocates have only pointer and word fields, so a young collection
    scans their pointer fields here, without the cases of aihc_scan_object
-   for frames, static objects, claimed thunks, and runtime records. */
+   for frames, static objects, claimed thunks, and runtime records. The tag
+   word gives the pointer fields in a program with an enumeration, and the
+   info table gives them in each other program. aihc_trace has a version for
+   each kind of program, because it is faster when it is small. */
 static inline __attribute__((always_inline)) void
 aihc_scan_heap_object(AihcGcContext *context, AihcValue *object,
-                      unsigned generation) {
+                      unsigned generation, int enumerated) {
   AihcSlot header = object->header;
-  unsigned shape = aihc_header_shape(header);
-  if (shape != 0 && (header & AIHC_HEADER_EVALUATING) == 0 &&
-      context->collected < 2) {
-    /* The tag word gives the pointer fields. The loop goes from one pointer
-       to the next. */
-    unsigned pointers = aihc_shape_pointers(shape);
-    if (pointers == 0) {
+  if ((header & AIHC_HEADER_EVALUATING) != 0 || context->collected == 2) {
+    aihc_scan_object(context, object, generation);
+    return;
+  }
+  AihcScanContext scan = {
+      .gc = context,
+      .target = generation,
+      .youngest = AIHC_GENERATION_STATIC,
+      .from_frame = 0,
+  };
+  if (enumerated) {
+    unsigned shape = aihc_header_shape(header);
+    if (shape == 0) {
+      aihc_scan_object(context, object, generation);
       return;
     }
-    AihcScanContext scan = {
-        .gc = context,
-        .target = generation,
-        .youngest = AIHC_GENERATION_STATIC,
-        .from_frame = 0,
-    };
-    for (; pointers != 0; pointers &= pointers - 1) {
+    /* The loop goes from one pointer to the next. */
+    for (unsigned pointers = aihc_shape_pointers(shape); pointers != 0;
+         pointers &= pointers - 1) {
       aihc_visit_slot(&object->fields[__builtin_ctz(pointers)], aihc_scan_slot,
                       &scan);
     }
-    if (scan.youngest < generation) {
-      aihc_gc_keep(context, object);
+  } else {
+    const AihcInfo *info = aihc_header_info_table(header);
+    const uint8_t *pointers = info->field_is_pointer;
+    if (info->object_kind > AIHC_OBJECT_THUNK || pointers == NULL) {
+      aihc_scan_object(context, object, generation);
+      return;
     }
-    return;
-  }
-  const AihcInfo *info = aihc_header_info_table(header);
-  AihcObjectKind kind = info->object_kind;
-  const uint8_t *pointers = info->field_is_pointer;
-  if ((header & AIHC_HEADER_EVALUATING) == 0 && context->collected < 2 &&
-      pointers != NULL &&
-      (kind == AIHC_OBJECT_NODE || kind == AIHC_OBJECT_CLOSURE ||
-       kind == AIHC_OBJECT_THUNK)) {
-    AihcScanContext scan = {
-        .gc = context,
-        .target = generation,
-        .youngest = AIHC_GENERATION_STATIC,
-        .from_frame = 0,
-    };
     uint64_t count = info->field_count;
     for (uint64_t index = 0; index < count; ++index) {
       if (pointers[index]) {
         aihc_visit_slot(&object->fields[index], aihc_scan_slot, &scan);
       }
     }
-    if (scan.youngest < generation) {
-      aihc_gc_keep(context, object);
-    }
-    return;
   }
-  aihc_scan_object(context, object, generation);
+  if (scan.youngest < generation) {
+    aihc_gc_keep(context, object);
+  }
 }
 
 /* Whether a generation has copied objects its cursor has not scanned. */
@@ -3712,21 +3705,23 @@ static int aihc_generation_scan_pending(AihcGeneration *generation) {
   return 1;
 }
 
-static void aihc_generation_scan_one(AihcGcContext *context,
-                                     AihcCapability *owner) {
+static inline __attribute__((always_inline)) void
+aihc_generation_scan_one(AihcGcContext *context, AihcCapability *owner,
+                         int enumerated) {
   unsigned generation = 1;
   AihcGeneration *target = &owner->gen1;
   AihcValue *object = (AihcValue *)target->scan;
   /* The scan can make an indirection of an evaluated thunk, so the words
      are read first. */
   uint64_t words = aihc_gc_words(object);
-  aihc_scan_heap_object(context, object, generation);
+  aihc_scan_heap_object(context, object, generation, enumerated);
   target->scan += sizeof(AihcSlot) * words;
 }
 
 /* Copying, marking, and table walking all feed one another, so run every
    worklist to quiescence. */
-static void aihc_trace(AihcGcContext *context) {
+static inline __attribute__((always_inline)) void
+aihc_trace_program(AihcGcContext *context, int enumerated) {
   AihcCapability *capability = context->capability;
   AihcGcWork *work = context->work;
   for (;;) {
@@ -3759,7 +3754,7 @@ static void aihc_trace(AihcGcContext *context) {
          empty before the other lists are tested again. */
       do {
         AihcValue *object = work->gen2.items[--work->gen2.count];
-        aihc_scan_heap_object(context, object, 2);
+        aihc_scan_heap_object(context, object, 2, enumerated);
       } while (work->gen2.count != 0);
       continue;
     }
@@ -3772,7 +3767,7 @@ static void aihc_trace(AihcGcContext *context) {
       }
       if (aihc_generation_scan_pending(&other->gen1)) {
         do {
-          aihc_generation_scan_one(context, other);
+          aihc_generation_scan_one(context, other, enumerated);
         } while (aihc_generation_scan_pending(&other->gen1));
         scanned = 1;
         break;
@@ -3782,6 +3777,26 @@ static void aihc_trace(AihcGcContext *context) {
       continue;
     }
     return;
+  }
+}
+
+/* The trace of a program whose objects have tag words. */
+static __attribute__((noinline)) void
+aihc_trace_enumerated(AihcGcContext *context) {
+  aihc_trace_program(context, 1);
+}
+
+/* The trace of a program whose objects have only info tables. */
+static __attribute__((noinline)) void
+aihc_trace_tables(AihcGcContext *context) {
+  aihc_trace_program(context, 0);
+}
+
+static void aihc_trace(AihcGcContext *context) {
+  if (aihc_program_infos[0] != NULL) {
+    aihc_trace_enumerated(context);
+  } else {
+    aihc_trace_tables(context);
   }
 }
 
