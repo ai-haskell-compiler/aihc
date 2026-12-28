@@ -108,7 +108,9 @@ makeTotal x y =
 AIHC can represent this suspended call as a GRIN thunk for the generated `total` function.
 Field 0 of the object is the owner word, and the captured values follow it.
 The run-time system will keep the state of an evaluation in the owner word.
-In a whole-program build at `-O2` or `-Os`, field 0 is also the first captured value.
+With the enumerated object model, field 0 is also the first captured value.
+`-O2` and `-Os` use this model by default, if the target has pointer tags.
+With `--object-model=indirect`, the owner word stays.
 This section shows the object with an owner word.
 Its table has the following logical values:
 
