@@ -1,0 +1,74 @@
+program: |
+  constructor I# [IntRep]
+  constructor Pair [BoxedRep Lifted, BoxedRep Lifted]
+
+  $force (x :: IntRep) -> BoxedRep Lifted =
+    store (CI# (x :: IntRep))
+
+  $entry (x :: IntRep) -> BoxedRep Lifted =
+    thunk :: BoxedRep Lifted <-
+      store (F$force (x :: IntRep))
+    store (CPair (thunk :: BoxedRep Lifted) (thunk :: BoxedRep Lifted))
+function: aihc_f_aihc_entry___sforce
+expected: |
+  func @aihc_f_aihc_entry___sforce(%hp_0: ptr, %sp_1: ptr, %base_2: ptr, %thunk_6: ptr, %$cps_return_5: ptr) {
+  entry:
+    %stored_7 = load i64 [%thunk_6 + 8] align 8 region heap
+    %roots_8 = stack.alloc 16 align 8
+    fence acquire
+    %header_word_9 = load.dependent i64 [%thunk_6] region heap
+    %header_form_10 = and i64 %header_word_9, 55
+    %unclaimed_11 = eq i64 %header_form_10, 36
+    br %unclaimed_11, thunk_loaded_13, thunk_stale_12
+
+  cold thunk_stale_12:
+    tailcall @aihc_lir_eval_slow(%hp_0, %sp_1, %base_2, %thunk_6, %$cps_return_5)
+
+  thunk_loaded_13:
+    %hp_limit_14 = load ptr [%base_2 + 24] align 1 word
+    %heap_end_15 = ptr.add %hp_0, 16
+    %heap_fits_16 = le.u ptr %heap_end_15, %hp_limit_14
+    br %heap_fits_16, gc_reserved_18, gc_collect_17
+
+  cold gc_collect_17:
+    tailcall @aihc_lir_collect_replay_pp(%hp_0, %sp_1, %base_2, %thunk_6, %$cps_return_5, @aihc_program_enter_thunk, null, 2, @aihc_lir_replay_info_pp)
+
+  gc_reserved_18:
+    %thunk_header_22 = load i64 [%thunk_6] align 8 region heap
+    %unclaimed_23 = eq i64 %thunk_header_22, 32932
+    br %unclaimed_23, update_young_20, update_other_19
+
+  update_young_20:
+    %thunk_word_24 = ptr.to_int %thunk_6
+    %nursery_start_25 = load ptr [%base_2 + 40] align 1 word
+    %nursery_start_word_26 = ptr.to_int %nursery_start_25
+    %nursery_offset_27 = xor i64 %thunk_word_24, %nursery_start_word_26
+    %nursery_bytes_28 = load i64 [%base_2 + 56] align 8
+    %young_29 = lt.u i64 %nursery_offset_27, %nursery_bytes_28
+    br %young_29, update_place_21, update_other_19
+
+  update_place_21:
+    store i64 295044, [%thunk_6] align 8 region heap
+    store i64 %stored_7, [%thunk_6 + 8] align 8 region heap
+    %header_word_30 = load i64 [%$cps_return_5] align 8 region stack
+    %info_word_31 = and i64 %header_word_30, -4
+    %header_32 = ptr.from_int %info_word_31
+    %entry_33 = load.invariant code [%header_32 + 16] align 1 word
+    %forward_36 = eq code %entry_33, null
+    br %forward_36, continue_slow_34, continue_enter_35
+
+  cold continue_slow_34:
+    tailcall @aihc_lir_continue_p(%hp_0, %sp_1, %base_2, %$cps_return_5, %thunk_6)
+
+  continue_enter_35:
+    tailcall.indirect %entry_33(%hp_0, %$cps_return_5, %base_2, %$cps_return_5, %thunk_6) : (ptr, ptr, ptr, ptr, ptr)
+
+  cold update_other_19:
+    %hp_37 = ptr.add %hp_0, 16
+    store i64 295044, [%hp_0] align 8 region heap
+    store i64 %stored_7, [%hp_0 + 8] align 8 region heap
+    tailcall @aihc_lir_cps_update(%hp_37, %sp_1, %base_2, %$cps_return_5, %thunk_6, %hp_0)
+  }
+status: pass
+reason: the free variable of the thunk is in field zero, where a claim of another thread puts the owner. Thus the entry of the thunk loads the header again after the free variable.
+enumerated: true

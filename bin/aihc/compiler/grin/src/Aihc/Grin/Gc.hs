@@ -12,6 +12,9 @@ module Aihc.Grin.Gc
     gcGrinProgram,
     lowerGc,
     nodeWords,
+    ThunkLayout (..),
+    gcThunkLayout,
+    thunkOwnerWords,
     dynamicReservation,
     substituteExpr,
   )
@@ -86,7 +89,7 @@ lowerGc cps =
         any (\(var, _) -> grinVarName var `elem` names) (grinPrimitives program)
       ]
     frames = cpsContinuationFunctions cps
-    normalizedProgram = normalizeHeapReservations (insertHeapReservations (cpsContinuationFunctions cps) dynamicProgram)
+    normalizedProgram = normalizeHeapReservations (insertHeapReservations (enumerationThunkLayout (cpsEnumeration cps)) (cpsContinuationFunctions cps) dynamicProgram)
     nextUnique = 1 + maximumProgramVarUnique normalizedProgram
 
 -- | Size helpers validate counts before allocation. They cannot collect.
@@ -227,25 +230,25 @@ dynamicReservation name arguments = case (name, arguments) of
 -- never collects. Thus a frame store gets no reservation. The runtime
 -- charges a new stack chunk to the nursery, because the next minor
 -- collection scans it. The next reservation or evaluation then collects.
-insertHeapReservations :: Set FunctionName -> GrinProgram -> GrinProgram
-insertHeapReservations continuations program =
-  program {grinFunctions = map (insertFunctionReservations continuations) (grinFunctions program)}
+insertHeapReservations :: ThunkLayout -> Set FunctionName -> GrinProgram -> GrinProgram
+insertHeapReservations layout continuations program =
+  program {grinFunctions = map (insertFunctionReservations layout continuations) (grinFunctions program)}
 
-insertFunctionReservations :: Set FunctionName -> GrinFunction -> GrinFunction
-insertFunctionReservations continuations function =
-  function {grinFunctionBody = insertExprReservations continuations (grinFunctionBody function)}
+insertFunctionReservations :: ThunkLayout -> Set FunctionName -> GrinFunction -> GrinFunction
+insertFunctionReservations layout continuations function =
+  function {grinFunctionBody = insertExprReservations layout continuations (grinFunctionBody function)}
 
-insertExprReservations :: Set FunctionName -> GrinExpr -> GrinExpr
-insertExprReservations continuations expression =
+insertExprReservations :: ThunkLayout -> Set FunctionName -> GrinExpr -> GrinExpr
+insertExprReservations layout continuations expression =
   case expression of
     GrinBind resultVars (GrinStore node) body
       | isFrame node ->
-          GrinBind resultVars (GrinStoreUnchecked node) (insertExprReservations continuations body)
+          GrinBind resultVars (GrinStoreUnchecked node) (insertExprReservations layout continuations body)
     GrinBind resultVars (GrinStore node) body ->
       GrinBind
         []
-        (GrinEnsureHeap (staticHeapWords (nodeWords node)) [])
-        (GrinBind resultVars (GrinStoreUnchecked node) (insertExprReservations continuations body))
+        (GrinEnsureHeap (staticHeapWords (nodeWords layout node)) [])
+        (GrinBind resultVars (GrinStoreUnchecked node) (insertExprReservations layout continuations body))
     -- A store safepoint ends a reservation, so the reservation of an
     -- escaping primitive that allocates comes after its safepoint.
     GrinBind resultVars call@(GrinPrimitiveCall _ name _) body
@@ -257,44 +260,44 @@ insertExprReservations continuations expression =
             ( GrinBind
                 []
                 (GrinEnsureHeap (staticHeapWords requiredWords) [])
-                (GrinBind resultVars call (insertExprReservations continuations body))
+                (GrinBind resultVars call (insertExprReservations layout continuations body))
             )
     GrinBind resultVars call@(GrinPrimitiveCall _ name _) body
       | Just requiredWords <- primitiveHeapWords name ->
           GrinBind
             []
             (GrinEnsureHeap (staticHeapWords requiredWords) [])
-            (GrinBind resultVars call (insertExprReservations continuations body))
+            (GrinBind resultVars call (insertExprReservations layout continuations body))
     call@(GrinCpsPrimitiveCall _ name _ _)
       | Just requiredWords <- primitiveHeapWords name ->
           GrinBind [] (GrinEnsureHeap (staticHeapWords requiredWords) []) call
     GrinBind resultVars store body
       | isEscapingStore store ->
-          GrinBind [] (GrinSafepoint Nothing []) (GrinBind resultVars store (insertExprReservations continuations body))
+          GrinBind [] (GrinSafepoint Nothing []) (GrinBind resultVars store (insertExprReservations layout continuations body))
     store
       | isEscapingStore store -> GrinBind [] (GrinSafepoint Nothing []) store
     GrinBind resultVars valueExpression body ->
-      GrinBind resultVars (insertExprReservations continuations valueExpression) (insertExprReservations continuations body)
+      GrinBind resultVars (insertExprReservations layout continuations valueExpression) (insertExprReservations layout continuations body)
     GrinStore node
       | isFrame node ->
           GrinStoreUnchecked node
     GrinStore node ->
       GrinBind
         []
-        (GrinEnsureHeap (staticHeapWords (nodeWords node)) [])
+        (GrinEnsureHeap (staticHeapWords (nodeWords layout node)) [])
         (GrinStoreUnchecked node)
     GrinCpsUpdate _ _ node ->
-      GrinBind [] (GrinEnsureHeap (staticHeapWords (nodeWords node)) []) expression
+      GrinBind [] (GrinEnsureHeap (staticHeapWords (nodeWords layout node)) []) expression
     GrinStoreRec bindings body ->
       GrinBind
         []
-        (GrinEnsureHeap (staticHeapWords (sum (map (nodeWords . snd) bindings))) [])
-        (GrinStoreRecUnchecked bindings (insertExprReservations continuations body))
+        (GrinEnsureHeap (staticHeapWords (sum (map (nodeWords layout . snd) bindings))) [])
+        (GrinStoreRecUnchecked bindings (insertExprReservations layout continuations body))
     GrinStoreRecUnchecked bindings body ->
-      GrinStoreRecUnchecked bindings (insertExprReservations continuations body)
-    GrinIfWhnf value ready slow -> GrinIfWhnf value (insertExprReservations continuations ready) (insertExprReservations continuations slow)
+      GrinStoreRecUnchecked bindings (insertExprReservations layout continuations body)
+    GrinIfWhnf value ready slow -> GrinIfWhnf value (insertExprReservations layout continuations ready) (insertExprReservations layout continuations slow)
     GrinCase scrutinee binder alternatives ->
-      GrinCase scrutinee binder (map (insertAlternativeReservations continuations) alternatives)
+      GrinCase scrutinee binder (map (insertAlternativeReservations layout continuations) alternatives)
     _ -> expression
   where
     isFrame node =
@@ -340,9 +343,9 @@ escapingStorePrimitives =
     "stmCommit#"
   ]
 
-insertAlternativeReservations :: Set FunctionName -> GrinAlt -> GrinAlt
-insertAlternativeReservations continuations alternative =
-  alternative {grinAltRhs = insertExprReservations continuations (grinAltRhs alternative)}
+insertAlternativeReservations :: ThunkLayout -> Set FunctionName -> GrinAlt -> GrinAlt
+insertAlternativeReservations layout continuations alternative =
+  alternative {grinAltRhs = insertExprReservations layout continuations (grinAltRhs alternative)}
 
 -- | The relocation of a function. It also tracks the top frame of the
 -- thread: the continuation of the function, or the last frame that the
@@ -466,14 +469,14 @@ freshRelocated var = do
   pure var {grinVarName = grinVarName var <> "$gc", grinVarUnique = unique}
 
 -- | One info-table pointer plus the statically known payload. A thunk
--- spends its first payload word on its owner word, which also lets it become
--- an indirection in place. The Lir lowering uses this for the heap-pointer
+-- always has a payload word, because its owner and its value go there. See
+-- 'ThunkLayout'. The Lir lowering uses this for the heap-pointer
 -- bump of an unchecked store, so the two always agree on an object's width.
-nodeWords :: GrinNode -> Int
-nodeWords node =
+nodeWords :: ThunkLayout -> GrinNode -> Int
+nodeWords layout node =
   1
     + case grinNodeTag node of
-      GrinThunk {} -> 1 + fieldCount
+      GrinThunk {} -> thunkOwnerWords layout fieldCount + fieldCount
       -- A constructor that still wants arguments spends one payload word on
       -- the count of the fields it holds, because every stage of one
       -- constructor shares a single info table.
@@ -481,6 +484,34 @@ nodeWords node =
       _ -> fieldCount
   where
     fieldCount = length (grinNodeFields node)
+
+-- | The place of the owner of a thunk. The runtime writes the owner and the
+-- value into field zero.
+data ThunkLayout
+  = -- | Field zero is only for the owner and the value. The free variables
+    -- come after it.
+    OwnerWord
+  | -- | Field zero is the first free variable. An entry must read the header
+    -- again after it loads the fields, because another capability can write
+    -- field zero.
+    OwnerInField
+  deriving (Eq, Show)
+
+-- | The thunks of a program with an enumeration have no owner word, because
+-- only the code of the program enters them.
+gcThunkLayout :: GcGrinProgram -> ThunkLayout
+gcThunkLayout = enumerationThunkLayout . gcEnumeration
+
+enumerationThunkLayout :: Maybe Enumeration -> ThunkLayout
+enumerationThunkLayout = maybe OwnerWord (const OwnerInField)
+
+-- | The words before the first free variable of a thunk with the given count
+-- of free variables. A thunk without free variables always has one word for
+-- its value.
+thunkOwnerWords :: ThunkLayout -> Int -> Int
+thunkOwnerWords layout fields
+  | layout == OwnerInField && fields > 0 = 0
+  | otherwise = 1
 
 staticHeapWords :: Int -> GrinValue
 staticHeapWords = GrinLitValue . GrinLitInt WordRep . toInteger

@@ -135,7 +135,7 @@ import Aihc.Hackage.Package
     versionFromList,
   )
 import Aihc.Hackage.PathsModule (generatePathsModule, pathsModuleName)
-import Aihc.Hackage.Preprocessor (Preprocessor (..), SourceFilter, ignoreAssertsOption, literateFilter, preprocessorForExtension)
+import Aihc.Hackage.Preprocessor (Preprocessor (..), SourceFilter, ignoreAssertsOption, literateFilter, preprocessorForExtension, unboxStrictFieldsOption)
 import Aihc.Hackage.Release (GhcRelease (..), emulatedGhc)
 import Aihc.Hackage.Unlit (LayoutChecks (..), layoutChecksOption)
 import Aihc.Hackage.Util (existingPaths, moduleFilesForBuildInfo, moduleNameFilePath, sourceDirs)
@@ -199,7 +199,11 @@ data FileInfo = FileInfo
     -- | The choice of the @ghc-options@ of the component about assertions:
     -- 'Just' 'True' for @-fignore-asserts@ and 'Just' 'False' for
     -- @-fno-ignore-asserts@. With 'Nothing', the optimization level decides.
-    fileInfoIgnoreAsserts :: Maybe Bool
+    fileInfoIgnoreAsserts :: Maybe Bool,
+    -- | The choice of the @ghc-options@ of the component about strict
+    -- fields: 'Just' 'True' for @-funbox-strict-fields@ and 'Just' 'False'
+    -- for @-fno-unbox-strict-fields@.
+    fileInfoUnboxStrictFields :: Maybe Bool
   }
   deriving (Show)
 
@@ -799,7 +803,8 @@ sourceFileInfos packageRoot build paths = [settings {fileInfoPath = path, fileIn
           fileInfoC2hsHeader = extractC2hsHeader build,
           fileInfoLiterateFilter = literateFilter (map T.unpack (ghcOptions build)),
           fileInfoLayoutChecks = layoutChecksOption (map T.unpack (ghcOptions build)),
-          fileInfoIgnoreAsserts = ignoreAssertsOption (map T.unpack (ghcOptions build))
+          fileInfoIgnoreAsserts = ignoreAssertsOption (map T.unpack (ghcOptions build)),
+          fileInfoUnboxStrictFields = unboxStrictFieldsOption (map T.unpack (ghcOptions build))
         }
 
 -- | The name of a file of a package in the compiler output: its path
@@ -929,7 +934,8 @@ generatedPathsFileInfo packageRoot path =
       fileInfoC2hsHeader = Nothing,
       fileInfoLiterateFilter = Nothing,
       fileInfoLayoutChecks = CheckLayout,
-      fileInfoIgnoreAsserts = Nothing
+      fileInfoIgnoreAsserts = Nothing,
+      fileInfoUnboxStrictFields = Nothing
     }
 
 -- | Write the @Paths_@ module of a component when the component lists it.

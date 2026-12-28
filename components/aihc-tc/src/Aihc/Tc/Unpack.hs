@@ -16,10 +16,10 @@ where
 
 import Aihc.Resolve (GlobalName)
 import Aihc.Tc.Env
-  ( DataConInfoKey,
-    DataConFieldInfo (..),
+  ( DataConFieldInfo (..),
     DataConFieldUnpack (..),
     DataConInfo (..),
+    DataConInfoKey,
     DataConSourceForm (..),
     DataFamilyInstanceInfo (..),
     DataTypeInfo (..),
@@ -32,7 +32,7 @@ import Aihc.Tc.Env
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Kind (expandTcTypeSynonyms)
 import Aihc.Tc.Match (matchConstructorResult)
-import Aihc.Tc.Monad (TcDeclarations (..), TcM, emitWarning, getKindLookup, getKinds, getsDeclarations, lookupDataType, modifyDeclarations)
+import Aihc.Tc.Monad (TcDeclarations (..), TcM, emitWarning, getKindLookup, getKinds, getsDeclarations, isUnboxStrictFieldsEnabled, lookupDataType, modifyDeclarations)
 import Aihc.Tc.Types
   ( TcAxiomKey,
     TcType (..),
@@ -155,11 +155,14 @@ unpackCandidate field = dcfiStrict field && dcfiUnpack field /= NoUnpackField
 --
 -- A field with an UNPACK pragma is unpacked when it can be, and a warning
 -- tells why when it cannot. A strict field without a pragma is unpacked
+-- when it can be, if the module that declares the constructor has the GHC
+-- option @-funbox-strict-fields@. Without the option, it is unpacked only
 -- when its unpacked layout is one word, as with the GHC option
 -- @-funbox-small-strict-fields@. Thus a field such as @!Int@ stores its
 -- @Int#@, and the program does not allocate an @I#@ box for each new
 -- value of the field. Each heap slot is one word on every target, so one
--- leaf is one word. A field with a layout of no leaf stays one pointer.
+-- leaf is one word. Without the option and without a pragma, a field with
+-- a layout of no leaf stays one pointer.
 decideField :: Map DataConInfoKey KnownCon -> KnownCon -> DataConFieldInfo -> MemoM FieldRep
 decideField known item field =
   case dcfiUnpack field of
@@ -170,13 +173,15 @@ decideField known item field =
     NoFieldUnpack
       | dcfiStrict field && not (knownNewtype item) -> do
           rep <- unpacked unpackCandidate
+          let (_, moduleName, _) = dataConInfoKey (knownInfo item)
+          unboxAll <- lift (isUnboxStrictFieldsEnabled moduleName)
           pure $ case rep of
-            Right small | length (repLeaves small) == 1 -> small
+            Right layout | unboxAll || length (repLeaves layout) == 1 -> layout
             _ -> storedField field
     _ -> pure (storedField field)
   where
     -- The walk for a pragma follows only the other pragmas, as it did
-    -- before the small fields. The walk for a small field also follows
+    -- before the small fields. The walk without a pragma also follows
     -- the fields that can unpack without a pragma, because each such
     -- field decides its layout with the same rule.
     unpacked follow = do

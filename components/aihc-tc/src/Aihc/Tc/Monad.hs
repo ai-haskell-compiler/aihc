@@ -82,6 +82,7 @@ module Aihc.Tc.Monad
     getPrimPackage,
     getWiring,
     isCoverageEnabled,
+    isUnboxStrictFieldsEnabled,
     getKinds,
     arrowType,
     TcWiring (..),
@@ -591,7 +592,12 @@ data TcConfig = TcConfig
     -- library functions read, if the datatype permits it. The code of such
     -- an instance is small, and the program is slower. Thus, a build
     -- without optimization uses tables.
-    tcConfigDerivingTables :: !Bool
+    tcConfigDerivingTables :: !Bool,
+    -- | The names of the modules that have the GHC option
+    -- @-funbox-strict-fields@. The names are of modules of the package
+    -- that the check is for. The option does not change a constructor
+    -- that a boot file declares: see 'tcsBootConstructors'.
+    tcConfigUnboxStrictFields :: !(Set Text)
   }
   deriving (Show)
 
@@ -599,7 +605,7 @@ data TcConfig = TcConfig
 -- no default: every table names a library it does not itself define.
 mkTcConfig :: PackageId -> DerivingReferences -> TcWiring -> TcConfig
 mkTcConfig primPackage references wiring =
-  TcConfig primPackage references wiring (mkTcKinds wiring) False False
+  TcConfig primPackage references wiring (mkTcKinds wiring) False False Set.empty
 
 getDerivingReferences :: TcM DerivingReferences
 getDerivingReferences = asks (tcConfigDerivingReferences . tcEnvConfig)
@@ -612,6 +618,10 @@ getPrimPackage = asks (tcConfigPrimPackage . tcEnvConfig)
 -- | Whether the configuration writes derived instances as tables.
 isDerivingTablesEnabled :: TcM Bool
 isDerivingTablesEnabled = asks (tcConfigDerivingTables . tcEnvConfig)
+
+-- | Whether a module has the option @-funbox-strict-fields@.
+isUnboxStrictFieldsEnabled :: Text -> TcM Bool
+isUnboxStrictFieldsEnabled name = asks (Set.member name . tcConfigUnboxStrictFields . tcEnvConfig)
 
 -- | Whether the configuration has the check for incomplete patterns.
 isCoverageEnabled :: TcM Bool

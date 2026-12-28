@@ -40,6 +40,7 @@ import Aihc.Fc.FullLaziness (floatRootLetsProgram, fullLazinessProgram)
 import Aihc.Fc.Imports (pruneImports)
 import Aihc.Fc.Inline (InlineConfig (..), InlinePolicy (..), InlineReport (..), inlineProgramWith)
 import Aihc.Fc.Interface (Grafted (..), InterfaceIndex, graftMore, indexOffers, stripImportedValues)
+import Aihc.Fc.LiberateCase (LiberateReport (..), liberateProgram)
 import Aihc.Fc.ListFusion (listFusionProgram)
 import Aihc.Fc.Name (Home, Name, Origin)
 import Aihc.Fc.Offers (Offers, emptyOffers)
@@ -123,6 +124,10 @@ data Pass
     -- arguments decide its recursion, until no call is left.
     -- @Aihc.Fc.Unroll@.
     PassUnroll
+  | -- | Copy a local loop that takes a free variable apart around its
+    -- recursive call, so that only its first step evaluates the variable.
+    -- @Aihc.Fc.LiberateCase@.
+    PassLiberateCase
   | -- | Remove a read of a 'MutVar#' that an earlier read makes redundant,
     -- and a @touch#@ that a later @touch#@ of the same object makes
     -- redundant. @Aihc.Fc.StateToken@.
@@ -169,6 +174,7 @@ passPhase pass =
     PassFloatRootLets -> Nothing
     PassLiftConstants -> Nothing
     PassUnroll -> Nothing
+    PassLiberateCase -> Nothing
     PassStateTokens -> Nothing
     PassCse -> Nothing
     PassEtaExpand -> Nothing
@@ -205,6 +211,7 @@ passName pass =
     PassFloatRootLets -> "float root lets"
     PassLiftConstants -> "lift constants"
     PassUnroll -> "unroll"
+    PassLiberateCase -> "liberate case"
     PassStateTokens -> "state tokens"
     PassCse -> "cse"
     PassDemand StrictLetsOnly -> "demand"
@@ -430,6 +437,9 @@ runProgramPass env pass before after program =
                 reportRemarks = []
               }
           )
+    PassLiberateCase ->
+      let (liberated, report) = liberateProgram primPackage program
+       in (liberated, PassReport (passName pass) before after (count (reportLiberatedLoops report) "loops") (passPhase pass) [])
     PassStateTokens ->
       let (rewritten, report) = stateTokenProgram primPackage program
        in ( rewritten,

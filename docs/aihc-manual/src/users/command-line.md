@@ -378,6 +378,30 @@ Give these options in the `ghc-options` field of a component, or in an `OPTIONS_
 The pragma of a module replaces the option of its component.
 If one place has the two options, the last option has the effect.
 
+### Strict fields
+
+A constructor can store the contents of a strict field in place of a pointer to its value.
+Then the field is unpacked.
+AIHC can unpack a field if its type has only one constructor and is not recursive.
+AIHC cannot unpack a type if its constructor has a context or an existential type.
+
+The pragma of the field and the options of the module select the strict fields that AIHC unpacks:
+
+| Pragma | Default | With `-funbox-strict-fields` |
+| --- | --- | --- |
+| `UNPACK` | Unpack the field. | Unpack the field. |
+| No pragma | Unpack the field if the result is one word. | Unpack the field. |
+| `NOUNPACK` | Do not unpack the field. | Do not unpack the field. |
+
+The option `-fno-unbox-strict-fields` selects the default again.
+The options have the same effect at each optimization level.
+They apply to the constructors that the module declares.
+A module that imports a constructor uses the layout of the module that declares it.
+A `.hs-boot` file uses the options of its module.
+
+Give these options in the same places as the options for assertions.
+The same rules select the option that has the effect.
+
 ## Linker
 
 AIHC links an executable through `clang`.

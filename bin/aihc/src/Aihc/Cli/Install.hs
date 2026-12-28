@@ -1080,7 +1080,8 @@ sessionFileInfo compiler path =
       HackageCabal.fileInfoC2hsHeader = Nothing,
       HackageCabal.fileInfoLiterateFilter = Nothing,
       HackageCabal.fileInfoLayoutChecks = CheckLayout,
-      HackageCabal.fileInfoIgnoreAsserts = Nothing
+      HackageCabal.fileInfoIgnoreAsserts = Nothing,
+      HackageCabal.fileInfoUnboxStrictFields = Nothing
     }
 
 -- | The scope of the module in the file, which is in the directory of the
@@ -2608,6 +2609,7 @@ moduleSpliceRequest shared build file source modu =
           packageFileCppOptions = HackageCabal.fileInfoCppOptions other,
           packageFileIncludeDirs = HackageCabal.fileInfoIncludeDirs other,
           packageFileIgnoreAsserts = HackageCabal.fileInfoIgnoreAsserts other,
+          packageFileUnboxStrictFields = HackageCabal.fileInfoUnboxStrictFields other,
           -- An executable or a test suite can have the name of its
           -- package, as the executable @ychr@ of the package @ychr@. Its
           -- dependency on the library of the package is then a real

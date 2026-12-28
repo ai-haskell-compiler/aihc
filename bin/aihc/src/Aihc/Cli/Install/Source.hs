@@ -18,6 +18,7 @@ module Aihc.Cli.Install.Source
     parseSource,
     takeUnitBootUnits,
     unitSourceHashes,
+    unitUnboxStrictFields,
     sourceModuleUnits,
     sourceModuleUnitsWithReexports,
     renderResolveErrors,
@@ -67,7 +68,7 @@ import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), encodeResolveArtifactPart
 import Aihc.Cli.Warning (Warning (..), WarningAction (..))
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact, encodeTypeArtifactParts)
 import Aihc.Hackage.Cabal qualified as HackageCabal
-import Aihc.Hackage.Preprocessor (moduleIgnoreAsserts, moduleWarningOptions)
+import Aihc.Hackage.Preprocessor (moduleIgnoreAsserts, moduleUnboxStrictFields, moduleWarningOptions)
 import Aihc.PackagePlan (DependencyVersions)
 import Aihc.PackagePlan.Diagnostic (Diagnostic, DiagnosticSourceMap, isCppWarning, renderHumanDiagnostic)
 import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, moduleDepsDigest, interfaceParserConfig, parseInterfaceBytes, ParsedDeclarations (..), parseInterfaceDeclarations)
@@ -318,6 +319,7 @@ parseSource warn headerDir root versions fileInfo = do
         | takeExtension (HackageCabal.fileInfoPath fileInfo) == ".lhs" = sourceText
         | otherwise = TE.decodeUtf8With lenientDecode bytes
   ignoreAsserts <- evaluate (force (moduleIgnoreAsserts (HackageCabal.fileInfoIgnoreAsserts fileInfo) pragmaText))
+  unboxStrictFields <- evaluate (moduleUnboxStrictFields (HackageCabal.fileInfoUnboxStrictFields fileInfo) pragmaText)
   warningOptions <- evaluate (force (moduleWarningOptions pragmaText))
   let fileName = HackageCabal.fileInfoName fileInfo
       -- The errors and the warnings share the suspended parse with the tree.
@@ -360,10 +362,11 @@ parseSource warn headerDir root versions fileInfo = do
           sourceModuleDirectory = moduleNameDirectory name,
           sourceModuleImports = imports,
           sourceModuleSourceImports = sourceImports,
-          sourceModuleBoot = fst <$> boot,
+          sourceModuleBoot = (\(file, _) -> file {sourceBootUnboxStrictFields = unboxStrictFields}) <$> boot,
           sourceModuleImportedBoots = [],
           sourceModuleExtensions = extensions,
           sourceModuleIgnoreAsserts = ignoreAsserts,
+          sourceModuleUnboxStrictFields = unboxStrictFields,
           sourceModuleWarningOptions = warningOptions,
           sourceModuleDocs = moduleDocs (HackageCabal.fileInfoName fileInfo) extensions sourceText . spanLocation,
           sourceModuleSpliceRequest = Nothing
@@ -400,6 +403,8 @@ parseBoot warn headerDir root versions name fileInfo = do
           sourceBootImports = imports <> implicitPrelude,
           sourceBootSourceImports = sourceImports,
           sourceBootExtensions = extensions,
+          -- The load of the real module sets the choice.
+          sourceBootUnboxStrictFields = False,
           sourceBootLoad = do
             parsed <- parseInterfaceBytes headerDir root versions fileInfo bytes
             pure (parsedFileModule parsed, mkModuleSource (interfaceParserConfig (HackageCabal.fileInfoName fileInfo) extensions) (parsedFileSource parsed))
@@ -447,11 +452,23 @@ unitBoots sources =
     (concatMap sourceModuleImportedBoots sources <> mapMaybe sourceModuleBoot sources)
 
 -- | The stamp inputs of the source files of a unit: the modules, and the
--- boot files that the modules import.
+-- boot files that the modules import. The choice of a boot file about
+-- strict fields can come from a pragma of the real module, which is not in
+-- the hash of the boot file.
 unitSourceHashes :: [SourceModule] -> [(Text, Text)]
 unitSourceHashes sources =
   [("source:" <> T.pack (sourceModuleFileName source), sourceModuleHash source) | source <- sources]
     <> [("boot:" <> T.pack (sourceBootFileName boot), sourceBootHash boot) | boot <- unitBoots sources]
+    <> [("boot-options:" <> T.pack (sourceBootFileName boot), "unbox-strict-fields") | boot <- unitBoots sources, sourceBootUnboxStrictFields boot]
+
+-- | The modules of a unit, and the boot files that they import, that
+-- unpack each strict field that can be unpacked.
+unitUnboxStrictFields :: [SourceModule] -> Set.Set Text
+unitUnboxStrictFields sources =
+  Set.fromList
+    ( [sourceModuleName source | source <- sources, sourceModuleUnboxStrictFields source]
+        <> [sourceBootModuleName boot | boot <- unitBoots sources, sourceBootUnboxStrictFields boot]
+    )
 
 -- | The units of the modules of a package. The argument is the name of
 -- the package.

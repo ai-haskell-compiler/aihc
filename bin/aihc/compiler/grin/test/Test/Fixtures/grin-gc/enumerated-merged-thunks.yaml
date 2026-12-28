@@ -2,7 +2,7 @@ program: |
   constructor I# [IntRep]
   constructor Pair [BoxedRep Lifted, BoxedRep Lifted]
 
-  pub global left = (F$left)
+  pub global left = (F$left (0 :: IntRep))
   pub global right = (F$right)
   pub global entry = (F$entry)
 
@@ -23,11 +23,11 @@ expected: |
 
   constructor Pair [BoxedRep Lifted, BoxedRep Lifted]
 
-  pub global left = (F$left)
+  pub global left = (F$left (0 :: IntRep))
 
-  pub global right = (F$left)
+  pub global right = (F$left (0 :: IntRep))
 
-  pub global entry = (F$entry (0 :: IntRep))
+  pub global entry = (F$entry (0 :: IntRep) (0 :: IntRep))
 
   $left ($cps_thunk :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted) -> BoxedRep Lifted =
     $cps_return$gc :: BoxedRep Lifted, $cps_thunk$gc :: BoxedRep Lifted <-
