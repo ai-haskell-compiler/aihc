@@ -202,6 +202,16 @@ A stop that is not a gen2 step does this at its start, because its collection ca
 It also defers the mark work.
 A capability does the deferred mark work at the end of its local collection, while the other capabilities run.
 One capability marks at a time: it holds the marker flag, which guards the state of the marker outside a stop.
+With workers, a marker thread that is not a capability also marks gen2 while a cycle is active, so its mark work is not a pause of a Haskell thread.
+The marker thread marks in pieces of 1 MiB, and it takes the marker flag for each piece.
+The work of the marker thread decreases the mark work that the capabilities owe, so a capability marks only when the marker thread is behind.
+A stop does not wait for the marker thread to park, because the thread is not a capability.
+Thus the thread sets a flag under the marker lock before a piece, only when no stop is requested.
+The leader of a stop requests the stop, and then it waits until that flag is clear.
+The thread tests for a stop request after each 64 steps.
+The thread sleeps on a condition when it has no work, when a stop is requested, or when a capability holds the marker flag.
+The end of a stop wakes it, and a capability that releases the marker flag wakes it if it waits for the flag.
+The verifier build has no marker thread.
 This mark scans the objects of compiled code, the arrays, and the objects with no pointer field.
 It loads the header of an object one time, and it reads the states of a thunk as the deletion barrier does.
 It leaves each runtime record and each object that names a frame on a list, because their owners change them without a lock.
@@ -210,7 +220,9 @@ That slice does at most the slice cap of work, and the mark without a stop does 
 While a cycle is active, the deletion barrier takes no heap lock.
 It puts each old referent that a store deletes in the mark buffer of its capability, and each mark slice marks the entries of every buffer first.
 A cycle ends only when every buffer is empty.
-A capability marks its own buffer under the heap lock when the buffer has 4096 entries and no other capability marks at that time.
+A capability marks its own buffer under the heap lock when the buffer has 4096 entries and nothing else marks at that time.
+If the marker thread or a different capability marks at that time, the capability moves the entries to the handoff buffer, which the heap lock guards.
+Each mark outside a stop and each mark slice in a stop marks the entries of the handoff buffer first.
 A frame cannot wait in a buffer, because new frames can take its place.
 Thus the barrier scans a frame that it finds before it returns, under the heap lock, and the scan puts the referents of the frame in the buffer.
 The scan of an entered chunk takes only the mark lock of its stack, which guards the scanned part of each chunk and the list of the deferred frames.
