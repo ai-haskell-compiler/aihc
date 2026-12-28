@@ -123,7 +123,7 @@ module Aihc.Fc.WorkerWrapper
   )
 where
 
-import Aihc.Fc.Demand (Demand (..), DemandShape (..), Signature (..), Signatures, buildProduct, evaluateSignatures, functionSignature, hasStrictLiftedField, maxStrictWorkerArguments, productConstructor, recursiveSignatures, splitTypeApplication, sumConstructors, topLevelSignaturesWith, topValueNames)
+import Aihc.Fc.Demand (Demand (..), DemandShape (..), Signature (..), Signatures, buildProduct, evaluateSignatures, functionSignature, hasStrictLiftedField, maxStrictWorkerArguments, productConstructor, recursiveSignatures, splitTypeApplication, strictLiftedVariables, sumConstructors, topLevelSignaturesWith, topValueNames)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Simplify (castedSpine, coercionVariables, collectSpine, exprValueNames, freshenExprFrom, isDictionaryValueBody, isTrivial, maxLocalUnique, safePrimitiveCall, substExpr)
@@ -1523,14 +1523,8 @@ splitFunction takesApart types self declaredType workerName demands function =
         Nothing -> (\binder -> ([binder], ExVar (binderName binder), [])) . (`Binder` ty) <$> fresh "field"
         Just (Shape con arguments fields) -> do
           binders <- traverse (\(FieldShape fieldType _ _) -> (`Binder` fieldType) <$> fresh "field") fields
-          let strict = MonoidMap.get con (teConStrictFields env)
-              evaluated =
-                [ binderName binder
-                | (position, binder) <- zip [0 :: Int ..] binders,
-                  position `IntSet.member` strict,
-                  isLiftedType env (binderType binder)
-                ]
-          pure (binders, construct con arguments (map (ExVar . binderName) binders), evaluated)
+          let values = map (ExVar . binderName) binders
+          pure (binders, construct con arguments values, strictLiftedVariables env con (zip (map binderType binders) values))
     reboxBindings _ (Prepared (Keep _) _) = []
     reboxBindings _ (Prepared (Absent _) _) = []
     reboxBindings env (Prepared (Unbox binder con arguments _) fields) =
@@ -1693,12 +1687,13 @@ splitFunction takesApart types self declaredType workerName demands function =
         -- The wrapper builds each product of the tuple again from its
         -- fields, in a lazy component of the tuple that it returns.
         --
-        -- A nested product is in a lazy field too. The wrapper evaluates
-        -- its lifted strict fields first, outside the tuple, and builds it
-        -- with the plain constructor. Each such field is a value already:
-        -- the worker returns it from a product that each tail built, and a
-        -- strict field holds an evaluated value. A nested product thus
-        -- costs no thunk.
+        -- The wrapper evaluates the lifted strict fields of each product
+        -- first, outside the tuple, and builds the product with the plain
+        -- constructor. Each such field is a value already: the worker
+        -- returns it from a product that each tail built, and a strict
+        -- field holds an evaluated value. An evaluation in the component
+        -- would make the component a thunk. A product in a lazy field of
+        -- the component gets the same evaluations.
         Just (ResultNested tupleCon tupleArguments components returnedCon _ _) -> do
           pieces <-
             traverse
@@ -1707,7 +1702,8 @@ splitFunction takesApart types self declaredType workerName demands function =
                   Just (Shape con arguments fields) -> do
                     parts <- traverse (rebuildField wrapperEnv) fields
                     let (binders, values, evaluated) = unzip3 parts
-                    pure (concat binders, buildProduct wrapperEnv con arguments (zip [fieldType | FieldShape fieldType _ _ <- fields] values), concat evaluated)
+                        own = strictLiftedVariables wrapperEnv con (zip [fieldType | FieldShape fieldType _ _ <- fields] values)
+                    pure (concat binders, construct con arguments values, own <> concat evaluated)
               )
               components
           let (binders, values, evaluated) = unzip3 pieces

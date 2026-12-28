@@ -4,7 +4,7 @@ module Test.Grin.Spec (tests) where
 
 import Aihc.Fc qualified as Fc
 import Aihc.Fc.TypeOf qualified as FcType
-import Aihc.Grin (CpsGrinError, CpsGrinProgram, GrinConstructorDecl (..), GrinExternFunction (..), GrinFunction (..), GrinGlobal (..), GrinLintError (..), GrinProgram (..), GrinVis (..), PointsToRewrites (..), ThunkUpdate (..), analyzePointsTo, bundleFetchedArguments, analyzePointsToWith, enumerateEvalApply, finishGrinProgram, lintProgram, lowerProgram, normalizeGrinProgram, prettyProgram, removeUnusedParameters, restrictDispatch, returnNodesInRegisters, rewriteWithPointsTo, separateThunkEntries, toCpsGrinWith, widenLimit)
+import Aihc.Grin (CpsGrinError, CpsGrinProgram, GrinConstructorDecl (..), GrinExternFunction (..), GrinFunction (..), GrinGlobal (..), GrinLintError (..), GrinProgram (..), GrinVis (..), PointsToRewrites (..), ThunkUpdate (..), analyzePointsTo, bundleFetchedArguments, analyzePointsToWith, enumerateEvalApply, finishGrinProgram, lintProgram, lowerProgram, normalizeGrinProgram, prettyProgram, optimizeArrayLoops, removeUnusedParameters, restrictDispatch, returnNodesInRegisters, rewriteWithPointsTo, separateThunkEntries, toCpsGrinWith, widenLimit)
 import Aihc.Grin.Cps (toCpsGrin)
 import Aihc.Grin.Dce (sweptGrinProgram)
 import Aihc.Grin.Gc (gcGrinProgram, lowerGc)
@@ -54,6 +54,7 @@ tests = do
   simplifyFixtures <- loadSimplifyFixtures
   bundleFixtures <- loadBundleFixtures
   unusedParameterFixtures <- loadUnusedParameterFixtures
+  arrayLoopFixtures <- loadArrayLoopFixtures
   nodeResultFixtures <- loadNodeResultFixtures
   pointsToFixtures <- loadPointsToFixtures
   gcFixtures <- loadGcFixtures
@@ -72,6 +73,7 @@ tests = do
           testGroup "GRIN simplify fixtures" simplifyFixtures,
           testGroup "GRIN bundle fixtures" bundleFixtures,
           testGroup "GRIN unused parameter fixtures" unusedParameterFixtures,
+          testGroup "GRIN array loop fixtures" arrayLoopFixtures,
           testGroup "GRIN node result fixtures" nodeResultFixtures,
           testGroup "GRIN points-to fixtures" pointsToFixtures,
           testGroup "GRIN GC fixtures" gcFixtures,
@@ -167,6 +169,11 @@ loadBundleFixtures = loadTransformFixtures "grin-bundle" bundleFetchedArguments
 -- needs.
 loadUnusedParameterFixtures :: IO [TestTree]
 loadUnusedParameterFixtures = loadTransformFixtures "grin-unused-parameters" removeUnusedParameters
+
+-- | The same check for the pass that replaces a uniform array fill with a
+-- bulk byte store.
+loadArrayLoopFixtures :: IO [TestTree]
+loadArrayLoopFixtures = loadTransformFixtures "grin-array-loops" optimizeArrayLoops
 
 -- | The same check for the pass that returns constructors in registers.
 loadNodeResultFixtures :: IO [TestTree]

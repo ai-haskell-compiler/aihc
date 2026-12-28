@@ -712,6 +712,21 @@ primitive call that is safe to run early. A division can fail, so a tail
 `(# s, I# (quotInt# n d) #)` stops the split. A lifted field stays lazy in
 the larger tuple.
 
+A lifted strict field, such as the array bounds of an `STUArray`, already
+holds a value in the larger tuple. The wrapper evaluates such a field
+before it builds the smaller tuple, and then applies the constructor. An
+evaluation in the component would make the component a thunk:
+
+```text
+swap {-# INLINE #-} = λa b s. case $wswap a b s of
+  (# s', x, y #) -> let! _ = x; let! _ = y; (# s', Pair x y #)
+```
+
+On the `regex-log-extract` benchmark at `-O2`, this rule took the
+instructions from 7,319,288,315 to 6,703,122,950. The benchmark keeps the
+arrays of `newArray` in a mutable array, and it reads each array many
+times.
+
 The split also applies under the cast of an `IO` action, because the state
 token is a parameter that the worker takes. A recursive call in such an
 action is a call under a cast that is applied to the state token,
@@ -1773,6 +1788,7 @@ This rule does not interleave two effectful traversals.
 
 After points-to simplification, the array pass recognizes uniform integer-array fill loops.
 Each accepted loop writes one element and increments its index by one.
+The store can be in the two branches of the end test, or one time before the test.
 All other parameters remain unchanged on the back edge.
 The final continuation must not use the index or the comparison result.
 
