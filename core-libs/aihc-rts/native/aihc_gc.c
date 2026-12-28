@@ -2313,16 +2313,30 @@ static void aihc_remembered_recent_clear(AihcCapability *capability) {
          sizeof(capability->remembered_recent));
 }
 
+/* The place of an object in the filter of aihc_remember. An object has at
+   least two words of eight bytes. The low bits of an entry are
+   AIHC_RECENT_GEN1 for an object of gen1, AIHC_RECENT_LARGE for a large
+   object, and zero for each other object. */
+#define AIHC_RECENT_GEN1 ((uintptr_t)1)
+#define AIHC_RECENT_LARGE ((uintptr_t)2)
+#define AIHC_RECENT_MASK ((uintptr_t)3)
+
+static uintptr_t *aihc_remembered_place(AihcCapability *capability,
+                                        const AihcValue *object) {
+  return &capability->remembered_recent[((uintptr_t)object >> 4) %
+                                        AIHC_REMEMBERED_RECENT_COUNT];
+}
+
 void aihc_remember(AihcCapability *capability, AihcValue *object) {
-  /* A loop that stores into a small number of objects enters each one once.
-     An object has at least two words of eight bytes. */
-  AihcValue **recent =
-      &capability->remembered_recent[((uintptr_t)object >> 4) %
-                                     AIHC_REMEMBERED_RECENT_COUNT];
-  if (*recent == object) {
+  /* A loop that stores into a small number of objects enters each one once. */
+  uintptr_t *recent = aihc_remembered_place(capability, object);
+  if ((*recent & ~AIHC_RECENT_MASK) == (uintptr_t)object) {
     return;
   }
-  *recent = object;
+  AihcRegionKind kind = aihc_region_kind(object);
+  *recent = (uintptr_t)object | (kind == AIHC_REGION_GEN1    ? AIHC_RECENT_GEN1
+                                 : kind == AIHC_REGION_LARGE ? AIHC_RECENT_LARGE
+                                                             : 0);
   /* The next collection scans the object, or only its dirty cards when it
      has them: the cards count on their own. */
   aihc_barrier_charge(capability,
@@ -2514,8 +2528,10 @@ void aihc_count_escape(AihcCapability *capability, const AihcValue *object,
   }
 }
 
-AihcSlot aihc_write_barrier_store(AihcCapability *capability, AihcValue *object,
-                                  AihcSlot value) {
+/* The complete barrier of a store. aihc_write_barrier_store does the
+   frequent case without it. */
+static __attribute__((noinline)) AihcSlot aihc_write_barrier_store_full(
+    AihcCapability *capability, AihcValue *object, AihcSlot value) {
   AihcSlot stored = aihc_escape(capability, object, value);
   if (stored == AIHC_ESCAPE_COLLECT) {
     return stored;
@@ -2523,6 +2539,36 @@ AihcSlot aihc_write_barrier_store(AihcCapability *capability, AihcValue *object,
   aihc_count_escape(capability, object, value);
   aihc_write_barrier(capability, object);
   return stored;
+}
+
+/* A program can store many times into the same object, for example into the
+   counter of a buffer. The filter of aihc_remember then holds the object: it
+   is in the remembered set, and it is not in a nursery. With one capability,
+   no store is an escape, thus only the counts stay to do. While a gen2 cycle
+   is active, the barrier must also shade the old referents. A large array
+   needs its cards. */
+AihcSlot aihc_write_barrier_store(AihcCapability *capability, AihcValue *object,
+                                  AihcSlot value) {
+  const AihcMachine *machine = capability->machine;
+  uintptr_t target = (uintptr_t)aihc_untag_pointer(object);
+  uintptr_t recent =
+      *aihc_remembered_place(capability, aihc_untag_pointer(object));
+  if (target == 0 || machine->capability_count > 1 ||
+      machine->gen2_cycle_active ||
+      (recent != target && recent != (target | AIHC_RECENT_GEN1))) {
+    return aihc_write_barrier_store_full(capability, object, value);
+  }
+  capability->pause_top = NULL;
+  AihcGcProfile *profile = &aihc_gc_profiles[capability->index];
+  if (recent != target) {
+    ++profile->store_gen1_count;
+    return value;
+  }
+  ++profile->store_old_count;
+  if (aihc_is_local(capability, aihc_untag(value))) {
+    ++capability->escape_count;
+  }
+  return value;
 }
 
 AihcSlot aihc_write_barrier_store_at(AihcCapability *capability,

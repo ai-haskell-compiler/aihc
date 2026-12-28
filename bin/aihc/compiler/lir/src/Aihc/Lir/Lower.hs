@@ -113,7 +113,7 @@ import Control.Monad (foldM, forM, forM_, mfilter, unless, void, when, zipWithM)
 import Control.Monad.ST (ST)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT, get, gets, modify', put, runStateT)
-import Data.Bits (bit, shiftR, xor, (.&.))
+import Data.Bits (bit, countTrailingZeros, popCount, shiftR, xor, (.&.))
 import Data.ByteString qualified as BS
 import Data.Char (isDigit, ord)
 import Data.Foldable (for_)
@@ -5867,11 +5867,34 @@ compilePrimitive ctx env vars runtimeRep name arguments =
           terminate (Jump (Target done []))
           beginBlock done []
           pure env
+    -- An arithmetic shift rounds down.
+    ("divInt#", [left, GrinLitValue (GrinLitInt _ divisor)])
+      | divisor > 0,
+        divisor < 2 ^ (63 :: Int),
+        popCount divisor == 1 -> do
+          leftOperand <- word left
+          result <- emitValue "result" I64 (Binary ShrS I64 leftOperand (OperandLiteral (LitInt (toInteger (countTrailingZeros (fromInteger divisor :: Word64))))))
+          bind [result]
+    -- For a positive divisor, @x `div` d@ is @s xor ((x xor s) `quot` d)@,
+    -- where @s@ is 0, or -1 when @x@ is negative. The dividend @x xor s@ is
+    -- not negative, so its quotient needs no correction.
+    ("divInt#", [left, GrinLitValue (GrinLitInt _ divisor)])
+      | divisor > 0,
+        divisor < 2 ^ (63 :: Int) -> do
+          leftOperand <- word left
+          sign <- emitValue "sign" I64 (Binary ShrS I64 leftOperand (OperandLiteral (LitInt 63)))
+          magnitude <- emitValue "magnitude" I64 (Binary Xor I64 leftOperand (typedOperand sign))
+          quotient <- emitValue "quotient" I64 (Binary DivS I64 (typedOperand magnitude) (OperandLiteral (LitInt divisor)))
+          result <- emitValue "result" I64 (Binary Xor I64 (typedOperand quotient) (typedOperand sign))
+          bind [result]
     ("divInt#", [left, right]) -> do
       leftOperand <- word left
       rightOperand <- word right
       quotient <- emitValue "quotient" I64 (Binary DivS I64 leftOperand rightOperand)
-      remainder <- emitValue "remainder" I64 (Binary RemS I64 leftOperand rightOperand)
+      -- The multiplication is much faster than a second division
+      -- instruction.
+      multiple <- emitValue "multiple" I64 (Binary Mul I64 (typedOperand quotient) rightOperand)
+      remainder <- emitValue "remainder" I64 (Binary Sub I64 leftOperand (typedOperand multiple))
       signs <- emitValue "signs" I64 (Binary Xor I64 leftOperand rightOperand)
       opposite <- emitValue "opposite" I1 (Compare LtS I64 (typedOperand signs) (OperandLiteral (LitInt 0)))
       nonzero <- emitValue "nonzero" I1 (Compare Ne I64 (typedOperand remainder) (OperandLiteral (LitInt 0)))
