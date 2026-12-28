@@ -47,7 +47,9 @@ unlockDescriptor :: String -> FD -> IO ()
 unlockDescriptor location descriptor =
   throwErrnoIfMinus1_ location (c_flock (fdFD descriptor) lockUnlock)
 
-foreign import capi unsafe "sys/file.h flock"
+-- The call can wait for a different process or thread. An unsafe call would
+-- keep the capability during that time, and stop all other threads.
+foreign import capi interruptible "sys/file.h flock"
   c_flock :: CInt -> CInt -> IO CInt
 
 foreign import capi unsafe "sys/file.h value LOCK_SH"

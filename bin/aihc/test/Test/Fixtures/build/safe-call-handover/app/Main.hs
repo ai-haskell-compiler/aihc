@@ -1,6 +1,6 @@
 module Main (main) where
 
-import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar, threadDelay)
 import Control.Exception (BlockedIndefinitelyOnSTM (..), try)
 import Control.Monad (replicateM_)
 import Data.IORef (modifyIORef, newIORef, readIORef)
@@ -12,6 +12,9 @@ import Foreign.Marshal.Utils (with)
 import Foreign.Ptr (Ptr)
 import Foreign.Storable (peek)
 import GHC.Conc (STM, TVar, atomically, newTVarIO, readTVar, retry, unsafeIOToSTM, writeTVar, yield)
+import GHC.IO.Handle.Lock (LockMode (ExclusiveLock), hLock, hUnlock)
+import System.Environment (getExecutablePath)
+import System.IO (IOMode (ReadMode), openFile)
 
 foreign import ccall unsafe "pipe" c_pipe :: Ptr CInt -> IO CInt
 
@@ -24,6 +27,7 @@ foreign import ccall safe "usleep" c_usleep :: CUInt -> IO CInt
 main :: IO ()
 main = do
   pipeRead
+  lockWait
   transactionWait
   waitRuns
   transactionDeadlock
@@ -43,6 +47,23 @@ pipeRead = allocaArray 2 $ \descriptors -> do
         value <- peek buffer
         print (count, value)
     _ -> fail "pipe gave no two descriptors"
+
+-- The main thread holds a file lock, and the forked thread waits for the same
+-- lock through a different descriptor. The main thread must run during that
+-- wait, because only it can release the lock. The file is the executable, so
+-- the program writes no file.
+lockWait :: IO ()
+lockWait = do
+  path <- getExecutablePath
+  held <- openFile path ReadMode
+  wanted <- openFile path ReadMode
+  hLock held ExclusiveLock
+  locked <- newEmptyMVar
+  _ <- forkIO (hLock wanted ExclusiveLock >> putMVar locked ())
+  threadDelay 100000
+  hUnlock held
+  takeMVar locked
+  putStrLn "lock taken"
 
 -- The main thread waits in a transaction that retries. The forked thread
 -- is in a safe call, and it commits after the call. Thus the wait must
