@@ -1,0 +1,95 @@
+program: |
+  primitive writeIntArray# :: TupleRep []/3
+
+  $walk (array :: BoxedRep Unlifted) (count :: IntRep) -> IntRep =
+    () <- primitive-call @(TupleRep []) writeIntArray# (array :: BoxedRep Unlifted) (0 :: IntRep) (count :: IntRep)
+    case (count :: IntRep) as scrutinee :: IntRep of
+      (0 :: IntRep) ->
+        constant (0 :: IntRep)
+      _ ->
+        (rest :: IntRep) <- call @IntRep $walk (array :: BoxedRep Unlifted) (0 :: IntRep)
+        constant (rest :: IntRep)
+expected: |
+  extern func @aihc_lir_collect_replay_ppp(ptr, ptr, ptr, ptr, ptr, ptr, code, ptr, i64, ptr)
+
+  extern func @aihc_lir_continue_i(ptr, ptr, ptr, ptr, i64)
+
+  extern func @aihc_lir_replay_enter(ptr, ptr, ptr, ptr, ptr)
+
+  extern func @aihc_lir_replay_entry_ppp(ptr, ptr, ptr)
+
+  extern data @aihc_replay_srt
+
+  data @aihc_lir_bitmap_0 align 1 = { bytes "\x00\x00\x00\x01\x00\x01" }
+
+  data @aihc_lir_replay_info_pip align 8 = { code @aihc_lir_replay_entry_ppp, ptr @aihc_lir_bitmap_0, code @aihc_lir_replay_enter, ptr @aihc_replay_srt, i16 6, i8 1, i8 0, i8 0, i8 1, i16 0 }
+
+  func @aihc_f_aihc_entry___swalk(%hp_0: ptr, %sp_1: ptr, %base_2: ptr, %array_3: ptr, %count_4: i64, %$cps_return_5: ptr) {
+  inlloop:
+    jump inl0$entry(%sp_1, %count_4, %$cps_return_5)
+
+  inl0$entry(%inl0$sp_1: ptr, %inl0$count_4: i64, %inl0$$cps_return_5: ptr):
+    %inl0$sp_end_8 = ptr.add %inl0$sp_1, 16
+    %inl0$sp_limit_9 = load ptr [%base_2 + 88] align 1 word
+    %inl0$stack_fits_10 = le.u ptr %inl0$sp_end_8, %inl0$sp_limit_9
+    br %inl0$stack_fits_10, inl0$stack_reserved_7, inl0$stack_full_6
+
+  cold inl0$stack_full_6:
+    %inl0$word_11 = ptr.from_int %inl0$count_4
+    tailcall @aihc_lir_collect_replay_ppp(%hp_0, %inl0$sp_1, %base_2, %array_3, %inl0$word_11, %inl0$$cps_return_5, @aihc_f_aihc_entry___swalk, null, 1125899906842624, @aihc_lir_replay_info_pip)
+
+  inl0$stack_reserved_7:
+    %inl0$contents_12 = ptr.add %array_3, 16
+    %inl0$address_13 = ptr.add %inl0$contents_12, 0
+    store i64 %inl0$count_4, [%inl0$address_13] align 1
+    switch i64 %inl0$count_4 {
+      0 -> inl0$alt_14
+      default -> inl0$alt_15
+    }
+
+  inl0$alt_14:
+    %inl0$header_word_16 = load i64 [%inl0$$cps_return_5] align 8 region stack
+    %inl0$info_word_17 = and i64 %inl0$header_word_16, -4
+    %inl0$header_18 = ptr.from_int %inl0$info_word_17
+    %inl0$entry_19 = load.invariant code [%inl0$header_18 + 16] align 1 word
+    %inl0$forward_22 = eq code %inl0$entry_19, null
+    br %inl0$forward_22, inl0$continue_slow_20, inl0$continue_enter_21
+
+  cold inl0$continue_slow_20:
+    tailcall @aihc_lir_continue_i(%hp_0, %inl0$sp_1, %base_2, %inl0$$cps_return_5, 0)
+
+  inl0$continue_enter_21:
+    tailcall.indirect %inl0$entry_19(%hp_0, %inl0$$cps_return_5, %base_2, %inl0$$cps_return_5, 0) : (ptr, ptr, ptr, ptr, i64)
+
+  inl0$alt_15:
+    %inl0$sp_23 = ptr.add %inl0$sp_1, 16
+    store ptr @aihc_lir_info_0, [%inl0$sp_1] align 8 region stack
+    store ptr %inl0$$cps_return_5, [%inl0$sp_1 + 8] align 8 region stack
+    jump inl0$entry(%inl0$sp_23, 0, %inl0$sp_1)
+  }
+
+  func @aihc_f_aihc_entry___swalk__ucont(%hp_24: ptr, %sp_25: ptr, %base_26: ptr, %frame_29: ptr, %rest_28: i64) {
+  entry:
+    %stored_30 = load ptr [%frame_29 + 8] align 8 region stack
+    %header_word_31 = load i64 [%stored_30] align 8 region stack
+    %info_word_32 = and i64 %header_word_31, -4
+    %header_33 = ptr.from_int %info_word_32
+    %entry_34 = load.invariant code [%header_33 + 16] align 1 word
+    %forward_37 = eq code %entry_34, null
+    br %forward_37, continue_slow_35, continue_enter_36
+
+  cold continue_slow_35:
+    tailcall @aihc_lir_continue_i(%hp_24, %sp_25, %base_26, %stored_30, %rest_28)
+
+  continue_enter_36:
+    tailcall.indirect %entry_34(%hp_24, %stored_30, %base_26, %stored_30, %rest_28) : (ptr, ptr, ptr, ptr, i64)
+  }
+
+  data @aihc_lir_bitmap_1 align 1 = { bytes "\x01\x00" }
+
+  data @aihc_lir_info_0 align 8 = { code @aihc_f_aihc_entry___swalk__ucont, ptr @aihc_lir_bitmap_1, code @aihc_f_aihc_entry___swalk__ucont, ptr null, i16 1, i8 1, i8 1, i8 0, i8 1, i16 0 }
+status: pass
+reason: |
+  The write is an effect, thus the function cannot run again after it. Only
+  one branch pushes a frame, but the stack check must come before the write.
+  Without this check, the recursion grows the stack and does not collect.
