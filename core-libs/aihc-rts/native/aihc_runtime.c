@@ -601,7 +601,7 @@ static char *aihc_append_histogram(char *cursor, const char *name,
 static const char *const aihc_stop_cause_names[AIHC_STOP_CAUSE_COUNT] = {
     "gen2_step", "full", "collection", "nursery", "sweep"};
 static const char *const aihc_stop_phase_names[AIHC_STOP_PHASE_COUNT] = {
-    "wait_ns",         "copy_ns", "cycle_start_ns",
+    "wait_ns", "copy_ns",         "cycle_start_ns",
     "mark_ns", "cycle_finish_ns", "sweep_ns"};
 
 /* The stops by their cause. */
@@ -610,8 +610,8 @@ static char *aihc_append_stops(char *cursor) {
   for (unsigned cause = 0; cause < AIHC_STOP_CAUSE_COUNT; ++cause) {
     cursor = aihc_append_text(cursor, cause == 0 ? "\n   \"" : ",\n   \"");
     cursor = aihc_append_text(cursor, aihc_stop_cause_names[cause]);
-    cursor = aihc_append_histogram(cursor, "\": {\"stop_ns\": ",
-                                   &aihc_stop_cause_ns[cause]);
+    cursor = aihc_append_histogram(
+        cursor, "\": {\"stop_ns\": ", &aihc_stop_cause_ns[cause]);
     for (unsigned phase = 0; phase < AIHC_STOP_PHASE_COUNT; ++phase) {
       cursor = aihc_append_text(cursor, ", \"");
       cursor = aihc_append_text(cursor, aihc_stop_phase_names[phase]);
