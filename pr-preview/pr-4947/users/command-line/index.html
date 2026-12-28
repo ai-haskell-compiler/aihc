@@ -2483,6 +2483,8 @@ The option <code>--object-model MODEL</code> selects it for a program at <code>-
 </tr>
 </tbody>
 </table>
+<p>At <code>-O2</code>, a function of an <code>enumerated</code> program can also return a constructor in registers.
+An <code>indirect</code> program always returns the pointer of an object.</p>
 <p>The option has no effect on these programs, which always use <code>indirect</code>:</p>
 <ul>
 <li>A program at <code>-O0</code> or <code>-O1</code>, also with <code>--lto</code>.</li>
