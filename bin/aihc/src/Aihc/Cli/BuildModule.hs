@@ -190,8 +190,8 @@ entryModuleText mainModule =
     [ "{-# LANGUAGE NoImplicitPrelude #-}",
       "module " <> entryModuleName <> " where",
       "import qualified " <> mainModule,
-      "import " <> entryTopHandlerModule <> " (runMainIO)",
-      "entry = runMainIO " <> mainModule <> ".main"
+      "import " <> entryTopHandlerModule <> " (runEntryIO)",
+      "entry = runEntryIO " <> mainModule <> ".main"
     ]
 
 validateInstalledDependencies :: InstalledModuleIndex -> [SourceModule] -> IO ()

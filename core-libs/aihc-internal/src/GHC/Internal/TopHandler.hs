@@ -5,6 +5,7 @@
 -- | Top-level handlers that end the program and report an exception.
 module GHC.Internal.TopHandler
   ( flushStdHandles,
+    runEntryIO,
     runIO,
     runIOFastExit,
     runMainIO,
@@ -67,6 +68,16 @@ runMainIO action = do
   flushStdHandles
   shutdownFlush
   return result
+
+-- | Run the main action of an executable and drop its result. The generated
+-- entry module calls this function. The entry is public, thus the points-to
+-- analysis of a whole program must accept that other code uses its result.
+-- If the result can be any object of the program, nearly all objects then
+-- become unknown to the analysis.
+runEntryIO :: IO a -> IO ()
+runEntryIO action = do
+  _ <- runMainIO action
+  return ()
 
 -- | Install the SIGINT handler of the main thread, as GHC's
 -- @install_interrupt_handler@ does. The reset mode gives the next SIGINT
