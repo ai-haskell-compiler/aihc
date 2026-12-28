@@ -6049,9 +6049,8 @@ static uint64_t aihc_mark_scan_shared(AihcCapability *capability,
     return aihc_mark_scan(capability, object, start);
   }
   if ((header & AIHC_HEADER_TAG_MASK) == AIHC_HEADER_EVALUATING) {
-    aihc_mark_old(capability,
-                  (AihcValue *)(uintptr_t)__atomic_load_n(&object->fields[0],
-                                                          __ATOMIC_ACQUIRE));
+    aihc_mark_old(capability, (AihcValue *)(uintptr_t)__atomic_load_n(
+                                  &object->fields[0], __ATOMIC_ACQUIRE));
     if (aihc_thunk_is_evaluated(object)) {
       return 2 * sizeof(AihcSlot);
     }
