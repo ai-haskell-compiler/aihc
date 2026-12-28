@@ -214,9 +214,11 @@ inliner, and the points-to analysis.
 
 Use `just bench-o2` to build the aihc of the checkout and measure this
 benchmark with it. Use `just bench-o2 COMPILER` to measure with a different
-aihc executable. The script `scripts/bench-o2.sh` copies the benchmark to
-`.aihc-target/bench/` without its freeze file and its lock file, and builds
-it there at -O2 with `--print-timings`. It prints the time of each FC pass,
+aihc executable. The benchmark is the `mhs` executable of the MicroHs package.
+The script `scripts/bench-o2.sh` gets the sources from the `microhs-package`
+output of the flake of the submodule. It copies them to `.aihc-target/bench/`
+and builds `mhs` there at -O2 with `--print-timings`. It does not use the
+freeze file of the benchmark. It prints the time of each FC pass,
 the GRIN lowering, the points-to analysis and its rewrites, the object, the
 native link, and the total link time.
 

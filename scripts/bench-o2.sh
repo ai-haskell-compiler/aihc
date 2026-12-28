@@ -19,11 +19,15 @@ Usage: scripts/bench-o2.sh [COMPILER]
   COMPILER  Use this aihc executable. If you do not give it, the script
             builds the aihc of this checkout at -O1 to .aihc-target/bin/aihc.
 
-The script copies the benchmark to .aihc-target/bench/microhs-self-compile
-and builds it there at -O2. The copy does not have the freeze file and the
-lock file of the benchmark, because they pin old core libraries. A local
-compiler finds core-libs/ from the current directory, and the copy is under
-the checkout, so the build finds them.
+The benchmark is the mhs executable of the MicroHs package from Hackage.
+The microhs-package output of the flake of the benchmarks submodule has the
+sources. If the submodule is absent or too old, the script updates it.
+
+The script copies the sources to .aihc-target/bench/microhs-self-compile and
+builds mhs there at -O2. It does not use the freeze file of the benchmark,
+because that file pins old core libraries. A local compiler finds core-libs/
+from the current directory, and the copy is under the checkout, so the build
+finds them.
 
 The script writes the log of the build, with a timestamp on each line, to
 .aihc-target/bench/microhs-self-compile.log.
@@ -56,10 +60,16 @@ if [ ! -x "$compiler" ]; then
 	exit 1
 fi
 
-source_dir="benchmarks/benchmarks/microhs-self-compile"
-if [ ! -f "$source_dir/Main.hs" ]; then
+# Keep the commit of a submodule that contains the commit of this checkout. A
+# developer can have a newer one. Get the commit of this checkout in all other
+# cases, because an older flake does not have the package.
+pinned="$(git ls-files --stage benchmarks | cut -d ' ' -f 2)"
+if [ ! -f benchmarks/flake.nix ] ||
+	! git -C benchmarks merge-base --is-ancestor "$pinned" HEAD 2>/dev/null; then
 	git submodule update --init benchmarks
 fi
+echo "Get the MicroHs sources from the benchmarks flake" >&2
+source_dir="$(nix build --no-link --print-out-paths "$root/benchmarks#microhs-package")"
 
 bench_root="$root/.aihc-target/bench"
 work="$bench_root/microhs-self-compile"
@@ -67,13 +77,15 @@ log="$bench_root/microhs-self-compile.log"
 rm -rf "$work"
 mkdir -p "$bench_root"
 cp -R "$source_dir" "$work"
-rm -f "$work/cabal.project.freeze" "$work/aihc.lock"
+# The files of the Nix store are read-only, and aihc writes beside them.
+chmod -R u+w "$work"
 
-echo "Build microhs-self-compile at -O2 with $compiler" >&2
+echo "Build mhs of MicroHs at -O2 with $compiler" >&2
 # Each line of the log starts with the time at which the build wrote it.
 # A compiler without the LTO lines of --print-timings has only these times.
+# The target is the directory, because aihc gets a package name from Hackage.
 status=0
-(cd "$work" && "$compiler" build microhs-self-compile -O2 -v --print-timings -o out 2>&1) |
+(cd "$work" && "$compiler" build . --ignore-project --executable mhs -O2 -v --print-timings -o out 2>&1) |
 	while IFS= read -r line; do
 		printf '%s %s\n' "$EPOCHREALTIME" "$line"
 	done >"$log" || status=$?
