@@ -2046,7 +2046,10 @@ static void aihc_drop_free_variables(AihcCapability *capability,
 
 /* The deletion barrier of a claim in a collection. A thunk without an owner
    word has a free variable in field zero, and the claim deletes it. The other
-   claims take aihc_write_barrier, which shades each field. */
+   claims take aihc_write_barrier, which shades each field. An update of the
+   thunk takes no lock, so the load of field zero is atomic. If it gives a
+   later word, the claim or the update that stored the word shaded the free
+   variable. */
 static void aihc_shade_claimed_field(AihcCapability *capability,
                                      unsigned collected, AihcValue *thunk) {
   if (collected == 2 || !capability->machine->gen2_cycle_active ||
@@ -2060,7 +2063,8 @@ static void aihc_shade_claimed_field(AihcCapability *capability,
   const AihcInfo *info = aihc_header_info_table(header);
   if (info->object_kind == AIHC_OBJECT_THUNK && info->field_count != 0 &&
       info->field_is_pointer != NULL && info->field_is_pointer[0]) {
-    aihc_shade_old(capability, (AihcValue *)(uintptr_t)thunk->fields[0]);
+    AihcSlot field = __atomic_load_n(&thunk->fields[0], __ATOMIC_ACQUIRE);
+    aihc_shade_old(capability, (AihcValue *)(uintptr_t)field);
   }
 }
 
@@ -5459,9 +5463,11 @@ static void aihc_shade_srt(AihcCapability *capability, const AihcSrt *srt) {
    The barrier of an update holds no lock, so another worker can claim the
    thunk now. The header is thus loaded one time, and it is an acquire load:
    the state Claimed then publishes the owner in field zero. In the state
-   Claiming, field zero is in transition and can be null. A claim deletes no
-   pointer, and an update shades the fields before it takes the state. Thus
-   that state has the fields of the state Thunk. */
+   Claiming, field zero is in transition and can be null. A claim deletes only
+   a free variable in field zero, and it shades that variable first. An update
+   shades the fields before it takes the state. Thus that state has the fields
+   of the state Thunk. Another worker can store field zero now, so its load is
+   atomic. */
 static void aihc_shade_fields(AihcCapability *capability, AihcValue *object) {
   if (!aihc_marks_object(object)) {
     return;
@@ -5474,7 +5480,8 @@ static void aihc_shade_fields(AihcCapability *capability, AihcValue *object) {
     /* The fields that aihc_mark_plain_object marks. */
     uint64_t first = 0;
     if ((header & AIHC_HEADER_TAG_MASK) == AIHC_HEADER_EVALUATING) {
-      aihc_shade_old(capability, (AihcValue *)(uintptr_t)object->fields[0]);
+      AihcSlot field = __atomic_load_n(&object->fields[0], __ATOMIC_ACQUIRE);
+      aihc_shade_old(capability, (AihcValue *)(uintptr_t)field);
       if (aihc_thunk_is_evaluated(object)) {
         return;
       }
@@ -5490,8 +5497,9 @@ static void aihc_shade_fields(AihcCapability *capability, AihcValue *object) {
     if (pointers != NULL) {
       for (uint64_t index = first; index < info->field_count; ++index) {
         if (pointers[index]) {
-          aihc_shade_old(capability,
-                         (AihcValue *)(uintptr_t)object->fields[index]);
+          AihcSlot field =
+              __atomic_load_n(&object->fields[index], __ATOMIC_ACQUIRE);
+          aihc_shade_old(capability, (AihcValue *)(uintptr_t)field);
         }
       }
     }
