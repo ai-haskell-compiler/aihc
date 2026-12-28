@@ -593,7 +593,7 @@ static char *aihc_append_histogram(char *cursor, const char *name,
 }
 
 /* The most bytes that aihc_append_collector writes: 17 histograms of at
-   most 1100 bytes each, and 52 numbers with their names. */
+   most 1100 bytes each, and 56 numbers with their names. */
 #define AIHC_COLLECTOR_TEXT_BYTES 24576
 
 /* The names of the stop causes and of the stop phases, in the order of
@@ -665,6 +665,11 @@ static char *aihc_append_collector(char *cursor, const AihcMachine *machine) {
       {", \"promotion_gen1_bytes\": ", profile->promotion_gen1_bytes},
       {", \"promotion_blocked_count\": ", profile->promotion_blocked_count},
       {", \"push_copy_blocked_count\": ", profile->push_copy_blocked_count},
+      {",\n  \"shared_mark_count\": ", profile->shared_mark_count},
+      {", \"shared_mark_ns\": ", profile->shared_mark_ns},
+      {", \"shared_mark_bytes\": ", profile->shared_mark_bytes},
+      {", \"shared_mark_deferred_count\": ",
+       profile->shared_mark_deferred_count},
       {",\n  \"update_gen1_count\": ", profile->update_gen1_count},
       {", \"update_old_count\": ", profile->update_old_count},
       {", \"store_gen1_count\": ", profile->store_gen1_count},

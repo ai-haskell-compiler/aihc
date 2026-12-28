@@ -185,6 +185,52 @@ static unsigned aihc_sweep_class;
    not yet scanned. */
 static AihcMarkStack aihc_mark_stack;
 
+/* The mark without a stop.
+
+   With several capabilities, a capability does mark work at the end of its
+   local collection while the other capabilities run. One capability marks
+   at a time: it holds the marker flag. The flag guards the state of the
+   marker outside a stop: the mark stack, the list of the static reference
+   tables with their stamps, the set of the marked static objects, and the
+   epoch of a segment. The leader of a stop needs no flag, because a
+   capability that holds the flag does not park. The mark holds no heap
+   lock. A gen2 object and a gen2 fixed block are released only at the end
+   of a cycle, which is in a stop.
+
+   The mutators write objects while the marker reads them. The deletion
+   barrier keeps the snapshot: it shades the old value of a field before
+   the store. A pointer field always holds a pointer, so the marker reads
+   the old value or the new value. The new value is a global object,
+   because a store into a global object promotes the value. The marker
+   loads the header of an object one time and reads the states of a thunk
+   as the barrier does. See aihc_shade_fields.
+
+   The marker scans only some kinds of object without a stop: the objects
+   of compiled code, the arrays, and the objects with no pointer field. A
+   mutator changes a runtime record, such as an MVar or a waiter, in more
+   than one store, and the scan of a waiter writes to it. The owner of a
+   stack changes its frames without a lock. Thus a runtime record, and an
+   object that names a frame, go on a list. A mark slice in a stop scans
+   the objects of the list. The deferred frames of the stacks, the mark
+   buffers of the other capabilities, the weak objects, and the end of the
+   cycle also stay in a stop. When the mark without a stop has no work, it
+   asks for that stop. */
+
+/* A capability uses the state of the marker outside a stop. An atomic
+   exchange takes the flag. */
+static int aihc_marker_busy;
+/* The marker runs without a stop now. The marker flag guards this flag. */
+static int aihc_marker_shared;
+/* The scan of the current object found a frame. The marker flag guards
+   this flag. */
+static int aihc_marker_saw_frame;
+/* The mark without a stop has no work, and a stop must do the next
+   slice. The heap lock guards the flag. */
+static int aihc_remark_wanted;
+/* The objects that a mark slice in a stop scans. The marker flag guards
+   the list. */
+static AihcMarkStack aihc_mark_rescan;
+
 typedef struct AihcCompactBlock {
   AihcValue *owner;
   struct AihcCompactBlock *next;
@@ -538,6 +584,10 @@ void aihc_gc_profile_sum(const AihcMachine *machine, AihcGcProfile *sum) {
                        &part->push_collection_bytes);
     aihc_histogram_sum(&sum->push_copy_bytes, &part->push_copy_bytes);
     sum->push_copy_blocked_count += part->push_copy_blocked_count;
+    sum->shared_mark_count += part->shared_mark_count;
+    sum->shared_mark_ns += part->shared_mark_ns;
+    sum->shared_mark_bytes += part->shared_mark_bytes;
+    sum->shared_mark_deferred_count += part->shared_mark_deferred_count;
     sum->nursery_survivor_bytes += part->nursery_survivor_bytes;
     sum->gen1_survivor_bytes += part->gen1_survivor_bytes;
     sum->gen1_collected_bytes += part->gen1_collected_bytes;
@@ -1481,6 +1531,8 @@ static void aihc_gen2_begin_marking(AihcCapability *capability) {
   aihc_cycle_copied_start = aihc_gen2_copied_bytes(capability->machine);
   capability->machine->mark_debt = 0;
   aihc_mark_stack.count = 0;
+  aihc_mark_rescan.count = 0;
+  aihc_remark_wanted = 0;
   /* The shades of a cycle that is given up belong to its snapshot. */
   aihc_mark_buffers_clear();
   aihc_address_set_clear(&aihc_cycle_statics);
@@ -2614,13 +2666,14 @@ static inline int aihc_header_is_indirection(AihcSlot header) {
          aihc_header_info_table(header)->object_kind == AIHC_OBJECT_INDIRECTION;
 }
 
-/* Whether a thunk with bit zero alone is evaluated: field zero is the value,
-   and not the owner. The caller excludes the state Claiming, in which field
-   zero can be null. The owner is a thread record or a blackhole queue, and no
-   Haskell value has those kinds. A queue can have moved in this collection,
-   so its forwarding header is followed. A value can carry a tag. */
-static int aihc_thunk_is_evaluated(const AihcValue *thunk) {
-  const AihcValue *word = aihc_untag(thunk->fields[0]);
+/* Whether field zero of a thunk with bit zero alone holds the value, and
+   not the owner. The caller gives the word of the field. The caller excludes
+   the state Claiming, in which field zero can be null. The owner is a thread
+   record or a blackhole queue, and no Haskell value has those kinds. A queue
+   can have moved in this collection, so its forwarding header is followed. A
+   value can carry a tag. */
+static int aihc_owner_word_is_value(AihcSlot slot) {
+  const AihcValue *word = aihc_untag(slot);
   AihcSlot header = word->header;
   if (aihc_header_is_forward(header)) {
     word = aihc_header_forward(header);
@@ -2631,6 +2684,11 @@ static int aihc_thunk_is_evaluated(const AihcValue *thunk) {
   }
   AihcObjectKind kind = aihc_header_info_table(header)->object_kind;
   return kind != AIHC_OBJECT_THREAD && kind != AIHC_OBJECT_BLACKHOLE_QUEUE;
+}
+
+/* Whether a thunk with bit zero alone is evaluated. */
+static int aihc_thunk_is_evaluated(const AihcValue *thunk) {
+  return aihc_owner_word_is_value(thunk->fields[0]);
 }
 
 /* Whether a reference to an object can go to the object that field zero
@@ -5057,6 +5115,18 @@ AihcValue *aihc_safe_call_top_frame(AihcCapability *capability, uint64_t count,
   return top;
 }
 
+/* Set the cycle mark of a fixed block. With several capabilities, the
+   marker can run while a collection of another capability reads the
+   word, so the mark is an atomic OR. */
+static inline void aihc_pinned_cycle_mark(const AihcMachine *machine,
+                                          AihcPinnedBlock *block) {
+  if (machine->capability_count == 1) {
+    block->bytes |= AIHC_PINNED_CYCLE_MARK;
+  } else {
+    __atomic_fetch_or(&block->bytes, AIHC_PINNED_CYCLE_MARK, __ATOMIC_RELAXED);
+  }
+}
+
 /* Mark one old object and queue it for a scan. A gen2 indirection is
    marked like any object: the marker does not rewrite the fields that
    name it, so it must stay until a copy follows it. A frame is scanned at
@@ -5084,7 +5154,7 @@ aihc_mark_old(AihcCapability *capability, AihcValue *value) {
     return;
   case AIHC_REGION_COMPACT: {
     AihcPinnedBlock *block = aihc_pinned_block_of(aihc_compact_owner(value));
-    block->bytes |= AIHC_PINNED_CYCLE_MARK;
+    aihc_pinned_cycle_mark(capability->machine, block);
     return;
   }
   case AIHC_REGION_LARGE:
@@ -5092,7 +5162,7 @@ aihc_mark_old(AihcCapability *capability, AihcValue *value) {
     AihcPinnedBlock *block = aihc_pinned_block_of(value);
     if (aihc_pinned_generation(block) == 2 &&
         (block->bytes & AIHC_PINNED_CYCLE_MARK) == 0) {
-      block->bytes |= AIHC_PINNED_CYCLE_MARK;
+      aihc_pinned_cycle_mark(capability->machine, block);
       aihc_mark_push(value, 0);
     }
     return;
@@ -5102,7 +5172,7 @@ aihc_mark_old(AihcCapability *capability, AihcValue *value) {
       AihcPinnedBlock *block = aihc_pinned_block_of(value);
       if (aihc_pinned_generation(block) == 2 &&
           (block->bytes & AIHC_PINNED_CYCLE_MARK) == 0) {
-        block->bytes |= AIHC_PINNED_CYCLE_MARK;
+        aihc_pinned_cycle_mark(capability->machine, block);
         aihc_mark_push(value, 0);
       }
     } else if (aihc_address_set_insert(&aihc_cycle_statics, value)) {
@@ -5110,6 +5180,12 @@ aihc_mark_old(AihcCapability *capability, AihcValue *value) {
     }
     return;
   case AIHC_REGION_STACK:
+    if (aihc_marker_shared) {
+      /* The owner of the stack changes its frames now. A stop scans the
+         object that names the frame. */
+      aihc_marker_saw_frame = 1;
+      return;
+    }
     if (aihc_frame_is_live(capability, value)) {
       aihc_mark_frames(capability, value);
     }
@@ -5509,7 +5585,7 @@ static void aihc_stack_mark_unlock(AihcStack *stack) {
   __atomic_store_n(&stack->mark_lock, 0, __ATOMIC_RELEASE);
 }
 
-/* Mark the entries of a buffer. The caller holds the heap lock, or it
+/* Mark the entries of a buffer. The caller holds the marker flag, or it
    leads a stop. Returns whether the buffer had an entry. */
 static int aihc_mark_buffer_mark(AihcCapability *capability,
                                  AihcMarkBuffer *buffer) {
@@ -5566,8 +5642,14 @@ static void aihc_shade_finish(AihcCapability *capability) {
     aihc_shade_frames(capability, frame);
     aihc_stack_mark_unlock(stack);
   }
-  if (buffer->count >= AIHC_MARK_BUFFER_FLUSH) {
+  if (buffer->count >= AIHC_MARK_BUFFER_FLUSH &&
+      __atomic_exchange_n(&aihc_marker_busy, 1, __ATOMIC_ACQUIRE) == 0) {
+    /* When another capability marks without a stop, it holds the flag.
+       The buffer then stays for a later call or for a slice in a stop. A
+       mark without a stop does bounded work, so the buffer does not grow
+       without limit. */
     (void)aihc_mark_buffer_mark(capability, buffer);
+    __atomic_store_n(&aihc_marker_busy, 0, __ATOMIC_RELEASE);
   }
   aihc_heap_unlock(machine);
 }
@@ -5760,7 +5842,8 @@ static void aihc_weak_mark(AihcCapability *capability, AihcWeak *weak) {
 
 /* Whether the marker has work. */
 static int aihc_mark_work_pending(const AihcMachine *machine) {
-  if (aihc_mark_stack.count != 0 || aihc_srt_worklist.count != 0) {
+  if (aihc_mark_stack.count != 0 || aihc_srt_worklist.count != 0 ||
+      aihc_mark_rescan.count != 0) {
     return 1;
   }
   for (const AihcStack *stack = machine->stacks; stack != NULL;
@@ -5975,6 +6058,7 @@ static void aihc_cycle_start_timed(AihcCapability *capability,
 static uint64_t aihc_mark_slice_work(AihcCapability *capability,
                                      uint64_t budget) {
   uint64_t done = 0;
+  aihc_remark_wanted = 0;
   /* The slice runs in a stop when the machine has workers, so no barrier
      writes a mark buffer now. */
   (void)aihc_mark_buffers_mark(capability);
@@ -6031,6 +6115,13 @@ static uint64_t aihc_mark_slice_work(AihcCapability *capability,
       done += aihc_mark_scan(capability, object, entry.start);
       continue;
     }
+    if (aihc_mark_rescan.count != 0) {
+      /* An object that the mark without a stop left for a stop. */
+      AihcValue *object =
+          aihc_mark_rescan.items[--aihc_mark_rescan.count].object;
+      done += aihc_mark_scan(capability, object, 0);
+      continue;
+    }
     AihcStack *stack = capability->machine->stacks;
     while (stack != NULL && stack->pending_count == 0) {
       stack = stack->next;
@@ -6062,6 +6153,161 @@ static void aihc_mark_slice(AihcCapability *capability, uint64_t budget) {
   aihc_stop_phase_add(capability, AIHC_STOP_PHASE_MARK, slice_ns - finish_ns);
   aihc_stop_phase_add(capability, AIHC_STOP_PHASE_CYCLE_FINISH, finish_ns);
 }
+
+#ifndef AIHC_GC_VERIFY
+/* Scan one object from the mark stack while the mutators run. See "The
+   mark without a stop". The header is loaded one time. The result is the
+   bytes that the step scanned, or zero for an object that a stop must
+   scan. */
+static uint64_t aihc_mark_scan_shared(AihcCapability *capability,
+                                      AihcValue *object, uint64_t start) {
+  AihcSlot header = __atomic_load_n(&object->header, __ATOMIC_ACQUIRE);
+  unsigned shape = aihc_header_shape(header);
+  if (shape != 0 && (header & AIHC_HEADER_EVALUATING) == 0) {
+    /* The tag word gives the pointer fields. */
+    if ((header & AIHC_HEADER_HAS_SRT) != 0) {
+      aihc_walk_srt(aihc_header_info_table(header)->srt);
+    }
+    for (unsigned pointers = aihc_shape_pointers(shape); pointers != 0;
+         pointers &= pointers - 1) {
+      aihc_mark_old(
+          capability,
+          (AihcValue *)(uintptr_t)object->fields[__builtin_ctz(pointers)]);
+    }
+    return sizeof(AihcSlot) * (1 + aihc_shape_count(shape) + AIHC_ERA_WORDS);
+  }
+  const AihcInfo *info = aihc_header_info_table(header);
+  switch (info->object_kind) {
+  case AIHC_OBJECT_NODE:
+  case AIHC_OBJECT_CLOSURE:
+  case AIHC_OBJECT_THUNK:
+    break;
+  case AIHC_OBJECT_PARTIAL_CONSTRUCTOR:
+  case AIHC_OBJECT_INDIRECTION:
+  case AIHC_OBJECT_ARRAY:
+  case AIHC_OBJECT_BYTE_ARRAY:
+  case AIHC_OBJECT_IO_HANDLE:
+  case AIHC_OBJECT_STABLE_NAME:
+    /* No store changes the header of these objects, and each store into
+       them changes one pointer field. */
+    return aihc_mark_scan(capability, object, start);
+  default:
+    return 0;
+  }
+  if ((header & AIHC_HEADER_TAG_MASK) == AIHC_HEADER_EVALUATING) {
+    /* Field zero is the owner or the value. An update can store the
+       value now, so the word is loaded one time. The update shaded the
+       free variables before its store. */
+    AihcSlot word = __atomic_load_n(&object->fields[0], __ATOMIC_ACQUIRE);
+    aihc_mark_old(capability, (AihcValue *)(uintptr_t)word);
+    if (aihc_owner_word_is_value(word)) {
+      return 2 * sizeof(AihcSlot);
+    }
+  }
+  aihc_walk_srt(aihc_object_srt(info, object));
+  const uint8_t *pointers = info->field_is_pointer;
+  if (pointers != NULL) {
+    for (uint64_t index = 0; index < info->field_count; ++index) {
+      if (pointers[index]) {
+        aihc_mark_old(capability,
+                      (AihcValue *)(uintptr_t)object->fields[index]);
+      }
+    }
+  }
+  return sizeof(AihcSlot) * (1 + info->field_count + AIHC_ERA_WORDS);
+}
+
+/* The steps of the mark without a stop between two tests for a stop
+   request. */
+#define AIHC_SHARED_MARK_POLL 64U
+
+/* Do mark work while the other capabilities run. See "The mark without a
+   stop". The caller holds no lock and leads no stop. The work is the mark
+   work that the local collections deferred. */
+static void aihc_mark_shared(AihcCapability *capability) {
+  AihcMachine *machine = capability->machine;
+  if (__atomic_exchange_n(&aihc_marker_busy, 1, __ATOMIC_ACQUIRE) != 0) {
+    /* Another capability marks now. The deferred work stays. */
+    return;
+  }
+  uint64_t started_ns = aihc_host_monotonic_ns();
+  AihcGcProfile *profile = &aihc_gc_profiles[capability->index];
+  aihc_heap_lock(machine);
+  uint64_t budget = machine->deferred_mark_bytes;
+  int active = machine->gen2_cycle_active && !aihc_remark_wanted;
+  if (active) {
+    machine->deferred_mark_bytes = 0;
+  }
+  aihc_heap_unlock(machine);
+  uint64_t done = 0;
+  if (active) {
+    int finished = 0;
+    aihc_marker_shared = 1;
+    (void)aihc_mark_buffer_mark(capability,
+                                &aihc_mark_buffers[capability->index]);
+    unsigned poll = 0;
+    while (done < budget) {
+      if (++poll == AIHC_SHARED_MARK_POLL) {
+        poll = 0;
+        /* A stop waits for this capability. */
+        if (__atomic_load_n(&machine->stop_requested, __ATOMIC_RELAXED)) {
+          break;
+        }
+      }
+      if (aihc_srt_worklist.count != 0) {
+        const AihcSrt *srt = aihc_srt_worklist.items[--aihc_srt_worklist.count];
+        for (uintptr_t index = 0; index < srt->object_count; ++index) {
+          aihc_mark_old(capability, aihc_untag(srt->entries[index]));
+        }
+        for (uintptr_t index = 0; index < srt->child_count; ++index) {
+          aihc_walk_srt(
+              (const AihcSrt *)srt->entries[srt->object_count + index]);
+        }
+        done += sizeof(AihcSlot) * (srt->object_count + srt->child_count + 1);
+        continue;
+      }
+      if (aihc_mark_stack.count == 0) {
+        finished = 1;
+        break;
+      }
+      AihcMarkEntry entry = aihc_mark_stack.items[--aihc_mark_stack.count];
+      aihc_marker_saw_frame = 0;
+      uint64_t scanned =
+          aihc_mark_scan_shared(capability, entry.object, entry.start);
+      done += scanned;
+      if (scanned == 0 || aihc_marker_saw_frame) {
+        if (aihc_mark_rescan.count == aihc_mark_rescan.capacity) {
+          aihc_mark_rescan.items = aihc_worklist_grow(
+              aihc_mark_rescan.items, &aihc_mark_rescan.capacity,
+              sizeof(*aihc_mark_rescan.items));
+        }
+        aihc_mark_rescan.items[aihc_mark_rescan.count++] =
+            (AihcMarkEntry){.object = entry.object, .start = 0};
+        ++profile->shared_mark_deferred_count;
+        /* The step read the header of the object. */
+        done += sizeof(AihcSlot);
+      }
+    }
+    aihc_marker_shared = 0;
+    aihc_heap_lock(machine);
+    if (finished) {
+      aihc_remark_wanted = 1;
+    } else if (done < budget) {
+      uint64_t left = budget - done;
+      uint64_t deferred = machine->deferred_mark_bytes;
+      machine->deferred_mark_bytes =
+          left > UINT64_MAX - deferred ? UINT64_MAX : deferred + left;
+    }
+    aihc_heap_unlock(machine);
+  }
+  uint64_t mark_ns = aihc_host_monotonic_ns() - started_ns;
+  capability->gc_mark_time_ns += mark_ns;
+  ++profile->shared_mark_count;
+  profile->shared_mark_ns += mark_ns;
+  profile->shared_mark_bytes += done;
+  __atomic_store_n(&aihc_marker_busy, 0, __ATOMIC_RELEASE);
+}
+#endif
 
 /* The budget of the slice at the end of a collection: the work the
    promotions since the last slice owe, within the floor and the cap. A
@@ -6314,9 +6560,14 @@ static int aihc_promote_is_young(const AihcMachine *machine,
 /* The census of a heap profile, after a full collection. */
 static void aihc_heap_census(AihcCapability *capability);
 
-/* The gen2 steps that a local collection without a stop leaves to a stop:
-   the start of a cycle, and the mark slices. */
-enum { AIHC_FOLLOW_CYCLE_START = 1, AIHC_FOLLOW_MARK_SLICE = 2 };
+/* The gen2 steps after a local collection without a stop. The start of a
+   cycle and a mark slice need a stop. The mark without a stop needs
+   none. */
+enum {
+  AIHC_FOLLOW_CYCLE_START = 1,
+  AIHC_FOLLOW_MARK_SLICE = 2,
+  AIHC_FOLLOW_MARK_SHARED = 4
+};
 
 #ifndef AIHC_GC_VERIFY
 static void aihc_collect_follow(AihcCapability *capability, int follow,
@@ -6401,13 +6652,17 @@ static void aihc_collect_marked(AihcCapability *capability, AihcGcReason reason,
         aihc_collect_stopped(capability, reason, collected, start_cycle,
                              promote_all, local, 1, root_count, roots, srt);
     aihc_heap_unlock(machine);
-    if (follow != 0) {
-      aihc_stop_begin(capability, AIHC_STOP_CAUSE_GEN2_STEP, root_count, roots);
-      aihc_heap_lock(machine);
-      aihc_collect_follow(capability, follow, root_count, roots, srt);
-      aihc_heap_unlock(machine);
-      aihc_stop_end(capability);
+    if ((follow & (AIHC_FOLLOW_CYCLE_START | AIHC_FOLLOW_MARK_SLICE)) == 0) {
+      if (follow != 0) {
+        aihc_mark_shared(capability);
+      }
+      return;
     }
+    aihc_stop_begin(capability, AIHC_STOP_CAUSE_GEN2_STEP, root_count, roots);
+    aihc_heap_lock(machine);
+    aihc_collect_follow(capability, follow, root_count, roots, srt);
+    aihc_heap_unlock(machine);
+    aihc_stop_end(capability);
     return;
   }
 #endif
@@ -6437,6 +6692,12 @@ static void aihc_collect_follow(AihcCapability *capability, int follow,
     machine->deferred_mark_bytes = 0;
     if (budget < machine->mark_slice_floor) {
       budget = machine->mark_slice_floor;
+    }
+    if (budget > machine->mark_slice_cap) {
+      /* The slice is in a stop, so it has the cap as its bound. The mark
+         without a stop does the other work. */
+      machine->deferred_mark_bytes = budget - machine->mark_slice_cap;
+      budget = machine->mark_slice_cap;
     }
     aihc_mark_slice(capability, budget);
   } else {
@@ -6877,11 +7138,15 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
     uint64_t deferred = capability->machine->deferred_mark_bytes;
     budget = budget > UINT64_MAX - deferred ? UINT64_MAX : budget + deferred;
     if (context.concurrent) {
-      /* The marker scans the stacks of other capabilities, so the slice
-         waits for a stop. Several slices go into one stop. */
+      /* The mark work is deferred. Usually the mark without a stop does
+         it, when the work is one slice cap at least. When that mark has
+         no work, a slice in a stop does the work that needs a stop and
+         ends the cycle. */
       capability->machine->deferred_mark_bytes = budget;
-      if (budget >= 8 * capability->machine->mark_slice_cap) {
+      if (aihc_remark_wanted) {
         follow |= AIHC_FOLLOW_MARK_SLICE;
+      } else if (budget >= capability->machine->mark_slice_cap) {
+        follow |= AIHC_FOLLOW_MARK_SHARED;
       }
     } else {
       capability->machine->deferred_mark_bytes = 0;
@@ -8415,6 +8680,8 @@ void aihc_heap_reset(AihcCapability *capability, size_t nursery_bytes) {
     aihc_copy_table_free(&aihc_gc_works[index].promoted_gen1);
   }
   aihc_mark_stack.count = 0;
+  aihc_mark_rescan.count = 0;
+  aihc_remark_wanted = 0;
   aihc_mark_buffers_clear();
   aihc_address_set_clear(&aihc_cycle_statics);
   aihc_clear_srt_stamps();
