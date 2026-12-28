@@ -449,6 +449,11 @@ returnedNode expression =
 -- update frame while it runs only direct code. Each path that ends in a new
 -- node replaces the thunk and continues. Another path pushes an update frame
 -- at the first operation that is not direct.
+--
+-- A safe foreign call also needs the update frame. Other threads can run
+-- during the call, and the runtime claims the thunk of each update frame
+-- before that. Without the frame, a different thread starts the thunk again,
+-- and the call runs two times.
 transformThunk :: FunctionName -> GrinVar -> Set GrinVar -> GrinResultRep -> GrinValue -> GrinExpr -> CpsM GrinExpr
 transformThunk entry thunk bound resultRep continuation expression =
   case expression of
@@ -457,7 +462,8 @@ transformThunk entry thunk bound resultRep continuation expression =
         Just nodeSize <- updateNodeWords node ->
           updateWithNode entry [GrinVarValue thunk, continuation] node nodeSize
     GrinBind resultVars valueExpression body
-      | isDirectExpression valueExpression -> do
+      | isDirectExpression valueExpression,
+        not (isSafeForeignCall valueExpression) -> do
           recordFetch resultVars valueExpression
           GrinBind resultVars valueExpression <$> transformThunk entry thunk (bound <> Set.fromList resultVars) resultRep continuation body
     GrinStoreRec bindings body ->
@@ -1146,6 +1152,14 @@ isDirectExpression expression =
     GrinCpsPrimitiveCall {} -> False
     GrinForeignCallExpr {} -> True
     GrinFetch {} -> True
+    _ -> False
+
+-- | A foreign call that can run other threads of the program before it
+-- returns.
+isSafeForeignCall :: GrinExpr -> Bool
+isSafeForeignCall expression =
+  case expression of
+    GrinForeignCallExpr call _ -> grinForeignCallTarget call `elem` [GrinForeignFunction, GrinForeignDynamic]
     _ -> False
 
 -- | Name a continuation after the function that needs it, so that a reader
