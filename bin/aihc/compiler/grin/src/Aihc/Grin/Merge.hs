@@ -239,7 +239,7 @@ replaceExpr rename = go
         GrinIfWhnf value ready slow -> GrinIfWhnf value (go ready) (go slow)
         GrinCall rep name arguments -> GrinCall rep (rename name) arguments
         GrinCase scrutinee binder alternatives ->
-          GrinCase scrutinee binder [alternative {grinAltCon = altCon (grinAltCon alternative), grinAltRhs = go (grinAltRhs alternative)} | alternative <- alternatives]
+          GrinCase scrutinee binder (distinctTags [alternative {grinAltCon = altCon (grinAltCon alternative), grinAltRhs = go (grinAltRhs alternative)} | alternative <- alternatives])
         GrinEval mode rep value -> GrinEval (update mode) rep value
         GrinCpsEval mode rep value continuation -> GrinCpsEval (update mode) rep value continuation
         _ -> expression
@@ -252,6 +252,22 @@ replaceExpr rename = go
         EvalEnter name -> EvalEnter (rename name)
         _ -> mode
     bindings' bindings = [(var, replaceNode rename node) | (var, node) <- bindings]
+
+-- | Keep the first alternative of each tag. A dispatcher has one alternative
+-- for each function, so two functions that merge leave two alternatives for
+-- one tag.
+distinctTags :: [GrinAlt] -> [GrinAlt]
+distinctTags = go Set.empty
+  where
+    go seen alternatives =
+      case alternatives of
+        [] -> []
+        alternative : rest
+          | GrinTagAlt tag <- grinAltCon alternative ->
+              if Set.member tag seen
+                then go seen rest
+                else alternative : go (Set.insert tag seen) rest
+          | otherwise -> alternative : go seen rest
 
 replaceNode :: (FunctionName -> FunctionName) -> GrinNode -> GrinNode
 replaceNode rename node = node {grinNodeTag = replaceTag rename (grinNodeTag node)}

@@ -177,6 +177,11 @@ An update frame holds the pointer of the thunk only when the evaluation of the b
 A reservation at the start of the entry can run a collection or a different thread.
 Then the runtime evaluates the thunk again, because the thunk can have a value.
 
+The points-to analysis finds the thunks that one evaluation at most enters.
+If each thunk of an entry is such a thunk, the entry does not update the thunk.
+It pushes no update frame, and it gives the value directly to the continuation.
+Thus the thunk also needs no space for the node that replaces it.
+
 The header of each thunk, closure, and constructor is a tag word, which includes the number of its tag.
 A function with many alternatives selects one with a switch on that number.
 The numbers of the tags in one large case are together, thus its branch table has few empty slots.

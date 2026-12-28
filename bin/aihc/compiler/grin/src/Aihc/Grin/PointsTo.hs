@@ -101,6 +101,7 @@ module Aihc.Grin.PointsTo
     valueTags,
     resultTags,
     escapedTags,
+    singleEntryFunctions,
     totalPointsToRewrites,
   )
 where
@@ -210,6 +211,20 @@ resultTags analysis function = setTags analysis <$> resultSet analysis function
 -- | The tags of the objects that escaped.
 escapedTags :: PointsTo -> Set GrinNodeTag
 escapedTags analysis = maybe Set.empty (locationTags (resultLocationNodes analysis)) (resultSets analysis V.!? escapeNode)
+
+-- | The functions whose thunks one evaluation at most enters. Each location
+-- of a thunk of the function is a single-entry location. Thus the function
+-- also gives a value in weak-head normal form. See 'singleEntryThunks'.
+singleEntryFunctions :: PointsTo -> Set FunctionName
+singleEntryFunctions analysis = Set.difference (thunksOf True) (thunksOf False)
+  where
+    thunksOf single =
+      Set.fromList
+        [ name
+        | (location, nodes) <- zip [0 ..] (V.toList (resultLocationNodes analysis)),
+          IntSet.member location (resultSingleEntry analysis) == single,
+          GrinThunk name <- Map.keys nodes
+        ]
 
 -- | What the analysis did.
 data PointsToStats = PointsToStats

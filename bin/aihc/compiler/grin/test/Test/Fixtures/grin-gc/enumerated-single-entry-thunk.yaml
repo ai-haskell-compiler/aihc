@@ -1,0 +1,64 @@
+program: |
+  constructor I# [IntRep]
+  constructor Box [BoxedRep Lifted]
+
+  pub global entry = (F$entry)
+
+  $one -> BoxedRep Lifted =
+    store (CI# (1 :: IntRep))
+
+  $force (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    call @(BoxedRep Lifted) $one
+
+  $entry -> BoxedRep Lifted =
+    boxed :: BoxedRep Lifted <-
+      store (CI# (2 :: IntRep))
+    once :: BoxedRep Lifted <-
+      store (F$force (boxed :: BoxedRep Lifted))
+    eval @(BoxedRep Lifted) (once :: BoxedRep Lifted)
+expected: |
+  constructor I# [IntRep]
+
+  constructor Box [BoxedRep Lifted]
+
+  pub global entry = (F$entry)
+
+  $one ($cps_return :: BoxedRep Lifted) -> BoxedRep Lifted =
+    $cps_return$gc :: BoxedRep Lifted <-
+      ensure-heap (2 :: WordRep) ($cps_return :: BoxedRep Lifted)
+    $cps_result :: BoxedRep Lifted <-
+      store-unchecked (CI# (1 :: IntRep))
+    continue ($cps_return$gc :: BoxedRep Lifted) ($cps_result :: BoxedRep Lifted)
+
+  $force (x :: BoxedRep Lifted) ($cps_thunk :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted) -> BoxedRep Lifted =
+    call @(TupleRep []) $one ($cps_return :: BoxedRep Lifted)
+
+  $entry ($cps_thunk :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted) -> BoxedRep Lifted =
+    $cps_return$gc :: BoxedRep Lifted, $cps_thunk$gc :: BoxedRep Lifted <-
+      ensure-heap (5 :: WordRep) ($cps_return :: BoxedRep Lifted) ($cps_thunk :: BoxedRep Lifted)
+    boxed :: BoxedRep Lifted <-
+      store-unchecked (CI# (2 :: IntRep))
+    once :: BoxedRep Lifted <-
+      store-unchecked (F$force (boxed :: BoxedRep Lifted))
+    $cps_update :: BoxedRep Lifted <-
+      store-unchecked (P$update_frame/1 ($cps_return$gc :: BoxedRep Lifted) ($cps_thunk$gc :: BoxedRep Lifted))
+    cps-eval-enter $eval @(BoxedRep Lifted) (once :: BoxedRep Lifted) ($cps_update :: BoxedRep Lifted)
+
+  $eval ($thunk :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted) -> TupleRep [] =
+    case ($thunk :: BoxedRep Lifted) as $thunk%1 :: BoxedRep Lifted of
+      tag (F$force) (x :: BoxedRep Lifted) ->
+        call @(TupleRep []) $force (x :: BoxedRep Lifted) ($thunk :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted)
+      _ ->
+        cps-eval @(BoxedRep Lifted) ($thunk :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted)
+
+  $eval_all ($thunk :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted) -> TupleRep [] =
+    case ($thunk :: BoxedRep Lifted) as $thunk%1 :: BoxedRep Lifted of
+      tag (F$entry) ->
+        call @(TupleRep []) $entry ($thunk :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted)
+      tag (F$force) (x :: BoxedRep Lifted) ->
+        call @(TupleRep []) $force (x :: BoxedRep Lifted) ($thunk :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted)
+      _ ->
+        cps-eval @(BoxedRep Lifted) ($thunk :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted)
+status: pass
+reason: one evaluation at most enters the thunk of $force, so its entry gives the continuation to $one and pushes no update frame. The static thunk of $entry is shared, so its entry pushes one.
+enumerated: true
