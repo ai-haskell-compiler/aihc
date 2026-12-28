@@ -5599,6 +5599,13 @@ static void aihc_shade_old(AihcCapability *capability, AihcValue *value) {
     aihc_mark_buffer_push(buffer, (uintptr_t)value);
     return;
   }
+  case AIHC_REGION_COMPACT:
+    /* The marker marks the block of the owner of the compact region. */
+    if ((aihc_pinned_block_of(aihc_compact_owner(value))->bytes &
+         AIHC_PINNED_CYCLE_MARK) == 0) {
+      aihc_mark_buffer_push(buffer, (uintptr_t)value);
+    }
+    return;
   case AIHC_REGION_LARGE:
   case AIHC_REGION_PINNED:
     if (aihc_pinned_generation(aihc_pinned_block_of(value)) == 2) {
@@ -6856,11 +6863,8 @@ static void aihc_collect_follow(AihcCapability *capability, int follow,
        way to this stop. It ran no program code after that stop, so its
        local heap is as it was at the start of the cycle. */
     if (machine->gen2_cycle_active) {
-      uint64_t started_ns = aihc_host_monotonic_ns();
+      /* The time is in the time of the stop. */
       aihc_snapshot_scan(capability, capability);
-      AihcGcProfile *profile = &aihc_gc_profiles[capability->index];
-      ++profile->snapshot_leader_count;
-      profile->snapshot_leader_ns += aihc_host_monotonic_ns() - started_ns;
     }
     __atomic_store_n(&aihc_snapshot_pending[capability->index], 0,
                      __ATOMIC_RELEASE);

@@ -1938,6 +1938,7 @@ void freeHaskellFunctionPtr(void *entry) {
 static void aihc_callback_frame_enter(AihcCallbackFrame *frame,
                                       AihcCapability *capability,
                                       AihcValue *closure,
+                                      AihcCallbackSlot *slot,
                                       const AihcInfo *stop_info) {
   /* During a handover, other OS threads can add frames to the list, and
      the call of this OS thread has a record. */
@@ -1961,7 +1962,9 @@ static void aihc_callback_frame_enter(AihcCallbackFrame *frame,
   *frame = (AihcCallbackFrame){0};
   frame->previous = capability->callback_frames;
   frame->capability = capability;
-  frame->closure = closure;
+  /* The capability can collect its local heap when it takes the
+     capability again, and that collection can move the closure of a slot. */
+  frame->closure = slot != NULL ? slot->closure : closure;
   frame->stack_limit = capability->stack_limit;
   capability->callback_frames = frame;
   /* The callback runs on the stack of the thread that made the foreign call.
@@ -1991,7 +1994,7 @@ void aihc_callback_enter(AihcCallbackFrame *frame, AihcBackendEntry entry,
   if (slot == NULL || slot->closure == NULL) {
     aihc_fail("invalid foreign callback");
   }
-  aihc_callback_frame_enter(frame, slot->capability, slot->closure, stop_info);
+  aihc_callback_frame_enter(frame, slot->capability, NULL, slot, stop_info);
 }
 
 void aihc_callback_export_enter(AihcCallbackFrame *frame, AihcValue *closure,
@@ -2001,7 +2004,7 @@ void aihc_callback_export_enter(AihcCallbackFrame *frame, AihcValue *closure,
     aihc_fail("a foreign export was called outside a foreign call of Haskell "
               "code");
   }
-  aihc_callback_frame_enter(frame, capability, closure, stop_info);
+  aihc_callback_frame_enter(frame, capability, closure, NULL, stop_info);
 }
 
 AihcCapability *aihc_callback_machine(AihcCallbackFrame *frame) {
