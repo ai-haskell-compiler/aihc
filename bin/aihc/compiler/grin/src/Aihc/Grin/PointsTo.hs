@@ -106,7 +106,7 @@ module Aihc.Grin.PointsTo
   )
 where
 
-import Aihc.Grin.Analysis (freeExprVars, maximumProgramVarUnique)
+import Aihc.Grin.Analysis (freeExprVars, isSaturatedConstructor, maximumProgramVarUnique)
 import Aihc.Grin.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
 import Control.Monad (forM, forM_, guard, unless, when, zipWithM_)
@@ -2030,7 +2030,7 @@ rewriteExpr analysis declared constructors vars = go
     closureTag function = do
       locations <- locationsOf function
       guard (not (IntSet.member unknownValueLocation locations))
-      let tags = concatMap (Map.keys . nodesOf) (IntSet.toList locations)
+      let tags = filter (not . isSaturatedConstructor) (concatMap (Map.keys . nodesOf) (IntSet.toList locations))
       case List.nub tags of
         [tag@GrinClosure {}] -> Just tag
         _ -> Nothing

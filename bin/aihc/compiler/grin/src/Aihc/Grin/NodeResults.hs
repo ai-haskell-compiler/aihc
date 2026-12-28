@@ -21,6 +21,13 @@
 -- A thunk whose tail is a call does not use this version. The stored node
 -- could then replace the thunk, but the entry would need one more frame.
 --
+-- A tail can also be an evaluation. The second version then evaluates the
+-- value in a frame of its own, and it reads the fields. It does this only
+-- when each possible thunk updates itself. See 'updatesEachThunk'.
+--
+-- The pass can leave a store whose object no code uses, because the tail
+-- now returns the fields. The pass removes these stores at the end.
+--
 -- The pass runs after 'Aihc.Grin.Enumerate'. Thus an application is a call
 -- of a function with an alternative for each closure, and it can also give
 -- its result in registers.
@@ -32,7 +39,7 @@ where
 import Aihc.Grin.Analysis (freeExprVars, freeValueVars, maximumProgramVarUnique)
 import Aihc.Grin.Cps (grinExprSize)
 import Aihc.Grin.Dce (dceGrinProgram)
-import Aihc.Grin.PointsTo (PointsTo, PossibleTags (..), resultTags, valueTags)
+import Aihc.Grin.PointsTo (PointsTo, PossibleTags (..), resultTags, singleEntryFunctions, valueTags)
 import Aihc.Grin.Syntax
 import Control.Monad.Trans.State.Strict (State, gets, modify', runState)
 import Data.List qualified as List
@@ -62,6 +69,8 @@ data Tail
   = TailResult !Result
   | -- | An object that the tail reads after an evaluation.
     TailObject
+  | -- | The evaluation of a value.
+    TailEval !GrinValue
   | TailCall !FunctionName
 
 -- | The registers of a result. Each constructor has a number and the
@@ -97,7 +106,7 @@ copyLimit = 30
 -- | Make and use the versions that return in registers. The result has no
 -- function that the program does not need.
 returnNodesInRegisters :: Maybe PointsTo -> GrinProgram -> GrinProgram
-returnNodesInRegisters analysis program = dceGrinProgram program {grinFunctions = functions <> versions}
+returnNodesInRegisters analysis program = dceGrinProgram program {grinFunctions = [function {grinFunctionBody = removeUnusedValues (grinFunctionBody function)} | function <- functions <> versions]}
   where
     ((functions, versions), _) =
       runState
@@ -131,14 +140,30 @@ returnNodesInRegisters analysis program = dceGrinProgram program {grinFunctions 
           | next == known = known
           | otherwise = settle next
           where
-            next = Map.mapWithKey (\name -> foldMap (tailResult known (possibleNodes (analysis >>= \facts -> resultTags facts name)))) tails
-    -- The result of a tail. The second argument is the result of the tails
-    -- that give an object.
-    tailResult known object given =
+            next = Map.mapWithKey (\name -> foldMap (tailResult known name (possibleNodes (analysis >>= \facts -> resultTags facts name)))) tails
+    -- The result of a tail of a function. The third argument is the result
+    -- of the tails that give an object.
+    tailResult known function object given =
       case given of
         TailResult value -> value
         TailObject -> object
+        TailEval value
+          | updatesEachThunk function value -> object
+          | otherwise -> Other
         TailCall name -> Map.findWithDefault Other name known
+    -- Whether each thunk that an evaluation can enter pushes an update frame.
+    -- The second version needs a frame for the evaluation. A loop through
+    -- thunks without update frames uses a constant stack, and the additional
+    -- frames would make it use more and more. A static thunk is shared, so
+    -- it always updates itself.
+    updatesEachThunk function value =
+      case value of
+        GrinGlobalValue _ -> True
+        GrinVarValue var
+          | Just (PossibleTags tags False) <- analysis >>= \facts -> valueTags facts function var ->
+              and [Set.notMember name singleEntry | GrinThunk name <- Set.toList tags]
+        _ -> False
+    singleEntry = maybe Set.empty singleEntryFunctions analysis
     possibleNodes tags =
       case tags of
         Just (PossibleTags known False)
@@ -221,7 +246,7 @@ returnNodesInRegisters analysis program = dceGrinProgram program {grinFunctions 
               GrinBind vars (GrinCall (ResultRep (layoutRep layout)) version arguments) <$> rewrite function target known consumed
         GrinBind [var] value@(GrinCase _ _ (_ : _)) body
           | consumes var body,
-            Nodes True names <- foldMap (tailResult results (possibleNodes (analysis >>= \facts -> valueTags facts function var))) (functionTails globals known value),
+            Nodes True names <- foldMap (tailResult results function (possibleNodes (analysis >>= \facts -> valueTags facts function var))) (functionTails globals known value),
             Just layout <- layoutOf names -> do
               (vars, tag, slots) <- resultVars layout
               consumed <- consume static var layout tag slots body
@@ -249,6 +274,9 @@ returnNodesInRegisters analysis program = dceGrinProgram program {grinFunctions 
                 then pure (GrinConstant (nodeValues layout name fields))
                 else unreachable value
         GrinConstant [value] -> takeApart names layout value
+        GrinEval {} -> do
+          value <- freshVar "$evaluated" liftedGrinRep
+          GrinBind [value] expression <$> takeApart names layout (GrinVarValue value)
         GrinCall _ callee arguments -> do
           version <- versionOf callee names
           pure (GrinCall (ResultRep (layoutRep layout)) version arguments)
@@ -326,9 +354,7 @@ functionTails globals = go
         GrinStore (GrinNode (GrinConstructor name 0) fields) -> [TailResult (Nodes (not (null fields)) (Set.singleton name))]
         GrinConstant [value] | Just (name, _) <- knownNode globals known value -> [TailResult (Nodes False (Set.singleton name))]
         GrinConstant [value] | isLiftedRuntimeRep (grinValueRuntimeRep value) -> [TailObject]
-        -- The value stays in the thunk. To load its fields and to store them
-        -- again in a different caller costs more than the pointer.
-        GrinEval {} -> [TailResult Other]
+        GrinEval _ runtimeRep value | isLiftedRuntimeRep runtimeRep -> [TailEval value]
         GrinCall _ name _ -> [TailCall name]
         GrinThrow _ -> []
         GrinPrimitiveCall _ name _ | name == "raise#" || name == "raiseIO#" -> []
@@ -474,6 +500,38 @@ sinkObject var alias object = go
         GrinConstant _ -> True
         GrinFetch _ _ -> True
         GrinStore _ -> True
+        _ -> False
+
+-- | Remove each store, each constant, and each fetch whose results no code
+-- uses.
+removeUnusedValues :: GrinExpr -> GrinExpr
+removeUnusedValues = fst . go
+  where
+    -- The second result is the set of the free variables.
+    go expression =
+      case expression of
+        GrinBind vars value body
+          | pureValue value, all (`Set.notMember` free) vars -> (body', free)
+          | otherwise ->
+              let (value', used) = go value
+               in (GrinBind vars value' body', used <> (free `Set.difference` Set.fromList vars))
+          where
+            (body', free) = go body
+        GrinCase scrutinee binder alternatives ->
+          let results = map alternativeResult alternatives
+           in (GrinCase scrutinee binder (map fst results), freeValueVars scrutinee <> foldMap (\(_, free) -> Set.delete binder free) results)
+        GrinStoreRec bindings body ->
+          let group = GrinStoreRec bindings (fst (go body))
+           in (group, freeExprVars group)
+        _ -> (expression, freeExprVars expression)
+    alternativeResult alternative =
+      let (rhs, free) = go (grinAltRhs alternative)
+       in (alternative {grinAltRhs = rhs}, free `Set.difference` Set.fromList (grinAltBinders alternative))
+    pureValue value =
+      case value of
+        GrinStore _ -> True
+        GrinConstant _ -> True
+        GrinFetch _ _ -> True
         _ -> False
 
 freshVar :: Text -> GrinRep -> PassM GrinVar

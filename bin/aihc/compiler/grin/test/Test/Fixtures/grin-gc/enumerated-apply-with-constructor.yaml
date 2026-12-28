@@ -1,0 +1,104 @@
+program: |
+  constructor Box [BoxedRep Lifted]
+
+  pub global entry = (F$entry)
+
+  $first (a :: BoxedRep Lifted) (b :: BoxedRep Lifted) -> BoxedRep Lifted =
+    constant (a :: BoxedRep Lifted)
+
+  $second (a :: BoxedRep Lifted) (b :: BoxedRep Lifted) -> BoxedRep Lifted =
+    constant (b :: BoxedRep Lifted)
+
+  $use (select :: IntRep) (value :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case (select :: IntRep) as select%1 :: IntRep of
+      (0 :: IntRep) ->
+        apply @(BoxedRep Lifted) (value :: BoxedRep Lifted) (value :: BoxedRep Lifted)
+      _ ->
+        constant (value :: BoxedRep Lifted)
+
+  $entry -> BoxedRep Lifted =
+    box :: BoxedRep Lifted <-
+      store (CBox global-ref entry)
+    first :: BoxedRep Lifted <-
+      store (P$first/1 (box :: BoxedRep Lifted))
+    one :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $use (0 :: IntRep) (first :: BoxedRep Lifted)
+    second :: BoxedRep Lifted <-
+      store (P$second/1 (one :: BoxedRep Lifted))
+    two :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $use (0 :: IntRep) (second :: BoxedRep Lifted)
+    boxed :: BoxedRep Lifted <-
+      store (CBox (two :: BoxedRep Lifted))
+    call @(BoxedRep Lifted) $use (1 :: IntRep) (boxed :: BoxedRep Lifted)
+expected: |-
+  constructor Box [BoxedRep Lifted]
+
+  pub global entry = (F$entry)
+
+  $first (a :: BoxedRep Lifted) (b :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted) -> BoxedRep Lifted =
+    continue ($cps_return :: BoxedRep Lifted) (a :: BoxedRep Lifted)
+
+  $second (a :: BoxedRep Lifted) (b :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted) -> BoxedRep Lifted =
+    continue ($cps_return :: BoxedRep Lifted) (b :: BoxedRep Lifted)
+
+  $use (select :: IntRep) (value :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case (select :: IntRep) as select%1 :: IntRep of
+      (0 :: IntRep) ->
+        call @(TupleRep []) $apply (value :: BoxedRep Lifted) (value :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted)
+      _ ->
+        continue ($cps_return :: BoxedRep Lifted) (value :: BoxedRep Lifted)
+
+  $entry ($cps_thunk :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted) -> BoxedRep Lifted =
+    $cps_return$gc :: BoxedRep Lifted, $cps_thunk$gc :: BoxedRep Lifted <-
+      ensure-heap (4 :: WordRep) ($cps_return :: BoxedRep Lifted) ($cps_thunk :: BoxedRep Lifted)
+    box :: BoxedRep Lifted <-
+      store-unchecked (CBox global-ref entry)
+    first :: BoxedRep Lifted <-
+      store-unchecked (P$first/1 (box :: BoxedRep Lifted))
+    $cps_update :: BoxedRep Lifted <-
+      store-unchecked (P$update_frame/1 ($cps_return$gc :: BoxedRep Lifted) ($cps_thunk$gc :: BoxedRep Lifted))
+    $cps_continuation :: BoxedRep Lifted <-
+      store-unchecked (P$entry_cont_2/1 ($cps_update :: BoxedRep Lifted))
+    call @(TupleRep []) $use (0 :: IntRep) (first :: BoxedRep Lifted) ($cps_continuation :: BoxedRep Lifted)
+
+  $apply ($function :: BoxedRep Lifted) ($argument :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case ($function :: BoxedRep Lifted) as $function%1 :: BoxedRep Lifted of
+      tag (P$first/1) ($field :: BoxedRep Lifted) ->
+        call @(TupleRep []) $first ($field :: BoxedRep Lifted) ($argument :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted)
+      tag (P$second/1) ($field%1 :: BoxedRep Lifted) ->
+        call @(TupleRep []) $second ($field%1 :: BoxedRep Lifted) ($argument :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted)
+
+  $entry_cont ($cps_update :: BoxedRep Lifted) (two :: BoxedRep Lifted) -> BoxedRep Lifted =
+    $cps_update$gc :: BoxedRep Lifted, two$gc :: BoxedRep Lifted <-
+      ensure-heap (2 :: WordRep) ($cps_update :: BoxedRep Lifted) (two :: BoxedRep Lifted)
+    boxed :: BoxedRep Lifted <-
+      store-unchecked (CBox (two$gc :: BoxedRep Lifted))
+    call @(TupleRep []) $use (1 :: IntRep) (boxed :: BoxedRep Lifted) ($cps_update$gc :: BoxedRep Lifted)
+
+  $entry_cont_2 ($cps_update :: BoxedRep Lifted) (one :: BoxedRep Lifted) -> BoxedRep Lifted =
+    $cps_update$gc :: BoxedRep Lifted, one$gc :: BoxedRep Lifted <-
+      ensure-heap (2 :: WordRep) ($cps_update :: BoxedRep Lifted) (one :: BoxedRep Lifted)
+    second :: BoxedRep Lifted <-
+      store-unchecked (P$second/1 (one$gc :: BoxedRep Lifted))
+    $cps_continuation :: BoxedRep Lifted <-
+      store-unchecked (P$entry_cont/1 ($cps_update$gc :: BoxedRep Lifted))
+    call @(TupleRep []) $use (0 :: IntRep) (second :: BoxedRep Lifted) ($cps_continuation :: BoxedRep Lifted)
+
+  $eval_all ($thunk :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted) -> TupleRep [] =
+    case ($thunk :: BoxedRep Lifted) as $thunk%1 :: BoxedRep Lifted of
+      tag (F$entry) ->
+        call @(TupleRep []) $entry ($thunk :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted)
+      _ ->
+        cps-eval @(BoxedRep Lifted) ($thunk :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted)
+
+  $enter_closure ($function :: BoxedRep Lifted) ($argument :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted) -> TupleRep [] =
+    case ($function :: BoxedRep Lifted) as $function%1 :: BoxedRep Lifted of
+      tag (P$first/1) (a :: BoxedRep Lifted) ->
+        call @(TupleRep []) $first (a :: BoxedRep Lifted) ($argument :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted)
+      tag (P$second/1) (a%1 :: BoxedRep Lifted) ->
+        call @(TupleRep []) $second (a%1 :: BoxedRep Lifted) ($argument :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted)
+      _ ->
+        case ($function :: BoxedRep Lifted) as $function%2 :: BoxedRep Lifted of
+enumerated: true
+status: pass
+reason: the set of the applied value also has a constructor with all its fields, and no application gets it, thus the function of the apply has no default alternative

@@ -1,0 +1,65 @@
+program: |
+  constructor Nothing []
+  constructor Just%1 [BoxedRep Lifted]
+
+  pub global entry = (F$entry)
+
+  global shared = (F$shared)
+
+  $shared -> BoxedRep Lifted =
+    store (CJust global-ref entry)
+
+  $find (key :: IntRep) (value :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case (key :: IntRep) as key%1 :: IntRep of
+      (0 :: IntRep) ->
+        eval @(BoxedRep Lifted) global-ref shared
+      (1 :: IntRep) ->
+        constant global-ref Nothing
+      _ ->
+        store (CJust (value :: BoxedRep Lifted))
+
+  $entry -> BoxedRep Lifted =
+    result :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $find (0 :: IntRep) global-ref entry
+    case (result :: BoxedRep Lifted) as object :: BoxedRep Lifted of
+      data Nothing ->
+        constant global-ref Nothing
+      data Just%1 (found :: BoxedRep Lifted) ->
+        constant (found :: BoxedRep Lifted)
+expected: |-
+  constructor Nothing []
+
+  constructor Just%1 [BoxedRep Lifted]
+
+  pub global entry = (F$entry)
+
+  global shared = (F$shared)
+
+  $shared -> BoxedRep Lifted =
+    store (CJust global-ref entry)
+
+  $entry -> BoxedRep Lifted =
+    $node_tag%3 :: IntRep, $node_field%2 :: BoxedRep Lifted <-
+      call @(TupleRep [IntRep,BoxedRep Lifted]) $find_node (0 :: IntRep) global-ref entry
+    case ($node_tag%3 :: IntRep) as $tag%4 :: IntRep of
+      (0 :: IntRep) ->
+        constant ($node_field%2 :: BoxedRep Lifted)
+      (1 :: IntRep) ->
+        constant global-ref Nothing
+
+  $find_node (key :: IntRep) (value :: BoxedRep Lifted) -> TupleRep [IntRep,BoxedRep Lifted] =
+    case (key :: IntRep) as key%1 :: IntRep of
+      (0 :: IntRep) ->
+        $evaluated%5 :: BoxedRep Lifted <-
+          eval @(BoxedRep Lifted) global-ref shared
+        case ($evaluated%5 :: BoxedRep Lifted) as $object%7 :: BoxedRep Lifted of
+          data Nothing ->
+            constant (1 :: IntRep) (0 :: BoxedRep Lifted)
+          data Just%1 ($field%6 :: BoxedRep Lifted) ->
+            constant (0 :: IntRep) ($field%6 :: BoxedRep Lifted)
+      (1 :: IntRep) ->
+        constant (1 :: IntRep) (0 :: BoxedRep Lifted)
+      _ ->
+        constant (0 :: IntRep) (value :: BoxedRep Lifted)
+status: pass
+reason: One tail evaluates a static thunk. The second version evaluates it in a frame and reads the fields.

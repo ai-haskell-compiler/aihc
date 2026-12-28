@@ -27,7 +27,7 @@ module Aihc.Grin.Enumerate
   )
 where
 
-import Aihc.Grin.Analysis (maximumProgramVarUnique)
+import Aihc.Grin.Analysis (isSaturatedConstructor, maximumProgramVarUnique)
 import Aihc.Grin.Cps (EvalDispatch (..), slotClass)
 import Aihc.Grin.PointsTo (PointsTo, PointsToSet, PossibleTags (..), escapedTags, resultSet, setTags, singleEntryFunctions, valueSet)
 import Aihc.Grin.Syntax
@@ -198,7 +198,7 @@ enumerateEvalApply analysis thunks program =
       case known of
         Nothing -> SiteClosures True Set.empty AllClosures
         Just (PossibleTags tags unknown) ->
-          SiteClosures (unknown || not (all isFunctionClosure tags)) (Set.filter isFunctionClosure tags) (SomeClosures (if unknown then escapedClosures else Set.empty))
+          SiteClosures (unknown || not (all (\tag -> isFunctionClosure tag || isSaturatedConstructor tag) tags)) (Set.filter isFunctionClosure tags) (SomeClosures (if unknown then escapedClosures else Set.empty))
 
     siteEval objects =
       case objects of

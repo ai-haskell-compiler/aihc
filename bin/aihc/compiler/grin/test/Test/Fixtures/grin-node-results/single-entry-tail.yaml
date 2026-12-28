@@ -1,0 +1,49 @@
+program: |
+  constructor Nothing []
+  constructor Just%1 [BoxedRep Lifted]
+
+  pub global entry = (F$entry)
+
+  $once (value :: BoxedRep Lifted) -> BoxedRep Lifted =
+    store (CJust (value :: BoxedRep Lifted))
+
+  $find (key :: IntRep) (value :: BoxedRep Lifted) (rest :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case (key :: IntRep) as key%1 :: IntRep of
+      (0 :: IntRep) ->
+        eval @(BoxedRep Lifted) (rest :: BoxedRep Lifted)
+      _ ->
+        store (CJust (value :: BoxedRep Lifted))
+
+  $entry -> BoxedRep Lifted =
+    rest :: BoxedRep Lifted <-
+      store (F$once global-ref entry)
+    result :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $find (0 :: IntRep) global-ref entry (rest :: BoxedRep Lifted)
+    case (result :: BoxedRep Lifted) as object :: BoxedRep Lifted of
+      data Just%1 (found :: BoxedRep Lifted) ->
+        constant (found :: BoxedRep Lifted)
+expected: |-
+  constructor Just%1 [BoxedRep Lifted]
+
+  pub global entry = (F$entry)
+
+  $once (value :: BoxedRep Lifted) -> BoxedRep Lifted =
+    store (CJust (value :: BoxedRep Lifted))
+
+  $find (key :: IntRep) (value :: BoxedRep Lifted) (rest :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case (key :: IntRep) as key%1 :: IntRep of
+      (0 :: IntRep) ->
+        eval @(BoxedRep Lifted) (rest :: BoxedRep Lifted)
+      _ ->
+        store (CJust (value :: BoxedRep Lifted))
+
+  $entry -> BoxedRep Lifted =
+    rest :: BoxedRep Lifted <-
+      store (F$once global-ref entry)
+    result :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $find (0 :: IntRep) global-ref entry (rest :: BoxedRep Lifted)
+    case (result :: BoxedRep Lifted) as object :: BoxedRep Lifted of
+      data Just%1 (found :: BoxedRep Lifted) ->
+        constant (found :: BoxedRep Lifted)
+status: pass
+reason: The evaluation in the tail enters a thunk that pushes no update frame. A second version would need a frame, and a loop through such thunks would use more and more stack. Thus the function has no second version.

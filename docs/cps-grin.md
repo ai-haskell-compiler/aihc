@@ -152,6 +152,8 @@ $apply f a = case f of
 
 The default alternative is for an object without an alternative.
 If each object in a complete set has an alternative, the function has no default alternative.
+The set of an applied value can also have constructors with all their fields.
+No application gets such an object, thus these constructors do not need an alternative.
 
 The CPS transformation makes the functions of the evaluations, and one function for all thunks.
 The default alternative of such a function is for an object that is not one of its thunks.
@@ -221,6 +223,11 @@ $find_node key value -> (# int, lifted #) = case key of
   _ -> call $find_node (key - 2) value
 ```
 
+A tail can also evaluate a value.
+The second version then evaluates the value in a frame of its own, and it reads the fields from the object.
+It does this only when each thunk that the evaluation can enter pushes an update frame.
+If not, a loop through these thunks would use more and more stack.
+
 A call uses the second version when its caller examines the result.
 The caller tests the number, and it reads the fields from the registers.
 If a path of the caller needs the object, the caller stores the object on that path only.
@@ -231,6 +238,7 @@ The second version would need one more frame to store the object, and this makes
 
 If all callers use the second version, the first version goes.
 If a large function needs both versions, the first version calls the second version and stores the object.
+The pass also removes each store whose object no code uses after this change.
 A function with an abstract result keeps its body, because `forward` cannot return a new object.
 
 ### Fetch
