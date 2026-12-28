@@ -1,0 +1,60 @@
+program: |
+  constructor Nothing []
+  constructor Just%1 [BoxedRep Lifted]
+  primitive -# :: IntRep/2
+
+  $find (key :: IntRep) (value :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case (key :: IntRep) as key%1 :: IntRep of
+      (0 :: IntRep) ->
+        constant global-ref Nothing
+      (1 :: IntRep) ->
+        store (CJust (value :: BoxedRep Lifted))
+      _ ->
+        next%2 :: IntRep <-
+          primitive-call @IntRep -# (key :: IntRep) (2 :: IntRep)
+        call @(BoxedRep Lifted) $find (next%2 :: IntRep) (value :: BoxedRep Lifted)
+
+  pub $entry (key%3 :: IntRep) (value%4 :: BoxedRep Lifted) -> BoxedRep Lifted =
+    result%5 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $find (key%3 :: IntRep) (value%4 :: BoxedRep Lifted)
+    case (result%5 :: BoxedRep Lifted) as object%6 :: BoxedRep Lifted of
+      data Nothing ->
+        constant (value%4 :: BoxedRep Lifted)
+      data Just%1 (found%7 :: BoxedRep Lifted) ->
+        case (key%3 :: IntRep) as key%8 :: IntRep of
+          (3 :: IntRep) ->
+            constant (object%6 :: BoxedRep Lifted)
+          _ ->
+            constant (found%7 :: BoxedRep Lifted)
+expected: |-
+  constructor Just%1 [BoxedRep Lifted]
+
+  primitive -# :: IntRep/2
+
+  pub $entry (key%3 :: IntRep) (value%4 :: BoxedRep Lifted) -> BoxedRep Lifted =
+    $node_tag%10 :: IntRep, $node_field%9 :: BoxedRep Lifted <-
+      call @(TupleRep [IntRep,BoxedRep Lifted]) $find_node (key%3 :: IntRep) (value%4 :: BoxedRep Lifted)
+    case ($node_tag%10 :: IntRep) as $tag%11 :: IntRep of
+      (0 :: IntRep) ->
+        case (key%3 :: IntRep) as key%8 :: IntRep of
+          (3 :: IntRep) ->
+            result%5 :: BoxedRep Lifted <-
+              store (CJust ($node_field%9 :: BoxedRep Lifted))
+            constant (result%5 :: BoxedRep Lifted)
+          _ ->
+            constant ($node_field%9 :: BoxedRep Lifted)
+      (1 :: IntRep) ->
+        constant (value%4 :: BoxedRep Lifted)
+
+  $find_node (key :: IntRep) (value :: BoxedRep Lifted) -> TupleRep [IntRep,BoxedRep Lifted] =
+    case (key :: IntRep) as key%1 :: IntRep of
+      (0 :: IntRep) ->
+        constant (1 :: IntRep) (0 :: BoxedRep Lifted)
+      (1 :: IntRep) ->
+        constant (0 :: IntRep) (value :: BoxedRep Lifted)
+      _ ->
+        next%2 :: IntRep <-
+          primitive-call @IntRep -# (key :: IntRep) (2 :: IntRep)
+        call @(TupleRep [IntRep,BoxedRep Lifted]) $find_node (next%2 :: IntRep) (value :: BoxedRep Lifted)
+status: pass
+reason: The loop gets a version that returns the number of the constructor and its field. Only the alternative that returns the object stores it. No code calls the first version, so it goes.

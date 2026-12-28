@@ -1,0 +1,41 @@
+program: |
+  constructor Unit [[]]
+  constructor Box%1 [BoxedRep Lifted]
+
+  $make (key :: IntRep) (value :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case (key :: IntRep) as key%1 :: IntRep of
+      (0 :: IntRep) ->
+        store (CUnit)
+      _ ->
+        store (CBox (value :: BoxedRep Lifted))
+
+  pub $entry (key%3 :: IntRep) (value%4 :: BoxedRep Lifted) -> BoxedRep Lifted =
+    result%5 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $make (key%3 :: IntRep) (value%4 :: BoxedRep Lifted)
+    case (result%5 :: BoxedRep Lifted) as object%6 :: BoxedRep Lifted of
+      data Unit ->
+        constant (object%6 :: BoxedRep Lifted)
+      data Box%1 (found%7 :: BoxedRep Lifted) ->
+        constant (found%7 :: BoxedRep Lifted)
+expected: |-
+  constructor Unit [[]]
+
+  pub $entry (key%3 :: IntRep) (value%4 :: BoxedRep Lifted) -> BoxedRep Lifted =
+    $node_tag%9 :: IntRep, $node_field%8 :: BoxedRep Lifted <-
+      call @(TupleRep [IntRep,BoxedRep Lifted]) $make_node (key%3 :: IntRep) (value%4 :: BoxedRep Lifted)
+    case ($node_tag%9 :: IntRep) as $tag%10 :: IntRep of
+      (0 :: IntRep) ->
+        constant ($node_field%8 :: BoxedRep Lifted)
+      (1 :: IntRep) ->
+        result%5 :: BoxedRep Lifted <-
+          store (CUnit)
+        constant (result%5 :: BoxedRep Lifted)
+
+  $make_node (key :: IntRep) (value :: BoxedRep Lifted) -> TupleRep [IntRep,BoxedRep Lifted] =
+    case (key :: IntRep) as key%1 :: IntRep of
+      (0 :: IntRep) ->
+        constant (1 :: IntRep) (0 :: BoxedRep Lifted)
+      _ ->
+        constant (0 :: IntRep) (value :: BoxedRep Lifted)
+status: pass
+reason: The field of the first constructor has no register. Only a constructor without a field has a static object, so the alternative stores a new object.

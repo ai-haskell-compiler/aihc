@@ -37,6 +37,10 @@ module Aihc.Lir.Lower
     appleArm64Target,
     wasip3Target,
     lowerEntry,
+    lowerEntryFor,
+    EntryCalls (..),
+    indirectEntryItems,
+    indirectEntryUnit,
     lowerModule,
     lowerModuleTo,
     LowerPartUses,
@@ -81,8 +85,8 @@ where
 
 import Aihc.Fc.Fold (isCheapPrimitive)
 import Aihc.Grin.Analysis (freeExprVars)
-import Aihc.Grin.Cps (ContinuationFrameKind (..), continuationFrameKindCode)
-import Aihc.Grin.Gc (GcGrinProgram, entryGcProgram, gcContinuationFrames, gcContinuationFunctions, gcFunctionContinuations, gcGrinProgram, nodeWords)
+import Aihc.Grin.Cps (ContinuationFrameKind (..), Enumeration (..), SlotClass (..), continuationFrameKindCode)
+import Aihc.Grin.Gc (GcGrinProgram, entryGcProgram, gcContinuationFrames, gcContinuationFunctions, gcEnumeration, gcFunctionContinuations, gcGrinProgram, gcUpdatingThunks, nodeWords)
 import Aihc.Grin.Primitive (uncheckedByteArrayPrimitive, uncheckedByteArrayWords)
 import Aihc.Grin.Srt
 import Aihc.Grin.Syntax
@@ -327,17 +331,30 @@ lowerModule target settings =
 -- The entry has no functions and allocates no heap object, so it needs no
 -- era words. See 'lowerHeapEras'.
 lowerEntry :: LowerTarget -> Bool -> [Text] -> Either LowerError Module
-lowerEntry target profileCostCentres runtimeOptions = do
+lowerEntry = lowerEntryFor IndirectEntries
+
+-- | How the runtime enters the thunks and the closures of a program.
+data EntryCalls
+  = -- | The program defines the entry functions. See
+    -- 'Aihc.Grin.Enumerate.enumerateEvalApply'.
+    DirectEntries
+  | -- | The entry unit defines the entry functions. They read the entry of
+    -- the object from its info table.
+    IndirectEntries
+  deriving (Eq, Show)
+
+lowerEntryFor :: EntryCalls -> LowerTarget -> Bool -> [Text] -> Either LowerError Module
+lowerEntryFor calls target profileCostCentres runtimeOptions = do
   gcProgram <- either (Left . LowerCpsError . T.pack . show) Right entryGcProgram
-  lowerProgramWithEntry LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerTicky = False, lowerFuzz = False, lowerProfileCostCentres = profileCostCentres, lowerInfoTableMap = False, lowerCopyContinuations = False, lowerInlineForce = True, lowerHeapEras = False, lowerSimplify = True} runtimeOptions gcProgram
+  lowerProgramWithEntry calls LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerTicky = False, lowerFuzz = False, lowerProfileCostCentres = profileCostCentres, lowerInfoTableMap = False, lowerCopyContinuations = False, lowerInlineForce = True, lowerHeapEras = False, lowerSimplify = True} runtimeOptions gcProgram
 
 lowerProgramWith :: LowerOptions -> GcGrinProgram -> Either LowerError Module
-lowerProgramWith options = lowerProgramWithEntry options []
+lowerProgramWith options = lowerProgramWithEntry IndirectEntries options []
 
 -- | 'lowerProgramWith' with the default RTS options of an executable unit.
-lowerProgramWithEntry :: LowerOptions -> [Text] -> GcGrinProgram -> Either LowerError Module
-lowerProgramWithEntry options runtimeOptions gcProgram =
-  Module . snd <$> runLower options gcProgram (lowerProgramItems options runtimeOptions gcProgram)
+lowerProgramWithEntry :: EntryCalls -> LowerOptions -> [Text] -> GcGrinProgram -> Either LowerError Module
+lowerProgramWithEntry calls options runtimeOptions gcProgram =
+  Module . snd <$> runLower options gcProgram (lowerProgramItems calls options runtimeOptions gcProgram)
 
 -- | Supply each complete item to the consumer before conversion proceeds.
 lowerModuleTo :: (Monad m) => LowerTarget -> ModuleSettings -> (Map Symbol Signature -> Item -> m ()) -> GcGrinProgram -> m (Either LowerError ())
@@ -458,10 +475,11 @@ splitGroups weighted = go 0 [] weighted
         part' = weightedAction group : part
     endsPart (Symbol name) = T.foldl' (\hash char -> (hash * 31 + ord char) `mod` 1000003) 7 name `mod` 32 == 0
 
-lowerProgramItems :: LowerOptions -> [Text] -> GcGrinProgram -> LowerUnit -> LowerM ()
-lowerProgramItems options runtimeOptions gcProgram env = do
+lowerProgramItems :: EntryCalls -> LowerOptions -> [Text] -> GcGrinProgram -> LowerUnit -> LowerM ()
+lowerProgramItems calls options runtimeOptions gcProgram env = do
   lowerUnitItems env
-  when (lowerUnitKind options == ExecutableUnit) $
+  when (lowerUnitKind options == ExecutableUnit) $ do
+    when (calls == IndirectEntries) indirectEntryItems
     case lowerHost (lowerTarget options) of
       PosixHost -> lowerExecutableMain runtimeOptions gcProgram
       Wasip3Host -> lowerWasip3Entry gcProgram
@@ -518,6 +536,9 @@ data RuntimeEnter = RuntimeEnter
     enterSupplied :: ![Type],
     enterTargetParameters :: ![Type],
     enterTargetPositions :: !(Maybe ParameterPositions),
+    -- | The target takes the object after the stored values: a thunk that
+    -- updates itself.
+    enterPassesObject :: !Bool,
     enterPassesContinuation :: !Bool,
     -- | The target loads its fields from the frame.
     enterDirect :: !Bool,
@@ -540,6 +561,9 @@ data RuntimeInfo = RuntimeInfo
     infoLayout :: ![GrinRep],
     infoRemainingArity :: !Int,
     infoNext :: !(Maybe Symbol),
+    -- | The word that the table has in place of an entry: the tag word of its
+    -- objects. See 'headerTagWord'.
+    infoDispatch :: !(Maybe Integer),
     infoEnter :: !(Maybe RuntimeEnter),
     infoFrameKind :: !(Maybe ContinuationFrameKind),
     infoObjectKind :: !Int,
@@ -582,12 +606,32 @@ data LowerEnv = LowerEnv
     -- | The stored field count of each thunk body that takes its thunk
     -- directly.
     envThunkEntries :: !(Map FunctionName Int),
+    -- | The entries of the thunks that update themselves, with the info
+    -- table and the words of the thunk.
+    envUpdatingThunks :: !(Map FunctionName (Symbol, Int)),
+    -- | The static thunks of the unit. The symbol of such an object is an
+    -- address without a pointer tag. The symbol of a static constructor can
+    -- contain the tag.
+    envStaticThunks :: !(Set Symbol),
     -- | The continuation parameter of each function that takes one.
     envFunctionContinuations :: !(Map FunctionName GrinVar),
     envForwardingFunctions :: !(Set FunctionName),
     -- | The functions that another unit calls directly. Their symbols are
     -- exported.
     envExportedFunctions :: !(Set FunctionName),
+    -- | The functions that enter all thunks and closures of the program. A
+    -- program with these functions has no indirect call of a thunk or of a
+    -- closure.
+    envEnumeration :: !(Maybe Enumeration),
+    -- | The info tables of the thunks of a function, and of its closures
+    -- that need the given number of argument groups.
+    envTagInfos :: !(Map (FunctionName, Maybe Int) [Symbol]),
+    -- | The tag word of each info table of the program, in a program with
+    -- an enumeration. It is the header of a new object of the table. See
+    -- 'headerTagWord'.
+    envHeaderWords :: !(Map Symbol Integer),
+    -- | The info tables of the tag words, in the order of their numbers.
+    envNumberedInfos :: !(Map Integer Symbol),
     envInfoSymbols :: !(Map RuntimeInfoKey Symbol),
     -- | The index of each constructor that the unit names, also of a
     -- constructor of another unit.
@@ -606,8 +650,18 @@ data LowerEnv = LowerEnv
 -- | Shared functions that lowered code tail-calls.
 data Helper
   = HelperEval
+  | -- | The runtime takes an object that the code of an enumeration cannot
+    -- finish: a claimed thunk, an interrupted evaluation, or any object when
+    -- the thread must stop or its stack chunk is full.
+    HelperEvalSlow
+  | -- | The end of an evaluation of an object that is not a thunk of the
+    -- program. See 'compileEvaluated'.
+    HelperEvaluated
   | -- | Evaluation without an update frame, for a single-entry thunk.
     HelperEvalSingleEntry
+  | -- | The update of a thunk with a value, for the continuation of its
+    -- evaluation.
+    HelperCpsUpdate
   | HelperResume
   | HelperExit
   | HelperCStringLength
@@ -638,6 +692,10 @@ data Helper
   | -- | The entry of each replay closure. It puts the code and the
     -- arguments of the closure into the replay slots.
     HelperReplayClosure
+  | -- | Push the frame of a continuation and evaluate a value. A program
+    -- with an enumeration uses it when the frame does not fit in the stack
+    -- chunk, or when the thread must stop.
+    HelperPushEval ![Type]
   | -- | The slow branch of a WHNF test that pushes the frame of a
     -- continuation and evaluates the value. It takes the value, the info
     -- table of the frame, and the fields of the frame, which have these
@@ -649,7 +707,10 @@ helperSymbol :: Helper -> Symbol
 helperSymbol helper =
   Symbol $ case helper of
     HelperEval -> "aihc_lir_eval"
+    HelperEvalSlow -> "aihc_lir_eval_slow"
+    HelperEvaluated -> "aihc_lir_evaluated"
     HelperEvalSingleEntry -> "aihc_lir_eval_single_entry"
+    HelperCpsUpdate -> "aihc_lir_cps_update"
     HelperResume -> "aihc_lir_resume"
     HelperExit -> "aihc_lir_exit"
     HelperCStringLength -> "aihc_lir_cstring_length"
@@ -663,8 +724,9 @@ helperSymbol helper =
     HelperReplayClosure -> "aihc_lir_replay_enter"
     HelperForce update shape ->
       "aihc_lir_force_"
-        <> (case update of EvalUpdate -> ""; EvalSingleEntry -> "single_")
+        <> (case update of EvalUpdate -> ""; _ -> "single_")
         <> wordsName shape
+    HelperPushEval shape -> "aihc_lir_push_eval_" <> wordsName shape
   where
     wordsName shape = replayShapeName [(ty, True) | ty <- shape]
 
@@ -782,6 +844,8 @@ data UnitState = UnitState
     unitCostCentres :: !(Map FunctionName Symbol),
     -- | See 'lowerInfoTableMap'.
     unitInfoTableMap :: !Bool,
+    -- | Whether the program has an enumeration of its thunks and closures.
+    unitEnumerated :: !Bool,
     -- | Each info table of the unit so far with its source, latest first.
     -- See 'lowerInfoSources'.
     unitInfoSources :: ![(Symbol, InfoSource)],
@@ -913,6 +977,7 @@ initialLowerState options env gcProgram =
             unitSimplify = lowerSimplify options,
             unitCostCentres = Map.empty,
             unitInfoTableMap = lowerInfoTableMap options,
+            unitEnumerated = isJust (envEnumeration env),
             unitInfoSources = [],
             unitProfileSites = Map.empty,
             unitTickyFunctions = Map.empty,
@@ -969,12 +1034,18 @@ lowerEnvironment options gcProgram =
       envContinuationFunctions = continuationFunctions,
       envFrameEntries = frameEntries,
       envThunkEntries = thunkEntries,
+      envUpdatingThunks = Map.fromList [(name, (symbol, nodeWords (GrinNode (GrinThunk name) [GrinLitValue (GrinLitInt rep 0) | rep <- fields]))) | (ThunkRuntimeInfo name fields, symbol) <- Map.toList infoSymbols, Set.member name updatingThunks],
+      envStaticThunks = Set.fromList [globalSymbol (grinGlobalName global) | global <- grinGlobals program, GrinNode (GrinThunk _) _ <- [grinGlobalNode global]],
       envFunctionContinuations = gcFunctionContinuations gcProgram,
       envForwardingFunctions = forwardingFunctions,
       envExportedFunctions = exportedFunctions,
-      envInfoSymbols = Map.fromList [(key, infoSymbol info) | (key, info) <- constructorEntries <> functionEntries],
+      envEnumeration = enumeration,
+      envTagInfos = tagInfos,
+      envHeaderWords = headerWords,
+      envNumberedInfos = Map.fromList [(number, symbol) | (symbol, number) <- Map.toList infoNumbers],
+      envInfoSymbols = Map.fromList [(key, infoSymbol info) | (key, info) <- infoEntries],
       envConstructorIndices = constructorIndices <> grinImportedConstructors program,
-      envInfos = map (placeEnter . snd) (constructorEntries <> functionEntries),
+      envInfos = map (placeEnter . numberInfo . snd) infoEntries,
       envEnterStubs = enterStubs,
       envStaticReferences = staticReferences,
       envSrtSymbols = srtSymbols,
@@ -982,6 +1053,44 @@ lowerEnvironment options gcProgram =
     }
   where
     program = gcGrinProgram gcProgram
+    updatingThunks = gcUpdatingThunks gcProgram
+    enumeration = gcEnumeration gcProgram
+    tagInfos =
+      Map.fromListWith
+        (flip (<>))
+        [ ((name, groups), [symbol])
+        | (key, symbol) <- Map.toAscList infoSymbols,
+          (name, groups) <- case key of
+            ThunkRuntimeInfo name _ -> [(name, Nothing)]
+            ClosureRuntimeInfo name _ layouts -> [(name, Just (length layouts)) | not (null layouts), Set.notMember name continuationFunctions]
+            ConstructorRuntimeInfo {} -> []
+        ]
+    infoEntries = constructorEntries <> functionEntries
+    -- The thunks and the closures have the first numbers, because a branch
+    -- table has one entry for each number between its first and its last. For
+    -- the same reason, the tags of one case stay together. See 'tagPlaces'. The
+    -- low three bits of the number of a constructor are the tag of its
+    -- pointers. Thus the numbers of the constructors have gaps. The
+    -- constructors of one type that have the tag seven stay together, because
+    -- a case selects its alternative from the other bits of their numbers.
+    infoNumbers
+      | isNothing enumeration = Map.empty
+      | otherwise = Map.fromList (zip entered [1 ..] <> constructorNumbers)
+      where
+        entered = concatMap snd (List.sortOn (place . fst) (Map.toAscList tagInfos))
+        place tag = Map.findWithDefault [maxBound] tag places
+        places = tagPlaces program
+        firstGroup = toInteger (length entered) `div` 8 + 1
+        constructorNumbers =
+          [ (symbol, 8 * group + tag)
+          | (tag, symbols) <- Map.toList (Map.fromListWith (flip (<>)) [(infoPointerTag info, [infoSymbol info]) | (_, info) <- constructorEntries]),
+            (group, symbol) <- zip [firstGroup ..] symbols
+          ]
+    infoPointerTag info
+      | infoObjectKind info == runtimeObjectNode = constructorPointerTag (infoConstructorIndex info)
+      | otherwise = 0
+    headerWords = Map.fromList [(infoSymbol info, headerTagWord info number) | (_, info) <- infoEntries, Just number <- [Map.lookup (infoSymbol info) infoNumbers]]
+    numberInfo info = info {infoDispatch = Map.lookup (infoSymbol info) headerWords}
     -- An extern function has no code in this unit, so its stub stays with
     -- the info table.
     ownFunctions = Set.fromList [Map.findWithDefault (functionSymbol name) name functionSymbols | name <- map grinFunctionName (grinFunctions program)]
@@ -1077,6 +1186,7 @@ lowerEnvironment options gcProgram =
               -- byte cannot hold that width.
               infoRemainingArity = 0,
               infoNext = if stage == SaturatedConstructor then Nothing else Just saturated,
+              infoDispatch = Nothing,
               infoEnter = Nothing,
               infoFrameKind = Nothing,
               infoObjectKind = runtimeInfoKeyObjectKind key,
@@ -1115,9 +1225,12 @@ lowerEnvironment options gcProgram =
               infoIdentity = DataCode (if name `Set.member` forwardingFunctions then Nothing else Just target),
               infoFields = runtimeInfoKeyFields key,
               infoLayout = runtimeInfoKeyLayout key,
-              infoRemainingArity = runtimeInfoKeyRemainingArity key,
+              infoRemainingArity = case key of
+                ThunkRuntimeInfo {} | Set.member name updatingThunks -> selfUpdatingThunkArity
+                _ -> runtimeInfoKeyRemainingArity key,
               infoNext = runtimeInfoKeyNext key >>= (`Map.lookup` infoSymbols),
-              infoEnter = if name `Set.member` forwardingFunctions then Nothing else runtimeEnter target name key,
+              infoDispatch = Nothing,
+              infoEnter = if name `Set.member` forwardingFunctions || Map.member symbol infoNumbers then Nothing else runtimeEnter target name key,
               infoFrameKind = Map.lookup name continuationFrames,
               infoObjectKind = runtimeInfoKeyObjectKind key,
               infoSrt = Map.lookup name srtSymbols,
@@ -1137,7 +1250,7 @@ lowerEnvironment options gcProgram =
       | otherwise = directFrameEntries continuationFunctions forwardingFunctions functionParameters shapes called
     thunkEntries
       | lowerExposeFunctions options = Map.empty
-      | otherwise = directThunkEntries functionParameters shapes called program
+      | otherwise = directThunkEntries (isJust enumeration) updatingThunks functionParameters shapes called program
     parameterPositions
       | lowerExposeFunctions options = Map.empty
       | otherwise = privateParameterPositions exportedFunctions continuationFunctions (frameEntries <> thunkEntries) shapes called program
@@ -1160,6 +1273,7 @@ lowerEnvironment options gcProgram =
                     enterSupplied = map repType (concat layouts),
                     enterTargetParameters = targetParameters name,
                     enterTargetPositions = Map.lookup name parameterPositions,
+                    enterPassesObject = False,
                     enterPassesContinuation = name `Set.notMember` continuationFunctions,
                     enterDirect = Map.member name frameEntries,
                     enterPlaced = False
@@ -1169,11 +1283,12 @@ lowerEnvironment options gcProgram =
             RuntimeEnter
               { enterTarget = target,
                 enterStoredOffset = thunkOwnerWords,
-                enterStored = map repType fields,
+                enterStored = thunkEntryFields updatingThunks functionParameters name fields,
                 enterObjectTag = 0,
                 enterSupplied = [],
                 enterTargetParameters = targetParameters name,
                 enterTargetPositions = Map.lookup name parameterPositions,
+                enterPassesObject = Set.member name updatingThunks,
                 enterPassesContinuation = True,
                 enterDirect = Map.member name thunkEntries,
                 enterPlaced = False
@@ -1195,13 +1310,54 @@ directFrameEntries frames forwards parameters shapes called =
       Map.lookup name parameters == Just (map repType (fields <> concat layouts))
     ]
 
--- | The functions that a direct call of the program names.
+-- | The functions that a direct call of the program names. The call of the
+-- entry of a thunk from the case that selects it is not such a call, because
+-- that case has the thunk. See 'thunkEntryCall'.
 calledFunctions :: GrinProgram -> Set FunctionName
 calledFunctions program = foldl' (\names function -> calls names (grinFunctionBody function)) Set.empty (grinFunctions program)
   where
     calls names expression = case expression of
       GrinCall _ name _ -> Set.insert name names
+      GrinCase scrutinee _ alternatives -> foldl' calls names [grinAltRhs alternative | alternative <- alternatives, isNothing (thunkEntryCall scrutinee alternative)]
       _ -> foldl' calls names (grinSubexpressions expression)
+
+-- | A key for each tag of a thunk or of a closure in a case. The order of the
+-- keys keeps the tags of one case together: first the tags of the largest
+-- case, and in them the tags of the next one. A key is the ascending list of
+-- the ranks of the cases with the tag. Each list has a last element that is
+-- larger than each rank, thus a tag of more cases comes first.
+tagPlaces :: GrinProgram -> Map (FunctionName, Maybe Int) [Int]
+tagPlaces program =
+  Map.map
+    (<> [maxBound])
+    (Map.fromListWith (flip (<>)) [(tag, [rank]) | (rank, tags) <- zip [0 ..] ranked, tag <- Set.toAscList tags])
+  where
+    ranked = List.sortOn (negate . Set.size) (Set.toAscList (foldl' cases Set.empty (map grinFunctionBody (grinFunctions program))))
+    cases known expression = foldl' cases (known' expression) (grinSubexpressions expression)
+      where
+        known' (GrinCase _ _ alternatives)
+          | tags <- Set.fromList [tag | GrinTagAlt node <- map grinAltCon alternatives, Just tag <- [tagOf node]],
+            Set.size tags > tableCompareLimit =
+              Set.insert tags known
+        known' _ = known
+    tagOf node = case node of
+      GrinThunk name -> Just (name, Nothing)
+      GrinClosure name layouts -> Just (name, Just (length layouts))
+      GrinConstructor {} -> Nothing
+
+-- | The entry that an alternative calls when it only enters the thunk of the
+-- case: the arguments are the fields of the thunk, the thunk, and the
+-- continuation. The result also has the last two arguments.
+thunkEntryCall :: GrinValue -> GrinAlt -> Maybe (FunctionName, [GrinValue])
+thunkEntryCall scrutinee alternative =
+  case (grinAltCon alternative, grinAltRhs alternative) of
+    (GrinTagAlt (GrinThunk name), GrinCall _ callee arguments)
+      | callee == name,
+        (fields, supplied@[object, _]) <- splitAt (length arguments - 2) arguments,
+        fields == map GrinVarValue (grinAltBinders alternative),
+        object == scrutinee ->
+          Just (name, supplied)
+    _ -> Nothing
 
 -- | The expressions directly in an expression.
 grinSubexpressions :: GrinExpr -> [GrinExpr]
@@ -1325,15 +1481,18 @@ privateParameterPositions exported frames directEntries shapes called program =
 -- with a reservation keeps its stub: a replay could not load the free
 -- variables again, because another capability can update the thunk in the
 -- meantime, and the collector does not scan the free variables of an
--- evaluated thunk.
-directThunkEntries :: Map FunctionName [Type] -> Map FunctionName [RuntimeInfoKey] -> Set FunctionName -> GrinProgram -> Map FunctionName Int
-directThunkEntries parameters shapes called program =
+-- evaluated thunk. In a program with an enumeration, the replay evaluates
+-- the thunk again, thus each body can load the free variables. See
+-- 'enterThunkSymbol'.
+directThunkEntries :: Bool -> Set FunctionName -> Map FunctionName [Type] -> Map FunctionName [RuntimeInfoKey] -> Set FunctionName -> GrinProgram -> Map FunctionName Int
+directThunkEntries enumerated updating parameters shapes called program =
   Map.fromList
-    [ (name, length fields)
+    [ (name, length stored)
     | (name, [ThunkRuntimeInfo _ fields]) <- Map.toList shapes,
       Set.notMember name called,
-      Set.notMember name reserved,
-      Map.lookup name parameters == Just (map repType fields <> [Ptr])
+      enumerated || Set.notMember name reserved,
+      let stored = thunkEntryFields updating parameters name fields,
+      Map.lookup name parameters == Just (stored <> [Ptr | Set.member name updating] <> [Ptr])
     ]
   where
     reserved = Set.fromList [grinFunctionName function | function <- grinFunctions program, reservation (grinFunctionBody function)]
@@ -1342,6 +1501,23 @@ directThunkEntries parameters shapes called program =
       GrinAllocate {} -> True
       GrinSafepoint {} -> True
       _ -> any reservation (grinSubexpressions expression)
+
+-- | The fields of a thunk that its entry reads. A thunk that updates itself
+-- can have more fields, which only make it large enough for its result. The
+-- entry of such a thunk takes the thunk and the continuation after the
+-- fields.
+thunkEntryFields :: Set FunctionName -> Map FunctionName [Type] -> FunctionName -> [GrinRep] -> [Type]
+thunkEntryFields updating parameters name fields
+  | Set.member name updating = take (length (Map.findWithDefault [] name parameters) - 2) types
+  | otherwise = types
+  where
+    types = map repType fields
+
+-- | The remaining_arity byte of the info table of a thunk that updates
+-- itself. An evaluation in the runtime then pushes no update frame. The
+-- runtime has the same value in @AIHC_THUNK_SELF_UPDATING@.
+selfUpdatingThunkArity :: Int
+selfUpdatingThunkArity = 1
 
 -- | The Lir symbol of one GRIN function.
 functionSymbol :: FunctionName -> Symbol
@@ -1467,7 +1643,8 @@ referenceConstructorInfo name stage = do
 requireHelper :: Helper -> LowerM Symbol
 requireHelper helper = do
   let symbol = helperSymbol helper
-  case sharedHelperSignature helper of
+  enumerated <- getsUnit unitEnumerated
+  case if enumerated && not (sharedWithEnumeration helper) then Nothing else sharedHelperSignature helper of
     Just signature ->
       modifyUnit $ \unit ->
         unit
@@ -1490,7 +1667,10 @@ requireHelper helper = do
 helperSignature :: Helper -> Signature
 helperSignature helper = case helper of
   HelperEval -> running [Ptr, Ptr]
+  HelperEvalSlow -> running [Ptr, Ptr]
+  HelperEvaluated -> running [Ptr, Ptr]
   HelperEvalSingleEntry -> running [Ptr, Ptr]
+  HelperCpsUpdate -> running [Ptr, Ptr, Ptr]
   HelperResume -> signature [Ptr, Ptr] []
   HelperContinue shape -> running (Ptr : shape)
   HelperApply groups -> running (Ptr : Ptr : map fst (concat groups))
@@ -1507,6 +1687,7 @@ helperSignature helper = case helper of
   HelperReplayEntry _ -> running []
   HelperReplayClosure -> running [Ptr, Ptr]
   HelperForce _ shape -> running (Ptr : Ptr : shape)
+  HelperPushEval shape -> running (Ptr : Ptr : shape)
   HelperCStringLength -> Signature [Ptr] [I64] CConvention
   where
     signature parameters results = Signature parameters results AihcConvention
@@ -1524,6 +1705,8 @@ sharedHelperSignature helper =
     HelperCollectReplay _ -> shaped
     HelperReplayEntry _ -> shaped
     HelperForce _ _ -> shaped
+    HelperPushEval _ -> Nothing
+    HelperEvaluated -> Nothing
     _ -> Just (helperSignature helper)
   where
     common shape = shape `elem` [[], [Ptr], [I64]]
@@ -1531,6 +1714,15 @@ sharedHelperSignature helper =
     shaped
       | helper `Set.member` runtimeShapeHelpers = Just (helperSignature helper)
       | otherwise = Nothing
+
+-- | Whether a program with an enumeration uses the copy of the runtime unit.
+-- An application there enters a closure through the functions of the program,
+-- and the runtime unit has no enumeration. Thus the program has its own copy
+-- of the applications in 'runtimeApplyGroups'.
+sharedWithEnumeration :: Helper -> Bool
+sharedWithEnumeration helper = case helper of
+  HelperApply _ -> helper `Set.notMember` runtimeShapeHelpers
+  _ -> True
 
 -- | The helpers that push a frame or replay a function with a usual number
 -- of words, and the frequent applications. The runtime unit has the only copy
@@ -1756,6 +1948,48 @@ loadConstructorInfo :: Integer -> Operand -> LowerM Typed
 loadConstructorInfo tag object = do
   header <- loadSlot HeapRegion "header_word" I64 object (negate tag)
   emitValue "header" Ptr (PtrFromInt (typedOperand header))
+
+-- | The info table of a header word of a heap object. In a program with an
+-- enumeration, the header can be a tag word, and then the array of the program
+-- gives the table. See 'headerTagWord'.
+heapInfoTable :: LowerEnv -> Operand -> LowerM Typed
+heapInfoTable env word
+  | isNothing (envEnumeration env) = snd <$> headerTable (Typed word I64)
+  | otherwise = do
+      target <- targetM
+      numberedLabel <- freshLabel "info_numbered"
+      addressLabel <- freshLabel "info_address"
+      doneLabel <- freshLabel "info_done"
+      isTagWord <- headerIsTagWord word
+      terminate (Branch isTagWord (Target numberedLabel []) (Target addressLabel []))
+      beginBlock numberedLabel []
+      number <- emitValue "info_number" I64 (Binary ShrU I64 word (OperandLiteral (LitInt (toInteger headerNumberShift))))
+      offset <- emitValue "info_offset" I64 (Binary Mul I64 (typedOperand number) (OperandLiteral (LitInt (toInteger (lowerWordSize target)))))
+      requireExternData programInfosSymbol
+      place <- emitValue "info_place" Ptr (PtrAdd (OperandLiteral (LitSymbol programInfosSymbol)) (typedOperand offset))
+      numbered <- emitValue "header" Ptr (LoadInvariant Ptr (byteAddress (typedOperand place) 0) (wordAlignment 1))
+      terminate (Jump (Target doneLabel [typedOperand numbered]))
+      beginBlock addressLabel []
+      (_, address) <- headerTable (Typed word I64)
+      terminate (Jump (Target doneLabel [typedOperand address]))
+      result <- fresh "header"
+      beginBlock doneLabel [(result, Ptr)]
+      pure (Typed (OperandVar result) Ptr)
+
+headerIsTagWord :: Operand -> LowerM Operand
+headerIsTagWord word = do
+  bit' <- emitValue "tag_word_bit" I64 (Binary And I64 word (OperandLiteral (LitInt headerTagBit)))
+  typedOperand <$> emitValue "tag_word" I1 (Compare Ne I64 (typedOperand bit') (OperandLiteral (LitInt 0)))
+
+-- | The number of the constructor of an evaluated value in its data
+-- declaration. The object is behind a pointer with the given tag, and the
+-- pointer does not give the number.
+loadConstructorIndex :: LowerEnv -> Integer -> Operand -> LowerM Typed
+loadConstructorIndex env tag object
+  | isNothing (envEnumeration env) = loadConstructorInfo tag object >>= loadInfoConstructorIndex . typedOperand
+  | otherwise = do
+      header <- loadSlot HeapRegion "header_word" I64 object (negate tag)
+      heapInfoTable env (typedOperand header) >>= loadInfoConstructorIndex . typedOperand
 
 headerTable :: Typed -> LowerM (Typed, Typed)
 headerTable header = do
@@ -2190,6 +2424,7 @@ unitActions env program@(GrinProgram _ _ _ _ functions _ _ _ _) =
         map (lowerStaticObject env) (programStaticObjects program)
           <> map lowerInfo (envInfos env)
           <> [lowerCallbackPool call signature | call <- grinForeignCalls program, GrinForeignWrapper signature <- [grinForeignCallTarget call]]
+          <> [lowerEnumerationEntries env enumeration | Just enumeration <- [envEnumeration env], lowerUnitKind (envOptions env) == LibraryUnit]
           <> [lowerForeignExportEntry call | call <- grinForeignCalls program, GrinForeignExport <- [grinForeignCallTarget call]],
       unitTables = lowerStaticReferenceTables env,
       unitLiterals = [emitItem (ItemData (DataItem symbol Internal False 1 0 [DataBytes bytes, DataInt I8 0])) | (bytes, symbol) <- Map.toAscList (envAddrLiterals env)]
@@ -2291,6 +2526,9 @@ tailCallCallers env program =
         ]
   where
     functions = grinFunctions program
+    -- The functions that enter the objects of a program call many functions.
+    -- One Lir function with all of them would be too large.
+    dispatchers = foldMap (\enumeration -> Set.fromList (enumerationThunks enumeration : Map.elems (enumerationClosures enumeration))) (envEnumeration env)
     -- The functions that only one other function calls in tail position,
     -- each with that caller and the number of the calls.
     candidates = Map.mapMaybeWithKey candidate tailCalls
@@ -2299,6 +2537,7 @@ tailCallCallers env program =
         | all (== caller) callers,
           caller /= callee,
           Set.notMember caller (envForwardingFunctions env),
+          Set.notMember caller dispatchers,
           eligible callee ->
             Just (caller, length callers)
       _ -> Nothing
@@ -2437,6 +2676,41 @@ runtimeRepError runtimeRep =
     SumRep reps -> firstError runtimeRepError reps
     _ -> Nothing
 
+-- | The header of an object of an info table in a program with an
+-- enumeration. The word has the facts that the collector and the compiled
+-- code read most, so they do not read the info table. AIHC_HEADER_TAG_WORD in
+-- @aihc_runtime.h@ gives the layout.
+headerTagWord :: RuntimeInfo -> Integer -> Integer
+headerTagWord info number =
+  headerTagBit
+    + (if isJust (infoSrt info) then 8 else 0)
+    + 2 ^ headerKindShift * toInteger kind
+    + 2 ^ (6 :: Int) * shape
+    + 2 ^ headerNumberShift * number
+  where
+    kind = infoObjectKind info
+    fields = infoFields info
+    -- A partial constructor keeps its field count in field zero.
+    shape
+      | length fields > 8 || kind == runtimeObjectPartialConstructor = 0
+      | otherwise = foldr (\field rest -> 2 * rest + (if isPointerRuntimeRep field then 1 else 0)) 1 fields
+
+-- | The bit that is one in a tag word and zero in the address of an info
+-- table.
+headerTagBit :: Integer
+headerTagBit = 4
+
+headerKindShift, headerNumberShift :: Int
+headerKindShift = 4
+headerNumberShift = 15
+
+-- | The header of a new object of an info table: the tag word, or the address
+-- of the table.
+infoHeader :: LowerEnv -> Symbol -> Typed
+infoHeader env symbol = case Map.lookup symbol (envHeaderWords env) of
+  Just word -> Typed (OperandLiteral (LitInt word)) I64
+  Nothing -> Typed (OperandLiteral (LitSymbol symbol)) Ptr
+
 -- | The pointer bitmap one info table describes.
 infoBitmap :: RuntimeInfo -> BS.ByteString
 infoBitmap info = BS.pack [if isPointerRuntimeRep field then 1 else 0 | field <- infoLayout info]
@@ -2475,6 +2749,8 @@ lowerInfo info = do
   when (infoConstructorIndex info > infoConstructorIndexLimit) $
     failWith (LowerUnsupportedValue ("a data type with more than 65535 constructors: " <> unSymbol (infoSymbol info)))
   let hasNext = infoHasNext (infoObjectKind info) (infoRemainingArity info)
+  when (maybe False (>= 2 ^ (8 * lowerWordSize target)) (infoDispatch info)) $
+    failWith (LowerUnsupportedValue ("a program with too many info tables: " <> unSymbol (infoSymbol info)))
   when (isJust (infoNext info) && not hasNext) $
     failWith (LowerUnsupportedValue ("an info table with a next stage that its kind does not allow: " <> unSymbol (infoSymbol info)))
   bitmap <- internBitmap (infoBitmap info)
@@ -2493,12 +2769,12 @@ lowerInfo info = do
           { dataName = infoSymbol info,
             dataLinkage = infoLinkage info,
             dataMutable = False,
-            dataAlignment = toInteger (lowerWordSize target),
+            dataAlignment = infoAlignment,
             dataTag = 0,
             dataFields =
               [ infoIdentity info,
                 maybe DataNull (`DataSymbol` 0) bitmap,
-                DataCode entry,
+                maybe (DataCode entry) (wordField target) (infoDispatch info),
                 maybe DataNull (`DataSymbol` 0) (infoSrt info),
                 DataInt I16 (toInteger (length fields)),
                 byte (infoRemainingArity info),
@@ -2511,6 +2787,12 @@ lowerInfo info = do
                 <> [DataSymbol symbol 0 | Just symbol <- [costCentre]]
           }
     )
+
+-- | The alignment of an info table on each target. Bit two of the address of
+-- a table is thus zero. A one there tells the runtime that a header is a tag
+-- word. See 'headerTagWord'.
+infoAlignment :: Integer
+infoAlignment = 8
 
 -- | The function that enters one object: the code itself when the code
 -- takes the object directly, and otherwise a stub of its own. The stub loads
@@ -2538,7 +2820,7 @@ lowerEnterStub stub enter = do
   beginBlock (Label "entry") []
   stored <- forM (zip [0 :: Int ..] (enterStored enter)) $ \(index, ty) ->
     loadSlot AnyRegion "stored" ty (OperandVar object) (toInteger (8 * (index + 1 + enterStoredOffset enter)) - enterObjectTag enter)
-  let values = stored <> [Typed (OperandVar var) ty | (var, ty) <- supplied] <> [Typed (OperandVar continuation) Ptr | enterPassesContinuation enter]
+  let values = stored <> [Typed (OperandVar object) Ptr | enterPassesObject enter] <> [Typed (OperandVar var) ty | (var, ty) <- supplied] <> [Typed (OperandVar continuation) Ptr | enterPassesContinuation enter]
       parameters = enterTargetParameters enter
   when (length parameters /= length values) $
     failWith (LowerUnsupportedExpression ("enter stub arity mismatch for " <> unSymbol (enterTarget enter) <> T.pack (": " <> show (length parameters) <> " parameters, " <> show (length (enterStored enter)) <> " stored, " <> show (length (enterSupplied enter)) <> " supplied, continuation " <> show (enterPassesContinuation enter))))
@@ -2578,6 +2860,7 @@ continuationInfoItems spec = lowerInfo info
           infoLayout = stored <> supplied,
           infoRemainingArity = 1,
           infoNext = Nothing,
+          infoDispatch = Nothing,
           infoEnter =
             Just
               RuntimeEnter
@@ -2588,6 +2871,7 @@ continuationInfoItems spec = lowerInfo info
                   enterSupplied = continuationSupplied spec,
                   enterTargetParameters = storedTypes <> continuationSupplied spec,
                   enterTargetPositions = Nothing,
+                  enterPassesObject = False,
                   enterPassesContinuation = False,
                   enterDirect = False,
                   enterPlaced = False
@@ -2614,7 +2898,8 @@ continuationInfoItems spec = lowerInfo info
 lowerStaticObject :: LowerEnv -> StaticObject -> LowerM ()
 lowerStaticObject env object = do
   target <- targetM
-  header <- slotPointerFields target . (`DataSymbol` 0) <$> nodeInfoSymbol env node
+  info <- nodeInfoSymbol env node
+  let header = maybe (slotPointerFields target (DataSymbol info 0)) ((: []) . DataInt I64) (Map.lookup info (envHeaderWords env))
   fields <- concat <$> mapM (staticField target) (grinNodeFields node)
   tag <- nodePointerTag env node
   let applied = [DataInt I64 (toInteger (length (grinNodeFields node))) | isPartialConstructorNode node]
@@ -2650,6 +2935,8 @@ nodeInfoSymbol :: LowerEnv -> GrinNode -> LowerM Symbol
 nodeInfoSymbol env node =
   case grinNodeTag node of
     GrinConstructor name remaining -> lookupInfo (ConstructorRuntimeInfo name (constructorStage remaining))
+    GrinClosure name _
+      | name == grinUpdateFrameFunction -> updateFrameInfo <$ requireExternData updateFrameInfo
     GrinClosure name layouts -> lookupInfo (ClosureRuntimeInfo name fields layouts)
     GrinThunk name -> lookupInfo (ThunkRuntimeInfo name fields)
   where
@@ -2662,6 +2949,10 @@ nodeInfoSymbol env node =
             ConstructorRuntimeInfo name stage -> referenceConstructorInfo name stage
             ClosureRuntimeInfo name _ _ -> failWith (LowerMissingFunction name)
             ThunkRuntimeInfo name _ -> failWith (LowerMissingFunction name)
+
+-- | The info table of an update frame, which the runtime defines.
+updateFrameInfo :: Symbol
+updateFrameInfo = Symbol "aihc_lir_cps_update_info"
 
 addrLiteralSymbol :: LowerEnv -> BS.ByteString -> LowerM Symbol
 addrLiteralSymbol env bytes =
@@ -2770,7 +3061,13 @@ lowerFunction env function = do
         case typedOperand value of
           OperandVar name -> pure (var, name, ty)
           _ -> failWith (LowerUnsupportedExpression "thunk field has no variable")
-      pure ((object, Ptr) : [(lirVar, ty) | (_, lirVar, ty) <- rest], loaded <> rest, Nothing)
+      -- A thunk that updates itself also has its pointer as a parameter.
+      let (self, supplied)
+            | Map.member (grinFunctionName function) (envUpdatingThunks env),
+              (var, _, ty) : others <- rest =
+                ([(var, object, ty)], others)
+            | otherwise = ([], rest)
+      pure ((object, Ptr) : [(lirVar, ty) | (_, lirVar, ty) <- supplied], loaded <> self <> supplied, Nothing)
     (Nothing, Nothing) -> do
       beginBlock (Label "entry") []
       let ordered = inParameterOrder env (grinFunctionName function) originalParameters
@@ -2810,7 +3107,14 @@ lowerFunction env function = do
   countFuzzEdge env (grinFunctionName function)
   let ctx = FunctionCtx {ctxEnv = env, ctxFunctionName = grinFunctionName function, ctxSrt = srt, ctxRoots = roots, ctxCodeSlot = codeSlot, ctxCompactResult = compactResult, ctxForeignFrame = foreignFrame}
       valueEnv = Map.fromList [(var, Typed (OperandVar lirVar) ty) | (var, lirVar, ty) <- parameters]
-      replay = Replay symbol [(OperandVar lirVar, ty, isPointerRuntimeRep (grinVarRuntimeRep var)) | (var, lirVar, ty) <- parameters] Nothing
+      -- The fields of the thunk can go before the replay. An evaluation of
+      -- the thunk by another capability or by the collector then gives the
+      -- value.
+      replay
+        | Just _ <- thunk,
+          isJust (envEnumeration env) =
+            Replay enterThunkSymbol [(OperandVar lirVar, ty, True) | (lirVar, ty) <- entryParameters] Nothing
+        | otherwise = Replay symbol [(OperandVar lirVar, ty, isPointerRuntimeRep (grinVarRuntimeRep var)) | (var, lirVar, ty) <- parameters] Nothing
   -- A replay would count the edges of the function again, and the time of a
   -- collection would then change the counts. Thus code that counts edges
   -- continues after the collection.
@@ -3064,6 +3368,98 @@ hasExpression predicate expression =
   where
     descend = hasExpression predicate
 
+-- | Evaluate a value with a helper of the runtime.
+evalWith :: Helper -> Operand -> Operand -> LowerM ()
+evalWith helper value continuation = do
+  eval <- requireHelper helper
+  running <- runningArguments
+  terminate (TailCall eval (running <> [value, continuation]))
+
+-- | Give a pointer with a tag, which is a value, to a continuation. Another
+-- pointer goes to the block with the given label.
+continueTagged :: Operand -> Operand -> Label -> LowerM ()
+continueTagged value continuation otherLabel = do
+  valueLabel <- freshLabel "eval_value"
+  tag <- loadPointerTag value
+  tagged <- emitValue "tagged" I1 (Compare Ne I64 (typedOperand tag) (OperandLiteral (LitInt 0)))
+  terminate (Branch (typedOperand tagged) (Target valueLabel []) (Target otherLabel []))
+  beginBlock valueLabel []
+  branchWith (continueTransfer continuation [Typed value Ptr])
+
+-- | The end of an evaluation of an object that is not a thunk of the
+-- program. An evaluated thunk and an indirection give their value, and a
+-- constructor that replaced a thunk gets its tag. The states of a thunk and
+-- the fence are as in 'compileIfWhnfWith'. Each other object goes to the
+-- runtime: the evaluation must wait for the owner of a claimed thunk, or
+-- continue an interrupted evaluation. The functions that enter thunks share
+-- this code, because each of them needs it. An evaluation calls such a
+-- function only with a pointer without a tag, so this code does not test it.
+compileEvaluated :: Operand -> Operand -> LowerM ()
+compileEvaluated value continuation = do
+  headerWord <- loadSlotDependent HeapRegion "header_word" I64 value 0
+  form <- headerFormOf headerWord
+  evaluatedChecks headerWord form value continuation
+
+-- | The bits of the state and the kind of a header word, and the bit of a tag
+-- word.
+headerFormOf :: Typed -> LowerM Typed
+headerFormOf headerWord = emitValue "header_form" I64 (Binary And I64 (typedOperand headerWord) (OperandLiteral (LitInt (headerForm 3 3))))
+
+headerForm :: Integer -> Int -> Integer
+headerForm state kind = headerTagBit + state + 2 ^ headerKindShift * toInteger kind
+
+-- | 'compileEvaluated' for an object with the given header word and its
+-- 'headerFormOf'.
+evaluatedChecks :: Typed -> Typed -> Operand -> Operand -> LowerM ()
+evaluatedChecks headerWord form value continuation = do
+  followLabel <- freshLabel "eval_follow"
+  plainLabel <- freshLabel "eval_plain"
+  retagLabel <- freshLabel "eval_retag"
+  otherLabel <- freshLabel "eval_other"
+  addressLabel <- freshLabel "eval_address"
+  tableLabel <- freshLabel "eval_table"
+  evaluated <- emitValue "evaluated" I1 (Compare Eq I64 (typedOperand form) (OperandLiteral (LitInt (headerForm 1 runtimeObjectThunk))))
+  terminate (Branch (typedOperand evaluated) (Target followLabel []) (Target plainLabel []))
+  beginBlock followLabel []
+  emit [] (Fence Acquire)
+  word <- loadSlotDependent HeapRegion "word" Ptr value 8
+  continueTagged (typedOperand word) continuation otherLabel
+  beginBlock plainLabel []
+  plain <- emitValue "plain" I1 (Compare Eq I64 (typedOperand form) (OperandLiteral (LitInt (headerForm 0 runtimeObjectNode))))
+  terminate (Branch (typedOperand plain) (Target retagLabel []) (Target addressLabel []))
+  beginBlock retagLabel []
+  shifted <- emitValue "tag_shifted" I64 (Binary ShrU I64 (typedOperand headerWord) (OperandLiteral (LitInt (toInteger headerNumberShift))))
+  tag <- emitValue "tag" I64 (Binary And I64 (typedOperand shifted) (OperandLiteral (LitInt headerPointerTag)))
+  retagged <- emitValue "tagged" Ptr (PtrAdd value (typedOperand tag))
+  branchWith (continueTransfer continuation [retagged])
+  -- An indirection has the address of its info table.
+  beginBlock addressLabel []
+  isTagWord <- headerIsTagWord (typedOperand headerWord)
+  terminate (Branch isTagWord (Target otherLabel []) (Target tableLabel []))
+  beginBlock tableLabel []
+  header <- emitValue "header" Ptr (PtrFromInt (typedOperand headerWord))
+  needsEval <- loadInfoByte "needs_eval" (typedOperand header) infoNeedsEvalByte
+  follows <- emitValue "follows" I1 (Compare Eq I64 (typedOperand needsEval) (OperandLiteral (LitInt needsEvalFollow)))
+  terminate (Branch (typedOperand follows) (Target followLabel []) (Target otherLabel []))
+  beginColdBlock otherLabel []
+  evalWith HelperEvalSlow value continuation
+
+-- | The function that enters the closures of the program that need one more
+-- argument group of the given shape. See 'Enumeration'.
+enumeratedEntry :: LowerEnv -> ApplyShape -> Maybe FunctionName
+enumeratedEntry env shape = envEnumeration env >>= Map.lookup (map argumentClass shape) . enumerationClosures
+  where
+    argumentClass (ty, root)
+      | ty /= Ptr = SlotWord
+      | root = SlotObject
+      | otherwise = SlotAddress
+
+-- | Call the function of 'enumeratedEntry'.
+enterClosure :: LowerEnv -> Context -> FunctionName -> Operand -> Operand -> [Operand] -> LowerM ()
+enterClosure env context entry function continuation arguments = do
+  target <- functionTarget env entry
+  terminate (TailCall target (contextOperands context <> inParameterOrder env entry (function : arguments <> [continuation])))
+
 isCompactResult :: GrinExpr -> Bool
 isCompactResult expression = case expression of
   GrinPrimitiveCall _ name _ ->
@@ -3109,11 +3505,20 @@ compileExpr ctx env expression =
     GrinCpsEval update _ value continuation -> do
       valueOperand <- pointerValue ctx env value
       continuationOperand <- pointerValue ctx env continuation
-      eval <- requireHelper $ case update of
-        EvalUpdate -> HelperEval
-        EvalSingleEntry -> HelperEvalSingleEntry
-      running <- runningArguments
-      terminate (TailCall eval (running <> [valueOperand, continuationOperand]))
+      case update of
+        -- With an enumeration, only the default alternative of a function
+        -- that enters thunks has this mode.
+        EvalUpdate
+          | isJust (envEnumeration (ctxEnv ctx)) -> evalWith HelperEvaluated valueOperand continuationOperand
+          | otherwise -> evalWith HelperEval valueOperand continuationOperand
+        EvalSingleEntry -> evalWith HelperEvalSingleEntry valueOperand continuationOperand
+        EvalEnter entry -> do
+          enter <- functionTarget (ctxEnv ctx) entry
+          context <- currentContext
+          objectLabel <- freshLabel "eval_object"
+          continueTagged valueOperand continuationOperand objectLabel
+          beginBlock objectLabel []
+          terminate (TailCall enter (contextOperands context <> inParameterOrder (ctxEnv ctx) entry [valueOperand, continuationOperand]))
     GrinCall _ name arguments -> do
       target <- functionTarget (ctxEnv ctx) name
       parameters <- maybe (failWith (LowerMissingFunction name)) pure (Map.lookup name (envFunctionParameters (ctxEnv ctx)))
@@ -3130,7 +3535,11 @@ compileExpr ctx env expression =
       continuationOperand <- pointerValue ctx env continuation
       values <- mapM (mapM (materialize ctx env)) groups
       let argumentShape value typed = (typedType typed, isPointerRuntimeRep (grinValueRuntimeRep value))
-      apply <- requireHelper (HelperApply (zipWith (zipWith argumentShape) groups values))
+      let shapes = zipWith (zipWith argumentShape) groups values
+          direct = case shapes of
+            [shape] -> enumeratedEntry (ctxEnv ctx) shape
+            _ -> Nothing
+      apply <- requireHelper (HelperApply shapes)
       context <- currentContext
       -- A closure that takes exactly these groups is entered here, with one
       -- indirect call, so the call site has its own branch history. Any
@@ -3146,15 +3555,20 @@ compileExpr ctx env expression =
             beginColdBlock helperLabel []
             callHelper
             beginBlock enterLabel []
-            header <- enterHeader
-            entry <- loadInfoCode "entry" (typedOperand header) infoBackendEntryIndex
-            terminate
-              ( TailCallIndirect
-                  (typedOperand entry)
-                  arguments
-                  (Signature (contextTypes <> (Ptr : Ptr : map typedType (concat values))) [] AihcConvention)
-              )
-      if tags
+            case direct of
+              Just entry -> enterClosure (ctxEnv ctx) context entry functionOperand continuationOperand (map typedOperand (concat values))
+              Nothing -> do
+                header <- enterHeader
+                entry <- loadInfoCode "entry" (typedOperand header) infoBackendEntryIndex
+                terminate
+                  ( TailCallIndirect
+                      (typedOperand entry)
+                      arguments
+                      (Signature (contextTypes <> (Ptr : Ptr : map typedType (concat values))) [] AihcConvention)
+                  )
+      if isJust (envEnumeration (ctxEnv ctx)) && isNothing direct
+        then callHelper
+        else if tags
         then
           -- A tag below seven on a function is the remaining arity of a
           -- closure. Thus the tag is sufficient for the test, and the enter
@@ -3168,7 +3582,8 @@ compileExpr ctx env expression =
               enter fast (loadConstructorInfo exactTag functionOperand)
             else callHelper
         else do
-          header <- loadObjectInfo AnyRegion functionOperand
+          headerWord <- loadSlot AnyRegion "header_word" I64 functionOperand 0
+          header <- heapInfoTable (ctxEnv ctx) (typedOperand headerWord)
           kind <- loadInfoByte "kind" (typedOperand header) infoObjectKindByte
           arity <- loadInfoByte "arity" (typedOperand header) infoRemainingArityByte
           closure <- emitValue "closure" I1 (Compare Eq I64 (typedOperand kind) (OperandLiteral (LitInt (toInteger runtimeObjectClosure))))
@@ -3212,6 +3627,7 @@ compileExpr ctx env expression =
         evaluated == var,
         continuation == frame ->
           compileForce ctx env var update node ready
+    GrinCpsUpdate entry place node -> compileCpsUpdate ctx env entry place node
     GrinIfWhnf value ready slow -> compileIfWhnf ctx env value ready slow
     GrinCase scrutinee binder alternatives -> compileCase ctx env scrutinee binder alternatives
     GrinConstant {} -> unsupported "direct-style constant return after CPS"
@@ -3256,15 +3672,49 @@ compileIfWhnf ctx env value ready slow = compileIfWhnfWith ctx env value ready (
 compileIfWhnfWith :: FunctionCtx -> ValueEnv -> GrinValue -> GrinExpr -> (ValueEnv -> LowerM (Typed, Typed) -> LowerM ()) -> LowerM ()
 compileIfWhnfWith ctx env value ready slow = do
   object <- pointerValue ctx env value
+  case (value, object) of
+    (GrinVarValue var, OperandLiteral (LitSymbol symbol))
+      | isJust (envEnumeration (ctxEnv ctx)), Set.member symbol (envStaticThunks (ctxEnv ctx)) -> compileStaticIfWhnf ctx env var object ready slow
+    _ -> compileObjectIfWhnf ctx env value object ready slow
+
+-- | The WHNF test of a static thunk in a program with an enumeration. The
+-- address has no pointer tag, so the test reads the header. An evaluated
+-- thunk gives its value here, and the code pushes no frame. The states of a
+-- thunk and the fence are as in 'compileObjectIfWhnf'.
+compileStaticIfWhnf :: FunctionCtx -> ValueEnv -> GrinVar -> Operand -> GrinExpr -> (ValueEnv -> LowerM (Typed, Typed) -> LowerM ()) -> LowerM ()
+compileStaticIfWhnf ctx env var object ready slow = do
+  ownerLabel <- freshLabel "eval_owner"
+  readyLabel <- freshLabel "eval_ready"
+  slowLabel <- freshLabel "eval_slow"
+  headerWord <- loadSlotDependent HeapRegion "header_word" I64 object 0
+  state <- emitValue "state" I64 (Binary And I64 (typedOperand headerWord) (OperandLiteral (LitInt 3)))
+  claimed <- emitValue "claimed" I1 (Compare Eq I64 (typedOperand state) (OperandLiteral (LitInt 1)))
+  terminate (Branch (typedOperand claimed) (Target ownerLabel []) (Target slowLabel []))
+  beginBlock ownerLabel []
+  emit [] (Fence Acquire)
+  word <- loadSlotDependent HeapRegion "word" Ptr object 8
+  tag <- loadPointerTag (typedOperand word)
+  tagged <- emitValue "tagged" I1 (Compare Ne I64 (typedOperand tag) (OperandLiteral (LitInt 0)))
+  terminate (Branch (typedOperand tagged) (Target readyLabel []) (Target slowLabel []))
+  beginBlock readyLabel []
+  branchWith (compileExpr ctx (Map.insert var word env) ready)
+  beginColdBlock slowLabel []
+  branchWith (slow env (loadObjectHeaderDependent HeapRegion object))
+
+-- | The WHNF test of any other value. See 'compileIfWhnfWith'.
+compileObjectIfWhnf :: FunctionCtx -> ValueEnv -> GrinValue -> Operand -> GrinExpr -> (ValueEnv -> LowerM (Typed, Typed) -> LowerM ()) -> LowerM ()
+compileObjectIfWhnf ctx env value object ready slow = do
   checkLabel <- freshLabel "eval_check"
   readyLabel <- freshLabel "eval_ready"
   slowLabel <- freshLabel "eval_slow"
   tags <- pointerTagsM
   -- Only a variable can take the target. Another value keeps the slow
   -- branch for an indirection. Without the fast paths of evaluation, a
-  -- variable keeps the slow branch too. See 'lowerInlineForce'.
+  -- variable keeps the slow branch too. See 'lowerInlineForce'. With an
+  -- enumeration, the slow branch calls a function that enters thunks, and
+  -- that function also gives the target of an indirection.
   let follows = case value of
-        GrinVarValue var | lowerInlineForce (envOptions (ctxEnv ctx)) -> Just var
+        GrinVarValue var | lowerInlineForce (envOptions (ctxEnv ctx)), isNothing (envEnumeration (ctxEnv ctx)) -> Just var
         _ -> Nothing
       direct = tags && isNothing follows
   -- A check that follows no target has one entry, so it needs no block. The
@@ -3295,7 +3745,12 @@ compileIfWhnfWith ctx env value ready slow = do
         pure (notValue, Nothing)
       else do
         headerWord <- loadSlotDependent HeapRegion "header_word" I64 current 0
-        rawHeader <- emitValue "header" Ptr (PtrFromInt (typedOperand headerWord))
+        -- The table of a thunk has the byte of a thunk, with and without a
+        -- claim.
+        rawHeader <-
+          if isJust (envEnumeration (ctxEnv ctx))
+            then heapInfoTable (ctxEnv ctx) (typedOperand headerWord)
+            else emitValue "header" Ptr (PtrFromInt (typedOperand headerWord))
         needsEval <- loadInfoByte "needs_eval" (typedOperand rawHeader) infoNeedsEvalByte
         notValue <- emitValue "not_value" I1 (Compare Ne I64 (typedOperand needsEval) (OperandLiteral (LitInt 0)))
         pure (notValue, Just headerWord)
@@ -3361,6 +3816,81 @@ compileIfWhnfWith ctx env value ready slow = do
       slowHeader <- headerTable (Typed (OperandVar slowHeaderWord) I64)
       branchWith (slow env' (pure slowHeader))
 
+-- | The end of a thunk that updates itself with a new node. When the thunk is
+-- in the nursery of this capability and no thread claimed it, the node
+-- replaces the thunk, and the code allocates nothing. The header of the
+-- thunk is then exactly the info table. Another evaluation can also have
+-- replaced the thunk, and then the header is a different table. In each
+-- other case the node is a new object, and the runtime updates the thunk.
+compileCpsUpdate :: FunctionCtx -> ValueEnv -> FunctionName -> [GrinValue] -> GrinNode -> LowerM ()
+compileCpsUpdate ctx env entry place node = do
+  eras <- eraWords
+  let thunkInfo = if eras == 0 then Map.lookup entry (envUpdatingThunks (ctxEnv ctx)) else Nothing
+  tag <- nodePointerTag (ctxEnv ctx) node
+  info <- nodeInfoSymbol (ctxEnv ctx) node
+  let allocated = do
+        (object, parent) <- allocateNode ctx env node
+        initializeFields ctx env object parent node
+        tagPointer tag object
+      replace thunk continuation otherLabel = case thunkInfo of
+        Nothing -> terminate (Jump (Target otherLabel []))
+        Just (symbol, thunkWords) -> do
+          target <- targetM
+          youngLabel <- freshLabel "update_young"
+          placeLabel <- freshLabel "update_place"
+          let Typed own ty = infoHeader (ctxEnv ctx) symbol
+          header <- loadSlot HeapRegion "thunk_header" ty thunk 0
+          unclaimed <- emitValue "unclaimed" I1 (Compare Eq ty (typedOperand header) own)
+          terminate (Branch (typedOperand unclaimed) (Target youngLabel []) (Target otherLabel []))
+          beginBlock youngLabel []
+          capability <- currentCapability
+          thunkWord <- emitValue "thunk_word" I64 (PtrToInt thunk)
+          start <- emitValue "nursery_start" Ptr (Load Ptr (byteAddress capability (capabilityHeapStartOffset target)) (wordAlignment 1))
+          startWord <- emitValue "nursery_start_word" I64 (PtrToInt (typedOperand start))
+          offset <- emitValue "nursery_offset" I64 (Binary Xor I64 (typedOperand thunkWord) (typedOperand startWord))
+          bytes <- emitValue "nursery_bytes" I64 (Load I64 (byteAddress capability (capabilityNurseryBytesOffset target)) (byteAlignment 8))
+          young <- emitValue "young" I1 (Compare LtU I64 (typedOperand offset) (typedOperand bytes))
+          terminate (Branch (typedOperand young) (Target placeLabel []) (Target otherLabel []))
+          beginBlock placeLabel []
+          branchWith $ do
+            let Typed header' headerType = infoHeader (ctxEnv ctx) info
+            storeSlot HeapRegion headerType header' thunk 0
+            initializeFields ctx env (Typed thunk Ptr) Nothing node
+            -- The rest of the thunk becomes zero words, as in aihc_update. A
+            -- walk of the nursery reads each other word as a header.
+            forM_ [nodeWords node .. thunkWords - 1] $ \index ->
+              storeSlot HeapRegion I64 (OperandLiteral (LitInt 0)) thunk (toInteger (8 * index))
+            tagged <- tagPointer tag (Typed thunk Ptr)
+            continueTransfer continuation [tagged]
+  otherLabel <- freshLabel "update_other"
+  case place of
+    [thunkValue, continuationValue] -> do
+      thunk <- pointerValue ctx env thunkValue
+      continuation <- pointerValue ctx env continuationValue
+      replace thunk continuation otherLabel
+      beginColdBlock otherLabel []
+      result <- allocated
+      update <- requireHelper HelperCpsUpdate
+      context <- currentContext
+      terminate (TailCall update (contextOperands context <> [continuation, thunk, typedOperand result]))
+    [frameValue] -> do
+      frame <- pointerValue ctx env frameValue
+      -- The first frame of a stack chunk is a forward frame, which names
+      -- the update frame.
+      updateLabel <- freshLabel "update_frame"
+      requireExternData updateFrameInfo
+      header <- loadObjectInfo StackRegion frame
+      isUpdate <- emitValue "update" I1 (Compare Eq Ptr (typedOperand header) (OperandLiteral (LitSymbol updateFrameInfo)))
+      terminate (Branch (typedOperand isUpdate) (Target updateLabel []) (Target otherLabel []))
+      beginBlock updateLabel []
+      continuation <- loadSlot StackRegion "parent" Ptr frame 8
+      thunk <- loadSlot StackRegion "thunk" Ptr frame 16
+      replace (typedOperand thunk) (typedOperand continuation) otherLabel
+      beginColdBlock otherLabel []
+      result <- allocated
+      continueTransfer frame [result]
+    _ -> failWith (LowerUnsupportedExpression "internal: the place of an update has one or two values")
+
 -- | A WHNF test whose slow branch pushes the frame of a continuation and
 -- evaluates the value. The test and the ready branch stay in the function,
 -- as 'compileIfWhnf' compiles them. When the value is a thunk that no
@@ -3379,15 +3909,40 @@ compileForce ctx env var update node ready =
     fields <- mapM (materialize ctx env') (grinNodeFields node)
     info <- nodeInfoSymbol (ctxEnv ctx) node
     target <- targetM
-    helper <- requireHelper (HelperForce update (helperShape target (map typedType fields)))
+    let shape = helperShape target (map typedType fields)
+    helper <- requireHelper $ case update of
+      EvalEnter _ -> HelperPushEval shape
+      _ -> HelperForce update shape
     context <- currentContext
     -- Without the fast paths of evaluation, the helper does all the work.
     -- See 'lowerInlineForce'.
-    if lowerInlineForce (envOptions (ctxEnv ctx))
-      then loadHeader >>= compileForceEntry update context object info helper fields
-      else do
-        words' <- mapM (helperWord target) fields
-        terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : words')))
+    case update of
+      EvalEnter entry -> compileForceDispatch ctx entry context object info helper fields
+      _ | lowerInlineForce (envOptions (ctxEnv ctx)) -> loadHeader >>= compileForceEntry update context object info helper fields
+        | otherwise -> do
+            words' <- mapM (helperWord target) fields
+            terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : words')))
+
+-- | The slow branch of 'compileForce' in a program with an enumeration. It
+-- pushes the frame of the continuation and calls the function that enters
+-- the thunks of the evaluation.
+compileForceDispatch :: FunctionCtx -> FunctionName -> Context -> Operand -> Symbol -> Symbol -> [Typed] -> LowerM ()
+compileForceDispatch ctx entry context object info helper fields = do
+  enter <- functionTarget (ctxEnv ctx) entry
+  enterLabel <- freshLabel "force_enter"
+  helperLabel <- freshLabel "force_helper"
+  (end, fits) <- forcedFramesFit (EvalEnter entry) context (length fields)
+  terminate (Branch (typedOperand fits) (Target enterLabel []) (Target helperLabel []))
+  beginColdBlock helperLabel []
+  target <- targetM
+  words' <- mapM (helperWord target) fields
+  terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : words')))
+  beginBlock enterLabel []
+  let stack = contextStack context
+  storeSlot StackRegion Ptr (OperandLiteral (LitSymbol info)) stack 0
+  forM_ (zip [1 :: Int ..] fields) $ \(index, field) ->
+    storeSlot StackRegion (typedType field) (typedOperand field) stack (toInteger (8 * index))
+  terminate (TailCall enter (contextOperands context {contextStack = typedOperand end} <> inParameterOrder (ctxEnv ctx) entry [object, stack]))
 
 -- | The slow branch of 'compileForce' with the fast paths of evaluation:
 -- the direct entry of a thunk that no thread claimed, and the helper for
@@ -3426,17 +3981,22 @@ forcedFramesFit update context fieldCount = do
   let updateWords = case update of
         EvalUpdate -> 3
         EvalSingleEntry -> 0
+        EvalEnter _ -> 0
   end <- emitValue "sp" Ptr (PtrAdd (contextStack context) (OperandLiteral (LitInt (8 * toInteger (1 + fieldCount + updateWords)))))
   stackLimit <- loadStackLimit context
   stackFits <- emitValue "stack_fits" I1 (Compare LeU Ptr (typedOperand end) stackLimit)
   -- The entry of a thunk is a safepoint, as in GHC. A tick or an
   -- interrupt stores zero to the heap limit, and the helper then reaches
   -- the entry check of the evaluation helper, where the thread can
-  -- switch or take an asynchronous exception and continue later.
-  heapLimit <- loadHeapLimit context
-  heapFits <- emitValue "heap_fits" I1 (Compare LeU Ptr (contextHeap context) heapLimit)
-  fits <- emitValue "fits" I1 (Binary And I1 (typedOperand stackFits) (typedOperand heapFits))
-  pure (end, fits)
+  -- switch or take an asynchronous exception and continue later. A function
+  -- that enters thunks has this test. See 'enterThunkChecks'.
+  case update of
+    EvalEnter _ -> pure (end, stackFits)
+    _ -> do
+      heapLimit <- loadHeapLimit context
+      heapFits <- emitValue "heap_fits" I1 (Compare LeU Ptr (contextHeap context) heapLimit)
+      fits <- emitValue "fits" I1 (Binary And I1 (typedOperand stackFits) (typedOperand heapFits))
+      pure (end, fits)
 
 -- | Push the frame of a continuation with the given info table and fields,
 -- push the update frame, and enter a thunk that no thread claimed. The frames
@@ -3451,8 +4011,9 @@ enterForced update context object info fields header end = do
     storeSlot StackRegion (typedType field) (typedOperand field) stack (toInteger (8 * (index + 1)))
   continuation <- case update of
     EvalSingleEntry -> pure stack
+    EvalEnter _ -> pure stack
     EvalUpdate -> do
-      let updateInfo = Symbol "aihc_lir_cps_update_info"
+      let updateInfo = updateFrameInfo
       requireExternData updateInfo
       frame <- typedOperand <$> emitValue "update" Ptr (PtrAdd stack (OperandLiteral (LitInt (8 * toInteger frameWords))))
       storeSlot StackRegion Ptr (OperandLiteral (LitSymbol updateInfo)) frame 0
@@ -3761,7 +4322,7 @@ replayInfo shape = do
             { dataName = symbol,
               dataLinkage = Internal,
               dataMutable = False,
-              dataAlignment = toInteger (lowerWordSize target),
+              dataAlignment = infoAlignment,
               dataTag = 0,
               dataFields =
                 [ DataCode (Just enter),
@@ -4151,7 +4712,8 @@ allocateNode ctx env node = do
         when profiling (countAllocation info (grinNodeTag node) (nodeWords node))
         object <- bumpAllocate (nodeWords node)
         pure (object, Nothing)
-  storeSlot region Ptr (OperandLiteral (LitSymbol info)) (typedOperand object) 0
+  let Typed header headerType = infoHeader (ctxEnv ctx) info
+  storeSlot region headerType header (typedOperand object) 0
   -- The shared info table of an unsaturated constructor does not say how wide
   -- this stage is, so the object records the count itself.
   when (isPartialConstructorNode node) $
@@ -4692,10 +5254,17 @@ initializeFields ctx env object parent node =
   forM_ (zip [0 :: Int ..] (grinNodeFields node)) $ \(index, field) -> do
     typed <- case parent of
       Just operand | index == 0 -> pure (Typed operand Ptr)
+      -- A collection before a replay can follow a finished thunk to its
+      -- value. The runtime needs the address of the object in an update
+      -- frame.
+      _ | index == 1, isUpdateFrame -> (`Typed` Ptr) <$> (pointerValue ctx env field >>= pointerAddress)
       _ -> materialize ctx env field
     storeSlot (nodeRegion (ctxEnv ctx) node) (typedType typed) (typedOperand typed) (typedOperand object) (toInteger (8 * (index + 1 + payloadShift)))
   where
     payloadShift = nodePayloadShift node
+    isUpdateFrame = case grinNodeTag node of
+      GrinClosure name _ -> name == grinUpdateFrameFunction
+      _ -> False
 
 -- | The tag of a pointer to a saturated constructor: the index plus one, or
 -- seven for an index of six or more. The reader of a seven reads the header.
@@ -5295,10 +5864,28 @@ compilePrimitive ctx env vars runtimeRep name arguments =
     -- its constructor, and the table holds the constructor index.
     (_, [value])
       | name `elem` ["dataToTagSmall#", "dataToTagLarge#"] -> do
-          object <- pointerValue ctx env value >>= pointerAddress
-          header <- loadConstructorInfo 0 object
-          index <- loadInfoConstructorIndex (typedOperand header)
-          bind [index]
+          tags <- pointerTagsM
+          pointer <- pointerValue ctx env value
+          if tags && isJust (envEnumeration (ctxEnv ctx))
+            then do
+              -- The tag gives each index below six, and the info table
+              -- each other index.
+              largeLabel <- freshLabel "large_index"
+              indexLabel <- freshLabel "index"
+              tag <- loadPointerTag pointer
+              small <- emitValue "small_index" I64 (Binary Sub I64 (typedOperand tag) (OperandLiteral (LitInt 1)))
+              large <- emitValue "large" I1 (Compare Eq I64 (typedOperand tag) (OperandLiteral (LitInt headerPointerTag)))
+              terminate (Branch (typedOperand large) (Target largeLabel []) (Target indexLabel [typedOperand small]))
+              beginBlock largeLabel []
+              stored <- loadConstructorIndex (ctxEnv ctx) headerPointerTag pointer
+              terminate (Jump (Target indexLabel [typedOperand stored]))
+              index <- fresh "constructor_index"
+              beginBlock indexLabel [(index, I64)]
+              bind [Typed (OperandVar index) I64]
+            else do
+              object <- pointerAddress pointer
+              index <- loadConstructorIndex (ctxEnv ctx) 0 object
+              bind [index]
     -- The first argument is an evaluated value of a constructor with boxed
     -- fields only. The fields start after the header word.
     ("aihcDataField#", [value, position]) -> do
@@ -6576,7 +7163,8 @@ compileCase _ _ _ _ [] = do
 compileCase ctx env scrutinee binder [alternative] = do
   typed <- materialize ctx env scrutinee
   binderValue <- coerceTo (repType (grinVarRuntimeRep binder)) typed
-  env' <- bindCaseAlternative alternative typed (Map.insert binder binderValue env)
+  address <- alternativesObject [alternative] typed
+  env' <- bindCaseAlternative alternative address (Map.insert binder binderValue env)
   compileExpr ctx env' (grinAltRhs alternative)
 compileCase ctx env scrutinee binder alternatives = do
   typed <- materialize ctx env scrutinee
@@ -6593,7 +7181,20 @@ compileCase ctx env scrutinee binder alternatives = do
         case [label | (alternative, label) <- targets, grinAltCon alternative == GrinDefaultAlt] of
           label : _ -> (label, explicit)
           [] -> (snd (last explicit), init explicit)
-  if isPointer
+      tagged = [(tag, label) | (alternative, label) <- tested, GrinTagAlt tag <- [grinAltCon alternative]]
+  address <- alternativesObject alternatives typed
+  -- Only a function that enters thunks has a case with thunk tags. Its default
+  -- alternative ends the evaluation of each other object.
+  let entersThunks = or [True | (GrinThunk _, _) <- tagged]
+      ends = [(value, continuation) | alternative <- alternatives, GrinAlt GrinDefaultAlt [] (GrinCpsEval EvalUpdate _ value continuation) <- [alternative]]
+  if not (null tagged)
+    then case ends of
+      (value, continuation) : _ | entersThunks, isJust (envEnumeration (ctxEnv ctx)) -> do
+        object <- pointerValue ctx env value
+        parent <- pointerValue ctx env continuation
+        enterThunkChecks (ctxEnv ctx) (Just (ctxFunctionName ctx) == (enumerationThunks <$> envEnumeration (ctxEnv ctx))) object parent tagged fallback
+      _ -> objectTagChecks (ctxEnv ctx) (typedOperand address) tagged fallback
+    else if isPointer
     then do
       constructors <- forM tested $ \(alternative, label) ->
         case grinAltCon alternative of
@@ -6614,17 +7215,16 @@ compileCase ctx env scrutinee binder alternatives = do
                     if length explicit == length targets
                       then Just explicitIndices
                       else Nothing
-              pointerTagChecks (typedOperand typed) others [(index, label) | (_, index, label) <- constructors] fallback
+              pointerTagChecks (ctxEnv ctx) (typedOperand typed) others constructors fallback
             else if length explicit >= constructorSwitchThreshold
             then do
-              header <- loadConstructorInfo 0 (typedOperand typed)
-              index <- loadInfoConstructorIndex (typedOperand header)
+              index <- loadConstructorIndex (ctxEnv ctx) 0 (typedOperand typed)
               terminate (Switch I64 (typedOperand index) [SwitchCase (toInteger constructorIndex) (Target label []) | (_, constructorIndex, label) <- constructors] (Just (Target fallback [])))
             else do
               -- The header of a saturated constructor names its saturated
               -- table, and a case only sees saturated constructors, so the
               -- table address itself is the identity.
-              identity <- loadConstructorInfo 0 (typedOperand typed)
+              identity <- loadSlot HeapRegion "header_word" I64 (typedOperand typed) 0
               checks <- forM constructors $ \(name, _, label) -> do
                 let own = Map.lookup (ConstructorRuntimeInfo name SaturatedConstructor) (envInfoSymbols (ctxEnv ctx))
                 symbol <- maybe (referenceConstructorInfo name SaturatedConstructor) pure own
@@ -6645,14 +7245,26 @@ compileCase ctx env scrutinee binder alternatives = do
   forM_ targets $ \(alternative, label) -> branchWith $ do
     beginBlock label []
     countFuzzEdge (ctxEnv ctx) (ctxFunctionName ctx)
-    env'' <- bindCaseAlternative alternative typed env'
-    compileExpr ctx env'' (grinAltRhs alternative)
+    enterAlternative env' alternative $ do
+      env'' <- bindCaseAlternative alternative (case grinAltCon alternative of GrinTagAlt _ -> address; _ -> typed) env'
+      compileExpr ctx env'' (grinAltRhs alternative)
   where
+    -- The entry of a thunk that loads its own fields takes only the thunk
+    -- and the continuation.
+    enterAlternative env' alternative other =
+      case thunkEntryCall scrutinee alternative of
+        Just (name, supplied)
+          | Map.member name (envThunkEntries (ctxEnv ctx)) -> do
+              target <- functionTarget (ctxEnv ctx) name
+              context <- currentContext
+              operands <- mapM (fmap typedOperand . materialize ctx env') supplied
+              terminate (TailCall target (contextOperands context <> operands))
+        _ -> other
     pointerChecks identity checks fallback =
       case checks of
         [] -> terminate (Jump (Target fallback []))
         (symbol, label) : rest -> do
-          matches <- emitValue "matches" I1 (Compare Eq Ptr (typedOperand identity) (OperandLiteral (LitSymbol symbol)))
+          matches <- headerMatches (ctxEnv ctx) identity symbol
           next <- if null rest then pure fallback else freshLabel "check"
           terminate (Branch (typedOperand matches) (Target label []) (Target next []))
           unless (null rest) $ do
@@ -6664,6 +7276,14 @@ compileCase ctx env scrutinee binder alternatives = do
         go seen (switchCase : rest)
           | switchCaseValue switchCase `Set.member` seen = go seen rest
           | otherwise = switchCase : go (Set.insert (switchCaseValue switchCase) seen) rest
+
+-- | The scrutinee for the tests and the fields of tag alternatives. A pointer
+-- to a closure has a pointer tag, and these alternatives use the address
+-- without it.
+alternativesObject :: [GrinAlt] -> Typed -> LowerM Typed
+alternativesObject alternatives typed
+  | or [True | GrinTagAlt GrinClosure {} <- map grinAltCon alternatives] = Typed <$> pointerAddress (typedOperand typed) <*> pure Ptr
+  | otherwise = pure typed
 
 -- | The environment of an alternative: its fields, loaded from the
 -- scrutinee when the alternative uses them.
@@ -6679,6 +7299,13 @@ bindCaseAlternative alternative typed env' =
         value <- loadSlot HeapRegion (varBase field) ty (typedOperand typed) (toInteger (8 * (index + 1)) - tag)
         pure (field, value)
       pure (Map.fromList bound `Map.union` env')
+    GrinTagAlt tag -> do
+      let live = freeExprVars (grinAltRhs alternative)
+          shift = nodePayloadShift (GrinNode tag [])
+      bound <- forM [(index, field) | (index, field) <- zip [0 :: Int ..] (grinAltBinders alternative), field `Set.member` live] $ \(index, field) -> do
+        value <- loadField HeapRegion (varBase field) (grinVarRuntimeRep field) (typedOperand typed) (toInteger (8 * (index + 1 + shift)))
+        pure (field, value)
+      pure (Map.fromList bound `Map.union` env')
     GrinLitAlt _ -> pure env'
     GrinDefaultAlt -> do
       bound <- forM (grinAltBinders alternative) $ \field -> do
@@ -6686,30 +7313,145 @@ bindCaseAlternative alternative typed env' =
         pure (field, value)
       pure (Map.fromList bound `Map.union` env')
 
+-- | Go to the label of the tag of a thunk or of a closure. The object has
+-- the address without a pointer tag. Few tables compare the header, which is
+-- different from each table when a thread claimed the thunk. More tables use
+-- the number of the tag, which is in the table when the program has an
+-- enumeration. A tag without a table has no object.
+objectTagChecks :: LowerEnv -> Operand -> [(GrinNodeTag, Label)] -> Label -> LowerM ()
+objectTagChecks env object tests fallback = do
+  word <- loadSlot HeapRegion "header_word" I64 object 0
+  if length (objectTagSymbols env tests) <= tableCompareLimit || isNothing (envEnumeration env)
+    then headerTagChecks env word tests fallback
+    else do
+      bits <- emitValue "claim_bits" I64 (Binary And I64 (typedOperand word) (OperandLiteral (LitInt (3 + headerTagBit))))
+      unclaimed <- emitValue "unclaimed" I1 (Compare Eq I64 (typedOperand bits) (OperandLiteral (LitInt headerTagBit)))
+      numbered <- freshLabel "numbered"
+      terminate (Branch (typedOperand unclaimed) (Target numbered []) (Target fallback []))
+      beginBlock numbered []
+      headerTagChecks env word tests fallback
+
+-- | The tests of a function that enters thunks. The object has no pointer
+-- tag. The function is a safepoint for each object, because a site of an
+-- evaluation does not test the heap limit. A loop that reads an evaluated
+-- thunk again and again can have no other safepoint. A thunk that no thread
+-- claimed goes to its entry. Each other object ends the evaluation. The function that enters all thunks has a copy
+-- of that code, because many evaluations get an object that has a value.
+enterThunkChecks :: LowerEnv -> Bool -> Operand -> Operand -> [(GrinNodeTag, Label)] -> Label -> LowerM ()
+enterThunkChecks env entersAll object continuation tests fallback = do
+  runLabel <- freshLabel "enter_run"
+  pauseLabel <- freshLabel "enter_pause"
+  thunkLabel <- freshLabel "enter_thunk"
+  otherLabel <- freshLabel "enter_other"
+  context <- currentContext
+  heapLimit <- loadHeapLimit context
+  heapFits <- emitValue "heap_fits" I1 (Compare LeU Ptr (contextHeap context) heapLimit)
+  terminate (Branch (typedOperand heapFits) (Target runLabel []) (Target pauseLabel []))
+  beginColdBlock pauseLabel []
+  evalWith HelperEvalSlow object continuation
+  beginBlock runLabel []
+  word <- loadSlotDependent HeapRegion "header_word" I64 object 0
+  form <- headerFormOf word
+  unclaimed <- emitValue "unclaimed" I1 (Compare Eq I64 (typedOperand form) (OperandLiteral (LitInt (headerForm 0 runtimeObjectThunk))))
+  terminate (Branch (typedOperand unclaimed) (Target thunkLabel []) (Target otherLabel []))
+  beginBlock otherLabel []
+  if entersAll
+    then branchWith (evaluatedChecks word form object continuation)
+    else terminate (Jump (Target fallback []))
+  beginBlock thunkLabel []
+  headerTagChecks env word tests fallback
+
+-- | The info tables of the tags that a case tests, with the labels.
+objectTagSymbols :: LowerEnv -> [(GrinNodeTag, Label)] -> [(Symbol, Label)]
+objectTagSymbols env tests = [(symbol, label) | (infos, label) <- distinct Set.empty tables, symbol <- infos]
+  where
+    tables = [(infos, label) | (tag, label) <- tests, infos@(_ : _) <- [tagInfos tag]]
+    -- The merge of functions can give one tag to two alternatives.
+    distinct _ [] = []
+    distinct seen (entry@(infos, _) : rest)
+      | Set.member (take 1 infos) seen = distinct seen rest
+      | otherwise = entry : distinct (Set.insert (take 1 infos) seen) rest
+    tagInfos tag =
+      case tag of
+        GrinThunk name -> Map.findWithDefault [] (name, Nothing) (envTagInfos env)
+        GrinClosure name layouts -> Map.findWithDefault [] (name, Just (length layouts)) (envTagInfos env)
+        GrinConstructor {} -> []
+
+-- | Go to the label of a header word. See 'objectTagChecks'. When the tests
+-- are many, no thread claimed the object.
+headerTagChecks :: LowerEnv -> Typed -> [(GrinNodeTag, Label)] -> Label -> LowerM ()
+headerTagChecks env word tests fallback =
+  if length symbols <= tableCompareLimit || isNothing (envEnumeration env)
+    then compareTables word symbols
+    else do
+      number <- emitValue "tag_number" I64 (Binary ShrU I64 (typedOperand word) (OperandLiteral (LitInt (toInteger headerNumberShift))))
+      terminate (Switch I64 (typedOperand number) [SwitchCase value (Target label []) | (value, label) <- numbers] (Just (Target fallback [])))
+  where
+    symbols = objectTagSymbols env tests
+    numbers = [(header `div` 2 ^ headerNumberShift, label) | (symbol, label) <- symbols, Just header <- [Map.lookup symbol (envHeaderWords env)]]
+    compareTables header checks =
+      case checks of
+        [] -> terminate (Jump (Target fallback []))
+        (symbol, label) : rest -> do
+          matches <- headerMatches env header symbol
+          next <- if null rest then pure fallback else freshLabel "check"
+          terminate (Branch (typedOperand matches) (Target label []) (Target next []))
+          unless (null rest) $ do
+            beginBlock next []
+            compareTables header rest
+
+-- | Whether a header word is the one of a new object of an info table.
+headerMatches :: LowerEnv -> Typed -> Symbol -> LowerM Typed
+headerMatches env word symbol = case infoHeader env symbol of
+  Typed own I64 -> emitValue "matches" I1 (Compare Eq I64 (typedOperand word) own)
+  Typed own _ -> do
+    header <- emitValue "header" Ptr (PtrFromInt (typedOperand word))
+    emitValue "matches" I1 (Compare Eq Ptr (typedOperand header) own)
+
+-- | A case with this many info tables or fewer compares the header of the
+-- object with each table.
+tableCompareLimit :: Int
+tableCompareLimit = 4
+
 -- | Go to the label of the constructor of a value, by the tag of its
 -- pointer. The second argument has each constructor that can get here, if the
 -- case names all of them. A pointer with tag seven has a constructor with an
 -- index of six or more, and its table gives the index.
-pointerTagChecks :: Operand -> Maybe [Int] -> [(Int, Label)] -> Label -> LowerM ()
-pointerTagChecks object possible tests fallback
+pointerTagChecks :: LowerEnv -> Operand -> Maybe [Int] -> [(Text, Int, Label)] -> Label -> LowerM ()
+pointerTagChecks env object possible tests fallback
   | length tests >= constructorSwitchThreshold = do
       tag <- loadPointerTag object
       withLargeLabel $ \large ->
         terminate (Switch I64 (typedOperand tag) [SwitchCase value (Target label []) | (value, label) <- small <> large] (Just (Target fallback [])))
   | otherwise = withLargeLabel (\large -> go possibleTags (small <> large))
   where
-    small = [(constructorPointerTag index, label) | (index, label) <- tests, constructorPointerTag index /= headerPointerTag]
-    larger = [(index, label) | (index, label) <- tests, constructorPointerTag index == headerPointerTag]
+    small = [(constructorPointerTag index, label) | (_, index, label) <- tests, constructorPointerTag index /= headerPointerTag]
+    larger = [(name, index, label) | (name, index, label) <- tests, constructorPointerTag index == headerPointerTag]
     possibleTags = map constructorPointerTag <$> possible
+    -- The low three bits of the number are the pointer tag.
+    numberGroupShift = toInteger headerNumberShift + 3
     withLargeLabel dispatch
       | null larger = dispatch []
       | otherwise = do
           largeLabel <- freshLabel "large_index"
           () <- dispatch [(headerPointerTag, largeLabel)]
           beginBlock largeLabel []
-          header <- loadConstructorInfo headerPointerTag object
-          index <- loadInfoConstructorIndex (typedOperand header)
-          terminate (Switch I64 (typedOperand index) [SwitchCase (toInteger constructorIndex) (Target label []) | (constructorIndex, label) <- larger] (Just (Target fallback [])))
+          if isJust (envEnumeration env)
+            then do
+              -- The number of the constructor is in the header. A constructor
+              -- without a number has no object.
+              header <- loadSlot HeapRegion "header_word" I64 object (negate headerPointerTag)
+              number <- emitValue "constructor_number" I64 (Binary ShrU I64 (typedOperand header) (OperandLiteral (LitInt numberGroupShift)))
+              let cases =
+                    [ SwitchCase (word `div` 2 ^ numberGroupShift) (Target label [])
+                    | (name, _, label) <- larger,
+                      Just symbol <- [Map.lookup (ConstructorRuntimeInfo name SaturatedConstructor) (envInfoSymbols env)],
+                      Just word <- [Map.lookup symbol (envHeaderWords env)]
+                    ]
+              terminate (if null cases then Jump (Target fallback []) else Switch I64 (typedOperand number) cases (Just (Target fallback [])))
+            else do
+              index <- loadConstructorIndex env headerPointerTag object
+              terminate (Switch I64 (typedOperand index) [SwitchCase (toInteger constructorIndex) (Target label []) | (_, constructorIndex, label) <- larger] (Just (Target fallback [])))
     go _ [] = terminate (Jump (Target fallback []))
     go tags ((value, label) : rest) = do
       let others = Set.toList . Set.delete value . Set.fromList <$> tags
@@ -6854,6 +7596,85 @@ finalInfo = Symbol "aihc_lir_final_info"
 topInfo = Symbol "aihc_lir_top_info"
 threadDoneInfo = Symbol "aihc_lir_thread_done_info"
 
+-- | The symbols through which the runtime enters the thunks and the closures
+-- of the program. The closure functions are for one more argument group: no
+-- value, a word, and an object.
+enterThunkSymbol :: Symbol
+enterThunkSymbol = Symbol "aihc_program_enter_thunk"
+
+enterClosureShapes :: [ApplyShape]
+enterClosureShapes = [[], [(I64, False)], [(Ptr, True)]]
+
+enterClosureSymbol :: ApplyShape -> Symbol
+enterClosureSymbol shape = Symbol ("aihc_program_enter_closure_" <> applyShapeName shape)
+
+-- | The array of the info tables of the tag words. Its first word is the
+-- largest number. The runtime reads it. See 'headerTagWord'.
+programInfosSymbol :: Symbol
+programInfosSymbol = Symbol "aihc_program_infos"
+
+programInfosItem :: LowerTarget -> [DataField] -> Item
+programInfosItem target infos =
+  ItemData (DataItem programInfosSymbol Export False (toInteger (lowerWordSize target)) 0 (wordField target (toInteger (length infos)) : infos))
+
+-- | Define the entry functions of the runtime with the functions of the
+-- enumeration.
+lowerEnumerationEntries :: LowerEnv -> Enumeration -> LowerM ()
+lowerEnumerationEntries env enumeration = do
+  -- A collection can follow an evaluated thunk to its value.
+  runtimeEntry enterThunkSymbol [] $ \context object continuation _ -> do
+    valueLabel <- freshLabel "enter_value"
+    enterLabel <- freshLabel "enter_object"
+    tag <- loadPointerTag object
+    isObject <- emitValue "is_object" I1 (Compare Eq I64 (typedOperand tag) (OperandLiteral (LitInt 0)))
+    terminate (Branch (typedOperand isObject) (Target enterLabel []) (Target valueLabel []))
+    beginBlock valueLabel []
+    branchWith (continueTransfer continuation [Typed object Ptr])
+    beginBlock enterLabel []
+    enterClosure env context (enumerationThunks enumeration) object continuation []
+  target <- targetM
+  let infos = envNumberedInfos env
+      largest = maybe 0 fst (Map.lookupMax infos)
+  emitItem (programInfosItem target [maybe DataNull (`DataSymbol` 0) (Map.lookup number infos) | number <- [1 .. largest]])
+  forM_ enterClosureShapes $ \shape ->
+    runtimeEntry (enterClosureSymbol shape) shape $ \context function continuation arguments ->
+      case enumeratedEntry env shape of
+        Just entry -> enterClosure env context entry function continuation arguments
+        Nothing -> terminate (Trap "the program has no closure for this application")
+
+-- | Define the entry functions of the runtime for a program without an
+-- enumeration. Each function reads the entry from the info table.
+indirectEntryItems :: LowerM ()
+indirectEntryItems = do
+  target <- targetM
+  emitItem (programInfosItem target [])
+  runtimeEntry enterThunkSymbol [] (indirect [])
+  forM_ enterClosureShapes $ \shape -> runtimeEntry (enterClosureSymbol shape) shape (indirect shape)
+  where
+    indirect shape context object continuation arguments = do
+      address <- pointerAddress object
+      header <- loadObjectInfo HeapRegion address
+      entry <- loadInfoCode "entry" (typedOperand header) infoBackendEntryIndex
+      terminate (TailCallIndirect (typedOperand entry) (contextOperands context <> (object : continuation : arguments)) (Signature (contextTypes <> (Ptr : Ptr : map fst shape)) [] AihcConvention))
+
+-- | 'indirectEntryItems' as a unit, for a program that has no entry unit.
+indirectEntryUnit :: LowerTarget -> Either LowerError Module
+indirectEntryUnit target = do
+  gcProgram <- either (Left . LowerCpsError . T.pack . show) Right entryGcProgram
+  Module . snd <$> runLower (libraryOptions target defaultModuleSettings) gcProgram (const indirectEntryItems)
+
+runtimeEntry :: Symbol -> ApplyShape -> (Context -> Operand -> Operand -> [Operand] -> LowerM ()) -> LowerM ()
+runtimeEntry symbol shape body = do
+  (context, contextParameters) <- freshContext
+  setContext context
+  object <- fresh "object"
+  continuation <- fresh "continuation"
+  values <- forM shape $ \(ty, _) -> (,ty) <$> fresh "value"
+  beginBlock (Label "entry") []
+  body context (OperandVar object) (OperandVar continuation) [OperandVar var | (var, _) <- values]
+  modify' (\state -> state {stateContext = Nothing})
+  finishFunction symbol Export (contextParameters <> ((object, Ptr) : (continuation, Ptr) : values)) [] AihcConvention
+
 -- | Create the capability and its continuations and evaluate the entry. The
 -- call returns when the capability halts or when every thread waits for IO.
 startMachine :: LowerM Operand
@@ -6990,7 +7811,7 @@ generateHelper env helper =
       current <- fresh "current"
       beginBlock (Label "loop") [(current, Ptr)]
       object <- pointerAddress (OperandVar current)
-      header <- loadHeader HeapRegion object
+      header <- loadHeapHeader object
       kind <- loadInfoByte "kind" header infoObjectKindByte
       isIndirection <- emitValue "indirection" I1 (Compare Eq I64 (typedOperand kind) (OperandLiteral (LitInt runtimeObjectIndirection)))
       terminate (Branch (typedOperand isIndirection) (Target (Label "indirection") []) (Target (Label "apply") []))
@@ -7008,15 +7829,21 @@ generateHelper env helper =
       takesMore <- emitValue "takes_more" I1 (Binary And I1 (typedOperand isClosure) (typedOperand isPartial))
       terminate (Branch (typedOperand takesMore) (Target (Label "partial") []) (Target (Label "slow") []))
       beginBlock (Label "partial") []
-      applyPartial context object (OperandVar continuation) header 1 values (Label "slow")
+      applyPartial env context object (OperandVar continuation) header 1 values (Label "slow")
       beginBlock (Label "fast") []
-      entry <- loadInfoCode "entry" header infoBackendEntryIndex
-      terminate
-        ( TailCallIndirect
-            (typedOperand entry)
-            (contextOperands context <> (OperandVar current : OperandVar continuation : [OperandVar var | (var, _) <- values]))
-            (Signature (contextTypes <> (Ptr : Ptr : map fst shape)) [] AihcConvention)
-        )
+      let supplied = [OperandVar var | (var, _) <- values]
+      case enumeratedEntry env shape of
+        Just entry -> enterClosure env context entry (OperandVar current) (OperandVar continuation) supplied
+        Nothing
+          | isJust (envEnumeration env) -> terminate (Trap "the program has no closure for this application")
+          | otherwise -> do
+              entry <- loadInfoCode "entry" header infoBackendEntryIndex
+              terminate
+                ( TailCallIndirect
+                    (typedOperand entry)
+                    (contextOperands context <> (OperandVar current : OperandVar continuation : supplied))
+                    (Signature (contextTypes <> (Ptr : Ptr : map fst shape)) [] AihcConvention)
+                )
       beginBlock (Label "slow") []
       forM_ (zip [0 :: Int ..] values) $ \(index, (var, ty)) ->
         storeSlot AnyRegion ty (OperandVar var) arguments (toInteger (8 * index))
@@ -7045,7 +7872,7 @@ generateHelper env helper =
       current <- fresh "current"
       beginBlock (Label "loop") [(current, Ptr)]
       object <- pointerAddress (OperandVar current)
-      header <- loadHeader HeapRegion object
+      header <- loadHeapHeader object
       kind <- loadInfoByte "kind" header infoObjectKindByte
       isIndirection <- emitValue "indirection" I1 (Compare Eq I64 (typedOperand kind) (OperandLiteral (LitInt runtimeObjectIndirection)))
       terminate (Branch (typedOperand isIndirection) (Target (Label "indirection") []) (Target (Label "apply") []))
@@ -7062,7 +7889,7 @@ generateHelper env helper =
             I64
             (typedOperand arity)
             ( SwitchCase (toInteger count) (Target (Label "exact") [])
-                : [SwitchCase (toInteger taken) (Target (overLabel taken) []) | taken <- [1 .. count - 1]]
+                : [SwitchCase (toInteger taken) (Target (overLabel (if isJust (envEnumeration env) then 1 else taken)) []) | taken <- [1 .. count - 1]]
             )
             (Just (Target (Label "more") []))
         )
@@ -7070,19 +7897,37 @@ generateHelper env helper =
       takesMore <- emitValue "takes_more" I1 (Compare GtU I64 (typedOperand arity) (OperandLiteral (LitInt (toInteger count))))
       terminate (Branch (typedOperand takesMore) (Target (Label "partial") []) (Target (Label "slow") []))
       beginBlock (Label "partial") []
-      applyPartial context object (OperandVar continuation) header count values (Label "slow")
+      applyPartial env context object (OperandVar continuation) header count values (Label "slow")
+      let enter supplied = do
+            entry <- loadInfoCode "entry" header infoBackendEntryIndex
+            pure $ \entered into ->
+              terminate
+                ( TailCallIndirect
+                    (typedOperand entry)
+                    (contextOperands entered <> (OperandVar current : into : [OperandVar var | (var, _) <- supplied]))
+                    (Signature (contextTypes <> (Ptr : Ptr : map snd supplied)) [] AihcConvention)
+                )
+          -- The functions of an enumeration take one group. Thus an
+          -- application of several groups applies them one after the other.
+          -- The alternatives of compiled code take several groups at once,
+          -- and this path is for the other applications.
+          enterFirst supplied = do
+            first <- requireHelper (HelperApply (take 1 groups))
+            pure $ \entered into ->
+              terminate (TailCall first (contextOperands entered <> (OperandVar current : into : [OperandVar var | (var, _) <- supplied])))
+          enumerated = isJust (envEnumeration env)
+          over taken = do
+            beginBlock (overLabel taken) []
+            let (supplied, held) = splitAt taken valueGroups
+            call <- (if enumerated then enterFirst else enter) (concat supplied)
+            applyOverSaturated context (OperandVar continuation) held (drop taken groups) call
       beginBlock (Label "exact") []
-      entry <- loadInfoCode "entry" header infoBackendEntryIndex
-      terminate
-        ( TailCallIndirect
-            (typedOperand entry)
-            (contextOperands context <> (OperandVar current : OperandVar continuation : [OperandVar var | (var, _) <- values]))
-            (Signature (contextTypes <> (Ptr : Ptr : map fst (concat groups))) [] AihcConvention)
-        )
-      forM_ [1 .. count - 1] $ \taken -> do
-        beginBlock (overLabel taken) []
-        let (supplied, held) = splitAt taken valueGroups
-        applyOverSaturated context (OperandVar current) (OperandVar continuation) header supplied held (drop taken groups)
+      if enumerated
+        then terminate (Jump (Target (overLabel 1) []))
+        else do
+          call <- enter values
+          call context (OperandVar continuation)
+      if enumerated then over 1 else mapM_ over [1 .. count - 1]
       beginBlock (Label "slow") []
       forM_ (zip [0 :: Int ..] values) $ \(index, (var, ty)) ->
         storeSlot AnyRegion ty (OperandVar var) arguments (toInteger (8 * index))
@@ -7147,6 +7992,22 @@ generateHelper env helper =
       code <- emitValue "code" Code (Load Code (slotAddress AnyRegion capability slots) (byteAlignment 8))
       terminate (TailCallIndirect (typedOperand code) (contextOperands context <> arguments) (Signature (contextTypes <> shape) [] AihcConvention))
       finishFunction symbol linkage contextParameters [] AihcConvention
+    HelperEvaluated -> do
+      (context, contextParameters) <- freshContext
+      value <- fresh "value"
+      continuation <- fresh "continuation"
+      beginBlock (Label "entry") []
+      setContext context
+      compileEvaluated (OperandVar value) (OperandVar continuation)
+      finishFunction symbol linkage (contextParameters <> [(value, Ptr), (continuation, Ptr)]) [] AihcConvention
+    HelperPushEval shape -> do
+      (context, contextParameters) <- freshContext
+      value <- fresh "value"
+      info <- fresh "info"
+      fields <- forM shape $ \ty -> (,ty) <$> fresh "field"
+      beginBlock (Label "entry") []
+      pushEval HelperEvalSlow context value info fields
+      finishFunction symbol linkage (contextParameters <> [(value, Ptr), (info, Ptr)] <> fields) [] AihcConvention
     -- See 'compileForce'.
     HelperForce update shape -> do
       (context, contextParameters) <- freshContext
@@ -7185,17 +8046,18 @@ generateHelper env helper =
       emit [] (Fence Acquire)
       word <- loadSlotDependent HeapRegion "word" Ptr (OperandVar value) 8
       -- A pointer with a tag is a value, and its header is not at offset zero.
+      -- A value without a tag needs one, which the evaluation helper computes.
       tags <- pointerTagsM
-      when tags $ do
-        wordTag <- loadPointerTag (typedOperand word)
-        wordTagged <- emitValue "word_tagged" I1 (Compare Ne I64 (typedOperand wordTag) (OperandLiteral (LitInt 0)))
-        wordLabel <- freshLabel "force_word"
-        terminate (Branch (typedOperand wordTagged) (Target valueLabel []) (Target wordLabel []))
-        beginBlock wordLabel []
-      wordHeaderWord <- loadSlotDependent HeapRegion "header_word" I64 (typedOperand word) 0
-      wordHeader <- emitValue "header" Ptr (PtrFromInt (typedOperand wordHeaderWord))
-      wordNeedsEval <- loadInfoByte "needs_eval" (typedOperand wordHeader) infoNeedsEvalByte
-      isValue <- emitValue "value" I1 (Compare Eq I64 (typedOperand wordNeedsEval) (OperandLiteral (LitInt 0)))
+      isValue <-
+        if tags
+          then do
+            wordTag <- loadPointerTag (typedOperand word)
+            emitValue "word_tagged" I1 (Compare Ne I64 (typedOperand wordTag) (OperandLiteral (LitInt 0)))
+          else do
+            wordHeaderWord <- loadSlotDependent HeapRegion "header_word" I64 (typedOperand word) 0
+            wordHeader <- emitValue "header" Ptr (PtrFromInt (typedOperand wordHeaderWord))
+            wordNeedsEval <- loadInfoByte "needs_eval" (typedOperand wordHeader) infoNeedsEvalByte
+            emitValue "value" I1 (Compare Eq I64 (typedOperand wordNeedsEval) (OperandLiteral (LitInt 0)))
       terminate (Branch (typedOperand isValue) (Target valueLabel []) (Target evalLabel []))
       beginBlock valueLabel []
       let stack = contextStack context
@@ -7213,25 +8075,31 @@ generateHelper env helper =
       frameEntry <- loadInfoCode "entry" (OperandVar info) infoBackendEntryIndex
       terminate (TailCallIndirect (typedOperand frameEntry) (contextOperands context {contextStack = stack} <> [stack, typedOperand word]) (Signature (contextTypes <> [Ptr, Ptr]) [] AihcConvention))
       beginBlock evalLabel []
-      -- The first field of the frame is its parent continuation.
-      let given = case fields of
-            (field, _) : _ -> OperandVar field
-            [] -> OperandLiteral LitNull
-      (frame, parent, pushed) <- pushStackFrame context (1 + length shape) given
-      storeSlot StackRegion Ptr (OperandVar info) frame 0
-      forM_ (zip [0 :: Int ..] fields) $ \(index, (field, ty)) ->
-        storeSlot StackRegion ty (if index == 0 then parent else OperandVar field) frame (toInteger (8 * (index + 1)))
-      eval <- requireHelper $ case update of
-        EvalUpdate -> HelperEval
-        EvalSingleEntry -> HelperEvalSingleEntry
-      terminate (TailCall eval (contextOperands pushed <> [OperandVar value, frame]))
+      pushEval (if update == EvalSingleEntry then HelperEvalSingleEntry else HelperEval) context value info fields
       finishFunction symbol linkage (contextParameters <> [(value, Ptr), (info, Ptr)] <> fields) [] AihcConvention
     _ -> failWith (LowerUnsupportedExpression "internal: shared helper requested a local definition")
   where
     symbol = helperSymbol helper
     -- The runtime unit exports the shapes that it has for all modules.
-    linkage = if helper `Set.member` runtimeShapeHelpers then Export else Internal
+    linkage
+      | isJust (envEnumeration env) && not (sharedWithEnumeration helper) = Internal
+      | helper `Set.member` runtimeShapeHelpers = Export
+      | otherwise = Internal
     loadHeader region object = typedOperand <$> loadObjectInfo region object
+    loadHeapHeader object = do
+      word <- loadSlot HeapRegion "header_word" I64 object 0
+      typedOperand <$> heapInfoTable env (typedOperand word)
+    pushEval helperEval context value info fields = do
+      -- The first field of the frame is its parent continuation.
+      let given = case fields of
+            (field, _) : _ -> OperandVar field
+            [] -> OperandLiteral LitNull
+      (frame, parent, pushed) <- pushStackFrame context (1 + length fields) given
+      storeSlot StackRegion Ptr (OperandVar info) frame 0
+      forM_ (zip [0 :: Int ..] fields) $ \(index, (field, ty)) ->
+        storeSlot StackRegion ty (if index == 0 then parent else OperandVar field) frame (toInteger (8 * (index + 1)))
+      eval <- requireHelper helperEval
+      terminate (TailCall eval (contextOperands pushed <> [OperandVar value, frame]))
     overLabel taken = Label ("over_" <> T.pack (show taken))
 
 -- | The slow path of an apply helper: the runtime applies the function to
@@ -7258,8 +8126,8 @@ applySlow capability context current continuation continuationSlot arguments gro
 -- The block builds the object when it fits below the heap limit. Then no
 -- collection runs, and no value moves. If the object does not fit, the
 -- runtime builds it. See aihc_apply_slow.
-applyPartial :: Context -> Operand -> Operand -> Operand -> Int -> [(Var, Type)] -> Label -> LowerM ()
-applyPartial context function continuation header groups values slow = do
+applyPartial :: LowerEnv -> Context -> Operand -> Operand -> Operand -> Int -> [(Var, Type)] -> Label -> LowerM ()
+applyPartial env context function continuation header groups values slow = do
   target <- targetM
   let nextStage current = typedOperand <$> emitValue "next_header" Ptr (LoadInvariant Ptr (byteAddress current (infoNextOffset target)) (wordAlignment 1))
   next <- foldM (\current _ -> nextStage current) header [1 .. groups]
@@ -7281,7 +8149,15 @@ applyPartial context function continuation header groups values slow = do
   terminate (Branch (typedOperand fits) (Target build []) (Target slow []))
   beginBlock build []
   let object = contextHeap context
-  storeSlot HeapRegion Ptr next object 0
+  -- In a program with an enumeration, the table has the tag word in place of
+  -- an entry.
+  if isJust (envEnumeration env)
+    then do
+      let ty = wordType target
+      entry <- emitValue "next_word" ty (LoadInvariant ty (byteAddress next (toInteger (lowerWordSize target * infoBackendEntryIndex))) (wordAlignment 1))
+      word <- if ty == I64 then pure entry else emitValue "next_word" I64 (Convert ZExt ty (typedOperand entry) I64)
+      storeSlot HeapRegion I64 (typedOperand word) object 0
+    else storeSlot HeapRegion Ptr next object 0
   when (eras /= 0) $ do
     eraOffset <- emitValue "era_offset" I64 (Binary Add I64 (typedOperand totalBytes) (OperandLiteral (LitInt 8)))
     storeEra object (typedOperand eraOffset)
@@ -7317,8 +8193,8 @@ applyPartial context function continuation header groups values slow = do
 -- the application supplies. It pushes a frame that holds the other groups
 -- on the stack of the thread, then enters the closure with the groups it
 -- takes. A push does not collect, so no value moves.
-applyOverSaturated :: Context -> Operand -> Operand -> Operand -> [[(Var, Type)]] -> [[(Var, Type)]] -> [ApplyShape] -> LowerM ()
-applyOverSaturated context function continuation header supplied held heldShapes = do
+applyOverSaturated :: Context -> Operand -> [[(Var, Type)]] -> [ApplyShape] -> (Context -> Operand -> LowerM ()) -> LowerM ()
+applyOverSaturated context continuation held heldShapes call = do
   let heldValues = concat held
   _ <- requireHelper (HelperApplyFrame heldShapes)
   (frame, parent, pushed) <- pushStackFrame context (2 + length heldValues) continuation
@@ -7326,13 +8202,7 @@ applyOverSaturated context function continuation header supplied held heldShapes
   storeSlot StackRegion Ptr parent frame 8
   forM_ (zip [0 :: Int ..] heldValues) $ \(index, (var, ty)) ->
     storeSlot StackRegion ty (OperandVar var) frame (toInteger (8 * (index + 2)))
-  entry <- loadInfoCode "entry" header infoBackendEntryIndex
-  terminate
-    ( TailCallIndirect
-        (typedOperand entry)
-        (contextOperands pushed <> (function : frame : [OperandVar var | (var, _) <- concat supplied]))
-        (Signature (contextTypes <> (Ptr : Ptr : map snd (concat supplied))) [] AihcConvention)
-    )
+  call pushed frame
 
 -- | The word fields of an info table precede its byte fields. See the
 -- "Info tables" section of @docs/lir.md@.
@@ -7431,6 +8301,7 @@ exprNodes expression =
     GrinStoreUnchecked node -> [node]
     GrinStoreRec bindings body -> map snd bindings <> exprNodes body
     GrinStoreRecUnchecked bindings body -> map snd bindings <> exprNodes body
+    GrinCpsUpdate _ _ node -> [node]
     GrinIfWhnf _ ready slow -> exprNodes ready <> exprNodes slow
     GrinCase _ _ alternatives -> concatMap (exprNodes . grinAltRhs) alternatives
     _ -> []

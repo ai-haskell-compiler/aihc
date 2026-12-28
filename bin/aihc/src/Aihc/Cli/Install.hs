@@ -21,6 +21,7 @@ module Aihc.Cli.Install
     LowerTimings (..),
     LiveProbe,
     noLiveProbe,
+    enumeratesObjects,
     liveHeapProbe,
     optimizeFcProgram,
     moduleObjectPaths,
@@ -165,7 +166,7 @@ import Aihc.Cli.ModuleProvider
     providerPackageRoots,
     storePackage,
   )
-import Aihc.Cli.OptimizationPlan (OptimizationPlan (..), optimizationPlan)
+import Aihc.Cli.OptimizationPlan (ObjectModel (..), OptimizationPlan (..), optimizationPlan)
 import Aihc.Cli.Options (InstallOptions (..), PlanOptions (..))
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageArtifactFormatVersion, packageManifestPath, readPackageManifest, writePackageManifest)
 import Aihc.Cli.Progress (ProgressEvent (..), ProgressItem (..), ProgressReporter (..), progressTaskObserver, quietProgress, renderProgressItem, withProgress)
@@ -335,6 +336,7 @@ import Aihc.Cli.Install.Types
     flatKeyParts,
     frontendOptionsKey,
     implicitModules,
+    enumeratesObjects,
     ltoKeyParts,
     nativeSplicesKeyParts,
     optimizationFlagName,
@@ -572,6 +574,8 @@ newModuleCompileConfig target storeTargetRoot lto level = do
         compileLto = planWholeProgram plan,
         compilePasses = planPasses plan,
         compileGrinPointsTo = planGrinPointsTo plan,
+        compileObjectModel = EnumeratedObjects,
+        compileGrinNodeResults = planGrinNodeResults plan,
         compileModuleInterfaces = planModuleInterfaces plan,
         compileProfileAllocations = False,
         compileProfile = False,

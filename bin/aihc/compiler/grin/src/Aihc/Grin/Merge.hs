@@ -15,11 +15,18 @@
 --
 -- Another unit can call an exported function by its name, so the pass does
 -- not merge exported functions.
+--
+-- A program that enumerates its thunks and closures also needs the pass
+-- before the enumeration. After it, two copies of a function call different
+-- dispatchers, and two copies of a thunk entry update different thunks.
+-- Thus they are not identical any more.
 module Aihc.Grin.Merge
   ( mergeIdenticalFunctions,
+    mergeIdenticalPlainFunctions,
   )
 where
 
+import Aihc.Grin.Cps (ContinuationFrameKind, mapEnumeration)
 import Aihc.Grin.Gc (GcGrinProgram (..))
 import Aihc.Grin.Syntax
 import Aihc.Util.Parallel (parallelMap)
@@ -60,7 +67,31 @@ mergeIdenticalFunctions gc
   | Map.null replacements = gc
   | otherwise = replaceFunctions replacements gc
   where
-    program = gcGrinProgram gc
+    replacements = identicalFunctions facts (gcGrinProgram gc)
+    facts name =
+      FunctionFacts
+        { factsContinuation = Map.lookup name (gcFunctionContinuations gc),
+          factsFrame = Map.lookup name (gcContinuationFrames gc),
+          factsIsContinuation = Set.member name (gcContinuationFunctions gc),
+          factsUpdates = Set.member name (gcUpdatingThunks gc)
+        }
+
+-- | Merge the identical functions of a program before CPS conversion.
+mergeIdenticalPlainFunctions :: GrinProgram -> GrinProgram
+mergeIdenticalPlainFunctions program = replaceProgramFunctions (identicalFunctions (const (FunctionFacts Nothing Nothing False False)) program) program
+
+-- | The CPS and GC facts of a function.
+data FunctionFacts = FunctionFacts
+  { factsContinuation :: !(Maybe GrinVar),
+    factsFrame :: !(Maybe ContinuationFrameKind),
+    factsIsContinuation :: !Bool,
+    factsUpdates :: !Bool
+  }
+
+-- | The functions to remove, each with the identical function that stays.
+identicalFunctions :: (FunctionName -> FunctionFacts) -> GrinProgram -> Map FunctionName FunctionName
+identicalFunctions facts program = mergeRounds candidates groups users (MonoidMap.nonNullKeys groups) Map.empty
+  where
     exported = Set.fromList (grinExportedFunctions program)
     -- The candidates in program order. The first function of a group in
     -- program order stays.
@@ -71,7 +102,7 @@ mergeIdenticalFunctions gc
     eligible = [(index, function) | (index, function) <- zip [0 ..] (grinFunctions program), not (Set.member (grinFunctionName function) exported)]
     candidates =
       IntMap.fromList
-        (zip (map fst eligible) (zip (map (grinFunctionName . snd) eligible) (keysOf (hashedKey . functionKey gc . snd) eligible)))
+        (zip (map fst eligible) (zip (map (grinFunctionName . snd) eligible) (keysOf (hashedKey . functionKey facts . snd) eligible)))
     keysOf = if null (drop 4096 eligible) then map else parallelMap
     groups = positionsByKey candidates
     users =
@@ -80,7 +111,6 @@ mergeIdenticalFunctions gc
         | (index, (_, key)) <- IntMap.toList candidates,
           referenced <- keyFunctions (unhashedKey key)
         ]
-    replacements = mergeRounds candidates groups users (MonoidMap.nonNullKeys groups) Map.empty
 
 -- | The state of the merge rounds: the key of each remaining candidate by its
 -- position in the program, the candidates of each key, and the candidates
@@ -167,25 +197,31 @@ renameKey self rename = go
 replaceFunctions :: Map FunctionName FunctionName -> GcGrinProgram -> GcGrinProgram
 replaceFunctions replacements gc =
   gc
-    { gcGrinProgram =
-        program
-          { grinFunctions =
-              [ function {grinFunctionBody = replaceExpr rename (grinFunctionBody function)}
-              | function <- grinFunctions program,
-                not (Map.member (grinFunctionName function) replacements)
-              ],
-            grinGlobals =
-              [ global {grinGlobalNode = replaceNode rename (grinGlobalNode global)}
-              | global <- grinGlobals program
-              ]
-          },
+    { gcGrinProgram = replaceProgramFunctions replacements (gcGrinProgram gc),
       gcContinuationFunctions = Set.filter (`Map.notMember` replacements) (gcContinuationFunctions gc),
       gcContinuationFrames = Map.withoutKeys (gcContinuationFrames gc) removed,
-      gcFunctionContinuations = Map.withoutKeys (gcFunctionContinuations gc) removed
+      gcFunctionContinuations = Map.withoutKeys (gcFunctionContinuations gc) removed,
+      gcUpdatingThunks = Set.filter (`Map.notMember` replacements) (gcUpdatingThunks gc),
+      gcEnumeration = mapEnumeration rename <$> gcEnumeration gc
     }
   where
-    program = gcGrinProgram gc
     removed = Map.keysSet replacements
+    rename name = Map.findWithDefault name name replacements
+
+replaceProgramFunctions :: Map FunctionName FunctionName -> GrinProgram -> GrinProgram
+replaceProgramFunctions replacements program =
+  program
+    { grinFunctions =
+        [ function {grinFunctionBody = replaceExpr rename (grinFunctionBody function)}
+        | function <- grinFunctions program,
+          not (Map.member (grinFunctionName function) replacements)
+        ],
+      grinGlobals =
+        [ global {grinGlobalNode = replaceNode rename (grinGlobalNode global)}
+        | global <- grinGlobals program
+        ]
+    }
+  where
     rename name = Map.findWithDefault name name replacements
 
 replaceExpr :: (FunctionName -> FunctionName) -> GrinExpr -> GrinExpr
@@ -196,14 +232,25 @@ replaceExpr rename = go
         GrinBind vars value body -> GrinBind vars (go value) (go body)
         GrinStore node -> GrinStore (replaceNode rename node)
         GrinStoreUnchecked node -> GrinStoreUnchecked (replaceNode rename node)
+        GrinCpsUpdate name place node -> GrinCpsUpdate (rename name) place (replaceNode rename node)
         GrinStoreRec bindings body -> GrinStoreRec (bindings' bindings) (go body)
         GrinStoreRecUnchecked bindings body -> GrinStoreRecUnchecked (bindings' bindings) (go body)
         GrinFetch tag value -> GrinFetch (replaceTag rename tag) value
         GrinIfWhnf value ready slow -> GrinIfWhnf value (go ready) (go slow)
         GrinCall rep name arguments -> GrinCall rep (rename name) arguments
         GrinCase scrutinee binder alternatives ->
-          GrinCase scrutinee binder [alternative {grinAltRhs = go (grinAltRhs alternative)} | alternative <- alternatives]
+          GrinCase scrutinee binder [alternative {grinAltCon = altCon (grinAltCon alternative), grinAltRhs = go (grinAltRhs alternative)} | alternative <- alternatives]
+        GrinEval mode rep value -> GrinEval (update mode) rep value
+        GrinCpsEval mode rep value continuation -> GrinCpsEval (update mode) rep value continuation
         _ -> expression
+    altCon con =
+      case con of
+        GrinTagAlt tag -> GrinTagAlt (replaceTag rename tag)
+        _ -> con
+    update mode =
+      case mode of
+        EvalEnter name -> EvalEnter (rename name)
+        _ -> mode
     bindings' bindings = [(var, replaceNode rename node) | (var, node) <- bindings]
 
 replaceNode :: (FunctionName -> FunctionName) -> GrinNode -> GrinNode
@@ -280,20 +327,21 @@ hashKey = go 0x0bf29ce484222325
 -- | The number of each variable, in the order of its first occurrence.
 type KeyM = State (Map GrinVar Int)
 
-functionKey :: GcGrinProgram -> GrinFunction -> Key
-functionKey gc function =
+functionKey :: (FunctionName -> FunctionFacts) -> GrinFunction -> Key
+functionKey facts function =
   evalState
     ( do
         parameters <- mapM varKey (grinFunctionParameters function)
-        continuation <- traverse varKey (Map.lookup name (gcFunctionContinuations gc))
+        continuation <- traverse varKey continuationVar
         body <- exprKey name (grinFunctionBody function)
         pure
           ( KeyNode
               0
               [ KeyNode 0 parameters,
                 KeyResult (grinFunctionResultRep function),
-                KeyInt (frameCode (Map.lookup name (gcContinuationFrames gc))),
-                KeyInt (if Set.member name (gcContinuationFunctions gc) then 1 else 0),
+                KeyInt (frameCode frame),
+                KeyInt (if isContinuation then 1 else 0),
+                KeyInt (if updates then 1 else 0),
                 maybe (KeyNode 0 []) (KeyNode 1 . pure) continuation,
                 body
               ]
@@ -302,6 +350,7 @@ functionKey gc function =
     Map.empty
   where
     name = grinFunctionName function
+    FunctionFacts continuationVar frame isContinuation updates = facts name
     frameCode = maybe (-1) (toInteger . fromEnum)
 
 varKey :: GrinVar -> KeyM Key
@@ -328,7 +377,11 @@ exprKey self = go
         GrinClosure name layouts -> node 1 [function name, pure (KeyNode 0 [KeyNode 0 (map KeyRep layout) | layout <- layouts])]
         GrinThunk name -> node 2 [function name]
     bindings entries = KeyNode 0 <$> mapM (\(var, value) -> node 0 [varKey var, nodeKey value]) entries
-    update mode = pure (KeyInt (if mode == EvalUpdate then 0 else 1))
+    update mode =
+      case mode of
+        EvalUpdate -> pure (KeyInt 0)
+        EvalSingleEntry -> pure (KeyInt 1)
+        EvalEnter name -> function name
     go expression =
       case expression of
         GrinConstant vs -> node 0 [values vs]
@@ -355,6 +408,7 @@ exprKey self = go
         GrinCpsRaise exception continuation -> node 21 [valueKey exception, valueKey continuation]
         GrinUpdateBlackhole pointer value -> node 22 [valueKey pointer, valueKey value]
         GrinHalt vs -> node 23 [values vs]
+        GrinCpsUpdate name place n -> node 29 [function name, values place, nodeKey n]
         GrinExit status -> node 24 [valueKey status]
         GrinCase scrutinee binder alternatives -> node 25 [valueKey scrutinee, varKey binder, KeyNode 0 <$> mapM alternativeKey alternatives]
         GrinThrow exception -> node 26 [valueKey exception]
@@ -362,12 +416,13 @@ exprKey self = go
         -- A foreign call has no order. Its printed form identifies it, and
         -- foreign calls are rare.
         GrinForeignCallExpr call arguments -> node 28 [pure (KeyText (T.pack (show call))), values arguments]
-    alternativeKey (GrinAlt con binders rhs) = node 0 [pure (altConKey con), vars binders, go rhs]
+    alternativeKey (GrinAlt con binders rhs) = node 0 [altConKey con, vars binders, go rhs]
     altConKey con =
       case con of
-        GrinDataAlt name index -> KeyNode 0 [KeyText name, KeyInt (toInteger index)]
-        GrinLitAlt literal -> KeyNode 1 [literalKey literal]
-        GrinDefaultAlt -> KeyNode 2 []
+        GrinDataAlt name index -> pure (KeyNode 0 [KeyText name, KeyInt (toInteger index)])
+        GrinLitAlt literal -> pure (KeyNode 1 [literalKey literal])
+        GrinDefaultAlt -> pure (KeyNode 2 [])
+        GrinTagAlt tag -> KeyNode 3 . pure <$> tagKey tag
 
 valueKey :: GrinValue -> KeyM Key
 valueKey value =

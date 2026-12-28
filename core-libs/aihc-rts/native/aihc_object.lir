@@ -60,19 +60,137 @@ entry:
   return %word
 }
 
+; Whether a header is a tag word and not the address of an info table. See
+; AIHC_HEADER_TAG_WORD in aihc_runtime.h.
+inline func @aihc_header_is_tag_word(%header_word: i64) -> i1 {
+entry:
+  %bit = and i64 %header_word, @AIHC_HEADER_TAG_WORD
+  %is_tag_word = ne i64 %bit, 0
+  return %is_tag_word
+}
+
+; The info table of a header of a heap object. The program has an array of
+; the tables of its tag words.
 inline func @aihc_info_table_of_header(%header_word: i64) -> ptr {
 entry:
+  %is_tag_word = call @aihc_header_is_tag_word(%header_word)
+  br %is_tag_word, tag_word, address
+
+tag_word:
+  %number = shr.u i64 %header_word, @AIHC_HEADER_NUMBER_SHIFT
+  %table = call @aihc_program_info(%number)
+  return %table
+
+address:
   %info_word = and i64 %header_word, @AIHC_HEADER_INFO_MASK
   %header = ptr.from_int %info_word
   return %header
 }
 
-; The info table of an object.
+; The table of a number in the array of the program.
+inline func @aihc_program_info(%number: i64) -> ptr {
+entry:
+  %offset = mul i64 %number, @AIHC_WORD_BYTES
+  %place = ptr.add @aihc_program_infos, %offset
+  %table = load.invariant ptr [%place] align 1 word
+  return %table
+}
+
+; The info table of a heap object.
 inline func @aihc_info_table(%object: ptr) -> ptr {
 entry:
   %header_word = call @aihc_object_header_word(%object)
   %header = call @aihc_info_table_of_header(%header_word)
   return %header
+}
+
+; The info table of a stack frame. The header of a frame is always an
+; address.
+inline func @aihc_frame_info_table(%frame: ptr) -> ptr {
+entry:
+  %header_word = call @aihc_object_header_word(%frame)
+  %info_word = and i64 %header_word, @AIHC_HEADER_INFO_MASK
+  %header = ptr.from_int %info_word
+  return %header
+}
+
+; The needs_eval byte of a header. The load for an address does not mask the
+; header, thus a thunk with bit zero or bit one gives a later byte of its
+; table. See @aihc_lir_eval. A tag word gives the same values: zero for a
+; value, and the state plus one for a thunk.
+inline func @aihc_header_needs_eval(%header_word: i64) -> i64 {
+entry:
+  %is_tag_word = call @aihc_header_is_tag_word(%header_word)
+  br %is_tag_word, tag_word, address
+
+tag_word:
+  %shifted = shr.u i64 %header_word, @AIHC_HEADER_KIND_SHIFT
+  %kind = and i64 %shifted, @AIHC_HEADER_KIND_MASK
+  %is_thunk = eq i64 %kind, @AIHC_OBJECT_THUNK
+  %state = and i64 %header_word, @AIHC_HEADER_TAG_MASK
+  %state_byte = add i64 %state, 1
+  %needs_eval = select i64 %is_thunk, %state_byte, 0
+  return %needs_eval
+
+address:
+  %raw_header = ptr.from_int %header_word
+  %byte = load.invariant i8 [%raw_header + @AIHC_INFO_NEEDS_EVAL_OFFSET] align 1
+  %wide = zext i8 %byte to i64
+  return %wide
+}
+
+; Whether a header is of a thunk that no thread claimed.
+inline func @aihc_header_is_unclaimed_thunk(%header_word: i64) -> i1 {
+entry:
+  %form = and i64 %header_word, @AIHC_HEADER_FORM_MASK
+  %is_thunk = eq i64 %form, @AIHC_HEADER_FORM_THUNK
+  br %is_thunk, thunk, other
+
+thunk:
+  return 1
+
+other:
+  %is_tag_word = call @aihc_header_is_tag_word(%header_word)
+  br %is_tag_word, tag_word, address
+
+tag_word:
+  return 0
+
+address:
+  %raw_header = ptr.from_int %header_word
+  %needs_eval = load.invariant i8 [%raw_header + @AIHC_INFO_NEEDS_EVAL_OFFSET] align 1
+  %unclaimed = eq i8 %needs_eval, @AIHC_NEEDS_EVAL_ENTER
+  return %unclaimed
+}
+
+; The header of a new object with an info table. A table with a number has its
+; tag word in place of its entry. See aihc_info_header in aihc_runtime.h. The
+; table is not of a constructor.
+inline func @aihc_header_of_info(%header: ptr) -> i64 {
+entry:
+  %entry_word = load.invariant ptr [%header + @AIHC_INFO_ENTRY_OFFSET] align 1 word
+  %word = ptr.to_int %entry_word
+  %address = ptr.to_int %header
+  %is_tag_word = call @aihc_header_is_tag_word(%word)
+  br %is_tag_word, number, plain
+
+number:
+  %number = shr.u i64 %word, @AIHC_HEADER_NUMBER_SHIFT
+  %limit_word = call @aihc_program_info(0)
+  %limit = ptr.to_int %limit_word
+  %in_array = le.u i64 %number, %limit
+  br %in_array, table, plain
+
+table:
+  %table = call @aihc_program_info(%number)
+  %same = eq ptr %table, %header
+  br %same, tag_word, plain
+
+tag_word:
+  return %word
+
+plain:
+  return %address
 }
 
 ; Whether the header says the object is under evaluation.

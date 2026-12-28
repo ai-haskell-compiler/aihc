@@ -1,0 +1,101 @@
+program: |
+  primitive newArray# :: TupleRep [TupleRep [],BoxedRep Unlifted]/3
+  primitive writeArray# :: TupleRep []/4
+  primitive copyMutableArray# :: TupleRep []/6
+  primitive unsafeFreezeArray# :: TupleRep [TupleRep [],BoxedRep Unlifted]/2
+  primitive indexArray# :: BoxedRep Lifted/2
+
+  constructor I# [IntRep]
+  constructor Just [BoxedRep Lifted]
+
+  pub global entry = (F$entry)
+
+  $delayed -> BoxedRep Lifted =
+    store (CI# (2 :: IntRep))
+
+  $entry -> BoxedRep Lifted =
+    one :: BoxedRep Lifted <-
+      store (CI# (1 :: IntRep))
+    first :: BoxedRep Lifted <-
+      store (CJust (one :: BoxedRep Lifted))
+    source :: BoxedRep Unlifted <-
+      primitive-call @(TupleRep [TupleRep [],BoxedRep Unlifted]) newArray# (4 :: IntRep) (first :: BoxedRep Lifted)
+    () <-
+      primitive-call @(TupleRep []) writeArray# (source :: BoxedRep Unlifted) (0 :: IntRep) (first :: BoxedRep Lifted)
+    lazy :: BoxedRep Lifted <-
+      store (F$delayed)
+    target :: BoxedRep Unlifted <-
+      primitive-call @(TupleRep [TupleRep [],BoxedRep Unlifted]) newArray# (4 :: IntRep) (lazy :: BoxedRep Lifted)
+    () <-
+      primitive-call @(TupleRep []) copyMutableArray# (source :: BoxedRep Unlifted) (0 :: IntRep) (target :: BoxedRep Unlifted) (0 :: IntRep) (4 :: IntRep)
+    frozenSource :: BoxedRep Unlifted <-
+      primitive-call @(TupleRep [TupleRep [],BoxedRep Unlifted]) unsafeFreezeArray# (source :: BoxedRep Unlifted)
+    frozenTarget :: BoxedRep Unlifted <-
+      primitive-call @(TupleRep [TupleRep [],BoxedRep Unlifted]) unsafeFreezeArray# (target :: BoxedRep Unlifted)
+    read :: BoxedRep Lifted <-
+      primitive-call @(BoxedRep Lifted) indexArray# (frozenSource :: BoxedRep Unlifted) (0 :: IntRep)
+    value :: BoxedRep Lifted <-
+      eval @(BoxedRep Lifted) (read :: BoxedRep Lifted)
+    copied :: BoxedRep Lifted <-
+      primitive-call @(BoxedRep Lifted) indexArray# (frozenTarget :: BoxedRep Unlifted) (0 :: IntRep)
+    _copiedValue :: BoxedRep Lifted <-
+      eval @(BoxedRep Lifted) (copied :: BoxedRep Lifted)
+    case (value :: BoxedRep Lifted) as scrutinee :: BoxedRep Lifted of
+      data Just (x :: BoxedRep Lifted) ->
+        eval @(BoxedRep Lifted) (x :: BoxedRep Lifted)
+expected: |-
+  constructor I# [IntRep]
+
+  constructor Just [BoxedRep Lifted]
+
+  primitive newArray# :: TupleRep [TupleRep [],BoxedRep Unlifted]/3
+
+  primitive writeArray# :: TupleRep []/4
+
+  primitive copyMutableArray# :: TupleRep []/6
+
+  primitive unsafeFreezeArray# :: TupleRep [TupleRep [],BoxedRep Unlifted]/2
+
+  primitive indexArray# :: BoxedRep Lifted/2
+
+  pub global entry = (F$entry)
+
+  $delayed -> BoxedRep Lifted =
+    store (CI# (2 :: IntRep))
+
+  $entry -> BoxedRep Lifted =
+    one :: BoxedRep Lifted <-
+      store (CI# (1 :: IntRep))
+    first :: BoxedRep Lifted <-
+      store (CJust (one :: BoxedRep Lifted))
+    source :: BoxedRep Unlifted <-
+      primitive-call @(TupleRep [TupleRep [],BoxedRep Unlifted]) newArray# (4 :: IntRep) (first :: BoxedRep Lifted)
+    () <-
+      primitive-call @(TupleRep []) writeArray# (source :: BoxedRep Unlifted) (0 :: IntRep) (first :: BoxedRep Lifted)
+    lazy :: BoxedRep Lifted <-
+      store (F$delayed)
+    target :: BoxedRep Unlifted <-
+      primitive-call @(TupleRep [TupleRep [],BoxedRep Unlifted]) newArray# (4 :: IntRep) (lazy :: BoxedRep Lifted)
+    () <-
+      primitive-call @(TupleRep []) copyMutableArray# (source :: BoxedRep Unlifted) (0 :: IntRep) (target :: BoxedRep Unlifted) (0 :: IntRep) (4 :: IntRep)
+    frozenSource :: BoxedRep Unlifted <-
+      primitive-call @(TupleRep [TupleRep [],BoxedRep Unlifted]) unsafeFreezeArray# (source :: BoxedRep Unlifted)
+    frozenTarget :: BoxedRep Unlifted <-
+      primitive-call @(TupleRep [TupleRep [],BoxedRep Unlifted]) unsafeFreezeArray# (target :: BoxedRep Unlifted)
+    read :: BoxedRep Lifted <-
+      primitive-call @(BoxedRep Lifted) indexArray# (frozenSource :: BoxedRep Unlifted) (0 :: IntRep)
+    copied :: BoxedRep Lifted <-
+      primitive-call @(BoxedRep Lifted) indexArray# (frozenTarget :: BoxedRep Unlifted) (0 :: IntRep)
+    _copiedValue :: BoxedRep Lifted <-
+      eval @(BoxedRep Lifted) (copied :: BoxedRep Lifted)
+    x :: BoxedRep Lifted <-
+      fetch (CJust) (read :: BoxedRep Lifted)
+    constant (x :: BoxedRep Lifted)
+rewrites:
+  dead-alternatives: 0
+  evals-of-values: 2
+  direct-calls: 0
+  single-entry-evals: 0
+  fetched-cases: 1
+status: pass
+reason: a read of a frozen array gives only the values that the program put in the array, and a copy of the elements gives them to the other array, which also has a thunk

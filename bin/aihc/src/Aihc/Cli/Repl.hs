@@ -70,6 +70,7 @@ import Aihc.Cli.Build (buildWithConfig)
 import Aihc.Cli.Install (ModuleCompileConfig (..), SessionCompiler, compileSessionModule, newSessionCompiler, planInstall, sessionModuleDocs, sessionScope)
 import Aihc.Cli.LineEdit (newLineEditor, readEditedLine)
 import Aihc.Cli.ModuleProvider (newProviderCache)
+import Aihc.Cli.OptimizationPlan (ObjectModel (..))
 import Aihc.Cli.Options (BuildOptions (..), InstallOptions (..), PlanOptions (..), ReplEngine (..), ReplOptions (..), defaultPlanOptions)
 import Aihc.Cli.Progress (ProgressReporter, quietProgress, withProgress)
 import Aihc.Doc.Table (DocNamespace (..), lookupDeclDoc)
@@ -959,6 +960,7 @@ imageOptions target options root =
       buildInfoTableMap = False,
       buildLto = False,
       buildOptimization = O0,
+      buildObjectModel = EnumeratedObjects,
       buildNoLink = False,
       buildOnlyDependencies = False,
       buildNoPie = False,

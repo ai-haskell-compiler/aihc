@@ -62,6 +62,7 @@ import Aihc.Cli.Install
     unitLabel,
     wiredInterfaceModules,
   )
+import Aihc.Cli.OptimizationPlan (ObjectModel (..))
 import Aihc.Cli.Progress (quietProgress)
 import Aihc.Cli.StageReport (stageClockNSec)
 import Aihc.Cli.Store (defaultStoreRoot)
@@ -250,6 +251,8 @@ runFrontend options = do
             compileLto = False,
             compilePasses = [],
             compileGrinPointsTo = False,
+            compileObjectModel = EnumeratedObjects,
+            compileGrinNodeResults = False,
             compileModuleInterfaces = False,
             compileProfileAllocations = False,
             compileProfile = False,
