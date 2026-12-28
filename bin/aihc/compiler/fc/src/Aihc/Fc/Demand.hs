@@ -105,6 +105,7 @@ module Aihc.Fc.Demand
     maxStrictWorkerArguments,
     buildProduct,
     splitTypeApplication,
+    strictLiftedVariables,
   )
 where
 
@@ -733,18 +734,22 @@ maxStrictWorkerArguments = 10
 -- evaluation only finds a value.
 buildProduct :: TypeEnv -> Name -> [Type] -> [(Type, Expr)] -> Expr
 buildProduct env con arguments fields =
-  foldr
-    evaluate
-    application
-    [ name
-    | (position, (ty, ExVar name)) <- zip [0 ..] fields,
-      position `IntSet.member` strict,
-      isLiftedType env ty
-    ]
+  foldr evaluate application (strictLiftedVariables env con fields)
   where
-    strict = MonoidMap.get con (teConStrictFields env)
     application = List.foldl' ExApp (List.foldl' ExTyApp (ExVar con) arguments) (map snd fields)
     evaluate name inner = ExCase (ExVar name) Nothing (Alt AltDefault [] [] inner NE.:| [])
+
+-- | The variables among the fields of a constructor that are in a lifted
+-- strict field. Each field has its type.
+strictLiftedVariables :: TypeEnv -> Name -> [(Type, Expr)] -> [Name]
+strictLiftedVariables env con fields =
+  [ name
+  | (position, (ty, ExVar name)) <- zip [0 ..] fields,
+    position `IntSet.member` strict,
+    isLiftedType env ty
+  ]
+  where
+    strict = MonoidMap.get con (teConStrictFields env)
 
 -- | A type constructor applied to type arguments.
 splitTypeApplication :: Type -> Maybe (Name, [Type])
