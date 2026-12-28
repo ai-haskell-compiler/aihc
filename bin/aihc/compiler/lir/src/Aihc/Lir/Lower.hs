@@ -1477,8 +1477,9 @@ privateParameterPositions exported frames directEntries shapes called program =
 
 -- | A thunk can enter its body directly when no direct call needs the
 -- original ABI and the body has no reservation. The body then takes the
--- thunk and the continuation, and loads the free variables itself. A body
--- with a reservation keeps its stub: a replay could not load the free
+-- thunk and the continuation, and loads the free variables itself. Each
+-- frame push of the body checks the stack, because the body has no replay. A
+-- body with a reservation keeps its stub: a replay could not load the free
 -- variables again, because another capability can update the thunk in the
 -- meantime, and the collector does not scan the free variables of an
 -- evaluated thunk. In a program with an enumeration, the replay evaluates
@@ -3115,12 +3116,15 @@ lowerFunction env function = do
           isJust (envEnumeration env) =
             Replay enterThunkSymbol [(OperandVar lirVar, ty, True) | (lirVar, ty) <- entryParameters] Nothing
         | otherwise = Replay symbol [(OperandVar lirVar, ty, isPointerRuntimeRep (grinVarRuntimeRep var)) | (var, lirVar, ty) <- parameters] Nothing
+      -- Without an enumeration, a body that takes its thunk directly cannot
+      -- run again. See 'directThunkEntries'.
+      replays = not (lowerFuzz (envOptions env)) && (isNothing thunk || isJust (envEnumeration env))
   -- A replay would count the edges of the function again, and the time of a
   -- collection would then change the counts. Thus code that counts edges
   -- continues after the collection.
   -- The capability has a limited number of slots for the arguments.
   let replayable current@(Replay _ arguments _) = if length arguments <= replayArgumentLimit then Just current else Nothing
-  modify' (\state -> state {stateStackRoom = 0, stateReplay = if lowerFuzz (envOptions env) then Nothing else replayable (fromMaybe replay frameReplay)})
+  modify' (\state -> state {stateStackRoom = 0, stateReplay = if replays then replayable (fromMaybe replay frameReplay) else Nothing})
   compileExpr ctx valueEnv (grinFunctionBody function)
   modify' (\state -> state {stateContext = Nothing, stateReplay = Nothing, stateStackRoom = 0})
   finishFunction
