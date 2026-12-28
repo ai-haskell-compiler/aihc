@@ -132,15 +132,35 @@ returnNodesInRegisters analysis program = dceGrinProgram program {grinFunctions 
         <> Map.fromList [(grinGlobalName global, (name, fields)) | global <- grinGlobals program, GrinNode (GrinConstructor name 0) fields <- [grinGlobalNode global]]
 
     -- The least result that agrees with all tails. A function that calls
-    -- only itself has no constructor.
-    results = settle (Map.map (const mempty) definitions)
+    -- only itself has no constructor. The result of a tail that is not a
+    -- call does not change, so it is made one time. The analysis can have
+    -- hundreds of objects for it, and a program can have a hundred
+    -- thousand functions. When the result of a function changes, only the
+    -- functions with a tail call of it get a new result.
+    results = settle (Map.keysSet definitions) (Map.map (const mempty) definitions)
       where
-        tails = Map.map (functionTails globals Map.empty . grinFunctionBody) definitions
-        settle known
-          | next == known = known
-          | otherwise = settle next
+        tails = Map.mapWithKey summary definitions
+        summary name function = (foldMap (tailResult Map.empty name object) others, Set.toList (Set.fromList callees))
           where
-            next = Map.mapWithKey (\name -> foldMap (tailResult known name (possibleNodes (analysis >>= \facts -> resultTags facts name)))) tails
+            given = functionTails globals Map.empty (grinFunctionBody function)
+            callees = [callee | TailCall callee <- given]
+            others = [result | result <- given, not (isCall result)]
+            object = possibleNodes (analysis >>= \facts -> resultTags facts name)
+        isCall given =
+          case given of
+            TailCall _ -> True
+            _ -> False
+        callers = Map.fromListWith (<>) [(callee, Set.singleton name) | (name, (_, callees)) <- Map.toList tails, callee <- callees]
+        settle pending known
+          | Set.null pending = known
+          | otherwise = settle (foldMap (\name -> Map.findWithDefault Set.empty name callers) (Map.keys changed)) (changed <> known)
+          where
+            changed = Map.mapMaybeWithKey newResult (Map.restrictKeys tails pending)
+            newResult name (own, callees)
+              | next == Map.findWithDefault Other name known = Nothing
+              | otherwise = Just next
+              where
+                next = own <> foldMap (\callee -> Map.findWithDefault Other callee known) callees
     -- The result of a tail of a function. The third argument is the result
     -- of the tails that give an object.
     tailResult known function object given =
