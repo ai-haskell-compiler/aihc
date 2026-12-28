@@ -154,7 +154,7 @@ import Aihc.Tc.Annotations (TcAnnotation (..), TcDerivingContext (..), TcDerivin
 import Aihc.Tc.Bindings (moduleBindings, moduleDiagnostics)
 import Aihc.Tc.Deriving.References (DataReferences (..), DerivingReference (..), DerivingReferences (..), GenericReferences (..), ReferencePackage (..), StockClassLocation (..), TableReferences (..), UnliftedFieldReferences (..), derivingReferenceList)
 import Aihc.Tc.Diagnostics (annotateModuleDiagnostics, attachSccDiagnostics, internalAbortDiagnostic)
-import Aihc.Tc.Env (classInfoKey, AssociatedTypeInfo (..), CType (..), ClassInfo (..), CompleteSet (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), FunDep (..), InstanceInfo (..), PatSynDirection (..), PatSynInfo (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), applySubstRep, dataConArgTypes, dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, dataTypeKey, instanceEnvFromIndex, instanceEnvSince, instanceInfoKey, patSynKey, repHasUnpack, repLeaves, typeFamilyAxiomIndex, typeFamilyAxiomKey, typeFamilyAxiomName)
+import Aihc.Tc.Env (classInfoKey, dataConInfoKey, AssociatedTypeInfo (..), CType (..), ClassInfo (..), CompleteSet (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), FunDep (..), InstanceInfo (..), PatSynDirection (..), PatSynInfo (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), applySubstRep, dataConArgTypes, dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, dataTypeKey, instanceEnvFromIndex, instanceEnvSince, instanceInfoKey, patSynKey, repHasUnpack, repLeaves, typeFamilyAxiomIndex, typeFamilyAxiomKey, typeFamilyAxiomName)
 import Aihc.Tc.Error (TcDiagnostic (..), TcErrorKind (..), TcSeverity (..))
 import Aihc.Tc.Generate.Decl (TcBindingResult (..), defaultMethodName, tcBootModules, tcModule, tcModuleScc, withModuleIdentity, workingSyntax)
 import Aihc.Tc.Interface
@@ -171,6 +171,7 @@ import Aihc.Tc.Zonk (finalizeDiagnostics)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, mapMaybe)
+import Data.Set qualified as Set
 import Data.Text qualified as T
 
 -- | Top-level bindings recovered from a type-checked module's annotations.
@@ -228,7 +229,11 @@ typecheckModuleSccWithFacts config facts unit =
     [] -> checked
     _ ->
       let (checkedModules, interface) = typecheckWithFacts checkWithBoots facts (resolvedModules unit)
-          checkWithBoots state = typecheckModuleSccWithState config state {tcsDeclarations = (tcsDeclarations state) {tcsBootInstances = tcInterfaceInstances bootInterface}}
+          checkWithBoots state = typecheckModuleSccWithState config state {tcsDeclarations = (tcsDeclarations state) {tcsBootInstances = tcInterfaceInstances bootInterface, tcsBootConstructors = bootConstructors}}
+          bootConstructors =
+            Set.fromList . map dataConInfoKey $
+              concatMap dtiConstructors (tcInterfaceDataTypes bootInterface)
+                <> concatMap dfiiConstructors (tcInterfaceDataFamilyInstances bootInterface)
           diagnostics = bootAgreementDiagnostics checkedModules ownBoots bootDiagnostics bootInterface interface
        in -- After an error, the facts of the modules are not complete, and
           -- a comparison gives only more errors.
