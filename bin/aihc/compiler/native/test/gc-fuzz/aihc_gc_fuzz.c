@@ -38,8 +38,10 @@
      ssrt K I|-1          give static object K the table I
      fill K               allocate garbage until K words remain
      reserve W            reserve W words; this can collect
-     new ID KIND BITS S   new object with kind node, closure, thunk, or
-                          partial, pointer bitmap BITS, and table S or -1
+     new ID KIND BITS S   new object with kind node, closure, thunk,
+                          ownerless, or partial, pointer bitmap BITS, and
+                          table S or -1. An ownerless object is a thunk whose
+                          free variables start at field zero
      array ID N S         new array with N elements and table S or -1
      mvar ID              new empty MVar
      set ID I V           write value V to field or element I
@@ -783,17 +785,29 @@ static const char *resume_kind_name(AihcResumeKind kind) {
   }
 }
 
-/* The payload of one object. A partial constructor spends field zero on the
-   count of the slots it has filled, and a thunk spends it on its owner word,
-   so their fields start one slot later. */
+/* The words before the fields of one object. A partial constructor spends
+   field zero on the count of the slots it has filled, and a thunk with an
+   owner word spends it on that word. */
+static uint64_t entry_shift(const Entry *entry) {
+  switch (entry->info->object_kind) {
+  case AIHC_OBJECT_PARTIAL_CONSTRUCTOR:
+    return 1;
+  case AIHC_OBJECT_THUNK:
+    return entry->info->field_count - entry->field_count;
+  default:
+    return 0;
+  }
+}
+
 static AihcSlot *entry_fields(Entry *entry) {
-  if (entry->info->object_kind == AIHC_OBJECT_PARTIAL_CONSTRUCTOR) {
-    return aihc_partial_fields(entry->address);
-  }
-  if (entry->info->object_kind == AIHC_OBJECT_THUNK) {
-    return entry->address->fields + 1;
-  }
-  return entry->address->fields;
+  return entry->address->fields + entry_shift(entry);
+}
+
+/* Whether a claim or an update replaced the first field of a thunk. */
+static int first_field_replaced(const Entry *entry) {
+  return entry->info->object_kind == AIHC_OBJECT_THUNK &&
+         entry_shift(entry) == 0 && entry->field_count != 0 &&
+         (entry->address->header & AIHC_HEADER_TAG_MASK) != 0;
 }
 
 static void print_waiters(const AihcMVarWaiter *waiter, int with_value) {
@@ -936,7 +950,15 @@ static void print_object(AihcValue *object) {
   printf("obj %" PRIuPTR " %s %" PRIuPTR, identity, kind_name(kind),
          (uintptr_t)entry->field_count);
   for (uint64_t index = 0; index < entry->field_count; ++index) {
-    if (entry->pointers[index]) {
+    if (index == 0 && first_field_replaced(entry)) {
+      /* The report gives the first field as the collector gives each other
+         field of a claimed thunk: no pointer, or the word that it had. */
+      if (entry->pointers[index]) {
+        print_pointer(0);
+      } else {
+        printf(" w%" PRIx64, entry->shadow[index]);
+      }
+    } else if (entry->pointers[index]) {
       print_pointer(fields[index]);
     } else {
       if (entry->has_shadow[index] && entry->shadow[index] != fields[index]) {
@@ -1139,11 +1161,7 @@ static int same_slot(AihcSlot left, AihcSlot right) {
 }
 
 static int same_fields(const Entry *entry, AihcValue *left, AihcValue *right) {
-  uint64_t offset =
-      entry->info->object_kind == AIHC_OBJECT_PARTIAL_CONSTRUCTOR ||
-              entry->info->object_kind == AIHC_OBJECT_THUNK
-          ? 1
-          : 0;
+  uint64_t offset = entry_shift(entry);
   for (uint64_t index = 0; index < entry->field_count; ++index) {
     AihcSlot first = left->fields[index + offset];
     AihcSlot second = right->fields[index + offset];
@@ -1616,11 +1634,15 @@ static void command_new(char **tokens, size_t count) {
     fail("object is already defined");
   }
   AihcObjectKind kind = 0;
+  int owner_word = 0;
   if (strcmp(tokens[2], "node") == 0) {
     kind = AIHC_OBJECT_NODE;
   } else if (strcmp(tokens[2], "closure") == 0) {
     kind = AIHC_OBJECT_CLOSURE;
   } else if (strcmp(tokens[2], "thunk") == 0) {
+    kind = AIHC_OBJECT_THUNK;
+    owner_word = 1;
+  } else if (strcmp(tokens[2], "ownerless") == 0) {
     kind = AIHC_OBJECT_THUNK;
   } else if (strcmp(tokens[2], "partial") == 0) {
     kind = AIHC_OBJECT_PARTIAL_CONSTRUCTOR;
@@ -1636,9 +1658,10 @@ static void command_new(char **tokens, size_t count) {
   info->identity = identity;
   info->field_count = field_count;
   info->field_is_pointer = pointers;
-  if (kind == AIHC_OBJECT_THUNK) {
-    /* Field zero of a thunk is its owner word, which is not a pointer
-       until a claim. The script names the free variables after it. */
+  if (kind == AIHC_OBJECT_THUNK && (owner_word || field_count == 0)) {
+    /* Field zero of this thunk is its owner word, which is not a pointer
+       until a claim. The script names the free variables after it. A thunk
+       without free variables always has the word. */
     uint8_t *owned = checked_calloc(field_count + 1, 1);
     memcpy(owned + 1, pointers, field_count);
     info->field_count = field_count + 1;
@@ -1819,6 +1842,9 @@ static void command_set(char **tokens, size_t count) {
   }
   if (entry->pointers[index] == is_word) {
     fail("value kind does not match the field kind");
+  }
+  if (index == 0 && first_field_replaced(entry)) {
+    fail("set of the first field of a claimed thunk");
   }
   /* Compiled code puts the write barrier before a store into an existing
      object, so the driver does the same for its direct stores. A store into

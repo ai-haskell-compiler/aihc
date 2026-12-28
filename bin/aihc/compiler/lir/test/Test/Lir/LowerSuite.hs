@@ -15,13 +15,13 @@
 -- A fixture selects the word size, host, and C argument layout through 'LowerTarget'.
 module Test.Lir.LowerSuite (tests) where
 
-import Aihc.Grin (lowerGc, parseProgram, renderParseError, toCpsGrin)
+import Aihc.Grin (ThunkUpdate (..), analyzePointsTo, enumerateEvalApply, lowerGc, parseProgram, renderParseError, restrictDispatch, separateThunkEntries, toCpsGrin, toCpsGrinWith)
 import Aihc.Json.Decode qualified as D
 import Aihc.Json.Value (Value)
 import Aihc.Lir.Lint (itemDataReferences, renderLintError, unreferencedDataErrors)
 import Aihc.Lir.Lower (LowerTarget, ModuleSettings (..), amd64Target, appleArm64Target, lowerModule, posixTarget64, wasip3Target)
 import Aihc.Lir.Pretty (renderModule)
-import Aihc.Lir.Syntax (Module (..))
+import Aihc.Lir.Syntax (Function (..), Item (..), Module (..), Symbol (..))
 import Aihc.Yaml (decodeYamlFile)
 import Data.List (sort)
 import Data.Text (Text)
@@ -38,7 +38,12 @@ data LowerFixture = LowerFixture
     -- allocation counters.
     fixtureSettings :: !ModuleSettings,
     fixtureExpected :: !Text,
-    fixtureCheckDataReferences :: !Bool
+    fixtureCheckDataReferences :: !Bool,
+    -- | Whether the program uses the enumerated object model.
+    fixtureEnumerated :: !Bool,
+    -- | The only function that the expectation shows. Without it, the
+    -- expectation shows the full module.
+    fixtureFunction :: !(Maybe Text)
   }
 
 tests :: FilePath -> IO TestTree
@@ -83,13 +88,21 @@ parseFixture =
       <*> (ModuleSettings <$> D.fieldOr "check-prim-bounds" False D.bool <*> D.fieldOr "profile-allocations" False D.bool <*> D.fieldOr "ticky" False D.bool <*> D.fieldOr "profile-cost-centres" False D.bool <*> D.fieldOr "info-table-map" False D.bool <*> D.fieldOr "copy-continuations" True D.bool <*> D.fieldOr "inline-force" True D.bool <*> pure False <*> D.fieldOr "heap-eras" False D.bool <*> D.fieldOr "simplify" True D.bool <*> D.fieldOr "fuzz" False D.bool)
       <*> D.field "expected" D.text
       <*> D.fieldOr "check-data-references" False D.bool
+      <*> D.fieldOr "enumerated" False D.bool
+      <*> D.optionalField "function" D.text
 
 -- | The GRIN pipeline a native target takes, stopping at the Lir text.
 lowerFixture :: LowerFixture -> Either String Text
 lowerFixture fixture = do
   program <- either (Left . renderParseError) Right (parseProgram (fixtureProgram fixture))
-  cps <- either (Left . show) Right (toCpsGrin program)
+  cps <- either (Left . show) Right ((if fixtureEnumerated fixture then toEnumeratedCpsGrin else toCpsGrin) program)
   lir <- either (Left . show) Right (lowerModule (fixtureTarget fixture) (fixtureSettings fixture) (lowerGc cps))
   case [err | fixtureCheckDataReferences fixture, err <- unreferencedDataErrors (moduleItems lir) (foldMap itemDataReferences (moduleItems lir))] of
-    [] -> pure (T.stripEnd (renderModule lir))
+    [] -> pure (T.stripEnd (renderModule (maybe lir (onlyFunction lir) (fixtureFunction fixture))))
     errors -> Left ("LIR data validation failed: " <> T.unpack (T.intercalate "\n" (map renderLintError errors)))
+  where
+    onlyFunction lir name = lir {moduleItems = [item | item@(ItemFunction function) <- moduleItems lir, unSymbol (functionName function) == name]}
+    toEnumeratedCpsGrin program =
+      let (separate, entries) = separateThunkEntries program
+          (enumerated, dispatch) = enumerateEvalApply (analyzePointsTo separate) entries separate
+       in toCpsGrinWith (ThunkUpdates (restrictDispatch enumerated dispatch)) enumerated

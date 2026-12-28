@@ -86,7 +86,7 @@ where
 import Aihc.Fc.Fold (isCheapPrimitive)
 import Aihc.Grin.Analysis (freeExprVars)
 import Aihc.Grin.Cps (ContinuationFrameKind (..), Enumeration (..), SlotClass (..), continuationFrameKindCode)
-import Aihc.Grin.Gc (GcGrinProgram, entryGcProgram, gcContinuationFrames, gcContinuationFunctions, gcEnumeration, gcFunctionContinuations, gcGrinProgram, gcUpdatingThunks, nodeWords)
+import Aihc.Grin.Gc (GcGrinProgram, entryGcProgram, gcContinuationFrames, gcContinuationFunctions, gcEnumeration, gcFunctionContinuations, gcGrinProgram, gcThunkLayout, gcUpdatingThunks, nodeWords, thunkOwnerWords, ThunkLayout (..))
 import Aihc.Grin.Primitive (uncheckedByteArrayPrimitive, uncheckedByteArrayWords)
 import Aihc.Grin.Srt
 import Aihc.Grin.Syntax
@@ -528,7 +528,7 @@ constructorStage remaining
 data RuntimeEnter = RuntimeEnter
   { enterTarget :: !Symbol,
     -- | The stored fields start after this many words of the payload: one
-    -- for the owner word of a thunk, and zero otherwise.
+    -- for a thunk that has an owner word, and zero otherwise.
     enterStoredOffset :: !Int,
     enterStored :: ![Type],
     -- | The pointer tag of the object that the entry gets.
@@ -609,10 +609,15 @@ data LowerEnv = LowerEnv
     -- | The entries of the thunks that update themselves, with the info
     -- table and the words of the thunk.
     envUpdatingThunks :: !(Map FunctionName (Symbol, Int)),
+    -- | The entries of 'envUpdatingThunks' that do not use the pointer of
+    -- their thunk. One evaluation at most enters such a thunk. No update
+    -- frame names it, thus no thread claims it.
+    envUnclaimedThunks :: !(Set FunctionName),
     -- | The static thunks of the unit. The symbol of such an object is an
     -- address without a pointer tag. The symbol of a static constructor can
     -- contain the tag.
     envStaticThunks :: !(Set Symbol),
+    envThunkLayout :: !ThunkLayout,
     -- | The continuation parameter of each function that takes one.
     envFunctionContinuations :: !(Map FunctionName GrinVar),
     envForwardingFunctions :: !(Set FunctionName),
@@ -1034,7 +1039,16 @@ lowerEnvironment options gcProgram =
       envContinuationFunctions = continuationFunctions,
       envFrameEntries = frameEntries,
       envThunkEntries = thunkEntries,
-      envUpdatingThunks = Map.fromList [(name, (symbol, nodeWords (GrinNode (GrinThunk name) [GrinLitValue (GrinLitInt rep 0) | rep <- fields]))) | (ThunkRuntimeInfo name fields, symbol) <- Map.toList infoSymbols, Set.member name updatingThunks],
+      envUpdatingThunks = Map.fromList [(name, (symbol, nodeWords thunkLayout (GrinNode (GrinThunk name) [GrinLitValue (GrinLitInt rep 0) | rep <- fields]))) | (ThunkRuntimeInfo name fields, symbol) <- Map.toList infoSymbols, Set.member name updatingThunks],
+      envUnclaimedThunks =
+        Set.fromList
+          [ grinFunctionName function
+          | function <- grinFunctions program,
+            Set.member (grinFunctionName function) updatingThunks,
+            _ : self : _ <- [reverse (grinFunctionParameters function)],
+            Set.notMember self (freeExprVars (grinFunctionBody function))
+          ],
+      envThunkLayout = thunkLayout,
       envStaticThunks = Set.fromList [globalSymbol (grinGlobalName global) | global <- grinGlobals program, GrinNode (GrinThunk _) _ <- [grinGlobalNode global]],
       envFunctionContinuations = gcFunctionContinuations gcProgram,
       envForwardingFunctions = forwardingFunctions,
@@ -1054,6 +1068,7 @@ lowerEnvironment options gcProgram =
   where
     program = gcGrinProgram gcProgram
     updatingThunks = gcUpdatingThunks gcProgram
+    thunkLayout = gcThunkLayout gcProgram
     enumeration = gcEnumeration gcProgram
     tagInfos =
       Map.fromListWith
@@ -1223,8 +1238,8 @@ lowerEnvironment options gcProgram =
             { infoSymbol = symbol,
               infoLinkage = Internal,
               infoIdentity = DataCode (if name `Set.member` forwardingFunctions then Nothing else Just target),
-              infoFields = runtimeInfoKeyFields key,
-              infoLayout = runtimeInfoKeyLayout key,
+              infoFields = runtimeInfoKeyFields thunkLayout key,
+              infoLayout = runtimeInfoKeyLayout thunkLayout key,
               infoRemainingArity = case key of
                 ThunkRuntimeInfo {} | Set.member name updatingThunks -> selfUpdatingThunkArity
                 _ -> runtimeInfoKeyRemainingArity key,
@@ -1282,7 +1297,7 @@ lowerEnvironment options gcProgram =
           Just
             RuntimeEnter
               { enterTarget = target,
-                enterStoredOffset = thunkOwnerWords,
+                enterStoredOffset = thunkOwnerWords thunkLayout (length fields),
                 enterStored = thunkEntryFields updatingThunks functionParameters name fields,
                 enterObjectTag = 0,
                 enterSupplied = [],
@@ -2904,8 +2919,8 @@ lowerStaticObject env object = do
   fields <- concat <$> mapM (staticField target) (grinNodeFields node)
   tag <- nodePointerTag env node
   let applied = [DataInt I64 (toInteger (length (grinNodeFields node))) | isPartialConstructorNode node]
-      -- The owner word of a static thunk starts as zero.
-      owner = [DataZero (8 * toInteger thunkOwnerWords) | isThunk]
+      -- An owner word of a static thunk starts as zero.
+      owner = [DataZero (8 * toInteger ownerWords) | isThunk, let ownerWords = thunkOwnerWords (envThunkLayout env) (length (grinNodeFields node)), ownerWords /= 0]
       pad = [DataZero (lowerStaticPad target) | lowerStaticPad target /= 0]
   emitItem (ItemData (DataItem (globalSymbol (staticObjectName object)) linkage True 8 tag (pad <> header <> applied <> owner <> fields)))
   where
@@ -3058,7 +3073,7 @@ lowerFunction env function = do
       beginBlock (Label "entry") []
       let (stored, rest) = splitAt count originalParameters
       loaded <- forM (zip [0 :: Int ..] stored) $ \(index, (var, _, ty)) -> do
-        value <- loadSlot HeapRegion "stored" ty (OperandVar object) (toInteger (8 * (index + 1 + thunkOwnerWords)))
+        value <- loadSlot HeapRegion "stored" ty (OperandVar object) (toInteger (8 * (index + 1 + thunkOwnerWords (envThunkLayout env) count)))
         case typedOperand value of
           OperandVar name -> pure (var, name, ty)
           _ -> failWith (LowerUnsupportedExpression "thunk field has no variable")
@@ -3104,6 +3119,15 @@ lowerFunction env function = do
   -- entry block, so it comes after them.
   when (lowerTicky (envOptions env) && lowerUnitKind (envOptions env) == LibraryUnit) $
     countTickyEntry (grinFunctionName function)
+  case (thunk, entryParameters, reverse entryParameters) of
+    (Just count, (object, _) : _, (continuation, _) : _)
+      | any ((`Set.member` freeExprVars (grinFunctionBody function)) . fst) (take count originalFields) ->
+          checkThunkFields env (grinFunctionName function) (OperandVar object) $ do
+            staleLabel <- freshLabel "thunk_stale"
+            pure (staleLabel, beginColdBlock staleLabel [] >> evalWith HelperEvalSlow (OperandVar object) (OperandVar continuation))
+      where
+        originalFields = [(var, lirVar) | (var, lirVar, _) <- parameters]
+    _ -> pure ()
   modifyUnit (\unit -> unit {unitFuzzPlaces = 0})
   countFuzzEdge env (grinFunctionName function)
   let ctx = FunctionCtx {ctxEnv = env, ctxFunctionName = grinFunctionName function, ctxSrt = srt, ctxRoots = roots, ctxCodeSlot = codeSlot, ctxCompactResult = compactResult, ctxForeignFrame = foreignFrame}
@@ -3864,7 +3888,7 @@ compileCpsUpdate ctx env entry place node = do
             initializeFields ctx env (Typed thunk Ptr) Nothing node
             -- The rest of the thunk becomes zero words, as in aihc_update. A
             -- walk of the nursery reads each other word as a header.
-            forM_ [nodeWords node .. thunkWords - 1] $ \index ->
+            forM_ [nodeWords (envThunkLayout (ctxEnv ctx)) node .. thunkWords - 1] $ \index ->
               storeSlot HeapRegion I64 (OperandLiteral (LitInt 0)) thunk (toInteger (8 * index))
             tagged <- tagPointer tag (Typed thunk Ptr)
             continueTransfer continuation [tagged]
@@ -4517,7 +4541,7 @@ compileBinding ctx env vars expression =
     GrinFetch tag value -> do
       object <- pointerValue ctx env value
       -- The fields start where 'initializeFields' writes them.
-      let payloadShift = nodePayloadShift (GrinNode tag [])
+      let payloadShift = nodePayloadShift (envThunkLayout (ctxEnv ctx)) tag (length vars)
       pointerTag <- nodePointerTag (ctxEnv ctx) (GrinNode tag [])
       fields <- forM (zip [0 :: Int ..] vars) $ \(index, var) -> do
         typed <- loadField (nodeRegion (ctxEnv ctx) (GrinNode tag [])) (varBase var) (grinVarRuntimeRep var) object (toInteger (8 * (index + 1 + payloadShift)) - pointerTag)
@@ -4774,12 +4798,12 @@ allocateNode ctx env node = do
         given <- case grinNodeFields node of
           field : _ -> pointerValue ctx env field
           [] -> pure (OperandLiteral LitNull)
-        (frame, parent) <- pushFrame (nodeWords node) given
+        (frame, parent) <- pushFrame (nodeWords (envThunkLayout (ctxEnv ctx)) node) given
         pure (frame, Just parent)
       else do
         profiling <- getsUnit unitProfileAllocations
-        when profiling (countAllocation info (grinNodeTag node) (nodeWords node))
-        object <- bumpAllocate (nodeWords node)
+        when profiling (countAllocation info (grinNodeTag node) (nodeWords (envThunkLayout (ctxEnv ctx)) node))
+        object <- bumpAllocate (nodeWords (envThunkLayout (ctxEnv ctx)) node)
         pure (object, Nothing)
   let Typed header headerType = infoHeader (ctxEnv ctx) info
   storeSlot region headerType header (typedOperand object) 0
@@ -5242,7 +5266,7 @@ pushedFrameWords env = go
   where
     go expression = case expression of
       GrinBind _ (GrinStoreUnchecked node) body
-        | isFrameNode env node -> nodeWords node + go body
+        | isFrameNode env node -> nodeWords (envThunkLayout env) node + go body
       GrinBind _ _ body -> go body
       GrinStoreRecUnchecked _ body -> go body
       GrinIfWhnf (GrinVarValue var) ready (GrinBind [frame] (GrinStoreUnchecked node) (GrinCpsEval _ _ (GrinVarValue evaluated) (GrinVarValue continuation)))
@@ -5294,20 +5318,13 @@ pushStackFrame context words' parent = do
     )
 
 -- | The words before the first field of a node. An unsaturated constructor
--- spends field zero on its applied count. A thunk spends it on its owner
--- word. The payload of each of them starts one slot later.
-nodePayloadShift :: GrinNode -> Int
-nodePayloadShift node
-  | isPartialConstructorNode node = 1
-  | GrinThunk {} <- grinNodeTag node = thunkOwnerWords
+-- spends field zero on its applied count. A thunk with an owner word spends
+-- it on that word. The payload of each of them starts one slot later.
+nodePayloadShift :: ThunkLayout -> GrinNodeTag -> Int -> Int
+nodePayloadShift layout tag fields
+  | isPartialConstructorNode (GrinNode tag []) = 1
+  | GrinThunk {} <- tag = thunkOwnerWords layout fields
   | otherwise = 0
-
--- | The owner word of a thunk is field zero. The runtime keeps the state of
--- an evaluation there. A new thunk does not initialize it, so its info table
--- marks it as a word that is not a pointer. See "Thunk layout" in
--- docs/multi-threaded-rts-design.md.
-thunkOwnerWords :: Int
-thunkOwnerWords = 1
 
 -- | An unsaturated constructor spends field zero on its applied count, so its
 -- payload starts one slot later than every other object's.
@@ -5330,7 +5347,7 @@ initializeFields ctx env object parent node =
       _ -> materialize ctx env field
     storeSlot (nodeRegion (ctxEnv ctx) node) (typedType typed) (typedOperand typed) (typedOperand object) (toInteger (8 * (index + 1 + payloadShift)))
   where
-    payloadShift = nodePayloadShift node
+    payloadShift = nodePayloadShift (envThunkLayout (ctxEnv ctx)) (grinNodeTag node) (length (grinNodeFields node))
     isUpdateFrame = case grinNodeTag node of
       GrinClosure name _ -> name == grinUpdateFrameFunction
       _ -> False
@@ -7233,7 +7250,7 @@ compileCase ctx env scrutinee binder [alternative] = do
   typed <- materialize ctx env scrutinee
   binderValue <- coerceTo (repType (grinVarRuntimeRep binder)) typed
   address <- alternativesObject [alternative] typed
-  env' <- bindCaseAlternative alternative address (Map.insert binder binderValue env)
+  env' <- bindCaseAlternative (envThunkLayout (ctxEnv ctx)) alternative address (Map.insert binder binderValue env)
   compileExpr ctx env' (grinAltRhs alternative)
 compileCase ctx env scrutinee binder alternatives = do
   typed <- materialize ctx env scrutinee
@@ -7315,7 +7332,12 @@ compileCase ctx env scrutinee binder alternatives = do
     beginBlock label []
     countFuzzEdge (ctxEnv ctx) (ctxFunctionName ctx)
     enterAlternative env' alternative $ do
-      env'' <- bindCaseAlternative alternative (case grinAltCon alternative of GrinTagAlt _ -> address; _ -> typed) env'
+      env'' <- bindCaseAlternative (envThunkLayout (ctxEnv ctx)) alternative (case grinAltCon alternative of GrinTagAlt _ -> address; _ -> typed) env'
+      case grinAltCon alternative of
+        GrinTagAlt (GrinThunk name)
+          | any (`Set.member` freeExprVars (grinAltRhs alternative)) (grinAltBinders alternative) ->
+              checkThunkFields (ctxEnv ctx) name (typedOperand address) (pure (fallback, pure ()))
+        _ -> pure ()
       compileExpr ctx env'' (grinAltRhs alternative)
   where
     -- The entry of a thunk that loads its own fields takes only the thunk
@@ -7354,10 +7376,30 @@ alternativesObject alternatives typed
   | or [True | GrinTagAlt GrinClosure {} <- map grinAltCon alternatives] = Typed <$> pointerAddress (typedOperand typed) <*> pure Ptr
   | otherwise = pure typed
 
+-- | Test that no thread claimed or updated a thunk before the code loaded its
+-- fields. Without an owner word, the owner or the value replaces the first
+-- field. The writer takes the state Claiming before it writes the field, thus
+-- a header without a claim after the loads shows that the loads are correct.
+-- The last argument gives the label for a thunk that changed, and the code of
+-- that label. A thunk of 'envUnclaimedThunks' needs no test.
+checkThunkFields :: LowerEnv -> FunctionName -> Operand -> LowerM (Label, LowerM ()) -> LowerM ()
+checkThunkFields env name object stale
+  | envThunkLayout env == OwnerWord || Set.member name (envUnclaimedThunks env) = pure ()
+  | otherwise = do
+      emit [] (Fence Acquire)
+      word <- loadSlotDependent HeapRegion "header_word" I64 object 0
+      form <- headerFormOf word
+      unclaimed <- emitValue "unclaimed" I1 (Compare Eq I64 (typedOperand form) (OperandLiteral (LitInt (headerForm 0 runtimeObjectThunk))))
+      (staleLabel, staleCode) <- stale
+      loadedLabel <- freshLabel "thunk_loaded"
+      terminate (Branch (typedOperand unclaimed) (Target loadedLabel []) (Target staleLabel []))
+      staleCode
+      beginBlock loadedLabel []
+
 -- | The environment of an alternative: its fields, loaded from the
 -- scrutinee when the alternative uses them.
-bindCaseAlternative :: GrinAlt -> Typed -> ValueEnv -> LowerM ValueEnv
-bindCaseAlternative alternative typed env' =
+bindCaseAlternative :: ThunkLayout -> GrinAlt -> Typed -> ValueEnv -> LowerM ValueEnv
+bindCaseAlternative layout alternative typed env' =
   case grinAltCon alternative of
     GrinDataAlt _ constructorIndex -> do
       tags <- pointerTagsM
@@ -7370,7 +7412,7 @@ bindCaseAlternative alternative typed env' =
       pure (Map.fromList bound `Map.union` env')
     GrinTagAlt tag -> do
       let live = freeExprVars (grinAltRhs alternative)
-          shift = nodePayloadShift (GrinNode tag [])
+          shift = nodePayloadShift layout tag (length (grinAltBinders alternative))
       bound <- forM [(index, field) | (index, field) <- zip [0 :: Int ..] (grinAltBinders alternative), field `Set.member` live] $ \(index, field) -> do
         value <- loadField HeapRegion (varBase field) (grinVarRuntimeRep field) (typedOperand typed) (toInteger (8 * (index + 1 + shift)))
         pure (field, value)
@@ -8474,20 +8516,20 @@ runtimeInfoFunctionName key =
     ClosureRuntimeInfo name _ _ -> Just name
     ThunkRuntimeInfo name _ -> Just name
 
-runtimeInfoKeyFields :: RuntimeInfoKey -> [GrinRep]
-runtimeInfoKeyFields key =
+runtimeInfoKeyFields :: ThunkLayout -> RuntimeInfoKey -> [GrinRep]
+runtimeInfoKeyFields layout key =
   case key of
     ConstructorRuntimeInfo {} -> []
     ClosureRuntimeInfo _ fields _ -> fields
-    -- The owner word is field zero of the payload.
-    ThunkRuntimeInfo _ fields -> replicate thunkOwnerWords IntRep <> fields
+    -- An owner word is field zero of the payload.
+    ThunkRuntimeInfo _ fields -> replicate (thunkOwnerWords layout (length fields)) IntRep <> fields
 
 -- | See 'infoLayout'.
-runtimeInfoKeyLayout :: RuntimeInfoKey -> [GrinRep]
-runtimeInfoKeyLayout key =
+runtimeInfoKeyLayout :: ThunkLayout -> RuntimeInfoKey -> [GrinRep]
+runtimeInfoKeyLayout layout key =
   case key of
     ClosureRuntimeInfo _ fields layouts -> fields <> concat layouts
-    _ -> runtimeInfoKeyFields key
+    _ -> runtimeInfoKeyFields layout key
 
 runtimeInfoKeyRemainingArity :: RuntimeInfoKey -> Int
 runtimeInfoKeyRemainingArity key =

@@ -418,8 +418,9 @@ padThunkNode updateWords node =
   case grinNodeTag node of
     GrinThunk name
       | Just required <- Map.lookup name updateWords ->
-          -- A thunk has a header and an owner word before its fields.
-          node {grinNodeFields = fields <> replicate (required - 2 - length fields) (GrinLitValue (GrinLitInt IntRep 0))}
+          -- A thunk has a header before its fields. Its first field also holds
+          -- the owner and the value. See 'Aihc.Grin.Gc.ThunkLayout'.
+          node {grinNodeFields = fields <> replicate (required - 1 - length fields) (GrinLitValue (GrinLitInt IntRep 0))}
     _ -> node
   where
     fields = grinNodeFields node

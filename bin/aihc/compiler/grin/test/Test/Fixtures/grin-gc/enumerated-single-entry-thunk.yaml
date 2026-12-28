@@ -35,7 +35,7 @@ expected: |
 
   $entry ($cps_thunk :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted) -> BoxedRep Lifted =
     $cps_return$gc :: BoxedRep Lifted, $cps_thunk$gc :: BoxedRep Lifted <-
-      ensure-heap (5 :: WordRep) ($cps_return :: BoxedRep Lifted) ($cps_thunk :: BoxedRep Lifted)
+      ensure-heap (4 :: WordRep) ($cps_return :: BoxedRep Lifted) ($cps_thunk :: BoxedRep Lifted)
     boxed :: BoxedRep Lifted <-
       store-unchecked (CI# (2 :: IntRep))
     once :: BoxedRep Lifted <-
