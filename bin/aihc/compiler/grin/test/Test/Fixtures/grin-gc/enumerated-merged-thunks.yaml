@@ -1,0 +1,82 @@
+program: |
+  constructor I# [IntRep]
+  constructor Pair [BoxedRep Lifted, BoxedRep Lifted]
+
+  pub global left = (F$left)
+  pub global right = (F$right)
+  pub global entry = (F$entry)
+
+  $left -> BoxedRep Lifted =
+    store (CI# (1 :: IntRep))
+
+  $right -> BoxedRep Lifted =
+    store (CI# (1 :: IntRep))
+
+  $entry -> BoxedRep Lifted =
+    a :: BoxedRep Lifted <-
+      eval @(BoxedRep Lifted) global-ref left
+    b :: BoxedRep Lifted <-
+      eval @(BoxedRep Lifted) global-ref right
+    store (CPair (a :: BoxedRep Lifted) (b :: BoxedRep Lifted))
+expected: |
+  constructor I# [IntRep]
+
+  constructor Pair [BoxedRep Lifted, BoxedRep Lifted]
+
+  pub global left = (F$left)
+
+  pub global right = (F$left)
+
+  pub global entry = (F$entry (0 :: IntRep))
+
+  $left ($cps_thunk :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted) -> BoxedRep Lifted =
+    $cps_return$gc :: BoxedRep Lifted, $cps_thunk$gc :: BoxedRep Lifted <-
+      ensure-heap (2 :: WordRep) ($cps_return :: BoxedRep Lifted) ($cps_thunk :: BoxedRep Lifted)
+    cps-update $left ($cps_thunk$gc :: BoxedRep Lifted) ($cps_return$gc :: BoxedRep Lifted) <- (CI# (1 :: IntRep))
+
+  $entry ($cps_thunk :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted) -> BoxedRep Lifted =
+    $cps_update :: BoxedRep Lifted <-
+      store-unchecked (P$update_frame/1 ($cps_return :: BoxedRep Lifted) ($cps_thunk :: BoxedRep Lifted))
+    $static :: BoxedRep Lifted <-
+      constant global-ref left
+    if-whnf ($static :: BoxedRep Lifted)
+      call @(TupleRep []) $entry_cont_2 ($cps_update :: BoxedRep Lifted) ($static :: BoxedRep Lifted)
+    else
+      $cps_continuation :: BoxedRep Lifted <-
+        store-unchecked (P$entry_cont_2/1 ($cps_update :: BoxedRep Lifted))
+      cps-eval-enter $eval @(BoxedRep Lifted) ($static :: BoxedRep Lifted) ($cps_continuation :: BoxedRep Lifted)
+
+  $entry_cont ($cps_update :: BoxedRep Lifted) (a :: BoxedRep Lifted) (b :: BoxedRep Lifted) -> BoxedRep Lifted =
+    $cps_update$gc :: BoxedRep Lifted, a$gc :: BoxedRep Lifted, b$gc :: BoxedRep Lifted <-
+      ensure-heap (3 :: WordRep) ($cps_update :: BoxedRep Lifted) (a :: BoxedRep Lifted) (b :: BoxedRep Lifted)
+    cps-update $entry ($cps_update$gc :: BoxedRep Lifted) <- (CPair (a$gc :: BoxedRep Lifted) (b$gc :: BoxedRep Lifted))
+
+  $entry_cont_2 ($cps_update :: BoxedRep Lifted) (a :: BoxedRep Lifted) -> BoxedRep Lifted =
+    $static :: BoxedRep Lifted <-
+      constant global-ref right
+    if-whnf ($static :: BoxedRep Lifted)
+      call @(TupleRep []) $entry_cont ($cps_update :: BoxedRep Lifted) (a :: BoxedRep Lifted) ($static :: BoxedRep Lifted)
+    else
+      $cps_continuation :: BoxedRep Lifted <-
+        store-unchecked (P$entry_cont/1 ($cps_update :: BoxedRep Lifted) (a :: BoxedRep Lifted))
+      cps-eval-enter $eval @(BoxedRep Lifted) ($static :: BoxedRep Lifted) ($cps_continuation :: BoxedRep Lifted)
+
+  $eval ($thunk :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted) -> TupleRep [] =
+    case ($thunk :: BoxedRep Lifted) as $thunk%1 :: BoxedRep Lifted of
+      tag (F$left) ->
+        call @(TupleRep []) $left ($thunk :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted)
+      _ ->
+        cps-eval @(BoxedRep Lifted) ($thunk :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted)
+
+  $eval_all ($thunk :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted) -> TupleRep [] =
+    case ($thunk :: BoxedRep Lifted) as $thunk%1 :: BoxedRep Lifted of
+      tag (F$entry) ->
+        call @(TupleRep []) $entry ($thunk :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted)
+      tag (F$left) ->
+        call @(TupleRep []) $left ($thunk :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted)
+      _ ->
+        cps-eval @(BoxedRep Lifted) ($thunk :: BoxedRep Lifted) ($cps_return :: BoxedRep Lifted)
+status: pass
+reason: the entries of the two thunks merge after the enumeration, so the function for all thunks keeps one alternative for them
+enumerated: true
+merge: true

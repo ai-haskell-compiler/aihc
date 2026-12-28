@@ -4,7 +4,7 @@ module Test.Grin.Spec (tests) where
 
 import Aihc.Fc qualified as Fc
 import Aihc.Fc.TypeOf qualified as FcType
-import Aihc.Grin (GrinConstructorDecl (..), GrinExternFunction (..), GrinFunction (..), GrinGlobal (..), GrinLintError (..), GrinProgram (..), GrinVis (..), PointsToRewrites (..), analyzePointsTo, bundleFetchedArguments, analyzePointsToWith, finishGrinProgram, lintProgram, lowerProgram, normalizeGrinProgram, prettyProgram, removeUnusedParameters, returnNodesInRegisters, rewriteWithPointsTo, widenLimit)
+import Aihc.Grin (CpsGrinError, CpsGrinProgram, GrinConstructorDecl (..), GrinExternFunction (..), GrinFunction (..), GrinGlobal (..), GrinLintError (..), GrinProgram (..), GrinVis (..), PointsToRewrites (..), ThunkUpdate (..), analyzePointsTo, bundleFetchedArguments, analyzePointsToWith, enumerateEvalApply, finishGrinProgram, lintProgram, lowerProgram, normalizeGrinProgram, prettyProgram, removeUnusedParameters, restrictDispatch, returnNodesInRegisters, rewriteWithPointsTo, separateThunkEntries, toCpsGrinWith, widenLimit)
 import Aihc.Grin.Cps (toCpsGrin)
 import Aihc.Grin.Dce (sweptGrinProgram)
 import Aihc.Grin.Gc (gcGrinProgram, lowerGc)
@@ -313,6 +313,14 @@ loadGcFixtures = do
   paths <- sort . filter ((== ".yaml") . takeExtension) <$> listDirectory directory
   pure [testCase path (checkGcFixture (directory </> path)) | path <- paths]
 
+-- | The CPS transformation of the enumerated object model, as a
+-- whole-program build does it. The program is ready for it.
+toEnumeratedCpsGrin :: GrinProgram -> Either CpsGrinError CpsGrinProgram
+toEnumeratedCpsGrin program = toCpsGrinWith (ThunkUpdates (restrictDispatch enumerated dispatch)) enumerated
+  where
+    (separate, entries) = separateThunkEntries program
+    (enumerated, dispatch) = enumerateEvalApply (analyzePointsTo separate) entries separate
+
 checkGcFixture :: FilePath -> IO ()
 checkGcFixture path = do
   decoded <- readYamlFile path
@@ -321,11 +329,11 @@ checkGcFixture path = do
     Right value ->
       case parseEither parseFixture value of
         Left problem -> assertFailure problem
-        Right (source, expected, merge) ->
+        Right (source, expected, merge, enumerated) ->
           case GrinParser.parseProgram source of
             Left problem -> assertFailure (GrinParser.renderParseError problem)
             Right program ->
-              case toCpsGrin (normalizeGrinProgram program) of
+              case (if enumerated then toEnumeratedCpsGrin else toCpsGrin) (normalizeGrinProgram program) of
                 Left problem -> assertFailure (show problem)
                 Right cps -> do
                   let gc = (if merge then mergeIdenticalFunctions else id) (lowerGc cps)
@@ -351,8 +359,10 @@ checkGcFixture path = do
       reason <- D.field "reason" D.text
       -- A fixture can also merge identical functions after GC lowering.
       merge <- D.fieldOr "merge" False D.bool
+      -- A fixture can also use the enumerated object model.
+      enumerated <- D.fieldOr "enumerated" False D.bool
       if status == ("pass" :: Text) && not (T.null reason)
-        then pure (source, expected :: Text, merge)
+        then pure (source, expected :: Text, merge, enumerated)
         else fail "invalid GRIN GC fixture status"
 
 -- | Lower aihc-prim and aihc-base to GRIN one time.

@@ -29,7 +29,7 @@ where
 
 import Aihc.Grin.Analysis (maximumProgramVarUnique)
 import Aihc.Grin.Cps (EvalDispatch (..), slotClass)
-import Aihc.Grin.PointsTo (PointsTo, PointsToSet, PossibleTags (..), escapedTags, resultSet, setTags, valueSet)
+import Aihc.Grin.PointsTo (PointsTo, PointsToSet, PossibleTags (..), escapedTags, resultSet, setTags, singleEntryFunctions, valueSet)
 import Aihc.Grin.Syntax
 import Control.Monad (forM_)
 import Control.Monad.Trans.State.Strict (State, gets, modify', runState)
@@ -129,6 +129,7 @@ enumerateEvalApply analysis thunks program =
   ( program {grinFunctions = functions <> List.sortOn grinFunctionName ([applyDefinition key function | (key, function) <- Map.toList (enumerateApplies final)] <> Map.elems (enumerateOvers final))},
     EvalDispatch
       { dispatchThunks = thunks,
+        dispatchSingleEntry = maybe Set.empty (Set.intersection thunks . singleEntryFunctions) analysis,
         dispatchEvals = Map.fromList [(name, members) | (members, name) <- Map.toList (enumerateEvals final), name /= allThunks],
         dispatchAll = allThunks
       }

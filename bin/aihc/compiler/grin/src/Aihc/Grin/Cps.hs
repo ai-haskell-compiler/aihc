@@ -132,6 +132,9 @@ data CpsState = CpsState
     cpsDiverging :: !(Set FunctionName),
     -- | The entries of the thunks that update themselves.
     cpsSelfUpdating :: !(Set FunctionName),
+    -- | The entries of the thunks that one evaluation at most enters. They
+    -- are in 'cpsSelfUpdating' too, because they have the same parameters.
+    cpsSingleEntry :: !(Set FunctionName),
     -- | The function that enters all thunks, if the thunks are enumerated.
     cpsEvalEntry :: !(Maybe FunctionName),
     -- | The continuation variables that are update frames, or a forward
@@ -181,6 +184,9 @@ slotClass runtimeRep =
 data EvalDispatch = EvalDispatch
   { -- | The entries of all thunks. Only thunks use them.
     dispatchThunks :: !(Set FunctionName),
+    -- | The entries of the thunks that one evaluation at most enters. Such a
+    -- thunk does not update itself.
+    dispatchSingleEntry :: !(Set FunctionName),
     -- | The thunks that each function of an 'EvalEnter' can get.
     dispatchEvals :: !(Map FunctionName (Set FunctionName)),
     -- | The name of the function for all thunks.
@@ -275,6 +281,9 @@ toCpsGrinWith thunkUpdate sourceProgram = do
           cpsNodeHolders = nodeHolders program,
           cpsDiverging = neverReturns sourceFunctions,
           cpsSelfUpdating = updatingThunks,
+          cpsSingleEntry = case thunkUpdate of
+            EvaluationUpdates -> Set.empty
+            ThunkUpdates dispatch -> dispatchSingleEntry dispatch,
           cpsEvalEntry = evalEntry,
           cpsUpdateFrames = Map.empty,
           cpsUpdateWords = Map.empty
@@ -499,12 +508,16 @@ transformFunction :: GrinFunction -> CpsM GrinFunction
 transformFunction function = do
   continuation <- freshVar "$cps_return" liftedGrinRep
   updating <- gets (Set.member (grinFunctionName function) . cpsSelfUpdating)
+  single <- gets (Set.member (grinFunctionName function) . cpsSingleEntry)
   thunk <- if updating then Just <$> freshVar "$cps_thunk" liftedGrinRep else pure Nothing
-  let parameters = grinFunctionParameters function <> maybeToList thunk
+  let -- Nothing reads the value of a single-entry thunk from the thunk. Thus
+      -- its body gives the value directly to the continuation.
+      updated = if single then Nothing else thunk
+      parameters = grinFunctionParameters function <> maybeToList thunk
       bound = Set.fromList (continuation : parameters)
   modify' (\state -> state {cpsParameterOrder = Map.fromList (zip (parameters <> [continuation]) [0 ..]), cpsFetchedFields = Map.empty, cpsEvaluated = Map.empty, cpsFetchedFrom = Map.empty})
   body <-
-    maybe (transformTail (grinFunctionName function)) (transformThunk (grinFunctionName function)) thunk
+    maybe (transformTail (grinFunctionName function)) (transformThunk (grinFunctionName function)) updated
       bound
       (grinFunctionResultRep function)
       (GrinVarValue continuation)
