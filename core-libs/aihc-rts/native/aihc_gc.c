@@ -6477,8 +6477,10 @@ static void aihc_mark_shared(AihcCapability *capability) {
   aihc_heap_unlock(machine);
   uint64_t done = 0;
   if (active) {
+    aihc_marker_shared = 1;
     (void)aihc_mark_buffer_mark(capability,
                                 &aihc_mark_buffers[capability->index]);
+    aihc_marker_shared = 0;
     int finished = aihc_mark_shared_work(
         capability, budget, &done, &profile->shared_mark_deferred_count);
     aihc_heap_lock(machine);
