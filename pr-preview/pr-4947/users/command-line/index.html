@@ -693,6 +693,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#object-model" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Object model
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#assertions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1762,6 +1773,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#object-model" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Object model
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#assertions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1964,6 +1986,10 @@ Then use a project target, and not <code>.</code>.</p>
 <td>Compile each module to System FC only, and compile the merged program once.</td>
 </tr>
 <tr>
+<td><code>--object-model MODEL</code></td>
+<td>Select the object model of a program at <code>-O2</code> or <code>-Os</code>: <code>enumerated</code> (the default) or <code>indirect</code>. See <a href="#object-model">Object model</a>.</td>
+</tr>
+<tr>
 <td><code>-WFLAG</code>, <code>-w</code></td>
 <td>Select the warnings of the local packages. See <a href="../warnings/">Warnings</a>.</td>
 </tr>
@@ -2037,6 +2063,10 @@ The command compiles the test suites and their dependencies at <code>-O1</code> 
 <tr>
 <td><code>--lto</code></td>
 <td>Compile each module to System FC only, and compile the merged program once.</td>
+</tr>
+<tr>
+<td><code>--object-model MODEL</code></td>
+<td>Select the object model of a program at <code>-O2</code> or <code>-Os</code>: <code>enumerated</code> (the default) or <code>indirect</code>. See <a href="#object-model">Object model</a>.</td>
 </tr>
 <tr>
 <td><code>-WFLAG</code>, <code>-w</code></td>
@@ -2432,6 +2462,34 @@ To ignore such errors, put <code>-optL -q</code> in the <code>ghc-options</code>
 </tbody>
 </table>
 <p>Clang receives the same level for C sources and for LLVM output.</p>
+<h3 id="object-model">Object model<a class="headerlink" href="#object-model" title="Permanent link">&para;</a></h3>
+<p>The object model tells a program how to evaluate a thunk and how to apply a closure.
+The option <code>--object-model MODEL</code> selects it for a program at <code>-O2</code> or <code>-Os</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Model</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>enumerated</code></td>
+<td>The default. Each object has a tag, and the program selects a direct call with it. The program is smaller.</td>
+</tr>
+<tr>
+<td><code>indirect</code></td>
+<td>Each object has the address of its info table. The program jumps to the code that the table names.</td>
+</tr>
+</tbody>
+</table>
+<p>The option has no effect on these programs, which always use <code>indirect</code>:</p>
+<ul>
+<li>A program at <code>-O0</code> or <code>-O1</code>, also with <code>--lto</code>.</li>
+<li>A program for the <code>wasm32-wasip3</code> target or for the LLVM target.</li>
+</ul>
+<p>The two models use the same packages of the store.
+Thus a change of the option compiles only the program again.</p>
 <h3 id="assertions">Assertions<a class="headerlink" href="#assertions" title="Permanent link">&para;</a></h3>
 <p>At <code>-Os</code>, <code>-O1</code>, and <code>-O2</code>, the compiler removes each use of <code>assert</code>, as GHC does with <code>-O</code>.
 A use <code>assert condition value</code> then gives <code>value</code>, and the program does not examine <code>condition</code>.
