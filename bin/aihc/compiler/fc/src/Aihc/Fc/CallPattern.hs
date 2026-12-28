@@ -27,7 +27,8 @@
 -- is known to be that constructor, or a case or a strict let around such
 -- an argument whose scrutinee is a safe primitive call. A field of an
 -- unlifted type must also be a safe primitive call or trivial, because the
--- call computes it.
+-- call computes it. A case that evaluates a lifted variable stays in the
+-- argument, because the variable can be a thunk that never ends.
 --
 -- A position is specialised only when every recursive call gives the
 -- constructor there, so that the copy calls only itself, and when a call
@@ -62,7 +63,7 @@ where
 import Aihc.Fc.Demand (hasStrictLiftedField, productConstructor)
 import Aihc.Fc.Name
 import Aihc.Fc.Simplify (collectSpine, freshenExprFrom, isTrivial, maxLocalUnique, safePrimitiveCall, simplifyProgramValues, substExpr)
-import Aihc.Fc.Size (isLiftedBinder, isLiftedType)
+import Aihc.Fc.Size (isLiftedBinder, isLiftedExpr, isLiftedType)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (TypeEnv (..), evaluateTypeEnv, extendBinder, repOf, substType, typeEnvFromProgram)
@@ -510,7 +511,8 @@ constructorValue env known p = go
             knownCon == con ->
               Just ([], fields)
         ExCase scrutinee binder (NE.toList -> [Alt AltDefault [] [] rhs])
-          | speculable scrutinee -> do
+          | speculable scrutinee,
+            not (canBeThunk scrutinee binder) -> do
               (wrappers, fields) <- go rhs
               pure ((\resultType inner -> caseFromList scrutinee binder resultType [Alt AltDefault [] [] inner]) : wrappers, fields)
         ExCase (ExVar var) binder (NE.toList -> [Alt (AltData altCon) [] binders rhs])
@@ -531,6 +533,14 @@ constructorValue env known p = go
                 Just ([], rights args)
           _ -> Nothing
     speculable value = isTrivial value || isJust (safePrimitiveCall env value)
+    -- A strict field gives such a case: @case x of _ -> Box x@. The argument
+    -- is lazy, so the call must not evaluate @x@. A variable whose type is
+    -- not known counts as a thunk.
+    canBeThunk scrutinee binder =
+      case scrutinee of
+        ExLit {} -> False
+        _ | isJust (safePrimitiveCall env scrutinee) -> False
+        _ -> maybe (isLiftedExpr env scrutinee /= Just False) (isLiftedBinder env) binder
 
 -- | Rewrite each call of a loop whose arguments give the constructor in
 -- every position of the copy into a call of the copy. The parameters of

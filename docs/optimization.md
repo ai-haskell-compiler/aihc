@@ -1029,6 +1029,11 @@ $sgo s0 64#
   limit of `growPolicy` (see "Local functions" below). No inliner walk
   follows the pass, so without this the call stays.
 
+- A strict field gives an argument such as `case x of _ -> Box x`. When `x`
+  is lifted, the case stays in the argument, and the argument does not count
+  as the constructor. The parameter is lazy, so a call that evaluates `x`
+  could run a computation that never ends.
+
 The `-O1` and `-O2` plans run it at the end of the growing phase. In
 `snappy-roundtrip` it copies the fused loop over the block index and then the
 loop of `take` over `iterate`, and the 722,752 thunks of the seeds go away.
