@@ -1,0 +1,28 @@
+extensions: [FlexibleContexts, FlexibleInstances, GADTs, KindSignatures, MultiParamTypeClasses, RankNTypes, ScopedTypeVariables]
+modules:
+  - |
+    {-# LANGUAGE FlexibleContexts, FlexibleInstances, GADTs, KindSignatures, MultiParamTypeClasses, NoMonoLocalBinds, RankNTypes, ScopedTypeVariables #-}
+    module Test where
+
+    data Is a b where
+      Refl :: Is a a
+    data Result = General | Special
+    class K a b where
+      k :: a -> b -> Result
+    instance K a b where
+      k _ _ = General
+    instance {-# OVERLAPPING #-} K Char Bool where
+      k _ _ = Special
+    apply :: (b -> r) -> b -> r
+    apply g v = g v
+
+    data G where
+      G :: K Char b => c -> b -> Is c Char -> G
+    result :: Result -> Result
+    result r = r
+    f :: G -> Result
+    f e = apply (\y -> let h () = result (case e of { G x _ Refl -> k x y }) in fst (h (), [y, True])) undefined
+expression: f (G 'q' True Refl)
+output: Special
+status: pass
+reason: The type of y becomes Bool only after the group of h. The wanted K c y0 below the match must not take the general instance before that. The given of the match can match it later, with c ~ Char.

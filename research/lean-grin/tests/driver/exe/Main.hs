@@ -32,7 +32,7 @@ main = do
   case arguments of
     output : directories@(_ : _) -> do
       programs <- concat <$> mapM readFixtures directories
-      mapM_ (createDirectoryIfMissing True . (output </>)) ["Compare", "Whole"]
+      createDirectoryIfMissing True (output </> "Whole")
       writeCases output "Fixtures" True (zip [0 ..] programs) $ \(_, program) ->
         map grinFunctionBody (grinFunctions program)
       writeCases output "Random" False (zip [0 ..] [(name, program) | (name, program) <- programs, name `elem` randomPrograms]) $ \(_, program) ->
@@ -41,7 +41,7 @@ main = do
           (map grinFunctionName (grinFunctions program))
           [(grinConstructorName constructor, length (grinConstructorLayouts constructor)) | constructor <- grinConstructors program]
           (map grinGlobalName (grinGlobals program) <> ["unknown"])
-      writeRuns (output </> "Compare" </> "Runs.lean") (explicitRuns <> [(name, run) | (name, program) <- programs, run <- fixtureRuns program] <> [("random", run) | run <- randomRuns 100])
+      writeRuns (output </> "Whole" </> "Runs.lean") (explicitRuns <> [(name, run) | (name, program) <- programs, run <- fixtureRuns program] <> [("random", run) | run <- randomRuns 100])
     _ -> die "Usage: aihc-lean-compare OUTPUT FIXTURES..."
   where
     randomPrograms = ["box-worker-direct-call", "case-known-constructor", "eval-known-value", "inline-single-operation"]
@@ -60,22 +60,20 @@ readFixture path = do
     Left problem -> die (path <> ": " <> renderParseError problem)
     Right program -> pure program
 
--- | One file of cases for each translation. When @withFunctions@ is true, the file also has the
+-- | A file of cases. When @withFunctions@ is true, the file also has the
 -- functions of each program, with their unfoldings.
 writeCases :: FilePath -> String -> Bool -> [(Int, (String, GrinProgram))] -> ((String, GrinProgram) -> [GrinExpr]) -> IO ()
 writeCases output name withFunctions programs expressions = do
-  let write directory = writeFile (output </> directory </> name <.> "lean") (unlines (header directory <> concatMap section programs <> summary <> ["", "end " <> directory <> "." <> name]))
-  write "Compare"
-  write "Whole"
+  writeFile (output </> "Whole" </> name <.> "lean") (unlines (header <> concatMap section programs <> summary <> ["", "end Whole." <> name]))
   where
-    header directory =
-      [ "import " <> directory <> ".Check",
+    header =
+      [ "import Whole.Check",
         "",
         "/-! `aihc-lean-compare` wrote this file. Do not edit it. -/",
         "",
-        "namespace " <> directory <> "." <> name,
+        "namespace Whole." <> name,
         "",
-        if directory == "Whole" then "open Fc.Aihc.Grin.Syntax Fc.Aihc.Grin.Simplify" else "open Aihc.Grin.Syntax Aihc.Grin.Simplify"
+        "open Fc.Aihc.Grin.Syntax Fc.Aihc.Grin.Simplify"
       ]
     section (index, program) =
       let env = programEnv (snd program)
@@ -114,16 +112,16 @@ writeCases output name withFunctions programs expressions = do
 writeRuns :: FilePath -> [(String, GrinProgram)] -> IO ()
 writeRuns path runs = do
   cases <- mapM runCase runs
-  writeFile path (unlines (header <> concat cases <> ["", "end Compare.Runs"]))
+  writeFile path (unlines (header <> concat cases <> ["", "end Whole.Runs"]))
   where
     header =
-      [ "import Compare.Run",
+      [ "import Whole.Run",
         "",
         "/-! `aihc-lean-compare` wrote this file. Do not edit it. -/",
         "",
-        "namespace Compare.Runs",
+        "namespace Whole.Runs",
         "",
-        "open Aihc.Grin.Syntax"
+        "open Fc.Aihc.Grin.Syntax"
       ]
     streams = ProgramStreams {programStdin = stdin, programStdout = stdout, programStderr = stderr}
     runCase (name, program) = do

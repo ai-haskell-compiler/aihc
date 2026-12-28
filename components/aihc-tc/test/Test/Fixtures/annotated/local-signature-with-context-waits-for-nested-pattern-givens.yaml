@@ -1,0 +1,24 @@
+extensions: [GADTs]
+modules:
+- |
+  {-# LANGUAGE GADTs #-}
+  module Test where
+  data Int = Int
+  data Term a = Term a
+  class C a where
+    c :: a -> a
+  instance C Int where
+    c n = n
+  data P a where
+    P :: b -> P [b]
+  data R a where
+    R :: Term b -> R [b]
+  use :: Term Int -> b -> b
+  use _ n = n
+  f :: P [R [Int]] -> Int
+  f (P (R t)) = again Int
+    where again :: C b => b -> b
+          again n = use t (c n)
+typechecks: [true]
+status: pass
+reason: The local signature has a context, so the solver has the given C b for the group. The equality Term a ~ Term Int waits for the givens of the pattern and must keep its own evidence.

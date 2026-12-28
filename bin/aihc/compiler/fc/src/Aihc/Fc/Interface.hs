@@ -441,6 +441,10 @@ nameMessages env declaration =
            in ExCase scrutinee' binder <$> List.mapAccumL goAlternative found1 alternatives
         ExAbsurd scrutinee ty -> (`ExAbsurd` ty) <$> go found scrutinee
         ExCast inner coercion -> (`ExCast` coercion) <$> go found inner
+        ExPack package witness inner -> ExPack package witness <$> go found inner
+        ExUnpack typeBinder binder package inner ->
+          let (found1, package') = go found package
+           in ExUnpack typeBinder binder package' <$> go found1 inner
         ExForeignCall call types arguments -> ExForeignCall call types <$> List.mapAccumL go found arguments
     goBind found bind = (\rhs -> bind {bindRhs = rhs}) <$> go found (bindRhs bind)
     goAlternative found alternative = (\rhs -> alternative {altRhs = rhs}) <$> go found (altRhs alternative)
@@ -479,6 +483,7 @@ isFieldSelection expr =
   case expr of
     ExTyLam _ body -> isFieldSelection body
     ExCast body _ -> isFieldSelection body
+    ExPack _ _ body -> isFieldSelection body
     ExCase scrutinee _ (alternative NE.:| []) ->
       isTrivial scrutinee && (isTrivial (altRhs alternative) || isFieldSelection (altRhs alternative))
     _ -> False

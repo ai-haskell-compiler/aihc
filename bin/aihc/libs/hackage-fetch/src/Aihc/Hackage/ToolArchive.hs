@@ -1,4 +1,4 @@
--- | Download the release archive of a tool and unpack it.
+-- | Download the files of a release, and unpack the archive of a tool.
 --
 -- An archive is a @.tar.gz@ file with one top directory. The caller gives
 -- the SHA-256 digest of the archive. If the bytes have a different digest,
@@ -20,6 +20,8 @@
 -- copy. This process never opens the files of the copy.
 module Aihc.Hackage.ToolArchive
   ( fetchToolArchive,
+    fetchReleaseFile,
+    fetchReleaseExecutable,
   )
 where
 
@@ -49,13 +51,7 @@ fetchToolArchive url digest destination = do
   present <- doesDirectoryExist destination
   if present
     then pure ()
-    else do
-      answer <- httpGetRelease url
-      bytes <- either (\err -> ioError (userError ("Failed to download " <> url <> ": " <> err))) pure answer
-      let actual = hexDigest bytes
-      if actual /= digest
-        then ioError (userError ("The archive " <> url <> " has the SHA-256 digest " <> actual <> ", but aihc expects " <> digest <> "."))
-        else unpackTo bytes
+    else fetchWithDigest url digest >>= unpackTo
   where
     parent = takeDirectory destination
     unpackTo bytes = do
@@ -75,6 +71,27 @@ fetchToolArchive url digest destination = do
                 done <- doesDirectoryExist destination
                 if done then pure () else throwIO (err :: IOError)
           _ -> ioError (userError ("The archive " <> url <> " does not have exactly one top directory."))
+
+-- | Download a file of a release. A failure is an 'IOError'.
+fetchReleaseFile :: String -> IO LBS.ByteString
+fetchReleaseFile url =
+  httpGetRelease url
+    >>= either (\err -> ioError (userError ("Failed to download " <> url <> ": " <> err))) pure
+
+-- | Download an executable that the release has as a @.gz@ file, check the
+-- SHA-256 digest of that file (in hexadecimal), and uncompress it.
+fetchReleaseExecutable :: String -> String -> IO LBS.ByteString
+fetchReleaseExecutable url digest = GZip.decompress <$> fetchWithDigest url digest
+
+-- | Download a file of a release, and stop with an error if the bytes have
+-- a different SHA-256 digest.
+fetchWithDigest :: String -> String -> IO LBS.ByteString
+fetchWithDigest url digest = do
+  bytes <- fetchReleaseFile url
+  let actual = hexDigest bytes
+  if actual == digest
+    then pure bytes
+    else ioError (userError ("The file " <> url <> " has the SHA-256 digest " <> actual <> ", but aihc expects " <> digest <> "."))
 
 -- | The hexadecimal SHA-256 digest of the bytes.
 hexDigest :: LBS.ByteString -> String

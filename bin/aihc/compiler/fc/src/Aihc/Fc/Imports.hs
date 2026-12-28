@@ -28,17 +28,23 @@ import Aihc.Fc.Name
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf
   ( TypeEnv (..),
+    dictionaryFields,
     emptyTypeEnv,
+    evidenceConstructor,
+    evidenceConstructorWith,
     familyAxioms,
+    isDictionaryType,
     typeEnvFromProgram,
     typeHead,
     unionTypeEnv,
   )
-import Aihc.Fc.Wired (equalityRep, unboxedTupleArity, unboxedTupleDecl)
+import Aihc.Fc.Wired (equalityRep, unboxedConstructorDecl, wiredGhcTypes)
 import Aihc.Resolve (PackageId)
+import Control.Monad (foldM)
 import Data.List (foldl')
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (mapMaybe)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -283,10 +289,23 @@ closeLookup lookupFact localNames primPackage = go Set.empty Set.empty (emptyTyp
               case lookupFact name of
                 Left message -> Left message
                 Right Nothing -> go (Set.insert name visited) selected env rest
-                Right (Just fragment) ->
-                  let env' = unionTypeEnv env fragment
-                      newNames = referencesForName env' name `Set.difference` localNames `Set.difference` visited
-                   in go (Set.insert name visited) (Set.insert name selected) env' (rest <> newNames)
+                Right (Just fragment) -> do
+                  env' <- loadDictionary Set.empty (unionTypeEnv env fragment) name
+                  let newNames = referencesForName env' name `Set.difference` localNames `Set.difference` visited
+                  go (Set.insert name visited) (Set.insert name selected) env' (rest <> newNames)
+    -- 'evidenceConstructor' needs the constructor of a dictionary type, and
+    -- the types at the heads of the fields.
+    loadDictionary seen env name
+      | isDictionaryType name,
+        Set.notMember name seen,
+        Just [constructor] <- Map.lookup name (teDataCons env) = do
+          env' <- load env constructor
+          let heads = maybe [] (mapMaybe typeHead . snd . dictionaryFields) (Map.lookup constructor (teHeaders env'))
+          foldM (\current headName -> load current headName >>= \next -> loadDictionary (Set.insert name seen) next headName) env' heads
+      | otherwise = Right env
+    load env name
+      | Set.member name localNames || nameInTypeEnv env name = Right env
+      | otherwise = maybe env (unionTypeEnv env) <$> lookupFact name
 
 nameInTypeEnv :: TypeEnv -> Name -> Bool
 nameInTypeEnv env name =
@@ -302,6 +321,13 @@ referencesForName available name =
     <> foldMap axiomReferences (Map.lookup name (teAxioms available))
     <> foldMap typeReferences (Map.lookup name (teBinders available))
     <> familyEquationNames available name
+    <> evidenceReferences available name
+
+-- | The constructor of a dictionary type that can hold evidence for an
+-- equality. A use of the type imports it. System FC then finds the equality
+-- in the fields of a dictionary that is in scope.
+evidenceReferences :: TypeEnv -> Name -> References
+evidenceReferences available = foldMap Set.singleton . evidenceConstructor available
 
 -- | The equations of a type family. A use of the family imports them, so
 -- the applications of the family reduce. The names come from the index of
@@ -367,7 +393,7 @@ unusedImports program =
     directReferences = foldl' (declRefs walks) Set.empty (programDecls program)
     importReferences = referencesFromImports imports
     referencedNames = directReferences <> importReferences
-    usedNames = referencedNames <> familyEquations
+    usedNames = referencedNames <> familyEquations <> evidenceConstructors
     -- An equation of a referenced family is in use through the family.
     familyEquations =
       Set.fromList
@@ -376,6 +402,14 @@ unusedImports program =
           axiomRole axiom == Nominal,
           Just family <- [typeHead (axiomLeft axiom)],
           Set.member family referencedNames
+        ]
+    -- The constructor of a dictionary type is in use through the type.
+    evidenceConstructors =
+      Set.fromList
+        [ constructor
+        | (dictionary, [constructor]) <- Map.toList (importDataCons imports),
+          isDictionaryType dictionary,
+          Set.member dictionary referencedNames
         ]
     importNames =
       Map.keys (importHeaders imports)
@@ -465,6 +499,7 @@ walksWith equality insert = Walks axiomRefs binderRefs typeRefs exprRefs
         TyApp function argument -> typeRefs (typeRefs refs function) argument
         TyFun r1 r2 argument result -> typeRefs (typeRefs (typeRefs (typeRefs refs r1) r2) argument) result
         TyForAll binder body -> typeRefs (binderRefs refs binder) body
+        TyExists binder body -> typeRefs (binderRefs refs binder) body
         TyEq left right -> equality (typeRefs (typeRefs refs left) right)
         TyLit kindName _ -> insert kindName refs
 
@@ -483,6 +518,9 @@ walksWith equality insert = Walks axiomRefs binderRefs typeRefs exprRefs
         ExCoercion proof -> coercionRefs refs proof
         ExAbsurd scrutinee resultType -> typeRefs (exprRefs refs scrutinee) resultType
         ExCast body coercion -> coercionRefs (exprRefs refs body) coercion
+        ExPack package witness payload -> exprRefs (typeRefs (typeRefs refs package) witness) payload
+        ExUnpack typeBinder binder package body ->
+          exprRefs (exprRefs (binderRefs (binderRefs refs typeBinder) binder) package) body
         ExForeignCall call types arguments ->
           foldl' exprRefs (foldl' typeRefs (foreignCallRefs refs call) types) arguments
 
@@ -583,7 +621,7 @@ insertTop name refs =
     OriginLocal {} -> refs
     OriginTop {} -> insertNew name refs
 
--- | Add the imports of each unboxed tuple that the declarations name and
+-- | Add the imports of each unboxed tuple or sum that the declarations name and
 -- that the program neither imports nor declares. A pass can make an
 -- unboxed tuple that the program did not use before, and the passes that
 -- follow need its type.
@@ -600,7 +638,7 @@ insertTop name refs =
 addTupleImports :: Program -> Program
 addTupleImports program
   | null newTuples = program
-  | otherwise = program {programImports = foldr (mergeImports . tupleImportsFor) (programImports program) newTuples}
+  | otherwise = program {programImports = importDeclarations newTuples (programImports program)}
   where
     tuples = foldl' (declRefs tupleWalks) Set.empty (programDecls program)
     imported = importHeaders (programImports program)
@@ -609,29 +647,53 @@ addTupleImports program
     newTuples =
       if null candidates
         then []
-        else Set.toList (Set.fromList [found | name <- candidates, Set.notMember name declared, Just found <- [unboxedTupleArity name]])
+        else newUnboxedDecls [name | name <- candidates, Set.notMember name declared]
     tupleWalks = walksWith id insertTuple
     insertTuple name refs =
       case nameSort name of
         SortTypeConstructor | isTuple name -> Set.insert name refs
         SortDataConstructor | isTuple name -> Set.insert name refs
         _ -> refs
-    isTuple name = case unboxedTupleArity name of
+    isTuple name = case unboxedConstructorDecl name of
       Just _ -> True
       Nothing -> False
 
--- | The imports of the unboxed tuple of a package and an arity.
-tupleImportsFor :: (PackageId, Int) -> Imports
-tupleImportsFor (package, arity) =
-  let declaration = unboxedTupleDecl package arity
-      env = typeEnvFromProgram package (Program emptyImports [DeclType declaration] Map.empty)
-   in importsForNames env (Set.fromList (typeName declaration : map conName (typeCons declaration)))
+-- | The declarations of the unboxed tuples and sums with the given names,
+-- each one time.
+newUnboxedDecls :: [Name] -> [TypeDecl]
+newUnboxedDecls names = Map.elems (Map.fromList [(typeName declaration, declaration) | Just declaration <- map unboxedConstructorDecl names])
+
+-- | Add the imports of declarations of unboxed tuples and sums. A sum also
+-- needs the constructor of its representation. That constructor has the
+-- type of the constructor of a tuple representation.
+importDeclarations :: [TypeDecl] -> Imports -> Imports
+importDeclarations declarations imports = foldr (mergeImports . importsOf) withSumRep declarations
+  where
+    packages = [(package, declaration) | declaration <- declarations, OriginTop package _ <- [nameOrigin (typeName declaration)]]
+    withSumRep = imports {importHeaders = Map.union (importHeaders imports) (Map.fromList sumReps)}
+    sumReps =
+      [ (wiredGhcTypes package "SumRep" SortDataConstructor, header)
+      | (package, declaration) <- packages,
+        any (isSum . conRepresentation) (typeCons declaration),
+        Just header <- [Map.lookup (wiredGhcTypes package "TupleRep" SortDataConstructor) (importHeaders imports)]
+      ]
+    isSum representation =
+      case representation of
+        UnboxedSumConstructor {} -> True
+        _ -> False
+    importsOf declaration =
+      case nameOrigin (typeName declaration) of
+        OriginTop package _ ->
+          let env = typeEnvFromProgram package (Program emptyImports [DeclType declaration] Map.empty)
+           in importsForNames env (Set.fromList (typeName declaration : map conName (typeCons declaration)))
+        OriginLocal {} -> emptyImports
 
 -- | Keep only the imports that the declarations reach. Normalization and
 -- inlining drop bindings, and with them the last use of an import.
 --
 -- A pass can also make an unboxed tuple that the program did not use
--- before. Such a tuple gets its imports here, from 'unboxedTupleDecl'.
+-- before. Such a tuple gets its imports here, from
+-- 'unboxedConstructorDecl'. An unboxed sum gets them in the same way.
 pruneImports :: Program -> Program
 pruneImports program = program {programImports = imports'}
   where
@@ -640,14 +702,15 @@ pruneImports program = program {programImports = imports'}
     direct = foldl' (declRefs walks) Set.empty (programDecls program)
     declared = Set.fromList (concatMap declaredNames (programDecls program))
     newTuples =
-      Set.fromList
-        [ found
+      newUnboxedDecls
+        [ name
         | name <- Set.toList direct,
           Map.notMember name (importHeaders (programImports program)),
-          Set.notMember name declared,
-          Just found <- [unboxedTupleArity name]
+          Set.notMember name declared
         ]
-    imports = foldr (mergeImports . tupleImportsFor) (programImports program) (Set.toList newTuples)
+    imports
+      | null newTuples = programImports program
+      | otherwise = importDeclarations newTuples (programImports program)
     used = close Set.empty (Set.toList direct)
     -- Each name comes in one time, and brings the references of its own
     -- imports. A nominal equation comes in with a name of its left side.
@@ -663,6 +726,15 @@ pruneImports program = program {programImports = imports'}
         <> foldMap typeReferences (Map.lookup name (importBinders imports))
         <> foldMap axiomReferences (Map.lookup name (importAxioms imports))
         <> foldMap axiomReferences (Map.findWithDefault [] name nominalEquations)
+        <> foldMap Set.singleton (evidenceConstructorOf name)
+    -- See 'evidenceReferences'.
+    evidenceConstructorOf =
+      evidenceConstructorWith
+        (`Set.member` equalityDictionaries)
+        (`Map.member` importFamilies imports)
+        (\name -> Map.lookup name (importDataCons imports))
+        (\name -> Map.lookup name (importHeaders imports))
+    equalityDictionaries = Set.filter ((`elem` ["$Dict$~", "$Dict$~~"]) . nameText) (Map.keysSet (importHeaders imports))
     -- The nominal equations, by each name of their left side.
     nominalEquations =
       Map.fromListWith

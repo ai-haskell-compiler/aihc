@@ -161,6 +161,10 @@ uint64_t aihc_host_resident_max_bytes(void) {
   return aihc_host_resident_bytes();
 }
 
+/* The linear memory has no pages of files, and the host gives no limit. */
+uint64_t aihc_host_private_bytes(void) { return aihc_host_resident_bytes(); }
+uint64_t aihc_host_memory_limit_bytes(void) { return 0; }
+
 int aihc_host_write_file(const char *path, const void *bytes, size_t length) {
   (void)path;
   (void)bytes;

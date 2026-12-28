@@ -116,6 +116,7 @@ rewrite env facts expr =
     ExLam binder body -> ExLam binder <$> rewrite env Map.empty body
     ExTyLam binder body -> ExTyLam binder <$> rewrite env Map.empty body
     ExCast body coercion -> (`ExCast` coercion) <$> rewrite env facts body
+    ExPack package witness body -> ExPack package witness <$> rewrite env facts body
     ExAbsurd scrutinee ty -> (`ExAbsurd` ty) <$> rewrite env Map.empty scrutinee
     ExForeignCall call types arguments -> ExForeignCall call types <$> mapM (rewrite env Map.empty) arguments
     ExRec group body -> do
@@ -135,6 +136,10 @@ rewrite env facts expr =
           bind' <- rewriteBind Map.empty bind
           let bodyFacts = forget [binderName (bindBinder bind)] (forgetUsed (bindRhs bind) facts)
           ExLet bind' <$> rewrite env bodyFacts body
+    ExUnpack typeBinder binder package body -> do
+      package' <- rewrite env Map.empty package
+      let bodyFacts = forget [binderName typeBinder, binderName binder] (forgetUsed package facts)
+      ExUnpack typeBinder binder package' <$> rewrite env bodyFacts body
     ExCase scrutinee Nothing (Alt (AltData _) [] [tokenBinder, valueBinder] rhs :| [])
       | Just (reference, types, token) <- readCall scrutinee,
         Just fact <- Map.lookup token facts,
@@ -308,10 +313,12 @@ startsThread expr =
     ExLam _ body -> startsThread body
     ExTyLam _ body -> startsThread body
     ExLet bind body -> startsThread (bindRhs bind) || startsThread body
+    ExUnpack _ _ package body -> startsThread package || startsThread body
     ExRec group body -> any (startsThread . bindRhs) group || startsThread body
     ExCase scrutinee _ alternatives -> startsThread scrutinee || any (startsThread . altRhs) alternatives
     ExAbsurd scrutinee _ -> startsThread scrutinee
     ExCast body _ -> startsThread body
+    ExPack _ _ body -> startsThread body
     ExForeignCall _ _ arguments -> any startsThread arguments
 
 isRealWorld :: Expr -> Bool
@@ -335,9 +342,11 @@ bindsName names = go
         ExLam binder body -> hit binder || go body
         ExTyLam binder body -> hit binder || go body
         ExLet bind body -> hit (bindBinder bind) || go (bindRhs bind) || go body
+        ExUnpack typeBinder binder package body -> hit typeBinder || hit binder || go package || go body
         ExRec group body -> any (\bind -> hit (bindBinder bind) || go (bindRhs bind)) group || go body
         ExCase scrutinee binder alternatives ->
           go scrutinee || any hit binder || any (\alternative -> any hit (altTypeBinders alternative <> altBinders alternative) || go (altRhs alternative)) alternatives
         ExAbsurd scrutinee _ -> go scrutinee
         ExCast body _ -> go body
+        ExPack _ _ body -> go body
         ExForeignCall _ _ arguments -> any go arguments

@@ -1,0 +1,40 @@
+extensions: [AllowAmbiguousTypes, DataKinds, FlexibleContexts, FlexibleInstances, GADTs, KindSignatures, MultiParamTypeClasses, PolyKinds, RankNTypes, ScopedTypeVariables, TypeFamilies]
+modules:
+  - |
+    {-# LANGUAGE AllowAmbiguousTypes, DataKinds, FlexibleContexts, FlexibleInstances, GADTs, KindSignatures, MultiParamTypeClasses, PolyKinds, RankNTypes, ScopedTypeVariables, TypeFamilies #-}
+    module Test where
+
+    import Data.Kind (Type)
+    import Data.Proxy
+
+    data Is a b where
+      Refl :: Is a a
+    data Result = General | Special
+    class O a where
+      o :: Proxy a -> Result
+    instance {-# OVERLAPPABLE #-} O a where
+      o _ = General
+    instance O Char where
+      o _ = Special
+    instance O [a] where
+      o _ = Special
+    type family Id (a :: Type) :: Type where
+      Id a = a
+    data E where
+      List :: forall (a :: Type). Proxy a -> Is a [a] -> E
+      Function :: forall (a :: Type). Proxy a -> Is a (Int -> a) -> E
+      Reduced :: forall (a :: Type). Proxy a -> Is a [Id a] -> E
+      Applied :: forall (f :: Type -> Type) (a :: Type). Proxy a -> Is a (f a) -> E
+      Kinded :: forall (a :: Type) (x :: a). Proxy a -> Is a (Proxy x) -> E
+      Beside :: forall (a :: Type) (b :: Type). Proxy a -> Is a [a] -> Proxy b -> Is b Char -> E
+    f :: E -> (Result, Result)
+    f (List p Refl) = (o p, General)
+    f (Function p Refl) = (o p, General)
+    f (Reduced p Refl) = (o p, General)
+    f (Applied p Refl) = (o p, General)
+    f (Kinded p Refl) = (o p, General)
+    f (Beside p Refl q Refl) = (o p, o q)
+expression: fst (Special, f)
+output: Special
+status: pass
+reason: A given such as a ~ [a] needs an infinite type, so it can never hold. It must not block the instances for its variables, as in GHC. No program can run these branches, so the test only compiles them.

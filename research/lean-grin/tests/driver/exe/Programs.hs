@@ -39,6 +39,7 @@ emptyProgram :: GrinProgram
 emptyProgram =
   GrinProgram
     { grinConstructors = [],
+      grinImportedConstructors = Map.empty,
       grinPrimitives = [],
       grinForeignCalls = [],
       grinGlobals = [],

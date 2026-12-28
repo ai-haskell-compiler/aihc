@@ -36,8 +36,10 @@ The score of a level uses three numbers for each benchmark:
 - `run` is the cost of one run of the compiled program.
 - `size` is the size of the stripped executable.
 
-A cost is an instruction count. On a machine without counters, a cost is the
-CPU time.
+A cost is an instruction count: the median of the samples. On a machine
+without counters, a cost is the CPU time: the minimum of the samples. Other
+work on the machine can only add CPU time, thus the minimum is the best
+estimate.
 
 For one benchmark, the score is:
 
@@ -93,11 +95,14 @@ The command does these steps:
    development shell. This build is incremental.
 2. It gets the numbers of the reference commit (side A). If a stored
    baseline has them, it does not build or measure side A.
-3. It compiles each benchmark at the level. For a level where `c` is not
-   zero, it does this two times.
-4. It runs each program two times.
-5. It prints the change of the score of the level, a 95% interval, and a
-   verdict.
+3. It compiles each benchmark one time at the level. Each compile also builds
+   the dependencies. Several compiles go at the same time.
+4. It runs each program two times. Only the second run counts.
+5. It prints the change of the score of the level and a verdict. With
+   `--rounds 2` or more, it also prints a 95% interval.
+6. It prints the change of the bytes that the runs allocate. This number is
+   not a part of the score. If the `run` cost changes and the allocated bytes
+   do not, the cause is not the allocation.
 
 On a machine without instruction counters, the command cannot use a stored
 baseline. It then measures the two sides in turn, with three compiles and
@@ -107,10 +112,14 @@ The verdict is for side B:
 
 | Verdict | Condition |
 | ------- | --------- |
-| `better` | The score decreases by 0.5% or more, and the interval is fully below zero. |
-| `worse` | The score increases by 0.5% or more, and the interval is fully above zero. |
+| `better` | The score decreases by 0.5% or more. If there is an interval, it is fully below zero. |
+| `worse` | The score increases by 0.5% or more. If there is an interval, it is fully above zero. |
 | `worse` | Side B fails a benchmark that side A passes. |
 | `no difference` | All other results. |
+
+On macOS, a verdict against a stored baseline needs a change of 2%, because
+the load of the machine changes the counts. For a smaller change, give
+`--fresh-baseline`. The command then measures the two sides together.
 
 The command also prints the change of each benchmark. Read these lines. A
 geometric mean can hide one benchmark that becomes much worse.
@@ -121,13 +130,14 @@ Most of the time of a measurement is compile time. Do these steps to keep an
 iteration short:
 
 - Measure only the level that is the target of the change.
-- While you look for a good change, give `--bench` for two or three
-  benchmarks that show the effect.
+- While you look for a good change, give `--quick`. It measures 4 benchmarks
+  with low noise. If they do not show the effect, give `--bench` for two or
+  three benchmarks that show it.
 - Do not change the reference commit during the work. The default reference
   stays the same until you merge `origin/main` into the branch.
 - Let the first run store the baseline. Each later run measures side B only.
 - Before you open the PR, run the target level one time with all benchmarks.
-  Only this result decides.
+  On macOS, also give `--fresh-baseline`. Only this result decides.
 - Then run `just opt-score all` one time.
 
 The stored baseline is for one machine, one commit, and one version of each
@@ -170,6 +180,67 @@ Obey these instructions:
 
 `Aihc.Cli.OptimizationPlan` contains the plans. A comment at a pass in a plan
 gives the reason for the pass. Give the change of the score in that comment.
+
+## The noise
+
+The spread is (maximum - minimum) / median of the instruction counts of the
+same compiler. These are the causes of the spread, and what the command does:
+
+| Cause | Action |
+| ----- | ------ |
+| The threads of the compiler share the work in a different order each time. | The compiler runs with `+RTS -N1`. |
+| A compile uses the dependencies that an earlier compile built. | Each compile starts from the same prepared store. |
+| The first compile on a machine downloads the packages. | A compile that counts runs with `--offline`. |
+| Linux puts a program at different addresses in each run. | Each program runs at fixed addresses. |
+| macOS puts the compiler at different addresses in each compile. | Each compile that counts runs at fixed addresses. |
+| macOS removes the files of a program from its file cache. | The run that does not count goes directly before the run that counts. |
+
+The table gives the spread at `-O1`. The first number is the median of the
+benchmarks, and the second number is the maximum.
+
+| Counts | Machine | Before | After |
+| ------ | ------- | -----: | ----: |
+| Compile | macOS, M4 Pro | 274% / 3,893% | 0.18% / 0.39% |
+| Compile | Linux, i7-8705G | 191% / 3,512% | 0.20% / 1.15% |
+| Run | macOS, M4 Pro | 0.13% / 5.6% | No change |
+| Run | Linux, i7-8705G | 0.0009% / 0.25% | 0.0000% / 0.0001% |
+
+The numbers "before" are from all 17 benchmarks. The compile numbers "after"
+are from 8 benchmarks on macOS and 10 benchmarks on Linux.
+
+The next table gives the change of the score between two builds of the same
+source. Each command did one compile and one run on the M4 Pro.
+
+| Level | All benchmarks | `--quick` |
+| ----- | -------------: | --------: |
+| `-O0` | +0.12% | -0.06% |
+| `-O1` | +0.23%, -0.19% | +0.06%, +0.09% |
+| `-O2` | -0.04% | -0.02% |
+
+The first cause and the second cause also have a cost. Each compile now builds
+all dependencies on one thread. Thus a compile round takes more time than
+before.
+
+Some noise stays:
+
+- The compiler has more than one Haskell thread, also with `-N1`. The order
+  of these threads can move a full collection. The collection then marks more
+  or less data. This usually changes a compile by
+  approximately 0.3%. The largest change that we saw is 1.15%.
+- On macOS, the counts include the kernel. macOS has no counter for user mode
+  only. `aihc-cpp-stackage` and `aihc-parser-stackage` read many files, thus
+  their runs have the largest spread. The score leaves them out on macOS.
+- On macOS, a busy machine has higher counts. At load averages of 60 and 25,
+  the compile counts of one compiler at `-O1` differed by 0.9% to 1.4%.
+
+The 20 ms ticker of the runtime system has an effect on some compiles only.
+Without it, the spread of `pubgrub-solve` decreased from 1.10% to 0.55%, and
+the spread of `sha-digest` did not change. The runtime system has no option
+that stops the ticker. The effect is different under cachegrind, where a
+program is much slower. Refer to [optimization-practices.md](optimization-practices.md).
+
+A stored baseline has the number of the measurement method. After a change of
+the method, the command measures side A again.
 
 ## A correct measurement
 

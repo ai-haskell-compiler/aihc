@@ -174,6 +174,7 @@ ruleHead declaration = go (ruleLhs declaration)
         ExApp function _ -> go function
         ExTyApp function _ -> go function
         ExCast inner _ -> go inner
+        ExPack _ _ inner -> go inner
         _ -> Nothing
 
 -- | The values of the foreign exports of a program. C code calls them, so a

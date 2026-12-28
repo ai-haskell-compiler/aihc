@@ -15,7 +15,7 @@ result of sharing. A cell that can change has only one partner.
 
 namespace Grin
 
-open Aihc.Grin.Syntax
+open Fc Fc.Containers Fc.Aihc.Grin.Syntax
 
 /-! ## Values and cells -/
 
@@ -318,22 +318,6 @@ theorem evalWith_ok (ok : LevelOK L) (h : evalWith P L mode w H = .ok ws H') :
     exact ⟨.trans (.set cell (.inr (by simp))) (callWith_later ok called), result⟩
   · obtain ⟨later, result⟩ := forceWith_ok ok h
     exact ⟨later, .inr result⟩
-
-theorem select_mem (h : select w i alternatives = some (alternative, fields)) : alternative ∈ alternatives := by
-  induction alternatives with
-  | nil => simp [select] at h
-  | cons first rest ih =>
-    simp only [select] at h
-    split at h
-    · cases h; exact .head _
-    · exact .tail _ (ih h)
-
-theorem smaller_rhs {alternatives : List GrinAlt} (member : alternative ∈ alternatives) :
-    sizeOf alternative.grinAltRhs < sizeOf alternatives := by
-  have := List.sizeOf_lt_of_mem member
-  cases alternative
-  simp at this ⊢
-  omega
 
 theorem exec_later (keeps : P.PrimsKeepNodes) (ok : LevelOK L) : ∀ (e : GrinExpr) {ρ H ws H'},
     exec P L ρ e H = .ok ws H' → Heap.Later H H' := by

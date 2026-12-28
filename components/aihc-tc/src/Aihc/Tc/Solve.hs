@@ -24,6 +24,7 @@ module Aihc.Tc.Solve
     floatableWanteds,
     partitionTrappedCts,
     removeImplicationWanteds,
+    reportEqError,
     SolveResult (..),
   )
 where
@@ -38,17 +39,18 @@ import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Canonicalize
 import Aihc.Tc.Solve.Congruence (applyGivenSubst, currentKindContext)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, projectNominalEquality)
-import Aihc.Tc.Solve.Dict (DictResult (..), reduceByInstance, reportUnsolvedDict, rewritePredicateWithRules, solveDict, solveDictWithGivens, splitTypeable)
-import Aihc.Tc.Solve.Equality (EqResult (..), givenRewrites, solveEquality)
-import Aihc.Tc.Solve.Family (familyArgumentMentionsMeta, isTypeFamilyApplication, isTypeFamilyTyCon, reducePredFamilies, reduceTypeFamilies)
+import Aihc.Tc.Solve.Dict (DictResult (..), MatchableGivens (..), reduceByInstance, reportUnsolvedDict, solveDict, solveDictWithGivens, splitTypeable)
+import Aihc.Tc.Solve.Equality (EqResult (..), givenRewrites, solveEquality, solveSimpleEquality)
+import Aihc.Tc.Solve.Family (familyArgumentMentionsMeta, isTypeFamilyApplication, reducePredFamilies, reduceTypeFamilies)
 import Aihc.Tc.Solve.FunDep (dependencyEqualities, improveEntailedEquality, improveFunDeps, improveSuperClassEqualities, superClassEqualities)
 import Aihc.Tc.Solve.InertSet (InertSet (..), addInertDict, addInertEq, emptyInertSet)
 import Aihc.Tc.Solve.Injective (improveInjectivity)
 import Aihc.Tc.Solve.Interact (improveSharedFamilyApplications)
+import Aihc.Tc.Solve.NormalForm (differentConstructors, givenNormalRules, normalForm, rewritePredicateWithRules, unfoldBreakers)
 import Aihc.Tc.Solve.Worklist
-import Aihc.Tc.Types (Pred (..), TcKinds, TcType (..), TyCon, TyVarId, Unique, isUnknownConstraint, samePred, sameTyVar, sameType, tvKind, tvName, typeMentionsMeta)
+import Aihc.Tc.Types (Pred (..), TcKinds, TcType (..), TyVarId, Unique, isUnknownConstraint, samePred, sameTyVar, sameType, tvKind, tvName, typeMentionsMeta)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
-import Control.Monad (filterM, forM_, unless, when)
+import Control.Monad (filterM, forM_, unless, when, (<=<))
 import Data.List (nub, partition)
 import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
@@ -275,19 +277,14 @@ floatableWanteds = floatAll [] []
       trapped <- (any (`isSkolemOf` skolems) (predTyVars predicate) ||) <$> mentionsInnerSkolem predicate
       case predicate of
         _ | not trapped -> pure (Just [ct])
-        ClassPred className arguments | fuel > 0 -> do
+        ClassPred {} | fuel > 0 -> do
           result <- solveDictWithGivens givens ct
           case result of
             DictSolved -> pure (Just [])
             DictStuck _
               | null (predMetaVars predicate) -> pure Nothing
               | otherwise -> do
-                  -- As in GHC, an instance does not reduce a wanted that a
-                  -- given can match later.
-                  enclosing <- mapM zonkPred =<< getGivenPredicates
-                  isFamily <- isTypeFamilyTyCon
-                  let waitsForGiven = or [and (zipWith (couldBecomeEqual isFamily) givenArguments arguments) | ClassPred givenClass givenArguments <- givens <> enclosing, givenClass == className]
-                  reduced <- if waitsForGiven then pure Nothing else reduceByInstance ct
+                  reduced <- reduceByInstance WaitForGivens givens ct
                   case reduced of
                     Nothing -> pure Nothing
                     Just parts -> fmap concat . sequence <$> mapM (partsWithoutSkolem skolems givens (fuel - 1)) parts
@@ -348,34 +345,6 @@ mentionsInnerSkolem predicate = do
 -- the enclosing scope must solve them (see 'mentionsInnerSkolem').
 partitionTrappedCts :: [Ct] -> TcM ([Ct], [Ct])
 partitionTrappedCts = partitionM (mentionsInnerSkolem . ctPred)
-
--- | Whether two types can become equal when their meta variables get
--- types. A type variable is a skolem here, thus it equals only itself. The
--- result is also 'True' for a family application, because it can reduce to
--- each type.
-couldBecomeEqual :: (TyCon -> Bool) -> TcType -> TcType -> Bool
-couldBecomeEqual isFamily = go
-  where
-    go left right
-      | flexible left || flexible right = True
-      | otherwise =
-          case (left, right) of
-            (TcTyVar variable, TcTyVar variable') -> sameTyVar variable variable'
-            (TcTyVar {}, _) -> False
-            (_, TcTyVar {}) -> False
-            (TcTyLit literal, TcTyLit literal') -> literal == literal'
-            (TcTyConApp tyCon _ arguments, TcTyConApp tyCon' _ arguments')
-              | length arguments == length arguments' -> tyCon == tyCon' && and (zipWith go arguments arguments')
-            (TcFunTy argument result, TcFunTy argument' result') -> go argument argument' && go result result'
-            (TcAppTy function argument, TcAppTy function' argument') -> go function function' && go argument argument'
-            (TcFunTy {}, TcTyConApp {}) -> False
-            (TcTyConApp {}, TcFunTy {}) -> False
-            _ -> True
-    flexible ty =
-      case ty of
-        TcMetaTv _ -> True
-        TcTyConApp tyCon _ _ -> isFamily tyCon
-        _ -> False
 
 -- | Remove the wanteds with the given evidence variables from the
 -- implications. An implication with no other wanted is solved.
@@ -669,7 +638,7 @@ wantedRewrites predicate evidence =
               | otherwise -> pure []
             (False, False)
               | Just whole <- proof, projects left right -> do
-                  parts <- projectNominalEquality left right whole
+                  parts <- projectNominalEquality sameType left right whole
                   concat <$> mapM (\(partLeft, partRight, part) -> sidesOf partLeft partRight (Just part)) (fromMaybe [] parts)
               | otherwise -> do
                   children <- decomposeNominalEquality left right
@@ -711,6 +680,12 @@ partitionProgress stuckCts = do
 -- | Process a single constraint from the worklist.
 processConstraint :: Ct -> WorkList -> InertSet -> TcM SolveResult
 processConstraint ct wl inerts = do
+  solved <- solveSimpleEquality ct
+  if solved then solveLoop wl inerts else processGeneral ct wl inerts
+
+-- | Process a constraint that 'solveSimpleEquality' does not solve.
+processGeneral :: Ct -> WorkList -> InertSet -> TcM SolveResult
+processGeneral ct wl inerts = do
   predicate <- zonkPred (ctPred ct) >>= reducePredFamilies
   case predicate of
     -- Keep the parent evidence variable for the complete equality.
@@ -747,15 +722,43 @@ processEq (wl, inerts) ct = do
       -- Cannot solve yet. The loop retries it when the worklist is empty.
       pure (wl, addInertEq stuckCt inerts)
     EqError errCt -> do
-      -- A wanted that left a branch keeps its givens. When one of them
-      -- still waits for a meta variable, the wanted waits too (see
-      -- 'solveWantedWithGivens').
-      givens <- mapM (zonkPred . ctPred) (ctBranchGivens ct)
-      if not (all (null . predMetaVars) givens)
-        then pure (wl, addInertDict ct inerts)
-        else do
+      waiting <- waitingGivens ct
+      if null waiting
+        then do
           _ <- reportEqError errCt
           pure (wl, inerts)
+        else do
+          waitingCt <- keepGivens waiting ct
+          pure (wl, addInertDict waitingCt inerts)
+
+-- | The givens in scope, and the givens that the wanted keeps, that still
+-- have a meta variable.
+--
+-- An equality that fails is an error only when no such given exists. A
+-- solution of the meta variable can change what the given proves. In @f
+-- (Ext (TCons te TNil) _) = again Int where again n = use te n@, the solver
+-- examines the group of @again@ before the type of the first field of
+-- @Ext@ is known. The given @t0 ~ (a1 ': as1)@ then does not yet prove the
+-- wanted @a1 ~ Int@.
+waitingGivens :: Ct -> TcM [Pred]
+waitingGivens ct = do
+  scopeGivens <- getGivenPredicates
+  givens <- mapM zonkPred (map ctPred (ctBranchGivens ct) <> scopeGivens)
+  pure (nub (filter (not . null . predMetaVars) givens))
+
+-- | Add givens to the givens that a wanted keeps. The solver then tries the
+-- wanted again when one of them changes, and a local binding group does not
+-- abstract over the wanted.
+keepGivens :: [Pred] -> Ct -> TcM Ct
+keepGivens predicates ct = do
+  kept <- mapM (zonkPred . ctPred) (ctBranchGivens ct)
+  new <- mapM given (filter (`notElem` kept) predicates)
+  pure ct {ctBranchGivens = ctBranchGivens ct <> new}
+  where
+    given predicate = do
+      evidence <- freshEvVar
+      bindEvidence evidence (EvGiven predicate)
+      pure (mkWantedCt predicate evidence (ctOrigin ct) (ctLoc ct)) {ctFlavor = Given}
 
 -- | Solve an implication constraint.
 --
@@ -803,7 +806,13 @@ solveImplicationHere impl = do
   outerPredicates <- getGivenPredicates
   let rawGivens = implGivens impl
       wanteds = wcSimple (implWanted impl)
-      givenPredicates = outerPredicates <> map ctPred rawGivens
+      branchGivens = map ctPred rawGivens
+      givenPredicates = outerPredicates <> branchGivens
+      -- The enclosing givens are in scope already. A second copy of them
+      -- would look like givens of a local group (see
+      -- 'getInferredGroupGivens').
+      withBranchGivens :: TcM a -> TcM a
+      withBranchGivens = withGivenPredicates branchGivens
   -- Canonicalize the given equalities by structural decomposition.
   givenEqs <- concat <$> mapM canonicalizeGiven rawGivens
   -- Equalities refine the types mentioned by dictionary wanteds, so preserve
@@ -813,7 +822,7 @@ solveImplicationHere impl = do
   -- Improvement computes the kinds of the wanteds. A given of the branch,
   -- such as the @k ~ Type@ of a match on @HRefl@, can be necessary for
   -- these kinds, so the givens must be in scope.
-  entailed <- withGivenPredicates givenPredicates $ do
+  entailed <- withBranchGivens $ do
     improveImplicationWanteds givenPredicates dictionaryWanteds
     (<>) <$> superClassEqualities dictionaryWanteds <*> dependencyEqualities givenPredicates dictionaryWanteds
   deferredEqualities <- solveImplicationEqualities skolems givenPredicates entailed givenEqs equalityWanteds
@@ -824,7 +833,7 @@ solveImplicationHere impl = do
   -- does the dependency @new -> mods@ of the given @AddHeader mods h v old
   -- new@ solve @t0@.
   unless (null equalityWanteds) $
-    withGivenPredicates givenPredicates (improveImplicationWanteds givenPredicates dictionaryWanteds)
+    withBranchGivens (improveImplicationWanteds givenPredicates dictionaryWanteds)
   -- The name of an implicit parameter determines its type, so a solved
   -- implicit parameter wanted can solve a meta variable of a class wanted.
   -- Thus the implicit parameters come first, and the improvement runs
@@ -835,15 +844,15 @@ solveImplicationHere impl = do
   -- @path model -> val@ of the given solve @t0@ in the wanted
   -- @PathFieldAccess components t1 t0@.
   let (implicitWanteds, otherWanteds) = partition isImplicitParameter dictionaryWanteds
-  deferredImplicits <- concat <$> mapM (solveWantedWithGivens skolems givenPredicates givenEqs) implicitWanteds
+  deferredImplicits <- concat <$> mapM (solveWantedWithGivens skolems branchGivens givenEqs) implicitWanteds
   unless (null implicitWanteds) $
-    withGivenPredicates givenPredicates (improveImplicationWanteds givenPredicates otherWanteds)
-  deferredDictionaries <- concat <$> mapM (solveWantedWithGivens skolems givenPredicates givenEqs) otherWanteds
+    withBranchGivens (improveImplicationWanteds givenPredicates otherWanteds)
+  deferredDictionaries <- concat <$> mapM (solveWantedWithGivens skolems branchGivens givenEqs) otherWanteds
   -- An inner implication sees the givens of this implication. An inner
   -- implication that is not solved stays inside this one.
   inner <-
     filter ((/= Solved) . implStatus)
-      <$> mapM (withGivenPredicates givenPredicates . solveImplication) (wcImplications (implWanted impl))
+      <$> mapM (withBranchGivens . solveImplication) (wcImplications (implWanted impl))
   let deferred = deferredEqualities <> deferredImplicits <> deferredDictionaries
   escaped <- escapedSkolems skolems
   forgetSkolemEscapes escaped
@@ -956,79 +965,138 @@ canonicalizeGiven ct = case ctPred ct of
             Nothing -> pure [(t1, t2)]
 
 -- | Attempt to solve a wanted constraint using given equalities.
--- Equality evidence must prove the original endpoints.
+-- Equality evidence must prove the original endpoints. The predicates are the
+-- givens of the implication only, and the enclosing givens are in scope.
 solveWantedWithGivens :: [TyVarId] -> [Pred] -> [(TcType, TcType)] -> Ct -> TcM [Ct]
-solveWantedWithGivens skolems givenPredicates givenEqualities ct = case ctPred ct of
-  EqPred {} -> do
-    result <- withGivenPredicates givenPredicates (solveEquality ct)
-    case result of
-      EqSolved -> pure []
-      EqStuck stuck -> deferOrReport skolems givenPredicates stuck
-      EqError errCt -> do
-        -- A given of the branch can still wait for a meta variable of the
-        -- enclosing scope: a match on @ns@ in @(\ns -> case ns of S s ->
-        -- k s) . unK@ gives @t0 ~ (x1 ': xs1)@, and only the later use
-        -- of @.@ gives @t0@ the value @x ': xs@. The wanted @xs ~ xs1@
-        -- then follows from the given. The wanted leaves the branch with
-        -- its givens, and the enclosing scope solves it again when the
-        -- givens change.
-        givens <- mapM zonkPred givenPredicates
-        if not (all (null . predMetaVars) givens)
-          then pure [ct]
-          else reportEqError errCt
-  ClassPred {} -> do
-    result <- solveDictWithGivens givenPredicates ct
-    case result of
-      DictSolved -> pure []
-      DictStuck stuck -> do
-        -- A Typeable wanted that mentions a skolem of the branch and a
-        -- meta variable of the enclosing scope cannot leave the branch.
-        -- Its parts can: the branch solves the parts of the skolem, and
-        -- the parts of the meta variable wait for the enclosing scope.
-        predicate <- zonkPred (ctPred stuck)
-        let mixed =
-              not (null (predMetaVars predicate))
-                && any (`elem` skolems) (predTyVars predicate)
-        parts <- if mixed then splitTypeable stuck {ctPred = predicate} else pure Nothing
-        case parts of
-          Just wanteds -> concat <$> mapM (solveWantedWithGivens skolems givenPredicates givenEqualities) wanteds
-          Nothing -> deferOrReport skolems givenPredicates stuck
-  QuantifiedPred {} -> do
-    -- The givens stay as the source writes them. The evidence of a given
-    -- names its predicate, and the desugarer binds the dictionary of the
-    -- given by that predicate. With the givens @e ~ F s@ and @forall a. C e
-    -- a@, the evidence must name @forall a. C e a@, not @forall a. C (F s)
-    -- a@. The dictionary solver uses the given equalities and casts the
-    -- evidence.
-    result <- solveDictWithGivens givenPredicates ct
-    case result of
-      DictSolved -> pure []
-      DictStuck stuck -> deferOrReport skolems givenPredicates stuck
-  IrredPred {} -> do
-    -- Keep the original type for the dictionary and its equality proof.
-    result <- solveDictWithGivens givenPredicates ct
-    case result of
-      DictSolved -> pure []
-      DictStuck stuck -> deferOrReport skolems givenPredicates stuck
-  IParamPred name payload -> do
-    kinds <- getKinds
-    payload' <- zonkType payload
-    let rewritten = IParamPred name (applyGivenSubst givenEqualities payload')
-        rewrittenGivens = map (rewritePred kinds givenEqualities) givenPredicates
-    result <- solveDictWithGivens rewrittenGivens (ct {ctPred = rewritten})
-    case result of
-      DictSolved -> pure []
-      DictStuck stuck -> deferOrReport skolems givenPredicates stuck
+solveWantedWithGivens skolems branchGivens givenEqualities ct = do
+  outerGivens <- getGivenPredicates
+  let givenPredicates = outerGivens <> branchGivens
+  case ctPred ct of
+    EqPred {} -> do
+      result <- withGivenPredicates branchGivens (solveEquality ct)
+      case result of
+        EqSolved -> pure []
+        EqStuck stuck -> deferOrReport skolems givenPredicates stuck
+        EqError errCt -> do
+          -- A given of the branch can still wait for a meta variable of the
+          -- enclosing scope. An example is a match on @ns@ in @(\ns -> case
+          -- ns of S s -> k s) . unK@. It gives @t0 ~ (x1 ': xs1)@. Only the
+          -- later use of @.@ gives @t0@ the value @x ': xs@. The wanted @xs ~ xs1@
+          -- then follows from the given. The wanted leaves the branch with
+          -- its givens, and the enclosing scope solves it again when the
+          -- givens change.
+          waiting <- withGivenPredicates branchGivens (waitingGivens ct)
+          if null waiting
+            then withGivenPredicates branchGivens (reportEqError errCt)
+            else pure [ct]
+    ClassPred {} -> do
+      result <- solveDictWithGivens branchGivens ct
+      case result of
+        DictSolved -> pure []
+        DictStuck stuck -> do
+          -- A Typeable wanted that mentions a skolem of the branch and a
+          -- meta variable of the enclosing scope cannot leave the branch.
+          -- Its parts can: the branch solves the parts of the skolem, and
+          -- the parts of the meta variable wait for the enclosing scope.
+          predicate <- zonkPred (ctPred stuck)
+          let mixed =
+                not (null (predMetaVars predicate))
+                  && any (`elem` skolems) (predTyVars predicate)
+          parts <- if mixed then splitTypeable stuck {ctPred = predicate} else pure Nothing
+          case parts of
+            Just wanteds -> concat <$> mapM (solveWantedWithGivens skolems branchGivens givenEqualities) wanteds
+            Nothing -> deferOrReport skolems givenPredicates stuck
+    QuantifiedPred {} -> do
+      -- The givens stay as the source writes them. The evidence of a given
+      -- names its predicate, and the desugarer binds the dictionary of the
+      -- given by that predicate. With the givens @e ~ F s@ and @forall a. C e
+      -- a@, the evidence must name @forall a. C e a@, not @forall a. C (F s)
+      -- a@. The dictionary solver uses the given equalities and casts the
+      -- evidence.
+      result <- solveDictWithGivens branchGivens ct
+      case result of
+        DictSolved -> pure []
+        DictStuck stuck -> deferOrReport skolems givenPredicates stuck
+    IrredPred {} -> do
+      -- Keep the original type for the dictionary and its equality proof.
+      result <- solveDictWithGivens branchGivens ct
+      case result of
+        DictSolved -> pure []
+        DictStuck stuck -> deferOrReport skolems givenPredicates stuck
+    IParamPred name payload -> do
+      kinds <- getKinds
+      payload' <- zonkType payload
+      let rewritten = IParamPred name (applyGivenSubst givenEqualities payload')
+          rewrittenGivens = map (rewritePred kinds givenEqualities) branchGivens
+      result <- solveDictWithGivens rewrittenGivens (ct {ctPred = rewritten})
+      case result of
+        DictSolved -> pure []
+        DictStuck stuck -> deferOrReport skolems givenPredicates stuck
 
 -- | Report an equality wanted that does not hold.
 reportEqError :: Ct -> TcM [Ct]
-reportEqError errCt = do
+reportEqError wholeCt = do
+  errCt <- failingPart wholeCt
   case ctPred errCt of
     EqPred et1 et2 ->
       emitError (ctLoc errCt) . UnificationError et1 et2 (ctOrigin errCt) =<< zonkCtEqProvenance errCt
     p ->
       emitError (ctLoc errCt) (UnsolvedWanted p (ctOrigin errCt))
   pure []
+
+-- | The innermost part of a false equality that does not hold.
+--
+-- An equality that fails after a rewrite with the givens stays whole,
+-- because its evidence must prove the original types. The error names only
+-- the part that fails. With the given @t ~ (a ': as)@, the wanted @(Term a,
+-- Char) ~ (Term Int, Bool)@ gives the part @Char ~ Bool@ when the givens
+-- prove @a ~ Int@. If each part has a solution, the result is the whole
+-- equality. The state goes back after the search, so the search solves
+-- nothing.
+--
+-- If the givens change this part to two types with different constructors,
+-- the error names these types. With the given @a ~ Bool@, the part @a ~
+-- Int@ gives @Bool ~ Int@.
+failingPart :: Ct -> TcM Ct
+failingPart wholeCt = do
+  before <- saveTcSnapshot
+  part <- search wholeCt
+  constructors <- traverse search =<< rewrittenPart part
+  restoreTcSnapshot before
+  pure (fromMaybe part (constructors >>= clash))
+  where
+    search ct = case ctPred ct of
+      EqPred rawLeft rawRight -> do
+        left <- zonkType rawLeft >>= reduceTypeFamilies
+        right <- zonkType rawRight >>= reduceTypeFamilies
+        children <- decomposeNominalEquality left right
+        firstFailing ct (fromMaybe [] children)
+      _ -> pure ct
+    firstFailing ct [] = pure ct
+    firstFailing ct ((left, right) : rest) = do
+      evidence <- freshEvVar
+      let part = ct {ctPred = EqPred left right, ctEvVar = evidence}
+      result <- solveEquality part
+      case result of
+        EqError _ -> search part
+        _ -> firstFailing ct rest
+    clash ct = case ctPred ct of
+      EqPred left right | differentConstructors left right -> Just ct
+      _ -> Nothing
+    rewrittenPart ct = case ctPred ct of
+      EqPred left right -> do
+        kept <- mapM (zonkPred . ctPred) (ctBranchGivens ct)
+        givens <- (<> kept) <$> getGivenPredicates
+        rules <- givenNormalRules =<< mapM zonkPred givens
+        context <- currentKindContext
+        let normal equalities = fmap (fmap fst) . normalForm context equalities <=< unfoldBreakers equalities <=< zonkType
+        case rules of
+          Nothing -> pure Nothing
+          Just equalities -> do
+            left' <- normal equalities left
+            right' <- normal equalities right
+            pure ((\newLeft newRight -> ct {ctPred = EqPred newLeft newRight}) <$> left' <*> right')
+      _ -> pure Nothing
 
 -- | A stuck dictionary wanted that mentions no skolem of the implication
 -- can still be solved by the enclosing scope when it or one of its givens

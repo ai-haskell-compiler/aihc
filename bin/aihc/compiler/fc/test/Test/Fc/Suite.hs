@@ -238,6 +238,9 @@ failClass name
   | "tycon-co-arity" `isInfixOf` name = Just isLintFailure
   | "representation-polymorphic-binder" `isInfixOf` name = Just isRepresentationPolymorphicBinder
   | "unevaluated-strict-field" `isInfixOf` name = Just isUnevaluatedStrictField
+  | "exists-pack-payload" `isInfixOf` name = Just isTypeMismatch
+  | "exists-unpack-escape" `isInfixOf` name = Just isLintFailure
+  | "exists-unpack-unlifted" `isInfixOf` name = Just isLintFailure
   | otherwise = Nothing
 
 isUnevaluatedStrictField :: LintError -> Bool

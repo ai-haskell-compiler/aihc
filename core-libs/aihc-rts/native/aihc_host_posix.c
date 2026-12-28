@@ -571,6 +571,153 @@ uint64_t aihc_host_resident_bytes(void) { return 0; }
 uint64_t aihc_host_resident_max_bytes(void) { return 0; }
 #endif
 
+#if defined(__linux__)
+/* Read the start of a file into the buffer as a string. The result is the
+   number of bytes, or zero when the file cannot be read. The collector
+   calls this, thus it uses no stream and allocates nothing. */
+static size_t aihc_host_read_text(const char *path, char *buffer,
+                                  size_t capacity) {
+  int descriptor;
+  do {
+    descriptor = open(path, O_RDONLY | O_CLOEXEC);
+  } while (descriptor == -1 && errno == EINTR);
+  if (descriptor == -1) {
+    return 0;
+  }
+  size_t length = 0;
+  while (length + 1 < capacity) {
+    ssize_t count = read(descriptor, buffer + length, capacity - 1 - length);
+    if (count == -1 && errno == EINTR) {
+      continue;
+    }
+    if (count <= 0) {
+      break;
+    }
+    length += (size_t)count;
+  }
+  (void)close(descriptor);
+  buffer[length] = 0;
+  return length;
+}
+
+/* /proc/self/statm gives the pages of the program, the resident pages, and
+   the resident pages of files and shared memory. The kernel can drop the
+   pages of a file, thus they are not a part of the private bytes. */
+uint64_t aihc_host_private_bytes(void) {
+  char text[128];
+  if (aihc_host_read_text("/proc/self/statm", text, sizeof(text)) == 0) {
+    return 0;
+  }
+  char *cursor = text;
+  unsigned long long fields[3] = {0, 0, 0};
+  for (int index = 0; index < 3; ++index) {
+    char *end = cursor;
+    fields[index] = strtoull(cursor, &end, 10);
+    if (end == cursor) {
+      return 0;
+    }
+    cursor = end;
+  }
+  long page = sysconf(_SC_PAGESIZE);
+  if (page <= 0 || fields[1] < fields[2]) {
+    return 0;
+  }
+  return (uint64_t)(fields[1] - fields[2]) * (uint64_t)page;
+}
+
+/* The limit that one control group file gives, or zero for no limit. The
+   file has one decimal number, or the word max. Version 1 gives a number
+   near the largest signed value for no limit. */
+static uint64_t aihc_host_group_limit(const char *path) {
+  char text[64];
+  if (aihc_host_read_text(path, text, sizeof(text)) == 0) {
+    return 0;
+  }
+  char *end = text;
+  unsigned long long limit = strtoull(text, &end, 10);
+  if (end == text || limit >= (UINT64_C(1) << 60)) {
+    return 0;
+  }
+  return (uint64_t)limit;
+}
+
+/* The least limit of a control group and of the groups above it. The
+   path is the mount of the memory controller, then the group of the
+   process, then the name of the limit file. */
+static uint64_t aihc_host_group_tree_limit(const char *mount, char *group,
+                                           const char *file) {
+  uint64_t least = 0;
+  for (;;) {
+    char path[1024];
+    int length = snprintf(path, sizeof(path), "%s%s/%s", mount, group, file);
+    if (length > 0 && (size_t)length < sizeof(path)) {
+      uint64_t limit = aihc_host_group_limit(path);
+      if (limit != 0 && (least == 0 || limit < least)) {
+        least = limit;
+      }
+    }
+    char *slash = strrchr(group, '/');
+    if (slash == NULL) {
+      return least;
+    }
+    *slash = 0;
+  }
+}
+
+/* The memory limit of the control group of the process. Each line of
+   /proc/self/cgroup is "id:controllers:group". Version 2 has one line with
+   no controllers. Version 1 has one line whose controllers include
+   memory. */
+uint64_t aihc_host_memory_limit_bytes(void) {
+  char text[4096];
+  if (aihc_host_read_text("/proc/self/cgroup", text, sizeof(text)) == 0) {
+    return 0;
+  }
+  uint64_t least = 0;
+  char *line = text;
+  while (line != NULL && *line != 0) {
+    char *next = strchr(line, '\n');
+    if (next != NULL) {
+      *next = 0;
+      ++next;
+    }
+    char *controllers = strchr(line, ':');
+    char *group = controllers == NULL ? NULL : strchr(controllers + 1, ':');
+    if (group != NULL) {
+      *group = 0;
+      ++group;
+      ++controllers;
+      uint64_t limit = 0;
+      if (*controllers == 0) {
+        limit =
+            aihc_host_group_tree_limit("/sys/fs/cgroup", group, "memory.max");
+      } else {
+        /* The controllers are a list with commas. */
+        for (char *name = controllers; name != NULL;) {
+          char *comma = strchr(name, ',');
+          size_t size = comma == NULL ? strlen(name) : (size_t)(comma - name);
+          if (size == 6 && memcmp(name, "memory", 6) == 0) {
+            limit = aihc_host_group_tree_limit("/sys/fs/cgroup/memory", group,
+                                               "memory.limit_in_bytes");
+          }
+          name = comma == NULL ? NULL : comma + 1;
+        }
+      }
+      if (limit != 0 && (least == 0 || limit < least)) {
+        least = limit;
+      }
+    }
+    line = next;
+  }
+  return least;
+}
+#else
+/* The other hosts give no private bytes apart from the resident bytes, and
+   no memory limit of the process. */
+uint64_t aihc_host_private_bytes(void) { return aihc_host_resident_bytes(); }
+uint64_t aihc_host_memory_limit_bytes(void) { return 0; }
+#endif
+
 uint64_t aihc_host_monotonic_ns(void) {
   struct timespec now;
   if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {

@@ -1,5 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RankNTypes #-}
+{-# LANGUAGE UnboxedTuples #-}
 
 -- | The type checker monad and state.
 module Aihc.Tc.Monad
@@ -51,6 +52,9 @@ module Aihc.Tc.Monad
     isOuterMeta,
     isUntouchableMeta,
     isOutsideSkolemScope,
+    cycleBreaker,
+    getCycleBreakers,
+    withCycleBreakers,
     readSkolemLevel,
     inImplication,
     withGivenEqualityScope,
@@ -176,8 +180,11 @@ module Aihc.Tc.Monad
     setRecursiveGroup,
     addRecursiveGroupBinding,
     lookupGivenReductions,
+    lookupSearchRules,
+    recordSearchRules,
     GivenClosure (..),
     lookupGivenClosure,
+    lookupGivenNormalRules,
     lookupHeadReduction,
     recordHeadReduction,
     withExactFamilyKinds,
@@ -195,6 +202,7 @@ module Aihc.Tc.Monad
     recordKindArgumentsRecord,
     recordGivenReductions,
     recordGivenClosure,
+    recordGivenNormalRules,
     recordSolvedDict,
     isFailedDict,
     isFailedGivenProof,
@@ -227,6 +235,10 @@ module Aihc.Tc.Monad
     withTyVarTypes,
     getTyVarTypes,
     withGivenPredicates,
+    withInferredGroup,
+    getInferredGroupGivens,
+    recordMatchSkolems,
+    isMatchSkolem,
     getGivenPredicates,
     enterClosedScope,
     withClosedScopeGivens,
@@ -293,32 +305,35 @@ import Aihc.Resolve (ModuleSource, PackageId (..), ResolutionNamespace (..), Res
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
 import Aihc.Tc.Constraint (Ct, TcLevel (..))
 import Aihc.Tc.Deriving.References (DerivingReferences)
-import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RequiredTypeArgument, RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvLocal, instanceEnvMember, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
+import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvLocal, instanceEnvMember, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
 import Aihc.Tc.Evidence
-import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvRequiredTypeArguments, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
+import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
 import Aihc.Tc.Solve.ProofGraph (Components, ProofGraph)
 import Aihc.Tc.Syntax (Name (..), SourceSpan, TupleFlavor (..), UnqualifiedName (..), binderResolved, nameText, resolvedNameOrigin, termResolved, typeResolved, unqualifiedNameText)
 import Aihc.Tc.TypeScheme (equivalentTypeSchemes)
 import Aihc.Tc.Types
 import Aihc.Tc.Wiring (BuiltinDataCon, TcWiring (..), builtinDataCon, mkTcKinds, tupleDataCon, tupleTyCon)
 import Control.Applicative ((<|>))
+import Control.Exception (Exception, evaluate, throw, try)
 import Control.Monad (foldM, forM_, unless, when)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.List (find)
+import Data.List qualified as List
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
+import System.IO.Unsafe (unsafeDupablePerformIO)
 
 -- | The type checker monad.
 --
@@ -326,39 +341,34 @@ import Data.Text qualified as T
 -- state (fresh name supply, meta-variable solutions, evidence bindings,
 -- diagnostics) from step to step. It is one function and not a stack of
 -- monad transformers, because each bind of the checker goes through it.
--- Each step completes its state before the next step. A result stays lazy.
-newtype TcM a = TcM {unTcM :: TcEnv -> TcState -> TcResult a}
-
--- | The result of a step: a fatal abort, or a value and the next state.
-data TcResult a
-  = TcAborted !TcAbort
-  | TcDone a !TcState
+-- Each step completes its state before the next step. The value of a step
+-- can be a thunk, and the state cannot.
+--
+-- The unboxed tuple keeps the result and the state of a step off the heap.
+-- An abort is an exception, so that a step does not test the result of the
+-- step before it. See 'abortTc' and 'runTcM'.
+newtype TcM a = TcM {unTcM :: TcEnv -> TcState -> (# a, TcState #)}
 
 instance Functor TcM where
   fmap f (TcM run) = TcM $ \env state ->
     case run env state of
-      TcDone value state' -> TcDone (f value) state'
-      TcAborted abort -> TcAborted abort
+      (# value, state' #) -> let !result = f value in (# result, state' #)
 
 instance Applicative TcM where
-  pure value = TcM $ \_ state -> TcDone value state
+  pure value = TcM $ \_ state -> (# value, state #)
   TcM runFunction <*> TcM runArgument = TcM $ \env state ->
     case runFunction env state of
-      TcDone f state' ->
+      (# f, state' #) ->
         case runArgument env state' of
-          TcDone value state'' -> TcDone (f value) state''
-          TcAborted abort -> TcAborted abort
-      TcAborted abort -> TcAborted abort
+          (# value, state'' #) -> let !result = f value in (# result, state'' #)
   TcM first *> TcM second = TcM $ \env state ->
     case first env state of
-      TcDone _ state' -> second env state'
-      TcAborted abort -> TcAborted abort
+      (# _, state' #) -> second env state'
 
 instance Monad TcM where
   TcM run >>= next = TcM $ \env state ->
     case run env state of
-      TcDone value state' -> unTcM (next value) env state'
-      TcAborted abort -> TcAborted abort
+      (# value, state' #) -> unTcM (next value) env state'
   (>>) = (*>)
 
 -- | One part of the local environment. The part is evaluated now. A lazy
@@ -366,7 +376,7 @@ instance Monad TcM where
 -- environment.
 asks :: (TcEnv -> a) -> TcM a
 asks select = TcM $ \env state -> case select env of
-  !part -> TcDone part state
+  !part -> (# part, state #)
 
 -- | Run an action with a changed local environment.
 local :: (TcEnv -> TcEnv) -> TcM a -> TcM a
@@ -374,20 +384,21 @@ local change (TcM run) = TcM $ \env state -> run (change env) state
 
 -- | The current state.
 getTcState :: TcM TcState
-getTcState = TcM $ \_ state -> TcDone state state
+getTcState = TcM $ \_ state -> (# state, state #)
 
 -- | One part of the current state.
 getsTcState :: (TcState -> a) -> TcM a
 getsTcState select = TcM $ \_ state -> case select state of
-  !part -> TcDone part state
+  !part -> (# part, state #)
 
 -- | Replace the current state.
 putTcState :: TcState -> TcM ()
-putTcState state = TcM $ \_ _ -> TcDone () state
+putTcState !state = TcM $ \_ _ -> (# (), state #)
 
 -- | Change the current state.
 modifyTcState :: (TcState -> TcState) -> TcM ()
-modifyTcState change = TcM $ \_ state -> TcDone () (change state)
+modifyTcState change = TcM $ \_ state -> case change state of
+  !changed -> (# (), changed #)
 
 -- | One part of the tables of the state.
 getsTables :: (TcTables -> a) -> TcM a
@@ -411,12 +422,18 @@ modifyDeclarations change = modifyTcState (\state -> state {tcsDeclarations = ch
 data TcAbort = TcAbort String [TcDiagnostic]
   deriving (Show)
 
+instance Exception TcAbort
+
 -- | Run the type checker computation.
+--
+-- The function catches the abort of 'abortTc'. The state of the result is
+-- complete, thus no step runs after the function. Only the same arguments
+-- give the abort, and the function changes nothing outside.
 runTcM :: TcEnv -> TcState -> TcM a -> Either TcAbort (a, TcState)
 runTcM env st m =
-  case unTcM m env st of
-    TcDone value st' -> Right (value, st')
-    TcAborted abort -> Left abort
+  unsafeDupablePerformIO . try . evaluate $
+    case unTcM m env st of
+      (# value, st' #) -> (value, st')
 
 -- | A run of an action from one saved state. The result is 'Nothing' when
 -- the action stops. The changes that the action makes to the state are lost.
@@ -425,10 +442,13 @@ newtype Snapshot = Snapshot (forall a. TcM a -> Maybe a)
 -- | Save the state for lookups from pure code.
 takeSnapshot :: TcM Snapshot
 takeSnapshot =
-  TcM $ \env state -> TcDone (Snapshot (either (const Nothing) (Just . fst) . runTcM env state)) state
+  TcM $ \env state -> (# Snapshot (either (const Nothing) (Just . fst) . runTcM env state), state #)
 
 abortTc :: String -> TcM a
-abortTc msg = TcM $ \_ state -> TcAborted (TcAbort msg (reverse (tcsDiagnostics (tcsDeclarations state))))
+abortTc msg = TcM $ \_ state ->
+  -- The tuple has a state that is evaluated, so the exception occurs now.
+  case throw (TcAbort msg (reverse (tcsDiagnostics (tcsDeclarations state)))) of
+    !never -> (# error msg, never #)
 
 tcAbortMessage :: TcAbort -> String
 tcAbortMessage (TcAbort msg _) = msg
@@ -501,6 +521,10 @@ data TcEnv = TcEnv
     -- with an explicit @forall@, an instance head, or a class head binds
     -- them over the bodies it covers.
     tcEnvGivenPredicates :: ![Pred],
+    -- | The number of the given predicates that enclose the innermost
+    -- local group whose type the checker infers. They are the last ones of
+    -- 'tcEnvGivenPredicates'. See 'withInferredGroup'.
+    tcEnvInferredGroupGivens :: !(Maybe Int),
     -- | Whether the solver solves a copy of a wanted only to find the
     -- types that it gives to fresh meta variables. Such a trial does not
     -- start another trial.
@@ -807,6 +831,7 @@ emptyTcEnv config =
       tcEnvPolyKindOrigins = [],
       tcEnvComponentTyCons = Set.empty,
       tcEnvGivenPredicates = [],
+      tcEnvInferredGroupGivens = Nothing,
       tcEnvTrialSolve = False,
       tcEnvRecursiveDictionaries = [],
       tcEnvScopedTyVars = Map.empty,
@@ -837,6 +862,12 @@ data TcState = TcState
     -- | The level of each skolem that a scope below the top level made.
     -- A skolem with no recorded level has level 0. See 'skolemEscapes'.
     tcsSkolemLevels :: !(IntMap Int),
+    -- | The skolems of 'recordMatchSkolems'.
+    tcsMatchSkolems :: !IntSet,
+    -- | The cycle breakers of the current solve, each with the type family
+    -- application that it stands for. The newest is first. See
+    -- 'cycleBreaker'.
+    tcsCycleBreakers :: ![(Unique, TcType)],
     -- | For each skolem, the meta-variables of a lower level whose solution
     -- mentioned it when it was written. Such a skolem can escape its scope.
     -- See 'skolemEscapes'.
@@ -892,6 +923,13 @@ data TcTables = TcTables
     -- value is a 'GivenClosure'. No key has meta variables. See
     -- 'lookupGivenClosure'.
     tcsGivenClosures :: !(Map [(TcType, TcType, Coercion)] GivenClosure),
+    -- | The normal form rules of the given equalities, by the equalities.
+    -- See 'lookupGivenNormalRules'.
+    tcsGivenNormalRules :: !(Map [(TcType, TcType, Coercion)] (Maybe [(TcType, TcType, Coercion)])),
+    -- | For the two sides of each rewrite rule, whether the search of the
+    -- congruence solver uses the rule. No key has meta variables. See
+    -- 'lookupSearchRules'.
+    tcsSearchRules :: !(Map (Exact [TcType]) [Bool]),
     -- | The results of family reduction at the head of a type, for the
     -- types of the current declaration. No key or value has meta
     -- variables. The key compares the kind arguments, because a stuck
@@ -950,9 +988,6 @@ data TcDeclarations = TcDeclarations
     -- Global keys store the package, module, and identifier selected by
     -- @aihc-resolve@.
     tcsGlobalTerms :: !(Map Entity TcBinder),
-    -- | The required type arguments of the functions of the module group.
-    -- See 'RequiredTypeArgument'.
-    tcsRequiredTypeArguments :: !(Map Entity [RequiredTypeArgument]),
     -- | Global type constructors accumulated by top-level declarations.
     tcsGlobalTyCons :: !(Map GlobalName TyConInfo),
     -- | The imported type constructors that the module group replaced in
@@ -1060,6 +1095,8 @@ initTcState =
       tcsLowestSolvedMeta = maxBound,
       tcsMetaLevels = IntMap.empty,
       tcsSkolemLevels = IntMap.empty,
+      tcsMatchSkolems = IntSet.empty,
+      tcsCycleBreakers = [],
       tcsEscapedSkolems = IntMap.empty,
       tcsTrackedKindMetas = IntSet.empty,
       tcsMetaKinds = IntMap.empty,
@@ -1074,6 +1111,8 @@ initTcState =
             tcsRecursiveGroup = Nothing,
             tcsGivenReductions = MonoidMap.empty,
             tcsGivenClosures = Map.empty,
+            tcsGivenNormalRules = Map.empty,
+            tcsSearchRules = Map.empty,
             tcsHeadReductions = Map.empty,
             tcsExactFamilyKinds = False,
             tcsFamilyKindRewrites = Map.empty,
@@ -1091,7 +1130,6 @@ initTcState =
           { tcsDiagnostics = [],
             tcsFacts = emptyFactEnv,
             tcsGlobalTerms = Map.empty,
-            tcsRequiredTypeArguments = Map.empty,
             tcsGlobalTyCons = Map.empty,
             tcsReplacedImports = Set.empty,
             tcsBootInstances = [],
@@ -1120,7 +1158,8 @@ initTcState =
 freshUnique :: TcM Unique
 freshUnique = TcM $ \_ state ->
   let !next = tcsNextUnique state
-   in TcDone (Unique next) state {tcsNextUnique = next + 1}
+      !changed = state {tcsNextUnique = next + 1}
+   in (# Unique next, changed #)
 
 -- | Allocate a fresh meta (unification) type variable.
 freshMetaTv :: TcM TcType
@@ -1132,14 +1171,14 @@ freshMetaTv = do
   TcM $ \_ state ->
     let !kindKey = tcsNextUnique state
         !key = kindKey + 1
-     in TcDone
-          (TcMetaTv (Unique key))
+        !changed =
           state
             { tcsNextUnique = key + 1,
               tcsMetaKinds = IntMap.insert key (TcMetaTv (Unique kindKey)) (IntMap.insert kindKey (typeKind kinds) (tcsMetaKinds state)),
               tcsTrackedKindMetas = IntSet.insert kindKey (tcsTrackedKindMetas state),
               tcsMetaLevels = IntMap.insert key level (IntMap.insert kindKey level (tcsMetaLevels state))
             }
+     in (# TcMetaTv (Unique key), changed #)
 
 freshMetaTvOfKind :: TcType -> TcM TcType
 freshMetaTvOfKind kind = do
@@ -1149,13 +1188,13 @@ freshMetaTvOfKind kind = do
   TcLevel level <- getTcLevel
   TcM $ \_ state ->
     let !key = tcsNextUnique state
-     in TcDone
-          (TcMetaTv (Unique key))
+        !changed =
           state
             { tcsNextUnique = key + 1,
               tcsMetaKinds = IntMap.insert key kind (tcsMetaKinds state),
               tcsMetaLevels = IntMap.insert key level (tcsMetaLevels state)
             }
+     in (# TcMetaTv (Unique key), changed #)
 
 -- | Allocate a fresh skolem (rigid) type variable.
 freshSkolemTv :: Text -> TcM TyVarId
@@ -1365,7 +1404,7 @@ reductionOverflowed predicate = getsTables ((predicate `elem`) . tcsReductionOve
 -- dictionaries, the given reductions, the failed given proofs, and the
 -- given rewrites of an earlier declaration.
 resetFunDepFuel :: TcM ()
-resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsInjectivityOrigins = IntMap.empty, tcsInjectivityUses = IntMap.empty, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsGivenEqualities = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
+resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsInjectivityOrigins = IntMap.empty, tcsInjectivityUses = IntMap.empty, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsGivenNormalRules = Map.empty, tcsSearchRules = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsGivenEqualities = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
 
 -- | The family reductions of subterms that the congruence solver found
 -- before with the same given equalities. The solver proves many wanteds
@@ -1537,6 +1576,32 @@ lookupGivenClosure equalities = getsTables (Map.lookup equalities . tcsGivenClos
 recordGivenClosure :: [(TcType, TcType, Coercion)] -> GivenClosure -> TcM ()
 recordGivenClosure equalities closure =
   modifyTables (\s -> s {tcsGivenClosures = Map.insert equalities closure (tcsGivenClosures s)})
+
+-- | The rules that rewrite a type to its normal form for the given
+-- equalities. The outer 'Nothing' is for equalities that the solver did not
+-- see before in the current declaration. The inner 'Nothing' is for
+-- equalities without such rules. Each class wanted needs the rules.
+lookupGivenNormalRules :: [(TcType, TcType, Coercion)] -> TcM (Maybe (Maybe [(TcType, TcType, Coercion)]))
+lookupGivenNormalRules equalities = getsTables (Map.lookup equalities . tcsGivenNormalRules)
+
+-- | Record the rules for 'lookupGivenNormalRules'.
+recordGivenNormalRules :: [(TcType, TcType, Coercion)] -> Maybe [(TcType, TcType, Coercion)] -> TcM ()
+recordGivenNormalRules equalities rules =
+  modifyTables (\s -> s {tcsGivenNormalRules = Map.insert equalities rules (tcsGivenNormalRules s)})
+
+-- | For each rewrite rule of a list, whether the search for family
+-- reductions uses the rule. The key has the two sides of each rule. The
+-- selection rewrites and reduces the right side of each rule with all the
+-- other rules. It depends only on the rules, and the solver proves many
+-- wanteds with one set of rules. In @generic-data-surgery@, the selection
+-- made the check of one function take 40 seconds.
+lookupSearchRules :: [TcType] -> TcM (Maybe [Bool])
+lookupSearchRules sides = getsTables (Map.lookup (Exact sides) . tcsSearchRules)
+
+-- | Record a selection for 'lookupSearchRules'.
+recordSearchRules :: [TcType] -> [Bool] -> TcM ()
+recordSearchRules sides selected =
+  modifyTables (\s -> s {tcsSearchRules = Map.insert (Exact sides) selected (tcsSearchRules s)})
 
 -- | Record the family reductions of subterms for 'lookupGivenReductions'.
 recordGivenReductions :: [(TcType, TcType, Coercion)] -> Map TcType [(TcType, TcType, Coercion)] -> TcM ()
@@ -1743,9 +1808,10 @@ forgetSkolemEscapes variables =
 -- enclosing scope must fix it.
 isUntouchableMeta :: Unique -> TcM Bool
 isUntouchableMeta unique = do
+  breaker <- isJust . lookup unique <$> getCycleBreakers
   noUntouchables <- asks tcEnvNoUntouchables
-  if noUntouchables
-    then pure False
+  if breaker || noUntouchables
+    then pure breaker
     else (<) <$> readMetaTvLevel unique <*> asks tcEnvGivenEqLevel
 
 -- | Whether a scope between the meta variable and the current scope binds
@@ -1759,11 +1825,64 @@ isOutsideSkolemScope unique = do
     then pure False
     else getsTcState (any (\skolemLevel -> skolemLevel > level && skolemLevel <= current) . tcsSkolemLevels)
 
+-- | The cycle breaker for a type family application of a given equality.
+--
+-- The given @F a ~ [G (F a)]@ rewrites @F a@ to a type that contains it. As
+-- in GHC, a fresh opaque variable @c@ stands for @G (F a)@ in the result, so
+-- that the rewrite ends. Here @c@ is a meta variable that no unification can
+-- solve. An instance head that needs the form of @c@ so does not match,
+-- but it could match later, so no other instance is selected. The same
+-- application gives the same variable for the full solve.
+cycleBreaker :: TcType -> TcM TcType -> TcM TcType
+cycleBreaker application kind = do
+  known <- List.find (sameType application . snd) <$> getCycleBreakers
+  case known of
+    Just (unique, _) -> pure (TcMetaTv unique)
+    Nothing -> do
+      variable <- freshMetaTvOfKind =<< kind
+      case variable of
+        TcMetaTv unique -> modifyTcState $ \state -> state {tcsCycleBreakers = (unique, application) : tcsCycleBreakers state}
+        _ -> pure ()
+      pure variable
+
+getCycleBreakers :: TcM [(Unique, TcType)]
+getCycleBreakers = getsTcState tcsCycleBreakers
+
+-- | Run one solve. At its end, each cycle breaker gets the application that
+-- it stands for as its solution, so no type or evidence keeps a breaker. A
+-- solve inside another one leaves this to the outer solve.
+withCycleBreakers :: TcM a -> TcM a
+withCycleBreakers action = do
+  outer <- getCycleBreakers
+  result <- action
+  breakers <- getCycleBreakers
+  when (null outer && not (null breakers)) $ do
+    modifyTcState $ \state -> state {tcsCycleBreakers = []}
+    -- The rules can contain the breakers.
+    modifyTables $ \tables -> tables {tcsGivenNormalRules = Map.empty}
+    mapM_ (uncurry writeMetaTv) (reverse breakers)
+  pure result
+
 -- | The level of a skolem. A skolem with no recorded level has level 0.
 readSkolemLevel :: TyVarId -> TcM Int
 readSkolemLevel variable =
   let Unique key = tvUnique variable
    in getsTcState (IntMap.findWithDefault 0 key . tcsSkolemLevels)
+
+-- | Record the variables of an instance head, or the existential variables
+-- of a constructor pattern. As in GHC, no wanted waits for the type of such
+-- a variable. With the instances @O t@ (overlappable) and @O Char@, the
+-- wanted @O a@ takes the first one if @a@ is such a variable. If @a@ is a
+-- variable of a signature, the wanted waits for a given such as @a ~ Char@.
+recordMatchSkolems :: [TyVarId] -> TcM ()
+recordMatchSkolems variables =
+  unless (null variables) $
+    modifyTcState $ \state ->
+      state {tcsMatchSkolems = foldr (\variable -> let Unique key = tvUnique variable in IntSet.insert key) (tcsMatchSkolems state) variables}
+
+-- | Whether 'recordMatchSkolems' recorded the variable.
+isMatchSkolem :: Unique -> TcM Bool
+isMatchSkolem (Unique key) = getsTcState (IntSet.member key . tcsMatchSkolems)
 
 -- | Make each meta variable touchable, for the equality defaulting at the
 -- top level (see 'Aihc.Tc.Solve.solveWithImpls').
@@ -2280,11 +2399,27 @@ recordPatSynHeads = getsDeclarations $ \state ->
    in Map.elems (Map.union (tcsDeclaredRecordPatSyns state) imported)
 
 -- | The required type arguments of a function that the module group
--- declares or imports.
-lookupRequiredTypeArguments :: Entity -> TcM [RequiredTypeArgument]
-lookupRequiredTypeArguments key =
-  getsDeclarations $ \state ->
-    fromMaybe [] (Map.lookup key (tcsRequiredTypeArguments state) <|> factEnvRequiredTypeArguments key (tcsFacts state))
+-- declares or imports. The scheme of the function gives them. See
+-- 'schemeRequiredTypeArguments'.
+lookupRequiredTypeArguments :: Entity -> TcM [(Int, Int)]
+lookupRequiredTypeArguments key = do
+  binder <- lookupTermKey key
+  pure $
+    case binder of
+      Just (TcIdBinder scheme _) -> schemeRequiredTypeArguments scheme
+      -- A variable with a type of higher rank, as the @f@ of @\\f -> f t x@
+      -- with @f :: forall a -> a -> a@. Its type keeps its written form,
+      -- thus only the binders at the front take arguments here.
+      Just (TcMonoIdBinder ty) -> frontRequired 0 0 ty
+      _ -> []
+  where
+    frontRequired :: Int -> Int -> TcType -> [(Int, Int)]
+    frontRequired slot index ty =
+      case ty of
+        TcForAllTy binder body
+          | tvVisible binder -> (slot, index) : frontRequired (slot + 1) (index + 1) body
+          | otherwise -> frontRequired slot (index + 1) body
+        _ -> []
 
 lookupPatSyn :: Entity -> TcM (Maybe PatSynInfo)
 lookupPatSyn key =
@@ -2681,6 +2816,27 @@ withImpliedScopedTyVars scoped =
 -- | Extend evidence scope for nested declarations.
 withGivenPredicates :: [Pred] -> TcM a -> TcM a
 withGivenPredicates predicates = local (\env -> env {tcEnvGivenPredicates = predicates <> tcEnvGivenPredicates env})
+
+-- | Infer or solve a local group without a signature. As in GHC, the
+-- wanteds of such a group do not see the given equalities that enclose the
+-- group (see 'getInferredGroupGivens'). The evidence of a class wanted can
+-- then differ from its evidence outside of the group. So the group has its
+-- own cache of solved wanteds.
+withInferredGroup :: TcM a -> TcM a
+withInferredGroup action = do
+  outer <- getsTables tcsSolvedDicts
+  modifyTables (\s -> s {tcsSolvedDicts = Map.empty})
+  result <- local (\env -> env {tcEnvInferredGroupGivens = Just (length (tcEnvGivenPredicates env))}) action
+  modifyTables (\s -> s {tcsSolvedDicts = outer})
+  pure result
+
+-- | In a group of 'withInferredGroup', the givens that the group itself
+-- brings into scope, and the givens that enclose the group.
+getInferredGroupGivens :: TcM (Maybe ([Pred], [Pred]))
+getInferredGroupGivens = do
+  enclosing <- asks tcEnvInferredGroupGivens
+  predicates <- getGivenPredicates
+  pure ((\count -> splitAt (length predicates - count) predicates) <$> enclosing)
 
 getGivenPredicates :: TcM [Pred]
 getGivenPredicates = asks tcEnvGivenPredicates

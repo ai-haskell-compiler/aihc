@@ -73,6 +73,8 @@ castedSpine = go []
         ExApp function argument -> go (Right argument : args) function
         ExTyApp function ty -> go (Left ty : args) function
         ExCast body _ -> go args body
+        -- A package is the payload at run time, as a cast is its body.
+        ExPack _ _ payload -> go args payload
         _ -> (expr, args)
 
 -- | The value-class names an expression uses.
@@ -97,6 +99,8 @@ exprValueNames = go Set.empty
         ExCase scrutinee _ alternatives -> foldl' (\used alternative -> go used (altRhs alternative)) (go names scrutinee) alternatives
         ExAbsurd scrutinee _ -> go names scrutinee
         ExCast body _ -> go names body
+        ExPack _ _ payload -> go names payload
+        ExUnpack _ _ package body -> go (go names package) body
         ExForeignCall _ _ arguments -> foldl' go names arguments
 
 -- | The given names that an expression uses. This is
@@ -121,6 +125,8 @@ exprValueNamesIn names = if Set.null names then const Set.empty else go Set.empt
         ExCase scrutinee _ alternatives -> foldl' (\used alternative -> go used (altRhs alternative)) (go found scrutinee) alternatives
         ExAbsurd scrutinee _ -> go found scrutinee
         ExCast body _ -> go found body
+        ExPack _ _ payload -> go found payload
+        ExUnpack _ _ package body -> go (go found package) body
         ExForeignCall _ _ arguments -> foldl' go found arguments
 
 -- | The entries of the map for the value-class names that an expression
@@ -146,6 +152,8 @@ exprValuesIn entries = if Map.null entries then const Map.empty else go Map.empt
         ExCase scrutinee _ alternatives -> foldl' (\used alternative -> go used (altRhs alternative)) (go found scrutinee) alternatives
         ExAbsurd scrutinee _ -> go found scrutinee
         ExCast body _ -> go found body
+        ExPack _ _ payload -> go found payload
+        ExUnpack _ _ package body -> go (go found package) body
         ExForeignCall _ _ arguments -> foldl' go found arguments
 
 -- | Whether an expression uses one of the given value-class names. This is
@@ -168,6 +176,8 @@ exprMentionsAny names = if Set.null names then const False else go
         ExCase scrutinee _ alternatives -> go scrutinee || any (go . altRhs) alternatives
         ExAbsurd scrutinee _ -> go scrutinee
         ExCast body _ -> go body
+        ExPack _ _ payload -> go payload
+        ExUnpack _ _ package body -> go package || go body
         ExForeignCall _ _ arguments -> any go arguments
 
 -- | Whether an expression uses a value-class name that passes the test.
@@ -190,6 +200,8 @@ exprMentions test = go
         ExCase scrutinee _ alternatives -> go scrutinee || any (go . altRhs) alternatives
         ExAbsurd scrutinee _ -> go scrutinee
         ExCast body _ -> go body
+        ExPack _ _ payload -> go payload
+        ExUnpack _ _ package body -> go package || go body
         ExForeignCall _ _ arguments -> any go arguments
 
 -- | The largest local unique of the program.
@@ -221,10 +233,12 @@ maxLocalUnique program = List.foldl' declaration 0 (programDecls program)
       TyLit name _ -> nameUnique acc name
       TyApp function argument -> ty includeBinders (ty includeBinders acc function) argument
       TyFun r1 r2 argument result -> ty includeBinders (ty includeBinders (ty includeBinders (ty includeBinders acc r1) r2) argument) result
-      TyForAll bound body ->
-        let withBinder = if includeBinders then nameUnique acc (binderName bound) else acc
-         in ty includeBinders (ty includeBinders withBinder (binderType bound)) body
+      TyForAll bound body -> quantified includeBinders acc bound body
+      TyExists bound body -> quantified includeBinders acc bound body
       TyEq left right -> ty includeBinders (ty includeBinders acc left) right
+    quantified includeBinders !acc bound body =
+      let withBinder = if includeBinders then nameUnique acc (binderName bound) else acc
+       in ty includeBinders (ty includeBinders withBinder (binderType bound)) body
     expression !acc expr = case expr of
       ExVar name -> nameUnique acc name
       ExLit value resultType -> ty True (literal acc value) resultType
@@ -238,6 +252,8 @@ maxLocalUnique program = List.foldl' declaration 0 (programDecls program)
       ExAbsurd scrutinee resultType -> ty True (expression acc scrutinee) resultType
       ExCase scrutinee bound (firstAlternative NE.:| otherAlternatives) -> caseAlternatives (alternative (caseBinder (expression acc scrutinee) bound) firstAlternative) otherAlternatives
       ExCast body proof -> coercion (expression acc body) proof
+      ExPack package witness payload -> ty True (ty True (expression acc payload) package) witness
+      ExUnpack typeBound bound package body -> expression (binder True (binder True (expression acc package) typeBound) bound) body
       ExForeignCall call typeArguments arguments -> expressions (types True (dependencies (ty True acc (foreignCallType call)) (foreignCallDependencies call)) typeArguments) arguments
     binding !acc value = expression (binder True acc (bindBinder value)) (bindRhs value)
     alternative !acc value = expression (binders True (binders True (patternUnique acc (altCon value)) (altTypeBinders value)) (altBinders value)) (altRhs value)

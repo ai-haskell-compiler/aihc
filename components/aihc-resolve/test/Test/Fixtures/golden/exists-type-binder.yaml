@@ -1,0 +1,13 @@
+extensions: [DependentTypes]
+modules:
+- |
+  module Main where
+  type T = exists a. [a]
+annotated:
+- |-
+  module Main where
+  type T = exists a. [a]
+       └─ t Main     │└─ t 0
+                     └─ t Builtin []
+status: pass
+reason: An exists type binds its variables in the type scope of its body, as a forall type does.

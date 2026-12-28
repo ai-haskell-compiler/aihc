@@ -1,0 +1,43 @@
+extensions: [FlexibleInstances, GADTs, PolyKinds, RankNTypes, ScopedTypeVariables, StandaloneKindSignatures, TypeFamilies]
+modules:
+  - |
+    {-# LANGUAGE FlexibleInstances, GADTs, PolyKinds, RankNTypes, ScopedTypeVariables, StandaloneKindSignatures, TypeFamilies #-}
+    module Test where
+    import GHC.Types (Type)
+    type HEql :: k -> j -> Type
+    data HEql a b where
+      HRefl :: HEql a a
+    type R :: k -> Type
+    data R a = R
+    class O (a :: k) where
+      o :: R a -> Int
+    instance {-# OVERLAPPABLE #-} O (a :: k) where
+      o _ = 0
+    instance O Maybe where
+      o _ = 1
+    type family F (x :: Type) :: k -> Type
+    type instance F Int = Maybe
+    f :: forall k (a :: k). HEql (F Int a) (Maybe Bool) -> R (F Int :: k -> Type) -> Int
+    f HRefl r = o r
+    g :: forall k j (a :: k) (h :: j -> Type) (b :: j). HEql (F Int a) (h b) -> HEql (h b) (Maybe Bool) -> R (F Int :: k -> Type) -> Int
+    g HRefl HRefl r = o r
+    h :: forall k j (a :: k) (h :: j -> Type) (b :: j). HEql (h b) (Maybe Bool) -> HEql (F Int a) (h b) -> R (F Int :: k -> Type) -> Int
+    h HRefl HRefl r = o r
+    class N a where
+      n :: R a -> Int
+    instance N (R (a :: k)) where
+      n _ = 1
+    data D a where
+      D :: N a => D a
+    type family G (x :: Type) :: Type
+    type instance G Int = Type
+    type instance G Bool = Type
+    i :: forall x y (a :: G x) (b :: G y). R x -> R y -> HEql x Int -> HEql y Bool -> HEql a b -> D (R a) -> R (R b) -> Int
+    i _ _ HRefl HRefl HRefl D r = n r
+    data Result = Result Int Int Int Int
+    result :: Result
+    result = Result (f HRefl R) (g HRefl HRefl R) (h HRefl HRefl R) (i (R :: R Int) (R :: R Bool) HRefl HRefl (HRefl :: HEql Char Char) D R)
+expression: result
+output: "Result (I# 1) (I# 1) (I# 1) (I# 1)"
+status: pass
+reason: The equality of F Int a and Maybe Bool gives the kind of a. The family F Int then reduces to Maybe, in each order of the givens. The equality of the kinds G x and G y does not make x and y equal.

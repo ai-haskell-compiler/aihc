@@ -1,0 +1,32 @@
+extensions: [ConstraintKinds, DataKinds, FlexibleContexts, FlexibleInstances, GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies, UndecidableInstances, UndecidableSuperClasses]
+modules:
+  - |
+    {-# LANGUAGE ConstraintKinds, DataKinds, FlexibleContexts, FlexibleInstances, GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies, UndecidableInstances, UndecidableSuperClasses #-}
+    module Test where
+    import GHC.Types (Constraint, Type)
+    data P (a :: k) = P
+    class R (a :: k) where
+      r :: P a -> Int
+    instance {-# OVERLAPPABLE #-} R (a :: k) where
+      r _ = 100
+    instance R (a :: Type) where
+      r _ = 1
+    instance R (a :: Bool) where
+      r _ = 2
+    type KindT :: k -> Constraint
+    class (k ~ Type) => KindT (a :: k)
+    instance KindT (a :: Type)
+    type KindF :: (k -> Constraint) -> k -> Constraint
+    class c a => KindF c (a :: k)
+    instance c a => KindF c (a :: k)
+    f :: forall k (b :: k). KindF KindT b => P b -> Int
+    f p = r p
+    g :: forall k (b :: k). KindF (KindF KindT) b => P b -> Int
+    g p = r p
+    data Results = Results Int Int
+    result :: Results
+    result = Results (f (P :: P Int)) (g (P :: P Int))
+expression: result
+output: "Results (I# 1) (I# 1)"
+status: pass
+reason: A class can be its own superclass with other arguments. The search for a kind equality enters it again.

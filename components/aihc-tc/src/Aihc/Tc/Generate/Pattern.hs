@@ -1229,8 +1229,19 @@ checkConPattern sp originalPat conSyntax subPats scrutTy = do
           checkPatSynPattern sp originalPat conName info (psiScheme info) subPats scrutTy
     Just (TcIdBinder scheme _) -> do
       (conTy, typeArgs, predicates, skolems) <- instantiateConstructorPattern scrutTy scheme
+      let ForAll schemeTyVars _ schemeBody = scheme
+      -- A GADT constructor can have other visible binders than the
+      -- specified binders of its scheme: the variables of its signature in
+      -- the written order. In @ZIdx \@name@ with @ZIdx :: KnownSymbol s =>
+      -- Index ('(s, r) ': rs) r@, the name @name@ is @s@ (keiki).
+      visible <- constructorVisibleTyVars target schemeBody
       -- A type abstraction, as the @\@a@ of @RL \@a f b x@, is not a field.
-      let (typeBinders, valueSubPats) = splitTypeBinderPatterns subPats
+      -- The pattern of a required type argument, as the @t@ of @MkW t x@
+      -- with @MkW :: forall a -> a -> W a@, is also not a field.
+      let (typeBinders, argumentSubPats) = splitTypeBinderPatterns subPats
+          requiredIndexes = [(slot, index) | (index, tyVar) <- zip [0 :: Int ..] (fromMaybe (typeSchemeSpecified scheme) visible), Just slot <- [tvRequiredSlot tyVar]]
+          requiredSubPats = [(index, pattern') | (slot, pattern') <- zip [0 :: Int ..] argumentSubPats, Just index <- [lookup slot requiredIndexes]]
+          valueSubPats = [pattern' | (slot, pattern') <- zip [0 :: Int ..] argumentSubPats, isNothing (lookup slot requiredIndexes)]
           fieldCount = constructorFieldCount conTy
           patternCount = length valueSubPats
           counted count noun = show count <> " " <> noun <> (if count == 1 then "" else "s")
@@ -1245,20 +1256,15 @@ checkConPattern sp originalPat conSyntax subPats scrutTy = do
       scrutCt <- wantedEq sp scrutTy conResTy
       scrutWanted <- solveScrutineeEquality scrutTy scrutCt
       let Scheme inferred _ _ _ = scheme
-          ForAll schemeTyVars _ schemeBody = scheme
           explicitTypeArguments = patternTypeArguments originalPat
-      -- A GADT constructor can have other visible binders than the
-      -- specified binders of its scheme: the variables of its signature in
-      -- the written order. In @ZIdx \@name@ with @ZIdx :: KnownSymbol s =>
-      -- Index ('(s, r) ': rs) r@, the name @name@ is @s@ (keiki).
-      visible <- constructorVisibleTyVars target schemeBody
       let argumentOf = Map.fromList (zip (map tvUnique schemeTyVars) typeArgs)
           specifiedTypes = case visible of
             Just visibleTyVars | length schemeTyVars == length typeArgs -> mapMaybe ((`Map.lookup` argumentOf) . tvUnique) visibleTyVars
             _ -> drop (length inferred) typeArgs
       (argumentTyVars, typeArgCts) <- checkConTypeArguments sp conName explicitTypeArguments specifiedTypes
       binderTyVars <- bindConTypeBinders sp conName typeBinders (drop (length explicitTypeArguments) specifiedTypes)
-      let boundTyVars = argumentTyVars <> binderTyVars
+      requiredTyVars <- bindRequiredTypePatterns sp conName requiredSubPats specifiedTypes
+      let boundTyVars = argumentTyVars <> binderTyVars <> requiredTyVars
       subCheck <- withPatternTyVars boundTyVars (checkPatterns sp (zip valueSubPats argTys))
       predicateGivens <- mapM (constructorGiven sp conName) predicates
       -- The annotation carries the constructor's result type, not the
@@ -1326,7 +1332,7 @@ solveScrutineeEquality scrutTy scrutCt = do
       pure $ case result of
         EqSolved -> []
         EqStuck stuck -> [stuck]
-        EqError err -> [err]
+        EqError _ -> [scrutCt]
     else
       if scrutineeIsTyVar
         then do
@@ -1398,7 +1404,8 @@ constructorGiven sp constructorName predicate = do
         ctBranchGivens = [],
         ctBranchSkolems = [],
         ctBranchOuterMetas = [],
-        ctWrittenPred = predicate
+        ctWrittenPred = predicate,
+        ctNestedDepth = 0
       }
 
 instantiateConstructorPattern :: TcType -> TypeScheme -> TcM (TcType, [TcType], [Pred], [TyVarId])
@@ -1432,6 +1439,7 @@ instantiateConstructorPatternWith extraUniversals scrutTy (ForAll tyVars predica
               pure (extend meta [])
           | otherwise -> do
               skolem <- setTyVarKind kind <$> freshSkolemTv (tvName tyVar)
+              recordMatchSkolems [skolem]
               pure (extend (TcTyVar skolem) [skolem])
 
 constructorResultTyVars :: TcType -> Set.Set Unique
@@ -1601,6 +1609,33 @@ bindConTypeBinders sp conName binders specifiedTypes
         kind <- tcTypeKind =<< zonkType ty
         unique <- freshUnique
         pure PatternTyVar {ptvTyVar = mkTyVarId (tyVarBinderName binder) unique kind, ptvType = ty}
+
+-- | Bind the pattern of each required type argument of a constructor
+-- pattern. Each pattern comes with the index of its binder between the
+-- visible binders of the constructor. A variable pattern is the name of
+-- the type of that binder. A wildcard pattern binds nothing.
+bindRequiredTypePatterns :: Maybe SourceSpan -> Text -> [(Int, Pattern)] -> [TcType] -> TcM [PatternTyVar]
+bindRequiredTypePatterns sp conName patterns specifiedTypes =
+  concat <$> mapM bind patterns
+  where
+    bind (index, pattern') =
+      case (binderName pattern', drop index specifiedTypes) of
+        (Just Nothing, _) -> pure []
+        (Just (Just name), ty : _) -> do
+          kind <- tcTypeKind =<< zonkType ty
+          unique <- freshUnique
+          pure [PatternTyVar {ptvTyVar = mkTyVarId name unique kind, ptvType = ty}]
+        _ -> do
+          emitError (patternOwnSpan pattern' <|> sp) (OtherError ("unsupported: a required type argument of the constructor pattern " <> T.unpack conName <> " can only have a wildcard pattern or a variable pattern"))
+          pure []
+    -- The name of a variable pattern, or 'Nothing' for a wildcard.
+    binderName pattern' =
+      case pattern' of
+        PSourceSpan _ inner -> binderName inner
+        PParen inner -> binderName inner
+        PWildcard -> Just Nothing
+        PVar name -> Just (Just (unqualifiedNameText name))
+        _ -> Nothing
 
 wantedEq :: Maybe SourceSpan -> TcType -> TcType -> TcM Ct
 wantedEq sp left right = do

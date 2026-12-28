@@ -1,6 +1,7 @@
 -- | Matching of the kinds of instance and class variables.
 module Aihc.Tc.Solve.KindMatch
   ( matchInstanceKinds,
+    matchInstanceKindsWith,
     matchKinds,
   )
 where
@@ -19,7 +20,18 @@ import Data.Map.Strict qualified as Map
 -- instantiated from a poly-kinded signature carries a kind meta until
 -- something forces it, and choosing the instance is what forces it.
 matchInstanceKinds :: [TyVarId] -> Map Unique TcType -> TcM (Maybe (Map Unique TcType))
-matchInstanceKinds variables substitution = do
+matchInstanceKinds = matchInstanceKindsWith pure
+
+-- | Match as 'matchInstanceKinds' does, with the kinds equal if they have
+-- the same normal form. The first argument gives the normal form of a kind.
+--
+-- The givens can make two kinds equal, but no rewrite changes the kind of a
+-- variable. With @a :: k@ and the given @k ~ Type@, the normal form of @R
+-- \@k a@ is @R \@Type a@. The head @R \@j b@ of an instance then gets @j :=
+-- Type@ and @b := a@, and the kind of @a@ is still @k@. The instance is
+-- correct, because the given makes @k@ and @Type@ equal.
+matchInstanceKindsWith :: (TcType -> TcM TcType) -> [TyVarId] -> Map Unique TcType -> TcM (Maybe (Map Unique TcType))
+matchInstanceKindsWith normalKind variables substitution = do
   matched <- passes (length variables) (Just (substitution, []))
   case matched of
     Nothing -> pure Nothing
@@ -52,10 +64,13 @@ matchInstanceKinds variables substitution = do
         -- @'[]@ can have the kind @[k0]@ with an unsolved meta. Then the
         -- kind @[Type]@ of @xs@ settles @k0@ and does not conflict.
         patternKind <- zonkKind (applySubst current (tvKind variable))
-        pure $ do
-          (inferred, metas) <- matchKinds patternKind targetKind
-          merged <- foldM merge current (Map.toList inferred)
-          pure (merged, kindMetas <> metas)
+        let match pattern' target' = do
+              (inferred, metas) <- matchKinds pattern' target'
+              merged <- foldM merge current (Map.toList inferred)
+              pure (merged, kindMetas <> metas)
+        case match patternKind targetKind of
+          Just matched -> pure (Just matched)
+          Nothing -> match <$> normalKind patternKind <*> normalKind targetKind
     merge current (key, ty) = case Map.lookup key current of
       Just existing | existing /= ty -> Nothing
       _ -> Just (Map.insert key ty current)

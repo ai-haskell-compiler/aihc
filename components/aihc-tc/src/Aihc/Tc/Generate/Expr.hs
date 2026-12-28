@@ -17,7 +17,7 @@ where
 import Aihc.Resolve (RecKnotVariables (..), Resolved (..), displayIdentifier, resolvedOf)
 import Aihc.Tc.Annotations (TcAbstraction (..), TcAnnotated (..), TcAnnotation (..), TcOccurrence (..), TcRecStmt (..), TcWrapped (..), TcWrapper (..), abstractionWrapper, composeWrappers, instantiationWrapper, pendingAnnotation, pendingCast, CastDirection (..), pendingTypeLambdaAnnotation)
 import Aihc.Tc.Constraint
-import Aihc.Tc.Env (DataConFieldInfo (..), DataConInfo (..), DataTypeInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), RequiredTypeArgument (..), TyConInfo (..))
+import Aihc.Tc.Env (DataConFieldInfo (..), DataConInfo (..), DataTypeInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (EvTerm (..), EvVar)
 import Aihc.Tc.Generate.Bind (checkGuardedRhss, checkLocalDecls, freeVarsCompStmts, freeVarsExpr, inferGuardQualifiers, inferGuardedRhss, inferLocalDecls, localSigToScheme, prepareScrutinee)
@@ -29,7 +29,7 @@ import Aihc.Tc.Kind (checkSurfaceType, explicitForallNames, scopedSigTyVars, tcT
 import Aihc.Tc.Monad
 import Aihc.Tc.QuickLook (quickLookUnify)
 import Aihc.Tc.Solve (SolveResult (..), solveTree, typeTyVars, unifyWithoutGivens)
-import Aihc.Tc.Solve.Dict (DictResult (..), reduceByInstance, solveDictWithGivens)
+import Aihc.Tc.Solve.Dict (DictResult (..), MatchableGivens (..), reduceByInstance, solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies)
 import Aihc.Tc.Solve.FunDep (improveFunDeps)
@@ -37,6 +37,8 @@ import Aihc.Tc.Solve.InertSet (InertSet (..))
 import Aihc.Tc.Syntax
   ( noSourceSpan, SourceSpan, mkUnqualifiedName, nameResolved,
     ArithSeq (..),
+    ArrowKind (..),
+    TyVarBinder (..),
     CaseAlt (..),
     Cmd (..),
     CompStmt (..),
@@ -97,9 +99,9 @@ import Data.Bifunctor qualified as Bifunctor
 import Data.Char (isLower, isUpper)
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
-import Data.List (find, nubBy, partition)
+import Data.List (nubBy, partition)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isNothing, mapMaybe, maybeToList)
+import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe, maybeToList)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -301,7 +303,8 @@ quoteBodySplices =
   runCollect
     ( walk
         idWalk
-          { walkExpr = \children expr ->
+          { walkPlainNames = False,
+            walkExpr = \children expr ->
               case expr of
                 ETHSplice inner -> collected [inner]
                 _
@@ -370,7 +373,10 @@ inferNameOccurrence ambient nameSyntax = do
   case mBinder of
     Just (TcIdBinder scheme _) -> do
       inst <- instantiateWithArgs scheme
-      cts <- mapM (predToCt sp name) (instPreds inst)
+      -- A wanted from a nested context keeps the depth of the context.
+      -- The application that holds the occurrence decreases the depth by
+      -- the number of its value arguments.
+      cts <- zipWith (\depth ct -> ct {ctNestedDepth = depth}) (instPredDepths inst) <$> mapM (predToCt sp name) (instPreds inst)
       let typeArgs = instTypeArgs inst
           inferredCount = length typeArgs - length (instSpecifiedArgs inst)
           evidenceVars = map ctEvVar cts
@@ -1415,8 +1421,8 @@ collectSpine = go []
 -- @f t@ is the same as @f \@_ \@t@.
 --
 -- The argument is a type variable, a constructor, a string, a natural
--- number, a type after the keyword @type@, or an application, a list or a
--- tuple of these.
+-- number, a type after the keyword @type@, or an application, a list, a
+-- tuple, a function type or a kind signature of these.
 --
 -- An infix application with a required type argument becomes a prefix
 -- application: @a =: v@ is @(=:) \@a v@.
@@ -1435,27 +1441,57 @@ requiredTypeFrames spineHead frames =
     namedFrames name prefixFrames =
       case nameResolved name of
         Just resolved -> do
-          required <- lookupRequiredTypeArguments (resolutionTarget resolved)
-          if null required then unchanged else (SpineHeadExpr (EVar name),) <$> go required 0 0 prefixFrames
+          required <- headRequiredTypeArguments name (resolutionTarget resolved)
+          if null required then unchanged else (SpineHeadExpr (EVar name),) . typeArgumentsFirst <$> go required 0 0 prefixFrames
         Nothing -> unchanged
+    -- Each frame has a mark: 'True' for a type argument that comes from a
+    -- required type argument.
+    -- A visible type application of a data constructor gives the visible
+    -- binders of the constructor, which can be other binders than the
+    -- specified binders of its scheme (see 'visibleTypeArgs'). Thus the
+    -- type index of a required argument is its place between them.
+    headRequiredTypeArguments name target
+      | nameType name `elem` [NameConId, NameConSym] = do
+          binder <- lookupResolvedTerm (nameToText name) target
+          case binder of
+            Just (TcIdBinder scheme@(ForAll _ _ body) _) -> do
+              visible <- constructorVisibleTyVars target body
+              pure [(slot, index) | (index, tyVar) <- zip [0 ..] (fromMaybe (typeSchemeSpecified scheme) visible), Just slot <- [tvRequiredSlot tyVar]]
+            _ -> pure []
+      | otherwise = lookupRequiredTypeArguments target
     go _ _ _ [] = pure []
     go required position typeIndex (frame : rest) =
       case frame of
-        SpineTypeArg {} -> (frame :) <$> go required position (typeIndex + 1) rest
+        SpineTypeArg {} -> ((False, frame) :) <$> go required position (typeIndex + 1) rest
         SpineValueArg sp argument
-          | Just index <- requiredArgumentTypeIndex <$> find ((== position) . requiredArgumentPosition) required -> do
+          | Just index <- lookup position required -> do
               ty <- maybe (TWildcard <$ emitError sp unsupported) pure (typeOfArgument argument)
-              ((replicate (index - typeIndex) (SpineTypeArg sp TWildcard) <> [SpineTypeArg sp ty]) <>)
+              (map (True,) (replicate (index - typeIndex) (SpineTypeArg sp TWildcard) <> [SpineTypeArg sp ty]) <>)
                 <$> go required (position + 1) (index + 1) rest
-          | otherwise -> (frame :) <$> go required (position + 1) typeIndex rest
-        SpineInfixRhs {} -> (frame :) <$> go required (position + 1) typeIndex rest
-        _ -> (frame :) <$> go required position typeIndex rest
-    unsupported = OtherError "unsupported: a required type argument can only be a name, a literal, a type after the keyword type, or an application, a list or a tuple of these"
+          | otherwise -> ((False, frame) :) <$> go required (position + 1) typeIndex rest
+        SpineInfixRhs {} -> ((False, frame) :) <$> go required (position + 1) typeIndex rest
+        _ -> ((False, frame) :) <$> go required position typeIndex rest
+    -- The scheme of the function has all its binders at the front. Thus
+    -- the type argument of @Int -> forall a -> a@ comes before the value
+    -- argument: @f 1 t@ is @f \@t 1@.
+    typeArgumentsFirst marked =
+      let (front, back) = break (isValueFrame . snd) marked
+       in map snd front <> [frame | (True, frame) <- back] <> [frame | (False, frame) <- back]
+    isValueFrame frame =
+      case frame of
+        SpineValueArg {} -> True
+        SpineInfixRhs {} -> True
+        _ -> False
+    unsupported = OtherError "unsupported: a required type argument can only be a name, a literal, a type after the keyword type, or an application, a list, a tuple, a function type or a kind signature of these"
     typeOfArgument argument =
       case argument of
         ESourceSpan _ inner -> typeOfArgument inner
         EParen inner -> typeOfArgument inner
         ETypeSyntax _ ty -> Just ty
+        -- The parser gives the arrow of @(a -> b)@ in a term as the arrow
+        -- of a view pattern.
+        EViewPat domain result -> TFun ArrowUnrestricted <$> typeOfArgument domain <*> typeOfArgument result
+        ETypeSig inner kind -> (`TKindSig` kind) <$> typeOfArgument inner
         EApp function inner -> TApp <$> typeOfArgument function <*> typeOfArgument inner
         EInfix left name right | nameType name `elem` [NameConId, NameConSym] -> typeOfArgument (EApp (EApp (EVar name) left) right)
         EList _ name _ elements -> TList name Promoted <$> mapM typeOfArgument elements
@@ -1544,7 +1580,7 @@ checkApplicationSpine expected = applicationSpine (Just expected)
 applicationSpine :: Maybe TcType -> Maybe SourceSpan -> Expr -> TcM (Expr, TcType, WantedConstraints)
 applicationSpine expected ambient expr = do
   (spineHead, frames) <- uncurry requiredTypeFrames (collectSpine ambient expr)
-  (headExpr, headTy, headCts, headTypeArgs, headInstantiationArgs) <-
+  (headExpr, headTy, rawHeadCts, headTypeArgs, headInstantiationArgs) <-
     case spineHead of
       SpineHeadExpr headSyntax -> do
         (headExpr, headTy, headCts) <- inferExprAt ambient headSyntax
@@ -1564,6 +1600,13 @@ applicationSpine expected ambient expr = do
   -- the result type must bind @l0@. Then the look at the equality fixes
   -- the field types before an argument is checked.
   let instantiationVariables = IntSet.fromList (map uniqueKey (concatMap typeMetaVariables headInstantiationArgs))
+      -- The value arguments of the spine reach the nested contexts of the
+      -- head, see 'ctNestedDepth'.
+      headCts = applyValueArguments (length (filter isValueArgFrame frames)) rawHeadCts
+      isValueArgFrame frame = case frame of
+        SpineValueArg {} -> True
+        SpineInfixRhs {} -> True
+        _ -> False
       -- A data constructor gets its result type from the expected type
       -- before its arguments are checked, as in GHC. In @Just (CustomEq
       -- HRefl)@ under the givens of a GADT match, the expected @Maybe
@@ -2092,9 +2135,15 @@ checkArgumentInScope :: Maybe SourceSpan -> TcType -> Expr -> TcM (Expr, WantedC
 checkArgumentInScope sp expectedTy arg
   | checksExpectedResult arg = do
       boundary <- getUniqueBoundary
-      skolemized@(_, predicates, expectedBody) <- skolemizeSigmaType expectedTy
+      skolemized@(skolems, predicates, expectedBody) <- skolemizeSigmaType expectedTy
+      -- A lambda can bind the type variables of the polytype. Its
+      -- parameters for types go away, and each gives its name to a skolem.
+      (valueArg, typeNames) <- lambdaTypeParameters sp (zip (sigmaTypeBinders expectedTy) skolems) arg
+      let inTypeScope
+            | null typeNames = id
+            | otherwise = withImpliedScopedTyVars (Map.fromList [(name, (skolem, tvKind skolem)) | (name, skolem) <- typeNames])
       givesEquality <- contextGivesEquality predicates
-      (arg', actualTy, argCts) <- givenEqualityArgumentScope givesEquality (withGivenPredicates predicates (checkExpr expectedBody arg))
+      (arg', actualTy, argCts) <- givenEqualityArgumentScope givesEquality (withGivenPredicates predicates (inTypeScope (checkExpr expectedBody valueArg)))
       finishHigherRankArgument sp boundary expectedTy skolemized arg' actualTy argCts
   | otherwise = do
       boundary <- getUniqueBoundary
@@ -2103,6 +2152,73 @@ checkArgumentInScope sp expectedTy arg
       givesEquality <- contextGivesEquality (sigmaTypeContext expectedTy)
       (arg', actualTy, argCts) <- givenEqualityArgumentScope givesEquality (inferExpr arg)
       checkInferredHigherRankArgument sp boundary expectedTy arg' actualTy argCts
+
+-- | The binders of the quantifiers at the front of a polytype, in the
+-- order in which 'skolemizeSigmaType' opens them.
+sigmaTypeBinders :: TcType -> [TyVarId]
+sigmaTypeBinders ty =
+  case ty of
+    TcForAllTy binder body -> binder : sigmaTypeBinders body
+    TcQualTy _ body -> sigmaTypeBinders body
+    _ -> []
+
+-- | Remove the parameters for types from a lambda that is checked against
+-- a polytype. The second argument has each binder at the front of the
+-- polytype with its skolem. The result has the lambda without these
+-- parameters, and the name of each parameter with its skolem.
+--
+-- The binder of a visible @forall@ takes one parameter, which is a
+-- variable or a wildcard: in @\t x -> (x :: t)@ for @forall a -> a -> a@,
+-- the name @t@ is the type variable @a@. The binder of an invisible
+-- @forall@ takes a type abstraction, if the lambda has one at that
+-- position: in @\ \@c y -> (y :: c)@ for @forall c. c -> c@, the name
+-- @c@ is the type variable. The abstraction @\@_@ gives no name.
+--
+-- An expression that is not a lambda stays as it is.
+lambdaTypeParameters :: Maybe SourceSpan -> [(TyVarId, TyVarId)] -> Expr -> TcM (Expr, [(Text, TyVarId)])
+lambdaTypeParameters sp binders expression =
+  case expression of
+    ESourceSpan ann inner -> inside (ESourceSpan ann) inner
+    EParen inner -> inside EParen inner
+    ELambdaPats annotation patterns body
+      | needsTypeParameters patterns -> do
+          (patterns', names) <- consume binders patterns
+          pure (if null patterns' then body else ELambdaPats annotation patterns' body, names)
+    _ -> pure (expression, [])
+  where
+    inside wrap inner = do
+      (inner', names) <- lambdaTypeParameters sp binders inner
+      pure (wrap inner', names)
+    needsTypeParameters patterns =
+      any (tvVisible . fst) binders || any (isJust . abstractionOf) patterns
+    consume [] patterns = pure (patterns, [])
+    consume _ [] = pure ([], [])
+    consume ((binder, skolem) : rest) patterns@(pattern' : later)
+      | tvVisible binder =
+          case parameterName pattern' of
+            Just name -> named name skolem <$> consume rest later
+            Nothing -> do
+              emitError sp (OtherError "unsupported: the parameter of a lambda for a required type argument can only be a variable or a wildcard")
+              consume rest later
+      | Just abstraction <- abstractionOf pattern' = do
+          when (isJust (tyVarBinderKind abstraction)) $
+            emitError sp (OtherError "unsupported: a type abstraction of a lambda has a kind signature")
+          named (tyVarBinderName abstraction) skolem <$> consume rest later
+      | otherwise = consume rest patterns
+    named name skolem (patterns, names) = (patterns, [(name, skolem) | name /= "_"] <> names)
+    abstractionOf pattern' =
+      case pattern' of
+        PSourceSpan _ inner -> abstractionOf inner
+        PTypeBinder binder -> Just binder
+        _ -> Nothing
+    -- The name of a variable pattern or a wildcard.
+    parameterName pattern' =
+      case pattern' of
+        PSourceSpan _ inner -> parameterName inner
+        PParen inner -> parameterName inner
+        PWildcard -> Just "_"
+        PVar name -> Just (unqualifiedNameText name)
+        _ -> Nothing
 
 -- | The context of a polytype, below its quantifiers.
 sigmaTypeContext :: TcType -> [Pred]
@@ -2280,7 +2396,7 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
       pure $ case result of
         EqSolved -> []
         EqStuck stuck -> [stuck]
-        EqError err -> [err]
+        EqError _ -> [ct]
 
     solveDictionary = solveDictionaryWithin (20 :: Int)
 
@@ -2297,7 +2413,7 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
       predicate <- zonkPred (ctPred stuck)
       if fuel > 0 && any (`predMentionsTyVar` predicate) skolems
         then do
-          reduced <- reduceByInstance stuck
+          reduced <- reduceByInstance WaitForGivens givens stuck
           case reduced of
             Just parts -> concat <$> mapM (solveDictionaryWithin (fuel - 1) givens) parts
             Nothing -> pure [stuck]
@@ -2492,6 +2608,8 @@ inferSectionL sp inner op = do
   postfix <- tcPostfixOperators
   if postfix then inferPostfixSection sp inner op else inferBinarySectionL sp inner op
 
+-- The operand of a left section is one value argument of the operator
+-- (see 'ctNestedDepth').
 inferPostfixSection :: Maybe SourceSpan -> Expr -> Name -> TcM (Expr, TcType, WantedConstraints)
 inferPostfixSection sp inner op = do
   (op', opTy, opCts) <- inferOperator sp op
@@ -2502,7 +2620,7 @@ inferPostfixSection sp inner op = do
       pending = pendingAnnotation resultTy [] [] []
       wanted = mkWantedCt (EqPred opTy operatorTy) evidence (AppOrigin sp) sp
       op'' = annotateOperatorCast operatorTy evidence op'
-  pure (atSpan sp (ESectionL (Just (fromTcAnnotation pending)) inner' op''), resultTy, simpleWanteds opCts <> innerCts <> simpleWanted wanted)
+  pure (atSpan sp (ESectionL (Just (fromTcAnnotation pending)) inner' op''), resultTy, applyValueArguments 1 (simpleWanteds opCts) <> innerCts <> simpleWanted wanted)
 
 -- | A section operand of a polymorphic parameter type, such as a lens
 -- in @(.^ l)@, is checked against that polytype like an application
@@ -2522,7 +2640,7 @@ inferBinarySectionL sp inner op = do
       | isPolyType innerExpected || isPolyType argumentTy -> do
           (inner', innerCts) <- checkHigherRankArgument sp innerExpected inner
           let pending = pendingAnnotation sectionTy [] [] [argumentTy]
-          pure (atSpan sp (ESectionL (Just (fromTcAnnotation pending)) inner' op'), sectionTy, simpleWanteds opCts <> innerCts)
+          pure (atSpan sp (ESectionL (Just (fromTcAnnotation pending)) inner' op'), sectionTy, applyValueArguments 1 (simpleWanteds opCts) <> innerCts)
     _ -> do
       (inner', innerTy, innerCts) <- case zonkedOpTy of
         TcFunTy innerExpected _ -> inferSectionOperand innerExpected inner
@@ -2535,10 +2653,13 @@ inferBinarySectionL sp inner op = do
           pending = pendingAnnotation sectionTy [] [] [argumentTy]
           wanted = mkWantedCt (EqPred opTy operatorTy) evidence (AppOrigin sp) sp
           op'' = annotateOperatorCast operatorTy evidence op'
-      pure (atSpan sp (ESectionL (Just (fromTcAnnotation pending)) inner' op''), sectionTy, simpleWanteds opCts <> innerCts <> simpleWanted wanted)
+      pure (atSpan sp (ESectionL (Just (fromTcAnnotation pending)) inner' op''), sectionTy, applyValueArguments 1 (simpleWanteds opCts) <> innerCts <> simpleWanted wanted)
 
 -- | A right section. Each operand of a polymorphic parameter type is
 -- handled as in 'inferBinarySectionL'.
+--
+-- The section is a function of the left operand, thus each wanted of the
+-- operator gets the nested depth zero (see 'ctNestedDepth').
 inferSectionR :: Maybe SourceSpan -> Name -> Expr -> TcM (Expr, TcType, WantedConstraints)
 inferSectionR sp op inner = do
   (op', opTy, opCts) <- inferOperator sp op
@@ -2549,7 +2670,7 @@ inferSectionR sp op inner = do
           (inner', innerCts) <- checkHigherRankArgument sp innerExpected inner
           let sectionTy = TcFunTy argumentTy resultTy
               pending = pendingAnnotation sectionTy [] [] [argumentTy]
-          pure (atSpan sp (ESectionR (Just (fromTcAnnotation pending)) op' inner'), sectionTy, simpleWanteds opCts <> innerCts)
+          pure (atSpan sp (ESectionR (Just (fromTcAnnotation pending)) op' inner'), sectionTy, applyValueArguments maxBound (simpleWanteds opCts) <> innerCts)
     _ -> do
       (inner', innerTy, innerCts) <- case zonkedOpTy of
         TcFunTy _ (TcFunTy innerExpected _) -> inferSectionOperand innerExpected inner
@@ -2562,7 +2683,7 @@ inferSectionR sp op inner = do
           pending = pendingAnnotation sectionTy [] [] [argumentTy]
           wanted = mkWantedCt (EqPred opTy operatorTy) evidence (AppOrigin sp) sp
           op'' = annotateOperatorCast operatorTy evidence op'
-      pure (atSpan sp (ESectionR (Just (fromTcAnnotation pending)) op'' inner'), sectionTy, simpleWanteds opCts <> innerCts <> simpleWanted wanted)
+      pure (atSpan sp (ESectionR (Just (fromTcAnnotation pending)) op'' inner'), sectionTy, applyValueArguments maxBound (simpleWanteds opCts) <> innerCts <> simpleWanted wanted)
 
 -- | Infer a section operand. An operand that uses an expected type gets the
 -- parameter type of the operator, as an application argument does. In @((\(x

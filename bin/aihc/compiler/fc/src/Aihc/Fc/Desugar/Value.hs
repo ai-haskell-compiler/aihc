@@ -2812,6 +2812,8 @@ onlyTailUses matchers name = go
         ExRec bindings inner -> all ((== 0) . countUses name . bindRhs) bindings && go inner
         ExCase scrutinee _ alternatives -> countUses name scrutinee == 0 && all (go . altRhs) alternatives
         ExCast inner _ -> go inner
+        ExPack _ _ inner -> go inner
+        ExUnpack _ _ package inner -> countUses name package == 0 && go inner
         _
           | Just (arguments, continuations) <- matcherCall expression [] ->
               all ((== 0) . countUses name) arguments && all (go . lambdaBody) continuations
@@ -2872,6 +2874,8 @@ countUses name = go 0
             ExCase scrutinee _ (NE.toList -> alternatives) -> foldl' go (go total scrutinee) (map altRhs alternatives)
             ExAbsurd scrutinee _ -> go total scrutinee
             ExCast inner _ -> go total inner
+            ExPack _ _ inner -> go total inner
+            ExUnpack _ _ package inner -> go (go total package) inner
             ExForeignCall _ _ arguments -> foldl' go total arguments
 
 -- | Replace every use of a variable with an expression. The name is fresh, so
@@ -2894,6 +2898,8 @@ substituteVar name value = go
           ExCase (go scrutinee) binder (fmap (\alternative -> alternative {altRhs = go (altRhs alternative)}) alternatives)
         ExAbsurd scrutinee resultType -> ExAbsurd (go scrutinee) resultType
         ExCast inner coercion -> ExCast (go inner) coercion
+        ExPack package witness inner -> ExPack package witness (go inner)
+        ExUnpack typeBinder binder package inner -> ExUnpack typeBinder binder (go package) (go inner)
         ExForeignCall call types arguments -> ExForeignCall call types (map go arguments)
 
 patternView :: Syn.Pattern -> Maybe (Syn.Expr, Syn.Pattern)
@@ -7889,6 +7895,7 @@ noteLambda location expression =
   case expression of
     ExTyLam binder body -> ExTyLam binder (noteLambda location body)
     ExCast inner coercion -> ExCast (noteLambda location inner) coercion
+    ExPack package witness inner -> ExPack package witness (noteLambda location inner)
     ExLam binder body
       | Nothing <- sourceNoteLocation (binderSource binder) ->
           ExLam binder {binderSource = SourceNote (Just location)} body
@@ -8006,6 +8013,8 @@ expressionFreeNames expression =
     ExCoercion _ -> Set.empty
     ExAbsurd scrutinee _ -> expressionFreeNames scrutinee
     ExCast inner _ -> expressionFreeNames inner
+    ExPack _ _ inner -> expressionFreeNames inner
+    ExUnpack _ binder package inner -> expressionFreeNames package <> Set.delete (binderName binder) (expressionFreeNames inner)
     ExForeignCall _ _ arguments -> foldMap expressionFreeNames arguments
   where
     alternativeFreeNames alternative =
@@ -8368,6 +8377,8 @@ compactStringValues declarations = do
                 ExCase <$> compact scrutinee <*> pure binder <*> mapM compactAlt alternatives
               ExAbsurd scrutinee resultType -> (`ExAbsurd` resultType) <$> compact scrutinee
               ExCast body coercion -> (`ExCast` coercion) <$> compact body
+              ExPack packageType witness body -> ExPack packageType witness <$> compact body
+              ExUnpack typeBinder binder packed body -> ExUnpack typeBinder binder <$> compact packed <*> compact body
               ExForeignCall call types arguments -> ExForeignCall call types <$> mapM compact arguments
               _ -> pure expression
       compactBind binding = do

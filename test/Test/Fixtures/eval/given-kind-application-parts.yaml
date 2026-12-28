@@ -1,0 +1,26 @@
+extensions: [ConstraintKinds, DataKinds, FlexibleContexts, FlexibleInstances, GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies, UndecidableInstances, UndecidableSuperClasses]
+modules:
+  - |
+    {-# LANGUAGE ConstraintKinds, DataKinds, FlexibleContexts, FlexibleInstances, GADTs, PolyKinds, RankNTypes, StandaloneKindSignatures, TypeFamilies, UndecidableInstances, UndecidableSuperClasses #-}
+    module Test where
+    import GHC.Types (Constraint, Type)
+    data P (a :: k) = P
+    class R (a :: k) where
+      r :: P a -> Int
+    instance {-# OVERLAPPABLE #-} R (a :: k) where
+      r _ = 100
+    instance R (a :: Type) where
+      r _ = 1
+    instance R (a :: Bool) where
+      r _ = 2
+    type Is :: j -> k -> Type
+    data Is a b where
+      Is :: Is a a
+    f :: forall k m n (g :: Type -> Type) (b :: m). Is [g n] [g m] -> Is n Type -> P b -> Int
+    f Is Is p = r p
+    result :: Int
+    result = f Is Is (P :: P Int)
+expression: result
+output: "I# 1"
+status: pass
+reason: The applications g n and g m below a type constructor are equal, so n is equal to m.

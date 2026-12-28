@@ -1,0 +1,27 @@
+extensions: [GADTs, PolyKinds, DataKinds, TypeFamilies, FlexibleContexts, FlexibleInstances, UndecidableInstances, StarIsType, AllowAmbiguousTypes]
+modules:
+- |
+  module Test where
+  data Eql a b where
+    Refl :: Eql a a
+  data P a = P
+  data L a = L
+  data Char = Char
+  data Int = Int
+  data Result = General | Special | Deep
+  type family F a
+  class O a where
+    o :: P a -> Result
+  instance {-# OVERLAPPABLE #-} O a where
+    o _ = General
+  type family K a
+  type instance K (L a) = F a
+  class C a where
+    c :: P a -> Result
+  instance C a => C (L a) where
+    c _ = Special
+  f :: (F a ~ L (K b), b ~ L a) => P (F a) -> P b -> Result
+  f x _ = c x
+typechecks: [false]
+status: pass
+reason: The givens F a ~ L (K b) and b ~ L a, with the type instance K (L a) = F a, give the cycle F a ~ L (F a). A recursive dictionary must not use the cycle, as in GHC.

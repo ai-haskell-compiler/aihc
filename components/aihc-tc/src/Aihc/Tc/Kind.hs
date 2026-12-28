@@ -11,6 +11,8 @@ module Aihc.Tc.Kind
     checkSurfaceType,
     checkRuntimeType,
     floatResultQuantifiers,
+    floatResultQuantifiersFrom,
+    sigmaRequiredSlots,
     substituteAvoidingCapture,
     substitutePredAvoidingCapture,
     unboxedSumType,
@@ -102,8 +104,10 @@ import Aihc.Tc.Syntax
 import Aihc.Tc.Types
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, forM_, replicateM, when, zipWithM, zipWithM_, (>=>))
+import Data.IntMap.Lazy qualified as LazyIntMap
 import Data.IntMap.Strict qualified as IntMap
-import Data.List (find, nub, tails)
+import Data.IntSet qualified as IntSet
+import Data.List (find, mapAccumL, nub, tails)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isNothing)
@@ -142,7 +146,9 @@ signatureScheme floatResult ty = do
   let implicitTvs = zipWith setTyVarKind kinds rawTvs
   let implicitEnv = scoped <> Map.fromList (zip freeVars (zip implicitTvs kinds))
   explicitParams <- makeParamEnvWith implicitEnv explicitBinders
-  let explicitTvs = map paramTyVar explicitParams
+  -- The binder of a visible @forall@ keeps its slot. See 'tvRequiredSlot'.
+  let explicitSlots = sigmaRequiredSlots ty
+      explicitTvs = zipWith setTyVarRequiredSlot explicitSlots (map paramTyVar explicitParams)
       -- A binder written as @forall {k}@ is inferred, as in GHC: a visible
       -- type application skips it.
       inferredTvs = [tyVar | (binder, tyVar) <- zip explicitBinders explicitTvs, tyVarBinderSpecificity binder == TyVarBInferred]
@@ -163,9 +169,12 @@ signatureScheme floatResult ty = do
   -- gives the predicates that the wildcard stands for.
   preds <- surfaceContextToPreds tvEnv (filter (not . isWildcardItem) (flattenSurfaceContext context))
   let (floatedTvs, floatedPreds, tcTy)
-        | floatResult = floatResultQuantifiers checkedBody
+        | floatResult = floatResultContextsFrom (length (catMaybes explicitSlots)) checkedBody
         | otherwise = ([], [], checkedBody)
-  pure (Scheme inferredTvs (implicitTvs <> specifiedTvs <> floatedTvs) (preds <> floatedPreds) tcTy)
+      -- The scheme records where each moved context was (see
+      -- 'schemePredDepths').
+      depths = map (const 0) preds <> map snd floatedPreds
+  pure (withPredDepths depths (Scheme inferredTvs (implicitTvs <> specifiedTvs <> floatedTvs) (preds <> map fst floatedPreds) tcTy))
 
 -- | Move the quantifiers and contexts of a function result to the front of
 -- the type. A type synonym can put them there: with @type Action a =
@@ -174,17 +183,45 @@ signatureScheme floatResult ty = do
 -- a signature that has the quantifiers at the front.
 floatResultQuantifiers :: TcType -> ([TyVarId], [Pred], TcType)
 floatResultQuantifiers ty =
-  case ty of
-    TcForAllTy tyVar inner ->
-      let (tyVars, predicates, body) = floatResultQuantifiers inner
-       in (tyVar : tyVars, predicates, body)
-    TcQualTy predicates inner ->
-      let (tyVars, morePredicates, body) = floatResultQuantifiers inner
-       in (tyVars, predicates <> morePredicates, body)
-    TcFunTy argument result ->
-      let (tyVars, predicates, body) = floatResultQuantifiers result
-       in (tyVars, predicates, TcFunTy argument body)
-    _ -> ([], [], ty)
+  let (tyVars, predicates, body) = floatResultContexts ty
+   in (tyVars, map fst predicates, body)
+
+-- | 'floatResultQuantifiers' for a type that comes after a number of
+-- visible arguments. See 'floatResultContextsFrom'.
+floatResultQuantifiersFrom :: Int -> TcType -> ([TyVarId], [Pred], TcType)
+floatResultQuantifiersFrom slot ty =
+  let (tyVars, predicates, body) = floatResultContextsFrom slot ty
+   in (tyVars, map fst predicates, body)
+
+-- | 'floatResultQuantifiers' with the depth of each predicate: the number
+-- of arguments that come before its context in the type.
+floatResultContexts :: TcType -> ([TyVarId], [(Pred, Int)], TcType)
+floatResultContexts = floatResultContextsFrom 0
+
+-- | 'floatResultContexts' for a type that comes after a number of visible
+-- arguments. The binder of a visible @forall@ gets its slot: the number of
+-- visible arguments before it (see 'tvRequiredSlot'). Thus the move to the
+-- front keeps the position of the argument.
+floatResultContextsFrom :: Int -> TcType -> ([TyVarId], [(Pred, Int)], TcType)
+floatResultContextsFrom = go 0
+  where
+    go :: Int -> Int -> TcType -> ([TyVarId], [(Pred, Int)], TcType)
+    go depth slot ty =
+      case ty of
+        TcForAllTy tyVar inner
+          | tvVisible tyVar ->
+              let (tyVars, predicates, body) = go depth (slot + 1) inner
+               in (setTyVarRequiredSlot (Just slot) tyVar : tyVars, predicates, body)
+          | otherwise ->
+              let (tyVars, predicates, body) = go depth slot inner
+               in (tyVar : tyVars, predicates, body)
+        TcQualTy predicates inner ->
+          let (tyVars, morePredicates, body) = go depth slot inner
+           in (tyVars, map (,depth) predicates <> morePredicates, body)
+        TcFunTy argument result ->
+          let (tyVars, predicates, body) = go (depth + 1) (slot + 1) result
+           in (tyVars, predicates, TcFunTy argument body)
+        _ -> ([], [], ty)
 
 -- | Put a polytype in prenex form, as 'floatResultQuantifiers' does for a
 -- signature. A function argument of type @forall a. C a => a -> forall b.
@@ -577,7 +614,7 @@ checkForallKind tvEnv ty expected = do
     openAgainst converted actual kind =
       case kind of
         TcForAllTy binder body -> do
-          variable <- setTyVarVisible (tvVisible binder) <$> freshSkolemTvOfKind (tvName binder) (tvKind binder)
+          variable <- copyTyVarVisibility binder <$> freshSkolemTvOfKind (tvName binder) (tvKind binder)
           case actual of
             TcForAllTy actualBinder _ -> unifyKindsAt (surfaceTypeSpan ty) (tvKind binder) (tvKind actualBinder)
             TcFunTy domain _ | tvVisible binder -> unifyKindsAt (surfaceTypeSpan ty) (tvKind binder) domain
@@ -840,6 +877,12 @@ convertNonSynonymTypeWithKinds tvEnv ty = do
             ForallTelescope ForallVisible _ -> True
             ForallTelescope ForallInvisible _ -> False
       pure (foldr (TcForAllTy . setTyVarVisible visible . paramTyVar) innerTy params, innerKind)
+    -- The parser gives this form with @DependentTypes@. The type checker
+    -- does not have existential types yet.
+    TExists {} -> do
+      emitError Nothing (OtherError "the type checker does not support an exists type")
+      meta <- freshMetaTv
+      pure (meta, typeKind kinds)
     _ -> do
       emitError Nothing (OtherError ("unsupported surface type in kind checker: " <> take 80 (show ty)))
       meta <- freshMetaTv
@@ -1383,7 +1426,7 @@ bindAvoidingCapture avoid substitution tyVar = do
   let kind = applySubst substitution (tvKind tyVar)
   binder <-
     if tvUnique tyVar `Set.member` avoid
-      then setTyVarVisible (tvVisible tyVar) <$> freshSkolemTvOfKind (tvName tyVar) kind
+      then copyTyVarVisibility tyVar <$> freshSkolemTvOfKind (tvName tyVar) kind
       else pure (setTyVarKind kind tyVar)
   pure (binder, Map.insert (tvUnique tyVar) (TcTyVar binder) substitution)
 
@@ -2239,17 +2282,18 @@ joinedEqualities isFamily equalities =
 rewriteGivenKind :: [(TcType, TcType)] -> TcType -> TcType
 rewriteGivenKind equalities = rewrite (acyclicRewrites equalities) Set.empty
   where
-    rewrite rewrites visited ty
-      | ty `Set.member` visited = ty
-      | otherwise =
-          case [replacement | (left, right) <- rewrites, Just replacement <- [replace ty left right]] of
-            replacement : _ -> rewrite rewrites (Set.insert ty visited) replacement
-            [] -> case ty of
-              TcKindedTyCon {} -> ty
-              TcTyConApp constructor kindArguments arguments -> TcTyConApp constructor (map recur kindArguments) (map recur arguments)
-              TcFunTy argument result -> TcFunTy (recur argument) (recur result)
-              TcAppTy function argument -> TcAppTy (recur function) (recur argument)
-              _ -> ty
+    -- An equality replaces only a variable.
+    rewrite rewrites visited ty =
+      case ty of
+        TcTyVar {}
+          | ty `Set.notMember` visited,
+            replacement : _ <- [replacement | (left, right) <- rewrites, Just replacement <- [replace ty left right]] ->
+              rewrite rewrites (Set.insert ty visited) replacement
+        TcKindedTyCon {} -> ty
+        TcTyConApp constructor kindArguments arguments -> TcTyConApp constructor (map recur kindArguments) (map recur arguments)
+        TcFunTy argument result -> TcFunTy (recur argument) (recur result)
+        TcAppTy function argument -> TcAppTy (recur function) (recur argument)
+        _ -> ty
       where
         recur = rewrite rewrites visited
     replace ty left@(TcTyVar a) right@(TcTyVar b)
@@ -2279,15 +2323,25 @@ acyclicRewrites equalities =
     rewriteSource (TcTyVar a, right) = Just (a, right)
     rewriteSource (left, TcTyVar b) = Just (b, left)
     rewriteSource _ = Nothing
-    rewrites = catMaybes sources
-    successors (_, target) = [source | source@(variable, _) <- rewrites, typeMentionsTyVar variable target]
-    onCycle start = go Set.empty (successors start)
+    variables = IntSet.fromList [key variable | (variable, _) <- catMaybes sources]
+    -- The rewritten variables that the target of each variable mentions. A
+    -- variable with more than one rewrite uses the first one.
+    --
+    -- A walk of each target for each variable was the largest cost of
+    -- @DataFrame.Internal.Interpreter.Closure@ in @dataframe-core@.
+    successors = LazyIntMap.fromListWith (\_ first -> first) [(key variable, mentioned target) | (variable, target) <- catMaybes sources]
+    mentioned target = IntSet.intersection variables (typesMentionedUniques [target])
+    key variable = let Unique unique = tvUnique variable in unique
+    onCycle (variable, target) = go IntSet.empty (mentioned target)
       where
-        go _ [] = False
-        go seen (next@(variable, _) : rest)
-          | tvUnique variable == tvUnique (fst start) = True
-          | tvUnique variable `Set.member` seen = go seen rest
-          | otherwise = go (Set.insert (tvUnique variable) seen) (successors next <> rest)
+        start = key variable
+        go seen fresh
+          | IntSet.member start fresh = True
+          | IntSet.null fresh = False
+          | otherwise =
+              let seen' = IntSet.union seen fresh
+                  next = IntSet.unions [LazyIntMap.findWithDefault IntSet.empty found successors | found <- IntSet.toList fresh]
+               in go seen' (IntSet.difference next seen')
 
 -- | The equalities of the parts of given equalities between applications.
 -- The kinds of the parts can be different, thus the parts give kind
@@ -3069,6 +3123,33 @@ splitSigma ty =
       (context, body) = splitContext qualifiedBody
       (innerBinders, innerBody) = splitForalls body
    in (binders <> innerBinders, context, innerBody)
+
+-- | The slot of each binder that 'splitSigma' gives, in the same order. The
+-- binder of a visible @forall@ has a slot, and the slot is the number of
+-- such binders before it. See 'tvRequiredSlot'.
+sigmaRequiredSlots :: Type -> [Maybe Int]
+sigmaRequiredSlots ty =
+  let (outer, qualifiedBody) = splitForallVisibilities ty
+      (_, body) = splitContext qualifiedBody
+      (inner, _) = splitForallVisibilities body
+   in snd (mapAccumL slotOf 0 (outer <> inner))
+  where
+    slotOf next visible
+      | visible = (next + 1, Just next)
+      | otherwise = (next, Nothing)
+
+-- | For each binder that 'splitForalls' gives, whether its @forall@ is
+-- visible.
+splitForallVisibilities :: Type -> ([Bool], Type)
+splitForallVisibilities ty =
+  case ty of
+    TSourceSpan _ inner -> splitForallVisibilities inner
+    TParen inner -> splitForallVisibilities inner
+    TForall telescope inner ->
+      let (visibilities, body) = splitForallVisibilities inner
+          visible = forallTelescopeVisibility telescope == ForallVisible
+       in (map (const visible) (forallTelescopeBinders telescope) <> visibilities, body)
+    _ -> ([], ty)
 
 splitForalls :: Type -> ([TyVarBinder], Type)
 splitForalls ty =

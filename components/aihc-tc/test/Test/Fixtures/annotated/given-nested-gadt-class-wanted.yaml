@@ -1,0 +1,16 @@
+extensions: [GADTs, DataKinds, KindSignatures, PolyKinds, StarIsType, TypeOperators]
+modules:
+- |
+  module Test where
+  data TList (ts :: [*]) where
+    TCons :: t -> TList ts -> TList (t ': ts)
+  data Bool = True
+  data Char = Char
+  class Same t where
+    same :: t -> t
+  instance Same Char where
+    same x = x
+  f :: TList (Bool ': Char ': ts) -> Char
+  f (TCons _ (TCons x _)) = same x
+status: pass
+reason: The two patterns together give t1 ~ Char for the type of x. The class wanted Same t1 again finds the instance of Char, as in GHC.

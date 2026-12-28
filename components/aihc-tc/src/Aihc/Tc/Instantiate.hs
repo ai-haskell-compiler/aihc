@@ -21,7 +21,9 @@ data Instantiation = Instantiation
     -- | The arguments of the specified binders only: what visible type
     -- applications instantiate, in order.
     instSpecifiedArgs :: ![TcType],
-    instPreds :: ![Pred]
+    instPreds :: ![Pred],
+    -- | The depth of each predicate (see 'schemePredDepths').
+    instPredDepths :: ![Int]
   }
   deriving (Eq, Show)
 
@@ -35,7 +37,7 @@ instantiate scheme = do
   pure (instType inst, instPreds inst)
 
 instantiateWithArgs :: TypeScheme -> TcM Instantiation
-instantiateWithArgs (Scheme inferred specified preds body) = do
+instantiateWithArgs scheme@(Scheme inferred specified preds body) = do
   let tvs = inferred <> specified
   -- Allocate in binder order so later binder kinds can refer to earlier
   -- instantiations (for example @b :: TYPE r@).
@@ -49,7 +51,8 @@ instantiateWithArgs (Scheme inferred specified preds body) = do
       { instType = body',
         instTypeArgs = typeArgs,
         instSpecifiedArgs = drop (length inferred) typeArgs,
-        instPreds = preds'
+        instPreds = preds',
+        instPredDepths = schemePredDepths scheme
       }
   where
     extendSubst subst tv = do
