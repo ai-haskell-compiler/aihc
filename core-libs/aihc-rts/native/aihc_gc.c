@@ -216,6 +216,46 @@ static AihcMarkStack aihc_mark_stack;
    cycle also stay in a stop. When the mark without a stop has no work, it
    asks for that stop. */
 
+/* The snapshot of the local heaps.
+
+   A young object that exists at the start of a cycle can name an old
+   object, and the deletion barrier does not shade for a store into a young
+   object. Thus the snapshot scans the young objects as roots. The stop
+   that starts a cycle after a local collection does not scan the local
+   heap of each capability, because that work grows with the number of
+   capabilities and with their gen1. It scans the local heap of its leader,
+   which that collection made exact. Each other capability gets a pending
+   mark.
+
+   A capability with the mark takes its part of the snapshot before it
+   runs program code: at the end of its park, or when it starts to run
+   after an idle wait or a foreign call. See aihc_gc_snapshot_resume. It
+   collects its gen1, so its local heap holds only live objects. Then it
+   shades the old referents of the objects of its local heap, as a barrier
+   does. The other capabilities run during this work. A copy that this
+   collection makes in gen2 is black, and the marker does not scan it, so
+   the collection shades its referents too.
+
+   This is correct, because the capability changed no object between the
+   start of the cycle and its scan, and no other capability can reach its
+   local heap. An old object that only a young object named at the start
+   of the cycle still has that reference at the scan, or it is not
+   reachable.
+
+   The cycle does not end while a capability has the mark. The leader of a
+   stop takes the snapshot for each capability that still has the mark: a
+   mark slice does it when it has no other work, and each stop that is not
+   a gen2 step does it at its start, because its collection can move the
+   objects of every local heap. The leader collects the gen1 of that
+   capability and scans its local heap. */
+static uint8_t aihc_snapshot_pending[AIHC_CAPABILITY_MAX];
+/* The collection of a capability is a part of a snapshot: it shades the
+   referents of the gen2 copies that it makes. */
+static uint8_t aihc_snapshot_collecting[AIHC_CAPABILITY_MAX];
+/* The leader of a stop collects the local heap of a different capability
+   for the snapshot. That collection does no gen2 step. */
+static int aihc_snapshot_resolving;
+
 /* A capability uses the state of the marker outside a stop. An atomic
    exchange takes the flag. */
 static int aihc_marker_busy;
@@ -299,6 +339,7 @@ static AihcValue *aihc_compact_owner(const AihcValue *value) {
 static void aihc_mark_old(AihcCapability *capability, AihcValue *value);
 static int aihc_marks_object(const AihcValue *object);
 static void aihc_shade_fields(AihcCapability *capability, AihcValue *object);
+static void aihc_shade_object(AihcCapability *capability, AihcValue *object);
 static void aihc_shade_old(AihcCapability *capability, AihcValue *value);
 static void aihc_shade_elements(AihcCapability *capability, AihcValue *array,
                                 uint64_t first, uint64_t end);
@@ -588,6 +629,13 @@ void aihc_gc_profile_sum(const AihcMachine *machine, AihcGcProfile *sum) {
     sum->shared_mark_ns += part->shared_mark_ns;
     sum->shared_mark_bytes += part->shared_mark_bytes;
     sum->shared_mark_deferred_count += part->shared_mark_deferred_count;
+    sum->snapshot_own_count += part->snapshot_own_count;
+    sum->snapshot_own_ns += part->snapshot_own_ns;
+    if (part->snapshot_own_max_ns > sum->snapshot_own_max_ns) {
+      sum->snapshot_own_max_ns = part->snapshot_own_max_ns;
+    }
+    sum->snapshot_leader_count += part->snapshot_leader_count;
+    sum->snapshot_leader_ns += part->snapshot_leader_ns;
     sum->nursery_survivor_bytes += part->nursery_survivor_bytes;
     sum->gen1_survivor_bytes += part->gen1_survivor_bytes;
     sum->gen1_collected_bytes += part->gen1_collected_bytes;
@@ -1533,6 +1581,9 @@ static void aihc_gen2_begin_marking(AihcCapability *capability) {
   aihc_mark_stack.count = 0;
   aihc_mark_rescan.count = 0;
   aihc_remark_wanted = 0;
+  /* A stop that gives a cycle up took each pending snapshot at its
+     start. */
+  memset(aihc_snapshot_pending, 0, sizeof(aihc_snapshot_pending));
   /* The shades of a cycle that is given up belong to its snapshot. */
   aihc_mark_buffers_clear();
   aihc_address_set_clear(&aihc_cycle_statics);
@@ -3890,14 +3941,24 @@ aihc_trace_program(AihcGcContext *context, int enumerated) {
       AihcValue *object = work->pinned.items[--work->pinned.count];
       aihc_scan_object(context, object,
                        aihc_pinned_generation(aihc_pinned_block_of(object)));
+      if (aihc_snapshot_collecting[capability->index]) {
+        /* A block that enters gen2 now is black. */
+        aihc_shade_object(capability, object);
+      }
       continue;
     }
     if (work->gen2.count != 0) {
       /* The scan of a gen2 object mostly adds gen2 objects, so the list is
          empty before the other lists are tested again. */
+      int shade = aihc_snapshot_collecting[capability->index];
       do {
         AihcValue *object = work->gen2.items[--work->gen2.count];
         aihc_scan_heap_object(context, object, 2, enumerated);
+        if (shade) {
+          /* The copy is black, and the snapshot did not scan its
+             original. See "The snapshot of the local heaps". */
+          aihc_shade_object(capability, object);
+        }
       } while (work->gen2.count != 0);
       continue;
     }
@@ -5594,6 +5655,11 @@ static void aihc_shade_fields(AihcCapability *capability, AihcValue *object) {
   if (!aihc_marks_object(object)) {
     return;
   }
+  aihc_shade_object(capability, object);
+}
+
+/* Shade the old referents of an object of any generation. */
+static void aihc_shade_object(AihcCapability *capability, AihcValue *object) {
   AihcSlot header = __atomic_load_n(&object->header, __ATOMIC_ACQUIRE);
   const AihcInfo *info = aihc_header_info_table(header);
   AihcObjectKind kind = info->object_kind;
@@ -5786,8 +5852,31 @@ static void aihc_mark_copies(AihcCapability *capability,
   }
 }
 
+/* Scan the local heap of one capability for the snapshot: its gen1, its
+   nursery, and its young fixed blocks. The caller leads a stop. */
+static void aihc_snapshot_scan(AihcCapability *capability,
+                               AihcCapability *other) {
+  for (const AihcHeapBlock *block = other->gen1.first; block != NULL;
+       block = block->link) {
+    aihc_mark_range(capability, block->start, block->next);
+  }
+  /* After a local collection, the nursery of another capability holds
+     young objects, which the snapshot scans as it scans gen1. */
+  aihc_mark_range(capability, other->heap_start, other->heap_next);
+  /* A young block is only on a young list. */
+  for (AihcPinnedBlock *block =
+           aihc_pinned_list(capability->machine, other->index);
+       block != NULL; block = block->next) {
+    if (aihc_pinned_generation(block) < 2) {
+      aihc_mark_young_object(capability, (AihcValue *)block->object);
+    }
+  }
+}
+
 /* Take the snapshot of a cycle at the end of a collection that copied gen1
-   into gen2. The roots and the top chunk of each stack are scanned at
+   into gen2. With ragged, the snapshot does not scan the local heap of a
+   capability that is not the leader. See "The snapshot of the local
+   heaps". The roots and the top chunk of each stack are scanned at
    once, which is bounded. Lower chunks are deferred. The young objects
    that exist at the snapshot are scanned as roots too: the survivors of
    the nursery, which the collection put in gen1, and the pinned blocks
@@ -5795,19 +5884,19 @@ static void aihc_mark_copies(AihcCapability *capability,
    does not shade young objects, so they are scanned now. The work is
    bounded by the nursery size. */
 static void aihc_cycle_start(AihcCapability *capability, uint64_t root_count,
-                             AihcSlot *roots, const AihcSrt *srt) {
+                             AihcSlot *roots, const AihcSrt *srt, int ragged) {
   AihcMachine *machine = capability->machine;
   machine->gen2_cycle_full = 0;
   aihc_gen2_begin_marking(capability);
   for (uint64_t index = 0; index < machine->capability_count; ++index) {
     AihcCapability *other = machine->capabilities[index];
-    for (const AihcHeapBlock *block = other->gen1.first; block != NULL;
-         block = block->link) {
-      aihc_mark_range(capability, block->start, block->next);
+    if (ragged && other != capability) {
+      /* The capability takes this part of the snapshot. See "The snapshot
+         of the local heaps". */
+      __atomic_store_n(&aihc_snapshot_pending[index], 1, __ATOMIC_RELEASE);
+      continue;
     }
-    /* After a local collection, the nursery of another capability holds
-       young objects, which the snapshot scans as it scans gen1. */
-    aihc_mark_range(capability, other->heap_start, other->heap_next);
+    aihc_snapshot_scan(capability, other);
   }
   aihc_visit_roots(capability, root_count, roots, aihc_snapshot_root,
                    capability);
@@ -5841,16 +5930,6 @@ static void aihc_cycle_start(AihcCapability *capability, uint64_t root_count,
     if (aihc_running_capability(capability->machine, stack) == NULL &&
         stack->top != NULL) {
       aihc_mark_frames(capability, stack->top);
-    }
-  }
-  /* A young block is only on a young list. */
-  for (uint64_t index = 0; index < capability->machine->capability_count;
-       ++index) {
-    for (AihcPinnedBlock *block = aihc_pinned_list(capability->machine, index);
-         block != NULL; block = block->next) {
-      if (aihc_pinned_generation(block) < 2) {
-        aihc_mark_young_object(capability, (AihcValue *)block->object);
-      }
     }
   }
 }
@@ -6124,14 +6203,16 @@ static void aihc_cycle_finish(AihcCapability *capability) {
    sweep all of gen2, and the sweep adds its own time. */
 static void aihc_cycle_start_timed(AihcCapability *capability,
                                    uint64_t root_count, AihcSlot *roots,
-                                   const AihcSrt *srt) {
+                                   const AihcSrt *srt, int ragged) {
   uint64_t started_ns = aihc_host_monotonic_ns();
   uint64_t sweep_ns = capability->gc_sweep_time_ns;
-  aihc_cycle_start(capability, root_count, roots, srt);
+  aihc_cycle_start(capability, root_count, roots, srt, ragged);
   aihc_stop_phase_add(capability, AIHC_STOP_PHASE_CYCLE_START,
                       aihc_host_monotonic_ns() - started_ns -
                           (capability->gc_sweep_time_ns - sweep_ns));
 }
+
+static int aihc_snapshot_resolve_all(AihcCapability *capability);
 
 /* Do mark work up to a budget of scanned bytes, and end the cycle when
    nothing is left: the mark stack, the static reference tables, and the
@@ -6214,6 +6295,9 @@ static uint64_t aihc_mark_slice_work(AihcCapability *capability,
       continue;
     }
     if (aihc_mark_buffers_mark(capability)) {
+      continue;
+    }
+    if (aihc_snapshot_resolve_all(capability)) {
       continue;
     }
     if (aihc_weak_cycle_step(capability)) {
@@ -6766,8 +6850,23 @@ static void aihc_collect_follow(AihcCapability *capability, int follow,
                                 uint64_t root_count, AihcSlot *roots,
                                 const AihcSrt *srt) {
   AihcMachine *machine = capability->machine;
+  if (__atomic_load_n(&aihc_snapshot_pending[capability->index],
+                      __ATOMIC_ACQUIRE)) {
+    /* This capability parked in the stop that started the cycle, on its
+       way to this stop. It ran no program code after that stop, so its
+       local heap is as it was at the start of the cycle. */
+    if (machine->gen2_cycle_active) {
+      uint64_t started_ns = aihc_host_monotonic_ns();
+      aihc_snapshot_scan(capability, capability);
+      AihcGcProfile *profile = &aihc_gc_profiles[capability->index];
+      ++profile->snapshot_leader_count;
+      profile->snapshot_leader_ns += aihc_host_monotonic_ns() - started_ns;
+    }
+    __atomic_store_n(&aihc_snapshot_pending[capability->index], 0,
+                     __ATOMIC_RELEASE);
+  }
   if ((follow & AIHC_FOLLOW_CYCLE_START) != 0 && !machine->gen2_cycle_active) {
-    aihc_cycle_start_timed(capability, root_count, roots, srt);
+    aihc_cycle_start_timed(capability, root_count, roots, srt, 1);
   }
   if (machine->gen2_cycle_active) {
     uint64_t budget = machine->deferred_mark_bytes;
@@ -7209,10 +7308,10 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
       /* The start scans every local heap and every stack. */
       follow |= AIHC_FOLLOW_CYCLE_START;
     } else {
-      aihc_cycle_start_timed(capability, root_count, roots, srt);
+      aihc_cycle_start_timed(capability, root_count, roots, srt, 0);
     }
   }
-  if (capability->machine->gen2_cycle_active) {
+  if (capability->machine->gen2_cycle_active && !aihc_snapshot_resolving) {
     /* A full collection marked everything it reached: the slice runs the
        cycle to its end. */
     uint64_t budget = collected == 2
@@ -7277,6 +7376,128 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
     aihc_heap_census(capability);
   }
   return follow;
+}
+
+/* Shade the old referents of the objects of one range of a local heap. */
+static void aihc_shade_range(AihcCapability *capability, uint8_t *start,
+                             uint8_t *end) {
+  uint8_t *cursor = start;
+  while (cursor < end) {
+    AihcValue *object = (AihcValue *)cursor;
+    if (object->header == 0) {
+      cursor += sizeof(AihcSlot);
+      continue;
+    }
+    aihc_shade_object(capability, object);
+    cursor += sizeof(AihcSlot) * aihc_value_words(object);
+  }
+  /* The buffer does not grow with the size of the local heap. */
+  aihc_shade_finish(capability);
+}
+
+/* Take the part of the snapshot of a capability with the pending mark. See
+   "The snapshot of the local heaps". The capability is at a safepoint, and
+   it ran no program code after the stop that started the cycle. The roots
+   are those of the safepoint. */
+void aihc_gc_snapshot_resume(AihcCapability *capability, uint64_t root_count,
+                             AihcSlot *roots) {
+  if (!__atomic_load_n(&aihc_snapshot_pending[capability->index],
+                       __ATOMIC_ACQUIRE)) {
+    return;
+  }
+  uint64_t started_ns = aihc_host_monotonic_ns();
+  AihcMachine *machine = capability->machine;
+  /* The collection leaves only live objects in the local heap. When it
+     needs a stop for a gen2 step, the capability leads that stop with the
+     mark, and aihc_collect_follow takes the snapshot there. */
+  aihc_snapshot_collecting[capability->index] = 1;
+  aihc_collect(capability, AIHC_GC_REASON_REQUEST, 1, 0, 0, 1, root_count,
+               roots, NULL);
+  aihc_snapshot_collecting[capability->index] = 0;
+  if (__atomic_load_n(&aihc_snapshot_pending[capability->index],
+                      __ATOMIC_ACQUIRE)) {
+    /* No stop came after the test above, so the cycle is the same. */
+    if (machine->gen2_cycle_active) {
+      for (const AihcHeapBlock *block = capability->gen1.first; block != NULL;
+           block = block->link) {
+        aihc_shade_range(capability, block->start, block->next);
+      }
+      aihc_shade_range(capability, capability->heap_start,
+                       capability->heap_next);
+      for (AihcPinnedBlock *block =
+               aihc_pinned_list(machine, capability->index);
+           block != NULL; block = block->next) {
+        if (aihc_pinned_generation(block) < 2) {
+          aihc_shade_object(capability, (AihcValue *)block->object);
+        }
+      }
+      aihc_shade_finish(capability);
+    }
+    __atomic_store_n(&aihc_snapshot_pending[capability->index], 0,
+                     __ATOMIC_RELEASE);
+  }
+  AihcGcProfile *profile = &aihc_gc_profiles[capability->index];
+  uint64_t duration_ns = aihc_host_monotonic_ns() - started_ns;
+  ++profile->snapshot_own_count;
+  profile->snapshot_own_ns += duration_ns;
+  if (duration_ns > profile->snapshot_own_max_ns) {
+    profile->snapshot_own_max_ns = duration_ns;
+  }
+}
+
+/* The leader of a stop takes the snapshot for each capability that still
+   has the pending mark. Such a capability is parked or does not run, and
+   it ran no program code after the stop that started the cycle. The leader
+   collects its gen1 first, so the scan finds only live objects. The caller
+   holds the heap lock. The result is not zero when a capability had the
+   mark. */
+static int aihc_snapshot_resolve_all(AihcCapability *capability) {
+  if (aihc_snapshot_resolving) {
+    return 0;
+  }
+  AihcMachine *machine = capability->machine;
+  int any = 0;
+  for (uint64_t index = 0; index < machine->capability_count; ++index) {
+    AihcCapability *other = machine->capabilities[index];
+    if (!__atomic_load_n(&aihc_snapshot_pending[other->index],
+                         __ATOMIC_ACQUIRE)) {
+      continue;
+    }
+    any = 1;
+    if (machine->gen2_cycle_active) {
+      uint64_t started_ns = aihc_host_monotonic_ns();
+      if (other != capability) {
+        /* The roots of a capability that does not run are in its
+           records. The leader has roots that are not there, so its own
+           local heap is scanned as it is. */
+        aihc_snapshot_resolving = 1;
+        aihc_snapshot_collecting[other->index] = 1;
+        (void)aihc_collect_stopped(other, AIHC_GC_REASON_REQUEST, 1, 0, 0, 1, 0,
+                                   0, NULL, NULL);
+        aihc_snapshot_collecting[other->index] = 0;
+        aihc_snapshot_resolving = 0;
+      }
+      aihc_snapshot_scan(capability, other);
+      AihcGcProfile *profile = &aihc_gc_profiles[capability->index];
+      ++profile->snapshot_leader_count;
+      profile->snapshot_leader_ns += aihc_host_monotonic_ns() - started_ns;
+    }
+    __atomic_store_n(&aihc_snapshot_pending[other->index], 0, __ATOMIC_RELEASE);
+  }
+  return any;
+}
+
+/* The start of a stop, for its leader. A stop that is not a gen2 step can
+   move the objects of every local heap, so the leader first takes each
+   pending snapshot. */
+void aihc_gc_stop_started(AihcCapability *capability, AihcStopCause cause) {
+  if (cause == AIHC_STOP_CAUSE_GEN2_STEP) {
+    return;
+  }
+  AihcMachine *machine = capability->machine;
+  aihc_heap_lock(machine);
+  (void)aihc_snapshot_resolve_all(capability);
+  aihc_heap_unlock(machine);
 }
 
 static _Noreturn void aihc_heap_exhausted(void) {

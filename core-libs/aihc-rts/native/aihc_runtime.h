@@ -581,7 +581,8 @@ typedef enum {
   AIHC_GC_REASON_PUSH,
   /* The -M limit needs a full collection. */
   AIHC_GC_REASON_HEAP_LIMIT,
-  /* A request of the program or of the runtime start. */
+  /* A request of the program, of the runtime start, or of the snapshot of a
+     gen2 cycle. */
   AIHC_GC_REASON_REQUEST,
   AIHC_GC_REASON_COUNT
 } AihcGcReason;
