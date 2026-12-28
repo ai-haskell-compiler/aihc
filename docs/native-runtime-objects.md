@@ -581,7 +581,7 @@ writes no file. An empty value counts as an unset variable.
   object that a copy cannot promote. `gc_push_count` counts a push of
   threads to an idle capability. `gc_heap_limit_count` counts a full
   collection for the `-M` limit. `gc_request_count` counts a request of
-  the program or of the runtime start.
+  the program, of the runtime start, or of the snapshot of a gen2 cycle.
 - `gc_gen2_limit_count` counts the collections that copied gen1 only
   because gen2 was above its limit.
 - `gc_soft_limit_count` counts the gen1 copies and the gen2 cycles that

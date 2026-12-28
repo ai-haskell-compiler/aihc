@@ -186,8 +186,19 @@ It visits the roots of its capability, the roots of its caller, and the roots of
 It does not scan the global objects of its remembered set, because a store into a global object promotes the value.
 It drops these entries from the set. The kept stacks reach the frames that the waiters name, and each collection updates the links from the global queues of a thread to its young queues.
 It scans no frame of a chunk of another capability, and it changes no stack, gen1 cursor, or spare chunk of another capability.
-The start of a gen2 cycle needs a stop, because it scans every local heap and every stack.
+The start of a gen2 cycle needs a stop, because it scans the roots of every capability and every stack.
 A local collection without a stop therefore defers the start to a later stop.
+That stop scans the local heap of its leader only, which the local collection made exact.
+Each other capability gets a pending mark, and it takes its part of the snapshot before it runs program code again.
+It collects its gen1, and then it puts the old referents of the objects of its local heap in its mark buffer.
+The other capabilities run during this work.
+This is correct without an insertion barrier, because the capability changed no object between the start of the cycle and its scan.
+The collection of that capability also shades the referents of each copy that it makes in gen2, because that copy is black.
+A capability that did not run during the stop takes its part when it starts to run: after an idle wait or after a safe foreign call.
+A cycle does not end while a capability has the pending mark.
+The leader of a stop takes the snapshot for each capability that still has the mark.
+A mark slice in a stop does this when it has no other work.
+A stop that is not a gen2 step does this at its start, because its collection can move the objects of every local heap.
 It also defers the mark work.
 A capability does the deferred mark work at the end of its local collection, while the other capabilities run.
 One capability marks at a time: it holds the marker flag, which guards the state of the marker outside a stop.

@@ -593,7 +593,7 @@ static char *aihc_append_histogram(char *cursor, const char *name,
 }
 
 /* The most bytes that aihc_append_collector writes: 17 histograms of at
-   most 1100 bytes each, and 56 numbers with their names. */
+   most 1100 bytes each, and 61 numbers with their names. */
 #define AIHC_COLLECTOR_TEXT_BYTES 24576
 
 /* The names of the stop causes and of the stop phases, in the order of
@@ -670,6 +670,11 @@ static char *aihc_append_collector(char *cursor, const AihcMachine *machine) {
       {", \"shared_mark_bytes\": ", profile->shared_mark_bytes},
       {", \"shared_mark_deferred_count\": ",
        profile->shared_mark_deferred_count},
+      {",\n  \"snapshot_own_count\": ", profile->snapshot_own_count},
+      {", \"snapshot_own_ns\": ", profile->snapshot_own_ns},
+      {", \"snapshot_own_max_ns\": ", profile->snapshot_own_max_ns},
+      {", \"snapshot_leader_count\": ", profile->snapshot_leader_count},
+      {", \"snapshot_leader_ns\": ", profile->snapshot_leader_ns},
       {",\n  \"update_gen1_count\": ", profile->update_gen1_count},
       {", \"update_old_count\": ", profile->update_old_count},
       {", \"store_gen1_count\": ", profile->store_gen1_count},
@@ -1262,6 +1267,8 @@ static void aihc_capability_reacquire(AihcCapability *capability) {
   --machine->foreign_count;
   ++machine->running_count;
   aihc_host_lock_release(machine->stop_lock);
+  /* A cycle can have started during the call. */
+  aihc_gc_snapshot_resume(capability, 0, NULL);
 }
 
 /* A safe call that saved the context of its thread. The record belongs to
@@ -1752,6 +1759,8 @@ static void aihc_handover_acquire(AihcCapability *capability,
        started after the grant. */
     if (granted) {
       aihc_safepoint(capability, 0, NULL);
+    } else {
+      aihc_gc_snapshot_resume(capability, 0, NULL);
     }
   }
   capability->current_thread = call->thread;
@@ -3553,6 +3562,8 @@ void aihc_idle_exit(AihcCapability *capability) {
   }
   ++machine->running_count;
   aihc_host_lock_release(machine->stop_lock);
+  /* A cycle can have started during the idle wait. */
+  aihc_gc_snapshot_resume(capability, 0, NULL);
 }
 
 void aihc_capability_object_lock(AihcCapability *capability) {
@@ -3616,20 +3627,25 @@ static void aihc_park(AihcMachine *machine) {
 void aihc_safepoint(AihcCapability *capability, uint64_t root_count,
                     AihcSlot *roots) {
   AihcMachine *machine = capability->machine;
-  if (machine->stop_lock == NULL || capability->stop_depth != 0 ||
-      !__atomic_load_n(&machine->stop_requested, __ATOMIC_ACQUIRE)) {
+  if (machine->stop_lock == NULL || capability->stop_depth != 0) {
     return;
   }
-  /* A root frame publishes the roots, so the collection of the leader
-     updates them. */
-  AihcRootFrame frame;
-  aihc_roots_enter(capability, &frame, root_count, roots);
-  aihc_host_lock_acquire(machine->stop_lock);
-  if (machine->stop_requested) {
-    aihc_park(machine);
+  if (__atomic_load_n(&machine->stop_requested, __ATOMIC_ACQUIRE)) {
+    /* A root frame publishes the roots, so the collection of the leader
+       updates them. */
+    AihcRootFrame frame;
+    aihc_roots_enter(capability, &frame, root_count, roots);
+    aihc_host_lock_acquire(machine->stop_lock);
+    if (machine->stop_requested) {
+      aihc_park(machine);
+    }
+    aihc_host_lock_release(machine->stop_lock);
+    aihc_roots_leave(capability, &frame);
   }
-  aihc_host_lock_release(machine->stop_lock);
-  aihc_roots_leave(capability, &frame);
+  /* The stop can have started a gen2 cycle. The capability takes its part
+     of the snapshot before it runs program code. A capability that was
+     not running during that stop takes its part at its first safepoint. */
+  aihc_gc_snapshot_resume(capability, root_count, roots);
 }
 
 void aihc_stop_phase_add(const AihcCapability *capability, AihcStopPhase phase,
@@ -3665,6 +3681,7 @@ void aihc_stop_begin(AihcCapability *capability, AihcStopCause cause,
   aihc_stop_phase_ns[cause][AIHC_STOP_PHASE_WAIT] += wait_ns;
   aihc_host_lock_release(machine->stop_lock);
   aihc_roots_leave(capability, &frame);
+  aihc_gc_stop_started(capability, cause);
 }
 
 void aihc_stop_end(AihcCapability *capability) {

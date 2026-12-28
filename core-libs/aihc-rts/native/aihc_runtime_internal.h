@@ -1442,6 +1442,13 @@ typedef enum AihcStopPhase {
    returns, until the matching end. A stop that the caller already leads
    only counts one more level. See "Stop-the-world synchronisation" in
    docs/multi-threaded-rts-design.md. */
+/* The snapshot of a gen2 cycle. See "The snapshot of the local heaps" in
+   aihc_gc.c. A capability calls the first function before it runs program
+   code after a stop or after a time in which it did not run. The leader of
+   a stop calls the second function when the stop starts. */
+void aihc_gc_snapshot_resume(AihcCapability *capability, uint64_t root_count,
+                             AihcSlot *roots);
+void aihc_gc_stop_started(AihcCapability *capability, AihcStopCause cause);
 void aihc_stop_begin(AihcCapability *capability, AihcStopCause cause,
                      uint64_t root_count, AihcSlot *roots);
 void aihc_stop_end(AihcCapability *capability);
@@ -1520,6 +1527,15 @@ typedef struct AihcGcProfile {
   uint64_t shared_mark_ns;
   uint64_t shared_mark_bytes;
   uint64_t shared_mark_deferred_count;
+  /* The snapshot of a gen2 cycle: the number of times a capability took
+     the snapshot of its own local heap, the time, and the longest time.
+     Then the number of times the leader of a stop took the snapshot of a
+     different capability, and the time. */
+  uint64_t snapshot_own_count;
+  uint64_t snapshot_own_ns;
+  uint64_t snapshot_own_max_ns;
+  uint64_t snapshot_leader_count;
+  uint64_t snapshot_leader_ns;
   /* The copied bytes whose original was in a nursery, or in gen1. */
   uint64_t nursery_survivor_bytes;
   uint64_t gen1_survivor_bytes;
