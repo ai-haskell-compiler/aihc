@@ -1,0 +1,39 @@
+program: |
+  constructor Just [BoxedRep Lifted]
+  constructor Pair [BoxedRep Lifted, BoxedRep Lifted]
+
+  $wrap (key :: IntRep) (value :: BoxedRep Lifted) -> BoxedRep Lifted =
+    just :: BoxedRep Lifted <-
+      store (CJust (value :: BoxedRep Lifted))
+    pair :: BoxedRep Lifted <-
+      store (CPair (just :: BoxedRep Lifted) (value :: BoxedRep Lifted))
+    case (key :: IntRep) as key%2 :: IntRep of
+      (0 :: IntRep) ->
+        constant (pair :: BoxedRep Lifted)
+      _ ->
+        store (CPair (value :: BoxedRep Lifted) (just :: BoxedRep Lifted))
+
+  pub $entry (value%1 :: BoxedRep Lifted) -> BoxedRep Lifted =
+    result :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $wrap (0 :: IntRep) (value%1 :: BoxedRep Lifted)
+    case (result :: BoxedRep Lifted) as object :: BoxedRep Lifted of
+      data Pair (left :: BoxedRep Lifted) (right :: BoxedRep Lifted) ->
+        store (CJust (right :: BoxedRep Lifted))
+expected: |-
+  constructor Just [BoxedRep Lifted]
+
+  pub $entry (value%1 :: BoxedRep Lifted) -> BoxedRep Lifted =
+    $node_field%3 :: BoxedRep Lifted, $node_field%4 :: BoxedRep Lifted <-
+      call @(TupleRep [BoxedRep Lifted,BoxedRep Lifted]) $wrap_node (0 :: IntRep) (value%1 :: BoxedRep Lifted)
+    store (CJust ($node_field%4 :: BoxedRep Lifted))
+
+  $wrap_node (key :: IntRep) (value :: BoxedRep Lifted) -> TupleRep [BoxedRep Lifted,BoxedRep Lifted] =
+    just :: BoxedRep Lifted <-
+      store (CJust (value :: BoxedRep Lifted))
+    case (key :: IntRep) as key%2 :: IntRep of
+      (0 :: IntRep) ->
+        constant (just :: BoxedRep Lifted) (value :: BoxedRep Lifted)
+      _ ->
+        constant (value :: BoxedRep Lifted) (just :: BoxedRep Lifted)
+status: pass
+reason: The tail returns the fields of the object, so no code uses the object. The pass removes its store, and it keeps the store of the field.
