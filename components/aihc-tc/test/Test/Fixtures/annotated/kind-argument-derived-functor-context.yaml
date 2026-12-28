@@ -1,0 +1,28 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, DeriveFunctor, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, UndecidableInstances #-}
+  module Test where
+  import GHC.Prim.Base (Functor (..))
+  import GHC.Types (Bool (..), Type)
+  data B k = M Bool
+  data T (a :: B k) x = T x
+  class D (b :: Bool)
+  class E (b :: Bool)
+  instance D b => Functor (T ('M b :: B Bool)) where
+    fmap f (T x) = T (f x)
+  instance E b => Functor (T ('M b :: B Type)) where
+    fmap f (T x) = T (f x)
+  data Z b a = Z (T ('M b :: B Bool) a) (T ('M b :: B Type) a)
+    deriving Functor
+  both :: (D b, E b) => (x -> y) -> Z b x -> Z b y
+  both f = fmap f
+- |
+  module Bad where
+  import GHC.Prim.Base (Functor (..))
+  import Test
+  bad :: D b => (x -> y) -> Z b x -> Z b y
+  bad f = fmap f
+typechecks: [true, false]
+reason: the constraints of the two fields differ only in the kind argument, and the derived context must have D b and E b
+status: pass

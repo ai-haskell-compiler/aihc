@@ -1,0 +1,21 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, KindSignatures, FlexibleInstances #-}
+  module Test where
+  import GHC.Types (Type)
+  data Bool = False | True
+  data B k = M Bool
+  data Proxy (a :: k) = Proxy
+  data W a b = W
+  class C a where
+    name :: Proxy a -> Bool
+  instance {-# OVERLAPPING #-} C (W a a) where
+    name _ = True
+  instance C (W a b) where
+    name _ = False
+  good :: Bool
+  good = name (Proxy :: Proxy (W (Proxy ('M 'True :: B Bool)) (Proxy ('M 'True :: B Type))))
+typechecks: [true]
+reason: the two arguments of W differ in a kind argument, thus the instance C (W a a) can not match later
+status: pass

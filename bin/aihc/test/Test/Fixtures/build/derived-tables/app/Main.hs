@@ -1,4 +1,9 @@
+{-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, PolyKinds, StandaloneDeriving, UndecidableInstances #-}
+
 module Main (main) where
+
+import Data.Kind (Type)
+import Data.Proxy (Proxy (..))
 
 data Color = Red | Green | Blue
   deriving (Eq, Ord, Show)
@@ -13,6 +18,27 @@ data Shape = Leaf | One Int Color | Rec Record | Int :*: Shape | Shape `Foo` Cha
 
 data Chain a = Chain a (Chain a) | End
   deriving (Eq, Ord, Show)
+
+-- The types of the two fields differ only in the kind argument of 'M.
+data B k = M Bool
+
+class KindName (a :: B k) where
+  kindName :: Proxy a -> String
+
+instance KindName ('M b :: B Bool) where
+  kindName _ = "Bool"
+
+instance KindName ('M b :: B Type) where
+  kindName _ = "Type"
+
+newtype Named a = Named (Proxy a)
+
+instance (KindName a) => Show (Named (a :: B k)) where
+  show (Named proxy) = kindName proxy
+
+data Kinds b = Kinds (Named ('M b :: B Bool)) (Named ('M b :: B Type))
+
+deriving instance (KindName ('M b :: B Bool), KindName ('M b :: B Type)) => Show (Kinds b)
 
 shapes :: [Shape]
 shapes =
@@ -36,3 +62,4 @@ main = do
   -- evaluated.
   print (One 1 undefined == One 2 undefined, compare (One 1 undefined) (One 2 undefined))
   putStrLn (take 24 (show (let chain = Chain 'x' chain in chain)))
+  print (Kinds (Named Proxy) (Named Proxy) :: Kinds 'True)

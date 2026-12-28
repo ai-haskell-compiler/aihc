@@ -51,7 +51,7 @@ unifyDeferring loc origin t1 t2 = do
     retry (left, right) = do
       left' <- zonkType left >>= reduceTypeFamilies
       right' <- zonkType right >>= reduceTypeFamilies
-      if (left', right') == (left, right)
+      if equalType left' left && equalType right' right
         then pure [(left, right)]
         else do
           -- A pair that is still stuck stays deferred: only the solver can
@@ -129,7 +129,7 @@ unifyCollecting _ (TcTyVar v1) (TcTyVar v2)
 unifyCollecting loc (TcForAllTy v1 b1) (TcForAllTy v2 b2) =
   unifyCollecting loc b1 (applySubst (Map.singleton (tvUnique v2) (TcTyVar v1)) b2)
 unifyCollecting loc t1 t2
-  | t1 == t2 = pure (Right [])
+  | equalType t1 t2 = pure (Right [])
   | otherwise = do
       stuck <- isStuckFamilyEquality t1 t2
       if stuck
@@ -158,7 +158,7 @@ retryDeferred loc pairs = sequence_ <$> mapM retryOne pairs
     retryOne (t1, t2) = do
       t1' <- zonkType t1 >>= reduceTypeFamilies
       t2' <- zonkType t2 >>= reduceTypeFamilies
-      if (t1', t2') == (t1, t2)
+      if equalType t1' t1 && equalType t2' t2
         then pure (Left (UnificationError t1 t2 (UnifyOrigin Nothing) Nothing))
         else unifyTypesAt loc t1' t2'
 

@@ -203,9 +203,11 @@ data ValueState = ValueState
     -- | The evidence that the current binding shares, when it has a place to
     -- put the bindings. 'Nothing' turns sharing off.
     vsEvidenceScope :: !(Maybe EvidenceScope),
-    -- | The closed dictionaries of the module, by their evidence term, with
-    -- the name of the top-level value that holds each one.
-    vsModuleDictionaries :: !(Map Ev.EvTerm Name),
+    -- | The closed dictionaries of the module, by their evidence term and
+    -- type, with the name of the top-level value that holds each one. The
+    -- order of evidence terms ignores the kind arguments of applications,
+    -- thus one term can stand for dictionaries of two types.
+    vsModuleDictionaries :: !(Map (Ev.EvTerm, Exact TcType) Name),
     -- | The top-level values of 'vsModuleDictionaries', newest first.
     vsModuleDictionaryDeclsRev :: ![ValDecl],
     vsTypeEnv :: !TypeOf.TypeEnv,
@@ -441,8 +443,11 @@ data Dictionary = Dictionary
 -- The scope holds only projections that the enclosing body can bind. A
 -- construct that brings a new dictionary or type variable into scope opens
 -- its own scope, so a projection never leaves the scope of its binder.
+--
+-- The key has the type of the projection too, for the same reason as in
+-- 'vsModuleDictionaries'.
 data EvidenceScope = EvidenceScope
-  { evidenceCache :: !(Map Ev.EvTerm Binder),
+  { evidenceCache :: !(Map (Ev.EvTerm, Type) Binder),
     evidenceBindsRev :: ![Bind]
   }
 
@@ -9484,7 +9489,7 @@ shareDictionary :: Ev.EvTerm -> TcType -> ValueM Expr -> ValueM Expr
 shareDictionary evidence dictionaryType build
   | not (closedEvidence evidence) = build
   | otherwise = do
-      known <- gets (Map.lookup evidence . vsModuleDictionaries)
+      known <- gets (Map.lookup (evidence, Exact dictionaryType) . vsModuleDictionaries)
       case known of
         Just name -> pure (ExVar name)
         Nothing -> do
@@ -9498,7 +9503,7 @@ shareDictionary evidence dictionaryType build
                   declaration = ValDecl Private name converted expression (InlineAlways AlwaysActive)
               modify' $ \state ->
                 state
-                  { vsModuleDictionaries = Map.insert evidence name (vsModuleDictionaries state),
+                  { vsModuleDictionaries = Map.insert (evidence, Exact dictionaryType) name (vsModuleDictionaries state),
                     vsModuleDictionaryDeclsRev = declaration : vsModuleDictionaryDeclsRev state
                   }
               pure (ExVar name)
@@ -9554,7 +9559,7 @@ shareSuperClass evidence resultType build = do
   case scope of
     Nothing -> build
     Just current ->
-      case Map.lookup evidence (evidenceCache current) of
+      case Map.lookup (evidence, resultType) (evidenceCache current) of
         Just binder -> pure (ExVar (binderName binder))
         Nothing -> do
           expression <- build
@@ -9568,7 +9573,7 @@ shareSuperClass evidence resultType build = do
                   fmap
                     ( \latest ->
                         latest
-                          { evidenceCache = Map.insert evidence binder (evidenceCache latest),
+                          { evidenceCache = Map.insert (evidence, resultType) binder (evidenceCache latest),
                             evidenceBindsRev = Bind binder expression : evidenceBindsRev latest
                           }
                     )

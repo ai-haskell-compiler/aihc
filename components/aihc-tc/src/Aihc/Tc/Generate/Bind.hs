@@ -997,7 +997,7 @@ generalizedBinders quantification sigs placeholders residuals binders = do
           pure
             [ if null found then 0 else arity + minimum found
             | predicate <- preds,
-              let found = [depth | (known, depth) <- localResidualNested residuals, known == predicate]
+              let found = [depth | (known, depth) <- localResidualNested residuals, equalPred known predicate]
             ]
     classify name = do
       key <- resolvedLocalTermKey name
@@ -1184,13 +1184,13 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
       -- equal predicates stay, the count increases at each level of a chain
       -- of local bindings.
       addPredicate predicate known
-        | predicate `elem` known = known
+        | any (equalPred predicate) known = known
         | otherwise = known <> [predicate]
       (localPreds, outer, givenCts) = foldl step (MonoidMap.empty, [], []) residualCts
       -- Two equal predicates can have different kind arguments: one has the
       -- kind argument of the promoted @(:)@ and the other leaves it out. The
       -- evidence names the predicate that the binder abstracts over.
-      abstracted predicate = fromMaybe predicate (List.find (== predicate) (map ctPred givenCts))
+      abstracted predicate = fromMaybe predicate (List.find (equalPred predicate) (map ctPred givenCts))
   forM_ givenCts $ \ct ->
     bindEvidence (ctEvVar ct) $ case abstracted (ctPred ct) of
       predicate@EqPred {} -> EvCoercion (GivenCo predicate)
@@ -1210,7 +1210,7 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
     zonkCtPred ct = do
       predicate <- zonkPred (ctPred ct)
       pure (ct {ctPred = predicate})
-    plainTwin ct other = ctNestedDepth other == 0 && ctPred other == ctPred ct
+    plainTwin ct other = ctNestedDepth other == 0 && equalPred (ctPred other) (ctPred ct)
     -- The number of parameters of a function binder.
     groupArity group =
       case group of

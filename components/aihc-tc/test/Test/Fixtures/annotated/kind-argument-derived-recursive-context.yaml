@@ -1,0 +1,30 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, UndecidableInstances #-}
+  module Test where
+  import GHC.Classes (Eq (..))
+  import GHC.Types (Bool (..), Type)
+  data B k = M Bool
+  data W (a :: B k) = W
+  class D (b :: Bool)
+  other :: W ('M b :: B Bool) -> W ('M b :: B Type)
+  other _ = W
+  instance Eq (W ('M b :: B Type)) => Eq (W ('M b :: B Bool)) where
+    x == y = other x == other y
+  instance D b => Eq (W ('M b :: B Type)) where
+    _ == _ = True
+  data Z b = Z (W ('M b :: B Bool))
+    deriving Eq
+  both :: D b => Z b -> Z b -> Bool
+  both x y = x == y
+- |
+  module Bad where
+  import GHC.Classes (Eq (..))
+  import GHC.Types (Bool)
+  import Test
+  bad :: Z b -> Z b -> Bool
+  bad x y = x == y
+typechecks: [true, false]
+reason: the second constraint of the chain differs from the first only in the kind argument, so it is not a cycle, and the derived context must have D b
+status: pass

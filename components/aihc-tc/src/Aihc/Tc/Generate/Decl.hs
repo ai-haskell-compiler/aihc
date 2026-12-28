@@ -5398,7 +5398,7 @@ bindGivenEvidence ct =
     predicate -> EvGiven predicate
 
 sameCtPred :: Ct -> Ct -> Bool
-sameCtPred left right = ctPred left == ctPred right
+sameCtPred left right = equalPred (ctPred left) (ctPred right)
 
 -- | The type variables of the restricted top-level bindings of the module
 -- that are still open.

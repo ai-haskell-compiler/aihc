@@ -916,7 +916,7 @@ compatibleEquations family later earlier
                 LeftSidesApart -> True
                 LeftSidesUnknown -> False
                 LeftSidesUnify substitution ->
-                  substituteAll substitution (tfiiRight later) == substituteAll substitution (tfiiRight earlier)
+                  equalType (substituteAll substitution (tfiiRight later)) (substituteAll substitution (tfiiRight earlier))
         _ -> False
   where
     laterVariables = typeVariableUniques (tfiiLeft later)

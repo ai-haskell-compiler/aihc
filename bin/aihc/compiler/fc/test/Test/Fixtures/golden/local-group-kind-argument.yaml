@@ -1,0 +1,24 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds #-}
+  module Test where
+  import GHC.Types (Type)
+  data Bool = False | True
+  data B k = M Bool
+  data P (a :: k) = P
+  data Pair a b = Pair a b
+  class C (a :: B k) where
+    name :: P a -> Bool
+  instance C ('M 'True :: B Bool) where
+    name _ = True
+  instance C ('M 'True :: B Type) where
+    name _ = False
+  f :: P b -> P ('M b :: B Bool)
+  f _ = P
+  g :: P b -> P ('M b :: B Type)
+  g _ = P
+  both :: (C ('M b :: B Bool), C ('M b :: B Type)) => P b -> Pair Bool Bool
+  both p = let local q = Pair (name (f q)) (name (g q)) in local p
+status: pass
+reason: The predicates of the local function differ only in the kind argument. The function gets one dictionary for each predicate.

@@ -68,7 +68,7 @@ import Aihc.Tc.Wiring (TcWiring)
 import Aihc.Tc.Zonk (zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, when)
-import Data.List (find, nub)
+import Data.List (find, nub, nubBy)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
@@ -258,7 +258,7 @@ data DerivingEnv = DerivingEnv
     -- again, the predicate holds by the cycle, as in the solver of GHC.
     -- @Show (Fix P)@ needs @Show (P (Fix P))@ through @instance Show (f
     -- (Fix f)) => Show (Fix f)@, and that needs @Show (Fix P)@ again.
-    derivingEnvVisiting :: !(Set Pred)
+    derivingEnvVisiting :: !(Set (Exact Pred))
   }
 
 derivingEnv :: TcKinds -> [(UnliftedFieldType, UnliftedFieldReferences)] -> InstanceEnv -> [(TcType, TcType)] -> [TcDerivingPlan] -> TcM DerivingEnv
@@ -683,7 +683,7 @@ simplifyReducedPredicate wiring kinds environment owner predicate
   -- The search found the predicate again below an instance that builds a
   -- new dictionary. The recursive dictionary gives the predicate, so it
   -- needs no context. Without this case, the search does not stop.
-  | Set.member predicate (derivingEnvVisiting environment) = pure (Right [])
+  | Set.member (Exact predicate) (derivingEnvVisiting environment) = pure (Right [])
   | otherwise = do
       existing <- mapM withInstanceKinds matchingExisting
       matched <- firstSuccessful (map simplifyExisting (concat existing) <> map simplifyDerived matchingDerived)
@@ -719,7 +719,7 @@ simplifyReducedPredicate wiring kinds environment owner predicate
       case derivingEnvGuardedContexts environment of
         Nothing -> environment
         Just contexts -> environment {derivingEnvContexts = contexts, derivingEnvGuardedContexts = Nothing}
-    visiting env = env {derivingEnvVisiting = Set.insert predicate (derivingEnvVisiting env)}
+    visiting env = env {derivingEnvVisiting = Set.insert (Exact predicate) (derivingEnvVisiting env)}
     simplifyDerived (candidate, substitution) =
       case candidateContext candidate of
         Left blocked -> pure (Left blocked)
@@ -808,7 +808,7 @@ anyClassObligations kinds plan =
 functorialObligations :: TcKinds -> FunctionFields -> TcDerivingPlan -> Either String [Pred]
 functorialObligations kinds functions plan = do
   uses <- functorialFieldUses kinds functions plan
-  pure (nub (concatMap (fieldUseObligations (tcDerivingClassTyCon plan)) (concat uses)))
+  pure (nubBy equalPred (concatMap (fieldUseObligations (tcDerivingClassTyCon plan)) (concat uses)))
 
 -- | What every field of every constructor of a functor-like plan does with
 -- the last datatype parameter.

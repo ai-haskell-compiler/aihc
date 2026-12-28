@@ -917,17 +917,17 @@ data TcTables = TcTables
     -- | The solved class wanteds of the current declaration, by their
     -- givens and their predicate. Each key has no meta variables. See
     -- 'lookupSolvedDict'.
-    tcsSolvedDicts :: !(Map ([Pred], Pred) EvTerm),
+    tcsSolvedDicts :: !(Map (Exact [Pred], Exact Pred) EvTerm),
     -- | The group of recursive dictionaries of the instance that the
     -- dictionary solver builds, by the givens and the predicate of each
     -- wanted. Each value has the predicate that names the binding, the
     -- dictionary type, and the dictionary. 'Nothing' when no group is
     -- open. See 'lookupRecursiveGroup'.
-    tcsRecursiveGroup :: !(Maybe (Map ([Pred], Pred) (Pred, TcType, EvTerm))),
+    tcsRecursiveGroup :: !(Maybe (Map (Exact [Pred], Exact Pred) (Pred, TcType, EvTerm))),
     -- | The family reductions that the congruence solver found for the
     -- subterms of the givens, by the given equalities and the subterm.
     -- No key has meta variables. See 'lookupGivenReductions'.
-    tcsGivenReductions :: !(MonoidMap [(TcType, TcType, Coercion)] (Map TcType [(TcType, TcType, Coercion)])),
+    tcsGivenReductions :: !(MonoidMap [(TcType, TcType, Coercion)] (Map (Exact TcType) [(TcType, TcType, Coercion)])),
     -- | The congruence closure of the given equalities alone, with the
     -- family reductions of their subterms, by the given equalities. Each
     -- value is a 'GivenClosure'. No key has meta variables. See
@@ -968,7 +968,7 @@ data TcTables = TcTables
     tcsKindArgumentsRecords :: !(Map (Exact TcType) TcType),
     -- | The failed class wanteds of the current top-level solve, by their
     -- givens and their predicate. See 'isFailedDict'.
-    tcsFailedDicts :: !(Set ([Pred], Pred)),
+    tcsFailedDicts :: !(Set (Exact [Pred], Exact Pred)),
     -- | The equalities that the congruence solver did not prove from given
     -- equalities in the current declaration. Each key holds the two sides
     -- of each given equality, then the two sides of the wanted, all
@@ -1424,7 +1424,7 @@ resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsInjectiv
 -- before with the same given equalities. The solver proves many wanteds
 -- from one set of givens, and the search for the reductions of the
 -- subterms of the givens gives the same result each time.
-lookupGivenReductions :: [(TcType, TcType, Coercion)] -> TcM (Map TcType [(TcType, TcType, Coercion)])
+lookupGivenReductions :: [(TcType, TcType, Coercion)] -> TcM (Map (Exact TcType) [(TcType, TcType, Coercion)])
 lookupGivenReductions equalities = getsTables (MonoidMap.get equalities . tcsGivenReductions)
 
 -- | The result of family reduction at the head of a type that has no meta
@@ -1618,7 +1618,7 @@ recordSearchRules sides selected =
   modifyTables (\s -> s {tcsSearchRules = Map.insert (Exact sides) selected (tcsSearchRules s)})
 
 -- | Record the family reductions of subterms for 'lookupGivenReductions'.
-recordGivenReductions :: [(TcType, TcType, Coercion)] -> Map TcType [(TcType, TcType, Coercion)] -> TcM ()
+recordGivenReductions :: [(TcType, TcType, Coercion)] -> Map (Exact TcType) [(TcType, TcType, Coercion)] -> TcM ()
 recordGivenReductions equalities reductions =
   modifyTables (\s -> s {tcsGivenReductions = MonoidMap.adjust (Map.union reductions) equalities (tcsGivenReductions s)})
 
@@ -1627,17 +1627,17 @@ recordGivenReductions equalities reductions =
 -- of the state. Thus, a failed candidate that restores the state also
 -- removes the entries that it added.
 lookupSolvedDict :: [Pred] -> Pred -> TcM (Maybe EvTerm)
-lookupSolvedDict givens predicate = getsTables (Map.lookup (givens, predicate) . tcsSolvedDicts)
+lookupSolvedDict givens predicate = getsTables (Map.lookup (Exact givens, Exact predicate) . tcsSolvedDicts)
 
 -- | Whether the solver did not solve a class wanted with the same givens
 -- before, in the current top-level solve.
 isFailedDict :: [Pred] -> Pred -> TcM Bool
-isFailedDict givens predicate = getsTables (Set.member (givens, predicate) . tcsFailedDicts)
+isFailedDict givens predicate = getsTables (Set.member (Exact givens, Exact predicate) . tcsFailedDicts)
 
 -- | Record a failed class wanted for 'isFailedDict'.
 recordFailedDict :: [Pred] -> Pred -> TcM ()
 recordFailedDict givens predicate =
-  modifyTables (\s -> s {tcsFailedDicts = Set.insert (givens, predicate) (tcsFailedDicts s)})
+  modifyTables (\s -> s {tcsFailedDicts = Set.insert (Exact givens, Exact predicate) (tcsFailedDicts s)})
 
 -- | Whether the congruence solver did not prove the same equality from the
 -- same given equalities before, in the current declaration. The key has
@@ -1696,25 +1696,25 @@ clearFailedDicts = modifyTables (\s -> if Set.null (tcsFailedDicts s) then s els
 -- candidate that restores the state also removes the bindings that it added.
 lookupRecursiveGroup :: [Pred] -> Pred -> TcM (Maybe Pred)
 lookupRecursiveGroup givens predicate =
-  getsTables (\s -> (\(binding, _, _) -> binding) <$> (Map.lookup (givens, predicate) =<< tcsRecursiveGroup s))
+  getsTables (\s -> (\(binding, _, _) -> binding) <$> (Map.lookup (Exact givens, Exact predicate) =<< tcsRecursiveGroup s))
 
 -- | The open group of recursive dictionaries.
-getRecursiveGroup :: TcM (Maybe (Map ([Pred], Pred) (Pred, TcType, EvTerm)))
+getRecursiveGroup :: TcM (Maybe (Map (Exact [Pred], Exact Pred) (Pred, TcType, EvTerm)))
 getRecursiveGroup = getsTables tcsRecursiveGroup
 
 -- | Replace the open group of recursive dictionaries.
-setRecursiveGroup :: Maybe (Map ([Pred], Pred) (Pred, TcType, EvTerm)) -> TcM ()
+setRecursiveGroup :: Maybe (Map (Exact [Pred], Exact Pred) (Pred, TcType, EvTerm)) -> TcM ()
 setRecursiveGroup group = modifyTables (\s -> s {tcsRecursiveGroup = group})
 
 -- | Add a binding to the open group of recursive dictionaries.
 addRecursiveGroupBinding :: [Pred] -> Pred -> (Pred, TcType, EvTerm) -> TcM ()
 addRecursiveGroupBinding givens predicate binding =
-  modifyTables (\s -> s {tcsRecursiveGroup = Map.insert (givens, predicate) binding <$> tcsRecursiveGroup s})
+  modifyTables (\s -> s {tcsRecursiveGroup = Map.insert (Exact givens, Exact predicate) binding <$> tcsRecursiveGroup s})
 
 -- | Record the evidence of a solved class wanted for 'lookupSolvedDict'.
 recordSolvedDict :: [Pred] -> Pred -> EvTerm -> TcM ()
 recordSolvedDict givens predicate evidence =
-  modifyTables (\s -> s {tcsSolvedDicts = Map.insert (givens, predicate) evidence (tcsSolvedDicts s)})
+  modifyTables (\s -> s {tcsSolvedDicts = Map.insert (Exact givens, Exact predicate) evidence (tcsSolvedDicts s)})
 
 -- | Look up the current solution for a meta-variable.
 readMetaTv :: Unique -> TcM (Maybe TcType)

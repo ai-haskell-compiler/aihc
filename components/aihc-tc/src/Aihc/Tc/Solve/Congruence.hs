@@ -378,7 +378,7 @@ proveFromEqualitiesDirect written left right
                 Just before ->
                   let new = Set.map fst (plainVariables `Set.difference` before)
                    in [vertex | vertex <- vertices, Set.member (KindedShape vertex) initial, any (`Set.member` new) (Map.keys (subterms vertex))]
-              missing = [vertex | vertex <- searched, not (Map.member vertex known)]
+              missing = [vertex | vertex <- searched, not (Map.member (Exact vertex) known)]
           (found, conflict) <-
             if null missing
               then pure ([], False)
@@ -386,8 +386,8 @@ proveFromEqualitiesDirect written left right
                 reduceVertex <- reduceRewritten rules representatives
                 traverse (\vertex -> (vertex,) . distinctEqualities <$> reduceVertex vertex) missing
           when (cacheable && not conflict) $
-            recordGivenReductions usedRules (Map.fromList [(vertex, reduced) | (vertex, reduced) <- found, not (typeMentionsMeta vertex)])
-          let reductions = concat (mapMaybe (`Map.lookup` known) searched) <> concatMap snd found
+            recordGivenReductions usedRules (Map.fromList [(Exact vertex, reduced) | (vertex, reduced) <- found, not (typeMentionsMeta vertex)])
+          let reductions = concat (mapMaybe ((`Map.lookup` known) . Exact) searched) <> concatMap snd found
           let expanded = List.foldl' addGiven closed reductions
               expandedVertices = Map.elems (Map.unions (map subterms (vertices <> concat [[a, b] | (a, b, _) <- reductions])))
           (expandedClosed, expandedComponents) <- closeWithProjections context expandedVertices expanded
@@ -1899,8 +1899,8 @@ applyGivenSubstKeeping :: [TcType] -> [(TcType, TcType)] -> TcType -> TcType
 applyGivenSubstKeeping kept givens ty = foldr applyOne ty givens
   where
     applyOne (lhs, rhs) t
-      | t == lhs = rhs
-      | t `elem` kept = t
+      | equalType t lhs = rhs
+      | any (equalType t) kept = t
       -- An over-applied family application is one application with more
       -- arguments than the left side. The given @Response m ~ Identity@
       -- makes @Response m a@ equal to @Identity a@, as in GHC.
@@ -1909,7 +1909,7 @@ applyGivenSubstKeeping kept givens ty = foldr applyOne ty givens
         tc == lhsTc,
         kindArgs == lhsKindArgs,
         length lhsArgs < length args,
-        take (length lhsArgs) args == lhsArgs =
+        equalType (TcTyConApp tc kindArgs (take (length lhsArgs) args)) lhs =
           foldl mkAppTy rhs (map (applyOne (lhs, rhs)) (drop (length lhsArgs) args))
       | otherwise =
           case t of

@@ -1,0 +1,15 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, KindSignatures, FlexibleContexts #-}
+  module Test where
+  import GHC.Types (Type)
+  data Bool = False | True
+  data Proxy (a :: k) = Proxy
+  class C (a :: k) where
+    name :: Proxy a -> Bool
+  bad :: C ('[] :: [Bool]) => Bool
+  bad = name (Proxy :: Proxy ('[] :: [Type]))
+typechecks: [false]
+reason: the given has the empty list at another kind, thus it does not give the dictionary
+status: pass

@@ -513,8 +513,31 @@ tableConstructors gen constructors = do
     guard (T.all isAscii (T.concat (dciName constructor : mapMaybe dcfiLabel (dciFields constructor))))
     surfaceTypes <- forM fieldTypes $ \fieldType -> do
       guard (isNothing (unliftedFieldOperators gen fieldType))
+      guard (not (losesKindArguments fieldType))
       surfaceType (genSpan gen) fieldType
     pure (constructor, surfaceTypes)
+
+-- | Whether a type has a kind argument, which its source syntax loses.
+-- 'surfaceType' writes the type @W ('M \@Bool b)@ of a field as @W ('M b)@,
+-- and the check of the generated method then finds a different kind. The
+-- methods without a table get the type from the pattern, thus they do not
+-- write it.
+losesKindArguments :: TcType -> Bool
+losesKindArguments ty =
+  case ty of
+    -- The first element gives the kind of the empty list at the end.
+    TcTyConApp cons _ [element, TcKindedTyCon nil _]
+      | isWiredData cons ":", isWiredData nil "[]" -> losesKindArguments element
+    TcKindedTyCon {} -> True
+    TcTyConApp _ kindArguments arguments -> not (null kindArguments) || any losesKindArguments arguments
+    TcAppTy function argument -> losesKindArguments function || losesKindArguments argument
+    TcFunTy argument result -> losesKindArguments argument || losesKindArguments result
+    _ -> False
+  where
+    isWiredData tyCon name =
+      tyConName tyCon == name
+        && tyConNamespace tyCon == ResolutionNamespaceTerm
+        && not (tyConKeepsKindArguments tyCon)
 
 -- | Whether all uses of the instance share one table. An instance with a
 -- context makes a value again for each dictionary of the context.

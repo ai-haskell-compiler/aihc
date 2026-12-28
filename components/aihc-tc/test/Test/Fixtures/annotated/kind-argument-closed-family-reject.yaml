@@ -1,0 +1,18 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, KindSignatures, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Type)
+  data Bool = False | True
+  data B k = M Bool
+  data Proxy (a :: k) = Proxy
+  data Int = Int
+  type family F a b :: Type where
+    F Int b = Proxy ('M 'True :: B Bool)
+    F a Int = Proxy ('M 'True :: B Type)
+  bad :: Proxy a -> F a Int -> Proxy ('M 'True :: B Type)
+  bad _ x = x
+typechecks: [false]
+reason: the right sides of the two equations differ in a kind argument, thus the first equation can still match and stops the second
+status: pass

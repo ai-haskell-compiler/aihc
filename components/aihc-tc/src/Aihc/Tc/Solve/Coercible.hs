@@ -16,7 +16,7 @@ import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (zonkType)
 import Control.Monad (zipWithM, (<=<))
-import Data.List (nub)
+import Data.List (nubBy)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 
@@ -85,7 +85,7 @@ givenRewrites family givens =
         rewrite <- case (familyApplication left, familyApplication right) of
           (True, False) -> [(left, right)]
           (False, True) -> [(right, left)]
-          (True, True) | left /= right -> [(left, right)]
+          (True, True) | not (equalType left right) -> [(left, right)]
           _ -> []
       ]
     variableRewrites =
@@ -140,19 +140,25 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
     unwrappings seen@(current : _) = do
       inner <- traverse normalize =<< representation current
       case inner of
-        Just next | next `notElem` seen -> unwrappings (next : seen)
+        Just next | not (any (equalType next) seen) -> unwrappings (next : seen)
         _ -> pure (reverse seen)
     unwrappings [] = pure []
     normalize = reduceTypeFamilies . applyGivenSubst givenRewriteList <=< reduceTypeFamilies <=< zonkType
     go edges visited nested rawLeft rawRight = do
       left <- normalize rawLeft
       right <- normalize rawRight
-      if left == right || (left, right) `elem` edges || (right, left) `elem` edges
+      if equalType left right || any (samePair (left, right)) edges || any (samePair (right, left)) edges
         then pure True
         else
-          if length visited >= 100 || (left, right) `elem` visited
+          if length visited >= 100 || any (samePair (left, right)) visited
             then pure False
             else shapes edges ((left, right) : visited) nested left right
+    samePair (left, right) (left', right') = equalType left left' && equalType right right'
+    -- The kind arguments of two applications of one constructor are
+    -- nominal, as in GHC. Thus @coerce@ does not relate @'Just \@Bool x@
+    -- and @'Just \@Type x@. An application without kind arguments gives no
+    -- pairs.
+    sameKinds kindArguments kindArguments' = and <$> mapM (uncurry nominal) (pairedKindArguments kindArguments kindArguments')
     -- Two polytypes, as the fields of @newtype Throw e = MkThrow (forall
     -- a. Eff e a)@ at two types, have the same representation when their
     -- bodies have it under one binder, as in GHC.
@@ -166,9 +172,8 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
       | Just (constructor, kindArguments, arguments) <- promotedApplication left,
         Just (constructor', kindArguments', arguments') <- promotedApplication right,
         constructor == constructor',
-        length kindArguments == length kindArguments',
         length arguments == length arguments' = do
-          kindsEqual <- and <$> zipWithM nominal kindArguments kindArguments'
+          kindsEqual <- sameKinds kindArguments kindArguments'
           if kindsEqual
             then and <$> zipWithM (go edges visited True) arguments arguments'
             else pure False
@@ -180,8 +185,9 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
         Just arguments' <- arrowApplication right,
         length arguments == length arguments' =
           and <$> zipWithM (go edges visited True) arguments arguments'
-    shapes edges visited nested leftType@(TcTyCon left args) rightType@(TcTyCon right args')
+    shapes edges visited nested leftType@(TcTyConApp left kindArguments args) rightType@(TcTyConApp right kindArguments' args')
       | left == right,
+        not (isKindedTyCon leftType || isKindedTyCon rightType),
         length args == length args' = do
           -- A data family has nominal parameters, but two of its
           -- applications can still have the same representation through
@@ -192,7 +198,8 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
             Just (leftInner, rightInner) -> go edges visited nested leftInner rightInner
             Nothing -> do
               saved <- getTcState
-              decomposed <- decompose
+              kindsEqual <- sameKinds kindArguments kindArguments'
+              decomposed <- if kindsEqual then decompose else pure False
               -- The arguments can differ although the two sides have the
               -- same representation: @Backwards (Backwards f) a@ unwraps
               -- to @Backwards f a@. Unwrap a newtype side, as GHC does.
@@ -216,7 +223,7 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
           case (splitApplication leftType, splitApplication rightType) of
             (Just (leftFunction, leftArgument), Just (rightFunction, rightArgument))
               | isFamily left,
-                leftArgument == rightArgument ->
+                equalType leftArgument rightArgument ->
                   go edges visited True leftFunction rightFunction
             _ -> pure False
         decompose = decomposeArguments edges visited left args args'
@@ -269,7 +276,7 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
         _
           | Just (leftFunction, leftArgument) <- splitApplication left,
             Just (rightFunction, rightArgument) <- splitApplication right,
-            leftArgument == rightArgument -> do
+            equalType leftArgument rightArgument -> do
               functions <- go edges visited True leftFunction rightFunction
               -- The functions can differ when a quantified given names
               -- the two applications: @forall f g a. Coercible (e f a)
@@ -298,7 +305,7 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
         rewrites =
           [(other, right) | isRigid left, other <- endpoints left]
             <> [(left, other) | isRigid right, other <- endpoints right]
-        endpoints ty = [other | (a, b) <- edges, other <- [b | a == ty] <> [a | b == ty]]
+        endpoints ty = [other | (a, b) <- edges, other <- [b | equalType a ty] <> [a | equalType b ty]]
         tryRewrites [] = fallback nested left right
         tryRewrites ((left', right') : rest) = do
           saved <- getTcState
@@ -310,10 +317,8 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
               tryRewrites rest
     promotedApplication ty =
       case collectTypeApplications ty of
-        (TcKindedTyCon constructor kindArguments, arguments)
-          | isPromoted constructor -> Just (constructor, kindArguments, arguments)
-        (TcTyCon constructor headArguments, arguments)
-          | isPromoted constructor -> Just (constructor, [], headArguments <> arguments)
+        (TcTyConApp constructor kindArguments headArguments, arguments)
+          | isPromoted constructor -> Just (constructor, kindArguments, headArguments <> arguments)
         _ -> Nothing
     isPromoted constructor = tyConNamespace constructor == ResolutionNamespaceTerm
     -- The arguments of an application of the arrow: none for the bare
@@ -526,17 +531,17 @@ solveCoercibleFromGivens coercibleClass givens rawLeft rawRight = do
 -- to the goal. The first list holds the types that the search has seen.
 connected :: [(TcType, TcType)] -> [TcType] -> [TcType] -> TcType -> Bool
 connected edges seen frontier goal
-  | goal `elem` frontier = True
+  | any (equalType goal) frontier = True
   | null next = False
   | otherwise = connected edges (seen <> next) next goal
   where
     next =
-      nub
+      nubBy equalType
         [ neighbour
         | node <- frontier,
           (left, right) <- edges,
-          neighbour <- [right | left == node] <> [left | right == node],
-          neighbour `notElem` seen
+          neighbour <- [right | equalType left node] <> [left | equalType right node],
+          not (any (equalType neighbour) seen)
         ]
 
 -- | The facts of the constraint solver for the role rules.

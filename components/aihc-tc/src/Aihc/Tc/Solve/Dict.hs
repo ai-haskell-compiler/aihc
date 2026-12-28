@@ -191,13 +191,13 @@ solveNormalizedDictWith kindContext visited givens ct
       -- oldest entry of 'visited'.
       recordReductionOverflow =<< zonkPred (last (ctPred ct : visited))
       pure (DictStuck ct)
-  | ctPred ct `elem` visited = do
+  | any (equalPred (ctPred ct)) visited = do
       -- A wanted that comes back to a dictionary that an instance is
       -- building names that dictionary. The loop goes through the
       -- instance, so the recursive dictionary is productive. Any other
       -- loop cannot be solved.
       recursive <- getRecursiveDictionaries
-      if ctPred ct `elem` recursive
+      if any (equalPred (ctPred ct)) recursive
         then do
           bindEvidence (ctEvVar ct) (EvGiven (ctPred ct))
           pure DictSolved
@@ -654,7 +654,7 @@ solveNormalizedDictWith kindContext visited givens ct
 
     firstGivenOrSuperclassAsWritten _ _ [] = pure Nothing
     firstGivenOrSuperclassAsWritten visited' target (given : rest)
-      | target == given = pure (Just (EvGiven given))
+      | equalPred target given = pure (Just (EvGiven given))
       | otherwise = do
           quantified <- join <$> useQuantifiedEvidence [] visited' target (EvGiven given) given
           projected <- join <$> superclassEvidence [] [] visited' target (EvGiven given) given
@@ -813,14 +813,14 @@ solveNormalizedDictWith kindContext visited givens ct
             else bindEvidence (ctEvVar ct) dictionary
 
     -- The bindings of a group that some evidence needs, in the group order.
-    reachableBindings bindings evidence = filter (\(binding, _, _) -> binding `Set.member` reached) bindings
+    reachableBindings bindings evidence = filter (\(binding, _, _) -> Exact binding `Set.member` reached) bindings
       where
         reached = go Set.empty [evidence]
         go seen [] = seen
         go seen (term : terms) =
-          let new = [binding | (binding, _, _) <- bindings, not (binding `Set.member` seen), mentionsGiven binding term]
-              seen' = foldr Set.insert seen new
-              next = [rhs | (binding, _, rhs) <- bindings, binding `elem` new]
+          let new = [binding | (binding, _, _) <- bindings, not (Exact binding `Set.member` seen), mentionsGiven binding term]
+              seen' = foldr (Set.insert . Exact) seen new
+              next = [rhs | (binding, _, rhs) <- bindings, any (equalPred binding) new]
            in go seen' (next <> terms)
 
     -- A kind variable of an instance can occur only in the kind arguments
@@ -1032,7 +1032,7 @@ solveNormalizedDictWith kindContext visited givens ct
       case group of
         Just (groupGivens, enclosing) | not (or (containsType <$> breakers <*> args')) -> do
           inScope <- mapM zonkGivenPred (groupGivens <> enclosing)
-          let own = take (length groupGivens) inScope <> filter (`notElem` inScope) givens'
+          let own = take (length groupGivens) inScope <> filter (\given -> not (any (equalPred given) inScope)) givens'
           found <- givenNormalRules own
           runMaybeT $ do
             rules <- MaybeT (pure found)
@@ -1352,7 +1352,7 @@ solveNormalizedDictWith kindContext visited givens ct
 mentionsGiven :: Pred -> EvTerm -> Bool
 mentionsGiven predicate evidence =
   case evidence of
-    EvGiven given -> given == predicate
+    EvGiven given -> equalPred given predicate
     EvDict _ _ _ arguments -> any (mentionsGiven predicate) arguments
     EvSuperClass inner _ _ _ _ -> mentionsGiven predicate inner
     EvCast inner _ -> mentionsGiven predicate inner
@@ -1364,9 +1364,9 @@ mentionsGiven predicate evidence =
     EvTypeApp function _ -> mentionsGiven predicate function
     EvDictApp function argument -> mentionsGiven predicate function || mentionsGiven predicate argument
     EvCallStackPush _ _ _ parent -> mentionsGiven predicate parent
-    EvRecursive inner _ body -> inner /= predicate && mentionsGiven predicate body
+    EvRecursive inner _ body -> not (equalPred inner predicate) && mentionsGiven predicate body
     EvRecursiveGroup bindings body ->
-      predicate `notElem` [inner | (inner, _, _) <- bindings]
+      not (or [equalPred inner predicate | (inner, _, _) <- bindings])
         && (any (\(_, _, dictionary) -> mentionsGiven predicate dictionary) bindings || mentionsGiven predicate body)
     EvVarTerm {} -> False
     EvEqualityDict {} -> False
@@ -1527,8 +1527,11 @@ couldMatchLater isFamily patterns targets
         (_, TcMetaTv _) -> True
         (TcTyConApp tyCon _ _, _) | isFamily tyCon -> True
         (_, TcTyConApp tyCon _ _) | isFamily tyCon -> True
-        (TcTyCon tyCon arguments, TcTyCon tyCon' arguments') ->
-          tyCon == tyCon' && length arguments == length arguments' && and (zipWith canBecomeEqual arguments arguments')
+        (TcTyConApp tyCon kindArguments arguments, TcTyConApp tyCon' kindArguments' arguments') ->
+          tyCon == tyCon'
+            && length arguments == length arguments'
+            && all (uncurry canBecomeEqual) (pairedKindArguments kindArguments kindArguments')
+            && and (zipWith canBecomeEqual arguments arguments')
         (TcFunTy argument result, TcFunTy argument' result') -> canBecomeEqual argument argument' && canBecomeEqual result result'
         (TcAppTy function argument, TcAppTy function' argument') -> canBecomeEqual function function' && canBecomeEqual argument argument'
         _ -> left == right
@@ -1556,20 +1559,23 @@ typeableArguments ty =
 withOuterGivens :: [Pred] -> TcM [Pred]
 withOuterGivens givens = do
   outerGivens <- mapM zonkGivenPred =<< getGivenPredicates
-  pure (givens <> filter (`notElem` givens) outerGivens)
+  pure (givens <> filter (\given -> not (any (equalPred given) givens)) outerGivens)
 
 -- | Whether two predicates are the same up to the spelling of their
 -- applications ('canonicalPred'). The evidence keeps each predicate as
 -- written, because only that spelling has its kind arguments.
+--
+-- The two predicates must also have the same kind arguments where both have
+-- them. The instances for @C ('[] :: [Bool])@ and @C ('[] :: [Type])@ are
+-- two instances, and a given for one of them is no evidence for the other.
 samePredicate :: Pred -> Pred -> Bool
-samePredicate left right = left == right || canonicalPred left == canonicalPred right
+samePredicate left right = samePred (canonicalPred left) (canonicalPred right)
 
 -- | One spelling of a predicate for the comparison with a given. A
 -- poly-kinded constructor that a use site applied to its kinds heads an
 -- application spine (@Product \@k f g@), and another use can write the
 -- same type as a partial application without its kinds (@Product f g@).
--- Both become the partial application. The kinds follow from the
--- arguments.
+-- Both become the partial application.
 canonicalPred :: Pred -> Pred
 canonicalPred predicate =
   case predicate of
@@ -1908,7 +1914,7 @@ matchTypeQuantified quantified substitution (TcTyVar variable, target)
       case Map.lookup (tvUnique variable) substitution of
         Nothing -> Just (Map.insert (tvUnique variable) target substitution)
         Just existing
-          | existing == target -> Just substitution
+          | equalType existing target -> Just substitution
           | otherwise -> Nothing
 matchTypeQuantified quantified substitution (patternType@(TcTyConApp tyCon kindArguments arguments), targetType@(TcTyConApp targetTyCon targetKindArguments targetArguments))
   | not (isKindedTyCon patternType || isKindedTyCon targetType),
@@ -1933,7 +1939,7 @@ matchTypeQuantified quantified substitution (TcAppTy function argument, TcTyConA
    in matchTypeQuantified quantified substitution (function, targetFunction)
         >>= \substitution' -> matchTypeQuantified quantified substitution' (argument, last targetArguments)
 matchTypeQuantified _ substitution (patternType, targetType)
-  | patternType == targetType = Just substitution
+  | equalType patternType targetType = Just substitution
   | otherwise = Nothing
 
 -- | Split a @Typeable@ wanted for a type constructor application into one

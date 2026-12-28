@@ -1,0 +1,17 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, KindSignatures, PolyKinds, FlexibleContexts #-}
+  module Test where
+  import GHC.Types (Type)
+  data Bool = False | True
+  data B k = M Bool
+  data Proxy (a :: k) = Proxy
+  class C (a :: k) where
+    name :: Proxy a -> Bool
+  class C a => D (a :: k)
+  data Pair = Pair Bool Bool
+  both :: (D ('M 'True :: B Bool), D ('M 'True :: B Type)) => Pair
+  both = Pair (name (Proxy :: Proxy ('M 'True :: B Bool))) (name (Proxy :: Proxy ('M 'True :: B Type)))
+status: pass
+reason: The two givens differ in one kind argument. Each method gets the dictionary of its own given.

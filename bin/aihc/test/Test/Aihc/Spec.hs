@@ -4306,7 +4306,8 @@ test_buildDerivedTables getStore =
         "Chain (Just 1) (Chain (Just (-2)) End)",
         "(LT,True)",
         "(False,LT)",
-        "Chain 'x' (Chain 'x' (Ch"
+        "Chain 'x' (Chain 'x' (Ch",
+        "Kinds Bool Type"
       ]
 
 -- A thunk under evaluation does not need its free variables. When the thunk

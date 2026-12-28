@@ -26,6 +26,8 @@ module Aihc.Tc.Types
     predShape,
     sameType,
     samePred,
+    equalPred,
+    equalType,
     setTyVarKind,
     TcType (.., TcTyCon, TcKindedTyCon),
     isPolyType,
@@ -1333,19 +1335,16 @@ collectTypeApplications ty =
 -- applied to its kinds heads an application spine (@Product \@k f g@), and
 -- another use can write the same type as a constructor application without
 -- its kinds (@Product f g@). Both become the constructor application. The
--- kinds follow from the arguments.
+-- kind arguments stay, because the arguments do not always give them.
+-- Compare the results with 'samePred' or 'sameType'.
 canonicalApplications :: TcType -> TcType
 canonicalApplications ty =
   case ty of
     TcAppTy function argument
-      | (TcKindedTyCon tyCon _, arguments@(_ : _)) <- collectTypeApplications ty,
+      | (TcKindedTyCon tyCon kindArguments, arguments@(_ : _)) <- collectTypeApplications ty,
         not (tyConKeepsKindArguments tyCon) ->
-          TcTyCon tyCon (map canonicalApplications arguments)
+          TcTyConApp tyCon (map canonicalApplications kindArguments) (map canonicalApplications arguments)
       | otherwise -> spine function argument
-    -- A bare constructor with its kinds, such as the @Proxy \@Type@ that a
-    -- given got from its use site, is the same constructor without them.
-    TcKindedTyCon tyCon _
-      | not (tyConKeepsKindArguments tyCon) -> TcTyCon tyCon []
     TcTyConApp tyCon kindArguments arguments -> TcTyConApp tyCon (map canonicalApplications kindArguments) (map canonicalApplications arguments)
     TcFunTy argument result -> TcFunTy (canonicalApplications argument) (canonicalApplications result)
     _ -> ty
@@ -2110,6 +2109,18 @@ samePredKindArguments left right =
 -- variable occurrences carry.
 samePred :: Pred -> Pred -> Bool
 samePred left right = predShape left == predShape right && samePredKindArguments left right
+
+-- | Equality of predicates that also compares the kind arguments when both
+-- sides have them. The 'Eq' instance ignores the kind arguments of
+-- applications, thus it takes @C ('Just \@Bool x)@ and
+-- @C ('Just \@Type x)@ as one predicate. The relation is not transitive,
+-- thus a table uses 'Exact'.
+equalPred :: Pred -> Pred -> Bool
+equalPred left right = left == right && samePredKindArguments left right
+
+-- | 'equalPred' for types.
+equalType :: TcType -> TcType -> Bool
+equalType left right = left == right && sameKindArguments left right
 
 -- | Whether a kind mentions one unique. A type variable matches by its
 -- unique alone, because a kind can hold a different copy of it.
