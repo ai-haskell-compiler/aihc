@@ -197,6 +197,7 @@ The entry unit of the executable then defines the functions that the runtime cal
 
 `Aihc.Grin.NodeResults` runs after the enumeration and before the CPS transformation.
 It runs with `-O2` only, because the second versions make the text larger.
+It does not run with `--object-model=indirect`.
 Before it, each function returns a constructor as a heap pointer.
 Many callers examine the constructor immediately, and then the object is garbage.
 

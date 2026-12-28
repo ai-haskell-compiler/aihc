@@ -350,6 +350,9 @@ The option `--object-model MODEL` selects it for a program at `-O2` or `-Os`.
 | `enumerated` | The default. Each object has a tag, and the program selects a direct call with it. The program is smaller. |
 | `indirect` | Each object has the address of its info table. The program jumps to the code that the table names. |
 
+At `-O2`, a function of an `enumerated` program can also return a constructor in registers.
+An `indirect` program always returns the pointer of an object.
+
 The option has no effect on these programs, which always use `indirect`:
 
 - A program at `-O0` or `-O1`, also with `--lto`.
