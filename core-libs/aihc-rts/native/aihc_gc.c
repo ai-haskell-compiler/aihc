@@ -2510,9 +2510,8 @@ void aihc_count_escape(AihcCapability *capability, const AihcValue *object,
 
 /* The complete barrier of a store. aihc_write_barrier_store does the
    frequent case without it. */
-static __attribute__((noinline)) AihcSlot
-aihc_write_barrier_store_full(AihcCapability *capability, AihcValue *object,
-                              AihcSlot value) {
+static __attribute__((noinline)) AihcSlot aihc_write_barrier_store_full(
+    AihcCapability *capability, AihcValue *object, AihcSlot value) {
   AihcSlot stored = aihc_escape(capability, object, value);
   if (stored == AIHC_ESCAPE_COLLECT) {
     return stored;
