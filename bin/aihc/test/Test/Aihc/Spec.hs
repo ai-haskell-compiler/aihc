@@ -663,7 +663,8 @@ test_moduleDepsIncludedHeader =
               HackageCabal.fileInfoC2hsHeader = Nothing,
               HackageCabal.fileInfoLiterateFilter = Nothing,
               HackageCabal.fileInfoLayoutChecks = CheckLayout,
-              HackageCabal.fileInfoIgnoreAsserts = Nothing
+              HackageCabal.fileInfoIgnoreAsserts = Nothing,
+              HackageCabal.fileInfoUnboxStrictFields = Nothing
             }
         -- The module includes a header of its own, so the compiler headers
         -- are not needed and their directory stays empty.
