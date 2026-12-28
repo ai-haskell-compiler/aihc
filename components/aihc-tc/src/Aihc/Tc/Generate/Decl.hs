@@ -63,7 +63,7 @@ import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeKindMetas, g
 import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, floatResultQuantifiersFrom, sigmaRequiredSlots, prenexPolytype, checkRuntimeType, checkSurfaceType, checkClassArguments, convertSurfaceTypeWithKinds, inlineDeclaredKind, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasExtraConstraintsWildcard, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForallsFrom, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, completeHeaderKindScheme, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, expandResultKindArrows, expandTcTypeSynonyms, hasPendingSynonymResult, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve (SolveResult (..), partitionTrappedCts, solveInferredWanteds, solveWanteds, solveWithImpls)
+import Aihc.Tc.Solve (SolveResult (..), partitionTrappedCts, reportEqError, solveInferredWanteds, solveWanteds, solveWithImpls)
 import Aihc.Tc.Solve.Defaulting (defaultAmbiguousMetas, headNormalForm)
 import Aihc.Tc.Solve.Dict (DictResult (..), MatchableGivens (..), isDefaultedImplicitParam, reduceByInstance, reportUnsolvedDict, solveDict, solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, solveGivenEquality, splitStuckEquality)
@@ -5483,7 +5483,13 @@ openResidualCts inferredType solveResult = do
   -- parameter gets the empty exception context.
   let (callStackCts, residualCts) = partition (isDefaultedImplicitParam . ctPred) allResidualCts
   mapM_ reportUnsolvedDict callStackCts
-  let (openCts, defaultedCts) = partition (predicateCanGeneralize isFamily . ctPred) residualCts
+  -- An equality that waited for a given of its branch can be false. No
+  -- caller can prove it, so the binding must not abstract over it.
+  falseCts <- filterM isFalseEquality residualCts
+  mapM_ reportEqError (nubBy sameCtPred falseCts)
+  let falseEvidence = map ctEvVar falseCts
+      possibleCts = filter ((`notElem` falseEvidence) . ctEvVar) residualCts
+      (openCts, defaultedCts) = partition (predicateCanGeneralize isFamily . ctPred) possibleCts
   -- Defaulting makes an ambiguous meta-variable concrete. A constraint that
   -- became concrete this way has an instance in most cases, so give the
   -- dictionary solver a second attempt before the error report. Every
@@ -5500,6 +5506,17 @@ openResidualCts inferredType solveResult = do
     zonkCtPred ct = do
       pred' <- zonkPred (ctPred ct)
       pure (ct {ctPred = pred'})
+
+    isFalseEquality ct =
+      case ctPred ct of
+        EqPred {} | not (null (ctBranchGivens ct)) -> do
+          before <- saveTcSnapshot
+          result <- solveEquality ct
+          restoreTcSnapshot before
+          pure $ case result of
+            EqError _ -> True
+            _ -> False
+        _ -> pure False
 
     splitUnquantifiable isFamily keep ct = do
       predicate <- zonkPred (ctPred ct)

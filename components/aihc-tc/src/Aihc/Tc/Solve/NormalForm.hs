@@ -13,6 +13,7 @@ module Aihc.Tc.Solve.NormalForm
     rewritePredicateWithRules,
     rewriteGiven,
     containsType,
+    differentConstructors,
     familyApplications,
     reductionDepthLimit,
     symmetric,

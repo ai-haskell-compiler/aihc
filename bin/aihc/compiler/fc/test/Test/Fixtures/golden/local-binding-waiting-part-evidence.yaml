@@ -1,0 +1,90 @@
+extensions:
+- GADTs
+- TypeFamilies
+modules:
+- |
+  {-# LANGUAGE GADTs, TypeFamilies, NoMonoLocalBinds #-}
+  module Test (f) where
+
+  data Int = Int
+  data Proxy a = Proxy
+  data Term a = Term a
+  data P a where
+    P :: b -> P [b]
+  data Z a where
+    Z :: Term b -> Proxy c -> Z (b, c)
+  type family G x n where
+    G Int n = Int
+  use :: n -> Proxy (G Int n, Term Int) -> n
+  use n _ = n
+  pair :: Term b -> Proxy c -> Proxy (c, Term b)
+  pair _ _ = Proxy
+
+  f :: P [Z (Int, Int)] -> Int
+  f (P (Z t c)) = g Int
+    where g n = use n (pair t c)
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Tuple
+  scope 3 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    constructors [2.c(,)] 2.tTuple2 :: ∀(a1 : sType) (a2 : sType). sType;
+    3.sType :: sType;
+    constructors [3.c[], 3.c:] 3.t[] :: ∀(a : sType). sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity;
+    3.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    3.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  type 1.tInt :: sType {
+    pub 1.cInt :: tInt
+  }
+
+  type 1.tProxy (a : sType) :: sType {
+    pub 1.cProxy :: ∀(a : sType). tProxy a
+  }
+
+  type 1.tTerm (a : sType) :: sType {
+    pub 1.cTerm :: ∀(a : sType). a → tTerm a
+  }
+
+  type 1.tP (a : sType) :: sType {
+    1.cP :: ∀(a : sType) (b : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (a ~ t[] b) (b → tP a)
+  }
+
+  type 1.tZ (a : sType) :: sType {
+    1.cZ :: ∀(a : sType) (b : sType) (c : sType). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (a ~ tTuple2 b c) (tTerm b → tProxy c → tZ a)
+  }
+
+  type family 1.tG (x : sType) (n : sType) :: sType @N @N {}
+
+  axiom 1.$ax$G$17 (n : sType) : tG tInt n ~N tInt
+
+  val 1.vuse :: ∀(n : sType). n → tProxy (tTuple2 (tG tInt n) (tTerm tInt)) → n
+    = Λ(n : sType). λ(x : n) (unused y : tProxy (tTuple2 (tG tInt n) (tTerm tInt))).
+      x
+
+  val 1.vpair :: ∀(b : sType) (c : sType). tTerm b → tProxy c → tProxy (tTuple2 c (tTerm b))
+    = Λ(b : sType) (c : sType). λ(unused x : tTerm b) (unused y : tProxy c).
+      cProxy @(tTuple2 c (tTerm b))
+
+  pub val 1.vf :: tP (t[] (tZ (tTuple2 tInt tInt))) → tInt
+    = λ(x : tP (t[] (tZ (tTuple2 tInt tInt)))).
+      let! cP @(b : sType) ($co : t[] (tZ (tTuple2 tInt tInt)) ~ t[] b) (_pat : b) = x;
+      let! cZ @(b{1} : sType) @(c : sType) ($co{1} : tTuple2 tInt tInt ~ tTuple2 b{1} c) (t : tTerm b{1}) (c{1} : tProxy c) =
+        _pat ▷ nth-co 0 (sym ($co));
+      (Λ(a : sType). λ(x{1} : a).
+        vuse @a x{1} ((vpair @b{1} @c t c{1}) ▷ sym (tycon-co tProxy (sym (tycon-co tTuple2 (nth-co 0 (sym ($co{1}))) (tycon-co tTerm (nth-co 1 (sym ($co{1}))))))))) @tInt cInt
+status: pass
+reason: |-
+  The wanted (c, Term b) ~ (G Int n, Term Int) of g has two parts, and each part waits for the givens of the pattern.
+  Each part must keep its own evidence, because the coercion of the wanted uses it.
