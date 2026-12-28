@@ -306,7 +306,7 @@ import Aihc.Resolve (ModuleSource, PackageId (..), ResolutionNamespace (..), Res
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
 import Aihc.Tc.Constraint (Ct, TcLevel (..))
 import Aihc.Tc.Deriving.References (DerivingReferences)
-import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvLocal, instanceEnvMember, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
+import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataConInfoKey, DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvLocal, instanceEnvMember, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
 import Aihc.Tc.Evidence
 import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
@@ -595,8 +595,8 @@ data TcConfig = TcConfig
     tcConfigDerivingTables :: !Bool,
     -- | The names of the modules that have the GHC option
     -- @-funbox-strict-fields@. The names are of modules of the package
-    -- that the check is for. A module and its boot file have one name,
-    -- thus they decide the same layouts.
+    -- that the check is for. The option does not change a constructor
+    -- that a boot file declares: see 'tcsBootConstructors'.
     tcConfigUnboxStrictFields :: !(Set Text)
   }
   deriving (Show)
@@ -1007,6 +1007,9 @@ data TcDeclarations = TcDeclarations
     -- instance with the same class and head takes the dictionary name of
     -- the boot instance, because the importers of the boot file use it.
     tcsBootInstances :: ![InstanceInfo],
+    -- | The constructors that the boot files of the module group declare.
+    -- They have no unpacked field: see 'Aihc.Tc.Unpack'.
+    tcsBootConstructors :: !(Set DataConInfoKey),
     -- | The place of the head of each instance that the module group
     -- declares, by the module and the dictionary name. Two instances can
     -- have the same checked head, because an arrow does not keep its
@@ -1143,6 +1146,7 @@ initTcState =
             tcsGlobalTyCons = Map.empty,
             tcsReplacedImports = Set.empty,
             tcsBootInstances = [],
+            tcsBootConstructors = Set.empty,
             tcsInstanceSpans = Map.empty,
             tcsDataTypes = Map.empty,
             tcsClasses = Map.empty,

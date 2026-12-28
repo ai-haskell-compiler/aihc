@@ -351,18 +351,21 @@ tcModule resolved = do
 -- in another member of the same import cycle.
 tcModuleScc :: [ResolvedModule] -> TcM [Module]
 tcModuleScc resolvedModules' = do
-  (initialKeys, derivedKeys, schemes, derivingFinalized) <- tcModuleSccHeaders resolvedModules'
+  (initialKeys, derivedKeys, schemes, derivingFinalized) <- tcModuleSccHeaders decideLayouts resolvedModules'
   withPolyKindOrigins (sccPolyKindOrigins resolvedModules') $
     tcModuleSccBodies resolvedModules' initialKeys derivedKeys schemes derivingFinalized
+  where
+    decideLayouts keys = decideConstructorRepresentations (globalDataTypes keys) (globalDataFamilyInstances keys)
 
 -- | Register the facts of @.hs-boot@ files: their types, classes,
 -- instances, and signatures. A boot file has no value bodies. Each boot
 -- file has the name of its real module, thus its facts have the identities
 -- of the real module. The bodies of class defaults and instances are not
--- checked: the real module checks them.
+-- checked: the real module checks them. Each constructor keeps the stored
+-- fields of its registration: see "Aihc.Tc.Unpack".
 tcBootModules :: [ResolvedModule] -> TcM ()
 tcBootModules resolvedModules' = do
-  (initialKeys, derivedKeys, _, _) <- tcModuleSccHeaders resolvedModules'
+  (initialKeys, derivedKeys, _, _) <- tcModuleSccHeaders (const (pure ())) resolvedModules'
   withPolyKindOrigins (sccPolyKindOrigins resolvedModules') $ do
     defaultDeferredKindMetas
     defaultGlobalKindMetas derivedKeys
@@ -379,8 +382,10 @@ sccPolyKindOrigins resolvedModules' =
 
 -- | The phases of a component before the value bodies: the type
 -- declarations, the instances, the deriving clauses, and the signatures.
-tcModuleSccHeaders :: [ResolvedModule] -> TcM (GlobalStateKeys, GlobalStateKeys, [Map Entity CheckedSig], [Module])
-tcModuleSccHeaders resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
+-- The action decides the heap layouts of the constructors that are not in
+-- the given keys.
+tcModuleSccHeaders :: (GlobalStateKeys -> TcM ()) -> [ResolvedModule] -> TcM (GlobalStateKeys, GlobalStateKeys, [Map Entity CheckedSig], [Module])
+tcModuleSccHeaders decideLayouts resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
   initialKeys <- globalStateKeys <$> getsDeclarations id
   -- Phase 1: for each component of the type declarations, register the type
   -- constructor headers before the synonym bodies. Then register the
@@ -439,7 +444,7 @@ tcModuleSccHeaders resolvedModules' = withPolyKindOrigins polyKindOrigins $ do
   -- batch before checking signatures and bodies so sibling derived instances
   -- are mutually visible and ordinary values can use them.
   defaultGlobalKindMetas initialKeys
-  decideConstructorRepresentations (globalDataTypes initialKeys) (globalDataFamilyInstances initialKeys)
+  decideLayouts initialKeys
   structuralKeys <- globalStateKeys <$> getsDeclarations id
   derivingAnnotated <- zipWithM (\extensions modu -> withModuleExtensions extensions (annotateModuleDerivingTc extensions modu)) moduleExtensions modules
   -- A derived Generic instance needs no context but declares the Rep
