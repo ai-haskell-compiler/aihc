@@ -15,7 +15,7 @@ module Aihc.Cli.Install.Backend
   )
 where
 
-import Aihc.Cli.Backend (compileGrinToFor, lowerTargetFor)
+import Aihc.Cli.Backend (compileGrinToFor)
 import Aihc.Cli.CapiStub (CapiStubOptions (..))
 import Aihc.Cli.LiveHeap (measureLiveHeap, renderLiveHeap)
 import Aihc.Cli.StageReport (stageClockNSec)
@@ -61,6 +61,7 @@ import Aihc.Cli.Install.Types
     ModuleOutputPaths (..),
     PendingBackend (..),
     PhaseOutput (..),
+    enumeratesObjects,
     keepsLirText,
   )
 import Aihc.Cli.Install.Tools
@@ -682,7 +683,7 @@ compileFcModules primPackage config probe verbose outputPaths moduleParts = fold
 
     -- A thunk that updates itself needs the whole program and pointer tags.
     convertCps program
-      | compileGrinPointsTo config && Lower.lowerPointerTags (lowerTargetFor target) =
+      | enumeratesObjects config =
           -- The new entries have variables that the first analysis does not
           -- know, thus the program with the entries gets its own analysis.
           -- The dispatchers make copies of a function different, thus the

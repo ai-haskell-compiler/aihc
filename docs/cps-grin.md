@@ -122,6 +122,8 @@ With `-O2` or `-Os`, a program that uses pointer tags has no indirect call of a 
 `--lto` with `-O0` or `-O1` does not make this change.
 The compiler has the whole program, thus it knows each thunk and each closure.
 This is the model of the original GRIN papers.
+`--object-model=indirect` selects the model with info tables for such a program.
+The packages of the store are the same for the two models, because only the link reads the option.
 
 `Aihc.Grin.Enumerate` changes the direct GRIN program:
 
@@ -188,7 +190,7 @@ These indirect transfers stay:
 - The call of a foreign function pointer.
 - The branch table of a large switch. A slot whose block only calls a function jumps directly to that function.
 
-A program without pointer tags or without the points-to analysis uses the entry in the info table.
+A program without pointer tags, without the points-to analysis, or with `--object-model=indirect` uses the entry in the info table.
 The entry unit of the executable then defines the functions that the runtime calls.
 
 ### Constructors in registers

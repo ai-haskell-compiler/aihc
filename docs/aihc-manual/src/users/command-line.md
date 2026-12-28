@@ -45,6 +45,7 @@ aihc build INPUT [OPTIONS]
 | `--target TARGET` | Select the target. See [Select a target](getting-started.md#select-a-target). |
 | `-O LEVEL` | Select the optimization level. See [Optimization levels](#optimization-levels). |
 | `--lto` | Compile each module to System FC only, and compile the merged program once. |
+| `--object-model MODEL` | Select the object model of a program at `-O2` or `-Os`: `enumerated` (the default) or `indirect`. See [Object model](#object-model). |
 | `-WFLAG`, `-w` | Select the warnings of the local packages. See [Warnings](warnings.md). |
 | `--profile` | Give each function a cost centre. The program writes a time and allocation profile when it stops. See [Profiling](profiling.md). |
 | `--info-table-map` | Give each info table of the local packages its source: the binding, the module, the file, and the span. `GHC.InfoProv.whereFrom`, the eventlog, and the `-hi` heap profile use it. See [Info table map](profiling.md#info-table-map). The `wasm32-wasip3` target does not have this option. |
@@ -75,6 +76,7 @@ The command compiles the test suites and their dependencies at `-O1` by default,
 | `--target TARGET` | Select the target. See [Select a target](getting-started.md#select-a-target). |
 | `-O LEVEL` | Select the optimization level. See [Optimization levels](#optimization-levels). |
 | `--lto` | Compile each module to System FC only, and compile the merged program once. |
+| `--object-model MODEL` | Select the object model of a program at `-O2` or `-Os`: `enumerated` (the default) or `indirect`. See [Object model](#object-model). |
 | `-WFLAG`, `-w` | Select the warnings of the local packages. See [Warnings](warnings.md). |
 | `--coverage` | Count the evaluations of each part of the local packages, and show the coverage of each test suite. See [Program coverage](coverage.md). |
 | `--verbose` | Print each build step. |
@@ -298,6 +300,24 @@ To use a different program for the markup, put `-pgmL PROGRAM` in the `ghc-optio
 | `-O2` | Run the standard optimization passes. Compile the whole program at once. |
 
 Clang receives the same level for C sources and for LLVM output.
+
+### Object model
+
+The object model tells a program how to evaluate a thunk and how to apply a closure.
+The option `--object-model MODEL` selects it for a program at `-O2` or `-Os`.
+
+| Model | Meaning |
+| --- | --- |
+| `enumerated` | The default. Each object has a tag, and the program selects a direct call with it. The program is smaller. |
+| `indirect` | Each object has the address of its info table. The program jumps to the code that the table names. |
+
+The option has no effect on these programs, which always use `indirect`:
+
+- A program at `-O0` or `-O1`, also with `--lto`.
+- A program for the `wasm32-wasip3` target or for the LLVM target.
+
+The two models use the same packages of the store.
+Thus a change of the option compiles only the program again.
 
 ### Assertions
 

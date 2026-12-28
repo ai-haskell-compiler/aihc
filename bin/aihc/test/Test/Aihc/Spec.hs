@@ -17,6 +17,7 @@ import Aihc.Cli.Link (LinkBundle (..), linkBundleManifestPath, readLinkBundle, r
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.TaskGraph (Task (..), TaskGraph, TaskId (..), TaskKind (..), addTasks, noTaskObserver, renderTaskTimeline, runTaskGraphWithSlots)
 import Aihc.Cli.WorkerSlots (newWorkerSlots)
+import Aihc.Cli.OptimizationPlan (ObjectModel (..))
 import Aihc.Cli.Options (BuildOptions (..), Command (..), FlattenOptions (..), InstallOptions (..), LinkExeOptions (..), PlanOptions (..), ReplEngine (..), ReplOptions (..), RunOptions (..), TestOptions (..), defaultPlanOptions, parseCommandPure)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest, writePackageManifest)
 import Aihc.Cli.PlayBundleStore (StoreBundleInfo, storeBundle)
@@ -265,6 +266,7 @@ tests =
                              testCase "reads an Integer from memory after the writes before it" (test_ltoIntegerFromAddress ltoStore),
                              testCase "clears the words behind a value that replaces a larger thunk" (test_ltoReplacedThunkWords ltoStore),
                              testCase "applies an unknown partial constructor to more than one argument" (test_ltoPartialConstructorApplication ltoStore),
+                             testCase "builds a program with the object model of the command line" (test_ltoObjectModel ltoStore),
                              testCase "starts a thunk again after a collection or a switch of the thread" (test_ltoReplayedThunk ltoStore),
                              testCase "makes a partial application for an abstract result" (test_ltoAbstractResultApply ltoStore),
                              testCase "switches the thread in a loop that reads an evaluated thunk" (test_ltoEvaluatedLoop ltoStore),
@@ -2259,6 +2261,36 @@ test_ltoPartialConstructorApplication getStore =
     assertEqual "exit status" ExitSuccess status
     assertEqual "stdout" "[(0,1,2),(2,0,1)]\n" stdout
     assertEqual "stderr" "" stderr
+
+-- | The option selects the object model, and a build after a change of the
+-- option does not use the program object of the other model again. The two
+-- programs give the same result.
+test_ltoObjectModel :: IO SeedStore -> Assertion
+test_ltoObjectModel getStore =
+  withBuildModuleSandbox getStore "aihc-lto-object-model" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/partial-constructor-application"
+    let program = sandboxRoot sandbox </> "program"
+        buildModel arguments = do
+          model <-
+            case parseCommandPure (["build", "Main.hs", "--target", "apple-arm64"] <> arguments) of
+              Right (CmdBuild _ _ _ parsed) -> pure (buildObjectModel parsed)
+              other -> assertFailure ("build parse: " <> show other)
+          void . build $
+            options
+              { buildInput = fixtureRoot </> "Main.hs",
+                buildSourceDirectories = [fixtureRoot],
+                buildOptimization = O2,
+                buildObjectModel = model,
+                buildOutput = Just program
+              }
+          result <- readProcessWithExitCode program [] ""
+          assertEqual ("result " <> show arguments) (ExitSuccess, "[(0,1,2),(2,0,1)]\n", "") result
+          BS.readFile program
+    standard <- buildModel []
+    indirect <- buildModel ["--object-model=indirect"]
+    enumerated <- buildModel ["--object-model=enumerated"]
+    assertBool "the indirect model gives a different program" (standard /= indirect)
+    assertBool "the enumerated model is the default" (standard == enumerated)
 
 -- | At @-O2@, a thunk body loads its own fields. A reservation at its start
 -- can switch to a thread that evaluates the same thunk. Thus the body must

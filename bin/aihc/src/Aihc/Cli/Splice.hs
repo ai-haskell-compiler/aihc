@@ -65,6 +65,7 @@ import Aihc.Cli.ArtifactCache (hashChunks)
 import Aihc.Cli.Build (buildWithConfig)
 import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), capiWrapperObjects, installWithConfig, moduleObjectPaths, spliceForeignObjects)
 import Aihc.Cli.ModuleProvider (moduleNameDirectory, readPrivateTypeArtifactFile, readTypeArtifactFile)
+import Aihc.Cli.OptimizationPlan (ObjectModel (..))
 import Aihc.Cli.Options (BuildOptions (..), InstallOptions (..), PlanOptions (..), SpliceOptions (..), ThSandboxing (..), defaultPlanOptions)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest)
 import Aihc.Cli.Progress (ProgressEvent (..), ProgressReporter (..), nestedProgress, quietProgress)
@@ -135,6 +136,7 @@ withSpliceOptions options config =
         settingsNativePackages = spliceNativePackages options,
         settingsSandboxing = spliceSandboxing options,
         settingsNativeLevel = (compileOptimization config, compileLto config),
+        settingsObjectModel = compileObjectModel config,
         settingsPackagePatches = compilePackagePatches config
       }
     Nothing
@@ -156,6 +158,9 @@ data SpliceSettings = SpliceSettings
     -- the packages of that build again. With a different level, each
     -- splice package builds all its dependencies again at that level.
     settingsNativeLevel :: !(OptimizationLevel, Bool),
+    -- | The object model of the native program, as the build that runs the
+    -- splices has it.
+    settingsObjectModel :: !ObjectModel,
     -- | Whether the plans patch Hackage releases, as the plan of the module.
     settingsPackagePatches :: !Bool
   }
@@ -208,7 +213,7 @@ spliceConfig settings origin config =
 -- splice to the action. The action runs the splices in the order of the
 -- request.
 runSplices :: SpliceRequest -> (RunSplice -> IO a) -> IO a
-runSplices = runSplicesFor SpliceSettings {settingsNativeTarget = Nothing, settingsNativePackages = [], settingsSandboxing = ThSandboxingOnByDefault, settingsNativeLevel = (O0, False), settingsPackagePatches = True} Nothing (quietProgress stderr) id
+runSplices = runSplicesFor SpliceSettings {settingsNativeTarget = Nothing, settingsNativePackages = [], settingsSandboxing = ThSandboxingOnByDefault, settingsNativeLevel = (O0, False), settingsObjectModel = EnumeratedObjects, settingsPackagePatches = True} Nothing (quietProgress stderr) id
 
 -- | The original package of a splice package. The splice package has
 -- copies of modules of the original package.
@@ -812,6 +817,7 @@ buildImage reporter settings withTools request = do
           buildInfoTableMap = False,
           buildLto = False,
           buildOptimization = O0,
+          buildObjectModel = settingsObjectModel settings,
           buildNoLink = False,
           buildOnlyDependencies = False,
           buildNoPie = False,
@@ -863,6 +869,7 @@ nativeProgramOptions settings target request directory =
       buildInfoTableMap = False,
       buildLto = snd (settingsNativeLevel settings),
       buildOptimization = fst (settingsNativeLevel settings),
+      buildObjectModel = settingsObjectModel settings,
       buildNoLink = False,
       buildOnlyDependencies = False,
       buildNoPie = False,

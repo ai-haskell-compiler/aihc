@@ -52,6 +52,7 @@ module Aihc.Cli.Install.Types
     ignoresAsserts,
     optimizationFlagName,
     ltoKeyParts,
+    enumeratesObjects,
     checkPrimBoundsKeyParts,
     codeModelKeyParts,
     nativeSplicesKeyParts,
@@ -74,7 +75,7 @@ import Aihc.Parser (ParserWarning (..))
 import Aihc.Cabal qualified as Cabal
 import Aihc.Doc.Table (ModuleDocs)
 import Aihc.Cli.ArtifactCache (compilerBuildIdentity, hashChunks, locateTool, toolchainIdentity)
-import Aihc.Cli.Backend (nativeSourceIsLir)
+import Aihc.Cli.Backend (lowerTargetFor, nativeSourceIsLir)
 import Aihc.Cli.BuildCache (BuildCache, CacheSettings)
 import Aihc.Cli.BuildStamp
   ( FileDigests,
@@ -95,7 +96,7 @@ import Aihc.Cli.ModuleProvider
     PackageSource (..),
     ProviderCache,
   )
-import Aihc.Cli.OptimizationPlan (OptimizationPlan (..), optimizationPlan)
+import Aihc.Cli.OptimizationPlan (ObjectModel (..), OptimizationPlan (..), optimizationPlan)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageArtifactFormatVersion)
 import Aihc.Cli.Progress (ProgressEvent (..), ProgressItem (..), ProgressReporter (..))
 import Aihc.Cli.StageReport (UnitClock, UnitTimes)
@@ -530,6 +531,9 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- | Run the heap points-to analysis of GRIN and its rewrites on each
     -- program that the backend lowers. Only a whole-program plan sets it.
     compileGrinPointsTo :: !Bool,
+    -- | The object model that the command line asks for. See
+    -- 'enumeratesObjects' for the model that the program gets.
+    compileObjectModel :: !ObjectModel,
     -- | Whether a function can return a constructor in registers.
     compileGrinNodeResults :: !Bool,
     -- | Write the optimizer interface of each module, and read the
@@ -1250,6 +1254,15 @@ interfaceKeyParts config =
 -- so its keys stay the keys of a build before the flag existed.
 ltoKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
 ltoKeyParts config = ["lto" | compileLto config]
+
+-- | Whether the program enumerates its thunks and closures. The model needs
+-- the points-to analysis of the whole program, and a target that uses
+-- pointer tags.
+enumeratesObjects :: ModuleCompileConfig -> Bool
+enumeratesObjects config =
+  compileObjectModel config == EnumeratedObjects
+    && compileGrinPointsTo config
+    && Lower.lowerPointerTags (lowerTargetFor (compileTarget config))
 
 -- | The key part of a @--check-prim-bounds@ build. A build without the
 -- flag adds nothing, so its keys stay the keys of a build before the flag

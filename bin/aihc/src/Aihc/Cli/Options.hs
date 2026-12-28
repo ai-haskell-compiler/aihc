@@ -30,6 +30,7 @@ where
 
 import Aihc.Cli.BuildCache (parseSize)
 import Aihc.Cli.BuiltinTool (Hsc2hsSource, parseHsc2hsSource)
+import Aihc.Cli.OptimizationPlan (ObjectModel (..), parseObjectModel, renderObjectModel)
 import Aihc.Cli.Warning (WarningOptions (..), parseWarningSetting)
 import Aihc.Hackage.Package (PackageName, Version, parsePackageIdentifier)
 import Aihc.Native (NativeTarget, OptimizationLevel (..), defaultOptimizationLevel, hostNativeTarget, parseNativeTarget, parseOptimizationLevel, renderNativeTarget, renderOptimizationLevel)
@@ -181,6 +182,8 @@ data BuildOptions = BuildOptions
     buildInfoTableMap :: !Bool,
     buildLto :: !Bool,
     buildOptimization :: !OptimizationLevel,
+    -- | How a program at @-O2@ or @-Os@ evaluates and applies.
+    buildObjectModel :: !ObjectModel,
     buildNoLink :: !Bool,
     -- | Install the store packages below the executables, and build no
     -- local package and no executable.
@@ -233,6 +236,7 @@ data TestOptions = TestOptions
     testCoverage :: !Bool,
     testLto :: !Bool,
     testOptimization :: !OptimizationLevel,
+    testObjectModel :: !ObjectModel,
     testVerbose :: !Bool,
     -- | The test suites of a package to build and run. An empty list
     -- selects every buildable test suite.
@@ -662,6 +666,7 @@ testOptionsParser =
     <*> ltoOption
     -- A test suite runs its code, as run does, so the default level is 1.
     <*> optimizationOptionWith O1
+    <*> objectModelOption
     <*> OA.switch
       ( OA.long "verbose"
           <> OA.short 'v'
@@ -768,6 +773,7 @@ buildOptionsParser defaultLevel =
       )
     <*> ltoOption
     <*> optimizationOptionWith defaultLevel
+    <*> objectModelOption
     <*> OA.switch
       ( OA.long "no-link"
           <> OA.help "Compile only: write the objects, archives, and a link.args response file to a bundle directory instead of linking"
@@ -1168,6 +1174,19 @@ optimizationOptionWith defaultLevel =
         <> OA.value defaultLevel
         <> OA.showDefaultWith renderOptimizationLevel
         <> OA.help "Optimization level: 0, 1, 2 or s. Level 0 runs no System FC pass, s runs the shrinking inliner, 1 and 2 also run the growing one. Levels 2 and s compile the whole program at once, and every level is the level Clang receives for C sources and LLVM output"
+    )
+
+-- | Select the object model of a whole-program build. The packages of the
+-- store are the same for each model, because only the link reads it.
+objectModelOption :: OA.Parser ObjectModel
+objectModelOption =
+  OA.option
+    (OA.eitherReader parseObjectModel)
+    ( OA.long "object-model"
+        <> OA.metavar "MODEL"
+        <> OA.value EnumeratedObjects
+        <> OA.showDefaultWith renderObjectModel
+        <> OA.help "How a program at -O2 or -Os evaluates thunks and applies closures: enumerated selects a direct call with the tag of the object, indirect jumps through its info table. The other levels, WebAssembly, and LLVM always use indirect"
     )
 
 -- | The target defaults to the host. A host without a native backend has no

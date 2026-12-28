@@ -11,11 +11,38 @@
 module Aihc.Cli.OptimizationPlan
   ( OptimizationPlan (..),
     optimizationPlan,
+    ObjectModel (..),
+    parseObjectModel,
+    renderObjectModel,
   )
 where
 
 import Aihc.Fc qualified as Fc
 import Aihc.Native (OptimizationLevel (..))
+
+-- | How a whole-program build evaluates a thunk and applies a closure. Only
+-- a plan with 'planGrinPointsTo' reads it, and only a target that uses
+-- pointer tags has the enumerated model.
+data ObjectModel
+  = -- | Each object has the address of its info table, and the program jumps
+    -- to the code that the table names.
+    IndirectObjects
+  | -- | Each object has a tag word, and the program selects a direct call
+    -- with it. See "Aihc.Grin.Enumerate".
+    EnumeratedObjects
+  deriving (Bounded, Enum, Eq, Show)
+
+-- | The name of an object model on the command line.
+renderObjectModel :: ObjectModel -> String
+renderObjectModel model =
+  case model of
+    IndirectObjects -> "indirect"
+    EnumeratedObjects -> "enumerated"
+
+parseObjectModel :: String -> Either String ObjectModel
+parseObjectModel name =
+  maybe (Left ("unknown object model " <> show name <> ", use indirect or enumerated")) Right $
+    lookup name [(renderObjectModel model, model) | model <- [minBound .. maxBound]]
 
 data OptimizationPlan = OptimizationPlan
   { -- | Whether the modules of the program stop at System FC, to be
