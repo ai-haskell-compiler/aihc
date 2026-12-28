@@ -197,7 +197,10 @@ complete context = go [] []
       case ty of
         TcTyVar _ -> pure Variable
         TcMetaTv _ -> pure Variable
-        _ -> (\family -> if family then Family else Constructor) <$> isFamilyHeadedApplication ty
+        -- A family application with extra arguments is an application, as in
+        -- GHC. It cannot be a left side. The given @b ~ (Body b) P@ thus
+        -- rewrites @b@, and an instance for @body P@ then matches.
+        _ -> (\family -> if family then Family else Constructor) <$> isTypeFamilyApplication ty
     -- A family application goes to the other side, and a variable to a
     -- constructor. Of two family applications, the larger one goes to the
     -- smaller one.

@@ -68,14 +68,14 @@ annotated:
   └─ type: Eql F Maybe → Eql (H (F Int)) Char → P (H (Maybe Int)) → Result
   variableFirst :: Eql b (F Char) -> Eql F Maybe -> P b -> Result
   variableFirst Refl Refl x = o x
-  │             │    │    │   └─ type: P b → Result; type-args: b; evidence: cast($fOMaybeChar, sym (O sym (trans (sym (app (sym (given Maybe ~ F)) (refl Char))) (given F Char ~ b))))
+  │             │    │    │   └─ type: P b → Result; type-args: b; evidence: cast($fOMaybeChar, sym (O trans (sym (given F Char ~ b)) (app (sym (given Maybe ~ F)) (refl Char))))
   │             │    │    └─ type: P b
   │             │    └─ type: Eql F Maybe; type-args: Type → Type, F, Maybe; evidence: given Maybe ~ F
   │             └─ type: Eql b (F Char); type-args: Type, b, F Char; evidence: given F Char ~ b
   └─ type: ∀ b. Eql b (F Char) → Eql F Maybe → P b → Result
   variableLast :: Eql F Maybe -> Eql b (F Char) -> P b -> Result
   variableLast Refl Refl x = o x
-  │            │    │    │   └─ type: P b → Result; type-args: b; evidence: cast($fOMaybeChar, sym (O sym (trans (sym (app (sym (given Maybe ~ F)) (refl Char))) (given F Char ~ b))))
+  │            │    │    │   └─ type: P b → Result; type-args: b; evidence: cast($fOMaybeChar, sym (O trans (sym (given F Char ~ b)) (app (sym (given Maybe ~ F)) (refl Char))))
   │            │    │    └─ type: P b
   │            │    └─ type: Eql b (F Char); type-args: Type, b, F Char; evidence: given F Char ~ b
   │            └─ type: Eql F Maybe; type-args: Type → Type, F, Maybe; evidence: given Maybe ~ F
