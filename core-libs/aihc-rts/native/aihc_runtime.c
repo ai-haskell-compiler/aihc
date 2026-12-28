@@ -592,9 +592,36 @@ static char *aihc_append_histogram(char *cursor, const char *name,
   return aihc_append_text(cursor, "]}");
 }
 
-/* The most bytes that aihc_append_collector writes: 12 histograms of at
-   most 1100 bytes each, and 22 numbers with their names. */
-#define AIHC_COLLECTOR_TEXT_BYTES 16384
+/* The most bytes that aihc_append_collector writes: 17 histograms of at
+   most 1100 bytes each, and 52 numbers with their names. */
+#define AIHC_COLLECTOR_TEXT_BYTES 24576
+
+/* The names of the stop causes and of the stop phases, in the order of
+   their enumerations. */
+static const char *const aihc_stop_cause_names[AIHC_STOP_CAUSE_COUNT] = {
+    "gen2_step", "full", "collection", "nursery", "sweep"};
+static const char *const aihc_stop_phase_names[AIHC_STOP_PHASE_COUNT] = {
+    "wait_ns",         "copy_ns", "cycle_start_ns",
+    "mark_ns", "cycle_finish_ns", "sweep_ns"};
+
+/* The stops by their cause. */
+static char *aihc_append_stops(char *cursor) {
+  cursor = aihc_append_text(cursor, ",\n  \"stops\": {");
+  for (unsigned cause = 0; cause < AIHC_STOP_CAUSE_COUNT; ++cause) {
+    cursor = aihc_append_text(cursor, cause == 0 ? "\n   \"" : ",\n   \"");
+    cursor = aihc_append_text(cursor, aihc_stop_cause_names[cause]);
+    cursor = aihc_append_histogram(cursor, "\": {\"stop_ns\": ",
+                                   &aihc_stop_cause_ns[cause]);
+    for (unsigned phase = 0; phase < AIHC_STOP_PHASE_COUNT; ++phase) {
+      cursor = aihc_append_text(cursor, ", \"");
+      cursor = aihc_append_text(cursor, aihc_stop_phase_names[phase]);
+      cursor = aihc_append_text(cursor, "\": ");
+      cursor = aihc_append_decimal(cursor, aihc_stop_phase_ns[cause][phase]);
+    }
+    cursor = aihc_append_text(cursor, "}");
+  }
+  return aihc_append_text(cursor, "}");
+}
 
 /* The collector profile as one JSON member. See "Collector profile" in
    docs/native-runtime-objects.md. */
@@ -616,6 +643,7 @@ static char *aihc_append_collector(char *cursor, const AihcMachine *machine) {
   cursor = aihc_append_histogram(cursor,
                                  ",\n  \"stop_wait_ns\": ", &aihc_stop_wait_ns);
   cursor = aihc_append_histogram(cursor, ",\n  \"park_ns\": ", &aihc_park_ns);
+  cursor = aihc_append_stops(cursor);
   cursor = aihc_append_histogram(
       cursor, ",\n  \"survivor_bytes\": ", &profile->survivor_bytes);
   cursor = aihc_append_histogram(
@@ -3551,6 +3579,11 @@ void aihc_object_unlock(AihcMachine *machine) {
 AihcHistogram aihc_stop_ns;
 AihcHistogram aihc_stop_wait_ns;
 AihcHistogram aihc_park_ns;
+AihcHistogram aihc_stop_cause_ns[AIHC_STOP_CAUSE_COUNT];
+uint64_t aihc_stop_phase_ns[AIHC_STOP_CAUSE_COUNT][AIHC_STOP_PHASE_COUNT];
+/* The cause of the active stop. The leader of the stop writes and reads
+   it. */
+static AihcStopCause aihc_stop_cause;
 /* The time of the request of the active stop. The leader of the stop
    writes and reads it, with the stop lock. */
 static uint64_t aihc_stop_requested_ns;
@@ -3588,8 +3621,15 @@ void aihc_safepoint(AihcCapability *capability, uint64_t root_count,
   aihc_roots_leave(capability, &frame);
 }
 
-void aihc_stop_begin(AihcCapability *capability, uint64_t root_count,
-                     AihcSlot *roots) {
+void aihc_stop_phase_add(const AihcCapability *capability, AihcStopPhase phase,
+                         uint64_t duration_ns) {
+  if (capability->machine->stop_lock != NULL && capability->stop_depth != 0) {
+    aihc_stop_phase_ns[aihc_stop_cause][phase] += duration_ns;
+  }
+}
+
+void aihc_stop_begin(AihcCapability *capability, AihcStopCause cause,
+                     uint64_t root_count, AihcSlot *roots) {
   AihcMachine *machine = capability->machine;
   if (machine->stop_lock == NULL || capability->stop_depth++ != 0) {
     return;
@@ -3608,8 +3648,10 @@ void aihc_stop_begin(AihcCapability *capability, uint64_t root_count,
   while (machine->parked_count + 1 != machine->running_count) {
     aihc_host_condition_wait(machine->stop_condition, machine->stop_lock);
   }
-  aihc_histogram_add(&aihc_stop_wait_ns,
-                     aihc_host_monotonic_ns() - aihc_stop_requested_ns);
+  uint64_t wait_ns = aihc_host_monotonic_ns() - aihc_stop_requested_ns;
+  aihc_histogram_add(&aihc_stop_wait_ns, wait_ns);
+  aihc_stop_cause = cause;
+  aihc_stop_phase_ns[cause][AIHC_STOP_PHASE_WAIT] += wait_ns;
   aihc_host_lock_release(machine->stop_lock);
   aihc_roots_leave(capability, &frame);
 }
@@ -3620,8 +3662,9 @@ void aihc_stop_end(AihcCapability *capability) {
     return;
   }
   aihc_host_lock_acquire(machine->stop_lock);
-  aihc_histogram_add(&aihc_stop_ns,
-                     aihc_host_monotonic_ns() - aihc_stop_requested_ns);
+  uint64_t stop_ns = aihc_host_monotonic_ns() - aihc_stop_requested_ns;
+  aihc_histogram_add(&aihc_stop_ns, stop_ns);
+  aihc_histogram_add(&aihc_stop_cause_ns[aihc_stop_cause], stop_ns);
   __atomic_store_n(&machine->stop_requested, 0, __ATOMIC_RELEASE);
   aihc_host_condition_broadcast(machine->stop_condition);
   aihc_host_lock_release(machine->stop_lock);

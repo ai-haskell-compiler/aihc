@@ -1405,13 +1405,50 @@ void aihc_capability_object_unlock(AihcCapability *capability);
    of the caller, which a collection of the leader can move. */
 void aihc_safepoint(AihcCapability *capability, uint64_t root_count,
                     AihcSlot *roots);
+/* The reason for a stop of the machine. */
+typedef enum AihcStopCause {
+  /* The gen2 steps after a local collection without a stop. */
+  AIHC_STOP_CAUSE_GEN2_STEP,
+  /* A collection of every generation. */
+  AIHC_STOP_CAUSE_FULL,
+  /* Each other collection that stops the machine. */
+  AIHC_STOP_CAUSE_COLLECTION,
+  /* A growth of the nursery arena. */
+  AIHC_STOP_CAUSE_NURSERY,
+  /* The sweep of all of gen2 after a full collection that the program
+     asked for. */
+  AIHC_STOP_CAUSE_SWEEP,
+  AIHC_STOP_CAUSE_COUNT
+} AihcStopCause;
+
+/* A part of the work of the leader of a stop. */
+typedef enum AihcStopPhase {
+  /* The time from the request until every other capability parked. */
+  AIHC_STOP_PHASE_WAIT,
+  /* A collection, without its gen2 steps. */
+  AIHC_STOP_PHASE_COPY,
+  /* The start of a gen2 cycle. */
+  AIHC_STOP_PHASE_CYCLE_START,
+  /* The mark slices, without the end of the cycle. */
+  AIHC_STOP_PHASE_MARK,
+  /* The end of a gen2 cycle. */
+  AIHC_STOP_PHASE_CYCLE_FINISH,
+  /* The sweep of gen2 segments. */
+  AIHC_STOP_PHASE_SWEEP,
+  AIHC_STOP_PHASE_COUNT
+} AihcStopPhase;
+
 /* Lead a stop: every other capability is parked or idle when the call
    returns, until the matching end. A stop that the caller already leads
    only counts one more level. See "Stop-the-world synchronisation" in
    docs/multi-threaded-rts-design.md. */
-void aihc_stop_begin(AihcCapability *capability, uint64_t root_count,
-                     AihcSlot *roots);
+void aihc_stop_begin(AihcCapability *capability, AihcStopCause cause,
+                     uint64_t root_count, AihcSlot *roots);
 void aihc_stop_end(AihcCapability *capability);
+/* Add a time to a phase of the stop that the capability leads. A
+   capability that leads no stop adds nothing. */
+void aihc_stop_phase_add(const AihcCapability *capability, AihcStopPhase phase,
+                         uint64_t duration_ns);
 
 /* A histogram of durations or sizes. Entry zero counts the value zero.
    Entry k counts each value from two to the power of k minus one up to,
@@ -1522,6 +1559,12 @@ void aihc_gc_profile_sum(const AihcMachine *machine, AihcGcProfile *sum);
    them. */
 extern AihcHistogram aihc_stop_ns;
 extern AihcHistogram aihc_stop_wait_ns;
+/* The stops by their cause: the time of each stop, and the sum of the
+   time of each phase. The time of a stop that no phase has is the time of
+   the locks and of the other work of the leader. */
+extern AihcHistogram aihc_stop_cause_ns[AIHC_STOP_CAUSE_COUNT];
+extern uint64_t aihc_stop_phase_ns[AIHC_STOP_CAUSE_COUNT]
+                                  [AIHC_STOP_PHASE_COUNT];
 extern AihcHistogram aihc_park_ns;
 void aihc_host_sleep_ns(uint64_t duration);
 /* Start a host thread that calls aihc_machine_tick at each interval. A host
