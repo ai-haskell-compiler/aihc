@@ -2011,11 +2011,11 @@ void aihc_thunk_claim(AihcValue *thunk, AihcThread *owner) {
     return;
   }
   /* The swap takes the state Claiming. A failed swap found another state,
-     which a claim leaves as it is. The owner store is a release store,
-     because a reader can see the owner under the header of an older claim
-     that noDuplicate# gave back, and the owner store must publish the thread
-     record. See "Blackholing" in
-     docs/multi-threaded-rts-design.md. */
+     which a claim leaves as it is. The swap comes before the owner store,
+     because field zero can be the first free variable. A thread that loads
+     the header again after its loads of the free variables then sees the
+     claim. The owner store is a release store with this order. See
+     "Blackholing" in docs/multi-threaded-rts-design.md. */
   if (!__atomic_compare_exchange_n(&thunk->header, &header,
                                    header | AIHC_HEADER_TAG_MASK, 0,
                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
@@ -2043,6 +2043,26 @@ static void aihc_pause_locked(AihcCapability *capability, AihcThread *thread,
 
 static void aihc_drop_free_variables(AihcCapability *capability,
                                      unsigned collected, AihcValue *object);
+
+/* The deletion barrier of a claim in a collection. A thunk without an owner
+   word has a free variable in field zero, and the claim deletes it. The other
+   claims take aihc_write_barrier, which shades each field. */
+static void aihc_shade_claimed_field(AihcCapability *capability,
+                                     unsigned collected, AihcValue *thunk) {
+  if (collected == 2 || !capability->machine->gen2_cycle_active ||
+      !aihc_marks_object(thunk)) {
+    return;
+  }
+  AihcSlot header = __atomic_load_n(&thunk->header, __ATOMIC_ACQUIRE);
+  if ((header & AIHC_HEADER_TAG_MASK) != 0) {
+    return;
+  }
+  const AihcInfo *info = aihc_header_info_table(header);
+  if (info->object_kind == AIHC_OBJECT_THUNK && info->field_count != 0 &&
+      info->field_is_pointer != NULL && info->field_is_pointer[0]) {
+    aihc_shade_old(capability, (AihcValue *)(uintptr_t)thunk->fields[0]);
+  }
+}
 
 /* Claim a thunk in a pause of its thread. On one capability, no other thread
    can be between the entry of the thunk and the loads of its free variables.
@@ -2650,8 +2670,8 @@ static int aihc_follows_to_field_zero(const AihcValue *value) {
    the free variables are dead, as GHC makes them dead when it blackholes a
    thunk. If the collector traced them, a thunk under evaluation kept alive
    all of its input, such as the head of a long lazy list that the
-   evaluation consumes. Field zero is the owner word, which the pointer map
-   of a thunk does not mark. The caller holds the heap with no mutator. */
+   evaluation consumes. Field zero is the owner now, also when the pointer map
+   marks it as a free variable. The caller holds the heap with no mutator. */
 static void aihc_drop_free_variables(AihcCapability *capability,
                                      unsigned collected, AihcValue *object) {
   const AihcInfo *info = aihc_value_info_table(object);
@@ -2667,7 +2687,7 @@ static void aihc_drop_free_variables(AihcCapability *capability,
      that object can name young objects that the collection moved. */
   int shade = collected < 2 && capability->machine->gen2_cycle_active &&
               aihc_marks_object(object);
-  for (uint64_t index = 0; index < info->field_count; ++index) {
+  for (uint64_t index = 1; index < info->field_count; ++index) {
     if (pointers[index]) {
       if (shade) {
         aihc_shade_old(capability,
@@ -3370,14 +3390,16 @@ static void aihc_visit_plain_fields(AihcValue *object, AihcRootVisitor visitor,
     }
   } else if (kind == AIHC_OBJECT_NODE || kind == AIHC_OBJECT_CLOSURE ||
              kind == AIHC_OBJECT_THUNK || kind == AIHC_OBJECT_BLACKHOLE) {
+    uint64_t first = 0;
     if (aihc_value_kind(object) == AIHC_OBJECT_BLACKHOLE) {
+      first = 1;
       int evaluated = aihc_thunk_is_evaluated(object);
       aihc_visit_slot(&object->fields[0], visitor, context);
       if (evaluated) {
         return;
       }
     }
-    for (uint64_t index = 0; index < info->field_count; ++index) {
+    for (uint64_t index = first; index < info->field_count; ++index) {
       if (info->field_is_pointer != NULL && info->field_is_pointer[index]) {
         aihc_visit_slot(&object->fields[index], visitor, context);
       }
@@ -3552,7 +3574,9 @@ static void aihc_scan_one(AihcGcContext *context, AihcValue *object,
     }
     const uint8_t *pointers = info->field_is_pointer;
     if (pointers != NULL) {
-      for (uint64_t index = 0; index < info->field_count; ++index) {
+      /* Field zero of a claimed thunk was visited above. */
+      for (uint64_t index = kind == AIHC_OBJECT_BLACKHOLE;
+           index < info->field_count; ++index) {
         if (pointers[index]) {
           context->keep_thunk = update_frame && index == 1;
           aihc_visit_slot(&object->fields[index], aihc_scan_slot, &scan);
@@ -3591,6 +3615,7 @@ static void aihc_scan_one(AihcGcContext *context, AihcValue *object,
       context->claims[context->claim_count++] = thunk;
       context->claims[context->claim_count++] = (AihcValue *)thread;
     } else {
+      aihc_shade_claimed_field(context->capability, context->collected, thunk);
       aihc_thunk_claim(thunk, thread);
       if (aihc_value_kind(thunk) == AIHC_OBJECT_BLACKHOLE &&
           !aihc_thunk_is_evaluated(thunk)) {
@@ -5143,7 +5168,8 @@ static int aihc_mark_plain_object(AihcCapability *capability,
     aihc_walk_srt(aihc_object_srt(info, object));
     const uint8_t *pointers = info->field_is_pointer;
     if (pointers != NULL) {
-      for (uint64_t index = 0; index < info->field_count; ++index) {
+      for (uint64_t index = kind == AIHC_OBJECT_BLACKHOLE;
+           index < info->field_count; ++index) {
         if (pointers[index]) {
           aihc_mark_old(capability,
                         (AihcValue *)(uintptr_t)object->fields[index]);
@@ -5446,11 +5472,13 @@ static void aihc_shade_fields(AihcCapability *capability, AihcValue *object) {
   if (kind == AIHC_OBJECT_NODE || kind == AIHC_OBJECT_CLOSURE ||
       kind == AIHC_OBJECT_THUNK) {
     /* The fields that aihc_mark_plain_object marks. */
+    uint64_t first = 0;
     if ((header & AIHC_HEADER_TAG_MASK) == AIHC_HEADER_EVALUATING) {
       aihc_shade_old(capability, (AihcValue *)(uintptr_t)object->fields[0]);
       if (aihc_thunk_is_evaluated(object)) {
         return;
       }
+      first = 1;
     }
     /* A thunk update deletes the code of the thunk as well. The code
        reaches static objects through its table, and the objects that the
@@ -5460,7 +5488,7 @@ static void aihc_shade_fields(AihcCapability *capability, AihcValue *object) {
     aihc_shade_srt(capability, aihc_object_srt(info, object));
     const uint8_t *pointers = info->field_is_pointer;
     if (pointers != NULL) {
-      for (uint64_t index = 0; index < info->field_count; ++index) {
+      for (uint64_t index = first; index < info->field_count; ++index) {
         if (pointers[index]) {
           aihc_shade_old(capability,
                          (AihcValue *)(uintptr_t)object->fields[index]);
@@ -6830,6 +6858,7 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
     from1 = NULL;
     aihc_heap_lock(machine);
     for (size_t index = 0; index < context.claim_count; index += 2) {
+      aihc_shade_claimed_field(capability, collected, context.claims[index]);
       aihc_thunk_claim(context.claims[index],
                        (AihcThread *)context.claims[index + 1]);
     }

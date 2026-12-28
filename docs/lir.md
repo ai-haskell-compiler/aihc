@@ -381,7 +381,7 @@ or `0`. The fields are, in order:
 | `field_is_pointer` | `ptr` | A `bytes` data object with one byte per payload word: `1` for a managed pointer, `0` otherwise. Null when `field_count` is `0`. |
 | `backend_entry` | `code` | The direct entry. Null when the object cannot be entered. |
 | `srt` | `ptr` | The static reference table, or null. |
-| `field_count` | `i16` | The number of payload words. A thunk counts its owner word, which is field zero and is not a pointer. A partial constructor is the exception: every stage of one constructor shares a single table, so this field names the saturated width and the object stores what it holds in its own first payload word. The lowering rejects an object with more than 65535 payload words. The collector computes the size of a node, a closure, or a thunk from this field. An empty thunk has two words. |
+| `field_count` | `i16` | The number of payload words. A thunk with an owner word counts that word, which is field zero and is not a pointer. A partial constructor is the exception: every stage of one constructor shares a single table, so this field names the saturated width and the object stores what it holds in its own first payload word. The lowering rejects an object with more than 65535 payload words. The collector computes the size of a node, a closure, or a thunk from this field. An empty thunk has two words. |
 | `remaining_arity` | `i8` | The number of arguments the object still requires. The lowering rejects a function with more than 255 arguments. |
 | `frame_kind` | `i8` | The continuation frame kind for stack unwinding. |
 | `needs_eval` | `i8` | `@AIHC_NEEDS_EVAL_FOLLOW` (`2`) for an indirection, `@AIHC_NEEDS_EVAL_ENTER` (`1`) for a thunk and a blackhole, `@AIHC_NEEDS_EVAL_OWNER` (`3`) for a thread record and a blackhole queue, and `@AIHC_NEEDS_EVAL_NONE` (`0`) for every other kind. A blackhole keeps the table of its thunk, with the tag bits in the header. The inline evaluation check reads only this field, at `[%header + @AIHC_INFO_NEEDS_EVAL_OFFSET]`, and it does not mask the header. |
@@ -405,7 +405,7 @@ one to four has an entry, because one application supplies at most four
 groups. Each enterable object gets one generated function, which calls the
 code directly. Thus an entry through the info table is one indirect call, and
 each kind of object has its own branch history. A thunk stub loads its
-stored fields after the owner word.
+stored fields after the owner word, if the thunk has one.
 
 A continuation can use its body as the `backend_entry` directly.
 After the context, the body accepts the frame and the supplied values.
@@ -418,6 +418,8 @@ The shape must have at least one argument group and must not exceed `grinApplyGr
 Forward frames and externally exposed functions keep their existing entries.
 A thunk can also use its body as the `backend_entry`, when the body has no direct caller and no GC reservation.
 The body accepts the thunk and the continuation, and loads the free variables after the owner word.
+In a build with enumerated eval and apply, a thunk with free variables has no owner word.
+The body then loads the header again after the free variables, and evaluates the thunk again if another thread claimed it.
 A thunk body with a reservation keeps its stub: a replay could not load the free variables again, because another capability can update the thunk in the meantime, and the collector does not scan the free variables of an evaluated thunk.
 In a build with enumerated eval and apply, a thunk body with a reservation also loads its free variables.
 Its replay goes to the runtime entry for thunks, which evaluates the thunk again.
