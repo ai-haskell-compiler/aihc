@@ -32,9 +32,9 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 515
-- Packages that compile with aihc: 480
+- Packages that compile with aihc: 479
 - Packages that do not compile with GHC: 411
-- Packages whose test suites pass with aihc: 235
+- Packages whose test suites pass with aihc: 234
 - Packages whose test suites fail with aihc: 26
 - Packages whose test suites fail with GHC: 65
 
@@ -311,7 +311,7 @@ compile again the packages that failed with aihc, give the option
 | kan-extensions | 5.2.8 | pass | none |  |
 | katip | 0.8.8.4 | pass | pass |  |
 | keiro-dsl | 0.27.0.0 | fail | - | timed out after 1200 seconds |
-| keter | 2.5.0 | pass | pass |  |
+| keter | 2.5.0 | fail | - | In vault-0.3.2.0: FC lint failed after inline shrink [2] Data.Vault.ST.Lazy: |
 | language-c-quote | 0.13.0.2 | pass | pass |  |
 | language-docker | 16.0.1 | pass | pass |  |
 | language-javascript | 0.7.1.0 | pass | pass |  |
