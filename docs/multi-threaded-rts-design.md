@@ -36,7 +36,9 @@ Gen1 uses the `-B` count rule and has no byte maximum by default.
 Each capability has its own gen1 blocks and its own count of collections. The machine keeps gen2.
 Thread records are in gen2 from the fork and never move.
 Their resumption and transaction fields are roots of the capability, so a store into them takes no barrier.
-Each thunk has the owner word as field zero, and its free variables start at field one.
+Field zero of each thunk holds its owner and its value.
+Without an enumeration, field zero is an owner word, and the free variables start at field one.
+With an enumeration, field zero is also the first free variable, and the entry of the thunk loads the header again after its free variables.
 The entry writes nothing into the thunk. A pause claims the thunks of the update frames with plain stores.
 A collection claims the thunk of each update frame that it scans.
 The update keeps the state in field zero, and the inline evaluation check follows an evaluated thunk.
@@ -129,7 +131,7 @@ An update that finds the queue of another thread gives the value to its waiters.
 No holder of the runtime lock collects: a promotion that can collect runs before the lock.
 The top level of the region table is one published pointer to a table with its own count, so workers can read the table while another worker grows it.
 `tryTakeMVar#` and `tryReadMVar#` are runtime calls that give the value, or zero for an empty variable.
-`noDuplicate#` is a scheduler call. It claims the thunks of the update frames of the thread, as a pause does. When another thread claimed one of them, or another evaluation finished it, the thread gives up the frames above the lowest such frame and gives back the claims that the walk made above it. It then waits for that thunk, or continues with its value.
+`noDuplicate#` is a scheduler call. It claims the thunks of the update frames of the thread, as a pause does. When another thread claimed one of them, or another evaluation finished it, the thread gives up the frames above the lowest such frame. The walk starts at the lowest frame, so it does not claim the thunks of the frames that the thread gives up. The thread then waits for that thunk, or continues with its value.
 `unsafePerformIO` and `unsafeInterleaveIO` call `noDuplicate#` before their action, as in GHC.
 A `safe` or `interruptible` foreign call gives up its capability, and an `unsafe` call keeps it.
 Before the call, the capability moves its runnable threads to idle capabilities.
@@ -314,7 +316,7 @@ WASM keeps one capability until WASI supports the required thread operations.
 | Bridge collection | One thread copies every local heap in a stop, only for a change of the capability count and for the degradation mode under `-M`. | None |
 | Old generation | Non-moving gen2. A concurrent marker on a spare worker, with ragged barriers at the snapshot and at the termination. The mutator slice is the assist. | Optional concurrent non-moving collector. |
 | Blackholing | Lazy. A pause claims each update frame with a compare-and-swap. The state is one word: field zero names the owner, a queue, or the value. A waiter sends a message to the capability of the owner. | Lazy by default. The owner is in the thunk, and the indirectee gives the state. |
-| Thunk layout | One owner word after the header. | One padding word in each thunk. |
+| Thunk layout | One owner word after the header. With an enumeration, the first free variable is the owner word. | One padding word in each thunk. |
 | Memory model | Every shared location is an atomic access with an explicit order, relaxed where a plain instruction is enough. | Release and acquire barriers. |
 | `MVar` | One lock byte in the record. | A lock on the info pointer. |
 | `STM` | Optimistic transactions with buffered writes. One global commit lock. | Optimistic transactions with a lock for each `TVar` at commit. |
@@ -1436,8 +1438,8 @@ first pause after it, as in GHC. A loop grows the stack, and a stack growth
 charges the nursery, so the first collection safepoint detects it.
 
 Step 1 measures the owner word on the thunk-heavy workloads against the
-current layout, with the entry store removed. The ownerless alternative is
-rejected, not deferred: its claim is a plain store, which the review of
+current layout, with the entry store removed. The ownerless alternative of
+option 4 is rejected, not deferred: its claim is a plain store, which the review of
 option 1 showed unsafe. A corrected alternative needs a new design review
 before it can replace this decision.
 
@@ -1446,8 +1448,44 @@ before it can replace this decision.
 A thunk has the header, the owner word, and its free variables. A thunk
 without free variables has the header and the owner word, as today. The
 owner word is field zero. The pointer bitmap of a thunk marks field zero as
-a pointer. The collector traces it only when bit zero of the header is set.
-A new thunk does not initialize the word.
+a word that is not a pointer. The collector traces it only when bit zero of
+the header is set. A new thunk does not initialize the word.
+
+### Thunks without an owner word
+
+In a program with an enumeration, only the code of the program enters its
+thunks. There, a thunk with free variables has no owner word. Field zero is
+the first free variable, and its pointer bitmap is the bitmap of that free
+variable. A claim or an update replaces the free variable with the owner or
+the value.
+
+This is not option 4. The entry still writes nothing, and a claim is still a
+compare-and-swap. Only the entry has more work:
+
+- The entry loads its free variables.
+- It does an acquire fence.
+- It loads the header again. If the state is not Thunk, the entry does not
+  use the free variables, and it evaluates the thunk again.
+
+A writer takes the state Claiming before it writes field zero. Both stores
+into field zero are release stores. Thus an entry that loads the owner or
+the value in place of its free variable finds the state Claiming, Claimed,
+or Evaluated in the header. The update of a thunk in the nursery does not
+take the state Claiming, but only one capability can reach that thunk.
+
+A claim of a pause comes after the entry loaded the free variables, so the
+evaluation of the claiming thread does not need them. A replay does not use
+them, because it evaluates the thunk again from the runtime entry. A
+single-entry thunk pushes no update frame. No thread claims it, so its entry
+does not load the header again.
+
+A claimed thunk cannot go back to the state Thunk, because its first free
+variable is gone. Thus `noDuplicate#` claims from the lowest frame up and
+stops at a duplicate frame, and an abandoned evaluation always updates a
+claimed thunk.
+
+The collector does not trace the pointer bitmap at field zero of a claimed
+thunk. In a gen2 cycle, a claim shades the free variable that it replaces.
 
 ### One word of state
 
@@ -1521,7 +1559,7 @@ own deletion barrier before it takes the state.
 
 | State | Header | Field zero |
 | --- | --- | --- |
-| Thunk | Thunk info, bit zero clear | Unused or stale |
+| Thunk | Thunk info, bit zero clear | Unused, or the first free variable |
 | Claiming | Thunk info, bits zero and one | In transition |
 | Claimed | Thunk info, bit zero | The owner thread |
 | Claimed with waiters | Thunk info, bit zero | A blackhole queue: the owner thread, the thunk, and the waiters |
@@ -1553,10 +1591,10 @@ The transitions are:
     the thunk info to the thunk info with bits zero and one. On success it
     stores the current thread into field zero with release order. Then it
     stores the header with bit zero alone with release order. Both
-    stores are release stores: a reader can see the owner under the header
-    of an older claim that `noDuplicate#` gave back, so the owner store
-    must publish the thread record itself. On failure it loads the header again and takes the case
-    that it finds.
+    stores are release stores. A thunk without an owner word needs this for
+    the owner store: an entry that loads the owner as its free variable must
+    then see the state Claiming. On failure it loads the header again and
+    takes the case that it finds.
   - Claiming: another thread is between its swap and its header store. The
     walk loads the header again until it changes.
   - Claimed by this thread, or a queue of this thread: the thread has two
@@ -1769,7 +1807,7 @@ claimed by another thread does not continue its evaluation.
 `yield#` is, so the thread can park in it. It walks the frames of the
 current stack and claims the thunk of each update frame with the
 compare-and-swap of the pause transition. The walk stops at the first frame with the processed
-mark. A frame whose thunk another thread claimed makes the current thread
+mark, and it claims from the lowest frame up. A frame whose thunk another thread claimed makes the current thread
 a duplicate, and it parks as the pause transition gives. A frame whose
 thunk is evaluated makes the current thread continue with the value.
 
@@ -2029,7 +2067,7 @@ emits an acquire load, because LLVM gives no guarantee for a dependency.
 | Object header, claim | The pause of the claiming thread | Every reader, every other pause | `cas acq_rel` to the claiming state, then `store.atomic release` to the claimed state. Readers use `load.dependent`. |
 | Object header, update and abandon | The updater, the thread that abandons | Every reader | `cas acq_rel` to the claiming state for an unclaimed thunk, then `store.atomic release`. Readers use `load.dependent`. The update of an unclaimed thunk in the nursery of the updater uses plain stores for the header and field zero: only the threads of its capability can read the thunk, and an escape promotes it first. |
 | Object header, forwarding | A collection worker | A collection worker | `cas acq_rel`, `load.atomic acquire` |
-| Field zero of a thunk, owner | The claiming thread, between its swap and its header store | Every reader that saw bits `01` | `store.atomic release`, then the release store of the header. Readers use `fence acquire` after the header load, then `load.dependent` of field zero and of the kind of the record. The owner store is a release store, because a reader can see the owner under the header store of an older claim that `noDuplicate#` gave back, which publishes nothing of the new owner. GHC uses a release store here too. |
+| Field zero of a thunk, owner | The claiming thread, between its swap and its header store | Every reader that saw bits `01` | `store.atomic release`, then the release store of the header. Readers use `fence acquire` after the header load, then `load.dependent` of field zero and of the kind of the record. The owner store is a release store, because the entry of a thunk without an owner word can load the owner as its first free variable, and it must then see the swap of the claim. GHC uses a release store here too. |
 | Field zero of a thunk, queue and value | The capability of the owner, the updater | Every reader that saw bit zero | `store.atomic release`, then `fence acquire` after the header load and `load.dependent` |
 | Capability field of a thread record | The capability of the thread | A blocking thread that routes a message | `store.atomic release`, `load.atomic acquire`. A stale value is forwarded by the handler. |
 | Fields of a new object | The allocating thread | Nobody until publication | Plain |

@@ -135,7 +135,7 @@ import Aihc.Tc
     MergeCheck (..),
     ModuleOrigin,
     TcDiagnostic (..),
-    TcConfig (tcConfigCoverage, tcConfigDerivingTables),
+    TcConfig (tcConfigCoverage, tcConfigDerivingTables, tcConfigUnboxStrictFields),
     TcInterface (..),
     TcSeverity (..),
     InstanceFacts,
@@ -262,6 +262,7 @@ import Aihc.Cli.Install.Source
     takePackageModuleUnits,
     takeUnitBootUnits,
     unitSourceHashes,
+    unitUnboxStrictFields,
     unitUniqueBase,
     writeArtifact,
     writeTypeArtifact,
@@ -690,7 +691,7 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
                     exactTyped <- unitExactTypedFacts context runtimes (exactModuleKeys resolvePackage [sourceModuleName source] (parsedExactNames prefix))
                     exactPrivate <- exactPrivateValues context exactTyped
                     let types = mergeTcInterfaces TrustMergedFacts (importedTypes : map (typedModuleInterface . snd) exactTyped <> map snd exactPrivate)
-                    result <- evaluate (checkPrefix types moduleUnit bound prefix starts)
+                    result <- evaluate (checkPrefix types source moduleUnit bound prefix starts)
                     modifyIORef' prefixFacts (Map.insert (length prefix) result)
                     pure result
               facts (prefix, starts) answer global
@@ -776,17 +777,22 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
     -- module keeps the declaration groups of these declarations.
     prefixModuleUnit moduleUnit modu prefix starts =
       moduleUnit {moduleUnitAst = modu {Syntax.moduleHead = fmap (\header -> header {Syntax.moduleHeadExports = Nothing}) (Syntax.moduleHead modu), Syntax.moduleDecls = prefix}, moduleUnitGroupStarts = starts}
-    checkPrefix importedTypes moduleUnit modu prefix starts =
+    checkPrefix importedTypes source moduleUnit modu prefix starts =
       let prefixUnit = prefixModuleUnit moduleUnit modu prefix starts
           prepared = prepareInstallUnit context availableExports bootUnits [prefixUnit]
        in case resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared of
             Left failure -> Left (T.pack ("The compiler cannot resolve the declarations above the splice. " <> renderResolveErrors mempty (failureErrors failure)))
             Right resolved ->
-              let (checked, interface) = typecheckModuleSccWithInterface (primTcConfig (taskPrimIdentity context)) importedTypes resolved
+              let (checked, interface) = typecheckModuleSccWithInterface (unitTcConfig (taskPrimIdentity context) [source]) importedTypes resolved
                   errors = [("", diagnostic) | modu' <- checked, diagnostic <- tcModuleLocatedDiagnostics modu', diagSeverity (located diagnostic) == TcError]
                in if null errors
                     then Right interface
                     else Left (T.pack ("The compiler cannot check the declarations above the splice. " <> renderTypeErrors mempty errors))
+
+-- | The configuration of the type checker for the modules of a unit and for
+-- the boot files that they import.
+unitTcConfig :: PackageId -> [SourceModule] -> TcConfig
+unitTcConfig primIdentity sources = (primTcConfig primIdentity) {tcConfigUnboxStrictFields = unitUnboxStrictFields sources}
 
 -- | Write the flat source text of a module after its splices. See
 -- "Aihc.Th.Flatten".
@@ -1311,6 +1317,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             importedFacts = factEnvFromInstanceFacts (Map.map moduleFactsInterface importedModules) importedInstances
             indexOf = Fc.factIndex (primKinds primIdentity) primIdentity
             ownOrigin name = (name, packageId resolvePackage) :: ModuleOrigin
+            tcConfig = unitTcConfig primIdentity sources
             unitReach interfaces =
               ownModules
                 resolvePackage
@@ -1332,14 +1339,14 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                             resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared
                   -- The facts of the boot files that the unit imports with a
                   -- SOURCE pragma.
-                  (bootDiagnostics, bootFacts) = either (const ([], Map.empty)) (typecheckImportedBoots (primTcConfig primIdentity) factsBelow) resolved
+                  (bootDiagnostics, bootFacts) = either (const ([], Map.empty)) (typecheckImportedBoots tcConfig factsBelow) resolved
                   -- A unit whose resolution failed does not get here: the task
                   -- skips the check when resolve success is false. Thus, the
                   -- failure case checks no module.
                   checked =
                     either
                       (const ([], emptyTcInterface))
-                      (typecheckModuleSccWithFacts (primTcConfig primIdentity) {tcConfigCoverage = taskWarnings context, tcConfigDerivingTables = compileOptimization config == O0} (factEnvWithBoots bootFacts factsBelow))
+                      (typecheckModuleSccWithFacts tcConfig {tcConfigCoverage = taskWarnings context, tcConfigDerivingTables = compileOptimization config == O0} (factEnvWithBoots bootFacts factsBelow))
                       resolved
                   -- An error in an imported boot file stops the unit. The unit of
                   -- the real module is above this unit, thus no other unit
@@ -1388,7 +1395,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
               let imported = [boot | boot <- bootUnits, maybe True (`notElem` unitNames) (moduleName (moduleUnitAst boot))]
                   prepared = prepareInstallUnit context availableExports imported []
                in resolveUnitQuotes Nothing (installBuiltins context prepared) prepared
-            checkReusedBoots = either (const Map.empty) (snd . typecheckImportedBoots (primTcConfig primIdentity) factsBelow)
+            checkReusedBoots = either (const Map.empty) (snd . typecheckImportedBoots tcConfig factsBelow)
         case reusedStamp of
           Just _ -> do
             artifacts <- mapM (readTypeArtifactFile . (storePath </>) . typePath) sources

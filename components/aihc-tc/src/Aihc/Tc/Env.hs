@@ -16,6 +16,8 @@ module Aihc.Tc.Env
     CType (..),
     dataTypeKey,
     DataConInfo (..),
+    DataConInfoKey,
+    dataConInfoKey,
     PatSynDirection (..),
     PatSynInfo (..),
     patSynKey,
@@ -402,6 +404,14 @@ data RecordHead = RecordHead
   deriving (Eq, Show, Read, Generic)
 
 instance NFData RecordHead
+
+-- | Package, module, and constructor name.
+type DataConInfoKey = (PackageId, Text, Text)
+
+dataConInfoKey :: DataConInfo -> DataConInfoKey
+dataConInfoKey info =
+  let (package, moduleName) = dciOrigin info
+   in (package, moduleName, dciName info)
 
 dataConRecordHead :: DataConInfo -> RecordHead
 dataConRecordHead con =

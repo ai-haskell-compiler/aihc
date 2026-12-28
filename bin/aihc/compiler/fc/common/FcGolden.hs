@@ -15,6 +15,7 @@ where
 
 import Aihc.Fc (DemandRewrites (..), DesugarConfig, FcDesugarResult (..), InlinePolicy (..), Pass (..), PassEnv (..), PassReport (..), Program (..), SplitScope (..), SumResults (..), declaredHome, decodeProgram, desugarModuleFc, encodeProgram, growPolicy, lintProgram, mergePrograms, moduleDesugarConfig, parseProgram, remarkRecord, renderParseError, renderProgram, renderRecord, runGraftedPasses, runPasses, shrinkPolicy)
 import Aihc.Fc.Interface (Grafted (..), defaultInterfacePolicy, exposeInterfaceHelpers, graftIndexed, interfaceIndex, moduleInterface, stripInterfaces)
+import Aihc.Hackage.Preprocessor (moduleUnboxStrictFields)
 import Aihc.Json.Decode qualified as D
 import Aihc.Json.Value qualified as J
 import Aihc.Parser (ParserConfig (..), defaultConfig)
@@ -26,6 +27,7 @@ import Aihc.Parser.Syntax
     effectiveExtensions,
     headerExtensionSettings,
     headerLanguageEdition,
+    moduleName,
     parseExtensionName,
     parseLanguageEdition,
   )
@@ -35,6 +37,7 @@ import Aihc.Resolve (Builtins, ModuleExports, ModuleSource, Package (..), Packag
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Tc
   ( MergeCheck (..),
+    TcConfig (tcConfigUnboxStrictFields),
     TcInterface,
     TcKinds,
     TcWiring,
@@ -57,6 +60,7 @@ import Data.Char (isSpace, toLower)
 import Data.List (dropWhileEnd, sort)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
@@ -249,6 +253,7 @@ parsePass value =
     J.String "float-root-lets" -> pure PassFloatRootLets
     J.String "lift-constants" -> pure PassLiftConstants
     J.String "unroll" -> pure PassUnroll
+    J.String "liberate-case" -> pure PassLiberateCase
     J.String "state-tokens" -> pure PassStateTokens
     J.String "cse" -> pure PassCse
     J.String "eta" -> pure PassEtaExpand
@@ -434,7 +439,10 @@ desugarFixtureModules extensions sources = do
       fixtureExports = preparedOwnExports prepared
   fixtureAsts <- first (\failure -> "resolve error: " <> show (failureErrors failure)) (resolvePreparedUnit (fixtureBuiltinScope prepared) prepared)
   let primitiveInterface = supportTcInterface primitiveSupport
-      (fixtureTcResults, tcInterface) = typecheckModulesWithInterface (primTcConfig (PackageId "aihc-prim")) primitiveInterface fixtureAsts
+      -- As in the pipeline, the pragmas of a module decide its layouts.
+      unboxStrictFields = Set.fromList [fromMaybe "Main" (moduleName modu) | (source, (modu, _)) <- zip sources modules, moduleUnboxStrictFields Nothing source]
+      fixtureTcConfig = (primTcConfig (PackageId "aihc-prim")) {tcConfigUnboxStrictFields = unboxStrictFields}
+      (fixtureTcResults, tcInterface) = typecheckModulesWithInterface fixtureTcConfig primitiveInterface fixtureAsts
   if all tcModuleSuccess fixtureTcResults
     then do
       let availableInterface = mergeTcInterfaces CheckMergedFacts [primitiveInterface, tcInterface]

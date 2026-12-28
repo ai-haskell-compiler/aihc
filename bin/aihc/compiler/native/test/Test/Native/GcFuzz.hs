@@ -1,4 +1,5 @@
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE ViewPatterns #-}
 
 -- | Fuzz tests for the generational collector.
 --
@@ -891,8 +892,14 @@ type Id = Int
 
 type Fid = Int
 
-data Kind = KNode | KClosure | KThunk | KPartial
+-- | An ownerless thunk has its first free variable in field zero, as the
+-- thunks of a program with an enumeration have. The runtime writes the owner
+-- and the value there.
+data Kind = KNode | KClosure | KThunk | KOwnerless | KPartial
   deriving (Eq, Show)
+
+isThunk :: Kind -> Bool
+isThunk kind = kind `elem` [KThunk, KOwnerless]
 
 -- | A slot value. A decoy is the address of a live object written into a
 -- non-pointer field, so the collector must leave it alone. A frame value
@@ -1220,7 +1227,7 @@ promotionWith copyThunks model start = go (Promotion Set.empty False False Set.e
         | Set.member identity named -> Nothing
         | otherwise -> case Map.lookup identity (mHeap model) of
             Just (Object kind pointers fields _ owner) ->
-              let mutable = (kind == KThunk && not copyThunks) || isJust owner
+              let mutable = (isThunk kind && not copyThunks) || isJust owner
                in go (reach mutable identity result) ([field | (True, field) <- zip pointers fields] <> rest)
             Just Thread {} -> go result rest
             Just _ -> go (reach True identity result) rest
@@ -1413,6 +1420,7 @@ kindName :: Kind -> String
 kindName KNode = "node"
 kindName KClosure = "closure"
 kindName KThunk = "thunk"
+kindName KOwnerless = "ownerless"
 kindName KPartial = "partial"
 
 frameKindName :: FrameKind -> String
@@ -1518,7 +1526,7 @@ applyCommand command model = case command of
         frame = Frame FStop [] [] Nothing Nothing identity
      in enqueue identity (insertObject identity thread) {mFrames = Map.insert fid frame (mFrames model), mNextFid = max (mNextFid model) (fid + 1)}
   CBlock thunk -> case (Map.lookup thunk (mHeap model), runningTop model) of
-    (Just (Object KThunk _ _ _ (Just owner)), Just top)
+    (Just (Object (isThunk -> True) _ _ _ (Just owner)), Just top)
       | owner == mRunning model -> failed
       | otherwise ->
           let waiter = Waiter (mRunning model) top Nothing
@@ -1593,7 +1601,7 @@ possiblePause :: Model -> Model
 possiblePause model = after {mPossiblyClaimed = mPossiblyClaimed model <> claimed}
   where
     after = claimEvaluations model
-    claimed = Set.fromList [thunk | (thunk, Object KThunk _ _ _ (Just _)) <- Map.toList (mHeap after), Just (Object KThunk _ _ _ Nothing) <- [Map.lookup thunk (mHeap model)]]
+    claimed = Set.fromList [thunk | (thunk, Object (isThunk -> True) _ _ _ (Just _)) <- Map.toList (mHeap after), Just (Object (isThunk -> True) _ _ _ Nothing) <- [Map.lookup thunk (mHeap model)]]
 
 claimEvaluations :: Model -> Model
 claimEvaluations model = go (runningTop model) model
@@ -1609,8 +1617,9 @@ claimEvaluations model = go (runningTop model) model
           | otherwise ->
               let claimed = case fFields frame of
                     [VHeap thunk] -> case Map.lookup thunk (mHeap current) of
-                      Just (Object KThunk pointers fields srt Nothing) ->
-                        current {mHeap = Map.insert thunk (Object KThunk pointers fields srt (Just running)) (mHeap current)}
+                      Just (Object kind pointers fields srt Nothing)
+                        | isThunk kind ->
+                            current {mHeap = Map.insert thunk (Object kind pointers fields srt (Just running)) (mHeap current)}
                       _ -> current
                     _ -> current
                in go (fParent frame) claimed {mProcessed = Set.insert fid (mProcessed claimed)}
@@ -1628,7 +1637,7 @@ pushFrame fid spec model = case (spec, runningTop model) of
   (FSPrompt srt tag, Just top) -> push (Frame FPrompt [True] [tag] srt (Just top) running)
   (FSUpdate thunk, Just top) -> case Map.lookup thunk (mHeap model) of
     -- The entry writes nothing into the thunk. A pause claims it later.
-    Just (Object KThunk _ _ _ Nothing) -> (push (Frame FUpdate [True] [VHeap thunk] Nothing (Just top) running)) {mEntered = Set.insert thunk (mEntered model)}
+    Just (Object (isThunk -> True) _ _ _ Nothing) -> (push (Frame FUpdate [True] [VHeap thunk] Nothing (Just top) running)) {mEntered = Set.insert thunk (mEntered model)}
     _ -> failed
   where
     running = mRunning model
@@ -1731,7 +1740,7 @@ reachesEvaluation current result = case untagValue result of
     evaluated =
       [ thunk
       | Frame {fKind = FUpdate, fFields = [VHeap thunk]} <- Map.elems (mFrames current),
-        Just (Object KThunk _ _ _ owner) <- [Map.lookup thunk (mHeap current)],
+        Just (Object (isThunk -> True) _ _ _ owner) <- [Map.lookup thunk (mHeap current)],
         isNothing owner || Set.member thunk (mPossiblyClaimed current)
       ]
 
@@ -1752,7 +1761,7 @@ wakeWithResult waiter result model
   where
     needsEval = case untagValue result of
       VHeap identity -> case Map.lookup identity (mHeap model) of
-        Just (Object KThunk _ _ _ _) -> True
+        Just (Object (isThunk -> True) _ _ _ _) -> True
         Just Ind {} -> True
         _ -> False
       VStatic slot -> slot < staticThunkCount
@@ -1770,7 +1779,7 @@ evaluatedValue model = go (1000 :: Int)
       VHeap identity -> case Map.lookup identity (mHeap model) of
         Just (Ind (VRaise _)) -> Nothing
         Just (Ind target) -> go (fuel - 1) target
-        Just (Object KThunk _ _ _ _) -> Nothing
+        Just (Object (isThunk -> True) _ _ _ _) -> Nothing
         _ -> Just value
       VStatic slot
         | slot < staticThunkCount -> case drop slot (mStaticThunks model) of
@@ -2455,7 +2464,7 @@ checkReport scope model report =
           Just Thread {} -> True
           _ -> False
     expectedObject object = case object of
-      Object kind pointers fields _ owner -> RPlain (if isJust owner then "blackhole" else kindName kind) (zipWith (\pointer field -> if pointer then rvalue (deep field) else rvalue field) pointers fields)
+      Object kind pointers fields _ owner -> RPlain (if isJust owner then "blackhole" else if isThunk kind then "thunk" else kindName kind) (zipWith (\pointer field -> if pointer then rvalue (deep field) else rvalue field) pointers fields)
       Array elements _ -> RPlain "array" (map (rvalue . deep) elements)
       MVar (MVarState value readers takers putters) -> RMVar (rvalue . deep <$> value) (map rwaiter readers) (map rwaiter takers) (map rwaiter putters)
       Thread (ThreadState resume _) -> case resume of
@@ -2760,6 +2769,7 @@ isLargeShape _ = False
 shapeWords :: Shape -> Int
 shapeWords (ShapeObject kind pointers)
   | kind == KThunk = 2 + length pointers
+  | kind == KOwnerless = 1 + max 1 (length pointers)
   | kind == KPartial = 2 + length pointers
   | otherwise = 1 + length pointers
 shapeWords (ShapeArray count) = 2 + count
@@ -2770,7 +2780,7 @@ genShape profile =
   weighted
     [ (3, object KNode),
       (1, object KClosure),
-      (pThunkWeight profile + 1, object KThunk),
+      (pThunkWeight profile + 1, Gen.element [KThunk, KOwnerless] >>= object),
       (1, object KPartial),
       (pArrayWeight profile, ShapeArray <$> arrayLength),
       (pMVarWeight profile, pure ShapeMVar)
@@ -2823,7 +2833,7 @@ poolOf model =
       values = [identity | identity <- Set.toList (liveHeap live), isValue (mHeap model Map.! identity), not (Set.member identity (mPromoted model)), not (Set.member identity (mUnwound model))]
       isValue Thread {} = False
       isValue _ = True
-      thunks = Set.fromList [identity | identity <- values, Object KThunk _ _ _ _ <- [mHeap model Map.! identity]]
+      thunks = Set.fromList [identity | identity <- values, Object (isThunk -> True) _ _ _ _ <- [mHeap model Map.! identity]]
    in Pool values [slot | slot <- [0 .. staticCount - 1], not (Set.member slot stale)] usableSrts thunks
 
 genEpoch :: Profile -> Model -> Gen ([Command], Model)
@@ -3088,8 +3098,8 @@ genOp profile model = do
         Just _ -> True
         Nothing -> False
       Nothing -> False
-    plainThunks = [identity | identity <- poolHeap pool, not (Set.member identity (mEntered model)), Just (Object KThunk _ _ _ Nothing) <- [object identity]]
-    blackholed = [identity | identity <- poolHeap pool, Just (Object KThunk _ _ _ (Just owner)) <- [object identity], owner /= mRunning model]
+    plainThunks = [identity | identity <- poolHeap pool, not (Set.member identity (mEntered model)), Just (Object (isThunk -> True) _ _ _ Nothing) <- [object identity]]
+    blackholed = [identity | identity <- poolHeap pool, Just (Object (isThunk -> True) _ _ _ (Just owner)) <- [object identity], owner /= mRunning model]
     arrays = [(identity, length elements) | identity <- poolHeap pool, Just (Array elements _) <- [object identity], not (null elements)]
     mvars = [identity | identity <- poolHeap pool, Just MVar {} <- [object identity]]
     blockedMVars = [identity | identity <- poolHeap pool, Just (MVar (MVarState Nothing readers takers _)) <- [object identity], not (null readers && null takers)]

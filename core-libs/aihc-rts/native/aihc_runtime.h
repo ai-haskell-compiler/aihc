@@ -404,8 +404,9 @@ struct AihcCapability {
   uint64_t remembered_repeatable;
   /* A filter of the objects that aihc_remember added last. The address of
      an object selects its place. Each object here is in the remembered set.
-     Thus a store into such an object does not add it again. */
-  AihcValue *remembered_recent[AIHC_REMEMBERED_RECENT_COUNT];
+     Thus a store into such an object does not add it again. The low bits
+     of an entry are the AIHC_RECENT_ bits of aihc_gc.c. */
+  uintptr_t remembered_recent[AIHC_REMEMBERED_RECENT_COUNT];
   /* The bytes of fixed allocations and of new young stack chunks since the
      last collection. */
   uint64_t fixed_since_gc;

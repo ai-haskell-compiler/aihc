@@ -192,12 +192,16 @@ optimizationPlan lto level =
     -- such as a fold whose result is a strict pair. The growing inliner
     -- in phase 0 is the last pass that copies the values of other
     -- modules, so their copies go away directly after it.
-    grow = [Fc.PassFloatRootLets, Fc.PassSpecialise, Fc.PassInline growing rounds 1, Fc.PassEtaExpand, Fc.PassWorkerWrapper Fc.SplitLateFunctions sumResults, Fc.PassInline lastGrowing 1 0, Fc.PassStripImported] <> lateEta <> [Fc.PassWorkerWrapper Fc.SplitLocalFunctions sumResults, Fc.PassDemand Fc.StrictLetsAndArguments, Fc.PassUnroll, Fc.PassSimplify 0, Fc.PassCallPatterns 0 (Fc.policySiteLimit Fc.growPolicy), Fc.PassStateTokens, Fc.PassCse, Fc.PassFullLaziness, Fc.PassLiftConstants]
+    grow = [Fc.PassFloatRootLets, Fc.PassSpecialise, Fc.PassInline growing rounds 1, Fc.PassEtaExpand, Fc.PassWorkerWrapper Fc.SplitLateFunctions sumResults, Fc.PassInline lastGrowing 1 0, Fc.PassStripImported] <> lateEta <> [Fc.PassWorkerWrapper Fc.SplitLocalFunctions sumResults, Fc.PassDemand Fc.StrictLetsAndArguments, Fc.PassUnroll, Fc.PassSimplify 0] <> liberate <> [Fc.PassCallPatterns 0 (Fc.policySiteLimit Fc.growPolicy), Fc.PassStateTokens, Fc.PassCse, Fc.PassFullLaziness, Fc.PassLiftConstants]
     -- The inliner in phase 0 copies values such as 'unstream' of 'text',
     -- whose loop returns an @ST@ action at each step. At @-O2@, the eta
     -- expansion gives such a loop the state token, so that a step makes no
     -- closure. The local split must see the new lambdas.
     lateEta = [Fc.PassEtaExpand | level == O2]
+    -- A loop that evaluates a free variable at each step evaluates it only
+    -- in its first step. The copies of the loops make the code larger. The
+    -- simplifying walk removes the cases in the copies.
+    liberate = concat [[Fc.PassLiberateCase, Fc.PassSimplify 0] | level == O2]
     -- The workers return a result such as a 'Maybe' as an unboxed sum at
     -- @-O2@ only. At @-O1@, the self-compile of aihc allocated 0.7% more,
     -- and the compiler that it made allocated only 1.2% less.

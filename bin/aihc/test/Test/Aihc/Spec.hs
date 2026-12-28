@@ -203,6 +203,7 @@ tests =
                        testCase "hides the base of an executable that does not name base" (test_buildHiddenBase coreStore),
                        testCase "hides the own reexports of a package from its modules" (test_buildOwnReexport coreStore),
                        testCase "keeps the dependency of a module that it imports with and without a SOURCE pragma" (test_buildBootAndNormalImport coreStore),
+                       testCase "uses one constructor layout for a boot file and its module" (test_buildBootConstructorLayout coreStore),
                        testCase "does the work of an imported function when a partial application is evaluated" (test_buildImportedPartialApplication coreStore),
                        testCase "gives the reexports of a sub-library to the other components of its package" (test_buildSubLibraryReexport coreStore),
                        testCase "starts each executable with the main module that its main-is file declares" (test_buildMainModule coreStore),
@@ -663,7 +664,8 @@ test_moduleDepsIncludedHeader =
               HackageCabal.fileInfoC2hsHeader = Nothing,
               HackageCabal.fileInfoLiterateFilter = Nothing,
               HackageCabal.fileInfoLayoutChecks = CheckLayout,
-              HackageCabal.fileInfoIgnoreAsserts = Nothing
+              HackageCabal.fileInfoIgnoreAsserts = Nothing,
+              HackageCabal.fileInfoUnboxStrictFields = Nothing
             }
         -- The module includes a header of its own, so the compiler headers
         -- are not needed and their directory stays empty.
@@ -3539,6 +3541,20 @@ test_buildBootAndNormalImport getStore =
     assertEqual "boot-and-normal-import exit status" ExitSuccess status
     assertEqual "boot-and-normal-import stdout" "42\n" stdout
     assertEqual "boot-and-normal-import stderr" "" stderr
+
+-- | The boot file does not show the constructor of a field type, thus only
+-- the real module can unpack the field. An importer of the boot file must
+-- read the constructor with the layout of the real module.
+test_buildBootConstructorLayout :: IO SeedStore -> Assertion
+test_buildBootConstructorLayout getStore =
+  withBuildPackageSandbox getStore "aihc-build-boot-constructor-layout" $ \_ buildRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/boot-constructor-layout"
+    let binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin"
+    outputs <- build options {buildInput = fixtureRoot}
+    assertEqual "built executables" [binDirectory </> "boot-constructor-layout"] outputs
+    (status, stdout, _) <- readProcessWithExitCode (binDirectory </> "boot-constructor-layout") [] ""
+    assertEqual "boot-constructor-layout exit status" ExitSuccess status
+    assertEqual "boot-constructor-layout stdout" "7\n" stdout
 
 -- | The code of an imported function can do work between its arguments. A
 -- partial application of the function does this work when it is evaluated.
