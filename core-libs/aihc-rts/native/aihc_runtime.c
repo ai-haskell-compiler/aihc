@@ -593,7 +593,7 @@ static char *aihc_append_histogram(char *cursor, const char *name,
 }
 
 /* The most bytes that aihc_append_collector writes: 17 histograms of at
-   most 1100 bytes each, and 61 numbers with their names. */
+   most 1100 bytes each, and 64 numbers with their names. */
 #define AIHC_COLLECTOR_TEXT_BYTES 24576
 
 /* The names of the stop causes and of the stop phases, in the order of
@@ -675,6 +675,9 @@ static char *aihc_append_collector(char *cursor, const AihcMachine *machine) {
       {", \"snapshot_own_max_ns\": ", profile->snapshot_own_max_ns},
       {", \"snapshot_leader_count\": ", profile->snapshot_leader_count},
       {", \"snapshot_leader_ns\": ", profile->snapshot_leader_ns},
+      {",\n  \"marker_thread_count\": ", profile->marker_thread_count},
+      {", \"marker_thread_ns\": ", profile->marker_thread_ns},
+      {", \"marker_thread_bytes\": ", profile->marker_thread_bytes},
       {",\n  \"update_gen1_count\": ", profile->update_gen1_count},
       {", \"update_old_count\": ", profile->update_old_count},
       {", \"store_gen1_count\": ", profile->store_gen1_count},
@@ -3696,6 +3699,7 @@ void aihc_stop_end(AihcCapability *capability) {
   __atomic_store_n(&machine->stop_requested, 0, __ATOMIC_RELEASE);
   aihc_host_condition_broadcast(machine->stop_condition);
   aihc_host_lock_release(machine->stop_lock);
+  aihc_gc_stop_ended(capability);
 }
 
 static int aihc_signal_waiting(const AihcCapability *capability);
@@ -6858,6 +6862,7 @@ static void aihc_workers_start(AihcCapability *capability) {
   machine->running_count = machine->capability_count;
   machine->workers_active = 1;
   aihc_host_workers_start(capability);
+  aihc_gc_marker_start(machine);
   while (__atomic_load_n(&machine->idle_count, __ATOMIC_SEQ_CST) + 1 <
          machine->capability_count) {
     aihc_host_sleep_ns(100000);

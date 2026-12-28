@@ -256,9 +256,69 @@ static uint8_t aihc_snapshot_collecting[AIHC_CAPABILITY_MAX];
    for the snapshot. That collection does no gen2 step. */
 static int aihc_snapshot_resolving;
 
-/* A capability uses the state of the marker outside a stop. An atomic
-   exchange takes the flag. */
+/* A capability or the marker thread uses the state of the marker outside
+   a stop. An atomic exchange takes the flag. */
 static int aihc_marker_busy;
+
+/* The marker thread.
+
+   With workers, one thread that is not a capability marks gen2 while a
+   cycle is active. Its mark work is not a pause of a Haskell thread. It
+   marks in pieces. For each piece it takes the marker flag, as a
+   capability does for the mark without a stop, so one of them marks at a
+   time. Between two pieces, a capability can take the flag and mark its
+   buffer.
+
+   The thread is not a capability, so a stop does not wait for it to park.
+   Thus the marker lock guards the marking flag: the thread sets the flag
+   before a piece, only when no stop is requested, and it clears the flag
+   after the piece. The leader of a stop requests the stop first, and then
+   it waits until the flag is clear. The thread holds the marker lock for
+   a short time only, and it takes no other lock while it holds that lock.
+
+   The thread sleeps on the marker condition when it has no work, when a
+   stop is requested, or when a capability holds the marker flag. The end
+   of a stop wakes it, and a capability that releases the marker flag
+   wakes it if it waits for the flag. The thread does not poll.
+
+   A capability with a full mark buffer cannot mark the buffer while the
+   thread holds the flag. It moves the entries to the handoff buffer,
+   which the heap lock guards. Each mark outside a stop, and each mark
+   slice in a stop, marks the entries of the handoff buffer first. */
+static void *aihc_marker_lock;
+static void *aihc_marker_condition;
+/* The thread runs. The flag does not change after the start. */
+static int aihc_marker_thread;
+/* The marker lock guards these two flags. The thread has a reason to look
+   for work, and the thread marks a piece now. */
+static int aihc_marker_wake;
+static int aihc_marker_marking;
+/* The thread waits for the marker flag. An atomic flag. */
+static int aihc_marker_blocked;
+/* The numbers of the thread for the collector profile. Only the thread
+   adds to them. */
+static uint64_t aihc_marker_thread_count;
+static uint64_t aihc_marker_thread_ns;
+static uint64_t aihc_marker_thread_bytes;
+static uint64_t aihc_marker_thread_deferred;
+
+static void aihc_marker_wake_up(void) {
+  if (!aihc_marker_thread) {
+    return;
+  }
+  aihc_host_lock_acquire(aihc_marker_lock);
+  aihc_marker_wake = 1;
+  aihc_host_condition_broadcast(aihc_marker_condition);
+  aihc_host_lock_release(aihc_marker_lock);
+}
+
+/* Release the marker flag. The result is not zero when the marker thread
+   waits for the flag. Then the caller calls aihc_marker_wake_up when it
+   holds no lock. */
+static int aihc_marker_flag_release(void) {
+  __atomic_store_n(&aihc_marker_busy, 0, __ATOMIC_SEQ_CST);
+  return __atomic_load_n(&aihc_marker_blocked, __ATOMIC_SEQ_CST);
+}
 /* The marker runs without a stop now. The marker flag guards this flag. */
 static int aihc_marker_shared;
 /* The scan of the current object found a frame. The marker flag guards
@@ -657,6 +717,14 @@ void aihc_gc_profile_sum(const AihcMachine *machine, AihcGcProfile *sum) {
     sum->exact_before_bytes += part->exact_before_bytes;
     sum->exact_live_bytes += part->exact_live_bytes;
   }
+  sum->marker_thread_count =
+      __atomic_load_n(&aihc_marker_thread_count, __ATOMIC_RELAXED);
+  sum->marker_thread_ns =
+      __atomic_load_n(&aihc_marker_thread_ns, __ATOMIC_RELAXED);
+  sum->marker_thread_bytes =
+      __atomic_load_n(&aihc_marker_thread_bytes, __ATOMIC_RELAXED);
+  sum->shared_mark_deferred_count +=
+      __atomic_load_n(&aihc_marker_thread_deferred, __ATOMIC_RELAXED);
 }
 
 /* The bytes that the capabilities had copied into gen2 when the active
@@ -5491,6 +5559,12 @@ typedef struct {
 } AihcMarkBuffer;
 
 static AihcMarkBuffer aihc_mark_buffers[AIHC_CAPABILITY_MAX];
+/* The entries that capabilities gave to the marker. The heap lock guards
+   the buffer. See "The marker thread". */
+static AihcMarkBuffer aihc_mark_handoff;
+/* The entries that a mark outside a stop took from the handoff buffer. The
+   marker flag guards the buffer. */
+static AihcMarkBuffer aihc_mark_handoff_taken;
 
 static void aihc_mark_buffer_push(AihcMarkBuffer *buffer, uintptr_t item) {
   if (buffer->count == buffer->capacity) {
@@ -5677,6 +5751,8 @@ static int aihc_mark_buffers_mark(AihcCapability *capability) {
        ++index) {
     marked |= aihc_mark_buffer_mark(capability, &aihc_mark_buffers[index]);
   }
+  marked |= aihc_mark_buffer_mark(capability, &aihc_mark_handoff);
+  marked |= aihc_mark_buffer_mark(capability, &aihc_mark_handoff_taken);
   return marked;
 }
 
@@ -5685,6 +5761,8 @@ static void aihc_mark_buffers_clear(void) {
     aihc_mark_buffers[index].count = 0;
     aihc_mark_buffers[index].frame_count = 0;
   }
+  aihc_mark_handoff.count = 0;
+  aihc_mark_handoff_taken.count = 0;
 }
 
 /* The end of a shade. A shade finds a frame seldom, and its buffer is long
@@ -5708,16 +5786,24 @@ static void aihc_shade_finish(AihcCapability *capability) {
     aihc_shade_frames(capability, frame);
     aihc_stack_mark_unlock(stack);
   }
-  if (buffer->count >= AIHC_MARK_BUFFER_FLUSH &&
-      __atomic_exchange_n(&aihc_marker_busy, 1, __ATOMIC_ACQUIRE) == 0) {
-    /* When another capability marks without a stop, it holds the flag.
-       The buffer then stays for a later call or for a slice in a stop. A
-       mark without a stop does bounded work, so the buffer does not grow
-       without limit. */
-    (void)aihc_mark_buffer_mark(capability, buffer);
-    __atomic_store_n(&aihc_marker_busy, 0, __ATOMIC_RELEASE);
+  int wake = 0;
+  if (buffer->count >= AIHC_MARK_BUFFER_FLUSH) {
+    if (__atomic_exchange_n(&aihc_marker_busy, 1, __ATOMIC_SEQ_CST) == 0) {
+      (void)aihc_mark_buffer_mark(capability, buffer);
+      wake = aihc_marker_flag_release();
+    } else {
+      /* The marker thread or another capability marks now. It marks the
+         entries later. */
+      for (size_t index = 0; index < buffer->count; ++index) {
+        aihc_mark_buffer_push(&aihc_mark_handoff, buffer->items[index]);
+      }
+      buffer->count = 0;
+    }
   }
   aihc_heap_unlock(machine);
+  if (wake) {
+    aihc_marker_wake_up();
+  }
 }
 
 static AihcSlot aihc_snapshot_root(AihcSlot slot, void *opaque_machine) {
@@ -6305,13 +6391,79 @@ static uint64_t aihc_mark_scan_shared(AihcCapability *capability,
    request. */
 #define AIHC_SHARED_MARK_POLL 64U
 
-/* Do mark work while the other capabilities run. See "The mark without a
-   stop". The caller holds no lock and leads no stop. The work is the mark
-   work that the local collections deferred. */
+/* Mark outside a stop, up to a budget of scanned bytes. See "The mark
+   without a stop". The caller holds the marker flag and no lock. The
+   result is not zero when no work is left. */
+static int aihc_mark_shared_work(AihcCapability *capability, uint64_t budget,
+                                 uint64_t *done_bytes,
+                                 uint64_t *deferred_count) {
+  AihcMachine *machine = capability->machine;
+  uint64_t done = 0;
+  int finished = 0;
+  /* Take the entries that the capabilities gave. */
+  aihc_heap_lock(machine);
+  for (size_t index = 0; index < aihc_mark_handoff.count; ++index) {
+    aihc_mark_buffer_push(&aihc_mark_handoff_taken,
+                          aihc_mark_handoff.items[index]);
+  }
+  aihc_mark_handoff.count = 0;
+  aihc_heap_unlock(machine);
+  aihc_marker_shared = 1;
+  (void)aihc_mark_buffer_mark(capability, &aihc_mark_handoff_taken);
+  unsigned poll = 0;
+  while (done < budget) {
+    if (++poll == AIHC_SHARED_MARK_POLL) {
+      poll = 0;
+      /* A stop waits for this mark. */
+      if (__atomic_load_n(&machine->stop_requested, __ATOMIC_RELAXED)) {
+        break;
+      }
+    }
+    if (aihc_srt_worklist.count != 0) {
+      const AihcSrt *srt = aihc_srt_worklist.items[--aihc_srt_worklist.count];
+      for (uintptr_t index = 0; index < srt->object_count; ++index) {
+        aihc_mark_old(capability, aihc_untag(srt->entries[index]));
+      }
+      for (uintptr_t index = 0; index < srt->child_count; ++index) {
+        aihc_walk_srt((const AihcSrt *)srt->entries[srt->object_count + index]);
+      }
+      done += sizeof(AihcSlot) * (srt->object_count + srt->child_count + 1);
+      continue;
+    }
+    if (aihc_mark_stack.count == 0) {
+      finished = 1;
+      break;
+    }
+    AihcMarkEntry entry = aihc_mark_stack.items[--aihc_mark_stack.count];
+    aihc_marker_saw_frame = 0;
+    uint64_t scanned =
+        aihc_mark_scan_shared(capability, entry.object, entry.start);
+    done += scanned;
+    if (scanned == 0 || aihc_marker_saw_frame) {
+      if (aihc_mark_rescan.count == aihc_mark_rescan.capacity) {
+        aihc_mark_rescan.items = aihc_worklist_grow(
+            aihc_mark_rescan.items, &aihc_mark_rescan.capacity,
+            sizeof(*aihc_mark_rescan.items));
+      }
+      aihc_mark_rescan.items[aihc_mark_rescan.count++] =
+          (AihcMarkEntry){.object = entry.object, .start = 0};
+      ++*deferred_count;
+      /* The step read the header of the object. */
+      done += sizeof(AihcSlot);
+    }
+  }
+  aihc_marker_shared = 0;
+  *done_bytes = done;
+  return finished;
+}
+
+/* Do the deferred mark work of a capability outside a stop. See "The mark
+   without a stop". The caller holds no lock and leads no stop. */
 static void aihc_mark_shared(AihcCapability *capability) {
   AihcMachine *machine = capability->machine;
-  if (__atomic_exchange_n(&aihc_marker_busy, 1, __ATOMIC_ACQUIRE) != 0) {
-    /* Another capability marks now. The deferred work stays. */
+  if (__atomic_exchange_n(&aihc_marker_busy, 1, __ATOMIC_SEQ_CST) != 0) {
+    /* The marker thread or another capability marks now. The deferred work
+       stays. */
     return;
   }
   uint64_t started_ns = aihc_host_monotonic_ns();
@@ -6325,54 +6477,10 @@ static void aihc_mark_shared(AihcCapability *capability) {
   aihc_heap_unlock(machine);
   uint64_t done = 0;
   if (active) {
-    int finished = 0;
-    aihc_marker_shared = 1;
     (void)aihc_mark_buffer_mark(capability,
                                 &aihc_mark_buffers[capability->index]);
-    unsigned poll = 0;
-    while (done < budget) {
-      if (++poll == AIHC_SHARED_MARK_POLL) {
-        poll = 0;
-        /* A stop waits for this capability. */
-        if (__atomic_load_n(&machine->stop_requested, __ATOMIC_RELAXED)) {
-          break;
-        }
-      }
-      if (aihc_srt_worklist.count != 0) {
-        const AihcSrt *srt = aihc_srt_worklist.items[--aihc_srt_worklist.count];
-        for (uintptr_t index = 0; index < srt->object_count; ++index) {
-          aihc_mark_old(capability, aihc_untag(srt->entries[index]));
-        }
-        for (uintptr_t index = 0; index < srt->child_count; ++index) {
-          aihc_walk_srt(
-              (const AihcSrt *)srt->entries[srt->object_count + index]);
-        }
-        done += sizeof(AihcSlot) * (srt->object_count + srt->child_count + 1);
-        continue;
-      }
-      if (aihc_mark_stack.count == 0) {
-        finished = 1;
-        break;
-      }
-      AihcMarkEntry entry = aihc_mark_stack.items[--aihc_mark_stack.count];
-      aihc_marker_saw_frame = 0;
-      uint64_t scanned =
-          aihc_mark_scan_shared(capability, entry.object, entry.start);
-      done += scanned;
-      if (scanned == 0 || aihc_marker_saw_frame) {
-        if (aihc_mark_rescan.count == aihc_mark_rescan.capacity) {
-          aihc_mark_rescan.items = aihc_worklist_grow(
-              aihc_mark_rescan.items, &aihc_mark_rescan.capacity,
-              sizeof(*aihc_mark_rescan.items));
-        }
-        aihc_mark_rescan.items[aihc_mark_rescan.count++] =
-            (AihcMarkEntry){.object = entry.object, .start = 0};
-        ++profile->shared_mark_deferred_count;
-        /* The step read the header of the object. */
-        done += sizeof(AihcSlot);
-      }
-    }
-    aihc_marker_shared = 0;
+    int finished = aihc_mark_shared_work(
+        capability, budget, &done, &profile->shared_mark_deferred_count);
     aihc_heap_lock(machine);
     if (finished) {
       aihc_remark_wanted = 1;
@@ -6389,7 +6497,106 @@ static void aihc_mark_shared(AihcCapability *capability) {
   ++profile->shared_mark_count;
   profile->shared_mark_ns += mark_ns;
   profile->shared_mark_bytes += done;
-  __atomic_store_n(&aihc_marker_busy, 0, __ATOMIC_RELEASE);
+  if (aihc_marker_flag_release()) {
+    aihc_marker_wake_up();
+  }
+}
+
+/* The bytes that the marker thread scans before it releases the marker
+   flag. */
+#define AIHC_MARKER_PIECE_BYTES ((uint64_t)1 << 20)
+
+/* Mark one piece on the marker thread. The caller holds the marker flag
+   and no lock. The result is not zero when the thread can mark one more
+   piece immediately. */
+static int aihc_marker_piece(AihcCapability *capability) {
+  AihcMachine *machine = capability->machine;
+  aihc_heap_lock(machine);
+  int active = machine->gen2_cycle_active && !aihc_remark_wanted;
+  aihc_heap_unlock(machine);
+  if (!active) {
+    return 0;
+  }
+  uint64_t started_ns = aihc_host_monotonic_ns();
+  uint64_t done = 0;
+  uint64_t deferred = 0;
+  int finished = aihc_mark_shared_work(capability, AIHC_MARKER_PIECE_BYTES,
+                                       &done, &deferred);
+  aihc_heap_lock(machine);
+  if (finished) {
+    /* A mark slice in a stop does the work that is left, and it ends the
+       cycle. */
+    aihc_remark_wanted = 1;
+  }
+  /* The capabilities owe less mark work. */
+  machine->deferred_mark_bytes =
+      machine->deferred_mark_bytes > done ? machine->deferred_mark_bytes - done
+                                          : 0;
+  aihc_heap_unlock(machine);
+  __atomic_fetch_add(&aihc_marker_thread_count, 1, __ATOMIC_RELAXED);
+  __atomic_fetch_add(&aihc_marker_thread_ns,
+                     aihc_host_monotonic_ns() - started_ns, __ATOMIC_RELAXED);
+  __atomic_fetch_add(&aihc_marker_thread_bytes, done, __ATOMIC_RELAXED);
+  __atomic_fetch_add(&aihc_marker_thread_deferred, deferred, __ATOMIC_RELAXED);
+  return !finished &&
+         !__atomic_load_n(&machine->stop_requested, __ATOMIC_RELAXED);
+}
+
+/* The function of the marker thread. See "The marker thread". The first
+   capability gives the machine to the mark functions. The thread uses no
+   other state of that capability. */
+void aihc_gc_marker_main(AihcMachine *machine) {
+  AihcCapability *capability = machine->capabilities[0];
+  aihc_host_lock_acquire(aihc_marker_lock);
+  for (;;) {
+    while (!aihc_marker_wake) {
+      aihc_host_condition_wait(aihc_marker_condition, aihc_marker_lock);
+    }
+    aihc_marker_wake = 0;
+    __atomic_store_n(&aihc_marker_blocked, 0, __ATOMIC_SEQ_CST);
+    for (;;) {
+      /* The leader of a stop requests the stop before it takes the marker
+         lock. Thus the thread starts no piece in a stop. */
+      if (__atomic_load_n(&machine->stop_requested, __ATOMIC_ACQUIRE)) {
+        break;
+      }
+      if (__atomic_exchange_n(&aihc_marker_busy, 1, __ATOMIC_SEQ_CST) != 0) {
+        /* A capability marks now. It wakes the thread when it releases the
+           flag and sees that the thread waits. */
+        __atomic_store_n(&aihc_marker_blocked, 1, __ATOMIC_SEQ_CST);
+        if (__atomic_load_n(&aihc_marker_busy, __ATOMIC_SEQ_CST) != 0) {
+          break;
+        }
+        __atomic_store_n(&aihc_marker_blocked, 0, __ATOMIC_SEQ_CST);
+        continue;
+      }
+      aihc_marker_marking = 1;
+      aihc_host_lock_release(aihc_marker_lock);
+      int more = aihc_marker_piece(capability);
+      __atomic_store_n(&aihc_marker_busy, 0, __ATOMIC_SEQ_CST);
+      aihc_host_lock_acquire(aihc_marker_lock);
+      aihc_marker_marking = 0;
+      /* The leader of a stop can wait for the end of the piece. */
+      aihc_host_condition_broadcast(aihc_marker_condition);
+      if (!more) {
+        break;
+      }
+    }
+  }
+}
+
+void aihc_gc_marker_start(AihcMachine *machine) {
+  aihc_marker_lock = aihc_host_lock_new();
+  aihc_marker_condition = aihc_host_condition_new();
+  aihc_marker_thread = 1;
+  aihc_host_marker_start(machine);
+}
+
+void aihc_gc_stop_ended(AihcCapability *capability) {
+  /* The stop can have started a cycle, or it can have left mark work. */
+  if (capability->machine->gen2_cycle_active) {
+    aihc_marker_wake_up();
+  }
 }
 #endif
 
@@ -7408,6 +7615,15 @@ static int aihc_snapshot_resolve_all(AihcCapability *capability) {
    move the objects of every local heap, so the leader first takes each
    pending snapshot. */
 void aihc_gc_stop_started(AihcCapability *capability, AihcStopCause cause) {
+  if (aihc_marker_thread) {
+    /* The marker thread ends its piece when it sees the request of the
+       stop. See "The marker thread". */
+    aihc_host_lock_acquire(aihc_marker_lock);
+    while (aihc_marker_marking) {
+      aihc_host_condition_wait(aihc_marker_condition, aihc_marker_lock);
+    }
+    aihc_host_lock_release(aihc_marker_lock);
+  }
   if (cause == AIHC_STOP_CAUSE_GEN2_STEP) {
     return;
   }
@@ -10761,3 +10977,11 @@ void *aihc_host_byte_array(AihcCapability *capability, AihcRootFrame *frame,
   frame->buffers = buffer;
   return buffer;
 }
+
+#ifdef AIHC_GC_VERIFY
+/* The verifier build stops for each collection, so it has no marker
+   thread. */
+void aihc_gc_marker_main(AihcMachine *machine) { (void)machine; }
+void aihc_gc_marker_start(AihcMachine *machine) { (void)machine; }
+void aihc_gc_stop_ended(AihcCapability *capability) { (void)capability; }
+#endif
