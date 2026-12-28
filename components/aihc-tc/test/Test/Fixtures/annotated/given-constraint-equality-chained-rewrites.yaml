@@ -26,7 +26,7 @@ annotated:
               └─ type: [k] → GHC.Types.Constraint
   unique :: forall k (x :: k) (s :: Row k) (f :: k -> Type) ρ. (s ~ R ρ, R (x ': ρ) ~ E x (R ρ), U (Map f (E x s)) ~ U (E x s), UR (x ': ρ)) => Dict (UR (f x ': MapR f ρ))
   unique = Dict
-  │        └─ type: Dict (UR ('GHC.Types.: (f x) (MapR f ρ))); type-args: UR (': (f x) (MapR f ρ)); evidence: cast(given UR (': x ρ), sym (trans (trans (sym (trans (U Map refl f E refl x given s ~ 'R ρ) (U Map refl f sym (given 'R (': x ρ) ~ E x ('R ρ))))) (given U (Map f (E x s)) ~ U (E x s))) (trans (U E refl x given s ~ 'R ρ) (U sym (given 'R (': x ρ) ~ E x ('R ρ))))))
+  │        └─ type: Dict (UR ('GHC.Types.: (f x) (MapR f ρ))); type-args: UR (': (f x) (MapR f ρ)); evidence: cast(given UR (': x ρ), sym (trans (sym (trans (U Map refl f E refl x given s ~ 'R ρ) (U Map refl f sym (given 'R (': x ρ) ~ E x ('R ρ))))) (trans (given U (Map f (E x s)) ~ U (E x s)) (trans (U E refl x given s ~ 'R ρ) (U sym (given 'R (': x ρ) ~ E x ('R ρ)))))))
   └─ type: ∀ k x s f ρ. (s ~ ('R ρ), ('R ('GHC.Types.: x ρ)) ~ (E x ('R ρ)), (U (Map f (E x s))) ~ (U (E x s)), UR ('GHC.Types.: x ρ)) ⇒ Dict (UR ('GHC.Types.: (f x) (MapR f ρ)))
 extensions: [DataKinds, PolyKinds, TypeFamilies, GADTs, ConstraintKinds, TypeOperators, KindSignatures, RankNTypes, ScopedTypeVariables]
 modules:

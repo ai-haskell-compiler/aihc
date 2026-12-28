@@ -66,6 +66,8 @@ walk env build foldrName expression = do
     ExCase value binder alternatives -> ExCase <$> go value <*> pure binder <*> traverse onAlt alternatives
     ExAbsurd value ty -> (`ExAbsurd` ty) <$> go value
     ExCast value co -> (`ExCast` co) <$> go value
+    ExPack package witness value -> ExPack package witness <$> go value
+    ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder <$> go package <*> go body
     ExForeignCall call types args -> ExForeignCall call types <$> mapM go args
     _ -> pure expression
   case producer env result of
@@ -147,6 +149,8 @@ traverseExpr go expression = case expression of
   ExCase value binder alternatives -> ExCase <$> go value <*> pure binder <*> traverse onAlt alternatives
   ExAbsurd value ty -> (`ExAbsurd` ty) <$> go value
   ExCast value co -> (`ExCast` co) <$> go value
+  ExPack package witness value -> ExPack package witness <$> go value
+  ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder <$> go package <*> go body
   ExForeignCall call types args -> ExForeignCall call types <$> mapM go args
   _ -> Just expression
   where

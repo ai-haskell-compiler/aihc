@@ -1,5 +1,67 @@
 # Changelog for aihc
 
+## 1.4.0
+
+New features:
+
+- Add the command `aihc upgrade`.
+  It installs the latest release and keeps the older versions.
+  The option `--version` selects a version, and the option `--check` only tells if a newer release is available.
+- Accept a required type argument (`forall a ->`) of a data constructor and of a class method, and after a value argument.
+- Accept a function type and a kind signature as a required type argument, for example `f (Int -> Bool)`.
+- Bind type variables in a lambda that has a type of higher rank, for example `\ @t x -> (x :: t)`.
+- Accept an invisible binder in the head of a `data`, `newtype`, or `class` declaration, for example `data D @k a`.
+- Add a soft memory limit to the runtime. The option `-Ms<size>` sets the limit.
+  On Linux, the default is nine tenths of the memory limit of the control group.
+  Near the limit, the collector uses more time and less memory.
+- Add a profile of the collector to the runtime statistics.
+
+Corrections of the compiler:
+
+- Select the correct instance when a given equality changes the type of a class constraint.
+  Before, a program with overlapping instances could use the incorrect instance without a message.
+- Correct type checks that did not stop with a cyclic given equality.
+  Before, `massiv-io` did not compile.
+- Accept a local function that uses a type equality of an enclosing GADT match in more programs.
+- Do not apply the monomorphism restriction to the context of a nested `forall`.
+  Before, `fourmolu` did not compile.
+- Accept a case alternative with a type signature and a guard, for example `y :: Int | y > 0 -> y`.
+- Do not give an exported operator or constructor the fixity or the fields of a different imported name.
+- Apply an `INLINE` pragma that has no space before its phase, for example `{-# INLINE[1] f #-}`.
+- Do not evaluate an argument before an earlier `IO` effect at `-O1` and `-O2`.
+- Stop the questions to Hackage when the search for a plan ends.
+  Before, their text could mix with the error message.
+- Give a clear error for `aihc build .` in the root directory of a project that has no `.cabal` file.
+
+Corrections of the libraries and the runtime:
+
+- Do not write into a value when a collection replaced its thunk.
+  Before, a program could stop with a segmentation fault.
+- Close the handle at the end of a lazy read, as GHC does.
+  Before, a program that used `readFile` many times could stop with "Too many open files".
+- Evaluate the string of `hPutStr` without the lock of the handle.
+  Before, `hledger --help` stopped with the error `BlockedIndefinitelyOnMVar`.
+- Limit the garbage and the free space in the old generation.
+  Before, a program could use many times the memory of its live data.
+
+Compile time and program speed:
+
+- Decrease the time of a cold build of a large program at `-O0`.
+- Compile fewer modules again after a small edit at `-O1`.
+- Decrease the time of Template Haskell splices in a module with many names, for example in `ShellCheck`.
+- Decrease the time of the type checker for modules with many given equalities, for example in `recover-rtti`.
+- Return a `Maybe` and similar results without a heap object at `-O2`.
+- Remove function parameters that no code uses at `-O2` and `-Os`.
+- Divide by a constant without a division instruction in the native backends.
+- Read a text file without a memory allocation for each character.
+
+Libraries:
+
+- Move the `GHC.Internal` modules from `aihc-base` to `aihc-internal`.
+- Embed the core libraries with `file-embed`.
+  Thus, `cabal install` can build `aihc` from the source archive of GitHub.
+- Use `aihc-parser` 12.0.0.0, `aihc-resolve` 0.7.0, and `aihc-tc` 0.8.0.
+
 ## 1.3.0
 
 New features:

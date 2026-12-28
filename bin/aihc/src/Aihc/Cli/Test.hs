@@ -183,6 +183,7 @@ testBuildOptions options =
       buildInfoTableMap = False,
       buildLto = testLto options,
       buildOptimization = testOptimization options,
+      buildObjectModel = testObjectModel options,
       buildNoLink = False,
       buildOnlyDependencies = False,
       buildNoPie = False,

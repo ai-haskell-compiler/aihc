@@ -36,7 +36,8 @@ import Aihc.Tc.Kind (deferKindMetas, explicitForallNames, hasExtraConstraintsWil
 import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeMetasOfKinds)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), floatableWanteds, implicationResiduals, partitionTrappedCts, removeImplicationWanteds, solveConstraints, solveTree)
-import Aihc.Tc.Solve.Dict (DictResult (..), couldMatchLater, reduceByInstance, solveDictWithGivens)
+import Aihc.Tc.Solve.Congruence (allGivenEqualities)
+import Aihc.Tc.Solve.Dict (DictResult (..), MatchableGivens (..), reduceByInstance, solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, splitStuckEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, typeMentionsFamily)
 import Aihc.Tc.Solve.FunDep (improveFunDeps, improveFunDepsEarly, superClassEqualities)
@@ -408,6 +409,12 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
   binderSet <- Set.fromList <$> traverse resolvedLocalTermKey binders
   shouldGen <- shouldGeneralizeLocal binderSet decls
   expectedBody <- localBodyExpected
+  -- A generalized group without a signature does not see the given
+  -- equalities that enclose it.
+  enclosingEqualities <- allGivenEqualities =<< mapM zonkPred =<< getGivenPredicates
+  let hidesGivens = shouldGen && not (null enclosingEqualities) && any (`Map.notMember` sigs) (Set.toList binderSet)
+      inferredGroup :: TcM b -> TcM b
+      inferredGroup = if hidesGivens then withInferredGroup else id
   -- A group that is not generalized has monomorphic binders, and its
   -- constraints go to the enclosing scope unsolved. Thus the body can
   -- come first, and its uses then fix the types of the binders. GHC
@@ -448,7 +455,7 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
     beforeGroup <- saveTcSnapshot
     errorsBeforeGroup <- currentErrorCount
     givenBranchesBeforeGroup <- givenBranchCount
-    groupInferences <- withLocalBodyExpected Nothing (withLocalUsesFirst False (mapM (inferLocalGroup inferExpr sigs scopedSigs placeholderMap) groups))
+    groupInferences <- inferredGroup . withLocalBodyExpected Nothing $ withLocalUsesFirst False (mapM (inferLocalGroup inferExpr sigs scopedSigs placeholderMap) groups)
     let groupResults = [(group, cts) | (group, cts, _) <- groupInferences]
         bindingCts = simpleWanteds shapeCts <> foldMap snd groupResults
         -- A binder that a pattern binds to a polymorphic field keeps the
@@ -494,7 +501,7 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
       then do
         -- An implication that the group does not solve goes to the
         -- enclosing scope, which can fix its meta variables.
-        solveResult <- solveTree bindingCts
+        solveResult <- inferredGroup (solveTree bindingCts)
         residuals <- partitionLocalResiduals (Map.keysSet shapes) binderSet placeholderMap groups binders solveResult
         -- The group is one strongly connected component. Each binding of
         -- it can use the others, so each binder quantifies the type
@@ -1072,7 +1079,7 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
     if Set.null restrictedBinders'
       then pure splitResiduals
       else concat <$> mapM (simplifyByInstances reductionFuel) splitResiduals
-  floated <- filter (canAbstract isFamily . ctPred) <$> mapM zonkCtPred leaving
+  floated <- filter (canAbstract isFamily) <$> mapM zonkCtPred leaving
   let residualCts = simpleResidualCts <> floated
       floatedEvidence = map ctEvVar floated
       isFloated ct = ctEvVar ct `elem` floatedEvidence
@@ -1102,7 +1109,7 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
   -- left to the enclosing scope. Its meta-variables must stay
   -- meta-variables: the enclosing scope solves the constraint by fixing
   -- them, which a quantified skolem would make impossible.
-  let abstractable ct = canAbstract isFamily (ctPred ct) && ctEvVar ct `notElem` trappedEvidence
+  let abstractable ct = canAbstract isFamily ct && ctEvVar ct `notElem` trappedEvidence
       monoMetaVars =
         Set.toList
           ( Set.fromList
@@ -1227,25 +1234,27 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
     -- with @S a0@ and @L a0 n@.
     simplifyByInstances fuel ct =
       case ctPred ct of
-        ClassPred className arguments | fuel > 0, not (null (predKindedMetaVars (ctPred ct))) -> do
-          givens <- mapM zonkPred =<< getGivenPredicates
-          let waitsForGiven = or [couldMatchLater givenArguments arguments | ClassPred givenClass givenArguments <- givens, givenClass == className]
-          reduced <- if waitsForGiven then pure Nothing else reduceByInstance ct
+        ClassPred {} | fuel > 0, not (null (predKindedMetaVars (ctPred ct))) -> do
+          reduced <- reduceByInstance WaitForGivens [] ct
           case reduced of
             Just parts -> concat <$> (mapM zonkCtPred parts >>= mapM (simplifyByInstances (fuel - 1)))
             Nothing -> pure [ct]
         _ -> pure [ct]
     splitUnabstractable isFamily ct =
       case ctPred ct of
-        EqPred {} | not (canAbstract isFamily (ctPred ct)) -> splitStuckEquality ct
+        EqPred {} | not (canAbstract isFamily ct) -> splitStuckEquality ct
         _ -> pure [ct]
     -- Whether a binder can abstract over a constraint. Each other
     -- constraint goes to the enclosing scope.
-    canAbstract isFamily predicate =
-      case predicate of
+    --
+    -- An equality that keeps givens waits for them, not for a use of the
+    -- binder. If the binder abstracts over it and has no use, a false
+    -- equality gets no error.
+    canAbstract isFamily ct =
+      case ctPred ct of
         ClassPred {} -> True
         IrredPred {} -> True
-        EqPred left right -> quantifiableEquality isFamily left right || kindedFamilyEquality isFamily left right
+        EqPred left right -> null (ctBranchGivens ct) && (quantifiableEquality isFamily left right || kindedFamilyEquality isFamily left right)
         _ -> False
     -- The kinds of the type variables of a binder are a part of its type.
     binderMetaInfo placeholderMap name = do
@@ -1429,7 +1438,7 @@ inferLocalPatternDecl inferExpr placeholders mult pat rhs = do
             pure $ case result of
               EqSolved -> []
               EqStuck stuck -> [stuck]
-              EqError err -> [err]
+              EqError _ -> [constraint]
           else pure [constraint]
       _ -> pure [constraint]
 
@@ -1579,7 +1588,7 @@ solveEscapeEqualities (ForAll tyVars predicates _) cts
       pure $ case result of
         EqSolved -> []
         EqStuck stuck -> [stuck]
-        EqError err -> [err]
+        EqError _ -> [ct]
 
 -- | Put the equalities that left a scope with its givens after the other
 -- equalities, as the solver does (see 'Aihc.Tc.Solve.addWork'). The other
@@ -1699,7 +1708,7 @@ solveWithSigGivens (ForAll _ predicates _) cts
       pure $ case result of
         EqSolved -> []
         EqStuck stuck -> [stuck]
-        EqError err -> [err]
+        EqError _ -> [ct]
 
     solveDictionaryCt ct = do
       result <- solveDictWithGivens predicates ct

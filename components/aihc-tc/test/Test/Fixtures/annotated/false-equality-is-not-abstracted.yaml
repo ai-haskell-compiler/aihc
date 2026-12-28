@@ -1,0 +1,20 @@
+extensions: [GADTs, TypeFamilies, ScopedTypeVariables]
+modules:
+- |
+  {-# LANGUAGE GADTs, TypeFamilies, ScopedTypeVariables #-}
+  module Test where
+  data Int = Int
+  data Char = Char
+  data Bool = True
+  data Proxy a = Proxy
+  data P a where
+    P :: b -> P [b]
+  type family G x n where
+    G Bool n = Char
+  useG :: forall x n. (G x n ~ Int) => Proxy x -> Proxy n -> Int
+  useG _ _ = Int
+  f (p :: P a) n = case p of
+    P _ -> useG (Proxy :: Proxy Bool) n
+typechecks: [false]
+status: pass
+reason: The wanted G Bool n ~ Int reduces to Char ~ Int, which is false for each type n. The binding f must not abstract over it. Without a use of f, there would be no error.

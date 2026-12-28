@@ -30,7 +30,7 @@ where
 import Aihc.Cli.Backend (compileLirObject, lirModuleDefinesCode, lowerTargetFor)
 import Aihc.Cli.CompilerHeaders (cabalPlatformForTarget)
 import Aihc.Hackage.Cabal qualified as HackageCabal
-import Aihc.Lir.Lower (heapErasCArguments, pointerTagCArguments, runtimeLirUnit)
+import Aihc.Lir.Lower (heapErasCArguments, indirectEntryUnit, pointerTagCArguments, runtimeLirUnit)
 import Aihc.Lir.Resolve (loadModule, renderLoadError)
 import Aihc.Lir.Syntax (Module (..))
 import Aihc.Native
@@ -151,9 +151,20 @@ buildRuntimeArchive target extraCArguments directory = do
     if lirModuleDefinesCode lirModule
       then compileLirObject False target name lirModule directory object >> pure (Just object)
       else pure Nothing
+  -- A program that defines the entry functions does not get this member,
+  -- because the linker takes only the members that it needs. The WASM tests
+  -- link each member, and their programs always have an entry unit.
+  entryObjects <-
+    if target == Wasm32Wasip3
+      then pure []
+      else do
+        entryModule <- either (ioError . userError . show) pure (indirectEntryUnit (lowerTargetFor target))
+        let entryObject = directory </> "runtime-entries.o"
+        compileLirObject False target "runtime-entries" entryModule directory entryObject
+        pure [entryObject]
   let archive = directory </> "runtime.a"
   archiver <- backendArchiver target
-  runTool archiver (["rcs", archive] <> cObjects <> catMaybes lirObjects)
+  runTool archiver (["rcs", archive] <> cObjects <> catMaybes lirObjects <> entryObjects)
   pure RuntimeBuild {runtimeBuildArchive = archive, runtimeBuildIncludeDirectories = runtimeIncludeDirectories}
 
 -- | What makes two runtime archives interchangeable.

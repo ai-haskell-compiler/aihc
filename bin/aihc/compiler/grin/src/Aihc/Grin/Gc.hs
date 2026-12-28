@@ -7,6 +7,8 @@ module Aihc.Grin.Gc
     gcContinuationFrames,
     gcContinuationFunctions,
     gcFunctionContinuations,
+    gcUpdatingThunks,
+    gcEnumeration,
     gcGrinProgram,
     lowerGc,
     nodeWords,
@@ -16,7 +18,7 @@ module Aihc.Grin.Gc
 where
 
 import Aihc.Grin.Analysis (freeExprVars, maximumProgramVarUnique)
-import Aihc.Grin.Cps (ContinuationFrameKind, CpsGrinError, CpsGrinProgram (..), toCpsGrin)
+import Aihc.Grin.Cps (ContinuationFrameKind, CpsGrinError, CpsGrinProgram (..), Enumeration, toCpsGrin)
 import Aihc.Grin.Heap (normalizeHeapReservations)
 import Aihc.Grin.Primitive (primitiveHeapWords, primitiveInitializes, uncheckedByteArrayLimit, uncheckedByteArrayPrimitive, uncheckedByteArrayWords)
 import Aihc.Grin.Syntax
@@ -34,7 +36,11 @@ data GcGrinProgram = GcGrinProgram
   { gcGrinProgram :: !GrinProgram,
     gcContinuationFunctions :: !(Set FunctionName),
     gcContinuationFrames :: !(Map FunctionName ContinuationFrameKind),
-    gcFunctionContinuations :: !(Map FunctionName GrinVar)
+    gcFunctionContinuations :: !(Map FunctionName GrinVar),
+    -- | See 'cpsUpdatingThunks'.
+    gcUpdatingThunks :: !(Set FunctionName),
+    -- | See 'cpsEnumeration'.
+    gcEnumeration :: !(Maybe Enumeration)
   }
   deriving (Eq, Show, Read)
 
@@ -66,7 +72,9 @@ lowerGc cps =
           },
       gcContinuationFunctions = cpsContinuationFunctions cps,
       gcContinuationFrames = cpsContinuationFrames cps,
-      gcFunctionContinuations = cpsFunctionContinuations cps
+      gcFunctionContinuations = cpsFunctionContinuations cps,
+      gcUpdatingThunks = cpsUpdatingThunks cps,
+      gcEnumeration = cpsEnumeration cps
     }
   where
     program = cpsGrinProgram cps
@@ -240,6 +248,13 @@ insertExprReservations continuations expression =
       | isFrame node,
         continuation == frame ->
           GrinBind resultVars (GrinStoreUnchecked node) body
+    -- A thunk pushes its update frame before the rest of its code. The
+    -- evaluation that entered the thunk was a safepoint, so the frame needs
+    -- no reservation.
+    GrinBind resultVars (GrinStore node) body
+      | GrinClosure name _ <- grinNodeTag node,
+        name == grinUpdateFrameFunction ->
+          GrinBind resultVars (GrinStoreUnchecked node) (insertExprReservations continuations body)
     GrinBind resultVars (GrinStore node) body
       | isFrame node ->
           GrinBind
@@ -291,6 +306,8 @@ insertExprReservations continuations expression =
         []
         (GrinEnsureHeap (staticHeapWords (nodeWords node)) [])
         (GrinStoreUnchecked node)
+    GrinCpsUpdate _ _ node ->
+      GrinBind [] (GrinEnsureHeap (staticHeapWords (nodeWords node)) []) expression
     GrinStoreRec bindings body ->
       GrinBind
         []
@@ -400,6 +417,7 @@ relocateExpr frames top bound expression =
       pure (GrinStoreRecUnchecked bindings body')
     GrinUpdate {} -> pure expression
     GrinUpdateBlackhole {} -> pure expression
+    GrinCpsUpdate {} -> pure expression
     GrinEval {} -> pure expression
     GrinCpsEval {} -> pure expression
     GrinFetch {} -> pure expression
@@ -505,6 +523,7 @@ substituteExpr substitutions expression =
     GrinStoreRecUnchecked bindings body -> substituteStoreRec GrinStoreRecUnchecked substitutions bindings body
     GrinUpdate pointer value -> GrinUpdate (substituteValue substitutions pointer) (substituteValue substitutions value)
     GrinUpdateBlackhole pointer value -> GrinUpdateBlackhole (substituteValue substitutions pointer) (substituteValue substitutions value)
+    GrinCpsUpdate name place node -> GrinCpsUpdate name (map (substituteValue substitutions) place) (substituteNode substitutions node)
     GrinEval update runtimeRep value -> GrinEval update runtimeRep (substituteValue substitutions value)
     GrinCpsEval update runtimeRep value continuation ->
       GrinCpsEval update runtimeRep (substituteValue substitutions value) (substituteValue substitutions continuation)

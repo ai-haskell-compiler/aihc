@@ -123,6 +123,7 @@ reuse env available expr
         ExApp function argument -> ExApp <$> go function <*> go argument
         ExTyApp function ty -> (`ExTyApp` ty) <$> go function
         ExCast body coercion -> (`ExCast` coercion) <$> go body
+        ExPack package witness payload -> ExPack package witness <$> go payload
         ExAbsurd scrutinee ty -> (`ExAbsurd` ty) <$> go scrutinee
         ExForeignCall call types arguments -> ExForeignCall call types <$> mapM go arguments
         ExLam binder body -> ExLam binder <$> reuse env (introduce [binder] available) body
@@ -136,6 +137,10 @@ reuse env available expr
                     inner {availableExprs = Map.insert (bindRhs bind) (binderName binder) (Map.insert rhs (binderName binder) (availableExprs inner))}
                 | otherwise = inner
           ExLet bind {bindRhs = rhs} <$> reuse env bodyAvailable body
+        -- The package does not become an available expression.
+        ExUnpack typeBinder binder package body -> do
+          package' <- go package
+          ExUnpack typeBinder binder package' <$> reuse env (introduce [typeBinder, binder] available) body
         ExRec binds body -> do
           let inner = introduce (map bindBinder binds) available
           binds' <- mapM (\bind -> (\rhs -> bind {bindRhs = rhs}) <$> reuse env inner (bindRhs bind)) binds
@@ -217,6 +222,7 @@ pureExpr env expr =
     ExApp function argument -> pureExpr env function && pureExpr env argument
     ExTyApp function _ -> pureExpr env function
     ExCast body _ -> pureExpr env body
+    ExPack _ _ payload -> pureExpr env payload
     ExForeignCall {} -> isJust (safePrimitiveCall env expr)
     _ -> False
 
@@ -228,6 +234,7 @@ isCompound expr =
     ExForeignCall {} -> True
     ExTyApp function _ -> isCompound function
     ExCast body _ -> isCompound body
+    ExPack _ _ payload -> isCompound payload
     _ -> False
 
 mentionsStateToken :: Type -> Bool
@@ -239,6 +246,7 @@ mentionsStateToken ty =
     TyApp function argument -> mentionsStateToken function || mentionsStateToken argument
     TyFun _ _ argument result -> mentionsStateToken argument || mentionsStateToken result
     TyForAll binder body -> mentionsStateToken (binderType binder) || mentionsStateToken body
+    TyExists binder body -> mentionsStateToken (binderType binder) || mentionsStateToken body
     TyEq left right -> mentionsStateToken left || mentionsStateToken right
 
 -- * Primitive calls that occur more than once
@@ -269,6 +277,9 @@ share env expr =
     ExCast body coercion -> do
       (body', calls) <- share env body
       pure (ExCast body' coercion, calls)
+    ExPack package witness payload -> do
+      (payload', calls) <- share env payload
+      pure (ExPack package witness payload', calls)
     ExAbsurd scrutinee ty -> do
       (scrutinee', calls) <- share env scrutinee
       pure (ExAbsurd scrutinee' ty, calls)
@@ -292,6 +303,13 @@ share env expr =
       (rhs, c1) <- sharePosition env [] (bindRhs bind)
       (body', c2) <- sharePosition env [bindBinder bind] body
       pure (ExLet bind {bindRhs = rhs} body', c1 <> c2)
+    ExUnpack typeBinder binder package body -> do
+      (package', c1) <- sharePosition env [] package
+      -- No call goes out of the body. The filter of 'sharePosition' reads
+      -- only value names, and a call can name the type binder in a type
+      -- argument.
+      (body', _) <- sharePosition env [typeBinder, binder] body
+      pure (ExUnpack typeBinder binder package' body', c1)
     ExRec binds body -> do
       let binders = map bindBinder binds
       results <- mapM (sharePosition env binders . bindRhs) binds
@@ -366,6 +384,7 @@ countWhere wanted = go
         ExApp function argument -> go function <> go argument
         ExTyApp function _ -> go function
         ExCast body _ -> go body
+        ExPack _ _ payload -> go payload
         ExAbsurd scrutinee _ -> go scrutinee
         ExForeignCall _ _ arguments ->
           let inner = foldMap' go arguments
@@ -373,6 +392,7 @@ countWhere wanted = go
         ExLam binder body -> under [binder] (go body)
         ExTyLam binder body -> under [binder] (go body)
         ExLet bind body -> go (bindRhs bind) <> under [bindBinder bind] (go body)
+        ExUnpack typeBinder binder package body -> go package <> under [typeBinder, binder] (go body)
         ExRec binds body ->
           let binders = map bindBinder binds
            in under binders (List.foldl' (<>) MonoidMap.empty (go body : map (go . bindRhs) binds))
@@ -407,6 +427,7 @@ replace call name = go
             ExApp function argument -> ExApp (go function) (go argument)
             ExTyApp function ty -> ExTyApp (go function) ty
             ExCast body coercion -> ExCast (go body) coercion
+            ExPack package witness payload -> ExPack package witness (go payload)
             ExAbsurd scrutinee ty -> ExAbsurd (go scrutinee) ty
             ExForeignCall c types arguments -> ExForeignCall c types (map go arguments)
             ExLam binder body
@@ -423,6 +444,9 @@ replace call name = go
                   go (substExpr (Map.singleton (binderName (bindBinder bind)) (ExVar name)) body)
               | hides [bindBinder bind] -> ExLet bind {bindRhs = go (bindRhs bind)} body
               | otherwise -> ExLet bind {bindRhs = go (bindRhs bind)} (go body)
+            ExUnpack typeBinder binder package body
+              | hides [typeBinder, binder] -> ExUnpack typeBinder binder (go package) body
+              | otherwise -> ExUnpack typeBinder binder (go package) (go body)
             ExRec binds body
               | hides (map bindBinder binds) -> expr
               | otherwise -> ExRec [bind {bindRhs = go (bindRhs bind)} | bind <- binds] (go body)

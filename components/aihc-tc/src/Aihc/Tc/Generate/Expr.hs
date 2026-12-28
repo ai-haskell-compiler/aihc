@@ -29,7 +29,7 @@ import Aihc.Tc.Kind (checkSurfaceType, explicitForallNames, scopedSigTyVars, tcT
 import Aihc.Tc.Monad
 import Aihc.Tc.QuickLook (quickLookUnify)
 import Aihc.Tc.Solve (SolveResult (..), solveTree, typeTyVars, unifyWithoutGivens)
-import Aihc.Tc.Solve.Dict (DictResult (..), reduceByInstance, solveDictWithGivens)
+import Aihc.Tc.Solve.Dict (DictResult (..), MatchableGivens (..), reduceByInstance, solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies)
 import Aihc.Tc.Solve.FunDep (improveFunDeps)
@@ -38,6 +38,7 @@ import Aihc.Tc.Syntax
   ( noSourceSpan, SourceSpan, mkUnqualifiedName, nameResolved,
     ArithSeq (..),
     ArrowKind (..),
+    TyVarBinder (..),
     CaseAlt (..),
     Cmd (..),
     CompStmt (..),
@@ -100,7 +101,7 @@ import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.List (nubBy, partition)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isNothing, mapMaybe, maybeToList)
+import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe, maybeToList)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -2134,9 +2135,15 @@ checkArgumentInScope :: Maybe SourceSpan -> TcType -> Expr -> TcM (Expr, WantedC
 checkArgumentInScope sp expectedTy arg
   | checksExpectedResult arg = do
       boundary <- getUniqueBoundary
-      skolemized@(_, predicates, expectedBody) <- skolemizeSigmaType expectedTy
+      skolemized@(skolems, predicates, expectedBody) <- skolemizeSigmaType expectedTy
+      -- A lambda can bind the type variables of the polytype. Its
+      -- parameters for types go away, and each gives its name to a skolem.
+      (valueArg, typeNames) <- lambdaTypeParameters sp (zip (sigmaTypeBinders expectedTy) skolems) arg
+      let inTypeScope
+            | null typeNames = id
+            | otherwise = withImpliedScopedTyVars (Map.fromList [(name, (skolem, tvKind skolem)) | (name, skolem) <- typeNames])
       givesEquality <- contextGivesEquality predicates
-      (arg', actualTy, argCts) <- givenEqualityArgumentScope givesEquality (withGivenPredicates predicates (checkExpr expectedBody arg))
+      (arg', actualTy, argCts) <- givenEqualityArgumentScope givesEquality (withGivenPredicates predicates (inTypeScope (checkExpr expectedBody valueArg)))
       finishHigherRankArgument sp boundary expectedTy skolemized arg' actualTy argCts
   | otherwise = do
       boundary <- getUniqueBoundary
@@ -2145,6 +2152,73 @@ checkArgumentInScope sp expectedTy arg
       givesEquality <- contextGivesEquality (sigmaTypeContext expectedTy)
       (arg', actualTy, argCts) <- givenEqualityArgumentScope givesEquality (inferExpr arg)
       checkInferredHigherRankArgument sp boundary expectedTy arg' actualTy argCts
+
+-- | The binders of the quantifiers at the front of a polytype, in the
+-- order in which 'skolemizeSigmaType' opens them.
+sigmaTypeBinders :: TcType -> [TyVarId]
+sigmaTypeBinders ty =
+  case ty of
+    TcForAllTy binder body -> binder : sigmaTypeBinders body
+    TcQualTy _ body -> sigmaTypeBinders body
+    _ -> []
+
+-- | Remove the parameters for types from a lambda that is checked against
+-- a polytype. The second argument has each binder at the front of the
+-- polytype with its skolem. The result has the lambda without these
+-- parameters, and the name of each parameter with its skolem.
+--
+-- The binder of a visible @forall@ takes one parameter, which is a
+-- variable or a wildcard: in @\t x -> (x :: t)@ for @forall a -> a -> a@,
+-- the name @t@ is the type variable @a@. The binder of an invisible
+-- @forall@ takes a type abstraction, if the lambda has one at that
+-- position: in @\ \@c y -> (y :: c)@ for @forall c. c -> c@, the name
+-- @c@ is the type variable. The abstraction @\@_@ gives no name.
+--
+-- An expression that is not a lambda stays as it is.
+lambdaTypeParameters :: Maybe SourceSpan -> [(TyVarId, TyVarId)] -> Expr -> TcM (Expr, [(Text, TyVarId)])
+lambdaTypeParameters sp binders expression =
+  case expression of
+    ESourceSpan ann inner -> inside (ESourceSpan ann) inner
+    EParen inner -> inside EParen inner
+    ELambdaPats annotation patterns body
+      | needsTypeParameters patterns -> do
+          (patterns', names) <- consume binders patterns
+          pure (if null patterns' then body else ELambdaPats annotation patterns' body, names)
+    _ -> pure (expression, [])
+  where
+    inside wrap inner = do
+      (inner', names) <- lambdaTypeParameters sp binders inner
+      pure (wrap inner', names)
+    needsTypeParameters patterns =
+      any (tvVisible . fst) binders || any (isJust . abstractionOf) patterns
+    consume [] patterns = pure (patterns, [])
+    consume _ [] = pure ([], [])
+    consume ((binder, skolem) : rest) patterns@(pattern' : later)
+      | tvVisible binder =
+          case parameterName pattern' of
+            Just name -> named name skolem <$> consume rest later
+            Nothing -> do
+              emitError sp (OtherError "unsupported: the parameter of a lambda for a required type argument can only be a variable or a wildcard")
+              consume rest later
+      | Just abstraction <- abstractionOf pattern' = do
+          when (isJust (tyVarBinderKind abstraction)) $
+            emitError sp (OtherError "unsupported: a type abstraction of a lambda has a kind signature")
+          named (tyVarBinderName abstraction) skolem <$> consume rest later
+      | otherwise = consume rest patterns
+    named name skolem (patterns, names) = (patterns, [(name, skolem) | name /= "_"] <> names)
+    abstractionOf pattern' =
+      case pattern' of
+        PSourceSpan _ inner -> abstractionOf inner
+        PTypeBinder binder -> Just binder
+        _ -> Nothing
+    -- The name of a variable pattern or a wildcard.
+    parameterName pattern' =
+      case pattern' of
+        PSourceSpan _ inner -> parameterName inner
+        PParen inner -> parameterName inner
+        PWildcard -> Just "_"
+        PVar name -> Just (unqualifiedNameText name)
+        _ -> Nothing
 
 -- | The context of a polytype, below its quantifiers.
 sigmaTypeContext :: TcType -> [Pred]
@@ -2322,7 +2396,7 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
       pure $ case result of
         EqSolved -> []
         EqStuck stuck -> [stuck]
-        EqError err -> [err]
+        EqError _ -> [ct]
 
     solveDictionary = solveDictionaryWithin (20 :: Int)
 
@@ -2339,7 +2413,7 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
       predicate <- zonkPred (ctPred stuck)
       if fuel > 0 && any (`predMentionsTyVar` predicate) skolems
         then do
-          reduced <- reduceByInstance stuck
+          reduced <- reduceByInstance WaitForGivens givens stuck
           case reduced of
             Just parts -> concat <$> mapM (solveDictionaryWithin (fuel - 1) givens) parts
             Nothing -> pure [stuck]

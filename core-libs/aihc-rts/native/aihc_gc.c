@@ -85,6 +85,10 @@
 #define AIHC_CARD_GROUP_SHIFT 6
 #define AIHC_CARD_GROUP_CARDS (UINT64_C(1) << AIHC_CARD_GROUP_SHIFT)
 
+/* The least free bytes that a collection at the soft limit gives back to
+   the host. */
+#define AIHC_SOFT_LIMIT_TRIM_BYTES (UINT64_C(16) << 20)
+
 /* The least live gen2 bytes that aihc_gen2_inflated uses. */
 #define AIHC_EXACT_MINIMUM_BYTES (UINT64_C(64) << 20)
 
@@ -1389,7 +1393,9 @@ static void aihc_sweep_slice(AihcCapability *capability) {
     --budget;
   }
   aihc_gen2_lock_release();
-  capability->gc_sweep_time_ns += aihc_host_monotonic_ns() - started_ns;
+  uint64_t sweep_ns = aihc_host_monotonic_ns() - started_ns;
+  capability->gc_sweep_time_ns += sweep_ns;
+  aihc_stop_phase_add(capability, AIHC_STOP_PHASE_SWEEP, sweep_ns);
 }
 
 /* The segment the allocator fills next for a size class. */
@@ -1593,7 +1599,9 @@ static void aihc_sweep_all(AihcCapability *capability) {
     }
   }
   aihc_gen2_lock_release();
-  capability->gc_sweep_time_ns += aihc_host_monotonic_ns() - started_ns;
+  uint64_t sweep_ns = aihc_host_monotonic_ns() - started_ns;
+  capability->gc_sweep_time_ns += sweep_ns;
+  aihc_stop_phase_add(capability, AIHC_STOP_PHASE_SWEEP, sweep_ns);
 }
 
 /* Whether the next cycle fills the free slots of the available segments.
@@ -2184,7 +2192,7 @@ void aihc_thunk_claim(AihcValue *thunk, AihcThread *owner) {
   /* A thunk that another evaluation finished can be an indirection now,
      which also has no tag. Its field zero is the value, so a claim must
      not touch it. */
-  if (((const AihcInfo *)(uintptr_t)header)->object_kind != AIHC_OBJECT_THUNK) {
+  if (aihc_header_info_table(header)->object_kind != AIHC_OBJECT_THUNK) {
     return;
   }
   /* The swap takes the state Claiming. A failed swap found another state,
@@ -2784,6 +2792,13 @@ static unsigned aihc_header_forward_generation(AihcSlot header) {
   return (header & AIHC_HEADER_FORWARD_GEN2) != 0 ? 2 : 1;
 }
 
+/* Whether a header that is not a forwarding header is of an indirection.
+   Only the runtime makes an indirection, so its header is an address. */
+static inline int aihc_header_is_indirection(AihcSlot header) {
+  return !aihc_header_is_tag_word(header) &&
+         aihc_header_info_table(header)->object_kind == AIHC_OBJECT_INDIRECTION;
+}
+
 /* Whether a thunk with bit zero alone is evaluated: field zero is the value,
    and not the owner. The caller excludes the state Claiming, in which field
    zero can be null. The owner is a thread record or a blackhole queue, and no
@@ -2794,8 +2809,12 @@ static int aihc_thunk_is_evaluated(const AihcValue *thunk) {
   AihcSlot header = word->header;
   if (aihc_header_is_forward(header)) {
     word = aihc_header_forward(header);
+    header = word->header;
   }
-  AihcObjectKind kind = aihc_value_info_table(word)->object_kind;
+  if (aihc_header_is_tag_word(header)) {
+    return 1;
+  }
+  AihcObjectKind kind = aihc_header_info_table(header)->object_kind;
   return kind != AIHC_OBJECT_THREAD && kind != AIHC_OBJECT_BLACKHOLE_QUEUE;
 }
 
@@ -2806,7 +2825,7 @@ static int aihc_follows_to_field_zero(const AihcValue *value) {
   if ((header & AIHC_HEADER_TAG_MASK) == AIHC_HEADER_EVALUATING) {
     return aihc_thunk_is_evaluated(value);
   }
-  return aihc_value_info_table(value)->object_kind == AIHC_OBJECT_INDIRECTION;
+  return aihc_header_is_indirection(header);
 }
 
 /* Delete the free variables of a claimed thunk. The entry of the thunk
@@ -2856,6 +2875,10 @@ _Static_assert(AIHC_OBJECT_NODE == 0 && AIHC_OBJECT_CLOSURE == 1 &&
                    AIHC_OBJECT_THUNK == 2,
                "aihc_gc_words fast path");
 static inline uint64_t aihc_gc_words(const AihcValue *value) {
+  unsigned shape = aihc_header_shape(value->header);
+  if (shape != 0) {
+    return 1 + aihc_shape_count(shape) + AIHC_ERA_WORDS;
+  }
   const AihcInfo *info = aihc_value_info_table(value);
   AihcObjectKind table_kind = info->object_kind;
   if (table_kind <= AIHC_OBJECT_THUNK) {
@@ -3051,6 +3074,38 @@ aihc_gc_nursery_owner(const AihcGcContext *context, const void *value) {
    the age of the chunk. */
 #define AIHC_EVACUATED_FRAME (AIHC_GENERATION_STATIC + 1)
 
+/* The slot that names a moved object. The result keeps the tag of the slot.
+   In a program with an enumeration, a thunk that updates itself becomes a
+   value in place, and the pointers to it have no tag. The collection gives
+   them the tag of the value, so that compiled code uses them without a load.
+   Such a value has a tag word. No other program needs this, thus the
+   collector does not read the object there. The thunk field of an update
+   frame stays without a tag. */
+static inline AihcSlot aihc_moved_slot(const AihcGcContext *context,
+                                       const AihcValue *object, unsigned tag) {
+#if defined(AIHC_POINTER_TAGS)
+  if (tag == 0 && aihc_program_infos[0] != NULL && !context->keep_thunk) {
+    AihcSlot header = object->header;
+    if (aihc_header_is_tag_word(header)) {
+      switch (aihc_header_kind(header)) {
+      case AIHC_OBJECT_THUNK:
+        break;
+      case AIHC_OBJECT_NODE:
+        tag = (unsigned)(header >> AIHC_HEADER_NUMBER_SHIFT) &
+              (unsigned)AIHC_POINTER_TAG_MASK;
+        break;
+      default:
+        tag = aihc_info_tag(aihc_header_info_table(header));
+        break;
+      }
+    }
+  }
+#else
+  (void)context;
+#endif
+  return aihc_tag_pointer(object, tag);
+}
+
 /* Copy or mark one object and return where it lives now. target is the
    lowest generation a copied object may land in, or zero when the referrer
    makes no demand. Heap indirections in a from-space are followed and not
@@ -3158,7 +3213,7 @@ static __attribute__((noinline)) AihcSlot aihc_evacuate_slow(
     if (aihc_header_is_forward(header)) {
       /* An earlier reference copied the object into gen1 or gen2. */
       *where = aihc_header_forward_generation(header);
-      return aihc_tag_pointer(aihc_header_forward(header), tag);
+      return aihc_moved_slot(context, aihc_header_forward(header), tag);
     }
     if (!context->keep_thunk && aihc_follows_to_field_zero(value)) {
       slot = value->fields[0];
@@ -3183,7 +3238,7 @@ static __attribute__((noinline)) AihcSlot aihc_evacuate_slow(
       context->gen1_copied_bytes += context->copied_bytes - copied_before;
       aihc_record_old(context, copy, *where);
     }
-    return aihc_tag_pointer(copy, tag);
+    return aihc_moved_slot(context, copy, tag);
   }
 }
 
@@ -3213,18 +3268,18 @@ static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_at(
       AihcSlot header = value->header;
       if (aihc_header_is_forward(header)) {
         *where = aihc_header_forward_generation(header);
-        return aihc_tag_pointer(aihc_header_forward(header), tag);
+        return aihc_moved_slot(context, aihc_header_forward(header), tag);
       }
       if ((header & AIHC_HEADER_TAG_MASK) == 0 &&
-          aihc_value_info_table(value)->object_kind !=
-              AIHC_OBJECT_INDIRECTION) {
+          !aihc_header_is_indirection(header)) {
         unsigned generation =
             context->young_target < target ? target : context->young_target;
         if (generation > 2) {
           generation = 2;
         }
-        return aihc_tag_pointer(
-            aihc_copy_young(context, value, generation, owner, where), tag);
+        return aihc_moved_slot(
+            context, aihc_copy_young(context, value, generation, owner, where),
+            tag);
       }
       if (!context->keep_thunk && aihc_follows_to_field_zero(value)) {
         /* An evaluated thunk or an indirection in the nursery: the slot
@@ -3252,11 +3307,10 @@ static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_at(
         AihcSlot header = value->header;
         if (aihc_header_is_forward(header)) {
           *where = aihc_header_forward_generation(header);
-          return aihc_tag_pointer(aihc_header_forward(header), tag);
+          return aihc_moved_slot(context, aihc_header_forward(header), tag);
         }
         if ((header & AIHC_HEADER_TAG_MASK) == 0 &&
-            aihc_value_info_table(value)->object_kind !=
-                AIHC_OBJECT_INDIRECTION) {
+            !aihc_header_is_indirection(header)) {
           unsigned generation =
               context->gen1_target < target ? target : context->gen1_target;
           if (generation > 2) {
@@ -3267,7 +3321,7 @@ static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_at(
                                             context->capability, where);
           context->gen1_copied_bytes += context->copied_bytes - copied_before;
           aihc_record_old(context, copy, *where);
-          return aihc_tag_pointer(copy, tag);
+          return aihc_moved_slot(context, copy, tag);
         }
       }
     }
@@ -3783,36 +3837,53 @@ static void aihc_scan_object(AihcGcContext *context, AihcValue *object,
 /* The scan of a copied object of a heap generation. The kinds that compiled
    code allocates have only pointer and word fields, so a young collection
    scans their pointer fields here, without the cases of aihc_scan_object
-   for frames, static objects, claimed thunks, and runtime records. */
+   for frames, static objects, claimed thunks, and runtime records. The tag
+   word gives the pointer fields in a program with an enumeration, and the
+   info table gives them in each other program. aihc_trace has a version for
+   each kind of program, because it is faster when it is small. */
 static inline __attribute__((always_inline)) void
 aihc_scan_heap_object(AihcGcContext *context, AihcValue *object,
-                      unsigned generation) {
+                      unsigned generation, int enumerated) {
   AihcSlot header = object->header;
-  const AihcInfo *info = aihc_value_info_table(object);
-  AihcObjectKind kind = info->object_kind;
-  const uint8_t *pointers = info->field_is_pointer;
-  if ((header & AIHC_HEADER_EVALUATING) == 0 && context->collected < 2 &&
-      pointers != NULL &&
-      (kind == AIHC_OBJECT_NODE || kind == AIHC_OBJECT_CLOSURE ||
-       kind == AIHC_OBJECT_THUNK)) {
-    AihcScanContext scan = {
-        .gc = context,
-        .target = generation,
-        .youngest = AIHC_GENERATION_STATIC,
-        .from_frame = 0,
-    };
+  if ((header & AIHC_HEADER_EVALUATING) != 0 || context->collected == 2) {
+    aihc_scan_object(context, object, generation);
+    return;
+  }
+  AihcScanContext scan = {
+      .gc = context,
+      .target = generation,
+      .youngest = AIHC_GENERATION_STATIC,
+      .from_frame = 0,
+  };
+  if (enumerated) {
+    unsigned shape = aihc_header_shape(header);
+    if (shape == 0) {
+      aihc_scan_object(context, object, generation);
+      return;
+    }
+    /* The loop goes from one pointer to the next. */
+    for (unsigned pointers = aihc_shape_pointers(shape); pointers != 0;
+         pointers &= pointers - 1) {
+      aihc_visit_slot(&object->fields[__builtin_ctz(pointers)], aihc_scan_slot,
+                      &scan);
+    }
+  } else {
+    const AihcInfo *info = aihc_header_info_table(header);
+    const uint8_t *pointers = info->field_is_pointer;
+    if (info->object_kind > AIHC_OBJECT_THUNK || pointers == NULL) {
+      aihc_scan_object(context, object, generation);
+      return;
+    }
     uint64_t count = info->field_count;
     for (uint64_t index = 0; index < count; ++index) {
       if (pointers[index]) {
         aihc_visit_slot(&object->fields[index], aihc_scan_slot, &scan);
       }
     }
-    if (scan.youngest < generation) {
-      aihc_gc_keep(context, object);
-    }
-    return;
   }
-  aihc_scan_object(context, object, generation);
+  if (scan.youngest < generation) {
+    aihc_gc_keep(context, object);
+  }
 }
 
 /* Whether a generation has copied objects its cursor has not scanned. */
@@ -3834,21 +3905,23 @@ static int aihc_generation_scan_pending(AihcGeneration *generation) {
   return 1;
 }
 
-static void aihc_generation_scan_one(AihcGcContext *context,
-                                     AihcCapability *owner) {
+static inline __attribute__((always_inline)) void
+aihc_generation_scan_one(AihcGcContext *context, AihcCapability *owner,
+                         int enumerated) {
   unsigned generation = 1;
   AihcGeneration *target = &owner->gen1;
   AihcValue *object = (AihcValue *)target->scan;
   /* The scan can make an indirection of an evaluated thunk, so the words
      are read first. */
   uint64_t words = aihc_gc_words(object);
-  aihc_scan_heap_object(context, object, generation);
+  aihc_scan_heap_object(context, object, generation, enumerated);
   target->scan += sizeof(AihcSlot) * words;
 }
 
 /* Copying, marking, and table walking all feed one another, so run every
    worklist to quiescence. */
-static void aihc_trace(AihcGcContext *context) {
+static inline __attribute__((always_inline)) void
+aihc_trace_program(AihcGcContext *context, int enumerated) {
   AihcCapability *capability = context->capability;
   AihcGcWork *work = context->work;
   for (;;) {
@@ -3881,7 +3954,7 @@ static void aihc_trace(AihcGcContext *context) {
          empty before the other lists are tested again. */
       do {
         AihcValue *object = work->gen2.items[--work->gen2.count];
-        aihc_scan_heap_object(context, object, 2);
+        aihc_scan_heap_object(context, object, 2, enumerated);
       } while (work->gen2.count != 0);
       continue;
     }
@@ -3894,7 +3967,7 @@ static void aihc_trace(AihcGcContext *context) {
       }
       if (aihc_generation_scan_pending(&other->gen1)) {
         do {
-          aihc_generation_scan_one(context, other);
+          aihc_generation_scan_one(context, other, enumerated);
         } while (aihc_generation_scan_pending(&other->gen1));
         scanned = 1;
         break;
@@ -3904,6 +3977,26 @@ static void aihc_trace(AihcGcContext *context) {
       continue;
     }
     return;
+  }
+}
+
+/* The trace of a program whose objects have tag words. */
+static __attribute__((noinline)) void
+aihc_trace_enumerated(AihcGcContext *context) {
+  aihc_trace_program(context, 1);
+}
+
+/* The trace of a program whose objects have only info tables. */
+static __attribute__((noinline)) void
+aihc_trace_tables(AihcGcContext *context) {
+  aihc_trace_program(context, 0);
+}
+
+static void aihc_trace(AihcGcContext *context) {
+  if (aihc_program_infos[0] != NULL) {
+    aihc_trace_enumerated(context);
+  } else {
+    aihc_trace_tables(context);
   }
 }
 
@@ -4542,6 +4635,11 @@ static void aihc_weak_trace_young(AihcGcContext *context) {
       }
       AihcWeak *copy = (AihcWeak *)(uintptr_t)aihc_evacuate_root(
           (AihcSlot)(uintptr_t)weak, context);
+      /* The copy of a weak object is not null. The test is explicit for
+         the static analyzer, which loses the value through the slot. */
+      if (copy == NULL) {
+        aihc_fail("a weak object has no copy");
+      }
       copy->key = key;
       aihc_weak_place(context->capability, copy,
                       aihc_weak_scan_fields(context, copy));
@@ -4849,8 +4947,7 @@ static AihcByteArray *aihc_block_array_at(AihcPinnedBlock *block,
   AihcValue *object = (AihcValue *)block->object;
   AihcSlot header = __atomic_load_n(&object->header, __ATOMIC_RELAXED);
   if (header == 0 ||
-      ((const AihcInfo *)(uintptr_t)(header & ~AIHC_HEADER_TAG_MASK))
-              ->object_kind != AIHC_OBJECT_BYTE_ARRAY) {
+      aihc_header_info_table(header)->object_kind != AIHC_OBJECT_BYTE_ARRAY) {
     return NULL;
   }
   AihcByteArray *array = (AihcByteArray *)object;
@@ -5567,8 +5664,7 @@ static void aihc_shade_fields(AihcCapability *capability, AihcValue *object) {
     return;
   }
   AihcSlot header = __atomic_load_n(&object->header, __ATOMIC_ACQUIRE);
-  const AihcInfo *info =
-      (const AihcInfo *)(uintptr_t)(header & ~AIHC_HEADER_TAG_MASK);
+  const AihcInfo *info = aihc_header_info_table(header);
   AihcObjectKind kind = info->object_kind;
   if (kind == AIHC_OBJECT_NODE || kind == AIHC_OBJECT_CLOSURE ||
       kind == AIHC_OBJECT_THUNK) {
@@ -6672,10 +6768,25 @@ static int aihc_local_marks_finish(AihcCapability *capability, int force) {
   return result;
 }
 
+/* Start a cycle, and add the time to the phase of the stop. The start can
+   sweep all of gen2, and the sweep adds its own time. */
+static void aihc_cycle_start_timed(AihcCapability *capability,
+                                   uint64_t root_count, AihcSlot *roots,
+                                   const AihcSrt *srt) {
+  uint64_t started_ns = aihc_host_monotonic_ns();
+  uint64_t sweep_ns = capability->gc_sweep_time_ns;
+  aihc_cycle_start(capability, root_count, roots, srt);
+  aihc_stop_phase_add(capability, AIHC_STOP_PHASE_CYCLE_START,
+                      aihc_host_monotonic_ns() - started_ns -
+                          (capability->gc_sweep_time_ns - sweep_ns));
+}
+
 /* Do mark work up to a budget of scanned bytes, and end the cycle when
    nothing is left: the mark stack, the static reference tables, and the
-   deferred frames of every stack. */
-static void aihc_mark_slice_work(AihcCapability *capability, uint64_t budget) {
+   deferred frames of every stack. The result is the time of the end of
+   the cycle. */
+static uint64_t aihc_mark_slice_work(AihcCapability *capability,
+                                     uint64_t budget) {
   uint64_t done = 0;
   /* The slice runs in a stop when the machine has workers, so no barrier
      writes a mark buffer now. */
@@ -6695,6 +6806,22 @@ static void aihc_mark_slice_work(AihcCapability *capability, uint64_t budget) {
     if (aihc_mark_stack.count != 0) {
       AihcMarkEntry entry = aihc_mark_stack.items[--aihc_mark_stack.count];
       AihcValue *object = entry.object;
+      unsigned shape = aihc_header_shape(object->header);
+      if (shape != 0 && (object->header & AIHC_HEADER_EVALUATING) == 0) {
+        /* The tag word gives the pointer fields. */
+        if ((object->header & AIHC_HEADER_HAS_SRT) != 0) {
+          aihc_walk_srt(aihc_value_info_table(object)->srt);
+        }
+        for (unsigned pointers = aihc_shape_pointers(shape); pointers != 0;
+             pointers &= pointers - 1) {
+          aihc_mark_old(
+              capability,
+              (AihcValue *)(uintptr_t)object->fields[__builtin_ctz(pointers)]);
+        }
+        done +=
+            sizeof(AihcSlot) * (1 + aihc_shape_count(shape) + AIHC_ERA_WORDS);
+        continue;
+      }
       const AihcInfo *info = aihc_value_info_table(object);
       AihcObjectKind kind = info->object_kind;
       const uint8_t *pointers = info->field_is_pointer;
@@ -6735,21 +6862,26 @@ static void aihc_mark_slice_work(AihcCapability *capability, uint64_t budget) {
     }
     if (local == 2) {
       /* A capability has not marked its private objects. */
-      return;
+      return 0;
     }
     if (aihc_weak_cycle_step(capability)) {
       continue;
     }
+    uint64_t finish_started_ns = aihc_host_monotonic_ns();
     aihc_cycle_finish(capability);
-    return;
+    return aihc_host_monotonic_ns() - finish_started_ns;
   }
+  return 0;
 }
 
 /* Do a mark slice, and add its time to the statistics of the capability. */
 static void aihc_mark_slice(AihcCapability *capability, uint64_t budget) {
   uint64_t started_ns = aihc_host_monotonic_ns();
-  aihc_mark_slice_work(capability, budget);
-  capability->gc_mark_time_ns += aihc_host_monotonic_ns() - started_ns;
+  uint64_t finish_ns = aihc_mark_slice_work(capability, budget);
+  uint64_t slice_ns = aihc_host_monotonic_ns() - started_ns;
+  capability->gc_mark_time_ns += slice_ns;
+  aihc_stop_phase_add(capability, AIHC_STOP_PHASE_MARK, slice_ns - finish_ns);
+  aihc_stop_phase_add(capability, AIHC_STOP_PHASE_CYCLE_FINISH, finish_ns);
 }
 
 /* The budget of the slice at the end of a collection: the work the
@@ -6835,6 +6967,57 @@ static int aihc_gen2_inflated(const AihcMachine *machine) {
   return machine->gen2_kept_bytes / 2 > exact;
 }
 
+/* The soft memory limit. See "Soft memory limit" in docs/gc-design.md.
+
+   The -Ms option gives the limit. Without the option, the limit is the
+   memory limit of the host less one tenth. That part is for the copy of
+   one more collection, and for the memory that is not heap. */
+uint64_t aihc_gc_soft_limit(void) {
+  if (aihc_rts_soft_limit_set() != 0) {
+    return aihc_rts_soft_limit_bytes();
+  }
+  uint64_t limit = aihc_host_memory_limit_bytes();
+  return limit - limit / 10;
+}
+
+/* Whether the process is at its soft limit when it gets the extra bytes.
+   The call reads a figure of the host, so a caller first does each test
+   that needs no such read. */
+static int aihc_soft_limit_near(const AihcMachine *machine, uint64_t extra) {
+  uint64_t limit = machine->soft_limit_bytes;
+  if (limit == 0) {
+    return 0;
+  }
+  uint64_t used = aihc_host_private_bytes();
+  return used != 0 && (extra >= limit || used >= limit - extra);
+}
+
+/* The room that a generation gets above the bytes that its last
+   collection kept, while the process is at its soft limit. The minimum
+   stops a collection after each small allocation. */
+static uint64_t aihc_soft_limit_room(uint64_t kept, uint64_t minimum) {
+  return kept / 8 < minimum ? minimum : kept / 8;
+}
+
+/* The gen2 bytes that start a cycle. This is the limit of the growth
+   factor. At the soft limit, it is the bytes that the last cycle kept and
+   a small room, when that is less. */
+static uint64_t aihc_gen2_cycle_limit(const AihcCapability *capability,
+                                      int *soft) {
+  const AihcMachine *machine = capability->machine;
+  uint64_t limit = machine->gen2_limit_bytes;
+  uint64_t kept = machine->gen2_kept_bytes;
+  uint64_t room = aihc_soft_limit_room(kept, AIHC_GEN2_MINIMUM_BYTES);
+  *soft = 0;
+  if (kept < limit && room < limit - kept &&
+      aihc_gen2_bytes(capability) >= kept + room &&
+      aihc_soft_limit_near(machine, 0)) {
+    *soft = 1;
+    return kept + room;
+  }
+  return limit;
+}
+
 /* The oldest generation the next collection copies. Gen1 goes when its
    survivors have stayed for the -B count of collections, gen2 when it has
    grown past its limit, and everything when the -M limit is near. The size
@@ -6864,8 +7047,24 @@ static unsigned aihc_choose_generation(const AihcCapability *capability,
     if (capability->gen1.bytes >= capability->machine->gen1_maximum_bytes) {
       generation = 1;
     }
+    if (generation == 0) {
+      /* At the soft limit, gen1 does not wait until it has doubled. Its
+         copy needs the bytes that it keeps one more time, so the copy
+         comes while the process has that room. */
+      uint64_t kept = capability->gen1_limit_bytes / 2;
+      uint64_t room =
+          aihc_soft_limit_room(kept, 4 * (uint64_t)capability->nursery_bytes);
+      if (capability->gen1.bytes >= kept + room &&
+          aihc_soft_limit_near(capability->machine,
+                               kept + capability->nursery_bytes)) {
+        generation = 1;
+        __atomic_fetch_add(&capability->machine->gc_soft_limit_count, 1,
+                           __ATOMIC_RELAXED);
+      }
+    }
   }
-  uint64_t limit = capability->machine->gen2_limit_bytes;
+  int soft = 0;
+  uint64_t limit = aihc_gen2_cycle_limit(capability, &soft);
   if (aihc_gen2_bytes(capability) >= limit &&
       !capability->machine->gen2_cycle_active) {
     /* Gen2 is above its limit. A gen1 collection copies gen1 into gen2,
@@ -6991,6 +7190,14 @@ static void aihc_collect(AihcCapability *capability, AihcGcReason reason,
     free(work->old_objects.items);
     work->old_objects = (AihcValueWorklist){0};
   }
+  /* The free list keeps the regions that the collection freed, with their
+     pages. At the soft limit, the pages go back to the host. */
+  if (collected >= 1 &&
+      aihc_regions_account_bytes(AIHC_ACCOUNT_FREE) >=
+          AIHC_SOFT_LIMIT_TRIM_BYTES &&
+      aihc_soft_limit_near(capability->machine, 0)) {
+    aihc_regions_trim();
+  }
   --capability->profile_collecting;
   aihc_histogram_add(&aihc_gc_profiles[capability->index].mutator_pause_ns,
                      aihc_host_monotonic_ns() - started_ns);
@@ -7016,7 +7223,7 @@ static void aihc_collect_marked(AihcCapability *capability, AihcGcReason reason,
                              promote_all, local, 1, root_count, roots, srt);
     aihc_heap_unlock(machine);
     if (follow != 0) {
-      aihc_stop_begin(capability, root_count, roots);
+      aihc_stop_begin(capability, AIHC_STOP_CAUSE_GEN2_STEP, root_count, roots);
       aihc_heap_lock(machine);
       aihc_collect_follow(capability, follow, root_count, roots, srt);
       aihc_heap_unlock(machine);
@@ -7025,7 +7232,10 @@ static void aihc_collect_marked(AihcCapability *capability, AihcGcReason reason,
     return;
   }
 #endif
-  aihc_stop_begin(capability, root_count, roots);
+  aihc_stop_begin(capability,
+                  collected == 2 ? AIHC_STOP_CAUSE_FULL
+                                 : AIHC_STOP_CAUSE_COLLECTION,
+                  root_count, roots);
   aihc_heap_lock(machine);
   (void)aihc_collect_stopped(capability, reason, collected, start_cycle,
                              promote_all, local, 0, root_count, roots, srt);
@@ -7041,7 +7251,7 @@ static void aihc_collect_follow(AihcCapability *capability, int follow,
                                 const AihcSrt *srt) {
   AihcMachine *machine = capability->machine;
   if ((follow & AIHC_FOLLOW_CYCLE_START) != 0 && !machine->gen2_cycle_active) {
-    aihc_cycle_start(capability, root_count, roots, srt);
+    aihc_cycle_start_timed(capability, root_count, roots, srt);
   }
   if (machine->gen2_cycle_active) {
     uint64_t budget = machine->deferred_mark_bytes;
@@ -7132,6 +7342,7 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
                                 uint64_t root_count, AihcSlot *roots,
                                 const AihcSrt *srt) {
   uint64_t started_ns = aihc_host_monotonic_ns();
+  uint64_t sweep_before_ns = capability->gc_sweep_time_ns;
   AihcMachine *machine = capability->machine;
   uint64_t capability_count = machine->capability_count;
   AihcCapability *only = local && collected < 2 ? capability : NULL;
@@ -7488,15 +7699,26 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
   if (from1 != NULL) {
     aihc_collect_finish_heaps(&context, from1);
   }
+  /* A full collection can sweep all of gen2 before it marks, and the
+     sweep adds its own time. */
+  aihc_stop_phase_add(capability, AIHC_STOP_PHASE_COPY,
+                      aihc_host_monotonic_ns() - started_ns -
+                          (capability->gc_sweep_time_ns - sweep_before_ns));
   int follow = 0;
+  int soft = 0;
   if (collected == 1 && !capability->machine->gen2_cycle_active &&
-      (start_cycle ||
-       aihc_gen2_bytes(capability) >= capability->machine->gen2_limit_bytes)) {
+      (start_cycle || aihc_gen2_bytes(capability) >=
+                          aihc_gen2_cycle_limit(capability, &soft))) {
+    if (soft) {
+      /* A cycle that the soft limit started. */
+      __atomic_fetch_add(&capability->machine->gc_soft_limit_count, 1,
+                         __ATOMIC_RELAXED);
+    }
     if (context.concurrent) {
       /* The start scans every local heap and every stack. */
       follow |= AIHC_FOLLOW_CYCLE_START;
     } else {
-      aihc_cycle_start(capability, root_count, roots, srt);
+      aihc_cycle_start_timed(capability, root_count, roots, srt);
     }
   }
   if (capability->machine->gen2_cycle_active) {
@@ -7645,7 +7867,7 @@ void aihc_gc_collect_generation(AihcCapability *capability, unsigned generation,
     return;
   }
   AihcMachine *machine = capability->machine;
-  aihc_stop_begin(capability, root_count, roots);
+  aihc_stop_begin(capability, AIHC_STOP_CAUSE_SWEEP, root_count, roots);
   aihc_heap_lock(machine);
   if (!machine->gen2_cycle_active) {
     aihc_sweep_all(capability);
@@ -9755,7 +9977,7 @@ static void aihc_gc_collect_for(AihcCapability *capability, AihcGcReason reason,
   size_t bytes = aihc_reservation_bytes(capability, words);
   aihc_collect_for(capability, reason, bytes, root_count, roots, srt);
   if (bytes > aihc_nursery_room(capability)) {
-    aihc_stop_begin(capability, root_count, roots);
+    aihc_stop_begin(capability, AIHC_STOP_CAUSE_NURSERY, root_count, roots);
     aihc_gc_collect_stopped(capability, words, root_count, roots, srt);
     aihc_stop_end(capability);
     return;
@@ -10149,16 +10371,32 @@ static int aihc_compact_relocation_order(const void *left, const void *right) {
 /* Check a serialized header before the runtime reads the info table. */
 static size_t aihc_compact_import_words(AihcValue *value, size_t words,
                                         uintptr_t slide) {
-  if (value->header > UINTPTR_MAX ||
-      (value->header & AIHC_HEADER_TAG_MASK) != 0) {
+  if ((value->header & AIHC_HEADER_TAG_MASK) != 0) {
     return 0;
   }
-  uintptr_t address = (uintptr_t)value->header + slide;
-  if (address % _Alignof(AihcInfo) != 0) {
-    return 0;
+  const AihcInfo *info;
+  if (aihc_header_is_tag_word(value->header)) {
+    /* The number of a tag word does not depend on the address of the
+       executable. */
+    AihcSlot number = value->header >> AIHC_HEADER_NUMBER_SHIFT;
+    if (number == 0 || number > (uintptr_t)aihc_program_infos[0]) {
+      return 0;
+    }
+    info = aihc_program_infos[number];
+    if (info == NULL || aihc_info_header(info) != value->header) {
+      return 0;
+    }
+  } else {
+    if (value->header > UINTPTR_MAX) {
+      return 0;
+    }
+    uintptr_t address = (uintptr_t)value->header + slide;
+    if (address % _Alignof(AihcInfo) != 0) {
+      return 0;
+    }
+    value->header = (AihcSlot)address;
+    info = (const AihcInfo *)address;
   }
-  value->header = (AihcSlot)address;
-  const AihcInfo *info = (const AihcInfo *)address;
   /* A copy in a compact has the era word of a profile build. */
   if (info == &aihc_frozen_array_info) {
     return words >= 2 + AIHC_ERA_WORDS &&
@@ -10179,7 +10417,9 @@ static size_t aihc_compact_import_words(AihcValue *value, size_t words,
       info->identity != (uintptr_t)info ||
       info->object_kind != AIHC_OBJECT_NODE ||
       info->needs_eval != AIHC_NEEDS_EVAL_NONE || info->srt != NULL ||
-      info->frame_kind != AIHC_FRAME_NONE || info->backend_entry != NULL ||
+      info->frame_kind != AIHC_FRAME_NONE ||
+      (info->backend_entry != NULL &&
+       !aihc_header_is_tag_word(value->header)) ||
       info->remaining_arity != 0 ||
       info->field_count + AIHC_ERA_WORDS >= words) {
     return 0;
@@ -10869,7 +11109,9 @@ static AihcSlot aihc_verify_slot(AihcSlot slot, void *context) {
       aihc_verify_fail("verifier: a function closure wants no argument", value);
     }
     unsigned expected = info->srt == &aihc_replay_srt ? 0 : aihc_info_tag(info);
-    if (aihc_tag_of(slot) != expected) {
+    /* A thunk that updates itself became this value in place. Compiled code
+       reads the table of a value whose pointer has no tag. */
+    if (aihc_tag_of(slot) != expected && aihc_tag_of(slot) != 0) {
       fprintf(stderr, "aihc verifier: tag %u, expected tag %u, kind %d\n",
               aihc_tag_of(slot), expected, (int)info->object_kind);
       aihc_verify_fail("verifier: a pointer has the wrong tag", value);

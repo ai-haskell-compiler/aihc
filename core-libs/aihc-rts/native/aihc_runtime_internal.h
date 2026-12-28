@@ -841,6 +841,12 @@ void aihc_host_discard_regions(void *base, size_t count);
    of the process, in bytes. A host that cannot tell gives zero. */
 uint64_t aihc_host_resident_bytes(void);
 uint64_t aihc_host_resident_max_bytes(void);
+/* The resident bytes that the host cannot drop: the resident bytes without
+   the pages of files. Zero when the host does not give the figure. */
+uint64_t aihc_host_private_bytes(void);
+/* The most memory that the host lets the process use, or zero when the
+   host sets no such limit or does not give it. */
+uint64_t aihc_host_memory_limit_bytes(void);
 
 /* Add an object to the remembered set. */
 void aihc_remember(AihcCapability *capability, AihcValue *object);
@@ -1133,6 +1139,9 @@ uint64_t aihc_stable_name_take_hash(AihcCapability *capability);
    the arguments the host passed. */
 uint64_t aihc_rts_heap_max_bytes(void);
 uint64_t aihc_rts_heap_limit_enabled(void);
+/* The -Ms option. Without the option, the host gives the soft limit. */
+uint64_t aihc_rts_soft_limit_bytes(void);
+uint64_t aihc_rts_soft_limit_set(void);
 /* The -A, -B, and -F options, or zero for the default. */
 uint64_t aihc_rts_nursery_bytes(void);
 uint64_t aihc_rts_nursery_block_bytes(void);
@@ -1143,6 +1152,9 @@ uint64_t aihc_rts_gen2_factor(void);
 uint64_t aihc_rts_barrier_budget_bytes(void);
 uint64_t aihc_rts_capabilities(void);
 uint64_t aihc_rts_mark_factor(void);
+/* The soft memory limit of the process: the -Ms option, or a part of the
+   memory limit of the host, or zero for none. */
+uint64_t aihc_gc_soft_limit(void);
 /* Apply the parsed collector options to a capability whose nursery is empty. */
 void aihc_gc_apply_options(AihcCapability *capability);
 /* Not zero in the local old space mode, a prototype. Each capability then
@@ -1401,13 +1413,50 @@ void aihc_capability_object_unlock(AihcCapability *capability);
    of the caller, which a collection of the leader can move. */
 void aihc_safepoint(AihcCapability *capability, uint64_t root_count,
                     AihcSlot *roots);
+/* The reason for a stop of the machine. */
+typedef enum AihcStopCause {
+  /* The gen2 steps after a local collection without a stop. */
+  AIHC_STOP_CAUSE_GEN2_STEP,
+  /* A collection of every generation. */
+  AIHC_STOP_CAUSE_FULL,
+  /* Each other collection that stops the machine. */
+  AIHC_STOP_CAUSE_COLLECTION,
+  /* A growth of the nursery arena. */
+  AIHC_STOP_CAUSE_NURSERY,
+  /* The sweep of all of gen2 after a full collection that the program
+     asked for. */
+  AIHC_STOP_CAUSE_SWEEP,
+  AIHC_STOP_CAUSE_COUNT
+} AihcStopCause;
+
+/* A part of the work of the leader of a stop. */
+typedef enum AihcStopPhase {
+  /* The time from the request until every other capability parked. */
+  AIHC_STOP_PHASE_WAIT,
+  /* A collection, without its gen2 steps. */
+  AIHC_STOP_PHASE_COPY,
+  /* The start of a gen2 cycle. */
+  AIHC_STOP_PHASE_CYCLE_START,
+  /* The mark slices, without the end of the cycle. */
+  AIHC_STOP_PHASE_MARK,
+  /* The end of a gen2 cycle. */
+  AIHC_STOP_PHASE_CYCLE_FINISH,
+  /* The sweep of gen2 segments. */
+  AIHC_STOP_PHASE_SWEEP,
+  AIHC_STOP_PHASE_COUNT
+} AihcStopPhase;
+
 /* Lead a stop: every other capability is parked or idle when the call
    returns, until the matching end. A stop that the caller already leads
    only counts one more level. See "Stop-the-world synchronisation" in
    docs/multi-threaded-rts-design.md. */
-void aihc_stop_begin(AihcCapability *capability, uint64_t root_count,
-                     AihcSlot *roots);
+void aihc_stop_begin(AihcCapability *capability, AihcStopCause cause,
+                     uint64_t root_count, AihcSlot *roots);
 void aihc_stop_end(AihcCapability *capability);
+/* Add a time to a phase of the stop that the capability leads. A
+   capability that leads no stop adds nothing. */
+void aihc_stop_phase_add(const AihcCapability *capability, AihcStopPhase phase,
+                         uint64_t duration_ns);
 
 /* A histogram of durations or sizes. Entry zero counts the value zero.
    Entry k counts each value from two to the power of k minus one up to,
@@ -1533,6 +1582,12 @@ void aihc_gc_profile_sum(const AihcMachine *machine, AihcGcProfile *sum);
    them. */
 extern AihcHistogram aihc_stop_ns;
 extern AihcHistogram aihc_stop_wait_ns;
+/* The stops by their cause: the time of each stop, and the sum of the
+   time of each phase. The time of a stop that no phase has is the time of
+   the locks and of the other work of the leader. */
+extern AihcHistogram aihc_stop_cause_ns[AIHC_STOP_CAUSE_COUNT];
+extern uint64_t aihc_stop_phase_ns[AIHC_STOP_CAUSE_COUNT]
+                                  [AIHC_STOP_PHASE_COUNT];
 extern AihcHistogram aihc_park_ns;
 void aihc_host_sleep_ns(uint64_t duration);
 /* Start a host thread that calls aihc_machine_tick at each interval. A host

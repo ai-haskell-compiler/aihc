@@ -1,0 +1,18 @@
+extensions: [FlexibleContexts, FlexibleInstances, GADTs, UndecidableInstances]
+modules:
+  - |
+    {-# LANGUAGE UndecidableInstances, FlexibleContexts, FlexibleInstances, GADTs #-}
+    module Test where
+    class L a where
+      l :: a -> Int
+    instance L [[a]] => L [a] where
+      l _ = 1
+    f :: (a ~ [b]) => a -> Int
+    f x = l x
+    result :: Int
+    result = f "x"
+expression: result
+output: ""
+error: "typecheck error: Test: Reduction stack overflow; size = 200 when simplifying the constraint L a"
+status: fail
+reason: The instance needs a larger constraint in each step. The wanted L a becomes L [b] with the given, and the message must still give the reason.

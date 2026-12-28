@@ -1,0 +1,27 @@
+extensions: [FlexibleContexts, FlexibleInstances, GADTs, KindSignatures, RankNTypes, ScopedTypeVariables, TypeFamilies, UndecidableInstances]
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, FlexibleInstances, GADTs, KindSignatures, RankNTypes, ScopedTypeVariables, TypeFamilies, UndecidableInstances #-}
+  module Test where
+  data P a = P
+  data L a = L
+  data Char = Char
+  data Result = General | Special
+  data Pair a b = Pair
+  type family F a
+  data T a where
+    MkT :: (a ~ L (F a)) => T a
+
+  class O a where
+    o :: P a -> Result
+  instance {-# OVERLAPPABLE #-} O a where
+    o _ = General
+  instance O (Pair (L Char) y) where
+    o _ = Special
+  run :: (forall s. P s -> Result) -> Result
+  run g = g P
+  f :: forall a. T a -> Result
+  f MkT = run (\(_ :: P s) -> o (P :: P (Pair a s)))
+typechecks: [false]
+status: pass
+reason: The normal form of the wanted O (Pair a s) is O (Pair (L c) s), where the cycle breaker c stands for F a. A type instance of F can make the instance for L Char match, so the general instance is not correct. The wanted leaves an argument with a polymorphic type and must be stuck there too.

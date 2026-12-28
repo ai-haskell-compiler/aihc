@@ -172,6 +172,7 @@ walk env lets expr =
     ExTyLam binder body -> first (ExTyLam binder) <$> walk (extendBinder env binder) lets body
     ExAbsurd scrutinee resultType -> first (`ExAbsurd` resultType) <$> walk env lets scrutinee
     ExCast body coercion -> first (`ExCast` coercion) <$> walk env lets body
+    ExPack package witness body -> first (ExPack package witness) <$> walk env lets body
     ExForeignCall call tys arguments -> do
       results <- traverse (walk env lets) arguments
       pure (ExForeignCall call tys (map fst results), List.foldl' add none (foldr ((:) . snd) [] results))
@@ -191,6 +192,10 @@ walk env lets expr =
       pure $ case specialised of
         Just (expr', calls) -> (expr', add (add a b) (1, calls))
         Nothing -> (ExLet (Bind binder rhs') body', add a b)
+    ExUnpack typeBinder binder package body -> do
+      (package', a) <- walk env lets package
+      (body', b) <- walk (extendBinder (extendBinder env typeBinder) binder) lets body
+      pure (ExUnpack typeBinder binder package' body', add a b)
     ExRec binds body -> do
       let env' = List.foldl' extendBinder env (map bindBinder binds)
       results <- traverse (\bind -> first (\rhs -> bind {bindRhs = rhs}) <$> walk env' lets (bindRhs bind)) binds
@@ -396,12 +401,14 @@ underLambdas change expr =
   case expr of
     ExLam binder body -> ExLam binder (underLambdas change body)
     ExCast body coercion | startsWithLambda body -> ExCast (underLambdas change body) coercion
+    ExPack package witness body | startsWithLambda body -> ExPack package witness (underLambdas change body)
     _ -> change expr
   where
     startsWithLambda current =
       case current of
         ExLam {} -> True
         ExCast body _ -> startsWithLambda body
+        ExPack _ _ body -> startsWithLambda body
         _ -> False
 
 -- | The calls of a loop in an expression that give it all its value
@@ -433,6 +440,9 @@ recursiveCalls outer loop = go outer
                   lets' = rebind name lets
                   bodyLets = maybe lets' (\value -> Map.insert name value lets') (letConstructorValue bind)
                in go lets (bindRhs bind) <> go bodyLets body
+        ExUnpack _ binder package body
+          | binderName binder /= loopName loop ->
+              go lets package <> go (rebind (binderName binder) lets) body
         ExRec binds body
           | all ((/= loopName loop) . binderName . bindBinder) binds ->
               let lets' = List.foldl' (flip rebind) lets (map (binderName . bindBinder) binds)
@@ -442,6 +452,7 @@ recursiveCalls outer loop = go outer
             <> concatMap (\alternative -> go (List.foldl' (flip rebind) lets (map binderName (foldr (:) [] binder <> altBinders alternative))) (altRhs alternative)) alternatives
         ExAbsurd scrutinee _ -> go lets scrutinee
         ExCast body _ -> go lets body
+        ExPack _ _ body -> go lets body
         ExForeignCall _ _ arguments -> concatMap (go lets) arguments
         _ -> []
 
@@ -571,6 +582,7 @@ rewriteCalls env known loop expr0 = do
         ExTyLam binder body -> firstOf (ExTyLam binder) <$> go current body
         ExAbsurd scrutinee resultType -> firstOf (`ExAbsurd` resultType) <$> go current scrutinee
         ExCast body coercion -> firstOf (`ExCast` coercion) <$> go current body
+        ExPack package witness body -> firstOf (ExPack package witness) <$> go current body
         ExForeignCall call tys arguments -> do
           results <- traverse (go current) arguments
           pure (ExForeignCall call tys (map fst results), sum (foldr ((:) . snd) [] results))
@@ -584,6 +596,14 @@ rewriteCalls env known loop expr0 = do
                   bodyKnown = maybe current' (\known' -> Map.insert (binderName binder) known' current') (letConstructor (Bind binder value'))
               (body', b) <- go bodyKnown body
               pure (ExLet (Bind binder value') body', a + b)
+        ExUnpack typeBinder binder package body
+          | binderName binder == loopName loop -> do
+              (package', a) <- go current package
+              pure (ExUnpack typeBinder binder package' body, a)
+          | otherwise -> do
+              (package', a) <- go current package
+              (body', b) <- go (Map.delete (binderName binder) current) body
+              pure (ExUnpack typeBinder binder package' body', a + b)
         ExRec binds body
           | any ((== loopName loop) . binderName . bindBinder) binds -> pure (expr, 0)
           | otherwise -> do

@@ -61,6 +61,7 @@ import Aihc.Cli.Install.Types
     ModuleOutputPaths (..),
     PendingBackend (..),
     PhaseOutput (..),
+    enumeratesObjects,
     keepsLirText,
   )
 import Aihc.Cli.Install.Tools
@@ -671,7 +672,7 @@ compileFcModules primPackage config probe verbose outputPaths moduleParts = fold
       when keepGrin $ do
         writeGrinFile (outputGrinPath paths) plainProgram
         verbose ("Write GRIN: " <> T.unpack name)
-      cpsProgram <- either (ioError . userError . ("CPS-GRIN generation failed: " <>) . show) pure (Grin.toCpsGrin plainProgram)
+      cpsProgram <- either (ioError . userError . ("CPS-GRIN generation failed: " <>) . show) pure (convertCps plainProgram)
       when keepGrin $ do
         writeGrinFile (outputCpsGrinPath paths) (Grin.cpsGrinProgram cpsProgram)
         verbose ("Write CPS-GRIN: " <> T.unpack name)
@@ -685,6 +686,22 @@ compileFcModules primPackage config probe verbose outputPaths moduleParts = fold
         writeGrinFile (outputGcGrinPath paths) (Grin.gcGrinProgram gcProgram)
         verbose ("Write GC-GRIN: " <> T.unpack name)
       pure (plainProgram, cpsProgram, gcProgram, pointsTo)
+
+    -- A thunk that updates itself needs the whole program and pointer tags.
+    convertCps program
+      | enumeratesObjects config =
+          -- The new entries have variables that the first analysis does not
+          -- know, thus the program with the entries gets its own analysis.
+          -- The dispatchers make copies of a function different, thus the
+          -- merge comes first.
+          let (separate, entries) = Grin.separateThunkEntries (Grin.mergeIdenticalPlainFunctions program)
+              pointsTo = Grin.analyzePointsTo separate
+              (enumerated, dispatch) = Grin.enumerateEvalApply pointsTo entries separate
+              registers
+                | compileGrinNodeResults config = Grin.returnNodesInRegisters pointsTo enumerated
+                | otherwise = enumerated
+           in Grin.toCpsGrinWith (Grin.ThunkUpdates (Grin.restrictDispatch registers dispatch)) registers
+      | otherwise = Grin.toCpsGrin program
 
     writeGrinFile path program = do
       createDirectoryIfMissing True (takeDirectory path)

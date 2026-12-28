@@ -1,0 +1,54 @@
+annotated:
+- |-
+  {-# LANGUAGE GADTs, TypeFamilies #-}
+  module Test where
+  data Int = Int
+       │     └─ type: Int
+       └─ type: Type
+  data Bool = True
+       │      └─ type: Bool
+       └─ type: Type
+  data Char = Char
+       │      └─ type: Char
+       └─ type: Type
+  data Proxy a = Proxy
+       │         └─ type: ∀ a. Proxy a
+       └─ type: Type → Type
+  data P a where
+       └─ type: Type → Type
+    P :: b -> P [b]
+    └─ type: ∀ a b. (a ~ [b]) ⇒ b → P a
+  type family G x n where
+              └─ type: Type → Type → Type
+    G Bool n = Char
+  useG :: (G x n ~ Int) => Proxy x -> Proxy n -> Int
+  useG _ _ = Int
+  │    │ └─ type: Proxy n
+  │    └─ type: Proxy x
+  └─ type: ∀ x n. ((G x n) ~ Int) ⇒ Proxy x → Proxy n → Int
+  bool :: Proxy Bool
+  bool = Proxy
+  │      └─ type: Proxy Bool; type-args: Bool
+  └─ type: Proxy Bool
+  f p n = case p of P _ -> useG bool n
+                           └─ error: couldn't match Char with Int
+extensions: [GADTs, TypeFamilies, StarIsType]
+modules:
+- |
+  {-# LANGUAGE GADTs, TypeFamilies #-}
+  module Test where
+  data Int = Int
+  data Bool = True
+  data Char = Char
+  data Proxy a = Proxy
+  data P a where
+    P :: b -> P [b]
+  type family G x n where
+    G Bool n = Char
+  useG :: (G x n ~ Int) => Proxy x -> Proxy n -> Int
+  useG _ _ = Int
+  bool :: Proxy Bool
+  bool = Proxy
+  f p n = case p of P _ -> useG bool n
+status: pass
+reason: The type G Bool n is Char for each n, so the equality G Bool n ~ Int is false. The error names Char, also when the type n is not known. The type checker does not reduce a family with an unknown type before that.

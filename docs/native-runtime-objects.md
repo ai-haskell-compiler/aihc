@@ -34,6 +34,14 @@ metadata, or static objects.
 When a collection cannot bring the heap below the limit, the collector runs a
 full collection, and the program stops if the heap is still above it.
 
+The `-Ms<size>` option sets the soft memory limit of the process.
+The size has the same form as the size of `-M`.
+Near this limit, the collector collects earlier, and it gives free memory back to the host.
+The program does not stop at this limit.
+Without the option, the soft limit is nine tenths of the memory limit of the control group of the process, on Linux.
+`-Ms0` turns the soft limit off.
+See "Soft memory limit" in `gc-design.md`.
+
 The `-A<size>` option sets the size of the nursery, 4 MiB by default.
 The runtime rounds this size up to a power of two and aligns the nursery arena to that size.
 The machine owns the arena, and the capability keeps its allocation cursor.
@@ -520,7 +528,7 @@ runtime statistics of a program. When the program exits normally, the runtime
 writes one JSON object to that file:
 
 ```json
-{"schema": 7, "peak_heap_bytes": 0, "allocated_bytes": 0, "gc_count": 0, "gc_time_ns": 0, "gc_max_pause_ns": 0, "live_bytes": 0, "gc_minor_count": 0, "gc_gen1_count": 0, "gc_full_count": 0, "escape_count": 0, "push_count": 0, "gc_nursery_count": 0, "gc_barrier_count": 0, "gc_large_count": 0, "gc_escape_count": 0, "gc_push_count": 0, "gc_heap_limit_count": 0, "gc_request_count": 0, "gc_gen2_limit_count": 0, "gc_copied_gen1_bytes": 0, "gc_copied_gen2_bytes": 0, "gc_minor_time_ns": 0, "gc_gen1_time_ns": 0, "gc_full_time_ns": 0, "gc_mark_time_ns": 0, "gc_sweep_time_ns": 0, "gc_marked_bytes": 0, "gc_swept_free_bytes": 0, "stm_commit_count": 0, "stm_wait_count": 0, "stm_wake_count": 0, "max_live_bytes": 0, "resident_max_bytes": 0, "mapped_bytes": 0, "mapped_max_bytes": 0, "free_max_bytes": 0, "nursery_max_bytes": 0, "gen1_max_bytes": 0, "gen2_max_bytes": 0, "large_max_bytes": 0, "pinned_max_bytes": 0, "stack_max_bytes": 0, "compact_max_bytes": 0, "pinned_c_bytes": 0, "pinned_c_max_bytes": 0, "gen2_peak_segment_bytes": 0, "gen2_peak_slot_bytes": 0, "collector": {}}
+{"schema": 8, "peak_heap_bytes": 0, "allocated_bytes": 0, "gc_count": 0, "gc_time_ns": 0, "gc_max_pause_ns": 0, "live_bytes": 0, "gc_minor_count": 0, "gc_gen1_count": 0, "gc_full_count": 0, "escape_count": 0, "push_count": 0, "gc_nursery_count": 0, "gc_barrier_count": 0, "gc_large_count": 0, "gc_escape_count": 0, "gc_push_count": 0, "gc_heap_limit_count": 0, "gc_request_count": 0, "gc_gen2_limit_count": 0, "gc_soft_limit_count": 0, "gc_copied_gen1_bytes": 0, "gc_copied_gen2_bytes": 0, "gc_minor_time_ns": 0, "gc_gen1_time_ns": 0, "gc_full_time_ns": 0, "gc_mark_time_ns": 0, "gc_sweep_time_ns": 0, "gc_marked_bytes": 0, "gc_swept_free_bytes": 0, "stm_commit_count": 0, "stm_wait_count": 0, "stm_wake_count": 0, "max_live_bytes": 0, "resident_max_bytes": 0, "mapped_bytes": 0, "mapped_max_bytes": 0, "free_max_bytes": 0, "nursery_max_bytes": 0, "gen1_max_bytes": 0, "gen2_max_bytes": 0, "large_max_bytes": 0, "pinned_max_bytes": 0, "stack_max_bytes": 0, "compact_max_bytes": 0, "pinned_c_bytes": 0, "pinned_c_max_bytes": 0, "gen2_peak_segment_bytes": 0, "gen2_peak_slot_bytes": 0, "collector": {}}
 ```
 
 A normal exit is a return from `main` or an `exitWith` call. A runtime failure
@@ -573,6 +581,9 @@ writes no file. An empty value counts as an unset variable.
   the program or of the runtime start.
 - `gc_gen2_limit_count` counts the collections that copied gen1 only
   because gen2 was above its limit.
+- `gc_soft_limit_count` counts the gen1 copies and the gen2 cycles that
+  started early because the process was at its soft memory limit. See "Soft
+  memory limit" in `gc-design.md`.
 - `gc_copied_gen1_bytes` and `gc_copied_gen2_bytes` count the bytes that
   the collector copied into gen1 and into gen2. The gen2 count also holds
   the copies of a promotion. A pinned block that moves into gen2 in place
@@ -635,6 +646,30 @@ These histograms give the pauses:
 `mutator_pause_ns` includes that stop for the capability that leads it.
 `park_ns` includes it for each other capability.
 A machine with one capability has no stops, so the three stop histograms are empty.
+
+The member `stops` gives the stops by their cause.
+It has one object for each cause:
+
+| Cause | Stop |
+| --- | --- |
+| `gen2_step` | The gen2 steps after a local collection without a stop: the start of a cycle and the mark slices |
+| `full` | A collection of every generation |
+| `collection` | Each other collection that stops the machine |
+| `nursery` | A growth of the nursery arena |
+| `sweep` | The sweep of all of gen2 after a full collection that the program asked for |
+
+Each object has the histogram `stop_ns` and the sum of the time of each phase:
+
+| Member | Phase |
+| --- | --- |
+| `wait_ns` | The time from the request until every other running capability parked |
+| `copy_ns` | A collection, without its gen2 steps |
+| `cycle_start_ns` | The start of a gen2 cycle |
+| `mark_ns` | The mark slices, without the end of the cycle |
+| `cycle_finish_ns` | The end of a gen2 cycle |
+| `sweep_ns` | The sweep of gen2 segments |
+
+The sum of `stop_ns` minus the sum of the phases is the time of the locks and of the other work of the leader.
 
 These members give the survivors:
 
@@ -1006,11 +1041,50 @@ Timer variables remain garbage collection roots throughout the wait.
 
 Native heap objects have an eight-byte header followed by payload slots.
 The header contains an info-table address and two low tag bits.
-Info tables have at least four-byte alignment on every target.
+A program with enumerated eval and apply has a tag word in place of the address.
+Info tables have eight-byte alignment on every target.
 In a thunk, bit zero alone marks a claimed or an evaluated thunk.
 Both bits mark a claim between its two stores, which one capability never shows.
 In an update frame, bit one marks a frame that a pause processed.
 Header readers mask both bits before they read the info table.
+
+### Tag words
+
+A program with enumerated eval and apply knows each constructor, closure, and thunk that its code makes.
+The header of these objects is a tag word, and not the address of an info table.
+The tag word holds the facts that the collector and compiled code read most.
+Thus the collector copies and scans most objects, and a dispatch function selects its alternative, without a load from an info table.
+The object does not become larger.
+
+| Bits | Contents |
+| --- | --- |
+| 0 and 1 | The state of a thunk, as in each other header |
+| 2 | One. This bit is zero in the address of an info table |
+| 3 | One if the info table has a static reference table |
+| 4 and 5 | The object kind: saturated constructor, closure, thunk, or partial constructor |
+| 6 to 14 | The shape: one bit for each field, which is one for a pointer, and then one more bit |
+| From 15 | The number of the info table |
+
+The position of the highest bit of the shape is the number of fields.
+A partial constructor and an object with more than eight fields have the shape zero.
+The collector reads the info table of such an object.
+
+The program defines the array `aihc_program_infos`.
+The first word of the array is the largest number, and the table of number `n` is at index `n`.
+The low three bits of the number of a saturated constructor are the pointer tag of the constructor.
+Thus the numbers of the constructors have gaps, and the array has a null pointer in each gap.
+A case with the pointer tag seven selects its alternative with the other bits of the number.
+
+A program with fewer than 65536 numbers has tag words of 31 bits.
+Compiled code stores such a word with one instruction, and it needs no relocation.
+The `backend_entry` field of the info table holds the tag word, because no code enters the object through its table.
+The application of a closure takes the header of the next stage from this field.
+
+These headers stay addresses of info tables:
+
+- The header of a stack frame.
+- The header of an indirection, an array, a thread record, and each other runtime object.
+- Each header of a program without enumerated eval and apply. Its array is empty.
 
 ### Pointer tags
 

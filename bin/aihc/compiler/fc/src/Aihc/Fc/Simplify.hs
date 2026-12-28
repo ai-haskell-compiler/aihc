@@ -301,6 +301,8 @@ withoutKnownLoops known = Map.withoutKeys known loops
             ExCase scrutinee _ alternatives -> go scrutinee || any (go . altRhs) alternatives
             ExAbsurd scrutinee _ -> go scrutinee
             ExCast inner _ -> go inner
+            ExPack _ _ payload -> go payload
+            ExUnpack _ _ package inner -> go package || go inner
             ExForeignCall _ _ arguments -> any go arguments
 
 -- | A body that is a constructor application under lambdas and casts,
@@ -364,6 +366,7 @@ isCheapValue arities expr =
     ExForeignCall call _ [] -> foreignCallConvention call == Prim
     ExTyLam _ body -> isCheapValue arities body
     ExCast body _ -> isCheapValue arities body
+    ExPack _ _ payload -> isCheapValue arities payload
     ExTyApp body _ -> isCheapValue arities body
     ExApp {} ->
       case collectSpine expr of
@@ -467,6 +470,8 @@ reducesParameter body = not (Set.null names) && go body
         ExApp function argument -> spine True function || go argument
         ExTyApp function _ -> spine called function
         ExCast inner _ -> spine called inner
+        ExPack _ _ payload -> go payload
+        ExUnpack _ _ package inner -> go package || go inner
         ExVar var -> called && Set.member var names
         ExLam _ inner -> go inner
         ExTyLam _ inner -> go inner
@@ -527,6 +532,8 @@ callArgumentCounts name expr0 = go expr0 []
         ExApp function argument -> spine function (values + 1) (go argument rest)
         ExTyApp function _ -> spine function values rest
         ExCast body _ -> spine body values rest
+        ExPack _ _ payload -> go payload rest
+        ExUnpack _ _ package inner -> go package (go inner rest)
         ExVar var
           | var == name -> values : rest
           | otherwise -> rest
@@ -1168,6 +1175,16 @@ simplifyNode env0 expr =
         Nothing -> do
           pushed <- castIntoBuild env body' coercion
           maybe (mkCast (spEnv env) body' coercion) pure pushed
+    -- The payload has a different type than the package. Thus it does not
+    -- get the credit or the case context of the package.
+    ExPack package witness payload -> ExPack package witness <$> simplifyExpr (noOneShot env) payload
+    -- The package and the body are simplified where they are. No rule of
+    -- a let applies: the value binder has a type that only the body can
+    -- name, so its right-hand side cannot move.
+    ExUnpack typeBinder binder package body -> do
+      package' <- simplifyExpr (noOneShot env) package
+      let inner = markUnlifted [binder] (extendTypeBinder (shadowNames [binderName typeBinder, binderName binder] env) typeBinder)
+      ExUnpack typeBinder binder package' <$> simplifyExpr inner body
     ExForeignCall call types arguments -> do
       arguments' <- mapM (simplifyExpr (noOneShot env)) arguments
       floated <- floatPrimitiveArgument env call types arguments'
@@ -1398,6 +1415,8 @@ loopDictionary env binds =
         ExApp function argument -> matches function (matches argument found)
         ExTyApp function _ -> matches function found
         ExCast inner _ -> matches inner found
+        ExPack _ _ payload -> matches payload found
+        ExUnpack _ _ package inner -> matches package (matches inner found)
         ExForeignCall _ _ arguments -> foldr matches found arguments
         ExAbsurd inner _ -> matches inner found
         _ -> found
@@ -1426,6 +1445,9 @@ boundNames expr =
     ExApp function argument -> boundNames function <> boundNames argument
     ExTyApp function _ -> boundNames function
     ExCast inner _ -> boundNames inner
+    ExPack _ _ payload -> boundNames payload
+    ExUnpack typeBinder binder package inner ->
+      Set.insert (binderName typeBinder) (Set.insert (binderName binder) (boundNames package <> boundNames inner))
     ExForeignCall _ _ arguments -> foldMap boundNames arguments
     ExAbsurd inner _ -> boundNames inner
     _ -> Set.empty
@@ -1550,8 +1572,10 @@ tailType env expr =
     ExAbsurd {} -> known
     ExCase {} -> known
     ExLet binding body -> tailType (extendTypeBinder env (bindBinder binding)) body
+    ExUnpack typeBinder binder _ body -> tailType (extendTypeBinder (extendTypeBinder env typeBinder) binder) body
     ExRec bindings body -> tailType env {spEnv = List.foldl' extendBinder (spEnv env) (map bindBinder bindings)} body
     ExCast {} -> known
+    ExPack {} -> known
     ExForeignCall {} -> known
     _ -> case spineHead expr of
       ExVar {} -> known
@@ -2006,6 +2030,10 @@ shareAlternatives = go Set.empty
         ExTyApp function ty -> (`ExTyApp` ty) <$> go evaluated env function
         ExAbsurd scrutinee resultType -> (`ExAbsurd` resultType) <$> go evaluated env scrutinee
         ExCast body coercion -> (`ExCast` coercion) <$> go evaluated env body
+        ExPack package witness payload -> ExPack package witness <$> go evaluated env payload
+        ExUnpack typeBinder binder package body -> do
+          package' <- go evaluated env package
+          ExUnpack typeBinder binder package' <$> go evaluated (extendBinder (extendBinder env typeBinder) binder) body
         ExForeignCall call types arguments -> ExForeignCall call types <$> mapM (go evaluated env) arguments
         ExVar {} -> pure expr
         ExLit {} -> pure expr
@@ -2100,6 +2128,7 @@ constructorArgumentsReady types = all ready
         ExLit {} -> True
         ExCoercion {} -> True
         ExTyApp inner _ -> isAtom inner
+        ExPack _ _ payload -> isAtom payload
         _ -> False
 
 -- | The constructor, the field types and the field names of a case that
@@ -2142,6 +2171,8 @@ forcedConstructor env scrutinee named rhs = do
             ExApp function argument -> go function <|> go argument
             ExTyApp function _ -> go function
             ExCast inner _ -> go inner
+            ExPack _ _ payload -> go payload
+            ExUnpack _ _ package inner -> go package <|> go inner
             ExForeignCall _ _ arguments -> List.foldr ((<|>) . go) Nothing arguments
             ExAbsurd inner _ -> go inner
             _ -> Nothing
@@ -2676,6 +2707,8 @@ scrutinises name = go
         ExApp function argument -> go function || go argument
         ExTyApp function _ -> go function
         ExCast inner _ -> go inner
+        ExPack _ _ payload -> go payload
+        ExUnpack _ _ package inner -> go package || go inner
         ExForeignCall _ _ arguments -> any go arguments
         _ -> False
     isScrutinee expr =
@@ -2705,6 +2738,8 @@ takesApart name body = scrutinises name body || go body
         ExApp function argument -> go function || go argument
         ExTyApp function _ -> go function
         ExCast inner _ -> go inner
+        ExPack _ _ payload -> go payload
+        ExUnpack _ _ package inner -> go package || go inner
         ExForeignCall _ _ arguments -> any go arguments
         _ -> False
     isName arg =
@@ -2740,6 +2775,11 @@ lazyOccurrence env0 name = go env0 False
         ExApp function argument -> go env lazy function || go env (lazy || liftedArgument env argument) argument
         ExTyApp function _ -> go env lazy function
         ExCast inner _ -> go env lazy inner
+        ExPack _ _ payload -> go env lazy payload
+        ExUnpack typeBinder binder package inner ->
+          let typed = extendBinder env typeBinder
+           in go env (lazy || isLiftedBinder typed binder) package
+                || go (extendBinder typed binder) lazy inner
         ExForeignCall _ _ arguments -> any (go env lazy) arguments
         _ -> False
     -- A variable argument is not a thunk. An argument with no known type
@@ -2809,12 +2849,18 @@ movesInOrder arities env0 name value body =
         -- A lambda is a value, and the name is not in a lazy position.
         ExLam {} -> Absent FreeWork
         ExCast inner _ -> go env inner
+        ExPack _ _ payload -> go env payload
         ExTyApp {} -> application env expr
         ExApp {} -> application env expr
         ExTyLam _ inner -> go env inner
         ExLet (Bind binder rhs) inner
           | isLiftedBinder env binder -> go (extendBinder env binder) inner
           | otherwise -> go env rhs `andThen` go (extendBinder env binder) inner
+        ExUnpack typeBinder binder package inner
+          | isLiftedBinder typed binder -> go (extendBinder typed binder) inner
+          | otherwise -> go env package `andThen` go (extendBinder typed binder) inner
+          where
+            typed = extendBinder env typeBinder
         ExRec binds inner -> go (extendBinders env (map bindBinder binds)) inner
         ExCase scrutinee binder alternatives ->
           go env scrutinee
@@ -2908,6 +2954,8 @@ usesStateToken = go
         ExApp function argument -> go env function || go env argument
         ExTyApp function _ -> go env function
         ExCast inner _ -> go env inner
+        ExPack _ _ payload -> go env payload
+        ExUnpack typeBinder binder package inner -> go env package || go (extendBinders env [typeBinder, binder]) inner
         ExForeignCall call _ arguments -> mentionsStateToken env (foreignCallType call) || any (go env) arguments
         ExAbsurd scrutinee _ -> go env scrutinee
 
@@ -2926,6 +2974,8 @@ letConstructorField name = go
         ExApp function argument -> go function || go argument
         ExTyApp function _ -> go function
         ExCast inner _ -> go inner
+        ExPack _ _ payload -> go payload
+        ExUnpack _ _ package inner -> isField package || go package || go inner
         ExForeignCall _ _ arguments -> any go arguments
         _ -> False
     isField rhs =
@@ -2944,6 +2994,7 @@ tailConstructors env = go . underLambdas
       case expr of
         ExCase _ _ (NE.toList -> alternatives) -> concat <$> mapM (go . altRhs) alternatives
         ExLet _ body -> go body
+        ExUnpack _ _ _ body -> go body
         ExRec _ body -> go body
         ExCast body _ -> go body
         ExTyLam _ body -> go body
@@ -3014,6 +3065,8 @@ hasRecursiveGroup expr =
     ExCase scrutinee _ (NE.toList -> alternatives) -> hasRecursiveGroup scrutinee || any (hasRecursiveGroup . altRhs) alternatives
     ExAbsurd scrutinee _ -> hasRecursiveGroup scrutinee
     ExCast body _ -> hasRecursiveGroup body
+    ExPack _ _ payload -> hasRecursiveGroup payload
+    ExUnpack _ _ package body -> hasRecursiveGroup package || hasRecursiveGroup body
     ExForeignCall _ _ arguments -> any hasRecursiveGroup arguments
     _ -> False
 
@@ -3192,6 +3245,7 @@ tailsKnownIn env arities expr =
   case expr of
     ExCase _ _ (NE.toList -> alternatives) -> all (tailsKnownIn env arities . altRhs) alternatives
     ExLet _ body -> tailsKnownIn env arities body
+    ExUnpack _ _ _ body -> tailsKnownIn env arities body
     ExRec _ body -> tailsKnownIn env arities body
     ExCast body _ -> tailsKnownIn env arities body
     ExTyLam _ body -> tailsKnownIn env arities body
@@ -3256,6 +3310,7 @@ interestingArgument env argument =
     ExVar name -> Map.member name (spArity (spFixed env))
     ExTyApp body _ -> interestingArgument env body
     ExCast body _ -> interestingArgument env body
+    ExPack _ _ payload -> interestingArgument env payload
     _ -> True
 
 -- | A fresh copy of a candidate applied to simplified arguments. The
@@ -3464,6 +3519,8 @@ onlyTailCalls name arity = go
         ExRec binds body -> all (unused name . bindRhs) binds && go body
         ExCase scrutinee _ alternatives -> unused name scrutinee && all (go . altRhs) alternatives
         ExCast inner _ -> go inner
+        ExPack _ _ payload -> go payload
+        ExUnpack _ _ package body -> unused name package && go body
         _ ->
           case castedSpine expr of
             (ExVar head', args)
@@ -3527,6 +3584,8 @@ hasLocalCandidate = go
         ExCase scrutinee _ (NE.toList -> alternatives) -> go scrutinee || any (go . altRhs) alternatives
         ExAbsurd scrutinee _ -> go scrutinee
         ExCast body _ -> go body
+        ExPack _ _ payload -> go payload
+        ExUnpack _ _ package body -> go package || go body
         ExForeignCall _ _ arguments -> any go arguments
         _ -> False
     candidate rhs = functionArity rhs > 0 && any (`scrutinises` rhs) (parameterNames rhs)
@@ -3679,7 +3738,9 @@ isValue env expr =
     ExTyLam _ body -> isValue env body
     ExTyApp body _ -> isValue env body
     ExCast body _ -> isValue env body
+    ExPack _ _ payload -> isValue env payload
     ExLet _ body -> isValue env body
+    ExUnpack _ _ _ body -> isValue env body
     ExRec _ body -> isValue env body
     ExApp {} ->
       case collectSpine expr of
@@ -4717,6 +4778,7 @@ selectionCase env expr =
         ExCase _ _ alternatives -> concatMap (caseLeaves . altRhs) (NE.toList alternatives)
         ExLet _ body -> caseLeaves body
         ExCast body _ -> caseLeaves body
+        ExPack _ _ payload -> caseLeaves payload
         _ -> [value]
     constantLeaf leaf =
       case leaf of
@@ -4769,6 +4831,7 @@ evaluateCheapCase env expr =
       ExCase scrutinee binder <$> mapM (\alternative -> (\rhs -> alternative {altRhs = rhs}) <$> evaluateCheapCase env (altRhs alternative)) alternatives
     ExLet bind body -> ExLet bind <$> evaluateCheapCase env body
     ExCast body coercion -> (`ExCast` coercion) <$> evaluateCheapCase env body
+    ExPack package witness payload -> ExPack package witness <$> evaluateCheapCase env payload
     _ -> do
       (wrappers, value) <- bindCheapCases env expr
       pure (foldr ($) value wrappers)
@@ -4803,6 +4866,7 @@ cheapValueWords env expr =
   case expr of
     ExLit {} -> Just 0
     ExCast body _ -> cheapValueWords env body
+    ExPack _ _ payload -> cheapValueWords env payload
     ExVar name
       | isConstructorName name || Set.member name (spEvaluated env) -> Just 0
       | otherwise -> Nothing
@@ -5315,6 +5379,8 @@ unused name = not . occurs
         ExCase scrutinee _ alternatives -> occurs scrutinee || any (occurs . altRhs) alternatives
         ExAbsurd scrutinee _ -> occurs scrutinee
         ExCast body coercion -> occurs body || coercionMentions name coercion
+        ExPack _ _ payload -> occurs payload
+        ExUnpack _ _ package body -> occurs package || occurs body
         ExCoercion coercion -> coercionMentions name coercion
         ExForeignCall _ _ arguments -> any occurs arguments
 
@@ -5339,6 +5405,8 @@ usedInCoercion env binder scope = canBeEquality env (binderType binder) && go sc
         ExCase scrutinee _ alternatives -> go scrutinee || any (go . altRhs) alternatives
         ExAbsurd scrutinee _ -> go scrutinee
         ExCast body coercion -> go body || coercionMentions name coercion
+        ExPack _ _ payload -> go payload
+        ExUnpack _ _ package body -> go package || go body
         ExCoercion coercion -> coercionMentions name coercion
         ExForeignCall _ _ arguments -> any go arguments
 
@@ -5417,6 +5485,8 @@ castedBackUses env name coercion = go
         ExCase scrutinee _ (NE.toList -> alternatives) -> go scrutinee + sum (map (go . altRhs) alternatives)
         ExAbsurd scrutinee _ -> go scrutinee
         ExCast body _ -> go body
+        ExPack _ _ payload -> go payload
+        ExUnpack _ _ package body -> go package + go body
         ExForeignCall _ _ arguments -> sum (map go arguments)
 
 -- | The lifted lets around a right-hand side whose innermost body is a
@@ -5463,6 +5533,10 @@ onlyCalledWith arity name expr = go NoCall expr == SomeCalls
             ExApp function argument -> spine (go uses argument) (values + 1) function
             ExTyApp function _ -> spine uses values function
             ExCast body coercion -> spine (inCoercion uses coercion) values body
+            -- A package is not a function. A name under it is not the
+            -- head of a call.
+            ExPack _ _ payload -> go uses payload
+            ExUnpack _ _ package body -> go (go uses package) body
             ExVar var
               | var /= name -> uses
               | values >= arity -> SomeCalls
@@ -5506,6 +5580,10 @@ saturatedCalls name arity = go 0
         ExApp function argument -> spine (go count argument) (values + 1) function
         ExTyApp function _ -> spine count values function
         ExCast body _ -> spine count values body
+        -- A package is not a function. A name under it is not the head
+        -- of a call.
+        ExPack _ _ payload -> go count payload
+        ExUnpack _ _ package body -> go (go count package) body
         ExVar var
           | var == name && values >= arity -> count + 1
           | otherwise -> count
@@ -5541,6 +5619,10 @@ foldSubstitutedPrimitives env expression = case expression of
     pure (ExCase scrutinee' binder alternatives')
   ExAbsurd scrutinee resultType -> (`ExAbsurd` resultType) <$> go scrutinee
   ExCast body proof -> (`ExCast` proof) <$> go body
+  ExPack package witness payload -> ExPack package witness <$> go payload
+  ExUnpack typeBinder binder package body -> do
+    package' <- go package
+    ExUnpack typeBinder binder package' <$> inner [typeBinder, binder] body
   ExForeignCall call types arguments -> do
     arguments' <- mapM go arguments
     pure (fromMaybe (ExForeignCall call types arguments') (foldForeignCall (spEnv env) call types arguments'))
@@ -5906,6 +5988,8 @@ useCounts names
         ExCase scrutinee _ alternatives -> List.foldl' (\current alternative -> go current (altRhs alternative)) (go counts scrutinee) (NE.toList alternatives)
         ExAbsurd scrutinee _ -> go counts scrutinee
         ExCast body _ -> go counts body
+        ExPack _ _ payload -> go counts payload
+        ExUnpack _ _ package body -> go (go counts package) body
         ExForeignCall _ _ arguments -> List.foldl' go counts arguments
 
 -- | Replace the first argument of each call of a local function with a
@@ -5930,6 +6014,7 @@ literalArguments name literal body
         ExApp function argument -> pair ExApp (go function) (go argument)
         ExTyApp function ty -> single (`ExTyApp` ty) (go function)
         ExCast inner coercion -> single (`ExCast` coercion) (go inner)
+        ExPack package witness payload -> single (ExPack package witness) (go payload)
         ExAbsurd inner ty -> single (`ExAbsurd` ty) (go inner)
         ExForeignCall call types arguments ->
           let results = map go arguments
@@ -5941,6 +6026,9 @@ literalArguments name literal body
         ExLet bind inner
           | binderName (bindBinder bind) == name -> single (\rhs -> ExLet bind {bindRhs = rhs} inner) (go (bindRhs bind))
           | otherwise -> pair (\rhs inner' -> ExLet bind {bindRhs = rhs} inner') (go (bindRhs bind)) (go inner)
+        ExUnpack typeBinder binder package inner
+          | binderName binder == name -> single (\package' -> ExUnpack typeBinder binder package' inner) (go package)
+          | otherwise -> pair (ExUnpack typeBinder binder) (go package) (go inner)
         ExRec binds inner
           | any ((== name) . binderName . bindBinder) binds -> (expr, (0, 0))
           | otherwise ->
@@ -6168,12 +6256,16 @@ repeatableValue env expr = exprSizeAtMost (spEnv env) repeatableSize expr && go 
         ExLit {} -> True
         ExVar {} -> True
         ExCast inner _ -> go typeEnv inner
+        ExPack _ _ payload -> go typeEnv payload
         ExCase scrutinee binder alternatives ->
           primitive scrutinee
             && not (any (isLiftedBinder typeEnv) binder)
             && all (\alternative -> go (extendBinders typeEnv (altBinders alternative)) (altRhs alternative)) alternatives
         ExLet (Bind binder rhs) inner ->
           not (isLiftedBinder typeEnv binder) && primitive rhs && go (extendBinder typeEnv binder) inner
+        ExUnpack typeBinder binder package inner ->
+          let typed = extendBinder typeEnv typeBinder
+           in not (isLiftedBinder typed binder) && primitive package && go (extendBinder typed binder) inner
         _
           | (ExVar head', args) <- collectSpine value,
             isConstructorName head' ->
@@ -6424,11 +6516,14 @@ strictFieldVariables env = go
         ExCase scrutinee _ alternatives -> go scrutinee <> foldMap (go . altRhs) alternatives
         ExAbsurd scrutinee _ -> go scrutinee
         ExCast body _ -> go body
+        ExPack _ _ payload -> go payload
+        ExUnpack _ _ package body -> go package <> go body
         ExForeignCall _ _ arguments -> foldMap go arguments
         _ -> Set.empty
     peelCast value =
       case value of
         ExCast inner _ -> peelCast inner
+        ExPack _ _ payload -> peelCast payload
         _ -> value
 
 -- | A pushed case with the facts that decide its join points. The forms of
@@ -6510,6 +6605,7 @@ knownResult env body = tailsKnownIn types (spArity (spFixed env)) body && not (a
         ExLet _ inner -> tails inner
         ExRec _ inner -> tails inner
         ExCast inner _ -> tails inner
+        ExUnpack _ _ _ inner -> tails inner
         ExTyLam _ inner -> tails inner
         _ -> [expr]
     unboxed expr =
@@ -6595,6 +6691,8 @@ joinCalls name arity = go
         ExForeignCall _ _ args -> concatMap go args
         ExAbsurd scrutinee _ -> go scrutinee
         ExCast inner _ -> go inner
+        ExPack _ _ payload -> go payload
+        ExUnpack _ _ package inner -> go package <> go inner
         _ -> []
 
 -- | Select the fields of a known constructor in the simplified body of a
@@ -6749,6 +6847,8 @@ expandedSize env expr
         ExCase scrutinee _ alternatives -> List.foldl' (\total alternative -> go total (altRhs alternative)) (go size scrutinee) alternatives
         ExAbsurd scrutinee _ -> go size scrutinee
         ExCast inner coercion -> coercionSize (go size inner) coercion
+        ExPack _ _ payload -> go size payload
+        ExUnpack _ _ package inner -> go (go size package) inner
         ExCoercion coercion -> coercionSize size coercion
         ExForeignCall _ _ arguments -> List.foldl' go size arguments
     coercionSize size coercion = List.foldl' (\total name -> total + weight name) size (coercionVariables coercion)
@@ -7538,12 +7638,22 @@ pushCast env coercion (binds, con, types, fields) = do
 -- are not all function types keeps its cast until the lint reads the
 -- roles of a type constructor instead of asking every argument of a
 -- 'CoTyConApp' to be nominal.
+--
+-- The application of a type constructor lifts as a whole. A kind argument
+-- can change, as in the lifting of @P \@k f@ to @P \@Type Maybe@. The two
+-- sides of the partial application @P \@k@ then have different kinds, and
+-- 'CoApp' does not accept them.
 liftCoercion :: TypeEnv -> Map Name Coercion -> Type -> Maybe Coercion
 liftCoercion env subst ty
   | Set.disjoint (typeVariables ty) (Map.keysSet subst) = Just (CoRefl ty)
   | otherwise =
       case ty of
         TyVar name -> Map.lookup name subst
+        TyApp {}
+          | (TyCon name, arguments) <- typeSpine ty -> do
+              arguments' <- mapM (liftCoercion env subst) arguments
+              guard (all (isNominalCoercion env) arguments')
+              Just (CoTyConApp name arguments')
         TyApp function argument -> do
           function' <- liftCoercion env subst function
           argument' <- liftCoercion env subst argument
@@ -7630,6 +7740,7 @@ typeVariables ty =
     TyApp function argument -> typeVariables function <> typeVariables argument
     TyFun r1 r2 argument result -> Set.unions (map typeVariables [r1, r2, argument, result])
     TyForAll binder body -> Set.delete (binderName binder) (typeVariables body) <> typeVariables (binderType binder)
+    TyExists binder body -> Set.delete (binderName binder) (typeVariables body) <> typeVariables (binderType binder)
     TyEq left right -> typeVariables left <> typeVariables right
 
 -- | An expression that costs nothing to copy.
@@ -7645,6 +7756,7 @@ isTrivial expr =
     -- that function.
     ExTyLam _ body -> isTrivial body
     ExCast body _ -> isTrivial body
+    ExPack _ _ payload -> isTrivial payload
     -- A coercion between two lifted types is the same pointer, as a cast
     -- is. Thus @sentinel = unsafeCoerce# ref@ is an alias of @ref@, and
     -- @reallyUnsafePtrEquality#@ can see a thunk for it.
@@ -8610,6 +8722,7 @@ mentionsStateToken env ty =
     (TyCon name, args) -> nameText name == "State#" || any (mentionsStateToken env) args
     (TyFun _ _ argument result, args) -> any (mentionsStateToken env) (argument : result : args)
     (TyForAll _ body, args) -> any (mentionsStateToken env) (body : args)
+    (TyExists _ body, args) -> any (mentionsStateToken env) (body : args)
     (_, args) -> any (mentionsStateToken env) args
 
 -- | The primitives that cannot fail and read no memory. The arithmetic
@@ -8728,6 +8841,10 @@ occurrencesUnder bounded credit0 inside0 name expr0 =
           ExCast body coercion ->
             case go credit inside repeated body count seenRepeated of
               Found count' seen' -> coercionUses repeated (coercionVariables coercion) count' seen'
+          ExPack _ _ payload -> go credit inside repeated payload count seenRepeated
+          ExUnpack _ _ package body ->
+            case go 0 False repeated package count seenRepeated of
+              Found count' seen' -> go credit inside repeated body count' seen'
           ExCoercion coercion -> coercionUses repeated (coercionVariables coercion) count seenRepeated
           ExForeignCall _ _ arguments -> parts repeated arguments count seenRepeated
     binders :: [Bind] -> Int -> Bool -> Found
@@ -8869,6 +8986,9 @@ callArityAnalysis wanted credit0 inside0 expr0 =
         ExCase scrutinee _ (NE.toList -> alternatives) -> List.foldl' (\current alternative -> go credit inside depth (altRhs alternative) current) (go 0 False depth scrutinee acc) alternatives
         ExAbsurd scrutinee _ -> go 0 False depth scrutinee acc
         ExCast body coercion -> coercionUses depth coercion (go credit inside depth body acc)
+        ExPack _ _ payload -> go credit inside depth payload acc
+        -- The uses and the credits are those of a let of the value binder.
+        ExUnpack _ binder package body -> go credit inside depth (ExLet (Bind binder package) body) acc
         ExForeignCall _ _ arguments -> List.foldl' (flip (go 0 False depth)) acc arguments
     addUse = Map.insertWith (<>)
     coercionUses depth coercion (Acc uses credits) =
@@ -8898,6 +9018,7 @@ isFunctionRhs expr =
     ExLam {} -> True
     ExTyLam _ body -> isFunctionRhs body
     ExCast body _ -> isFunctionRhs body
+    ExPack _ _ payload -> isFunctionRhs payload
     _ -> False
 
 -- | The uses of the top-level values in one body. A caller that keeps
@@ -9017,6 +9138,13 @@ substExpr = go
               let !body' = go subst body
                   !coercion' = substCoercion subst coercion
                in if sameObject body body' && sameObject coercion coercion' then expr else ExCast body' coercion'
+            ExPack package witness payload ->
+              let !payload' = go subst payload
+               in if sameObject payload payload' then expr else ExPack package witness payload'
+            ExUnpack typeBinder binder package body ->
+              let !package' = go subst package
+                  !body' = go (hide [typeBinder, binder] subst) body
+               in if sameObject package package' && sameObject body body' then expr else ExUnpack typeBinder binder package' body'
             ExCoercion coercion ->
               let !coercion' = substCoercion subst coercion
                in if sameObject coercion coercion' then expr else ExCoercion coercion'
@@ -9115,6 +9243,11 @@ substTypeExpr = go
             ExCase scrutinee binder alternatives ->
               ExCase (go subst scrutinee) (onBinder subst <$> binder) (fmap (onAlt subst) alternatives)
             ExCast body coercion -> ExCast (go subst body) (substCoercionTypes subst coercion)
+            ExPack package witness payload -> ExPack (substTypes subst package) (substTypes subst witness) (go subst payload)
+            ExUnpack typeBinder binder package body ->
+              let used = typeVariableNames (binderType binder) <> Set.toList (exprTypeVariables body)
+                  (typeBinder', rename, inner) = bindTypeVariable subst used typeBinder
+               in ExUnpack typeBinder' (onBinder inner (onBinder rename binder)) (go subst package) (go inner (go rename body))
             ExCoercion coercion -> ExCoercion (substCoercionTypes subst coercion)
             ExForeignCall call types arguments -> ExForeignCall call (map (substTypes subst) types) (map (go subst) arguments)
     onBinder subst binder = binder {binderType = substTypes subst (binderType binder)}
@@ -9250,6 +9383,8 @@ exprBindsName test = go
         ExCase scrutinee binder alternatives -> go scrutinee || any named binder || any alternative alternatives
         ExAbsurd scrutinee _ -> go scrutinee
         ExCast body _ -> go body
+        ExPack _ _ payload -> go payload
+        ExUnpack typeBinder binder package body -> named typeBinder || named binder || go package || go body
         ExForeignCall _ _ arguments -> any go arguments
     alternative alt = any named (altTypeBinders alt) || any named (altBinders alt) || go (altRhs alt)
 
@@ -9272,6 +9407,8 @@ exprBinderNames = go Set.empty
         ExCase scrutinee binder alternatives -> List.foldl' alternative (List.foldl' named (go names scrutinee) binder) alternatives
         ExAbsurd scrutinee _ -> go names scrutinee
         ExCast body _ -> go names body
+        ExPack _ _ payload -> go names payload
+        ExUnpack typeBinder binder package body -> go (go (named (named names typeBinder) binder) package) body
         ExForeignCall _ _ arguments -> List.foldl' go names arguments
     goBind names bind = go (named names (bindBinder bind)) (bindRhs bind)
     alternative names alt = go (List.foldl' named (List.foldl' named names (altTypeBinders alt)) (altBinders alt)) (altRhs alt)
@@ -9357,12 +9494,16 @@ renameType renaming supply0 ty0
             Renamed r1' supply1 ->
               case go names supply1 r2 of
                 Renamed r2' supply2 -> two names (TyFun r1' r2') supply2 argument result
-        TyForAll binder body ->
-          case renameBinder names supply binder of
-            RenamedBinder binder' inner supply1 ->
-              case go inner supply1 body of
-                Renamed body' supply2 -> Renamed (TyForAll binder' body') supply2
+        TyForAll binder body -> quantified names TyForAll supply binder body
+        TyExists binder body -> quantified names TyExists supply binder body
         TyEq left right -> two names TyEq supply left right
+    -- A forall type or an existential type. The first argument after the
+    -- names makes the type again.
+    quantified names quantifier supply binder body =
+      case renameBinder names supply binder of
+        RenamedBinder binder' inner supply1 ->
+          case go inner supply1 body of
+            Renamed body' supply2 -> Renamed (quantifier binder' body') supply2
     two names build supply left right =
       case go names supply left of
         Renamed left' supply1 ->
@@ -9382,6 +9523,7 @@ keepsType renaming = go
         TyApp function argument -> go function && go argument
         TyFun r1 r2 argument result -> go r1 && go r2 && go argument && go result
         TyForAll {} -> False
+        TyExists {} -> False
         TyEq left right -> go left && go right
 
 renameCoercion :: Map Name Name -> Int -> Coercion -> Renamed Coercion
@@ -9498,6 +9640,22 @@ renameExpr renaming supply0 expr =
         Renamed body' supply1 ->
           case renameCoercion renaming supply1 coercion of
             Renamed coercion' supply2 -> Renamed (ExCast body' coercion') supply2
+    ExPack package witness payload ->
+      case renameType renaming supply0 package of
+        Renamed package' supply1 ->
+          case renameType renaming supply1 witness of
+            Renamed witness' supply2 ->
+              case renameExpr renaming supply2 payload of
+                Renamed payload' supply3 -> Renamed (ExPack package' witness' payload') supply3
+    ExUnpack typeBinder binder package body ->
+      case renameExpr renaming supply0 package of
+        Renamed package' supply1 ->
+          case renameBinder renaming supply1 typeBinder of
+            RenamedBinder typeBinder' typed supply2 ->
+              case renameBinder typed supply2 binder of
+                RenamedBinder binder' inner supply3 ->
+                  case renameExpr inner supply3 body of
+                    Renamed body' supply4 -> Renamed (ExUnpack typeBinder' binder' package' body') supply4
     ExCoercion coercion ->
       case renameCoercion renaming supply0 coercion of
         Renamed coercion' supply -> Renamed (ExCoercion coercion') supply

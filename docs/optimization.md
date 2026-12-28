@@ -803,8 +803,10 @@ name {-# INLINE #-} = λn k. case $wname n k of
   Sum2_2# a -> Just a
 ```
 
-A field of a constructor is lazy, and the payload is lazy too. A product
-in a field, such as the pair in `Just (a, b)`, stays an object.
+A field of a constructor is lazy, and the payload is lazy too. The worker
+returns the fields of a product, such as the pair in `Just (a, b)`, only
+when every tail with that constructor builds the product. The rules for
+such a field are the rules of a nested constructed result.
 
 A top-level function can call another one in a tail. Thus the pass finds
 the constructed sum results of the whole program as a greatest fixpoint.
@@ -1415,20 +1417,27 @@ creation, so no trigger has to see a location a second time. The analysis
 also finds the node of each location and the
 locations of each field. Two locations stand for objects that the program
 cannot see: one that can be a thunk, and one in weak-head normal form. A
-value that a primitive, a foreign call, `catch#`, or the runtime gives is
-one of them. A value that goes to such code, and each public global,
-escapes: the unknown code can read, apply, and evaluate it.
+value that a foreign call or a primitive without a model gives is one of
+them. A value that goes to such code, and each public global, escapes: the
+unknown code can read, apply, and evaluate it.
+
+`primitiveEffects` lists the primitives with a model. A `MutVar#`, an
+`MVar#`, a `TVar#`, and a boxed array are cells: a read gives only the values
+that the program put there. A weak object has three such fields. The runtime
+evaluates and applies the action of `fork#` or of a mask primitive, and it
+raises the exceptions of `killThread#` and `aihcSetDeadlockException#`. Add
+a primitive with pointer arguments to this list when you make it. Without a
+model, its arguments escape, and that makes many sets unknown.
 
 The solver is sequential. A variable, a parameter, a result, and a field
 are each a set node. A copy is an edge. `eval`, `apply`, `case`, and `fetch`
 are triggers on the set node of their operand. The worklist gives each set
-node only its new locations (difference propagation). The solver does not
-merge cycles. A set node that gathers more than `widenLimit` locations
-(1024) is widened: its set becomes the unknown location, the locations it
-held escape, and a location that reaches it afterwards escapes too. The
-rewrites need every location of a variable, so a variable that can point
-at that many places gave them nothing, and the sets of such variables,
-copied along every edge, held the memory of a large whole program: a
+node only its new locations (difference propagation). The solver merges
+cycles. A set node that gathers more than `widenLimit` locations (512)
+joins one large node, which has the union of all such sets. The locations of
+the large node do not escape. All operations of one kind on the large node
+share one trigger. The sets of such variables, copied along every edge, held
+the memory of a large whole program: a
 parser that passes closures through continuations ran the compiler out of
 memory at two gigabytes before the limit existed. The analysis refuses a
 program that has an explicit `update`, because an update can change a
@@ -1513,6 +1522,9 @@ Inlining, CPS conversion, and closure conversion make many functions with the
 same code. Examples are a continuation for each call site of an inlined
 function, and a closure for each copy of a lambda.
 
+A program that enumerates its thunks and closures also gets the pass before the
+enumeration. See `docs/cps-grin.md`.
+
 Two functions are identical when these items are the same:
 
 - The parameters, the result, and the body, after a consistent renaming of
@@ -1558,15 +1570,13 @@ and a change that breaks one needs a reason in its pull request.
   and `returnIO`, so its tails are not known, and it keeps its boxed
   result. A local loop gets its split after the growing inliner.
 
-- **Faster points-to solving.** The solver does not merge cycles of copy
-  edges, and it does not use more than one core. Constraint generation for
-  each function is independent, so it can run in parallel. The solve can
-  get lazy cycle detection. Measure first: the analysis takes about 100 ms
+- **Faster points-to solving.** The solver does not use more than one
+  core. Constraint generation for each function is independent, so it can
+  run in parallel. Measure first: the analysis takes about 100 ms
   for the largest example.
 - **More precise points-to analysis.** The analysis is not context
-  sensitive, and a value that goes through a mutable reference or an array
-  is unknown. A model of `MutVar#` and array cells per allocation site would
-  keep such values known.
+  sensitive. In microhs-self-compile, a third of the evaluations use the set
+  of the large node.
 
 - **Growth in context.** A site's growth is estimated and measured on the
   copy alone. A copy that adds tail leaves to a strict let or a case

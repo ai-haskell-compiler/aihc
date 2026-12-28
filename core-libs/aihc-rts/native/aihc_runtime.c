@@ -282,7 +282,7 @@ static AihcSlot aihc_make_header(const AihcInfo *info) {
   case AIHC_OBJECT_THUNK:
   case AIHC_OBJECT_NODE:
   case AIHC_OBJECT_PARTIAL_CONSTRUCTOR:
-    return (AihcSlot)(uintptr_t)info;
+    return aihc_info_header(info);
   default:
     aihc_fail("attempted to allocate an invalid object kind");
   }
@@ -592,9 +592,37 @@ static char *aihc_append_histogram(char *cursor, const char *name,
   return aihc_append_text(cursor, "]}");
 }
 
-/* The most bytes that aihc_append_collector writes: 12 histograms of at
-   most 1100 bytes each, and 22 numbers with their names. */
-#define AIHC_COLLECTOR_TEXT_BYTES 20480
+/* The most bytes that aihc_append_collector writes: 17 histograms of at
+   most 1100 bytes each, and 52 numbers with their names. The prototype of
+   the local old space adds some numbers, thus the limit is larger. */
+#define AIHC_COLLECTOR_TEXT_BYTES 32768
+
+/* The names of the stop causes and of the stop phases, in the order of
+   their enumerations. */
+static const char *const aihc_stop_cause_names[AIHC_STOP_CAUSE_COUNT] = {
+    "gen2_step", "full", "collection", "nursery", "sweep"};
+static const char *const aihc_stop_phase_names[AIHC_STOP_PHASE_COUNT] = {
+    "wait_ns", "copy_ns",         "cycle_start_ns",
+    "mark_ns", "cycle_finish_ns", "sweep_ns"};
+
+/* The stops by their cause. */
+static char *aihc_append_stops(char *cursor) {
+  cursor = aihc_append_text(cursor, ",\n  \"stops\": {");
+  for (unsigned cause = 0; cause < AIHC_STOP_CAUSE_COUNT; ++cause) {
+    cursor = aihc_append_text(cursor, cause == 0 ? "\n   \"" : ",\n   \"");
+    cursor = aihc_append_text(cursor, aihc_stop_cause_names[cause]);
+    cursor = aihc_append_histogram(
+        cursor, "\": {\"stop_ns\": ", &aihc_stop_cause_ns[cause]);
+    for (unsigned phase = 0; phase < AIHC_STOP_PHASE_COUNT; ++phase) {
+      cursor = aihc_append_text(cursor, ", \"");
+      cursor = aihc_append_text(cursor, aihc_stop_phase_names[phase]);
+      cursor = aihc_append_text(cursor, "\": ");
+      cursor = aihc_append_decimal(cursor, aihc_stop_phase_ns[cause][phase]);
+    }
+    cursor = aihc_append_text(cursor, "}");
+  }
+  return aihc_append_text(cursor, "}");
+}
 
 /* The collector profile as one JSON member. See "Collector profile" in
    docs/native-runtime-objects.md. */
@@ -616,6 +644,7 @@ static char *aihc_append_collector(char *cursor, const AihcMachine *machine) {
   cursor = aihc_append_histogram(cursor,
                                  ",\n  \"stop_wait_ns\": ", &aihc_stop_wait_ns);
   cursor = aihc_append_histogram(cursor, ",\n  \"park_ns\": ", &aihc_park_ns);
+  cursor = aihc_append_stops(cursor);
   cursor = aihc_append_histogram(
       cursor, ",\n  \"survivor_bytes\": ", &profile->survivor_bytes);
   cursor = aihc_append_histogram(
@@ -875,8 +904,8 @@ void aihc_runtime_statistics_report(void) {
   }
   AihcMemoryAccounts accounts;
   aihc_memory_accounts(&accounts);
-  /* The fixed text is less than 1300 bytes and the forty-five numbers take
-     at most 900. An allocation entry takes its name, which can double
+  /* The fixed text is less than 1350 bytes and the forty-six numbers take
+     at most 920. An allocation entry takes its name, which can double
      with escapes, and at most 90 more bytes. */
   size_t capacity = 2560 + AIHC_COLLECTOR_TEXT_BYTES;
   uint64_t entry_count = 0;
@@ -889,7 +918,7 @@ void aihc_runtime_statistics_report(void) {
     aihc_fail("out of memory");
   }
   char *cursor = text;
-  cursor = aihc_append_text(cursor, "{\"schema\": 7, \"peak_heap_bytes\": ");
+  cursor = aihc_append_text(cursor, "{\"schema\": 8, \"peak_heap_bytes\": ");
   cursor = aihc_append_decimal(cursor, capability->machine->heap_peak_bytes);
   cursor = aihc_append_text(cursor, ", \"allocated_bytes\": ");
   cursor = aihc_append_decimal(cursor, allocated);
@@ -924,6 +953,9 @@ void aihc_runtime_statistics_report(void) {
   cursor = aihc_append_text(cursor, ", \"gc_gen2_limit_count\": ");
   cursor =
       aihc_append_decimal(cursor, capability->machine->gc_gen2_limit_count);
+  cursor = aihc_append_text(cursor, ", \"gc_soft_limit_count\": ");
+  cursor =
+      aihc_append_decimal(cursor, capability->machine->gc_soft_limit_count);
   cursor = aihc_append_text(cursor, ", \"gc_copied_gen1_bytes\": ");
   cursor = aihc_append_decimal(cursor, copied[1]);
   cursor = aihc_append_text(cursor, ", \"gc_copied_gen2_bytes\": ");
@@ -2656,6 +2688,7 @@ AihcCapability *aihc_machine_new(uint64_t global_count) {
   aihc_gc_apply_options(capability);
   capability->machine->heap_max_bytes = aihc_rts_heap_max_bytes();
   capability->machine->heap_limit_enabled = aihc_rts_heap_limit_enabled() != 0;
+  capability->machine->soft_limit_bytes = aihc_gc_soft_limit();
   aihc_gc_apply_limit(capability);
   aihc_gc_collect(capability, 0, 0, NULL, NULL);
   /* The capabilities exist now, and the main thread does not. */
@@ -2795,6 +2828,12 @@ static void aihc_suspend_result(AihcThread *thread, AihcValue *continuation,
   if (aihc_value_info_table(object)->needs_eval != AIHC_NEEDS_EVAL_NONE) {
     aihc_suspend_eval(thread, object, continuation);
   } else {
+    /* A thunk that updates itself can be a value now, and the pointers to
+       it have no tag. */
+    if (aihc_tag_of(value) == 0) {
+      value = aihc_tag_pointer(object,
+                               aihc_info_tag(aihc_value_info_table(object)));
+    }
     aihc_suspend_continue(thread, continuation, 1, value);
   }
 }
@@ -3556,6 +3595,11 @@ void aihc_object_unlock(AihcMachine *machine) {
 AihcHistogram aihc_stop_ns;
 AihcHistogram aihc_stop_wait_ns;
 AihcHistogram aihc_park_ns;
+AihcHistogram aihc_stop_cause_ns[AIHC_STOP_CAUSE_COUNT];
+uint64_t aihc_stop_phase_ns[AIHC_STOP_CAUSE_COUNT][AIHC_STOP_PHASE_COUNT];
+/* The cause of the active stop. The leader of the stop writes and reads
+   it. */
+static AihcStopCause aihc_stop_cause;
 /* The time of the request of the active stop. The leader of the stop
    writes and reads it, with the stop lock. */
 static uint64_t aihc_stop_requested_ns;
@@ -3593,8 +3637,15 @@ void aihc_safepoint(AihcCapability *capability, uint64_t root_count,
   aihc_roots_leave(capability, &frame);
 }
 
-void aihc_stop_begin(AihcCapability *capability, uint64_t root_count,
-                     AihcSlot *roots) {
+void aihc_stop_phase_add(const AihcCapability *capability, AihcStopPhase phase,
+                         uint64_t duration_ns) {
+  if (capability->machine->stop_lock != NULL && capability->stop_depth != 0) {
+    aihc_stop_phase_ns[aihc_stop_cause][phase] += duration_ns;
+  }
+}
+
+void aihc_stop_begin(AihcCapability *capability, AihcStopCause cause,
+                     uint64_t root_count, AihcSlot *roots) {
   AihcMachine *machine = capability->machine;
   if (machine->stop_lock == NULL || capability->stop_depth++ != 0) {
     return;
@@ -3613,8 +3664,10 @@ void aihc_stop_begin(AihcCapability *capability, uint64_t root_count,
   while (machine->parked_count + 1 != machine->running_count) {
     aihc_host_condition_wait(machine->stop_condition, machine->stop_lock);
   }
-  aihc_histogram_add(&aihc_stop_wait_ns,
-                     aihc_host_monotonic_ns() - aihc_stop_requested_ns);
+  uint64_t wait_ns = aihc_host_monotonic_ns() - aihc_stop_requested_ns;
+  aihc_histogram_add(&aihc_stop_wait_ns, wait_ns);
+  aihc_stop_cause = cause;
+  aihc_stop_phase_ns[cause][AIHC_STOP_PHASE_WAIT] += wait_ns;
   aihc_host_lock_release(machine->stop_lock);
   aihc_roots_leave(capability, &frame);
 }
@@ -3625,8 +3678,9 @@ void aihc_stop_end(AihcCapability *capability) {
     return;
   }
   aihc_host_lock_acquire(machine->stop_lock);
-  aihc_histogram_add(&aihc_stop_ns,
-                     aihc_host_monotonic_ns() - aihc_stop_requested_ns);
+  uint64_t stop_ns = aihc_host_monotonic_ns() - aihc_stop_requested_ns;
+  aihc_histogram_add(&aihc_stop_ns, stop_ns);
+  aihc_histogram_add(&aihc_stop_cause_ns[aihc_stop_cause], stop_ns);
   __atomic_store_n(&machine->stop_requested, 0, __ATOMIC_RELEASE);
   aihc_host_condition_broadcast(machine->stop_condition);
   aihc_host_lock_release(machine->stop_lock);
@@ -4645,9 +4699,11 @@ const AihcResume *aihc_no_duplicate(AihcCapability *capability,
       continue;
     }
     AihcValue *thunk = (AihcValue *)(uintptr_t)frame->fields[1];
-    if (aihc_value_info_table(thunk)->object_kind == AIHC_OBJECT_INDIRECTION) {
+    if (aihc_value_info_table(thunk)->object_kind == AIHC_OBJECT_INDIRECTION ||
+        aihc_value_info_table(thunk)->needs_eval == AIHC_NEEDS_EVAL_NONE) {
       /* Another evaluation finished the thunk, and a collection made it an
-         indirection. Field zero is the value. */
+         indirection. Field zero is the value. A thunk that updates itself
+         is the value. */
       lowest = frame;
     } else {
       if ((aihc_thunk_settled_header(thunk) & AIHC_HEADER_TAG_MASK) == 0) {
@@ -4693,6 +4749,11 @@ const AihcResume *aihc_no_duplicate(AihcCapability *capability,
   }
   AihcValue *thunk = (AihcValue *)(uintptr_t)lowest->fields[1];
   AihcValue *parent = (AihcValue *)(uintptr_t)lowest->fields[0];
+  if (aihc_value_info_table(thunk)->needs_eval == AIHC_NEEDS_EVAL_NONE) {
+    aihc_object_unlock(machine);
+    aihc_suspend_result(current, parent, (AihcSlot)(uintptr_t)thunk);
+    return aihc_select_thread(capability, current);
+  }
   AihcBlackholeQueue *queue = NULL;
   AihcThread *owner = aihc_thunk_owner(thunk, &queue);
   if (owner == NULL) {
@@ -4839,6 +4900,11 @@ static AihcValue *aihc_update_blackhole_mode(AihcCapability *capability,
     /* Another evaluation of the thunk finished first, and a collection
        made the thunk an indirection to that value. The value stands. That
        update woke the waiters, and nothing claims an indirection. */
+    return value;
+  }
+  if (aihc_value_info_table(object)->needs_eval == AIHC_NEEDS_EVAL_NONE) {
+    /* A thunk that updates itself is a value now, because another evaluation
+       of it finished first. That value stands. */
     return value;
   }
   if (kind != AIHC_OBJECT_THUNK) {
@@ -5000,6 +5066,7 @@ static int aihc_thunk_claimed_by_current(AihcCapability *capability,
 
 extern const AihcInfo aihc_lir_restore_mask_info;
 extern const AihcInfo aihc_lir_ap_stack_info;
+extern const AihcInfo aihc_lir_cps_update_info;
 
 /* The words of a restore-mask frame: the header, the parent, the state. */
 #define AIHC_RESTORE_MASK_WORDS 3
@@ -6124,6 +6191,18 @@ const AihcResume *aihc_ap_stack_enter(AihcCapability *capability, AihcValue *ap,
   ap->fields[2] = 0;
   ap->fields[3] = 0;
   aihc_stack_resume_after(capability, continuation);
+  /* An evaluation that pushes no update frame leaves the update to the thunk.
+     See selfUpdatingThunkArity in the Lir lowering. */
+  if (aihc_value_info_table(continuation)->frame_kind != AIHC_FRAME_UPDATE ||
+      continuation->fields[1] != (AihcSlot)(uintptr_t)ap) {
+    AihcValue *parent = continuation;
+    AihcValue *frame = aihc_stack_push(
+        capability, 3, &parent); /* the header, the parent, and the thunk */
+    frame->header = (AihcSlot)(uintptr_t)&aihc_lir_cps_update_info;
+    frame->fields[0] = (AihcSlot)(uintptr_t)parent;
+    frame->fields[1] = (AihcSlot)(uintptr_t)ap;
+    continuation = frame;
+  }
   /* The frozen work ran with its own masking state. A restore-mask frame
      gives the state of this thread back when the work returns. */
   if (thread->mask_state != mask) {

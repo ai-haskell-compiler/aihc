@@ -1,5 +1,6 @@
 {-# LANGUAGE CApiFFI #-}
 {-# LANGUAGE MagicHash #-}
+{-# LANGUAGE PatternSynonyms #-}
 
 -- | Raw IO over runtime-owned IO resources. 'FD' wraps one runtime
 -- resource and gives it the device classes that the handle layer uses.
@@ -68,11 +69,30 @@ import GHC.Prim (Addr#)
 
 -- | A runtime IO resource. The flag records an explicit non-blocking mode request.
 -- The runtime can also set the OS flag before an IO request.
-data FD = FD
-  { fdFD :: !CInt,
-    fdIsNonBlocking :: !Int,
+data FD = RuntimeFD
+  { descriptorNumber :: !CInt,
+    nonBlockingFlag :: !Int,
     fdHandle :: !IOHandle
   }
+
+-- | The constructor of GHC, which has only the descriptor and the flag.
+-- Packages such as @streamly@ make an 'FD' with it.
+--
+-- The evaluation of the 'FD' makes a runtime resource for the descriptor.
+-- The open mode of the descriptor tells which operations the resource has.
+-- For a bad descriptor, each operation gives an IO error.
+pattern FD :: CInt -> Int -> FD
+pattern FD {fdFD, fdIsNonBlocking} <- RuntimeFD fdFD fdIsNonBlocking _
+  where
+    FD descriptor flag = RuntimeFD descriptor flag (unsafePerformIO (adoptDescriptor descriptor))
+
+{-# COMPLETE FD #-}
+
+adoptDescriptor :: CInt -> IO IOHandle
+adoptDescriptor descriptor = do
+  mode <- descriptorMode (fromIntegral descriptor)
+  -- With a valid mode, the resource keeps the error of the descriptor.
+  adoptIOHandle (fromIntegral descriptor) (if mode < 0 then ioModeNumber ReadMode else mode)
 
 instance Show FD where
   showsPrec _ _ = showString "<fd>"
@@ -83,15 +103,15 @@ dEFAULT_BUFFER_SIZE = 8192
 
 -- | The 'FD' for standard input, descriptor 0.
 stdin :: FD
-stdin = FD 0 0 (unsafePerformIO stdinHandle)
+stdin = RuntimeFD 0 0 (unsafePerformIO stdinHandle)
 
 -- | The 'FD' for standard output, descriptor 1.
 stdout :: FD
-stdout = FD 1 0 (unsafePerformIO stdoutHandle)
+stdout = RuntimeFD 1 0 (unsafePerformIO stdoutHandle)
 
 -- | The 'FD' for standard error, descriptor 2.
 stderr :: FD
-stderr = FD 2 0 (unsafePerformIO stderrHandle)
+stderr = RuntimeFD 2 0 (unsafePerformIO stderrHandle)
 
 -- | The mode number of the runtime open request.
 ioModeNumber :: IOMode -> Int
@@ -113,7 +133,7 @@ openFile path mode _nonBlocking = do
       descriptor <- ioHandleDescriptor rawHandle
       directory <- c_fd_is_directory (fromIntegral descriptor)
       case directory == 0 of
-        True -> return (FD (fromIntegral descriptor) 0 rawHandle, Stream)
+        True -> return (RuntimeFD (fromIntegral descriptor) 0 rawHandle, Stream)
         False -> do
           _ <- closeIOHandle rawHandle
           ioError (IOError Nothing InappropriateType "openFile" "is a directory" Nothing (Just path))
@@ -133,7 +153,7 @@ mkFD descriptor mode _stat _isSocket _isNonBlocking = do
   rawHandle <- adoptIOHandle (fromIntegral descriptor) (ioModeNumber mode)
   errno <- openResultError rawHandle
   case errno == 0 of
-    True -> return (FD descriptor 0 rawHandle, Stream)
+    True -> return (RuntimeFD descriptor 0 rawHandle, Stream)
     False -> ioError (errnoToIOError "GHC.IO.FD.mkFD" (Errno (fromIntegral errno)) Nothing Nothing)
 
 -- | Change the descriptor flags before transfer to a child process.
@@ -141,15 +161,15 @@ mkFD descriptor mode _stat _isSocket _isNonBlocking = do
 -- change the flags of a descriptor that the runtime did not open.
 setNonBlockingMode :: FD -> Bool -> IO FD
 setNonBlockingMode fd enabled = do
-  flags <- throwErrnoIfMinus1Retry location (c_fcntl_read (fdFD fd) f_GETFL)
+  flags <- throwErrnoIfMinus1Retry location (c_fcntl_read (descriptorNumber fd) f_GETFL)
   let updated = case enabled of
         True -> flags .|. o_NONBLOCK
         False -> flags .&. complement o_NONBLOCK
       mode = case enabled of
         True -> 1
         False -> 0
-  throwErrnoIfMinus1Retry_ location (c_fcntl_write (fdFD fd) f_SETFL updated)
-  return fd {fdIsNonBlocking = mode}
+  throwErrnoIfMinus1Retry_ location (c_fcntl_write (descriptorNumber fd) f_SETFL updated)
+  return fd {nonBlockingFlag = mode}
   where
     location = "GHC.IO.FD.setNonBlockingMode"
 
@@ -262,7 +282,7 @@ instance IODevice FD where
             rawHandle <- adoptIOHandle (fromIntegral duplicate) mode
             errno <- openResultError rawHandle
             case errno == 0 of
-              True -> return fd {fdFD = duplicate, fdHandle = rawHandle}
+              True -> return fd {descriptorNumber = duplicate, fdHandle = rawHandle}
               False -> ioError (errnoToIOError location (Errno (fromIntegral errno)) Nothing Nothing)
     where
       location = "GHC.IO.FD.dup"

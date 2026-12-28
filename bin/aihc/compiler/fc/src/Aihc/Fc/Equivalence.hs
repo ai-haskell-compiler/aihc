@@ -79,6 +79,7 @@ alphaCorrespondence leftHoles rightHoles left right =
         (TyApp f a, TyApp g b) -> ty scope f g >> ty scope a b
         (TyFun a b c d, TyFun e f g h) -> ty scope a e >> ty scope b f >> ty scope c g >> ty scope d h
         (TyForAll a body, TyForAll b body') -> binder scope a b >>= \inner -> ty inner body body'
+        (TyExists a body, TyExists b body') -> binder scope a b >>= \inner -> ty inner body body'
         (TyEq a b, TyEq c d) -> ty scope a c >> ty scope b d
         _ -> lift Nothing
 
@@ -135,6 +136,11 @@ alphaCorrespondence leftHoles rightHoles left right =
           zipWithM_ (alternative inner) (NE.toList alts) (NE.toList alts')
         (ExAbsurd s a, ExAbsurd s' b) -> expr scope s s' >> ty scope a b
         (ExCast a x, ExCast b y) -> expr scope a b >> coercion scope x y
+        (ExPack p w a, ExPack q v b) -> ty scope p q >> ty scope w v >> expr scope a b
+        (ExUnpack t a package body, ExUnpack u b package' body') -> do
+          expr scope package package'
+          inner <- binder scope t u >>= \typed -> binder typed a b
+          expr inner body body'
         (ExCoercion x, ExCoercion y) -> coercion scope x y
         (ExForeignCall a xs as, ExForeignCall b ys bs) -> do
           check (foreignCallName a == foreignCallName b && foreignCallConvention a == foreignCallConvention b && foreignCallDependencies a == foreignCallDependencies b)

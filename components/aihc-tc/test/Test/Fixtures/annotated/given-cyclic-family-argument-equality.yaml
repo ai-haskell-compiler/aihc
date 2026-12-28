@@ -23,7 +23,7 @@ annotated:
   └─ type: ∀ a. (Store (Pixel (Alpha a))) ⇒ Pixel (Alpha a) → Flag
   use :: (a ~ Alpha (Opaque a), Store (Pixel a)) => Pixel a -> Flag
   use x = onAlpha x
-  │   │   └─ type: Pixel (Alpha (Opaque a)) → Flag; type-args: Opaque a; evidence: cast(given Store Pixel a, Store Pixel given a ~ Alpha (Opaque a))
+  │   │   └─ type: Pixel (Alpha (Opaque a)) → Flag; type-args: Opaque a; evidence: cast(cast(given Store Pixel a, Store Pixel given a ~ Alpha (Opaque a)), sym (Store trans (Pixel Alpha Opaque given a ~ Alpha (Opaque a)) (Pixel Alpha sym (Opaque given a ~ Alpha (Opaque a)))))
   │   └─ type: Pixel a
   └─ type: ∀ a. (a ~ (Alpha (Opaque a)), Store (Pixel a)) ⇒ Pixel a → Flag
 extensions: [TypeFamilies, GADTs]

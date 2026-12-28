@@ -250,6 +250,7 @@ linkPrograms reporter options adjust targetsOf = do
               compileKeepLir = buildKeepLir options,
               compileKeepNative = buildKeepNative options,
               compilePackagePatches = planPackagePatches (buildPlanOptions options),
+              compileObjectModel = buildObjectModel options,
               compileLint = buildLint options,
               compileCheckPrimBounds = buildCheckPrimBounds options,
               compileProfileAllocations = buildProfileAllocations options,

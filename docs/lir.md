@@ -347,7 +347,8 @@ Runtime helpers read fields with direct loads. Byte fields use zero extension.
 The offsets use the target word size on 32-bit and 64-bit targets.
 
 An info table describes one kind of heap object. The header of a heap object
-is the address of its info table. GC-GRIN emits one info table per object kind
+is the address of its info table, or a tag word in a build with enumerated
+eval and apply. GC-GRIN emits one info table per object kind
 as a read-only data object, so every backend receives the same layout and emits
 it as bytes. No backend computes an info table of its own.
 
@@ -355,9 +356,17 @@ An info table is four word-wide fields followed by one `i16` field, four
 byte-wide fields, and one more `i16` field. A pointer field is `ptr` and a
 code field is `code`; a kind is an `i8`. Word field `k` starts at offset `k`
 words. The other fields start at offset four words plus `0`, `2`, `3`, `4`,
-`5`, and `6`. The table is aligned to the word size, so the same text suits
-every target. The table is 40 bytes on a 64-bit target and 24 bytes on
+`5`, and `6`. The table is aligned to eight bytes on every target, so bit two
+of its address is zero. The table is 40 bytes on a 64-bit target and 24 bytes on
 wasm32.
+
+In a whole-program build with enumerated eval and apply, the header of a
+constructor, a closure, or a thunk is a tag word and not an address. The
+`backend_entry` of its table is the same word. Thus the runtime can get the
+header from the table. A dispatch function and a case select their alternative
+with the number in the tag word. The table of a continuation frame keeps its
+code address. See the section about tag words in
+[native-runtime-objects.md](native-runtime-objects.md).
 
 A partial constructor, and a closure that takes two or more argument groups,
 have one more `ptr` field, `next`, at offset four words plus `8`
@@ -410,6 +419,8 @@ Forward frames and externally exposed functions keep their existing entries.
 A thunk can also use its body as the `backend_entry`, when the body has no direct caller and no GC reservation.
 The body accepts the thunk and the continuation, and loads the free variables after the owner word.
 A thunk body with a reservation keeps its stub: a replay could not load the free variables again, because another capability can update the thunk in the meantime, and the collector does not scan the free variables of an evaluated thunk.
+In a build with enumerated eval and apply, a thunk body with a reservation also loads its free variables.
+Its replay goes to the runtime entry for thunks, which evaluates the thunk again.
 
 The lowering puts a stub directly before its function.
 If a function has more than one stub, only the first one goes there.
@@ -969,7 +980,8 @@ The lowering keeps the control model of CPS-GRIN:
   not compare the chunk of the frame with the stack limit. When the object
   is a thunk that no thread claimed, and the update frame fits in the chunk,
   the helper pushes the update frame and enters the thunk. Each other case
-  goes to `aihc_lir_eval_slow`. When `%hp` is above the heap limit, a value
+  goes to `aihc_lir_eval_slow`. A program that enumerates its thunks calls
+  only `aihc_lir_eval_slow`. When `%hp` is above the heap limit, a value
   and a thunk also go there, so each path is a safepoint.
 - A continue helper enters a frame: the frame becomes `%sp`. That pops the
   frame and every frame above it. When the end of the chunk of the frame
@@ -1160,6 +1172,7 @@ The units are:
   `aihc_runtime_environment_initialize` keeps the `AIHC_RTS_STATS` value.
   The parsed settings live in globals of the unit, and the C runtime reads
   them through `aihc_rts_heap_max_bytes`, `aihc_rts_heap_limit_enabled`,
+  `aihc_rts_soft_limit_bytes`, `aihc_rts_soft_limit_set`,
   and `aihc_rts_stats_path`. No C structure describes them.
 
 A unit reaches the C runtime only through functions, never through the fields

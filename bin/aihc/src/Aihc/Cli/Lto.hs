@@ -14,7 +14,7 @@ module Aihc.Cli.Lto
 where
 
 import Aihc.Cli.ArtifactCache (hashChunks, sourceFilesHash)
-import Aihc.Cli.Install (FcModule (..), LowerTimings (..), ModuleCompileConfig (..), ModuleOutputPaths (..), backendOptionsKey, compileFcModules, liveHeapProbe, moduleOutputPaths, noLiveProbe, optimizeFcProgram)
+import Aihc.Cli.Install (FcModule (..), LowerTimings (..), ModuleCompileConfig (..), ModuleOutputPaths (..), backendOptionsKey, compileFcModules, enumeratesObjects, liveHeapProbe, moduleOutputPaths, noLiveProbe, optimizeFcProgram)
 import Aihc.Cli.LiveHeap (renderLiveHeap)
 import Aihc.Cli.TaskGraph (renderDuration)
 import Aihc.Fc qualified as Fc
@@ -65,7 +65,9 @@ compileLtoProgram primPackage config buildRoot corePaths = do
     exists <- doesFileExist path
     unless exists (ioError (userError ("The System FC of a module of the program is absent: " <> path)))
   inputsHash <- sourceFilesHash "" corePaths
-  let current = hashChunks (map BS8.pack [backendOptionsKey config, inputsHash])
+  -- The object model changes this object only. The packages stop at System
+  -- FC, so it is not a part of 'backendOptionsKey'.
+  let current = hashChunks (map BS8.pack ([backendOptionsKey config, inputsHash] <> ["enumerated-objects" | enumeratesObjects config]))
   previous <- readStamp stampPath
   objectExists <- doesFileExist object
   -- A @--keep-core@ build also needs the merged System FC beside the

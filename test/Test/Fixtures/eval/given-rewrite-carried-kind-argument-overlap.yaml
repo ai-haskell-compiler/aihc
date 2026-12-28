@@ -1,0 +1,28 @@
+extensions: [AllowAmbiguousTypes, DataKinds, FlexibleContexts, FlexibleInstances, GADTs, PolyKinds, RankNTypes, ScopedTypeVariables, StandaloneKindSignatures]
+modules:
+  - |
+    {-# LANGUAGE AllowAmbiguousTypes, DataKinds, FlexibleContexts, FlexibleInstances, GADTs, PolyKinds, RankNTypes, ScopedTypeVariables, StandaloneKindSignatures #-}
+    module Test where
+    import GHC.Types (Constraint, Type)
+    type Eql :: k -> k -> Type
+    data Eql a b where
+      Refl :: Eql a a
+    type P :: k -> Type
+    data P a = P
+    type T :: Type -> Type
+    data T k = MkT
+    type C :: T k -> Constraint
+    class C x where
+      c :: P x -> Int
+    instance {-# OVERLAPPABLE #-} C (x :: T k) where
+      c _ = 1
+    instance C ('MkT :: T Int) where
+      c _ = 2
+    f :: forall k. Eql k Int -> Int
+    f Refl = c (P :: P ('MkT :: T k))
+    result :: Int
+    result = f Refl
+expression: result
+output: "I# 2"
+status: pass
+reason: The constructor MkT has no visible argument. The given k ~ Int changes only the kind argument that it carries, and the instance for T Int is then correct.

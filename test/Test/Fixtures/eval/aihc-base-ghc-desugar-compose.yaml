@@ -1,0 +1,14 @@
+modules:
+  - |
+    module Test where
+
+    import GHC.Desugar ((>>>))
+
+    answer :: Bool
+    answer = ((+ 1) >>> show) (41 :: Int) == "42"
+output: |
+  True
+expression: |
+  answer
+status: pass
+reason: As in GHC, GHC.Desugar exports the composition of arrows. brillo imports it.

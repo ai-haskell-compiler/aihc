@@ -1,0 +1,23 @@
+extensions: [FlexibleContexts, FlexibleInstances, GADTs, MultiParamTypeClasses, UndecidableInstances]
+modules:
+  - |
+    {-# LANGUAGE FlexibleContexts, FlexibleInstances, GADTs, MultiParamTypeClasses, UndecidableInstances #-}
+    module Test where
+
+    data Is a b where
+      Refl :: Is a a
+    class C t b where
+      c :: t -> b -> String
+    instance {-# OVERLAPPABLE #-} Num b => C t b where
+      c _ _ = "general"
+    instance {-# OVERLAPPABLE #-} Show b => C Char b where
+      c _ b = "char " ++ show b
+    instance C Char Int where
+      c _ _ = "char and int"
+    f :: Is a Char -> a -> String
+    f Refl x = c x 3
+expression: f Refl 'q'
+output: ""
+error: "typecheck error: Test: unsolved constraint C a t0\nTest: unsolved constraint Num t0"
+status: fail
+reason: The solver waits for the type of the literal, because the instance C Char Int can still match. Defaulting must select the instances by the normal form of the wanted too. Then the type of the literal is ambiguous, as in GHC.

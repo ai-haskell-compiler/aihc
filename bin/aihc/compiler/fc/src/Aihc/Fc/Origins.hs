@@ -106,6 +106,9 @@ exprOrigins expr =
     ExCoercion proof -> coercionOrigins proof
     ExAbsurd scrutinee resultType -> exprOrigins scrutinee <> typeOrigins resultType
     ExCast inner coercion -> exprOrigins inner <> coercionOrigins coercion
+    ExPack package witness payload -> typeOrigins package <> typeOrigins witness <> exprOrigins payload
+    ExUnpack typeBinder binder package body ->
+      binderOrigins typeBinder <> binderOrigins binder <> exprOrigins package <> exprOrigins body
     ExForeignCall call types arguments ->
       nameOriginPair (foreignCallName call)
         <> foldMap foreignImportDependencyOrigins (foreignCallDependencies call)
@@ -164,6 +167,7 @@ typeOrigins ty =
     TyFun r1 r2 argument result ->
       typeOrigins r1 <> typeOrigins r2 <> typeOrigins argument <> typeOrigins result
     TyForAll binder body -> binderOrigins binder <> typeOrigins body
+    TyExists binder body -> binderOrigins binder <> typeOrigins body
     TyEq left right -> typeOrigins left <> typeOrigins right
 
 nameOriginPair :: Name -> Set (PackageId, Text)

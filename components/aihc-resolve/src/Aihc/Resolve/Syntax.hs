@@ -1016,6 +1016,8 @@ data Type
     TQuasiQuote Text Text
   | -- | @forall a. ty@
     TForall ForallTelescope Type
+  | -- | @exists a. ty@
+    TExists [TyVarBinder] Type
   | -- | @Maybe a@
     TApp Type Type
   | -- | @Proxy \@Type@
@@ -1845,6 +1847,7 @@ instance NFData Type where
       TStar a -> a `seq` ()
       TQuasiQuote a b -> a `seq` b `seq` ()
       TForall a b -> rnf a `seq` rnf b
+      TExists a b -> rnf a `seq` rnf b
       TApp a b -> rnf a `seq` rnf b
       TTypeApp a b -> rnf a `seq` rnf b
       TInfix a b c d -> c `seq` rnf a `seq` rnf b `seq` rnf d

@@ -93,6 +93,7 @@ divergingArityWith env0 known = go 0 env0
         ExLam binder body -> go (count + 1) (extendBinder env binder) body
         ExTyLam binder body -> go count (extendBinder env binder) body
         ExCast body _ -> go count env body
+        ExPack _ _ body -> go count env body
         _
           | divergesWith env known expr -> Just count
           | otherwise -> Nothing
@@ -115,8 +116,11 @@ divergesWith env known expr =
     ExLet bind body ->
       (isStrictBinder env (bindBinder bind) && divergesWith env known (bindRhs bind))
         || divergesWith (extendBinder env (bindBinder bind)) known body
+    -- The form does not evaluate the package.
+    ExUnpack typeBinder binder _ body -> divergesWith (extendBinder (extendBinder env typeBinder) binder) known body
     ExRec binds body -> divergesWith (List.foldl' extendBinder env (map bindBinder binds)) known body
     ExCast body _ -> divergesWith env known body
+    ExPack _ _ body -> divergesWith env known body
     ExTyLam binder body -> divergesWith (extendBinder env binder) known body
     ExLam {} -> False
     _ ->
@@ -172,6 +176,8 @@ divergingPart env known expr =
     ExApp function _
       | diverges env known function -> divergingPart env known function
     ExCast body _
+      | diverges env known body -> divergingPart env known body
+    ExPack _ _ body
       | diverges env known body -> divergingPart env known body
     _ -> expr
 
@@ -306,6 +312,7 @@ floatBottoms env0 known program =
         ExLam binder body -> ExLam binder <$> root visit owner (scope <> [ScopedValue binder]) (extendBinder env binder) body
         ExTyLam binder body -> ExTyLam binder <$> root visit owner (scope <> [ScopedType binder]) (extendBinder env binder) body
         ExCast body coercion -> (`ExCast` coercion) <$> root visit owner scope env body
+        ExPack package witness body -> ExPack package witness <$> root visit owner scope env body
         _ -> children visit owner scope env expr
     walk visit owner scope env expr
       | floatable env expr = do
@@ -325,6 +332,10 @@ floatBottoms env0 known program =
           rhs <- walk visit owner scope env (bindRhs bind)
           let binder = bindBinder bind
           ExLet bind {bindRhs = rhs} <$> walk visit owner (scope <> [ScopedValue binder]) (extendBinder env binder) body
+        ExUnpack typeBinder binder package body -> do
+          package' <- walk visit owner scope env package
+          ExUnpack typeBinder binder package'
+            <$> walk visit owner (scope <> [ScopedType typeBinder, ScopedValue binder]) (extendBinder (extendBinder env typeBinder) binder) body
         ExRec binds body -> do
           let binders = map bindBinder binds
               scope' = scope <> map ScopedValue binders
@@ -341,6 +352,7 @@ floatBottoms env0 known program =
           ExCase scrutinee' binder <$> mapM alternative alternatives
         ExAbsurd scrutinee resultType -> (`ExAbsurd` resultType) <$> walk visit owner scope env scrutinee
         ExCast body coercion -> (`ExCast` coercion) <$> walk visit owner scope env body
+        ExPack package witness body -> ExPack package witness <$> walk visit owner scope env body
         ExForeignCall call types arguments -> ExForeignCall call types <$> mapM (walk visit owner scope env) arguments
     floatable env expr =
       isDivergingCall expr
@@ -569,6 +581,7 @@ exprTypeVariables expr =
     ExLam binder body -> typeVariables (binderType binder) <> exprTypeVariables body
     ExTyLam binder body -> typeVariables (binderType binder) <> exprTypeVariables body
     ExLet bind body -> typeVariables (binderType (bindBinder bind)) <> exprTypeVariables (bindRhs bind) <> exprTypeVariables body
+    ExUnpack typeBinder binder package body -> typeVariables (binderType typeBinder) <> typeVariables (binderType binder) <> exprTypeVariables package <> exprTypeVariables body
     ExRec binds body -> foldMap (\bind -> typeVariables (binderType (bindBinder bind)) <> exprTypeVariables (bindRhs bind)) binds <> exprTypeVariables body
     ExCase scrutinee binder alternatives ->
       exprTypeVariables scrutinee
@@ -576,6 +589,7 @@ exprTypeVariables expr =
         <> foldMap alternativeTypeVariables alternatives
     ExAbsurd scrutinee ty -> exprTypeVariables scrutinee <> typeVariables ty
     ExCast body coercion -> exprTypeVariables body <> coercionTypeVariables coercion
+    ExPack package witness body -> typeVariables package <> typeVariables witness <> exprTypeVariables body
     ExCoercion coercion -> coercionTypeVariables coercion
     ExForeignCall _ types arguments -> foldMap typeVariables types <> foldMap exprTypeVariables arguments
   where
@@ -621,6 +635,7 @@ typeVariables ty =
     TyApp function argument -> typeVariables function <> typeVariables argument
     TyFun r1 r2 argument result -> typeVariables r1 <> typeVariables r2 <> typeVariables argument <> typeVariables result
     TyForAll binder body -> typeVariables (binderType binder) <> typeVariables body
+    TyExists binder body -> typeVariables (binderType binder) <> typeVariables body
     TyEq left right -> typeVariables left <> typeVariables right
 
 -- | Whether an expression uses a coercion variable.
@@ -628,12 +643,14 @@ mentionsCoercionVariable :: Expr -> Bool
 mentionsCoercionVariable expr =
   case expr of
     ExCast body coercion -> coercionHasVariable coercion || mentionsCoercionVariable body
+    ExPack _ _ body -> mentionsCoercionVariable body
     ExCoercion coercion -> coercionHasVariable coercion
     ExApp function argument -> mentionsCoercionVariable function || mentionsCoercionVariable argument
     ExTyApp function _ -> mentionsCoercionVariable function
     ExLam _ body -> mentionsCoercionVariable body
     ExTyLam _ body -> mentionsCoercionVariable body
     ExLet bind body -> mentionsCoercionVariable (bindRhs bind) || mentionsCoercionVariable body
+    ExUnpack _ _ package body -> mentionsCoercionVariable package || mentionsCoercionVariable body
     ExRec binds body -> any (mentionsCoercionVariable . bindRhs) binds || mentionsCoercionVariable body
     ExCase scrutinee _ alternatives -> mentionsCoercionVariable scrutinee || any (mentionsCoercionVariable . altRhs) alternatives
     ExAbsurd scrutinee _ -> mentionsCoercionVariable scrutinee

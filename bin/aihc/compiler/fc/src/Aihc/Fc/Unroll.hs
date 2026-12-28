@@ -138,10 +138,12 @@ walk env loops expr =
     ExLam binder body -> ExLam binder <$> go body
     ExTyLam binder body -> ExTyLam binder <$> go body
     ExLet bind body -> ExLet <$> goBind bind <*> go body
+    ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder <$> go package <*> go body
     ExCase scrutinee binder alternatives ->
       ExCase <$> go scrutinee <*> pure binder <*> mapM (\alternative -> (\rhs -> alternative {altRhs = rhs}) <$> go (altRhs alternative)) alternatives
     ExAbsurd scrutinee ty -> (`ExAbsurd` ty) <$> go scrutinee
     ExCast body coercion -> (`ExCast` coercion) <$> go body
+    ExPack package witness body -> ExPack package witness <$> go body
     ExForeignCall call types arguments -> ExForeignCall call types <$> mapM go arguments
     ExRec binds body -> do
       binds' <- mapM goBind binds
@@ -205,6 +207,7 @@ unrollCalls env loop@(Loop name parameters inner) depth expr
         ExLam binder body -> ExLam binder <$> under [binder] body
         ExTyLam binder body -> ExTyLam binder <$> under [binder] body
         ExLet bind body -> ExLet <$> goBind bind <*> under [bindBinder bind] body
+        ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder <$> go package <*> under [typeBinder, binder] body
         ExRec binds body -> do
           guardNames (map bindBinder binds)
           ExRec <$> mapM goBind binds <*> go body
@@ -221,6 +224,7 @@ unrollCalls env loop@(Loop name parameters inner) depth expr
           pure (ExCase scrutinee' binder alternatives')
         ExAbsurd scrutinee ty -> (`ExAbsurd` ty) <$> go scrutinee
         ExCast body coercion -> (`ExCast` coercion) <$> go body
+        ExPack package witness body -> ExPack package witness <$> go body
         ExForeignCall call types arguments -> ExForeignCall call types <$> mapM go arguments
   where
     go = unrollCalls env loop depth
@@ -318,9 +322,11 @@ reduce env = go
             -- A literal binding goes into its uses, so a case on it folds.
             rhs@ExLit {} -> go (substExpr (Map.singleton (binderName (bindBinder bind)) rhs) body)
             rhs -> ExLet bind {bindRhs = rhs} (go body)
+        ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder (go package) (go body)
         ExRec binds body -> ExRec [bind {bindRhs = go (bindRhs bind)} | bind <- binds] (go body)
         ExAbsurd scrutinee ty -> ExAbsurd (go scrutinee) ty
         ExCast body coercion -> ExCast (go body) coercion
+        ExPack package witness body -> ExPack package witness (go body)
 
 -- | The alternative that a literal selects: the alternative of the equal
 -- literal, or the default when no literal alternative is equal.
@@ -357,8 +363,10 @@ nodes expr =
     ExLam _ body -> 1 + nodes body
     ExTyLam _ body -> 1 + nodes body
     ExLet bind body -> 1 + nodes (bindRhs bind) + nodes body
+    ExUnpack _ _ package body -> 1 + nodes package + nodes body
     ExRec binds body -> 1 + sum (map (nodes . bindRhs) binds) + nodes body
     ExCase scrutinee _ alternatives -> 1 + nodes scrutinee + sum (fmap (nodes . altRhs) alternatives)
     ExAbsurd scrutinee _ -> 1 + nodes scrutinee
     ExCast body _ -> 1 + nodes body
+    ExPack _ _ body -> 1 + nodes body
     ExForeignCall _ _ arguments -> 1 + sum (map nodes arguments)

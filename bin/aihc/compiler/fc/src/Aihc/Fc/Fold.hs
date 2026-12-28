@@ -708,6 +708,8 @@ hasLiteralPrimitiveCall expr =
     ExCase scrutinee _ (NE.toList -> alternatives) -> hasLiteralPrimitiveCall scrutinee || any (hasLiteralPrimitiveCall . altRhs) alternatives
     ExAbsurd scrutinee _ -> hasLiteralPrimitiveCall scrutinee
     ExCast body _ -> hasLiteralPrimitiveCall body
+    ExPack _ _ payload -> hasLiteralPrimitiveCall payload
+    ExUnpack _ _ package body -> hasLiteralPrimitiveCall package || hasLiteralPrimitiveCall body
     ExForeignCall call _ arguments ->
       (foreignCallConvention call == Prim && not (null arguments) && all isLiteral arguments)
         || any hasLiteralPrimitiveCall arguments

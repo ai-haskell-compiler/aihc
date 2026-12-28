@@ -81,6 +81,7 @@ compilerHeaderTexts target =
   [ ("ghcautoconf.h", ghcautoconfHeader target),
     -- GHC uses this header to include both target configuration headers.
     ("ghcconfig.h", header "GHCCONFIG_H" ["#include \"ghcautoconf.h\"", "#include \"ghcplatform.h\""] []),
+    ("HsBase.h", hsBaseHeader),
     ("HsBaseConfig.h", header "HSBASECONFIG_H" ["#include \"ghcautoconf.h\""] (baseTypeMacros target)),
     ("EventConfig.h", header "EVENTCONFIG_H" ["#include \"ghcautoconf.h\""] (eventMacros target)),
     ("ghcplatform.h", ghcplatformHeader target),
@@ -269,7 +270,6 @@ ghcautoconfHeader target =
         "utime.h",
         "wchar.h"
       ]
-    headerMacroName = T.toUpper . T.map (\character -> if character == '/' || character == '.' then '_' else character)
     systemExtensions =
       [ "_ALL_SOURCE",
         "_DARWIN_C_SOURCE",
@@ -578,6 +578,29 @@ rtsHeader =
       "} RTS_FLAGS;",
       "extern RTS_FLAGS RtsFlags;"
     ]
+
+-- | The header of the C code in GHC's @base@.
+--
+-- Package C code includes it for the system headers that it includes. An
+-- example is @rawfilepath@, which has a copy of the C code of @process@ and
+-- gets @errno@ and @waitpid@ in this way. As in GHC, a system header is
+-- included only if the target has it. The header declares only the
+-- functions that @aihc_hsbase.c@ of @aihc-base@ defines.
+hsBaseHeader :: Text
+hsBaseHeader =
+  headerLines
+    "HSBASE_H"
+    ["#include \"HsBaseConfig.h\"", "#include \"HsFFI.h\"", "#include <stdbool.h>", "#include <stdio.h>", "#include <stdlib.h>", "#include <math.h>", "#include <time.h>"]
+    ( concatMap includeIfPresent ["sys/types.h", "unistd.h", "sys/stat.h", "fcntl.h", "termios.h", "signal.h", "errno.h", "string.h", "utime.h", "sys/utsname.h", "sys/time.h", "sys/times.h", "limits.h", "inttypes.h", "sys/resource.h", "sys/wait.h", "sys/select.h"]
+        <> ["int __hscore_o_" <> flag <> "(void);" | flag <- ["rdonly", "wronly", "rdwr", "append", "creat", "excl", "trunc", "noctty", "nonblock", "binary"]]
+        <> ["void debugBelch2(const char *s, char *t);"]
+    )
+  where
+    includeIfPresent name = ["#ifdef HAVE_" <> headerMacroName name, "#include <" <> name <> ">", "#endif"]
+
+-- | The part of a @HAVE_@ macro that names a system header.
+headerMacroName :: Text -> Text
+headerMacroName = T.toUpper . T.map (\character -> if character == '/' || character == '.' then '_' else character)
 
 -- | The @HTYPE_@ macros of GHC's @HsBaseConfig.h@.
 --

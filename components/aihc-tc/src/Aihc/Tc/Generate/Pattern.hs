@@ -1332,7 +1332,7 @@ solveScrutineeEquality scrutTy scrutCt = do
       pure $ case result of
         EqSolved -> []
         EqStuck stuck -> [stuck]
-        EqError err -> [err]
+        EqError _ -> [scrutCt]
     else
       if scrutineeIsTyVar
         then do
@@ -1439,6 +1439,7 @@ instantiateConstructorPatternWith extraUniversals scrutTy (ForAll tyVars predica
               pure (extend meta [])
           | otherwise -> do
               skolem <- setTyVarKind kind <$> freshSkolemTv (tvName tyVar)
+              recordMatchSkolems [skolem]
               pure (extend (TcTyVar skolem) [skolem])
 
 constructorResultTyVars :: TcType -> Set.Set Unique

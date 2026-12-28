@@ -13,6 +13,7 @@ where
 
 import Aihc.Cli.Build (buildWithConfig)
 import Aihc.Cli.Install (CompileObservation (..), ModuleCompileConfig (..), PhaseOutput (..))
+import Aihc.Cli.OptimizationPlan (ObjectModel (..))
 import Aihc.Cli.Options (BuildOptions (..), defaultPlanOptions)
 import Aihc.Cli.Progress (ProgressEvent (..), ProgressItem (..), ProgressReporter (..))
 import Aihc.Dev.Explore.Backend (backendDocuments)
@@ -104,6 +105,7 @@ runExplorerBuild input target directory level send = do
             buildInfoTableMap = False,
             buildLto = False,
             buildOptimization = level,
+            buildObjectModel = EnumeratedObjects,
             buildNoLink = False,
             buildOnlyDependencies = False,
             buildNoPie = False,

@@ -59,7 +59,7 @@ annotated:
   └─ $fDrop:eelsi ∷ ∀ els elsx i e. (HRemove els elsx i) ⇒ Drop (': e els) i
     dropAt (HSCons _ rest) = Box (hremove (Proxy :: Proxy i) rest)
     │       │      │ │       │    │        └─ type: Proxy i; type-args: N, i
-    │       │      │ │       │    └─ type: Proxy i → HSet elems → HSet elsx; type-args: elems, elsx, i, Proxy; evidence: cast(given HRemove els elsx i, HRemove nth[0](given ': e els ~ ': e elems) refl elsx refl i)
+    │       │      │ │       │    └─ type: Proxy i → HSet elems → HSet elsx; type-args: elems, elsx, i, Proxy; evidence: cast(given HRemove els elsx i, sym (HRemove sym (nth[0](given ': e els ~ ': e elems)) refl elsx refl i))
     │       │      │ │       └─ type: HSet elsx → Box; type-args: elsx
     │       │      │ └─ type: HSet elems
     │       │      └─ type: e
