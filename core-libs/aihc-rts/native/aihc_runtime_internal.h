@@ -1391,11 +1391,6 @@ int aihc_host_wake_prepare(AihcMachine *machine);
    object lock holder can take the heap lock and an inbox lock, but no
    holder of either lock collects. */
 void aihc_heap_lock(AihcMachine *machine);
-/* The prototype of a concurrent mark. When the count is on, the second
-   variable is the number of threads that wait for the heap lock. The
-   marker reads it and gives the lock up. */
-extern int aihc_heap_lock_counts;
-extern uint32_t aihc_heap_lock_waiters;
 /* Make the locks of the region table and of the gen2 segment lists before
    the workers start. */
 void aihc_gc_workers_init(void);

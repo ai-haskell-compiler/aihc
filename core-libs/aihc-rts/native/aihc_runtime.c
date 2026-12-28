@@ -3556,17 +3556,8 @@ void aihc_capability_object_unlock(AihcCapability *capability) {
   aihc_object_unlock(capability->machine);
 }
 
-int aihc_heap_lock_counts;
-uint32_t aihc_heap_lock_waiters;
-
 void aihc_heap_lock(AihcMachine *machine) {
   if (machine->heap_lock != NULL) {
-    if (aihc_heap_lock_counts) {
-      __atomic_fetch_add(&aihc_heap_lock_waiters, 1, __ATOMIC_RELAXED);
-      aihc_host_lock_acquire(machine->heap_lock);
-      __atomic_fetch_sub(&aihc_heap_lock_waiters, 1, __ATOMIC_RELAXED);
-      return;
-    }
     aihc_host_lock_acquire(machine->heap_lock);
   }
 }
