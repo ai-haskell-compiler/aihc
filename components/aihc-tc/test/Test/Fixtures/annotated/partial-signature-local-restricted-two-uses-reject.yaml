@@ -1,0 +1,24 @@
+extensions: [PartialTypeSignatures]
+modules:
+- |
+  {-# LANGUAGE PartialTypeSignatures #-}
+  module Test where
+  data Text = Text
+  data Char = Char
+  data Bool = True | False
+  class Render a where
+    render :: a -> Text
+  instance Render Char where
+    render _ = Text
+  instance Render Bool where
+    render _ = Text
+  data Pair a b = Pair a b
+  use = Pair (w Char) (w True)
+    where
+      w :: _ -> Text
+      w = render
+typechecks: [false]
+status: pass
+reason: The monomorphism restriction applies to the local binding w, which has
+  no argument. Its wildcard has one type, so two uses at different types are
+  an error, as in GHC.

@@ -1,0 +1,25 @@
+extensions: [MagicHash, PartialTypeSignatures]
+modules:
+- |
+  module GHC.Num where
+  import GHC.Prim (Int#)
+  import GHC.Types (Int (..))
+  data Integer = IS Int#
+  class Num a where
+    fromInteger :: Integer -> a
+  instance Num Integer where
+    fromInteger x = x
+- |
+  {-# LANGUAGE PartialTypeSignatures #-}
+  module Main where
+  import GHC.Num (Num)
+  import GHC.Types (Bool (..))
+  ignore :: Num a => a -> Bool
+  ignore _ = True
+  check :: _ -> Bool
+  check n = ignore n
+typechecks: [true, false]
+status: pass
+reason: The binding check quantifies the type of its wildcard. Thus defaulting
+  does not make it Integer, and the signature does not give the constraint, as
+  in GHC.
