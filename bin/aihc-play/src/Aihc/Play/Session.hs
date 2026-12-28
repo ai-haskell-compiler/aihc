@@ -236,8 +236,8 @@ checkProgram session modu source extensions = do
         [ "{-# LANGUAGE NoImplicitPrelude #-}",
           "module Aihc.Entry where",
           "import qualified Main",
-          "import GHC.TopHandler (runMainIO)",
-          "entry = runMainIO Main.main"
+          "import GHC.TopHandler (runEntryIO)",
+          "entry = runEntryIO Main.main"
         ]
 
 renderKind :: TcErrorKind -> String

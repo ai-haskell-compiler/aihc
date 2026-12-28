@@ -78,9 +78,10 @@ The ready branch passes captures directly and creates no heap frame.
 The slow branch stores captures in the normal continuation frame.
 A continuation frame is on the thread stack and not in the managed heap.
 The backend pushes the frame, and the push itself never collects.
-But the runtime charges each new stack chunk to the nursery, because a minor collection scans each young chunk.
-Thus the GC pass gives the store of a frame a heap reservation of zero words.
-The normalization merges it with the other reservations, as it merges a store.
+Thus the GC pass gives the store of a frame no heap reservation.
+The runtime charges each new stack chunk to the nursery, because a minor collection scans each young chunk.
+The backend checks the stack chunk one time for the frames that a function pushes.
+The cold path of this check collects when the charges used the nursery.
 A recursion that does not allocate then collects after about one nursery of stack growth.
 See "Thread stacks" in `docs/native-runtime-objects.md`.
 The runtime pushes an update frame on the stack when it enters a thunk.

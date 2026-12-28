@@ -419,9 +419,10 @@ which visits each unswept segment.
 A stack growth charges each new young chunk to the nursery, as a large object
 does. The charge lowers the heap limit, and the push loads the heap limit
 again. When the charges use the nursery, the limit goes below the nursery
-start. The GC pass puts a reservation of zero words before each frame push,
-and the evaluation helper checks the limit when its update frame grows the
-stack. Thus a recursion collects after about one nursery of young chunks,
+start. The backend puts a check of the stack chunk before the first frame
+push of a function. The cold path of that check collects when the limit is
+below the heap pointer. The evaluation helper checks the limit when its
+update frame grows the stack. Thus a recursion collects after about one nursery of young chunks,
 also when it does not allocate. Without this charge, a deep recursion between
 two collections made the next minor collection scan the whole stack.
 

@@ -165,8 +165,9 @@ It charges a chunk one time for each collection, so a push and a pop across one 
 After the call, the push loads the heap limit again.
 When the charges use the nursery, `heap_limit` goes below the nursery start, and each reservation collects.
 The first charge after a collection only empties the room, so each collection is followed by at least one chunk of progress.
-The GC pass gives each frame push a reservation of zero words, so compiled code collects after about one nursery of stack growth, also when it does not allocate.
-A frame push that only goes to an evaluation gets no reservation, because `aihc_lir_eval` and `aihc_lir_eval_single_entry` collect at their entry when the heap pointer is above the heap limit.
+The backend checks the stack chunk before the first frame push of a function, and the cold path of that check collects.
+Thus compiled code collects after about one nursery of stack growth, also when it does not allocate.
+A frame push that only goes to an evaluation has a check that does not collect, because `aihc_lir_eval` and `aihc_lir_eval_single_entry` collect at their entry when the heap pointer is above the heap limit.
 `aihc_lir_eval` collects in the same condition when its push of an update frame grows the stack.
 Refer to "Pause bound" in [gc-design.md](gc-design.md).
 A frame keeps the address of its parent in field zero.

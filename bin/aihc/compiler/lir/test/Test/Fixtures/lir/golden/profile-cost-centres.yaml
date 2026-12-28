@@ -29,60 +29,54 @@ expected: |
   entry:
     store ptr %$cps_return_3, [%base_2 + 80] align 1 word
     store ptr @aihc_cost_centre_0, [%base_2 + 72] align 1 word
-    %roots_4 = stack.alloc 8 align 8
-    %hp_limit_5 = load ptr [%base_2 + 24] align 1 word
-    %heap_fits_6 = le.u ptr %hp_0, %hp_limit_5
-    br %heap_fits_6, stack_check_9, gc_collect_7
+    %sp_end_6 = ptr.add %sp_1, 16
+    %sp_limit_7 = load ptr [%base_2 + 88] align 1 word
+    %stack_fits_8 = le.u ptr %sp_end_6, %sp_limit_7
+    br %stack_fits_8, stack_reserved_5, stack_full_4
 
-  stack_check_9:
-    %sp_end_10 = ptr.add %sp_1, 16
-    %sp_limit_11 = load ptr [%base_2 + 88] align 1 word
-    %stack_fits_12 = le.u ptr %sp_end_10, %sp_limit_11
-    br %stack_fits_12, gc_reserved_8, gc_collect_7
-
-  cold gc_collect_7:
+  cold stack_full_4:
     tailcall @aihc_lir_collect_replay_p(%hp_0, %sp_1, %base_2, %$cps_return_3, @aihc_f_aihc_entry___sentry, null, 1125899906842624, @aihc_lir_replay_info_p)
 
-  gc_reserved_8:
-    %sp_13 = ptr.add %sp_1, 16
+  stack_reserved_5:
+    %sp_9 = ptr.add %sp_1, 16
     store ptr @aihc_lir_info_0, [%sp_1] align 8 region stack
     store ptr %$cps_return_3, [%sp_1 + 8] align 8 region stack
     store ptr %sp_1, [%base_2 + 80] align 1 word
     store ptr @aihc_cost_centre_2, [%base_2 + 72] align 1 word
     store ptr %sp_1, [%base_2 + 80] align 1 word
     store ptr @aihc_cost_centre_1, [%base_2 + 72] align 1 word
-    %inl0$header_word_18 = load i64 [%sp_1] align 8 region stack
-    %inl0$info_word_19 = and i64 %inl0$header_word_18, -4
-    %inl0$header_20 = ptr.from_int %inl0$info_word_19
-    %inl0$entry_21 = load.invariant code [%inl0$header_20 + 16] align 1 word
-    %inl0$forward_24 = eq code %inl0$entry_21, null
-    br %inl0$forward_24, inl0$continue_slow_22, inl0$continue_enter_23
+    %inl0$header_word_14 = load i64 [%sp_1] align 8 region stack
+    %inl0$info_word_15 = and i64 %inl0$header_word_14, -4
+    %inl0$header_16 = ptr.from_int %inl0$info_word_15
+    %inl0$entry_17 = load.invariant code [%inl0$header_16 + 16] align 1 word
+    %inl0$forward_20 = eq code %inl0$entry_17, null
+    br %inl0$forward_20, inl0$continue_slow_18, inl0$continue_enter_19
 
-  cold inl0$continue_slow_22:
-    tailcall @aihc_lir_continue_i(%hp_0, %sp_13, %base_2, %sp_1, 7)
+  cold inl0$continue_slow_18:
+    tailcall @aihc_lir_continue_i(%hp_0, %sp_9, %base_2, %sp_1, 7)
 
-  inl0$continue_enter_23:
-    tailcall.indirect %inl0$entry_21(%hp_0, %sp_1, %base_2, %sp_1, 7) : (ptr, ptr, ptr, ptr, i64)
+  inl0$continue_enter_19:
+    tailcall.indirect %inl0$entry_17(%hp_0, %sp_1, %base_2, %sp_1, 7) : (ptr, ptr, ptr, ptr, i64)
   }
 
-  func @aihc_f_aihc_entry___sentry__ucont(%hp_29: ptr, %sp_30: ptr, %base_31: ptr, %frame_34: ptr, %value_33: i64) {
+  func @aihc_f_aihc_entry___sentry__ucont(%hp_25: ptr, %sp_26: ptr, %base_27: ptr, %frame_30: ptr, %value_29: i64) {
   entry:
-    %stored_35 = load ptr [%frame_34 + 8] align 8 region stack
-    store ptr %stored_35, [%base_31 + 80] align 1 word
-    store ptr @aihc_cost_centre_0, [%base_31 + 72] align 1 word
-    %result_36 = add i64 %value_33, %value_33
-    %header_word_37 = load i64 [%stored_35] align 8 region stack
-    %info_word_38 = and i64 %header_word_37, -4
-    %header_39 = ptr.from_int %info_word_38
-    %entry_40 = load.invariant code [%header_39 + 16] align 1 word
-    %forward_43 = eq code %entry_40, null
-    br %forward_43, continue_slow_41, continue_enter_42
+    %stored_31 = load ptr [%frame_30 + 8] align 8 region stack
+    store ptr %stored_31, [%base_27 + 80] align 1 word
+    store ptr @aihc_cost_centre_0, [%base_27 + 72] align 1 word
+    %result_32 = add i64 %value_29, %value_29
+    %header_word_33 = load i64 [%stored_31] align 8 region stack
+    %info_word_34 = and i64 %header_word_33, -4
+    %header_35 = ptr.from_int %info_word_34
+    %entry_36 = load.invariant code [%header_35 + 16] align 1 word
+    %forward_39 = eq code %entry_36, null
+    br %forward_39, continue_slow_37, continue_enter_38
 
-  cold continue_slow_41:
-    tailcall @aihc_lir_continue_i(%hp_29, %sp_30, %base_31, %stored_35, %result_36)
+  cold continue_slow_37:
+    tailcall @aihc_lir_continue_i(%hp_25, %sp_26, %base_27, %stored_31, %result_32)
 
-  continue_enter_42:
-    tailcall.indirect %entry_40(%hp_29, %stored_35, %base_31, %stored_35, %result_36) : (ptr, ptr, ptr, ptr, i64)
+  continue_enter_38:
+    tailcall.indirect %entry_36(%hp_25, %stored_31, %base_27, %stored_31, %result_32) : (ptr, ptr, ptr, ptr, i64)
   }
 
   data @aihc_lir_bitmap_1 align 1 = { bytes "\x01\x00" }

@@ -64,11 +64,11 @@ uncheckedCalls expression =
 -- a reservation stays above the branches when another branch can continue a
 -- loop without a heap check.
 --
--- A reservation of zero words is still a safepoint: a continuation frame
--- takes no heap words, but the runtime charges a new stack chunk to the
--- nursery, so its push must be able to collect. See
--- 'Aihc.Grin.Gc.insertHeapReservations'. It stays in the branches that need
--- it, unless a reservation of some words above the branches covers them.
+-- A reservation of zero words is still a safepoint. Only a primitive that
+-- allocates in the runtime has one. It stays in the branches that need it,
+-- unless a reservation of some words above the branches covers them. The
+-- push of a continuation frame has no reservation, because the frame goes
+-- on the thread stack.
 data Reservation
   = -- | No reservation.
     NoReservation
