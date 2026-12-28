@@ -4206,14 +4206,9 @@ static AihcMVar *aihc_checked_mvar(void *opaque_mvar) {
   return mvar;
 }
 
-static int aihc_global_mvar = -1;
 void *aihc_mvar_new(AihcCapability *capability) {
-  if (aihc_global_mvar < 0) {
-    aihc_global_mvar = getenv("AIHC_GLOBAL_MVAR") != NULL;
-  }
-  AihcMVar *mvar = (AihcMVar *)(aihc_global_mvar && capability->machine->capability_count > 1
-                                    ? aihc_gc_allocate_global(capability, aihc_record_words(sizeof(*mvar)))
-                                    : aihc_gc_allocate(capability, aihc_record_words(sizeof(*mvar))));
+  AihcMVar *mvar = (AihcMVar *)aihc_gc_allocate(
+      capability, aihc_record_words(sizeof(*mvar)));
   mvar->header = (AihcSlot)(uintptr_t)&aihc_mvar_info;
   __atomic_store_n(&mvar->full, (uint8_t)0, __ATOMIC_RELEASE);
   mvar->value = 0;

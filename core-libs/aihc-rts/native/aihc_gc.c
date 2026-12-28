@@ -605,8 +605,8 @@ void aihc_gc_profile_sum(const AihcMachine *machine, AihcGcProfile *sum) {
     sum->concurrent_mark_bytes += part->concurrent_mark_bytes;
     sum->concurrent_rescan_count += part->concurrent_rescan_count;
     for (unsigned probe = 0; probe < 160; ++probe) {
-      int maximum = probe == 153 || probe == 144 ||
-                    (probe >= 140 && probe <= 142);
+      int maximum =
+          probe == 153 || probe == 144 || (probe >= 140 && probe <= 142);
       if (!maximum) {
         sum->probe[probe] += part->probe[probe];
       } else if (part->probe[probe] > sum->probe[probe]) {
@@ -5954,6 +5954,10 @@ static void aihc_cycle_finish(AihcCapability *capability) {
   }
   aihc_clear_srt_stamps();
   aihc_gen2_end_reuse(capability->machine);
+  if (getenv("AIHC_VERIFY_TRACE") != NULL) {
+    fprintf(stderr, "cycle finish: follow %d phase %d\n", aihc_follow_active,
+            aihc_verify_phase);
+  }
   capability->machine->gen2_cycle_active = 0;
   capability->machine->gen2.bytes = capability->machine->gen2_marked_bytes;
   uint64_t kept_before = capability->machine->gen2_kept_bytes;
@@ -7268,6 +7272,8 @@ static int aihc_snapshot_verify(AihcCapability *capability) {
     profile->probe[158] += found;
     if (found != 0) {
       ++profile->probe[159];
+      fprintf(stderr, "snapshot check: %llu bytes without a mark\n",
+              (unsigned long long)found);
     }
     aihc_verify_phase = 0;
     return 0;
@@ -7319,6 +7325,11 @@ static int aihc_snapshot_verify(AihcCapability *capability) {
     }
   }
   (void)aihc_mark_buffers_mark(capability);
+  if (getenv("AIHC_VERIFY_TRACE") != NULL) {
+    fprintf(stderr, "snapshot check %llu: %zu new mark entries\n",
+            (unsigned long long)profile->probe[157], aihc_mark_stack.count);
+  }
+  profile->probe[145] += aihc_mark_stack.count;
   aihc_verify_phase = 1;
   return 1;
 }
