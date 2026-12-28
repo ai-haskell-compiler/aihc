@@ -157,6 +157,7 @@ after each pass under `--lint`.
 | `PassWorkerWrapper scope` | Split each function in the scope that takes apart a strict parameter of a type with one constructor, or that returns a constructor of such a type, into a worker that takes and returns fields and an `INLINE` wrapper. The scope is every function without a pragma, or, in the late run and in the local run, the local functions and the top-level `INLINE` functions that another value calls. `Aihc.Fc.WorkerWrapper`. |
 | `PassSpecialise` | Copy each local function, recursive or not, whose calls give a constant dictionary, with the dictionary in place of the parameter. `Aihc.Fc.Specialise`. |
 | `PassTopSpecialise` | Specialize closed dictionary calls before the final fusion and worker/wrapper passes. `Aihc.Fc.Specialise`. |
+| `PassLiberateCase` | Put a copy of a local loop below the case that takes a free variable of the loop apart, so that only the first step evaluates the variable. `Aihc.Fc.LiberateCase`. |
 | `PassCallPatterns phase` | Copy each local loop whose calls give a constructor in a position, with the fields in place of the parameter, in rounds with a simplifying walk in a phase. `Aihc.Fc.CallPattern`. |
 | `PassStripImported` | Remove the copies of the public values of other modules. The later passes then do not walk them. `Aihc.Fc.Interface`. |
 
@@ -182,7 +183,7 @@ The plans are:
 | ----- | ------ |
 | `-O0` | inline `quickPolicy` [0] for one round |
 | `-O1` | list producers, eta expand, specialise, inline `shrinkPolicy` [2], inline `growPolicy` [2], specialise top, worker/wrapper, simplify [1], specialise, inline `growPolicy` [1], eta expand, late worker/wrapper, inline `growPolicy` [0] for one round, strip imported, demand, unroll, simplify [0], call patterns [0], state tokens, cse, full laziness, lift constants |
-| `-O2` | the same as `-O1`, on the whole program, with demand before the first inline `growPolicy` [2], with inline `shrinkPolicy` [2] and demand after specialise top, and with eta expand after strip imported |
+| `-O2` | the same as `-O1`, on the whole program, with demand before the first inline `growPolicy` [2], with inline `shrinkPolicy` [2] and demand after specialise top, with liberate case and simplify [0] after unroll, and with eta expand after strip imported |
 | `-Os` | list producers, eta expand, specialise, inline `shrinkPolicy` [2], demand, specialise top, inline `shrinkPolicy` [2], inline `shrinkPolicy` [1], inline `shrinkPolicy` [0], eta expand, demand loop arguments, simplify [0], state tokens, cse, full laziness, lift constants |
 
 An inliner pass stops when a round makes no progress. At `-O1`, each inliner
@@ -944,6 +945,37 @@ The pass copies local bindings only. A top-level overloaded function that
 a module calls with a constant dictionary gets no copy from this pass;
 the inliner copies it into the caller when its policy permits, and the
 pass then copies the local loop that the copy exposes.
+
+## Liberate case
+
+`PassLiberateCase` is `Aihc.Fc.LiberateCase`, after the liberate-case pass of
+GHC. A loop can take apart a variable from outside the loop in each step. The
+code before the loop cannot do this evaluation, because a loop without a step
+must not evaluate the variable. The recursive call comes after the
+evaluation, so the pass puts a copy of the loop around that call:
+
+```text
+go = λk. case k >=# n of { 1# -> r; _ -> case t of I# v -> ... go (k +# 1#) }
+
+go = λk. case k >=# n of { 1# -> r; _ -> case t of I# v ->
+       rec go' = λk. case k >=# n of { 1# -> r; _ -> case t of I# w -> ... go' (k +# 1#) }
+       in ... go' (k +# 1#) }
+```
+
+The simplifying walk after the pass removes the case on `t` in the copy. Thus
+only the first step evaluates `t`.
+
+- The loop must be the only member of its recursive group. Its right-hand side
+  has at most 500 nodes.
+- All calls of the loop in its body must be tail calls, or the loop must take
+  at least two free variables apart. A copy can cost a closure, and a loop of
+  a few steps does not get this cost back from one evaluation.
+- Each case on the path to the recursive call must have the call in one
+  alternative only.
+- The pass visits the inner loops first and copies each loop one time.
+
+Only the `-O2` plan runs it, after `PassUnroll` and before
+`PassCallPatterns`, because the copies make the code larger.
 
 ## Call-pattern specialisation
 

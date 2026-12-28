@@ -249,6 +249,7 @@ parsePass value =
     J.String "float-root-lets" -> pure PassFloatRootLets
     J.String "lift-constants" -> pure PassLiftConstants
     J.String "unroll" -> pure PassUnroll
+    J.String "liberate-case" -> pure PassLiberateCase
     J.String "state-tokens" -> pure PassStateTokens
     J.String "cse" -> pure PassCse
     J.String "eta" -> pure PassEtaExpand
