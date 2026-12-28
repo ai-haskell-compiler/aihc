@@ -9,7 +9,7 @@ module Aihc.Grin.Lint
 where
 
 import Aihc.Grin.Cps (ContinuationFrameKind (..), CpsGrinProgram, cpsContinuationFrames, cpsFunctionContinuations, cpsGrinProgram, cpsUpdatingThunks)
-import Aihc.Grin.Gc (GcGrinProgram, dynamicReservation, gcContinuationFrames, gcContinuationFunctions, gcFunctionContinuations, gcGrinProgram, gcUpdatingThunks, nodeWords)
+import Aihc.Grin.Gc (GcGrinProgram, dynamicReservation, gcContinuationFrames, gcContinuationFunctions, gcFunctionContinuations, gcGrinProgram, gcThunkLayout, gcUpdatingThunks, nodeWords, ThunkLayout)
 import Aihc.Grin.Primitive (primitiveAllocates, primitiveHeapWords, primitiveInitializes, uncheckedByteArrayLimit, uncheckedByteArrayPrimitive, uncheckedByteArrayWords)
 import Aihc.Grin.Syntax
 import Data.Map.Strict (Map)
@@ -90,12 +90,12 @@ lintCpsProgram cps = lintProgramWith 1 (cpsUpdatingThunks cps) (cpsFunctionConti
 lintGcProgram :: GcGrinProgram -> [GrinLintError]
 lintGcProgram gc =
   lintProgramWith 1 (gcUpdatingThunks gc) (gcFunctionContinuations gc) (gcContinuationFrames gc) (gcGrinProgram gc)
-    <> concatMap (lintHeapReservations (gcContinuationFunctions gc) . grinFunctionBody) (grinFunctions (gcGrinProgram gc))
+    <> concatMap (lintHeapReservations (gcThunkLayout gc) (gcContinuationFunctions gc) . grinFunctionBody) (grinFunctions (gcGrinProgram gc))
 
 -- | Nursery checks grant a word budget. Dynamic allocation returns an address.
 -- Initialization must consume that address before another safepoint.
-lintHeapReservations :: Set FunctionName -> GrinExpr -> [GrinLintError]
-lintHeapReservations frames expression =
+lintHeapReservations :: ThunkLayout -> Set FunctionName -> GrinExpr -> [GrinLintError]
+lintHeapReservations layout frames expression =
   let (errors, (_, pending)) = check (Just 0, Set.empty) expression
    in errors <> uninitialized pending
   where
@@ -154,7 +154,7 @@ lintHeapReservations frames expression =
       ([GrinLintNurseryReservation required words' | Just words' <- [available], required > words'], (fmap (max 0 . subtract required) available, pending))
     allocationWords node = case grinNodeTag node of
       GrinClosure name _ | name `Set.member` frames -> 0
-      _ -> toInteger (nodeWords node)
+      _ -> toInteger (nodeWords layout node)
 
 -- | The thunk and closure nodes of a direct GRIN program whose fields do
 -- not fit the parameters of their function. A thunk supplies every

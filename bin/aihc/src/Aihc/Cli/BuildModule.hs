@@ -270,7 +270,8 @@ sourceFileInfo dependencyNames path name =
       HackageCabal.fileInfoC2hsHeader = Nothing,
       HackageCabal.fileInfoLiterateFilter = Nothing,
       HackageCabal.fileInfoLayoutChecks = CheckLayout,
-      HackageCabal.fileInfoIgnoreAsserts = Nothing
+      HackageCabal.fileInfoIgnoreAsserts = Nothing,
+      HackageCabal.fileInfoUnboxStrictFields = Nothing
     }
 
 -- | Write the generated entry module of an executable and describe it the

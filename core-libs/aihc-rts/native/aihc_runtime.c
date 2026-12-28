@@ -4678,13 +4678,12 @@ static void aihc_attach_waiter(AihcCapability *capability, AihcValue *value,
 
 /* noDuplicate#: the evaluations of the thread must not run twice. The walk
    claims the thunk of each update frame that no pause processed, from the
-   top, as a pause does. It marks each frame that it passes and stops at the
-   first marked frame, as a pause does. A thunk that another thread claimed, or
-   that another evaluation finished, means that this evaluation is a duplicate
-   from that frame on. The thread then gives up the frames above the lowest
-   such frame and gives back the claims that the walk made above it. It
-   waits for that thunk with the parent continuation of the frame, or it
-   continues there with the value. On one capability every suspension
+   lowest such frame up. It marks each frame that it passes. A thunk that
+   another thread claimed, or that another evaluation finished, means that this
+   evaluation is a duplicate from that frame on. The thread then gives up the
+   frames above it. The walk did not claim the thunks of those frames. The
+   thread waits for that thunk with the parent continuation of the frame, or
+   it continues there with the value. On one capability every suspension
    pauses, so no duplicate exists, but the walk is the same. See
    "noDuplicate#" in docs/multi-threaded-rts-design.md. */
 const AihcResume *aihc_no_duplicate(AihcCapability *capability,
@@ -4695,69 +4694,64 @@ const AihcResume *aihc_no_duplicate(AihcCapability *capability,
   }
   AihcMachine *machine = capability->machine;
   aihc_object_lock(machine);
-  AihcValue *lowest = NULL;
+  /* The new frames, from the top. The claims start at the lowest frame, so a
+     duplicate frame stops them before the frames above it. Thus the walk gives
+     no claim back. A claim deletes field zero of a thunk without an owner
+     word, so such a thunk cannot go back to its code. */
+  AihcValue **frames = NULL;
+  size_t count = 0;
+  size_t capacity = 0;
   for (AihcValue *frame = continuation;
        frame != NULL && aihc_region_kind(frame) == AIHC_REGION_STACK;
        frame = (AihcValue *)(uintptr_t)frame->fields[0]) {
     const AihcInfo *info = aihc_value_info_table(frame);
-    if (info->frame_kind == AIHC_FRAME_STOP || info->field_count == 0) {
+    if (info->frame_kind == AIHC_FRAME_STOP || info->field_count == 0 ||
+        (frame->header & AIHC_FRAME_PROCESSED) != 0) {
       break;
     }
-    if ((frame->header & AIHC_FRAME_PROCESSED) != 0) {
-      break;
-    }
-    if (info->frame_kind != AIHC_FRAME_UPDATE) {
-      frame->header |= AIHC_FRAME_PROCESSED;
-      continue;
-    }
-    AihcValue *thunk = (AihcValue *)(uintptr_t)frame->fields[1];
-    if (aihc_value_info_table(thunk)->object_kind == AIHC_OBJECT_INDIRECTION ||
-        aihc_value_info_table(thunk)->needs_eval == AIHC_NEEDS_EVAL_NONE) {
-      /* Another evaluation finished the thunk, and a collection made it an
-         indirection. Field zero is the value. A thunk that updates itself
-         is the value. */
-      lowest = frame;
-    } else {
-      if ((aihc_thunk_settled_header(thunk) & AIHC_HEADER_TAG_MASK) == 0) {
-        aihc_write_barrier(capability, thunk);
-        aihc_thunk_claim(thunk, current);
-        /* An update takes no lock for a thunk that no thread claimed. It
-           can thus finish the thunk before this claim, which then does
-           nothing. */
-        (void)aihc_thunk_settled_header(thunk);
+    if (count == capacity) {
+      capacity = capacity == 0 ? 64 : capacity * 2;
+      AihcValue **grown = realloc(frames, capacity * sizeof(*frames));
+      if (grown == NULL) {
+        aihc_fail("out of memory");
       }
-      AihcBlackholeQueue *queue = NULL;
-      if (aihc_thunk_owner(thunk, &queue) != current) {
+      frames = grown;
+    }
+    frames[count++] = frame;
+  }
+  AihcValue *lowest = NULL;
+  while (count != 0 && lowest == NULL) {
+    AihcValue *frame = frames[--count];
+    if (aihc_value_info_table(frame)->frame_kind == AIHC_FRAME_UPDATE) {
+      AihcValue *thunk = (AihcValue *)(uintptr_t)frame->fields[1];
+      if (aihc_value_info_table(thunk)->object_kind ==
+              AIHC_OBJECT_INDIRECTION ||
+          aihc_value_info_table(thunk)->needs_eval == AIHC_NEEDS_EVAL_NONE) {
+        /* Another evaluation finished the thunk, and a collection made it an
+           indirection. Field zero is the value. A thunk that updates itself
+           is the value. */
         lowest = frame;
+      } else {
+        if ((aihc_thunk_settled_header(thunk) & AIHC_HEADER_TAG_MASK) == 0) {
+          aihc_write_barrier(capability, thunk);
+          aihc_thunk_claim(thunk, current);
+          /* An update takes no lock for a thunk that no thread claimed. It
+             can thus finish the thunk before this claim, which then does
+             nothing. */
+          (void)aihc_thunk_settled_header(thunk);
+        }
+        AihcBlackholeQueue *queue = NULL;
+        if (aihc_thunk_owner(thunk, &queue) != current) {
+          lowest = frame;
+        }
       }
     }
     frame->header |= AIHC_FRAME_PROCESSED;
   }
+  free(frames);
   if (lowest == NULL) {
     aihc_object_unlock(machine);
     return aihc_resume_current(capability, continuation);
-  }
-  /* The claims above the lowest duplicate frame are new: this walk made
-     them, and no waiter can have come since, because the walk holds the
-     lock. They go back to the state Thunk. */
-  for (AihcValue *frame = continuation; frame != lowest;
-       frame = (AihcValue *)(uintptr_t)frame->fields[0]) {
-    if (aihc_value_info_table(frame)->frame_kind != AIHC_FRAME_UPDATE) {
-      continue;
-    }
-    AihcValue *thunk = (AihcValue *)(uintptr_t)frame->fields[1];
-    AihcBlackholeQueue *queue = NULL;
-    AihcSlot header = aihc_thunk_settled_header(thunk);
-    if ((header & AIHC_HEADER_EVALUATING) != 0 &&
-        aihc_thunk_owner(thunk, &queue) == current && queue == NULL) {
-      /* No collection ran since the claim, so the free variables are
-         intact. A gen2 marker skips the free variables of a claimed thunk,
-         so the barrier comes after the store and shades them. The owner
-         that field zero held is this thread, which is a root. */
-      __atomic_store_n(&thunk->header, header & ~AIHC_HEADER_TAG_MASK,
-                       __ATOMIC_RELEASE);
-      aihc_write_barrier(capability, thunk);
-    }
   }
   AihcValue *thunk = (AihcValue *)(uintptr_t)lowest->fields[1];
   AihcValue *parent = (AihcValue *)(uintptr_t)lowest->fields[0];
@@ -4996,19 +4990,9 @@ static AihcValue *aihc_update_blackhole_mode(AihcCapability *capability,
     }
   }
   aihc_object_lock(machine);
-  /* noDuplicate# can give a claim back, so the state can be Thunk again. */
-  for (;;) {
-    header = aihc_thunk_settled_header(object);
-    if ((header & AIHC_HEADER_TAG_MASK) != 0) {
-      break;
-    }
-    if (aihc_thunk_publish(object, header, value)) {
-      aihc_object_unlock(machine);
-      return value;
-    }
-  }
-  /* The state is Claimed or Evaluated. Each other store into the thunk now
-     takes the lock. */
+  /* The state is Claimed or Evaluated, because no thunk goes back to the state
+     Thunk. Each other store into the thunk now takes the lock. */
+  header = aihc_thunk_settled_header(object);
   AihcBlackholeQueue *queue = NULL;
   if ((header & AIHC_HEADER_EVALUATING) != 0) {
     (void)aihc_thunk_owner(object, &queue);

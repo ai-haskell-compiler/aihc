@@ -82,6 +82,7 @@ module Aihc.Tc.Monad
     getPrimPackage,
     getWiring,
     isCoverageEnabled,
+    isUnboxStrictFieldsEnabled,
     getKinds,
     arrowType,
     TcWiring (..),
@@ -305,7 +306,7 @@ import Aihc.Resolve (ModuleSource, PackageId (..), ResolutionNamespace (..), Res
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
 import Aihc.Tc.Constraint (Ct, TcLevel (..))
 import Aihc.Tc.Deriving.References (DerivingReferences)
-import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvLocal, instanceEnvMember, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
+import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataConInfoKey, DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvLocal, instanceEnvMember, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
 import Aihc.Tc.Evidence
 import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
@@ -591,7 +592,12 @@ data TcConfig = TcConfig
     -- library functions read, if the datatype permits it. The code of such
     -- an instance is small, and the program is slower. Thus, a build
     -- without optimization uses tables.
-    tcConfigDerivingTables :: !Bool
+    tcConfigDerivingTables :: !Bool,
+    -- | The names of the modules that have the GHC option
+    -- @-funbox-strict-fields@. The names are of modules of the package
+    -- that the check is for. The option does not change a constructor
+    -- that a boot file declares: see 'tcsBootConstructors'.
+    tcConfigUnboxStrictFields :: !(Set Text)
   }
   deriving (Show)
 
@@ -599,7 +605,7 @@ data TcConfig = TcConfig
 -- no default: every table names a library it does not itself define.
 mkTcConfig :: PackageId -> DerivingReferences -> TcWiring -> TcConfig
 mkTcConfig primPackage references wiring =
-  TcConfig primPackage references wiring (mkTcKinds wiring) False False
+  TcConfig primPackage references wiring (mkTcKinds wiring) False False Set.empty
 
 getDerivingReferences :: TcM DerivingReferences
 getDerivingReferences = asks (tcConfigDerivingReferences . tcEnvConfig)
@@ -612,6 +618,10 @@ getPrimPackage = asks (tcConfigPrimPackage . tcEnvConfig)
 -- | Whether the configuration writes derived instances as tables.
 isDerivingTablesEnabled :: TcM Bool
 isDerivingTablesEnabled = asks (tcConfigDerivingTables . tcEnvConfig)
+
+-- | Whether a module has the option @-funbox-strict-fields@.
+isUnboxStrictFieldsEnabled :: Text -> TcM Bool
+isUnboxStrictFieldsEnabled name = asks (Set.member name . tcConfigUnboxStrictFields . tcEnvConfig)
 
 -- | Whether the configuration has the check for incomplete patterns.
 isCoverageEnabled :: TcM Bool
@@ -997,6 +1007,9 @@ data TcDeclarations = TcDeclarations
     -- instance with the same class and head takes the dictionary name of
     -- the boot instance, because the importers of the boot file use it.
     tcsBootInstances :: ![InstanceInfo],
+    -- | The constructors that the boot files of the module group declare.
+    -- They have no unpacked field: see 'Aihc.Tc.Unpack'.
+    tcsBootConstructors :: !(Set DataConInfoKey),
     -- | The place of the head of each instance that the module group
     -- declares, by the module and the dictionary name. Two instances can
     -- have the same checked head, because an arrow does not keep its
@@ -1133,6 +1146,7 @@ initTcState =
             tcsGlobalTyCons = Map.empty,
             tcsReplacedImports = Set.empty,
             tcsBootInstances = [],
+            tcsBootConstructors = Set.empty,
             tcsInstanceSpans = Map.empty,
             tcsDataTypes = Map.empty,
             tcsClasses = Map.empty,

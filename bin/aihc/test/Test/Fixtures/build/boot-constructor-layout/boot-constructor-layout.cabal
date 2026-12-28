@@ -1,0 +1,14 @@
+cabal-version: 3.0
+name: boot-constructor-layout
+version: 0.1.0.0
+build-type: Simple
+
+executable boot-constructor-layout
+  main-is: Main.hs
+  hs-source-dirs: app
+  other-modules:
+    R
+    U
+
+  build-depends: base
+  default-language: Haskell2010

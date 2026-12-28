@@ -334,6 +334,7 @@ library
     Aihc.Fc.Imports
     Aihc.Fc.Inline
     Aihc.Fc.Interface
+    Aihc.Fc.LiberateCase
     Aihc.Fc.Lint
     Aihc.Fc.ListFusion
     Aihc.Fc.Merge

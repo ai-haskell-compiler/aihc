@@ -1187,10 +1187,20 @@ indirection:           [header] [target]
 blackhole:             [header] [owner / reserved target] [environment...]
 ```
 
-Field zero of a thunk is its owner word.
-The free variables start at field one.
+Field zero of a thunk holds its owner and its value.
+There are two layouts:
+
+- With an owner word, field zero has no other use, and the free variables start at field one.
+- Without an owner word, field zero is also the first free variable.
+  A claim and an update replace that free variable.
+
+A program with enumerated eval and apply has thunks without an owner word, because only its own code enters them.
+A thunk without free variables always has the owner word.
+The entry of a thunk without an owner word loads the free variables, and then it loads the header again.
+If another thread claimed the thunk, the entry does not use the free variables, and it evaluates the thunk again.
+A single-entry thunk needs no such test, because no thread claims it.
 A new thunk does not initialize the owner word, so the pointer bitmap marks it as a word that is not a pointer.
-An update writes the result into the owner word, so the free variables stay intact.
+An update writes the result into field zero, so the other free variables stay intact.
 A thunk with bit zero names its owner thread, a blackhole queue of its owner, or its value in field zero.
 The design of the owner word and the lazy claims is in the blackholing section of
 [multi-threaded-rts-design.md](multi-threaded-rts-design.md).
@@ -1238,10 +1248,10 @@ Primitive operations have no heap-object tag. A partially applied primitive is
 lowered to an ordinary closure whose generated entry makes the saturated
 primitive call.
 
-Every updateable object reserves at least two words. A thunk has its owner
-word for this purpose. Evaluating a thunk executes the entry encoded by its
-header. The update writes the returned heap pointer into the owner word and
-sets bit zero of the header. There is no separate cell allocation.
+Every updateable object reserves at least two words. A thunk without free
+variables has an owner word for this purpose. Evaluating a thunk executes the
+entry encoded by its header. The update writes the returned heap pointer into
+field zero and sets bit zero of the header. There is no separate cell allocation.
 
 Exceptions have no native heap tag or object representation. They are removed
 before native runtime lowering. The final physical tag is the collector's
@@ -1442,7 +1452,7 @@ The shared update continuation writes the result into field zero and sets bit ze
 A young thunk that no pause claimed gets the two stores in Lir.
 The C update wakes the waiters of a queue of the current thread and removes the queue from its list.
 The continuation then evaluates the result with the parent continuation.
-Exception unwinding gives a thunk that the thread claimed back the state Thunk and raises the exception in each waiter.
+Exception unwinding updates a thunk that the thread claimed with the raise, and raises the exception in each waiter.
 A thunk that no pause claimed needs nothing, because the entry wrote nothing into it.
 
 `aihc_lir_eval_single_entry` enters a thunk with no update frame, evaluation bit, or reservation.
