@@ -346,6 +346,7 @@ library
     Aihc.Fc.Pass
     Aihc.Fc.Pretty
     Aihc.Fc.Prune
+    Aihc.Fc.RecursivePattern
     Aihc.Fc.Remark
     Aihc.Fc.Rules
     Aihc.Fc.Share

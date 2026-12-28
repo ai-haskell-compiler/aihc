@@ -267,6 +267,7 @@ parsePass value =
     J.String "list-producers" -> pure PassListFusion
     J.String "specialise-top" -> pure PassTopSpecialise
     J.String "call-patterns" -> pure (PassCallPatterns 0 (policySiteLimit growPolicy))
+    J.String "recursive-patterns" -> pure PassRecursivePatterns
     J.String "demand" -> pure (PassDemand StrictLetsAndArguments)
     J.Object obj | Just (J.String "lets") <- lookup "demand" obj -> pure (PassDemand StrictLetsOnly)
     J.Object obj | Just (J.String "loop-arguments") <- lookup "demand" obj -> pure (PassDemand StrictLetsAndLoopArguments)

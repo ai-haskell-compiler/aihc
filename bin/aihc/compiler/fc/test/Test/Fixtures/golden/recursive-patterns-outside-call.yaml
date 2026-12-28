@@ -1,0 +1,101 @@
+---
+extensions:
+- MagicHash
+modules:
+- |
+  module Test (Trie (..), find, start, size, startSize) where
+
+  import GHC.Prim (Int#, quotInt#, (+#))
+  import GHC.Types (Int (..))
+
+  data Trie a = Leaf a | Branch (Trie a)
+
+  find :: Int -> Trie a -> (Int -> a -> b) -> b
+  find x t k = case t of
+    Leaf a -> k x a
+    Branch m -> case x of
+      I# n -> find (I# (quotInt# n 4#)) m k
+
+  start :: Trie a -> (Int -> a -> b) -> b
+  start t k = find (I# 7#) t k
+
+  size :: Trie a -> Int# -> Int#
+  size t n = case t of
+    Leaf _ -> n
+    Branch m -> size m (n +# 1#)
+
+  startSize :: Trie a -> Int#
+  startSize t = size (Branch t) 0#
+passes:
+- simplify
+- recursive-patterns
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    +# = 2.v+# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#);
+    quotInt# = 2.vquotInt# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tTrie (a : sType) :: sType {
+    pub 1.cLeaf :: ∀(a : sType). a → tTrie a;
+    pub 1.cBranch :: ∀(a : sType). tTrie a → tTrie a
+  }
+
+  pub val 1.vfind :: ∀(a : sType) (b : sType). tInt → tTrie a → (tInt → a → b) → b
+    = Λ(a : sType) (b : sType). λ(x : tInt) (y : tTrie a) (z : tInt → a → b).
+      case y of {
+        cLeaf (a{1} : a) →
+          z x a{1};
+        cBranch (m : tTrie a) →
+          let! cI# (n : tInt#) = x;
+          v$scfind @a @b (prim quotInt# n lit (4#cIntRep) :: tInt#) m z
+      }
+
+  pub val 1.vstart :: ∀(a : sType) (b : sType). tTrie a → (tInt → a → b) → b
+    = Λ(a : sType) (b : sType). λ(x : tTrie a) (y : tInt → a → b).
+      v$scfind @a @b lit (7#cIntRep) :: tInt# x y
+
+  pub val 1.vsize :: ∀(a : sType). tTrie a → FUN @cIntRep @cIntRep tInt# tInt#
+    = Λ(a : sType). λ(x : tTrie a) (y : tInt#).
+      case x of {
+        cLeaf (unused _pat : a) →
+          y;
+        cBranch (m : tTrie a) →
+          vsize @a m (prim +# y lit (1#cIntRep) :: tInt#)
+      }
+
+  pub val 1.vstartSize :: ∀(a : sType). FUN @sLiftedRep @cIntRep (tTrie a) tInt#
+    = Λ(a : sType). λ(x : tTrie a).
+      vsize @a (cBranch @a x) lit (0#cIntRep) :: tInt#
+
+  val 1.v$scfind :: ∀(a : sType) (b : sType). FUN @cIntRep @(cBoxedRep cLifted) tInt# (FUN @(cBoxedRep cLifted) @(cBoxedRep cLifted) (tTrie a) (FUN @(cBoxedRep cLifted) @(cBoxedRep cLifted) (tInt → a → b) b))
+    = Λ(a : sType) (b : sType). λ(x : tInt#) (y : tTrie a) (z : tInt → a → b).
+      case y of {
+        cLeaf (a{1} : a) →
+          z (cI# x) a{1};
+        cBranch (m : tTrie a) →
+          v$scfind @a @b (prim quotInt# x lit (4#cIntRep) :: tInt#) m z
+      }
+status: pass
+lint: pass
+reason: The recursive call of find gives a box, so find gets a copy, and the call from outside uses the copy. Only a call from outside gives a constructor to size, so size gets no copy.
