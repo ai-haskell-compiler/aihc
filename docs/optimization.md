@@ -1060,10 +1060,15 @@ $sins = λl a r. ...
   uses the copy when it gives each constructor of the pattern.
 - A position counts only when the body takes the parameter apart with a case
   on a constructor.
+- A case in a thunk or in a closure counts only for a constructor with one
+  field, and only when no use needs the full value. The thunk captures the
+  parameter as one pointer. In a copy, it would capture each field, and the
+  box that the copy builds again. In the parser that `happy` makes, such
+  copies allocated 1.6% more.
 - A function larger than `recursivePatternSizeLimit` gets no copy.
 
 Only the `-O2` plan runs the pass, before its last demand analysis. When
-MicroHs compiles itself, it allocates 1.4% less, and its text is 1.5%
+MicroHs compiles itself, it allocates 1.4% less, and its text is 1.2%
 larger. `lookup` and `insert` of its integer map give most of the gain.
 
 ### Constant arguments of a top-level call

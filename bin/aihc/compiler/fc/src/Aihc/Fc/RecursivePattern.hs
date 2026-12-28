@@ -28,7 +28,8 @@
 --   Such a call uses a copy that exists.
 -- - A function gets one copy.
 -- - A position counts only when the body takes the parameter apart with a
---   case on a constructor.
+--   case on a constructor. Most cases in a thunk or in a closure do not
+--   count. See 'takesApart'.
 -- - The function is not larger than 'recursivePatternSizeLimit'.
 --
 -- No call evaluates anything earlier than before. See 'constructorValue'.
@@ -204,12 +205,12 @@ recursiveFunction env known (Bind binder rhs) = do
   let (typeBinders, parameters, body) = splitLambdas rhs
       env' = List.foldl' extendBinder env typeBinders
   guard (not (null parameters) && exprSizeAtMost env recursivePatternSizeLimit rhs)
-  let cased = takenApart body
-      wanted = [(index, parameter) | (index, parameter) <- zip [0 ..] parameters, Set.member (binderName parameter) cased, isLiftedBinder env' parameter]
+  let uses = variableUses env' body
+      wanted = [(index, parameter) | (index, parameter) <- zip [0 ..] parameters, takesApart uses (binderName parameter) 1, isLiftedBinder env' parameter]
   guard (not (null wanted))
   declared <- instantiate env' (binderType binder) typeBinders
   (arrows, result) <- takeArrows env' declared (length parameters)
-  let positions = Map.filter (not . null) (Map.fromList [(index, constructorsOf env' parameter) | (index, parameter) <- wanted])
+  let positions = Map.filter (not . null) (Map.fromList [(index, constructorsOf env' uses parameter) | (index, parameter) <- wanted])
   guard (not (Map.null positions))
   pure
     Function
@@ -225,10 +226,11 @@ recursiveFunction env known (Bind binder rhs) = do
         functionPositions = positions
       }
   where
-    constructorsOf env' parameter =
+    constructorsOf env' uses parameter =
       [ Position parameter con arguments (zip fields reps) []
       | (con, arguments, fields) <- shapes env' (binderType parameter),
         not (null fields),
+        takesApart uses (binderName parameter) (length fields),
         -- Each field needs a known representation, because the copy takes
         -- it as a parameter.
         Just reps <- [traverse (repOf env') fields]
@@ -238,29 +240,67 @@ recursiveFunction env known (Bind binder rhs) = do
         Just shape -> [shape]
         Nothing -> [(con, arguments, fields) | Just (arguments, cons) <- [sumConstructors env' constructorLimit ty], (con, fields) <- cons]
 
--- | The variables that a case on a constructor takes apart.
-takenApart :: Expr -> Set Name
-takenApart expr =
+-- | How a function uses its variables.
+data Uses = Uses
+  { -- | A case on a constructor takes the variable apart when the function
+    -- runs.
+    usesDirect :: !(Set Name),
+    -- | Such a case is in a thunk or in a closure that the function makes.
+    usesLater :: !(Set Name),
+    -- | The function uses the variable as a whole value.
+    usesWhole :: !(Set Name)
+  }
+
+instance Semigroup Uses where
+  Uses a b c <> Uses a' b' c' = Uses (a <> a') (b <> b') (c <> c')
+
+instance Monoid Uses where
+  mempty = Uses Set.empty Set.empty Set.empty
+
+-- | Whether a copy can take a variable apart into this number of fields.
+--
+-- A thunk or a closure captures the parameter as one pointer. In a copy, it
+-- captures each field that it uses, and also the value that the copy builds
+-- again when it uses the parameter as a whole. The larger object can cost
+-- more than the constructor that the call no longer builds. In the generated
+-- parser of a @happy@ grammar, the copies of such functions allocated 1.6%
+-- more. Thus, a case in a thunk or in a closure counts only for a constructor
+-- with one field, and only when no use needs the whole value.
+takesApart :: Uses -> Name -> Int -> Bool
+takesApart uses name fieldCount =
+  Set.member name (usesDirect uses)
+    || (fieldCount == 1 && Set.member name (usesLater uses) && Set.notMember name (usesWhole uses))
+
+variableUses :: TypeEnv -> Expr -> Uses
+variableUses env expr =
   case expr of
-    ExCase scrutinee _ alternatives ->
-      Set.fromList [name | ExVar name <- [scrutinee], any (isConstructorAlternative . altCon) alternatives]
-        <> takenApart scrutinee
-        <> foldMap (takenApart . altRhs) alternatives
-    ExApp function argument -> takenApart function <> takenApart argument
-    ExTyApp function _ -> takenApart function
-    ExLam _ body -> takenApart body
-    ExTyLam _ body -> takenApart body
-    ExLet bind body -> takenApart (bindRhs bind) <> takenApart body
-    ExRec binds body -> foldMap (takenApart . bindRhs) binds <> takenApart body
-    ExAbsurd scrutinee _ -> takenApart scrutinee
-    ExCast body _ -> takenApart body
-    ExPack _ _ body -> takenApart body
-    ExUnpack _ _ package body -> takenApart package <> takenApart body
-    ExForeignCall _ _ arguments -> foldMap takenApart arguments
-    ExVar {} -> Set.empty
-    ExLit {} -> Set.empty
-    ExCoercion {} -> Set.empty
+    ExVar name -> mempty {usesWhole = Set.singleton name}
+    ExCase scrutinee binder alternatives ->
+      ( case scrutinee of
+          ExVar name
+            | null binder, any (isConstructorAlternative . altCon) alternatives -> mempty {usesDirect = Set.singleton name}
+            | any (isConstructorAlternative . altCon) alternatives -> mempty {usesDirect = Set.singleton name, usesWhole = Set.singleton name}
+          _ -> variableUses env scrutinee
+      )
+        <> foldMap (variableUses env . altRhs) alternatives
+    ExLet (Bind binder rhs) body
+      | isLiftedBinder env binder -> captured rhs <> variableUses env body
+      | otherwise -> variableUses env rhs <> variableUses env body
+    ExRec binds body -> foldMap (captured . bindRhs) binds <> variableUses env body
+    ExAbsurd scrutinee _ -> variableUses env scrutinee
+    -- The body of a function in @IO@ is a lambda below a cast.
+    ExCast body _ -> variableUses env (let (_, _, inner) = splitLambdas body in inner)
+    ExPack _ _ body -> variableUses env body
+    ExUnpack _ _ package body -> variableUses env package <> variableUses env body
+    ExApp function argument -> variableUses env function <> captured argument
+    ExTyApp function _ -> variableUses env function
+    ExLam _ body -> captured body
+    ExTyLam _ body -> variableUses env body
+    ExForeignCall _ _ arguments -> foldMap (variableUses env) arguments
+    ExLit {} -> mempty
+    ExCoercion {} -> mempty
   where
+    captured inner = let uses = variableUses env inner in uses {usesDirect = Set.empty, usesLater = usesDirect uses <> usesLater uses}
     isConstructorAlternative con =
       case con of
         AltData _ -> True
