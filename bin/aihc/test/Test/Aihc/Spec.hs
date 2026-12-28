@@ -4155,7 +4155,9 @@ test_buildRuntimeOptions getStore = do
 -- during the call, as in GHC. The main thread of the fixture reads a pipe in
 -- a safe call, and only a forked thread writes to the pipe. With one
 -- capability, the program hangs when the call keeps the capability, so a
--- time limit stops it. Then the main thread waits in a transaction that
+-- time limit stops it. A thread that waits for a file lock must also release
+-- the capability. Before, two aihc processes that each held a configure lock
+-- hung for all time. Then the main thread waits in a transaction that
 -- retries, while a forked thread is in a safe call. That thread commits
 -- after the call, so the wait must not raise BlockedIndefinitelyOnSTM.
 -- A transaction that retries must run again only after a commit, also with
@@ -4217,7 +4219,7 @@ test_buildSafeCallHandover getStore = do
         Nothing -> assertFailure ("the program did not complete with the arguments " <> show arguments)
         Just (status, stdout, stderr) -> do
           assertEqual "safe-call-handover exit status" ExitSuccess status
-          assertEqual "safe-call-handover stdout" "(1,42)\ntransaction done\ntransaction runs at most two: True\ntransactions blocked: (True,True)\n" stdout
+          assertEqual "safe-call-handover stdout" "(1,42)\nlock taken\ntransaction done\ntransaction runs at most two: True\ntransactions blocked: (True,True)\n" stdout
           assertEqual "safe-call-handover stderr" "" stderr
 
 -- An STM timer that fires writes its variable, as a commit does. The
