@@ -1788,6 +1788,7 @@ This rule does not interleave two effectful traversals.
 
 After points-to simplification, the array pass recognizes uniform integer-array fill loops.
 Each accepted loop writes one element and increments its index by one.
+The store can be in the two branches of the end test, or one time before the test.
 All other parameters remain unchanged on the back edge.
 The final continuation must not use the index or the comparison result.
 

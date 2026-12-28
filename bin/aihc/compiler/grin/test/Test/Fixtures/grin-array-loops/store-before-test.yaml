@@ -1,0 +1,142 @@
+program: |
+  constructor I# [IntRep]
+
+  primitive writeIntArray# :: TupleRep []/4
+  primitive "==#" :: IntRep/2
+  primitive +# :: IntRep/2
+
+  $loop (box :: BoxedRep Lifted) (array :: BoxedRep Unlifted) (end :: IntRep) (index :: IntRep) -> IntRep =
+    value :: IntRep <-
+      fetch (CI#) (box :: BoxedRep Lifted)
+    () <- primitive-call @(TupleRep []) writeIntArray# (array :: BoxedRep Unlifted) (index :: IntRep) (value :: IntRep)
+    last :: IntRep <-
+      primitive-call @IntRep "==#" (index :: IntRep) (end :: IntRep)
+    case (last :: IntRep) as checked :: IntRep of
+      (0 :: IntRep) ->
+        next :: IntRep <-
+          primitive-call @IntRep +# (index :: IntRep) (1 :: IntRep)
+        call @IntRep $loop (box :: BoxedRep Lifted) (array :: BoxedRep Unlifted) (end :: IntRep) (next :: IntRep)
+      _ ->
+        constant (end :: IntRep)
+expected: |-
+  constructor I# [IntRep]
+
+  primitive writeIntArray# :: TupleRep []/4
+
+  primitive "==#" :: IntRep/2
+
+  primitive +# :: IntRep/2
+
+  primitive setByteArray#%-1999999995 :: TupleRep []/5
+
+  primitive sizeofMutableByteArray#%-1999999999 :: IntRep/1
+
+  primitive -#%-1999999998 :: IntRep/2
+
+  primitive *#%-1999999998 :: IntRep/2
+
+  primitive quotInt#%-1999999998 :: IntRep/2
+
+  primitive ">=#"%-1999999998 :: IntRep/2
+
+  primitive "<=#"%-1999999998 :: IntRep/2
+
+  primitive <#%-1999999998 :: IntRep/2
+
+  $loop (box :: BoxedRep Lifted) (array :: BoxedRep Unlifted) (end :: IntRep) (index :: IntRep) -> IntRep =
+    value :: IntRep <-
+      fetch (CI#) (box :: BoxedRep Lifted)
+    fill%15 :: IntRep <-
+      primitive-call @IntRep "==#" (value :: IntRep) (0 :: IntRep)
+    case (fill%15 :: IntRep) as fill%16 :: IntRep of
+      (0 :: IntRep) ->
+        fill%13 :: IntRep <-
+          primitive-call @IntRep "==#" (value :: IntRep) (-1 :: IntRep)
+        case (fill%13 :: IntRep) as fill%14 :: IntRep of
+          (0 :: IntRep) ->
+            call @IntRep $loop$fill_fallback (box :: BoxedRep Lifted) (array :: BoxedRep Unlifted) (end :: IntRep) (index :: IntRep)
+          _ ->
+            fill%5 :: IntRep <-
+              primitive-call @IntRep sizeofMutableByteArray# (array :: BoxedRep Unlifted)
+            fill%6 :: IntRep <-
+              primitive-call @IntRep quotInt# (fill%5 :: IntRep) (8 :: IntRep)
+            fill%11 :: IntRep <-
+              primitive-call @IntRep ">=#" (index :: IntRep) (0 :: IntRep)
+            case (fill%11 :: IntRep) as fill%12 :: IntRep of
+              (0 :: IntRep) ->
+                call @IntRep $loop$fill_fallback (box :: BoxedRep Lifted) (array :: BoxedRep Unlifted) (end :: IntRep) (index :: IntRep)
+              _ ->
+                fill%9 :: IntRep <-
+                  primitive-call @IntRep "<=#" (index :: IntRep) (end :: IntRep)
+                case (fill%9 :: IntRep) as fill%10 :: IntRep of
+                  (0 :: IntRep) ->
+                    call @IntRep $loop$fill_fallback (box :: BoxedRep Lifted) (array :: BoxedRep Unlifted) (end :: IntRep) (index :: IntRep)
+                  _ ->
+                    fill%7 :: IntRep <-
+                      primitive-call @IntRep <# (end :: IntRep) (fill%6 :: IntRep)
+                    case (fill%7 :: IntRep) as fill%8 :: IntRep of
+                      (0 :: IntRep) ->
+                        call @IntRep $loop$fill_fallback (box :: BoxedRep Lifted) (array :: BoxedRep Unlifted) (end :: IntRep) (index :: IntRep)
+                      _ ->
+                        fill%1 :: IntRep <-
+                          primitive-call @IntRep -# (end :: IntRep) (index :: IntRep)
+                        fill%2 :: IntRep <-
+                          primitive-call @IntRep +# (fill%1 :: IntRep) (1 :: IntRep)
+                        fill%3 :: IntRep <-
+                          primitive-call @IntRep *# (fill%2 :: IntRep) (8 :: IntRep)
+                        fill%4 :: IntRep <-
+                          primitive-call @IntRep *# (index :: IntRep) (8 :: IntRep)
+                        () <-
+                          primitive-call @(TupleRep []) setByteArray# (array :: BoxedRep Unlifted) (fill%4 :: IntRep) (fill%3 :: IntRep) (value :: IntRep)
+                        constant (end :: IntRep)
+      _ ->
+        fill%5 :: IntRep <-
+          primitive-call @IntRep sizeofMutableByteArray# (array :: BoxedRep Unlifted)
+        fill%6 :: IntRep <-
+          primitive-call @IntRep quotInt# (fill%5 :: IntRep) (8 :: IntRep)
+        fill%11 :: IntRep <-
+          primitive-call @IntRep ">=#" (index :: IntRep) (0 :: IntRep)
+        case (fill%11 :: IntRep) as fill%12 :: IntRep of
+          (0 :: IntRep) ->
+            call @IntRep $loop$fill_fallback (box :: BoxedRep Lifted) (array :: BoxedRep Unlifted) (end :: IntRep) (index :: IntRep)
+          _ ->
+            fill%9 :: IntRep <-
+              primitive-call @IntRep "<=#" (index :: IntRep) (end :: IntRep)
+            case (fill%9 :: IntRep) as fill%10 :: IntRep of
+              (0 :: IntRep) ->
+                call @IntRep $loop$fill_fallback (box :: BoxedRep Lifted) (array :: BoxedRep Unlifted) (end :: IntRep) (index :: IntRep)
+              _ ->
+                fill%7 :: IntRep <-
+                  primitive-call @IntRep <# (end :: IntRep) (fill%6 :: IntRep)
+                case (fill%7 :: IntRep) as fill%8 :: IntRep of
+                  (0 :: IntRep) ->
+                    call @IntRep $loop$fill_fallback (box :: BoxedRep Lifted) (array :: BoxedRep Unlifted) (end :: IntRep) (index :: IntRep)
+                  _ ->
+                    fill%1 :: IntRep <-
+                      primitive-call @IntRep -# (end :: IntRep) (index :: IntRep)
+                    fill%2 :: IntRep <-
+                      primitive-call @IntRep +# (fill%1 :: IntRep) (1 :: IntRep)
+                    fill%3 :: IntRep <-
+                      primitive-call @IntRep *# (fill%2 :: IntRep) (8 :: IntRep)
+                    fill%4 :: IntRep <-
+                      primitive-call @IntRep *# (index :: IntRep) (8 :: IntRep)
+                    () <-
+                      primitive-call @(TupleRep []) setByteArray# (array :: BoxedRep Unlifted) (fill%4 :: IntRep) (fill%3 :: IntRep) (value :: IntRep)
+                    constant (end :: IntRep)
+
+  $loop$fill_fallback (box :: BoxedRep Lifted) (array :: BoxedRep Unlifted) (end :: IntRep) (index :: IntRep) -> IntRep =
+    value :: IntRep <-
+      fetch (CI#) (box :: BoxedRep Lifted)
+    () <-
+      primitive-call @(TupleRep []) writeIntArray# (array :: BoxedRep Unlifted) (index :: IntRep) (value :: IntRep)
+    last :: IntRep <-
+      primitive-call @IntRep "==#" (index :: IntRep) (end :: IntRep)
+    case (last :: IntRep) as checked :: IntRep of
+      (0 :: IntRep) ->
+        next :: IntRep <-
+          primitive-call @IntRep +# (index :: IntRep) (1 :: IntRep)
+        call @IntRep $loop$fill_fallback (box :: BoxedRep Lifted) (array :: BoxedRep Unlifted) (end :: IntRep) (next :: IntRep)
+      _ ->
+        constant (end :: IntRep)
+status: pass
+reason: the loop of newArray stores the element one time before the test of the index, so both branches share the store, and a fill with 0 or -1 becomes one bulk byte store

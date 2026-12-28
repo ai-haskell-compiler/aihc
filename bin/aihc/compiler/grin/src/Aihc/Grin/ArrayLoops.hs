@@ -61,12 +61,17 @@ optimizeArrayLoops program = program {grinFunctions = rewritten, grinPrimitives 
 recognize :: Map.Map FunctionName GrinFunction -> GrinFunction -> Maybe ([([GrinVar], GrinExpr)], GrinValue, GrinValue, GrinValue, GrinValue, Integer, GrinExpr)
 recognize functions function = do
   let (prefix, body) = fetchPrefix (grinFunctionBody function)
-  GrinBind [test] (GrinPrimitiveCall IntRep "==#" [index, end]) (GrinCase (GrinVarValue selected) binder alternatives) <- pure body
+      -- The store can stand before the comparison, one time for both
+      -- alternatives. The 'newArray' loop of the array package has that
+      -- form.
+      (firstStore, compared) = maybe (Nothing, body) (\found@(_, _, _, _, rest) -> (Just found, rest)) (write body)
+      store rest = maybe (write rest) (\(name, array, index, value, _) -> Just (name, array, index, value, rest)) firstStore
+  GrinBind [test] (GrinPrimitiveCall IntRep "==#" [index, end]) (GrinCase (GrinVarValue selected) binder alternatives) <- pure compared
   guard (test == selected)
   [again, last'] <- pure alternatives
   guard (grinAltCon again == GrinLitAlt (GrinLitInt IntRep 0) && grinAltCon last' == GrinDefaultAlt)
-  (operationName, array, storedIndex, value, back) <- write (grinAltRhs again)
-  (lastName, lastArray, lastIndex, lastValue, done) <- write (grinAltRhs last')
+  (operationName, array, storedIndex, value, back) <- store (grinAltRhs again)
+  (lastName, lastArray, lastIndex, lastValue, done) <- store (grinAltRhs last')
   guard (operationName == lastName && array == lastArray && index == storedIndex && index == lastIndex && value == lastValue)
   width <- Map.lookup operationName (Map.fromList [("writeIntArray#", 8), ("writeWordArray#", 8), ("writeInt64Array#", 8), ("writeWord64Array#", 8), ("writeInt32Array#", 4), ("writeWord32Array#", 4), ("writeInt16Array#", 2), ("writeWord16Array#", 2), ("writeInt8Array#", 1), ("writeWord8Array#", 1)])
   GrinVarValue indexVar <- pure index
