@@ -96,13 +96,19 @@ The command does these steps:
 2. It gets the numbers of the reference commit (side A). If a stored
    baseline has them, it does not build or measure side A.
 3. It compiles each benchmark one time at the level. Each compile also builds
-   the dependencies. Several compiles go at the same time.
+   the dependencies. Several compiles go at the same time, but each compiler
+   has one thread. Refer to
+   [The compile on one thread](#the-compile-on-one-thread).
 4. It runs each program two times. Only the second run counts.
 5. It prints the change of the score of the level and a verdict. With
    `--rounds 2` or more, it also prints a 95% interval.
 6. It prints the change of the bytes that the runs allocate. This number is
    not a part of the score. If the `run` cost changes and the allocated bytes
    do not, the cause is not the allocation.
+
+One sample has no spread. Thus the report gives no interval, and only the limit
+of 0.5% separates a change from the noise. `--compile-rounds` and `--rounds`
+give more samples.
 
 On a machine without instruction counters, the command cannot use a stored
 baseline. It then measures the two sides in turn, with three compiles and
@@ -194,6 +200,9 @@ same compiler. These are the causes of the spread, and what the command does:
 | Linux puts a program at different addresses in each run. | Each program runs at fixed addresses. |
 | macOS puts the compiler at different addresses in each compile. | Each compile that counts runs at fixed addresses. |
 | macOS removes the files of a program from its file cache. | The run that does not count goes directly before the run that counts. |
+| A program does more work for a longer path. | The two sides have copies of the compiler and of the checkout at paths of the same length. If a length differs, the command stops. |
+| On macOS, the counts include the kernel. | The score on macOS leaves out `aihc-cpp-stackage` and `aihc-parser-stackage`. |
+| `aihc` had 16 threads for the remote build cache, also without such a cache. They changed the order of the tasks. | `aihc` starts them only if it has a remote build cache. |
 
 The table gives the spread at `-O1`. The first number is the median of the
 benchmarks, and the second number is the maximum.
@@ -225,13 +234,23 @@ Some noise stays:
 
 - The compiler has more than one Haskell thread, also with `-N1`. The order
   of these threads can move a full collection. The collection then marks more
-  or less data. This usually changes a compile by
-  approximately 0.3%. The largest change that we saw is 1.15%.
+  or less data. Without the threads for the remote build cache, the spread of
+  `rsa-verify` at `-O0` on Linux decreased from 2.43% to 0.08%. The spread of
+  `pubgrub-solve` did not decrease. It is 0.3% to 0.6%.
+- macOS can remove the compiler and the source files from its file cache when
+  other programs open many files. The next compile then costs up to 3.5% more.
 - On macOS, the counts include the kernel. macOS has no counter for user mode
-  only. `aihc-cpp-stackage` and `aihc-parser-stackage` read many files, thus
-  their runs have the largest spread. The score leaves them out on macOS.
+  only.
 - On macOS, a busy machine has higher counts. At load averages of 60 and 25,
   the compile counts of one compiler at `-O1` differed by 0.9% to 1.4%.
+
+`aihc-cpp-stackage` and `aihc-parser-stackage` read thousands of files. On
+macOS, the kernel work for these files causes their spread. If the files are
+not in the cache, `aihc-cpp-stackage` costs 3% more and `aihc-parser-stackage`
+costs 4% more. We also measured a program that only reads the files. For the
+files of `aihc-cpp-stackage`, it used 4.4 G to 5.9 G instructions with a warm
+cache. The benchmark uses 8.0 G. Thus these benchmarks have a score on Linux
+only.
 
 The 20 ms ticker of the runtime system has an effect on some compiles only.
 Without it, the spread of `pubgrub-solve` decreased from 1.10% to 0.55%, and
@@ -241,6 +260,28 @@ program is much slower. Refer to [optimization-practices.md](optimization-practi
 
 A stored baseline has the number of the measurement method. After a change of
 the method, the command measures side A again.
+
+## The compile on one thread
+
+The command measures the compile with `+RTS -N1`. Developers use `-N`, thus
+the compile cost is the total work and not the wait of a developer. The score
+does not show these effects:
+
+- **Less parallel work:** a change can move work from many threads to one
+  thread. The compile with `-N` then takes longer, but the score is the same.
+- **More parallel work:** a change that only lets more threads work at the
+  same time gets no better score.
+- **The cost of threads:** with `-N`, threads can wait for a lock, do the same
+  work two times, or look for work. With one thread, this cost is almost zero.
+- **The collector with many threads:** the collections occur at different
+  times and stop all threads.
+
+If a change can have such an effect, also measure the wall time of a compile
+with `-N`. Give this time in the PR. The published benchmarks use `-N` for
+the compile.
+
+On macOS, the compile cost also does not include the C compiler and the
+linker that `aihc` starts.
 
 ## A correct measurement
 

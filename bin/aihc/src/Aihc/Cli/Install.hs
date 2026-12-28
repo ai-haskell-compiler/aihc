@@ -131,7 +131,7 @@ import Aihc.Parser.Token qualified as Token
 import Aihc.Cabal qualified as Cabal
 import Aihc.Doc.Table (ModuleDocs)
 import Aihc.Cli.ArtifactCache (sourceFilesHash)
-import Aihc.Cli.BuildCache (cacheKey, fetchStorePackage, finishBuild, openBuildCache, remoteStorePackages, uploadStorePackage)
+import Aihc.Cli.BuildCache (BuildCache, cacheKey, fetchStorePackage, finishBuild, hasRemoteStore, openBuildCache, remoteStorePackages, uploadStorePackage)
 import Aihc.Cli.BuildStamp
   ( FileDigests,
     ModuleDigests (..),
@@ -1152,8 +1152,11 @@ installPlans config locations plans = void (installGraph (dependencyCompileConfi
 -- that waits for the remote build cache gives back its slot, and one of
 -- these threads can then start a different task. Thus this number of tasks
 -- can wait for the remote build cache at one time with no loss of slots.
-cacheWaitingThreads :: Int
-cacheWaitingThreads = 16
+--
+-- Without a remote build cache, no task gives back its slot. These threads
+-- then only change the order of the tasks from one run to the next.
+cacheWaitingThreads :: Maybe BuildCache -> Int
+cacheWaitingThreads buildCache = if maybe False hasRemoteStore buildCache then 16 else 0
 
 -- | Install the closure of the plans and of the executables in one task
 -- graph. A unit waits on the units it imports and on nothing else of the
@@ -1228,7 +1231,7 @@ installGraph config locations plans components = do
             compileVerbose config ("Build cache: " <> show hits <> " hits, " <> show misses <> " misses")
           when (secondTries > 0) $
             compileVerbose config ("Build cache: second tries with an answer: " <> show secondTries)
-  outcome <- try (runTaskGraphWithSlots (progressTaskObserver (compileProgress config)) workerSlots cacheWaitingThreads seed `finally` writeTimingReport)
+  outcome <- try (runTaskGraphWithSlots (progressTaskObserver (compileProgress config)) workerSlots (cacheWaitingThreads buildCache) seed `finally` writeTimingReport)
   -- The publish of a store package starts its upload to the remote build
   -- cache. Thus the cache finishes after the publish, and it waits for the
   -- uploads.
