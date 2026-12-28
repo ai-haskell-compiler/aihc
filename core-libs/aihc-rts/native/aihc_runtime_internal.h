@@ -1447,6 +1447,9 @@ void aihc_stop_begin(AihcCapability *capability, AihcStopCause cause,
 void aihc_stop_end(AihcCapability *capability);
 /* Add a time to a phase of the stop that the capability leads. A
    capability that leads no stop adds nothing. */
+void aihc_gc_snapshot_resume(AihcCapability *capability, uint64_t root_count,
+                             AihcSlot *roots);
+void aihc_gc_stop_started(AihcCapability *capability, AihcStopCause cause);
 void aihc_stop_phase_add(const AihcCapability *capability, AihcStopPhase phase,
                          uint64_t duration_ns);
 
@@ -1520,6 +1523,8 @@ typedef struct AihcGcProfile {
   uint64_t concurrent_mark_ns;
   uint64_t concurrent_mark_bytes;
   uint64_t concurrent_rescan_count;
+  /* Exploration counters. */
+  uint64_t probe[160];
   /* The copied bytes whose original was in a nursery, or in gen1. */
   uint64_t nursery_survivor_bytes;
   uint64_t gen1_survivor_bytes;

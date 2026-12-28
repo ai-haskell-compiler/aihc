@@ -594,7 +594,7 @@ static char *aihc_append_histogram(char *cursor, const char *name,
 
 /* The most bytes that aihc_append_collector writes: 17 histograms of at
    most 1100 bytes each, and 56 numbers with their names. */
-#define AIHC_COLLECTOR_TEXT_BYTES 24576
+#define AIHC_COLLECTOR_TEXT_BYTES 40960
 
 /* The names of the stop causes and of the stop phases, in the order of
    their enumerations. */
@@ -693,6 +693,14 @@ static char *aihc_append_collector(char *cursor, const AihcMachine *machine) {
     cursor = aihc_append_text(cursor, numbers[index].name);
     cursor = aihc_append_decimal(cursor, numbers[index].value);
   }
+  cursor = aihc_append_text(cursor, ",\n  \"probe\": [");
+  for (unsigned probe = 0; probe < 160; ++probe) {
+    if (probe != 0) {
+      cursor = aihc_append_text(cursor, ", ");
+    }
+    cursor = aihc_append_decimal(cursor, profile->probe[probe]);
+  }
+  cursor = aihc_append_text(cursor, "]");
   free(profile);
   return aihc_append_text(cursor, "}");
 }
@@ -1261,6 +1269,7 @@ static void aihc_capability_reacquire(AihcCapability *capability) {
   --machine->foreign_count;
   ++machine->running_count;
   aihc_host_lock_release(machine->stop_lock);
+  aihc_gc_snapshot_resume(capability, 0, NULL);
 }
 
 /* A safe call that saved the context of its thread. The record belongs to
@@ -1751,6 +1760,8 @@ static void aihc_handover_acquire(AihcCapability *capability,
        started after the grant. */
     if (granted) {
       aihc_safepoint(capability, 0, NULL);
+    } else {
+      aihc_gc_snapshot_resume(capability, 0, NULL);
     }
   }
   capability->current_thread = call->thread;
@@ -3546,6 +3557,7 @@ void aihc_idle_exit(AihcCapability *capability) {
   }
   ++machine->running_count;
   aihc_host_lock_release(machine->stop_lock);
+  aihc_gc_snapshot_resume(capability, 0, NULL);
 }
 
 void aihc_capability_object_lock(AihcCapability *capability) {
@@ -3623,6 +3635,7 @@ void aihc_safepoint(AihcCapability *capability, uint64_t root_count,
   }
   aihc_host_lock_release(machine->stop_lock);
   aihc_roots_leave(capability, &frame);
+  aihc_gc_snapshot_resume(capability, root_count, roots);
 }
 
 void aihc_stop_phase_add(const AihcCapability *capability, AihcStopPhase phase,
@@ -3658,6 +3671,7 @@ void aihc_stop_begin(AihcCapability *capability, AihcStopCause cause,
   aihc_stop_phase_ns[cause][AIHC_STOP_PHASE_WAIT] += wait_ns;
   aihc_host_lock_release(machine->stop_lock);
   aihc_roots_leave(capability, &frame);
+  aihc_gc_stop_started(capability, cause);
 }
 
 void aihc_stop_end(AihcCapability *capability) {
@@ -4192,9 +4206,14 @@ static AihcMVar *aihc_checked_mvar(void *opaque_mvar) {
   return mvar;
 }
 
+static int aihc_global_mvar = -1;
 void *aihc_mvar_new(AihcCapability *capability) {
-  AihcMVar *mvar = (AihcMVar *)aihc_gc_allocate(
-      capability, aihc_record_words(sizeof(*mvar)));
+  if (aihc_global_mvar < 0) {
+    aihc_global_mvar = getenv("AIHC_GLOBAL_MVAR") != NULL;
+  }
+  AihcMVar *mvar = (AihcMVar *)(aihc_global_mvar && capability->machine->capability_count > 1
+                                    ? aihc_gc_allocate_global(capability, aihc_record_words(sizeof(*mvar)))
+                                    : aihc_gc_allocate(capability, aihc_record_words(sizeof(*mvar))));
   mvar->header = (AihcSlot)(uintptr_t)&aihc_mvar_info;
   __atomic_store_n(&mvar->full, (uint8_t)0, __ATOMIC_RELEASE);
   mvar->value = 0;
