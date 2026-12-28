@@ -4710,8 +4710,10 @@ collectAndReplay ctx context (Replay code arguments repush) collect packedWords 
 -- recursion that does not allocate a place to collect: a stack growth charges
 -- the nursery, and the cold path collects when the charges used it.
 --
--- A branch checks the stack for its own frames, so a branch without frames
--- has no check.
+-- The check comes at the end of the code that can run again. When this code
+-- ends in a branch, the check is in the branch. When an effect comes before
+-- the branches, the check comes before the effect, also when only one branch
+-- pushes a frame.
 reserveStack :: FunctionCtx -> GrinExpr -> LowerM ()
 reserveStack ctx expression = do
   replay <- gets stateReplay
@@ -4729,7 +4731,7 @@ reserveStack ctx expression = do
     _ -> pure ()
   where
     wanted = pushedFrameWords (ctxEnv ctx) expression
-    -- Whether each path through the expression pushes a frame. A frame only
+    -- Whether a path through the expression pushes a frame. A frame only
     -- for an evaluation, and the update frame of a thunk, are often the one
     -- push of a function. The plain growth of the stack is then the faster
     -- cold path, and the evaluation is a safepoint.
@@ -4739,6 +4741,9 @@ reserveStack ctx expression = do
         GrinBind _ (GrinStoreUnchecked (GrinNode (GrinClosure name _) _)) body | name == grinUpdateFrameFunction -> pushesFrame body
         GrinBind _ (GrinStoreUnchecked node) _ | isFrameNode (ctxEnv ctx) node -> True
         GrinBind _ _ body -> pushesFrame body
+        GrinStoreRecUnchecked _ body -> pushesFrame body
+        GrinIfWhnf _ ready slow -> pushesFrame ready || pushesFrame slow
+        GrinCase _ _ alternatives -> any (pushesFrame . grinAltRhs) alternatives
         _ -> False
 
 -- | Bind the result variables of a direct expression, converting each value

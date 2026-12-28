@@ -165,7 +165,9 @@ It charges a chunk one time for each collection, so a push and a pop across one 
 After the call, the push loads the heap limit again.
 When the charges use the nursery, `heap_limit` goes below the nursery start, and each reservation collects.
 The first charge after a collection only empties the room, so each collection is followed by at least one chunk of progress.
-The backend checks the stack chunk before the first frame push of a function, and the cold path of that check collects.
+The backend checks the stack chunk before the first frame push of a function, and the cold path of that check collects when the charges used the nursery.
+A function that cannot run again from its entry only grows the stack, and it does not collect at the push.
+Examples are a function with more than 128 arguments, and code that counts edges for the fuzzer.
 Thus compiled code collects after about one nursery of stack growth, also when it does not allocate.
 A frame push that only goes to an evaluation has a check that does not collect, because `aihc_lir_eval` and `aihc_lir_eval_single_entry` collect at their entry when the heap pointer is above the heap limit.
 `aihc_lir_eval` collects in the same condition when its push of an update frame grows the stack.
