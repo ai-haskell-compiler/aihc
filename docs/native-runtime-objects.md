@@ -647,6 +647,30 @@ These histograms give the pauses:
 `park_ns` includes it for each other capability.
 A machine with one capability has no stops, so the three stop histograms are empty.
 
+The member `stops` gives the stops by their cause.
+It has one object for each cause:
+
+| Cause | Stop |
+| --- | --- |
+| `gen2_step` | The gen2 steps after a local collection without a stop: the start of a cycle and the mark slices |
+| `full` | A collection of every generation |
+| `collection` | Each other collection that stops the machine |
+| `nursery` | A growth of the nursery arena |
+| `sweep` | The sweep of all of gen2 after a full collection that the program asked for |
+
+Each object has the histogram `stop_ns` and the sum of the time of each phase:
+
+| Member | Phase |
+| --- | --- |
+| `wait_ns` | The time from the request until every other running capability parked |
+| `copy_ns` | A collection, without its gen2 steps |
+| `cycle_start_ns` | The start of a gen2 cycle |
+| `mark_ns` | The mark slices, without the end of the cycle |
+| `cycle_finish_ns` | The end of a gen2 cycle |
+| `sweep_ns` | The sweep of gen2 segments |
+
+The sum of `stop_ns` minus the sum of the phases is the time of the locks and of the other work of the leader.
+
 These members give the survivors:
 
 - `survivor_bytes` is a histogram of the bytes that each collection copied.

@@ -1243,7 +1243,9 @@ static void aihc_sweep_slice(AihcCapability *capability) {
     --budget;
   }
   aihc_gen2_lock_release();
-  capability->gc_sweep_time_ns += aihc_host_monotonic_ns() - started_ns;
+  uint64_t sweep_ns = aihc_host_monotonic_ns() - started_ns;
+  capability->gc_sweep_time_ns += sweep_ns;
+  aihc_stop_phase_add(capability, AIHC_STOP_PHASE_SWEEP, sweep_ns);
 }
 
 /* The segment the allocator fills next for a size class. */
@@ -1421,7 +1423,9 @@ static void aihc_sweep_all(AihcCapability *capability) {
     }
   }
   aihc_gen2_lock_release();
-  capability->gc_sweep_time_ns += aihc_host_monotonic_ns() - started_ns;
+  uint64_t sweep_ns = aihc_host_monotonic_ns() - started_ns;
+  capability->gc_sweep_time_ns += sweep_ns;
+  aihc_stop_phase_add(capability, AIHC_STOP_PHASE_SWEEP, sweep_ns);
 }
 
 /* Whether the next cycle fills the free slots of the available segments.
@@ -5951,10 +5955,25 @@ static void aihc_cycle_finish(AihcCapability *capability) {
   }
 }
 
+/* Start a cycle, and add the time to the phase of the stop. The start can
+   sweep all of gen2, and the sweep adds its own time. */
+static void aihc_cycle_start_timed(AihcCapability *capability,
+                                   uint64_t root_count, AihcSlot *roots,
+                                   const AihcSrt *srt) {
+  uint64_t started_ns = aihc_host_monotonic_ns();
+  uint64_t sweep_ns = capability->gc_sweep_time_ns;
+  aihc_cycle_start(capability, root_count, roots, srt);
+  aihc_stop_phase_add(capability, AIHC_STOP_PHASE_CYCLE_START,
+                      aihc_host_monotonic_ns() - started_ns -
+                          (capability->gc_sweep_time_ns - sweep_ns));
+}
+
 /* Do mark work up to a budget of scanned bytes, and end the cycle when
    nothing is left: the mark stack, the static reference tables, and the
-   deferred frames of every stack. */
-static void aihc_mark_slice_work(AihcCapability *capability, uint64_t budget) {
+   deferred frames of every stack. The result is the time of the end of
+   the cycle. */
+static uint64_t aihc_mark_slice_work(AihcCapability *capability,
+                                     uint64_t budget) {
   uint64_t done = 0;
   /* The slice runs in a stop when the machine has workers, so no barrier
      writes a mark buffer now. */
@@ -6027,16 +6046,21 @@ static void aihc_mark_slice_work(AihcCapability *capability, uint64_t budget) {
     if (aihc_weak_cycle_step(capability)) {
       continue;
     }
+    uint64_t finish_started_ns = aihc_host_monotonic_ns();
     aihc_cycle_finish(capability);
-    return;
+    return aihc_host_monotonic_ns() - finish_started_ns;
   }
+  return 0;
 }
 
 /* Do a mark slice, and add its time to the statistics of the capability. */
 static void aihc_mark_slice(AihcCapability *capability, uint64_t budget) {
   uint64_t started_ns = aihc_host_monotonic_ns();
-  aihc_mark_slice_work(capability, budget);
-  capability->gc_mark_time_ns += aihc_host_monotonic_ns() - started_ns;
+  uint64_t finish_ns = aihc_mark_slice_work(capability, budget);
+  uint64_t slice_ns = aihc_host_monotonic_ns() - started_ns;
+  capability->gc_mark_time_ns += slice_ns;
+  aihc_stop_phase_add(capability, AIHC_STOP_PHASE_MARK, slice_ns - finish_ns);
+  aihc_stop_phase_add(capability, AIHC_STOP_PHASE_CYCLE_FINISH, finish_ns);
 }
 
 /* The budget of the slice at the end of a collection: the work the
@@ -6378,7 +6402,7 @@ static void aihc_collect_marked(AihcCapability *capability, AihcGcReason reason,
                              promote_all, local, 1, root_count, roots, srt);
     aihc_heap_unlock(machine);
     if (follow != 0) {
-      aihc_stop_begin(capability, root_count, roots);
+      aihc_stop_begin(capability, AIHC_STOP_CAUSE_GEN2_STEP, root_count, roots);
       aihc_heap_lock(machine);
       aihc_collect_follow(capability, follow, root_count, roots, srt);
       aihc_heap_unlock(machine);
@@ -6387,7 +6411,10 @@ static void aihc_collect_marked(AihcCapability *capability, AihcGcReason reason,
     return;
   }
 #endif
-  aihc_stop_begin(capability, root_count, roots);
+  aihc_stop_begin(capability,
+                  collected == 2 ? AIHC_STOP_CAUSE_FULL
+                                 : AIHC_STOP_CAUSE_COLLECTION,
+                  root_count, roots);
   aihc_heap_lock(machine);
   (void)aihc_collect_stopped(capability, reason, collected, start_cycle,
                              promote_all, local, 0, root_count, roots, srt);
@@ -6403,7 +6430,7 @@ static void aihc_collect_follow(AihcCapability *capability, int follow,
                                 const AihcSrt *srt) {
   AihcMachine *machine = capability->machine;
   if ((follow & AIHC_FOLLOW_CYCLE_START) != 0 && !machine->gen2_cycle_active) {
-    aihc_cycle_start(capability, root_count, roots, srt);
+    aihc_cycle_start_timed(capability, root_count, roots, srt);
   }
   if (machine->gen2_cycle_active) {
     uint64_t budget = machine->deferred_mark_bytes;
@@ -6494,6 +6521,7 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
                                 uint64_t root_count, AihcSlot *roots,
                                 const AihcSrt *srt) {
   uint64_t started_ns = aihc_host_monotonic_ns();
+  uint64_t sweep_before_ns = capability->gc_sweep_time_ns;
   AihcMachine *machine = capability->machine;
   uint64_t capability_count = machine->capability_count;
   AihcCapability *only = local && collected < 2 ? capability : NULL;
@@ -6818,6 +6846,11 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
   if (from1 != NULL) {
     aihc_collect_finish_heaps(&context, from1);
   }
+  /* A full collection can sweep all of gen2 before it marks, and the
+     sweep adds its own time. */
+  aihc_stop_phase_add(capability, AIHC_STOP_PHASE_COPY,
+                      aihc_host_monotonic_ns() - started_ns -
+                          (capability->gc_sweep_time_ns - sweep_before_ns));
   int follow = 0;
   int soft = 0;
   if (collected == 1 && !capability->machine->gen2_cycle_active &&
@@ -6832,7 +6865,7 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
       /* The start scans every local heap and every stack. */
       follow |= AIHC_FOLLOW_CYCLE_START;
     } else {
-      aihc_cycle_start(capability, root_count, roots, srt);
+      aihc_cycle_start_timed(capability, root_count, roots, srt);
     }
   }
   if (capability->machine->gen2_cycle_active) {
@@ -6980,7 +7013,7 @@ void aihc_gc_collect_generation(AihcCapability *capability, unsigned generation,
     return;
   }
   AihcMachine *machine = capability->machine;
-  aihc_stop_begin(capability, root_count, roots);
+  aihc_stop_begin(capability, AIHC_STOP_CAUSE_SWEEP, root_count, roots);
   aihc_heap_lock(machine);
   if (!machine->gen2_cycle_active) {
     aihc_sweep_all(capability);
@@ -8621,7 +8654,7 @@ static void aihc_gc_collect_for(AihcCapability *capability, AihcGcReason reason,
   size_t bytes = aihc_reservation_bytes(capability, words);
   aihc_collect_for(capability, reason, bytes, root_count, roots, srt);
   if (bytes > aihc_nursery_room(capability)) {
-    aihc_stop_begin(capability, root_count, roots);
+    aihc_stop_begin(capability, AIHC_STOP_CAUSE_NURSERY, root_count, roots);
     aihc_gc_collect_stopped(capability, words, root_count, roots, srt);
     aihc_stop_end(capability);
     return;
