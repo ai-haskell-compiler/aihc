@@ -18,13 +18,21 @@ import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 
 data Tree = Leaf | Node !Tree !Int [Int] !Tree
 
--- Put one number on the list of a key.
+-- Put four numbers on the list of a key. The numbers start at the given
+-- number.
 put :: Int -> Int -> Tree -> Tree
-put !key !number Leaf = Node Leaf key [number] Leaf
+put !key !number Leaf = Node Leaf key (four number []) Leaf
 put !key !number (Node left k numbers right)
   | key < k = Node (put key number left) k numbers right
   | key > k = Node left k numbers (put key number right)
-  | otherwise = Node left k (number : numbers) right
+  | otherwise = Node left k (four number numbers) right
+
+four :: Int -> [Int] -> [Int]
+four !number rest =
+  let !b = number + 1
+      !c = number + 2
+      !d = number + 3
+   in number : b : c : d : rest
 
 -- Take the list of a key out of the tree. The key keeps an empty list.
 takeKey :: Int -> Tree -> (Tree, [Int])
@@ -44,11 +52,13 @@ keys :: Int
 keys = 20000
 
 rounds :: Int
-rounds = 150000
+rounds = 40000
 
--- The number of lists that a worker keeps before it adds them up.
+-- The number of lists that a worker keeps before it adds them up. The
+-- worker keeps a list through some gen2 cycles, so a list that a cycle
+-- freed gets new contents before the worker reads it.
 window :: Int
-window = 2000
+window = 10000
 
 -- A sequence of keys that visits each key and is not in order, so the tree
 -- stays shallow.
@@ -65,8 +75,9 @@ worker shared index = go 0 0 [] 0
       | otherwise = do
           atomicModifyIORef'
             shared
-            (\tree -> (put (keyAt (step * 4 + index)) (step `mod` 7 + 1) tree, ()))
-          -- The key belongs to a different worker, so its list is in gen2.
+            (\tree -> (put (keyAt (step * 4 + index)) ((step * 4 + index) * 4) tree, ()))
+          -- A different worker put the numbers of this key, so its list is
+          -- in gen2.
           !taken <-
             atomicModifyIORef' shared (takeKey (keyAt (step * 4 + index + 1)))
           go (step + 1) (count + 1) (taken : kept) acc

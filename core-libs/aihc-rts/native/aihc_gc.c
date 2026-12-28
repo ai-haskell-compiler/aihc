@@ -7389,8 +7389,8 @@ static int aihc_snapshot_resolve_all(AihcCapability *capability) {
            local heap is scanned as it is. */
         aihc_snapshot_resolving = 1;
         aihc_snapshot_collecting[other->index] = 1;
-        (void)aihc_collect_stopped(other, AIHC_GC_REASON_REQUEST, 1, 0, 0, 1,
-                                   0, 0, NULL, NULL);
+        (void)aihc_collect_stopped(other, AIHC_GC_REASON_REQUEST, 1, 0, 0, 1, 0,
+                                   0, NULL, NULL);
         aihc_snapshot_collecting[other->index] = 0;
         aihc_snapshot_resolving = 0;
       }
@@ -7399,8 +7399,7 @@ static int aihc_snapshot_resolve_all(AihcCapability *capability) {
       ++profile->snapshot_leader_count;
       profile->snapshot_leader_ns += aihc_host_monotonic_ns() - started_ns;
     }
-    __atomic_store_n(&aihc_snapshot_pending[other->index], 0,
-                     __ATOMIC_RELEASE);
+    __atomic_store_n(&aihc_snapshot_pending[other->index], 0, __ATOMIC_RELEASE);
   }
   return any;
 }
