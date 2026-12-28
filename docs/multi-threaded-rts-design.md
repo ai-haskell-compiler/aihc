@@ -188,12 +188,20 @@ It visits the roots of its capability, the roots of its caller, and the roots of
 It does not scan the global objects of its remembered set, because a store into a global object promotes the value.
 It drops these entries from the set. The kept stacks reach the frames that the waiters name, and each collection updates the links from the global queues of a thread to its young queues.
 It scans no frame of a chunk of another capability, and it changes no stack, gen1 cursor, or spare chunk of another capability.
-The start of a gen2 cycle and the mark slices need a stop, because they scan every local heap and every stack.
-A local collection without a stop therefore defers them: a later stop starts the cycle, or does the mark work of several collections in one slice.
+The start of a gen2 cycle needs a stop, because it scans every local heap and every stack.
+A local collection without a stop therefore defers the start to a later stop.
+It also defers the mark work.
+A capability does the deferred mark work at the end of its local collection, while the other capabilities run.
+One capability marks at a time: it holds the marker flag, which guards the state of the marker outside a stop.
+This mark scans the objects of compiled code, the arrays, and the objects with no pointer field.
+It loads the header of an object one time, and it reads the states of a thunk as the deletion barrier does.
+It leaves each runtime record and each object that names a frame on a list, because their owners change them without a lock.
+When this mark has no work, a mark slice in a stop scans the list, the deferred frames, and the mark buffers, and it ends the cycle.
+That slice does at most the slice cap of work, and the mark without a stop does the work that is left.
 While a cycle is active, the deletion barrier takes no heap lock.
 It puts each old referent that a store deletes in the mark buffer of its capability, and each mark slice marks the entries of every buffer first.
 A cycle ends only when every buffer is empty.
-A capability marks its own buffer under the heap lock when the buffer has 4096 entries.
+A capability marks its own buffer under the heap lock when the buffer has 4096 entries and no other capability marks at that time.
 A frame cannot wait in a buffer, because new frames can take its place.
 Thus the barrier scans a frame that it finds before it returns, under the heap lock, and the scan puts the referents of the frame in the buffer.
 The scan of an entered chunk takes only the mark lock of its stack, which guards the scanned part of each chunk and the list of the deferred frames.

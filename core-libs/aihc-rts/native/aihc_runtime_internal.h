@@ -1513,6 +1513,13 @@ typedef struct AihcGcProfile {
      promotion stopped. */
   AihcHistogram push_copy_bytes;
   uint64_t push_copy_blocked_count;
+  /* The mark without a stop: the number of times a capability marked, the
+     time, the bytes that the mark scanned, and the objects that it left
+     for a stop. */
+  uint64_t shared_mark_count;
+  uint64_t shared_mark_ns;
+  uint64_t shared_mark_bytes;
+  uint64_t shared_mark_deferred_count;
   /* The copied bytes whose original was in a nursery, or in gen1. */
   uint64_t nursery_survivor_bytes;
   uint64_t gen1_survivor_bytes;
