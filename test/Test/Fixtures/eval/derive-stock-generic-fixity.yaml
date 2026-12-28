@@ -1,0 +1,59 @@
+extensions:
+  - DeriveGeneric
+  - FlexibleContexts
+  - GADTs
+  - TypeOperators
+modules:
+  - |
+    {-# LANGUAGE DeriveGeneric #-}
+    {-# LANGUAGE FlexibleContexts #-}
+    {-# LANGUAGE GADTs #-}
+    {-# LANGUAGE TypeOperators #-}
+    module Test where
+
+    import GHC.Generics
+
+    data Results = Results Fixity Fixity Fixity Fixity Fixity Fixity
+
+    data Operators = Int :*& Int | Int :+& Int | Int :=& Int | Int :.& Int | Prefixed Int Int
+      deriving Generic
+
+    infixr 5 :*&
+    infixl 6 :+&
+    infix 0 :=&
+
+    data Gadt where
+      (:<&) :: Int -> Int -> Gadt
+      deriving Generic
+
+    infixr 3 :<&
+
+    class Fixities f where
+      fixityOf :: f p -> Fixity
+
+    instance Fixities f => Fixities (D1 c f) where
+      fixityOf (M1 value) = fixityOf value
+
+    instance (Fixities f, Fixities g) => Fixities (f :+: g) where
+      fixityOf (L1 value) = fixityOf value
+      fixityOf (R1 value) = fixityOf value
+
+    instance Constructor c => Fixities (C1 c f) where
+      fixityOf = conFixity
+
+    fixity :: (Generic a, Fixities (Rep a)) => a -> Fixity
+    fixity value = fixityOf (from value)
+
+    result :: Results
+    result =
+      Results
+        (fixity (1 :*& 2))
+        (fixity (1 :+& 2))
+        (fixity (1 :=& 2))
+        (fixity (1 :.& 2))
+        (fixity (Prefixed 1 2))
+        (fixity (1 :<& 2))
+expression: result
+output: Results (Infix RightAssociative (I# 5)) (Infix LeftAssociative (I# 6)) (Infix NotAssociative (I# 0)) (Infix LeftAssociative (I# 9)) Prefix (Infix RightAssociative (I# 3))
+status: pass
+reason: the metadata of a derived Generic instance gives the declared fixity of an infix constructor

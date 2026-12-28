@@ -4294,7 +4294,7 @@ test_buildDerivedTables getStore =
         "One (-1) Red",
         "One 2 Blue",
         "Rec (Record {count = -3, (+++) = True, color = Just Green})",
-        "(-4) :*: (5 :*: Leaf)",
+        "-4 :*: (5 :*: Leaf)",
         "Leaf `Foo` 'c'",
         "Pair (Pair Leaf Leaf) (One 6 Red)",
         "[EQ,LT,LT,LT,LT,LT,LT]",
@@ -4308,7 +4308,9 @@ test_buildDerivedTables getStore =
         "Chain (Just 1) (Chain (Just (-2)) End)",
         "(LT,True)",
         "(False,LT)",
-        "Chain 'x' (Chain 'x' (Ch"
+        "Chain 'x' (Chain 'x' (Ch",
+        "Local 1 :+ Local 2",
+        "(Local 1 :+ Local 2)"
       ]
 
 -- A thunk under evaluation does not need its free variables. When the thunk
