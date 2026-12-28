@@ -24,7 +24,7 @@ module Aihc.Tc
     typecheckImportedBoots,
 
     -- * Result types
-    TcConfig (tcConfigCoverage, tcConfigDerivingTables),
+    TcConfig (tcConfigCoverage, tcConfigDerivingTables, tcConfigUnboxStrictFields),
     mkTcConfig,
     TcWiring (..),
     DerivingReferences (..),

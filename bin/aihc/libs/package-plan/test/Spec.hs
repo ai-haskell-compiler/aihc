@@ -751,7 +751,8 @@ test_aliasesImportPackages = do
             fileInfoC2hsHeader = Nothing,
             fileInfoLiterateFilter = Nothing,
             fileInfoLayoutChecks = CheckLayout,
-            fileInfoIgnoreAsserts = Nothing
+            fileInfoIgnoreAsserts = Nothing,
+            fileInfoUnboxStrictFields = Nothing
           }
   parsed <- parseInterfaceBytes "." "." Map.empty fileInfo source
   assertEqual
@@ -780,7 +781,8 @@ test_preprocessedModuleBootFile =
               fileInfoC2hsHeader = Nothing,
               fileInfoLiterateFilter = Nothing,
               fileInfoLayoutChecks = CheckLayout,
-              fileInfoIgnoreAsserts = Nothing
+              fileInfoIgnoreAsserts = Nothing,
+              fileInfoUnboxStrictFields = Nothing
             }
     createDirectoryIfMissing True (root </> "src")
     createDirectoryIfMissing True (directory </> "preprocess" </> "src")
@@ -824,7 +826,8 @@ test_literateSourceKeepsCppLines = do
             fileInfoC2hsHeader = Nothing,
             fileInfoLiterateFilter = Nothing,
             fileInfoLayoutChecks = CheckLayout,
-            fileInfoIgnoreAsserts = Nothing
+            fileInfoIgnoreAsserts = Nothing,
+            fileInfoUnboxStrictFields = Nothing
           }
   parsed <- parseInterfaceBytes "." "." Map.empty fileInfo source
   assertEqual
@@ -866,7 +869,8 @@ test_literateSourceCodeBlocks = do
             fileInfoC2hsHeader = Nothing,
             fileInfoLiterateFilter = Nothing,
             fileInfoLayoutChecks = CheckLayout,
-            fileInfoIgnoreAsserts = Nothing
+            fileInfoIgnoreAsserts = Nothing,
+            fileInfoUnboxStrictFields = Nothing
           }
   parsed <- parseInterfaceBytes "." "." Map.empty fileInfo source
   assertEqual
@@ -907,7 +911,8 @@ test_cpphsSourceRunsCpp = do
             fileInfoC2hsHeader = Nothing,
             fileInfoLiterateFilter = Nothing,
             fileInfoLayoutChecks = CheckLayout,
-            fileInfoIgnoreAsserts = Nothing
+            fileInfoIgnoreAsserts = Nothing,
+            fileInfoUnboxStrictFields = Nothing
           }
   parsed <- parseInterfaceBytes "." "." Map.empty fileInfo source
   assertEqual

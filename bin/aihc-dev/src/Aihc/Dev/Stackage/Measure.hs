@@ -432,6 +432,7 @@ loadModule clock context modu = do
               sourceModuleImportedBoots = [],
               sourceModuleExtensions = corpusModuleExtensions modu,
               sourceModuleIgnoreAsserts = Nothing,
+              sourceModuleUnboxStrictFields = False,
               sourceModuleWarningOptions = [],
               sourceModuleDocs = \_ _ -> emptyModuleDocs,
               sourceModuleSpliceRequest = Nothing
@@ -455,6 +456,7 @@ loadModule clock context modu = do
               sourceBootImports = importPairs imports <> [(Nothing, "Prelude") | ImplicitPrelude `elem` extensions],
               sourceBootSourceImports = sourceImports imports,
               sourceBootExtensions = extensions,
+              sourceBootUnboxStrictFields = False,
               sourceBootLoad = do
                 tree <- parsed bootFile extensions text
                 pure (tree, sourceOf bootFile extensions text)

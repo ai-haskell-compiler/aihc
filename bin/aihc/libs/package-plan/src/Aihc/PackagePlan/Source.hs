@@ -292,6 +292,12 @@ parseInterfaceBytes headerDir packageRoot versions fileInfo bytes = do
                     <> [ BS8.pack ("ignore-asserts " <> show choice)
                        | Just choice <- [HackageCabal.fileInfoIgnoreAsserts fileInfo]
                        ]
+                    -- The choice about strict fields changes the layouts
+                    -- of the constructors of the module. Without a choice,
+                    -- the digest is the same as before the field.
+                    <> [ BS8.pack ("unbox-strict-fields " <> show choice)
+                       | Just choice <- [HackageCabal.fileInfoUnboxStrictFields fileInfo]
+                       ]
                 ),
             moduleDepsIncludes = includes,
             moduleDepsVersions =

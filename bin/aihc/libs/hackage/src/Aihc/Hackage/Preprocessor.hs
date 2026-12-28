@@ -23,6 +23,8 @@ module Aihc.Hackage.Preprocessor
     literateFilter,
     ignoreAssertsOption,
     moduleIgnoreAsserts,
+    unboxStrictFieldsOption,
+    moduleUnboxStrictFields,
     moduleWarningOptions,
   )
 where
@@ -163,21 +165,44 @@ literateFilter = collect (Nothing, [])
 -- two options decides, as in GHC. 'Nothing' means that the options do not
 -- choose. Then the optimization level decides.
 ignoreAssertsOption :: [String] -> Maybe Bool
-ignoreAssertsOption = foldl choose Nothing
-  where
-    choose current option =
-      case option of
-        "-fignore-asserts" -> Just True
-        "-fno-ignore-asserts" -> Just False
-        _ -> current
+ignoreAssertsOption = lastChoice "-fignore-asserts" "-fno-ignore-asserts"
 
 -- | The choice of a module about assertions. The @OPTIONS_GHC@ and
 -- @OPTIONS@ pragmas of the module come after the @ghc-options@ of its
 -- component, as in GHC. Thus, a choice of the pragmas replaces the choice
 -- of the component.
 moduleIgnoreAsserts :: Maybe Bool -> Text -> Maybe Bool
-moduleIgnoreAsserts componentChoice source =
-  case ignoreAssertsOption (concat (headerOptions source)) of
+moduleIgnoreAsserts = moduleChoice ignoreAssertsOption
+
+-- | The choice of the options about strict fields.
+-- @-funbox-strict-fields@ unpacks each strict field that can be unpacked,
+-- and @-fno-unbox-strict-fields@ unpacks only the small ones. The last of
+-- the two options decides, as in GHC. 'Nothing' means that the options do
+-- not choose.
+unboxStrictFieldsOption :: [String] -> Maybe Bool
+unboxStrictFieldsOption = lastChoice "-funbox-strict-fields" "-fno-unbox-strict-fields"
+
+-- | Whether a module unpacks each strict field that can be unpacked. A
+-- choice of the pragmas of the module replaces the choice of the component,
+-- as in 'moduleIgnoreAsserts'. Without a choice, the module unpacks only
+-- the small fields.
+moduleUnboxStrictFields :: Maybe Bool -> Text -> Bool
+moduleUnboxStrictFields componentChoice source =
+  moduleChoice unboxStrictFieldsOption componentChoice source == Just True
+
+-- | The last choice between an option and its opposite.
+lastChoice :: String -> String -> [String] -> Maybe Bool
+lastChoice on off = foldl choose Nothing
+  where
+    choose current option
+      | option == on = Just True
+      | option == off = Just False
+      | otherwise = current
+
+-- | The choice of the pragmas of a module, or else that of its component.
+moduleChoice :: ([String] -> Maybe Bool) -> Maybe Bool -> Text -> Maybe Bool
+moduleChoice choiceOf componentChoice source =
+  case choiceOf (concat (headerOptions source)) of
     Just choice -> Just choice
     Nothing -> componentChoice
 

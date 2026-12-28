@@ -220,6 +220,11 @@ data SourceModule = SourceModule
     -- of its component and from its own @OPTIONS_GHC@ pragmas. With
     -- 'Nothing', the optimization level decides. See 'ignoresAsserts'.
     sourceModuleIgnoreAsserts :: !(Maybe Bool),
+    -- | Whether the module unpacks each strict field that can be unpacked,
+    -- from @-funbox-strict-fields@ in the @ghc-options@ of its component
+    -- or in its own @OPTIONS_GHC@ pragmas. The boot file of the module
+    -- uses the same choice.
+    sourceModuleUnboxStrictFields :: !Bool,
     -- | The options for warnings from the @OPTIONS_GHC@ pragmas of the
     -- module.
     sourceModuleWarningOptions :: ![Text],
@@ -269,6 +274,10 @@ data SourceBoot = SourceBoot
     -- pragma.
     sourceBootSourceImports :: ![Text],
     sourceBootExtensions :: ![Extension],
+    -- | The choice of the real module, see
+    -- 'sourceModuleUnboxStrictFields'. The importer of the boot file and
+    -- the real module must use the same layouts.
+    sourceBootUnboxStrictFields :: !Bool,
     -- | Parse the boot file again.
     sourceBootLoad :: !(IO (Module, ModuleSource))
   }

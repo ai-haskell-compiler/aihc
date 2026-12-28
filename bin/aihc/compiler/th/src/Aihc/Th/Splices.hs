@@ -192,7 +192,12 @@ data PackageFile = PackageFile
     -- | The choice of the component options about assertions:
     -- @'Just' 'True'@ for @-fignore-asserts@, @'Just' 'False'@ for
     -- @-fno-ignore-asserts@, and 'Nothing' when the options do not choose.
-    packageFileIgnoreAsserts :: !(Maybe Bool)
+    packageFileIgnoreAsserts :: !(Maybe Bool),
+    -- | The choice of the component options about strict fields:
+    -- @'Just' 'True'@ for @-funbox-strict-fields@, @'Just' 'False'@ for
+    -- @-fno-unbox-strict-fields@, and 'Nothing' when the options do not
+    -- choose.
+    packageFileUnboxStrictFields :: !(Maybe Bool)
   }
   deriving (Eq, Show)
 
