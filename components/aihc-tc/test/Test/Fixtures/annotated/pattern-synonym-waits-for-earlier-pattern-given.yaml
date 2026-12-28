@@ -1,0 +1,19 @@
+extensions: [GADTs, PatternSynonyms, TypeFamilies]
+modules:
+- |
+  {-# LANGUAGE GADTs, PatternSynonyms, TypeFamilies #-}
+  module Test where
+  data Int = Int
+  data Term a = Term a
+  data Pair a b = Pair a b
+  data Eql a b where
+    Refl :: Eql a a
+  type family H a where
+    H Int = Int
+  pattern PP :: Int -> Int -> Pair (Term Int) Int
+  pattern PP i j <- Pair (Term i) j
+  f :: Eql a Int -> Pair (Term a) (H Int) -> Int
+  f Refl (PP i j) = i
+typechecks: [true]
+status: pass
+reason: The type of the scrutinee has a family, so the solver tries its equality before the match. The part a ~ Int then fails, because the given of Refl is not yet in scope. The pattern must keep the evidence of the full equality.

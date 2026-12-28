@@ -116,6 +116,117 @@ Thus nothing must evaluate that result again.
 An indirection or a blackhole goes to `aihc_lir_eval`.
 These objects do not occur when the proof is correct.
 
+### Enumerated eval and apply
+
+With `-O2` or `-Os`, a program that uses pointer tags has no indirect call of a thunk or of a closure.
+`--lto` with `-O0` or `-O1` does not make this change.
+The compiler has the whole program, thus it knows each thunk and each closure.
+This is the model of the original GRIN papers.
+`--object-model=indirect` selects the model with info tables for such a program.
+The packages of the store are the same for the two models, because only the link reads the option.
+
+`Aihc.Grin.Enumerate` changes the direct GRIN program:
+
+- `eval-enter NAME` is an evaluation with a function of its own.
+  The function has one `tag` alternative for each thunk that the evaluation can get.
+- An application is a call of a function with one `tag` alternative for each closure that the applied value can be.
+  The alternative calls the function of the closure, makes a larger closure, or calls and then applies the result.
+
+The points-to analysis gives the sets.
+An evaluation with more than 12 thunks uses the function for all thunks of the program.
+All applications with more than 12 closures and the same layout share one function.
+That function has only the closures that one of these applications can get.
+In that function, a closure that gets too many groups needs a frame for the other groups.
+All alternatives with the same number of first groups call one function that makes the frame.
+Two sites with the same set use the same function.
+The compiler merges identical functions before this change.
+After it, two copies of a function can call different functions, and then they are not identical.
+
+```text
+$apply f a = case f of
+  tag (CgetInt [[lifted]]) x -> call getInt x a
+  tag (Cplus [[lifted]]) x y -> call plus x y a
+  _ -> apply f [[a]]
+```
+
+The default alternative is for an object without an alternative.
+If each object in a complete set has an alternative, the function has no default alternative.
+
+The CPS transformation makes the functions of the evaluations, and one function for all thunks.
+The default alternative of such a function is for an object that is not one of its thunks.
+It goes to `aihc_lir_evaluated`, which returns the value of an evaluated thunk or of an indirection.
+An evaluation site tests only the tag of the pointer.
+Each object without a tag goes to the function, thus the site has little code.
+The address of a static thunk never has a tag.
+Thus the evaluation of a static thunk reads its header, and it uses the value of an evaluated thunk without a frame.
+Generated code does not call `aihc_lir_eval`.
+It calls `aihc_lir_eval_slow` only for these cases:
+
+- A different thread evaluates the thunk.
+- An exception interrupted the evaluation of the thunk.
+- The thread must stop at a safepoint. The function tests this for each object, thus the site does not test it.
+- The frame does not fit in the stack chunk.
+
+It also makes one function for each layout of the last argument group of a closure.
+The runtime calls these functions when it enters an object.
+
+Each thunk updates itself.
+Its entry takes the pointer of the thunk and the continuation, and it loads the fields.
+Thus an alternative of the function is only a jump to the entry.
+An update frame holds the pointer of the thunk only when the evaluation of the body needs a frame.
+A reservation at the start of the entry can run a collection or a different thread.
+Then the runtime evaluates the thunk again, because the thunk can have a value.
+
+The header of each thunk, closure, and constructor is a tag word, which includes the number of its tag.
+A function with many alternatives selects one with a switch on that number.
+The numbers of the tags in one large case are together, thus its branch table has few empty slots.
+Thus the function does not read an info table.
+See the section about tag words in [native-runtime-objects.md](native-runtime-objects.md).
+
+These indirect transfers stay:
+
+- The return to a continuation frame.
+- The start of a function again after a collection. See `HelperReplayEntry`.
+- The call of a foreign function pointer.
+- The branch table of a large switch. A slot whose block only calls a function jumps directly to that function.
+
+A program without pointer tags, without the points-to analysis, or with `--object-model=indirect` uses the entry in the info table.
+The entry unit of the executable then defines the functions that the runtime calls.
+
+### Constructors in registers
+
+`Aihc.Grin.NodeResults` runs after the enumeration and before the CPS transformation.
+It runs with `-O2` only, because the second versions make the text larger.
+It does not run with `--object-model=indirect`.
+Before it, each function returns a constructor as a heap pointer.
+Many callers examine the constructor immediately, and then the object is garbage.
+
+A function gets a second version when each of its tails gives a known constructor.
+The second version returns the constructor in registers, with the layout of an unboxed sum:
+
+- The first register holds the number of the constructor. A set with one constructor has no such register.
+- The subsequent registers hold the fields. Constructors with fields of the same representation use the same registers.
+- A result can use a maximum of eight registers. If a constructor needs more, the function has no second version.
+
+```text
+$find_node key value -> (# int, lifted #) = case key of
+  0 -> constant 1 0
+  1 -> constant 0 value
+  _ -> call $find_node (key - 2) value
+```
+
+A call uses the second version when its caller examines the result.
+The caller tests the number, and it reads the fields from the registers.
+If a path of the caller needs the object, the caller stores the object on that path only.
+
+A thunk must keep its value, thus the evaluation of a thunk returns a heap pointer.
+If a thunk body ends with a call, the body uses the first version.
+The second version would need one more frame to store the object, and this makes programs slower.
+
+If all callers use the second version, the first version goes.
+If a large function needs both versions, the first version calls the second version and stores the object.
+A function with an abstract result keeps its body, because `forward` cannot return a new object.
+
 ### Fetch
 
 `fetch (TAG) value` reads the fields of a node in weak-head normal form.

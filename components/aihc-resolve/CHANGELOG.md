@@ -1,7 +1,15 @@
 # Changelog for aihc-resolve
 
-## Unreleased
+## 0.7.0
 
+- Use `aihc-parser` 12.0.0.0.
+  This change breaks the interface.
+- Bind the variables of an `exists` type.
+  The resolved syntax tree has the new constructor `TExists`.
+  This change breaks the interface.
+- Add `ExportTables`, `exportsTables`, and `exportsFromTables`.
+  They give the exports of a module as maps.
+- Make fewer objects during name resolution.
 - Make the exports of a module much faster to compute when the module has many imports and many export items.
 - Do not record a term as a method of a class only because the class has a method with the same name.
 - Add `withQuoteExpansion`. It gives the expression that replaces an expression quote.

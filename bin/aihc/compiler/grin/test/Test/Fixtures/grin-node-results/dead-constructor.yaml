@@ -1,0 +1,60 @@
+program: |
+  constructor A [BoxedRep Lifted]
+  constructor B%1 [BoxedRep Lifted]
+
+  $copy (node :: BoxedRep Lifted) (value :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case (node :: BoxedRep Lifted) as node%1 :: BoxedRep Lifted of
+      data A (field%2 :: BoxedRep Lifted) ->
+        store (CA (value :: BoxedRep Lifted))
+      data B%1 (field%3 :: BoxedRep Lifted) ->
+        constant (node :: BoxedRep Lifted)
+
+  $again (node%4 :: BoxedRep Lifted) (value%5 :: BoxedRep Lifted) -> BoxedRep Lifted =
+    result%6 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $copy (node%4 :: BoxedRep Lifted) (value%5 :: BoxedRep Lifted)
+    case (result%6 :: BoxedRep Lifted) as object%7 :: BoxedRep Lifted of
+      data A (field%8 :: BoxedRep Lifted) ->
+        store (CA (value%5 :: BoxedRep Lifted))
+      _ ->
+        constant (object%7 :: BoxedRep Lifted)
+
+  pub $entry (value%9 :: BoxedRep Lifted) -> BoxedRep Lifted =
+    node%10 :: BoxedRep Lifted <-
+      store (CA (value%9 :: BoxedRep Lifted))
+    result%11 :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $again (node%10 :: BoxedRep Lifted) (value%9 :: BoxedRep Lifted)
+    case (result%11 :: BoxedRep Lifted) as object%12 :: BoxedRep Lifted of
+      data A (field%13 :: BoxedRep Lifted) ->
+        constant (field%13 :: BoxedRep Lifted)
+expected: |-
+  constructor A [BoxedRep Lifted]
+
+  constructor B%1 [BoxedRep Lifted]
+
+  pub $entry (value%9 :: BoxedRep Lifted) -> BoxedRep Lifted =
+    node%10 :: BoxedRep Lifted <-
+      store (CA (value%9 :: BoxedRep Lifted))
+    $node_field%17 :: BoxedRep Lifted <-
+      call @(TupleRep [BoxedRep Lifted]) $again_node (node%10 :: BoxedRep Lifted) (value%9 :: BoxedRep Lifted)
+    constant ($node_field%17 :: BoxedRep Lifted)
+
+  $again_node (node%4 :: BoxedRep Lifted) (value%5 :: BoxedRep Lifted) -> TupleRep [BoxedRep Lifted] =
+    $node_tag%20 :: IntRep, $node_field%19 :: BoxedRep Lifted <-
+      call @(TupleRep [IntRep,BoxedRep Lifted]) $copy_node (node%4 :: BoxedRep Lifted) (value%5 :: BoxedRep Lifted)
+    case ($node_tag%20 :: IntRep) as $tag%21 :: IntRep of
+      (0 :: IntRep) ->
+        constant (value%5 :: BoxedRep Lifted)
+      (1 :: IntRep) ->
+        result%6 :: BoxedRep Lifted <-
+          store (CB ($node_field%19 :: BoxedRep Lifted))
+        case (result%6 :: BoxedRep Lifted) as $unreachable%22 :: BoxedRep Lifted of
+
+
+  $copy_node (node :: BoxedRep Lifted) (value :: BoxedRep Lifted) -> TupleRep [IntRep,BoxedRep Lifted] =
+    case (node :: BoxedRep Lifted) as node%1 :: BoxedRep Lifted of
+      data A (field%2 :: BoxedRep Lifted) ->
+        constant (0 :: IntRep) (value :: BoxedRep Lifted)
+      data B%1 (field%3 :: BoxedRep Lifted) ->
+        constant (1 :: IntRep) (field%3 :: BoxedRep Lifted)
+status: pass
+reason: The analysis knows that no code makes the second constructor, but the first function has an alternative for it. The layout of the second function does not have this constructor, so the dead path fails.

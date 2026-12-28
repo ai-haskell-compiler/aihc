@@ -1,0 +1,24 @@
+modules:
+  - |
+    module Test where
+
+    import Foreign.Marshal.Array (withArray)
+    import GHC.IO.Device qualified as Device
+    import GHC.IO.FD (FD (..))
+
+    fields :: FD -> (Int, Int)
+    fields (FD number flag) = (fromIntegral number, flag)
+
+    main :: IO ()
+    main = do
+      let output = FD {fdFD = 1, fdIsNonBlocking = 0}
+      withArray [65, 66, 10] (\buffer -> Device.write output buffer 0 3)
+      print (fields output, fdFD output)
+expression: main
+stdout: |
+  AB
+  ((1,0),1)
+output: |
+  ()
+status: pass
+reason: As in GHC, the constructor FD of GHC.IO.FD has only the fields fdFD and fdIsNonBlocking, and the result writes to the descriptor. streamly makes an FD from an inotify descriptor in this way.

@@ -112,6 +112,7 @@ These steps read the profile or a flag of the plan.
 | Step | `-O0` | `-O1` | `-O2` | `-Os` | Control |
 | --- | --- | --- | --- | --- | --- |
 | Heap points-to analysis and its rewrites | No | No | Yes | Yes | `planGrinPointsTo` |
+| Constructors in registers | No | No | Yes | No | `planGrinNodeResults` |
 | Array loop rewrites and argument bundles | No | No | Yes | Yes | Run after the points-to analysis only |
 | Copy of small continuations into callers | No | No | Yes | No | The Lir `moduleCopyContinuations` setting |
 | Copy of the evaluation fast paths into each force site | No | No | Yes | Yes | The Lir `moduleInlineForce` setting |
