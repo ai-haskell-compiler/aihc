@@ -185,6 +185,40 @@ static unsigned aihc_sweep_class;
    not yet scanned. */
 static AihcMarkStack aihc_mark_stack;
 
+/* The prototype of a concurrent mark. The environment variable
+   AIHC_CONCURRENT_MARK turns it on.
+
+   A mark slice after a local collection needs no stop. The capability
+   that did the collection marks, and the other capabilities run. The
+   slice holds the heap lock, which guards the state of the marker, and it
+   gives the lock up when another thread waits for it. One capability marks
+   at a time.
+
+   The mutators write objects while the slice reads them. The deletion
+   barrier keeps the snapshot: the barrier shades the old value of a field
+   before the store. A pointer field always holds a pointer, so the slice
+   reads the old value or the new one. The slice loads the header of a
+   thunk one time, as the barrier does. See aihc_shade_fields.
+
+   A slice without a stop scans no frame. The owner of a stack changes its
+   frames without a lock. An object that names a frame goes on a list, and
+   a slice in a stop scans the object again. The deferred frames of the
+   stacks, the mark buffers of the other capabilities, the weak objects,
+   and the end of the cycle also stay in a stop. When a slice without a
+   stop finds no work, it asks for that stop. */
+static int aihc_concurrent_mark;
+/* A slice marks without a stop now. The heap lock guards the flag. */
+static int aihc_marker_outside_stop;
+/* The scan of the current object found a frame. */
+static int aihc_marker_saw_frame;
+/* A capability marks without a stop. A relaxed atomic exchange takes it. */
+static int aihc_marker_busy;
+/* The slices without a stop have no work. The heap lock guards the flag. */
+static int aihc_remark_wanted;
+/* The objects that a slice in a stop scans again. The heap lock guards
+   the list. */
+static AihcMarkStack aihc_mark_rescan;
+
 typedef struct AihcCompactBlock {
   AihcValue *owner;
   struct AihcCompactBlock *next;
@@ -538,6 +572,10 @@ void aihc_gc_profile_sum(const AihcMachine *machine, AihcGcProfile *sum) {
                        &part->push_collection_bytes);
     aihc_histogram_sum(&sum->push_copy_bytes, &part->push_copy_bytes);
     sum->push_copy_blocked_count += part->push_copy_blocked_count;
+    sum->concurrent_slice_count += part->concurrent_slice_count;
+    sum->concurrent_mark_ns += part->concurrent_mark_ns;
+    sum->concurrent_mark_bytes += part->concurrent_mark_bytes;
+    sum->concurrent_rescan_count += part->concurrent_rescan_count;
     sum->nursery_survivor_bytes += part->nursery_survivor_bytes;
     sum->gen1_survivor_bytes += part->gen1_survivor_bytes;
     sum->gen1_collected_bytes += part->gen1_collected_bytes;
@@ -1481,6 +1519,8 @@ static void aihc_gen2_begin_marking(AihcCapability *capability) {
   aihc_cycle_copied_start = aihc_gen2_copied_bytes(capability->machine);
   capability->machine->mark_debt = 0;
   aihc_mark_stack.count = 0;
+  aihc_mark_rescan.count = 0;
+  aihc_remark_wanted = 0;
   /* The shades of a cycle that is given up belong to its snapshot. */
   aihc_mark_buffers_clear();
   aihc_address_set_clear(&aihc_cycle_statics);
@@ -4973,6 +5013,16 @@ AihcValue *aihc_safe_call_top_frame(AihcCapability *capability, uint64_t count,
   return top;
 }
 
+/* Set the cycle mark of a fixed block. A slice without a stop marks while
+   a collection of another capability changes other bits of the word. */
+static inline void aihc_pinned_cycle_mark(AihcPinnedBlock *block) {
+  if (aihc_concurrent_mark) {
+    __atomic_fetch_or(&block->bytes, AIHC_PINNED_CYCLE_MARK, __ATOMIC_RELAXED);
+  } else {
+    block->bytes |= AIHC_PINNED_CYCLE_MARK;
+  }
+}
+
 /* Mark one old object and queue it for a scan. A gen2 indirection is
    marked like any object: the marker does not rewrite the fields that
    name it, so it must stay until a copy follows it. A frame is scanned at
@@ -5000,7 +5050,7 @@ aihc_mark_old(AihcCapability *capability, AihcValue *value) {
     return;
   case AIHC_REGION_COMPACT: {
     AihcPinnedBlock *block = aihc_pinned_block_of(aihc_compact_owner(value));
-    block->bytes |= AIHC_PINNED_CYCLE_MARK;
+    aihc_pinned_cycle_mark(block);
     return;
   }
   case AIHC_REGION_LARGE:
@@ -5008,7 +5058,7 @@ aihc_mark_old(AihcCapability *capability, AihcValue *value) {
     AihcPinnedBlock *block = aihc_pinned_block_of(value);
     if (aihc_pinned_generation(block) == 2 &&
         (block->bytes & AIHC_PINNED_CYCLE_MARK) == 0) {
-      block->bytes |= AIHC_PINNED_CYCLE_MARK;
+      aihc_pinned_cycle_mark(block);
       aihc_mark_push(value, 0);
     }
     return;
@@ -5018,7 +5068,7 @@ aihc_mark_old(AihcCapability *capability, AihcValue *value) {
       AihcPinnedBlock *block = aihc_pinned_block_of(value);
       if (aihc_pinned_generation(block) == 2 &&
           (block->bytes & AIHC_PINNED_CYCLE_MARK) == 0) {
-        block->bytes |= AIHC_PINNED_CYCLE_MARK;
+        aihc_pinned_cycle_mark(block);
         aihc_mark_push(value, 0);
       }
     } else if (aihc_address_set_insert(&aihc_cycle_statics, value)) {
@@ -5026,6 +5076,10 @@ aihc_mark_old(AihcCapability *capability, AihcValue *value) {
     }
     return;
   case AIHC_REGION_STACK:
+    if (aihc_marker_outside_stop) {
+      aihc_marker_saw_frame = 1;
+      return;
+    }
     if (aihc_frame_is_live(capability, value)) {
       aihc_mark_frames(capability, value);
     }
@@ -5892,6 +5946,11 @@ static void aihc_cycle_start_timed(AihcCapability *capability,
 static uint64_t aihc_mark_slice_work(AihcCapability *capability,
                                      uint64_t budget) {
   uint64_t done = 0;
+  /* The objects that a slice without a stop left: they name frames. */
+  while (aihc_mark_rescan.count != 0) {
+    aihc_mark_push(aihc_mark_rescan.items[--aihc_mark_rescan.count].object, 0);
+  }
+  aihc_remark_wanted = 0;
   /* The slice runs in a stop when the machine has workers, so no barrier
      writes a mark buffer now. */
   (void)aihc_mark_buffers_mark(capability);
@@ -5963,6 +6022,131 @@ static void aihc_mark_slice(AihcCapability *capability, uint64_t budget) {
   aihc_stop_phase_add(capability, AIHC_STOP_PHASE_MARK, slice_ns - finish_ns);
   aihc_stop_phase_add(capability, AIHC_STOP_PHASE_CYCLE_FINISH, finish_ns);
 }
+
+#ifndef AIHC_GC_VERIFY
+/* Scan one object from the mark stack while the mutators run. The header
+   of a thunk is loaded one time, and the states are those of
+   aihc_shade_fields. Returns the bytes the step scanned. */
+static uint64_t aihc_mark_scan_shared(AihcCapability *capability,
+                                      AihcValue *object, uint64_t start) {
+  AihcSlot header = __atomic_load_n(&object->header, __ATOMIC_ACQUIRE);
+  const AihcInfo *info =
+      (const AihcInfo *)(uintptr_t)(header & ~AIHC_HEADER_TAG_MASK);
+  AihcObjectKind kind = info->object_kind;
+  if (kind != AIHC_OBJECT_NODE && kind != AIHC_OBJECT_CLOSURE &&
+      kind != AIHC_OBJECT_THUNK) {
+    return aihc_mark_scan(capability, object, start);
+  }
+  if ((header & AIHC_HEADER_TAG_MASK) == AIHC_HEADER_EVALUATING) {
+    aihc_mark_old(capability,
+                  (AihcValue *)(uintptr_t)__atomic_load_n(&object->fields[0],
+                                                          __ATOMIC_ACQUIRE));
+    if (aihc_thunk_is_evaluated(object)) {
+      return 2 * sizeof(AihcSlot);
+    }
+  }
+  aihc_walk_srt(aihc_object_srt(info, object));
+  const uint8_t *pointers = info->field_is_pointer;
+  if (pointers != NULL) {
+    for (uint64_t index = 0; index < info->field_count; ++index) {
+      if (pointers[index]) {
+        aihc_mark_old(capability,
+                      (AihcValue *)(uintptr_t)object->fields[index]);
+      }
+    }
+  }
+  return sizeof(AihcSlot) * (info->field_count + 1);
+}
+
+/* The work that a slice without a stop does between two tests of the
+   other threads. */
+#define AIHC_CONCURRENT_POLL 64U
+
+/* Do a mark slice without a stop. See "The prototype of a concurrent
+   mark". The caller holds no lock and leads no stop. */
+static void aihc_mark_concurrent_slice(AihcCapability *capability) {
+  AihcMachine *machine = capability->machine;
+  if (__atomic_exchange_n(&aihc_marker_busy, 1, __ATOMIC_ACQUIRE) != 0) {
+    return;
+  }
+  uint64_t started_ns = aihc_host_monotonic_ns();
+  AihcGcProfile *profile = &aihc_gc_profiles[capability->index];
+  aihc_heap_lock(machine);
+  uint64_t budget = machine->deferred_mark_bytes;
+  uint64_t done = 0;
+  if (machine->gen2_cycle_active && !aihc_remark_wanted) {
+    machine->deferred_mark_bytes = 0;
+    aihc_marker_outside_stop = 1;
+    (void)aihc_mark_buffer_mark(capability,
+                                &aihc_mark_buffers[capability->index]);
+    unsigned poll = 0;
+    while (done < budget) {
+      if (++poll == AIHC_CONCURRENT_POLL) {
+        poll = 0;
+        if (__atomic_load_n(&machine->stop_requested, __ATOMIC_RELAXED)) {
+          break;
+        }
+        if (__atomic_load_n(&aihc_heap_lock_waiters, __ATOMIC_RELAXED) != 0) {
+          aihc_marker_outside_stop = 0;
+          aihc_heap_unlock(machine);
+          unsigned spins = 0;
+          while (__atomic_load_n(&aihc_heap_lock_waiters, __ATOMIC_RELAXED) !=
+                     0 &&
+                 !__atomic_load_n(&machine->stop_requested,
+                                  __ATOMIC_RELAXED)) {
+            if (++spins >= 256) {
+              aihc_host_sleep_ns(1000);
+              spins = 0;
+            }
+          }
+          aihc_heap_lock(machine);
+          aihc_marker_outside_stop = 1;
+        }
+      }
+      if (aihc_srt_worklist.count != 0) {
+        const AihcSrt *srt = aihc_srt_worklist.items[--aihc_srt_worklist.count];
+        for (uintptr_t index = 0; index < srt->object_count; ++index) {
+          aihc_mark_old(capability, aihc_untag(srt->entries[index]));
+        }
+        for (uintptr_t index = 0; index < srt->child_count; ++index) {
+          aihc_walk_srt(
+              (const AihcSrt *)srt->entries[srt->object_count + index]);
+        }
+        done += sizeof(AihcSlot) * (srt->object_count + srt->child_count + 1);
+        continue;
+      }
+      if (aihc_mark_stack.count == 0) {
+        aihc_remark_wanted = 1;
+        break;
+      }
+      AihcMarkEntry entry = aihc_mark_stack.items[--aihc_mark_stack.count];
+      aihc_marker_saw_frame = 0;
+      done += aihc_mark_scan_shared(capability, entry.object, entry.start);
+      if (aihc_marker_saw_frame) {
+        if (aihc_mark_rescan.count == aihc_mark_rescan.capacity) {
+          aihc_mark_rescan.items = aihc_worklist_grow(
+              aihc_mark_rescan.items, &aihc_mark_rescan.capacity,
+              sizeof(*aihc_mark_rescan.items));
+        }
+        aihc_mark_rescan.items[aihc_mark_rescan.count++] =
+            (AihcMarkEntry){.object = entry.object, .start = 0};
+        ++profile->concurrent_rescan_count;
+      }
+    }
+    aihc_marker_outside_stop = 0;
+    if (done < budget && !aihc_remark_wanted) {
+      machine->deferred_mark_bytes += budget - done;
+    }
+  }
+  aihc_heap_unlock(machine);
+  uint64_t slice_ns = aihc_host_monotonic_ns() - started_ns;
+  capability->gc_mark_time_ns += slice_ns;
+  ++profile->concurrent_slice_count;
+  profile->concurrent_mark_ns += slice_ns;
+  profile->concurrent_mark_bytes += done;
+  __atomic_store_n(&aihc_marker_busy, 0, __ATOMIC_RELEASE);
+}
+#endif
 
 /* The budget of the slice at the end of a collection: the work the
    promotions since the last slice owe, within the floor and the cap. A
@@ -6217,7 +6401,12 @@ static void aihc_heap_census(AihcCapability *capability);
 
 /* The gen2 steps that a local collection without a stop leaves to a stop:
    the start of a cycle, and the mark slices. */
-enum { AIHC_FOLLOW_CYCLE_START = 1, AIHC_FOLLOW_MARK_SLICE = 2 };
+enum {
+  AIHC_FOLLOW_CYCLE_START = 1,
+  AIHC_FOLLOW_MARK_SLICE = 2,
+  /* A mark slice without a stop. */
+  AIHC_FOLLOW_CONCURRENT = 4
+};
 
 #ifndef AIHC_GC_VERIFY
 static void aihc_collect_follow(AihcCapability *capability, int follow,
@@ -6302,6 +6491,12 @@ static void aihc_collect_marked(AihcCapability *capability, AihcGcReason reason,
         aihc_collect_stopped(capability, reason, collected, start_cycle,
                              promote_all, local, 1, root_count, roots, srt);
     aihc_heap_unlock(machine);
+    if ((follow & (AIHC_FOLLOW_CYCLE_START | AIHC_FOLLOW_MARK_SLICE)) == 0) {
+      if (follow != 0) {
+        aihc_mark_concurrent_slice(capability);
+      }
+      return;
+    }
     if (follow != 0) {
       aihc_stop_begin(capability, AIHC_STOP_CAUSE_GEN2_STEP, root_count, roots);
       aihc_heap_lock(machine);
@@ -6338,6 +6533,11 @@ static void aihc_collect_follow(AihcCapability *capability, int follow,
     machine->deferred_mark_bytes = 0;
     if (budget < machine->mark_slice_floor) {
       budget = machine->mark_slice_floor;
+    }
+    if (aihc_concurrent_mark && budget > machine->mark_slice_cap) {
+      /* The slices without a stop do the other work. */
+      machine->deferred_mark_bytes = budget - machine->mark_slice_cap;
+      budget = machine->mark_slice_cap;
     }
     aihc_mark_slice(capability, budget);
   } else {
@@ -6781,7 +6981,13 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
       /* The marker scans the stacks of other capabilities, so the slice
          waits for a stop. Several slices go into one stop. */
       capability->machine->deferred_mark_bytes = budget;
-      if (budget >= 8 * capability->machine->mark_slice_cap) {
+      if (aihc_concurrent_mark) {
+        if (aihc_remark_wanted) {
+          follow |= AIHC_FOLLOW_MARK_SLICE;
+        } else if (budget >= capability->machine->mark_slice_cap) {
+          follow |= AIHC_FOLLOW_CONCURRENT;
+        }
+      } else if (budget >= 8 * capability->machine->mark_slice_cap) {
         follow |= AIHC_FOLLOW_MARK_SLICE;
       }
     } else {
@@ -8379,6 +8585,8 @@ void aihc_gc_init(AihcCapability *capability) {
   capability->machine->mark_factor = AIHC_MARK_FACTOR;
   capability->machine->mark_slice_floor = AIHC_MARK_SLICE_FLOOR;
   capability->machine->mark_slice_cap = AIHC_MARK_SLICE_CAP;
+  aihc_concurrent_mark = getenv("AIHC_CONCURRENT_MARK") != NULL;
+  aihc_heap_lock_counts = aihc_concurrent_mark;
   aihc_apply_barrier_budget(capability);
 }
 

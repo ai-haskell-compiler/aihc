@@ -1391,6 +1391,11 @@ int aihc_host_wake_prepare(AihcMachine *machine);
    object lock holder can take the heap lock and an inbox lock, but no
    holder of either lock collects. */
 void aihc_heap_lock(AihcMachine *machine);
+/* The prototype of a concurrent mark. When the count is on, the second
+   variable is the number of threads that wait for the heap lock. The
+   marker reads it and gives the lock up. */
+extern int aihc_heap_lock_counts;
+extern uint32_t aihc_heap_lock_waiters;
 /* Make the locks of the region table and of the gen2 segment lists before
    the workers start. */
 void aihc_gc_workers_init(void);
@@ -1513,6 +1518,13 @@ typedef struct AihcGcProfile {
      promotion stopped. */
   AihcHistogram push_copy_bytes;
   uint64_t push_copy_blocked_count;
+  /* The prototype of a concurrent mark: the mark slices without a stop,
+     their time, the bytes that they scanned, and the objects that they
+     left for a stop because the objects name a frame. */
+  uint64_t concurrent_slice_count;
+  uint64_t concurrent_mark_ns;
+  uint64_t concurrent_mark_bytes;
+  uint64_t concurrent_rescan_count;
   /* The copied bytes whose original was in a nursery, or in gen1. */
   uint64_t nursery_survivor_bytes;
   uint64_t gen1_survivor_bytes;
