@@ -803,6 +803,9 @@ instance Ord TypeScheme where
 
 -- | A scheme without its predicate depths. As a constructor, it makes a
 -- scheme where each depth is zero.
+--
+-- Use 'NestedScheme' in a @do@ bind of a monad without 'MonadFail'.
+-- GHC 9.10 ignores the @COMPLETE@ pragma there and needs 'MonadFail'.
 pattern Scheme :: [TyVarId] -> [TyVarId] -> [Pred] -> TcType -> TypeScheme
 pattern Scheme inferred specified predicates body <- NestedScheme _ inferred specified predicates body
   where
