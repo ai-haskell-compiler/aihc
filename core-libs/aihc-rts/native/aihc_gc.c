@@ -211,8 +211,10 @@ static int aihc_concurrent_mark;
 static int aihc_marker_outside_stop;
 /* The scan of the current object found a frame. */
 static int aihc_marker_saw_frame;
-/* A capability marks without a stop. A relaxed atomic exchange takes it. */
+#ifndef AIHC_GC_VERIFY
+/* A capability marks without a stop. An atomic exchange takes it. */
 static int aihc_marker_busy;
+#endif
 /* The slices without a stop have no work. The heap lock guards the flag. */
 static int aihc_remark_wanted;
 /* The objects that a slice in a stop scans again. The heap lock guards
