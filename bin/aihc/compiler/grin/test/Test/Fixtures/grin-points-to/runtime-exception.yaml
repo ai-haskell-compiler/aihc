@@ -1,0 +1,69 @@
+program: |
+  primitive aihcSetDeadlockException# :: TupleRep []/2
+
+  constructor Deadlock []
+  constructor Other []
+
+  pub global entry = (F$entry)
+  global action = (P$action/[[]])
+  global handler = (P$handler/[[BoxedRep Lifted]])
+
+  $action -> BoxedRep Lifted =
+    other :: BoxedRep Lifted <-
+      store (COther)
+    throw (other :: BoxedRep Lifted)
+
+  $handler (exception :: BoxedRep Lifted) -> BoxedRep Lifted =
+    value :: BoxedRep Lifted <-
+      eval @(BoxedRep Lifted) (exception :: BoxedRep Lifted)
+    case (value :: BoxedRep Lifted) as scrutinee :: BoxedRep Lifted of
+      data Deadlock ->
+        store (COther)
+      data Other ->
+        store (CDeadlock)
+
+  $entry -> BoxedRep Lifted =
+    deadlock :: BoxedRep Lifted <-
+      store (CDeadlock)
+    () <-
+      primitive-call @(TupleRep []) aihcSetDeadlockException# (deadlock :: BoxedRep Lifted)
+    catch @(BoxedRep Lifted) global-ref action global-ref handler
+expected: |-
+  constructor Deadlock []
+
+  constructor Other []
+
+  primitive aihcSetDeadlockException# :: TupleRep []/2
+
+  pub global entry = (F$entry)
+
+  global action = (P$action/[[]])
+
+  global handler = (P$handler/1)
+
+  $action -> BoxedRep Lifted =
+    other :: BoxedRep Lifted <-
+      store (COther)
+    throw (other :: BoxedRep Lifted)
+
+  $handler (exception :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case (exception :: BoxedRep Lifted) as scrutinee :: BoxedRep Lifted of
+      data Deadlock ->
+        store (COther)
+      data Other ->
+        store (CDeadlock)
+
+  $entry -> BoxedRep Lifted =
+    deadlock :: BoxedRep Lifted <-
+      store (CDeadlock)
+    () <-
+      primitive-call @(TupleRep []) aihcSetDeadlockException# (deadlock :: BoxedRep Lifted)
+    catch @(BoxedRep Lifted) global-ref action global-ref handler
+rewrites:
+  dead-alternatives: 0
+  evals-of-values: 1
+  direct-calls: 0
+  single-entry-evals: 0
+  fetched-cases: 0
+status: pass
+reason: the runtime raises the exception of aihcSetDeadlockException#, so a handler can get it, and its alternative is not dead

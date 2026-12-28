@@ -12,7 +12,8 @@ module Aihc.Cli.Link
 where
 
 import Aihc.Cli.ArtifactCache (fileDigest, hashChunks)
-import Aihc.Cli.Backend (compileEntryObject)
+import Aihc.Cli.Backend (compileEntryObjectFor)
+import Aihc.Lir.Lower qualified as Lower
 import Aihc.Cli.Install
   ( CompiledExecutable (..),
     InstallResult (..),
@@ -21,6 +22,7 @@ import Aihc.Cli.Install
     archiveIdentityPath,
     archiveHasMembers,
     buildEnvironmentIdentity,
+    enumeratesObjects,
     moduleObjectPaths,
     packageLinkArguments,
   )
@@ -154,7 +156,12 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
       -- stamp that does not agree with the output.
       removeLinkStamp stampPath
       started <- getMonotonicTimeNSec
-      compileEntryObject lto (compileProfile compileConfig) (compiledRuntimeOptions executable) target buildRoot entry
+      -- The program defines its entry functions when it enumerates its
+      -- thunks and closures. See 'Aihc.Grin.Enumerate'.
+      let entryCalls
+            | enumeratesObjects compileConfig = Lower.DirectEntries
+            | otherwise = Lower.IndirectEntries
+      compileEntryObjectFor entryCalls lto (compileProfile compileConfig) (compiledRuntimeOptions executable) target buildRoot entry
       -- A @--lto@ build compiles the System FC of every module of the
       -- program, from the packages and the executable alike, into one
       -- object. The package archives then hold only their C and capi

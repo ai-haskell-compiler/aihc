@@ -63,7 +63,7 @@ import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeKindMetas, g
 import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, floatResultQuantifiersFrom, sigmaRequiredSlots, prenexPolytype, checkRuntimeType, checkSurfaceType, checkClassArguments, convertSurfaceTypeWithKinds, inlineDeclaredKind, defaultKindMetas, explicitForallNames, flattenSurfaceContext, floatResultQuantifiers, freeTypeVars, freshKindMeta, hasExtraConstraintsWildcard, hasWildcardType, instanceHeadArguments, makeParamEnv, makeParamEnvWith, patSynSigToScheme, prenexKindForallsFrom, scopedSigTyVars, settleFamilyResultKindUses, sigToScheme, splitSigma, completeHeaderKindScheme, standaloneKindSigToScheme, substituteAvoidingCapture, substitutePredAvoidingCapture, surfaceContextToPreds, surfaceTypeSpan, takeVisibleArgumentKinds, expandResultKindArrows, expandTcTypeSynonyms, hasPendingSynonymResult, tcTypeKind, tyConKindFromParams, tyConKindFromParamsWith, unifyKinds, unifyKindsAt, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve (SolveResult (..), partitionTrappedCts, solveInferredWanteds, solveWanteds, solveWithImpls)
+import Aihc.Tc.Solve (SolveResult (..), partitionTrappedCts, reportEqError, solveInferredWanteds, solveWanteds, solveWithImpls)
 import Aihc.Tc.Solve.Defaulting (defaultAmbiguousMetas, headNormalForm)
 import Aihc.Tc.Solve.Dict (DictResult (..), MatchableGivens (..), isDefaultedImplicitParam, reduceByInstance, reportUnsolvedDict, solveDict, solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, solveGivenEquality, splitStuckEquality)
@@ -696,7 +696,7 @@ generalizeSchemeKinds partial scheme@(Scheme inferred specified predicates body)
       else pure []
   constructorKindVariables <- generalizeMetasOfKinds wildcardKinds AllKindMetas constructorKinds
   -- A wildcard kind also stays open in the final step.
-  Scheme inferred' specified' predicates' body' <-
+  NestedScheme _ inferred' specified' predicates' body' <-
     if partial
       then defaultPartialSchemeKinds scheme
       else do
@@ -894,7 +894,7 @@ tcRuleDecl rule = withAmbientSpan sp $ pushTcLevel $ do
           | failed -> pure rule
           | otherwise -> do
               let interior = collectTcTypes lhs'
-              Scheme inferred specified predicates body <- generalizeAndCommitWithInterior interior (ruleTypeOf lhsTy) residualPreds'
+              NestedScheme _ inferred specified predicates body <- generalizeAndCommitWithInterior interior (ruleTypeOf lhsTy) residualPreds'
               -- A binder signature can give a variable a kind that mentions a
               -- generalized kind variable, as @m@ in @forall (x :: T m). ...@
               -- with @T (m :: M s)@. Put each variable after the variables
@@ -3622,7 +3622,7 @@ freshMethodSchemes classInfo headTys =
   Map.fromList <$> mapM (\(name, _) -> (name,) <$> freshMethodScheme name) (ciMethods classInfo)
   where
     freshMethodScheme name = do
-      Scheme inferred specified predicates body <- methodExpectedScheme classInfo headTys name
+      NestedScheme _ inferred specified predicates body <- methodExpectedScheme classInfo headTys name
       (inferred', afterInferred) <- freshBinders Map.empty inferred
       (specified', substitution) <- freshBinders afterInferred specified
       predicates' <- mapM (substitutePredAvoidingCapture substitution) predicates
@@ -3651,7 +3651,7 @@ instanceKindSubstitution info arguments = do
 
 methodExpectedScheme :: ClassInfo -> [TcType] -> Text -> TcM TypeScheme
 methodExpectedScheme classInfo headTys methodName = do
-  (Scheme inferred specified _ body, subst, methodPredicates) <- methodHeadSubstitution classInfo headTys methodName
+  (NestedScheme _ inferred specified _ body, subst, methodPredicates) <- methodHeadSubstitution classInfo headTys methodName
   -- A method context can apply a class variable: @c a@ in
   -- @class KnownMinCtxt c where inj :: c a => ...@. At the head
   -- @Num@, it is the class predicate @Num a@.
@@ -3680,7 +3680,7 @@ methodSelectorTypes classInfo headTys methodName = do
 -- variables of the method can come before the class variables.
 methodTypesAtHead :: ClassInfo -> [TcType] -> Text -> TcM [TcType]
 methodTypesAtHead classInfo headTys methodName = do
-  (Scheme inferred specified _ _, subst, _) <- methodHeadSubstitution classInfo headTys methodName
+  (NestedScheme _ inferred specified _ _, subst, _) <- methodHeadSubstitution classInfo headTys methodName
   pure [Map.findWithDefault (TcTyVar (methodBinderAtHead subst tyVar)) (tvUnique tyVar) subst | tyVar <- inferred <> specified]
 
 -- | The scheme of a class method, the substitution of its class variables
@@ -5483,7 +5483,13 @@ openResidualCts inferredType solveResult = do
   -- parameter gets the empty exception context.
   let (callStackCts, residualCts) = partition (isDefaultedImplicitParam . ctPred) allResidualCts
   mapM_ reportUnsolvedDict callStackCts
-  let (openCts, defaultedCts) = partition (predicateCanGeneralize isFamily . ctPred) residualCts
+  -- An equality that waited for a given of its branch can be false. No
+  -- caller can prove it, so the binding must not abstract over it.
+  falseCts <- filterM isFalseEquality residualCts
+  mapM_ reportEqError (nubBy sameCtPred falseCts)
+  let falseEvidence = map ctEvVar falseCts
+      possibleCts = filter ((`notElem` falseEvidence) . ctEvVar) residualCts
+      (openCts, defaultedCts) = partition (predicateCanGeneralize isFamily . ctPred) possibleCts
   -- Defaulting makes an ambiguous meta-variable concrete. A constraint that
   -- became concrete this way has an instance in most cases, so give the
   -- dictionary solver a second attempt before the error report. Every
@@ -5500,6 +5506,17 @@ openResidualCts inferredType solveResult = do
     zonkCtPred ct = do
       pred' <- zonkPred (ctPred ct)
       pure (ct {ctPred = pred'})
+
+    isFalseEquality ct =
+      case ctPred ct of
+        EqPred {} | not (null (ctBranchGivens ct)) -> do
+          before <- saveTcSnapshot
+          result <- solveEquality ct
+          restoreTcSnapshot before
+          pure $ case result of
+            EqError _ -> True
+            _ -> False
+        _ -> pure False
 
     splitUnquantifiable isFamily keep ct = do
       predicate <- zonkPred (ctPred ct)
@@ -6341,7 +6358,7 @@ registerClassItem :: Bool -> Pred -> TvKindEnv -> [TyVarId] -> ClassDeclItem -> 
 registerClassItem polyKinds classPred classTvEnv classTyVars item =
   case peelClassDeclItemSourceSpan item of
     ClassItemTypeSig names ty -> do
-      Scheme inferred specified contextPreds methodBody <- classSignatureScheme classTvEnv classTyVars ty
+      NestedScheme _ inferred specified contextPreds methodBody <- classSignatureScheme classTvEnv classTyVars ty
       -- With PolyKinds, a kind that only the signature leaves open is a
       -- kind variable of the method, as for an ordinary signature: @ctx@
       -- in @dispatch :: Request ctx body -> m body@ has any kind. A meta

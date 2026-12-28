@@ -17,6 +17,7 @@ import Aihc.Cli.Link (LinkBundle (..), linkBundleManifestPath, readLinkBundle, r
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.TaskGraph (Task (..), TaskGraph, TaskId (..), TaskKind (..), addTasks, noTaskObserver, renderTaskTimeline, runTaskGraphWithSlots)
 import Aihc.Cli.WorkerSlots (newWorkerSlots)
+import Aihc.Cli.OptimizationPlan (ObjectModel (..))
 import Aihc.Cli.Options (BuildOptions (..), Command (..), FlattenOptions (..), InstallOptions (..), LinkExeOptions (..), PlanOptions (..), ReplEngine (..), ReplOptions (..), RunOptions (..), TestOptions (..), defaultPlanOptions, parseCommandPure)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest, writePackageManifest)
 import Aihc.Cli.PlayBundleStore (StoreBundleInfo, storeBundle)
@@ -265,6 +266,13 @@ tests =
                            "lto"
                            [ testCase "compiles the merged program of each executable once" (test_lto ltoStore),
                              testCase "reads an Integer from memory after the writes before it" (test_ltoIntegerFromAddress ltoStore),
+                             testCase "clears the words behind a value that replaces a larger thunk" (test_ltoReplacedThunkWords ltoStore),
+                             testCase "applies an unknown partial constructor to more than one argument" (test_ltoPartialConstructorApplication ltoStore),
+                             testCase "builds a program with the object model of the command line" (test_ltoObjectModel ltoStore),
+                             testCase "starts a thunk again after a collection or a switch of the thread" (test_ltoReplayedThunk ltoStore),
+                             testCase "makes a partial application for an abstract result" (test_ltoAbstractResultApply ltoStore),
+                             testCase "switches the thread in a loop that reads an evaluated thunk" (test_ltoEvaluatedLoop ltoStore),
+                             testCase "runs a safe foreign call of a shared thunk one time" (test_ltoSafeCallThunk ltoStore),
                              testCase "removes the assertions that the level and the options ignore" (test_ltoIgnoreAsserts ltoStore)
                            ],
                        -- The llvm target links a --lto build through LLVM's own
@@ -920,6 +928,7 @@ withBuildModuleSandbox getStore prefix action = do
               buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
+              buildObjectModel = EnumeratedObjects,
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
@@ -1134,6 +1143,7 @@ test_testSuiteSplices getStore getEngineStore = do
                 testCoverage = False,
                 testLto = False,
                 testOptimization = O0,
+                testObjectModel = EnumeratedObjects,
                 testVerbose = False,
                 testSuites = [],
                 testArguments = [],
@@ -2275,6 +2285,161 @@ test_ltoIntegerFromAddress getStore =
     assertEqual "stdout" "(1,2)\n" stdout
     assertEqual "stderr" "" stderr
 
+-- | At @-O2@, the value of a thunk can replace the thunk in the nursery.
+-- Before, the words behind a smaller value kept the captures of the thunk.
+-- A collection on another capability walks the nursery, and it read a
+-- capture as the header of an object. Then the program crashed.
+test_ltoReplacedThunkWords :: IO SeedStore -> Assertion
+test_ltoReplacedThunkWords getStore =
+  withBuildModuleSandbox getStore "aihc-lto-replaced-thunk-words" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/replaced-thunk-words"
+    let program = sandboxRoot sandbox </> "program"
+        ltoOptions =
+          options
+            { buildInput = fixtureRoot </> "Main.hs",
+              buildSourceDirectories = [fixtureRoot],
+              buildOptimization = O2,
+              buildOutput = Just program
+            }
+    void (build ltoOptions)
+    (status, stdout, stderr) <- readProcessWithExitCode program ["+RTS", "-N2", "-RTS"] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "1500000\n1125000750000\n176376300000\n" stdout
+    assertEqual "stderr" "" stderr
+
+-- | At @-O2@, the program has its own copy of the helper that applies a
+-- partial constructor to two arguments. The copy of the runtime unit does
+-- not know the tag words of the program, and the program crashed with it.
+test_ltoPartialConstructorApplication :: IO SeedStore -> Assertion
+test_ltoPartialConstructorApplication getStore =
+  withBuildModuleSandbox getStore "aihc-lto-partial-constructor" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/partial-constructor-application"
+    let program = sandboxRoot sandbox </> "program"
+        ltoOptions =
+          options
+            { buildInput = fixtureRoot </> "Main.hs",
+              buildSourceDirectories = [fixtureRoot],
+              buildOptimization = O2,
+              buildOutput = Just program
+            }
+    void (build ltoOptions)
+    (status, stdout, stderr) <- readProcessWithExitCode program [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "[(0,1,2),(2,0,1)]\n" stdout
+    assertEqual "stderr" "" stderr
+
+-- | The option selects the object model, and a build after a change of the
+-- option does not use the program object of the other model again. The two
+-- programs give the same result.
+test_ltoObjectModel :: IO SeedStore -> Assertion
+test_ltoObjectModel getStore =
+  withBuildModuleSandbox getStore "aihc-lto-object-model" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/partial-constructor-application"
+    let program = sandboxRoot sandbox </> "program"
+        buildModel arguments = do
+          model <-
+            case parseCommandPure (["build", "Main.hs", "--target", "apple-arm64"] <> arguments) of
+              Right (CmdBuild _ _ _ parsed) -> pure (buildObjectModel parsed)
+              other -> assertFailure ("build parse: " <> show other)
+          void . build $
+            options
+              { buildInput = fixtureRoot </> "Main.hs",
+                buildSourceDirectories = [fixtureRoot],
+                buildOptimization = O2,
+                buildObjectModel = model,
+                buildOutput = Just program
+              }
+          result <- readProcessWithExitCode program [] ""
+          assertEqual ("result " <> show arguments) (ExitSuccess, "[(0,1,2),(2,0,1)]\n", "") result
+          BS.readFile program
+    standard <- buildModel []
+    indirect <- buildModel ["--object-model=indirect"]
+    enumerated <- buildModel ["--object-model=enumerated"]
+    assertBool "the indirect model gives a different program" (standard /= indirect)
+    assertBool "the enumerated model is the default" (standard == enumerated)
+
+-- | At @-O2@, a thunk body loads its own fields. A reservation at its start
+-- can switch to a thread that evaluates the same thunk. Thus the body must
+-- start again through the evaluation of the thunk, which can have a value
+-- then. The collector can also replace the thunk with that value.
+test_ltoReplayedThunk :: IO SeedStore -> Assertion
+test_ltoReplayedThunk getStore =
+  withBuildModuleSandbox getStore "aihc-lto-replayed-thunk" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/replayed-thunk"
+    let program = sandboxRoot sandbox </> "program"
+        ltoOptions =
+          options
+            { buildInput = fixtureRoot </> "Main.hs",
+              buildSourceDirectories = [fixtureRoot],
+              buildOptimization = O2,
+              buildOutput = Just program
+            }
+    void (build ltoOptions)
+    (status, stdout, stderr) <- readProcessWithExitCode program [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "(20,True,-8630422051038917504)\n" stdout
+    assertEqual "stderr" "" stderr
+
+-- | An evaluation is a safepoint, also when the thunk has a value. A loop that
+-- waits for a different thread can have no other safepoint. Without it, the
+-- program did not stop.
+test_ltoEvaluatedLoop :: IO SeedStore -> Assertion
+test_ltoEvaluatedLoop getStore =
+  withBuildModuleSandbox getStore "aihc-lto-evaluated-loop" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/evaluated-loop"
+    let program = sandboxRoot sandbox </> "program"
+        ltoOptions =
+          options
+            { buildInput = fixtureRoot </> "Main.hs",
+              buildSourceDirectories = [fixtureRoot],
+              buildOptimization = O2,
+              buildOutput = Just program
+            }
+    void (build ltoOptions)
+    result <- timeout (30 * 1000000) (readProcessWithExitCode program [] "")
+    assertEqual "result" (Just (ExitSuccess, "done\n", "")) result
+
+-- | Two threads evaluate one thunk whose first work is a safe foreign call.
+-- The second thread must wait for the first thread. Without an update frame
+-- before the call, the second thread also did the call.
+test_ltoSafeCallThunk :: IO SeedStore -> Assertion
+test_ltoSafeCallThunk getStore =
+  withBuildModuleSandbox getStore "aihc-lto-safe-call-thunk" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/safe-call-thunk"
+    let program = sandboxRoot sandbox </> "program"
+        ltoOptions =
+          options
+            { buildInput = fixtureRoot </> "Main.hs",
+              buildSourceDirectories = [fixtureRoot],
+              buildOptimization = O2,
+              buildOutput = Just program
+            }
+    void (build ltoOptions)
+    result <- timeout (30 * 1000000) (readProcessWithExitCode program [] "")
+    assertEqual "result" (Just (ExitSuccess, "2\n", "")) result
+
+-- | An application function has one alternative for each closure that can get
+-- there. A partial application with an abstract result has no alternative, so
+-- it needs the default alternative. Without it, the function of a different
+-- closure started.
+test_ltoAbstractResultApply :: IO SeedStore -> Assertion
+test_ltoAbstractResultApply getStore =
+  withBuildModuleSandbox getStore "aihc-lto-abstract-result-apply" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/abstract-result-apply"
+    let program = sandboxRoot sandbox </> "program"
+        ltoOptions =
+          options
+            { buildInput = fixtureRoot </> "Main.hs",
+              buildSourceDirectories = [fixtureRoot],
+              buildOptimization = O2,
+              buildOutput = Just program
+            }
+    void (build ltoOptions)
+    (status, stdout, stderr) <- readProcessWithExitCode program [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "([13,3],[22,2])\n" stdout
+    assertEqual "stderr" "" stderr
+
 -- | At @-O2@, a module ignores its assertions, as GHC does with
 -- @-fignore-asserts@. The @ghc-options@ of a component replace the choice
 -- of the level, and the @OPTIONS_GHC@ pragma of a module replaces the
@@ -2418,6 +2583,7 @@ withBuildPackageSandbox getStore prefix action = do
               buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
+              buildObjectModel = EnumeratedObjects,
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
@@ -3055,6 +3221,7 @@ test_testSuiteOwnTool getStore =
               testCoverage = False,
               testLto = False,
               testOptimization = O0,
+              testObjectModel = EnumeratedObjects,
               testVerbose = False,
               testSuites = [],
               testArguments = [],
@@ -3098,6 +3265,7 @@ test_testSuites getStore =
               testCoverage = False,
               testLto = False,
               testOptimization = O0,
+              testObjectModel = EnumeratedObjects,
               testVerbose = False,
               testSuites = [],
               testArguments = ["--flag", "two"],
@@ -3584,6 +3752,7 @@ test_buildAsmSources getStore = do
               buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
+              buildObjectModel = EnumeratedObjects,
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
@@ -3639,6 +3808,7 @@ test_buildForeignExport getStore = do
               buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
+              buildObjectModel = EnumeratedObjects,
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
@@ -3693,6 +3863,7 @@ test_buildHsBaseOpenFlags getStore = do
               buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
+              buildObjectModel = EnumeratedObjects,
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
@@ -3748,6 +3919,7 @@ test_buildStablePtrCopy getStore = do
               buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
+              buildObjectModel = EnumeratedObjects,
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
@@ -3803,6 +3975,7 @@ test_buildInfoTableMap getStore = do
               buildInfoTableMap = True,
               buildLto = False,
               buildOptimization = O0,
+              buildObjectModel = EnumeratedObjects,
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
@@ -3864,6 +4037,7 @@ test_buildCoverage getStore = do
               buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O1,
+              buildObjectModel = EnumeratedObjects,
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
@@ -3940,6 +4114,7 @@ test_buildRuntimeOptions getStore = do
               buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
+              buildObjectModel = EnumeratedObjects,
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
@@ -4005,6 +4180,7 @@ test_buildSafeCallHandover getStore = do
               buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
+              buildObjectModel = EnumeratedObjects,
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
@@ -4066,6 +4242,7 @@ test_buildStmTimerWake getStore = do
               buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
+              buildObjectModel = EnumeratedObjects,
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
@@ -4162,6 +4339,7 @@ buildAndRunFixture getStore name checkStatistics expected = do
               buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
+              buildObjectModel = EnumeratedObjects,
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
@@ -4219,6 +4397,7 @@ test_buildStmDescriptorWake getStore = do
               buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
+              buildObjectModel = EnumeratedObjects,
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
@@ -4280,6 +4459,7 @@ test_buildStmSelectiveWake getStore = do
               buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
+              buildObjectModel = EnumeratedObjects,
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
@@ -4341,6 +4521,7 @@ test_buildSharedException getStore = do
               buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
+              buildObjectModel = EnumeratedObjects,
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
@@ -4402,6 +4583,7 @@ test_buildStmDeadlock getStore = do
               buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
+              buildObjectModel = EnumeratedObjects,
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
@@ -4465,6 +4647,7 @@ test_buildBoundWait getStore = do
               buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
+              buildObjectModel = EnumeratedObjects,
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
@@ -4528,6 +4711,7 @@ test_buildWeakPointers getStore = do
               buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
+              buildObjectModel = EnumeratedObjects,
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
@@ -4732,6 +4916,7 @@ test_buildCxxSources getStore = do
               buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
+              buildObjectModel = EnumeratedObjects,
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,
@@ -4846,6 +5031,7 @@ test_buildExtraLibraries getStore = do
               buildInfoTableMap = False,
               buildLto = False,
               buildOptimization = O0,
+              buildObjectModel = EnumeratedObjects,
               buildNoLink = False,
               buildOnlyDependencies = False,
               buildNoPie = False,

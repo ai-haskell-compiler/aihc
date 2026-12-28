@@ -200,6 +200,7 @@ mapExprValues f expression =
     GrinContinue continuation arguments -> GrinContinue (f continuation) (map f arguments)
     GrinCpsRaise exception continuation -> GrinCpsRaise (f exception) (f continuation)
     GrinUpdateBlackhole pointer value -> GrinUpdateBlackhole (f pointer) (f value)
+    GrinCpsUpdate name place node -> GrinCpsUpdate name (map f place) (node' node)
     GrinHalt values -> GrinHalt (map f values)
     GrinExit status -> GrinExit (f status)
     GrinIfWhnf value ready slow -> GrinIfWhnf (f value) ready slow

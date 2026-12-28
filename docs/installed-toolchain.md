@@ -165,6 +165,11 @@ it runs no interval timer, and its signal handler only records a delivery. Neith
 describes a closure or a capability, so C code that reads GHC's heap fails to
 compile instead of linking against a heap with another layout.
 
+`HsBase.h` stands in for the header of the C code in GHC's `base`. It includes
+the C headers and the POSIX headers that the target has. It declares only the
+functions that `aihc-base` defines, which are the `__hscore_o_*` open flags and
+`debugBelch2`.
+
 ## Linking on another host
 
 `aihc build --no-link` stops before the link and writes a bundle directory

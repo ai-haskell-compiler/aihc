@@ -1,5 +1,25 @@
 # Changelog for aihc-tc
 
+## 0.8.0
+
+- Use `aihc-parser` 12.0.0.0 and `aihc-resolve` 0.7.0.
+  This change breaks the interface.
+- Keep the position of a required type argument in the binder of the type scheme.
+  `tvRequiredSlot` and `schemeRequiredTypeArguments` replace `RequiredTypeArgument` and its table in `TcInterface`.
+  This change breaks the interface.
+- Record in a `TypeScheme` how many value arguments come before each predicate.
+- Add `InstanceFacts`. A unit can start from the instances of a unit below it.
+- Accept required type arguments of data constructors and class methods, and after a value argument.
+- Accept a function type and a kind signature as a required type argument.
+- Bind type variables in a lambda that has a type of higher rank.
+- Accept an invisible binder in the head of a `data`, `newtype`, or `class` declaration.
+- Give an error for an `exists` type. The type checker does not support this type.
+- Rewrite a class constraint with the given equalities before the search for an instance.
+  Before, the type checker could select an incorrect instance.
+- Correct type checks that did not stop with a cyclic given equality.
+- Do not apply the monomorphism restriction to the context of a nested `forall`.
+- Decrease the time of modules with many given equalities or many functional dependencies.
+
 ## 0.7.0
 
 - Use `aihc-resolve` 0.6.0.

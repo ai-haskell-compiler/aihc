@@ -1,0 +1,24 @@
+extensions: [GADTs, TypeFamilies, RankNTypes, ScopedTypeVariables]
+modules:
+- |
+  {-# LANGUAGE GADTs, TypeFamilies, NoMonoLocalBinds, RankNTypes, ScopedTypeVariables #-}
+  module Test where
+  data Int = Int
+  data Char = Char
+  data Bool = True | False
+  data Proxy a = Proxy
+  data Eql a b where
+    Refl :: Eql a a
+  type family G x n where
+    G Bool n = Char
+  useG :: forall x n. (G x n ~ Int) => Proxy x -> Proxy n -> Int
+  useG _ _ = Int
+  f :: forall x. Eql x Bool -> Int
+  f r = k Refl
+    where
+      k t = case t of
+        Refl -> case r of
+          Refl -> let bad n = useG (Proxy :: Proxy x) n in Int
+typechecks: [false]
+reason: G x n ~ Int is false when x is Bool. With NoMonoLocalBinds, bad can have a general type. The equality waits for the given of the outer match, so bad must not abstract over it. There is no use of bad, so there would be no error.
+status: pass

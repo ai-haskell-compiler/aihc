@@ -1332,7 +1332,7 @@ solveScrutineeEquality scrutTy scrutCt = do
       pure $ case result of
         EqSolved -> []
         EqStuck stuck -> [stuck]
-        EqError err -> [err]
+        EqError _ -> [scrutCt]
     else
       if scrutineeIsTyVar
         then do

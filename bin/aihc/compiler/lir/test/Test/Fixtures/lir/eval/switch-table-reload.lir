@@ -1,0 +1,278 @@
+; expect: 30345
+; A branch table goes to the shared blocks, and a block before goes there too.
+; The block before has the values of two stack slots in registers. The table does
+; not, so the shared block must load the slots again.
+func @select(%selector: i64, %seed: i64, %early: i64) -> i64 {
+entry:
+  %v0 = mul i64 %seed, 3
+  %v1 = mul i64 %seed, 5
+  %v2 = mul i64 %seed, 7
+  %v3 = mul i64 %seed, 9
+  %v4 = mul i64 %seed, 11
+  %v5 = mul i64 %seed, 13
+  %v6 = mul i64 %seed, 15
+  %v7 = mul i64 %seed, 17
+  %v8 = mul i64 %seed, 19
+  %v9 = mul i64 %seed, 21
+  %v10 = mul i64 %seed, 23
+  %v11 = mul i64 %seed, 25
+  %v12 = mul i64 %seed, 27
+  %v13 = mul i64 %seed, 29
+  %v14 = mul i64 %seed, 31
+  %v15 = mul i64 %seed, 33
+  switch i64 %early {
+    1 -> before0
+    2 -> before1
+    3 -> before2
+    4 -> before3
+    5 -> before4
+    6 -> before5
+    7 -> before6
+    8 -> before7
+    9 -> before8
+    10 -> before9
+    11 -> before10
+    12 -> before11
+    13 -> before12
+    14 -> before13
+    15 -> before14
+    default -> dispatch
+  }
+before0:
+  %same0 = lt.s i64 %v0, %v1
+  br %same0, shared0, case0
+before1:
+  %same1 = lt.s i64 %v1, %v2
+  br %same1, shared1, case0
+before2:
+  %same2 = lt.s i64 %v2, %v3
+  br %same2, shared2, case0
+before3:
+  %same3 = lt.s i64 %v3, %v4
+  br %same3, shared3, case0
+before4:
+  %same4 = lt.s i64 %v4, %v5
+  br %same4, shared4, case0
+before5:
+  %same5 = lt.s i64 %v5, %v6
+  br %same5, shared5, case0
+before6:
+  %same6 = lt.s i64 %v6, %v7
+  br %same6, shared6, case0
+before7:
+  %same7 = lt.s i64 %v7, %v8
+  br %same7, shared7, case0
+before8:
+  %same8 = lt.s i64 %v8, %v9
+  br %same8, shared8, case0
+before9:
+  %same9 = lt.s i64 %v9, %v10
+  br %same9, shared9, case0
+before10:
+  %same10 = lt.s i64 %v10, %v11
+  br %same10, shared10, case0
+before11:
+  %same11 = lt.s i64 %v11, %v12
+  br %same11, shared11, case0
+before12:
+  %same12 = lt.s i64 %v12, %v13
+  br %same12, shared12, case0
+before13:
+  %same13 = lt.s i64 %v13, %v14
+  br %same13, shared13, case0
+before14:
+  %same14 = lt.s i64 %v14, %v15
+  br %same14, shared14, case0
+dispatch:
+  switch i64 %selector {
+    0 -> case0
+    1 -> case1
+    2 -> case2
+    3 -> case3
+    4 -> case4
+    5 -> case5
+    6 -> case6
+    7 -> case7
+    8 -> case8
+    9 -> case9
+    10 -> shared0
+    11 -> shared1
+    12 -> shared2
+    13 -> shared3
+    14 -> shared4
+    15 -> shared5
+    16 -> shared6
+    17 -> shared7
+    18 -> shared8
+    19 -> shared9
+    20 -> shared10
+    21 -> shared11
+    22 -> shared12
+    23 -> shared13
+    24 -> shared14
+    25 -> case25
+    26 -> case26
+    27 -> case27
+    28 -> case28
+    29 -> case29
+    30 -> case30
+    31 -> case31
+    32 -> case32
+    33 -> case33
+    34 -> case34
+    35 -> case35
+    36 -> case36
+    37 -> case37
+    38 -> case38
+    39 -> case39
+    default -> case0
+  }
+shared0:
+  %again0 = lt.s i64 %v0, %v1
+  br %again0, total(0), total(1000)
+shared1:
+  %again1 = lt.s i64 %v1, %v2
+  br %again1, total(1), total(1000)
+shared2:
+  %again2 = lt.s i64 %v2, %v3
+  br %again2, total(2), total(1000)
+shared3:
+  %again3 = lt.s i64 %v3, %v4
+  br %again3, total(3), total(1000)
+shared4:
+  %again4 = lt.s i64 %v4, %v5
+  br %again4, total(4), total(1000)
+shared5:
+  %again5 = lt.s i64 %v5, %v6
+  br %again5, total(5), total(1000)
+shared6:
+  %again6 = lt.s i64 %v6, %v7
+  br %again6, total(6), total(1000)
+shared7:
+  %again7 = lt.s i64 %v7, %v8
+  br %again7, total(7), total(1000)
+shared8:
+  %again8 = lt.s i64 %v8, %v9
+  br %again8, total(8), total(1000)
+shared9:
+  %again9 = lt.s i64 %v9, %v10
+  br %again9, total(9), total(1000)
+shared10:
+  %again10 = lt.s i64 %v10, %v11
+  br %again10, total(10), total(1000)
+shared11:
+  %again11 = lt.s i64 %v11, %v12
+  br %again11, total(11), total(1000)
+shared12:
+  %again12 = lt.s i64 %v12, %v13
+  br %again12, total(12), total(1000)
+shared13:
+  %again13 = lt.s i64 %v13, %v14
+  br %again13, total(13), total(1000)
+shared14:
+  %again14 = lt.s i64 %v14, %v15
+  br %again14, total(14), total(1000)
+total(%start: i64):
+  %s0 = add i64 %start, %v0
+  %s1 = add i64 %s0, %v1
+  %s2 = add i64 %s1, %v2
+  %s3 = add i64 %s2, %v3
+  %s4 = add i64 %s3, %v4
+  %s5 = add i64 %s4, %v5
+  %s6 = add i64 %s5, %v6
+  %s7 = add i64 %s6, %v7
+  %s8 = add i64 %s7, %v8
+  %s9 = add i64 %s8, %v9
+  %s10 = add i64 %s9, %v10
+  %s11 = add i64 %s10, %v11
+  %s12 = add i64 %s11, %v12
+  %s13 = add i64 %s12, %v13
+  %s14 = add i64 %s13, %v14
+  %s15 = add i64 %s14, %v15
+  return %s15
+case0:
+  return 0
+case1:
+  return 1
+case2:
+  return 2
+case3:
+  return 3
+case4:
+  return 4
+case5:
+  return 5
+case6:
+  return 6
+case7:
+  return 7
+case8:
+  return 8
+case9:
+  return 9
+case25:
+  return 25
+case26:
+  return 26
+case27:
+  return 27
+case28:
+  return 28
+case29:
+  return 29
+case30:
+  return 30
+case31:
+  return 31
+case32:
+  return 32
+case33:
+  return 33
+case34:
+  return 34
+case35:
+  return 35
+case36:
+  return 36
+case37:
+  return 37
+case38:
+  return 38
+case39:
+  return 39
+}
+
+func @main() -> i64 {
+entry:
+  %table0 = call @select(10, 7, 0)
+  %sum0 = add i64 0, %table0
+  %table1 = call @select(11, 7, 0)
+  %sum1 = add i64 %sum0, %table1
+  %table2 = call @select(12, 7, 0)
+  %sum2 = add i64 %sum1, %table2
+  %table3 = call @select(13, 7, 0)
+  %sum3 = add i64 %sum2, %table3
+  %table4 = call @select(14, 7, 0)
+  %sum4 = add i64 %sum3, %table4
+  %table5 = call @select(15, 7, 0)
+  %sum5 = add i64 %sum4, %table5
+  %table6 = call @select(16, 7, 0)
+  %sum6 = add i64 %sum5, %table6
+  %table7 = call @select(17, 7, 0)
+  %sum7 = add i64 %sum6, %table7
+  %table8 = call @select(18, 7, 0)
+  %sum8 = add i64 %sum7, %table8
+  %table9 = call @select(19, 7, 0)
+  %sum9 = add i64 %sum8, %table9
+  %table10 = call @select(20, 7, 0)
+  %sum10 = add i64 %sum9, %table10
+  %table11 = call @select(21, 7, 0)
+  %sum11 = add i64 %sum10, %table11
+  %table12 = call @select(22, 7, 0)
+  %sum12 = add i64 %sum11, %table12
+  %table13 = call @select(23, 7, 0)
+  %sum13 = add i64 %sum12, %table13
+  %table14 = call @select(24, 7, 0)
+  %sum14 = add i64 %sum13, %table14
+  return %sum14
+}

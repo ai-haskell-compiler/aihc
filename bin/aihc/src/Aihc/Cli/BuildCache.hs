@@ -34,6 +34,7 @@ module Aihc.Cli.BuildCache
     CacheEntry (..),
     CacheFile (..),
     openBuildCache,
+    hasRemoteStore,
     readCacheSettings,
     defaultCacheRoot,
     cacheKey,
@@ -151,6 +152,10 @@ data BuildCache = BuildCache
     -- | Show a warning.
     cacheWarn :: !(String -> IO ())
   }
+
+-- | Whether the settings of the cache name a remote store.
+hasRemoteStore :: BuildCache -> Bool
+hasRemoteStore = isJust . settingsRemote . cacheSettings
 
 data RemoteState
   = RemoteNone
@@ -663,7 +668,7 @@ publishEntry cache key compiler packageDirectory stampPath files = ignoreErrors 
     else do
       createDirectoryIfMissing True directory
       writeAtomic cache path (encodeCbor entry)
-  when (settingsRemoteWrite (cacheSettings cache) && isJust (settingsRemote (cacheSettings cache))) $
+  when (settingsRemoteWrite (cacheSettings cache) && hasRemoteStore cache) $
     upload cache $ \remote -> do
       let store = remoteOperations remote
       if storePacksBlobs store
@@ -741,7 +746,7 @@ instance Cbor StoreEntry where
 -- or an upload of a store package then can have an effect.
 remoteStorePackages :: BuildCache -> Bool
 remoteStorePackages cache =
-  isJust (settingsRemote (cacheSettings cache)) && settingsRemoteStorePackages (cacheSettings cache)
+  hasRemoteStore cache && settingsRemoteStorePackages (cacheSettings cache)
 
 -- | Get the store package of a key from the remote store into an empty
 -- directory. The result is true when the archive has its digest and the

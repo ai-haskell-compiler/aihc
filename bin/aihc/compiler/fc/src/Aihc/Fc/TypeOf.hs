@@ -1370,10 +1370,17 @@ projectApplication env (left, right) =
 -- @co : Append (x ': xs) r ~ (e ': r')@, because the left side reduces to
 -- @x ': Append xs r@. Thus, when the written sides do not project, the
 -- reduced sides are projected.
+--
+-- A side can also be the kind of a type constructor. For @co : Maybe ~ f@,
+-- the type checker gives @nth 1 (kind co)@ as the proof of @Type ~ k@, and
+-- the kind of @Maybe@ is @forall (a : Type). Type@. Thus such a kind is
+-- projected as an arrow (see 'headerKindArrows').
 projectNominalArgument :: TypeEnv -> Int -> (Type, Type) -> Maybe (Type, Type)
 projectNominalArgument env index (left, right) =
   projectWrittenNominalArgument env index (left, right)
-    <|> projectWrittenNominalArgument env index (reduceType env left, reduceType env right)
+    <|> projectWrittenNominalArgument env index (projectable left, projectable right)
+  where
+    projectable = headerKindArrows env . reduceType env
 
 projectWrittenNominalArgument :: TypeEnv -> Int -> (Type, Type) -> Maybe (Type, Type)
 projectWrittenNominalArgument env index (left, right)

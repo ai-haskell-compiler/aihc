@@ -1,0 +1,18 @@
+extensions: [GADTs, DataKinds, KindSignatures, PolyKinds, StarIsType]
+modules:
+- |
+  {-# LANGUAGE GADTs, DataKinds, KindSignatures, PolyKinds #-}
+  module Test where
+  data Int = Int
+  data Term a = Term a
+  data TList (tys :: [*]) where
+    TCons :: Term a -> TList tys -> TList (a ': tys)
+  data Set (n :: [*]) where
+    Ext :: e -> Set (e ': '[])
+  use :: Term Int -> b -> b
+  use _ n = n
+  f :: Set '[TList '[Int]] -> Int
+  f (Ext (TCons te _)) = again Int
+    where again n = use te n
+status: pass
+reason: The inner pattern has the scrutinee type TList t0, and only a wanted of the outer pattern gives t0 its solution. The local binding again waits for it, and the givens then fix the type of te to Term Int, as in GHC.

@@ -2396,7 +2396,7 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
       pure $ case result of
         EqSolved -> []
         EqStuck stuck -> [stuck]
-        EqError err -> [err]
+        EqError _ -> [ct]
 
     solveDictionary = solveDictionaryWithin (20 :: Int)
 
