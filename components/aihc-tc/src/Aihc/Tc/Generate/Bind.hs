@@ -1245,7 +1245,7 @@ partitionLocalResiduals shapeContexts binderSet placeholders groups binders solv
       | null context = pure False
       | otherwise = do
           predicates <- mapM zonkPred context
-          if ctPred ct `elem` predicates
+          if any (equalPred (ctPred ct)) predicates
             then pure True
             else case ctPred ct of
               EqPred {} -> pure False
@@ -1253,7 +1253,7 @@ partitionLocalResiduals shapeContexts binderSet placeholders groups binders solv
                 result <- solveDictWithGivens predicates ct
                 after <- zonkPred predicate
                 pure $ case result of
-                  DictSolved -> after == predicate
+                  DictSolved -> equalPred after predicate
                   DictStuck _ -> False
     zonkCtPred ct = do
       predicate <- zonkPred (ctPred ct)
