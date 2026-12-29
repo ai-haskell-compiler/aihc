@@ -170,6 +170,10 @@ the C headers and the POSIX headers that the target has. It declares only the
 functions that `aihc-base` defines, which are the `__hscore_o_*` open flags and
 `debugBelch2`.
 
+`ghc-gmp.h` includes the `gmp.h` header of the system. aihc does not use GMP,
+thus a package that calls GMP functions must also name the `gmp` library in
+its Cabal file.
+
 ## Linking on another host
 
 `aihc build --no-link` stops before the link and writes a bundle directory

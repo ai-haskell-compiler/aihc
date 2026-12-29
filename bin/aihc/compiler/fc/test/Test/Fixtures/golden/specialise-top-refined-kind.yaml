@@ -1,0 +1,111 @@
+extensions: [PolyKinds, KindSignatures, FlexibleContexts, GADTs, TypeOperators]
+modules:
+- |
+  module Test (use) where
+
+  import GHC.Types (Bool (..), Type)
+
+  class Item a where
+    item :: a -> a
+
+  data Box a = Empty | Full a
+
+  instance Item (Box a) where
+    item x = x
+
+  data IsType (a :: k) where
+    IsType :: forall k (a :: k). (k ~ Type) => IsType a
+
+  same :: Box a -> Box a
+  same x = x
+
+  itemSame :: Item (Box a) => Box a -> Box a
+  itemSame x = item (same x)
+
+  isFull :: Box a -> Bool
+  isFull Empty = False
+  isFull (Full _) = True
+
+  use :: forall k (a :: k). IsType a -> Bool
+  use proof = case proof of
+    IsType -> isFull (itemSame (emptyAt proof))
+
+  emptyAt :: IsType a -> Box a
+  emptyAt _ = Empty
+passes:
+- specialise-top
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cFalse, 2.cTrue] 2.tBool :: sType;
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    constructors [2.c[], 2.c:] 2.t[] :: ∀(a : sType). sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cFalse :: tBool;
+    2.cLifted :: tLevity;
+    2.cTrue :: tBool;
+    2.cTupleRep :: t[] tRuntimeRep → tRuntimeRep;
+    2.c[] :: ∀(a : sType). t[] a
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  type 1.t$Dict$Item (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Item (a : sType) : t$Dict$Item a ~R a → a
+
+  type 1.tBox (a : sType) :: sType {
+    1.cEmpty :: ∀(a : sType). tBox a;
+    1.cFull :: ∀(a : sType). a → tBox a
+  }
+
+  type 1.tIsType (k : sType) (a : k) :: sType {
+    1.cIsType :: ∀(k : sType) (a : k). FUN @(cTupleRep (c[] tRuntimeRep)) @sLiftedRep (k ~ sType) (tIsType k a)
+  }
+
+  val 1.vitem :: ∀(a : sType). t$Dict$Item a → a → a
+    = Λ(a : sType). λ($dItem : t$Dict$Item a).
+      $dItem ▷ axiom-co $ax$Dict$Item @a
+
+  pub val 1.v$fItemBoxa :: ∀(a : sType). t$Dict$Item (tBox a)
+    = Λ(a : sType).
+      (v$fItemBoxa$citem @a) ▷ sym (axiom-co $ax$Dict$Item @(tBox a))
+
+  val 1.v$fItemBoxa$citem :: ∀(a : sType). tBox a → tBox a
+    = Λ(a : sType). λ(x : tBox a).
+      x
+
+  val 1.vsame :: ∀(a : sType). tBox a → tBox a
+    = Λ(a : sType). λ(x : tBox a).
+      x
+
+  val 1.vitemSame :: ∀(a : sType). t$Dict$Item (tBox a) → tBox a → tBox a
+    = Λ(a : sType). λ($dItem : t$Dict$Item (tBox a)) (x : tBox a).
+      vitem @(tBox a) $dItem (vsame @a x)
+
+  val 1.visFull :: ∀(a : sType). tBox a → tBool
+    = Λ(a : sType). λ(x : tBox a).
+      case x of {
+        cEmpty →
+          cFalse;
+        cFull (unused _pat : a) →
+          cTrue
+      }
+
+  pub val 1.vuse :: ∀(k : sType) (a : k). tIsType k a → tBool
+    = Λ(k : sType) (a : k). λ(x : tIsType k a).
+      let! cIsType ($co : k ~ sType) = x;
+      visFull @a (vitemSame @a (v$fItemBoxa @a) (vemptyAt @a (x ▷ tycon-co tIsType ($co) (refl a))))
+
+  val 1.vemptyAt :: ∀(a : sType). tIsType sType a → tBox a
+    = Λ(a : sType). λ(unused x : tIsType sType a).
+      cEmpty @a
+status: pass
+reason: The kind of 'a' is 'Type' only through the evidence in the branch. A copy at 'a' does not have this evidence. Thus the call in 'use' gets no copy.

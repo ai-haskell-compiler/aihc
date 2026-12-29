@@ -122,10 +122,11 @@ Every symbol is defined or declared at most once in a module.
 ### Functions
 
 ```text
-function ::= ("export" | "inline")? "func" symbol "(" parameters ")" results? cc? "{" block+ "}"
+function ::= ("export" | "inline")? "func" symbol "(" parameters ")" results? cc? info? "{" block+ "}"
 parameters ::= (value ":" type ("," value ":" type)*)?
 results ::= "->" type | "->" "(" type ("," type)* ")"
 cc ::= "cc" ("aihc" | "c")
+info ::= "info" symbol
 ```
 
 The default calling convention is `aihc`. The `aihc` convention permits every
@@ -133,6 +134,12 @@ arity and every result count. Tail calls are guaranteed. An `aihc` function
 preserves no register: a call clobbers them all. The `c` convention is the
 platform C convention. Use it for the host boundary. A function without
 `export` is internal to the module.
+
+The `info` clause names the info table of the code of a stack frame.
+The AMD64 and AArch64 backends put the offset of that table before the code.
+Refer to [Stack frames](#stack-frames).
+The other backends do not use the clause.
+The lowering does not write it for them.
 
 The first block is the entry block. The entry block has no parameters and no
 predecessors. The function parameters are visible in every block.
@@ -437,10 +444,12 @@ Then the body runs again from its entry and loads the relocated fields.
 
 A frame with `AIHC_FRAME_FORWARD` has the ordinary closure object kind.
 Its first field holds its parent, and its pointer bitmap describes all captured values.
-Its `identity` and `backend_entry` fields are null.
-The continuation dispatcher passes the result registers to the parent without a call to this frame.
-This rule supports abstract results without a fixed register layout.
-The dispatcher loads the `backend_entry` field of each frame that it enters, and a null entry is its only check.
+Its `identity` field is null.
+On a target whose frames hold an info table, its `backend_entry` field is null too.
+The continuation dispatcher then passes the result registers to the parent without a call to this frame.
+On a target whose frames hold a code address, the frame has code that passes all the result registers to the parent.
+Both rules support abstract results without a fixed register layout.
+On a target whose frames hold an info table, the dispatcher loads the `backend_entry` field of each frame that it enters, and a null entry is its only check.
 A null entry on a frame of another kind stops the program.
 A continuation is never an indirection, because frames live on thread stacks and only a thunk is updated.
 
@@ -449,6 +458,43 @@ target: its counts and kinds are `uint8_t`. On WebAssembly `call.indirect`
 checks the type of the callee, and the lowering states the signature with the
 types of the supplied values at every call site, so the same enter functions
 work there.
+
+### Stack frames
+
+The first word of a stack frame identifies the frame.
+The word has one of two layouts, and `lowerFrameWord` of the target selects the layout.
+
+- `FrameWordCode`: the word is the address of the code of the frame.
+  The four bytes before the code are the signed offset of the info table from the code.
+  A return loads the word and jumps to it, thus it does not read the info table.
+  The `linux-amd64` and `apple-arm64` targets use this layout.
+- `FrameWordInfo`: the word is the address of the info table.
+  A return loads the code from the `backend_entry` field.
+  The `wasm32-wasip3` target uses this layout, because WebAssembly has no data next to its code.
+  The `llvm` target uses it too.
+  LLVM can put data before a function.
+  But LLD 21 stops with a segmentation fault when it divides a program with such data into partitions.
+
+A pause marks each frame that it processed with one bit of the word.
+With `FrameWordCode`, the code has an alignment of eight bytes and starts with a `nop`.
+A return to a marked frame jumps to the instruction after the `nop`, thus a return needs no mask.
+The bit is two on AMD64, where the `nop` has two bytes.
+The bit is four on AArch64, where the `nop` has four bytes.
+With `FrameWordInfo`, the bit is two, and a return removes it with a mask.
+
+Each frame with `FrameWordCode` must have code, because a return does no test.
+Thus a forward frame has code that passes all the argument registers to its parent.
+`lowerForwardedValues` gives the types of these registers.
+A value after them is in the C stack, and the code does not touch it.
+
+A heap copy of a frame is an ordinary object, and its header is the address of the info table.
+`control0#` changes the word when it copies a frame to the heap.
+A resume changes the word again when it pushes the frame.
+
+The runtime units have one text for the two layouts.
+They test the constant `@AIHC_FRAME_CODE`, which the compiler sets for the target.
+The C runtime gets the macro `AIHC_FRAME_CODE` for `FrameWordCode`.
+C code must use `aihc_frame_info_table` to read the info table of a frame.
 
 ## Functions and blocks
 
@@ -993,14 +1039,18 @@ The lowering keeps the control model of CPS-GRIN:
   differs from the stack limit, the frame is in a lower chunk, and a cold
   call to `aihc_stack_enter_chunk` makes that chunk young again for the
   collector and sets the stack limit.
-- Compiled code returns to a continuation inline. The return loads the
+- Compiled code returns to a continuation inline. With `FrameWordCode`, the
+  return loads the first word of the frame, makes the frame `%sp`, and
+  tail-calls the word with one indirect call. The code of a forward frame
+  goes to the continue helper of its parent, which sets the limit of the
+  entered chunk. With `FrameWordInfo`, the return loads the
   `backend_entry` of the frame. When the entry is not null, the return makes
   the frame `%sp`, and tail-calls the entry with one
   indirect call. Thus each return site has its own branch history. A frame
   with an entry is always in the chunk of the stack pointer, because a chunk
   after the first one of a stack starts with a forward frame whose parent is
   the continuation in the chunk below, and the frame that grew the stack
-  took the forward frame as its parent. A forward frame goes to the continue
+  took the forward frame as its parent. With `FrameWordInfo`, a forward frame goes to the continue
   helper in a cold block, which follows it and sets the limit of the entered
   chunk. The enter stub of the frame calls the code of the frame directly,
   so a return does one indirect call.
@@ -1350,6 +1400,9 @@ A cycle first copies one register to a scratch register.
   register of the same number free for an integer of its own. A C function
   saves the preserved registers it uses, and all of them when it calls an
   aihc function, since that call clobbers them.
+- The offset before the code of a frame is a pair of Mach-O relocations,
+  `ARM64_RELOC_SUBTRACTOR` and `ARM64_RELOC_UNSIGNED`. The word has its own
+  symbol, so the linker cannot move it away from the code.
 - A narrow integer is canonical: an `iN` value is zero-extended to 64 bits.
   Signed operations sign-extend the operands first.
 - A 32-bit or 64-bit rotate uses `ror`. A left rotate uses the opposite count.
@@ -1425,6 +1478,9 @@ design of the AArch64 backend:
   fit. Otherwise, the function calls and returns. A float travels as its bit
   pattern and moves through an `xmm` register at the boundary. A C function saves the preserved
   registers it uses, and all of them when it calls an aihc function.
+- The offset before the code of a frame is the displacement of a `lea`
+  instruction that ends at the code. The linker thus applies an ordinary
+  relocation, and a disassembler can read the bytes.
 - Each AMD64 load has acquire order, and each plain store has release
   order. Thus every atomic load, `load.dependent`, and a relaxed or release
   store is a plain `mov`. A sequentially consistent store and `xchg` are

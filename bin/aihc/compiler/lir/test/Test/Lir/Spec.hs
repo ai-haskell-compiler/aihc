@@ -68,7 +68,7 @@ alignedLoad alignment =
           { functionName = Symbol "main",
             functionParameters = [],
             functionResults = [I64],
-            functionConvention = AihcConvention,
+            functionConvention = AihcConvention, functionInfo = Nothing,
             functionLinkage = Export,
             functionBlocks =
               [ Block

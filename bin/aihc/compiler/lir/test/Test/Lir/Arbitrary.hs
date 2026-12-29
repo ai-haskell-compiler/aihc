@@ -61,6 +61,7 @@ genFunction =
     <*> smallList genType
     <*> genConvention
     <*> Gen.list (Range.linear 1 3) genBlock
+    <*> Gen.maybe genSymbol
 
 genBlock :: Gen Block
 genBlock =

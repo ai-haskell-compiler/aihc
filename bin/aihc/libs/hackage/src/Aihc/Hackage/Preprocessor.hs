@@ -161,11 +161,17 @@ literateFilter = collect (Nothing, [])
           | otherwise -> collect (program, options) rest
 
 -- | The choice of the options about assertions. @-fignore-asserts@ removes
--- each use of @assert@, and @-fno-ignore-asserts@ keeps it. The last of the
--- two options decides, as in GHC. 'Nothing' means that the options do not
--- choose. Then the optimization level decides.
+-- each use of @assert@, and @-fno-ignore-asserts@ keeps it. An option for a
+-- level also chooses: @-O0@ keeps each use, and each other level removes it.
+-- The last of these options decides, as in GHC. 'Nothing' means that the
+-- options do not choose. Then the optimization level of the build decides.
 ignoreAssertsOption :: [String] -> Maybe Bool
-ignoreAssertsOption = lastChoice "-fignore-asserts" "-fno-ignore-asserts"
+ignoreAssertsOption = lastChoice "-fignore-asserts" "-fno-ignore-asserts" . map levelChoice
+  where
+    levelChoice option
+      | option == "-O0" = "-fno-ignore-asserts"
+      | option `elem` ["-O", "-O1", "-O2"] = "-fignore-asserts"
+      | otherwise = option
 
 -- | The choice of a module about assertions. The @OPTIONS_GHC@ and
 -- @OPTIONS@ pragmas of the module come after the @ghc-options@ of its

@@ -32,10 +32,10 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 515
-- Packages that compile with aihc: 480
+- Packages that compile with aihc: 492
 - Packages that do not compile with GHC: 411
-- Packages whose test suites pass with aihc: 249
-- Packages whose test suites fail with aihc: 12
+- Packages whose test suites pass with aihc: 251
+- Packages whose test suites fail with aihc: 10
 - Packages whose test suites fail with GHC: 65
 
 ## Packages that compile with GHC
@@ -160,13 +160,13 @@ compile again the packages that failed with aihc, give the option
 | copilot | 4.8.2 | pass | - |  |
 | copilot-c99 | 4.8.2 | pass | pass |  |
 | copilot-core | 4.8.2 | pass | pass |  |
-| copilot-language | 4.8.2 | fail | - | In copilot-interpreter-4.8.2: FC lint failed after inline grow [1] Copilot.Interpret.Render: |
-| copilot-libraries | 4.8.2 | fail | - | In parameterized-utils-2.1.11.0: FC lint failed after specialise top Data.Parameterized.Vector: |
+| copilot-language | 4.8.2 | pass | - |  |
+| copilot-libraries | 4.8.2 | pass | - |  |
 | cpphs | 1.20.10 | pass | none |  |
-| cql-io | 2.0.0 | fail | - | In cql-io-2.0.0: FC lint failed after simplify [1] Database.CQL.IO.Connection: |
+| cql-io | 2.0.0 | pass | - |  |
 | criterion | 1.6.5.0 | pass | pass |  |
 | crypto-api | 0.13.3 | pass | none |  |
-| cryptol | 3.6.0 | fail | - | error: Types.hsc:1:10: fatal error: 'ghc-gmp.h' file not found |
+| cryptol | 3.6.0 | fail | - | src/GHC/Num/Compat.hs:46:18: error: module ‘GHC.Num.Backend’ not found |
 | crypton | 2.3.1 | pass | fail | timed out after 900 seconds |
 | crypton-asn1-encoding | 0.11.0 | pass | pass |  |
 | crypton-connection | 0.4.6 | pass | none |  |
@@ -175,13 +175,13 @@ compile again the packages that failed with aihc, give the option
 | crypton-x509-system | 1.10.2 | pass | none |  |
 | crypton-x509-validation | 1.11.0 | pass | pass |  |
 | cryptonite | 0.30 | pass | fail | Test suite test-cryptonite: FAIL (exit code 1) |
-| csound-expression | 5.4.4.1 | fail | - | In ghc-boot-th-9.12.4: FC lint failed after inline grow [1] GHC.Boot.TH.Ppr: |
+| csound-expression | 5.4.4.1 | pass | - |  |
 | csound-expression-typed | 0.2.9.0 | pass | none |  |
 | data-accessor | 0.2.3.1 | pass | none |  |
 | data-default | 0.8.0.2 | pass | pass |  |
 | data-default-class | 0.2.0.0 | pass | none |  |
 | data-fix | 0.3.4 | pass | none |  |
-| dataframe | 3.8.0.0 | fail | - | In dataframe-operations-2.7.0.0: FC lint failed after specialise top DataFrame.Operations.Subset: |
+| dataframe | 3.8.0.0 | pass | - |  |
 | dbus | 1.4.3 | pass | ghc fail |  |
 | debian | 4.1.2 | pass | pass |  |
 | deepseq | 1.5.2.0 | pass | pass |  |
@@ -199,7 +199,7 @@ compile again the packages that failed with aihc, give the option
 | digit | 0.15 | pass | ghc fail |  |
 | direct-sqlite | 2.3.29 | pass | pass |  |
 | directory | 1.3.11.0 | pass | pass |  |
-| discord-haskell | 1.20.0 | fail | - | In discord-haskell-1.20.0: FC lint failed after inline grow [2] Discord.Internal.Types.Channel: |
+| discord-haskell | 1.20.0 | pass | - |  |
 | distributed-process | 0.7.10 | pass | none |  |
 | distributive | 0.6.3 | pass | pass |  |
 | dlist | 1.0 | pass | ghc fail |  |
@@ -217,7 +217,7 @@ compile again the packages that failed with aihc, give the option
 | exception-transformers | 0.4.0.12 | pass | pass |  |
 | exceptions | 0.10.12 | pass | pass |  |
 | extra | 1.8.1 | pass | pass |  |
-| fast-arithmetic | 0.6.7.0 | fail | - | error: Types.hsc:1:10: fatal error: 'ghc-gmp.h' file not found |
+| fast-arithmetic | 0.6.7.0 | pass | - |  |
 | fast-logger | 3.3.0 | pass | ghc fail |  |
 | fb | 2.1.1.2 | fail | - | The plan has packages with known defects: |
 | fgl | 5.8.3.1 | pass | pass |  |
@@ -257,7 +257,7 @@ compile again the packages that failed with aihc, give the option
 | haskell-lexer | 1.2.1 | pass | none |  |
 | haskell-src-exts | 1.24.0 | pass | pass |  |
 | haskell-src-meta | 0.8.16 | pass | pass |  |
-| haskoin-core | 3.0.1 | pass | fail | timed out after 1800 seconds |
+| haskoin-core | 3.0.1 | pass | pass |  |
 | haskoin-store-data | 4.0.0 | pass | - |  |
 | hasql | 2.2.0.0 | pass | ghc fail |  |
 | hasql-pool | 1.7.0.0 | pass | ghc fail |  |
@@ -279,7 +279,7 @@ compile again the packages that failed with aihc, give the option
 | hslogger | 1.3.2.0 | pass | pass |  |
 | hslua | 2.5.0 | pass | pass |  |
 | hspec | 2.11.18 | pass | none |  |
-| hspec-core | 2.11.18 | pass | fail | Test suite spec: FAIL (exit code 1) |
+| hspec-core | 2.11.18 | pass | pass |  |
 | hspec-discover | 2.11.18 | pass | pass |  |
 | hspec-expectations | 0.8.4 | pass | pass |  |
 | hspec-meta | 2.11.18 | pass | none |  |
@@ -318,7 +318,7 @@ compile again the packages that failed with aihc, give the option
 | lens | 5.3.6 | pass | pass |  |
 | lentil | 1.5.10.0 | pass | pass |  |
 | libarchive | 3.0.6.0 | pass | - |  |
-| lifted-async | 0.11.0 | fail | - | In constraints-0.14.4: FC lint failed: |
+| lifted-async | 0.11.0 | pass | - |  |
 | lifted-base | 0.2.3.12 | pass | ghc fail |  |
 | linear | 1.23.3 | pass | pass |  |
 | liquid-fixpoint | 0.9.6.3.8 | pass | - |  |
@@ -365,7 +365,7 @@ compile again the packages that failed with aihc, give the option
 | pandoc-crossref | 0.3.26 | pass | - |  |
 | pandoc-plot | 1.9.2 | fail | - | timed out after 1800 seconds |
 | pandoc-types | 1.23.1.2 | pass | pass |  |
-| pantry | 0.11.5 | fail | - | src/RIO/Prelude.hs:282:5: error: unbound term name ‘Data.Bifoldable.bifoldr1’ |
+| pantry | 0.11.5 | pass | - |  |
 | parallel | 3.3.0.0 | pass | none |  |
 | parsec | 3.1.18.0 | pass | pass |  |
 | parser-combinators | 1.4.0 | pass | pass |  |
@@ -423,7 +423,7 @@ compile again the packages that failed with aihc, give the option
 | semigroups | 0.20.1 | pass | none |  |
 | serialise | 0.3.0.0 | pass | pass |  |
 | servant | 0.20.3.0 | pass | - |  |
-| servant-auth-server | 0.4.10.0 | fail | - | In http2-5.4.14: FC lint failed after simplify [0] Network.HTTP2.H2.Receiver: |
+| servant-auth-server | 0.4.10.0 | pass | - |  |
 | servant-blaze | 0.9.1 | pass | pass |  |
 | servant-client | 0.20.3.0 | pass | pass |  |
 | servant-client-core | 0.20.3.0 | pass | pass |  |
@@ -431,7 +431,7 @@ compile again the packages that failed with aihc, give the option
 | servant-lucid | 0.9.0.6 | pass | pass |  |
 | servant-server | 0.20.3.0 | pass | fail | test/Servant/Server/Internal/ContextSpec.hs:28:15: error: unsolved constraint HasContextEntry (': Char '[]) Bool |
 | servant-swagger | 1.2.3 | pass | ghc fail |  |
-| servant-swagger-ui | 0.3.5.5.0.1 | fail | - | src/FileEmbedLzma.hs:167:62: error: unbound term name ‘embedded’ |
+| servant-swagger-ui | 0.3.5.5.0.1 | pass | - |  |
 | shake | 0.19.9 | pass | ghc fail |  |
 | shake-ext | 3.1.1.0 | pass | none |  |
 | shakers | 0.0.50 | pass | none |  |
@@ -447,7 +447,7 @@ compile again the packages that failed with aihc, give the option
 | snap-core | 1.0.5.1 | pass | pass |  |
 | snap-server | 1.1.2.1 | pass | pass |  |
 | socks | 0.6.1 | pass | none |  |
-| some | 1.1 | fail | - | In some-1.1: FC lint failed: |
+| some | 1.1 | pass | - |  |
 | split | 0.2.5.1 | pass | pass |  |
 | splitmix | 0.1.3.2 | pass | pass |  |
 | sqlite-simple | 0.4.19.0 | pass | pass |  |

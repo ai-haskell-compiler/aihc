@@ -3,6 +3,8 @@
 -- | Type-check System FC terms and types. Kinds are types.
 module Aihc.Fc.Lint
   ( lintProgram,
+    lintType,
+    lintExpr,
     loadScopeClosure,
     ModuleLoader,
     storeModuleLoader,

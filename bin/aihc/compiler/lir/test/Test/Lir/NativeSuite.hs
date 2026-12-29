@@ -216,7 +216,7 @@ testWrapper resultTypes =
       functionLinkage = Export,
       functionParameters = [(Var "out", Ptr)],
       functionResults = [I64],
-      functionConvention = CConvention,
+      functionConvention = CConvention, functionInfo = Nothing,
       functionBlocks =
         [ Block
             { blockLabel = Label "entry",
