@@ -1,0 +1,334 @@
+diff --git a/bin/aihc-dev/src/Aihc/Dev/Stackage/Measure.hs b/bin/aihc-dev/src/Aihc/Dev/Stackage/Measure.hs
+index e2b47838d..50c6d7d4c 100644
+--- a/bin/aihc-dev/src/Aihc/Dev/Stackage/Measure.hs
++++ b/bin/aihc-dev/src/Aihc/Dev/Stackage/Measure.hs
+@@ -1,2 +1,4 @@
++{-# LANGUAGE PatternSynonyms #-}
++
+ -- | Run the front end over a corpus on one core, one module group at a time.
+ --
+@@ -16,49 +18,45 @@ module Aihc.Dev.Stackage.Measure
+ where
+ 
+-import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), TypeDigests (..), packageDigestsPath, readStamp, writeRecord)
++import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), packageDigestsPath, readStamp, writeRecord)
+ import Aihc.Cli.Install
+-  ( SourceBoot (..),
+-    LoadedModule (..),
++  ( ByModule,
++    SourceBoot (..),
+     SourceModule (..),
+     SourceUnit (..),
+-    UnitFacts (..),
+     UnitId (..),
+-    aliasedExports,
+     builtinFunctionModules,
+-    completeInstanceFacts,
++    byModuleFromList,
++    byModuleLookupName,
++    byModuleUnions,
+     externalResolvedFacts,
+     externalTypedFacts,
+-    importedModuleReaches,
++    importSelects,
+     interfaceInstanceProviders,
+-    isPrivateValue,
+     ownModules,
+-    preparePackageUnit,
+     primKinds,
+     renderTypeErrorKind,
+     sourceDependencies,
+     sourceLocalDependencyNames,
+-    sourceModuleUnitsWithReexports,
++    sourceModuleUnits,
+     takePackageModuleUnits,
+     takeUnitBootUnits,
+     unitFactsPath,
+     unitLabel,
+-    unitUniqueBase,
+     wiredInterfaceModules,
+     writeArtifact,
+     writeTypeArtifact,
+   )
+-import Aihc.Cli.ModuleProvider (ModuleFacts (..), ModuleProvider, PackageLocator, PackageSource, ResolvedModuleFacts (..), groupReaches, moduleNameDirectory, newModuleProvider, newProviderCache, providerModuleOrigin, providerPackagesOf, reachModules, reachOrigin, storePackage)
++import Aihc.Cli.ModuleProvider (InstanceProvider, ModuleFacts (..), ModuleProvider, ModuleReach (..), PackageLocator, PackageSource (..), ResolvedModuleFacts (..), TypedModuleFacts (..), moduleNameDirectory, newModuleProvider, newProviderCache, providerInstanceFacts, providerModuleOrigin, providerPackagesOf)
+ import Aihc.Cli.StageReport (stageClockNSec)
+-import Aihc.Cli.TypeArtifact (TypeArtifact (..), encodeTypeArtifactParts)
++import Aihc.Cli.TypeArtifact (TypeArtifact (..), encodeTypeArtifact)
+ import Aihc.Dev.Stackage.Corpus
+-import Aihc.Doc.Table (emptyModuleDocs)
+ import Aihc.Fc qualified as Fc
+-import Aihc.PackagePlan.Source (interfaceParserConfig, parseInterfaceSourceWithErrors)
++import Aihc.PackagePlan.Source (parseInterfaceSourceWithErrors)
+ import Aihc.Parser.Instances.NFData ()
+-import Aihc.Parser.Syntax (Extension (ImplicitPrelude), ImportDecl (..), Module (..), SourceSpan)
++import Aihc.Parser.Syntax (Extension (ImplicitPrelude), ImportDecl (..), Module (..), SourceSpan, pattern SourceSpan)
+ import Aihc.Prim.Wiring (primTcConfig)
+-import Aihc.Resolve (Located (..), ModuleExports, Package (..), PackageId (..), ResolveError (..), ResolveFailure (failureErrors), ResolvedModule (..), ResolvedUnit, SourceLocation (..), mkModuleSource, moduleExportsFromList, moduleExportsWithOrigins, preparedBuiltins, preparedOwnExports, resolvedBoots, resolvedModules)
+-import Aihc.Tc (MergeCheck (..), TcDiagnostic (..), TcInterface, TcSeverity (..), addInstanceFacts, emptyTcInterface, factEnvFromInstanceFacts, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
+-import Aihc.Tc.Share (PublishedInterface (..), publishTcInterface)
++import Aihc.Resolve (ModuleExports, Package (..), PackageId (..), ResolveError (..), ResolveFailure (failureErrors), ResolvedModule (..), ResolvedUnit, moduleExportsFromList, moduleExportsWithOrigins, prepareUnitWithBoots, preparedBuiltins, preparedOwnExports, resolvedBoots, resolvedModules)
++import Aihc.Tc (MergeCheck (..), ModuleOrigin, TcDiagnostic (..), TcInterface, TcSeverity (..), emptyTcInterface, factEnvFromModules, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, tcInterfaceInstanceFacts, tcModuleDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
++import Aihc.Tc.Share (shareTcInterface)
+ import Aihc.Th.Prepare (resolveUnitQuotes)
+ import Aihc.Th.Quote (quoteImports, quoteLibraryModules)
+@@ -68,5 +66,4 @@ import Control.Monad (foldM, foldM_, forM, forM_, void, zipWithM_)
+ import Data.ByteString.Lazy qualified as BL
+ import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+-import Data.IntSet qualified as IntSet
+ import Data.List (nub)
+ import Data.Map.Strict (Map)
+@@ -122,4 +119,13 @@ data UnitResult = UnitResult
+   }
+ 
++-- | The facts of a type checked module group that the groups above it use.
++data UnitFacts = UnitFacts
++  { unitFactsReach :: !(ByModule ModuleReach),
++    -- | The instance facts of the unit and of the units below it.
++    unitFactsInstances :: !TcInterface,
++    unitFactsInstanceProviders :: !(Set InstanceProvider),
++    unitFactsBootFacts :: !(Map ModuleOrigin TcInterface)
++  }
++
+ -- | Run the phase over the corpus. The process continues from the last
+ -- complete package of the events file.
+@@ -156,5 +162,5 @@ measureCorpus phase paths selection = do
+       -- The names must not keep the interfaces of the package.
+       evaluate (rnf done)
+-      pure $! Map.insert (corpusName package) (Finished summary directory (storePackage directory) done) finished
++      pure $! Map.insert (corpusName package) (Finished summary directory (StorePackage directory) done) finished
+ 
+ readEvents :: FilePath -> IO [Event]
+@@ -217,5 +223,5 @@ measurePackage clock phase paths events hidden finished directory corpus = do
+       units <- charge clock resolvePackageCost $ do
+         let sources = [source | Just source <- loaded]
+-            units = sourceModuleUnitsWithReexports (packageName resolvePackage) (corpusAliases corpus) sources
++            units = sourceModuleUnits (packageName resolvePackage) sources
+         units <$ evaluate (sum (map (length . sourceUnitSources) units))
+       events . PackagePrepared (corpusIdentity corpus) =<< takeCost clock
+@@ -281,5 +287,5 @@ packageProvider corpus resolvePackage directory finished dependencies = do
+     ( [source found (corpusExposed (finishedPackage found)) | found <- dependencies]
+         <> quoteLibrary
+-        <> [(resolvePackage, Map.keys external, external, storePackage directory) | not (Map.null external)]
++        <> [(resolvePackage, Map.keys external, external, StorePackage directory) | not (Map.null external)]
+     )
+ 
+@@ -379,5 +385,5 @@ bootFileName modu = replaceExtension file (if takeExtension file == ".lhs" then
+ parseAll :: FilePath -> [Extension] -> Text -> IO (Module, [(SourceSpan, Text)])
+ parseAll file extensions text = do
+-  let (_, errors, _, tree) = parseInterfaceSourceWithErrors file extensions text
++  let (errors, _, tree) = parseInterfaceSourceWithErrors file extensions text
+   evaluate (rnf tree)
+   pure (tree, errors)
+@@ -418,11 +424,5 @@ loadModule clock context modu = do
+               sourceModuleLoad = do
+                 tree <- parsed file (corpusModuleExtensions modu) text
+-                pure
+-                  LoadedModule
+-                    { loadedModuleTree = tree {moduleImports = moduleImports tree <> quoted},
+-                      loadedModuleSource = sourceOf file (corpusModuleExtensions modu) text,
+-                      loadedModuleDiagnostics = [],
+-                      loadedModuleWarnings = []
+-                    },
++                pure tree {moduleImports = moduleImports tree <> quoted},
+               sourceModuleName = corpusModuleName modu,
+               sourceModuleDirectory = moduleNameDirectory (corpusModuleName modu),
+@@ -432,8 +432,6 @@ loadModule clock context modu = do
+               sourceModuleImportedBoots = [],
+               sourceModuleExtensions = corpusModuleExtensions modu,
+-              sourceModuleIgnoreAsserts = Nothing,
+-              sourceModuleUnboxStrictFields = False,
+-              sourceModuleWarningOptions = [],
+-              sourceModuleDocs = \_ _ -> emptyModuleDocs,
++              sourceModuleParseDiagnostics = [],
++              sourceModuleParserWarnings = [],
+               sourceModuleSpliceRequest = Nothing
+             }
+@@ -445,5 +443,4 @@ loadModule clock context modu = do
+       parseOutcome errors >>= either (\(Stop _ _ message) -> ioError (userError (T.unpack message))) pure
+       pure tree
+-    sourceOf path extensions = mkModuleSource (interfaceParserConfig path extensions)
+     importPairs imports = [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- imports]
+     sourceImports imports = [importDeclModule importDecl | importDecl <- imports, isJust (importDeclSourcePragma importDecl)]
+@@ -457,8 +454,5 @@ loadModule clock context modu = do
+               sourceBootSourceImports = sourceImports imports,
+               sourceBootExtensions = extensions,
+-              sourceBootUnboxStrictFields = False,
+-              sourceBootLoad = do
+-                tree <- parsed bootFile extensions text
+-                pure (tree, sourceOf bootFile extensions text)
++              sourceBootLoad = parsed bootFile extensions text
+             }
+     report message = do
+@@ -467,6 +461,6 @@ loadModule clock context modu = do
+       contextEvents context (UnitFailed identity (corpusModuleName modu) 1 mempty)
+     importsOf path extensions text =
+-      let ((_, imports), _, _, _) = parseInterfaceSourceWithErrors path extensions text
+-       in force imports
++      let (_, _, tree) = parseInterfaceSourceWithErrors path extensions text
++       in force (moduleImports tree)
+ 
+ -- | Resolve, and perhaps type check, one module group. The map has the
+@@ -489,5 +483,5 @@ measureUnit packageClock context done unit = do
+             | otherwise -> do
+                 enter PhaseTypecheck
+-                fmap (\facts -> UnitResult unit exports (Just facts) (Map.fromList [(name, digestsFor unit) | name <- unitNames])) <$> typecheckStep context clock done below unit exports tree
++                fmap (\facts -> UnitResult unit exports (Just facts) (Map.fromList [(name, digestsFor unit) | name <- unitNames])) <$> typecheckStep context clock below unit tree
+       pure (maybe done (\found -> Map.insert (sourceUnitId unit) found done) result)
+   where
+@@ -517,5 +511,5 @@ digestsFor :: SourceUnit -> ModuleDigests
+ digestsFor unit =
+   -- Nothing compares the digests, because each run makes all interfaces.
+-  ModuleDigests "" (TypeDigests "" "") (unitFactsPath unit)
++  ModuleDigests "" "" "" (unitFactsPath unit)
+ 
+ -- | The imports of a module group with the modules that the compiler uses
+@@ -527,5 +521,5 @@ resolveStep :: PackageContext -> Clock -> (Phase -> IO ()) -> [UnitResult] -> So
+ resolveStep context clock enter below unit = do
+   packageModules <- charge clock parseCost $ do
+-    (_, found) <- takePackageModuleUnits package sources
++    found <- takePackageModuleUnits package sources
+     evaluate (length found)
+     pure found
+@@ -538,6 +532,6 @@ resolveStep context clock enter below unit = do
+       pure found
+     let dependencyExports = moduleExportsWithOrigins [(key, providerModuleOrigin provider key) | (key, _) <- external] $ moduleExportsFromList [(key, resolvedModuleScope facts) | (key, facts) <- external]
+-        available = aliasedExports package aliases (mconcat (map resultExports below) <> dependencyExports)
+-        prepared = preparePackageUnit package aliases available bootUnits packageModules
++        available = mconcat (map resultExports below) <> dependencyExports
++        prepared = prepareUnitWithBoots available bootUnits packageModules
+         exports = preparedOwnExports prepared
+         outcome = resolveUnitQuotes Nothing (preparedBuiltins package builtinFunctionModules prepared) prepared
+@@ -555,8 +549,7 @@ resolveStep context clock enter below unit = do
+     package = contextPackage context
+     provider = contextProvider context
+-    aliases = corpusAliases (contextCorpus context)
+     sources = sourceUnitSources unit
+     unitNames = map sourceModuleName sources
+-    resolveMessage (Located at problem) = located' at <> T.pack (resolveErrorMessage problem) <> " " <> resolveErrorName problem
++    resolveMessage problem = located' (resolveErrorSpan problem) <> T.pack (resolveErrorMessage problem) <> " " <> resolveErrorName problem
+ 
+ firstOf :: [value] -> Maybe value
+@@ -565,47 +558,55 @@ firstOf values = case values of
+   first : _ -> Just first
+ 
+-located' :: Maybe SourceLocation -> Text
+-located' at = maybe "" (\place -> locationSourceName place <> ":" <> T.pack (show (locationStartLine place)) <> ": ") at
++located' :: Maybe SourceSpan -> Text
++located' at =
++  case at of
++    Just (SourceSpan file line _ _ _ _ _) -> file <> ":" <> T.pack (show line) <> ": "
++    Nothing -> ""
+ 
+ -- | Type check a module group as an install does. See
+ -- 'Aihc.Cli.Install.checkTypeUnit'.
+-typecheckStep :: PackageContext -> Clock -> Map UnitId UnitResult -> [UnitResult] -> SourceUnit -> ModuleExports -> ResolvedUnit -> IO (Either Stop UnitFacts)
+-typecheckStep context clock done below unit exports resolved = charge clock typecheckCost $ do
++typecheckStep :: PackageContext -> Clock -> [UnitResult] -> SourceUnit -> ResolvedUnit -> IO (Either Stop UnitFacts)
++typecheckStep context clock below unit resolved = charge clock typecheckCost $ do
+   external <- charge clock typecheckReadCost (externalTypedFacts provider package unitNames dependencies)
+-  (importedInstances, instanceProviders) <- charge clock typecheckReadCost (completeInstanceFacts provider package unitBelow (pure . ownInstanceFacts) unit belowUnits external)
+-  let reaches = importedModuleReaches (corpusAliases (contextCorpus context)) package unitNames dependencies belowFacts external
++  (externalInstances, externalProviders) <- charge clock typecheckReadCost (providerInstanceFacts provider (Set.unions [typedModuleInstanceProviders facts | (_, facts) <- external]))
++  let -- As 'importedModuleReaches' of the install.
++      available = byModuleUnions (map unitFactsReach belowFacts <> [byModuleFromList [(key, typedModuleReach facts) | (key, facts) <- external]])
++      reaches =
++        Map.elems . Map.fromList $
++          [ ((imported, name), reach)
++          | dependency@(_, name) <- dependencies,
++            (imported, reach) <- byModuleLookupName name available,
++            importSelects package unitNames dependency imported
++          ]
++      importedModules = Map.unions (map reachModules reaches)
++      importedInstances = mergeTcInterfaces TrustMergedFacts (externalInstances : map unitFactsInstances belowFacts)
++      instanceProviders = Set.unions (externalProviders : map unitFactsInstanceProviders belowFacts)
+       inheritedBoots = Map.withoutKeys (Map.unions (map unitFactsBootFacts belowFacts)) (Set.fromList ownOrigins)
+-      importedFacts = factEnvFromInstanceFacts (Map.map moduleFactsInterface (reachModules reaches)) importedInstances
++      importedFacts = factEnvFromModules (Map.map moduleFactsInterface importedModules) importedInstances
+       factsBelow = factEnvWithBoots inheritedBoots importedFacts
+       (bootDiagnostics, bootFacts) = typecheckImportedBoots config factsBelow resolved
+       (checkedModules, interface) = typecheckModuleSccWithFacts config (factEnvWithBoots bootFacts factsBelow) resolved
+-      errors = [diagnostic | diagnostic@(Located _ found) <- bootDiagnostics <> concatMap tcModuleLocatedDiagnostics checkedModules, diagSeverity found == TcError]
++      errors = [diagnostic | diagnostic <- bootDiagnostics <> concatMap tcModuleDiagnostics checkedModules, diagSeverity diagnostic == TcError]
+   evaluate (length errors)
+   evaluate (rnf interface)
+   case errors of
+-    Located at diagnostic : _ -> pure (Left (Stop PhaseTypecheck "error" (located' at <> T.pack (renderTypeErrorKind (diagKind diagnostic)))))
++    diagnostic : _ -> pure (Left (Stop PhaseTypecheck "error" (located' (diagLoc diagnostic) <> T.pack (renderTypeErrorKind (diagKind diagnostic)))))
+     [] -> charge clock typecheckWriteCost $ do
+-      let base = unitUniqueBase package unitNames
+-          -- A package with no splices does not name a private value of a
+-          -- module below, thus only the public facts go to the disk.
+-          PublishedInterface public _ = publishTcInterface base (isPrivateValue package unitNames exports interface) interface
+-          (ownInterfaces, foreignFacts) = partitionTcInterfaceByModule (packageId package) unitNames public
+-          ownInstances = mergeTcInterfaces TrustMergedFacts [tcInterfaceInstanceFacts public, foreignFacts]
++      let checkedInterface = shareTcInterface interface
++          (ownInterfaces, foreignFacts) = partitionTcInterfaceByModule (packageId package) unitNames checkedInterface
++          ownInstances = mergeTcInterfaces TrustMergedFacts [tcInterfaceInstanceFacts checkedInterface, foreignFacts]
+           unitTypes = [Map.findWithDefault emptyTcInterface name ownInterfaces | name <- unitNames]
+           providers = Set.union (interfaceInstanceProviders ownInstances) instanceProviders
+-          origins = Set.toAscList (Set.fromList [(origin, name) | (name, origin) <- map reachOrigin reaches])
+-          bootNames = [name | (name, _) <- Map.keys bootFacts, name `notElem` unitNames]
++          origins = Set.toAscList (Set.fromList [(origin, name) | ModuleReach (name, origin) _ <- reaches])
+           factsFile = contextDirectory context </> unitFactsPath unit
+-          own = [((name, packageId package), moduleFacts types) | (name, types) <- zip unitNames unitTypes]
+-      zipWithM_ (writeTypeArtifact base (\source -> contextDirectory context </> sourceModuleDirectory source </> "type.cbor") origins bootNames unitNames) sources unitTypes
++          modules = Map.union (Map.fromList [((name, packageId package), moduleFacts types) | (name, types) <- zip unitNames unitTypes]) importedModules
++      zipWithM_ (writeTypeArtifact (const (pure ())) (\source -> contextDirectory context </> sourceModuleDirectory source </> "type.cbor") origins unitNames) sources unitTypes
+       createDirectoryIfMissing True (takeDirectory factsFile)
+-      BL.writeFile factsFile (fst (encodeTypeArtifactParts (TypeArtifact "$unit" (Map.fromList [(name, Set.toAscList providers) | name <- unitNames]) [] [] [] base ownInstances)))
++      BL.writeFile factsFile (encodeTypeArtifact (TypeArtifact "$unit" (Map.fromList [(name, Set.toAscList providers) | name <- unitNames]) [] [] ownInstances))
+       Right
+         <$> evaluate
+           UnitFacts
+-            { unitFactsTypes = ownModules package (Map.fromList (zip unitNames unitTypes)),
+-              unitFactsReach = ownModules package (Map.fromList (zip unitNames (groupReaches ownOrigins own reaches))),
+-              unitFactsOwnInstanceInterface = ownInstances,
+-              unitFactsInstances = Just (addInstanceFacts importedInstances ownInstances),
++            { unitFactsReach = ownModules package (Map.fromList [(name, ModuleReach (name, packageId package) modules) | name <- unitNames]),
++              unitFactsInstances = mergeTcInterfaces TrustMergedFacts [importedInstances, ownInstances],
+               unitFactsInstanceProviders = providers,
+               unitFactsBootFacts = Map.union (Map.withoutKeys bootFacts (Set.fromList ownOrigins)) inheritedBoots
+@@ -621,7 +622,4 @@ typecheckStep context clock done below unit exports resolved = charge clock type
+     dependencies = unitDependencies unit
+     belowFacts = mapMaybe resultFacts below
+-    belowUnits = [(sourceUnitId (resultUnit result), facts) | result <- below, Just facts <- [resultFacts result]]
+-    unitBelow identifier = maybe IntSet.empty (sourceUnitBelow . resultUnit) (Map.lookup identifier done)
+-    ownInstanceFacts identifiers = [unitFactsOwnInstanceInterface facts | identifier <- identifiers, Just facts <- [resultFacts =<< Map.lookup identifier done]]
+     moduleFacts :: TcInterface -> ModuleFacts
+     moduleFacts types = ModuleFacts types (Fc.factIndex (primKinds primitive) primitive types)
+diff --git a/bin/aihc/libs/package-plan/src/Aihc/PackagePlan/Source.hs b/bin/aihc/libs/package-plan/src/Aihc/PackagePlan/Source.hs
+index 325a825ce..461d28910 100644
+--- a/bin/aihc/libs/package-plan/src/Aihc/PackagePlan/Source.hs
++++ b/bin/aihc/libs/package-plan/src/Aihc/PackagePlan/Source.hs
+@@ -14,4 +14,5 @@ module Aihc.PackagePlan.Source
+     parseInterfaceBytes,
+     parseInterfaceSource,
++    parseInterfaceSourceWithErrors,
+     bootFileInfo,
+   )
+diff --git a/bin/aihc/src/Aihc/Cli/Install.hs b/bin/aihc/src/Aihc/Cli/Install.hs
+index f0ae5ada1..0fa7b9211 100644
+--- a/bin/aihc/src/Aihc/Cli/Install.hs
++++ b/bin/aihc/src/Aihc/Cli/Install.hs
+@@ -67,5 +67,20 @@ module Aihc.Cli.Install
+     SourceUnit (..),
+     UnitId (..),
++    ByModule,
+     addReferencedFacts,
++    builtinFunctionModules,
++    byModuleFromList,
++    byModuleLookupName,
++    byModuleUnions,
++    externalResolvedFacts,
++    externalTypedFacts,
++    importSelects,
++    ownModules,
++    renderTypeErrorKind,
++    sourceDependencies,
++    sourceLocalDependencyNames,
++    unitFactsPath,
++    writeArtifact,
++    writeTypeArtifact,
+     builtinFunctionScope,
+     configMergeCheck,

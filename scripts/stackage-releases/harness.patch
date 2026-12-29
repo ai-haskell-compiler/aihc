@@ -1,0 +1,123 @@
+diff --git a/bin/aihc-dev/src/Aihc/Dev/Stackage.hs b/bin/aihc-dev/src/Aihc/Dev/Stackage.hs
+index a8ed334ac..4fdc515e1 100644
+--- a/bin/aihc-dev/src/Aihc/Dev/Stackage.hs
++++ b/bin/aihc-dev/src/Aihc/Dev/Stackage.hs
+@@ -1,6 +1,6 @@
+ -- | Measure the front end against a Stackage snapshot.
+ --
+--- @aihc-dev stackage prepare@ makes the corpus, see
+--- "Aihc.Dev.Stackage.Prepare". The commands @parse@, @resolve@ and
++-- This is a backport to an earlier release. It has no command that makes the
++-- corpus, thus use the corpus of a later release. The commands @parse@, @resolve@ and
+ -- @typecheck@ measure the front end up to that phase over the corpus. Each
+ -- of them starts one process that uses one core, see
+@@ -21,8 +21,5 @@ where
+ import Aihc.Dev.Stackage.Corpus
+ import Aihc.Dev.Stackage.Measure (measureCorpus, selectPackages)
+-import Aihc.Dev.Stackage.Prepare (PrepareOptions (..), prepareCorpus)
+-import Aihc.Dev.Stackage.Report (corpusLines, count, decimals, renderReport, summarizeEvents)
+-import Aihc.Dev.Stackage.Snapshot (loadSnapshot, resolveSnapshot)
+-import Aihc.Native (NativeTarget, hostNativeTarget, nativeTargetStoreDirectory)
++import Aihc.Dev.Stackage.Report (count, decimals, renderReport, summarizeEvents)
+ import Control.Concurrent (threadDelay)
+ import Control.Exception (bracket)
+@@ -31,5 +28,5 @@ import Data.ByteString qualified as BS
+ import Data.List (foldl')
+ import Data.Map.Strict qualified as Map
+-import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
++import Data.Maybe (isNothing, mapMaybe)
+ import Data.Set qualified as Set
+ import Data.Text (Text)
+@@ -38,5 +35,4 @@ import Data.Text.Encoding qualified as TE
+ import Data.Text.IO qualified as TIO
+ import GHC.Clock (getMonotonicTime)
+-import GHC.Conc (getNumCapabilities)
+ import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getFileSize, makeAbsolute, removeDirectoryRecursive)
+ import System.Environment (getExecutablePath)
+@@ -47,9 +43,7 @@ import System.Posix.Signals (sigKILL, signalProcess)
+ import System.Process (getPid, getProcessExitCode, spawnProcess, waitForProcess)
+ 
+-data StackageAction
+-  = -- | Make the corpus.
+-    StackagePrepare
+-  | -- | Measure the front end up to this phase.
+-    StackageMeasure !Phase
++newtype StackageAction
++  = -- | Measure the front end up to this phase.
++    StackageMeasure Phase
+   deriving (Eq, Show)
+ 
+@@ -64,15 +58,7 @@ data StackageOptions = StackageOptions
+     stackageUnitTimeout :: !Double,
+     stackageRetryFailures :: !Bool,
+-    -- | Expand the splices of the corpus.
+-    stackageFlatten :: !Bool,
+-    -- | The most time to flatten one package, in seconds.
+-    stackageFlattenTimeout :: !Int,
+-    -- | The number of packages to flatten at once. The default is one half
+-    -- of the cores.
+-    stackageFlattenJobs :: !(Maybe Int),
+     -- | Measure only these packages and the packages below them.
+     stackagePackages :: ![Text],
+-    stackageSlowest :: !Int,
+-    stackageTarget :: !(Maybe NativeTarget)
++    stackageSlowest :: !Int
+   }
+ 
+@@ -81,47 +67,13 @@ runStackage options = do
+   root <- makeAbsolute (stackageState options)
+   createDirectoryIfMissing True root
+-  let aliasFile = root </> snapshotName <> targetSuffix <> ".name"
+-      snapshotName = filter (/= '/') (stackageSnapshot options)
+-      -- The texts of two targets can differ. Thus each target that is not
+-      -- the host has a directory of its own.
+-      pathsOf name = statePaths (root </> T.unpack name <> targetSuffix)
+-      targetSuffix = maybe "" (("-" <>) . nativeTargetStoreDirectory) otherTarget
+-      otherTarget = if stackageTarget options == hostNativeTarget then Nothing else stackageTarget options
+-      prepare = do
+-        name <- resolveSnapshot (stackageSnapshot options)
+-        let paths = pathsOf name
+-        createDirectoryIfMissing True (stateRoot paths)
+-        withStateLock paths $ do
+-          snapshot <- loadSnapshot (stateRoot paths) name
+-          target <- maybe (ioError (userError "This host is not a supported target. Give --target.")) pure (firstJust (stackageTarget options) hostNativeTarget)
+-          TIO.putStrLn ("Prepare " <> name)
+-          -- A measured run uses this name, and it needs no network.
+-          writeText aliasFile name
+-          cores <- getNumCapabilities
+-          prepareCorpus
+-            PrepareOptions
+-              { prepareTarget = target,
+-                prepareFlatten = stackageFlatten options,
+-                prepareFlattenSeconds = stackageFlattenTimeout options,
+-                prepareFlattenJobs = fromMaybe (max 1 (cores `div` 2)) (stackageFlattenJobs options),
+-                prepareRetry = stackageRetryFailures options
+-              }
+-            paths
+-            snapshot
+-          corpus <- readCorpus (stateIndex paths)
+-          TIO.putStr (T.unlines (corpusLines corpus))
+-  case stackageAction options of
+-    StackagePrepare -> prepare
+-    StackageMeasure phase -> do
+-      known <- doesFileExist aliasFile
+-      -- A preparation runs the configure scripts of the packages. Thus a
+-      -- measured run never starts one.
+-      name <- if known then T.strip <$> readText aliasFile else pure (T.pack snapshotName)
+-      let paths = pathsOf name
+-      prepared <- doesFileExist (stateIndex paths)
+-      unless prepared $ ioError (userError ("The snapshot " <> T.unpack name <> " is not prepared. Run 'aihc-dev stackage prepare' first."))
+-      withStateLock paths (measure options name phase paths)
+-  where
+-    firstJust first second = if isJust first then first else second
++  let snapshotName = filter (/= '/') (stackageSnapshot options)
++      aliasFile = root </> snapshotName <> ".name"
++      StackageMeasure phase = stackageAction options
++  known <- doesFileExist aliasFile
++  name <- if known then T.strip <$> readText aliasFile else pure (T.pack snapshotName)
++  let paths = statePaths (root </> T.unpack name)
++  prepared <- doesFileExist (stateIndex paths)
++  unless prepared $ ioError (userError ("There is no corpus of the snapshot " <> T.unpack name <> " in " <> root <> "."))
++  withStateLock paths (measure options name phase paths)
+ 
+ -- | The process that a measured run starts.

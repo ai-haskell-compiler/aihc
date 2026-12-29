@@ -1,0 +1,165 @@
+diff --git a/bin/aihc-dev/aihc-dev.cabal b/bin/aihc-dev/aihc-dev.cabal
+index 48f63c848..f0d85a483 100644
+--- a/bin/aihc-dev/aihc-dev.cabal
++++ b/bin/aihc-dev/aihc-dev.cabal
+@@ -49,7 +49,5 @@ executable aihc-dev
+     Aihc.Dev.Stackage.Corpus
+     Aihc.Dev.Stackage.Measure
+-    Aihc.Dev.Stackage.Prepare
+     Aihc.Dev.Stackage.Report
+-    Aihc.Dev.Stackage.Snapshot
+     Aihc.Dev.Ticky
+     Aihc.Grin.Fuzz
+diff --git a/bin/aihc-dev/exe/Main.hs b/bin/aihc-dev/exe/Main.hs
+index f8beff9e4..de946b374 100644
+--- a/bin/aihc-dev/exe/Main.hs
++++ b/bin/aihc-dev/exe/Main.hs
+@@ -152,6 +152,5 @@ stackageParser :: Parser StackageOptions
+ stackageParser =
+   subparser
+-    ( phase "prepare" StackagePrepare "Download, configure and preprocess the packages, and expand their splices with 'aihc flatten'. The command continues an earlier preparation"
+-        <> phase "parse" (StackageMeasure PhaseParse) "Measure the parser"
++    ( phase "parse" (StackageMeasure PhaseParse) "Measure the parser"
+         <> phase "resolve" (StackageMeasure PhaseResolve) "Measure the parser and name resolution"
+         <> phase "typecheck" (StackageMeasure PhaseTypecheck) "Measure the parser, name resolution and the type checker"
+@@ -161,18 +160,11 @@ stackageParser =
+     options selected =
+       StackageOptions selected
+-        <$> strOption (long "snapshot" <> metavar "NAME" <> value "lts-25" <> showDefault <> help "The snapshot: lts-X for the newest release of LTS X, lts-X.Y, or nightly-YYYY-MM-DD")
++        <$> strOption (long "snapshot" <> metavar "NAME" <> value "lts-25" <> showDefault <> help "The snapshot")
+         <*> strOption (long "state" <> metavar "DIR" <> value ".aihc-target/stackage-bench" <> showDefault <> help "The directory of the corpora, the known failures, and the interfaces of the current run")
+         <*> option auto (long "timeout" <> metavar "MINUTES" <> value 10 <> showDefault <> help "Stop a measured run after MINUTES, and print the results so far")
+         <*> option auto (long "unit-timeout" <> metavar "SECONDS" <> value 60 <> showDefault <> help "Stop a module group after SECONDS, and store it as a failure")
+-        <*> switch (long "retry-failures" <> help "Try the stored failures again: the failures of the phase, or the modules and the packages that 'prepare' could not make")
+-        <*> preparing True (not <$> switch (long "no-flatten" <> help "Do not expand splices, and do not use the splices that an earlier preparation expanded"))
+-        <*> preparing "aihc" (strOption (long "aihc" <> metavar "FILE" <> value "aihc" <> showDefault <> help "The compiler that expands the splices"))
+-        <*> preparing 1800 (option auto (long "flatten-timeout" <> metavar "SECONDS" <> value 1800 <> showDefault <> help "The most time to flatten one package"))
++        <*> switch (long "retry-failures" <> help "Try the stored failures of the phase again")
+         <*> many (T.pack <$> strOption (long "package" <> metavar "NAME" <> help "Use only the package NAME and the packages below it. Use the option again to add a package"))
+         <*> option auto (long "slowest" <> metavar "N" <> value 0 <> help "Print the N slowest module groups")
+-        <*> optional (option (eitherReader parseNativeTarget) (long "target" <> metavar "TARGET" <> help "The target of the preprocessors (default: the host)"))
+-      where
+-        -- A measured run does not prepare the corpus.
+-        preparing unused parser = if selected == StackagePrepare then parser else pure unused
+ 
+ tickyDiffParser :: Parser Command
+diff --git a/bin/aihc-dev/src/Aihc/Dev/Stackage/Measure.hs b/bin/aihc-dev/src/Aihc/Dev/Stackage/Measure.hs
+index e2b47838d..2eeee0c61 100644
+--- a/bin/aihc-dev/src/Aihc/Dev/Stackage/Measure.hs
++++ b/bin/aihc-dev/src/Aihc/Dev/Stackage/Measure.hs
+@@ -19,5 +19,4 @@ import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), TypeDigests
+ import Aihc.Cli.Install
+   ( SourceBoot (..),
+-    LoadedModule (..),
+     SourceModule (..),
+     SourceUnit (..),
+@@ -48,5 +47,5 @@ import Aihc.Cli.Install
+     writeTypeArtifact,
+   )
+-import Aihc.Cli.ModuleProvider (ModuleFacts (..), ModuleProvider, PackageLocator, PackageSource, ResolvedModuleFacts (..), groupReaches, moduleNameDirectory, newModuleProvider, newProviderCache, providerModuleOrigin, providerPackagesOf, reachModules, reachOrigin, storePackage)
++import Aihc.Cli.ModuleProvider (ModuleFacts (..), ModuleProvider, PackageLocator, PackageSource (..), ResolvedModuleFacts (..), TypedModuleFacts (..), moduleNameDirectory, moduleReach, newModuleProvider, newProviderCache, providerModuleOrigin, providerPackagesOf, reachModules, reachOrigin)
+ import Aihc.Cli.StageReport (stageClockNSec)
+ import Aihc.Cli.TypeArtifact (TypeArtifact (..), encodeTypeArtifactParts)
+@@ -59,5 +58,5 @@ import Aihc.Parser.Syntax (Extension (ImplicitPrelude), ImportDecl (..), Module
+ import Aihc.Prim.Wiring (primTcConfig)
+ import Aihc.Resolve (Located (..), ModuleExports, Package (..), PackageId (..), ResolveError (..), ResolveFailure (failureErrors), ResolvedModule (..), ResolvedUnit, SourceLocation (..), mkModuleSource, moduleExportsFromList, moduleExportsWithOrigins, preparedBuiltins, preparedOwnExports, resolvedBoots, resolvedModules)
+-import Aihc.Tc (MergeCheck (..), TcDiagnostic (..), TcInterface, TcSeverity (..), addInstanceFacts, emptyTcInterface, factEnvFromInstanceFacts, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
++import Aihc.Tc (MergeCheck (..), TcDiagnostic (..), TcInterface, TcSeverity (..), emptyTcInterface, factEnvFromModules, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
+ import Aihc.Tc.Share (PublishedInterface (..), publishTcInterface)
+ import Aihc.Th.Prepare (resolveUnitQuotes)
+@@ -156,5 +155,5 @@ measureCorpus phase paths selection = do
+       -- The names must not keep the interfaces of the package.
+       evaluate (rnf done)
+-      pure $! Map.insert (corpusName package) (Finished summary directory (storePackage directory) done) finished
++      pure $! Map.insert (corpusName package) (Finished summary directory (StorePackage directory) done) finished
+ 
+ readEvents :: FilePath -> IO [Event]
+@@ -281,5 +280,5 @@ packageProvider corpus resolvePackage directory finished dependencies = do
+     ( [source found (corpusExposed (finishedPackage found)) | found <- dependencies]
+         <> quoteLibrary
+-        <> [(resolvePackage, Map.keys external, external, storePackage directory) | not (Map.null external)]
++        <> [(resolvePackage, Map.keys external, external, StorePackage directory) | not (Map.null external)]
+     )
+ 
+@@ -418,11 +417,5 @@ loadModule clock context modu = do
+               sourceModuleLoad = do
+                 tree <- parsed file (corpusModuleExtensions modu) text
+-                pure
+-                  LoadedModule
+-                    { loadedModuleTree = tree {moduleImports = moduleImports tree <> quoted},
+-                      loadedModuleSource = sourceOf file (corpusModuleExtensions modu) text,
+-                      loadedModuleDiagnostics = [],
+-                      loadedModuleWarnings = []
+-                    },
++                pure (tree {moduleImports = moduleImports tree <> quoted}, sourceOf file (corpusModuleExtensions modu) text),
+               sourceModuleName = corpusModuleName modu,
+               sourceModuleDirectory = moduleNameDirectory (corpusModuleName modu),
+@@ -433,6 +426,7 @@ loadModule clock context modu = do
+               sourceModuleExtensions = corpusModuleExtensions modu,
+               sourceModuleIgnoreAsserts = Nothing,
+-              sourceModuleUnboxStrictFields = False,
+               sourceModuleWarningOptions = [],
++              sourceModuleParseDiagnostics = [],
++              sourceModuleParserWarnings = [],
+               sourceModuleDocs = \_ _ -> emptyModuleDocs,
+               sourceModuleSpliceRequest = Nothing
+@@ -457,5 +451,4 @@ loadModule clock context modu = do
+               sourceBootSourceImports = sourceImports imports,
+               sourceBootExtensions = extensions,
+-              sourceBootUnboxStrictFields = False,
+               sourceBootLoad = do
+                 tree <- parsed bootFile extensions text
+@@ -489,5 +482,5 @@ measureUnit packageClock context done unit = do
+             | otherwise -> do
+                 enter PhaseTypecheck
+-                fmap (\facts -> UnitResult unit exports (Just facts) (Map.fromList [(name, digestsFor unit) | name <- unitNames])) <$> typecheckStep context clock done below unit exports tree
++                fmap (\facts -> UnitResult unit exports (Just facts) (Map.fromList [(name, digestsFor unit) | name <- unitNames])) <$> typecheckStep context clock below unit exports tree
+       pure (maybe done (\found -> Map.insert (sourceUnitId unit) found done) result)
+   where
+@@ -527,5 +520,5 @@ resolveStep :: PackageContext -> Clock -> (Phase -> IO ()) -> [UnitResult] -> So
+ resolveStep context clock enter below unit = do
+   packageModules <- charge clock parseCost $ do
+-    (_, found) <- takePackageModuleUnits package sources
++    found <- takePackageModuleUnits package sources
+     evaluate (length found)
+     pure found
+@@ -570,11 +563,13 @@ located' at = maybe "" (\place -> locationSourceName place <> ":" <> T.pack (sho
+ -- | Type check a module group as an install does. See
+ -- 'Aihc.Cli.Install.checkTypeUnit'.
+-typecheckStep :: PackageContext -> Clock -> Map UnitId UnitResult -> [UnitResult] -> SourceUnit -> ModuleExports -> ResolvedUnit -> IO (Either Stop UnitFacts)
+-typecheckStep context clock done below unit exports resolved = charge clock typecheckCost $ do
++typecheckStep :: PackageContext -> Clock -> [UnitResult] -> SourceUnit -> ModuleExports -> ResolvedUnit -> IO (Either Stop UnitFacts)
++typecheckStep context clock below unit exports resolved = charge clock typecheckCost $ do
+   external <- charge clock typecheckReadCost (externalTypedFacts provider package unitNames dependencies)
+-  (importedInstances, instanceProviders) <- charge clock typecheckReadCost (completeInstanceFacts provider package unitBelow (pure . ownInstanceFacts) unit belowUnits external)
+-  let reaches = importedModuleReaches (corpusAliases (contextCorpus context)) package unitNames dependencies belowFacts external
++  instances <- charge clock typecheckReadCost (completeInstanceFacts provider topFacts external)
++  let importedInstances = maybe emptyTcInterface id instances
++      instanceProviders = Set.unions (map unitFactsInstanceProviders topFacts <> [typedModuleInstanceProviders facts | (_, facts) <- external])
++      reaches = importedModuleReaches (corpusAliases (contextCorpus context)) package unitNames dependencies belowFacts external
+       inheritedBoots = Map.withoutKeys (Map.unions (map unitFactsBootFacts belowFacts)) (Set.fromList ownOrigins)
+-      importedFacts = factEnvFromInstanceFacts (Map.map moduleFactsInterface (reachModules reaches)) importedInstances
++      importedFacts = factEnvFromModules (Map.map moduleFactsInterface (reachModules reaches)) importedInstances
+       factsBelow = factEnvWithBoots inheritedBoots importedFacts
+       (bootDiagnostics, bootFacts) = typecheckImportedBoots config factsBelow resolved
+@@ -605,7 +600,7 @@ typecheckStep context clock done below unit exports resolved = charge clock type
+           UnitFacts
+             { unitFactsTypes = ownModules package (Map.fromList (zip unitNames unitTypes)),
+-              unitFactsReach = ownModules package (Map.fromList (zip unitNames (groupReaches ownOrigins own reaches))),
++              unitFactsReach = ownModules package (Map.fromList [(name, moduleReach (name, packageId package) own reaches) | name <- unitNames]),
+               unitFactsOwnInstanceInterface = ownInstances,
+-              unitFactsInstances = Just (addInstanceFacts importedInstances ownInstances),
++              unitFactsInstanceInterface = Just (mergeTcInterfaces TrustMergedFacts [importedInstances, ownInstances]),
+               unitFactsInstanceProviders = providers,
+               unitFactsBootFacts = Map.union (Map.withoutKeys bootFacts (Set.fromList ownOrigins)) inheritedBoots
+@@ -621,7 +616,7 @@ typecheckStep context clock done below unit exports resolved = charge clock type
+     dependencies = unitDependencies unit
+     belowFacts = mapMaybe resultFacts below
+-    belowUnits = [(sourceUnitId (resultUnit result), facts) | result <- below, Just facts <- [resultFacts result]]
+-    unitBelow identifier = maybe IntSet.empty (sourceUnitBelow . resultUnit) (Map.lookup identifier done)
+-    ownInstanceFacts identifiers = [unitFactsOwnInstanceInterface facts | identifier <- identifiers, Just facts <- [resultFacts =<< Map.lookup identifier done]]
++    belowOthers = IntSet.unions (map (sourceUnitBelow . resultUnit) below)
++    -- A unit that is below a different dependency adds no instance facts.
++    topFacts = [facts | result <- below, let UnitId identifier = sourceUnitId (resultUnit result), not (identifier `IntSet.member` belowOthers), Just facts <- [resultFacts result]]
+     moduleFacts :: TcInterface -> ModuleFacts
+     moduleFacts types = ModuleFacts types (Fc.factIndex (primKinds primitive) primitive types)
