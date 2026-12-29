@@ -2518,7 +2518,7 @@ Thus a change of the option compiles only the program again.</p>
 <p>At <code>-Os</code>, <code>-O1</code>, and <code>-O2</code>, the compiler removes each use of <code>assert</code>, as GHC does with <code>-O</code>.
 A use <code>assert condition value</code> then gives <code>value</code>, and the program does not examine <code>condition</code>.
 At <code>-O0</code>, the compiler keeps each assertion.</p>
-<p>Two GHC options change this choice:</p>
+<p>These GHC options change this choice:</p>
 <table>
 <thead>
 <tr>
@@ -2535,11 +2535,19 @@ At <code>-O0</code>, the compiler keeps each assertion.</p>
 <td><code>-fno-ignore-asserts</code></td>
 <td>Keep each assertion at each level.</td>
 </tr>
+<tr>
+<td><code>-O</code>, <code>-O1</code>, <code>-O2</code></td>
+<td>The same effect on assertions as <code>-fignore-asserts</code>.</td>
+</tr>
+<tr>
+<td><code>-O0</code></td>
+<td>The same effect on assertions as <code>-fno-ignore-asserts</code>.</td>
+</tr>
 </tbody>
 </table>
 <p>Give these options in the <code>ghc-options</code> field of a component, or in an <code>OPTIONS_GHC</code> pragma of a module.
 The pragma of a module replaces the option of its component.
-If one place has the two options, the last option has the effect.</p>
+If one place has more than one of these options, the last option has the effect.</p>
 <h3 id="strict-fields">Strict fields<a class="headerlink" href="#strict-fields" title="Permanent link">&para;</a></h3>
 <p>A constructor can store the contents of a strict field in place of a pointer to its value.
 Then the field is unpacked.
