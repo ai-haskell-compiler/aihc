@@ -1,0 +1,33 @@
+extensions: [PartialTypeSignatures]
+modules:
+- |
+  module Test where
+  class C a where
+    make :: a
+  data List a = Nil
+  instance C (List a) where
+    make = Nil
+  other :: a -> a -> a
+  other a _ = a
+  w = make
+  f :: List b -> List b
+  f y = other y w
+- |
+  {-# LANGUAGE PartialTypeSignatures #-}
+  module Test2 where
+  class C a where
+    make :: a
+  data List a = Nil
+  instance C (List a) where
+    make = Nil
+  other :: a -> a -> a
+  other a _ = a
+  w :: _
+  w = make
+  f :: List b -> List b
+  f y = other y w
+typechecks: [false, false]
+status: pass
+reason: The type of the restricted binding w comes from the use in f. The type
+  variable b has the scope of the signature of f only, thus it must not be in
+  the type of w. GHC rejects both modules.

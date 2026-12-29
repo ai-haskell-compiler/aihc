@@ -1,0 +1,23 @@
+extensions: [PartialTypeSignatures]
+modules:
+- |
+  {-# LANGUAGE PartialTypeSignatures #-}
+  module Test where
+  data Text = Text
+  data Char = Char
+  data Bool = True | False
+  class Render a where
+    render :: a -> Text
+  instance Render Char where
+    render _ = Text
+  instance Render Bool where
+    render _ = Text
+  use = w Char
+    where
+      w :: _ -> Text
+      w x = render x
+typechecks: [false]
+status: pass
+reason: A partial signature with no extra-constraints wildcard gives the local
+  function no constraint. The type of x is general, so Render for it has no
+  solution, as in GHC.

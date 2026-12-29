@@ -1,0 +1,28 @@
+extensions: [PartialTypeSignatures]
+modules:
+- |
+  {-# LANGUAGE PartialTypeSignatures #-}
+  module Test where
+  data Text = Text
+  data List a = List a
+  class Render a where
+    render :: a -> Text
+  class Render a => Both a where
+    both :: a -> Text
+  instance Render a => Render (List a) where
+    render _ = Text
+  instance Both () where
+    both _ = Text
+  instance Render () where
+    render _ = Text
+  use = w ()
+    where
+      w :: Both a => a -> _
+      w x = other (render x) (render (List x))
+      other :: Text -> Text -> Text
+      other a _ = a
+typechecks: [true]
+status: pass
+reason: The context of a partial signature entails constraints through a
+  superclass and an instance. The body needs only those, so it is correct with
+  no extra-constraints wildcard.

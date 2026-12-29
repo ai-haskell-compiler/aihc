@@ -807,6 +807,7 @@ tcModuleBodyWithDefaults schemes m = do
   -- in another module reads the type from the environment.
   when hadDeferredCts $ mapM_ (zonkGlobalTermBinder . tbKey) valueResults
   valueResults' <- mapM (\result -> (\ty -> result {tbType = ty}) <$> zonkType (tbType result)) valueResults
+  when hadDeferredCts $ rejectEscapingRigidVariables sourceGroups groupResults
   let pendingModule = valueAnnotatedModule {moduleDecls = ruleDecls}
   -- Phase 5: reject source top-level values whose finalized types are
   -- unlifted. Generated declarations without source spans are permitted so
@@ -1891,6 +1892,31 @@ data TcDeclGroupResult = TcDeclGroupResult
     tcGroupBindingResults :: ![TcBindingResult],
     tcGroupAnnotatedDecls :: !(Maybe [Decl])
   }
+
+-- | Report a rigid type variable in the type of a restricted top-level
+-- binding.
+--
+-- The monomorphism restriction leaves open meta variables in the type of
+-- such a binding, and a later use fixes them. In @w = mempty@ and
+-- @f :: [b] -> [b]; f y = y ++ w@, the use in @f@ gives @w@ the type
+-- @[b]@. The variable @b@ has the scope of @f@ only. The level of a
+-- top-level skolem is not recorded (see 'setSkolemLevel'), thus this check
+-- reads the final types. It reads only a type that was open after its group.
+rejectEscapingRigidVariables :: [(Int, DeclGroup)] -> [TcDeclGroupResult] -> TcM ()
+rejectEscapingRigidVariables sourceGroups results =
+  forM_ results $ \result -> do
+    -- A pattern binding also gives a result for its full pattern. That
+    -- result is not a binder.
+    let open = [binding | binding <- tcGroupBindingResults result, tbDisplayName binding /= "<pattern>", not (null (collectMetaVars (tbType binding)))]
+    types <- mapM (zonkType . tbType) open
+    case [(tbDisplayName binding, variable) | (binding, ty) <- zip open types, variable <- take 1 (typeTyVars ty)] of
+      (name, variable) : _ ->
+        emitError
+          (declGroupSourceSpan =<< Map.lookup (tcGroupId result) groupsById)
+          (OtherError ("the type variable " <> T.unpack (tvName variable) <> " escapes its scope into the type of " <> T.unpack name))
+      [] -> pure ()
+  where
+    groupsById = Map.fromList sourceGroups
 
 checkTopLevelUnliftedBindings :: [(Int, DeclGroup)] -> [TcDeclGroupResult] -> TcM ()
 checkTopLevelUnliftedBindings sourceGroups results =
@@ -3540,9 +3566,17 @@ solveInstanceBodyConstraints :: [Pred] -> [WantedConstraints] -> TcM ()
 solveInstanceBodyConstraints givens results =
   solveBodyConstraintsWithGivens givens (mconcat results)
 
--- Keep the givens available after metavariable assignments and during decomposition.
 solveBodyConstraintsWithGivens :: [Pred] -> WantedConstraints -> TcM ()
-solveBodyConstraintsWithGivens givens wanteds = withGivenPredicates givens $ do
+solveBodyConstraintsWithGivens = solveBodyConstraintsWithOpenType Nothing
+
+-- | Solve the constraints of a body under the givens of its signature. The
+-- givens stay available after metavariable assignments and during
+-- decomposition.
+--
+-- A partial signature leaves type variables open. The first argument is then
+-- its type.
+solveBodyConstraintsWithOpenType :: Maybe TcType -> [Pred] -> WantedConstraints -> TcM ()
+solveBodyConstraintsWithOpenType openType givens wanteds = withGivenPredicates givens $ do
   let cts = wcSimple wanteds
   implications <- mapM addOuterGivens (wcImplications wanteds)
   residual <- filterM (fmap not . solveGivenEquality givens) cts
@@ -3560,14 +3594,18 @@ solveBodyConstraintsWithGivens givens wanteds = withGivenPredicates givens $ do
   flatStuck <- concat <$> mapM attemptClassCt cts
   deferredStuck <- concat <$> mapM attemptStuckCt deferred
   let stuck = srResidual solveResult <> flatStuck <> deferredStuck
-  -- The signature makes every type variable of the binding rigid, so a
-  -- meta-variable that survives the solve is ambiguous. Defaulting may make
-  -- it concrete, which lets a second attempt discharge the constraint. A
-  -- type variable of a restricted top-level binding is not ambiguous: a
-  -- later use can fix it, so its constraints wait for the end of the
-  -- module.
+  -- A complete signature makes every type variable of the binding rigid, so
+  -- a meta-variable that survives the solve is ambiguous. Defaulting may
+  -- make it concrete, which lets a second attempt discharge the constraint.
+  -- Two kinds of type variables are not ambiguous. A later use can fix a
+  -- type variable of a restricted top-level binding, so its constraints
+  -- wait for the end of the module. The binding quantifies a type variable
+  -- that a wildcard of its signature leaves open. As in GHC, defaulting does
+  -- not fix it, and its constraints are errors, because the signature does
+  -- not give them.
   monoMetas <- if null stuck then pure Set.empty else topLevelMonoMetas
-  defaulted <- defaultAmbiguousMetas (Set.toList monoMetas) stuck
+  openMetas <- maybe (pure []) (fmap collectMetaVars . zonkType) openType
+  defaulted <- defaultAmbiguousMetas (openMetas <> Set.toList monoMetas) stuck
   remaining <-
     if defaulted
       then concat <$> mapM attemptStuckCt stuck
@@ -4152,8 +4190,7 @@ tcDeclComponent signatures groups = do
                 wanteds = mconcat [cts | (_, _, cts) <- inferred]
                 groupType = foldr1 TcFunTy types
             -- Solve all constraints before any member becomes polymorphic.
-            solved <- solveInferredWanteds wanteds
-            predicates <- generalizableResidualPreds groupType solved
+            predicates <- groupPredicates groupType wanteds [(Map.lookup key signatures, matches) | ((_, _, matches, _), (key, _)) <- zip functions placeholders]
             pure (inferred, predicates)
           if failed
             then pure [TcDeclGroupResult groupId [] Nothing | (groupId, _) <- groups]
@@ -4166,6 +4203,28 @@ tcDeclComponent signatures groups = do
                 ty <- zonkType (schemeToType scheme)
                 pure (TcDeclGroupResult groupId [TcBindingResult key (renderBinderName binder) ty] (Just declarations))
       | otherwise = mapM (\group -> withAmbientSpan (declGroupSourceSpan (snd group)) (pushTcLevel (tcDeclGroup signatures group))) groups
+    -- The predicates that each member abstracts over.
+    --
+    -- As in GHC, a partial signature without the extra-constraints wildcard
+    -- does not let its binding abstract over a constraint. The members have
+    -- the same predicates, thus one such signature applies to the group. If
+    -- the monomorphism restriction applies to one member, it applies to the
+    -- group.
+    groupPredicates groupType wanteds members
+      | [] <- partialSigs = generalizableResidualPreds groupType =<< solveInferredWanteds wanteds
+      | otherwise = do
+          restriction <- tcMonomorphismRestriction
+          let restricted = restriction && any restrictedMember members
+          predicates <-
+            if restricted
+              then restrictedResidualPreds groupType =<< solveWanteds wanteds
+              else generalizableResidualPreds groupType =<< solveInferredWanteds wanteds
+          case find (not . checkedSigExtraConstraints) partialSigs of
+            Just sig -> [] <$ mapM_ (reportPartialSigPred sig) predicates
+            Nothing -> pure predicates
+      where
+        partialSigs = mapMaybe fst members
+        restrictedMember (maybeSig, matches) = all (null . matchPats) matches && not (maybe False checkedSigExtraConstraints maybeSig)
     componentFunction (groupId, group) =
       case group of
         MergedFunctionBind _ binder declarations matches ->
@@ -4234,6 +4293,7 @@ tcTopLevelPatternBind sigs groupId d pat rhs = do
     key <- resolvedUnqualifiedTermKey binder
     case Map.lookup key sigs of
       Just sig -> do
+        when (checkedSigPartial sig) (adoptSignatureMetas sig)
         ty <- unrestrictedSigType sig
         pure (binder, key, ty, Just sig)
       Nothing -> do
@@ -4274,6 +4334,12 @@ tcTopLevelPatternBind sigs groupId d pat rhs = do
             let name = unqualifiedNameText binder
             case maybeSig of
               Nothing -> finalizeInferredTermEnvPermanent key ty scheme
+              -- The wildcards of a signature without type variables only
+              -- give the shape of the inferred type.
+              Just sig
+                | checkedSigPartial sig,
+                  null (typeSchemeTyVars (checkedSigScheme sig)) ->
+                    replaceTermKeyEnvPermanent key (TcIdBinder scheme Closed)
               Just sig ->
                 unless (equivalentTypeSchemes scheme (checkedSigScheme sig)) $
                   emitError (checkedSigSpan sig) $
@@ -5170,7 +5236,10 @@ tcFunctionWithSig key displayName sig matchesWithTypeArguments = do
               matchAliases
               arityMatches
       let allWanteds = simpleWanteds arityCts <> foldMap snd results
-      solveBodyConstraintsWithGivens sigPreds allWanteds
+      restriction <- tcMonomorphismRestriction
+      if checkedSigPartial sig && restriction && null sigPreds && all (null . matchPats) matches
+        then solveRestrictedPartialSig sig sigTy allWanteds
+        else solveBodyConstraintsWithOpenType (sigTy <$ guard (checkedSigPartial sig)) sigPreds allWanteds
       pure (skolems, sigPreds, sigTy, map fst results)
   if failed
     then pure (Nothing, [])
@@ -5182,6 +5251,25 @@ tcFunctionWithSig key displayName sig matchesWithTypeArguments = do
           checkedTy = foldr TcForAllTy qualifiedTy skolems
       zonkedTy <- zonkType checkedTy
       pure (Just matches', [TcBindingResult key displayName zonkedTy])
+
+-- | Solve the constraints of a restricted binding with a partial signature.
+--
+-- As in GHC, a partial signature without a context does not stop the
+-- monomorphism restriction. In @limit :: _@ and @limit = 3@, a later use of
+-- @limit@ can fix the type variable that the wildcard leaves open. Thus the
+-- constraints wait for the end of the module, as for a binding without a
+-- signature.
+solveRestrictedPartialSig :: CheckedSig -> TcType -> WantedConstraints -> TcM ()
+solveRestrictedPartialSig sig sigTy wanteds = do
+  solved <- solveWanteds wanteds
+  mapM_ (reportPartialSigPred sig) =<< restrictedResidualPreds sigTy solved
+
+-- | Report a constraint that a binding needs and its partial signature does
+-- not give. As in GHC, only the extra-constraints wildcard lets the binding
+-- abstract over such a constraint.
+reportPartialSigPred :: CheckedSig -> Pred -> TcM ()
+reportPartialSigPred sig predicate =
+  emitError (checkedSigSpan sig) (UnsolvedWanted predicate (SigOrigin (checkedSigSpan sig)))
 
 -- | 'dropTypePatterns' for each equation of a binding whose scheme has the
 -- given specified binders.
