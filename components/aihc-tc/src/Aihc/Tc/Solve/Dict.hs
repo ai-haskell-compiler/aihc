@@ -14,6 +14,7 @@ module Aihc.Tc.Solve.Dict
     callStackOrigin,
     isDefaultedImplicitParam,
     reportUnsolvedDict,
+    reductionOverflowError,
     splitTypeable,
     MatchableGivens (..),
     reduceByInstance,
@@ -33,7 +34,7 @@ import Aihc.Tc.Evidence (CallSite (..), Coercion (..), EvTerm (..), TypeableKind
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
 import Aihc.Tc.Kind (bindKindMeta, kindMentionsMeta, refineKeptKindArguments, tcTypeKind, typeVariableUniques, unifyKinds, zonkKind)
 import Aihc.Tc.Match (matchInstanceHead, matchTypes, openHeadKinds)
-import Aihc.Tc.Monad (TcM, TcState (..), TcTables (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearFailedDicts, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, freshUnique, getClassInstancesForArguments, getCycleBreakers, getDataFamilyInstances, getGivenPredicates, getInferredGroupGivens, getKinds, getRecursiveDictionaries, getRecursiveGroup, getTcState, getWiring, getsTables, implicitParamType, injectivityFuel, injectivityFuelUsed, isFailedDict, isMatchSkolem, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTermPackages, lookupTyConByIdentity, modifyTcState, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, sourceLocation, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withCycleBreakers, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
+import Aihc.Tc.Monad (TcM, TcState (..), TcTables (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearDepthLimitHits, clearFailedDicts, countDepthLimitHit, depthLimitHitsUsed, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, freshUnique, getClassInstancesForArguments, getCycleBreakers, getDataFamilyInstances, getGivenPredicates, getInferredGroupGivens, getKinds, getRecursiveDictionaries, getRecursiveGroup, getTcState, getWiring, getsTables, implicitParamType, injectivityFuel, injectivityFuelUsed, isFailedDict, isMatchSkolem, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTermPackages, lookupTyConByIdentity, modifyTcState, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, sourceLocation, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withCycleBreakers, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
 import Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercibleFromGivens)
 import Aihc.Tc.Solve.Congruence (KindContext, currentKindContext, kindArgumentProofs, proveGivenEquality, superClassFuel)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
@@ -92,6 +93,7 @@ solveDictWithGivens givens ct = do
   -- The failed wanteds are for one top-level solve only. Another solve can
   -- start after a unification that changes the result.
   clearFailedDicts
+  clearDepthLimitHits
   result <-
     withGivenPredicates branchGivens . withCycleBreakers $
       solveDictWithGivensVisited [] (branchGivens <> outerGivens) ct
@@ -119,7 +121,7 @@ restoreKeepingOverflow :: TcState -> TcM ()
 restoreKeepingOverflow saved =
   modifyTcState $ \state ->
     let current = tcsTables state
-     in saved {tcsTables = (tcsTables saved) {tcsReductionOverflow = tcsReductionOverflow current, tcsFailedDicts = tcsFailedDicts current}}
+     in saved {tcsTables = (tcsTables saved) {tcsReductionOverflow = tcsReductionOverflow current, tcsDepthLimitHits = tcsDepthLimitHits current, tcsFailedDicts = tcsFailedDicts current}}
 
 -- | Do a search through the superclasses of a class only when a superclass
 -- of the class, at some depth, can be the class of the wanted. Otherwise
@@ -177,16 +179,20 @@ solveNormalizedDict visited givens ct = do
   -- wanted @Box f@ with @f := H Box@ comes back from the context as @Box (H
   -- Box)@. If the record is @Box f@, the solver does not see the loop.
   predicate <- zonkPred (ctPred ct)
-  solveNormalizedDictWith kindContext visited givens ct {ctPred = predicate}
+  hitsUsed <- depthLimitHitsUsed
+  solveNormalizedDictWith kindContext hitsUsed visited givens ct {ctPred = predicate}
 
-solveNormalizedDictWith :: KindContext -> [Pred] -> [Pred] -> Ct -> TcM DictResult
-solveNormalizedDictWith kindContext visited givens ct
+solveNormalizedDictWith :: KindContext -> Bool -> [Pred] -> [Pred] -> Ct -> TcM DictResult
+solveNormalizedDictWith kindContext hitsUsed visited givens ct
   -- Each level of 'visited' is one step of instance or superclass
   -- reduction. An instance such as @instance Loop [a] => Loop a@ makes a
   -- larger wanted at each step, and the reduction does not end. GHC stops
   -- it at its reduction depth limit, 200 by default, and so does the solver
-  -- here. The wanted then stays unsolved.
-  | length visited >= reductionDepthLimit = do
+  -- here. The wanted then stays unsolved. After many such stops in one
+  -- top-level solve, each smaller wanted of it stays unsolved too (see
+  -- 'depthLimitHitsUsed').
+  | length visited >= reductionDepthLimit || hitsUsed = do
+      countDepthLimitHit
       -- The record names the wanted that started the reduction: the
       -- oldest entry of 'visited'.
       recordReductionOverflow =<< zonkPred (last (ctPred ct : visited))
@@ -1817,6 +1823,17 @@ recordField label recordTy dataType = do
         TcQualTy {} -> True
         _ -> False
 
+-- | The error for a predicate whose reduction reached the
+-- 'reductionDepthLimit'.
+reductionOverflowError :: Pred -> TcErrorKind
+reductionOverflowError predicate =
+  OtherError
+    ( "Reduction stack overflow; size = "
+        <> show reductionDepthLimit
+        <> " when simplifying the constraint "
+        <> renderPred predicate
+    )
+
 reportUnsolvedDict :: Ct -> TcM ()
 reportUnsolvedDict ct = do
   predicate <- zonkPred (ctPred ct)
@@ -1826,15 +1843,7 @@ reportUnsolvedDict ct = do
   case predicate of
     _
       | overflowed ->
-          emitError
-            (ctLoc ct)
-            ( OtherError
-                ( "Reduction stack overflow; size = "
-                    <> show reductionDepthLimit
-                    <> " when simplifying the constraint "
-                    <> renderPred predicate
-                )
-            )
+          emitError (ctLoc ct) (reductionOverflowError predicate)
     EqPred {}
       | limited -> emitError (ctLoc ct) (InjectivityLimit injectivityFuel predicate)
     IParamPred name payload

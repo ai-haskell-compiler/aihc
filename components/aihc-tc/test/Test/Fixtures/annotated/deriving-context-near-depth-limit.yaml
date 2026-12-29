@@ -1,0 +1,82 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, StandaloneDeriving, UndecidableInstances #-}
+  module Deep where
+  import GHC.Classes (Eq (..))
+  import GHC.Types (Bool (..), Type)
+  data D a = D a
+  instance Eq a => Eq (D a) where
+    _ == _ = True
+  data Z a = Z (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D a)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) deriving Eq
+  use :: Eq a => Z a -> Bool
+  use x = x == x
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, StandaloneDeriving, UndecidableInstances #-}
+  module Wide where
+  import GHC.Classes (Eq (..))
+  import GHC.Types (Bool (..), Type)
+  data D a = D a
+  instance Eq a => Eq (D a) where
+    _ == _ = True
+  data P1 a = P1 a deriving Eq
+  data P2 a = P2 a deriving Eq
+  data P3 a = P3 a deriving Eq
+  data P4 a = P4 a deriving Eq
+  data P5 a = P5 a deriving Eq
+  data P6 a = P6 a deriving Eq
+  data P7 a = P7 a deriving Eq
+  data P8 a = P8 a deriving Eq
+  data P9 a = P9 a deriving Eq
+  data P10 a = P10 a deriving Eq
+  data Z a = Z (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (P1 a))))))))))))))))))))))))))))))) (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (P2 a))))))))))))))))))))))))))))))) (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (P3 a))))))))))))))))))))))))))))))) (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (P4 a))))))))))))))))))))))))))))))) (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (P5 a))))))))))))))))))))))))))))))) (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (P6 a))))))))))))))))))))))))))))))) (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (P7 a))))))))))))))))))))))))))))))) (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (P8 a))))))))))))))))))))))))))))))) (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (P9 a))))))))))))))))))))))))))))))) (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (D (P10 a))))))))))))))))))))))))))))))) deriving Eq
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, StandaloneDeriving, UndecidableInstances #-}
+  module Recursive where
+  import GHC.Classes (Eq (..))
+  import GHC.Types (Bool (..), Type)
+  data Maybe a = Nothing | Just a deriving Eq
+  data List a = Nil | Cons a (List a) deriving Eq
+  data Tree a = Node a (Forest a) deriving Eq
+  data Forest a = Forest (List (Tree a)) (Maybe (Forest a)) deriving Eq
+  data Pair a = Pair a a deriving Eq
+  data Perfect a = Leaf a | Branch (Perfect (Pair a)) deriving Eq
+  data Both a = End a | Both (Both (List a)) (Both (Maybe a)) deriving Eq
+  use :: Eq a => Tree a -> Perfect a -> Both a -> Bool
+  use x y z = case x == x of
+    True -> case y == y of
+      True -> z == z
+      False -> False
+    False -> False
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, StandaloneDeriving, UndecidableInstances #-}
+  module Standalone where
+  import GHC.Classes (Eq (..))
+  import GHC.Types (Bool (..), Type)
+  data Fix f = Fix (f (Fix f))
+  deriving instance Eq (f (Fix f)) => Eq (Fix f)
+  data ListF b a = NilF | ConsF b a deriving Eq
+  data Z b = Z (Fix (ListF b)) deriving Eq
+  data Y b = Y (Z b)
+  deriving instance Eq b => Eq (Y b)
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, StandaloneDeriving, UndecidableInstances #-}
+  module Overlapping where
+  import GHC.Classes (Eq (..))
+  import GHC.Types (Bool (..), Type)
+  data B k = M Bool
+  data W (a :: B k) = W
+  instance {-# OVERLAPPING #-} Eq (W ('M b :: B [[Bool]])) where
+    _ == _ = False
+  instance {-# OVERLAPPABLE #-} Eq (W ('M b :: B [k])) => Eq (W ('M b :: B k)) where
+    _ == _ = True
+  data Kinds = Kinds (W ('M 'True :: B Bool)) deriving Eq
+  data T a = T
+  instance {-# OVERLAPPING #-} Eq (T [[Bool]]) where
+    _ == _ = False
+  instance {-# OVERLAPPABLE #-} Eq (T [a]) => Eq (T a) where
+    _ == _ = True
+  data Types = Types (T Bool) deriving Eq
+typechecks: [true, true, true, true, true]
+reason: "a deriving clause whose context search ends is accepted: 150 nested instances, 300 instances in ten fields, recursive and mutually recursive types, polymorphic recursion, standalone deriving, and a chain that ends at a more specific instance"
+status: pass

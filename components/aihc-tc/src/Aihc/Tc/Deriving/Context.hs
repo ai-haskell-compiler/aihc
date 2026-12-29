@@ -50,10 +50,11 @@ import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), solveConstraints)
-import Aihc.Tc.Solve.Dict (matchInstanceKinds, typeLitClassSort)
+import Aihc.Tc.Solve.Dict (matchInstanceKinds, reductionOverflowError, typeLitClassSort)
 import Aihc.Tc.Solve.Family (reclassifyIrreduciblePred, reducePredFamilies)
 import Aihc.Tc.Solve.FunDep (improveFunDeps)
 import Aihc.Tc.Solve.InertSet (InertSet (..))
+import Aihc.Tc.Solve.NormalForm (reductionDepthLimit)
 import Aihc.Tc.Syntax
   ( DataDecl (..),
     DataFamilyInst (..),
@@ -68,6 +69,7 @@ import Aihc.Tc.Wiring (TcWiring)
 import Aihc.Tc.Zonk (zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, when)
+import Data.Bifunctor (first)
 import Data.List (find, nub, nubBy)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -241,7 +243,7 @@ data DerivingEnv = DerivingEnv
     -- step for each batch was 3% of a --no-code install.
     derivingEnvInstances :: !InstanceEnv,
     derivingEnvPlans :: !(MonoidMap GlobalName [TcDerivingPlan]),
-    derivingEnvContexts :: !(Map PlanKey (Either Pred [Pred])),
+    derivingEnvContexts :: !(Map PlanKey (Either Obstacle [Pred])),
     -- | The associated type equations that the newtype and via plans of the
     -- batch will declare. The plans register them only after context
     -- inference, but a superclass obligation can need them, as
@@ -252,14 +254,27 @@ data DerivingEnv = DerivingEnv
     -- instance builds a new dictionary, so a reused plan that the search
     -- finds below it does not stand on itself. 'Nothing' keeps the
     -- contexts as they are.
-    derivingEnvGuardedContexts :: !(Maybe (Map PlanKey (Either Pred [Pred]))),
+    derivingEnvGuardedContexts :: !(Maybe (Map PlanKey (Either Obstacle [Pred]))),
     -- | The predicates that the search simplifies now through an instance
     -- that builds a new dictionary. When the search finds one of them
     -- again, the predicate holds by the cycle, as in the solver of GHC.
     -- @Show (Fix P)@ needs @Show (P (Fix P))@ through @instance Show (f
     -- (Fix f)) => Show (Fix f)@, and that needs @Show (Fix P)@ again.
-    derivingEnvVisiting :: !(Set (Exact Pred))
+    derivingEnvVisiting :: !(Set (Exact Pred)),
+    -- | The number of instances that the search is in now. An instance such
+    -- as @instance Eq (W [a]) => Eq (W a)@ needs a larger predicate at each
+    -- step, so no predicate comes back and 'derivingEnvVisiting' does not
+    -- stop the search. The 'reductionDepthLimit' stops it.
+    derivingEnvDepth :: !Int
   }
+
+-- | Why a predicate has no context.
+data Obstacle
+  = -- | No instance gives the predicate, and it cannot be in the context.
+    NoInstance !Pred
+  | -- | The search for the predicate reached the 'reductionDepthLimit'.
+    TooDeep !Pred
+  deriving (Eq)
 
 derivingEnv :: TcKinds -> [(UnliftedFieldType, UnliftedFieldReferences)] -> InstanceEnv -> [(TcType, TcType)] -> [TcDerivingPlan] -> TcM DerivingEnv
 derivingEnv kinds unlifted existingInstances forwarded plans = do
@@ -273,7 +288,8 @@ derivingEnv kinds unlifted existingInstances forwarded plans = do
           derivingEnvContexts = Map.empty,
           derivingEnvForwarded = forwarded,
           derivingEnvGuardedContexts = Nothing,
-          derivingEnvVisiting = Set.empty
+          derivingEnvVisiting = Set.empty,
+          derivingEnvDepth = 0
         }
     -- The values of a class keep their order. The walk starts at the last
     -- value and puts each value in front of its group, so each step is
@@ -296,7 +312,7 @@ derivingEnv kinds unlifted existingInstances forwarded plans = do
     -- deriving newtype C@ stands on @C S@ through @C [a]@, as in GHC.
     -- A rejected plan keeps its blocked context, which can block other
     -- plans, so the search starts again until no new plan is rejected.
-    solveContexts :: Map PlanKey (Either Pred [Pred]) -> TcM (Map PlanKey (Either Pred [Pred]))
+    solveContexts :: Map PlanKey (Either Obstacle [Pred]) -> TcM (Map PlanKey (Either Obstacle [Pred]))
     solveContexts rejected = do
       let isOpen plan = not (Map.member (planKey plan) rejected)
       structural <-
@@ -304,7 +320,7 @@ derivingEnv kinds unlifted existingInstances forwarded plans = do
           rejected `Map.union` Map.fromList [(planKey plan, Right []) | (plan, _) <- inferable]
       grounded <-
         iterateContexts (Just structural) (\plan -> isOpen plan && reusesInstance (tcDerivingStrategy plan)) (length reusing + 2) $
-          Map.fromList [(planKey plan, Left (planPredicate plan)) | plan <- reusing, isOpen plan] `Map.union` structural
+          Map.fromList [(planKey plan, Left (NoInstance (planPredicate plan))) | plan <- reusing, isOpen plan] `Map.union` structural
       let newlyRejected =
             Map.fromList
               [ (planKey plan, Left blocked)
@@ -320,14 +336,14 @@ derivingEnv kinds unlifted existingInstances forwarded plans = do
     -- declared later, or to itself through a cycle, without the search
     -- re-deriving the same plan once per path through the batch. Only the
     -- selected plans change. The other contexts stay as they are.
-    iterateContexts :: Maybe (Map PlanKey (Either Pred [Pred])) -> (TcDerivingPlan -> Bool) -> Int -> Map PlanKey (Either Pred [Pred]) -> TcM (Map PlanKey (Either Pred [Pred]))
+    iterateContexts :: Maybe (Map PlanKey (Either Obstacle [Pred])) -> (TcDerivingPlan -> Bool) -> Int -> Map PlanKey (Either Obstacle [Pred]) -> TcM (Map PlanKey (Either Obstacle [Pred]))
     iterateContexts guarded selected fuel contexts
       | fuel <= 0 = pure contexts
       | otherwise = do
           let environment = base {derivingEnvContexts = contexts, derivingEnvGuardedContexts = guarded}
           updates <-
             mapM
-              (\(plan, obligations) -> (,) (planKey plan) . fmap nub <$> simplifyObligations kinds environment plan obligations)
+              (\(plan, obligations) -> (,) (planKey plan) . fmap (nubBy equalPred) <$> simplifyObligations kinds environment plan obligations)
               [entry | entry@(plan, _) <- inferable, selected plan]
           let next = Map.fromList updates `Map.union` contexts
           if next == contexts then pure contexts else iterateContexts guarded selected (fuel - 1) next
@@ -426,17 +442,18 @@ inferPlanContext kinds unlifted environment plan =
       pure plan
     Just (Right _) ->
       case inferredContext environment plan of
-        Left predicate -> do
-          emitError
-            (tcDerivingSourceSpan plan)
-            (UnsolvedWanted predicate (InstOrigin (tcDerivingClassName plan)))
+        Left obstacle -> do
+          emitError (tcDerivingSourceSpan plan) $
+            case obstacle of
+              NoInstance predicate -> UnsolvedWanted predicate (InstOrigin (tcDerivingClassName plan))
+              TooDeep predicate -> reductionOverflowError predicate
           pure plan
         Right context ->
           pure plan {tcDerivingContext = TcDerivingExplicitContext context}
 
-inferredContext :: DerivingEnv -> TcDerivingPlan -> Either Pred [Pred]
+inferredContext :: DerivingEnv -> TcDerivingPlan -> Either Obstacle [Pred]
 inferredContext environment plan =
-  Map.findWithDefault (Left (planPredicate plan)) (planKey plan) (derivingEnvContexts environment)
+  Map.findWithDefault (Left (NoInstance (planPredicate plan))) (planKey plan) (derivingEnvContexts environment)
 
 -- | The associated type equations that a plan declares. For a newtype or
 -- via plan, each equation sends the family at the derived head to the
@@ -524,18 +541,19 @@ forwardPredFamilies equations predicate =
 -- needs a functional dependency, and a field can need an instance that the
 -- same module derives. A plan that is still blocked is not an instance, so
 -- a plan cannot stand on itself through the check.
-simplifyObligations :: TcKinds -> DerivingEnv -> TcDerivingPlan -> [Pred] -> TcM (Either Pred [Pred])
+simplifyObligations :: TcKinds -> DerivingEnv -> TcDerivingPlan -> [Pred] -> TcM (Either Obstacle [Pred])
 simplifyObligations kinds environment owner obligations = do
   determined <- determineSignatureVariables environment owner obligations
   foldM step (Right []) determined
   where
     step (Left blocked) _ = pure (Left blocked)
     step (Right context) predicate = do
+      clearDepthLimitHits
       result <- simplifyPredicate kinds environment owner predicate
       case result of
-        Left _ | null (predTyVars predicate) -> do
+        Left obstacle | null (predTyVars predicate) -> do
           solved <- solvesWithoutResidue (batchInstances environment owner) predicate
-          pure (if solved then Right context else Left predicate)
+          pure (if solved then Right context else Left obstacle)
         _ -> pure ((context <>) <$> result)
 
 -- | A default signature can quantify variables that the class head does
@@ -602,7 +620,7 @@ batchInstances environment owner =
     knownContext plan =
       case tcDerivingContext plan of
         TcDerivingExplicitContext context -> Right context
-        TcDerivingInferContext -> Map.findWithDefault (Left (planPredicate plan)) (planKey plan) (derivingEnvContexts environment)
+        TcDerivingInferContext -> Map.findWithDefault (Left (NoInstance (planPredicate plan))) (planKey plan) (derivingEnvContexts environment)
 
 -- | Whether the full solver solves a predicate completely, with the given
 -- instances added. The check restores the type checker state, so it binds
@@ -620,7 +638,7 @@ solvesWithoutResidue extraInstances predicate = do
 
 -- | Simplify each predicate and concatenate the contexts, stopping at the
 -- first predicate that cannot be simplified.
-simplifyPredicates :: TcKinds -> DerivingEnv -> TcDerivingPlan -> [Pred] -> TcM (Either Pred [Pred])
+simplifyPredicates :: TcKinds -> DerivingEnv -> TcDerivingPlan -> [Pred] -> TcM (Either Obstacle [Pred])
 simplifyPredicates kinds environment owner = foldM step (Right [])
   where
     step (Left blocked) _ = pure (Left blocked)
@@ -630,7 +648,7 @@ simplifyPredicates kinds environment owner = foldM step (Right [])
 -- variables. The type family applications of the predicate are reduced
 -- first, so that an instance head can match the representation they stand
 -- for.
-simplifyPredicate :: TcKinds -> DerivingEnv -> TcDerivingPlan -> Pred -> TcM (Either Pred [Pred])
+simplifyPredicate :: TcKinds -> DerivingEnv -> TcDerivingPlan -> Pred -> TcM (Either Obstacle [Pred])
 simplifyPredicate kinds environment owner rawPredicate = do
   reduced <- reducePredFamilies (forwardPredFamilies (derivingEnvForwarded environment) rawPredicate)
   -- A constraint with a family head can reduce to a class predicate, as
@@ -639,7 +657,7 @@ simplifyPredicate kinds environment owner rawPredicate = do
   wiring <- getWiring
   simplifyReducedPredicate wiring kinds environment owner predicate
 
-simplifyReducedPredicate :: TcWiring -> TcKinds -> DerivingEnv -> TcDerivingPlan -> Pred -> TcM (Either Pred [Pred])
+simplifyReducedPredicate :: TcWiring -> TcKinds -> DerivingEnv -> TcDerivingPlan -> Pred -> TcM (Either Obstacle [Pred])
 simplifyReducedPredicate wiring kinds environment owner predicate
   | isBareVariablePredicate (tcDerivingTyVars owner) predicate = pure (Right [predicate])
   -- A quantified obligation, such as the superclass of @Eq1@, is
@@ -684,15 +702,28 @@ simplifyReducedPredicate wiring kinds environment owner predicate
   -- new dictionary. The recursive dictionary gives the predicate, so it
   -- needs no context. Without this case, the search does not stop.
   | Set.member (Exact predicate) (derivingEnvVisiting environment) = pure (Right [])
+  | derivingEnvDepth environment >= reductionDepthLimit = tooDeep
   | otherwise = do
-      existing <- mapM withInstanceKinds matchingExisting
-      matched <- firstSuccessful (map simplifyExisting (concat existing) <> map simplifyDerived matchingDerived)
-      pure $ case matched of
-        Just context -> Right context
-        Nothing
-          | isAdmissibleContextPredicate owner predicate -> Right [predicate]
-          | otherwise -> Left predicate
+      -- Another alternative can give the predicate with fewer steps, thus
+      -- one path that is too deep does not stop the search. But with two
+      -- alternatives at each step, there are 2^200 such paths.
+      hitsUsed <- depthLimitHitsUsed
+      if hitsUsed
+        then tooDeep
+        else do
+          existing <- mapM withInstanceKinds matchingExisting
+          matched <- firstSuccessful (map simplifyExisting (concat existing) <> map simplifyDerived matchingDerived)
+          pure $ case matched of
+            Right context -> Right context
+            Left obstacles
+              | or [True | TooDeep _ <- obstacles] -> Left (TooDeep predicate)
+              | isAdmissibleContextPredicate owner predicate -> Right [predicate]
+              | otherwise -> Left (NoInstance predicate)
   where
+    tooDeep = do
+      countDepthLimitHit
+      pure (Left (TooDeep predicate))
+    deeper = environment {derivingEnvDepth = derivingEnvDepth environment + 1}
     -- Only a class predicate has instances and deriving plans.
     classKeys = [tyConKey classTyCon | ClassPred classTyCon _ <- [predicate]]
     matchingExisting =
@@ -717,25 +748,25 @@ simplifyReducedPredicate wiring kinds environment owner predicate
       simplifyPredicates kinds (visiting guardedEnvironment) owner context
     guardedEnvironment =
       case derivingEnvGuardedContexts environment of
-        Nothing -> environment
-        Just contexts -> environment {derivingEnvContexts = contexts, derivingEnvGuardedContexts = Nothing}
+        Nothing -> deeper
+        Just contexts -> deeper {derivingEnvContexts = contexts, derivingEnvGuardedContexts = Nothing}
     visiting env = env {derivingEnvVisiting = Set.insert (Exact predicate) (derivingEnvVisiting env)}
     simplifyDerived (candidate, substitution) =
       case candidateContext candidate of
-        Left blocked -> pure (Left blocked)
+        Left _ -> pure (Left (NoInstance predicate))
         Right context -> simplifyPredicates kinds (derivedEnvironment candidate) owner (map (applySubstPred substitution) context)
     -- Only a structural instance builds a new dictionary. A reused instance
     -- would stand on itself in a cycle.
     derivedEnvironment candidate
-      | reusesInstance (tcDerivingStrategy candidate) = environment
-      | otherwise = visiting environment
+      | reusesInstance (tcDerivingStrategy candidate) = deeper
+      | otherwise = visiting deeper
     candidateContext candidate =
       case tcDerivingContext candidate of
         TcDerivingExplicitContext context -> Right context
         TcDerivingInferContext ->
           case Map.lookup (planKey candidate) (derivingEnvContexts environment) of
             Just context -> context
-            Nothing -> Left predicate
+            Nothing -> Left (NoInstance predicate)
 
 -- | The context of a matched instance. The head match binds only the
 -- variables of the head. A variable of the context that the head does not
@@ -775,16 +806,17 @@ improveContextVariables instanceInfo substitution
     -- Each round can determine a variable that the next round needs.
     improvementRounds = length unbound + 1
 
--- | The first alternative that succeeds, trying them in order.
-firstSuccessful :: (Monad m) => [m (Either error value)] -> m (Maybe value)
+-- | The first alternative that succeeds, trying them in order, or the errors
+-- of all alternatives.
+firstSuccessful :: (Monad m) => [m (Either error value)] -> m (Either [error] value)
 firstSuccessful alternatives =
   case alternatives of
-    [] -> pure Nothing
+    [] -> pure (Left [])
     alternative : rest -> do
       result <- alternative
       case result of
-        Left _ -> firstSuccessful rest
-        Right value -> pure (Just value)
+        Left failure -> first (failure :) <$> firstSuccessful rest
+        Right value -> pure (Right value)
 
 anyClassObligations :: TcKinds -> TcDerivingPlan -> [Pred]
 anyClassObligations kinds plan =

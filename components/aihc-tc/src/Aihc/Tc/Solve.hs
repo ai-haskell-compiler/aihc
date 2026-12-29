@@ -281,9 +281,11 @@ floatableWanteds = floatAll [] []
           result <- solveDictWithGivens givens ct
           case result of
             DictSolved -> pure (Just [])
-            DictStuck _
-              | null (predMetaVars predicate) -> pure Nothing
-              | otherwise -> do
+            DictStuck _ -> do
+              overflowed <- depthLimitReached
+              if overflowed || null (predMetaVars predicate)
+                then pure Nothing
+                else do
                   reduced <- reduceByInstance WaitForGivens givens ct
                   case reduced of
                     Nothing -> pure Nothing

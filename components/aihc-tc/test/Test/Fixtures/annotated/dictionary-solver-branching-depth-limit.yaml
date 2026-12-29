@@ -1,0 +1,65 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, ExistentialQuantification, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, RankNTypes, UndecidableInstances #-}
+  module PlainKind where
+  import GHC.Classes (Eq (..))
+  import GHC.Types (Bool (..), Type)
+  data Maybe a = Nothing | Just a
+  data B k = M Bool
+  data W (a :: B k) = W
+  instance (Eq (W ('M b :: B [k])), Eq (W ('M b :: B (Maybe k)))) => Eq (W ('M b :: B k)) where
+    _ == _ = True
+  data Proxy (a :: Type) = Proxy
+  make :: Proxy k -> W ('M 'True :: B k)
+  make _ = W
+  plain :: Bool
+  plain = make (Proxy :: Proxy Bool) == make Proxy
+- |
+  {-# LANGUAGE DataKinds, ExistentialQuantification, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, RankNTypes, UndecidableInstances #-}
+  module HigherRankKind where
+  import GHC.Classes (Eq (..))
+  import GHC.Types (Bool (..), Type)
+  data Maybe a = Nothing | Just a
+  data B k = M Bool
+  data W (a :: B k) = W
+  instance (Eq (W ('M b :: B [k])), Eq (W ('M b :: B (Maybe k)))) => Eq (W ('M b :: B k)) where
+    _ == _ = True
+  data Proxy (a :: Type) = Proxy
+  make :: Proxy k -> W ('M 'True :: B k)
+  make _ = W
+  run :: (forall k. Proxy k -> Bool) -> Bool
+  run f = f (Proxy :: Proxy Bool)
+  higher :: Bool
+  higher = run (\p -> make p == make p)
+- |
+  {-# LANGUAGE DataKinds, ExistentialQuantification, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, RankNTypes, UndecidableInstances #-}
+  module RestrictedType where
+  import GHC.Classes (Eq (..))
+  import GHC.Types (Bool (..), Type)
+  data T (a :: Type) = T
+  instance (Eq (T [a]), Eq (T [a])) => Eq (T a) where
+    _ == _ = True
+  data Proxy (a :: Type) = Proxy
+  make :: Proxy a -> T a
+  make _ = T
+  restricted :: Proxy Bool -> Bool
+  restricted x = let same = \y -> make y == make y in same x
+- |
+  {-# LANGUAGE DataKinds, ExistentialQuantification, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, RankNTypes, UndecidableInstances #-}
+  module ExistentialType where
+  import GHC.Classes (Eq (..))
+  import GHC.Types (Bool (..), Type)
+  data T (a :: Type) = T
+  instance (Eq (T [a]), Eq (T [a])) => Eq (T a) where
+    _ == _ = True
+  data Proxy (a :: Type) = Proxy
+  make :: Proxy a -> T a
+  make _ = T
+  data Some = forall a. Some (Proxy a)
+  pair :: Proxy a -> b -> Proxy (a -> b)
+  pair _ _ = Proxy
+  existential x (Some p) = make (pair p x) == make (pair p x)
+typechecks: [false, false, false, false]
+reason: "each instance has two wanteds with a larger kind or type at each step; the solver, defaulting, and the inference of a type stop after a bounded number of steps, not after 2^200, and report the reduction stack overflow"
+status: pass

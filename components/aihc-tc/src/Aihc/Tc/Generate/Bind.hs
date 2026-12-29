@@ -1235,7 +1235,10 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
     simplifyByInstances fuel ct =
       case ctPred ct of
         ClassPred {} | fuel > 0, not (null (predKindedMetaVars (ctPred ct))) -> do
-          reduced <- reduceByInstance WaitForGivens [] ct
+          -- The solver stopped this wanted at its depth limit. It stays whole,
+          -- because its parts grow without end too.
+          overflowed <- reductionOverflowed (ctPred ct)
+          reduced <- if overflowed then pure Nothing else reduceByInstance WaitForGivens [] ct
           case reduced of
             Just parts -> concat <$> (mapM zonkCtPred parts >>= mapM (simplifyByInstances (fuel - 1)))
             Nothing -> pure [ct]

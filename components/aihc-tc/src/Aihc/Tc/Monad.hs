@@ -217,6 +217,10 @@ module Aihc.Tc.Monad
     recordReductionOverflow,
     forgetReductionOverflow,
     reductionOverflowed,
+    clearDepthLimitHits,
+    countDepthLimitHit,
+    depthLimitReached,
+    depthLimitHitsUsed,
     withUndecidableInstances,
     withModuleExtensions,
     setModuleExtensions,
@@ -914,6 +918,10 @@ data TcTables = TcTables
     -- candidate restores the state, but keeps this field. A wanted that the
     -- solver then solves loses its record.
     tcsReductionOverflow :: ![Pred],
+    -- | How many times the current top-level solve of a class wanted
+    -- reached the depth limit of the dictionary solver. A failed instance
+    -- candidate keeps this field too. See 'depthLimitHitsUsed'.
+    tcsDepthLimitHits :: !Int,
     -- | The solved class wanteds of the current declaration, by their
     -- givens and their predicate. Each key has no meta variables. See
     -- 'lookupSolvedDict'.
@@ -1120,6 +1128,7 @@ initTcState =
             tcsInjectivityOrigins = IntMap.empty,
             tcsInjectivityUses = IntMap.empty,
             tcsReductionOverflow = [],
+            tcsDepthLimitHits = 0,
             tcsSolvedDicts = Map.empty,
             tcsRecursiveGroup = Nothing,
             tcsGivenReductions = MonoidMap.empty,
@@ -1412,6 +1421,35 @@ forgetReductionOverflow predicate =
 -- depth limit.
 reductionOverflowed :: Pred -> TcM Bool
 reductionOverflowed predicate = getsTables ((predicate `elem`) . tcsReductionOverflow)
+
+-- | Start a top-level solve of a class wanted, which did not reach the depth
+-- limit yet.
+clearDepthLimitHits :: TcM ()
+clearDepthLimitHits = modifyTables (\s -> s {tcsDepthLimitHits = 0})
+
+-- | Count that the top-level solve reached the depth limit.
+countDepthLimitHit :: TcM ()
+countDepthLimitHit = modifyTables (\s -> s {tcsDepthLimitHits = tcsDepthLimitHits s + 1})
+
+-- | Whether the last top-level solve of a class wanted reached the depth
+-- limit. An instance does not reduce such a wanted when the solver leaves it
+-- stuck, because the reduction would only start the same search again for
+-- each part.
+depthLimitReached :: TcM Bool
+depthLimitReached = getsTables ((> 0) . tcsDepthLimitHits)
+
+-- | Whether the top-level solve reached the depth limit so many times that
+-- the solver must stop it.
+--
+-- One hit does not stop the solve, because another instance or given can
+-- solve the wanted with fewer steps. But the depth limit alone does not
+-- bound the time. With @instance (C [a], C (Maybe a)) => C a@ each step has
+-- two wanteds, which are different at each step, and the solver would try
+-- 2^200 of them.
+depthLimitHitsUsed :: TcM Bool
+depthLimitHitsUsed = getsTables ((>= depthLimitHits) . tcsDepthLimitHits)
+  where
+    depthLimitHits = 100
 
 -- | Give the next declaration the full fuel of functional dependency
 -- improvements, and forget a reduction overflow, the solved
