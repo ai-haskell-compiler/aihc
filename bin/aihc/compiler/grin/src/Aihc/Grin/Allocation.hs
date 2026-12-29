@@ -1,4 +1,5 @@
--- | Place heap allocations inside the case alternatives that use them.
+-- | Place heap allocations inside the case alternatives that use them, and
+-- order the allocations that follow each other.
 -- The code of a thunk or closure stays in its separate function.
 module Aihc.Grin.Allocation
   ( placeGrinAllocations,
@@ -9,13 +10,16 @@ import Aihc.Grin.Analysis (freeExprVars, freeNodeVars, freeValueVars, maximumPro
 import Aihc.Grin.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
 import Control.Monad.Trans.State.Strict (evalState, state)
+import Data.IntMap.Strict qualified as IntMap
+import Data.IntSet qualified as IntSet
 import Data.List qualified as List
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Monoid (Sum)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
+import Data.Ord (Down (..))
 import Data.Set (Set)
 import Data.Set qualified as Set
 
@@ -91,11 +95,87 @@ placedOther expression = Placed (freeExprVars expression) False (PlacedOther exp
 fromPlaced :: Placed -> GrinExpr
 fromPlaced placed =
   case placedShape placed of
-    PlacedBind vars value body -> GrinBind vars (fromPlaced value) (fromPlaced body)
+    PlacedBind vars value body ->
+      case storeRun placed of
+        ([], _) -> GrinBind vars (fromPlaced value) (fromPlaced body)
+        (stores, rest) -> foldr bindStore (fromPlaced rest) (orderStores (placedFree rest) stores)
     PlacedCase value binder alternatives ->
       GrinCase value binder [alternative {grinAltRhs = fromPlaced rhs} | (alternative, rhs) <- alternatives]
     PlacedStoreRec bindings body -> GrinStoreRec bindings (fromPlaced body)
     PlacedOther expression -> expression
+  where
+    bindStore (pointer, node) = GrinBind [pointer] (GrinStore node)
+
+-- * Store order
+
+-- | The plain stores at the start of an expression, and the expression after
+-- them.
+storeRun :: Placed -> ([(GrinVar, GrinNode)], Placed)
+storeRun placed =
+  case placedShape placed of
+    PlacedBind [pointer] value body
+      | PlacedOther (GrinStore node) <- placedShape value ->
+          let (stores, rest) = storeRun body
+           in ((pointer, node) : stores, rest)
+    _ -> ([], placed)
+
+-- | Order stores that follow each other, so that fewer pointers are live at
+-- the same time. The set has the pointers that the code after the stores
+-- uses.
+--
+-- The lowering stores the operands of a node from left to right. For a list
+-- literal, it stores each element and then each cons cell, from the last to
+-- the first. Thus all elements were live at the same time, and each one had
+-- a slot in the frame. A table of 4397 elements then needed a larger frame
+-- than the arm64 back end can address.
+--
+-- A store has no effect that another store can see, so only the uses of the
+-- pointers limit the order. The new order stores the operands of a node
+-- directly before the node. The operand that needs the most live pointers
+-- is first, as in the Sethi-Ullman order for registers. For a list, this is
+-- the tail. Operands with the same need keep their order.
+--
+-- The stores keep their order when few pointers are live, or when the new
+-- order is not better. They also keep it when a pointer has two stores, or
+-- when a node uses the name of a pointer that a later store binds.
+orderStores :: Set GrinVar -> [(GrinVar, GrinNode)] -> [(GrinVar, GrinNode)]
+orderStores liveAfter stores
+  | IntMap.size storeAt <= unorderedPointerLimit = stores
+  | Map.size positions < IntMap.size storeAt || not (and (IntMap.mapWithKey definedBefore operands)) = stores
+  | original <= unorderedPointerLimit || peak order >= original = stores
+  | otherwise = map (storeAt IntMap.!) order
+  where
+    storeAt = IntMap.fromDistinctAscList (zip [0 ..] stores)
+    positions = Map.fromList [(pointer, position) | (position, (pointer, _)) <- IntMap.toList storeAt]
+    -- The stores that make the operands of each store.
+    operands = IntMap.map (IntSet.fromList . mapMaybe (`Map.lookup` positions) . Set.toList . freeNodeVars . snd) storeAt
+    definedBefore position = maybe True ((< position) . fst) . IntSet.maxView
+    -- How many pointers are live at the same time when the code makes a
+    -- pointer and its operands. The operands of a store are before it.
+    needs = IntMap.foldlWithKey' (\known position used -> IntMap.insert position (need known used) known) IntMap.empty operands
+    need known used = maximum (1 : zipWith (+) [0 ..] (List.sortOn Down [known IntMap.! operand | operand <- IntSet.toList used]))
+    order = reverse (snd (List.foldl' emit (IntSet.empty, []) roots))
+    roots = IntSet.toList (IntMap.keysSet storeAt `IntSet.difference` IntSet.unions (IntMap.elems operands))
+    emit state'@(emitted, _) position
+      | IntSet.member position emitted = state'
+      | otherwise =
+          let (emitted', reversed) = List.foldl' emit state' (List.sortOn (Down . (needs IntMap.!)) (IntSet.toList (operands IntMap.! position)))
+           in (IntSet.insert position emitted', position : reversed)
+    original = peak (IntMap.keys storeAt)
+    uses = IntMap.fromListWith (+) ([(position, 1 :: Int) | (position, (pointer, _)) <- IntMap.toList storeAt, Set.member pointer liveAfter] <> [(operand, 1) | used <- IntMap.elems operands, operand <- IntSet.toList used])
+    -- The largest number of the pointers that are live at the same time.
+    peak = go uses 0 0
+    go _ _ !highest [] = highest
+    go remaining !live !highest (position : rest) =
+      let used = IntSet.toList (operands IntMap.! position)
+          remaining' = List.foldl' (flip (IntMap.adjust (subtract 1))) remaining used
+          dead = length (filter ((== 0) . (\pointer -> IntMap.findWithDefault 0 pointer remaining')) (position : used))
+       in go remaining' (live + 1 - dead) (max highest (live + 1)) rest
+
+-- | The largest number of live pointers for which 'orderStores' keeps the
+-- order of the stores. So few pointers usually stay in registers.
+unorderedPointerLimit :: Int
+unorderedPointerLimit = 8
 
 -- | Cross a bind only when it neither uses the pointer nor captures an operand.
 -- Stop at every other use, including aliases, calls, updates, and captures.

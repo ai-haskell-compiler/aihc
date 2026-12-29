@@ -1,0 +1,88 @@
+program: |
+  constructor I [IntRep]
+
+  constructor Nil []
+
+  constructor Cons [BoxedRep Lifted, BoxedRep Lifted]
+
+  $entry -> BoxedRep Lifted =
+    element :: BoxedRep Lifted <-
+      store (CI (0 :: IntRep))
+    element%1 :: BoxedRep Lifted <-
+      store (CI (1 :: IntRep))
+    element%2 :: BoxedRep Lifted <-
+      store (CI (2 :: IntRep))
+    element%3 :: BoxedRep Lifted <-
+      store (CI (3 :: IntRep))
+    element%4 :: BoxedRep Lifted <-
+      store (CI (4 :: IntRep))
+    element%5 :: BoxedRep Lifted <-
+      store (CI (5 :: IntRep))
+    element%6 :: BoxedRep Lifted <-
+      store (CI (6 :: IntRep))
+    element%7 :: BoxedRep Lifted <-
+      store (CI (7 :: IntRep))
+    element%8 :: BoxedRep Lifted <-
+      store (CI (8 :: IntRep))
+    tail%8 :: BoxedRep Lifted <-
+      store (CCons (element%8 :: BoxedRep Lifted) global-ref Nil)
+    tail%7 :: BoxedRep Lifted <-
+      store (CCons (element%7 :: BoxedRep Lifted) (tail%8 :: BoxedRep Lifted))
+    tail%6 :: BoxedRep Lifted <-
+      store (CCons (element%6 :: BoxedRep Lifted) (tail%7 :: BoxedRep Lifted))
+    tail%5 :: BoxedRep Lifted <-
+      store (CCons (element%5 :: BoxedRep Lifted) (tail%6 :: BoxedRep Lifted))
+    tail%4 :: BoxedRep Lifted <-
+      store (CCons (element%4 :: BoxedRep Lifted) (tail%5 :: BoxedRep Lifted))
+    tail%3 :: BoxedRep Lifted <-
+      store (CCons (element%3 :: BoxedRep Lifted) (tail%4 :: BoxedRep Lifted))
+    tail%2 :: BoxedRep Lifted <-
+      store (CCons (element%2 :: BoxedRep Lifted) (tail%3 :: BoxedRep Lifted))
+    tail%1 :: BoxedRep Lifted <-
+      store (CCons (element%1 :: BoxedRep Lifted) (tail%2 :: BoxedRep Lifted))
+    store (CCons (element :: BoxedRep Lifted) (tail%1 :: BoxedRep Lifted))
+expected: |-
+  constructor I [IntRep]
+
+  constructor Nil []
+
+  constructor Cons [BoxedRep Lifted, BoxedRep Lifted]
+
+  $entry -> BoxedRep Lifted =
+    element :: BoxedRep Lifted <-
+      store (CI (0 :: IntRep))
+    element%7 :: BoxedRep Lifted <-
+      store (CI (7 :: IntRep))
+    element%8 :: BoxedRep Lifted <-
+      store (CI (8 :: IntRep))
+    tail%8 :: BoxedRep Lifted <-
+      store (CCons (element%8 :: BoxedRep Lifted) global-ref Nil)
+    tail%7 :: BoxedRep Lifted <-
+      store (CCons (element%7 :: BoxedRep Lifted) (tail%8 :: BoxedRep Lifted))
+    element%6 :: BoxedRep Lifted <-
+      store (CI (6 :: IntRep))
+    tail%6 :: BoxedRep Lifted <-
+      store (CCons (element%6 :: BoxedRep Lifted) (tail%7 :: BoxedRep Lifted))
+    element%5 :: BoxedRep Lifted <-
+      store (CI (5 :: IntRep))
+    tail%5 :: BoxedRep Lifted <-
+      store (CCons (element%5 :: BoxedRep Lifted) (tail%6 :: BoxedRep Lifted))
+    element%4 :: BoxedRep Lifted <-
+      store (CI (4 :: IntRep))
+    tail%4 :: BoxedRep Lifted <-
+      store (CCons (element%4 :: BoxedRep Lifted) (tail%5 :: BoxedRep Lifted))
+    element%3 :: BoxedRep Lifted <-
+      store (CI (3 :: IntRep))
+    tail%3 :: BoxedRep Lifted <-
+      store (CCons (element%3 :: BoxedRep Lifted) (tail%4 :: BoxedRep Lifted))
+    element%2 :: BoxedRep Lifted <-
+      store (CI (2 :: IntRep))
+    tail%2 :: BoxedRep Lifted <-
+      store (CCons (element%2 :: BoxedRep Lifted) (tail%3 :: BoxedRep Lifted))
+    element%1 :: BoxedRep Lifted <-
+      store (CI (1 :: IntRep))
+    tail%1 :: BoxedRep Lifted <-
+      store (CCons (element%1 :: BoxedRep Lifted) (tail%2 :: BoxedRep Lifted))
+    store (CCons (element :: BoxedRep Lifted) (tail%1 :: BoxedRep Lifted))
+status: pass
+reason: store each element of a list directly before its cons cell, so that few pointers are live
