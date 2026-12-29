@@ -4,6 +4,7 @@ module Aihc.Tc.Solve.Congruence
     proveFromEqualities,
     givenEqualities,
     allGivenEqualities,
+    distinctBy,
     applyGivenSubst,
     applicationPrefix,
     applyGivenSubstKeeping,
@@ -27,7 +28,7 @@ where
 
 import Aihc.Tc.Env (ClassInfo (..), TyConFlavor (..), TyConInfo (..), classFieldTypes, superClassPred)
 import Aihc.Tc.Evidence
-import Aihc.Tc.Kind (givenKindEqualities, predicateKindsMentionMeta, rewriteGivenKind, typeVariableUniques)
+import Aihc.Tc.Kind (givenKindEqualities, kindMentionsMeta, predicateKindsMentionMeta, rewriteGivenKind, typeVariableUniques)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, isApplicationSplit, projectApplication)
 import Aihc.Tc.Solve.Family (isFamilyHeadedApplication, isTypeFamilyApplication, comparesArguments, isTypeFamilyTyCon, plainApplication, reduceTypeFamilies)
@@ -754,9 +755,9 @@ reduceRewrittenWith context equalities representatives = do
       then pure []
       else do
         let mentionedByType = typesMentionedUniques [ty]
-        first <- firstReduction ty [rule | (required, rule) <- preparedRules, canOccur required mentionedByType]
+        first <- firstReduction ty [rule | rule <- preparedRules, canOccur (ruleVariables rule) mentionedByType]
         together <- reduceVariables ty
-        rest <- go ty (relevantRules family searchRules) rewriteDepth [ty] [(ty, Nothing)]
+        rest <- go ty (relevantRules family searchRules) rewriteDepth Set.empty (Set.singleton (KindedShape ty)) [(ty, Nothing)]
         pure (first <> together <> rest)
   where
     -- A family application can reduce only after many givens rewrite its
@@ -787,11 +788,11 @@ reduceRewrittenWith context equalities representatives = do
               <> representatives
           kindRewrites = Map.fromListWith (\_ first -> first) [(tvUnique tyVar, to) | (TcTyVar tyVar, to, _) <- variableRules]
           -- The state has the variables of the type for 'canOccur'.
-          step state@(current, mentioned, proof) (required, rule)
-            | not (canOccur required mentioned) = state
-            | otherwise =
-                let (rewritten, stepProof) = rewrite rule current
-                 in if sameType rewritten current then state else (rewritten, typesMentionedUniques [rewritten], Just (maybe stepProof (`Trans` stepProof) proof))
+          step state@(current, mentioned, proof) rule
+            | not (canOccur (ruleVariables rule) mentioned) = state
+            | otherwise = case rewrite rule current of
+                Nothing -> state
+                Just (rewritten, stepProof) -> (rewritten, typesMentionedUniques [rewritten], Just (maybe stepProof (`Trans` stepProof) proof))
           steps applied (current, proof) =
             let (rewritten, _, proof') = List.foldl' step (current, typesMentionedUniques [current], proof) applied
              in (rewritten, proof')
@@ -918,8 +919,8 @@ reduceRewrittenWith context equalities representatives = do
           if not (familyHead family reduced)
             then pure True
             else do
-              let otherVariableRules = [other | other@(otherFrom, _, _) <- rules, isVariable otherFrom, not (sameType otherFrom from)]
-                  pass current = List.foldl' (\rewritten other -> fst (rewrite other rewritten)) current otherVariableRules
+              let otherVariableRules = [other | other@RewriteRule {ruleEquality = (otherFrom, _, _)} <- preparedRules, isVariable otherFrom, not (sameType otherFrom from)]
+                  pass current = List.foldl' (\rewritten other -> maybe rewritten fst (rewrite other rewritten)) current otherVariableRules
                   passes count current
                     | count <= (0 :: Int) = pure False
                     | otherwise = do
@@ -953,8 +954,8 @@ reduceRewrittenWith context equalities representatives = do
     -- rule @V t ~ P@ does in @V t Int@.
     relevantRules family candidates current =
       [ rule
-      | (required, rule@(from, _, _)) <- candidates,
-        canOccur required mentioned,
+      | rule@RewriteRule {ruleEquality = (from, _, _)} <- candidates,
+        canOccur (ruleVariables rule) mentioned,
         maybe True (any (sameType from)) inFamilyArguments || occursApplied from current
       ]
       where
@@ -972,70 +973,120 @@ reduceRewrittenWith context equalities representatives = do
     -- 'rewrite' examines each part of the type. With the 62 nested matches
     -- of @recover-rtti@, almost all rules fail this test.
     preparedRules = map prepared rules
-    prepared rule@(from, _, _) = (requiredVariables from, rule)
+    prepared rule@(from, to, _) = RewriteRule {ruleVariables = requiredVariables from, ruleKeepsKind = sameKind from to, ruleEquality = rule}
+    sameKind left right =
+      let KindContext kinds kindEnv _ = context
+       in case (typeKindWith kinds kindEnv left, typeKindWith kinds kindEnv right) of
+            (Right leftKind, Right rightKind) -> sameType leftKind rightKind
+            _ -> False
     canOccur required mentioned = IntSet.isSubsetOf required mentioned
-    go :: TcType -> (TcType -> [(TcType, TcType, Coercion)]) -> Int -> [TcType] -> [(TcType, Maybe Coercion)] -> TcM [(TcType, TcType, Coercion)]
-    go ty rulesFor depth seen frontier
+    -- Two rewrites of different parts give the same type in the two orders.
+    -- The search reduces such a type only one time. The first set has the
+    -- types that a rewrite gave before, and the second set has the types
+    -- that the search started from before.
+    go :: TcType -> (TcType -> [RewriteRule]) -> Int -> Set.Set KindedShape -> Set.Set KindedShape -> [(TcType, Maybe Coercion)] -> TcM [(TcType, TcType, Coercion)]
+    go ty rulesFor depth tried seen frontier
       | depth <= 0 || null frontier = pure []
       | otherwise = do
-          steps <- concat <$> traverse (\(current, before) -> traverse (reduceOne current before) (rulesFor current)) frontier
-          let found = [(ty, reduced, proof) | Just (_, Just reduced, proof) <- steps]
-              stuck = [(rewritten, Just proof) | Just (rewritten, Nothing, proof) <- steps]
+          let (tried', candidates) =
+                newCandidates tried [(rewritten, maybe step (`Trans` step) before) | (current, before) <- frontier, rule <- rulesFor current, Just (rewritten, step) <- [rewrite rule current]]
+          steps <- traverse reduceCandidate candidates
+          let found = [(ty, reduced, proof) | (_, Just reduced, proof) <- steps]
+              stuck = [(rewritten, Just proof) | (rewritten, Nothing, proof) <- steps]
               -- A reduced type can hold a family application that another
               -- given rewrites again. Two nested GADT matches give @s ~ Try
               -- f@ and @f ~ BF@. Then @Res s@ reduces to @PRes f@, and only
               -- the second given lets @PRes f@ reduce to @PRes BF@.
-              reducedFrontier = [(reduced, Just proof) | Just (_, Just reduced, proof) <- steps]
-              next = unique seen (stuck <> reducedFrontier)
-          rest <- go ty rulesFor (depth - 1) (seen <> map fst next) next
+              reducedFrontier = [(reduced, Just proof) | (_, Just reduced, proof) <- steps]
+              (seen', next) = newCandidates seen (stuck <> reducedFrontier)
+          rest <- go ty rulesFor (depth - 1) tried' seen' next
           pure (found <> rest)
-    unique _ [] = []
-    unique seen ((candidate, proof) : rest)
-      | any (sameType candidate) seen = unique seen rest
-      | otherwise = (candidate, proof) : unique (candidate : seen) rest
-    reduceOne current before rule = do
-      let (rewritten, step) = rewrite rule current
-          proof = maybe step (`Trans` step) before
-      if sameType rewritten current
-        then pure Nothing
-        else do
-          reduced <- reduceTypeFamilies rewritten
-          pure
-            ( Just
-                ( rewritten,
-                  if sameType reduced rewritten then Nothing else Just reduced,
-                  proof
-                )
-            )
-    rewrite rule@(from, to, proof) current
-      | sameType from current = (to, proof)
+    -- The candidates with a new type, and the types with the new ones.
+    newCandidates :: Set.Set KindedShape -> [(TcType, proof)] -> (Set.Set KindedShape, [(TcType, proof)])
+    newCandidates known [] = (known, [])
+    newCandidates known (candidate@(ty, _) : rest)
+      | Set.member key known = newCandidates known rest
+      | otherwise = let (known', others) = newCandidates (Set.insert key known) rest in (known', candidate : others)
+      where
+        key = KindedShape ty
+    reduceOne current before rule =
+      case rewrite rule current of
+        Nothing -> pure Nothing
+        Just (rewritten, step) -> Just <$> reduceCandidate (rewritten, maybe step (`Trans` step) before)
+    reduceCandidate (rewritten, proof) = do
+      reduced <- reduceTypeFamilies rewritten
+      pure (rewritten, if sameType reduced rewritten then Nothing else Just reduced, proof)
+    -- The rewritten type and its proof, or 'Nothing' if the rule does not
+    -- change the type. A part that does not change needs no comparison
+    -- with the type before. With such a comparison at each level, the
+    -- rewrite of the tail of a type-level list was quadratic in the length
+    -- of the list.
+    rewrite :: RewriteRule -> TcType -> Maybe (TcType, Coercion)
+    rewrite rule@RewriteRule {ruleKeepsKind, ruleEquality = equality@(from, to, proof)} current
+      | sameType from current = if sameType to current then Nothing else Just (to, proof)
       | otherwise = case current of
           TcTyConApp constructor kindArguments arguments
-            | Just (to', proof', extra) <- rewriteApplicationPrefix [rule] constructor kindArguments arguments ->
-                let (extra', extraProofs) = unzip (map (rewrite rule) extra)
-                 in (List.foldl' mkAppTy to' extra', List.foldl' AppCo proof' extraProofs)
+            | Just (to', proof', extra) <- rewriteApplicationPrefix [equality] constructor kindArguments arguments ->
+                let (extra', extraProofs) = unzip (map (rewriteTotal rule) extra)
+                    rewritten = List.foldl' mkAppTy to' extra'
+                 in if sameType rewritten current then Nothing else Just (rewritten, List.foldl' AppCo proof' extraProofs)
           TcTyConApp constructor kindArguments arguments ->
-            let (rewritten, proofs) = unzip (map (rewrite rule) arguments)
-             in runIdentity . rewriteCarriedKinds (Identity . rewrite rule) $
-                  if and (zipWith sameType rewritten arguments)
-                    then (current, Refl current)
-                    else
-                      fromMaybe
-                        (keepKindArguments constructor kindArguments arguments rewritten proofs)
-                        (rewriteTyConArguments context (proveKindWithRules context rules) constructor kindArguments arguments rewritten proofs)
+            let parts = map (rewrite rule) arguments
+                (rewritten, proofs) = unzip (zipWith orReflexive arguments parts)
+                changed
+                  | all isNothing parts = Nothing
+                  | ruleKeepsKind = Just (keepKindArguments constructor kindArguments arguments rewritten proofs)
+                  | otherwise =
+                      Just $
+                        fromMaybe
+                          (keepKindArguments constructor kindArguments arguments rewritten proofs)
+                          (rewriteTyConArguments context (proveKindWithRules context rules) constructor kindArguments arguments rewritten proofs)
+             in rewriteCarried rule current changed
           TcFunTy argument result ->
-            let (argument', argumentProof) = rewrite rule argument
-                (result', resultProof) = rewrite rule result
-             in if sameType argument' argument && sameType result' result
-                  then (current, Refl current)
-                  else (TcFunTy argument' result', FunCo argumentProof resultProof)
+            both argument result TcFunTy FunCo
           TcAppTy function argument ->
-            let (function', functionProof) = rewrite rule function
-                (argument', argumentProof) = rewrite rule argument
-             in if sameType function' function && sameType argument' argument
-                  then (current, Refl current)
-                  else (mkAppTy function' argument', AppCo functionProof argumentProof)
-          _ -> (current, Refl current)
+            both function argument mkAppTy AppCo
+          _ -> Nothing
+      where
+        both first second apply combine =
+          case (rewrite rule first, rewrite rule second) of
+            (Nothing, Nothing) -> Nothing
+            (first', second') ->
+              let (rewrittenFirst, firstProof) = orReflexive first first'
+                  (rewrittenSecond, secondProof) = orReflexive second second'
+               in Just (apply rewrittenFirst rewrittenSecond, combine firstProof secondProof)
+    rewriteTotal rule ty = orReflexive ty (rewrite rule ty)
+    orReflexive ty = fromMaybe (ty, Refl ty)
+    -- Rewrite the kind arguments that the application carries, after the
+    -- rewrite of its arguments. The proof of no rewrite is reflexive, and
+    -- 'rewriteCarriedKinds' then gives the reflexive proof back.
+    rewriteCarried rule current changed =
+      case fst before of
+        TcTyConApp constructor (_ : _) _
+          | tyConKeepsKindArguments constructor ->
+              case runIdentity (rewriteCarriedKinds (Identity . rewriteTotal rule) before) of
+                after@(rewritten, _)
+                  | isNothing changed && sameType rewritten current -> Nothing
+                  | otherwise -> Just after
+        _ -> changed
+      where
+        before = orReflexive current changed
+
+-- | A rule of the search of 'reduceRewritten', with the facts that depend
+-- only on the rule.
+data RewriteRule = RewriteRule
+  { -- | The variables that a type must mention before the rule can rewrite
+    -- it. See 'requiredVariables'.
+    ruleVariables :: !IntSet.IntSet,
+    -- | Whether the two sides have the same kind. A rewrite with such a rule
+    -- does not change the kind arguments that the arguments of an
+    -- application give. In @recover-rtti@, a rewrite changes the tail of a
+    -- type-level list with up to 62 elements. It then computed the kind of
+    -- each element again, for each of its many rules.
+    ruleKeepsKind :: Bool,
+    -- | The two sides and the proof.
+    ruleEquality :: !(TcType, TcType, Coercion)
+  }
 
 -- | The variables that each type with the same form as this type has. Two
 -- types can have the same form, but different kinds of their variables.
@@ -1233,7 +1284,7 @@ allGivenEqualities predicates
         Just equalities -> pure equalities
         Nothing -> do
           before <- getUniqueBoundary
-          (equalities, asWritten) <- collectGivenEqualities predicates
+          ((equalities, asWritten), conflict) <- observingKindConflict (collectGivenEqualities predicates)
           after <- getUniqueBoundary
           -- The reduction of a family can give a fresh kind meta-variable,
           -- and each use of the equalities needs its own. The variable can
@@ -1246,9 +1297,65 @@ allGivenEqualities predicates
           -- written. A match on @Shape@ of @sop-core@ gives @SListI xs@
           -- with the stuck superclass @AllF Top xs@. Its reduction gives a
           -- fresh kind, but no equality.
-          when (before == after || asWritten) $
+          --
+          -- A reduction can also use a fresh kind that the result does not
+          -- mention. This is so for almost all givens of @matrixMatrix@ of
+          -- @lapack@, thus the last test looks for a meta variable.
+          when (before == after || asWritten || (not conflict && not (any equalityMentionsMeta equalities))) $
             recordGivenEqualities predicates equalities
           pure equalities
+
+-- | Whether a side or the proof of a given equality mentions a meta
+-- variable, also in a kind. The function gives 'True' for each form of
+-- evidence that a given equality does not use.
+equalityMentionsMeta :: (TcType, TcType, Coercion) -> Bool
+equalityMentionsMeta (left, right, equalityProof) =
+  kindMentionsMeta left || kindMentionsMeta right || proof equalityProof
+  where
+    proof coercion = case coercion of
+      CoVar {} -> True
+      GivenCo predicate -> predicateKindsMentionMeta predicate
+      Refl ty -> kindMentionsMeta ty
+      Sym inner -> proof inner
+      Trans first second -> proof first || proof second
+      TyConAppCo _ arguments proofs kindProofs -> any kindMentionsMeta arguments || any proof proofs || any proof kindProofs
+      AppCo function argument -> proof function || proof argument
+      FunCo domain range -> proof domain || proof range
+      ForAllCo variable body -> kindMentionsMeta (tvKind variable) || proof body
+      NthCo _ inner -> proof inner
+      LeftCo inner -> proof inner
+      RightCo inner -> proof inner
+      KindCo inner -> proof inner
+      EvidenceCo predicate evidence -> predicateKindsMentionMeta predicate || term evidence
+      AxiomInstCo _ arguments -> any kindMentionsMeta arguments
+    term evidence = case evidence of
+      EvGiven predicate -> predicateKindsMentionMeta predicate
+      EvSuperClass source _ predicate fields _ -> predicateKindsMentionMeta predicate || any kindMentionsMeta fields || term source
+      EvCast source coercion -> term source || proof coercion
+      _ -> True
+
+-- | The equalities and the stuck constraints of one given.
+--
+-- The results do not depend on the other givens. A GADT match adds its
+-- givens to the givens of the enclosing scope, thus nested matches collect
+-- the outer givens again and again. The table of the current declaration
+-- keeps the results of a given with no meta variable. A result with a new
+-- unique can hold a fresh kind, thus the table does not get it.
+collectGiven :: (Pred, EvTerm) -> TcM ([(TcType, TcType, Coercion)], [(TcType, EvTerm)])
+collectGiven root@(predicate, _)
+  | predicateKindsMentionMeta predicate = collect
+  | otherwise = do
+      known <- lookupGivenParts predicate
+      case known of
+        Just parts -> pure parts
+        Nothing -> do
+          before <- getUniqueBoundary
+          (parts, conflict) <- observingKindConflict collect
+          after <- getUniqueBoundary
+          when (before == after && not conflict) (recordGivenParts predicate parts)
+          pure parts
+  where
+    collect = (,) <$> givenEqualities [] root <*> stuckGivenConstraints [] root
 
 -- | The equalities of 'allGivenEqualities', without the table. The second
 -- result tells whether each equality comes from the givens as written, with
@@ -1257,11 +1364,12 @@ collectGivenEqualities :: [Pred] -> TcM ([(TcType, TcType, Coercion)], Bool)
 collectGivenEqualities predicates = do
   let roots = [(predicate, EvGiven predicate) | predicate <- predicates]
   before <- getUniqueBoundary
-  written <- concat <$> traverse (givenEqualities []) roots
+  collected <- traverse collectGiven roots
+  let written = concatMap fst collected
   after <- getUniqueBoundary
   reduced <- concat <$> traverse reducedGivenEquality written
   let equalities = distinctEqualities (sharedVariableEqualities (distinctEqualities (written <> reduced)))
-  stuck <- concat <$> traverse (stuckGivenConstraints []) roots
+  let stuck = concatMap snd collected
   family <- isTypeFamilyTyCon
   let stuckSides = [equality | equality@(left, right, _) <- equalities, familyHead family left || familyHead family right]
       asWritten = before == after && null reduced
@@ -1399,14 +1507,18 @@ reducedGivenEquality (left, right, proof) = do
 -- exponential in the number of rules. The first equality and its proof
 -- stay.
 distinctEqualities :: [(TcType, TcType, Coercion)] -> [(TcType, TcType, Coercion)]
-distinctEqualities = go Set.empty
+distinctEqualities = distinctBy (\(left, right, _) -> (KindedShape left, KindedShape right))
+
+-- | The first value of each key, in the order of the list.
+distinctBy :: (Ord key) => (value -> key) -> [value] -> [value]
+distinctBy keyOf = go Set.empty
   where
     go _ [] = []
-    go seen (equality@(left, right, _) : rest)
+    go seen (value : rest)
       | Set.member key seen = go seen rest
-      | otherwise = equality : go (Set.insert key seen) rest
+      | otherwise = value : go (Set.insert key seen) rest
       where
-        key = (KindedShape left, KindedShape right)
+        key = keyOf value
 
 -- | Two given equalities with the same rigid variable on one side also
 -- give the equality of their other sides, as in GHC. Two GADT matches on
@@ -1464,8 +1576,10 @@ stuckGivenConstraints visited (predicate, evidence) = case predicate of
             ]
       concat
         <$> traverse
-          (\(index, super) -> stuckGivenConstraints (expandedClasses kinds tyCon visited) (super, EvSuperClass evidence (ciOrigin info) predicate fields index))
+          (\(index, super) -> if repeatsGiven super then pure [] else stuckGivenConstraints (expandedClasses kinds tyCon visited) (super, EvSuperClass evidence (ciOrigin info) predicate fields index))
           superItems
+    -- See 'givenEqualities'.
+    repeatsGiven super = Exact super == Exact predicate
     -- A family can return a class that takes more arguments. The given
     -- @Element arr b@ applies the family @Element@ of arity one to two
     -- arguments, and @Element arr@ reduces to a partial class application.
@@ -1523,8 +1637,13 @@ givenEqualities visited (predicate, evidence) = case predicate of
           supers = map (superClassPred kinds substitution) (ciSuperClassTypes info)
       concat
         <$> traverse
-          (\(index, super) -> givenEqualities (expandedClasses kinds tyCon visited) (super, EvSuperClass evidence (ciOrigin info) predicate fields index))
+          (\(index, super) -> if repeatsGiven super then pure [] else givenEqualities (expandedClasses kinds tyCon visited) (super, EvSuperClass evidence (ciOrigin info) predicate fields index))
           [(index, super) | (index, Just super) <- zip [0 ..] supers]
+    -- A class can have itself with the same arguments as a superclass. The
+    -- class @All@ of @sop-core@ has the superclass @SListI xs@, which is
+    -- @All Top xs@. For the given @All Top xs@, this superclass gives only
+    -- the same equalities again, with longer proofs.
+    repeatsGiven super = Exact super == Exact predicate
 
 -- | How many times one chain of superclasses can have the same class. GHC
 -- uses the same number for givens (@-fgivens-expansion-fuel@).

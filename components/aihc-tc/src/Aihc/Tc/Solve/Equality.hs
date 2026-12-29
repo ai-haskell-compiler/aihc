@@ -19,7 +19,7 @@ import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..))
 import Aihc.Tc.Evidence
 import Aihc.Tc.Kind (kindedTyConAt, predicateKindsMentionMeta, tcTypeKind, unifyKindsAt, zonkKind)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve.Congruence (allGivenEqualities, applyGivenSubst, applyGivenSubstKeeping, applyPreparedSubst, cycleBreakers, prepareGivenSubst, preparedSource, proveFromEqualities)
+import Aihc.Tc.Solve.Congruence (allGivenEqualities, distinctBy, applyGivenSubst, applyGivenSubstKeeping, applyPreparedSubst, cycleBreakers, prepareGivenSubst, preparedSource, proveFromEqualities)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, predicateArgumentPairs)
 import Aihc.Tc.Solve.Family (isFamilyHeadedApplication, isTypeFamilyApplication, isTypeFamilyTyCon, occursOutsideFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies, unsaturateFamilyApplication, waitsForReduction)
 import Aihc.Tc.Types
@@ -27,6 +27,7 @@ import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Monad (replicateM, unless, when, zipWithM, zipWithM_)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
 
 -- | Preserve a proof from the current signature or pattern scope.
 solveGivenEquality :: [Pred] -> Ct -> TcM Bool
@@ -526,25 +527,36 @@ rewritesOfGivens givens = do
   -- untouchable meta variable needs the zonked side (see 'orient').
   reduced <- traverse (\(left, right, proof) -> (,,proof) <$> (zonkType left >>= reduceTypeFamilies) <*> (zonkType right >>= reduceTypeFamilies)) equalities
   outside <- tyVarOccursOutsideFamilies
-  parts <- concat <$> mapM (\(left, right, _) -> decompose left right) reduced
+  parts <- distinctParts . concat <$> mapM (\(left, right, _) -> decompose left right) reduced
   -- Two givens with the same family application make its other sides
   -- equal, as in GHC. The given @h ~ GF (p s)@ of a class method and the
   -- given @GF (p s) ~ f s@ of its instance both orient to a rewrite of
   -- @GF (p s)@. Thus no rewrite applies to @h@, and the wanted @h ~ t0 s@
   -- stays stuck. The part @h ~ f s@ rewrites @h@ and binds @t0@ to @f@.
   familySides <- concat <$> mapM familySide parts
+  let sidesByFamily = Map.fromListWith (flip (<>)) [(family, [(number, family, side)]) | (number, (family, side)) <- zip [0 :: Int ..] familySides]
   shared <-
     concat
       <$> sequence
         [ decompose first second
-        | (family, first) : rest <- List.tails familySides,
-          (family', second) <- rest,
+        | (number, (family, first)) <- zip [0 ..] familySides,
+          (number', family', second) <- Map.findWithDefault [] family sidesByFamily,
+          number' > number,
           sameType family family',
           not (sameType first second)
         ]
-  saturated <- saturate givenSaturationRounds (parts <> shared)
-  concat <$> mapM (orient outside) saturated
+  saturated <- saturate givenSaturationRounds (distinctParts (parts <> shared))
+  map withoutProof . distinctParts . map withProof . concat <$> mapM (orient outside) saturated
   where
+    withProof (left, right) = (left, right, ())
+    withoutProof (left, right, ()) = (left, right)
+    -- The parts without a repeat. The superclasses of many givens give
+    -- the same family application, and each two of its sides give a part.
+    -- In @ClosestPairDist@ of @aern2-real@, 506 equalities gave 12,849
+    -- parts, and 896 of them were different. Each round of 'saturate'
+    -- rewrites each part with each rewrite.
+    distinctParts = distinctBy partKey
+    partKey (left, right, ()) = (KindedShape left, KindedShape right)
     -- A given can fix a variable that a family argument of another given
     -- names. Two nested GADT matches give @b ~ RingBase r@ and then @r ~
     -- 'BoolRing@. As written, the first given only rewrites @RingBase r@
@@ -580,7 +592,8 @@ rewritesOfGivens givens = do
               unblocked <- concat <$> mapM (unblockedBy (prepareGivenSubst familyRewrites)) current
               newParts <- concat <$> mapM (uncurry decompose) (reducedChanged <> unblocked)
               let known (left, right, _) = any (\(left', right', _) -> sameType left left' && sameType right right') current
-                  additions = [part | part@(left, right, _) <- newParts, not (sameType left right), not (known part)]
+                  currentKeys = Set.fromList (map partKey current)
+                  additions = [part | part@(left, right, _) <- distinctParts newParts, not (sameType left right), Set.notMember (partKey part) currentKeys, not (known part)]
               if null additions then pure current else saturate (rounds - 1) (current <> additions)
     -- A given can give a type to a family application that is an argument
     -- of a family application of another given. The second application
