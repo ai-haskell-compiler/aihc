@@ -166,7 +166,7 @@ compile again the packages that failed with aihc, give the option
 | cql-io | 2.0.0 | pass | - |  |
 | criterion | 1.6.5.0 | pass | pass |  |
 | crypto-api | 0.13.3 | pass | none |  |
-| cryptol | 3.6.0 | fail | - | error: Types.hsc:1:10: fatal error: 'ghc-gmp.h' file not found |
+| cryptol | 3.6.0 | fail | - | src/GHC/Num/Compat.hs:46:18: error: module ‘GHC.Num.Backend’ not found |
 | crypton | 2.3.1 | pass | fail | timed out after 900 seconds |
 | crypton-asn1-encoding | 0.11.0 | pass | pass |  |
 | crypton-connection | 0.4.6 | pass | none |  |
