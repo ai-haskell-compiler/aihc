@@ -1,0 +1,14 @@
+Remove the option -msse2. Clang rejects this option for arm64. The C file has
+no SSE code, and SSE2 is always available on x86-64.
+
+--- a/hsignal.cabal
++++ b/hsignal.cabal
+@@ -64,7 +64,7 @@
+                               -fno-warn-orphans
+                               -fno-warn-unused-binds
+ 
+-    cc-options:         -O4 -msse2 -Wall
++    cc-options:         -O4 -Wall
+ 
+     if flag(openblas)
+         extra-lib-dirs:     /usr/lib/openblas/lib    
