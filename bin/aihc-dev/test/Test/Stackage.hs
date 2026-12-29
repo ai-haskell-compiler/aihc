@@ -19,7 +19,7 @@ import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import System.Directory (createDirectoryIfMissing)
+import System.Directory (createDirectoryIfMissing, renameDirectory)
 import System.FilePath (takeDirectory, (</>))
 import System.IO.Error (ioeGetErrorString)
 import System.IO.Temp (withSystemTempDirectory)
@@ -65,6 +65,18 @@ stackageTests =
                   corpusProblems = [CorpusProblem (Just "A.D") "no parse", CorpusProblem Nothing "no source"]
                 }
         assertEqual "package" [package, package] (parseCorpus (renderCorpusPackage package <> renderCorpusPackage package)),
+      -- Defect: the index has absolute paths, and a copy of the corpus on a
+      -- different machine reads files that are not there.
+      testCase "a corpus operates in a different directory" . withSystemTempDirectory "stackage" $ \state -> do
+        let old = statePaths (state </> "old")
+            new = statePaths (state </> "new")
+            textOf paths = stateText paths </> "a-1" </> "0.hs"
+            package paths = CorpusPackage "a" "1" [] [] False [] Map.empty Map.empty [CorpusModule "A" "A.hs" (textOf paths) (Just (textOf paths <> "-boot", [])) 1 1 [] False False] []
+        createDirectoryIfMissing True (stateRoot old)
+        replaceCorpus old (pure ((), [package old]))
+        renameDirectory (stateRoot old) (stateRoot new)
+        found <- readCorpus (stateIndex new)
+        assertEqual "packages" [package new] found,
       -- Defect: a package selects a dependency that the snapshot does not
       -- have, although a different flag assignment does not need it. Then
       -- each package above it is blocked.

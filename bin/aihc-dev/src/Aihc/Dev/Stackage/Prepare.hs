@@ -284,11 +284,11 @@ prepareCorpus options paths snapshot = do
               Right (modules, problems) -> complete {corpusModules = modules, corpusProblems = problems}
   progress ("Preprocess " <> show (length planned) <> " packages")
   -- The second call of a preparation is fresh: this process wrote the text.
-  let writeCorpus fresh = do
+  let writePackages fresh = do
         packages <- readHidden >>= inParallel (2 * capabilities) planned . write fresh
         pure (packages, filter hasContent packages)
       hasContent package = not (null (corpusModules package) && null (corpusProblems package) && null (corpusExposed package))
-  prepared <- replaceCorpus paths (writeCorpus False)
+  prepared <- replaceCorpus paths (writePackages False)
   when (prepareFlatten options) $ do
     let constraintsOf plan package
           | plannedPackageName plan `Set.member` coreNames = []
@@ -334,7 +334,7 @@ prepareCorpus options paths snapshot = do
     -- A flat package changes its own text. Its hidden names change the text
     -- of the packages below it.
     progress "Write the packages that the flat text changed"
-    void (replaceCorpus paths (writeCorpus True))
+    void (replaceCorpus paths (writePackages True))
 
 -- | The format of the prepared text. A change of the format prepares each
 -- package again.
@@ -413,7 +413,7 @@ preparePackage options config paths fresh isCore stamp hidden hiddenBelow versio
       textStamp = T.unwords (["flat" | flat] <> T.words (T.pack (concat [show (Map.toList hiddenBelow) | not (Map.null hiddenBelow)])))
       complete (modules, problems) = do
         let part = CorpusPackage {corpusName = identity, corpusVersion = "", corpusDependencies = [], corpusAbsent = [], corpusQuoteLibraryBelow = False, corpusExposed = [], corpusReexports = Map.empty, corpusAliases = Map.empty, corpusModules = modules, corpusProblems = problems}
-        writeText partPath (renderCorpusPackage part)
+        writeCorpus partPath [part]
         writeText recordPath (T.unlines [sourceStamp, textStamp])
         pure (modules, problems)
       prepareAll = do

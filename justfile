@@ -108,6 +108,12 @@ stackage *ARGS:
   nix develop --quiet --command aihc build aihc-dev --locked -O1 {{aihc_warnings}} --executable aihc-dev -o .aihc-target/bin >&2
   exec nix develop .#stackage --quiet --command .aihc-target/bin/aihc-dev stackage "$@"
 
+# Download the published corpus of `just stackage prepare`, or publish the corpus of this checkout to R2.
+# Usage: just stackage-corpus download|publish [SNAPSHOT]
+[positional-arguments]
+stackage-corpus *ARGS:
+  nix develop .#stackage --quiet --command scripts/stackage-corpus.sh "$@"
+
 # Regenerate the committed Unicode tables from pinned UCD inputs.
 generate-unicode:
   nix run .#generate-unicode
