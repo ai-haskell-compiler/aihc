@@ -32,7 +32,7 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 515
-- Packages that compile with aihc: 487
+- Packages that compile with aihc: 488
 - Packages that do not compile with GHC: 411
 - Packages whose test suites pass with aihc: 251
 - Packages whose test suites fail with aihc: 10
@@ -431,7 +431,7 @@ compile again the packages that failed with aihc, give the option
 | servant-lucid | 0.9.0.6 | pass | pass |  |
 | servant-server | 0.20.3.0 | pass | fail | test/Servant/Server/Internal/ContextSpec.hs:28:15: error: unsolved constraint HasContextEntry (': Char '[]) Bool |
 | servant-swagger | 1.2.3 | pass | ghc fail |  |
-| servant-swagger-ui | 0.3.5.5.0.1 | fail | - | src/FileEmbedLzma.hs:167:62: error: unbound term name ‘embedded’ |
+| servant-swagger-ui | 0.3.5.5.0.1 | pass | - |  |
 | shake | 0.19.9 | pass | ghc fail |  |
 | shake-ext | 3.1.1.0 | pass | none |  |
 | shakers | 0.0.50 | pass | none |  |
