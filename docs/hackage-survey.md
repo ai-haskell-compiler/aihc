@@ -32,10 +32,10 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 515
-- Packages that compile with aihc: 478
+- Packages that compile with aihc: 479
 - Packages that do not compile with GHC: 411
-- Packages whose test suites pass with aihc: 246
-- Packages whose test suites fail with aihc: 14
+- Packages whose test suites pass with aihc: 248
+- Packages whose test suites fail with aihc: 12
 - Packages whose test suites fail with GHC: 65
 
 ## Packages that compile with GHC
@@ -422,7 +422,7 @@ compile again the packages that failed with aihc, give the option
 | semigroupoids | 6.0.2 | pass | none |  |
 | semigroups | 0.20.1 | pass | none |  |
 | serialise | 0.3.0.0 | pass | pass |  |
-| servant | 0.20.3.0 | fail | - | In vault-0.3.2.0: FC lint failed after inline shrink [2] Data.Vault.Lazy: |
+| servant | 0.20.3.0 | pass | - |  |
 | servant-auth-server | 0.4.10.0 | fail | - | In http2-5.4.14: FC lint failed after simplify [0] Network.HTTP2.H2.Receiver: |
 | servant-blaze | 0.9.1 | pass | pass |  |
 | servant-client | 0.20.3.0 | pass | pass |  |
@@ -468,7 +468,7 @@ compile again the packages that failed with aihc, give the option
 | syntactic | 3.8.5 | pass | pass |  |
 | system-filepath | 0.4.14.1 | pass | pass |  |
 | tagged | 0.9 | pass | none |  |
-| tagsoup | 0.14.8 | pass | fail | Test suite test-tagsoup: FAIL (exit code -9) |
+| tagsoup | 0.14.8 | pass | pass |  |
 | tar | 0.7.2.0 | pass | pass |  |
 | tasty | 1.5.5 | pass | none |  |
 | tasty-golden | 2.3.6 | pass | pass |  |
@@ -540,7 +540,7 @@ compile again the packages that failed with aihc, give the option
 | web-routes | 0.27.17 | pass | pass |  |
 | webauthn | 0.12.0.0 | pass | - |  |
 | websockets | 0.13.0.0 | pass | pass |  |
-| witch | 1.4.0.1 | pass | fail | Test suite witch-test-suite: FAIL (exit code 1) |
+| witch | 1.4.0.1 | pass | pass |  |
 | witherable | 0.5 | pass | pass |  |
 | word8 | 0.1.4 | pass | pass |  |
 | x509 | 1.7.7 | fail | - | The plan has packages with known defects: |
