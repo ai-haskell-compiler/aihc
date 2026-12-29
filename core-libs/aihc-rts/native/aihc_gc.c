@@ -2078,7 +2078,8 @@ AihcValue *aihc_stack_grow(AihcCapability *capability, uint8_t *stack_next,
      the entered chunk. Thus the inline return of compiled code tests no
      chunk: a frame with an entry is in the chunk of the stack pointer. */
   AihcValue *forward = (AihcValue *)aihc_stack_chunk_frames(next);
-  forward->header = (AihcSlot)(uintptr_t)&aihc_lir_chunk_forward_info;
+  extern const char aihc_lir_chunk_forward_entry[];
+  forward->header = (AihcSlot)(uintptr_t)aihc_lir_chunk_forward_entry;
   forward->fields[0] = (AihcSlot)(uintptr_t)parent;
   /* The caller pushes its frame after the forward frame. */
   capability->stack_limit = aihc_stack_chunk_end(forward);

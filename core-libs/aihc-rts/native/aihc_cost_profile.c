@@ -313,8 +313,7 @@ static size_t aihc_cost_walk(AihcCostTree *tree,
       break;
     }
     ++frames;
-    uintptr_t info =
-        (uintptr_t)frame->header & ~(uintptr_t)AIHC_HEADER_TAG_MASK;
+    uintptr_t info = (uintptr_t)aihc_value_info_table(frame);
     const AihcCostCentre *centre = NULL;
     if (!aihc_cost_info(tree, info, &centre)) {
       break;

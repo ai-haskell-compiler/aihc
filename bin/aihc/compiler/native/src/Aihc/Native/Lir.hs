@@ -180,6 +180,9 @@ data NativeBackend statement register error = NativeBackend
     -- | A trampoline of one function: its local label and an unconditional
     -- branch to the trap stub with the given label. A backend whose
     -- conditional branch reaches the whole object gives 'Nothing'.
+    -- | The bytes before and after the label of the code of a frame.
+    nbInfoPrefix :: !(Text -> [statement]),
+    nbInfoEntry :: ![statement],
     nbTrapTrampoline :: !(Maybe (Name -> Text -> [statement])),
     nbPrologueFrame :: Bool -> Int -> [statement],
     -- | The moves of the C parameters to their homes, including the stack
@@ -616,7 +619,7 @@ selectNativeFunction backend signatures function state@(SelectionState object st
       let next = object {objectNextId = objectNextId object + 1, objectFunctionIndex = objectFunctionIndex object + 1, objectFunctionTraps = Map.empty}
        in Right (placed <> body, SelectionState next shapes (Just (nbSymbol backend target)))
     header = functionHeader backend function
-    placed = functionPlace backend function state
+    placed = functionPlace backend function state <> functionEntry backend function
     selected = do
       (statements, next) <- selectFunction backend signatures (objectFunctionIndex object) function object
       Right (statements, next {objectFunctionIndex = objectFunctionIndex object + 1})
@@ -625,8 +628,8 @@ selectNativeFunction backend signatures function state@(SelectionState object st
 -- held stub when the stub does not run into the function.
 functionPlace :: NativeBackend statement register error -> Function -> SelectionState statement -> [statement]
 functionPlace backend function state
-  | selectionHeldJump state == Just symbol = [nbGlobal backend symbol | functionLinkage function == Export] <> [nbInnerLabel backend symbol]
-  | otherwise = heldJump backend state <> functionHeader backend function
+  | selectionHeldJump state == Just symbol && isNothing (functionInfo function) = [nbGlobal backend symbol | functionLinkage function == Export] <> [nbInnerLabel backend symbol]
+  | otherwise = heldJump backend state <> functionLabels backend function
   where
     symbol = nbSymbol backend (functionName function)
 
@@ -1402,10 +1405,23 @@ prepareFunction backend signatures index functionReads allocations function = do
 
 -- | The statements before the prologue of a function.
 functionHeader :: NativeBackend statement register error -> Function -> [statement]
-functionHeader backend function =
+functionHeader backend function = functionLabels backend function <> functionEntry backend function
+
+-- | The first statements after the label of the code of a frame.
+functionEntry :: NativeBackend statement register error -> Function -> [statement]
+functionEntry backend function = maybe [] (const (nbInfoEntry backend)) (functionInfo function)
+
+-- | The alignment and the label of a function, and the statements between
+-- them.
+functionLabels :: NativeBackend statement register error -> Function -> [statement]
+functionLabels backend function =
   [nbSection backend TextSection, nbAlign backend (nbCodeAlign backend)]
     <> [nbGlobal backend symbol | functionLinkage function == Export]
-    <> [nbLabel backend (SymbolName symbol)]
+    -- The prefix has its own symbol, and the symbol of the function starts no
+    -- atom. Thus the linker keeps the two together.
+    <> case functionInfo function of
+      Just info | prefix@(_ : _) <- nbInfoPrefix backend (nbSymbol backend info) -> [nbLabel backend (SymbolName (symbol <> "_i"))] <> prefix <> [nbInnerLabel backend symbol]
+      _ -> [nbLabel backend (SymbolName symbol)]
   where
     symbol = nbSymbol backend (functionName function)
 

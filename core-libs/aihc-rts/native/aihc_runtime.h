@@ -942,7 +942,21 @@ static inline const AihcInfo *aihc_header_info_table(AihcSlot header) {
   if (aihc_header_is_tag_word(header)) {
     return aihc_program_infos[header >> AIHC_HEADER_NUMBER_SHIFT];
   }
-  return (const AihcInfo *)(uintptr_t)(header & ~AIHC_HEADER_TAG_MASK);
+  uintptr_t address = (uintptr_t)(header & ~AIHC_HEADER_TAG_MASK);
+  /* The word of a frame is the address of its code, and the four bytes before
+     the code are the offset of the info table. The code starts with a nop of
+     two bytes. The first word of a table is zero or an address with an
+     alignment of eight, so it never has these two bytes. */
+  if (*(const uint16_t *)address == 0x9066) {
+    return (const AihcInfo *)(address +
+                              (intptr_t)((const int32_t *)address)[-1]);
+  }
+  return (const AihcInfo *)address;
+}
+
+/* The word of a frame with an info table that has an entry. */
+static inline AihcSlot aihc_frame_word(const AihcInfo *info) {
+  return (AihcSlot)(uintptr_t)info->backend_entry;
 }
 
 /* The header of a new object with an info table. A table with a number has

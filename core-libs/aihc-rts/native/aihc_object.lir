@@ -104,13 +104,16 @@ entry:
   return %header
 }
 
-; The info table of a stack frame. The header of a frame is always an
-; address.
+; The info table of a stack frame. The header of a frame is the address of
+; its code, and the four bytes before the code are the offset of the table.
 inline func @aihc_frame_info_table(%frame: ptr) -> ptr {
 entry:
   %header_word = call @aihc_object_header_word(%frame)
-  %info_word = and i64 %header_word, @AIHC_HEADER_INFO_MASK
-  %header = ptr.from_int %info_word
+  %code_word = and i64 %header_word, @AIHC_HEADER_INFO_MASK
+  %code_address = ptr.from_int %code_word
+  %narrow_offset = load.invariant i32 [%code_address - 4] align 4
+  %offset = sext i32 %narrow_offset to i64
+  %header = ptr.add %code_address, %offset
   return %header
 }
 

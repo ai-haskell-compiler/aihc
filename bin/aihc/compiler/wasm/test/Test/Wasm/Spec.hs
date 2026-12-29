@@ -296,7 +296,7 @@ wordScaledModule address alignment =
           { functionName = Symbol "main",
             functionParameters = [],
             functionResults = [Ptr],
-            functionConvention = AihcConvention,
+            functionConvention = AihcConvention, functionInfo = Nothing,
             functionLinkage = Export,
             functionBlocks =
               [ Block
@@ -366,7 +366,7 @@ testWrapper resultTypes =
       functionLinkage = Export,
       functionParameters = [(Var "out", Ptr)],
       functionResults = [I64],
-      functionConvention = CConvention,
+      functionConvention = CConvention, functionInfo = Nothing,
       functionBlocks =
         [ Block
             { blockLabel = Label "entry",

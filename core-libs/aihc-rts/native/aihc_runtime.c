@@ -1983,7 +1983,7 @@ static void aihc_callback_frame_enter(AihcCallbackFrame *frame,
           ? NULL
           : aihc_top_live_frame(capability, foreign->count, foreign->roots);
   frame->continuation = aihc_stack_push(capability, 2, &parent);
-  frame->continuation->header = (AihcSlot)(uintptr_t)stop_info;
+  frame->continuation->header = aihc_frame_word(stop_info);
   frame->continuation->fields[0] = (AihcSlot)(uintptr_t)parent;
   aihc_stack_enter_chunk(capability, frame->continuation);
 }
@@ -5089,7 +5089,7 @@ static AihcValue *aihc_push_restore_mask(AihcCapability *capability,
                                          AihcValue *parent, uint64_t state) {
   AihcValue *frame =
       aihc_stack_push(capability, AIHC_RESTORE_MASK_WORDS, &parent);
-  frame->header = (AihcSlot)(uintptr_t)&aihc_lir_restore_mask_info;
+  frame->header = aihc_frame_word(&aihc_lir_restore_mask_info);
   frame->fields[0] = (AihcSlot)(uintptr_t)parent;
   frame->fields[1] = state;
   return frame;
@@ -6201,7 +6201,7 @@ const AihcResume *aihc_ap_stack_enter(AihcCapability *capability, AihcValue *ap,
     AihcValue *parent = continuation;
     AihcValue *frame = aihc_stack_push(
         capability, 3, &parent); /* the header, the parent, and the thunk */
-    frame->header = (AihcSlot)(uintptr_t)&aihc_lir_cps_update_info;
+    frame->header = aihc_frame_word(&aihc_lir_cps_update_info);
     frame->fields[0] = (AihcSlot)(uintptr_t)parent;
     frame->fields[1] = (AihcSlot)(uintptr_t)ap;
     continuation = frame;
@@ -6592,7 +6592,7 @@ static AihcThread *aihc_thread_start(AihcCapability *capability,
   child->mask_state = mask;
   /* The new stack starts with the frame that ends the thread. */
   AihcValue *done = (AihcValue *)aihc_stack_base(stack);
-  done->header = (AihcSlot)(uintptr_t)capability->machine->thread_done_info;
+  done->header = aihc_frame_word(capability->machine->thread_done_info);
   aihc_suspend_apply(child, action, done);
   return child;
 }
