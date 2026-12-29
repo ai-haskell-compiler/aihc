@@ -32,7 +32,7 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 515
-- Packages that compile with aihc: 490
+- Packages that compile with aihc: 491
 - Packages that do not compile with GHC: 411
 - Packages whose test suites pass with aihc: 251
 - Packages whose test suites fail with aihc: 10
@@ -181,7 +181,7 @@ compile again the packages that failed with aihc, give the option
 | data-default | 0.8.0.2 | pass | pass |  |
 | data-default-class | 0.2.0.0 | pass | none |  |
 | data-fix | 0.3.4 | pass | none |  |
-| dataframe | 3.8.0.0 | fail | - | In dataframe-operations-2.7.0.0: FC lint failed after specialise top DataFrame.Operations.Subset: |
+| dataframe | 3.8.0.0 | pass | - |  |
 | dbus | 1.4.3 | pass | ghc fail |  |
 | debian | 4.1.2 | pass | pass |  |
 | deepseq | 1.5.2.0 | pass | pass |  |
