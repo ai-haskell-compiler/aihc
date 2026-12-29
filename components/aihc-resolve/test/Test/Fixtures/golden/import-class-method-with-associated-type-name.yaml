@@ -1,0 +1,49 @@
+extensions: [ExplicitNamespaces, TypeFamilies, TypeOperators]
+modules:
+- |
+  module Cls (C (..)) where
+  class C a where
+    type a +++ b
+    (+++) :: a -> a -> a
+- |
+  module Use where
+  import Cls (C (..))
+  type T a b = a +++ b
+  value a = a +++ a
+- |
+  module Hide where
+  import Cls hiding (C (..))
+  value a = a +++ a
+annotated:
+- |-
+  module Cls (C (..)) where
+  class C a where
+        └─ t Cls
+    type a +++ b
+         │ │   └─ t 1
+         │ └─ t Cls
+         └─ t 0
+    (+++) :: a -> a -> a
+     └─ v Cls
+- |-
+  module Hide where
+  import Cls hiding (C (..))
+  value a = a +++ a
+  │     │   │ │   └─ v 3
+  │     │   │ └─ v Error unbound
+  │     │   └─ v 3
+  │     └─ v 3
+  └─ v Hide
+- |-
+  module Use where
+  import Cls (C (..))
+  type T a b = a +++ b
+       └─ t Use  └─ t Cls
+  value a = a +++ a
+  │     │   │ │   └─ v 2
+  │     │   │ └─ v Cls
+  │     │   └─ v 2
+  │     └─ v 2
+  └─ v Use
+status: pass
+reason: As in GHC, an import item C(..) names the method (+++) and also the associated type (+++), and a hiding item C(..) hides them both.
