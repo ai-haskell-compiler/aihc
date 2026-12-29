@@ -76,6 +76,8 @@ Use this logical layout:
 ```text
 {pkg_name}-{pkg_version}-{dephash}/
 ├── package.cbor
+├── digests.cbor
+├── imports.cbor
 ├── modules/
 │   ├── Data/
 │   │   └── List/
@@ -97,6 +99,8 @@ Use this logical layout:
 Map module-name components to directory components. Do not use the host path separator inside a module identity.
 
 `package.cbor` is a store index. It is not an object link manifest.
+
+`digests.cbor` has the interface digests of each module. `imports.cbor` has the imports of each `type.cbor` file.
 
 The package index must contain:
 
