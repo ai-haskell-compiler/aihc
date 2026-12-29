@@ -1,0 +1,14 @@
+extensions: [PartialTypeSignatures]
+modules:
+- |
+  {-# LANGUAGE PartialTypeSignatures #-}
+  module Test where
+  w :: _
+  w = 3 + 4
+  result :: Int
+  result = w
+expression: result
+output: |
+  I# 7
+status: pass
+reason: The use at Int gives the wildcard its type, thus defaulting must not change it to Integer first, as in GHC.

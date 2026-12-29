@@ -79,7 +79,7 @@ module Aihc.Tc.Env
   )
 where
 
-import Aihc.Resolve (PackageId)
+import Aihc.Resolve (OperatorFixity, PackageId)
 import Aihc.Tc.Types
 import Control.DeepSeq (NFData)
 import Data.Char (digitToInt, isDigit)
@@ -192,11 +192,13 @@ dataTypeKey = tyConKey . dtiTyCon
 
 -- | The source declaration form of a constructor. Stock deriving needs this
 -- distinction for constructor rendering and record-specific operations.
--- A syntax constructor renders as a prefix one; the form records that no
--- export list can name it.
+-- An infix constructor has the fixity of its operator, because the derived
+-- code of @Show@, @Read@, and @Generic@ contains that fixity. A syntax
+-- constructor renders as a prefix one; the form records that no export list
+-- can name it.
 data DataConSourceForm
   = PrefixDataCon
-  | InfixDataCon
+  | InfixDataCon !OperatorFixity
   | RecordDataCon
   | -- | Built-in syntax such as @(,)@, @(# | #)@ or @[]@.
     SyntaxDataCon

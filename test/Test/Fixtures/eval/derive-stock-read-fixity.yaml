@@ -1,0 +1,35 @@
+extensions: []
+modules:
+  - |
+    module Test where
+
+    import Data.Complex (Complex (..))
+
+    data Results = Results Bool Bool Bool Bool
+
+    infixr 5 :*:
+
+    data Shape = Leaf | Int :*: Shape
+      deriving (Eq, Show, Read)
+
+    infixl 7 `Over`
+
+    data Quotient = Int `Over` Int
+      deriving (Eq, Show, Read)
+
+    infix 4 :=
+
+    data Equation = Quotient := Complex Double
+      deriving (Eq, Show, Read)
+
+    result :: Results
+    result =
+      Results
+        (read "-4 :*: (5 :*: Leaf)" == ((-4) :*: (5 :*: Leaf)))
+        (length (readsPrec 5 "1 :*: Leaf" :: [(Shape, String)]) == 1 && null (readsPrec 6 "1 :*: Leaf" :: [(Shape, String)]))
+        ([(1 `Over` 2) := (3 :+ 4)] == [value | (value, "") <- reads "1 `Over` 2 := 3.0 :+ 4.0"])
+        (read (show ((-1) `Over` 2 := ((-3) :+ (-4)))) == ((-1) `Over` 2 := ((-3) :+ (-4))))
+expression: result
+output: Results True True True True
+status: pass
+reason: derived readPrec reads an infix constructor at the precedence of its fixity, and reads the output of the derived show

@@ -403,7 +403,8 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
   shapeCts <- forM (concatMap snd (Map.elems shapes)) $ \predicate -> do
     evidence <- freshEvVar
     pure (mkWantedCt predicate evidence (LetOrigin Nothing) Nothing)
-  let scopedSigs = Map.intersectionWith (\rawSig (ForAll tyVars _ _) -> scopedSigTyVars (explicitForallNames rawSig) tyVars) rawSigs sigs
+  let shapeContexts = Map.intersectionWith (\rawSig (_, predicates) -> ShapeContext (hasExtraConstraintsWildcard rawSig) predicates) shapeSigs shapes
+      scopedSigs = Map.intersectionWith (\rawSig (ForAll tyVars _ _) -> scopedSigTyVars (explicitForallNames rawSig) tyVars) rawSigs sigs
   placeholders <- traverse (placeholderFor sigs (Map.map fst shapes)) binders
   let placeholderMap = Map.fromList [(key, ty) | (_, key, ty) <- placeholders]
   binderSet <- Set.fromList <$> traverse resolvedLocalTermKey binders
@@ -502,7 +503,7 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
         -- An implication that the group does not solve goes to the
         -- enclosing scope, which can fix its meta variables.
         solveResult <- inferredGroup (solveTree bindingCts)
-        residuals <- partitionLocalResiduals (Map.keysSet shapes) binderSet placeholderMap groups binders solveResult
+        residuals <- partitionLocalResiduals shapeContexts binderSet placeholderMap groups binders solveResult
         -- The group is one strongly connected component. Each binding of
         -- it can use the others, so each binder quantifies the type
         -- variables of the whole group. The binders of one pattern binding
@@ -1041,6 +1042,14 @@ data LocalResiduals = LocalResiduals
     localResidualArities :: Map Entity Int
   }
 
+-- | The context that a partial signature gives its binder.
+data ShapeContext = ShapeContext
+  { -- | Whether the context has the extra-constraints wildcard.
+    shapeExtraConstraints :: !Bool,
+    -- | The predicates that the context writes.
+    shapePreds :: ![Pred]
+  }
+
 -- | Split the residual constraints of a local binding group.
 --
 -- A constraint on a type variable that a function binder generalizes
@@ -1050,12 +1059,19 @@ data LocalResiduals = LocalResiduals
 -- restriction keeps the constrained type variables of a pattern binding or
 -- a zero-argument binding monomorphic, and its other type variables still
 -- generalize. All other constraints go to the enclosing scope.
-partitionLocalResiduals :: Set.Set Entity -> Set.Set Entity -> Map Entity TcType -> [DeclGroup] -> [UnqualifiedName] -> SolveResult -> TcM LocalResiduals
-partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveResult = do
+--
+-- As in GHC, a partial signature without the extra-constraints wildcard only
+-- lets its group abstract over the constraints that a written context gives.
+-- Each other constraint goes to the enclosing scope too. The group still
+-- quantifies the type variables of such a constraint. Thus the enclosing
+-- scope cannot fix them, and it reports the constraint.
+partitionLocalResiduals :: Map Entity ShapeContext -> Set.Set Entity -> Map Entity TcType -> [DeclGroup] -> [UnqualifiedName] -> SolveResult -> TcM LocalResiduals
+partitionLocalResiduals shapeContexts binderSet placeholders groups binders solveResult = do
   isFamily <- isTypeFamilyTyCon
-  -- The monomorphism restriction does not apply to a binder with the
-  -- extra-constraints wildcard in its signature, as in GHC.
-  restrictedBinders' <- (`Set.difference` shapeKeys) <$> restrictedBinderKeys groups
+  -- The monomorphism restriction does not apply to a binder with a context
+  -- in its signature, as in GHC. The extra-constraints wildcard is a context.
+  let hasContext shape = shapeExtraConstraints shape || not (null (shapePreds shape))
+  restrictedBinders' <- (`Set.difference` Map.keysSet (Map.filter hasContext shapeContexts)) <$> restrictedBinderKeys groups
   -- As in GHC, the group can abstract over a wanted that a pattern branch
   -- holds (see 'floatableWanteds'). A restricted group abstracts over no
   -- constraint, thus each wanted of its implications stays there.
@@ -1095,6 +1111,22 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
   envMetaVars <- filterM isOuterMeta (nubOrd (concatMap (predKindedMetaVars . ctPred) residualCts))
   typeBinderInfos <- traverse (binderMetaInfo placeholders) binders
   arities <- concat <$> mapM groupArity groups
+  -- The partial signatures that limit the constraints of the group.
+  let limitingShapes = Map.filter (not . shapeExtraConstraints) shapeContexts
+      groupContext = concatMap shapePreds (Map.elems shapeContexts)
+  -- The binders that must not abstract over a constraint, for each
+  -- constraint. A constraint that no context of the group gives has all
+  -- binders.
+  forbiddenOwners <-
+    if Map.null limitingShapes
+      then pure Map.empty
+      else fmap Map.fromList . forM residualCts $ \ct -> do
+        givenByGroup <- contextGives groupContext ct
+        forbidden <-
+          if givenByGroup
+            then Set.fromList . map fst <$> filterM (\(_, shape) -> not <$> contextGives (shapePreds shape) ct) (Map.toList limitingShapes)
+            else pure binderSet
+        pure (ctEvVar ct, forbidden)
   -- Haskell 2010 rule 1 restricts a whole declaration group: when one
   -- binding of the group is a pattern binding or a binding without
   -- arguments and without a signature, no binder of the group abstracts
@@ -1174,7 +1206,7 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
         let predicate = ctPred ct
             generalizable = generalizableMetas predicate
             owners = ownersOf generalizable
-         in if null generalizable || null owners || not (abstractable ct) || (any (`Set.member` restrictedBinders) owners && ctEvVar ct `notElem` reachedEvidence)
+         in if null generalizable || null owners || not (abstractable ct) || any (`Set.member` Map.findWithDefault Set.empty (ctEvVar ct) forbiddenOwners) owners || (any (`Set.member` restrictedBinders) owners && ctEvVar ct `notElem` reachedEvidence)
               then (preds, outerCts ++ [ct], givens)
               else (foldr (MonoidMap.adjust (addPredicate predicate)) preds owners, outerCts, givens ++ [ct])
       -- Each occurrence of a predicate gets evidence from the same given.
@@ -1207,6 +1239,22 @@ partitionLocalResiduals shapeKeys binderSet placeholders groups binders solveRes
         localResidualArities = Map.fromList arities
       }
   where
+    -- Whether a written context proves a constraint. A proof that gives a
+    -- meta-variable a type does not count: the binder quantifies it.
+    contextGives context ct
+      | null context = pure False
+      | otherwise = do
+          predicates <- mapM zonkPred context
+          if ctPred ct `elem` predicates
+            then pure True
+            else case ctPred ct of
+              EqPred {} -> pure False
+              predicate -> tcSpeculate $ do
+                result <- solveDictWithGivens predicates ct
+                after <- zonkPred predicate
+                pure $ case result of
+                  DictSolved -> after == predicate
+                  DictStuck _ -> False
     zonkCtPred ct = do
       predicate <- zonkPred (ctPred ct)
       pure (ct {ctPred = predicate})
