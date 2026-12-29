@@ -34,8 +34,8 @@ compile again the packages that failed with aihc, give the option
 - Packages that compile with GHC: 515
 - Packages that compile with aihc: 480
 - Packages that do not compile with GHC: 411
-- Packages whose test suites pass with aihc: 249
-- Packages whose test suites fail with aihc: 12
+- Packages whose test suites pass with aihc: 251
+- Packages whose test suites fail with aihc: 10
 - Packages whose test suites fail with GHC: 65
 
 ## Packages that compile with GHC
@@ -301,7 +301,7 @@ compile again the packages that failed with aihc, give the option
 | indexed-traversable | 0.1.5 | pass | none |  |
 | indexed-traversable-instances | 0.1.2.1 | pass | pass |  |
 | inline-c | 0.9.1.10 | pass | pass |  |
-| insert-ordered-containers | 0.4 | pass | fail | Test suite ins-ord-containers-tests: FAIL (exit code 1) |
+| insert-ordered-containers | 0.4 | pass | pass |  |
 | integer-conversion | 0.1.1 | pass | pass |  |
 | integer-logarithms | 1.0.5 | pass | pass |  |
 | invariant | 0.6.5 | pass | pass |  |
@@ -516,7 +516,7 @@ compile again the packages that failed with aihc, give the option
 | unix-time | 0.6.0 | pass | pass |  |
 | unliftio | 0.2.25.1 | pass | ghc fail |  |
 | unliftio-core | 0.2.1.0 | pass | none |  |
-| unordered-containers | 0.2.21.1 | pass | fail | Test suite unordered-containers-tests: FAIL (exit code 1) |
+| unordered-containers | 0.2.21.1 | pass | pass |  |
 | utf8-string | 1.0.2 | pass | pass |  |
 | uuagc | 0.9.57 | pass | none |  |
 | uuid | 1.3.16.1 | pass | pass |  |
