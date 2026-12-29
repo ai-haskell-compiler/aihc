@@ -200,6 +200,9 @@ install_core_libraries() {
   test -s "$(find "$store" -path '*/lib/libaihc-template-haskell.a' -print -quit)" || return 1
   test -n "$(find "$store" -path '*/GHC/Exts/Heap/core.fc' -print -quit)" || return 1
   test -s "$(find "$store" -path '*/lib/libaihc-heap.a' -print -quit)" || return 1
+  # The released aihc cannot run this suite, because the core libraries work
+  # only with the aihc of the same checkout.
+  GHCRTS="-N$threads -A64m" "$aihc" test core-libs/aihc-heap --ignore-project --lint --store "$store" --build-root "$store-heap-test" --target "$target" || return 1
   test -z "$(find "$store" -type f -name 'core.bad' -print -quit)"
 }
 
