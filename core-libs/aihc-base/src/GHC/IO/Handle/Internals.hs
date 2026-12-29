@@ -4,4 +4,4 @@ module GHC.IO.Handle.Internals
   )
 where
 
-import GHC.Internal.IO.Handle.Internals
+import GHC.Internal.IO.Handle.Internals hiding (closeHandle)
