@@ -72,6 +72,8 @@ import Data.Array.Byte (ByteArray)
 import Data.Bits (shiftL, shiftR, testBit)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
+import Data.List.NonEmpty (NonEmpty (..))
+import Data.List.NonEmpty qualified as NonEmpty
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (listToMaybe, maybeToList)
@@ -115,7 +117,7 @@ data PartTable = PartTable
 -- | The first bytes of each file. The last character is the version of the
 -- format. Change it when the layout changes.
 artifactMagic :: BS.ByteString
-artifactMagic = "aihctyp1"
+artifactMagic = "aihctyp2"
 
 -- | The bytes of an artifact, and the bytes of its facts for a digest.
 --
@@ -136,7 +138,7 @@ encodeTypeArtifactParts artifact =
               <> putList putText (typeArtifactSiblings artifact)
               <> putInt (typeArtifactUniqueBase artifact)
           ],
-          [putText name <> putList putOrigin providers | (name, providers) <- Map.toAscList (typeArtifactInstanceProviders artifact)]
+          [putText name <> putOriginGroups providers | (name, providers) <- Map.toAscList (typeArtifactInstanceProviders artifact)]
         ]
 
 -- | A size in the start of a file: 32 bits, the least significant byte
@@ -174,7 +176,7 @@ decodeTypeArtifact bytes
             pure
               TypeArtifact
                 { typeArtifactModuleName = name,
-                  typeArtifactInstanceProviders = tableMap header 1 (keyedEntry getText (\_ -> getList getOrigin)),
+                  typeArtifactInstanceProviders = tableMap header 1 (keyedEntry getText (const getOriginGroups)),
                   typeArtifactImports = imports,
                   typeArtifactBoots = boots,
                   typeArtifactSiblings = siblings,
@@ -944,6 +946,18 @@ putOrigin (packageId, moduleName) = putPackageId packageId <> putText moduleName
 
 getOrigin :: Reader (PackageId, Text)
 getOrigin = (,) <$> getPackageId <*> getText
+
+-- | A list of modules, with one text for the names of adjacent modules of
+-- one package. The list of the instance providers has hundreds of modules
+-- and is in the artifact of each unit. One text for each name was the
+-- largest part of the cost of that artifact. A module name has no line end.
+putOriginGroups :: [(PackageId, Text)] -> Put
+putOriginGroups origins = putList putGroup (NonEmpty.groupWith fst origins)
+  where
+    putGroup group@((packageId, _) :| _) = putPackageId packageId <> putText (T.intercalate "\n" (map snd (NonEmpty.toList group)))
+
+getOriginGroups :: Reader [(PackageId, Text)]
+getOriginGroups = concatMap (\(packageId, names) -> map (packageId,) (T.splitOn "\n" names)) <$> getList getOrigin
 
 putTextOrigin :: (Text, Text) -> Put
 putTextOrigin (packageId, moduleName) = putRepeatedText packageId <> putText moduleName

@@ -27,6 +27,7 @@ import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Monad (replicateM, unless, when, zipWithM, zipWithM_)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
+import Data.Maybe (mapMaybe)
 import Data.Set qualified as Set
 
 -- | Preserve a proof from the current signature or pattern scope.
@@ -546,8 +547,35 @@ rewritesOfGivens givens = do
           not (sameType first second)
         ]
   saturated <- saturate givenSaturationRounds (distinctParts (parts <> shared))
-  map withoutProof . distinctParts . map withProof . concat <$> mapM (orient outside) saturated
+  rewrites <- map withoutProof . distinctParts . map withProof . concat <$> mapM (orient outside) saturated
+  pure (rewriteSources givenSaturationRounds rewrites rewrites)
   where
+    -- A rewrite whose source has the arguments that the other rewrites
+    -- give, as in GHC. With the givens @Anno (S (Anno b)) ~ A@ and @Anno b
+    -- ~ B@, the second rewrite can change a type to @Anno (S B)@ before the
+    -- first rewrite applies. A substitution applies each rewrite one time,
+    -- from the last one to the first one. Thus these rewrites come first.
+    -- A given can contain the application of a second given, which contains
+    -- the application of a third given. Thus each round uses the rewrites
+    -- of the previous rounds.
+    rewriteSources rounds written known
+      | rounds <= (0 :: Int) || null new = known
+      | otherwise = rewriteSources (rounds - 1) written (new <> known)
+      where
+        knownKeys = Set.fromList (map (partKey . withProof) known)
+        new =
+          [ rewrite
+          | rewrite <- mapMaybe (rewriteArguments (prepareGivenSubst known)) written,
+            Set.notMember (partKey (withProof rewrite)) knownKeys
+          ]
+    rewriteArguments prepared (source, result) = case source of
+      TcTyConApp tyCon kindArguments arguments@(_ : _)
+        | arguments' <- map (applyPreparedSubst prepared) arguments,
+          source' <- TcTyConApp tyCon kindArguments arguments',
+          not (sameType source source'),
+          not (sameType source' result) ->
+            Just (source', result)
+      _ -> Nothing
     withProof (left, right) = (left, right, ())
     withoutProof (left, right, ()) = (left, right)
     -- The parts without a repeat. The superclasses of many givens give

@@ -493,6 +493,8 @@ The first two fact tables have the type constructors and the shared type parts. 
 
 Each other fact table has the entries of one map of the interface, in the order of the keys. An entry starts with its key. The reader makes the keys of a map when the type checker first reads the map. It decodes a fact when the type checker looks it up.
 
+The header has the instance providers of each module of the SCC. The names of adjacent modules of one package are one text, with a line end between two names.
+
 The digest of a type artifact covers the bytes of `factsSection`.
 
 The reader checks the magic bytes and the file size. A file that does not agree is an unsupported or incomplete file. Change the magic bytes when the layout changes.

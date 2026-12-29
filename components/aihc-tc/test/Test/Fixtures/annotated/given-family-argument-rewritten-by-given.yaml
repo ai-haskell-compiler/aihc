@@ -1,0 +1,19 @@
+annotated: []
+extensions: []
+modules:
+- |
+  {-# LANGUAGE TypeFamilies, FlexibleContexts #-}
+  module Test where
+
+  type family Anno a
+  data Ep = Ep
+  data L l e = L l e
+  data S b = S b
+
+  f :: (a -> b) -> L Ep a -> b
+  f = f
+
+  p :: (Anno (S (L (Anno (S b)) b)) ~ Ep, Anno (S b) ~ Ep) => (S (L (Anno (S b)) b) -> c) -> L (Anno (S (L (Anno (S b)) b))) (S (L (Anno (S b)) b)) -> c
+  p h x = f h x
+reason: The second given rewrites the argument of the family application of the first given. The first given still rewrites the wanted type of the field, as in GHC.
+status: pass
