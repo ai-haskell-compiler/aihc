@@ -195,6 +195,8 @@ derivation, at a decision level. The search repeats two steps:
    with the fewest versions left. A package takes its preferred version
    when the lock has one, else the newest version that is not deprecated,
    else the newest. A flag takes the value the lock has, else its default.
+   If the default needs a package that aihc cannot build and the other
+   value does not, the flag takes the other value.
    The incompatibilities of the chosen version are added, and the decision
    is made unless one of them already rules the version out, in which
    case propagation excludes it instead.
@@ -220,6 +222,16 @@ a search that does not end. A normal solve resolves a few conflicts at
 most.
 
 The order is deterministic, so the same inputs give the same plan.
+
+### Packages that aihc cannot build
+
+aihc cannot build `ghc` and `ghci`, because they need the internals of GHC.
+If the plan needs one of them, the solve fails and shows the chain of
+dependencies. The solver does not go back to an older release that does not
+need the package. Before, it did. For example, it selected
+`proto-lens-protoc-0.5.0.0` in place of `0.9.0.1`. That release needs an old
+`bytestring` that does not compile, and the message did not show the cause.
+To use an older release, give a `--constraint`.
 
 ### History
 

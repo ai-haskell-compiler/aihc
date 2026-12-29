@@ -64,7 +64,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import System.Directory (doesFileExist)
 import System.FilePath (pathSeparator, (</>))
-import System.IO.Unsafe (unsafeInterleaveIO)
+import System.IO.Unsafe (unsafeInterleaveIO, unsafePerformIO)
 
 -- | The package and module that declare an instance.
 type InstanceProvider = (PackageId, Text)
@@ -362,8 +362,8 @@ newModuleProvider indexOf cache locator dependencies = do
           ]
       -- The package that defines each exposed module, and the name of the
       -- module there. Each unit asks for all of its imports, thus the table
-      -- keeps the result. An entry is lazy: a package uses only a few of
-      -- the exposed modules.
+      -- keeps the result, with the resolve facts of a store module. An
+      -- entry is lazy: a package uses only a few of the exposed modules.
       moduleSources =
         LazyMap.fromListWith
           (flip (<>))
@@ -374,14 +374,20 @@ newModuleProvider indexOf cache locator dependencies = do
       definingSource key@(ModuleKey package name) = do
         let (identity, original) = Map.findWithDefault (packageId package, name) key reexports
         source <- Map.lookup identity packages
-        Just (source, original)
-      moduleSource key@(ModuleKey package name) =
+        Just $ case source of
+          GraphPackage {graphResolved} -> graphResolved original
+          -- The facts are lazy, thus this action reads no file.
+          StorePackage directory directoryKey ->
+            let facts = unsafePerformIO (storeResolved directory directoryKey original) in pure facts
+      resolved key@(ModuleKey package name) =
         case lookup package (Map.findWithDefault [] name moduleSources) of
-          Just (Just found) -> pure found
+          Just (Just found) -> found
           _ -> do
             let (identity, original) = Map.findWithDefault (packageId package, name) key reexports
             source <- locate identity
-            pure (source, original)
+            case source of
+              GraphPackage {graphResolved} -> graphResolved original
+              StorePackage directory directoryKey -> storeResolved directory directoryKey original
       packageDigests directory =
         digestsMemo directory $
           readStamp (packageDigestsPath directory)
@@ -395,22 +401,18 @@ newModuleProvider indexOf cache locator dependencies = do
       -- The decoder makes a fact when a unit first looks it up, so the
       -- memo holds the bytes of the artifact and the facts in use.
       factsArtifact path = factsMemo path (readTypeArtifactFile path)
-      resolved key = do
-        (source, name) <- moduleSource key
-        case source of
-          GraphPackage {graphResolved} -> graphResolved name
-          StorePackage directory directoryKey ->
-            cacheResolved cache (name, directoryKey) $ do
-              digest <- unsafeInterleaveIO (moduleScopeDigest <$> moduleDigests directory name)
-              let path = directory </> moduleNameDirectory name </> "resolve.cbor"
-              -- A store package does not change while the graph runs, so
-              -- the read can wait until a unit needs the exports.
-              scope <- unsafeInterleaveIO $ do
-                bytes <- BS.readFile path
-                artifact <- either (ioError . userError . (("Invalid resolve artifact " <> path <> ": ") <>)) pure (decodeResolveArtifact bytes)
-                unless (resolveArtifactModuleName artifact == name) (ioError (userError ("Resolve artifact module name does not match " <> path)))
-                evaluate (resolveArtifactExports artifact)
-              pure (ResolvedModuleFacts scope digest (T.takeWhileEnd (/= pathSeparator) directoryKey) True)
+      storeResolved directory directoryKey name =
+        cacheResolved cache (name, directoryKey) $ do
+          digest <- unsafeInterleaveIO (moduleScopeDigest <$> moduleDigests directory name)
+          let path = directory </> moduleNameDirectory name </> "resolve.cbor"
+          -- A store package does not change while the graph runs, so
+          -- the read can wait until a unit needs the exports.
+          scope <- unsafeInterleaveIO $ do
+            bytes <- BS.readFile path
+            artifact <- either (ioError . userError . (("Invalid resolve artifact " <> path <> ": ") <>)) pure (decodeResolveArtifact bytes)
+            unless (resolveArtifactModuleName artifact == name) (ioError (userError ("Resolve artifact module name does not match " <> path)))
+            evaluate (resolveArtifactExports artifact)
+          pure (ResolvedModuleFacts scope digest (T.takeWhileEnd (/= pathSeparator) directoryKey) True)
       typed key@(ModuleKey package name) = do
         let (identity, original) = Map.findWithDefault (packageId package, name) key reexports
         source <- locate identity

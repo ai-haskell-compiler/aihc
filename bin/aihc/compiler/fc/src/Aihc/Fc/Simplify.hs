@@ -99,7 +99,7 @@ import Aihc.Fc.Name
 import Aihc.Fc.Normalize (normalizeCaseAlternatives)
 import Aihc.Fc.Remark (InlineReason (..))
 import Aihc.Fc.Rules (RuleMatch (..), RuleTable, matchRule, ruleTable)
-import Aihc.Fc.Size (Known (..), continuationCopies, continuationSize, exprSize, exprSizeAtMost, exprSizeWith, inlineSize, inlineSizeWith, inlineTailLeaves, inlineTailLeavesWith, isLiftedBinder, isLiftedExpr, isLiftedRepresentation, isLiftedType, isManifestLifted, isStrictBinder)
+import Aihc.Fc.Size (Known (..), continuationCopies, continuationSize, exprSize, exprSizeAtMost, exprSizeWith, inlineSize, inlineSizeWith, inlineTailLeaves, inlineTailLeavesWith, isLiftedBinder, isLiftedExpr, isLiftedRepresentation, isLiftedType, isStrictBinder, liftedCoercionOperand)
 import Aihc.Fc.StrictField (evaluateStrictFieldNames)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
@@ -7760,8 +7760,7 @@ isTrivial expr =
     -- A coercion between two lifted types is the same pointer, as a cast
     -- is. Thus @sentinel = unsafeCoerce# ref@ is an alias of @ref@, and
     -- @reallyUnsafePtrEquality#@ can see a thunk for it.
-    ExForeignCall call [sourceRep, targetRep, _, _] [body] ->
-      isUnsafeCoerce call && isManifestLifted sourceRep && isManifestLifted targetRep && isTrivial body
+    ExForeignCall {} -> maybe False isTrivial (liftedCoercionOperand expr)
     _ -> False
 
 -- | Push a cast on the head of an application spine into the arguments

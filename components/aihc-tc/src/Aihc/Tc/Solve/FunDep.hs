@@ -34,8 +34,9 @@ where
 import Aihc.Tc.Constraint (Ct (..))
 import Aihc.Tc.Env (ClassInfo (..), FunDep (..), InstanceInfo (..))
 import Aihc.Tc.FunDep (atPositions, classDependencyArguments, dependencyDeterminers)
+import Aihc.Tc.Kind (kindMentionsMeta)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, getClassInstances, getKinds, getTcState, lookupClass, putTcState, useFunDepFuel)
+import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, getClassInstances, getKinds, getTcState, lookupClass, lookupReachesFunDep, putTcState, recordReachesFunDep, useFunDepFuel)
 import Aihc.Tc.Solve.Congruence (applyGivenSubst, superClassFuel)
 import Aihc.Tc.Solve.Equality (givenRewrites, rewriteByGivens)
 import Aihc.Tc.Solve.Family (isTypeFamilyApplication, reducePredFamilies, reduceTypeFamilies)
@@ -340,9 +341,19 @@ constraintFunDeps constraint =
 predicateFunDeps :: Pred -> TcM [(Pred, ClassInfo)]
 predicateFunDeps predicate =
   case predicate of
-    ClassPred {} -> do
-      closure <- superClassClosure [predicate]
-      catMaybes <$> mapM withFunDeps closure
+    ClassPredApp tyCon kindArguments arguments -> do
+      -- The walk of the superclasses can also fix the kind meta variables
+      -- of the predicate. Thus only a predicate with no meta variable can
+      -- use the table.
+      reaches <-
+        if any kindMentionsMeta kindArguments || any kindMentionsMeta arguments
+          then pure True
+          else reachesFunDep tyCon
+      if reaches
+        then do
+          closure <- superClassClosure [predicate]
+          catMaybes <$> mapM withFunDeps closure
+        else pure []
     _ -> pure []
   where
     withFunDeps entailed =
@@ -353,6 +364,46 @@ predicateFunDeps predicate =
             Just info | not (null (ciFunDeps info)) -> Just (entailed, info)
             _ -> Nothing
         _ -> pure Nothing
+
+-- | Whether the class or one of its superclasses, at each depth, can have a
+-- functional dependency. Most classes have none, and then no constraint of
+-- the class needs its superclasses for improvement.
+--
+-- The substitution of the class arguments can make a class from a
+-- superclass with a type variable as its head. Thus the answer for such a
+-- class is yes. The table of the current declaration keeps the answers.
+reachesFunDep :: TyCon -> TcM Bool
+reachesFunDep tyCon = do
+  cached <- lookupReachesFunDep tyCon
+  case cached of
+    Just reaches -> pure reaches
+    Nothing -> do
+      kinds <- getKinds
+      reaches <- search kinds [] [tyCon]
+      recordReachesFunDep tyCon reaches
+      pure reaches
+  where
+    search _ _ [] = pure False
+    search kinds visited (current : rest)
+      | current `elem` visited = search kinds visited rest
+      | otherwise = do
+          classInfo <- lookupClass current
+          case classInfo of
+            Nothing -> search kinds visited rest
+            Just info
+              | not (null (ciFunDeps info)) -> pure True
+              | Just parents <- mapM (superClassHeads kinds) (ciSuperClassTypes info) ->
+                  search kinds (current : visited) (concat parents <> rest)
+              | otherwise -> pure True
+    -- The class of a superclass, if its form does not depend on the class
+    -- arguments.
+    superClassHeads kinds declared =
+      case constraintTypeToPred kinds declared of
+        Just (ClassPred parent _) -> Just [parent]
+        Just EqPred {} -> Just []
+        Just QuantifiedPred {} -> Just []
+        Just IParamPred {} -> Just []
+        _ -> Nothing
 
 -- | Improve one entailed constraint from every source in turn. The
 -- constraint shares its meta variables with the wanted that entails it, so

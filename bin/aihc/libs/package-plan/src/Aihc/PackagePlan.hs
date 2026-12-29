@@ -340,7 +340,9 @@ packageAliases =
 
 -- | Packages that aihc can never build, with the reason. A plan that
 -- needs one of them fails with a short message that names the chain of
--- dependencies to it.
+-- dependencies to it. The solver does not look for older releases that do
+-- not need it: such releases are often years old and do not compile with
+-- the current boot libraries.
 unsupportedPackages :: Map PackageName String
 unsupportedPackages =
   Map.fromList
@@ -613,28 +615,12 @@ solveWithLock request inputs config localDirectories
       result <- solve inputs solverConfig
       case result of
         Left failure
-          | unsupported@(_ : _) <- unsupportedDependencies failure -> do
-              requestVerbose request ("The solver explanation:\n" <> renderSolveFailure failure)
-              ioError (userError (renderUnsupported unsupported))
+          | NeedsUnsupported _ <- failure -> ioError (userError ("Could not resolve dependencies. " <> renderSolveFailure failure))
           | Just _ <- requestHackage request -> ioError (userError ("Could not resolve dependencies:\n" <> renderSolveFailure failure))
           | otherwise -> do
               unavailable <- unavailablePackages inputs solverConfig
               ioError (userError (renderLocalFailure localDirectories unavailable failure))
         Right solution -> pure (solution, True)
-
--- | Explain a failed solve that needs packages that aihc cannot build.
-renderUnsupported :: [UnsupportedDependency] -> String
-renderUnsupported unsupported =
-  intercalate "\n" $
-    "Could not resolve dependencies. The plan needs packages that aihc cannot build:"
-      : concat
-        [ [ "  " <> unPackageName (unsupportedPackage dependency) <> ": " <> unsupportedReason dependency <> ".",
-            case unsupportedPath dependency of
-              path@(_ : _ : _) -> "    Dependency chain: " <> intercalate " -> " (map unPackageName path)
-              _ -> "    You asked for it directly."
-          ]
-        | dependency <- unsupported
-        ]
 
 -- | Explain a failed solve without Hackage. The packages that no local
 -- directory provides come first, because a user acts on them first. When

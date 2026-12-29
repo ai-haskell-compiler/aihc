@@ -54,7 +54,15 @@ zonkImplicitParamPred predicate = do
 -- table keeps it, and the next zonk of an equal type does not walk it.
 -- The zonk then gives the object of the table.
 zonkType :: TcType -> TcM TcType
-zonkType ty = do
+zonkType ty = case ty of
+  -- Most types that the checker zonks are one of these.
+  TcTyConApp _ [] [] -> pure ty
+  TcMetaTv unique -> readMetaTv unique >>= maybe (pure ty) (const (rebuildZonkedType ty))
+  _ -> zonkCompoundType ty
+
+-- | 'zonkType' for a type that can have parts.
+zonkCompoundType :: TcType -> TcM TcType
+zonkCompoundType ty = do
   state <- getTcState
   kinds <- getKinds
   let large = isLargeType ty

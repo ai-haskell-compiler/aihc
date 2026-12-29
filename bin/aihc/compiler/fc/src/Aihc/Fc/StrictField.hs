@@ -5,7 +5,7 @@ module Aihc.Fc.StrictField
 where
 
 import Aihc.Fc.Name
-import Aihc.Fc.Size (isLiftedExpr)
+import Aihc.Fc.Size (isLiftedExpr, liftedCoercionOperand)
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf (TypeEnv (..))
 import Aihc.Fc.Views (collectSpine, functionArity, isConstructorName)
@@ -88,11 +88,13 @@ strictFieldNames env selected = go Set.empty
                   ]
            in fields <> go evaluated headExpr <> foldMap (go evaluated) values
         _ -> Set.empty
-    -- A variable under casts and type applications.
+    -- A variable under casts, type applications, and coercions between
+    -- lifted types.
     variable expr =
       case expr of
         ExCast body _ -> variable body
         ExPack _ _ body -> variable body
         ExTyApp body _ -> variable body
+        ExForeignCall {} -> liftedCoercionOperand expr >>= variable
         ExVar name | not (isConstructorName name) -> Just name
         _ -> Nothing

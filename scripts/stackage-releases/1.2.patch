@@ -1,0 +1,236 @@
+diff --git a/bin/aihc-dev/src/Aihc/Dev/Stackage/Measure.hs b/bin/aihc-dev/src/Aihc/Dev/Stackage/Measure.hs
+index e2b47838d..00469620c 100644
+--- a/bin/aihc-dev/src/Aihc/Dev/Stackage/Measure.hs
++++ b/bin/aihc-dev/src/Aihc/Dev/Stackage/Measure.hs
+@@ -19,24 +19,23 @@ import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), TypeDigests
+ import Aihc.Cli.Install
+   ( SourceBoot (..),
+-    LoadedModule (..),
+     SourceModule (..),
+     SourceUnit (..),
+     UnitFacts (..),
+     UnitId (..),
+-    aliasedExports,
+     builtinFunctionModules,
+-    completeInstanceFacts,
++    byModuleFromList,
++    byModuleLookupName,
++    byModuleUnions,
+     externalResolvedFacts,
+     externalTypedFacts,
+-    importedModuleReaches,
++    importSelects,
+     interfaceInstanceProviders,
+     isPrivateValue,
+     ownModules,
+-    preparePackageUnit,
+     primKinds,
+     renderTypeErrorKind,
+     sourceDependencies,
+     sourceLocalDependencyNames,
+-    sourceModuleUnitsWithReexports,
++    sourceModuleUnits,
+     takePackageModuleUnits,
+     takeUnitBootUnits,
+@@ -48,5 +47,5 @@ import Aihc.Cli.Install
+     writeTypeArtifact,
+   )
+-import Aihc.Cli.ModuleProvider (ModuleFacts (..), ModuleProvider, PackageLocator, PackageSource, ResolvedModuleFacts (..), groupReaches, moduleNameDirectory, newModuleProvider, newProviderCache, providerModuleOrigin, providerPackagesOf, reachModules, reachOrigin, storePackage)
++import Aihc.Cli.ModuleProvider (ModuleFacts (..), ModuleProvider, ModuleReach, PackageLocator, PackageSource (..), ResolvedModuleFacts (..), TypedModuleFacts (..), moduleNameDirectory, moduleReach, newModuleProvider, newProviderCache, providerInstanceFacts, providerModuleOrigin, providerPackagesOf, reachModules, reachOrigin)
+ import Aihc.Cli.StageReport (stageClockNSec)
+ import Aihc.Cli.TypeArtifact (TypeArtifact (..), encodeTypeArtifactParts)
+@@ -58,6 +57,6 @@ import Aihc.Parser.Instances.NFData ()
+ import Aihc.Parser.Syntax (Extension (ImplicitPrelude), ImportDecl (..), Module (..), SourceSpan)
+ import Aihc.Prim.Wiring (primTcConfig)
+-import Aihc.Resolve (Located (..), ModuleExports, Package (..), PackageId (..), ResolveError (..), ResolveFailure (failureErrors), ResolvedModule (..), ResolvedUnit, SourceLocation (..), mkModuleSource, moduleExportsFromList, moduleExportsWithOrigins, preparedBuiltins, preparedOwnExports, resolvedBoots, resolvedModules)
+-import Aihc.Tc (MergeCheck (..), TcDiagnostic (..), TcInterface, TcSeverity (..), addInstanceFacts, emptyTcInterface, factEnvFromInstanceFacts, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
++import Aihc.Resolve (Located (..), ModuleExports, ModuleKey, Package (..), PackageId (..), ResolveError (..), ResolveFailure (failureErrors), ResolvedModule (..), ResolvedUnit, SourceLocation (..), mkModuleSource, moduleExportsFromList, moduleExportsWithOrigins, prepareUnitWithBoots, preparedBuiltins, preparedOwnExports, resolvedBoots, resolvedModules)
++import Aihc.Tc (MergeCheck (..), TcDiagnostic (..), TcInterface, TcSeverity (..), emptyTcInterface, factEnvFromModules, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
+ import Aihc.Tc.Share (PublishedInterface (..), publishTcInterface)
+ import Aihc.Th.Prepare (resolveUnitQuotes)
+@@ -156,5 +155,5 @@ measureCorpus phase paths selection = do
+       -- The names must not keep the interfaces of the package.
+       evaluate (rnf done)
+-      pure $! Map.insert (corpusName package) (Finished summary directory (storePackage directory) done) finished
++      pure $! Map.insert (corpusName package) (Finished summary directory (StorePackage directory) done) finished
+ 
+ readEvents :: FilePath -> IO [Event]
+@@ -217,5 +216,5 @@ measurePackage clock phase paths events hidden finished directory corpus = do
+       units <- charge clock resolvePackageCost $ do
+         let sources = [source | Just source <- loaded]
+-            units = sourceModuleUnitsWithReexports (packageName resolvePackage) (corpusAliases corpus) sources
++            units = sourceModuleUnits (packageName resolvePackage) sources
+         units <$ evaluate (sum (map (length . sourceUnitSources) units))
+       events . PackagePrepared (corpusIdentity corpus) =<< takeCost clock
+@@ -281,5 +280,5 @@ packageProvider corpus resolvePackage directory finished dependencies = do
+     ( [source found (corpusExposed (finishedPackage found)) | found <- dependencies]
+         <> quoteLibrary
+-        <> [(resolvePackage, Map.keys external, external, storePackage directory) | not (Map.null external)]
++        <> [(resolvePackage, Map.keys external, external, StorePackage directory) | not (Map.null external)]
+     )
+ 
+@@ -418,11 +417,5 @@ loadModule clock context modu = do
+               sourceModuleLoad = do
+                 tree <- parsed file (corpusModuleExtensions modu) text
+-                pure
+-                  LoadedModule
+-                    { loadedModuleTree = tree {moduleImports = moduleImports tree <> quoted},
+-                      loadedModuleSource = sourceOf file (corpusModuleExtensions modu) text,
+-                      loadedModuleDiagnostics = [],
+-                      loadedModuleWarnings = []
+-                    },
++                pure (tree {moduleImports = moduleImports tree <> quoted}, sourceOf file (corpusModuleExtensions modu) text),
+               sourceModuleName = corpusModuleName modu,
+               sourceModuleDirectory = moduleNameDirectory (corpusModuleName modu),
+@@ -433,6 +426,7 @@ loadModule clock context modu = do
+               sourceModuleExtensions = corpusModuleExtensions modu,
+               sourceModuleIgnoreAsserts = Nothing,
+-              sourceModuleUnboxStrictFields = False,
+               sourceModuleWarningOptions = [],
++              sourceModuleParseDiagnostics = [],
++              sourceModuleParserWarnings = [],
+               sourceModuleDocs = \_ _ -> emptyModuleDocs,
+               sourceModuleSpliceRequest = Nothing
+@@ -457,5 +451,4 @@ loadModule clock context modu = do
+               sourceBootSourceImports = sourceImports imports,
+               sourceBootExtensions = extensions,
+-              sourceBootUnboxStrictFields = False,
+               sourceBootLoad = do
+                 tree <- parsed bootFile extensions text
+@@ -489,5 +482,5 @@ measureUnit packageClock context done unit = do
+             | otherwise -> do
+                 enter PhaseTypecheck
+-                fmap (\facts -> UnitResult unit exports (Just facts) (Map.fromList [(name, digestsFor unit) | name <- unitNames])) <$> typecheckStep context clock done below unit exports tree
++                fmap (\facts -> UnitResult unit exports (Just facts) (Map.fromList [(name, digestsFor unit) | name <- unitNames])) <$> typecheckStep context clock below unit exports tree
+       pure (maybe done (\found -> Map.insert (sourceUnitId unit) found done) result)
+   where
+@@ -527,5 +520,5 @@ resolveStep :: PackageContext -> Clock -> (Phase -> IO ()) -> [UnitResult] -> So
+ resolveStep context clock enter below unit = do
+   packageModules <- charge clock parseCost $ do
+-    (_, found) <- takePackageModuleUnits package sources
++    found <- takePackageModuleUnits package sources
+     evaluate (length found)
+     pure found
+@@ -538,6 +531,6 @@ resolveStep context clock enter below unit = do
+       pure found
+     let dependencyExports = moduleExportsWithOrigins [(key, providerModuleOrigin provider key) | (key, _) <- external] $ moduleExportsFromList [(key, resolvedModuleScope facts) | (key, facts) <- external]
+-        available = aliasedExports package aliases (mconcat (map resultExports below) <> dependencyExports)
+-        prepared = preparePackageUnit package aliases available bootUnits packageModules
++        available = mconcat (map resultExports below) <> dependencyExports
++        prepared = prepareUnitWithBoots available bootUnits packageModules
+         exports = preparedOwnExports prepared
+         outcome = resolveUnitQuotes Nothing (preparedBuiltins package builtinFunctionModules prepared) prepared
+@@ -555,5 +548,4 @@ resolveStep context clock enter below unit = do
+     package = contextPackage context
+     provider = contextProvider context
+-    aliases = corpusAliases (contextCorpus context)
+     sources = sourceUnitSources unit
+     unitNames = map sourceModuleName sources
+@@ -568,13 +560,43 @@ located' :: Maybe SourceLocation -> Text
+ located' at = maybe "" (\place -> locationSourceName place <> ":" <> T.pack (show (locationStartLine place)) <> ": ") at
+ 
++-- | The instance facts of the units below and of the external modules. See
++-- 'Aihc.Cli.Install.importedInstanceFacts'. All the units below have
++-- complete facts.
++completeInstanceFacts :: ModuleProvider -> [UnitFacts] -> [(ModuleKey, TypedModuleFacts)] -> IO (Maybe TcInterface)
++completeInstanceFacts provider topFacts externalTyped =
++  case mapM unitFactsInstanceInterface topFacts of
++    Nothing -> pure Nothing
++    Just complete -> do
++      external <-
++        if any (Set.isSubsetOf externalProviders . unitFactsInstanceProviders) topFacts
++          then pure []
++          else pure <$> providerInstanceFacts provider externalProviders
++      pure (Just (mergeTcInterfaces TrustMergedFacts (external <> complete)))
++  where
++    externalProviders = Set.unions [typedModuleInstanceProviders facts | (_, facts) <- externalTyped]
++
++-- | See 'Aihc.Cli.Install.importedModuleReaches'.
++importedModuleReaches :: Package -> [Text] -> [(Maybe Text, Text)] -> [UnitFacts] -> [(ModuleKey, TypedModuleFacts)] -> [ModuleReach]
++importedModuleReaches package unitNames dependencies belowFacts external =
++  Map.elems . Map.fromList $
++    [ ((imported, name), reach)
++    | dependency@(_, name) <- dependencies,
++      (imported, reach) <- byModuleLookupName name available,
++      importSelects package unitNames dependency imported
++    ]
++  where
++    available = byModuleUnions (map unitFactsReach belowFacts <> [byModuleFromList [(key, typedModuleReach facts) | (key, facts) <- external]])
++
+ -- | Type check a module group as an install does. See
+ -- 'Aihc.Cli.Install.checkTypeUnit'.
+-typecheckStep :: PackageContext -> Clock -> Map UnitId UnitResult -> [UnitResult] -> SourceUnit -> ModuleExports -> ResolvedUnit -> IO (Either Stop UnitFacts)
+-typecheckStep context clock done below unit exports resolved = charge clock typecheckCost $ do
++typecheckStep :: PackageContext -> Clock -> [UnitResult] -> SourceUnit -> ModuleExports -> ResolvedUnit -> IO (Either Stop UnitFacts)
++typecheckStep context clock below unit exports resolved = charge clock typecheckCost $ do
+   external <- charge clock typecheckReadCost (externalTypedFacts provider package unitNames dependencies)
+-  (importedInstances, instanceProviders) <- charge clock typecheckReadCost (completeInstanceFacts provider package unitBelow (pure . ownInstanceFacts) unit belowUnits external)
+-  let reaches = importedModuleReaches (corpusAliases (contextCorpus context)) package unitNames dependencies belowFacts external
++  instances <- charge clock typecheckReadCost (completeInstanceFacts provider topFacts external)
++  let importedInstances = maybe emptyTcInterface id instances
++      instanceProviders = Set.unions (map unitFactsInstanceProviders topFacts <> [typedModuleInstanceProviders facts | (_, facts) <- external])
++      reaches = importedModuleReaches package unitNames dependencies belowFacts external
+       inheritedBoots = Map.withoutKeys (Map.unions (map unitFactsBootFacts belowFacts)) (Set.fromList ownOrigins)
+-      importedFacts = factEnvFromInstanceFacts (Map.map moduleFactsInterface (reachModules reaches)) importedInstances
++      importedFacts = factEnvFromModules (Map.map moduleFactsInterface (reachModules reaches)) importedInstances
+       factsBelow = factEnvWithBoots inheritedBoots importedFacts
+       (bootDiagnostics, bootFacts) = typecheckImportedBoots config factsBelow resolved
+@@ -605,7 +627,7 @@ typecheckStep context clock done below unit exports resolved = charge clock type
+           UnitFacts
+             { unitFactsTypes = ownModules package (Map.fromList (zip unitNames unitTypes)),
+-              unitFactsReach = ownModules package (Map.fromList (zip unitNames (groupReaches ownOrigins own reaches))),
++              unitFactsReach = ownModules package (Map.fromList [(name, moduleReach (name, packageId package) own reaches) | name <- unitNames]),
+               unitFactsOwnInstanceInterface = ownInstances,
+-              unitFactsInstances = Just (addInstanceFacts importedInstances ownInstances),
++              unitFactsInstanceInterface = Just (mergeTcInterfaces TrustMergedFacts [importedInstances, ownInstances]),
+               unitFactsInstanceProviders = providers,
+               unitFactsBootFacts = Map.union (Map.withoutKeys bootFacts (Set.fromList ownOrigins)) inheritedBoots
+@@ -621,7 +643,7 @@ typecheckStep context clock done below unit exports resolved = charge clock type
+     dependencies = unitDependencies unit
+     belowFacts = mapMaybe resultFacts below
+-    belowUnits = [(sourceUnitId (resultUnit result), facts) | result <- below, Just facts <- [resultFacts result]]
+-    unitBelow identifier = maybe IntSet.empty (sourceUnitBelow . resultUnit) (Map.lookup identifier done)
+-    ownInstanceFacts identifiers = [unitFactsOwnInstanceInterface facts | identifier <- identifiers, Just facts <- [resultFacts =<< Map.lookup identifier done]]
++    belowOthers = IntSet.unions (map (sourceUnitBelow . resultUnit) below)
++    -- A unit that is below a different dependency adds no instance facts.
++    topFacts = [facts | result <- below, let UnitId identifier = sourceUnitId (resultUnit result), not (identifier `IntSet.member` belowOthers), Just facts <- [resultFacts result]]
+     moduleFacts :: TcInterface -> ModuleFacts
+     moduleFacts types = ModuleFacts types (Fc.factIndex (primKinds primitive) primitive types)
+diff --git a/bin/aihc/libs/package-plan/src/Aihc/PackagePlan/Source.hs b/bin/aihc/libs/package-plan/src/Aihc/PackagePlan/Source.hs
+index c3a1efef6..54b28451a 100644
+--- a/bin/aihc/libs/package-plan/src/Aihc/PackagePlan/Source.hs
++++ b/bin/aihc/libs/package-plan/src/Aihc/PackagePlan/Source.hs
+@@ -14,4 +14,5 @@ module Aihc.PackagePlan.Source
+     parseInterfaceBytes,
+     parseInterfaceSource,
++    parseInterfaceSourceWithErrors,
+     interfaceParserConfig,
+     bootFileInfo,
+diff --git a/bin/aihc/src/Aihc/Cli/Install.hs b/bin/aihc/src/Aihc/Cli/Install.hs
+index 8fa9409be..e1969cfd3 100644
+--- a/bin/aihc/src/Aihc/Cli/Install.hs
++++ b/bin/aihc/src/Aihc/Cli/Install.hs
+@@ -73,6 +73,23 @@ module Aihc.Cli.Install
+     SourceModule (..),
+     SourceUnit (..),
++    UnitFacts (..),
+     UnitId (..),
+     addReferencedFacts,
++    builtinFunctionModules,
++    byModuleFromList,
++    byModuleLookupName,
++    byModuleUnions,
++    externalResolvedFacts,
++    externalTypedFacts,
++    importSelects,
++    isPrivateValue,
++    ownModules,
++    renderTypeErrorKind,
++    sourceDependencies,
++    sourceLocalDependencyNames,
++    unitFactsPath,
++    unitUniqueBase,
++    writeArtifact,
++    writeTypeArtifact,
+     builtinFunctionScope,
+     configMergeCheck,

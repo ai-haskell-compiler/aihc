@@ -19,7 +19,7 @@ import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..))
 import Aihc.Tc.Evidence
 import Aihc.Tc.Kind (kindedTyConAt, predicateKindsMentionMeta, tcTypeKind, unifyKindsAt, zonkKind)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve.Congruence (allGivenEqualities, applyGivenSubst, applyGivenSubstKeeping, cycleBreakers, proveFromEqualities)
+import Aihc.Tc.Solve.Congruence (allGivenEqualities, applyGivenSubst, applyGivenSubstKeeping, applyPreparedSubst, cycleBreakers, prepareGivenSubst, preparedSource, proveFromEqualities)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, predicateArgumentPairs)
 import Aihc.Tc.Solve.Family (isFamilyHeadedApplication, isTypeFamilyApplication, isTypeFamilyTyCon, occursOutsideFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies, unsaturateFamilyApplication, waitsForReduction)
 import Aihc.Tc.Types
@@ -568,15 +568,16 @@ rewritesOfGivens givens = do
           if null rewrites && null familyRewrites
             then pure current
             else do
-              let changed =
+              let substitute = applyGivenSubst rewrites
+                  changed =
                     [ (left', right')
                     | (left, right, _) <- current,
-                      let left' = applyGivenSubst rewrites left
-                          right' = applyGivenSubst rewrites right,
+                      let left' = substitute left
+                          right' = substitute right,
                       not (sameType left' left && sameType right' right)
                     ]
               reducedChanged <- traverse (\(left, right) -> (,) <$> reduceTypeFamilies left <*> reduceTypeFamilies right) changed
-              unblocked <- concat <$> mapM (unblockedBy familyRewrites) current
+              unblocked <- concat <$> mapM (unblockedBy (prepareGivenSubst familyRewrites)) current
               newParts <- concat <$> mapM (uncurry decompose) (reducedChanged <> unblocked)
               let known (left, right, _) = any (\(left', right', _) -> sameType left left' && sameType right right') current
                   additions = [part | part@(left, right, _) <- newParts, not (sameType left right), not (known part)]
@@ -600,9 +601,9 @@ rewritesOfGivens givens = do
         _ -> []
     unblockedBy familyRewrites (left, right, _) = do
       let -- A given does not rewrite its own family application.
-          others = [rewrite | rewrite@(source, _) <- familyRewrites, not (sameType source left), not (sameType source right)]
-          left' = applyGivenSubst others left
-          right' = applyGivenSubst others right
+          others = [rewrite | rewrite <- familyRewrites, let source = preparedSource rewrite, not (sameType source left), not (sameType source right)]
+          left' = applyPreparedSubst others left
+          right' = applyPreparedSubst others right
       if null others || (sameType left' left && sameType right' right)
         then pure []
         else do

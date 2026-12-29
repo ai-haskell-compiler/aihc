@@ -77,8 +77,8 @@ class (Category a) => Arrow (a :: Type -> Type -> Type) where
 
 instance Arrow (->) where
   arr f = f
-  first f (b, d) = (f b, d)
-  second f (d, b) = (d, f b)
+  first f ~(b, d) = (f b, d)
+  second f ~(d, b) = (d, f b)
   (f *** g) ~(b, b') = (f b, g b')
   (f &&& g) b = (f b, g b)
 

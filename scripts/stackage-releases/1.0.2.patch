@@ -1,0 +1,9 @@
+--- a/bin/aihc-dev/src/Aihc/Dev/Stackage/Measure.hs
++++ b/bin/aihc-dev/src/Aihc/Dev/Stackage/Measure.hs
+@@ -432,4 +432,6 @@
+               sourceModuleImportedBoots = [],
+               sourceModuleExtensions = corpusModuleExtensions modu,
++              sourceModuleIgnoreAsserts = Nothing,
++              sourceModuleDocComments = pure [],
+               sourceModuleParseDiagnostics = [],
+               sourceModuleParserWarnings = [],

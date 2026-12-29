@@ -45,6 +45,11 @@
 -- does not have is searched too, as cabal-install does. Its first value is
 -- the one with fewer missing modules. The missing modules do not make an
 -- incompatibility, so a dependency can still select the other value.
+--
+-- A package that aihc can never build has one version that is in each
+-- range. Thus, the search does not go back to an older release that does
+-- not need such a package. When the plan has such a package, the solve
+-- fails. An automatic flag takes the value that needs fewer of them.
 module Aihc.PackagePlan.Solver
   ( -- * Inputs
     SolverInputs (..),
@@ -65,7 +70,6 @@ module Aihc.PackagePlan.Solver
     renderSolveFailure,
     renderDependents,
     UnsupportedDependency (..),
-    unsupportedDependencies,
     solve,
     unavailablePackages,
     verifySolution,
@@ -278,9 +282,9 @@ data SolverConfig = SolverConfig
     -- | Further packages to plan, with the range each must satisfy. A main
     -- module built against a set of packages has these and no root.
     configGoals :: ![(PackageName, VersionRange)],
-    -- | Packages that aihc can never build, each with the reason. The
-    -- solver gives them no candidates, so that a plan avoids them, and a
-    -- failed solve names them.
+    -- | Packages that aihc can never build, each with the reason. A solve
+    -- fails when its plan has one of them. The solver does not look for an
+    -- older release that does not need it.
     configUnsupported :: !(Map PackageName String),
     -- | The @pkg-config@ modules of the host. 'Nothing' when the solver
     -- does not examine them, for example for a target that does not run on
@@ -337,8 +341,9 @@ data Var
     VarFlag !PackageName !FlagName
   deriving (Eq, Ord, Show)
 
-rootVersion, flagOff, flagOn :: Version
+rootVersion, unsupportedVersion, flagOff, flagOn :: Version
 rootVersion = versionFromList [0]
+unsupportedVersion = versionFromList [0]
 flagOff = versionFromList [0]
 flagOn = versionFromList [1]
 
@@ -427,9 +432,7 @@ data Proof = Proof
     proofRoot :: !IncompatId,
     -- | The versions of every package the proof mentions, in increasing
     -- order, so that a set of versions renders as a range.
-    proofUniverses :: !(Map PackageName [Version]),
-    -- | The packages that aihc cannot build, with the reason.
-    proofUnsupported :: !(Map PackageName String)
+    proofUniverses :: !(Map PackageName [Version])
   }
   deriving (Eq, Show)
 
@@ -439,6 +442,8 @@ data SolveFailure
   | -- | The search stopped at the conflict limit; the proof is of the
     -- last conflict it saw.
     ConflictLimit !Int !Proof
+  | -- | The plan has packages that aihc cannot build.
+    NeedsUnsupported ![UnsupportedDependency]
   deriving (Eq, Show)
 
 -- | The failure as an explanation a user can act on: the chain of facts
@@ -450,66 +455,51 @@ renderSolveFailure failure =
       NoSolution proof -> explain proof
       ConflictLimit limit proof ->
         ("Gave up after " <> show limit <> " conflicts; the last conflict was:") : explain proof
+      NeedsUnsupported unsupported ->
+        "The plan needs packages that aihc cannot build:" : concatMap renderUnsupported unsupported
+  where
+    renderUnsupported dependency =
+      ("  " <> unPackageName (unsupportedPackage dependency) <> ": " <> unsupportedReason dependency <> ".")
+        : case unsupportedPath dependency of
+          [] -> ["    You asked for it directly."]
+          path ->
+            [ "    Dependency chain: "
+                <> intercalate " -> " ([unPackageName name <> "-" <> showVersion version | (name, version) <- path] <> [unPackageName (unsupportedPackage dependency)])
+            ]
 
--- | A package that aihc cannot build and that a failed solve needed.
+-- | A package that aihc cannot build and that a plan needs.
 data UnsupportedDependency = UnsupportedDependency
   { unsupportedPackage :: !PackageName,
     unsupportedReason :: !String,
-    -- | A chain of dependencies from a root or goal to the package. The
-    -- first name is the root or goal, and the last name is the package.
-    unsupportedPath :: ![PackageName]
+    -- | A chain of dependencies to the package, from a root or goal to the
+    -- release that depends on the package. It is empty when the package is
+    -- a root or goal.
+    unsupportedPath :: ![(PackageName, Version)]
   }
   deriving (Eq, Show)
 
--- | The packages that aihc cannot build and that the facts of the failure
--- name, each with the shortest chain of dependencies from a root to it.
-unsupportedDependencies :: SolveFailure -> [UnsupportedDependency]
-unsupportedDependencies failure =
-  [ UnsupportedDependency name reason (pathTo name)
-  | (name, reason) <- Map.toAscList (proofUnsupported proof),
-    Set.member name needed
+-- | The packages of a plan that aihc cannot build, each with the shortest
+-- chain of dependencies from a root to it.
+unsupportedDependencies :: SolverConfig -> Solution -> [UnsupportedDependency]
+unsupportedDependencies config solution =
+  [ UnsupportedDependency name reason path
+  | (name, reason) <- Map.toAscList (configUnsupported config),
+    Just path <- [Map.lookup name paths]
   ]
   where
-    proof = case failure of
-      NoSolution p -> p
-      ConflictLimit _ p -> p
-    incompat incId = proofIncompatibilities proof IntMap.! incId
-    facts = collect IntSet.empty [proofRoot proof]
-    collect _ [] = []
-    collect seen (incId : rest)
-      | IntSet.member incId seen = collect seen rest
-      | otherwise =
-          case incKind (incompat incId) of
-            KindDerived left right -> collect (IntSet.insert incId seen) (left : right : rest)
-            _ -> incompat incId : collect (IntSet.insert incId seen) rest
-    -- The edges from a package to the packages it needs. 'Nothing' is
-    -- the root.
-    edges =
-      Map.fromListWith
-        (<>)
-        ( [(Nothing, [dependency]) | Incompat _ (KindRootNeeds dependency _ _) <- facts]
-            <> [ (Just dependent, [dependency])
-               | Incompat terms (KindDependency dependency _ _) <- facts,
-                 (VarPackage dependent, Positive _) <- MonoidMap.toList terms
-               ]
-        )
-    needed =
-      Set.fromList
-        ( [dependency | Incompat _ (KindRootNeeds dependency _ True) <- facts]
-            <> [dependency | Incompat _ (KindDependency dependency _ True) <- facts]
-        )
-    -- A breadth-first search from the root, so that the chain is short.
-    parents = search (Map.singleton Nothing Nothing) [Nothing]
+    starts = map (alias config) (Map.keys (configRoots config) <> map fst (configGoals config))
+    paths = search (Map.fromList [(start, []) | start <- starts]) starts
     search known [] = known
-    search known (node : queue) =
-      let next = [Just child | child <- nub (Map.findWithDefault [] node edges), not (Map.member (Just child) known)]
-       in search (foldr (\child -> Map.insert child (Just node)) known next) (queue <> next)
-    pathTo name = reverse (walk (Just name))
-    walk node =
-      case (node, Map.lookup node parents) of
-        (Just package, Just (Just parent)) -> package : walk parent
-        (Just package, Nothing) -> [package]
-        _ -> []
+    search known frontier =
+      let next =
+            Map.fromList
+              [ (dependency, (known Map.! name) <> [(name, assignmentVersion assignment)])
+              | name <- frontier,
+                Just assignment <- [Map.lookup name solution],
+                dependency <- Map.keys (assignmentDependencies assignment),
+                Map.notMember dependency known
+              ]
+       in search (Map.union known next) (Map.keys next)
 
 -- | The packages that demanded a range of a goal, each with its range.
 renderDependents :: [(Dependent, VersionRange)] -> String
@@ -583,7 +573,7 @@ memoCandidatesOf inputs config name = do
     Just candidates -> pure candidates
     Nothing -> do
       candidates <-
-        if Map.member name (configUnsupported config)
+        if isUnsupported config name
           then pure []
           else lift (inputsCandidates inputs name (Map.lookup name (configPreferences config)))
       modify' (\memo -> memo {memoCandidates = Map.insert name candidates (memoCandidates memo)})
@@ -740,6 +730,7 @@ solve inputs config
       bounded <- solveGrowing inputs config {configUnbounded = Set.empty}
       case bounded of
         Right solution -> pure (Right solution)
+        Left failure@(NeedsUnsupported _) -> pure (Left failure)
         Left _ -> solveGrowing inputs config
 
 -- | Solve, and solve again while the solution uses more sub-libraries than
@@ -758,7 +749,7 @@ solveOnce inputs config =
   where
     start = do
       _ <- addIncompat (Incompat (MonoidMap.singleton VarRoot (Negative (Set.singleton rootVersion))) KindRoot)
-      forM_ [(alias config constrained, range) | ConstraintVersion constrained range <- configConstraints config] $ \(name, range) -> do
+      forM_ [(alias config constrained, range) | ConstraintVersion constrained range <- configConstraints config] $ \(name, range) -> unless (isUnsupported config name) $ do
         universe <- universeOf inputs config (VarPackage name)
         let outside = Set.filter (\version -> not (withinRange version range)) universe
         unless (Set.null outside) $
@@ -772,7 +763,11 @@ solveOnce inputs config =
         Right () -> do
           next <- decide inputs config
           case next of
-            Nothing -> Right <$> extractSolution inputs config
+            Nothing -> do
+              solution <- extractSolution inputs config
+              pure $ case unsupportedDependencies config solution of
+                [] -> Right solution
+                unsupported -> Left (NeedsUnsupported unsupported)
             Just var' -> loop var'
 
 lookupIncompat :: (Monad m) => IncompatId -> Solve m Incompat
@@ -817,13 +812,26 @@ withMemo action = do
   pure result
 
 -- | The versions a variable can take: one for the root, two for a flag,
--- the candidates of a package.
+-- the candidates of a package. A package that aihc cannot build has one
+-- version, which 'wantedVersions' puts in each range.
 universeOf :: (Monad m) => SolverInputs m -> SolverConfig -> Var -> Solve m (Set Version)
 universeOf inputs config var =
   case var of
     VarRoot -> pure (Set.singleton rootVersion)
     VarFlag _ _ -> pure flagVersions
-    VarPackage name -> Set.fromList . map candidateVersion <$> candidatesOf inputs config name
+    VarPackage name
+      | isUnsupported config name -> pure (Set.singleton unsupportedVersion)
+      | otherwise -> Set.fromList . map candidateVersion <$> candidatesOf inputs config name
+
+-- | The versions of a package that a range permits.
+wantedVersions :: SolverConfig -> PackageName -> VersionRange -> Set Version -> Set Version
+wantedVersions config name range universe
+  | isUnsupported config name = universe
+  | otherwise = Set.filter (`withinRange` range) universe
+
+-- | Whether aihc can never build the package.
+isUnsupported :: SolverConfig -> PackageName -> Bool
+isUnsupported config name = Map.member name (configUnsupported config)
 
 -- | The candidate of a package at a version. The first one when a
 -- version is listed twice, as a local package before a Hackage release.
@@ -889,13 +897,13 @@ resolveConflict config conflictId = do
   conflicts <- gets ((+ 1) . stConflicts)
   modify' (\st -> st {stConflicts = conflicts})
   if conflicts > configMaxConflicts config
-    then Left . ConflictLimit (configMaxConflicts config) <$> proofOf config conflictId
+    then Left . ConflictLimit (configMaxConflicts config) <$> proofOf conflictId
     else go False conflictId
   where
     go isNew incId = do
       inc <- lookupIncompat incId
       if isFailure inc
-        then Left . NoSolution <$> proofOf config incId
+        then Left . NoSolution <$> proofOf incId
         else do
           history <- gets (zip [0 :: Int ..] . reverse . partialHistory . stPartial)
           let satisfiedAt = firstSatisfying history
@@ -1015,30 +1023,29 @@ chooseVersion inputs config var allowed =
         Just value -> pure value
         Nothing -> do
           -- The default of the flag in the decided version of the package,
-          -- unless the other value needs fewer missing pkg-config modules.
+          -- unless the other value needs fewer packages that aihc cannot
+          -- build, or as many of them and fewer missing pkg-config modules.
           case Map.lookup (VarPackage name) decisions of
             Just version -> do
               candidate <- candidateAt inputs config name version
               (_, gpd) <- descriptionOf inputs candidate
               let defaultValue = fromMaybe True (lookup flag [(flagName f, flagDefault f) | f <- packageFlags gpd])
                   setup = flagSetup config name (Map.lookup name (configRoots config)) gpd
+                  root = Map.lookup name (configRoots config)
                   missingWith value =
-                    length
-                      ( missingPkgConfigModules
-                          config
-                          name
-                          ( completeFlags
-                              setup
-                              [ (searched, if searched == flag then value else maybe (setupDefaults setup Map.! searched) (== flagOn) (Map.lookup (VarFlag name searched) decisions))
-                              | searched <- setupSearched setup
-                              ]
-                          )
-                          (Map.lookup name (configRoots config))
-                          gpd
-                      )
+                    let flags =
+                          completeFlags
+                            setup
+                            [ (searched, if searched == flag then value else maybe (setupDefaults setup Map.! searched) (== flagOn) (Map.lookup (VarFlag name searched) decisions))
+                            | searched <- setupSearched setup
+                            ]
+                     in ( length (filter (isUnsupported config) (Map.keys (candidateDependencies (configPlatform config) (configAliases config) (configUnbounded config) flags (demandedSubLibraries config name) root gpd))),
+                          length (missingPkgConfigModules config name flags root gpd)
+                        )
               pure (if missingWith (not defaultValue) < missingWith defaultValue then not defaultValue else defaultValue)
             Nothing -> pure True
       pure (if Set.member (flagVersion preferred) allowed then flagVersion preferred else flagVersion (not preferred))
+    VarPackage name | isUnsupported config name -> pure unsupportedVersion
     VarPackage name -> do
       candidates <- candidatesOf inputs config name
       let deprecated = Set.fromList [candidateVersion candidate | candidate <- candidates, candidateDeprecated candidate]
@@ -1065,7 +1072,7 @@ expand inputs config var version = do
         prefetch inputs config needed
         forM_ needed $ \(name, range) -> do
           universe <- universeOf inputs config (VarPackage name)
-          let wanted = Set.filter (`withinRange` range) universe
+          let wanted = wantedVersions config name range universe
           addIncompat
             ( Incompat
                 ( MonoidMap.fromList
@@ -1075,7 +1082,7 @@ expand inputs config var version = do
                 )
                 (KindRootNeeds name range (Set.null universe))
             )
-      VarPackage name -> expandPackage inputs config name version
+      VarPackage name -> unless (isUnsupported config name) (expandPackage inputs config name version)
 
 expandPackage :: (Monad m) => SolverInputs m -> SolverConfig -> PackageName -> Version -> Solve m ()
 expandPackage inputs config name version = do
@@ -1124,7 +1131,7 @@ expandPackage inputs config name version = do
   prefetch inputs config [(dependency, range) | ((dependency, _), (range, _)) <- Map.toAscList grouped]
   forM_ (Map.toAscList grouped) $ \((dependency, _), (range, under)) -> do
     universe <- universeOf inputs config (VarPackage dependency)
-    let wanted = Set.filter (`withinRange` range) universe
+    let wanted = wantedVersions config dependency range universe
         relevant = [flag | flag <- setupSearched setup, not (all (\flags -> Map.adjust not flag flags `elem` under) under)]
         conditions = nub [Map.restrictKeys flags (Set.fromList relevant) | flags <- under]
     forM_ conditions $ \condition ->
@@ -1148,7 +1155,7 @@ prefetch inputs config needed = do
           [ (name, [range])
           | (name, range) <- needed,
             not (Map.member name known),
-            not (Map.member name (configUnsupported config))
+            not (isUnsupported config name)
           ]
   unless (Map.null wanted) $
     lift (inputsPrefetch inputs [prefetchFor config name ranges | (name, ranges) <- Map.toAscList wanted])
@@ -1168,7 +1175,7 @@ prefetchFor config name ranges =
             flags = completeFlags setup [(flag, setupDefaults setup Map.! flag) | flag <- setupSearched setup]
          in [ prefetchFor config dependency [range]
             | (dependency, range) <- Map.toAscList (candidateDependencies (configPlatform config) (configAliases config) (configUnbounded config) flags (demandedSubLibraries config name) root gpd),
-              not (Map.member dependency (configUnsupported config))
+              not (isUnsupported config dependency)
             ]
     }
 
@@ -1204,7 +1211,7 @@ addDependency name version flagTerms dependency range wanted unknown = do
 extractSolution :: (Monad m) => SolverInputs m -> SolverConfig -> Solve m Solution
 extractSolution inputs config = do
   decisions <- gets (partialDecisions . stPartial)
-  assignments <- forM [(name, version) | (VarPackage name, version) <- Map.toAscList decisions] $ \(name, version) -> do
+  assignments <- forM [(name, version) | (VarPackage name, version) <- Map.toAscList decisions, not (isUnsupported config name)] $ \(name, version) -> do
     candidate <- candidateAt inputs config name version
     (revision, gpd) <- descriptionOf inputs candidate
     let root = Map.lookup name (configRoots config)
@@ -1229,15 +1236,14 @@ extractSolution inputs config = do
       )
   pure (Map.fromList assignments)
 
-proofOf :: (Monad m) => SolverConfig -> IncompatId -> Solve m Proof
-proofOf config incId = do
+proofOf :: (Monad m) => IncompatId -> Solve m Proof
+proofOf incId = do
   st <- get
   pure
     Proof
       { proofIncompatibilities = stIncompats st,
         proofRoot = incId,
-        proofUniverses = Map.map (Set.toAscList . Set.fromList . map candidateVersion) (memoCandidates (stMemo st)),
-        proofUnsupported = configUnsupported config
+        proofUniverses = Map.map (Set.toAscList . Set.fromList . map candidateVersion) (memoCandidates (stMemo st))
       }
 
 -- | Write the derivation of the proof's incompatibility, as Dart's @pub@
@@ -1368,7 +1374,6 @@ explain proof =
       | otherwise = unPackageName dependency <> " " <> showVersionRange range
 
     noneSuffix inc dependency unknown
-      | unknown, Map.member dependency (proofUnsupported proof) = ", which aihc cannot build"
       | unknown = ", which is an unknown package"
       | MonoidMap.nonNullKey (VarPackage dependency) (incTerms inc) = ""
       | otherwise = ", which no version of " <> unPackageName dependency <> " satisfies"

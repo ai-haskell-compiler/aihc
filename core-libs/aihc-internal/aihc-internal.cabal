@@ -251,6 +251,7 @@ library
     GHC.Internal.TypeNats
     GHC.Internal.TypeNats.Internal
     GHC.Internal.Unicode
+    GHC.Internal.Unicode.Version
     GHC.Internal.Unsafe.Coerce
     GHC.Internal.Utf8
     GHC.Internal.Weak

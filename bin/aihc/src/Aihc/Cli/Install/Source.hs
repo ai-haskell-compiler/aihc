@@ -10,6 +10,7 @@ module Aihc.Cli.Install.Source
     packagePrimIdentity,
     dependencyPrimIdentity,
     externalModuleKeys,
+    withWiredModules,
     importSelects,
     importCanBeLocal,
     externalResolvedFacts,
@@ -127,6 +128,7 @@ import Control.Monad (forM, unless)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.Char (digitToInt, isAlpha, isUpper)
+import Data.Containers.ListUtils (nubOrd, nubOrdOn)
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
@@ -145,8 +147,9 @@ import Data.Text.Encoding.Error (lenientDecode)
 import Data.Text.Foreign qualified as Text.Foreign
 import GHC.IO.Exception (IOException (..))
 import Numeric.Natural (Natural)
-import System.Directory (createDirectoryIfMissing)
+import System.Directory (createDirectory, createDirectoryIfMissing)
 import System.FilePath (takeDirectory, takeExtension, (</>))
+import System.IO.Error (isAlreadyExistsError, tryIOError)
 import Aihc.Cli.Install.Types
   ( ByModule,
     InstalledPackage (..),
@@ -158,6 +161,7 @@ import Aihc.Cli.Install.Types
     sourceName,
     stableHash,
     wiredTypeModules,
+    wiredInterfaceModules,
   )
 
 byModuleFromList :: [(ModuleKey, value)] -> ByModule value
@@ -220,13 +224,26 @@ dependencyPrimIdentity resolvePackage dependencies =
             installedName dependency == "aihc-prim"
           ]
 
+-- | The imports of a unit without duplicates, with the modules that the
+-- compiler uses itself. Almost all of the result is these modules, thus the
+-- function searches only the imports.
+withWiredModules :: [(Maybe Text, Text)] -> [(Maybe Text, Text)]
+withWiredModules imports = own <> filter (`Set.notMember` Set.fromList own) wiredDependencies
+  where
+    own = nubOrd imports
+
+wiredDependencies :: [(Maybe Text, Text)]
+wiredDependencies = nubOrd [(Nothing, name) | name <- wiredInterfaceModules]
+
 -- | The keys of the modules a unit imports from the dependency packages:
 -- every package that exposes a module of an imported name, since the
 -- resolver sees them all and decides between them. An import with a
 -- package qualifier takes only the module of that package.
 externalModuleKeys :: ModuleProvider -> Package -> [Text] -> [(Maybe Text, Text)] -> [ModuleKey]
 externalModuleKeys provider own unitNames dependencies =
-  nub
+  -- The dependencies have no duplicates. Thus, only an import with a
+  -- package qualifier can give a key that a different import also gives.
+  (if any (isJust . fst) dependencies then nubOrdOn (\(ModuleKey package name) -> (name, package)) else id)
     [ ModuleKey package name
     | dependency@(_, name) <- dependencies,
       package <- providerPackagesOf provider name,
@@ -256,6 +273,8 @@ importCanBeLocal ownName qualifier =
 
 -- | The resolve facts of the modules a unit imports from the dependency
 -- packages, read now if no unit read them before.
+--
+-- The dependencies must have no duplicates.
 externalResolvedFacts :: ModuleProvider -> Package -> [Text] -> [(Maybe Text, Text)] -> IO [(ModuleKey, ResolvedModuleFacts)]
 externalResolvedFacts provider own unitNames dependencies =
   forM (externalModuleKeys provider own unitNames dependencies) $ \key ->
@@ -1062,7 +1081,7 @@ writeTypeArtifact uniqueBase artifactPath imports boots unitNames source interfa
   let path = artifactPath source
       name = sourceModuleName source
       (artifactBytes, digestBytes) = encodeTypeArtifactParts (TypeArtifact name Map.empty imports boots (filter (/= name) unitNames) uniqueBase interface)
-  createDirectoryIfMissing True (takeDirectory path)
+  makeArtifactDirectory (takeDirectory path)
   BL.writeFile path artifactBytes
   pure (T.pack (stableHash [BL.toStrict digestBytes]))
 
@@ -1128,13 +1147,26 @@ noTypeDigests = TypeDigests "" ""
 -- scope inside it, taken from the bytes as written.
 writeArtifact :: (String -> IO ()) -> ModuleExports -> Package -> FilePath -> SourceModule -> IO (Text, Text)
 writeArtifact verbose exports package path source = do
-  createDirectoryIfMissing True (takeDirectory path)
+  makeArtifactDirectory (takeDirectory path)
   let name = sourceModuleName source
       scope = fromMaybe (error "missing resolve scope") (lookupModuleExport (ModuleKey package name) exports)
       (artifactBytes, scopeBytes) = encodeResolveArtifactParts (ResolveArtifact name scope)
   BS.writeFile path artifactBytes
   verbose ("Write resolve context: " <> T.unpack name)
   pure (name, T.pack (stableHash [scopeBytes]))
+
+-- | Make a directory and its parents if they do not exist.
+--
+-- Almost always the parent exists. 'createDirectoryIfMissing' first splits
+-- the path into all its parents, and that costs more than the call to the
+-- system. Thus, try the directory alone first.
+makeArtifactDirectory :: FilePath -> IO ()
+makeArtifactDirectory directory =
+  tryIOError (createDirectory directory) >>= \case
+    Right () -> pure ()
+    Left problem
+      | isAlreadyExistsError problem -> pure ()
+      | otherwise -> createDirectoryIfMissing True directory
 
 -- | Read a type artifact and report its path if the bytes are not valid.
 readTypeArtifactFile :: FilePath -> IO TypeArtifact
