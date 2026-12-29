@@ -931,6 +931,12 @@ static inline int aihc_header_is_tag_word(AihcSlot header) {
   return (header & AIHC_HEADER_TAG_WORD) != 0;
 }
 
+/* The number of a tag word. The high half of the tag word of a thunk has the
+   place of its entry. */
+static inline AihcSlot aihc_header_number(AihcSlot header) {
+  return (AihcSlot)((uint32_t)header >> AIHC_HEADER_NUMBER_SHIFT);
+}
+
 static inline AihcObjectKind aihc_header_kind(AihcSlot header) {
   return (AihcObjectKind)((header >> AIHC_HEADER_KIND_SHIFT) &
                           AIHC_HEADER_KIND_MASK);
@@ -957,7 +963,7 @@ static inline unsigned aihc_shape_pointers(unsigned shape) {
 /* The info table of a header that is not a forwarding header. */
 static inline const AihcInfo *aihc_header_info_table(AihcSlot header) {
   if (aihc_header_is_tag_word(header)) {
-    return aihc_program_infos[header >> AIHC_HEADER_NUMBER_SHIFT];
+    return aihc_program_infos[aihc_header_number(header)];
   }
   return (const AihcInfo *)(uintptr_t)(header & ~AIHC_HEADER_TAG_MASK);
 }
@@ -988,7 +994,7 @@ static inline AihcSlot aihc_frame_word(const AihcInfo *info) {
    table is an address, so the array decides whether the word is a tag word. */
 static inline AihcSlot aihc_info_header(const AihcInfo *info) {
   AihcSlot word = (AihcSlot)(uintptr_t)info->backend_entry;
-  AihcSlot number = word >> AIHC_HEADER_NUMBER_SHIFT;
+  AihcSlot number = aihc_header_number(word);
   if (!aihc_header_is_tag_word(word) || number == 0 ||
       number > (uintptr_t)aihc_program_infos[0] ||
       aihc_program_infos[number] != info) {

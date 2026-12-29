@@ -77,7 +77,8 @@ entry:
   br %is_tag_word, tag_word, address
 
 tag_word:
-  %number = shr.u i64 %header_word, @AIHC_HEADER_NUMBER_SHIFT
+  %number_shifted = shr.u i64 %header_word, @AIHC_HEADER_NUMBER_SHIFT
+  %number = and i64 %number_shifted, 131071
   %table = call @aihc_program_info(%number)
   return %table
 
@@ -222,7 +223,8 @@ entry:
   br %is_tag_word, number, plain
 
 number:
-  %number = shr.u i64 %word, @AIHC_HEADER_NUMBER_SHIFT
+  %number_shifted = shr.u i64 %word, @AIHC_HEADER_NUMBER_SHIFT
+  %number = and i64 %number_shifted, 131071
   %limit_word = call @aihc_program_info(0)
   %limit = ptr.to_int %limit_word
   %in_array = le.u i64 %number, %limit

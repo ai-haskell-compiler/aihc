@@ -2033,7 +2033,7 @@ heapInfoTable env word
       isTagWord <- headerIsTagWord word
       terminate (Branch isTagWord (Target numberedLabel []) (Target addressLabel []))
       beginBlock numberedLabel []
-      number <- emitValue "info_number" I64 (Binary ShrU I64 word (OperandLiteral (LitInt (toInteger headerNumberShift))))
+      number <- headerNumber word
       offset <- emitValue "info_offset" I64 (Binary Mul I64 (typedOperand number) (OperandLiteral (LitInt (toInteger (lowerWordSize target)))))
       requireExternData programInfosSymbol
       place <- emitValue "info_place" Ptr (PtrAdd (OperandLiteral (LitSymbol programInfosSymbol)) (typedOperand offset))
@@ -2045,6 +2045,13 @@ heapInfoTable env word
       result <- fresh "header"
       beginBlock doneLabel [(result, Ptr)]
       pure (Typed (OperandVar result) Ptr)
+
+-- | The number of the info table in a tag word. The high half of the tag word
+-- of a thunk has the place of its entry.
+headerNumber :: Operand -> LowerM Typed
+headerNumber word = do
+  shifted <- emitValue "info_shifted" I64 (Binary ShrU I64 word (OperandLiteral (LitInt (toInteger headerNumberShift))))
+  emitValue "info_number" I64 (Binary And I64 (typedOperand shifted) (OperandLiteral (LitInt (2 ^ (17 :: Int) - 1))))
 
 headerIsTagWord :: Operand -> LowerM Operand
 headerIsTagWord word = do
@@ -2757,6 +2764,7 @@ headerTagWord info number =
     + 2 ^ headerKindShift * toInteger kind
     + 2 ^ (6 :: Int) * shape
     + 2 ^ headerNumberShift * number
+    + (if kind == runtimeObjectThunk then 2 ^ headerEntryShift * (0x5a000000 + number) else 0)
   where
     kind = infoObjectKind info
     fields = infoFields info
@@ -2770,6 +2778,12 @@ headerTagWord info number =
 headerTagBit :: Integer
 headerTagBit = 4
 
+-- | The place of the high half of a tag word. For a thunk, it is the distance
+-- from 'programInfosSymbol' to the entry. The compiler writes a mark and the
+-- number of the table, and a script puts the distance into the program.
+headerEntryShift :: Int
+headerEntryShift = 32
+
 headerKindShift, headerNumberShift :: Int
 headerKindShift = 4
 headerNumberShift = 15
@@ -2780,6 +2794,12 @@ infoHeader :: LowerEnv -> Symbol -> Typed
 infoHeader env symbol = case Map.lookup symbol (envHeaderWords env) of
   Just word -> Typed (OperandLiteral (LitInt word)) I64
   Nothing -> Typed (OperandLiteral (LitSymbol symbol)) Ptr
+
+-- | The low half of a tag word. It is different for each table.
+lowHeader :: Typed -> Typed
+lowHeader header = case header of
+  Typed (OperandLiteral (LitInt word)) I64 -> Typed (OperandLiteral (LitInt (word `mod` 2 ^ headerEntryShift))) I32
+  _ -> header
 
 -- | The pointer bitmap one info table describes.
 infoBitmap :: RuntimeInfo -> BS.ByteString
@@ -3987,7 +4007,7 @@ compileCpsUpdate ctx env entry place node = do
           target <- targetM
           youngLabel <- freshLabel "update_young"
           placeLabel <- freshLabel "update_place"
-          let Typed own ty = infoHeader (ctxEnv ctx) symbol
+          let Typed own ty = lowHeader (infoHeader (ctxEnv ctx) symbol)
           header <- loadSlot HeapRegion "thunk_header" ty thunk 0
           unclaimed <- emitValue "unclaimed" I1 (Compare Eq ty (typedOperand header) own)
           terminate (Branch (typedOperand unclaimed) (Target youngLabel []) (Target otherLabel []))
@@ -7673,7 +7693,15 @@ enterThunkChecks env entersAll object continuation tests fallback = do
     then branchWith (evaluatedChecks word form object continuation)
     else terminate (Jump (Target fallback []))
   beginBlock thunkLabel []
-  headerTagChecks env word tests fallback
+  if length (objectTagSymbols env tests) > tableCompareLimit
+    then do
+      requireExternData programInfosSymbol
+      distance <- emitValue "entry_distance" I64 (Binary ShrS I64 (typedOperand word) (OperandLiteral (LitInt (toInteger headerEntryShift))))
+      place <- emitValue "entry_place" Ptr (PtrAdd (OperandLiteral (LitSymbol programInfosSymbol)) (typedOperand distance))
+      address <- emitValue "entry_address" I64 (PtrToInt (typedOperand place))
+      entry <- emitValue "entry" Code (PtrFromInt (typedOperand address))
+      terminate (TailCallIndirect (typedOperand entry) (contextOperands context <> [object, continuation]) (Signature (contextTypes <> [Ptr, Ptr]) [] AihcConvention))
+    else headerTagChecks env word tests fallback
 
 -- | The info tables of the tags that a case tests, with the labels.
 objectTagSymbols :: LowerEnv -> [(GrinNodeTag, Label)] -> [(Symbol, Label)]
@@ -7716,8 +7744,10 @@ headerTagChecks env word tests fallback =
 
 -- | Whether a header word is the one of a new object of an info table.
 headerMatches :: LowerEnv -> Typed -> Symbol -> LowerM Typed
-headerMatches env word symbol = case infoHeader env symbol of
-  Typed own I64 -> emitValue "matches" I1 (Compare Eq I64 (typedOperand word) own)
+headerMatches env word symbol = case lowHeader (infoHeader env symbol) of
+  Typed own I32 -> do
+    low <- emitValue "header_low" I32 (Convert Trunc I64 (typedOperand word) I32)
+    emitValue "matches" I1 (Compare Eq I32 (typedOperand low) own)
   Typed own _ -> do
     header <- emitValue "header" Ptr (PtrFromInt (typedOperand word))
     emitValue "matches" I1 (Compare Eq Ptr (typedOperand header) own)

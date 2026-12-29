@@ -278,7 +278,7 @@ static const AihcCostCentre *aihc_cost_thunk_centre(AihcCostTree *tree,
   }
   AihcSlot header = ((const AihcValue *)thunk)->header;
   if (aihc_header_is_tag_word(header) &&
-      header >> AIHC_HEADER_NUMBER_SHIFT > (uintptr_t)aihc_program_infos[0]) {
+      aihc_header_number(header) > (uintptr_t)aihc_program_infos[0]) {
     return NULL;
   }
   uintptr_t info = (uintptr_t)aihc_header_info_table(header);

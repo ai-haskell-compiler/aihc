@@ -120,6 +120,11 @@ type EnumerateM = State EnumerateState
 enumerateSetLimit :: Int
 enumerateSetLimit = 12
 
+-- | A set with more thunks uses the direct entry in the header, which is the
+-- same code for each set.
+thunkSetLimit :: Int
+thunkSetLimit = 4
+
 -- | Make each evaluation and each application of a program call a function
 -- that selects the entry by the tag of the object. The set has the entries
 -- of all thunks. The analysis is the analysis of this program. Without an
@@ -189,7 +194,7 @@ enumerateEvalApply analysis thunks program =
       case known of
         Nothing -> thunks
         Just (PossibleTags tags unknown)
-          | unknown, Set.size escapedThunks > enumerateSetLimit -> thunks
+          | unknown, Set.size escapedThunks > thunkSetLimit -> thunks
           | otherwise -> thunkTags tags <> if unknown then escapedThunks else Set.empty
     thunkTags tags = Set.intersection thunks (Set.fromList [name | GrinThunk name <- Set.toList tags])
     escapedThunks = thunkTags escaped
@@ -213,7 +218,7 @@ enumerateEvalApply analysis thunks program =
               pure name
 
     evalFunction members
-      | Set.size members > enumerateSetLimit = pure allThunks
+      | Set.size members > thunkSetLimit = pure allThunks
       | otherwise = do
           known <- gets (Map.lookup members . enumerateEvals)
           case known of

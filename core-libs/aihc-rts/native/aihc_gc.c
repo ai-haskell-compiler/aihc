@@ -10056,7 +10056,7 @@ static size_t aihc_compact_import_words(AihcValue *value, size_t words,
   if (aihc_header_is_tag_word(value->header)) {
     /* The number of a tag word does not depend on the address of the
        executable. */
-    AihcSlot number = value->header >> AIHC_HEADER_NUMBER_SHIFT;
+    AihcSlot number = aihc_header_number(value->header);
     if (number == 0 || number > (uintptr_t)aihc_program_infos[0]) {
       return 0;
     }

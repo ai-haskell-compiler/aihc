@@ -507,6 +507,8 @@ invariantCode function =
     isInvariant operation = case operation of
       LoadInvariant Code _ _ -> True
       Load Code address _ -> addressRegion address == StackRegion
+      -- The place of the entry of a thunk, from the header of the thunk.
+      PtrFromInt _ -> True
       _ -> False
 
 -- | The blocks a terminator can continue at, in the order it names them.
