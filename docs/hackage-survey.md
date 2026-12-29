@@ -32,7 +32,7 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 515
-- Packages that compile with aihc: 484
+- Packages that compile with aihc: 486
 - Packages that do not compile with GHC: 411
 - Packages whose test suites pass with aihc: 251
 - Packages whose test suites fail with aihc: 10
@@ -160,8 +160,8 @@ compile again the packages that failed with aihc, give the option
 | copilot | 4.8.2 | pass | - |  |
 | copilot-c99 | 4.8.2 | pass | pass |  |
 | copilot-core | 4.8.2 | pass | pass |  |
-| copilot-language | 4.8.2 | fail | - | In copilot-interpreter-4.8.2: FC lint failed after inline grow [1] Copilot.Interpret.Render: |
-| copilot-libraries | 4.8.2 | fail | - | In parameterized-utils-2.1.11.0: FC lint failed after specialise top Data.Parameterized.Vector: |
+| copilot-language | 4.8.2 | pass | - |  |
+| copilot-libraries | 4.8.2 | pass | - |  |
 | cpphs | 1.20.10 | pass | none |  |
 | cql-io | 2.0.0 | pass | - |  |
 | criterion | 1.6.5.0 | pass | pass |  |
