@@ -334,7 +334,11 @@ specialiseTopProgram primPackage home program =
           content =
             [Left argument | (binder, argument) <- zip (prefixTypes prefix) types, binderName binder `Set.member` determined]
               <> [Right argument | (True, argument) <- zip mask dictionaries]
-      variables <- List.nub . concat <$> mapM argumentTypeVariables content
+      named <- concat <$> mapM argumentTypeVariables content
+      -- The kind of a variable can name a variable that the content does
+      -- not name. The binder of that variable comes first.
+      let withKind variable = concatMap withKind (foldMap (typeVariablesInOrder . binderType) (Map.lookup variable typeScope)) <> [variable]
+          variables = List.nub (concatMap withKind named)
       kinds <- mapM (\variable -> binderType <$> Map.lookup variable typeScope) variables
       let canonical = [Name ("$t" <> T.pack (show index)) SortTypeVariable (OriginLocal (Unique (negate (index + 1)))) | index <- [0 .. length variables - 1]]
           renaming = Map.fromList (zip variables (map TyVar canonical))
@@ -378,12 +382,24 @@ specialiseTopProgram primPackage home program =
         _ -> pure []
 
 -- | The type parameters of a prefix that the fixed dictionaries of a
--- partial copy name.
+-- partial copy name. See 'prefixVariables'.
 partialDetermined :: Prefix -> [Bool] -> Set Name
 partialDetermined prefix mask =
-  Set.intersection
-    (Set.fromList (map binderName (prefixTypes prefix)))
-    (Set.unions [typeVariables (binderType binder) | (True, binder) <- zip mask (prefixDictionaries prefix)])
+  prefixVariables prefix [binder | (True, binder) <- zip mask (prefixDictionaries prefix)]
+
+-- | The type parameters of a prefix that the types of some dictionary
+-- parameters name, and the ones that the kinds of these parameters name.
+-- A copy that fixes a type parameter must also fix the parameters of its
+-- kind.
+prefixVariables :: Prefix -> [Binder] -> Set Name
+prefixVariables prefix dictionaries =
+  -- The kind of a parameter names only parameters in front of it.
+  foldr addKind named (prefixTypes prefix) `Set.intersection` Set.fromList (map binderName (prefixTypes prefix))
+  where
+    named = Set.unions (map (typeVariables . binderType) dictionaries)
+    addKind binder found
+      | binderName binder `Set.member` found = found <> typeVariables (binderType binder)
+      | otherwise = found
 
 -- | Whether a dictionary argument names only top-level values, with any
 -- types: a constant instance at the types of the caller.
@@ -538,7 +554,7 @@ dictionaryTypes :: Prefix -> [Binder]
 dictionaryTypes prefix =
   [binder | binder <- prefixTypes prefix, Set.member (binderName binder) named]
   where
-    named = Set.unions (map (typeVariables . binderType) (prefixDictionaries prefix))
+    named = prefixVariables prefix (prefixDictionaries prefix)
 
 -- | The arguments of a call for the given static types and the
 -- dictionaries of a prefix: the key of a top-level copy.
