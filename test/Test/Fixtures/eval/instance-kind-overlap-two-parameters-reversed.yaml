@@ -1,0 +1,25 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, MultiParamTypeClasses, PolyKinds, RankNTypes, ScopedTypeVariables, GADTs, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Bool (..), Type)
+  data Q (a :: j) (b :: k) = Q
+  data Which = Both | First | Neither
+  class M (a :: j) (b :: k) where
+    m :: Q a b -> Which
+  instance {-# OVERLAPS #-} M (a :: Type) (b :: Type) where
+    m _ = Both
+  instance {-# OVERLAPS #-} M (a :: j) (b :: j) where
+    m _ = First
+  instance {-# OVERLAPPABLE #-} M (a :: j) (b :: k) where
+    m _ = Neither
+  data T
+  data F (a :: Bool) = F
+  data All = All Which Which Which
+  result :: All
+  result = All (m (Q :: Q T T)) (m (Q :: Q F F)) (m (Q :: Q T F))
+expression: result
+output: "All Both First Neither"
+status: pass
+reason: "Two parameters with one kind variable are more specific than two parameters with two kind variables, and two known kinds are the most specific. The most general instance is last."

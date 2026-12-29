@@ -11,5 +11,5 @@ modules:
     pick _ _ = ()
   call = pick () ()
 typechecks: [false]
-status: xfail
-reason: Both instances match, and neither is more specific.
+status: pass
+reason: "Both instances match, and neither is more specific, so the order of the instances must not select one."

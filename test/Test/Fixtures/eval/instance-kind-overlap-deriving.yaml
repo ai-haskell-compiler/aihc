@@ -1,0 +1,22 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, TypeOperators, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Bool (..), Type)
+  import GHC.Classes (Eq (..))
+  data T
+  class Missing (a :: k)
+  data W (a :: k) = W
+  instance {-# OVERLAPPABLE #-} Missing a => Eq (W (a :: k)) where
+    _ == _ = False
+  instance Eq (W (a :: Type)) where
+    _ == _ = True
+  data D (a :: Type) = D (W a)
+    deriving Eq
+  result :: Bool
+  result = D (W :: W T) == D W
+expression: result
+output: "True"
+status: pass
+reason: "The derived instance uses the instance for the kind Type, thus its context does not get the constraint Missing a of the general instance."

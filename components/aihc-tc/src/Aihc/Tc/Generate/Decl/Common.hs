@@ -66,9 +66,10 @@ import Aihc.Tc.Deriving.Context (typeTyVars)
 import Aihc.Tc.Env (AssociatedTypeInfo (..), DataFamilyInstanceInfo (..), InstanceInfo (..), TyConFlavor, TyConInfo (..), dataFamilyAxiomKey, dataFamilyAxiomName, instanceIsForClass)
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeKindMetas, generalizeMetasOfKinds)
-import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkClassArguments, freeTypeVars, freshKindMeta, makeParamEnv, tcTypeKind, zonkKind)
+import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkClassArguments, freeTypeVars, freshKindMeta, makeParamEnv, tcTypeKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
+import Aihc.Tc.Solve.KindMatch (matchVariableKinds)
 import Aihc.Tc.Syntax
   ( SourceSpan,
     ClassDecl (..),
@@ -112,7 +113,7 @@ import Aihc.Tc.Types
 import Aihc.Tc.Wiring (TcWiring (..))
 import Aihc.Tc.Zonk (defaultTyVarKinds, zonkPred, zonkType)
 import Control.Applicative ((<|>))
-import Control.Monad (filterM, (>=>))
+import Control.Monad (filterM)
 import Data.Char (isAlphaNum, ord)
 import Data.Containers.ListUtils (nubOrdOn)
 import Data.List (find, nub, partition, (\\))
@@ -484,7 +485,7 @@ lookupInstanceDictName origin place classTyCon headTys = do
           -- Both directions preserve type structure and permit fresh type variables.
           && isJust (matchTypes (iiHead info) headTys)
           && isJust (matchTypes headTys (iiHead info))
-  matched <- filterM sameKinds (filter matches instances)
+  matched <- filterM (fmap (== Just []) . sameKindsAfter headTys . iiHead) (filter matches instances)
   atPlace <- case matched of
     _ : _ : _ | isJust place -> filterM (fmap (== place) . getInstanceSpan origin . iiDictName) matched
     _ -> pure []
@@ -493,22 +494,24 @@ lookupInstanceDictName origin place classTyCon headTys = do
     Nothing ->
       bootInstanceDictName origin classTyCon headTys
         >>= maybe (allocateInstanceDictName origin (tyConName classTyCon) headTys) pure
+
+-- | The kind metas that must get a kind before two instance heads that match
+-- each other have the same kinds. There is no result if the kinds differ:
+-- @R (a :: Type)@ and @R (a :: k)@ are two instances.
+sameKindsAfter :: [TcType] -> [TcType] -> TcM (Maybe [(Unique, TcType)])
+sameKindsAfter left right = do
+  forward <- matchedVariableKinds left right
+  backward <- matchedVariableKinds right left
+  pure ((<>) <$> forward <*> backward)
   where
-    sameKinds info = do
-      forward <- matchedVariableKinds (iiHead info) headTys
-      backward <- matchedVariableKinds headTys (iiHead info)
-      pure (forward && backward)
     matchedVariableKinds patterns targets = case matchTypes patterns targets of
-      Nothing -> pure False
-      Just substitution -> do
-        let variables = concatMap typeTyVars patterns
-            pairs = [(variable, target) | variable <- variables, Just target <- [Map.lookup (tvUnique variable) substitution]]
-        patternKinds <- mapM (zonkKind . tvKind . fst) pairs
-        targetKinds <- mapM ((tcTypeKind >=> zonkKind) . snd) pairs
-        pure (isJust (matchTypes patternKinds targetKinds))
+      Nothing -> pure Nothing
+      Just substitution -> fmap snd <$> matchVariableKinds pure (concatMap typeTyVars patterns) substitution
 
 -- | The dictionary name of the boot instance with the same class and the
--- same head, up to the names of the type variables. GHC also gives the
+-- same head, up to the names of the type variables, but with the kinds of
+-- the type variables. An importer of the boot file uses that name, thus
+-- another instance with the same head types must not get it. GHC also gives the
 -- real instance the name of the boot instance.
 bootInstanceDictName :: TcModuleIdentity -> TyCon -> [TcType] -> TcM (Maybe Text)
 bootInstanceDictName origin classTyCon headTys = do
@@ -524,7 +527,8 @@ bootInstanceDictName origin classTyCon headTys = do
         where
           bootHead = map eraseKindArguments (iiHead info)
       realHead = map eraseKindArguments headTys
-  pure (iiDictName <$> find matches bootInstances)
+  open <- mapM (\info -> (,iiDictName info) <$> sameKindsAfter realHead (map eraseKindArguments (iiHead info))) (filter matches bootInstances)
+  pure (listToMaybe ([name | (Just [], name) <- open] <> [name | (Just _, name) <- open]))
 
 typeConstructorModule :: TcType -> Maybe Text
 typeConstructorModule ty =

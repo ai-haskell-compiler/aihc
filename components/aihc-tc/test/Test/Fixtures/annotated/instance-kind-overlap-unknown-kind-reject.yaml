@@ -1,0 +1,19 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, MultiParamTypeClasses, PolyKinds, RankNTypes, ScopedTypeVariables, GADTs, UndecidableInstances #-}
+  module Test where
+  import GHC.Types (Bool (..), Type)
+  data P (a :: k) = P
+  data Kind = Any | Star | Arrow
+  class R (a :: k) where
+    r :: P a -> Kind
+  instance {-# OVERLAPPABLE #-} R (a :: k) where
+    r _ = Any
+  instance R (a :: Type) where
+    r _ = Star
+  bad :: Kind
+  bad = r P
+typechecks: [false]
+status: pass
+reason: "The kind of the argument is not known, and the instance R (a :: Type) can match later, thus the general instance is not correct."
