@@ -416,7 +416,7 @@ compile again the packages that failed with aihc, give the option
 | safe-exceptions | 0.1.7.4 | pass | ghc fail |  |
 | safecopy | 0.10.4.3 | pass | - |  |
 | sbp | 6.5.2 | fail | - | timed out after 1800 seconds |
-| sbv | 14.9 | fail | - | out of memory at 15 GB, after Data.SBV.Compilers.C.Backend grows to 10 million terms in the inliner |
+| sbv | 14.9 | fail | - | out of memory at 15 GB, after Data.SBV.Compilers.C.Backend grows to 10 million terms in the optimizer |
 | scientific | 0.3.10.0 | pass | pass |  |
 | semialign | 1.4 | pass | none |  |
 | semigroupoids | 6.0.2 | pass | none |  |
