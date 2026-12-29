@@ -114,6 +114,13 @@ stackage *ARGS:
 stackage-corpus *ARGS:
   nix develop .#stackage --quiet --command scripts/stackage-corpus.sh "$@"
 
+# Compare the parser, name resolution, and the type checker of released versions of AIHC.
+# Get the corpus with `just stackage-corpus download` first. Give --help to see the options.
+# Usage: just stackage-releases [RELEASE...] [--package NAME...] [--rounds N]
+[positional-arguments]
+stackage-releases *ARGS:
+  nix develop .#stackage --quiet --command python3 scripts/stackage-releases.py "$@"
+
 # Regenerate the committed Unicode tables from pinned UCD inputs.
 generate-unicode:
   nix run .#generate-unicode
