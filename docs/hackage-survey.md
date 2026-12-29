@@ -32,10 +32,10 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 515
-- Packages that compile with aihc: 479
+- Packages that compile with aihc: 478
 - Packages that do not compile with GHC: 411
-- Packages whose test suites pass with aihc: 234
-- Packages whose test suites fail with aihc: 26
+- Packages whose test suites pass with aihc: 233
+- Packages whose test suites fail with aihc: 27
 - Packages whose test suites fail with GHC: 65
 
 ## Packages that compile with GHC
@@ -181,7 +181,7 @@ compile again the packages that failed with aihc, give the option
 | data-default | 0.8.0.2 | pass | pass |  |
 | data-default-class | 0.2.0.0 | pass | none |  |
 | data-fix | 0.3.4 | pass | none |  |
-| dataframe | 3.8.0.0 | pass | - |  |
+| dataframe | 3.8.0.0 | fail | - | In dataframe-operations-2.7.0.0: FC lint failed after specialise top DataFrame.Operations.Subset: |
 | dbus | 1.4.3 | pass | ghc fail |  |
 | debian | 4.1.2 | pass | pass |  |
 | deepseq | 1.5.2.0 | pass | pass |  |
@@ -279,7 +279,7 @@ compile again the packages that failed with aihc, give the option
 | hslogger | 1.3.2.0 | pass | pass |  |
 | hslua | 2.5.0 | pass | pass |  |
 | hspec | 2.11.18 | pass | none |  |
-| hspec-core | 2.11.18 | pass | pass |  |
+| hspec-core | 2.11.18 | pass | fail | Test suite spec: FAIL (exit code 1) |
 | hspec-discover | 2.11.18 | pass | pass |  |
 | hspec-expectations | 0.8.4 | pass | pass |  |
 | hspec-meta | 2.11.18 | pass | none |  |
