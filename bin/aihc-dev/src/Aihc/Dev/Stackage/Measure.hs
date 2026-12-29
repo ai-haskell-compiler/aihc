@@ -27,6 +27,7 @@ import Aihc.Cli.Install
     builtinFunctionModules,
     completeInstanceFacts,
     externalResolvedFacts,
+    withWiredModules,
     externalTypedFacts,
     importedModuleReaches,
     interfaceInstanceProviders,
@@ -43,7 +44,6 @@ import Aihc.Cli.Install
     unitFactsPath,
     unitLabel,
     unitUniqueBase,
-    wiredInterfaceModules,
     writeArtifact,
     writeTypeArtifact,
   )
@@ -66,9 +66,10 @@ import Control.DeepSeq (force, rnf)
 import Control.Exception (SomeAsyncException, SomeException, displayException, evaluate, fromException, throwIO, try)
 import Control.Monad (foldM, foldM_, forM, forM_, void, zipWithM_)
 import Data.ByteString.Lazy qualified as BL
+import Data.Containers.ListUtils (nubOrd)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.IntSet qualified as IntSet
-import Data.List (nub)
+import Data.List (partition)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, mapMaybe, maybeToList)
@@ -90,8 +91,39 @@ data Finished = Finished
     -- | The same directory as a source of interfaces.
     finishedSource :: !PackageSource,
     -- | The modules whose interfaces are on the disk.
-    finishedModules :: !(Set Text)
+    finishedModules :: !(Set Text),
+    -- | The exposed modules that have an interface, and the other exposed
+    -- modules. Each package above reads the two lists.
+    finishedExposed :: ![Text],
+    finishedMissing :: ![Text]
   }
+
+-- | The finished packages by name, and the place of each package unit. Each
+-- package adds itself to the two maps. A new map of all the places for each
+-- package makes the time quadratic in the number of packages.
+data FinishedPackages = FinishedPackages
+  { finishedByName :: !(Map Text Finished),
+    finishedLocator :: !PackageLocator
+  }
+
+noFinishedPackages :: FinishedPackages
+noFinishedPackages = FinishedPackages Map.empty Map.empty
+
+-- | Add a package with the directory and the modules of its interfaces.
+addFinished :: CorpusPackage -> FilePath -> Set Text -> FinishedPackages -> FinishedPackages
+addFinished package directory modules (FinishedPackages names locator) =
+  rnf exposed `seq`
+    rnf missing `seq`
+      FinishedPackages
+        (Map.insert (corpusName package) (finishedWith exposed missing) names)
+        (Map.insert (PackageId (corpusIdentity package)) source locator)
+  where
+    source = storePackage directory
+    finishedWith = Finished package directory source modules
+    -- A package can expose its own module with a different name. Thus, the
+    -- test needs the package itself.
+    own = finishedWith [] []
+    (exposed, missing) = partition (finishedHas (Map.insert (corpusName package) own names) own) (corpusExposed package)
 
 -- | What the module groups of one package share.
 data PackageContext = PackageContext
@@ -121,6 +153,12 @@ data UnitResult = UnitResult
     resultDigests :: !(Map Text ModuleDigests)
   }
 
+-- | The groups that a package completed, and the names of their modules.
+data CompletedUnits = CompletedUnits
+  { completedResults :: !(Map UnitId UnitResult),
+    completedModules :: !(Set Text)
+  }
+
 -- | Run the phase over the corpus. The process continues from the last
 -- complete package of the events file.
 measureCorpus :: Phase -> StatePaths -> [Text] -> IO ()
@@ -133,7 +171,7 @@ measureCorpus phase paths selection = do
   createDirectoryIfMissing True (stateRun paths)
   withFile (stateEvents paths) AppendMode $ \events -> do
     hSetEncoding events utf8
-    foldM_ (step events hidden complete) Map.empty (selectPackages selection corpus)
+    foldM_ (step events hidden complete) noFinishedPackages (selectPackages selection corpus)
     writeEvent events RunFinished
   where
     step events hidden complete finished package = do
@@ -155,7 +193,7 @@ measureCorpus phase paths selection = do
       let summary = package {corpusModules = []}
       -- The names must not keep the interfaces of the package.
       evaluate (rnf done)
-      pure $! Map.insert (corpusName package) (Finished summary directory (storePackage directory) done) finished
+      pure $! addFinished summary directory done finished
 
 readEvents :: FilePath -> IO [Event]
 readEvents path = do
@@ -176,8 +214,8 @@ selectPackages names corpus = filter ((`Set.member` wanted) . corpusName) corpus
 -- | Run the phase over one package. The result is the modules whose
 -- interfaces are on the disk. The clock gets the cost that belongs to no
 -- module group.
-measurePackage :: Clock -> Phase -> StatePaths -> (Event -> IO ()) -> Set Text -> Map Text Finished -> FilePath -> CorpusPackage -> IO (Set Text)
-measurePackage clock phase paths events hidden finished directory corpus = do
+measurePackage :: Clock -> Phase -> StatePaths -> (Event -> IO ()) -> Set Text -> FinishedPackages -> FilePath -> CorpusPackage -> IO (Set Text)
+measurePackage clock phase paths events hidden FinishedPackages {finishedByName = finished, finishedLocator = locator} directory corpus = do
   let resolvePackage = Package (corpusName corpus) (PackageId (corpusIdentity corpus))
       problems = Set.fromList (mapMaybe problemModule (corpusProblems corpus))
       -- The expansion of a splice runs code. The parser reads a splice, but
@@ -190,7 +228,7 @@ measurePackage clock phase paths events hidden finished directory corpus = do
       numbers = Map.fromList [(corpusModuleName modu, (corpusModuleBytes modu, corpusModuleTokens modu)) | modu <- corpusModules corpus]
   forM_ (Map.toList (Map.fromListWith (+) ([(reasonOf hidden modu, 1) | modu <- left] <> [("not in the corpus", 1) | _ <- Set.toList problems]))) $ \(reason, count) ->
     events (UnitSkipped (corpusIdentity corpus) count reason)
-  provider <- charge clock resolvePackageCost $ packageProvider corpus resolvePackage directory finished dependencies
+  provider <- charge clock resolvePackageCost $ packageProvider corpus resolvePackage directory finished locator dependencies
   let context =
         PackageContext
           { contextPhase = phase,
@@ -204,7 +242,7 @@ measurePackage clock phase paths events hidden finished directory corpus = do
             contextUnavailable =
               Set.unions
                 [ unavailable,
-                  Set.fromList [name | found <- dependencies, name <- corpusExposed (finishedPackage found), not (finishedHas finished found name)],
+                  Set.fromList (concatMap finishedMissing dependencies),
                   Map.keysSet (Map.filter (not . originalHas finished) (externalReexports corpus))
                 ],
             contextIncomplete = broken || not (null (corpusAbsent corpus)) || length dependencies /= length (corpusDependencies corpus),
@@ -219,8 +257,8 @@ measurePackage clock phase paths events hidden finished directory corpus = do
             units = sourceModuleUnitsWithReexports (packageName resolvePackage) (corpusAliases corpus) sources
         units <$ evaluate (sum (map (length . sourceUnitSources) units))
       events . PackagePrepared (corpusIdentity corpus) =<< takeCost clock
-      results <- foldM (measureUnit clock context) Map.empty units
-      let digests = Map.unions (map resultDigests (Map.elems results))
+      results <- foldM (measureUnit clock context) (CompletedUnits Map.empty Set.empty) units
+      let digests = Map.unions (map resultDigests (Map.elems (completedResults results)))
       charge clock resolvePackageCost $ writeRecord (packageDigestsPath directory) (PackageDigests digests)
       pure (Map.keysSet digests)
   where
@@ -260,25 +298,23 @@ primitiveOf own dependencies
 -- | A provider with an empty cache. It reads the interfaces of the finished
 -- packages from the disk, and it keeps each interface while the package
 -- uses the provider.
-packageProvider :: CorpusPackage -> Package -> FilePath -> Map Text Finished -> [Finished] -> IO ModuleProvider
-packageProvider corpus resolvePackage directory finished dependencies = do
+packageProvider :: CorpusPackage -> Package -> FilePath -> Map Text Finished -> PackageLocator -> [Finished] -> IO ModuleProvider
+packageProvider corpus resolvePackage directory finished locator dependencies = do
   cache <- newProviderCache
   let primitive = primitiveOf resolvePackage dependencies
-      locator :: PackageLocator
-      locator = Map.fromList [(PackageId (corpusIdentity (finishedPackage found)), finishedSource found) | found <- Map.elems finished]
       source found names =
         ( Package (corpusName (finishedPackage found)) (PackageId (corpusIdentity (finishedPackage found))),
-          filter (finishedHas finished found) names,
+          names,
           corpusReexports (finishedPackage found),
           finishedSource found
         )
-      quoteLibrary = [source found quoteLibraryModules | corpusQuoteLibraryBelow corpus, any corpusModuleQuotes (corpusModules corpus), Just found <- [Map.lookup "aihc-internal" finished]]
+      quoteLibrary = [source found (filter (finishedHas finished found) quoteLibraryModules) | corpusQuoteLibraryBelow corpus, any corpusModuleQuotes (corpusModules corpus), Just found <- [Map.lookup "aihc-internal" finished]]
       external = Map.filter (originalHas finished) (externalReexports corpus)
   newModuleProvider
     (Fc.factIndex (primKinds primitive) primitive)
     cache
     locator
-    ( [source found (corpusExposed (finishedPackage found)) | found <- dependencies]
+    ( [source found (finishedExposed found) | found <- dependencies]
         <> quoteLibrary
         <> [(resolvePackage, Map.keys external, external, storePackage directory) | not (Map.null external)]
     )
@@ -426,7 +462,7 @@ loadModule clock context modu = do
                     },
               sourceModuleName = corpusModuleName modu,
               sourceModuleDirectory = moduleNameDirectory (corpusModuleName modu),
-              sourceModuleImports = nub (importPairs imports <> importPairs quoted),
+              sourceModuleImports = nubOrd (importPairs imports <> importPairs quoted),
               sourceModuleSourceImports = sourceImports imports,
               sourceModuleBoot = boot,
               sourceModuleImportedBoots = [],
@@ -471,13 +507,13 @@ loadModule clock context modu = do
 
 -- | Resolve, and perhaps type check, one module group. The map has the
 -- groups that the package completed. The clock is the clock of the package.
-measureUnit :: Clock -> PackageContext -> Map UnitId UnitResult -> SourceUnit -> IO (Map UnitId UnitResult)
-measureUnit packageClock context done unit = do
+measureUnit :: Clock -> PackageContext -> CompletedUnits -> SourceUnit -> IO CompletedUnits
+measureUnit packageClock context completed unit = do
   skipped <- charge packageClock resolvePackageCost (evaluate blocked)
   if skipped
     then do
       contextEvents context (UnitSkipped (corpusIdentity corpus) (length sources) "blocked by a failure below")
-      pure done
+      pure completed
     else do
       result <- runUnit context (unitLabel unit) unitNames $ \clock enter -> do
         resolved <- resolveStep context clock enter below unit
@@ -489,13 +525,14 @@ measureUnit packageClock context done unit = do
             | otherwise -> do
                 enter PhaseTypecheck
                 fmap (\facts -> UnitResult unit exports (Just facts) (Map.fromList [(name, digestsFor unit) | name <- unitNames])) <$> typecheckStep context clock done below unit exports tree
-      pure (maybe done (\found -> Map.insert (sourceUnitId unit) found done) result)
+      pure (maybe completed (\found -> CompletedUnits (Map.insert (sourceUnitId unit) found done) (foldr Set.insert (completedModules completed) unitNames)) result)
   where
+    done = completedResults completed
     corpus = contextCorpus context
     sources = sourceUnitSources unit
     unitNames = map sourceModuleName sources
     below = [found | dependency <- sourceUnitDependencies unit, Just found <- [Map.lookup dependency done]]
-    imported = nub (concatMap sourceDependencies sources)
+    imported = nubOrd (concatMap sourceDependencies sources)
     localNames = Set.fromList (concatMap (sourceLocalDependencyNames (packageName (contextPackage context))) sources)
     provided (qualifier, name) =
       name `elem` unitNames
@@ -503,7 +540,7 @@ measureUnit packageClock context done unit = do
         || any (\package -> maybe True (`elem` ["this", packageName package]) qualifier) (providerPackagesOf (contextProvider context) name)
     -- An alias has an interface when its original module has one.
     providedAlias (qualifier, name) = maybe False (\original -> provided (qualifier, original) || original `Set.member` localModules) (Map.lookup name (corpusAliases corpus))
-    localModules = Set.fromList (concatMap (map sourceModuleName . sourceUnitSources . resultUnit) (Map.elems done)) `Set.intersection` originalNames
+    localModules = Set.filter (`Set.member` completedModules completed) originalNames
     originalNames = Set.map originalOf localNames
     originalOf name = Map.findWithDefault name name (corpusAliases corpus)
     -- A module with no interface blocks the group. An import of a module
@@ -521,7 +558,7 @@ digestsFor unit =
 -- | The imports of a module group with the modules that the compiler uses
 -- itself.
 unitDependencies :: SourceUnit -> [(Maybe Text, Text)]
-unitDependencies unit = nub (concatMap sourceDependencies (sourceUnitSources unit) <> map (Nothing,) wiredInterfaceModules)
+unitDependencies unit = withWiredModules (concatMap sourceDependencies (sourceUnitSources unit))
 
 resolveStep :: PackageContext -> Clock -> (Phase -> IO ()) -> [UnitResult] -> SourceUnit -> IO (Either Stop (ModuleExports, ResolvedUnit))
 resolveStep context clock enter below unit = do

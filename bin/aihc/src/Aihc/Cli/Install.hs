@@ -89,6 +89,7 @@ module Aihc.Cli.Install
     excerptSourceLoader,
     externalIncludeDirs,
     externalResolvedFacts,
+    withWiredModules,
     externalTypedFacts,
     importedModuleReaches,
     installPackageHeaders,
@@ -390,6 +391,7 @@ import Aihc.Cli.Install.Source
     excerptSourceLoader,
     externalModuleKeys,
     externalResolvedFacts,
+    withWiredModules,
     externalTypedFacts,
     isPrivateValue,
     loadExcerptSources,
@@ -1098,7 +1100,7 @@ sessionScope compiler path = do
   known <- readIORef (sessionCompilerUnits compiler)
   let unitOfModule = Map.fromList [(sourceName other, sourceUnitId (runtimeUnit runtime)) | runtime <- Map.elems known, other <- sourceUnitSources (runtimeUnit runtime)]
       below = nub [unitId | name <- sourceLocalDependencyNames (packageName resolvePackage) source, Just unitId <- [Map.lookup name unitOfModule]]
-      dependencies = nub (sourceDependencies source <> map (Nothing,) wiredInterfaceModules)
+      dependencies = withWiredModules (sourceDependencies source)
   dependencyResults <- readDependencyResults runtimeResolveResult known below
   externalResolved <- externalResolvedFacts provider resolvePackage [sourceName source] dependencies
   let dependencyExports = moduleExportsWithOrigins [(key, providerModuleOrigin provider key) | (key, _) <- externalResolved] $ moduleExportsFromList [(key, resolvedModuleScope facts) | (key, facts) <- externalResolved]
@@ -2817,7 +2819,7 @@ partitionParsedModules graph shared build dependencies parsed = do
             storePackages = Set.fromList [packageId (moduleKeyPackage key) | (key, Nothing) <- found]
          in [runtime | (_, Just runtime) <- found]
               <> concat [Map.findWithDefault [] package closureRuntimes | package <- Set.toList storePackages]
-      unitDependencies unit = nub (concatMap sourceDependencies (sourceUnitSources unit) <> map (Nothing,) wiredInterfaceModules)
+      unitDependencies unit = withWiredModules (concatMap sourceDependencies (sourceUnitSources unit))
       -- The type-check task of a unit says that the package compiles, and
       -- the last task of a unit reports its modules as compiled.
       reportCompiling = progressReport (compileProgress config) (ProgressCompile (moduleBuildItem build))
