@@ -1,6 +1,9 @@
+-- core-libs/aihc-heap is not in this list. `aihc test all` would run its
+-- test suite with the released aihc, but the core libraries work only with
+-- the aihc of this checkout. `just check` runs the suite with that aihc. The
+-- plan finds aihc-heap as a core library.
 packages:
   core-libs/aihc-base
-  core-libs/aihc-heap
   core-libs/aihc-internal
   core-libs/aihc-prim
   core-libs/aihc-rts

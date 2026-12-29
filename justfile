@@ -56,9 +56,10 @@ check:
   TASTY_HEDGEHOG_TESTS=1000 {{aihc_test}} --test-option=--pattern --test-option='{{fast_tests}}'
 
 # Build aihc from this checkout. Then compile each core library with it, with -Wall -Werror.
+# Then run the test suite of aihc-heap, which is not a package of cabal.project.
 # The core libraries work only with the aihc of this checkout, not with the released aihc.
 core-libs-warnings:
-  nix develop --quiet --command bash -c 'set -euo pipefail; aihc build aihc --locked -O1 {{aihc_warnings}} --executable aihc -o .aihc-target/core-libs-warnings/bin >&2; scripts/check-core-libs-warnings.sh .aihc-target/core-libs-warnings/bin/aihc'
+  nix develop --quiet --command bash -c 'set -euo pipefail; aihc build aihc --locked -O1 {{aihc_warnings}} --executable aihc -o .aihc-target/core-libs-warnings/bin >&2; scripts/check-core-libs-warnings.sh .aihc-target/core-libs-warnings/bin/aihc; AIHC_CORE_LIBS_ROOT="$PWD" .aihc-target/core-libs-warnings/bin/aihc test core-libs/aihc-heap --ignore-project --lint --store .aihc-target/core-libs-tests/store --build-root .aihc-target/core-libs-tests/build'
 
 # Preview the manual at http://127.0.0.1:8000/.
 docs: docs-examples
