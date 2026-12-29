@@ -43,19 +43,19 @@ module Aihc.Native.Load
   )
 where
 
-import Control.Monad (foldM, forM, forM_, unless, when)
+import Control.Monad (foldM, forM, forM_, mfilter, unless, when)
 import Data.Bits (shiftL, shiftR, testBit, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Internal qualified as BSI
 import Data.ByteString.Unsafe qualified as BSU
-import Data.Int (Int64)
+import Data.Int (Int32, Int64)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
 import Data.List (foldl', mapAccumL)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, fromMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -131,6 +131,8 @@ data LoadRelocationKind
     RelocationArm64GotPage21
   | -- | 'RelocationArm64PageOffset12' for the slot of a symbol.
     RelocationArm64GotPageOffset12
+  | -- | A 32-bit offset from the place.
+    RelocationArm64Offset32
   | -- | A 32-bit offset from the place.
     RelocationAmd64Pc32
   | -- | A 32-bit offset from the place to a function.
@@ -362,6 +364,7 @@ relocate kind place target addend stub slot original =
     RelocationArm64GotPage21 -> withSlot page
     RelocationArm64PageOffset12 -> pageOffset (target + fromIntegral addend)
     RelocationArm64GotPageOffset12 -> withSlot pageOffset
+    RelocationArm64Offset32 -> pc32 (target + fromIntegral addend)
     RelocationAmd64Pc32 -> pc32 (target + fromIntegral addend)
     RelocationAmd64Plt32
       | fitsSigned 32 (distance (target + fromIntegral addend) place) -> pc32 (target + fromIntegral addend)
@@ -505,12 +508,12 @@ readMachO bytes = do
         | (name, symbolType, sectionOrdinal, description, value) <- rawSymbols,
           let kind = symbolType .&. 0x0e
         ]
-  loaded <- forM kept $ \(_, section) -> do
+  loaded <- forM (zip [0 ..] kept) $ \(position, (_, section)) -> do
     contents <-
       if machOFlags section .&. 0xff == 1
         then pure BS.empty
         else sliceOf "section contents" bytes (machOOffset section) (machOSize section)
-    relocations <- readMachORelocations bytes contents section
+    relocations <- readMachORelocations bytes contents section [offset | symbol <- symbols, let offset = snd <$> mfilter ((== position) . fst) (loadSymbolPlace symbol)]
     pure
       LoadSection
         { loadSectionName = machOSegment section <> "," <> machOName section,
@@ -594,12 +597,16 @@ readMachOSymbols bytes (symbolOffset, symbolCount, stringOffset, stringSize) = d
 
 -- | The relocations of a Mach-O section. An @ARM64_RELOC_ADDEND@ record
 -- gives the addend of the next record. A 64-bit address has its addend in
--- the bytes of the place.
-readMachORelocations :: ByteString -> ByteString -> MachOSection -> Either Text [LoadRelocation]
-readMachORelocations bytes contents section = go 0 Nothing []
+-- the bytes of the place. An @ARM64_RELOC_SUBTRACTOR@ record gives the base of
+-- the distance that the next record names. The base is in the same section, so
+-- the distance is an offset from the place. The last argument gives the offset
+-- in the section of each symbol of the section.
+readMachORelocations :: ByteString -> ByteString -> MachOSection -> [Maybe Word64] -> Either Text [LoadRelocation]
+readMachORelocations bytes contents section offsets = go 0 Nothing Nothing []
   where
+    bases = IntMap.fromList [(index, offset) | (index, Just offset) <- zip [0 ..] offsets]
     count = fromIntegral (machORelocationCount section) :: Int
-    go index pending found
+    go index pending base found
       | index >= count = pure (reverse found)
       | otherwise = do
           let offset = fromIntegral (machORelocationOffset section) + 8 * index
@@ -613,14 +620,20 @@ readMachORelocations bytes contents section = go 0 Nothing []
               place = fromIntegral address
               relocation relocationKind relocationAddend = LoadRelocation place relocationKind symbol relocationAddend
           case kind of
-            10 -> go (index + 1) (Just (signed24 (fromIntegral symbol))) found
+            10 -> go (index + 1) (Just (signed24 (fromIntegral symbol))) base found
+            1 -> do
+              offset' <- maybe (Left ("A distance in " <> machOName section <> " has a base in another section.")) pure (IntMap.lookup symbol bases)
+              go (index + 1) pending (Just offset') found
             _ -> do
               unless external (Left ("A relocation of " <> machOName section <> " names a section and not a symbol."))
               loaded <- case kind of
                 0
-                  | size == 3 -> do
+                  | size == 3, isNothing base -> do
                       stored <- required "relocated data" (word64At contents (fromIntegral address))
                       pure (relocation RelocationAbsolute64 (fromIntegral stored))
+                  | size == 2, Just start <- base -> do
+                      stored <- required "relocated data" (word32At contents (fromIntegral address))
+                      pure (relocation RelocationArm64Offset32 (fromIntegral (fromIntegral stored :: Int32) + fromIntegral place - fromIntegral start))
                   | otherwise -> Left "A 32-bit address relocation is not supported."
                 2 -> pure (relocation RelocationArm64Branch26 addend)
                 3 -> pure (relocation RelocationArm64Page21 addend)
@@ -628,7 +641,7 @@ readMachORelocations bytes contents section = go 0 Nothing []
                 5 -> pure (relocation RelocationArm64GotPage21 addend)
                 6 -> pure (relocation RelocationArm64GotPageOffset12 addend)
                 _ -> Left ("The Mach-O relocation type " <> T.pack (show kind) <> " is not supported.")
-              go (index + 1) Nothing (loaded : found)
+              go (index + 1) Nothing Nothing (loaded : found)
     signed24 :: Int64 -> Int64
     signed24 value = if value >= 0x800000 then value - 0x1000000 else value
 

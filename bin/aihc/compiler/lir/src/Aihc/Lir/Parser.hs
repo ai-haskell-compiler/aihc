@@ -315,6 +315,7 @@ functionItem linkage = do
   parameters <- parameterList
   results <- resultTypes
   convention <- callingConvention
+  info <- MP.optional (keyword "info" *> symbolName)
   token "{"
   blocks <- MP.some block
   token "}"
@@ -325,7 +326,8 @@ functionItem linkage = do
         functionParameters = parameters,
         functionResults = results,
         functionConvention = convention,
-        functionBlocks = blocks
+        functionBlocks = blocks,
+        functionInfo = info
       }
 
 parameterList :: Parser [(Var, Type)]

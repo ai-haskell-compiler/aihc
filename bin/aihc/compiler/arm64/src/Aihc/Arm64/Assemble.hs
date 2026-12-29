@@ -25,6 +25,7 @@ module Aihc.Arm64.Assemble
     arm64QuadSymbol,
     arm64Word,
     arm64QuadSymbolAddend,
+    arm64Distance,
     arm64Section,
     -- | Re-exported so that a caller can name the section of a statement
     -- and a label.
@@ -60,6 +61,8 @@ data Arm64Statement
   | Arm64QuadSymbol !Text
   | -- | The address of a symbol plus a constant addend.
     Arm64QuadSymbolAddend !Text !Int64
+  | -- | The 32-bit distance from the second symbol to the first one.
+    Arm64Distance !Text !Text
   | Arm64Bytes !ByteString
   | -- | An atomic access cannot join another memory access.
     Arm64AtomicCode !Arm64Instruction
@@ -343,6 +346,9 @@ arm64QuadSymbol = Arm64QuadSymbol
 arm64QuadSymbolAddend :: Text -> Int64 -> Arm64Statement
 arm64QuadSymbolAddend = Arm64QuadSymbolAddend
 
+arm64Distance :: Text -> Text -> Arm64Statement
+arm64Distance = Arm64Distance
+
 arm64Bytes :: ByteString -> Arm64Statement
 arm64Bytes = Arm64Bytes
 
@@ -363,6 +369,12 @@ applyStatement object statement =
     Arm64QuadSymbol symbol -> emitItem object (Apply (Fixup Absolute64 (SymbolName symbol) 0 8 0))
     -- Mach-O keeps the addend of an absolute relocation in the section bytes.
     Arm64QuadSymbolAddend symbol addend -> emitItem object (Apply (Fixup Absolute64 (SymbolName symbol) 0 8 (fromIntegral addend)))
+    Arm64Distance symbol base ->
+      emitItems
+        object
+        [ Apply (Fixup Arm64Distance32 (SymbolName symbol) 0 0 0),
+          Apply (Fixup Arm64DistanceBase32 (SymbolName base) 0 4 0)
+        ]
     Arm64Bytes value
       | BS.null value -> pure (Right ())
       | otherwise -> emitItem object (Bytes value)

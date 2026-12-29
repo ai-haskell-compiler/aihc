@@ -99,6 +99,8 @@ functionShape target signatures function
       putParameters writer (functionParameters function)
       putList (putEnum writer) writer (functionResults function)
       putEnum writer (conventionNumber (functionConvention function))
+      -- The code of a frame has more bytes at its start.
+      putByte writer (maybe 0 (const 1) (functionInfo function))
       putList (putBlock writer signatures) writer (functionBlocks function)
       isResolved <- readSTRef resolved
       if not isResolved

@@ -208,6 +208,10 @@ amd64Backend =
       -- which reaches the stub from anywhere in the object. Only a jump to
       -- a private label of the function can become short.
       nbTrapTrampoline = Nothing,
+      -- The displacement of the @lea@ is the last four bytes before the
+      -- code, so it is the offset of the table from the code.
+      nbInfoPrefix = \_ info -> [amd64Bytes (BS.pack [0xcc]), amd64Instruction (AmdLea RAX (Amd64RipAddress info))],
+      nbInfoEntry = [amd64Bytes (BS.pack [0x66, 0x90])],
       nbPrologueFrame = prologueFrame,
       nbCParameterMoves = cParameterMoves,
       nbTailCallFrame = cTailCallFrame,

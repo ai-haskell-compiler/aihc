@@ -131,6 +131,12 @@ data FixupKind
     -- address for a symbol in the executable.
     Arm64GotPage21
   | Arm64GotPageOffset12
+  | -- | The 32-bit distance between two symbols. Mach-O has two records for
+    -- one word: one adds the address of a symbol, and one subtracts the
+    -- address of the base symbol. Give the fixup that adds first, with a width
+    -- of zero, and then the base with the word.
+    Arm64Distance32
+  | Arm64DistanceBase32
   | Absolute64
   | X86Pc32
   | X86Plt32

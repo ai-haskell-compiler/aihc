@@ -149,6 +149,7 @@ divisionFunction hardware name =
       functionResults = [I64, I64],
       functionConvention = AihcConvention,
       functionLinkage = Inline,
+      functionInfo = Nothing,
       functionBlocks =
         [ block "entry" [] [op "zero" (Compare Eq I64 (v "divisor") (n 0))] (branch "zero" "zero" "nonzero"),
           block "zero" [] [] (Trap "integer division by zero"),
