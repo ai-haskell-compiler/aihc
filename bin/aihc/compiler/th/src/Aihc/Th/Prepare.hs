@@ -122,10 +122,11 @@ prepareSplices builtinScope exports unit imports =
     resolvedBodies = resolveSpliceBodies builtinScope exports boundUnit (map spliceBody splices)
     desugared =
       zipWith3
-        (\splice below resolved -> withBody splice (desugarSpliceBody localNames (if below then Just ownName else Nothing) (spliceBody splice) resolved))
+        (\splice below resolved -> withBody splice (desugarSpliceBody (packageId (moduleUnitPackage unit), homeModule) localNames (if below then Just ownName else Nothing) (spliceBody splice) resolved))
         splices
         (belowDeclarationSplice bound)
         resolvedBodies
+    homeModule = fromMaybe "Main" (moduleName original)
     -- A name that a declaration splice above declares is a top-level name
     -- of the module.
     ownName :: ResolutionNamespace -> Text -> GlobalName
@@ -133,7 +134,7 @@ prepareSplices builtinScope exports unit imports =
       GlobalName
         { globalNameText = text,
           globalNamePackage = packageId (moduleUnitPackage unit),
-          globalNameModule = fromMaybe "Main" (moduleName original),
+          globalNameModule = homeModule,
           globalNameNamespace = namespace
         }
 
