@@ -18,7 +18,7 @@ import Aihc.Tc.Zonk (zonkType)
 import Control.Monad (zipWithM, (<=<))
 import Data.List (nubBy)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 
 isCoercibleClass :: TyCon -> TcM Bool
 isCoercibleClass constructor = do
@@ -132,17 +132,42 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
     givenEdges (rawLeft, rawRight) = do
       left <- normalize rawLeft
       right <- normalize rawRight
-      lefts <- unwrappings [left]
-      rights <- unwrappings [right]
+      (_, lefts) <- unwrappings [left]
+      (_, rights) <- unwrappings [right]
       pure [(leftSide, rightSide) | leftSide <- lefts, rightSide <- rights]
-    -- A type and each type that it unwraps to. A recursive newtype can
-    -- unwrap to a type of the list, and the search stops there.
-    unwrappings seen@(current : _) = do
-      inner <- traverse normalize =<< representation current
-      case inner of
-        Just next | not (any (equalType next) seen) -> unwrappings (next : seen)
-        _ -> pure (reverse seen)
-    unwrappings [] = pure []
+    -- A type and each type that it unwraps to, and whether the list has an
+    -- end. A recursive newtype can unwrap to a type of the list, and the
+    -- search stops there. It can also unwrap to a larger type each time, as
+    -- @newtype N a = N (N [a])@ does, and then no type comes back. Such a
+    -- list goes through one of its newtypes again and again, thus the limit
+    -- is for each newtype. A long chain of different newtypes has no limit,
+    -- because it has an end.
+    --
+    -- When the search reaches the limit, the list stops before the first
+    -- newtype that comes back. The types after that would only make many
+    -- more edges for each given.
+    unwrappings seen@(current : earlier) = do
+      large <- tooLarge current earlier
+      if large || sameHeads current earlier >= stepLimit
+        then pure (False, beforeRepeatedHead [] (reverse seen))
+        else do
+          inner <- traverse normalize =<< representation current
+          case inner of
+            Just next | not (any (equalType next) seen) -> unwrappings (next : seen)
+            _ -> pure (True, reverse seen)
+    unwrappings [] = pure (True, [])
+    beforeRepeatedHead earlier (ty : rest) | sameHeads ty earlier == 0 = ty : beforeRepeatedHead (ty : earlier) rest
+    beforeRepeatedHead _ _ = []
+    stepLimit = 100
+    -- How many of the types are applications of the constructor of this one.
+    sameHeads (TcTyCon constructor _) types = length [() | TcTyCon constructor' _ <- types, constructor == constructor']
+    sameHeads _ _ = 0
+    -- With @newtype N a = N (N (a, a))@, the type doubles at each step, and
+    -- 100 steps have no end. Thus the search does not unwrap a large
+    -- application of a newtype that it unwrapped before.
+    tooLarge ty earlier
+      | sameHeads ty earlier > 0 && largerThan 1000000 ty = isJust <$> representation ty
+      | otherwise = pure False
     normalize = reduceTypeFamilies . applyGivenSubst givenRewriteList <=< reduceTypeFamilies <=< zonkType
     go edges visited nested rawLeft rawRight = do
       left <- normalize rawLeft
@@ -150,9 +175,22 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
       if equalType left right || any (samePair (left, right)) edges || any (samePair (right, left)) edges
         then pure True
         else
-          if length visited >= 100 || any (samePair (left, right)) visited
+          if any (samePair (left, right)) visited
             then pure False
-            else shapes edges ((left, right) : visited) nested left right
+            else do
+              -- The parts of a type can fail at the limit, and the search
+              -- then unwraps the type. With two such ways at each step, it
+              -- reaches the limit 2^100 times. See 'depthLimitHitsUsed'.
+              hitsUsed <- depthLimitHitsUsed
+              large <- (||) <$> tooLarge left (map fst visited) <*> tooLarge right (map snd visited)
+              if
+                | hitsUsed -> pure False
+                | large || length visited >= stepLimit -> False <$ countDepthLimitHit
+                | otherwise -> shapes edges ((left, right) : visited) nested left right
+    -- Undo a failed attempt, but keep the count of the hits of the limit.
+    restore saved = do
+      hits <- getsTables tcsDepthLimitHits
+      putTcState saved {tcsTables = (tcsTables saved) {tcsDepthLimitHits = hits}}
     samePair (left, right) (left', right') = equalType left left' && equalType right right'
     -- The kind arguments of two applications of one constructor are
     -- nominal, as in GHC. Thus @coerce@ does not relate @'Just \@Bool x@
@@ -207,7 +245,7 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
                 then pure True
                 else do
                   -- A failed decomposition must not keep its unifications.
-                  putTcState saved
+                  restore saved
                   inner <- unwrapEither leftType rightType
                   case inner of
                     Just (leftInner, rightInner) -> go edges visited nested leftInner rightInner
@@ -246,26 +284,27 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
           if decomposed
             then pure True
             else do
-              putTcState saved
+              restore saved
               general edges visited nested left right
     shapes edges visited nested left right = general edges visited nested left right
     -- Decompose two applications of a data type by the roles of its
-    -- parameters.
+    -- parameters. The first pair that fails stops the decomposition.
+    -- Otherwise the search also looks at the pairs after each failure, and
+    -- with a newtype that grows it needs too much time.
     decomposeArguments edges visited constructor arguments arguments' =
-      and
-        <$> sequence
-          [ do
-              phantom <- isPhantomParameter solverRoleFacts constructor index
-              representational <- Roles.isRepresentationParameter solverRoleFacts constructor index
-              if
-                | phantom -> phantomPair argument argument'
-                | representational -> go edges visited True argument argument'
-                | otherwise -> nominal argument argument'
-          | (index, (argument, argument')) <- zip [0 ..] (zip arguments arguments')
-          ]
+      allM
+        [ do
+            phantom <- isPhantomParameter solverRoleFacts constructor index
+            representational <- Roles.isRepresentationParameter solverRoleFacts constructor index
+            if
+              | phantom -> phantomPair argument argument'
+              | representational -> go edges visited True argument argument'
+              | otherwise -> nominal argument argument'
+        | (index, (argument, argument')) <- zip [0 ..] (zip arguments arguments')
+        ]
     general edges visited nested left right = do
-      leftRepresentation <- representation left
-      rightRepresentation <- representation right
+      leftRepresentation <- representationAgainst right left (map fst visited)
+      rightRepresentation <- representationAgainst left right (map snd visited)
       case (leftRepresentation, rightRepresentation) of
         (Just inner, _) -> go edges visited nested inner right
         (_, Just inner) -> go edges visited nested left inner
@@ -283,6 +322,17 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
               -- (e g a)@ solves @Coercible (e f a) (e g a)@.
               if functions then pure True else viaNested edges visited nested left right
         _ -> viaNested edges visited nested left right
+    -- Only a given can relate a type with a rigid head to a newtype that
+    -- unwraps without end. The search must come to that given, and thus it
+    -- does not unwrap the newtype. The check unwraps the whole list, so it is
+    -- only for the first application of the newtype in the search. The
+    -- visited list has the type itself as its first element.
+    representationAgainst other ty visitedTypes
+      | hasRigidHead other && sameHeads ty visitedTypes <= 1 = do
+          inner <- representation ty
+          hasEnd <- if isJust inner then fst <$> unwrappings [ty] else pure True
+          pure (if hasEnd then inner else Nothing)
+      | otherwise = representation ty
     -- The wanted that the caller solves is in its visited list, so the
     -- callback does not loop on it.
     --
@@ -313,7 +363,7 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
           if solved
             then pure True
             else do
-              putTcState saved
+              restore saved
               tryRewrites rest
     promotedApplication ty =
       case collectTypeApplications ty of
@@ -508,6 +558,33 @@ familyInstanceRepresentation constructor arguments = do
           visible <- isTermVisible (GlobalTerm package moduleName' (dciName con))
           pure (if visible then Just inner else Nothing)
         _ -> pure Nothing
+
+-- | Whether a type has more parts than this number. The function does not
+-- count the parts after that.
+largerThan :: Int -> TcType -> Bool
+largerThan limit start = remaining limit start < 0
+  where
+    remaining count ty
+      | count < 0 = count
+      | otherwise = foldl' remaining (count - 1) (parts ty)
+    parts ty =
+      case ty of
+        TcTyConApp _ kindArguments arguments -> kindArguments <> arguments
+        TcFunTy argument result -> [argument, result]
+        TcAppTy function argument -> [function, argument]
+        TcForAllTy binder body -> [tvKind binder, body]
+        TcQualTy _ body -> [body]
+        TcTyVar {} -> []
+        TcMetaTv {} -> []
+        TcArrowTy -> []
+        TcTyLit {} -> []
+
+-- | Run the checks in order and stop at the first one that fails.
+allM :: [TcM Bool] -> TcM Bool
+allM [] = pure True
+allM (check : rest) = do
+  holds <- check
+  if holds then allM rest else pure False
 
 isDataFamily :: TyCon -> TcM Bool
 isDataFamily constructor = do
