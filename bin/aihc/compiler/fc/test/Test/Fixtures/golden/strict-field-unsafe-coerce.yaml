@@ -1,0 +1,53 @@
+extensions:
+- MagicHash
+modules:
+- |
+  module Test (lock) where
+  import GHC.Prim
+  import GHC.Types
+
+  data Locker a = Locker !(Maybe a)
+
+  data Maybe a = Nothing | Just a
+
+  lock :: Maybe b -> Locker a
+  lock x = Locker (unsafeCoerce# x)
+passes:
+- inline: grow
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    unsafeCoerce# = 2.vunsafeCoerce# :: ∀(a : tRuntimeRep) (b : tRuntimeRep) (c : tTYPE a) (d : tTYPE b). FUN @a @b c d
+
+  import headers
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  type 1.tLocker (a : sType) :: sType {
+    pub strict [0] 1.cLocker :: ∀(a : sType). tMaybe a → tLocker a
+  }
+
+  type 1.tMaybe (a : sType) :: sType {
+    1.cNothing :: ∀(a : sType). tMaybe a;
+    1.cJust :: ∀(a : sType). a → tMaybe a
+  }
+
+  pub val 1.vlock :: ∀(b : sType) (a : sType). tMaybe b → tLocker a
+    = Λ(b : sType) (a : sType). λ(x : tMaybe b).
+      let! _ = prim unsafeCoerce# @sLiftedRep @sLiftedRep @(tMaybe b) @(tMaybe a) x;
+      cLocker @a (prim unsafeCoerce# @sLiftedRep @sLiftedRep @(tMaybe b) @(tMaybe a) x)
+status: pass
+reason: The simplifier puts the coercion in the case and in the strict field. The case on the coercion evaluates the operand, thus the field has a value. Before, the lint did not accept this program.
