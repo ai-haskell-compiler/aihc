@@ -32,6 +32,7 @@ import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 import Data.Sequence (Seq, ViewL (..), (|>))
 import Data.Sequence qualified as Seq
 import Data.Set (Set)
