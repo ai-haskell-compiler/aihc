@@ -14,7 +14,7 @@ import Aihc.Fc.Binary (programFileName, readProgramFile)
 import Aihc.Fc.Imports (unusedImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Origins (programOrigins)
-import Aihc.Fc.Size (isLiftedType)
+import Aihc.Fc.Size (isLiftedType, liftedCoercionOperand)
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf hiding (coercionEndpoints)
 import Aihc.Fc.Wired
@@ -121,6 +121,7 @@ valueExpr bound env expr =
       case applicationHead expr of
         ExVar name -> nameSort name == SortDataConstructor && (not bound || all ready (valueArguments expr))
         _ -> False
+    ExForeignCall {} -> maybe False (valueExpr bound env) (liftedCoercionOperand expr)
     _ -> False
   where
     ready argument = isAtom argument || maybe False (isLiftedType env) (exprType env argument)
@@ -807,7 +808,8 @@ scrutineeVariable scrutinee =
 
 -- | The variable that a case on the scrutinee evaluates. The code
 -- generator erases type lambdas, type applications, and casts. Thus a case
--- on @Λa. f \@a@ evaluates @f@.
+-- on @Λa. f \@a@ evaluates @f@. A coercion between two lifted types also
+-- evaluates its operand.
 evaluatedVariable :: Expr -> [Name]
 evaluatedVariable scrutinee =
   case scrutinee of
@@ -816,6 +818,7 @@ evaluatedVariable scrutinee =
     ExPack _ _ payload -> evaluatedVariable payload
     ExTyLam _ body -> evaluatedVariable body
     ExTyApp body _ -> evaluatedVariable body
+    ExForeignCall {} -> maybe [] evaluatedVariable (liftedCoercionOperand scrutinee)
     _ -> []
 
 matchLiteralAlternative :: TypeEnv -> Type -> Literal -> Either LintError ()
