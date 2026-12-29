@@ -231,7 +231,6 @@ import Aihc.Cli.Install.Types
     sourceName,
     stableHash,
     unitLabel,
-    wiredInterfaceModules,
   )
 import Aihc.Cli.Install.Tools
   ( capiStubPaths,
@@ -245,6 +244,7 @@ import Aihc.Cli.Install.Source
     byModuleUnions,
     dependencyInputs,
     externalResolvedFacts,
+    withWiredModules,
     externalTypedDigests,
     externalTypedFacts,
     importCanBeLocal,
@@ -358,7 +358,7 @@ runResolveUnit context runtimes runtime = do
       verbose = compileVerbose config
       sources = sourceUnitSources unit
       unitNames = map sourceName sources
-      dependencies = nub (concatMap sourceDependencies sources <> map (Nothing,) wiredInterfaceModules)
+      dependencies = withWiredModules (concatMap sourceDependencies sources)
   externalResolved <- externalResolvedFacts (taskModuleProvider context) resolvePackage unitNames dependencies
   -- The recorded stamp names the files that the splices read. If the splices
   -- now read different files, a different input of the stamp also changed.
@@ -1020,7 +1020,7 @@ unitImportedTypes context runtimes unit = do
       resolvePackage = taskResolvePackage context
       sources = sourceUnitSources unit
       unitNames = map sourceName sources
-      dependencies = nub (concatMap sourceDependencies sources <> map (Nothing,) wiredInterfaceModules)
+      dependencies = withWiredModules (concatMap sourceDependencies sources)
   externalTyped <- externalTypedFacts provider resolvePackage unitNames dependencies
   dependencyFacts <- mapM typeUnitFacts dependencyResults
   (importedInstances, _) <- importedInstanceFacts provider runtimes resolvePackage unit dependencyFacts externalTyped
@@ -1176,7 +1176,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
       sources = sourceUnitSources unit
       unitNames = map sourceName sources
       hasSplice = any (isJust . sourceModuleSpliceRequest) sources
-      dependencies = nub (concatMap sourceDependencies sources <> map (Nothing,) wiredInterfaceModules)
+      dependencies = withWiredModules (concatMap sourceDependencies sources)
   externalResolved <- externalResolvedFacts provider resolvePackage unitNames dependencies
   -- The stamp check needs only the digests of the imported modules. The
   -- task reads their facts only when it checks the unit, and the facts of

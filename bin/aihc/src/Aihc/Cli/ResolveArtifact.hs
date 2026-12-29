@@ -30,16 +30,13 @@ module Aihc.Cli.ResolveArtifact
   )
 where
 
-import Aihc.Cbor (cborArray, cborText)
-import Aihc.Fc.ByteBuffer (byteBufferBytes, newByteBuffer, putArray, putText, putWord)
+import Aihc.Fc.ByteBuffer (byteBufferBytes, byteBufferSize, newByteBuffer, putArray, putText, putWord)
 import Aihc.Parser.Syntax (FixityAssoc (..))
 import Aihc.Resolve (Entity (..), ExportTables (..), Exports, GlobalName (..), LocalId (..), OperatorFixity (..), PackageId (..), ResolutionNamespace (..), exportsFromTables, exportsTables)
 import Control.Monad (forM_)
 import Data.Array.Byte (ByteArray (..))
 import Data.Bits (shiftL, shiftR, xor, (.&.), (.|.))
 import Data.ByteString qualified as BS
-import Data.ByteString.Builder qualified as Builder
-import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Short qualified as SBS
 import Data.Map.Internal qualified as MapInternal
 import Data.Map.Strict (Map)
@@ -72,10 +69,9 @@ encodeResolveArtifact = fst . encodeResolveArtifactParts
 -- so that the writer can take the exports digest from bytes it encodes
 -- anyway.
 encodeResolveArtifactParts :: ResolveArtifact -> (BS.ByteString, BS.ByteString)
-encodeResolveArtifactParts artifact = (header <> exports, exports)
+encodeResolveArtifactParts artifact = (bytes, BS.drop headerSize bytes)
   where
-    header = BL.toStrict (Builder.toLazyByteString (cborArray 3 <> cborText artifactKind <> cborText (resolveArtifactModuleName artifact)))
-    exports = encodeExports (exportsTables (resolveArtifactExports artifact))
+    (bytes, headerSize) = encodeParts (resolveArtifactModuleName artifact) (exportsTables (resolveArtifactExports artifact))
 
 artifactKind :: Text
 artifactKind = "aihc-resolve"
@@ -83,15 +79,20 @@ artifactKind = "aihc-resolve"
 -- | The package identity, the module, and the namespace of an entity.
 type Origin = (Text, Text, Word64)
 
--- | The bytes of the exports. The action writes only to its own buffer, thus
--- the result depends only on the argument.
-encodeExports :: ExportTables -> BS.ByteString
-encodeExports tables = unsafePerformIO $ do
+-- | The bytes of the artifact, and the number of bytes before the exports.
+-- The action writes only to its own buffer, thus the result depends only on
+-- the arguments.
+encodeParts :: Text -> ExportTables -> (BS.ByteString, Int)
+encodeParts moduleName tables = unsafePerformIO $ do
   buffer <- newByteBuffer
+  putArray buffer 3
+  putText buffer artifactKind
+  putText buffer moduleName
+  headerSize <- byteBufferSize buffer
   let number = putWord buffer
       signed value = number (signedNumber value)
       array size = putArray buffer (fromIntegral size)
-      text value = number (Map.findWithDefault 0 value textNumbers)
+      text value = number (numberIn textSet value)
       -- The number of the items of all entries, then the entries.
       table :: Int -> Map key value -> (key -> value -> IO ()) -> IO ()
       table size entries entry = do
@@ -99,7 +100,7 @@ encodeExports tables = unsafePerformIO $ do
         number (fromIntegral (Map.size entries))
         Map.foldrWithKey (\key value rest -> entry key value *> rest) (pure ()) entries
       named entries = table (3 * Map.size entries) entries $ \name entity -> do
-        let key = Map.findWithDefault 0 name textNumbers
+        let key = numberIn textSet name
         number key
         case entity of
           -- Most of the entities have the name of the key.
@@ -113,17 +114,17 @@ encodeExports tables = unsafePerformIO $ do
         text name
         number (fixityTag association)
         signed precedence
-      origin global = number (2 + Map.findWithDefault 0 (entityOrigin global) origins)
+      origin global = number (2 + numberIn origins (entityOrigin global))
       writeEntity entity = case entity of
         EntitySyntax -> number 0 *> number 0
         EntityLocal (LocalId unique) -> number 1 *> signed unique
         EntityGlobal global -> origin global *> text (globalNameText global)
   array (12 :: Int)
   putText buffer (T.concat texts)
-  array (length texts)
+  array (Set.size textSet)
   mapM_ (number . fromIntegral . lengthWord8) texts
-  array (3 * Map.size origins)
-  forM_ (Map.keys origins) $ \(package, modu, namespace) -> text package *> text modu *> number namespace
+  array (3 * Set.size origins)
+  forM_ (Set.toAscList origins) $ \(package, modu, namespace) -> text package *> text modu *> number namespace
   named (exportTableTerms tables)
   named (exportTableTypes tables)
   mapM_ members memberTables
@@ -131,37 +132,39 @@ encodeExports tables = unsafePerformIO $ do
   fixities (exportTableTypeFixities tables)
   let classes = exportTableMethodClasses tables
   table (4 * Map.size classes) classes $ \method resolvedClass -> writeEntity method *> writeEntity resolvedClass
-  byteBufferBytes buffer
+  bytes <- byteBufferBytes buffer
+  pure (bytes, headerSize)
   where
     memberTables = [exportTableConstructors tables, exportTableRecordFields tables, exportTableMethods tables, exportTableAssociatedTypes tables]
     classEntities = concat [[method, resolvedClass] | (method, resolvedClass) <- Map.toList (exportTableMethodClasses tables)]
-    origins = numbered (foldl' addOrigin (foldl' addOrigin (foldl' addOrigin Set.empty (exportTableTerms tables)) (exportTableTypes tables)) classEntities)
+    origins = foldl' addOrigin (foldl' addOrigin (foldl' addOrigin Set.empty (exportTableTerms tables)) (exportTableTypes tables)) classEntities
     addOrigin found entity = case entity of
       EntityGlobal global -> addNew found (entityOrigin global)
       _ -> found
-    textNumbers = numbered textSet
     texts = Set.toAscList textSet
     -- Most of the texts are keys of the terms and of the types.
     textSet =
-      foldl' addNew keys $
-        [globalNameText global | entries <- [exportTableTerms tables, exportTableTypes tables], (name, EntityGlobal global) <- Map.toList entries, globalNameText global /= name]
-          <> [globalNameText global | EntityGlobal global <- classEntities]
-          <> concat [concat (Map.elems entries) | entries <- memberTables]
-          <> concat [[package, modu] | (package, modu, _) <- Map.keys origins]
-    keys =
-      Set.unions $
-        [Map.keysSet (exportTableTerms tables), Map.keysSet (exportTableTypes tables), Map.keysSet (exportTableFixities tables), Map.keysSet (exportTableTypeFixities tables)]
-          <> map Map.keysSet memberTables
+      foldl' (\found (package, modu, _) -> addNew (addNew found package) modu) memberTexts origins
+    memberTexts = foldl' (Map.foldlWithKey' (\found name names -> foldl' addNew (addNew found name) names)) fixityTexts memberTables
+    fixityTexts = foldl' (Map.foldlWithKey' (\found name _ -> addNew found name)) classTexts [exportTableFixities tables, exportTableTypeFixities tables]
+    classTexts = foldl' addEntity entityTexts classEntities
+    entityTexts = foldl' (Map.foldlWithKey' addNamed) (Set.union (Map.keysSet (exportTableTerms tables)) (Map.keysSet (exportTableTypes tables))) [exportTableTerms tables, exportTableTypes tables]
+    addNamed found name entity = case entity of
+      EntityGlobal global | globalNameText global /= name -> addNew found (globalNameText global)
+      _ -> found
+    addEntity found entity = case entity of
+      EntityGlobal global -> addNew found (globalNameText global)
+      _ -> found
     -- Most of the values are in the set.
     addNew :: (Ord value) => Set.Set value -> value -> Set.Set value
     addNew found value
       | Set.member value found = found
       | otherwise = Set.insert value found
-{-# NOINLINE encodeExports #-}
+{-# NOINLINE encodeParts #-}
 
--- | The position of each member of a set.
-numbered :: Set.Set key -> Map key Word64
-numbered members = Map.fromDistinctAscList (zip (Set.toAscList members) [0 ..])
+-- | The position of a member of a set.
+numberIn :: (Ord key) => Set.Set key -> key -> Word64
+numberIn members key = fromIntegral (Set.findIndex key members)
 
 entityOrigin :: GlobalName -> Origin
 entityOrigin global = (packageIdText (globalNamePackage global), globalNameModule global, namespaceTag (globalNameNamespace global))
