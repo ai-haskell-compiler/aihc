@@ -1,0 +1,67 @@
+modules:
+  - |
+    {-# LANGUAGE BangPatterns #-}
+    {-# LANGUAGE MagicHash #-}
+    {-# LANGUAGE UnboxedTuples #-}
+    module Test where
+
+    import Control.Exception (evaluate)
+    import GHC.Exts
+    import GHC.IO (IO (..))
+    import GHC.Prim (aihcClosureFieldIsPointer#, aihcClosurePointer#, aihcClosureShape#, aihcClosureWord#)
+
+    data Box = Box Any
+    data Mixed = Mixed Int# Bool
+
+    -- The GHC closure type and the number of fields.
+    shape :: Box -> IO (Int, Int)
+    shape (Box object) = IO (\s -> case aihcClosureShape# object s of
+      (# next, n #) -> (# next, (I# (andI# n 255#), I# (uncheckedIShiftRL# n 8#)) #))
+
+    isPointer :: Box -> Int -> IO Bool
+    isPointer (Box object) (I# field) = IO (\s -> case aihcClosureFieldIsPointer# object field s of
+      (# next, flag #) -> (# next, isTrue# flag #))
+
+    pointer :: Box -> Int -> IO Box
+    pointer (Box object) (I# field) = IO (\s -> case aihcClosurePointer# object field s of
+      (# next, found #) -> (# next, Box found #))
+
+    word :: Box -> Int -> IO Word
+    word (Box object) (I# field) = IO (\s -> case aihcClosureWord# object field s of
+      (# next, found #) -> (# next, W# found #))
+
+    box :: a -> Box
+    box x = Box (unsafeCoerce# x)
+
+    opaque :: Int -> Int
+    opaque n = n * 2
+    {-# NOINLINE opaque #-}
+
+    lazyPair :: Int -> (Int, Int)
+    lazyPair n = (opaque n, n)
+    {-# NOINLINE lazyPair #-}
+
+    main :: IO ()
+    main = do
+      !pair <- pure (lazyPair 3)
+      print =<< shape (box pair)
+      first <- pointer (box pair) 0
+      print . fst =<< shape first
+      print . fst =<< shape first
+      !mixed <- pure (Mixed 7# True)
+      print =<< shape (box mixed)
+      print =<< mapM (isPointer (box mixed)) [0, 1, 2]
+      print =<< word (box mixed) 0
+stdout: |
+  (1,2)
+  15
+  15
+  (1,2)
+  [False,True,False]
+  7
+output: |
+  ()
+expression: main
+evaluators: [grin]
+status: pass
+reason: The inspection of a heap object gives its kind and its fields, and it does not evaluate a thunk.

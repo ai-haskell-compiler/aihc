@@ -227,6 +227,10 @@ module GHC.Prim
     anyToAddr#,
     aihcDataField#,
     aihcInfoSource#,
+    aihcClosureShape#,
+    aihcClosureFieldIsPointer#,
+    aihcClosurePointer#,
+    aihcClosureWord#,
     addrToAny#,
     compactAdd#,
     compactAddWithSharing#,
@@ -904,6 +908,22 @@ foreign import prim aihcCompactCanCopy# :: Any -> State# RealWorld -> (# State# 
 -- its indirections, or the null address. The entry is in static memory, so
 -- the address stays valid. The value is not evaluated.
 foreign import prim aihcInfoSource# :: a -> State# RealWorld -> (# State# RealWorld, Addr# #)
+
+-- | The GHC closure type number of a heap object in the low eight bits, and
+-- the number of its fields, elements, or bytes in the other bits. The object
+-- is not evaluated. "GHC.Exts.Heap" uses this operation and the next three.
+foreign import prim aihcClosureShape# :: Any -> State# RealWorld -> (# State# RealWorld, Int# #)
+
+-- | Whether a field of a constructor, a function, or a thunk is a pointer.
+foreign import prim aihcClosureFieldIsPointer# :: Any -> Int# -> State# RealWorld -> (# State# RealWorld, Int# #)
+
+-- | The pointer in a field. The result is the object itself if the field is
+-- not a pointer, for example after another thread claimed a thunk.
+foreign import prim aihcClosurePointer# :: Any -> Int# -> State# RealWorld -> (# State# RealWorld, Any #)
+
+-- | The word in a field that is not a pointer, or a word of a byte
+-- array. The bytes after the end of a byte array are zero.
+foreign import prim aihcClosureWord# :: Any -> Int# -> State# RealWorld -> (# State# RealWorld, Word# #)
 
 foreign import prim aihcCompactNextPointer# :: Any -> Int# -> State# RealWorld -> (# State# RealWorld, Int# #)
 

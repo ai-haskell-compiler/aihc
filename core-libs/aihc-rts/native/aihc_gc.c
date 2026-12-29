@@ -9743,6 +9743,162 @@ int64_t aihc_compact_contains_any(AihcValue *value) {
   return aihc_compact_contains(NULL, value);
 }
 
+/* The closure type numbers of GHC, from
+   rts/include/rts/storage/ClosureTypes.h. The constructors of ClosureType in
+   GHC.Internal.ClosureTypes have the same order. */
+enum {
+  AIHC_CLOSURE_INVALID = 0,
+  AIHC_CLOSURE_CONSTR = 1,
+  AIHC_CLOSURE_FUN = 8,
+  AIHC_CLOSURE_THUNK = 15,
+  AIHC_CLOSURE_PAP = 25,
+  AIHC_CLOSURE_IND = 27,
+  AIHC_CLOSURE_BLACKHOLE = 38,
+  AIHC_CLOSURE_MVAR = 39,
+  AIHC_CLOSURE_ARR_WORDS = 42,
+  AIHC_CLOSURE_ARRAY = 43,
+  AIHC_CLOSURE_FROZEN_ARRAY = 46,
+  AIHC_CLOSURE_WEAK = 49,
+  AIHC_CLOSURE_TSO = 52,
+};
+
+typedef struct {
+  AihcSlot header;
+  int64_t type;
+  uint64_t count;
+  const uint8_t *pointers;
+  /* The first field, or the first element. */
+  const AihcSlot *fields;
+} AihcClosureView;
+
+/* Read an object of which another thread can change the header. A claimed
+   thunk has no fields that a reader can use: field zero is the owner, and a
+   pause deletes the free variables. */
+static AihcClosureView aihc_closure_view(const AihcValue *value) {
+  value = aihc_untag_pointer(value);
+  AihcSlot header = __atomic_load_n(&value->header, __ATOMIC_ACQUIRE);
+  const AihcInfo *info = aihc_header_info_table(header);
+  AihcClosureView view = {
+      .header = header, .type = AIHC_CLOSURE_INVALID, .fields = value->fields};
+  if ((header & AIHC_HEADER_TAG_MASK) != 0) {
+    if ((header & AIHC_HEADER_TAG_MASK) == AIHC_HEADER_EVALUATING &&
+        aihc_owner_word_is_value(
+            __atomic_load_n(&value->fields[0], __ATOMIC_ACQUIRE))) {
+      view.type = AIHC_CLOSURE_IND;
+      view.count = 1;
+    } else {
+      view.type = AIHC_CLOSURE_BLACKHOLE;
+    }
+    return view;
+  }
+  switch (info->object_kind) {
+  case AIHC_OBJECT_NODE:
+    /* A runtime record can have the kind of a node. */
+    if (info->constructor_index == AIHC_INFO_NO_CONSTRUCTOR_INDEX) {
+      return view;
+    }
+    view.type = AIHC_CLOSURE_CONSTR;
+    break;
+  case AIHC_OBJECT_CLOSURE:
+    if (info->frame_kind != AIHC_FRAME_NONE) {
+      return view;
+    }
+    view.type = AIHC_CLOSURE_FUN;
+    break;
+  case AIHC_OBJECT_THUNK:
+    view.type = AIHC_CLOSURE_THUNK;
+    break;
+  case AIHC_OBJECT_PARTIAL_CONSTRUCTOR:
+    view.type = AIHC_CLOSURE_PAP;
+    view.count = aihc_partial_applied(value);
+    view.pointers = info->field_is_pointer;
+    view.fields = aihc_partial_fields_const(value);
+    return view;
+  case AIHC_OBJECT_INDIRECTION:
+    view.type = AIHC_CLOSURE_IND;
+    view.count = 1;
+    return view;
+  case AIHC_OBJECT_ARRAY:
+    view.type = info == &aihc_frozen_array_info ? AIHC_CLOSURE_FROZEN_ARRAY
+                                                : AIHC_CLOSURE_ARRAY;
+    view.count = aihc_array_length(value);
+    view.fields = value->fields + 1;
+    return view;
+  case AIHC_OBJECT_BYTE_ARRAY:
+    view.type = AIHC_CLOSURE_ARR_WORDS;
+    view.count = ((const AihcByteArray *)value)->size;
+    return view;
+  case AIHC_OBJECT_MVAR:
+    view.type = AIHC_CLOSURE_MVAR;
+    return view;
+  case AIHC_OBJECT_WEAK:
+    view.type = AIHC_CLOSURE_WEAK;
+    return view;
+  case AIHC_OBJECT_THREAD:
+    view.type = AIHC_CLOSURE_TSO;
+    return view;
+  default:
+    return view;
+  }
+  view.count = info->field_count;
+  view.pointers = info->field_is_pointer;
+  return view;
+}
+
+int64_t aihc_closure_shape(const AihcValue *value) {
+  AihcClosureView view = aihc_closure_view(value);
+  return view.type | (int64_t)(view.count << 8);
+}
+
+int64_t aihc_closure_field_is_pointer(const AihcValue *value, uint64_t field) {
+  AihcClosureView view = aihc_closure_view(value);
+  return field < view.count && view.pointers != NULL &&
+         view.pointers[field] != 0;
+}
+
+AihcValue *aihc_closure_pointer(AihcValue *value, uint64_t field) {
+  AihcClosureView view = aihc_closure_view(value);
+  if (field >= view.count) {
+    return value;
+  }
+  switch (view.type) {
+  case AIHC_CLOSURE_IND:
+  case AIHC_CLOSURE_ARRAY:
+  case AIHC_CLOSURE_FROZEN_ARRAY:
+    break;
+  default:
+    if (view.pointers == NULL || view.pointers[field] == 0) {
+      return value;
+    }
+  }
+  AihcSlot slot = __atomic_load_n(&view.fields[field], __ATOMIC_ACQUIRE);
+  /* A claim of a thunk changes the header before it changes field zero. */
+  if (view.type == AIHC_CLOSURE_THUNK &&
+      __atomic_load_n(&aihc_untag_pointer(value)->header, __ATOMIC_ACQUIRE) !=
+          view.header) {
+    return value;
+  }
+  return slot == 0 ? value : (AihcValue *)(uintptr_t)slot;
+}
+
+uint64_t aihc_closure_word(const AihcValue *value, uint64_t field) {
+  AihcClosureView view = aihc_closure_view(value);
+  if (view.type == AIHC_CLOSURE_ARR_WORDS) {
+    uint64_t word = 0;
+    if (field < view.count / sizeof(word) + (view.count % sizeof(word) != 0)) {
+      uint64_t start = field * sizeof(word);
+      uint64_t rest = view.count - start;
+      memcpy(&word,
+             aihc_byte_array_payload(
+                 (const AihcByteArray *)aihc_untag_pointer(value)) +
+                 start,
+             rest < sizeof(word) ? (size_t)rest : sizeof(word));
+    }
+    return word;
+  }
+  return field < view.count && view.pointers != NULL ? view.fields[field] : 0;
+}
+
 int64_t aihc_compact_can_copy(AihcValue *value) {
   value = aihc_untag_pointer(value);
   const AihcInfo *info = aihc_value_info_table(value);

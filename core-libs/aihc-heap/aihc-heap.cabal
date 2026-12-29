@@ -8,6 +8,7 @@ license-files:
 
 synopsis: API-compatible stand-in for ghc-heap
 description:
+  'GHC.Exts.Heap.getClosureData' describes the heap objects of AIHC.
   AIHC has no GHC heap layout. Every function that needs this layout raises
   an exception. The values and the types that do not need it, such as
   'GHC.Exts.Heap.Constants.wORD_SIZE', have their ghc-heap definitions.
@@ -34,6 +35,7 @@ library
     GHC.Exts.Stack.Decode
 
   other-modules:
+    GHC.Exts.Heap.Object
     GHC.Exts.Heap.Unsupported
 
   hs-source-dirs: src
