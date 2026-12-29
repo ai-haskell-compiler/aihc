@@ -19,6 +19,7 @@ module Aihc.Dev.Stackage.Corpus
     renderCorpusPackage,
     parseCorpus,
     readCorpus,
+    writeCorpus,
     replaceCorpus,
 
     -- * Known failures
@@ -47,6 +48,7 @@ where
 import Aihc.Parser.Syntax (Extension, extensionName)
 import Control.Exception (finally, tryJust)
 import Control.Monad (guard, when)
+import Data.Bifunctor (first)
 import Data.ByteString qualified as BS
 import Data.Char (isSpace)
 import Data.Map.Strict (Map)
@@ -59,7 +61,7 @@ import Data.Text.Read (decimal)
 import Data.Word (Word64)
 import GHC.IO.Handle.Lock (LockMode (ExclusiveLock), hTryLock, hUnlock)
 import System.Directory (doesFileExist, removeFile, renameFile)
-import System.FilePath ((</>))
+import System.FilePath (makeRelative, takeDirectory, (</>))
 import System.IO (IOMode (ReadWriteMode), hClose, openFile)
 import System.IO.Error (isAlreadyInUseError)
 
@@ -203,7 +205,21 @@ renderCorpusPackage package =
 -- | The packages of an index, in dependency order. The lines of a package
 -- are read only when a caller reads the package.
 readCorpus :: FilePath -> IO [CorpusPackage]
-readCorpus path = parseCorpus <$> readText path
+readCorpus path = map (mapTextPaths (takeDirectory path </>)) . parseCorpus <$> readText path
+
+-- | Write an index. The index gives the text files relative to its own
+-- directory. Thus a different machine can use a copy of the directory.
+writeCorpus :: FilePath -> [CorpusPackage] -> IO ()
+writeCorpus path = writeText path . T.concat . map (renderCorpusPackage . mapTextPaths (makeRelative (takeDirectory path)))
+
+mapTextPaths :: (FilePath -> FilePath) -> CorpusPackage -> CorpusPackage
+mapTextPaths change package = package {corpusModules = map changeModule (corpusModules package)}
+  where
+    changeModule modu =
+      modu
+        { corpusModuleText = change (corpusModuleText modu),
+          corpusModuleBoot = first change <$> corpusModuleBoot modu
+        }
 
 -- | Run an action that writes the text of the corpus and gives its packages,
 -- and then write the index. There is no index while the text changes. Thus a
@@ -213,16 +229,16 @@ replaceCorpus paths write = do
   exists <- doesFileExist (stateIndex paths)
   when exists (removeFile (stateIndex paths))
   (result, packages) <- write
-  writeText (stateIndex paths) (T.concat (map renderCorpusPackage packages))
+  writeCorpus (stateIndex paths) packages
   pure result
 
 parseCorpus :: Text -> [CorpusPackage]
 parseCorpus = map parsePackageRows . packageRows . T.lines
   where
     packageRows [] = []
-    packageRows (first : rest) =
+    packageRows (package : rest) =
       let (own, others) = break ("P\t" `T.isPrefixOf`) rest
-       in (first : own) : packageRows others
+       in (package : own) : packageRows others
 
 parsePackageRows :: [Text] -> CorpusPackage
 parsePackageRows textRows =

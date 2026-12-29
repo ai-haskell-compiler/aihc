@@ -3,6 +3,31 @@
 `aihc-dev stackage` measures the parser, name resolution, and the type checker over a Stackage snapshot.
 It uses one core.
 
+## Download the corpus
+
+```sh
+just stackage-corpus download
+```
+
+This command downloads a published corpus of `lts-25` for this platform, thus you do not need the preparation.
+To get a different snapshot, put its name after `download`.
+The command needs no credentials.
+
+The corpus contains the core libraries of the checkout that made it.
+If the core libraries changed much after that, run `just stackage prepare`.
+The preparation uses the splices of the downloaded corpus, thus it does not flatten these packages again.
+
+## Publish the corpus
+
+```sh
+just stackage-corpus publish
+```
+
+This command compresses the corpus of a complete preparation, and it uploads the archive to the R2 bucket.
+Set `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `AWS_ENDPOINT_URL` first.
+The bucket is public.
+The command does not change an earlier archive, but the next downloads use the new archive.
+
 ## Prepare the corpus
 
 ```sh
