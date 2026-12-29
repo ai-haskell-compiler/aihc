@@ -1448,6 +1448,14 @@ typedef enum AihcStopPhase {
    a stop calls the second function when the stop starts. */
 void aihc_gc_snapshot_resume(AihcCapability *capability);
 void aihc_gc_stop_started(AihcCapability *capability, AihcStopCause cause);
+/* The marker thread. See "The marker thread" in aihc_gc.c. The runtime
+   calls the first function after it starts the workers. The leader of a
+   stop calls the second function after the stop ends. The host starts one
+   thread that calls the third function, which does not return. */
+void aihc_gc_marker_start(AihcMachine *machine);
+void aihc_gc_stop_ended(AihcCapability *capability);
+void aihc_gc_marker_main(AihcMachine *machine);
+void aihc_host_marker_start(AihcMachine *machine);
 void aihc_stop_begin(AihcCapability *capability, AihcStopCause cause,
                      uint64_t root_count, AihcSlot *roots);
 void aihc_stop_end(AihcCapability *capability);
@@ -1535,6 +1543,11 @@ typedef struct AihcGcProfile {
   uint64_t snapshot_own_max_ns;
   uint64_t snapshot_leader_count;
   uint64_t snapshot_leader_ns;
+  /* The marker thread: the number of its mark pieces, their time, and the
+     bytes that it scanned. */
+  uint64_t marker_thread_count;
+  uint64_t marker_thread_ns;
+  uint64_t marker_thread_bytes;
   /* The copied bytes whose original was in a nursery, or in gen1. */
   uint64_t nursery_survivor_bytes;
   uint64_t gen1_survivor_bytes;
