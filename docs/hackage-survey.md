@@ -32,9 +32,9 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 515
-- Packages that compile with aihc: 479
+- Packages that compile with aihc: 480
 - Packages that do not compile with GHC: 411
-- Packages whose test suites pass with aihc: 248
+- Packages whose test suites pass with aihc: 249
 - Packages whose test suites fail with aihc: 12
 - Packages whose test suites fail with GHC: 65
 
@@ -311,7 +311,7 @@ compile again the packages that failed with aihc, give the option
 | kan-extensions | 5.2.8 | pass | none |  |
 | katip | 0.8.8.4 | pass | pass |  |
 | keiro-dsl | 0.27.0.0 | fail | - | timed out after 1200 seconds |
-| keter | 2.5.0 | fail | - | In vault-0.3.2.0: FC lint failed after inline shrink [2] Data.Vault.ST.Lazy: |
+| keter | 2.5.0 | pass | pass |  |
 | language-c-quote | 0.13.0.2 | pass | pass |  |
 | language-docker | 16.0.1 | pass | pass |  |
 | language-javascript | 0.7.1.0 | pass | pass |  |
@@ -360,7 +360,7 @@ compile again the packages that failed with aihc, give the option
 | opaleye | 0.10.8.0 | pass | ghc fail |  |
 | optparse-applicative | 0.19.0.0 | pass | pass |  |
 | optparse-generic | 1.5.3 | pass | none |  |
-| os-string | 2.0.11 | pass | fail | timed out after 1800 seconds |
+| os-string | 2.0.11 | pass | fail | Test suite encoding-tests: FAIL (exit code 1) |
 | pandoc | 3.14 | pass | ghc fail |  |
 | pandoc-crossref | 0.3.26 | pass | - |  |
 | pandoc-plot | 1.9.2 | fail | - | timed out after 1800 seconds |
