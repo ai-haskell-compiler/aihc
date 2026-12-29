@@ -58,6 +58,7 @@ import Aihc.Tc (CompleteSet (..), DataFamilyInstanceInfo (..), InstanceFacts, In
 import Aihc.Tc.Types (tyConModuleName, tyConPackageId)
 import Control.Exception (evaluate)
 import Control.Monad (forM, unless)
+import Data.ByteString qualified as BS
 import Data.List (nub)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
