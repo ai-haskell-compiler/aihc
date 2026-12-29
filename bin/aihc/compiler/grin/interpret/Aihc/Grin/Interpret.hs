@@ -1910,6 +1910,9 @@ evalPrimitive "aihcDataField#" [value, position] = do
     RuntimeNode (GrinConstructor _ _) fields
       | field : _ <- drop (fromInteger (toInteger index)) fields -> pure [field]
     _ -> throwInterpret (InterpretPrimitiveTypeError "aihcDataField#" value)
+-- The conversions between a lifted and an unlifted pointer keep the pointer.
+evalPrimitive "aihcUnliftedToLifted#" [value] = pure [value]
+evalPrimitive "aihcLiftedToUnlifted#" [value] = pure [value]
 evalPrimitive "reallyUnsafePtrEquality#" [left, right] =
   pure [intRuntimeValue (if left == right then 1 else 0)]
 evalPrimitive "sameMutVar#" [left, right] = do

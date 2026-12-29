@@ -1,0 +1,79 @@
+expected: |-
+  scope 1 = "" Dependency
+
+  pub constructor 1.Box [BoxedRep Lifted]
+
+  pub global 1.keep = (P1.$keep$p$p/1)
+
+  pub 1.$keep$p$p (x :: BoxedRep Lifted) -> BoxedRep Lifted =
+    store (C1.Box (x :: BoxedRep Lifted))
+  scope 1 = "" Dependency
+
+  scope 2 = "" Target
+
+  primitive aihcLiftedToUnlifted# :: BoxedRep Unlifted/1
+
+  primitive aihcUnliftedToLifted# :: BoxedRep Lifted/1
+
+  extern 1.$keep$p$p [BoxedRep Lifted] -> BoxedRep Lifted for 1.keep
+
+  pub global 2.box = (P2.$box$u$p/[[BoxedRep Unlifted]])
+
+  pub global 2.call = (P2.$call$u$p/[[BoxedRep Unlifted]])
+
+  pub global 2.unbox = (P2.$unbox$p$u/1)
+
+  pub global 2.suspend = (P2.$suspend$p_p$p/2)
+
+  pub 2.$box$u$p (x :: BoxedRep Unlifted) -> BoxedRep Lifted =
+    argument :: BoxedRep Lifted <-
+      primitive-call @(BoxedRep Lifted) aihcUnliftedToLifted# (x :: BoxedRep Unlifted)
+    store (C1.Box (argument :: BoxedRep Lifted))
+
+  pub 2.$call$u$p (x :: BoxedRep Unlifted) -> BoxedRep Lifted =
+    argument :: BoxedRep Lifted <-
+      primitive-call @(BoxedRep Lifted) aihcUnliftedToLifted# (x :: BoxedRep Unlifted)
+    call @(BoxedRep Lifted) 1.$keep$p$p (argument :: BoxedRep Lifted)
+
+  pub 2.$unbox$p$u (x :: BoxedRep Lifted) -> BoxedRep Unlifted =
+    argument :: BoxedRep Lifted <-
+      eval @(BoxedRep Lifted) (x :: BoxedRep Lifted)
+    primitive-call @(BoxedRep Unlifted) aihcLiftedToUnlifted# (argument :: BoxedRep Lifted)
+
+  2.$suspend_argument_thunk (x :: BoxedRep Lifted) (y :: BoxedRep Lifted) -> BoxedRep Lifted =
+    function_whnf :: BoxedRep Lifted <-
+      eval @(BoxedRep Lifted) (x :: BoxedRep Lifted)
+    argument :: BoxedRep Unlifted <-
+      apply @(BoxedRep Unlifted) (function_whnf :: BoxedRep Lifted) (y :: BoxedRep Lifted)
+    primitive-call @(BoxedRep Lifted) aihcUnliftedToLifted# (argument :: BoxedRep Unlifted)
+
+  pub 2.$suspend$p_p$p (x :: BoxedRep Lifted) (y :: BoxedRep Lifted) -> BoxedRep Lifted =
+    argument :: BoxedRep Lifted <-
+      store (F2.$suspend_argument_thunk (x :: BoxedRep Lifted) (y :: BoxedRep Lifted))
+    store (C1.Box (argument :: BoxedRep Lifted))
+extensions:
+- MagicHash
+modules:
+- |
+  module Dependency where
+  data Box a = Box a
+  keep :: a -> Box a
+  keep x = Box x
+- |
+  module Target where
+  import GHC.Prim
+  import Dependency
+
+  box :: ByteArray# -> Box a
+  box array = Box (unsafeCoerce# array)
+
+  call :: ByteArray# -> Box a
+  call array = keep (unsafeCoerce# array)
+
+  unbox :: a -> ByteArray#
+  unbox value = unsafeCoerce# value
+
+  suspend :: (a -> ByteArray#) -> a -> Box b
+  suspend f x = Box (unsafeCoerce# (f x))
+reason: a coercion between an unlifted and a lifted pointer gives the value the layout of the result, and only an operand that needs code gets a thunk
+status: pass

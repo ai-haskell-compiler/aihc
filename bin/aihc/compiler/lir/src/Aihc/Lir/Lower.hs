@@ -6103,6 +6103,14 @@ compilePrimitive ctx env vars runtimeRep name arguments =
     ("aihcUnliftedToAddr#", [value]) -> do
       operand <- pointerValue ctx env value
       bind [Typed operand Ptr]
+    -- The conversions between a lifted and an unlifted pointer keep the
+    -- pointer.
+    ("aihcUnliftedToLifted#", [value]) -> do
+      operand <- pointerValue ctx env value
+      bind [Typed operand Ptr]
+    ("aihcLiftedToUnlifted#", [value]) -> do
+      operand <- pointerValue ctx env value
+      bind [Typed operand Ptr]
     ("cstringLength#", [address]) -> do
       operand <- pointerValue ctx env address
       helper <- requireHelper HelperCStringLength

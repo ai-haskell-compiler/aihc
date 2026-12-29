@@ -411,6 +411,9 @@ primitiveEffects =
               ["unsafeFreezeArray#", "unsafeThawArray#", "cloneArray#", "cloneMutableArray#", "freezeArray#", "thawArray#"]
                 <> ["unsafeFreezeSmallArray#", "unsafeThawSmallArray#", "cloneSmallArray#", "cloneSmallMutableArray#"]
                 <> ["freezeSmallArray#", "thawSmallArray#", "resizeSmallMutableArray#"]
+                -- The two conversions of an @unsafeCoerce#@ give the same
+                -- pointer, and its object can be of any kind.
+                <> ["aihcUnliftedToLifted#", "aihcLiftedToUnlifted#"]
           ],
           [ ("aihcWeakNew#", WeakNew),
             ("aihcWeakRead#", WeakRead),
