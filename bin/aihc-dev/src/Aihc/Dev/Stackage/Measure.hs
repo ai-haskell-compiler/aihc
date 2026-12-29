@@ -26,6 +26,7 @@ import Aihc.Cli.Install
     aliasedExports,
     completeInstanceFacts,
     ImportedModules (..),
+    importCanBeLocal,
     importedModuleExports,
     unitBuiltins,
     findImportedModules,
@@ -39,7 +40,6 @@ import Aihc.Cli.Install
     primKinds,
     renderTypeErrorKind,
     sourceDependencies,
-    sourceLocalDependencyNames,
     sourceModuleUnitsWithReexports,
     takePackageModuleUnits,
     takeUnitBootUnits,
@@ -523,10 +523,11 @@ measureUnit packageClock context completed unit = do
           Left stop -> pure (Left stop)
           Right (exports, tree)
             | contextPhase context == PhaseResolve ->
-                pure (Right (UnitResult unit exports Nothing (Map.fromList [(name, digestsFor unit) | name <- unitNames])))
+                -- This phase writes no type facts, thus they have no path.
+                pure (Right (UnitResult unit exports Nothing (Map.fromList [(name, digestsFor "") | name <- unitNames])))
             | otherwise -> do
                 enter PhaseTypecheck
-                fmap (\facts -> UnitResult unit exports (Just facts) (Map.fromList [(name, digestsFor unit) | name <- unitNames])) <$> typecheckStep context clock done below unit exports tree
+                fmap (\facts -> UnitResult unit exports (Just facts) (Map.fromList [(name, digestsFor (unitFactsPath unit)) | name <- unitNames])) <$> typecheckStep context clock done below unit exports tree
       pure (maybe completed (\found -> CompletedUnits (Map.insert (sourceUnitId unit) found done) (foldr Set.insert (completedModules completed) unitNames)) result)
   where
     done = completedResults completed
@@ -534,16 +535,14 @@ measureUnit packageClock context completed unit = do
     sources = sourceUnitSources unit
     unitNames = map sourceModuleName sources
     below = [found | dependency <- sourceUnitDependencies unit, Just found <- [Map.lookup dependency done]]
-    imported = nubOrd (concatMap sourceDependencies sources)
-    localNames = Set.fromList (concatMap (sourceLocalDependencyNames (packageName (contextPackage context))) sources)
+    imported = concatMap sourceDependencies sources
     provided (qualifier, name) =
       name `elem` unitNames
-        || name `Set.member` localModules
+        || isLocal qualifier name
         || any (\package -> maybe True (`elem` ["this", packageName package]) qualifier) (providerPackagesOf (contextProvider context) name)
     -- An alias has an interface when its original module has one.
-    providedAlias (qualifier, name) = maybe False (\original -> provided (qualifier, original) || original `Set.member` localModules) (Map.lookup name (corpusAliases corpus))
-    localModules = Set.filter (`Set.member` completedModules completed) originalNames
-    originalNames = Set.map originalOf localNames
+    providedAlias (qualifier, name) = maybe False (\original -> provided (qualifier, original) || isLocal qualifier original) (Map.lookup name (corpusAliases corpus))
+    isLocal qualifier name = importCanBeLocal (packageName (contextPackage context)) qualifier && name `Set.member` completedModules completed
     originalOf name = Map.findWithDefault name name (corpusAliases corpus)
     -- A module with no interface blocks the group. An import of a module
     -- that no package has is an error of the group, and the resolver
@@ -552,10 +551,11 @@ measureUnit packageClock context completed unit = do
       length below /= length (sourceUnitDependencies unit)
         || or [originalOf name `Set.member` contextUnavailable context || contextIncomplete context | dependency@(_, name) <- imported, not (provided dependency), not (providedAlias dependency)]
 
-digestsFor :: SourceUnit -> ModuleDigests
-digestsFor unit =
+-- | The digests of a module group whose type facts have the given path.
+digestsFor :: FilePath -> ModuleDigests
+digestsFor =
   -- Nothing compares the digests, because each run makes all interfaces.
-  ModuleDigests "" (TypeDigests "" "") (unitFactsPath unit)
+  ModuleDigests "" (TypeDigests "" "")
 
 -- | The imports of a module group with the modules that the compiler uses
 -- itself.
