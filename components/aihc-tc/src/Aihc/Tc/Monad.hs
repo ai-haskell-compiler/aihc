@@ -224,6 +224,7 @@ module Aihc.Tc.Monad
     countDepthLimitHit,
     depthLimitReached,
     depthLimitHitsUsed,
+    getDepthLimitHits,
     withUndecidableInstances,
     withModuleExtensions,
     setModuleExtensions,
@@ -1453,6 +1454,11 @@ countDepthLimitHit = modifyTables (\s -> s {tcsDepthLimitHits = tcsDepthLimitHit
 -- each part.
 depthLimitReached :: TcM Bool
 depthLimitReached = getsTables ((> 0) . tcsDepthLimitHits)
+
+-- | How many times the top-level solve reached the depth limit. When the
+-- number did not change, the limit stopped no part of a search.
+getDepthLimitHits :: TcM Int
+getDepthLimitHits = getsTables tcsDepthLimitHits
 
 -- | Whether the top-level solve reached the depth limit so many times that
 -- the solver must stop it.
