@@ -42,6 +42,7 @@ module Aihc.Fc.Size
     isLiftedExpr,
     isLiftedRepresentation,
     isManifestLifted,
+    liftedCoercionOperand,
   )
 where
 
@@ -454,6 +455,21 @@ isManifestLifted representation =
       case nameOrigin name of
         OriginTop _ moduleName -> moduleName == "GHC.Types"
         OriginLocal {} -> False
+
+-- | The operand of an @unsafeCoerce#@ between two lifted types. Such a
+-- coercion is the same pointer as its operand, as a cast is: a case on
+-- the coercion evaluates the operand, and the coercion of a value is a
+-- value.
+liftedCoercionOperand :: Expr -> Maybe Expr
+liftedCoercionOperand expr =
+  case expr of
+    ExForeignCall call [sourceRep, targetRep, _, _] [operand]
+      | foreignCallConvention call == Prim,
+        nameText (foreignCallName call) == "unsafeCoerce#",
+        isManifestLifted sourceRep,
+        isManifestLifted targetRep ->
+          Just operand
+    _ -> Nothing
 
 -- | Whether a representation is the lifted one, after its synonyms and
 -- families reduce.

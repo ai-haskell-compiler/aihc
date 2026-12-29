@@ -876,6 +876,8 @@ main = do
   -- A typed quote in a typed splice of a typed quote uses a variable of
   -- the outer quote.
   print $$typedNested
+  -- A typed quote in a typed splice uses a function of this module.
+  print $$([||localLookup 4||])
   -- The printer of Template Haskell gives the layout of GHC. The
   -- alternatives of the case are at the column of the keyword case.
   putStrLn (pprint (FunD (mkName "f") [Clause [VarP (mkName "x")] (NormalB (CaseE (VarE (mkName "x")) [Match (LitP (IntegerL number)) (NormalB (LitE (IntegerL (number + 1)))) [] | number <- [1, 2]])) []]))

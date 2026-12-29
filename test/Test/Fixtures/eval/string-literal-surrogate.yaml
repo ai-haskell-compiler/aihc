@@ -1,0 +1,48 @@
+modules:
+  - |
+    module Plain where
+
+    import Prelude
+
+    text :: String
+    text = "\65533\xD800\&a\
+      \\o157777\SOH\xDC80\\xD800"
+
+    single :: String
+    single = "\xDC01"
+
+    match :: String -> Int
+    match "\xD800" = 1
+    match "\xDFFF" = 2
+    match "\xD800!" = 3
+    match "\xDFFF!" = 4
+    match _ = 5
+  - |
+    {-# LANGUAGE OverloadedStrings #-}
+    module Test where
+
+    import Data.String (IsString (..))
+    import Plain
+    import Prelude
+
+    newtype Codes = Codes [Int] deriving (Eq)
+
+    instance IsString Codes where
+      fromString = Codes . map fromEnum
+
+    codes :: Codes -> Int
+    codes "\xD800!" = 1
+    codes "\xDFFF!" = 2
+    codes _ = 3
+
+    result :: Bool
+    result =
+      map fromEnum text == [65533, 55296, 97, 57343, 1, 56448, 92, 120, 68, 56, 48, 48]
+        && map fromEnum single == [56321]
+        && map (match . map toEnum) [[55296], [57343], [55296, 33], [57343, 33], [65533]] == [1, 2, 3, 4, 5]
+        && map (codes . Codes) [[55296, 33], [57343, 33], [65533, 33]] == [1, 2, 3]
+output: |
+  True
+expression: result
+status: pass
+reason: A string literal keeps its surrogates, as in GHC. Before, each surrogate was U+FFFD.

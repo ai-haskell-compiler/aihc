@@ -139,7 +139,7 @@ import Control.Monad.Trans.State.Strict (StateT, gets, mapStateT, modify', runSt
 import Data.Bifunctor qualified as Bifunctor
 import Data.Bits (xor)
 import Data.ByteString qualified as BS
-import Data.Char (isAlpha, isAlphaNum, isDigit, isUpper)
+import Data.Char (isAlpha, isAlphaNum, isDigit, isSpace, isUpper, readLitChar)
 import Data.Graph qualified as Graph
 import Data.List (foldl', maximumBy, minimumBy)
 import Data.List qualified as List
@@ -3128,7 +3128,7 @@ desugarOverloadedLiteralPatternTest scrutinee pattern' = do
   case value of
     PlainString string -> do
       eqString <- primitiveName "GHC.Prim.String" "eqString" SortValue
-      literal <- desugarStringValue string
+      literal <- desugarStringCharacters string
       castScrutinee <- castPatternScrutinee pattern' scrutinee
       pure (ExApp (ExApp (ExVar eqString) castScrutinee) literal)
     _ -> do
@@ -3146,7 +3146,7 @@ desugarOverloadedLiteralPatternTest scrutinee pattern' = do
           OverloadedRational rational ->
             ExApp <$> desugarPatternMethod "fromRational" pattern' <*> desugarRationalLiteral rational
           OverloadedString string ->
-            ExApp <$> desugarPatternMethod "fromString" pattern' <*> desugarStringValue string
+            ExApp <$> desugarPatternMethod "fromString" pattern' <*> desugarStringCharacters string
       patternValue <-
         if negative
           then (`ExApp` positive) <$> desugarPatternMethod "negate" pattern'
@@ -3208,12 +3208,12 @@ patternMatchNames pattern' =
 data OverloadedLiteral
   = OverloadedInteger Integer
   | OverloadedRational Rational
-  | OverloadedString Text
+  | OverloadedString [Char]
   | -- | A string literal of two or more characters without
     -- OverloadedStrings. It compares with @eqString@, as in GHC, and not
     -- character by character: one test per equation makes much less code
     -- than a match on each character of each literal.
-    PlainString Text
+    PlainString [Char]
 
 isOverloadedLiteralPattern :: Syn.Pattern -> Bool
 isOverloadedLiteralPattern = isJust . overloadedPatternValue
@@ -3245,9 +3245,9 @@ overloadedLiteralValue overloadedString literal =
   case Syn.peelLiteralSourceSpan literal of
     Syn.LitInt value Syn.TInteger _ -> Just (OverloadedInteger value)
     Syn.LitFloat value Syn.TFractional _ -> Just (OverloadedRational (floatValueToRational value))
-    Syn.LitString value _
-      | overloadedString -> Just (OverloadedString value)
-      | T.compareLength value 2 /= LT -> Just (PlainString value)
+    Syn.LitString value source
+      | overloadedString -> Just (OverloadedString (stringLiteralCharacters value source))
+      | T.compareLength value 2 /= LT -> Just (PlainString (stringLiteralCharacters value source))
     _ -> Nothing
 
 desugarDataPatterns :: TcType -> Maybe Expr -> Binder -> [Binder] -> [TcType] -> [MatchWork] -> ValueM Expr
@@ -3683,7 +3683,10 @@ literalValueKey literal =
     Syn.LitFloat value floatType _ -> Syn.LitFloat value floatType T.empty
     Syn.LitChar value _ -> Syn.LitChar value T.empty
     Syn.LitCharHash value _ -> Syn.LitCharHash value T.empty
-    Syn.LitString value _ -> Syn.LitString value T.empty
+    -- Two literals with different surrogates have the same text.
+    Syn.LitString value source
+      | T.any (== '\xFFFD') value -> Syn.LitString value (T.pack (show (stringLiteralCharacters value source)))
+      | otherwise -> Syn.LitString value T.empty
     Syn.LitStringHash value _ -> Syn.LitStringHash value T.empty
     _ -> literal
 
@@ -3911,11 +3914,35 @@ stringLiteralListPattern patternTy literal =
   case (Syn.peelLiteralSourceSpan literal, patternTy) of
     (Syn.LitString value source, Just (TcTyCon tyCon [elementType]))
       | tyConName tyCon == "[]" ->
-          Just (Syn.PList Nothing [characterPattern elementType source char | char <- T.unpack value])
+          Just (Syn.PList Nothing [characterPattern elementType source char | char <- stringLiteralCharacters value source])
     _ -> Nothing
   where
     characterPattern elementType source char =
       Syn.PTc (Syn.PatternType (typePattern elementType)) (Syn.PLit Syn.LiteralMatchFixed (Syn.LitChar char source))
+
+-- | The characters of a string literal, from its text and its source.
+--
+-- A 'Text' cannot hold a surrogate, thus the parser puts U+FFFD in its place.
+-- A surrogate in a literal is always a numeric escape. Thus the source gives
+-- the character for each U+FFFD of the text.
+stringLiteralCharacters :: Text -> Text -> [Char]
+stringLiteralCharacters value source
+  | T.any (== '\xFFFD') value = restore (T.unpack value) (filter replaced (sourceCharacters (T.unpack source)))
+  | otherwise = T.unpack value
+  where
+    replaced character = character == '\xFFFD' || isSurrogate character
+    restore ('\xFFFD' : rest) (original : originals) = original : restore rest originals
+    restore (character : rest) originals = character : restore rest originals
+    restore [] _ = []
+    sourceCharacters text =
+      case text of
+        [] -> []
+        '\\' : '&' : rest -> sourceCharacters rest
+        '\\' : space : rest | isSpace space -> sourceCharacters (drop 1 (dropWhile isSpace rest))
+        character : rest ->
+          case readLitChar text of
+            (decoded, rest') : _ -> decoded : sourceCharacters rest'
+            [] -> character : sourceCharacters rest
 
 requiredPatternType :: Syn.Pattern -> ValueM TcType
 requiredPatternType pattern' =
@@ -4148,9 +4175,9 @@ desugarExpr expression =
     Syn.EFloat (Just (toTcAnnotation -> annotation)) (Syn.LiteralSyntaxOverloaded _ conversion) value Syn.TFractional _
       | Just resolution <- syntaxResolved conversion ->
           desugarOverloadedRational annotation resolution (floatValueToRational value)
-    Syn.EString (Just (toTcAnnotation -> annotation)) (Just conversion) value _
+    Syn.EString (Just (toTcAnnotation -> annotation)) (Just conversion) value source
       | Just resolution <- syntaxResolved conversion ->
-          desugarOverloadedString annotation resolution value
+          desugarOverloadedString annotation resolution (stringLiteralCharacters value source)
     Syn.ENegate (Just _) method operand
       | Just resolution <- syntaxResolved method,
         resolutionNamespace resolution == ResolutionNamespaceTerm,
@@ -4212,7 +4239,7 @@ desugarExpr expression =
       kinds <- valueKinds
       representation <- convertRuntimeRep (wordRep kinds)
       ExLit (LitChar representation value) <$> convertCheckedType (tcAnnType annotation)
-    Syn.EString (Just (toTcAnnotation -> annotation)) _ value _ -> desugarString annotation value
+    Syn.EString (Just (toTcAnnotation -> annotation)) _ value source -> desugarString annotation (stringLiteralCharacters value source)
     _
       | isTemplateHaskellQuote expression,
         Just quoteType <- exprType expression ->
@@ -6166,7 +6193,7 @@ raiseErrorValue resultType message = do
       raise = foldl ExTyApp (ExVar raiseName) [representation, stringType, convertedResult]
   pure (ExApp raise messageValue)
 
-desugarString :: TcAnnotation -> Text -> ValueM Expr
+desugarString :: TcAnnotation -> [Char] -> ValueM Expr
 desugarString annotation value = do
   charHashType <- TyCon <$> primitiveName "GHC.Prim" "Char#" SortTypeConstructor
   elementType <-
@@ -6180,7 +6207,7 @@ desugarString annotation value = do
       | tyConPackageId tyCon == primPackage,
         tyConModuleName tyCon == "GHC.Types",
         tyConName tyCon == "Char" ->
-          desugarStringValue value
+          desugarStringCharacters value
     _ -> do
       -- Spell the list out when the type checker recorded some other element
       -- type, so the desugared term keeps that type.
@@ -6193,7 +6220,7 @@ desugarString annotation value = do
       let nil = ExTyApp (ExVar nilName) convertedType
           cons = ExTyApp (ExVar consName) convertedType
           boxedChar character = ExApp (ExVar charConstructor) (ExLit (LitChar representation character) charHashType)
-      pure (foldr (ExApp . ExApp cons . boxedChar) nil (T.unpack value))
+      pure (foldr (ExApp . ExApp cons . boxedChar) nil value)
 
 desugarUnboxedSum :: TcAnnotation -> Int -> Int -> Syn.Expr -> ValueM Expr
 desugarUnboxedSum annotation alternative arity payload = do
@@ -8298,18 +8325,22 @@ desugarCallStackEmpty (packageName, moduleName') =
 -- the NUL character is encoded as the overlong two-byte sequence
 -- @0xC0 0x80@ so that it never terminates the string.
 desugarStringValue :: Text -> ValueM Expr
-desugarStringValue value = do
+desugarStringValue = desugarStringCharacters . T.unpack
+
+-- | As 'desugarStringValue', for characters that can be surrogates.
+desugarStringCharacters :: [Char] -> ValueM Expr
+desugarStringCharacters value = do
   charHashType <- TyCon <$> primitiveName "GHC.Prim" "Char#" SortTypeConstructor
   kinds <- valueKinds
-  case T.unpack value of
-    characters@(_ : _ : _) -> desugarPackedString characters Nothing
-    characters -> do
+  case value of
+    _ : _ : _ -> desugarPackedString value Nothing
+    _ -> do
       charName <- primitiveName "GHC.Types" "Char" SortTypeConstructor
       charConstructor <- boxedCharConstructor
       representation <- convertRuntimeRep (wordRep kinds)
       desugarFcList
         (TyCon charName)
-        [ExApp (ExVar charConstructor) (ExLit (LitChar representation character) charHashType) | character <- characters]
+        [ExApp (ExVar charConstructor) (ExLit (LitChar representation character) charHashType) | character <- value]
 
 -- | The site of a static form, as an @Addr#@ literal with four lines: the
 -- unit, the module, the line, and the column. The staticForm function of
@@ -8343,7 +8374,15 @@ desugarPackedString characters suffix = do
   where
     latin1Safe character = character >= '\1' && character <= '\127'
     modifiedUtf8 '\0' = BS.pack [0xC0, 0x80]
-    modifiedUtf8 character = TE.encodeUtf8 (T.singleton character)
+    -- A 'Text' cannot hold a surrogate, thus encode its three bytes here.
+    modifiedUtf8 character
+      | isSurrogate character = BS.pack [0xED, 0x80 + fromIntegral (code `div` 64 `mod` 64), 0x80 + fromIntegral (code `mod` 64)]
+      | otherwise = TE.encodeUtf8 (T.singleton character)
+      where
+        code = fromEnum character
+
+isSurrogate :: Char -> Bool
+isSurrogate character = character >= '\xD800' && character <= '\xDFFF'
 
 -- | Compact constant character prefixes, including the lists from derived Show.
 -- Keep empty and single-character prefixes as constructors, as for source literals.
@@ -8702,10 +8741,10 @@ desugarOverloadedInteger annotation resolution value = do
 --
 -- The argument type is the String of the method, so the literal is the
 -- ordinary [Char] desugaring.
-desugarOverloadedString :: TcAnnotation -> Resolved -> Text -> ValueM Expr
+desugarOverloadedString :: TcAnnotation -> Resolved -> [Char] -> ValueM Expr
 desugarOverloadedString annotation resolution value = do
   fromStringExpression <- desugarResolvedOccurrence annotation resolution
-  string <- desugarStringValue value
+  string <- desugarStringCharacters value
   pure (ExApp fromStringExpression string)
 
 desugarOverloadedRational :: TcAnnotation -> Resolved -> Rational -> ValueM Expr

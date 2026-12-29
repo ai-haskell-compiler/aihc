@@ -66,7 +66,7 @@ import Data.Data (Data)
 import Data.Functor.Identity (Identity (..))
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isNothing, maybeToList)
+import Data.Maybe (fromMaybe, isJust, isNothing, maybeToList)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -205,8 +205,12 @@ desugarQuote = desugarQuotes Set.empty mempty
 -- declaration splice, the optional function then binds a name with no
 -- qualifier to the module itself, as GHC does. The function makes the
 -- top-level name of the module from its text.
-desugarSpliceBody :: Set Text -> Maybe (ResolutionNamespace -> Text -> GlobalName) -> Expr -> R.Expr -> Expr
-desugarSpliceBody dynamic ownName = desugarQuotesWith ownName dynamic mempty
+--
+-- The first argument is the package and the module of the splice. The
+-- module that runs the splice does not have the names of that module. See
+-- 'usesNameOfSplice'.
+desugarSpliceBody :: (PackageId, Text) -> Set Text -> Maybe (ResolutionNamespace -> Text -> GlobalName) -> Expr -> R.Expr -> Expr
+desugarSpliceBody home dynamic ownName = desugarQuotesWith ownName dynamic mempty {quoteSpliceHome = Just home}
 
 -- | The names that a local binder of a module binds: a variable of a
 -- pattern (function arguments, lambdas, case alternatives, do statements,
@@ -382,9 +386,10 @@ desugarQuotesWith ownName dynamic outerBinders parsed resolved
           -- A typed quote in a splice of a quote can use a variable that
           -- the outer quote binds. The new expression of the outer quote
           -- does not bind that variable, thus the body cannot be in it.
-          -- Such a quote gives its syntax tree alone.
+          -- Such a quote gives its syntax tree alone. A quote that uses a
+          -- name of the module of its splice does so too.
           (TypedQuote parsedBody, ResolvedTypedQuote resolvedBody) ->
-            (\body -> (if usesEntity (Map.keysSet (quoteEntities outerBinders)) resolvedBody then id else typedQuoteResult parsedBody) (call "unsafeCodeCoerce" [withNewNames (newNameBinders resolvedBody) body]))
+            (\body -> (if usesEntity (Map.keysSet (quoteEntities outerBinders)) resolvedBody || usesNameOfSplice dynamic outerBinders resolvedBody then id else typedQuoteResult parsedBody) (call "unsafeCodeCoerce" [withNewNames (newNameBinders resolvedBody) body]))
               <$> evalStateT (quoted dynamic (localBinders resolvedBody <> outerBinders) resolvedBody) (quoteSplices parsedBody)
           _ -> Left "the form of the quote"
     replace original _ =
@@ -957,6 +962,31 @@ usesEntity entities syntax
     visitName children name = RWalk.collected (maybeToList (R.resolvedNameEntity name)) *> children name
     visitBinder children binder = RWalk.collected (maybeToList (R.resolvedBinderEntity binder)) *> children binder
 
+-- | Whether the body of a typed quote in a splice body uses a name that
+-- only the module of the splice has: a top-level name of that module, a
+-- variable that a local binder around the splice can bind, or a name that
+-- does not resolve because a declaration splice above declares it. The
+-- compiler runs the splice in a different module, before it compiles the
+-- module of the splice. Thus, that body cannot be in the splice body. The
+-- type checker checks the result of the splice at the splice.
+usesNameOfSplice :: (RWalk.Walkable syntax) => Set Text -> QuoteBinders -> syntax -> Bool
+usesNameOfSplice dynamic binders syntax =
+  case quoteSpliceHome binders of
+    Nothing -> False
+    Just home -> or (RWalk.runCollect (RWalk.walk RWalk.idWalk {RWalk.walkName = visitName home, RWalk.walkExpr = visitExpr, RWalk.walkType = visitType}) syntax)
+  where
+    visitName home children name =
+      RWalk.collected [R.resolvedNameOrigin name == Just home || (isJust (R.resolvedNameOrigin name) && isDynamicResolvedName dynamic name)] *> children name
+    visitExpr children expr =
+      case expr of
+        R.EVar name -> RWalk.collected [isUnresolved name] *> children expr
+        _ -> children expr
+    visitType children ty =
+      case ty of
+        R.TCon name _ -> RWalk.collected [isUnresolved name] *> children ty
+        _ -> children ty
+    isUnresolved name = isNothing (R.resolvedNameEntity name) && isNothing (R.nameQualifier name)
+
 -- | The binders that are in scope in a part of a quote.
 data QuoteBinders = QuoteBinders
   { -- | The binders that the quotes around a syntax tree bind. The value is
@@ -973,7 +1003,10 @@ data QuoteBinders = QuoteBinders
     -- | The fields of the constructors that the quote declares, by their
     -- text. The use of a field in a construction or in a pattern has no
     -- entity.
-    quoteFields :: !(Map Text LocalId)
+    quoteFields :: !(Map Text LocalId),
+    -- | The package and the module of the splice, for a quote in a splice
+    -- body.
+    quoteSpliceHome :: !(Maybe (PackageId, Text))
   }
 
 instance Semigroup QuoteBinders where
@@ -982,11 +1015,12 @@ instance Semigroup QuoteBinders where
       { quoteEntities = quoteEntities left <> quoteEntities right,
         quoteScopedTypeVariables = quoteScopedTypeVariables left <> quoteScopedTypeVariables right,
         quoteTypeVariableNames = quoteTypeVariableNames left <> quoteTypeVariableNames right,
-        quoteFields = quoteFields left <> quoteFields right
+        quoteFields = quoteFields left <> quoteFields right,
+        quoteSpliceHome = quoteSpliceHome left <|> quoteSpliceHome right
       }
 
 instance Monoid QuoteBinders where
-  mempty = QuoteBinders Map.empty Set.empty Map.empty Map.empty
+  mempty = QuoteBinders Map.empty Set.empty Map.empty Map.empty Nothing
 
 -- | The name of a type variable of a declaration quote: the variable that
 -- holds the name of a variable of a head, or a name with no module.

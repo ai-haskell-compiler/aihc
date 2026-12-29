@@ -1,0 +1,14 @@
+modules:
+  - |
+    module Test where
+
+    import Control.Arrow (first, second)
+    import Prelude
+
+    result :: (Int, Int)
+    result = (fst (second id (first (const 1) undefined)), snd (first id (second (const 2) undefined)))
+output: |
+  ((I# 1),(I# 2))
+expression: result
+status: pass
+reason: The methods first and second of the function arrow do not force the pair, as in GHC. The parser of tagsoup reads its own output through them.

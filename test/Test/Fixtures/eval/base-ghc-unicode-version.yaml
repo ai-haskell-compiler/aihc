@@ -1,0 +1,15 @@
+modules:
+  - |
+    module Test where
+
+    import Data.Version (showVersion)
+    import GHC.Unicode (unicodeVersion)
+    import Prelude
+
+    result :: Bool
+    result = showVersion unicodeVersion == "17.0.0"
+output: |
+  True
+expression: result
+status: pass
+reason: GHC.Unicode exports the version of its Unicode data, as in GHC. The tests of unicode-data import it.
