@@ -29,11 +29,12 @@ module Aihc.Lir.Lower
     runtimeLirUnit,
     runtimeShapeItems,
     LowerTarget (..),
+    FrameWord (..),
     HostKind (..),
     UnitKind (..),
     posixTarget64,
     amd64Target,
-    pointerTagCArguments,
+    objectCArguments,
     appleArm64Target,
     wasip3Target,
     lowerEntry,
@@ -176,25 +177,56 @@ data LowerTarget = LowerTarget
     -- Mach-O linker can divide a section at the address of a symbol. The
     -- symbol has the pointer tag, and an address in the header would divide
     -- the relocated word of the header.
-    lowerStaticPad :: !Integer
+    lowerStaticPad :: !Integer,
+    -- | What the first word of a stack frame is.
+    lowerFrameWord :: !FrameWord,
+    -- | The types of the values that fill the argument registers of the
+    -- @aihc@ convention after the context and a frame. With 'FrameWordCode',
+    -- the code of a forward frame has these parameters, so it keeps values of
+    -- each shape. A value after them is in the C stack, and the code does not
+    -- touch it.
+    lowerForwardedValues :: ![Type]
   }
   deriving (Eq, Show)
 
--- | A 64-bit POSIX target with promoted narrow C arguments.
+-- | The first word of a stack frame. See "Stack frames" in docs/lir.md.
+data FrameWord
+  = -- | The address of the code of the frame. The offset of the info table is
+    -- in the four bytes before the code. A return is one load and one jump.
+    FrameWordCode
+  | -- | The address of the info table, for a target that cannot have the offset
+    -- before the code. A return loads the code from the table.
+    FrameWordInfo
+  deriving (Eq, Show)
+
+-- | A 64-bit POSIX target with promoted narrow C arguments. This is the target
+-- of the LLVM backend. LLVM can put data before a function, but its linker
+-- stops with a segmentation fault when it divides a program with such data into
+-- partitions. See 'Aihc.Native.llvmLtoPartitionArguments'. Thus the frames hold
+-- the address of the info table.
 posixTarget64 :: LowerTarget
-posixTarget64 = LowerTarget {lowerWordSize = 8, lowerHost = PosixHost, lowerPackedCStack = False, lowerPointerTags = False, lowerStaticPad = 0}
+posixTarget64 =
+  LowerTarget
+    { lowerWordSize = 8,
+      lowerHost = PosixHost,
+      lowerPackedCStack = False,
+      lowerPointerTags = False,
+      lowerStaticPad = 0,
+      lowerFrameWord = FrameWordInfo,
+      lowerForwardedValues = []
+    }
 
 -- | Linux AMD64 with the native backend.
 amd64Target :: LowerTarget
-amd64Target = posixTarget64 {lowerPointerTags = True}
+amd64Target = posixTarget64 {lowerPointerTags = True, lowerFrameWord = FrameWordCode, lowerForwardedValues = replicate 9 I64}
 
 -- | Apple ARM64 with the native backend.
 appleArm64Target :: LowerTarget
-appleArm64Target = posixTarget64 {lowerPackedCStack = True, lowerPointerTags = True, lowerStaticPad = 8}
+appleArm64Target = posixTarget64 {lowerPackedCStack = True, lowerPointerTags = True, lowerStaticPad = 8, lowerFrameWord = FrameWordCode, lowerForwardedValues = replicate 20 I64}
 
 -- | The 32-bit WASI P3 target.
 wasip3Target :: LowerTarget
-wasip3Target = LowerTarget {lowerWordSize = 4, lowerHost = Wasip3Host, lowerPackedCStack = False, lowerPointerTags = False, lowerStaticPad = 0}
+wasip3Target = LowerTarget {lowerWordSize = 4, lowerHost = Wasip3Host, lowerPackedCStack = False, lowerPointerTags = False, lowerStaticPad = 0, lowerFrameWord = FrameWordInfo, lowerForwardedValues = []}
 
 data LowerOptions = LowerOptions
   { lowerUnitKind :: !UnitKind,
@@ -635,6 +667,8 @@ data LowerEnv = LowerEnv
     -- an enumeration. It is the header of a new object of the table. See
     -- 'headerTagWord'.
     envHeaderWords :: !(Map Symbol Integer),
+    -- | The code of each frame whose entry is not a stub, by its info table.
+    envFrameTargets :: !(Map Symbol Symbol),
     -- | The info tables of the tag words, in the order of their numbers.
     envNumberedInfos :: !(Map Integer Symbol),
     envInfoSymbols :: !(Map RuntimeInfoKey Symbol),
@@ -857,6 +891,9 @@ data UnitState = UnitState
     -- | The allocation counter of each info table so far: its index and
     -- the name the profile shows.
     unitProfileSites :: !(Map Symbol (Int, Text)),
+    -- | The info table of the frames of each function that is the entry of a
+    -- frame.
+    unitFrameTables :: !(Map Symbol Symbol),
     -- | The ticky counter of each function so far: its index in the row.
     -- See 'countTickyEntry'.
     unitTickyFunctions :: !(Map FunctionName Int),
@@ -985,6 +1022,7 @@ initialLowerState options env gcProgram =
             unitEnumerated = isJust (envEnumeration env),
             unitInfoSources = [],
             unitProfileSites = Map.empty,
+            unitFrameTables = Map.fromList [(frameCode env (infoSymbol info), infoSymbol info) | lowerFrameWord (lowerTarget options) == FrameWordCode, info <- envInfos env, isJust (infoFrameKind info)],
             unitTickyFunctions = Map.empty,
             unitFuzzPlaces = 0,
             unitCoverageModules = Map.empty,
@@ -1056,6 +1094,7 @@ lowerEnvironment options gcProgram =
       envEnumeration = enumeration,
       envTagInfos = tagInfos,
       envHeaderWords = headerWords,
+      envFrameTargets = Map.fromList [(infoSymbol info, enterTarget enter) | (_, info) <- functionEntries, isJust (infoFrameKind info), Just enter <- [infoEnter info], enterDirect enter],
       envNumberedInfos = Map.fromList [(number, symbol) | (symbol, number) <- Map.toList infoNumbers],
       envInfoSymbols = Map.fromList [(key, infoSymbol info) | (key, info) <- infoEntries],
       envConstructorIndices = constructorIndices <> grinImportedConstructors program,
@@ -1659,8 +1698,9 @@ referenceConstructorInfo name stage = do
 requireHelper :: Helper -> LowerM Symbol
 requireHelper helper = do
   let symbol = helperSymbol helper
+  target <- targetM
   enumerated <- getsUnit unitEnumerated
-  case if enumerated && not (sharedWithEnumeration helper) then Nothing else sharedHelperSignature helper of
+  case if enumerated && not (sharedWithEnumeration helper) then Nothing else sharedHelperSignature target helper of
     Just signature ->
       modifyUnit $ \unit ->
         unit
@@ -1672,16 +1712,16 @@ requireHelper helper = do
       modifyUnit $ \unit ->
         unit
           { unitHelpers = Set.insert helper (unitHelpers unit),
-            unitSignatures = Map.insert symbol (helperSignature helper) (unitSignatures unit),
-            unitCallSignatures = Map.insert symbol (helperSignature helper) (unitCallSignatures unit)
+            unitSignatures = Map.insert symbol (helperSignature target helper) (unitSignatures unit),
+            unitCallSignatures = Map.insert symbol (helperSignature target helper) (unitCallSignatures unit)
           }
   pure symbol
 
 -- | A helper that runs Haskell code takes the context first. The resumption
 -- of the scheduler takes the capability and its resumption. The exit
 -- function takes no parameter.
-helperSignature :: Helper -> Signature
-helperSignature helper = case helper of
+helperSignature :: LowerTarget -> Helper -> Signature
+helperSignature target helper = case helper of
   HelperEval -> running [Ptr, Ptr]
   HelperEvalSlow -> running [Ptr, Ptr]
   HelperEvaluated -> running [Ptr, Ptr]
@@ -1702,20 +1742,20 @@ helperSignature helper = case helper of
   HelperCollectReplay shape -> running (shape <> [Code, Ptr, I64, Ptr])
   HelperReplayEntry _ -> running []
   HelperReplayClosure -> running [Ptr, Ptr]
-  HelperForce _ shape -> running (Ptr : Ptr : shape)
-  HelperPushEval shape -> running (Ptr : Ptr : shape)
+  HelperForce _ shape -> running (Ptr : firstWordType target : shape)
+  HelperPushEval shape -> running (Ptr : firstWordType target : shape)
   HelperCStringLength -> Signature [Ptr] [I64] CConvention
   where
     signature parameters results = Signature parameters results AihcConvention
     running parameters = signature (contextTypes <> parameters) []
 
 -- | The runtime Lir unit defines these fixed signatures.
-sharedHelperSignature :: Helper -> Maybe Signature
-sharedHelperSignature helper =
+sharedHelperSignature :: LowerTarget -> Helper -> Maybe Signature
+sharedHelperSignature target helper =
   case helper of
     HelperExit -> Nothing
     HelperContinue shape | not (common shape) -> Nothing
-    HelperApply [shape] | commonApply shape -> Just (helperSignature helper)
+    HelperApply [shape] | commonApply shape -> Just (helperSignature target helper)
     HelperApply _ -> shaped
     HelperApplyFrame _ -> Nothing
     HelperCollectReplay _ -> shaped
@@ -1723,12 +1763,12 @@ sharedHelperSignature helper =
     HelperForce _ _ -> shaped
     HelperPushEval _ -> Nothing
     HelperEvaluated -> Nothing
-    _ -> Just (helperSignature helper)
+    _ -> Just (helperSignature target helper)
   where
     common shape = shape `elem` [[], [Ptr], [I64]]
     commonApply shape = shape `elem` [[], [(Ptr, True)], [(I64, False)]]
     shaped
-      | helper `Set.member` runtimeShapeHelpers = Just (helperSignature helper)
+      | helper `Set.member` runtimeShapeHelpers = Just (helperSignature target helper)
       | otherwise = Nothing
 
 -- | Whether a program with an enumeration uses the copy of the runtime unit.
@@ -1857,6 +1897,7 @@ finishFunctionWith passes symbol linkage parameters results convention = do
   state <- get
   when (isJust (stateOpen state)) $ failWith (LowerUnsupportedExpression "internal: function finished with an open block")
   put state {stateBlocksRev = [], stateHeapPlaces = Map.empty}
+  frames <- getsUnit unitFrameTables
   emitItem
     ( ItemFunction $
         passes
@@ -1866,7 +1907,8 @@ finishFunctionWith passes symbol linkage parameters results convention = do
               functionParameters = parameters,
               functionResults = results,
               functionConvention = convention,
-              functionBlocks = reverse (stateBlocksRev state)
+              functionBlocks = reverse (stateBlocksRev state),
+              functionInfo = Map.lookup symbol frames
             }
     )
 
@@ -1942,6 +1984,18 @@ heapAddress = slotAddress HeapRegion
 -- | Thunk headers carry evaluation and waiter bits in their low two bits.
 -- Every info table has at least four-byte alignment, including on wasm32.
 loadObjectInfo :: Region -> Operand -> LowerM Typed
+loadObjectInfo StackRegion object = do
+  target <- targetM
+  case lowerFrameWord target of
+    FrameWordInfo -> snd <$> loadObjectHeader StackRegion object
+    FrameWordCode -> do
+      -- A pause sets a bit in the word of a frame. See AIHC_FRAME_PROCESSED.
+      word <- loadSlot StackRegion "header_word" I64 object 0
+      codeWord <- emitValue "code_word" I64 (Binary And I64 (typedOperand word) (OperandLiteral (LitInt (-8))))
+      code <- emitValue "code_address" Ptr (PtrFromInt (typedOperand codeWord))
+      narrow <- emitValue "info_offset" I32 (LoadInvariant I32 (byteAddress (typedOperand code) (-4)) (byteAlignment 4))
+      offset <- emitValue "info_offset" I64 (Convert SExt I32 (typedOperand narrow) I64)
+      emitValue "header" Ptr (PtrAdd (typedOperand code) (typedOperand offset))
 loadObjectInfo region object = snd <$> loadObjectHeader region object
 
 -- | The header word of an object, with its two low bits, and its info table.
@@ -2770,7 +2824,9 @@ lowerInfo info = do
   when (isJust (infoNext info) && not hasNext) $
     failWith (LowerUnsupportedValue ("an info table with a next stage that its kind does not allow: " <> unSymbol (infoSymbol info)))
   bitmap <- internBitmap (infoBitmap info)
-  entry <- traverse (enterFunction (infoSymbol info)) (infoEnter info)
+  entry <- case infoEnter info of
+    Nothing | infoFrameKind info == Just ContinuationFrameForward, lowerFrameWord target == FrameWordCode -> Just <$> lowerForwardStub (infoSymbol info)
+    enter -> traverse (enterFunction (infoSymbol info)) enter
   mapping <- getsUnit unitInfoTableMap
   forM_ (infoSource info) $ \source ->
     when mapping $
@@ -2822,6 +2878,23 @@ enterFunction info enter = do
   unless (enterPlaced enter) (lowerEnterStub stub enter)
   pure stub
 
+-- | The code of a forward frame: it gives its values to the parent frame. The
+-- parent is in the same stack chunk, because a chunk starts with a forward
+-- frame of the runtime. See 'lowerForwardedValues'.
+lowerForwardStub :: Symbol -> LowerM Symbol
+lowerForwardStub info = do
+  target <- targetM
+  (context, contextParameters) <- freshContext
+  frame <- fresh "frame"
+  values <- forM (lowerForwardedValues target) $ \ty -> (`Typed` ty) . OperandVar <$> fresh "value"
+  beginBlock (Label "entry") []
+  parent <- loadSlot StackRegion "parent" Ptr (OperandVar frame) 8
+  enterParentFrame context (typedOperand parent) values
+  finishFunction stub Internal (contextParameters <> [(frame, Ptr)] <> [(var, ty) | Typed (OperandVar var) ty <- values]) [] AihcConvention
+  pure stub
+  where
+    stub = enterStubSymbol info
+
 enterStubSymbol :: Symbol -> Symbol
 enterStubSymbol info = Symbol (unSymbol info <> "_e")
 
@@ -2862,7 +2935,11 @@ data ContinuationSpec = ContinuationSpec
   }
 
 continuationInfoItems :: ContinuationSpec -> LowerM ()
-continuationInfoItems spec = lowerInfo info
+continuationInfoItems spec = do
+  target <- targetM
+  when (lowerFrameWord target == FrameWordCode) $
+    modifyUnit (\unit -> unit {unitFrameTables = Map.insert (enterStubSymbol (continuationInfo spec)) (continuationInfo spec) (unitFrameTables unit)})
+  lowerInfo info
   where
     storedTypes = map fst (continuationStored spec)
     stored = map storedRep (continuationStored spec)
@@ -2952,7 +3029,7 @@ nodeInfoSymbol env node =
   case grinNodeTag node of
     GrinConstructor name remaining -> lookupInfo (ConstructorRuntimeInfo name (constructorStage remaining))
     GrinClosure name _
-      | name == grinUpdateFrameFunction -> updateFrameInfo <$ requireExternData updateFrameInfo
+      | name == grinUpdateFrameFunction -> updateFrameInfo <$ requireUpdateFrame
     GrinClosure name layouts -> lookupInfo (ClosureRuntimeInfo name fields layouts)
     GrinThunk name -> lookupInfo (ThunkRuntimeInfo name fields)
   where
@@ -2965,6 +3042,48 @@ nodeInfoSymbol env node =
             ConstructorRuntimeInfo name stage -> referenceConstructorInfo name stage
             ClosureRuntimeInfo name _ _ -> failWith (LowerMissingFunction name)
             ThunkRuntimeInfo name _ -> failWith (LowerMissingFunction name)
+
+-- | The type of the first word of a frame.
+firstWordType :: LowerTarget -> Type
+firstWordType target = case lowerFrameWord target of
+  FrameWordCode -> Code
+  FrameWordInfo -> Ptr
+
+-- | The first word of a frame, from its info table and its code.
+frameWord :: LowerTarget -> Symbol -> Symbol -> Typed
+frameWord target info code = case lowerFrameWord target of
+  FrameWordCode -> Typed (OperandLiteral (LitSymbol code)) Code
+  FrameWordInfo -> Typed (OperandLiteral (LitSymbol info)) Ptr
+
+-- | The first word of a frame of the program with the given info table.
+programFrameWord :: LowerEnv -> Symbol -> Typed
+programFrameWord env info = frameWord (lowerTarget (envOptions env)) info (frameCode env info)
+
+-- | The first word of an update frame, which the runtime defines.
+updateFrameWord :: LowerM Typed
+updateFrameWord = do
+  target <- targetM
+  requireUpdateFrame
+  pure (frameWord target updateFrameInfo updateFrameEntry)
+
+-- | The code of the frames with the given info table.
+frameCode :: LowerEnv -> Symbol -> Symbol
+frameCode env info
+  | info == updateFrameInfo = updateFrameEntry
+  | otherwise = Map.findWithDefault (enterStubSymbol info) info (envFrameTargets env)
+
+updateFrameEntry :: Symbol
+updateFrameEntry = Symbol "aihc_lir_cps_update_entry"
+
+requireUpdateFrame :: LowerM ()
+requireUpdateFrame = do
+  target <- targetM
+  case lowerFrameWord target of
+    FrameWordInfo -> requireExternData updateFrameInfo
+    FrameWordCode -> modifyUnit $ \unit ->
+      let signature = Signature (contextTypes <> [Ptr, Ptr]) [] AihcConvention
+          add = Map.insertWith (\_ old -> old) updateFrameEntry signature
+       in unit {unitExterns = add (unitExterns unit), unitCallSignatures = add (unitCallSignatures unit)}
 
 -- | The info table of an update frame, which the runtime defines.
 updateFrameInfo :: Symbol
@@ -3908,9 +4027,11 @@ compileCpsUpdate ctx env entry place node = do
       -- The first frame of a stack chunk is a forward frame, which names
       -- the update frame.
       updateLabel <- freshLabel "update_frame"
-      requireExternData updateFrameInfo
-      header <- loadObjectInfo StackRegion frame
-      isUpdate <- emitValue "update" I1 (Compare Eq Ptr (typedOperand header) (OperandLiteral (LitSymbol updateFrameInfo)))
+      Typed updateWord updateType <- updateFrameWord
+      -- The code address of a frame that a pause processed is different. The
+      -- other branch is correct for each frame.
+      word <- if updateType == Code then loadSlot StackRegion "code" Code frame 0 else loadObjectInfo StackRegion frame
+      isUpdate <- emitValue "update" I1 (Compare Eq updateType (typedOperand word) updateWord)
       terminate (Branch (typedOperand isUpdate) (Target updateLabel []) (Target otherLabel []))
       beginBlock updateLabel []
       continuation <- loadSlot StackRegion "parent" Ptr frame 8
@@ -3937,7 +4058,7 @@ compileForce ctx env var update node ready =
     object <- pointerValue ctx env' (GrinVarValue var)
     -- The fields have the types that 'initializeFields' stores them with.
     fields <- mapM (materialize ctx env') (grinNodeFields node)
-    info <- nodeInfoSymbol (ctxEnv ctx) node
+    info <- programFrameWord (ctxEnv ctx) <$> nodeInfoSymbol (ctxEnv ctx) node
     target <- targetM
     let shape = helperShape target (map typedType fields)
     helper <- requireHelper $ case update of
@@ -3951,12 +4072,12 @@ compileForce ctx env var update node ready =
       _ | lowerInlineForce (envOptions (ctxEnv ctx)) -> loadHeader >>= compileForceEntry update context object info helper fields
         | otherwise -> do
             words' <- mapM (helperWord target) fields
-            terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : words')))
+            terminate (TailCall helper (contextOperands context <> (object : typedOperand info : words')))
 
 -- | The slow branch of 'compileForce' in a program with an enumeration. It
 -- pushes the frame of the continuation and calls the function that enters
 -- the thunks of the evaluation.
-compileForceDispatch :: FunctionCtx -> FunctionName -> Context -> Operand -> Symbol -> Symbol -> [Typed] -> LowerM ()
+compileForceDispatch :: FunctionCtx -> FunctionName -> Context -> Operand -> Typed -> Symbol -> [Typed] -> LowerM ()
 compileForceDispatch ctx entry context object info helper fields = do
   enter <- functionTarget (ctxEnv ctx) entry
   enterLabel <- freshLabel "force_enter"
@@ -3966,10 +4087,10 @@ compileForceDispatch ctx entry context object info helper fields = do
   beginColdBlock helperLabel []
   target <- targetM
   words' <- mapM (helperWord target) fields
-  terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : words')))
+  terminate (TailCall helper (contextOperands context <> (object : typedOperand info : words')))
   beginBlock enterLabel []
   let stack = contextStack context
-  storeSlot StackRegion Ptr (OperandLiteral (LitSymbol info)) stack 0
+  storeSlot StackRegion (typedType info) (typedOperand info) stack 0
   forM_ (zip [1 :: Int ..] fields) $ \(index, field) ->
     storeSlot StackRegion (typedType field) (typedOperand field) stack (toInteger (8 * index))
   terminate (TailCall enter (contextOperands context {contextStack = typedOperand end} <> inParameterOrder (ctxEnv ctx) entry [object, stack]))
@@ -3977,7 +4098,7 @@ compileForceDispatch ctx entry context object info helper fields = do
 -- | The slow branch of 'compileForce' with the fast paths of evaluation:
 -- the direct entry of a thunk that no thread claimed, and the helper for
 -- any other object.
-compileForceEntry :: GrinEvalUpdate -> Context -> Operand -> Symbol -> Symbol -> [Typed] -> (Typed, Typed) -> LowerM ()
+compileForceEntry :: GrinEvalUpdate -> Context -> Operand -> Typed -> Symbol -> [Typed] -> (Typed, Typed) -> LowerM ()
 compileForceEntry update context object info helper fields (headerWord, header) = do
   thunkLabel <- freshLabel "force_thunk"
   stackLabel <- freshLabel "force_stack"
@@ -3998,9 +4119,9 @@ compileForceEntry update context object info helper fields (headerWord, header) 
   beginColdBlock helperLabel []
   target <- targetM
   words' <- mapM (helperWord target) fields
-  terminate (TailCall helper (contextOperands context <> (object : OperandLiteral (LitSymbol info) : words')))
+  terminate (TailCall helper (contextOperands context <> (object : typedOperand info : words')))
   beginBlock enterLabel []
-  enterForced update context object (OperandLiteral (LitSymbol info)) fields header (typedOperand end)
+  enterForced update context object info fields header (typedOperand end)
 
 -- | One check for the frame of a continuation with the given number of
 -- fields and the update frame. The results are the stack pointer after the two
@@ -4028,25 +4149,24 @@ forcedFramesFit update context fieldCount = do
       fits <- emitValue "fits" I1 (Binary And I1 (typedOperand stackFits) (typedOperand heapFits))
       pure (end, fits)
 
--- | Push the frame of a continuation with the given info table and fields,
+-- | Push the frame of a continuation with the given first word and fields,
 -- push the update frame, and enter a thunk that no thread claimed. The frames
 -- fit, and the last operand is the stack pointer after them. See
 -- 'forcedFramesFit'.
-enterForced :: GrinEvalUpdate -> Context -> Operand -> Operand -> [Typed] -> Typed -> Operand -> LowerM ()
+enterForced :: GrinEvalUpdate -> Context -> Operand -> Typed -> [Typed] -> Typed -> Operand -> LowerM ()
 enterForced update context object info fields header end = do
   let frameWords = 1 + length fields
       stack = contextStack context
-  storeSlot StackRegion Ptr info stack 0
+  storeSlot StackRegion (typedType info) (typedOperand info) stack 0
   forM_ (zip [0 :: Int ..] fields) $ \(index, field) ->
     storeSlot StackRegion (typedType field) (typedOperand field) stack (toInteger (8 * (index + 1)))
   continuation <- case update of
     EvalSingleEntry -> pure stack
     EvalEnter _ -> pure stack
     EvalUpdate -> do
-      let updateInfo = updateFrameInfo
-      requireExternData updateInfo
+      Typed updateWord updateType <- updateFrameWord
       frame <- typedOperand <$> emitValue "update" Ptr (PtrAdd stack (OperandLiteral (LitInt (8 * toInteger frameWords))))
-      storeSlot StackRegion Ptr (OperandLiteral (LitSymbol updateInfo)) frame 0
+      storeSlot StackRegion updateType updateWord frame 0
       storeSlot StackRegion Ptr stack frame 8
       storeSlot StackRegion Ptr object frame 16
       pure frame
@@ -4280,30 +4400,44 @@ callRuntime name parameters results arguments = do
 -- a cold block.
 continueTransfer :: Operand -> [Typed] -> LowerM ()
 continueTransfer continuation values = do
-  let shape = map typedType values
-  continue <- requireHelper (HelperContinue shape)
+  target <- targetM
   context <- currentContext
-  header <- typedOperand <$> loadObjectInfo StackRegion continuation
-  entry <- loadInfoCode "entry" header infoBackendEntryIndex
-  slow <- freshLabel "continue_slow"
-  enter <- freshLabel "continue_enter"
-  -- A frame with an entry is in the chunk of the stack pointer: a chunk
-  -- boundary has a forward frame, which has no entry and goes to the helper.
-  -- The helper follows it, sets the stack limit of the entered chunk, and
-  -- makes the chunk young again.
-  isForward <- emitValue "forward" I1 (Compare Eq Code (typedOperand entry) (OperandLiteral LitNull))
-  terminate (Branch (typedOperand isForward) (Target slow []) (Target enter []))
-  beginColdBlock slow []
-  terminate (TailCall continue (contextOperands context <> (continuation : map typedOperand values)))
-  beginBlock enter []
-  -- Entering a frame pops it and every frame above it: the frame is the
-  -- new stack pointer.
-  let entered = context {contextStack = continuation}
+  when (lowerFrameWord target == FrameWordInfo) $ do
+    continue <- requireHelper (HelperContinue (map typedType values))
+    header <- typedOperand <$> loadObjectInfo StackRegion continuation
+    entry <- loadInfoCode "entry" header infoBackendEntryIndex
+    slow <- freshLabel "continue_slow"
+    enter <- freshLabel "continue_enter"
+    -- A forward frame has no entry and goes to the helper. The helper follows
+    -- it, sets the stack limit of the entered chunk, and makes the chunk
+    -- young again.
+    isForward <- emitValue "forward" I1 (Compare Eq Code (typedOperand entry) (OperandLiteral LitNull))
+    terminate (Branch (typedOperand isForward) (Target slow []) (Target enter []))
+    beginColdBlock slow []
+    terminate (TailCall continue (contextOperands context <> (continuation : map typedOperand values)))
+    beginBlock enter []
+    jumpToFrame (typedOperand entry) context continuation values
+  -- The code of a forward frame does the work of the helper.
+  when (lowerFrameWord target == FrameWordCode) $
+    enterParentFrame context continuation values
+
+-- | Give values to a frame whose first word is the address of its code. The
+-- frame is in the chunk of the stack pointer: a chunk boundary has a forward
+-- frame, whose code enters the lower chunk.
+enterParentFrame :: Context -> Operand -> [Typed] -> LowerM ()
+enterParentFrame context frame values = do
+  entry <- loadSlot StackRegion "entry" Code frame 0
+  jumpToFrame (typedOperand entry) context frame values
+
+-- | Enter the code of a frame. The entry pops the frame and every frame above
+-- it: the frame is the new stack pointer.
+jumpToFrame :: Operand -> Context -> Operand -> [Typed] -> LowerM ()
+jumpToFrame entry context frame values =
   terminate
     ( TailCallIndirect
-        (typedOperand entry)
-        (contextOperands entered <> (continuation : map typedOperand values))
-        (Signature (contextTypes <> (Ptr : shape)) [] AihcConvention)
+        entry
+        (contextOperands context {contextStack = frame} <> (frame : map typedOperand values))
+        (Signature (contextTypes <> (Ptr : map typedType values)) [] AihcConvention)
     )
 
 -- | Give control to the scheduler. The C call that selected the resumption
@@ -4805,7 +4939,9 @@ allocateNode ctx env node = do
         when profiling (countAllocation info (grinNodeTag node) (nodeWords (envThunkLayout (ctxEnv ctx)) node))
         object <- bumpAllocate (nodeWords (envThunkLayout (ctxEnv ctx)) node)
         pure (object, Nothing)
-  let Typed header headerType = infoHeader (ctxEnv ctx) info
+  let Typed header headerType
+        | region == StackRegion = programFrameWord (ctxEnv ctx) info
+        | otherwise = infoHeader (ctxEnv ctx) info
   storeSlot region headerType header (typedOperand object) 0
   -- The shared info table of an unsaturated constructor does not say how wide
   -- this stage is, so the object records the count itself.
@@ -5150,7 +5286,7 @@ runtimeLirUnit target heapEras lirModule
       Module <$> either (Left . LowerUnsupportedExpression . T.pack . renderLoadError) Right (mergeDeclarations (items <> helpers))
   | otherwise = pure unit'
   where
-    unit' = pointerTagsRuntimeUnit target (if heapEras then heapErasRuntimeUnit lirModule else lirModule)
+    unit' = frameWordRuntimeUnit target . pointerTagsRuntimeUnit target $ (if heapEras then heapErasRuntimeUnit lirModule else lirModule)
     definesEval (Module items) = helperSymbol HelperEval `elem` [functionName function | ItemFunction function <- items]
 
 -- | The code of the 'runtimeShapeHelpers' with the declarations that it
@@ -5172,6 +5308,41 @@ heapErasRuntimeUnit (Module items) = Module (map withEraWord items)
       ItemConstant constant
         | constantName constant == Symbol "AIHC_ERA_WORDS" -> ItemConstant constant {constantValue = ConstantInt 1}
       _ -> item
+
+-- | A runtime Lir unit with the frames of the target. The source has the
+-- frames of 'FrameWordCode', but @AIHC_FRAME_CODE@ is zero there.
+--
+-- With 'FrameWordCode', the constant becomes one, and the code of the forward
+-- frame gets the 'lowerForwardedValues'. With 'FrameWordInfo', no function
+-- names its info table, and the unit has no code for the forward frame.
+frameWordRuntimeUnit :: LowerTarget -> Module -> Module
+frameWordRuntimeUnit target (Module items) = Module $ case lowerFrameWord target of
+  FrameWordCode -> map withCode items
+  FrameWordInfo -> mapMaybe withInfo items
+  where
+    forwardEntry = Symbol "aihc_lir_chunk_forward_entry"
+    withCode item = case item of
+      ItemConstant constant
+        | constantName constant == Symbol "AIHC_FRAME_CODE" -> ItemConstant constant {constantValue = ConstantInt 1}
+      ItemFunction function
+        | functionName function == forwardEntry ->
+            ItemFunction
+              function
+                { functionParameters = functionParameters function <> forwarded,
+                  functionBlocks = [block {blockTerminator = forward (blockTerminator block)} | block <- functionBlocks function]
+                }
+      _ -> item
+    withInfo item = case item of
+      ItemFunction function
+        | functionName function == forwardEntry -> Nothing
+        | otherwise -> Just (ItemFunction function {functionInfo = Nothing})
+      ItemData object -> Just (ItemData object {dataFields = [if field == DataCode (Just forwardEntry) then DataCode Nothing else field | field <- dataFields object]})
+      _ -> Just item
+    forwarded = [(Var ("value_" <> T.pack (show index)), ty) | (index, ty) <- zip [1 :: Int ..] (lowerForwardedValues target)]
+    forward terminator = case terminator of
+      TailCallIndirect code arguments signature ->
+        TailCallIndirect code (arguments <> map (OperandVar . fst) forwarded) signature {signatureParameters = signatureParameters signature <> map snd forwarded}
+      _ -> terminator
 
 -- | A runtime Lir unit of a target with pointer tags. See
 -- core-libs/aihc-rts/native/aihc_constants.lir.
@@ -5368,9 +5539,10 @@ closurePointerTag arity = min headerPointerTag (toInteger arity)
 headerPointerTag :: Integer
 headerPointerTag = 7
 
--- | The C arguments of the runtime of a target with pointer tags.
-pointerTagCArguments :: LowerTarget -> [String]
-pointerTagCArguments target = ["-DAIHC_POINTER_TAGS" | lowerPointerTags target]
+-- | The C arguments that tell the runtime about the objects of a target: its
+-- pointer tags and the first word of its frames.
+objectCArguments :: LowerTarget -> [String]
+objectCArguments target = ["-DAIHC_POINTER_TAGS" | lowerPointerTags target] <> ["-DAIHC_FRAME_CODE" | lowerFrameWord target == FrameWordCode]
 
 pointerTagsM :: LowerM Bool
 pointerTagsM = lowerPointerTags <$> targetM
@@ -6101,6 +6273,14 @@ compilePrimitive ctx env vars runtimeRep name arguments =
     -- The address of the heap object of an unlifted box. The bits do not
     -- change. The collector does not trace an address.
     ("aihcUnliftedToAddr#", [value]) -> do
+      operand <- pointerValue ctx env value
+      bind [Typed operand Ptr]
+    -- The conversions between a lifted and an unlifted pointer keep the
+    -- pointer.
+    ("aihcUnliftedToLifted#", [value]) -> do
+      operand <- pointerValue ctx env value
+      bind [Typed operand Ptr]
+    ("aihcLiftedToUnlifted#", [value]) -> do
       operand <- pointerValue ctx env value
       bind [Typed operand Ptr]
     ("cstringLength#", [address]) -> do
@@ -7838,7 +8018,9 @@ startMachine = do
 allocateContinuation :: Operand -> Symbol -> Int -> LowerM Operand
 allocateContinuation capability info words' = do
   object <- callRuntime "aihc_stack_push" [Ptr, I64, Ptr] [Ptr] [capability, OperandLiteral (LitInt (toInteger words')), OperandLiteral LitNull]
-  storeSlot StackRegion Ptr (OperandLiteral (LitSymbol info)) object 0
+  target <- targetM
+  let word = frameWord target info (enterStubSymbol info)
+  storeSlot StackRegion (typedType word) (typedOperand word) object 0
   pure object
 
 -- | The continuation that a finished thread enters. Exported for harnesses
@@ -8141,7 +8323,7 @@ generateHelper env helper =
       fields <- forM shape $ \ty -> (,ty) <$> fresh "field"
       beginBlock (Label "entry") []
       pushEval HelperEvalSlow context value info fields
-      finishFunction symbol linkage (contextParameters <> [(value, Ptr), (info, Ptr)] <> fields) [] AihcConvention
+      finishFunction symbol linkage (contextParameters <> [(value, Ptr), (info, infoType)] <> fields) [] AihcConvention
     -- See 'compileForce'.
     HelperForce update shape -> do
       (context, contextParameters) <- freshContext
@@ -8164,7 +8346,7 @@ generateHelper env helper =
       (framesEnd, framesFit) <- forcedFramesFit update context (length shape)
       terminate (Branch (typedOperand framesFit) (Target enterLabel []) (Target otherLabel []))
       beginBlock enterLabel []
-      enterForced update context (OperandVar value) (OperandVar info) [Typed (OperandVar field) ty | (field, ty) <- fields] header (typedOperand framesEnd)
+      enterForced update context (OperandVar value) (Typed (OperandVar info) infoType) [Typed (OperandVar field) ty | (field, ty) <- fields] header (typedOperand framesEnd)
       beginBlock otherLabel []
       -- An evaluated thunk and an indirection give field zero. If that object
       -- is a value and the frame fits, the helper pushes the frame and enters
@@ -8203,17 +8385,18 @@ generateHelper env helper =
       fits <- emitValue "fits" I1 (Binary And I1 (typedOperand stackFits) (typedOperand heapFits))
       terminate (Branch (typedOperand fits) (Target returnLabel []) (Target evalLabel []))
       beginBlock returnLabel []
-      storeSlot StackRegion Ptr (OperandVar info) stack 0
+      storeSlot StackRegion infoType (OperandVar info) stack 0
       forM_ (zip [1 :: Int ..] fields) $ \(index, (field, ty)) ->
         storeSlot StackRegion ty (OperandVar field) stack (toInteger (8 * index))
-      frameEntry <- loadInfoCode "entry" (OperandVar info) infoBackendEntryIndex
-      terminate (TailCallIndirect (typedOperand frameEntry) (contextOperands context {contextStack = stack} <> [stack, typedOperand word]) (Signature (contextTypes <> [Ptr, Ptr]) [] AihcConvention))
+      frameEntry <- if infoType == Code then pure (OperandVar info) else typedOperand <$> loadInfoCode "entry" (OperandVar info) infoBackendEntryIndex
+      jumpToFrame frameEntry context stack [word]
       beginBlock evalLabel []
       pushEval (if update == EvalSingleEntry then HelperEvalSingleEntry else HelperEval) context value info fields
-      finishFunction symbol linkage (contextParameters <> [(value, Ptr), (info, Ptr)] <> fields) [] AihcConvention
+      finishFunction symbol linkage (contextParameters <> [(value, Ptr), (info, infoType)] <> fields) [] AihcConvention
     _ -> failWith (LowerUnsupportedExpression "internal: shared helper requested a local definition")
   where
     symbol = helperSymbol helper
+    infoType = firstWordType (lowerTarget (envOptions env))
     -- The runtime unit exports the shapes that it has for all modules.
     linkage
       | isJust (envEnumeration env) && not (sharedWithEnumeration helper) = Internal
@@ -8229,7 +8412,7 @@ generateHelper env helper =
             (field, _) : _ -> OperandVar field
             [] -> OperandLiteral LitNull
       (frame, parent, pushed) <- pushStackFrame context (1 + length fields) given
-      storeSlot StackRegion Ptr (OperandVar info) frame 0
+      storeSlot StackRegion infoType (OperandVar info) frame 0
       forM_ (zip [0 :: Int ..] fields) $ \(index, (field, ty)) ->
         storeSlot StackRegion ty (if index == 0 then parent else OperandVar field) frame (toInteger (8 * (index + 1)))
       eval <- requireHelper helperEval
@@ -8332,7 +8515,10 @@ applyOverSaturated context continuation held heldShapes call = do
   let heldValues = concat held
   _ <- requireHelper (HelperApplyFrame heldShapes)
   (frame, parent, pushed) <- pushStackFrame context (2 + length heldValues) continuation
-  storeSlot StackRegion Ptr (OperandLiteral (LitSymbol (applyFrameInfoSymbol heldShapes))) frame 0
+  target <- targetM
+  let info = applyFrameInfoSymbol heldShapes
+      word = frameWord target info (enterStubSymbol info)
+  storeSlot StackRegion (typedType word) (typedOperand word) frame 0
   storeSlot StackRegion Ptr parent frame 8
   forM_ (zip [0 :: Int ..] heldValues) $ \(index, (var, ty)) ->
     storeSlot StackRegion ty (OperandVar var) frame (toInteger (8 * (index + 2)))

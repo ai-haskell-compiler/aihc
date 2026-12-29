@@ -93,6 +93,7 @@ itemDataReferences item =
         | block <- functionBlocks function,
           OperandLiteral (LitSymbol symbol) <- blockOperands block
         ]
+        <> maybe Set.empty Set.singleton (functionInfo function)
     ItemData dataItem ->
       Set.fromList [symbol | DataSymbol symbol _ <- dataFields dataItem, symbol /= dataName dataItem]
     ItemInfoSources symbol -> Set.singleton symbol

@@ -1,4 +1,31 @@
-annotated: []
+annotated:
+- |-
+  {-# LANGUAGE TypeFamilies, FlexibleContexts #-}
+  module Test where
+
+  type family Anno a
+              └─ type: Type → Type
+  data Ep = Ep
+       │    └─ type: Ep
+       └─ type: Type
+  data L l e = L l e
+       │       └─ type: ∀ l e. l → e → L l e
+       └─ type: Type → Type → Type
+  data S b = S b
+       │     └─ type: ∀ b. b → S b
+       └─ type: Type → Type
+
+  f :: (a -> b) -> L Ep a -> b
+  f = f
+  │   └─ type: (a → b) → L Ep a → b; type-args: a, b
+  └─ type: ∀ a b. (a → b) → L Ep a → b
+
+  p :: (Anno (S (L (Anno (S b)) b)) ~ Ep, Anno (S b) ~ Ep) => (S (L (Anno (S b)) b) -> c) -> L (Anno (S (L (Anno (S b)) b))) (S (L (Anno (S b)) b)) -> c
+  p h x = f h x
+  │ │ │   └─ type: (S (L (Anno (S b)) b) → c) → L Ep (S (L (Anno (S b)) b)) → c; type-args: S (L (Anno (S b)) b), c
+  │ │ └─ type: L (Anno (S (L (Anno (S b)) b))) (S (L (Anno (S b)) b))
+  │ └─ type: S (L (Anno (S b)) b) → c
+  └─ type: ∀ b c. ((Anno (S (L (Anno (S b)) b))) ~ Ep, (Anno (S b)) ~ Ep) ⇒ (S (L (Anno (S b)) b) → c) → L (Anno (S (L (Anno (S b)) b))) (S (L (Anno (S b)) b)) → c
 extensions: []
 modules:
 - |

@@ -243,7 +243,10 @@ import Aihc.Cli.Install.Source
     byModuleLookupName,
     byModuleUnions,
     dependencyInputs,
-    externalResolvedFacts,
+    importedModuleExports,
+    unitBuiltins,
+    importedModuleFacts,
+    findImportedModules,
     withWiredModules,
     externalTypedDigests,
     externalTypedFacts,
@@ -358,8 +361,9 @@ runResolveUnit context runtimes runtime = do
       verbose = compileVerbose config
       sources = sourceUnitSources unit
       unitNames = map sourceName sources
-      dependencies = withWiredModules (concatMap sourceDependencies sources)
-  externalResolved <- externalResolvedFacts (taskModuleProvider context) resolvePackage unitNames dependencies
+      imports = concatMap sourceDependencies sources
+      dependencies = withWiredModules imports
+  visibleModules <- findImportedModules (taskModuleProvider context) resolvePackage unitNames imports
   -- The recorded stamp names the files that the splices read. If the splices
   -- now read different files, a different input of the stamp also changed.
   recordedFiles <-
@@ -367,7 +371,8 @@ runResolveUnit context runtimes runtime = do
       then maybe [] (recordedDependentFiles . resolveStampInputs) <$> readStamp (storePath </> unitResolveStampPath unit)
       else pure []
   recordedFileInputs <- dependentFileInputs context recordedFiles
-  let dependencyExports = moduleExportsWithOrigins [(key, providerModuleOrigin (taskModuleProvider context) key) | (key, _) <- externalResolved] $ moduleExportsFromList [(key, resolvedModuleScope facts) | (key, facts) <- externalResolved]
+  let dependencyExports = importedModuleExports visibleModules
+      externalResolved = importedModuleFacts visibleModules
       dependencyScopeHashes = byModuleFromList [(key, resolvedModuleScopeDigest facts) | (key, facts) <- externalResolved]
       availableExports = localReexportExports context (mconcat (map resolveUnitExports dependencyResults) <> dependencyExports)
       availableScopeHashes = localReexportFacts context (byModuleUnions (map resolveUnitScopeHashes dependencyResults ++ [dependencyScopeHashes]))
@@ -450,13 +455,15 @@ runResolveUnit context runtimes runtime = do
           parseSuccess = null parseDiagnostics
           prepared = prepareInstallUnit context availableExports bootUnits packageModules
           unitExports = preparedOwnExports prepared
-          outcome = resolveUnitQuotes (quotePackageRename config resolvePackage) (installBuiltins context prepared) prepared
+          modulesBelow = concat [map sourceName (sourceUnitSources (runtimeUnit (lookupRuntime runtimes dependency))) | dependency <- sourceUnitDependencies unit]
+          wired = unitBuiltins resolvePackage (modulesBelow <> Map.keys (taskLocalReexports context)) visibleModules prepared
+          outcome = resolveUnitQuotes (quotePackageRename config resolvePackage) wired prepared
           errors = if splicesMissing then [] else either failureErrors (const []) outcome
           success = not splicesMissing && parseSuccess && dependenciesSucceeded && null errors
       scopeHashes <-
         if success
           then do
-            digests <- forM sources $ \source -> writeArtifact verbose unitExports resolvePackage (storePath </> resolvePath source) source
+            digests <- forM sources $ \source -> writeArtifact verbose unitExports resolvePackage storePath source
             forM_ (zip sources packageModules) $ \(source, moduleUnit) ->
               BL.writeFile (storePath </> docsPath source) (encodeModuleDocs (sourceModuleDocs source (moduleUnitSource moduleUnit) (moduleUnitAst moduleUnit)))
             files <- stampFiles (taskStampRoots context) (map resolvePath sources <> map docsPath sources)
@@ -1176,8 +1183,9 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
       sources = sourceUnitSources unit
       unitNames = map sourceName sources
       hasSplice = any (isJust . sourceModuleSpliceRequest) sources
-      dependencies = withWiredModules (concatMap sourceDependencies sources)
-  externalResolved <- externalResolvedFacts provider resolvePackage unitNames dependencies
+      imports = concatMap sourceDependencies sources
+      dependencies = withWiredModules imports
+  visibleModules <- findImportedModules provider resolvePackage unitNames imports
   -- The stamp check needs only the digests of the imported modules. The
   -- task reads their facts only when it checks the unit, and the facts of
   -- a reused unit are read only when a unit above needs them. Thus a
@@ -1199,7 +1207,8 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
           _ -> pure (exactModuleKeys resolvePackage unitNames (typeInputExactNames typeInput))
         unitExactTypedFacts context runtimes exactKeys
       else pure []
-  let dependencyExports = moduleExportsWithOrigins [(key, providerModuleOrigin (taskModuleProvider context) key) | (key, _) <- externalResolved] $ moduleExportsFromList [(key, resolvedModuleScope facts) | (key, facts) <- externalResolved]
+  let dependencyExports = importedModuleExports visibleModules
+      externalResolved = importedModuleFacts visibleModules
       dependencyScopeHashes = byModuleFromList [(key, resolvedModuleScopeDigest facts) | (key, facts) <- externalResolved]
       exactInputs = [("exact:" <> packageIdText (packageId package) <> ":" <> name, typeDigestFull (typedModuleTypeDigests facts)) | (ModuleKey package name, facts) <- exactTyped]
       availableExports = localReexportExports context (mconcat (map resolveUnitExports dependencyResolveResults) <> dependencyExports)
@@ -2151,8 +2160,10 @@ unitStampDirectory = ".units"
 unitStampBase :: SourceUnit -> FilePath
 unitStampBase unit = unitStampDirectory </> stableHash [TE.encodeUtf8 (unitLabel unit)]
 
+-- | The digests of a package have this path for each module, thus the
+-- function does not search the hash for an extension.
 unitFactsPath :: SourceUnit -> FilePath
-unitFactsPath unit = unitStampBase unit <.> "cbor"
+unitFactsPath unit = unitStampBase unit <> ".cbor"
 
 -- | The warnings of a unit of a local package.
 unitWarningsPath :: SourceUnit -> FilePath

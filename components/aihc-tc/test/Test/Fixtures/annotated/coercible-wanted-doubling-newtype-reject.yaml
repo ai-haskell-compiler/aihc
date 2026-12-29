@@ -1,0 +1,17 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, KindSignatures, MagicHash, RoleAnnotations #-}
+  module Test where
+  import GHC.Prim (unsafeCoerce#)
+  import GHC.Types (Coercible, Int, Type)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  data Bool = False | True
+  type role N representational
+  newtype N (a :: Type) = MkN (N (a, a))
+  f :: N Int -> N Bool
+  f = coerce
+typechecks: [false]
+reason: "the type doubles at each step, so the limit of the steps does not stop the search; the limit of the size does"
+status: pass

@@ -1,6 +1,7 @@
 module Main (main) where
 
 import Control.Exception (AssertionFailed, assert, evaluate, try)
+import Level (levelValue)
 import Pragma (pragmaValue)
 
 -- The component gives -fno-ignore-asserts. Thus, this module keeps its
@@ -9,6 +10,7 @@ main :: IO ()
 main = do
   report (assert False "ignored")
   report pragmaValue
+  report levelValue
 
 report :: String -> IO ()
 report value = do

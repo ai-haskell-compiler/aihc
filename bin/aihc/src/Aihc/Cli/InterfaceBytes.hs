@@ -59,12 +59,13 @@ module Aihc.Cli.InterfaceBytes
   )
 where
 
-import Aihc.Fc.ByteBuffer (ByteBuffer, byteBufferBytes, byteBufferSize, newByteBuffer, putRaw, putVariableWord, putWord32)
+import Aihc.Fc.ByteBuffer (ByteBuffer, byteBufferBytes, byteBufferSize, newByteBuffer, putRawText, putVariableWord, putWord32)
 import Control.Monad (forM_)
 import Data.Array.Byte (ByteArray (..))
 import Data.Bits (shiftL, shiftR, xor, (.&.), (.|.))
 import Data.ByteString qualified as BS
 import Data.ByteString.Short qualified as SBS
+import Data.IntMap.Strict qualified as IntMap
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
@@ -72,7 +73,6 @@ import Data.Map.Strict qualified as Map
 import Data.Primitive.Array (Array, createArray, indexArray, writeArray)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Text.Encoding qualified as TE
 import Data.Text.Internal qualified as TI
 import Data.Text.Internal.Validate (isValidUtf8ByteArray)
 import Data.Word (Word64)
@@ -163,8 +163,8 @@ encodeSection tables = unsafePerformIO $ do
     forM_ table $ \(Put write) -> mark *> write output
   known <- readIORef texts
   putWord32 directory (fromIntegral (Map.size known))
-  forM_ (Map.elems (Map.fromList [(number, text) | (text, number) <- Map.toList known])) $ \text ->
-    mark *> putRaw entries (TE.encodeUtf8 text)
+  forM_ (IntMap.elems (IntMap.fromList [(number, text) | (text, number) <- Map.toList known])) $ \text ->
+    mark *> putRawText entries text
   mark
   BS.concat <$> mapM byteBufferBytes [directory, offsets, entries]
 {-# NOINLINE encodeSection #-}

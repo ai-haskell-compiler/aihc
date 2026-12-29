@@ -13,7 +13,11 @@ module Aihc.Cli.Install.Source
     withWiredModules,
     importSelects,
     importCanBeLocal,
-    externalResolvedFacts,
+    ImportedModules (..),
+    findImportedModules,
+    importedModuleFacts,
+    importedModuleExports,
+    unitBuiltins,
     externalTypedFacts,
     externalTypedDigests,
     parseSource,
@@ -50,7 +54,7 @@ module Aihc.Cli.Install.Source
 where
 
 import Aihc.Doc.Table (moduleDocs)
-import Aihc.Cli.ArtifactFile (writeArtifactFile)
+import Aihc.Cli.ArtifactFile (readArtifactFile, writeArtifactFile, writeModuleArtifact)
 import Aihc.Cli.BuildStamp (TypeDigests (..))
 import Aihc.Cli.InterfaceTyCons (classInfoTyCons, dataTypeInfoTyCons, interfaceNonTermRootTyCons, interfaceTermTyCons, tyConInfoTyCons, typeSchemeTyCons, typeTyCons)
 import Aihc.Cli.ModuleProvider
@@ -61,6 +65,10 @@ import Aihc.Cli.ModuleProvider
     TypedModuleFacts (..),
     moduleNameDirectory,
     providerPackagesOf,
+    providerWiredModules,
+    resolvedModules,
+    ResolvedModules (..),
+    WiredModules (..),
     providerResolved,
     providerTyped,
     providerTypedDigests,
@@ -87,6 +95,7 @@ import Aihc.Resolve
     ModuleUnit (..),
     Package (..),
     PackageId (..),
+    PreparedUnit,
     ResolutionNamespace (..),
     ResolveError (..),
     SourceLocation (..),
@@ -97,6 +106,7 @@ import Aihc.Resolve
     moduleExportKeys,
     mkModuleSource,
     modulesInPackage,
+    preparedBuiltins,
     spanLocation,
   )
 import Aihc.Tc
@@ -148,9 +158,7 @@ import Data.Text.Encoding.Error (lenientDecode)
 import Data.Text.Foreign qualified as Text.Foreign
 import GHC.IO.Exception (IOException (..))
 import Numeric.Natural (Natural)
-import System.Directory (createDirectory, createDirectoryIfMissing)
-import System.FilePath (takeDirectory, takeExtension, (</>))
-import System.IO.Error (isAlreadyExistsError, tryIOError)
+import System.FilePath (takeExtension, (</>))
 import Aihc.Cli.Install.Types
   ( ByModule,
     InstalledPackage (..),
@@ -236,6 +244,9 @@ withWiredModules imports = own <> filter (`Set.notMember` Set.fromList own) wire
 wiredDependencies :: [(Maybe Text, Text)]
 wiredDependencies = nubOrd [(Nothing, name) | name <- wiredInterfaceModules]
 
+wiredModuleNames :: Set.Set Text
+wiredModuleNames = Set.fromList wiredInterfaceModules
+
 -- | The keys of the modules a unit imports from the dependency packages:
 -- every package that exposes a module of an imported name, since the
 -- resolver sees them all and decides between them. An import with a
@@ -272,8 +283,53 @@ importCanBeLocal ownName qualifier =
     Just "this" -> True
     Just requested -> requested == ownName
 
+-- | The modules of the dependency packages that a unit can see.
+data ImportedModules = ImportedModules
+  { -- | The modules that the unit imports.
+    importedModulesOwn :: !ResolvedModules,
+    -- | The other modules that the compiler uses itself, if the units of
+    -- the package share them.
+    importedModulesWired :: !(Maybe WiredModules)
+  }
+
+importedModuleFacts :: ImportedModules -> [(ModuleKey, ResolvedModuleFacts)]
+importedModuleFacts (ImportedModules own wired) = resolvedModulesFacts own <> foldMap (resolvedModulesFacts . wiredModulesFound) wired
+
+importedModuleExports :: ImportedModules -> ModuleExports
+importedModuleExports (ImportedModules own wired) = resolvedModulesExports own <> foldMap (resolvedModulesExports . wiredModulesFound) wired
+
+-- | The builtins of a prepared unit of the package. The names are the
+-- modules of the package that the unit can see.
+--
+-- The units that share the wired modules also share their builtins. Then the
+-- compiler finds each builtin one time for the package. A module of the
+-- package with the name of a wired module can hide the wired module, thus
+-- the unit finds its own builtins.
+unitBuiltins :: Package -> [Text] -> ImportedModules -> PreparedUnit -> Builtins
+unitBuiltins package names imported prepared =
+  case importedModulesWired imported of
+    Just wired | not (any (`Set.member` wiredModuleNames) names) -> wiredModulesBuiltins wired
+    _ -> preparedBuiltins package builtinFunctionModules prepared
+
+-- | The modules of the dependency packages that a unit with the given
+-- imports can see. The exports of a module are read when the unit first
+-- needs them, if no unit read them before.
+findImportedModules :: ModuleProvider -> Package -> [Text] -> [(Maybe Text, Text)] -> IO ImportedModules
+findImportedModules provider own unitNames imports
+  -- A module of the unit can hide a wired module, and an import with a
+  -- package qualifier can name one. Then the unit cannot share them.
+  | any (isJust . fst) imports || any (`Set.member` wiredModuleNames) unitNames =
+      (`ImportedModules` Nothing) <$> found (withWiredModules imports)
+  | otherwise =
+      ImportedModules
+        <$> found (nubOrd (filter ((`Set.notMember` wiredModuleNames) . snd) imports))
+        <*> (Just <$> providerWiredModules provider (wiredModules <$> found wiredDependencies))
+  where
+    found = fmap (resolvedModules provider) . externalResolvedFacts provider own unitNames
+    wiredModules modules = WiredModules modules (builtins own (resolvedModulesExports modules) builtinFunctionModules)
+
 -- | The resolve facts of the modules a unit imports from the dependency
--- packages, read now if no unit read them before.
+-- packages.
 --
 -- The dependencies must have no duplicates.
 externalResolvedFacts :: ModuleProvider -> Package -> [Text] -> [(Maybe Text, Text)] -> IO [(ModuleKey, ResolvedModuleFacts)]
@@ -513,23 +569,31 @@ sourceModuleUnitsWithReexports ownName reexports parsedSources = withBelow (zipW
           UnitId identifier = sourceUnitId unit
        in (IntMap.insert identifier below known, unit {sourceUnitBelow = below} : done)
     sources = attachImportedBoots parsedSources
-    node source = (source, sourceName source, moduleDependencies source)
+    node source = ((source, below), sourceName source, below)
+      where
+        below = moduleDependencies source
+    packageModuleNames = Set.fromList (map sourceName sources)
+    packageWiredModules = filter (`Set.member` packageModuleNames) wiredTypeModules
+    -- Only the modules of the package. Most imports name a module of a
+    -- different package.
     moduleDependencies source =
-      filter (/= sourceName source) wiredTypeModules <> map (\name -> Map.findWithDefault name name reexports) (sourceLocalDependencyNames ownName source)
+      filter (/= sourceName source) packageWiredModules
+        <> filter (`Set.member` packageModuleNames) (map (\name -> Map.findWithDefault name name reexports) (sourceLocalDependencyNames ownName source))
     flatten (AcyclicSCC value) = [value]
     flatten (CyclicSCC values) = values
-    components = map (sortOn sourceName . flatten) (stronglyConnComp (map node sources))
+    componentNodes = map (sortOn (sourceName . fst) . flatten) (stronglyConnComp (map node sources))
+    components = map (map fst) componentNodes
     componentNames = Map.fromList [(sourceName source, index) | (index, component) <- zip [0 ..] components, source <- component]
     dependenciesFor component =
       Set.toAscList $
         Set.fromList
           [ dependencyIndex
-          | source <- component,
-            dependency <- moduleDependencies source,
+          | (source, below) <- component,
+            dependency <- below,
             Just dependencyIndex <- [Map.lookup dependency componentNames],
             dependencyIndex /= fromMaybe (-1) (Map.lookup (sourceName source) componentNames)
           ]
-    componentDependencies = Map.fromList [(index, dependenciesFor component) | (index, component) <- zip [0 ..] components]
+    componentDependencies = Map.fromList [(index, dependenciesFor component) | (index, component) <- zip [0 ..] componentNodes]
     componentLabel component = minimum (map sourceName component)
     orderedIndices = canonicalTopologicalOrder components componentDependencies componentLabel
     componentTable = IntMap.fromDistinctAscList (zip [0 ..] components)
@@ -800,11 +864,13 @@ sourceDependencies source =
     -- The resolver reports the missing boot file. A module can import the
     -- same module with and without a SOURCE pragma. Then the import without
     -- the pragma stays a dependency, as in GHC.
-    withoutBootImports sourceImports imports =
-      [ dependency
-      | dependency@(qualifier, name) <- imports,
-        not (isNothing qualifier && name `Set.member` booted && MonoidMap.nullKey name (nonSourceImportCounts sourceImports imports))
-      ]
+    withoutBootImports sourceImports imports
+      | Set.null booted = imports
+      | otherwise =
+          [ dependency
+          | dependency@(qualifier, name) <- imports,
+            not (isNothing qualifier && name `Set.member` booted && MonoidMap.nullKey name (nonSourceImportCounts sourceImports imports))
+          ]
     -- The number of times that the module imports each name without a SOURCE
     -- pragma. The list of all imports also has each SOURCE import.
     nonSourceImportCounts ::
@@ -1146,31 +1212,17 @@ noTypeDigests = TypeDigests "" ""
 -- | Write the resolve artifact of a module and return the digest of the
 -- scope inside it, taken from the bytes as written.
 writeArtifact :: (String -> IO ()) -> ModuleExports -> Package -> FilePath -> SourceModule -> IO (Text, Text)
-writeArtifact verbose exports package path source = do
-  makeArtifactDirectory (takeDirectory path)
+writeArtifact verbose exports package directory source = do
   let name = sourceModuleName source
       scope = fromMaybe (error "missing resolve scope") (lookupModuleExport (ModuleKey package name) exports)
       (artifactBytes, scopeBytes) = encodeResolveArtifactParts (ResolveArtifact name scope)
-  BS.writeFile path artifactBytes
+  writeModuleArtifact directory name "resolve.cbor" (BL.fromStrict artifactBytes)
   verbose ("Write resolve context: " <> T.unpack name)
   pure (name, T.pack (stableHash [scopeBytes]))
 
--- | Make a directory and its parents if they do not exist.
---
--- Almost always the parent exists. 'createDirectoryIfMissing' first splits
--- the path into all its parents, and that costs more than the call to the
--- system. Thus, try the directory alone first.
-makeArtifactDirectory :: FilePath -> IO ()
-makeArtifactDirectory directory =
-  tryIOError (createDirectory directory) >>= \case
-    Right () -> pure ()
-    Left problem
-      | isAlreadyExistsError problem -> pure ()
-      | otherwise -> createDirectoryIfMissing True directory
-
 -- | Read a type artifact and report its path if the bytes are not valid.
 readTypeArtifactFile :: FilePath -> IO TypeArtifact
-readTypeArtifactFile path = BS.readFile path >>= readTypeArtifact path
+readTypeArtifactFile path = readArtifactFile path >>= readTypeArtifact path
 
 readTypeArtifact :: FilePath -> BS.ByteString -> IO TypeArtifact
 readTypeArtifact path bytes =

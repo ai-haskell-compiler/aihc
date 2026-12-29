@@ -585,6 +585,20 @@ uint64_t aihc_compact_size(AihcValue *compact);
 int64_t aihc_compact_contains(AihcValue *compact, AihcValue *value);
 int64_t aihc_compact_contains_any(AihcValue *value);
 int64_t aihc_compact_can_copy(AihcValue *value);
+/* The view of one heap object for GHC.Exts.Heap. The object is not evaluated,
+   and the functions do not allocate. The shape has the GHC closure type
+   number in its low eight bits. The other bits are the number of fields, of
+   array elements, or of the bytes of a byte array. */
+int64_t aihc_closure_shape(const AihcValue *value);
+/* Whether a field of a constructor, a function, or a thunk is a pointer. */
+int64_t aihc_closure_field_is_pointer(const AihcValue *value, uint64_t field);
+/* The pointer in a field or in an array element. Another thread can change
+   the object after the caller read its shape. If the field is then not a
+   pointer, the result is the object itself. */
+AihcValue *aihc_closure_pointer(AihcValue *value, uint64_t field);
+/* The word in a field that is not a pointer, or a word of a byte array. The
+   bytes after the end of a byte array are zero. */
+uint64_t aihc_closure_word(const AihcValue *value, uint64_t field);
 int64_t aihc_compact_next_pointer(AihcValue *value, uint64_t start);
 AihcValue *aihc_compact_get_pointer(AihcValue *value, uint64_t field);
 uint64_t aihc_compact_set_pointer(AihcValue *copy, uint64_t field,

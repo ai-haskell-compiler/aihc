@@ -1,0 +1,49 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, KindSignatures, MagicHash #-}
+  module Growing where
+  import GHC.Prim (unsafeCoerce#)
+  import GHC.Types (Coercible, Int, Type)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  data Maybe a = Nothing | Just a
+  newtype N (a :: Type) = MkN (N [a])
+  f :: Coercible b (N a) => Maybe b -> Maybe (N a)
+  f = coerce
+- |
+  {-# LANGUAGE FlexibleContexts, KindSignatures, MagicHash #-}
+  module Doubling where
+  import GHC.Prim (unsafeCoerce#)
+  import GHC.Types (Coercible, Int, Type)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  data Maybe a = Nothing | Just a
+  newtype N (a :: Type) = MkN (N (a, a))
+  f :: Coercible b (N a) => Maybe b -> Maybe (N a)
+  f = coerce
+- |
+  {-# LANGUAGE FlexibleContexts, KindSignatures, MagicHash #-}
+  module Unwrapped where
+  import GHC.Prim (unsafeCoerce#)
+  import GHC.Types (Coercible, Int, Type)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  newtype N (a :: Type) = MkN (N [a])
+  f :: Coercible b (N a) => b -> N [[a]]
+  f = coerce
+- |
+  {-# LANGUAGE FlexibleContexts, KindSignatures, MagicHash, RoleAnnotations #-}
+  module Rewritten where
+  import GHC.Prim (unsafeCoerce#)
+  import GHC.Types (Coercible, Int, Type)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  type role N nominal
+  newtype N (a :: Type) = MkN (N [a])
+  newtype Age = MkAge Int
+  f :: (Coercible a (N Int), Coercible b (N Int), Coercible c a, Coercible d b) => a -> b -> c -> d
+  f _ _ = coerce
+typechecks: [true, true, true, true]
+reason: "the newtype of the given unwraps to a larger type each time, so no type comes back; a limit stops the search for the types that the given relates"
+status: pass

@@ -1,0 +1,14 @@
+GHC links its bignum library with GMP, thus a package gets the functions of
+GMP without a request. aihc does not use GMP. Thus the package must name the
+library of the system.
+
+--- a/hgmp.cabal
++++ b/hgmp.cabal
+@@ -38,6 +38,7 @@
+   build-tools:         hsc2hs
+   hs-source-dirs:      src
+   c-sources:           cbits/wrappers.c
++  extra-libraries:     gmp
+   default-language:    Haskell2010
+   other-extensions:    CPP
+                        DeriveDataTypeable

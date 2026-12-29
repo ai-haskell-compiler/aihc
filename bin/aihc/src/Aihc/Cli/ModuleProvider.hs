@@ -12,6 +12,9 @@ module Aihc.Cli.ModuleProvider
     ModuleProvider,
     ProviderCache,
     ResolvedModuleFacts (..),
+    ResolvedModules (..),
+    WiredModules (..),
+    resolvedModules,
     TypedModuleFacts (..),
     TypedModuleDigests (..),
     ModuleReach (..),
@@ -30,6 +33,7 @@ module Aihc.Cli.ModuleProvider
     providerOriginInterfacePath,
     providerPackageRoots,
     providerResolved,
+    providerWiredModules,
     providerTyped,
     providerTypedDigests,
     providerInstanceFacts,
@@ -49,12 +53,11 @@ import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
 import Aihc.Fc (interfaceFileName)
 import Aihc.Fc qualified as Fc
-import Aihc.Resolve (Exports, ModuleKey (..), Package (..), PackageId (..), packageIdText)
+import Aihc.Resolve (Builtins, Exports, ModuleExports, ModuleKey (..), Package (..), PackageId (..), moduleExportsFromList, moduleExportsWithOrigins, packageIdText)
 import Aihc.Tc (CompleteSet (..), DataFamilyInstanceInfo (..), InstanceFacts, InstanceInfo (..), MergeCheck (..), ModuleOrigin, TcInterface (..), TypeFamilyInstanceInfo (..), instanceFactsFromInterface, mergeTcInterfaces, tcInterfaceDataFamilyInstances, tcInterfaceInstances, tcInterfaceTypeFamilyInstances)
 import Aihc.Tc.Types (tyConModuleName, tyConPackageId)
 import Control.Exception (evaluate)
 import Control.Monad (forM, unless)
-import Data.ByteString qualified as BS
 import Data.List (nub)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
@@ -220,6 +223,10 @@ data ModuleFacts = ModuleFacts
 data ModuleProvider = ModuleProvider
   { providerModules :: !(Map Text [Package]),
     providerResolved :: ModuleKey -> IO ResolvedModuleFacts,
+    -- | Find the modules that the compiler uses itself with the given
+    -- action, one time for the provider. Each unit of a package uses the
+    -- same of these modules.
+    providerWiredModules :: IO WiredModules -> IO WiredModules,
     providerTyped :: ModuleKey -> IO TypedModuleFacts,
     -- | The digests of 'providerTyped'. For a module of a store package,
     -- the query reads only the digests file of the package.
@@ -250,6 +257,28 @@ interfaceInstanceProviders interface =
   where
     first transform (left, right) = (transform left, right)
     tyConOrigin tyCon = (tyConPackageId tyCon, tyConModuleName tyCon)
+
+-- | The resolve facts of some modules of the dependency packages.
+data ResolvedModules = ResolvedModules
+  { resolvedModulesFacts :: [(ModuleKey, ResolvedModuleFacts)],
+    -- | The exports of the modules, as a unit that imports them sees them.
+    resolvedModulesExports :: !ModuleExports
+  }
+
+-- | The modules that the compiler uses itself.
+data WiredModules = WiredModules
+  { wiredModulesFound :: !ResolvedModules,
+    -- | The builtins that only these modules give.
+    wiredModulesBuiltins :: Builtins
+  }
+
+-- | The exports come from the facts. The function reads no file.
+resolvedModules :: ModuleProvider -> [(ModuleKey, ResolvedModuleFacts)] -> ResolvedModules
+resolvedModules provider facts =
+  ResolvedModules facts $
+    moduleExportsWithOrigins
+      [(key, providerModuleOrigin provider key) | (key, _) <- facts]
+      (moduleExportsFromList [(key, resolvedModuleScope found) | (key, found) <- facts])
 
 -- | The names of the modules that the dependency packages expose.
 providerModuleNames :: ModuleProvider -> [Text]
@@ -340,6 +369,7 @@ providerCacheForGraph cache = (\interfaces -> cache {cacheInterfaces = interface
 newModuleProvider :: (TcInterface -> Fc.FactIndex) -> ProviderCache -> PackageLocator -> [(Package, [Text], Map Text (Text, Text), PackageSource)] -> IO ModuleProvider
 newModuleProvider indexOf cache locator dependencies = do
   instanceMemo <- newMemo
+  wiredMemo <- newMemo
   let digestsMemo = cacheDigests cache
       moduleFacts interface = ModuleFacts interface (indexOf interface)
       sources =
@@ -369,11 +399,10 @@ newModuleProvider indexOf cache locator dependencies = do
       -- keeps the result, with the resolve facts of a store module. An
       -- entry is lazy: a package uses only a few of the exposed modules.
       moduleSources =
-        LazyMap.fromListWith
-          (flip (<>))
-          [ (name, [(package, definingSource (ModuleKey package name))])
-          | (package, names, _, _) <- dependencies,
-            name <- names
+        LazyMap.unionsWith
+          (<>)
+          [ LazyMap.fromList [(name, [(package, definingSource (ModuleKey package name))]) | name <- names]
+          | (package, names, _, _) <- dependencies
           ]
       definingSource key@(ModuleKey package name) = do
         let (identity, original) = Map.findWithDefault (packageId package, name) key reexports
@@ -483,6 +512,7 @@ newModuleProvider indexOf cache locator dependencies = do
     ModuleProvider
       { providerModules = modules,
         providerResolved = resolved,
+        providerWiredModules = wiredMemo (),
         providerTyped = typed,
         providerTypedDigests = typedDigests,
         providerRoots = Map.mapMaybe sourceRoot packages,
@@ -524,4 +554,4 @@ moduleArtifactPath directory name file = directory </> (moduleNameDirectory name
 -- | The directory of the artifacts of a module, from the directory of its
 -- package. A module name has no empty part.
 moduleNameDirectory :: Text -> FilePath
-moduleNameDirectory = T.unpack . T.map (\character -> if character == '.' then pathSeparator else character)
+moduleNameDirectory = T.unpack . T.map (\char -> if char == '.' then pathSeparator else char)

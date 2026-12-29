@@ -98,6 +98,7 @@ prettyFunction function =
     <> prettyParameters (functionParameters function)
     <> prettyResults (functionResults function)
     <> prettyConvention (functionConvention function)
+    <> maybe mempty ((" info" <+>) . prettySymbol) (functionInfo function)
     <+> "{"
     <> hardline
     <> vsep (punctuate hardline (map prettyBlock (functionBlocks function)))

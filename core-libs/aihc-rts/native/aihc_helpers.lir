@@ -158,9 +158,8 @@ value(%ready_value: ptr):
   br %value_heap_fits, return, slow(%ready_value)
 
 return:
-  %frame_header = call @aihc_frame_info_table(%continuation)
-  %frame_entry = call @aihc_info_entry(%frame_header)
-  %forward = eq code %frame_entry, null
+  %frame_entry = call @aihc_frame_entry(%continuation)
+  %forward = call @aihc_entry_is_missing(%frame_entry)
   br %forward, continue, enter
 
 enter:
@@ -202,8 +201,7 @@ thunk_heap:
 ; The entry writes nothing into the thunk. A pause claims it later, when
 ; the evaluation has not ended by then.
 push:
-  %update_info_word = ptr.to_int @aihc_lir_cps_update_info
-  store i64 %update_info_word, [%sp] align 8
+  call @aihc_store_update_frame_word(%sp)
   %parent_word = ptr.to_int %continuation
   store i64 %parent_word, [%sp + 8] align 8
   %thunk_word = ptr.to_int %current
@@ -250,9 +248,8 @@ word_value(%value_word: ptr):
   br %word_heap_fits, word_return, slow(%current)
 
 word_return:
-  %word_frame_header = call @aihc_frame_info_table(%continuation)
-  %word_frame_entry = call @aihc_info_entry(%word_frame_header)
-  %word_forward = eq code %word_frame_entry, null
+  %word_frame_entry = call @aihc_frame_entry(%continuation)
+  %word_forward = call @aihc_entry_is_missing(%word_frame_entry)
   br %word_forward, word_continue, word_enter
 
 word_enter:
@@ -436,8 +433,7 @@ cold stack_collected:
   tailcall @aihc_lir_eval(%collected_hp, %sp, %base, %moved_thunk, %moved_thunk_continuation)
 
 push(%update: ptr, %pushed_sp: ptr, %parent: ptr):
-  %update_info_word = ptr.to_int @aihc_lir_cps_update_info
-  store i64 %update_info_word, [%update] align 8
+  call @aihc_store_update_frame_word(%update)
   %parent_word = ptr.to_int %parent
   store i64 %parent_word, [%update + 8] align 8
   %value_word = ptr.to_int %current
@@ -656,7 +652,7 @@ loop(%current: ptr):
   %forward = eq code %entry, null
   br %forward, forward, enter
 
-; A forward frame has no entry. It passes the values to its parent.
+; A forward frame without an entry passes the values to its parent here.
 cold forward:
   %parent = call @aihc_forward_parent(%current, %header)
   jump loop(%parent)
@@ -694,7 +690,7 @@ loop(%current: ptr):
   %forward = eq code %entry, null
   br %forward, forward, enter
 
-; A forward frame has no entry. It passes the values to its parent.
+; A forward frame without an entry passes the values to its parent here.
 cold forward:
   %parent = call @aihc_forward_parent(%current, %header)
   jump loop(%parent)
@@ -732,7 +728,7 @@ loop(%current: ptr):
   %forward = eq code %entry, null
   br %forward, forward, enter
 
-; A forward frame has no entry. It passes the values to its parent.
+; A forward frame without an entry passes the values to its parent here.
 cold forward:
   %parent = call @aihc_forward_parent(%current, %header)
   jump loop(%parent)
@@ -1007,16 +1003,16 @@ slow:
 ; The bitmap of the frame selects a pointer or an integer argument. The
 ; bitmap of an object that wants arguments describes its full layout, so the
 ; entry at the stored count is the kind of the slot that arrives.
-; Follow forward frames before the bitmap check, because the frame that
-; takes the value is the first frame with an entry.
+; Follow forward frames before the bitmap check, because their tables do not
+; describe the value.
 export func @aihc_lir_continue_slot(%hp: ptr, %sp: ptr, %base: ptr, %continuation: ptr, %value: i64) {
 entry:
   jump loop(%continuation)
 
 loop(%current: ptr):
   %header = call @aihc_frame_info_table(%current)
-  %frame_entry = call @aihc_info_entry(%header)
-  %forward = eq code %frame_entry, null
+  %frame_kind = call @aihc_info_frame(%header)
+  %forward = eq i64 %frame_kind, @AIHC_FRAME_FORWARD
   br %forward, forward, check
 
 cold forward:
@@ -1250,9 +1246,25 @@ finished:
   jump check(%collected_hp, %moved_outer, %moved_result)
 }
 
+; Store the first word of an update frame. See @aihc_frame_info_table.
+inline func @aihc_store_update_frame_word(%frame: ptr) {
+entry:
+  %is_code = ne i64 @AIHC_FRAME_CODE, 0
+  br %is_code, code_word, info_word
+
+code_word:
+  store code @aihc_lir_cps_update_entry, [%frame] align 8
+  return
+
+info_word:
+  %info = ptr.to_int @aihc_lir_cps_update_info
+  store i64 %info, [%frame] align 8
+  return
+}
+
 ; The backend entry of the update frame. A continue helper enters the frame
 ; with the result, and this entry reads the two stored fields itself.
-export func @aihc_lir_cps_update_entry(%hp: ptr, %sp: ptr, %base: ptr, %frame: ptr, %result: ptr) {
+export func @aihc_lir_cps_update_entry(%hp: ptr, %sp: ptr, %base: ptr, %frame: ptr, %result: ptr) info @aihc_lir_cps_update_info {
 entry:
   %outer_word = load i64 [%frame + 8] align 8
   %outer = ptr.from_int %outer_word
@@ -1283,10 +1295,10 @@ update:
   %evaluated_word = or i64 %header_word, @AIHC_HEADER_EVALUATING
   store i64 %evaluated_word, [%blackhole] align 8
   ; A frame with an entry is in the chunk of the stack pointer: a chunk
-  ; boundary has a forward frame, which goes to the continue helper.
-  %outer_header = call @aihc_frame_info_table(%outer)
-  %entry = call @aihc_info_entry(%outer_header)
-  %forward = eq code %entry, null
+  ; boundary has a forward frame. Its code enters the parent, or it has no
+  ; entry and goes to the continue helper.
+  %entry = call @aihc_frame_entry(%outer)
+  %forward = call @aihc_entry_is_missing(%entry)
   br %forward, continue, enter
 
 enter:
@@ -1332,15 +1344,31 @@ entry:
 
 ; The forward frame at the start of each chunk after the first one of a
 ; stack. Its one field is the continuation in the chunk below. A return to
-; it goes through a continue helper, which follows it to that continuation,
-; sets the stack limit of the entered chunk, and makes the chunk young
-; again. Thus a frame with an entry is always in the chunk of the stack
-; pointer, and the inline return of compiled code tests no chunk.
-; aihc_stack_grow writes this frame.
+; it goes to that continuation, sets the stack limit of the entered chunk,
+; and makes the chunk young again. Thus each other frame that a return enters
+; is in the chunk of the stack pointer, and the inline return of compiled code
+; tests no chunk. aihc_stack_grow writes this frame.
+;
+; This code does that work when the word of a frame is the address of its
+; code. The values can have each shape. Thus the compiler adds a parameter for
+; each argument register, and the tail call passes it. Values on the C stack
+; stay in place. Without AIHC_FRAME_CODE, the compiler removes the function,
+; the entry is null, and the continue helpers do the work. See "Stack
+; frames" in docs/lir.md.
+export func @aihc_lir_chunk_forward_entry(%hp: ptr, %sp: ptr, %base: ptr, %frame: ptr) info @aihc_lir_chunk_forward_info {
+entry:
+  %parent_word = load i64 [%frame + 8] align 8
+  %parent = ptr.from_int %parent_word
+  call @aihc_stack_enter_chunk(%base, %parent)
+  %parent_entry = call @aihc_frame_entry(%parent)
+  %parent_sp = ptr.add %parent, 0
+  tailcall.indirect %parent_entry(%hp, %parent_sp, %base, %parent) : (ptr, ptr, ptr, ptr)
+}
+
 export data @aihc_lir_chunk_forward_info align 8 = {
   code null,                         ; identity
   ptr @aihc_indirection_bitmap,      ; field_is_pointer
-  code null,                         ; backend_entry
+  code @aihc_lir_chunk_forward_entry, ; backend_entry
   ptr null,                          ; srt
   i16 1,                             ; field_count
   i8 0,                              ; remaining_arity
@@ -1372,7 +1400,7 @@ export data @aihc_lir_cps_update_info align 8 = {
 ; The restore-mask frame of the mask operations and of a catch handler:
 ; the parent and the masking state to set again. The action returns one
 ; value, so the frame wants a pointer. See aihc_restore_mask.
-export func @aihc_lir_restore_mask_entry(%hp: ptr, %sp: ptr, %base: ptr, %frame: ptr, %value: ptr) {
+export func @aihc_lir_restore_mask_entry(%hp: ptr, %sp: ptr, %base: ptr, %frame: ptr, %value: ptr) info @aihc_lir_restore_mask_info {
 entry:
   store ptr %hp, [%base + @AIHC_CAPABILITY_HEAP_NEXT_OFFSET] align 1 word
   store ptr %sp, [%base + @AIHC_CAPABILITY_STACK_NEXT_OFFSET] align 1 word

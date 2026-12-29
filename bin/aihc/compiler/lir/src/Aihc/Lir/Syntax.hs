@@ -160,7 +160,11 @@ data Function = Function
     functionParameters :: ![(Var, Type)],
     functionResults :: ![Type],
     functionConvention :: !CallingConvention,
-    functionBlocks :: ![Block]
+    functionBlocks :: ![Block],
+    -- | The info table of the frames whose code this function is. A native
+    -- backend puts its offset directly before the code. The word of such a
+    -- frame is the address of the code.
+    functionInfo :: !(Maybe Symbol)
   }
   deriving (Eq, Ord, Show)
 
@@ -495,8 +499,15 @@ invariantCode function =
   Set.fromList
     [ result
     | block <- functionBlocks function,
-      Instruction [result] (LoadInvariant Code _ _) <- blockInstructions block
+      Instruction [result] operation <- blockInstructions block,
+      isInvariant operation
     ]
+  where
+    -- The word of a frame is always the address of code.
+    isInvariant operation = case operation of
+      LoadInvariant Code _ _ -> True
+      Load Code address _ -> addressRegion address == StackRegion
+      _ -> False
 
 -- | The blocks a terminator can continue at, in the order it names them.
 terminatorTargets :: Terminator -> [Target]

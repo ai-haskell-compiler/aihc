@@ -160,11 +160,16 @@ exactNameText global =
 -- a definition. Thus, look for the separator before the split.
 decodeExactText :: Text -> Maybe GlobalName
 decodeExactText text
-  | not (hasExactSeparator text) = Nothing
-  | otherwise =
-      case T.splitOn exactSeparator text of
-        [occurrence, tag, package, home] -> (\namespace -> GlobalName occurrence (PackageId package) home namespace) <$> namespaceOfTag tag
-        _ -> Nothing
+  | hasExactSeparator text = splitExactText text
+  | otherwise = Nothing
+{-# INLINE decodeExactText #-}
+
+-- | The definition in a text with a separator.
+splitExactText :: Text -> Maybe GlobalName
+splitExactText text =
+  case T.splitOn exactSeparator text of
+    [occurrence, tag, package, home] -> (\namespace -> GlobalName occurrence (PackageId package) home namespace) <$> namespaceOfTag tag
+    _ -> Nothing
   where
     namespaceOfTag tag =
       case tag of
@@ -184,7 +189,12 @@ exactSeparator = "\NUL"
 -- separator. The function reads a longer text in steps of eight bytes. The
 -- last step reads the last eight bytes, and can read some bytes again.
 hasExactSeparator :: Text -> Bool
-hasExactSeparator (Text (A.ByteArray array) offset size) = size >= 8 && go offset
+hasExactSeparator text@(Text _ _ size) = size >= 8 && longTextHasSeparator text
+{-# INLINE hasExactSeparator #-}
+
+-- | 'hasExactSeparator' for a text of eight bytes or more.
+longTextHasSeparator :: Text -> Bool
+longTextHasSeparator (Text (A.ByteArray array) offset size) = go offset
   where
     lastStep = offset + size - 8
     go index

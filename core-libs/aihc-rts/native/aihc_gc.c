@@ -2074,11 +2074,11 @@ AihcValue *aihc_stack_grow(AihcCapability *capability, uint8_t *stack_next,
     aihc_charge_fixed(capability, AIHC_STACK_CHUNK_BYTES);
   }
   /* The forward frame links the chunk to the continuation below. A return
-     to it goes through a continue helper, which sets the stack limit of
-     the entered chunk. Thus the inline return of compiled code tests no
-     chunk: a frame with an entry is in the chunk of the stack pointer. */
+     to it sets the stack limit of the entered chunk. Thus the inline return
+     of compiled code tests no chunk: each other frame is in the chunk of
+     the stack pointer. */
   AihcValue *forward = (AihcValue *)aihc_stack_chunk_frames(next);
-  forward->header = (AihcSlot)(uintptr_t)&aihc_lir_chunk_forward_info;
+  forward->header = aihc_frame_word(&aihc_lir_chunk_forward_info);
   forward->fields[0] = (AihcSlot)(uintptr_t)parent;
   /* The caller pushes its frame after the forward frame. */
   capability->stack_limit = aihc_stack_chunk_end(forward);
@@ -2277,7 +2277,7 @@ static void aihc_pause_claim(AihcCapability *capability, AihcThread *thread,
 static void aihc_pause(AihcCapability *capability, AihcThread *thread,
                        AihcValue *frame) {
   while (frame != NULL && aihc_region_kind(frame) == AIHC_REGION_STACK) {
-    const AihcInfo *info = aihc_value_info_table(frame);
+    const AihcInfo *info = aihc_frame_info_table(frame);
     if (info->frame_kind == AIHC_FRAME_STOP || info->field_count == 0 ||
         (frame->header & AIHC_FRAME_PROCESSED) != 0) {
       return;
@@ -2304,7 +2304,7 @@ static void aihc_pause(AihcCapability *capability, AihcThread *thread,
 static void aihc_pause_locked(AihcCapability *capability, AihcThread *thread,
                               AihcValue *frame) {
   while (frame != NULL && aihc_region_kind(frame) == AIHC_REGION_STACK) {
-    const AihcInfo *info = aihc_value_info_table(frame);
+    const AihcInfo *info = aihc_frame_info_table(frame);
     if (info->frame_kind == AIHC_FRAME_STOP || info->field_count == 0) {
       return;
     }
@@ -3618,7 +3618,18 @@ static void aihc_age_chunks(AihcGcContext *context) {
   free(context->touched);
 }
 
-/* Visit the pointer fields of an object that is not a runtime record. */
+/* Visit the pointer fields of a stack frame. */
+static void aihc_visit_frame_fields(AihcValue *frame, AihcRootVisitor visitor,
+                                    void *context) {
+  const AihcInfo *info = aihc_frame_info_table(frame);
+  for (uint64_t index = 0; index < info->field_count; ++index) {
+    if (info->field_is_pointer != NULL && info->field_is_pointer[index]) {
+      aihc_visit_slot(&frame->fields[index], visitor, context);
+    }
+  }
+}
+
+/* Visit the pointer fields of a heap object that is not a runtime record. */
 static void aihc_visit_plain_fields(AihcValue *object, AihcRootVisitor visitor,
                                     void *context) {
   const AihcInfo *info = aihc_value_info_table(object);
@@ -3770,7 +3781,9 @@ static void aihc_scan_one(AihcGcContext *context, AihcValue *object,
      collection this way. When gen2 is global and the collection keeps its
      survivors local, an escape of each new cell had the same cause. */
   unsigned static_target = is_frame ? 0 : 2;
-  AihcObjectKind kind = aihc_value_kind(object);
+  const AihcInfo *info =
+      is_frame ? aihc_frame_info_table(object) : aihc_value_info_table(object);
+  AihcObjectKind kind = is_frame ? info->object_kind : aihc_value_kind(object);
   AihcScanContext scan = {
       .gc = context,
       .target = generation == AIHC_GENERATION_STATIC
@@ -3781,7 +3794,6 @@ static void aihc_scan_one(AihcGcContext *context, AihcValue *object,
       .frame = is_frame ? object : NULL,
       .parent = NULL,
   };
-  const AihcInfo *info = aihc_value_info_table(object);
   /* The kinds that compiled code allocates are the most frequent. Their
      pointer fields are scanned here, with no indirect call for each field.
      The other kinds go through the general visitors. */
@@ -5577,11 +5589,11 @@ static uint64_t aihc_mark_frames_counted(AihcCapability *capability,
     scanned += sizeof(AihcSlot) * aihc_frame_words(frame);
     /* The code of the frame reaches static objects through its table. */
     if (buffered) {
-      aihc_shade_srt(capability, aihc_value_info_table(frame)->srt);
+      aihc_shade_srt(capability, aihc_frame_info_table(frame)->srt);
     } else {
-      aihc_walk_srt(aihc_value_info_table(frame)->srt);
+      aihc_walk_srt(aihc_frame_info_table(frame)->srt);
     }
-    aihc_visit_plain_fields(frame, aihc_mark_frame_slot, &scan);
+    aihc_visit_frame_fields(frame, aihc_mark_frame_slot, &scan);
     frame = scan.parent;
   }
   if (frame == NULL && scan.below != NULL) {
@@ -8715,7 +8727,7 @@ static AihcSlot aihc_push_copy_slot(AihcSlot slot, void *opaque) {
 }
 
 static void aihc_push_copy_frame(AihcPushCopy *push, AihcValue *frame) {
-  const AihcInfo *info = aihc_value_info_table(frame);
+  const AihcInfo *info = aihc_frame_info_table(frame);
   if (info->frame_kind == AIHC_FRAME_STOP || info->field_count == 0) {
     return;
   }
@@ -8734,7 +8746,7 @@ static void aihc_push_copy_frame(AihcPushCopy *push, AihcValue *frame) {
     }
     push->frame_bytes += sizeof(AihcSlot) * aihc_frame_words(frame);
   }
-  aihc_visit_plain_fields(frame, aihc_push_copy_slot, push);
+  aihc_visit_frame_fields(frame, aihc_push_copy_slot, push);
 }
 
 static void aihc_push_copy_roots(AihcPushCopy *push, AihcThread *thread) {
@@ -8926,7 +8938,7 @@ static int aihc_push_reaches_gen1(AihcCapability *capability,
       while (frame != NULL && aihc_region_kind(frame) == AIHC_REGION_STACK &&
              !promotion->reaches_gen1) {
         unsigned generation = aihc_chunk_generation(aihc_stack_chunk_of(frame));
-        const AihcInfo *info = aihc_value_info_table(frame);
+        const AihcInfo *info = aihc_frame_info_table(frame);
         if (generation >= 2 || info->frame_kind == AIHC_FRAME_STOP ||
             info->field_count == 0) {
           break;
@@ -8936,7 +8948,7 @@ static int aihc_push_reaches_gen1(AihcCapability *capability,
           promotion->reaches_gen1 = 1;
           break;
         }
-        aihc_visit_plain_fields(frame, aihc_push_check_slot, &check);
+        aihc_visit_frame_fields(frame, aihc_push_check_slot, &check);
         frame = aihc_untag(frame->fields[0]);
       }
     }
@@ -9743,6 +9755,162 @@ int64_t aihc_compact_contains_any(AihcValue *value) {
   return aihc_compact_contains(NULL, value);
 }
 
+/* The closure type numbers of GHC, from
+   rts/include/rts/storage/ClosureTypes.h. The constructors of ClosureType in
+   GHC.Internal.ClosureTypes have the same order. */
+enum {
+  AIHC_CLOSURE_INVALID = 0,
+  AIHC_CLOSURE_CONSTR = 1,
+  AIHC_CLOSURE_FUN = 8,
+  AIHC_CLOSURE_THUNK = 15,
+  AIHC_CLOSURE_PAP = 25,
+  AIHC_CLOSURE_IND = 27,
+  AIHC_CLOSURE_BLACKHOLE = 38,
+  AIHC_CLOSURE_MVAR = 39,
+  AIHC_CLOSURE_ARR_WORDS = 42,
+  AIHC_CLOSURE_ARRAY = 43,
+  AIHC_CLOSURE_FROZEN_ARRAY = 46,
+  AIHC_CLOSURE_WEAK = 49,
+  AIHC_CLOSURE_TSO = 52,
+};
+
+typedef struct {
+  AihcSlot header;
+  int64_t type;
+  uint64_t count;
+  const uint8_t *pointers;
+  /* The first field, or the first element. */
+  const AihcSlot *fields;
+} AihcClosureView;
+
+/* Read an object of which another thread can change the header. A claimed
+   thunk has no fields that a reader can use: field zero is the owner, and a
+   pause deletes the free variables. */
+static AihcClosureView aihc_closure_view(const AihcValue *value) {
+  value = aihc_untag_pointer(value);
+  AihcSlot header = __atomic_load_n(&value->header, __ATOMIC_ACQUIRE);
+  const AihcInfo *info = aihc_header_info_table(header);
+  AihcClosureView view = {
+      .header = header, .type = AIHC_CLOSURE_INVALID, .fields = value->fields};
+  if ((header & AIHC_HEADER_TAG_MASK) != 0) {
+    if ((header & AIHC_HEADER_TAG_MASK) == AIHC_HEADER_EVALUATING &&
+        aihc_owner_word_is_value(
+            __atomic_load_n(&value->fields[0], __ATOMIC_ACQUIRE))) {
+      view.type = AIHC_CLOSURE_IND;
+      view.count = 1;
+    } else {
+      view.type = AIHC_CLOSURE_BLACKHOLE;
+    }
+    return view;
+  }
+  switch (info->object_kind) {
+  case AIHC_OBJECT_NODE:
+    /* A runtime record can have the kind of a node. */
+    if (info->constructor_index == AIHC_INFO_NO_CONSTRUCTOR_INDEX) {
+      return view;
+    }
+    view.type = AIHC_CLOSURE_CONSTR;
+    break;
+  case AIHC_OBJECT_CLOSURE:
+    if (info->frame_kind != AIHC_FRAME_NONE) {
+      return view;
+    }
+    view.type = AIHC_CLOSURE_FUN;
+    break;
+  case AIHC_OBJECT_THUNK:
+    view.type = AIHC_CLOSURE_THUNK;
+    break;
+  case AIHC_OBJECT_PARTIAL_CONSTRUCTOR:
+    view.type = AIHC_CLOSURE_PAP;
+    view.count = aihc_partial_applied(value);
+    view.pointers = info->field_is_pointer;
+    view.fields = aihc_partial_fields_const(value);
+    return view;
+  case AIHC_OBJECT_INDIRECTION:
+    view.type = AIHC_CLOSURE_IND;
+    view.count = 1;
+    return view;
+  case AIHC_OBJECT_ARRAY:
+    view.type = info == &aihc_frozen_array_info ? AIHC_CLOSURE_FROZEN_ARRAY
+                                                : AIHC_CLOSURE_ARRAY;
+    view.count = aihc_array_length(value);
+    view.fields = value->fields + 1;
+    return view;
+  case AIHC_OBJECT_BYTE_ARRAY:
+    view.type = AIHC_CLOSURE_ARR_WORDS;
+    view.count = ((const AihcByteArray *)value)->size;
+    return view;
+  case AIHC_OBJECT_MVAR:
+    view.type = AIHC_CLOSURE_MVAR;
+    return view;
+  case AIHC_OBJECT_WEAK:
+    view.type = AIHC_CLOSURE_WEAK;
+    return view;
+  case AIHC_OBJECT_THREAD:
+    view.type = AIHC_CLOSURE_TSO;
+    return view;
+  default:
+    return view;
+  }
+  view.count = info->field_count;
+  view.pointers = info->field_is_pointer;
+  return view;
+}
+
+int64_t aihc_closure_shape(const AihcValue *value) {
+  AihcClosureView view = aihc_closure_view(value);
+  return view.type | (int64_t)(view.count << 8);
+}
+
+int64_t aihc_closure_field_is_pointer(const AihcValue *value, uint64_t field) {
+  AihcClosureView view = aihc_closure_view(value);
+  return field < view.count && view.pointers != NULL &&
+         view.pointers[field] != 0;
+}
+
+AihcValue *aihc_closure_pointer(AihcValue *value, uint64_t field) {
+  AihcClosureView view = aihc_closure_view(value);
+  if (field >= view.count) {
+    return value;
+  }
+  switch (view.type) {
+  case AIHC_CLOSURE_IND:
+  case AIHC_CLOSURE_ARRAY:
+  case AIHC_CLOSURE_FROZEN_ARRAY:
+    break;
+  default:
+    if (view.pointers == NULL || view.pointers[field] == 0) {
+      return value;
+    }
+  }
+  AihcSlot slot = __atomic_load_n(&view.fields[field], __ATOMIC_ACQUIRE);
+  /* A claim of a thunk changes the header before it changes field zero. */
+  if (view.type == AIHC_CLOSURE_THUNK &&
+      __atomic_load_n(&aihc_untag_pointer(value)->header, __ATOMIC_ACQUIRE) !=
+          view.header) {
+    return value;
+  }
+  return slot == 0 ? value : (AihcValue *)(uintptr_t)slot;
+}
+
+uint64_t aihc_closure_word(const AihcValue *value, uint64_t field) {
+  AihcClosureView view = aihc_closure_view(value);
+  if (view.type == AIHC_CLOSURE_ARR_WORDS) {
+    uint64_t word = 0;
+    if (field < view.count / sizeof(word) + (view.count % sizeof(word) != 0)) {
+      uint64_t start = field * sizeof(word);
+      uint64_t rest = view.count - start;
+      memcpy(&word,
+             aihc_byte_array_payload(
+                 (const AihcByteArray *)aihc_untag_pointer(value)) +
+                 start,
+             rest < sizeof(word) ? (size_t)rest : sizeof(word));
+    }
+    return word;
+  }
+  return field < view.count && view.pointers != NULL ? view.fields[field] : 0;
+}
+
 int64_t aihc_compact_can_copy(AihcValue *value) {
   value = aihc_untag_pointer(value);
   const AihcInfo *info = aihc_value_info_table(value);
@@ -10425,11 +10593,17 @@ static int64_t aihc_verify_owner(const AihcValue *value) {
   }
 }
 
+/* The info table of a reachable object or stack frame. */
+static const AihcInfo *aihc_verify_info(const AihcValue *value) {
+  return aihc_region_kind(value) == AIHC_REGION_STACK
+             ? aihc_frame_info_table(value)
+             : aihc_value_info_table(value);
+}
+
 static _Noreturn void aihc_verify_fail(const char *message,
                                        const AihcValue *value) {
-  const AihcInfo *info = aihc_verify_parent == NULL
-                             ? NULL
-                             : aihc_value_info_table(aihc_verify_parent);
+  const AihcInfo *info =
+      aihc_verify_parent == NULL ? NULL : aihc_verify_info(aihc_verify_parent);
   fprintf(stderr,
           "aihc verifier: %s: value %p (region kind %d) reached from %p (kind "
           "%d, frame kind %d, identity %" PRIuPTR ")\n",
@@ -10561,13 +10735,13 @@ static void aihc_verify_value(AihcValue *value) {
   default:
     aihc_fail("verifier: a reachable address has an invalid region kind");
   }
-  /* A processed frame has the bit pattern of a forwarding header, and
+  /* A processed frame can have the bit pattern of a forwarding header, and
      frames never move. */
   if (aihc_region_kind(value) != AIHC_REGION_STACK &&
       aihc_header_is_forward(value->header)) {
     aihc_fail("verifier: a reachable object has a forwarding header");
   }
-  const AihcInfo *info = aihc_value_info_table(value);
+  const AihcInfo *info = aihc_verify_info(value);
   AihcObjectKind kind = info->object_kind;
   if (kind > AIHC_OBJECT_WEAK || kind == AIHC_OBJECT_RUNTIME) {
     aihc_fail("verifier: a reachable object has an invalid kind");
@@ -10610,7 +10784,7 @@ static AihcSlot aihc_verify_slot(AihcSlot slot, void *context) {
      pointer with a wrong tag can give a wrong result with no crash. A replay
      closure is a record of the runtime, and only the runtime names it. */
   if (value != NULL) {
-    const AihcInfo *info = aihc_value_info_table(value);
+    const AihcInfo *info = aihc_verify_info(value);
     if (info->object_kind == AIHC_OBJECT_CLOSURE &&
         info->frame_kind == AIHC_FRAME_NONE && info->remaining_arity == 0) {
       aihc_verify_fail("verifier: a function closure wants no argument", value);
@@ -10653,6 +10827,23 @@ static void aihc_verify_scan(AihcValue *object) {
   aihc_verify_parent_owner = aihc_verify_machine->machine->capability_count > 1
                                  ? aihc_verify_owner(object)
                                  : -1;
+  if (aihc_region_kind(object) == AIHC_REGION_STACK) {
+    const AihcInfo *info = aihc_frame_info_table(object);
+    aihc_verify_srt(info->srt);
+    aihc_visit_frame_fields(object, aihc_verify_slot, NULL);
+    /* A frame pointer carries no tag, so the parent link is read as it
+       is. */
+    AihcValue *parent = info->field_count == 0
+                            ? NULL
+                            : (AihcValue *)(uintptr_t)object->fields[0];
+    if (parent != NULL && (aihc_region_kind(parent) != AIHC_REGION_STACK ||
+                           aihc_stack_chunk_of(parent)->stack !=
+                               aihc_stack_chunk_of(object)->stack ||
+                           !aihc_frame_above(object, parent))) {
+      aihc_fail("verifier: a frame's parent is not below it in its stack");
+    }
+    return;
+  }
   if (aihc_value_kind(object) == AIHC_OBJECT_WEAK) {
     /* The collector does not trace a live weak object strongly, but each
        field of a live weak object must still be valid. */
@@ -10681,19 +10872,6 @@ static void aihc_verify_scan(AihcValue *object) {
     aihc_verify_srt(aihc_object_srt(info, object));
   }
   aihc_visit_plain_fields(object, aihc_verify_slot, NULL);
-  if (aihc_region_kind(object) == AIHC_REGION_STACK && info->field_count != 0) {
-    /* A frame pointer carries no tag, so the parent link is read as it
-       is. */
-    AihcValue *parent = (AihcValue *)(uintptr_t)object->fields[0];
-    if (parent != NULL) {
-      if (aihc_region_kind(parent) != AIHC_REGION_STACK ||
-          aihc_stack_chunk_of(parent)->stack !=
-              aihc_stack_chunk_of(object)->stack ||
-          !aihc_frame_above(object, parent)) {
-        aihc_fail("verifier: a frame's parent is not below it in its stack");
-      }
-    }
-  }
 }
 
 /* Check one entry of the remembered set: an allocated old object. */

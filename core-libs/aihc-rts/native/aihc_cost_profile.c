@@ -313,8 +313,14 @@ static size_t aihc_cost_walk(AihcCostTree *tree,
       break;
     }
     ++frames;
-    uintptr_t info =
-        (uintptr_t)frame->header & ~(uintptr_t)AIHC_HEADER_TAG_MASK;
+#if defined(AIHC_FRAME_CODE)
+    if (!aihc_cost_in_image((uintptr_t)(frame->header & ~AIHC_FRAME_PROCESSED) -
+                                sizeof(int32_t),
+                            sizeof(int32_t))) {
+      break;
+    }
+#endif
+    uintptr_t info = (uintptr_t)aihc_frame_info_table(frame);
     const AihcCostCentre *centre = NULL;
     if (!aihc_cost_info(tree, info, &centre)) {
       break;

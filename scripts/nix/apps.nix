@@ -77,6 +77,7 @@
       pkgs.bzip2
       pkgs.expat
       pkgs.file
+      pkgs.gmp
       pkgs.gsl
       pkgs.icu
       pkgs.lapack

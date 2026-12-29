@@ -30,7 +30,7 @@ module Aihc.Cli.ResolveArtifact
   )
 where
 
-import Aihc.Fc.ByteBuffer (byteBufferBytes, byteBufferSize, newByteBuffer, putArray, putText, putWord)
+import Aihc.Fc.ByteBuffer (byteBufferSize, newByteBufferOf, putArray, putText, putTexts, putWord, takeByteBuffer)
 import Aihc.Parser.Syntax (FixityAssoc (..))
 import Aihc.Resolve (Entity (..), ExportTables (..), Exports, GlobalName (..), LocalId (..), OperatorFixity (..), PackageId (..), ResolutionNamespace (..), exportsFromTables, exportsTables)
 import Control.Monad (forM_)
@@ -84,7 +84,8 @@ type Origin = (Text, Text, Word64)
 -- the arguments.
 encodeParts :: Text -> ExportTables -> (BS.ByteString, Int)
 encodeParts moduleName tables = unsafePerformIO $ do
-  buffer <- newByteBuffer
+  -- Most artifacts have less than one thousand bytes.
+  buffer <- newByteBufferOf 1024
   putArray buffer 3
   putText buffer artifactKind
   putText buffer moduleName
@@ -99,13 +100,29 @@ encodeParts moduleName tables = unsafePerformIO $ do
         array (size + 1)
         number (fromIntegral (Map.size entries))
         Map.foldrWithKey (\key value rest -> entry key value *> rest) (pure ()) entries
-      named entries = table (3 * Map.size entries) entries $ \name entity -> do
-        let key = numberIn textSet name
-        number key
-        case entity of
-          -- Most of the entities have the name of the key.
-          EntityGlobal global | globalNameText global == name -> origin global *> number key
-          _ -> writeEntity entity
+      named entries = do
+        array (3 * Map.size entries + 1)
+        number (fromIntegral (Map.size entries))
+        namedEntries 0 texts Nothing (Map.toAscList entries)
+      -- The texts and the keys have the same order, thus one walk gives the
+      -- numbers of all the keys. The entities of a module almost always
+      -- come one after the other, thus the walk keeps the last origin.
+      namedEntries :: Word64 -> [Text] -> Maybe LastOrigin -> [(Text, Entity)] -> IO ()
+      namedEntries key (candidate : others) previous entries@((name, entity) : rest)
+        | candidate /= name = namedEntries (key + 1) others previous entries
+        | otherwise = do
+            number key
+            case entity of
+              -- Most of the entities have the name of the key.
+              EntityGlobal global | globalNameText global == name -> do
+                let found = case previous of
+                      Just (LastOrigin other _) | sameOrigin other global -> previous
+                      _ -> Just (LastOrigin global (originNumber global))
+                forM_ found $ \(LastOrigin _ position) -> number position
+                number key
+                namedEntries (key + 1) others found rest
+              _ -> writeEntity entity *> namedEntries (key + 1) others previous rest
+      namedEntries _ _ _ _ = pure ()
       members entries = table (Map.foldl' (\size names -> size + 2 + length names) 0 entries) entries $ \name names -> do
         text name
         number (fromIntegral (length names))
@@ -114,13 +131,13 @@ encodeParts moduleName tables = unsafePerformIO $ do
         text name
         number (fixityTag association)
         signed precedence
-      origin global = number (2 + numberIn origins (entityOrigin global))
+      origin global = number (originNumber global)
       writeEntity entity = case entity of
         EntitySyntax -> number 0 *> number 0
         EntityLocal (LocalId unique) -> number 1 *> signed unique
         EntityGlobal global -> origin global *> text (globalNameText global)
   array (12 :: Int)
-  putText buffer (T.concat texts)
+  putTexts buffer texts
   array (Set.size textSet)
   mapM_ (number . fromIntegral . lengthWord8) texts
   array (3 * Set.size origins)
@@ -132,15 +149,19 @@ encodeParts moduleName tables = unsafePerformIO $ do
   fixities (exportTableTypeFixities tables)
   let classes = exportTableMethodClasses tables
   table (4 * Map.size classes) classes $ \method resolvedClass -> writeEntity method *> writeEntity resolvedClass
-  bytes <- byteBufferBytes buffer
+  bytes <- takeByteBuffer buffer
   pure (bytes, headerSize)
   where
     memberTables = [exportTableConstructors tables, exportTableRecordFields tables, exportTableMethods tables, exportTableAssociatedTypes tables]
     classEntities = concat [[method, resolvedClass] | (method, resolvedClass) <- Map.toList (exportTableMethodClasses tables)]
-    origins = foldl' addOrigin (foldl' addOrigin (foldl' addOrigin Set.empty (exportTableTerms tables)) (exportTableTypes tables)) classEntities
-    addOrigin found entity = case entity of
-      EntityGlobal global -> addNew found (entityOrigin global)
-      _ -> found
+    originNumber global = 2 + numberIn origins (entityOrigin global)
+    origins = case foldl' addOrigin (foldl' addOrigin (foldl' addOrigin (Origins Set.empty Nothing) (exportTableTerms tables)) (exportTableTypes tables)) classEntities of
+      Origins found _ -> found
+    addOrigin known@(Origins found previous) entity = case entity of
+      EntityGlobal global
+        | maybe False (sameOrigin global) previous -> known
+        | otherwise -> Origins (addNew found (entityOrigin global)) (Just global)
+      _ -> known
     texts = Set.toAscList textSet
     -- Most of the texts are keys of the terms and of the types.
     textSet =
@@ -161,6 +182,19 @@ encodeParts moduleName tables = unsafePerformIO $ do
       | Set.member value found = found
       | otherwise = Set.insert value found
 {-# NOINLINE encodeParts #-}
+
+-- | An entity, and the number of its origin.
+data LastOrigin = LastOrigin !GlobalName !Word64
+
+-- | The origins of some entities, and the last entity.
+data Origins = Origins !(Set.Set Origin) !(Maybe GlobalName)
+
+-- | Whether two entities have the same 'entityOrigin'.
+sameOrigin :: GlobalName -> GlobalName -> Bool
+sameOrigin left right =
+  globalNameModule left == globalNameModule right
+    && globalNameNamespace left == globalNameNamespace right
+    && globalNamePackage left == globalNamePackage right
 
 -- | The position of a member of a set.
 numberIn :: (Ord key) => Set.Set key -> key -> Word64

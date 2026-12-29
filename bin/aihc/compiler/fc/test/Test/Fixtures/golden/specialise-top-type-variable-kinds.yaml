@@ -1,0 +1,93 @@
+---
+extensions: [DataKinds, KindSignatures]
+modules:
+- |
+  module Test (atType, atBool) where
+
+  import GHC.Types (Bool, Type)
+
+  class Item a where
+    item :: a -> a
+
+  data Box a = Box a
+
+  instance Item (Box a) where
+    item x = x
+
+  twice :: Item a => a -> a
+  twice x = item (item x)
+
+  atBool :: forall (f :: Bool -> Type) a. Box (f a) -> Box (f a)
+  atBool x = twice x
+
+  atType :: forall (f :: Type -> Type) a. Box (f a) -> Box (f a)
+  atType x = twice x
+passes:
+- specialise-top
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cFalse, 2.cTrue] 2.tBool :: sType;
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cLifted :: tLevity
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  type 1.t$Dict$Item (a : sType) :: sType {}
+
+  axiom 1.$ax$Dict$Item (a : sType) : t$Dict$Item a ~R a → a
+
+  type 1.tBox (a : sType) :: sType {
+    pub 1.cBox :: ∀(a : sType). a → tBox a
+  }
+
+  val 1.vitem :: ∀(a : sType). t$Dict$Item a → a → a
+    = Λ(a : sType). λ($dItem : t$Dict$Item a).
+      $dItem ▷ axiom-co $ax$Dict$Item @a
+
+  pub val 1.v$fItemBoxa :: ∀(a : sType). t$Dict$Item (tBox a)
+    = Λ(a : sType).
+      (v$fItemBoxa$citem @a) ▷ sym (axiom-co $ax$Dict$Item @(tBox a))
+
+  val 1.v$fItemBoxa$citem :: ∀(a : sType). tBox a → tBox a
+    = Λ(a : sType). λ(x : tBox a).
+      x
+
+  val 1.vtwice :: ∀(a : sType). t$Dict$Item a → a → a
+    = Λ(a : sType). λ($dItem : t$Dict$Item a) (x : a).
+      vitem @a $dItem (vitem @a $dItem x)
+
+  pub val 1.vatBool :: ∀(f : tBool → sType) (a : tBool). tBox (f a) → tBox (f a)
+    = Λ(f : tBool → sType) (a : tBool). λ(x : tBox (f a)).
+      v$stwice_0 @f @a x
+
+  pub val 1.vatType :: ∀(f : sType → sType) (a : sType). tBox (f a) → tBox (f a)
+    = Λ(f : sType → sType) (a : sType). λ(x : tBox (f a)).
+      v$stwice_1 @f @a x
+
+  val 1.v$stwice_0 :: ∀($t0 : tBool → sType) ($t1 : tBool). tBox ($t0 $t1) → tBox ($t0 $t1)
+    = Λ($t0 : tBool → sType) ($t1 : tBool). λ(x : tBox ($t0 $t1)).
+      v$sitem_0 @$t0 @$t1 (v$sitem_0 @$t0 @$t1 x)
+
+  val 1.v$stwice_1 :: ∀($t0 : sType → sType) ($t1 : sType). tBox ($t0 $t1) → tBox ($t0 $t1)
+    = Λ($t0 : sType → sType) ($t1 : sType). λ(x : tBox ($t0 $t1)).
+      v$sitem_1 @$t0 @$t1 (v$sitem_1 @$t0 @$t1 x)
+
+  val 1.v$sitem_0 :: ∀($t0 : tBool → sType) ($t1 : tBool). tBox ($t0 $t1) → tBox ($t0 $t1)
+    = Λ($t0 : tBool → sType) ($t1 : tBool).
+      (v$fItemBoxa @($t0 $t1)) ▷ axiom-co $ax$Dict$Item @(tBox ($t0 $t1))
+
+  val 1.v$sitem_1 :: ∀($t0 : sType → sType) ($t1 : sType). tBox ($t0 $t1) → tBox ($t0 $t1)
+    = Λ($t0 : sType → sType) ($t1 : sType).
+      (v$fItemBoxa @($t0 $t1)) ▷ axiom-co $ax$Dict$Item @(tBox ($t0 $t1))
+status: pass
+reason: The two callers use 'twice' at the same type with type variables of different kinds. Each kind needs its own copy, because a type parameter of a copy has only one kind.

@@ -1,0 +1,27 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, KindSignatures, MagicHash #-}
+  module OtherType where
+  import GHC.Prim (unsafeCoerce#)
+  import GHC.Types (Coercible, Int, Type)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  newtype N (a :: Type) = MkN (N [a])
+  data Maybe a = Nothing | Just a
+  f :: Coercible b (N a) => Maybe b -> Maybe [a]
+  f = coerce
+- |
+  {-# LANGUAGE FlexibleContexts, KindSignatures, MagicHash #-}
+  module OtherVariables where
+  import GHC.Prim (unsafeCoerce#)
+  import GHC.Types (Coercible, Int, Type)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  data P a b = P a b
+  newtype N (a :: Type) = MkN (N [a])
+  f :: (Coercible a (N Int), Coercible b (P Int Int)) => a -> b
+  f = coerce
+typechecks: [false, false]
+reason: "no given relates the two types, and the search for the types of the growing newtype must stop"
+status: pass

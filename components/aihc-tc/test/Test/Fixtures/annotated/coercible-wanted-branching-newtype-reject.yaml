@@ -1,0 +1,43 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, KindSignatures, MagicHash #-}
+  module Branching where
+  import GHC.Prim (unsafeCoerce#)
+  import GHC.Types (Coercible, Int, Type)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  data P a b = P a b
+  data Maybe a = Nothing | Just a
+  newtype N (a :: Type) = MkN (P (N [a]) (N (Maybe a)))
+  newtype M (a :: Type) = MkM (P (M [a]) (M (Maybe a)))
+  f :: N a -> M a
+  f = coerce
+- |
+  {-# LANGUAGE FlexibleContexts, KindSignatures, MagicHash #-}
+  module Nested where
+  import GHC.Prim (unsafeCoerce#)
+  import GHC.Types (Coercible, Int, Type)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  data P a b = P a b
+  data Bool = False | True
+  data Maybe a = Nothing | Just a
+  newtype N (a :: Type) = MkN (P (N (N [a])) (P (N (Maybe a)) a))
+  f :: N (N Int) -> N (N Bool)
+  f = coerce
+- |
+  {-# LANGUAGE FlexibleContexts, KindSignatures, MagicHash #-}
+  module Swapped where
+  import GHC.Prim (unsafeCoerce#)
+  import GHC.Types (Coercible, Int, Type)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  data P a b = P a b
+  data Bool = False | True
+  newtype N (a :: Type) (b :: Type) = MkN (P (N (N a b) (N b a)) (P a b))
+  f :: N Int Bool -> N Bool Int
+  f = coerce
+typechecks: [false, false, false]
+reason: "the newtype unwraps to two larger types at each step, so the search must stop at the first part that fails, and after a number of parts that reach the limit"
+status: pass

@@ -148,6 +148,8 @@ relocationRecordCount = fmap sum . mapM count . relocationList
         Arm64PageOffset12 -> pure (if relocationAddend relocation == 0 then 1 else 2)
         Arm64GotPage21 -> pure 1
         Arm64GotPageOffset12 -> pure 1
+        Arm64Distance32 -> pure 1
+        Arm64DistanceBase32 -> pure 1
         kind -> Left (ObjectInvalidFixup kind)
 
 -- | The header sets @MH_SUBSECTIONS_VIA_SYMBOLS@: the linker can then
@@ -250,6 +252,10 @@ putSectionRelocations indexes section =
         Arm64PageOffset12 -> putArmInstruction relocation symbolIndex False 2 4 addend
         Arm64GotPage21 -> putRecord relocation symbolIndex True True 2 5
         Arm64GotPageOffset12 -> putRecord relocation symbolIndex True False 2 6
+        -- The rows go from the last to the first, so the base comes first, as
+        -- Mach-O wants it.
+        Arm64DistanceBase32 -> putRecord relocation symbolIndex True False 2 1
+        Arm64Distance32 -> putRecord relocation symbolIndex True False 2 0
         _ -> pure ()
     putArmInstruction :: Relocation -> Word32 -> Bool -> Word32 -> Word32 -> Int64 -> Put
     putArmInstruction relocation symbolIndex pcRelative lengthValue typeValue addend = do

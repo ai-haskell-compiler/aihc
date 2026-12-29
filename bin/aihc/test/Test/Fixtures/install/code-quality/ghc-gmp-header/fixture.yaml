@@ -1,0 +1,3 @@
+status: pass
+reason: ghc-gmp.h includes gmp.h, as the header of GHC does, so the cbits of hgmp compile. The package has its own gmp.h, so the test does not need GMP.
+no-code: false

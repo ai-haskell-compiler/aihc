@@ -236,7 +236,11 @@ foldConstantMasks function
       let reached = reach (functionBlocks current)
           kept = current {functionBlocks = [block | block <- functionBlocks current, Set.member (blockLabel block) reached]}
           joined = join kept
-       in fst (eliminateDeadInstructions (readCounts joined) joined)
+       in if length (functionBlocks joined) == length (functionBlocks current)
+            then fst (eliminateDeadInstructions (readCounts joined) joined)
+            else clean joined
+    -- A join can give a constant to a branch. Then other blocks have no
+    -- entry, thus 'clean' repeats until no block goes away.
     -- Join a block with the one block that jumps to it. The later passes and
     -- the backends see the condition of a branch only in its own block.
     join current =

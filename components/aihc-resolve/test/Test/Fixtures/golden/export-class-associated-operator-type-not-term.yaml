@@ -1,0 +1,90 @@
+extensions: [ExplicitNamespaces, PatternSynonyms, TypeFamilies, TypeOperators]
+modules:
+- |
+  module Term where
+  infixl 5 +++
+  a +++ _ = a
+- |
+  module Cls (C (..)) where
+  import Term
+  class C a where
+    type a +++ b
+    method :: a
+- |
+  module Use where
+  import Cls
+  type T a b = a +++ b
+  value a = a +++ method
+- |
+  module Family where
+  class P a where
+    type Q a
+- |
+  module Data where
+  data P = MkP
+- |
+  module Bundle (D.P (Q)) where
+  import Family
+  import qualified Data as D
+  pattern Q = D.MkP
+- |
+  module UseBundle where
+  import Bundle (P (..))
+  bundled = Q
+annotated:
+- |-
+  module Bundle (D.P (Q)) where
+                      └─ v Bundle
+  import Family
+  import qualified Data as D
+  pattern Q = D.MkP
+          │   └─ v Data
+          └─ v Bundle
+- |-
+  module Cls (C (..)) where
+  import Term
+  class C a where
+        └─ t Cls
+    type a +++ b
+         │ │   └─ t 2
+         │ └─ t Cls
+         └─ t 1
+    method :: a
+    └─ v Cls
+- |-
+  module Data where
+  data P = MkP
+       │   └─ v Data
+       └─ t Data
+- |-
+  module Family where
+  class P a where
+        └─ t Family
+    type Q a
+         └─ t Family
+- |-
+  module Term where
+  infixl 5 +++
+  a +++ _ = a
+  │ │       └─ v 0
+  │ └─ v Term
+  └─ v 0
+- |-
+  module Use where
+  import Cls
+  type T a b = a +++ b
+       └─ t Use  └─ t Cls
+  value a = a +++ method
+  │     │   │ │   └─ v Cls
+  │     │   │ └─ v Error unbound
+  │     │   └─ v 3
+  │     └─ v 3
+  └─ v Use
+- |-
+  module UseBundle where
+  import Bundle (P (..))
+  bundled = Q
+  │         └─ v Bundle
+  └─ v UseBundle
+status: pass
+reason: As in GHC, an export item C(..) gives the associated type (+++), and not an imported term with the same name. An unrelated class P with an associated type Q does not hide the bundled pattern synonym Q of the data type D.P.

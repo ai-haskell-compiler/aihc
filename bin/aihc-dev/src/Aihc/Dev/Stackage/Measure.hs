@@ -24,9 +24,12 @@ import Aihc.Cli.Install
     UnitFacts (..),
     UnitId (..),
     aliasedExports,
-    builtinFunctionModules,
     completeInstanceFacts,
-    externalResolvedFacts,
+    ImportedModules (..),
+    importCanBeLocal,
+    importedModuleExports,
+    unitBuiltins,
+    findImportedModules,
     withWiredModules,
     externalTypedFacts,
     importedModuleReaches,
@@ -37,7 +40,6 @@ import Aihc.Cli.Install
     primKinds,
     renderTypeErrorKind,
     sourceDependencies,
-    sourceLocalDependencyNames,
     sourceModuleUnitsWithReexports,
     takePackageModuleUnits,
     takeUnitBootUnits,
@@ -47,7 +49,7 @@ import Aihc.Cli.Install
     writeArtifact,
     writeTypeArtifact,
   )
-import Aihc.Cli.ModuleProvider (ModuleFacts (..), ModuleProvider, PackageLocator, PackageSource, ResolvedModuleFacts (..), groupReaches, moduleNameDirectory, newModuleProvider, newProviderCache, providerModuleOrigin, providerPackagesOf, reachModules, reachOrigin, storePackage)
+import Aihc.Cli.ModuleProvider (ModuleFacts (..), ModuleProvider, PackageLocator, PackageSource, ResolvedModuleFacts (..), ResolvedModules (..), groupReaches, moduleNameDirectory, newModuleProvider, newProviderCache, providerPackagesOf, reachModules, reachOrigin, storePackage)
 import Aihc.Cli.StageReport (stageClockNSec)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), encodeTypeArtifactParts)
 import Aihc.Dev.Stackage.Corpus
@@ -57,7 +59,7 @@ import Aihc.PackagePlan.Source (interfaceParserConfig, parseInterfaceSourceWithE
 import Aihc.Parser.Instances.NFData ()
 import Aihc.Parser.Syntax (Extension (ImplicitPrelude), ImportDecl (..), Module (..), SourceSpan)
 import Aihc.Prim.Wiring (primTcConfig)
-import Aihc.Resolve (Located (..), ModuleExports, Package (..), PackageId (..), ResolveError (..), ResolveFailure (failureErrors), ResolvedModule (..), ResolvedUnit, SourceLocation (..), mkModuleSource, moduleExportsFromList, moduleExportsWithOrigins, preparedBuiltins, preparedOwnExports, resolvedBoots, resolvedModules)
+import Aihc.Resolve (Located (..), ModuleExports, Package (..), PackageId (..), ResolveError (..), ResolveFailure (failureErrors), ResolvedModule (..), ResolvedUnit, SourceLocation (..), mkModuleSource, preparedOwnExports, resolvedBoots, resolvedModules)
 import Aihc.Tc (MergeCheck (..), TcDiagnostic (..), TcInterface, TcSeverity (..), addInstanceFacts, emptyTcInterface, factEnvFromInstanceFacts, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
 import Aihc.Tc.Share (PublishedInterface (..), publishTcInterface)
 import Aihc.Th.Prepare (resolveUnitQuotes)
@@ -521,10 +523,11 @@ measureUnit packageClock context completed unit = do
           Left stop -> pure (Left stop)
           Right (exports, tree)
             | contextPhase context == PhaseResolve ->
-                pure (Right (UnitResult unit exports Nothing (Map.fromList [(name, digestsFor unit) | name <- unitNames])))
+                -- This phase writes no type facts, thus they have no path.
+                pure (Right (UnitResult unit exports Nothing (Map.fromList [(name, digestsFor "") | name <- unitNames])))
             | otherwise -> do
                 enter PhaseTypecheck
-                fmap (\facts -> UnitResult unit exports (Just facts) (Map.fromList [(name, digestsFor unit) | name <- unitNames])) <$> typecheckStep context clock done below unit exports tree
+                fmap (\facts -> UnitResult unit exports (Just facts) (Map.fromList [(name, digestsFor (unitFactsPath unit)) | name <- unitNames])) <$> typecheckStep context clock done below unit exports tree
       pure (maybe completed (\found -> CompletedUnits (Map.insert (sourceUnitId unit) found done) (foldr Set.insert (completedModules completed) unitNames)) result)
   where
     done = completedResults completed
@@ -532,16 +535,14 @@ measureUnit packageClock context completed unit = do
     sources = sourceUnitSources unit
     unitNames = map sourceModuleName sources
     below = [found | dependency <- sourceUnitDependencies unit, Just found <- [Map.lookup dependency done]]
-    imported = nubOrd (concatMap sourceDependencies sources)
-    localNames = Set.fromList (concatMap (sourceLocalDependencyNames (packageName (contextPackage context))) sources)
+    imported = concatMap sourceDependencies sources
     provided (qualifier, name) =
       name `elem` unitNames
-        || name `Set.member` localModules
+        || isLocal qualifier name
         || any (\package -> maybe True (`elem` ["this", packageName package]) qualifier) (providerPackagesOf (contextProvider context) name)
     -- An alias has an interface when its original module has one.
-    providedAlias (qualifier, name) = maybe False (\original -> provided (qualifier, original) || original `Set.member` localModules) (Map.lookup name (corpusAliases corpus))
-    localModules = Set.filter (`Set.member` completedModules completed) originalNames
-    originalNames = Set.map originalOf localNames
+    providedAlias (qualifier, name) = maybe False (\original -> provided (qualifier, original) || isLocal qualifier original) (Map.lookup name (corpusAliases corpus))
+    isLocal qualifier name = importCanBeLocal (packageName (contextPackage context)) qualifier && name `Set.member` completedModules completed
     originalOf name = Map.findWithDefault name name (corpusAliases corpus)
     -- A module with no interface blocks the group. An import of a module
     -- that no package has is an error of the group, and the resolver
@@ -550,10 +551,11 @@ measureUnit packageClock context completed unit = do
       length below /= length (sourceUnitDependencies unit)
         || or [originalOf name `Set.member` contextUnavailable context || contextIncomplete context | dependency@(_, name) <- imported, not (provided dependency), not (providedAlias dependency)]
 
-digestsFor :: SourceUnit -> ModuleDigests
-digestsFor unit =
+-- | The digests of a module group whose type facts have the given path.
+digestsFor :: FilePath -> ModuleDigests
+digestsFor =
   -- Nothing compares the digests, because each run makes all interfaces.
-  ModuleDigests "" (TypeDigests "" "") (unitFactsPath unit)
+  ModuleDigests "" (TypeDigests "" "")
 
 -- | The imports of a module group with the modules that the compiler uses
 -- itself.
@@ -569,15 +571,18 @@ resolveStep context clock enter below unit = do
   bootUnits <- charge clock parseCost (takeUnitBootUnits package sources)
   enter PhaseResolve
   charge clock resolveCost $ do
-    external <- charge clock resolveReadCost $ do
-      found <- externalResolvedFacts provider package unitNames (unitDependencies unit)
-      forM_ found (evaluate . resolvedModuleScope . snd)
+    visible <- charge clock resolveReadCost $ do
+      found <- findImportedModules provider package unitNames (concatMap sourceDependencies sources)
+      -- An install reads the exports of a wired module only when a unit
+      -- needs them. Then the time of the read belongs to the resolver.
+      forM_ (resolvedModulesFacts (importedModulesOwn found)) (evaluate . resolvedModuleScope . snd)
       pure found
-    let dependencyExports = moduleExportsWithOrigins [(key, providerModuleOrigin provider key) | (key, _) <- external] $ moduleExportsFromList [(key, resolvedModuleScope facts) | (key, facts) <- external]
-        available = aliasedExports package aliases (mconcat (map resultExports below) <> dependencyExports)
+    let available = aliasedExports package aliases (mconcat (map resultExports below) <> importedModuleExports visible)
         prepared = preparePackageUnit package aliases available bootUnits packageModules
         exports = preparedOwnExports prepared
-        outcome = resolveUnitQuotes Nothing (preparedBuiltins package builtinFunctionModules prepared) prepared
+        modulesBelow = concatMap (map sourceModuleName . sourceUnitSources . resultUnit) below
+        wired = unitBuiltins package (modulesBelow <> Map.keys aliases) visible prepared
+        outcome = resolveUnitQuotes Nothing wired prepared
     evaluate (rnf exports)
     -- The resolver is lazy. The names in the bodies belong to its time.
     evaluate (either (const ()) (\resolved -> rnf (map resolvedModuleSyntax (resolvedModules resolved <> resolvedBoots resolved))) outcome)
@@ -586,7 +591,7 @@ resolveStep context clock enter below unit = do
       Left failure -> pure (Left (Stop PhaseResolve "error" (maybe "name resolution failed" resolveMessage (firstOf (failureErrors failure)))))
       Right resolved -> do
         charge clock resolveWriteCost . forM_ sources $ \source ->
-          writeArtifact (const (pure ())) exports package (contextDirectory context </> sourceModuleDirectory source </> "resolve.cbor") source
+          writeArtifact (const (pure ())) exports package (contextDirectory context) source
         pure (Right (exports, resolved))
   where
     package = contextPackage context
