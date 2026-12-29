@@ -1131,6 +1131,7 @@ dump of the program.
 | `policyValueGrowth` | How far one top-level value may grow in the pass, as a percentage of its size when the pass began. |
 | `policyValueSlack` | Nodes every value may grow by in the pass, whatever its size, so that a small value can still take one useful copy. |
 | `policyRequestedSiteLimit` | The largest growth a site of an `INLINE` value within the callee limit may cause without a charge to the allowance of the value it lands in. A larger requested copy is decided like a measured site. |
+| `policyProjectionSiteLimit` | The largest growth a site of an `INLINE` value may cause without a charge to the allowance when it gives a projection, such as `const`, to a parameter that the callee calls. The callee limit does not apply. |
 | `policyReducingSiteLimit` | The largest growth a strong reducing site of an `INLINE` value may cause without a charge to the allowance, with the copies inside it. The callee limit does not apply. |
 
 `shrinkPolicy` sets the callee limit to 80 and every other limit to zero, so
@@ -1266,8 +1267,8 @@ do not change.
 Why these rules bound the program without a global counter: every accepted
 site adds at most the callee limit, every value grows at most to its own
 multiple, an exempt copy never grows the program, a requested copy that is
-free of the allowance adds at most the requested site limit in place of a
-call of at least two nodes, a reducing copy adds at most the site limit or
+free of the allowance adds at most the requested site limit or the
+projection site limit in place of a call of at least two nodes, a reducing copy adds at most the site limit or
 the reducing site limit in place of a call, recursive groups are never copied into
 themselves, and the round count is fixed. Total growth is bounded by
 construction. There is no program budget and no backstop: a program that
@@ -1280,6 +1281,19 @@ that was free whatever its growth had no bound: the `text` package marks
 and each copy of `==` inside a copy of another `INLINE` value went free as
 well. The growing inliner made that program six times larger, and the
 compile ran out of memory at two gigabytes.
+
+A projection is a function that does no work and gives one of its arguments,
+a name, or a literal. Examples are `id`, `const`, and `const f`. When an
+`INLINE` callee calls its parameter in a lazy field, the call is a thunk,
+and the thunk keeps each argument of the call alive. When the parameter is
+a known projection, the copy holds the selected argument in place of the
+thunk. The size of the copy does not show this gain. Thus such a site has
+its own limit, the projection site limit. The `unordered-containers`
+package defines `union` as `unionWithKey` with `const const`, and
+`unionWithKey` grows `union` by 778 nodes. Without the copy, the result of
+`union` had a thunk for each key that is in both maps, and `unionWith` kept
+each such key alive. `growPolicy` sets the limit to 1000. The allowance of
+the free sites also bounds these copies.
 
 A callee with a local loop keeps its call when the site does not make the
 loop better (`Aihc.Fc.Simplify.keepsLoop`). The copy of such a loop is a

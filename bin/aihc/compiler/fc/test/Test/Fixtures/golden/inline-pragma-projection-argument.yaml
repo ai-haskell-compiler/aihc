@@ -1,0 +1,78 @@
+---
+extensions: []
+modules:
+- |
+  module Test (combine, constant, first) where
+  import GHC.Types (Bool (..))
+
+  data Box a = Box a
+
+  constant :: a -> b -> a
+  constant x _ = x
+
+  -- An INLINE value that calls its function parameter in a lazy field.
+  combine :: (k -> a -> a -> a) -> k -> Bool -> a -> a -> Box a
+  combine f k swap x y = case swap of
+    True -> Box (f k y x)
+    False -> Box (f k x y)
+  {-# INLINE combine #-}
+
+  -- The parameter gets a partial application of a projection. Each field
+  -- holds a variable, and no thunk that keeps the other variable alive.
+  first :: k -> Bool -> a -> a -> Box a
+  first = combine (constant constant)
+passes:
+- inline:
+    policy: grow
+    site-limit: 1
+    value-growth: 0
+    value-slack: 0
+    requested-site-limit: 0
+    reducing-site-limit: 0
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cFalse, 2.cTrue] 2.tBool :: sType;
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cFalse :: tBool;
+    2.cLifted :: tLevity;
+    2.cTrue :: tBool
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  type 1.tBox (a : sType) :: sType {
+    pub 1.cBox :: ∀(a : sType). a → tBox a
+  }
+
+  pub val 1.vconstant :: ∀(a : sType) (b : sType). a → b → a
+    = Λ(a : sType) (b : sType). λ(x : a) (unused y : b).
+      x
+
+  pub val 1.vcombine inline :: ∀(k : sType) (a : sType). (k → a → a → a) → k → tBool → a → a → tBox a
+    = Λ(k : sType) (a : sType). λ(x : k → a → a → a) (y : k) (z : tBool) (x1 : a) (x2 : a).
+      case z of {
+        cTrue →
+          cBox @a (x y x2 x1);
+        cFalse →
+          cBox @a (x y x1 x2)
+      }
+
+  pub val 1.vfirst :: ∀(k : sType) (a : sType). k → tBool → a → a → tBox a
+    = Λ(k : sType) (a : sType). λ(unused y : k) (z : tBool) (x1 : a) (x2 : a).
+      case z of {
+        cTrue →
+          cBox @a x2;
+        cFalse →
+          cBox @a x1
+      }
+status: pass
+reason: A site that gives a projection to a parameter that an INLINE callee calls takes a copy above the requested site limit, and a lazy field with a call of a projection holds the argument in place of a thunk.
