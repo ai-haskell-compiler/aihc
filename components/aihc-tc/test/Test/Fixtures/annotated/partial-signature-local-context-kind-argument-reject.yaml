@@ -1,0 +1,22 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, KindSignatures, PartialTypeSignatures, PolyKinds #-}
+  module Test where
+  import GHC.Types (Bool (..), Type)
+  data B k = M Bool
+  data P (a :: k) = P
+  class C (a :: B k) where
+    name :: P a -> Bool
+  g :: P b -> P ('M b :: B Type)
+  g _ = P
+  use :: Bool
+  use = True
+    where
+      w :: C ('M b :: B Bool) => P b -> _
+      w q = name (g q)
+typechecks: [false]
+status: pass
+reason: The context of the partial signature and the constraint of the body
+  differ only in a kind argument. Thus the context does not give the
+  constraint, as in GHC.

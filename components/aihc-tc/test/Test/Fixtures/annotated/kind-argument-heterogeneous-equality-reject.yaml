@@ -1,0 +1,14 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, PolyKinds, KindSignatures, TypeOperators #-}
+  module Test where
+  import GHC.Types (Type)
+  data Bool = False | True
+  data HEq (a :: j) (b :: k) where
+    HRefl :: HEq a a
+  bad :: HEq ('[] :: [Bool]) ('[] :: [Type])
+  bad = HRefl
+typechecks: [false]
+reason: the two empty lists differ only in their kind argument, thus they are not equal
+status: pass

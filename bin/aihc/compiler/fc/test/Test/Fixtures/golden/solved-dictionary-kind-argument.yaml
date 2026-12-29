@@ -1,0 +1,20 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, KindSignatures, PolyKinds, FlexibleInstances #-}
+  module Test where
+  import GHC.Types (Type)
+  data Bool = False | True
+  data B k = M Bool
+  data Proxy (a :: k) = Proxy
+  class C a where
+    name :: Proxy a -> Bool
+  instance C (Proxy ('M 'True :: B Bool)) where
+    name _ = True
+  instance C (Proxy ('M 'True :: B Type)) where
+    name _ = False
+  both :: Bool -> Bool
+  both True = name (Proxy :: Proxy (Proxy ('M 'True :: B Bool)))
+  both False = name (Proxy :: Proxy (Proxy ('M 'True :: B Type)))
+status: pass
+reason: The two wanteds differ in one kind argument. The table of solved dictionaries must not give the dictionary of the first wanted to the second one.

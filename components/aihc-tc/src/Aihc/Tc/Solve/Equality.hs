@@ -437,7 +437,7 @@ keepKindArguments :: [TcType] -> TcType -> TcType -> TcType
 keepKindArguments sources = go
   where
     go written rewritten
-      | written `elem` sources = rewritten
+      | any (equalType written) sources = rewritten
       | otherwise = case (written, rewritten) of
           (TcTyConApp tyCon kindArguments arguments, TcTyConApp tyCon' kindArguments' arguments')
             | tyCon == tyCon',

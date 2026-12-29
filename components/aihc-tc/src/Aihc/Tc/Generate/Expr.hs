@@ -2410,8 +2410,9 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
     -- the argument. When one instance matches it, that instance reduces
     -- it, and only the context of the instance can leave.
     reduceEscapingDictionary fuel givens stuck = do
+      overflowed <- depthLimitReached
       predicate <- zonkPred (ctPred stuck)
-      if fuel > 0 && any (`predMentionsTyVar` predicate) skolems
+      if fuel > 0 && not overflowed && any (`predMentionsTyVar` predicate) skolems
         then do
           reduced <- reduceByInstance WaitForGivens givens stuck
           case reduced of

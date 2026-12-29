@@ -47,7 +47,7 @@ where
 import Aihc.Tc.Constraint (Ct (..), CtOrigin (..), mkWantedCt)
 import Aihc.Tc.Env (TyConInfo (..))
 import Aihc.Tc.Generalize (predMetaVars)
-import Aihc.Tc.Monad (TcM, freshEvVar, getDefaultTypes, getExtendedDefaultRules, getOverloadedStrings, listTyConType, lookupTyCon, stringType, tcSpeculate, unitType, writeMetaTv)
+import Aihc.Tc.Monad (TcM, freshEvVar, getDefaultTypes, getExtendedDefaultRules, getOverloadedStrings, listTyConType, lookupTyCon, reductionOverflowed, stringType, tcSpeculate, unitType, writeMetaTv)
 import Aihc.Tc.Solve.Dict (DictResult (..), contextByInstance, solveDict)
 import Aihc.Tc.Solve.Family (reducePredFamilies)
 import Aihc.Tc.Types (Pred (..), TcType (..), TyCon (..), Unique)
@@ -86,7 +86,14 @@ defaultAmbiguousMetas keep constraints = do
 -- | The head normal form of a constraint, after the reduction of its type
 -- family applications. The view binds no evidence.
 headNormalForm :: Ct -> TcM [Pred]
-headNormalForm = reduceToHeadNormalForm reductionDepthLimit
+headNormalForm constraint = do
+  -- The solver stopped this constraint at its depth limit. The program has
+  -- that error, and the parts of the constraint grow without end here too.
+  predicate <- zonkPred (ctPred constraint)
+  overflowed <- reductionOverflowed predicate
+  if overflowed
+    then pure [predicate]
+    else reduceToHeadNormalForm reductionDepthLimit constraint
 
 -- | Reduce a class constraint to head normal form through the instance that
 -- matches it, as Haskell 2010 section 4.5.3 does before defaulting.

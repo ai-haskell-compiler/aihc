@@ -1,0 +1,124 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, StandaloneDeriving, UndecidableInstances #-}
+  module Test where
+  import GHC.Classes (Eq (..))
+  import GHC.Types (Bool (..), Type)
+  data Maybe a = Nothing | Just a
+       │         │         └─ type: ∀ a. a → Maybe a
+       │         └─ type: ∀ a. Maybe a
+       └─ type: Type → Type
+  data B k = M Bool
+       │     └─ type: ∀ k0 k. GHC.Types.Bool → B k
+       └─ type: k0 → Type
+  data W (a :: B k) = W
+       │              └─ type: ∀ k0 k a. W a
+       └─ type: B k → Type
+  instance Eq (W ('M b :: B [k])) => Eq (W ('M b :: B k)) where
+  └─ $fEqWMb ∷ ∀ b k. (Eq (W ('M b))) ⇒ Eq (W ('M b))
+    _ == _ = True
+    ││    └─ type: W ('M b)
+    └─ type: W ('M b)
+    └─ == ∷ W ('M b) → W ('M b) → Bool
+  data GrowingKind b = GrowingKind (W ('M b :: B Bool)) deriving Eq
+  │    │               └─ type: ∀ b. W ('M b) → GrowingKind b    └─ error: Reduction stack overflow; size = 200 when simplifying the constraint Eq (W ('M b))
+  │    └─ type: GHC.Types.Bool → Type
+  └─ deriving plans: stock Eq (GrowingKind b) [context: infer] [methods: ==, /=]
+  data V (a :: B k) = V
+       │              └─ type: ∀ k0 k a. V a
+       └─ type: B k → Type
+  instance (Eq (V ('M b :: B [k])), Eq (V ('M b :: B (Maybe k)))) => Eq (V ('M b :: B k)) where
+  └─ $fEqVMb ∷ ∀ b k. (Eq (V ('M b)), Eq (V ('M b))) ⇒ Eq (V ('M b))
+    _ == _ = True
+    ││    └─ type: V ('M b)
+    └─ type: V ('M b)
+    └─ == ∷ V ('M b) → V ('M b) → Bool
+  data TwoKinds b = TwoKinds (V ('M b :: B Bool)) deriving Eq
+  │    │            └─ type: ∀ b. V ('M b) → TwoKinds b    └─ error: Reduction stack overflow; size = 200 when simplifying the constraint Eq (V ('M b))
+  │    └─ type: GHC.Types.Bool → Type
+  └─ deriving plans: stock Eq (TwoKinds b) [context: infer] [methods: ==, /=]
+  data T (a :: Type) = T
+       │               └─ type: ∀ a. T a
+       └─ type: Type → Type
+  instance Eq (T [a]) => Eq (T a) where
+  └─ $fEqTa ∷ ∀ a. (Eq (T [a])) ⇒ Eq (T a)
+    _ == _ = True
+    ││    └─ type: T a
+    └─ type: T a
+    └─ == ∷ T a → T a → Bool
+  data GrowingType b = GrowingType (T b) deriving Eq
+  │    │               │                          └─ error: Reduction stack overflow; size = 200 when simplifying the constraint Eq (T b)
+  │    │               └─ type: ∀ b. T b → GrowingType b
+  │    └─ type: Type → Type
+  └─ deriving plans: stock Eq (GrowingType b) [context: infer] [methods: ==, /=]
+  data U (a :: Type) = U
+       │               └─ type: ∀ a. U a
+       └─ type: Type → Type
+  instance (Eq (U [a]), Eq (U (Maybe a))) => Eq (U a) where
+  └─ $fEqUa ∷ ∀ a. (Eq (U [a]), Eq (U (Maybe a))) ⇒ Eq (U a)
+    _ == _ = True
+    ││    └─ type: U a
+    └─ type: U a
+    └─ == ∷ U a → U a → Bool
+  data TwoTypes b = TwoTypes (U b) deriving Eq
+  │    │            │                       └─ error: Reduction stack overflow; size = 200 when simplifying the constraint Eq (U b)
+  │    │            └─ type: ∀ b. U b → TwoTypes b
+  │    └─ type: Type → Type
+  └─ deriving plans: stock Eq (TwoTypes b) [context: infer] [methods: ==, /=]
+  data X (a :: Type) = X
+       │               └─ type: ∀ a. X a
+       └─ type: Type → Type
+  data Y (a :: Type) = Y
+       │               └─ type: ∀ a. Y a
+       └─ type: Type → Type
+  instance Eq (Y [a]) => Eq (X a) where
+  └─ $fEqXa ∷ ∀ a. (Eq (Y [a])) ⇒ Eq (X a)
+    _ == _ = True
+    ││    └─ type: X a
+    └─ type: X a
+    └─ == ∷ X a → X a → Bool
+  instance Eq (X [a]) => Eq (Y a) where
+  └─ $fEqYa ∷ ∀ a. (Eq (X [a])) ⇒ Eq (Y a)
+    _ == _ = True
+    ││    └─ type: Y a
+    └─ type: Y a
+    └─ == ∷ Y a → Y a → Bool
+  data Alternating b = Alternating (X b) deriving Eq
+  │    │               │                          └─ error: Reduction stack overflow; size = 200 when simplifying the constraint Eq (X b)
+  │    │               └─ type: ∀ b. X b → Alternating b
+  │    └─ type: Type → Type
+  └─ deriving plans: stock Eq (Alternating b) [context: infer] [methods: ==, /=]
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, StandaloneDeriving, UndecidableInstances #-}
+  module Test where
+  import GHC.Classes (Eq (..))
+  import GHC.Types (Bool (..), Type)
+  data Maybe a = Nothing | Just a
+  data B k = M Bool
+  data W (a :: B k) = W
+  instance Eq (W ('M b :: B [k])) => Eq (W ('M b :: B k)) where
+    _ == _ = True
+  data GrowingKind b = GrowingKind (W ('M b :: B Bool)) deriving Eq
+  data V (a :: B k) = V
+  instance (Eq (V ('M b :: B [k])), Eq (V ('M b :: B (Maybe k)))) => Eq (V ('M b :: B k)) where
+    _ == _ = True
+  data TwoKinds b = TwoKinds (V ('M b :: B Bool)) deriving Eq
+  data T (a :: Type) = T
+  instance Eq (T [a]) => Eq (T a) where
+    _ == _ = True
+  data GrowingType b = GrowingType (T b) deriving Eq
+  data U (a :: Type) = U
+  instance (Eq (U [a]), Eq (U (Maybe a))) => Eq (U a) where
+    _ == _ = True
+  data TwoTypes b = TwoTypes (U b) deriving Eq
+  data X (a :: Type) = X
+  data Y (a :: Type) = Y
+  instance Eq (Y [a]) => Eq (X a) where
+    _ == _ = True
+  instance Eq (X [a]) => Eq (Y a) where
+    _ == _ = True
+  data Alternating b = Alternating (X b) deriving Eq
+reason: "the context search of each deriving clause needs a predicate with a larger kind or type at each step, so no predicate comes back; the reduction depth limit stops it with an error at the clause, also when each step has two predicates"
+status: pass

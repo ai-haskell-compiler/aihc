@@ -1,0 +1,25 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds #-}
+  module Test where
+  import GHC.Types (Type)
+  data Bool = False | True
+  data B k = M Bool
+  data P (a :: k) = P
+  data Pair a b = Pair a b
+  class C (a :: B k) where
+    name :: P a -> Bool
+  instance C ('M 'True :: B Bool) where
+    name _ = True
+  instance C ('M 'True :: B Type) where
+    name _ = False
+  f :: P b -> P ('M b :: B Bool)
+  f _ = P
+  g :: P b -> P ('M b :: B Type)
+  g _ = P
+  both p = Pair (name (f p)) (name (g p))
+  use :: Pair Bool Bool
+  use = both (P :: P 'True)
+status: pass
+reason: The predicates of the inferred context differ only in the kind argument. The function gets one dictionary for each predicate.

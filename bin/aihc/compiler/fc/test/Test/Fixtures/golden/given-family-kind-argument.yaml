@@ -1,0 +1,16 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE AllowAmbiguousTypes, DataKinds, GADTs, PolyKinds, RankNTypes, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Bool, Type)
+  data Eql (a :: k) (b :: k) where
+    Refl :: Eql a a
+  data L (k :: Type) = L k
+  data A (d :: Type) = M Type
+  type family G (a :: A d) :: A d
+  data V (c :: A d) (x :: L d) = V
+  build :: forall k t (x :: L (k -> Type)). Eql k Type -> Eql (G ('M t :: A Bool)) ('M Type) -> V (G ('M t)) x
+  build Refl Refl = V
+status: pass
+reason: The source of the second given differs from the family application of the result type only in the kind argument. The kind argument of the result type stays as written.

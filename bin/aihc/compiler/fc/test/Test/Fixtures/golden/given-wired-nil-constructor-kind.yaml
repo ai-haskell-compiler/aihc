@@ -1,0 +1,15 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, GADTs, KindSignatures, TypeFamilies #-}
+  module Test where
+  import GHC.Types (Type)
+  data Bool = False | True
+  data T (tys :: [Bool]) where
+    E :: T '[]
+  type family F (ts :: [Type]) :: Type where
+    F ts = Bool
+  f :: F '[Bool] -> T tys -> Bool
+  f x E = x
+status: pass
+reason: The match on E gives tys ~ '[] at the kind [Bool]. The type '[Bool] ends with '[] at the kind [Type]. The two empty lists differ in their kind argument, thus the proof of the wanted does not use the given.

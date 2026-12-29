@@ -1,0 +1,21 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, KindSignatures, TypeFamilies, MagicHash, FlexibleInstances #-}
+  module Test where
+  import GHC.Types (Coercible, Type)
+  import GHC.Prim (unsafeCoerce#)
+  data Bool = False | True
+  data B k = M Bool
+  data Proxy (a :: k) = Proxy
+  type family G (a :: Type) :: Type
+  type instance G (Proxy ('M b :: B Bool)) = Bool
+  type instance G (Proxy ('M b :: B Type)) = Proxy b
+  data Q a = Q (G a)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  bad :: Q (Proxy ('M 'True :: B Bool)) -> Q (Proxy ('M 'True :: B Type))
+  bad = coerce
+typechecks: [false]
+reason: the arguments of Q differ in a kind argument, and G gives a different field for each kind
+status: pass

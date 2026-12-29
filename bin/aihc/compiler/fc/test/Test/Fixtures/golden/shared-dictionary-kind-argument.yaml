@@ -1,0 +1,21 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, KindSignatures, PolyKinds #-}
+  module Test where
+  import GHC.Types (Type)
+  data Bool = False | True
+  data B k = M Bool
+  data Proxy (a :: k) = Proxy
+  data Q a b = Q b
+  class S a where
+    s :: a -> Bool
+  instance S Bool where
+    s x = x
+  instance S b => S (Q a b) where
+    s (Q x) = s x
+  both :: Bool -> Bool
+  both True = s (Q True :: Q (Proxy ('M 'True :: B Bool)) Bool)
+  both False = s (Q True :: Q (Proxy ('M 'True :: B Type)) Bool)
+status: pass
+reason: The two dictionaries have the same evidence and differ in a kind argument of their type. The module gets one binding for each type.

@@ -998,7 +998,7 @@ generalizedBinders quantification sigs placeholders residuals binders = do
           pure
             [ if null found then 0 else arity + minimum found
             | predicate <- preds,
-              let found = [depth | (known, depth) <- localResidualNested residuals, known == predicate]
+              let found = [depth | (known, depth) <- localResidualNested residuals, equalPred known predicate]
             ]
     classify name = do
       key <- resolvedLocalTermKey name
@@ -1216,13 +1216,13 @@ partitionLocalResiduals shapeContexts binderSet placeholders groups binders solv
       -- equal predicates stay, the count increases at each level of a chain
       -- of local bindings.
       addPredicate predicate known
-        | predicate `elem` known = known
+        | any (equalPred predicate) known = known
         | otherwise = known <> [predicate]
       (localPreds, outer, givenCts) = foldl step (MonoidMap.empty, [], []) residualCts
       -- Two equal predicates can have different kind arguments: one has the
       -- kind argument of the promoted @(:)@ and the other leaves it out. The
       -- evidence names the predicate that the binder abstracts over.
-      abstracted predicate = fromMaybe predicate (List.find (== predicate) (map ctPred givenCts))
+      abstracted predicate = fromMaybe predicate (List.find (equalPred predicate) (map ctPred givenCts))
   forM_ givenCts $ \ct ->
     bindEvidence (ctEvVar ct) $ case abstracted (ctPred ct) of
       predicate@EqPred {} -> EvCoercion (GivenCo predicate)
@@ -1245,7 +1245,7 @@ partitionLocalResiduals shapeContexts binderSet placeholders groups binders solv
       | null context = pure False
       | otherwise = do
           predicates <- mapM zonkPred context
-          if ctPred ct `elem` predicates
+          if any (equalPred (ctPred ct)) predicates
             then pure True
             else case ctPred ct of
               EqPred {} -> pure False
@@ -1253,12 +1253,12 @@ partitionLocalResiduals shapeContexts binderSet placeholders groups binders solv
                 result <- solveDictWithGivens predicates ct
                 after <- zonkPred predicate
                 pure $ case result of
-                  DictSolved -> after == predicate
+                  DictSolved -> equalPred after predicate
                   DictStuck _ -> False
     zonkCtPred ct = do
       predicate <- zonkPred (ctPred ct)
       pure (ct {ctPred = predicate})
-    plainTwin ct other = ctNestedDepth other == 0 && ctPred other == ctPred ct
+    plainTwin ct other = ctNestedDepth other == 0 && equalPred (ctPred other) (ctPred ct)
     -- The number of parameters of a function binder.
     groupArity group =
       case group of
@@ -1283,7 +1283,10 @@ partitionLocalResiduals shapeContexts binderSet placeholders groups binders solv
     simplifyByInstances fuel ct =
       case ctPred ct of
         ClassPred {} | fuel > 0, not (null (predKindedMetaVars (ctPred ct))) -> do
-          reduced <- reduceByInstance WaitForGivens [] ct
+          -- The solver stopped this wanted at its depth limit. It stays whole,
+          -- because its parts grow without end too.
+          overflowed <- reductionOverflowed (ctPred ct)
+          reduced <- if overflowed then pure Nothing else reduceByInstance WaitForGivens [] ct
           case reduced of
             Just parts -> concat <$> (mapM zonkCtPred parts >>= mapM (simplifyByInstances (fuel - 1)))
             Nothing -> pure [ct]
