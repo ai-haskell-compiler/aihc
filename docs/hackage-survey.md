@@ -32,7 +32,7 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 515
-- Packages that compile with aihc: 489
+- Packages that compile with aihc: 490
 - Packages that do not compile with GHC: 411
 - Packages whose test suites pass with aihc: 251
 - Packages whose test suites fail with aihc: 10
@@ -423,7 +423,7 @@ compile again the packages that failed with aihc, give the option
 | semigroups | 0.20.1 | pass | none |  |
 | serialise | 0.3.0.0 | pass | pass |  |
 | servant | 0.20.3.0 | pass | - |  |
-| servant-auth-server | 0.4.10.0 | fail | - | In http2-5.4.14: FC lint failed after simplify [0] Network.HTTP2.H2.Receiver: |
+| servant-auth-server | 0.4.10.0 | pass | - |  |
 | servant-blaze | 0.9.1 | pass | pass |  |
 | servant-client | 0.20.3.0 | pass | pass |  |
 | servant-client-core | 0.20.3.0 | pass | pass |  |
