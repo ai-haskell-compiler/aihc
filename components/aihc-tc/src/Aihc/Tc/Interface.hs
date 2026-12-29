@@ -51,6 +51,7 @@ module Aihc.Tc.Interface
     factEnvTypeFamily,
     factEnvTypeSynonym,
     factEnvInstances,
+    factEnvFamilyEquations,
     factEnvInstancesOfModule,
     factEnvKindPolymorphicTyCon,
     factEnvDataType,
@@ -329,27 +330,32 @@ tcInterfaceOfModule package name interface =
       | otherwise = Nothing
 
 -- | The instance facts that a module group sees, with an index of the
--- instances by their class.
+-- instances by their class and an index of the equations by their family.
 --
--- 'addInstanceFacts' shares the maps and the index of the first argument.
+-- 'addInstanceFacts' shares the maps and the indexes of the first argument.
 -- Thus the facts of a unit cost time only for the facts that the units below
 -- it do not have.
 data InstanceFacts = InstanceFacts
   { instanceFactsInterface :: !TcInterface,
-    instanceFactsIndex :: InstanceIndex
+    instanceFactsIndex :: InstanceIndex,
+    instanceFactsEquations :: FamilyEquationIndex
   }
 
 instanceFactsFromInterface :: TcInterface -> InstanceFacts
 instanceFactsFromInterface interface =
-  InstanceFacts interface (addInstanceIndex (tcInterfaceInstanceMap interface) emptyInstanceIndex)
+  InstanceFacts
+    interface
+    (addInstanceIndex (tcInterfaceInstanceMap interface) emptyInstanceIndex)
+    (addFamilyEquationIndex (tcInterfaceTypeFamilyInstanceMap interface) emptyFamilyEquationIndex)
 
 -- | Add the facts of an interface. The interfaces must agree on each fact
 -- that they share.
 addInstanceFacts :: InstanceFacts -> TcInterface -> InstanceFacts
-addInstanceFacts (InstanceFacts known index) added =
+addInstanceFacts (InstanceFacts known index equations) added =
   InstanceFacts
     (mergeTcInterface TrustMergedFacts known added)
     (addInstanceIndex (Map.difference (tcInterfaceInstanceMap added) (tcInterfaceInstanceMap known)) index)
+    (addFamilyEquationIndex (Map.difference (tcInterfaceTypeFamilyInstanceMap added) (tcInterfaceTypeFamilyInstanceMap known)) equations)
 
 -- | The module that declares a fact: its name and its package. The name
 -- comes first, because two module names differ sooner than two package
@@ -371,6 +377,8 @@ data FactEnv = FactEnv
     factEnvExtra :: !TcInterface,
     -- | The instances of the extra interface, by their class.
     factEnvInstances :: InstanceIndex,
+    -- | The type family equations of the extra interface, by their family.
+    factEnvFamilyEquations :: FamilyEquationIndex,
     -- | A number above each unique in the facts.
     factEnvUniqueBound :: !Int
   }
@@ -383,6 +391,7 @@ mkFactEnv modules extra bound =
     { factEnvModules = modules,
       factEnvExtra = instanceFactsInterface extra,
       factEnvInstances = instanceFactsIndex extra,
+      factEnvFamilyEquations = instanceFactsEquations extra,
       factEnvUniqueBound = bound
     }
 
@@ -414,7 +423,7 @@ factEnvWithBoots boots env
   | otherwise =
       mkFactEnv
         (Map.union (factEnvModules env) added)
-        (List.foldl' addInstanceFacts (InstanceFacts (factEnvExtra env) (factEnvInstances env)) (map tcInterfaceInstanceFacts (Map.elems added)))
+        (List.foldl' addInstanceFacts (InstanceFacts (factEnvExtra env) (factEnvInstances env) (factEnvFamilyEquations env)) (map tcInterfaceInstanceFacts (Map.elems added)))
         (Map.foldl' (\bound interface -> max bound (tcInterfaceUniqueBound interface)) (factEnvUniqueBound env) added)
   where
     added = Map.difference boots (factEnvModules env)

@@ -55,6 +55,10 @@ module Aihc.Tc.Env
     InstanceIndex,
     emptyInstanceIndex,
     addInstanceIndex,
+    FamilyEquationIndex,
+    emptyFamilyEquationIndex,
+    addFamilyEquationIndex,
+    equationFamily,
     InstanceEnv,
     emptyInstanceEnv,
     instanceEnvFromIndex,
@@ -83,6 +87,7 @@ import Aihc.Resolve (OperatorFixity, PackageId)
 import Aihc.Tc.Types
 import Control.DeepSeq (NFData)
 import Data.Char (digitToInt, isDigit)
+import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
@@ -705,6 +710,44 @@ addInstanceIndex added index =
       case instanceHeadTyCon info of
         Just tyCon -> InstanceHeads open (Map.insertWith (\_ -> Map.insert key info) tyCon (Map.singleton key info) byTyCon)
         Nothing -> InstanceHeads (Map.insert key info open) byTyCon
+
+-- | The type family equations by the family of their left side. A module
+-- group sees many families but reduces only a few of them, thus the
+-- equations of a family are lazy.
+--
+-- The units share the parts of an index, as they share the parts of an
+-- 'InstanceIndex'.
+type FamilyEquationIndex = Map TyCon (Map TcAxiomKey TypeFamilyInstanceInfo)
+
+emptyFamilyEquationIndex :: FamilyEquationIndex
+emptyFamilyEquationIndex = Map.empty
+
+-- | Add equations to an index, or replace the equations that have the same
+-- keys. Only the families of these equations change.
+addFamilyEquationIndex :: Map TcAxiomKey TypeFamilyInstanceInfo -> FamilyEquationIndex -> FamilyEquationIndex
+addFamilyEquationIndex added index =
+  Map.foldlWithKey' addFamily index byFamily
+  where
+    -- 'Map.fromListWith' puts each new entry in front. The walk goes from
+    -- the last key to the first key, so each list has ascending keys.
+    byFamily =
+      Map.fromListWith
+        (<>)
+        [ (family, [entry])
+        | entry@(_, info) <- Map.toDescList added,
+          Just family <- [equationFamily info]
+        ]
+    addFamily families family entries =
+      let equations = Map.fromDistinctAscList entries
+       in LazyMap.insertWith (\_ known -> Map.union equations known) family equations families
+
+-- | The family that an equation belongs to: the head of its left side.
+equationFamily :: TypeFamilyInstanceInfo -> Maybe TyCon
+equationFamily info =
+  case tfiiLeft info of
+    TcTyCon family _ -> Just family
+    TcKindedTyCon family _ -> Just family
+    _ -> Nothing
 
 -- | The class instances in scope: the imported instances, and the instances
 -- that the module group added.

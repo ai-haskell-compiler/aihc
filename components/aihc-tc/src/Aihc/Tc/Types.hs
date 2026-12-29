@@ -32,6 +32,8 @@ module Aihc.Tc.Types
     TcType (.., TcTyCon, TcKindedTyCon),
     isPolyType,
     sameObject,
+    addedEntries,
+    mapSame,
     GlobalName (..),
     LocalId (..),
     TcAxiomKey (..),
@@ -155,6 +157,7 @@ module Aihc.Tc.Types
     applySubstPred,
     typeMentionsTyVar,
     typesMentionedUniques,
+    tyVarUniquesOf,
     predicateMentionsTyVar,
     typeMentionsMeta,
     isUnknownConstraint,
@@ -181,6 +184,7 @@ import Control.Monad (foldM, zipWithM)
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.List qualified as List
+import Data.Map.Internal qualified as MapInternal
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
@@ -572,6 +576,23 @@ instance Eq TcType where
 sameObject :: a -> a -> Bool
 sameObject left right = isTrue# (reallyUnsafePtrEquality# left right)
 {-# INLINE sameObject #-}
+
+-- | The entries of a map that the previous state of the map does not have.
+-- The map must have each key of its previous state.
+--
+-- An insertion keeps most of the parts of a map. A part with the same root
+-- key has the same range of keys as the previous part. Thus two such parts
+-- with the same size have the same keys, and the walk stops there. A map
+-- with thousands of imported facts and a few new entries needs only a few
+-- comparisons.
+addedEntries :: (Ord key) => Map key value -> Map key value -> Map key value
+addedEntries current previous
+  | Map.size current == Map.size previous = Map.empty
+  | MapInternal.Bin _ key _ left right <- current,
+    MapInternal.Bin _ previousKey _ previousLeft previousRight <- previous,
+    sameObject key previousKey =
+      MapInternal.link2 (addedEntries left previousLeft) (addedEntries right previousRight)
+  | otherwise = Map.difference current previous
 
 -- | The order agrees with the 'Eq' instance. The forms are in the order
 -- of the declaration, and a 'TcKindedTyCon' is last.

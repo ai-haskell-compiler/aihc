@@ -417,10 +417,12 @@ initialTcState facts =
   initTcState
     { tcsNextUnique = factEnvUniqueBound facts,
       tcsDeclarations =
-        (setTypeFamilyInstances (tcInterfaceTypeFamilyInstanceMap imported) (tcsDeclarations initTcState))
+        (tcsDeclarations initTcState)
           { tcsFacts = facts,
             tcsInstances = instanceEnvFromIndex (factEnvInstances facts),
-            tcsDataFamilyInstances = tcInterfaceDataFamilyInstanceMap imported
+            tcsDataFamilyInstances = tcInterfaceDataFamilyInstanceMap imported,
+            tcsTypeFamilyInstances = tcInterfaceTypeFamilyInstanceMap imported,
+            tcsFamilyEquations = factEnvFamilyEquations facts
           }
     }
   where
@@ -430,29 +432,25 @@ tcInterfaceDifference :: TcState -> TcState -> TcInterface
 tcInterfaceDifference initialState finalState =
   -- An unevaluated map keeps the checker state alive.
   evaluateTcInterfaceMaps $ TcInterface
-    { tcInterfaceTermMap = exportedGlobalTerms (newEntries (tcsGlobalTerms state) (tcsGlobalTerms initial)),
-      tcInterfaceTyConMap = Map.withoutKeys (newEntries (tcsGlobalTyCons state) (tcsGlobalTyCons initial)) (tcsReplacedImports state),
-      tcInterfaceDataTypeMap = newEntries (tcsDataTypes state) (tcsDataTypes initial),
-      tcInterfaceClassMap = newEntries (tcsClasses state) (tcsClasses initial),
+    { tcInterfaceTermMap = exportedGlobalTerms (addedEntries (tcsGlobalTerms state) (tcsGlobalTerms initial)),
+      tcInterfaceTyConMap = Map.withoutKeys (addedEntries (tcsGlobalTyCons state) (tcsGlobalTyCons initial)) (tcsReplacedImports state),
+      tcInterfaceDataTypeMap = addedEntries (tcsDataTypes state) (tcsDataTypes initial),
+      tcInterfaceClassMap = addedEntries (tcsClasses state) (tcsClasses initial),
       tcInterfaceInstanceMap =
         Map.fromList
           [ (instanceInfoKey info, info)
           | info <- instanceEnvSince (tcsInstances state) (tcsInstances initial)
           ],
-      tcInterfaceDataFamilyInstanceMap = newEntries (tcsDataFamilyInstances state) (tcsDataFamilyInstances initial),
-      tcInterfaceTypeFamilyInstanceMap = newEntries (tcsTypeFamilyInstances state) (tcsTypeFamilyInstances initial),
-      tcInterfacePatSynMap = newEntries (tcsPatSyns state) (tcsPatSyns initial),
-      tcInterfaceForeignImportMap = newEntries (tcsForeignImports state) (tcsForeignImports initial),
+      tcInterfaceDataFamilyInstanceMap = addedEntries (tcsDataFamilyInstances state) (tcsDataFamilyInstances initial),
+      tcInterfaceTypeFamilyInstanceMap = addedEntries (tcsTypeFamilyInstances state) (tcsTypeFamilyInstances initial),
+      tcInterfacePatSynMap = addedEntries (tcsPatSyns state) (tcsPatSyns initial),
+      tcInterfaceForeignImportMap = addedEntries (tcsForeignImports state) (tcsForeignImports initial),
       tcInterfaceCompleteSets = tcsCompleteSets state,
       tcInterfaceUniqueBound = tcsNextUnique finalState
     }
   where
     initial = tcsDeclarations initialState
     state = tcsDeclarations finalState
-    -- These tables only gain keys. Equal sizes thus mean no new facts.
-    newEntries current previous
-      | Map.size current == Map.size previous = Map.empty
-      | otherwise = Map.difference current previous
 
 exportedGlobalTerms :: Map.Map Entity TcBinder -> Map.Map Entity TypeScheme
 exportedGlobalTerms = Map.mapMaybe binderScheme
