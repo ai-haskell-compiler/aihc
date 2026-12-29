@@ -16,7 +16,6 @@ import Aihc.Resolve (PackageId (..))
 import Aihc.Tc.Annotations
 import Aihc.Tc.Deriving.Context (typeTyVars)
 import Aihc.Tc.Diagnostics (moduleDiagnostics)
-import Aihc.Tc.Env (DataConSourceForm (..))
 import Aihc.Tc.Generate.Decl (TcBindingResult (..), defaultMethodName)
 import Aihc.Tc.Syntax
 import Aihc.Tc.Types
@@ -138,7 +137,7 @@ recordSelectorBindings origin declaration =
               TcQualTy _ result -> result
               result -> result
           (fieldTypes, resultType) = splitFunctionType body
-          (_, sourceFields, _) = dataConSourceLayout inner
+          sourceFields = dataConSourceFields inner
           -- The constructor context and the existential variables do not
           -- reach the selector type. A field whose type mentions an
           -- existential variable has no selector. A kind variable of a
@@ -225,32 +224,22 @@ peelForAlls (TcForAllTy tv body) =
    in (tv : tvs, inner)
 peelForAlls ty = ([], ty)
 
--- | The source form, the labelled fields, and the constructors of one
--- declaration. The names follow 'dataConIdentities'.
-dataConSourceLayout :: DataConDecl -> (DataConSourceForm, [(Maybe Text, BangType)], [DataConIdentity])
-dataConSourceLayout declaration =
+-- | The fields of the constructors that one declaration makes, each with its
+-- label.
+dataConSourceFields :: DataConDecl -> [(Maybe Text, BangType)]
+dataConSourceFields declaration =
   case declaration of
-    DataConSourceSpan _ inner -> dataConSourceLayout inner
-    PrefixCon _ _ _ _ fields ->
-      (PrefixDataCon, map (Nothing,) fields, identities)
-    InfixCon _ _ _ left _ right ->
-      (InfixDataCon, map (Nothing,) [left, right], identities)
-    RecordCon _ _ _ _ fields ->
-      (RecordDataCon, recordSourceFields fields, identities)
-    TupleCon _ _ _ Boxed fields ->
-      (SyntaxDataCon, map (Nothing,) fields, identities)
-    TupleCon _ _ _ Unboxed fields ->
-      (UnboxedTupleDataCon, map (Nothing,) fields, identities)
-    UnboxedSumCon _ _ _ alternative arity field ->
-      (UnboxedSumDataCon alternative arity, [(Nothing, field)], identities)
-    ListCon {} ->
-      (SyntaxDataCon, [], identities)
+    DataConSourceSpan _ inner -> dataConSourceFields inner
+    PrefixCon _ _ _ _ fields -> map (Nothing,) fields
+    InfixCon _ _ _ left _ right -> map (Nothing,) [left, right]
+    RecordCon _ _ _ _ fields -> recordSourceFields fields
+    TupleCon _ _ _ _ fields -> map (Nothing,) fields
+    UnboxedSumCon _ _ _ _ _ field -> [(Nothing, field)]
+    ListCon {} -> []
     GadtCon _ _ _ _ body ->
       case body of
-        GadtPrefixBody fields _ -> (PrefixDataCon, map ((Nothing,) . fst) fields, identities)
-        GadtRecordBody fields _ -> (RecordDataCon, recordSourceFields fields, identities)
-  where
-    identities = dataConIdentities declaration
+        GadtPrefixBody fields _ -> map ((Nothing,) . fst) fields
+        GadtRecordBody fields _ -> recordSourceFields fields
 
 recordSourceFields :: [FieldDecl] -> [(Maybe Text, BangType)]
 recordSourceFields = concatMap $ \field ->

@@ -91,6 +91,11 @@ _Noreturn void aihc_host_thread_exit(void) {
   aihc_fail("this host has one capability");
 }
 
+void aihc_host_marker_start(AihcMachine *machine) {
+  (void)machine;
+  aihc_fail("this host has one capability");
+}
+
 /* WASI P3 has no threads, so no ticker interrupts a long computation. */
 void aihc_host_ticker_start(AihcMachine *machine) { (void)machine; }
 

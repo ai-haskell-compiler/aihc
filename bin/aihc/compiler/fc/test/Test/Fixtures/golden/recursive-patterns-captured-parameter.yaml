@@ -1,0 +1,62 @@
+---
+extensions:
+- MagicHash
+modules:
+- |
+  module Test (Out (..), collect) where
+
+  import GHC.Prim (Int#, (-#))
+  import GHC.Types (Int (..))
+
+  data Out = End | Out Int Out
+
+  collect :: (Int -> Int# -> Int) -> Int -> Int# -> Out
+  collect f x n = case n of
+    0# -> End
+    _ -> Out (case x of I# a -> f x a) (collect f (I# n) (n -# 1#))
+passes:
+- simplify
+- recursive-patterns
+- simplify
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    -# = 2.v-# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    constructors [3.cI#] 3.tInt :: sType;
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cI# :: FUN @cIntRep @sLiftedRep tInt# tInt;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tOut :: sType {
+    pub 1.cEnd :: tOut;
+    pub 1.cOut :: tInt → tOut → tOut
+  }
+
+  pub val 1.vcollect :: (tInt → FUN @cIntRep @sLiftedRep tInt# tInt) → tInt → FUN @cIntRep @sLiftedRep tInt# tOut
+    = λ(x : tInt → FUN @cIntRep @sLiftedRep tInt# tInt) (y : tInt) (z : tInt#).
+      case z of {
+        0#cIntRep →
+          cEnd;
+        _ →
+          cOut (let! cI# (a : tInt#) = y;
+          x y a) (vcollect x (cI# z) (prim -# z lit (1#cIntRep) :: tInt#))
+      }
+status: pass
+lint: pass
+reason: Only a thunk takes the parameter apart, and the thunk also uses the full value. In a copy, the thunk would capture the field and the box. So the function gets no copy.

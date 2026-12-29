@@ -1,0 +1,26 @@
+extensions: [PartialTypeSignatures]
+modules:
+- |
+  {-# LANGUAGE PartialTypeSignatures #-}
+  module Test where
+  data Text = Text
+  data Char = Char
+  data Bool = True | False
+  class Render a where
+    render :: a -> Text
+  instance Render Char where
+    render _ = Text
+  instance Render Bool where
+    render _ = Text
+  data Pair a b = Pair a b
+  first, second :: _
+  first = other second render
+  second = other first render
+  other :: a -> a -> a
+  other a _ = a
+  use = Pair (first Char) (second True)
+typechecks: [false]
+status: pass
+reason: The monomorphism restriction applies to the recursive group of first
+  and second. The group has one type for its wildcards, so two uses at
+  different types are an error, as in GHC.

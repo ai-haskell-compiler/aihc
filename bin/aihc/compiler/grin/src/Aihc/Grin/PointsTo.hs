@@ -106,7 +106,7 @@ module Aihc.Grin.PointsTo
   )
 where
 
-import Aihc.Grin.Analysis (freeExprVars, maximumProgramVarUnique)
+import Aihc.Grin.Analysis (freeExprVars, isSaturatedConstructor, maximumProgramVarUnique)
 import Aihc.Grin.Syntax
 import Aihc.Util.Occurrences qualified as Occurrences
 import Control.Monad (forM, forM_, guard, unless, when, zipWithM_)
@@ -530,6 +530,9 @@ data Solver s = Solver
     -- site calls with more arguments than it takes, by the site.
     solverOverApplied :: !(STRef s (MV.MVector s (Map (GrinNodeTag, Int) Int))),
     solverLarge :: !(STRef s Large),
+    -- | The successors of the large node that did not join it yet. See
+    -- 'addEdge'.
+    solverJoining :: !(STRef s [Int]),
     solverWidenedCount :: !(STRef s Int),
     -- | The most locations a set node holds before it joins the large node.
     solverWidenLimit :: !Int,
@@ -668,7 +671,7 @@ runAnalysis limit program = runST $ do
   evalNodes <- readSTRef (solverEvalNodes solver)
   statics <- readSTRef (solverStatics solver)
   let usesByFunction = MonoidMap.fromList [(grinFunctionName function, useCounts (grinFunctionBody function)) | function <- grinFunctions program]
-      shared = sharedLocations sets locationNodes functions evalNodes variables usesByFunction (IntSet.fromList (Map.elems statics))
+      shared = sharedLocations sets tops locationNodes functions evalNodes variables usesByFunction (IntSet.fromList (Map.elems statics))
       captures = any (capturesContinuation . grinFunctionBody) (grinFunctions program)
       singleEntry
         | captures = IntSet.empty
@@ -718,6 +721,7 @@ newSolver limit = do
     <*> (newSTRef =<< MV.replicate capacity Map.empty)
     <*> (newSTRef =<< MV.replicate capacity Map.empty)
     <*> newSTRef (Large Map.empty Map.empty (Just []) Nothing Nothing Nothing Map.empty)
+    <*> newSTRef []
     <*> newSTRef 0
     <*> pure limit
     <*> newSTRef Map.empty
@@ -873,21 +877,29 @@ addLocation :: Solver s -> Int -> Int -> ST s ()
 addLocation solver node location = addLocations solver node (IntSet.singleton location)
 
 -- | Every location of the first set node is a location of the second.
+--
+-- The set of the large node is always larger than the limit. Thus each of its
+-- successors joins it, and only the escape set node stays a successor. A
+-- successor does not get the set first: a set node that waits with a copy of
+-- this set and with other locations has a set of its own. On the -O2 compile
+-- of aihc, 900,000 set nodes join, and these sets were more than 9 GB.
 addEdge :: Solver s -> Int -> Int -> ST s ()
 addEdge solver from0 to0 = do
   from <- representative solver from0
   to <- representative solver to0
-  unless (from == to) $ do
-    successors <- readAt (solverSuccessors solver) from
-    unless (IntSet.member to successors) $ do
-      modifyAt (solverSuccessors solver) from (const (IntSet.insert to successors))
-      modifySTRef' (solverEdgeCount solver) (+ 1)
-      counts <- readSTRef (solverPredecessorCount solver)
-      MU.modify counts (+ 1) to
-      predecessors <- readSTRef (solverPredecessor solver)
-      MU.write predecessors to from
-      current <- readAt (solverSets solver) from
-      unless (IntSet.null current) (addPendingAt solver to current)
+  if from == largeNode && to /= largeNode && to /= escapeNode
+    then modifySTRef' (solverJoining solver) (to :)
+    else unless (from == to) $ do
+      successors <- readAt (solverSuccessors solver) from
+      unless (IntSet.member to successors) $ do
+        modifyAt (solverSuccessors solver) from (const (IntSet.insert to successors))
+        modifySTRef' (solverEdgeCount solver) (+ 1)
+        counts <- readSTRef (solverPredecessorCount solver)
+        MU.modify counts (+ 1) to
+        predecessors <- readSTRef (solverPredecessor solver)
+        MU.write predecessors to from
+        current <- readAt (solverSets solver) from
+        unless (IntSet.null current) (addPendingAt solver to current)
 
 edgeToSlot :: Solver s -> Int -> Slot -> ST s ()
 edgeToSlot solver from slot =
@@ -1013,6 +1025,7 @@ addNode solver location tag fieldCount = do
 
 solve :: Solver s -> ST s ()
 solve solver = do
+  joinLarge solver
   checkCycles solver
   worklist <- readSTRef (solverWorklist solver)
   case IntSet.minView worklist of
@@ -1044,6 +1057,19 @@ solve solver = do
               triggers <- readAt (solverTriggers solver) node
               forM_ triggers $ \trigger -> forSet_ new (seeLocation solver trigger)
       solve solver
+
+-- | Join the successors of the large node with it. A join can give the large
+-- node more successors.
+joinLarge :: Solver s -> ST s ()
+joinLarge solver = do
+  joining <- readSTRef (solverJoining solver)
+  case joining of
+    [] -> pure ()
+    node : rest -> do
+      writeSTRef (solverJoining solver) rest
+      top <- representative solver node
+      unless (top == largeNode) (enlarge solver top IntSet.empty)
+      joinLarge solver
 
 -- | More than the number of set nodes. A key of the worklist is the rank
 -- of a set node times this number, plus the set node.
@@ -1772,8 +1798,14 @@ exprOperands expression =
     GrinCase scrutinee _ _ -> [scrutinee]
 
 -- | The locations that two references can reach.
+--
+-- The closure takes each set one time. Most set nodes of a large program have
+-- the large node as their representative, and its set can have hundreds of
+-- thousands of locations. A union for each set node took 102 s on the -O2
+-- compile of aihc, and this closure takes 3 s.
 sharedLocations ::
   V.Vector IntSet ->
+  U.Vector Int ->
   V.Vector (Map GrinNodeTag [Int]) ->
   Map FunctionName FunctionInfo ->
   Map FunctionName Int ->
@@ -1781,55 +1813,52 @@ sharedLocations ::
   MonoidMap FunctionName (MonoidMap GrinVar (Sum Int)) ->
   IntSet ->
   IntSet
-sharedLocations sets locationNodes functions evalNodes variables uses statics =
-  close IntSet.empty seeds
+sharedLocations sets tops locationNodes functions evalNodes variables uses statics =
+  close IntSet.empty IntSet.empty statics seeds
   where
     setOf node = fromMaybe IntSet.empty (sets V.!? node)
+    representatives nodes = IntSet.fromList [fromMaybe node (tops U.!? node) | node <- nodes]
+    -- The set nodes whose locations are all shared.
     seeds =
-      IntSet.unions
-        ( statics
-            : setOf escapeNode
+      representatives
+        ( escapeNode
             -- Each handler that catches a raised value gets one more
             -- reference to it.
-            : setOf raisedNode
+            : raisedNode
             -- The runtime applies such an action any number of times.
-            : setOf keptNode
+            : keptNode
             -- A cell keeps its value, and each read gives one more
             -- reference to it.
-            : IntSet.unions
-              [ setOf field
+            : [ field
               | nodes <- V.toList locationNodes,
                 fields <- Map.elems (Map.filterWithKey (\tag _ -> isMutableTag tag) nodes),
                 field <- fields
               ]
-            : [ setOf node
-              | (functionName, counts) <- MonoidMap.toList uses,
-                let nodes = MonoidMap.get functionName variables,
-                (var, count) <- MonoidMap.toList counts,
-                count >= 2,
-                Just node <- [Map.lookup var nodes]
-              ]
+              <> [ node
+                 | (functionName, counts) <- MonoidMap.toList uses,
+                   let nodes = MonoidMap.get functionName variables,
+                   (var, count) <- MonoidMap.toList counts,
+                   count >= 2,
+                   Just node <- [Map.lookup var nodes]
+                 ]
         )
     -- The closure goes in steps. Each step adds the locations that are new
-    -- and gets the locations that they reach.
-    close shared frontier
+    -- and gets the set nodes that they reach.
+    close shared seen locations nodes
       | IntSet.null new = shared
-      | otherwise = close (shared `IntSet.union` new) (IntSet.unions (map reach (IntSet.toList new)))
+      | otherwise = close (shared `IntSet.union` new) (seen `IntSet.union` nodes) IntSet.empty (reached `IntSet.difference` seen `IntSet.difference` nodes)
       where
+        frontier = IntSet.foldl' (\found node -> found `IntSet.union` setOf node) locations nodes
         new = IntSet.filter (not . isUnknownLocation) (frontier `IntSet.difference` shared)
-    reach location =
-      IntSet.unions
-        [ IntSet.unions (map setOf fields) `IntSet.union` thunkResults tag
-        | (tag, fields) <- Map.toList (fromMaybe Map.empty (locationNodes V.!? location))
-        ]
+        reached = representatives (concatMap reach (IntSet.toList new))
+    reach location = concat [fields <> thunkResults tag | (tag, fields) <- Map.toList (fromMaybe Map.empty (locationNodes V.!? location))]
     -- A shared thunk keeps its result after its update, so the result has
     -- a reference from the thunk and one from each evaluation.
     thunkResults tag =
       case tag of
         GrinThunk functionName ->
-          maybe IntSet.empty setOf (Map.lookup functionName evalNodes)
-            `IntSet.union` maybe IntSet.empty (IntSet.unions . map setOf . resultNodes . functionResults) (Map.lookup functionName functions)
-        _ -> IntSet.empty
+          maybe [] pure (Map.lookup functionName evalNodes) <> maybe [] (resultNodes . functionResults) (Map.lookup functionName functions)
+        _ -> []
 
 resultNodes :: Results -> [Int]
 resultNodes results =
@@ -2030,7 +2059,7 @@ rewriteExpr analysis declared constructors vars = go
     closureTag function = do
       locations <- locationsOf function
       guard (not (IntSet.member unknownValueLocation locations))
-      let tags = concatMap (Map.keys . nodesOf) (IntSet.toList locations)
+      let tags = filter (not . isSaturatedConstructor) (concatMap (Map.keys . nodesOf) (IntSet.toList locations))
       case List.nub tags of
         [tag@GrinClosure {}] -> Just tag
         _ -> Nothing

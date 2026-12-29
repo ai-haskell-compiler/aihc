@@ -593,7 +593,7 @@ static char *aihc_append_histogram(char *cursor, const char *name,
 }
 
 /* The most bytes that aihc_append_collector writes: 17 histograms of at
-   most 1100 bytes each, and 56 numbers with their names. */
+   most 1100 bytes each, and 64 numbers with their names. */
 #define AIHC_COLLECTOR_TEXT_BYTES 24576
 
 /* The names of the stop causes and of the stop phases, in the order of
@@ -670,6 +670,14 @@ static char *aihc_append_collector(char *cursor, const AihcMachine *machine) {
       {", \"shared_mark_bytes\": ", profile->shared_mark_bytes},
       {", \"shared_mark_deferred_count\": ",
        profile->shared_mark_deferred_count},
+      {",\n  \"snapshot_own_count\": ", profile->snapshot_own_count},
+      {", \"snapshot_own_ns\": ", profile->snapshot_own_ns},
+      {", \"snapshot_own_max_ns\": ", profile->snapshot_own_max_ns},
+      {", \"snapshot_leader_count\": ", profile->snapshot_leader_count},
+      {", \"snapshot_leader_ns\": ", profile->snapshot_leader_ns},
+      {",\n  \"marker_thread_count\": ", profile->marker_thread_count},
+      {", \"marker_thread_ns\": ", profile->marker_thread_ns},
+      {", \"marker_thread_bytes\": ", profile->marker_thread_bytes},
       {",\n  \"update_gen1_count\": ", profile->update_gen1_count},
       {", \"update_old_count\": ", profile->update_old_count},
       {", \"store_gen1_count\": ", profile->store_gen1_count},
@@ -1262,6 +1270,8 @@ static void aihc_capability_reacquire(AihcCapability *capability) {
   --machine->foreign_count;
   ++machine->running_count;
   aihc_host_lock_release(machine->stop_lock);
+  /* A cycle can have started during the call. */
+  aihc_gc_snapshot_resume(capability);
 }
 
 /* A safe call that saved the context of its thread. The record belongs to
@@ -1752,6 +1762,8 @@ static void aihc_handover_acquire(AihcCapability *capability,
        started after the grant. */
     if (granted) {
       aihc_safepoint(capability, 0, NULL);
+    } else {
+      aihc_gc_snapshot_resume(capability);
     }
   }
   capability->current_thread = call->thread;
@@ -1929,6 +1941,7 @@ void freeHaskellFunctionPtr(void *entry) {
 static void aihc_callback_frame_enter(AihcCallbackFrame *frame,
                                       AihcCapability *capability,
                                       AihcValue *closure,
+                                      AihcCallbackSlot *slot,
                                       const AihcInfo *stop_info) {
   /* During a handover, other OS threads can add frames to the list, and
      the call of this OS thread has a record. */
@@ -1952,7 +1965,9 @@ static void aihc_callback_frame_enter(AihcCallbackFrame *frame,
   *frame = (AihcCallbackFrame){0};
   frame->previous = capability->callback_frames;
   frame->capability = capability;
-  frame->closure = closure;
+  /* The capability can collect its local heap when it takes the
+     capability again, and that collection can move the closure of a slot. */
+  frame->closure = slot != NULL ? slot->closure : closure;
   frame->stack_limit = capability->stack_limit;
   capability->callback_frames = frame;
   /* The callback runs on the stack of the thread that made the foreign call.
@@ -1982,7 +1997,7 @@ void aihc_callback_enter(AihcCallbackFrame *frame, AihcBackendEntry entry,
   if (slot == NULL || slot->closure == NULL) {
     aihc_fail("invalid foreign callback");
   }
-  aihc_callback_frame_enter(frame, slot->capability, slot->closure, stop_info);
+  aihc_callback_frame_enter(frame, slot->capability, NULL, slot, stop_info);
 }
 
 void aihc_callback_export_enter(AihcCallbackFrame *frame, AihcValue *closure,
@@ -1992,7 +2007,7 @@ void aihc_callback_export_enter(AihcCallbackFrame *frame, AihcValue *closure,
     aihc_fail("a foreign export was called outside a foreign call of Haskell "
               "code");
   }
-  aihc_callback_frame_enter(frame, capability, closure, stop_info);
+  aihc_callback_frame_enter(frame, capability, closure, NULL, stop_info);
 }
 
 AihcCapability *aihc_callback_machine(AihcCallbackFrame *frame) {
@@ -3553,6 +3568,8 @@ void aihc_idle_exit(AihcCapability *capability) {
   }
   ++machine->running_count;
   aihc_host_lock_release(machine->stop_lock);
+  /* A cycle can have started during the idle wait. */
+  aihc_gc_snapshot_resume(capability);
 }
 
 void aihc_capability_object_lock(AihcCapability *capability) {
@@ -3616,20 +3633,25 @@ static void aihc_park(AihcMachine *machine) {
 void aihc_safepoint(AihcCapability *capability, uint64_t root_count,
                     AihcSlot *roots) {
   AihcMachine *machine = capability->machine;
-  if (machine->stop_lock == NULL || capability->stop_depth != 0 ||
-      !__atomic_load_n(&machine->stop_requested, __ATOMIC_ACQUIRE)) {
+  if (machine->stop_lock == NULL || capability->stop_depth != 0) {
     return;
   }
-  /* A root frame publishes the roots, so the collection of the leader
-     updates them. */
-  AihcRootFrame frame;
-  aihc_roots_enter(capability, &frame, root_count, roots);
-  aihc_host_lock_acquire(machine->stop_lock);
-  if (machine->stop_requested) {
-    aihc_park(machine);
+  if (__atomic_load_n(&machine->stop_requested, __ATOMIC_ACQUIRE)) {
+    /* A root frame publishes the roots, so the collection of the leader
+       updates them. */
+    AihcRootFrame frame;
+    aihc_roots_enter(capability, &frame, root_count, roots);
+    aihc_host_lock_acquire(machine->stop_lock);
+    if (machine->stop_requested) {
+      aihc_park(machine);
+    }
+    aihc_host_lock_release(machine->stop_lock);
+    aihc_roots_leave(capability, &frame);
   }
-  aihc_host_lock_release(machine->stop_lock);
-  aihc_roots_leave(capability, &frame);
+  /* The stop can have started a gen2 cycle. The capability takes its part
+     of the snapshot before it runs program code. A capability that was
+     not running during that stop takes its part at its first safepoint. */
+  aihc_gc_snapshot_resume(capability);
 }
 
 void aihc_stop_phase_add(const AihcCapability *capability, AihcStopPhase phase,
@@ -3665,6 +3687,7 @@ void aihc_stop_begin(AihcCapability *capability, AihcStopCause cause,
   aihc_stop_phase_ns[cause][AIHC_STOP_PHASE_WAIT] += wait_ns;
   aihc_host_lock_release(machine->stop_lock);
   aihc_roots_leave(capability, &frame);
+  aihc_gc_stop_started(capability, cause);
 }
 
 void aihc_stop_end(AihcCapability *capability) {
@@ -3679,6 +3702,7 @@ void aihc_stop_end(AihcCapability *capability) {
   __atomic_store_n(&machine->stop_requested, 0, __ATOMIC_RELEASE);
   aihc_host_condition_broadcast(machine->stop_condition);
   aihc_host_lock_release(machine->stop_lock);
+  aihc_gc_stop_ended(capability);
 }
 
 static int aihc_signal_waiting(const AihcCapability *capability);
@@ -6825,6 +6849,7 @@ static void aihc_workers_start(AihcCapability *capability) {
   machine->running_count = machine->capability_count;
   machine->workers_active = 1;
   aihc_host_workers_start(capability);
+  aihc_gc_marker_start(machine);
   while (__atomic_load_n(&machine->idle_count, __ATOMIC_SEQ_CST) + 1 <
          machine->capability_count) {
     aihc_host_sleep_ns(100000);

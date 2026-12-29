@@ -1,0 +1,59 @@
+program: |
+  constructor Box [BoxedRep Lifted]
+
+  pub global entry = (F$entry)
+
+  $both (a :: BoxedRep Lifted) (b :: BoxedRep Lifted) -> BoxedRep Lifted =
+    store (CBox (b :: BoxedRep Lifted))
+
+  $use (select :: IntRep) (value :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case (select :: IntRep) as select%1 :: IntRep of
+      (0 :: IntRep) ->
+        apply @(BoxedRep Lifted) (value :: BoxedRep Lifted) (value :: BoxedRep Lifted)
+      _ ->
+        constant (value :: BoxedRep Lifted)
+
+  $entry -> BoxedRep Lifted =
+    box :: BoxedRep Lifted <-
+      store (CBox global-ref entry)
+    closure :: BoxedRep Lifted <-
+      store (P$both/1 (box :: BoxedRep Lifted))
+    result :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $use (0 :: IntRep) (closure :: BoxedRep Lifted)
+    boxed :: BoxedRep Lifted <-
+      store (CBox (result :: BoxedRep Lifted))
+    call @(BoxedRep Lifted) $use (1 :: IntRep) (boxed :: BoxedRep Lifted)
+expected: |-
+  constructor Box [BoxedRep Lifted]
+
+  pub global entry = (F$entry)
+
+  $both (a :: BoxedRep Lifted) (b :: BoxedRep Lifted) -> BoxedRep Lifted =
+    store (CBox (b :: BoxedRep Lifted))
+
+  $use (select :: IntRep) (value :: BoxedRep Lifted) -> BoxedRep Lifted =
+    case (select :: IntRep) as select%1 :: IntRep of
+      (0 :: IntRep) ->
+        a%2 :: BoxedRep Lifted <-
+          fetch (P$both/1) (value :: BoxedRep Lifted)
+        call @(BoxedRep Lifted) $both (a%2 :: BoxedRep Lifted) (value :: BoxedRep Lifted)
+      _ ->
+        constant (value :: BoxedRep Lifted)
+
+  $entry -> BoxedRep Lifted =
+    box :: BoxedRep Lifted <-
+      store (CBox global-ref entry)
+    closure :: BoxedRep Lifted <-
+      store (P$both/1 (box :: BoxedRep Lifted))
+    result :: BoxedRep Lifted <-
+      call @(BoxedRep Lifted) $use (0 :: IntRep) (closure :: BoxedRep Lifted)
+    boxed :: BoxedRep Lifted <-
+      store (CBox (result :: BoxedRep Lifted))
+    call @(BoxedRep Lifted) $use (1 :: IntRep) (boxed :: BoxedRep Lifted)
+rewrites:
+  dead-alternatives: 0
+  evals-of-values: 0
+  direct-calls: 1
+  single-entry-evals: 0
+status: pass
+reason: the set of the applied value has one closure and a constructor with all its fields, and no application gets the constructor, thus the apply is a direct call

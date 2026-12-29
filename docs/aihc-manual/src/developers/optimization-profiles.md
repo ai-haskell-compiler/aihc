@@ -57,6 +57,7 @@ The phase controls which rewrite rules fire and which `INLINE` pragmas are activ
 | Simplifier walk | `Aihc.Fc.Simplify` | No | [1], [0] | [1], [0] | [0] |
 | Unroll | `Aihc.Fc.Unroll` | No | Yes | Yes | No |
 | Call patterns | `Aihc.Fc.CallPattern` | No | [0] | [0] | No |
+| Recursive patterns | `Aihc.Fc.RecursivePattern` | No | No | Yes | No |
 | State tokens | `Aihc.Fc.StateToken` | No | Yes | Yes | Yes |
 | Common subexpressions | `Aihc.Fc.Cse` | No | Yes | Yes | Yes |
 | Full laziness | `Aihc.Fc.FullLaziness` | No | Yes | Yes | Yes |

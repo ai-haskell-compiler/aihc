@@ -224,6 +224,8 @@ module Aihc.Tc.Monad
     withUndecidableInstances,
     withModuleExtensions,
     setModuleExtensions,
+    withModuleFixities,
+    getModuleFixities,
     deferKindMeta,
     takeDeferredKindMetas,
     deferTopLevelCts,
@@ -306,7 +308,7 @@ module Aihc.Tc.Monad
 where
 
 import Aihc.Parser.Syntax (Extension (..))
-import Aihc.Resolve (ModuleSource, PackageId (..), ResolutionNamespace (..), Resolved (..), SourceLocation, displayIdentifier, globalTerm, spanLocationIn)
+import Aihc.Resolve (ModuleSource, OperatorFixity, PackageId (..), ResolutionNamespace (..), Resolved (..), SourceLocation, displayIdentifier, globalTerm, spanLocationIn)
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
 import Aihc.Tc.Constraint (Ct, TcLevel (..))
 import Aihc.Tc.Deriving.References (DerivingReferences)
@@ -510,6 +512,9 @@ data TcEnv = TcEnv
     -- | Whether StrictData is on. With it, a constructor field without a
     -- tilde is strict.
     tcEnvStrictData :: !Bool,
+    -- | The declared fixities of the terms of the module, by name. A
+    -- constructor that is not here has the default fixity.
+    tcEnvModuleFixities :: !(Map Text OperatorFixity),
     -- | The package and module of every unit in the component that has
     -- PolyKinds on. An instance declared in one of them quantifies the
     -- kind variables its head leaves open instead of defaulting them.
@@ -842,6 +847,7 @@ emptyTcEnv config =
       tcEnvUndecidableSuperClasses = False,
       tcEnvPostfixOperators = False,
       tcEnvStrictData = False,
+      tcEnvModuleFixities = Map.empty,
       tcEnvPolyKindOrigins = [],
       tcEnvComponentTyCons = Set.empty,
       tcEnvGivenPredicates = [],
@@ -2796,6 +2802,14 @@ setModuleExtensions extensions env =
       tcEnvPostfixOperators = PostfixOperators `elem` extensions,
       tcEnvStrictData = StrictData `elem` extensions || Strict `elem` extensions
     }
+
+-- | Check an action with the fixity declarations of one module.
+withModuleFixities :: Map Text OperatorFixity -> TcM a -> TcM a
+withModuleFixities fixities = local (\env -> env {tcEnvModuleFixities = fixities})
+
+-- | The declared fixities of the terms of the module, by name.
+getModuleFixities :: TcM (Map Text OperatorFixity)
+getModuleFixities = asks tcEnvModuleFixities
 
 -- | Record a kind meta-variable whose defaulting is put off until the
 -- component is checked.

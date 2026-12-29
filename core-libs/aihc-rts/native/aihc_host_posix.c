@@ -437,6 +437,27 @@ void aihc_host_ticker_start(AihcMachine *machine) {
   aihc_posix_check(pthread_attr_destroy(&attributes), "ticker setup failed");
 }
 
+static void *aihc_marker_thread_main(void *argument) {
+  aihc_gc_marker_main(argument);
+  return NULL;
+}
+
+void aihc_host_marker_start(AihcMachine *machine) {
+  pthread_attr_t attributes;
+  aihc_posix_check(pthread_attr_init(&attributes), "marker setup failed");
+  aihc_posix_check(
+      pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED),
+      "marker setup failed");
+  aihc_posix_check(
+      pthread_attr_setstacksize(&attributes, AIHC_WORKER_STACK_BYTES),
+      "marker setup failed");
+  pthread_t thread;
+  aihc_posix_check(
+      pthread_create(&thread, &attributes, aihc_marker_thread_main, machine),
+      "cannot start the marker thread");
+  aihc_posix_check(pthread_attr_destroy(&attributes), "marker setup failed");
+}
+
 void aihc_program_environment_initialize(void) {
   aihc_environment_initialize(environ);
 }

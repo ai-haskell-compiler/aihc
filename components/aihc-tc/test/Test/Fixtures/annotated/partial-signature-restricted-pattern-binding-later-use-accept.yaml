@@ -1,0 +1,22 @@
+extensions: [PartialTypeSignatures]
+modules:
+- |
+  {-# LANGUAGE PartialTypeSignatures #-}
+  module Test where
+  data Pair a b = Pair a b
+  data Flag = Flag
+  class C a where
+    make :: a
+  instance C () where
+    make = ()
+  p :: _
+  q :: _
+  Pair p q = Pair make Flag
+  fixed :: ()
+  fixed = p
+  flag :: Flag
+  flag = q
+typechecks: [true]
+status: pass
+reason: The monomorphism restriction applies to a pattern binding with a
+  partial signature too. The type of p comes from the use in fixed, as in GHC.

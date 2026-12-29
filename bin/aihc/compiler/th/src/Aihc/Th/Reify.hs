@@ -305,7 +305,7 @@ constructorTree kinds renamingOf given =
     plainConstructor fields =
       case (dciSourceForm constructor, fields) of
         (RecordDataCon, _) -> node "RecC" . (\trees -> [name, list trees]) <$> mapM fieldTree fields
-        (InfixDataCon, [left, right]) -> do
+        (InfixDataCon _, [left, right]) -> do
           left' <- dropLabel <$> fieldTree left
           right' <- dropLabel <$> fieldTree right
           Right (node "InfixC" [left', name, right'])

@@ -363,7 +363,7 @@ ConstructorFieldInterface
   unpack
 ```
 
-`flavor` distinguishes data types and newtypes. `sourceForm` distinguishes prefix, infix, and record constructors.
+`flavor` distinguishes data types and newtypes. `sourceForm` distinguishes prefix, infix, and record constructors. An infix form contains the fixity of the constructor.
 
 `constructorIndex` gives a stable constructor order within the data type. System FC generation must preserve the constructor identity and runtime layout.
 

@@ -248,8 +248,11 @@ optimizationPlan lto level =
 -- these calls. In the breadth-first queries of @fgl@, each graph
 -- decomposition called @differenceWithKey@ with an unknown function, which
 -- boxed each key and returned a 'Just' that the caller took apart.
+--
+-- The copies of 'Fc.PassRecursivePatterns' come before the last demand
+-- analysis, so the demand analysis and the simplifying walk also clean them.
 superSpecialisation :: [Fc.Pass] -> [Fc.Pass]
-superSpecialisation passes = insert passes <> [Fc.PassDemand Fc.StrictLetsAndArguments, Fc.PassSimplify 0, Fc.PassCse, Fc.PassFullLaziness, Fc.PassLiftConstants]
+superSpecialisation passes = insert passes <> [Fc.PassRecursivePatterns, Fc.PassDemand Fc.StrictLetsAndArguments, Fc.PassSimplify 0, Fc.PassCse, Fc.PassFullLaziness, Fc.PassLiftConstants]
   where
     insert (pass@(Fc.PassDemand _) : rest) = Fc.PassSuperSpecialise : Fc.PassSpecialise : Fc.PassInline Fc.shrinkPolicy 2 2 : pass : again rest
     insert (pass : rest) = pass : insert rest

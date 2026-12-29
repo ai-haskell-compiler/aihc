@@ -23,7 +23,8 @@ where
 import Aihc.Cli.InterfaceBytes
 import Aihc.Cli.InterfaceParts (InterfacePart (..), PartIndex (..), interfaceParts)
 import Aihc.Cli.InterfaceTyCons (interfaceTyCons)
-import Aihc.Resolve (GlobalName (..), LocalId (..), PackageId (..), ResolutionNamespace (..))
+import Aihc.Parser.Syntax (FixityAssoc (..))
+import Aihc.Resolve (GlobalName (..), LocalId (..), OperatorFixity (..), PackageId (..), ResolutionNamespace (..))
 import Aihc.Tc
   ( CompleteSet (..),
     AssociatedTypeInfo (..),
@@ -980,7 +981,7 @@ getTyConFlavor = getTagged "type constructor flavor" [(0, ClassTyCon), (1, DataT
 putDataConSourceForm :: DataConSourceForm -> Put
 putDataConSourceForm sourceForm = case sourceForm of
   PrefixDataCon -> putWord 0
-  InfixDataCon -> putWord 1
+  InfixDataCon (OperatorFixity assoc precedence) -> putWord 1 <> putFixityAssoc assoc <> putInt precedence
   RecordDataCon -> putWord 2
   SyntaxDataCon -> putWord 3
   UnboxedTupleDataCon -> putWord 4
@@ -991,12 +992,21 @@ getDataConSourceForm = do
   tag <- getWord
   case tag of
     0 -> pure PrefixDataCon
-    1 -> pure InfixDataCon
+    1 -> InfixDataCon <$> (OperatorFixity <$> getFixityAssoc <*> getInt)
     2 -> pure RecordDataCon
     3 -> pure SyntaxDataCon
     4 -> pure UnboxedTupleDataCon
     5 -> UnboxedSumDataCon <$> getInt <*> getInt
     _ -> corrupt "unsupported constructor source form"
+
+putFixityAssoc :: FixityAssoc -> Put
+putFixityAssoc assoc = putWord $ case assoc of
+  Infix -> 0
+  InfixL -> 1
+  InfixR -> 2
+
+getFixityAssoc :: Reader FixityAssoc
+getFixityAssoc = getTagged "fixity associativity" [(0, Infix), (1, InfixL), (2, InfixR)]
 
 putDataConFieldUnpack :: DataConFieldUnpack -> Put
 putDataConFieldUnpack unpack = putWord $ case unpack of

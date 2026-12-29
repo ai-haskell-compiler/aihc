@@ -17,7 +17,7 @@ module Aihc.Tc.Deriving.Generate
   )
 where
 
-import Aihc.Resolve (Identifier (..), PackageId (..), ResolutionNamespace (..), Resolved (..))
+import Aihc.Resolve (Identifier (..), OperatorFixity (..), PackageId (..), ResolutionNamespace (..), Resolved (..))
 import Aihc.Tc.Annotations
   ( TcDerivedInstance (..),
     TcDerivingContext (..),
@@ -40,6 +40,7 @@ import Aihc.Tc.Syntax
     CaseAlt (..),
     Decl (..),
     Expr (..),
+    FixityAssoc (..),
     InstanceDecl (..),
     InstanceDeclItem (..),
     Literal (..),
@@ -920,13 +921,14 @@ showParts constructor fields =
             ]
             <> [Left "}"]
       )
-    InfixDataCon
+    InfixDataCon fixity
       | [left, right] <- fields ->
-          -- Without fixity information every infix constructor takes
-          -- the default fixity 9.
-          ( 10,
-            [Right (10, left), Left (" " <> infixConstructorText constructor <> " "), Right (10, right)]
-          )
+          -- The two fields have the same context, whatever the
+          -- associativity is, as in the Haskell 2010 report.
+          let context = toInteger (operatorFixityPrecedence fixity) + 1
+           in ( context,
+                [Right (context, left), Left (" " <> infixConstructorText constructor <> " "), Right (context, right)]
+              )
     _ ->
       ( 11,
         Left (prefixConstructorText constructor <> " ") : List.intersperse (Left " ") [Right (11, field) | field <- fields]
@@ -989,11 +991,9 @@ readItems gen constructors = do
           ( 11,
             applyN gen (referenceExpr gen derivingReadRecordEnd) [foldl recordField (constructorStart constructor) (zip ("{" : repeat ",") (map dcfiLabel (dciFields constructor)))]
           )
-        InfixDataCon
+        InfixDataCon fixity
           | [left, right] <- fields ->
-              -- Without fixity information every infix constructor takes
-              -- the default fixity 9.
-              ( 9,
+              ( toInteger (operatorFixityPrecedence fixity),
                 bindParse
                   stepReadPrec
                   left
@@ -2113,13 +2113,16 @@ genericMetaConsType gen constructor =
   applyTypes (genericPromoted gen genericMetaCons) [symbolLiteral (dciName constructor), fixity, promotedBool gen isRecord]
   where
     isRecord = dciSourceForm constructor == RecordDataCon
-    -- No fixity declaration reaches the generator, so an infix constructor
-    -- takes the default fixity, @infixl 9@.
     fixity =
       case dciSourceForm constructor of
-        InfixDataCon ->
-          applyTypes (genericPromoted gen genericInfixI) [genericPromoted gen genericLeftAssociative, natLiteral 9]
+        InfixDataCon (OperatorFixity assoc precedence) ->
+          applyTypes (genericPromoted gen genericInfixI) [genericPromoted gen (associativity assoc), natLiteral (toInteger precedence)]
         _ -> genericPromoted gen genericPrefixI
+    associativity assoc =
+      case assoc of
+        Infix -> genericNotAssociative
+        InfixL -> genericLeftAssociative
+        InfixR -> genericRightAssociative
 
 -- | @'MetaSel' label unpackedness strictness decided@. The label is
 -- @'Just@ the field name of a record field and @'Nothing@ otherwise.

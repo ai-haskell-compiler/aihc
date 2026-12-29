@@ -5,6 +5,7 @@ module Aihc.Grin.Analysis
     freeValueVars,
     holdsPointer,
     immutableTag,
+    isSaturatedConstructor,
     NodeHolders,
     keepsNoOtherField,
     maximumProgramVarUnique,
@@ -40,6 +41,16 @@ keepsNoOtherField (NodeHolders holders) tag fields needed harmless =
     || any (`elem` needed) [field | (index, field) <- zip [0 ..] fields, Set.member index holding]
   where
     holding = Map.findWithDefault Set.empty tag holders
+
+-- | Whether a tag is a constructor with all its fields. No application
+-- gets such an object, because the object has no function type. The
+-- points-to analysis can mix values of different types, thus its set for an
+-- applied value can have this tag.
+isSaturatedConstructor :: GrinNodeTag -> Bool
+isSaturatedConstructor tag =
+  case tag of
+    GrinConstructor _ 0 -> True
+    _ -> False
 
 -- | Whether a variable can hold a pointer. A variable with components can
 -- have a pointer in one of them.
