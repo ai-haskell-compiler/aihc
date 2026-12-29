@@ -2455,7 +2455,7 @@ test_ltoIgnoreAsserts getStore =
     let targetRoot = buildRoot </> nativeTargetStoreDirectory (buildTarget options)
     outputs <- build options {buildInput = fixtureRoot, buildOptimization = O2}
     assertEqual "built executables" [targetRoot </> "bin" </> "level", targetRoot </> "bin" </> "options"] outputs
-    forM_ [("level", "ignored\n"), ("options", "kept\nignored\n")] $ \(name, expected) -> do
+    forM_ [("level", "ignored\n"), ("options", "kept\nignored\nkept\n")] $ \(name, expected) -> do
       (status, stdout, stderr) <- readProcessWithExitCode (targetRoot </> "bin" </> name) [] ""
       assertEqual (name <> " exit status") ExitSuccess status
       assertEqual (name <> " stdout") expected stdout

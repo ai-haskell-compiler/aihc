@@ -367,16 +367,18 @@ At `-Os`, `-O1`, and `-O2`, the compiler removes each use of `assert`, as GHC do
 A use `assert condition value` then gives `value`, and the program does not examine `condition`.
 At `-O0`, the compiler keeps each assertion.
 
-Two GHC options change this choice:
+These GHC options change this choice:
 
 | Option | Effect |
 | --- | --- |
 | `-fignore-asserts` | Remove each assertion at each level. |
 | `-fno-ignore-asserts` | Keep each assertion at each level. |
+| `-O`, `-O1`, `-O2` | The same effect on assertions as `-fignore-asserts`. |
+| `-O0` | The same effect on assertions as `-fno-ignore-asserts`. |
 
 Give these options in the `ghc-options` field of a component, or in an `OPTIONS_GHC` pragma of a module.
 The pragma of a module replaces the option of its component.
-If one place has the two options, the last option has the effect.
+If one place has more than one of these options, the last option has the effect.
 
 ### Strict fields
 
