@@ -32,7 +32,7 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 515
-- Packages that compile with aihc: 488
+- Packages that compile with aihc: 489
 - Packages that do not compile with GHC: 411
 - Packages whose test suites pass with aihc: 251
 - Packages whose test suites fail with aihc: 10
@@ -175,7 +175,7 @@ compile again the packages that failed with aihc, give the option
 | crypton-x509-system | 1.10.2 | pass | none |  |
 | crypton-x509-validation | 1.11.0 | pass | pass |  |
 | cryptonite | 0.30 | pass | fail | Test suite test-cryptonite: FAIL (exit code 1) |
-| csound-expression | 5.4.4.1 | fail | - | In ghc-boot-th-9.12.4: FC lint failed after inline grow [1] GHC.Boot.TH.Ppr: |
+| csound-expression | 5.4.4.1 | pass | - |  |
 | csound-expression-typed | 0.2.9.0 | pass | none |  |
 | data-accessor | 0.2.3.1 | pass | none |  |
 | data-default | 0.8.0.2 | pass | pass |  |
