@@ -50,12 +50,13 @@ module Aihc.Fc.Specialise
   )
 where
 
+import Aihc.Fc.Lint (lintExpr, lintType)
 import Aihc.Fc.Name
 import Aihc.Fc.Simplify (collectSpine, freshenExprFrom, isDictionaryType, isTrivial, maxLocalUnique, substExpr, substTypeExpr)
 import Aihc.Fc.Size (exprSize, programSize)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.TypeOf (substType, substTypes, typeEnvFromProgram)
+import Aihc.Fc.TypeOf (extendBinders, substType, substTypes, typeEnvFromProgram)
 import Aihc.Fc.Views (exprMentionsAny)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
@@ -65,7 +66,7 @@ import Control.Applicative ((<|>))
 import Control.Monad (zipWithM)
 import Control.DeepSeq (NFData (..))
 import Control.Monad.Trans.State.Strict (State, get, modify', put, runState, state)
-import Data.Either (lefts, rights)
+import Data.Either (isRight, lefts, rights)
 import Data.List (foldl')
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
@@ -344,7 +345,15 @@ specialiseTopProgram primPackage home program =
           renaming = Map.fromList (zip variables (map TyVar canonical))
           rename = either (Left . substTypes renaming) (Right . substTypeExpr renaming)
           binders = zipWith Binder canonical (map (substTypes renaming) kinds)
-      pure (PartialKey name mask (map binderType binders) (map rename content), binders, variables)
+          canonicalContent = map rename content
+      -- Evidence of the caller can refine a variable kind, for example with
+      -- @k ~ Type@. A copy does not have that evidence. A call gets no copy
+      -- when its arguments are ill-kinded without it. Only a kind that
+      -- names a variable can need such evidence.
+      let copyEnv = extendBinders env binders
+          closedKinds = all (Set.null . typeVariables . binderType) binders
+      True <- Just (closedKinds || all (either (isRight . lintType copyEnv) (isRight . lintExpr copyEnv)) canonicalContent)
+      pure (PartialKey name mask (map binderType binders) canonicalContent, binders, variables)
     makePartialCopy :: PartialKey -> [Binder] -> State TopState [Decl]
     makePartialCopy key@(PartialKey name mask _ content) binders = do
       current <- get

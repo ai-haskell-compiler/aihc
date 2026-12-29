@@ -32,7 +32,7 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 515
-- Packages that compile with aihc: 486
+- Packages that compile with aihc: 487
 - Packages that do not compile with GHC: 411
 - Packages whose test suites pass with aihc: 251
 - Packages whose test suites fail with aihc: 10
@@ -199,7 +199,7 @@ compile again the packages that failed with aihc, give the option
 | digit | 0.15 | pass | ghc fail |  |
 | direct-sqlite | 2.3.29 | pass | pass |  |
 | directory | 1.3.11.0 | pass | pass |  |
-| discord-haskell | 1.20.0 | fail | - | In discord-haskell-1.20.0: FC lint failed after inline grow [2] Discord.Internal.Types.Channel: |
+| discord-haskell | 1.20.0 | pass | - |  |
 | distributed-process | 0.7.10 | pass | none |  |
 | distributive | 0.6.3 | pass | pass |  |
 | dlist | 1.0 | pass | ghc fail |  |
