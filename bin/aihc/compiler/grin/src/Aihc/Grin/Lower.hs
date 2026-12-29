@@ -1703,15 +1703,32 @@ specialPrimitiveArities = Map.fromList [("aihcExit#", 2), ("unsafeCoerce#", 1), 
 -- of another one without a change of its bits. An unlifted box becomes the
 -- address of its heap object, as in GHC: @unsafeCoerce# tid@ from
 -- @ThreadId#@ to @Addr#@ in @text-show@ gives the thread to a C function.
+--
+-- A lifted pointer and an unlifted pointer have different layouts, and the
+-- lint compares them. Thus a coercion between the two is also a conversion.
+-- The pointer does not change. The operand of the conversion to an unlifted
+-- pointer must be evaluated, because no code evaluates an unlifted value.
 wordConversion :: GrinRep -> GrinRep -> Maybe Text
 wordConversion source target =
   case (source, target) of
     (BoxedRep Unlifted, AddrRep) -> Just "aihcUnliftedToAddr#"
+    (BoxedRep Unlifted, BoxedRep Lifted) -> Just unliftedToLifted
+    (BoxedRep Lifted, BoxedRep Unlifted) -> Just "aihcLiftedToUnlifted#"
     (IntRep, AddrRep) -> Just "int2Addr#"
     (AddrRep, IntRep) -> Just "addr2Int#"
     (IntRep, WordRep) -> Just "int2Word#"
     (WordRep, IntRep) -> Just "word2Int#"
     _ -> Nothing
+
+-- | The primitive that gives the lifted layout to an unlifted pointer.
+unliftedToLifted :: Text
+unliftedToLifted = "aihcUnliftedToLifted#"
+
+-- | The call of a primitive of 'wordConversion'.
+convertWord :: Text -> GrinRep -> GrinValue -> LowerM GrinExpr
+convertWord primitive targetRep value = do
+  declarePrimitive (GrinVar primitive (-2000000000 + 1) targetRep, 1)
+  pure (GrinPrimitiveCall targetRep primitive [value])
 
 lowerSpecialApplication :: LowerEnv -> GrinResultRep -> Text -> [Fc.Expr] -> LowerM GrinExpr
 lowerSpecialApplication env resultRep name arguments =
@@ -1722,21 +1739,25 @@ lowerSpecialApplication env resultRep name arguments =
         [] -> throwLower "GRIN process exit requires a status value"
     ("unsafeCoerce#", value : _) -> do
       -- The coercion to a lifted type evaluates its argument. Thus a lifted
-      -- argument is the result expression, and needs no thunk.
+      -- argument is the result expression, and needs no thunk. An unlifted
+      -- result is a value, so the coercion to it also evaluates a lifted
+      -- argument.
       valueRep <- expressionRuntimeRep env value
+      let lowerOperand
+            | resultRepComponents resultRep == Just [BoxedRep Unlifted] = bindExpression env "argument" value
+            | otherwise = lowerArgument env value
       if isLiftedRuntimeRep valueRep && resultRep == liftedResultRep
         then lowerExpr env value
-        else lowerArgument env value $ \values -> case values of
-          [result] | resultRep == liftedResultRep -> pure (GrinEval EvalUpdate liftedGrinRep result)
+        else lowerOperand $ \values -> case values of
           -- A coercion between two word-sized representations keeps the
           -- bits of the word, as in GHC: @unsafeCoerce# n@ from @Int#@ to
           -- @Addr#@ in @flatparse@. The value then needs the layout of
           -- the result, thus a conversion primitive gives it.
           [result]
             | Just [targetRep] <- resultRepComponents resultRep,
-              Just primitive <- wordConversion (grinValueRuntimeRep result) targetRep -> do
-                declarePrimitive (GrinVar primitive (-2000000000 + 1) targetRep, 1)
-                pure (GrinPrimitiveCall targetRep primitive [result])
+              Just primitive <- wordConversion (grinValueRuntimeRep result) targetRep ->
+                convertWord primitive targetRep result
+            | resultRep == liftedResultRep -> pure (GrinEval EvalUpdate liftedGrinRep result)
           _ -> pure (GrinConstant values)
     ("raise#", exception : _) ->
       lowerLazy env "exception" exception (pure . GrinThrow)
@@ -1845,7 +1866,12 @@ lowerLazy env0 hint expression0 continuation = do
     -- The coercion is the identity on the pointer. Suspending it would hand
     -- on the address of a fresh thunk instead, which
     -- @reallyUnsafePtrEquality#@ can see.
-    Just inner -> lowerLazy env hint inner continuation
+    Just (LiftedSource inner) -> lowerLazy env hint inner continuation
+    Just (UnliftedSource value) -> do
+      pointer <- freshVar hint liftedGrinRep
+      converted <- convertWord unliftedToLifted liftedGrinRep value
+      rest <- continuation (GrinVarValue pointer)
+      pure (GrinBind [pointer] converted rest)
     Nothing -> lowerLazyExpr
   where
     lowerLazyExpr = case expression of
@@ -1900,7 +1926,8 @@ lazyFormSuspends :: LowerEnv -> Fc.Expr -> LowerM Bool
 lazyFormSuspends env0 expression0 = do
   transparent <- boxedCoercionSource env expression
   case transparent of
-    Just inner -> lazyFormSuspends env inner
+    Just (LiftedSource inner) -> lazyFormSuspends env inner
+    Just (UnliftedSource _) -> pure False
     Nothing -> case expression of
       Fc.ExVar name
         | Map.member name (lowerLocals env) || hasValueGlobal env name -> pure False
@@ -1927,22 +1954,38 @@ lazyFormSuspends env0 expression0 = do
     bindPlaceholder current (binder, representation) =
       bindLocal current binder (map (GrinVar (Fc.nameText (Fc.binderName binder)) 0) (runtimeRepComponents representation))
 
+-- | The operand of an @unsafeCoerce#@ whose lazy form needs no thunk.
+data CoercionSource
+  = -- | A lifted operand. Its lazy form is also the lazy form of the
+    -- coercion, because the evaluation of the coercion evaluates the
+    -- operand.
+    LiftedSource Fc.Expr
+  | -- | The pointer of an unlifted operand that is already a value. A
+    -- conversion gives it the lifted layout.
+    UnliftedSource GrinValue
+
 -- | The operand of an @unsafeCoerce#@ that turns a box into a lifted one.
 -- Such a coercion has no runtime work of its own, so the coerced value is the
--- very same pointer. An unlifted operand is a heap object that is already
--- evaluated. The lazy form of a lifted operand is also the lazy form of the
--- coercion, because the evaluation of the coercion evaluates the operand.
-boxedCoercionSource :: LowerEnv -> Fc.Expr -> LowerM (Maybe Fc.Expr)
+-- very same pointer. An unlifted operand that needs code gives 'Nothing':
+-- the coercion is then suspended as a whole, and its thunk has a lifted
+-- result.
+boxedCoercionSource :: LowerEnv -> Fc.Expr -> LowerM (Maybe CoercionSource)
 boxedCoercionSource env expression =
   case coercionOperand of
     Just argument -> do
       argumentRep <- expressionRuntimeRep env argument
-      pure (if isBoxed argumentRep then Just argument else Nothing)
+      case argumentRep of
+        BoxedRep Lifted -> pure (Just (LiftedSource argument))
+        BoxedRep Unlifted -> do
+          operand <- classifyOperand env (False, argument)
+          pure
+            ( case settledOperand =<< operand of
+                Just [value] -> Just (UnliftedSource value)
+                _ -> Nothing
+            )
+        _ -> pure Nothing
     Nothing -> pure Nothing
   where
-    isBoxed = \case
-      BoxedRep _ -> True
-      _ -> False
     coercionOperand =
       case collectApplications expression of
         (Fc.ExVar name, [argument])
