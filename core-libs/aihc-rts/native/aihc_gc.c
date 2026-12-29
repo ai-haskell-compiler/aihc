@@ -230,23 +230,28 @@ static AihcMarkStack aihc_mark_stack;
    A capability with the mark takes its part of the snapshot before it
    runs program code: at the end of its park, or when it starts to run
    after an idle wait or a foreign call. See aihc_gc_snapshot_resume. It
-   shades the old referents of the objects of its local heap, as a barrier
-   does. The other capabilities run during this work.
+   collects its gen1, and that collection shades each old object that it
+   reaches, as a barrier does. The other capabilities run during this work.
+   The collection reaches only live objects. Thus an old object that only
+   a dead young object names gets no mark, and the cycle frees it.
 
    This is correct, because the capability changed no object between the
-   start of the cycle and its scan, and no other capability can reach its
-   local heap. An old object that only a young object named at the start
-   of the cycle still has that reference at the scan.
+   start of the cycle and its collection, and no other capability can reach
+   its local heap. An old object that a young object named at the start of
+   the cycle still has that reference, or it is not reachable.
 
-   No collection of a local heap comes between the start of the cycle and
-   the scan of that heap. The start of the cycle visited the roots and the
-   frames when they named young objects, and it ignored those objects. A
-   collection changes a reference to a young indirection, or to a young
-   thunk with a value, into a reference to the target. When the target is
-   old, the root or the frame then names an old object that no scan
-   shades, because the collection removes the young object. Thus the scan
-   reads the local heap as it is, with its dead objects. An old object that
-   only a dead young object names stays until the next cycle.
+   The collection shades the result of each evacuation, and not only the
+   referents of its survivors. The start of the cycle visited the roots
+   and the frames when they named young objects, and it ignored those
+   objects. A collection changes a reference to a young indirection, or to
+   a young thunk with a value, into a reference to the target. When the
+   target is old, the root or the frame then names an old object that no
+   survivor names. A scan of the survivors after the collection does not
+   find that object.
+
+   A scan of the local heap as it is, with its dead objects, is correct
+   too. The leader of a stop does that scan, and a capability does it when
+   its collection needs a stop.
 
    The cycle does not end while a capability has the mark. The leader of a
    stop takes the snapshot for each capability that still has the mark: a
@@ -255,6 +260,11 @@ static AihcMarkStack aihc_mark_stack;
    objects of every local heap. The leader scans the local heap of that
    capability as it is. */
 static uint8_t aihc_snapshot_pending[AIHC_CAPABILITY_MAX];
+/* The capability asks for the collection of its part of the snapshot. Its
+   next local collection without a stop takes the flag. */
+static uint8_t aihc_snapshot_wanted[AIHC_CAPABILITY_MAX];
+/* The capability runs the collection of its part of the snapshot. */
+static uint8_t aihc_snapshot_collecting[AIHC_CAPABILITY_MAX];
 
 /* A capability or the marker thread uses the state of the marker outside
    a stop. An atomic exchange takes the flag. */
@@ -464,6 +474,11 @@ struct AihcGcContext {
      no global object names an object of a local heap. See "Local heaps" in
      docs/multi-threaded-rts-design.md. */
   int concurrent;
+  /* Set for the collection that takes the part of a capability of the
+     snapshot of a gen2 cycle: each evacuation shades its result when the
+     result is not in a local heap. See "The snapshot of the local
+     heaps". */
+  int snapshot;
   /* The nursery of the collection when it copies one nursery alone: its
      start, its size, and its owner. The size is zero when the collection
      copies several nurseries. The evacuation then tests most references
@@ -3310,7 +3325,7 @@ static __attribute__((noinline)) AihcSlot aihc_evacuate_slow(
    tag, so they do not wait for the mask: an object has a header word, so
    a tagged pointer into a nursery window stays inside the window, and a
    tagged pointer outside stays outside. */
-static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_at(
+static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_plain(
     AihcGcContext *context, AihcSlot slot, unsigned target, unsigned *where) {
   while (slot != 0) {
     AihcValue *value = aihc_untag(slot);
@@ -3385,6 +3400,18 @@ static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_at(
     break;
   }
   return aihc_evacuate_slow(context, slot, target, where);
+}
+
+/* The evacuation of one slot. The collection of a snapshot also shades
+   the result. A copy in gen2 has a mark, so the shade ignores it, and the
+   scan of the copy shades its referents. */
+static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_at(
+    AihcGcContext *context, AihcSlot slot, unsigned target, unsigned *where) {
+  AihcSlot result = aihc_evacuate_plain(context, slot, target, where);
+  if (__builtin_expect(context->snapshot, 0) && *where >= 2) {
+    aihc_shade_old(context->capability, (AihcValue *)(uintptr_t)result);
+  }
+  return result;
 }
 
 static AihcSlot aihc_evacuate_root(AihcSlot root, void *opaque_context) {
@@ -6756,8 +6783,16 @@ void aihc_gc_record_peak(AihcCapability *capability) {
    limit is a multiple of the kept bytes, so this garbage makes the next
    limit larger, and gen2 grows without limit. Thus the next collection is a
    full one. It finds the exact live bytes, so a program whose live data
-   grows has one such pause for each doubling of the data. */
+   grows has one such pause for each doubling of the data.
+
+   The rule applies only with one capability. */
 static int aihc_gen2_inflated(const AihcMachine *machine) {
+  if (machine->capability_count > 1) {
+    /* Each capability collects its local heap for the snapshot, so a dead
+       young object keeps no gen2 object. See "The snapshot of the local
+       heaps". */
+    return 0;
+  }
   uint64_t exact = machine->gen2_exact_bytes < AIHC_EXACT_MINIMUM_BYTES
                        ? AIHC_EXACT_MINIMUM_BYTES
                        : machine->gen2_exact_bytes;
@@ -7005,24 +7040,54 @@ static void aihc_collect(AihcCapability *capability, AihcGcReason reason,
                      aihc_host_monotonic_ns() - started_ns);
 }
 
+/* Whether a local collection of the capability runs without a stop. With
+   workers, it does. The stamps of the stack chunks wrap near UINT32_MAX
+   collections, and the clear of the stamps walks every stack, so that
+   collection stops. The verifier walks every heap, so it stops too. */
+static int aihc_collects_without_stop(const AihcCapability *capability) {
+#ifdef AIHC_GC_VERIFY
+  (void)capability;
+  return 0;
+#else
+  const AihcMachine *machine = capability->machine;
+  return machine->capability_count > 1 && machine->stop_lock != NULL &&
+         capability->stop_depth == 0 &&
+         (uint32_t)(__atomic_load_n(&machine->gc_count, __ATOMIC_RELAXED) +
+                    64) > 64;
+#endif
+}
+
 static void aihc_collect_marked(AihcCapability *capability, AihcGcReason reason,
                                 unsigned collected, int start_cycle,
                                 int promote_all, int local, uint64_t root_count,
                                 AihcSlot *roots, const AihcSrt *srt) {
   AihcMachine *machine = capability->machine;
 #ifndef AIHC_GC_VERIFY
-  /* A local collection with workers runs without a stop. The stamps of the
-     stack chunks wrap near UINT32_MAX collections, and the clear of the
-     stamps walks every stack, so that collection stops. The verifier
-     walks every heap, so it stops too. */
-  if (local && collected < 2 && machine->capability_count > 1 &&
-      machine->stop_lock != NULL && capability->stop_depth == 0 &&
-      (uint32_t)(__atomic_load_n(&machine->gc_count, __ATOMIC_RELAXED) + 64) >
-          64) {
+  if (local && collected < 2 && aihc_collects_without_stop(capability)) {
     aihc_heap_lock(machine);
+    int wanted = aihc_snapshot_wanted[capability->index];
+    aihc_snapshot_wanted[capability->index] = 0;
+    int snapshot = 0;
+    if (wanted) {
+      /* The capability took the lock with no park, so no stop came after
+         the test of its caller, and the cycle is the same. */
+      snapshot = machine->gen2_cycle_active;
+      aihc_snapshot_collecting[capability->index] = (uint8_t)snapshot;
+    }
     int follow =
         aihc_collect_stopped(capability, reason, collected, start_cycle,
                              promote_all, local, 1, root_count, roots, srt);
+    if (wanted) {
+      aihc_snapshot_collecting[capability->index] = 0;
+      if (snapshot) {
+        aihc_shade_finish(capability);
+      }
+      /* The mark goes before a stop can come. The collection of a
+         different capability in a stop then moves objects of this local
+         heap, and it does no shade. */
+      __atomic_store_n(&aihc_snapshot_pending[capability->index], 0,
+                       __ATOMIC_RELEASE);
+    }
     aihc_heap_unlock(machine);
     if ((follow & (AIHC_FOLLOW_CYCLE_START | AIHC_FOLLOW_MARK_SLICE)) == 0) {
       if (follow != 0) {
@@ -7285,7 +7350,8 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
                           : 1,
       .gen1_target = keep_local ? 1 : 2,
       .local = only,
-      .concurrent = concurrent && only != NULL};
+      .concurrent = concurrent && only != NULL,
+      .snapshot = aihc_snapshot_collecting[capability->index]};
   AihcCapability *young = only != NULL            ? only
                           : capability_count == 1 ? capability
                                                   : NULL;
@@ -7600,19 +7666,30 @@ static void aihc_shade_range(AihcCapability *capability, uint8_t *start,
 
 /* Take the part of the snapshot of a capability with the pending mark. See
    "The snapshot of the local heaps". The capability is at a safepoint, and
-   it ran no program code after the stop that started the cycle. No
-   collection comes before the scan. See "The snapshot of the local
-   heaps". */
-void aihc_gc_snapshot_resume(AihcCapability *capability) {
+   it ran no program code after the stop that started the cycle. The roots
+   are those of the safepoint. See "The snapshot of the local heaps". */
+void aihc_gc_snapshot_resume(AihcCapability *capability, uint64_t root_count,
+                             AihcSlot *roots) {
   if (!__atomic_load_n(&aihc_snapshot_pending[capability->index],
                        __ATOMIC_ACQUIRE)) {
     return;
   }
   uint64_t started_ns = aihc_host_monotonic_ns();
   AihcMachine *machine = capability->machine;
-  /* The capability does not park in this function, so no stop comes after
-     the test above, and the cycle is the same. */
-  if (machine->gen2_cycle_active) {
+  if (aihc_collects_without_stop(capability)) {
+    /* The collection takes the snapshot and removes the mark. Then it can
+       lead a stop for a gen2 step, as each local collection can. */
+    aihc_snapshot_wanted[capability->index] = 1;
+    aihc_collect(capability, AIHC_GC_REASON_REQUEST, 1, 0, 0, 1, root_count,
+                 roots, NULL);
+    aihc_snapshot_wanted[capability->index] = 0;
+  }
+  /* A collection that needs a stop does not take the snapshot. The
+     capability does not park in the scan, so no stop comes after the test
+     below, and the cycle is the same. */
+  if (__atomic_load_n(&aihc_snapshot_pending[capability->index],
+                      __ATOMIC_ACQUIRE) &&
+      machine->gen2_cycle_active) {
     for (const AihcHeapBlock *block = capability->gen1.first; block != NULL;
          block = block->link) {
       aihc_shade_range(capability, block->start, block->next);

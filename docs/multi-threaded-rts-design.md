@@ -192,13 +192,16 @@ The start of a gen2 cycle needs a stop, because it scans the roots of every capa
 A local collection without a stop therefore defers the start to a later stop.
 That stop scans the local heap of its leader only, which the local collection made exact.
 Each other capability gets a pending mark, and it takes its part of the snapshot before it runs program code again.
-It puts the old referents of the objects of its local heap in its mark buffer.
+It collects its gen1, and that collection puts each old object that it reaches in its mark buffer.
 The other capabilities run during this work.
-This is correct without an insertion barrier, because the capability changed no object between the start of the cycle and its scan.
-No collection of a local heap comes between the start of the cycle and the scan of that heap.
+This is correct without an insertion barrier, because the capability changed no object between the start of the cycle and its collection.
+The collection reaches only live objects, so an old object that only a dead young object names gets no mark.
+Thus the garbage of a cycle does not make the next gen2 limit larger, and a machine with workers needs no full collection for an inflated gen2.
+The collection shades the result of each evacuation, and not only the referents of its survivors.
 A collection changes a reference to a young indirection into a reference to its target.
-Then a root can name an old object that only the indirection named at the start, and no scan shades that object.
-Thus the scan reads the local heap as it is, with its dead objects.
+Then a root can name an old object that only the indirection named at the start, and a scan of the survivors does not find that object.
+A scan of the local heap as it is, with its dead objects, is correct too.
+The leader of a stop does that scan for a capability that still has the mark.
 A capability that did not run during the stop takes its part when it starts to run: after an idle wait or after a safe foreign call.
 A cycle does not end while a capability has the pending mark.
 The leader of a stop takes the snapshot for each capability that still has the mark.

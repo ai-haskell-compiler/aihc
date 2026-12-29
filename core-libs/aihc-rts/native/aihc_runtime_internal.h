@@ -1446,7 +1446,8 @@ typedef enum AihcStopPhase {
    aihc_gc.c. A capability calls the first function before it runs program
    code after a stop or after a time in which it did not run. The leader of
    a stop calls the second function when the stop starts. */
-void aihc_gc_snapshot_resume(AihcCapability *capability);
+void aihc_gc_snapshot_resume(AihcCapability *capability, uint64_t root_count,
+                             AihcSlot *roots);
 void aihc_gc_stop_started(AihcCapability *capability, AihcStopCause cause);
 /* The marker thread. See "The marker thread" in aihc_gc.c. The runtime
    calls the first function after it starts the workers. The leader of a

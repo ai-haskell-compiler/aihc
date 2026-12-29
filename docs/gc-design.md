@@ -319,7 +319,10 @@ collection found 77 MB. The next limit is a multiple of the kept bytes, so
 gen2 grew in each cycle. Thus a full collection follows a cycle that kept more
 than two times the bytes of the last full collection. The rule does not apply
 to a cycle that kept less than 128 MiB. A program whose live data grows has
-one such pause for each doubling of the data.
+one such pause for each doubling of the data. The rule applies only with one
+capability. With workers, each capability collects its local heap for the
+snapshot, so a dead young object keeps no gen2 object. See "Implementation status" in
+multi-threaded-rts-design.md.
 
 **Weak references.** At the end of the cycle, stable names with an unmarked
 referent and unmarked pinned blocks are dropped. The lists are short, and the work is one bounded slice.

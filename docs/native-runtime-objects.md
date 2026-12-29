@@ -724,7 +724,7 @@ An incremental cycle is a cycle that ended without a collection of every generat
 
 These members count the collections of every generation by their cause:
 
-- `full_inflated_count`: the last cycle kept more than two times the bytes of the last such collection.
+- `full_inflated_count`: the last cycle kept more than two times the bytes of the last such collection. A machine with workers has no such collection.
 - `full_degraded_count`: gen2 doubled while a cycle marked.
 - `full_limit_count`: the `-M` limit.
 - `full_other_count`: a request of the program, a heap profile, or the runtime.

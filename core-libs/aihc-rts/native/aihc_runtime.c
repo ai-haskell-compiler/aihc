@@ -1271,7 +1271,7 @@ static void aihc_capability_reacquire(AihcCapability *capability) {
   ++machine->running_count;
   aihc_host_lock_release(machine->stop_lock);
   /* A cycle can have started during the call. */
-  aihc_gc_snapshot_resume(capability);
+  aihc_gc_snapshot_resume(capability, 0, NULL);
 }
 
 /* A safe call that saved the context of its thread. The record belongs to
@@ -1763,7 +1763,7 @@ static void aihc_handover_acquire(AihcCapability *capability,
     if (granted) {
       aihc_safepoint(capability, 0, NULL);
     } else {
-      aihc_gc_snapshot_resume(capability);
+      aihc_gc_snapshot_resume(capability, 0, NULL);
     }
   }
   capability->current_thread = call->thread;
@@ -3569,7 +3569,7 @@ void aihc_idle_exit(AihcCapability *capability) {
   ++machine->running_count;
   aihc_host_lock_release(machine->stop_lock);
   /* A cycle can have started during the idle wait. */
-  aihc_gc_snapshot_resume(capability);
+  aihc_gc_snapshot_resume(capability, 0, NULL);
 }
 
 void aihc_capability_object_lock(AihcCapability *capability) {
@@ -3651,7 +3651,7 @@ void aihc_safepoint(AihcCapability *capability, uint64_t root_count,
   /* The stop can have started a gen2 cycle. The capability takes its part
      of the snapshot before it runs program code. A capability that was
      not running during that stop takes its part at its first safepoint. */
-  aihc_gc_snapshot_resume(capability);
+  aihc_gc_snapshot_resume(capability, root_count, roots);
 }
 
 void aihc_stop_phase_add(const AihcCapability *capability, AihcStopPhase phase,
