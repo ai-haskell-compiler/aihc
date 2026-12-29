@@ -1679,12 +1679,29 @@ mapArithSeqMethod f arithSeq =
 instance NFData Name where
   rnf value =
     case value of
-      Name a b c d e f -> b `seq` c `seq` d `seq` rnf a `seq` rnf e `seq` rnf f
+      Name a b c d e f -> b `seq` c `seq` d `seq` rnfInside a `seq` rnfInside e `seq` rnfResolution f
 
 instance NFData UnqualifiedName where
   rnf value =
     case value of
-      UnqualifiedName a b c d e -> a `seq` b `seq` c `seq` rnf d `seq` rnf e
+      UnqualifiedName a b c d e -> a `seq` b `seq` c `seq` rnfInside d `seq` rnfResolution e
+
+-- | 'rnf' for an optional value that has no lazy part. The names are the
+-- most frequent part of the syntax, thus their evaluation has no calls.
+rnfInside :: Maybe value -> ()
+rnfInside value =
+  case value of
+    Nothing -> ()
+    Just found -> found `seq` ()
+{-# INLINE rnfInside #-}
+
+rnfResolution :: Maybe ResolutionResult -> ()
+rnfResolution value =
+  case value of
+    Nothing -> ()
+    Just (ResolutionOk resolved) -> rnfInside (resolutionSpan resolved)
+    Just failed -> rnf failed
+{-# INLINE rnfResolution #-}
 
 instance NFData Module
 

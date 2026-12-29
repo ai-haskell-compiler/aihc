@@ -76,6 +76,7 @@ module Aihc.Resolve
     defaultOperatorFixity,
     moduleExportsFromList,
     moduleExportsWithOrigins,
+    sharedModuleExports,
     moduleExportKeys,
     lookupModuleExport,
     modulesExporting,
@@ -305,7 +306,10 @@ resolveUnit findWarnings quoteExpansion wired exports bootUnits scopedModules
   where
     packageModules = map fst scopedModules
     spliceChecks = map (topLevelSpliceErrors . moduleUnitAst) packageModules
-    spliceErrors = concat (zipWith locateErrors packageModules (map fst spliceChecks))
+    -- Almost no module has a splice here. The check for one makes no tree.
+    spliceErrors
+      | any (any isTopLevelSplice . moduleDecls . moduleUnitAst) packageModules = concat (zipWith locateErrors packageModules (map fst spliceChecks))
+      | otherwise = []
     locateErrors unit = map (locateBy resolveErrorSpan (moduleUnitSource unit))
     spliceModules =
       zipWith
@@ -597,6 +601,14 @@ resolvedModuleTree modu imports decls =
       R.moduleDecls = decls
     }
 
+-- | Whether a declaration is a top-level Template Haskell splice.
+isTopLevelSplice :: Decl -> Bool
+isTopLevelSplice decl =
+  case decl of
+    DeclSourceSpan _ inner -> isTopLevelSplice inner
+    DeclSplice _ -> True
+    _ -> False
+
 -- | The errors for the top-level Template Haskell splices of a module, and
 -- the unresolved module with the error of each splice.
 topLevelSpliceErrors :: Module -> ([ResolveError], R.Module)
@@ -782,20 +794,23 @@ missingImportedName item namespace itemName candidates
 
 type TermDefinition = UnqualifiedName -> Maybe Resolution
 
-resolveBindingGroup :: TermDefinition -> Map.Map Text Scope -> [Decl] -> ResolveM [R.Decl]
+resolveBindingGroup :: TermDefinition -> Map.Map Text Binders -> [Decl] -> ResolveM [R.Decl]
 resolveBindingGroup _ _ [] = pure []
 resolveBindingGroup termDefinition signatureScopes (decl : rest) = do
   (signatureScopes', decl') <- resolveBindingDecl termDefinition signatureScopes decl
   decls' <- resolveBindingGroup termDefinition signatureScopes' rest
   pure (decl' : decls')
 
-resolveBindingDecl :: TermDefinition -> Map.Map Text Scope -> Decl -> ResolveM (Map.Map Text Scope, R.Decl)
-resolveBindingDecl termDefinition signatureScopes decl =
-  extendScope
-    (fromMaybe emptyScope (declSignatureScope decl signatureScopes))
-    (resolveDeclWithSignatureScope termDefinition signatureScopes decl)
+resolveBindingDecl :: TermDefinition -> Map.Map Text Binders -> Decl -> ResolveM (Map.Map Text Binders, R.Decl)
+resolveBindingDecl termDefinition signatureScopes decl
+  -- Most signatures have no scoped type variables.
+  | Map.null signatureScopes = resolveDeclWithSignatureScope termDefinition signatureScopes decl
+  | otherwise =
+      extendBinders
+        (fromMaybe noBinders (declSignatureScope decl signatureScopes))
+        (resolveDeclWithSignatureScope termDefinition signatureScopes decl)
 
-resolveDeclWithSignatureScope :: TermDefinition -> Map.Map Text Scope -> Decl -> ResolveM (Map.Map Text Scope, R.Decl)
+resolveDeclWithSignatureScope :: TermDefinition -> Map.Map Text Binders -> Decl -> ResolveM (Map.Map Text Binders, R.Decl)
 resolveDeclWithSignatureScope termDefinition signatureScopes decl =
   direct $ \() -> case decl of
     DeclSourceSpan ann inner ->
@@ -806,18 +821,22 @@ resolveDeclWithSignatureScope termDefinition signatureScopes decl =
       sp <- currentSpan
       (binderScope, ty') <- resolveTypeSignature ty
       names' <- mapM (resolveTermDefinitionAt sp termDefinition) names
-      let signatureScopes' =
-            List.foldl'
-              (\acc name -> Map.insert (unqualifiedNameOccurrence name) binderScope acc)
-              signatureScopes
-              names
+      let !signatureScopes'
+            | isNoBinders binderScope && Map.null signatureScopes = signatureScopes
+            | otherwise =
+                List.foldl'
+                  (\acc name -> Map.insert (unqualifiedNameOccurrence name) binderScope acc)
+                  signatureScopes
+                  names
       pure (signatureScopes', R.DeclTypeSig names' ty')
     _ -> do
       decl' <- resolveDecl termDefinition decl
-      let signatureScopes' =
-            case declBinderCandidate decl of
-              Just (_, name) -> Map.delete (unqualifiedNameOccurrence name) signatureScopes
-              Nothing -> signatureScopes
+      let !signatureScopes'
+            | Map.null signatureScopes = signatureScopes
+            | otherwise =
+                case declBinderCandidate decl of
+                  Just (_, name) -> Map.delete (unqualifiedNameOccurrence name) signatureScopes
+                  Nothing -> signatureScopes
       pure (signatureScopes', decl')
 
 resolveDecl :: TermDefinition -> Decl -> ResolveM R.Decl
@@ -920,9 +939,9 @@ resolveRuleDecl rule =
   direct $ \() -> withEffectiveSpan (knownSourceSpan (ruleSourceSpan rule)) $
     withResetLocalSupply $ do
       (typeScope, typeBinders') <- bindTyVarBinders (ruleTypeBinders rule)
-      extendScope typeScope $ do
+      extendBinders typeScope $ do
         (binderScope, binders') <- bindRuleBinders (ruleBinders rule)
-        extendScope binderScope $ do
+        extendBinders binderScope $ do
           lhs' <- resolveExpr (ruleLhs rule)
           rhs' <- resolveExpr (ruleRhs rule)
           ruleError' <-
@@ -951,9 +970,9 @@ resolveRuleDecl rule =
 -- | Bind the pattern variables of a rule, each with a fresh local name.
 -- The type of a binder is resolved in the scope of the rule's type
 -- variables, which the caller has put in scope.
-bindRuleBinders :: [RuleBinder] -> ResolveM (Scope, [R.RuleBinder])
+bindRuleBinders :: [RuleBinder] -> ResolveM (Binders, [R.RuleBinder])
 bindRuleBinders =
-  foldM step (emptyScope, [])
+  foldM step (noBinders, [])
   where
     step (bound, acc) binder =
       withEffectiveSpan (knownSourceSpan (ruleBinderSourceSpan binder)) $ do
@@ -963,7 +982,7 @@ bindRuleBinders =
             key = unqualifiedNameOccurrence name
         entity <- freshLocal
         name' <- resolveUnqualifiedNameTo sp ResolutionNamespaceTerm (Found entity) name
-        pure (insertTerm key entity bound, acc <> [R.RuleBinder (ruleBinderSourceSpan binder) name' ty'])
+        pure (bindTerm key entity bound, acc <> [R.RuleBinder (ruleBinderSourceSpan binder) name' ty'])
 
 -- | Whether the head of a resolved rule left-hand side is a top-level
 -- variable: the function of an application chain, or the operator of an
@@ -1139,7 +1158,7 @@ resolvePatSynDecl termDefinition patSyn = do
       PatSynExplicitBidirectional matches -> R.PatSynExplicitBidirectional <$> mapM resolveMatch matches
       PatSynUnidirectional -> pure R.PatSynUnidirectional
       PatSynBidirectional -> pure R.PatSynBidirectional
-  let unboundArgs = [arg | arg <- patSynArgNames (patSynDeclArgs patSyn), not (Map.member arg (scopeTerms patScope))]
+  let unboundArgs = [arg | arg <- patSynArgNames (patSynDeclArgs patSyn), not (Map.member arg (binderTerms patScope))]
   pure (R.PatSynDecl name' (patSynDeclArgs patSyn) pat' dir', unboundArgs)
 
 patSynArgNames :: PatSynArgs -> [Text]
@@ -1227,7 +1246,7 @@ resolveInstanceDecl :: InstanceDecl -> ResolveM R.InstanceDecl
 resolveInstanceDecl instanceDecl = direct $ \() -> do
   (forallScope, forallBinders') <- bindTyVarBinders (instanceDeclForall instanceDecl)
   (context', head', items') <-
-    extendScope forallScope $ do
+    extendBinders forallScope $ do
       context' <- mapM resolveType (instanceDeclContext instanceDecl)
       head' <- resolveType (instanceDeclHead instanceDecl)
       items' <-
@@ -1343,7 +1362,7 @@ instanceMethodDefinition headClass scope name =
 -- when an import brings in a different type with the same name. If the
 -- class of the instance head is not known, the type scope resolves the
 -- family name.
-associatedTypeInstanceScope :: Maybe (Text, Entity) -> Scope -> Type -> Scope
+associatedTypeInstanceScope :: Maybe (Text, Entity) -> Scope -> Type -> Binders
 associatedTypeInstanceScope headClass scope lhs =
   case (headClass, typeHeadConstructorName lhs) of
     (Just (className, resolvedClass@(EntityGlobal classGlobal)), Just familyName)
@@ -1359,8 +1378,8 @@ associatedTypeInstanceScope headClass scope lhs =
                       globalNameModule = globalNameModule classGlobal,
                       globalNameNamespace = ResolutionNamespaceType
                     }
-           in emptyScope {scopeTypes = Map.singleton familyName family}
-    _ -> emptyScope
+           in noBinders {binderTypes = Map.singleton familyName family}
+    _ -> noBinders
   where
     associatedTypeLists className resolvedClass =
       [ families
@@ -1415,7 +1434,7 @@ resolveStandaloneDerivingDecl :: StandaloneDerivingDecl -> ResolveM R.Standalone
 resolveStandaloneDerivingDecl derivingDecl = direct $ \() -> do
   (forallScope, forallBinders') <- bindTyVarBinders (standaloneDerivingForall derivingDecl)
   (strategy', context', head') <-
-    extendScope forallScope $
+    extendBinders forallScope $
       (,,)
         <$> traverse resolveDerivingStrategy (standaloneDerivingStrategy derivingDecl)
         <*> mapM resolveType (standaloneDerivingContext derivingDecl)
@@ -1452,7 +1471,7 @@ resolveMatch match =
   withEffectiveSpan (knownSourceSpan (matchSourceSpan match)) $ do
     (patScope, pats') <- bindPatterns (matchPats match)
     rhsHere <- (rhsSpan (matchRhs match) <|>) <$> currentSpan
-    rhs' <- extendScope patScope (withAmbientSpan rhsHere (resolveRhs (matchRhs match)))
+    rhs' <- extendBinders patScope (withAmbientSpan rhsHere (resolveRhs (matchRhs match)))
     pure (R.Match (matchSourceSpan match) (matchHeadForm match) pats' rhs')
 
 resolveRhs :: Rhs Expr -> ResolveM (R.Rhs R.Expr)
@@ -1479,39 +1498,46 @@ resolveGuardedRhsWith :: (body -> ResolveM resolved) -> GuardedRhs body -> Resol
 resolveGuardedRhsWith resolveBody guardedRhs =
   withEffectiveSpan (knownSourceSpan (guardedRhsSourceSpan guardedRhs)) $ do
     (scope', guards') <- resolveGuardQualifiers (guardedRhsGuards guardedRhs)
-    body' <- withScope scope' (resolveBody (guardedRhsBody guardedRhs))
+    body' <- extendBinders scope' (resolveBody (guardedRhsBody guardedRhs))
     pure (R.GuardedRhs (guardedRhsSourceSpan guardedRhs) guards' body')
 
-resolveGuardQualifiers :: [GuardQualifier] -> ResolveM (Scope, [R.GuardQualifier])
-resolveGuardQualifiers qualifiers = do
-  scope <- currentScope
-  go scope qualifiers
-  where
-    go scope [] = pure (scope, [])
-    go scope (qualifier : rest) = do
-      (scope', qualifier') <- withScope scope (resolveGuardQualifier qualifier)
-      (scope'', rest') <- go scope' rest
-      pure (scope'', qualifier' : rest')
+-- | Resolve the qualifiers of a guard. The result scope has only the
+-- binders of the qualifiers.
+resolveGuardQualifiers :: [GuardQualifier] -> ResolveM (Binders, [R.GuardQualifier])
+resolveGuardQualifiers = resolveInOrder (const resolveGuardQualifier)
 
-resolveGuardQualifier :: GuardQualifier -> ResolveM (Scope, R.GuardQualifier)
+-- | Resolve statements from left to right. The action gets whether the
+-- statement is the last one, and it gives the binders of the statement.
+-- Each statement sees the binders of the statements before it. The result
+-- scope has the binders of all the statements.
+resolveInOrder :: (Bool -> stmt -> ResolveM (Binders, resolved)) -> [stmt] -> ResolveM (Binders, [resolved])
+resolveInOrder resolveOne = go noBinders
+  where
+    go bound [] = pure (bound, [])
+    go bound (stmt : rest) = do
+      (stmtBound, stmt') <- resolveOne (null rest) stmt
+      let bound' = if isNoBinders stmtBound then bound else stmtBound `joinBinders` bound
+      (allBound, rest') <- extendBinders stmtBound (go bound' rest)
+      pure (allBound, stmt' : rest')
+
+resolveGuardQualifier :: GuardQualifier -> ResolveM (Binders, R.GuardQualifier)
 resolveGuardQualifier qualifier =
   withEffectiveSpan (peelGuardQualifierSpan qualifier) $ do
-    scope <- currentScope
     let qualifierSpan = peelGuardQualifierSpan qualifier
         wrap = maybe id R.GuardSourceSpan qualifierSpan
     case peelGuardQualifierSourceSpan qualifier of
       GuardExpr expr -> do
         expr' <- resolveExpr expr
-        pure (scope, wrap (R.GuardExpr expr'))
+        pure (noBinders, wrap (R.GuardExpr expr'))
       GuardPat pat expr -> do
         expr' <- resolveExpr expr
         (patScope, pat') <- bindPattern pat
-        pure (unionScope patScope scope, wrap (R.GuardPat pat' expr'))
+        pure (patScope, wrap (R.GuardPat pat' expr'))
       GuardLet decls -> do
         (binderAnnotations, localScope) <- allocateLocalDeclBinders decls
-        decls' <- extendScope localScope (resolveBoundDecls binderAnnotations Map.empty decls)
-        pure (unionScope localScope scope, wrap (R.GuardLet decls'))
-      GuardSourceSpan _ _ -> pure (scope, fromParserGuardQualifier qualifier)
+        decls' <- extendBinders localScope (resolveBoundDecls binderAnnotations Map.empty decls)
+        pure (localScope, wrap (R.GuardLet decls'))
+      GuardSourceSpan _ _ -> pure (noBinders, fromParserGuardQualifier qualifier)
 
 -- | The type variables in the head of an instance.
 typeVariablesOf :: Type -> Set.Set Text
@@ -1576,17 +1602,17 @@ resolveExpr expr =
       R.ESourceSpan ann <$> withPushedSpan ann (resolveExpr inner)
     EVar name -> do
       inQuote <- inExpressionQuote
-      scope <- currentScope
       -- GHC accepts a variable or a constructor that is not in scope in
       -- an expression quote. The quote gives an unbound variable, and the
       -- code that gets the syntax tree finds its binder.
-      let resolved = termUseResolution scope name
+      resolved <- currentTermUse name
       case resolved of
         NotFound _
           | inQuote,
             isNothing (nameQualifier name) ->
               pure (fromParserExpr expr)
         NotFound _ -> do
+          scope <- currentScope
           termType <- termAsType scope name
           case termType of
             -- The name is a part of a required type argument. The syntax
@@ -1629,7 +1655,7 @@ resolveExpr expr =
       R.EMultiWayIf <$> mapM resolveGuardedRhs guardedRhss
     ELambdaPats pats body -> do
       (patScope, pats') <- bindPatterns pats
-      body' <- extendScope patScope (resolveExpr body)
+      body' <- extendBinders patScope (resolveExpr body)
       pure (R.ELambdaPats pats' body')
     ELambdaCase alts ->
       R.ELambdaCase <$> mapM resolveCaseAlt alts
@@ -1651,8 +1677,8 @@ resolveExpr expr =
       R.ESectionR <$> resolveTermUseAtName op <*> resolveExpr inner
     ELetDecls decls body -> do
       (binderAnnotations, localScope) <- allocateLocalDeclBinders decls
-      decls' <- extendScope localScope (resolveBoundDecls binderAnnotations Map.empty decls)
-      body' <- extendScope localScope (resolveExpr body)
+      decls' <- extendBinders localScope (resolveBoundDecls binderAnnotations Map.empty decls)
+      body' <- extendBinders localScope (resolveExpr body)
       pure (R.ELetDecls decls' body')
     ECase scrutinee alts ->
       R.ECase <$> resolveExpr scrutinee <*> mapM resolveCaseAlt alts
@@ -1730,14 +1756,14 @@ resolveExpr expr =
           | MonadComprehensions `elem` moduleInfoExtensions info ->
               resolveMonadComprehension body monadStmts
         _ -> do
-          (scope, stmts') <- resolveCompStmts stmts
-          body' <- withScope scope (resolveExpr body)
+          (scope, stmts') <- resolveCompStmtsBinding stmts
+          body' <- extendBinders scope (resolveExpr body)
           pure (R.EListComp body' stmts')
     -- Each branch of a parallel comprehension sees only the outer scope.
     -- The body sees the binders of all branches.
     EListCompParallel body branches -> do
       (bounds, branches') <- mapAndUnzipM resolveCompStmtsBinding branches
-      body' <- extendScope (foldr unionScope emptyScope bounds) (resolveExpr body)
+      body' <- extendBinders (foldr joinBinders noBinders bounds) (resolveExpr body)
       pure (R.EListCompParallel body' branches')
     -- With a change for the quotes of the module, 'expandQuote' puts a new
     -- expression in the place of each quote below.
@@ -1761,7 +1787,7 @@ resolveExpr expr =
       | all resolvedQuoteDecl decls -> expandQuote resolveExpr expr $ do
           (binderAnnotations, localScope) <- allocateLocalDeclBinders decls
           typeScope <- allocateQuoteTypeBinders decls
-          R.ETHDeclQuote <$> withExpressionQuote True (extendScope (unionScope typeScope localScope) (resolveBoundDecls binderAnnotations Map.empty decls))
+          R.ETHDeclQuote <$> withExpressionQuote True (extendBinders localScope (extendScope typeScope $ resolveBoundDecls binderAnnotations Map.empty decls))
       | otherwise ->
           expandQuote resolveExpr expr $ R.ETHDeclQuote <$> mapM (convertDecl quoteSpliceHooks) decls
     -- The names of a type quote have the scope of the quote, as the names
@@ -1782,7 +1808,7 @@ resolveExpr expr =
       methods <- procMethods command
       withProcCommand $ do
         (patScope, pat') <- bindPattern pat
-        command' <- extendScope patScope (resolveCmd command)
+        command' <- extendBinders patScope (resolveCmd command)
         pure (R.EProc (Just methods) pat' command')
     -- The operand of a static form must be closed. Thus a use of a local
     -- binder from outside the operand is an error. GHC also accepts a
@@ -2141,32 +2167,15 @@ rebindableSyntaxTerm info scope name =
 resolveMaybeExpr :: Maybe Expr -> ResolveM (Maybe R.Expr)
 resolveMaybeExpr expr = direct (\() -> traverse resolveExpr expr)
 
-resolveCompStmts :: [CompStmt] -> ResolveM (Scope, [R.CompStmt])
-resolveCompStmts stmts = do
-  scope <- currentScope
-  (bound, stmts') <- resolveCompStmtsBinding stmts
-  pure (unionScope bound scope, stmts')
-
 -- | Resolve the statements of a comprehension in the current scope. The
 -- result scope has only the binders of the statements, and a later binder
 -- shadows an earlier binder with the same name.
-resolveCompStmtsBinding :: [CompStmt] -> ResolveM (Scope, [R.CompStmt])
-resolveCompStmtsBinding stmts = do
-  scope <- currentScope
-  go scope emptyScope stmts
-  where
-    go outer bound stmts' =
-      withScope (unionScope bound outer) $
-        case stmts' of
-          [] -> pure (bound, [])
-          stmt : rest -> do
-            (stmtBound, stmt') <- resolveCompStmt stmt
-            (bound', rest') <- go outer (unionScope stmtBound bound) rest
-            pure (bound', stmt' : rest')
+resolveCompStmtsBinding :: [CompStmt] -> ResolveM (Binders, [R.CompStmt])
+resolveCompStmtsBinding = resolveInOrder (const resolveCompStmt)
 
 -- | Resolve one statement of a comprehension. The result scope has only
 -- the binders of the statement.
-resolveCompStmt :: CompStmt -> ResolveM (Scope, R.CompStmt)
+resolveCompStmt :: CompStmt -> ResolveM (Binders, R.CompStmt)
 resolveCompStmt stmt =
   direct $ \() -> case stmt of
     CompSourceSpan ann inner -> do
@@ -2178,25 +2187,25 @@ resolveCompStmt stmt =
       pure (patScope, R.CompGen pat' src')
     CompGuard guard -> do
       guard' <- resolveExpr guard
-      pure (emptyScope, R.CompGuard guard')
+      pure (noBinders, R.CompGuard guard')
     CompLetDecls decls -> do
       (binderAnnotations, localScope) <- allocateLocalDeclBinders decls
-      decls' <- extendScope localScope (resolveBoundDecls binderAnnotations Map.empty decls)
+      decls' <- extendBinders localScope (resolveBoundDecls binderAnnotations Map.empty decls)
       pure (localScope, R.CompLetDecls decls')
     CompThen expr -> do
       expr' <- resolveExpr expr
-      pure (emptyScope, R.CompThen expr')
+      pure (noBinders, R.CompThen expr')
     CompThenBy f byExpr -> do
       f' <- resolveExpr f
       byExpr' <- resolveExpr byExpr
-      pure (emptyScope, R.CompThenBy f' byExpr')
+      pure (noBinders, R.CompThenBy f' byExpr')
     CompGroupUsing expr -> do
       expr' <- resolveExpr expr
-      pure (emptyScope, R.CompGroupUsing expr')
+      pure (noBinders, R.CompGroupUsing expr')
     CompGroupByUsing byExpr usingExpr -> do
       byExpr' <- resolveExpr byExpr
       usingExpr' <- resolveExpr usingExpr
-      pure (emptyScope, R.CompGroupByUsing byExpr' usingExpr')
+      pure (noBinders, R.CompGroupByUsing byExpr' usingExpr')
 
 -- | A comprehension statement in a monadic form. A TransformListComp
 -- statement has no such form.
@@ -2223,23 +2232,13 @@ monadCompStmt stmt =
 -- the statement @guard g@. The do block then gets the usual monad methods.
 resolveMonadComprehension :: Expr -> [MonadCompStmt] -> ResolveM R.Expr
 resolveMonadComprehension body stmts = do
-  scope <- currentScope
-  (scope', stmts') <- go scope stmts
-  withScope scope' $ do
+  (scope, stmts') <- resolveInOrder (const resolveMonadCompStmt) stmts
+  extendBinders scope $ do
     body' <- resolveExpr body
     returnVar <- monadCompSyntaxVar "return"
     pure (R.EDo (stmts' <> [R.DoExpr Nothing (R.EApp returnVar body')]) DoPlain)
-  where
-    go scope stmts'' =
-      withScope scope $
-        case stmts'' of
-          [] -> pure (scope, [])
-          stmt : rest -> do
-            (scope', stmt') <- resolveMonadCompStmt stmt
-            (scope'', rest') <- go scope' rest
-            pure (scope'', stmt' : rest')
 
-resolveMonadCompStmt :: MonadCompStmt -> ResolveM (Scope, R.DoStmt R.Expr)
+resolveMonadCompStmt :: MonadCompStmt -> ResolveM (Binders, R.DoStmt R.Expr)
 resolveMonadCompStmt stmt =
   case stmt of
     MonadCompAnn ann inner -> do
@@ -2247,11 +2246,10 @@ resolveMonadCompStmt stmt =
       pure (scope', R.DoSourceSpan ann inner')
     MonadCompDo doStmt -> resolveDoStmt Nothing False doStmt
     MonadCompGuard condition -> do
-      scope <- currentScope
       condition' <- resolveExpr condition
       guardVar <- monadCompSyntaxVar "guard"
       method <- doMethodName Nothing False ">>"
-      pure (scope, R.DoExpr method (R.EApp guardVar condition'))
+      pure (noBinders, R.DoExpr method (R.EApp guardVar condition'))
 
 -- | A variable that names a syntax term of a monad comprehension.
 monadCompSyntaxVar :: Text -> ResolveM R.Expr
@@ -2267,14 +2265,14 @@ resolveCaseAltWith :: (Walkable resolved) => (body -> ResolveM resolved) -> Case
 resolveCaseAltWith resolveBody alt =
   withEffectiveSpan (knownSourceSpan (caseAltSourceSpan alt)) $ do
     (patScope, pat') <- bindPattern (caseAltPattern alt)
-    rhs' <- extendScope patScope (resolveRhsWith resolveBody (caseAltRhs alt))
+    rhs' <- extendBinders patScope (resolveRhsWith resolveBody (caseAltRhs alt))
     pure (R.CaseAlt (caseAltSourceSpan alt) pat' rhs')
 
 resolveLambdaCaseAlt :: LambdaCaseAlt -> ResolveM R.LambdaCaseAlt
 resolveLambdaCaseAlt alt =
   direct $ \() -> withEffectiveSpan (knownSourceSpan (lambdaCaseAltSourceSpan alt)) $ do
     (patScope, pats') <- bindPatterns (lambdaCaseAltPats alt)
-    rhs' <- extendScope patScope (resolveRhs (lambdaCaseAltRhs alt))
+    rhs' <- extendBinders patScope (resolveRhs (lambdaCaseAltRhs alt))
     pure (R.LambdaCaseAlt (lambdaCaseAltSourceSpan alt) pats' rhs')
 
 resolveRecordFields :: [RecordField Expr] -> ResolveM [R.RecordField R.Expr]
@@ -2356,48 +2354,35 @@ resolveRecordConWildcardFields sp conName fields wildcard = do
             R.recordFieldPun = True
           }
 
-resolveDoStmts :: DoQualifier -> [DoStmt Expr] -> ResolveM (Scope, [R.DoStmt R.Expr])
-resolveDoStmts qualifier stmts = do
-  scope <- currentScope
-  go scope stmts
-  where
-    go scope stmts' =
-      withScope scope $
-        case stmts' of
-          [] -> pure (scope, [])
-          stmt : rest -> do
-            (scope', stmt') <- resolveDoStmt qualifier (null rest) stmt
-            (scope'', rest') <- go scope' rest
-            pure (scope'', stmt' : rest')
+resolveDoStmts :: DoQualifier -> [DoStmt Expr] -> ResolveM (Binders, [R.DoStmt R.Expr])
+resolveDoStmts qualifier = resolveInOrder (resolveDoStmt qualifier)
 
-resolveDoStmt :: DoQualifier -> Bool -> DoStmt Expr -> ResolveM (Scope, R.DoStmt R.Expr)
+-- | Resolve one statement of a do block. The result scope has only the
+-- binders of the statement.
+resolveDoStmt :: DoQualifier -> Bool -> DoStmt Expr -> ResolveM (Binders, R.DoStmt R.Expr)
 resolveDoStmt qualifier isLast stmt =
   case stmt of
     DoSourceSpan ann inner -> do
       (scope', inner') <- withPushedSpan ann (resolveDoStmt qualifier isLast inner)
       pure (scope', R.DoSourceSpan ann inner')
     DoExpr body -> do
-      scope <- currentScope
       body' <- resolveExpr body
       method <- doMethodName qualifier isLast ">>"
-      pure (scope, R.DoExpr method body')
+      pure (noBinders, R.DoExpr method body')
     DoBind pat body -> do
-      scope <- currentScope
       body' <- resolveExpr body
       (patScope, pat') <- bindPattern pat
       methods <- doBindMethods qualifier isLast pat'
-      pure (unionScope patScope scope, R.DoBind methods pat' body')
+      pure (patScope, R.DoBind methods pat' body')
     DoLetDecls decls -> do
-      scope <- currentScope
       (binderAnnotations, localScope) <- allocateLocalDeclBinders decls
-      decls' <- extendScope localScope (resolveBoundDecls binderAnnotations Map.empty decls)
-      pure (unionScope localScope scope, R.DoLetDecls decls')
+      decls' <- extendBinders localScope (resolveBoundDecls binderAnnotations Map.empty decls)
+      pure (localScope, R.DoLetDecls decls')
     DoRecStmt stmts -> do
-      scope <- currentScope
       (targets, recScope) <- allocateDoStmtBinders stmts
-      stmts' <- extendScope recScope (mapM (resolveRecGroupStmt qualifier targets) stmts)
+      stmts' <- extendBinders recScope (mapM (resolveRecGroupStmt qualifier targets) stmts)
       methods <- doRecMethods qualifier
-      pure (unionScope recScope scope, R.DoRecStmt (Just methods) stmts')
+      pure (recScope, R.DoRecStmt (Just methods) stmts')
 
 -- | Rewrite a resolved do block with the Applicative methods when
 -- ApplicativeDo is on. GHC does this rewrite in its renamer.
@@ -2570,7 +2555,7 @@ resolveMdoStmts qualifier stmts =
     Just (body, final) -> do
       (targets, recScope) <- allocateDoStmtBinders body
       fieldScope <- currentScope
-      extendScope recScope $ do
+      extendBinders recScope $ do
         body' <- mapM (resolveRecGroupStmt qualifier targets) body
         (_, final') <- resolveDoStmt qualifier True final
         segmented <- segmentMdoStmts qualifier fieldScope targets (fst (doStmtUses final')) (zip body body')
@@ -2704,12 +2689,12 @@ resolveCmd command =
       R.CmdCase <$> resolveExpr scrutinee <*> mapM (resolveCaseAltWith resolveCmd) alts
     CmdLet decls body -> do
       (binderAnnotations, localScope) <- allocateLocalDeclBinders decls
-      decls' <- extendScope localScope (resolveBoundDecls binderAnnotations Map.empty decls)
-      body' <- extendScope localScope (resolveCmd body)
+      decls' <- extendBinders localScope (resolveBoundDecls binderAnnotations Map.empty decls)
+      body' <- extendBinders localScope (resolveCmd body)
       pure (R.CmdLet decls' body')
     CmdLam pats body -> do
       (patScope, pats') <- bindPatterns pats
-      body' <- extendScope patScope (resolveCmd body)
+      body' <- extendBinders patScope (resolveCmd body)
       pure (R.CmdLam pats' body')
     CmdApp inner argument ->
       R.CmdApp <$> resolveCmd inner <*> resolveExpr argument
@@ -2726,11 +2711,11 @@ resolveCmdStmts stmts =
     [] -> pure []
     stmt : rest -> do
       (scope, stmt') <- resolveCmdStmt stmt
-      (stmt' :) <$> extendScope scope (resolveCmdStmts rest)
+      (stmt' :) <$> extendBinders scope (resolveCmdStmts rest)
 
 -- | Resolve one statement of a command. The scope has the binders of the
 -- statement.
-resolveCmdStmt :: DoStmt Cmd -> ResolveM (Scope, R.DoStmt R.Cmd)
+resolveCmdStmt :: DoStmt Cmd -> ResolveM (Binders, R.DoStmt R.Cmd)
 resolveCmdStmt stmt =
   direct $ \() -> case stmt of
     DoSourceSpan ann inner -> do
@@ -2738,18 +2723,18 @@ resolveCmdStmt stmt =
       pure (scope, R.DoSourceSpan ann inner')
     DoExpr body -> do
       body' <- resolveCmd body
-      pure (emptyScope, R.DoExpr Nothing body')
+      pure (noBinders, R.DoExpr Nothing body')
     DoBind pat body -> do
       body' <- resolveCmd body
       (patScope, pat') <- bindPattern pat
       pure (patScope, R.DoBind Nothing pat' body')
     DoLetDecls decls -> do
       (binderAnnotations, localScope) <- allocateLocalDeclBinders decls
-      decls' <- extendScope localScope (resolveBoundDecls binderAnnotations Map.empty decls)
+      decls' <- extendBinders localScope (resolveBoundDecls binderAnnotations Map.empty decls)
       pure (localScope, R.DoLetDecls decls')
     DoRecStmt recStmts -> do
       (targets, recScope) <- allocateDoStmtBinders recStmts
-      recStmts' <- extendScope recScope (mapM (resolveCmdRecStmt targets) recStmts)
+      recStmts' <- extendBinders recScope (mapM (resolveCmdRecStmt targets) recStmts)
       pure (recScope, R.DoRecStmt Nothing recStmts')
 
 -- | Resolve one statement of a recursive group of a command. The variables
@@ -2860,16 +2845,16 @@ doRecMethods qualifier =
     <*> doSyntaxTermName qualifier ">>="
 
 -- | Give one entity to each variable that the statements bind.
-allocateDoStmtBinders :: [DoStmt body] -> ResolveM (Map.Map Text Entity, Scope)
+allocateDoStmtBinders :: [DoStmt body] -> ResolveM (Map.Map Text Entity, Binders)
 allocateDoStmtBinders stmts = do
   fieldScope <- currentScope
-  foldM addBinder (Map.empty, emptyScope) (concatMap (doStmtBinderKeys fieldScope) stmts)
+  foldM addBinder (Map.empty, noBinders) (concatMap (doStmtBinderKeys fieldScope) stmts)
   where
     addBinder (targets, scope) key
       | Map.member key targets = pure (targets, scope)
       | otherwise = do
           entity <- freshLocal
-          pure (Map.insert key entity targets, insertTerm key entity scope)
+          pure (Map.insert key entity targets, bindTerm key entity scope)
 
 -- | The names of the variables that a statement binds, in source order.
 -- The record fields give the variables of a record wildcard pattern.
@@ -3006,7 +2991,7 @@ declarationGroupSizes starts total =
   where
     inner = Set.toAscList (Set.fromList [start | start <- starts, start > 0, start < total])
 
-resolveBoundDecls :: Map.Map Text Entity -> Map.Map Text Scope -> [Decl] -> ResolveM [R.Decl]
+resolveBoundDecls :: Map.Map Text Entity -> Map.Map Text Binders -> [Decl] -> ResolveM [R.Decl]
 resolveBoundDecls binderTargets signatureScopes decls =
   fst <$> resolveBoundDeclsWith binderTargets signatureScopes decls
 
@@ -3014,7 +2999,7 @@ resolveBoundDecls binderTargets signatureScopes decls =
 -- result has the refused uses of a binder of the group in the operand of
 -- a @static@ form. The caller applies them to the syntax that it resolved
 -- before the group and that the binders of the group scope over.
-resolveBoundDeclsWith :: Map.Map Text Entity -> Map.Map Text Scope -> [Decl] -> ResolveM ([R.Decl], [StaticFailure])
+resolveBoundDeclsWith :: Map.Map Text Entity -> Map.Map Text Binders -> [Decl] -> ResolveM ([R.Decl], [StaticFailure])
 resolveBoundDeclsWith binderTargets signatureScopes decls = do
   fieldScope <- currentScope
   mixedErrors <- mixedImplicitParamErrors decls
@@ -3041,7 +3026,7 @@ resolveWhereGroup resolveBody mDecls =
     Nothing -> (,Nothing) <$> resolveBody
     Just decls -> do
       (binderTargets, localScope) <- allocateLocalDeclBinders decls
-      extendScope localScope $ do
+      extendBinders localScope $ do
         body <- withOpenGroupLocals (Set.fromList [localId | EntityLocal localId <- Map.elems binderTargets]) resolveBody
         (decls', failures) <- resolveBoundDeclsWith binderTargets Map.empty decls
         pure (applyStaticFailures failures body, Just decls')
@@ -3076,7 +3061,7 @@ applyStaticFailures failures syntax =
 -- resolver does not know then if the binder is closed. Thus the use is
 -- pending until the end of the group. The second result has the refused
 -- uses.
-resolveClosedBindingGroup :: Scope -> Map.Map Text Entity -> TermDefinition -> Map.Map Text Scope -> [Decl] -> ResolveM ([R.Decl], [StaticFailure])
+resolveClosedBindingGroup :: Scope -> Map.Map Text Entity -> TermDefinition -> Map.Map Text Binders -> [Decl] -> ResolveM ([R.Decl], [StaticFailure])
 resolveClosedBindingGroup scope binderTargets definition signatureScopes decls = do
   let localTarget name = case Map.lookup (unqualifiedNameOccurrence name) binderTargets of
         Just (EntityLocal localId) -> Just localId
@@ -3159,15 +3144,28 @@ mixedImplicitParamErrors decls
 duplicateValueErrors :: Scope -> [Decl] -> ResolveM [Maybe ResolveError]
 duplicateValueErrors fieldScope decls
   -- Almost no group has a repeated name.
-  | all isNothing repeated = pure (Nothing <$ decls)
-  | otherwise = traverse (traverse duplicateError) repeated
+  | not (repeatsName Set.empty Nothing decls) = pure (Nothing <$ decls)
+  | otherwise = traverse (traverse duplicateError) (repeatedBinders Set.empty Nothing decls)
   where
-    repeated = repeatedBinders Set.empty Nothing decls
-    -- The first binder of each declaration that repeats a name.
-    repeatedBinders _ _ [] = []
+    -- Whether 'repeatedBinders' finds a name. Most bindings are functions.
+    repeatsName _ _ [] = False
     -- The first declaration of a group repeats no name. Many local groups
     -- have only one declaration.
-    repeatedBinders defined _ [_] | Set.null defined = [Nothing]
+    repeatsName defined _ [_] | Set.null defined = False
+    repeatsName defined previous (decl : rest) =
+      case snd (peelDeclSpan decl) of
+        DeclValue value@(FunctionBind name _)
+          | isJust equation && equation == previous -> repeatsName defined previous rest
+          | otherwise -> Set.member key defined || repeatsName (Set.insert key defined) equation rest
+          where
+            !equation = functionEquation value
+            !key = unqualifiedNameOccurrence name
+        DeclValue _ ->
+          let names = map (unqualifiedNameOccurrence . snd) (declBinderCandidates fieldScope decl)
+           in any (`Set.member` defined) names || repeatsName (List.foldl' (flip Set.insert) defined names) Nothing rest
+        _ -> repeatsName defined Nothing rest
+    -- The first binder of each declaration that repeats a name.
+    repeatedBinders _ _ [] = []
     repeatedBinders defined previous (decl : rest) =
       case snd (peelDeclSpan decl) of
         DeclValue value
@@ -3195,7 +3193,7 @@ duplicateValueErrors fieldScope decls
               Just (unqualifiedNameOccurrence name)
         _ -> Nothing
 
-declSignatureScope :: Decl -> Map.Map Text Scope -> Maybe Scope
+declSignatureScope :: Decl -> Map.Map Text Binders -> Maybe Binders
 declSignatureScope decl signatureScopes =
   case declBinderCandidate decl of
     Just (_, name) -> Map.lookup (unqualifiedNameOccurrence name) signatureScopes
@@ -3204,21 +3202,32 @@ declSignatureScope decl signatureScopes =
 -- | Bind a sequence of patterns left to right. A view pattern's expression
 -- sees the variables that the patterns before it bind, so
 -- @f egr (find egr -> i)@ and @(x, f x -> y)@ resolve as GHC scopes them.
-bindPatterns :: [Pattern] -> ResolveM (Scope, [R.Pattern])
-bindPatterns pats = direct (\() -> bindLeftToRight bindPattern pats)
+bindPatterns :: [Pattern] -> ResolveM (Binders, [R.Pattern])
+bindPatterns = go noBinders
+  where
+    go bound pats =
+      direct $ \() -> case pats of
+        [] -> pure (bound, [])
+        pat : rest -> do
+          let unbound = isNoBinders bound
+          (scope, pat') <- if unbound then bindPattern pat else extendBinders bound (bindPattern pat)
+          -- Most patterns bind no variable, or they are the first pattern
+          -- that binds one.
+          (allBound, rest') <- go (if unbound then scope else scope `joinBinders` bound) rest
+          pure (allBound, pat' : rest')
 
 -- | Bind the elements of a structure left to right. Each element sees the
 -- variables that the elements before it bind. The result is the union of
 -- all the bound variables.
-bindLeftToRight :: (Traversable t) => (a -> ResolveM (Scope, b)) -> t a -> ResolveM (Scope, t b)
-bindLeftToRight bind = mapAccumM step emptyScope
+bindLeftToRight :: (Traversable t) => (a -> ResolveM (Binders, b)) -> t a -> ResolveM (Binders, t b)
+bindLeftToRight bind = mapAccumM step noBinders
   where
     step bound item = do
-      (scope, item') <- extendScope bound (bind item)
+      (scope, item') <- extendBinders bound (bind item)
       -- Most binding structures have one element or bind few variables.
-      pure (if isEmptyScope bound then scope else scope `unionScope` bound, item')
+      pure (if isNoBinders bound then scope else scope `joinBinders` bound, item')
 
-bindPattern :: Pattern -> ResolveM (Scope, R.Pattern)
+bindPattern :: Pattern -> ResolveM (Binders, R.Pattern)
 bindPattern pat =
   direct $ \() -> case pat of
     PSourceSpan ann inner ->
@@ -3231,19 +3240,19 @@ bindPattern pat =
       let key = unqualifiedNameOccurrence name
       warnShadowing (knownSourceSpan (unqualifiedNameSourceSpan name) <|> sp) key
       name' <- resolveUnqualifiedNameTo sp ResolutionNamespaceTerm (Found entity) name
-      pure (termScope key entity, R.PVar name')
+      pure (termBinder key entity, R.PVar name')
     PTypeBinder binder -> do
       entity <- freshLocal
       binder' <- resolveTyVarBinderKind binder
-      let binderScope = insertType (tyVarBinderName binder) entity emptyScope
+      let binderScope = bindType (tyVarBinderName binder) entity noBinders
       pure (binderScope, R.PTypeBinder binder')
     PTypeSyntax form ty -> do
       ty' <- resolveType ty
-      pure (emptyScope, R.PTypeSyntax form ty')
-    PWildcard -> pure (emptyScope, R.PWildcard)
+      pure (noBinders, R.PTypeSyntax form ty')
+    PWildcard -> pure (noBinders, R.PWildcard)
     PLit lit -> do
       pat' <- resolvePatternLiteral False lit
-      pure (emptyScope, pat')
+      pure (noBinders, pat')
     PTuple flavor pats -> do
       (scope, pats') <- bindPatterns pats
       pure (scope, R.PTuple flavor pats')
@@ -3275,17 +3284,17 @@ bindPattern pat =
       pure (scope, R.PView expr' inner')
     POr {} -> do
       _ <- unhandledSyntax ResolutionNamespaceTerm "POr"
-      pure (emptyScope, fromParserPattern pat)
+      pure (noBinders, fromParserPattern pat)
     PAs alias inner -> do
       here <- currentSpan
       let aliasKey = unqualifiedNameOccurrence alias
       aliasEntity <- freshLocal
       warnShadowing (knownSourceSpan (unqualifiedNameSourceSpan alias) <|> spanStartNameSpan here aliasKey) aliasKey
       alias' <- resolveUnqualifiedNameTo (spanStartNameSpan here aliasKey) ResolutionNamespaceTerm (Found aliasEntity) alias
-      let aliasScope = termScope aliasKey aliasEntity
+      let aliasScope = termBinder aliasKey aliasEntity
       -- A view pattern in the inner pattern sees the alias.
-      (innerScope, inner') <- extendScope aliasScope (bindPattern inner)
-      pure (unionScope innerScope aliasScope, R.PAs alias' inner')
+      (innerScope, inner') <- extendBinders aliasScope (bindPattern inner)
+      pure (joinBinders innerScope aliasScope, R.PAs alias' inner')
     PStrict inner -> do
       (scope, inner') <- bindPattern inner
       pure (scope, R.PStrict inner')
@@ -3310,7 +3319,7 @@ bindPattern pat =
       -- A record wildcard binds each remaining field to a variable with the
       -- field name. The pattern lists these fields as puns, so a later phase
       -- sees an ordinary record pattern.
-      let wildcardScope = emptyScope {scopeTerms = Map.fromList wildcardEntries}
+      let wildcardScope = noBinders {binderTerms = Map.fromList wildcardEntries}
       wildcardFields <-
         mapM
           ( \(fieldName, entity) -> do
@@ -3324,14 +3333,14 @@ bindPattern pat =
                   }
           )
           wildcardEntries
-      pure (unionScope fieldScope wildcardScope, R.PRecord name' (fields' <> wildcardFields) False)
+      pure (joinBinders fieldScope wildcardScope, R.PRecord name' (fields' <> wildcardFields) False)
     PTypeSig inner ty -> do
       (scope, inner') <- bindPattern inner
       ty' <- resolveType ty
       pure (scope, R.PTypeSig inner' ty')
     PNegLit lit -> do
       pat' <- resolvePatternLiteral True lit
-      pure (emptyScope, pat')
+      pure (noBinders, pat')
     PNPlusK name lit -> do
       sp <- currentSpan
       entity <- freshLocal
@@ -3339,17 +3348,13 @@ bindPattern pat =
       warnShadowing (knownSourceSpan (unqualifiedNameSourceSpan name) <|> sp) key
       name' <- resolveUnqualifiedNameTo sp ResolutionNamespaceTerm (Found entity) name
       pat' <- resolveNPlusKPattern name' lit
-      pure (termScope key entity, pat')
+      pure (termBinder key entity, pat')
     PSplice expr -> do
       expr' <- resolveExpr expr
-      pure (emptyScope, R.PSplice expr')
+      pure (noBinders, R.PSplice expr')
     PQuasiQuote {} -> do
       _ <- unhandledSyntax ResolutionNamespaceTerm "PQuasiQuote"
-      pure (emptyScope, fromParserPattern pat)
-
-termScope :: Text -> Entity -> Scope
-termScope key entity =
-  insertTerm key entity emptyScope
+      pure (noBinders, fromParserPattern pat)
 
 resolvePatternDefinition :: TermDefinition -> Pattern -> ResolveM R.Pattern
 resolvePatternDefinition termDefinition pat =
@@ -3478,12 +3483,12 @@ resolveTypeFamilyDecl familyDecl = direct $ \() -> do
         case typeFamilyHeadName (typeFamilyDeclHead familyDecl) of
           Just name
             | Found entity <- lookupTypeDefinition (unqualifiedNameOccurrence name) scope ->
-                insertType (unqualifiedNameOccurrence name) entity emptyScope
-          _ -> emptyScope
+                bindType (unqualifiedNameOccurrence name) entity noBinders
+          _ -> noBinders
   (head', resultSig', equations') <-
-    extendScope paramScope $
+    extendBinders paramScope $
       (,,)
-        <$> extendScope definitionScope (resolveType (typeFamilyDeclHead familyDecl))
+        <$> extendBinders definitionScope (resolveType (typeFamilyDeclHead familyDecl))
         <*> traverse resolveTypeFamilyResultSig (typeFamilyDeclResultSig familyDecl)
         <*> traverse (mapM resolveTypeFamilyEq) (typeFamilyDeclEquations familyDecl)
   pure
@@ -3542,7 +3547,7 @@ resolveTypeFamilyEq :: TypeFamilyEq -> ResolveM R.TypeFamilyEq
 resolveTypeFamilyEq equation = do
   (forallScope, forallBinders') <- bindTyVarBinders (typeFamilyEqForall equation)
   (lhs', rhs') <-
-    extendScope forallScope $
+    extendBinders forallScope $
       (,)
         <$> resolveType (typeFamilyEqLhs equation)
         <*> resolveType (typeFamilyEqRhs equation)
@@ -3556,7 +3561,7 @@ resolveTypeFamilyEq equation = do
       }
 
 resolveTypeFamilyInst :: TypeFamilyInst -> ResolveM R.TypeFamilyInst
-resolveTypeFamilyInst inst = direct (\() -> resolveTypeFamilyInstWithLhsScope emptyScope inst)
+resolveTypeFamilyInst inst = direct (\() -> resolveTypeFamilyInstWithLhsScope noBinders inst)
 
 -- | Resolve a type family equation. The extra scope applies to the left
 -- side only. An associated type instance names its family there without
@@ -3565,13 +3570,13 @@ resolveTypeFamilyInst inst = direct (\() -> resolveTypeFamilyInstWithLhsScope em
 -- (Program pty n) = ThreadId@ of @dejafu@, the right side is the data type
 -- @ThreadId@ that the module imports, and the family is only in scope as
 -- @C.ThreadId@.
-resolveTypeFamilyInstWithLhsScope :: Scope -> TypeFamilyInst -> ResolveM R.TypeFamilyInst
+resolveTypeFamilyInstWithLhsScope :: Binders -> TypeFamilyInst -> ResolveM R.TypeFamilyInst
 resolveTypeFamilyInstWithLhsScope lhsScope familyInst = do
   (forallScope, forallBinders') <- bindTyVarBinders (typeFamilyInstForall familyInst)
   (lhs', rhs') <-
-    extendScope forallScope $
+    extendBinders forallScope $
       (,)
-        <$> extendScope lhsScope (resolveType (typeFamilyInstLhs familyInst))
+        <$> extendBinders lhsScope (resolveType (typeFamilyInstLhs familyInst))
         <*> resolveType (typeFamilyInstRhs familyInst)
   pure
     R.TypeFamilyInst
@@ -3597,7 +3602,7 @@ resolveDataFamilyDecl keyword familyDecl = do
   pure (R.DataFamilyDecl head' kind')
 
 resolveDataFamilyInst :: DataFamilyInst -> ResolveM R.DataFamilyInst
-resolveDataFamilyInst = resolveDataFamilyInstWithHeadScope emptyScope
+resolveDataFamilyInst = resolveDataFamilyInstWithHeadScope noBinders
 
 -- | Resolve a data family instance. The extra scope applies to the head
 -- only. An associated data instance names its family there without the
@@ -3606,14 +3611,14 @@ resolveDataFamilyInst = resolveDataFamilyInstWithHeadScope emptyScope
 -- (SpiderTimeline x) a = SpiderEvent {unSpiderEvent :: Event x a}@ of
 -- @reflex@, the field type is the data type @Event@ of the module, and the
 -- family is only in scope as @R.Event@.
-resolveDataFamilyInstWithHeadScope :: Scope -> DataFamilyInst -> ResolveM R.DataFamilyInst
+resolveDataFamilyInstWithHeadScope :: Binders -> DataFamilyInst -> ResolveM R.DataFamilyInst
 resolveDataFamilyInstWithHeadScope headScope familyInst = do
   scope <- currentScope
   (forallScope, forallBinders') <- bindTyVarBinders (dataFamilyInstForall familyInst)
   (head', kind', constructors', deriving') <-
-    extendScope forallScope $
+    extendBinders forallScope $
       (,,,)
-        <$> extendScope headScope (resolveType (dataFamilyInstHead familyInst))
+        <$> extendBinders headScope (resolveType (dataFamilyInstHead familyInst))
         <*> traverse resolveType (dataFamilyInstKind familyInst)
         <*> (mapM resolveDataConDecl (dataFamilyInstConstructors familyInst) >>= mapM (resolveDataConDefinitions scope (declarationFirstConstructor (dataFamilyInstConstructors familyInst))))
         <*> mapM resolveDerivingClause (dataFamilyInstDeriving familyInst)
@@ -3670,31 +3675,31 @@ resolveDataConDecl dataConDecl =
     DataConSourceSpan ann inner -> R.DataConSourceSpan ann <$> withPushedSpan ann (resolveDataConDecl inner)
     PrefixCon forallVars context name bangTypes -> do
       (forallScope, forallVars') <- bindTyVarBinders forallVars
-      extendScope forallScope $
+      extendBinders forallScope $
         R.PrefixCon forallVars' <$> mapM resolveType context <*> pure (fromParserUnqualifiedName name) <*> mapM resolveBangType bangTypes
     InfixCon forallVars context lhs name rhs -> do
       (forallScope, forallVars') <- bindTyVarBinders forallVars
-      extendScope forallScope $
+      extendBinders forallScope $
         R.InfixCon forallVars' <$> mapM resolveType context <*> resolveBangType lhs <*> pure (fromParserUnqualifiedName name) <*> resolveBangType rhs
     RecordCon forallVars context name fields -> do
       (forallScope, forallVars') <- bindTyVarBinders forallVars
-      extendScope forallScope $
+      extendBinders forallScope $
         R.RecordCon forallVars' <$> mapM resolveType context <*> pure (fromParserUnqualifiedName name) <*> mapM resolveFieldDecl fields
     GadtCon telescopes context names body -> do
       (forallScope, telescopes') <- bindForallTelescopes telescopes
-      extendScope forallScope $
+      extendBinders forallScope $
         R.GadtCon telescopes' <$> mapM resolveType context <*> pure (map fromParserUnqualifiedName names) <*> resolveGadtBody body
     TupleCon forallVars context flavor fields -> do
       (forallScope, forallVars') <- bindTyVarBinders forallVars
-      extendScope forallScope $
+      extendBinders forallScope $
         R.TupleCon forallVars' <$> mapM resolveType context <*> pure flavor <*> mapM resolveBangType fields
     UnboxedSumCon forallVars context pos arity field -> do
       (forallScope, forallVars') <- bindTyVarBinders forallVars
-      extendScope forallScope $
+      extendBinders forallScope $
         R.UnboxedSumCon forallVars' <$> mapM resolveType context <*> pure pos <*> pure arity <*> resolveBangType field
     ListCon forallVars context -> do
       (forallScope, forallVars') <- bindTyVarBinders forallVars
-      extendScope forallScope $
+      extendBinders forallScope $
         R.ListCon forallVars' <$> mapM resolveType context <*> pure (R.mkName Nothing NameConSym "[]")
 
 resolveBangType :: BangType -> ResolveM R.BangType
@@ -3724,12 +3729,12 @@ resolveFieldDecl fieldDecl = do
 
 -- | Bind the type variables of a chain of @forall@ telescopes.
 -- Each telescope is in the scope of the telescopes before it.
-bindForallTelescopes :: [ForallTelescope] -> ResolveM (Scope, [R.ForallTelescope])
-bindForallTelescopes telescopes = direct (\() -> foldM step (emptyScope, []) telescopes)
+bindForallTelescopes :: [ForallTelescope] -> ResolveM (Binders, [R.ForallTelescope])
+bindForallTelescopes telescopes = direct (\() -> foldM step (noBinders, []) telescopes)
   where
     step (scope, acc) telescope = do
-      (binderScope, binders') <- extendScope scope (bindTyVarBinders (forallTelescopeBinders telescope))
-      pure (binderScope `unionScope` scope, acc <> [R.ForallTelescope (forallTelescopeVisibility telescope) binders'])
+      (binderScope, binders') <- extendBinders scope (bindTyVarBinders (forallTelescopeBinders telescope))
+      pure (binderScope `joinBinders` scope, acc <> [R.ForallTelescope (forallTelescopeVisibility telescope) binders'])
 
 resolveGadtBody :: GadtBody -> ResolveM R.GadtBody
 resolveGadtBody body =
@@ -3766,11 +3771,11 @@ resolveType ty =
     TStar {} -> pure (fromParserType ty)
     TForall telescope inner -> do
       (binderScope, binders') <- bindTyVarBinders (forallTelescopeBinders telescope)
-      inner' <- extendScope binderScope (resolveType inner)
+      inner' <- extendBinders binderScope (resolveType inner)
       pure (R.TForall (R.ForallTelescope (forallTelescopeVisibility telescope) binders') inner')
     TExists binders inner -> do
       (binderScope, binders') <- bindTyVarBinders binders
-      inner' <- extendScope binderScope (resolveType inner)
+      inner' <- extendBinders binderScope (resolveType inner)
       pure (R.TExists binders' inner')
     -- A splice gives a list type as the applied constructor @[]@. This form
     -- is a type also without @ListTuplePuns@: a source type cannot apply the
@@ -3825,7 +3830,7 @@ resolveArrowKind arrowKind =
     ArrowLinear -> pure R.ArrowLinear
     ArrowExplicit ty -> R.ArrowExplicit <$> resolveType ty
 
-resolveTypeSignature :: Type -> ResolveM (Scope, R.Type)
+resolveTypeSignature :: Type -> ResolveM (Binders, R.Type)
 resolveTypeSignature ty =
   direct $ \() -> case ty of
     -- Type signatures may carry span-only 'TSourceSpan' wrappers (see 'typeAnnSpan'); peel
@@ -3833,11 +3838,11 @@ resolveTypeSignature ty =
     TSourceSpan ann sub -> withPushedSpan ann (resolveTypeSignature sub)
     TForall telescope inner -> do
       (binderScope, binders') <- bindTyVarBinders (forallTelescopeBinders telescope)
-      inner' <- extendScope binderScope (resolveType inner)
+      inner' <- extendBinders binderScope (resolveType inner)
       pure (binderScope, R.TForall (R.ForallTelescope (forallTelescopeVisibility telescope) binders') inner')
     _ -> do
       ty' <- resolveType ty
-      pure (emptyScope, ty')
+      pure (noBinders, ty')
 
 -- | Give built-in type syntax its span. The resolver drops the span
 -- wrappers of the parser, but the type checker reports errors of a tuple or
@@ -3845,17 +3850,17 @@ resolveTypeSignature ty =
 annotateTypeSpan :: Maybe SourceSpan -> R.Type -> R.Type
 annotateTypeSpan sp = maybe id R.TSourceSpan sp
 
-bindTyVarBinders :: [TyVarBinder] -> ResolveM (Scope, [R.TyVarBinder])
+bindTyVarBinders :: [TyVarBinder] -> ResolveM (Binders, [R.TyVarBinder])
 bindTyVarBinders binders =
-  direct (\() -> foldM step (emptyScope, []) binders)
+  direct (\() -> foldM step (noBinders, []) binders)
   where
     step (boundScope, acc) binder = do
-      binder' <- extendScope boundScope (resolveTyVarBinderKind binder)
+      binder' <- extendBinders boundScope (resolveTyVarBinderKind binder)
       entity <- freshLocal
-      let boundScope' = insertType (tyVarBinderName binder) entity boundScope
+      let boundScope' = bindType (tyVarBinderName binder) entity boundScope
       pure (boundScope', acc <> [binder'])
 
-allocateLocalDeclBinders :: [Decl] -> ResolveM (Map.Map Text Entity, Scope)
+allocateLocalDeclBinders :: [Decl] -> ResolveM (Map.Map Text Entity, Binders)
 allocateLocalDeclBinders decls = do
   fieldScope <- currentScope
   -- A signature names a binder of the group. Only a binding gives a
@@ -3863,12 +3868,12 @@ allocateLocalDeclBinders decls = do
   mapM_
     (\(span', name) -> warnShadowing span' (unqualifiedNameOccurrence name))
     (concatMap (declBinderCandidates fieldScope) (filter isValueDecl decls))
-  (targets, scope) <- foldM (step fieldScope) (Map.empty, emptyScope) decls
+  (targets, scope) <- foldM (step fieldScope) (Map.empty, noBinders) decls
   -- A local binder hides the fixity of an outer operator with the same
   -- name. Thus, each local binder gets its local fixity or the default.
   let declared = Map.unions (map localDeclFixities decls)
       fixities = Map.union declared (Map.map (const defaultOperatorFixity) targets)
-  pure (targets, scope {scopeFixities = Map.restrictKeys fixities (Map.keysSet targets)})
+  pure (targets, scope {binderFixities = Map.restrictKeys fixities (Map.keysSet targets)})
   where
     isValueDecl decl =
       case snd (peelDeclSpan decl) of
@@ -3878,7 +3883,7 @@ allocateLocalDeclBinders decls = do
     addBinder (targets, scope) (_, name) = do
       entity <- freshLocal
       let key = unqualifiedNameOccurrence name
-      pure (Map.insert key entity targets, insertTerm key entity scope)
+      pure (Map.insert key entity targets, bindTerm key entity scope)
 
 -- | The term operator fixities that a local declaration group declares.
 localDeclFixities :: Decl -> Map.Map Text OperatorFixity
@@ -3960,8 +3965,7 @@ nameWithResult name result =
 
 resolveTermUse :: Name -> ResolveM R.Name
 resolveTermUse name = do
-  scope <- currentScope
-  let !target = termUseResolution scope name
+  target <- currentTermUse name
   resolveTermUseTo target name
 
 -- | 'resolveTermUse' for a name with a known resolution in the scope.
@@ -3996,14 +4000,14 @@ closedTermUse span' name resolved =
 
 -- | The resolution of a term occurrence: the term of its 'ExactTerm' mark,
 -- or the term that the scope gives for its name.
-termUseResolution :: Scope -> Name -> Resolution
-termUseResolution scope name =
-  case exactName name of
+currentTermUse :: Name -> ResolveM Resolution
+currentTermUse name =
+  direct $ \() -> case exactName name of
     -- The occurrence of a name without a mark is its full text.
-    Nothing -> resolveTermOccurrence scope (nameQualifier name) (nameText name)
+    Nothing -> lookupCurrentTerm (nameQualifier name) (nameText name)
     Just global
-      | globalNameNamespace global == ResolutionNamespaceTerm -> Found (EntityGlobal global)
-      | otherwise -> resolveTermName scope name
+      | globalNameNamespace global == ResolutionNamespaceTerm -> pure (Found (EntityGlobal global))
+      | otherwise -> lookupCurrentTerm (nameQualifier name) (nameOccurrence name)
 
 -- | The span of the token of a name. A name without a span takes the start
 -- of the syntax around it, which has the given span.
@@ -4019,9 +4023,8 @@ nameTokenSpan enclosing name =
 resolveTermUseAtName :: Name -> ResolveM R.Name
 resolveTermUseAtName name = do
   sp <- currentSpan
-  scope <- currentScope
   let !nameSpan = nameTokenSpan sp name
-      !target = termUseResolution scope name
+  target <- currentTermUse name
   resolved <- closedTermUse nameSpan name target
   resolveNameTo nameSpan ResolutionNamespaceTerm resolved name
 
@@ -4173,8 +4176,8 @@ resolveInfixType ty = direct $ \() -> do
       promotion == Unpromoted && isNothing (nameQualifier name) && nameType name == NameVarId
     resolveTypeVariableOperator name = do
       sp <- currentSpan
-      scope <- currentScope
-      case lookupType (nameOccurrence name) scope of
+      found <- lookupCurrentType Nothing (nameOccurrence name)
+      case found of
         NotFound _ -> pure (fromParserName name)
         resolved -> resolveNameTo sp ResolutionNamespaceType resolved name
     resolveAmbiguous ambient ambiguous operator
@@ -4207,9 +4210,7 @@ resolveTypeConstructorUse promotion name =
     Unpromoted ->
       case exactName name of
         -- The occurrence of a name without a mark is its full text.
-        Nothing -> do
-          scope <- currentScope
-          resolveUnpromoted (resolveTypeOccurrence scope (nameQualifier name) (nameText name))
+        Nothing -> lookupCurrentType (nameQualifier name) (nameText name) >>= resolveUnpromoted
         Just global -> case globalNameNamespace global of
           -- A splice can give a data constructor with no promotion mark, as
           -- singletons-th does for @SBox (Box n)@. As in GHC, the
@@ -4219,23 +4220,21 @@ resolveTypeConstructorUse promotion name =
             sp <- currentSpan
             resolveNameTo sp ResolutionNamespaceTerm (Found (EntityGlobal global)) name
           ResolutionNamespaceType -> resolveUnpromoted (Found (EntityGlobal global))
-          ResolutionNamespaceModule -> do
-            scope <- currentScope
-            resolveUnpromoted (resolveTypeName scope name)
+          ResolutionNamespaceModule -> lookupCurrentType (nameQualifier name) (nameOccurrence name) >>= resolveUnpromoted
     -- A promoted constructor of a splice result has an 'ExactTerm' mark.
     Promoted -> do
       sp <- currentSpan
-      scope <- currentScope
-      resolveNameTo sp ResolutionNamespaceTerm (termUseResolution scope name) name
+      target <- currentTermUse name
+      resolveNameTo sp ResolutionNamespaceTerm target name
   where
     resolveUnpromoted target = do
       sp <- currentSpan
-      scope <- currentScope
       info <- currentModuleInfo
       case target of
         unresolved@(NotFound _)
-          | DataKinds `elem` moduleInfoExtensions info ->
-              case termUseResolution scope name of
+          | DataKinds `elem` moduleInfoExtensions info -> do
+              promoted <- currentTermUse name
+              case promoted of
                 NotFound _ -> resolveNameTo sp ResolutionNamespaceType unresolved name
                 resolved -> resolveNameTo sp ResolutionNamespaceTerm resolved name
         -- A constructor of a type data declaration is a type name with an
@@ -4254,17 +4253,14 @@ typePromotionNamespace promotion =
 resolveTypeUseAtName :: Name -> ResolveM R.Name
 resolveTypeUseAtName name = do
   sp <- currentSpan
-  scope <- currentScope
   let !nameSpan = nameTokenSpan sp name
-      !target = resolveTypeName scope name
+  target <- lookupCurrentType (nameQualifier name) (nameOccurrence name)
   resolveNameTo nameSpan ResolutionNamespaceType target name
 
 resolveScopedTypeVariableUse :: UnqualifiedName -> ResolveM R.UnqualifiedName
 resolveScopedTypeVariableUse name = do
   sp <- currentSpan
-  scope <- currentScope
-  let rendered = unqualifiedNameOccurrence name
-      resolved = lookupType rendered scope
+  resolved <- lookupCurrentType Nothing (unqualifiedNameOccurrence name)
   -- A type variable the scope does not know is left alone: the binder that
   -- would give it a meaning may be implicit, so this is no error.
   case resolved of
