@@ -150,7 +150,7 @@ specialiseTopProgram primPackage home program =
       origins =
         Map.fromList
           ( [(copy, original) | ((original, _), copy) <- Map.toList (topCopies final)]
-              <> [(copy, original) | (PartialKey original _ _, copy) <- Map.toList (topPartial final)]
+              <> [(copy, original) | (PartialKey original _ _ _, copy) <- Map.toList (topPartial final)]
           )
       locations = inheritLocations origins (programLocations program)
    in if topReport final == mempty then (program, topReport final) else (tidyProgram program {programDecls = decls, programLocations = locations}, topReport final)
@@ -304,7 +304,7 @@ specialiseTopProgram primPackage home program =
           | Just copy <- Map.lookup key (topPartial current),
             ExVar name <- function,
             Just (_, prefix, _) <- Map.lookup name candidates -> do
-              let PartialKey _ mask _ = key
+              let PartialKey _ mask _ _ = key
                   count = prefixLength prefix
                   (typeArguments, dictionaryArguments) = splitAt (length (prefixTypes prefix)) (take count arguments)
                   determined = partialDetermined prefix mask
@@ -340,9 +340,9 @@ specialiseTopProgram primPackage home program =
           renaming = Map.fromList (zip variables (map TyVar canonical))
           rename = either (Left . substTypes renaming) (Right . substTypeExpr renaming)
           binders = zipWith Binder canonical (map (substTypes renaming) kinds)
-      pure (PartialKey name mask (map rename content), binders, variables)
+      pure (PartialKey name mask (map binderType binders) (map rename content), binders, variables)
     makePartialCopy :: PartialKey -> [Binder] -> State TopState [Decl]
-    makePartialCopy key@(PartialKey name mask content) binders = do
+    makePartialCopy key@(PartialKey name mask _ content) binders = do
       current <- get
       case Map.lookup name candidates of
         Just (declaration, prefix, inner)
@@ -516,9 +516,11 @@ data TopState = TopState
 
 -- | The key of a copy for a call whose dictionary arguments are static up
 -- to the type variables of the caller: the function, which dictionary
--- slots the copy fixes, and the type and dictionary arguments of those
--- slots, with the type variables of the caller in canonical names.
-data PartialKey = PartialKey !Name ![Bool] ![Arg]
+-- slots the copy fixes, the kinds of the type variables of the caller, and
+-- the type and dictionary arguments of those slots. The type variables have
+-- canonical names. Without the kinds, a call at @f a@ with
+-- @f : Natural -> Type@ would take the copy for @f : Type -> Type@.
+data PartialKey = PartialKey !Name ![Bool] ![Type] ![Arg]
   deriving (Eq, Ord)
 
 -- | The type parameters of a prefix that a copy is made for: all of them,
