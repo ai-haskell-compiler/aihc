@@ -17,7 +17,7 @@ module Aihc.Tc.Generate.Decl
   )
 where
 
-import Aihc.Resolve (Identifier (..), Package (..), PackageId (..), ResolutionNamespace (..), Resolved (..), ResolvedModule (..), displayIdentifier, resolvedOf)
+import Aihc.Resolve (Identifier (..), OperatorFixity (..), Package (..), PackageId (..), ResolutionNamespace (..), Resolved (..), ResolvedModule (..), defaultOperatorFixity, displayIdentifier, resolvedOf)
 import Aihc.Tc.Annotations
   ( TcAnnotated (..),
     TcAnnotation (..),
@@ -102,6 +102,7 @@ import Aihc.Tc.Syntax
     ImportDecl (..),
     InstanceDecl (..),
     InstanceDeclItem (..),
+    IEEntityNamespace (..),
     InstanceOverlapPragma (..),
     ListMatch (..),
     Literal (..),
@@ -483,11 +484,28 @@ tcModuleSccHeaders decideLayouts resolvedModules' = withPolyKindOrigins polyKind
       associatedDataFamilyClasses
         [declaration | resolved <- resolvedModules', declaration <- moduleDecls (workingSyntax resolved)]
 
-    -- A structural declaration uses the flags of its module. For example,
-    -- the coverage check of an instance reads UndecidableInstances.
-    originExtensions = Map.fromList [(resolvedModuleOrigin modu, resolvedModuleExtensions resolved) | (modu, resolved) <- zip modules resolvedModules']
+    -- A structural declaration uses the flags and the fixity declarations
+    -- of its module. For example, the coverage check of an instance reads
+    -- UndecidableInstances, and an infix constructor has a fixity.
+    originSettings =
+      Map.fromList
+        [ (resolvedModuleOrigin modu, withModuleExtensions (resolvedModuleExtensions resolved) . withModuleFixities (moduleTermFixities modu))
+        | (modu, resolved) <- zip modules resolvedModules'
+        ]
     atDeclOf check (origin, declaration) =
-      maybe id withModuleExtensions (Map.lookup origin originExtensions) (atDecl (check origin) declaration)
+      fromMaybe id (Map.lookup origin originSettings) (atDecl (check origin) declaration)
+
+-- | The fixity that each top-level fixity declaration of a module gives to
+-- an operator that is a term. A declaration without a precedence has the
+-- default precedence.
+moduleTermFixities :: Module -> Map Text OperatorFixity
+moduleTermFixities modu =
+  Map.fromList
+    [ (unqualifiedNameText operator, OperatorFixity assoc (fromMaybe (operatorFixityPrecedence defaultOperatorFixity) precedence))
+    | DeclFixity assoc namespace precedence operators <- map peelDeclSourceSpan (moduleDecls modu),
+      namespace /= Just IEEntityNamespaceType,
+      operator <- operators
+    ]
 
 -- | The value bodies of a component, after 'tcModuleSccHeaders'.
 tcModuleSccBodies :: [ResolvedModule] -> GlobalStateKeys -> GlobalStateKeys -> [Map Entity CheckedSig] -> [Module] -> TcM [Module]
@@ -5885,7 +5903,7 @@ predeclareTypeLevelDataConstructors declaration =
     _ -> pure ()
   where
     predeclareConstructor parent constructor = do
-      let (_, fields, _) = dataConSourceLayout constructor
+      let fields = dataConSourceFields constructor
           arity = length fields
       names <- dataConNames constructor
       mapM_ (predeclareName parent arity) names
@@ -8968,13 +8986,15 @@ recordBangFields = concatMap $ \field -> replicate (length (fieldNames field)) (
 checkedDataConInfos :: Bool -> TyCon -> DataConDecl -> TcM [DataConInfo]
 checkedDataConInfos isNewtype tyCon declaration = do
   strictData <- (&& not isNewtype) <$> tcStrictData
-  let (sourceForm, sourceFields, _) = dataConSourceLayout declaration
+  fixities <- getModuleFixities
+  let sourceFields = dataConSourceFields declaration
       origin = (tyConPackageId tyCon, tyConModuleName tyCon)
       gadtSyntax = case peelDataConSourceSpan declaration of
         GadtCon {} -> True
         _ -> False
   constructorNames <- dataConNames declaration
-  mapM (checkedDataConInfo strictData origin sourceForm gadtSyntax sourceFields) constructorNames
+  forM constructorNames $ \constructorName ->
+    checkedDataConInfo strictData origin (dataConSourceForm fixities declaration constructorName) gadtSyntax sourceFields constructorName
 
 checkedDataConInfo :: Bool -> (PackageId, Text) -> DataConSourceForm -> Bool -> [(Maybe Text, BangType)] -> Text -> TcM DataConInfo
 checkedDataConInfo strictData origin@(originPackage, originModule) sourceForm gadtSyntax sourceFields constructorName = do
@@ -9035,32 +9055,45 @@ fieldUnpack bang =
     NoUnpackPragma : _ -> NoUnpackField
     [] -> NoFieldUnpack
 
--- | The source form, the labelled fields, and the constructors of one
--- declaration. The names follow 'dataConIdentities'.
-dataConSourceLayout :: DataConDecl -> (DataConSourceForm, [(Maybe Text, BangType)], [DataConIdentity])
-dataConSourceLayout declaration =
+-- | The source form of one constructor of a declaration, from the fixity
+-- declarations of its module. A constructor in GADT syntax is infix if it is
+-- an operator with a fixity declaration and two arguments, as in GHC.
+dataConSourceForm :: Map Text OperatorFixity -> DataConDecl -> Text -> DataConSourceForm
+dataConSourceForm fixities declaration constructorName =
   case declaration of
-    DataConSourceSpan _ inner -> dataConSourceLayout inner
-    PrefixCon _ _ _ _ fields ->
-      (PrefixDataCon, map (Nothing,) fields, identities)
-    InfixCon _ _ _ left _ right ->
-      (InfixDataCon, map (Nothing,) [left, right], identities)
-    RecordCon _ _ _ _ fields ->
-      (RecordDataCon, recordSourceFields fields, identities)
-    TupleCon _ _ _ Boxed fields ->
-      (SyntaxDataCon, map (Nothing,) fields, identities)
-    TupleCon _ _ _ Unboxed fields ->
-      (UnboxedTupleDataCon, map (Nothing,) fields, identities)
-    UnboxedSumCon _ _ _ alternative arity field ->
-      (UnboxedSumDataCon alternative arity, [(Nothing, field)], identities)
-    ListCon {} ->
-      (SyntaxDataCon, [], identities)
+    DataConSourceSpan _ inner -> dataConSourceForm fixities inner constructorName
+    PrefixCon {} -> PrefixDataCon
+    InfixCon {} -> InfixDataCon (fromMaybe defaultOperatorFixity declaredFixity)
+    RecordCon {} -> RecordDataCon
+    TupleCon _ _ _ Boxed _ -> SyntaxDataCon
+    TupleCon _ _ _ Unboxed _ -> UnboxedTupleDataCon
+    UnboxedSumCon _ _ _ alternative arity _ -> UnboxedSumDataCon alternative arity
+    ListCon {} -> SyntaxDataCon
     GadtCon _ _ _ _ body ->
       case body of
-        GadtPrefixBody fields _ -> (PrefixDataCon, map ((Nothing,) . fst) fields, identities)
-        GadtRecordBody fields _ -> (RecordDataCon, recordSourceFields fields, identities)
+        GadtPrefixBody [_, _] _
+          | ":" `T.isPrefixOf` constructorName, Just fixity <- declaredFixity -> InfixDataCon fixity
+        GadtPrefixBody {} -> PrefixDataCon
+        GadtRecordBody {} -> RecordDataCon
   where
-    identities = dataConIdentities declaration
+    declaredFixity = Map.lookup constructorName fixities
+
+-- | The fields of the constructors that one declaration makes, each with its
+-- label.
+dataConSourceFields :: DataConDecl -> [(Maybe Text, BangType)]
+dataConSourceFields declaration =
+  case declaration of
+    DataConSourceSpan _ inner -> dataConSourceFields inner
+    PrefixCon _ _ _ _ fields -> map (Nothing,) fields
+    InfixCon _ _ _ left _ right -> map (Nothing,) [left, right]
+    RecordCon _ _ _ _ fields -> recordSourceFields fields
+    TupleCon _ _ _ _ fields -> map (Nothing,) fields
+    UnboxedSumCon _ _ _ _ _ field -> [(Nothing, field)]
+    ListCon {} -> []
+    GadtCon _ _ _ _ body ->
+      case body of
+        GadtPrefixBody fields _ -> map ((Nothing,) . fst) fields
+        GadtRecordBody fields _ -> recordSourceFields fields
 
 recordSourceFields :: [FieldDecl] -> [(Maybe Text, BangType)]
 recordSourceFields = concatMap $ \field ->

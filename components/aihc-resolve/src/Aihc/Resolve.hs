@@ -73,6 +73,7 @@ module Aihc.Resolve
     exportedTerms,
     exportedTypes,
     OperatorFixity (..),
+    defaultOperatorFixity,
     moduleExportsFromList,
     moduleExportsWithOrigins,
     moduleExportKeys,

@@ -1,4 +1,9 @@
+{-# LANGUAGE FlexibleInstances #-}
+{-# LANGUAGE StandaloneDeriving #-}
+
 module Main (main) where
+
+import Data.Complex (Complex (..))
 
 data Color = Red | Green | Blue
   deriving (Eq, Ord, Show)
@@ -13,6 +18,12 @@ data Shape = Leaf | One Int Color | Rec Record | Int :*: Shape | Shape `Foo` Cha
 
 data Chain a = Chain a (Chain a) | End
   deriving (Eq, Ord, Show)
+
+newtype Local = Local Int
+  deriving (Show)
+
+-- The fixity of ':+' comes from the package store.
+deriving instance {-# OVERLAPPING #-} Show (Complex Local)
 
 shapes :: [Shape]
 shapes =
@@ -36,3 +47,5 @@ main = do
   -- evaluated.
   print (One 1 undefined == One 2 undefined, compare (One 1 undefined) (One 2 undefined))
   putStrLn (take 24 (show (let chain = Chain 'x' chain in chain)))
+  putStrLn (showsPrec 6 (Local 1 :+ Local 2) "")
+  putStrLn (showsPrec 7 (Local 1 :+ Local 2) "")
