@@ -192,10 +192,13 @@ The start of a gen2 cycle needs a stop, because it scans the roots of every capa
 A local collection without a stop therefore defers the start to a later stop.
 That stop scans the local heap of its leader only, which the local collection made exact.
 Each other capability gets a pending mark, and it takes its part of the snapshot before it runs program code again.
-It collects its gen1, and then it puts the old referents of the objects of its local heap in its mark buffer.
+It puts the old referents of the objects of its local heap in its mark buffer.
 The other capabilities run during this work.
 This is correct without an insertion barrier, because the capability changed no object between the start of the cycle and its scan.
-The collection of that capability also shades the referents of each copy that it makes in gen2, because that copy is black.
+No collection of a local heap comes between the start of the cycle and the scan of that heap.
+A collection changes a reference to a young indirection into a reference to its target.
+Then a root can name an old object that only the indirection named at the start, and no scan shades that object.
+Thus the scan reads the local heap as it is, with its dead objects.
 A capability that did not run during the stop takes its part when it starts to run: after an idle wait or after a safe foreign call.
 A cycle does not end while a capability has the pending mark.
 The leader of a stop takes the snapshot for each capability that still has the mark.
