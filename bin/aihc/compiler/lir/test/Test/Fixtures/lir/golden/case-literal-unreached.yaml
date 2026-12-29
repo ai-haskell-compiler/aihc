@@ -1,0 +1,51 @@
+program: |
+  $entry (value%1 :: IntRep) -> IntRep =
+    case (value%1 :: IntRep) as scrutinee%2 :: IntRep of
+      1 ->
+        constant (10 :: IntRep)
+      1 ->
+        constant (20 :: IntRep)
+      default ->
+        constant (30 :: IntRep)
+expected: |
+  extern func @aihc_lir_continue_i(ptr, ptr, ptr, ptr, i64)
+
+  func @aihc_f_aihc_entry___sentry(%hp_0: ptr, %sp_1: ptr, %base_2: ptr, %value_3: i64, %$cps_return_4: ptr) {
+  entry:
+    switch i64 %value_3 {
+      1 -> alt_5
+      default -> alt_7
+    }
+
+  alt_5:
+    %header_word_8 = load i64 [%$cps_return_4] align 8 region stack
+    %info_word_9 = and i64 %header_word_8, -4
+    %header_10 = ptr.from_int %info_word_9
+    %entry_11 = load.invariant code [%header_10 + 16] align 1 word
+    %forward_14 = eq code %entry_11, null
+    br %forward_14, continue_slow_12, continue_enter_13
+
+  cold continue_slow_12:
+    tailcall @aihc_lir_continue_i(%hp_0, %sp_1, %base_2, %$cps_return_4, 10)
+
+  continue_enter_13:
+    tailcall.indirect %entry_11(%hp_0, %$cps_return_4, %base_2, %$cps_return_4, 10) : (ptr, ptr, ptr, ptr, i64)
+
+  alt_7:
+    %header_word_22 = load i64 [%$cps_return_4] align 8 region stack
+    %info_word_23 = and i64 %header_word_22, -4
+    %header_24 = ptr.from_int %info_word_23
+    %entry_25 = load.invariant code [%header_24 + 16] align 1 word
+    %forward_28 = eq code %entry_25, null
+    br %forward_28, continue_slow_26, continue_enter_27
+
+  cold continue_slow_26:
+    tailcall @aihc_lir_continue_i(%hp_0, %sp_1, %base_2, %$cps_return_4, 30)
+
+  continue_enter_27:
+    tailcall.indirect %entry_25(%hp_0, %$cps_return_4, %base_2, %$cps_return_4, 30) : (ptr, ptr, ptr, ptr, i64)
+  }
+status: pass
+reason: |
+  The first alternative takes the literal 1, so no path reaches the second one,
+  and the function does not contain its block.

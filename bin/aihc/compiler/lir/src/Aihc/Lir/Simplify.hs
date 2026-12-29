@@ -41,15 +41,22 @@ import Data.Text qualified as T
 -- Most passes read the counts of the reads of each value. The counts of
 -- a function hold until a pass changes it, so a pass that gives the
 -- function back as it is leaves the counts for the next pass.
+--
+-- 'sameObject' can be false for a function that did not change. The answer
+-- depends on the compiler that built this module. Thus it can only save
+-- work, and it must not change the result. If it does, the stages of the
+-- self-compile give different programs.
 simplifyFunction :: Function -> Function
 simplifyFunction function0 =
   let function1 = narrowExtendedCompares (eliminateCommonSubexpressions (simplifyMultiplications function0))
       !(!function2, counts2) = eliminateDeadInstructions (readCounts function1) function1
       (threaded, threadedCounts) = step threadDecidedSwitches (function2, counts2)
-      !ordered = branchOnOrders threadedCounts threaded
+      -- The lowering can also leave a block that no path reaches. Thus this
+      -- step always runs, and not only after a pass that made a new object.
+      !reached = dropUnreachedBlocks (branchOnOrders threadedCounts threaded)
       !(!direct, directCounts)
-        | sameObject function2 ordered = (function2, counts2)
-        | otherwise = let reached = dropUnreachedBlocks ordered in eliminateDeadInstructions (readCounts reached) reached
+        | sameObject function2 reached = (function2, counts2)
+        | otherwise = eliminateDeadInstructions (readCounts reached) reached
       (function3, counts3) = step duplicateInvariantLoads (direct, directCounts)
       (function4, counts4) = if sameObject direct function3 then (direct, directCounts) else eliminateDeadInstructions counts3 function3
       (function5, counts5) = step splitConditionBranches (function4, counts4)
@@ -577,10 +584,12 @@ threadDecidedSwitches uses function
 -- the destination of a jump can leave such a block. It costs code, and LLVM
 -- refuses one that has parameters.
 dropUnreachedBlocks :: Function -> Function
-dropUnreachedBlocks function =
-  function {functionBlocks = filter ((`Set.member` reached) . blockLabel) blocks}
+dropUnreachedBlocks function
+  | all isReached blocks = function
+  | otherwise = function {functionBlocks = filter isReached blocks}
   where
     blocks = functionBlocks function
+    isReached block = Set.member (blockLabel block) reached
     destinations = Map.fromList [(blockLabel block, map targetLabel (terminatorTargets (blockTerminator block))) | block <- blocks]
     reached = visit Set.empty (map blockLabel (take 1 blocks))
     visit seen labels = case labels of
