@@ -15,6 +15,10 @@ module Aihc.Cli.TypeArtifact
   ( TypeArtifact (..),
     decodeTypeArtifact,
     encodeTypeArtifactParts,
+    TypeImports (..),
+    typeArtifactTypeImports,
+    encodeTypeImports,
+    decodeTypeImports,
     encodeTypeInterface,
     decodeTypeInterface,
   )
@@ -105,6 +109,56 @@ data TypeArtifact = TypeArtifact
     typeArtifactInterface :: TcInterface
   }
   deriving (Show)
+
+-- | The part of the type artifact of a module that a consumer needs to find
+-- the modules below it. The fields are those of 'TypeArtifact'.
+data TypeImports = TypeImports
+  { typeImportsModules :: ![(PackageId, Text)],
+    typeImportsBoots :: ![Text],
+    typeImportsSiblings :: ![Text],
+    -- | A number above each unique in the facts of the module.
+    typeImportsUniqueBound :: !Int
+  }
+
+typeArtifactTypeImports :: TypeArtifact -> TypeImports
+typeArtifactTypeImports artifact =
+  TypeImports
+    { typeImportsModules = typeArtifactImports artifact,
+      typeImportsBoots = typeArtifactBoots artifact,
+      typeImportsSiblings = typeArtifactSiblings artifact,
+      typeImportsUniqueBound = tcInterfaceUniqueBound (typeArtifactInterface artifact)
+    }
+
+-- | The imports of the modules of a package, in one file.
+--
+-- A consumer follows the imports to all modules below it, and it then uses
+-- the facts of a few of them. With this file, it reads no type artifact
+-- before it uses a fact of the module.
+encodeTypeImports :: Map Text TypeImports -> BL.ByteString
+encodeTypeImports modules = BL.fromChunks [importsMagic, encodeSection [map entry (Map.toAscList modules)]]
+  where
+    entry (name, imports) =
+      putText name
+        <> putOriginGroups (typeImportsModules imports)
+        <> putList putText (typeImportsBoots imports)
+        <> putList putText (typeImportsSiblings imports)
+        <> putInt (typeImportsUniqueBound imports)
+
+-- | The inverse of 'encodeTypeImports'. The reader decodes the entry of a
+-- module when a consumer looks it up.
+decodeTypeImports :: BS.ByteString -> Either String (Map Text TypeImports)
+decodeTypeImports bytes
+  | BS.take magicSize bytes /= importsMagic = Left "the file does not have the format of this compiler"
+  | otherwise = do
+      section <- sectionAt 1 (sectionBytes bytes) magicSize (BS.length bytes)
+      Right (tableMap section 0 (keyedEntry getText (const entry)))
+  where
+    magicSize = BS.length importsMagic
+    entry = TypeImports <$> getOriginGroups <*> getList getText <*> getList getText <*> getInt
+
+-- | The first bytes of the file with the imports. See 'artifactMagic'.
+importsMagic :: BS.ByteString
+importsMagic = "aihcimp1"
 
 -- | What a decoder resolves a reference against: the type constructors and
 -- the parts of the artifact. The decoder makes an entry of these tables when

@@ -1216,7 +1216,7 @@ writeArtifact verbose exports package directory source = do
   let name = sourceModuleName source
       scope = fromMaybe (error "missing resolve scope") (lookupModuleExport (ModuleKey package name) exports)
       (artifactBytes, scopeBytes) = encodeResolveArtifactParts (ResolveArtifact name scope)
-  writeModuleArtifact directory name "resolve.cbor" (BL.fromStrict artifactBytes)
+  writeModuleArtifact (T.pack directory) name "resolve.cbor" (BL.fromStrict artifactBytes)
   verbose ("Write resolve context: " <> T.unpack name)
   pure (name, T.pack (stableHash [scopeBytes]))
 

@@ -40,7 +40,7 @@ readArtifactFile path = toRawPath path >>= readRawFile
 
 -- | Read a file of a module. The arguments are the directory of the package,
 -- the name of the module, and the name of the file.
-readModuleArtifact :: FilePath -> Text -> RawFilePath -> IO BS.ByteString
+readModuleArtifact :: Text -> Text -> RawFilePath -> IO BS.ByteString
 readModuleArtifact directory name file = modulePath directory name file >>= readRawFile
 
 readRawFile :: RawFilePath -> IO BS.ByteString
@@ -59,7 +59,7 @@ writeArtifactFile :: FilePath -> BL.ByteString -> IO ()
 writeArtifactFile path contents = toRawPath path >>= (`writeRawFile` contents)
 
 -- | Write a file of a module. See 'readModuleArtifact'.
-writeModuleArtifact :: FilePath -> Text -> RawFilePath -> BL.ByteString -> IO ()
+writeModuleArtifact :: Text -> Text -> RawFilePath -> BL.ByteString -> IO ()
 writeModuleArtifact directory name file contents = modulePath directory name file >>= (`writeRawFile` contents)
 
 writeRawFile :: RawFilePath -> BL.ByteString -> IO ()
@@ -96,13 +96,14 @@ parentDirectory = BC.dropWhileEnd (== '/') . BC.dropWhileEnd (/= '/')
 
 -- | The path of a file of a module. Each part of the name of the module is
 -- a directory, as in 'Aihc.Cli.ModuleProvider.moduleNameDirectory'.
-modulePath :: FilePath -> Text -> RawFilePath -> IO RawFilePath
+modulePath :: Text -> Text -> RawFilePath -> IO RawFilePath
 modulePath directory name file = do
-  rawDirectory <- toRawPath directory
-  rawName <- if T.all isAscii name then pure (TE.encodeUtf8 name) else toRawPath (T.unpack name)
+  rawDirectory <- rawText directory
+  rawName <- rawText name
   pure (BS.concat ([part | not (BS.null rawDirectory), part <- [rawDirectory, "/"]] <> [BC.map separator rawName, "/", file]))
   where
     separator char = if char == '.' then '/' else char
+    rawText text = if T.all isAscii text then pure (TE.encodeUtf8 text) else toRawPath (T.unpack text)
 
 -- | The bytes of a path. An ASCII path has the same bytes in each encoding
 -- of a file system.
