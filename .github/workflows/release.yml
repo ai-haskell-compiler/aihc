@@ -50,6 +50,9 @@ name: Release
 # The homebrew workflow updates the Homebrew formula after you publish the
 # draft release.
 #
+# GitHub sometimes has no free macOS runner. Then a Mac can build the
+# apple-arm64 target: see scripts/release-mac-runner.sh.
+#
 # The ghc-compat job calls the GHC Compatibility workflow. It builds the
 # components with each supported GHC version. It runs at the same time as
 # the build jobs. When it fails, the workflow does not make the draft release.
@@ -155,8 +158,10 @@ jobs:
         include:
           - target: linux-amd64
             runner: ubuntu-24.04
+          # scripts/release-mac-runner.sh sets the variable while its runner
+          # is ready. Without the variable, a runner of GitHub gets the job.
           - target: apple-arm64
-            runner: macos-15
+            runner: ${{ vars.RELEASE_MACOS_RUNNER || 'macos-15' }}
     env:
       TARGET: ${{ matrix.target }}
       VERSION: ${{ needs.version.outputs.version }}
