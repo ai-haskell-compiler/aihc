@@ -50,6 +50,7 @@ module Aihc.Cli.Install.Source
 where
 
 import Aihc.Doc.Table (moduleDocs)
+import Aihc.Cli.ArtifactFile (writeArtifactFile)
 import Aihc.Cli.BuildStamp (TypeDigests (..))
 import Aihc.Cli.InterfaceTyCons (classInfoTyCons, dataTypeInfoTyCons, interfaceNonTermRootTyCons, interfaceTermTyCons, tyConInfoTyCons, typeSchemeTyCons, typeTyCons)
 import Aihc.Cli.ModuleProvider
@@ -1081,8 +1082,7 @@ writeTypeArtifact uniqueBase artifactPath imports boots unitNames source interfa
   let path = artifactPath source
       name = sourceModuleName source
       (artifactBytes, digestBytes) = encodeTypeArtifactParts (TypeArtifact name Map.empty imports boots (filter (/= name) unitNames) uniqueBase interface)
-  makeArtifactDirectory (takeDirectory path)
-  BL.writeFile path artifactBytes
+  writeArtifactFile path artifactBytes
   pure (T.pack (stableHash [BL.toStrict digestBytes]))
 
 -- | The first unique of the facts of a unit. Each unit has its own range of

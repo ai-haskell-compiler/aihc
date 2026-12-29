@@ -561,7 +561,7 @@ getResolutionNamespace = do
     _ -> corrupt "unsupported resolution namespace"
 
 putPackageId :: PackageId -> Put
-putPackageId (PackageId identity) = putText identity
+putPackageId (PackageId identity) = putRepeatedText identity
 
 getPackageId :: Reader PackageId
 getPackageId = PackageId <$> getText
@@ -946,7 +946,7 @@ getOrigin :: Reader (PackageId, Text)
 getOrigin = (,) <$> getPackageId <*> getText
 
 putTextOrigin :: (Text, Text) -> Put
-putTextOrigin (packageId, moduleName) = putText packageId <> putText moduleName
+putTextOrigin (packageId, moduleName) = putRepeatedText packageId <> putText moduleName
 
 getTextOrigin :: Reader (Text, Text)
 getTextOrigin = (,) <$> getText <*> getText
