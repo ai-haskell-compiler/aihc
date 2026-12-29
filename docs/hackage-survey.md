@@ -34,8 +34,8 @@ compile again the packages that failed with aihc, give the option
 - Packages that compile with GHC: 515
 - Packages that compile with aihc: 478
 - Packages that do not compile with GHC: 411
-- Packages whose test suites pass with aihc: 242
-- Packages whose test suites fail with aihc: 18
+- Packages whose test suites pass with aihc: 246
+- Packages whose test suites fail with aihc: 14
 - Packages whose test suites fail with GHC: 65
 
 ## Packages that compile with GHC
@@ -164,7 +164,7 @@ compile again the packages that failed with aihc, give the option
 | copilot-libraries | 4.8.2 | fail | - | In parameterized-utils-2.1.11.0: FC lint failed after specialise top Data.Parameterized.Vector: |
 | cpphs | 1.20.10 | pass | none |  |
 | cql-io | 2.0.0 | fail | - | In cql-io-2.0.0: FC lint failed after simplify [1] Database.CQL.IO.Connection: |
-| criterion | 1.6.5.0 | pass | fail | Test suite sanity: FAIL (exit code 1) |
+| criterion | 1.6.5.0 | pass | pass |  |
 | crypto-api | 0.13.3 | pass | none |  |
 | cryptol | 3.6.0 | fail | - | error: Types.hsc:1:10: fatal error: 'ghc-gmp.h' file not found |
 | crypton | 2.3.1 | pass | fail | timed out after 900 seconds |
@@ -400,7 +400,7 @@ compile again the packages that failed with aihc, give the option
 | random | 1.3.1 | pass | pass |  |
 | ratel | 2.0.0.19 | pass | pass |  |
 | rattletrap | 14.1.4 | pass | ghc fail |  |
-| reactive-banana | 1.3.2.0 | pass | fail | Test suite unit: FAIL (exit code 1) |
+| reactive-banana | 1.3.2.0 | pass | pass |  |
 | rebase | 1.23 | pass | none |  |
 | recursion-schemes | 5.2.3 | pass | pass |  |
 | recv | 0.1.3 | pass | pass |  |
@@ -482,7 +482,7 @@ compile again the packages that failed with aihc, give the option
 | text-builder | 1.0.0.6 | pass | pass |  |
 | text-icu | 0.8.0.5 | pass | ghc fail |  |
 | text-iso8601 | 0.2.0.0 | pass | pass |  |
-| text-short | 0.1.6.1 | pass | fail | timed out after 1800 seconds |
+| text-short | 0.1.6.1 | pass | pass |  |
 | text-show | 3.11.4 | fail | - | In text-show-3.11.4: Template Haskell failed in module TextShow.GHC.Event: The splice cannot use the package ghc-internal of FdKey.) |
 | th-abstraction | 0.7.2.0 | pass | pass |  |
 | th-compat | 0.1.7 | pass | pass |  |
@@ -509,7 +509,7 @@ compile again the packages that failed with aihc, give the option
 | typst-symbols | 0.3 | pass | none |  |
 | tzdata | 0.2.20260911.0 | pass | pass |  |
 | unicode-collation | 0.1.3.7 | pass | pass |  |
-| unicode-data | 0.9.0 | pass | fail | In hspec-core-2.11.18: FC lint failed after simplify [0] Test.Hspec.Core.Extension.Item: |
+| unicode-data | 0.9.0 | pass | pass |  |
 | uniplate | 1.6.13 | pass | none |  |
 | unix | 2.8.8.0 | pass | ghc fail |  |
 | unix-compat | 0.7.4.1 | pass | pass |  |
