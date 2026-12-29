@@ -3,9 +3,9 @@
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE RecordWildCards #-}
 
--- | The description of a heap object as a Haskell value. AIHC cannot read
--- the heap in the way that GHC does, so most functions that make these values
--- raise an exception. The types are the same as in ghc-heap.
+-- | The description of a heap object as a Haskell value. The types are the
+-- same as in ghc-heap. AIHC makes only some of the constructors: see
+-- "GHC.Exts.Heap.Object".
 module GHC.Exts.Heap.Closures
   ( Closure,
     GenClosure (..),

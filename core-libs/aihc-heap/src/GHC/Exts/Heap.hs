@@ -7,8 +7,8 @@
 {-# LANGUAGE TypeOperators #-}
 
 -- | Inspection of heap objects. AIHC heap objects do not have the layout of
--- GHC heap objects. Thus, only the primitive values can be described. Each
--- other function raises an exception.
+-- GHC heap objects. 'getClosureData' describes them with the constructors of
+-- GHC. The functions that need the bytes of a GHC object raise an exception.
 module GHC.Exts.Heap
   ( Closure,
     GenClosure (..),
@@ -44,6 +44,7 @@ import GHC.Exts
 import GHC.Exts.Heap.ClosureTypes
 import GHC.Exts.Heap.Closures
 import GHC.Exts.Heap.InfoTable
+import GHC.Exts.Heap.Object
 import GHC.Exts.Heap.ProfInfo.Types
 import GHC.Exts.Heap.Unsupported
 import GHC.Int
@@ -55,13 +56,12 @@ class HasHeapRep (a :: TYPE rep) where
   -- | Describe a value.
   getClosureData :: a -> IO Closure
 
--- | AIHC cannot describe a boxed object.
+-- | The value is not evaluated.
 instance HasHeapRep (a :: TYPE ('BoxedRep 'Lifted)) where
-  getClosureData _ = unsupported "getClosureData"
+  getClosureData x = objectClosure (Box (unsafeCoerce# x))
 
--- | AIHC cannot describe a boxed object.
 instance HasHeapRep (a :: TYPE ('BoxedRep 'Unlifted)) where
-  getClosureData _ = unsupported "getClosureData"
+  getClosureData x = objectClosure (Box (unsafeCoerce# x))
 
 instance (Int# ~ a) => HasHeapRep (a :: TYPE 'IntRep) where
   getClosureData x = pure IntClosure {ptipe = PInt, intVal = I# x}
@@ -103,4 +103,4 @@ getClosureDataFromHeapRepPrim _ _ _ _ _ = unsupported "getClosureDataFromHeapRep
 
 -- | Describe the value in a 'Box'.
 getBoxedClosureData :: Box -> IO Closure
-getBoxedClosureData (Box a) = getClosureData a
+getBoxedClosureData = objectClosure

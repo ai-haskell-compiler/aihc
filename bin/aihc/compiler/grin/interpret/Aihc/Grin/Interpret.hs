@@ -1575,6 +1575,32 @@ evalPrimitive "compactContainsAny#" [value] = do
   pure [intRuntimeValue (if member == Nothing then 0 else 1)]
 -- The interpreter has no info tables, thus no info table map.
 evalPrimitive "aihcInfoSource#" [_] = pure [RuntimeAddress nullPtr]
+evalPrimitive "aihcClosureShape#" [value] = do
+  (closureType, fields) <- closureView value
+  count <- case value of
+    RuntimeByteArray array -> liftEvalIO (readIORef (grinByteArraySize array))
+    _ -> pure (length fields)
+  pure [intRuntimeValue (closureType + 256 * toInteger count)]
+evalPrimitive "aihcClosureFieldIsPointer#" [value, index] = do
+  field <- expectIntPrimitiveArgument "aihcClosureFieldIsPointer#" index
+  (_, fields) <- closureView value
+  pure [intRuntimeValue (if maybe False isCompactPointer (listElement field fields) then 1 else 0)]
+evalPrimitive "aihcClosurePointer#" [value, index] = do
+  field <- expectIntPrimitiveArgument "aihcClosurePointer#" index
+  (_, fields) <- closureView value
+  pure [fromMaybe value (listElement field fields)]
+evalPrimitive "aihcClosureWord#" [value@(RuntimeByteArray array), index] = do
+  field <- expectIntPrimitiveArgument "aihcClosureWord#" index
+  size <- toInteger <$> liftEvalIO (readIORef (grinByteArraySize array))
+  let readByte offset = readByteArrayElement "aihcClosureWord#" 1 1 readAddressWord8 value (intRuntimeValue offset)
+  octets <- mapM readByte [offset | offset <- [8 * field .. 8 * field + 7], offset < size]
+  pure [RuntimeLit (GrinLitInt WordRep (foldr (\octet rest -> toInteger octet + 256 * rest) 0 octets))]
+evalPrimitive "aihcClosureWord#" [value, index] = do
+  field <- expectIntPrimitiveArgument "aihcClosureWord#" index
+  (_, fields) <- closureView value
+  case listElement field fields of
+    Just (RuntimeLit (GrinLitInt _ word)) -> pure [RuntimeLit (GrinLitInt WordRep (word `mod` (2 ^ (64 :: Int))))]
+    _ -> throwInterpret (InterpretPrimitiveTypeError "aihcClosureWord#" value)
 evalPrimitive "aihcCompactCanCopy#" [value] = do
   node <- compactNode value
   allowed <- case node of
@@ -2538,6 +2564,31 @@ compactNode value@(RuntimeLocation location) = do
     HeapValue node -> pure node
     _ -> pure value
 compactNode value = pure value
+
+-- | The GHC closure type number of a heap object, and its fields. The
+-- numbers are the numbers of @aihc_closure_shape@ in the runtime system.
+closureView :: RuntimeValue -> EvalM (Integer, [RuntimeValue])
+closureView value =
+  case value of
+    RuntimeLocation location -> do
+      cell <- readCell location
+      case cell of
+        HeapSuspended _ fields -> pure (15, fields)
+        HeapValue node@RuntimeNode {} -> closureView node
+        HeapValue result -> pure (27, [result])
+        HeapThread {} -> pure (52, [])
+        _ -> pure (38, [])
+    RuntimeNode (GrinConstructor _ 0) fields -> pure (1, fields)
+    RuntimeNode GrinConstructor {} fields -> pure (25, fields)
+    RuntimeNode GrinClosure {} fields -> pure (8, fields)
+    RuntimeNode GrinThunk {} fields -> pure (15, fields)
+    RuntimeArray (GrinArray reference frozen _) -> do
+      isFrozen <- liftEvalIO (readIORef frozen)
+      fields <- liftEvalIO (readIORef reference)
+      pure (if isFrozen then 46 else 43, fields)
+    RuntimeByteArray {} -> pure (42, [])
+    RuntimeMVar {} -> pure (39, [])
+    _ -> pure (0, [])
 
 nextCompactField :: Integer -> [RuntimeValue] -> Integer
 nextCompactField _ [] = -1
