@@ -50,12 +50,13 @@ module Aihc.Fc.Specialise
   )
 where
 
+import Aihc.Fc.Lint (lintExpr, lintType)
 import Aihc.Fc.Name
 import Aihc.Fc.Simplify (collectSpine, freshenExprFrom, isDictionaryType, isTrivial, maxLocalUnique, substExpr, substTypeExpr)
 import Aihc.Fc.Size (exprSize, programSize)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.TypeOf (substType, substTypes, typeEnvFromProgram)
+import Aihc.Fc.TypeOf (extendBinders, kindsEqual, substType, substTypes, typeEnvFromProgram)
 import Aihc.Fc.Views (exprMentionsAny)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
@@ -65,7 +66,7 @@ import Control.Applicative ((<|>))
 import Control.Monad (zipWithM)
 import Control.DeepSeq (NFData (..))
 import Control.Monad.Trans.State.Strict (State, get, modify', put, runState, state)
-import Data.Either (lefts, rights)
+import Data.Either (isRight, lefts, rights)
 import Data.List (foldl')
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
@@ -150,7 +151,7 @@ specialiseTopProgram primPackage home program =
       origins =
         Map.fromList
           ( [(copy, original) | ((original, _), copy) <- Map.toList (topCopies final)]
-              <> [(copy, original) | (PartialKey original _ _, copy) <- Map.toList (topPartial final)]
+              <> [(copy, original) | (PartialKey original _ _ _, copy) <- Map.toList (topPartial final)]
           )
       locations = inheritLocations origins (programLocations program)
    in if topReport final == mempty then (program, topReport final) else (tidyProgram program {programDecls = decls, programLocations = locations}, topReport final)
@@ -304,7 +305,7 @@ specialiseTopProgram primPackage home program =
           | Just copy <- Map.lookup key (topPartial current),
             ExVar name <- function,
             Just (_, prefix, _) <- Map.lookup name candidates -> do
-              let PartialKey _ mask _ = key
+              let PartialKey _ mask _ _ = key
                   count = prefixLength prefix
                   (typeArguments, dictionaryArguments) = splitAt (length (prefixTypes prefix)) (take count arguments)
                   determined = partialDetermined prefix mask
@@ -334,15 +335,35 @@ specialiseTopProgram primPackage home program =
           content =
             [Left argument | (binder, argument) <- zip (prefixTypes prefix) types, binderName binder `Set.member` determined]
               <> [Right argument | (True, argument) <- zip mask dictionaries]
-      variables <- List.nub . concat <$> mapM argumentTypeVariables content
+      named <- concat <$> mapM argumentTypeVariables content
+      -- The kind of a variable can name a variable that the content does
+      -- not name. The binder of that variable comes first.
+      -- Visit each variable only one time, because kinds can share variables.
+      let kindVariables variable = foldMap (typeVariablesInOrder . binderType) (Map.lookup variable typeScope)
+          visit found variable
+            | variable `elem` found = found
+            | otherwise = variable : foldl' visit found (kindVariables variable)
+          variables = reverse (foldl' visit [] named)
       kinds <- mapM (\variable -> binderType <$> Map.lookup variable typeScope) variables
       let canonical = [Name ("$t" <> T.pack (show index)) SortTypeVariable (OriginLocal (Unique (negate (index + 1)))) | index <- [0 .. length variables - 1]]
           renaming = Map.fromList (zip variables (map TyVar canonical))
           rename = either (Left . substTypes renaming) (Right . substTypeExpr renaming)
           binders = zipWith Binder canonical (map (substTypes renaming) kinds)
-      pure (PartialKey name mask (map rename content), binders, variables)
+          canonicalContent = map rename content
+      -- Evidence of the caller can refine a variable kind, for example with
+      -- @k ~ Type@. A copy does not have that evidence. A call gets no copy
+      -- when its arguments are ill-kinded without it. Only a kind that
+      -- names a variable can need such evidence.
+      let copyEnv = extendBinders env binders
+          closedKinds = all (Set.null . typeVariables . binderType) binders
+          determinedBinders = [binder | binder <- prefixTypes prefix, binderName binder `Set.member` determined]
+          fixedTypes = zip determinedBinders (lefts canonicalContent)
+          fixedSubst = Map.fromList [(binderName binder, argument) | (binder, argument) <- fixedTypes]
+          hasKind (binder, argument) = either (const False) (kindsEqual copyEnv (substTypes fixedSubst (binderType binder))) (lintType copyEnv argument)
+      True <- Just (closedKinds || (all hasKind fixedTypes && all (isRight . lintExpr copyEnv) (rights canonicalContent)))
+      pure (PartialKey name mask (map binderType binders) canonicalContent, binders, variables)
     makePartialCopy :: PartialKey -> [Binder] -> State TopState [Decl]
-    makePartialCopy key@(PartialKey name mask content) binders = do
+    makePartialCopy key@(PartialKey name mask _ content) binders = do
       current <- get
       case Map.lookup name candidates of
         Just (declaration, prefix, inner)
@@ -378,12 +399,24 @@ specialiseTopProgram primPackage home program =
         _ -> pure []
 
 -- | The type parameters of a prefix that the fixed dictionaries of a
--- partial copy name.
+-- partial copy name. See 'prefixVariables'.
 partialDetermined :: Prefix -> [Bool] -> Set Name
 partialDetermined prefix mask =
-  Set.intersection
-    (Set.fromList (map binderName (prefixTypes prefix)))
-    (Set.unions [typeVariables (binderType binder) | (True, binder) <- zip mask (prefixDictionaries prefix)])
+  prefixVariables prefix [binder | (True, binder) <- zip mask (prefixDictionaries prefix)]
+
+-- | The type parameters of a prefix that the types of some dictionary
+-- parameters name, and the ones that the kinds of these parameters name.
+-- A copy that fixes a type parameter must also fix the parameters of its
+-- kind.
+prefixVariables :: Prefix -> [Binder] -> Set Name
+prefixVariables prefix dictionaries =
+  -- The kind of a parameter names only parameters in front of it.
+  foldr addKind named (prefixTypes prefix) `Set.intersection` Set.fromList (map binderName (prefixTypes prefix))
+  where
+    named = Set.unions (map (typeVariables . binderType) dictionaries)
+    addKind binder found
+      | binderName binder `Set.member` found = found <> typeVariables (binderType binder)
+      | otherwise = found
 
 -- | Whether a dictionary argument names only top-level values, with any
 -- types: a constant instance at the types of the caller.
@@ -516,9 +549,11 @@ data TopState = TopState
 
 -- | The key of a copy for a call whose dictionary arguments are static up
 -- to the type variables of the caller: the function, which dictionary
--- slots the copy fixes, and the type and dictionary arguments of those
--- slots, with the type variables of the caller in canonical names.
-data PartialKey = PartialKey !Name ![Bool] ![Arg]
+-- slots the copy fixes, the kinds of the type variables of the caller, and
+-- the type and dictionary arguments of those slots. The type variables have
+-- canonical names. Without the kinds, a call at @f a@ with
+-- @f : Natural -> Type@ would take the copy for @f : Type -> Type@.
+data PartialKey = PartialKey !Name ![Bool] ![Type] ![Arg]
   deriving (Eq, Ord)
 
 -- | The type parameters of a prefix that a copy is made for: all of them,
@@ -536,7 +571,7 @@ dictionaryTypes :: Prefix -> [Binder]
 dictionaryTypes prefix =
   [binder | binder <- prefixTypes prefix, Set.member (binderName binder) named]
   where
-    named = Set.unions (map (typeVariables . binderType) (prefixDictionaries prefix))
+    named = prefixVariables prefix (prefixDictionaries prefix)
 
 -- | The arguments of a call for the given static types and the
 -- dictionaries of a prefix: the key of a top-level copy.
