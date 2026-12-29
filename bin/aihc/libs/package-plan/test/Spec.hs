@@ -80,7 +80,7 @@ main =
       testCase "runs CPP on a .cpphs source without the CPP extension" test_cpphsSourceRunsCpp,
       testCase "explains a failed solve" test_explainsFailure,
       testCase "reports an unknown package" test_reportsUnknownPackage,
-      testCase "avoids and reports a package that aihc cannot build" test_reportsUnsupportedPackage,
+      testCase "reports a package that aihc cannot build and does not use older releases" test_reportsUnsupportedPackage,
       testCase "applies version and flag constraints" test_appliesConstraints,
       testCase "finds a known incompatibility and its fix" test_findsKnownIncompatibility,
       testCase "only searches flags that guard build-depends" test_searchableFlags,
@@ -944,29 +944,36 @@ test_explainsFailure = do
         ]
         (lines (renderSolveFailure failure))
 
--- A package that aihc cannot build has releases, but the solver must not
--- choose one. A plan that can avoid it does. A plan that cannot names the
--- chain of dependencies to it.
+-- The solver must not go back to an older release to avoid a package that
+-- aihc cannot build. The version range of the dependency on it does not
+-- change that. An automatic flag can avoid it, because the release stays
+-- the same.
 test_reportsUnsupportedPackage :: Assertion
 test_reportsUnsupportedPackage = do
-  let packages =
+  let packages midFlags midLibrary =
         universe
           [ ("root", "0.1", False, local, cabalFile "root" "0.1" [] ["build-depends: mid"]),
-            ("mid", "2.0", False, hackage, cabalFile "mid" "2.0" [] ["build-depends: bad"]),
+            ("mid", "2.0", False, hackage, cabalFile "mid" "2.0" midFlags midLibrary),
             ("mid", "1.0", False, hackage, cabalFile "mid" "1.0" [] []),
             ("bad", "1.0", False, hackage, cabalFile "bad" "1.0" [] [])
           ]
       config = (configFor ["root"]) {configUnsupported = Map.singleton (mkPackageName "bad") "no reason"}
-  solution <- expectSolution (solveWith packages config)
-  assertEqual "the older mid avoids bad" [("mid", "1.0"), ("root", "0.1")] (chosen solution)
-  case solveWith packages config {configConstraints = [ConstraintVersion (mkPackageName "mid") (range ">=2")]} of
-    Right found -> assertFailure ("expected a failure, got " <> show (chosen found))
-    Left failure -> do
+      needsBad = packages [] ["build-depends: bad >=7"]
+  case solveWith needsBad config of
+    Left failure@(NeedsUnsupported _) ->
       assertEqual
-        "the chain to bad"
-        [UnsupportedDependency (mkPackageName "bad") "no reason" (map mkPackageName ["root", "mid", "bad"])]
-        (unsupportedDependencies failure)
-      assertBool (renderSolveFailure failure) ("mid-2.0 needs bad, which aihc cannot build" `isInfixOf` renderSolveFailure failure)
+        "the message"
+        [ "The plan needs packages that aihc cannot build:",
+          "  bad: no reason.",
+          "    Dependency chain: root-0.1 -> mid-2.0 -> bad"
+        ]
+        (lines (renderSolveFailure failure))
+    Left failure -> assertFailure (renderSolveFailure failure)
+    Right found -> assertFailure ("expected a failure, got " <> show (chosen found))
+  older <- expectSolution (solveWith needsBad config {configConstraints = [ConstraintVersion (mkPackageName "mid") (range "<2")]})
+  assertEqual "a constraint selects the older mid" [("mid", "1.0"), ("root", "0.1")] (chosen older)
+  flagged <- expectSolution (solveWith (packages ["flag fast", "  default: True", "  manual: False"] ["if flag(fast)", "  build-depends: bad"]) config)
+  assertEqual "the flag avoids bad" [("mid", "2.0"), ("root", "0.1")] (chosen flagged)
 
 test_reportsUnknownPackage :: Assertion
 test_reportsUnknownPackage = do
