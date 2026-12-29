@@ -291,11 +291,6 @@ A patch can also replace a use of an interface that aihc does not have. An
 example is `text-show-instances`. It gives the result of `to_HPJ_Doc` to
 `pretty`, but the Template Haskell library of aihc has its own document type.
 
-A patch can also add the modules that a setup program writes, because aihc
-does not run `Setup.hs`. An example is `proto-lens-protobuf-types`. Its setup
-program runs `protoc` and `proto-lens-protoc`, and the second tool needs the
-`ghc` library.
-
 The patches are in `core-libs/aihc-data/patches`, thus a release executable
 contains them. Each release has a directory `NAME-VERSION` with unified
 diffs:

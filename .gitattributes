@@ -1,2 +1,1 @@
 core-libs/aihc-rts/wasm/generated/** linguist-generated=true -diff
-core-libs/aihc-data/patches/proto-lens-protobuf-types-*/source-*.patch linguist-generated=true -diff
