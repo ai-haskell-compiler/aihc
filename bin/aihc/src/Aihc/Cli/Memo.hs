@@ -5,7 +5,7 @@ module Aihc.Cli.Memo
   )
 where
 
-import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, retry, writeTVar)
+import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, retry, writeTVar)
 import Control.Exception (SomeAsyncException, SomeException, fromException, mask, throwIO, try)
 import Control.Monad (join)
 import Data.Map.Strict (Map)
@@ -33,7 +33,16 @@ newMemo = do
 -- that waits looks at the key again after each change of the table. There
 -- are at most as many of these tasks as workers.
 memoize :: (Ord key) => TVar (Map key (MemoSlot value)) -> key -> IO value -> IO value
-memoize table key action =
+memoize table key action = do
+  -- Almost always the table has the result. Then a transaction is not
+  -- necessary.
+  known <- readTVarIO table
+  case Map.lookup key known of
+    Just (MemoDone result) -> either throwIO pure result
+    _ -> claim table key action
+
+claim :: (Ord key) => TVar (Map key (MemoSlot value)) -> key -> IO value -> IO value
+claim table key action =
   join $ mask $ \restore -> do
     found <- atomically $ do
       entries <- readTVar table

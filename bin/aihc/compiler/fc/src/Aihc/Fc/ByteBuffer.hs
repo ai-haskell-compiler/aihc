@@ -17,6 +17,7 @@ module Aihc.Fc.ByteBuffer
     putText,
     putTexts,
     putArray,
+    appendAtMost,
 
     -- * Items without a CBOR form
     putRaw,
@@ -41,13 +42,17 @@ import Data.Text.Encoding qualified as TE
 import Data.Text.Internal (Text (..))
 import Data.Text.Unsafe (lengthWord8)
 import Data.Word (Word32, Word64, Word8)
-import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, withForeignPtr)
+import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray)
 import Foreign.Marshal.Utils (copyBytes)
-import Foreign.Ptr (Ptr, castPtr, plusPtr)
+import Foreign.Ptr (Ptr, castPtr, minusPtr, plusPtr)
 import Foreign.Storable (peekElemOff, pokeByteOff, pokeElemOff)
+import GHC.ForeignPtr (unsafeWithForeignPtr)
 
 -- | The memory, and two counts outside the heap objects: the number of
 -- bytes in use, and the number of bytes in the memory.
+--
+-- The functions use 'unsafeWithForeignPtr', because each of their actions
+-- ends. The safe function makes a heap object for each item.
 data ByteBuffer = ByteBuffer !(IORef (ForeignPtr Word8)) !(ForeignPtr Int)
 
 newByteBuffer :: IO ByteBuffer
@@ -58,7 +63,7 @@ newByteBufferOf :: Int -> IO ByteBuffer
 newByteBufferOf capacity = do
   memory <- BSI.mallocByteString capacity >>= newIORef
   counts <- mallocForeignPtrArray 2
-  withForeignPtr counts $ \pointer -> do
+  unsafeWithForeignPtr counts $ \pointer -> do
     pokeElemOff pointer 0 0
     pokeElemOff pointer 1 capacity
   pure (ByteBuffer memory counts)
@@ -66,9 +71,9 @@ newByteBufferOf capacity = do
 -- | A copy of the bytes in the buffer.
 byteBufferBytes :: ByteBuffer -> IO BS.ByteString
 byteBufferBytes (ByteBuffer memory counts) = do
-  used <- withForeignPtr counts (`peekElemOff` 0)
+  used <- unsafeWithForeignPtr counts (`peekElemOff` 0)
   bytes <- readIORef memory
-  BSI.create used $ \target -> withForeignPtr bytes $ \source -> copyBytes target source used
+  BSI.create used $ \target -> unsafeWithForeignPtr bytes $ \source -> copyBytes target source used
 
 -- | The bytes in the buffer without a copy. The result keeps all the memory
 -- of the buffer. After this function, write nothing to the buffer.
@@ -79,13 +84,20 @@ takeByteBuffer buffer@(ByteBuffer memory _) = do
 
 -- | The number of bytes in the buffer.
 byteBufferSize :: ByteBuffer -> IO Int
-byteBufferSize (ByteBuffer _ counts) = withForeignPtr counts (`peekElemOff` 0)
+byteBufferSize (ByteBuffer _ counts) = unsafeWithForeignPtr counts (`peekElemOff` 0)
 
 -- | Give the action the place for a number of new bytes. The action must
 -- write all of them.
 append :: ByteBuffer -> Int -> (Ptr Word8 -> IO ()) -> IO ()
-append (ByteBuffer memory counts) size write =
-  withForeignPtr counts $ \pointer -> do
+append buffer size write =
+  appendAtMost buffer size (\target -> (target `plusPtr` size) <$ write target)
+{-# INLINE append #-}
+
+-- | Give the action the place for at most the given number of new bytes. The
+-- action gives the place after the last byte that it wrote.
+appendAtMost :: ByteBuffer -> Int -> (Ptr Word8 -> IO (Ptr Word8)) -> IO ()
+appendAtMost (ByteBuffer memory counts) size write =
+  unsafeWithForeignPtr counts $ \pointer -> do
     used <- peekElemOff pointer 0
     capacity <- peekElemOff pointer 1
     let end = used + size
@@ -93,13 +105,13 @@ append (ByteBuffer memory counts) size write =
       let larger = max end (2 * capacity)
       old <- readIORef memory
       new <- BSI.mallocByteString larger
-      withForeignPtr old $ \source -> withForeignPtr new $ \target -> copyBytes target source used
+      unsafeWithForeignPtr old $ \source -> unsafeWithForeignPtr new $ \target -> copyBytes target source used
       writeIORef memory new
       pokeElemOff pointer 1 larger
     bytes <- readIORef memory
-    withForeignPtr bytes $ \target -> write (target `plusPtr` used)
-    pokeElemOff pointer 0 end
-{-# INLINE append #-}
+    written <- unsafeWithForeignPtr bytes $ \target -> (`minusPtr` target) <$> write (target `plusPtr` used)
+    pokeElemOff pointer 0 written
+{-# INLINE appendAtMost #-}
 
 -- | Write the major type and the value of an item, in the shortest form.
 putMajor :: ByteBuffer -> Word8 -> Word64 -> IO ()

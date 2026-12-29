@@ -133,6 +133,8 @@ data PackageContext = PackageContext
     contextCorpus :: !CorpusPackage,
     contextPackage :: !Package,
     contextDirectory :: !FilePath,
+    -- | 'contextDirectory' as a text, for the paths of the artifacts.
+    contextDirectoryKey :: !Text,
     contextProvider :: !ModuleProvider,
     contextPrimitive :: !PackageId,
     contextEvents :: !(Event -> IO ()),
@@ -237,6 +239,7 @@ measurePackage clock phase paths events hidden FinishedPackages {finishedByName 
             contextCorpus = corpus,
             contextPackage = resolvePackage,
             contextDirectory = directory,
+            contextDirectoryKey = T.pack directory,
             contextProvider = provider,
             contextPrimitive = primitiveOf resolvePackage dependencies,
             contextEvents = events,
@@ -591,7 +594,7 @@ resolveStep context clock enter below unit = do
       Left failure -> pure (Left (Stop PhaseResolve "error" (maybe "name resolution failed" resolveMessage (firstOf (failureErrors failure)))))
       Right resolved -> do
         charge clock resolveWriteCost . forM_ sources $ \source ->
-          writeArtifact (const (pure ())) exports package (contextDirectory context) source
+          writeArtifact (const (pure ())) exports package (contextDirectoryKey context) source
         pure (Right (exports, resolved))
   where
     package = contextPackage context

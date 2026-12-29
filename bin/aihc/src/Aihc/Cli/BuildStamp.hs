@@ -61,6 +61,7 @@ where
 
 import Aihc.Cbor (Cbor (..), cborArray, cborText, decodeCbor, encodeCbor, expectArray, getText, (<*!>))
 import Aihc.Cli.ArtifactCache (hashField)
+import Aihc.Cli.ArtifactFile (writeArtifactFileAtomically)
 import Aihc.Cli.Sha256 qualified as SHA256
 import Control.Exception (IOException, evaluate, try)
 import Control.Monad (filterM, forM, forM_, unless, (<$!>))
@@ -77,7 +78,7 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Word (Word64)
 import Numeric (showHex)
-import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, renameFile)
+import System.Directory (canonicalizePath, doesFileExist)
 import System.FilePath (joinPath, splitDirectories, takeDirectory, takeFileName, (</>))
 import System.Posix.Files (FileStatus, fileSize, getFileStatus, isRegularFile, modificationTimeHiRes)
 
@@ -619,16 +620,7 @@ writeStamp = writeRecord
 
 -- | Write a record that describes no files, such as 'PackageDigests'.
 writeRecord :: (Cbor record) => FilePath -> record -> IO ()
-writeRecord path record = do
-  createDirectoryIfMissing True (takeDirectory path)
-  writeAtomic path (encodeCbor record)
-
--- | Write a whole file and then rename it, so a reader never sees a part.
-writeAtomic :: FilePath -> BL.ByteString -> IO ()
-writeAtomic path bytes = do
-  let temporary = path <> ".tmp"
-  BL.writeFile temporary bytes
-  renameFile temporary path
+writeRecord path record = writeArtifactFileAtomically path (encodeCbor record)
 
 -- | Record the artifact files of a unit as they are now. The paths are
 -- relative to the build directory of the package.

@@ -463,7 +463,7 @@ runResolveUnit context runtimes runtime = do
       scopeHashes <-
         if success
           then do
-            digests <- forM sources $ \source -> writeArtifact verbose unitExports resolvePackage storePath source
+            digests <- forM sources $ \source -> writeArtifact verbose unitExports resolvePackage (taskStoreKey context) source
             forM_ (zip sources packageModules) $ \(source, moduleUnit) ->
               BL.writeFile (storePath </> docsPath source) (encodeModuleDocs (sourceModuleDocs source (moduleUnitSource moduleUnit) (moduleUnitAst moduleUnit)))
             files <- stampFiles (taskStampRoots context) (map resolvePath sources <> map docsPath sources)
