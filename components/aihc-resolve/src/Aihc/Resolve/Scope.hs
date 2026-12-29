@@ -1273,15 +1273,15 @@ selectTypeWithMembers hasSelectorNames name scopes namedMembers withAll =
   emptyScope
     { scopeTerms =
         if hasSelectorNames
-          then Map.unions [ownedSelectors, selectorNames, selectKeysAmong scopeTerms (memberSet `Set.difference` fieldOnlyLabels) scopes]
-          else selectKeysAmong scopeTerms memberSet scopes,
+          then Map.unions [ownedSelectors, selectorNames, selectKeysAmong scopeTerms (termMembers `Set.difference` fieldOnlyLabels) scopes]
+          else selectKeysAmong scopeTerms termMembers scopes,
       scopeTypes = Map.unions [selectKeysAmong scopeTypes (Set.singleton name) scopes, selectKeysAmong scopeTypes associatedSet scopes, dataConstructorTypes],
       scopeConstructors = bundledConstructors,
       scopeRecordFields = selectNames recordFieldsAmong constructorMembers `Map.union` exportedFields,
       scopeMethods = maybe Map.empty (Map.singleton name) (firstEntry scopeMethods name scopes),
       scopeAssociatedTypes =
         if null bundledAssociatedTypes then Map.empty else Map.singleton name bundledAssociatedTypes,
-      scopeFixities = selectKeysAmong scopeFixities memberSet scopes,
+      scopeFixities = selectKeysAmong scopeFixities termMembers scopes,
       scopeTypeFixities = selectKeysAmong scopeTypeFixities (Set.insert name associatedSet) scopes
     }
   where
@@ -1289,10 +1289,17 @@ selectTypeWithMembers hasSelectorNames name scopes namedMembers withAll =
       | withAll = namedMembers <> ownMembers
       | otherwise = namedMembers
     memberSet = Set.fromList members
+    -- An associated type is a type name only. A term with the same name is
+    -- a different entity: an imported operator, or a constructor of an
+    -- associated data family. As in GHC, the item does not give that term,
+    -- unless the term is also a member, such as a method of the class.
+    termMembers
+      | null bundledAssociatedTypes = memberSet
+      | otherwise = memberSet `Set.difference` (associatedSet `Set.difference` Set.fromList (termMembersAmong name scopes))
     uniqueMembers = nubNames members
     -- Most members are fields and methods. Such a name is not the name of a
     -- constructor or of a type.
-    constructorMembers = Set.filter canNameConstructor memberSet
+    constructorMembers = Set.filter canNameConstructor termMembers
     associatedSet = Set.fromList bundledAssociatedTypes
     knownConstructors = constructorsAmong name scopes
     existingConstructors = fromMaybe [] knownConstructors
@@ -1352,7 +1359,7 @@ selectTypeWithMembers hasSelectorNames name scopes namedMembers withAll =
     -- types in the scope.
     foreignMembers
       | null namedMembers = []
-      | otherwise = [member | member <- nubNames namedMembers, member `Set.notMember` Set.fromList ownMembers, isJust (firstEntry scopeTerms member scopes)]
+      | otherwise = [member | member <- nubNames namedMembers, member `Set.member` termMembers, member `Set.notMember` Set.fromList ownMembers, isJust (firstEntry scopeTerms member scopes)]
     ownMembers = allTypeMembersAmong name scopes
     bundledPatternSynonyms
       | null foreignMembers = []
@@ -1420,11 +1427,16 @@ recordFieldsAmong constructor scopes =
 -- | 'allTypeMembers' for the union of some scopes.
 allTypeMembersAmong :: Text -> [Scope] -> [Text]
 allTypeMembersAmong name scopes =
-  constructors <> recordFields <> membersOf scopeMethods <> membersOf scopeAssociatedTypes
+  termMembersAmong name scopes <> fromMaybe [] (firstEntry scopeAssociatedTypes name scopes)
+
+-- | The members of a type or class that are terms: the constructors, the
+-- record fields, and the methods.
+termMembersAmong :: Text -> [Scope] -> [Text]
+termMembersAmong name scopes =
+  constructors <> recordFields <> fromMaybe [] (firstEntry scopeMethods name scopes)
   where
     constructors = fromMaybe [] (constructorsAmong name scopes)
     recordFields = concatMap (\constructor -> fromMaybe [] (recordFieldsAmong constructor scopes)) constructors
-    membersOf entries = fromMaybe [] (firstEntry entries name scopes)
 
 -- | The names of the first list, and then the names that only the second
 -- list has. The result has each name one time.
