@@ -1377,7 +1377,7 @@ selectTypeWithMembers hasSelectorNames name scopes namedMembers withAll =
     -- unless the term is also a member, such as a method of the class.
     termMembers
       | null bundledAssociatedTypes = memberSet
-      | otherwise = memberSet `Set.difference` (associatedSet `Set.difference` Set.fromList (termMembersWith existingConstructors fieldsOf name scopes))
+      | otherwise = memberSet `Set.difference` (associatedSet `Set.difference` Set.fromList ownTermMembers)
     uniqueMembers = nubNames members
     -- Most members are fields and methods. Such a name is not the name of a
     -- constructor or of a type.
@@ -1429,7 +1429,7 @@ selectTypeWithMembers hasSelectorNames name scopes namedMembers withAll =
     -- give it.
     fieldOnlyLabels = Set.fromList [member | (member, _, _) <- fieldOnlyFields]
     bundledAssociatedTypes =
-      nubNames ([member | member <- fromMaybe [] (firstEntry scopeAssociatedTypes name scopes), member `Set.member` memberSet] <> filter isAssociated members)
+      nubNames ([member | member <- ownAssociatedTypes, member `Set.member` memberSet] <> filter isAssociated members)
     -- See 'isAssociatedType'. A data family can have the name of the
     -- class, thus the constructors do not show that the type is no class.
     isAssociated member
@@ -1447,7 +1447,14 @@ selectTypeWithMembers hasSelectorNames name scopes namedMembers withAll =
     foreignMembers
       | null namedMembers = []
       | otherwise = [member | member <- nubNames namedMembers, member `Set.member` termMembers, member `Set.notMember` Set.fromList ownMembers, isJust (firstEntry scopeTerms member scopes)]
-    ownMembers = typeMembersWith existingConstructors fieldsOf name scopes
+    ownMembers = ownTermMembers <> ownAssociatedTypes
+    ownTermMembers = termMembersWith existingConstructors fieldsOf name scopes
+    -- An item @D.T (P)@ can bundle a pattern synonym @P@ with a data type.
+    -- A different scope can have a class @T@ with an associated type @P@.
+    -- That class is not the parent, thus only a scope with the type of the
+    -- item gives the associated types.
+    ownAssociatedTypes =
+      fromMaybe [] (firstEntry scopeAssociatedTypes name [scope | scope <- scopes, Map.lookup name (scopeTypes scope) == itemType])
     bundledPatternSynonyms
       | null foreignMembers = []
       | otherwise = filter (`Set.notMember` otherMembers) foreignMembers
@@ -1522,16 +1529,12 @@ recordFieldsAmong constructor scopes =
 -- | 'allTypeMembers' for the union of some scopes.
 allTypeMembersAmong :: Text -> [Scope] -> [Text]
 allTypeMembersAmong name scopes =
-  typeMembersWith (fromMaybe [] (constructorsAmong name scopes)) (`recordFieldsAmong` scopes) name scopes
+  termMembersWith (fromMaybe [] (constructorsAmong name scopes)) (`recordFieldsAmong` scopes) name scopes
+    <> fromMaybe [] (firstEntry scopeAssociatedTypes name scopes)
 
--- | 'allTypeMembersAmong' for a type with known constructors. The function
+-- | The members of a type that are terms: the constructors, the record
+-- fields, and the methods. The type has known constructors. The function
 -- gives the record fields of a constructor.
-typeMembersWith :: [Text] -> (Text -> Maybe [Text]) -> Text -> [Scope] -> [Text]
-typeMembersWith constructors fieldsOf name scopes =
-  termMembersWith constructors fieldsOf name scopes <> fromMaybe [] (firstEntry scopeAssociatedTypes name scopes)
-
--- | The members of 'typeMembersWith' that are terms: the constructors, the
--- record fields, and the methods.
 termMembersWith :: [Text] -> (Text -> Maybe [Text]) -> Text -> [Scope] -> [Text]
 termMembersWith constructors fieldsOf name scopes =
   constructors <> recordFields <> fromMaybe [] (firstEntry scopeMethods name scopes)
