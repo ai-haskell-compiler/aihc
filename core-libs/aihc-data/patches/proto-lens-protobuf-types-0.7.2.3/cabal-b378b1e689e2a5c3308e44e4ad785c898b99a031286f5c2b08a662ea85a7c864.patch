@@ -1,0 +1,64 @@
+Use the modules that the source patch adds. The setup program of this package
+runs protoc and proto-lens-protoc to write these modules. aihc does not run a
+setup program, and proto-lens-protoc needs the ghc library.
+
+--- a/proto-lens-protobuf-types.cabal
++++ b/proto-lens-protobuf-types.cabal
+@@ -16,7 +16,7 @@
+ copyright:      Google Inc.
+ license:        BSD3
+ license-file:   LICENSE
+-build-type:     Custom
++build-type:     Simple
+ extra-source-files:
+     Changelog.md
+     proto-src/google/protobuf/any.proto
+@@ -37,12 +37,6 @@
+   location: https://github.com/google/proto-lens
+   subdir: proto-lens-protobuf-types
+ 
+-custom-setup
+-  setup-depends:
+-      Cabal >=3 && <3.17
+-    , base >=4.10 && <4.23
+-    , proto-lens-setup ==0.4.*
+-
+ library
+   exposed-modules:
+       Data.ProtoLens.Any
+@@ -71,35 +65,8 @@
+       Proto.Google.Protobuf.Type_Fields
+       Proto.Google.Protobuf.Wrappers
+       Proto.Google.Protobuf.Wrappers_Fields
+-  autogen-modules:
+-      Proto.Google.Protobuf.Any
+-      Proto.Google.Protobuf.Any_Fields
+-      Proto.Google.Protobuf.Api
+-      Proto.Google.Protobuf.Api_Fields
+-      Proto.Google.Protobuf.Compiler.Plugin
+-      Proto.Google.Protobuf.Compiler.Plugin_Fields
+-      Proto.Google.Protobuf.Descriptor
+-      Proto.Google.Protobuf.Descriptor_Fields
+-      Proto.Google.Protobuf.Duration
+-      Proto.Google.Protobuf.Duration_Fields
+-      Proto.Google.Protobuf.Empty
+-      Proto.Google.Protobuf.Empty_Fields
+-      Proto.Google.Protobuf.FieldMask
+-      Proto.Google.Protobuf.FieldMask_Fields
+-      Proto.Google.Protobuf.SourceContext
+-      Proto.Google.Protobuf.SourceContext_Fields
+-      Proto.Google.Protobuf.Struct
+-      Proto.Google.Protobuf.Struct_Fields
+-      Proto.Google.Protobuf.Timestamp
+-      Proto.Google.Protobuf.Timestamp_Fields
+-      Proto.Google.Protobuf.Type
+-      Proto.Google.Protobuf.Type_Fields
+-      Proto.Google.Protobuf.Wrappers
+-      Proto.Google.Protobuf.Wrappers_Fields
+   hs-source-dirs:
+       src
+-  build-tool-depends:
+-      proto-lens-protoc:proto-lens-protoc
+   build-depends:
+       base >=4.10 && <4.23
+     , lens-family >=1.2 && <2.2
