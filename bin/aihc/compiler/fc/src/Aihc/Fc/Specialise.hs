@@ -56,7 +56,7 @@ import Aihc.Fc.Simplify (collectSpine, freshenExprFrom, isDictionaryType, isTriv
 import Aihc.Fc.Size (exprSize, programSize)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.TypeOf (extendBinders, substType, substTypes, typeEnvFromProgram)
+import Aihc.Fc.TypeOf (extendBinders, kindsEqual, substType, substTypes, typeEnvFromProgram)
 import Aihc.Fc.Views (exprMentionsAny)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
@@ -338,8 +338,12 @@ specialiseTopProgram primPackage home program =
       named <- concat <$> mapM argumentTypeVariables content
       -- The kind of a variable can name a variable that the content does
       -- not name. The binder of that variable comes first.
-      let withKind variable = concatMap withKind (foldMap (typeVariablesInOrder . binderType) (Map.lookup variable typeScope)) <> [variable]
-          variables = List.nub (concatMap withKind named)
+      -- Visit each variable only one time, because kinds can share variables.
+      let kindVariables variable = foldMap (typeVariablesInOrder . binderType) (Map.lookup variable typeScope)
+          visit found variable
+            | variable `elem` found = found
+            | otherwise = variable : foldl' visit found (kindVariables variable)
+          variables = reverse (foldl' visit [] named)
       kinds <- mapM (\variable -> binderType <$> Map.lookup variable typeScope) variables
       let canonical = [Name ("$t" <> T.pack (show index)) SortTypeVariable (OriginLocal (Unique (negate (index + 1)))) | index <- [0 .. length variables - 1]]
           renaming = Map.fromList (zip variables (map TyVar canonical))
@@ -352,7 +356,11 @@ specialiseTopProgram primPackage home program =
       -- names a variable can need such evidence.
       let copyEnv = extendBinders env binders
           closedKinds = all (Set.null . typeVariables . binderType) binders
-      True <- Just (closedKinds || all (either (isRight . lintType copyEnv) (isRight . lintExpr copyEnv)) canonicalContent)
+          determinedBinders = [binder | binder <- prefixTypes prefix, binderName binder `Set.member` determined]
+          fixedTypes = zip determinedBinders (lefts canonicalContent)
+          fixedSubst = Map.fromList [(binderName binder, argument) | (binder, argument) <- fixedTypes]
+          hasKind (binder, argument) = either (const False) (kindsEqual copyEnv (substTypes fixedSubst (binderType binder))) (lintType copyEnv argument)
+      True <- Just (closedKinds || (all hasKind fixedTypes && all (isRight . lintExpr copyEnv) (rights canonicalContent)))
       pure (PartialKey name mask (map binderType binders) canonicalContent, binders, variables)
     makePartialCopy :: PartialKey -> [Binder] -> State TopState [Decl]
     makePartialCopy key@(PartialKey name mask _ content) binders = do
