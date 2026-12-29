@@ -15,6 +15,7 @@ New features:
   On Linux, the default is nine tenths of the memory limit of the control group.
   Near the limit, the collector uses more time and less memory.
 - Add a profile of the collector to the runtime statistics.
+- Add a patch for the Hackage release `hsignal-0.2.7.5`, which did not compile on arm64.
 
 Corrections of the compiler:
 
