@@ -27,7 +27,8 @@
 -- is known to be that constructor, or a case or a strict let around such
 -- an argument whose scrutinee is a safe primitive call. A field of an
 -- unlifted type must also be a safe primitive call or trivial, because the
--- call computes it.
+-- call computes it. A case that evaluates a lifted variable stays in the
+-- argument, because the variable can be a thunk that never ends.
 --
 -- A position is specialised only when every recursive call gives the
 -- constructor there, so that the copy calls only itself, and when a call
@@ -56,13 +57,20 @@ module Aihc.Fc.CallPattern
   ( CallPatternReport (..),
     callPatternProgram,
     callPatternRounds,
+
+    -- * Parts that "Aihc.Fc.RecursivePattern" also uses
+    Position (..),
+    constructorValue,
+    letConstructor,
+    rebuildPositions,
+    underLambdas,
   )
 where
 
 import Aihc.Fc.Demand (hasStrictLiftedField, productConstructor)
 import Aihc.Fc.Name
 import Aihc.Fc.Simplify (collectSpine, freshenExprFrom, isTrivial, maxLocalUnique, safePrimitiveCall, simplifyProgramValues, substExpr)
-import Aihc.Fc.Size (isLiftedBinder, isLiftedType)
+import Aihc.Fc.Size (isLiftedBinder, isLiftedExpr, isLiftedType)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (TypeEnv (..), evaluateTypeEnv, extendBinder, repOf, substType, typeEnvFromProgram)
@@ -311,34 +319,7 @@ specialiseLoop original env lets (Bind binder rhs) body =
               (copyInner, copyCalls) <- rewriteCalls env (known chosen <> outerKnown) loop inner
               (originalInner, originalCalls) <- rewriteCalls env outerKnown loop inner
               (body', bodyCalls) <- rewriteCalls env outerKnown loop body
-              -- The copy builds the value again with the constructor, for
-              -- the uses that need it whole. A strict field holds an
-              -- evaluated value, and each field of the copy comes from a
-              -- constructor application or from a parameter of the copy.
-              -- Thus a lifted strict field is evaluated already. The copy
-              -- evaluates each such field once, at its start, which only
-              -- tests the value. The value that it builds again is then a
-              -- constructor of evaluated fields with no evaluation in it.
-              -- A use of the value in a lazy position, such as the state
-              -- that a loop gives back, then allocates the value and no
-              -- thunk.
-              let rebuild p = Bind (positionBinder p) (List.foldl' ExApp (List.foldl' ExTyApp (ExVar (positionConstructor p)) (positionArguments p)) [ExVar (binderName field) | field <- positionFieldBinders p])
-                  strictFields p =
-                    [ binderName field
-                    | (index, field) <- zip [0 :: Int ..] (positionFieldBinders p),
-                      index `IntSet.member` MonoidMap.get (positionConstructor p) (teConStrictFields env'),
-                      isLiftedType env' (binderType field)
-                    ]
-                  evaluate field inner' = ExCase (ExVar field) Nothing (Alt AltDefault [] [] inner' NE.:| [])
-                  -- The copy takes a value with a lifted strict field apart
-                  -- with its own fields, so that the uses that need only
-                  -- the fields do not use the value that it builds again.
-                  apart p inner'
-                    | hasStrictLiftedField env' (positionConstructor p) (map fst (positionFields p)) =
-                        takeApart (binderName (positionBinder p)) (positionConstructor p) (map binderName (positionFieldBinders p)) inner'
-                    | otherwise = inner'
-                  rebuildAll use = foldr evaluate (foldr (ExLet . rebuild) (foldr apart use (Map.elems chosen)) (Map.elems chosen)) (concatMap strictFields (Map.elems chosen))
-                  copyBody = underLambdas rebuildAll copyInner
+              let copyBody = underLambdas (rebuildPositions env' (Map.elems chosen)) copyInner
                   copyRhs = foldr ExTyLam (foldr ExLam copyBody (concatMap parameterBinders parameters)) tyBinders
                   originalRhs = foldr ExTyLam (foldr ExLam originalInner valueBinders) tyBinders
                   copyBind = Bind (Binder copyName copyType) copyRhs
@@ -386,6 +367,37 @@ specialiseLoop original env lets (Bind binder rhs) body =
         Unbox {} -> fields
         Absent _ -> []
     mentions var = exprMentionsAny (Set.singleton var)
+
+-- | Build the values of the chosen positions again at the start of the body
+-- of a copy.
+--
+-- The copy builds each value with the constructor, for the uses that need it
+-- whole. A strict field holds an evaluated value, and each field of the copy
+-- comes from a constructor application or from a parameter of the copy.
+-- Thus a lifted strict field is evaluated already. The copy evaluates each
+-- such field once, at its start, which only tests the value. The value that
+-- it builds again is then a constructor of evaluated fields with no
+-- evaluation in it. A use of the value in a lazy position, such as the state
+-- that a loop gives back, then allocates the value and no thunk.
+rebuildPositions :: TypeEnv -> [Position] -> Expr -> Expr
+rebuildPositions env chosen body =
+  foldr evaluate (foldr (ExLet . rebuild) (foldr apart body chosen) chosen) (concatMap strictFields chosen)
+  where
+    rebuild p = Bind (positionBinder p) (List.foldl' ExApp (List.foldl' ExTyApp (ExVar (positionConstructor p)) (positionArguments p)) [ExVar (binderName field) | field <- positionFieldBinders p])
+    strictFields p =
+      [ binderName field
+      | (index, field) <- zip [0 :: Int ..] (positionFieldBinders p),
+        index `IntSet.member` MonoidMap.get (positionConstructor p) (teConStrictFields env),
+        isLiftedType env (binderType field)
+      ]
+    evaluate field inner = ExCase (ExVar field) Nothing (Alt AltDefault [] [] inner NE.:| [])
+    -- The copy takes a value with a lifted strict field apart with its own
+    -- fields, so that the uses that need only the fields do not use the
+    -- value that it builds again.
+    apart p inner
+      | hasStrictLiftedField env (positionConstructor p) (map fst (positionFields p)) =
+          takeApart (binderName (positionBinder p)) (positionConstructor p) (map binderName (positionFieldBinders p)) inner
+      | otherwise = inner
 
 -- | Change the body below the leading lambdas of an expression, where a cast
 -- can hide a lambda.
@@ -510,7 +522,8 @@ constructorValue env known p = go
             knownCon == con ->
               Just ([], fields)
         ExCase scrutinee binder (NE.toList -> [Alt AltDefault [] [] rhs])
-          | speculable scrutinee -> do
+          | speculable scrutinee,
+            not (canBeThunk scrutinee binder) -> do
               (wrappers, fields) <- go rhs
               pure ((\resultType inner -> caseFromList scrutinee binder resultType [Alt AltDefault [] [] inner]) : wrappers, fields)
         ExCase (ExVar var) binder (NE.toList -> [Alt (AltData altCon) [] binders rhs])
@@ -531,6 +544,14 @@ constructorValue env known p = go
                 Just ([], rights args)
           _ -> Nothing
     speculable value = isTrivial value || isJust (safePrimitiveCall env value)
+    -- A strict field gives such a case: @case x of _ -> Box x@. The argument
+    -- is lazy, so the call must not evaluate @x@. A variable whose type is
+    -- not known counts as a thunk.
+    canBeThunk scrutinee binder =
+      case scrutinee of
+        ExLit {} -> False
+        _ | isJust (safePrimitiveCall env scrutinee) -> False
+        _ -> maybe (isLiftedExpr env scrutinee /= Just False) (isLiftedBinder env) binder
 
 -- | Rewrite each call of a loop whose arguments give the constructor in
 -- every position of the copy into a call of the copy. The parameters of

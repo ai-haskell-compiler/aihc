@@ -1,0 +1,76 @@
+---
+extensions:
+- MagicHash
+modules:
+- |
+  module Test (Box (..), start) where
+
+  import GHC.Prim (Int#, (-#))
+
+  data Box a = Box !a
+
+  start :: a -> a -> Int# -> a
+  start d y n0 = go (Box d) n0
+    where
+      go b n = case n of
+        0# -> d
+        9# -> case b of
+          Box x -> x
+        _ -> go (Box y) (n -# 1#)
+passes:
+- inline: shrink
+- simplify
+- call-patterns
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Prim
+  scope 3 = "aihc-prim" GHC.Types
+
+  import prims
+    -# = 2.v-# :: FUN @cIntRep @sLiftedRep tInt# (FUN @cIntRep @cIntRep tInt# tInt#)
+
+  import headers
+    2.tInt# :: tTYPE cIntRep;
+    constructors [3.cLifted, 3.cUnlifted] 3.tLevity :: sType;
+    3.sLiftedRep :: tRuntimeRep;
+    constructors [3.cVecRep, 3.cTupleRep, 3.cSumRep, 3.cBoxedRep, 3.cIntRep, 3.cInt8Rep, 3.cInt16Rep, 3.cInt32Rep, 3.cInt64Rep, 3.cWordRep, 3.cWord8Rep, 3.cWord16Rep, 3.cWord32Rep, 3.cWord64Rep, 3.cAddrRep, 3.cFloatRep, 3.cDoubleRep] 3.tRuntimeRep :: sType;
+    3.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    3.sType :: sType;
+    3.cBoxedRep :: tLevity → tRuntimeRep;
+    3.cIntRep :: tRuntimeRep;
+    3.cLifted :: tLevity
+
+  import synonyms
+    3.sLiftedRep = cBoxedRep cLifted;
+    3.sType = tTYPE sLiftedRep
+
+  pub type 1.tBox (a : sType) :: sType {
+    pub strict [0] 1.cBox :: ∀(a : sType). a → tBox a
+  }
+
+  pub val 1.v$WBox :: ∀(a : sType). a → tBox a
+    = Λ(a : sType). λ(_strict_field : a).
+      let! _ = _strict_field;
+      cBox @a _strict_field
+
+  pub val 1.vstart :: ∀(a : sType). a → a → FUN @cIntRep @sLiftedRep tInt# a
+    = Λ(a : sType). λ(x : a) (y : a) (z : tInt#).
+      rec {
+        go : tBox a → FUN @cIntRep @sLiftedRep tInt# a =
+          λ(x{1} : tBox a) (y{1} : tInt#).
+            case y{1} of {
+              0#cIntRep →
+                x;
+              9#cIntRep →
+                let! cBox (x{2} : a) = x{1};
+                x{2};
+              _ →
+                go (let! _ = y;
+                cBox @a y) (prim -# y{1} lit (1#cIntRep) :: tInt#)
+            }
+      } in
+      go (let! _ = x;
+      cBox @a x) z
+status: pass
+lint: pass
+reason: The parameter is lazy, and a strict field evaluates its variable. The call must not evaluate the variable, so the loop keeps the box.

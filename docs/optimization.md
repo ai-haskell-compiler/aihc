@@ -1029,9 +1029,47 @@ $sgo s0 64#
   limit of `growPolicy` (see "Local functions" below). No inliner walk
   follows the pass, so without this the call stays.
 
+- A strict field gives an argument such as `case x of _ -> Box x`. When `x`
+  is lifted, the case stays in the argument, and the argument does not count
+  as the constructor. The parameter is lazy, so a call that evaluates `x`
+  could run a computation that never ends.
+
 The `-O1` and `-O2` plans run it at the end of the growing phase. In
 `snappy-roundtrip` it copies the fused loop over the block index and then the
 loop of `take` over `iterate`, and the 722,752 thunks of the seeds go away.
+
+### Patterns of the recursive calls
+
+`PassRecursivePatterns` is `Aihc.Fc.RecursivePattern`. `PassCallPatterns`
+starts from the first call of a loop, and it copies only local loops with a
+parameter that has one constructor. This pass starts from the recursive
+calls. It copies local and top-level functions, and the type of the
+parameter can have more than one constructor:
+
+```text
+ins = λt. case t of One a -> ins (Node Nil a Nil); Node l a r -> ...
+
+ins = λt. case t of One a -> $sins Nil a Nil; Node l a r -> ...
+$sins = λl a r. ...
+```
+
+- Only a call in the recursive group asks for a copy. A call from outside
+  runs one time for each loop, so its constructor costs little. Such a call
+  uses a copy that exists.
+- A function gets one copy, for the first pattern that the walk finds. A call
+  uses the copy when it gives each constructor of the pattern.
+- A position counts only when the body takes the parameter apart with a case
+  on a constructor.
+- A case in a thunk or in a closure counts only for a constructor with one
+  field, and only when no use needs the full value. The thunk captures the
+  parameter as one pointer. In a copy, it would capture each field, and the
+  box that the copy builds again. In the parser that `happy` makes, such
+  copies allocated 1.6% more.
+- A function larger than `recursivePatternSizeLimit` gets no copy.
+
+Only the `-O2` plan runs the pass, before its last demand analysis. When
+MicroHs compiles itself, it allocates 1.4% less, and its text is 1.2%
+larger. `lookup` and `insert` of its integer map give most of the gain.
 
 ### Constant arguments of a top-level call
 

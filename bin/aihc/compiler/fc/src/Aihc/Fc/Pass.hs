@@ -45,6 +45,7 @@ import Aihc.Fc.ListFusion (listFusionProgram)
 import Aihc.Fc.Name (Home, Name, Origin)
 import Aihc.Fc.Offers (Offers, emptyOffers)
 import Aihc.Fc.Remark (Remark, remarkList)
+import Aihc.Fc.RecursivePattern (RecursivePatternReport (..), recursivePatternProgram)
 import Aihc.Fc.Simplify (SimplifyReport (..), simplifyProgram)
 import Aihc.Fc.Size (inlineSize, programSize)
 import Aihc.Fc.TypeOf (typeEnvFromProgram)
@@ -156,6 +157,9 @@ data Pass
     -- simplifying walk in a phase. The walk copies a local function at a
     -- reducing site within the site limit. @Aihc.Fc.CallPattern@.
     PassCallPatterns !Int !Int
+  | -- | Copy each recursive function that gives a constructor to itself,
+    -- with the fields in place of the parameter. @Aihc.Fc.RecursivePattern@.
+    PassRecursivePatterns
   | -- | Remove the copies of the public values of other modules, with
     -- the private values and the rules that only these copies need. No
     -- pass that comes later can then copy such a value, and none walks
@@ -181,6 +185,7 @@ passPhase pass =
     PassDemand _ -> Nothing
     PassWorkerWrapper _ _ -> Nothing
     PassSuperSpecialise -> Nothing
+    PassRecursivePatterns -> Nothing
     PassTopSpecialise -> Nothing
     PassSpecialise -> Nothing
     PassStripImported -> Nothing
@@ -224,6 +229,7 @@ passName pass =
     PassTopSpecialise -> "specialise top"
     PassSpecialise -> "specialise"
     PassCallPatterns phase _ -> "call patterns [" <> T.pack (show phase) <> "]"
+    PassRecursivePatterns -> "recursive patterns"
     PassEtaExpand -> "eta expand"
     PassStripImported -> "strip imported"
     PassInline policy _ phase -> "inline " <> policyName policy <> " [" <> T.pack (show phase) <> "]"
@@ -531,6 +537,18 @@ runProgramPass env pass before after program =
                 reportBefore = before,
                 reportAfter = after,
                 reportDetail = count (reportCallPatternLoops report) "loops" <> ", " <> count (reportCallPatternCalls report) "calls" <> ", " <> count (reportCallPatternRounds report) "rounds",
+                reportPhase = passPhase pass,
+                reportRemarks = []
+              }
+          )
+    PassRecursivePatterns ->
+      let (specialised, report) = recursivePatternProgram primPackage home program
+       in ( specialised,
+            PassReport
+              { reportPass = passName pass,
+                reportBefore = before,
+                reportAfter = after,
+                reportDetail = count (reportRecursivePatternCopies report) "copies" <> ", " <> count (reportRecursivePatternCalls report) "calls",
                 reportPhase = passPhase pass,
                 reportRemarks = []
               }

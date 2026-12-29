@@ -1271,7 +1271,7 @@ static void aihc_capability_reacquire(AihcCapability *capability) {
   ++machine->running_count;
   aihc_host_lock_release(machine->stop_lock);
   /* A cycle can have started during the call. */
-  aihc_gc_snapshot_resume(capability, 0, NULL);
+  aihc_gc_snapshot_resume(capability);
 }
 
 /* A safe call that saved the context of its thread. The record belongs to
@@ -1763,7 +1763,7 @@ static void aihc_handover_acquire(AihcCapability *capability,
     if (granted) {
       aihc_safepoint(capability, 0, NULL);
     } else {
-      aihc_gc_snapshot_resume(capability, 0, NULL);
+      aihc_gc_snapshot_resume(capability);
     }
   }
   capability->current_thread = call->thread;
@@ -1941,6 +1941,7 @@ void freeHaskellFunctionPtr(void *entry) {
 static void aihc_callback_frame_enter(AihcCallbackFrame *frame,
                                       AihcCapability *capability,
                                       AihcValue *closure,
+                                      AihcCallbackSlot *slot,
                                       const AihcInfo *stop_info) {
   /* During a handover, other OS threads can add frames to the list, and
      the call of this OS thread has a record. */
@@ -1964,7 +1965,9 @@ static void aihc_callback_frame_enter(AihcCallbackFrame *frame,
   *frame = (AihcCallbackFrame){0};
   frame->previous = capability->callback_frames;
   frame->capability = capability;
-  frame->closure = closure;
+  /* The capability can collect its local heap when it takes the
+     capability again, and that collection can move the closure of a slot. */
+  frame->closure = slot != NULL ? slot->closure : closure;
   frame->stack_limit = capability->stack_limit;
   capability->callback_frames = frame;
   /* The callback runs on the stack of the thread that made the foreign call.
@@ -1994,7 +1997,7 @@ void aihc_callback_enter(AihcCallbackFrame *frame, AihcBackendEntry entry,
   if (slot == NULL || slot->closure == NULL) {
     aihc_fail("invalid foreign callback");
   }
-  aihc_callback_frame_enter(frame, slot->capability, slot->closure, stop_info);
+  aihc_callback_frame_enter(frame, slot->capability, NULL, slot, stop_info);
 }
 
 void aihc_callback_export_enter(AihcCallbackFrame *frame, AihcValue *closure,
@@ -2004,7 +2007,7 @@ void aihc_callback_export_enter(AihcCallbackFrame *frame, AihcValue *closure,
     aihc_fail("a foreign export was called outside a foreign call of Haskell "
               "code");
   }
-  aihc_callback_frame_enter(frame, capability, closure, stop_info);
+  aihc_callback_frame_enter(frame, capability, closure, NULL, stop_info);
 }
 
 AihcCapability *aihc_callback_machine(AihcCallbackFrame *frame) {
@@ -3566,7 +3569,7 @@ void aihc_idle_exit(AihcCapability *capability) {
   ++machine->running_count;
   aihc_host_lock_release(machine->stop_lock);
   /* A cycle can have started during the idle wait. */
-  aihc_gc_snapshot_resume(capability, 0, NULL);
+  aihc_gc_snapshot_resume(capability);
 }
 
 void aihc_capability_object_lock(AihcCapability *capability) {
@@ -3648,7 +3651,7 @@ void aihc_safepoint(AihcCapability *capability, uint64_t root_count,
   /* The stop can have started a gen2 cycle. The capability takes its part
      of the snapshot before it runs program code. A capability that was
      not running during that stop takes its part at its first safepoint. */
-  aihc_gc_snapshot_resume(capability, root_count, roots);
+  aihc_gc_snapshot_resume(capability);
 }
 
 void aihc_stop_phase_add(const AihcCapability *capability, AihcStopPhase phase,
