@@ -28,6 +28,7 @@ import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT, get, gets, mapStateT, modify', put, runStateT)
 import Data.IntSet qualified as IntSet
 import Data.List qualified as List
+import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -1699,8 +1700,10 @@ lowerArguments env = go []
 specialPrimitiveArities :: Map Text Int
 specialPrimitiveArities = Map.fromList [("aihcExit#", 2), ("unsafeCoerce#", 1), ("raise#", 1), ("raiseIO#", 2), ("catch#", 3), ("runRW#", 1), ("keepAlive#", 3), ("seq#", 2)]
 
--- | The primitive that converts a word of one representation into a word
--- of another one without a change of its bits. An unlifted box becomes the
+-- | The primitives that convert a word of one representation into a word
+-- of another one without a change of its bits, each with the representation
+-- of its result. A conversion with no primitive of its own goes through an
+-- address. An unlifted box becomes the
 -- address of its heap object, as in GHC: @unsafeCoerce# tid@ from
 -- @ThreadId#@ to @Addr#@ in @text-show@ gives the thread to a C function.
 --
@@ -1708,27 +1711,51 @@ specialPrimitiveArities = Map.fromList [("aihcExit#", 2), ("unsafeCoerce#", 1), 
 -- lint compares them. Thus a coercion between the two is also a conversion.
 -- The pointer does not change. The operand of the conversion to an unlifted
 -- pointer must be evaluated, because no code evaluates an unlifted value.
-wordConversion :: GrinRep -> GrinRep -> Maybe Text
+wordConversion :: GrinRep -> GrinRep -> Maybe (NonEmpty (Text, GrinRep))
 wordConversion source target =
   case (source, target) of
-    (BoxedRep Unlifted, AddrRep) -> Just "aihcUnliftedToAddr#"
-    (BoxedRep Unlifted, BoxedRep Lifted) -> Just unliftedToLifted
-    (BoxedRep Lifted, BoxedRep Unlifted) -> Just "aihcLiftedToUnlifted#"
-    (IntRep, AddrRep) -> Just "int2Addr#"
-    (AddrRep, IntRep) -> Just "addr2Int#"
-    (IntRep, WordRep) -> Just "int2Word#"
-    (WordRep, IntRep) -> Just "word2Int#"
-    _ -> Nothing
+    (BoxedRep Unlifted, BoxedRep Lifted) -> Just (unliftedToLifted :| [])
+    (BoxedRep Lifted, BoxedRep Unlifted) -> Just (("aihcLiftedToUnlifted#", target) :| [])
+    (IntRep, WordRep) -> Just (("int2Word#", target) :| [])
+    (WordRep, IntRep) -> Just (("word2Int#", target) :| [])
+    _
+      | source == target -> Nothing
+      | otherwise -> do
+          before <- toAddress
+          after <- fromAddress
+          NE.nonEmpty (before <> after)
+  where
+    toAddress =
+      case source of
+        AddrRep -> Just []
+        BoxedRep Unlifted -> Just [("aihcUnliftedToAddr#", AddrRep)]
+        BoxedRep Lifted -> Just [("aihcLiftedToAddr#", AddrRep)]
+        IntRep -> Just [("int2Addr#", AddrRep)]
+        WordRep -> Just [("word2Int#", IntRep), ("int2Addr#", AddrRep)]
+        _ -> Nothing
+    fromAddress =
+      case target of
+        AddrRep -> Just []
+        BoxedRep Unlifted -> Just [("aihcAddrToUnlifted#", target)]
+        BoxedRep Lifted -> Just [("aihcAddrToLifted#", target)]
+        IntRep -> Just [("addr2Int#", IntRep)]
+        WordRep -> Just [("addr2Int#", IntRep), ("int2Word#", WordRep)]
+        _ -> Nothing
 
 -- | The primitive that gives the lifted layout to an unlifted pointer.
-unliftedToLifted :: Text
-unliftedToLifted = "aihcUnliftedToLifted#"
+unliftedToLifted :: (Text, GrinRep)
+unliftedToLifted = ("aihcUnliftedToLifted#", liftedGrinRep)
 
--- | The call of a primitive of 'wordConversion'.
-convertWord :: Text -> GrinRep -> GrinValue -> LowerM GrinExpr
-convertWord primitive targetRep value = do
-  declarePrimitive (GrinVar primitive (-2000000000 + 1) targetRep, 1)
-  pure (GrinPrimitiveCall targetRep primitive [value])
+-- | The calls of the primitives of 'wordConversion'.
+convertWord :: NonEmpty (Text, GrinRep) -> GrinValue -> LowerM GrinExpr
+convertWord ((primitive, rep) :| later) value = do
+  declarePrimitive (GrinVar primitive (-2000000000 + 1) rep, 1)
+  let call = GrinPrimitiveCall rep primitive [value]
+  case NE.nonEmpty later of
+    Nothing -> pure call
+    Just steps -> do
+      converted <- freshVar "converted" rep
+      GrinBind [converted] call <$> convertWord steps (GrinVarValue converted)
 
 lowerSpecialApplication :: LowerEnv -> GrinResultRep -> Text -> [Fc.Expr] -> LowerM GrinExpr
 lowerSpecialApplication env resultRep name arguments =
@@ -1752,11 +1779,18 @@ lowerSpecialApplication env resultRep name arguments =
           -- A coercion between two word-sized representations keeps the
           -- bits of the word, as in GHC: @unsafeCoerce# n@ from @Int#@ to
           -- @Addr#@ in @flatparse@. The value then needs the layout of
-          -- the result, thus a conversion primitive gives it.
+          -- the result, thus a conversion primitive gives it. An address
+          -- or a number can name a thunk, so the coercion of it to a
+          -- lifted type evaluates the pointer.
           [result]
             | Just [targetRep] <- resultRepComponents resultRep,
-              Just primitive <- wordConversion (grinValueRuntimeRep result) targetRep ->
-                convertWord primitive targetRep result
+              Just steps <- wordConversion (grinValueRuntimeRep result) targetRep -> do
+                converted <- convertWord steps result
+                if isLiftedRuntimeRep targetRep && grinValueRuntimeRep result /= BoxedRep Unlifted
+                  then do
+                    pointer <- freshVar "pointer" liftedGrinRep
+                    pure (GrinBind [pointer] converted (GrinEval EvalUpdate liftedGrinRep (GrinVarValue pointer)))
+                  else pure converted
             | resultRep == liftedResultRep -> pure (GrinEval EvalUpdate liftedGrinRep result)
           _ -> pure (GrinConstant values)
     ("raise#", exception : _) ->
@@ -1869,7 +1903,7 @@ lowerLazy env0 hint expression0 continuation = do
     Just (LiftedSource inner) -> lowerLazy env hint inner continuation
     Just (UnliftedSource value) -> do
       pointer <- freshVar hint liftedGrinRep
-      converted <- convertWord unliftedToLifted liftedGrinRep value
+      converted <- convertWord (unliftedToLifted :| []) value
       rest <- continuation (GrinVarValue pointer)
       pure (GrinBind [pointer] converted rest)
     Nothing -> lowerLazyExpr

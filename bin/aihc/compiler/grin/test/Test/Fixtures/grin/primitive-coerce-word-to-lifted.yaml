@@ -1,0 +1,39 @@
+expected: |-
+  scope 1 = "" Test
+
+  primitive addr2Int# :: IntRep/1
+
+  primitive aihcAddrToLifted# :: BoxedRep Lifted/1
+
+  primitive aihcLiftedToAddr# :: AddrRep/1
+
+  primitive int2Word# :: WordRep/1
+
+  pub global 1.fromAddress = (P1.$fromAddress$a$p/[[AddrRep]])
+
+  pub global 1.toWord = (P1.$toWord$p$w/1)
+
+  pub 1.$fromAddress$a$p (x :: AddrRep) -> BoxedRep Lifted =
+    pointer :: BoxedRep Lifted <-
+      primitive-call @(BoxedRep Lifted) aihcAddrToLifted# (x :: AddrRep)
+    eval @(BoxedRep Lifted) (pointer :: BoxedRep Lifted)
+
+  pub 1.$toWord$p$w (x :: BoxedRep Lifted) -> WordRep =
+    converted :: AddrRep <-
+      primitive-call @AddrRep aihcLiftedToAddr# (x :: BoxedRep Lifted)
+    converted%1 :: IntRep <-
+      primitive-call @IntRep addr2Int# (converted :: AddrRep)
+    primitive-call @WordRep int2Word# (converted%1 :: IntRep)
+extensions:
+- MagicHash
+source: |
+  module Test where
+  import GHC.Prim
+
+  fromAddress :: Addr# -> a
+  fromAddress address = unsafeCoerce# address
+
+  toWord :: a -> Word#
+  toWord value = unsafeCoerce# value
+reason: a coercion between a word and a lifted pointer converts the layout, and the coercion to the lifted type evaluates the converted pointer
+status: pass
