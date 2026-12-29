@@ -186,7 +186,7 @@ simplifyProgramValues selected primPackage phase siteLimit program =
             spEscapes = True,
             spOfferSites = False,
             spOfferPath = Set.empty,
-            spFixed = SimplFixed {spKnown = withoutKnownLoops (Map.filter isKnownValue bodies), spArity = arities, spSiteLimit = siteLimit, spRequestedSiteLimit = 0, spReducingSiteLimit = 0, spDiscount = 0, spRules = ruleTable phase (programDecls program), spSignatures = topLevelStrictness env (programDecls program), spInTemplate = False, spDiverging = diverging, spBodies = patternBodies, spRuleNames = ruleLhsNames, spListBuild = listBuildName (programDecls program), spRemarks = False, spOffers = noOffers}
+            spFixed = SimplFixed {spKnown = withoutKnownLoops (Map.filter isKnownValue bodies), spArity = arities, spSiteLimit = siteLimit, spRequestedSiteLimit = 0, spProjectionSiteLimit = 0, spReducingSiteLimit = 0, spDiscount = 0, spRules = ruleTable phase (programDecls program), spSignatures = topLevelStrictness env (programDecls program), spInTemplate = False, spDiverging = diverging, spBodies = patternBodies, spRuleNames = ruleLhsNames, spListBuild = listBuildName (programDecls program), spRemarks = False, spOffers = noOffers}
           }
       diverging = divergingValues env (Map.toList bodies)
       ruleNames = ruleValueNames (programDecls program)
@@ -598,6 +598,10 @@ data SimplFixed = SimplFixed
     -- | The largest growth a requested site may cause without a charge
     -- to the allowance.
     spRequestedSiteLimit :: !Int,
+    -- | The largest growth a requested site may cause without a charge
+    -- to the allowance when it gives a projection to a parameter that the
+    -- callee calls. See 'givesProjection'.
+    spProjectionSiteLimit :: !Int,
     -- | The largest growth a strong reducing site of a requested value
     -- may cause without a charge to the allowance, with the copies inside
     -- it.
@@ -2461,7 +2465,7 @@ inlineScrutinee env caseTail name candidate args binder originalAlternatives = d
       else
         if resolvesCase && growth <= 0
           then pure (Right ChargeExempt)
-          else decideSite env candidate reduction growth (scrutineeExtra growth (addedLeaves + 1))
+          else decideSite env candidate reduction False growth (scrutineeExtra growth (addedLeaves + 1))
   case verdict of
     Left reason -> do
       remarkSite env name reason
@@ -3052,6 +3056,43 @@ givesCalledFunction env candidate args =
       any (>= 1) (parameterCallArities (parameterGuidance candidate binder))
     ]
 
+-- | Whether a call gives a projection to a parameter that the callee
+-- calls. See 'isProjection'.
+--
+-- A lazy call of an unknown function is a thunk, and the thunk keeps all
+-- arguments of the call alive. A copy with a known projection has the
+-- selected argument in place of the thunk. The size of the callee does
+-- not show this gain. For example, @unionWithKey@ of the
+-- @unordered-containers@ package is a large @INLINE@ function, and
+-- @union@ calls it with @const const@. Without a copy, each value of a
+-- key that is in both maps was a thunk that kept the discarded value.
+givesProjection :: Simpl -> Candidate -> [Arg] -> Bool
+givesProjection env candidate args =
+  or
+    [ True
+    | (binder, argument) <- valueArguments (candidateBody candidate) args,
+      any (>= 1) (parameterCallArities (parameterGuidance candidate binder)),
+      isProjection env argument
+    ]
+
+-- | Whether a function does no work and gives one of its arguments, a
+-- name, or a literal: @id@, @const@, or a partial application of @const@.
+-- The names of the values in between are followed to a fixed depth.
+isProjection :: Simpl -> Expr -> Bool
+isProjection env = go (4 :: Int)
+  where
+    go depth expr =
+      case fst (peelCasts expr) of
+        ExLam _ body -> isTrivial (underLambdas body) || go depth (underLambdas body)
+        ExTyLam _ body -> go depth body
+        core
+          | (ExVar name, args) <- collectSpine core,
+            depth > 0,
+            all isTrivial (rights args),
+            Just body <- maybe (candidateBody <$> candidateAt env name) Just (knownTop env name) ->
+              functionArity body > length (rights args) && go (depth - 1) body
+        _ -> False
+
 -- | Whether an expression binds a recursive group.
 hasRecursiveGroup :: Expr -> Bool
 hasRecursiveGroup expr =
@@ -3080,8 +3121,10 @@ hasRecursiveGroup expr =
 -- limit for a strong reduction of a requested value. A requested site
 -- within the requested site limit is taken free of the allowance: the
 -- pragma asks for the copy, and a copy of a few nodes must not starve
--- the other sites of the value. Any other site is taken when its
--- expected growth fits the site limit and the allowance.
+-- the other sites of the value. The limit is larger when the site gives a
+-- projection to a parameter that the callee calls, see 'givesProjection'.
+-- Any other site is taken when its expected growth fits the site limit and
+-- the allowance.
 --
 -- The free sites share their own allowance, see 'ssExemptAllowance'. A
 -- free site that does not fit in it is decided like a measured site. A
@@ -3089,8 +3132,8 @@ hasRecursiveGroup expr =
 -- known continuation. Each copy was free, and the copies inside each
 -- copy were free too. One value of the aihc self-compile, a parser of
 -- its lock file, grew by fifty thousand nodes in one pass.
-decideSite :: Simpl -> Candidate -> Reduction -> Int -> Int -> SimplM (Either InlineReason Charge)
-decideSite env candidate reduction growth extra = do
+decideSite :: Simpl -> Candidate -> Reduction -> Bool -> Int -> Int -> SimplM (Either InlineReason Charge)
+decideSite env candidate reduction projects growth extra = do
   verdict <- localVerdict
   case verdict of
     Right charge | extra > 0 -> do
@@ -3113,13 +3156,16 @@ decideSite env candidate reduction growth extra = do
         else case candidateSites candidate of
           SitesUnconditional -> pure (Right ChargeAllowance)
           SitesRequested
-            | growth <= spRequestedSiteLimit (spFixed env) && exemptFits -> pure (Right ChargeExempt)
+            | growth <= requestedLimit && exemptFits -> pure (Right ChargeExempt)
             | otherwise -> measured
           SitesMeasured -> measured
           SitesReducing
             | reduction == NoReduction -> pure (Left NotReducing)
             | growth <= reducingLimit -> pure (Left (GrowthAboveExemptAllowance growth exemptAllowance))
             | otherwise -> pure (Left (GrowthAboveSiteLimit growth reducingLimit))
+    requestedLimit
+      | projects = max (spProjectionSiteLimit (spFixed env)) (spRequestedSiteLimit (spFixed env))
+      | otherwise = spRequestedSiteLimit (spFixed env)
     reducingLimit
       | reduction == StrongReduction && candidateRequested candidate = spReducingSiteLimit (spFixed env)
       | otherwise = spSiteLimit (spFixed env)
@@ -4350,7 +4396,7 @@ inlineSite env name candidate original args' = do
           else do
             (local, addedLeaves) <- estimateGrowth env name candidate args' reduction
             let growth = local - discount
-            fmap (\charge -> (charge, growth)) <$> decideSite env candidate reduction growth (siteExtra env growth (leavesAt addedLeaves))
+            fmap (\charge -> (charge, growth)) <$> decideSite env candidate reduction (givesProjection env candidate args') growth (siteExtra env growth (leavesAt addedLeaves))
   case verdict of
     Left reason -> do
       remarkSite env name reason
@@ -4383,8 +4429,9 @@ boringLazyField env candidate reduction args =
     && not (isConstructorValue (candidateBody candidate))
     -- A copy of an alias is a variable, as the site is. The site is
     -- then the same value in a field and in the case that evaluates it
-    -- for a strict field, which takes a copy.
-    && not (isTrivial (candidateBody candidate))
+    -- for a strict field, which takes a copy. A copy of a projection such
+    -- as @const@ is one of its arguments, so the field holds no thunk.
+    && not (isTrivial (underLambdas (candidateBody candidate)))
     -- The type of the field decides this flag. Thus it is the last test.
     && spLazyField env
 

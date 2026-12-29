@@ -103,6 +103,13 @@ data InlinePolicy = InlinePolicy
     -- the value as it bounds any other copy. Zero lets a requested copy
     -- go free only when the program does not grow.
     policyRequestedSiteLimit :: !Int,
+    -- | The largest growth a site of an @INLINE@ value may cause without
+    -- a charge to the allowance when it gives a projection, such as
+    -- @const@, to a parameter that the callee calls. The callee limit does
+    -- not apply. Such a copy has no thunk where the callee calls the
+    -- parameter lazily. The allowance of the free sites also bounds the
+    -- copy.
+    policyProjectionSiteLimit :: !Int,
     -- | The largest growth a strong reducing site of an @INLINE@ value
     -- may cause without a charge to the allowance of the value it lands
     -- in, with the copies inside it. A site reduces strongly when it gives
@@ -149,6 +156,7 @@ shrinkPolicy =
       policyValueGrowth = 0,
       policyValueSlack = 0,
       policyRequestedSiteLimit = 0,
+      policyProjectionSiteLimit = 0,
       policyReducingSiteLimit = 0,
       policyExemptGrowth = 0,
       policyExemptSlack = 0,
@@ -218,6 +226,7 @@ growPolicy =
       policyValueGrowth = 100,
       policyValueSlack = 20,
       policyRequestedSiteLimit = 150,
+      policyProjectionSiteLimit = 1000,
       policyReducingSiteLimit = 256,
       policyExemptGrowth = 100,
       policyExemptSlack = 1024,
@@ -1115,7 +1124,7 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
                             spEscapes = True,
                             spOfferSites = takesOffers,
                             spOfferPath = Set.empty,
-                            spFixed = SimplFixed {spKnown = known, spArity = if takesOffers then offerArities else arities, spSiteLimit = policySiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = isTemplate st name && Map.notMember name (inUnfoldings st), spDiverging = diverging, spBodies = patternBodies, spRuleNames = inRuleLhsNames st, spListBuild = inListBuild st, spRemarks = inlineRemarks config, spOffers = if takesOffers then offerLookup config st else noOffers}
+                            spFixed = SimplFixed {spKnown = known, spArity = if takesOffers then offerArities else arities, spSiteLimit = policySiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spProjectionSiteLimit = policyProjectionSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = isTemplate st name && Map.notMember name (inUnfoldings st), spDiverging = diverging, spBodies = patternBodies, spRuleNames = inRuleLhsNames st, spListBuild = inListBuild st, spRemarks = inlineRemarks config, spOffers = if takesOffers then offerLookup config st else noOffers}
                           }
                       (walked, simplState) = runState (simplifyExpr simpl body) (initialSimplState (inSupply st) allowance exemptAllowance)
                       changed = walked /= body
