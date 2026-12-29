@@ -1,0 +1,67 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies #-}
+  module F where
+  data Flag = On | Off
+  data L a = L a
+  type family Kind a
+  type instance Kind Flag = Flag
+  type family F (a :: k)
+  type family G (a :: k)
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies #-}
+  module P where
+  import F
+  type instance F (a :: Kind Flag) = Flag
+  type instance G (a :: L (Kind Flag)) = Flag
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies #-}
+  module Q where
+  import F
+  type instance F (a :: Flag) = L Flag
+  type instance G (a :: L Flag) = L Flag
+- |
+  module R where
+  import P
+  import Q
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies #-}
+  module F where
+  data Flag = On | Off
+       │      │    └─ type: Flag
+       │      └─ type: Flag
+       └─ type: Type
+  data L a = L a
+       │     └─ type: ∀ a. a → L a
+       └─ type: Type → Type
+  type family Kind a
+              └─ type: Type → Type
+  type instance Kind Flag = Flag
+  type family F (a :: k)
+              └─ type: k → Type
+  type family G (a :: k)
+              └─ type: k → Type
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies #-}
+  module P where
+  import F
+  type instance F (a :: Kind Flag) = Flag
+  type instance G (a :: L (Kind Flag)) = Flag
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies #-}
+  module Q where
+  import F
+  type instance F (a :: Flag) = L Flag
+  └─ error: conflicting family instance declarations: ‘type instance F a = Flag’ in the module P and ‘type instance F a = L Flag’ in the module Q
+  type instance G (a :: L Flag) = L Flag
+  └─ error: conflicting family instance declarations: ‘type instance G a = Flag’ in the module P and ‘type instance G a = L Flag’ in the module Q
+- |-
+  module R where
+  └─ error: conflicting family instance declarations: ‘type instance F a = Flag’ in the module P and ‘type instance F a = L Flag’ in the module Q
+  └─ error: conflicting family instance declarations: ‘type instance G a = Flag’ in the module P and ‘type instance G a = L Flag’ in the module Q
+  import P
+  import Q
+status: pass
+reason: The kind of the variable is one kind in the two instances, because the family Kind reduces. The modules P and Q do not know each other, thus the module R reports the conflicts. This suite gives each module the facts of all modules before it, thus Q also reports them.

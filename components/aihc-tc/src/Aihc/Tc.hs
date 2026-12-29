@@ -64,6 +64,7 @@ module Aihc.Tc
     instanceFactsInterface,
     instanceFactsFromInterface,
     addInstanceFacts,
+    comparedInstanceFacts,
     factEnvFromInterface,
     factEnvInterface,
     factEnvWithBoots,
@@ -398,8 +399,10 @@ bootAgreementDiagnostics checkedModules boots bootDiagnostics bootInterface inte
 typecheckWithFacts :: (TcState -> [ResolvedModule] -> ([Module], TcState)) -> FactEnv -> [ResolvedModule] -> ([Module], TcInterface)
 typecheckWithFacts check imported resolved
   -- Name resolution already checked imports and exports. Without declarations,
-  -- the modules add no types, evidence, or diagnostics.
-  | all (null . R.moduleDecls . resolvedModuleSyntax) resolved = (map annotateIdentity resolved, emptyTcInterface)
+  -- the modules add no types, evidence, or diagnostics. Only instances of
+  -- two imported modules can conflict.
+  | null (factEnvFamilyPairs imported),
+    all (null . R.moduleDecls . resolvedModuleSyntax) resolved = (map annotateIdentity resolved, emptyTcInterface)
   | otherwise =
       let initialState = initialTcState imported
           (checkedModules, finalState) = check initialState resolved

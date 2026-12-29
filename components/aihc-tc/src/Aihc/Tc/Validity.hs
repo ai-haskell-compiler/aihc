@@ -10,7 +10,9 @@ module Aihc.Tc.Validity
   ( checkInstanceTermination,
     checkFamilyEquationPatterns,
     checkInjectiveEquation,
-    checkDataFamilyInstanceOverlap,
+    checkOwnFamilyInstances,
+    checkRepeatedDataFamilyInstance,
+    checkImportedFamilyInstances,
     checkAssociatedInstanceIndices,
     checkRoleAnnotation,
     checkDefaultSignatureShape,
@@ -21,20 +23,24 @@ module Aihc.Tc.Validity
 where
 
 import Aihc.Parser.Syntax (SourceSpan)
-import Aihc.Tc.Env (DataConInfo (..), DataConFieldInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), annotatedRole)
+import Aihc.Resolve (PackageId (..))
+import Aihc.Tc.Annotations (renderTcType)
+import Aihc.Tc.Env (DataConInfo (..), DataConFieldInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), annotatedRole, dataFamilyAxiomKey)
 import Aihc.Tc.Env qualified as Env (Role (..))
 import Aihc.Tc.Error (TcErrorKind (..))
+import Aihc.Tc.FamilyOverlap
 import Aihc.Tc.FunDep (UnifyOpen (..), atPositions, freshenTypes, unifyOpen)
-import Aihc.Tc.Kind (expandTcTypeSynonyms, tcTypeKind, zonkKind)
+import Aihc.Tc.Kind (expandTcTypeSynonyms)
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Monad (TcM, emitError, getDataFamilyInstances, getTypeFamilyInstances, getUndecidableInstances, lookupDataType, lookupTyConByIdentity, sameTypeFamilyEquation)
+import Aihc.Tc.Monad (TcM, emitError, getDataFamilyInstanceMap, getFamilyInstances, getImportedFamilyPairs, getKindLookup, getKinds, getOwnFamilyInstances, getTypeFamilyInstanceMap, getTypeFamilyInstances, getUndecidableInstances, lookupDataType, lookupTyConByIdentity, sameTypeFamilyEquation)
 import Aihc.Tc.Roles (constructorAtParameter, isRepresentationPredicate)
 import Aihc.Tc.Solve.Coercible (solverRoleFacts)
+import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies)
 import Aihc.Tc.Syntax (Role (..))
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkType)
-import Control.Monad (filterM, forM_, unless, when, (>=>))
-import Data.List (nub)
+import Control.Monad (filterM, forM_, join, unless, when, (>=>))
+import Data.List (nub, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, isNothing)
@@ -254,39 +260,120 @@ injectiveVariables ty =
         IrredPred constraint -> [constraint]
         QuantifiedPred _ antecedents consequent -> concatMap predicateTypes (consequent : antecedents)
 
--- | Reject a data family instance whose head unifies with the head of an
--- earlier instance of the same family. Data family instances must not
--- overlap. The kinds of the arguments take part, thus @D (a :: Bool)@ and
--- @D (a :: [k])@ do not overlap.
-checkDataFamilyInstanceOverlap :: TyCon -> TcType -> TyCon -> TcM ()
-checkDataFamilyInstanceOverlap representationTyCon familyType familyTyCon =
-  case familyType of
-    TcTyConApp _ _ arguments -> do
-      existing <- getDataFamilyInstances
-      newTypes <- withKinds arguments
-      forM_ existing $ \other ->
-        case dfiiFamilyType other of
-          TcTyConApp otherTyCon _ _
-            | otherTyCon == familyTyCon,
-              dfiiRepresentationTyCon other /= representationTyCon -> do
-                renamed <- freshenTypes (dfiiTyVars other) [dfiiFamilyType other]
-                case renamed of
-                  [TcTyConApp _ _ otherArguments] | length otherArguments == length arguments -> do
-                    otherTypes <- withKinds otherArguments
-                    case unifyOpen Map.empty newTypes otherTypes of
-                      Unified _ ->
-                        emitError
-                          Nothing
-                          (OtherError ("conflicting data family instances: two instances of " <> T.unpack (tyConName familyTyCon) <> " have heads that unify"))
-                      _ -> pure ()
-                  _ -> pure ()
-          _ -> pure ()
-    _ -> pure ()
+-- | Compare the family instances of this module group with each instance of
+-- the same family that the group can see. The kinds of the instances must be
+-- settled. See "Aihc.Tc.FamilyOverlap".
+checkOwnFamilyInstances :: TcM ()
+checkOwnFamilyInstances = do
+  places <- getOwnFamilyInstances
+  unless (Map.null places) $ do
+    equations <- getTypeFamilyInstanceMap
+    dataInstances <- getDataFamilyInstanceMap
+    visible <- getFamilyInstances
+    own <- mapM settledFamilyInstance (openFamilyInstances (Map.intersection equations places) (Map.intersection dataInstances places))
+    family <- isTypeFamilyTyCon
+    let isOwn = (`Map.member` places) . familyInstanceKey
+        place familyInstance = join (Map.lookup (familyInstanceKey familyInstance) places)
+        -- The error is at the later one of two instances of the group.
+        order familyInstance = (isOwn familyInstance, place familyInstance, familyInstanceText familyInstance)
+    conflicts <- familyConflicts (overlapCandidates family (filter (not . isOwn) . visible) own)
+    forM_ (sortOn (\(earlier, later) -> (order later, order earlier)) (map (inOrderOf order) conflicts)) $ \(earlier, later) ->
+      reportFamilyConflict (place later) earlier later
+
+-- | Compare the imported family instances that no module group below this
+-- one compared. Two modules that do not import each other can have
+-- instances that conflict. As in GHC, the first module that sees both
+-- modules reports this, although it uses no such instance.
+checkImportedFamilyInstances :: Maybe SourceSpan -> TcM ()
+checkImportedFamilyInstances location = do
+  conflicts <- getImportedFamilyPairs >>= familyConflicts
+  forM_ (sortOn (\(first, second) -> (familyInstanceText first, familyInstanceText second)) (map (inOrderOf familyInstanceText) conflicts)) $
+    uncurry (reportFamilyConflict location)
+
+-- | Report a data family instance that has the names of an earlier instance.
+-- The result is whether the two conflict.
+checkRepeatedDataFamilyInstance :: DataFamilyInstanceInfo -> TcM Bool
+checkRepeatedDataFamilyInstance info = do
+  known <- Map.lookup (dataFamilyAxiomKey info) <$> getDataFamilyInstanceMap
+  case known of
+    Just earlier -> do
+      conflict <- familyConflictTest
+      left <- comparedInstance <$> settledFamilyInstance (DataFamilyInstance earlier)
+      right <- comparedInstance <$> settledFamilyInstance (DataFamilyInstance info)
+      when (conflict left right) $
+        reportFamilyConflict Nothing (comparedFamilyInstance left) (comparedFamilyInstance right)
+      pure (conflict left right)
+    Nothing -> pure False
+
+-- | 'familyInstancesConflict' with the kinds and the families in scope.
+familyConflictTest :: TcM (ComparedInstance -> ComparedInstance -> Bool)
+familyConflictTest = do
+  kinds <- getKinds
+  kindEnv <- getKindLookup
+  familyInstancesConflict (either (const Nothing) Just . typeKindWith kinds kindEnv) <$> isTypeFamilyTyCon
+
+-- | The pairs that conflict, with settled types. One instance can be in many
+-- pairs, thus each instance is settled only one time. The two instances of
+-- a pair must have different keys.
+familyConflicts :: [(FamilyInstance, FamilyInstance)] -> TcM [(FamilyInstance, FamilyInstance)]
+familyConflicts pairs = do
+  conflict <- familyConflictTest
+  let go _ found [] = pure found
+      go known found ((first, second) : rest) = do
+        (withFirst, left) <- compared known first
+        (withBoth, right) <- compared withFirst second
+        go withBoth (if conflict left right then (comparedFamilyInstance left, comparedFamilyInstance right) : found else found) rest
+      compared known familyInstance =
+        case Map.lookup key known of
+          Just ready -> pure (known, ready)
+          Nothing -> do
+            ready <- comparedInstance <$> settledFamilyInstance familyInstance
+            pure (Map.insert key ready known, ready)
+        where
+          key = familyInstanceKey familyInstance
+  go Map.empty [] pairs
+
+-- | An instance with its final types. As in GHC, a family application in a
+-- kind is reduced: with @Kind I = Flag@, @F (a :: Kind I)@ is
+-- @F (a :: Flag)@. Other family applications in the right side are not
+-- reduced.
+settledFamilyInstance :: FamilyInstance -> TcM FamilyInstance
+settledFamilyInstance = mapFamilyInstance (final >=> withSettledKinds)
   where
-    withKinds types = do
-      zonked <- mapM zonkType types
-      kinds <- mapM (tcTypeKind >=> zonkKind) zonked
-      pure (map eraseKindArguments (zonked <> kinds))
+    final = zonkType >=> expandTcTypeSynonyms Set.empty
+    settledKind = final >=> reduceTypeFamilies >=> withSettledKinds
+    withSettledKinds ty =
+      case ty of
+        TcTyVar variable -> (\kind -> TcTyVar (setTyVarKind kind variable)) <$> settledKind (tvKind variable)
+        TcTyConApp tyCon kindArguments arguments -> TcTyConApp tyCon <$> mapM settledKind kindArguments <*> mapM withSettledKinds arguments
+        TcFunTy argument result -> TcFunTy <$> withSettledKinds argument <*> withSettledKinds result
+        TcAppTy function argument -> TcAppTy <$> withSettledKinds function <*> withSettledKinds argument
+        _ -> pure ty
+
+inOrderOf :: (Ord key) => (FamilyInstance -> key) -> (FamilyInstance, FamilyInstance) -> (FamilyInstance, FamilyInstance)
+inOrderOf key (first, second)
+  | key first > key second = (second, first)
+  | otherwise = (first, second)
+
+-- | The module, the package, and the source text of an instance. This does
+-- not depend on the order of the facts.
+familyInstanceText :: FamilyInstance -> (Text, Text, String)
+familyInstanceText familyInstance = (moduleName, packageIdText package, rendered)
+  where
+    (package, moduleName) = familyInstanceOrigin familyInstance
+    rendered =
+      case familyInstance of
+        OpenFamilyEquation info -> "type instance " <> renderTcType (tfiiLeft info) <> " = " <> renderTcType (tfiiRight info)
+        DataFamilyInstance info -> (if dfiiIsNewtype info then "newtype" else "data") <> " instance " <> renderTcType (dfiiFamilyType info)
+
+reportFamilyConflict :: Maybe SourceSpan -> FamilyInstance -> FamilyInstance -> TcM ()
+reportFamilyConflict location first second =
+  emitError location (OtherError ("conflicting family instance declarations: " <> described first <> " and " <> described second))
+  where
+    samePackage = fst (familyInstanceOrigin first) == fst (familyInstanceOrigin second)
+    described familyInstance =
+      let (moduleName, package, rendered) = familyInstanceText familyInstance
+       in "‘" <> rendered <> "’ in the module " <> T.unpack moduleName <> if samePackage then "" else " of the package " <> T.unpack package
 
 -- | Check that the class arguments of an associated type family equation
 -- are the instance head types. In @instance C () where type F Flag = ()@,

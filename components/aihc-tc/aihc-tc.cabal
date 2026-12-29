@@ -77,6 +77,7 @@ library
     Aihc.Tc.Deriving.Generate
     Aihc.Tc.Deriving.Strategy
     Aihc.Tc.Diagnostics
+    Aihc.Tc.FamilyOverlap
     Aihc.Tc.Finalize
     Aihc.Tc.FunDep
     Aihc.Tc.Generalize

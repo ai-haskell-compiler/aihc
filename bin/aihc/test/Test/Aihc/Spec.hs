@@ -208,6 +208,7 @@ tests =
                        testCase "gives the reexports of a sub-library to the other components of its package" (test_buildSubLibraryReexport coreStore),
                        testCase "starts each executable with the main module that its main-is file declares" (test_buildMainModule coreStore),
                        testCase "removes the literate markup with the unlit program of the component" (test_buildLiterateFilter coreStore),
+                       testCase "reports instances of a type family that conflict in two imported modules" (test_buildFamilyConflict coreStore),
                        testCase "gives no warning for the generated entry module" (test_buildEntryWarnings coreStore),
                        testCase "gives the same objects and executable in each build directory" (test_buildReproducible coreStore),
                        testCase "compiles cxx-sources and links the C++ standard library" (test_buildCxxSources coreStore),
@@ -1631,6 +1632,66 @@ test_buildVisibleFacts getStore =
     writeSide "Right" ["import Extra"] "right = 1 + extra :: Int" False
     withoutInstance <- try (void runBuild) :: IO (Either IOException ())
     assertBool "the build stops without the instance" (either (const True) (const False) withoutInstance)
+
+-- | Two instances of an open type family conflict when no module below sees
+-- both. The first module that imports both reports them, also when it has
+-- only imports, and after a change of one module. A program that sees one of
+-- the instances has no conflict. Before, a build took the first equation
+-- that matched, and a program could read a number as a list.
+test_buildFamilyConflict :: IO SeedStore -> Assertion
+test_buildFamilyConflict getStore =
+  withBuildModuleSandbox getStore "aihc-family-conflict" $ \sandbox _fixtureRoot _storeRoot options -> do
+    let buildRoot = sandboxRoot sandbox </> "build"
+        sourceRoot = sandboxRoot sandbox </> "source"
+        output = sandboxRoot sandbox </> "program"
+        writeModule name = writeFile (sourceRoot </> name <> ".hs") . unlines . ("{-# LANGUAGE TypeFamilies #-}" :) . (("module " <> name <> " where") :)
+        writeMain imports body = writeModule "Main" (map ("import " <>) imports <> ["main :: IO ()", "main = putStrLn (" <> body <> ")"])
+        runBuild =
+          build
+            options
+              { buildInput = sourceRoot </> "Main.hs",
+                buildSourceDirectories = [sourceRoot],
+                buildPackageConstraints = [],
+                buildBuildRoot = Just buildRoot,
+                buildOutput = Just output
+              }
+        expectOutput change expected = do
+          void runBuild
+          (status, out, _) <- readProcessWithExitCode output [] ""
+          assertEqual ("exit status " <> change) ExitSuccess status
+          assertEqual ("stdout " <> change) expected out
+        expectConflict change place = do
+          result <- try (void runBuild) :: IO (Either IOException ())
+          case result of
+            Right () -> assertFailure ("the build must fail " <> change)
+            Left failure -> do
+              let message = ioeGetErrorString failure
+                  conflicts =
+                    [ "conflicting family instance declarations: ‘" <> first <> " and ‘" <> second
+                    | (first, second) <- [(ofNumber, ofList), (ofList, ofNumber)]
+                    ]
+                  ofNumber = "type instance F Int = Int’ in the module Number"
+                  ofList = "type instance F a = [Char]’ in the module List"
+              assertBool ("names the two instances " <> change <> ": " <> message) (any (`isInfixOf` message) conflicts)
+              assertBool ("names the place " <> change <> ": " <> message) (place `isInfixOf` message)
+        writeList right = writeModule "List" ["import Family", "type instance F a = " <> right, "type instance G a [b] = Int", "open :: Box a -> F a", "open (Box x) = x"]
+    createDirectoryIfMissing True sourceRoot
+    writeModule "Family" ["type family F a", "type family G a b", "data Box a = Box (F a)"]
+    writeModule "Number" ["import Family", "type instance F Int = Int", "type instance G [a] b = Int", "box :: Box Int", "box = Box 3"]
+    writeList "[Char]"
+    writeMain ["Number"] "case box of { _ -> \"one\" }"
+    expectOutput "with one instance" "one\n"
+    writeMain ["Number", "List"] "open box"
+    expectConflict "with both instances" "Main.hs:2:1"
+    writeMain ["List", "Number"] "open box"
+    expectConflict "in the other order" "Main.hs:2:1"
+    writeModule "Both" ["import Number", "import List"]
+    writeMain ["Both"] "\"no use\""
+    expectConflict "in a module without declarations" "Both.hs:2:1"
+    writeList "a"
+    expectOutput "after the instance agrees" "no use\n"
+    writeList "[Char]"
+    expectConflict "after the instance changed again" "Both.hs:2:1"
 
 -- | A build runs the splices of a module again after a change of a file
 -- that a splice gave to @addDependentFile@. The change is in no Haskell

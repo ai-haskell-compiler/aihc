@@ -29,6 +29,7 @@ module Aihc.Tc.Interface
     instanceFactsInterface,
     instanceFactsFromInterface,
     addInstanceFacts,
+    comparedInstanceFacts,
 
     -- * Facts by the module of their origin
     ModuleOrigin,
@@ -52,6 +53,7 @@ module Aihc.Tc.Interface
     factEnvTypeSynonym,
     factEnvInstances,
     factEnvFamilyEquations,
+    factEnvFamilyPairs,
     factEnvInstancesOfModule,
     factEnvKindPolymorphicTyCon,
     factEnvDataType,
@@ -69,6 +71,7 @@ where
 import Aihc.Resolve (PackageId (..))
 import Aihc.Tc.Annotations (TcForeignImportInfo)
 import Aihc.Tc.Env
+import Aihc.Tc.FamilyOverlap
 import Aihc.Tc.Types
 import Control.DeepSeq (NFData)
 import Data.List qualified as List
@@ -338,24 +341,35 @@ tcInterfaceOfModule package name interface =
 data InstanceFacts = InstanceFacts
   { instanceFactsInterface :: !TcInterface,
     instanceFactsIndex :: InstanceIndex,
-    instanceFactsEquations :: FamilyEquationIndex
+    instanceFactsEquations :: FamilyEquationIndex,
+    -- | The pairs of family instances that can overlap and that no module
+    -- group compared. See 'comparedInstanceFacts'.
+    instanceFactsFamilyPairs :: [(FamilyInstance, FamilyInstance)]
   }
 
 instanceFactsFromInterface :: TcInterface -> InstanceFacts
-instanceFactsFromInterface interface =
-  InstanceFacts
-    interface
-    (addInstanceIndex (tcInterfaceInstanceMap interface) emptyInstanceIndex)
-    (addFamilyEquationIndex (tcInterfaceTypeFamilyInstanceMap interface) emptyFamilyEquationIndex)
+instanceFactsFromInterface = addInstanceFacts (InstanceFacts emptyTcInterface emptyInstanceIndex emptyFamilyEquationIndex [])
 
 -- | Add the facts of an interface. The interfaces must agree on each fact
 -- that they share.
 addInstanceFacts :: InstanceFacts -> TcInterface -> InstanceFacts
-addInstanceFacts (InstanceFacts known index equations) added =
+addInstanceFacts (InstanceFacts known index equations pairs) added =
   InstanceFacts
     (mergeTcInterface TrustMergedFacts known added)
     (addInstanceIndex (Map.difference (tcInterfaceInstanceMap added) (tcInterfaceInstanceMap known)) index)
-    (addFamilyEquationIndex (Map.difference (tcInterfaceTypeFamilyInstanceMap added) (tcInterfaceTypeFamilyInstanceMap known)) equations)
+    (addFamilyEquationIndex newEquations equations)
+    (overlapCandidates (not . tyConIsGenerative) knownInstances (openFamilyInstances newEquations newDataInstances) <> pairs)
+  where
+    newEquations = Map.difference (tcInterfaceTypeFamilyInstanceMap added) (tcInterfaceTypeFamilyInstanceMap known)
+    newDataInstances = Map.difference (tcInterfaceDataFamilyInstanceMap added) (tcInterfaceDataFamilyInstanceMap known)
+    knownInstances = familyInstancesOf equations (tcInterfaceDataFamilyInstanceMap known)
+
+-- | The same facts for the module groups above a group that saw them. That
+-- group compared the family instances, thus the groups above it compare
+-- only the instances that they add. Without this, a conflict in the facts
+-- of a dependency would be found again, and never missed.
+comparedInstanceFacts :: InstanceFacts -> InstanceFacts
+comparedInstanceFacts facts = facts {instanceFactsFamilyPairs = []}
 
 -- | The module that declares a fact: its name and its package. The name
 -- comes first, because two module names differ sooner than two package
@@ -379,6 +393,11 @@ data FactEnv = FactEnv
     factEnvInstances :: InstanceIndex,
     -- | The type family equations of the extra interface, by their family.
     factEnvFamilyEquations :: FamilyEquationIndex,
+    -- | The pairs of family instances of the extra interface that the
+    -- module group must compare. Two modules that do not know each other
+    -- can have instances that conflict, and only a module that sees both
+    -- can find this.
+    factEnvFamilyPairs :: [(FamilyInstance, FamilyInstance)],
     -- | A number above each unique in the facts.
     factEnvUniqueBound :: !Int
   }
@@ -392,6 +411,7 @@ mkFactEnv modules extra bound =
       factEnvExtra = instanceFactsInterface extra,
       factEnvInstances = instanceFactsIndex extra,
       factEnvFamilyEquations = instanceFactsEquations extra,
+      factEnvFamilyPairs = instanceFactsFamilyPairs extra,
       factEnvUniqueBound = bound
     }
 
@@ -423,7 +443,7 @@ factEnvWithBoots boots env
   | otherwise =
       mkFactEnv
         (Map.union (factEnvModules env) added)
-        (List.foldl' addInstanceFacts (InstanceFacts (factEnvExtra env) (factEnvInstances env) (factEnvFamilyEquations env)) (map tcInterfaceInstanceFacts (Map.elems added)))
+        (List.foldl' addInstanceFacts (InstanceFacts (factEnvExtra env) (factEnvInstances env) (factEnvFamilyEquations env) (factEnvFamilyPairs env)) (map tcInterfaceInstanceFacts (Map.elems added)))
         (Map.foldl' (\bound interface -> max bound (tcInterfaceUniqueBound interface)) (factEnvUniqueBound env) added)
   where
     added = Map.difference boots (factEnvModules env)
