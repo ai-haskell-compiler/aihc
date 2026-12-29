@@ -104,17 +104,61 @@ entry:
   return %header
 }
 
-; The info table of a stack frame. The header of a frame is the address of
-; its code, and the four bytes before the code are the offset of the table.
+; The info table of a stack frame. With AIHC_FRAME_CODE, the first word of a
+; frame is the address of its code, and the four bytes before the code are
+; the offset of the table from the code. A mark in the word is not a part of
+; the address.
 inline func @aihc_frame_info_table(%frame: ptr) -> ptr {
 entry:
   %header_word = call @aihc_object_header_word(%frame)
-  %code_word = and i64 %header_word, @AIHC_HEADER_INFO_MASK
-  %code_address = ptr.from_int %code_word
+  %is_code = ne i64 @AIHC_FRAME_CODE, 0
+  br %is_code, code_word, info_word
+
+code_word:
+  %address_word = and i64 %header_word, @AIHC_FRAME_CODE_MASK
+  %code_address = ptr.from_int %address_word
   %narrow_offset = load.invariant i32 [%code_address - 4] align 4
   %offset = sext i32 %narrow_offset to i64
-  %header = ptr.add %code_address, %offset
-  return %header
+  %code_header = ptr.add %code_address, %offset
+  return %code_header
+
+info_word:
+  %table_word = and i64 %header_word, @AIHC_HEADER_INFO_MASK
+  %info_header = ptr.from_int %table_word
+  return %info_header
+}
+
+; The code that a return to a frame enters. Code with a mark in its address
+; is correct code: see AIHC_FRAME_PROCESSED in aihc_runtime.h. The
+; result is null for a forward frame without an entry.
+inline func @aihc_frame_entry(%frame: ptr) -> code {
+entry:
+  %is_code = ne i64 @AIHC_FRAME_CODE, 0
+  br %is_code, code_word, info_word
+
+code_word:
+  %frame_code = load.invariant code [%frame] align 8
+  return %frame_code
+
+info_word:
+  %header = call @aihc_frame_info_table(%frame)
+  %info_code = call @aihc_info_entry(%header)
+  return %info_code
+}
+
+; Whether the entry of a frame is null. With AIHC_FRAME_CODE, each frame has
+; an entry.
+inline func @aihc_entry_is_missing(%entry_code: code) -> i1 {
+entry:
+  %is_code = ne i64 @AIHC_FRAME_CODE, 0
+  br %is_code, always, test
+
+always:
+  return 0
+
+test:
+  %is_missing = eq code %entry_code, null
+  return %is_missing
 }
 
 ; The needs_eval byte of a header. The load for an address does not mask the
@@ -276,9 +320,9 @@ entry:
 
 ; The parent of a forward frame, the field after the header. A continue
 ; helper comes here when the entry of a frame is null. Only a forward frame
-; has a continuation frame kind and a null entry: a keep-alive frame of an
-; abstract result, whose result values have no fixed layout. Any other
-; object is not a continuation that can take a value, so the program stops.
+; can have a continuation frame kind and a null entry. The values that it
+; passes have no fixed layout. Any other object is not a continuation that
+; can take a value, so the program stops.
 ; A continuation is never an indirection: frames live on thread stacks, and
 ; only a thunk is updated.
 inline func @aihc_forward_parent(%frame: ptr, %header: ptr) -> ptr {

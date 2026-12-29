@@ -1580,13 +1580,13 @@ The transitions are:
   it evaluates it too.
 - **Pause.** A thread pauses before a collection, at a context switch, when
   a scheduler call suspends it, and at `noDuplicate#`. The pause walks the
-  frames of its stack from the top. A frame has a processed mark: bit one
-  of its header word. A push writes the header without the mark, and the
+  frames of its stack from the top. A frame has a processed mark: one bit
+  of its first word. A push writes the header without the mark, and the
   walk sets the mark when it has processed the frame. The walk marks each
   frame that it passes, not only the update frames. Thus each frame is
   walked once, and a pause under a deep stack does not walk the full stack
   again. The mark is not a pointer store, so it needs no collector
-  barrier, and a frame reader masks the bit as every header reader does.
+  barrier, and a frame reader masks the bit.
   The walk stops at the first frame with the mark. The walk that set the
   mark processed every frame below it too, by this rule. The walk does not
   stop for any other reason. A copy of a frame that `control0#` captures

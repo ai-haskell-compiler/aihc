@@ -80,7 +80,7 @@ data ContinuationFrameKind
   | -- | The delimiter of @prompt#@: @[parent, tag]@. Exception unwinding
     -- passes through it like a normal frame; @control0#@ captures up to it.
     ContinuationFramePrompt
-  | -- | Pass an abstract result to the parent without an entry call.
+  | -- | Pass an abstract result to the parent without a read of the result.
     ContinuationFrameForward
   deriving (Eq, Ord, Show, Read, Enum, Bounded)
 

@@ -260,9 +260,9 @@ arm64Backend =
       -- A conditional branch reaches 1 MB. A whole-program object is
       -- larger, so each function branches to its own trampoline and the
       -- trampoline takes the 128 MB reach of an unconditional branch.
-      nbInfoPrefix = const [],
-      nbInfoEntry = [],
       nbTrapTrampoline = Just (\local stub -> [Arm64Label local, arm64Instruction (ArmB (SymbolName stub))]),
+      nbInfoPrefix = \code info -> [Arm64Word 4 0, Arm64Distance info code],
+      nbInfoEntry = [Arm64Word 4 0xd503201f],
       nbPrologueFrame = prologueFrame,
       nbCParameterMoves = cParameterMoves,
       nbTailCallFrame = cTailCallFrame,

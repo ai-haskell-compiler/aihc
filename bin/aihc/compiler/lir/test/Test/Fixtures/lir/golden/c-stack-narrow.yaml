@@ -9,8 +9,6 @@ expected: |
 
   extern func @aihc_foreign_leave(ptr, ptr) cc c
 
-  extern func @aihc_lir_continue_i(ptr, ptr, ptr, ptr, i64)
-
   extern func @narrow(i32, f64, i32, i64, i64, i64, i64, i64, i64, i8, i8, i16, i16) -> i64 cc c
 
   func @aihc_f_aihc_entry___sentry(%hp_0: ptr, %sp_1: ptr, %base_2: ptr, %value_3: i64, %word_4: i64, %double_5: i64, %$cps_return_6: ptr) {
@@ -31,18 +29,8 @@ expected: |
     call @aihc_foreign_leave(%base_2, %foreign_frame_8)
     %hp_17 = load ptr [%base_2 + 16] align 1 word
     %foreign_root_18 = load ptr [%roots_7] align 8
-    %header_word_19 = load i64 [%foreign_root_18] align 8 region stack
-    %info_word_20 = and i64 %header_word_19, -4
-    %header_21 = ptr.from_int %info_word_20
-    %entry_22 = load.invariant code [%header_21 + 16] align 1 word
-    %forward_25 = eq code %entry_22, null
-    br %forward_25, continue_slow_23, continue_enter_24
-
-  cold continue_slow_23:
-    tailcall @aihc_lir_continue_i(%hp_17, %sp_1, %base_2, %foreign_root_18, %result_16)
-
-  continue_enter_24:
-    tailcall.indirect %entry_22(%hp_17, %foreign_root_18, %base_2, %foreign_root_18, %result_16) : (ptr, ptr, ptr, ptr, i64)
+    %entry_19 = load code [%foreign_root_18] align 8 region stack
+    tailcall.indirect %entry_19(%hp_17, %foreign_root_18, %base_2, %foreign_root_18, %result_16) : (ptr, ptr, ptr, ptr, i64)
   }
 status: pass
 reason: Apple ARM64 preserves narrow stack widths and extends narrow register arguments.

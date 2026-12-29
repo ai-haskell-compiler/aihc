@@ -176,7 +176,7 @@ A frame keeps the address of its parent in field zero.
 A chunk after the first one of a stack starts with a forward frame of two words, which `aihc_stack_grow` writes.
 Its parent is the continuation in the chunk below, and the frame that grew the stack takes the forward frame as its parent.
 Thus a frame with an entry is always in the chunk of the frame that returns to it.
-The inline return of compiled code tests only that the frame has an entry.
+The inline return of compiled code thus does not compare chunks.
 A forward frame goes to a continue helper, which follows it, sets the stack limit of the entered chunk, and makes the chunk young again.
 The largest frame has 256 words, so a frame always fits in an empty chunk after its forward frame.
 
@@ -224,6 +224,7 @@ The runtime puts these frames on the stack as well:
 
 `control0#` copies the frames between the top and the prompt to the managed heap.
 The copies link from the top down, and the lowest copy has a null parent.
+The header of a copy is the address of its info table.
 A resume pushes new copies of these frames on the stack from the bottom up.
 It never writes the heap copies, so a captured continuation can resume any number of times.
 
@@ -1048,8 +1049,13 @@ A program with enumerated eval and apply has a tag word in place of the address.
 Info tables have eight-byte alignment on every target.
 In a thunk, bit zero alone marks a claimed or an evaluated thunk.
 Both bits mark a claim between its two stores, which one capability never shows.
-In an update frame, bit one marks a frame that a pause processed.
 Header readers mask both bits before they read the info table.
+
+The first word of a stack frame is not such a header.
+On `linux-amd64` and `apple-arm64`, it is the address of the code of the frame.
+On the other targets, it is the address of the info table.
+One bit of the word marks a frame that a pause processed.
+Refer to "Stack frames" in [lir.md](lir.md).
 
 ### Tag words
 

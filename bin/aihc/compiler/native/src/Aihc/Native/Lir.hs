@@ -177,12 +177,18 @@ data NativeBackend statement register error = NativeBackend
     -- pair to join.
     nbCombine :: !(Maybe (statement -> statement -> Maybe statement)),
     nbRenderTraps :: [(Text, Int)] -> [statement],
+    -- | The bytes before the code of a stack frame, from the symbol of the code
+    -- and the symbol of its info table. The last four bytes are the offset of
+    -- the table from the code. They are eight bytes, so the code stays
+    -- aligned to eight bytes.
+    nbInfoPrefix :: !(Text -> Text -> [statement]),
+    -- | The first instruction of the code of a frame: a @nop@ that a return
+    -- to a marked frame jumps past. See AIHC_FRAME_PROCESSED in
+    -- core-libs/aihc-rts/native/aihc_runtime.h.
+    nbInfoEntry :: ![statement],
     -- | A trampoline of one function: its local label and an unconditional
     -- branch to the trap stub with the given label. A backend whose
     -- conditional branch reaches the whole object gives 'Nothing'.
-    -- | The bytes before and after the label of the code of a frame.
-    nbInfoPrefix :: !(Text -> [statement]),
-    nbInfoEntry :: ![statement],
     nbTrapTrampoline :: !(Maybe (Name -> Text -> [statement])),
     nbPrologueFrame :: Bool -> Int -> [statement],
     -- | The moves of the C parameters to their homes, including the stack
@@ -1415,13 +1421,13 @@ functionEntry backend function = maybe [] (const (nbInfoEntry backend)) (functio
 -- them.
 functionLabels :: NativeBackend statement register error -> Function -> [statement]
 functionLabels backend function =
-  [nbSection backend TextSection, nbAlign backend (nbCodeAlign backend)]
+  [nbSection backend TextSection, nbAlign backend (maybe id (const (max 3)) (functionInfo function) (nbCodeAlign backend))]
     <> [nbGlobal backend symbol | functionLinkage function == Export]
     -- The prefix has its own symbol, and the symbol of the function starts no
     -- atom. Thus the linker keeps the two together.
     <> case functionInfo function of
-      Just info | prefix@(_ : _) <- nbInfoPrefix backend (nbSymbol backend info) -> [nbLabel backend (SymbolName (symbol <> "_i"))] <> prefix <> [nbInnerLabel backend symbol]
-      _ -> [nbLabel backend (SymbolName symbol)]
+      Just info -> [nbLabel backend (SymbolName (symbol <> "_i"))] <> nbInfoPrefix backend symbol (nbSymbol backend info) <> [nbInnerLabel backend symbol]
+      Nothing -> [nbLabel backend (SymbolName symbol)]
   where
     symbol = nbSymbol backend (functionName function)
 

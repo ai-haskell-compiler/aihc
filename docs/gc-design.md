@@ -225,9 +225,9 @@ above it. Thus the walk rule is complete.
 The pop detection is the one new hot-path cost. The continue helpers compute
 the stack limit of the entered frame in `Aihc.Lir.Lower`. One compare against
 the previous limit and a cold runtime call on change covers it. A forward frame
-at each chunk boundary has no hot-path cost: the inline return tests only
-that the frame has an entry, and the continue helper follows the forward
-frame and sets the limit. Continuation capture skips the forward frames of
+at each chunk boundary has no cost in the inline return, which does not
+compare chunks. The continue helper follows the forward frame and sets the
+limit. Continuation capture skips the forward frames of
 the runtime, and a resume makes its own.
 
 The worst case stack cost of a minor collection is one chunk for each live

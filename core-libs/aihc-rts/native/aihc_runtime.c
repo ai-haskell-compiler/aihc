@@ -345,9 +345,9 @@ uint64_t aihc_value_words(const AihcValue *value) {
   return aihc_value_base_words(value) + AIHC_ERA_WORDS;
 }
 
-/* A frame is a closure or a node, so its info table gives its words. */
+/* A frame is a closure, so its info table gives its words. */
 uint64_t aihc_frame_words(const AihcValue *frame) {
-  return aihc_object_words(aihc_value_info_table(frame));
+  return aihc_object_words(aihc_frame_info_table(frame));
 }
 
 /* The era of the heap census -he. GHC.Profiling.Eras calls these functions
@@ -4711,7 +4711,7 @@ const AihcResume *aihc_no_duplicate(AihcCapability *capability,
   for (AihcValue *frame = continuation;
        frame != NULL && aihc_region_kind(frame) == AIHC_REGION_STACK;
        frame = (AihcValue *)(uintptr_t)frame->fields[0]) {
-    const AihcInfo *info = aihc_value_info_table(frame);
+    const AihcInfo *info = aihc_frame_info_table(frame);
     if (info->frame_kind == AIHC_FRAME_STOP || info->field_count == 0 ||
         (frame->header & AIHC_FRAME_PROCESSED) != 0) {
       break;
@@ -4729,7 +4729,7 @@ const AihcResume *aihc_no_duplicate(AihcCapability *capability,
   AihcValue *lowest = NULL;
   while (count != 0 && lowest == NULL) {
     AihcValue *frame = frames[--count];
-    if (aihc_value_info_table(frame)->frame_kind == AIHC_FRAME_UPDATE) {
+    if (aihc_frame_info_table(frame)->frame_kind == AIHC_FRAME_UPDATE) {
       AihcValue *thunk = (AihcValue *)(uintptr_t)frame->fields[1];
       if (aihc_value_info_table(thunk)->object_kind ==
               AIHC_OBJECT_INDIRECTION ||
@@ -5431,7 +5431,7 @@ static int aihc_innermost_thunk_restartable(AihcCapability *capability,
                                             AihcValue *top) {
   for (AihcValue *frame = top; frame != NULL;
        frame = (AihcValue *)(uintptr_t)aihc_value_fields_const(frame)[0]) {
-    const AihcInfo *info = aihc_value_info_table(frame);
+    const AihcInfo *info = aihc_frame_info_table(frame);
     switch (info->frame_kind) {
     case AIHC_FRAME_CATCH:
     case AIHC_FRAME_STOP:
@@ -5989,6 +5989,36 @@ static uint64_t aihc_ap_stack_meta(AihcResumeKind kind, uint64_t count,
   return kind | (count << 8) | (mask << 16);
 }
 
+/* Copy a stack frame to the heap. The copy is an ordinary object, so it has
+   the info table in its header, and it has a null parent. A mark of a pause
+   stays with the frame: the copy goes on top of another stack when it resumes,
+   and the frames below it there can have no mark. The caller reserved the
+   words. */
+static AihcValue *aihc_frame_copy_to_heap(AihcCapability *capability,
+                                          const AihcValue *frame) {
+  uint64_t words = aihc_frame_words(frame);
+  AihcValue *copy = aihc_gc_allocate(capability, words);
+  memcpy(copy, frame, words * sizeof(AihcSlot));
+  copy->header = (AihcSlot)(uintptr_t)aihc_frame_info_table(frame);
+  aihc_value_fields(copy)[0] = 0;
+  return copy;
+}
+
+/* Push a heap copy of a frame. The parent of the new frame is the given
+   continuation. The push does not collect, so the heap copies stay where they
+   are. */
+static AihcValue *aihc_frame_copy_to_stack(AihcCapability *capability,
+                                           const AihcValue *source,
+                                           AihcValue *continuation) {
+  const AihcInfo *info = aihc_value_info_table(source);
+  uint64_t words = aihc_object_words(info);
+  AihcValue *frame = aihc_stack_push(capability, words, &continuation);
+  memcpy(frame, source, words * sizeof(AihcSlot));
+  frame->header = aihc_frame_word(info);
+  aihc_value_fields(frame)[0] = (AihcSlot)(uintptr_t)continuation;
+  return frame;
+}
+
 /* Copy the frames from top up to the update frame into a new AP_STACK
    thunk. The caller reserved the words. Each copy links to the copy below
    it, and the lowest copy has a null parent. The forward frames of chunk
@@ -6008,14 +6038,10 @@ static AihcValue *aihc_build_ap_stack(AihcCapability *capability,
   AihcValue *previous = NULL;
   for (AihcValue *frame = top; frame != update;
        frame = (AihcValue *)(uintptr_t)aihc_value_fields_const(frame)[0]) {
-    if (aihc_value_info_table(frame) == &aihc_lir_chunk_forward_info) {
+    if (aihc_frame_info_table(frame) == &aihc_lir_chunk_forward_info) {
       continue;
     }
-    uint64_t frame_words = aihc_frame_words(frame);
-    AihcValue *copy = aihc_gc_allocate(capability, frame_words);
-    memcpy(copy, frame, frame_words * sizeof(AihcSlot));
-    copy->header &= ~AIHC_FRAME_PROCESSED;
-    aihc_value_fields(copy)[0] = 0;
+    AihcValue *copy = aihc_frame_copy_to_heap(capability, frame);
     if (previous == NULL) {
       ap->fields[1] = (AihcSlot)(uintptr_t)copy;
     } else {
@@ -6030,7 +6056,7 @@ static uint64_t aihc_segment_words(AihcValue *top, AihcValue *update) {
   uint64_t words = AIHC_AP_STACK_WORDS;
   for (AihcValue *frame = top; frame != update;
        frame = (AihcValue *)(uintptr_t)aihc_value_fields_const(frame)[0]) {
-    if (aihc_value_info_table(frame) != &aihc_lir_chunk_forward_info) {
+    if (aihc_frame_info_table(frame) != &aihc_lir_chunk_forward_info) {
       words += aihc_frame_words(frame);
     }
   }
@@ -6079,11 +6105,12 @@ static const AihcResume *aihc_raise_async(AihcCapability *capability,
   AihcValue *segment = top;
   AihcValue *frame = top;
   for (;;) {
-    if (frame == NULL || aihc_value_kind(frame) != AIHC_OBJECT_CLOSURE) {
+    if (frame == NULL ||
+        aihc_frame_info_table(frame)->object_kind != AIHC_OBJECT_CLOSURE) {
       aihc_fail("exception chain contains a non-continuation value");
     }
     aihc_gc_frame_read(capability, frame);
-    const AihcInfo *info = aihc_value_info_table(frame);
+    const AihcInfo *info = aihc_frame_info_table(frame);
     AihcValue *parent =
         (AihcValue *)(uintptr_t)aihc_value_fields_const(frame)[0];
     if (info->frame_kind == AIHC_FRAME_CATCH ||
@@ -6196,7 +6223,7 @@ const AihcResume *aihc_ap_stack_enter(AihcCapability *capability, AihcValue *ap,
   aihc_stack_resume_after(capability, continuation);
   /* An evaluation that pushes no update frame leaves the update to the thunk.
      See selfUpdatingThunkArity in the Lir lowering. */
-  if (aihc_value_info_table(continuation)->frame_kind != AIHC_FRAME_UPDATE ||
+  if (aihc_frame_info_table(continuation)->frame_kind != AIHC_FRAME_UPDATE ||
       continuation->fields[1] != (AihcSlot)(uintptr_t)ap) {
     AihcValue *parent = continuation;
     AihcValue *frame = aihc_stack_push(
@@ -6232,12 +6259,7 @@ const AihcResume *aihc_ap_stack_enter(AihcCapability *capability, AihcValue *ap,
   }
   AihcValue *resumed = continuation;
   while (index != 0) {
-    AihcValue *source = frames[--index];
-    uint64_t frame_words = aihc_frame_words(source);
-    AihcValue *copy = aihc_stack_push(capability, frame_words, &resumed);
-    memcpy(copy, source, frame_words * sizeof(AihcSlot));
-    aihc_value_fields(copy)[0] = (AihcSlot)(uintptr_t)resumed;
-    resumed = copy;
+    resumed = aihc_frame_copy_to_stack(capability, frames[--index], resumed);
   }
   free(frames);
   switch (kind) {
@@ -6311,13 +6333,14 @@ const AihcResume *aihc_raise(AihcCapability *capability, AihcValue *exception,
   }
   for (;;) {
     if (continuation == NULL ||
-        aihc_value_kind(continuation) != AIHC_OBJECT_CLOSURE) {
+        aihc_frame_info_table(continuation)->object_kind !=
+            AIHC_OBJECT_CLOSURE) {
       aihc_fail("exception chain contains a non-continuation value");
     }
     /* The walk pops the frame, so the marking of an active gen2 cycle
        scans it first. */
     aihc_gc_frame_read(capability, continuation);
-    const AihcInfo *info = aihc_value_info_table(continuation);
+    const AihcInfo *info = aihc_frame_info_table(continuation);
     const AihcSlot *fields = aihc_value_fields_const(continuation);
     switch (info->frame_kind) {
     case AIHC_FRAME_FORWARD:
@@ -6420,10 +6443,11 @@ static const AihcInfo aihc_continuation_info = {
    marks the start of another state thread, and a stop frame, because the
    chain has ended without a prompt. */
 static AihcValue *aihc_captured_frame_parent(AihcValue *frame, int capturing) {
-  if (frame == NULL || aihc_value_kind(frame) != AIHC_OBJECT_CLOSURE) {
+  if (frame == NULL ||
+      aihc_frame_info_table(frame)->object_kind != AIHC_OBJECT_CLOSURE) {
     aihc_fail("continuation chain contains a non-continuation value");
   }
-  const AihcInfo *info = aihc_value_info_table(frame);
+  const AihcInfo *info = aihc_frame_info_table(frame);
   switch (info->frame_kind) {
   case AIHC_FRAME_FORWARD:
   case AIHC_FRAME_NORMAL:
@@ -6451,7 +6475,7 @@ static AihcValue *aihc_captured_frame_parent(AihcValue *frame, int capturing) {
 }
 
 static int aihc_is_prompt_frame(const AihcValue *frame, const AihcValue *tag) {
-  const AihcInfo *info = aihc_value_info_table(frame);
+  const AihcInfo *info = aihc_frame_info_table(frame);
   return info->frame_kind == AIHC_FRAME_PROMPT && info->field_count >= 2 &&
          (const AihcValue *)(uintptr_t)aihc_value_fields_const(frame)[1] == tag;
 }
@@ -6463,8 +6487,7 @@ const AihcResume *aihc_control0(AihcCapability *capability, AihcValue *tag,
   }
   uint64_t words = 1 + aihc_continuation_info.field_count;
   AihcValue *prompt = continuation;
-  while (!(aihc_value_kind(prompt) == AIHC_OBJECT_CLOSURE &&
-           aihc_is_prompt_frame(prompt, tag))) {
+  while (!aihc_is_prompt_frame(prompt, tag)) {
     /* The capture copies the frame and pops it, so the marking of an
        active gen2 cycle scans it first. */
     aihc_gc_frame_read(capability, prompt);
@@ -6490,18 +6513,10 @@ const AihcResume *aihc_control0(AihcCapability *capability, AihcValue *tag,
        frame = aihc_captured_frame_parent(frame, 1)) {
     /* The forward frame of a chunk boundary belongs to the stack, not to
        the computation: the pushes of a resume make their own. */
-    if (aihc_value_info_table(frame) == &aihc_lir_chunk_forward_info) {
+    if (aihc_frame_info_table(frame) == &aihc_lir_chunk_forward_info) {
       continue;
     }
-    uint64_t frame_words = aihc_frame_words(frame);
-    AihcValue *copy = aihc_gc_allocate(capability, frame_words);
-    memcpy(copy, frame, frame_words * sizeof(AihcSlot));
-    /* A pause can mark any frame. The copy goes on top of another stack
-       when it resumes, and the frames below it there can have no mark. A
-       heap object with bit one alone also reads as forwarded. Thus the
-       copy has no mark. */
-    copy->header &= ~AIHC_FRAME_PROCESSED;
-    aihc_value_fields(copy)[0] = 0;
+    AihcValue *copy = aihc_frame_copy_to_heap(capability, frame);
     if (previous == NULL) {
       aihc_value_fields(captured)[0] = (AihcSlot)(uintptr_t)copy;
     } else {
@@ -6558,12 +6573,7 @@ const AihcResume *aihc_continuation_resume(AihcCapability *capability,
   aihc_stack_resume_after(capability, continuation);
   AihcValue *resumed = continuation;
   while (count != 0) {
-    AihcValue *source = frames[--count];
-    uint64_t frame_words = aihc_frame_words(source);
-    AihcValue *copy = aihc_stack_push(capability, frame_words, &resumed);
-    memcpy(copy, source, frame_words * sizeof(AihcSlot));
-    aihc_value_fields(copy)[0] = (AihcSlot)(uintptr_t)resumed;
-    resumed = copy;
+    resumed = aihc_frame_copy_to_stack(capability, frames[--count], resumed);
   }
   free(frames);
 
@@ -6799,14 +6809,14 @@ const AihcResume *aihc_thread_done(AihcCapability *capability) {
 
 void aihc_set_thread_done_continuation(AihcCapability *capability,
                                        AihcValue *thread_done_continuation) {
-  if (thread_done_continuation == NULL ||
-      aihc_value_kind(thread_done_continuation) != AIHC_OBJECT_CLOSURE ||
-      aihc_value_arity(thread_done_continuation) != 1 ||
-      aihc_value_info_table(thread_done_continuation)->field_count != 0) {
+  const AihcInfo *info = thread_done_continuation == NULL
+                             ? NULL
+                             : aihc_frame_info_table(thread_done_continuation);
+  if (info == NULL || info->object_kind != AIHC_OBJECT_CLOSURE ||
+      info->remaining_arity != 1 || info->field_count != 0) {
     aihc_fail("invalid thread completion continuation");
   }
-  capability->machine->thread_done_info =
-      aihc_value_info_table(thread_done_continuation);
+  capability->machine->thread_done_info = info;
 }
 
 AihcEntry aihc_halt(AihcCapability *capability) {

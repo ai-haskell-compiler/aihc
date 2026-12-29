@@ -861,11 +861,27 @@ void aihc_lir_take_resume(AihcCapability *capability, AihcResume *resume,
    These bits belong to the thunk header, not to references to the thunk.
    Bit zero alone marks a claimed or evaluated thunk: field zero names its
    owner or its value. Both bits mark a claim or an update between its two
-   stores. Bit one of a frame marks a frame that a pause processed. */
+   stores. */
 #define AIHC_HEADER_EVALUATING UINT64_C(1)
 #define AIHC_HEADER_CLAIMING UINT64_C(2)
-#define AIHC_FRAME_PROCESSED UINT64_C(2)
 #define AIHC_HEADER_TAG_MASK UINT64_C(3)
+
+/* The compiler defines AIHC_FRAME_CODE when the first word of a stack frame
+   is the address of its code. The four bytes before the code are then the
+   offset of the info table from the code. Without the macro, the word is the
+   address of the info table. See lowerFrameWord in the Lir lowering and
+   "Stack frames" in docs/lir.md.
+
+   One bit of the word marks a frame that a pause processed. The code of a
+   frame has an alignment of eight and starts with a nop. A return to a marked
+   frame thus jumps after the nop, and it needs no test. The nop has two bytes
+   on AMD64. On ARM64 it is one instruction of four bytes, and an address of
+   code there cannot have a lower bit. */
+#if defined(AIHC_FRAME_CODE) && defined(__aarch64__)
+#define AIHC_FRAME_PROCESSED UINT64_C(4)
+#else
+#define AIHC_FRAME_PROCESSED UINT64_C(2)
+#endif
 /* The constructor_index of a table whose needs_eval is not zero. See
    AihcInfo.needs_eval. */
 #define AIHC_INFO_NOT_VALUE_INDEX UINT16_C(0xffff)
@@ -895,8 +911,9 @@ void aihc_lir_take_resume(AihcCapability *capability, AihcResume *resume,
    tag words of 31 bits, which compiled code stores as an immediate operand.
    See headerTagWord in the Lir lowering.
 
-   Each other object keeps the address of its info table: a frame, a runtime
-   record, and each object of a program without an enumeration. */
+   Each other object keeps the address of its info table: a runtime record,
+   and each object of a program without an enumeration. A stack frame has a
+   word of its own. See aihc_frame_info_table. */
 #define AIHC_HEADER_TAG_WORD UINT64_C(4)
 #define AIHC_HEADER_HAS_SRT UINT64_C(8)
 #define AIHC_HEADER_KIND_SHIFT 4
@@ -942,21 +959,28 @@ static inline const AihcInfo *aihc_header_info_table(AihcSlot header) {
   if (aihc_header_is_tag_word(header)) {
     return aihc_program_infos[header >> AIHC_HEADER_NUMBER_SHIFT];
   }
-  uintptr_t address = (uintptr_t)(header & ~AIHC_HEADER_TAG_MASK);
-  /* The word of a frame is the address of its code, and the four bytes before
-     the code are the offset of the info table. The code starts with a nop of
-     two bytes. The first word of a table is zero or an address with an
-     alignment of eight, so it never has these two bytes. */
-  if (*(const uint16_t *)address == 0x9066) {
-    return (const AihcInfo *)(address +
-                              (intptr_t)((const int32_t *)address)[-1]);
-  }
-  return (const AihcInfo *)address;
+  return (const AihcInfo *)(uintptr_t)(header & ~AIHC_HEADER_TAG_MASK);
 }
 
-/* The word of a frame with an info table that has an entry. */
+/* The info table of a stack frame. Do not use aihc_value_info_table or
+   aihc_value_kind for a frame. A heap copy of a frame is an ordinary object:
+   see aihc_frame_copy_to_heap. */
+static inline const AihcInfo *aihc_frame_info_table(const AihcValue *frame) {
+  uintptr_t address = (uintptr_t)(frame->header & ~AIHC_FRAME_PROCESSED);
+#if defined(AIHC_FRAME_CODE)
+  return (const AihcInfo *)(address + (intptr_t)((const int32_t *)address)[-1]);
+#else
+  return (const AihcInfo *)address;
+#endif
+}
+
+/* The first word of a new frame with an info table. */
 static inline AihcSlot aihc_frame_word(const AihcInfo *info) {
+#if defined(AIHC_FRAME_CODE)
   return (AihcSlot)(uintptr_t)info->backend_entry;
+#else
+  return (AihcSlot)(uintptr_t)info;
+#endif
 }
 
 /* The header of a new object with an info table. A table with a number has

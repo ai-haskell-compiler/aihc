@@ -54,14 +54,20 @@ const @AIHC_ERA_WORDS = 0
 const @AIHC_POINTER_TAG_BITS = 0
 const @AIHC_POINTER_ADDRESS_BITS = -1
 
+; Whether the first word of a stack frame is the address of its code. If not,
+; it is the address of the info table. A target with info tables next to its
+; code gets one when the compiler lowers the runtime units. The mask removes
+; the mark of AIHC_FRAME_PROCESSED from the address of code. See "Stack
+; frames" in docs/lir.md.
+const @AIHC_FRAME_CODE = 0
+const @AIHC_FRAME_CODE_MASK = -8
+
 ; Two low header bits preserve the original info-table pointer. In a thunk,
 ; bit zero alone means claimed or evaluated: field zero names the owner or
 ; the value. Both bits mean that a claim or an update is between its two
-; stores. In a frame, bit one marks a frame that a pause processed. See
-; "Blackholing" in docs/multi-threaded-rts-design.md.
+; stores. See "Blackholing" in docs/multi-threaded-rts-design.md.
 const @AIHC_HEADER_EVALUATING = 1
 const @AIHC_HEADER_CLAIMING = 2
-const @AIHC_FRAME_PROCESSED = 2
 const @AIHC_HEADER_TAG_MASK = 3
 const @AIHC_HEADER_INFO_MASK = -4
 

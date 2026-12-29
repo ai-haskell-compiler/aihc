@@ -207,13 +207,11 @@ amd64Backend =
       -- A conditional jump to a trap stub keeps its 32-bit displacement,
       -- which reaches the stub from anywhere in the object. Only a jump to
       -- a private label of the function can become short.
+      nbTrapTrampoline = Nothing,
       -- The displacement of the @lea@ is the last four bytes before the
       -- code, so it is the offset of the table from the code.
-      nbInfoPrefix = \info -> [amd64Bytes (BS.pack [0xcc]), amd64Instruction (AmdLea RAX (Amd64RipAddress info))],
-      -- The collector sets bit one in the word of a frame that a pause
-      -- processed. A return then jumps past this @nop@ of two bytes.
+      nbInfoPrefix = \_ info -> [amd64Bytes (BS.pack [0xcc]), amd64Instruction (AmdLea RAX (Amd64RipAddress info))],
       nbInfoEntry = [amd64Bytes (BS.pack [0x66, 0x90])],
-      nbTrapTrampoline = Nothing,
       nbPrologueFrame = prologueFrame,
       nbCParameterMoves = cParameterMoves,
       nbTailCallFrame = cTailCallFrame,

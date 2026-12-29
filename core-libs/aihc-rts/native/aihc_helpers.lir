@@ -158,8 +158,15 @@ value(%ready_value: ptr):
   br %value_heap_fits, return, slow(%ready_value)
 
 return:
-  %frame_entry = load.invariant code [%continuation] align 8
+  %frame_entry = call @aihc_frame_entry(%continuation)
+  %forward = call @aihc_entry_is_missing(%frame_entry)
+  br %forward, continue, enter
+
+enter:
   tailcall.indirect %frame_entry(%hp, %continuation, %base, %continuation, %ready_value) : (ptr, ptr, ptr, ptr, ptr)
+
+cold continue:
+  tailcall @aihc_lir_continue_p(%hp, %sp, %base, %continuation, %ready_value)
 
 not_value:
   %is_thunk = eq i64 %needs_eval, @AIHC_NEEDS_EVAL_ENTER
@@ -194,7 +201,7 @@ thunk_heap:
 ; The entry writes nothing into the thunk. A pause claims it later, when
 ; the evaluation has not ended by then.
 push:
-  store code @aihc_lir_cps_update_entry, [%sp] align 8
+  call @aihc_store_update_frame_word(%sp)
   %parent_word = ptr.to_int %continuation
   store i64 %parent_word, [%sp + 8] align 8
   %thunk_word = ptr.to_int %current
@@ -241,8 +248,15 @@ word_value(%value_word: ptr):
   br %word_heap_fits, word_return, slow(%current)
 
 word_return:
-  %word_frame_entry = load.invariant code [%continuation] align 8
+  %word_frame_entry = call @aihc_frame_entry(%continuation)
+  %word_forward = call @aihc_entry_is_missing(%word_frame_entry)
+  br %word_forward, word_continue, word_enter
+
+word_enter:
   tailcall.indirect %word_frame_entry(%hp, %continuation, %base, %continuation, %value_word) : (ptr, ptr, ptr, ptr, ptr)
+
+cold word_continue:
+  tailcall @aihc_lir_continue_p(%hp, %sp, %base, %continuation, %value_word)
 
 follow_more:
   %has_owner = eq i64 %word_needs_eval, @AIHC_NEEDS_EVAL_OWNER
@@ -419,7 +433,7 @@ cold stack_collected:
   tailcall @aihc_lir_eval(%collected_hp, %sp, %base, %moved_thunk, %moved_thunk_continuation)
 
 push(%update: ptr, %pushed_sp: ptr, %parent: ptr):
-  store code @aihc_lir_cps_update_entry, [%update] align 8
+  call @aihc_store_update_frame_word(%update)
   %parent_word = ptr.to_int %parent
   store i64 %parent_word, [%update + 8] align 8
   %value_word = ptr.to_int %current
@@ -638,7 +652,7 @@ loop(%current: ptr):
   %forward = eq code %entry, null
   br %forward, forward, enter
 
-; A forward frame has no entry. It passes the values to its parent.
+; A forward frame without an entry passes the values to its parent here.
 cold forward:
   %parent = call @aihc_forward_parent(%current, %header)
   jump loop(%parent)
@@ -676,7 +690,7 @@ loop(%current: ptr):
   %forward = eq code %entry, null
   br %forward, forward, enter
 
-; A forward frame has no entry. It passes the values to its parent.
+; A forward frame without an entry passes the values to its parent here.
 cold forward:
   %parent = call @aihc_forward_parent(%current, %header)
   jump loop(%parent)
@@ -714,7 +728,7 @@ loop(%current: ptr):
   %forward = eq code %entry, null
   br %forward, forward, enter
 
-; A forward frame has no entry. It passes the values to its parent.
+; A forward frame without an entry passes the values to its parent here.
 cold forward:
   %parent = call @aihc_forward_parent(%current, %header)
   jump loop(%parent)
@@ -989,16 +1003,16 @@ slow:
 ; The bitmap of the frame selects a pointer or an integer argument. The
 ; bitmap of an object that wants arguments describes its full layout, so the
 ; entry at the stored count is the kind of the slot that arrives.
-; Follow forward frames before the bitmap check, because the frame that
-; takes the value is the first frame with an entry.
+; Follow forward frames before the bitmap check, because their tables do not
+; describe the value.
 export func @aihc_lir_continue_slot(%hp: ptr, %sp: ptr, %base: ptr, %continuation: ptr, %value: i64) {
 entry:
   jump loop(%continuation)
 
 loop(%current: ptr):
   %header = call @aihc_frame_info_table(%current)
-  %frame_entry = call @aihc_info_entry(%header)
-  %forward = eq code %frame_entry, null
+  %frame_kind = call @aihc_info_frame(%header)
+  %forward = eq i64 %frame_kind, @AIHC_FRAME_FORWARD
   br %forward, forward, check
 
 cold forward:
@@ -1232,6 +1246,22 @@ finished:
   jump check(%collected_hp, %moved_outer, %moved_result)
 }
 
+; Store the first word of an update frame. See @aihc_frame_info_table.
+inline func @aihc_store_update_frame_word(%frame: ptr) {
+entry:
+  %is_code = ne i64 @AIHC_FRAME_CODE, 0
+  br %is_code, code_word, info_word
+
+code_word:
+  store code @aihc_lir_cps_update_entry, [%frame] align 8
+  return
+
+info_word:
+  %info = ptr.to_int @aihc_lir_cps_update_info
+  store i64 %info, [%frame] align 8
+  return
+}
+
 ; The backend entry of the update frame. A continue helper enters the frame
 ; with the result, and this entry reads the two stored fields itself.
 export func @aihc_lir_cps_update_entry(%hp: ptr, %sp: ptr, %base: ptr, %frame: ptr, %result: ptr) info @aihc_lir_cps_update_info {
@@ -1265,9 +1295,17 @@ update:
   %evaluated_word = or i64 %header_word, @AIHC_HEADER_EVALUATING
   store i64 %evaluated_word, [%blackhole] align 8
   ; A frame with an entry is in the chunk of the stack pointer: a chunk
-  ; boundary has a forward frame, whose code enters the parent.
-  %entry = load.invariant code [%outer] align 8
+  ; boundary has a forward frame. Its code enters the parent, or it has no
+  ; entry and goes to the continue helper.
+  %entry = call @aihc_frame_entry(%outer)
+  %forward = call @aihc_entry_is_missing(%entry)
+  br %forward, continue, enter
+
+enter:
   tailcall.indirect %entry(%hp, %outer, %base, %outer, %result) : (ptr, ptr, ptr, ptr, ptr)
+
+cold continue:
+  tailcall @aihc_lir_continue_p(%hp, %sp, %base, %outer, %result)
 
 cold shared:
   tailcall @aihc_lir_cps_update(%hp, %sp, %base, %outer, %blackhole, %result)
@@ -1306,28 +1344,31 @@ entry:
 
 ; The forward frame at the start of each chunk after the first one of a
 ; stack. Its one field is the continuation in the chunk below. A return to
-; it goes through a continue helper, which follows it to that continuation,
-; sets the stack limit of the entered chunk, and makes the chunk young
-; again. Thus a frame with an entry is always in the chunk of the stack
-; pointer, and the inline return of compiled code tests no chunk.
-; aihc_stack_grow writes this frame.
-; The code of a forward frame. It passes the values to the parent, which is
-; in a lower chunk. The values can have each shape, thus the function takes
-; and gives each argument register. Values on the C stack stay in place.
-export func @aihc_lir_chunk_forward_entry(%hp: ptr, %sp: ptr, %base: ptr, %frame: ptr, %a: i64, %b: i64, %c: i64, %d: i64, %e: i64, %f: i64, %g: i64, %h: i64, %i: i64) info @aihc_lir_chunk_forward_info {
+; it goes to that continuation, sets the stack limit of the entered chunk,
+; and makes the chunk young again. Thus each other frame that a return enters
+; is in the chunk of the stack pointer, and the inline return of compiled code
+; tests no chunk. aihc_stack_grow writes this frame.
+;
+; This code does that work when the word of a frame is the address of its
+; code. The values can have each shape. Thus the compiler adds a parameter for
+; each argument register, and the tail call passes it. Values on the C stack
+; stay in place. Without AIHC_FRAME_CODE, the compiler removes the function,
+; the entry is null, and the continue helpers do the work. See "Stack
+; frames" in docs/lir.md.
+export func @aihc_lir_chunk_forward_entry(%hp: ptr, %sp: ptr, %base: ptr, %frame: ptr) info @aihc_lir_chunk_forward_info {
 entry:
   %parent_word = load i64 [%frame + 8] align 8
   %parent = ptr.from_int %parent_word
   call @aihc_stack_enter_chunk(%base, %parent)
-  %entry_code = load.invariant code [%parent] align 8
+  %parent_entry = call @aihc_frame_entry(%parent)
   %parent_sp = ptr.add %parent, 0
-  tailcall.indirect %entry_code(%hp, %parent_sp, %base, %parent, %a, %b, %c, %d, %e, %f, %g, %h, %i) : (ptr, ptr, ptr, ptr, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+  tailcall.indirect %parent_entry(%hp, %parent_sp, %base, %parent) : (ptr, ptr, ptr, ptr)
 }
 
 export data @aihc_lir_chunk_forward_info align 8 = {
   code null,                         ; identity
   ptr @aihc_indirection_bitmap,      ; field_is_pointer
-  code null,                         ; backend_entry
+  code @aihc_lir_chunk_forward_entry, ; backend_entry
   ptr null,                          ; srt
   i16 1,                             ; field_count
   i8 0,                              ; remaining_arity

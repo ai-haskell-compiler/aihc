@@ -37,6 +37,7 @@ statement value =
     Arm64Word width word -> indent ("." <> widthDirective width <> " " <> hex (toInteger word))
     Arm64QuadSymbol symbol -> indent (".quad " <> T.unpack symbol)
     Arm64QuadSymbolAddend symbol addend -> indent (".quad " <> T.unpack symbol <> signed (toInteger addend))
+    Arm64Distance symbol base -> indent (".long " <> T.unpack symbol <> " - " <> T.unpack base)
     Arm64Bytes bytes -> indent (".byte " <> intercalate ", " (map (hex . toInteger) (BS.unpack bytes)))
     Arm64AtomicCode code -> indent (instruction code)
     Arm64Code code -> indent (instruction code)

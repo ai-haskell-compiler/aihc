@@ -50,13 +50,16 @@ lookupFar name =
 
 -- | A call of a far function, the address of a local data symbol, a load
 -- of the slot of a far data symbol, and a data word with the address of
--- the far data symbol. Mach-O gives each name an underscore.
+-- the far data symbol. The word before the code is the distance from the code
+-- to the local data, as the code of a stack frame has it. Mach-O gives each
+-- name an underscore.
 arm64Far :: Assertion
 arm64Far = do
   bytes <-
     assembled . Arm64.assembleMachO $
       [ Arm64.arm64Section Arm64.TextSection,
         Arm64.arm64Global "_entry",
+        Arm64.arm64Distance "_local_data" "_entry",
         Arm64.arm64Label "_entry",
         Arm64.arm64Instruction (Arm64.ArmBl "_far_function"),
         Arm64.arm64Instruction (Arm64.ArmAdrp Arm64.X0 "_local_data"),
@@ -72,6 +75,7 @@ arm64Far = do
   let instruction offset = word32 linked (entry - blockAddress + offset)
       call = entry + fromIntegral (signed 28 ((instruction 0 .&. 0x03ffffff) `shiftL` 2))
   assertEqual "the stub of the call jumps to the far function" farFunction (stubTarget linked LoadArm64 call)
+  assertEqual "the word before the code gives the local data" localData (entry + fromIntegral (signed 32 (word32 linked (entry - blockAddress - 4))))
   assertEqual "adrp and add give the local data" localData (adrp entry 4 (instruction 4) + fromIntegral ((instruction 8 `shiftR` 10) .&. 0xfff))
   let slot = adrp entry 12 (instruction 12) + 8 * fromIntegral ((instruction 16 `shiftR` 10) .&. 0xfff)
   assertEqual "the slot holds the far data" farData (word64 linked (slot - blockAddress))
