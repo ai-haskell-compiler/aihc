@@ -34,7 +34,7 @@ import Aihc.Tc.Evidence (CallSite (..), Coercion (..), EvTerm (..), TypeableKind
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
 import Aihc.Tc.Kind (bindKindMeta, kindMentionsMeta, refineKeptKindArguments, tcTypeKind, typeVariableUniques, unifyKinds, zonkKind)
 import Aihc.Tc.Match (matchInstanceHead, matchTypes, openHeadKinds)
-import Aihc.Tc.Monad (TcM, TcState (..), TcTables (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearDepthLimitHits, clearFailedDicts, countDepthLimitHit, depthLimitHitsUsed, emitError, forgetReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, freshUnique, getClassInstancesForArguments, getCycleBreakers, getDataFamilyInstances, getGivenPredicates, getInferredGroupGivens, getKinds, getRecursiveDictionaries, getRecursiveGroup, getTcState, getWiring, getsTables, implicitParamType, injectivityFuel, injectivityFuelUsed, isFailedDict, isMatchSkolem, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTermPackages, lookupTyConByIdentity, modifyTcState, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, sourceLocation, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withCycleBreakers, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
+import Aihc.Tc.Monad (TcM, TcState (..), TcTables (..), abortTc, addRecursiveGroupBinding, bindEvidence, clearDepthLimitHits, clearFailedDicts, countDepthLimitHit, depthLimitHitsUsed, emitError, forgetReductionOverflow, hasReductionOverflow, freshEvVar, freshMetaTvOfKind, freshSkolemTv, freshUnique, getClassInstancesForArguments, getCycleBreakers, getDataFamilyInstances, getGivenPredicates, getInferredGroupGivens, getKinds, getRecursiveDictionaries, getRecursiveGroup, getTcState, getWiring, getsTables, implicitParamType, injectivityFuel, injectivityFuelUsed, isFailedDict, isMatchSkolem, isTermVisible, lookupClass, lookupClassByName, lookupDataType, lookupEvidence, lookupRecursiveGroup, lookupSolvedDict, lookupTermPackages, lookupTyConByIdentity, modifyTcState, recordFailedDict, recordReductionOverflow, recordSolvedDict, reductionOverflowed, setRecursiveGroup, sourceLocation, undeterminedTypeOfKind, wiredTyCon, wiredTyConIdentity, withCycleBreakers, withErrorTracking, withGivenPredicates, withRecursiveDictionary)
 import Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercibleFromGivens)
 import Aihc.Tc.Solve.Congruence (KindContext, currentKindContext, kindArgumentProofs, proveGivenEquality, superClassFuel)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
@@ -101,7 +101,9 @@ solveDictWithGivens givens ct = do
   -- A wanted that an instance candidate overflowed and another candidate
   -- solved keeps no record of the overflow.
   case result of
-    DictSolved -> zonkPred (ctPred ct) >>= forgetReductionOverflow
+    DictSolved -> do
+      overflowed <- hasReductionOverflow
+      when overflowed (zonkPred (ctPred ct) >>= forgetReductionOverflow)
     DictStuck _ -> pure ()
   pure result
 

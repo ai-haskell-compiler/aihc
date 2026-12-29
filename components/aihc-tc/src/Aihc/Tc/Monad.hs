@@ -196,6 +196,8 @@ module Aihc.Tc.Monad
     observingKindConflict,
     lookupPlainSuperClasses,
     recordPlainSuperClasses,
+    lookupReachesFunDep,
+    recordReachesFunDep,
     isLargeType,
     lookupSettledType,
     recordSettledType,
@@ -216,6 +218,7 @@ module Aihc.Tc.Monad
     clearFailedDicts,
     recordReductionOverflow,
     forgetReductionOverflow,
+    hasReductionOverflow,
     reductionOverflowed,
     clearDepthLimitHits,
     countDepthLimitHit,
@@ -278,8 +281,8 @@ module Aihc.Tc.Monad
     sameTypeFamilyEquation,
     sameTypeFamilyLeftSide,
     getTypeFamilyInstances,
+    getTypeFamilyInstanceMap,
     getTypeFamilyEquations,
-    setTypeFamilyInstances,
     updateTypeFamilyInstances,
     addClass,
     lookupClass,
@@ -312,7 +315,7 @@ import Aihc.Resolve (ModuleSource, OperatorFixity, PackageId (..), ResolutionNam
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
 import Aihc.Tc.Constraint (Ct, TcLevel (..))
 import Aihc.Tc.Deriving.References (DerivingReferences)
-import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataConInfoKey, DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvLocal, instanceEnvMember, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
+import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataConInfoKey, DataFamilyInstanceInfo (..), DataTypeInfo (..), FamilyEquationIndex, InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addFamilyEquationIndex, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyFamilyEquationIndex, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvLocal, instanceEnvMember, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
 import Aihc.Tc.Evidence
 import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
@@ -330,7 +333,6 @@ import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.List (find)
 import Data.List qualified as List
-import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
@@ -972,6 +974,9 @@ data TcTables = TcTables
     -- | The classes of the current declaration whose superclasses are all
     -- plain, at each depth. See 'lookupPlainSuperClasses'.
     tcsPlainSuperClasses :: !(Map TyCon Bool),
+    -- | Whether a class or one of its superclasses can have a functional
+    -- dependency. See 'lookupReachesFunDep'.
+    tcsReachesFunDep :: !(Map TyCon Bool),
     -- | Large types with no meta variable that a zonk gives back as they
     -- are. A zonk cannot change such a type later: no meta variable in it
     -- can get a solution. The value is the first object of the type that
@@ -1049,10 +1054,8 @@ data TcDeclarations = TcDeclarations
     tcsTypeFamilyInstances :: !(Map TcAxiomKey TypeFamilyInstanceInfo),
     -- | The same equations by the family of their left-hand side, so that
     -- a reduction reads the equations of one family without a walk over
-    -- every equation. 'setTypeFamilyInstances' keeps the two in step. The
-    -- equations of an imported family are lazy, because a module sees many
-    -- families but reduces only a few of them.
-    tcsFamilyEquations :: !(Map TyCon (Map TcAxiomKey TypeFamilyInstanceInfo)),
+    -- every equation. 'updateTypeFamilyInstances' keeps the two in step.
+    tcsFamilyEquations :: !FamilyEquationIndex,
     -- | Pattern synonyms in scope, keyed like their builder term.
     tcsPatSyns :: !(Map Entity PatSynInfo),
     -- | Record heads of the record pattern synonyms declared in the
@@ -1146,6 +1149,7 @@ initTcState =
             tcsFamilyKindRewrites = Map.empty,
             tcsKindConflict = False,
             tcsPlainSuperClasses = Map.empty,
+            tcsReachesFunDep = Map.empty,
             tcsSettledTypes = Map.empty,
             tcsKindArgumentsRecords = Map.empty,
             tcsFailedDicts = Set.empty,
@@ -1170,7 +1174,7 @@ initTcState =
             tcsConVisibleTyVars = Map.empty,
             tcsGivenBranchCount = 0,
             tcsTypeFamilyInstances = Map.empty,
-            tcsFamilyEquations = Map.empty,
+            tcsFamilyEquations = emptyFamilyEquationIndex,
             tcsPatSyns = Map.empty,
             tcsDeclaredRecordPatSyns = Map.empty,
             tcsDeclaredCompletePatSyns = Map.empty,
@@ -1423,6 +1427,10 @@ forgetReductionOverflow :: Pred -> TcM ()
 forgetReductionOverflow predicate =
   modifyTables $ \s -> s {tcsReductionOverflow = filter (/= predicate) (tcsReductionOverflow s)}
 
+-- | Whether a reduction in the current declaration overflowed.
+hasReductionOverflow :: TcM Bool
+hasReductionOverflow = getsTables (not . null . tcsReductionOverflow)
+
 -- | Whether the reduction of a wanted with this predicate reached the
 -- depth limit.
 reductionOverflowed :: Pred -> TcM Bool
@@ -1431,7 +1439,9 @@ reductionOverflowed predicate = getsTables ((predicate `elem`) . tcsReductionOve
 -- | Start a top-level solve of a class wanted, which did not reach the depth
 -- limit yet.
 clearDepthLimitHits :: TcM ()
-clearDepthLimitHits = modifyTables (\s -> s {tcsDepthLimitHits = 0})
+clearDepthLimitHits = do
+  reached <- depthLimitReached
+  when reached (modifyTables (\s -> s {tcsDepthLimitHits = 0}))
 
 -- | Count that the top-level solve reached the depth limit.
 countDepthLimitHit :: TcM ()
@@ -1462,7 +1472,7 @@ depthLimitHitsUsed = getsTables ((>= depthLimitHits) . tcsDepthLimitHits)
 -- dictionaries, the given reductions, the failed given proofs, and the
 -- given rewrites of an earlier declaration.
 resetFunDepFuel :: TcM ()
-resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsInjectivityOrigins = IntMap.empty, tcsInjectivityUses = IntMap.empty, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsGivenNormalRules = Map.empty, tcsSearchRules = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsGivenEqualities = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty})
+resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsInjectivityOrigins = IntMap.empty, tcsInjectivityUses = IntMap.empty, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsGivenNormalRules = Map.empty, tcsSearchRules = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsGivenEqualities = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty, tcsReachesFunDep = Map.empty})
 
 -- | The family reductions of subterms that the congruence solver found
 -- before with the same given equalities. The solver proves many wanteds
@@ -1532,13 +1542,16 @@ recordKindConflict = modifyTables (\s -> s {tcsKindConflict = True})
 -- kind arguments that do not agree. A result without such a conflict does
 -- not depend on 'withExactFamilyKinds'. Thus only such a result goes into
 -- the tables of reductions.
+--
+-- Most reductions have no conflict. Then the flag stays 'False' and the
+-- state needs no change.
 observingKindConflict :: TcM a -> TcM (a, Bool)
 observingKindConflict action = do
   outer <- getsTables tcsKindConflict
-  modifyTables (\s -> s {tcsKindConflict = False})
+  when outer (modifyTables (\s -> s {tcsKindConflict = False}))
   result <- action
   conflict <- getsTables tcsKindConflict
-  modifyTables (\s -> s {tcsKindConflict = outer || conflict})
+  when (outer && not conflict) (modifyTables (\s -> s {tcsKindConflict = True}))
   pure (result, conflict)
 
 -- | Whether the superclasses of the class are all plain, when an earlier
@@ -1554,6 +1567,18 @@ lookupPlainSuperClasses tyCon = getsTables (Map.lookup tyCon . tcsPlainSuperClas
 recordPlainSuperClasses :: TyCon -> Bool -> TcM ()
 recordPlainSuperClasses tyCon plain =
   modifyTables (\s -> s {tcsPlainSuperClasses = Map.insert tyCon plain (tcsPlainSuperClasses s)})
+
+-- | Whether the class or one of its superclasses can have a functional
+-- dependency, when an earlier solve in the current declaration found it.
+-- The answer depends only on the class, and the table is for one
+-- declaration for the reason in 'lookupPlainSuperClasses'.
+lookupReachesFunDep :: TyCon -> TcM (Maybe Bool)
+lookupReachesFunDep tyCon = getsTables (Map.lookup tyCon . tcsReachesFunDep)
+
+-- | Record a result for 'lookupReachesFunDep'.
+recordReachesFunDep :: TyCon -> Bool -> TcM ()
+recordReachesFunDep tyCon reaches =
+  modifyTables (\s -> s {tcsReachesFunDep = Map.insert tyCon reaches (tcsReachesFunDep s)})
 
 -- | Whether a type has at least 'largeTypeSize' nodes. Only such a type
 -- goes into the tables of settled types. A walk of a smaller type costs
@@ -1731,7 +1756,9 @@ recordGivenEqualities givens equalities =
 
 -- | Forget all failed class wanteds.
 clearFailedDicts :: TcM ()
-clearFailedDicts = modifyTables (\s -> if Set.null (tcsFailedDicts s) then s else s {tcsFailedDicts = Set.empty})
+clearFailedDicts = do
+  failed <- getsTables tcsFailedDicts
+  unless (Set.null failed) (modifyTables (\s -> s {tcsFailedDicts = Set.empty}))
 
 -- | The predicate of the binding for a class wanted in the open group of
 -- recursive dictionaries. A cycle of instances can need one wanted at many
@@ -2609,7 +2636,7 @@ localMonoTermTypes = asks (\env -> [ty | TcMonoIdBinder ty <- Map.elems (tcEnvTe
 addTypeFamilyInstance :: TypeFamilyInstanceInfo -> TcM ()
 addTypeFamilyInstance instanceInfo = do
   let key = typeFamilyAxiomKey instanceInfo
-  instances <- getsDeclarations tcsTypeFamilyInstances
+  instances <- getTypeFamilyInstanceMap
   case Map.lookup key instances of
     Just existing
       | sameTypeFamilyEquation existing instanceInfo -> pure ()
@@ -2663,27 +2690,15 @@ insertTypeFamilyInstance key instanceInfo =
 getTypeFamilyInstances :: TcM [TypeFamilyInstanceInfo]
 getTypeFamilyInstances = getsDeclarations (Map.elems . tcsTypeFamilyInstances)
 
+-- | The type family equations in scope, by 'typeFamilyAxiomKey'. The
+-- equations can be many thousands, thus a search for one key uses this map
+-- and not 'getTypeFamilyInstances'.
+getTypeFamilyInstanceMap :: TcM (Map TcAxiomKey TypeFamilyInstanceInfo)
+getTypeFamilyInstanceMap = getsDeclarations tcsTypeFamilyInstances
+
 -- | The equations of one type family, by axiom key.
 getTypeFamilyEquations :: TyCon -> TcM (Map TcAxiomKey TypeFamilyInstanceInfo)
 getTypeFamilyEquations tyCon = getsDeclarations (Map.findWithDefault Map.empty tyCon . tcsFamilyEquations)
-
--- | Replace the type-family equations in scope, and index them by family.
-setTypeFamilyInstances :: Map TcAxiomKey TypeFamilyInstanceInfo -> TcDeclarations -> TcDeclarations
-setTypeFamilyInstances instances declarations =
-  declarations
-    { tcsTypeFamilyInstances = instances,
-      tcsFamilyEquations = LazyMap.map Map.fromDistinctAscList byFamily
-    }
-  where
-    -- 'Map.fromListWith' puts each new entry in front. The walk goes from
-    -- the last key to the first key, so each list has ascending keys.
-    byFamily =
-      Map.fromListWith
-        (<>)
-        [ (family, [entry])
-        | entry@(_, info) <- Map.toDescList instances,
-          Just family <- [equationFamily info]
-        ]
 
 -- | Add type-family equations, or replace the equations that have the same
 -- keys. The index changes only for the families of these equations.
@@ -2691,21 +2706,8 @@ updateTypeFamilyInstances :: Map TcAxiomKey TypeFamilyInstanceInfo -> TcDeclarat
 updateTypeFamilyInstances changed declarations =
   declarations
     { tcsTypeFamilyInstances = Map.union changed (tcsTypeFamilyInstances declarations),
-      tcsFamilyEquations = Map.foldrWithKey addEquation (tcsFamilyEquations declarations) changed
+      tcsFamilyEquations = addFamilyEquationIndex changed (tcsFamilyEquations declarations)
     }
-  where
-    addEquation key info index =
-      case equationFamily info of
-        Just family -> Map.insertWith (\_ equations -> Map.insert key info equations) family (Map.singleton key info) index
-        Nothing -> index
-
--- | The family that an equation belongs to: the head of its left-hand side.
-equationFamily :: TypeFamilyInstanceInfo -> Maybe TyCon
-equationFamily info =
-  case tfiiLeft info of
-    TcTyCon family _ -> Just family
-    TcKindedTyCon family _ -> Just family
-    _ -> Nothing
 
 addClass :: ClassInfo -> TcM ()
 addClass classInfo = do

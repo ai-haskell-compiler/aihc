@@ -42,7 +42,7 @@ import Data.Map.Strict qualified as Map
 -- so a polytype cannot leak into one.
 quickLookUnify :: IntSet -> TcType -> TcType -> TcM ()
 quickLookUnify instantiationVariables expectedType actualType =
-  go False expectedType False actualType
+  unless (IntSet.null instantiationVariables) (go False expectedType False actualType)
   where
     -- A given can say what a rigid variable of the expected type is: in the
     -- branch @SCons@ of @case sList :: SList xs of@, the given @xs ~ (x1 ':
@@ -102,6 +102,8 @@ quickLookUnify instantiationVariables expectedType actualType =
         -- sides often have the same large part, as the representation of a
         -- large sum.
         _ | sameObject expected' actual' -> pure ()
+        -- Two types with no meta variable have no instantiation variable.
+        _ | expectedSettled && actualSettled -> pure ()
         (TcMetaTv left, TcMetaTv right)
           | left == right -> pure ()
         (TcMetaTv unique, _)

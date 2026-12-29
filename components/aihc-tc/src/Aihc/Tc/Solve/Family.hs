@@ -18,9 +18,11 @@ module Aihc.Tc.Solve.Family
     isTypeFamilyApplication,
     waitsForReduction,
     reduceForOuterMeta,
+    plainApplication,
     isFamilyHeadedApplication,
     unsaturateFamilyApplication,
     familyEquations,
+    comparesArguments,
     wiredBuiltinFamily,
     builtinArgumentView,
     occursOutsideFamilies,
@@ -36,9 +38,10 @@ import Aihc.Tc.TypeLitFamily (ArgumentView (..), BuiltinFamily (..), TypeLitValu
 import Aihc.Tc.Types
 import Aihc.Tc.Wiring (TcWiring (..))
 import Control.Monad (unless, zipWithM, (>=>))
+import Data.IntSet qualified as IntSet
 import Data.List (sortOn, unsnoc)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Text qualified as T
 
 -- | Rewrite every type family application in a type that an equation
@@ -437,12 +440,16 @@ reduceHead ty =
           | tciFlavor info == TypeFamilyTyCon,
             length arguments >= tciArity info ->
               -- The table has only the results that no kind rewrite gives.
-              if typeMentionsMeta ty || not (Map.null kindRewrites)
+              if not (Map.null kindRewrites)
                 then reduceFamilyHead info tyCon arguments
                 else do
+                  -- The table has no type with a meta variable. The test
+                  -- for a meta variable walks the full type, thus it comes
+                  -- after the lookup.
                   known <- lookupHeadReduction ty
                   case known of
                     Just reduced -> pure reduced
+                    Nothing | typeMentionsMeta ty -> reduceFamilyHead info tyCon arguments
                     Nothing -> do
                       (reduced, conflict) <- observingKindConflict (reduceFamilyHead info tyCon arguments)
                       unless (conflict || typeMentionsMeta reduced) (recordHeadReduction ty reduced)
@@ -634,6 +641,18 @@ builtinArgumentView =
       literalArgument = TcTyLit,
       sameArgument = sameType
     }
+
+-- | Whether a reduction of the type family compares two of its arguments:
+-- an equation names one variable two times, or the family is built in.
+comparesArguments :: TyCon -> TcM Bool
+comparesArguments tyCon = do
+  wiring <- getWiring
+  equations <- familyEquations tyCon
+  pure (isJust (wiredBuiltinFamily wiring tyCon) || any (repeats . tfiiLeft) equations)
+  where
+    repeats left =
+      let variables = map (\(Unique key) -> key) (tyVarUniquesOf left)
+       in IntSet.size (IntSet.fromList variables) /= length variables
 
 -- | The equations of a type family, in declaration order.
 familyEquations :: TyCon -> TcM [TypeFamilyInstanceInfo]

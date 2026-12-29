@@ -1013,7 +1013,7 @@ recordGlobalTermKindArguments initialKeys = do
   current <- getsDeclarations tcsGlobalTerms
   let previous = globalTerms initialKeys
   unless (Map.size current == Map.size previous) $ do
-    recorded <- traverse recordBinder (Map.difference current previous)
+    recorded <- traverse recordBinder (addedEntries current previous)
     modifyDeclarations (\state -> state {tcsGlobalTerms = Map.union recorded (tcsGlobalTerms state)})
   where
     recordBinder binder =
@@ -1587,7 +1587,7 @@ defaultGlobalKindMetas initialKeys = do
       current <- getsDeclarations selectCurrent
       let previous = selectPrevious initialKeys
       unless (Map.size current == Map.size previous) $ do
-        defaulted <- traverse transform (Map.difference current previous)
+        defaulted <- traverse transform (addedEntries current previous)
         modifyDeclarations (store defaulted)
     defaultPatSynKinds info = do
       scheme <- defaultTypeSchemeKinds (psiScheme info)
@@ -2208,13 +2208,12 @@ annotateName tcAnn name =
 
 annotateTypeFamilyInstTc :: (Text, Text) -> TypeFamilyInst -> TcM Decl
 annotateTypeFamilyInstTc (packageName, moduleName') familyInst = do
-  familyInstances <- getTypeFamilyInstances
   let expectedKeys =
         map
           (TcAxiomKey (PackageId packageName) moduleName')
           (sourceTypeFamilyAxiomNames (packageName, moduleName') Nothing (typeFamilyInstLhs familyInst) (typeFamilyInstRhs familyInst))
-      findKey key = find ((== key) . typeFamilyAxiomKey) familyInstances
-  case listToMaybe (mapMaybe findKey expectedKeys) of
+  familyInstances <- getTypeFamilyInstanceMap
+  case listToMaybe (mapMaybe (`Map.lookup` familyInstances) expectedKeys) of
     Just familyInstance ->
       pure (DeclTypeFamilyInst familyInst {typeFamilyInstInfo = Just familyInstance})
     Nothing -> pure (DeclTypeFamilyInst familyInst)
@@ -3055,9 +3054,9 @@ annotateInstanceDeclWithPlan origin derived coercedPlan instanceDecl =
           else checkNoMethodBindingError (knownSourceSpan (nameSourceSpan className)) (instanceDeclNoMethodError instanceDecl)
       contextDicts <- mapM predDictBinder context
       superClassBinders <- mapM predDictBinder superClasses
-      familyInstances <- getTypeFamilyInstances
+      familyInstances <- getTypeFamilyInstanceMap
       let lookupEquation axiomName =
-            find ((== TcAxiomKey (PackageId (fst origin)) (snd origin) axiomName) . typeFamilyAxiomKey) familyInstances
+            Map.lookup (TcAxiomKey (PackageId (fst origin)) (snd origin) axiomName) familyInstances
           explicitNames = mapMaybe typeFamilyInstName (instanceDeclTypeFamilyInsts instanceDecl)
           explicitEquation familyInst = listToMaybe (mapMaybe lookupEquation (sourceTypeFamilyAxiomNames origin (Just dictName) (typeFamilyInstLhs familyInst) (typeFamilyInstRhs familyInst)))
           defaultEquations =
@@ -3626,10 +3625,16 @@ solveBodyConstraintsWithOpenType openType givens wanteds = withGivenPredicates g
     -- defaulting has had its turn.
     attemptClassCt ct
       | isDictionaryPred (ctPred ct) = do
-          result <- solveDictWithGivens givens ct
-          case result of
-            DictSolved -> pure []
-            DictStuck stuck -> pure [stuck]
+          -- The solve above gave evidence to most wanteds. Such a wanted
+          -- needs no other attempt.
+          evidence <- lookupEvidence (ctEvVar ct)
+          case evidence of
+            Just _ -> pure []
+            Nothing -> do
+              result <- solveDictWithGivens givens ct
+              case result of
+                DictSolved -> pure []
+                DictStuck stuck -> pure [stuck]
       | otherwise = pure []
     -- An equality that waits on a type family application gets another
     -- attempt after defaulting.
@@ -7342,12 +7347,12 @@ registerTypeFamilyEquationWith maybeDictName extraCheck classArguments scopeKind
     distinctAxiomName info
       | isClosed = pure (Just info)
       | otherwise = do
-          instances <- getTypeFamilyInstances
-          let taken existing = typeFamilyAxiomKey existing == typeFamilyAxiomKey info && not (sameTypeFamilyEquation existing info)
-          case filter taken instances of
-            [] -> pure (Just info)
-            existing
-              | any (sameTypeFamilyLeftSide info) existing -> do
+          instances <- getTypeFamilyInstanceMap
+          case Map.lookup (typeFamilyAxiomKey info) instances of
+            Nothing -> pure (Just info)
+            Just existing
+              | sameTypeFamilyEquation existing info -> pure (Just info)
+              | sameTypeFamilyLeftSide info existing -> do
                   emitError
                     Nothing
                     ( OtherError

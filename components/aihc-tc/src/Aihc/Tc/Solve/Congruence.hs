@@ -7,6 +7,10 @@ module Aihc.Tc.Solve.Congruence
     applyGivenSubst,
     applicationPrefix,
     applyGivenSubstKeeping,
+    PreparedGiven,
+    applyPreparedSubst,
+    prepareGivenSubst,
+    preparedSource,
     cycleBreakers,
     rewriteApplicationPrefix,
     rewriteTyConArguments,
@@ -26,13 +30,13 @@ import Aihc.Tc.Evidence
 import Aihc.Tc.Kind (givenKindEqualities, predicateKindsMentionMeta, rewriteGivenKind, typeVariableUniques)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, isApplicationSplit, projectApplication)
-import Aihc.Tc.Solve.Family (isFamilyHeadedApplication, isTypeFamilyApplication, isTypeFamilyTyCon, reduceTypeFamilies)
+import Aihc.Tc.Solve.Family (isFamilyHeadedApplication, isTypeFamilyApplication, comparesArguments, isTypeFamilyTyCon, plainApplication, reduceTypeFamilies)
 import Aihc.Tc.Solve.KindMatch (matchInstanceKinds)
 import Aihc.Tc.Solve.ProofGraph
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkType)
 import Control.Applicative (Alternative (..))
-import Control.Monad (MonadPlus, filterM, guard, mapAndUnzipM, unless, when, zipWithM)
+import Control.Monad (MonadPlus, filterM, foldM, guard, mapAndUnzipM, unless, when, zipWithM)
 import Data.Functor.Identity (Identity (..))
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
@@ -505,8 +509,9 @@ proveFromEqualitiesDirect written left right
     addGiven graph (a, b, proof) = addProof a b proof graph
 
 -- | The meta variables of a type at rigid positions. A position is rigid
--- when the path from the root to it passes only through function arrows
--- and applications of data types, newtypes, and classes.
+-- when the path from the root to it passes only through function arrows,
+-- applications of data types, newtypes, and classes, and applications of a
+-- type to one argument, as @p a@.
 --
 -- An unsolved meta variable that no given mentions is a vertex with no
 -- edge in the congruence graph. No given equality, rewrite, or reduction
@@ -540,6 +545,7 @@ rigidMetas rigid family ty =
         null (concatMap typeVariableUniques kindArguments) ->
           ([], [(ty, metas)])
     TcFunTy argument result -> rigidMetas rigid family argument <> rigidMetas rigid family result
+    TcAppTy function argument -> rigidMetas rigid family function <> rigidMetas rigid family argument
     _ -> ([], [])
   where
     metaOf argument = case argument of
@@ -734,14 +740,22 @@ reduceRewritten equalities representatives = do
 reduceRewrittenWith :: KindContext -> [(TcType, TcType, Coercion)] -> [(TcType, TcType, Coercion)] -> TcM (TcType -> TcM [(TcType, TcType, Coercion)])
 reduceRewrittenWith context equalities representatives = do
   family <- isTypeFamilyTyCon
-  searchRules <- selectedRules family (filter (towardReduction family) rules)
-  pure $ \ty ->
-    if not (any (mentionsFamily family) (ty : sides))
+  searchRules <- map prepared <$> selectedRules family (filter (towardReduction family) rules)
+  -- These values depend only on the rules. All the types share them.
+  let sidesMentionFamily = any (mentionsFamily family) sides
+      reduceVariables = variableReduction family
+  stuckRules <- if null sides then pure False else onlyStuckFamilies context sides
+  pure $ \ty -> do
+    useless <-
+      if not (sidesMentionFamily || mentionsFamily family ty)
+        then pure True
+        else if stuckRules then staysStuck ty else pure False
+    if useless
       then pure []
       else do
         let mentionedByType = typesMentionedUniques [ty]
         first <- firstReduction ty [rule | (required, rule) <- preparedRules, canOccur required mentionedByType]
-        together <- variableReduction family ty
+        together <- reduceVariables ty
         rest <- go ty (relevantRules family searchRules) rewriteDepth [ty] [(ty, Nothing)]
         pure (first <> together <> rest)
   where
@@ -762,7 +776,7 @@ reduceRewrittenWith context equalities representatives = do
     -- matches. Thus the rules apply again until the type does not change.
     -- A rule to a type that mentions its variable does not apply, and the
     -- number of passes has a limit, thus the rewrites stop.
-    variableReduction family ty = do
+    variableReduction family =
       let variableRules =
             [ rule
             | rule@(TcTyVar tyVar, to, _) <- rules,
@@ -805,7 +819,7 @@ reduceRewrittenWith context equalities representatives = do
             ]
           -- A reduced type can hold a family application that a given
           -- rewrites. Thus the rules apply again after each reduction.
-          reductions count state
+          reductions ty count state
             | count <= (0 :: Int) = pure []
             | otherwise =
                 case steps familyRules (passes (length variableRules) state) of
@@ -814,8 +828,8 @@ reduceRewrittenWith context equalities representatives = do
                     reduced <- withFamilyKindRewrites kindRewrites (reduceTypeFamilies rewritten)
                     if sameType reduced rewritten
                       then pure []
-                      else ((ty, reduced, proof) :) <$> reductions (count - 1) (reduced, Just proof)
-      reductions rewriteDepth (ty, Nothing)
+                      else ((ty, reduced, proof) :) <$> reductions ty (count - 1) (reduced, Just proof)
+       in \ty -> reductions ty rewriteDepth (ty, Nothing)
     sides = concat [[a, b] | (a, b, _) <- equalities]
     -- The search uses each equality in the two directions, but some
     -- directions cannot help a reduction:
@@ -939,9 +953,13 @@ reduceRewrittenWith context equalities representatives = do
     -- rule @V t ~ P@ does in @V t Int@.
     relevantRules family candidates current =
       [ rule
-      | rule@(from, _, _) <- candidates,
-        occursInFamilyArgument family from current || occursApplied from current
+      | (required, rule@(from, _, _)) <- candidates,
+        canOccur required mentioned,
+        maybe True (any (sameType from)) inFamilyArguments || occursApplied from current
       ]
+      where
+        mentioned = typesMentionedUniques [current]
+        inFamilyArguments = familyArgumentTypes family current
     firstReduction _ [] = pure []
     firstReduction ty (rule : rest) = do
       step <- reduceOne ty Nothing rule
@@ -956,15 +974,6 @@ reduceRewrittenWith context equalities representatives = do
     preparedRules = map prepared rules
     prepared rule@(from, _, _) = (requiredVariables from, rule)
     canOccur required mentioned = IntSet.isSubsetOf required mentioned
-    -- The variables that each type with the same form as this type has. Two
-    -- types can have the same form, but different kinds of their variables.
-    -- Thus the variables of a kind do not count.
-    requiredVariables ty = case ty of
-      TcTyVar tyVar -> let Unique key = tvUnique tyVar in IntSet.singleton key
-      TcTyConApp _ _ arguments -> IntSet.unions (map requiredVariables arguments)
-      TcFunTy argument result -> IntSet.union (requiredVariables argument) (requiredVariables result)
-      TcAppTy function argument -> IntSet.union (requiredVariables function) (requiredVariables argument)
-      _ -> IntSet.empty
     go :: TcType -> (TcType -> [(TcType, TcType, Coercion)]) -> Int -> [TcType] -> [(TcType, Maybe Coercion)] -> TcM [(TcType, TcType, Coercion)]
     go ty rulesFor depth seen frontier
       | depth <= 0 || null frontier = pure []
@@ -1028,6 +1037,73 @@ reduceRewrittenWith context equalities representatives = do
                   else (mkAppTy function' argument', AppCo functionProof argumentProof)
           _ -> (current, Refl current)
 
+-- | The variables that each type with the same form as this type has. Two
+-- types can have the same form, but different kinds of their variables.
+-- Thus the variables of a kind do not count.
+requiredVariables :: TcType -> IntSet.IntSet
+requiredVariables ty = case ty of
+  TcTyVar tyVar -> let Unique key = tvUnique tyVar in IntSet.singleton key
+  TcTyConApp _ _ arguments -> IntSet.unions (map requiredVariables arguments)
+  TcFunTy argument result -> IntSet.union (requiredVariables argument) (requiredVariables result)
+  TcAppTy function argument -> IntSet.union (requiredVariables function) (requiredVariables argument)
+  _ -> IntSet.empty
+
+-- | Whether no rewrite with an equality of these sides can let a type
+-- reduce that does not reduce before the rewrite.
+--
+-- This is true when each side is a stuck application of a type family, and
+-- each part of it is a variable or such an application too. A rewrite then
+-- replaces a stuck application by a stuck application of the same kind. An
+-- equation sees no difference: a pattern that is a variable matches the two
+-- applications, and each other pattern matches none of them. The exceptions
+-- are a pattern with one variable two times and a built-in family, which
+-- compare two arguments. See 'comparesArguments'.
+--
+-- The superclasses of @IsSql92Syntax syntax@ of @beam-core@ give 16
+-- equalities such as @Sql92FromExpressionSyntax (Sql92SelectFromSyntax
+-- syntax) ~ Sql92SelectExpressionSyntax syntax@. The search used these
+-- rules in all chains of three rewrites, and it never found a reduction.
+onlyStuckFamilies :: KindContext -> [TcType] -> TcM Bool
+onlyStuckFamilies (KindContext _ kindEnv _) sides = do
+  state <- getTcState
+  let plain ty = case ty of
+        TcTyConApp tyCon [] arguments
+          | Just info <- stateTypeFamily tyCon state ->
+              tciFlavor info == TypeFamilyTyCon
+                && length arguments == tciArity info
+                && fixedKind tyCon
+                && all part arguments
+        _ -> False
+      part ty = case ty of
+        TcTyVar _ -> True
+        _ -> plain ty
+      fixedKind tyCon = case kindEnv (tyConKey tyCon) of
+        Just (ForAll [] _ _) -> True
+        _ -> False
+  if not (all plain sides)
+    then pure False
+    else allM staysStuck sides
+
+-- | Whether a type has no reduction, and none of its families compares two
+-- arguments. A type with a quantifier or a constraint gives 'False'.
+staysStuck :: TcType -> TcM Bool
+staysStuck ty = do
+  family <- isTypeFamilyTyCon
+  case familiesOf family [] ty of
+    Nothing -> pure False
+    Just families -> do
+      separate <- allM (fmap not . comparesArguments) (List.nub families)
+      if separate then sameType ty <$> reduceTypeFamilies ty else pure False
+  where
+    familiesOf family found current = case current of
+      TcTyConApp tyCon kindArguments arguments ->
+        foldM (familiesOf family) (if family tyCon then tyCon : found else found) (kindArguments <> arguments)
+      TcFunTy argument result -> foldM (familiesOf family) found [argument, result]
+      TcAppTy function argument -> foldM (familiesOf family) found [function, argument]
+      TcForAllTy {} -> Nothing
+      TcQualTy {} -> Nothing
+      _ -> Just found
+
 -- | Whether the head of a type, under its applications, is a type family.
 familyHead :: (TyCon -> Bool) -> TcType -> Bool
 familyHead family ty = case ty of
@@ -1049,30 +1125,29 @@ mentionsFamily family = go
       TcQualTy {} -> True
       _ -> False
 
--- | Whether a type occurs in an argument of a type family application in
--- another type. The kind arguments of a type in that position count too,
--- because a family equation compares them. A qualified type counts as such
--- an occurrence.
-occursInFamilyArgument :: (TyCon -> Bool) -> TcType -> TcType -> Bool
-occursInFamilyArgument family needle = outside
+-- | The types that occur in the arguments of the type family applications
+-- of a type. The kind arguments of a type in that position count too,
+-- because a family equation compares them. The result is 'Nothing' for a
+-- type with a qualified type, because each type can then occur.
+familyArgumentTypes :: (TyCon -> Bool) -> TcType -> Maybe [TcType]
+familyArgumentTypes family = outside []
   where
-    outside ty = case ty of
+    outside found ty = case ty of
       TcTyConApp tyCon _ arguments
-        | family tyCon -> any inside arguments
-        | otherwise -> any outside arguments
-      TcFunTy argument result -> outside argument || outside result
-      TcAppTy function argument -> outside function || outside argument
-      TcForAllTy _ body -> outside body
-      TcQualTy {} -> True
-      _ -> False
-    inside ty =
-      sameType needle ty || case ty of
-        TcTyConApp _ kindArguments arguments -> any inside kindArguments || any inside arguments
-        TcFunTy argument result -> inside argument || inside result
-        TcAppTy function argument -> inside function || inside argument
-        TcForAllTy _ body -> inside body
-        TcQualTy {} -> True
-        _ -> False
+        | family tyCon -> foldM inside found arguments
+        | otherwise -> foldM outside found arguments
+      TcFunTy argument result -> outside found argument >>= (`outside` result)
+      TcAppTy function argument -> outside found function >>= (`outside` argument)
+      TcForAllTy _ body -> outside found body
+      TcQualTy {} -> Nothing
+      _ -> Just found
+    inside found ty = case ty of
+      TcTyConApp _ kindArguments arguments -> foldM inside (ty : found) kindArguments >>= \found' -> foldM inside found' arguments
+      TcFunTy argument result -> inside (ty : found) argument >>= (`inside` result)
+      TcAppTy function argument -> inside (ty : found) function >>= (`inside` argument)
+      TcForAllTy _ body -> inside (ty : found) body
+      TcQualTy {} -> Nothing
+      _ -> Just (ty : found)
 
 -- | Whether a type occurs as the function of an application in another
 -- type, or as a proper prefix of a constructor application.
@@ -1510,10 +1585,14 @@ onlyPlainSuperClasses kinds visited info = allM plainSuperClass (ciSuperClassTyp
         Just QuantifiedPred {} -> pure True
         Just IParamPred {} -> pure True
         _ -> pure False
-    allM _ [] = pure True
-    allM check (item : rest) = do
-      result <- check item
-      if result then allM check rest else pure False
+
+-- | Whether the check gives 'True' for each item. The first 'False' stops
+-- the walk.
+allM :: (Monad m) => (a -> m Bool) -> [a] -> m Bool
+allM _ [] = pure True
+allM check (item : rest) = do
+  result <- check item
+  if result then allM check rest else pure False
 
 -- | The kinds that congruence needs to find the implicit kind arguments
 -- of a type constructor application. The function rewrites a kind with
@@ -1774,8 +1853,9 @@ congruence context prove left right =
 -- which the projection of the first given gives. A reflexive kind proof
 -- would give an ill-kinded coercion.
 kindArgumentProofs :: (Alternative f) => KindContext -> (TcType -> TcType -> f Coercion) -> TyCon -> [TcType] -> [TcType] -> f [Coercion]
-kindArgumentProofs (KindContext kinds kindEnv refineKind) prove tyCon leftArgs rightArgs =
-  case (kindEnv (tyConKey tyCon), kindArguments leftArgs, kindArguments rightArgs) of
+kindArgumentProofs (KindContext kinds kindEnv refineKind) prove tyCon leftArgs rightArgs
+  | tyConIsMonokinded tyCon = pure []
+  | otherwise = case (kindEnv (tyConKey tyCon), kindArguments leftArgs, kindArguments rightArgs) of
     (Just (ForAll quantified _ _), Right leftKinds, Right rightKinds)
       | any (differs leftKinds rightKinds) quantified ->
           traverse (proof leftKinds rightKinds) quantified
@@ -1808,6 +1888,7 @@ kindArgumentProofs (KindContext kinds kindEnv refineKind) prove tyCon leftArgs r
 -- changed. A kind argument that the new arguments give takes that kind.
 -- Another kind argument stays.
 rewrittenKindArguments :: KindContext -> TyCon -> [TcType] -> [TcType] -> [TcType]
+rewrittenKindArguments _ _ [] _ = []
 rewrittenKindArguments (KindContext kinds kindEnv _) tyCon kindArguments arguments =
   case (kindEnv (tyConKey tyCon), typeApplicationKindsWith kinds kindEnv tyCon arguments Nothing) of
     (Just (ForAll quantified _ _), Right checked)
@@ -1895,8 +1976,48 @@ applyGivenSubst :: [(TcType, TcType)] -> TcType -> TcType
 applyGivenSubst = applyGivenSubstKeeping []
 
 -- | 'applyGivenSubst' that does not change the given types, at any position.
+--
+-- A type that no given rewrites stays the same object. The caller then
+-- compares the type before and after with one comparison of two pointers.
 applyGivenSubstKeeping :: [TcType] -> [(TcType, TcType)] -> TcType -> TcType
-applyGivenSubstKeeping kept givens ty = foldr applyOne ty givens
+applyGivenSubstKeeping kept givens =
+  case givens of
+    [] -> id
+    [given] -> applyGiven kept given
+    _ -> applyPreparedKeeping kept (prepareGivenSubst givens)
+
+-- | A given with the variables that a type must mention before the given can
+-- rewrite it, and the variables that the given can put into the type. The
+-- test of the variables is cheap, and the rewrite examines each part of the
+-- type. In @matrixMatrix@ of @lapack@, more than a hundred givens rewrite
+-- each other, and almost all of them fail this test.
+data PreparedGiven = PreparedGiven !IntSet.IntSet IntSet.IntSet !(TcType, TcType)
+
+preparedSource :: PreparedGiven -> TcType
+preparedSource (PreparedGiven _ _ (source, _)) = source
+
+prepareGivenSubst :: [(TcType, TcType)] -> [PreparedGiven]
+prepareGivenSubst givens =
+  [PreparedGiven (requiredVariables source) (typesMentionedUniques [result]) given | given@(source, result) <- givens]
+
+-- | 'applyGivenSubst' with prepared givens.
+applyPreparedSubst :: [PreparedGiven] -> TcType -> TcType
+applyPreparedSubst = applyPreparedKeeping []
+
+applyPreparedKeeping :: [TcType] -> [PreparedGiven] -> TcType -> TcType
+applyPreparedKeeping _ [] = id
+applyPreparedKeeping kept givens = \ty -> fst (foldr step (ty, typesMentionedUniques [ty]) givens)
+  where
+    -- The set can keep a variable that the type no longer mentions. Then a
+    -- given only gets a rewrite that changes nothing.
+    step (PreparedGiven required added given) state@(ty, mentioned)
+      | IntSet.isSubsetOf required mentioned =
+          let !ty' = applyGiven kept given ty
+           in if sameObject ty ty' then state else (ty', IntSet.union mentioned added)
+      | otherwise = state
+
+applyGiven :: [TcType] -> (TcType, TcType) -> TcType -> TcType
+applyGiven kept = applyOne
   where
     applyOne (lhs, rhs) t
       | equalType t lhs = rhs
@@ -1914,10 +2035,21 @@ applyGivenSubstKeeping kept givens ty = foldr applyOne ty givens
       | otherwise =
           case t of
             TcKindedTyCon {} -> t
-            TcTyConApp tc kindArgs args -> TcTyConApp tc (map (applyOne (lhs, rhs)) kindArgs) (map (applyOne (lhs, rhs)) args)
-            TcFunTy a b -> TcFunTy (applyOne (lhs, rhs) a) (applyOne (lhs, rhs) b)
-            TcAppTy f a -> mkAppTy (applyOne (lhs, rhs) f) (applyOne (lhs, rhs) a)
-            TcForAllTy tv body -> TcForAllTy tv (applyOne (lhs, rhs) body)
+            TcTyConApp tc kindArgs args ->
+              let !kindArgs' = mapSame (applyOne (lhs, rhs)) kindArgs
+                  !args' = mapSame (applyOne (lhs, rhs)) args
+               in if sameObject kindArgs kindArgs' && sameObject args args' then t else TcTyConApp tc kindArgs' args'
+            TcFunTy a b ->
+              let !a' = applyOne (lhs, rhs) a
+                  !b' = applyOne (lhs, rhs) b
+               in if sameObject a a' && sameObject b b' then t else TcFunTy a' b'
+            TcAppTy f a ->
+              let !f' = applyOne (lhs, rhs) f
+                  !a' = applyOne (lhs, rhs) a
+               in if sameObject f f' && sameObject a a' && plainApplication f then t else mkAppTy f' a'
+            TcForAllTy tv body ->
+              let !body' = applyOne (lhs, rhs) body
+               in if sameObject body body' then t else TcForAllTy tv body'
             TcQualTy predicates body ->
               TcQualTy (map (applyOnePred (lhs, rhs)) predicates) (applyOne (lhs, rhs) body)
             _ -> t

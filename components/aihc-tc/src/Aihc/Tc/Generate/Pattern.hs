@@ -85,7 +85,7 @@ import Control.Applicative ((<|>))
 import Control.Monad (filterM, foldM, forM, unless, when)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -1569,14 +1569,17 @@ constructorVisibleTyVars target constructorType = do
     (Just tyVars, _, _) -> pure (Just tyVars)
     (Nothing, EntityGlobal global, TcTyCon tyCon _) -> do
       dataType <- lookupDataType tyCon
-      familyInstances <- getDataFamilyInstances
-      let constructors =
-            maybe [] dtiConstructors dataType
-              <> concatMap dfiiConstructors familyInstances
-          matches constructor =
+      let matches constructor =
             dciName constructor == globalNameText global
               && dciOrigin constructor == (globalNamePackage global, globalNameModule global)
-      pure (listToMaybe [tyVars | constructor <- constructors, matches constructor, Just tyVars <- [dciVisibleTyVars constructor]])
+      -- A module declares a constructor name one time. Thus a constructor
+      -- of the data type is not a constructor of a data family instance
+      -- too, and the scan of all the instances is not necessary.
+      case List.find matches (maybe [] dtiConstructors dataType) of
+        Just constructor -> pure (dciVisibleTyVars constructor)
+        Nothing -> do
+          familyInstances <- getDataFamilyInstances
+          pure (List.find matches (concatMap dfiiConstructors familyInstances) >>= dciVisibleTyVars)
     _ -> pure Nothing
   where
     resultOf ty = case ty of
