@@ -790,10 +790,10 @@ resolveBindingGroup termDefinition signatureScopes (decl : rest) = do
   pure (decl' : decls')
 
 resolveBindingDecl :: TermDefinition -> Map.Map Text Scope -> Decl -> ResolveM (Map.Map Text Scope, R.Decl)
-resolveBindingDecl termDefinition signatureScopes decl = do
-  scope <- currentScope
-  let scoped = maybe scope (`unionScope` scope) (declSignatureScope decl signatureScopes)
-  withScope scoped (resolveDeclWithSignatureScope termDefinition signatureScopes decl)
+resolveBindingDecl termDefinition signatureScopes decl =
+  extendScope
+    (fromMaybe emptyScope (declSignatureScope decl signatureScopes))
+    (resolveDeclWithSignatureScope termDefinition signatureScopes decl)
 
 resolveDeclWithSignatureScope :: TermDefinition -> Map.Map Text Scope -> Decl -> ResolveM (Map.Map Text Scope, R.Decl)
 resolveDeclWithSignatureScope termDefinition signatureScopes decl =
@@ -843,8 +843,7 @@ resolveDeclCore termDefinition decl =
     DeclImplicitParam name expr mDecls -> do
       -- An implicit-parameter binding does not bind a term name.
       -- The type checker connects each use to its binding.
-      (binderAnnotations, localScope) <- allocateLocalDeclBinders (fromMaybe [] mDecls)
-      (expr', mDecls') <- extendScope localScope (resolveWhereGroup binderAnnotations (resolveExpr expr) mDecls)
+      (expr', mDecls') <- resolveWhereGroup (resolveExpr expr) mDecls
       pure (R.DeclImplicitParam name expr' mDecls')
     DeclTypeSig names ty -> do
       ty' <- resolveType ty
@@ -1254,7 +1253,7 @@ resolveInstanceDecl instanceDecl = direct $ \() -> do
 noMethodBindingErrorName :: ResolveM (Maybe R.Name)
 noMethodBindingErrorName = do
   info <- currentModuleInfo
-  case builtinTerm name (moduleInfoBuiltins info) of
+  case builtinSyntaxTerm info name of
     found@(Found _) -> do
       at <- exprMatchSpan
       Just . matchName at NameVarId name <$> resolution (matchResolutionSpan at) (IdentifierNamed name) ResolutionNamespaceTerm found
@@ -1466,15 +1465,11 @@ resolveRhsWith resolveBody rhs =
   case rhs of
     UnguardedRhs anns expr mDecls ->
       withEffectiveSpan (knownSourceSpan anns) $ do
-        -- Pre-allocate where-clause binders so the body can reference them.
-        (binderAnnotations, localScope) <- allocateLocalDeclBinders (fromMaybe [] mDecls)
-        (expr', mDecls') <- extendScope localScope (resolveWhereGroup binderAnnotations (resolveBody expr) mDecls)
+        (expr', mDecls') <- resolveWhereGroup (resolveBody expr) mDecls
         pure (R.UnguardedRhs anns expr' mDecls')
     GuardedRhss anns guardedRhss mDecls ->
       withEffectiveSpan (knownSourceSpan anns) $ do
-        -- Pre-allocate where-clause binders so guards can reference them.
-        (binderAnnotations, localScope) <- allocateLocalDeclBinders (fromMaybe [] mDecls)
-        (guardedRhss', mDecls') <- extendScope localScope (resolveWhereGroup binderAnnotations (mapM (resolveGuardedRhsWith resolveBody) guardedRhss) mDecls)
+        (guardedRhss', mDecls') <- resolveWhereGroup (mapM (resolveGuardedRhsWith resolveBody) guardedRhss) mDecls
         pure (R.GuardedRhss anns guardedRhss' mDecls')
 
 resolveGuardedRhs :: GuardedRhs Expr -> ResolveM (R.GuardedRhs R.Expr)
@@ -1492,14 +1487,11 @@ resolveGuardQualifiers qualifiers = do
   scope <- currentScope
   go scope qualifiers
   where
-    go scope qualifiers' =
-      withScope scope $
-        case qualifiers' of
-          [] -> pure (scope, [])
-          qualifier : rest -> do
-            (scope', qualifier') <- resolveGuardQualifier qualifier
-            (scope'', rest') <- go scope' rest
-            pure (scope'', qualifier' : rest')
+    go scope [] = pure (scope, [])
+    go scope (qualifier : rest) = do
+      (scope', qualifier') <- withScope scope (resolveGuardQualifier qualifier)
+      (scope'', rest') <- go scope' rest
+      pure (scope'', qualifier' : rest')
 
 resolveGuardQualifier :: GuardQualifier -> ResolveM (Scope, R.GuardQualifier)
 resolveGuardQualifier qualifier =
@@ -3037,20 +3029,22 @@ resolveBoundDeclsWith binderTargets signatureScopes decls = do
   recordLocalGroup group
   pure (group, failures)
 
--- | Resolve the body of a @where@ group and then its declarations. The
--- current scope has the binders of the group.
+-- | Resolve the body of a @where@ group and then its declarations, in a
+-- scope with the binders of the group. Most bodies have no group.
 --
 -- The body comes before the declarations, thus the resolver does not know
 -- if a binder is closed when it resolves the body. A use of a binder in
 -- the operand of a @static@ form is pending until the end of the group.
-resolveWhereGroup :: (Walkable body) => Map.Map Text Entity -> ResolveM body -> Maybe [Decl] -> ResolveM (body, Maybe [R.Decl])
-resolveWhereGroup binderTargets resolveBody mDecls =
+resolveWhereGroup :: (Walkable body) => ResolveM body -> Maybe [Decl] -> ResolveM (body, Maybe [R.Decl])
+resolveWhereGroup resolveBody mDecls =
   case mDecls of
     Nothing -> (,Nothing) <$> resolveBody
     Just decls -> do
-      body <- withOpenGroupLocals (Set.fromList [localId | EntityLocal localId <- Map.elems binderTargets]) resolveBody
-      (decls', failures) <- resolveBoundDeclsWith binderTargets Map.empty decls
-      pure (applyStaticFailures failures body, Just decls')
+      (binderTargets, localScope) <- allocateLocalDeclBinders decls
+      extendScope localScope $ do
+        body <- withOpenGroupLocals (Set.fromList [localId | EntityLocal localId <- Map.elems binderTargets]) resolveBody
+        (decls', failures) <- resolveBoundDeclsWith binderTargets Map.empty decls
+        pure (applyStaticFailures failures body, Just decls')
 
 -- | A refused use of a local binder in the operand of a @static@ form:
 -- the binder, the span of the use, and the error.
@@ -3163,40 +3157,39 @@ mixedImplicitParamErrors decls
 -- definitions. GHC does not permit this. The field scope gives the record
 -- fields that a pattern binding can pun.
 duplicateValueErrors :: Scope -> [Decl] -> ResolveM [Maybe ResolveError]
-duplicateValueErrors fieldScope = go Set.empty Nothing
+duplicateValueErrors fieldScope decls
+  -- Almost no group has a repeated name.
+  | all isNothing repeated = pure (Nothing <$ decls)
+  | otherwise = traverse (traverse duplicateError) repeated
   where
-    go _ _ [] = pure []
+    repeated = repeatedBinders Set.empty Nothing decls
+    -- The first binder of each declaration that repeats a name.
+    repeatedBinders _ _ [] = []
     -- The first declaration of a group repeats no name. Many local groups
     -- have only one declaration.
-    go defined _ [_] | Set.null defined = pure [Nothing]
-    go defined previous (decl : rest) = do
-      let equation = functionEquation decl
-          continues = isJust equation && equation == previous
-          binders
-            | continues = []
-            | otherwise = valueBinders decl
-          repeated = [binder | binder@(_, name) <- binders, unqualifiedNameOccurrence name `Set.member` defined]
-          defined' = List.foldl' (\acc (_, name) -> Set.insert (unqualifiedNameOccurrence name) acc) defined binders
-      resolveError <- case repeated of
-        (span', name) : _ -> do
-          ambient <- currentSpan
-          Just
-            <$> resolveFailure
-              (span' <|> ambient)
-              (IdentifierNamed (unqualifiedNameOccurrence name))
-              ResolutionNamespaceTerm
-              "duplicate definition of a value"
-        [] -> pure Nothing
-      (resolveError :) <$> go defined' equation rest
-    valueBinders decl =
+    repeatedBinders defined _ [_] | Set.null defined = [Nothing]
+    repeatedBinders defined previous (decl : rest) =
       case snd (peelDeclSpan decl) of
-        DeclValue _ -> declBinderCandidates fieldScope decl
-        _ -> []
+        DeclValue value
+          | isJust equation && equation == previous -> Nothing : repeatedBinders defined equation rest
+          | otherwise -> find (\(_, name) -> unqualifiedNameOccurrence name `Set.member` defined) binders : repeatedBinders defined' equation rest
+          where
+            equation = functionEquation value
+            binders = declBinderCandidates fieldScope decl
+            !defined' = List.foldl' (\acc (_, name) -> Set.insert (unqualifiedNameOccurrence name) acc) defined binders
+        _ -> Nothing : repeatedBinders defined Nothing rest
+    duplicateError (span', name) = do
+      ambient <- currentSpan
+      resolveFailure
+        (span' <|> ambient)
+        (IdentifierNamed (unqualifiedNameOccurrence name))
+        ResolutionNamespaceTerm
+        "duplicate definition of a value"
     -- The name of an equation that the next equation can continue. An
     -- equation without arguments is a full definition, as in GHC.
-    functionEquation decl =
-      case snd (peelDeclSpan decl) of
-        DeclValue (FunctionBind name matches)
+    functionEquation value =
+      case value of
+        FunctionBind name matches
           | not (null matches),
             all (not . null . matchPats) matches ->
               Just (unqualifiedNameOccurrence name)
@@ -3222,7 +3215,8 @@ bindLeftToRight bind = mapAccumM step emptyScope
   where
     step bound item = do
       (scope, item') <- extendScope bound (bind item)
-      pure (scope `unionScope` bound, item')
+      -- Most binding structures have one element or bind few variables.
+      pure (if isEmptyScope bound then scope else scope `unionScope` bound, item')
 
 bindPattern :: Pattern -> ResolveM (Scope, R.Pattern)
 bindPattern pat =
@@ -4005,7 +3999,8 @@ closedTermUse span' name resolved =
 termUseResolution :: Scope -> Name -> Resolution
 termUseResolution scope name =
   case exactName name of
-    Nothing -> resolveTermName scope name
+    -- The occurrence of a name without a mark is its full text.
+    Nothing -> resolveTermOccurrence scope (nameQualifier name) (nameText name)
     Just global
       | globalNameNamespace global == ResolutionNamespaceTerm -> Found (EntityGlobal global)
       | otherwise -> resolveTermName scope name
@@ -4116,6 +4111,9 @@ resolveInfixExpr expr = do
 -- resolution. An ambiguous chain keeps its left-nested tree and marks the
 -- selected operator.
 resolveInfixChain :: (a -> R.Name -> a -> a) -> InfixChain Name a -> ResolveM a
+-- Most chains have one operator, and its fixity does not change the tree.
+resolveInfixChain build (InfixChain left [(op, right)]) =
+  (\name -> build left name right) <$> resolveTermUseAtName op
 resolveInfixChain build chain = do
   scope <- currentScope
   ambient <- currentSpan
@@ -4206,18 +4204,35 @@ flattenInfixPattern = flattenInfix split
 resolveTypeConstructorUse :: TypePromotion -> Name -> ResolveM R.Name
 resolveTypeConstructorUse promotion name =
   direct $ \() -> case promotion of
-    -- A splice can give a data constructor with no promotion mark, as
-    -- singletons-th does for @SBox (Box n)@. As in GHC, the constructor
-    -- of its exact mark is the use, also if a type has the same name.
-    Unpromoted
-      | Just global <- exactTerm name -> do
-          sp <- currentSpan
-          resolveNameTo sp ResolutionNamespaceTerm (Found (EntityGlobal global)) name
-    Unpromoted -> do
+    Unpromoted ->
+      case exactName name of
+        -- The occurrence of a name without a mark is its full text.
+        Nothing -> do
+          scope <- currentScope
+          resolveUnpromoted (resolveTypeOccurrence scope (nameQualifier name) (nameText name))
+        Just global -> case globalNameNamespace global of
+          -- A splice can give a data constructor with no promotion mark, as
+          -- singletons-th does for @SBox (Box n)@. As in GHC, the
+          -- constructor of its exact mark is the use, also if a type has
+          -- the same name.
+          ResolutionNamespaceTerm -> do
+            sp <- currentSpan
+            resolveNameTo sp ResolutionNamespaceTerm (Found (EntityGlobal global)) name
+          ResolutionNamespaceType -> resolveUnpromoted (Found (EntityGlobal global))
+          ResolutionNamespaceModule -> do
+            scope <- currentScope
+            resolveUnpromoted (resolveTypeName scope name)
+    -- A promoted constructor of a splice result has an 'ExactTerm' mark.
+    Promoted -> do
+      sp <- currentSpan
+      scope <- currentScope
+      resolveNameTo sp ResolutionNamespaceTerm (termUseResolution scope name) name
+  where
+    resolveUnpromoted target = do
       sp <- currentSpan
       scope <- currentScope
       info <- currentModuleInfo
-      case maybe (resolveTypeName scope name) (Found . EntityGlobal) (exactType name) of
+      case target of
         unresolved@(NotFound _)
           | DataKinds `elem` moduleInfoExtensions info ->
               case termUseResolution scope name of
@@ -4229,11 +4244,6 @@ resolveTypeConstructorUse promotion name =
           | globalNameNamespace global == ResolutionNamespaceTerm ->
               resolveNameTo sp ResolutionNamespaceTerm resolved name
         resolved -> resolveNameTo sp ResolutionNamespaceType resolved name
-    -- A promoted constructor of a splice result has an 'ExactTerm' mark.
-    Promoted -> do
-      sp <- currentSpan
-      scope <- currentScope
-      resolveNameTo sp ResolutionNamespaceTerm (termUseResolution scope name) name
 
 typePromotionNamespace :: TypePromotion -> ResolutionNamespace
 typePromotionNamespace promotion =

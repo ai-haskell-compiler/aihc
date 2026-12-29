@@ -1690,15 +1690,36 @@ instance NFData Module
 
 instance NFData ModuleHead
 
-instance NFData IEBundledMember
+instance NFData IEBundledMember where
+  rnf value =
+    case value of
+      IEBundledMember a b -> rnf a `seq` rnf b
 
-instance NFData ExportSpec
+instance NFData ExportSpec where
+  rnf value =
+    case value of
+      ExportModule a b -> rnf a `seq` rnf b
+      ExportVar a b c -> rnf a `seq` rnf b `seq` rnf c
+      ExportAbs a b c -> rnf a `seq` rnf b `seq` rnf c
+      ExportAll a b c -> rnf a `seq` rnf b `seq` rnf c
+      ExportWith a b c d -> rnf a `seq` rnf b `seq` rnf c `seq` rnf d
+      ExportWithAll a b c d e -> rnf a `seq` rnf b `seq` rnf c `seq` d `seq` rnf e
+      ExportSourceSpan a b -> a `seq` rnf b
 
 instance NFData ImportDecl
 
 instance NFData ImportSpec
 
-instance NFData ImportItem
+instance NFData ImportItem where
+  rnf value =
+    case value of
+      ImportItemVar a b -> rnf a `seq` rnf b
+      ImportItemAbs a b -> rnf a `seq` rnf b
+      ImportItemAll a b -> rnf a `seq` rnf b
+      ImportItemWith a b c -> rnf a `seq` rnf b `seq` rnf c
+      ImportItemAllWith a b c d -> rnf a `seq` rnf b `seq` c `seq` rnf d
+      ImportSourceSpan a b -> a `seq` rnf b
+      ImportItemError a b -> rnf a `seq` rnf b
 
 instance NFData Decl where
   rnf value =

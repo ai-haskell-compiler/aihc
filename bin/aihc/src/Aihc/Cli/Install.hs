@@ -88,7 +88,10 @@ module Aihc.Cli.Install
     countSourceTokens,
     excerptSourceLoader,
     externalIncludeDirs,
-    externalResolvedFacts,
+    ImportedModules (..),
+    importedModuleExports,
+    unitBuiltins,
+    findImportedModules,
     withWiredModules,
     externalTypedFacts,
     importedModuleReaches,
@@ -258,8 +261,6 @@ import Aihc.Resolve
     ResolutionNamespace (..),
     SourceImport (..),
     lookupModuleExport,
-    moduleExportsFromList,
-    moduleExportsWithOrigins,
     moduleTopLevelName,
     noModuleSource,
   )
@@ -390,7 +391,10 @@ import Aihc.Cli.Install.Source
     dependencyPrimIdentity,
     excerptSourceLoader,
     externalModuleKeys,
-    externalResolvedFacts,
+    ImportedModules (..),
+    importedModuleExports,
+    unitBuiltins,
+    findImportedModules,
     withWiredModules,
     externalTypedFacts,
     isPrivateValue,
@@ -1100,11 +1104,9 @@ sessionScope compiler path = do
   known <- readIORef (sessionCompilerUnits compiler)
   let unitOfModule = Map.fromList [(sourceName other, sourceUnitId (runtimeUnit runtime)) | runtime <- Map.elems known, other <- sourceUnitSources (runtimeUnit runtime)]
       below = nub [unitId | name <- sourceLocalDependencyNames (packageName resolvePackage) source, Just unitId <- [Map.lookup name unitOfModule]]
-      dependencies = withWiredModules (sourceDependencies source)
   dependencyResults <- readDependencyResults runtimeResolveResult known below
-  externalResolved <- externalResolvedFacts provider resolvePackage [sourceName source] dependencies
-  let dependencyExports = moduleExportsWithOrigins [(key, providerModuleOrigin provider key) | (key, _) <- externalResolved] $ moduleExportsFromList [(key, resolvedModuleScope facts) | (key, facts) <- externalResolved]
-      availableExports = localReexportExports base (mconcat (map resolveUnitExports dependencyResults) <> dependencyExports)
+  visibleModules <- findImportedModules provider resolvePackage [sourceName source] (sourceDependencies source)
+  let availableExports = localReexportExports base (mconcat (map resolveUnitExports dependencyResults) <> importedModuleExports visibleModules)
   (_, moduleUnits) <- takePackageModuleUnits resolvePackage [source]
   case moduleUnits of
     [moduleUnit] -> pure (moduleTopLevelName (builtinFunctionScope resolvePackage availableExports) availableExports moduleUnit)
