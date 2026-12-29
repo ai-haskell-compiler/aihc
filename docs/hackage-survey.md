@@ -32,10 +32,10 @@ compile again the packages that failed with aihc, give the option
 ## Summary
 
 - Packages that compile with GHC: 515
-- Packages that compile with aihc: 480
+- Packages that compile with aihc: 483
 - Packages that do not compile with GHC: 411
-- Packages whose test suites pass with aihc: 249
-- Packages whose test suites fail with aihc: 12
+- Packages whose test suites pass with aihc: 251
+- Packages whose test suites fail with aihc: 10
 - Packages whose test suites fail with GHC: 65
 
 ## Packages that compile with GHC
@@ -217,7 +217,7 @@ compile again the packages that failed with aihc, give the option
 | exception-transformers | 0.4.0.12 | pass | pass |  |
 | exceptions | 0.10.12 | pass | pass |  |
 | extra | 1.8.1 | pass | pass |  |
-| fast-arithmetic | 0.6.7.0 | fail | - | error: Types.hsc:1:10: fatal error: 'ghc-gmp.h' file not found |
+| fast-arithmetic | 0.6.7.0 | pass | - |  |
 | fast-logger | 3.3.0 | pass | ghc fail |  |
 | fb | 2.1.1.2 | fail | - | The plan has packages with known defects: |
 | fgl | 5.8.3.1 | pass | pass |  |
@@ -257,7 +257,7 @@ compile again the packages that failed with aihc, give the option
 | haskell-lexer | 1.2.1 | pass | none |  |
 | haskell-src-exts | 1.24.0 | pass | pass |  |
 | haskell-src-meta | 0.8.16 | pass | pass |  |
-| haskoin-core | 3.0.1 | pass | fail | timed out after 1800 seconds |
+| haskoin-core | 3.0.1 | pass | pass |  |
 | haskoin-store-data | 4.0.0 | pass | - |  |
 | hasql | 2.2.0.0 | pass | ghc fail |  |
 | hasql-pool | 1.7.0.0 | pass | ghc fail |  |
@@ -279,7 +279,7 @@ compile again the packages that failed with aihc, give the option
 | hslogger | 1.3.2.0 | pass | pass |  |
 | hslua | 2.5.0 | pass | pass |  |
 | hspec | 2.11.18 | pass | none |  |
-| hspec-core | 2.11.18 | pass | fail | Test suite spec: FAIL (exit code 1) |
+| hspec-core | 2.11.18 | pass | pass |  |
 | hspec-discover | 2.11.18 | pass | pass |  |
 | hspec-expectations | 0.8.4 | pass | pass |  |
 | hspec-meta | 2.11.18 | pass | none |  |
@@ -318,7 +318,7 @@ compile again the packages that failed with aihc, give the option
 | lens | 5.3.6 | pass | pass |  |
 | lentil | 1.5.10.0 | pass | pass |  |
 | libarchive | 3.0.6.0 | pass | - |  |
-| lifted-async | 0.11.0 | fail | - | In constraints-0.14.4: FC lint failed: |
+| lifted-async | 0.11.0 | pass | - |  |
 | lifted-base | 0.2.3.12 | pass | ghc fail |  |
 | linear | 1.23.3 | pass | pass |  |
 | liquid-fixpoint | 0.9.6.3.8 | pass | - |  |
@@ -447,7 +447,7 @@ compile again the packages that failed with aihc, give the option
 | snap-core | 1.0.5.1 | pass | pass |  |
 | snap-server | 1.1.2.1 | pass | pass |  |
 | socks | 0.6.1 | pass | none |  |
-| some | 1.1 | fail | - | In some-1.1: FC lint failed: |
+| some | 1.1 | pass | - |  |
 | split | 0.2.5.1 | pass | pass |  |
 | splitmix | 0.1.3.2 | pass | pass |  |
 | sqlite-simple | 0.4.19.0 | pass | pass |  |
