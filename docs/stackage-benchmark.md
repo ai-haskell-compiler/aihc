@@ -129,3 +129,40 @@ To try them again, use `--retry-failures`.
 A run does not parse all the modules first.
 It parses one module group, resolves it, and writes its interfaces.
 Then it does the same for the next module group, thus the syntax trees do not stay in memory.
+
+## Compare the releases
+
+```sh
+just stackage-releases
+```
+
+This command compares released versions of AIHC from 1.0.0 with the checkout.
+It needs the corpus of `just stackage-corpus download`.
+Give the names of releases to measure only these, for example `just stackage-releases 1.0.0 checkout`.
+`checkout` is the name of the current source tree.
+
+The releases do not have this benchmark, or they have an early form of it.
+Thus the command does these steps for each release:
+
+1. It makes a worktree of the release in `.aihc-target/stackage-releases`.
+2. It copies the files of the benchmark from one fixed commit of `main`.
+3. It applies the patches in `scripts/stackage-releases`, thus the benchmark uses the front end of the release.
+4. It builds `aihc-dev` with the `aihc` of the development shell.
+5. It preprocesses the core libraries of the release, because a release cannot read the core libraries of `main`.
+6. It measures the packages of `--package` and the packages below them.
+
+The first build of a release takes many minutes.
+The command measures one release at a time, thus do not use the machine for other work.
+The option `--rounds` sets the number of runs of each release, and the report uses the best time of each phase.
+
+Read the report with these facts in mind:
+
+- One compiler builds all the releases with the same options.
+  Thus a difference comes from the source code of the front end, and not from the code that a release generates.
+- The report uses only the module groups that passed in all the releases.
+- The core libraries are different in each release, thus their times are not in the report.
+  A different core library can still change the time of the modules above it.
+- `read` and `write` are the parts of `typecheck` that decode and encode the interface files.
+- `failed` and `left out` are numbers of modules, with the core libraries.
+
+To add a release, add its patches to the table in `scripts/stackage-releases.py`.
