@@ -84,6 +84,9 @@ compilerHeaderTexts target =
     ("HsBase.h", hsBaseHeader),
     ("HsBaseConfig.h", header "HSBASECONFIG_H" ["#include \"ghcautoconf.h\""] (baseTypeMacros target)),
     ("EventConfig.h", header "EVENTCONFIG_H" ["#include \"ghcautoconf.h\""] (eventMacros target)),
+    -- GHC ships this header with its bignum library. It gives the @gmp.h@
+    -- that the library uses, which here is always the one of the system.
+    ("ghc-gmp.h", header "GHC_GMP_H" ["#include <gmp.h>"] []),
     ("ghcplatform.h", ghcplatformHeader target),
     -- GHC gives this header to each C compile with @-include@.
     ("ghcversion.h", headerLines "__GHCVERSION_H__" [] ghcVersionHeaderLines),

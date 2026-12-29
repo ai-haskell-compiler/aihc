@@ -1,6 +1,6 @@
-GHC supplies the header ghc-gmp.h and the functions of GMP with its bignum
-library. aihc does not use GMP. Thus use the header and the library of the
-system.
+GHC links its bignum library with GMP, thus a package gets the functions of
+GMP without a request. aihc does not use GMP. Thus the package must name the
+library of the system.
 
 --- a/hgmp.cabal
 +++ b/hgmp.cabal
