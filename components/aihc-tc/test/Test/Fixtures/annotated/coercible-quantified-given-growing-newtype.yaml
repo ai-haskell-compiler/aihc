@@ -1,0 +1,16 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts, KindSignatures, MagicHash, QuantifiedConstraints, RankNTypes #-}
+  module Test where
+  import GHC.Prim (unsafeCoerce#)
+  import GHC.Types (Coercible, Int, Type)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  data Maybe a = Nothing | Just a
+  newtype N (a :: Type) = MkN (N [a])
+  f :: (forall x. Coercible (m x) (N x)) => Maybe (m a) -> Maybe (N a)
+  f = coerce
+typechecks: [true]
+reason: "the quantified given names the newtype, which unwraps without end; the search uses the given before it unwraps the newtype"
+status: pass
