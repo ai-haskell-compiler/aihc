@@ -503,8 +503,10 @@ withModuleScope scope topLevel =
           }
     )
 
+-- | Resolve with the names of a scope of local binders. Many patterns and
+-- signatures bind no name, and they do not change the environment.
 extendScope :: Scope -> ResolveM a -> ResolveM a
-extendScope localScope = local (\env -> env {envScope = localScope `unionScope` envScope env})
+extendScope localScope = local (\env -> if isEmptyScope localScope then env else env {envScope = localScope `unionScope` envScope env})
 {-# INLINE extendScope #-}
 
 withAmbientSpan :: Maybe SourceSpan -> ResolveM a -> ResolveM a

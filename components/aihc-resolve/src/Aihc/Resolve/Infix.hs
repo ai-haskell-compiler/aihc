@@ -1,6 +1,6 @@
 -- | Infix chains, fixity validation, and tree construction.
 module Aihc.Resolve.Infix
-  ( InfixChain,
+  ( InfixChain (..),
     ResolvedInfixOp (..),
     flattenInfix,
     traverseOperators,
@@ -15,6 +15,7 @@ where
 import Aihc.Parser.Syntax (FixityAssoc (..))
 import Aihc.Resolve.Scope (OperatorFixity (..))
 import Data.List qualified as List
+import Data.Maybe (isJust)
 
 -- | A first operand and operator/operand pairs prevent empty or mismatched chains.
 -- 'traverse' visits operands in source order and keeps the operators unchanged.
@@ -104,9 +105,12 @@ absorbNegations ::
   (a -> op -> a -> a) ->
   InfixChain op a ->
   InfixChain op a
-absorbNegations fixityOf splitNegate build (InfixChain first rest) =
-  let (first', rest') = absorbAt first rest
-   in InfixChain first' (go rest')
+absorbNegations fixityOf splitNegate build chain@(InfixChain first rest)
+  -- Most chains have no negation, and then the fixities are not necessary.
+  | not (any (isJust . splitNegate) chain) = chain
+  | otherwise =
+      let (first', rest') = absorbAt first rest
+       in InfixChain first' (go rest')
   where
     precedenceOf = operatorFixityPrecedence . fixityOf
     go [] = []

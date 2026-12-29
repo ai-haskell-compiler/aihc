@@ -6,13 +6,16 @@
 module Aihc.Fc.ByteBuffer
   ( ByteBuffer,
     newByteBuffer,
+    newByteBufferOf,
     byteBufferBytes,
+    takeByteBuffer,
     byteBufferSize,
     putWord,
     putInt,
     putInteger,
     putBytes,
     putText,
+    putTexts,
     putArray,
 
     -- * Items without a CBOR form
@@ -24,6 +27,7 @@ where
 
 import Aihc.Cbor (cborInteger)
 import Control.Monad (when)
+import Control.Monad.ST (stToIO)
 import Data.Bits (shiftR, (.&.), (.|.))
 import Data.ByteString qualified as BS
 import Data.ByteString.Builder qualified as Builder
@@ -31,8 +35,11 @@ import Data.ByteString.Internal qualified as BSI
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Unsafe qualified as BSU
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
-import Data.Text (Text)
+import Data.List (foldl')
+import Data.Text.Array qualified as TA
 import Data.Text.Encoding qualified as TE
+import Data.Text.Internal (Text (..))
+import Data.Text.Unsafe (lengthWord8)
 import Data.Word (Word32, Word64, Word8)
 import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, withForeignPtr)
 import Foreign.Marshal.Utils (copyBytes)
@@ -44,8 +51,11 @@ import Foreign.Storable (peekElemOff, pokeByteOff, pokeElemOff)
 data ByteBuffer = ByteBuffer !(IORef (ForeignPtr Word8)) !(ForeignPtr Int)
 
 newByteBuffer :: IO ByteBuffer
-newByteBuffer = do
-  let capacity = 256
+newByteBuffer = newByteBufferOf 256
+
+-- | A buffer with memory for the given number of bytes.
+newByteBufferOf :: Int -> IO ByteBuffer
+newByteBufferOf capacity = do
   memory <- BSI.mallocByteString capacity >>= newIORef
   counts <- mallocForeignPtrArray 2
   withForeignPtr counts $ \pointer -> do
@@ -59,6 +69,13 @@ byteBufferBytes (ByteBuffer memory counts) = do
   used <- withForeignPtr counts (`peekElemOff` 0)
   bytes <- readIORef memory
   BSI.create used $ \target -> withForeignPtr bytes $ \source -> copyBytes target source used
+
+-- | The bytes in the buffer without a copy. The result keeps all the memory
+-- of the buffer. After this function, write nothing to the buffer.
+takeByteBuffer :: ByteBuffer -> IO BS.ByteString
+takeByteBuffer buffer@(ByteBuffer memory _) = do
+  used <- byteBufferSize buffer
+  (`BSI.BS` used) <$> readIORef memory
 
 -- | The number of bytes in the buffer.
 byteBufferSize :: ByteBuffer -> IO Int
@@ -88,8 +105,14 @@ append (ByteBuffer memory counts) size write =
 putMajor :: ByteBuffer -> Word8 -> Word64 -> IO ()
 putMajor buffer major value
   | value < 24 = append buffer 1 $ \target -> pokeByteOff target 0 (major * 32 + fromIntegral value)
-  | value <= 255 = sized 24 1
-  | value <= 65535 = sized 25 2
+  -- Most of the larger numbers have one byte or two bytes.
+  | value <= 255 = append buffer 2 $ \target -> do
+      pokeByteOff target 0 (major * 32 + 24)
+      pokeByteOff target 1 (fromIntegral value :: Word8)
+  | value <= 65535 = append buffer 3 $ \target -> do
+      pokeByteOff target 0 (major * 32 + 25)
+      pokeByteOff target 1 (fromIntegral (value `shiftR` 8) :: Word8)
+      pokeByteOff target 2 (fromIntegral value :: Word8)
   | value <= 4294967295 = sized 26 4
   | otherwise = sized 27 8
   where
@@ -123,6 +146,19 @@ putText :: ByteBuffer -> Text -> IO ()
 putText buffer text = putMajor buffer 3 (fromIntegral (BS.length bytes)) *> putRaw buffer bytes
   where
     bytes = TE.encodeUtf8 text
+
+-- | Write one text string that has all the texts, one after the other.
+putTexts :: ByteBuffer -> [Text] -> IO ()
+putTexts buffer texts = do
+  putMajor buffer 3 (fromIntegral size)
+  append buffer size (copy texts)
+  where
+    size = foldl' (\total text -> total + lengthWord8 text) 0 texts
+    copy rest target = case rest of
+      [] -> pure ()
+      Text array start count : others -> do
+        stToIO (TA.copyToPointer array start target count)
+        copy others (target `plusPtr` count)
 
 -- | Write the start of an array with the given number of items.
 putArray :: ByteBuffer -> Word64 -> IO ()

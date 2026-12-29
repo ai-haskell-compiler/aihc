@@ -19,12 +19,11 @@ import Control.Monad (forM)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.ByteString.Lazy qualified as BL
-import Data.Char (isSpace)
+import Data.Char (intToDigit, isSpace)
 import Data.List (nub, sort)
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import Numeric (showHex)
 import System.Directory (XdgDirectory (XdgCache), canonicalizePath, createDirectoryIfMissing, findExecutable, getFileSize, getModificationTime, getXdgDirectory, renameFile)
 import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
 import System.Exit (ExitCode (..))
@@ -60,7 +59,7 @@ fileDigest path = do
 hexBytes :: BS.ByteString -> String
 hexBytes = concatMap hex . BS.unpack
   where
-    hex byte = let value = showHex byte "" in replicate (2 - length value) '0' <> value
+    hex byte = [intToDigit (fromIntegral (byte `div` 16)), intToDigit (fromIntegral (byte `mod` 16))]
 
 -- | The identity of the running compiler: the hash of its executable.
 -- Two compilers that differ in any byte get different identities, so the

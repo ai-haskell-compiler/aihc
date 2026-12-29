@@ -402,5 +402,29 @@ coreRecognizedClasses =
 -- | The modules whose exports desugaring reaches without an import: the
 -- literal and @do@ desugaring names, the list syntax, the @getField@ of
 -- record dot syntax, the @fromLabel@ of overloaded labels, the arrow methods of a @proc@ expression, and the classes of deriving. The resolver reads them as the built-in scope of a module.
+--
+-- The resolver reads the modules in this order until it finds a name. Each
+-- module of a program uses the names of the first modules, and each module
+-- with an instance uses @noMethodBindingError@ of @Control.Exception.Base@.
+-- Thus the resolver almost never reads the last modules.
 builtinFunctionModules :: [Text]
-builtinFunctionModules = ["Control.Arrow", "Control.Monad", "Data.Either", "GHC.IsList", "GHC.Classes", "GHC.Prim", "GHC.Prim.Base", "GHC.Prim.Enum", "GHC.Prim.MonadFail", "GHC.Prim.MonadFix", "GHC.Prim.Num", "GHC.Prim.Real", "GHC.Prim.String", "GHC.OverloadedLabels", "GHC.Records", "GHC.StaticPtr.Internal", "GHC.Types", "Control.Exception.Base"]
+builtinFunctionModules =
+  [ "GHC.Types",
+    "Control.Exception.Base",
+    "GHC.Prim.Base",
+    "GHC.Prim.Num",
+    "GHC.Classes",
+    "GHC.Prim.String",
+    "GHC.Prim.Enum",
+    "GHC.Prim.Real",
+    "GHC.Prim.MonadFail",
+    "GHC.Prim.MonadFix",
+    "GHC.Prim",
+    "GHC.IsList",
+    "GHC.Records",
+    "GHC.OverloadedLabels",
+    "GHC.StaticPtr.Internal",
+    "Data.Either",
+    "Control.Monad",
+    "Control.Arrow"
+  ]
