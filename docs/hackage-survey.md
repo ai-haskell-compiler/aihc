@@ -34,8 +34,8 @@ compile again the packages that failed with aihc, give the option
 - Packages that compile with GHC: 515
 - Packages that compile with aihc: 478
 - Packages that do not compile with GHC: 411
-- Packages whose test suites pass with aihc: 233
-- Packages whose test suites fail with aihc: 27
+- Packages whose test suites pass with aihc: 242
+- Packages whose test suites fail with aihc: 18
 - Packages whose test suites fail with GHC: 65
 
 ## Packages that compile with GHC
@@ -84,7 +84,7 @@ compile again the packages that failed with aihc, give the option
 | arbtt | 0.12.0.3 | pass | pass |  |
 | asn1-types | 0.3.4 | pass | none |  |
 | assoc | 1.1.1 | pass | none |  |
-| async | 2.2.6 | pass | fail | timed out after 1800 seconds |
+| async | 2.2.6 | pass | pass |  |
 | atomic-primops | 0.8.8 | pass | none |  |
 | attoparsec | 0.14.4 | pass | pass |  |
 | authenticate | 1.3.5.2 | pass | none |  |
@@ -110,7 +110,7 @@ compile again the packages that failed with aihc, give the option
 | blaze-markup | 0.8.3.0 | pass | pass |  |
 | bloodhound | 1.0.0.0 | pass | ghc fail |  |
 | boring | 0.2.2.1 | pass | none |  |
-| brick | 3.1 | pass | fail | timed out after 1800 seconds |
+| brick | 3.1 | pass | pass |  |
 | bson | 0.4.0.1 | pass | pass |  |
 | bv-sized | 1.0.8 | pass | pass |  |
 | bytes | 0.17.5 | pass | none |  |
@@ -143,7 +143,7 @@ compile again the packages that failed with aihc, give the option
 | cobot-io | 0.1.5.8 | pass | - |  |
 | colour | 2.3.7 | pass | pass |  |
 | combinat | 0.2.10.1 | pass | ghc fail |  |
-| commonmark | 0.3.2 | pass | fail | Test suite test-commonmark: FAIL (exit code 1) |
+| commonmark | 0.3.2 | pass | pass |  |
 | commonmark-extensions | 0.2.8 | pass | pass |  |
 | comonad | 5.0.10 | pass | none |  |
 | composition-prelude | 3.0.1.0 | pass | none |  |
@@ -300,7 +300,7 @@ compile again the packages that failed with aihc, give the option
 | hyphenation | 0.8.3 | pass | none |  |
 | indexed-traversable | 0.1.5 | pass | none |  |
 | indexed-traversable-instances | 0.1.2.1 | pass | pass |  |
-| inline-c | 0.9.1.10 | pass | fail | src/AihcSplice.hs:18:100: error: unbound term name ‘r’ |
+| inline-c | 0.9.1.10 | pass | pass |  |
 | insert-ordered-containers | 0.4 | pass | fail | Test suite ins-ord-containers-tests: FAIL (exit code 1) |
 | integer-conversion | 0.1.1 | pass | pass |  |
 | integer-logarithms | 1.0.5 | pass | pass |  |
@@ -421,7 +421,7 @@ compile again the packages that failed with aihc, give the option
 | semialign | 1.4 | pass | none |  |
 | semigroupoids | 6.0.2 | pass | none |  |
 | semigroups | 0.20.1 | pass | none |  |
-| serialise | 0.3.0.0 | pass | fail | tests/Tests/Serialise.hs:243:9: error: unsolved constraint Show (ZipList Int) |
+| serialise | 0.3.0.0 | pass | pass |  |
 | servant | 0.20.3.0 | fail | - | In vault-0.3.2.0: FC lint failed after inline shrink [2] Data.Vault.Lazy: |
 | servant-auth-server | 0.4.10.0 | fail | - | In http2-5.4.14: FC lint failed after simplify [0] Network.HTTP2.H2.Receiver: |
 | servant-blaze | 0.9.1 | pass | pass |  |
@@ -437,7 +437,7 @@ compile again the packages that failed with aihc, give the option
 | shakers | 0.0.50 | pass | none |  |
 | shakespeare | 2.2.0 | pass | pass |  |
 | shelly | 1.12.1.1 | pass | pass |  |
-| simple-sendfile | 0.2.34 | pass | fail | timed out after 1800 seconds |
+| simple-sendfile | 0.2.34 | pass | pass |  |
 | singleton-bool | 0.1.8 | pass | none |  |
 | singletons | 3.0.4 | pass | pass |  |
 | skylighting | 0.15.0.1 | pass | none |  |
@@ -466,7 +466,7 @@ compile again the packages that failed with aihc, give the option
 | swish | 0.10.11.0 | pass | pass |  |
 | syb | 0.7.4 | pass | pass |  |
 | syntactic | 3.8.5 | pass | pass |  |
-| system-filepath | 0.4.14.1 | pass | fail | Test suite filesystem_path_tests: FAIL (exit code 1) |
+| system-filepath | 0.4.14.1 | pass | pass |  |
 | tagged | 0.9 | pass | none |  |
 | tagsoup | 0.14.8 | pass | fail | Test suite test-tagsoup: FAIL (exit code -9) |
 | tar | 0.7.2.0 | pass | pass |  |
@@ -523,7 +523,7 @@ compile again the packages that failed with aihc, give the option
 | uuid-types | 1.0.6.1 | pass | pass |  |
 | vault | 0.3.2.0 | pass | pass |  |
 | vector | 0.13.2.0 | pass | ghc fail |  |
-| vector-algorithms | 0.9.1.1 | pass | fail | timed out after 1800 seconds |
+| vector-algorithms | 0.9.1.1 | pass | pass |  |
 | vector-binary-instances | 0.2.5.2 | pass | pass |  |
 | vector-space | 0.19 | pass | none |  |
 | vector-stream | 0.1.0.1 | pass | none |  |
@@ -546,7 +546,7 @@ compile again the packages that failed with aihc, give the option
 | x509 | 1.7.7 | fail | - | The plan has packages with known defects: |
 | x509-validation | 1.6.12 | fail | - | The plan has packages with known defects: |
 | xcffib | 1.14.0 | pass | pass |  |
-| xlsx | 1.3.0 | pass | fail | In smallcheck-1.2.2: FC lint failed after inline grow [2] Test.SmallCheck.Property.Result: |
+| xlsx | 1.3.0 | pass | pass |  |
 | xml-conduit | 1.10.1.0 | pass | ghc fail |  |
 | xmlhtml | 0.2.5.4 | pass | pass |  |
 | xss-sanitize | 0.3.7.2 | pass | pass |  |
