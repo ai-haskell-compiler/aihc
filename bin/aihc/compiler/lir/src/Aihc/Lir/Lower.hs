@@ -6270,19 +6270,12 @@ compilePrimitive ctx env vars runtimeRep name arguments =
     ("int2Addr#", [value]) -> do
       operand <- pointerValue ctx env value
       bind [Typed operand Ptr]
-    -- The address of the heap object of an unlifted box. The bits do not
-    -- change. The collector does not trace an address.
-    ("aihcUnliftedToAddr#", [value]) -> do
-      operand <- pointerValue ctx env value
-      bind [Typed operand Ptr]
-    -- The conversions between a lifted and an unlifted pointer keep the
-    -- pointer.
-    ("aihcUnliftedToLifted#", [value]) -> do
-      operand <- pointerValue ctx env value
-      bind [Typed operand Ptr]
-    ("aihcLiftedToUnlifted#", [value]) -> do
-      operand <- pointerValue ctx env value
-      bind [Typed operand Ptr]
+    -- The conversions between a lifted pointer, an unlifted pointer, and an
+    -- address keep the bits. The collector does not trace an address.
+    (_, [value])
+      | name `elem` ["aihcUnliftedToLifted#", "aihcLiftedToUnlifted#", "aihcUnliftedToAddr#", "aihcLiftedToAddr#", "aihcAddrToUnlifted#", "aihcAddrToLifted#"] -> do
+          operand <- pointerValue ctx env value
+          bind [Typed operand Ptr]
     ("cstringLength#", [address]) -> do
       operand <- pointerValue ctx env address
       helper <- requireHelper HelperCStringLength
