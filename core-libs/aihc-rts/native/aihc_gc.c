@@ -6560,8 +6560,8 @@ static void aihc_mark_shared(AihcCapability *capability) {
     (void)aihc_mark_buffer_mark(capability,
                                 &aihc_mark_buffers[capability->index]);
     aihc_marker_shared = 0;
-    int finished = aihc_mark_shared_work(
-        capability, budget, &done, &profile->shared_mark_deferred_count);
+    int finished = aihc_mark_shared_work(capability, budget, &done,
+                                         &profile->shared_mark_deferred_count);
     aihc_heap_lock(machine);
     if (finished) {
       aihc_remark_wanted = 1;
@@ -6610,9 +6610,9 @@ static int aihc_marker_piece(AihcCapability *capability) {
     aihc_remark_wanted = 1;
   }
   /* The capabilities owe less mark work. */
-  machine->deferred_mark_bytes =
-      machine->deferred_mark_bytes > done ? machine->deferred_mark_bytes - done
-                                          : 0;
+  machine->deferred_mark_bytes = machine->deferred_mark_bytes > done
+                                     ? machine->deferred_mark_bytes - done
+                                     : 0;
   aihc_heap_unlock(machine);
   __atomic_fetch_add(&aihc_marker_thread_count, 1, __ATOMIC_RELAXED);
   __atomic_fetch_add(&aihc_marker_thread_ns,
