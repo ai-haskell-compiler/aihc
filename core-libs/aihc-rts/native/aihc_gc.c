@@ -7071,7 +7071,7 @@ static void aihc_collect_marked(AihcCapability *capability, AihcGcReason reason,
     if (wanted) {
       /* The capability took the lock with no park, so no stop came after
          the test of its caller, and the cycle is the same. */
-      snapshot = machine->gen2_cycle_active;
+      snapshot = machine->gen2_cycle_active != 0;
       aihc_snapshot_collecting[capability->index] = (uint8_t)snapshot;
     }
     int follow =
