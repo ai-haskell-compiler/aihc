@@ -1,5 +1,15 @@
 # Changelog for aihc-tc
 
+## 0.9.0
+
+- Use `aihc-resolve` 0.7.1.
+- Remove `setTypeFamilyInstances` from `Aihc.Tc.Monad`.
+  This change breaks the interface.
+- Add `FamilyEquationIndex` and `factEnvFamilyEquations`.
+  They give the equations of a type family without a search through all the equations.
+- Stop the search for a `Coercible` constraint when a recursive newtype grows.
+- Decrease the time for each module and for each given constraint.
+
 ## 0.8.0
 
 - Use `aihc-parser` 12.0.0.0 and `aihc-resolve` 0.7.0.

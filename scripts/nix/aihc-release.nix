@@ -10,15 +10,15 @@
 # The file aihc-VERSION-TARGET.gz of a release is the executable, compressed
 # with gzip. It is not a tar archive.
 pkgs: let
-  version = "1.4.0";
+  version = "1.3.0";
   assets = {
     aarch64-darwin = {
       target = "apple-arm64";
-      hash = "sha256-OwjUqm9pSXmqxZ0nlryxmuQNnlzXcqVjGM2M900R3yw=";
+      hash = "sha256-J/1BXQvClIeBhvsNVUbn9oZO04VGjJJDWVbDqDhdnFM=";
     };
     x86_64-linux = {
       target = "linux-amd64";
-      hash = "sha256-+DaT8SaAoistr8uTWjbAVxNI3WjN5pLD6NqWfQakmKM=";
+      hash = "sha256-nD8fBFOu6Va1goCbObf/sdFoNs3SERWxDHuBy2qY0Pw=";
     };
   };
   asset = assets.${pkgs.stdenv.hostPlatform.system} or null;
