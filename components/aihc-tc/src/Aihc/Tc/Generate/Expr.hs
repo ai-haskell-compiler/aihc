@@ -31,7 +31,7 @@ import Aihc.Tc.QuickLook (quickLookUnify)
 import Aihc.Tc.Solve (SolveResult (..), solveTree, typeTyVars, unifyWithoutGivens)
 import Aihc.Tc.Solve.Dict (DictResult (..), MatchableGivens (..), reduceByInstance, solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
-import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies)
+import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies, typeMentionsFamily)
 import Aihc.Tc.Solve.FunDep (improveFunDeps)
 import Aihc.Tc.Solve.InertSet (InertSet (..))
 import Aihc.Tc.Syntax
@@ -1771,18 +1771,6 @@ isSectionArgument expr =
     ETc _ inner -> isSectionArgument inner
     _ -> False
 
--- | Whether a type family application is part of a type.
-mentionsFamily :: (TyCon -> Bool) -> TcType -> Bool
-mentionsFamily family = go
-  where
-    go ty = case ty of
-      TcTyCon tyCon arguments -> family tyCon || any go arguments
-      TcFunTy argument result -> go argument || go result
-      TcAppTy function argument -> go function || go argument
-      TcForAllTy _ body -> go body
-      TcQualTy _ body -> go body
-      _ -> False
-
 -- | Whether a type has a type family application with an unknown type in
 -- its arguments, as @Element t@ with an unsolved @t@. A later unification
 -- can make such an application reducible.
@@ -1990,7 +1978,7 @@ planSpine spineExpected = go
             let Unique boundaryKey = boundary
                 familyFree =
                   isConstructorArgument arg
-                    && not (any (mentionsFamily family) (zonkedArgTy : zonkedExpectedArgTy : concat [[left, right] | (left, right) <- sectionEqualities]))
+                    && not (any (typeMentionsFamily family) (zonkedArgTy : zonkedExpectedArgTy : concat [[left, right] | (left, right) <- sectionEqualities]))
                 sectionEqualities = [(left, right) | isSectionArgument arg, ct <- wcSimple argCts, EqPred left right <- [ctPred ct]]
                 argumentVariables
                   | mentionsPolyType zonkedArgTy || familyFree || (isVariableApplication arg && not (isPolyType zonkedExpectedArgTy) && (isBareVariable arg || not (any (mentionsOpenFamily family) [zonkedArgTy, zonkedExpectedArgTy]))) =

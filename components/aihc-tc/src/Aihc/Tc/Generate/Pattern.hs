@@ -45,9 +45,6 @@ import Aihc.Tc.Syntax
   ( noSourceSpan, SourceSpan,
     TyVarBinder (..),
     BuiltinCon (..),
-    CompStmt (..),
-    Decl (..),
-    DoStmt (..),
     Expr (..),
     ExprTc (ExprAbs),
     FloatType (..),
@@ -66,18 +63,17 @@ import Aihc.Tc.Syntax
     TupleFlavor (..),
     Type (TSourceSpan, TContext, TForall, TParen),
     UnqualifiedName (..),
-    ValueDecl (..),
     addNameCast,
     addNameTc,
     annotateFunCast,
     knownSourceSpan,
     nameText,
-    peelDeclSourceSpan,
     peelLiteralSourceSpan,
     peelPatternSourceSpan,
     qualifyName,
     resolvedBinderEntity,
   )
+import Aihc.Tc.Syntax.Binders (compStmtBinderNames, patternBinderNames, recStmtBinderNames)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
@@ -89,81 +85,6 @@ import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
-
--- | The variables that a pattern binds, in source order. Every pattern form
--- that can hold a sub-pattern is walked, so a tuple, list, record, view,
--- or signature pattern in a binding position lists the same binders as a
--- constructor pattern.
-patternBinderNames :: Pattern -> [UnqualifiedName]
-patternBinderNames pat =
-  case pat of
-    PSourceSpan _ inner -> patternBinderNames inner
-    PTc _ inner -> patternBinderNames inner
-    PVar name -> [name]
-    PTypeBinder _ -> []
-    PTypeSyntax _ _ -> []
-    PWildcard -> []
-    PLit _ _ -> []
-    PQuasiQuote _ _ -> []
-    PTuple _ items -> concatMap patternBinderNames items
-    PUnboxedSum _ _ inner -> patternBinderNames inner
-    PList _ items -> concatMap patternBinderNames items
-    PCon _ _ pats -> concatMap patternBinderNames pats
-    PBuiltinCon _ _ pats -> concatMap patternBinderNames pats
-    PInfix lhs _ rhs -> patternBinderNames lhs <> patternBinderNames rhs
-    PView _ inner -> patternBinderNames inner
-    PAs name inner -> name : patternBinderNames inner
-    PStrict inner -> patternBinderNames inner
-    PIrrefutable inner -> patternBinderNames inner
-    PNegLit _ _ -> []
-    PNPlusK _ name _ -> [name]
-    PParen inner -> patternBinderNames inner
-    PRecord _ fields _ -> concatMap (patternBinderNames . recordFieldValue) fields
-    PTypeSig inner _ -> patternBinderNames inner
-    PSplice _ -> []
-    -- The alternatives of an or-pattern must not bind a term variable.
-    POr _ -> []
-
--- | The variables that the statements of a recursive @do@ group bind, in
--- source order and without repeats. The knot of the group is a tuple of
--- these variables. The type checker and the desugarer both use this order.
-recStmtBinderNames :: [DoStmt body] -> [UnqualifiedName]
-recStmtBinderNames =
-  List.nubBy (\left right -> unqualifiedNameText left == unqualifiedNameText right) . concatMap stmtBinders
-  where
-    stmtBinders stmt =
-      case stmt of
-        DoSourceSpan _ inner -> stmtBinders inner
-        DoRecKnot _ inner -> stmtBinders inner
-        DoBind _ pat _ -> patternBinderNames pat
-        DoLetDecls decls -> concatMap declBinders decls
-        DoExpr _ _ -> []
-        DoRecStmt _ _ stmts -> concatMap stmtBinders stmts
-    declBinders decl =
-      case peelDeclSourceSpan decl of
-        DeclValue (FunctionBind name _) -> [name]
-        DeclValue (PatternBind _ pat _) -> patternBinderNames pat
-        _ -> []
-
--- | The variables that the statements of one branch of a parallel list
--- comprehension bind, in source order and without repeats. The branch
--- gives a list of tuples of these variables. The type checker and the
--- desugarer both use this order.
-compStmtBinderNames :: [CompStmt] -> [UnqualifiedName]
-compStmtBinderNames =
-  List.nubBy (\left right -> unqualifiedNameText left == unqualifiedNameText right) . concatMap stmtBinders
-  where
-    stmtBinders stmt =
-      case stmt of
-        CompSourceSpan _ inner -> stmtBinders inner
-        CompGen _ pat _ -> patternBinderNames pat
-        CompLetDecls _ decls -> concatMap declBinders decls
-        _ -> []
-    declBinders decl =
-      case peelDeclSourceSpan decl of
-        DeclValue (FunctionBind name _) -> [name]
-        DeclValue (PatternBind _ pat _) -> patternBinderNames pat
-        _ -> []
 
 data PatternCheck = PatternCheck
   { pcBindings :: ![(UnqualifiedName, TcType)],

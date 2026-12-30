@@ -30,7 +30,7 @@ import Aihc.Tc.Annotations (renderPred, renderTcType)
 import Aihc.Tc.Constraint
 import Aihc.Tc.Env (ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceInfo (..), TyConFlavor (..), TyConInfo (..), classFieldTypes, superClassPred)
 import Aihc.Tc.Error (TcErrorKind (..))
-import Aihc.Tc.Evidence (CallSite (..), Coercion (..), EvTerm (..), TypeableKind (..), TypeableTyCon (..), applySubstCoercion)
+import Aihc.Tc.Evidence (CallSite (..), Coercion (..), EvTerm (..), TypeableKind (..), TypeableTyCon (..), applySubstCoercion, mkSym)
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
 import Aihc.Tc.Kind (bindKindMeta, kindMentionsMeta, refineKeptKindArguments, tcTypeKind, typeVariableUniques, unifyKinds, zonkKind)
 import Aihc.Tc.Match (matchInstanceHead, matchTypes, openHeadKinds)
@@ -42,7 +42,7 @@ import Aihc.Tc.Solve.Family (irreduciblePred, isFamilyHeadedApplication, isTypeF
 import Aihc.Tc.Solve.FunDep (improveFromGivens, improveFunDeps, improveSuperClassEqualities, superClassClosure)
 import Aihc.Tc.Solve.Injective (improveInjectivity)
 import Aihc.Tc.Solve.KindMatch (matchInstanceKinds, matchInstanceKindsWith, matchKinds)
-import Aihc.Tc.Solve.NormalForm (containsType, familyApplications, givenNormalRules, normalForm, normalFormProof, reductionDepthLimit, rewriteGiven, rewriteWithRules, symmetric, unfoldBreakers)
+import Aihc.Tc.Solve.NormalForm (containsType, familyApplications, givenNormalRules, normalForm, normalFormProof, reductionDepthLimit, rewriteGiven, rewriteWithRules, unfoldBreakers)
 import Aihc.Tc.Tidy (predMetas)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyDeferring)
@@ -566,7 +566,7 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
       case evidence of
         Just term -> do
           -- A cycle breaker is equal to its application by reflexivity.
-          bindEvidence (ctEvVar ct) (if isReflexive proof then term else EvCast term (symmetric proof))
+          bindEvidence (ctEvVar ct) (if isReflexive proof then term else EvCast term (mkSym proof))
           pure DictSolved
         Nothing -> pure (DictStuck ct)
 
@@ -2089,7 +2089,7 @@ reduceByInstance matchable callerGivens ct =
           evidence <- lookupEvidence variable
           case (reduced, evidence) of
             (Just parts, Just term) -> do
-              bindEvidence (ctEvVar ct) (EvCast term (symmetric proof))
+              bindEvidence (ctEvVar ct) (EvCast term (mkSym proof))
               pure (Just parts)
             _ -> pure Nothing
 

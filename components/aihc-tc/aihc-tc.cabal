@@ -105,6 +105,7 @@ library
     Aihc.Tc.Solve.ProofGraph
     Aihc.Tc.Solve.Worklist
     Aihc.Tc.SpanRange
+    Aihc.Tc.Syntax.Binders
     Aihc.Tc.Tidy
     Aihc.Tc.Unify
     Aihc.Tc.Unpack
