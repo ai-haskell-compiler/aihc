@@ -237,7 +237,7 @@ arm64Backend =
       nbCodeAlign = 2,
       nbAfterObject = [],
       nbLegalize = Nothing,
-      nbLegalizeHelpers = Map.empty,
+      nbLegalizeHelpers = mempty,
       nbRegistersFor = \convention _ -> case convention of
         AihcConvention -> aihcRegisterTables
         CConvention -> cRegisterTables,
