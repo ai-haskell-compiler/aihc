@@ -52,7 +52,23 @@ Three paths merit measurement before further changes:
 
 `Generate.Decl` has 5,356 lines at the base commit.
 It contains module control, declaration registration, kind completion, instance checks, and annotation extraction.
-Separate these phases with explicit inputs and outputs before further API changes.
+These phases are now separate modules below `Generate.Decl`, and `Generate.Decl` keeps the module control.
+Each module imports only the modules above it in this list:
+
+- `Common` has the names, the results, and the small views that more than one phase uses.
+- `KindScheme` generalizes kind schemes and gives kinds their default values.
+- `Header` registers the kind and the parameters of each type constructor.
+- `DataCon` registers data constructors and record selectors.
+- `Family` registers data family instances and type family equations.
+- `Class` registers class and instance declarations.
+- `Instance` checks and annotates instance declarations.
+- `Function` checks function bindings that have a type signature.
+- `PatSyn` checks and registers pattern synonyms.
+- `Check` checks the value declarations of a module body.
+- `Annotate` annotates the declarations after the check of the body.
+
+The phases still communicate through the state of the checker monad.
+Give them explicit inputs and outputs before further API changes.
 Keep Haskell type checks in `aihc-tc`.
 Keep name resolution in `aihc-resolve` and System FC conversion in the FC component.
 
