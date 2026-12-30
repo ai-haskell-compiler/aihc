@@ -2,6 +2,7 @@
 module Aihc.Hackage.Cabal
   ( -- * File info
     FileInfo (..),
+    plainFileInfo,
     packageRelativeName,
     CCompileInfo (..),
     cCompileLinkArguments,
@@ -911,16 +912,18 @@ ghcOptionsCompilerOptions opts = case opts of
       (attached, _) -> (isCxx, attached) : ghcOptionsCompilerOptions rest
     dropEquals value = fromMaybe value (stripPrefix "=" value)
 
-generatedPathsFileInfo :: FilePath -> FilePath -> FileInfo
-generatedPathsFileInfo packageRoot path =
+-- | A source file at a path, with the name of the file in the compiler
+-- output. It has no settings of a Cabal file.
+plainFileInfo :: FilePath -> FilePath -> FileInfo
+plainFileInfo path name =
   FileInfo
     { fileInfoPath = path,
-      fileInfoName = packageRelativeName packageRoot path,
+      fileInfoName = name,
       fileInfoExtensions = [],
       fileInfoCppOptions = [],
       fileInfoIncludeDirs = [],
       fileInfoLanguage = Nothing,
-      fileInfoDependencies = [T.pack "base"],
+      fileInfoDependencies = [],
       fileInfoBuildTools = [],
       fileInfoPreprocessor = Nothing,
       fileInfoC2hsHeader = Nothing,
@@ -928,6 +931,12 @@ generatedPathsFileInfo packageRoot path =
       fileInfoLayoutChecks = CheckLayout,
       fileInfoIgnoreAsserts = Nothing,
       fileInfoUnboxStrictFields = Nothing
+    }
+
+generatedPathsFileInfo :: FilePath -> FilePath -> FileInfo
+generatedPathsFileInfo packageRoot path =
+  (plainFileInfo path (packageRelativeName packageRoot path))
+    { fileInfoDependencies = [T.pack "base"]
     }
 
 -- | Write the @Paths_@ module of a component when the component lists it.

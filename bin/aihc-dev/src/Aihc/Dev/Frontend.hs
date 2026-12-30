@@ -25,8 +25,6 @@ module Aihc.Dev.Frontend
 where
 
 import Aihc.Cabal qualified as Cabal
-import Aihc.Cli.BuiltinTool (defaultHsc2hsLocator)
-import Aihc.Cli.CompilerHeaders (ensureCompilerHeaders)
 import Aihc.Cli.Hackage (defaultHackageSource)
 import Aihc.Cli.CommandCaches (newCommandCaches)
 import Aihc.Cli.Install
@@ -38,13 +36,13 @@ import Aihc.Cli.Install
     SourceUnit (..),
     UnitId (..),
     addReferencedFacts,
-    buildEnvironmentIdentity,
     builtinFunctionScope,
     configMergeCheck,
     configurePackage,
     excerptSourceLoader,
     interfaceInstanceProviders,
     moduleTypeInterface,
+    newModuleCompileConfig,
     packagePrimIdentity,
     parsePackageTarget,
     parseSource,
@@ -63,12 +61,10 @@ import Aihc.Cli.Install
     unitLabel,
     wiredInterfaceModules,
   )
-import Aihc.Cli.OptimizationPlan (ObjectModel (..))
 import Aihc.Cli.Progress (quietProgress)
 import Aihc.Cli.StageReport (stageClockNSec)
 import Aihc.Cli.Store (defaultStoreRoot)
 import Aihc.Cli.TaskGraph (Task (..), TaskId (..), TaskKind (..), endTask, renderDuration, runTaskGraph)
-import Aihc.Cli.Warning (defaultWarningOptions)
 import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Package (mkFlagAssignment, packageNameOf, packageNameText, showVersion)
 import Aihc.Hackage.Source (HackageSource (..))
@@ -110,7 +106,6 @@ import Aihc.Tc
   )
 import Aihc.Tc.Share (shareTcInterface)
 import Aihc.Tc.Syntax qualified as TcSyntax
-import Aihc.Wasm.Lir qualified as Wasm
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.STM (TMVar, atomically, newEmptyTMVarIO, putTMVar, readTMVar)
 import Control.DeepSeq (force, rnf)
@@ -237,61 +232,17 @@ runFrontend options = do
   capabilities <- getNumCapabilities
   let jobs = max 1 (fromMaybe capabilities (frontendJobs options))
   storeRoot <- defaultStoreRoot
-  headerDirectory <- ensureCompilerHeaders target (storeRoot </> nativeTargetStoreDirectory target)
   caches <- newCommandCaches
-  buildIdentity <- buildEnvironmentIdentity caches target
-  hsc2hs <- defaultHsc2hsLocator
-  let config =
-        ModuleCompileConfig
-          { compileBuildIdentity = buildIdentity,
-            compileCaches = caches,
-            compileKeepCore = False,
-            compileKeepGrin = False,
-            compileKeepLir = False,
-            compileKeepNative = False,
-            compileLint = False,
-            compileCheckPrimBounds = False,
-            compileLto = False,
-            compilePasses = [],
-            compileGrinPointsTo = False,
-            compileObjectModel = EnumeratedObjects,
-            compileGrinNodeResults = False,
-            compileModuleInterfaces = False,
-            compileProfileAllocations = False,
-            compileProfile = False,
-            compileTicky = False,
-            compileCoverage = False,
-            compileFuzz = False,
-            compileDebugSymbols = False,
-            compileInfoTableMap = False,
-            compileNoCode = True,
-            compileFlatRoot = Nothing,
-            compileFlatHidden = False,
-            compileOptimization = defaultOptimizationLevel,
-            compileTarget = target,
-            compileCodeModel = Wasm.Static,
-            compileHeaderDirectory = headerDirectory,
-            compileHsc2hs = hsc2hs,
-            compilePackagePatches = True,
+  baseConfig <- newModuleCompileConfig caches target (storeRoot </> nativeTargetStoreDirectory target) False defaultOptimizationLevel
+  -- The identity runs the C compiler in the background. Wait for it here, so
+  -- that its time is not in the time of a phase.
+  _ <- evaluate (length (compileBuildIdentity baseConfig))
+  let headerDirectory = compileHeaderDirectory baseConfig
+      config =
+        baseConfig
+          { compileNoCode = True,
             compileVerbose = when (frontendVerbose options) . hPutStrLn stderr,
-            compilePrintTimings = Nothing,
-            compileTimingReport = Nothing,
-            compileCacheSettings = Nothing,
-            compileUseColor = False,
-            compileWarningOptions = defaultWarningOptions,
-            compileProgress = quietProgress stderr,
-            compileObserver = Nothing, compileRemarks = False,
-            compileSplices = Nothing,
-            compileNativeSplicePackages = [],
-            compileNativeSplicesByDefault = False,
-            compileHostRunsTarget = False,
-            compileNativeSplices = False,
-            compileCanRunSplices = True,
-            compileStagedPackages = Map.empty,
-            compileSpliceOrigin = Nothing,
-            compileQuotePackageId = Nothing,
-            compileProviderCache = Nothing,
-            compileBuildTool = Nothing
+            compileProgress = quietProgress stderr
           }
   (checked, totals) <-
     foldM

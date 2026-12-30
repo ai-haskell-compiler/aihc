@@ -18,6 +18,7 @@
 module Aihc.PackagePlan
   ( -- * Planning
     PlanRequest (..),
+    defaultPlanRequest,
     PlanRoot (..),
     LockMode (..),
     CoreLibsMode (..),
@@ -317,6 +318,32 @@ data PlanRequest = PlanRequest
     requestAllowKnownBad :: !Bool,
     requestVerbose :: String -> IO ()
   }
+
+-- | A request for a platform and roots, with no other option. The plan has
+-- no Hackage source and no lock file.
+defaultPlanRequest :: (OS, Arch) -> [PlanRoot] -> PlanRequest
+defaultPlanRequest platform roots =
+  PlanRequest
+    { requestRoots = roots,
+      requestPlatform = platform,
+      requestGoals = [],
+      requestExecutables = Nothing,
+      requestTestSuites = False,
+      requestCheckBuildTools = True,
+      requestProjectPackages = Map.empty,
+      requestWholePackages = Set.empty,
+      requestWorkspaces = [],
+      requestHackage = Nothing,
+      requestPatches = Nothing,
+      requestConstraints = [],
+      requestCoreLibs = CoreLibsFlexible,
+      requestPins = Map.empty,
+      requestPkgConfigModules = Nothing,
+      requestLockFile = Nothing,
+      requestLockMode = LockNormal,
+      requestAllowKnownBad = False,
+      requestVerbose = const (pure ())
+    }
 
 data PlannedPackages = PlannedPackages
   { plannedSolution :: !Solution,

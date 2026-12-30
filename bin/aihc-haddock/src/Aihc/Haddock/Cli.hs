@@ -30,7 +30,6 @@ import Control.Monad (forM, forM_, unless, when)
 import Data.ByteString.Lazy qualified as BL
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
-import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Options.Applicative
@@ -124,25 +123,10 @@ runBuild options = do
   patches <- packagePatchesPath
   planned <-
     planPackages
-      PlanRequest
-        { requestRoots = [root],
-          requestGoals = [],
-          requestExecutables = Nothing,
-          requestTestSuites = False,
-          requestCheckBuildTools = True,
-          requestProjectPackages = Map.empty,
-          requestWholePackages = Set.empty,
-          requestWorkspaces = [],
-          requestHackage = hackageSource,
+      (defaultPlanRequest (buildOS, buildArch) [root])
+        { requestHackage = hackageSource,
           requestPatches = Just patches,
-          requestPlatform = (buildOS, buildArch),
-          requestConstraints = [],
-          requestCoreLibs = CoreLibsFlexible,
-          requestPins = Map.empty,
           requestLockFile = Just (lockDirectory </> lockFileName),
-          requestLockMode = LockNormal,
-          requestAllowKnownBad = False,
-          requestPkgConfigModules = Nothing,
           requestVerbose = say
         }
   plan <- case plannedRoots planned of

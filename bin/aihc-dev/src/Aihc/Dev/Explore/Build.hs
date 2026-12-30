@@ -13,8 +13,7 @@ where
 
 import Aihc.Cli.Build (buildWithConfig)
 import Aihc.Cli.Install (CompileObservation (..), ModuleCompileConfig (..), PhaseOutput (..))
-import Aihc.Cli.OptimizationPlan (ObjectModel (..))
-import Aihc.Cli.Options (BuildOptions (..), defaultPlanOptions)
+import Aihc.Cli.Options (BuildOptions (..), defaultBuildOptions)
 import Aihc.Cli.Progress (ProgressEvent (..), ProgressItem (..), ProgressReporter (..))
 import Aihc.Dev.Explore.Backend (backendDocuments)
 import Aihc.Dev.Explore.Document (Definition (..), DefinitionKind (..), Document (..), Section (..), Segment (..), Stage (..), documentFromSections)
@@ -82,40 +81,12 @@ runExplorerBuild input target directory level send = do
             progressColor = False
           }
       options =
-        BuildOptions
-          { buildInput = input,
-            buildSourceDirectories = ["."],
-            buildPackageConstraints = [],
-            buildTarget = target,
+        (defaultBuildOptions target input)
+          { buildSourceDirectories = ["."],
             buildStoreRoot = Just (directory </> "store"),
             buildBuildRoot = Just (directory </> "build"),
-            buildWorkspace = Nothing,
-            buildKeepCore = False,
-            buildRemarks = False,
-            buildKeepGrin = False,
-            buildKeepLir = False,
-            buildKeepNative = False,
-            buildLint = False,
-            buildCheckPrimBounds = False,
-            buildProfileAllocations = False,
-            buildTicky = False,
-            buildCoverage = False,
-            buildProfile = False,
-            buildDebugSymbols = False,
-            buildInfoTableMap = False,
-            buildLto = False,
             buildOptimization = level,
-            buildObjectModel = EnumeratedObjects,
-            buildNoLink = False,
-            buildOnlyDependencies = False,
-            buildNoPie = False,
-            buildEngineImage = False,
-            buildVerbose = False,
-            buildPrintTimings = False,
-            buildTimingReport = Nothing,
-            buildOutput = Just (directory </> "bin"),
-            buildExecutables = [],
-            buildPlanOptions = defaultPlanOptions
+            buildOutput = Just (directory </> "bin")
           }
   send (BuildProgress level ("Build " <> T.pack (renderOptimizationLevel level)))
   outcome <- try (buildWithConfig reporter options (\config -> config {compileObserver = Just observe}))

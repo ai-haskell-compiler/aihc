@@ -23,7 +23,6 @@ import Aihc.Cli.PackageManifest (PackageManifest (..))
 import Aihc.Cli.Progress (ProgressItem (..), ProgressReporter)
 import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Package (PackageName, VersionRange, anyVersion, mkPackageName, parseDependencyString, unPackageName)
-import Aihc.Hackage.Unlit (LayoutChecks (..))
 import Aihc.PackagePlan (PackagePlan, PlanRequest (..), PlannedPackages (..), canonicalPackageName)
 import Aihc.Parser (ParseResult (..), ParserConfig (..), defaultConfig)
 import Aihc.Parser.Flat (parseModuleImports)
@@ -258,21 +257,8 @@ sourceName currentDirectory mainDirectory sourceDirectories path =
 -- the sources of an executable.
 sourceFileInfo :: [Text] -> FilePath -> FilePath -> HackageCabal.FileInfo
 sourceFileInfo dependencyNames path name =
-  HackageCabal.FileInfo
-    { HackageCabal.fileInfoPath = path,
-      HackageCabal.fileInfoName = name,
-      HackageCabal.fileInfoExtensions = [],
-      HackageCabal.fileInfoCppOptions = [],
-      HackageCabal.fileInfoIncludeDirs = [],
-      HackageCabal.fileInfoLanguage = Nothing,
-      HackageCabal.fileInfoDependencies = dependencyNames,
-      HackageCabal.fileInfoBuildTools = [],
-      HackageCabal.fileInfoPreprocessor = Nothing,
-      HackageCabal.fileInfoC2hsHeader = Nothing,
-      HackageCabal.fileInfoLiterateFilter = Nothing,
-      HackageCabal.fileInfoLayoutChecks = CheckLayout,
-      HackageCabal.fileInfoIgnoreAsserts = Nothing,
-      HackageCabal.fileInfoUnboxStrictFields = Nothing
+  (HackageCabal.plainFileInfo path name)
+    { HackageCabal.fileInfoDependencies = dependencyNames
     }
 
 -- | Write the generated entry module of an executable and describe it the

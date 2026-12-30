@@ -202,7 +202,6 @@ import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Package (Arch, OS, PackageName, Version, buildArch, buildOS, mkPackageName, packageNameOf, parsePackageIdentifier, parseVersionString, showVersion, unFlagAssignment, unFlagName, unPackageName, versionToList)
 import Aihc.Hackage.Package qualified as HackagePackage
 import Aihc.Hackage.Source (HackageSource)
-import Aihc.Hackage.Unlit (LayoutChecks (..))
 import Aihc.Lir.Resolve qualified as Lir
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), defaultOptimizationLevel, nativeTargetHasFrameworks, nativeTargetStoreDirectory, targetRunsOnHost)
 import Aihc.Native.Emit (largeModuleParts)
@@ -1077,21 +1076,8 @@ compileSessionModule compiler path = do
 -- | The settings of the file of a module of the session.
 sessionFileInfo :: SessionCompiler -> FilePath -> HackageCabal.FileInfo
 sessionFileInfo compiler path =
-  HackageCabal.FileInfo
-    { HackageCabal.fileInfoPath = path,
-      HackageCabal.fileInfoName = makeRelative (taskPackageRoot (sessionCompilerContext compiler)) path,
-      HackageCabal.fileInfoExtensions = [],
-      HackageCabal.fileInfoCppOptions = [],
-      HackageCabal.fileInfoIncludeDirs = [],
-      HackageCabal.fileInfoLanguage = sessionCompilerLanguage compiler,
-      HackageCabal.fileInfoDependencies = [],
-      HackageCabal.fileInfoBuildTools = [],
-      HackageCabal.fileInfoPreprocessor = Nothing,
-      HackageCabal.fileInfoC2hsHeader = Nothing,
-      HackageCabal.fileInfoLiterateFilter = Nothing,
-      HackageCabal.fileInfoLayoutChecks = CheckLayout,
-      HackageCabal.fileInfoIgnoreAsserts = Nothing,
-      HackageCabal.fileInfoUnboxStrictFields = Nothing
+  (HackageCabal.plainFileInfo path (makeRelative (taskPackageRoot (sessionCompilerContext compiler)) path))
+    { HackageCabal.fileInfoLanguage = sessionCompilerLanguage compiler
     }
 
 -- | The scope of the module in the file, which is in the directory of the
