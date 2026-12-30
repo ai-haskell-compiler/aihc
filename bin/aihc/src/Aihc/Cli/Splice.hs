@@ -48,8 +48,9 @@
 -- compiler starts the image, loads the objects of the splice package into
 -- its memory, and runs the closures of the splices at their addresses. No
 -- linker runs for a module. If the image cannot load the objects
--- ('loadableObjects'), the splice package also has an executable, which
--- gives the closures of the splices to "Aihc.TH.NativeEngine". The image
+-- ('loadableObjects', 'findsProgramSymbols'), the splice package also has an
+-- executable, which gives the closures of the splices to
+-- "Aihc.TH.NativeEngine". The image
 -- and the executable speak the protocol of the engine, so the requests of
 -- a splice get the same answers.
 module Aihc.Cli.Splice
@@ -62,18 +63,19 @@ module Aihc.Cli.Splice
 where
 
 import Aihc.Cli.ArtifactCache (hashChunks)
-import Aihc.Cli.Build (buildWithConfig)
-import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), capiWrapperObjects, installWithConfig, moduleObjectPaths, spliceForeignObjects)
+import Aihc.Cli.Build (buildWithCaches)
+import Aihc.Cli.CommandCaches (CommandCaches, newCommandCaches)
+import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), capiWrapperObjects, installWithCaches, moduleObjectPaths, spliceForeignObjects)
 import Aihc.Cli.ModuleProvider (moduleNameDirectory, readPrivateTypeArtifactFile, readTypeArtifactFile)
 import Aihc.Cli.OptimizationPlan (ObjectModel (..))
-import Aihc.Cli.Options (BuildOptions (..), InstallOptions (..), PlanOptions (..), SpliceOptions (..), ThSandboxing (..), defaultPlanOptions)
+import Aihc.Cli.Options (BuildOptions (..), InstallOptions (..), PlanOptions (..), SpliceOptions (..), ThSandboxing (..), defaultBuildOptions, defaultInstallOptions, defaultPlanOptions)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest)
 import Aihc.Cli.Progress (ProgressEvent (..), ProgressReporter (..), nestedProgress, quietProgress)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..))
 import Aihc.Doc.Table (DocNamespace (..), ModuleDocs (..), lookupArgDoc, lookupDeclDoc, lookupInstanceDocWith)
 import Aihc.Hackage.Package (PackageName, Version, mkPackageName, versionFromList)
-import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget, nativeTargetStoreDirectory)
+import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget, nativeTargetStoreDirectory, targetRunsOnHost)
 import Aihc.PackagePlan.Source (bootFilePath)
 import Aihc.Resolve (OperatorFixity)
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), decodeExactText)
@@ -84,7 +86,7 @@ import Aihc.Th.Request (RequestName (..), requestName)
 import Aihc.Th.Run (SpliceEnvironment (..), convertResult, describeFailure, docsFromTree, docsTree, foreignFilesFromTree, foreignFilesTree, renamePackageId, resultTrees, runSpliceClosure, spliceAt)
 import Aihc.Th.Splices (FactsAnswer, PackageFile (..), RunSplice, SpliceRequest (..), spliceClosureName, spliceModuleName, spliceModuleText, splicePackageId, splicePackageName, splicePackageVersion, spliceDocsPath, spliceForeignPath, spliceResultsPath)
 import Aihc.Th.Wire (Tree (..), decodeTree, encodeTree)
-import Aihc.Wasm.Engine (engineGuestPath, linkSharedModule, loadNativeObjects, loadSharedModule, nativeLoaderPath, nativeSpliceImagePath, newNativeLoader, runClosure, runIndexedClosure, startGuest, tryRunNativeClosure, withEngine, withNativeEngine)
+import Aihc.Wasm.Engine (engineGuestPath, findsProgramSymbols, linkSharedModule, loadNativeObjects, loadSharedModule, nativeLoaderPath, nativeSpliceImagePath, newNativeLoader, runClosure, runIndexedClosure, startGuest, tryRunNativeClosure, withEngine, withNativeEngine)
 import Control.Exception (catch)
 import Control.Monad (forM_, unless, when)
 import Data.ByteString (ByteString)
@@ -177,13 +179,8 @@ data SpliceEngine
 -- target uses the target of the host.
 nativeEngineTarget :: NativeTarget -> Maybe NativeTarget
 nativeEngineTarget target
-  | target == Llvm = Just Llvm
-  | Just target == hostNativeTarget = Just target
+  | targetRunsOnHost target = Just target
   | otherwise = hostNativeTarget
-
--- | The host can run the code of the target. 'Llvm' is code for the host.
-hostRunsTarget :: NativeTarget -> Bool
-hostRunsTarget target = target == Llvm || Just target == hostNativeTarget
 
 -- | The target of the packages of an engine.
 engineTarget :: SpliceEngine -> NativeTarget
@@ -197,13 +194,13 @@ engineTarget engine =
 spliceConfig :: SpliceSettings -> Maybe SpliceOrigin -> ModuleCompileConfig -> ModuleCompileConfig
 spliceConfig settings origin config =
   config
-    { compileSplices = Just (\outer -> runSplicesFor settings origin (compileProgress outer) (keepBuildTools outer)),
+    { compileSplices = Just (\outer -> runSplicesFor (compileCaches outer) settings origin (compileProgress outer) (keepBuildTools outer)),
       compileNativeSplicePackages = settingsNativePackages settings,
       -- A build for a different target keeps the sandbox, because the host
       -- cannot run the code of that target. The image of the WebAssembly
       -- engine is such a build.
-      compileNativeSplicesByDefault = settingsSandboxing settings == ThSandboxingOffByDefault && hostRunsTarget (compileTarget config),
-      compileHostRunsTarget = hostRunsTarget (compileTarget config),
+      compileNativeSplicesByDefault = settingsSandboxing settings == ThSandboxingOffByDefault && targetRunsOnHost (compileTarget config),
+      compileHostRunsTarget = targetRunsOnHost (compileTarget config),
       -- The quotes of the copies give the names the id of the original
       -- package, as the splices of the original package see them.
       compileSpliceOrigin = (\found -> (originSplicePackage found, originPackageId found)) <$> origin
@@ -213,7 +210,9 @@ spliceConfig settings origin config =
 -- splice to the action. The action runs the splices in the order of the
 -- request.
 runSplices :: SpliceRequest -> (RunSplice -> IO a) -> IO a
-runSplices = runSplicesFor SpliceSettings {settingsNativeTarget = Nothing, settingsNativePackages = [], settingsSandboxing = ThSandboxingOnByDefault, settingsNativeLevel = (O0, False), settingsObjectModel = EnumeratedObjects, settingsPackagePatches = True} Nothing (quietProgress stderr) id
+runSplices request action = do
+  caches <- newCommandCaches
+  runSplicesFor caches SpliceSettings {settingsNativeTarget = Nothing, settingsNativePackages = [], settingsSandboxing = ThSandboxingOnByDefault, settingsNativeLevel = (O0, False), settingsObjectModel = EnumeratedObjects, settingsPackagePatches = True} Nothing (quietProgress stderr) id request action
 
 -- | The original package of a splice package. The splice package has
 -- copies of modules of the original package.
@@ -252,8 +251,8 @@ keepBuildTools outer config = config {compileBuildTool = compileBuildTool outer}
 -- of the splice program go to the reporter. A direct write to the terminal
 -- goes below the live frame, and the next frame then does not replace all
 -- of the old frame.
-runSplicesFor :: SpliceSettings -> Maybe SpliceOrigin -> ProgressReporter -> (ModuleCompileConfig -> ModuleCompileConfig) -> SpliceRequest -> (RunSplice -> IO a) -> IO a
-runSplicesFor settings origin reporter withTools given action =
+runSplicesFor :: CommandCaches -> SpliceSettings -> Maybe SpliceOrigin -> ProgressReporter -> (ModuleCompileConfig -> ModuleCompileConfig) -> SpliceRequest -> (RunSplice -> IO a) -> IO a
+runSplicesFor caches settings origin reporter withTools given action =
   run `catch` \failure ->
     ioError (userError ("Template Haskell failed in module " <> T.unpack (spliceRequestModule request) <> ": " <> describeFailure failure <> unavailableNote))
   where
@@ -459,7 +458,7 @@ runSplicesFor settings origin reporter withTools given action =
           -- The nested builds take the store packages that the build of
           -- the module finished and did not publish yet.
           withOriginalFiles config = withTools (spliceConfig settings (Just nested) config) {compileStagedPackages = spliceRequestStagedPackages request}
-      installed <- installWithConfig (nestedProgress reporter) (packageOptions settings engine request packageDirectory) withOriginalFiles
+      installed <- installWithCaches caches (nestedProgress reporter) (packageOptions settings engine request packageDirectory) withOriginalFiles
       packages <- packageDirectories (spliceRequestStoreRoot request </> nativeTargetStoreDirectory (engineTarget engine)) (spliceRequestStagedPackages request) (installStorePath installed)
       let ghcInternal = ghcInternalPackages packages
       storeFacts <- newReifier (Map.map snd packages)
@@ -486,7 +485,7 @@ runSplicesFor settings origin reporter withTools given action =
                   modifyIORef' dependentFiles (Set.insert file)
                   spliceRequestAddDependentFile request file
               }
-      withSpliceEngine reporter engine settings withTools request packageDirectory packageRoot installed withOriginalFiles $ \runIndex ->
+      withSpliceEngine caches reporter engine settings withTools request packageDirectory packageRoot installed withOriginalFiles $ \runIndex ->
         action $ \index lookupName localFacts localFixity -> do
           (tree, result) <- runSpliceClosure (\answer -> runIndex answer index) environment index lookupName localFacts localFixity
           modifyIORef' results (Map.insert index tree)
@@ -501,9 +500,12 @@ runSplicesFor settings origin reporter withTools given action =
 -- image with the packages of the module ('buildNativeImage'). It loads the
 -- objects of the splice package into its memory, so no linker runs for a
 -- module. If the image cannot load these objects ('loadableObjects'), the
--- native engine is the executable of the splice package. A native engine
--- runs in the directory of the original package.
+-- native engine is the executable of the splice package. This is also the
+-- engine if the image does not find its own symbols ('findsProgramSymbols').
+-- For example, a C compiler that links statically makes such an image. A
+-- native engine runs in the directory of the original package.
 withSpliceEngine ::
+  CommandCaches ->
   ProgressReporter ->
   SpliceEngine ->
   SpliceSettings ->
@@ -515,10 +517,10 @@ withSpliceEngine ::
   (ModuleCompileConfig -> ModuleCompileConfig) ->
   (((ByteString -> IO ByteString) -> Int -> IO [ByteString]) -> IO a) ->
   IO a
-withSpliceEngine reporter engine settings withTools request packageDirectory packageRoot installed adjust action =
+withSpliceEngine caches reporter engine settings withTools request packageDirectory packageRoot installed adjust action =
   case engine of
     WasmEngine -> do
-      image <- buildImage reporter settings withTools request
+      image <- buildImage caches reporter settings withTools request
       let shared = spliceRequestBuildRoot request </> "splices.wasm"
       linkSharedModule shared [] [installStorePath installed </> "lib" </> "lib" <> T.unpack (splicePackageName request) <> ".a"]
       withEngine writeError (Just packageRoot) image $ \running -> do
@@ -527,18 +529,26 @@ withSpliceEngine reporter engine settings withTools request packageDirectory pac
         action (\answer index -> runClosure running answer (splicePackageId request) spliceModuleName (spliceClosureName index))
     NativeEngine target -> do
       loadable <- loadableObjects settings target request installed
-      case loadable of
-        Just objects -> do
+      loaded <- maybe (pure Nothing) runLoaded loadable
+      maybe runLinked pure loaded
+      where
+        -- Run the action in the image. The result is 'Nothing' if the
+        -- image does not find its own symbols.
+        runLoaded objects = do
           let imageDirectory = nativeImageDirectory request
-          image <- spliceRequestOnce request imageDirectory (buildNativeImage reporter settings target request imageDirectory adjust)
+          image <- spliceRequestOnce request imageDirectory (buildNativeImage caches reporter settings target request imageDirectory adjust)
           withNativeEngine writeError (Just packageRoot) image $ \running -> do
-            loader <- newNativeLoader running
-            loadNativeObjects loader objects
-            action $ \answer index ->
-              tryRunNativeClosure loader answer (splicePackageId request) spliceModuleName (spliceClosureName index)
-                >>= either (ioError . userError . ("the engine failed: " <>)) pure
-        Nothing -> do
-          programs <- buildWithConfig (nestedProgress reporter) (nativeProgramOptions settings target request packageDirectory) adjust
+            usable <- findsProgramSymbols running
+            if usable
+              then do
+                loader <- newNativeLoader running
+                loadNativeObjects loader objects
+                fmap Just . action $ \answer index ->
+                  tryRunNativeClosure loader answer (splicePackageId request) spliceModuleName (spliceClosureName index)
+                    >>= either (ioError . userError . ("the engine failed: " <>)) pure
+              else pure Nothing
+        runLinked = do
+          programs <- buildWithCaches caches (nestedProgress reporter) (nativeProgramOptions settings target request packageDirectory) adjust
           program <- case programs of
             [built] -> makeAbsolute built
             _ -> ioError (userError "the build of the splice program gave no executable")
@@ -552,13 +562,12 @@ withSpliceEngine reporter engine settings withTools request packageDirectory pac
 -- 'Nothing' if the image cannot load the code of the package:
 --
 -- * The loader reads only the objects that the object writers of aihc
---   make. The 'Llvm' target and the C compiler make other objects, such as
---   the objects of the @capi@ wrappers and of the foreign source files
+--   make. The C compiler makes other objects, such as the objects of the @capi@ wrappers and of the foreign source files
 --   that a splice of a copied module added.
 -- * With LTO, the modules have no objects. The link compiles their code.
 loadableObjects :: SpliceSettings -> NativeTarget -> SpliceRequest -> InstallResult -> IO (Maybe [FilePath])
 loadableObjects settings target request installed
-  | target == Llvm || snd (settingsNativeLevel settings) = pure Nothing
+  | snd (settingsNativeLevel settings) = pure Nothing
   | otherwise = do
       wrappers <- (<>) <$> capiWrapperObjects root <*> spliceForeignObjects root
       if null wrappers
@@ -586,8 +595,8 @@ nativeImageName = "aihc-splice-image"
 -- image is the level of the build, so the image uses the store packages of
 -- the build. The function is the change to the compile config of the
 -- nested builds.
-buildNativeImage :: ProgressReporter -> SpliceSettings -> NativeTarget -> SpliceRequest -> FilePath -> (ModuleCompileConfig -> ModuleCompileConfig) -> IO FilePath
-buildNativeImage reporter settings target request directory adjust = do
+buildNativeImage :: CommandCaches -> ProgressReporter -> SpliceSettings -> NativeTarget -> SpliceRequest -> FilePath -> (ModuleCompileConfig -> ModuleCompileConfig) -> IO FilePath
+buildNativeImage caches reporter settings target request directory adjust = do
   mainSource <- nativeSpliceImagePath
   loaderSource <- nativeLoaderPath
   let guest = directory </> "guest"
@@ -610,7 +619,8 @@ buildNativeImage reporter settings target request directory adjust = do
       <> ["    " <> T.unpack name <> " ==" <> renderVersion version <> "," | (name, version) <- dependencies]
       <> ["    " <> T.unpack name <> "," | name <- ["base", "template-haskell"], name `notElem` map fst dependencies]
   images <-
-    buildWithConfig
+    buildWithCaches
+      caches
       (nestedProgress reporter)
       (nativeProgramOptions settings target request guest)
         { buildBuildRoot = Just (directory </> "build"),
@@ -789,45 +799,21 @@ newFixityReader packages = do
 
 -- | Build the image of a request and give its path. A package of the
 -- image that the user trusts runs its splices as native code.
-buildImage :: ProgressReporter -> SpliceSettings -> (ModuleCompileConfig -> ModuleCompileConfig) -> SpliceRequest -> IO FilePath
-buildImage reporter settings withTools request = do
+buildImage :: CommandCaches -> ProgressReporter -> SpliceSettings -> (ModuleCompileConfig -> ModuleCompileConfig) -> SpliceRequest -> IO FilePath
+buildImage caches reporter settings withTools request = do
   guest <- engineGuestPath
   images <-
-    buildWithConfig
+    buildWithCaches
+      caches
       (nestedProgress reporter)
-      BuildOptions
-        { buildInput = guest,
-          buildSourceDirectories = [takeDirectory guest],
+      (defaultBuildOptions Wasm32Wasip3 guest)
+        { buildSourceDirectories = [takeDirectory guest],
           buildPackageConstraints = map constraint (spliceRequestDependencies request) <> ["aihc-template-haskell"],
-          buildTarget = Wasm32Wasip3,
           buildStoreRoot = Just (spliceRequestStoreRoot request),
           buildBuildRoot = Just (spliceRequestBuildRoot request </> "image"),
-          buildWorkspace = Nothing,
-          buildKeepCore = False,
-          buildRemarks = False,
-          buildKeepGrin = False,
-          buildKeepLir = False,
-          buildKeepNative = False,
-          buildLint = False,
-          buildCheckPrimBounds = False,
-          buildProfileAllocations = False,
-          buildTicky = False,
-          buildCoverage = False,
-          buildProfile = False,
-          buildDebugSymbols = False,
-          buildInfoTableMap = False,
-          buildLto = False,
-          buildOptimization = O0,
           buildObjectModel = settingsObjectModel settings,
-          buildNoLink = False,
-          buildOnlyDependencies = False,
-          buildNoPie = False,
           buildEngineImage = True,
-          buildVerbose = False,
-          buildPrintTimings = False,
-          buildTimingReport = Nothing,
           buildOutput = Just (spliceRequestBuildRoot request </> "image.wasm"),
-          buildExecutables = [],
           buildPlanOptions = splicePlanOptions settings request
         }
       -- The build takes the store packages that the build of the module
@@ -847,37 +833,12 @@ buildImage reporter settings withTools request = do
 -- is the level of the install.
 nativeProgramOptions :: SpliceSettings -> NativeTarget -> SpliceRequest -> FilePath -> BuildOptions
 nativeProgramOptions settings target request directory =
-  BuildOptions
-    { buildInput = directory,
-      buildSourceDirectories = [],
-      buildPackageConstraints = [],
-      buildTarget = target,
-      buildStoreRoot = Just (spliceRequestStoreRoot request),
+  (defaultBuildOptions target directory)
+    { buildStoreRoot = Just (spliceRequestStoreRoot request),
       buildBuildRoot = Just (spliceRequestPackageBuildRoot request </> "package-build"),
-      buildWorkspace = Nothing,
-      buildKeepCore = False,
-      buildRemarks = False,
-      buildKeepGrin = False,
-      buildKeepLir = False,
-      buildKeepNative = False,
-      buildLint = False,
-      buildCheckPrimBounds = False,
-      buildProfileAllocations = False,
-      buildTicky = False,
-      buildCoverage = False,
-      buildProfile = False,
-      buildDebugSymbols = False,
-      buildInfoTableMap = False,
       buildLto = snd (settingsNativeLevel settings),
       buildOptimization = fst (settingsNativeLevel settings),
       buildObjectModel = settingsObjectModel settings,
-      buildNoLink = False,
-      buildOnlyDependencies = False,
-      buildNoPie = False,
-      buildEngineImage = False,
-      buildVerbose = False,
-      buildPrintTimings = False,
-      buildTimingReport = Nothing,
       buildOutput = Just (spliceRequestBuildRoot request </> "bin"),
       buildExecutables = [nativeGuestName],
       buildPlanOptions = splicePlanOptions settings request
@@ -889,29 +850,14 @@ nativeProgramOptions settings target request directory =
 -- WebAssembly engine has its own target, and its install has level 0.
 packageOptions :: SpliceSettings -> SpliceEngine -> SpliceRequest -> FilePath -> InstallOptions
 packageOptions settings engine request directory =
-  InstallOptions
-    { installPackageTarget = directory,
-      installStoreRoot = Just (spliceRequestStoreRoot request),
+  (defaultInstallOptions (engineTarget engine) directory)
+    { installStoreRoot = Just (spliceRequestStoreRoot request),
       installBuildRoot = Just (spliceRequestPackageBuildRoot request </> "package-build"),
-      installImmutable = False,
-      installKeepCore = False,
-      installRemarks = False,
-      installKeepGrin = False,
-      installKeepNative = False,
-      installLint = False,
-      installCheckPrimBounds = False,
       installLto = snd level,
       installOptimization = fst level,
-      installReinstall = False,
-      installNoCode = False,
       installPositionIndependent = case engine of
         WasmEngine -> True
         NativeEngine _ -> False,
-      installVerbose = False,
-      installPrintTimings = False,
-      installTimingReport = Nothing,
-      installTarget = engineTarget engine,
-      installWorkspace = Nothing,
       installPlanOptions = splicePlanOptions settings request
     }
   where

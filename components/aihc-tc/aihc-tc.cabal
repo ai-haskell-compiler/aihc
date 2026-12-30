@@ -77,10 +77,22 @@ library
     Aihc.Tc.Deriving.Generate
     Aihc.Tc.Deriving.Strategy
     Aihc.Tc.Diagnostics
+    Aihc.Tc.FamilyOverlap
     Aihc.Tc.Finalize
     Aihc.Tc.FunDep
     Aihc.Tc.Generalize
     Aihc.Tc.Generate.Decl
+    Aihc.Tc.Generate.Decl.Annotate
+    Aihc.Tc.Generate.Decl.Check
+    Aihc.Tc.Generate.Decl.Class
+    Aihc.Tc.Generate.Decl.Common
+    Aihc.Tc.Generate.Decl.DataCon
+    Aihc.Tc.Generate.Decl.Family
+    Aihc.Tc.Generate.Decl.Function
+    Aihc.Tc.Generate.Decl.Header
+    Aihc.Tc.Generate.Decl.Instance
+    Aihc.Tc.Generate.Decl.KindScheme
+    Aihc.Tc.Generate.Decl.PatSyn
     Aihc.Tc.Generate.Expr
     Aihc.Tc.Generate.PatternBranch
     Aihc.Tc.Generate.Record
@@ -105,6 +117,7 @@ library
     Aihc.Tc.Solve.ProofGraph
     Aihc.Tc.Solve.Worklist
     Aihc.Tc.SpanRange
+    Aihc.Tc.Syntax.Binders
     Aihc.Tc.Tidy
     Aihc.Tc.Unify
     Aihc.Tc.Unpack

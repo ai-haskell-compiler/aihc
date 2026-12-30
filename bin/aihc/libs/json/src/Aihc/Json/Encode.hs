@@ -6,7 +6,6 @@
 -- Use 'Aihc.Json.Value.sortMembers' first to write the keys in sorted order.
 module Aihc.Json.Encode
   ( encode,
-    encodeStrict,
     encodeBuilder,
     encodePretty,
     encodePrettyBuilder,
@@ -15,7 +14,6 @@ module Aihc.Json.Encode
 where
 
 import Aihc.Json.Value (Number, Value (..), numberCoefficient, numberExponent)
-import Data.ByteString (ByteString)
 import Data.ByteString.Builder (Builder)
 import Data.ByteString.Builder qualified as Builder
 import Data.ByteString.Lazy qualified as BL
@@ -28,10 +26,6 @@ import Data.Text.Encoding qualified as TE
 -- | Encode a value with no white space.
 encode :: Value -> BL.ByteString
 encode = Builder.toLazyByteString . encodeBuilder
-
--- | Encode a value with no white space, as a strict byte string.
-encodeStrict :: Value -> ByteString
-encodeStrict = BL.toStrict . encode
 
 -- | Encode a value with no white space.
 encodeBuilder :: Value -> Builder

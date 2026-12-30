@@ -37,6 +37,8 @@ module Aihc.Tc.Monad
     freshSkolemTv,
     freshSkolemTvOfKind,
     freshEvVar,
+    newWanted,
+    wantedEq,
     getUniqueBoundary,
 
     -- * Meta-variable solutions
@@ -226,6 +228,7 @@ module Aihc.Tc.Monad
     countDepthLimitHit,
     depthLimitReached,
     depthLimitHitsUsed,
+    getDepthLimitHits,
     withUndecidableInstances,
     withModuleExtensions,
     setModuleExtensions,
@@ -283,7 +286,10 @@ module Aihc.Tc.Monad
     lookupConVisibleTyVars,
     addTypeFamilyInstance,
     sameTypeFamilyEquation,
-    sameTypeFamilyLeftSide,
+    getOwnFamilyInstances,
+    getDataFamilyInstanceMap,
+    getFamilyInstances,
+    getImportedFamilyPairs,
     getTypeFamilyInstances,
     getTypeFamilyInstanceMap,
     getTypeFamilyEquations,
@@ -317,12 +323,13 @@ where
 import Aihc.Parser.Syntax (Extension (..))
 import Aihc.Resolve (ModuleSource, OperatorFixity, PackageId (..), ResolutionNamespace (..), Resolved (..), SourceLocation, displayIdentifier, globalTerm, spanLocationIn)
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
-import Aihc.Tc.Constraint (Ct, TcLevel (..))
+import Aihc.Tc.Constraint (Ct, CtOrigin (..), TcLevel (..), mkWantedCt)
 import Aihc.Tc.Deriving.References (DerivingReferences)
 import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataConInfoKey, DataFamilyInstanceInfo (..), DataTypeInfo (..), FamilyEquationIndex, InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addFamilyEquationIndex, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyFamilyEquationIndex, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvLocal, instanceEnvLocalForHead, instanceEnvLocalMember, instanceEnvMember, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
 import Aihc.Tc.Evidence
-import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
+import Aihc.Tc.FamilyOverlap (FamilyInstance, familyInstancesOf)
+import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvFamilyPairs, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
 import Aihc.Tc.Solve.ProofGraph (Components, ProofGraph)
 import Aihc.Tc.Syntax (Name (..), SourceSpan, TupleFlavor (..), UnqualifiedName (..), binderResolved, nameText, resolvedNameOrigin, termResolved, typeResolved, unqualifiedNameText)
 import Aihc.Tc.TypeScheme (equivalentTypeSchemes)
@@ -1064,6 +1071,9 @@ data TcDeclarations = TcDeclarations
     tcsGivenBranchCount :: !Int,
     -- | Type-family equations in scope.
     tcsTypeFamilyInstances :: !(Map TcAxiomKey TypeFamilyInstanceInfo),
+    -- | The instances of open type families and of data families that this
+    -- module group registered, with their places in the source.
+    tcsOwnFamilyInstances :: !(Map TcAxiomKey (Maybe SourceSpan)),
     -- | The same equations by the family of their left-hand side, so that
     -- a reduction reads the equations of one family without a walk over
     -- every equation. 'updateTypeFamilyInstances' keeps the two in step.
@@ -1187,6 +1197,7 @@ initTcState =
             tcsConVisibleTyVars = Map.empty,
             tcsGivenBranchCount = 0,
             tcsTypeFamilyInstances = Map.empty,
+            tcsOwnFamilyInstances = Map.empty,
             tcsFamilyEquations = emptyFamilyEquationIndex,
             tcsPatSyns = Map.empty,
             tcsDeclaredRecordPatSyns = Map.empty,
@@ -1291,6 +1302,16 @@ skolemEscapes variables = do
 -- | Allocate a fresh evidence variable.
 freshEvVar :: TcM EvVar
 freshEvVar = EvVar <$> freshUnique
+
+-- | A wanted constraint with fresh evidence.
+newWanted :: CtOrigin -> Maybe SourceSpan -> Pred -> TcM Ct
+newWanted origin sp predicate = do
+  evidence <- freshEvVar
+  pure (mkWantedCt predicate evidence origin sp)
+
+-- | A wanted equality that comes from an application.
+wantedEq :: Maybe SourceSpan -> TcType -> TcType -> TcM Ct
+wantedEq sp left right = newWanted (AppOrigin sp) sp (EqPred left right)
 
 -- | Snapshot the unique supply. Uniques below this boundary were allocated
 -- before the current type-checking region.
@@ -1466,6 +1487,11 @@ countDepthLimitHit = modifyTables (\s -> s {tcsDepthLimitHits = tcsDepthLimitHit
 -- each part.
 depthLimitReached :: TcM Bool
 depthLimitReached = getsTables ((> 0) . tcsDepthLimitHits)
+
+-- | How many times the top-level solve reached the depth limit. When the
+-- number did not change, the limit stopped no part of a search.
+getDepthLimitHits :: TcM Int
+getDepthLimitHits = getsTables tcsDepthLimitHits
 
 -- | Whether the top-level solve reached the depth limit so many times that
 -- the solver must stop it.
@@ -2628,6 +2654,29 @@ addDataFamilyInstance instanceInfo = do
   when (Map.member key instances) $
     abortTc ("duplicate data family instance state key: " <> show key)
   modifyDeclarations $ \state -> state {tcsDataFamilyInstances = Map.insert key instanceInfo instances}
+  recordFamilyInstance key
+
+-- | Record the place of a family instance of this module group. See
+-- 'Aihc.Tc.Validity.checkOwnFamilyInstances'.
+recordFamilyInstance :: TcAxiomKey -> TcM ()
+recordFamilyInstance key = do
+  location <- diagnosticLoc Nothing
+  modifyDeclarations $ \state -> state {tcsOwnFamilyInstances = Map.insert key location (tcsOwnFamilyInstances state)}
+
+getOwnFamilyInstances :: TcM (Map TcAxiomKey (Maybe SourceSpan))
+getOwnFamilyInstances = getsDeclarations tcsOwnFamilyInstances
+
+getDataFamilyInstanceMap :: TcM (Map TcAxiomKey DataFamilyInstanceInfo)
+getDataFamilyInstanceMap = getsDeclarations tcsDataFamilyInstances
+
+-- | The instances of one open type family or data family in scope.
+getFamilyInstances :: TcM (TyCon -> [FamilyInstance])
+getFamilyInstances = getsDeclarations (\state -> familyInstancesOf (tcsFamilyEquations state) (tcsDataFamilyInstances state))
+
+-- | The pairs of imported family instances that this module group must
+-- compare. See 'factEnvFamilyPairs'.
+getImportedFamilyPairs :: TcM [(FamilyInstance, FamilyInstance)]
+getImportedFamilyPairs = getsDeclarations (factEnvFamilyPairs . tcsFacts)
 
 getDataFamilyInstances :: TcM [DataFamilyInstanceInfo]
 getDataFamilyInstances = getsDeclarations (Map.elems . tcsDataFamilyInstances)
@@ -2681,30 +2730,21 @@ addTypeFamilyInstance instanceInfo = do
     Just existing
       | sameTypeFamilyEquation existing instanceInfo -> pure ()
       | otherwise -> abortTc ("duplicate type family instance state key: " <> show key)
-    Nothing -> insertTypeFamilyInstance key instanceInfo
+    Nothing -> do
+      insertTypeFamilyInstance key instanceInfo
+      unless (tfiiClosed instanceInfo) (recordFamilyInstance key)
 
 -- | Whether two equations are the same up to the names of their variables.
 -- The kind of a binder can be a meta-variable that is not zonked. Each
 -- occurrence of the variable has the zonked kind, so the comparison of the
 -- two sides also compares the kinds, and the binder kinds are not compared.
-sameTypeFamilyEquation :: TypeFamilyInstanceInfo -> TypeFamilyInstanceInfo -> Bool
-sameTypeFamilyEquation = sameEquationParts withoutKind (\info -> [tfiiLeft info, tfiiRight info])
-  where
-    withoutKind tyVar = mkTyVarId (tvName tyVar) (tvUnique tyVar) TcArrowTy
-
--- | Whether the left sides of two equations are the same up to the names of
--- their variables. The kinds of the variables are part of the left side. In
--- @type instance Eval (Compare a b) = CmpNat a b@, the right side gives the
--- kind of @a@. The same left side with @CmpSymbol a b@ has a different kind.
-sameTypeFamilyLeftSide :: TypeFamilyInstanceInfo -> TypeFamilyInstanceInfo -> Bool
-sameTypeFamilyLeftSide = sameEquationParts id (\info -> [tfiiLeft info])
-
--- | The kind arguments of the left sides are also compared. The instances of
+--
+-- The kind arguments of the left sides are also compared. The instances of
 -- @class PEq a where type (x :: a) == (y :: a) :: Bool@ at two types can both
 -- have @type x == y = DefaultEq x y@. Only the kind argument @a@ of @==@ is
 -- different. A kind argument that is still open agrees with each kind.
-sameEquationParts :: (TyVarId -> TyVarId) -> (TypeFamilyInstanceInfo -> [TcType]) -> TypeFamilyInstanceInfo -> TypeFamilyInstanceInfo -> Bool
-sameEquationParts binder parts left right =
+sameTypeFamilyEquation :: TypeFamilyInstanceInfo -> TypeFamilyInstanceInfo -> Bool
+sameTypeFamilyEquation left right =
   tfiiClosed left == tfiiClosed right
     && equivalentTypeSchemes (equationScheme (map fst closedKinds) left) (equationScheme (map snd closedKinds) right)
   where
@@ -2719,9 +2759,10 @@ sameEquationParts binder parts left right =
         _ -> []
     equationScheme kindArguments info =
       specifiedScheme
-        (map binder (tfiiTyVars info))
+        (map withoutKind (tfiiTyVars info))
         []
-        (foldr1 TcFunTy (kindArguments <> parts info))
+        (foldr1 TcFunTy (kindArguments <> [tfiiLeft info, tfiiRight info]))
+    withoutKind tyVar = mkTyVarId (tvName tyVar) (tvUnique tyVar) TcArrowTy
 
 insertTypeFamilyInstance :: TcAxiomKey -> TypeFamilyInstanceInfo -> TcM ()
 insertTypeFamilyInstance key instanceInfo =

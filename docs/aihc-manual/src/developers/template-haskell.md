@@ -50,7 +50,7 @@ The compiler applies the relocations itself, as for the native engine of the rep
 Thus, no linker runs for a module.
 
 The image cannot load all objects.
-For the `llvm` target, for `--lto`, and for a package with `capi` imports, the compiler links one executable for each module.
+For `--lto` and for a package with `capi` imports, the compiler links one executable for each module.
 
 ## Execution model
 

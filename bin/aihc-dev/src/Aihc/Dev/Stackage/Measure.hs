@@ -60,7 +60,7 @@ import Aihc.Parser.Instances.NFData ()
 import Aihc.Parser.Syntax (Extension (ImplicitPrelude), ImportDecl (..), Module (..), SourceSpan)
 import Aihc.Prim.Wiring (primTcConfig)
 import Aihc.Resolve (Located (..), ModuleExports, Package (..), PackageId (..), ResolveError (..), ResolveFailure (failureErrors), ResolvedModule (..), ResolvedUnit, SourceLocation (..), mkModuleSource, preparedOwnExports, resolvedBoots, resolvedModules)
-import Aihc.Tc (MergeCheck (..), TcDiagnostic (..), TcInterface, TcSeverity (..), addInstanceFacts, emptyTcInterface, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
+import Aihc.Tc (MergeCheck (..), TcDiagnostic (..), TcInterface, TcSeverity (..), addInstanceFacts, comparedInstanceFacts, emptyTcInterface, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
 import Aihc.Tc.Share (PublishedInterface (..), publishTcInterface)
 import Aihc.Th.Prepare (resolveUnitQuotes)
 import Aihc.Th.Quote (quoteImports, quoteLibraryModules)
@@ -653,7 +653,7 @@ typecheckStep context clock done below unit exports resolved = charge clock type
             { unitFactsTypes = ownModules package (Map.fromList (zip unitNames unitTypes)),
               unitFactsReach = ownModules package (Map.fromList (zip unitNames (groupReaches ownOrigins own reaches))),
               unitFactsOwnInstanceInterface = ownInstances,
-              unitFactsInstances = Just (addInstanceFacts importedInstances ownInstances),
+              unitFactsInstances = Just (comparedInstanceFacts (addInstanceFacts importedInstances ownInstances)),
               unitFactsInstanceProviders = providers,
               unitFactsBootFacts = Map.union (Map.withoutKeys bootFacts (Set.fromList ownOrigins)) inheritedBoots
             }

@@ -52,12 +52,14 @@ where
 
 import Aihc.Fc.Lint (lintExpr, lintType)
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (collectSpine, freshenExprFrom, isDictionaryType, isTrivial, maxLocalUnique, substExpr, substTypeExpr)
+import Aihc.Fc.Simplify (isDictionaryType, isTrivial)
 import Aihc.Fc.Size (exprSize, programSize)
+import Aihc.Fc.Subst (freshenExprFrom, substExpr, substTypeExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
+import Aihc.Fc.Traverse (mapSubexpressions)
 import Aihc.Fc.TypeOf (extendBinders, kindsEqual, substType, substTypes, typeEnvFromProgram)
-import Aihc.Fc.Views (exprMentionsAny)
+import Aihc.Fc.Views (collectSpine, exprMentionsAny, freeTypeVariables, isClosedApplication, maxLocalUnique)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
 import Aihc.Util.Occurrences qualified as Occurrences
@@ -329,7 +331,7 @@ specialiseTopProgram primPackage home program =
       dictionaries <- mapM (either (const Nothing) (Just . substExpr aliases)) dictionaryArguments
       -- A closed call is the business of the closed copies.
       False <- Just (staticKey Set.empty (map Left types <> map Right dictionaries))
-      let mask = map staticUpToTypes dictionaries
+      let mask = map isClosedApplication dictionaries
       True <- Just (or mask)
       let determined = partialDetermined prefix mask
           content =
@@ -355,7 +357,7 @@ specialiseTopProgram primPackage home program =
       -- when its arguments are ill-kinded without it. Only a kind that
       -- names a variable can need such evidence.
       let copyEnv = extendBinders env binders
-          closedKinds = all (Set.null . typeVariables . binderType) binders
+          closedKinds = all (Set.null . freeTypeVariables . binderType) binders
           determinedBinders = [binder | binder <- prefixTypes prefix, binderName binder `Set.member` determined]
           fixedTypes = zip determinedBinders (lefts canonicalContent)
           fixedSubst = Map.fromList [(binderName binder, argument) | (binder, argument) <- fixedTypes]
@@ -413,20 +415,10 @@ prefixVariables prefix dictionaries =
   -- The kind of a parameter names only parameters in front of it.
   foldr addKind named (prefixTypes prefix) `Set.intersection` Set.fromList (map binderName (prefixTypes prefix))
   where
-    named = Set.unions (map (typeVariables . binderType) dictionaries)
+    named = Set.unions (map (freeTypeVariables . binderType) dictionaries)
     addKind binder found
-      | binderName binder `Set.member` found = found <> typeVariables (binderType binder)
+      | binderName binder `Set.member` found = found <> freeTypeVariables (binderType binder)
       | otherwise = found
-
--- | Whether a dictionary argument names only top-level values, with any
--- types: a constant instance at the types of the caller.
-staticUpToTypes :: Expr -> Bool
-staticUpToTypes expr =
-  case expr of
-    ExVar name | OriginTop {} <- nameOrigin name -> True
-    ExTyApp function _ -> staticUpToTypes function
-    ExApp function argument -> staticUpToTypes function && staticUpToTypes argument
-    _ -> False
 
 -- | The local type variables of an argument of a partial key, in the order
 -- they first occur. 'Nothing' for an argument that a partial key does not
@@ -452,7 +444,7 @@ typeVariablesInOrder = List.nub . go Set.empty
       case ty of
         TyVar name
           | Set.member name bound -> []
-          | OriginLocal {} <- nameOrigin name -> [name]
+          | isLocalName name -> [name]
           | otherwise -> []
         TyCon _ -> []
         TyLit _ _ -> []
@@ -915,22 +907,9 @@ rewriteCalls target count choose = go
   where
     go expr =
       case expr of
-        ExVar {} -> expr
-        ExLit {} -> expr
-        ExCoercion {} -> expr
         ExApp {} -> spine expr
         ExTyApp {} -> spine expr
-        ExLam binder body -> ExLam binder (go body)
-        ExTyLam binder body -> ExTyLam binder (go body)
-        ExLet (Bind binder rhs) body -> ExLet (Bind binder (go rhs)) (go body)
-        ExRec binds body -> ExRec [Bind binder (go rhs) | Bind binder rhs <- binds] (go body)
-        ExCase scrutinee binder alternatives ->
-          ExCase (go scrutinee) binder (fmap (\alternative -> alternative {altRhs = go (altRhs alternative)}) alternatives)
-        ExAbsurd scrutinee resultType -> ExAbsurd (go scrutinee) resultType
-        ExCast body coercion -> ExCast (go body) coercion
-        ExPack package witness payload -> ExPack package witness (go payload)
-        ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder (go package) (go body)
-        ExForeignCall call types arguments -> ExForeignCall call types (map go arguments)
+        _ -> mapSubexpressions go expr
     spine expr =
       let (function, arguments) = collectSpine expr
           arguments' = map (fmap go) arguments
@@ -962,11 +941,8 @@ staticKey scope = all static
         ExPack package witness payload -> exprStatic payload && typeStatic package && typeStatic witness
         ExCoercion coercion -> coercionStatic coercion
         _ -> False
-    nameStatic name =
-      case nameOrigin name of
-        OriginTop {} -> True
-        OriginLocal {} -> Set.member name scope
-    typeStatic ty = all nameStatic (Set.toList (typeVariables ty))
+    nameStatic name = isTopName name || Set.member name scope
+    typeStatic ty = all nameStatic (Set.toList (freeTypeVariables ty))
     coercionStatic coercion =
       case coercion of
         CoVar name -> nameStatic name
@@ -982,18 +958,6 @@ staticKey scope = all static
         CoKind inner -> coercionStatic inner
         CoTyConApp _ inners -> all coercionStatic inners
         CoAxiom _ types -> all typeStatic types
-
-typeVariables :: Type -> Set Name
-typeVariables ty =
-  case ty of
-    TyVar name -> Set.singleton name
-    TyCon {} -> Set.empty
-    TyLit {} -> Set.empty
-    TyApp function argument -> typeVariables function <> typeVariables argument
-    TyFun r1 r2 argument result -> Set.unions (map typeVariables [r1, r2, argument, result])
-    TyForAll binder body -> Set.delete (binderName binder) (typeVariables body) <> typeVariables (binderType binder)
-    TyExists binder body -> Set.delete (binderName binder) (typeVariables body) <> typeVariables (binderType binder)
-    TyEq left right -> typeVariables left <> typeVariables right
 
 -- | The type of a copy: the type of the binding at the types of the
 -- prefix, without the arrows of its dictionaries. 'Nothing' when the

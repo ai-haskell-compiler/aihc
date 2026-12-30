@@ -35,6 +35,7 @@ module Aihc.Cli.Install
     installPlans,
     installWith,
     installWithConfig,
+    installWithCaches,
     planInstall,
     installPlanned,
     SessionCompiler,
@@ -152,6 +153,7 @@ import Aihc.Cli.BuildStamp
   )
 import Aihc.Cli.BuiltinTool (defaultHsc2hsLocator)
 import Aihc.Cli.CapiStub (noCapiStubOptions)
+import Aihc.Cli.CommandCaches (CommandCaches (..), newCommandCaches)
 import Aihc.Cli.CompilerHeaders (cabalPlatformForTarget, ensureCompilerHeaders)
 import Aihc.Cli.Hackage (defaultHackageSource)
 import Aihc.Cli.Memo (newMemo)
@@ -205,7 +207,7 @@ import Aihc.Hackage.Package qualified as HackagePackage
 import Aihc.Hackage.Source (HackageSource)
 import Aihc.Hackage.Unlit (LayoutChecks (..))
 import Aihc.Lir.Resolve qualified as Lir
-import Aihc.Native (NativeTarget (..), OptimizationLevel (..), defaultOptimizationLevel, nativeTargetHasFrameworks, nativeTargetStoreDirectory)
+import Aihc.Native (NativeTarget (..), OptimizationLevel (..), defaultOptimizationLevel, nativeTargetHasFrameworks, nativeTargetStoreDirectory, targetRunsOnHost)
 import Aihc.Native.Emit (largeModuleParts)
 import Aihc.Native.Template (newTemplateCache)
 import Aihc.PackagePlan
@@ -220,10 +222,10 @@ import Aihc.PackagePlan
     dependencyVersionsFromManifests,
     lookupCoreProvider,
     parseConstraint,
-    parseSourcePackageDescriptionAt,
+    cachedSourcePackageDescriptionAt,
     planBuildContext,
     packagePatchesPath,
-    planPackages,
+    planPackagesWith,
     solvePackages,
     sourceTreeDigest,
   )
@@ -376,10 +378,8 @@ import Aihc.Cli.Install.Tools
     packageHeaderDirectory,
     packageUnitIdentity,
     preprocessPackage,
-    removeFileIfExists,
     runConfigureScript,
     spliceForeignObjects,
-    targetRunsOnHost,
     toolPlanDirectories,
     wasmSysrootIncludeArguments,
     withSearchPath,
@@ -448,6 +448,7 @@ import Aihc.Cli.Install.Units
     unitFactsPath,
     writeFlatText,
   )
+import Aihc.Hackage.Util (removeFileIfExists)
 
 -- | Install a package with the progress on stderr, and name the store
 -- entry on stdout.
@@ -477,14 +478,20 @@ installWith reporter options = installWithConfig reporter options id
 -- give.
 installWithConfig :: ProgressReporter -> InstallOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> IO InstallResult
 installWithConfig reporter options adjust = do
-  plan <- planInstall reporter options
-  installPlanned reporter options adjust plan
+  caches <- newCommandCaches
+  installWithCaches caches reporter options adjust
+
+-- | 'installWithConfig' that is a part of a command.
+installWithCaches :: CommandCaches -> ProgressReporter -> InstallOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> IO InstallResult
+installWithCaches caches reporter options adjust = do
+  plan <- planInstall caches reporter options
+  installPlanned caches reporter options adjust plan
 
 -- | Solve the plan of an install. 'installPlanned' then installs the root
 -- of the plan. A caller that installs the same package many times with the
 -- same dependencies, such as the repl, can solve the plan one time.
-planInstall :: ProgressReporter -> InstallOptions -> IO PackagePlan
-planInstall reporter options = do
+planInstall :: CommandCaches -> ProgressReporter -> InstallOptions -> IO PackagePlan
+planInstall caches reporter options = do
   when (installPositionIndependent options && installTarget options /= Wasm32Wasip3) $
     ioError (userError "--position-independent requires the wasm32-wasip3 target")
   let report = progressReport reporter
@@ -493,11 +500,11 @@ planInstall reporter options = do
   -- handle moves the cursor under the live frame, and the next frame then
   -- erases the wrong lines.
   hackageSource <- defaultHackageSource (planOffline (installPlanOptions options)) (report . ProgressLog)
-  TargetRoot root origin lockDirectory components project <- installTargetRoot (planProject (installPlanOptions options)) (installPackageTarget options)
+  TargetRoot root origin lockDirectory components project <- installTargetRoot caches (planProject (installPlanOptions options)) (installPackageTarget options)
   unless (null components) $
     ioError (userError (installPackageTarget options <> " names an executable or a test suite, and install builds the library of a package. Use build for an executable and test for a test suite"))
   request <- planRequestFor hackageSource (installPlanOptions options) (cabalPlatformForTarget (installTarget options)) project (maybe [] pure (installWorkspace options)) lockDirectory verbose
-  planned <- planPackagesChecked (planKeepIncompatible (installPlanOptions options)) reporter request {requestRoots = [root]}
+  planned <- planPackagesChecked caches (planKeepIncompatible (installPlanOptions options)) reporter request {requestRoots = [root]}
   plan <- case plannedRoots planned of
     [rootPlan] -> pure rootPlan
     _ -> ioError (userError "The plan has no root")
@@ -507,14 +514,14 @@ planInstall reporter options = do
   pure plan {planOrigin = origin}
 
 -- | Install the root of a plan from 'planInstall'.
-installPlanned :: ProgressReporter -> InstallOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> PackagePlan -> IO InstallResult
-installPlanned reporter options adjust plan = do
-  (config, locations) <- plannedConfig reporter options adjust plan
+installPlanned :: CommandCaches -> ProgressReporter -> InstallOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> PackagePlan -> IO InstallResult
+installPlanned caches reporter options adjust plan = do
+  (config, locations) <- plannedConfig caches reporter options adjust plan
   installedResult <$> installPackagePlan config locations plan
 
 -- | The compile config and the locations of an install of a plan.
-plannedConfig :: ProgressReporter -> InstallOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> PackagePlan -> IO (ModuleCompileConfig, InstallLocations)
-plannedConfig reporter options adjust plan = do
+plannedConfig :: CommandCaches -> ProgressReporter -> InstallOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> PackagePlan -> IO (ModuleCompileConfig, InstallLocations)
+plannedConfig caches reporter options adjust plan = do
   storeRoot <- maybe defaultStoreRoot makeAbsolute (installStoreRoot options)
   let target = installTarget options
       targetDirectory = nativeTargetStoreDirectory target
@@ -526,7 +533,7 @@ plannedConfig reporter options adjust plan = do
   -- The build tools run in the package root, so the paths of their outputs
   -- are absolute. See also 'planSourcePath'.
   buildRoot <- maybe (pure (defaultBuildRoot (planSourcePath plan))) makeAbsolute (installBuildRoot options)
-  levelConfig <- newModuleCompileConfig target (storeRoot </> targetDirectory) (installLto options) (installOptimization options)
+  levelConfig <- newModuleCompileConfig caches target (storeRoot </> targetDirectory) (installLto options) (installOptimization options)
   let config =
         adjust
           levelConfig
@@ -560,12 +567,12 @@ plannedConfig reporter options adjust plan = do
 -- options ask for. The headers of the target go under the store and not
 -- under a build directory, because an immutable install writes no build
 -- directory at all.
-newModuleCompileConfig :: NativeTarget -> FilePath -> Bool -> OptimizationLevel -> IO ModuleCompileConfig
-newModuleCompileConfig target storeTargetRoot lto level = do
+newModuleCompileConfig :: CommandCaches -> NativeTarget -> FilePath -> Bool -> OptimizationLevel -> IO ModuleCompileConfig
+newModuleCompileConfig caches target storeTargetRoot lto level = do
   -- The identity runs the C compiler, and the plan of the build does not
   -- need it. Thus it is computed while the build plans. 'installGraph' waits
   -- for it before the first task.
-  identity <- async (buildEnvironmentIdentity target)
+  identity <- async (buildEnvironmentIdentity caches target)
   buildIdentity <- unsafeInterleaveIO (wait identity)
   headerDirectory <- ensureCompilerHeaders target storeTargetRoot
   hsc2hs <- defaultHsc2hsLocator
@@ -573,6 +580,7 @@ newModuleCompileConfig target storeTargetRoot lto level = do
   pure
     ModuleCompileConfig
       { compileBuildIdentity = buildIdentity,
+        compileCaches = caches,
         compileKeepCore = False,
         compileKeepGrin = False,
         compileKeepLir = False,
@@ -709,9 +717,9 @@ data TargetRoot = TargetRoot
 -- The project applies only to a root that is one of its packages, as
 -- @cabal@ builds only the packages of a project in that project. The root
 -- directory of a project that is not also a package is an error.
-installTargetRoot :: ProjectSelection -> String -> IO TargetRoot
-installTargetRoot selection given = do
-  project <- selectProject selection
+installTargetRoot :: CommandCaches -> ProjectSelection -> String -> IO TargetRoot
+installTargetRoot caches selection given = do
+  project <- selectProject (cachedDescriptions caches) selection
   -- The paths of the source files are normal paths. The root must also be
   -- a normal path, or @makeRelative@ does not remove the root from a source
   -- path. For example, the root @./P@ is not a prefix of the file @P/A.hs@.
@@ -719,8 +727,8 @@ installTargetRoot selection given = do
   isDirectory <- doesDirectoryExist target
   if isDirectory
     then do
-      refuseProjectRoot selection project target
-      (cabalFile, _) <- parseSourcePackageDescriptionAt target
+      refuseProjectRoot caches selection project target
+      (cabalFile, _) <- cachedSourcePackageDescriptionAt (cachedDescriptions caches) target
       member <- maybe (pure Nothing) (`projectPackageAt` target) project
       pure (TargetRoot (RootLocal target) PlanLocal (Just (takeDirectory cabalFile)) [] (project <* member))
     else do
@@ -732,7 +740,7 @@ installTargetRoot selection given = do
       case inProject of
         Just (found, (name, components)) -> do
           let directory = projectPackageDirectory (projectPackages found Map.! name)
-          (cabalFile, _) <- parseSourcePackageDescriptionAt directory
+          (cabalFile, _) <- cachedSourcePackageDescriptionAt (cachedDescriptions caches) directory
           pure (TargetRoot (RootLocal directory) PlanLocal (Just (takeDirectory cabalFile)) components (Just found))
         Nothing -> case parsePackageTarget target of
           Nothing ->
@@ -749,9 +757,9 @@ installTargetRoot selection given = do
 -- file of its own. The search for a Cabal file continues in the
 -- subdirectories, so it takes one of the project packages. The user did not
 -- select that package, and the plan does not apply the project to it.
-refuseProjectRoot :: ProjectSelection -> Maybe Project -> FilePath -> IO ()
-refuseProjectRoot ProjectIgnored _ _ = pure ()
-refuseProjectRoot _ selected directory = do
+refuseProjectRoot :: CommandCaches -> ProjectSelection -> Maybe Project -> FilePath -> IO ()
+refuseProjectRoot _ ProjectIgnored _ _ = pure ()
+refuseProjectRoot caches _ selected directory = do
   isPackage <- any (".cabal" `isSuffixOf`) <$> listDirectory directory
   unless isPackage $ do
     root <- canonicalizePath directory
@@ -760,7 +768,7 @@ refuseProjectRoot _ selected directory = do
     rooted <-
       case selected of
         Just project | projectRoot project == root -> pure (Just project)
-        _ | hasProject -> Just <$> loadProject file
+        _ | hasProject -> Just <$> loadProject (cachedDescriptions caches) file
         _ -> pure Nothing
     forM_ rooted $ \project -> do
       let packages = projectPackages project
@@ -833,13 +841,13 @@ planRequestFor hackage options platform project workspaces lockDirectory verbose
 -- added constraints. When the first argument is 'True', or when the plan
 -- comes locked, the plan does not change. Then a message gives the
 -- constraints.
-planPackagesChecked :: Bool -> ProgressReporter -> PlanRequest -> IO PlannedPackages
-planPackagesChecked = checkedWith planPackages plannedSolution
+planPackagesChecked :: CommandCaches -> Bool -> ProgressReporter -> PlanRequest -> IO PlannedPackages
+planPackagesChecked caches = checkedWith (planPackagesWith (cachedDescriptions caches)) plannedSolution
 
 -- | 'solvePackages' with the check of 'planPackagesChecked'. It gives only
 -- the solution, and it does not download the Hackage releases.
-solvePackagesChecked :: Bool -> ProgressReporter -> PlanRequest -> IO Solution
-solvePackagesChecked = checkedWith solvePackages id
+solvePackagesChecked :: CommandCaches -> Bool -> ProgressReporter -> PlanRequest -> IO Solution
+solvePackagesChecked caches = checkedWith (solvePackages (cachedDescriptions caches)) id
 
 -- | Plan with the function, and check the solution that the second
 -- function gets from the result. A new plan can have a different
@@ -939,9 +947,9 @@ data SessionCompiler = SessionCompiler
 -- | Install the package of the plan and its dependencies, and make a
 -- compiler for the modules that a session adds to the package. Usually
 -- the package has no modules at this time.
-newSessionCompiler :: ProgressReporter -> InstallOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> PackagePlan -> Maybe String -> IO SessionCompiler
-newSessionCompiler reporter options adjust plan language = do
-  (planned, locations) <- plannedConfig reporter options adjust plan
+newSessionCompiler :: CommandCaches -> ProgressReporter -> InstallOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> PackagePlan -> Maybe String -> IO SessionCompiler
+newSessionCompiler caches reporter options adjust plan language = do
+  (planned, locations) <- plannedConfig caches reporter options adjust plan
   -- A splice compiles the modules below it again in a package of its own.
   -- The session has no such package, so its modules do not run splices.
   let config = (selectQuotePackageId (planName plan) planned) {compileSplices = Nothing}
@@ -1582,7 +1590,7 @@ prepareExecutable shared graph slot = do
         _ <- compileCapiWrappers config (capiStubOptions files cCompileInfo) True outputRoot names
         _ <- compileSpliceForeignFiles config files cCompileInfo True outputRoot (compiledSources compiledModules)
         moduleObjects <- moduleObjectPaths (not (compileLto config)) outputRoot (compileTarget config) names
-        cObjects <- compilePackageCFiles (compileTarget config) (compileOptimization config) (compileLto config) (compileProfile config) (compileHeaderDirectory config) (compileVerbose config) (componentSourceRoot component) outputRoot cCompileInfo
+        cObjects <- compilePackageCFiles (compileTarget config) (compileOptimization config) (compileProfile config) (compileHeaderDirectory config) (compileVerbose config) (componentSourceRoot component) outputRoot cCompileInfo
         atomically $
           putTMVar
             (executableSlotCompiled slot)
@@ -2242,7 +2250,7 @@ startPackageCFiles config build
       if archiveExists && previous == Just archiveInputs
         then pure Nothing
         else do
-          compiling <- async (compilePackageCFiles (compileTarget config) (compileOptimization config) (compileLto config) (compileProfile config) (compileHeaderDirectory config) (compileVerbose config) (buildSourceRoot build) storePath (buildCCompileInfo build))
+          compiling <- async (compilePackageCFiles (compileTarget config) (compileOptimization config) (compileProfile config) (compileHeaderDirectory config) (compileVerbose config) (buildSourceRoot build) storePath (buildCCompileInfo build))
           pure (Just (wait compiling))
 
 installedPackageOf :: PackageBuild -> InstallResult -> PackageManifest -> InstalledPackage
@@ -2405,8 +2413,8 @@ finishPackageBuild digests config build compiled = do
         -- Remove the old identity first. Thus, a failed archive step never
         -- leaves an identity that does not agree with the archive.
         removeFileIfExists identityPath
-        cObjects <- fromMaybe (compilePackageCFiles target (compileOptimization config) (compileLto config) (compileProfile config) (compileHeaderDirectory config) verbose root storePath cCompileInfo) (buildCObjects build)
-        buildLibraryArchive target (compileLto config) verbose archive (moduleObjects <> cObjects)
+        cObjects <- fromMaybe (compilePackageCFiles target (compileOptimization config) (compileProfile config) (compileHeaderDirectory config) verbose root storePath cCompileInfo) (buildCObjects build)
+        buildLibraryArchive target verbose archive (moduleObjects <> cObjects)
         BS8.writeFile stampPath (BS8.pack archiveInputs)
         forM_ identity (BS8.writeFile identityPath . BS8.pack)
   let manifest = packageBuildManifest config build (map sourceName parsed)

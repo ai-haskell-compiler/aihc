@@ -38,6 +38,7 @@ import Aihc.Fc.TypeOf
     typeHead,
     unionTypeEnv,
   )
+import Aihc.Fc.Views (declaredNames)
 import Aihc.Fc.Wired (equalityRep, unboxedConstructorDecl, wiredGhcTypes)
 import Aihc.Resolve (PackageId)
 import Control.Monad (foldM)
@@ -254,16 +255,6 @@ closeReferences available declared = go Set.empty
         Just (name, rest)
           | Set.member name done || Set.member name declared -> go done rest
           | otherwise -> go (Set.insert name done) (rest <> (referencesForName available name `Set.difference` done))
-
--- | The top-level names that a declaration binds. A rule binds none.
-declaredNames :: Decl -> [Name]
-declaredNames decl =
-  case decl of
-    DeclType declaration -> typeName declaration : map conName (typeCons declaration)
-    DeclSynonym declaration -> [synName declaration]
-    DeclAxiom declaration -> [axiomName declaration]
-    DeclVal declaration -> [valName declaration]
-    DeclRule {} -> []
 
 closeLookup ::
   (Name -> Either String (Maybe TypeEnv)) ->

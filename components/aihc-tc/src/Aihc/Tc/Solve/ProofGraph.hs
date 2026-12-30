@@ -24,7 +24,7 @@ module Aihc.Tc.Solve.ProofGraph
   )
 where
 
-import Aihc.Tc.Evidence (Coercion (..))
+import Aihc.Tc.Evidence (Coercion (..), mkSym, mkTrans)
 import Aihc.Tc.Types (KindedShape (..), TcType)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
@@ -115,7 +115,7 @@ components graph =
                 | IntMap.member number known = (known, fresh)
                 | otherwise = (IntMap.insert number (position, proof) known, (number, proof) : fresh)
                 where
-                  proof = compose (symmetric edge) toRoot
+                  proof = mkTrans (mkSym edge) toRoot
               (found'', next) = List.foldl' step (found', []) (edgesOf graph current)
            in visit found'' (next <> queue)
 
@@ -142,7 +142,7 @@ numberProof :: Components -> Int -> Int -> Maybe Coercion
 numberProof found left right = do
   (leftRoot, leftProof) <- IntMap.lookup left (componentRoots found)
   (rightRoot, rightProof) <- IntMap.lookup right (componentRoots found)
-  if leftRoot == rightRoot then Just (compose leftProof (symmetric rightProof)) else Nothing
+  if leftRoot == rightRoot then Just (mkTrans leftProof (mkSym rightProof)) else Nothing
 
 -- | The shortest proof of @left ~ right@ in the graph. The components
 -- tell first whether a proof exists, because a walk of the graph that
@@ -165,17 +165,6 @@ findProof graph source target =
     go targetNumber visited ((current, proof) : rest)
       | current == targetNumber = Just proof
       | otherwise =
-          let edges = [(next, compose proof edge) | Edge next _ edge <- edgesOf graph current, next `IntSet.notMember` visited]
+          let edges = [(next, mkTrans proof edge) | Edge next _ edge <- edgesOf graph current, next `IntSet.notMember` visited]
               visited' = IntSet.union visited (IntSet.fromList (map fst edges))
            in go targetNumber visited' (rest <> edges)
-
-compose :: Coercion -> Coercion -> Coercion
-compose (Refl _) proof = proof
-compose proof (Refl _) = proof
-compose first second = Trans first second
-
-symmetric :: Coercion -> Coercion
-symmetric proof = case proof of
-  Refl {} -> proof
-  Sym inner -> inner
-  _ -> Sym proof

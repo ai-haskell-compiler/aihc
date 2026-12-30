@@ -33,13 +33,15 @@ import Aihc.Fc.Diverge (divergingArityWith)
 import Aihc.Fc.Imports (addImportsOf, emptyImports, missingImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Rules (ruleHeadName)
-import Aihc.Fc.Simplify (Guidance, candidateGuidance, collectSpine, exprValueNames, freshenExprFrom, functionArity, isConstructorName, isDictionaryType, isDictionaryValueBody, isInlinable, isKnownValue, maxLocalUnique, withoutKnownLoops)
+import Aihc.Fc.Simplify (Guidance, candidateGuidance, isDictionaryType, isDictionaryValueBody, isInlinable, isKnownValue, withoutKnownLoops)
+import Aihc.Fc.Subst (freshenExprFrom)
 import Aihc.Fc.Syntax
+import Aihc.Fc.Traverse (mapSubexpressions, traverseSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv (..), emptyTypeEnv, typeEnvFromPrograms)
+import Aihc.Fc.Views (collectSpine, exprValueNames, functionArity, isClosedApplication, isConstructorName, maxLocalUnique)
 import Aihc.Resolve (PackageId)
 import Control.Monad.Trans.State.Strict (State, evalState, state)
 import Data.List qualified as List
-import Data.List.NonEmpty qualified as NE
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -260,21 +262,8 @@ isDictionaryApplication :: ValDecl -> Bool
 isDictionaryApplication declaration =
   isDictionaryType (valType declaration)
     && case (valInline declaration, collectSpine (valBody declaration)) of
-      (InlineAlways _, (ExVar function, _ : _)) -> not (isConstructorName function) && closedApplication (valBody declaration)
+      (InlineAlways _, (ExVar function, _ : _)) -> not (isConstructorName function) && isClosedApplication (valBody declaration)
       _ -> False
-
--- | Whether an expression applies top-level values to types and to other
--- top-level values only.
-closedApplication :: Expr -> Bool
-closedApplication expression =
-  case expression of
-    ExVar name ->
-      case nameOrigin name of
-        OriginTop {} -> True
-        OriginLocal {} -> False
-    ExTyApp function _ -> closedApplication function
-    ExApp function argument -> closedApplication function && closedApplication argument
-    _ -> False
 
 -- | Put a fresh copy of the body of each constructor wrapper at its uses
 -- in an expression. The function gives the body of a wrapper. A wrapper
@@ -286,23 +275,7 @@ expandWrappersWith wrapper = substitute
       case expression of
         ExVar name
           | Just body <- wrapper name -> state (`freshenExprFrom` body)
-          | otherwise -> pure expression
-        ExApp function argument -> ExApp <$> substitute function <*> substitute argument
-        ExTyApp function ty -> (`ExTyApp` ty) <$> substitute function
-        ExLam binder body -> ExLam binder <$> substitute body
-        ExTyLam binder body -> ExTyLam binder <$> substitute body
-        ExLet binding body -> ExLet <$> substituteBind binding <*> substitute body
-        ExRec bindings body -> ExRec <$> mapM substituteBind bindings <*> substitute body
-        ExCase scrutinee binder alternatives -> ExCase <$> substitute scrutinee <*> pure binder <*> mapM substituteAlt alternatives
-        ExAbsurd scrutinee ty -> (`ExAbsurd` ty) <$> substitute scrutinee
-        ExCast body coercion -> (`ExCast` coercion) <$> substitute body
-        ExPack package witness payload -> ExPack package witness <$> substitute payload
-        ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder <$> substitute package <*> substitute body
-        ExForeignCall call types arguments -> ExForeignCall call types <$> mapM substitute arguments
-        ExLit {} -> pure expression
-        ExCoercion {} -> pure expression
-    substituteBind binding = (\rhs -> binding {bindRhs = rhs}) <$> substitute (bindRhs binding)
-    substituteAlt alternative = (\rhs -> alternative {altRhs = rhs}) <$> substitute (altRhs alternative)
+        _ -> traverseSubexpressions substitute expression
 
 -- | Put the application of each @INLINE@ dictionary application value at
 -- its uses in an expression. The function gives the body of such a value.
@@ -314,22 +287,7 @@ expandDictionariesWith dictionary = substitute
     substitute expression =
       case expression of
         ExVar name -> maybe expression substitute (dictionary name)
-        ExApp function argument -> ExApp (substitute function) (substitute argument)
-        ExTyApp function ty -> ExTyApp (substitute function) ty
-        ExLam binder body -> ExLam binder (substitute body)
-        ExTyLam binder body -> ExTyLam binder (substitute body)
-        ExLet binding body -> ExLet (substituteBind binding) (substitute body)
-        ExRec bindings body -> ExRec (map substituteBind bindings) (substitute body)
-        ExCase scrutinee binder alternatives -> ExCase (substitute scrutinee) binder (NE.map substituteAlt alternatives)
-        ExAbsurd scrutinee ty -> ExAbsurd (substitute scrutinee) ty
-        ExCast body coercion -> ExCast (substitute body) coercion
-        ExPack package witness payload -> ExPack package witness (substitute payload)
-        ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder (substitute package) (substitute body)
-        ExForeignCall call types arguments -> ExForeignCall call types (map substitute arguments)
-        ExLit {} -> expression
-        ExCoercion {} -> expression
-    substituteBind binding = binding {bindRhs = substitute (bindRhs binding)}
-    substituteAlt alternative = alternative {altRhs = substitute (altRhs alternative)}
+        _ -> mapSubexpressions substitute expression
 
 -- | Give a program each declaration and each import that a copy of an
 -- offered body needs.

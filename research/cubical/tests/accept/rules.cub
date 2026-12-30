@@ -1,0 +1,150 @@
+-- Each definition states one rule of the evaluator. The right side is the
+-- result of the rule in the surface language. Thus the checker finds its type,
+-- and then `refl` compares it with the result of the evaluator.
+--
+-- The interval variables r and s are the ends of the operation. Paths between
+-- `refl` and `refl` bring r, s, and the variables of the faces into scope.
+
+-- coe, for functions
+def coeFunction (A A' : U 0) (p : A = A') (B : A -> U 0) (B' : A' -> U 0)
+    (q : Path (i. p i -> U 0) B B') (f : (x : A) -> B x) (f' : (x : A') -> B' x)
+    (F : Path (i. (x : p i) -> q i x) f f') :
+    Path (r. Path (s. coe r s (i. (x : p i) -> q i x) (F r)
+        = (\x. coe r s (i. q i (coe s i (i. p i) x)) (F r (coe s r (i. p i) x)))) refl refl)
+      (\s. refl) (\s. refl) :=
+  \r s. refl
+
+-- coe, for pairs
+def coePair (A A' : U 0) (p : A = A') (B : A -> U 0) (B' : A' -> U 0)
+    (q : Path (i. p i -> U 0) B B') (v : (x : A) * B x) (v' : (x : A') * B' x)
+    (V : Path (i. (x : p i) * q i x) v v') :
+    Path (r. Path (s. coe r s (i. (x : p i) * q i x) (V r)
+        = (coe r s (i. p i) (V r).1, coe r s (i. q i (coe r i (i. p i) (V r).1)) (V r).2)) refl refl)
+      (\s. refl) (\s. refl) :=
+  \r s. refl
+
+-- coe, for paths
+def coePath (A A' : U 0) (p : A = A') (x y : A) (x' y' : A')
+    (a : Path (i. p i) x x') (b : Path (i. p i) y y') (v : x = y) (v' : x' = y')
+    (V : Path (i. a i = b i) v v') :
+    Path (r. Path (s. Path (_. a s = b s)
+          (coe r s (i. a i = b i) (V r))
+          (\j. hcom r s (p s)
+            [ j=0 i. coe i s (i. p i) (a i)
+            ; j=1 i. coe i s (i. p i) (b i) ]
+            (coe r s (i. p i) (V r j)))) refl refl)
+      (\s. refl) (\s. refl) :=
+  \r s. refl
+
+-- coe, for data
+def coeList (A A' : U 0) (p : A = A') (x : A) (x' : A') (h : Path (i. p i) x x')
+    (xs : List A) (xs' : List A') (t : Path (i. List (p i)) xs xs') :
+    Path (r. Path (s. coe r s (i. List (p i)) (cons (h r) (t r))
+        = (cons (coe r s (i. p i) (h r)) (coe r s (i. List (p i)) (t r)) : List (p s))) refl refl)
+      (\s. refl) (\s. refl) :=
+  \r s. refl
+
+-- hcom, for functions
+def hcomFunction (A : U 0) (B : A -> U 0) (f g : (x : A) -> B x) (p : f = g) :
+    Path (i. Path (r. Path (s. hcom r s ((x : A) -> B x) [i=0 j. p j] (p r)
+        = (\x. hcom r s (B x) [i=0 j. p j x] (p r x))) refl refl) (\s. refl) (\s. refl))
+      (\r s. refl) (\r s. refl) :=
+  \i r s. refl
+
+-- hcom, for pairs
+def hcomPair (A : U 0) (B : A -> U 0) (u v : (x : A) * B x) (p : u = v) :
+    Path (i. Path (r. Path (s. hcom r s ((x : A) * B x) [i=0 j. p j] (p r)
+        = ( hcom r s A [i=0 j. (p j).1] (p r).1
+          , hcom r s (B (hcom r s A [i=0 j. (p j).1] (p r).1))
+              [i=0 j. coe j s (k. B (hcom r k A [i=0 j. (p j).1] (p r).1)) (p j).2]
+              (coe r s (k. B (hcom r k A [i=0 j. (p j).1] (p r).1)) (p r).2) )) refl refl) (\s. refl) (\s. refl))
+      (\r s. refl) (\r s. refl) :=
+  \i r s. refl
+
+-- hcom, for paths
+def hcomPath (A : U 0) (x y : A) (u v : x = y) (p : u = v) :
+    Path (i. Path (r. Path (s. hcom r s (x = y) [i=0 j. p j] (p r)
+        = (\k. hcom r s A [i=0 j. p j k; k=0 j. x; k=1 j. y] (p r k))) refl refl) (\s. refl) (\s. refl))
+      (\r s. refl) (\r s. refl) :=
+  \i r s. refl
+
+-- hcom, for data
+def hcomList (A : U 0) (x y : A) (p : x = y) (xs ys : List A) (q : xs = ys) :
+    Path (i. Path (r. Path (s. hcom r s (List A) [i=0 j. cons (p j) (q j)] (cons (p r) (q r))
+        = (cons (hcom r s A [i=0 j. p j] (p r)) (hcom r s (List A) [i=0 j. q j] (q r)) : List A)) refl refl) (\s. refl) (\s. refl))
+      (\r s. refl) (\r s. refl) :=
+  \i r s. refl
+
+-- hcom, for types
+def hcomUniverse (A B : U 0) (p : A = B) :
+    Path (i. Path (r. Path (s. hcom r s (U 0) [i=0 j. p j] (p r)
+        = Glue (p r)
+            [ i=0. p s, coe r s (j. Equiv (p j) (p r)) (idEquiv (p r))
+            ; r=s. p r, idEquiv (p r) ]) refl refl) (\s. refl) (\s. refl))
+      (\r s. refl) (\r s. refl) :=
+  \i r s. refl
+
+-- hcom, for Glue
+erased def hcomGlue (A B : U 0) (e : Equiv A B) (x x' : A) (y y' : B)
+    (a : Path (k. ua A B e k) x y) (b : Path (k. ua A B e k) x' y') (p : x = x') (q : y = y')
+    (v : Path (k. a k = b k) p q) :
+    Path (k. Path (i. Path (r. Path (s. hcom r s (ua A B e k) [i=0 j. v k j] (v k r)
+        = (glue
+            (hcom r s B
+              [ i=0 j. unglue (v k j)
+              ; k=0 j. e.1 (hcom r j A [i=0 j. p j] (p r))
+              ; k=1 j. hcom r j B [i=0 j. q j] (q r) ]
+              (unglue (v k r)))
+            [ k=0. hcom r s A [i=0 j. p j] (p r)
+            ; k=1. hcom r s B [i=0 j. q j] (q r) ] : ua A B e k))
+      refl refl) (\s. refl) (\s. refl)) (\r s. refl) (\r s. refl))
+      (\i r s. refl) (\i r s. refl) :=
+  \k i r s. refl
+
+-- coe, for Glue, with a face that is constant along the line
+erased def coeGlue (A A' B B' : U 0) (p : A = A') (q : B = B') (e : Equiv A B) (e' : Equiv A' B')
+    (E : Path (i. Equiv (p i) (q i)) e e')
+    (x : A) (x' : A') (a : Path (i. p i) x x')
+    (y : Glue B []) (y' : Glue B' []) (b : Path (i. Glue (q i) []) y y')
+    (w : Path (k. Glue B [k=0. A, e]) x y) (w' : Path (k. Glue B' [k=0. A', e']) x' y')
+    (v : Path (i. Path (k. Glue (q i) [k=0. p i, E i]) (a i) (b i)) w w') :
+    Path (k. Path (r. Path (s. coe r s (i. Glue (q i) [k=0. p i, E i]) (v r k)
+        = (glue
+            (hcom 1 0 (q s)
+              [ k=0 j. (hcom 0 1 (fiber (p s) (q s) (E s).1 ((E s).1 (coe r s (i. p i) (a r))))
+                  [ 0=0 j. ((E s).2 ((E s).1 (coe r s (i. p i) (a r)))).2 (coe r s (i. p i) (a r), refl) j ]
+                  ((E s).2 ((E s).1 (coe r s (i. p i) (a r)))).1).2 j
+              ; r=s j. unglue (v r k) ]
+              (hcom r s (q s)
+                [k=0 i. coe i s (i. q i) ((E i).1 (coe r i (i. p i) (a r)))]
+                (coe r s (i. q i) (unglue (v r k)))))
+            [k=0. coe r s (i. p i) (a r)] : Glue (q s) [k=0. p s, E s])) refl refl) (\s. refl) (\s. refl))
+      (\r s. refl) (\r s. refl) :=
+  \k r s. refl
+
+-- coe, for Glue, with the faces of `ua`, which change along the line. At the
+-- ends of the line, `unglue` is the function of the equivalence.
+erased def unglueUa (A B : U 0) (e : Equiv A B) : Path (i. ua A B e i -> B) e.1 (\x. x) :=
+  \i g. unglue g
+
+erased def coeUa (A B : U 0) (e : Equiv A B) (x : A) (y : B) (v : Path (i. ua A B e i) x y) :
+    Path (r. Path (s. coe r s (i. ua A B e i) (v r)
+        = (glue
+            (hcom 1 0 B
+              [ s=0 j. (hcom 0 1 (fiber A B e.1 (hcom r s B [] (coe r s (i. B) (unglueUa A B e r (v r)))))
+                  [r=s j. (e.2 (hcom r s B [] (coe r s (i. B) (unglueUa A B e r (v r))))).2 (v r, refl) j]
+                  (e.2 (hcom r s B [] (coe r s (i. B) (unglueUa A B e r (v r))))).1).2 j
+              ; s=1 j. (hcom 0 1 (fiber B B (\x. x) (hcom r s B [] (coe r s (i. B) (unglueUa A B e r (v r)))))
+                  [r=s j. ((idEquiv B).2 (hcom r s B [] (coe r s (i. B) (unglueUa A B e r (v r))))).2 (v r, refl) j]
+                  ((idEquiv B).2 (hcom r s B [] (coe r s (i. B) (unglueUa A B e r (v r))))).1).2 j
+              ; r=s j. unglueUa A B e r (v r) ]
+              (hcom r s B [] (coe r s (i. B) (unglueUa A B e r (v r)))))
+            [ s=0. (hcom 0 1 (fiber A B e.1 (hcom r s B [] (coe r s (i. B) (unglueUa A B e r (v r)))))
+                [r=s j. (e.2 (hcom r s B [] (coe r s (i. B) (unglueUa A B e r (v r))))).2 (v r, refl) j]
+                (e.2 (hcom r s B [] (coe r s (i. B) (unglueUa A B e r (v r))))).1).1
+            ; s=1. (hcom 0 1 (fiber B B (\x. x) (hcom r s B [] (coe r s (i. B) (unglueUa A B e r (v r)))))
+                [r=s j. ((idEquiv B).2 (hcom r s B [] (coe r s (i. B) (unglueUa A B e r (v r))))).2 (v r, refl) j]
+                ((idEquiv B).2 (hcom r s B [] (coe r s (i. B) (unglueUa A B e r (v r))))).1).1 ]
+            : ua A B e s)) refl refl)
+      (\s. refl) (\s. refl) :=
+  \r s. refl

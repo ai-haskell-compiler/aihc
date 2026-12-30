@@ -56,7 +56,9 @@ executable aihc-dev
     Aihc.Grin.Fuzz
     Aihc.Json.Decode
     Aihc.Json.Value
+    Aihc.Testing.Desugar
     Aihc.Testing.Extensions
+    Aihc.Testing.Fixture
     Aihc.Testing.RuntimeArchive
     Aihc.Yaml
     GrinGolden

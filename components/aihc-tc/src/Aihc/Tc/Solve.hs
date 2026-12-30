@@ -48,7 +48,7 @@ import Aihc.Tc.Solve.Injective (improveInjectivity)
 import Aihc.Tc.Solve.Interact (improveSharedFamilyApplications)
 import Aihc.Tc.Solve.NormalForm (differentConstructors, givenNormalRules, normalForm, rewritePredicateWithRules, unfoldBreakers)
 import Aihc.Tc.Solve.Worklist
-import Aihc.Tc.Types (Pred (..), TcKinds, TcType (..), TyVarId, Unique, isUnknownConstraint, samePred, sameTyVar, sameType, tvKind, tvName, typeMentionsMeta)
+import Aihc.Tc.Types (Pred (..), TcKinds, TcType (..), TyVarId, foldMapPredParts, foldMapTypeParts, isUnknownConstraint, predMetas, samePred, sameTyVar, sameType, tvKind, tvName, typeMentionsMeta, typeMetas)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Monad (filterM, forM_, unless, when, (<=<))
 import Data.List (nub, partition)
@@ -283,7 +283,7 @@ floatableWanteds = floatAll [] []
             DictSolved -> pure (Just [])
             DictStuck _ -> do
               overflowed <- depthLimitReached
-              if overflowed || null (predMetaVars predicate)
+              if overflowed || null (predMetas predicate)
                 then pure Nothing
                 else do
                   reduced <- reduceByInstance WaitForGivens givens ct
@@ -338,9 +338,9 @@ mentionsInnerSkolem predicate = do
         where
           continue kind = do
             kind' <- zonkType kind
-            anyInner (part : seen) (map TcTyVar (typeTyVars kind') <> map TcMetaTv (typeMetaVars kind') <> parts)
+            anyInner (part : seen) (map TcTyVar (typeTyVars kind') <> map TcMetaTv (typeMetas kind') <> parts)
   zonked <- zonkPred predicate
-  anyInner [] (map TcTyVar (predTyVars zonked) <> map TcMetaTv (predMetaVars zonked))
+  anyInner [] (map TcTyVar (predTyVars zonked) <> map TcMetaTv (predMetas zonked))
 
 -- | Split the residual wanteds of a binding group. The first result is the
 -- trapped wanteds. They mention a skolem of a scope below the group, thus
@@ -508,7 +508,7 @@ instanceDependencyEqualities dictionaries = do
       saved <- getTcState
       fresh <- mapM (\position -> (,) position <$> (freshMetaTvOfKind =<< tcTypeKind (arguments !! position))) stuck
       let copy = ClassPred className [fromMaybe argument (lookup position fresh) | (position, argument) <- zip [0 ..] arguments]
-          knownMetas = concatMap typeMetaVars arguments
+          knownMetas = concatMap typeMetas arguments
       evidence <- freshEvVar
       branchGivens <- mapM (zonkPred . ctPred) (ctBranchGivens ct)
       _ <- withTrialSolve . withGivenPredicates branchGivens $ solveConstraints [mkWantedCt copy evidence (ctOrigin ct) (ctLoc ct)]
@@ -517,7 +517,7 @@ instanceDependencyEqualities dictionaries = do
       pure
         [ EqPred (arguments !! position) result
         | ((position, _), result) <- zip fresh results,
-          all (`elem` knownMetas) (typeMetaVars result)
+          all (`elem` knownMetas) (typeMetas result)
         ]
 
 -- | Improve one stuck equality that left a scope with givens, with those
@@ -746,7 +746,7 @@ waitingGivens :: Ct -> TcM [Pred]
 waitingGivens ct = do
   scopeGivens <- getGivenPredicates
   givens <- mapM zonkPred (map ctPred (ctBranchGivens ct) <> scopeGivens)
-  pure (nub (filter (not . null . predMetaVars) givens))
+  pure (nub (filter (not . null . predMetas) givens))
 
 -- | Add givens to the givens that a wanted keeps. The solver then tries the
 -- wanted again when one of them changes, and a local binding group does not
@@ -1002,7 +1002,7 @@ solveWantedWithGivens skolems branchGivens givenEqualities ct = do
           -- the parts of the meta variable wait for the enclosing scope.
           predicate <- zonkPred (ctPred stuck)
           let mixed =
-                not (null (predMetaVars predicate))
+                not (null (predMetas predicate))
                   && any (`elem` skolems) (predTyVars predicate)
           parts <- if mixed then splitTypeable stuck {ctPred = predicate} else pure Nothing
           case parts of
@@ -1111,7 +1111,7 @@ deferOrReport skolems givenPredicates stuck = do
   -- A given can also wait for a meta variable, as the given of a match on
   -- a scrutinee whose type the enclosing scope fixes does.
   familyWaits <- familyArgumentMentionsMeta
-  let waits = not (null (predMetaVars predicate)) || not (all (null . predMetaVars) givens)
+  let waits = not (null (predMetas predicate)) || not (all (null . predMetas) givens)
       -- A given that is still an unknown constraint can prove a wanted
       -- with a skolem of the branch when it gets its form. In a local
       -- function without a signature, the match on @EV a@ of @data EV c =
@@ -1138,61 +1138,28 @@ deferOrReport skolems givenPredicates stuck = do
         [ stuck
             { ctPred = predicate,
               ctBranchSkolems = [skolem | familyEquality, skolem <- skolems] <> ctBranchSkolems stuck,
-              ctBranchOuterMetas = [meta | familyEquality, meta <- predMetaVars predicate] <> ctBranchOuterMetas stuck
+              ctBranchOuterMetas = [meta | familyEquality, meta <- predMetas predicate] <> ctBranchOuterMetas stuck
             }
         ]
     else do
       reportUnsolvedDict stuck
       pure []
 
-predMetaVars :: Pred -> [Unique]
-predMetaVars predicate =
-  case predicate of
-    ClassPredApp _ classKindArguments arguments -> concatMap typeMetaVars (classKindArguments <> arguments)
-    EqPred left right -> typeMetaVars left <> typeMetaVars right
-    IParamPred _ payload -> typeMetaVars payload
-    IrredPred constraint -> typeMetaVars constraint
-    QuantifiedPred _ antecedents consequent -> concatMap predMetaVars antecedents <> predMetaVars consequent
-
-typeMetaVars :: TcType -> [Unique]
-typeMetaVars ty =
-  case ty of
-    TcMetaTv unique -> [unique]
-    TcArrowTy -> []
-    TcTyLit {} -> []
-    TcTyVar _ -> []
-    TcKindedTyCon _ kindArguments -> concatMap typeMetaVars kindArguments
-    TcTyConApp _ kindArguments arguments -> concatMap typeMetaVars kindArguments <> concatMap typeMetaVars arguments
-    TcFunTy argument result -> typeMetaVars argument <> typeMetaVars result
-    TcForAllTy _ body -> typeMetaVars body
-    TcQualTy predicates body -> concatMap predMetaVars predicates <> typeMetaVars body
-    TcAppTy function argument -> typeMetaVars function <> typeMetaVars argument
-
 predTyVars :: Pred -> [TyVarId]
 predTyVars predicate =
   case predicate of
-    ClassPredApp _ classKindArguments arguments -> concatMap typeTyVars (classKindArguments <> arguments)
-    EqPred left right -> typeTyVars left <> typeTyVars right
-    IParamPred _ payload -> typeTyVars payload
-    IrredPred constraint -> typeTyVars constraint
     -- The kind of a binder can mention an earlier binder, as the @k@ of
     -- @forall k (a :: k). C a@. Such a variable is bound, not free.
     QuantifiedPred variables antecedents consequent ->
       filter (`notElem` variables) (concatMap (typeTyVars . tvKind) variables <> concatMap predTyVars antecedents <> predTyVars consequent)
+    _ -> foldMapPredParts (const mempty) typeTyVars predicate
 
 typeTyVars :: TcType -> [TyVarId]
 typeTyVars ty =
   case ty of
     TcTyVar tyVar -> [tyVar]
-    TcMetaTv _ -> []
-    TcArrowTy -> []
-    TcTyLit {} -> []
-    TcKindedTyCon _ kindArguments -> concatMap typeTyVars kindArguments
-    TcTyConApp _ kindArguments arguments -> concatMap typeTyVars kindArguments <> concatMap typeTyVars arguments
-    TcFunTy argument result -> typeTyVars argument <> typeTyVars result
     TcForAllTy tyVar body -> typeTyVars (tvKind tyVar) <> filter (/= tyVar) (typeTyVars body)
-    TcQualTy predicates body -> concatMap predTyVars predicates <> typeTyVars body
-    TcAppTy function argument -> typeTyVars function <> typeTyVars argument
+    _ -> foldMapTypeParts predTyVars typeTyVars ty
 
 rewritePred :: TcKinds -> [(TcType, TcType)] -> Pred -> Pred
 rewritePred kinds equalities predicate =

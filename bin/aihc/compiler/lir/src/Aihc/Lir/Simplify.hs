@@ -380,7 +380,7 @@ duplicateInvariantLoads uses function
       Map.filterWithKey (\var _ -> MonoidMap.get var uses > 1 && MonoidMap.get var compareReads == MonoidMap.get var uses) definitions
     names = Set.fromList (map (unVar . fst) (functionParameters function) <> [unVar name | block <- functionBlocks function, name <- map fst (blockParameters block) <> concatMap instructionResults (blockInstructions block)])
     fresh count (Var base) =
-      let candidate n = base <> "$load" <> tshow n
+      let candidate n = base <> "$load" <> T.show n
           search n
             | Set.member (candidate n) names = search (n + 1)
             | otherwise = (n + 1, Var (candidate n))
@@ -401,7 +401,6 @@ duplicateInvariantLoads uses function
         (OperandVar var, OperandLiteral _) | Just load <- Map.lookup var candidates -> Just (var, load, True)
         (OperandLiteral _, OperandVar var) | Just load <- Map.lookup var candidates -> Just (var, load, False)
         _ -> Nothing
-    tshow = T.pack . show
 
 -- | Split a branch on the conjunction or the disjunction of two Booleans
 -- into two branches. A target computes each Boolean with a compare and a
@@ -452,7 +451,7 @@ splitConditionBranches uses function
                   }
            in head' : split (count + 1) tail'
     freshLabel count (Label base) =
-      let candidate n = Label (base <> "$next" <> tshow n)
+      let candidate n = Label (base <> "$next" <> T.show n)
           search n
             | Set.member (candidate n) labels = search (n + 1)
             | otherwise = candidate n
@@ -494,7 +493,6 @@ splitConditionBranches uses function
       Call {} -> True
       CallIndirect {} -> True
       _ -> False
-    tshow = T.pack . show
 
 -- | Send a jump that decides the switch of its destination straight to the
 -- destination of the switch. The block of the switch holds only a few
@@ -585,8 +583,7 @@ threadDecidedSwitches uses function
       _ -> Nothing
 
 -- | Drop each block that no path from the entry reaches. A pass that changes
--- the destination of a jump can leave such a block. It costs code, and LLVM
--- refuses one that has parameters.
+-- the destination of a jump can leave such a block. It costs code.
 dropUnreachedBlocks :: Function -> Function
 dropUnreachedBlocks function
   | all isReached blocks = function

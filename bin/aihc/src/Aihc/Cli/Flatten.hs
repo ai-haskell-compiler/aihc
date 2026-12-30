@@ -15,6 +15,7 @@ module Aihc.Cli.Flatten
   )
 where
 
+import Aihc.Cli.CommandCaches (newCommandCaches)
 import Aihc.Cli.Install (ModuleCompileConfig (..), installPlanned, planInstall)
 import Aihc.Cli.Options (FlattenOptions (..), InstallOptions (..))
 import Aihc.Cli.Progress (ProgressReporter, withProgress)
@@ -48,8 +49,9 @@ flattenWith reporter adjust options = do
   -- build makes code only for the dependencies. See
   -- 'Aihc.Cli.Install.dependencyCompileConfig'.
   let install = (flattenInstall options) {installReinstall = True}
-  plan <- planInstall reporter install
-  void (installPlanned reporter install (\config -> (adjust config) {compileNoCode = True, compileFlatRoot = Just output, compileFlatHidden = flattenAllowHidden options}) plan)
+  caches <- newCommandCaches
+  plan <- planInstall caches reporter install
+  void (installPlanned caches reporter install (\config -> (adjust config) {compileNoCode = True, compileFlatRoot = Just output, compileFlatHidden = flattenAllowHidden options}) plan)
   copyPackageFiles (planSourcePath plan) output
   pure output
 

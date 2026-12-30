@@ -10,6 +10,8 @@ module Aihc.Arm64.Assemble
     Arm64FloatOp (..),
     Arm64AtomicOp (..),
     assembleMachO,
+    assembleElf,
+    applyElfStatement,
     addSubImmediate,
     logicalImmediate,
     scaledOffset,
@@ -35,6 +37,7 @@ module Aihc.Arm64.Assemble
   )
 where
 
+import Aihc.Native.Elf (writeArm64Elf)
 import Aihc.Native.MachO (writeArm64MachO)
 import Aihc.Native.Object
 import Control.Monad.ST (ST)
@@ -61,7 +64,9 @@ data Arm64Statement
   | Arm64QuadSymbol !Text
   | -- | The address of a symbol plus a constant addend.
     Arm64QuadSymbolAddend !Text !Int64
-  | -- | The 32-bit distance from the second symbol to the first one.
+  | -- | The 32-bit distance from the second symbol to the first one. The
+    -- second symbol must be the label just after the word, because an ELF
+    -- object can only give the distance from the word.
     Arm64Distance !Text !Text
   | Arm64Bytes !ByteString
   | -- | An atomic access cannot join another memory access.
@@ -296,6 +301,18 @@ data Arm64Instruction
     -- register with the expected value, which receives the old value, the
     -- register with the replacement, and the base register.
     ArmCas !Int !Bool !Bool !Arm64Register !Arm64Register !Arm64Register
+  | -- | An atomic operation as a loop with an exclusive load and an
+    -- exclusive store: the access size in bytes, the acquire and release
+    -- flags, the operand register, the result register, and the base register.
+    -- The last two registers are scratch: one for the new value, and one for
+    -- the status of the store. All registers must be different. The loop is one
+    -- statement, so no memory access can go between its instructions.
+    ArmExclusiveAtomic !Arm64AtomicOp !Int !Bool !Bool !Arm64Register !Arm64Register !Arm64Register !Arm64Register !Arm64Register
+  | -- | A compare and swap as such a loop: the access size in bytes, the
+    -- acquire and release flags, the expected value, the replacement, the
+    -- register that receives the old value, the base register, and a scratch
+    -- register. The loop does not change the flags.
+    ArmExclusiveCas !Int !Bool !Bool !Arm64Register !Arm64Register !Arm64Register !Arm64Register !Arm64Register
   | -- | @ldar@ and @stlr@: the access size in bytes, the value register, and
     -- the base register.
     ArmLdar !Int !Arm64Register !Arm64Register
@@ -304,13 +321,18 @@ data Arm64Instruction
     ArmDmb !Bool
   deriving (Eq, Show)
 
--- | The LSE operations that give the old value: @swp@, @ldadd@, and @ldset@.
--- They need ARMv8.1, which every Apple ARM64 processor has.
+-- | The atomic operations that give the old value. An 'ArmAtomic' uses the
+-- LSE instructions @swp@, @ldadd@, and @ldset@. They need ARMv8.1, which every
+-- Apple ARM64 processor has. An 'ArmExclusiveAtomic' does the same with the
+-- ARMv8.0 instructions.
 data Arm64AtomicOp = ArmSwp | ArmLdadd | ArmLdset
   deriving (Eq, Show)
 
 assembleMachO :: [Arm64Statement] -> Either ObjectError BL.ByteString
 assembleMachO statements = assembleObject id writeArm64MachO (`applyStatements` statements)
+
+assembleElf :: [Arm64Statement] -> Either ObjectError BL.ByteString
+assembleElf statements = assembleObject id writeArm64Elf (\object -> applyAll (applyElfStatement object) statements)
 
 -- | Apply a list of statements to an object.
 applyStatements :: Object s -> [Arm64Statement] -> ST s (Either ObjectError ())
@@ -355,6 +377,7 @@ arm64Bytes = Arm64Bytes
 arm64Instruction :: Arm64Instruction -> Arm64Statement
 arm64Instruction = Arm64Code
 
+-- | Encode one statement for a Mach-O object.
 applyStatement :: Object s -> Arm64Statement -> ST s (Either ObjectError ())
 applyStatement object statement =
   case statement of
@@ -380,6 +403,17 @@ applyStatement object statement =
       | otherwise -> emitItem object (Bytes value)
     Arm64AtomicCode instruction -> emitItems object (encodeInstruction instruction)
     Arm64Code instruction -> emitItems object (encodeInstruction instruction)
+
+-- | Encode one statement for an ELF object. An ELF relocation holds its addend,
+-- so the section bytes stay zero. ELF has no relocation for the distance
+-- between two symbols. The base of an 'Arm64Distance' is the label just after
+-- the word, so the distance starts four bytes after the word.
+applyElfStatement :: Object s -> Arm64Statement -> ST s (Either ObjectError ())
+applyElfStatement object statement =
+  case statement of
+    Arm64QuadSymbolAddend symbol addend -> emitItem object (Apply (Fixup Absolute64 (SymbolName symbol) addend 8 0))
+    Arm64Distance symbol _ -> emitItem object (Apply (Fixup Arm64Pc32 (SymbolName symbol) (-4) 4 0))
+    _ -> applyStatement object statement
 
 -- | The bytes that pad a section: @nop@ in text, and zero elsewhere.
 alignmentFill :: Maybe SectionRole -> ByteString
@@ -534,6 +568,22 @@ encodeInstruction instruction =
             .|. registerNumber (registerInfo base) `shiftL` 5
             .|. registerNumber (registerInfo replacement)
         ]
+    ArmExclusiveAtomic op size acquire release source result base new status ->
+      loadExclusive size acquire result base
+        <> ( case op of
+               ArmSwp -> []
+               ArmLdadd -> encodeInstruction (ArmAdd new result (Arm64RegisterValue source))
+               ArmLdset -> encodeInstruction (ArmOrr new result (Arm64RegisterValue source))
+           )
+        <> storeExclusive size release status (case op of ArmSwp -> source; _ -> new) base
+        <> words32 [branchBackNonzero (case op of ArmSwp -> 2; _ -> 3) status]
+    ArmExclusiveCas size acquire release expected replacement result base status ->
+      loadExclusive size acquire result base
+        <> encodeInstruction (ArmEor status result (Arm64RegisterValue expected))
+        -- A different value leaves the loop: @cbnz status, end@.
+        <> words32 [compareNonzero status .|. (3 `shiftL` 5)]
+        <> storeExclusive size release status replacement base
+        <> words32 [branchBackNonzero 4 status]
     ArmLdar size value base -> words32 [0x08dffc00 .|. accessSizeField size .|. registerNumber (registerInfo base) `shiftL` 5 .|. registerNumber (registerInfo value)]
     ArmStlr size value base -> words32 [0x089ffc00 .|. accessSizeField size .|. registerNumber (registerInfo base) `shiftL` 5 .|. registerNumber (registerInfo value)]
     ArmDmb loadsOnly -> words32 [if loadsOnly then 0xd50339bf else 0xd5033bbf]
@@ -911,6 +961,28 @@ compareBranch base source target =
       width = if registerWidth register == 64 then 0x80000000 else 0
    in words32 [(base `xorWord32` 0x01000000) .|. width .|. registerNumber register .|. (2 `shiftL` 5)]
         <> branchItem 0x14000000 Arm64CondBranch26 target
+
+-- | @ldxr@ or @ldaxr@.
+loadExclusive :: Int -> Bool -> Arm64Register -> Arm64Register -> [Item]
+loadExclusive size acquire result base =
+  words32 [0x085f7c00 .|. accessSizeField size .|. (if acquire then 0x8000 else 0) .|. registerNumber (registerInfo base) `shiftL` 5 .|. registerNumber (registerInfo result)]
+
+-- | @stxr@ or @stlxr@. The status register receives zero when the store is
+-- done.
+storeExclusive :: Int -> Bool -> Arm64Register -> Arm64Register -> Arm64Register -> [Item]
+storeExclusive size release status value base =
+  words32 [0x08007c00 .|. accessSizeField size .|. (if release then 0x8000 else 0) .|. registerNumber (registerInfo status) `shiftL` 16 .|. registerNumber (registerInfo base) `shiftL` 5 .|. registerNumber (registerInfo value)]
+
+-- | @cbnz@ with an offset of zero.
+compareNonzero :: Arm64Register -> Word32
+compareNonzero register = 0x35000000 .|. (if registerWidth info == 64 then 0x80000000 else 0) .|. registerNumber info
+  where
+    info = registerInfo register
+
+-- | @cbnz@ of the low 32 bits to an instruction that is the given number of
+-- instructions back.
+branchBackNonzero :: Word32 -> Arm64Register -> Word32
+branchBackNonzero count register = 0x35000000 .|. registerNumber (registerInfo register) .|. (((0x80000 - count) .&. 0x7ffff) `shiftL` 5)
 
 branchItem :: Word32 -> FixupKind -> Name -> [Item]
 branchItem = fixupItem

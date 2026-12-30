@@ -9,7 +9,6 @@ import Aihc.Json.Decode qualified as D
 import Aihc.Json.Value (Value)
 import Aihc.Lir qualified as Lir
 import Aihc.Lir.Lower (defaultModuleSettings)
-import Aihc.Llvm.Lir (CodeGoal (..))
 import Aihc.Native (NativeTarget)
 import Aihc.Yaml (decodeYaml)
 import Control.Exception (SomeException, displayException, try)
@@ -49,7 +48,7 @@ failureFixtures target = do
         "grin" -> do
           program <- checked (Grin.parseProgram source)
           gc <- Grin.lowerGc <$> checked (Grin.toCpsGrin program)
-          pure (\path -> Nothing <$ compileGrinTo False defaultModuleSettings FastCode target Nothing gc (path <> ".s") path)
+          pure (\path -> Nothing <$ compileGrinTo False defaultModuleSettings target Nothing gc (path <> ".s") path)
         _ -> assertFailure "Unknown source language."
       forM_ [False, True] $ \existing ->
         withSystemTempDirectory "aihc-object-failure" $ \directory -> do

@@ -44,16 +44,19 @@ module Aihc.Tc.Solve.Defaulting
   )
 where
 
-import Aihc.Tc.Constraint (Ct (..), CtOrigin (..), mkWantedCt)
+import Aihc.Tc.Constraint (Ct (..), CtOrigin (..))
 import Aihc.Tc.Env (TyConInfo (..))
 import Aihc.Tc.Generalize (predMetaVars)
-import Aihc.Tc.Monad (TcM, freshEvVar, getDefaultTypes, getExtendedDefaultRules, getOverloadedStrings, listTyConType, lookupTyCon, reductionOverflowed, stringType, tcSpeculate, unitType, writeMetaTv)
+import Aihc.Tc.Monad (TcM, getDefaultTypes, getExtendedDefaultRules, getOverloadedStrings, listTyConType, lookupTyCon, newWanted, reductionOverflowed, stringType, tcSpeculate, unitType, writeMetaTv)
 import Aihc.Tc.Solve.Dict (DictResult (..), contextByInstance, solveDict)
 import Aihc.Tc.Solve.Family (reducePredFamilies)
-import Aihc.Tc.Types (Pred (..), TcType (..), TyCon (..), Unique)
+import Aihc.Tc.Types (Exact (..), Pred (..), TcType (..), TyCon (..), Unique)
 import Aihc.Tc.Zonk (zonkPred)
+import Control.Monad ((<=<))
+import Data.Either (lefts, rights)
 import Data.List (nub)
 import Data.Maybe (mapMaybe)
+import Data.Set qualified as Set
 import Data.Text (Text)
 
 -- | Apply Haskell 2010 defaulting to the ambiguous meta-variables of a set of
@@ -93,7 +96,7 @@ headNormalForm constraint = do
   overflowed <- reductionOverflowed predicate
   if overflowed
     then pure [predicate]
-    else reduceToHeadNormalForm reductionDepthLimit constraint
+    else reduceToHeadNormalForm constraint
 
 -- | Reduce a class constraint to head normal form through the instance that
 -- matches it, as Haskell 2010 section 4.5.3 does before defaulting.
@@ -111,18 +114,29 @@ headNormalForm constraint = do
 -- The reduction is only a view for the group test. It binds no evidence and
 -- no kind meta-variable. The depth limit stops an instance chain that does
 -- not terminate.
-reduceToHeadNormalForm :: Int -> Ct -> TcM [Pred]
-reduceToHeadNormalForm depth constraint = do
-  predicate <- reducePredFamilies =<< zonkPred (ctPred constraint)
-  case predicate of
-    ClassPred _ [TcMetaTv _] -> pure [predicate]
-    ClassPred _ _
-      | depth > 0 -> do
-          context <- contextByInstance constraint {ctPred = predicate}
-          case context of
-            Just parts -> concat <$> mapM (reduceToHeadNormalForm (depth - 1)) parts
-            Nothing -> pure [predicate]
-    _ -> pure [predicate]
+--
+-- The reduction goes one instance step at a time for all the parts, and it
+-- reduces each different part one time. An instance can need one constraint
+-- at two places, or it can need itself again. If each place was reduced,
+-- each step would double the work. A part that comes again adds no
+-- constraint to the group.
+reduceToHeadNormalForm :: Ct -> TcM [Pred]
+reduceToHeadNormalForm constraint = go reductionDepthLimit Set.empty [ctPred constraint]
+  where
+    go _ _ [] = pure []
+    go depth seen parts = do
+      predicates <- mapM (reducePredFamilies <=< zonkPred) parts
+      let new = Set.fromList (map Exact predicates) `Set.difference` seen
+      steps <- mapM (step depth) (Set.toList new)
+      (lefts steps <>) <$> go (depth - 1) (new <> seen) (concat (rights steps))
+    -- The predicate if it is in head normal form, or else its parts.
+    step depth (Exact predicate) =
+      case predicate of
+        ClassPred _ [TcMetaTv _] -> pure (Left predicate)
+        ClassPred _ _
+          | depth > 0 ->
+              maybe (Left predicate) (Right . map ctPred) <$> contextByInstance constraint {ctPred = predicate}
+        _ -> pure (Left predicate)
 
 -- | The number of instance steps that 'reduceToHeadNormalForm' takes at
 -- most.
@@ -208,8 +222,7 @@ firstSatisfying (candidate : rest) classes = do
 -- instance contexts count, then discards everything it did.
 hasInstance :: TcType -> TyCon -> TcM Bool
 hasInstance ty className = tcSpeculate $ do
-  evidence <- freshEvVar
-  let constraint = mkWantedCt (ClassPred className [ty]) evidence (InstOrigin (tyConName className)) Nothing
+  constraint <- newWanted (InstOrigin (tyConName className)) Nothing (ClassPred className [ty])
   result <- solveDict constraint
   case result of
     DictSolved -> pure True

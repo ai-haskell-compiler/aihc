@@ -7,7 +7,7 @@ import Aihc.Dev.Stackage.Queue (runBuilds)
 import Aihc.Dev.Stackage.Report
 import Aihc.Dev.Stackage.Snapshot
 import Aihc.Hackage.Package (Arch (..), OS (..), mkPackageName, parsePackageDescription, unPackageName)
-import Aihc.Native (NativeTarget (..))
+import Aihc.Native (Amd64Level (..), NativeTarget (..))
 import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
 import Aihc.Parser.Syntax (Extension (..))
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..))
@@ -131,7 +131,7 @@ stackageTests =
       -- changed, or uses flat text with --no-flatten.
       testCase "the corpus uses only the flat text of the same patches" . withSystemTempDirectory "stackage" $ \state -> do
         let paths = statePaths state
-            options flatten = PrepareOptions {prepareTarget = LinuxAmd64, prepareFlatten = flatten, prepareFlattenSeconds = 1, prepareFlattenJobs = 1, prepareRetry = False}
+            options flatten = PrepareOptions {prepareTarget = LinuxAmd64 Amd64Modern, prepareFlatten = flatten, prepareFlattenSeconds = 1, prepareFlattenJobs = 1, prepareRetry = False}
         createDirectoryIfMissing True (stateFlat paths </> "a-1")
         writeText (stateFlat paths </> "a-1" </> ".aihc-patches") "patches 12\n"
         found <- sequence [hasFlatText (options flatten) paths "a-1" patches | (flatten, patches) <- [(True, Just "12"), (True, Just "34"), (True, Nothing), (False, Just "12")]]
@@ -140,7 +140,7 @@ stackageTests =
       -- although the new compiler can flatten it.
       testCase "a failure counts only for the same compiler and the same patches" . withSystemTempDirectory "stackage" $ \state -> do
         let paths = statePaths state
-            options retry = PrepareOptions {prepareTarget = LinuxAmd64, prepareFlatten = True, prepareFlattenSeconds = 1, prepareFlattenJobs = 1, prepareRetry = retry}
+            options retry = PrepareOptions {prepareTarget = LinuxAmd64 Amd64Modern, prepareFlatten = True, prepareFlattenSeconds = 1, prepareFlattenJobs = 1, prepareRetry = retry}
         createDirectoryIfMissing True (takeDirectory (flattenFailedPath paths "a-1"))
         writeText (flattenFailedPath paths "a-1") ("failed\n" <> failureRecord "old" (Just "12"))
         -- A record of a version that did not store the compiler.

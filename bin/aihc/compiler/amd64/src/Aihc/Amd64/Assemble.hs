@@ -3,6 +3,7 @@ module Aihc.Amd64.Assemble
   ( Amd64Statement (..),
     Amd64Instruction (..),
     Amd64BitCountOp (..),
+    Amd64BitScanOp (..),
     Amd64Bmi2Op (..),
     Amd64AtomicOp (..),
     Amd64Register (..),
@@ -196,6 +197,11 @@ data Amd64SseOp
 data Amd64BitCountOp = AmdPopcnt | AmdLzcnt | AmdTzcnt
   deriving (Eq, Show)
 
+-- | The bit scans of the x86-64 baseline: from the lowest and from the
+-- highest bit.
+data Amd64BitScanOp = AmdBsf | AmdBsr
+  deriving (Eq, Show)
+
 -- | The BMI2 parallel bit operations.
 data Amd64Bmi2Op = AmdPdep | AmdPext
   deriving (Eq, Show)
@@ -304,7 +310,7 @@ data Amd64Instruction
     AmdSse !Amd64SseOp !Bool !Int !Int
   | -- | @vfmadd213sd@ or @vfmadd213ss@ with the double flag and the three
     -- registers: @xmm1 = xmm2 * xmm1 + xmm3@ with one rounding. It needs
-    -- FMA3, which the hardware this backend targets has.
+    -- FMA3, which only the modern level uses.
     AmdFma !Bool !Int !Int !Int
   | -- | @ucomisd@ or @ucomiss@.
     AmdUcomis !Bool !Int !Int
@@ -313,12 +319,15 @@ data Amd64Instruction
   | -- | @cvttsd2si r64, xmm@ or @cvttss2si r64, xmm@.
     AmdCvtts2si !Bool !Amd64Register !Int
   | -- | @popcnt@, @lzcnt@, or @tzcnt@ on 64-bit registers. They need SSE4.2,
-    -- LZCNT, and BMI1; the AMD64 target is modern hardware, and a host
-    -- without them uses the LLVM backend.
+    -- LZCNT, and BMI1, which only the modern level of the AMD64 target
+    -- uses.
     AmdBitCount !Amd64BitCountOp !Amd64Register !Amd64Rm
+  | -- | @bsf@ or @bsr@ on 64-bit registers: the index of a set bit. A zero
+    -- operand sets the zero flag and gives no defined result.
+    AmdBitScan !Amd64BitScanOp !Amd64Register !Amd64Rm
   | -- | @pdep@ or @pext@: the destination, the source, and the mask, all
     -- 64-bit registers or all 32-bit registers. The 32-bit form zero-extends
-    -- its result. They need BMI2, which the hardware this backend targets has.
+    -- its result. They need BMI2, which only the modern level uses.
     AmdBmi2 !Amd64Bmi2Op !Amd64Register !Amd64Register !Amd64Register
   | -- | @mulx high, low, source@: the unsigned product of @rdx@ and the
     -- source, without a change of the flags. It needs BMI2.
@@ -567,6 +576,7 @@ encodeInstruction instruction =
     AmdCvtsi2s double xmm source -> bytes (code1 (if double then 0xf2 else 0xf3)) <> encodeRm True (Code 2 0x2a0f) (fromIntegral xmm) (RegisterOperand (registerInfo source)) False noCode
     AmdCvtts2si double destination xmm -> bytes (code1 (if double then 0xf2 else 0xf3)) <> encodeRm True (Code 2 0x2c0f) (registerNumber (registerInfo destination)) (RegisterOperand (xmmRegister xmm)) False noCode
     AmdBitCount op destination source -> bytes (Code 1 0xf3) <> encodeRegisterSource True (escaped (bitCountOpcode op)) destination source
+    AmdBitScan op destination source -> encodeRegisterSource True (escaped (if op == AmdBsf then 0xbc else 0xbd)) destination source
     AmdBmi2 op destination source mask -> encodeVex3 (bmi2Prefix op) 0xf5 destination source mask
     AmdMulx high low source -> encodeVex3 0x3 0xf6 high low source
     AmdAtomic op width destination source ->

@@ -14,19 +14,18 @@ where
 
 import Aihc.Cli.ArtifactCache (hashChunks)
 import Aihc.Hackage.Headers (HeaderTarget (..), compilerHeaderTexts, writeCompilerHeaders)
-import Aihc.Hackage.Package (Arch (..), OS (..), buildArch, buildOS, platformCppOptions, platformMacroNames)
+import Aihc.Hackage.Package (Arch (..), OS (..), platformCppOptions, platformMacroNames)
 import Aihc.Native (NativeTarget (..))
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 
--- | The platform a target's code runs on. The @llvm@ target has no platform
--- of its own: its C is compiled for the host that runs the compiler.
+-- | The platform a target's code runs on.
 cabalPlatformForTarget :: NativeTarget -> (OS, Arch)
 cabalPlatformForTarget target =
   case target of
     AppleArm64 -> (OSX, AArch64)
-    LinuxAmd64 -> (Linux, X86_64)
-    Llvm -> (buildOS, buildArch)
+    LinuxAmd64 _ -> (Linux, X86_64)
+    LinuxArm64 -> (Linux, AArch64)
     Wasm32Wasip3 -> (Wasi, Wasm32)
 
 -- | The @-D@ flags that name the platform a target's code runs on, in the

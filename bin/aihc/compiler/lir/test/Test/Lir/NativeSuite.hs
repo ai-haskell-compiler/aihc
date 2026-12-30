@@ -2,18 +2,18 @@
 
 -- | The Lir pipeline on a native backend: the Lir evaluation fixtures, the
 -- GRIN heap snapshot fixtures lowered through Lir, and the scheduler
--- programs linked with the C runtime. The backend produces an object or a
--- source file that Clang compiles.
+-- programs linked with the C runtime. The backend produces an object.
 module Test.Lir.NativeSuite
   ( NativeBackend (..),
     SnapshotFixture (..),
     snapshotFixture,
+    evaluationTests,
     tests,
     uncheckedTraps,
   )
 where
 
-import Aihc.Cli.Backend (BackendOutput (..), ModuleParts (..), compileGrinTo, compileGrinToFor, compileLirTo, lowerTargetFor)
+import Aihc.Cli.Backend (ModuleParts (..), compileGrinTo, compileGrinToFor, compileLirTo, lowerTargetFor)
 import Aihc.Grin hiding (renderParseError)
 import Aihc.Grin qualified as Grin
 import Aihc.Lir
@@ -21,8 +21,7 @@ import Aihc.Json.Decode qualified as D
 import Aihc.Json.Value qualified as J
 import Aihc.Lir.Interpret (Value (..), renderValues)
 import Aihc.Lir.Lower (LowerTarget, ModuleSettings (..), defaultModuleSettings, heapErasCArguments, lowerEntry, lowerModule, runtimeLirUnit)
-import Aihc.Llvm.Lir (CodeGoal (..))
-import Aihc.Native (NativeTarget (..), executableEntryName, renderNativeTarget)
+import Aihc.Native (NativeTarget (..), backendCompiler, executableEntryName, renderNativeTarget)
 import Aihc.Native.Template (newTemplateCache)
 import Aihc.Parser.Syntax (Extension (ExtendedLiterals, MagicHash, UnboxedSums, UnboxedTuples))
 import Aihc.Resolve (PackageId (..))
@@ -33,7 +32,7 @@ import Aihc.Testing.SchedulerProgram (blackholeSchedulerProgram, schedulerProgra
 import Aihc.Yaml (decodeYamlFile)
 import Control.Concurrent (threadDelay)
 import Control.Exception (bracket, evaluate)
-import Control.Monad (forM, forM_, when, (<=<))
+import Control.Monad (filterM, forM, forM_, when, (<=<))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.List (sort)
@@ -66,11 +65,12 @@ data NativeBackend = NativeBackend
     backendClangArguments :: ![String],
     -- | Whether this host can run the linked programs.
     backendRuns :: !Bool,
+    -- | The command that runs a linked program, for example an emulator with
+    -- its arguments. It is empty when the host runs the programs itself.
+    backendRunner :: ![String],
     -- | The allocated-byte key of the snapshot fixtures.
     backendAllocationKey :: !Text,
-    -- | The extension of a source output.
-    backendSourceExtension :: !String,
-    backendCompile :: !(Module -> Either String BackendOutput)
+    backendCompile :: !(Module -> Either String BL.ByteString)
   }
 
 tests :: NativeBackend -> IO TestTree
@@ -80,10 +80,7 @@ tests backend = do
       snapshotDirectory = root </> "bin" </> "aihc" </> "compiler" </> "grin" </> "test" </> "Test" </> "Fixtures" </> "grin-snapshot"
   names <- sort . filter ((== ".lir") . takeExtension) <$> listDirectory directory
   let cAbiDirectory = root </> "bin/aihc/compiler/native/test/Test/Fixtures/c-abi"
-  cAbiNames <-
-    if backendTarget backend `elem` [AppleArm64, LinuxAmd64]
-      then sort . filter ((== ".lir") . takeExtension) <$> listDirectory cAbiDirectory
-      else pure []
+  cAbiNames <- sort . filter ((== ".lir") . takeExtension) <$> listDirectory cAbiDirectory
   sourceSnapshots <- sort . filter ((== ".yaml") . takeExtension) <$> listDirectory (root </> "bin/aihc/compiler/native/test/Test/Fixtures/source-snapshot")
   snapshots <- sort . filter ((== ".yaml") . takeExtension) <$> listDirectory snapshotDirectory
   pure
@@ -118,6 +115,42 @@ tests backend = do
         ]
     )
 
+-- | The process that runs a linked program with the arguments.
+programProcess :: NativeBackend -> FilePath -> [String] -> CreateProcess
+programProcess backend executable arguments =
+  case backendRunner backend of
+    runner : runnerArguments -> proc runner (runnerArguments <> (executable : arguments))
+    [] -> proc executable arguments
+
+-- | Run a program. When a signal stops the program, QEMU writes a line of its
+-- own to the standard error. That line is not an output of the program.
+readProgram :: CreateProcess -> String -> IO (ExitCode, String, String)
+readProgram process input = do
+  (code, out, err) <- readCreateProcessWithExitCode process input
+  let programLines = filter (not . T.isPrefixOf "qemu: uncaught target signal") (T.splitOn "\n" (T.pack err))
+  pure (code, out, T.unpack (T.intercalate "\n" programLines))
+
+-- | Link with the Clang driver of the target.
+runClang :: NativeBackend -> [String] -> IO (ExitCode, String, String)
+runClang backend arguments = do
+  (compiler, _) <- backendCompiler (backendTarget backend)
+  readProcessWithExitCode compiler (backendClangArguments backend <> arguments) ""
+
+-- | The Lir evaluation fixtures whose text satisfies the predicate.
+evaluationTests :: NativeBackend -> (Text -> Bool) -> IO TestTree
+evaluationTests backend selects = do
+  root <- fromMaybe "." <$> lookupEnv "AIHC_TEST_ROOT"
+  let directory = root </> "bin/aihc/compiler/lir/test/Test/Fixtures/lir/eval"
+  names <- sort . filter ((== ".lir") . takeExtension) <$> listDirectory directory
+  selected <- filterM (fmap selects . TIO.readFile . (directory </>)) names
+  pure (testGroup (backendName backend) (map (fixtureTest backend directory) selected))
+
+writesElf :: NativeTarget -> Bool
+writesElf target = case target of
+  LinuxAmd64 _ -> True
+  LinuxArm64 -> True
+  _ -> False
+
 -- | No backend checks memory alignment or read-only data: neither a native
 -- target nor WebAssembly faults on an unaligned access or on a store to a
 -- read-only section. These interpreter traps therefore have no counterpart
@@ -125,33 +158,23 @@ tests backend = do
 uncheckedTraps :: [FilePath]
 uncheckedTraps = ["trap-misaligned.lir", "trap-read-only.lir"]
 
--- | Write the backend output into the directory and return the path that
--- Clang links.
-writeUnit :: NativeBackend -> FilePath -> String -> BackendOutput -> IO FilePath
-writeUnit backend directory base output =
-  case output of
-    BackendObject object -> do
-      let path = directory </> base <> ".o"
-      BL.writeFile path object
-      pure path
-    BackendSource source -> do
-      let path = directory </> base <> backendSourceExtension backend
-      TIO.writeFile path source
-      pure path
+-- | Write the object into the directory and return the path that Clang links.
+writeUnit :: FilePath -> String -> BL.ByteString -> IO FilePath
+writeUnit directory base object = do
+  let path = directory </> base <> ".o"
+  BL.writeFile path object
+  pure path
 
-compileUnit :: NativeBackend -> Module -> IO BackendOutput
+compileUnit :: NativeBackend -> Module -> IO BL.ByteString
 compileUnit backend lirModule = do
-  output <- either (assertFailure . ("backend failed: " <>)) pure (backendCompile backend lirModule)
-  when (backendTarget backend `elem` [AppleArm64, LinuxAmd64]) $
-    withTempDirectory "aihc-lir-object" $ \directory -> do
-      let path = directory </> "stream.o"
-      source <- compileLirTo True (backendTarget backend) lirModule path
-      assertEqual "native object output" Nothing source
-      bytes <- BL.readFile path
-      case output of
-        BackendObject expected -> assertEqual "incremental object bytes" expected bytes
-        BackendSource _ -> assertFailure "Native output is not an object."
-  pure output
+  expected <- either (assertFailure . ("backend failed: " <>)) pure (backendCompile backend lirModule)
+  withTempDirectory "aihc-lir-object" $ \directory -> do
+    let path = directory </> "stream.o"
+    source <- compileLirTo True (backendTarget backend) lirModule path
+    assertEqual "native object output" Nothing source
+    bytes <- BL.readFile path
+    assertEqual "incremental object bytes" expected bytes
+  pure expected
 
 fixtureTest :: NativeBackend -> FilePath -> FilePath -> TestTree
 fixtureTest backend directory name = testCase name $ do
@@ -167,12 +190,9 @@ fixtureTest backend directory name = testCase name $ do
       maximumBytes <- case reads (T.unpack limit) of
         [(value, "")] -> pure value
         _ -> assertFailure "invalid ARM64 object size limit"
-      case output of
-        BackendObject bytes ->
-          assertBool
-            ("ARM64 object size " <> show (BL.length bytes) <> " exceeds " <> show maximumBytes)
-            (BL.length bytes <= maximumBytes)
-        BackendSource _ -> assertFailure "ARM64 output is not an object"
+      assertBool
+        ("ARM64 object size " <> show (BL.length output) <> " exceeds " <> show maximumBytes)
+        (BL.length output <= maximumBytes)
   when (backendRuns backend && name `notElem` uncheckedTraps) $ do
     let companion = directory </> replaceExtension name "c"
     hasCompanion <- doesFileExist companion
@@ -255,19 +275,19 @@ driverSource =
       "}"
     ]
 
-runFixture :: NativeBackend -> BackendOutput -> [FilePath] -> IO (ExitCode, String, String)
+runFixture :: NativeBackend -> BL.ByteString -> [FilePath] -> IO (ExitCode, String, String)
 runFixture backend output companions =
   withTempDirectory "aihc-lir-fixture" $ \directory -> do
-    unit <- writeUnit backend directory "fixture" output
+    unit <- writeUnit directory "fixture" output
     let driverPath = directory </> "driver.c"
         executable = directory </> "fixture"
     writeFile driverPath driverSource
     (clangExit, _, clangErr) <-
       -- glibc keeps libm apart from libc, so a fixture that calls one of its
       -- functions needs -lm. The other two links here already carry it.
-      readProcessWithExitCode "clang" (backendClangArguments backend <> ["-std=c11", driverPath, unit] <> companions <> ["-lm", "-lpthread", "-o", executable]) ""
+      runClang backend (["-std=c11", driverPath, unit] <> companions <> ["-lm", "-lpthread", "-o", executable])
     assertEqual ("clang failed to link the fixture:\n" <> clangErr) ExitSuccess clangExit
-    readProcessWithExitCode executable [] ""
+    readProgram (programProcess backend executable []) ""
 
 -- GRIN heap snapshots
 
@@ -385,7 +405,7 @@ snapshotProgram fixture =
         _ -> Left "source snapshot requires one module"
     _ -> Left "snapshot requires either a GRIN program or a source module"
 
-runObservedUnit :: NativeBackend -> SnapshotFixture -> BackendOutput -> Text -> IO (Either Text Text)
+runObservedUnit :: NativeBackend -> SnapshotFixture -> BL.ByteString -> Text -> IO (Either Text Text)
 runObservedUnit backend fixture output metadata =
   withTempDirectory "aihc-lir-snapshot" $ \directory -> do
     runtimeBuild <-
@@ -395,7 +415,7 @@ runObservedUnit backend fixture output metadata =
         -- does not run.
         (["-std=c11", "-Wall", "-Wextra", "-Werror", "-DAIHC_NO_TICKER"] <> gcStressDefines <> (if snapshotFixtureGcStress fixture then ["-DAIHC_NURSERY_BYTES=128", "-DAIHC_GC_VERIFY"] else []))
     snapshotRuntime <- snapshotSourcePath
-    unit <- writeUnit backend directory "snapshot" output
+    unit <- writeUnit directory "snapshot" output
     let metadataPath = directory </> "snapshot_metadata.c"
         executablePath = directory </> "snapshot"
         cPath = directory </> "fixture.c"
@@ -407,17 +427,15 @@ runObservedUnit backend fixture output metadata =
       )
     forM_ (snapshotFixtureCSource fixture) (TIO.writeFile cPath)
     (clangExit, _, clangErr) <-
-      readProcessWithExitCode
-        "clang"
-        ( backendClangArguments backend
-            <> [cPath | Just _ <- [snapshotFixtureCSource fixture]]
+      runClang
+        backend
+        ( [cPath | Just _ <- [snapshotFixtureCSource fixture]]
             <> ["-std=c11", "-Wall", "-Wextra", "-Werror", "-I", takeDirectory snapshotRuntime]
             <> runtimeIncludeArguments runtimeBuild
             <> [snapshotRuntime, metadataPath, unit, runtimeBuildArchive runtimeBuild, "-lm", "-lpthread", "-o", executablePath]
         )
-        ""
     assertEqual ("clang failed to link the observed program:\n" <> clangErr) ExitSuccess clangExit
-    (programExit, programOut, programErr) <- readProcessWithExitCode executablePath (snapshotFixtureRtsArguments fixture) ""
+    (programExit, programOut, programErr) <- readProgram (programProcess backend executablePath (snapshotFixtureRtsArguments fixture)) ""
     case programExit of
       ExitSuccess -> do
         assertEqual "native stderr" "" programErr
@@ -431,12 +449,12 @@ runObservedUnit backend fixture output metadata =
 
 -- | Lower a program as a library module and link it with the Lir entry unit
 -- and the C runtime.
-compileProgramUnits :: NativeBackend -> GrinProgram -> IO [BackendOutput]
+compileProgramUnits :: NativeBackend -> GrinProgram -> IO [BL.ByteString]
 compileProgramUnits backend = compileProgramUnitsWith backend defaultModuleSettings False
 
 -- | Lower a program with the given module settings. The flag gives the
 -- entry unit the start of the cost-centre profiler.
-compileProgramUnitsWith :: NativeBackend -> ModuleSettings -> Bool -> GrinProgram -> IO [BackendOutput]
+compileProgramUnitsWith :: NativeBackend -> ModuleSettings -> Bool -> GrinProgram -> IO [BL.ByteString]
 compileProgramUnitsWith backend settings profile program = do
   let linkedProgram =
         program
@@ -451,21 +469,18 @@ compileProgramUnitsWith backend settings profile program = do
   entryLir <- either (assertFailure . show) pure (lowerEntry (backendLowerTarget backend) profile [])
   assertEqual "module Lir lint" [] (map renderLintError (lintModule moduleLir))
   assertEqual "entry Lir lint" [] (map renderLintError (lintModule entryLir))
-  moduleUnit <-
-    if backendTarget backend `elem` [AppleArm64, LinuxAmd64]
-      then withTempDirectory "aihc-grin-object" $ \directory -> do
-        let path = directory </> "stream.o"
-            dump = directory </> "stream.lir"
-        wroteSource <- compileGrinTo True settings FastCode (backendTarget backend) (Just dump) gc (directory </> "stream.s") path
-        assertEqual "native object output" False wroteSource
-        dumped <- loadModule dump >>= either (assertFailure . renderLoadError) pure
-        assertEqual "incremental Lir dump lint" [] (map renderLintError (lintModule dumped))
-        bytes <- BL.readFile path
-        _ <- evaluate (BL.length bytes)
-        when (backendTarget backend == LinuxAmd64) $
-          assertBool "ELF stack section is absent." (".note.GNU-stack\0" `BS.isInfixOf` BL.toStrict bytes)
-        pure (BackendObject bytes)
-      else compileUnit backend moduleLir
+  moduleUnit <- withTempDirectory "aihc-grin-object" $ \directory -> do
+    let path = directory </> "stream.o"
+        dump = directory </> "stream.lir"
+    wroteSource <- compileGrinTo True settings (backendTarget backend) (Just dump) gc (directory </> "stream.s") path
+    assertEqual "native object output" False wroteSource
+    dumped <- loadModule dump >>= either (assertFailure . renderLoadError) pure
+    assertEqual "incremental Lir dump lint" [] (map renderLintError (lintModule dumped))
+    bytes <- BL.readFile path
+    _ <- evaluate (BL.length bytes)
+    when (writesElf (backendTarget backend)) $
+      assertBool "ELF stack section is absent." (".note.GNU-stack\0" `BS.isInfixOf` BL.toStrict bytes)
+    pure bytes
   entryUnit <- compileUnit backend entryLir
   pure [moduleUnit, entryUnit]
 
@@ -474,7 +489,7 @@ programTest backend expected program = do
   units <- compileProgramUnits backend program
   when (backendRuns backend) $
     withProgramExecutable backend units $ \executablePath -> do
-      (programExit, programOut, programErr) <- readProcessWithExitCode executablePath [] ""
+      (programExit, programOut, programErr) <- readProgram (programProcess backend executablePath []) ""
       assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
       assertEqual "program stdout" expected programOut
 
@@ -491,39 +506,38 @@ programTest backend expected program = do
 -- The program with its functions in the reverse order fills that cache, so
 -- the names of the values are different.
 partsProgramTest :: NativeBackend -> String -> GrinProgram -> IO ()
-partsProgramTest backend expected program =
-  when (backendTarget backend `elem` [AppleArm64, LinuxAmd64]) $ do
-    let linkedProgram =
-          program
-            { grinGlobals =
-                [ global {grinGlobalName = if grinGlobalName global == "main" then executableEntryName else grinGlobalName global}
-                | global <- grinGlobals program
-                ]
-            }
-        reversedProgram = linkedProgram {grinFunctions = reverse (grinFunctions linkedProgram)}
-        object threads templates source = withTempDirectory "aihc-grin-parts" $ \directory -> do
-          gc <- either (assertFailure . show) (pure . lowerGc) (toCpsGrin source)
-          let path = directory </> "parts.o"
-          _ <- compileGrinToFor Wasm.Static (Just (ModuleParts 0 threads id templates)) Nothing False defaultModuleSettings FastCode (backendTarget backend) Nothing gc (directory </> "parts.s") path
-          bytes <- BL.readFile path
-          _ <- evaluate (BL.length bytes)
-          pure bytes
-    entryLir <- either (assertFailure . show) pure (lowerEntry (backendLowerTarget backend) False [])
-    oneThread <- object 1 Nothing linkedProgram
-    fourThreads <- object 4 Nothing linkedProgram
-    emptyCache <- newTemplateCache
-    compiled <- object 1 (Just emptyCache) linkedProgram
-    filledCache <- newTemplateCache
-    _ <- object 1 (Just filledCache) reversedProgram
-    copied <- object 1 (Just filledCache) linkedProgram
-    assertBool "the object does not depend on the number of threads" (oneThread == fourThreads)
-    assertBool "the object does not depend on the content of the template cache" (compiled == copied)
-    entryUnit <- compileUnit backend entryLir
-    when (backendRuns backend) . forM_ [fourThreads, copied] $ \bytes ->
-      withProgramExecutable backend [BackendObject bytes, entryUnit] $ \executablePath -> do
-        (programExit, programOut, programErr) <- readProcessWithExitCode executablePath [] ""
-        assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
-        assertEqual "program stdout" expected programOut
+partsProgramTest backend expected program = do
+  let linkedProgram =
+        program
+          { grinGlobals =
+              [ global {grinGlobalName = if grinGlobalName global == "main" then executableEntryName else grinGlobalName global}
+              | global <- grinGlobals program
+              ]
+          }
+      reversedProgram = linkedProgram {grinFunctions = reverse (grinFunctions linkedProgram)}
+      object threads templates source = withTempDirectory "aihc-grin-parts" $ \directory -> do
+        gc <- either (assertFailure . show) (pure . lowerGc) (toCpsGrin source)
+        let path = directory </> "parts.o"
+        _ <- compileGrinToFor Wasm.Static (Just (ModuleParts 0 threads id templates)) Nothing False defaultModuleSettings (backendTarget backend) Nothing gc (directory </> "parts.s") path
+        bytes <- BL.readFile path
+        _ <- evaluate (BL.length bytes)
+        pure bytes
+  entryLir <- either (assertFailure . show) pure (lowerEntry (backendLowerTarget backend) False [])
+  oneThread <- object 1 Nothing linkedProgram
+  fourThreads <- object 4 Nothing linkedProgram
+  emptyCache <- newTemplateCache
+  compiled <- object 1 (Just emptyCache) linkedProgram
+  filledCache <- newTemplateCache
+  _ <- object 1 (Just filledCache) reversedProgram
+  copied <- object 1 (Just filledCache) linkedProgram
+  assertBool "the object does not depend on the number of threads" (oneThread == fourThreads)
+  assertBool "the object does not depend on the content of the template cache" (compiled == copied)
+  entryUnit <- compileUnit backend entryLir
+  when (backendRuns backend) . forM_ [fourThreads, copied] $ \bytes ->
+    withProgramExecutable backend [bytes, entryUnit] $ \executablePath -> do
+      (programExit, programOut, programErr) <- readProgram (programProcess backend executablePath []) ""
+      assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
+      assertEqual "program stdout" expected programOut
 
 -- | The number of a trap message in an object comes from the first function
 -- that refers to it. @convert@ refers to the conversion message and then to
@@ -578,8 +592,8 @@ costCentreProfileTest backend = do
         let reportPath = directory </> "program.prof"
             foldedPath = directory </> "program.folded"
         (programExit, _, programErr) <-
-          readCreateProcessWithExitCode
-            (proc executablePath []) {env = Just [("AIHC_PROFILE", reportPath), ("AIHC_PROFILE_ALLOCATION_BYTES", "4096")]}
+          readProgram
+            (programProcess backend executablePath []) {env = Just [("AIHC_PROFILE", reportPath), ("AIHC_PROFILE_ALLOCATION_BYTES", "4096")]}
             ""
         assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
         report <- TIO.readFile reportPath
@@ -627,7 +641,7 @@ infoTableMapEventlogTest backend = do
     withProgramExecutable backend units $ \executablePath ->
       withTempDirectory "aihc-info-table-map" $ \directory -> do
         let eventlogPath = directory </> "program.eventlog"
-        (programExit, _, programErr) <- readProcessWithExitCode executablePath ["+RTS", "-l", "-ol" <> eventlogPath, "-RTS"] ""
+        (programExit, _, programErr) <- readProgram (programProcess backend executablePath ["+RTS", "-l", "-ol" <> eventlogPath, "-RTS"]) ""
         assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
         eventlog <- BS.readFile eventlogPath
         let texts = BS.concat . map (<> "\0")
@@ -648,8 +662,8 @@ costCentreFullTreeTest backend = do
       withTempDirectory "aihc-cost-profile" $ \directory -> do
         let reportPath = directory </> "program.prof"
         (programExit, _, programErr) <-
-          readCreateProcessWithExitCode
-            (proc executablePath [])
+          readProgram
+            (programProcess backend executablePath [])
               { env =
                   Just
                     [ ("AIHC_PROFILE", reportPath),
@@ -719,7 +733,7 @@ heapEraPartialTest backend = do
     withProgramExecutableUsing backend heapErasCArguments units $ \executablePath ->
       withTempDirectory "aihc-heap-eras" $ \directory -> do
         (programExit, _, programErr) <-
-          readProcessWithExitCode executablePath ["+RTS", "-he", "-i0", "-po" <> (directory </> "heap"), "-RTS"] ""
+          readProgram (programProcess backend executablePath ["+RTS", "-he", "-i0", "-po" <> (directory </> "heap"), "-RTS"]) ""
         assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
         profile <- readFile (directory </> "heap.hp")
         -- The bands are the lines between BEGIN_SAMPLE and END_SAMPLE.
@@ -828,7 +842,7 @@ stdioTest backend = do
   when (backendRuns backend) $
     withProgramExecutable backend units $ \executablePath -> do
       (Just childInput, Just childOutput, Just childError, processHandle) <-
-        createProcess (proc executablePath []) {std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe}
+        createProcess (programProcess backend executablePath []) {std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe}
       threadDelay 50000
       hPutStr childInput "Buffered async IO\n"
       hFlush childInput
@@ -839,22 +853,22 @@ stdioTest backend = do
       assertEqual ("native stderr: " <> T.unpack programErr) ExitSuccess programExit
       assertEqual "async stdout" "Buffered async IO\n" programOut
 
-withProgramExecutable :: NativeBackend -> [BackendOutput] -> (FilePath -> IO ()) -> IO ()
+withProgramExecutable :: NativeBackend -> [BL.ByteString] -> (FilePath -> IO ()) -> IO ()
 withProgramExecutable backend = withProgramExecutableUsing backend []
 
 -- | Like 'withProgramExecutable', with a runtime archive that has these
 -- extra C arguments.
-withProgramExecutableUsing :: NativeBackend -> [String] -> [BackendOutput] -> (FilePath -> IO ()) -> IO ()
+withProgramExecutableUsing :: NativeBackend -> [String] -> [BL.ByteString] -> (FilePath -> IO ()) -> IO ()
 withProgramExecutableUsing backend extraCArguments units action =
   withTempDirectory "aihc-lir-program" $ \directory -> do
     runtimeBuild <- nativeRuntimeBuild backend extraCArguments
-    unitPaths <- forM (zip [0 :: Int ..] units) $ \(index, unit) -> writeUnit backend directory ("program-" <> show index) unit
+    unitPaths <- forM (zip [0 :: Int ..] units) $ \(index, unit) -> writeUnit directory ("program-" <> show index) unit
     let executablePath = directory </> "program"
     (clangExit, _, clangErr) <-
       -- This step links the units against the runtime archive and compiles no
       -- C, so it carries no C compile flags: a toolchain that injects its own
       -- preprocessor flags would report every one of them as unused.
-      readProcessWithExitCode "clang" (backendClangArguments backend <> unitPaths <> [runtimeBuildArchive runtimeBuild, "-lm", "-lpthread", "-o", executablePath]) ""
+      runClang backend (unitPaths <> [runtimeBuildArchive runtimeBuild, "-lm", "-lpthread", "-o", executablePath])
     assertEqual ("clang failed to link the program:\n" <> clangErr) ExitSuccess clangExit
     action executablePath
 

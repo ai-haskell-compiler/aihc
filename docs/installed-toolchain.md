@@ -18,7 +18,7 @@ frontend is compiled once even when several targets are requested:
 aihc install core-libs/aihc-base \
   --offline \
   --store "$AIHC_STORE" \
-  --target llvm \
+  --target linux-amd64 \
   --target wasm32-wasip3
 ```
 
@@ -28,8 +28,8 @@ sources are fetched from Hackage; without a version the preferred version on
 Hackage is used:
 
 ```console
-aihc install nats --store "$AIHC_STORE" --target llvm
-aihc install nats-1.1.1 --store "$AIHC_STORE" --target llvm
+aihc install nats --store "$AIHC_STORE" --target linux-amd64
+aihc install nats-1.1.1 --store "$AIHC_STORE" --target linux-amd64
 ```
 
 Application compilation only selects the installed store and target:
@@ -37,7 +37,7 @@ Application compilation only selects the installed store and target:
 ```console
 aihc compile Main.hs \
   --store "$AIHC_STORE" \
-  --target llvm \
+  --target linux-amd64 \
   --output program
 ```
 
@@ -205,6 +205,13 @@ On each host, the compiler gives Clang macOS 12.0 as the oldest macOS for
 the objects. macOS 12 is the first macOS on which the linker writes chained
 fixups, which are smaller than the older rebase opcodes.
 
+On a host that is not ARM64 Linux, `linux-arm64` needs a Clang that has the C
+library and the linker of that target. `AIHC_LINUX_ARM64_CLANG` selects this
+Clang. For example, it can name the `aarch64-unknown-linux-gnu-clang` wrapper
+of the Nix package set `pkgsCross.aarch64-multiplatform`. Without the
+variable, the compiler uses `clang`. The variable has no effect on the other
+targets.
+
 `aihc link-exe` finishes the bundle on a host that has the linker for the
 target, such as a Mac for `apple-arm64` objects compiled on Linux:
 
@@ -252,12 +259,12 @@ A `--lto` build also reads the `core.fc` files back, because it merges them into
 | `--keep-core` | `core.fc`, the System FC of the module in the binary format (see below) |
 | `--keep-grin` | `plain.grin`, `cps.grin` and `gc.grin` |
 | `--keep-lir` | `<Module>.o.lir`, the Lir of the module |
-| `--keep-native` | the source the C driver of the target compiles: `<Module>.o.ll` for `llvm` and `<Module>.o.s` for `wasm32-wasip3` |
+| `--keep-native` | the source the C driver of the target compiles: `<Module>.o.s` for `wasm32-wasip3` |
 
 A `core.fc` file is in the binary System FC format of `Aihc.Fc.Binary`.
 To show a `core.fc` file in the System FC text format, use `aihc-dev fc-print FILE`.
 
-`apple-arm64` and `linux-amd64` have no such source, because their backends write the object themselves.
+`apple-arm64`, `linux-amd64`, and `linux-arm64` have no such source, because their backends write the object themselves.
 `--keep-native` keeps the Lir text there, which is the same file `--keep-lir` keeps.
 
 A `--lto` build compiles the merged program rather than the modules, so `--keep-grin`, `--keep-lir` and `--keep-native` keep the output of that program under `lto/program`, and `--keep-core` keeps the merged System FC there as well as the System FC of each module.
@@ -276,8 +283,8 @@ The level names what the build is for, and `Aihc.Cli.OptimizationPlan` expands i
 No pass reads the level.
 See `docs/optimization.md` for the design.
 The level is also the level Clang receives.
-Clang gets it for the C sources of a package, for the `CFLAGS` of a configure script, and for the LLVM output of the `llvm` target.
-The GRIN passes, the Lir lowering, and the object backends of `apple-arm64` and `linux-amd64` do not read the level.
+Clang gets it for the C sources of a package and for the `CFLAGS` of a configure script.
+The GRIN passes, the Lir lowering, and the object backends of `apple-arm64`, `linux-amd64`, and `linux-arm64` do not read the level.
 `-O2` and `-Os` also compile the whole program at once, as `--lto` does.
 `-O0` and `-O1` compile each module to its own object.
 See "Whole-program compilation" below.
@@ -331,20 +338,6 @@ It then lowers the program through GRIN and Lir to one object, `lto/program/prog
 The link takes this object, the entry object, and the C, Lir and module objects and archives of the packages.
 A `--no-link` bundle carries the program object in place of the module objects.
 
-For the `llvm` target, a `--lto` build compiles each of these objects to LLVM bitcode.
-The program object, the entry object, the runtime units, the C sources of each package and the C wrappers of its `capi` imports are bitcode.
-Clang gets `-flto` for each of them.
-The link passes `-flto` and the level of the build to Clang.
-The linker then optimizes the whole program as one module.
-A call from the program into the runtime is inlined like a call inside one unit.
-A `--no-link` bundle records these link arguments, and `link-exe` passes them to the link.
-The other targets write machine code, and the flag does not change their objects.
-
-Such a build links no archive.
-An archive tool reads each member to build the symbol table of an archive, and a linker reads that table to choose members.
-An `llvm-ar` of an older LLVM refuses bitcode from a newer Clang, and GNU ld rejects an archive whose table it cannot read.
-So the build writes the archive of each package without a symbol table.
-The link takes the `capi` wrapper objects of each package as objects, beside the C objects it takes as objects already.
 A package build gives each of its executables a program object of its own, under `exe/<name>/lto`.
 
 The program object follows the System FC files and the backend options.

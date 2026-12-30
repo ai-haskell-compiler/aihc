@@ -69,6 +69,7 @@ import Aihc.Cli.SecondTry (SecondTries (..), newSecondTries, secondTryLimit)
 import Aihc.Cli.Sha256 qualified as SHA256
 import Aihc.Cli.WorkerSlots (WorkerSlots, withoutWorkerSlot)
 import Aihc.Hackage.Url (hideUrlCredentials)
+import Aihc.Hackage.Util (hexBytes)
 import Control.Concurrent (forkIO)
 import Control.Concurrent.Async (mapConcurrently, mapConcurrently_)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
@@ -95,7 +96,6 @@ import Data.Time.Clock.POSIX (posixSecondsToUTCTime, utcTimeToPOSIXSeconds)
 import Foreign.C.String (CString, withCString)
 import Foreign.C.Types (CInt (..))
 import GHC.IO.Handle.Lock qualified as HandleLock
-import Numeric (showHex)
 import System.Directory
   ( XdgDirectory (XdgConfig),
     canonicalizePath,
@@ -420,9 +420,7 @@ blobPath :: FilePath -> Text -> FilePath
 blobPath root digest = root </> "blobs" </> T.unpack (T.take 2 digest) </> T.unpack digest
 
 hexDigest :: BS.ByteString -> Text
-hexDigest bytes = T.pack (concatMap hex (BS.unpack (SHA256.hash bytes)))
-  where
-    hex byte = let value = showHex byte "" in replicate (2 - length value) '0' <> value
+hexDigest bytes = T.pack (hexBytes (SHA256.hash bytes))
 
 -- | Record the build root of this process one time, so that the collector
 -- keeps the entries that it uses. The record is a file with the absolute

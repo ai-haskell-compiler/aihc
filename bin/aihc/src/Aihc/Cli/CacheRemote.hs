@@ -43,6 +43,7 @@ where
 import Aihc.Cli.CacheHttp (cacheHttpRequest)
 import Aihc.Cli.SecondTry (RequestFailure (..), SecondTries, requestOutcome, withSecondTry)
 import Aihc.Hackage.Url (hideUrlCredentials)
+import Aihc.Hackage.Util (hexBytes)
 import Aihc.Native.ChildOutput (forwardLines)
 import Control.Concurrent (threadDelay)
 import Codec.Compression.Zstd qualified as Zstd
@@ -267,7 +268,7 @@ httpOperations tries blobGetHeaders blobPutHeaders requestOnce =
 requireHttp :: String -> IO (BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either RequestFailure (Int, BL.ByteString)))
 requireHttp url =
   case cacheHttpRequest of
-    Just request -> pure request
+    Just newRequest -> newRequest
     Nothing -> ioError (userError ("this aihc has no HTTP client, so it cannot use " <> hideUrlCredentials url))
 
 dropTrailingSlash :: String -> String
@@ -378,19 +379,15 @@ signV4 accessKey secretKey sessionToken region time method host path extraHeader
     scope = BS.intercalate "/" [dateStamp, BS8.pack region, "s3", "aws4_request"]
     stringToSign = BS.intercalate "\n" ["AWS4-HMAC-SHA256", amzDate, scope, BS8.pack (sha256HexBytes canonicalRequest)]
     signingKey = foldl SHA256.hmac ("AWS4" <> secretKey) [dateStamp, BS8.pack region, "s3", "aws4_request"]
-    signature = BS8.pack (hexString (SHA256.hmac signingKey stringToSign))
+    signature = BS8.pack (hexBytes (SHA256.hmac signingKey stringToSign))
     authorization = "AWS4-HMAC-SHA256 Credential=" <> accessKey <> "/" <> scope <> ", SignedHeaders=" <> signedHeaders <> ", Signature=" <> signature
 
 sha256Hex :: BS.ByteString -> Text
 sha256Hex = T.pack . sha256HexBytes
 
 sha256HexBytes :: BS.ByteString -> String
-sha256HexBytes = hexString . SHA256.hash
+sha256HexBytes = hexBytes . SHA256.hash
 
-hexString :: BS.ByteString -> String
-hexString = concatMap hex . BS.unpack
-  where
-    hex byte = let value = showHex byte "" in replicate (2 - length value) '0' <> value
 
 -- | A host through @ssh@. The URL is @ssh://[USER@]HOST[:PORT]/PATH@. The
 -- host runs @aihc cache serve --stdio --dir /PATH/zstd@. The server keeps

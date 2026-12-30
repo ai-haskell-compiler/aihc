@@ -561,25 +561,15 @@ typeUniques :: TcType -> Set Unique
 typeUniques ty =
   case ty of
     TcTyVar tyVar -> tyVarUniques tyVar
-    TcMetaTv {} -> Set.empty
-    TcArrowTy -> Set.empty
-    TcTyLit {} -> Set.empty
-    TcKindedTyCon _ kindArguments -> Set.unions (map typeUniques kindArguments)
-    TcTyConApp _ kindArguments arguments -> Set.unions (map typeUniques (kindArguments <> arguments))
-    TcFunTy argument result -> typeUniques argument <> typeUniques result
     TcForAllTy tyVar body -> tyVarUniques tyVar <> typeUniques body
-    TcQualTy predicates body -> Set.unions (typeUniques body : map predUniques predicates)
-    TcAppTy function argument -> typeUniques function <> typeUniques argument
+    _ -> foldMapTypeParts predUniques typeUniques ty
   where
     tyVarUniques tyVar = Set.insert (tvUnique tyVar) (typeUniques (tvKind tyVar))
     predUniques predicate =
       case predicate of
-        ClassPredApp _ classKindArguments arguments -> Set.unions (map typeUniques (classKindArguments <> arguments))
-        EqPred left right -> typeUniques left <> typeUniques right
-        IParamPred _ payload -> typeUniques payload
-        IrredPred constraint -> typeUniques constraint
         QuantifiedPred variables antecedents consequent ->
           Set.unions (map tyVarUniques variables <> map predUniques (consequent : antecedents))
+        _ -> foldMapPredParts (const mempty) typeUniques predicate
 
 -- | A functional dependency of a class. Both sides are positions into
 -- 'ciTyVars', so the dependency survives the renaming that an interface

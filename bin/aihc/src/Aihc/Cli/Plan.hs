@@ -20,8 +20,9 @@ module Aihc.Cli.Plan
 where
 
 import Aihc.Cli.Hackage (defaultHackageSource)
+import Aihc.Cli.CommandCaches (newCommandCaches)
 import Aihc.Cli.Install (TargetRoot (..), cabalPlatformForTarget, installTargetRoot, planRequestFor, solvePackagesChecked)
-import Aihc.Cli.Options (PlanCommandOptions (..), PlanOptions (..), defaultPlanOptions)
+import Aihc.Cli.Options (PlanCommandOptions (..), PlanOptions (..))
 import Aihc.Hackage.Package (PackageName, showVersion, unPackageName)
 import Aihc.Cli.Progress (quietProgress)
 import Aihc.PackagePlan (PlanRequest (..))
@@ -58,26 +59,19 @@ runPlan options = planPackageRows options >>= mapM_ (putStrLn . renderPlanRow)
 -- name order, so the order does not change from one run to the next.
 planPackageRows :: PlanCommandOptions -> IO [PlanRow]
 planPackageRows options = do
-  hackageSource <- defaultHackageSource (planCommandOffline options) (hPutStrLn stderr)
-  TargetRoot root _ lockDirectory components project <- installTargetRoot (planCommandProject options) (planCommandInput options)
+  let planOptions = planCommandPlanOptions options
+  caches <- newCommandCaches
+  hackageSource <- defaultHackageSource (planOffline planOptions) (hPutStrLn stderr)
+  TargetRoot root _ lockDirectory components project <- installTargetRoot caches (planProject planOptions) (planCommandInput options)
   let verbose message = when (planCommandVerbose options) (putStrLn message)
-      usesLock = planCommandLocked options || planCommandUpdate options || not (null (planCommandUpdatePackages options))
+      usesLock = planLocked planOptions || planUpdate planOptions || not (null (planUpdatePackages planOptions))
       executables = [name | ProjectExecutable name <- components] <> planCommandExecutables options
       -- A test suite target adds the dependencies of the test suites.
       testSuites = not (null [() | ProjectTestSuite _ <- components])
   request <-
     planRequestFor
       hackageSource
-      defaultPlanOptions
-        { planConstraints = planCommandConstraints options,
-          planLocked = planCommandLocked options,
-          planUpdate = planCommandUpdate options,
-          planUpdatePackages = planCommandUpdatePackages options,
-          planCoreLibs = planCommandCoreLibs options,
-          planAllowKnownBad = planCommandAllowKnownBad options,
-          planKeepIncompatible = planCommandKeepIncompatible options,
-          planPackagePatches = planCommandPackagePatches options
-        }
+      planOptions
       (cabalPlatformForTarget (planCommandTarget options))
       project
       (maybe [] pure (planCommandWorkspace options))
@@ -92,7 +86,8 @@ planPackageRows options = do
   -- releases.
   solution <-
     solvePackagesChecked
-      (planCommandKeepIncompatible options)
+      caches
+      (planKeepIncompatible planOptions)
       (quietProgress stderr)
       request
         { requestRoots = [root],

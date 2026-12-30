@@ -1,6 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Compile Lir modules to AArch64 Mach-O objects for Darwin.
+-- | Compile Lir modules to AArch64 objects: Mach-O for Darwin, and ELF for
+-- Linux.
 --
 -- Every value lives where the register allocator put it: in a register, or
 -- in a frame slot when the registers ran out or the value lives across a
@@ -26,8 +27,15 @@
 -- blocks that call. A C function preserves @x19@ to @x28@ and saves the ones
 -- it touches, and it saves all of them when it calls into aihc code.
 -- C calls use eight integer registers and eight float registers. Extra
--- scalar arguments use naturally aligned stack slots. The caller removes
--- the 16-byte aligned argument area after the call.
+-- scalar arguments go on the stack. The caller removes the 16-byte aligned
+-- argument area after the call.
+--
+-- Four rules differ between the platforms. Darwin puts an underscore before
+-- each C symbol. Darwin packs the stack arguments of a C call at their natural
+-- size, but Linux gives each one a slot of eight bytes. An Apple processor
+-- always has the LSE atomic instructions, but a Linux computer can have an
+-- ARMv8.0 processor without them. Thus Linux uses loops with exclusive
+-- accesses. The last rule is the object format.
 --
 -- Narrow integers are canonical: an @iN@ value is zero-extended to 64 bits
 -- wherever it lives. A float is its IEEE bit pattern.
@@ -39,9 +47,8 @@ module Aihc.Arm64.Lir
     writeGrinObjectWith,
     writeGrinObjectPartsWith,
     compileLirStatements,
-    arm64Backend,
     elideSlotReloads,
-    lirSymbol,
+    NativePlatform (..),
   )
 where
 
@@ -49,9 +56,10 @@ import Aihc.Arm64.Assemble
 import Aihc.Grin.Gc (GcGrinProgram)
 import Aihc.Lir.Convert (integerConversionBounds)
 import Aihc.Lir.Lint (LintError)
-import Aihc.Lir.Lower (ModuleSettings, appleArm64Target)
+import Aihc.Lir.Lower (ModuleSettings, appleArm64Target, linuxArm64Target)
 import Aihc.Lir.RegAlloc (RegisterTables, Registers (..), registerTables)
 import Aihc.Lir.Syntax
+import Aihc.Native.Elf (writeArm64ElfWith)
 import Aihc.Native.Emit qualified as Emit
 import Aihc.Native.Lir
 import Aihc.Native.Lir qualified as Native
@@ -61,8 +69,6 @@ import Control.Applicative ((<|>))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.Int (Int64)
-import Data.Map.Strict (Map)
-import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -78,42 +84,56 @@ data Arm64LirError
 
 -- | The object symbol of a Lir symbol. Darwin prefixes C symbols with an
 -- underscore, and the module boundary uses the C symbol names.
-lirSymbol :: Symbol -> Text
-lirSymbol (Symbol name) = "_" <> name
+lirSymbol :: NativePlatform -> Symbol -> Text
+lirSymbol platform (Symbol name) =
+  case platform of
+    DarwinPlatform -> "_" <> name
+    LinuxPlatform -> name
 
-compileLirObject :: Module -> Either Arm64LirError BL.ByteString
-compileLirObject = compileLirObjectWith True
+compileLirObject :: NativePlatform -> Module -> Either Arm64LirError BL.ByteString
+compileLirObject platform = compileLirObjectWith platform True
 
 -- | Assemble the module, linting it first when asked to.
-compileLirObjectWith :: Bool -> Module -> Either Arm64LirError BL.ByteString
-compileLirObjectWith = Emit.compileLirObjectWith objectBackend
+compileLirObjectWith :: NativePlatform -> Bool -> Module -> Either Arm64LirError BL.ByteString
+compileLirObjectWith = Emit.compileLirObjectWith . objectBackend
 
 -- | Write an object with bounded section buffers.
-writeLirObjectWith :: Bool -> Module -> FilePath -> IO ()
-writeLirObjectWith = Emit.writeLirObjectWith objectBackend
+writeLirObjectWith :: NativePlatform -> Bool -> Module -> FilePath -> IO ()
+writeLirObjectWith = Emit.writeLirObjectWith . objectBackend
 
 -- | Consume each LIR item as GC-GRIN conversion completes it.
-writeGrinObjectWith :: Maybe TemplateCache -> Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
-writeGrinObjectWith = Emit.writeGrinObjectWith objectBackend
+writeGrinObjectWith :: NativePlatform -> Maybe TemplateCache -> Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
+writeGrinObjectWith = Emit.writeGrinObjectWith . objectBackend
 
 -- | 'writeGrinObjectWith' for a large module in parts. See
 -- 'Emit.writeGrinObjectPartsWith'.
-writeGrinObjectPartsWith :: Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Emit.ModuleParts -> Maybe FilePath -> GcGrinProgram -> FilePath -> Maybe (IO ())
-writeGrinObjectPartsWith = Emit.writeGrinObjectPartsWith objectBackend
+writeGrinObjectPartsWith :: NativePlatform -> Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Emit.ModuleParts -> Maybe FilePath -> GcGrinProgram -> FilePath -> Maybe (IO ())
+writeGrinObjectPartsWith = Emit.writeGrinObjectPartsWith . objectBackend
 
-objectBackend :: Emit.ObjectBackend Arm64Statement Arm64Register Arm64LirError
-objectBackend =
-  Emit.ObjectBackend
-    { Emit.obNative = arm64Backend,
-      Emit.obLowerTarget = appleArm64Target,
-      Emit.obTarget = 2,
-      Emit.obStatement = applyStatement,
-      Emit.obImage = const writeArm64MachO,
-      Emit.obError = Arm64LirObjectError . T.pack . show
-    }
+objectBackend :: NativePlatform -> Emit.ObjectBackend Arm64Statement Arm64Register Arm64LirError
+objectBackend platform =
+  case platform of
+    DarwinPlatform ->
+      Emit.ObjectBackend
+        { Emit.obNative = darwinBackend,
+          Emit.obLowerTarget = appleArm64Target,
+          Emit.obTarget = 2,
+          Emit.obStatement = applyStatement,
+          Emit.obImage = const writeArm64MachO,
+          Emit.obError = Arm64LirObjectError . T.pack . show
+        }
+    LinuxPlatform ->
+      Emit.ObjectBackend
+        { Emit.obNative = linuxBackend,
+          Emit.obLowerTarget = linuxArm64Target,
+          Emit.obTarget = 3,
+          Emit.obStatement = applyElfStatement,
+          Emit.obImage = writeArm64ElfWith,
+          Emit.obError = Arm64LirObjectError . T.pack . show
+        }
 
-compileLirStatements :: Module -> Either Arm64LirError [Arm64Statement]
-compileLirStatements = compileNativeStatements arm64Backend
+compileLirStatements :: NativePlatform -> Module -> Either Arm64LirError [Arm64Statement]
+compileLirStatements = compileNativeStatements . arm64Backend
 
 elideSlotReloads :: [Arm64Statement] -> [Arm64Statement]
 elideSlotReloads = elideSlotReloadsWith arm64AsCode
@@ -201,26 +221,40 @@ arm64AsCode statement =
     _ -> Nothing
 
 operandIn' :: Ctx Arm64Register -> Int -> Type -> Arm64Register -> Operand -> ([Arm64Statement], Arm64Register)
-operandIn' = Native.operandIn arm64Backend
+operandIn' ctx = Native.operandIn (arm64Backend (ctxPlatform ctx)) ctx
 
 operandTo' :: Ctx Arm64Register -> Type -> Arm64Register -> Operand -> [Arm64Statement]
-operandTo' = Native.operandTo arm64Backend
+operandTo' ctx = Native.operandTo (arm64Backend (ctxPlatform ctx)) ctx
 
-parallelMove' :: [(Location Arm64Register, MoveSource Arm64Register)] -> [Arm64Statement]
-parallelMove' = Native.parallelMove arm64Backend
+parallelMove' :: Ctx Arm64Register -> [(Location Arm64Register, MoveSource Arm64Register)] -> [Arm64Statement]
+parallelMove' ctx = Native.parallelMove (arm64Backend (ctxPlatform ctx))
 
+-- | The bytes of the stack arguments of the aihc convention. The platforms
+-- have the same rule for these bytes, and for 'frameBytes''.
 overflowBytes' :: Int -> Int
-overflowBytes' = Native.overflowBytes arm64Backend
+overflowBytes' = Native.overflowBytes darwinBackend
 
 frameBytes' :: Layout Arm64Register -> Int
-frameBytes' = Native.frameBytes arm64Backend
+frameBytes' = Native.frameBytes darwinBackend
 
-arm64Backend :: NativeBackend Arm64Statement Arm64Register Arm64LirError
-arm64Backend =
+arm64Backend :: NativePlatform -> NativeBackend Arm64Statement Arm64Register Arm64LirError
+arm64Backend platform =
+  case platform of
+    DarwinPlatform -> darwinBackend
+    LinuxPlatform -> linuxBackend
+
+-- | The backend of each platform. All functions share it.
+darwinBackend, linuxBackend :: NativeBackend Arm64Statement Arm64Register Arm64LirError
+darwinBackend = platformBackend DarwinPlatform
+linuxBackend = platformBackend LinuxPlatform
+
+platformBackend :: NativePlatform -> NativeBackend Arm64Statement Arm64Register Arm64LirError
+platformBackend platform =
   NativeBackend
     { nbLintErrors = Arm64LirLintErrors,
       nbUnsupported = Arm64LirUnsupported,
-      nbSymbol = lirSymbol,
+      nbPlatform = platform,
+      nbSymbol = lirSymbol platform,
       nbArgumentRegisters = argumentRegisters,
       nbAihcArgumentRegisters = aihcArgumentRegisters,
       nbOverflowHomes = False,
@@ -237,11 +271,16 @@ arm64Backend =
       nbReturnAddressGap = 0,
       nbMaxFrameBytes = Just 32000,
       nbCodeAlign = 2,
-      nbAfterObject = [],
+      nbAfterObject = case platform of
+        DarwinPlatform -> []
+        LinuxPlatform -> [Arm64Section NoExecuteStackSection],
+      nbLegalize = Nothing,
       nbRegistersFor = \convention _ -> case convention of
         AihcConvention -> aihcRegisterTables
         CConvention -> cRegisterTables,
-      nbSection = arm64Section,
+      nbSection = case platform of
+        DarwinPlatform -> arm64Section
+        LinuxPlatform -> Arm64Section,
       nbAlign = arm64Align,
       nbGlobal = arm64Global,
       nbLabel = Arm64Label,
@@ -256,7 +295,7 @@ arm64Backend =
       nbLabelName = \statement -> case statement of Arm64Label name -> Just name; _ -> Nothing,
       nbBranchTargets = Nothing,
       nbCombine = Just combineStatements,
-      nbRenderTraps = renderTraps,
+      nbRenderTraps = renderTraps platform,
       -- A conditional branch reaches 1 MB. A whole-program object is
       -- larger, so each function branches to its own trampoline and the
       -- trampoline takes the 128 MB reach of an unconditional branch.
@@ -265,7 +304,7 @@ arm64Backend =
       nbInfoEntry = [Arm64Word 4 0xd503201f],
       nbPrologueFrame = prologueFrame,
       nbCParameterMoves = cParameterMoves,
-      nbTailCallFrame = cTailCallFrame,
+      nbTailCallFrame = cTailCallFrame (cArgumentAreaBytes platform),
       nbLeaveFrame = leaveFrame,
       nbBlockFrameBase = 16,
       nbBlockFrameEnter = blockFrameEnter,
@@ -278,7 +317,7 @@ arm64Backend =
       nbStoreSlots = slotPairs ArmStp storeSlot,
       nbLoadSlots = slotPairs ArmLdp loadSlot,
       nbMove = move,
-      nbLiteralInto = literalInto,
+      nbLiteralInto = literalInto platform,
       nbStoreSlotImmediate = \_ _ -> Nothing,
       nbCanonicalize = canonicalizeRegister,
       nbFloatFromVec = \ty slot dest -> [arm64Instruction (ArmFmovFromFloat (ty == F64) dest slot)],
@@ -353,6 +392,11 @@ scratchRight = X17
 scratchExtra = X15
 scratchTarget = X14
 
+-- | The scratch register for the status of an exclusive store. Darwin reserves
+-- this register, so only code for Linux can use it.
+scratchStatus :: Arm64Register
+scratchStatus = X18
+
 -- | The register tables of each convention. All functions share them.
 aihcRegisterTables, cRegisterTables :: RegisterTables Arm64Register
 aihcRegisterTables = registerTables (registersFor AihcConvention)
@@ -376,9 +420,9 @@ registersFor convention =
       | index < length registers = Just (registers !! index)
       | otherwise = Nothing
 
-renderTraps :: [(Text, Int)] -> [Arm64Statement]
-renderTraps traps =
-  let messageLabel index = ".Llir_trap_message_" <> tshow index
+renderTraps :: NativePlatform -> [(Text, Int)] -> [Arm64Statement]
+renderTraps platform traps =
+  let messageLabel index = ".Llir_trap_message_" <> T.show index
       stubs =
         concat
           [ [arm64Align 2, arm64Label (trapStubLabel index)]
@@ -393,9 +437,9 @@ renderTraps traps =
           arm64Instruction (ArmMov X2 (Arm64RegisterValue X1)),
           arm64Instruction (ArmMov X1 (Arm64RegisterValue X0)),
           arm64Instruction (ArmMov X0 (Arm64ImmediateValue 2)),
-          arm64Instruction (ArmBl "_write"),
+          arm64Instruction (ArmBl (lirSymbol platform (Symbol "write"))),
           arm64Instruction (ArmMov X0 (Arm64ImmediateValue 1)),
-          arm64Instruction (ArmBl "__exit"),
+          arm64Instruction (ArmBl (lirSymbol platform (Symbol "_exit"))),
           arm64Instruction (ArmBrk 0)
         ]
       messages =
@@ -404,9 +448,6 @@ renderTraps traps =
           | (message, index) <- traps
           ]
    in [arm64Section TextSection] <> stubs <> reporter <> [arm64Section ReadOnlySection] <> messages
-
-trapStubLabel :: Int -> Text
-trapStubLabel index = ".Llir_trap_" <> tshow index
 
 instructionEffect :: Arm64Instruction -> SlotEffect
 instructionEffect instruction =
@@ -499,6 +540,8 @@ instructionEffect instruction =
     ArmStp {} -> Forgets
     ArmAtomic _ _ _ _ _ result base -> narrowAccess base (writes [result])
     ArmCas _ _ _ expected _ base -> narrowAccess base (writes [expected])
+    ArmExclusiveAtomic _ _ _ _ _ result base new status -> narrowAccess base (writes [result, new, status])
+    ArmExclusiveCas _ _ _ _ _ result base status -> narrowAccess base (writes [result, status])
     ArmLdar _ destination base -> narrowAccess base (writes [destination])
     ArmStlr _ _ base -> narrowAccess base (Writes [])
     ArmDmb _ -> Writes []
@@ -598,8 +641,8 @@ slotPairs pair single slots =
 storeSlot :: Arm64Register -> Int -> Arm64Statement
 storeSlot register offset = arm64Instruction (ArmStr register (Arm64Offset SP (fromIntegral offset)))
 
-literalInto :: Type -> Arm64Register -> Literal -> [Arm64Statement]
-literalInto ty register literal =
+literalInto :: NativePlatform -> Type -> Arm64Register -> Literal -> [Arm64Statement]
+literalInto platform ty register literal =
   case (ty, literal) of
     (F32, LitFloat value) -> [immediate register (toInteger (castFloatToWord32 (double2Float value)))]
     (F32, LitInt value) -> [immediate register (toInteger (castFloatToWord32 (fromInteger value)))]
@@ -609,7 +652,7 @@ literalInto ty register literal =
       | typeBits ty < 64 -> [immediate register (canonicalInteger ty value)]
       | otherwise -> [immediate register value]
     (_, LitNull) -> [arm64Instruction (ArmMov register (Arm64RegisterValue XZR))]
-    (_, LitSymbol symbol) -> address register (lirSymbol symbol)
+    (_, LitSymbol symbol) -> address register (lirSymbol platform symbol)
 
 -- | The bits of an integer constant operand, zero-extended from its type.
 constantBits :: Type -> Operand -> Maybe Integer
@@ -628,11 +671,6 @@ addSubConstant width bits
   | otherwise = Nothing
   where
     negated = 2 ^ width - bits
-
-canonicalInteger :: Type -> Integer -> Integer
-canonicalInteger ty value
-  | typeBits ty >= 64 = value `mod` (2 ^ (64 :: Int))
-  | otherwise = value `mod` (2 ^ typeBits ty)
 
 -- | The address of a symbol, through its Global Offset Table entry. A
 -- direct page address (@adrp@ and @add@) has no target when the symbol
@@ -656,9 +694,6 @@ move :: Arm64Register -> Arm64Register -> [Arm64Statement]
 move destination source
   | destination == source = []
   | otherwise = [arm64Instruction (ArmMov destination (Arm64RegisterValue source))]
-
-tshow :: (Show value) => value -> Text
-tshow = T.pack . show
 
 data Test
   = TestBit !Bool !Arm64Register !Int
@@ -1161,18 +1196,21 @@ arm64StoreAtomic ctx order ty value base offset
 
 -- | @cas@ reads the expected value from its first register and writes the
 -- old value there, so the expected value goes into the left scratch
--- register first.
+-- register first. The loop with exclusive accesses writes the old value into
+-- a register of its own, because the expected value must stay for the next
+-- turn.
 arm64CompareSwap :: Ctx Arm64Register -> MemoryOrder -> Type -> Arm64Register -> Operand -> Operand -> Operand -> Integer -> NativeM Arm64LirError [Arm64Statement]
 arm64CompareSwap ctx order ty dst expected replacement base offset =
   let (lines', register) = atomicBase ctx base offset
       (loads, new) = operandIn' ctx 0 ty scratchExtra replacement
-   in pure
-        ( lines'
-            <> operandTo' ctx ty scratchLeft expected
-            <> loads
-            <> [arm64Instruction (ArmCas (typeBytes ty) (acquires order) (releases order) (accessRegister ty scratchLeft) (accessRegister ty new) register)]
+      swap = case ctxPlatform ctx of
+        DarwinPlatform ->
+          [arm64Instruction (ArmCas (typeBytes ty) (acquires order) (releases order) (accessRegister ty scratchLeft) (accessRegister ty new) register)]
             <> move dst scratchLeft
-        )
+        LinuxPlatform ->
+          [arm64Instruction (ArmExclusiveCas (typeBytes ty) (acquires order) (releases order) (accessRegister ty scratchLeft) (accessRegister ty new) (accessRegister ty scratchTarget) register (accessRegister ty scratchStatus))]
+            <> move dst scratchTarget
+   in pure (lines' <> operandTo' ctx ty scratchLeft expected <> loads <> swap)
 
 -- | The old value goes into the extra scratch register, so it never shares
 -- a register with the operand.
@@ -1184,10 +1222,13 @@ arm64AtomicRmw ctx op order ty dst value base offset =
         AtomicXchg -> ArmSwp
         AtomicAdd -> ArmLdadd
         AtomicOr -> ArmLdset
+      update = case ctxPlatform ctx of
+        DarwinPlatform -> ArmAtomic atomicOp (typeBytes ty) (acquires order) (releases order) (accessRegister ty a) (accessRegister ty scratchExtra) register
+        LinuxPlatform -> ArmExclusiveAtomic atomicOp (typeBytes ty) (acquires order) (releases order) (accessRegister ty a) (accessRegister ty scratchExtra) register (accessRegister ty scratchTarget) (accessRegister ty scratchStatus)
    in pure
         ( lines'
             <> loads
-            <> [arm64Instruction (ArmAtomic atomicOp (typeBytes ty) (acquires order) (releases order) (accessRegister ty a) (accessRegister ty scratchExtra) register)]
+            <> [arm64Instruction update]
             <> move dst scratchExtra
         )
 
@@ -1231,10 +1272,17 @@ data CArgumentLocation
   | CFloat Int
   | CStack Int
 
--- | Apple packs scalar stack arguments at their natural size and alignment.
+-- | The bytes of the stack area of C arguments with these types.
+cArgumentAreaBytes :: NativePlatform -> [Type] -> Int
+cArgumentAreaBytes platform = snd . cArgumentLayout platform
+
+-- | The place of each scalar argument of a C call, and the bytes of the stack
+-- arguments. Darwin packs the stack arguments at their natural size and
+-- alignment. Linux gives each one a slot of eight bytes, and the bytes of the
+-- slot after the value have no meaning.
 -- Integer and float arguments use independent register counters.
-cArgumentLayout :: [Type] -> ([(Int, Type, CArgumentLocation)], Int)
-cArgumentLayout = go 0 0 0 0
+cArgumentLayout :: NativePlatform -> [Type] -> ([(Int, Type, CArgumentLocation)], Int)
+cArgumentLayout platform = go 0 0 0 0
   where
     go _ _ _ offset [] = ([], roundUp 16 offset)
     go index general floating offset (ty : rest)
@@ -1243,8 +1291,11 @@ cArgumentLayout = go 0 0 0 0
       | not (isFloatType ty) && general < length argumentRegisters =
           next (CGeneral (argumentRegisters !! general)) (general + 1) floating offset
       | otherwise =
-          let start = roundUp (typeBytes ty) offset
-           in next (CStack start) general floating (start + typeBytes ty)
+          let size = case platform of
+                DarwinPlatform -> typeBytes ty
+                LinuxPlatform -> 8
+              start = roundUp size offset
+           in next (CStack start) general floating (start + size)
       where
         next location general' floating' offset' =
           let (locations, bytes) = go (index + 1) general' floating' offset' rest
@@ -1269,12 +1320,12 @@ cArgumentMoves ctx displacement stackBase parameterTypes arguments =
       | (index, ty, CFloat slot) <- locations,
         let (loads, register) = operandIn' ctx displacement ty scratchLeft (arguments !! index)
       ]
-    <> parallelMove'
+    <> parallelMove' ctx
       [ (LocRegister register, Native.displaceSource displacement (source ty (arguments !! index)))
       | (index, ty, CGeneral register) <- locations
       ]
   where
-    (locations, _) = cArgumentLayout (take (length arguments) (parameterTypes <> repeat I64))
+    (locations, _) = cArgumentLayout (ctxPlatform ctx) (take (length arguments) (parameterTypes <> repeat I64))
     source ty operand = case operand of
       OperandVar var -> SourceLocation (home ctx var)
       OperandLiteral literal -> SourceLiteral ty literal
@@ -1282,7 +1333,7 @@ cArgumentMoves ctx displacement stackBase parameterTypes arguments =
 cParameterMoves :: Ctx Arm64Register -> [Arm64Statement]
 cParameterMoves ctx =
   concat [canonicalizeRegister ty register | (_, ty, CGeneral register) <- locations]
-    <> parallelMove'
+    <> parallelMove' ctx
       [ (home ctx (names !! index), SourceLocation (LocRegister register))
       | (index, _, CGeneral register) <- locations
       ]
@@ -1301,44 +1352,26 @@ cParameterMoves ctx =
   where
     parameters = functionParameters (ctxFunction ctx)
     names = map fst parameters
-    (locations, _) = cArgumentLayout (map snd parameters)
-    save index = parallelMove' [(home ctx (names !! index), SourceLocation (LocRegister scratchLeft))]
-
--- | Reuse the caller argument area only when it is large enough.
-cTailNeedsCall :: Function -> [Type] -> Bool
-cTailNeedsCall function parameterTypes =
-  snd (cArgumentLayout parameterTypes) > available
-  where
-    available = case functionConvention function of
-      CConvention -> snd (cArgumentLayout (map snd (functionParameters function)))
-      AihcConvention -> 0
-
-cTailCallFrame :: Map Symbol Signature -> Function -> Bool
-cTailCallFrame signatures function = any needsFrame (functionBlocks function)
-  where
-    needsFrame block = case blockTerminator block of
-      TailCall symbol _ -> maybe False cFrame (Map.lookup symbol signatures)
-      TailCallIndirect _ _ signature -> cFrame signature
-      _ -> False
-    cFrame signature = signatureConvention signature == CConvention && cTailNeedsCall function (signatureParameters signature)
+    (locations, _) = cArgumentLayout (ctxPlatform ctx) (map snd parameters)
+    save index = parallelMove' ctx [(home ctx (names !! index), SourceLocation (LocRegister scratchLeft))]
 
 arm64Call :: Ctx Arm64Register -> Either Symbol Signature -> [Operand] -> [Var] -> M [Arm64Statement]
 arm64Call ctx callee arguments results =
   let (convention, resultTypes, parameterTypes) = Native.calleeSignature ctx callee
       branch = case callee of
-        Left symbol -> [arm64Instruction (ArmBl (lirSymbol symbol))]
+        Left symbol -> [arm64Instruction (ArmBl (lirSymbol (ctxPlatform ctx) symbol))]
         Right _ -> [arm64Instruction (ArmBlr scratchTarget)]
    in pure (arm64CallWith ctx convention resultTypes parameterTypes branch arguments results)
 
 arm64CallWith :: Ctx Arm64Register -> CallingConvention -> [Type] -> [Type] -> [Arm64Statement] -> [Operand] -> [Var] -> [Arm64Statement]
 arm64CallWith ctx convention resultTypes parameterTypes branch arguments results =
   let outgoing = case convention of
-        CConvention -> snd (cArgumentLayout (take (length arguments) (parameterTypes <> repeat I64)))
+        CConvention -> snd (cArgumentLayout (ctxPlatform ctx) (take (length arguments) (parameterTypes <> repeat I64)))
         AihcConvention -> overflowBytes' (length arguments)
       types = parameterTypes <> repeat I64
       resultMoves =
         concat [floatResult ty register <> canonicalResult ty register | (ty, register) <- zip resultTypes argumentRegisters]
-          <> parallelMove' [(home ctx var, SourceLocation (LocRegister register)) | (var, register) <- zip results argumentRegisters]
+          <> parallelMove' ctx [(home ctx var, SourceLocation (LocRegister register)) | (var, register) <- zip results argumentRegisters]
       argumentMoves = case convention of
         AihcConvention ->
           concat
@@ -1346,7 +1379,7 @@ arm64CallWith ctx convention resultTypes parameterTypes branch arguments results
             | (position, (ty, argument)) <- zip [0 :: Int ..] (drop (length aihcArgumentRegisters) (zip types arguments)),
               let (loads, register) = operandIn' ctx outgoing ty scratchLeft argument
             ]
-            <> parallelMove'
+            <> parallelMove' ctx
               [ (LocRegister register, Native.displaceSource outgoing (operandSource ctx ty argument))
               | (register, (ty, argument)) <- zip aihcArgumentRegisters (zip types arguments)
               ]
@@ -1392,11 +1425,11 @@ arm64TailCall ctx callee convention parameterTypes arguments =
           function = ctxFunction ctx
           resultTypes = functionResults function
       pure $
-        if cTailNeedsCall function parameterTypes
+        if cTailNeedsCall (cArgumentAreaBytes (ctxPlatform ctx)) function parameterTypes
           then
             targetLoad
               <> arm64CallWith ctx CConvention resultTypes parameterTypes [call] arguments []
-              <> nbCReturnFloat arm64Backend (functionConvention function) resultTypes
+              <> nbCReturnFloat (arm64Backend (ctxPlatform ctx)) (functionConvention function) resultTypes
               <> leaveFrame ctx 0
               <> adjustStack ArmAdd (ctxIncomingOverflow ctx)
               <> [arm64Instruction ArmRet]
@@ -1413,7 +1446,7 @@ arm64TailCall ctx callee convention parameterTypes arguments =
           types = parameterTypes <> repeat I64
           overflow = drop (length aihcArgumentRegisters) (zip types arguments)
           registerMoves displacement =
-            parallelMove'
+            parallelMove' ctx
               [ (LocRegister register, Native.displaceSource displacement (operandSource ctx ty argument))
               | (register, (ty, argument)) <- zip aihcArgumentRegisters (zip types arguments)
               ]
@@ -1490,9 +1523,6 @@ arm64TailCall ctx callee convention parameterTypes arguments =
     destination delta
       | delta >= 0 = [arm64Instruction (ArmAdd scratchLeft scratchExtra (Arm64ImmediateValue (fromIntegral delta)))]
       | otherwise = [arm64Instruction (ArmSub scratchLeft scratchExtra (Arm64ImmediateValue (fromIntegral (negate delta))))]
-
-minimumSigned :: Type -> Integer
-minimumSigned ty = negate (2 ^ (typeBits ty - 1))
 
 narrowRegister :: Type -> Arm64Register -> [Arm64Statement]
 narrowRegister ty register

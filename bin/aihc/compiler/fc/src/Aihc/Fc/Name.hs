@@ -10,6 +10,8 @@ module Aihc.Fc.Name
     nameClass,
     Origin (..),
     Name (Name, nameText, nameSort, nameOrigin),
+    isTopName,
+    isLocalName,
     lexicalNameKey,
     Vis (..),
     Home,
@@ -333,6 +335,17 @@ sameOrigin left right =
     (OriginTop (PackageId leftPackage) leftModule, OriginTop (PackageId rightPackage) rightModule) ->
       sameText leftPackage rightPackage && sameText leftModule rightModule
     _ -> False
+
+-- | Whether a name is bound at the top level of a module.
+isTopName :: Name -> Bool
+isTopName name =
+  case nameOrigin name of
+    OriginTop {} -> True
+    OriginLocal {} -> False
+
+-- | Whether a name is bound inside a declaration.
+isLocalName :: Name -> Bool
+isLocalName = not . isTopName
 
 -- | The lexical order for emitted layouts and ordered transformations.
 lexicalNameKey :: Name -> (Text, Sort, Origin)

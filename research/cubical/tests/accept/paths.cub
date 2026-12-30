@@ -1,0 +1,139 @@
+-- Constructors of paths. The first part states the rules of the evaluator, as
+-- `rules.cub` does. A pair without an order is the example.
+data Unordered (A : U 0) : U 0 := pair (a b : A) | swap (a b : A) <i> [i=0. pair a b; i=1. pair b a]
+
+-- coe, for a constructor of paths. The tubes repair the ends of the path.
+erased def coeSwap (A A' : U 0) (p : A = A') (a b : A) (a' b' : A')
+    (x : Path (i. p i) a a') (y : Path (i. p i) b b') :
+    Path (k. Path (r. Path (s. coe r s (i. Unordered (p i)) (swap (x r) (y r) k)
+        = hcom s r (Unordered (p s))
+            [ k=0 i. coe i s (i. Unordered (p i)) (pair (coe r i (i. p i) (x r)) (coe r i (i. p i) (y r)))
+            ; k=1 i. coe i s (i. Unordered (p i)) (pair (coe r i (i. p i) (y r)) (coe r i (i. p i) (x r))) ]
+            (swap (coe r s (i. p i) (x r)) (coe r s (i. p i) (y r)) k)) refl refl) (\s. refl) (\s. refl))
+      (\r s. refl) (\r s. refl) :=
+  \k r s. refl
+
+-- coe, for a composition
+def coeComposition (A A' : U 0) (p : A = A') (u v : Unordered A) (u' v' : Unordered A')
+    (w : u = v) (w' : u' = v')
+    (W : Path (i. Path (j. Unordered (p i)) (coe 0 i (i. Unordered (p i)) u) (coe 0 i (i. Unordered (p i)) v))
+      w (\j. coe 0 1 (i. Unordered (p i)) (w j))) :
+    Path (k. Path (t. Path (s. coe 0 s (i. Unordered (p i)) (hcom 0 t (Unordered A) [k=0 j. w j] u)
+        = hcom 0 t (Unordered (p s)) [k=0 j. coe 0 s (i. Unordered (p i)) (w j)]
+            (coe 0 s (i. Unordered (p i)) u)) refl refl) (\s. refl) (\s. refl))
+      (\t s. refl) (\t s. refl) :=
+  \k t s. refl
+
+-- elim, for a constructor of paths and for a composition
+def both (A : U 0) (P : Unordered A -> U 0) (f : (a b : A) -> P (pair a b))
+    (g : (a b : A) -> Path (i. P (swap a b i)) (f a b) (f b a)) : (x : Unordered A) -> P x :=
+  \x. elim x { pair a b. f a b; swap a b i. g a b i }
+
+erased def elimSwap (A : U 0) (P : Unordered A -> U 0) (f : (a b : A) -> P (pair a b))
+    (g : (a b : A) -> Path (i. P (swap a b i)) (f a b) (f b a)) (a b : A) :
+    Path (i. both A P f g (swap a b i) = g a b i) refl refl :=
+  \i. refl
+
+def elimComposition (A : U 0) (P : Unordered A -> U 0) (f : (a b : A) -> P (pair a b))
+    (g : (a b : A) -> Path (i. P (swap a b i)) (f a b) (f b a)) (u v : Unordered A) (p : u = v) :
+    Path (i. Path (r. Path (s. both A P f g (hcom r s (Unordered A) [i=0 j. p j] (p r))
+        = hcom r s (P (hcom r s (Unordered A) [i=0 j. p j] (p r)))
+            [i=0 j. coe j s (k. P (hcom r k (Unordered A) [i=0 j. p j] (p r))) (both A P f g (p j))]
+            (coe r s (k. P (hcom r k (Unordered A) [i=0 j. p j] (p r))) (both A P f g (p r)))) refl refl) (\s. refl) (\s. refl))
+      (\r s. refl) (\r s. refl) :=
+  \i r s. refl
+
+-- The result for a recursive argument that is a function
+data Mobile : U 0
+  := weight
+   | bar (f : Bool -> Mobile)
+   | turn (f : Bool -> Mobile) <i> [i=0. bar f; i=1. bar (\b. f (not b))]
+
+def foldMobile (B : U 0) (w : B) (g : (Bool -> B) -> B)
+    (h : (f : Bool -> B) -> g f = g (\b. f (not b))) : Mobile -> B :=
+  \m. elim m { weight. w; bar f f'. g f'; turn f f' i. h f' i }
+
+-- The result for a boundary with a composition. In this plane, the line two
+-- times is equal to the constant path.
+data Plane : U 0
+  := centre
+   | ray <i> [i=0. centre; i=1. centre]
+   | disk <i j> [i=0. hcom 0 1 Plane [j=0 k. centre; j=1 k. ray k] (ray j); i=1. centre; j=0. centre; j=1. centre]
+
+def foldPlane (P : Plane -> U 0) (c : P centre) (l : Path (i. P (ray i)) c c)
+    (d : Path (i. Path (j. P (disk i j)) c c)
+      (\j. hcom 0 1 (P (hcom 0 1 Plane [j=0 k. centre; j=1 k. ray k] (ray j)))
+        [ j=0 k. coe k 1 (m. P (hcom 0 m Plane [j=0 k. centre; j=1 k. ray k] (ray j))) c
+        ; j=1 k. coe k 1 (m. P (hcom 0 m Plane [j=0 k. centre; j=1 k. ray k] (ray j))) (l k) ]
+        (coe 0 1 (m. P (hcom 0 m Plane [j=0 k. centre; j=1 k. ray k] (ray j))) (l j)))
+      refl) : (x : Plane) -> P x :=
+  \x. elim x { centre. c; ray i. l i; disk i j. d i j }
+
+-- The result for a square. The ends of the square are the results for its sides.
+data Squares (A : U 0) : U 0
+  := corner (a : A)
+   | diagonal (x y z w : Squares A) (p : x = y) (q : z = w) (l : x = z) (r : y = w)
+       (s : Path (i. p i = q i) l r) <i> [i=0. x; i=1. w]
+
+def mapSquares (A B : U 0) (f : A -> B) : Squares A -> Squares B :=
+  \t. elim t
+    { corner a. corner (f a)
+    ; diagonal x y z w p q l r s x' y' z' w' p' q' l' r' s' i. diagonal x' y' z' w' p' q' (\k. s' 0 k) r' s' i }
+
+-- A constructor with two interval variables, and faces that overlap
+data Torus : U 0
+  := start
+   | line <i> [i=0. start; i=1. start]
+   | tile <i j> [i=0. line j; i=1. line j; j=0. line i; j=1. line i]
+
+def turnTile : Torus -> Torus :=
+  \t. elim t { start. start; line i. line i; tile i j. tile j i }
+
+-- The number of turns of a loop. This uses all rules together.
+data Circle : U 0 := base | around <i> [i=0. base; i=1. base]
+data Int : U 0 := pos (n : Nat) | negsuc (n : Nat)
+
+def next : Int -> Int :=
+  \z. elim z { pos n. pos (suc n); negsuc n. elim n { zero. pos zero; suc k r. negsuc k } }
+
+def previous : Int -> Int :=
+  \z. elim z { pos n. elim n { zero. negsuc zero; suc k r. pos k }; negsuc n. negsuc (suc n) }
+
+erased def nextPath : Int = Int :=
+  ua Int Int (isoToEquiv Int Int next previous
+    (\z. elim z { pos n. elim n { zero. refl; suc k r. refl }; negsuc n. refl })
+    (\z. elim z { pos n. refl; negsuc n. elim n { zero. refl; suc k r. refl } }))
+
+def Turns : Circle -> U 0 := \c. elim c { base. Int; around i. nextPath i }
+
+def turns (p : base = base) : Int := subst Circle Turns base base p (pos zero)
+
+def twice (p : base = base) : base = base := trans Circle base base base p p
+
+eval turns around
+eval turns (twice (twice around))
+eval turns (twice (sym Circle base base around))
+eval turns (trans Circle base base base (twice around) (sym Circle base base around))
+
+def loopIsNotTrivial (p : around = (refl : base = base)) : pos (suc zero) = pos zero :=
+  \i. turns (p i)
+
+-- Quotients. An integer is a difference of two natural numbers.
+def SameDifference (x y : Nat * Nat) : U 0 := add x.1 y.2 = add x.2 y.1
+def Difference : U 0 := Quotient (Nat * Nat) SameDifference
+
+def negate : Difference -> Difference :=
+  lift (Nat * Nat) SameDifference Difference (quotientIsSet (Nat * Nat) SameDifference)
+    (\x. class (x.2, x.1))
+    (\x y r i. related (x.2, x.1) (y.2, y.1) (sym Nat (add x.1 y.2) (add x.2 y.1) r) i)
+eval negate (class (suc (suc zero), suc zero))
+
+-- Each two Booleans are related, thus a function to Bool must be constant.
+def All (x y : Bool) : U 0 := Unit
+def constant : Quotient Bool All -> Bool := lift Bool All Bool boolIsSet (\b. true) (\a b r. refl)
+eval constant (hcom 0 1 (Quotient Bool All) [] (coe 0 1 (i. Quotient (notPath i) (\x y. Unit)) (class false)))
+erased def oneClass (x y : Bool) : (class x : Quotient Bool All) = class y := \i. related x y unit i
+
+-- An elimination of a proof, for a proposition
+def fromExists (A P : U 0) (prop : isProp P) (f : A -> P) : Exists A -> P :=
+  \e. elim e { value a. f a; equal x y x' y' i. prop x' y' i }

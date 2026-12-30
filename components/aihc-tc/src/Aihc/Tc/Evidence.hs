@@ -17,6 +17,8 @@ module Aihc.Tc.Evidence
     Coercion (..),
     tyConAppCongruence,
     applySubstCoercion,
+    mkTrans,
+    mkSym,
   )
 where
 
@@ -221,3 +223,18 @@ applySubstCoercion substitution coercion =
     AxiomInstCo axiom arguments -> AxiomInstCo axiom (map (applySubst substitution) arguments)
   where
     go = applySubstCoercion substitution
+
+-- | Compose two coercions. A reflexive coercion adds no step.
+mkTrans :: Coercion -> Coercion -> Coercion
+mkTrans (Refl _) proof = proof
+mkTrans proof (Refl _) = proof
+mkTrans first second = Trans first second
+
+-- | Reverse a coercion. The reverse of a reflexive coercion is the same
+-- coercion.
+mkSym :: Coercion -> Coercion
+mkSym proof =
+  case proof of
+    Refl {} -> proof
+    Sym inner -> inner
+    _ -> Sym proof

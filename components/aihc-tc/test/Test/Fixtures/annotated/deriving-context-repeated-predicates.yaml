@@ -1,0 +1,174 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, StandaloneDeriving, UndecidableInstances #-}
+  module Cycle where
+  import GHC.Classes (Eq (..))
+  import GHC.Types (Bool (..), Type)
+  data T a = T
+  instance (Eq (T a), Eq (T a)) => Eq (T [a]) where
+    _ == _ = True
+  instance Eq (T [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[Bool]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]) => Eq (T Bool) where
+    _ == _ = True
+  data Z = Z (T [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[Bool]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]) deriving Eq
+  data F a = F
+  data G a = G
+  data H a = H
+  instance (Eq (F a), Eq (G a)) => Eq (H [a]) where
+    _ == _ = True
+  instance Eq (H a) => Eq (F a) where
+    _ == _ = True
+  instance Eq (H a) => Eq (G a) where
+    _ == _ = True
+  instance Eq (H [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[Bool]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]) => Eq (H Bool) where
+    _ == _ = True
+  data Y = Y (H [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[Bool]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]) deriving Eq
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, StandaloneDeriving, UndecidableInstances #-}
+  module CycleOfKinds where
+  import GHC.Classes (Eq (..))
+  import GHC.Types (Bool (..), Type)
+  data B k = M Bool
+  data W (a :: B k) = W
+  data F (a :: B k) = F
+  data G (a :: B k) = G
+  instance {-# OVERLAPPABLE #-} (Eq (F ('M b :: B k)), Eq (G ('M b :: B k))) => Eq (W ('M b :: B k)) where
+    _ == _ = True
+  instance Eq (W ('M b :: B [k])) => Eq (F ('M b :: B k)) where
+    _ == _ = True
+  instance Eq (W ('M b :: B [k])) => Eq (G ('M b :: B k)) where
+    _ == _ = True
+  instance {-# OVERLAPPING #-} Eq (W ('M b :: B Bool)) => Eq (W ('M b :: B [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[Bool]]]]]]]]]]]]]]]]]]]]]]]]]]]]]])) where
+    _ == _ = True
+  data Z = Z (W ('M 'True :: B Bool)) deriving Eq
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, StandaloneDeriving, UndecidableInstances #-}
+  module Context where
+  import GHC.Classes (Eq (..))
+  import GHC.Types (Bool (..), Type)
+  data T (a :: Type) (b :: Type) = T
+  instance (Eq (T a b), Eq (T a b)) => Eq (T a [b]) where
+    _ == _ = True
+  instance (Eq (T a [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[Bool]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]), Eq a) => Eq (T a Bool) where
+    _ == _ = True
+  data Z a = Z (T a [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[Bool]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]) deriving Eq
+  data P (a :: Type) = P
+  data Q (a :: Type) = Q
+  instance (Eq (P a), Eq a) => Eq (Q a) where
+    _ == _ = True
+  instance Eq (Q a) => Eq (P a) where
+    _ == _ = True
+  data Y a = Y (Q a) (P a) deriving Eq
+  data X a = X (P a) (Q a) deriving Eq
+  use :: Eq a => Z a -> Y a -> X a -> Bool
+  use z y x = case z == z of
+    True -> case y == y of
+      True -> x == x
+      False -> False
+    False -> False
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, StandaloneDeriving, UndecidableInstances #-}
+  module ContextNotGiven where
+  import GHC.Classes (Eq (..))
+  import GHC.Types (Bool (..), Type)
+  data N = N
+  data P (a :: Type) = P
+  data Q (a :: Type) = Q
+  instance (Eq (P a), Eq a) => Eq (Q a) where
+    _ == _ = True
+  instance Eq (Q a) => Eq (P a) where
+    _ == _ = True
+  data Y a = Y (Q a) (P a) deriving Eq
+  use :: Y N -> Bool
+  use y = y == y
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, StandaloneDeriving, UndecidableInstances #-}
+  module Alternatives where
+  import GHC.Classes (Eq (..))
+  import GHC.Types (Bool (..), Type)
+  class No a
+  data T a = T
+  instance Eq (T Bool) where
+    _ == _ = True
+  instance {-# OVERLAPPING #-} Eq (T [Bool]) where
+    _ == _ = True
+  instance {-# OVERLAPPING #-} Eq (T [a]) => Eq (T [[a]]) where
+    _ == _ = True
+  instance {-# OVERLAPPABLE #-} (Eq (T a), No a) => Eq (T [a]) where
+    _ == _ = True
+  data Z = Z (T [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[Bool]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]) deriving Eq
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, StandaloneDeriving, UndecidableInstances #-}
+  module NoAlternative where
+  import GHC.Classes (Eq (..))
+  import GHC.Types (Bool (..), Type)
+  data T a = T
+  instance {-# OVERLAPPABLE #-} Eq (T a) => Eq (T [a]) where
+    _ == _ = True
+  instance {-# OVERLAPPING #-} Eq (T [a]) => Eq (T [[a]]) where
+    _ == _ = True
+  data Z = Z (T [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[Bool]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]) deriving Eq
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, StandaloneDeriving, UndecidableInstances #-}
+  module FailedCycle where
+  import GHC.Classes (Eq (..))
+  import GHC.Types (Bool (..), Type)
+  data N = N
+  data P = P
+  data Q = Q
+  data X a = X
+  instance (Eq P, Eq N) => Eq Q where
+    _ == _ = True
+  instance Eq Q => Eq P where
+    _ == _ = True
+  instance {-# OVERLAPPABLE #-} Eq Q => Eq (X a) where
+    _ == _ = True
+  instance {-# OVERLAPPING #-} Eq P => Eq (X Bool) where
+    _ == _ = True
+  data Z = Z (X Bool) deriving Eq
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, StandaloneDeriving, UndecidableInstances #-}
+  module FailedAlternative where
+  import GHC.Classes (Eq (..))
+  import GHC.Types (Bool (..), Type)
+  data N = N
+  data P (a :: Type) = P
+  data X (a :: Type) = X
+  data A (a :: Type) = A
+  instance (Eq (X a), Eq a) => Eq (P a) where
+    _ == _ = True
+  instance Eq (P a) => Eq (X a) where
+    _ == _ = True
+  instance {-# OVERLAPPING #-} Eq (A [b]) where
+    _ == _ = True
+  instance {-# OVERLAPPABLE #-} (Eq (P b), Eq N) => Eq (A b) where
+    _ == _ = True
+  data Z a = Z (A [a]) (X [a]) deriving Eq
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, StandaloneDeriving, UndecidableInstances #-}
+  module FieldOrder where
+  import GHC.Classes (Eq (..))
+  import GHC.Types (Bool (..), Type)
+  data P (a :: Type) = P
+  data Q (a :: Type) = Q
+  data R (a :: Type) = R
+  data S (a :: Type) = S
+  instance Eq b => Eq [b] where
+    _ == _ = True
+  instance Eq (S b) => Eq (P b) where
+    _ == _ = True
+  instance Eq (S b) => Eq (Q b) where
+    _ == _ = True
+  instance Eq (Q b) => Eq (R b) where
+    _ == _ = True
+  instance {-# INCOHERENT #-} (Eq (R b), Eq b) => Eq (S [b]) where
+    _ == _ = True
+  instance Eq (P [b]) => Eq (S b) where
+    _ == _ = True
+  instance {-# INCOHERENT #-} Eq (R b) => Eq (R [b]) where
+    _ == _ = True
+  data A a = A (R [a]) (Q [[a]]) deriving Eq
+  data B a = B (Q [[a]]) (R [a]) deriving Eq
+typechecks: [true, true, true, false, true, false, false, true, true]
+reason: "the context search of a deriving clause searches each predicate one time, so an instance context that needs one predicate at two places does not double the work at each of 30 levels; a result that stands on an open cycle keeps the context of the cycle, also when an alternative that failed found it, and is not used when the cycle has no dictionary; the order of the fields does not decide if the results shorten a search that reaches the depth limit"
+status: pass

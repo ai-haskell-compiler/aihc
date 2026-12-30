@@ -45,9 +45,6 @@ import Aihc.Tc.Syntax
   ( noSourceSpan, SourceSpan,
     TyVarBinder (..),
     BuiltinCon (..),
-    CompStmt (..),
-    Decl (..),
-    DoStmt (..),
     Expr (..),
     ExprTc (ExprAbs),
     FloatType (..),
@@ -66,18 +63,18 @@ import Aihc.Tc.Syntax
     TupleFlavor (..),
     Type (TSourceSpan, TContext, TForall, TParen),
     UnqualifiedName (..),
-    ValueDecl (..),
     addNameCast,
     addNameTc,
     annotateFunCast,
     knownSourceSpan,
     nameText,
-    peelDeclSourceSpan,
     peelLiteralSourceSpan,
     peelPatternSourceSpan,
     qualifyName,
     resolvedBinderEntity,
+    renderName,
   )
+import Aihc.Tc.Syntax.Binders (compStmtBinderNames, patternBinderNames, recStmtBinderNames)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
@@ -89,81 +86,6 @@ import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
-
--- | The variables that a pattern binds, in source order. Every pattern form
--- that can hold a sub-pattern is walked, so a tuple, list, record, view,
--- or signature pattern in a binding position lists the same binders as a
--- constructor pattern.
-patternBinderNames :: Pattern -> [UnqualifiedName]
-patternBinderNames pat =
-  case pat of
-    PSourceSpan _ inner -> patternBinderNames inner
-    PTc _ inner -> patternBinderNames inner
-    PVar name -> [name]
-    PTypeBinder _ -> []
-    PTypeSyntax _ _ -> []
-    PWildcard -> []
-    PLit _ _ -> []
-    PQuasiQuote _ _ -> []
-    PTuple _ items -> concatMap patternBinderNames items
-    PUnboxedSum _ _ inner -> patternBinderNames inner
-    PList _ items -> concatMap patternBinderNames items
-    PCon _ _ pats -> concatMap patternBinderNames pats
-    PBuiltinCon _ _ pats -> concatMap patternBinderNames pats
-    PInfix lhs _ rhs -> patternBinderNames lhs <> patternBinderNames rhs
-    PView _ inner -> patternBinderNames inner
-    PAs name inner -> name : patternBinderNames inner
-    PStrict inner -> patternBinderNames inner
-    PIrrefutable inner -> patternBinderNames inner
-    PNegLit _ _ -> []
-    PNPlusK _ name _ -> [name]
-    PParen inner -> patternBinderNames inner
-    PRecord _ fields _ -> concatMap (patternBinderNames . recordFieldValue) fields
-    PTypeSig inner _ -> patternBinderNames inner
-    PSplice _ -> []
-    -- The alternatives of an or-pattern must not bind a term variable.
-    POr _ -> []
-
--- | The variables that the statements of a recursive @do@ group bind, in
--- source order and without repeats. The knot of the group is a tuple of
--- these variables. The type checker and the desugarer both use this order.
-recStmtBinderNames :: [DoStmt body] -> [UnqualifiedName]
-recStmtBinderNames =
-  List.nubBy (\left right -> unqualifiedNameText left == unqualifiedNameText right) . concatMap stmtBinders
-  where
-    stmtBinders stmt =
-      case stmt of
-        DoSourceSpan _ inner -> stmtBinders inner
-        DoRecKnot _ inner -> stmtBinders inner
-        DoBind _ pat _ -> patternBinderNames pat
-        DoLetDecls decls -> concatMap declBinders decls
-        DoExpr _ _ -> []
-        DoRecStmt _ _ stmts -> concatMap stmtBinders stmts
-    declBinders decl =
-      case peelDeclSourceSpan decl of
-        DeclValue (FunctionBind name _) -> [name]
-        DeclValue (PatternBind _ pat _) -> patternBinderNames pat
-        _ -> []
-
--- | The variables that the statements of one branch of a parallel list
--- comprehension bind, in source order and without repeats. The branch
--- gives a list of tuples of these variables. The type checker and the
--- desugarer both use this order.
-compStmtBinderNames :: [CompStmt] -> [UnqualifiedName]
-compStmtBinderNames =
-  List.nubBy (\left right -> unqualifiedNameText left == unqualifiedNameText right) . concatMap stmtBinders
-  where
-    stmtBinders stmt =
-      case stmt of
-        CompSourceSpan _ inner -> stmtBinders inner
-        CompGen _ pat _ -> patternBinderNames pat
-        CompLetDecls _ decls -> concatMap declBinders decls
-        _ -> []
-    declBinders decl =
-      case peelDeclSourceSpan decl of
-        DeclValue (FunctionBind name _) -> [name]
-        DeclValue (PatternBind _ pat _) -> patternBinderNames pat
-        _ -> []
 
 data PatternCheck = PatternCheck
   { pcBindings :: ![(UnqualifiedName, TcType)],
@@ -299,7 +221,7 @@ checkPattern sp pat scrutTy
       -- The annotation gives the type arguments and the evidence that the
       -- desugarer applies the scrutinee to.
       (body, typeArgs, predicates) <- instantiatePatternType scrutTy
-      wanted <- mapM (predToCt sp "pattern") predicates
+      wanted <- mapM (newWanted (OccurrenceOf "pattern") sp) predicates
       check <- checkPattern sp pat body
       let annotate = PTc PatternInstantiation . annotatePendingPatternAt sp (pendingAnnotation body typeArgs (map ctEvVar wanted) [])
       pure check {pcWantedCts = simpleWanteds wanted <> pcWantedCts check, pcPatterns = map annotate (pcPatterns check)}
@@ -1127,17 +1049,12 @@ inferResolvedPatternMethod sp displayName resolution = do
   case mBinder of
     Just (TcIdBinder scheme _) -> do
       inst <- instantiateWithArgs scheme
-      cts <- mapM (predToCt sp displayName) (instPreds inst)
+      cts <- mapM (newWanted (OccurrenceOf displayName) sp) (instPreds inst)
       pure (instType inst, instTypeArgs inst, cts)
     Just (TcMonoIdBinder ty) ->
       pure (ty, [], [])
     Nothing ->
       abortTc ("resolved " <> T.unpack displayName <> " missing from type environment: " <> show (resolutionTarget resolution))
-
-predToCt :: Maybe SourceSpan -> Text -> Pred -> TcM Ct
-predToCt sp name pred' = do
-  ev <- freshEvVar
-  pure (mkWantedCt pred' ev (OccurrenceOf name) sp)
 
 -- | The resolution of a name that the resolver gives the match of a pattern.
 requiredMatchResolution :: Name -> TcM Resolved
@@ -1219,7 +1136,7 @@ annotateBinderName bindings name =
 
 checkConPattern :: Maybe SourceSpan -> Pattern -> Name -> [Pattern] -> TcType -> TcM PatternCheck
 checkConPattern sp originalPat conSyntax subPats scrutTy = do
-  let conName = patternNameText conSyntax
+  let conName = renderName conSyntax
   target <- resolvedTermTarget conSyntax
   mBinder <- lookupResolvedTerm conName target
   mPatSyn <- lookupPatSynTarget target
@@ -1360,14 +1277,14 @@ checkPatSynPattern sp originalPat conName info scheme subPats scrutTy = do
   -- A variable of the required context is universal, as a variable of the
   -- result type is, also when the result type does not mention it.
   let ForAll _ schemePredicates _ = scheme
-      requiredVariables = foldMap predTyVars (take (length (psiReqTheta info)) schemePredicates)
+      requiredVariables = foldMap predFreeTyVars (take (length (psiReqTheta info)) schemePredicates)
   (conTy, typeArgs, predicates, skolems) <- instantiateConstructorPatternWith requiredVariables scrutTy scheme
   let (requiredPreds, providedPreds) = splitAt (length (psiReqTheta info)) predicates
   (argTys, conResTy) <- splitConTy (length subPats) conTy
   scrutCt <- wantedEq sp scrutTy conResTy
   scrutWanted <- solveScrutineeEquality scrutTy scrutCt
   subCheck <- checkPatterns sp (zip subPats argTys)
-  requiredCts <- mapM (predToCt sp conName) requiredPreds
+  requiredCts <- mapM (newWanted (OccurrenceOf conName) sp) requiredPreds
   providedGivens <- mapM (constructorGiven sp conName) providedPreds
   let guarded = not (null providedGivens && null skolems)
       rebuiltPattern = replaceConstructorSubpatterns originalPat (pcPatterns subCheck)
@@ -1443,7 +1360,7 @@ instantiateConstructorPatternWith extraUniversals scrutTy (ForAll tyVars predica
               pure (extend (TcTyVar skolem) [skolem])
 
 constructorResultTyVars :: TcType -> Set.Set Unique
-constructorResultTyVars = typeTyVars . constructorResultType
+constructorResultTyVars = typeFreeTyVars . constructorResultType
 
 -- | The count of value fields in the type of a constructor.
 constructorFieldCount :: TcType -> Int
@@ -1464,7 +1381,7 @@ matchConstructorResult variables result scrutinee =
       | tvUnique variable `Set.member` variables ->
           do
             kinds <-
-              if Set.null (typeTyVars (tvKind variable) `Set.intersection` variables)
+              if Set.null (typeFreeTyVars (tvKind variable) `Set.intersection` variables)
                 then pure Map.empty
                 else tcTypeKind scrutinee >>= matchConstructorResult variables (tvKind variable)
             pure (Map.insert (tvUnique variable) scrutinee kinds)
@@ -1473,33 +1390,6 @@ matchConstructorResult variables result scrutinee =
       case children of
         Nothing -> pure Map.empty
         Just pairs -> Map.unions <$> mapM (uncurry (matchConstructorResult variables)) pairs
-
-typeTyVars :: TcType -> Set.Set Unique
-typeTyVars ty =
-  case ty of
-    TcTyVar tyVar -> Set.insert (tvUnique tyVar) (typeTyVars (tvKind tyVar))
-    TcMetaTv {} -> Set.empty
-    TcArrowTy -> Set.empty
-    TcTyLit {} -> Set.empty
-    TcKindedTyCon _ kindArguments -> Set.unions (map typeTyVars kindArguments)
-    TcTyConApp _ kindArguments arguments -> Set.unions (map typeTyVars (kindArguments <> arguments))
-    TcFunTy argument result -> typeTyVars argument <> typeTyVars result
-    TcForAllTy tyVar body -> Set.delete (tvUnique tyVar) (typeTyVars body)
-    TcQualTy predicates body -> Set.unions (typeTyVars body : map predTyVars predicates)
-    TcAppTy function argument -> typeTyVars function <> typeTyVars argument
-
-predTyVars :: Pred -> Set.Set Unique
-predTyVars predicate =
-  case predicate of
-    ClassPredApp _ classKindArguments arguments -> Set.unions (map typeTyVars (classKindArguments <> arguments))
-    EqPred left right -> typeTyVars left <> typeTyVars right
-    IParamPred _ payload -> typeTyVars payload
-    IrredPred constraint -> typeTyVars constraint
-    QuantifiedPred variables antecedents consequent ->
-      foldr
-        (Set.delete . tvUnique)
-        (Set.unions (predTyVars consequent : map predTyVars antecedents))
-        variables
 
 replaceConstructorSubpatterns :: Pattern -> [Pattern] -> Pattern
 replaceConstructorSubpatterns pat subPats =
@@ -1640,11 +1530,6 @@ bindRequiredTypePatterns sp conName patterns specifiedTypes =
         PVar name -> Just (Just (unqualifiedNameText name))
         _ -> Nothing
 
-wantedEq :: Maybe SourceSpan -> TcType -> TcType -> TcM Ct
-wantedEq sp left right = do
-  ev <- freshEvVar
-  pure (mkWantedCt (EqPred left right) ev (AppOrigin sp) sp)
-
 withPatternBindings :: [(UnqualifiedName, TcType)] -> TcM a -> TcM a
 withPatternBindings [] action = action
 withPatternBindings ((name, ty) : rest) action =
@@ -1704,7 +1589,7 @@ patternCanFail scrutineeType pat =
 
     constructorCanFail conSyntax subPats = do
       target <- resolvedTermTarget conSyntax
-      mBinder <- lookupResolvedTerm (patternNameText conSyntax) target
+      mBinder <- lookupResolvedTerm (renderName conSyntax) target
       mPatSyn <- lookupPatSynTarget target
       case mBinder of
         _
@@ -1720,7 +1605,7 @@ patternCanFail scrutineeType pat =
                   -- A data instance constructor belongs to its data family
                   -- instance, whose constructors are its siblings.
                   familyInstances <- getDataFamilyInstances
-                  let conName = patternNameText conSyntax
+                  let conName = renderName conSyntax
                       siblings =
                         [ dfiiConstructors familyInstance
                         | familyInstance <- familyInstances,
@@ -1754,12 +1639,6 @@ patternCanFail scrutineeType pat =
         TcFunTy _ result -> functionResultType result
         _ -> ty
 
-patternNameText :: Name -> Text
-patternNameText name =
-  case nameQualifier name of
-    Nothing -> nameText name
-    Just qualifier -> qualifier <> "." <> nameText name
-
 -- | Split the checked type of function equations into one type for each
 -- argument pattern and a result type.
 --
@@ -1789,11 +1668,9 @@ splitMatchType ty matches =
           fresh <- mapM (const freshMetaTv) [1 .. remaining]
           result <- if remaining == 0 then pure revealedResult else freshMetaTv
           let hidden = revealed <> fresh
-          evidence <- freshEvVar
           let arrow = foldr TcFunTy result hidden
-              location = knownSourceSpan (matchSourceSpan first)
-              wanted = mkWantedCt (EqPred arrow shownResult) evidence (AppOrigin location) location
-              cast = pendingMatchArityCast arrow evidence
+          wanted <- wantedEq (knownSourceSpan (matchSourceSpan first)) arrow shownResult
+          let cast = pendingMatchArityCast arrow (ctEvVar wanted)
           pure (shown <> hidden, result, first {matchArityCast = Just cast} : rest, [wanted])
     _ -> pure (shown, shownResult, matches, [])
   where

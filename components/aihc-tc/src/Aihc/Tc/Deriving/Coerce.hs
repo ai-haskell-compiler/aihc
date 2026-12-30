@@ -255,20 +255,6 @@ newtypeAxiom constructor dataType arguments = do
       key = TcAxiomKey (tyConPackageId constructor) (tyConModuleName constructor) ("$ax$" <> dtiName dataType)
   pure (AxiomInstCo key (kindArguments <> arguments))
 
--- | Reflexivity carries no information, so a step that proves nothing does
--- not reach the generated code. Keeping the proof of a single unwrapping
--- bare also keeps it the shape that newtype deriving produced before the
--- search could run in two directions.
-mkTrans :: Coercion -> Coercion -> Coercion
-mkTrans (Refl _) coercion = coercion
-mkTrans coercion (Refl _) = coercion
-mkTrans left right = Trans left right
-
--- | Symmetry that removes a double symmetry.
-mkSym :: Coercion -> Coercion
-mkSym (Sym coercion) = coercion
-mkSym coercion = Sym coercion
-
 firstJustM :: (Monad m) => [m (Maybe a)] -> m (Maybe a)
 firstJustM [] = pure Nothing
 firstJustM (action : rest) = do

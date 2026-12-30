@@ -22,6 +22,7 @@ import Aihc.Fc (FcDesugarResult (..), PassEnv (..), PassState (..), declaredHome
 import Aihc.Native (OptimizationLevel (O1))
 import Aihc.Parser.Syntax (Extension (MagicHash))
 import Aihc.Resolve (PackageId (..))
+import Aihc.Testing.Desugar (desugarFixtureModules)
 import Control.Exception (evaluate)
 import Control.Monad (foldM, unless)
 import Data.List qualified as List
@@ -29,7 +30,6 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)
-import FcGolden (desugarFixtureModules)
 import GHC.Stats (RTSStats (..), getRTSStats)
 import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
 import System.Exit (ExitCode (..), exitFailure, exitSuccess)

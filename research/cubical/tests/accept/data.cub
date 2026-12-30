@@ -1,0 +1,39 @@
+-- A constructor with an argument that has the type of an argument before it
+data Some (B : Bool -> U 0) : U 0 := some (b : Bool) (x : B b)
+
+def coeSome (B B' : Bool -> U 0) (p : B = B') (b : Bool) (x : B b) :
+    Path (s. coe 0 s (i. Some (p i)) (some b x)
+        = (some (coe 0 s (i. Bool) b) (coe 0 s (i. p i (coe 0 i (i. Bool) b)) x) : Some (p s))) refl refl :=
+  \s. refl
+
+def hcomSome (B : Bool -> U 0) (b c : Bool) (p : b = c) (x : B b) (y : B c) (q : Path (i. B (p i)) x y) :
+    Path (i. Path (r. Path (s. hcom r s (Some B) [i=0 j. some (p j) (q j)] (some (p r) (q r))
+        = (some (hcom r s Bool [i=0 j. p j] (p r))
+            (hcom r s (B (hcom r s Bool [i=0 j. p j] (p r)))
+              [i=0 j. coe j s (k. B (hcom r k Bool [i=0 j. p j] (p r))) (q j)]
+              (coe r s (k. B (hcom r k Bool [i=0 j. p j] (p r))) (q r))) : Some B)) refl refl) (\s. refl) (\s. refl))
+      (\r s. refl) (\r s. refl) :=
+  \i r s. refl
+
+-- A recursive argument that is a function
+data Tree : U 0 := leaf | node (f : Bool -> Tree)
+
+def size : Tree -> Nat :=
+  \t. elim t { leaf. suc zero; node f sizes. add (sizes false) (sizes true) }
+
+eval size (node (\b. elim b { false. leaf; true. node (\c. leaf) }))
+
+-- A proof by induction. The motive comes from the type.
+def addZero : (n : Nat) -> add n zero = n :=
+  \n. elim n { zero. refl; suc k same. \i. suc (same i) }
+
+-- The type of h contains b, thus the motive cannot use b.
+def fixed (P : Bool -> U 0) (Q : (b : Bool) -> P b -> U 0) (b : Bool) (h : P b)
+    (q : (c : Bool) -> (k : P c) -> Q c k) : Q b h :=
+  elim b { false. q b h; true. q b h }
+
+-- An empty type gives a value of each type.
+def absurd (A : U 0) : Empty -> A := \e. elim e { }
+
+def falseNotTrue : false = true -> Empty :=
+  \p. subst Bool (\b. elim b return (x. U 0) { false. Unit; true. Empty }) false true p unit

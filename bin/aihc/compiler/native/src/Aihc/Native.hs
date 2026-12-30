@@ -2,7 +2,8 @@
 
 -- | Architecture-neutral support shared by backend code generators.
 module Aihc.Native
-  ( NativeCpsCall (..),
+  ( Amd64Level (..),
+    NativeCpsCall (..),
     NativeCpsTransfer (..),
     NativeRuntimeCall (..),
     NativeTarget (..),
@@ -24,12 +25,6 @@ module Aihc.Native
     executableEntryName,
     executableEntryParts,
     hostNativeTarget,
-    llvmCodeGenerationArguments,
-    llvmLto,
-    llvmLtoArguments,
-    llvmLtoLinkArguments,
-    llvmLtoPartitionArguments,
-    lldReadsClangBitcode,
     nativeTargetTriple,
     nativeTargetStoreDirectory,
     nativeCpsPrimitiveCall,
@@ -44,6 +39,7 @@ module Aihc.Native
     renderLinkedConstructorInfoSymbol,
     renderLinkedPartialConstructorInfoSymbol,
     renderLinkedGlobalSymbol,
+    targetRunsOnHost,
     renderNativeTarget,
     renderOptimizationLevel,
     wasmClangCommand,
@@ -53,11 +49,11 @@ module Aihc.Native
 where
 
 import Aihc.Grin.Syntax
+import Aihc.Native.HostLevel (hostIsPortable)
 import Control.Monad (filterM)
 import Control.Monad.ST (ST, runST)
 import Data.Bits (shiftR, (.&.))
 import Data.ByteString (ByteString)
-import Data.Char (isDigit)
 import Data.List (intercalate, sort)
 import Data.Maybe (catMaybes, fromMaybe, listToMaybe, maybeToList)
 import Data.Set qualified as Set
@@ -89,17 +85,29 @@ executableEntryParts = ("exe", "Aihc.Entry", "entry")
 -- Every target consumes Lir. See @docs/lir.md@.
 data NativeTarget
   = AppleArm64
-  | LinuxAmd64
-  | Llvm
+  | LinuxAmd64 !Amd64Level
+  | LinuxArm64
   | Wasm32Wasip3
+  deriving (Eq, Ord, Show)
+
+-- | The processors that the code of an AMD64 target runs on. Only the names
+-- of the target, instruction selection, and the runtime depend on it.
+data Amd64Level
+  = -- | A processor with LZCNT, BMI1, BMI2, FMA3, and POPCNT: Intel since
+    -- Haswell (2013) and AMD since Excavator (2015).
+    Amd64Modern
+  | -- | Each x86-64 processor. The code uses the baseline of the
+    -- architecture, with SSE2.
+    Amd64Portable
   deriving (Bounded, Enum, Eq, Ord, Show)
 
 renderNativeTarget :: NativeTarget -> String
 renderNativeTarget target =
   case target of
     AppleArm64 -> "apple-arm64"
-    LinuxAmd64 -> "linux-amd64"
-    Llvm -> "llvm"
+    LinuxAmd64 Amd64Modern -> "linux-amd64"
+    LinuxAmd64 Amd64Portable -> "linux-amd64-portable"
+    LinuxArm64 -> "linux-arm64"
     Wasm32Wasip3 -> "wasm32-wasip3"
 
 parseNativeTarget :: String -> Either String NativeTarget
@@ -107,12 +115,14 @@ parseNativeTarget value =
   case value of
     "apple-arm64" -> Right AppleArm64
     "arm64-apple-darwin" -> Right AppleArm64
-    "linux-amd64" -> Right LinuxAmd64
-    "x86_64-unknown-linux-gnu" -> Right LinuxAmd64
-    "llvm" -> Right Llvm
+    "linux-amd64" -> Right (LinuxAmd64 Amd64Modern)
+    "x86_64-unknown-linux-gnu" -> Right (LinuxAmd64 Amd64Modern)
+    "linux-amd64-portable" -> Right (LinuxAmd64 Amd64Portable)
+    "aarch64-unknown-linux-gnu" -> Right LinuxArm64
+    "linux-arm64" -> Right LinuxArm64
     "wasm32-wasip3" -> Right Wasm32Wasip3
     "wasip3" -> Right Wasm32Wasip3
-    _ -> Left "target must be apple-arm64, linux-amd64, llvm, or wasm32-wasip3"
+    _ -> Left "target must be apple-arm64, linux-amd64, linux-amd64-portable, linux-arm64, or wasm32-wasip3"
 
 -- | Render a NUL-separated logical linker identity as a readable, reversible
 -- object symbol. ASCII letters and digits stay intact, components use a single
@@ -250,8 +260,18 @@ renderLinkedPartialConstructorInfoSymbol name =
 hostNativeTarget :: Maybe NativeTarget
 hostNativeTarget
   | System.os == "darwin" && System.arch `elem` ["aarch64", "arm64"] = Just AppleArm64
-  | System.os == "linux" && System.arch == "x86_64" = Just LinuxAmd64
+  | System.os == "linux" && System.arch == "x86_64" = Just (LinuxAmd64 (if hostIsPortable then Amd64Portable else Amd64Modern))
+  | System.os == "linux" && System.arch `elem` ["aarch64", "arm64"] = Just LinuxArm64
   | otherwise = Nothing
+
+-- | Whether the code of a target runs on the machine that aihc runs on. An
+-- AMD64 host runs portable code. It runs modern code only if aihc itself is
+-- for a modern processor.
+targetRunsOnHost :: NativeTarget -> Bool
+targetRunsOnHost target =
+  case (target, hostNativeTarget) of
+    (LinuxAmd64 Amd64Portable, Just (LinuxAmd64 _)) -> True
+    (_, host) -> Just target == host
 
 -- | The Clang triple of one target. It selects the C ABI and the libc the
 -- objects are compiled against, which is not the same question as the
@@ -266,8 +286,8 @@ nativeTargetTriple :: NativeTarget -> String
 nativeTargetTriple target =
   case target of
     AppleArm64 -> "arm64-apple-darwin"
-    LinuxAmd64 -> "x86_64-unknown-linux-gnu"
-    Llvm -> "llvm"
+    LinuxAmd64 _ -> "x86_64-unknown-linux-gnu"
+    LinuxArm64 -> "aarch64-unknown-linux-gnu"
     Wasm32Wasip3 -> "wasm32-wasip3"
 
 -- | Render the stable store directory for one compilation target.
@@ -275,15 +295,16 @@ nativeTargetStoreDirectory :: NativeTarget -> FilePath
 nativeTargetStoreDirectory target =
   case target of
     AppleArm64 -> "arm64-macos-apple"
-    LinuxAmd64 -> "amd64-linux-gnu"
-    Llvm -> "llvm"
+    LinuxAmd64 Amd64Modern -> "amd64-linux-gnu"
+    LinuxAmd64 Amd64Portable -> "amd64-linux-gnu-portable"
+    LinuxArm64 -> "arm64-linux-gnu"
     Wasm32Wasip3 -> "wasm32-wasip3"
 
 -- | The @-O@ level of a build. The level names what the build is for,
 -- and "Aihc.Cli.OptimizationPlan" expands it into the scope of the build
 -- and the System FC passes to run; no pass reads the level. It is also
--- the level Clang receives for the C sources of a package and for the
--- LLVM output of the @llvm@ target. The object backends do not read it.
+-- the level Clang receives for the C sources of a package. The backends do
+-- not read it.
 data OptimizationLevel
   = O0
   | O1
@@ -323,148 +344,6 @@ renderOptimizationLevel level =
 optimizationArgument :: OptimizationLevel -> String
 optimizationArgument level = "-O" <> renderOptimizationLevel level
 
--- | Whether a build is a link-time optimized build of the @llvm@ target.
--- A @--lto@ build of that target compiles every input to LLVM bitcode
--- rather than to machine code: the program, the runtime units, the C
--- sources of the packages and the C wrappers of their @capi@ imports. The
--- link then optimizes the whole program as one module, so a call from the
--- program into the runtime, or from a runtime unit into the collector, is
--- inlined like a call inside one unit.
---
--- Such a build links no archive. An archive tool reads each member to
--- build the symbol table of an archive, and a linker reads that table to
--- choose members: an @llvm-ar@ of an older LLVM refuses bitcode from a
--- newer Clang, and GNU ld rejects an archive whose table it cannot read.
--- The archive of a package is built without a table, and the link takes
--- the wrapper objects of each package as objects, beside the C objects it
--- takes as objects already.
---
--- The other targets are not such a build: the object backends write
--- machine code, and the WebAssembly target assembles text that no LTO
--- reads.
-llvmLto :: NativeTarget -> Bool -> Bool
-llvmLto target lto = target == Llvm && lto
-
--- | The Clang argument that compiles an input of a link-time optimized
--- build of the @llvm@ target to bitcode; see 'llvmLto'. The same argument
--- goes on the link, where Clang passes the optimizer of the linker its
--- level; the link takes the level of the build beside it.
-llvmLtoArguments :: NativeTarget -> Bool -> [String]
-llvmLtoArguments target lto = ["-flto" | llvmLto target lto]
-
--- | The arguments of the link of a link-time optimized build: the LTO
--- argument, and the level the optimizer of the linker runs at. A link that
--- reads no bitcode takes none.
---
--- At @-Os@, the link also removes the local symbols. LLVM gives each
--- @internal@ function and datum of the program a local symbol with its
--- name, and the linker keeps these symbols. MicroHs has approximately
--- 86,000 of them, and they make 5 MB of a 13 MB executable. The object
--- backends name their local symbols with the linker-private prefix @l@,
--- so their executables do not keep them. At the other levels, the symbols
--- stay for profilers and debuggers.
-llvmLtoLinkArguments :: NativeTarget -> Bool -> OptimizationLevel -> [String]
-llvmLtoLinkArguments target lto level =
-  case llvmLtoArguments target lto of
-    [] -> []
-    arguments -> arguments <> [optimizationArgument level] <> llvmLinkCodeGenerationArguments <> ["-Wl,-x" | level == Os]
-
--- | The arguments that let the link of a link-time optimized build
--- generate the code of the whole program in parallel partitions; see
--- 'llvmLto'. The link first optimizes the program as one module. Then the
--- code generator of LLVM runs on one thread, unless the module is split
--- into partitions. For the 192 MB of bitcode of @aihc-tc-bench@ at @-O2@,
--- that code generation took approximately 5 minutes on one thread.
---
--- Only LLD links the partitions correctly. With GNU ld and the LLVM gold
--- plugin, a partition refers to a thread-local variable of another
--- partition as an ordinary symbol, and the link fails with "TLS definition
--- mismatches non-TLS reference". LLVM 18 and LLVM 21 both do this, also
--- for a small C program. The runtime has thread-local variables. Thus a
--- link uses partitions only when LLD is available, and then it links with
--- LLD.
---
--- The argument tells whether LLD is available. LLD is available only if it
--- can read the bitcode of Clang; see 'lldReadsClangBitcode'. The partitions
--- change the layout of the code, so the executable depends on their count.
--- Thus the count is the constant 'llvmLtoPartitions', and it does not depend on the
--- machine. The same input then gives the same executable on each machine.
--- LLD generates the code of the partitions on at most one thread for each
--- core, and the number of threads does not change the output. The linker of
--- macOS takes no partition count, so a link there gives no argument.
-llvmLtoPartitionArguments :: NativeTarget -> Bool -> Bool -> [String]
-llvmLtoPartitionArguments target lto lld
-  | llvmLto target lto && System.os /= "darwin" && lld = ["-fuse-ld=lld", "-Wl,--lto-partitions=" <> show llvmLtoPartitions]
-  | otherwise = []
-
--- | The count of partitions of a link-time optimized link; see
--- 'llvmLtoPartitionArguments'. It is a constant, because the executable
--- depends on it. A machine with fewer cores runs some partitions one after
--- the other.
-llvmLtoPartitions :: Int
-llvmLtoPartitions = 8
-
--- | Whether an LLD can read the bitcode that a Clang writes. The arguments
--- are the outputs of @clang --version@ and @ld.lld --version@.
---
--- The LTO of LLD reads bitcode with the LLVM of LLD. An LLVM reads the
--- bitcode of the same or an older LLVM, but not of a newer LLVM. A
--- machine can have a Clang and an LLD from different LLVM releases. For
--- example, a benchmark machine had Clang 21.1.8 and LLD 19.1.7, and each
--- @-O2@ and @-Os@ build of the @llvm@ target failed with "Unknown attribute
--- kind". Thus LLD must have the same or a newer LLVM major version. If a
--- version is not known, this gives False.
-lldReadsClangBitcode :: String -> String -> Bool
-lldReadsClangBitcode clangVersion lldVersion =
-  case (llvmMajorVersion clangVersion, llvmMajorVersion lldVersion) of
-    (Just clang, Just lld) -> lld >= clang
-    _ -> False
-
--- | The major version in the first line of the @--version@ output of an
--- LLVM tool, for example 21 in "clang version 21.1.8" and 19 in
--- "Ubuntu LLD 19.1.7 (compatible with GNU linkers)".
-llvmMajorVersion :: String -> Maybe Int
-llvmMajorVersion output =
-  listToMaybe
-    [ read major
-    | word <- words (takeWhile (/= '\n') output),
-      let (major, rest) = span isDigit word,
-      not (null major),
-      take 1 rest == "."
-    ]
-
--- | The LLVM code generator options of the @llvm@ target.
---
--- On x86-64, LLVM shrink-wrapping breaks a @tailcc@ function whose tail
--- calls need stack argument areas of different sizes. X86 calculates one
--- return address change for the function, but shrink-wrapping puts the
--- stack adjustment on some paths only. On a path without the adjustment,
--- the tail call moves the stack pointer too high. The Lir of AIHC makes
--- such functions, and the programs then fail at exit. Thus this target
--- disables shrink-wrapping on x86-64. See AIHC issue #2566 and LLVM issue
--- #109279. AArch64 keeps the adjustment in the entry block, so it does not
--- need this.
---
--- Clang gives these options to the code generator of each compile. A
--- compile with @-flto@ runs no code generator, so the link must also get
--- them; see 'llvmLinkCodeGenerationArguments'.
-llvmCodeGenerationArguments :: [String]
-llvmCodeGenerationArguments = concat [["-mllvm", option] | option <- llvmX86CodeGenerationOptions]
-
--- | The options of 'llvmCodeGenerationArguments' for the LTO link. Clang
--- does not give @-mllvm@ to the LTO code generator of the linker, so each
--- option goes to the linker directly. A Mach-O linker takes it after
--- @-mllvm@, and an ELF linker takes it as a plugin option.
-llvmLinkCodeGenerationArguments :: [String]
-llvmLinkCodeGenerationArguments
-  | System.os == "darwin" = ["-Wl,-mllvm," <> option | option <- llvmX86CodeGenerationOptions]
-  | otherwise = ["-Wl,-plugin-opt=" <> option | option <- llvmX86CodeGenerationOptions]
-
--- | The code generator options of the @llvm@ target on an x86-64 host;
--- see 'llvmCodeGenerationArguments'.
-llvmX86CodeGenerationOptions :: [String]
-llvmX86CodeGenerationOptions = ["-enable-shrink-wrap=false" | System.arch == "x86_64"]
-
 -- | Arguments for compiling handwritten C: the runtime sources and the C
 -- sources of a Hackage package, as opposed to the code aihc generates.
 --
@@ -501,13 +380,6 @@ handwrittenCOverrideArguments level = [optimizationArgument level | level == Os]
 backendCompiler :: NativeTarget -> IO (FilePath, [String])
 backendCompiler target =
   case target of
-    -- No -O flag, matching the other targets. These arguments compile the code
-    -- aihc generates, which aihc has already optimised before emitting it, so
-    -- Clang's optimiser was redundant work on the hottest path in the compiler:
-    -- containers spent 32.7 s of a 39.8 s install in Clang at -O2, against
-    -- 8.1 s through the in-house arm64 backend. Handwritten C is a separate
-    -- case; see handwrittenCArguments.
-    Llvm -> pure ("clang", ["-Wno-override-module"] <> llvmCodeGenerationArguments <> (if System.os == "darwin" then [] else elfCodeArguments))
     Wasm32Wasip3 -> do
       compiler <- fromMaybe "clang" <$> lookupEnv "AIHC_WASM_CLANG"
       pure
@@ -526,12 +398,17 @@ backendCompiler target =
       compiler <- fromMaybe "clang" <$> lookupEnv "AIHC_APPLE_CLANG"
       sdk <- lookupEnv "AIHC_APPLE_SDK"
       pure (compiler, ["--target=" <> nativeTargetTriple target, appleMinimumVersionArgument] <> maybe [] (\root -> ["-isysroot", root]) sdk)
-    LinuxAmd64 -> nativeCompiler
+    LinuxAmd64 _ -> pure ("clang", linuxArguments)
+    LinuxArm64 -> do
+      -- The Clang of a different host can need a C library and a linker for
+      -- ARM64. AIHC_LINUX_ARM64_CLANG names a Clang that has them.
+      compiler <- fromMaybe "clang" <$> lookupEnv "AIHC_LINUX_ARM64_CLANG"
+      pure (compiler, linuxArguments)
   where
     -- An ELF linker removes unreachable code one section at a time, so
     -- Clang puts each function and each variable in its own section. A
     -- Mach-O object is divided at its symbols instead.
-    nativeCompiler = pure ("clang", ["--target=" <> nativeTargetTriple target] <> elfCodeArguments)
+    linuxArguments = ("--target=" <> nativeTargetTriple target) : elfCodeArguments
 
 -- | The oldest macOS that the objects of the Apple target run on. The triple
 -- has no macOS version. On a macOS host, Clang then uses the version of the
@@ -582,10 +459,10 @@ data PositionIndependence
 --
 -- AIHC info tables and static closures hold absolute pointers. In an ELF
 -- PIE, the dynamic loader writes each of these pointers at load time. A
--- usual @R_X86_64_RELATIVE@ entry is 24 bytes for each pointer, which
--- makes the executable approximately 40% larger. Thus the link packs the
--- relative relocations (@DT_RELR@). The pointers are adjacent, so a bitmap
--- word of 8 bytes holds up to 63 of them. glibc 2.36 and later read
+-- usual relative relocation, for example @R_X86_64_RELATIVE@, is 24 bytes
+-- for each pointer, which makes the executable approximately 40% larger.
+-- Thus the link packs the relative relocations (@DT_RELR@). The pointers
+-- are adjacent, so a bitmap word of 8 bytes holds up to 63 of them. glibc 2.36 and later read
 -- @DT_RELR@. An older linker ignores the option with a warning. The
 -- constant data with pointers is in @.data.rel.ro@, not @.rodata@, so the
 -- executable has no text relocations (@DT_TEXTREL@).
@@ -602,10 +479,8 @@ executableLinkArguments :: PositionIndependence -> NativeTarget -> [String]
 executableLinkArguments independence target =
   case target of
     AppleArm64 -> appleArguments
-    LinuxAmd64 -> elfArguments
-    Llvm
-      | System.os == "darwin" -> appleArguments
-      | otherwise -> elfArguments
+    LinuxAmd64 _ -> elfArguments
+    LinuxArm64 -> elfArguments
     Wasm32Wasip3 -> []
   where
     appleArguments = ["-Wl,-dead_strip", "-Wl,-no_exported_symbols"]
@@ -615,21 +490,19 @@ executableLinkArguments independence target =
         PositionDependent -> ["-no-pie"]
 
 -- | Whether the linker of a target takes macOS frameworks. Cabal gives the
--- @frameworks@ of a package to the linker on macOS only. The @llvm@ target
--- compiles for the host, so the host decides.
+-- @frameworks@ of a package to the linker on macOS only.
 nativeTargetHasFrameworks :: NativeTarget -> Bool
 nativeTargetHasFrameworks target =
   case target of
     AppleArm64 -> True
-    LinuxAmd64 -> False
-    Llvm -> System.os == "darwin"
+    LinuxAmd64 _ -> False
+    LinuxArm64 -> False
     Wasm32Wasip3 -> False
 
 -- | The link arguments that add the C++ standard library of a target, for a
 -- program that links a package with @cxx-sources@. The C driver links only
 -- libc, so the library is named the way GHC's @system-cxx-std-lib@ does it:
--- @libc++@ on macOS and @libstdc++@ on Linux. The @llvm@ target compiles
--- for the host, so the host decides.
+-- @libc++@ on macOS and @libstdc++@ on Linux.
 --
 -- The WASI sysroot holds a libc and no C++ library, so the WebAssembly
 -- target has no answer; see 'Aihc.Hackage.Cabal.targetFlagOverrides' for
@@ -638,10 +511,8 @@ cxxStandardLibraryArguments :: NativeTarget -> Either String [String]
 cxxStandardLibraryArguments target =
   case target of
     AppleArm64 -> Right ["-lc++"]
-    LinuxAmd64 -> Right ["-lstdc++"]
-    Llvm
-      | System.os == "darwin" -> Right ["-lc++"]
-      | otherwise -> Right ["-lstdc++"]
+    LinuxAmd64 _ -> Right ["-lstdc++"]
+    LinuxArm64 -> Right ["-lstdc++"]
     Wasm32Wasip3 -> Left "the wasm32-wasip3 target has no C++ standard library: its sysroot supplies libc only, so a package with cxx-sources cannot be linked"
 
 -- | The WASI sysroot that supplies libc to the WebAssembly target. The
@@ -769,7 +640,7 @@ backendArchiver target = do
         Just archiver -> pure archiver
         Nothing -> do
           archiver <- fromMaybe "ar" <$> findExecutable "ar"
-          if System.os == "darwin" && target `elem` [LinuxAmd64, Wasm32Wasip3] && archiver == "/usr/bin/ar"
+          if System.os == "darwin" && target /= AppleArm64 && archiver == "/usr/bin/ar"
             then ioError (userError "The selected target requires LLVM ar. Set AIHC_LLVM_AR to its path.")
             else pure archiver
 

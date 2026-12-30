@@ -4,7 +4,7 @@
 -- | The worker/wrapper split of System FC.
 --
 -- A function that evaluates a parameter on every path and takes it apart
--- with a case gets the 'StrictProduct' demand for it from
+-- with a case gets a 'Strict' demand with a product shape for it from
 -- "Aihc.Fc.Demand". Each call then builds a constructor that the function
 -- only takes apart again. This pass splits such a function in two:
 --
@@ -126,11 +126,14 @@ where
 import Aihc.Fc.Demand (Demand (..), DemandShape (..), Signature (..), Signatures, buildProduct, evaluateSignatures, functionSignature, hasStrictLiftedField, maxStrictWorkerArguments, productConstructor, recursiveSignatures, splitTypeApplication, strictLiftedVariables, sumConstructors, topLevelSignaturesWith, topValueNames)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (castedSpine, coercionVariables, collectSpine, exprValueNames, freshenExprFrom, isDictionaryValueBody, isTrivial, maxLocalUnique, safePrimitiveCall, substExpr)
+import Aihc.Fc.Simplify (isDictionaryValueBody, isTrivial, safePrimitiveCall)
 import Aihc.Fc.Size (isLiftedType)
+import Aihc.Fc.Subst (freshenExprFrom, substExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.TypeOf (TypeEnv (..), coercionEndpoints, evaluateTypeEnv, extendBinder, lookupHeaderType, reduceType, repOf, substType, typeEnvFromProgram, viewForAll, viewFun, withUnboxedTuples)
+import Aihc.Fc.Traverse (foldMapSubexpressions, mapSubexpressions, traverseSubexpressions)
+import Aihc.Fc.TypeOf (TypeEnv (..), coercionEndpoints, evaluateTypeEnv, extendBinder, lookupHeaderType, reduceType, repOf, retypeResult, substType, typeEnvFromProgram, viewForAll, viewFun, withUnboxedTuples)
+import Aihc.Fc.Views (castedSpine, coercionVariables, collectSpine, exprValueNames, maxLocalUnique, ruleValueNames, valueLambdas)
 import Aihc.Fc.Wired (liftedRepName, maxUnboxedSumArity, wiredGhcTypes)
 import Aihc.Prim.Wiring (unboxedSumDataConName, unboxedSumTyConName)
 import Aihc.Resolve (PackageId)
@@ -194,7 +197,7 @@ data SumResults
   deriving (Eq, Show)
 
 -- | Split every function in the scope that has a parameter with a
--- 'StrictProduct' demand, or a constructed product result, into a worker
+-- strict product demand, or a constructed product result, into a worker
 -- and a wrapper. The given values stay whole, except in the local run: a
 -- value with a stable unfolding keeps its body, as in GHC, because a site
 -- of the value gets a copy of the unfolding and not of a wrapper. No
@@ -209,7 +212,7 @@ workerWrapperProgram primPackage home scope sumResults whole program =
       -- time for them.
       valueNames = topValueNames decls
       signatures = topLevelSignaturesWith types valueNames
-      excluded = ruleNames decls <> (if scope == SplitLocalFunctions then Set.empty else whole)
+      excluded = ruleValueNames decls <> (if scope == SplitLocalFunctions then Set.empty else whole)
       groups = recursiveGroups valueNames
       taken = Set.fromList [valName declaration | DeclVal declaration <- decls]
       called = calledValues valueNames
@@ -827,21 +830,7 @@ takeApart variable con fieldNames = go
                in go (maybe substituted (\named -> ExLet (Bind named (ExVar variable)) substituted) binder)
         ExCase (ExVar found) Nothing (Alt AltDefault [] [] rhs NE.:| [])
           | found == variable -> go rhs
-        ExVar {} -> expr
-        ExLit {} -> expr
-        ExCoercion {} -> expr
-        ExApp function argument -> ExApp (go function) (go argument)
-        ExTyApp function ty -> ExTyApp (go function) ty
-        ExLam binder body -> ExLam binder (go body)
-        ExTyLam binder body -> ExTyLam binder (go body)
-        ExLet bind body -> ExLet bind {bindRhs = go (bindRhs bind)} (go body)
-        ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder (go package) (go body)
-        ExRec binds body -> ExRec (map (\bind -> bind {bindRhs = go (bindRhs bind)}) binds) (go body)
-        ExCase scrutinee binder alternatives -> ExCase (go scrutinee) binder (fmap (\alternative -> alternative {altRhs = go (altRhs alternative)}) alternatives)
-        ExAbsurd scrutinee ty -> ExAbsurd (go scrutinee) ty
-        ExCast body coercion -> ExCast (go body) coercion
-        ExPack package witness body -> ExPack package witness (go body)
-        ExForeignCall call tys arguments -> ExForeignCall call tys (map go arguments)
+        _ -> mapSubexpressions go expr
 
 -- | The given variables that an expression gives to a constructor as a
 -- lifted strict field. A constructor must get a value there, and a
@@ -854,19 +843,7 @@ strictFieldUses env names = go
       case expr of
         ExApp {} -> application expr
         ExTyApp {} -> application expr
-        ExVar {} -> Set.empty
-        ExLit {} -> Set.empty
-        ExCoercion {} -> Set.empty
-        ExLam _ body -> go body
-        ExTyLam _ body -> go body
-        ExLet bind body -> go (bindRhs bind) <> go body
-        ExUnpack _ _ package body -> go package <> go body
-        ExRec binds body -> foldMap (go . bindRhs) binds <> go body
-        ExCase scrutinee _ alternatives -> go scrutinee <> foldMap (go . altRhs) alternatives
-        ExAbsurd scrutinee _ -> go scrutinee
-        ExCast body _ -> go body
-        ExPack _ _ body -> go body
-        ExForeignCall _ _ arguments -> foldMap go arguments
+        _ -> foldMapSubexpressions go expr
     application expr =
       case collectSpine expr of
         (function, arguments) ->
@@ -1079,10 +1056,6 @@ inlineOrDefault declaration =
 calledValues :: [(ValDecl, Set Name)] -> Set Name
 calledValues valueNames =
   Set.unions [Set.delete (valName declaration) used | (declaration, used) <- valueNames]
-
--- | The values that a rewrite rule names.
-ruleNames :: [Decl] -> Set Name
-ruleNames decls = Set.unions [exprValueNames (ruleLhs rule) <> exprValueNames (ruleRhs rule) | DeclRule rule <- decls]
 
 -- | How a parameter of the worker stands for a parameter of the function.
 data Parameter
@@ -1884,16 +1857,6 @@ nameOccurrences name = go
         ExForeignCall _ _ arguments -> sum (map go arguments)
     inCoercion coercion = length (filter (== name) (coercionVariables coercion))
 
--- | A function type with the result after a number of arrows replaced,
--- and the result representation of the last of those arrows.
-retypeResult :: Int -> Type -> Type -> Type -> Maybe Type
-retypeResult count rep result ty =
-  case ty of
-    TyFun argumentRep resultRep argument inner
-      | count == 1 -> Just (TyFun argumentRep rep argument result)
-      | count > 1 -> TyFun argumentRep resultRep argument <$> retypeResult (count - 1) rep result inner
-    _ -> Nothing
-
 -- | Whether every tail of a body that returns an unboxed tuple gives the
 -- component at a position as the one constructor of a product, and at
 -- least one tail builds that constructor there. A tail can also be a call
@@ -2045,13 +2008,6 @@ splitLambdas expr =
     ExTyLam binder body -> let (tys, values, inner) = splitLambdas body in (binder : tys, values, inner)
     _ -> let (values, inner) = valueLambdas expr in ([], values, inner)
 
--- | The leading value lambdas of an expression, and the body.
-valueLambdas :: Expr -> ([Binder], Expr)
-valueLambdas current =
-  case current of
-    ExLam binder body -> let (values, inner) = valueLambdas body in (binder : values, inner)
-    _ -> ([], current)
-
 -- | A declared type with its quantified variables named as the type
 -- lambdas name them.
 instantiate :: TypeEnv -> Type -> [Binder] -> Maybe Type
@@ -2119,19 +2075,4 @@ replaceCallsOf replacements = go
       case expr of
         ExVar var
           | Just replacement <- Map.lookup var replacements -> state (`freshenExprFrom` replacement)
-          | otherwise -> pure expr
-        ExLit {} -> pure expr
-        ExCoercion {} -> pure expr
-        ExApp function argument -> ExApp <$> go function <*> go argument
-        ExTyApp function ty -> (`ExTyApp` ty) <$> go function
-        ExLam binder body -> ExLam binder <$> go body
-        ExTyLam binder body -> ExTyLam binder <$> go body
-        ExLet bind body -> ExLet <$> goBind bind <*> go body
-        ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder <$> go package <*> go body
-        ExRec binds body -> ExRec <$> traverse goBind binds <*> go body
-        ExCase scrutinee binder alternatives -> ExCase <$> go scrutinee <*> pure binder <*> traverse (\alternative -> (\rhs -> alternative {altRhs = rhs}) <$> go (altRhs alternative)) alternatives
-        ExAbsurd scrutinee resultType -> (`ExAbsurd` resultType) <$> go scrutinee
-        ExCast body coercion -> (`ExCast` coercion) <$> go body
-        ExPack package witness body -> ExPack package witness <$> go body
-        ExForeignCall call tys arguments -> ExForeignCall call tys <$> traverse go arguments
-    goBind bind = (\rhs -> bind {bindRhs = rhs}) <$> go (bindRhs bind)
+        _ -> traverseSubexpressions go expr

@@ -27,7 +27,6 @@ module Aihc.Fuzz.Coverage
     countersHaveTrace,
     traceIsNovel,
     addTrace,
-    seenEdgeCount,
     cull,
   )
 where
@@ -214,15 +213,6 @@ addTrace (Seen buckets) (Trace elements) = go 0 0
           old <- readPrimArray buckets edge
           writePrimArray buckets edge (old .|. elementBits word)
           go (index + 1) (if old == 0 then new + 1 else new :: Int)
-
-seenEdgeCount :: Seen -> IO Int
-seenEdgeCount (Seen buckets) = go 0 0
-  where
-    go !edge !total
-      | edge >= mapBytes = pure total
-      | otherwise = do
-          bits <- readPrimArray buckets edge
-          go (edge + 1) (if bits == 0 then total else total + 1 :: Int)
 
 -- | The positions of a small part of the traces that has each edge and each
 -- bucket of all the traces. The traces must be in the order of preference.

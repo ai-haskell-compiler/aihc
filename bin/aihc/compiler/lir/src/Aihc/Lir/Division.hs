@@ -24,7 +24,7 @@ import Data.Word (Word64)
 -- A remainder uses the quotient of an earlier division of the same block
 -- with the same operands.
 --
--- Only the native backends use this pass. LLVM and the engines of
+-- Only the native backends use this pass. The engines of
 -- WebAssembly do this themselves, and WebAssembly has no instruction for the
 -- high half.
 lowerConstantDivision :: Function -> Function

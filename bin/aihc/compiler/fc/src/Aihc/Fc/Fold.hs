@@ -1,5 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE ViewPatterns #-}
 
 -- | Fold a primitive applied to literals.
 --
@@ -41,14 +40,15 @@ where
 
 import Aihc.Fc.Name (Sort (..), nameSort, nameText)
 import Aihc.Fc.Syntax
+import Aihc.Fc.Traverse (anySubexpression)
 import Aihc.Fc.TypeOf (TypeEnv (..), reduceType)
+import Aihc.Fc.Views (spineHead)
 import Control.Applicative ((<|>))
 import Control.Monad (guard)
 import Data.Bits (complement, countLeadingZeros, countTrailingZeros, popCount, setBit, shiftL, shiftR, testBit, xor, (.&.), (.|.))
 import Data.ByteString qualified as ByteString
 import Data.Char qualified as Char
 import Data.List (elemIndex)
-import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
@@ -357,7 +357,7 @@ foldConstructorIndex env call types arguments = do
   guard (nameText (foreignCallName call) `elem` ["dataToTagSmall#", "dataToTagLarge#"])
   [_, dataType] <- Just types
   [argument] <- Just arguments
-  ExVar constructor <- Just (applicationHead argument)
+  ExVar constructor <- Just (spineHead argument)
   guard (nameSort constructor == SortDataConstructor)
   TyCon typeName <- Just (typeHead (reduceType env dataType))
   constructors <- Map.lookup typeName (teDataCons env)
@@ -365,11 +365,6 @@ foldConstructorIndex env call types arguments = do
   (resultRep, literalType) <- resultRepresentation 1 (dropForAlls (foreignCallType call))
   Just (ExLit (LitInt resultRep (toInteger index)) literalType)
   where
-    applicationHead expr =
-      case expr of
-        ExApp function _ -> applicationHead function
-        ExTyApp function _ -> applicationHead function
-        _ -> expr
     typeHead ty =
       case ty of
         TyApp function _ -> typeHead function
@@ -696,23 +691,10 @@ foldLiteralCall env call types arguments = do
 hasLiteralPrimitiveCall :: Expr -> Bool
 hasLiteralPrimitiveCall expr =
   case expr of
-    ExVar {} -> False
-    ExLit {} -> False
-    ExCoercion {} -> False
-    ExApp function argument -> hasLiteralPrimitiveCall function || hasLiteralPrimitiveCall argument
-    ExTyApp function _ -> hasLiteralPrimitiveCall function
-    ExLam _ body -> hasLiteralPrimitiveCall body
-    ExTyLam _ body -> hasLiteralPrimitiveCall body
-    ExLet bind body -> hasLiteralPrimitiveCall (bindRhs bind) || hasLiteralPrimitiveCall body
-    ExRec binds body -> any (hasLiteralPrimitiveCall . bindRhs) binds || hasLiteralPrimitiveCall body
-    ExCase scrutinee _ (NE.toList -> alternatives) -> hasLiteralPrimitiveCall scrutinee || any (hasLiteralPrimitiveCall . altRhs) alternatives
-    ExAbsurd scrutinee _ -> hasLiteralPrimitiveCall scrutinee
-    ExCast body _ -> hasLiteralPrimitiveCall body
-    ExPack _ _ payload -> hasLiteralPrimitiveCall payload
-    ExUnpack _ _ package body -> hasLiteralPrimitiveCall package || hasLiteralPrimitiveCall body
     ExForeignCall call _ arguments ->
       (foreignCallConvention call == Prim && not (null arguments) && all isLiteral arguments)
         || any hasLiteralPrimitiveCall arguments
+    _ -> anySubexpression hasLiteralPrimitiveCall expr
   where
     isLiteral argument =
       case argument of

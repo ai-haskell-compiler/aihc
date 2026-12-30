@@ -41,7 +41,7 @@
 --     and
 --   * whether the lambda is 'OneShot'.
 --
--- 'safeArityType' then cuts the list at the first lambda that is both
+-- 'safeArity' then cuts the list at the first lambda that is both
 -- preceded by expensive work and not one-shot. Cheap work may always move
 -- inward; expensive work may move under a one-shot lambda, because a
 -- one-shot lambda is entered at most once per closure, so nothing is
@@ -49,12 +49,13 @@
 -- GHC's state hack, which is what makes @IO@ code expand at all.
 --
 -- This mirrors @GHC.Core.Opt.Arity@: 'arityType', 'arityLam', 'arityApp',
--- 'floatIn', 'addWork', 'safeArityType' and 'trimArityType' are the same
--- functions under the same names. What is missing here is divergence:
--- GHC tracks a bottoming body so that @λx. error "..."@ gets the arity of
--- its type, and it needs @Note [State hack and bottoming functions]@ to
--- stop that looping. This pass never claims arity from a diverging body,
--- which costs some expansion and needs no such guard.
+-- 'floatIn', 'addWork' and 'trimArityType' are the same functions under the
+-- same names, and 'safeArity' is @safeArityType@ there. What is missing
+-- here is divergence: GHC tracks a bottoming body so that @λx. error
+-- "..."@ gets the arity of its type, and it needs @Note [State hack and
+-- bottoming functions]@ to stop that looping. This pass never claims arity
+-- from a diverging body, which costs some expansion and needs no such
+-- guard.
 --
 -- Casts are transparent to the analysis, exactly as in GHC, because a
 -- coercion has no run-time content: it is the whole reason
@@ -71,6 +72,7 @@ import Aihc.Fc.Fold (isCheapPrimitive)
 import Aihc.Fc.FullLaziness (sharedAtTop)
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
+import Aihc.Fc.Traverse (anySubexpression, foldMapSubexpressions, mapSubexpressions)
 import Aihc.Fc.TypeOf
   ( TypeEnv (..),
     coercionEndpoints,
@@ -87,7 +89,7 @@ import Aihc.Fc.TypeOf
     viewForAllUnreduced,
     viewFun,
   )
-import Aihc.Fc.Views (exprMentionsAny, exprValueNames)
+import Aihc.Fc.Views (collectSpine, exprMentionsAny, exprValueNames)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
 import Aihc.Util.Parallel (parallelMap)
@@ -438,15 +440,6 @@ isCheap env expr =
 
 type Arg = Either Type Expr
 
-collectSpine :: Expr -> (Expr, [Arg])
-collectSpine = go []
-  where
-    go arguments expr =
-      case expr of
-        ExApp function argument -> go (Right argument : arguments) function
-        ExTyApp function argument -> go (Left argument : arguments) function
-        _ -> (expr, arguments)
-
 -- | The environment inside a recursive group. Each binding is taken at the
 -- arity its lambdas already show. That is always sound, and it lets a body
 -- such as
@@ -768,21 +761,7 @@ withinNodes limit expr = go limit [expr] >= 0
       | otherwise = case pending of
           [] -> budget
           current : rest -> go (budget - 1) (children current <> rest)
-    children current =
-      case current of
-        ExApp function argument -> [function, argument]
-        ExTyApp function _ -> [function]
-        ExLam _ inner -> [inner]
-        ExTyLam _ inner -> [inner]
-        ExLet bind inner -> [bindRhs bind, inner]
-        ExUnpack _ _ package inner -> [package, inner]
-        ExRec binds inner -> inner : map bindRhs binds
-        ExCase scrutinee _ alternatives -> scrutinee : map altRhs (NE.toList alternatives)
-        ExAbsurd scrutinee _ -> [scrutinee]
-        ExCast inner _ -> [inner]
-        ExPack _ _ inner -> [inner]
-        ExForeignCall _ _ arguments -> arguments
-        _ -> []
+    children = foldMapSubexpressions (: [])
 
 -- | A name for the one-shot copy of a value that no value has.
 freshCopyName :: Set Name -> Name -> Name
@@ -802,20 +781,7 @@ renameValues names
     go expr =
       case expr of
         ExVar name -> ExVar (Map.findWithDefault name name names)
-        ExLit {} -> expr
-        ExCoercion {} -> expr
-        ExApp function argument -> ExApp (go function) (go argument)
-        ExTyApp function ty -> ExTyApp (go function) ty
-        ExLam binder inner -> ExLam binder (go inner)
-        ExTyLam binder inner -> ExTyLam binder (go inner)
-        ExLet bind inner -> ExLet bind {bindRhs = go (bindRhs bind)} (go inner)
-        ExUnpack typeBinder binder package inner -> ExUnpack typeBinder binder (go package) (go inner)
-        ExRec binds inner -> ExRec [bind {bindRhs = go (bindRhs bind)} | bind <- binds] (go inner)
-        ExCase scrutinee binder alternatives -> ExCase (go scrutinee) binder (fmap (\alternative -> alternative {altRhs = go (altRhs alternative)}) alternatives)
-        ExAbsurd scrutinee ty -> ExAbsurd (go scrutinee) ty
-        ExCast inner coercion -> ExCast (go inner) coercion
-        ExPack package witness inner -> ExPack package witness (go inner)
-        ExForeignCall call tys arguments -> ExForeignCall call tys (map go arguments)
+        _ -> mapSubexpressions go expr
 
 -- | The local functions in the body of a top-level value whose types show
 -- more arrows than their lambdas.
@@ -825,18 +791,8 @@ localCandidates env owner = go
     go expr =
       case expr of
         ExLet bind inner -> here bind <> go (bindRhs bind) <> go inner
-        ExUnpack _ _ package inner -> go package <> go inner
         ExRec binds inner -> foldMap here binds <> foldMap (go . bindRhs) binds <> go inner
-        ExApp function argument -> go function <> go argument
-        ExTyApp function _ -> go function
-        ExLam _ inner -> go inner
-        ExTyLam _ inner -> go inner
-        ExCase scrutinee _ alternatives -> go scrutinee <> foldMap (go . altRhs) alternatives
-        ExCast inner _ -> go inner
-        ExPack _ _ inner -> go inner
-        ExAbsurd scrutinee _ -> go scrutinee
-        ExForeignCall _ _ arguments -> foldMap go arguments
-        _ -> []
+        _ -> foldMapSubexpressions go expr
     here bind = [(owner, binderName (bindBinder bind)) | isLocalCandidate env bind]
 
 -- | Whether a local binding is a lambda whose type shows more arrows than
@@ -995,20 +951,10 @@ occurrenceViolations env arities candidates rejected self parameter body =
         go expr =
           case expr of
             ExVar name -> isJust (candidate aliases name)
-            ExLit {} -> False
-            ExCoercion {} -> False
-            ExApp function argument -> go function || go argument
-            ExTyApp function _ -> go function
-            ExLam _ inner -> go inner
-            ExTyLam _ inner -> go inner
             ExLet {} -> True
             ExUnpack {} -> True
             ExRec {} -> True
-            ExCase scrutinee _ alternatives -> go scrutinee || any (go . altRhs) alternatives
-            ExAbsurd scrutinee _ -> go scrutinee
-            ExCast inner _ -> go inner
-            ExPack _ _ inner -> go inner
-            ExForeignCall _ _ arguments -> any go arguments
+            _ -> anySubexpression go expr
     -- A local function of the set: its body is in the tail of the
     -- function, and each use of its binder is a use of the function.
     local aliases bind acc

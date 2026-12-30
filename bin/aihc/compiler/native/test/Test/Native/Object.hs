@@ -5,7 +5,7 @@ module Test.Native.Object (tests) where
 
 import Aihc.Amd64.Assemble qualified as Amd64
 import Aihc.Arm64.Assemble qualified as Arm64
-import Aihc.Native (NativeTarget (..), PositionIndependence (..), backendCompiler, executableLinkArguments, hostNativeTarget)
+import Aihc.Native (Amd64Level (..), NativeTarget (..), PositionIndependence (..), backendCompiler, executableLinkArguments, hostNativeTarget)
 import Aihc.Native.Load (loadUndefinedNames, readLoadObject)
 import Control.Monad (when)
 import Data.Bits (shiftR)
@@ -252,13 +252,13 @@ manyAtoms =
     bytes <- assembled (Amd64.assembleElf (code <> concatMap atom [1 .. 33000]))
     object <- either (assertFailure . T.unpack) pure (readLoadObject bytes)
     assertEqual "the undefined names that the loader reads" [undefinedName] (loadUndefinedNames object)
-    when (hostNativeTarget == Just LinuxAmd64) $
+    when (hostNativeTarget == Just (LinuxAmd64 Amd64Modern)) $
       withSystemTempDirectory "aihc-many-atoms" $ \directory -> do
         let input = directory </> "atoms.o"
             output = directory </> "atoms"
         BS.writeFile input bytes
-        (compiler, arguments) <- backendCompiler LinuxAmd64
-        callProcess compiler (arguments <> executableLinkArguments PositionIndependent LinuxAmd64 <> [input, "-Wl,--defsym=" <> T.unpack undefinedName <> "=0", "-o", output])
+        (compiler, arguments) <- backendCompiler (LinuxAmd64 Amd64Modern)
+        callProcess compiler (arguments <> executableLinkArguments PositionIndependent (LinuxAmd64 Amd64Modern) <> [input, "-Wl,--defsym=" <> T.unpack undefinedName <> "=0", "-o", output])
         executable <- BS.readFile output
         assertBool "the atom that the program reaches is missing" ("live atom" `BS.isInfixOf` executable)
         assertBool "an atom that nothing reaches is in the executable" (not ("dead atom" `BS.isInfixOf` executable))

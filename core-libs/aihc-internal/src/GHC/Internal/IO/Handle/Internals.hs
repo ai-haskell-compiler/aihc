@@ -38,6 +38,7 @@ module GHC.Internal.IO.Handle.Internals
     ioe_finalizedHandle,
     ioe_bufsiz,
     hClose_help,
+    closeHandle,
     hLookAhead_,
     readTextDevice,
     HandleFinalizer,
@@ -52,7 +53,7 @@ import Data.Typeable.Internal (Typeable)
 import GHC.Internal.Char (chr)
 import GHC.Internal.Data.Bool (Bool (..), (||))
 import GHC.Internal.Data.Maybe (Maybe (..), isJust)
-import GHC.Internal.Exception.Type (SomeException)
+import GHC.Internal.Exception.Type (SomeException, someExceptionContext)
 import GHC.Internal.IO (FilePath, IO, catchException, onException)
 import GHC.Internal.IO.Buffer
   ( Buffer (..),
@@ -553,6 +554,31 @@ mkUnBuffer state = do
 
 -- ---------------------------------------------------------------------
 -- Closing
+
+-- | Flush and close the handle. A closed handle stays closed. A duplex
+-- handle closes both sides. An error of the flush or of the close reaches
+-- the caller, with the handle and the operation name in it. The device
+-- closes also after an error.
+closeHandle :: String -> Handle -> IO ()
+closeHandle function handle@(FileHandle _ state) = do
+  exception <- closeHandle' function handle state
+  maybeThrowAugmented function handle exception
+closeHandle function handle@(DuplexHandle _ readSide writeSide) = do
+  readException <- closeHandle' function handle readSide
+  writeException <- closeHandle' function handle writeSide
+  maybeThrowAugmented function handle readException
+  maybeThrowAugmented function handle writeException
+
+closeHandle' :: String -> Handle -> MVar Handle__ -> IO (Maybe SomeException)
+closeHandle' function handle state = withHandle' function handle state hClose_help
+
+-- | Raise the exception that 'hClose_help' kept.
+maybeThrowAugmented :: String -> Handle -> Maybe SomeException -> IO ()
+maybeThrowAugmented _ _ Nothing = return ()
+maybeThrowAugmented function handle (Just exception) =
+  catchNoPropagate
+    (rethrowIO (ExceptionWithContext (someExceptionContext exception) exception))
+    (rethrowAugmented function handle)
 
 -- | Flush and close a handle. The result carries the first exception.
 hClose_help :: Handle__ -> IO (Handle__, Maybe SomeException)

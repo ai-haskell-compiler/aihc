@@ -1,0 +1,88 @@
+-- `eval` evaluates the complete program, and `run` evaluates the erased
+-- program. For each pair of commands, the two results must be equal.
+
+-- A list with an erased proof of its length
+def length (erased A : U 0) (xs : List A) : Nat := elim xs { nil. zero; cons x xs n. suc n }
+data Vector (A : U 0) (erased n : Nat) : U 0 := vector (xs : List A) (erased same : length A xs = n)
+def elements (erased A : U 0) (erased n : Nat) (v : Vector A n) : List A := elim v { vector xs same. xs }
+
+-- The proof changes the type of the vector. It does not run.
+erased def addZero (n : Nat) : add n zero = n := elim n { zero. refl; suc k same. \i. suc (same i) }
+erased def addSuc (m n : Nat) : add m (suc n) = suc (add m n) :=
+  elim m { zero. refl; suc k same. \i. suc (same i) }
+erased def addCommutes (m n : Nat) : add m n = add n m :=
+  elim m
+    { zero. sym Nat (add n zero) n (addZero n)
+    ; suc k same. trans Nat (suc (add k n)) (suc (add n k)) (add n (suc k))
+        (\i. suc (same i)) (sym Nat (add n (suc k)) (suc (add n k)) (addSuc n k)) }
+def swapLength (A : U 0) (erased m n : Nat) (v : Vector A (add m n)) : Vector A (add n m) :=
+  substErased Nat (\n. Vector A n) (add m n) (add n m) (addCommutes m n) v
+
+def two : Vector Bool (add (suc zero) (suc zero)) := vector (cons true (cons false nil)) refl
+eval elements Bool (suc (suc zero)) (swapLength Bool (suc zero) (suc zero) two)
+run elements Bool (suc (suc zero)) (swapLength Bool (suc zero) (suc zero) two)
+
+-- An erased value of an empty type shows that a branch cannot run.
+erased def zeroIsNotSuc (n : Nat) (p : zero = suc n) : Empty :=
+  subst Nat (\n. elim n return (x. U 0) { zero. Unit; suc k r. Empty }) zero (suc n) p unit
+def head (A : U 0) (erased n : Nat) (v : Vector A (suc n)) : A :=
+  elim v
+    { vector xs same.
+        (elim xs return (xs. (erased same : length A xs = suc n) -> A)
+          { nil. \same. elim (zeroIsNotSuc n same) { }; cons x xs r. \same. x }) same }
+eval head Bool (suc zero) two
+run head Bool (suc zero) two
+
+-- A function from a quotient. The proof that the order has no effect is erased.
+def and (x y : Bool) : Bool := elim x { false. false; true. y }
+def andPair (x : Bool * Bool) : Bool := and x.1 x.2
+erased def andCommutes (x y : Bool) : and x y = and y x :=
+  elim x { false. elim y { false. refl; true. refl }; true. elim y { false. refl; true. refl } }
+def Swapped (x y : Bool * Bool) : U 0 := ((x.2, x.1) : Bool * Bool) = y
+def bothTrue : Quotient (Bool * Bool) Swapped -> Bool :=
+  lift (Bool * Bool) Swapped Bool boolIsSet andPair
+    (\x y r. trans Bool (andPair x) (and x.2 x.1) (andPair y)
+      (andCommutes x.1 x.2) (ap (Bool * Bool) Bool andPair (x.2, x.1) y r))
+def composed : Quotient (Bool * Bool) Swapped :=
+  hcom 0 1 (Quotient (Bool * Bool) Swapped) [] (coe 0 1 (i. Quotient (Bool * Bool) Swapped) (class (true, true)))
+eval bothTrue composed
+run bothTrue composed
+
+-- Univalence in an erased proof: the program agrees with a cast that cannot run.
+data Checked (A : U 0) (erased a : A) : U 0 := checked (x : A) (erased same : x = a)
+def negated (b : Bool) : Checked Bool (cast Bool Bool notPath b) :=
+  checked (not b) (elim b { false. refl; true. refl })
+eval elim (negated true) return (x. Bool) { checked x same. x }
+run elim (negated true) return (x. Bool) { checked x same. x }
+
+-- The results of recursive arguments: a function, a path, and an erased argument
+data Term : U 0
+  := one
+   | sum (f : Bool -> Term)
+   | between (x y : Term) (p : x = y)
+   | later (erased x : Term) (y : Term)
+def total : Term -> Nat :=
+  \t. elim t
+    { one. suc zero
+    ; sum f f'. add (f' false) (f' true)
+    ; between x y p x' y' p'. add (p' 0) (p' 1)
+    ; later x y x' y'. suc y' }
+def example (x y : Term) : Term :=
+  sum (\b. elim b { false. later x y; true. between x x (\i. x) })
+eval total (example (sum (\b. one)) one)
+run total (example (sum (\b. one)) one)
+
+-- `coe` and `hcom` go into data at run time also.
+def paired (b : Bool) : List (Bool * Bool) :=
+  hcom 0 1 (List (Bool * Bool)) [] (coe 0 1 (i. List (Bool * Bool)) (cons (b, not b) nil))
+eval paired false
+run paired false
+
+-- An erased argument can have a type that changes.
+def ignored : Bool := coe 0 1 (i. (erased b : notPath i) -> Bool) (\b. false) true
+eval ignored
+run ignored
+
+-- The values that have no text: a function, a type, and an erased argument
+run (((\b. b), Nat) : (Bool -> Bool) * U 0)
+run two

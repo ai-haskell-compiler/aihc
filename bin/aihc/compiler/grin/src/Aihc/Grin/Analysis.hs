@@ -9,7 +9,6 @@ module Aihc.Grin.Analysis
     NodeHolders,
     keepsNoOtherField,
     maximumProgramVarUnique,
-    minimumProgramVarUnique,
     nodeHolders,
     programVarUniqueRange,
   )
@@ -190,11 +189,6 @@ freeNodeVars = foldMap freeValueVars . grinNodeFields
 
 maximumProgramVarUnique :: GrinProgram -> Int
 maximumProgramVarUnique program = snd (programVarUniqueRange program)
-
--- | The smallest unique of a variable of a program, or 0 when it is larger.
--- The lowering counts some uniques down from 0. See 'maximumProgramVarUnique'.
-minimumProgramVarUnique :: GrinProgram -> Int
-minimumProgramVarUnique program = fst (programVarUniqueRange program)
 
 -- | The smallest and the largest unique of a variable of a program, with 0
 -- in the range. One walk of the program gives both.

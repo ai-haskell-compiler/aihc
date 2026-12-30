@@ -9,16 +9,13 @@ module Aihc.Fc.Convert
     withTyVars,
     withUnresolvedKindVars,
     unresolvedKindVarBinders,
-    withKindEnv,
     withGivenKindEqualities,
-    withClassTyCons,
     withClassTyConTest,
     withSynonymTyConTest,
     withKindLookup,
     convertNestedType,
     convertNestedTypeWithExpectedKind,
     convertApplicationFunction,
-    withSynonymTyCons,
     withExportedNames,
     exportedFieldVis,
     exportedVis,
@@ -51,13 +48,13 @@ where
 
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
+import Aihc.Fc.Views (freeTypeVariables)
 import Aihc.Fc.Wired
 import Aihc.Resolve (PackageId, ResolutionNamespace (..), isFieldSelectorOf)
 import Aihc.Tc.Types
   ( GlobalName,
     Pred (..),
     TcAxiomKey (..),
-    TcKindEnv,
     TcKinds (..),
     TcType (..),
     TyCon,
@@ -155,16 +152,10 @@ emptyConvertEnv kinds package =
       ceGivenKinds = Map.empty
     }
 
-withClassTyCons :: [GlobalName] -> ConvertEnv -> ConvertEnv
-withClassTyCons keys = withClassTyConTest (`Set.member` Set.fromList keys)
-
 -- | Add a test for the type constructors that are classes.
 withClassTyConTest :: (GlobalName -> Bool) -> ConvertEnv -> ConvertEnv
 withClassTyConTest test env =
   env {ceIsClassTyCon = \key -> test key || ceIsClassTyCon env key}
-
-withSynonymTyCons :: [GlobalName] -> ConvertEnv -> ConvertEnv
-withSynonymTyCons keys = withSynonymTyConTest (`Set.member` Set.fromList keys)
 
 -- | Add a test for the type constructors that are type synonyms.
 withSynonymTyConTest :: (GlobalName -> Bool) -> ConvertEnv -> ConvertEnv
@@ -275,23 +266,6 @@ unresolvedKindVarBinders env bound types =
         else do
           new <- mapM (tyVarBinder env) missing
           go (new <> found) (foldMap (freeTypeVariables . binderType) new)
-
-freeTypeVariables :: Type -> Set Name
-freeTypeVariables ty =
-  case ty of
-    TyVar name -> Set.singleton name
-    TyCon _ -> Set.empty
-    TyApp function argument -> freeTypeVariables function <> freeTypeVariables argument
-    TyFun r1 r2 argument result -> foldMap freeTypeVariables [r1, r2, argument, result]
-    TyForAll binder body ->
-      Set.delete (binderName binder) (freeTypeVariables body) <> freeTypeVariables (binderType binder)
-    TyExists binder body ->
-      Set.delete (binderName binder) (freeTypeVariables body) <> freeTypeVariables (binderType binder)
-    TyEq left right -> freeTypeVariables left <> freeTypeVariables right
-    TyLit _ _ -> Set.empty
-
-withKindEnv :: TcKindEnv -> ConvertEnv -> ConvertEnv
-withKindEnv kindEnv = withKindLookup (`Map.lookup` kindEnv)
 
 -- | Add a lookup for the kind scheme of a type constructor. The new
 -- lookup has priority.

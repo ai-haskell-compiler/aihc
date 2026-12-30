@@ -1,0 +1,34 @@
+tests/reject/paths.cub:4:67: The branch for `around` has a wrong value on the face i=0.
+  Expected: true
+  Found:    false
+tests/reject/paths.cub:5:85: The branch for `equal` has a wrong value on the face i=1.
+  Expected: y'
+  Found:    x'
+tests/reject/paths.cub:8:50: The ends of the path are not equal by evaluation.
+  Left end:  \i. around i
+  Right end: \_. base
+tests/reject/paths.cub:9:48: The ends of the path are not equal by evaluation.
+  Left end:  hcom 0 1 Circle [] base
+  Right end: base
+tests/reject/paths.cub:11:70: The ends of the path are not equal by evaluation.
+  Left end:  around i
+  Right end: around j
+tests/reject/paths.cub:14:64: The branch for `equal` needs 5 names, but it has 3.
+Write a name for each argument, then a name for the result of each recursive argument.
+After these names, write a name for each interval variable.
+tests/reject/paths.cub:17:36: Two branches do not agree where their faces are both true.
+  First face:  i=0
+  Second face: j=0
+tests/reject/paths.cub:18:43: The types are not equal.
+  Expected: Wrong
+  Found:    Bool
+tests/reject/paths.cub:19:43: The name `end` has no definition.
+tests/reject/paths.cub:20:44: The name `bad` has no definition.
+tests/reject/paths.cub:21:55: The declaration of `Folds` cannot use `elim` for `Folds`.
+tests/reject/paths.cub:22:56: This value must use only constructors, `hcom`, and recursive arguments.
+tests/reject/paths.cub:23:67: This value must use only constructors, `hcom`, and recursive arguments.
+tests/reject/paths.cub:26:50: The data type `Sides` occurs in a position that is not permitted.
+A recursive argument must have the data type with the same parameters, or be a function or a path to it.
+tests/reject/paths.cub:27:58: The declaration of `LeftFolds` cannot use `elim` for `LeftFolds`.
+tests/reject/paths.cub:28:60: The declaration of `RightFolds` cannot use `elim` for `RightFolds`.
+tests/reject/paths.cub:29:29: The name `start` already has a definition.

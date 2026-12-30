@@ -1,21 +1,60 @@
 # Native runtime objects
 
-The Apple ARM64 and Linux AMD64 backends share the runtime ABI, C runtime,
-constructor/global link layout, and snapshot support from `aihc-native`. Both
+The Apple ARM64, Linux AMD64, and Linux ARM64 backends share the runtime ABI, C runtime,
+constructor/global link layout, and snapshot support from `aihc-native`. All
 consume Lir (see `docs/lir.md`); only instruction selection and object
 emission belong to the architecture packages.
 
-Both backends are built on every platform. `aihc compile` defaults to the host
+The two ARM64 targets have one code generator, `Aihc.Arm64.Lir`. Its argument
+`NativePlatform` selects the differences:
+
+| Subject | `apple-arm64` | `linux-arm64` |
+| --- | --- | --- |
+| Object format | Mach-O | ELF |
+| C symbol prefix | `_` | None |
+| C arguments on the stack | Each argument has its natural size | Each argument has eight bytes |
+| Atomic operations | The instructions of ARMv8.1 | Loops of `ldaxr` and `stlxr` |
+| Word before a static object | One pad word | None |
+
+`linux-arm64` programs run on each ARMv8.0 processor, for example the
+Cortex-A53 and the Cortex-A72. These processors do not have the atomic
+instructions of ARMv8.1.
+
+All backends are built on every platform. `aihc build` defaults to the host
 target on supported hosts and accepts an explicit target for cross-compilation:
 
 ```text
-aihc compile Main.hs --target apple-arm64
-aihc compile Main.hs --target linux-amd64
+aihc build Main.hs --target apple-arm64
+aihc build Main.hs --target linux-amd64
+aihc build Main.hs --target linux-arm64
 ```
 
-The selected LLVM target triple is passed to Clang for dependency objects, the
+The selected target triple is passed to Clang for dependency objects, the
 shared runtime, and the final executable. Cross-linking therefore requires a
 Clang installation with the corresponding target linker and sysroot.
+
+### Test linux-arm64 with QEMU
+
+An AMD64 Linux host can compile and run `linux-arm64` programs. The `linux-arm64`
+development shell has a Clang for the target, its C libraries, and QEMU. The
+shell sets `AIHC_LINUX_ARM64_CLANG`, which selects the Clang. It also sets
+`AIHC_LINUX_ARM64_RUNNER`, the command with which the test suites run the
+programs. Without this variable, a host that is not ARM64 Linux compiles
+the programs but does not run them.
+
+This command runs the fixtures of the target:
+
+```bash
+nix develop .#linux-arm64 --command aihc test aihc:test:spec --locked --test-option=--pattern=aihc-linux-arm64
+```
+
+`scripts/register-qemu-arm64.sh` lets the kernel run ARM64 programs with QEMU.
+Thus the host can also run an `aihc` for `linux-arm64`.
+
+CI has two jobs for the target. The first job compiles `aihc` and its test
+suite for `linux-arm64` on an AMD64 host. The second job runs on an ARM64
+host. It runs the fixtures, the runtime tests, and the examples. See
+`scripts/ci-aihc-tests.sh`.
 
 ## RTS options
 
@@ -1052,7 +1091,7 @@ Both bits mark a claim between its two stores, which one capability never shows.
 Header readers mask both bits before they read the info table.
 
 The first word of a stack frame is not such a header.
-On `linux-amd64` and `apple-arm64`, it is the address of the code of the frame.
+On `linux-amd64`, `linux-arm64`, and `apple-arm64`, it is the address of the code of the frame.
 On the other targets, it is the address of the info table.
 One bit of the word marks a frame that a pause processed.
 Refer to "Stack frames" in [lir.md](lir.md).
@@ -1099,8 +1138,8 @@ These headers stay addresses of info tables:
 
 A pointer to a heap object can carry a pointer tag in its low three bits.
 Every object is word aligned, so the bits are free.
-The native `linux-amd64` target (ELF objects) and the native `apple-arm64` target (Mach-O objects) give tags.
-The LLVM and wasm32 targets do not.
+The native `linux-amd64` and `linux-arm64` targets (ELF objects) and the native `apple-arm64` target (Mach-O objects) give tags.
+The wasm32 target does not.
 The field `lowerPointerTags` of the Lir target is the switch.
 On each other target, every pointer has tag zero.
 
@@ -1131,7 +1170,7 @@ An evaluation returns the pointer that the code of the thunk returns.
 An update stores the same pointer in field zero of the thunk.
 A primitive operation returns the pointer that a store put in the mutable object.
 
-On `linux-amd64`, the symbol of a static object is the address of the object plus the tag.
+On `linux-amd64` and `linux-arm64`, the symbol of a static object is the address of the object plus the tag.
 Thus code of another module needs no data about the object.
 A static thunk has tag zero, so its symbol is its address.
 

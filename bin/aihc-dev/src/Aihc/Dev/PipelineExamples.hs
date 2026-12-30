@@ -21,7 +21,7 @@ import Aihc.Cli.Backend (lowerTargetFor, renderLirModule)
 import Aihc.Fc qualified as Fc
 import Aihc.Grin qualified as Grin
 import Aihc.Lir.Lower qualified as Lower
-import Aihc.Native (NativeTarget (LinuxAmd64), renderNativeTarget)
+import Aihc.Native (Amd64Level (Amd64Modern), NativeTarget (LinuxAmd64), renderNativeTarget)
 import Aihc.Resolve (PackageId (..))
 import Control.Monad (forM, unless, when)
 import Data.List (sort)
@@ -54,7 +54,7 @@ data ExampleOutput = ExampleOutput
 -- | The target of the Lir text. A fixed target makes the manual the same on
 -- each host that builds it.
 exampleTarget :: NativeTarget
-exampleTarget = LinuxAmd64
+exampleTarget = LinuxAmd64 Amd64Modern
 
 -- | The source file of an example.
 exampleSourceName :: FilePath

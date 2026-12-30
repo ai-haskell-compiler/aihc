@@ -109,6 +109,9 @@ extra-source-files:
   test/Test/Fixtures/build/splice-above-error/Broken.hs
   test/Test/Fixtures/build/splice-above-error/Main.hs
   test/Test/Fixtures/build/splice-above-error/Middle.hs
+  test/Test/Fixtures/build/splice-hidden-symbols/app/Main.hs
+  test/Test/Fixtures/build/splice-hidden-symbols/splice-hidden-symbols.cabal
+  test/Test/Fixtures/build/splice-hidden-symbols/src/Answer.hs
   test/Test/Fixtures/build/splice-local-package/quoter/quoter.cabal
   test/Test/Fixtures/build/splice-local-package/quoter/src/Quoter.hs
   test/Test/Fixtures/build/splice-local-package/quoter/src/Quoter/Number.hs
@@ -250,10 +253,23 @@ flag fuzz
   default: True
   manual: True
 
+flag portable
+  description:
+    Make the target @linux-amd64-portable@ the native target of an AMD64
+    Linux host. The release for older processors uses this flag. Its
+    default target then makes programs that such a processor can run, and
+    @aihc upgrade@ gets the portable release. The flag does not select
+    the instructions of aihc itself. The @--target@ option of its build
+    does this.
+
+  default: False
+  manual: True
+
 library
   exposed-modules:
     Aihc.Amd64.Assemble
     Aihc.Amd64.Lir
+    Aihc.Amd64.Portable
     Aihc.Amd64.Text
     Aihc.Arm64.Assemble
     Aihc.Arm64.Lir
@@ -273,6 +289,7 @@ library
     Aihc.Cli.CacheHttp
     Aihc.Cli.CacheRemote
     Aihc.Cli.CapiStub
+    Aihc.Cli.CommandCaches
     Aihc.Cli.CompilerHeaders
     Aihc.Cli.Coverage
     Aihc.Cli.DocArtifact
@@ -318,6 +335,7 @@ library
     Aihc.Fc
     Aihc.Fc.Arity
     Aihc.Fc.Binary
+    Aihc.Fc.CallArity
     Aihc.Fc.CallPattern
     Aihc.Fc.Canonical
     Aihc.Fc.ConstantLift
@@ -355,9 +373,11 @@ library
     Aihc.Fc.Specialise
     Aihc.Fc.StateToken
     Aihc.Fc.StrictField
+    Aihc.Fc.Subst
     Aihc.Fc.SuperSpecialise
     Aihc.Fc.Syntax
     Aihc.Fc.Tidy
+    Aihc.Fc.Traverse
     Aihc.Fc.TypeOf
     Aihc.Fc.Unroll
     Aihc.Fc.Views
@@ -396,7 +416,6 @@ library
     Aihc.Lir.RegAlloc
     Aihc.Lir.Resolve
     Aihc.Lir.Syntax
-    Aihc.Llvm.Lir
     Aihc.Native
     Aihc.Native.ChildOutput
     Aihc.Native.Load
@@ -435,6 +454,7 @@ library
     Aihc.Lir.Simplify
     Aihc.Native.Elf
     Aihc.Native.Emit
+    Aihc.Native.HostLevel
     Aihc.Native.Lir
     Aihc.Native.MachO
     Aihc.Native.Move
@@ -461,7 +481,6 @@ library
     compiler/fc/src
     compiler/grin/src
     compiler/lir/src
-    compiler/llvm/src
     compiler/native/src
     compiler/th/src
     compiler/wasm/src
@@ -499,6 +518,11 @@ library
     unix >=2.8 && <2.9,
     vector >=0.13 && <0.14,
     zstd >=0.1.3 && <0.2,
+
+  if flag(portable)
+    hs-source-dirs: host-level/portable
+  else
+    hs-source-dirs: host-level/modern
 
   if flag(hackage)
     hs-source-dirs: hackage/enabled
@@ -789,7 +813,6 @@ test-suite spec
     compiler/native/test
     compiler/amd64/test
     compiler/arm64/test
-    compiler/llvm/test
     compiler/th/test
     compiler/wasm/test
     test-support
@@ -800,9 +823,11 @@ test-suite spec
   other-modules:
     Aihc.Grin.Interpret
     Aihc.Lir.Interpret
+    Aihc.Testing.Desugar
     Aihc.Testing.EvalFixture
     Aihc.Testing.ExceptionProgram
     Aihc.Testing.Extensions
+    Aihc.Testing.Fixture
     Aihc.Testing.ForeignCall
     Aihc.Testing.RuntimeArchive
     Aihc.Testing.SchedulerProgram
@@ -831,7 +856,6 @@ test-suite spec
     Test.Lir.Observed
     Test.Lir.RegAllocSpec
     Test.Lir.Spec
-    Test.Llvm.Spec
     Test.Native.Compiler
     Test.Native.GcFuzz
     Test.Native.Load

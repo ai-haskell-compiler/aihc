@@ -1,0 +1,71 @@
+extensions: []
+modules:
+- |
+  module N where
+  data I = I
+  data B = B
+  data L a = L a
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module F where
+  type family F a
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module A where
+  import F
+  import N
+  import {-# SOURCE #-} Q
+  type instance F I = I
+  data X = X Y
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module Q where
+  import A
+  import F
+  import N
+  type instance F I = B
+  data Y = Y X
+boots:
+- |
+  module Q where
+  data Y
+annotated:
+- |-
+  {-# LANGUAGE TypeFamilies #-}
+  module A where
+  import F
+  import N
+  import {-# SOURCE #-} Q
+  type instance F I = I
+  data X = X Y
+       │   └─ type: Q.Y → X
+       └─ type: Type
+- |-
+  {-# LANGUAGE TypeFamilies #-}
+  module F where
+  type family F a
+              └─ type: Type → Type
+- |-
+  module N where
+  data I = I
+       │   └─ type: I
+       └─ type: Type
+  data B = B
+       │   └─ type: B
+       └─ type: Type
+  data L a = L a
+       │     └─ type: ∀ a. a → L a
+       └─ type: Type → Type
+- |-
+  {-# LANGUAGE TypeFamilies #-}
+  module Q where
+  import A
+  import F
+  import N
+  type instance F I = B
+  └─ error: conflicting family instance declarations: ‘type instance F I = I’ in the module A and ‘type instance F I = B’ in the module Q
+  data Y = Y X
+       │   └─ type: A.X → Y
+       └─ type: Type
+status: pass
+reason: The module A does not see the instances of B, because it imports the boot file. The module B sees both instances.

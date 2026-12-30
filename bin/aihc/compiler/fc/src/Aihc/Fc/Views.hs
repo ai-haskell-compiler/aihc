@@ -1,9 +1,12 @@
--- | Views of System FC expressions that several passes share: the spine
--- of an application, the value names an expression uses, and the largest
--- local unique of a program.
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | Views of System FC programs that several passes share: the spine of an
+-- application, the names an expression or a type uses, the names a
+-- declaration binds, and the largest local unique of a program.
 module Aihc.Fc.Views
   ( Arg,
     isConstructorName,
+    expressionNodes,
     collectSpine,
     spineHead,
     constructorSpine,
@@ -15,11 +18,19 @@ module Aihc.Fc.Views
     exprMentions,
     maxLocalUnique,
     functionArity,
+    coercionVariables,
+    freeTypeVariables,
+    valueLambdas,
+    isRealWorldToken,
+    isClosedApplication,
+    declaredNames,
+    ruleValueNames,
   )
 where
 
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
+import Aihc.Fc.Traverse (anySubexpression, foldlSubexpressions)
 import Aihc.Tc.Types (Unique (..))
 import Data.List (foldl')
 import Data.List qualified as List
@@ -36,6 +47,12 @@ type Arg = Either Type Expr
 -- in the desugarer's output and in a parsed program alike.
 isConstructorName :: Name -> Bool
 isConstructorName name = nameSort name == SortDataConstructor
+
+-- | The number of nodes of an expression.
+expressionNodes :: Expr -> Int
+expressionNodes = go 0
+  where
+    go !total expr = foldlSubexpressions go (total + 1) expr
 
 collectSpine :: Expr -> (Expr, [Arg])
 collectSpine = go []
@@ -88,20 +105,7 @@ exprValueNames = go Set.empty
         ExVar name
           | Set.member name names -> names
           | otherwise -> Set.insert name names
-        ExLit {} -> names
-        ExCoercion {} -> names
-        ExApp function argument -> go (go names function) argument
-        ExTyApp function _ -> go names function
-        ExLam _ body -> go names body
-        ExTyLam _ body -> go names body
-        ExLet bind body -> go (go names (bindRhs bind)) body
-        ExRec binds body -> go (foldl' (\used bind -> go used (bindRhs bind)) names binds) body
-        ExCase scrutinee _ alternatives -> foldl' (\used alternative -> go used (altRhs alternative)) (go names scrutinee) alternatives
-        ExAbsurd scrutinee _ -> go names scrutinee
-        ExCast body _ -> go names body
-        ExPack _ _ payload -> go names payload
-        ExUnpack _ _ package body -> go (go names package) body
-        ExForeignCall _ _ arguments -> foldl' go names arguments
+        _ -> foldlSubexpressions go names expr
 
 -- | The given names that an expression uses. This is
 -- @Set.intersection names (exprValueNames expr)@ without the set of the
@@ -114,20 +118,7 @@ exprValueNamesIn names = if Set.null names then const Set.empty else go Set.empt
         ExVar name
           | Set.member name names -> Set.insert name found
           | otherwise -> found
-        ExLit {} -> found
-        ExCoercion {} -> found
-        ExApp function argument -> go (go found function) argument
-        ExTyApp function _ -> go found function
-        ExLam _ body -> go found body
-        ExTyLam _ body -> go found body
-        ExLet bind body -> go (go found (bindRhs bind)) body
-        ExRec binds body -> go (foldl' (\used bind -> go used (bindRhs bind)) found binds) body
-        ExCase scrutinee _ alternatives -> foldl' (\used alternative -> go used (altRhs alternative)) (go found scrutinee) alternatives
-        ExAbsurd scrutinee _ -> go found scrutinee
-        ExCast body _ -> go found body
-        ExPack _ _ payload -> go found payload
-        ExUnpack _ _ package body -> go (go found package) body
-        ExForeignCall _ _ arguments -> foldl' go found arguments
+        _ -> foldlSubexpressions go found expr
 
 -- | The entries of the map for the value-class names that an expression
 -- uses. This is @Map.restrictKeys entries (exprValueNames expr)@ without
@@ -141,20 +132,7 @@ exprValuesIn entries = if Map.null entries then const Map.empty else go Map.empt
           case Map.lookup name entries of
             Just value | Map.notMember name found -> Map.insert name value found
             _ -> found
-        ExLit {} -> found
-        ExCoercion {} -> found
-        ExApp function argument -> go (go found function) argument
-        ExTyApp function _ -> go found function
-        ExLam _ body -> go found body
-        ExTyLam _ body -> go found body
-        ExLet bind body -> go (go found (bindRhs bind)) body
-        ExRec binds body -> go (foldl' (\used bind -> go used (bindRhs bind)) found binds) body
-        ExCase scrutinee _ alternatives -> foldl' (\used alternative -> go used (altRhs alternative)) (go found scrutinee) alternatives
-        ExAbsurd scrutinee _ -> go found scrutinee
-        ExCast body _ -> go found body
-        ExPack _ _ payload -> go found payload
-        ExUnpack _ _ package body -> go (go found package) body
-        ExForeignCall _ _ arguments -> foldl' go found arguments
+        _ -> foldlSubexpressions go found expr
 
 -- | Whether an expression uses one of the given value-class names. This is
 -- @not (Set.disjoint names (exprValueNames expr))@ without the set of the
@@ -165,20 +143,7 @@ exprMentionsAny names = if Set.null names then const False else go
     go expr =
       case expr of
         ExVar name -> Set.member name names
-        ExLit {} -> False
-        ExCoercion {} -> False
-        ExApp function argument -> go function || go argument
-        ExTyApp function _ -> go function
-        ExLam _ body -> go body
-        ExTyLam _ body -> go body
-        ExLet bind body -> go (bindRhs bind) || go body
-        ExRec binds body -> any (go . bindRhs) binds || go body
-        ExCase scrutinee _ alternatives -> go scrutinee || any (go . altRhs) alternatives
-        ExAbsurd scrutinee _ -> go scrutinee
-        ExCast body _ -> go body
-        ExPack _ _ payload -> go payload
-        ExUnpack _ _ package body -> go package || go body
-        ExForeignCall _ _ arguments -> any go arguments
+        _ -> anySubexpression go expr
 
 -- | Whether an expression uses a value-class name that passes the test.
 -- This is @any test (exprValueNames expr)@ without the set of the
@@ -189,20 +154,7 @@ exprMentions test = go
     go expr =
       case expr of
         ExVar name -> test name
-        ExLit {} -> False
-        ExCoercion {} -> False
-        ExApp function argument -> go function || go argument
-        ExTyApp function _ -> go function
-        ExLam _ body -> go body
-        ExTyLam _ body -> go body
-        ExLet bind body -> go (bindRhs bind) || go body
-        ExRec binds body -> any (go . bindRhs) binds || go body
-        ExCase scrutinee _ alternatives -> go scrutinee || any (go . altRhs) alternatives
-        ExAbsurd scrutinee _ -> go scrutinee
-        ExCast body _ -> go body
-        ExPack _ _ payload -> go payload
-        ExUnpack _ _ package body -> go package || go body
-        ExForeignCall _ _ arguments -> any go arguments
+        _ -> anySubexpression go expr
 
 -- | The largest local unique of the program.
 -- Compute the maximum directly. No set of names is necessary.
@@ -318,3 +270,75 @@ functionArity expr =
     ExLam _ body -> 1 + functionArity body
     ExTyLam _ body -> functionArity body
     _ -> 0
+
+-- | The variables of a coercion, with a repetition for each occurrence.
+coercionVariables :: Coercion -> [Name]
+coercionVariables coercion =
+  case coercion of
+    CoVar name -> [name]
+    CoRefl {} -> []
+    CoSym inner -> coercionVariables inner
+    CoTrans left right -> coercionVariables left <> coercionVariables right
+    CoApp left right -> coercionVariables left <> coercionVariables right
+    CoFun left right -> coercionVariables left <> coercionVariables right
+    CoForAll _ body -> coercionVariables body
+    CoNth _ inner -> coercionVariables inner
+    CoLeft inner -> coercionVariables inner
+    CoRight inner -> coercionVariables inner
+    CoKind inner -> coercionVariables inner
+    CoTyConApp _ inners -> concatMap coercionVariables inners
+    CoAxiom {} -> []
+
+-- | The type variables of a type that no quantifier of the type binds.
+freeTypeVariables :: Type -> Set Name
+freeTypeVariables ty =
+  case ty of
+    TyVar name -> Set.singleton name
+    TyCon {} -> Set.empty
+    TyLit {} -> Set.empty
+    TyApp function argument -> freeTypeVariables function <> freeTypeVariables argument
+    TyFun r1 r2 argument result -> Set.unions (map freeTypeVariables [r1, r2, argument, result])
+    TyForAll binder body -> quantified binder body
+    TyExists binder body -> quantified binder body
+    TyEq left right -> freeTypeVariables left <> freeTypeVariables right
+  where
+    quantified binder body = Set.delete (binderName binder) (freeTypeVariables body) <> freeTypeVariables (binderType binder)
+
+-- | The leading value lambdas of an expression, and the body.
+valueLambdas :: Expr -> ([Binder], Expr)
+valueLambdas expr =
+  case expr of
+    ExLam binder body -> let (binders, inner) = valueLambdas body in (binder : binders, inner)
+    _ -> ([], expr)
+
+-- | The call that makes the state token. Every call gives the same token
+-- of no width, so a binder of one call stands for every later call.
+isRealWorldToken :: Expr -> Bool
+isRealWorldToken expr =
+  case expr of
+    ExForeignCall call [] [] -> foreignCallConvention call == Prim && nameText (foreignCallName call) == "realWorld#"
+    _ -> False
+
+-- | Whether an expression applies top-level values to types and to other
+-- top-level values only.
+isClosedApplication :: Expr -> Bool
+isClosedApplication expr =
+  case expr of
+    ExVar name -> isTopName name
+    ExTyApp function _ -> isClosedApplication function
+    ExApp function argument -> isClosedApplication function && isClosedApplication argument
+    _ -> False
+
+-- | The top-level names that a declaration binds. A rule binds none.
+declaredNames :: Decl -> [Name]
+declaredNames decl =
+  case decl of
+    DeclType declaration -> typeName declaration : map conName (typeCons declaration)
+    DeclSynonym declaration -> [synName declaration]
+    DeclAxiom declaration -> [axiomName declaration]
+    DeclVal declaration -> [valName declaration]
+    DeclRule {} -> []
+
+-- | The values that the rewrite rules of a program name.
+ruleValueNames :: [Decl] -> Set Name
+ruleValueNames decls = Set.unions [exprValueNames (ruleLhs rule) <> exprValueNames (ruleRhs rule) | DeclRule rule <- decls]

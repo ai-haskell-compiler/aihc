@@ -1,0 +1,88 @@
+extensions: []
+modules:
+- |
+  module N where
+  data I = I
+  data B = B
+  data L a = L a
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module F where
+  import N
+  type family F a
+  data family D a
+  data Box a = Box (F a)
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module P where
+  import F
+  import N
+  type instance F I = I
+  data instance D I = DP
+  box :: Box I
+  box = Box I
+- |
+  module Q where
+  import P
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module R where
+  import F
+  import N
+  import Q
+  type instance F a = B
+  data instance D a = DR
+  type instance F B = I
+annotated:
+- |-
+  {-# LANGUAGE TypeFamilies #-}
+  module F where
+  import N
+  type family F a
+              └─ type: Type → Type
+  data family D a
+              └─ type: Type → Type
+  data Box a = Box (F a)
+       │       └─ type: ∀ a. F a → Box a
+       └─ type: Type → Type
+- |-
+  module N where
+  data I = I
+       │   └─ type: I
+       └─ type: Type
+  data B = B
+       │   └─ type: B
+       └─ type: Type
+  data L a = L a
+       │     └─ type: ∀ a. a → L a
+       └─ type: Type → Type
+- |-
+  {-# LANGUAGE TypeFamilies #-}
+  module P where
+  import F
+  import N
+  type instance F I = I
+  data instance D I = DP
+                      └─ type: F.D N.I
+  box :: Box I
+  box = Box I
+  │     └─ type: F.F N.I → F.Box N.I; type-args: I
+  └─ type: F.Box N.I
+- |-
+  module Q where
+  import P
+- |-
+  {-# LANGUAGE TypeFamilies #-}
+  module R where
+  import F
+  import N
+  import Q
+  type instance F a = B
+  └─ error: conflicting family instance declarations: ‘type instance F I = I’ in the module P and ‘type instance F a = B’ in the module R
+  data instance D a = DR
+  │                   └─ type: ∀ a. F.D a
+  └─ error: conflicting family instance declarations: ‘data instance D I’ in the module P and ‘data instance D a’ in the module R
+  type instance F B = I
+  └─ error: conflicting family instance declarations: ‘type instance F a = B’ in the module R and ‘type instance F B = I’ in the module R
+status: pass
+reason: The instances of this module conflict with the instances of a module below its import. The family can be declared in this module or below it.

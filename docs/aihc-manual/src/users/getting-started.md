@@ -76,9 +76,23 @@ AIHC compiles to these targets:
 | Target | Description |
 | --- | --- |
 | `apple-arm64` | Native code for macOS on ARM64. |
-| `linux-amd64` | Native code for Linux on AMD64. |
-| `llvm` | LLVM IR, compiled with Clang. |
+| `linux-amd64` | Native code for Linux on a recent AMD64 processor. |
+| `linux-amd64-portable` | Native code for Linux on each AMD64 processor. |
+| `linux-arm64` | Native code for Linux on ARM64. |
 | `wasm32-wasip3` | WebAssembly with the WASI preview 3 interface. |
+
+The code of `linux-amd64` needs a processor with LZCNT, BMI1, BMI2, FMA3, and POPCNT.
+Intel processors have these instructions since Haswell (2013), and AMD processors since Excavator (2015).
+Some low-cost processors after these dates, for example Pentium and Celeron models, do not have all of them.
+The `flags` line of `/proc/cpuinfo` shows them as `abm`, `bmi1`, `bmi2`, `fma`, and `popcnt`.
+Use `linux-amd64-portable` for a program that must also run on an older processor.
+With both targets, a position-independent executable that uses the shared glibc needs glibc 2.36 or later.
+A static executable does not have this limit.
+
+A release of AIHC has an executable for each of these two targets.
+The `linux-amd64` executable needs one of the recent processors.
+The `linux-amd64-portable` executable runs on each AMD64 processor, and its default target is `linux-amd64-portable`.
+With this executable, `aihc upgrade` gets the portable executable of the new release.
 
 The default target is the native target of the host.
 Use `--target` to select a different target:

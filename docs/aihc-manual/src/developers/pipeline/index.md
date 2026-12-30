@@ -14,7 +14,7 @@ No two components share a domain.
 | Type check | `aihc-tc` | Resolved surface tree | The same tree with types, kinds, evidence, and type diagnostics |
 | Desugar | `aihc` FC modules | Type-checked surface tree | System FC program and System FC diagnostics |
 | Lower | `aihc` GRIN modules | System FC program | Strict GRIN program and GRIN diagnostics |
-| Generate | `aihc` Lir modules and back ends | GRIN program | Lir, then native code, LLVM IR, or WebAssembly |
+| Generate | `aihc` Lir modules and back ends | GRIN program | Lir, then native code or WebAssembly |
 
 `aihc-cpp` and `aihc-parser` live in their own repositories.
 The other components live in the [aihc repository](https://github.com/ai-haskell-compiler/aihc).

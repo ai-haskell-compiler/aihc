@@ -68,7 +68,7 @@ import GHC.Internal.Classes (Eq (..), Ord (..))
 import GHC.Internal.Data.Bool (Bool (..), not)
 import GHC.Internal.Data.Maybe (Maybe (..))
 import GHC.Internal.Exception.Type (SomeException)
-import GHC.Internal.IO (FilePath, IO, catchException, throwIO)
+import GHC.Internal.IO (FilePath, IO, catchException)
 import GHC.Internal.IO.Buffer (Buffer (..), BufferState (..), newCharBuffer)
 import GHC.Internal.IO.Encoding.Types (TextEncoding)
 import GHC.Internal.IO.Encoding.UTF8 (utf8)
@@ -92,21 +92,7 @@ import GHC.Types (Char)
 -- | Flush and close the handle. A closed handle stays closed. A close
 -- error reaches the caller with the handle in it.
 hClose :: Handle -> IO ()
-hClose handle@(FileHandle _ state) = do
-  exception <- hClose' handle state
-  maybeThrow exception
-hClose handle@(DuplexHandle _ readSide writeSide) = do
-  readException <- hClose' handle readSide
-  writeException <- hClose' handle writeSide
-  maybeThrow readException
-  maybeThrow writeException
-
-maybeThrow :: Maybe SomeException -> IO ()
-maybeThrow Nothing = return ()
-maybeThrow (Just exception) = throwIO exception
-
-hClose' :: Handle -> MVar Handle__ -> IO (Maybe SomeException)
-hClose' handle state = withHandle' "hClose" handle state hClose_help
+hClose = closeHandle "hClose"
 
 -- ---------------------------------------------------------------------
 -- Sizes and positions

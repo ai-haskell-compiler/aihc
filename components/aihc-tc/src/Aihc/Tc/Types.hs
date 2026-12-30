@@ -160,6 +160,14 @@ module Aihc.Tc.Types
     tyVarUniquesOf,
     predicateMentionsTyVar,
     typeMentionsMeta,
+    foldMapTypeParts,
+    foldMapPredParts,
+    anyTypePart,
+    anyPredPart,
+    typeMetas,
+    predMetas,
+    typeFreeTyVars,
+    predFreeTyVars,
     isUnknownConstraint,
     predicateMentionsMeta,
     kindMentionsUnique,
@@ -169,6 +177,9 @@ module Aihc.Tc.Types
     flattenConstraintType,
     isConstraintTupleTyCon,
     collectForAllTypes,
+    splitFunctionType,
+    headTyCon,
+    metaOccursIn,
     collectTypeApplications,
     canonicalApplications,
     implicitParamClassPred,
@@ -188,6 +199,9 @@ import Data.Map.Internal qualified as MapInternal
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
+import Data.Monoid (Any (..))
+import Data.Set (Set)
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Exts (isTrue#, reallyUnsafePtrEquality#)
@@ -1338,11 +1352,54 @@ normalizeImplicitParamPred kinds predicate =
 isImplicitParamClass :: TcKinds -> TyCon -> Bool
 isImplicitParamClass kinds tyCon = tyCon == kindsImplicitParamClass kinds
 
+-- | The outer quantified variables of a type, and the type below them.
 collectForAllTypes :: TcType -> ([TyVarId], TcType)
 collectForAllTypes (TcForAllTy variable body) =
   let (variables, result) = collectForAllTypes body
    in (variable : variables, result)
 collectForAllTypes ty = ([], ty)
+
+-- | The argument types and the result type of a function type. The outer
+-- quantifiers are not in the result.
+splitFunctionType :: TcType -> ([TcType], TcType)
+splitFunctionType ty =
+  case ty of
+    TcForAllTy _ body -> splitFunctionType body
+    TcFunTy argument result ->
+      let (arguments, finalResult) = splitFunctionType result
+       in (argument : arguments, finalResult)
+    _ -> ([], ty)
+
+-- | The type constructor at the head of a type, if the type has one.
+headTyCon :: TcType -> Maybe TyCon
+headTyCon ty =
+  case ty of
+    TcTyCon tyCon _ -> Just tyCon
+    TcKindedTyCon tyCon _ -> Just tyCon
+    TcAppTy function _ -> headTyCon function
+    _ -> Nothing
+
+-- | Occurs check: does meta-variable u appear in the type?
+metaOccursIn :: Unique -> TcType -> Bool
+metaOccursIn u = go
+  where
+    go (TcMetaTv u') = u == u'
+    go TcArrowTy = False
+    go (TcTyLit _) = False
+    go (TcTyVar _) = False
+    go (TcKindedTyCon _ kindArgs) = any go kindArgs
+    go (TcTyConApp _ kindArgs args) = any go kindArgs || any go args
+    go (TcFunTy a b) = go a || go b
+    go (TcForAllTy _ body) = go body
+    go (TcQualTy preds body) = any goPred preds || go body
+    go (TcAppTy f a) = go f || go a
+
+    goPred (ClassPredApp _ classKindArguments args) = any go (classKindArguments <> args)
+    goPred (EqPred a b) = go a || go b
+    goPred (IParamPred _ payload) = go payload
+    goPred (IrredPred constraint) = go constraint
+    goPred (QuantifiedPred variables antecedents consequent) =
+      any (go . tvKind) variables || any goPred antecedents || goPred consequent
 
 collectTypeApplications :: TcType -> (TcType, [TcType])
 collectTypeApplications ty =
@@ -1800,6 +1857,84 @@ applySubstPred substitution predicate =
             [setTyVarKind (applySubst scopedSubstitution (tvKind variable)) variable | variable <- variables]
             (map (applySubstPred scopedSubstitution) antecedents)
             (applySubstPred scopedSubstitution consequent)
+
+-- | Combine the results of the direct parts of a type. The parts are the
+-- predicates of a context and the types, with the kind arguments of a type
+-- constructor. The kind of a variable is not a part.
+--
+-- A function that collects something from a type has a case for each form
+-- that it treats in a special way, and uses this function for the other
+-- forms. A new form of 'TcType' then changes only this function.
+foldMapTypeParts :: (Monoid result) => (Pred -> result) -> (TcType -> result) -> TcType -> result
+foldMapTypeParts ofPred ofType ty =
+  case ty of
+    TcTyVar {} -> mempty
+    TcMetaTv {} -> mempty
+    TcArrowTy -> mempty
+    TcTyLit {} -> mempty
+    TcTyConApp _ kindArguments arguments -> foldMap ofType kindArguments <> foldMap ofType arguments
+    TcFunTy argument result -> ofType argument <> ofType result
+    TcForAllTy _ body -> ofType body
+    TcQualTy predicates body -> foldMap ofPred predicates <> ofType body
+    TcAppTy function argument -> ofType function <> ofType argument
+{-# INLINE foldMapTypeParts #-}
+
+-- | Combine the results of the direct parts of a predicate. The variables
+-- of a quantified predicate are not parts. See 'foldMapTypeParts'.
+foldMapPredParts :: (Monoid result) => (Pred -> result) -> (TcType -> result) -> Pred -> result
+foldMapPredParts ofPred ofType predicate =
+  case predicate of
+    ClassPredApp _ classKindArguments arguments -> foldMap ofType classKindArguments <> foldMap ofType arguments
+    EqPred left right -> ofType left <> ofType right
+    IParamPred _ payload -> ofType payload
+    IrredPred constraint -> ofType constraint
+    QuantifiedPred _ antecedents consequent -> foldMap ofPred antecedents <> ofPred consequent
+{-# INLINE foldMapPredParts #-}
+
+-- | Whether one of the direct parts of a type has a property. See
+-- 'foldMapTypeParts'.
+anyTypePart :: (Pred -> Bool) -> (TcType -> Bool) -> TcType -> Bool
+anyTypePart ofPred ofType = getAny . foldMapTypeParts (Any . ofPred) (Any . ofType)
+{-# INLINE anyTypePart #-}
+
+-- | Whether one of the direct parts of a predicate has a property. See
+-- 'foldMapPredParts'.
+anyPredPart :: (Pred -> Bool) -> (TcType -> Bool) -> Pred -> Bool
+anyPredPart ofPred ofType = getAny . foldMapPredParts (Any . ofPred) (Any . ofType)
+{-# INLINE anyPredPart #-}
+
+-- | The meta-variables of a type, with the meta-variables of its kind
+-- arguments. A meta-variable can occur more than one time.
+typeMetas :: TcType -> [Unique]
+typeMetas ty =
+  case ty of
+    TcMetaTv unique -> [unique]
+    _ -> foldMapTypeParts predMetas typeMetas ty
+
+-- | The meta-variables of a predicate. See 'typeMetas'.
+predMetas :: Pred -> [Unique]
+predMetas = foldMapPredParts predMetas typeMetas
+
+-- | The uniques of the type variables of a type that no forall of the type
+-- binds.
+typeFreeTyVars :: TcType -> Set Unique
+typeFreeTyVars ty =
+  case ty of
+    TcTyVar tyVar -> Set.insert (tvUnique tyVar) (typeFreeTyVars (tvKind tyVar))
+    TcForAllTy tyVar body -> Set.delete (tvUnique tyVar) (typeFreeTyVars body)
+    _ -> foldMapTypeParts predFreeTyVars typeFreeTyVars ty
+
+-- | The uniques of the type variables of a predicate that no quantifier of
+-- the predicate binds.
+predFreeTyVars :: Pred -> Set Unique
+predFreeTyVars predicate =
+  case predicate of
+    QuantifiedPred variables antecedents consequent ->
+      foldr
+        (Set.delete . tvUnique)
+        (Set.unions (predFreeTyVars consequent : map predFreeTyVars antecedents))
+        variables
+    _ -> foldMapPredParts predFreeTyVars typeFreeTyVars predicate
 
 -- | Whether a type mentions a meta-variable, without building the list of
 -- them. A caller that only asks whether there are any pays for the walk

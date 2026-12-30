@@ -1,6 +1,6 @@
 # Incremental native object emission
 
-The AArch64 Mach-O and AMD64 ELF paths consume each LIR function before GRIN conversion produces the next function.
+The AArch64 Mach-O, AArch64 ELF, and AMD64 ELF paths consume each LIR function before GRIN conversion produces the next function.
 Instruction selection sends each statement directly to the encoder.
 The object writer stores section bytes in temporary files with bounded buffers.
 
@@ -20,7 +20,7 @@ one FC module
 It no longer collects all GRIN programs or all native outputs.
 It writes optional GRIN dumps at their phase boundaries.
 
-`Native.Emit` controls conversion, optional lint and dumps, instruction emission, and object output for both native backends.
+`Native.Emit` controls conversion, optional lint and dumps, instruction emission, and object output for all native backends.
 Each backend supplies an `ObjectBackend` with its instruction encoder, alignment fill, and object format.
 The shared emitter also writes target-specific final sections, such as the ELF stack marker.
 
@@ -64,7 +64,7 @@ The benchmark disables lint and primitive bounds checks.
 
 The AArch64 and AMD64 package, runtime, and entry object paths use the file writer.
 The pure object API still returns object bytes in memory.
-LLVM and WASM keep their existing output APIs.
+WASM keeps its existing output API.
 
 ## Initial AArch64 measurements
 

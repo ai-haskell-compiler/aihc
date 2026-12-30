@@ -1,0 +1,78 @@
+-- Data types with constructors of paths, and the proofs that they need.
+
+-- Elimination of a path: the start of the path is sufficient for a proof.
+def pathInduction (A : U 0) (x : A) (P : (y : A) -> x = y -> U 0) (start : P x refl)
+    (erased y : A) (p : x = y) : P y p :=
+  coe 0 1
+    (i. P (hcom 0 1 A [i=0 k. x; i=1 k. p k] x) (\j. hcom 0 j A [i=0 k. x; i=1 k. p k] x))
+    start
+
+-- All values of a proposition are equal. All paths between two values of a set
+-- are equal.
+def isProp (A : U 0) : U 0 := (x y : A) -> x = y
+def isSet (A : U 0) : U 0 := (x y : A) -> isProp (x = y)
+
+-- A type is a set if a proposition can replace each of its path types. The
+-- function `decode` gives the usual path for the value of the proposition.
+def setFromCode (A : U 0) (Code : A -> A -> U 0) (prop : (x y : A) -> isProp (Code x y))
+    (same : (x : A) -> Code x x) (decode : (x y : A) -> Code x y -> x = y)
+    (start : (x : A) -> decode x x (coe 0 1 (i. Code x x) (same x)) = refl) : isSet A :=
+  \x y p q i. hcom 0 1 (x = y)
+    [ i=0 k. pathInduction A x
+        (\y p. decode x y (subst A (Code x) x y p (same x)) = p) (start x) y p k
+    ; i=1 k. pathInduction A x
+        (\y p. decode x y (subst A (Code x) x y p (same x)) = p) (start x) y q k ]
+    (decode x y (prop x y
+      (subst A (Code x) x y p (same x)) (subst A (Code x) x y q (same x)) i))
+
+def BoolCode (x y : Bool) : U 0 :=
+  elim x { false. elim y { false. Unit; true. Empty }; true. elim y { false. Empty; true. Unit } }
+
+def unitIsProp : isProp Unit := \x y. elim x { unit. elim y { unit. refl } }
+
+def boolIsSet : isSet Bool :=
+  setFromCode Bool BoolCode
+    (\x y. elim x
+      { false. elim y { false. unitIsProp; true. \e. elim e { } }
+      ; true. elim y { false. \e. elim e { }; true. unitIsProp } })
+    (\x. elim x { false. unit; true. unit })
+    (\x y. elim x
+      { false. elim y { false. \c. refl; true. \e. elim e { } }
+      ; true. elim y { false. \e. elim e { }; true. \c. refl } })
+    (\x. elim x { false. refl; true. refl })
+
+-- The quotient of a type by a relation. The last constructor makes it a set.
+data Quotient (A : U 0) (erased R : A -> A -> U 0) : U 0
+  := class (a : A)
+   | related (a b : A) (r : R a b) <i> [i=0. class a; i=1. class b]
+   | square (x y : Quotient A R) (p q : x = y) <i j> [i=0. p j; i=1. q j; j=0. x; j=1. y]
+
+erased def quotientIsSet (A : U 0) (R : A -> A -> U 0) : isSet (Quotient A R) :=
+  \x y p q i j. square x y p q i j
+
+-- A function that gives equal results for related values. The proof of this does
+-- not run.
+def lift (erased A : U 0) (erased R : A -> A -> U 0) (B : U 0) (erased set : isSet B) (f : A -> B)
+    (erased same : (a b : A) -> R a b -> f a = f b) : Quotient A R -> B :=
+  \q. elim q
+    { class a. f a
+    ; related a b r i. same a b r i
+    ; square x y p q x' y' p' q' i j. set x' y' p' q' i j }
+
+-- For a proof, the values of `class` are sufficient.
+def quotientInduction (erased A : U 0) (erased R : A -> A -> U 0) (P : Quotient A R -> U 0)
+    (erased prop : (q : Quotient A R) -> isProp (P q)) (f : (a : A) -> P (class a)) :
+    (q : Quotient A R) -> P q :=
+  \q. elim q
+    { class a. f a
+    ; related a b r i. prop (related a b r i)
+        (coe 0 i (k. P (related a b r k)) (f a)) (coe 1 i (k. P (related a b r k)) (f b)) i
+    ; square x y p q x' y' p' q' i j. hcom 0 1 (P (square x y p q i j))
+        [ i=0 k. prop (p j) (coe 0 j (l. P (p l)) x') (p' j) k
+        ; i=1 k. prop (q j) (coe 0 j (l. P (q l)) x') (q' j) k
+        ; j=0 k. prop x x' x' k
+        ; j=1 k. prop y (coe 0 1 (l. P (square x y p q i l)) x') y' k ]
+        (coe 0 j (l. P (square x y p q i l)) x') }
+
+-- The proposition that a type has a value.
+data Exists (A : U 0) : U 0 := value (a : A) | equal (x y : Exists A) <i> [i=0. x; i=1. y]

@@ -24,6 +24,7 @@ module Aihc.Cli.Build
   ( build,
     buildWith,
     buildWithConfig,
+    buildWithCaches,
     runBuild,
     runBuildWith,
     BuiltProgram (..),
@@ -34,6 +35,7 @@ module Aihc.Cli.Build
 where
 
 import Aihc.Cli.BuildModule (mainModuleExecutable, plannedPackage, writeEntryModule)
+import Aihc.Cli.CommandCaches (CommandCaches, newCommandCaches)
 import Aihc.Cli.Hackage (defaultHackageSource)
 import Aihc.Cli.Install
   ( CompiledExecutable (..),
@@ -164,30 +166,34 @@ buildWith reporter options = buildWithConfig reporter options id
 -- 'compileObserver'.
 buildWithConfig :: ProgressReporter -> BuildOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> IO [FilePath]
 buildWithConfig reporter options adjust = do
-  when (buildEngineImage options && buildTarget options == Llvm) $
-    ioError (userError "--wasm-image requires the wasm32-wasip3 target or a native target that is not llvm")
+  caches <- newCommandCaches
+  buildWithCaches caches reporter options adjust
+
+-- | 'buildWithConfig' that is a part of a command.
+buildWithCaches :: CommandCaches -> ProgressReporter -> BuildOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> IO [FilePath]
+buildWithCaches caches reporter options adjust = do
   isFile <- doesFileExist (buildInput options)
   when (isFile && not (null (buildExecutables options))) $
     ioError (userError "--executable selects the executables of a package, and a main module is one executable")
-  map builtOutput <$> linkPrograms reporter options adjust (if isFile then mainModuleTarget else packageTargets ProgramExecutable)
+  map builtOutput <$> linkPrograms caches reporter options adjust (if isFile then mainModuleTarget else packageTargets ProgramExecutable)
 
 -- | Build the test suites of the package the input names, and return
 -- each with the directory it runs in. The options select the test suites
 -- as they select executables. A package without a buildable test suite
 -- builds nothing.
-buildTestSuites :: ProgressReporter -> BuildOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> IO [BuiltProgram]
-buildTestSuites reporter options adjust = linkPrograms reporter options adjust (packageTargets ProgramTestSuite)
+buildTestSuites :: CommandCaches -> ProgressReporter -> BuildOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> IO [BuiltProgram]
+buildTestSuites caches reporter options adjust = linkPrograms caches reporter options adjust (packageTargets ProgramTestSuite)
 
 -- | Build the one executable that the input names, for the @run@ command.
 -- A main module is one executable. A package must have one buildable
 -- executable, or @--executable@ must select one. The check occurs before
 -- the compilation starts.
-buildExecutableToRun :: ProgressReporter -> BuildOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> IO BuiltProgram
-buildExecutableToRun reporter options adjust = do
+buildExecutableToRun :: CommandCaches -> ProgressReporter -> BuildOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> IO BuiltProgram
+buildExecutableToRun caches reporter options adjust = do
   isFile <- doesFileExist (buildInput options)
   when (isFile && not (null (buildExecutables options))) $
     ioError (userError "--executable selects the executables of a package, and a main module is one executable")
-  programs <- linkPrograms reporter options adjust (oneTarget (if isFile then mainModuleTarget else packageTargets ProgramExecutable))
+  programs <- linkPrograms caches reporter options adjust (oneTarget (if isFile then mainModuleTarget else packageTargets ProgramExecutable))
   case programs of
     [program] -> pure program
     _ -> ioError (userError ("The build of " <> buildInput options <> " did not make one executable"))
@@ -212,12 +218,13 @@ buildExecutableToRun reporter options adjust = do
 -- | Compile the programs that the targets name in one install graph, and
 -- link each of them.
 linkPrograms ::
+  CommandCaches ->
   ProgressReporter ->
   BuildOptions ->
   (ModuleCompileConfig -> ModuleCompileConfig) ->
   (BuildOptions -> ModuleCompileConfig -> FilePath -> IO (InstallLocations, [ExecutableTarget])) ->
   IO [BuiltProgram]
-linkPrograms reporter options adjust targetsOf = do
+linkPrograms caches reporter options adjust targetsOf = do
   -- The cost-centre profiler samples from a POSIX timer signal.
   -- Only the POSIX hosts write the ticky report at exit.
   when (buildTicky options && buildTarget options == Wasm32Wasip3) $
@@ -235,7 +242,7 @@ linkPrograms reporter options adjust targetsOf = do
       report = progressReport reporter
       verbose message = when (buildVerbose options) (report (ProgressLog message))
       printTimings = if buildPrintTimings options then Just (report . ProgressLog) else Nothing
-  levelConfig <- newModuleCompileConfig target (storeRoot </> targetDirectory) (buildLto options) (buildOptimization options)
+  levelConfig <- newModuleCompileConfig caches target (storeRoot </> targetDirectory) (buildLto options) (buildOptimization options)
   -- A whole-program build optimizes the modules of the named packages
   -- together with the modules of the dependencies. The passes could then
   -- copy a tick box into a module of a dependency.
@@ -322,7 +329,7 @@ mainModuleTarget options config storeTargetRoot = do
   localBuildRoot <- maybe (pure (currentDirectory </> ".aihc-target")) makeAbsolute (buildBuildRoot options)
   let buildRoot = localBuildRoot </> nativeTargetStoreDirectory target
   request <- planRequestFor hackageSource (buildPlanOptions options) (cabalPlatformForTarget target) Nothing (maybe [] pure (buildWorkspace options)) (Just currentDirectory) (compileVerbose config)
-  component <- mainModuleExecutable (compileProgress config) options currentDirectory buildRoot request
+  component <- mainModuleExecutable (compileCaches config) (compileProgress config) options currentDirectory buildRoot request
   pure
     ( buildLocations storeTargetRoot buildRoot,
       [ExecutableTarget (takeFileName output) component output []]
@@ -334,7 +341,7 @@ packageTargets :: ProgramKind -> BuildOptions -> ModuleCompileConfig -> FilePath
 packageTargets kind options config storeTargetRoot = do
   currentDirectory <- getCurrentDirectory
   hackageSource <- defaultHackageSource (planOffline (buildPlanOptions options)) (progressReport (compileProgress config) . ProgressLog)
-  TargetRoot rootPackage origin lockDirectory targetComponents project <- installTargetRoot (planProject (buildPlanOptions options)) (buildInput options)
+  TargetRoot rootPackage origin lockDirectory targetComponents project <- installTargetRoot (compileCaches config) (planProject (buildPlanOptions options)) (buildInput options)
   let target = compileTarget config
       platform = cabalPlatformForTarget target
       noun = case kind of
@@ -357,6 +364,7 @@ packageTargets kind options config storeTargetRoot = do
   request <- planRequestFor hackageSource (buildPlanOptions options) platform project (maybe [] pure (buildWorkspace options)) lockDirectory (compileVerbose config)
   planned <-
     planPackagesChecked
+      (compileCaches config)
       (planKeepIncompatible (buildPlanOptions options))
       (compileProgress config)
       request

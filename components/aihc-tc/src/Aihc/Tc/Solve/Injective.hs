@@ -41,7 +41,6 @@ import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad (TcM, freshMetaTvOfKind, freshSkolemTv, getWiring, injectivityFuelUsed, lookupTyConByIdentity, useInjectivityFuel)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
 import Aihc.Tc.Solve.Family (builtinArgumentView, familyEquations, isTypeFamilyApplication, reduceTypeFamilies, unsaturateFamilyApplication, wiredBuiltinFamily)
-import Aihc.Tc.Tidy (typeMetas)
 import Aihc.Tc.TypeLitFamily (BuiltinFamily (..))
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)

@@ -74,7 +74,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import System.Directory (doesFileExist)
 import System.FilePath (pathSeparator, (</>))
-import System.IO.Unsafe (unsafeInterleaveIO, unsafePerformIO)
+import System.IO.Unsafe (unsafeInterleaveIO)
 
 -- | The package and module that declare an instance.
 type InstanceProvider = (PackageId, Text)
@@ -434,8 +434,8 @@ newModuleProvider indexOf cache locator dependencies = do
           ]
       -- The package that defines each exposed module, and the name of the
       -- module there. Each unit asks for all of its imports, thus the table
-      -- keeps the result, with the resolve facts of a store module. An
-      -- entry is lazy: a package uses only a few of the exposed modules.
+      -- keeps the action that gives the resolve facts. An entry is lazy: a
+      -- package uses only a few of the exposed modules.
       moduleSources =
         LazyMap.unionsWith
           (<>)
@@ -447,9 +447,7 @@ newModuleProvider indexOf cache locator dependencies = do
         source <- Map.lookup identity packages
         Just $ case source of
           GraphPackage {graphResolved} -> graphResolved original
-          -- The facts are lazy, thus this action reads no file.
-          StorePackage directory directoryKey ->
-            let facts = unsafePerformIO (storeResolved directory directoryKey original) in pure facts
+          StorePackage directory directoryKey -> storeResolved directory directoryKey original
       resolved key@(ModuleKey package name) =
         case lookup package (Map.findWithDefault [] name moduleSources) of
           Just (Just found) -> found

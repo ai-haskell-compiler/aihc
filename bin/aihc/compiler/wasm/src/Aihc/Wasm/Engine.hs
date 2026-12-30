@@ -46,6 +46,7 @@ module Aihc.Wasm.Engine
     withNativeReplEngine,
     NativeLoader,
     newNativeLoader,
+    findsProgramSymbols,
     loadNativeObject,
     loadNativeObjects,
     tryRunNativeClosure,
@@ -60,10 +61,10 @@ module Aihc.Wasm.Engine
 where
 
 import Aihc.DataFiles (getDataFileName)
-import Aihc.Lir.Lower (LowerTarget (..), amd64Target, appleArm64Target)
+import Aihc.Lir.Lower (LowerTarget (..), amd64Target, appleArm64Target, linuxArm64Target)
 import Aihc.Native (readWasmClangProcessWithExitCode, renderLinkedGlobalSymbol, wasmClangCommand, wasmSysroot, wasmSysrootArchives)
 import Aihc.Native.ChildOutput (forwardLines)
-import Aihc.Native.Load (LinkedObject (..), LoadArchitecture (..), LoadLayout (..), LoadObject (..), SectionAccess (..), layoutLoadObject, linkLoadObject, loadGlobalAddresses, loadUndefinedNames, readLoadObject)
+import Aihc.Native.Load (LinkedObject (..), LoadArchitecture (..), LoadFormat (..), LoadLayout (..), LoadObject (..), SectionAccess (..), layoutLoadObject, linkLoadObject, loadGlobalAddresses, loadUndefinedNames, readLoadObject)
 import Aihc.Wasm.Engine.Protocol
 import Control.Exception (bracket, onException)
 import Control.Monad (forM, forM_, unless, void)
@@ -249,6 +250,13 @@ data NativeLoader = NativeLoader
 newNativeLoader :: Engine -> IO NativeLoader
 newNativeLoader engine = NativeLoader engine <$> newIORef Map.empty <*> newIORef 0
 
+-- | Whether a native engine finds the symbols of its program. The engine
+-- finds them with @dlsym@, which reads the dynamic symbol table. A static
+-- executable has no such table, so @dlsym@ finds no symbol there. The
+-- function asks for a function that each engine with a loader has.
+findsProgramSymbols :: Engine -> IO Bool
+findsProgramSymbols engine = all (/= 0) <$> lookupSymbols engine ["aihc_native_loader_command"]
+
 -- | Load the code of an object into the memory of a native engine. An
 -- undefined symbol of the object is a global symbol of an object that the
 -- engine loaded before, or a symbol of the program of the engine.
@@ -286,12 +294,13 @@ loadNativeObjects loader paths = do
     forM_ (layoutParts layout) $ \(offset, size, access) ->
       void (engineCommand engine (BS8.pack (unwords ["protect", showHex (base + offset) "", showHex size "", accessName access])))
   writeIORef (loaderSymbols loader) symbols
-  forM_ placed $ \(_, object, _, _) -> writeIORef (loaderStaticPad loader) (staticPad (loadArchitecture object))
+  forM_ placed $ \(_, object, _, _) -> writeIORef (loaderStaticPad loader) (staticPad (loadFormat object) (loadArchitecture object))
   where
-    staticPad architecture =
-      fromInteger . lowerStaticPad $ case architecture of
-        LoadArm64 -> appleArm64Target
-        LoadAmd64 -> amd64Target
+    staticPad format architecture =
+      fromInteger . lowerStaticPad $ case (format, architecture) of
+        (LoadMachO, _) -> appleArm64Target
+        (LoadElf, LoadArm64) -> linuxArm64Target
+        (LoadElf, LoadAmd64) -> amd64Target
     engine = loaderEngine loader
     failWith path message = ioError (userError ("cannot load the object " <> path <> ": " <> message))
     accessName access =

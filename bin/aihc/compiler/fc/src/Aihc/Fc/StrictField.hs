@@ -7,6 +7,7 @@ where
 import Aihc.Fc.Name
 import Aihc.Fc.Size (isLiftedExpr, liftedCoercionOperand)
 import Aihc.Fc.Syntax
+import Aihc.Fc.Traverse (foldMapSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv (..))
 import Aihc.Fc.Views (collectSpine, functionArity, isConstructorName)
 import Data.Either (rights)
@@ -57,19 +58,9 @@ strictFieldNames env selected = go Set.empty
   where
     go evaluated expr =
       case expr of
-        ExLam _ body -> go evaluated body
-        ExTyLam _ body -> go evaluated body
-        ExTyApp function _ -> go evaluated function
-        ExCast body _ -> go evaluated body
-        ExPack _ _ body -> go evaluated body
-        ExAbsurd body _ -> go evaluated body
-        ExLet bind body -> go evaluated (bindRhs bind) <> go evaluated body
-        ExUnpack _ _ package body -> go evaluated package <> go evaluated body
-        ExRec binds body -> foldMap (go evaluated . bindRhs) binds <> go evaluated body
         ExCase scrutinee _ alternatives ->
           let inner = maybe evaluated (`Set.insert` evaluated) (variable scrutinee)
            in go evaluated scrutinee <> foldMap (go inner . altRhs) alternatives
-        ExForeignCall _ _ arguments -> foldMap (go evaluated) arguments
         ExApp {} ->
           let (headExpr, arguments) = collectSpine expr
               values = rights arguments
@@ -87,7 +78,7 @@ strictFieldNames env selected = go Set.empty
                     isLiftedExpr env (ExVar name) == Just True
                   ]
            in fields <> go evaluated headExpr <> foldMap (go evaluated) values
-        _ -> Set.empty
+        _ -> foldMapSubexpressions (go evaluated) expr
     -- A variable under casts, type applications, and coercions between
     -- lifted types.
     variable expr =

@@ -23,6 +23,7 @@ module Aihc.Testing.RuntimeArchive
     withFixtureRuntimeUnits,
     buildRuntimeArchive,
     cachedRuntimeArchive,
+    cachedPlainRuntimeArchive,
     releaseCachedRuntimeArchives,
   )
 where
@@ -30,7 +31,7 @@ where
 import Aihc.Cli.Backend (compileLirObject, lirModuleDefinesCode, lowerTargetFor)
 import Aihc.Cli.CompilerHeaders (cabalPlatformForTarget)
 import Aihc.Hackage.Cabal qualified as HackageCabal
-import Aihc.Lir.Lower (heapErasCArguments, indirectEntryUnit, objectCArguments, runtimeLirUnit)
+import Aihc.Lir.Lower (FrameWord (..), LowerTarget (..), heapErasCArguments, indirectEntryUnit, objectCArguments, runtimeLirUnit)
 import Aihc.Lir.Resolve (loadModule, renderLoadError)
 import Aihc.Lir.Syntax (Module (..))
 import Aihc.Native
@@ -39,6 +40,7 @@ import Aihc.Native
     backendArchiver,
     backendCompiler,
     handwrittenCArguments,
+    hostNativeTarget,
     runtimeOptimizationLevel,
     wasmSysroot,
   )
@@ -121,7 +123,11 @@ runtimeSources target = do
 -- Lir. Place the archive after the objects that reference it: a linker takes
 -- only the members that resolve a symbol it has already seen.
 buildRuntimeArchive :: NativeTarget -> [String] -> FilePath -> IO RuntimeBuild
-buildRuntimeArchive target extraCArguments directory = do
+buildRuntimeArchive target = buildRuntimeArchiveFor target (lowerTargetFor target)
+
+-- | 'buildRuntimeArchive' with the object layout of the given lowering target.
+buildRuntimeArchiveFor :: NativeTarget -> LowerTarget -> [String] -> FilePath -> IO RuntimeBuild
+buildRuntimeArchiveFor target lowerTarget extraCArguments directory = do
   RuntimeSources {runtimeCSources, runtimeLirSources, runtimeIncludeDirectories, runtimeCcOptions} <- runtimeSources target
   (compiler, targetArguments) <- backendCompiler target
   sysrootIncludes <-
@@ -135,7 +141,7 @@ buildRuntimeArchive target extraCArguments directory = do
           <> handwrittenCArguments runtimeOptimizationLevel
           <> runtimeCcOptions
           <> extraCArguments
-          <> objectCArguments (lowerTargetFor target)
+          <> objectCArguments lowerTarget
           <> sysrootIncludes
           <> ["-I" <> includeDirectory | includeDirectory <- runtimeIncludeDirectories]
   cObjects <- forM (zip [0 :: Int ..] runtimeCSources) $ \(index, source) -> do
@@ -147,9 +153,9 @@ buildRuntimeArchive target extraCArguments directory = do
         object = directory </> name <> ".o"
     loaded <- either (ioError . userError . renderLoadError) pure =<< loadModule source
     let heapEras = all (`elem` extraCArguments) heapErasCArguments
-    lirModule <- either (ioError . userError . show) pure (runtimeLirUnit (lowerTargetFor target) heapEras loaded)
+    lirModule <- either (ioError . userError . show) pure (runtimeLirUnit lowerTarget heapEras loaded)
     if lirModuleDefinesCode lirModule
-      then compileLirObject False target name lirModule directory object >> pure (Just object)
+      then compileLirObject target name lirModule directory object >> pure (Just object)
       else pure Nothing
   -- A program that defines the entry functions does not get this member,
   -- because the linker takes only the members that it needs. The WASM tests
@@ -158,9 +164,9 @@ buildRuntimeArchive target extraCArguments directory = do
     if target == Wasm32Wasip3
       then pure []
       else do
-        entryModule <- either (ioError . userError . show) pure (indirectEntryUnit (lowerTargetFor target))
+        entryModule <- either (ioError . userError . show) pure (indirectEntryUnit lowerTarget)
         let entryObject = directory </> "runtime-entries.o"
-        compileLirObject False target "runtime-entries" entryModule directory entryObject
+        compileLirObject target "runtime-entries" entryModule directory entryObject
         pure [entryObject]
   let archive = directory </> "runtime.a"
   archiver <- backendArchiver target
@@ -168,7 +174,15 @@ buildRuntimeArchive target extraCArguments directory = do
   pure RuntimeBuild {runtimeBuildArchive = archive, runtimeBuildIncludeDirectories = runtimeIncludeDirectories}
 
 -- | What makes two runtime archives interchangeable.
-type ArchiveKey = (NativeTarget, [String])
+type ArchiveKey = (NativeTarget, ObjectLayout, [String])
+
+-- | The object layout of a runtime archive.
+data ObjectLayout
+  = -- | The layout of the target.
+    TargetLayout
+  | -- | See 'cachedPlainRuntimeArchive'.
+    PlainLayout
+  deriving (Eq, Ord)
 
 -- | The archive of each key, or the failure that building it raised. A key
 -- that is being built holds an empty cell, so a second caller waits for the
@@ -187,8 +201,20 @@ archiveRoot = unsafePerformIO (newMVar Nothing)
 -- that key gets the same archive. A build that fails is remembered, so a
 -- broken toolchain raises once per key instead of once per link.
 cachedRuntimeArchive :: NativeTarget -> [String] -> IO RuntimeBuild
-cachedRuntimeArchive target extraCArguments = do
-  let key = (target, extraCArguments)
+cachedRuntimeArchive target extraCArguments = cachedArchive (target, TargetLayout, extraCArguments)
+
+-- | The runtime archive of the host for a C program that makes its own
+-- objects and stack frames, and the native target of the host. The archive has
+-- no pointer tags, and a frame holds the address of its info table. This is the
+-- layout of WebAssembly. A C program can write such a frame, but it cannot put
+-- the offset of an info table before the code of a function.
+cachedPlainRuntimeArchive :: [String] -> IO (NativeTarget, RuntimeBuild)
+cachedPlainRuntimeArchive extraCArguments = do
+  target <- maybe (ioError (userError "aihc has no native target for this host")) pure hostNativeTarget
+  (,) target <$> cachedArchive (target, PlainLayout, extraCArguments)
+
+cachedArchive :: ArchiveKey -> IO RuntimeBuild
+cachedArchive key = do
   slot <-
     modifyMVar archiveCache $ \cache ->
       case Map.lookup key cache of
@@ -204,10 +230,15 @@ cachedRuntimeArchive target extraCArguments = do
       either throwIO pure result
 
 buildForKey :: ArchiveKey -> IO RuntimeBuild
-buildForKey (target, extraCArguments) = do
+buildForKey (target, layout, extraCArguments) = do
   root <- runtimeArchiveRoot
   directory <- createTempDirectory root "archive"
-  buildRuntimeArchive target extraCArguments directory
+  buildRuntimeArchiveFor target lowerTarget extraCArguments directory
+  where
+    lowerTarget =
+      case layout of
+        TargetLayout -> lowerTargetFor target
+        PlainLayout -> (lowerTargetFor target) {lowerPointerTags = False, lowerStaticPad = 0, lowerFrameWord = FrameWordInfo, lowerForwardedValues = []}
 
 runtimeArchiveRoot :: IO FilePath
 runtimeArchiveRoot =

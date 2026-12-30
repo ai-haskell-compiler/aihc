@@ -34,7 +34,8 @@ where
 import Aihc.Cbor.Buffer (appendAtMost, byteBufferSize, newByteBufferOf, putArray, putText, putTexts, takeByteBuffer)
 import Aihc.Parser.Syntax (FixityAssoc (..))
 import Aihc.Resolve (Entity (..), ExportTables (..), Exports, GlobalName (..), LocalId (..), OperatorFixity (..), PackageId (..), ResolutionNamespace (..), exportsFromTables, exportsTables)
-import Data.Array.Byte (ByteArray (..))
+import Control.Monad.ST (runST)
+import Data.Array.Byte (ByteArray (..), MutableByteArray (..))
 import Data.Bits (shiftL, shiftR, xor, (.&.), (.|.))
 import Data.ByteString qualified as BS
 import Data.ByteString.Short qualified as SBS
@@ -48,10 +49,8 @@ import Data.Text qualified as T
 import Data.Text.Internal qualified as TI
 import Data.Text.Internal.Validate (isValidUtf8ByteArray)
 import Data.Text.Unsafe (lengthWord8)
-import Data.Word (Word8)
-import GHC.Exts (Addr#, ByteArray#, Int (I#), Int#, Ptr (Ptr), RealWorld, State#, Word (W#), indexWord8Array#, int2Word#, isTrue#, plusAddr#, sizeofByteArray#, word8ToWord#, wordToWord8#, writeWord8OffAddr#, (+#), (<#), (>=#))
-import GHC.IO (IO (IO))
-import System.IO.Unsafe (unsafePerformIO)
+import GHC.Exts (ByteArray#, Int (I#), Int#, MutableByteArray#, State#, Word (W#), indexWord8Array#, int2Word#, isTrue#, sizeofByteArray#, word8ToWord#, wordToWord8#, writeWord8Array#, (+#), (<#), (>=#))
+import GHC.ST (ST (ST))
 
 -- | What the store keeps of one module after name resolution: what the
 -- module exports, as the modules that import it see it.
@@ -81,10 +80,11 @@ artifactKind = "aihc-resolve"
 type Origin = (Text, Text, Int)
 
 -- | The bytes of the artifact, and the number of bytes before the exports.
--- The action writes only to its own buffer, thus the result depends only on
--- the arguments.
 encodeParts :: Text -> ExportTables -> (BS.ByteString, Int)
-encodeParts moduleName tables = unsafePerformIO $ do
+encodeParts moduleName tables = runST (writeParts moduleName tables)
+
+writeParts :: Text -> ExportTables -> ST s (BS.ByteString, Int)
+writeParts moduleName tables = do
   -- Most artifacts have less than one thousand bytes.
   buffer <- newByteBufferOf (1024 + numberSpace)
   putArray buffer 3
@@ -95,8 +95,7 @@ encodeParts moduleName tables = unsafePerformIO $ do
   putTexts buffer texts
   appendAtMost buffer numberSpace (runPut numbers)
   bytes <- takeByteBuffer buffer
-  -- The memory of the buffer is larger than the artifact.
-  pure (BS.copy bytes, headerSize)
+  pure (bytes, headerSize)
   where
     -- A number has at most nine bytes.
     numberSpace = 9 * numberCount
@@ -134,15 +133,15 @@ encodeParts moduleName tables = unsafePerformIO $ do
     -- The texts and the keys have the same order, thus one walk gives the
     -- numbers of all the keys. The entities of a module almost always come
     -- one after the other, thus the walk keeps the last origin.
-    putNamed :: Map Text Entity -> Put
+    putNamed :: Map Text Entity -> Put s
     putNamed entries =
       putArrayOf (3 * Map.size entries + 1)
         <> putNumber (Map.size entries)
-        <> Put (\target state -> case walkNamed entries (NamedPlace 0 texts Nothing) target state of (# state', target', _ #) -> (# state', target' #))
-    walkNamed :: Map Text Entity -> NamedPlace -> Addr# -> State# RealWorld -> (# State# RealWorld, Addr#, NamedPlace #)
-    walkNamed MapInternal.Tip place target state = (# state, target, place #)
-    walkNamed (MapInternal.Bin _ name entity smaller larger) place target state =
-      case walkNamed smaller place target state of
+        <> Put (\memory target state -> case walkNamed memory entries (NamedPlace 0 texts Nothing) target state of (# state', target', _ #) -> (# state', target' #))
+    walkNamed :: MutableByteArray# s -> Map Text Entity -> NamedPlace -> Int# -> State# s -> (# State# s, Int#, NamedPlace #)
+    walkNamed _ MapInternal.Tip place target state = (# state, target, place #)
+    walkNamed memory (MapInternal.Bin _ name entity smaller larger) place target state =
+      case walkNamed memory smaller place target state of
         (# state1, target1, NamedPlace first candidates previous #) -> case findText name first candidates of
           FoundText key others -> case entity of
             -- Most of the entities have the name of the key.
@@ -153,12 +152,12 @@ encodeParts moduleName tables = unsafePerformIO $ do
                         _ -> Just (LastOrigin global (originNumber global))
                       !position = maybe 0 (\(LastOrigin _ number) -> number) found
                       !(Put write) = putNumber key <> putNumber position <> putNumber key
-                   in case write target1 state1 of
-                        (# state2, target2 #) -> walkNamed larger (NamedPlace (key + 1) others found) target2 state2
+                   in case write memory target1 state1 of
+                        (# state2, target2 #) -> walkNamed memory larger (NamedPlace (key + 1) others found) target2 state2
             _ ->
               let !(Put write) = putNumber key <> putEntity entity
-               in case write target1 state1 of
-                    (# state2, target2 #) -> walkNamed larger (NamedPlace (key + 1) others previous) target2 state2
+               in case write memory target1 state1 of
+                    (# state2, target2 #) -> walkNamed memory larger (NamedPlace (key + 1) others previous) target2 state2
     memberTables = [exportTableConstructors tables, exportTableRecordFields tables, exportTableMethods tables, exportTableAssociatedTypes tables]
     classEntities = concat [[method, resolvedClass] | (method, resolvedClass) <- Map.toList (exportTableMethodClasses tables)]
     originNumber global = 2 + numberIn origins (entityOrigin global)
@@ -188,7 +187,6 @@ encodeParts moduleName tables = unsafePerformIO $ do
     addNew found value
       | Set.member value found = found
       | otherwise = Set.insert value found
-{-# NOINLINE encodeParts #-}
 
 -- | An entity, and the number of its origin.
 data LastOrigin = LastOrigin !GlobalName !Int
@@ -212,74 +210,77 @@ findText name = go
 -- | An action that writes at a place, and that gives the place after the
 -- last byte. It makes no heap object for a number, because an artifact has
 -- a number for almost each byte.
-newtype Put = Put (Addr# -> State# RealWorld -> (# State# RealWorld, Addr# #))
+newtype Put s = Put (MutableByteArray# s -> Int# -> State# s -> (# State# s, Int# #))
 
-instance Semigroup Put where
-  Put first <> Put second = Put $ \target state -> case first target state of
-    (# state', target' #) -> second target' state'
+instance Semigroup (Put s) where
+  Put first <> Put second = Put $ \memory target state -> case first memory target state of
+    (# state', target' #) -> second memory target' state'
   {-# INLINE (<>) #-}
 
-runPut :: Put -> Ptr Word8 -> IO (Ptr Word8)
-runPut (Put write) (Ptr target) = IO $ \state -> case write target state of
-  (# state', target' #) -> (# state', Ptr target' #)
+runPut :: Put s -> MutableByteArray s -> Int -> ST s Int
+runPut (Put write) (MutableByteArray memory) (I# target) = ST $ \state -> case write memory target state of
+  (# state', target' #) -> (# state', I# target' #)
 
 -- | Write a number that is not negative.
-putNumber :: Int -> Put
+putNumber :: Int -> Put s
 putNumber = putItem 0
 {-# INLINE putNumber #-}
 
-putArrayOf :: Int -> Put
+putArrayOf :: Int -> Put s
 putArrayOf = putItem 0x80
 {-# INLINE putArrayOf #-}
 
 -- | Write the start of an item in the shortest form. The first argument is
 -- the major type, in the highest bits of a byte.
-putItem :: Int -> Int -> Put
-putItem major value = Put (\target state -> writeItem major value target state)
+putItem :: Int -> Int -> Put s
+putItem major value = Put (\memory target state -> writeItem major value memory target state)
 {-# INLINE putItem #-}
 
-writeItem :: Int -> Int -> Addr# -> State# RealWorld -> (# State# RealWorld, Addr# #)
-writeItem !major !value target state
-  | word < 24 = (# writeByte target 0# (major + value) state, plusAddr# target 1# #)
+writeItem :: Int -> Int -> MutableByteArray# s -> Int# -> State# s -> (# State# s, Int# #)
+writeItem !major !value memory target state
+  | word < 24 = (# writeByte memory target (major + value) state, target +# 1# #)
   | word <= 0xFF = sized 24 1
   | word <= 0xFFFF = sized 25 2
   | word <= 0xFFFFFFFF = sized 26 4
   | otherwise = sized 27 8
   where
     word = fromIntegral value :: Word
-    sized form count = bytes count 1# (writeByte target 0# (major + form) state)
-    bytes :: Int -> Int# -> State# RealWorld -> (# State# RealWorld, Addr# #)
-    bytes count offset state'
-      | count <= 0 = (# state', plusAddr# target offset #)
-      | otherwise = bytes (count - 1) (offset +# 1#) (writeByte target offset (value `shiftR` (8 * (count - 1))) state')
+    sized form count = writeBytes count value memory (target +# 1#) (writeByte memory target (major + form) state)
+
+-- | Write the given number of the lowest bytes of a number, the most
+-- significant byte first.
+writeBytes :: Int -> Int -> MutableByteArray# s -> Int# -> State# s -> (# State# s, Int# #)
+writeBytes !count !value memory target state
+  | count <= 0 = (# state, target #)
+  | otherwise = writeBytes (count - 1) value memory (target +# 1#) (writeByte memory target (value `shiftR` (8 * (count - 1))) state)
 
 -- | Write the lowest eight bits of a number.
-writeByte :: Addr# -> Int# -> Int -> State# RealWorld -> State# RealWorld
-writeByte target offset (I# value) = writeWord8OffAddr# target offset (wordToWord8# (int2Word# value))
+writeByte :: MutableByteArray# s -> Int# -> Int -> State# s -> State# s
+writeByte memory target (I# value) = writeWord8Array# memory target (wordToWord8# (int2Word# value))
 {-# INLINE writeByte #-}
 
 -- | Write a signed number. The least significant bit is the sign.
-putSigned :: Int -> Put
+putSigned :: Int -> Put s
 putSigned value = putNumber ((value `shiftL` 1) `xor` (value `shiftR` 63))
 
-putEach :: (value -> Put) -> [value] -> Put
+putEach :: (value -> Put s) -> [value] -> Put s
 putEach put values = Put (go values)
   where
-    go [] target state = (# state, target #)
-    go (value : rest) target state = case put value of
-      Put write -> case write target state of
-        (# state', target' #) -> go rest target' state'
+    go [] _ target state = (# state, target #)
+    go (value : rest) memory target state = case put value of
+      Put write -> case write memory target state of
+        (# state', target' #) -> go rest memory target' state'
 {-# INLINE putEach #-}
 
 -- | Write the size of a table, the number of its entries, and the entries.
-putTable :: Int -> (key -> value -> Put) -> Map key value -> Put
+putTable :: Int -> (key -> value -> Put s) -> Map key value -> Put s
 putTable size put entries = putArrayOf (size + 1) <> putNumber (Map.size entries) <> Put (go entries)
   where
-    go MapInternal.Tip target state = (# state, target #)
-    go (MapInternal.Bin _ key value smaller larger) target state = case go smaller target state of
+    go MapInternal.Tip _ target state = (# state, target #)
+    go (MapInternal.Bin _ key value smaller larger) memory target state = case go smaller memory target state of
       (# state1, target1 #) -> case put key value of
-        Put write -> case write target1 state1 of
-          (# state2, target2 #) -> go larger target2 state2
+        Put write -> case write memory target1 state1 of
+          (# state2, target2 #) -> go larger memory target2 state2
 {-# INLINE putTable #-}
 
 -- | The origins of some entities, and the last entity.
