@@ -4783,7 +4783,7 @@ test_buildPackageStamp getStore =
     createDirectoryIfMissing True (root </> "library")
     createDirectoryIfMissing True (root </> "programs")
     writeFile (root </> "library" </> "Value.hs") "module Value (value) where\nvalue :: Int\nvalue = 7\n"
-    forM_ ["one", "two"] $ \name -> writeFile (root </> "programs" </> name <.> "hs") "module Main (main) where\nimport Value (value)\nmain :: IO ()\nmain = print value\n"
+    forM_ ["one", "two"] $ \name -> writeFile (root </> "programs" </> (name <> ".hs")) "module Main (main) where\nimport Value (value)\nmain :: IO ()\nmain = print value\n"
     executables ["one", "two"]
     assertOutput "two" "7\n"
     writeFile (root </> "library" </> "Value.hs") "module Value (value) where\nvalue :: [Bool]\nvalue = [True]\n"
