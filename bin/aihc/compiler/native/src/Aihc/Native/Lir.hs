@@ -19,7 +19,10 @@ module Aihc.Native.Lir
     SlotEffect (..),
     Source (..),
     blockArgumentMoves,
+    cTailCallFrame,
+    cTailNeedsCall,
     calleeSignature,
+    canonicalInteger,
     compileNativeStatements,
     compileNativeStatementsWith,
     compileNativeChunksWith,
@@ -42,6 +45,7 @@ module Aihc.Native.Lir
     home,
     literalBits,
     log2,
+    minimumSigned,
     operandIn,
     operandSource,
     operandTo,
@@ -50,6 +54,7 @@ module Aihc.Native.Lir
     parallelMove,
     resultIn,
     trapLabel,
+    trapStubLabel,
     typeBytes,
     unsupported,
   )
@@ -426,7 +431,7 @@ freshLabel kind = do
   let index = objectNextLabel state
   put state {objectNextLabel = index + 1}
   identifier <- nextLabelId
-  pure (LocalName identifier (".Llir_" <> kind <> "_" <> tshow index))
+  pure (LocalName identifier (".Llir_" <> kind <> "_" <> T.show index))
 
 -- | The label of the stub that reports one trap message, or of the
 -- trampoline of the function to it.
@@ -451,11 +456,11 @@ trapIndex :: Text -> ObjectState -> Int
 trapIndex message state = Map.findWithDefault (Map.size (objectTraps state)) message (objectTraps state)
 
 trapStubLabel :: Int -> Text
-trapStubLabel index = ".Llir_trap_" <> tshow index
+trapStubLabel index = ".Llir_trap_" <> T.show index
 
 -- | The trampoline of one function to one trap stub.
 functionTrapLabel :: Int -> Int -> Text
-functionTrapLabel functionIndex index = ".Llir_trap_" <> tshow functionIndex <> "_" <> tshow index
+functionTrapLabel functionIndex index = ".Llir_trap_" <> T.show functionIndex <> "_" <> T.show index
 
 -- | The trampolines of the function being compiled, one for each trap it
 -- referenced, and clear them for the next function.
@@ -1302,7 +1307,7 @@ sinkStackAllocations function
         | Map.notMember var live ->
             let earlier = Map.findWithDefault [] var made
                 -- No other name in Lir has a space.
-                copy = Var (unVar var <> " " <> tshow (length earlier))
+                copy = Var (unVar var <> " " <> T.show (length earlier))
              in ((Map.insert var (copy : earlier) made, Map.insert var copy live), [Instruction [copy] (StackAlloc size (byteAlignment alignment))])
       _ -> (state, [])
     operand live value = case value of
@@ -1384,7 +1389,7 @@ prepareFunction backend signatures index functionReads allocations function = do
         (zip [0 :: Int ..] blocks)
         ( \(position, block) -> do
             identifier <- nextLabelId
-            pure (blockLabel block, LocalName identifier (".Llir_" <> tshow index <> "_" <> tshow position))
+            pure (blockLabel block, LocalName identifier (".Llir_" <> T.show index <> "_" <> T.show position))
         )
   let ctx =
         Ctx
@@ -1787,9 +1792,6 @@ canonicalInteger :: Type -> Integer -> Integer
 canonicalInteger ty value
   | typeBits ty >= 64 = value `mod` Bits.bit 64
   | otherwise = value `mod` Bits.bit (typeBits ty)
-
-tshow :: (Show value) => value -> Text
-tshow = T.pack . show
 
 -- Parallel moves
 
@@ -2380,3 +2382,28 @@ selectRotatedOperands uses function = (function {functionBlocks = [block | (bloc
             then Just (left, source, rotated, fromInteger ((if operation == RotL then negate amount else amount) `mod` toInteger (typeBits ty)))
             else Nothing
         match _ _ _ = Nothing
+
+-- | The least value of a signed integer type.
+minimumSigned :: Type -> Integer
+minimumSigned ty = negate (2 ^ (typeBits ty - 1))
+
+-- | A C tail call reuses the stack argument area of the caller only when
+-- that area is large enough. Otherwise, the function calls and returns. The
+-- first argument gives the bytes of the area for the argument types.
+cTailNeedsCall :: ([Type] -> Int) -> Function -> [Type] -> Bool
+cTailNeedsCall areaBytes function parameterTypes = areaBytes parameterTypes > available
+  where
+    available = case functionConvention function of
+      CConvention -> areaBytes (map snd (functionParameters function))
+      AihcConvention -> 0
+
+-- | Whether the function needs a frame for a C tail call that calls and
+-- returns.
+cTailCallFrame :: ([Type] -> Int) -> Map Symbol Signature -> Function -> Bool
+cTailCallFrame areaBytes signatures function = any needsFrame (functionBlocks function)
+  where
+    needsFrame block = case blockTerminator block of
+      TailCall symbol _ -> maybe False cFrame (Map.lookup symbol signatures)
+      TailCallIndirect _ _ signature -> cFrame signature
+      _ -> False
+    cFrame signature = signatureConvention signature == CConvention && cTailNeedsCall areaBytes function (signatureParameters signature)
