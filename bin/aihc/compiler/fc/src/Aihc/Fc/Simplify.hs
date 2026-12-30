@@ -674,7 +674,7 @@ candidateAt env name =
   case Map.lookup name (spInline env) of
     Just candidate -> Just candidate
     Nothing
-      | spOfferSites env, OriginTop {} <- nameOrigin name, Set.notMember name (spOfferPath env) -> offerCandidate (spOffers (spFixed env)) name
+      | spOfferSites env, isTopName name, Set.notMember name (spOfferPath env) -> offerCandidate (spOffers (spFixed env)) name
       | otherwise -> Nothing
 
 -- | The body of a top-level value that is a known constructor
@@ -684,7 +684,7 @@ knownTop env name =
   case Map.lookup name (spKnown (spFixed env)) of
     Just body -> Just body
     Nothing
-      | OriginTop {} <- nameOrigin name -> offerKnown (spOffers (spFixed env)) name
+      | isTopName name -> offerKnown (spOffers (spFixed env)) name
       | otherwise -> Nothing
 
 -- | Whether the left-hand side of an active rule names a value.
@@ -941,7 +941,7 @@ simplifyNode env0 expr =
     -- or a moved binder. No rule and no signature has a local head. Many
     -- expressions are such a variable, so they get no new environment.
     ExVar name
-      | OriginLocal {} <- nameOrigin name,
+      | isLocalName name,
         Map.notMember name (spDone env0),
         Map.notMember name (spInline env0) ->
           pure expr
@@ -1424,15 +1424,6 @@ loopDictionary env binds =
         ExForeignCall _ _ arguments -> foldr matches found arguments
         ExAbsurd inner _ -> matches inner found
         _ -> found
-
--- | Whether a name is bound inside a value. A case on a top-level
--- dictionary is a case on a known value, which selects its fields where
--- it stands.
-isLocalName :: Name -> Bool
-isLocalName name =
-  case nameOrigin name of
-    OriginLocal {} -> True
-    OriginTop {} -> False
 
 -- | The names that an expression binds anywhere inside it.
 boundNames :: Expr -> Set Name
@@ -2611,7 +2602,7 @@ estimateGrowth env name candidate args reduction = do
             ]
     residualSize
       | Map.null known = pure (guidanceSize (candidateGuidanceOf candidate))
-      | OriginLocal {} <- nameOrigin name = pure (inlineSizeWith (spEnv env) known body)
+      | isLocalName name = pure (inlineSizeWith (spEnv env) known body)
       | otherwise = do
           sizes <- gets ssResidualSizes
           let key = (name, Map.toList known)
@@ -2736,7 +2727,7 @@ takesApart name body = scrutinises name body || go body
         ExRec binds inner -> any (go . bindRhs) binds || go inner
         ExApp {}
           | (ExVar function, args) <- collectSpine expr,
-            isTopLevelName function,
+            isTopName function,
             any (either (const False) isName) args ->
               True
         ExApp function argument -> go function || go argument
@@ -2749,10 +2740,6 @@ takesApart name body = scrutinises name body || go body
     isName arg =
       case fst (peelCasts arg) of
         ExVar var -> var == name
-        _ -> False
-    isTopLevelName function =
-      case nameOrigin function of
-        OriginTop {} -> True
         _ -> False
 
 -- | Whether a name occurs in a lazy position: under a lambda, in the
@@ -5056,7 +5043,7 @@ fireRule env headExpr args =
       case Map.lookup name (spRules (spFixed env)) of
         Just rules -> rules
         Nothing
-          | OriginTop {} <- nameOrigin name -> offerRules (spOffers (spFixed env)) name
+          | isTopName name -> offerRules (spOffers (spFixed env)) name
           | otherwise -> []
     fire rule match = do
       rhs <- freshenExpr (ruleRhs rule)
@@ -5195,10 +5182,7 @@ betaReduce env expr args =
         ExRec {} -> True
         _ -> False
     -- A top-level function that 'simplifyApp' handles in no special way.
-    plainFunction name =
-      case nameOrigin name of
-        OriginLocal {} -> False
-        _ -> not (isConstructorName name) && Map.notMember name (spDiverging (spFixed env))
+    plainFunction name = isTopName name && not (isConstructorName name) && Map.notMember name (spDiverging (spFixed env))
 
 -- | Whether 'constantCallPattern' may specialise a value with a pragma.
 -- A value that a pragma asks to keep, or to copy only in some phases,
@@ -7433,11 +7417,6 @@ sharedValue expr =
   case collectSpine (fst (peelCasts expr)) of
     (ExVar name, args) -> all (either (const True) (const False)) args && not (isConstructorName name) && isTopName name
     _ -> False
-  where
-    isTopName name =
-      case nameOrigin name of
-        OriginTop {} -> True
-        OriginLocal {} -> False
 
 -- | View a simplified expression as a constructor application. A variable
 -- that a known value or a known local binds is unfolded first. The
@@ -7589,14 +7568,9 @@ isTopLevelCall expr =
   case collectSpine expr of
     (ExVar name, args@(_ : _)) ->
       not (isConstructorName name)
-        && isTopLevelName name
+        && isTopName name
         && all (either (const True) isFieldSelection) args
     _ -> False
-  where
-    isTopLevelName name =
-      case nameOrigin name of
-        OriginTop {} -> True
-        _ -> False
 
 -- | An atom, or a field of an atom that one-alternative cases select.
 -- A copy of it does no work again: each case only reads a field of a
@@ -9099,12 +9073,7 @@ topUses body = topUsesOf (fst (callArityAnalysis (not . isConstructorName) 0 Fal
 
 -- | The uses of the top-level values, from the uses of all the names.
 topUsesOf :: Map Name Use -> Map Name Use
-topUsesOf = Map.filterWithKey (\name _ -> isTop name)
-  where
-    isTop candidate =
-      case nameOrigin candidate of
-        OriginTop {} -> True
-        OriginLocal {} -> False
+topUsesOf = Map.filterWithKey (\name _ -> isTopName name)
 
 -- | The call arity of every top-level value, from the 'topUses' of each
 -- body, except the escaping ones, which another scope can use in any way:

@@ -690,9 +690,7 @@ templateAliases candidates declarations = Map.mapMaybe alias candidates
     trivialArgument argument =
       case argument of
         Left _ -> True
-        Right (ExVar name) -> case nameOrigin name of
-          OriginLocal {} -> True
-          OriginTop {} -> False
+        Right (ExVar name) -> isLocalName name
         Right _ -> False
 
 -- | Whether a value's pragma lets a phase copy it. Without a pragma the
@@ -1482,7 +1480,7 @@ countTopUses expr0 = go mempty expr0
     go counts expr =
       case expr of
         ExVar name
-          | isTop name -> MonoidMap.adjust (+ 1) name counts
+          | isTopName name -> MonoidMap.adjust (+ 1) name counts
           | otherwise -> counts
         ExLit {} -> counts
         ExCoercion {} -> counts
@@ -1498,10 +1496,6 @@ countTopUses expr0 = go mempty expr0
         ExCast body _ -> go counts body
         ExPack _ _ payload -> go counts payload
         ExForeignCall _ _ arguments -> List.foldl' go counts arguments
-    isTop name =
-      case nameOrigin name of
-        OriginTop {} -> True
-        OriginLocal {} -> False
 
 -- | The values whose body is a constructor application under lambdas. A
 -- case on such a value selects a field without the case, when the field
@@ -1521,12 +1515,7 @@ knownValues = withoutKnownLoops . inKnown
 -- instructions.
 usableUnfolding :: Expr -> Expr -> Bool
 usableUnfolding body unfolding =
-  isInlinable unfolding || any namesTopValue (exprValueNames body)
-  where
-    namesTopValue name =
-      case nameOrigin name of
-        OriginTop {} -> not (isConstructorName name)
-        OriginLocal {} -> False
+  isInlinable unfolding || any (\name -> isTopName name && not (isConstructorName name)) (exprValueNames body)
 
 -- | The largest value that diverges and that the inliner still copies.
 divergingCopyLimit :: Int
@@ -1613,7 +1602,7 @@ countTopApplications expr0 = go mempty expr0
         ExCast body _ -> spine counts values body
         ExPack _ _ payload -> spine counts values payload
         ExVar name
-          | values > 0, OriginTop {} <- nameOrigin name, not (isConstructorName name) -> MonoidMap.adjust (+ 1) name counts
+          | values > 0, isTopName name, not (isConstructorName name) -> MonoidMap.adjust (+ 1) name counts
           | otherwise -> counts
         ExAbsurd scrutinee _ -> go counts scrutinee
         ExLam _ body -> go counts body

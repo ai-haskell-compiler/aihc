@@ -392,7 +392,7 @@ continuationShape = go 0 Set.empty Set.empty
             expr : rest ->
               case expr of
                 ExVar name
-                  | OriginLocal {} <- nameOrigin name -> go (count + 1) (Set.insert name used) bound rest
+                  | isLocalName name -> go (count + 1) (Set.insert name used) bound rest
                 ExApp function argument -> go (count + 1) used bound (function : argument : rest)
                 ExTyApp function _ -> go count used bound (function : rest)
                 ExLam binder body -> go (count + 1) used (Set.insert (binderName binder) bound) (body : rest)

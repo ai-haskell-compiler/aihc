@@ -64,7 +64,7 @@ ruleActiveIn phase activation =
 ruleHeadName :: RuleDecl -> Maybe Name
 ruleHeadName rule =
   case fst (collectSpine (ruleLhs rule)) of
-    ExVar name | OriginTop {} <- nameOrigin name -> Just name
+    ExVar name | isTopName name -> Just name
     _ -> Nothing
 
 -- | What firing a rule at an application gives: the substitution of the
