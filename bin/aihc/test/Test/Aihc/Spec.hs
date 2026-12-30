@@ -72,7 +72,6 @@ import Data.Time (UTCTime (..), fromGregorian)
 import Numeric (showHex)
 import System.Directory
   ( canonicalizePath,
-    createDirectory,
     createDirectoryIfMissing,
     doesDirectoryExist,
     doesFileExist,
@@ -80,7 +79,6 @@ import System.Directory
     findExecutable,
     getCurrentDirectory,
     getModificationTime,
-    getTemporaryDirectory,
     listDirectory,
     removeDirectoryRecursive,
     removeFile,
@@ -456,7 +454,7 @@ test_posixTypeWidths = do
   widths <- readPosixTypeWidths (internalRoot </> platformDirectory </> "GHC" </> "Internal" </> "System" </> "Posix" </> "Types" </> "Repr.hs")
   assertEqual "every POSIX alias has a width" (sort (map fst posixTypeCNames)) (sort (map fst widths))
   (compiler, targetArguments) <- backendCompiler target
-  withTempDir "aihc-posix-type-widths" $ \directory -> do
+  withSystemTempDirectory "aihc-posix-type-widths" $ \directory -> do
     let source = directory </> "widths.c"
     writeFile source (renderPosixWidthAssertions widths)
     (status, out, err) <-
@@ -484,7 +482,7 @@ test_errnoNumbers = do
   numbers <- readErrnoNumbers (internalRoot </> platformDirectory </> "GHC" </> "Internal" </> "Foreign" </> "C" </> "Error" </> "Repr.hs")
   assertBool "the platform module states errno numbers" (not (null numbers))
   (compiler, targetArguments) <- backendCompiler target
-  withTempDir "aihc-errno-numbers" $ \directory -> do
+  withSystemTempDirectory "aihc-errno-numbers" $ \directory -> do
     let source = directory </> "errno.c"
     writeFile source (renderErrnoAssertions numbers)
     (status, out, err) <-
@@ -541,7 +539,7 @@ test_sigsetSize = do
   let platformDirectory = posixWidthModuleDirectory
   size <- readSigsetSize (internalRoot </> platformDirectory </> "GHC" </> "Internal" </> "System" </> "Posix" </> "Internals" </> "Repr.hs")
   (compiler, targetArguments) <- backendCompiler target
-  withTempDir "aihc-sigset-size" $ \directory -> do
+  withSystemTempDirectory "aihc-sigset-size" $ \directory -> do
     let source = directory </> "sigset.c"
     writeFile
       source
@@ -644,7 +642,7 @@ renderPosixWidthAssertions widths =
 -- editing one changes the digest even though the module itself is untouched.
 test_moduleDepsIncludedHeader :: Assertion
 test_moduleDepsIncludedHeader =
-  withTempDir "aihc-module-deps-header" $ \root -> do
+  withSystemTempDirectory "aihc-module-deps-header" $ \root -> do
     let sourceDir = root </> "src"
         includeDir = root </> "include"
         fileInfo =
@@ -5715,18 +5713,6 @@ assertFileDoesNotExist :: FilePath -> Assertion
 assertFileDoesNotExist path = do
   exists <- doesFileExist path
   assertBool ("expected file not to exist: " <> path) (not exists)
-
-withTempDir :: String -> (FilePath -> IO a) -> IO a
-withTempDir prefix action = do
-  tempRoot <- getTemporaryDirectory
-  (tempFile, tempHandle) <- openTempFile tempRoot (prefix <> "-XXXXXX")
-  hClose tempHandle
-  removeFile tempFile
-  createDirectory tempFile
-  bracket
-    (pure tempFile)
-    removeDirectoryRecursive
-    action
 
 -- | The task graph cancels the tasks of a failed graph. A cancelled task
 -- that owns a memo key must not give its cancellation to a task that

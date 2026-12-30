@@ -12,37 +12,35 @@ import Aihc.Grin qualified as Grin
 import Aihc.Json.Decode qualified as D
 import Aihc.Json.Value qualified as J
 import Aihc.Lir
-import Aihc.Lir.Interpret (Value (..), renderValues)
 import Aihc.Lir.Lower (defaultModuleSettings, lowerEntry, lowerModule, wasip3Target)
 import Aihc.Native (NativeTarget (Wasm32Wasip3), WasmSysroot (..), backendCompiler, executableEntryName, renderLinkedGlobalSymbol, wasmClangCommand, wasmSysroot)
 import Aihc.Parser.Syntax (Extension (MagicHash, UnboxedTuples))
 import Aihc.Resolve (PackageId (..))
 import Aihc.Testing.ExceptionProgram (synchronousExceptionProgram)
-import Aihc.Testing.RuntimeArchive (RuntimeBuild (..), buildRuntimeArchive, runtimeSourceRoot, withFixtureRuntimeUnits)
+import Aihc.Testing.RuntimeArchive (RuntimeBuild (..), buildRuntimeArchive, runtimeSourceRoot)
 import Aihc.Testing.SchedulerProgram (blackholeSchedulerProgram, schedulerProgram)
 import Aihc.Wasm (wasip3WorldPath)
 import Aihc.Wasm.Engine (EngineValue (..), callFunction, engineNodeCommand, linkImage, linkSharedModule, loadSharedModule, withEngine)
 import Aihc.Wasm.Lir (CodeModel (..), compileLirModule, compileLirModuleFor)
 import Aihc.Yaml (decodeYamlFile)
-import Control.Exception (IOException, bracket, try)
+import Control.Exception (IOException, try)
 import Control.Monad (forM_, unless)
 import Data.List (sort)
-import Data.Maybe (fromMaybe, isJust, mapMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
-import Data.Word (Word64)
-import GHC.Float (castWord32ToFloat, castWord64ToDouble)
 import GrinGolden qualified
-import System.Directory (createDirectory, findExecutable, getTemporaryDirectory, listDirectory, removeDirectoryRecursive, removeFile)
+import System.Directory (createDirectory, findExecutable, listDirectory)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeExtension, (</>))
-import System.IO (hClose, hPutStrLn, openTempFile, stderr)
+import System.IO (hPutStrLn, stderr)
+import System.IO.Temp (withSystemTempDirectory)
 import System.Process (readProcess, readProcessWithExitCode)
 import Test.Lir.AsmSuite (AsmBackend (..))
 import Test.Lir.AsmSuite qualified as AsmSuite
-import Test.Lir.NativeSuite (uncheckedTraps)
+import Test.Lir.EvalFixture (EvalFixture (..), checkEvalRun, loadEvalFixture, uncheckedTraps)
 import Test.Lir.NativeSuite qualified as Source
 import Test.Lir.Observed (lowerObservedProgram, stressModule)
 import Test.Tasty (TestTree, testGroup)
@@ -153,7 +151,7 @@ sharedModuleTest tools = do
   node <- engineNodeCommand >>= findExecutable
   case tools of
     Just available | isJust node ->
-      withTempDirectory "aihc-wasm-shared" $ \directory -> do
+      withSystemTempDirectory "aihc-wasm-shared" $ \directory -> do
         let image = directory </> "image.wasm"
             first = directory </> "first.wasm"
             second = directory </> "second.wasm"
@@ -243,7 +241,7 @@ imageThreadTest tools = do
   node <- engineNodeCommand >>= findExecutable
   case tools of
     Just available | isJust node ->
-      withTempDirectory "aihc-wasm-thread" $ \directory -> do
+      withSystemTempDirectory "aihc-wasm-thread" $ \directory -> do
         sysroot <- wasmSysroot
         runtimeRoot <- runtimeSourceRoot
         let image = directory </> "image.wasm"
@@ -267,7 +265,7 @@ imageEnvironmentTest tools = do
   node <- engineNodeCommand >>= findExecutable
   case tools of
     Just available | isJust node ->
-      withTempDirectory "aihc-wasm-environment" $ \directory -> do
+      withSystemTempDirectory "aihc-wasm-environment" $ \directory -> do
         sysroot <- wasmSysroot
         runtimeRoot <- runtimeSourceRoot
         let image = directory </> "image.wasm"
@@ -315,77 +313,12 @@ compileText lirModule = either (assertFailure . ("WebAssembly backend failed: " 
 
 fixtureTest :: Maybe WasmTools -> FilePath -> FilePath -> TestTree
 fixtureTest tools directory name = testCase name $ do
-  source <- TIO.readFile (directory </> name)
-  parsed <- either (assertFailure . renderParseError) pure (parseModule source)
-  expanded <- either (assertFailure . renderLoadError) pure =<< expandIncludes TIO.readFile (directory </> name) parsed
-  lirModule <- withFixtureRuntimeUnits source expanded
-  let resultTypes = concat [functionResults function | ItemFunction function <- moduleItems lirModule, functionName function == Symbol "main"]
-      wrapped = Module (moduleItems lirModule <> [ItemFunction (testWrapper resultTypes)])
-  assembly <- compileText wrapped
+  fixture <- loadEvalFixture directory name
+  assembly <- compileText (evalFixtureModule fixture)
   assertBool "declares the test entry" (".functype\taihc_lir_test_main (i32) -> (i64)" `T.isInfixOf` assembly)
   case tools of
-    Just available | name `notElem` uncheckedTraps -> do
-      (exit, out, err) <- runFixture available assembly
-      case (headerValues "expect" source, headerValues "expect-trap" source) of
-        ([expected], []) -> do
-          assertEqual ("exit status, stderr: " <> err) ExitSuccess exit
-          words' <- mapM parseWord (lines out)
-          let values = zipWith decode resultTypes words'
-              actual = T.splitOn ", " (renderValues resultTypes values)
-              -- Addresses differ between the interpreter and the WebAssembly run.
-              comparable = [(want, got) | (ty, want, got) <- zip3 resultTypes (T.splitOn ", " expected) actual, ty `notElem` [Ptr, Code]]
-          assertEqual "result count" (length resultTypes) (length words')
-          assertEqual "results" (map fst comparable) (map snd comparable)
-        ([], [expectedTrap]) -> do
-          assertBool "trap exit status" (exit /= ExitSuccess)
-          assertEqual "trap message" (expectedTrap <> "\n") (T.pack err)
-        _ -> assertFailure "fixture has no single expectation"
+    Just available | name `notElem` uncheckedTraps -> runFixture available assembly >>= checkEvalRun fixture
     _ -> pure ()
-  where
-    parseWord line =
-      case reads line of
-        [(value, "")] -> pure (value :: Word64)
-        _ -> assertFailure ("unexpected driver output: " <> line)
-
--- | Decode one raw result word with the type of the result.
-decode :: Type -> Word64 -> Value
-decode ty word =
-  case ty of
-    F32 -> VF32 (castWord32ToFloat (fromIntegral word))
-    F64 -> VF64 (castWord64ToDouble word)
-    Ptr -> VPtr word
-    Code -> VCode word
-    _ -> VInt word
-
--- | A C function that calls @main@ and stores every result in one 8-byte
--- slot of the output buffer. The driver prints the slots.
-testWrapper :: [Type] -> Function
-testWrapper resultTypes =
-  Function
-    { functionName = Symbol "aihc_lir_test_main",
-      functionLinkage = Export,
-      functionParameters = [(Var "out", Ptr)],
-      functionResults = [I64],
-      functionConvention = CConvention, functionInfo = Nothing,
-      functionBlocks =
-        [ Block
-            { blockLabel = Label "entry",
-              blockParameters = [],
-              blockInstructions =
-                Instruction results (Call (Symbol "main") [])
-                  : [ Instruction [] (Store ty (OperandVar var) (byteAddress (OperandVar (Var "out")) (8 * index)) (byteAlignment 1))
-                    | (index, var, ty) <- zip3 [0 ..] results resultTypes
-                    ],
-              blockTerminator = Return [OperandLiteral (LitInt (toInteger (length resultTypes)))],
-              blockCold = False
-            }
-        ]
-    }
-  where
-    results = [Var ("result" <> T.pack (show index)) | index <- [0 .. length resultTypes - 1]]
-
-headerValues :: Text -> Text -> [Text]
-headerValues key source = mapMaybe (T.stripPrefix ("; " <> key <> ": ")) (T.lines source)
 
 -- | A freestanding driver that prints the result slots with WASI preview 1
 -- and reports a trap message on the standard error stream.
@@ -442,7 +375,7 @@ driverSource =
 
 runFixture :: WasmTools -> Text -> IO (ExitCode, String, String)
 runFixture tools assembly =
-  withTempDirectory "aihc-wasm-fixture" $ \directory -> do
+  withSystemTempDirectory "aihc-wasm-fixture" $ \directory -> do
     let assemblyPath = directory </> "fixture.s"
         fixtureObject = directory </> "fixture.o"
         driverPath = directory </> "driver.c"
@@ -591,7 +524,7 @@ programTestWith tools expected shouldFail stress cSource program = do
   assertBool "the entry exports the P3 start" ("aihc_lir_program_start" `T.isInfixOf` entryAssembly)
   case tools of
     Just available | toolsComponents available ->
-      withTempDirectory "aihc-wasm-program" $ \directory -> do
+      withSystemTempDirectory "aihc-wasm-program" $ \directory -> do
         let runtimeDirectory = directory </> "runtime"
             assemblyPath = directory </> "program.s"
             programObject = directory </> "program.o"
@@ -621,14 +554,3 @@ programTestWith tools expected shouldFail stress cSource program = do
           else assertEqual ("program stderr: " <> err) ExitSuccess exit
         assertEqual "program stdout" "" out
     _ -> pure ()
-
-withTempDirectory :: String -> (FilePath -> IO value) -> IO value
-withTempDirectory template = bracket acquire removeDirectoryRecursive
-  where
-    acquire = do
-      temporary <- getTemporaryDirectory
-      (path, handle) <- openTempFile temporary template
-      hClose handle
-      removeFile path
-      createDirectory path
-      pure path

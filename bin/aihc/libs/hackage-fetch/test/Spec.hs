@@ -38,10 +38,10 @@ import Network.Connection (HostCannotConnect (..))
 import Network.HTTP.Client (HttpException (..), HttpExceptionContent (..), Proxy (..), Request (..), defaultManagerSettings, httpNoBody, managerSetProxy, newManager, parseRequest, proxyFromRequest)
 import Network.HTTP.Client.Internal (ManagerSettings (..))
 import Network.TLS (TLSError (Error_EOF, Error_Misc), TLSException (HandshakeFailed))
-import System.Directory (createDirectory, createDirectoryIfMissing, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive, removeFile)
+import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.FilePath ((</>))
-import System.IO (hClose, openTempFile)
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Tasty (defaultMain, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase)
 import Test.Tasty.Hedgehog (testProperty)
@@ -132,7 +132,7 @@ test_limitConnectTime = do
 -- callers unpack the same release. Each caller starts from a directory
 -- that a stopped download left without a marker.
 test_unpacksAtTheSameTime :: Assertion
-test_unpacksAtTheSameTime = withTempDir "aihc-unpack-release" $ \cacheDir -> do
+test_unpacksAtTheSameTime = withSystemTempDirectory "aihc-unpack-release" $ \cacheDir -> do
   let release = "dep-1.0"
       names = ["src/Module" <> show number <> ".hs" | number <- [1 .. 200 :: Int]]
   entries <- forM names $ \name -> do
@@ -211,7 +211,7 @@ test_readsCabalFileRevision = do
 -- run.
 test_answersFromCache :: Assertion
 test_answersFromCache =
-  withTempDir "aihc-hackage-query" $ \root -> do
+  withSystemTempDirectory "aihc-hackage-query" $ \root -> do
     let cache = hackageCacheUnder root
         cacheDir = hackageQueryDir cache
     createDirectoryIfMissing True (cacheDir </> "versions")
@@ -264,7 +264,7 @@ test_caseDistinctVersionCache = do
   assertBool
     "interpolation and Interpolation share a cache file"
     (map toLower (caseDistinctComponent "interpolation") /= map toLower (caseDistinctComponent "Interpolation"))
-  withTempDir "aihc-hackage-query-case" $ \root -> do
+  withSystemTempDirectory "aihc-hackage-query-case" $ \root -> do
     one <- version "0.1"
     let cache = hackageCacheUnder root
         cacheDir = hackageQueryDir cache
@@ -345,12 +345,3 @@ offline cache = (defaultQueryOptions cache) {queryAllowNetwork = False, queryVer
 
 version :: String -> IO Version
 version text = maybe (assertFailure ("not a version: " <> text)) pure (parseVersionString text)
-
-withTempDir :: String -> (FilePath -> IO a) -> IO a
-withTempDir prefix action = do
-  tempRoot <- getTemporaryDirectory
-  (tempFile, tempHandle) <- openTempFile tempRoot (prefix ++ "-XXXXXX")
-  hClose tempHandle
-  removeFile tempFile
-  createDirectory tempFile
-  bracket (pure tempFile) removeDirectoryRecursive action
