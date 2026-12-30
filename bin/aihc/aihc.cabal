@@ -369,6 +369,21 @@ library
     Aihc.Fc.Rules
     Aihc.Fc.Share
     Aihc.Fc.Simplify
+    Aihc.Fc.Simplify.Alternatives
+    Aihc.Fc.Simplify.Argument
+    Aihc.Fc.Simplify.Arity
+    Aihc.Fc.Simplify.Cast
+    Aihc.Fc.Simplify.Env
+    Aihc.Fc.Simplify.Join
+    Aihc.Fc.Simplify.JoinSize
+    Aihc.Fc.Simplify.Known
+    Aihc.Fc.Simplify.KnownCase
+    Aihc.Fc.Simplify.Let
+    Aihc.Fc.Simplify.Occurrence
+    Aihc.Fc.Simplify.Primitive
+    Aihc.Fc.Simplify.Scope
+    Aihc.Fc.Simplify.Site
+    Aihc.Fc.Simplify.View
     Aihc.Fc.Size
     Aihc.Fc.Specialise
     Aihc.Fc.StateToken

@@ -1143,7 +1143,7 @@ A removable value bypasses this limit when its copies together replace it.
 ### The estimate
 
 A site is decided from the growth its copy is expected to cause, which
-`Aihc.Fc.Simplify.estimateGrowth` computes from the body and the arguments
+`Aihc.Fc.Simplify.Site.estimateGrowth` computes from the body and the arguments
 without a copy:
 
 - The copy is the body less the lambdas the arguments remove. A case in
@@ -1296,7 +1296,7 @@ each such key alive. `growPolicy` sets the limit to 1000. The allowance of
 the free sites also bounds these copies.
 
 A callee with a local loop keeps its call when the site does not make the
-loop better (`Aihc.Fc.Simplify.keepsLoop`). The copy of such a loop is a
+loop better (`Aihc.Fc.Simplify.Site.keepsLoop`). The copy of such a loop is a
 second loop of the same size. The rule does not apply to an `INLINE` value.
 Its pragma asks for the copy, and the limits of the policy still bound the
 copy. The parser of `aihc-parser` has an `INLINE` search for the next visible
@@ -1306,7 +1306,7 @@ apart without the `Maybe` and without a call.
 ### Local functions
 
 A lifted, non-recursive local lambda that scrutinises a parameter is a
-candidate in the body of its let (`Aihc.Fc.Simplify.localCandidateEnv`).
+candidate in the body of its let (`Aihc.Fc.Simplify.Scope.localCandidateEnv`).
 Only a reducing site takes a copy, within the site limit and free of the
 allowance. Any other call stays a call. The copy of a lambda at a saturated
 call does no work twice. When a copy is at each use, the let has no use and
@@ -1346,7 +1346,7 @@ early.
 A `{-# RULES #-}` pragma reaches System FC as a `DeclRule`: the rule's type
 binders, the dictionaries of its constraints, and its pattern variables, the
 shared type of its sides, and the two sides as expressions (`docs/system-fc.md`).
-The simplifier fires rules, in `Aihc.Fc.Simplify.fireRule`, and the matcher
+The simplifier fires rules, in `Aihc.Fc.Simplify.Site.fireRule`, and the matcher
 is `Aihc.Fc.Rules`.
 
 - A rule is tried at an application whose head names the head of its
