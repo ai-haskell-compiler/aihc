@@ -1,0 +1,361 @@
+# Cubical types in AIHC
+
+## 1. Summary
+
+This document is the design for cubical types in AIHC.
+It uses the results of the study in `research/cubical`.
+
+The recommendation is:
+
+- Keep the cubical language separate from Haskell, with its own checker. `aihc-tc` does not change.
+- Keep System FC. It needs no new form.
+- Let the checker write a Haskell module. The source filter of `aihc` (`-F -pgmF`) can run the checker now.
+  Thus the first four steps change no component of the compiler.
+- Use one rule for the boundary: a value can come from Haskell only if its type is a Haskell type.
+- After step 4, decide with a real package if the work is useful.
+
+The main limit is that univalence is for proofs only.
+A program cannot use it to convert data at run time.
+
+## 2. What a Haskell programmer gets
+
+A programmer writes a small part of a package in the cubical language, with proofs.
+Haskell modules import the result as usual functions and data types.
+
+| Subject | Available |
+| --- | --- |
+| Proofs about functions that always stop | Yes |
+| Equal functions if they give equal results (function extensionality) | Yes |
+| Quotients: a function must give equal results for related values | Yes |
+| Univalence, in proofs | Yes |
+| Univalence, to convert data at run time | No. Write the conversion function and call it |
+| Run-time cost of a proof | None, if the proof has the mark `erased` |
+| Proofs about existing Haskell functions | No. For this purpose, `research/lean-grin` translates System FC to Lean |
+
+A good first example is a queue that has two lists.
+Many pairs of lists are the same queue, thus the queue is a quotient.
+The checker makes sure that no function separates two equal queues.
+At run time, the queue is only a constructor with the two lists.
+
+## 3. Evidence
+
+The study shows that the erased program needs no part of cubical type theory at run time.
+It writes GRIN directly.
+For this design, a prototype wrote Haskell modules from the same erased programs.
+The released `aihc 1.4.1` compiled them with `--lint`.
+The prototype is not in the repository.
+
+### 3.1 System FC can hold the erased programs
+
+The prototype compiled three test files of the study and 10 groups of random programs.
+It compared 670 results with the output of `run`, and all were equal.
+It did not compare 53 results that contain a function, because its printer cannot show a function.
+The FC lint accepted each module.
+
+### 3.2 The translation must keep the types
+
+The table gives the shortest time of five runs.
+
+| Route | Tree with 2^24 leaves | Recursion with unary numbers |
+| --- | --- | --- |
+| GRIN of the study | 0.20 s | 1.38 s |
+| Haskell, each value has the type `Any`, `-O1` | 0.35 s | 1.80 s |
+| Haskell, each value has the type `Any`, `-O2` | 0.19 s | 1.07 s |
+| Haskell with types, `-O1` | 0.11 s | 0.93 s |
+| Haskell with types, `-O2` | 0.14 s | 0.81 s |
+
+The two programs with types are written by hand.
+They show what a translation with types can get, not what it gets now.
+Two programs are a small sample.
+But the direction is clear: most of the profit of System FC needs the types.
+
+### 3.3 A cubical module works in a Haskell package
+
+A test package had a cubical module with the pragma `{-# OPTIONS_GHC -F -pgmF ... #-}`.
+`aihc build` ran the checker, compiled the output, and linked it with a Haskell module.
+The compiler needed no change.
+
+### 3.4 The boundary needs a rule
+
+The checker accepts this function, because `Empty` has no value:
+
+```text
+def wrong (x : Empty) : Nat := coe 0 1 (i. (elim x return (_. Bool = Nat) { }) i) true
+```
+
+Its code is `\x -> true`.
+In the test package, a Haskell module called `wrong undefined`.
+The result was a Boolean value with the type of a number.
+
+A rule for direct arguments is not sufficient.
+The second test used `map` with a Haskell function that gives `undefined`.
+Thus `undefined` was below the constructor of a partial type, and the result was also wrong.
+
+## 4. The design
+
+### 4.1 Two languages
+
+```text
+cubical module -> checker -> erased program with types -> Haskell source
+                                                               |
+Haskell source ------------------------------------------------+-> aihc-resolve -> aihc-tc -> System FC -> GRIN
+```
+
+The checker does all work of the cubical language: names, types, evaluation, and erasure.
+The result is usual Haskell.
+Thus the optimizer, the interfaces, and the incremental build work without a change.
+
+### 4.2 Haskell types in the cubical language
+
+Step 5 of the study has partial data types.
+The evaluation of a partial value possibly does not stop, and types cannot use such a value.
+Each Haskell type is a partial type in this meaning.
+
+The cubical language gets a sort with the name `Type`.
+Its members are the Haskell types:
+
+- An imported type, for example `Int`, or `Maybe a` if `a` is in `Type`.
+- A type variable `(erased a : Type)`.
+- `a -> b`, if `a` and `b` are in `Type`.
+- A cubical data type with the declaration `partial data D (a : Type) : Type`.
+  Each parameter must be a member of `Type`. A Haskell type cannot show another parameter.
+  Thus Haskell could use a `Half m` as a `Half n`.
+
+These rules apply:
+
+1. Each member of `Type` is also a type in `U 0`.
+2. `Type` is not a type, thus it has no paths.
+   A path between `Int` and `Word` in `U 0` says nothing about the Haskell equality `Int ~ Word`.
+3. A Haskell type constructor accepts only members of `Type`. Thus a Haskell type has no interval variable.
+4. An `elim` on a member of `Type` must give a partial type or a member of `Type`. It always evaluates its value.
+5. An imported Haskell value has a type and no value in types, as a partial definition.
+
+Rule 4 has the effect that no proof can use a Haskell value.
+
+The sort also corrects a limit of the study.
+There, a type variable is not a partial type, thus `fix` needs the type `Partial A`.
+With the sort, `fix` has its Haskell type:
+
+```text
+partial def fix (erased a : Type) (f : a -> a) : a := f (fix a f)
+```
+
+### 4.3 The boundary
+
+A cubical module declares each Haskell name that it uses, with its type.
+The syntax is a proposal:
+
+```text
+import Data.Function (fix : (erased a : Type) -> (a -> a) -> a)
+```
+
+The generated module has a definition with this type and the imported name.
+Thus `aihc-tc` checks the declaration.
+The checker does not read Haskell interfaces.
+
+The checker examines the type of each name that crosses the boundary:
+
+| Cubical type | A value can go to Haskell | A value can come from Haskell |
+| --- | --- | --- |
+| A member of `Type` | Yes | Yes |
+| Another data type, for example `Nat` or `Partial Nat` | Yes | No |
+| `(x : A) -> B` | If `A` can come from Haskell and `B` can go to Haskell | If `A` can go to Haskell and `B` can come from Haskell |
+| `(erased a : Type) -> B` | If `B` can go to Haskell | If `B` can come from Haskell |
+| Another erased argument, a path, or a universe | No | No |
+
+A Haskell caller can only give a Haskell type to a function.
+Thus an exported function can also have the argument `(erased A : U 0)`. For Haskell, this is `(erased a : Type)`.
+
+Two rules apply to the export of constructors:
+
+- For a data type in `Type`, each field must be in `Type` and must not be erased.
+  If not, Haskell sees a type without constructors. Without this rule, Haskell could make a value without its proof.
+- For a data type with constructors of paths, Haskell never sees the constructors.
+  Without this rule, a Haskell function could separate two equal values, for example two equal queues.
+
+The rules exclude the two programs of section 3.4.
+`Empty` and `Partial Empty` are not in `Type`, thus no value of these types can come from Haskell.
+
+A function that needs a total value from Haskell must examine it first:
+
+```text
+partial data Unary : Type := none | next (n : Unary)
+
+def check (n : Unary) : Partial Nat :=
+  elim n { none. now zero; next k r. bind Nat Nat r (\m. now (suc m)) }
+```
+
+This function evaluates the complete value.
+That is the cost of a total argument.
+
+### 4.4 Why Haskell values prove nothing
+
+The argument is the same as in step 5 of the study.
+Give each member of `Type` the meaning of a type with exactly one value.
+Give each imported value and each partial definition that value as its meaning.
+All rules of the checker stay correct.
+Thus an import gives a value of `Empty` only if the language without imports already has one.
+
+This is an argument, and no program checked it.
+It does not cover `unsafeCoerce` in a Haskell module.
+
+### 4.5 The translation of types
+
+| Cubical type | Haskell type |
+| --- | --- |
+| A data type `D A n` | `D a`. Only the parameters that are types stay |
+| `(x : A) -> B` | `a -> b` |
+| An argument that is a type | `forall a.` |
+| An argument that is a type family | No argument |
+| Another erased argument | No argument |
+| `(x : A) * B` | `(a, b)` |
+| A path between two values | The type of the values, because a path has the same code at each point |
+| A type that depends on a value | `Any` |
+
+A `coe`, or an evaluation in a type, can change the Haskell type of a value.
+At these places, the translation writes `unsafeCoerce`.
+Each binder gets a type signature, thus the translation does not depend on type inference.
+Each data type gets nominal roles, thus Haskell cannot change its parameters with `coerce`.
+
+The FC lint cannot find an `unsafeCoerce` between incorrect types.
+Thus the comparison with `run` stays necessary.
+
+## 5. The changes for each component
+
+| Component | Steps 1 to 4 | Step 7, if we do it |
+| --- | --- | --- |
+| aihc-parser | None | None. The cubical language has its own parser |
+| aihc-resolve, aihc-tc | None | None. The new component writes the interfaces that they read |
+| System FC | None | None |
+| GRIN | None | None |
+| core-libs | None | None |
+| Build driver | None | A new kind of module, with its interface in the store |
+| The checker | The sort `Type`, modules, and the translation | System FC as its output, and a row in the component table of `AGENTS.md` |
+
+The work of [`dependent-types-stage-1.md`](dependent-types-stage-1.md) is independent of this design.
+Steps 1 to 8 of that document are on `main`. No step here waits for step 9.
+
+## 6. Alternatives
+
+### 6.1 Cubical types in `aihc-tc`
+
+The GHC fork `TharkunAB/dependent-ghc` has a draft for this alternative, `specs/cubical-types.rst`.
+The draft adds a universe `HType` to Haskell.
+It has the mark "UNFINISHED", and GHC does not implement it.
+
+`aihc-tc` would need all these parts:
+
+- Terms in types, and their evaluation. `TcType` has nine forms, and none of them holds a term.
+- A comparison of types on each face, also in the unifier.
+- Universe levels. A Haskell program can use `Type :: Type`, and a logic cannot.
+- Checks that each function stops and that each data type is strictly positive.
+- Marks for erased arguments, and the rules of step 3 of the study.
+- A boundary between paths and the equality `a ~ b`, in each GADT match and each cast.
+
+The last part is the most difficult one.
+All proofs of `a ~ b` are equal, and a cast has no code.
+But univalence gives two different paths from `Bool` to `Bool`.
+The draft does not yet have a rule for proofs that go through wrappers, GADT constraints, and casts.
+
+The two designs are different in these points:
+
+| Subject | Draft of the fork | This design |
+| --- | --- | --- |
+| Place | In Haskell types | A separate language |
+| Conditions | `PropTypes` and `StratifiedTypes` first | None |
+| Interval | De Morgan, with `transp` | Cartesian, with `coe` |
+| Constancy condition for `transp` | Its form in Core is open | Not necessary, because `coe r r` is the identity |
+| Boundary with strict equality | Six checks, and some rules are open | The sort `Type` |
+| Run time | Operations for `transp` and `hcomp` are possible | No operation |
+
+Do not use this alternative now.
+It changes the solver for all Haskell programs, and its boundary rule does not exist yet.
+
+### 6.2 A cubical core in place of System FC
+
+This alternative uses paths for all equalities of the compiler.
+Newtypes, GADTs, and type families need an equality whose casts have no code.
+Paths do not have this property: `coe` along `notPath` changes `true` to `false`.
+Thus the core would need a second, strict equality, and then it has the problem of section 6.1.
+The FC modules have approximately 50,000 lines, and all use the present equality.
+
+Do not use this alternative.
+
+### 6.3 GRIN from the checker
+
+The study uses this route.
+It has no System FC optimization, and section 3.2 shows the cost.
+Also, `AGENTS.md` gives the GRIN modules a System FC program as their input.
+
+Keep this route in the study only as a second comparison.
+
+### 6.4 System FC from the checker
+
+This route gives the same program as the Haskell source, but without `aihc-tc`.
+It needs a new kind of module in the build driver.
+The checker must also write the interfaces that `aihc-resolve` and `aihc-tc` read.
+
+This is step 7.
+It is necessary only if a package must import the cubical modules of another package.
+
+## 7. Sequence of work
+
+Each line is one PR. All steps before step 7 are in `research/cubical`.
+
+| Step | Work | Estimated lines |
+| --- | --- | --- |
+| 1 | The sort `Type`, imports from Haskell, and the rules of the boundary | 300 to 500 |
+| 2 | Modules: export lists, and imports of other cubical modules of the package | 300 to 600 |
+| 3 | Erased code with types, and the translation to Haskell | 600 to 1,000 |
+| 4 | The program for `-pgmF`, and the queue of section 2 as an example package | 200 to 400 |
+| | **Decision 1: is the language useful for a real package?** | |
+| 5 | Implicit arguments, universe variables, and errors that show the goal of a proof | 1,000 to 2,000 |
+| 6 | Faster evaluation in the checker, if a real proof is too slow | 500 to 1,000 |
+| | **Decision 2: does the language become a component?** | |
+| 7 | A component with its own interfaces and System FC output, and its tests in CI | 2,000 to 4,000 |
+
+The checker has approximately 3,000 lines now.
+The numbers are an estimate, not a measurement.
+
+The tests use the harness of the study:
+
+- Step 1: rejected programs for each "No" in the table of section 4.3. The two programs of section 3.4 are the first ones.
+- Step 2: a rejected program that uses a name that its module does not export.
+- Step 3: the existing programs. Compare the output of each program with `run`.
+- Step 4: the example package. Build it with `--lint` and compare its output.
+
+For decision 1, write the same package in Haskell with property tests.
+Compare the number of lines, the defects that each version finds, and the run time.
+
+## 8. Limits and risks
+
+- **No proof of the rules.** The study compares results.
+  [Abel, Danielsson, and Vezzosi](https://www.cse.chalmers.se/~nad/publications/abel-danielsson-vezzosi-erased-univalence.html) have a proof for a smaller language.
+  An incorrect rule can cause a wrong cast, and then the program can stop or give a wrong result.
+- **No transport at run time.** Univalence cannot move a function from one representation to another in run-time code.
+- **Total arguments have a cost.** A function such as `check` evaluates the complete value.
+- **No class constraints.** An import with a constraint needs a Haskell function without the constraint.
+- **Proofs are long.** The language has no implicit arguments and no tactics. Step 5 helps only in part.
+- **One package.** A source filter reads only the sources of its package.
+  Thus another package can import the Haskell functions, but not the proofs.
+- **Each build runs the checker.** `aihc` runs a source filter at each build, because the output can depend on other files.
+  The library of the study has 198 lines, and its check needs less than 10 ms.
+
+## 9. Open questions
+
+1. Is univalence necessary?
+   For quotients and function extensionality alone, observational type theory is an alternative.
+   It has no univalence. All proofs of an equality are equal there, as in System FC.
+   The draft of the fork names it as an alternative with a smaller implementation.
+   Decide this before step 5.
+2. Which package is the example for decision 1? The queue is small. A package that you use now would be a better test.
+3. Must the language get Haskell syntax? This design keeps the syntax of the study until decision 2.
+4. Is an argument by hand sufficient for the rules, or must a proof assistant check them before decision 2?
+
+## 10. Sources
+
+- `research/cubical/README.md`: the language, the rules for erased code, the translation to GRIN, and partial definitions.
+- `TharkunAB/dependent-ghc`, commit `0efb28a`, `docs/dependent-haskell/specs/cubical-types.rst`.
+- `docs/design/dependent-types-stage-1.md` and `docs/system-fc.md`.
+- Abel, Danielsson, and Vezzosi, *Compiling Programs with Erased Univalence*.
+- `bin/aihc/src/Aihc/Cli/Install/Tools.hs`, function `filterFile`: the source filter of `aihc`.
