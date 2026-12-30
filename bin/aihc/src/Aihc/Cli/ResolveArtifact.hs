@@ -31,7 +31,7 @@ module Aihc.Cli.ResolveArtifact
   )
 where
 
-import Aihc.Fc.ByteBuffer (appendAtMost, byteBufferSize, newByteBufferOf, putArray, putText, putTexts, takeByteBuffer)
+import Aihc.Cbor.Buffer (appendAtMost, byteBufferSize, newByteBufferOf, putArray, putText, putTexts, takeByteBuffer)
 import Aihc.Parser.Syntax (FixityAssoc (..))
 import Aihc.Resolve (Entity (..), ExportTables (..), Exports, GlobalName (..), LocalId (..), OperatorFixity (..), PackageId (..), ResolutionNamespace (..), exportsFromTables, exportsTables)
 import Data.Array.Byte (ByteArray (..))
