@@ -1620,7 +1620,11 @@ See <a href="../command-line/">Command line</a> for the options.</p>
 </tr>
 <tr>
 <td><code>linux-amd64</code></td>
-<td>Native code for Linux on AMD64.</td>
+<td>Native code for Linux on a recent AMD64 processor.</td>
+</tr>
+<tr>
+<td><code>linux-amd64-portable</code></td>
+<td>Native code for Linux on each AMD64 processor.</td>
 </tr>
 <tr>
 <td><code>linux-arm64</code></td>
@@ -1632,6 +1636,17 @@ See <a href="../command-line/">Command line</a> for the options.</p>
 </tr>
 </tbody>
 </table>
+<p>The code of <code>linux-amd64</code> needs a processor with LZCNT, BMI1, BMI2, FMA3, and POPCNT.
+Intel processors have these instructions since Haswell (2013), and AMD processors since Excavator (2015).
+Some low-cost processors after these dates, for example Pentium and Celeron models, do not have all of them.
+The <code>flags</code> line of <code>/proc/cpuinfo</code> shows them as <code>abm</code>, <code>bmi1</code>, <code>bmi2</code>, <code>fma</code>, and <code>popcnt</code>.
+Use <code>linux-amd64-portable</code> for a program that must also run on an older processor.
+With both targets, a position-independent executable that uses the shared glibc needs glibc 2.36 or later.
+A static executable does not have this limit.</p>
+<p>A release of AIHC has an executable for each of these two targets.
+The <code>linux-amd64</code> executable needs one of the recent processors.
+The <code>linux-amd64-portable</code> executable runs on each AMD64 processor, and its default target is <code>linux-amd64-portable</code>.
+With this executable, <code>aihc upgrade</code> gets the portable executable of the new release.</p>
 <p>The default target is the native target of the host.
 Use <code>--target</code> to select a different target:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>aihc<span class="w"> </span>build<span class="w"> </span>Main.hs<span class="w"> </span>--target<span class="w"> </span>wasm32-wasip3<span class="w"> </span>--output<span class="w"> </span>hello.wasm
