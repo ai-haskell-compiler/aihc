@@ -67,7 +67,7 @@ import Aihc.Cli.CommandCaches (CommandCaches, newCommandCaches)
 import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), capiWrapperObjects, installWithCaches, moduleObjectPaths, spliceForeignObjects)
 import Aihc.Cli.ModuleProvider (moduleNameDirectory, readPrivateTypeArtifactFile, readTypeArtifactFile)
 import Aihc.Cli.OptimizationPlan (ObjectModel (..))
-import Aihc.Cli.Options (BuildOptions (..), InstallOptions (..), PlanOptions (..), SpliceOptions (..), ThSandboxing (..), defaultPlanOptions)
+import Aihc.Cli.Options (BuildOptions (..), InstallOptions (..), PlanOptions (..), SpliceOptions (..), ThSandboxing (..), defaultBuildOptions, defaultInstallOptions, defaultPlanOptions)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest)
 import Aihc.Cli.Progress (ProgressEvent (..), ProgressReporter (..), nestedProgress, quietProgress)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact)
@@ -801,39 +801,14 @@ buildImage caches reporter settings withTools request = do
     buildWithCaches
       caches
       (nestedProgress reporter)
-      BuildOptions
-        { buildInput = guest,
-          buildSourceDirectories = [takeDirectory guest],
+      (defaultBuildOptions Wasm32Wasip3 guest)
+        { buildSourceDirectories = [takeDirectory guest],
           buildPackageConstraints = map constraint (spliceRequestDependencies request) <> ["aihc-template-haskell"],
-          buildTarget = Wasm32Wasip3,
           buildStoreRoot = Just (spliceRequestStoreRoot request),
           buildBuildRoot = Just (spliceRequestBuildRoot request </> "image"),
-          buildWorkspace = Nothing,
-          buildKeepCore = False,
-          buildRemarks = False,
-          buildKeepGrin = False,
-          buildKeepLir = False,
-          buildKeepNative = False,
-          buildLint = False,
-          buildCheckPrimBounds = False,
-          buildProfileAllocations = False,
-          buildTicky = False,
-          buildCoverage = False,
-          buildProfile = False,
-          buildDebugSymbols = False,
-          buildInfoTableMap = False,
-          buildLto = False,
-          buildOptimization = O0,
           buildObjectModel = settingsObjectModel settings,
-          buildNoLink = False,
-          buildOnlyDependencies = False,
-          buildNoPie = False,
           buildEngineImage = True,
-          buildVerbose = False,
-          buildPrintTimings = False,
-          buildTimingReport = Nothing,
           buildOutput = Just (spliceRequestBuildRoot request </> "image.wasm"),
-          buildExecutables = [],
           buildPlanOptions = splicePlanOptions settings request
         }
       -- The build takes the store packages that the build of the module
@@ -853,37 +828,12 @@ buildImage caches reporter settings withTools request = do
 -- is the level of the install.
 nativeProgramOptions :: SpliceSettings -> NativeTarget -> SpliceRequest -> FilePath -> BuildOptions
 nativeProgramOptions settings target request directory =
-  BuildOptions
-    { buildInput = directory,
-      buildSourceDirectories = [],
-      buildPackageConstraints = [],
-      buildTarget = target,
-      buildStoreRoot = Just (spliceRequestStoreRoot request),
+  (defaultBuildOptions target directory)
+    { buildStoreRoot = Just (spliceRequestStoreRoot request),
       buildBuildRoot = Just (spliceRequestPackageBuildRoot request </> "package-build"),
-      buildWorkspace = Nothing,
-      buildKeepCore = False,
-      buildRemarks = False,
-      buildKeepGrin = False,
-      buildKeepLir = False,
-      buildKeepNative = False,
-      buildLint = False,
-      buildCheckPrimBounds = False,
-      buildProfileAllocations = False,
-      buildTicky = False,
-      buildCoverage = False,
-      buildProfile = False,
-      buildDebugSymbols = False,
-      buildInfoTableMap = False,
       buildLto = snd (settingsNativeLevel settings),
       buildOptimization = fst (settingsNativeLevel settings),
       buildObjectModel = settingsObjectModel settings,
-      buildNoLink = False,
-      buildOnlyDependencies = False,
-      buildNoPie = False,
-      buildEngineImage = False,
-      buildVerbose = False,
-      buildPrintTimings = False,
-      buildTimingReport = Nothing,
       buildOutput = Just (spliceRequestBuildRoot request </> "bin"),
       buildExecutables = [nativeGuestName],
       buildPlanOptions = splicePlanOptions settings request
@@ -895,29 +845,14 @@ nativeProgramOptions settings target request directory =
 -- WebAssembly engine has its own target, and its install has level 0.
 packageOptions :: SpliceSettings -> SpliceEngine -> SpliceRequest -> FilePath -> InstallOptions
 packageOptions settings engine request directory =
-  InstallOptions
-    { installPackageTarget = directory,
-      installStoreRoot = Just (spliceRequestStoreRoot request),
+  (defaultInstallOptions (engineTarget engine) directory)
+    { installStoreRoot = Just (spliceRequestStoreRoot request),
       installBuildRoot = Just (spliceRequestPackageBuildRoot request </> "package-build"),
-      installImmutable = False,
-      installKeepCore = False,
-      installRemarks = False,
-      installKeepGrin = False,
-      installKeepNative = False,
-      installLint = False,
-      installCheckPrimBounds = False,
       installLto = snd level,
       installOptimization = fst level,
-      installReinstall = False,
-      installNoCode = False,
       installPositionIndependent = case engine of
         WasmEngine -> True
         NativeEngine _ -> False,
-      installVerbose = False,
-      installPrintTimings = False,
-      installTimingReport = Nothing,
-      installTarget = engineTarget engine,
-      installWorkspace = Nothing,
       installPlanOptions = splicePlanOptions settings request
     }
   where

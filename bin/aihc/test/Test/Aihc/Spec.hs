@@ -18,8 +18,7 @@ import Aihc.Cli.Link (LinkBundle (..), linkBundleManifestPath, readLinkBundle, r
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.TaskGraph (Task (..), TaskGraph, TaskId (..), TaskKind (..), addTasks, noTaskObserver, renderTaskTimeline, runTaskGraphWithSlots)
 import Aihc.Cli.WorkerSlots (newWorkerSlots)
-import Aihc.Cli.OptimizationPlan (ObjectModel (..))
-import Aihc.Cli.Options (BuildOptions (..), Command (..), FlattenOptions (..), InstallOptions (..), LinkExeOptions (..), PlanOptions (..), ReplEngine (..), ReplOptions (..), RunOptions (..), TestOptions (..), defaultPlanOptions, parseCommandPure)
+import Aihc.Cli.Options (BuildOptions (..), Command (..), FlattenOptions (..), InstallOptions (..), LinkExeOptions (..), PlanOptions (..), ReplEngine (..), ReplOptions (..), RunOptions (..), TestOptions (..), defaultBuildOptions, defaultInstallOptions, defaultPlanOptions, parseCommandPure)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest, writePackageManifest)
 import Aihc.Cli.PlayBundleStore (StoreBundleInfo, storeBundle)
 import Aihc.Cli.Progress (quietProgress, withProgress)
@@ -909,39 +908,12 @@ withBuildModuleSandbox getStore prefix action = do
   withSandbox getStore prefix $ \sandbox -> do
     storeRoot <- sandboxStore sandbox "store"
     let options =
-          BuildOptions
-            { buildInput = fixtureRoot </> "Main.hs",
-              buildSourceDirectories = [fixtureRoot],
+          (defaultBuildOptions buildHostTarget (fixtureRoot </> "Main.hs"))
+            { buildSourceDirectories = [fixtureRoot],
               buildPackageConstraints = ["aihc-base == 4.21.2.0"],
-              buildTarget = buildHostTarget,
               buildStoreRoot = Just storeRoot,
               buildBuildRoot = Just (sandboxRoot sandbox </> ".aihc-target"),
-              buildWorkspace = Nothing,
-              buildKeepCore = False,
-              buildRemarks = False,
-              buildKeepGrin = False,
-              buildKeepLir = False,
-              buildKeepNative = False,
-              buildLint = False,
-              buildCheckPrimBounds = False,
-              buildProfileAllocations = False,
-              buildTicky = False,
-              buildCoverage = False,
-              buildProfile = False,
-              buildDebugSymbols = False,
-              buildInfoTableMap = False,
-              buildLto = False,
-              buildOptimization = O0,
-              buildObjectModel = EnumeratedObjects,
-              buildNoLink = False,
-              buildOnlyDependencies = False,
-              buildNoPie = False,
-              buildEngineImage = False,
-              buildVerbose = False,
-              buildPrintTimings = False,
-              buildTimingReport = Nothing,
               buildOutput = Just (sandboxRoot sandbox </> "program"),
-              buildExecutables = [],
               -- A main module reads its lock from the working directory.
               -- The tests run in the package directory, and its lock is
               -- the lock of aihc. That lock names packages that these
@@ -1131,27 +1103,9 @@ test_testSuiteSplices getStore getEngineStore = do
       copyWritable (seedStoreRoot engineStore) storeRoot
       fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/test-suite-splices"
       let testOptions =
-            TestOptions
-              { testInput = fixtureRoot,
-                testTarget = buildTarget options,
-                testStoreRoot = buildStoreRoot options,
-                testBuildRoot = buildBuildRoot options,
-                testWorkspace = Nothing,
-                testKeepCore = False,
-                testRemarks = False,
-                testKeepGrin = False,
-                testKeepLir = False,
-                testKeepNative = False,
-                testLint = False,
-                testCheckPrimBounds = False,
-                testCoverage = False,
-                testLto = False,
-                testOptimization = O0,
-                testObjectModel = EnumeratedObjects,
-                testVerbose = False,
-                testSuites = [],
-                testArguments = [],
-                testPlanOptions = defaultPlanOptions
+            (defaultBuildOptions (buildTarget options) fixtureRoot)
+              { buildStoreRoot = buildStoreRoot options,
+                buildBuildRoot = buildBuildRoot options
               }
       programs <- buildTests (quietProgress SystemIO.stdout) testOptions
       (outputPath, outputHandle) <- openTempFile (sandboxRoot sandbox) "output.txt"
@@ -2624,40 +2578,9 @@ withBuildPackageSandbox getStore prefix action = do
     storeRoot <- sandboxStore sandbox "store"
     let buildRoot = sandboxRoot sandbox </> "build"
         options =
-          BuildOptions
-            { buildInput = fixtureRoot,
-              buildSourceDirectories = [],
-              buildPackageConstraints = [],
-              buildTarget = buildHostTarget,
-              buildStoreRoot = Just storeRoot,
-              buildBuildRoot = Just buildRoot,
-              buildWorkspace = Nothing,
-              buildKeepCore = False,
-              buildRemarks = False,
-              buildKeepGrin = False,
-              buildKeepLir = False,
-              buildKeepNative = False,
-              buildLint = False,
-              buildCheckPrimBounds = False,
-              buildProfileAllocations = False,
-              buildTicky = False,
-              buildCoverage = False,
-              buildProfile = False,
-              buildDebugSymbols = False,
-              buildInfoTableMap = False,
-              buildLto = False,
-              buildOptimization = O0,
-              buildObjectModel = EnumeratedObjects,
-              buildNoLink = False,
-              buildOnlyDependencies = False,
-              buildNoPie = False,
-              buildEngineImage = False,
-              buildVerbose = False,
-              buildPrintTimings = False,
-              buildTimingReport = Nothing,
-              buildOutput = Nothing,
-              buildExecutables = [],
-              buildPlanOptions = defaultPlanOptions
+          (defaultBuildOptions buildHostTarget fixtureRoot)
+            { buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot
             }
     action sandbox buildRoot options
 
@@ -3272,27 +3195,10 @@ test_testSuiteOwnTool getStore =
   withBuildPackageSandbox getStore "aihc-test-own-tool" $ \sandbox _ buildOptions -> do
     fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/own-tool"
     let options =
-          TestOptions
-            { testInput = fixtureRoot,
-              testTarget = buildTarget buildOptions,
-              testStoreRoot = buildStoreRoot buildOptions,
-              testBuildRoot = buildBuildRoot buildOptions,
-              testWorkspace = Nothing,
-              testKeepCore = False,
-              testRemarks = False,
-              testKeepGrin = False,
-              testKeepLir = False,
-              testKeepNative = False,
-              testLint = False,
-              testCheckPrimBounds = False,
-              testCoverage = False,
-              testLto = False,
-              testOptimization = O0,
-              testObjectModel = EnumeratedObjects,
-              testVerbose = False,
-              testSuites = [],
-              testArguments = [],
-              testPlanOptions = defaultPlanOptions {planProject = ProjectIgnored}
+          (defaultBuildOptions (buildTarget buildOptions) fixtureRoot)
+            { buildStoreRoot = buildStoreRoot buildOptions,
+              buildBuildRoot = buildBuildRoot buildOptions,
+              buildPlanOptions = defaultPlanOptions {planProject = ProjectIgnored}
             }
     (outputPath, outputHandle) <- openTempFile (sandboxRoot sandbox) "output.txt"
     programs <- buildTestsWith (quietProgress outputHandle) (withBuildTools withSplices) options
@@ -3316,27 +3222,10 @@ test_testSuites getStore =
         binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget buildOptions) </> "test-bin"
         checksBin = binDirectory </> "checks"
         options =
-          TestOptions
-            { testInput = fixtureRoot </> "checks",
-              testTarget = buildTarget buildOptions,
-              testStoreRoot = buildStoreRoot buildOptions,
-              testBuildRoot = buildBuildRoot buildOptions,
-              testWorkspace = Nothing,
-              testKeepCore = False,
-              testRemarks = False,
-              testKeepGrin = False,
-              testKeepLir = False,
-              testKeepNative = False,
-              testLint = False,
-              testCheckPrimBounds = False,
-              testCoverage = False,
-              testLto = False,
-              testOptimization = O0,
-              testObjectModel = EnumeratedObjects,
-              testVerbose = False,
-              testSuites = [],
-              testArguments = ["--flag", "two"],
-              testPlanOptions = defaultPlanOptions {planProject = project}
+          (defaultBuildOptions (buildTarget buildOptions) (fixtureRoot </> "checks"))
+            { buildStoreRoot = buildStoreRoot buildOptions,
+              buildBuildRoot = buildBuildRoot buildOptions,
+              buildPlanOptions = defaultPlanOptions {planProject = project}
             }
     -- The plan names the test suites, and the build links each one.
     (progressPath, progressHandle) <- openTempFile root "progress.txt"
@@ -3351,7 +3240,7 @@ test_testSuites getStore =
     -- Each test suite runs in its package directory, and its output comes
     -- between the lines that name it.
     (outputPath, outputHandle) <- openTempFile root "output.txt"
-    results <- runTestSuites outputHandle (testArguments options) programs
+    results <- runTestSuites outputHandle ["--flag", "two"] programs
     hClose outputHandle
     output <- lines <$> readFile outputPath
     assertEqual "results" [TestSuiteResult "pass" ExitSuccess, TestSuiteResult "fail" (ExitFailure 3)] results
@@ -3384,14 +3273,14 @@ test_testSuites getStore =
     (quietPath, quietHandle) <- openTempFile root "quiet.txt"
     let quiet = quietProgress quietHandle
     -- A selected test suite builds alone, and so does a project target.
-    selected <- buildTests quiet options {testSuites = ["pass"]}
+    selected <- buildTests quiet options {buildExecutables = ["pass"]}
     assertEqual "selected test suite" ["pass"] (map builtName selected)
-    byTarget <- buildTests quiet options {testInput = "checks:test:fail"}
+    byTarget <- buildTests quiet options {buildInput = "checks:test:fail"}
     assertEqual "project target" ["fail"] (map builtName byTarget)
     -- all passes over the project package without a test suite. The twin
     -- package also has a test suite named pass, and each pass runs its own
     -- program.
-    everything <- buildTests quiet options {testInput = "all"}
+    everything <- buildTests quiet options {buildInput = "all"}
     assertEqual "all" [("pass", checksBin </> "pass"), ("fail", checksBin </> "fail"), ("pass", binDirectory </> "twin" </> "pass")] [(builtName program, builtOutput program) | program <- everything]
     (allPath, allHandle) <- openTempFile root "all.txt"
     allResults <- runTestSuites allHandle [] everything
@@ -3400,7 +3289,7 @@ test_testSuites getStore =
     assertEqual "all results" [TestSuiteResult "pass" ExitSuccess, TestSuiteResult "fail" (ExitFailure 3), TestSuiteResult "pass" ExitSuccess] allResults
     assertEqual "the output of the two pass test suites" ["count 3 expected ok", "twin runs"] (filter (`elem` ["count 3 expected ok", "twin runs"]) allOutput)
     -- A package without a test suite is an error when it is named.
-    missing <- try (buildTests quiet options {testInput = fixtureRoot </> "plain"}) :: IO (Either IOException [BuiltProgram])
+    missing <- try (buildTests quiet options {buildInput = fixtureRoot </> "plain"}) :: IO (Either IOException [BuiltProgram])
     case missing of
       Left err -> assertBool ("no test suite: " <> ioeGetErrorString err) ("has no buildable test suite" `isInfixOf` ioeGetErrorString err)
       Right built -> assertFailure ("a package without a test suite built " <> show built)
@@ -3428,10 +3317,10 @@ test_testCommandOptions :: Assertion
 test_testCommandOptions =
   case parseCommandPure ["test", "all", "--target", "apple-arm64", "--test-suite", "spec", "--test-option", "--hide-successes", "--test-option=-j4"] of
     Right (CmdTest _ _ _ options) -> do
-      assertEqual "input" "all" (testInput options)
-      assertEqual "test suites" ["spec"] (testSuites options)
+      assertEqual "input" "all" (buildInput (testBuildOptions options))
+      assertEqual "test suites" ["spec"] (buildExecutables (testBuildOptions options))
       assertEqual "arguments" ["--hide-successes", "-j4"] (testArguments options)
-      assertEqual "default level" O1 (testOptimization options)
+      assertEqual "default level" O1 (buildOptimization (testBuildOptions options))
     other -> assertFailure ("the test command parses: " <> show other)
 
 -- | The @run@ command builds at level 1 when no -O option is given. The
@@ -3811,40 +3700,9 @@ test_buildAsmSources getStore = do
         buildRoot = root </> "build"
         targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
         options =
-          BuildOptions
-            { buildInput = fixtureRoot,
-              buildSourceDirectories = [],
-              buildPackageConstraints = [],
-              buildTarget = buildHostTarget,
-              buildStoreRoot = Just storeRoot,
-              buildBuildRoot = Just buildRoot,
-              buildWorkspace = Nothing,
-              buildKeepCore = False,
-              buildRemarks = False,
-              buildKeepGrin = False,
-              buildKeepLir = False,
-              buildKeepNative = False,
-              buildLint = False,
-              buildCheckPrimBounds = False,
-              buildProfileAllocations = False,
-              buildTicky = False,
-              buildCoverage = False,
-              buildProfile = False,
-              buildDebugSymbols = False,
-              buildInfoTableMap = False,
-              buildLto = False,
-              buildOptimization = O0,
-              buildObjectModel = EnumeratedObjects,
-              buildNoLink = False,
-              buildOnlyDependencies = False,
-              buildNoPie = False,
-              buildEngineImage = False,
-              buildVerbose = False,
-              buildPrintTimings = False,
-              buildTimingReport = Nothing,
-              buildOutput = Nothing,
-              buildExecutables = [],
-              buildPlanOptions = defaultPlanOptions
+          (defaultBuildOptions buildHostTarget fixtureRoot)
+            { buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot
             }
     outputs <- build options
     assertEqual "built executables" [targetRoot </> "bin" </> "answer"] outputs
@@ -3867,40 +3725,9 @@ test_buildForeignExport getStore = do
         buildRoot = root </> "build"
         targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
         options =
-          BuildOptions
-            { buildInput = fixtureRoot,
-              buildSourceDirectories = [],
-              buildPackageConstraints = [],
-              buildTarget = buildHostTarget,
-              buildStoreRoot = Just storeRoot,
-              buildBuildRoot = Just buildRoot,
-              buildWorkspace = Nothing,
-              buildKeepCore = False,
-              buildRemarks = False,
-              buildKeepGrin = False,
-              buildKeepLir = False,
-              buildKeepNative = False,
-              buildLint = False,
-              buildCheckPrimBounds = False,
-              buildProfileAllocations = False,
-              buildTicky = False,
-              buildCoverage = False,
-              buildProfile = False,
-              buildDebugSymbols = False,
-              buildInfoTableMap = False,
-              buildLto = False,
-              buildOptimization = O0,
-              buildObjectModel = EnumeratedObjects,
-              buildNoLink = False,
-              buildOnlyDependencies = False,
-              buildNoPie = False,
-              buildEngineImage = False,
-              buildVerbose = False,
-              buildPrintTimings = False,
-              buildTimingReport = Nothing,
-              buildOutput = Nothing,
-              buildExecutables = [],
-              buildPlanOptions = defaultPlanOptions
+          (defaultBuildOptions buildHostTarget fixtureRoot)
+            { buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot
             }
     outputs <- build options
     assertEqual "built executables" [targetRoot </> "bin" </> "callback"] outputs
@@ -3922,40 +3749,9 @@ test_buildHsBaseOpenFlags getStore = do
         buildRoot = root </> "build"
         targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
         options =
-          BuildOptions
-            { buildInput = fixtureRoot,
-              buildSourceDirectories = [],
-              buildPackageConstraints = [],
-              buildTarget = buildHostTarget,
-              buildStoreRoot = Just storeRoot,
-              buildBuildRoot = Just buildRoot,
-              buildWorkspace = Nothing,
-              buildKeepCore = False,
-              buildRemarks = False,
-              buildKeepGrin = False,
-              buildKeepLir = False,
-              buildKeepNative = False,
-              buildLint = False,
-              buildCheckPrimBounds = False,
-              buildProfileAllocations = False,
-              buildTicky = False,
-              buildCoverage = False,
-              buildProfile = False,
-              buildDebugSymbols = False,
-              buildInfoTableMap = False,
-              buildLto = False,
-              buildOptimization = O0,
-              buildObjectModel = EnumeratedObjects,
-              buildNoLink = False,
-              buildOnlyDependencies = False,
-              buildNoPie = False,
-              buildEngineImage = False,
-              buildVerbose = False,
-              buildPrintTimings = False,
-              buildTimingReport = Nothing,
-              buildOutput = Nothing,
-              buildExecutables = [],
-              buildPlanOptions = defaultPlanOptions
+          (defaultBuildOptions buildHostTarget fixtureRoot)
+            { buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot
             }
     outputs <- build options
     assertEqual "built executables" [targetRoot </> "bin" </> "flags"] outputs
@@ -3978,40 +3774,9 @@ test_buildStablePtrCopy getStore = do
         buildRoot = root </> "build"
         targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
         options =
-          BuildOptions
-            { buildInput = fixtureRoot,
-              buildSourceDirectories = [],
-              buildPackageConstraints = [],
-              buildTarget = buildHostTarget,
-              buildStoreRoot = Just storeRoot,
-              buildBuildRoot = Just buildRoot,
-              buildWorkspace = Nothing,
-              buildKeepCore = False,
-              buildRemarks = False,
-              buildKeepGrin = False,
-              buildKeepLir = False,
-              buildKeepNative = False,
-              buildLint = False,
-              buildCheckPrimBounds = False,
-              buildProfileAllocations = False,
-              buildTicky = False,
-              buildCoverage = False,
-              buildProfile = False,
-              buildDebugSymbols = False,
-              buildInfoTableMap = False,
-              buildLto = False,
-              buildOptimization = O0,
-              buildObjectModel = EnumeratedObjects,
-              buildNoLink = False,
-              buildOnlyDependencies = False,
-              buildNoPie = False,
-              buildEngineImage = False,
-              buildVerbose = False,
-              buildPrintTimings = False,
-              buildTimingReport = Nothing,
-              buildOutput = Nothing,
-              buildExecutables = [],
-              buildPlanOptions = defaultPlanOptions
+          (defaultBuildOptions buildHostTarget fixtureRoot)
+            { buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot
             }
     outputs <- build options
     assertEqual "built executables" [targetRoot </> "bin" </> "copy"] outputs
@@ -4034,40 +3799,10 @@ test_buildInfoTableMap getStore = do
         buildRoot = root </> "build"
         targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
         options =
-          BuildOptions
-            { buildInput = fixtureRoot,
-              buildSourceDirectories = [],
-              buildPackageConstraints = [],
-              buildTarget = buildHostTarget,
-              buildStoreRoot = Just storeRoot,
+          (defaultBuildOptions buildHostTarget fixtureRoot)
+            { buildStoreRoot = Just storeRoot,
               buildBuildRoot = Just buildRoot,
-              buildWorkspace = Nothing,
-              buildKeepCore = False,
-              buildRemarks = False,
-              buildKeepGrin = False,
-              buildKeepLir = False,
-              buildKeepNative = False,
-              buildLint = False,
-              buildCheckPrimBounds = False,
-              buildProfileAllocations = False,
-              buildTicky = False,
-              buildCoverage = False,
-              buildProfile = False,
-              buildDebugSymbols = False,
-              buildInfoTableMap = True,
-              buildLto = False,
-              buildOptimization = O0,
-              buildObjectModel = EnumeratedObjects,
-              buildNoLink = False,
-              buildOnlyDependencies = False,
-              buildNoPie = False,
-              buildEngineImage = False,
-              buildVerbose = False,
-              buildPrintTimings = False,
-              buildTimingReport = Nothing,
-              buildOutput = Nothing,
-              buildExecutables = [],
-              buildPlanOptions = defaultPlanOptions
+              buildInfoTableMap = True
             }
     outputs <- build options
     let executable = targetRoot </> "bin" </> "provenance"
@@ -4096,40 +3831,11 @@ test_buildCoverage getStore = do
         targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
         tixFile = root </> "classify.tix"
         options =
-          BuildOptions
-            { buildInput = fixtureRoot,
-              buildSourceDirectories = [],
-              buildPackageConstraints = [],
-              buildTarget = buildHostTarget,
-              buildStoreRoot = Just storeRoot,
+          (defaultBuildOptions buildHostTarget fixtureRoot)
+            { buildStoreRoot = Just storeRoot,
               buildBuildRoot = Just buildRoot,
-              buildWorkspace = Nothing,
-              buildKeepCore = False,
-              buildRemarks = False,
-              buildKeepGrin = False,
-              buildKeepLir = False,
-              buildKeepNative = False,
-              buildLint = False,
-              buildCheckPrimBounds = False,
-              buildProfileAllocations = False,
-              buildTicky = False,
               buildCoverage = True,
-              buildProfile = False,
-              buildDebugSymbols = False,
-              buildInfoTableMap = False,
-              buildLto = False,
-              buildOptimization = O1,
-              buildObjectModel = EnumeratedObjects,
-              buildNoLink = False,
-              buildOnlyDependencies = False,
-              buildNoPie = False,
-              buildEngineImage = False,
-              buildVerbose = False,
-              buildPrintTimings = False,
-              buildTimingReport = Nothing,
-              buildOutput = Nothing,
-              buildExecutables = [],
-              buildPlanOptions = defaultPlanOptions
+              buildOptimization = O1
             }
     outputs <- build options
     let executable = targetRoot </> "bin" </> "classify"
@@ -4173,40 +3879,9 @@ test_buildRuntimeOptions getStore = do
         buildRoot = root </> "build"
         targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
         options =
-          BuildOptions
-            { buildInput = fixtureRoot,
-              buildSourceDirectories = [],
-              buildPackageConstraints = [],
-              buildTarget = buildHostTarget,
-              buildStoreRoot = Just storeRoot,
-              buildBuildRoot = Just buildRoot,
-              buildWorkspace = Nothing,
-              buildKeepCore = False,
-              buildRemarks = False,
-              buildKeepGrin = False,
-              buildKeepLir = False,
-              buildKeepNative = False,
-              buildLint = False,
-              buildCheckPrimBounds = False,
-              buildProfileAllocations = False,
-              buildTicky = False,
-              buildCoverage = False,
-              buildProfile = False,
-              buildDebugSymbols = False,
-              buildInfoTableMap = False,
-              buildLto = False,
-              buildOptimization = O0,
-              buildObjectModel = EnumeratedObjects,
-              buildNoLink = False,
-              buildOnlyDependencies = False,
-              buildNoPie = False,
-              buildEngineImage = False,
-              buildVerbose = False,
-              buildPrintTimings = False,
-              buildTimingReport = Nothing,
-              buildOutput = Nothing,
-              buildExecutables = [],
-              buildPlanOptions = defaultPlanOptions
+          (defaultBuildOptions buildHostTarget fixtureRoot)
+            { buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot
             }
     outputs <- build options
     let executable = targetRoot </> "bin" </> "capabilities"
@@ -4241,40 +3916,9 @@ test_buildSafeCallHandover getStore = do
         buildRoot = root </> "build"
         targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
         options =
-          BuildOptions
-            { buildInput = fixtureRoot,
-              buildSourceDirectories = [],
-              buildPackageConstraints = [],
-              buildTarget = buildHostTarget,
-              buildStoreRoot = Just storeRoot,
-              buildBuildRoot = Just buildRoot,
-              buildWorkspace = Nothing,
-              buildKeepCore = False,
-              buildRemarks = False,
-              buildKeepGrin = False,
-              buildKeepLir = False,
-              buildKeepNative = False,
-              buildLint = False,
-              buildCheckPrimBounds = False,
-              buildProfileAllocations = False,
-              buildTicky = False,
-              buildCoverage = False,
-              buildProfile = False,
-              buildDebugSymbols = False,
-              buildInfoTableMap = False,
-              buildLto = False,
-              buildOptimization = O0,
-              buildObjectModel = EnumeratedObjects,
-              buildNoLink = False,
-              buildOnlyDependencies = False,
-              buildNoPie = False,
-              buildEngineImage = False,
-              buildVerbose = False,
-              buildPrintTimings = False,
-              buildTimingReport = Nothing,
-              buildOutput = Nothing,
-              buildExecutables = [],
-              buildPlanOptions = defaultPlanOptions
+          (defaultBuildOptions buildHostTarget fixtureRoot)
+            { buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot
             }
     outputs <- build options
     let executable = targetRoot </> "bin" </> "safe-call-handover"
@@ -4303,40 +3947,9 @@ test_buildStmTimerWake getStore = do
         buildRoot = root </> "build"
         targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
         options =
-          BuildOptions
-            { buildInput = fixtureRoot,
-              buildSourceDirectories = [],
-              buildPackageConstraints = [],
-              buildTarget = buildHostTarget,
-              buildStoreRoot = Just storeRoot,
-              buildBuildRoot = Just buildRoot,
-              buildWorkspace = Nothing,
-              buildKeepCore = False,
-              buildRemarks = False,
-              buildKeepGrin = False,
-              buildKeepLir = False,
-              buildKeepNative = False,
-              buildLint = False,
-              buildCheckPrimBounds = False,
-              buildProfileAllocations = False,
-              buildTicky = False,
-              buildCoverage = False,
-              buildProfile = False,
-              buildDebugSymbols = False,
-              buildInfoTableMap = False,
-              buildLto = False,
-              buildOptimization = O0,
-              buildObjectModel = EnumeratedObjects,
-              buildNoLink = False,
-              buildOnlyDependencies = False,
-              buildNoPie = False,
-              buildEngineImage = False,
-              buildVerbose = False,
-              buildPrintTimings = False,
-              buildTimingReport = Nothing,
-              buildOutput = Nothing,
-              buildExecutables = [],
-              buildPlanOptions = defaultPlanOptions
+          (defaultBuildOptions buildHostTarget fixtureRoot)
+            { buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot
             }
     outputs <- build options
     let executable = targetRoot </> "bin" </> "stm-timer-wake"
@@ -4403,40 +4016,9 @@ buildAndRunFixture getStore name checkStatistics expected = do
     storeRoot <- sandboxStore sandbox "store"
     let buildRoot = sandboxRoot sandbox </> "build"
         options =
-          BuildOptions
-            { buildInput = fixtureRoot,
-              buildSourceDirectories = [],
-              buildPackageConstraints = [],
-              buildTarget = buildHostTarget,
-              buildStoreRoot = Just storeRoot,
-              buildBuildRoot = Just buildRoot,
-              buildWorkspace = Nothing,
-              buildKeepCore = False,
-              buildRemarks = False,
-              buildKeepGrin = False,
-              buildKeepLir = False,
-              buildKeepNative = False,
-              buildLint = False,
-              buildCheckPrimBounds = False,
-              buildProfileAllocations = False,
-              buildTicky = False,
-              buildCoverage = False,
-              buildProfile = False,
-              buildDebugSymbols = False,
-              buildInfoTableMap = False,
-              buildLto = False,
-              buildOptimization = O0,
-              buildObjectModel = EnumeratedObjects,
-              buildNoLink = False,
-              buildOnlyDependencies = False,
-              buildNoPie = False,
-              buildEngineImage = False,
-              buildVerbose = False,
-              buildPrintTimings = False,
-              buildTimingReport = Nothing,
-              buildOutput = Nothing,
-              buildExecutables = [],
-              buildPlanOptions = defaultPlanOptions
+          (defaultBuildOptions buildHostTarget fixtureRoot)
+            { buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot
             }
     outputs <- build options
     case outputs of
@@ -4461,40 +4043,9 @@ test_buildStmDescriptorWake getStore = do
         buildRoot = root </> "build"
         targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
         options =
-          BuildOptions
-            { buildInput = fixtureRoot,
-              buildSourceDirectories = [],
-              buildPackageConstraints = [],
-              buildTarget = buildHostTarget,
-              buildStoreRoot = Just storeRoot,
-              buildBuildRoot = Just buildRoot,
-              buildWorkspace = Nothing,
-              buildKeepCore = False,
-              buildRemarks = False,
-              buildKeepGrin = False,
-              buildKeepLir = False,
-              buildKeepNative = False,
-              buildLint = False,
-              buildCheckPrimBounds = False,
-              buildProfileAllocations = False,
-              buildTicky = False,
-              buildCoverage = False,
-              buildProfile = False,
-              buildDebugSymbols = False,
-              buildInfoTableMap = False,
-              buildLto = False,
-              buildOptimization = O0,
-              buildObjectModel = EnumeratedObjects,
-              buildNoLink = False,
-              buildOnlyDependencies = False,
-              buildNoPie = False,
-              buildEngineImage = False,
-              buildVerbose = False,
-              buildPrintTimings = False,
-              buildTimingReport = Nothing,
-              buildOutput = Nothing,
-              buildExecutables = [],
-              buildPlanOptions = defaultPlanOptions
+          (defaultBuildOptions buildHostTarget fixtureRoot)
+            { buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot
             }
     outputs <- build options
     let executable = targetRoot </> "bin" </> "stm-descriptor-wake"
@@ -4523,40 +4074,9 @@ test_buildStmSelectiveWake getStore = do
         buildRoot = root </> "build"
         targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
         options =
-          BuildOptions
-            { buildInput = fixtureRoot,
-              buildSourceDirectories = [],
-              buildPackageConstraints = [],
-              buildTarget = buildHostTarget,
-              buildStoreRoot = Just storeRoot,
-              buildBuildRoot = Just buildRoot,
-              buildWorkspace = Nothing,
-              buildKeepCore = False,
-              buildRemarks = False,
-              buildKeepGrin = False,
-              buildKeepLir = False,
-              buildKeepNative = False,
-              buildLint = False,
-              buildCheckPrimBounds = False,
-              buildProfileAllocations = False,
-              buildTicky = False,
-              buildCoverage = False,
-              buildProfile = False,
-              buildDebugSymbols = False,
-              buildInfoTableMap = False,
-              buildLto = False,
-              buildOptimization = O0,
-              buildObjectModel = EnumeratedObjects,
-              buildNoLink = False,
-              buildOnlyDependencies = False,
-              buildNoPie = False,
-              buildEngineImage = False,
-              buildVerbose = False,
-              buildPrintTimings = False,
-              buildTimingReport = Nothing,
-              buildOutput = Nothing,
-              buildExecutables = [],
-              buildPlanOptions = defaultPlanOptions
+          (defaultBuildOptions buildHostTarget fixtureRoot)
+            { buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot
             }
     outputs <- build options
     let executable = targetRoot </> "bin" </> "stm-selective-wake"
@@ -4585,40 +4105,9 @@ test_buildSharedException getStore = do
         buildRoot = root </> "build"
         targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
         options =
-          BuildOptions
-            { buildInput = fixtureRoot,
-              buildSourceDirectories = [],
-              buildPackageConstraints = [],
-              buildTarget = buildHostTarget,
-              buildStoreRoot = Just storeRoot,
-              buildBuildRoot = Just buildRoot,
-              buildWorkspace = Nothing,
-              buildKeepCore = False,
-              buildRemarks = False,
-              buildKeepGrin = False,
-              buildKeepLir = False,
-              buildKeepNative = False,
-              buildLint = False,
-              buildCheckPrimBounds = False,
-              buildProfileAllocations = False,
-              buildTicky = False,
-              buildCoverage = False,
-              buildProfile = False,
-              buildDebugSymbols = False,
-              buildInfoTableMap = False,
-              buildLto = False,
-              buildOptimization = O0,
-              buildObjectModel = EnumeratedObjects,
-              buildNoLink = False,
-              buildOnlyDependencies = False,
-              buildNoPie = False,
-              buildEngineImage = False,
-              buildVerbose = False,
-              buildPrintTimings = False,
-              buildTimingReport = Nothing,
-              buildOutput = Nothing,
-              buildExecutables = [],
-              buildPlanOptions = defaultPlanOptions
+          (defaultBuildOptions buildHostTarget fixtureRoot)
+            { buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot
             }
     outputs <- build options
     let executable = targetRoot </> "bin" </> "shared-exception"
@@ -4647,40 +4136,9 @@ test_buildStmDeadlock getStore = do
         buildRoot = root </> "build"
         targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
         options =
-          BuildOptions
-            { buildInput = fixtureRoot,
-              buildSourceDirectories = [],
-              buildPackageConstraints = [],
-              buildTarget = buildHostTarget,
-              buildStoreRoot = Just storeRoot,
-              buildBuildRoot = Just buildRoot,
-              buildWorkspace = Nothing,
-              buildKeepCore = False,
-              buildRemarks = False,
-              buildKeepGrin = False,
-              buildKeepLir = False,
-              buildKeepNative = False,
-              buildLint = False,
-              buildCheckPrimBounds = False,
-              buildProfileAllocations = False,
-              buildTicky = False,
-              buildCoverage = False,
-              buildProfile = False,
-              buildDebugSymbols = False,
-              buildInfoTableMap = False,
-              buildLto = False,
-              buildOptimization = O0,
-              buildObjectModel = EnumeratedObjects,
-              buildNoLink = False,
-              buildOnlyDependencies = False,
-              buildNoPie = False,
-              buildEngineImage = False,
-              buildVerbose = False,
-              buildPrintTimings = False,
-              buildTimingReport = Nothing,
-              buildOutput = Nothing,
-              buildExecutables = [],
-              buildPlanOptions = defaultPlanOptions
+          (defaultBuildOptions buildHostTarget fixtureRoot)
+            { buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot
             }
     outputs <- build options
     let executable = targetRoot </> "bin" </> "stm-deadlock"
@@ -4711,40 +4169,9 @@ test_buildBoundWait getStore = do
         buildRoot = root </> "build"
         targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
         options =
-          BuildOptions
-            { buildInput = fixtureRoot,
-              buildSourceDirectories = [],
-              buildPackageConstraints = [],
-              buildTarget = buildHostTarget,
-              buildStoreRoot = Just storeRoot,
-              buildBuildRoot = Just buildRoot,
-              buildWorkspace = Nothing,
-              buildKeepCore = False,
-              buildRemarks = False,
-              buildKeepGrin = False,
-              buildKeepLir = False,
-              buildKeepNative = False,
-              buildLint = False,
-              buildCheckPrimBounds = False,
-              buildProfileAllocations = False,
-              buildTicky = False,
-              buildCoverage = False,
-              buildProfile = False,
-              buildDebugSymbols = False,
-              buildInfoTableMap = False,
-              buildLto = False,
-              buildOptimization = O0,
-              buildObjectModel = EnumeratedObjects,
-              buildNoLink = False,
-              buildOnlyDependencies = False,
-              buildNoPie = False,
-              buildEngineImage = False,
-              buildVerbose = False,
-              buildPrintTimings = False,
-              buildTimingReport = Nothing,
-              buildOutput = Nothing,
-              buildExecutables = [],
-              buildPlanOptions = defaultPlanOptions
+          (defaultBuildOptions buildHostTarget fixtureRoot)
+            { buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot
             }
     outputs <- build options
     let executable = targetRoot </> "bin" </> "bound-wait"
@@ -4775,40 +4202,9 @@ test_buildWeakPointers getStore = do
         buildRoot = root </> "build"
         targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
         options =
-          BuildOptions
-            { buildInput = fixtureRoot,
-              buildSourceDirectories = [],
-              buildPackageConstraints = [],
-              buildTarget = buildHostTarget,
-              buildStoreRoot = Just storeRoot,
-              buildBuildRoot = Just buildRoot,
-              buildWorkspace = Nothing,
-              buildKeepCore = False,
-              buildRemarks = False,
-              buildKeepGrin = False,
-              buildKeepLir = False,
-              buildKeepNative = False,
-              buildLint = False,
-              buildCheckPrimBounds = False,
-              buildProfileAllocations = False,
-              buildTicky = False,
-              buildCoverage = False,
-              buildProfile = False,
-              buildDebugSymbols = False,
-              buildInfoTableMap = False,
-              buildLto = False,
-              buildOptimization = O0,
-              buildObjectModel = EnumeratedObjects,
-              buildNoLink = False,
-              buildOnlyDependencies = False,
-              buildNoPie = False,
-              buildEngineImage = False,
-              buildVerbose = False,
-              buildPrintTimings = False,
-              buildTimingReport = Nothing,
-              buildOutput = Nothing,
-              buildExecutables = [],
-              buildPlanOptions = defaultPlanOptions
+          (defaultBuildOptions buildHostTarget fixtureRoot)
+            { buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot
             }
     outputs <- build options
     let executable = targetRoot </> "bin" </> "weak-pointers"
@@ -4981,40 +4377,9 @@ test_buildCxxSources getStore = do
         buildRoot = root </> "build"
         targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
         options =
-          BuildOptions
-            { buildInput = fixtureRoot,
-              buildSourceDirectories = [],
-              buildPackageConstraints = [],
-              buildTarget = buildHostTarget,
-              buildStoreRoot = Just storeRoot,
-              buildBuildRoot = Just buildRoot,
-              buildWorkspace = Nothing,
-              buildKeepCore = False,
-              buildRemarks = False,
-              buildKeepGrin = False,
-              buildKeepLir = False,
-              buildKeepNative = False,
-              buildLint = False,
-              buildCheckPrimBounds = False,
-              buildProfileAllocations = False,
-              buildTicky = False,
-              buildCoverage = False,
-              buildProfile = False,
-              buildDebugSymbols = False,
-              buildInfoTableMap = False,
-              buildLto = False,
-              buildOptimization = O0,
-              buildObjectModel = EnumeratedObjects,
-              buildNoLink = False,
-              buildOnlyDependencies = False,
-              buildNoPie = False,
-              buildEngineImage = False,
-              buildVerbose = False,
-              buildPrintTimings = False,
-              buildTimingReport = Nothing,
-              buildOutput = Nothing,
-              buildExecutables = [],
-              buildPlanOptions = defaultPlanOptions
+          (defaultBuildOptions buildHostTarget fixtureRoot)
+            { buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot
             }
     outputs <- build options
     assertEqual "built executables" [targetRoot </> "bin" </> "triangle"] outputs
@@ -5096,40 +4461,9 @@ test_buildExtraLibraries getStore = do
         buildRoot = root </> "build"
         targetRoot = buildRoot </> nativeTargetStoreDirectory buildHostTarget
         options =
-          BuildOptions
-            { buildInput = packageSource,
-              buildSourceDirectories = [],
-              buildPackageConstraints = [],
-              buildTarget = buildHostTarget,
-              buildStoreRoot = Just storeRoot,
-              buildBuildRoot = Just buildRoot,
-              buildWorkspace = Nothing,
-              buildKeepCore = False,
-              buildRemarks = False,
-              buildKeepGrin = False,
-              buildKeepLir = False,
-              buildKeepNative = False,
-              buildLint = False,
-              buildCheckPrimBounds = False,
-              buildProfileAllocations = False,
-              buildTicky = False,
-              buildCoverage = False,
-              buildProfile = False,
-              buildDebugSymbols = False,
-              buildInfoTableMap = False,
-              buildLto = False,
-              buildOptimization = O0,
-              buildObjectModel = EnumeratedObjects,
-              buildNoLink = False,
-              buildOnlyDependencies = False,
-              buildNoPie = False,
-              buildEngineImage = False,
-              buildVerbose = False,
-              buildPrintTimings = False,
-              buildTimingReport = Nothing,
-              buildOutput = Nothing,
-              buildExecutables = [],
-              buildPlanOptions = defaultPlanOptions
+          (defaultBuildOptions buildHostTarget packageSource)
+            { buildStoreRoot = Just storeRoot,
+              buildBuildRoot = Just buildRoot
             }
     copyWritable fixtureRoot packageSource
     createDirectoryIfMissing True libraryDirectory
@@ -6323,28 +5657,10 @@ test_installReproducibleStore getStore = do
           storeRoot <- sandboxStore sandbox (name </> "store")
           result <-
             install
-              InstallOptions
-                { installPackageTarget = source,
-                  installStoreRoot = Just storeRoot,
+              (defaultInstallOptions target source)
+                { installStoreRoot = Just storeRoot,
                   installBuildRoot = Just (root </> "work" </> "build"),
-                  installImmutable = True,
-                  installKeepCore = False,
-                  installRemarks = False,
-                  installKeepGrin = False,
-                  installKeepNative = False,
-                  installLint = False,
-                  installCheckPrimBounds = False,
-                  installLto = False,
-                  installOptimization = O0,
-                  installReinstall = False,
-                  installNoCode = False,
-                  installPositionIndependent = False,
-                  installVerbose = False,
-                  installPrintTimings = False,
-                  installTimingReport = Nothing,
-                  installTarget = target,
-                  installWorkspace = Nothing,
-                  installPlanOptions = defaultPlanOptions
+                  installImmutable = True
                 }
           let targetStore = storeRoot </> nativeTargetStoreDirectory target
           paths <- filesUnder targetStore
