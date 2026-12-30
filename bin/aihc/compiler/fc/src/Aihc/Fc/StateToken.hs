@@ -30,7 +30,7 @@ import Aihc.Fc.Subst (substExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Traverse (anySubexpression)
 import Aihc.Fc.TypeOf (TypeEnv, evaluateTypeEnv, substType, typeEnvFromProgram, viewForAll, viewFun)
-import Aihc.Fc.Views (exprValueNames)
+import Aihc.Fc.Views (exprValueNames, isRealWorldToken)
 import Aihc.Resolve (PackageId)
 import Aihc.Util.Parallel (parallelMap)
 import Control.Monad.Trans.State.Strict (State, modify', runState)
@@ -295,24 +295,18 @@ threadToken token expr =
   case expr of
     ExForeignCall call types arguments
       | not (null arguments),
-        isRealWorld (last arguments) ->
+        isRealWorldToken (last arguments) ->
           Just (ExForeignCall call types (init arguments <> [token]))
     ExApp function argument
-      | isRealWorld argument -> Just (ExApp function token)
+      | isRealWorldToken argument -> Just (ExApp function token)
     _ -> Nothing
 
 -- | Whether an expression uses @realWorld#@.
 startsThread :: Expr -> Bool
 startsThread expr =
   case expr of
-    _ | isRealWorld expr -> True
+    _ | isRealWorldToken expr -> True
     _ -> anySubexpression startsThread expr
-
-isRealWorld :: Expr -> Bool
-isRealWorld expr =
-  case expr of
-    ExForeignCall call [] [] -> foreignCallConvention call == Prim && nameText (foreignCallName call) == "realWorld#"
-    _ -> False
 
 -- | Whether an expression binds one of the names.
 bindsName :: [Name] -> Expr -> Bool

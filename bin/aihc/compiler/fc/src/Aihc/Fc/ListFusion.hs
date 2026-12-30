@@ -4,10 +4,10 @@
 module Aihc.Fc.ListFusion (listFusionProgram) where
 
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (collectSpine, exprValueNames, maxLocalUnique)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Traverse (traverseSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv, typeEnvFromProgram, typesEqual)
+import Aihc.Fc.Views (collectSpine, exprValueNames, maxLocalUnique)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
 import Control.Monad (guard)

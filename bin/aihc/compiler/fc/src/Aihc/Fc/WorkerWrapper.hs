@@ -126,14 +126,14 @@ where
 import Aihc.Fc.Demand (Demand (..), DemandShape (..), Signature (..), Signatures, buildProduct, evaluateSignatures, functionSignature, hasStrictLiftedField, maxStrictWorkerArguments, productConstructor, recursiveSignatures, splitTypeApplication, strictLiftedVariables, sumConstructors, topLevelSignaturesWith, topValueNames)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (castedSpine, collectSpine, exprValueNames, isDictionaryValueBody, isTrivial, maxLocalUnique, safePrimitiveCall)
+import Aihc.Fc.Simplify (isDictionaryValueBody, isTrivial, safePrimitiveCall)
 import Aihc.Fc.Size (isLiftedType)
 import Aihc.Fc.Subst (freshenExprFrom, substExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.Traverse (foldMapSubexpressions, mapSubexpressions, traverseSubexpressions)
-import Aihc.Fc.TypeOf (TypeEnv (..), coercionEndpoints, evaluateTypeEnv, extendBinder, lookupHeaderType, reduceType, repOf, substType, typeEnvFromProgram, viewForAll, viewFun, withUnboxedTuples)
-import Aihc.Fc.Views (coercionVariables)
+import Aihc.Fc.TypeOf (TypeEnv (..), coercionEndpoints, evaluateTypeEnv, extendBinder, lookupHeaderType, reduceType, repOf, retypeResult, substType, typeEnvFromProgram, viewForAll, viewFun, withUnboxedTuples)
+import Aihc.Fc.Views (castedSpine, coercionVariables, collectSpine, exprValueNames, maxLocalUnique, ruleValueNames, valueLambdas)
 import Aihc.Fc.Wired (liftedRepName, maxUnboxedSumArity, wiredGhcTypes)
 import Aihc.Prim.Wiring (unboxedSumDataConName, unboxedSumTyConName)
 import Aihc.Resolve (PackageId)
@@ -212,7 +212,7 @@ workerWrapperProgram primPackage home scope sumResults whole program =
       -- time for them.
       valueNames = topValueNames decls
       signatures = topLevelSignaturesWith types valueNames
-      excluded = ruleNames decls <> (if scope == SplitLocalFunctions then Set.empty else whole)
+      excluded = ruleValueNames decls <> (if scope == SplitLocalFunctions then Set.empty else whole)
       groups = recursiveGroups valueNames
       taken = Set.fromList [valName declaration | DeclVal declaration <- decls]
       called = calledValues valueNames
@@ -1057,10 +1057,6 @@ calledValues :: [(ValDecl, Set Name)] -> Set Name
 calledValues valueNames =
   Set.unions [Set.delete (valName declaration) used | (declaration, used) <- valueNames]
 
--- | The values that a rewrite rule names.
-ruleNames :: [Decl] -> Set Name
-ruleNames decls = Set.unions [exprValueNames (ruleLhs rule) <> exprValueNames (ruleRhs rule) | DeclRule rule <- decls]
-
 -- | How a parameter of the worker stands for a parameter of the function.
 data Parameter
   = -- | The worker takes the parameter as it is.
@@ -1861,16 +1857,6 @@ nameOccurrences name = go
         ExForeignCall _ _ arguments -> sum (map go arguments)
     inCoercion coercion = length (filter (== name) (coercionVariables coercion))
 
--- | A function type with the result after a number of arrows replaced,
--- and the result representation of the last of those arrows.
-retypeResult :: Int -> Type -> Type -> Type -> Maybe Type
-retypeResult count rep result ty =
-  case ty of
-    TyFun argumentRep resultRep argument inner
-      | count == 1 -> Just (TyFun argumentRep rep argument result)
-      | count > 1 -> TyFun argumentRep resultRep argument <$> retypeResult (count - 1) rep result inner
-    _ -> Nothing
-
 -- | Whether every tail of a body that returns an unboxed tuple gives the
 -- component at a position as the one constructor of a product, and at
 -- least one tail builds that constructor there. A tail can also be a call
@@ -2021,13 +2007,6 @@ splitLambdas expr =
   case expr of
     ExTyLam binder body -> let (tys, values, inner) = splitLambdas body in (binder : tys, values, inner)
     _ -> let (values, inner) = valueLambdas expr in ([], values, inner)
-
--- | The leading value lambdas of an expression, and the body.
-valueLambdas :: Expr -> ([Binder], Expr)
-valueLambdas current =
-  case current of
-    ExLam binder body -> let (values, inner) = valueLambdas body in (binder : values, inner)
-    _ -> ([], current)
 
 -- | A declared type with its quantified variables named as the type
 -- lambdas name them.

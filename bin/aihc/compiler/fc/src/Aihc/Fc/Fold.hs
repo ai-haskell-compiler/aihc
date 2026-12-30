@@ -42,6 +42,7 @@ import Aihc.Fc.Name (Sort (..), nameSort, nameText)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Traverse (anySubexpression)
 import Aihc.Fc.TypeOf (TypeEnv (..), reduceType)
+import Aihc.Fc.Views (spineHead)
 import Control.Applicative ((<|>))
 import Control.Monad (guard)
 import Data.Bits (complement, countLeadingZeros, countTrailingZeros, popCount, setBit, shiftL, shiftR, testBit, xor, (.&.), (.|.))
@@ -356,7 +357,7 @@ foldConstructorIndex env call types arguments = do
   guard (nameText (foreignCallName call) `elem` ["dataToTagSmall#", "dataToTagLarge#"])
   [_, dataType] <- Just types
   [argument] <- Just arguments
-  ExVar constructor <- Just (applicationHead argument)
+  ExVar constructor <- Just (spineHead argument)
   guard (nameSort constructor == SortDataConstructor)
   TyCon typeName <- Just (typeHead (reduceType env dataType))
   constructors <- Map.lookup typeName (teDataCons env)
@@ -364,11 +365,6 @@ foldConstructorIndex env call types arguments = do
   (resultRep, literalType) <- resultRepresentation 1 (dropForAlls (foreignCallType call))
   Just (ExLit (LitInt resultRep (toInteger index)) literalType)
   where
-    applicationHead expr =
-      case expr of
-        ExApp function _ -> applicationHead function
-        ExTyApp function _ -> applicationHead function
-        _ -> expr
     typeHead ty =
       case ty of
         TyApp function _ -> typeHead function

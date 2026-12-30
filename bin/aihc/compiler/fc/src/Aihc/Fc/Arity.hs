@@ -89,7 +89,7 @@ import Aihc.Fc.TypeOf
     viewForAllUnreduced,
     viewFun,
   )
-import Aihc.Fc.Views (exprMentionsAny, exprValueNames)
+import Aihc.Fc.Views (collectSpine, exprMentionsAny, exprValueNames)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
 import Aihc.Util.Parallel (parallelMap)
@@ -439,15 +439,6 @@ isCheap env expr =
     cheapArgument = either (const True) (isCheap env)
 
 type Arg = Either Type Expr
-
-collectSpine :: Expr -> (Expr, [Arg])
-collectSpine = go []
-  where
-    go arguments expr =
-      case expr of
-        ExApp function argument -> go (Right argument : arguments) function
-        ExTyApp function argument -> go (Left argument : arguments) function
-        _ -> (expr, arguments)
 
 -- | The environment inside a recursive group. Each binding is taken at the
 -- arity its lambdas already show. That is always sound, and it lets a body

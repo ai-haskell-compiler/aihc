@@ -55,7 +55,6 @@ module Aihc.Fc.Simplify
     callPatternSpec,
 
     -- * Views of expressions
-    isConstructorName,
     isKnownConstructor,
     isKnownValue,
     withoutKnownLoops,
@@ -65,16 +64,10 @@ module Aihc.Fc.Simplify
     isCheapValue,
     isInlinable,
     isTrivial,
-    functionArity,
     hasLocalCandidate,
-    collectSpine,
-    castedSpine,
-    exprValueNames,
-    maxLocalUnique,
     safePrimitiveCall,
 
     -- * Values of a program
-    ruleValueNames,
     listBuildName,
   )
 where
@@ -96,8 +89,8 @@ import Aihc.Fc.Subst (freshenExprFrom, substExpr, substTypeExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.Traverse (anySubexpression, foldMapSubexpressions, foldlSubexpressions)
-import Aihc.Fc.TypeOf (TypeEnv (..), canBeEquality, evaluateTypeEnv, caseResultType, coercionEndpoints, exprType, exprTypeUnreduced, extendBinder, extendBinders, headCanReduce, lookupHeaderType, reduceType, repOf, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewForAllUnreduced, viewFun)
-import Aihc.Fc.Views (Arg, castedSpine, coercionVariables, collectSpine, constructorSpine, exprMentions, exprMentionsAny, exprValueNames, exprValueNamesIn, exprValuesIn, functionArity, isConstructorName, maxLocalUnique, spineHead)
+import Aihc.Fc.TypeOf (TypeEnv (..), canBeEquality, caseResultType, coercionEndpoints, evaluateTypeEnv, exprType, exprTypeUnreduced, extendBinder, extendBinders, headCanReduce, lookupHeaderType, reduceType, repOf, retypeResult, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewForAllUnreduced, viewFun)
+import Aihc.Fc.Views (Arg, castedSpine, coercionVariables, collectSpine, constructorSpine, exprMentions, exprMentionsAny, exprValueNames, exprValueNamesIn, exprValuesIn, freeTypeVariables, functionArity, isConstructorName, isRealWorldToken, maxLocalUnique, ruleValueNames, spineHead)
 import Aihc.Fc.Wired (liftedRepName, unboxedTupleArity, wiredGhcTypes)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
@@ -3335,7 +3328,7 @@ bindingEnv env0 binder rhs =
       | not holdsConstructor,
         not dictionary,
         isStrictBinder (spEnv env) binder,
-        isPurePrimitiveCall (spEnv env) rhs || isStateToken rhs,
+        isPurePrimitiveCall (spEnv env) rhs || isRealWorldToken rhs,
         Map.notMember rhs (spCse env) =
           Map.insert rhs name (spCse env)
       | otherwise = spCse env
@@ -4579,7 +4572,7 @@ copiable env argument =
   (isTrivial argument && not (exprMentions (`Map.member` spDone env) argument))
     -- Every call of @realWorld#@ gives the same token, so a copy costs
     -- nothing.
-    || isStateToken argument
+    || isRealWorldToken argument
 
 -- | An application whose head is not copied. A safe primitive call in a
 -- lazy constructor argument stays where it is: the GRIN lowering runs it
@@ -6973,7 +6966,7 @@ pushSmall env binder small resultType = go [] Set.empty env
             Just parameters <- recursiveJoinParameters bind body,
             Just result <- resultType,
             Just rep <- repOf (spEnv env') result,
-            Just ty <- retypeLambdas (length parameters) rep result (binderType (bindBinder bind)) -> do
+            Just ty <- retypeResult (length parameters) rep result (binderType (bindBinder bind)) -> do
               let named = (bindBinder bind) {binderType = ty}
                   joins' = Set.insert (binderName named) joins
                   groupEnv = extendTypeBinder (shadowNames [binderName named] env') named
@@ -7059,16 +7052,6 @@ pushSmall env binder small resultType = go [] Set.empty env
         ExCase scrutinee innerBinder (NE.toList -> [alternative@(Alt AltData {} [] _ _)]) ->
           fromMaybe expr <$> caseOfKnown env' scrutinee innerBinder [alternative]
         _ -> pure expr
-
--- | A function type with the result after a number of arrows replaced by
--- a type of a representation.
-retypeLambdas :: Int -> Type -> Type -> Type -> Maybe Type
-retypeLambdas count rep result ty =
-  case ty of
-    TyFun argumentRep resultRep argument inner
-      | count == 1 -> Just (TyFun argumentRep rep argument result)
-      | count > 1 -> TyFun argumentRep resultRep argument <$> retypeLambdas (count - 1) rep result inner
-    _ -> Nothing
 
 -- | A local name that no binder in the program uses.
 freshLocal :: Name -> SimplM Name
@@ -7539,7 +7522,7 @@ pushCast env coercion (binds, con, types, fields) = do
 -- 'CoApp' does not accept them.
 liftCoercion :: TypeEnv -> Map Name Coercion -> Type -> Maybe Coercion
 liftCoercion env subst ty
-  | Set.disjoint (typeVariables ty) (Map.keysSet subst) = Just (CoRefl ty)
+  | Set.disjoint (freeTypeVariables ty) (Map.keysSet subst) = Just (CoRefl ty)
   | otherwise =
       case ty of
         TyVar name -> Map.lookup name subst
@@ -7555,7 +7538,7 @@ liftCoercion env subst ty
             then Just (CoApp function' argument')
             else Nothing
         TyFun rep1 rep2 argument result
-          | Set.disjoint (typeVariables rep1 <> typeVariables rep2) (Map.keysSet subst) ->
+          | Set.disjoint (freeTypeVariables rep1 <> freeTypeVariables rep2) (Map.keysSet subst) ->
               CoFun <$> liftCoercion env subst argument <*> liftCoercion env subst result
         _ -> Nothing
 
@@ -7609,7 +7592,7 @@ existentialTypes :: TypeEnv -> Name -> [Type] -> Maybe [Type]
 existentialTypes env con types = do
   conType <- lookupHeaderType env con
   let (foralls, result) = splitForAlls env conType
-      free = typeVariables result
+      free = freeTypeVariables result
   if length foralls /= length types
     then Nothing
     else Just [ty | (binder, ty) <- zip foralls types, binderName binder `Set.notMember` free]
@@ -7624,18 +7607,6 @@ splitForAlls env ty =
     _ ->
       let reduced = reduceType env ty
        in if reduced == ty then ([], ty) else splitForAlls env reduced
-
-typeVariables :: Type -> Set Name
-typeVariables ty =
-  case ty of
-    TyVar name -> Set.singleton name
-    TyCon {} -> Set.empty
-    TyLit {} -> Set.empty
-    TyApp function argument -> typeVariables function <> typeVariables argument
-    TyFun r1 r2 argument result -> Set.unions (map typeVariables [r1, r2, argument, result])
-    TyForAll binder body -> Set.delete (binderName binder) (typeVariables body) <> typeVariables (binderType binder)
-    TyExists binder body -> Set.delete (binderName binder) (typeVariables body) <> typeVariables (binderType binder)
-    TyEq left right -> typeVariables left <> typeVariables right
 
 -- | An expression that costs nothing to copy.
 isTrivial :: Expr -> Bool
@@ -7932,7 +7903,7 @@ mkCaseAlternatives env scrutinee binder originalAlternatives alternatives =
         Just representation <- reduceType env <$> repOf env (binderType named),
         Just constructor <- typeHead representation,
         nameSort constructor == SortDataConstructor,
-        Set.null (typeVariables representation),
+        Set.null (freeTypeVariables representation),
         isStrictBinder env named ->
           ExLet (Bind named scrutinee) rhs
     ([defaultAlt], others)
@@ -8201,14 +8172,6 @@ isPurePrimitiveCall env expr =
         && case foreignSignature env (foreignCallType call) of
           Just (argumentTypes, resultType) -> not (any (mentionsState env) (resultType : argumentTypes))
           Nothing -> False
-    _ -> False
-
--- | The call that makes the state token. Every call gives the same token
--- of no width, so a binder of one call stands for every later call.
-isStateToken :: Expr -> Bool
-isStateToken expr =
-  case expr of
-    ExForeignCall call [] [] -> foreignCallConvention call == Prim && nameText (foreignCallName call) == "realWorld#"
     _ -> False
 
 -- | Whether a type mentions a state token or a mutable or address type.
@@ -8773,10 +8736,6 @@ occurrencesUnder bounded credit0 inside0 name expr0 =
 -- | The result of a walk of 'occurrencesUnder': the count and whether an
 -- occurrence is under a repeated lambda.
 data Found = Found !Int !Bool
-
--- | The values that the rewrite rules of a program name.
-ruleValueNames :: [Decl] -> Set Name
-ruleValueNames decls = Set.unions [exprValueNames (ruleLhs rule) <> exprValueNames (ruleRhs rule) | DeclRule rule <- decls]
 
 -- | Whether the variables of a coercion include the name. The walk makes
 -- no list of the variables.

@@ -43,12 +43,12 @@ where
 import Aihc.Fc.CallPattern (Position (..), constructorValue, letConstructor, rebuildPositions, underLambdas)
 import Aihc.Fc.Demand (productConstructor, sumConstructors)
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (collectSpine, maxLocalUnique)
 import Aihc.Fc.Size (exprSizeAtMost, isLiftedBinder)
 import Aihc.Fc.Subst (freshenExprFrom, substExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (TypeEnv, extendBinder, repOf, substType, typeEnvFromProgram)
+import Aihc.Fc.Views (collectSpine, maxLocalUnique)
 import Aihc.Fc.WorkerWrapper (Parameter (..), instantiate, splitLambdas, takeArrows, workerType)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))

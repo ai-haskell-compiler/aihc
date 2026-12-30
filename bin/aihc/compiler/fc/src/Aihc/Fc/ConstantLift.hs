@@ -5,11 +5,11 @@ module Aihc.Fc.ConstantLift (liftConstants) where
 
 import Aihc.Fc.Imports (exprReferences, typeReferences)
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (collectSpine, isConstructorName)
 import Aihc.Fc.Size (isLiftedType)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Traverse (traverseSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv (..), lookupHeaderType, substType, typeEnvFromProgram, viewForAll, viewFun)
+import Aihc.Fc.Views (collectSpine, isConstructorName)
 import Aihc.Resolve (PackageId)
 import Control.Monad (foldM, guard)
 import Control.Monad.Trans.State.Strict (State, get, modify', put, runState)

@@ -11,6 +11,7 @@ module Aihc.Fc.Desugar.Value
     ValueFacts (..),
     spanSourceLocation,
     joinSourceLocations,
+    entityOrigin,
   )
 where
 

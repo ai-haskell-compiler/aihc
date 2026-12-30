@@ -1,6 +1,8 @@
--- | Views of System FC expressions that several passes share: the spine
--- of an application, the value names an expression uses, and the largest
--- local unique of a program.
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | Views of System FC programs that several passes share: the spine of an
+-- application, the names an expression or a type uses, the names a
+-- declaration binds, and the largest local unique of a program.
 module Aihc.Fc.Views
   ( Arg,
     isConstructorName,
@@ -17,6 +19,12 @@ module Aihc.Fc.Views
     maxLocalUnique,
     functionArity,
     coercionVariables,
+    freeTypeVariables,
+    valueLambdas,
+    isRealWorldToken,
+    isClosedApplication,
+    declaredNames,
+    ruleValueNames,
   )
 where
 
@@ -280,3 +288,57 @@ coercionVariables coercion =
     CoKind inner -> coercionVariables inner
     CoTyConApp _ inners -> concatMap coercionVariables inners
     CoAxiom {} -> []
+
+-- | The type variables of a type that no quantifier of the type binds.
+freeTypeVariables :: Type -> Set Name
+freeTypeVariables ty =
+  case ty of
+    TyVar name -> Set.singleton name
+    TyCon {} -> Set.empty
+    TyLit {} -> Set.empty
+    TyApp function argument -> freeTypeVariables function <> freeTypeVariables argument
+    TyFun r1 r2 argument result -> Set.unions (map freeTypeVariables [r1, r2, argument, result])
+    TyForAll binder body -> quantified binder body
+    TyExists binder body -> quantified binder body
+    TyEq left right -> freeTypeVariables left <> freeTypeVariables right
+  where
+    quantified binder body = Set.delete (binderName binder) (freeTypeVariables body) <> freeTypeVariables (binderType binder)
+
+-- | The leading value lambdas of an expression, and the body.
+valueLambdas :: Expr -> ([Binder], Expr)
+valueLambdas expr =
+  case expr of
+    ExLam binder body -> let (binders, inner) = valueLambdas body in (binder : binders, inner)
+    _ -> ([], expr)
+
+-- | The call that makes the state token. Every call gives the same token
+-- of no width, so a binder of one call stands for every later call.
+isRealWorldToken :: Expr -> Bool
+isRealWorldToken expr =
+  case expr of
+    ExForeignCall call [] [] -> foreignCallConvention call == Prim && nameText (foreignCallName call) == "realWorld#"
+    _ -> False
+
+-- | Whether an expression applies top-level values to types and to other
+-- top-level values only.
+isClosedApplication :: Expr -> Bool
+isClosedApplication expr =
+  case expr of
+    ExVar name -> isTopName name
+    ExTyApp function _ -> isClosedApplication function
+    ExApp function argument -> isClosedApplication function && isClosedApplication argument
+    _ -> False
+
+-- | The top-level names that a declaration binds. A rule binds none.
+declaredNames :: Decl -> [Name]
+declaredNames decl =
+  case decl of
+    DeclType declaration -> typeName declaration : map conName (typeCons declaration)
+    DeclSynonym declaration -> [synName declaration]
+    DeclAxiom declaration -> [axiomName declaration]
+    DeclVal declaration -> [valName declaration]
+    DeclRule {} -> []
+
+-- | The values that the rewrite rules of a program name.
+ruleValueNames :: [Decl] -> Set Name
+ruleValueNames decls = Set.unions [exprValueNames (ruleLhs rule) <> exprValueNames (ruleRhs rule) | DeclRule rule <- decls]
