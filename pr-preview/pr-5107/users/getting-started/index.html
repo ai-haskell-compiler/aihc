@@ -1634,6 +1634,8 @@ See <a href="../command-line/">Command line</a> for the options.</p>
 </table>
 <p>The code of <code>linux-amd64</code> needs a processor with LZCNT, BMI1, BMI2, FMA3, and POPCNT.
 Intel processors have these instructions since Haswell (2013), and AMD processors since Excavator (2015).
+Some low-cost processors after these dates, for example Pentium and Celeron models, do not have all of them.
+The <code>flags</code> line of <code>/proc/cpuinfo</code> shows them as <code>abm</code>, <code>bmi1</code>, <code>bmi2</code>, <code>fma</code>, and <code>popcnt</code>.
 Use <code>linux-amd64-portable</code> for a program that must also run on an older processor.
 With both targets, a position-independent executable that uses the shared glibc needs glibc 2.36 or later.
 A static executable does not have this limit.</p>
