@@ -6,6 +6,9 @@
 -- | Core type representation for the type checker.
 module Aihc.Tc.Types
   ( Entity (..),
+    TcModuleIdentity (..),
+    tyConModuleIdentity,
+    globalNameModuleIdentity,
     argumentKindVariables,
     tyConTermKey,
     tyConMemberTermKey,
@@ -210,6 +213,24 @@ import Data.Text qualified as T
 import GHC.Exts (isTrue#, reallyUnsafePtrEquality#)
 import GHC.Generics (Generic)
 import Text.Read qualified as Read
+
+-- | The package and the name of a module.
+data TcModuleIdentity = TcModuleIdentity
+  { moduleIdentityPackage :: !PackageId,
+    moduleIdentityName :: !Text
+  }
+  deriving (Eq, Ord, Show, Read, Generic)
+
+instance NFData TcModuleIdentity where
+  rnf identity = identity `seq` ()
+
+-- | The module that declares a type constructor.
+tyConModuleIdentity :: TyCon -> TcModuleIdentity
+tyConModuleIdentity tyCon = TcModuleIdentity (tyConPackageId tyCon) (tyConModuleName tyCon)
+
+-- | The module that declares a global name.
+globalNameModuleIdentity :: GlobalName -> TcModuleIdentity
+globalNameModuleIdentity global = TcModuleIdentity (globalNamePackage global) (globalNameModule global)
 
 -- | The term key with the name and origin of a type constructor.
 tyConTermKey :: TyCon -> Entity

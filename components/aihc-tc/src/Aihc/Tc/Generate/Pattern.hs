@@ -1434,7 +1434,7 @@ constructorVisibleTyVars target constructorType = do
       dataType <- lookupDataType tyCon
       let matches constructor =
             dciName constructor == globalNameText global
-              && dciOrigin constructor == (globalNamePackage global, globalNameModule global)
+              && dciOrigin constructor == globalNameModuleIdentity global
       -- A module declares a constructor name one time. Thus a constructor
       -- of the data type is not a constructor of a data family instance
       -- too, and the scan of all the instances is not necessary.

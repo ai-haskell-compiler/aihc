@@ -51,7 +51,7 @@ lookupRecordHead conSyntax = do
   case target of
     EntityGlobal global -> do
       let conName = globalNameText global
-          origin = (globalNamePackage global, globalNameModule global)
+          origin = globalNameModuleIdentity global
       -- A constructor is in a data type of its own module.
       dataTypes <- getModuleDataTypes (globalNameModule global, globalNamePackage global)
       familyInstances <- getDataFamilyInstances
@@ -147,7 +147,7 @@ recordUpdateHeads sp scrutineeType fields = do
     -- one of them, as @A.x@ after @import T qualified as A (A (..))@. Thus
     -- the name of the selector also selects the data type.
     selectors =
-      [ (label, (globalNamePackage global, globalNameModule global), globalNameText global)
+      [ (label, globalNameModuleIdentity global, globalNameText global)
       | field <- fields,
         let label = recordFieldLabel field,
         Just (EntityGlobal global) <- [resolvedNameEntity (recordFieldName field)]
@@ -186,7 +186,7 @@ recordHeadNameSyntax :: RecordHead -> Name
 recordHeadNameSyntax head' =
   Name (Just moduleName') nameType' text noSourceSpan (Just (ResolutionOk (Resolved Nothing (IdentifierNamed text) ResolutionNamespaceTerm (globalTerm packageId moduleName' text)))) Nothing Nothing
   where
-    (packageId, moduleName') = rhOrigin head'
+    TcModuleIdentity packageId moduleName' = rhOrigin head'
     text = rhName head'
     nameType' =
       case T.uncons text of

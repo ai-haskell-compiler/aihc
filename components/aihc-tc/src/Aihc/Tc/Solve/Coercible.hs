@@ -472,7 +472,7 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
             [con] <- dtiConstructors dataType,
             [field] <- dciFields con,
             Just body <- etaReduce (drop (length arguments) (dtiTyVars dataType)) (dcfiType field) -> do
-              let (package, moduleName') = dciOrigin con
+              let TcModuleIdentity package moduleName' = dciOrigin con
               visible <- isTermVisible (GlobalTerm package moduleName' (dciName con))
               if visible
                 then do
@@ -545,7 +545,7 @@ familyInstanceRepresentation constructor arguments = do
             ]
       case candidates of
         [(con, inner)] -> do
-          let (package, moduleName') = dciOrigin con
+          let TcModuleIdentity package moduleName' = dciOrigin con
           visible <- isTermVisible (GlobalTerm package moduleName' (dciName con))
           pure (if visible then Just inner else Nothing)
         _ -> pure Nothing

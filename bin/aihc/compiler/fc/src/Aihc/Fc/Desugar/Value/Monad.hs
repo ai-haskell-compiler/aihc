@@ -92,7 +92,7 @@ import Aihc.Tc.Annotations
 import Aihc.Fc.Coverage (CoverageBox (..))
 import Aihc.Tc.Evidence qualified as Ev
 import Aihc.Tc.Syntax qualified as Syn
-import Aihc.Tc.Types (Exact (..), Pred (..), TcKinds, TcType (..), TyCon, TyVarId, TypeScheme (..), Unique (..), applySubst, tvKind, tvUnique, tyConModuleName, tyConName, tyConPackageId)
+import Aihc.Tc.Types (Exact (..), Pred (..), TcKinds, TcModuleIdentity (..), TcType (..), TyCon, TyVarId, TypeScheme (..), Unique (..), applySubst, tvKind, tvUnique, tyConModuleName, tyConName, tyConPackageId)
 import Aihc.Tc.Types qualified as Tc
 import Control.Applicative ((<|>))
 import Control.Monad (mfilter, when, zipWithM)
@@ -134,7 +134,7 @@ data ValueState = ValueState
     vsMatchContext :: !(Maybe Text),
     -- | The span of the innermost expression that has a known span.
     vsExprSpan :: !(Maybe Syn.SourceSpan),
-    vsModuleOrigin :: !(PackageId, Text),
+    vsModuleOrigin :: !TcModuleIdentity,
     -- | The source of the spans of the module.
     vsModuleSource :: !ModuleSource,
     vsConvertEnv :: !ConvertEnv,
@@ -232,20 +232,20 @@ data ValueFacts = ValueFacts
     valueFactsExtra :: PreparedValueInterface
   }
 
-factOf :: (Ord key) => (PreparedValueInterface -> Map key value) -> Maybe (PackageId, Text) -> key -> ValueFacts -> Maybe value
+factOf :: (Ord key) => (PreparedValueInterface -> Map key value) -> Maybe TcModuleIdentity -> key -> ValueFacts -> Maybe value
 factOf select origin key facts =
   Map.lookup key (select (valueFactsLocal facts))
-    <|> (origin >>= \(package, moduleName') -> Map.lookup (moduleName', package) (valueFactsModules facts) >>= Map.lookup key . select)
+    <|> (origin >>= \(TcModuleIdentity package moduleName') -> Map.lookup (moduleName', package) (valueFactsModules facts) >>= Map.lookup key . select)
     <|> Map.lookup key (select (valueFactsExtra facts))
 
-entityOrigin :: Entity -> Maybe (PackageId, Text)
+entityOrigin :: Entity -> Maybe TcModuleIdentity
 entityOrigin key =
   case key of
-    GlobalTerm package moduleName' _ -> Just (package, moduleName')
+    GlobalTerm package moduleName' _ -> Just (TcModuleIdentity package moduleName')
     _ -> Nothing
 
-globalOrigin :: GlobalName -> Maybe (PackageId, Text)
-globalOrigin global = Just (Tc.globalNamePackage global, Tc.globalNameModule global)
+globalOrigin :: GlobalName -> Maybe TcModuleIdentity
+globalOrigin global = Just (Tc.globalNameModuleIdentity global)
 
 importedBindingType :: Entity -> ValueFacts -> Maybe TcType
 importedBindingType key = factOf preparedTypes (entityOrigin key) key
@@ -257,7 +257,7 @@ newtypeOfTyCon :: TyCon -> ValueFacts -> Maybe DataTypeInfo
 newtypeOfTyCon tyCon = factOf preparedNewtypeTyCons (globalOrigin (Tc.tyConKey tyCon)) (Tc.tyConKey tyCon)
 
 newtypeOfAxiom :: PackageId -> Text -> Text -> ValueFacts -> Maybe DataTypeInfo
-newtypeOfAxiom package moduleName' name = factOf preparedNewtypeAxioms (Just (package, moduleName')) (package, moduleName', name)
+newtypeOfAxiom package moduleName' name = factOf preparedNewtypeAxioms (Just (TcModuleIdentity package moduleName')) (package, moduleName', name)
 
 familyConstructorOf :: Entity -> ValueFacts -> Maybe DataFamilyInstanceInfo
 familyConstructorOf key = factOf preparedFamilyConstructors (entityOrigin key) key
@@ -277,7 +277,7 @@ familyInstancesOf key facts =
     (concatMap (Map.findWithDefault [] key . preparedFamilyInstances) (valueFactsLocal facts : Map.elems (valueFactsModules facts) <> [valueFactsExtra facts]))
 
 tagDataTypeOf :: (PackageId, Text, Text) -> ValueFacts -> Maybe DataTypeInfo
-tagDataTypeOf key@(package, moduleName', _) = factOf preparedTagDataTypes (Just (package, moduleName')) key
+tagDataTypeOf key@(package, moduleName', _) = factOf preparedTagDataTypes (Just (TcModuleIdentity package moduleName')) key
 
 classMethodsOf :: GlobalName -> ValueFacts -> [Text]
 classMethodsOf key = fromMaybe [] . factOf preparedClassMethods (globalOrigin key) key
@@ -286,8 +286,8 @@ classSuperClassesOf :: GlobalName -> ValueFacts -> [TcType]
 classSuperClassesOf key = fromMaybe [] . factOf preparedClassSuperClasses (globalOrigin key) key
 
 -- | The constructors with the given origin and name.
-constructorsAt :: (PackageId, Text) -> Text -> ValueFacts -> [DataConInfo]
-constructorsAt origin@(package, moduleName') name facts =
+constructorsAt :: TcModuleIdentity -> Text -> ValueFacts -> [DataConInfo]
+constructorsAt origin@(TcModuleIdentity package moduleName') name facts =
   -- The table has the constructors of each origin with the name, so a
   -- constructor of the unit with the same name must not stop the search.
   List.nubBy
@@ -375,9 +375,9 @@ prepareValueInterface interface =
         ( [ (key, schemeType scheme)
           | (key@(GlobalTerm {}), scheme) <- tcInterfaceTerms interface
           ]
-            <> [ (GlobalTerm (PackageId package) moduleName' (iiDictName info), iiDictType info)
+            <> [ (GlobalTerm package moduleName' (iiDictName info), iiDictType info)
                | info <- tcInterfaceInstances interface,
-                 let (package, moduleName') = iiDictOrigin info
+                 let TcModuleIdentity package moduleName' = iiDictOrigin info
                ]
         )
     schemeType (ForAll [] [] ty) = ty
@@ -403,7 +403,7 @@ prepareValueInterface interface =
         | dataType <- tcInterfaceDataTypes interface,
           dtiFlavor dataType == NewtypeTyCon,
           constructor <- dtiConstructors dataType,
-          let (package, moduleName') = dciOrigin constructor
+          let TcModuleIdentity package moduleName' = dciOrigin constructor
         ]
     familyConstructors =
       Map.fromList
@@ -484,7 +484,7 @@ constructorInfoByName name =
 constructorInfo :: PackageId -> Text -> Text -> ValueM (Maybe DataConInfo)
 constructorInfo package moduleName' name = do
   facts <- gets vsFacts
-  pure (listToMaybe (constructorsAt (package, moduleName') name facts))
+  pure (listToMaybe (constructorsAt (TcModuleIdentity package moduleName') name facts))
 
 lookupNewtypeTyCon :: TyCon -> ValueM DataTypeInfo
 lookupNewtypeTyCon tyCon = do
@@ -598,8 +598,8 @@ spelledSort text =
       | first == ':' || first == '[' || first == '(' || isUpper first -> SortDataConstructor
     _ -> SortValue
 
-topName :: (PackageId, Text) -> Text -> Name
-topName (package, moduleName') name = Name name SortValue (OriginTop package moduleName')
+topName :: TcModuleIdentity -> Text -> Name
+topName (TcModuleIdentity package moduleName') name = Name name SortValue (OriginTop package moduleName')
 
 primitiveName :: Text -> Text -> Sort -> ValueM Name
 primitiveName moduleName' name sort = do

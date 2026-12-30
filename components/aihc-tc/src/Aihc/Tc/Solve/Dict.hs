@@ -26,7 +26,7 @@ module Aihc.Tc.Solve.Dict
   )
 where
 
-import Aihc.Resolve (PackageId (..), ResolutionNamespace (..), SourceLocation (..), fieldOnlyName, fieldSelectorName)
+import Aihc.Resolve (ResolutionNamespace (..), SourceLocation (..), fieldOnlyName, fieldSelectorName)
 import Aihc.Tc.Annotations (renderPred, renderTcType)
 import Aihc.Tc.Constraint
 import Aihc.Tc.Env (ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), InstanceInfo (..), TyConFlavor (..), TyConInfo (..), classFieldTypes, superClassPred)
@@ -1124,7 +1124,7 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
               -- package other than the class.
               helperPackages <- lookupTermPackages "Type.Reflection.Literal" helper
               let helperOrigin = case helperPackages of
-                    package : _ -> Just (packageIdText package, "Type.Reflection.Literal")
+                    package : _ -> Just (TcModuleIdentity package "Type.Reflection.Literal")
                     [] -> Nothing
               bindEvidence (ctEvVar ct) (EvTypeableLiteral origin ty helperOrigin helper singleton)
               pure DictSolved
@@ -1643,12 +1643,12 @@ unqualifiedOccurrence occurrence =
 -- solver accepts a name other than @?callStack@, such as @?callstack@. A
 -- given solves only a wanted with the same name, so a wanted with another
 -- name gets the empty call stack.
-callStackOrigin :: Text -> TcType -> Maybe (Text, Text)
+callStackOrigin :: Text -> TcType -> Maybe TcModuleIdentity
 callStackOrigin _name payload =
   case payload of
     TcTyCon tyCon []
       | tyConName tyCon == "CallStack" ->
-          Just (packageIdText (tyConPackageId tyCon), tyConModuleName tyCon)
+          Just (tyConModuleIdentity tyCon)
     _ -> Nothing
 
 -- | The package and module of the @ExceptionContext@ type when the
@@ -1657,12 +1657,12 @@ callStackOrigin _name payload =
 -- Like GHC, the solver gives the empty exception context to an unsolved
 -- parameter of this type. Thus, the construction of a @SomeException@
 -- outside a handler does not need a binding of @?exceptionContext@.
-exceptionContextOrigin :: TcType -> Maybe (Text, Text)
+exceptionContextOrigin :: TcType -> Maybe TcModuleIdentity
 exceptionContextOrigin payload =
   case payload of
     TcTyCon tyCon []
       | tyConName tyCon == "ExceptionContext" ->
-          Just (packageIdText (tyConPackageId tyCon), tyConModuleName tyCon)
+          Just (tyConModuleIdentity tyCon)
     _ -> Nothing
 
 -- | True for an implicit parameter that gets a default value when it is
@@ -1801,7 +1801,7 @@ solveHasField ct className args =
 -- gives the selector the name from 'fieldSelectorName' and the first
 -- constructor of the declaration. With NoFieldSelectors, the name comes from
 -- 'fieldOnlyName'. Only one of the keys can exist.
-recordField :: Text -> TcType -> DataTypeInfo -> Maybe (TcType, [(Text, Text, Text)], [Entity])
+recordField :: Text -> TcType -> DataTypeInfo -> Maybe (TcType, [(TcModuleIdentity, Text)], [Entity])
 recordField label recordTy dataType = do
   let candidates =
         [ (constructor, field)
@@ -1816,11 +1816,8 @@ recordField label recordTy dataType = do
   guard (not (isForAll fieldType))
   pure
     ( fieldType,
-      [ (packageIdText package, moduleName', dciName candidate)
-      | (candidate, _) <- candidates,
-        let (package, moduleName') = dciOrigin candidate
-      ],
-      let (package, moduleName') = dciOrigin constructor
+      [(dciOrigin candidate, dciName candidate) | (candidate, _) <- candidates],
+      let TcModuleIdentity package moduleName' = dciOrigin constructor
        in [ GlobalTerm package moduleName' name
           | name <- label : concat [[fieldSelectorName label (dciName first), fieldOnlyName label (dciName first)] | first <- take 1 (dtiConstructors dataType)]
           ]

@@ -239,13 +239,13 @@ valueDeclBinderNames valueDecl =
     PatternBind _ pat _ -> patternBinders pat
 
 -- | The registered metadata of a data family instance of this module.
-lookupDataFamilyInstanceInfo :: (Text, Text) -> DataFamilyInst -> TcM (Maybe DataFamilyInstanceInfo)
-lookupDataFamilyInstanceInfo origin@(packageName, moduleName') familyInst = do
+lookupDataFamilyInstanceInfo :: TcModuleIdentity -> DataFamilyInst -> TcM (Maybe DataFamilyInstanceInfo)
+lookupDataFamilyInstanceInfo origin@(TcModuleIdentity packageName moduleName') familyInst = do
   parent <- dataFamilyInstHeadTyCon familyInst
   constructorNames <- concat <$> mapM dataConNames (dataFamilyInstConstructors familyInst)
   familyInstances <- getDataFamilyInstances
   let instanceTag = dataFamilyInstanceTag origin familyInst constructorNames
-      expectedKey = TcAxiomKey (PackageId packageName) moduleName' (dataFamilyAxiomName (tyConName parent) instanceTag)
+      expectedKey = TcAxiomKey packageName moduleName' (dataFamilyAxiomName (tyConName parent) instanceTag)
   pure (find ((== expectedKey) . dataFamilyAxiomKey) familyInstances)
 
 unqualifiedNameSpan :: UnqualifiedName -> Maybe SourceSpan
@@ -300,7 +300,7 @@ orderTyVarsByKind = go []
 -- kind 'generalizeSignatureKinds' turned into a skolem, so quantify over
 -- the kind instead, the way GHC does. Without PolyKinds the kinds default
 -- as before.
-resolveInstanceTyVars :: (Text, Text) -> [TyVarId] -> [TcType] -> TcM [TyVarId]
+resolveInstanceTyVars :: TcModuleIdentity -> [TyVarId] -> [TcType] -> TcM [TyVarId]
 resolveInstanceTyVars origin rawTyVars headTypes = do
   polyKinds <- isPolyKindOrigin origin
   if polyKinds
@@ -455,7 +455,7 @@ typeSuffix kinds ty =
           typeSuffix kinds function <> typeSuffix kinds argument
     _ -> "T"
 
-allocateInstanceDictName :: (Text, Text) -> Text -> [TcType] -> TcM Text
+allocateInstanceDictName :: TcModuleIdentity -> Text -> [TcType] -> TcM Text
 allocateInstanceDictName origin className headTys = do
   kinds <- getKinds
   -- A boot instance keeps its name for the real instance with the same
@@ -483,7 +483,7 @@ allocateInstanceDictName origin className headTys = do
 -- | The name of the registered instance with the class and the head. If
 -- more than one instance has the head, the place of the declaration
 -- selects one of them.
-lookupInstanceDictName :: (Text, Text) -> Maybe SourceSpan -> TyCon -> [TcType] -> TcM Text
+lookupInstanceDictName :: TcModuleIdentity -> Maybe SourceSpan -> TyCon -> [TcType] -> TcM Text
 lookupInstanceDictName origin place classTyCon headTys = do
   instances <- getModuleInstancesForHead origin classTyCon headTys
   let matches info =
@@ -517,7 +517,7 @@ lookupInstanceDictName origin place classTyCon headTys = do
 -- | The dictionary name of the boot instance with the same class and the
 -- same head, up to the names of the type variables. GHC also gives the
 -- real instance the name of the boot instance.
-bootInstanceDictName :: (Text, Text) -> TyCon -> [TcType] -> TcM (Maybe Text)
+bootInstanceDictName :: TcModuleIdentity -> TyCon -> [TcType] -> TcM (Maybe Text)
 bootInstanceDictName origin classTyCon headTys = do
   bootInstances <- getBootInstances
   instances <- getModuleInstances origin
@@ -542,7 +542,7 @@ typeConstructorModule ty =
 
 -- | Use the first constructor for an inhabited instance. An empty instance
 -- uses its source head because it has no constructor to identify it.
-dataFamilyInstanceTag :: (Text, Text) -> DataFamilyInst -> [Text] -> Text
+dataFamilyInstanceTag :: TcModuleIdentity -> DataFamilyInst -> [Text] -> Text
 dataFamilyInstanceTag origin familyInst constructorNames =
   case constructorNames of
     firstConstructor : _ -> firstConstructor
@@ -584,20 +584,20 @@ unqualifiedFromResolvedName name =
 
 -- | The axiom name of one type family instance, within the module that holds
 -- it. The first argument is that module's package and name.
-sourceTypeFamilyAxiomName :: (Text, Text) -> Type -> Text
+sourceTypeFamilyAxiomName :: TcModuleIdentity -> Type -> Text
 sourceTypeFamilyAxiomName home ty = "$ax$" <> sourceTypeKey home ty
 
 -- | The axiom names that an open family instance can have, in the order
 -- that a lookup tries them. A second instance with the same left side
 -- adds the dictionary name of its class instance, or the key of its right
 -- side if it is not in a class instance (see 'registerTypeFamilyEquationWith').
-sourceTypeFamilyAxiomNames :: (Text, Text) -> Maybe Text -> Type -> Type -> [Text]
+sourceTypeFamilyAxiomNames :: TcModuleIdentity -> Maybe Text -> Type -> Type -> [Text]
 sourceTypeFamilyAxiomNames home maybeDictName lhs rhs =
   [name <> "$" <> fromMaybe (sourceTypeKey home rhs) maybeDictName, name]
   where
     name = sourceTypeFamilyAxiomName home lhs
 
-sourceTypeKey :: (Text, Text) -> Type -> Text
+sourceTypeKey :: TcModuleIdentity -> Type -> Text
 sourceTypeKey home ty =
   case ty of
     TParen inner -> sourceTypeKey home inner
@@ -642,11 +642,11 @@ sourceTypeKey home ty =
 -- associated type family for two constructors that share a name -- the lazy
 -- and the strict @WriterT@, say -- and the bare names would put both
 -- instances on one axiom key.
-typeConKey :: (Text, Text) -> Name -> Text
+typeConKey :: TcModuleIdentity -> Name -> Text
 typeConKey home name =
   case binderResolved (unqualifiedFromResolvedName name) of
     Just Resolved {resolutionTarget = EntityGlobal global}
-      | (packageIdText (globalNamePackage global), globalNameModule global) /= home ->
+      | globalNameModuleIdentity global /= home ->
           packageIdText (globalNamePackage global) <> ":" <> globalNameModule global <> "." <> globalNameText global
     _ -> nameText name
 

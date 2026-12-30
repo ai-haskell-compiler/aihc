@@ -45,7 +45,7 @@ import Aihc.PackagePlan.Project (ProjectSelection (..))
 import Aihc.PackagePlan.Source (moduleDepsDigest, parseInterfaceFile, parsedFileDeps)
 import Aihc.Parser.Syntax qualified as Syntax
 import Aihc.Resolve (Entity (..), ExportEntry (..), GlobalName (..), LocalId (..), OperatorFixity (..), PackageId (..), ResolutionNamespace (..), exportsEntries, exportsFromEntries)
-import Aihc.Tc (TyConInfo (..), tcInterfaceTyCons, tyConName)
+import Aihc.Tc (TcModuleIdentity (..), TyConInfo (..), tcInterfaceTyCons, tyConName)
 import Aihc.Testing.EvalFixture (packageSourceRoot, posixWidthModuleDirectory)
 import Aihc.Th.Convert (expressionFromTree)
 import Aihc.Th.Request (Request (..), requestFromTree)
@@ -862,7 +862,7 @@ testInstallFixture getPrimStore getCoreStore getOptimizedPrimStore root name = d
                             bytes <- BS.readFile path
                             artifact <- either (assertFailure . ((name <> ": invalid type artifact: ") <>)) pure (decodeTypeArtifact bytes)
                             let own = map (T.unpack . tyConName . tciTyCon) (tcInterfaceTyCons (typeArtifactInterface artifact))
-                                below = map (T.unpack . T.replace "." "/") (map snd (typeArtifactImports artifact) <> typeArtifactSiblings artifact)
+                                below = map (T.unpack . T.replace "." "/") (map moduleIdentityName (typeArtifactImports artifact) <> typeArtifactSiblings artifact)
                             foldM (\(seen', found) next -> fmap (found <>) <$> reachableTyCons seen' next) (artifactDirectory : seen, own) below
               (_, actual) <- reachableTyCons [] moduleName
               forM_ expected $ \constructor ->

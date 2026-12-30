@@ -22,7 +22,6 @@ import Aihc.Tc.Wiring (TcWiring, mkTcKinds)
 import Control.Applicative ((<|>))
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
-import Data.Text (Text)
 
 -- | The wiring names the constructors that built-in syntax declares, such
 -- as @(,)@ or @[]@; the kind vocabulary follows from it.
@@ -30,7 +29,7 @@ moduleBindings :: TcWiring -> Module -> [TcBindingResult]
 moduleBindings wiring modu =
   concatMap (declBindings wiring (mkTcKinds wiring) (resolvedModuleOrigin modu)) (moduleDecls modu)
 
-declBindings :: TcWiring -> TcKinds -> (Text, Text) -> Decl -> [TcBindingResult]
+declBindings :: TcWiring -> TcKinds -> TcModuleIdentity -> Decl -> [TcBindingResult]
 declBindings wiring kinds origin decl =
   case decl of
     DeclSourceSpan _ inner -> declBindings wiring kinds origin inner
@@ -53,7 +52,7 @@ declBindings wiring kinds origin decl =
         <> concatMap (recordSelectorBindings origin) (dataFamilyInstConstructors familyInst)
     _ -> []
 
-typeBindings :: (Text, Text) -> TcType -> Decl -> [TcBindingResult]
+typeBindings :: TcModuleIdentity -> TcType -> Decl -> [TcBindingResult]
 typeBindings origin declType decl =
   case decl of
     DeclValue (FunctionBind binder _) ->
@@ -83,7 +82,7 @@ typeBindings origin declType decl =
        in [TcBindingResult (originTermKey origin name) displayName declType]
     _ -> []
 
-classBindings :: TcKinds -> (Text, Text) -> TcClassAnnotation -> [TcBindingResult]
+classBindings :: TcKinds -> TcModuleIdentity -> TcClassAnnotation -> [TcBindingResult]
 classBindings kinds origin classAnn =
   [ TcBindingResult (originTermKey origin (tcClassMethodName method)) (tcClassMethodName method) (tcClassMethodType method)
   | method <- tcClassMethods classAnn
@@ -106,7 +105,7 @@ classDefaultWorkerType kinds classAnnotation method =
            in foldr TcForAllTy qualifiedBody tyVars
     _ -> tcClassMethodType method
 
-dataConBindings :: TcWiring -> (Text, Text) -> DataConDecl -> [TcBindingResult]
+dataConBindings :: TcWiring -> TcModuleIdentity -> DataConDecl -> [TcBindingResult]
 dataConBindings wiring origin dataConDecl =
   case dataConTc dataConDecl of
     Just ty ->
@@ -115,7 +114,7 @@ dataConBindings wiring origin dataConDecl =
       ]
     Nothing -> []
 
-recordSelectorBindings :: (Text, Text) -> DataConDecl -> [TcBindingResult]
+recordSelectorBindings :: TcModuleIdentity -> DataConDecl -> [TcBindingResult]
 recordSelectorBindings origin declaration =
   case dataConTc declaration of
     Just ty -> selectorBindingsFromConstructorType ty declaration

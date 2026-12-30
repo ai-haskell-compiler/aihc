@@ -274,7 +274,6 @@ import Aihc.Resolve
   ( Entity (..),
     GlobalName (..),
     ModuleSource,
-    PackageId,
     RecKnotVariables (..),
     ResolutionNamespace (..),
     ResolutionResult (..),
@@ -299,7 +298,6 @@ import Aihc.Tc.Annotations
     TcInstanceAnnotation,
     TcInstanceMethodAnnotation,
     TcMatchArityCast,
-    TcModuleIdentity,
     TcOccurrence,
     TcPatternAnnotation,
     TcRecStmt,
@@ -309,7 +307,7 @@ import Aihc.Tc.Annotations
 import Aihc.Tc.Env (DataFamilyInstanceInfo, TypeFamilyInstanceInfo)
 import Aihc.Tc.Error (TcDiagnostic)
 import Aihc.Tc.Evidence (EvVar)
-import Aihc.Tc.Types (TcType, TyCon)
+import Aihc.Tc.Types (TcModuleIdentity (..), TcType, TyCon, globalNameModuleIdentity)
 import Control.Applicative ((<|>))
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
@@ -436,10 +434,10 @@ resolvedBinderEntity = fmap resolutionTarget . binderResolved
 
 -- | The package and the module that define the top-level entity a name
 -- occurrence stands for. A local binder or built-in syntax gives 'Nothing'.
-resolvedNameOrigin :: Name -> Maybe (PackageId, Text)
+resolvedNameOrigin :: Name -> Maybe TcModuleIdentity
 resolvedNameOrigin name =
   case resolvedNameEntity name of
-    Just (EntityGlobal global) -> Just (globalNamePackage global, globalNameModule global)
+    Just (EntityGlobal global) -> Just (globalNameModuleIdentity global)
     _ -> Nothing
 
 -- | The selector name of each record field label of one declaration. A

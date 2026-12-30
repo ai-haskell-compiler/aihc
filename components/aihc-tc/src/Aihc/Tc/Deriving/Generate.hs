@@ -89,7 +89,7 @@ import Data.Text qualified as T
 -- strategy or class the generator does not support reports a warning and
 -- produces no instance.
 -- | The instance declarations of the selected deriving plans of a module.
-generateDerivedInstances :: (TcDerivingPlan -> Bool) -> (Text, Text) -> Module -> TcM [Decl]
+generateDerivedInstances :: (TcDerivingPlan -> Bool) -> TcModuleIdentity -> Module -> TcM [Decl]
 generateDerivedInstances selected origin modu = do
   references <- getDerivingReferences
   primPackage <- getPrimPackage
@@ -97,7 +97,7 @@ generateDerivedInstances selected origin modu = do
   tables <- isDerivingTablesEnabled
   concat <$> mapM (declDerivedInstances tables selected references primPackage unlifted origin) (moduleDecls modu)
 
-declDerivedInstances :: Bool -> (TcDerivingPlan -> Bool) -> DerivingReferences -> PackageId -> [(UnliftedFieldType, UnliftedFieldReferences)] -> (Text, Text) -> Decl -> TcM [Decl]
+declDerivedInstances :: Bool -> (TcDerivingPlan -> Bool) -> DerivingReferences -> PackageId -> [(UnliftedFieldType, UnliftedFieldReferences)] -> TcModuleIdentity -> Decl -> TcM [Decl]
 declDerivedInstances tables selected references primPackage unlifted origin decl =
   case decl of
     DeclSourceSpan _ inner -> declDerivedInstances tables selected references primPackage unlifted origin inner
@@ -125,10 +125,10 @@ data Gen = Gen
     genPlan :: !TcDerivingPlan,
     -- | Package and module of the class, where its methods live, and where
     -- a reference of the class package comes from.
-    genClassOrigin :: !(Text, Text)
+    genClassOrigin :: !TcModuleIdentity
   }
 
-generatePlan :: Bool -> TcKinds -> DerivingReferences -> PackageId -> [(UnliftedFieldType, UnliftedFieldReferences)] -> (Text, Text) -> Decl -> TcDerivingPlan -> TcM (Maybe Decl)
+generatePlan :: Bool -> TcKinds -> DerivingReferences -> PackageId -> [(UnliftedFieldType, UnliftedFieldReferences)] -> TcModuleIdentity -> Decl -> TcDerivingPlan -> TcM (Maybe Decl)
 generatePlan tables kinds references primPackage unlifted origin sourceDecl plan =
   case supportedStrategy of
     Left message -> do
@@ -1410,7 +1410,7 @@ constructorNameExpr gen constructor =
     (referenceExpr gen derivingLiftDataConName)
     [stringExpr gen (packageIdText packageId), stringExpr gen moduleName', stringExpr gen (dciName constructor)]
   where
-    (packageId, moduleName') = dciOrigin constructor
+    TcModuleIdentity packageId moduleName' = dciOrigin constructor
 
 -- * Data
 
@@ -2441,15 +2441,15 @@ constructorName :: Gen -> DataConInfo -> Name
 constructorName gen constructor =
   resolvedName (genSpan gen) packageId moduleName' (constructorNameType text) ResolutionNamespaceTerm text
   where
-    (packageId, moduleName') = dciOrigin constructor
+    TcModuleIdentity packageId moduleName' = dciOrigin constructor
     text = dciName constructor
 
 -- | A resolved occurrence of a method of the class being derived.
 methodExpr :: Gen -> Text -> Expr
 methodExpr gen name =
-  at gen $ EVar (resolvedName (genSpan gen) (PackageId packageId) moduleName' (variableNameType name) ResolutionNamespaceTerm name)
+  at gen $ EVar (resolvedName (genSpan gen) packageId moduleName' (variableNameType name) ResolutionNamespaceTerm name)
   where
-    (packageId, moduleName') = genClassOrigin gen
+    TcModuleIdentity packageId moduleName' = genClassOrigin gen
 
 methodApp :: Gen -> Text -> [Expr] -> Expr
 methodApp gen name = applyN gen (methodExpr gen name)
@@ -2470,7 +2470,7 @@ referenceSyntaxOf gen reference =
 -- was found in.
 referenceIdentityOf :: Gen -> DerivingReference -> (PackageId, Text, Text)
 referenceIdentityOf gen =
-  referenceIdentity (genPrimPackage gen) (PackageId (fst (genClassOrigin gen)))
+  referenceIdentity (genPrimPackage gen) (moduleIdentityPackage (genClassOrigin gen))
 
 referenceExpr :: Gen -> (DerivingReferences -> DerivingReference) -> Expr
 referenceExpr gen select = at gen (EVar (referenceSyntax gen select))

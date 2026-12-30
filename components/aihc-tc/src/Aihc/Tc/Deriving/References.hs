@@ -43,6 +43,7 @@ where
 
 import Aihc.Parser.Syntax (NameType (..))
 import Aihc.Resolve (PackageId (..), ResolutionNamespace (..))
+import Aihc.Tc.Types (TcModuleIdentity (..))
 import Data.Text (Text)
 
 -- | The resolved identity of one library name.
@@ -95,9 +96,9 @@ referenceIdentity primPackage classPackage reference =
         ReferenceClassPackage -> classPackage
 
 -- | Whether a class declared in one package and module is the located one.
-stockClassLocationMatches :: (Text, Text) -> StockClassLocation -> Text -> Bool
-stockClassLocationMatches (packageIdentity, moduleName) location className =
-  maybe True (== PackageId packageIdentity) (stockLocationPackage location)
+stockClassLocationMatches :: TcModuleIdentity -> StockClassLocation -> Text -> Bool
+stockClassLocationMatches (TcModuleIdentity package moduleName) location className =
+  maybe True (== package) (stockLocationPackage location)
     && moduleName == stockLocationModule location
     && className == stockLocationName location
 

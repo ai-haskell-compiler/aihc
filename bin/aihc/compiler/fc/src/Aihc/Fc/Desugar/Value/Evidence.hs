@@ -57,7 +57,7 @@ import Aihc.Tc.Evidence qualified as Ev
 import Aihc.Tc.Kind (typeVariableUniques)
 import Aihc.Tc.Match (matchConstructorResult, matchTypes)
 import Aihc.Tc.Syntax qualified as Syn
-import Aihc.Tc.Types (Exact (..), Pred (..), TcType (..), TyCon, TyVarId, Unique (..), addrRep, applySubst, applySubstPred, intRep, mkTyConWithOrigin, tvUnique, tyConModuleName, tyConName, tyConPackageId, word64Rep, wordRep)
+import Aihc.Tc.Types (Exact (..), Pred (..), TcModuleIdentity (..), TcType (..), TyCon, TyVarId, Unique (..), addrRep, applySubst, applySubstPred, intRep, mkTyConWithOrigin, tvUnique, tyConModuleName, tyConName, tyConPackageId, word64Rep, wordRep)
 import Aihc.Tc.Types qualified as Tc
 import Control.Applicative ((<|>))
 import Control.Monad (unless, zipWithM)
@@ -87,7 +87,7 @@ desugarRecordSelection :: Int -> Text -> TcType -> TcType -> Binder -> [DataConI
 desugarRecordSelection constructorCount label scrutineeType fieldType argument constructors = do
   facts <- gets vsFacts
   let constructorKey constructor =
-        let (package, moduleName') = dciOrigin constructor
+        let TcModuleIdentity package moduleName' = dciOrigin constructor
          in GlobalTerm package moduleName' (dciName constructor)
       newtypeInfos = [dataType | constructor <- constructors, Just dataType <- [newtypeConstructorOf (constructorKey constructor) facts]]
       familyInfos = [info | constructor <- constructors, Just info <- [familyConstructorOf (constructorKey constructor) facts]]
@@ -147,7 +147,7 @@ recordSelectorAlternative label scrutineeType fieldType constructor =
     Nothing -> pure []
     Just index -> do
       substitution <- fromMaybe Map.empty <$> constructorSubstitution constructor scrutineeType
-      let (package, moduleName') = dciOrigin constructor
+      let TcModuleIdentity package moduleName' = dciOrigin constructor
           constructorNameOf = Name (dciName constructor) SortDataConstructor (OriginTop package moduleName')
           existentials = dciExTyVars constructor
           reps = [applySubstRep substitution (dcfiRep field) | field <- dciFields constructor]
@@ -454,8 +454,7 @@ desugarEvidence evidence =
         Just binder -> pure (ExVar (binderName binder))
         Nothing -> failValue ("missing given dictionary for " <> show predicate)
     Ev.EvDict origin dictionaryName types subEvidence -> do
-      let (packageName, moduleName') = origin
-          package = PackageId packageName
+      let TcModuleIdentity package moduleName' = origin
           name = Name dictionaryName SortValue (OriginTop package moduleName')
       declaredType <- lookupBindingType (GlobalTerm package moduleName' dictionaryName)
       let build = do
@@ -516,18 +515,18 @@ desugarEvidence evidence =
       ExTyApp <$> desugarEvidence function <*> convertCheckedType argument
     Ev.EvDictApp function argument ->
       ExApp <$> desugarEvidence function <*> desugarEvidence argument
-    Ev.EvCallStackPush (packageName, moduleName') function site parent -> desugarCallStackPush (packageName, moduleName') function site parent
+    Ev.EvCallStackPush origin function site parent -> desugarCallStackPush origin function site parent
     Ev.EvCallStackEmpty origin -> desugarCallStackEmpty origin
-    Ev.EvExceptionContextEmpty (packageName, moduleName') ->
-      pure (ExVar (Name "emptyExceptionContext" SortValue (OriginTop (PackageId packageName) moduleName')))
+    Ev.EvExceptionContextEmpty (TcModuleIdentity packageName moduleName') ->
+      pure (ExVar (Name "emptyExceptionContext" SortValue (OriginTop packageName moduleName')))
     Ev.EvHasField classTyCon classArguments recordType fieldType label constructorKeys -> withoutEvidenceScope $ do
       -- The dictionary of the one-method class holds a function that
       -- selects the field from the record.
       facts <- gets vsFacts
       let constructors =
             [ constructor
-            | (package, moduleName', name) <- constructorKeys,
-              constructor <- constructorsAt (PackageId package, moduleName') name facts
+            | (origin, name) <- constructorKeys,
+              constructor <- constructorsAt origin name facts
             ]
       argument <- freshBinder "$record" recordType
       selection <- desugarRecordSelection (length constructors) label recordType fieldType argument constructors
@@ -665,19 +664,19 @@ matchDictionary classTyCon scrutinee caseBinder resultType fields body = do
 -- @GHC.Internal.Stack.Types@ reads them. The occurrences of a module share
 -- the second literal. A program has many occurrences, so an expression that
 -- makes the location here would be a large part of its code.
-desugarCallStackPush :: (Text, Text) -> Text -> Ev.CallSite -> Ev.EvTerm -> ValueM Expr
-desugarCallStackPush (packageName, moduleName') function site parent = do
+desugarCallStackPush :: TcModuleIdentity -> Text -> Ev.CallSite -> Ev.EvTerm -> ValueM Expr
+desugarCallStackPush (TcModuleIdentity packageName moduleName') function site parent = do
   parent' <- desugarEvidence parent
-  (currentPackage, currentModule) <- gets vsModuleOrigin
+  TcModuleIdentity currentPackage currentModule <- gets vsModuleOrigin
   let number select = T.pack (show (select site))
   siteLiteral <- desugarUtf8AddrLiteral (T.intercalate "\n" [function, number Ev.callSiteStartLine, number Ev.callSiteStartColumn, number Ev.callSiteEndLine, number Ev.callSiteEndColumn])
   fileLiteral <- desugarUtf8AddrLiteral (T.intercalate "\n" [packageIdText currentPackage, currentModule, Ev.callSiteFile site])
-  pure (foldl ExApp (ExVar (Name "pushCallSite#" SortValue (OriginTop (PackageId packageName) moduleName'))) [siteLiteral, fileLiteral, parent'])
+  pure (foldl ExApp (ExVar (Name "pushCallSite#" SortValue (OriginTop packageName moduleName'))) [siteLiteral, fileLiteral, parent'])
 
 -- | The call stack of an occurrence that starts a new stack.
-desugarCallStackEmpty :: (Text, Text) -> ValueM Expr
-desugarCallStackEmpty (packageName, moduleName') =
-  pure (ExVar (Name "emptyCallStack" SortValue (OriginTop (PackageId packageName) moduleName')))
+desugarCallStackEmpty :: TcModuleIdentity -> ValueM Expr
+desugarCallStackEmpty (TcModuleIdentity packageName moduleName') =
+  pure (ExVar (Name "emptyCallStack" SortValue (OriginTop packageName moduleName')))
 
 -- | A boxed string literal, for source literals and compiler-generated code
 -- alike.
@@ -739,7 +738,7 @@ isSurrogate character = character >= '\xD800' && character <= '\xDFFF'
 -- is its constructor applied to the literal type and that value. A natural
 -- goes through the 'Integer' builder, which already spells a value past
 -- @maxWord@, and then through the primitive conversion.
-desugarTypeLitEvidence :: Maybe (Text, Text) -> TcType -> Tc.TyLit -> ValueM Expr
+desugarTypeLitEvidence :: Maybe TcModuleIdentity -> TcType -> Tc.TyLit -> ValueM Expr
 desugarTypeLitEvidence origin ty literal = do
   charHashType <- TyCon <$> primitiveName "GHC.Prim" "Char#" SortTypeConstructor
   (className, value) <-
@@ -754,20 +753,16 @@ desugarTypeLitEvidence origin ty literal = do
         constructor <- boxedCharConstructor
         representation <- convertRuntimeRep (wordRep kinds)
         pure ("KnownChar", ExApp (ExVar constructor) (ExLit (LitChar representation character) charHashType))
-  classOrigin <-
-    case origin of
-      Just (packageName, moduleName') -> pure (PackageId packageName, moduleName')
-      Nothing -> failValue ("type-literal evidence has no origin for " <> T.unpack className)
-  let (package, moduleName') = classOrigin
-      classTyCon = mkTyConWithOrigin package moduleName' className 1
+  TcModuleIdentity package moduleName' <- maybe (failValue ("type-literal evidence has no origin for " <> T.unpack className)) pure origin
+  let classTyCon = mkTyConWithOrigin package moduleName' className 1
   typeArguments <- convertTyConApplicationArguments classTyCon [ty]
   buildDictionary classTyCon typeArguments [value]
 
-desugarTypeableLiteral :: Maybe (Text, Text) -> TcType -> Maybe (Text, Text) -> Text -> Ev.EvTerm -> ValueM Expr
+desugarTypeableLiteral :: Maybe TcModuleIdentity -> TcType -> Maybe TcModuleIdentity -> Text -> Ev.EvTerm -> ValueM Expr
 desugarTypeableLiteral origin ty helperOrigin helper evidence = do
   singleton <- desugarEvidence evidence
   function <- case helperOrigin of
-    Just (packageName, moduleName') -> pure (Name helper SortValue (OriginTop (PackageId packageName) moduleName'))
+    Just (TcModuleIdentity packageName moduleName') -> pure (Name helper SortValue (OriginTop packageName moduleName'))
     Nothing -> typeableName origin "Type.Reflection.Literal" helper SortValue
   argument <- convertCheckedType ty
   className <- typeableName origin "Type.Reflection" "Typeable" SortTypeConstructor
@@ -777,7 +772,7 @@ desugarTypeableLiteral origin ty helperOrigin helper evidence = do
 
 -- | The representation of @f x@ is @mkTrApp@ of the representations of
 -- @f@ and @x@.
-desugarTypeableApp :: Maybe (Text, Text) -> TcType -> TcType -> Ev.EvTerm -> Ev.EvTerm -> ValueM Expr
+desugarTypeableApp :: Maybe TcModuleIdentity -> TcType -> TcType -> Ev.EvTerm -> Ev.EvTerm -> ValueM Expr
 desugarTypeableApp origin function argument functionEvidence argumentEvidence = do
   className <- typeableName origin "Type.Reflection" "Typeable" SortTypeConstructor
   selector <- typeableName origin "Type.Reflection" "typeRep#" SortValue
@@ -797,7 +792,7 @@ desugarTypeableApp origin function argument functionEvidence argumentEvidence = 
       typeableDictionary className resultArguments representation
     _ -> failValue "Typeable evidence for an application has no kind arguments"
 
-desugarTypeableEvidence :: Maybe (Text, Text) -> TcType -> Ev.TypeableTyCon -> [(TcType, Ev.EvTerm)] -> [Ev.EvTerm] -> ValueM Expr
+desugarTypeableEvidence :: Maybe TcModuleIdentity -> TcType -> Ev.TypeableTyCon -> [(TcType, Ev.EvTerm)] -> [Ev.EvTerm] -> ValueM Expr
 desugarTypeableEvidence origin rawTy constructor kindArguments argumentEvidence = do
   let ty = kindedTypeableType rawTy kindArguments
   (_, _, _, argumentTypes) <- typeableTypeView ty
@@ -809,7 +804,7 @@ desugarTypeableEvidence origin rawTy constructor kindArguments argumentEvidence 
   typeArguments <- typeableTypeArguments className ty
   typeableDictionary className typeArguments representation
 
-desugarTypeableArgument :: Maybe (Text, Text) -> TcType -> Ev.EvTerm -> ValueM Expr
+desugarTypeableArgument :: Maybe TcModuleIdentity -> TcType -> Ev.EvTerm -> ValueM Expr
 desugarTypeableArgument origin rawTy evidence = do
   dictionary <- desugarEvidence evidence
   selector <- typeableName origin "Type.Reflection" "typeRep#" SortValue
@@ -836,7 +831,7 @@ kindedTypeableType ty kindArguments =
           foldl TcAppTy (TcKindedTyCon tyCon (map fst kindArguments)) (arguments <> appliedArguments)
     _ -> ty
 
-desugarTypeRepresentation :: Maybe (Text, Text) -> TcType -> Ev.TypeableTyCon -> [Expr] -> [Expr] -> ValueM Expr
+desugarTypeRepresentation :: Maybe TcModuleIdentity -> TcType -> Ev.TypeableTyCon -> [Expr] -> [Expr] -> ValueM Expr
 desugarTypeRepresentation origin ty constructor kindRepresentations arguments = do
   someTypeRepName <- typeableName origin "Type.Reflection" "SomeTypeRep" SortTypeConstructor
   typeRepConstructor <- typeableName origin "Type.Reflection" "TypeRep" SortDataConstructor
@@ -960,12 +955,12 @@ desugarFcList elementType elements = do
 --
 -- A name reached this way does not go through the export list of the module
 -- that defines it, so the module has to keep it public.
-typeableName :: Maybe (Text, Text) -> Text -> Text -> Sort -> ValueM Name
+typeableName :: Maybe TcModuleIdentity -> Text -> Text -> Sort -> ValueM Name
 typeableName origin fallbackModule name sort =
   case origin of
-    Just (packageName, moduleName') ->
+    Just (TcModuleIdentity packageName moduleName') ->
       let selectedModule = if fallbackModule == "Type.Reflection" then moduleName' else fallbackModule
-       in pure (Name name sort (OriginTop (PackageId packageName) selectedModule))
+       in pure (Name name sort (OriginTop packageName selectedModule))
     Nothing -> failValue ("Typeable evidence has no origin for " <> T.unpack name)
 
 -- | The @Typeable@ dictionary of a type representation.

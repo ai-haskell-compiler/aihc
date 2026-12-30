@@ -7,7 +7,6 @@ module Aihc.Tc.Generate.Decl.Annotate
   )
 where
 
-import Aihc.Resolve (PackageId (..))
 import Aihc.Tc.Annotations
   ( TcAnnotated (..),
     TcAnnotation (..),
@@ -119,7 +118,7 @@ annotateModuleTc checkedValueTypes m = do
   decls <- mapM (annotateDeclTc (resolvedModuleOrigin m) classMethods checkedValueTypes False) (moduleDecls m)
   pure (m {moduleDecls = decls})
 
-annotateDeclTc :: (Text, Text) -> Map Text [Text] -> Map Text TcType -> Bool -> Decl -> TcM Decl
+annotateDeclTc :: TcModuleIdentity -> Map Text [Text] -> Map Text TcType -> Bool -> Decl -> TcM Decl
 annotateDeclTc origin classMethods checkedValueTypes derived decl =
   case decl of
     DeclInstance instanceDecl
@@ -276,19 +275,19 @@ annotateName :: TcAnnotation -> Name -> Name
 annotateName tcAnn name =
   name {nameTc = nameTc name <|> Just (fromTcAnnotation tcAnn)}
 
-annotateTypeFamilyInstTc :: (Text, Text) -> TypeFamilyInst -> TcM Decl
-annotateTypeFamilyInstTc (packageName, moduleName') familyInst = do
+annotateTypeFamilyInstTc :: TcModuleIdentity -> TypeFamilyInst -> TcM Decl
+annotateTypeFamilyInstTc home@(TcModuleIdentity packageName moduleName') familyInst = do
   let expectedKeys =
         map
-          (TcAxiomKey (PackageId packageName) moduleName')
-          (sourceTypeFamilyAxiomNames (packageName, moduleName') Nothing (typeFamilyInstLhs familyInst) (typeFamilyInstRhs familyInst))
+          (TcAxiomKey packageName moduleName')
+          (sourceTypeFamilyAxiomNames home Nothing (typeFamilyInstLhs familyInst) (typeFamilyInstRhs familyInst))
   familyInstances <- getTypeFamilyInstanceMap
   case listToMaybe (mapMaybe (`Map.lookup` familyInstances) expectedKeys) of
     Just familyInstance ->
       pure (DeclTypeFamilyInst familyInst {typeFamilyInstInfo = Just familyInstance})
     Nothing -> pure (DeclTypeFamilyInst familyInst)
 
-annotateDataFamilyInstTc :: (Text, Text) -> DataFamilyInst -> TcM Decl
+annotateDataFamilyInstTc :: TcModuleIdentity -> DataFamilyInst -> TcM Decl
 annotateDataFamilyInstTc origin familyInst = do
   -- 'registerDataFamilyInstance' keys the constructors by the checked
   -- head, which is the data family itself.

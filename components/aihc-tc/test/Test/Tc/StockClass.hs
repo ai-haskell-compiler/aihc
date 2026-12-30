@@ -23,6 +23,7 @@ import Aihc.Tc.Deriving.References
     stockClassLocationMatches,
   )
 import Aihc.Tc.Deriving.StockClass (StockClass (..), lookupStockClass, stockClasses)
+import Aihc.Tc.Types (TcModuleIdentity (..))
 import Data.List (group, sort)
 import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
@@ -86,11 +87,11 @@ referenceTests =
         assertEqual
           "same package"
           True
-          (stockClassLocationMatches ("aihc-prim", "GHC.Classes") (StockClassLocation (Just prim) "GHC.Classes" "Eq") "Eq")
+          (stockClassLocationMatches (TcModuleIdentity "aihc-prim" "GHC.Classes") (StockClassLocation (Just prim) "GHC.Classes" "Eq") "Eq")
         assertEqual
           "another package"
           False
-          (stockClassLocationMatches ("user-package", "GHC.Classes") (StockClassLocation (Just prim) "GHC.Classes" "Eq") "Eq"),
+          (stockClassLocationMatches (TcModuleIdentity "user-package" "GHC.Classes") (StockClassLocation (Just prim) "GHC.Classes" "Eq") "Eq"),
       -- A class the configuration cannot name the package of is matched by
       -- module and name alone. A user class that repeats both is then stock,
       -- and the generator reports the helpers it does not have.
@@ -98,16 +99,16 @@ referenceTests =
         assertEqual
           "any package"
           True
-          (stockClassLocationMatches ("user-package", "GHC.Internal.TH.Lift") (StockClassLocation Nothing "GHC.Internal.TH.Lift" "Lift") "Lift"),
+          (stockClassLocationMatches (TcModuleIdentity "user-package" "GHC.Internal.TH.Lift") (StockClassLocation Nothing "GHC.Internal.TH.Lift" "Lift") "Lift"),
       testCase "a location still demands the module and the name" $ do
         assertEqual
           "another module"
           False
-          (stockClassLocationMatches ("aihc-prim", "User.Classes") (StockClassLocation Nothing "GHC.Classes" "Eq") "Eq")
+          (stockClassLocationMatches (TcModuleIdentity "aihc-prim" "User.Classes") (StockClassLocation Nothing "GHC.Classes" "Eq") "Eq")
         assertEqual
           "another class"
           False
-          (stockClassLocationMatches ("aihc-prim", "GHC.Classes") (StockClassLocation Nothing "GHC.Classes" "Eq") "Ord")
+          (stockClassLocationMatches (TcModuleIdentity "aihc-prim" "GHC.Classes") (StockClassLocation Nothing "GHC.Classes" "Eq") "Ord")
     ]
   where
     classPackage = PackageId "aihc-internal-0.1-abc"

@@ -16,7 +16,6 @@ module Aihc.Tc.Generate.Decl.KindScheme
   )
 where
 
-import Aihc.Resolve (PackageId (..))
 import Aihc.Tc.Env (AssociatedTypeInfo (..), ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo (..), addInstanceEnv, instanceEnvSince)
 import Aihc.Tc.Finalize (recordSchemeKindArguments)
 import Aihc.Tc.Generalize (collectMetaVars, predMetaVars, reachableMetaVars)
@@ -351,8 +350,7 @@ defaultGlobalKindMetas initialKeys = do
       -- variable of the default equation. The equations of the instances
       -- come later and share its meta-variable. Thus the default equation
       -- binds it here, before the kinds get their defaults.
-      let (package, moduleName') = tfiiOrigin equation
-      polyKinds <- isPolyKindOrigin (packageIdText package, moduleName')
+      polyKinds <- isPolyKindOrigin (tfiiOrigin equation)
       kindArgumentVariables <-
         if polyKinds
           then do
@@ -388,8 +386,7 @@ defaultGlobalKindMetas initialKeys = do
     defaultTypeFamilyInstanceKinds info = do
       -- Keep the kind variables from the family declaration in each equation.
       -- A standalone kind signature can supply them without PolyKinds.
-      let (package, moduleName') = tfiiOrigin info
-      polyKinds <- isPolyKindOrigin (packageIdText package, moduleName')
+      polyKinds <- isPolyKindOrigin (tfiiOrigin info)
       familyInfo <- maybe (pure Nothing) lookupTyConByIdentity (headTyCon (tfiiLeft info))
       let hasKindVariables = case tciKindScheme <$> familyInfo of
             Just (ForAll variables _ _) -> not (null variables)

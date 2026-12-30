@@ -722,7 +722,7 @@ batchInstances environment owner =
   [ InstanceInfo
       { iiClass = tcDerivingClassTyCon plan,
         iiDictName = "$fDerivingTrial" <> T.pack (show index),
-        iiDictOrigin = ("", ""),
+        iiDictOrigin = TcModuleIdentity "" "",
         iiDictType = foldr TcForAllTy (TcQualTy context (TcTyCon (tcDerivingClassTyCon plan) (tcDerivingHeadTypes plan))) (tcDerivingTyVars plan),
         iiTyVars = tcDerivingTyVars plan,
         iiContext = context,

@@ -109,9 +109,9 @@ tcPatSynDecl sigs groupId decl patSyn = do
       pat = patSynDeclPat patSyn
       failedResult = TcDeclGroupResult groupId [] Nothing
   key <- resolvedUnqualifiedTermKey binder
-  (package, moduleName') <-
+  home@(TcModuleIdentity package moduleName') <-
     case key of
-      EntityGlobal global -> pure (globalNamePackage global, globalNameModule global)
+      EntityGlobal global -> pure (globalNameModuleIdentity global)
       _ -> abortTc ("pattern synonym " <> T.unpack name <> " is not a top-level binder")
   completeAt <- declaredCompletePatSyn key
   case mapM (`patternVarBinder` pat) argNames of
@@ -194,7 +194,7 @@ tcPatSynDecl sigs groupId decl patSyn = do
                       addPatSyn
                         PatSynInfo
                           { psiName = name,
-                            psiOrigin = (package, moduleName'),
+                            psiOrigin = home,
                             psiArity = arity,
                             psiFields = patSynRecordFields (patSynDeclArgs patSyn),
                             psiDirection = direction,
@@ -466,7 +466,7 @@ registerDeclaredRecordPatSyn decl =
                 key
                 RecordHead
                   { rhName = globalNameText global,
-                    rhOrigin = (globalNamePackage global, globalNameModule global),
+                    rhOrigin = globalNameModuleIdentity global,
                     rhFields = map Just fields,
                     rhStrictFields = map (const False) fields
                   }
@@ -485,12 +485,12 @@ registerCompletePatSyn decl =
     _ -> pure ()
 
 -- | Register a @COMPLETE@ pragma for the check of incomplete patterns.
-registerCompleteSet :: (Text, Text) -> Decl -> TcM ()
-registerCompleteSet (package, moduleName') decl =
+registerCompleteSet :: TcModuleIdentity -> Decl -> TcM ()
+registerCompleteSet home decl =
   case peelDeclSourceSpan decl of
     DeclComplete names typeName
       | Just members <- mapM (fmap resolutionTarget . termResolved) names ->
-          addCompleteSet (CompleteSet (PackageId package, moduleName') members (resolvedGlobal =<< typeResolved =<< typeName))
+          addCompleteSet (CompleteSet home members (resolvedGlobal =<< typeResolved =<< typeName))
     _ -> pure ()
   where
     resolvedGlobal resolution =
