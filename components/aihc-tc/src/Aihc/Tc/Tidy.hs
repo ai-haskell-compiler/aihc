@@ -10,8 +10,6 @@ module Aihc.Tc.Tidy
   ( tidyDiagnostic,
     tidyErrorKind,
     tidyType,
-    typeMetas,
-    predMetas,
   )
 where
 
@@ -105,52 +103,19 @@ orderedNub = go Set.empty
       | Set.member unique seen = go seen rest
       | otherwise = unique : go (Set.insert unique seen) rest
 
-typeMetas :: TcType -> [Unique]
-typeMetas ty =
-  case ty of
-    TcMetaTv unique -> [unique]
-    TcArrowTy -> []
-    TcTyLit {} -> []
-    TcTyVar {} -> []
-    TcKindedTyCon _ kindArgs -> concatMap typeMetas kindArgs
-    TcTyConApp _ kindArgs args -> concatMap typeMetas kindArgs <> concatMap typeMetas args
-    TcFunTy argument result -> typeMetas argument ++ typeMetas result
-    TcForAllTy _ body -> typeMetas body
-    TcQualTy preds body -> concatMap predMetas preds ++ typeMetas body
-    TcAppTy function argument -> typeMetas function ++ typeMetas argument
-
-predMetas :: Pred -> [Unique]
-predMetas predicate =
-  case predicate of
-    ClassPredApp _ classKindArguments args -> concatMap typeMetas (classKindArguments <> args)
-    EqPred left right -> typeMetas left ++ typeMetas right
-    IParamPred _ payload -> typeMetas payload
-    IrredPred constraint -> typeMetas constraint
-    QuantifiedPred _ antecedents consequent -> concatMap predMetas antecedents ++ predMetas consequent
-
 typeNames :: TcType -> [Text]
 typeNames ty =
   case ty of
-    TcMetaTv {} -> []
-    TcArrowTy -> []
-    TcTyLit {} -> []
     TcTyVar tv -> [tvName tv]
-    TcKindedTyCon _ kindArgs -> concatMap typeNames kindArgs
-    TcTyConApp _ kindArgs args -> concatMap typeNames kindArgs <> concatMap typeNames args
-    TcFunTy argument result -> typeNames argument ++ typeNames result
     TcForAllTy tv body -> tvName tv : typeNames body
-    TcQualTy preds body -> concatMap predNames preds ++ typeNames body
-    TcAppTy function argument -> typeNames function ++ typeNames argument
+    _ -> foldMapTypeParts predNames typeNames ty
 
 predNames :: Pred -> [Text]
 predNames predicate =
   case predicate of
-    ClassPredApp _ classKindArguments args -> concatMap typeNames (classKindArguments <> args)
-    EqPred left right -> typeNames left ++ typeNames right
-    IParamPred _ payload -> typeNames payload
-    IrredPred constraint -> typeNames constraint
     QuantifiedPred variables antecedents consequent ->
       map tvName variables ++ concatMap predNames antecedents ++ predNames consequent
+    _ -> foldMapPredParts (const mempty) typeNames predicate
 
 tidyTypeWith :: TidyEnv -> TcType -> TcType
 tidyTypeWith env ty =

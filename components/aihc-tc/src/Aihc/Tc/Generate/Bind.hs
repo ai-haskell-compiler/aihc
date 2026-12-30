@@ -1334,11 +1334,7 @@ kindedFamilyEquality isFamily left right = any familyOfMeta [left, right]
 predKindedMetaVars :: Pred -> [Unique]
 predKindedMetaVars predicate =
   case predicate of
-    ClassPredApp _ classKindArguments arguments -> concatMap typeMetaVars (classKindArguments <> arguments)
-    EqPred left right -> typeMetaVars left <> typeMetaVars right
-    IParamPred _ payload -> typeMetaVars payload
-    IrredPred constraint -> typeMetaVars constraint
-    QuantifiedPred _ antecedents consequent -> concatMap predKindedMetaVars antecedents <> predKindedMetaVars consequent
+    _ -> foldMapPredParts predKindedMetaVars typeMetaVars predicate
 
 -- | Binders that the monomorphism restriction applies to: pattern bindings
 -- and function bindings without arguments.
@@ -1386,15 +1382,7 @@ typeMetaVars :: TcType -> [Unique]
 typeMetaVars ty =
   case ty of
     TcMetaTv unique -> [unique]
-    TcArrowTy -> []
-    TcTyLit {} -> []
-    TcTyVar _ -> []
-    TcKindedTyCon _ kindArgs -> concatMap typeMetaVars kindArgs
-    TcTyConApp _ kindArgs args -> concatMap typeMetaVars kindArgs <> concatMap typeMetaVars args
-    TcFunTy a b -> typeMetaVars a ++ typeMetaVars b
-    TcForAllTy _ body -> typeMetaVars body
-    TcQualTy ps body -> concatMap predMetaVars ps ++ typeMetaVars body
-    TcAppTy f a -> typeMetaVars f ++ typeMetaVars a
+    _ -> foldMapTypeParts predMetaVars typeMetaVars ty
 
 -- | The type variables that the signatures of a local group scope over
 -- their bindings, by binder.
@@ -2454,33 +2442,3 @@ hasPartialTypeSig decl =
     DeclTypeSig _ ty -> hasWildcardType ty
     _ -> False
 
--- | The uniques of the type variables of a type that no forall of the type
--- binds.
-typeFreeTyVars :: TcType -> Set.Set Unique
-typeFreeTyVars ty =
-  case ty of
-    TcTyVar tyVar -> Set.insert (tvUnique tyVar) (typeFreeTyVars (tvKind tyVar))
-    TcMetaTv {} -> Set.empty
-    TcArrowTy -> Set.empty
-    TcTyLit {} -> Set.empty
-    TcKindedTyCon _ kindArguments -> Set.unions (map typeFreeTyVars kindArguments)
-    TcTyConApp _ kindArguments arguments -> Set.unions (map typeFreeTyVars (kindArguments <> arguments))
-    TcFunTy argument result -> typeFreeTyVars argument <> typeFreeTyVars result
-    TcForAllTy tyVar body -> Set.delete (tvUnique tyVar) (typeFreeTyVars body)
-    TcQualTy predicates body -> Set.unions (typeFreeTyVars body : map predFreeTyVars predicates)
-    TcAppTy function argument -> typeFreeTyVars function <> typeFreeTyVars argument
-
--- | The uniques of the type variables of a predicate that no quantifier of
--- the predicate binds.
-predFreeTyVars :: Pred -> Set.Set Unique
-predFreeTyVars predicate =
-  case predicate of
-    ClassPredApp _ classKindArguments arguments -> Set.unions (map typeFreeTyVars (classKindArguments <> arguments))
-    EqPred left right -> typeFreeTyVars left <> typeFreeTyVars right
-    IParamPred _ payload -> typeFreeTyVars payload
-    IrredPred constraint -> typeFreeTyVars constraint
-    QuantifiedPred variables antecedents consequent ->
-      foldr
-        (Set.delete . tvUnique)
-        (Set.unions (predFreeTyVars consequent : map predFreeTyVars antecedents))
-        variables

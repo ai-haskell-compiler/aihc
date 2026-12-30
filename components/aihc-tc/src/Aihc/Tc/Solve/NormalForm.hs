@@ -316,12 +316,8 @@ freeVariables = go []
     go bound ty =
       case ty of
         TcTyVar variable -> [ty | tvUnique variable `notElem` bound]
-        TcTyConApp _ kindArguments arguments -> concatMap (go bound) (kindArguments <> arguments)
-        TcFunTy domain range -> go bound domain <> go bound range
-        TcAppTy function argument -> go bound function <> go bound argument
         TcForAllTy variable body -> go (tvUnique variable : bound) body
-        TcQualTy predicates body -> concatMap (inPredicate bound) predicates <> go bound body
-        _ -> []
+        _ -> foldMapTypeParts (inPredicate bound) (go bound) ty
     inPredicate bound predicate =
       case predicate of
         ClassPred _ arguments -> concatMap (go bound) arguments
@@ -570,11 +566,7 @@ containsType from ty =
     || case ty of
       TcKindedTyCon tyCon kindArguments -> tyConKeepsKindArguments tyCon && any (containsType from) kindArguments
       TcTyConApp tyCon kindArguments arguments -> isJust (applicationPrefix from tyCon kindArguments arguments) || any (containsType from) kindArguments || any (containsType from) arguments
-      TcAppTy function argument -> containsType from function || containsType from argument
-      TcFunTy domain range -> containsType from domain || containsType from range
-      TcForAllTy _ body -> containsType from body
-      TcQualTy predicates body -> any inPredicate predicates || containsType from body
-      _ -> False
+      _ -> anyTypePart inPredicate (containsType from) ty
   where
     inPredicate predicate =
       case predicate of

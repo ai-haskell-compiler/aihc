@@ -493,12 +493,7 @@ containsType part = go
     go ty
       | ty == part = True
       | otherwise = case ty of
-          TcTyConApp _ kindArgs args -> any go kindArgs || any go args
-          TcFunTy a b -> go a || go b
-          TcAppTy f a -> go f || go a
-          TcForAllTy _ body -> go body
-          TcQualTy _ body -> go body
-          _ -> False
+          _ -> anyTypePart (const False) go ty
 
 -- | The rewrites that the given equalities allow, each from a type to the
 -- type that replaces it.
@@ -707,13 +702,7 @@ rewritesOfGivens givens = do
       _ -> pure False
     metasOf ty = case ty of
       TcMetaTv unique -> [unique]
-      TcKindedTyCon _ kindArguments -> concatMap metasOf kindArguments
-      TcTyConApp _ kindArguments arguments -> concatMap metasOf (kindArguments <> arguments)
-      TcFunTy argument result -> metasOf argument <> metasOf result
-      TcAppTy function argument -> metasOf function <> metasOf argument
-      TcForAllTy _ body -> metasOf body
-      TcQualTy _ body -> metasOf body
-      _ -> []
+      _ -> foldMapTypeParts (const mempty) metasOf ty
     -- A given between two applications of one constructor gives the
     -- equalities of its arguments, as in GHC. A GADT match gives @(r ': rs)
     -- ~ ('(s, t) ': ts)@, and the parts @r ~ '(s, t)@ and @rs ~ ts@ rewrite
@@ -1192,12 +1181,4 @@ tyVarOccursIn tyVar = go
   where
     go ty = case ty of
       TcTyVar tyVar' -> tvUnique tyVar == tvUnique tyVar'
-      TcMetaTv _ -> False
-      TcArrowTy -> False
-      TcTyLit _ -> False
-      TcKindedTyCon _ kindArgs -> any go kindArgs
-      TcTyConApp _ kindArgs args -> any go kindArgs || any go args
-      TcFunTy a b -> go a || go b
-      TcForAllTy _ body -> go body
-      TcQualTy _ body -> go body
-      TcAppTy f a -> go f || go a
+      _ -> anyTypePart (const False) go ty

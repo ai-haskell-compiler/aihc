@@ -280,22 +280,13 @@ allUniques :: TcType -> [Unique]
 allUniques ty =
   case ty of
     TcTyVar variable -> tvUnique variable : allUniques (tvKind variable)
-    TcTyConApp _ kindArguments arguments -> concatMap allUniques (kindArguments <> arguments)
-    TcFunTy argument result -> allUniques argument <> allUniques result
-    TcAppTy function argument -> allUniques function <> allUniques argument
     TcForAllTy variable body -> allUniques (tvKind variable) <> filter (/= tvUnique variable) (allUniques body)
-    TcQualTy predicates body -> concatMap predicateUniques predicates <> allUniques body
-    TcMetaTv {} -> []
-    TcArrowTy -> []
-    TcTyLit {} -> []
+    _ -> foldMapTypeParts predicateUniques allUniques ty
   where
     predicateUniques predicate =
       case predicate of
-        ClassPredApp _ kindArguments arguments -> concatMap allUniques (kindArguments <> arguments)
-        EqPred left right -> allUniques left <> allUniques right
-        IParamPred _ payload -> allUniques payload
-        IrredPred constraint -> allUniques constraint
         QuantifiedPred binders antecedents consequent -> filter (`notElem` map tvUnique binders) (concatMap predicateUniques (consequent : antecedents))
+        _ -> foldMapPredParts (const mempty) allUniques predicate
 
 -- | What makes two left sides equal. In an infinite overlap, a variable
 -- must be equal to a type that has the variable, as in @F a a@ and
