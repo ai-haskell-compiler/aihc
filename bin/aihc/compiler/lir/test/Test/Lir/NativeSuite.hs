@@ -7,6 +7,7 @@ module Test.Lir.NativeSuite
   ( NativeBackend (..),
     SnapshotFixture (..),
     snapshotFixture,
+    evaluationTests,
     tests,
     uncheckedTraps,
   )
@@ -31,7 +32,7 @@ import Aihc.Testing.SchedulerProgram (blackholeSchedulerProgram, schedulerProgra
 import Aihc.Yaml (decodeYamlFile)
 import Control.Concurrent (threadDelay)
 import Control.Exception (bracket, evaluate)
-import Control.Monad (forM, forM_, when, (<=<))
+import Control.Monad (filterM, forM, forM_, when, (<=<))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.List (sort)
@@ -110,6 +111,20 @@ tests backend = do
             ]
         ]
     )
+
+-- | The Lir evaluation fixtures whose text satisfies the predicate.
+evaluationTests :: NativeBackend -> (Text -> Bool) -> IO TestTree
+evaluationTests backend selects = do
+  root <- fromMaybe "." <$> lookupEnv "AIHC_TEST_ROOT"
+  let directory = root </> "bin/aihc/compiler/lir/test/Test/Fixtures/lir/eval"
+  names <- sort . filter ((== ".lir") . takeExtension) <$> listDirectory directory
+  selected <- filterM (fmap selects . TIO.readFile . (directory </>)) names
+  pure (testGroup (backendName backend) (map (fixtureTest backend directory) selected))
+
+writesElf :: NativeTarget -> Bool
+writesElf target = case target of
+  LinuxAmd64 _ -> True
+  _ -> False
 
 -- | No backend checks memory alignment or read-only data: neither a native
 -- target nor WebAssembly faults on an unaligned access or on a store to a
@@ -440,7 +455,7 @@ compileProgramUnitsWith backend settings profile program = do
     assertEqual "incremental Lir dump lint" [] (map renderLintError (lintModule dumped))
     bytes <- BL.readFile path
     _ <- evaluate (BL.length bytes)
-    when (backendTarget backend == LinuxAmd64) $
+    when (writesElf (backendTarget backend)) $
       assertBool "ELF stack section is absent." (".note.GNU-stack\0" `BS.isInfixOf` BL.toStrict bytes)
     pure bytes
   entryUnit <- compileUnit backend entryLir

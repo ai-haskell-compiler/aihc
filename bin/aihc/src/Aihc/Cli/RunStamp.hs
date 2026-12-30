@@ -35,7 +35,7 @@ import Aihc.Cli.ArtifactCache (fileDigest, hashChunks)
 import Aihc.Cli.CommandCaches (CommandCaches)
 import Aihc.Cli.Install (TargetRoot (..), buildEnvironmentIdentity, defaultBuildRoot, installTargetRoot)
 import Aihc.Cli.Options (BuildOptions (..), PlanOptions (..))
-import Aihc.Native (hostNativeTarget, nativeTargetStoreDirectory)
+import Aihc.Native (nativeTargetStoreDirectory, targetRunsOnHost)
 import Aihc.PackagePlan (PlanOrigin (..), PlanRoot (..), coreLibsEmbedded, packagePatchesPath)
 import Aihc.PackagePlan.Lock (lockFileName)
 import Aihc.PackagePlan.Project (Project (..))
@@ -149,7 +149,7 @@ prepareRunStamp caches extraKey options
             Just found -> [projectFile found, projectFile found <> ".freeze", projectFile found <> ".local"]
             Nothing -> []
           -- A plan for the host reads pkg-config.
-          pkgConfig = [(InputPkgConfig, "") | Just target == hostNativeTarget]
+          pkgConfig = [(InputPkgConfig, "") | targetRunsOnHost target]
       pure
         RunStamp
           { runStampFile = buildRoot </> nativeTargetStoreDirectory target </> "run" </> key,

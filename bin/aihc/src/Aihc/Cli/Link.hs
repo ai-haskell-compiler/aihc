@@ -563,7 +563,7 @@ preferredLld target arguments
   where
     elf =
       case target of
-        LinuxAmd64 -> True
+        LinuxAmd64 _ -> True
         AppleArm64 -> False
         Wasm32Wasip3 -> False
     selectsLinker argument = any (`isPrefixOf` argument) ["-fuse-ld", "--ld-path"]

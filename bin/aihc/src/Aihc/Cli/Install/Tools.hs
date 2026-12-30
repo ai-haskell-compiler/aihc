@@ -25,7 +25,6 @@ module Aihc.Cli.Install.Tools
     runConfigureScript,
     configurePackage,
     preprocessPackage,
-    targetRunsOnHost,
     withSearchPath,
     buildToolDirectories,
     toolPlanDirectories,
@@ -57,7 +56,7 @@ import Aihc.Hackage.Package qualified as HackagePackage
 import Aihc.Hackage.Preprocessor (Preprocessor (..), SourceFilter (..), c2hsImports, preprocessorEnvironmentVariable, preprocessorToolName, sourceFilter)
 import Aihc.Lir.Lower qualified as Lower
 import Aihc.Lir.Resolve qualified as Lir
-import Aihc.Native (NativeTarget (..), OptimizationLevel (..), WasmSysroot (..), backendArchiver, backendCompiler, cxxStandardLibraryArguments, filePrefixMapArguments, handwrittenCArguments, handwrittenCOverrideArguments, hostNativeTarget, wasmSysroot, wasmSysrootArchives)
+import Aihc.Native (NativeTarget (..), OptimizationLevel (..), WasmSysroot (..), backendArchiver, backendCompiler, cxxStandardLibraryArguments, filePrefixMapArguments, handwrittenCArguments, handwrittenCOverrideArguments, targetRunsOnHost, wasmSysroot, wasmSysrootArchives)
 import Aihc.PackagePlan
   ( BuildTool (..),
     DependencyVersions,
@@ -848,7 +847,7 @@ configureCommand target level script = do
   inherited <- getEnvironment
   linkOverrides <- configureLinkOverrides target
   let cflags = unwords cflagList
-      crossArguments = ["--host=" <> name | Just target /= hostNativeTarget, Just name <- [autoconfHostName target]]
+      crossArguments = ["--host=" <> name | not (targetRunsOnHost target), Just name <- [autoconfHostName target]]
       -- Autoconf runs the preprocessor as @$CC -E $CPPFLAGS@ and never
       -- gives it @CFLAGS@. A check that preprocesses a header, such as one
       -- for a macro that fcntl.h defines, would then read the headers of
@@ -1383,10 +1382,6 @@ c2hsDialectArguments target
 targetHasAsmConstants :: NativeTarget -> Bool
 targetHasAsmConstants target = target /= Wasm32Wasip3
 
--- | Whether the code of a target runs on the machine that aihc runs on.
-targetRunsOnHost :: NativeTarget -> Bool
-targetRunsOnHost target = Just target == hostNativeTarget
-
 -- | Where a preprocessor's executable is: the environment variable named
 -- for it, or else the search path. hsc2hs comes from the locator of the
 -- build. See "Aihc.Cli.BuiltinTool".
@@ -1507,7 +1502,7 @@ autoconfHostName :: NativeTarget -> Maybe String
 autoconfHostName target =
   case target of
     AppleArm64 -> Just "aarch64-apple-darwin"
-    LinuxAmd64 -> Just "x86_64-unknown-linux-gnu"
+    LinuxAmd64 _ -> Just "x86_64-unknown-linux-gnu"
     Wasm32Wasip3 -> Just "wasm32-unknown-wasi"
 
 -- | What the outputs of a configure run depend on: the script, the compiler

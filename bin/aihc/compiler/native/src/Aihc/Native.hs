@@ -2,7 +2,8 @@
 
 -- | Architecture-neutral support shared by backend code generators.
 module Aihc.Native
-  ( NativeCpsCall (..),
+  ( Amd64Level (..),
+    NativeCpsCall (..),
     NativeCpsTransfer (..),
     NativeRuntimeCall (..),
     NativeTarget (..),
@@ -38,6 +39,7 @@ module Aihc.Native
     renderLinkedConstructorInfoSymbol,
     renderLinkedPartialConstructorInfoSymbol,
     renderLinkedGlobalSymbol,
+    targetRunsOnHost,
     renderNativeTarget,
     renderOptimizationLevel,
     wasmClangCommand,
@@ -47,6 +49,7 @@ module Aihc.Native
 where
 
 import Aihc.Grin.Syntax
+import Aihc.Native.HostLevel (hostIsPortable)
 import Control.Monad (filterM)
 import Control.Monad.ST (ST, runST)
 import Data.Bits (shiftR, (.&.))
@@ -82,15 +85,27 @@ executableEntryParts = ("exe", "Aihc.Entry", "entry")
 -- Every target consumes Lir. See @docs/lir.md@.
 data NativeTarget
   = AppleArm64
-  | LinuxAmd64
+  | LinuxAmd64 !Amd64Level
   | Wasm32Wasip3
+  deriving (Eq, Ord, Show)
+
+-- | The processors that the code of an AMD64 target runs on. Only the names
+-- of the target, instruction selection, and the runtime depend on it.
+data Amd64Level
+  = -- | A processor with LZCNT, BMI1, BMI2, FMA3, and POPCNT: Intel since
+    -- Haswell (2013) and AMD since Excavator (2015).
+    Amd64Modern
+  | -- | Each x86-64 processor. The code uses the baseline of the
+    -- architecture, with SSE2.
+    Amd64Portable
   deriving (Bounded, Enum, Eq, Ord, Show)
 
 renderNativeTarget :: NativeTarget -> String
 renderNativeTarget target =
   case target of
     AppleArm64 -> "apple-arm64"
-    LinuxAmd64 -> "linux-amd64"
+    LinuxAmd64 Amd64Modern -> "linux-amd64"
+    LinuxAmd64 Amd64Portable -> "linux-amd64-portable"
     Wasm32Wasip3 -> "wasm32-wasip3"
 
 parseNativeTarget :: String -> Either String NativeTarget
@@ -98,11 +113,12 @@ parseNativeTarget value =
   case value of
     "apple-arm64" -> Right AppleArm64
     "arm64-apple-darwin" -> Right AppleArm64
-    "linux-amd64" -> Right LinuxAmd64
-    "x86_64-unknown-linux-gnu" -> Right LinuxAmd64
+    "linux-amd64" -> Right (LinuxAmd64 Amd64Modern)
+    "x86_64-unknown-linux-gnu" -> Right (LinuxAmd64 Amd64Modern)
+    "linux-amd64-portable" -> Right (LinuxAmd64 Amd64Portable)
     "wasm32-wasip3" -> Right Wasm32Wasip3
     "wasip3" -> Right Wasm32Wasip3
-    _ -> Left "target must be apple-arm64, linux-amd64, or wasm32-wasip3"
+    _ -> Left "target must be apple-arm64, linux-amd64, linux-amd64-portable, or wasm32-wasip3"
 
 -- | Render a NUL-separated logical linker identity as a readable, reversible
 -- object symbol. ASCII letters and digits stay intact, components use a single
@@ -240,8 +256,17 @@ renderLinkedPartialConstructorInfoSymbol name =
 hostNativeTarget :: Maybe NativeTarget
 hostNativeTarget
   | System.os == "darwin" && System.arch `elem` ["aarch64", "arm64"] = Just AppleArm64
-  | System.os == "linux" && System.arch == "x86_64" = Just LinuxAmd64
+  | System.os == "linux" && System.arch == "x86_64" = Just (LinuxAmd64 (if hostIsPortable then Amd64Portable else Amd64Modern))
   | otherwise = Nothing
+
+-- | Whether the code of a target runs on the machine that aihc runs on. An
+-- AMD64 host runs portable code. It runs modern code only if aihc itself is
+-- for a modern processor.
+targetRunsOnHost :: NativeTarget -> Bool
+targetRunsOnHost target =
+  case (target, hostNativeTarget) of
+    (LinuxAmd64 Amd64Portable, Just (LinuxAmd64 _)) -> True
+    (_, host) -> Just target == host
 
 -- | The Clang triple of one target. It selects the C ABI and the libc the
 -- objects are compiled against, which is not the same question as the
@@ -256,7 +281,7 @@ nativeTargetTriple :: NativeTarget -> String
 nativeTargetTriple target =
   case target of
     AppleArm64 -> "arm64-apple-darwin"
-    LinuxAmd64 -> "x86_64-unknown-linux-gnu"
+    LinuxAmd64 _ -> "x86_64-unknown-linux-gnu"
     Wasm32Wasip3 -> "wasm32-wasip3"
 
 -- | Render the stable store directory for one compilation target.
@@ -264,7 +289,8 @@ nativeTargetStoreDirectory :: NativeTarget -> FilePath
 nativeTargetStoreDirectory target =
   case target of
     AppleArm64 -> "arm64-macos-apple"
-    LinuxAmd64 -> "amd64-linux-gnu"
+    LinuxAmd64 Amd64Modern -> "amd64-linux-gnu"
+    LinuxAmd64 Amd64Portable -> "amd64-linux-gnu-portable"
     Wasm32Wasip3 -> "wasm32-wasip3"
 
 -- | The @-O@ level of a build. The level names what the build is for,
@@ -365,7 +391,7 @@ backendCompiler target =
       compiler <- fromMaybe "clang" <$> lookupEnv "AIHC_APPLE_CLANG"
       sdk <- lookupEnv "AIHC_APPLE_SDK"
       pure (compiler, ["--target=" <> nativeTargetTriple target, appleMinimumVersionArgument] <> maybe [] (\root -> ["-isysroot", root]) sdk)
-    LinuxAmd64 -> nativeCompiler
+    LinuxAmd64 _ -> nativeCompiler
   where
     -- An ELF linker removes unreachable code one section at a time, so
     -- Clang puts each function and each variable in its own section. A
@@ -441,7 +467,7 @@ executableLinkArguments :: PositionIndependence -> NativeTarget -> [String]
 executableLinkArguments independence target =
   case target of
     AppleArm64 -> appleArguments
-    LinuxAmd64 -> elfArguments
+    LinuxAmd64 _ -> elfArguments
     Wasm32Wasip3 -> []
   where
     appleArguments = ["-Wl,-dead_strip", "-Wl,-no_exported_symbols"]
@@ -456,7 +482,7 @@ nativeTargetHasFrameworks :: NativeTarget -> Bool
 nativeTargetHasFrameworks target =
   case target of
     AppleArm64 -> True
-    LinuxAmd64 -> False
+    LinuxAmd64 _ -> False
     Wasm32Wasip3 -> False
 
 -- | The link arguments that add the C++ standard library of a target, for a
@@ -471,7 +497,7 @@ cxxStandardLibraryArguments :: NativeTarget -> Either String [String]
 cxxStandardLibraryArguments target =
   case target of
     AppleArm64 -> Right ["-lc++"]
-    LinuxAmd64 -> Right ["-lstdc++"]
+    LinuxAmd64 _ -> Right ["-lstdc++"]
     Wasm32Wasip3 -> Left "the wasm32-wasip3 target has no C++ standard library: its sysroot supplies libc only, so a package with cxx-sources cannot be linked"
 
 -- | The WASI sysroot that supplies libc to the WebAssembly target. The
@@ -599,7 +625,7 @@ backendArchiver target = do
         Just archiver -> pure archiver
         Nothing -> do
           archiver <- fromMaybe "ar" <$> findExecutable "ar"
-          if System.os == "darwin" && target `elem` [LinuxAmd64, Wasm32Wasip3] && archiver == "/usr/bin/ar"
+          if System.os == "darwin" && target /= AppleArm64 && archiver == "/usr/bin/ar"
             then ioError (userError "The selected target requires LLVM ar. Set AIHC_LLVM_AR to its path.")
             else pure archiver
 

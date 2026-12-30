@@ -5,7 +5,7 @@ module Test.Native.Compiler
   )
 where
 
-import Aihc.Native (NativeTarget (LinuxAmd64), OptimizationLevel (O0, O1, Os), backendCompiler, handwrittenCArguments, optimizationArgument, renderLinkedFunctionSymbol, runtimeOptimizationLevel)
+import Aihc.Native (Amd64Level (Amd64Modern), NativeTarget (LinuxAmd64), OptimizationLevel (O0, O1, Os), backendCompiler, handwrittenCArguments, optimizationArgument, renderLinkedFunctionSymbol, runtimeOptimizationLevel)
 import Data.ByteString qualified as BS
 import Data.Char (digitToInt, isDigit, isHexDigit, ord)
 import Data.Text (Text)
@@ -27,7 +27,7 @@ tests =
         -- its -O option for package C sources, and the
         -- runtime takes its own optimizing level: it builds with -Werror,
         -- and glibc warns when _FORTIFY_SOURCE is set without -O.
-        (compiler, arguments) <- backendCompiler LinuxAmd64
+        (compiler, arguments) <- backendCompiler (LinuxAmd64 Amd64Modern)
         assertEqual "compiler" "clang" compiler
         assertBool "no level in the target arguments" (all (`notElem` arguments) ["-O0", "-O1", "-O2", "-O3"])
         assertEqual "runtime level" ["-O2"] (handwrittenCArguments runtimeOptimizationLevel)

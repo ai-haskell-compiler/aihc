@@ -30,7 +30,7 @@ where
 
 import Aihc.Cli.Hackage (toolArchiveFetch)
 import Aihc.Cli.Memo (newMemo)
-import Aihc.Native (NativeTarget (..), hostNativeTarget, renderNativeTarget)
+import Aihc.Native (Amd64Level (..), NativeTarget (..), hostNativeTarget, renderNativeTarget)
 import System.Directory (XdgDirectory (XdgCache), doesFileExist, findExecutable, getXdgDirectory, makeAbsolute)
 import System.Environment (lookupEnv)
 import System.FilePath ((</>))
@@ -138,12 +138,13 @@ builtinHsc2hsRelease :: String
 builtinHsc2hsRelease = "v1.0.2-bootstrap"
 
 -- | The SHA-256 digest of the hsc2hs archive for a host. The release has an
--- archive only for the hosts that aihc supports.
+-- archive only for the hosts that aihc supports. It has no archive for a
+-- portable aihc: the released hsc2hs needs a modern AMD64 processor.
 builtinHsc2hsDigest :: NativeTarget -> Maybe String
 builtinHsc2hsDigest host =
   case host of
     AppleArm64 -> Just "8c0c75639ca9eb222538260b78d0d7d88c01525dd2494f6fb2628583fb50de51"
-    LinuxAmd64 -> Just "946eb1789440530c9ad48fa58e9fda6f78f19610193f32501c574e8a2132a7c9"
+    LinuxAmd64 Amd64Modern -> Just "946eb1789440530c9ad48fa58e9fda6f78f19610193f32501c574e8a2132a7c9"
     _ -> Nothing
 
 -- | The name of the hsc2hs archive for a host, without its suffix. It is

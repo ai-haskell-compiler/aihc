@@ -28,6 +28,7 @@ module Aihc.Native.Lir
     compileNativeChunksWith,
     compileNativeTo,
     compileNativeItemTo,
+    legalizeFunction,
     selectNativeItem,
     finishNativeTo,
     SelectionState,
@@ -81,7 +82,7 @@ import Data.List qualified as List
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, isJust, isNothing, mapMaybe, maybeToList)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, mapMaybe, maybeToList)
 import Data.Monoid (Sum)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
@@ -157,6 +158,9 @@ data NativeBackend statement register error = NativeBackend
     nbMaxFrameBytes :: !(Maybe Int),
     nbCodeAlign :: Int,
     nbAfterObject :: ![statement],
+    -- | Replace the operations that the target has no instruction for,
+    -- before register allocation. See 'legalizeFunction'.
+    nbLegalize :: !(Maybe (Function -> Function)),
     nbRegistersFor :: CallingConvention -> Function -> RegisterTables register,
     nbSection :: SectionRole -> statement,
     nbAlign :: Int -> statement,
@@ -496,7 +500,7 @@ compileNativeStatementsWith lint backend lirModule = concat <$> sequence (compil
 compileNativeChunksWith :: (Ord register) => Bool -> NativeBackend statement register error -> Module -> [Either error [statement]]
 compileNativeChunksWith lint backend lirModule =
   case prepared of
-    Right _ -> functionChunks (initialSelectionState backend) [function | ItemFunction function <- items]
+    Right _ -> functionChunks (initialSelectionState backend) [legalizeFunction backend function | ItemFunction function <- items]
     Left errors -> [Left (nbLintErrors backend errors)]
   where
     functionChunks state remaining =
@@ -558,7 +562,7 @@ compileNativeTo lint backend output endFunction lirModule =
   where
     prepared = if lint then prepareCheckedModule wordBytes lirModule else Right (prepareModule wordBytes lirModule)
     Module items = fromRight (Module []) prepared
-    functions = [item | item@ItemFunction {} <- items]
+    functions = [ItemFunction (legalizeFunction backend function) | ItemFunction function <- items]
     signatures = Map.fromList ([(functionName function, functionSignature function) | ItemFunction function <- items] <> [(externFunctionName external, externFunctionSignature external) | ItemExternFunction external <- items])
     go state remaining = case remaining of
       [] -> do
@@ -581,6 +585,10 @@ compileNativeItemTo :: (Monad m, Ord register) => NativeBackend statement regist
 compileNativeItemTo backend output signatures item state = case selectNativeItem backend signatures item state of
   Left err -> pure (Left err)
   Right (statements, next) -> mapM_ output statements >> pure (Right next)
+
+-- | A function with only the operations that instruction selection takes.
+legalizeFunction :: NativeBackend statement register error -> Function -> Function
+legalizeFunction backend = fromMaybe id (nbLegalize backend)
 
 -- | The statements of one item and the next state. The selection of
 -- a function ends when the result is in weak head normal form. See

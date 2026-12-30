@@ -24,7 +24,7 @@ cabalPlatformForTarget :: NativeTarget -> (OS, Arch)
 cabalPlatformForTarget target =
   case target of
     AppleArm64 -> (OSX, AArch64)
-    LinuxAmd64 -> (Linux, X86_64)
+    LinuxAmd64 _ -> (Linux, X86_64)
     Wasm32Wasip3 -> (Wasi, Wasm32)
 
 -- | The @-D@ flags that name the platform a target's code runs on, in the

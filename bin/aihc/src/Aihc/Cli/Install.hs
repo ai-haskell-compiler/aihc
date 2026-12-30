@@ -207,7 +207,7 @@ import Aihc.Hackage.Package qualified as HackagePackage
 import Aihc.Hackage.Source (HackageSource)
 import Aihc.Hackage.Unlit (LayoutChecks (..))
 import Aihc.Lir.Resolve qualified as Lir
-import Aihc.Native (NativeTarget (..), OptimizationLevel (..), defaultOptimizationLevel, nativeTargetHasFrameworks, nativeTargetStoreDirectory)
+import Aihc.Native (NativeTarget (..), OptimizationLevel (..), defaultOptimizationLevel, nativeTargetHasFrameworks, nativeTargetStoreDirectory, targetRunsOnHost)
 import Aihc.Native.Emit (largeModuleParts)
 import Aihc.Native.Template (newTemplateCache)
 import Aihc.PackagePlan
@@ -380,7 +380,6 @@ import Aihc.Cli.Install.Tools
     preprocessPackage,
     runConfigureScript,
     spliceForeignObjects,
-    targetRunsOnHost,
     toolPlanDirectories,
     wasmSysrootIncludeArguments,
     withSearchPath,

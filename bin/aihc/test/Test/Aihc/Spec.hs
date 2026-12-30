@@ -410,7 +410,7 @@ nativeArtifactExtension :: NativeTarget -> FilePath
 nativeArtifactExtension target =
   case target of
     AppleArm64 -> ".lir"
-    LinuxAmd64 -> ".lir"
+    LinuxAmd64 _ -> ".lir"
     Wasm32Wasip3 -> ".s"
 
 -- | The target an install test names.

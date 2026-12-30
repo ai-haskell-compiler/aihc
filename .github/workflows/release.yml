@@ -17,7 +17,12 @@ name: Release
 # macOS build has one job for the two stages, because macOS runners are few.
 # It waits for stage 1 of Linux, and it does not run the test suites.
 #
-# The Linux build job also builds the web kit with its stage 2 executable.
+# The linux-amd64-portable build is for older AMD64 processors. Stage 1 of
+# linux-amd64 compiles its stage 1, and that stage compiles stage 2. The
+# default target of this executable is linux-amd64-portable. A check makes
+# sure that the executable has no instruction of a modern processor.
+#
+# The linux-amd64 build job also builds the web kit with its stage 2 executable.
 # The kit is aihc for the browser: see web-kit/README.md. A smoke test loads
 # the packed kit in a headless browser, and compiles and runs a program there.
 # The web kit does not wait for the macOS build, which takes more time.
@@ -54,7 +59,7 @@ name: Release
 # static musl executable. The macOS executable loads only libraries of macOS.
 # The release-compile-stage app supplies the toolchain for each target.
 #
-# The Linux build job also makes a Debian package and an RPM package that
+# The linux-amd64 build job also makes a Debian package and an RPM package that
 # contain the same executable as the compressed Linux executable. packaging/nfpm.yaml
 # gives their dependencies. A test installs each package in a container of
 # its distribution, and builds and runs an example with it.
@@ -228,6 +233,8 @@ jobs:
         include:
           - target: linux-amd64
             runner: ubuntu-24.04
+          - target: linux-amd64-portable
+            runner: ubuntu-24.04
           - target: apple-arm64
             runner: macos-15
     env:
@@ -254,6 +261,20 @@ jobs:
         with:
           name: aihc-stage1
           path: ${{ runner.temp }}/stages
+
+      # A processor of the runner can run each level. Thus the linux-amd64
+      # compiler makes the first portable compiler.
+      - name: Compile the portable stage 1
+        if: matrix.target == 'linux-amd64-portable'
+        run: |
+          mv "$RUNNER_TEMP/stages/aihc-stage1" "$RUNNER_TEMP/stages/aihc-linux-amd64"
+          chmod +x "$RUNNER_TEMP/stages/aihc-linux-amd64"
+          AIHC="$RUNNER_TEMP/stages/aihc-linux-amd64" nix run .#release-compile-stage -- \
+            --work-dir "$WORK_DIR" \
+            --output "$RUNNER_TEMP/stages/aihc-stage1" \
+            --target "$TARGET" \
+            -O "$OPTIMIZATION" \
+            --embed-core-libs
 
       # Without AIHC, the app uses stage 0, which the released aihc builds.
       - name: Compile stage 1
@@ -353,6 +374,10 @@ jobs:
           }
           exit "$status"
 
+      - name: Check the executable for an older processor
+        if: matrix.target == 'linux-amd64-portable'
+        run: nix run .#check-portable-executable -- "$RUNNER_TEMP/stages/aihc-stage2"
+
       # The executable must run on a Mac without Nix. Thus it may only load
       # libraries of macOS, and it must run on macOS 12. Aihc.Native links for macOS 12.
       - name: Check the dynamic libraries
@@ -413,7 +438,7 @@ jobs:
           if-no-files-found: error
 
       - name: Make the Linux packages
-        if: runner.os == 'Linux'
+        if: matrix.target == 'linux-amd64'
         run: |
           set -euo pipefail
           nix run .#release-packages -- \
@@ -431,7 +456,7 @@ jobs:
       # Each container has only the base system of its distribution. Thus
       # the package manager must install all the tools that aihc needs.
       - name: Test the Linux packages
-        if: runner.os == 'Linux'
+        if: matrix.target == 'linux-amd64'
         run: |
           set -euo pipefail
           test_package() {
@@ -458,7 +483,7 @@ jobs:
             'dnf install -y -q diffutils /packages/*.rpm >/dev/null'
 
       - name: Upload the Linux packages
-        if: runner.os == 'Linux'
+        if: matrix.target == 'linux-amd64'
         uses: actions/upload-artifact@v7
         with:
           name: aihc-${{ env.VERSION }}-linux-packages
@@ -471,14 +496,14 @@ jobs:
       # The stage 2 work and cache directories are not necessary after this
       # step. Remove them to make disk space for the web kit.
       - name: Remove the stage 2 directories
-        if: runner.os == 'Linux'
+        if: matrix.target == 'linux-amd64'
         run: rm -rf "$STAGE2_WORK_DIR" "${RUNNER_TEMP:?}/$STAGE2_CACHE_NAME"
 
       # The stage 2 executable compiles the helper and the core libraries.
       # aihc-dev from the Nix build writes the bundle and the linker inputs
       # from the store of that executable. Both come from this commit.
       - name: Build the web kit
-        if: runner.os == 'Linux'
+        if: matrix.target == 'linux-amd64'
         run: |
           set -euo pipefail
           AIHC="$RUNNER_TEMP/stages/aihc-stage2" nix run .#build-web-kit -- \
@@ -496,11 +521,11 @@ jobs:
       # The test reads the archive and not the build directory. Thus it
       # tests the files that the release ships.
       - name: Run the web kit smoke test
-        if: runner.os == 'Linux'
+        if: matrix.target == 'linux-amd64'
         run: nix run .#web-kit-smoke-test -- --archive "$RUNNER_TEMP/aihc-$VERSION-web.tar.gz"
 
       - name: Upload the web archive
-        if: runner.os == 'Linux'
+        if: matrix.target == 'linux-amd64'
         uses: actions/upload-artifact@v7
         with:
           name: aihc-${{ env.VERSION }}-web
@@ -552,7 +577,7 @@ jobs:
         run: |
           set -euo pipefail
           cd archives
-          for target in apple-arm64 linux-amd64; do
+          for target in apple-arm64 linux-amd64 linux-amd64-portable; do
             cp "aihc-$VERSION-$target.gz" "aihc-$target.gz"
           done
 
@@ -579,6 +604,8 @@ jobs:
           {
             echo "Binaries of aihc $VERSION, compiled with aihc at -O$OPTIMIZATION."
             echo "The core libraries are embedded in each binary."
+            echo "The linux-amd64 binary needs a processor with LZCNT, BMI1, BMI2, FMA3, and POPCNT."
+            echo "The linux-amd64-portable binary runs on each AMD64 processor, and makes programs for them."
             echo "The web archive is aihc for the browser, also at https://assets.aihc.app/play/releases/$VERSION/manifest.json."
             echo "The .deb and .rpm packages contain the Linux AMD64 binary."
             echo
