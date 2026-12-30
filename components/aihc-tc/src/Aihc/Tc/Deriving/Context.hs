@@ -42,7 +42,7 @@ import Aihc.Tc.Annotations
     TcDictBinderAnnotation (..),
     renderTcType,
   )
-import Aihc.Tc.Constraint (CtOrigin (..), mkWantedCt)
+import Aihc.Tc.Constraint (CtOrigin (..))
 import Aihc.Tc.Deriving.Functorial (FieldUse, FunctionFields, fieldUse, fieldUseObligations, splitLastArgument)
 import Aihc.Tc.Deriving.References (DerivingReferences (..), StockClassLocation (..), UnliftedFieldReferences (..), referenceIdentity)
 import Aihc.Tc.Deriving.StockClass (StockMethods (..), StockObligations (..), generatesStockMethods, stockClassMethodsOf, stockClassObligationsOf)
@@ -748,8 +748,8 @@ solvesWithoutResidue extraInstances predicate = do
   saved <- getTcState
   mapM_ addInstance extraInstances
   errorsBefore <- currentErrorCount
-  evidence <- freshEvVar
-  result <- solveConstraints [mkWantedCt predicate evidence (InstOrigin "deriving") Nothing]
+  constraint <- newWanted (InstOrigin "deriving") Nothing predicate
+  result <- solveConstraints [constraint]
   errorsAfter <- currentErrorCount
   putTcState saved
   pure (null (srResidual result) && null (inertDicts (srInerts result)) && errorsAfter == errorsBefore)
@@ -929,7 +929,7 @@ improveContextVariables instanceInfo substitution
       metas <- mapM (freshMetaTvOfKind . applySubst substitution . tvKind) unbound
       let withMetas = Map.fromList (zip (map tvUnique unbound) metas) `Map.union` substitution
           wanteds = map (applySubstPred withMetas) (iiContext instanceInfo)
-      constraints <- mapM (\predicate -> (\evidence -> mkWantedCt predicate evidence (InstOrigin "deriving") Nothing) <$> freshEvVar) wanteds
+      constraints <- mapM (newWanted (InstOrigin "deriving") Nothing) wanteds
       let improve rounds = do
             changed <- improveFunDeps [] constraints
             when (changed && rounds > (1 :: Int)) (improve (rounds - 1))

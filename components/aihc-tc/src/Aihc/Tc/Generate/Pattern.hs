@@ -221,7 +221,7 @@ checkPattern sp pat scrutTy
       -- The annotation gives the type arguments and the evidence that the
       -- desugarer applies the scrutinee to.
       (body, typeArgs, predicates) <- instantiatePatternType scrutTy
-      wanted <- mapM (predToCt sp "pattern") predicates
+      wanted <- mapM (newWanted (OccurrenceOf "pattern") sp) predicates
       check <- checkPattern sp pat body
       let annotate = PTc PatternInstantiation . annotatePendingPatternAt sp (pendingAnnotation body typeArgs (map ctEvVar wanted) [])
       pure check {pcWantedCts = simpleWanteds wanted <> pcWantedCts check, pcPatterns = map annotate (pcPatterns check)}
@@ -1049,17 +1049,12 @@ inferResolvedPatternMethod sp displayName resolution = do
   case mBinder of
     Just (TcIdBinder scheme _) -> do
       inst <- instantiateWithArgs scheme
-      cts <- mapM (predToCt sp displayName) (instPreds inst)
+      cts <- mapM (newWanted (OccurrenceOf displayName) sp) (instPreds inst)
       pure (instType inst, instTypeArgs inst, cts)
     Just (TcMonoIdBinder ty) ->
       pure (ty, [], [])
     Nothing ->
       abortTc ("resolved " <> T.unpack displayName <> " missing from type environment: " <> show (resolutionTarget resolution))
-
-predToCt :: Maybe SourceSpan -> Text -> Pred -> TcM Ct
-predToCt sp name pred' = do
-  ev <- freshEvVar
-  pure (mkWantedCt pred' ev (OccurrenceOf name) sp)
 
 -- | The resolution of a name that the resolver gives the match of a pattern.
 requiredMatchResolution :: Name -> TcM Resolved
@@ -1289,7 +1284,7 @@ checkPatSynPattern sp originalPat conName info scheme subPats scrutTy = do
   scrutCt <- wantedEq sp scrutTy conResTy
   scrutWanted <- solveScrutineeEquality scrutTy scrutCt
   subCheck <- checkPatterns sp (zip subPats argTys)
-  requiredCts <- mapM (predToCt sp conName) requiredPreds
+  requiredCts <- mapM (newWanted (OccurrenceOf conName) sp) requiredPreds
   providedGivens <- mapM (constructorGiven sp conName) providedPreds
   let guarded = not (null providedGivens && null skolems)
       rebuiltPattern = replaceConstructorSubpatterns originalPat (pcPatterns subCheck)
@@ -1535,11 +1530,6 @@ bindRequiredTypePatterns sp conName patterns specifiedTypes =
         PVar name -> Just (Just (unqualifiedNameText name))
         _ -> Nothing
 
-wantedEq :: Maybe SourceSpan -> TcType -> TcType -> TcM Ct
-wantedEq sp left right = do
-  ev <- freshEvVar
-  pure (mkWantedCt (EqPred left right) ev (AppOrigin sp) sp)
-
 withPatternBindings :: [(UnqualifiedName, TcType)] -> TcM a -> TcM a
 withPatternBindings [] action = action
 withPatternBindings ((name, ty) : rest) action =
@@ -1678,11 +1668,9 @@ splitMatchType ty matches =
           fresh <- mapM (const freshMetaTv) [1 .. remaining]
           result <- if remaining == 0 then pure revealedResult else freshMetaTv
           let hidden = revealed <> fresh
-          evidence <- freshEvVar
           let arrow = foldr TcFunTy result hidden
-              location = knownSourceSpan (matchSourceSpan first)
-              wanted = mkWantedCt (EqPred arrow shownResult) evidence (AppOrigin location) location
-              cast = pendingMatchArityCast arrow evidence
+          wanted <- wantedEq (knownSourceSpan (matchSourceSpan first)) arrow shownResult
+          let cast = pendingMatchArityCast arrow (ctEvVar wanted)
           pure (shown <> hidden, result, first {matchArityCast = Just cast} : rest, [wanted])
     _ -> pure (shown, shownResult, matches, [])
   where

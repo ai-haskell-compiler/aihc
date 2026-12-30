@@ -37,6 +37,8 @@ module Aihc.Tc.Monad
     freshSkolemTv,
     freshSkolemTvOfKind,
     freshEvVar,
+    newWanted,
+    wantedEq,
     getUniqueBoundary,
 
     -- * Meta-variable solutions
@@ -321,7 +323,7 @@ where
 import Aihc.Parser.Syntax (Extension (..))
 import Aihc.Resolve (ModuleSource, OperatorFixity, PackageId (..), ResolutionNamespace (..), Resolved (..), SourceLocation, displayIdentifier, globalTerm, spanLocationIn)
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
-import Aihc.Tc.Constraint (Ct, TcLevel (..))
+import Aihc.Tc.Constraint (Ct, CtOrigin (..), TcLevel (..), mkWantedCt)
 import Aihc.Tc.Deriving.References (DerivingReferences)
 import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataConInfoKey, DataFamilyInstanceInfo (..), DataTypeInfo (..), FamilyEquationIndex, InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addFamilyEquationIndex, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyFamilyEquationIndex, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvLocal, instanceEnvLocalForHead, instanceEnvLocalMember, instanceEnvMember, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
@@ -1300,6 +1302,16 @@ skolemEscapes variables = do
 -- | Allocate a fresh evidence variable.
 freshEvVar :: TcM EvVar
 freshEvVar = EvVar <$> freshUnique
+
+-- | A wanted constraint with fresh evidence.
+newWanted :: CtOrigin -> Maybe SourceSpan -> Pred -> TcM Ct
+newWanted origin sp predicate = do
+  evidence <- freshEvVar
+  pure (mkWantedCt predicate evidence origin sp)
+
+-- | A wanted equality that comes from an application.
+wantedEq :: Maybe SourceSpan -> TcType -> TcType -> TcM Ct
+wantedEq sp left right = newWanted (AppOrigin sp) sp (EqPred left right)
 
 -- | Snapshot the unique supply. Uniques below this boundary were allocated
 -- before the current type-checking region.
