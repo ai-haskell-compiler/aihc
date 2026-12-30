@@ -11,17 +11,18 @@ module Cubical.Surface
   )
 where
 
-import Cubical.Core (Name)
+import Cubical.Core (Mode, Name)
 
 data Position = Position {positionLine :: !Int, positionColumn :: !Int}
 
 data Declaration
-  = Define Position Name [Binder] Expr Expr
+  = Define Position Mode Name [Binder] Expr Expr
   | Declare Position Name [Binder] Int [Constructor]
   | Evaluate Position Expr
+  | Execute Position Expr
 
 -- | One name and its type.
-data Binder = Binder Name Expr
+data Binder = Binder Mode Name Expr
 
 -- | A constructor and its arguments. A constructor of paths also has interval
 -- variables, and a boundary: its value on each face.
@@ -39,7 +40,7 @@ data Shape
   = Variable Name
   | Endpoint Bool
   | UniverseAt Int
-  | Function Name Expr Expr
+  | Function Mode Name Expr Expr
   | Lambda Name Expr
   | Apply Expr Expr
   | Product Name Expr Expr

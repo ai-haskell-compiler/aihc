@@ -12,10 +12,12 @@ executable aihc-cubical
     src
 
   other-modules:
+    Cubical.Code
     Cubical.Convert
     Cubical.Core
     Cubical.Elaborate
     Cubical.Equivalence
+    Cubical.Erase
     Cubical.Evaluate
     Cubical.Parser
     Cubical.Pretty

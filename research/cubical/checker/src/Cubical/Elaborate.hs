@@ -6,10 +6,12 @@ module Cubical.Elaborate
   )
 where
 
-import Control.Monad (foldM, unless, when)
+import Control.Monad (foldM, unless, void, when)
+import Cubical.Code (Code, runCode)
 import Cubical.Convert
 import Cubical.Core
 import Cubical.Equivalence
+import Cubical.Erase
 import Cubical.Evaluate
 import Cubical.Pretty
 import Cubical.Signature
@@ -93,11 +95,12 @@ restrictContext values context =
 elaborateDeclaration :: Signature -> Declaration -> Check (Signature, [String])
 elaborateDeclaration known declaration =
   case declaration of
-    Define position name binders ty body -> do
+    Define position mode name binders ty body -> do
       newName known position name
       (ty', _) <- inferType start (abstract Function binders ty)
-      body' <- check start (abstract (\binder _ -> Lambda binder) binders body) ty'
-      Right (insertEntry name (Definition ty' body') known, [])
+      body' <- check start (abstract (\_ binder _ -> Lambda binder) binders body) ty'
+      code <- if mode == Run then Just <$> runTimeCode known position ("The definition `" <> name <> "`") body' else Right Nothing
+      Right (insertEntry name (Definition ty' body' code) known, [])
     Declare position name binders level constructors -> do
       newName known position name
       signature' <- declareData start position name binders level constructors
@@ -105,10 +108,21 @@ elaborateDeclaration known declaration =
     Evaluate _ expr -> do
       (term, _) <- infer start expr
       Right (known, [showValue start term])
+    Execute position expr -> do
+      (term, _) <- infer start expr
+      code <- runTimeCode known position "This program" term
+      Right (known, [runCode [(name, body) | (name, Definition _ _ (Just body)) <- Map.toList (entries known)] code])
   where
     start = Context {signature = known, next = 0, locals = Map.empty, types = Map.empty, printed = Map.empty}
     abstract former binders body =
-      foldr (\(Binder binder ty) inner -> Expr (exprPosition inner) (former binder ty inner)) body binders
+      foldr (\(Binder mode binder ty) inner -> Expr (exprPosition inner) (former mode binder ty inner)) body binders
+
+-- | The code of a closed term. The text says which term it is.
+runTimeCode :: Signature -> Position -> String -> Term -> Check Code
+runTimeCode known position what term =
+  case eraseTerm known term of
+    Right code -> Right code
+    Left reasons -> failAt position ((what <> " cannot run.") : map ("  " <>) reasons)
 
 newName :: Signature -> Position -> Name -> Check ()
 newName known position name =
@@ -123,33 +137,33 @@ declareData start position name binders level constructors = do
   (context, parameters) <- foldM addParameter (start, []) binders
   let withoutConstructors =
         DataInfo
-          { dataParameters = [(hint, ty) | (_, hint, ty) <- parameters],
+          { dataParameters = [(mode, hint, ty) | (_, (mode, hint), ty) <- parameters],
             dataLevel = level,
             dataHigher = or [not (null dims) | Constructor _ _ _ dims _ <- constructors],
             dataConstructors = []
           }
-      variables = [(variable, hint) | (variable, hint, _) <- parameters]
+      variables = [(variable, binder) | (variable, binder, _) <- parameters]
       declare info constructor = do
         checked <- declareConstructor context {signature = insertData name info (signature context)} variables info constructor
         Right info {dataConstructors = dataConstructors info <> [checked]}
   info <- foldM declare withoutConstructors constructors
   Right (insertData name info (signature start))
   where
-    addParameter (context, before) (Binder binder ty) = do
+    addParameter (context, before) (Binder mode binder ty) = do
       (ty', _) <- inferType context ty
-      let closed = closeTerms [(variable, hint) | (variable, hint, _) <- before] ty'
-      Right (addTerm binder ty' context, before <> [(next context, Hint binder, closed)])
+      let closed = closeTerms [(variable, found) | (variable, found, _) <- before] ty'
+      Right (addTerm binder ty' context, before <> [(next context, (mode, Hint binder), closed)])
 
     declareConstructor own parameters info (Constructor place constructor arguments dims boundary) = do
       newName (signature own) place constructor
       let copy = copyElimination name (map (Free . fst) parameters) info
-      (context, copy', _, checked) <- foldM (addArgument parameters) (own, copy, [], []) arguments
+      (context, copy', _, checked) <- foldM (addArgument parameters (null dims)) (own, copy, [], []) arguments
       let inner = foldl (flip addDim) context dims
       ends <- concat <$> traverse (checkEnd parameters inner copy') boundary
       checkOverlaps inner place pure ends
       Right ConInfo {conName = constructor, conArguments = checked, conDims = map Hint dims, conBoundary = ends}
 
-    addArgument parameters (context, copy, before, checked) (Binder binder ty) = do
+    addArgument parameters runs (context, copy, before, checked) (Binder mode binder ty) = do
       (ty', needed) <- inferType context ty
       when (needed > level) $
         failAt
@@ -161,15 +175,19 @@ declareData start position name binders level constructors = do
       (positive, recursive) <- strictlyPositive context copy (map fst parameters) (exprPosition ty) ty'
       let argument =
             ArgInfo
-              { argHint = Hint binder,
+              { argMode = mode,
+                argHint = Hint binder,
                 argType = closeTerms (parameters <> before) positive,
                 argDependent = mentionsTerm (map fst before) positive,
                 argRecursive = recursive
               }
+      -- A value of the data type can run, thus `coe` can change this argument.
+      when (runs && mode == Run) . void $
+        runTimeCode (signature context) (exprPosition ty) ("The type of the argument `" <> binder <> "`") (argType argument)
       Right
         ( addTerm binder positive context,
           if recursive then addResult (next context) (Free (next context)) copy else copy,
-          before <> [(next context, Hint binder)],
+          before <> [(next context, (mode, Hint binder))],
           checked <> [argument]
         )
 
@@ -201,9 +219,9 @@ declareData start position name binders level constructors = do
           case evaluate context ty of
             value | not (mentions value) -> Right (value, False)
             Data owner arguments | owner == name, arguments == map Free parameters -> Right (Data owner arguments, True)
-            Pi hint domain codomain | not (mentions domain) -> do
+            Pi mode hint domain codomain | not (mentions domain) -> do
               (codomain', recursive) <- strictlyPositive (addTerm "_" domain context) copy parameters place (openTerm (Free (next context)) codomain)
-              Right (Pi hint domain (closeTerm (next context) codomain'), recursive)
+              Right (Pi mode hint domain (closeTerm (next context) codomain'), recursive)
             Path hint line left right -> do
               (line', recursive) <- strictlyPositive (addDim "_" context) copy parameters place (openDim (DimFree (next context)) line)
               unless recursive (wrongPosition place)
@@ -223,8 +241,8 @@ declareData start position name binders level constructors = do
         ]
 
 -- | Make a function of the free variables of a term.
-closeTerms :: [(Int, Hint)] -> Term -> Term
-closeTerms variables term = foldr (\(variable, hint) -> Lam hint . closeTerm variable) term variables
+closeTerms :: [(Int, (Mode, Hint))] -> Term -> Term
+closeTerms variables term = foldr (\(variable, (mode, hint)) -> Lam mode hint . closeTerm variable) term variables
 
 -- | Make a path of the free interval variables of a term.
 closeDims :: [(Int, Hint)] -> Term -> Term
@@ -244,7 +262,7 @@ infer context expr =
     Variable name -> inferVariable context position name
     Endpoint _ -> failAt position ["An interval expression is not a term."]
     UniverseAt level -> Right (Universe level, Universe (level + 1))
-    Function binder domain codomain -> inferBinder Pi binder domain codomain
+    Function mode binder domain codomain -> inferBinder (Pi mode) binder domain codomain
     Product binder left right -> inferBinder Sigma binder left right
     Apply function argument -> do
       typed <- infer context function
@@ -276,9 +294,9 @@ infer context expr =
     Eliminate value (Just (binder, motive)) branches -> do
       (value', name, parameters) <- inferData context value
       (motive', _) <- inferType (addTerm binder (Data name parameters) context) motive
-      let function = Lam (Hint binder) (closeTerm (next context) motive')
+      let function = Lam Run (Hint binder) (closeTerm (next context) motive')
       term <- eliminator context position value' name parameters function branches
-      Right (term, apply function value')
+      Right (term, apply Run function value')
     Coercion from to binder line value -> do
       from' <- checkDim context from
       to' <- checkDim context to
@@ -314,7 +332,7 @@ inferVariable context position name =
     Just (DimLocal _) -> failAt position ["The interval variable `" <> name <> "` is not a term."]
     Nothing ->
       case Map.lookup name (entries (signature context)) of
-        Just (Definition ty _) -> Right (Global name, ty)
+        Just (Definition ty _ _) -> Right (Global name, ty)
         Just (DataType info) -> Right (dataFunction context name info)
         Just (ConstructorOf owner)
           | null (dataParameters info) -> Right (constructorFunction context owner [] constructor)
@@ -332,7 +350,7 @@ dataFunction context name info =
 -- | A constructor as a function of its arguments, with the type of the function.
 constructorFunction :: Context -> Name -> [Term] -> ConInfo -> (Term, Term)
 constructorFunction context owner parameters constructor =
-  telescopeFunction (next context) [(argHint info, argType info) | info <- conArguments constructor] parameters $ \free arguments ->
+  telescopeFunction (next context) (map argumentBinder (conArguments constructor)) parameters $ \free arguments ->
     pathFunction free (conDims constructor) (Con (conName constructor) parameters arguments) (Data owner parameters)
 
 -- | Make a path, a square, or a cube, with its type. The ends are the values at
@@ -348,21 +366,21 @@ pathFunction start hints value ty = go start hints []
 
 -- | Make a function of a telescope. Each type in the telescope is a function of
 -- the terms before it.
-telescopeFunction :: Int -> [(Hint, Term)] -> [Term] -> (Int -> [Term] -> (Term, Term)) -> (Term, Term)
+telescopeFunction :: Int -> [(Mode, Hint, Term)] -> [Term] -> (Int -> [Term] -> (Term, Term)) -> (Term, Term)
 telescopeFunction start telescope before result = go start telescope []
   where
     go free [] found = result free found
-    go free ((hint, ty) : rest) found =
+    go free ((mode, hint, ty) : rest) found =
       let (body, codomain) = go (free + 1) rest (found <> [Free free])
-       in (Lam hint (closeTerm free body), Pi hint (instantiate ty (before <> found)) (closeTerm free codomain))
+       in (Lam mode hint (closeTerm free body), Pi mode hint (instantiate ty (before <> found)) (closeTerm free codomain))
 
 -- | Apply a term to an argument. The type of the term selects a function or a path.
 applyTo :: Context -> (Term, Term) -> Expr -> Check (Term, Term)
 applyTo context (function, ty) argument =
   case evaluate context ty of
-    Pi _ domain codomain -> do
+    Pi mode _ domain codomain -> do
       argument' <- check context argument domain
-      Right (apply function argument', openTerm argument' codomain)
+      Right (apply mode function argument', openTerm argument' codomain)
     Path _ line left right -> do
       dim <- checkDim context argument
       Right (PathApp left right function dim, openDim dim line)
@@ -380,9 +398,9 @@ checkDim context expr =
 check :: Context -> Expr -> Term -> Check Term
 check context expr goal =
   case (exprShape expr, evaluate context goal) of
-    (Lambda binder body, Pi _ domain codomain) -> do
+    (Lambda binder body, Pi mode _ domain codomain) -> do
       body' <- check (addTerm binder domain context) body (openTerm (Free (next context)) codomain)
-      Right (Lam (Hint binder) (closeTerm (next context) body'))
+      Right (Lam mode (Hint binder) (closeTerm (next context) body'))
     (Lambda binder body, Path _ line left right) -> do
       body' <- check (addDim binder context) body (openDim (DimFree (next context)) line)
       let scope = closeDim (next context) body'
@@ -431,7 +449,7 @@ check context expr goal =
     -- If the value is a variable, the motive can use it. Then no other type in
     -- the context can contain the variable, because these types do not change.
     motiveFor value =
-      Lam (Hint "x") $
+      Lam Run (Hint "x") $
         case value of
           Free variable | not (any (mentionsTerm [variable]) (types context)) -> closeTerm variable goal
           _ -> constantScope goal
@@ -488,7 +506,7 @@ eliminator context position value name parameters motive branches = do
           let inner = foldl (flip addDim) withResults dimNames
               dims = zip [next withResults ..] (map Hint dimNames)
               dims' = map (DimFree . fst) dims
-          body' <- check inner body (apply motive (Con (conName constructor) parameters arguments' dims'))
+          body' <- check inner body (apply Run motive (Con (conName constructor) parameters arguments' dims'))
           -- On each face, the branch must agree with the branches of the
           -- constructors before it.
           sequence_
@@ -506,7 +524,9 @@ eliminator context position value name parameters motive branches = do
             | (face, end) <- boundaryAt constructor parameters arguments' dims',
               Just values <- [solveFace face]
             ]
-          let terms = zip [next context ..] (map Hint (argumentNames <> resultNames))
+          -- The result for an erased argument is also erased.
+          let modes = map argMode arguments <> [argMode argument | argument <- arguments, argRecursive argument]
+              terms = zip [next context ..] (zip modes (map Hint (argumentNames <> resultNames)))
           Right done {methodsOf = Map.insert (conName constructor) (closeTerms terms (closeDims dims body')) (methodsOf done)}
         Nothing -> failAt position ["There is no branch for the constructor `" <> conName constructor <> "`."]
 
@@ -525,7 +545,7 @@ addResult variable result elimination = elimination {resultsOf = Map.insert vari
 copyElimination :: Name -> [Term] -> DataInfo -> Elimination
 copyElimination name parameters info =
   Elimination
-    { motiveOf = Lam (Hint "_") (constantScope (Data name parameters)),
+    { motiveOf = Lam Run (Hint "_") (constantScope (Data name parameters)),
       methodsOf = Map.fromList [(conName constructor, method constructor) | constructor <- dataConstructors info],
       resultsOf = Map.empty
     }
@@ -534,24 +554,25 @@ copyElimination name parameters info =
       closeTerms (arguments <> results) (closeDims dims (Con (conName constructor) parameters (map (Free . fst) arguments) (map (DimFree . fst) dims)))
       where
         start = length parameters
-        arguments = zip [start ..] (map argHint (conArguments constructor))
-        results = zip [start + length arguments ..] [argHint argument | argument <- conArguments constructor, argRecursive argument]
+        named argument = (argMode argument, argHint argument)
+        arguments = zip [start ..] (map named (conArguments constructor))
+        results = zip [start + length arguments ..] [named argument | argument <- conArguments constructor, argRecursive argument]
         dims = zip [start + length arguments + length results ..] (conDims constructor)
 
 -- | The type of the result for a recursive argument.
 resultType :: Context -> Position -> Elimination -> Term -> Term -> Check Term
 resultType context position elimination ty argument =
   case ty of
-    Pi hint domain codomain ->
-      Pi hint domain . closeTerm (next context)
-        <$> resultType (addTerm "_" domain context) position elimination (openTerm (Free (next context)) codomain) (App argument (Free (next context)))
+    Pi mode hint domain codomain ->
+      Pi mode hint domain . closeTerm (next context)
+        <$> resultType (addTerm "_" domain context) position elimination (openTerm (Free (next context)) codomain) (App mode argument (Free (next context)))
     Path hint line left right -> do
       let i = DimFree (next context)
       line' <- resultType (addDim "_" context) position elimination (openDim i line) (PathApp left right argument i)
       Path hint (closeDim (next context) line')
         <$> resultOf context position elimination (openDim Zero line) left
         <*> resultOf context position elimination (openDim One line) right
-    _ -> Right (apply (motiveOf elimination) argument)
+    _ -> Right (apply Run (motiveOf elimination) argument)
 
 -- | The result of an elimination for a value of the type of a recursive
 -- argument. The value can use only constructors, @hcom@, and arguments that
@@ -577,7 +598,7 @@ resultOf context position elimination = traverseShape (next context) result
                     (\body' -> [(face, \_ i -> openDim i (closeDim free body')) | Just _ <- [solveFace face]])
                       <$> result (free + 1) (openDim (DimFree free) (maybe body (`restrictScope` body) (solveFace face)))
               tubes' <- concat <$> traverse tube tubes
-              com free from to (\_ i -> apply (motiveOf elimination) (HCom from i ty tubes base)) tubes' <$> result free base
+              com free from to (\_ i -> apply Run (motiveOf elimination) (HCom from i ty tubes base)) tubes' <$> result free base
         neutral -> fst <$> argumentResult free neutral
 
     -- A recursive argument, applied to terms and interval expressions. The
@@ -586,10 +607,10 @@ resultOf context position elimination = traverseShape (next context) result
       case term of
         Free variable
           | Just known <- Map.lookup variable (resultsOf elimination) -> Right (known, types context Map.! variable)
-        App function argument -> do
+        App mode function argument -> do
           (function', ty) <- argumentResult free function
           case ty of
-            Pi _ _ codomain -> Right (App function' argument, openTerm argument codomain)
+            Pi _ _ _ codomain -> Right (App mode function' argument, openTerm argument codomain)
             _ -> unknown
         PathApp left right path dim -> do
           (path', ty) <- argumentResult free path
@@ -681,7 +702,7 @@ checkGlue context position base given ty covers = do
                 let inside = restrictContext values context
                     Cover ty' equiv = restrictCover values piece
                 body' <- check inside body ty'
-                let image = App (First equiv) body'
+                let image = App Run (First equiv) body'
                 unless (equal inside image (restrictTerm values base')) $
                   failAt
                     (exprPosition body)
@@ -702,7 +723,7 @@ levelOf :: Context -> Term -> Int
 levelOf context ty =
   case evaluate context ty of
     Universe level -> level + 1
-    Pi _ domain codomain -> max (levelOf context domain) (belowTerm domain codomain)
+    Pi _ _ domain codomain -> max (levelOf context domain) (belowTerm domain codomain)
     Sigma _ left right -> max (levelOf context left) (belowTerm left right)
     Path _ line _ _ -> levelOf (addDim "_" context) (openDim (DimFree (next context)) line)
     Data name _ -> dataLevel (lookupData (signature context) name)
@@ -722,15 +743,15 @@ typeOfNeutral :: Context -> Term -> Term
 typeOfNeutral context term =
   case term of
     Free variable -> types context Map.! variable
-    App function argument
-      | Pi _ _ codomain <- typeOf function -> openTerm argument codomain
+    App _ function argument
+      | Pi _ _ _ codomain <- typeOf function -> openTerm argument codomain
     First pair
       | Sigma _ left _ <- typeOf pair -> left
     Second pair
       | Sigma _ _ right <- typeOf pair -> openTerm (First pair) right
     PathApp _ _ path dim
       | Path _ line _ _ <- typeOf path -> openDim dim line
-    Elim _ _ motive _ value -> apply motive value
+    Elim _ _ motive _ value -> apply Run motive value
     Coe _ to _ line _ -> openDim to line
     HCom _ _ ty _ _ -> ty
     Unglue _ value

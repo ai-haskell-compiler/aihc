@@ -3,7 +3,7 @@
 data Unordered (A : U 0) : U 0 := pair (a b : A) | swap (a b : A) <i> [i=0. pair a b; i=1. pair b a]
 
 -- coe, for a constructor of paths. The tubes repair the ends of the path.
-def coeSwap (A A' : U 0) (p : A = A') (a b : A) (a' b' : A')
+erased def coeSwap (A A' : U 0) (p : A = A') (a b : A) (a' b' : A')
     (x : Path (i. p i) a a') (y : Path (i. p i) b b') :
     Path (k. Path (r. Path (s. coe r s (i. Unordered (p i)) (swap (x r) (y r) k)
         = hcom s r (Unordered (p s))
@@ -29,7 +29,7 @@ def both (A : U 0) (P : Unordered A -> U 0) (f : (a b : A) -> P (pair a b))
     (g : (a b : A) -> Path (i. P (swap a b i)) (f a b) (f b a)) : (x : Unordered A) -> P x :=
   \x. elim x { pair a b. f a b; swap a b i. g a b i }
 
-def elimSwap (A : U 0) (P : Unordered A -> U 0) (f : (a b : A) -> P (pair a b))
+erased def elimSwap (A : U 0) (P : Unordered A -> U 0) (f : (a b : A) -> P (pair a b))
     (g : (a b : A) -> Path (i. P (swap a b i)) (f a b) (f b a)) (a b : A) :
     Path (i. both A P f g (swap a b i) = g a b i) refl refl :=
   \i. refl
@@ -99,7 +99,7 @@ def next : Int -> Int :=
 def previous : Int -> Int :=
   \z. elim z { pos n. elim n { zero. negsuc zero; suc k r. pos k }; negsuc n. negsuc (suc n) }
 
-def nextPath : Int = Int :=
+erased def nextPath : Int = Int :=
   ua Int Int (isoToEquiv Int Int next previous
     (\z. elim z { pos n. elim n { zero. refl; suc k r. refl }; negsuc n. refl })
     (\z. elim z { pos n. refl; negsuc n. elim n { zero. refl; suc k r. refl } }))
@@ -132,7 +132,7 @@ eval negate (class (suc (suc zero), suc zero))
 def All (x y : Bool) : U 0 := Unit
 def constant : Quotient Bool All -> Bool := lift Bool All Bool boolIsSet (\b. true) (\a b r. refl)
 eval constant (hcom 0 1 (Quotient Bool All) [] (coe 0 1 (i. Quotient (notPath i) (\x y. Unit)) (class false)))
-def oneClass (x y : Bool) : (class x : Quotient Bool All) = class y := \i. related x y unit i
+erased def oneClass (x y : Bool) : (class x : Quotient Bool All) = class y := \i. related x y unit i
 
 -- An elimination of a proof, for a proposition
 def fromExists (A P : U 0) (prop : isProp P) (f : A -> P) : Exists A -> P :=

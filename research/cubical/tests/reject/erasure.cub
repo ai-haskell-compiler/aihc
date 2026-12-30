@@ -1,0 +1,58 @@
+-- Without the rule, `castTrue` would run to `true`, but its value is `false`.
+-- The other examples with the result `true` have the same defect.
+def castTrue : Bool := coe 0 1 (i. notPath i) true
+run cast Bool Bool notPath true
+
+-- The rule goes into each part of the type line.
+def notEquiv : Equiv Bool Bool := isoToEquiv Bool Bool not not notnot notnot
+def glueLine : Bool := coe 0 1 (i. Glue Bool [i=0. Bool, notEquiv; i=1. Bool, idEquiv Bool]) true
+def domain : Bool := coe 0 1 (i. notPath i -> Bool) (\b. b) true
+def codomain : Bool := coe 0 1 (i. Bool -> notPath i) (\b. b) true
+def left : Bool := (coe 0 1 (i. notPath i * Bool) (true, true)).1
+def right : Bool := (coe 0 1 (i. Bool * notPath i) (true, true)).2
+def leftEnd : Bool := cast Bool Bool (coe 0 1 (i. notPath i = Bool) (\j. Bool)) true
+def rightEnd : Bool := cast Bool Bool (coe 0 1 (i. Bool = notPath i) (\j. Bool)) true
+def overPath (erased q : Bool = Bool) (x y : Bool) (p : Path (j. q j) x y) : Path (j. q j) x y :=
+  coe 0 1 (i. Path (j. q j) x y) p
+def dependent (P : Bool -> U 0) (f : (erased b : Bool) -> P b) : (erased b : Bool) -> P b :=
+  coe 0 1 (i. (erased b : Bool) -> P b) f
+
+-- A data type does not hide a type.
+data Box (A : U 0) : U 0 := box (x : A)
+def unbox (erased A : U 0) (b : Box A) : A := elim b { box x. x }
+def inBox : Bool := unbox Bool (coe 0 1 (i. Box (notPath i)) (box true))
+data Hidden (erased A : U 0) : U 0 := hidden (x : A)
+data Wrap : U 1 := wrap (erased A : U 0)
+def Unwrap (w : Wrap) : U 0 := elim w { wrap A. A }
+def wrapped : Bool :=
+  coe 0 1 (i. (elim (wrap (notPath i) : Wrap) return (w. U 0) { wrap A. A } : U 0)) true
+
+-- `hcom` in a universe is a type line, thus its tubes must obey the rule.
+def tube : Bool :=
+  cast Bool Bool (\i. hcom 0 1 (U 0) [i=0 j. Bool; i=1 j. notPath j] Bool) true
+def composition (erased A : U 0) (x : A) : A := hcom 0 1 A [] x
+
+-- A constructor of paths gives a type line that is not constant.
+data Circle : U 0 := base | around <i> [i=0. base; i=1. base]
+def Turns (c : Circle) : U 0 := elim c { base. Bool; around i. notPath i }
+def turn (p : base = base) : Bool := coe 0 1 (i. Turns (p i)) true
+run turn (\i. around i)
+def motive (erased P : Circle -> U 0) (x : P base) (y : Path (i. P (around i)) x x) (c : Circle) : P c :=
+  elim c { base. x; around i. y i }
+
+-- `Glue` has no values at run time.
+def glued : Glue Bool [] := glue true []
+def unglued (x : Glue Bool []) : Bool := unglue x
+
+-- The program needs these values, but they are erased.
+def variable (erased x : Bool) : Bool := x
+def argument (erased x : Bool) : Bool := not x
+def examined (erased x : Bool) : Bool := elim x { false. true; true. false }
+data Skipped : U 0 := end | skip (erased before : Skipped)
+def count (s : Skipped) : Nat := elim s { end. zero; skip before n. suc n }
+erased def hiddenValue : Bool := true
+def definition : Bool := hiddenValue
+
+-- A function with an erased argument is not a usual function.
+def usual (f : (erased x : Bool) -> Bool) : Bool -> Bool := f
+def unusual (f : Bool -> Bool) : (erased x : Bool) -> Bool := f

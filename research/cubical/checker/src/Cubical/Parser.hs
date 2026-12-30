@@ -4,7 +4,7 @@ module Cubical.Parser
   )
 where
 
-import Cubical.Core (Name)
+import Cubical.Core (Mode (..), Name)
 import Cubical.Surface
 import Data.Char (isAlpha, isAlphaNum, isDigit, isSpace)
 import Data.List (isPrefixOf)
@@ -53,7 +53,7 @@ tokenize = go (Position 1 1)
     symbols = [":=", "->", ".1", ".2", "(", ")", "{", "}", "[", "]", ":", "=", ".", ",", ";", "\\", "|", "*", "<", ">"]
 
 keywords :: [String]
-keywords = ["data", "def", "eval", "elim", "return", "coe", "hcom", "Glue", "glue", "unglue", "Path", "refl", "U"]
+keywords = ["data", "def", "erased", "eval", "run", "elim", "return", "coe", "hcom", "Glue", "glue", "unglue", "Path", "refl", "U"]
 
 newtype Parser a = Parser {runParser :: [Located] -> Either Failure (a, [Located])}
 
@@ -140,20 +140,22 @@ declarations = do
   token <- peek
   case token of
     EndOfFile -> pure []
-    Word "def" -> do
-      skip
-      declaration <- Define position <$> name <*> telescope <* symbol ":" <*> expression <* symbol ":=" <*> expression
-      (declaration :) <$> declarations
+    Word "erased" -> skip *> definition position Erased
+    Word "def" -> definition position Run
     Word "data" -> do
       skip
       declaration <- Declare position <$> name <*> telescope <* symbol ":" <*> universe <* symbol ":=" <*> constructors
       (declaration :) <$> declarations
-    Word "eval" -> do
-      skip
-      declaration <- Evaluate position <$> expression
-      (declaration :) <$> declarations
-    _ -> expected "`def`, `data`, or `eval`"
+    Word "eval" -> command (Evaluate position)
+    Word "run" -> command (Execute position)
+    _ -> expected "`def`, `erased def`, `data`, `eval`, or `run`"
   where
+    command make = skip *> ((:) . make <$> expression <*> declarations)
+    definition position mode = do
+      token <- peek
+      if token == Word "def" then skip else expected "`def`"
+      declaration <- Define position mode <$> name <*> telescope <* symbol ":" <*> expression <* symbol ":=" <*> expression
+      (declaration :) <$> declarations
     universe = do
       token <- peek
       if token == Word "U" then skip *> number else expected "a universe"
@@ -177,28 +179,34 @@ separated between item = do
   token <- peek
   if token == Symbol between then (first :) <$> (skip *> separated between item) else pure [first]
 
--- | Groups of names with a type, for example @(A B : U 0) (x : A)@.
+-- | Groups of names with a type, for example @(erased A B : U 0) (x : A)@.
 telescope :: Parser [Binder]
 telescope = do
   token <- peek
   if token == Symbol "("
     then do
       skip
+      mark <- peek
+      mode <- if mark == Word "erased" then Erased <$ skip else pure Run
       group <- (:) <$> name <*> names
       symbol ":"
       ty <- expression
       symbol ")"
-      (map (`Binder` ty) group <>) <$> telescope
+      ([Binder mode binder ty | binder <- group] <>) <$> telescope
     else pure []
 
 -- | Do the tokens start with groups of names, and then an arrow or a star?
 startsTelescope :: [Token] -> Bool
 startsTelescope tokens =
   case tokens of
-    Symbol "(" : rest
-      | (_ : _, Symbol ":" : _) <- span isName rest -> follows (dropGroup (1 :: Int) rest)
+    Symbol "(" : Word "erased" : rest -> startsGroup rest
+    Symbol "(" : rest -> startsGroup rest
     _ -> False
   where
+    startsGroup rest =
+      case span isName rest of
+        (_ : _, Symbol ":" : _) -> follows (dropGroup (1 :: Int) rest)
+        _ -> False
     follows after =
       case after of
         Symbol "->" : _ -> True
@@ -226,14 +234,16 @@ expression = do
       | startsTelescope tokens -> do
           binders <- telescope
           token <- peek
-          skip
+          if token == Symbol "*" && or [True | Binder Erased _ _ <- binders]
+            then expected "`->`, because a pair has no erased part"
+            else skip
           result <- expression
-          let former = if token == Symbol "*" then Product else Function
-          pure (foldr (\(Binder binder ty) -> Expr position . former binder ty) result binders)
+          let former mode = if token == Symbol "*" then Product else Function mode
+          pure (foldr (\(Binder mode binder ty) -> Expr position . former mode binder ty) result binders)
     _ -> do
       left <- products
       token <- peek
-      if token == Symbol "->" then Expr position . Function "_" left <$> (skip *> expression) else pure left
+      if token == Symbol "->" then Expr position . Function Run "_" left <$> (skip *> expression) else pure left
 
 products :: Parser Expr
 products = do

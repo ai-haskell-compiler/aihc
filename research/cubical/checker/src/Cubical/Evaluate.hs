@@ -29,11 +29,11 @@ whnf signature next = go
     go term =
       case term of
         Global name
-          | Just (Definition _ value) <- Map.lookup name (entries signature) -> go value
-        App function argument ->
+          | Just (Definition _ value _) <- Map.lookup name (entries signature) -> go value
+        App mode function argument ->
           case go function of
-            Lam _ body -> go (openTerm argument body)
-            stuck -> App stuck argument
+            Lam _ _ body -> go (openTerm argument body)
+            stuck -> App mode stuck argument
         First pair ->
           case go pair of
             Pair left _ -> go left
@@ -58,7 +58,7 @@ whnf signature next = go
               go (eliminate signature next name parameters motive methods constructor arguments dims)
             HCom from to ty tubes base
               | dataHigher (lookupData signature name) ->
-                  let along _ i = App motive (HCom from i ty tubes base)
+                  let along _ i = App Run motive (HCom from i ty tubes base)
                       recur = Elim name parameters motive methods
                    in go (com next from to along [(face, \_ i -> recur (openDim i tube)) | (face, tube) <- tubes] (recur base))
             stuck -> Elim name parameters motive methods stuck
@@ -76,7 +76,7 @@ whnf signature next = go
           | Just (_, value) <- activeBranch parts -> go value
           | otherwise -> GlueTerm (liveBranches parts) base
         Unglue covers value
-          | Just cover <- activeBranch covers -> go (App (First (coverEquiv cover)) value)
+          | Just cover <- activeBranch covers -> go (App Run (First (coverEquiv cover)) value)
           | otherwise ->
               case go value of
                 GlueTerm _ base -> go base
@@ -110,9 +110,9 @@ applyMethod method = foldl applyDim . instantiate method
 traverseShape :: (Applicative f) => Int -> (Int -> Term -> f Term) -> Term -> Term -> f Term
 traverseShape next change ty value =
   case ty of
-    Pi hint _ codomain ->
-      Lam hint . closeTerm next
-        <$> traverseShape (next + 1) change (openTerm (Free next) codomain) (App value (Free next))
+    Pi mode hint _ codomain ->
+      Lam mode hint . closeTerm next
+        <$> traverseShape (next + 1) change (openTerm (Free next) codomain) (App mode value (Free next))
     Path hint line left right ->
       let i = DimFree next
        in PathLam hint . closeDim next
@@ -137,14 +137,14 @@ coe :: Signature -> Int -> Dim -> Dim -> Scope -> Term -> Maybe Term
 coe signature variable from to line value =
   case whnf signature next (openDim (DimFree variable) line) of
     Universe _ -> Just value
-    Pi hint domain codomain ->
-      Just . Lam hint . bindTerm next $ \next argument ->
+    Pi mode hint domain codomain ->
+      Just . Lam mode hint . bindTerm next $ \next argument ->
         Coe
           from
           to
           (Hint "i")
           (bindDim next (\_ i -> openTerm (Coe to i (Hint "i") (along domain) argument) (atScope i codomain)))
-          (App value (Coe to from (Hint "i") (along domain) argument))
+          (App mode value (Coe to from (Hint "i") (along domain) argument))
     Sigma _ left right ->
       Just $
         Pair
@@ -227,7 +227,7 @@ glueCoercion variable from to base covers value next =
         One
         Zero
         (at to base)
-        ( [(face, bindDim next (\_ j -> PathApp (App (First (coverEquiv cover)) (First element)) moved (Second element) j)) | (face, cover, element) <- parts]
+        ( [(face, bindDim next (\_ j -> PathApp (App Run (First (coverEquiv cover)) (First element)) moved (Second element) j)) | (face, cover, element) <- parts]
             <> [([(from, to)], constantScope moved)]
         )
         moved
@@ -245,7 +245,7 @@ glueCoercion variable from to base covers value next =
         from
         to
         (\_ i -> at i base)
-        [(face, \_ i -> App (First (at i (coverEquiv cover))) (Coe from i (Hint "i") (along (coverType cover)) value)) | (face, cover) <- full]
+        [(face, \_ i -> App Run (First (at i (coverEquiv cover))) (Coe from i (Hint "i") (along (coverType cover)) value)) | (face, cover) <- full]
         (Unglue (restrictSystem restrictCover (replaceDim variable from) covers) value)
     -- For each branch at the target, an element of the fiber of the moved value.
     parts = [(face, cover, fiberElement cover) | (face, cover) <- restrictSystem restrictCover (replaceDim variable to) covers]
@@ -259,11 +259,11 @@ glueCoercion variable from to base covers value next =
         )
         (First centre)
       where
-        centre = App (Second (coverEquiv cover)) moved
+        centre = App Run (Second (coverEquiv cover)) moved
         -- The path from the centre to a known element of the fiber.
         reach known =
           let element = Pair known (PathLam (Hint "_") (constantScope moved))
-           in bindDim next (\_ j -> PathApp (First centre) element (App (Second centre) element) j)
+           in bindDim next (\_ j -> PathApp (First centre) element (App Run (Second centre) element) j)
 
 -- | One step of @hcom@. No branch is active, and the two ends are different.
 hcom :: Signature -> Int -> Dim -> Dim -> Term -> System Scope -> Term -> Maybe Term
@@ -279,9 +279,9 @@ hcom signature next from to ty tubes value =
         | (face, tube) <- tubes
         ]
           <> [([(from, to)], Cover value (identityEquivalence next value))]
-    Pi hint _ codomain ->
-      Just . Lam hint . bindTerm next $ \next argument ->
-        HCom from to (openTerm argument codomain) (each next (`App` argument)) (App value argument)
+    Pi mode hint _ codomain ->
+      Just . Lam mode hint . bindTerm next $ \next argument ->
+        HCom from to (openTerm argument codomain) (each next (\function -> App mode function argument)) (App mode value argument)
     Sigma _ left right ->
       let firstAt i = HCom from i left (each next First) (First value)
        in Just $
@@ -316,7 +316,7 @@ hcom signature next from to ty tubes value =
                   to
                   base
                   ( each next (Unglue covers)
-                      <> [(face, bindDim next (\_ i -> App (First (coverEquiv cover)) (inside cover i))) | (face, cover) <- covers]
+                      <> [(face, bindDim next (\_ i -> App Run (First (coverEquiv cover)) (inside cover i))) | (face, cover) <- covers]
                   )
                   (Unglue covers value)
               )
@@ -336,9 +336,9 @@ normalize signature = go
   where
     go next term =
       case whnf signature next term of
-        Pi hint domain codomain -> Pi hint (go next domain) (belowTerm next codomain)
-        Lam hint body -> Lam hint (belowTerm next body)
-        App function argument -> App (go next function) (go next argument)
+        Pi mode hint domain codomain -> Pi mode hint (go next domain) (belowTerm next codomain)
+        Lam mode hint body -> Lam mode hint (belowTerm next body)
+        App mode function argument -> App mode (go next function) (go next argument)
         Sigma hint left right -> Sigma hint (go next left) (belowTerm next right)
         Pair left right -> Pair (go next left) (go next right)
         First pair -> First (go next pair)
