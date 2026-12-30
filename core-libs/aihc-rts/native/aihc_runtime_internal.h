@@ -478,6 +478,9 @@ typedef struct AihcPinnedBlock {
 #define AIHC_PINNED_GENERATION_MASK                                            \
   (UINT64_C(15) << AIHC_PINNED_GENERATION_SHIFT)
 #define AIHC_PINNED_MARK (UINT64_C(1) << 63)
+/* A block of generation two that other capabilities can reach. Only the
+   local old space mode reads it. See aihc_local_old. */
+#define AIHC_PINNED_SHARED (UINT64_C(1) << 60)
 /* The mark of the gen2 cycle: a block of generation two is live at the end
    of the cycle when it is set. */
 #define AIHC_PINNED_CYCLE_MARK (UINT64_C(1) << 62)
@@ -1168,6 +1171,11 @@ uint64_t aihc_rts_mark_factor(void);
 uint64_t aihc_gc_soft_limit(void);
 /* Apply the parsed collector options to a capability whose nursery is empty. */
 void aihc_gc_apply_options(AihcCapability *capability);
+/* Not zero in the local old space mode, a prototype. Each capability then
+   moves its nursery survivors into gen2 slots as private objects, and uses
+   no gen1. A shared bit marks each gen2 object that other capabilities can
+   reach. The environment variable AIHC_LOCAL_OLD turns the mode on. */
+extern int aihc_local_old;
 /* Cap the nursery at the -M limit once the limit applies, so a reservation
    above the limit reaches the runtime, which refuses it. */
 void aihc_gc_apply_limit(AihcCapability *capability);
@@ -1563,6 +1571,23 @@ typedef struct AihcGcProfile {
   uint64_t marker_thread_count;
   uint64_t marker_thread_ns;
   uint64_t marker_thread_bytes;
+  /* The local old space mode: the bytes of the old objects that each
+     publish shared in place, the publishes of each object that a
+     capability reaches, and the pushes without a collection. */
+  AihcHistogram publish_bytes;
+  uint64_t publish_all_count;
+  uint64_t publish_push_count;
+  /* The local collections of the private old space: the collections of the
+     owner, the marks that the leader of a stop did for another capability,
+     the time, the private bytes that stayed, and the bytes that became
+     free. */
+  uint64_t local_collection_count;
+  uint64_t local_behalf_count;
+  uint64_t local_time_ns;
+  uint64_t local_max_ns;
+  uint64_t local_behalf_ns;
+  uint64_t local_live_bytes;
+  uint64_t local_freed_bytes;
   /* The copied bytes whose original was in a nursery, or in gen1. */
   uint64_t nursery_survivor_bytes;
   uint64_t gen1_survivor_bytes;

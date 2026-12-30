@@ -114,6 +114,18 @@ typedef struct AihcSegment {
   /* The occupied slots: the live slots after the last sweep and the slots
      allocated since. The heap walk of the test drivers reads this map. */
   uint64_t occupied[AIHC_SEGMENT_BITMAP_WORDS];
+  /* The slots that other capabilities can reach, in the local old space
+     mode. A slot without the bit is private to the capability that filled
+     it. */
+  uint64_t shared[AIHC_SEGMENT_BITMAP_WORDS];
+  /* The marks of the local collection of the owner, for its local epoch. */
+  uint64_t local[AIHC_SEGMENT_BITMAP_WORDS];
+  uint64_t local_epoch;
+  /* The capability that fills the segment. Each private slot holds an
+     object of this capability. */
+  uint32_t owner;
+  /* Not zero while the segment waits for the sweep of a gen2 cycle. */
+  uint32_t unswept;
 } AihcSegment;
 
 /* The elements of a boxed array one mark step scans before it puts the
@@ -634,6 +646,12 @@ typedef struct AihcGcWork {
   AihcSlot escape_values[AIHC_ESCAPE_VALUES];
   unsigned escape_value_count;
   int escape_reaches_gen1;
+  /* The local old space mode: the escape values after the collection moved
+     them, and whether the publish after the collection shares each object
+     that the capability reaches. */
+  AihcSlot published[AIHC_ESCAPE_VALUES];
+  unsigned published_count;
+  int publish_all;
   /* Whether the next collection fills old_objects. */
   int record_old;
   /* The threads that a push moves to other capabilities, during the
@@ -703,6 +721,18 @@ void aihc_gc_profile_sum(const AihcMachine *machine, AihcGcProfile *sum) {
     aihc_histogram_sum(&sum->push_collection_bytes,
                        &part->push_collection_bytes);
     aihc_histogram_sum(&sum->push_copy_bytes, &part->push_copy_bytes);
+    aihc_histogram_sum(&sum->publish_bytes, &part->publish_bytes);
+    sum->publish_all_count += part->publish_all_count;
+    sum->publish_push_count += part->publish_push_count;
+    sum->local_collection_count += part->local_collection_count;
+    sum->local_behalf_count += part->local_behalf_count;
+    sum->local_time_ns += part->local_time_ns;
+    sum->local_behalf_ns += part->local_behalf_ns;
+    if (part->local_max_ns > sum->local_max_ns) {
+      sum->local_max_ns = part->local_max_ns;
+    }
+    sum->local_live_bytes += part->local_live_bytes;
+    sum->local_freed_bytes += part->local_freed_bytes;
     sum->push_copy_blocked_count += part->push_copy_blocked_count;
     sum->shared_mark_count += part->shared_mark_count;
     sum->shared_mark_ns += part->shared_mark_ns;
@@ -1317,8 +1347,105 @@ static inline void aihc_segment_set(const AihcMachine *machine,
   }
 }
 
+int aihc_local_old;
+
+__attribute__((constructor)) static void aihc_local_old_read(void) {
+  aihc_local_old = getenv("AIHC_LOCAL_OLD") != NULL;
+}
+
+/* The local collection of the private old space. See the comment at
+   aihc_local_collect.
+
+   Not zero while the marker of the gen2 cycle does not mark the private
+   objects: the local old space mode with several capabilities, and a cycle
+   that is not a full collection. The start of a cycle sets it in a stop.
+   The sweep after the cycle reads it too. */
+static int aihc_marker_split;
+
+/* The slot bytes of the private objects of each capability, and the
+   count at which the capability collects them. */
+static uint64_t aihc_private_bytes[AIHC_CAPABILITY_MAX];
+static uint64_t aihc_private_limit[AIHC_CAPABILITY_MAX];
+#define AIHC_PRIVATE_MINIMUM_BYTES (UINT64_C(16) << 20)
+
+/* The count of the local marks of each capability. The local marks of a
+   segment are void when its local epoch is not this count. */
+static uint64_t aihc_local_epochs[AIHC_CAPABILITY_MAX];
+
+/* The epoch of the gen2 cycle for which each capability marked its private
+   objects. A cycle ends only after each capability did this mark. */
+static uint64_t aihc_local_done[AIHC_CAPABILITY_MAX];
+
+/* The private objects that a barrier of each capability shaded before the
+   local mark of the cycle. That mark scans them. */
+static AihcValueWorklist aihc_local_pending[AIHC_CAPABILITY_MAX];
+
+/* The time of the start of the gen2 cycle. */
+static uint64_t aihc_cycle_started_ns;
+
+/* The time that the end of a cycle waits for the local mark of a
+   capability. After it, the leader of a stop does the mark. */
+#define AIHC_LOCAL_WAIT_NS UINT64_C(10000000)
+
+/* Whether the capability has not marked its private objects for the
+   active cycle. */
+static int aihc_local_owes(const AihcCapability *capability) {
+  const AihcMachine *machine = capability->machine;
+  return aihc_marker_split && machine->gen2_cycle_active &&
+         aihc_local_done[capability->index] != machine->gen2_epoch;
+}
+
 static int aihc_segment_occupied(const AihcSegment *segment, uint32_t slot) {
   return (int)((segment->occupied[slot >> 6] >> (slot & 63U)) & 1U);
+}
+
+/* Whether another capability can reach an object outside the nurseries
+   and gen1, in the local old space mode. */
+static int aihc_object_is_shared(const AihcValue *object) {
+  switch (aihc_region_kind(object)) {
+  case AIHC_REGION_GEN2: {
+    AihcSegment *segment = aihc_segment_of(object);
+    uint32_t slot = aihc_segment_slot_of(segment, object);
+    return (
+        int)((__atomic_load_n(&segment->shared[slot >> 6], __ATOMIC_RELAXED) >>
+              (slot & 63U)) &
+             1U);
+  }
+  case AIHC_REGION_LARGE:
+  case AIHC_REGION_PINNED:
+    return (aihc_pinned_block_of(object)->bytes & AIHC_PINNED_SHARED) != 0;
+  case AIHC_REGION_OUTSIDE:
+    return !aihc_outside_is_pinned(object) ||
+           (aihc_pinned_block_of(object)->bytes & AIHC_PINNED_SHARED) != 0;
+  default:
+    return 1;
+  }
+}
+
+/* Make an old object reachable for the other capabilities. */
+static void aihc_object_share(AihcValue *object) {
+  switch (aihc_region_kind(object)) {
+  case AIHC_REGION_GEN2: {
+    AihcSegment *segment = aihc_segment_of(object);
+    uint32_t slot = aihc_segment_slot_of(segment, object);
+    __atomic_fetch_or(&segment->shared[slot >> 6], UINT64_C(1) << (slot & 63U),
+                      __ATOMIC_RELAXED);
+    break;
+  }
+  case AIHC_REGION_LARGE:
+  case AIHC_REGION_PINNED:
+    __atomic_fetch_or(&aihc_pinned_block_of(object)->bytes, AIHC_PINNED_SHARED,
+                      __ATOMIC_RELAXED);
+    break;
+  case AIHC_REGION_OUTSIDE:
+    if (aihc_outside_is_pinned(object)) {
+      __atomic_fetch_or(&aihc_pinned_block_of(object)->bytes,
+                        AIHC_PINNED_SHARED, __ATOMIC_RELAXED);
+    }
+    break;
+  default:
+    break;
+  }
 }
 
 static AihcSegment *aihc_segment_new(AihcCapability *capability,
@@ -1335,8 +1462,12 @@ static AihcSegment *aihc_segment_new(AihcCapability *capability,
       aihc_slot_reciprocal(aihc_segment_slot_bytes(segment));
   segment->cursor = 0;
   segment->reused = 0;
+  segment->owner = (uint32_t)capability->index;
+  segment->unswept = 0;
+  segment->local_epoch = 0;
   memset(segment->bitmap, 0, sizeof(segment->bitmap));
   memset(segment->occupied, 0, sizeof(segment->occupied));
+  memset(segment->shared, 0, sizeof(segment->shared));
   return segment;
 }
 
@@ -1375,6 +1506,20 @@ static uint32_t aihc_segment_take(const AihcMachine *machine,
 static void aihc_segment_sweep(AihcCapability *capability, AihcSizeClass *class,
                                AihcSegment *segment) {
   uint32_t live = 0;
+  if (aihc_marker_split) {
+    /* The cycle marked the shared objects only. A private slot stays
+       until a local collection of its owner. The marks of a segment that
+       the cycle did not touch are void. */
+    int marked = segment->epoch == capability->machine->gen2_epoch;
+    for (size_t index = 0; index < AIHC_SEGMENT_BITMAP_WORDS; ++index) {
+      uint64_t shared =
+          __atomic_load_n(&segment->shared[index], __ATOMIC_RELAXED);
+      uint64_t keep = ((marked ? segment->bitmap[index] : 0) & shared) |
+                      (segment->occupied[index] & ~shared);
+      segment->bitmap[index] = keep;
+    }
+    segment->epoch = capability->machine->gen2_epoch;
+  }
   if (segment->epoch == capability->machine->gen2_epoch) {
     for (size_t index = 0; index < AIHC_SEGMENT_BITMAP_WORDS; ++index) {
       live += (uint32_t)__builtin_popcountll(segment->bitmap[index]);
@@ -1395,8 +1540,17 @@ static void aihc_segment_sweep(AihcCapability *capability, AihcSizeClass *class,
     return;
   }
   memcpy(segment->occupied, segment->bitmap, sizeof(segment->occupied));
+  if (aihc_local_old) {
+    /* A free slot is private again. A publish sets a bit of a live slot
+       while the sweep runs. */
+    for (size_t index = 0; index < AIHC_SEGMENT_BITMAP_WORDS; ++index) {
+      __atomic_fetch_and(&segment->shared[index], segment->bitmap[index],
+                         __ATOMIC_RELAXED);
+    }
+  }
   segment->cursor = 0;
   segment->reused = 0;
+  segment->unswept = 0;
   if (live == segment->slot_count) {
     segment->link = class->filled;
     class->filled = segment;
@@ -1437,6 +1591,31 @@ static void aihc_sweep_slice(AihcCapability *capability) {
 static AihcSegment *aihc_class_next_segment(AihcCapability *capability,
                                             unsigned size_class) {
   AihcSizeClass *class = &aihc_size_classes[size_class];
+  if (aihc_local_old && capability->machine->capability_count > 1) {
+    /* A capability fills only its own segments, so each private slot of a
+       segment holds an object of the owner. The sweep is bounded, because
+       the swept segments can all have other owners. */
+    unsigned budget = AIHC_SWEEP_SLICE;
+    for (;;) {
+      for (AihcSegment **link = &class->available; *link != NULL;
+           link = &(*link)->link) {
+        AihcSegment *segment = *link;
+        if (segment->owner == capability->index) {
+          *link = segment->link;
+          segment->link = NULL;
+          return segment;
+        }
+      }
+      if (capability->machine->gen2_cycle_active || class->unswept == NULL ||
+          budget == 0) {
+        return aihc_segment_new(capability, size_class);
+      }
+      AihcSegment *segment = class->unswept;
+      class->unswept = segment->link;
+      aihc_segment_sweep(capability, class, segment);
+      --budget;
+    }
+  }
   for (;;) {
     AihcSegment *segment = class->available;
     if (segment != NULL) {
@@ -1503,6 +1682,7 @@ static uint8_t *aihc_gen2_allocate(AihcCapability *capability, size_t bytes,
     AihcSizeClass *class = &aihc_size_classes[size_class];
     aihc_gen2_lock_acquire();
     AihcSegment **list = segment->reused ? &class->unswept : &class->filled;
+    segment->unswept = segment->reused;
     segment->link = *list;
     *list = segment;
     aihc_gen2_lock_release();
@@ -1661,6 +1841,13 @@ static void aihc_gen2_begin_marking(AihcCapability *capability) {
   }
   ++capability->machine->gen2_epoch;
   capability->machine->gen2_cycle_active = 1;
+  aihc_marker_split = aihc_local_old &&
+                      capability->machine->capability_count > 1 &&
+                      !capability->machine->gen2_cycle_full;
+  aihc_cycle_started_ns = aihc_host_monotonic_ns();
+  for (uint64_t index = 0; index < AIHC_CAPABILITY_MAX; ++index) {
+    aihc_local_pending[index].count = 0;
+  }
   capability->machine->gen2_marked_bytes = 0;
   capability->machine->gen2_cycle_start_bytes = aihc_gen2_bytes(capability);
   aihc_cycle_copied_start = aihc_gen2_copied_bytes(capability->machine);
@@ -1687,6 +1874,7 @@ static void aihc_gen2_begin_marking(AihcCapability *capability) {
       AihcSegment *segment = aihc_gen2_current[each][index];
       if (segment != NULL) {
         aihc_gen2_current[each][index] = NULL;
+        segment->unswept = 1;
         segment->link = class->unswept;
         class->unswept = segment;
       }
@@ -1707,6 +1895,7 @@ static void aihc_gen2_begin_marking(AihcCapability *capability) {
       while (*lists[list] != NULL) {
         AihcSegment *segment = *lists[list];
         *lists[list] = segment->link;
+        segment->unswept = 1;
         segment->link = class->unswept;
         class->unswept = segment;
       }
@@ -2986,12 +3175,17 @@ aihc_copy(AihcGcContext *context, AihcValue *value, unsigned generation,
           AihcCapability *owner) {
   uint64_t words = aihc_gc_words(value);
   size_t bytes = sizeof(AihcSlot) * words;
+  /* In the local old space mode, a survivor is a private object of the
+     owner of its nursery, so it goes to a segment of that owner. A bridge
+     collection copies the nursery of each capability. */
+  AihcCapability *filler =
+      aihc_local_old && owner != NULL ? owner : context->capability;
   AihcValue *copy =
       (AihcValue *)(generation == 1 ? aihc_gen1_allocate(owner, bytes)
                     : words <= 8
-                        ? aihc_gen2_allocate_small(context->capability, words,
+                        ? aihc_gen2_allocate_small(filler, words,
                                                    &context->gen2_slot_bytes)
-                        : aihc_gen2_allocate(context->capability, bytes,
+                        : aihc_gen2_allocate(filler, bytes,
                                              &context->gen2_slot_bytes));
   context->copied_bytes += bytes;
   context->capability->gc_copied_bytes[generation == 1 ? 1 : 2] += bytes;
@@ -3412,7 +3606,10 @@ static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_plain(
 static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_at(
     AihcGcContext *context, AihcSlot slot, unsigned target, unsigned *where) {
   AihcSlot result = aihc_evacuate_plain(context, slot, target, where);
-  if (__builtin_expect(context->snapshot, 0) && *where >= 2) {
+  if (__builtin_expect(context->snapshot, 0) && *where >= 2 &&
+      !(aihc_marker_split && !aihc_object_is_shared(aihc_untag(result)))) {
+    /* The local mark of the owner starts again at the roots, so it finds
+       each private object that the capability can still use. */
     aihc_shade_old(context->capability, (AihcValue *)(uintptr_t)result);
   }
   return result;
@@ -4158,7 +4355,9 @@ static void aihc_scan_remembered_of(AihcGcContext *context,
     default:
       aihc_fail("remembered set holds an invalid address");
     }
-    if (context->concurrent && kind != AIHC_REGION_GEN1 && generation >= 2) {
+    if (context->concurrent && kind != AIHC_REGION_GEN1 && generation >= 2 &&
+        !(aihc_local_old &&
+          aihc_value_is_young(context->capability->machine, object))) {
       /* A global object names no object of a local heap: a store into it
          promotes the value. Another capability can store into it now, so a
          collection without a stop does not scan it, and the entry goes. The
@@ -4228,7 +4427,9 @@ static AihcValue *aihc_live_value(AihcGcContext *context, AihcValue *value) {
         /* A from-space object: forwarded, followed, or dead, as below. */
         break;
       case AIHC_REGION_GEN2:
-        if (context->collected < 2 || aihc_gen2_marked(capability, value)) {
+        if (context->collected < 2 || aihc_gen2_marked(capability, value) ||
+            (aihc_marker_split && !aihc_object_is_shared(value))) {
+          /* The cycle does not decide about a private object. */
           return value;
         }
         if (!aihc_follows_to_field_zero(value)) {
@@ -5391,6 +5592,11 @@ aihc_mark_old(AihcCapability *capability, AihcValue *value) {
        is necessary because the marker does not scan nursery objects. */
     return;
   case AIHC_REGION_GEN2:
+    if (aihc_marker_split && !aihc_object_is_shared(value)) {
+      /* The local mark of the owner keeps a private object and shades
+         its shared referents. */
+      return;
+    }
     if (aihc_gen2_set_mark(capability, value, location.base)) {
       /* The marker reads the header when it takes the object from the
          stack, which is soon for most objects. */
@@ -5406,6 +5612,9 @@ aihc_mark_old(AihcCapability *capability, AihcValue *value) {
   case AIHC_REGION_LARGE:
   case AIHC_REGION_PINNED: {
     AihcPinnedBlock *block = aihc_pinned_block_of(value);
+    if (aihc_marker_split && (block->bytes & AIHC_PINNED_SHARED) == 0) {
+      return;
+    }
     if (aihc_pinned_generation(block) == 2 &&
         (block->bytes & AIHC_PINNED_CYCLE_MARK) == 0) {
       aihc_pinned_cycle_mark(capability->machine, block);
@@ -5416,6 +5625,9 @@ aihc_mark_old(AihcCapability *capability, AihcValue *value) {
   case AIHC_REGION_OUTSIDE:
     if (aihc_outside_is_pinned(value)) {
       AihcPinnedBlock *block = aihc_pinned_block_of(value);
+      if (aihc_marker_split && (block->bytes & AIHC_PINNED_SHARED) == 0) {
+        return;
+      }
       if (aihc_pinned_generation(block) == 2 &&
           (block->bytes & AIHC_PINNED_CYCLE_MARK) == 0) {
         aihc_pinned_cycle_mark(capability->machine, block);
@@ -5703,6 +5915,17 @@ static void aihc_shade_old(AihcCapability *capability, AihcValue *value) {
   }
   AihcMarkBuffer *buffer = &aihc_mark_buffers[capability->index];
   AihcRegionLocation location = aihc_region_location(value);
+  if (aihc_marker_split && location.kind != AIHC_REGION_STACK &&
+      location.kind != AIHC_REGION_NURSERY && !aihc_object_is_shared(value)) {
+    /* The marker does not mark a private object. Before the local mark of
+       the cycle, that mark must scan the object: the store that deletes
+       it can be the last reference to a shared object of the snapshot. */
+    if (aihc_marks_object(value) &&
+        aihc_local_done[capability->index] != capability->machine->gen2_epoch) {
+      aihc_value_worklist_push(&aihc_local_pending[capability->index], value);
+    }
+    return;
+  }
   switch (location.kind) {
   case AIHC_REGION_GEN2: {
     AihcSegment *segment = location.base;
@@ -6044,6 +6267,18 @@ static void aihc_cycle_start(AihcCapability *capability, uint64_t root_count,
   for (size_t index = 0; index < aihc_kept_caf_count; ++index) {
     aihc_mark_old(capability, aihc_kept_cafs[index]);
   }
+  if (aihc_local_old) {
+    /* A publish that stopped left shared objects for its next step. The
+       local mark of the owner scans their fields, so the cycle must not
+       free them. */
+    for (uint64_t index = 0; index < machine->capability_count; ++index) {
+      const AihcValueWorklist *pending =
+          &aihc_gc_works[machine->capabilities[index]->index].promote_pending;
+      for (size_t item = 0; item < pending->count; ++item) {
+        aihc_mark_old(capability, pending->items[item]);
+      }
+    }
+  }
   /* A copy in a copy table can have no other reference yet. A later
      promotion or collection can give it one, so the cycle keeps it. A copy
      that a promotion makes in the cycle is black. */
@@ -6085,7 +6320,8 @@ static void aihc_remembered_purge(AihcCapability *capability) {
     int live;
     switch (aihc_region_kind(object)) {
     case AIHC_REGION_GEN2:
-      live = aihc_gen2_marked(capability, object);
+      live = aihc_gen2_marked(capability, object) ||
+             (aihc_marker_split && !aihc_object_is_shared(object));
       break;
     case AIHC_REGION_LARGE:
     case AIHC_REGION_PINNED:
@@ -6227,8 +6463,15 @@ static void aihc_weak_cycle_finish(AihcCapability *capability) {
       break;
     case AIHC_WEAK_DEAD:
       if ((weak->state & AIHC_WEAK_HAS_FINALIZER) != 0) {
+        AihcCapability *target = capability;
+        if (aihc_marker_split && aihc_region_kind(weak) == AIHC_REGION_GEN2 &&
+            !aihc_object_is_shared((AihcValue *)weak)) {
+          /* The finalizers of a private weak object are private objects
+             of its owner. */
+          target = machine->capabilities[aihc_segment_of(weak)->owner];
+        }
         aihc_weak_clear(weak, AIHC_WEAK_DEAD);
-        aihc_weak_enqueue(capability, weak, 0);
+        aihc_weak_enqueue(target, weak, 0);
       } else {
         aihc_weak_clear(weak, AIHC_WEAK_FINALIZED);
       }
@@ -6250,6 +6493,7 @@ static void aihc_gen2_end_reuse(const AihcMachine *machine) {
       AihcSegment *segment = aihc_gen2_current[each][index];
       if (segment != NULL && segment->reused) {
         aihc_gen2_current[each][index] = NULL;
+        segment->unswept = 1;
         segment->link = class->unswept;
         class->unswept = segment;
       }
@@ -6257,6 +6501,7 @@ static void aihc_gen2_end_reuse(const AihcMachine *machine) {
     while (class->available != NULL) {
       AihcSegment *segment = class->available;
       class->available = segment->link;
+      segment->unswept = 1;
       segment->link = class->unswept;
       class->unswept = segment;
     }
@@ -6331,6 +6576,619 @@ static void aihc_cycle_finish(AihcCapability *capability) {
   if (aihc_memory_log_enabled) {
     aihc_memory_log_cycle(capability->machine);
   }
+}
+
+/* The local collection of the private old space.
+
+   In the local old space mode with several capabilities, the marker of the
+   gen2 cycle marks the shared objects only. Each capability marks its
+   private old objects itself, while the other capabilities run. A private
+   object is in a segment that its capability fills, and only that
+   capability reaches it. Thus the mark needs the roots of the capability
+   alone, and it takes a lock only for the lists of the machine.
+
+   The mark gives two results. The first is the local sweep: a private
+   slot of a segment of the capability that has no local mark is free. The
+   second is for an active gen2 cycle: the mark shades each shared object
+   that a private object names. These objects are the roots that the
+   private space gives to the cycle. A cycle ends only after each
+   capability did this mark for its epoch.
+
+   Between the snapshot of a cycle and the local mark of a capability,
+   three barriers keep the snapshot. A store that deletes a private object
+   puts that object on the pending list, and the local mark scans it. A
+   store of a shared value into a shared object shades the value. A publish
+   shades the shared objects that it reaches.
+
+   The mark does not free a private fixed block. It gives each one that it
+   reaches the mark of the cycle, and the end of the cycle frees the
+   others. It keeps each weak object and each key that are private. */
+typedef struct {
+  AihcMachine *machine;
+  /* The capability whose private objects the mark keeps. */
+  AihcCapability *owner;
+  /* The capability that runs the mark. Its mark buffer gets the shades. */
+  AihcCapability *actor;
+  uint64_t epoch;
+  /* A gen2 cycle is active, so the shared referents are shaded. */
+  int shade;
+  /* The actor leads a stop and holds the heap lock, so it marks the
+     shared referents at once. */
+  int direct;
+  AihcValueWorklist stack;
+  /* The caller holds the object lock, so the trace takes no heap lock. */
+  int locked;
+  /* The private fixed blocks and the frames that the mark reached. */
+  AihcAddressSet seen;
+  /* The static objects that the mark shaded last. */
+  AihcValue *statics[1024];
+} AihcLocalMark;
+
+static void aihc_local_shade(AihcLocalMark *mark, AihcValue *value) {
+  if (!mark->shade) {
+    return;
+  }
+  if (mark->direct) {
+    aihc_mark_old(mark->actor, value);
+    return;
+  }
+  if (aihc_region_kind(value) == AIHC_REGION_OUTSIDE &&
+      !aihc_outside_is_pinned(value)) {
+    /* Many objects name the same static objects. */
+    AihcValue **cached = &mark->statics[((uintptr_t)value >> 4) & 1023U];
+    if (*cached == value) {
+      return;
+    }
+    *cached = value;
+  }
+  aihc_shade_old(mark->actor, value);
+}
+
+static void aihc_local_shade_srt(AihcLocalMark *mark, const AihcSrt *srt) {
+  if (!mark->shade || srt == NULL) {
+    return;
+  }
+  if (mark->direct) {
+    aihc_walk_srt(srt);
+  } else {
+    aihc_shade_srt(mark->actor, srt);
+  }
+}
+
+static void aihc_local_frames(AihcLocalMark *mark, AihcValue *frame);
+
+static void aihc_local_fixed(AihcLocalMark *mark, AihcValue *value) {
+  AihcPinnedBlock *block = aihc_pinned_block_of(value);
+  if (aihc_pinned_generation(block) < 2) {
+    /* The roots of the mark hold each young block. */
+    return;
+  }
+  if ((__atomic_load_n(&block->bytes, __ATOMIC_RELAXED) & AIHC_PINNED_SHARED) !=
+      0) {
+    aihc_local_shade(mark, value);
+    return;
+  }
+  if (!aihc_address_set_insert(&mark->seen, value)) {
+    return;
+  }
+  if (mark->shade) {
+    __atomic_fetch_or(&block->bytes, AIHC_PINNED_CYCLE_MARK, __ATOMIC_RELAXED);
+  }
+  aihc_value_worklist_push(&mark->stack, value);
+}
+
+/* Mark one value. The pointer can carry a tag. */
+static void aihc_local_value(AihcLocalMark *mark, AihcValue *value) {
+  value = aihc_untag_pointer(value);
+  if (value == NULL) {
+    return;
+  }
+  AihcRegionLocation location = aihc_region_location(value);
+  switch (location.kind) {
+  case AIHC_REGION_GEN2: {
+    AihcSegment *segment = location.base;
+    uint32_t slot = aihc_segment_slot_of(segment, value);
+    uint64_t bit = UINT64_C(1) << (slot & 63U);
+    if ((__atomic_load_n(&segment->shared[slot >> 6], __ATOMIC_RELAXED) &
+         bit) != 0) {
+      aihc_local_shade(mark, value);
+      return;
+    }
+    if (segment->owner != mark->owner->index) {
+      aihc_fail("a capability reached a private object of another capability");
+    }
+    if (segment->local_epoch != mark->epoch) {
+      memset(segment->local, 0, sizeof(segment->local));
+      segment->local_epoch = mark->epoch;
+    }
+    if ((segment->local[slot >> 6] & bit) != 0) {
+      return;
+    }
+    segment->local[slot >> 6] |= bit;
+    __builtin_prefetch(value);
+    aihc_value_worklist_push(&mark->stack, value);
+    return;
+  }
+  case AIHC_REGION_LARGE:
+  case AIHC_REGION_PINNED:
+    aihc_local_fixed(mark, value);
+    return;
+  case AIHC_REGION_OUTSIDE:
+    if (aihc_outside_is_pinned(value)) {
+      aihc_local_fixed(mark, value);
+    } else {
+      aihc_local_shade(mark, value);
+    }
+    return;
+  case AIHC_REGION_COMPACT:
+    aihc_local_shade(mark, value);
+    return;
+  case AIHC_REGION_STACK:
+    if (aihc_frame_is_live(mark->owner, value)) {
+      aihc_local_frames(mark, value);
+    }
+    return;
+  default:
+    /* A nursery object is a root of the mark. */
+    return;
+  }
+}
+
+static AihcSlot aihc_local_slot(AihcSlot slot, void *opaque) {
+  aihc_local_value(opaque, (AihcValue *)(uintptr_t)slot);
+  return slot;
+}
+
+/* Mark the referents of the frames of a stack from a frame down. */
+static void aihc_local_frames(AihcLocalMark *mark, AihcValue *frame) {
+  while (frame != NULL && aihc_region_kind(frame) == AIHC_REGION_STACK) {
+    if (!aihc_address_set_insert(&mark->seen, frame)) {
+      return;
+    }
+    const AihcInfo *info = aihc_frame_info_table(frame);
+    aihc_local_shade_srt(mark, info->srt);
+    if (info->frame_kind == AIHC_FRAME_STOP || info->field_count == 0) {
+      return;
+    }
+    const uint8_t *pointers = info->field_is_pointer;
+    for (uint64_t index = 1; pointers != NULL && index < info->field_count;
+         ++index) {
+      if (pointers[index] && frame->fields[index] != 0) {
+        aihc_local_value(mark, (AihcValue *)(uintptr_t)frame->fields[index]);
+      }
+    }
+    frame = aihc_untag(frame->fields[0]);
+  }
+}
+
+static AihcSlot aihc_local_root(AihcSlot slot, void *opaque) {
+  AihcLocalMark *mark = opaque;
+  AihcValue *value = aihc_untag(slot);
+  if (value != NULL && aihc_region_kind(value) == AIHC_REGION_STACK) {
+    aihc_local_frames(mark, value);
+  } else {
+    aihc_local_value(mark, (AihcValue *)(uintptr_t)slot);
+  }
+  return slot;
+}
+
+/* Mark the referents of one object, as the marker of the cycle scans it. A
+   weak object of the old list keeps nothing here: aihc_local_weaks decides
+   about its key. Each other weak object keeps its key. */
+static void aihc_local_scan(AihcLocalMark *mark, AihcValue *object) {
+  AihcObjectKind kind = aihc_value_kind(object);
+  if (kind == AIHC_OBJECT_WEAK) {
+    AihcWeak *weak = (AihcWeak *)object;
+    if (!mark->direct && (weak->state & AIHC_WEAK_ON_OLD_LIST) != 0) {
+      return;
+    }
+    aihc_local_value(mark, weak->key);
+    aihc_local_value(mark, (AihcValue *)(uintptr_t)weak->value);
+    aihc_local_value(mark, (AihcValue *)(uintptr_t)weak->finalizer);
+    aihc_local_value(mark, (AihcValue *)(uintptr_t)weak->foreign_finalizers);
+    return;
+  }
+  if (kind == AIHC_OBJECT_NODE || kind == AIHC_OBJECT_CLOSURE ||
+      kind == AIHC_OBJECT_THUNK || kind == AIHC_OBJECT_BLACKHOLE) {
+    const AihcInfo *info = aihc_value_info_table(object);
+    if (kind == AIHC_OBJECT_BLACKHOLE) {
+      aihc_local_value(mark, (AihcValue *)(uintptr_t)object->fields[0]);
+      if (aihc_thunk_is_evaluated(object)) {
+        return;
+      }
+    }
+    aihc_local_shade_srt(mark, aihc_object_srt(info, object));
+    const uint8_t *pointers = info->field_is_pointer;
+    if (pointers != NULL) {
+      for (uint64_t index = 0; index < info->field_count; ++index) {
+        if (pointers[index]) {
+          aihc_local_value(mark, (AihcValue *)(uintptr_t)object->fields[index]);
+        }
+      }
+    }
+    return;
+  }
+  if (aihc_visit_runtime_object(object, aihc_local_slot, mark)) {
+    return;
+  }
+  aihc_local_shade_srt(mark,
+                       aihc_object_srt(aihc_value_info_table(object), object));
+  aihc_visit_plain_fields(object, aihc_local_slot, mark);
+}
+
+/* Whether a weak object of a list of the machine is a private object of
+   the owner. */
+static int aihc_local_owns(const AihcLocalMark *mark, const AihcValue *value) {
+  return value != NULL && aihc_region_kind(value) == AIHC_REGION_GEN2 &&
+         !aihc_object_is_shared(value) &&
+         aihc_segment_of(value)->owner == mark->owner->index;
+}
+
+/* Mark the roots of the private space of the owner. The caller holds the
+   object lock, or it leads a stop. */
+static void aihc_local_roots(AihcLocalMark *mark, uint64_t root_count,
+                             AihcSlot *roots) {
+  AihcMachine *machine = mark->machine;
+  AihcCapability *owner = mark->owner;
+  AihcGcWork *work = &aihc_gc_works[owner->index];
+  aihc_visit_local_roots(owner, root_count, roots, aihc_local_root, mark);
+  for (const AihcStack *stack = machine->stacks; stack != NULL;
+       stack = stack->next) {
+    /* The roots of the capability give the frames of its stack in
+       operation, and the top of that stack is stale. A thread that a push
+       moved keeps the chunks of its first capability, so the test reads
+       the capability of the thread. */
+    if (stack->top != NULL && aihc_running_capability(machine, stack) == NULL &&
+        stack->thread->capability == owner->index) {
+      aihc_local_frames(mark, stack->top);
+    }
+  }
+  /* The objects that a stopped publish did not visit. The values that
+     wait for a publish after a collection are not roots here: the publish
+     comes directly after that collection, and a collection that has no
+     publish after it leaves stale values in the list. */
+  for (size_t index = 0; index < work->promote_pending.count; ++index) {
+    aihc_local_scan(mark, work->promote_pending.items[index]);
+  }
+  AihcValueWorklist *pending = &aihc_local_pending[owner->index];
+  for (size_t index = 0; index < pending->count; ++index) {
+    aihc_local_value(mark, pending->items[index]);
+  }
+  pending->count = 0;
+  for (unsigned list = 0; list < 2; ++list) {
+    for (AihcWeak *weak = owner->weak_young[list]; weak != NULL;
+         weak = weak->link) {
+      aihc_local_value(mark, (AihcValue *)weak);
+    }
+  }
+  for (uint64_t index = 0; index < owner->weak_queue_count; ++index) {
+    aihc_local_value(mark, (AihcValue *)owner->weak_queue[index]);
+  }
+  /* The young objects are roots: the fixed blocks, and the nursery when a
+     collection did not empty it. */
+  for (AihcPinnedBlock *block = aihc_pinned_list(machine, owner->index);
+       block != NULL; block = block->next) {
+    if (aihc_pinned_generation(block) < 2) {
+      aihc_local_scan(mark, (AihcValue *)block->object);
+    }
+  }
+  uint8_t *cursor = owner->heap_start;
+  while (cursor < owner->heap_next) {
+    AihcValue *object = (AihcValue *)cursor;
+    if (object->header == 0) {
+      cursor += sizeof(AihcSlot);
+      continue;
+    }
+    aihc_local_scan(mark, object);
+    cursor += sizeof(AihcSlot) * aihc_value_words(object);
+  }
+}
+
+/* The weak objects of the old list, for a mark in a stop. Each one keeps
+   its key, because that mark has no sweep. */
+static void aihc_local_weak_roots(AihcLocalMark *mark) {
+  for (AihcWeak *weak = mark->machine->weak_old; weak != NULL;
+       weak = weak->link) {
+    if (aihc_local_owns(mark, (AihcValue *)weak)) {
+      aihc_local_value(mark, (AihcValue *)weak);
+    }
+  }
+}
+
+static void aihc_local_trace(AihcLocalMark *mark) {
+  uint64_t steps = 0;
+  while (mark->stack.count != 0) {
+    aihc_local_scan(mark, mark->stack.items[--mark->stack.count]);
+    if (mark->shade && !mark->direct && !mark->locked &&
+        (++steps & 1023U) == 0) {
+      aihc_shade_finish(mark->actor);
+    }
+  }
+}
+
+/* Whether the local mark reached a private object of the owner. */
+static int aihc_local_marked(const AihcLocalMark *mark,
+                             const AihcValue *value) {
+  AihcSegment *segment = aihc_segment_of(value);
+  uint32_t slot = aihc_segment_slot_of(segment, value);
+  return segment->local_epoch == mark->epoch &&
+         ((segment->local[slot >> 6] >> (slot & 63U)) & 1U) != 0;
+}
+
+/* Decide about the private weak objects of the old list, after the trace.
+   A weak object whose key is live keeps its value and its finalizers. The
+   gen2 cycle decides about a key that is not a private gen2 object of the
+   owner. A weak object whose key is dead becomes dead, and its finalizers
+   go on the queue of the owner. The caller holds the object lock, which
+   guards the old list. */
+static void aihc_local_weaks(AihcLocalMark *mark) {
+  AihcMachine *machine = mark->machine;
+  AihcAddressSet kept = {0};
+  int progressed;
+  do {
+    progressed = 0;
+    for (AihcWeak *weak = machine->weak_old; weak != NULL; weak = weak->link) {
+      if (!aihc_local_owns(mark, (AihcValue *)weak) ||
+          (weak->state & AIHC_WEAK_STATE_MASK) != AIHC_WEAK_LIVE) {
+        continue;
+      }
+      AihcValue *key = weak->key;
+      while (aihc_local_owns(mark, key) && !aihc_local_marked(mark, key) &&
+             aihc_follows_to_field_zero(key)) {
+        key = aihc_untag(key->fields[0]);
+      }
+      if (aihc_local_owns(mark, key) && !aihc_local_marked(mark, key)) {
+        continue;
+      }
+      if (!aihc_address_set_insert(&kept, (AihcValue *)weak)) {
+        continue;
+      }
+      aihc_local_value(mark, (AihcValue *)weak);
+      aihc_local_value(mark, (AihcValue *)(uintptr_t)weak->value);
+      aihc_local_value(mark, (AihcValue *)(uintptr_t)weak->finalizer);
+      aihc_local_value(mark, (AihcValue *)(uintptr_t)weak->foreign_finalizers);
+      progressed = 1;
+    }
+    aihc_local_trace(mark);
+  } while (progressed);
+  AihcWeak **link = &machine->weak_old;
+  while (*link != NULL) {
+    AihcWeak *weak = *link;
+    if (!aihc_local_owns(mark, (AihcValue *)weak) ||
+        aihc_address_set_contains(&kept, (AihcValue *)weak)) {
+      link = &weak->link;
+      continue;
+    }
+    *link = weak->link;
+    if ((weak->state & AIHC_WEAK_STATE_MASK) != AIHC_WEAK_LIVE) {
+      weak->state &= ~(uint64_t)AIHC_WEAK_ON_OLD_LIST;
+    } else if ((weak->state & AIHC_WEAK_HAS_FINALIZER) != 0) {
+      aihc_local_value(mark, (AihcValue *)weak);
+      aihc_local_value(mark, (AihcValue *)(uintptr_t)weak->finalizer);
+      aihc_local_value(mark, (AihcValue *)(uintptr_t)weak->foreign_finalizers);
+      aihc_weak_clear(weak, AIHC_WEAK_DEAD);
+      aihc_weak_enqueue(mark->owner, weak, 0);
+    } else {
+      aihc_weak_clear(weak, AIHC_WEAK_FINALIZED);
+    }
+  }
+  aihc_local_trace(mark);
+  free(kept.slots);
+}
+
+/* Mark the private objects of a capability. With direct, the caller leads
+   a stop and holds the heap lock. Without it, the caller is the owner, and
+   it holds no lock. */
+static void aihc_local_mark(AihcCapability *actor, AihcCapability *owner,
+                            int direct, uint64_t root_count, AihcSlot *roots) {
+  AihcMachine *machine = actor->machine;
+  AihcLocalMark *mark = calloc(1, sizeof(*mark));
+  if (mark == NULL) {
+    aihc_fail("out of memory");
+  }
+  mark->machine = machine;
+  mark->owner = owner;
+  mark->actor = actor;
+  mark->epoch = ++aihc_local_epochs[owner->index];
+  mark->shade = aihc_marker_split && machine->gen2_cycle_active;
+  mark->direct = direct;
+  if (direct) {
+    aihc_local_roots(mark, root_count, roots);
+    aihc_local_weak_roots(mark);
+  } else {
+    aihc_object_lock(machine);
+    aihc_local_roots(mark, root_count, roots);
+    aihc_object_unlock(machine);
+  }
+  aihc_local_trace(mark);
+  if (!direct) {
+    aihc_object_lock(machine);
+    mark->locked = 1;
+    aihc_local_weaks(mark);
+    mark->locked = 0;
+    aihc_object_unlock(machine);
+  }
+  if (mark->shade) {
+    __atomic_store_n(&aihc_local_done[owner->index], machine->gen2_epoch,
+                     __ATOMIC_RELEASE);
+  }
+  free(mark->stack.items);
+  free(mark->seen.slots);
+  free(mark);
+}
+
+/* Free the private slots of one segment that have no local mark. The
+   result is the count of the slots that became free. */
+static uint32_t aihc_local_sweep_segment(AihcSegment *segment, uint64_t epoch,
+                                         uint64_t *live_bytes) {
+  int marked = segment->local_epoch == epoch;
+  uint32_t freed = 0;
+  uint32_t live = 0;
+  for (size_t index = 0; index < AIHC_SEGMENT_BITMAP_WORDS; ++index) {
+    uint64_t occupied = segment->occupied[index];
+    uint64_t shared =
+        __atomic_load_n(&segment->shared[index], __ATOMIC_RELAXED);
+    uint64_t keep = occupied & (shared | (marked ? segment->local[index] : 0));
+    freed += (uint32_t)__builtin_popcountll(occupied & ~keep);
+    live += (uint32_t)__builtin_popcountll(keep & ~shared);
+    segment->occupied[index] = keep;
+  }
+  if (freed != 0) {
+    segment->cursor = 0;
+  }
+  *live_bytes += (uint64_t)live * aihc_segment_slot_bytes(segment);
+  return freed;
+}
+
+/* The local sweep of a capability, after its local mark. A full segment
+   that got a free slot becomes available again. */
+static void aihc_local_sweep(AihcCapability *owner) {
+  uint64_t epoch = aihc_local_epochs[owner->index];
+  uint64_t live_bytes = 0;
+  uint64_t freed_bytes = 0;
+  aihc_gen2_lock_acquire();
+  for (unsigned index = 0; index < AIHC_SIZE_CLASS_COUNT; ++index) {
+    AihcSizeClass *class = &aihc_size_classes[index];
+    AihcSegment *lists[] = {class->available, class->unswept,
+                            aihc_gen2_current[owner->index][index]};
+    for (size_t list = 0; list < 3; ++list) {
+      for (AihcSegment *segment = lists[list]; segment != NULL;
+           segment = list == 2 ? NULL : segment->link) {
+        if (segment->owner == owner->index) {
+          freed_bytes +=
+              (uint64_t)aihc_local_sweep_segment(segment, epoch, &live_bytes) *
+              aihc_segment_slot_bytes(segment);
+        }
+      }
+    }
+    AihcSegment **link = &class->filled;
+    while (*link != NULL) {
+      AihcSegment *segment = *link;
+      uint32_t freed = 0;
+      if (segment->owner == owner->index) {
+        freed = aihc_local_sweep_segment(segment, epoch, &live_bytes);
+        freed_bytes += (uint64_t)freed * aihc_segment_slot_bytes(segment);
+      }
+      if (freed != 0) {
+        *link = segment->link;
+        segment->link = class->available;
+        class->available = segment;
+      } else {
+        link = &segment->link;
+      }
+    }
+  }
+  aihc_gen2_lock_release();
+  aihc_private_bytes[owner->index] = live_bytes;
+  aihc_private_limit[owner->index] = live_bytes < AIHC_PRIVATE_MINIMUM_BYTES / 2
+                                         ? AIHC_PRIVATE_MINIMUM_BYTES
+                                         : 2 * live_bytes;
+  AihcGcProfile *profile = &aihc_gc_profiles[owner->index];
+  profile->local_live_bytes += live_bytes;
+  profile->local_freed_bytes += freed_bytes;
+}
+
+/* Collect the private old space of the capability when its private bytes
+   are at the limit, or when the active gen2 cycle waits for its mark. The
+   caller is the mutator after a collection of its nursery, and it holds no
+   lock. */
+static void aihc_local_collect(AihcCapability *capability, uint64_t pause_ns,
+                               uint64_t root_count, AihcSlot *roots,
+                               const AihcSrt *srt) {
+  AihcMachine *machine = capability->machine;
+  if (!aihc_local_old || machine->capability_count < 2 ||
+      capability->stop_depth != 0) {
+    return;
+  }
+  if (aihc_private_limit[capability->index] == 0) {
+    aihc_private_limit[capability->index] = AIHC_PRIVATE_MINIMUM_BYTES;
+  }
+  if (!aihc_local_owes(capability) &&
+      aihc_private_bytes[capability->index] <
+          aihc_private_limit[capability->index]) {
+    return;
+  }
+  uint64_t started_ns = aihc_host_monotonic_ns();
+  ++capability->profile_collecting;
+  int owed = aihc_local_owes(capability);
+  if (owed) {
+    /* The function that runs can reach these static objects. */
+    aihc_shade_srt(capability, srt);
+  }
+  aihc_local_mark(capability, capability, 0, root_count, roots);
+  aihc_local_sweep(capability);
+  if (owed) {
+    /* This mark can be the last one that the end of the cycle waits for. */
+    aihc_marker_wake_up();
+  }
+  --capability->profile_collecting;
+  AihcGcProfile *profile = &aihc_gc_profiles[capability->index];
+  uint64_t ended_ns = aihc_host_monotonic_ns();
+  uint64_t local_ns = ended_ns - started_ns;
+  ++profile->local_collection_count;
+  profile->local_time_ns += local_ns;
+  if (local_ns > profile->local_max_ns) {
+    profile->local_max_ns = local_ns;
+  }
+  /* The pause started with the nursery collection before this one. */
+  aihc_histogram_add(&profile->mutator_pause_ns, ended_ns - pause_ns);
+  aihc_heap_lock(machine);
+  machine->gc_time_ns += local_ns;
+  if (local_ns > machine->gc_max_pause_ns) {
+    machine->gc_max_pause_ns = local_ns;
+  }
+  aihc_heap_unlock(machine);
+}
+
+/* Whether a stop can end the cycle: each capability did its local mark, or
+   the wait time passed. Before that, the end of the shared mark asks for no
+   stop. The caller holds the heap lock. */
+static int aihc_local_marks_ready(const AihcMachine *machine) {
+  if (!aihc_marker_split ||
+      aihc_host_monotonic_ns() - aihc_cycle_started_ns >= AIHC_LOCAL_WAIT_NS) {
+    return 1;
+  }
+  for (uint64_t index = 0; index < machine->capability_count; ++index) {
+    if (__atomic_load_n(&aihc_local_done[machine->capabilities[index]->index],
+                        __ATOMIC_ACQUIRE) != machine->gen2_epoch) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+/* The local marks that the end of a cycle needs. The caller leads a stop
+   and holds the heap lock. With force, or after the wait time, the caller
+   does the mark of each capability that has not done it. The result is
+   one when the caller did a mark, two when the cycle must wait, and zero
+   when each capability did its mark. */
+static int aihc_local_marks_finish(AihcCapability *capability, int force) {
+  AihcMachine *machine = capability->machine;
+  if (!aihc_marker_split) {
+    return 0;
+  }
+  int late = force || aihc_host_monotonic_ns() - aihc_cycle_started_ns >=
+                          AIHC_LOCAL_WAIT_NS;
+  int result = 0;
+  for (uint64_t index = 0; index < machine->capability_count; ++index) {
+    AihcCapability *other = machine->capabilities[index];
+    if (aihc_local_done[other->index] == machine->gen2_epoch) {
+      continue;
+    }
+    if (!late || other == capability) {
+      /* The roots of the caller are not known here, so the leader marks
+         its own private objects after its next collection. */
+      result = result == 1 ? 1 : 2;
+      continue;
+    }
+    uint64_t started_ns = aihc_host_monotonic_ns();
+    aihc_local_mark(capability, other, 1, 0, NULL);
+    ++aihc_gc_profiles[capability->index].local_behalf_count;
+    aihc_gc_profiles[capability->index].local_behalf_ns +=
+        aihc_host_monotonic_ns() - started_ns;
+    result = 1;
+  }
+  return result;
 }
 
 /* Start a cycle, and add the time to the phase of the stop. The start can
@@ -6433,6 +7291,14 @@ static uint64_t aihc_mark_slice_work(AihcCapability *capability,
     }
     if (aihc_snapshot_resolve_all(capability)) {
       continue;
+    }
+    int local = aihc_local_marks_finish(capability, budget == UINT64_MAX);
+    if (local == 1) {
+      continue;
+    }
+    if (local == 2) {
+      /* A capability has not marked its private objects. */
+      return 0;
     }
     if (aihc_weak_cycle_step(capability)) {
       continue;
@@ -6615,7 +7481,7 @@ static void aihc_mark_shared(AihcCapability *capability) {
                                          &profile->shared_mark_deferred_count);
     aihc_heap_lock(machine);
     if (finished) {
-      aihc_remark_wanted = 1;
+      aihc_remark_wanted = aihc_local_marks_ready(machine);
     } else if (done < budget) {
       uint64_t left = budget - done;
       uint64_t deferred = machine->deferred_mark_bytes;
@@ -6658,7 +7524,7 @@ static int aihc_marker_piece(AihcCapability *capability) {
   if (finished) {
     /* A mark slice in a stop does the work that is left, and it ends the
        cycle. */
-    aihc_remark_wanted = 1;
+    aihc_remark_wanted = aihc_local_marks_ready(machine);
   }
   /* The capabilities owe less mark work. */
   machine->deferred_mark_bytes = machine->deferred_mark_bytes > done
@@ -7354,7 +8220,10 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
   }
   /* A local collection with several capabilities keeps its survivors
      local, unless it promotes everything. See aihc_choose_generation. */
-  int keep_local = only != NULL && capability_count > 1 && !promote_all;
+  /* In the local old space mode, each survivor goes into gen2 as a private
+     object. */
+  int keep_local =
+      only != NULL && capability_count > 1 && !promote_all && !aihc_local_old;
   /* A bridge collection with several capabilities promotes every young
      survivor. A survivor in gen1 can have a referrer in gen2, and the
      remembered set of the leader would hold that referrer. The owner of the
@@ -7369,7 +8238,8 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
       .record_old = keep_local && aihc_gc_works[capability->index].record_old,
       .collected = collected,
       .young_target = keep_local ? 1
-                      : promote_all || bridge_promotes || gen1_collections == 0
+                      : promote_all || bridge_promotes ||
+                              gen1_collections == 0 || aihc_local_old
                           ? 2
                           : 1,
       .gen1_target = keep_local ? 1 : 2,
@@ -7445,6 +8315,22 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
       aihc_mark_static(context.work, aihc_kept_cafs[index]);
     }
   }
+  if (aihc_local_old) {
+    /* A publish that stopped left shared objects with fields that it
+       did not visit. They can name nursery objects, and no remembered
+       set holds them. */
+    for (uint64_t index = 0; index < capability_count; ++index) {
+      AihcCapability *other = machine->capabilities[index];
+      if (only != NULL && other != only) {
+        continue;
+      }
+      const AihcValueWorklist *pending =
+          &aihc_gc_works[other->index].promote_pending;
+      for (size_t item = 0; item < pending->count; ++item) {
+        aihc_scan_one(&context, pending->items[item], 2, 0, NULL);
+      }
+    }
+  }
   if (escape_value_count != 0 || promote_thread_count != 0 || promote_old) {
     /* The young graph of the escape value, or of each old object, goes into
        gen2 before any other root is visited, so no object of it is in gen1
@@ -7458,8 +8344,14 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
     context.gen1_target = 2;
     for (unsigned index = 0; index < escape_value_count; ++index) {
       unsigned where;
-      (void)aihc_evacuate_at(&context, escape_values[index], 2, &where);
+      AihcSlot moved =
+          aihc_evacuate_at(&context, escape_values[index], 2, &where);
+      if (aihc_local_old) {
+        context.work->published[index] = moved;
+        context.work->published_count = index + 1;
+      }
     }
+
     if (promote_old) {
       AihcValueWorklist *old = &context.work->old_objects;
       while (old->count != 0) {
@@ -7490,7 +8382,7 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
       aihc_histogram_add(
           &aihc_gc_profiles[capability->index].escape_collection_bytes,
           context.copied_bytes);
-    } else if (promote_thread_count != 0) {
+    } else if (promote_thread_count != 0 && !aihc_local_old) {
       aihc_histogram_add(
           &aihc_gc_profiles[capability->index].push_collection_bytes,
           context.copied_bytes);
@@ -7547,7 +8439,13 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
   aihc_trace(&context);
   aihc_trace_kept_stacks(&context);
   aihc_weak_trace_young(&context);
-  aihc_gen2_account(machine, context.gen2_slot_bytes);
+  if (aihc_local_old && capability_count > 1) {
+    /* The survivors are private. They count for the local collection of
+       the capability, and not for the gen2 cycle. */
+    aihc_private_bytes[capability->index] += context.gen2_slot_bytes;
+  } else {
+    aihc_gen2_account(machine, context.gen2_slot_bytes);
+  }
   if (context.promoted_lookup) {
     for (uint64_t index = 0; index < capability_count; ++index) {
       AihcCapability *other = machine->capabilities[index];
@@ -7618,7 +8516,7 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
          no work, a slice in a stop does the work that needs a stop and
          ends the cycle. */
       capability->machine->deferred_mark_bytes = budget;
-      if (aihc_remark_wanted) {
+      if (aihc_remark_wanted && !aihc_local_owes(capability)) {
         follow |= AIHC_FOLLOW_MARK_SLICE;
       } else if (budget >= capability->machine->mark_slice_cap) {
         follow |= AIHC_FOLLOW_MARK_SHARED;
@@ -7797,7 +8695,9 @@ static void aihc_collect_for(AihcCapability *capability, AihcGcReason reason,
                              size_t required_bytes, uint64_t root_count,
                              AihcSlot *roots, const AihcSrt *srt) {
   unsigned collected = aihc_choose_generation(capability, required_bytes);
+  uint64_t started_ns = aihc_host_monotonic_ns();
   aihc_collect(capability, reason, collected, 0, 0, 1, root_count, roots, srt);
+  aihc_local_collect(capability, started_ns, root_count, roots, srt);
   if (capability->machine->heap_limit_enabled &&
       aihc_old_bytes(capability) + required_bytes >
           capability->machine->heap_max_bytes) {
@@ -7902,12 +8802,18 @@ static int aihc_promote_is_young(const AihcMachine *machine,
   switch (aihc_region_kind(value)) {
   case AIHC_REGION_GEN1:
     return 1;
+  case AIHC_REGION_GEN2:
+    /* A private old object is local to its capability, as a young object
+       is. */
+    return aihc_local_old && !aihc_object_is_shared(value);
   case AIHC_REGION_LARGE:
   case AIHC_REGION_PINNED:
-    return aihc_pinned_generation(aihc_pinned_block_of(value)) < 2;
+    return aihc_pinned_generation(aihc_pinned_block_of(value)) < 2 ||
+           (aihc_local_old && !aihc_object_is_shared(value));
   case AIHC_REGION_OUTSIDE:
     return aihc_outside_is_pinned(value) &&
-           aihc_pinned_generation(aihc_pinned_block_of(value)) < 2;
+           (aihc_pinned_generation(aihc_pinned_block_of(value)) < 2 ||
+            (aihc_local_old && !aihc_object_is_shared(value)));
   default:
     return 0;
   }
@@ -8474,6 +9380,9 @@ static AihcValue *aihc_promote_object(AihcPromoteCopy *state,
     if (machine->gen2_cycle_active) {
       block->bytes |= AIHC_PINNED_CYCLE_MARK;
     }
+    if (aihc_local_old) {
+      aihc_object_share(original);
+    }
     return original;
   }
   uint64_t words = aihc_gc_words(original);
@@ -8493,6 +9402,9 @@ static AihcValue *aihc_promote_object(AihcPromoteCopy *state,
     copy = (AihcValue *)aihc_gen2_allocate(state->capability, bytes,
                                            &state->gen2_slot_bytes);
     memcpy(copy, original, bytes);
+  }
+  if (aihc_local_old) {
+    aihc_object_share(copy);
   }
   state->capability->gc_copied_bytes[2] += bytes;
   state->copied_bytes += bytes;
@@ -8533,6 +9445,7 @@ static uint64_t aihc_gen2_release_copy(AihcValue *copy) {
   uint64_t bit = UINT64_C(1) << (slot & 63U);
   segment->occupied[slot >> 6] &= ~bit;
   __atomic_fetch_and(&segment->bitmap[slot >> 6], ~bit, __ATOMIC_RELAXED);
+  __atomic_fetch_and(&segment->shared[slot >> 6], ~bit, __ATOMIC_RELAXED);
   if (slot < segment->cursor) {
     segment->cursor = slot;
   }
@@ -8583,6 +9496,16 @@ static void aihc_escape_request(AihcCapability *capability,
                                 const AihcSlot *values, unsigned count,
                                 int copy_thunks) {
   AihcGcWork *work = &aihc_gc_works[capability->index];
+  if (aihc_local_old) {
+    /* The publish after the collection shares the values. */
+    for (unsigned index = 0; index < count; ++index) {
+      work->escape_values[index] = values[index];
+    }
+    work->escape_value_count = count;
+    work->escape_reaches_gen1 = 0;
+    work->publish_all = 0;
+    return;
+  }
   AihcPromotion promotion = {.machine = capability->machine,
                              .copy_thunks = copy_thunks,
                              .capability = capability};
@@ -8613,6 +9536,9 @@ static void aihc_escape_request(AihcCapability *capability,
   work->escape_reaches_gen1 = promotion.reaches_gen1;
 }
 
+static AihcSlot aihc_publish_value(AihcCapability *capability, AihcSlot slot,
+                                   int copy_thunks);
+
 /* Promote a value by a copy, or give zero when the promotion needs a
    collection. The result keeps the pointer tag of the value. With
    no_evaluations, no young thunk of the graph is under evaluation, and the
@@ -8625,6 +9551,11 @@ static AihcSlot aihc_promote_copy(AihcCapability *capability, AihcSlot slot,
   slot = aihc_promote_follow(machine, slot);
   AihcValue *value = aihc_untag(slot);
   if (!aihc_promote_is_young(machine, value)) {
+    if (aihc_local_owes(capability)) {
+      /* As in aihc_escape_unlocked. */
+      aihc_shade_old(capability, value);
+      aihc_shade_finish(capability);
+    }
     return slot;
   }
   /* The pause walk claims each thunk under evaluation, so the copy finds
@@ -8632,6 +9563,9 @@ static AihcSlot aihc_promote_copy(AihcCapability *capability, AihcSlot slot,
   int copy_thunks = no_evaluations || top != NULL;
   if (!no_evaluations && top != NULL) {
     aihc_pause(capability, capability->current_thread, top);
+  }
+  if (aihc_local_old) {
+    return aihc_publish_value(capability, slot, copy_thunks);
   }
   AihcGcWork *work = &aihc_gc_works[capability->index];
   AihcPromoteCopy state = {.machine = machine,
@@ -8658,6 +9592,361 @@ static AihcSlot aihc_promote_copy(AihcCapability *capability, AihcSlot slot,
   /* The verifier of the next collection checks the copies. The nursery is
      not empty here, so the verifier cannot run now. */
   return aihc_tag_pointer(copy, aihc_tag_of(slot));
+}
+
+/* The local old space mode: publish in place.
+
+   A private object is in the nursery of the capability or it is an old
+   object without the shared bit. A publish makes the private graph of a
+   value reachable for the other capabilities. It sets the shared bit of
+   each private old object, which does not move. It copies each nursery
+   object that a promotion by a copy can take, and the copy is shared. A
+   field of a shared object then names only shared objects.
+
+   A publish stops at a nursery object that only a collection promotes. It
+   does not undo its work. The objects whose fields it did not visit stay
+   in the pending list of the capability. The collection that follows
+   scans them, and the publish after the collection visits them. The
+   nursery is then empty, so that publish does not stop. */
+typedef struct {
+  AihcPromoteCopy copy;
+  /* The publish reached a blackhole queue. The global queues of a thread
+     come before its private queues, so the capability then shares each
+     object that it reaches. */
+  int reaches_queue;
+  /* Not zero while the capability shares each object that it reaches. */
+  int all;
+  uint64_t shared_bytes;
+  /* The slot bytes of the private objects that became shared. */
+  uint64_t shared_slot_bytes;
+} AihcPublish;
+
+/* A private old object became shared. The gen2 cycle decides about it
+   from now on. In an active cycle, the object is black when its slot got a
+   mark at its allocation. If not, the marker gets the object. After a
+   cycle, a segment that waits for its sweep keeps only the marked shared
+   slots, so the object gets a mark. */
+static void aihc_publish_note(AihcPublish *publish, AihcValue *value) {
+  AihcCapability *capability = publish->copy.capability;
+  AihcMachine *machine = publish->copy.machine;
+  if (machine->capability_count < 2) {
+    return;
+  }
+  if (aihc_region_kind(value) != AIHC_REGION_GEN2) {
+    if (machine->gen2_cycle_active) {
+      __atomic_fetch_or(&aihc_pinned_block_of(value)->bytes,
+                        AIHC_PINNED_CYCLE_MARK, __ATOMIC_RELAXED);
+    }
+    return;
+  }
+  AihcSegment *segment = aihc_segment_of(value);
+  uint32_t slot = aihc_segment_slot_of(segment, value);
+  uint64_t slot_bytes = aihc_segment_slot_bytes(segment);
+  publish->shared_slot_bytes += slot_bytes;
+  if (machine->gen2_cycle_active) {
+    if (__atomic_load_n(&segment->epoch, __ATOMIC_ACQUIRE) ==
+            machine->gen2_epoch &&
+        aihc_segment_test(segment, slot)) {
+      __atomic_fetch_add(&machine->gen2_marked_bytes, slot_bytes,
+                         __ATOMIC_RELAXED);
+    } else {
+      aihc_mark_buffer_push(&aihc_mark_buffers[capability->index],
+                            (uintptr_t)value);
+    }
+  } else if (__atomic_load_n(&segment->unswept, __ATOMIC_RELAXED)) {
+    aihc_gen2_lock_acquire();
+    if (segment->unswept) {
+      if (segment->epoch != machine->gen2_epoch) {
+        memset(segment->bitmap, 0, sizeof(segment->bitmap));
+        __atomic_store_n(&segment->epoch, machine->gen2_epoch,
+                         __ATOMIC_RELEASE);
+      }
+      aihc_segment_set(machine, segment, slot);
+    }
+    aihc_gen2_lock_release();
+  }
+}
+
+static AihcPublish aihc_publish_begin(AihcCapability *capability,
+                                      int copy_thunks, int all) {
+  AihcGcWork *work = &aihc_gc_works[capability->index];
+  return (AihcPublish){.copy = {.machine = capability->machine,
+                                .capability = capability,
+                                .originals = &work->promote_originals,
+                                .pending = &work->promote_pending,
+                                .copy_thunks = copy_thunks},
+                       .all = all};
+}
+
+/* Publish one object, with no step through an indirection. The result is
+   the shared object: the object itself or its copy. */
+static AihcValue *aihc_publish_object(AihcPublish *publish, AihcValue *value) {
+  AihcPromoteCopy *state = &publish->copy;
+  AihcMachine *machine = state->machine;
+  if (!aihc_promote_is_young(machine, value)) {
+    if (aihc_marker_split && machine->gen2_cycle_active) {
+      /* The shared object that the publish reaches can have its only
+         reference of the snapshot in a private object. */
+      aihc_shade_old(state->capability, value);
+    }
+    return value;
+  }
+  if (aihc_header_is_forward(value->header)) {
+    return aihc_header_forward(value->header);
+  }
+  if (state->blocked) {
+    return value;
+  }
+  if (aihc_in_any_nursery(machine, value)) {
+    return aihc_promote_object(state, value);
+  }
+  AihcRegionKind region = aihc_region_kind(value);
+  int tagged = (value->header & AIHC_HEADER_TAG_MASK) != 0;
+  AihcObjectKind kind = aihc_value_info_table(value)->object_kind;
+  if (region != AIHC_REGION_GEN2 &&
+      aihc_pinned_generation(aihc_pinned_block_of(value)) < 2) {
+    /* A young fixed block. A byte array moves into gen2 in place. A
+       collection moves each other block. */
+    if (!tagged && kind == AIHC_OBJECT_BYTE_ARRAY) {
+      return aihc_promote_object(state, value);
+    }
+    state->blocked = 1;
+    return value;
+  }
+  if (!tagged && kind == AIHC_OBJECT_THUNK && !state->copy_thunks) {
+    /* The running thread can have entered the thunk without a claim. */
+    state->blocked = 1;
+    return value;
+  }
+  if (!publish->all && (kind == AIHC_OBJECT_BLACKHOLE_QUEUE ||
+                        kind == AIHC_OBJECT_BLACKHOLE_WAITER)) {
+    publish->reaches_queue = 1;
+    state->blocked = 1;
+    return value;
+  }
+  aihc_object_share(value);
+  aihc_publish_note(publish, value);
+  publish->shared_bytes += sizeof(AihcSlot) * aihc_gc_words(value);
+  if (tagged || kind != AIHC_OBJECT_BYTE_ARRAY) {
+    aihc_value_worklist_push(state->pending, value);
+  }
+  return value;
+}
+
+static AihcSlot aihc_publish_slot(AihcSlot slot, void *opaque) {
+  AihcPublish *publish = opaque;
+  AihcSlot followed = aihc_promote_copy_follow(publish->copy.machine, slot);
+  AihcValue *value = aihc_untag(followed);
+  if (value == NULL) {
+    return followed;
+  }
+  return aihc_tag_pointer(aihc_publish_object(publish, value),
+                          aihc_tag_of(followed));
+}
+
+/* Visit the fields of a shared object. */
+static void aihc_publish_fields(AihcPublish *publish, AihcValue *object) {
+  if (aihc_follows_to_field_zero(object)) {
+    aihc_visit_slot(&object->fields[0], aihc_publish_slot, publish);
+    return;
+  }
+  AihcObjectKind kind = aihc_value_kind(object);
+  if (kind == AIHC_OBJECT_BLACKHOLE) {
+    /* A claimed thunk. Its entry loaded the free variables before the
+       claim, and no other capability reached the thunk until now. */
+    aihc_drop_free_variables(publish->copy.capability, 0, object);
+    aihc_visit_slot(&object->fields[0], aihc_publish_slot, publish);
+    return;
+  }
+  if (kind == AIHC_OBJECT_WEAK) {
+    /* A weak object is shared with its key and its fields. The key stays
+       the same object. */
+    AihcWeak *weak = (AihcWeak *)object;
+    if (weak->key != NULL) {
+      (void)aihc_publish_slot((AihcSlot)(uintptr_t)weak->key, publish);
+    }
+    aihc_visit_slot(&weak->value, aihc_publish_slot, publish);
+    aihc_visit_slot(&weak->finalizer, aihc_publish_slot, publish);
+    aihc_visit_slot(&weak->foreign_finalizers, aihc_publish_slot, publish);
+    return;
+  }
+  if (!aihc_visit_runtime_object(object, aihc_publish_slot, publish)) {
+    aihc_visit_plain_fields(object, aihc_publish_slot, publish);
+  }
+}
+
+static void aihc_publish_drain(AihcPublish *publish) {
+  AihcValueWorklist *pending = publish->copy.pending;
+  while (!publish->copy.blocked && pending->count != 0) {
+    AihcValue *object = pending->items[--pending->count];
+    aihc_publish_fields(publish, object);
+    if (publish->copy.blocked) {
+      /* The visit did not publish each field. */
+      aihc_value_worklist_push(pending, object);
+    }
+  }
+}
+
+/* Publish the frames of a stack from a frame down. The thunk of an update
+   frame stays the same object, because the frame updates it. */
+static void aihc_publish_frames(AihcPublish *publish, AihcValue *frame) {
+  while (frame != NULL && aihc_region_kind(frame) == AIHC_REGION_STACK &&
+         !publish->copy.blocked) {
+    const AihcInfo *info = aihc_frame_info_table(frame);
+    if (aihc_marker_split && publish->copy.machine->gen2_cycle_active) {
+      aihc_shade_srt(publish->copy.capability, info->srt);
+    }
+    if (info->frame_kind == AIHC_FRAME_STOP || info->field_count == 0) {
+      return;
+    }
+    const uint8_t *pointers = info->field_is_pointer;
+    for (uint64_t index = 1; pointers != NULL && index < info->field_count;
+         ++index) {
+      if (!pointers[index] || frame->fields[index] == 0) {
+        continue;
+      }
+      if (index == 1 && info->frame_kind == AIHC_FRAME_UPDATE) {
+        AihcValue *thunk = aihc_untag(frame->fields[1]);
+        if (aihc_publish_object(publish, thunk) != thunk) {
+          /* A nursery thunk of an update frame moves in a collection. */
+          publish->copy.blocked = 1;
+        }
+      } else {
+        aihc_visit_slot(&frame->fields[index], aihc_publish_slot, publish);
+      }
+    }
+    frame = aihc_untag(frame->fields[0]);
+  }
+}
+
+/* The visitor for a root. A root can be a frame. */
+static AihcSlot aihc_publish_root(AihcSlot slot, void *opaque) {
+  AihcPublish *publish = opaque;
+  AihcValue *value = aihc_untag(slot);
+  if (value != NULL && aihc_region_kind(value) == AIHC_REGION_STACK) {
+    aihc_publish_frames(publish, value);
+    return slot;
+  }
+  return aihc_publish_slot(slot, publish);
+}
+
+/* The end of a publish. Each nursery original gets its header back, and
+   the copy table records its copy. The result is zero when the publish
+   stopped. The pending list then keeps its objects for the collection. */
+static int aihc_publish_end(AihcPublish *publish) {
+  AihcPromoteCopy *state = &publish->copy;
+  int blocked = state->blocked;
+  size_t pending = state->pending->count;
+  state->blocked = 0;
+  aihc_promote_restore(state);
+  state->blocked = blocked;
+  state->pending->count = pending;
+  aihc_gen2_account(state->machine, state->gen2_slot_bytes);
+  if (publish->shared_slot_bytes != 0) {
+    /* The bytes move from the private count of the capability to the
+       count of the gen2 cycle. */
+    uint64_t *private = &aihc_private_bytes[state->capability->index];
+    *private = *private > publish->shared_slot_bytes
+                   ? *private - publish->shared_slot_bytes
+                   : 0;
+    __atomic_fetch_add(&state->machine->gen2.bytes, publish->shared_slot_bytes,
+                       __ATOMIC_RELAXED);
+  }
+  if (state->machine->gen2_cycle_active) {
+    aihc_shade_finish(state->capability);
+  }
+  AihcGcProfile *profile = &aihc_gc_profiles[state->capability->index];
+  aihc_histogram_add(&profile->promotion_bytes, state->copied_bytes);
+  profile->promotion_nursery_bytes += state->nursery_bytes;
+  aihc_histogram_add(&profile->publish_bytes, publish->shared_bytes);
+  if (blocked) {
+    ++profile->promotion_blocked_count;
+  }
+  return !blocked;
+}
+
+/* Publish the roots and the stacks of threads. The caller holds the object
+   lock, which guards the list of stacks. */
+static void aihc_publish_threads(AihcPublish *publish, AihcThread **threads,
+                                 uint64_t count) {
+  AihcMachine *machine = publish->copy.machine;
+  for (uint64_t index = 0; index < count; ++index) {
+    AihcThread *thread = threads[index];
+    aihc_visit_one_thread_roots(machine, thread, aihc_publish_root, publish);
+    for (const AihcStack *stack = machine->stacks; stack != NULL;
+         stack = stack->next) {
+      /* A stack in operation has a stale top. Its frames are roots of
+         its capability. */
+      if (stack->thread == thread &&
+          aihc_running_capability(machine, stack) == NULL) {
+        aihc_publish_frames(publish, stack->top);
+      }
+    }
+  }
+  aihc_publish_drain(publish);
+}
+
+/* Share each object that the capability reaches. The nursery is empty: a
+   collection ran before the call. */
+static void aihc_publish_all(AihcCapability *capability, uint64_t root_count,
+                             AihcSlot *roots) {
+  AihcMachine *machine = capability->machine;
+  AihcPublish publish = aihc_publish_begin(capability, 1, 1);
+  aihc_object_lock(machine);
+  aihc_publish_drain(&publish);
+  aihc_visit_local_roots(capability, root_count, roots, aihc_publish_root,
+                         &publish);
+  for (const AihcStack *stack = machine->stacks; stack != NULL;
+       stack = stack->next) {
+    /* The roots of the capability give the frames of its stack in
+       operation, and the top of that stack is stale. */
+    if (stack->top != NULL && aihc_running_capability(machine, stack) == NULL &&
+        aihc_stack_chunk_of(stack->top)->capability == capability) {
+      aihc_publish_frames(&publish, stack->top);
+    }
+  }
+  aihc_publish_drain(&publish);
+  aihc_object_unlock(machine);
+  if (!aihc_publish_end(&publish)) {
+    aihc_fail("a publish of all objects stopped");
+  }
+  ++aihc_gc_profiles[capability->index].publish_all_count;
+}
+
+/* Publish the escape values after their collection. */
+static void aihc_publish_after_collection(AihcCapability *capability) {
+  AihcGcWork *work = &aihc_gc_works[capability->index];
+  AihcPublish publish = aihc_publish_begin(capability, 1, 0);
+  aihc_publish_drain(&publish);
+  for (unsigned index = 0; index < work->published_count; ++index) {
+    (void)aihc_publish_slot(work->published[index], &publish);
+  }
+  aihc_publish_drain(&publish);
+  work->published_count = 0;
+  if (!aihc_publish_end(&publish)) {
+    if (!publish.reaches_queue) {
+      aihc_fail("a publish after a collection stopped");
+    }
+    aihc_publish_all(capability, 0, NULL);
+  }
+}
+
+/* The promotion of a value in the local old space mode. */
+static AihcSlot aihc_publish_value(AihcCapability *capability, AihcSlot slot,
+                                   int copy_thunks) {
+  AihcGcWork *work = &aihc_gc_works[capability->index];
+  AihcPublish publish = aihc_publish_begin(capability, copy_thunks, 0);
+  aihc_publish_drain(&publish);
+  AihcSlot shared = aihc_publish_slot(slot, &publish);
+  aihc_publish_drain(&publish);
+  if (aihc_publish_end(&publish)) {
+    return shared;
+  }
+  work->escape_values[0] = slot;
+  work->escape_value_count = publish.reaches_queue ? 0 : 1;
+  work->escape_reaches_gen1 = 0;
+  work->publish_all = publish.reaches_queue;
+  return 0;
 }
 
 /* The most bytes of frames and of copies for the promotion of a pushed
@@ -8792,7 +10081,9 @@ static void aihc_push_copy_roots(AihcPushCopy *push, AihcThread *thread) {
    entered an unclaimed thunk, so the copy then stops at each thunk. */
 int aihc_promote_thread_copy(AihcCapability *capability, AihcThread *thread) {
   AihcMachine *machine = capability->machine;
-  if (machine->capability_count < 2) {
+  if (machine->capability_count < 2 || aihc_local_old) {
+    /* The local old space mode publishes the pushed threads as one group.
+       See aihc_promote_threads. */
     return 0;
   }
   AihcGcWork *work = &aihc_gc_works[capability->index];
@@ -8861,8 +10152,12 @@ void aihc_escape_collect(AihcCapability *capability, uint64_t root_count,
   if (collected == 0 && work->escape_reaches_gen1) {
     collected = 1;
   }
+  work->published_count = 0;
   aihc_collect(capability, AIHC_GC_REASON_ESCAPE, collected, 0,
                AIHC_PROMOTE_ESCAPE, 1, root_count, roots, srt);
+  if (aihc_local_old) {
+    aihc_publish_after_collection(capability);
+  }
 }
 
 /* The state of the check of the threads of a push. */
@@ -8997,6 +10292,41 @@ void aihc_promote_threads(AihcCapability *capability, AihcThread **threads,
     return;
   }
   AihcGcWork *work = &aihc_gc_works[capability->index];
+  if (aihc_local_old) {
+    AihcMachine *machine = capability->machine;
+    AihcPublish publish =
+        aihc_publish_begin(capability, capability->current_thread == NULL, 0);
+    aihc_object_lock(machine);
+    aihc_publish_drain(&publish);
+    aihc_publish_threads(&publish, threads, count);
+    aihc_object_unlock(machine);
+    if (aihc_publish_end(&publish)) {
+      ++aihc_gc_profiles[capability->index].publish_push_count;
+      return;
+    }
+    if (publish.reaches_queue) {
+      aihc_promote_all(capability, AIHC_GC_REASON_PUSH, 0, NULL, NULL);
+      return;
+    }
+    work->promote_threads = threads;
+    work->promote_thread_count = count;
+    aihc_collect(capability, AIHC_GC_REASON_PUSH, 0, 0, AIHC_PROMOTE_ESCAPE, 1,
+                 0, NULL, NULL);
+    work->promote_threads = NULL;
+    work->promote_thread_count = 0;
+    publish = aihc_publish_begin(capability, 1, 0);
+    aihc_object_lock(machine);
+    aihc_publish_drain(&publish);
+    aihc_publish_threads(&publish, threads, count);
+    aihc_object_unlock(machine);
+    if (!aihc_publish_end(&publish)) {
+      if (!publish.reaches_queue) {
+        aihc_fail("a publish of a pushed thread stopped");
+      }
+      aihc_publish_all(capability, 0, NULL);
+    }
+    return;
+  }
   /* The push does not use the generation rule of the other collections:
      a full collection would make each young survivor global. */
   unsigned collected = aihc_push_reaches_gen1(capability, threads, count);
@@ -9012,6 +10342,10 @@ void aihc_promote_all(AihcCapability *capability, AihcGcReason reason,
                       uint64_t root_count, AihcSlot *roots,
                       const AihcSrt *srt) {
   aihc_collect(capability, reason, 1, 0, 1, 1, root_count, roots, srt);
+  if (aihc_local_old && capability->machine->capability_count > 1) {
+    aihc_gc_works[capability->index].publish_all = 0;
+    aihc_publish_all(capability, root_count, roots);
+  }
 }
 
 static AihcSlot aihc_escape_unlocked(AihcCapability *capability,
@@ -9021,6 +10355,13 @@ static AihcSlot aihc_escape_unlocked(AihcCapability *capability,
   if (machine->capability_count < 2 ||
       aihc_promote_is_young(machine, aihc_untag_pointer(object)) ||
       !aihc_promote_is_young(machine, aihc_untag(value))) {
+    if (aihc_local_owes(capability) &&
+        !aihc_promote_is_young(machine, aihc_untag_pointer(object))) {
+      /* Before the local mark of the cycle, a shared value can have its
+         only reference of the snapshot in a private object. The store
+         gives it a reference that the marker does not scan again. */
+      aihc_shade_old(capability, aihc_untag(value));
+    }
     capability->pause_top = NULL;
     return value;
   }
@@ -9217,6 +10558,37 @@ void aihc_machine_set_capabilities(AihcCapability *capability, uint64_t count) {
   }
   if (machine->capabilities_owned) {
     free(machine->capabilities);
+  }
+  if (aihc_local_old && machine->capability_count == 1 && count > 1) {
+    /* With one capability, no object is shared, and the roots of the
+       machine name old objects without the shared bit. Each old object
+       becomes shared now, because a new capability can reach it. */
+    aihc_gen2_lock_acquire();
+    for (unsigned index = 0; index < AIHC_SIZE_CLASS_COUNT; ++index) {
+      AihcSizeClass *class = &aihc_size_classes[index];
+      AihcSegment *lists[] = {class->available, class->filled, class->unswept,
+                              aihc_gen2_current[0][index]};
+      for (size_t list = 0; list < 4; ++list) {
+        for (AihcSegment *segment = lists[list]; segment != NULL;
+             segment = list == 3 ? NULL : segment->link) {
+          for (size_t word = 0; word < AIHC_SEGMENT_BITMAP_WORDS; ++word) {
+            segment->shared[word] |= segment->occupied[word];
+          }
+        }
+      }
+    }
+    aihc_gen2_lock_release();
+    for (uint64_t index = 0; index <= machine->capability_count; ++index) {
+      for (AihcPinnedBlock *block = aihc_pinned_list(machine, index);
+           block != NULL; block = block->next) {
+        if (aihc_pinned_generation(block) == 2) {
+          block->bytes |= AIHC_PINNED_SHARED;
+        }
+      }
+    }
+    __atomic_fetch_add(&machine->gen2.bytes, aihc_private_bytes[0],
+                       __ATOMIC_RELAXED);
+    aihc_private_bytes[0] = 0;
   }
   machine->capabilities = array;
   machine->capabilities_owned = 1;
@@ -9692,6 +11064,7 @@ static AihcValue *aihc_compact_adopt(AihcCapability *capability,
      never need promotion, and the next full collection can free the region. */
   aihc_fixed_move(capability->machine, 0, 2, capacity);
   aihc_pinned_set_generation(pinned, 2);
+  pinned->bytes |= AIHC_PINNED_SHARED;
   if (capability->machine->gen2_cycle_active) {
     pinned->bytes |= AIHC_PINNED_CYCLE_MARK;
   }
@@ -10407,6 +11780,9 @@ static AihcValue *aihc_gc_allocate_global_unlocked(AihcCapability *capability,
   uint64_t slot_bytes = 0;
   uint8_t *object = aihc_gen2_allocate(capability, bytes, &slot_bytes);
   aihc_gen2_account(capability->machine, slot_bytes);
+  if (aihc_local_old) {
+    aihc_object_share((AihcValue *)object);
+  }
   memset(object, 0, bytes);
   aihc_era_store(object, words);
   aihc_charge_fixed(capability, bytes);

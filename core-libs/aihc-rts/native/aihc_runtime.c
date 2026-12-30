@@ -593,8 +593,9 @@ static char *aihc_append_histogram(char *cursor, const char *name,
 }
 
 /* The most bytes that aihc_append_collector writes: 17 histograms of at
-   most 1100 bytes each, and 64 numbers with their names. */
-#define AIHC_COLLECTOR_TEXT_BYTES 24576
+   most 1100 bytes each, and 73 numbers with their names. The prototype of
+   the local old space adds some numbers, thus the limit is larger. */
+#define AIHC_COLLECTOR_TEXT_BYTES 32768
 
 /* The names of the stop causes and of the stop phases, in the order of
    their enumerations. */
@@ -654,6 +655,8 @@ static char *aihc_append_collector(char *cursor, const AihcMachine *machine) {
                                  &profile->push_collection_bytes);
   cursor = aihc_append_histogram(
       cursor, ",\n  \"push_copy_bytes\": ", &profile->push_copy_bytes);
+  cursor = aihc_append_histogram(
+      cursor, ",\n  \"publish_bytes\": ", &profile->publish_bytes);
   const struct {
     const char *name;
     uint64_t value;
@@ -678,6 +681,15 @@ static char *aihc_append_collector(char *cursor, const AihcMachine *machine) {
       {",\n  \"marker_thread_count\": ", profile->marker_thread_count},
       {", \"marker_thread_ns\": ", profile->marker_thread_ns},
       {", \"marker_thread_bytes\": ", profile->marker_thread_bytes},
+      {", \"publish_all_count\": ", profile->publish_all_count},
+      {", \"publish_push_count\": ", profile->publish_push_count},
+      {", \"local_collection_count\": ", profile->local_collection_count},
+      {", \"local_behalf_count\": ", profile->local_behalf_count},
+      {", \"local_time_ns\": ", profile->local_time_ns},
+      {", \"local_max_ns\": ", profile->local_max_ns},
+      {", \"local_behalf_ns\": ", profile->local_behalf_ns},
+      {", \"local_live_bytes\": ", profile->local_live_bytes},
+      {", \"local_freed_bytes\": ", profile->local_freed_bytes},
       {",\n  \"update_gen1_count\": ", profile->update_gen1_count},
       {", \"update_old_count\": ", profile->update_old_count},
       {", \"store_gen1_count\": ", profile->store_gen1_count},
