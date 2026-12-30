@@ -34,7 +34,7 @@ import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, parseInt
 import Aihc.Parser.Syntax (ImportDecl (..), Module (..))
 import Control.Concurrent (myThreadId)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar, tryPutMVar)
-import Control.Exception (IOException, bracket, onException, try)
+import Control.Exception (IOException, onException, try)
 import Control.Monad (forM_, void)
 import Data.ByteString.Char8 qualified as BSC
 import Data.ByteString.Lazy.Char8 qualified as BLC
@@ -49,9 +49,9 @@ import Data.Text qualified as T
 import Hedgehog (Gen, Property, annotate, assert, cover, forAll, property, success, (===))
 import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
-import System.Directory (canonicalizePath, createDirectory, createDirectoryIfMissing, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive, removeFile)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, removeFile)
 import System.FilePath ((</>))
-import System.IO (hClose, openTempFile)
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Tasty (defaultMain, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase)
 import Test.Tasty.Hedgehog (testProperty)
@@ -689,7 +689,7 @@ test_aliasesBootLibraries = do
 -- has no Hackage.
 test_plansGhcExperimentalStandin :: Assertion
 test_plansGhcExperimentalStandin =
-  withTempDir "aihc-package-plan-experimental" $ \directory -> do
+  withSystemTempDirectory "aihc-package-plan-experimental" $ \directory -> do
     let root = directory </> "root"
     createDirectoryIfMissing True root
     writeFile (root </> "root.cabal") (cabalFile "root" "0.1" [] ["build-depends: base, ghc-experimental"])
@@ -764,7 +764,7 @@ test_aliasesImportPackages = do
 -- file of the module is beside the source file, and not beside the output.
 test_preprocessedModuleBootFile :: Assertion
 test_preprocessedModuleBootFile =
-  withTempDir "aihc-package-plan-boot" $ \directory -> do
+  withSystemTempDirectory "aihc-package-plan-boot" $ \directory -> do
     let root = directory </> "package"
         output = directory </> "preprocess" </> "src" </> "M.hs"
         fileInfo =
@@ -1208,7 +1208,7 @@ test_parsesConstraints = do
 -- With the option, the same request gives a plan.
 test_refusesKnownBadPackage :: Assertion
 test_refusesKnownBadPackage =
-  withTempDir "aihc-package-plan" $ \directory -> do
+  withSystemTempDirectory "aihc-package-plan" $ \directory -> do
     let root = directory </> "root"
         mid = directory </> "mid"
         bad = directory </> "cryptonite"
@@ -1251,7 +1251,7 @@ test_refusesKnownBadPackage =
 
 test_plansBuildTools :: Assertion
 test_plansBuildTools =
-  withTempDir "aihc-package-plan" $ \directory -> do
+  withSystemTempDirectory "aihc-package-plan" $ \directory -> do
     let root = directory </> "root"
         dep = directory </> "dep"
         gen = directory </> "gen"
@@ -1327,7 +1327,7 @@ test_plansBuildTools =
 -- executable of its own package.
 test_plansOwnExecutableTool :: Assertion
 test_plansOwnExecutableTool =
-  withTempDir "aihc-package-plan" $ \directory -> do
+  withSystemTempDirectory "aihc-package-plan" $ \directory -> do
     let root = directory </> "root-0.1"
         withTool library =
           cabalFile "root" "0.1" [] (["build-depends: base"] <> library)
@@ -1382,7 +1382,7 @@ test_plansOwnExecutableTool =
 -- @--locked@ takes a valid one and refuses a stale one.
 test_plansLocalPackages :: Assertion
 test_plansLocalPackages =
-  withTempDir "aihc-package-plan" $ \directory -> do
+  withSystemTempDirectory "aihc-package-plan" $ \directory -> do
     let root = directory </> "root"
         dep = directory </> "dep"
         lockFile = root </> lockFileName
@@ -1451,7 +1451,7 @@ test_plansLocalPackages =
 -- | Use package fixtures in an isolated Hackage cache.
 test_packageLockFixtures :: Assertion
 test_packageLockFixtures =
-  withTempDir "aihc-package-lock" $ \directory -> do
+  withSystemTempDirectory "aihc-package-lock" $ \directory -> do
     let fixtures = "libs/package-plan/test/fixtures/locks"
         cache = hackageDownloadDir (testCache directory)
         -- The answers Hackage would give for dep, cached so that the plan
@@ -1589,7 +1589,7 @@ test_packageLockFixtures =
 -- files with these digests.
 test_releasePatches :: Assertion
 test_releasePatches =
-  withTempDir "aihc-release-patches" $ \directory -> do
+  withSystemTempDirectory "aihc-release-patches" $ \directory -> do
     let cache = testCache directory
         archive = hackageDownloadDir cache </> "dep-1.0"
         patches = directory </> "patches"
@@ -1825,7 +1825,7 @@ test_parsesProjectFile = do
 -- its executables.
 test_plansProject :: Assertion
 test_plansProject =
-  withTempDir "aihc-package-project" $ \directory -> do
+  withSystemTempDirectory "aihc-package-project" $ \directory -> do
     let root = directory </> "apps" </> "root"
         dep = directory </> "libs" </> "dep"
     createDirectoryIfMissing True root
@@ -1898,7 +1898,7 @@ test_plansProject =
 -- has only what the command selects.
 test_plansWholeProjectPackages :: Assertion
 test_plansWholeProjectPackages =
-  withTempDir "aihc-package-project-tests" $ \directory -> do
+  withSystemTempDirectory "aihc-package-project-tests" $ \directory -> do
     request <- writeWholeProjectFixture directory
     let plannedNames project = do
           planned <- planPackages (withProject project request)
@@ -1918,7 +1918,7 @@ test_plansWholeProjectPackages =
 -- library has different dependencies for a build and for a test.
 test_installsSelectedComponents :: Assertion
 test_installsSelectedComponents =
-  withTempDir "aihc-package-project-install" $ \directory -> do
+  withSystemTempDirectory "aihc-package-project-install" $ \directory -> do
     request <- writeWholeProjectFixture directory
     writeFile (directory </> "cabal.project.local") "tests: True\n"
     cache <- newDescriptionCache
@@ -1944,7 +1944,7 @@ test_installsSelectedComponents =
 -- missing key.
 test_plansWholeProjectDependency :: Assertion
 test_plansWholeProjectDependency =
-  withTempDir "aihc-package-project-dependency" $ \directory -> do
+  withSystemTempDirectory "aihc-package-project-dependency" $ \directory -> do
     forM_ ["app", "lib", "libtooldep"] $ \name -> createDirectoryIfMissing True (directory </> name)
     writeFile (directory </> "app" </> "app.cabal") (cabalFile "app" "0.1" [] ["build-depends: base, lib"])
     writeFile
@@ -1997,7 +1997,7 @@ test_plansWholeProjectDependency =
 -- continue then.
 test_stopsBackgroundQuestions :: Assertion
 test_stopsBackgroundQuestions =
-  withTempDir "aihc-package-plan" $ \directory -> do
+  withSystemTempDirectory "aihc-package-plan" $ \directory -> do
     let root = directory </> "root"
         queryDirectory = hackageQueryDir (testCache directory)
     createDirectoryIfMissing True root
@@ -2053,7 +2053,7 @@ test_stopsBackgroundQuestions =
 
 test_coreLibsMode :: Assertion
 test_coreLibsMode =
-  withTempDir "aihc-package-core-libs" $ \directory -> do
+  withSystemTempDirectory "aihc-package-core-libs" $ \directory -> do
     let root = directory </> "root"
     createDirectoryIfMissing True root
     writeFile (root </> "root.cabal") (cabalFile "root" "0.1" [] ["build-depends: base <4, template-haskell ==2.21.*"])
@@ -2127,16 +2127,3 @@ writeWholeProjectFixture directory = do
 
 -- | A fresh directory under the system temporary directory, removed
 -- afterwards. The temporary file only reserves a unique name.
-withTempDir :: String -> (FilePath -> IO a) -> IO a
-withTempDir prefix action = do
-  tmp <- getTemporaryDirectory
-  bracket
-    ( do
-        (path, handle) <- openTempFile tmp prefix
-        hClose handle
-        removeFile path
-        createDirectory path
-        pure path
-    )
-    removeDirectoryRecursive
-    action
