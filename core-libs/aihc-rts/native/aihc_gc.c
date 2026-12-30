@@ -7141,6 +7141,7 @@ static void aihc_local_collect(AihcCapability *capability, uint64_t pause_ns,
   aihc_heap_unlock(machine);
 }
 
+#ifndef AIHC_GC_VERIFY
 /* Whether a stop can end the cycle: each capability did its local mark, or
    the wait time passed. Before that, the end of the shared mark asks for no
    stop. The caller holds the heap lock. */
@@ -7157,6 +7158,7 @@ static int aihc_local_marks_ready(const AihcMachine *machine) {
   }
   return 1;
 }
+#endif
 
 /* The local marks that the end of a cycle needs. The caller leads a stop
    and holds the heap lock. With force, or after the wait time, the caller
