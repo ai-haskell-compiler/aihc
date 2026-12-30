@@ -19,11 +19,11 @@ import GHC.Internal.Exception.Type (ExceptionWithContext (..))
 import GHC.Internal.IO (FilePath, IO, bracket)
 import GHC.Internal.IO.Encoding (utf8)
 import GHC.Internal.IO.FD qualified as FD
-import GHC.Internal.IO.Handle.Internals (hClose_help, mkFileHandle, mkHandle, withHandle', withHandle__')
+import GHC.Internal.IO.Handle.Internals (closeHandle, mkFileHandle, mkHandle, withHandle__')
 import GHC.Internal.IO.IOMode (IOMode (..))
 import GHC.Internal.IO.Throw (catchNoPropagate, rethrowIO)
 import GHC.Internal.IO.Types (BufferMode (..), Handle (..), HandleType (..), Handle__ (..), nativeNewlineMode, noNewlineTranslation)
-import GHC.Internal.IO.Types (IOException (..), ioe_unsupportedOperation)
+import GHC.Internal.IO.Types (IOException (..))
 import GHC.Internal.IO.Unsafe (unsafePerformIO)
 import GHC.Internal.MVar (MVar)
 
@@ -71,21 +71,23 @@ openBinaryFile path mode = labelOpenError "openBinaryFile" path (openByteFile pa
 openFileBlocking :: FilePath -> IOMode -> IO Handle
 openFileBlocking path mode = labelOpenError "openFileBlocking" path (openBlockingFile path mode)
 
--- GHC labels an error from the open step with the name of the function
--- that the program called. An error from the action is not labeled.
+-- GHC labels an error from the open step and from the close step with the
+-- name of the function that the program called. An error from the action is
+-- not labeled. If the action and the close raise exceptions, the program
+-- gets the exception of the close.
 -- | Open the file as a text handle, run the function on it, and close it.
 -- The handle closes also if the function raises an exception.
 withFile :: FilePath -> IOMode -> (Handle -> IO r) -> IO r
-withFile path mode = bracket (labelOpenError "withFile" path (openTextFile path mode)) closeHandle
+withFile path mode = bracket (labelOpenError "withFile" path (openTextFile path mode)) (closeHandle "withFile")
 
 -- | Open the file as a binary handle, run the function on it, and close it.
 -- The handle closes also if the function raises an exception.
 withBinaryFile :: FilePath -> IOMode -> (Handle -> IO r) -> IO r
-withBinaryFile path mode = bracket (labelOpenError "withBinaryFile" path (openByteFile path mode)) closeHandle
+withBinaryFile path mode = bracket (labelOpenError "withBinaryFile" path (openByteFile path mode)) (closeHandle "withBinaryFile")
 
 -- | Like 'withFile', but it opens the file as 'openFileBlocking' does.
 withFileBlocking :: FilePath -> IOMode -> (Handle -> IO r) -> IO r
-withFileBlocking path mode = bracket (labelOpenError "withFileBlocking" path (openBlockingFile path mode)) closeHandle
+withFileBlocking path mode = bracket (labelOpenError "withFileBlocking" path (openBlockingFile path mode)) (closeHandle "withFileBlocking")
 
 openTextFile :: FilePath -> IOMode -> IO Handle
 openTextFile path mode = do
@@ -108,11 +110,3 @@ openBlockingFile path mode = do
 labelOpenError :: String -> FilePath -> IO Handle -> IO Handle
 labelOpenError location path open =
   catchNoPropagate open (\(ExceptionWithContext context exception) -> rethrowIO (ExceptionWithContext context (exception {ioe_location = location, ioe_filename = Just path} :: IOException)))
-
--- | Close a file handle. "GHC.IO.Handle" imports this module, so the
--- close lives here.
-closeHandle :: Handle -> IO ()
-closeHandle handle@(FileHandle _ state) = do
-  _ <- withHandle' "hClose" handle state hClose_help
-  return ()
-closeHandle DuplexHandle {} = ioe_unsupportedOperation

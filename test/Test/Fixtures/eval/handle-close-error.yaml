@@ -1,0 +1,52 @@
+modules:
+  - |
+    module Test where
+
+    import Control.Exception (IOException, throwIO, try)
+    import Foreign.C.Types (CInt (..))
+    import GHC.IO.FD (fdFD)
+    import GHC.IO.Handle.FD (handleToFd)
+    import System.IO
+    import System.IO.Error (ioeGetFileName, ioeGetLocation)
+    import Prelude
+
+    foreign import ccall unsafe "dup2" c_dup2 :: CInt -> CInt -> IO CInt
+
+    -- The text stays in the buffer, and the descriptor becomes one for input.
+    -- Thus the write at the close fails, on each system.
+    failAtClose :: Handle -> IO ()
+    failAtClose handle = do
+      target <- handleToFd handle
+      withFile "/dev/null" ReadMode $ \input -> do
+        source <- handleToFd input
+        _ <- c_dup2 (fdFD source) (fdFD target)
+        pure ()
+      hPutStr handle "text"
+
+    attempt :: IO a -> IO ()
+    attempt action = do
+      result <- try action
+      case result of
+        Left exception -> print (ioeGetLocation exception, ioeGetFileName exception)
+        Right _ -> putStrLn "no error"
+
+    main :: IO ()
+    main = do
+      attempt (withFile "/dev/null" WriteMode failAtClose)
+      attempt (withBinaryFile "/dev/null" WriteMode failAtClose)
+      attempt (withFile "/dev/null" WriteMode (\handle -> failAtClose handle >> throwIO (userError "action")))
+      handle <- openFile "/dev/null" WriteMode
+      failAtClose handle
+      attempt (hClose handle)
+      attempt (hClose handle)
+expression: main
+stdout: |
+  ("withFile",Just "/dev/null")
+  ("withBinaryFile",Just "/dev/null")
+  ("withFile",Just "/dev/null")
+  ("hClose",Just "/dev/null")
+  no error
+output: |
+  ()
+status: pass
+reason: An error of the close reaches the program from withFile and from hClose, as in GHC, with the file and the function in it, thus a program sees that its last output is lost
