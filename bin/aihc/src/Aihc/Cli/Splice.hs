@@ -133,7 +133,7 @@ withSpliceOptions :: SpliceOptions -> ModuleCompileConfig -> ModuleCompileConfig
 withSpliceOptions options config =
   spliceConfig
     SpliceSettings
-      { settingsNativeTarget = hostNativeTarget,
+      { settingsNativeTarget = nativeEngineTarget (compileTarget config),
         settingsNativePackages = spliceNativePackages options,
         settingsSandboxing = spliceSandboxing options,
         settingsNativeLevel = (compileOptimization config, compileLto config),
@@ -172,6 +172,14 @@ data SpliceEngine
     WasmEngine
   | -- | A native program for the target, with no sandbox.
     NativeEngine !NativeTarget
+
+-- | The native target of the program that runs splices for a build with
+-- the target. The host must run the program, so a build for a different
+-- target uses the target of the host.
+nativeEngineTarget :: NativeTarget -> Maybe NativeTarget
+nativeEngineTarget target
+  | targetRunsOnHost target = Just target
+  | otherwise = hostNativeTarget
 
 -- | The target of the packages of an engine.
 engineTarget :: SpliceEngine -> NativeTarget

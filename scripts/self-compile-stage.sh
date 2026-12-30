@@ -156,6 +156,11 @@ if [ "$embed_core_libs" -eq 1 ]; then
 	aihc_build+=(--constraint "aihc +embed-core-libs")
 fi
 
+# The compiler for older processors must also make programs for them.
+if [ "$target" = linux-amd64-portable ]; then
+	aihc_build+=(--constraint "aihc +portable")
+fi
+
 run_with_timeout() {
 	if command -v timeout >/dev/null 2>&1; then
 		timeout "$build_timeout" "$@"

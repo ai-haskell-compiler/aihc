@@ -49,6 +49,7 @@ module Aihc.Native
 where
 
 import Aihc.Grin.Syntax
+import Aihc.Native.HostLevel (hostIsPortable)
 import Control.Monad (filterM)
 import Control.Monad.ST (ST, runST)
 import Data.Bits (shiftR, (.&.))
@@ -255,16 +256,16 @@ renderLinkedPartialConstructorInfoSymbol name =
 hostNativeTarget :: Maybe NativeTarget
 hostNativeTarget
   | System.os == "darwin" && System.arch `elem` ["aarch64", "arm64"] = Just AppleArm64
-  | System.os == "linux" && System.arch == "x86_64" = Just (LinuxAmd64 Amd64Modern)
+  | System.os == "linux" && System.arch == "x86_64" = Just (LinuxAmd64 (if hostIsPortable then Amd64Portable else Amd64Modern))
   | otherwise = Nothing
 
 -- | Whether the code of a target runs on the machine that aihc runs on. An
--- AMD64 host runs the code of each AMD64 level: aihc itself is code for a
--- modern processor.
+-- AMD64 host runs portable code. It runs modern code only if aihc itself is
+-- for a modern processor.
 targetRunsOnHost :: NativeTarget -> Bool
 targetRunsOnHost target =
   case (target, hostNativeTarget) of
-    (LinuxAmd64 _, Just (LinuxAmd64 _)) -> True
+    (LinuxAmd64 Amd64Portable, Just (LinuxAmd64 _)) -> True
     (_, host) -> Just target == host
 
 -- | The Clang triple of one target. It selects the C ABI and the libc the

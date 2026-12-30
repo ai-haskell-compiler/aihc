@@ -536,6 +536,14 @@ in {
     exec bash ./scripts/release-smoke-test.sh "$@"
   '';
 
+  # Check that a release executable runs on each AMD64 processor.
+  check-portable-executable = mkAppWithInputs "check-portable-executable" ([pkgs.binutils-unwrapped]
+    ++ selfCompileInputs
+    ++ pkgs.lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.qemu-user) ''
+    ${selfCompileEnvironment}
+    exec bash ./scripts/check-portable-executable.sh "$@"
+  '';
+
   # Make the Debian and RPM packages from the Linux release archive.
   release-packages = mkAppWithInputs "release-packages" [pkgs.bash pkgs.coreutils pkgs.gzip pkgs.nfpm] ''
     exec bash ./scripts/release-packages.sh "$@"

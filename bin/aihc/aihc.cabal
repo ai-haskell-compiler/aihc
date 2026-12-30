@@ -250,6 +250,18 @@ flag fuzz
   default: True
   manual: True
 
+flag portable
+  description:
+    Make the target @linux-amd64-portable@ the native target of an AMD64
+    Linux host. The release for older processors uses this flag. Its
+    default target then makes programs that such a processor can run, and
+    @aihc upgrade@ gets the portable release. The flag does not select
+    the instructions of aihc itself. The @--target@ option of its build
+    does this.
+
+  default: False
+  manual: True
+
 library
   exposed-modules:
     Aihc.Amd64.Assemble
@@ -438,6 +450,7 @@ library
     Aihc.Lir.Simplify
     Aihc.Native.Elf
     Aihc.Native.Emit
+    Aihc.Native.HostLevel
     Aihc.Native.Lir
     Aihc.Native.MachO
     Aihc.Native.Move
@@ -501,6 +514,11 @@ library
     unix >=2.8 && <2.9,
     vector >=0.13 && <0.14,
     zstd >=0.1.3 && <0.2,
+
+  if flag(portable)
+    hs-source-dirs: host-level/portable
+  else
+    hs-source-dirs: host-level/modern
 
   if flag(hackage)
     hs-source-dirs: hackage/enabled
