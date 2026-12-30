@@ -82,6 +82,8 @@ AIHC compiles to these targets:
 
 The code of `linux-amd64` needs a processor with LZCNT, BMI1, BMI2, FMA3, and POPCNT.
 Intel processors have these instructions since Haswell (2013), and AMD processors since Excavator (2015).
+Some low-cost processors after these dates, for example Pentium and Celeron models, do not have all of them.
+The `flags` line of `/proc/cpuinfo` shows them as `abm`, `bmi1`, `bmi2`, `fma`, and `popcnt`.
 Use `linux-amd64-portable` for a program that must also run on an older processor.
 With both targets, a position-independent executable that uses the shared glibc needs glibc 2.36 or later.
 A static executable does not have this limit.

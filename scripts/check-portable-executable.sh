@@ -48,7 +48,8 @@ fi
 found="$(
 	{
 		objdump --disassemble --no-show-raw-insn --start-address="0x$first" --stop-address="0x$last" "$aihc" |
-			awk '$1 ~ /^[0-9a-f]+:$/ { print "Haskell", $1, $2 }'
+			awk '$1 ~ /^[0-9a-f]+:$/ { print "Haskell", $1, $2 }' ||
+			exit 1
 		objdump --disassemble --no-show-raw-insn --start-address="0x$last" "$aihc" |
 			awk '/^[0-9a-f]+ </ { name = $2 } name ~ /^<aihc_/ && $1 ~ /^[0-9a-f]+:$/ { print name, $1, $2 }'
 	} | awk -v modern="^$modern\$" '

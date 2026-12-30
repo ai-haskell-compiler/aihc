@@ -45,7 +45,7 @@ module Aihc.Amd64.Lir
 where
 
 import Aihc.Amd64.Assemble
-import Aihc.Amd64.Portable (portableFunction, portableHelpers)
+import Aihc.Amd64.Portable (portableFunction)
 import Aihc.Grin.Gc (GcGrinProgram)
 import Aihc.Lir.Convert (integerConversionBounds)
 import Aihc.Lir.Lint (LintError)
@@ -179,7 +179,6 @@ portableBackend :: NativeBackend Amd64Statement Amd64Register Amd64LirError
 portableBackend =
   amd64Backend
     { nbLegalize = Just portableFunction,
-      nbLegalizeHelpers = portableHelpers,
       nbBinary = amd64Binary Amd64Portable,
       nbUnary = portableBitCount,
       nbWide = wide Amd64Portable
@@ -210,7 +209,6 @@ amd64Backend =
       nbCodeAlign = 4,
       nbAfterObject = [amd64Section NoExecuteStackSection],
       nbLegalize = Nothing,
-      nbLegalizeHelpers = Map.empty,
       nbRegistersFor = \convention function ->
         let scratch = functionScratch function
          in registerVariants ! (convention == CConvention, scratchDivides scratch, scratchShifts scratch),

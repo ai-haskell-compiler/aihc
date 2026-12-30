@@ -29,7 +29,6 @@ module Aihc.Native.Lir
     compileNativeTo,
     compileNativeItemTo,
     legalizeFunction,
-    legalizeSignatures,
     selectNativeItem,
     finishNativeTo,
     SelectionState,
@@ -162,8 +161,6 @@ data NativeBackend statement register error = NativeBackend
     -- | Replace the operations that the target has no instruction for,
     -- before register allocation. See 'legalizeFunction'.
     nbLegalize :: !(Maybe (Function -> Function)),
-    -- | The functions that 'nbLegalize' calls.
-    nbLegalizeHelpers :: !(Map Symbol Signature),
     nbRegistersFor :: CallingConvention -> Function -> RegisterTables register,
     nbSection :: SectionRole -> statement,
     nbAlign :: Int -> statement,
@@ -522,7 +519,7 @@ compileNativeChunksWith lint backend lirModule =
     prepared = if lint then prepareCheckedModule wordBytes lirModule else Right (prepareModule wordBytes lirModule)
     Module items = fromRight (Module []) prepared
     signatures =
-      legalizeSignatures backend . Map.fromList $
+      Map.fromList
         ( [(functionName function, functionSignature function) | ItemFunction function <- items]
             <> [(externFunctionName external, externFunctionSignature external) | ItemExternFunction external <- items]
         )
@@ -566,7 +563,7 @@ compileNativeTo lint backend output endFunction lirModule =
     prepared = if lint then prepareCheckedModule wordBytes lirModule else Right (prepareModule wordBytes lirModule)
     Module items = fromRight (Module []) prepared
     functions = [ItemFunction (legalizeFunction backend function) | ItemFunction function <- items]
-    signatures = legalizeSignatures backend $ Map.fromList ([(functionName function, functionSignature function) | ItemFunction function <- items] <> [(externFunctionName external, externFunctionSignature external) | ItemExternFunction external <- items])
+    signatures = Map.fromList ([(functionName function, functionSignature function) | ItemFunction function <- items] <> [(externFunctionName external, externFunctionSignature external) | ItemExternFunction external <- items])
     go state remaining = case remaining of
       [] -> do
         result <- finishNativeTo backend output state
@@ -592,14 +589,6 @@ compileNativeItemTo backend output signatures item state = case selectNativeItem
 -- | A function with only the operations that instruction selection takes.
 legalizeFunction :: NativeBackend statement register error -> Function -> Function
 legalizeFunction backend = fromMaybe id (nbLegalize backend)
-
--- | The declarations of a module with the functions that 'legalizeFunction'
--- calls. A declaration of the module has priority: C code has one signature
--- for each of these functions.
-legalizeSignatures :: NativeBackend statement register error -> Map Symbol Signature -> Map Symbol Signature
-legalizeSignatures backend signatures
-  | Map.null (nbLegalizeHelpers backend) = signatures
-  | otherwise = Map.union signatures (nbLegalizeHelpers backend)
 
 -- | The statements of one item and the next state. The selection of
 -- a function ends when the result is in weak head normal form. See
