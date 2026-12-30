@@ -26,6 +26,7 @@ module Aihc.Tc.Deriving.Context
     functorClassTyCon,
     functorialFieldUses,
     typeTyVars,
+    constraintTypeDictBinder,
     declDerivingPlans,
     moduleDerivingPlans,
     replaceModulePlans,
@@ -1317,3 +1318,11 @@ typeTyVars ty =
     TcTyVar tyVar -> [tyVar]
     TcForAllTy tyVar body -> filter (/= tyVar) (typeTyVars body)
     _ -> foldMapTypeParts predTyVars typeTyVars ty
+
+-- | The dictionary binder for the type of a constraint.
+constraintTypeDictBinder :: TcKinds -> TcType -> TcDictBinderAnnotation
+constraintTypeDictBinder kinds ty =
+  case constraintTypeToPred kinds ty of
+    Just predicate@(ClassPred classTyCon arguments) -> TcDictBinderAnnotation (tyConName classTyCon) arguments ty predicate
+    Just predicate -> TcDictBinderAnnotation "<constraint>" [] ty predicate
+    Nothing -> TcDictBinderAnnotation "<constraint>" [] ty (IrredPred ty)

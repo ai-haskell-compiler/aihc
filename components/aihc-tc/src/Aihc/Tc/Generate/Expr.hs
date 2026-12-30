@@ -87,6 +87,7 @@ import Aihc.Tc.Syntax
     peelExprSourceSpan,
     qualifyName,
     setCompStmtTc,
+    renderName,
   )
 import Aihc.Tc.Syntax.Traverse (Walk (..), Walkable, collected, idWalk, runCollect, walk)
 import Aihc.Tc.TypeScheme (schemeToType)
@@ -366,7 +367,7 @@ inferOperator ambient nameSyntax = do
 inferNameOccurrence :: Maybe SourceSpan -> Name -> TcM (Maybe TcAnnotation, TcType, [Ct])
 inferNameOccurrence ambient nameSyntax = do
   let sp = knownSourceSpan (nameSourceSpan nameSyntax) <|> ambient
-      name = nameToText nameSyntax
+      name = renderName nameSyntax
   target <- resolvedTermTarget nameSyntax
   mBinder <- lookupResolvedTerm name target
   rejectUnidirectionalPatSyn sp name target
@@ -1441,7 +1442,7 @@ requiredTypeFrames spineHead frames =
     -- type index of a required argument is its place between them.
     headRequiredTypeArguments name target
       | nameType name `elem` [NameConId, NameConSym] = do
-          binder <- lookupResolvedTerm (nameToText name) target
+          binder <- lookupResolvedTerm (renderName name) target
           case binder of
             Just (TcIdBinder scheme@(ForAll _ _ body) _) -> do
               visible <- constructorVisibleTyVars target body
@@ -2502,7 +2503,7 @@ visibleTypeArgs expr =
       let typeArgs = tcOccTypeArgs pending
           defaultArgs = drop (tcOccInferredTypeArgs pending) typeArgs
       target <- resolvedTermTarget name
-      binder <- lookupResolvedTerm (nameToText name) target
+      binder <- lookupResolvedTerm (renderName name) target
       case binder of
         Just (TcIdBinder (ForAll tyVars _ body) _)
           | length tyVars == length typeArgs -> do
@@ -4161,11 +4162,6 @@ exprSpan expr =
       knownSourceSpan ann <|> exprSpan inner
     ETc _ inner -> exprSpan inner
     _ -> Nothing
-
-nameToText :: Name -> Text
-nameToText n = case nameQualifier n of
-  Nothing -> nameText n
-  Just q -> q <> "." <> nameText n
 
 -- | Whether an argument is a variable, without an application.
 -- | A variable, or an application with a variable at its head, as @flip

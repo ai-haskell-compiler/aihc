@@ -16,9 +16,8 @@ import Aihc.Tc.Annotations
     TcDerivingContext (..),
     TcDerivingPlan (..),
     TcDerivingStrategy (..),
-    TcDictBinderAnnotation (..),
   )
-import Aihc.Tc.Deriving.Context (GenericField (..), generic1FieldShapes)
+import Aihc.Tc.Deriving.Context (GenericField (..), constraintTypeDictBinder, generic1FieldShapes)
 import Aihc.Tc.Deriving.StockClass (StockMethods (..), stockClassMethodsOf)
 import Aihc.Tc.Deriving.Strategy (checkDerivingStrategy, defaultStockFallback, isAutomaticTypeableClass)
 import Aihc.Tc.Env (ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), TyConFlavor (..), TyConInfo (..))
@@ -49,6 +48,7 @@ import Aihc.Tc.Syntax
     nameText,
     tyVarBinderName,
     unqualifiedNameText,
+    typeSpan,
   )
 import Aihc.Tc.TypeScheme (schemeToType)
 import Aihc.Tc.Types
@@ -739,13 +739,6 @@ defaultDerivingStrategyKinds strategy =
     TcDerivingVia viaType -> TcDerivingVia <$> defaultTypeKinds viaType
     _ -> pure strategy
 
-constraintTypeDictBinder :: TcKinds -> TcType -> TcDictBinderAnnotation
-constraintTypeDictBinder kinds ty =
-  case constraintTypeToPred kinds ty of
-    Just predicate@(ClassPred classTyCon arguments) -> TcDictBinderAnnotation (tyConName classTyCon) arguments ty predicate
-    Just predicate -> TcDictBinderAnnotation "<constraint>" [] ty predicate
-    Nothing -> TcDictBinderAnnotation "<constraint>" [] ty (IrredPred ty)
-
 derivingArityError :: Text -> Int -> Int -> TcErrorKind
 derivingArityError className expected supplied =
   OtherError
@@ -770,16 +763,6 @@ standaloneDerivingArityError className expected supplied =
 
 knownNameSpan :: Name -> Maybe SourceSpan
 knownNameSpan = knownSourceSpan . nameSourceSpan
-
-typeSpan :: Type -> Maybe SourceSpan
-typeSpan ty =
-  case ty of
-    TSourceSpan annotation inner -> knownSourceSpan annotation <|> typeSpan inner
-    TParen inner -> typeSpan inner
-    TForall _ inner -> typeSpan inner
-    TContext _ inner -> typeSpan inner
-    TKindSig inner _ -> typeSpan inner
-    _ -> Nothing
 
 unsnoc :: [a] -> Maybe ([a], a)
 unsnoc [] = Nothing
