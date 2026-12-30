@@ -801,9 +801,11 @@ test-suite spec
   other-modules:
     Aihc.Grin.Interpret
     Aihc.Lir.Interpret
+    Aihc.Testing.Desugar
     Aihc.Testing.EvalFixture
     Aihc.Testing.ExceptionProgram
     Aihc.Testing.Extensions
+    Aihc.Testing.Fixture
     Aihc.Testing.ForeignCall
     Aihc.Testing.RuntimeArchive
     Aihc.Testing.SchedulerProgram
