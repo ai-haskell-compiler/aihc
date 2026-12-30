@@ -1,4 +1,3 @@
-{-# LANGUAGE ViewPatterns #-}
 
 -- | Canonical forms that make equal parts of a program equal as values.
 --
@@ -16,8 +15,8 @@ where
 
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
+import Aihc.Fc.Traverse (mapSubexpressions)
 import Aihc.Tc.Types (Unique (..))
-import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -34,23 +33,9 @@ canonicalForeignCalls program = program {programDecls = map declaration (program
 
 expression :: Expr -> Expr
 expression expr = case expr of
-  ExApp function argument -> ExApp (expression function) (expression argument)
-  ExTyApp function argument -> ExTyApp (expression function) argument
-  ExLam binder body -> ExLam binder (expression body)
-  ExTyLam binder body -> ExTyLam binder (expression body)
-  ExLet binding body -> ExLet (bind binding) (expression body)
-  ExRec bindings body -> ExRec (map bind bindings) (expression body)
-  ExCase scrutinee binder (NE.toList -> alternatives) ->
-    ExCase (expression scrutinee) binder (NE.fromList [alternative {altRhs = expression (altRhs alternative)} | alternative <- alternatives])
-  ExAbsurd scrutinee resultType -> ExAbsurd (expression scrutinee) resultType
-  ExCast body proof -> ExCast (expression body) proof
-  ExPack package witness payload -> ExPack package witness (expression payload)
-  ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder (expression package) (expression body)
   ExForeignCall call types arguments ->
     ExForeignCall call {foreignCallType = canonicalForeignType (foreignCallType call)} types (map expression arguments)
-  _ -> expr
-  where
-    bind binding = binding {bindRhs = expression (bindRhs binding)}
+  _ -> mapSubexpressions expression expr
 
 -- | Rename each bound type variable of a type to a fixed scheme: the
 -- binders get the names @a@, @b@, … @z@, @aa@, @ab@, … in the order of

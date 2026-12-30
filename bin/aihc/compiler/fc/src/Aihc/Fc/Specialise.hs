@@ -57,6 +57,7 @@ import Aihc.Fc.Size (exprSize, programSize)
 import Aihc.Fc.Subst (freshenExprFrom, substExpr, substTypeExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
+import Aihc.Fc.Traverse (mapSubexpressions)
 import Aihc.Fc.TypeOf (extendBinders, kindsEqual, substType, substTypes, typeEnvFromProgram)
 import Aihc.Fc.Views (exprMentionsAny)
 import Aihc.Resolve (PackageId)
@@ -916,22 +917,9 @@ rewriteCalls target count choose = go
   where
     go expr =
       case expr of
-        ExVar {} -> expr
-        ExLit {} -> expr
-        ExCoercion {} -> expr
         ExApp {} -> spine expr
         ExTyApp {} -> spine expr
-        ExLam binder body -> ExLam binder (go body)
-        ExTyLam binder body -> ExTyLam binder (go body)
-        ExLet (Bind binder rhs) body -> ExLet (Bind binder (go rhs)) (go body)
-        ExRec binds body -> ExRec [Bind binder (go rhs) | Bind binder rhs <- binds] (go body)
-        ExCase scrutinee binder alternatives ->
-          ExCase (go scrutinee) binder (fmap (\alternative -> alternative {altRhs = go (altRhs alternative)}) alternatives)
-        ExAbsurd scrutinee resultType -> ExAbsurd (go scrutinee) resultType
-        ExCast body coercion -> ExCast (go body) coercion
-        ExPack package witness payload -> ExPack package witness (go payload)
-        ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder (go package) (go body)
-        ExForeignCall call types arguments -> ExForeignCall call types (map go arguments)
+        _ -> mapSubexpressions go expr
     spine expr =
       let (function, arguments) = collectSpine expr
           arguments' = map (fmap go) arguments

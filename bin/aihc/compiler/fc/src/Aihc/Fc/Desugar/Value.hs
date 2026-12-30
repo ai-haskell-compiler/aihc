@@ -90,6 +90,7 @@ import Aihc.Tc.Annotations
     typeAnnotation,
   )
 import Aihc.Fc.Coverage (BoxLabel (..), CondBox (..), CoverageBox (..), CoverageModule, finishCoverage, tickPrimitive)
+import Aihc.Fc.Traverse (mapSubexpressions, traverseSubexpressions)
 import Aihc.Tc.Bindings (compStmtBinderNames, recStmtBinderNames)
 import Aihc.Tc.Evidence qualified as Ev
 import Aihc.Tc.Kind (typeVariableUniques)
@@ -2884,22 +2885,8 @@ substituteVar name value = go
   where
     go expression =
       case expression of
-        ExVar other -> if other == name then value else expression
-        ExCoercion _ -> expression
-        ExLit _ _ -> expression
-        ExApp function argument -> ExApp (go function) (go argument)
-        ExTyApp function ty -> ExTyApp (go function) ty
-        ExLam binder inner -> ExLam binder (go inner)
-        ExTyLam binder inner -> ExTyLam binder (go inner)
-        ExLet binding inner -> ExLet binding {bindRhs = go (bindRhs binding)} (go inner)
-        ExRec bindings inner -> ExRec [binding {bindRhs = go (bindRhs binding)} | binding <- bindings] (go inner)
-        ExCase scrutinee binder alternatives ->
-          ExCase (go scrutinee) binder (fmap (\alternative -> alternative {altRhs = go (altRhs alternative)}) alternatives)
-        ExAbsurd scrutinee resultType -> ExAbsurd (go scrutinee) resultType
-        ExCast inner coercion -> ExCast (go inner) coercion
-        ExPack package witness inner -> ExPack package witness (go inner)
-        ExUnpack typeBinder binder package inner -> ExUnpack typeBinder binder (go package) (go inner)
-        ExForeignCall call types arguments -> ExForeignCall call types (map go arguments)
+        ExVar other | other == name -> value
+        _ -> mapSubexpressions go expression
 
 patternView :: Syn.Pattern -> Maybe (Syn.Expr, Syn.Pattern)
 patternView pattern' =
@@ -8404,27 +8391,7 @@ compactStringValues declarations = do
             suffix <- if rest == nil then pure Nothing else Just <$> compact rest
             desugarPackedString characters suffix
         | otherwise =
-            case expression of
-              ExApp function argument -> ExApp <$> compact function <*> compact argument
-              ExTyApp function argument -> (`ExTyApp` argument) <$> compact function
-              ExLam binder body -> ExLam binder <$> compact body
-              ExTyLam binder body -> ExTyLam binder <$> compact body
-              ExLet binding body -> ExLet <$> compactBind binding <*> compact body
-              ExRec bindings body -> ExRec <$> mapM compactBind bindings <*> compact body
-              ExCase scrutinee binder alternatives ->
-                ExCase <$> compact scrutinee <*> pure binder <*> mapM compactAlt alternatives
-              ExAbsurd scrutinee resultType -> (`ExAbsurd` resultType) <$> compact scrutinee
-              ExCast body coercion -> (`ExCast` coercion) <$> compact body
-              ExPack packageType witness body -> ExPack packageType witness <$> compact body
-              ExUnpack typeBinder binder packed body -> ExUnpack typeBinder binder <$> compact packed <*> compact body
-              ExForeignCall call types arguments -> ExForeignCall call types <$> mapM compact arguments
-              _ -> pure expression
-      compactBind binding = do
-        rhs <- compact (bindRhs binding)
-        pure binding {bindRhs = rhs}
-      compactAlt alternative = do
-        rhs <- compact (altRhs alternative)
-        pure alternative {altRhs = rhs}
+            traverseSubexpressions compact expression
       compactDecl declaration =
         case declaration of
           DeclVal value -> do

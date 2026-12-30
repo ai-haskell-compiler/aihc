@@ -71,6 +71,7 @@ import Aihc.Fc.Fold (isCheapPrimitive)
 import Aihc.Fc.FullLaziness (sharedAtTop)
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
+import Aihc.Fc.Traverse (mapSubexpressions)
 import Aihc.Fc.TypeOf
   ( TypeEnv (..),
     coercionEndpoints,
@@ -802,20 +803,7 @@ renameValues names
     go expr =
       case expr of
         ExVar name -> ExVar (Map.findWithDefault name name names)
-        ExLit {} -> expr
-        ExCoercion {} -> expr
-        ExApp function argument -> ExApp (go function) (go argument)
-        ExTyApp function ty -> ExTyApp (go function) ty
-        ExLam binder inner -> ExLam binder (go inner)
-        ExTyLam binder inner -> ExTyLam binder (go inner)
-        ExLet bind inner -> ExLet bind {bindRhs = go (bindRhs bind)} (go inner)
-        ExUnpack typeBinder binder package inner -> ExUnpack typeBinder binder (go package) (go inner)
-        ExRec binds inner -> ExRec [bind {bindRhs = go (bindRhs bind)} | bind <- binds] (go inner)
-        ExCase scrutinee binder alternatives -> ExCase (go scrutinee) binder (fmap (\alternative -> alternative {altRhs = go (altRhs alternative)}) alternatives)
-        ExAbsurd scrutinee ty -> ExAbsurd (go scrutinee) ty
-        ExCast inner coercion -> ExCast (go inner) coercion
-        ExPack package witness inner -> ExPack package witness (go inner)
-        ExForeignCall call tys arguments -> ExForeignCall call tys (map go arguments)
+        _ -> mapSubexpressions go expr
 
 -- | The local functions in the body of a top-level value whose types show
 -- more arrows than their lambdas.

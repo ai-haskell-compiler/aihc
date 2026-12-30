@@ -9,6 +9,7 @@ where
 
 import Aihc.Fc.Name (Name, nameText)
 import Aihc.Fc.Syntax
+import Aihc.Fc.Traverse (mapSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv (..), exprType, extendBinder, reduceType, repOf, typeEnvFromProgram, typeHead, viewFun)
 import Aihc.Resolve (PackageId)
 import Data.List (foldl')
@@ -245,28 +246,11 @@ substExpr name replacement = go
       case expr of
         ExVar var
           | var == name -> replacement
-          | otherwise -> expr
         ExApp (ExVar var) argument@(ExVar _)
           | var == name,
             ExLam parameter body <- replacement ->
               substExpr (binderName parameter) argument body
-        ExLit {} -> expr
-        ExApp function argument -> ExApp (go function) (go argument)
-        ExTyApp function argument -> ExTyApp (go function) argument
-        ExLam binder body -> ExLam binder (go body)
-        ExTyLam binder body -> ExTyLam binder (go body)
-        ExLet bind body -> ExLet (substBind bind) (go body)
-        ExRec binds body -> ExRec (map substBind binds) (go body)
-        ExCase scrutinee binder alternatives ->
-          ExCase (go scrutinee) binder (fmap substAlt alternatives)
-        ExAbsurd scrutinee resultType -> ExAbsurd (go scrutinee) resultType
-        ExCast body coercion -> ExCast (go body) coercion
-        ExPack package witness payload -> ExPack package witness (go payload)
-        ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder (go package) (go body)
-        ExCoercion {} -> expr
-        ExForeignCall call types arguments -> ExForeignCall call types (map go arguments)
-    substBind bind = bind {bindRhs = go (bindRhs bind)}
-    substAlt alternative = alternative {altRhs = go (altRhs alternative)}
+        _ -> mapSubexpressions go expr
 
 normalizeApp :: Expr -> Expr -> Expr
 normalizeApp function argument =

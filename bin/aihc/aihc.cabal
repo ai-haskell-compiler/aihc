@@ -360,6 +360,7 @@ library
     Aihc.Fc.SuperSpecialise
     Aihc.Fc.Syntax
     Aihc.Fc.Tidy
+    Aihc.Fc.Traverse
     Aihc.Fc.TypeOf
     Aihc.Fc.Unroll
     Aihc.Fc.Views
