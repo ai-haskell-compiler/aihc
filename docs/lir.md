@@ -1505,8 +1505,10 @@ Clang assembles:
 - `pdep` and `pext` call helper functions that the backend adds to the
   module, as Lir loops over the set bits of the mask, since WebAssembly has
   no bit deposit or extract.
-- `fma` calls `fma` or `fmaf` of the C library, since WebAssembly has no
-  fused multiply-add.
+- `fma` calls `aihc_lir_fma` or `aihc_lir_fmaf` of the runtime, since
+  WebAssembly has no fused multiply-add. These functions call `fma` or `fmaf`
+  of the C library. A direct call is not possible, because a foreign import
+  can declare the C function with a different signature.
 - A function with a reducible control-flow graph becomes nested `block`,
   `loop`, and `if` constructs that follow its dominator tree, as in "Beyond
   Relooper" (Ramsey, ICFP 2022). A loop header is in a `loop`. A merge node

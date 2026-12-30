@@ -258,7 +258,7 @@ usesWideMultiply function =
       op `elem` [MulWideU, MulWideS]
     ]
 
--- | Whether a function uses a fused multiply-add, which calls the C library.
+-- | Whether a function uses a fused multiply-add, which calls the runtime.
 usesFloatMulAdd :: Function -> Bool
 usesFloatMulAdd function =
   or
@@ -267,9 +267,12 @@ usesFloatMulAdd function =
       Instruction _ FloatMulAdd {} <- blockInstructions block
     ]
 
--- | The C library function of a fused multiply-add.
+-- | The runtime function of a fused multiply-add. It calls the function of
+-- the C library. The module does not call the C function directly, because a
+-- foreign import can declare that function with a different signature. A
+-- module declares each symbol with one signature only.
 floatMulAddSymbol :: Type -> Text
-floatMulAddSymbol ty = if ty == F32 then "fmaf" else "fma"
+floatMulAddSymbol ty = if ty == F32 then "aihc_lir_fmaf" else "aihc_lir_fma"
 
 -- | Whether a function uses the bit deposit or extract helpers.
 usesBitScatter :: Function -> Bool
@@ -1691,7 +1694,7 @@ compileInstruction fn (Instruction results operation) =
       push fn ty value
       emit (wasmType ty <> "." <> floatUnary op)
       single
-    -- WebAssembly has no fused multiply-add, thus the C library does it.
+    -- WebAssembly has no fused multiply-add, thus the runtime does it.
     FloatMulAdd ty left right addend -> do
       operands ty left right
       push fn ty addend
