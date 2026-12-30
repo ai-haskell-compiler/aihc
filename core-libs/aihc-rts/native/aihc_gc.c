@@ -249,6 +249,9 @@ static AihcMarkStack aihc_mark_stack;
    survivor names. A scan of the survivors after the collection does not
    find that object.
 
+   The collection also shades the static reference table of each object that
+   it scans. See aihc_scan_srt.
+
    A scan of the local heap as it is, with its dead objects, is correct
    too. The leader of a stop does that scan, and a capability does it when
    its collection needs a stop.
@@ -414,6 +417,7 @@ static void aihc_shade_old(AihcCapability *capability, AihcValue *value);
 static void aihc_shade_elements(AihcCapability *capability, AihcValue *array,
                                 uint64_t first, uint64_t end);
 static void aihc_shade_frames(AihcCapability *capability, AihcValue *frame);
+static void aihc_shade_srt(AihcCapability *capability, const AihcSrt *srt);
 static void aihc_shade_finish(AihcCapability *capability);
 static void aihc_mark_buffers_clear(void);
 static void aihc_mark_frames(AihcCapability *capability, AihcValue *frame);
@@ -3756,6 +3760,20 @@ static void aihc_scan_large_array(AihcGcContext *context, AihcValue *array,
   }
 }
 
+/* Keep the static objects that the code of a scanned object reaches. A full
+   collection walks the table. The collection of a snapshot shades it: the
+   start of the cycle did not scan the object, and the marker does not scan
+   an object of a local heap or a copy that is black. Without the shade, the
+   cycle frees the value of a CAF that only the code of a young object
+   names. */
+static void aihc_scan_srt(AihcGcContext *context, const AihcSrt *srt) {
+  if (context->collected == 2) {
+    aihc_walk_srt(srt);
+  } else if (context->snapshot) {
+    aihc_shade_srt(context->capability, srt);
+  }
+}
+
 /* Scan one object wherever it lives. generation is where the object lives
    now, or AIHC_GENERATION_STATIC for a frame or a static object. A referent
    lands in that generation at least, except for a mutable object. See
@@ -3829,15 +3847,11 @@ static void aihc_scan_one(AihcGcContext *context, AihcValue *object,
        without a stop keeps the free variables of a thunk of gen2: it runs
        beside the other capabilities, and one of them can have entered the
        global thunk before the claim and not yet loaded them. */
-    if (context->collected == 2) {
-      aihc_walk_srt(aihc_object_srt(info, object));
-    }
+    aihc_scan_srt(context, aihc_object_srt(info, object));
     aihc_drop_free_variables(context->capability, context->collected, object);
   } else if (kind == AIHC_OBJECT_NODE || kind == AIHC_OBJECT_CLOSURE ||
              kind == AIHC_OBJECT_THUNK || kind == AIHC_OBJECT_BLACKHOLE) {
-    if (context->collected == 2) {
-      aihc_walk_srt(aihc_object_srt(info, object));
-    }
+    aihc_scan_srt(context, aihc_object_srt(info, object));
     const uint8_t *pointers = info->field_is_pointer;
     if (pointers != NULL) {
       /* Field zero of a claimed thunk was visited above. */
@@ -3851,9 +3865,7 @@ static void aihc_scan_one(AihcGcContext *context, AihcValue *object,
       context->keep_thunk = 0;
     }
   } else if (!aihc_visit_runtime_object(object, aihc_scan_slot, &scan)) {
-    if (context->collected == 2) {
-      aihc_walk_srt(aihc_object_srt(info, object));
-    }
+    aihc_scan_srt(context, aihc_object_srt(info, object));
     if (info->object_kind == AIHC_OBJECT_ARRAY && aihc_has_cards(object)) {
       aihc_scan_large_array(context, object, generation, 0);
       return;
@@ -3946,7 +3958,8 @@ static inline __attribute__((always_inline)) void
 aihc_scan_heap_object(AihcGcContext *context, AihcValue *object,
                       unsigned generation, int enumerated) {
   AihcSlot header = object->header;
-  if ((header & AIHC_HEADER_EVALUATING) != 0 || context->collected == 2) {
+  if ((header & AIHC_HEADER_EVALUATING) != 0 || context->collected == 2 ||
+      context->snapshot) {
     aihc_scan_object(context, object, generation);
     return;
   }
@@ -5512,7 +5525,6 @@ typedef struct {
 } AihcFrameScan;
 
 static void aihc_shade_old(AihcCapability *capability, AihcValue *value);
-static void aihc_shade_srt(AihcCapability *capability, const AihcSrt *srt);
 
 static AihcSlot aihc_mark_frame_slot(AihcSlot slot, void *opaque_scan) {
   AihcFrameScan *scan = opaque_scan;
