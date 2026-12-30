@@ -5,7 +5,6 @@
 module Aihc.Cli.Backend
   ( BackendOutput (..),
     ModuleParts (..),
-    compileLirWith,
     compileLirTo,
     compileLirObject,
     compileEntryObject,

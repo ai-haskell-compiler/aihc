@@ -29,7 +29,6 @@ module Aihc.Th.Flatten
     parseHiddenNameLine,
     isBuiltinSyntax,
     renderFlatModule,
-    flatImportPrefix,
   )
 where
 

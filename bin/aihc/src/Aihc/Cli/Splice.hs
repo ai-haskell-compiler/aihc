@@ -3,7 +3,7 @@
 -- | Run the splices of a module in a WebAssembly engine.
 --
 -- A build that has 'withSplices' in its compile config gives each module
--- with splices to 'runSplices'. For one module, 'runSplices' does these
+-- with splices to 'runSplicesFor'. For one module, 'runSplicesFor' does these
 -- steps:
 --
 -- 1. Build an engine image for @wasm32-wasip3@. The image has the guest
@@ -58,19 +58,18 @@ module Aihc.Cli.Splice
     withSandboxedSplices,
     withNativeSplices,
     withSpliceOptions,
-    runSplices,
   )
 where
 
 import Aihc.Cli.ArtifactCache (hashChunks)
 import Aihc.Cli.Build (buildWithCaches)
-import Aihc.Cli.CommandCaches (CommandCaches, newCommandCaches)
+import Aihc.Cli.CommandCaches (CommandCaches)
 import Aihc.Cli.Install (InstallResult (..), ModuleCompileConfig (..), capiWrapperObjects, installWithCaches, moduleObjectPaths, spliceForeignObjects)
 import Aihc.Cli.ModuleProvider (moduleNameDirectory, readPrivateTypeArtifactFile, readTypeArtifactFile)
 import Aihc.Cli.OptimizationPlan (ObjectModel (..))
 import Aihc.Cli.Options (BuildOptions (..), InstallOptions (..), PlanOptions (..), SpliceOptions (..), ThSandboxing (..), defaultBuildOptions, defaultInstallOptions, defaultPlanOptions)
 import Aihc.Cli.PackageManifest (PackageManifest (..), packageManifestPath, readPackageManifest)
-import Aihc.Cli.Progress (ProgressEvent (..), ProgressReporter (..), nestedProgress, quietProgress)
+import Aihc.Cli.Progress (ProgressEvent (..), ProgressReporter (..), nestedProgress)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..))
 import Aihc.Doc.Table (DocNamespace (..), ModuleDocs (..), lookupArgDoc, lookupDeclDoc, lookupInstanceDocWith)
@@ -103,11 +102,10 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, makeAbsolute, removePathForcibly)
 import System.FilePath (replaceExtension, takeDirectory, takeExtension, (<.>), (</>))
-import System.IO (stderr)
 
 -- | Make a build run the expression splices of its modules as the command
 -- line does by default ('ThSandboxingOffByDefault'). The builds that
--- 'runSplices' starts do the same, so a package of the image can also have
+-- 'runSplicesFor' starts do the same, so a package of the image can also have
 -- splices.
 withSplices :: ModuleCompileConfig -> ModuleCompileConfig
 withSplices = withSpliceOptions SpliceOptions {spliceSandboxing = ThSandboxingOffByDefault, spliceNativePackages = []}
@@ -206,14 +204,6 @@ spliceConfig settings origin config =
       compileSpliceOrigin = (\found -> (originSplicePackage found, originPackageId found)) <$> origin
     }
 
--- | Prepare the splices of a request, and give a function that runs one
--- splice to the action. The action runs the splices in the order of the
--- request.
-runSplices :: SpliceRequest -> (RunSplice -> IO a) -> IO a
-runSplices request action = do
-  caches <- newCommandCaches
-  runSplicesFor caches SpliceSettings {settingsNativeTarget = Nothing, settingsNativePackages = [], settingsSandboxing = ThSandboxingOnByDefault, settingsNativeLevel = (O0, False), settingsObjectModel = EnumeratedObjects, settingsPackagePatches = True} Nothing (quietProgress stderr) id request action
-
 -- | The original package of a splice package. The splice package has
 -- copies of modules of the original package.
 data SpliceOrigin = SpliceOrigin
@@ -238,8 +228,12 @@ data SpliceOrigin = SpliceOrigin
 keepBuildTools :: ModuleCompileConfig -> ModuleCompileConfig -> ModuleCompileConfig
 keepBuildTools outer config = config {compileBuildTool = compileBuildTool outer}
 
--- | 'runSplices' for the build of a splice package. A request of the
--- splice package gets the directory of the original package. If the build
+-- | Prepare the splices of a request, and give a function that runs one
+-- splice to the action. The action runs the splices in the order of the
+-- request.
+--
+-- A request of the build of a splice package has an origin. It gets the
+-- directory of the original package. If the build
 -- of the original package ran the splices of the module, the copy gets
 -- the same results. Thus, the copy does not make a splice package of its
 -- own, and splice packages do not go in each other.

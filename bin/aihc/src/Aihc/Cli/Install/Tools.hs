@@ -1,8 +1,7 @@
 -- | The external tools of a package build: C compilers, configure scripts,
 -- preprocessors, and archives.
 module Aihc.Cli.Install.Tools
-  ( coverageDirectory,
-    capiWrapperObjects,
+  ( capiWrapperObjects,
     compileCapiWrappers,
     spliceForeignFileName,
     spliceForeignObjects,

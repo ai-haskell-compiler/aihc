@@ -37,7 +37,6 @@ module Aihc.Th.Splices
     LocalFixity,
     NameLookup,
     ScopedName (..),
-    firstSpliceLocals,
     spliceNameLookup,
     RunSplice,
     spliceModuleName,

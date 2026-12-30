@@ -3,12 +3,6 @@
 module Aihc.Lir.Simplify
   ( foldConstantMasks,
     simplifyBooleanBranches,
-    threadDecidedSwitches,
-    branchOnOrders,
-    eliminateDeadInstructions,
-    narrowExtendedCompares,
-    duplicateInvariantLoads,
-    splitConditionBranches,
     threadConstantBranches,
     simplifyRotations,
     simplifyWidths,

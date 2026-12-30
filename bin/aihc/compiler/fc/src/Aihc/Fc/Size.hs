@@ -30,10 +30,8 @@ module Aihc.Fc.Size
     inlineSizeWith,
     Known (..),
     tailLeaves,
-    tailLeavesWith,
     inlineTailLeaves,
     inlineTailLeavesWith,
-    sharesContinuation,
     continuationCopies,
     continuationSize,
     isStrictBinder,
@@ -41,7 +39,6 @@ module Aihc.Fc.Size
     isLiftedType,
     isLiftedExpr,
     isLiftedRepresentation,
-    isManifestLifted,
     liftedCoercionOperand,
   )
 where

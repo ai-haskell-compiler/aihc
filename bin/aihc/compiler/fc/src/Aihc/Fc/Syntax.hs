@@ -9,7 +9,6 @@ module Aihc.Fc.Syntax
     TyLit (..),
     Binder (BinderWith, Binder, binderName, binderType, binderSource),
     SourceNote (..),
-    noSourceNote,
     Expr (..),
     exprFreeNames,
     exprMentionsFree,

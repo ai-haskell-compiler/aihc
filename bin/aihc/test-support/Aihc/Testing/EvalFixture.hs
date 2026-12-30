@@ -8,8 +8,6 @@ module Aihc.Testing.EvalFixture
     EvalEnvironment,
     EvaluationFailure (..),
     ProgramEvaluator,
-    evalFixtureRoot,
-    evalBindingName,
     loadEvalCases,
     loadEvalEnvironment,
     evalEnvironmentProgram,

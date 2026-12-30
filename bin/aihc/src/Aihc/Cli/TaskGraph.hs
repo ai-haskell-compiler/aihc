@@ -13,7 +13,6 @@ module Aihc.Cli.TaskGraph
     renderDuration,
     renderTaskTimeline,
     runTaskGraph,
-    runTaskGraphWith,
     runTaskGraphWithSlots,
   )
 where

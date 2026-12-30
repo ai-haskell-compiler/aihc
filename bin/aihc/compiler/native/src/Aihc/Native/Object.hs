@@ -57,7 +57,6 @@ module Aihc.Native.Object
     relocationAddendAt,
     sliceRelocations,
     ascendingRelocations,
-    relocationsFromList,
     SectionRole (..),
     Symbol (..),
   )

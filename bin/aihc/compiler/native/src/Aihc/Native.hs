@@ -25,7 +25,6 @@ module Aihc.Native
     executableEntryName,
     executableEntryParts,
     hostNativeTarget,
-    nativeTargetTriple,
     nativeTargetStoreDirectory,
     nativeCpsPrimitiveCall,
     nativeCpsPrimitiveCalls,

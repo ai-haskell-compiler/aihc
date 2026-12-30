@@ -33,7 +33,6 @@ module Aihc.Fc.Inline
     largeGrowPolicy,
     InlineConfig (..),
     InlineReport (..),
-    inlineProgram,
     inlineProgramWith,
   )
 where
@@ -44,7 +43,7 @@ import Aihc.Fc.Diverge (Diverging, divergingValues)
 import Aihc.Fc.Facts (emptyFacts)
 import Aihc.Fc.Fold (hasLiteralPrimitiveCall)
 import Aihc.Fc.Name
-import Aihc.Fc.Offers (OfferedValue (..), Offers (..), completeProgram, emptyOffers, expandWrappersWith, isDictionaryApplication, isDictionaryFunction, offeredDiverging)
+import Aihc.Fc.Offers (OfferedValue (..), Offers (..), completeProgram, expandWrappersWith, isDictionaryApplication, isDictionaryFunction, offeredDiverging)
 import Aihc.Fc.Remark (InlineReason (..), Reason (..), Remarks)
 import Aihc.Fc.Rules (RuleTable, ruleActiveIn, ruleTable)
 import Aihc.Fc.Simplify
@@ -280,12 +279,6 @@ data InlineReport = InlineReport
     reportInlineRemarks :: Remarks
   }
   deriving (Eq, Show)
-
--- | Inline the values of a program under the given configuration.
-inlineProgram :: PackageId -> InlineConfig -> Program -> (Program, InlineReport)
-inlineProgram primPackage config program =
-  let (result, _, report) = inlineProgramWith primPackage config (emptyOffers primPackage) Map.empty program
-   in (result, report)
 
 -- | Inline the values of a program, with the stable unfoldings of the
 -- @INLINE@ values. A site of a value with a stable unfolding gets a copy

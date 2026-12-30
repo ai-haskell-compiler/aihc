@@ -47,7 +47,6 @@ module Aihc.Lir.Flat
     forDownFrom,
     forEach,
     addTo,
-    scanSums,
 
     -- * Rows
     Rows,

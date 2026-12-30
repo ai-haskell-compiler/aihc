@@ -16,7 +16,6 @@ module Aihc.Cli.Warning
     WarningAction (..),
     defaultWarningOptions,
     parseWarningSetting,
-    warningAction,
     reportAction,
   )
 where

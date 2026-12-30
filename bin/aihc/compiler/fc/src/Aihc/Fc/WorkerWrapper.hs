@@ -118,7 +118,6 @@ module Aihc.Fc.WorkerWrapper
     takeArrows,
     instantiate,
     splitLambdas,
-    usedApart,
     takeApart,
   )
 where

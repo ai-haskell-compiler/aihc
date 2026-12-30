@@ -40,7 +40,6 @@ module Aihc.Native.Load
     loadGlobalAddresses,
     LinkedObject (..),
     linkLoadObject,
-    loadPageSize,
   )
 where
 
