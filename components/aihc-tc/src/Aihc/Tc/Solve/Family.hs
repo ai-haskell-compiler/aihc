@@ -404,12 +404,9 @@ leafOutsideFamilies = do
               _ -> False
           goPred predicate =
             case predicate of
-              ClassPredApp _ classKindArguments arguments -> any go (classKindArguments <> arguments)
-              EqPred left right -> go left || go right
-              IParamPred _ payload -> go payload
-              IrredPred constraint -> go constraint
               QuantifiedPred variables antecedents consequent ->
                 any (go . tvKind) variables || any goPred antecedents || goPred consequent
+              _ -> anyPredPart (const False) go predicate
   pure occurs
 
 -- | Split a type family application with more arguments than the family
@@ -1015,12 +1012,7 @@ typeVariableUniques :: TcType -> [Unique]
 typeVariableUniques ty =
   case ty of
     TcTyVar variable -> [tvUnique variable]
-    TcTyConApp _ kindArguments arguments -> concatMap typeVariableUniques (kindArguments <> arguments)
-    TcFunTy argument result -> typeVariableUniques argument <> typeVariableUniques result
-    TcAppTy function argument -> typeVariableUniques function <> typeVariableUniques argument
-    TcForAllTy _ body -> typeVariableUniques body
-    TcQualTy _ body -> typeVariableUniques body
-    _ -> []
+    _ -> foldMapTypeParts (const mempty) typeVariableUniques ty
 
 equationArguments :: TypeFamilyInstanceInfo -> Maybe [TcType]
 equationArguments info =

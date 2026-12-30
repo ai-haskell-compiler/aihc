@@ -155,25 +155,14 @@ quickLookUnify instantiationVariables expectedType actualType =
 metaVariables :: TcType -> [Unique]
 metaVariables ty =
   case ty of
-    TcTyVar {} -> []
     TcMetaTv unique -> [unique]
-    TcArrowTy -> []
-    TcTyLit {} -> []
-    TcKindedTyCon _ kindArguments -> concatMap metaVariables kindArguments
-    TcTyConApp _ kindArguments arguments -> concatMap metaVariables kindArguments <> concatMap metaVariables arguments
-    TcFunTy argument result -> metaVariables argument <> metaVariables result
-    TcForAllTy _ body -> metaVariables body
-    TcQualTy predicates body -> concatMap predicateMetaVariables predicates <> metaVariables body
-    TcAppTy function argument -> metaVariables function <> metaVariables argument
+    _ -> foldMapTypeParts predicateMetaVariables metaVariables ty
 
 predicateMetaVariables :: Pred -> [Unique]
 predicateMetaVariables predicate =
   case predicate of
-    ClassPredApp _ classKindArguments arguments -> concatMap metaVariables (classKindArguments <> arguments)
-    EqPred left right -> metaVariables left <> metaVariables right
-    IParamPred _ payload -> metaVariables payload
-    IrredPred constraint -> metaVariables constraint
     QuantifiedPred variables antecedents consequent ->
       concatMap (metaVariables . tvKind) variables
         <> concatMap predicateMetaVariables antecedents
         <> predicateMetaVariables consequent
+    _ -> foldMapPredParts (const mempty) metaVariables predicate

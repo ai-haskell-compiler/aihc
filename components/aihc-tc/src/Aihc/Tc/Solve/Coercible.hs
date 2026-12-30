@@ -102,14 +102,9 @@ givenRewrites family givens =
     mentionsVariable variable ty =
       case ty of
         TcTyVar other -> tvUnique other == tvUnique variable
-        TcMetaTv {} -> False
-        TcTyConApp _ kindArguments arguments -> any (mentionsVariable variable) (kindArguments <> arguments)
-        TcArrowTy -> False
-        TcFunTy argument result -> mentionsVariable variable argument || mentionsVariable variable result
         TcForAllTy binder body -> tvUnique binder /= tvUnique variable && mentionsVariable variable body
         TcQualTy {} -> True
-        TcAppTy function argument -> mentionsVariable variable function || mentionsVariable variable argument
-        TcTyLit {} -> False
+        _ -> anyTypePart (const False) (mentionsVariable variable) ty
     familyApplication ty =
       case ty of
         TcTyConApp tyCon _ _ -> family tyCon
@@ -502,11 +497,7 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
     hasForAll ty =
       case ty of
         TcForAllTy {} -> True
-        TcTyConApp _ kindArguments typeArguments -> any hasForAll (kindArguments <> typeArguments)
-        TcFunTy argument result -> hasForAll argument || hasForAll result
-        TcAppTy function argument -> hasForAll function || hasForAll argument
-        TcQualTy _ inner -> hasForAll inner
-        _ -> False
+        _ -> anyTypePart (const False) hasForAll ty
     -- A newtype that is not fully applied has a representation when GHC
     -- can eta-reduce its axiom. For @newtype Graph a = UG (G.Graph a)@,
     -- the unapplied @Graph@ has the representation @G.Graph@. Each missing

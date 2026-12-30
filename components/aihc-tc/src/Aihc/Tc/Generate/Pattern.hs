@@ -1281,7 +1281,7 @@ checkPatSynPattern sp originalPat conName info scheme subPats scrutTy = do
   -- A variable of the required context is universal, as a variable of the
   -- result type is, also when the result type does not mention it.
   let ForAll _ schemePredicates _ = scheme
-      requiredVariables = foldMap predTyVars (take (length (psiReqTheta info)) schemePredicates)
+      requiredVariables = foldMap predFreeTyVars (take (length (psiReqTheta info)) schemePredicates)
   (conTy, typeArgs, predicates, skolems) <- instantiateConstructorPatternWith requiredVariables scrutTy scheme
   let (requiredPreds, providedPreds) = splitAt (length (psiReqTheta info)) predicates
   (argTys, conResTy) <- splitConTy (length subPats) conTy
@@ -1364,7 +1364,7 @@ instantiateConstructorPatternWith extraUniversals scrutTy (ForAll tyVars predica
               pure (extend (TcTyVar skolem) [skolem])
 
 constructorResultTyVars :: TcType -> Set.Set Unique
-constructorResultTyVars = typeTyVars . constructorResultType
+constructorResultTyVars = typeFreeTyVars . constructorResultType
 
 -- | The count of value fields in the type of a constructor.
 constructorFieldCount :: TcType -> Int
@@ -1385,7 +1385,7 @@ matchConstructorResult variables result scrutinee =
       | tvUnique variable `Set.member` variables ->
           do
             kinds <-
-              if Set.null (typeTyVars (tvKind variable) `Set.intersection` variables)
+              if Set.null (typeFreeTyVars (tvKind variable) `Set.intersection` variables)
                 then pure Map.empty
                 else tcTypeKind scrutinee >>= matchConstructorResult variables (tvKind variable)
             pure (Map.insert (tvUnique variable) scrutinee kinds)
@@ -1394,33 +1394,6 @@ matchConstructorResult variables result scrutinee =
       case children of
         Nothing -> pure Map.empty
         Just pairs -> Map.unions <$> mapM (uncurry (matchConstructorResult variables)) pairs
-
-typeTyVars :: TcType -> Set.Set Unique
-typeTyVars ty =
-  case ty of
-    TcTyVar tyVar -> Set.insert (tvUnique tyVar) (typeTyVars (tvKind tyVar))
-    TcMetaTv {} -> Set.empty
-    TcArrowTy -> Set.empty
-    TcTyLit {} -> Set.empty
-    TcKindedTyCon _ kindArguments -> Set.unions (map typeTyVars kindArguments)
-    TcTyConApp _ kindArguments arguments -> Set.unions (map typeTyVars (kindArguments <> arguments))
-    TcFunTy argument result -> typeTyVars argument <> typeTyVars result
-    TcForAllTy tyVar body -> Set.delete (tvUnique tyVar) (typeTyVars body)
-    TcQualTy predicates body -> Set.unions (typeTyVars body : map predTyVars predicates)
-    TcAppTy function argument -> typeTyVars function <> typeTyVars argument
-
-predTyVars :: Pred -> Set.Set Unique
-predTyVars predicate =
-  case predicate of
-    ClassPredApp _ classKindArguments arguments -> Set.unions (map typeTyVars (classKindArguments <> arguments))
-    EqPred left right -> typeTyVars left <> typeTyVars right
-    IParamPred _ payload -> typeTyVars payload
-    IrredPred constraint -> typeTyVars constraint
-    QuantifiedPred variables antecedents consequent ->
-      foldr
-        (Set.delete . tvUnique)
-        (Set.unions (predTyVars consequent : map predTyVars antecedents))
-        variables
 
 replaceConstructorSubpatterns :: Pattern -> [Pattern] -> Pattern
 replaceConstructorSubpatterns pat subPats =

@@ -1300,16 +1300,9 @@ predicateMentionsTyCon predicate name =
 typeMentionsTyCon :: Text -> TcType -> Bool
 typeMentionsTyCon name ty =
   case ty of
-    TcTyVar {} -> False
-    TcMetaTv {} -> False
-    TcArrowTy -> False
-    TcTyLit {} -> False
     TcKindedTyCon tyCon kindArguments -> tyConName tyCon == name || any (typeMentionsTyCon name) kindArguments
     TcTyConApp tyCon kindArguments arguments -> tyConName tyCon == name || any (typeMentionsTyCon name) kindArguments || any (typeMentionsTyCon name) arguments
-    TcFunTy argument result -> typeMentionsTyCon name argument || typeMentionsTyCon name result
-    TcForAllTy _ body -> typeMentionsTyCon name body
-    TcQualTy predicates body -> any (`predicateMentionsTyCon` name) predicates || typeMentionsTyCon name body
-    TcAppTy function argument -> typeMentionsTyCon name function || typeMentionsTyCon name argument
+    _ -> anyTypePart (`predicateMentionsTyCon` name) (typeMentionsTyCon name) ty
 
 predTyVars :: Pred -> [TyVarId]
 predTyVars predicate =
@@ -1322,12 +1315,5 @@ typeTyVars :: TcType -> [TyVarId]
 typeTyVars ty =
   case ty of
     TcTyVar tyVar -> [tyVar]
-    TcMetaTv {} -> []
-    TcArrowTy -> []
-    TcTyLit {} -> []
-    TcKindedTyCon _ kindArguments -> concatMap typeTyVars kindArguments
-    TcTyConApp _ kindArguments arguments -> concatMap typeTyVars kindArguments <> concatMap typeTyVars arguments
-    TcFunTy argument result -> typeTyVars argument <> typeTyVars result
     TcForAllTy tyVar body -> filter (/= tyVar) (typeTyVars body)
-    TcQualTy predicates body -> concatMap predTyVars predicates <> typeTyVars body
-    TcAppTy function argument -> typeTyVars function <> typeTyVars argument
+    _ -> foldMapTypeParts predTyVars typeTyVars ty

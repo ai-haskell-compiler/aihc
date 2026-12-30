@@ -43,7 +43,6 @@ import Aihc.Tc.Solve.FunDep (improveFromGivens, improveFunDeps, improveSuperClas
 import Aihc.Tc.Solve.Injective (improveInjectivity)
 import Aihc.Tc.Solve.KindMatch (matchInstanceKinds, matchInstanceKindsWith, matchKinds)
 import Aihc.Tc.Solve.NormalForm (containsType, familyApplications, givenNormalRules, normalForm, normalFormProof, reductionDepthLimit, rewriteGiven, rewriteWithRules, unfoldBreakers)
-import Aihc.Tc.Tidy (predMetas)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyDeferring)
 import Aihc.Tc.Wiring (TcWiring (..))

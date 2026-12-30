@@ -27,7 +27,7 @@ import Aihc.Tc.Generate.Record (lookupRecordHead, orderRecordFields, recordField
 import Aihc.Tc.Instantiate (Instantiation (..), instantiateWithArgs)
 import Aihc.Tc.Kind (checkSurfaceType, explicitForallNames, scopedSigTyVars, tcTypeKind, unboxedSumType)
 import Aihc.Tc.Monad
-import Aihc.Tc.QuickLook (quickLookUnify)
+import Aihc.Tc.QuickLook (metaVariables, quickLookUnify)
 import Aihc.Tc.Solve (SolveResult (..), solveTree, typeTyVars, unifyWithoutGivens)
 import Aihc.Tc.Solve.Dict (DictResult (..), MatchableGivens (..), reduceByInstance, solveDictWithGivens)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
@@ -746,7 +746,7 @@ checkExpr expected expression = case expression of
     quickLookBareVariable result@(expr, actualTy, _) = do
       expectedBody <- qualifiedBody <$> zonkType expected
       when (not (isPolyType expectedBody) && mentionsPolyType expectedBody) $ do
-        let variables = IntSet.fromList (map uniqueKey (concatMap typeMetaVariables (instantiatedTypeArgs expr)))
+        let variables = IntSet.fromList (map uniqueKey (concatMap metaVariables (instantiatedTypeArgs expr)))
         quickLookUnify variables expectedBody actualTy
       pure result
     -- The checks that need the source span of the expression. A record
@@ -1246,15 +1246,7 @@ recordUpdateAt expected sp record fields = do
         _ -> (,[]) <$> freshMetaTv
     tyVarsIn ty = case ty of
       TcTyVar variable -> variable : tyVarsIn (tvKind variable)
-      TcMetaTv _ -> []
-      TcArrowTy -> []
-      TcTyLit _ -> []
-      TcKindedTyCon _ kindArgs -> concatMap tyVarsIn kindArgs
-      TcTyConApp _ kindArgs args -> concatMap tyVarsIn (kindArgs <> args)
-      TcFunTy a b -> tyVarsIn a <> tyVarsIn b
-      TcForAllTy _ body -> tyVarsIn body
-      TcQualTy _ body -> tyVarsIn body
-      TcAppTy f a -> tyVarsIn f <> tyVarsIn a
+      _ -> foldMapTypeParts (const mempty) tyVarsIn ty
     argumentVariable argument = case argument of
       TcTyVar variable -> Just variable
       _ -> Nothing
@@ -1265,11 +1257,8 @@ recordUpdateAt expected sp record fields = do
       any (predMentions universal) (dciTheta con)
         || any (typeMentionsTyVar universal . dcfiType) [field | field <- dciFields con, maybe True (`notElem` updatedLabels) (dcfiLabel field)]
     predMentions universal predicate = case predicate of
-      ClassPredApp _ classKindArguments arguments -> any (typeMentionsTyVar universal) (classKindArguments <> arguments)
-      EqPred left right -> typeMentionsTyVar universal left || typeMentionsTyVar universal right
       QuantifiedPred _ antecedents consequent -> any (predMentions universal) (consequent : antecedents)
-      IParamPred _ payload -> typeMentionsTyVar universal payload
-      IrredPred constraint -> typeMentionsTyVar universal constraint
+      _ -> anyPredPart (const False) (typeMentionsTyVar universal) predicate
     -- A fresh meta variable for each parameter of the scrutinee, and the
     -- same or a fresh one for each parameter of the result.
     instantiateParameters kindSubst universals isKept = go kindSubst kindSubst universals
@@ -1599,7 +1588,7 @@ applicationSpine expected ambient expr = do
   -- result index @l0@ with the given @l0 ~ (e ': l)@. The quick look of
   -- the result type must bind @l0@. Then the look at the equality fixes
   -- the field types before an argument is checked.
-  let instantiationVariables = IntSet.fromList (map uniqueKey (concatMap typeMetaVariables headInstantiationArgs))
+  let instantiationVariables = IntSet.fromList (map uniqueKey (concatMap metaVariables headInstantiationArgs))
       -- The value arguments of the spine reach the nested contexts of the
       -- head, see 'ctNestedDepth'.
       headCts = applyValueArguments (length (filter isValueArgFrame frames)) rawHeadCts
@@ -1779,7 +1768,7 @@ mentionsOpenFamily family = go
   where
     go ty = case ty of
       TcTyCon tyCon arguments
-        | family tyCon -> any (not . null . typeMetaVariables) arguments
+        | family tyCon -> any (not . null . metaVariables) arguments
         | otherwise -> any go arguments
       TcFunTy argument result -> go argument || go result
       TcAppTy function argument -> go function || go argument
@@ -1885,7 +1874,7 @@ planSpine spineExpected = go
             (instantiated, typeArgs, predicates) <- instantiateSigmaType zonkedFunTy
             cts <- mapM (predToCt sp "<application>") predicates
             let pending = pendingAnnotation instantiated typeArgs (map ctEvVar cts) []
-                fresh = IntSet.fromList (map uniqueKey (concatMap typeMetaVariables typeArgs))
+                fresh = IntSet.fromList (map uniqueKey (concatMap metaVariables typeArgs))
             pure (Just (pending, cts), instantiated, IntSet.union instantiationVariables fresh)
           else pure (Nothing, zonkedFunTy, instantiationVariables)
       (expectedArgTy, resultTy, arrowCts, arrowCast) <-
@@ -1984,7 +1973,7 @@ planSpine spineExpected = go
                   | mentionsPolyType zonkedArgTy || familyFree || (isVariableApplication arg && not (isPolyType zonkedExpectedArgTy) && (isBareVariable arg || not (any (mentionsOpenFamily family) [zonkedArgTy, zonkedExpectedArgTy]))) =
                       IntSet.fromList
                         [ key
-                        | Unique key <- typeMetaVariables zonkedArgTy <> concat [typeMetaVariables left <> typeMetaVariables right | (left, right) <- sectionEqualities],
+                        | Unique key <- metaVariables zonkedArgTy <> concat [metaVariables left <> metaVariables right | (left, right) <- sectionEqualities],
                           key >= boundaryKey
                         ]
                   | otherwise = IntSet.empty
@@ -2297,7 +2286,7 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
   when givesEquality $ do
     ownTy <- zonkType (TcQualTy (map ctPred (wcSimple argCts)) actualTy)
     let Unique boundaryKey = boundary
-        own = [meta | meta@(Unique key) <- typeMetaVariables ownTy, key >= boundaryKey]
+        own = [meta | meta@(Unique key) <- metaVariables ownTy, key >= boundaryKey]
     givenEqualityArgumentScope True (adoptMetaLevels own)
   deferred <-
     if unknownGivens
@@ -2452,7 +2441,7 @@ skolemizeSigmaType = go [] []
 
 rejectEscapingHigherRankMetas :: Maybe SourceSpan -> Unique -> [TyVarId] -> TcType -> TcM ()
 rejectEscapingHigherRankMetas sp (Unique boundaryInt) skolems actualTy = do
-  let olderMetas = filter (isOlderThan boundaryInt) (typeMetaVariables actualTy)
+  let olderMetas = filter (isOlderThan boundaryInt) (metaVariables actualTy)
   escaped <- anyM (metaMentionsAnySkolem skolems) olderMetas
   when escaped $
     emitError sp (OtherError "higher-rank type variable escapes its argument")
@@ -2470,7 +2459,7 @@ rejectEscapingHigherRankMetas sp (Unique boundaryInt) skolems actualTy = do
 -- enclosing expression mentions @g@ outside its binder.
 reduceEscapingFamilySolutions :: Unique -> [TyVarId] -> TcType -> TcM ()
 reduceEscapingFamilySolutions (Unique boundaryInt) skolems ty =
-  mapM_ reduceSolution (filter isOlder (typeMetaVariables ty))
+  mapM_ reduceSolution (filter isOlder (metaVariables ty))
   where
     isOlder (Unique metaInt) = metaInt < boundaryInt
     mentionsSkolem solution = any (`typeMentionsTyVar` solution) skolems
@@ -2496,32 +2485,6 @@ anyM _ [] = pure False
 anyM predicate (value : values) = do
   matches <- predicate value
   if matches then pure True else anyM predicate values
-
-typeMetaVariables :: TcType -> [Unique]
-typeMetaVariables ty =
-  case ty of
-    TcTyVar {} -> []
-    TcArrowTy -> []
-    TcTyLit {} -> []
-    TcMetaTv meta -> [meta]
-    TcKindedTyCon _ kindArguments -> concatMap typeMetaVariables kindArguments
-    TcTyConApp _ kindArguments arguments -> concatMap typeMetaVariables kindArguments <> concatMap typeMetaVariables arguments
-    TcFunTy argument result -> typeMetaVariables argument <> typeMetaVariables result
-    TcForAllTy _ body -> typeMetaVariables body
-    TcQualTy predicates body -> concatMap predicateMetaVariables predicates <> typeMetaVariables body
-    TcAppTy function argument -> typeMetaVariables function <> typeMetaVariables argument
-
-predicateMetaVariables :: Pred -> [Unique]
-predicateMetaVariables predicate =
-  case predicate of
-    ClassPredApp _ classKindArguments arguments -> concatMap typeMetaVariables (classKindArguments <> arguments)
-    EqPred left right -> typeMetaVariables left <> typeMetaVariables right
-    IParamPred _ payload -> typeMetaVariables payload
-    IrredPred constraint -> typeMetaVariables constraint
-    QuantifiedPred variables antecedents consequent ->
-      concatMap (typeMetaVariables . tvKind) variables
-        <> concatMap predicateMetaVariables antecedents
-        <> predicateMetaVariables consequent
 
 isTypeArgFrame :: SpineFrame -> Bool
 isTypeArgFrame frame = case frame of
@@ -2981,7 +2944,7 @@ inferListParts expected sp elems = do
         TcFunTy sourceElemTy (TcFunTy sourceTailTy sourceResultTy) -> do
           case expected of
             Just expectedTy -> do
-              let variables = IntSet.fromList (map uniqueKey (concatMap typeMetaVariables (instTypeArgs consInstantiation)))
+              let variables = IntSet.fromList (map uniqueKey (concatMap metaVariables (instTypeArgs consInstantiation)))
               reducedExpected <- zonkType expectedTy >>= reduceTypeFamilies
               quickLookUnify variables reducedExpected sourceResultTy
             Nothing -> pure ()

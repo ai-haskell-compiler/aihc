@@ -200,8 +200,4 @@ mentions unique ty =
   case ty of
     TcTyVar variable -> tvUnique variable == unique
     TcTyConApp _ _ arguments -> any (mentions unique) arguments
-    TcFunTy argument result -> mentions unique argument || mentions unique result
-    TcAppTy function argument -> mentions unique function || mentions unique argument
-    TcForAllTy _ body -> mentions unique body
-    TcQualTy _ body -> mentions unique body
-    _ -> False
+    _ -> anyTypePart (const False) (mentions unique) ty
