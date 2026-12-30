@@ -6,6 +6,8 @@ module Aihc.Cli.ArtifactCache
     fileDigest,
     compilerBuildIdentity,
     locateTool,
+    ToolchainIdentities,
+    newToolchainIdentities,
     toolchainIdentity,
     sourceFilesHash,
   )
@@ -29,7 +31,6 @@ import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (makeRelative, (<.>), (</>))
 import System.IO (IOMode (WriteMode), hClose, withFile)
-import System.IO.Unsafe (unsafePerformIO)
 import System.Process (CreateProcess (..), StdStream (..), proc, waitForProcess, withCreateProcess)
 
 -- Each field has a length prefix to prevent ambiguous concatenation.
@@ -138,15 +139,15 @@ locateTool command = do
 -- The arguments must be the arguments that select the target. They are
 -- not paths of a machine, except the sysroot of a cross compiler.
 --
--- Each process computes the identity one time for each toolchain. A
--- change of a tool file or of the environment gives a new computation.
-toolchainIdentity :: FilePath -> [String] -> FilePath -> IO String
-toolchainIdentity compiler arguments archiver = do
+-- The table keeps the identity of each toolchain. A change of a tool file
+-- or of the environment gives a new computation.
+toolchainIdentity :: ToolchainIdentities -> FilePath -> [String] -> FilePath -> IO String
+toolchainIdentity (ToolchainIdentities identities) compiler arguments archiver = do
   compilerStamp <- toolStamp compiler
   archiverStamp <- toolStamp archiver
   environment <- getEnvironment
   let key = hashChunks (map (TE.encodeUtf8 . T.pack) [compiler, compilerStamp, archiver, archiverStamp, show arguments, show (sort environment)])
-  modifyMVar toolchainIdentities $ \known ->
+  modifyMVar identities $ \known ->
     case Map.lookup key known of
       Just identity -> pure (known, identity)
       Nothing -> do
@@ -158,12 +159,14 @@ toolchainIdentity compiler arguments archiver = do
       modified <- getModificationTime path
       pure (show (size, modified))
 
--- | The toolchain identities of this process, by tool files, arguments,
--- and environment. One lock covers all computations, so that the workers
--- of a build that start at the same time run the probe one time.
-toolchainIdentities :: MVar (Map.Map String String)
-toolchainIdentities = unsafePerformIO (newMVar Map.empty)
-{-# NOINLINE toolchainIdentities #-}
+-- | Toolchain identities by tool files, arguments, and environment. One
+-- lock covers all computations, so that the builds that start at the same
+-- time run the probe one time.
+newtype ToolchainIdentities = ToolchainIdentities (MVar (Map.Map String String))
+
+-- | An empty table.
+newToolchainIdentities :: IO ToolchainIdentities
+newToolchainIdentities = ToolchainIdentities <$> newMVar Map.empty
 
 probeToolchain :: FilePath -> [String] -> FilePath -> IO String
 probeToolchain compiler arguments archiver = do

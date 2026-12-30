@@ -7,7 +7,9 @@
 -- a chunked body or answers with a 5xx status, and one such failure must
 -- not fail a plan of a few hundred requests.
 module Aihc.Http
-  ( httpGet,
+  ( HttpClient,
+    newHttpClient,
+    httpGet,
     httpGetRelease,
     httpGetToFile,
     httpRequest,
@@ -21,7 +23,8 @@ where
 
 import Aihc.Hackage.Url (hideUrlCredentials)
 import Control.Concurrent (threadDelay)
-import Control.Exception (SomeAsyncException, SomeException, displayException, evaluate, fromException, throwIO, try)
+import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
+import Control.Exception (SomeAsyncException, SomeException, displayException, fromException, throwIO, try)
 import Control.Monad (unless)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
@@ -53,7 +56,6 @@ import Network.HTTP.Types.Status (Status, statusCode)
 import Network.TLS (TLSError (Error_EOF), TLSException (HandshakeFailed))
 import System.Environment (getEnvironment)
 import System.IO (IOMode (WriteMode), withBinaryFile)
-import System.IO.Unsafe (unsafePerformIO)
 import System.Timeout (timeout)
 
 -- | How many times a request is made again after a failure that can pass.
@@ -102,19 +104,25 @@ newManagerWith settings = do
   where
     isSocksProxy (name, value) = map toLower name `elem` ["http_proxy", "https_proxy"] && "socks5" `isPrefixOf` value
 
--- | The manager of all requests, so that they use the same connections.
-getSharedManager :: IO Manager
-getSharedManager = evaluate sharedManager
+-- | A client keeps its connections, so that its requests can use them
+-- again. The first request makes the manager. Thus a client without a
+-- request does not read the proxy or the certificates.
+newtype HttpClient = HttpClient (MVar (Maybe Manager))
 
-sharedManager :: Manager
-sharedManager = unsafePerformIO (newManagerWith tlsManagerSettings)
-{-# NOINLINE sharedManager #-}
+newHttpClient :: IO HttpClient
+newHttpClient = HttpClient <$> newMVar Nothing
+
+clientManager :: HttpClient -> IO Manager
+clientManager (HttpClient slot) =
+  modifyMVar slot $ \known -> do
+    manager <- maybe (newManagerWith tlsManagerSettings) pure known
+    pure (Just manager, manager)
 
 -- | Get a URL and return the whole body. A status outside 200 to 299 is an
 -- error, as is any failure of the connection.
-httpGet :: String -> IO (Either String LBS.ByteString)
-httpGet url = do
-  manager <- getSharedManager
+httpGet :: HttpClient -> String -> IO (Either String LBS.ByteString)
+httpGet client url = do
+  manager <- clientManager client
   httpGetWith manager url
 
 -- | Get a release file, such as an asset of a GitHub release, as 'httpGet'
@@ -145,10 +153,10 @@ httpGetWith manager url = do
 -- again. See 'failureReason' for its text. The build cache uses this call
 -- for its HTTP and S3 servers. The answer can take up to 300 seconds, but
 -- the connection has the limit of 'connectTimeLimit'.
-httpRequest :: BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either SomeException (Int, LBS.ByteString))
-httpRequest requestMethod url headers body =
+httpRequest :: HttpClient -> BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either SomeException (Int, LBS.ByteString))
+httpRequest client requestMethod url headers body =
   trySync $ do
-    manager <- getSharedManager
+    manager <- clientManager client
     request <- parseRequest url
     let full =
           request
@@ -217,9 +225,9 @@ failureCanPass err =
 -- is never held in memory, so this is the call for a large download. The
 -- response may take up to 300 seconds. A failure is an 'IOError' and leaves
 -- the file in an unspecified state.
-httpGetToFile :: String -> FilePath -> IO ()
-httpGetToFile url path = do
-  manager <- getSharedManager
+httpGetToFile :: HttpClient -> String -> FilePath -> IO ()
+httpGetToFile client url path = do
+  manager <- clientManager client
   request <- either (\err -> ioError (userError (failureReason err <> " for " <> hideUrlCredentials url))) pure =<< trySync (parseRequest url)
   let patient = request {responseTimeout = responseTimeoutMicro (300 * 1000 * 1000)}
   answer <- withRetries url $

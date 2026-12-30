@@ -21,7 +21,6 @@ import Aihc.Cli.Install
     ModuleCompileConfig (..),
     archiveIdentityPath,
     archiveHasMembers,
-    buildEnvironmentIdentity,
     enumeratesObjects,
     moduleObjectPaths,
     packageLinkArguments,
@@ -231,7 +230,6 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
 linkStampKey :: ModuleCompileConfig -> PositionIndependence -> Bool -> FilePath -> FilePath -> [FilePath] -> [InstalledPackage] -> LinkLibraries -> Maybe Lld -> [Text] -> IO (Maybe String)
 linkStampKey compileConfig independence wasmImage output entry objects archivePackages libraries lld runtimeOptions = do
   let target = compileTarget compileConfig
-  environment <- buildEnvironmentIdentity target
   objectDigests <- forM objects $ \object ->
     if object == entry then pure "entry" else fileDigest object
   archiveIdentities <- forM archivePackages $ \package ->
@@ -249,7 +247,7 @@ linkStampKey compileConfig independence wasmImage output entry objects archivePa
             ( map
                 (TE.encodeUtf8 . T.pack)
                 ( [ "aihc-link-stamp-2",
-                    environment,
+                    compileBuildIdentity compileConfig,
                     maybe "default linker" lldIdentity lld,
                     renderNativeTarget target,
                     show independence,

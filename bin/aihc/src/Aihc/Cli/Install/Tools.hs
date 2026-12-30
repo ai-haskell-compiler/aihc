@@ -105,7 +105,6 @@ import Aihc.Cli.Install.Types
     PackageInputs (..),
     SourceModule (..),
     backendOptionsKey,
-    buildEnvironmentIdentity,
     readStampText,
     sourceName,
     stableHash,
@@ -1016,7 +1015,6 @@ preprocessPackage config versions root storePath siblings configureScript toolDi
           inputBytes <- BS.readFile input
           chiBytes <- mapM BS.readFile chiPaths
           configureHash <- maybe (pure "") (configureInputsHash config) configureScript
-          environmentIdentity <- buildEnvironmentIdentity (compileTarget config)
           let inputsHash =
                 stableHash $
                   [ TE.encodeUtf8 packageArtifactFormatVersion,
@@ -1026,7 +1024,7 @@ preprocessPackage config versions root storePath siblings configureScript toolDi
                     BS8.pack (show (map (placeholderPaths placeholders) arguments)),
                     BS8.pack configureHash,
                     BS8.pack headerHash,
-                    BS8.pack environmentIdentity
+                    BS8.pack (compileBuildIdentity config)
                   ]
                     <> chiBytes
           previous <- readStampText stampPath
@@ -1541,13 +1539,12 @@ configureInputsHash :: ModuleCompileConfig -> FilePath -> IO String
 configureInputsHash config script = do
   let target = compileTarget config
   scriptBytes <- BS.readFile script
-  environmentIdentity <- buildEnvironmentIdentity target
   (executable, arguments, environment) <- configureCommand target (compileOptimization config) script
   pure
     ( stableHash
         [ TE.encodeUtf8 packageArtifactFormatVersion,
           scriptBytes,
-          BS8.pack environmentIdentity,
+          BS8.pack (compileBuildIdentity config),
           -- The script is named by its file name: its directory is where the
           -- package source is, which does not change the outputs.
           BS8.pack (show (executable, map (\argument -> if argument == script then takeFileName script else argument) arguments, map (`lookup` environment) ["CC", "CFLAGS", "CPPFLAGS", "LDFLAGS", "LIBS"]))

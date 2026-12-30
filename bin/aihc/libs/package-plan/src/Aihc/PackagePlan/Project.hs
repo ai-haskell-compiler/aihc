@@ -57,7 +57,7 @@ where
 
 import Aihc.Cabal (Component (..), ComponentKind (..), Package (..))
 import Aihc.Hackage.Package (PackageName, mkFlagName, mkPackageName, packageNameOf, unPackageName)
-import Aihc.PackagePlan (PlanRequest (..), parseConstraint, parseDescriptionsAhead, parseSourcePackageDescriptionAt)
+import Aihc.PackagePlan (DescriptionCache, PlanRequest (..), cachedSourcePackageDescriptionAt, parseConstraint, parseDescriptionsAhead)
 import Aihc.PackagePlan.Solver (Constraint (..))
 import Control.Monad (forM, unless, void, when)
 import Data.Char (isAlphaNum, isSpace, toLower)
@@ -247,17 +247,17 @@ data ProjectSelection
   deriving (Eq, Show)
 
 -- | Load the project that the selection names, if there is one.
-selectProject :: ProjectSelection -> IO (Maybe Project)
-selectProject selection =
+selectProject :: DescriptionCache -> ProjectSelection -> IO (Maybe Project)
+selectProject cache selection =
   case selection of
     ProjectIgnored -> pure Nothing
     ProjectFileAt path -> do
       exists <- doesFileExist path
       unless exists (ioError (userError ("The project file " <> path <> " does not exist")))
-      Just <$> loadProject path
+      Just <$> loadProject cache path
     ProjectSearch -> do
       found <- findProjectFile =<< getCurrentDirectory
-      traverse loadProject found
+      traverse (loadProject cache) found
 
 -- | The first @cabal.project@ in the directory or in one of its parents.
 findProjectFile :: FilePath -> IO (Maybe FilePath)
@@ -273,8 +273,8 @@ findProjectFile start = canonicalizePath start >>= go
 
 -- | Read a project file, its @.freeze@ file and its @.local@ file, and find
 -- its packages.
-loadProject :: FilePath -> IO Project
-loadProject path = do
+loadProject :: DescriptionCache -> FilePath -> IO Project
+loadProject cache path = do
   file <- canonicalizePath path
   let root = takeDirectory file
   configs <- forM [file, file <> ".freeze", file <> ".local"] $ \candidate -> do
@@ -296,9 +296,9 @@ loadProject path = do
   let directories = nub (concat required <> concat optional)
   -- The loop below reads the packages one after the other. This parses
   -- their Cabal files first, at the same time.
-  parseDescriptionsAhead [void (parseSourcePackageDescriptionAt directory) | directory <- directories]
+  parseDescriptionsAhead [void (cachedSourcePackageDescriptionAt cache directory) | directory <- directories]
   packages <- forM directories $ \directory -> do
-    (_, description) <- parseSourcePackageDescriptionAt directory
+    (_, description) <- cachedSourcePackageDescriptionAt cache directory
     let executables = [T.unpack name | Component (Executable name) _ <- packageComponents description]
         testSuites = [T.unpack name | Component (TestSuite name) _ <- packageComponents description]
     pure (packageNameOf description, ProjectPackage directory executables testSuites)

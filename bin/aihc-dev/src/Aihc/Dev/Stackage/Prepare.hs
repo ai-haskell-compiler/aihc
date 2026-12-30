@@ -26,6 +26,7 @@ where
 import Aihc.Cabal qualified as Cabal
 import Aihc.Cli.ArtifactCache (compilerBuildIdentity)
 import Aihc.Cli.Hackage (defaultHackageSource)
+import Aihc.Cli.CommandCaches (newCommandCaches)
 import Aihc.Cli.Install
   ( InstallResult (..),
     InstalledPackage (..),
@@ -144,7 +145,8 @@ prepareCorpus options paths snapshot = do
   setEnv "LC_ALL" "C.UTF-8"
   forM_ [stateText paths, stateWork paths, stateFlat paths] (createDirectoryIfMissing True)
   storeRoot <- defaultStoreRoot
-  config <- newModuleCompileConfig (prepareTarget options) (storeRoot </> nativeTargetStoreDirectory (prepareTarget options)) False O0
+  caches <- newCommandCaches
+  config <- newModuleCompileConfig caches (prepareTarget options) (storeRoot </> nativeTargetStoreDirectory (prepareTarget options)) False O0
   hackage <- defaultHackageSource False (const (pure ())) >>= maybe (ioError (userError "This build of aihc has no Hackage support")) pure
   patchesPath <- packagePatchesPath >>= makeAbsolute
   -- The flatten step runs in a different directory, and it must use the

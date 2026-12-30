@@ -66,7 +66,8 @@ module Aihc.Cli.Repl
   )
 where
 
-import Aihc.Cli.Build (buildWithConfig)
+import Aihc.Cli.Build (buildWithCaches)
+import Aihc.Cli.CommandCaches (CommandCaches, newCommandCaches)
 import Aihc.Cli.Install (ModuleCompileConfig (..), SessionCompiler, compileSessionModule, newSessionCompiler, planInstall, sessionModuleDocs, sessionScope)
 import Aihc.Cli.LineEdit (newLineEditor, readEditedLine)
 import Aihc.Cli.ModuleProvider (newProviderCache)
@@ -198,6 +199,7 @@ nativeBackend target engine = do
 data Session = Session
   { sessionBackend :: !Backend,
     sessionStreams :: !ReplStreams,
+    sessionCaches :: !CommandCaches,
     sessionAdjust :: !(ModuleCompileConfig -> ModuleCompileConfig),
     sessionOptions :: !ReplOptions,
     -- | The directory with the files of the session.
@@ -246,24 +248,25 @@ replSession withReporter given options streams =
       -- cache, so the session decodes the facts of a store package one
       -- time. The session does not change a store package.
       cache <- newProviderCache
+      caches <- newCommandCaches
       let adjust config = (given config) {compileProviderCache = Just cache}
       let write stream =
             case stream of
               EngineStdout -> replWriteOutput streams
               EngineStderr -> replWriteError streams
           start backend = do
-            session <- Session backend streams adjust options root <$> newIORef 1 <*> newIORef [] <*> newIORef [] <*> newIORef [] <*> newIORef Nothing
+            session <- Session backend streams caches adjust options root <$> newIORef 1 <*> newIORef [] <*> newIORef [] <*> newIORef [] <*> newIORef Nothing
             loop session
       case replEngine options of
         ReplEngineWasm -> do
-          image <- withReporter (\reporter -> buildWasmImage reporter adjust options root)
+          image <- withReporter (\reporter -> buildWasmImage caches reporter adjust options root)
           readable <- makeAbsolute "."
           withOutputEngine write (Just readable) image $ \engine -> do
             startGuest engine
             start (wasmBackend engine)
         ReplEngineNative -> do
           target <- maybe (ioError (userError "The native engine of the repl needs a host that aihc supports: ARM64 macOS or AMD64 Linux. Use --engine=wasm on this host.")) pure hostNativeTarget
-          image <- withReporter (\reporter -> buildNativeImage reporter adjust options root target)
+          image <- withReporter (\reporter -> buildNativeImage caches reporter adjust options root target)
           withNativeReplEngine write image $ \engine ->
             nativeBackend target engine >>= start
 
@@ -828,8 +831,8 @@ sessionModuleCompiler session = do
           reporter = quietProgress stderr
           options = packageOptions (backendTarget (sessionBackend session)) (sessionOptions session) root
       writeFile (root </> "session" </> T.unpack sessionPackage <.> "cabal") (packageDescription (sessionOptions session))
-      plan <- planInstall reporter options
-      compiler <- newSessionCompiler reporter options (sessionAdjust session) plan (Just sessionLanguage)
+      plan <- planInstall (sessionCaches session) reporter options
+      compiler <- newSessionCompiler (sessionCaches session) reporter options (sessionAdjust session) plan (Just sessionLanguage)
       writeIORef (sessionCompiler session) (Just compiler)
       pure compiler
 
@@ -867,11 +870,12 @@ packageDescription options =
 
 -- | Build the image of the WebAssembly engine of the session and give its
 -- path. The image has the guest program and the packages of the options.
-buildWasmImage :: ProgressReporter -> (ModuleCompileConfig -> ModuleCompileConfig) -> ReplOptions -> FilePath -> IO FilePath
-buildWasmImage reporter adjust options root = do
+buildWasmImage :: CommandCaches -> ProgressReporter -> (ModuleCompileConfig -> ModuleCompileConfig) -> ReplOptions -> FilePath -> IO FilePath
+buildWasmImage caches reporter adjust options root = do
   guest <- engineGuestPath
   images <-
-    buildWithConfig
+    buildWithCaches
+      caches
       reporter
       (imageOptions Wasm32Wasip3 options root)
         { buildInput = guest,
@@ -886,8 +890,8 @@ buildWasmImage reporter adjust options root = do
 -- | Build the image of the native engine of the session and give its
 -- path. The image is a package with the guest program and its C file. The
 -- package depends on the packages of the options.
-buildNativeImage :: ProgressReporter -> (ModuleCompileConfig -> ModuleCompileConfig) -> ReplOptions -> FilePath -> NativeTarget -> IO FilePath
-buildNativeImage reporter adjust options root target = do
+buildNativeImage :: CommandCaches -> ProgressReporter -> (ModuleCompileConfig -> ModuleCompileConfig) -> ReplOptions -> FilePath -> NativeTarget -> IO FilePath
+buildNativeImage caches reporter adjust options root target = do
   (guest, engineSource) <- nativeGuestPaths
   loaderSource <- nativeLoaderPath
   let directory = root </> "guest"
@@ -897,7 +901,8 @@ buildNativeImage reporter adjust options root target = do
   copyFile loaderSource (directory </> "aihc_native_loader.c")
   writeFile (directory </> nativeGuestName <.> "cabal") (nativeGuestDescription options)
   images <-
-    buildWithConfig
+    buildWithCaches
+      caches
       reporter
       (imageOptions target options root)
         { buildInput = directory,

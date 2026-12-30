@@ -273,6 +273,7 @@ library
     Aihc.Cli.CacheHttp
     Aihc.Cli.CacheRemote
     Aihc.Cli.CapiStub
+    Aihc.Cli.CommandCaches
     Aihc.Cli.CompilerHeaders
     Aihc.Cli.Coverage
     Aihc.Cli.DocArtifact

@@ -3,13 +3,14 @@
 module Test.Aihc.Spec (tests) where
 
 import Aihc.Capi (parseDependencyFile)
-import Aihc.Cli.ArtifactCache (locateTool, toolchainIdentity)
+import Aihc.Cli.ArtifactCache (locateTool, newToolchainIdentities, toolchainIdentity)
 import Aihc.Cli.Build (BuiltProgram (..), build, buildExecutableToRun, buildPlannedExecutable, buildWith, buildWithConfig)
 import Aihc.Cli.BuildStamp (fileOfUsedPackage, filesMatchStamps, newFileDigests, newStampRoots, stampExternalFiles, storeEntryName, usedPackages)
 import Aihc.Cli.BuildTool (withBuildTools)
 import Aihc.Cli.BuiltinTool (Hsc2hsSource (..))
 import Aihc.Cli.BuildCache (CacheEntry (..), CacheFile (..), CacheSettings (..), CacheStatistics (..), CollectOptions (..), CollectReport (..), cacheStatistics, collectGarbage, defaultCacheRoot, packEntry, unpackEntry)
 import Aihc.Cli.CacheRemote (Remote (..), StoreOperations (..), directoryOperations, openRemote, serveStream, signV4, streamRemote)
+import Aihc.Cli.CommandCaches (newCommandCaches)
 import Aihc.Cli.Coverage (ModuleCoverage (coverageName), findMixDirectories, loadCoverage, readTixFile, renderSummary, summarize)
 import Aihc.Cli.Flatten (flattenWith)
 import Aihc.Cli.Install (InstallLocations (..), InstallResult (..), ModuleCompileConfig (..), install, installPlanned, installWith, installTargetRoot, installWithConfig, newModuleCompileConfig, parsePackageTarget, planInstall)
@@ -3053,8 +3054,9 @@ test_toolchainIdentityPaths =
     (compiler, arguments, archiver) <- hostToolchain
     first <- writeCompilerWrapper (root </> "first") compiler []
     second <- writeCompilerWrapper (root </> "second") compiler []
-    firstIdentity <- toolchainIdentity first arguments archiver
-    secondIdentity <- toolchainIdentity second arguments archiver
+    identities <- newToolchainIdentities
+    firstIdentity <- toolchainIdentity identities first arguments archiver
+    secondIdentity <- toolchainIdentity identities second arguments archiver
     assertEqual "the toolchain identities" firstIdentity secondIdentity
 
 -- | A C compiler wrapper can add a macro, as the wrapper of Nix adds
@@ -3066,9 +3068,10 @@ test_toolchainIdentityMacro =
   withSystemTempDirectory "aihc-toolchain-macro" $ \root -> do
     (compiler, arguments, archiver) <- hostToolchain
     wrapper <- writeCompilerWrapper root compiler []
-    before <- toolchainIdentity wrapper arguments archiver
+    identities <- newToolchainIdentities
+    before <- toolchainIdentity identities wrapper arguments archiver
     _ <- writeCompilerWrapper root compiler ["-DAIHC_TOOLCHAIN_TEST_MACRO=1"]
-    after <- toolchainIdentity wrapper arguments archiver
+    after <- toolchainIdentity identities wrapper arguments archiver
     assertBool "the toolchain identity changes" (before /= after)
 
 -- | The C compiler, its target arguments, and the archiver of the host
@@ -3193,7 +3196,8 @@ test_projectRootTarget = do
   fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/test-suites"
   projectFile <- canonicalizePath (fixtureRoot </> "cabal.project")
   forM_ [ProjectFileAt projectFile, ProjectSearch] $ \selection -> do
-    result <- try (void (installTargetRoot selection fixtureRoot)) :: IO (Either IOException ())
+    caches <- newCommandCaches
+    result <- try (void (installTargetRoot caches selection fixtureRoot)) :: IO (Either IOException ())
     assertEqual
       (show selection)
       (Left (fixtureRoot <> " is the root of the project " <> projectFile <> " and not a package. In that directory, use one of these targets: checks, plain, twin"))
@@ -3392,7 +3396,8 @@ test_runSelectsOneExecutable :: IO SeedStore -> Assertion
 test_runSelectsOneExecutable getStore =
   withBuildPackageSandbox getStore "aihc-run-select" $ \sandbox _ options -> do
     (quietPath, quietHandle) <- openTempFile (sandboxRoot sandbox) "quiet.txt"
-    refused <- try (buildExecutableToRun (quietProgress quietHandle) options withSplices) :: IO (Either IOException BuiltProgram)
+    caches <- newCommandCaches
+    refused <- try (buildExecutableToRun caches (quietProgress quietHandle) options withSplices) :: IO (Either IOException BuiltProgram)
     hClose quietHandle
     removeFile quietPath
     case refused of
@@ -4830,12 +4835,13 @@ test_buildOtherStoreEntry getStore =
                 (InstallOptions (directoryOf "asker") (Just store) (Just buildRoot) False False False False False False False False O1 False False False False False Nothing buildHostTarget Nothing defaultPlanOptions)
                   { installPlanOptions = defaultPlanOptions {planConstraints = constraints, planUseLock = False, planLocalPackages = Map.singleton answer (directoryOf "answer")}
                   }
-          planned <- planInstall reporter options
+          caches <- newCommandCaches
+          planned <- planInstall caches reporter options
           let plan = planned {planDependencyPlans = map intoStore (planDependencyPlans planned)}
               plansBelow found = found : concatMap plansBelow (planDependencyPlans found)
               lookupPlan name = maybe (assertFailure ("no plan of " <> show name)) pure (find ((== canonicalPackageName name) . planName) (plansBelow plan))
               locations = InstallLocations (store </> targetDirectory) (buildRoot </> targetDirectory) False False
-          config <- newModuleCompileConfig buildHostTarget (store </> targetDirectory) False O1
+          config <- newModuleCompileConfig caches buildHostTarget (store </> targetDirectory) False O1
           executable <- buildPlannedExecutable config {compileProgress = reporter} locations lookupPlan plan "asker"
           (status, output, errors) <- readProcessWithExitCode executable [] ""
           assertEqual ("exit status, stderr: " <> errors) ExitSuccess status
@@ -5329,8 +5335,9 @@ test_installHackageAboveLocal getStore = do
     let buildRoot = sandboxRoot sandbox </> "build"
         options = InstallOptions (fixtureRoot </> "demo") (Just storeRoot) (Just buildRoot) False False False False False False False False O0 False False False False False Nothing buildHostTarget Nothing defaultPlanOptions
         reporter = quietProgress SystemIO.stdout
-    plan <- planInstall reporter options
-    result <- installPlanned reporter options id plan {planOrigin = PlanHackage}
+    caches <- newCommandCaches
+    plan <- planInstall caches reporter options
+    result <- installPlanned caches reporter options id plan {planOrigin = PlanHackage}
     assertBool ("the release builds under the build root: " <> installStorePath result) ((buildRoot <> "/") `isPrefixOf` installStorePath result)
 
 -- | The store has @upper@, but not @lower@, which is below @upper@. The
