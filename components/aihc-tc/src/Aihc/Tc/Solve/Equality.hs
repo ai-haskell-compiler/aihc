@@ -4,6 +4,7 @@
 -- constructor equalities, and building coercion evidence.
 module Aihc.Tc.Solve.Equality
   ( solveEquality,
+    residualEquality,
     solveSimpleEquality,
     solveGivenEquality,
     givenRewrites,
@@ -165,6 +166,16 @@ solveEquality ct = do
   solved <- solveSimpleEquality ct
   if solved then pure EqSolved else solveGeneralEquality ct
 
+-- | The part of a wanted equality that stays after an attempt to solve it.
+-- An equality that fails stays whole, and a later attempt reports it.
+residualEquality :: Ct -> TcM [Ct]
+residualEquality ct = do
+  result <- solveEquality ct
+  pure $ case result of
+    EqSolved -> []
+    EqStuck stuck -> [stuck]
+    EqError _ -> [ct]
+
 -- | Solve an equality that needs only structural unification, and tell
 -- whether it was one. Most equalities of a module are of this form, for
 -- example @t0 ~ Int@ and @t0 -> t1 ~ Int -> Bool@.
@@ -188,7 +199,7 @@ solveSimpleEquality ct = case ctPred ct of
         -- on a GADT collected the equalities of its givens again.
         givens <- getGivenPredicates >>= mapM zonkPred
         plain <-
-          if any isEquality givens || any predicateKindsMentionMeta givens
+          if any isEqualityPred givens || any predicateKindsMentionMeta givens
             then pure False
             else null <$> allGivenEqualities givens
         solved <- if plain then unifySimple (ctLoc ct) left right else pure False
@@ -196,10 +207,6 @@ solveSimpleEquality ct = case ctPred ct of
           bindEvidence (ctEvVar ct) (EvCoercion (Refl (reflexiveWitness left right)))
         pure solved
   _ -> pure False
-  where
-    isEquality predicate = case predicate of
-      EqPred {} -> True
-      _ -> False
 
 -- | Unify two types that have no type family application, no quantifier,
 -- and no open kind at the places that the walk visits. The result is

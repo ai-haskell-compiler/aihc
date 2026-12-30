@@ -51,6 +51,9 @@ module Aihc.Tc.Types
     tyConModuleName,
     TcKinds (..),
     isEqualityTyCon,
+    isEqualityPred,
+    isNontrivialEqualityPred,
+    isSigmaType,
     isPlainKindTyCon,
     mkAppTy,
     hasResultOnlyKindVariable,
@@ -1231,6 +1234,22 @@ data Pred
     IrredPred !TcType
   deriving (Eq, Ord, Show, Read, Generic)
 
+-- | Whether a predicate is an equality. Only a given equality can prove that
+-- two types that do not unify are equal.
+isEqualityPred :: Pred -> Bool
+isEqualityPred predicate =
+  case predicate of
+    EqPred {} -> True
+    _ -> False
+
+-- | Whether a given is an equality that proves something. An equality of a
+-- type with itself gives no equality.
+isNontrivialEqualityPred :: Pred -> Bool
+isNontrivialEqualityPred predicate =
+  case predicate of
+    EqPred left right -> left /= right
+    _ -> False
+
 -- | A class constraint with its visible arguments. The pattern matches each
 -- list of kind arguments. The expression builds a constraint with no kind
 -- arguments. A walk that builds a constraint again from its parts uses
@@ -1309,6 +1328,14 @@ atomicConstraintTypeToPred kinds ty =
       Just (classPredOrImplicitParam kinds tyCon (headArgs <> arguments))
     (TcTyVar {}, _) -> Just (IrredPred ty)
     _ -> Nothing
+
+-- | Whether a type has an outer quantifier or an outer context.
+isSigmaType :: TcType -> Bool
+isSigmaType ty =
+  case ty of
+    TcForAllTy {} -> True
+    TcQualTy {} -> True
+    _ -> False
 
 -- | Whether a type constructor is the nominal equality constraint @~@.
 --

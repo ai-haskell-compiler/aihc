@@ -29,7 +29,7 @@ import Aihc.Tc.Kind (scopedSigTyVars)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), partitionTrappedCts, reportEqError, solveWanteds, solveWithImpls)
 import Aihc.Tc.Solve.Defaulting (defaultAmbiguousMetas, headNormalForm)
-import Aihc.Tc.Solve.Dict (DictResult (..), isDefaultedImplicitParam, reportUnsolvedDict, solveDict, solveDictWithGivens)
+import Aihc.Tc.Solve.Dict (DictResult (..), isDefaultedImplicitParam, reportUnsolvedDict, residualDictionary, solveDict)
 import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, solveGivenEquality, splitStuckEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon)
 import Aihc.Tc.Solve.InertSet (InertSet (..))
@@ -75,7 +75,7 @@ solveBodyConstraintsWithOpenType openType givens wanteds = withGivenPredicates g
   -- is in @cts@: a branch can give an equality outward to wait for a meta
   -- variable of its givens (see 'Aihc.Tc.Solve.solveWantedWithGivens'),
   -- and 'attemptClassCt' does not examine equalities.
-  let deferred = filter (\ct -> isEqualityCt ct || ctEvVar ct `notElem` map ctEvVar cts) (inertDicts (srInerts solveResult))
+  let deferred = filter (\ct -> isEqualityPred (ctPred ct) || ctEvVar ct `notElem` map ctEvVar cts) (inertDicts (srInerts solveResult))
   -- The residual holds the equalities that wait on a type family
   -- application. An implication can also defer an equality. Give it another
   -- attempt, because the enclosing solve can have solved its meta variables.
@@ -119,11 +119,7 @@ solveBodyConstraintsWithOpenType openType givens wanteds = withGivenPredicates g
           evidence <- lookupEvidence (ctEvVar ct)
           case evidence of
             Just _ -> pure []
-            Nothing -> do
-              result <- solveDictWithGivens givens ct
-              case result of
-                DictSolved -> pure []
-                DictStuck stuck -> pure [stuck]
+            Nothing -> residualDictionary givens ct
       | otherwise = pure []
     -- An equality that waits on a type family application gets another
     -- attempt after defaulting.
@@ -141,10 +137,6 @@ solveBodyConstraintsWithOpenType openType givens wanteds = withGivenPredicates g
                   emitError (ctLoc errCt) (UnsolvedWanted predicate (ctOrigin errCt))
               pure []
       | otherwise = attemptClassCt ct
-    isEqualityCt ct =
-      case ctPred ct of
-        EqPred {} -> True
-        _ -> False
     isDictionaryPred predicate =
       case predicate of
         ClassPred {} -> True

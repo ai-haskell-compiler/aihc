@@ -264,10 +264,6 @@ tcRuleDecl rule = withAmbientSpan sp $ pushTcLevel $ do
   where
     sp = knownSourceSpan (ruleSourceSpan rule)
 
-    isEqualityPred predicate = case predicate of
-      EqPred {} -> True
-      _ -> False
-
     isConcreteClassPred predicate = case predicate of
       ClassPred _ arguments ->
         null (predMetaVars predicate)

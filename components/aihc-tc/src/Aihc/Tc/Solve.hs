@@ -754,13 +754,8 @@ waitingGivens ct = do
 keepGivens :: [Pred] -> Ct -> TcM Ct
 keepGivens predicates ct = do
   kept <- mapM (zonkPred . ctPred) (ctBranchGivens ct)
-  new <- mapM given (filter (`notElem` kept) predicates)
+  new <- mapM (newGiven (ctOrigin ct) (ctLoc ct)) (filter (`notElem` kept) predicates)
   pure ct {ctBranchGivens = ctBranchGivens ct <> new}
-  where
-    given predicate = do
-      evidence <- freshEvVar
-      bindEvidence evidence (EvGiven predicate)
-      pure (mkWantedCt predicate evidence (ctOrigin ct) (ctLoc ct)) {ctFlavor = Given}
 
 -- | Solve an implication constraint.
 --
