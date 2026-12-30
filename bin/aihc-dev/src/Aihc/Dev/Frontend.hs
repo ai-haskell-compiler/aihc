@@ -234,6 +234,9 @@ runFrontend options = do
   storeRoot <- defaultStoreRoot
   caches <- newCommandCaches
   baseConfig <- newModuleCompileConfig caches target (storeRoot </> nativeTargetStoreDirectory target) False defaultOptimizationLevel
+  -- The identity runs the C compiler in the background. Wait for it here, so
+  -- that its time is not in the time of a phase.
+  _ <- evaluate (length (compileBuildIdentity baseConfig))
   let headerDirectory = compileHeaderDirectory baseConfig
       config =
         baseConfig
