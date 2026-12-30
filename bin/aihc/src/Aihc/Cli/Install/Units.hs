@@ -15,9 +15,17 @@ module Aihc.Cli.Install.Units
     completeInstanceFacts,
     importedModuleReaches,
     runTypeUnit,
+    checkTypeUnit,
     runDesugarUnit,
     runBackendUnit,
     unitFactsPath,
+    unitExternalDigests,
+    unitResolveStampPath,
+    unitStampPath,
+    unitTypeInput,
+    storedUnitWarnings,
+    localReexportInputs,
+    readResolveExports,
   )
 where
 
@@ -1140,18 +1148,42 @@ reuseResolveUnit roots storePath stampPath inputs resolvePackage artifactPaths =
           -- inputs of the stamp name the compiler. Thus the files are
           -- artifacts of this compiler, and the decode does not fail. It is
           -- lazy, because only a unit that compiles uses the exports.
-          contents <- forM artifactPaths $ \path -> (,) path <$> BS.readFile (storePath </> path)
-          let artifacts =
-                [ either (\problem -> error ("Invalid resolve artifact " <> path <> ": " <> problem)) id (decodeResolveArtifact bytes)
-                | (path, bytes) <- contents
-                ]
-          pure
-            ( Just
-                ( moduleExportsFromList [(ModuleKey resolvePackage (resolveArtifactModuleName artifact), resolveArtifactExports artifact) | artifact <- artifacts],
-                  resolveStampScopes recorded
-                )
-            )
+          exports <- readResolveExports storePath resolvePackage artifactPaths
+          pure (Just (exports, resolveStampScopes recorded))
     _ -> pure Nothing
+
+-- | The exports in the resolve artifacts at the paths. The decode is lazy.
+readResolveExports :: FilePath -> Package -> [FilePath] -> IO ModuleExports
+readResolveExports storePath package artifactPaths = do
+  contents <- forM artifactPaths $ \path -> (,) path <$> BS.readFile (storePath </> path)
+  let artifacts =
+        [ either (\problem -> error ("Invalid resolve artifact " <> path <> ": " <> problem)) id (decodeResolveArtifact bytes)
+        | (path, bytes) <- contents
+        ]
+  pure (moduleExportsFromList [(ModuleKey package (resolveArtifactModuleName artifact), resolveArtifactExports artifact) | artifact <- artifacts])
+
+-- | The type input of a unit without splices whose resolve artifacts are
+-- reused.
+unitTypeInput :: PackageTaskContext -> SourceUnit -> IO TypeInput
+unitTypeInput context unit = do
+  bootUnits <- takeUnitBootUnits package sources
+  pure (TypeInputDeferred bootUnits (bimap (map loadedModuleWarnings) id <$> takePackageModuleUnits package sources))
+  where
+    package = taskResolvePackage context
+    sources = sourceUnitSources unit
+
+-- | The digests of the modules that a unit imports from other packages.
+unitExternalDigests :: PackageTaskContext -> SourceUnit -> IO [(ModuleKey, TypedModuleDigests)]
+unitExternalDigests context unit =
+  externalTypedDigests (taskModuleProvider context) (taskResolvePackage context) (map sourceName sources) (withWiredModules (concatMap sourceDependencies sources))
+  where
+    sources = sourceUnitSources unit
+
+-- | The warnings and the SOURCE imports in the warning file of a unit.
+storedUnitWarnings :: PackageTaskContext -> SourceUnit -> IO ([Warning], [StoredSourceImport])
+storedUnitWarnings context unit = do
+  WarningFile warnings sourceImports <- readWarningFile (taskStorePath context </> unitWarningsPath unit)
+  pure (warnings, sourceImports)
 
 -- | The type-check task of a unit. The result is its desugar step. See
 -- 'runtimeDesugarInput'.
@@ -1185,12 +1217,13 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
       hasSplice = any (isJust . sourceModuleSpliceRequest) sources
       imports = concatMap sourceDependencies sources
       dependencies = withWiredModules imports
-  visibleModules <- findImportedModules provider resolvePackage unitNames imports
+  -- An unchanged unit needs the modules only to check a boot file.
+  visibleModules <- unlessUnchanged (findImportedModules provider resolvePackage unitNames imports)
   -- The stamp check needs only the digests of the imported modules. The
   -- task reads their facts only when it checks the unit, and the facts of
   -- a reused unit are read only when a unit above needs them. Thus a
   -- build with no change reads no facts.
-  externalDigests <- externalTypedDigests provider resolvePackage unitNames dependencies
+  externalDigests <- unlessUnchanged (unitExternalDigests context unit)
   -- The result of a splice can name a module that the unit does not
   -- import, with its package. The check needs the facts of that module.
   --
@@ -1285,8 +1318,10 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
       isFirst = case check of
         UnitCheckFirst _ -> True
         UnitCheckAgain _ _ -> False
-  reused <-
-    if isFirst && resolveSuccess && dependencySuccess
+        UnitCheckUnchanged -> False
+  reused <- case check of
+    UnitCheckUnchanged -> fmap (,False) <$> readStamp stampPath
+    _ -> if isFirst && resolveSuccess && dependencySuccess
       then reuseInPlace `orFromCache` restoreFromCache
       else pure Nothing
   let -- The facts of what the unit imports, read now. With the stamp of a
@@ -1643,6 +1678,8 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                 atomically (putTMVar (runtimeTypeResult runtime) typeResult)
                 writeIORef step (pure desugarUnit)
               UnitCheckAgain _ step -> writeIORef step desugarUnit
+              -- The unit has its objects.
+              UnitCheckUnchanged -> pure ()
             pure Nothing
   case reused of
     -- A unit only reaches the checker with a resolved tree and with the
@@ -1697,7 +1734,12 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
       case check of
         UnitCheckFirst step -> writeIORef step (if checksLater recorded then laterStep else pure (pure Nothing))
         UnitCheckAgain _ _ -> pure ()
+        UnitCheckUnchanged -> pure ()
   where
+    unlessUnchanged :: IO value -> IO value
+    unlessUnchanged = case check of
+      UnitCheckUnchanged -> unsafeInterleaveIO
+      _ -> id
     config = taskModuleCompileConfig context
     unit = runtimeUnit runtime
 

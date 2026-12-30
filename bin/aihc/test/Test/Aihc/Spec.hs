@@ -234,6 +234,7 @@ tests =
                        testCase "keeps the intermediate output of the executable modules" (test_buildModuleKeepIntermediates coreStore),
                        testCase "reuses the store packages that cannot run splices in each splice mode" (test_buildSpliceModeReusesStore coreStore),
                        testCase "reuses the modules that import a store package of the same build" (test_buildReusesAfterStorePackage optimizedStore),
+                       testCase "compiles again when the package stamp does not agree with the library or the artifacts" (test_buildPackageStamp coreStore),
                        testCase "checks a module again when the set of visible instances changes, but not for a new import below" (test_buildVisibleFacts coreStore),
                        testCase "checks the interfaces of the store entry that the build uses" (test_buildOtherStoreEntry optimizedStore),
                        testCase "finds the store entries when the store is also the build root" test_stampStoreIsBuildRoot,
@@ -4758,6 +4759,41 @@ test_buildWeakPointers getStore = do
             "weak-pointers stdout"
             "young\ndead\nfinalizer key 2\ninner dead\nalive\n5\n4\nalive\nold\ndead\n8\ndead\nforeign second\nforeign first\n9\nmalloc 9\nforeign second\nforeign first\nmalloc 9\nkilled\nafter the kill\nthreads\n"
             stdout
+
+-- | The package stamp lets a build skip the units with no change. Its key
+-- has the state of each local package below. Without that state, a build of
+-- one executable hides the change of the library from the other executable,
+-- whose object then reads the new value with the old type. The stamp also has
+-- the state of each artifact. Without it, a lost object is not made again.
+test_buildPackageStamp :: IO SeedStore -> Assertion
+test_buildPackageStamp getStore =
+  withBuildPackageSandbox getStore "aihc-build-package-stamp" $ \sandbox buildRoot options -> do
+    let root = sandboxRoot sandbox </> "source"
+        executables names = void (build options {buildInput = root, buildExecutables = names})
+        targetRoot = buildRoot </> nativeTargetStoreDirectory (buildTarget options)
+        valueObject = targetRoot </> "stamped-0.1.0.0" </> "Value" </> "Value.o"
+        assertOutput name expected = do
+          (status, stdout, _) <- readProcessWithExitCode (targetRoot </> "bin" </> name) [] ""
+          assertEqual (name <> " exit status") ExitSuccess status
+          assertEqual (name <> " stdout") expected stdout
+    createDirectoryIfMissing True root
+    writeFile (root </> "stamped.cabal") . unlines $
+      ["cabal-version: 3.0", "name: stamped", "version: 0.1.0.0", "build-type: Simple", "library", "  exposed-modules: Value", "  hs-source-dirs: library", "  build-depends: base", "  default-language: Haskell2010"]
+        <> concat [["executable " <> name, "  main-is: " <> name <> ".hs", "  hs-source-dirs: programs", "  build-depends: base, stamped", "  default-language: Haskell2010"] | name <- ["one", "two"]]
+    createDirectoryIfMissing True (root </> "library")
+    createDirectoryIfMissing True (root </> "programs")
+    writeFile (root </> "library" </> "Value.hs") "module Value (value) where\nvalue :: Int\nvalue = 7\n"
+    forM_ ["one", "two"] $ \name -> writeFile (root </> "programs" </> name <.> "hs") "module Main (main) where\nimport Value (value)\nmain :: IO ()\nmain = print value\n"
+    executables ["one", "two"]
+    assertOutput "two" "7\n"
+    writeFile (root </> "library" </> "Value.hs") "module Value (value) where\nvalue :: [Bool]\nvalue = [True]\n"
+    executables ["one"]
+    assertOutput "one" "[True]\n"
+    executables ["two"]
+    assertOutput "two" "[True]\n"
+    removeFile valueObject
+    executables ["two"]
+    assertFileExists valueObject
 
 -- | A build compiles a store package in a staging directory, and the
 -- modules of a local package that import it read its optimizer interfaces

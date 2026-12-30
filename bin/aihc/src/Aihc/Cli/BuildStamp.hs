@@ -29,6 +29,7 @@ module Aihc.Cli.BuildStamp
     StampBase (..),
     StampRoots (..),
     FileDigests,
+    fileState,
     newFileDigests,
     saveFileDigests,
     newStampRoots,
@@ -62,14 +63,16 @@ where
 import Aihc.Cbor (Cbor (..), cborArray, cborText, decodeCbor, encodeCbor, expectArray, getText, (<*!>))
 import Aihc.Cli.ArtifactCache (hashField)
 import Aihc.Cli.Sha256 qualified as SHA256
+import Aihc.Util.Parallel (parallelMapIO)
 import Control.Exception (IOException, evaluate, try)
-import Control.Monad (filterM, forM, forM_, unless, (<$!>))
+import Control.Monad (forM, forM_, unless, (<$!>))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
 import Data.List (isPrefixOf, partition, sortOn)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (catMaybes)
 import Data.Ord (Down (..))
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -183,7 +186,8 @@ saveFileDigests digests =
       let recorded = maybe (digestsRecorded digests) (\entries -> Map.fromList [(name, time) | TimeEntry name time <- entries]) latest
       -- This build read the known files. Thus the check is only for the
       -- entries of earlier builds.
-      earlier <- filterM (doesFileExist . T.unpack . fst) (Map.toAscList (Map.difference recorded known))
+      -- A large package has tens of thousands of them.
+      earlier <- catMaybes <$> parallelMapIO (\entry@(name, _) -> (\exists -> if exists then Just entry else Nothing) <$> doesFileExist (T.unpack name)) (Map.toAscList (Map.difference recorded known))
       let entries = Map.union known (Map.fromDistinctAscList earlier)
       _ <- try (writeRecord path (map (uncurry TimeEntry) (Map.toAscList entries))) :: IO (Either IOException ())
       pure ()

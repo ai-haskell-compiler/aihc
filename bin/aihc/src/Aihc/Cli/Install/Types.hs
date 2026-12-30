@@ -395,7 +395,9 @@ data ResolveUnitResult = ResolveUnitResult
     -- unit that reused its resolve artifacts decodes them only when a
     -- unit above it compiles.
     resolveUnitExports :: ModuleExports,
-    resolveUnitScopeHashes :: !(ByModule Text),
+    -- | The field is lazy: a unit with no task reads it only for a unit
+    -- above that has one.
+    resolveUnitScopeHashes :: ByModule Text,
     -- | The digest of the code of the unit and of each module below it, for
     -- 'resolvedModuleCodeDigest'.
     resolveUnitCodeDigest :: !Text,
@@ -418,8 +420,9 @@ data ResolveUnitResult = ResolveUnitResult
 
 data TypeUnitResult = TypeUnitResult
   { -- | The digests of the facts of the unit and of each unit below it. A
-    -- unit that imports this unit adds them to its own table.
-    typeUnitVisible :: !VisibleFacts,
+    -- unit that imports this unit adds them to its own table. The field is
+    -- lazy, because only a unit with a task above needs it.
+    typeUnitVisible :: VisibleFacts,
     -- | The digests of that table, as a consumer of a module of the unit
     -- records them. The field is lazy, because not each build needs it.
     typeUnitDigests :: TypeDigests,
@@ -456,6 +459,9 @@ data UnitCheck
     -- read its type artifacts now, so the check does not write them. The
     -- variable gets the desugar step.
     UnitCheckAgain !UnitStamp !(IORef (IO (Maybe PendingBackend)))
+  | -- | Give the result of a unit that the stamp of the package shows to be
+    -- unchanged. The stamp of the unit is not compared with its inputs again.
+    UnitCheckUnchanged
 
 -- | The type facts of a unit, as the units above it take them.
 data UnitFacts = UnitFacts
@@ -496,6 +502,9 @@ data PendingStamp = PendingStamp
 -- as soon as the next phase has them.
 data UnitRuntime = UnitRuntime
   { runtimeUnit :: !SourceUnit,
+    -- | Whether the stamp of the package shows that nothing changed for the
+    -- unit. Then its results are ready, and the graph has no task of it.
+    runtimeUnchanged :: !Bool,
     runtimeResolveTask :: !TaskId,
     runtimeTypeTask :: !TaskId,
     runtimeBackendTask :: !TaskId,
