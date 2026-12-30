@@ -58,7 +58,7 @@ module Aihc.Cli.InterfaceBytes
   )
 where
 
-import Aihc.Fc.ByteBuffer (ByteBuffer, byteBufferBytes, byteBufferSize, newByteBuffer, putRaw, putVariableWord, putWord32)
+import Aihc.Cbor.Buffer (ByteBuffer, byteBufferBytes, byteBufferSize, newByteBuffer, putRaw, putVariableWord, putWord32)
 import Control.Monad (forM_)
 import Data.Array.Byte (ByteArray (..))
 import Data.Bits (shiftL, shiftR, xor, (.&.), (.|.))

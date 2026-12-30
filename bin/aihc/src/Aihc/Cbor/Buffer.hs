@@ -3,7 +3,7 @@
 -- An encoder that writes many small items puts them directly in a buffer.
 -- A builder makes some heap objects for each item, and a buffer makes none.
 -- The bytes are the same as the bytes of "Aihc.Cbor".
-module Aihc.Fc.ByteBuffer
+module Aihc.Cbor.Buffer
   ( ByteBuffer,
     newByteBuffer,
     newByteBufferOf,

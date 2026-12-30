@@ -318,7 +318,6 @@ library
     Aihc.Fc
     Aihc.Fc.Arity
     Aihc.Fc.Binary
-    Aihc.Fc.ByteBuffer
     Aihc.Fc.CallPattern
     Aihc.Fc.Canonical
     Aihc.Fc.ConstantLift
@@ -421,6 +420,7 @@ library
 
   other-modules:
     Aihc.Cbor
+    Aihc.Cbor.Buffer
     Aihc.Cli.InterfaceBytes
     Aihc.Cli.InterfaceParts
     Aihc.Cli.InterfaceTyCons
