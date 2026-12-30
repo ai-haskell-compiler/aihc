@@ -9,7 +9,6 @@ module Aihc.Fc.Desugar.Value
     prepareValueInterface,
     PreparedValueInterface,
     ValueFacts (..),
-    singleValueFacts,
     spanSourceLocation,
     joinSourceLocations,
   )
@@ -51,7 +50,6 @@ import Aihc.Tc
     TyConFlavor (..),
     applySubstRep,
     defaultMethodName,
-    emptyTcInterface,
     patSynKey,
     repLeaves,
     tcInterfaceClasses,
@@ -282,10 +280,6 @@ data ValueFacts = ValueFacts
     valueFactsModules :: Map (Text, PackageId) PreparedValueInterface,
     valueFactsExtra :: PreparedValueInterface
   }
-
--- | The facts of one interface. Each lookup reads that interface.
-singleValueFacts :: PreparedValueInterface -> ValueFacts
-singleValueFacts prepared = ValueFacts prepared Map.empty (prepareValueInterface emptyTcInterface)
 
 factOf :: (Ord key) => (PreparedValueInterface -> Map key value) -> Maybe (PackageId, Text) -> key -> ValueFacts -> Maybe value
 factOf select origin key facts =

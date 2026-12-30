@@ -11,7 +11,6 @@ module Aihc.Hackage.Cabal
     unlistedProgramModuleFile,
     lirSourcesField,
     collectComponentFiles,
-    collectExecutablesFor,
     collectExecutablesIn,
     collectTestSuitesIn,
     collectLibraryCCompileInfo,
@@ -31,7 +30,6 @@ module Aihc.Hackage.Cabal
     hostBuildContext,
     buildContextFor,
     conditionEvaluator,
-    conditionEvaluatorFor,
     conditionEvaluatorIn,
     packageFlagAssignment,
     targetFlagOverrides,
@@ -607,11 +605,6 @@ unlistedProgramModuleFile packageRoot program name =
           fileInfoPreprocessor = Nothing
         }
 
--- | The buildable executables of a package for one platform, in the order
--- the Cabal file declares them.
-collectExecutablesFor :: OS -> Arch -> Package -> FilePath -> IO [ExecutableInfo]
-collectExecutablesFor os arch = collectExecutablesIn warnToStderr (buildContextFor os arch)
-
 -- | The buildable executables of a package under the conditions of one
 -- build context, in the order the Cabal file declares them. The function
 -- gets each warning.
@@ -1020,10 +1013,6 @@ buildContextFor os arch = BuildContext os arch (mkFlagAssignment []) Set.empty
 -- | Evaluate cabal conditions using the emulated compiler and default flag values.
 conditionEvaluator :: Package -> Condition -> Bool
 conditionEvaluator = conditionEvaluatorIn hostBuildContext
-
--- | Evaluate cabal conditions for one OS and architecture.
-conditionEvaluatorFor :: Package -> OS -> Arch -> Condition -> Bool
-conditionEvaluatorFor package os arch = conditionEvaluatorIn (buildContextFor os arch) package
 
 -- | The value of every flag of a package under a build context: the
 -- default, unless the target overrides it or the context decided it.

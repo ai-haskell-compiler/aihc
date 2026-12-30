@@ -78,7 +78,6 @@ module Aihc.Lir.Lower
     requireHelper,
     Helper (..),
     helperSymbol,
-    runtimeCallSignature,
     loadSlot,
     storeSlot,
   )
@@ -5844,10 +5843,6 @@ compileCCall ctx env passMachine foreignCall arguments = do
 -- the stack pointer. The capability does not need the context for them.
 contextFreeRuntimeCalls :: Set Text
 contextFreeRuntimeCalls = Set.fromList ["aihc_my_thread_id", "aihc_array_copy"]
-
--- | The Lir signature of a C runtime or foreign function.
-runtimeCallSignature :: Bool -> GrinForeignSignature -> ([Type], [Type])
-runtimeCallSignature = runtimeCallSignatureFor posixTarget64
 
 runtimeCallSignatureFor :: LowerTarget -> Bool -> GrinForeignSignature -> ([Type], [Type])
 runtimeCallSignatureFor target passMachine signature =

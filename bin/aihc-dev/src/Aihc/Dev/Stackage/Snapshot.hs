@@ -5,7 +5,6 @@
 -- dependencies are in the snapshot.
 module Aihc.Dev.Stackage.Snapshot
   ( Snapshot (..),
-    snapshotDirectoryName,
     resolveSnapshot,
     loadSnapshot,
     parseSnapshot,
@@ -51,9 +50,6 @@ data Snapshot = Snapshot
     snapshotFlags :: !(Map Text (Map Text Bool))
   }
   deriving (Eq, Show)
-
-snapshotDirectoryName :: Snapshot -> FilePath
-snapshotDirectoryName = T.unpack . snapshotName
 
 -- | Change a name with no minor version, such as @lts-25@ or @lts25@, to
 -- the name of its newest snapshot. A full name does not change.
