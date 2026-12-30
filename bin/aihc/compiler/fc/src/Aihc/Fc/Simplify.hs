@@ -99,6 +99,7 @@ import Aihc.Fc.StrictField (evaluateStrictFieldNames)
 import Aihc.Fc.Subst (freshenExprFrom, substExpr, substTypeExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
+import Aihc.Fc.Traverse (anySubexpression, foldMapSubexpressions, foldlSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv (..), canBeEquality, evaluateTypeEnv, caseResultType, coercionEndpoints, exprType, exprTypeUnreduced, extendBinder, extendBinders, headCanReduce, lookupHeaderType, reduceType, repOf, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewForAllUnreduced, viewFun)
 import Aihc.Fc.Views (Arg, castedSpine, collectSpine, constructorSpine, exprMentions, exprMentionsAny, exprValueNames, exprValueNamesIn, exprValuesIn, functionArity, isConstructorName, maxLocalUnique, spineHead)
 import Aihc.Fc.Wired (liftedRepName, unboxedTupleArity, wiredGhcTypes)
@@ -286,20 +287,7 @@ withoutKnownLoops known = Map.withoutKeys known loops
         go expr =
           case expr of
             ExLam _ inner -> exprMentionsAny group inner
-            ExVar {} -> False
-            ExLit {} -> False
-            ExCoercion {} -> False
-            ExApp function argument -> go function || go argument
-            ExTyApp function _ -> go function
-            ExTyLam _ inner -> go inner
-            ExLet bind inner -> go (bindRhs bind) || go inner
-            ExRec binds inner -> any (go . bindRhs) binds || go inner
-            ExCase scrutinee _ alternatives -> go scrutinee || any (go . altRhs) alternatives
-            ExAbsurd scrutinee _ -> go scrutinee
-            ExCast inner _ -> go inner
-            ExPack _ _ payload -> go payload
-            ExUnpack _ _ package inner -> go package || go inner
-            ExForeignCall _ _ arguments -> any go arguments
+            _ -> anySubexpression go expr
 
 -- | A body that is a constructor application under lambdas and casts,
 -- with any arguments. A case on a top-level value of this form selects
@@ -466,19 +454,11 @@ reducesParameter body = not (Set.null names) && go body
         ExApp function argument -> spine True function || go argument
         ExTyApp function _ -> spine called function
         ExCast inner _ -> spine called inner
-        ExPack _ _ payload -> go payload
-        ExUnpack _ _ package inner -> go package || go inner
         ExVar var -> called && Set.member var names
-        ExLam _ inner -> go inner
-        ExTyLam _ inner -> go inner
-        ExLet bind inner -> go (bindRhs bind) || go inner
-        ExRec binds inner -> any (go . bindRhs) binds || go inner
         ExCase scrutinee _ alternatives -> isParameter scrutinee || go scrutinee || any (go . altRhs) alternatives
-        ExForeignCall _ _ arguments -> any go arguments
         -- 'scrutinises' does not walk this expression.
         ExAbsurd scrutinee _ -> any (\name -> any (>= 1) (callArgumentCounts name scrutinee)) names
-        ExLit {} -> False
-        ExCoercion {} -> False
+        _ -> anySubexpression go expr
     isParameter expr =
       case fst (peelCasts expr) of
         ExVar var -> Set.member var names
@@ -2691,17 +2671,8 @@ scrutinises name = go
       case expr of
         ExCase scrutinee _ (NE.toList -> alternatives) ->
           isScrutinee scrutinee || go scrutinee || any (go . altRhs) alternatives
-        ExLam _ inner -> go inner
-        ExTyLam _ inner -> go inner
-        ExLet bind inner -> go (bindRhs bind) || go inner
-        ExRec binds inner -> any (go . bindRhs) binds || go inner
-        ExApp function argument -> go function || go argument
-        ExTyApp function _ -> go function
-        ExCast inner _ -> go inner
-        ExPack _ _ payload -> go payload
-        ExUnpack _ _ package inner -> go package || go inner
-        ExForeignCall _ _ arguments -> any go arguments
-        _ -> False
+        ExAbsurd {} -> False
+        _ -> anySubexpression go expr
     isScrutinee expr =
       case fst (peelCasts expr) of
         ExVar var -> var == name
@@ -2716,23 +2687,13 @@ takesApart name body = scrutinises name body || go body
   where
     go expr =
       case expr of
-        ExCase scrutinee _ (NE.toList -> alternatives) -> go scrutinee || any (go . altRhs) alternatives
-        ExLam _ inner -> go inner
-        ExTyLam _ inner -> go inner
-        ExLet bind inner -> go (bindRhs bind) || go inner
-        ExRec binds inner -> any (go . bindRhs) binds || go inner
         ExApp {}
           | (ExVar function, args) <- collectSpine expr,
             isTopName function,
             any (either (const False) isName) args ->
               True
-        ExApp function argument -> go function || go argument
-        ExTyApp function _ -> go function
-        ExCast inner _ -> go inner
-        ExPack _ _ payload -> go payload
-        ExUnpack _ _ package inner -> go package || go inner
-        ExForeignCall _ _ arguments -> any go arguments
-        _ -> False
+        ExAbsurd {} -> False
+        _ -> anySubexpression go expr
     isName arg =
       case fst (peelCasts arg) of
         ExVar var -> var == name
@@ -2953,18 +2914,11 @@ letConstructorField name = go
   where
     go expr =
       case expr of
-        ExCase scrutinee _ (NE.toList -> alternatives) -> go scrutinee || any (go . altRhs) alternatives
-        ExLam _ inner -> go inner
-        ExTyLam _ inner -> go inner
         ExLet bind inner -> isField (bindRhs bind) || go (bindRhs bind) || go inner
         ExRec binds inner -> any (\bind -> isField (bindRhs bind) || go (bindRhs bind)) binds || go inner
-        ExApp function argument -> go function || go argument
-        ExTyApp function _ -> go function
-        ExCast inner _ -> go inner
-        ExPack _ _ payload -> go payload
         ExUnpack _ _ package inner -> isField package || go package || go inner
-        ExForeignCall _ _ arguments -> any go arguments
-        _ -> False
+        ExAbsurd {} -> False
+        _ -> anySubexpression go expr
     isField rhs =
       case collectSpine rhs of
         (ExVar con, args) -> isConstructorName con && any (either (const False) isName) args
@@ -3081,18 +3035,7 @@ hasRecursiveGroup :: Expr -> Bool
 hasRecursiveGroup expr =
   case expr of
     ExRec {} -> True
-    ExLet bind body -> hasRecursiveGroup (bindRhs bind) || hasRecursiveGroup body
-    ExApp function argument -> hasRecursiveGroup function || hasRecursiveGroup argument
-    ExTyApp function _ -> hasRecursiveGroup function
-    ExLam _ body -> hasRecursiveGroup body
-    ExTyLam _ body -> hasRecursiveGroup body
-    ExCase scrutinee _ (NE.toList -> alternatives) -> hasRecursiveGroup scrutinee || any (hasRecursiveGroup . altRhs) alternatives
-    ExAbsurd scrutinee _ -> hasRecursiveGroup scrutinee
-    ExCast body _ -> hasRecursiveGroup body
-    ExPack _ _ payload -> hasRecursiveGroup payload
-    ExUnpack _ _ package body -> hasRecursiveGroup package || hasRecursiveGroup body
-    ExForeignCall _ _ arguments -> any hasRecursiveGroup arguments
-    _ -> False
+    _ -> anySubexpression hasRecursiveGroup expr
 
 -- | Decide a site from its expected growth, before any copy is made.
 --
@@ -3605,18 +3548,7 @@ hasLocalCandidate = go
     go expr =
       case expr of
         ExLet bind body -> candidate (bindRhs bind) || go (bindRhs bind) || go body
-        ExRec binds body -> any (go . bindRhs) binds || go body
-        ExApp function argument -> go function || go argument
-        ExTyApp function _ -> go function
-        ExLam _ body -> go body
-        ExTyLam _ body -> go body
-        ExCase scrutinee _ (NE.toList -> alternatives) -> go scrutinee || any (go . altRhs) alternatives
-        ExAbsurd scrutinee _ -> go scrutinee
-        ExCast body _ -> go body
-        ExPack _ _ payload -> go payload
-        ExUnpack _ _ package body -> go package || go body
-        ExForeignCall _ _ arguments -> any go arguments
-        _ -> False
+        _ -> anySubexpression go expr
     candidate rhs = functionArity rhs > 0 && any (`scrutinises` rhs) (parameterNames rhs)
     parameterNames expr =
       case expr of
@@ -5396,20 +5328,9 @@ unused name = not . occurs
     occurs expr =
       case expr of
         ExVar var -> var == name
-        ExLit {} -> False
-        ExApp function argument -> occurs function || occurs argument
-        ExTyApp function _ -> occurs function
-        ExLam _ body -> occurs body
-        ExTyLam _ body -> occurs body
-        ExLet bind body -> occurs (bindRhs bind) || occurs body
-        ExRec binds body -> any (occurs . bindRhs) binds || occurs body
-        ExCase scrutinee _ alternatives -> occurs scrutinee || any (occurs . altRhs) alternatives
-        ExAbsurd scrutinee _ -> occurs scrutinee
         ExCast body coercion -> occurs body || coercionMentions name coercion
-        ExPack _ _ payload -> occurs payload
-        ExUnpack _ _ package body -> occurs package || occurs body
         ExCoercion coercion -> coercionMentions name coercion
-        ExForeignCall _ _ arguments -> any occurs arguments
+        _ -> anySubexpression occurs expr
 
 -- | Whether the binder occurs in a coercion of the expression.
 --
@@ -5421,21 +5342,9 @@ usedInCoercion env binder scope = canBeEquality env (binderType binder) && go sc
     name = binderName binder
     go expr =
       case expr of
-        ExVar {} -> False
-        ExLit {} -> False
-        ExApp function argument -> go function || go argument
-        ExTyApp function _ -> go function
-        ExLam _ body -> go body
-        ExTyLam _ body -> go body
-        ExLet bind body -> go (bindRhs bind) || go body
-        ExRec binds body -> any (go . bindRhs) binds || go body
-        ExCase scrutinee _ alternatives -> go scrutinee || any (go . altRhs) alternatives
-        ExAbsurd scrutinee _ -> go scrutinee
         ExCast body coercion -> go body || coercionMentions name coercion
-        ExPack _ _ payload -> go payload
-        ExUnpack _ _ package body -> go package || go body
         ExCoercion coercion -> coercionMentions name coercion
-        ExForeignCall _ _ arguments -> any go arguments
+        _ -> anySubexpression go expr
 
 -- | Whether a substitution can put the expression in a coercion: a
 -- variable or a coercion.
@@ -5563,20 +5472,12 @@ onlyCalledWith arity name expr = go NoCall expr == SomeCalls
             -- A package is not a function. A name under it is not the
             -- head of a call.
             ExPack _ _ payload -> go uses payload
-            ExUnpack _ _ package body -> go (go uses package) body
             ExVar var
               | var /= name -> uses
               | values >= arity -> SomeCalls
               | otherwise -> OtherUse
             ExCoercion coercion -> inCoercion uses coercion
-            ExLit {} -> uses
-            ExLam _ body -> go uses body
-            ExTyLam _ body -> go uses body
-            ExLet bind body -> go (go uses (bindRhs bind)) body
-            ExRec binds body -> go (List.foldl' (\found bind -> go found (bindRhs bind)) uses binds) body
-            ExCase scrutinee _ alternatives -> List.foldl' (\found alternative -> go found (altRhs alternative)) (go uses scrutinee) (NE.toList alternatives)
-            ExForeignCall _ _ arguments -> List.foldl' go uses arguments
-            ExAbsurd scrutinee _ -> go uses scrutinee
+            _ -> foldlSubexpressions go uses current
     inCoercion uses coercion
       | coercionMentions name coercion = OtherUse
       | otherwise = uses
@@ -5610,19 +5511,10 @@ saturatedCalls name arity = go 0
         -- A package is not a function. A name under it is not the head
         -- of a call.
         ExPack _ _ payload -> go count payload
-        ExUnpack _ _ package body -> go (go count package) body
         ExVar var
           | var == name && values >= arity -> count + 1
           | otherwise -> count
-        ExLit {} -> count
-        ExCoercion {} -> count
-        ExLam _ body -> go count body
-        ExTyLam _ body -> go count body
-        ExLet bind body -> go (go count (bindRhs bind)) body
-        ExRec binds body -> go (List.foldl' (\current bind -> go current (bindRhs bind)) count binds) body
-        ExCase scrutinee _ (NE.toList -> alternatives) -> List.foldl' (\current alternative -> go current (altRhs alternative)) (go count scrutinee) alternatives
-        ExForeignCall _ _ arguments -> List.foldl' go count arguments
-        ExAbsurd scrutinee _ -> go count scrutinee
+        _ -> foldlSubexpressions go count expr
 
 -- | Fold calls exposed by substitution without another function inliner
 -- walk. Keep the strict operands of lazy constructor arguments bound.
@@ -6004,20 +5896,7 @@ useCounts names
         ExVar name
           | Set.member name names -> MonoidMap.adjust (+ 1) name counts
           | otherwise -> counts
-        ExLit {} -> counts
-        ExCoercion {} -> counts
-        ExApp function argument -> go (go counts function) argument
-        ExTyApp function _ -> go counts function
-        ExLam _ body -> go counts body
-        ExTyLam _ body -> go counts body
-        ExLet bind body -> go (go counts (bindRhs bind)) body
-        ExRec binds body -> go (List.foldl' (\current bind -> go current (bindRhs bind)) counts binds) body
-        ExCase scrutinee _ alternatives -> List.foldl' (\current alternative -> go current (altRhs alternative)) (go counts scrutinee) (NE.toList alternatives)
-        ExAbsurd scrutinee _ -> go counts scrutinee
-        ExCast body _ -> go counts body
-        ExPack _ _ payload -> go counts payload
-        ExUnpack _ _ package body -> go (go counts package) body
-        ExForeignCall _ _ arguments -> List.foldl' go counts arguments
+        _ -> foldlSubexpressions go counts expr
 
 -- | Replace the first argument of each call of a local function with a
 -- literal. The result is 'Nothing' when a use of the function is not
@@ -6535,18 +6414,7 @@ strictFieldVariables env = go
                           ]
                   _ -> Set.empty
            in direct <> go function <> foldMap go values
-        ExTyApp function _ -> go function
-        ExLam _ body -> go body
-        ExTyLam _ body -> go body
-        ExLet bind body -> go (bindRhs bind) <> go body
-        ExRec binds body -> foldMap (go . bindRhs) binds <> go body
-        ExCase scrutinee _ alternatives -> go scrutinee <> foldMap (go . altRhs) alternatives
-        ExAbsurd scrutinee _ -> go scrutinee
-        ExCast body _ -> go body
-        ExPack _ _ payload -> go payload
-        ExUnpack _ _ package body -> go package <> go body
-        ExForeignCall _ _ arguments -> foldMap go arguments
-        _ -> Set.empty
+        _ -> foldMapSubexpressions go expr
     peelCast value =
       case value of
         ExCast inner _ -> peelCast inner
@@ -6888,20 +6756,9 @@ expandedSizeWith measure env expr
     go !size body =
       case body of
         ExVar name -> size + weight name
-        ExLit {} -> size
-        ExApp function argument -> go (go size function) argument
-        ExTyApp function _ -> go size function
-        ExLam _ inner -> go size inner
-        ExTyLam _ inner -> go size inner
-        ExLet bind inner -> go (go size (bindRhs bind)) inner
-        ExRec binds inner -> go (List.foldl' (\total bind -> go total (bindRhs bind)) size binds) inner
-        ExCase scrutinee _ alternatives -> List.foldl' (\total alternative -> go total (altRhs alternative)) (go size scrutinee) alternatives
-        ExAbsurd scrutinee _ -> go size scrutinee
         ExCast inner coercion -> coercionSize (go size inner) coercion
-        ExPack _ _ payload -> go size payload
-        ExUnpack _ _ package inner -> go (go size package) inner
         ExCoercion coercion -> coercionSize size coercion
-        ExForeignCall _ _ arguments -> List.foldl' go size arguments
+        _ -> foldlSubexpressions go size body
     coercionSize size coercion = List.foldl' (\total name -> total + weight name) size (coercionVariables coercion)
 
 -- | Put the join points of a pushed case in their uses, and simplify
