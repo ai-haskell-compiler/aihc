@@ -12,7 +12,7 @@ annotated:
               └─ type: Type → Type
   type instance F B = B
   type instance F B = C
-  └─ error: conflicting family instance declarations: F has two instances with the same left side and different right sides
+  └─ error: conflicting family instance declarations: ‘type instance F B = B’ in the module A and ‘type instance F B = C’ in the module A
 extensions: []
 modules:
 - |

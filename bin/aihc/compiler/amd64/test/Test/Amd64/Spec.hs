@@ -4,7 +4,6 @@ module Test.Amd64.Spec (tests) where
 
 import Aihc.Amd64.Lir (compileLirObject, compileLirStatements)
 import Aihc.Amd64.Text (renderAmd64Statements)
-import Aihc.Cli.Backend (BackendOutput (..))
 import Aihc.Lir.Lower (amd64Target)
 import Aihc.Native (NativeTarget (LinuxAmd64))
 import System.Environment (lookupEnv)
@@ -49,6 +48,5 @@ nativeTests = do
         backendRuns = (arch == "x86_64" && os == "linux") || forced,
         backendRunner = [],
         backendAllocationKey = "linux-amd64",
-        backendSourceExtension = ".o",
-        backendCompile = either (Left . show) (Right . BackendObject) . compileLirObject
+        backendCompile = either (Left . show) Right . compileLirObject
       }

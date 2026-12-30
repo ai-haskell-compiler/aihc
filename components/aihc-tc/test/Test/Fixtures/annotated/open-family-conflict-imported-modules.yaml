@@ -1,0 +1,122 @@
+extensions: []
+modules:
+- |
+  module N where
+  data I = I
+  data B = B
+  data L a = L a
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module F where
+  import N
+  type family F a
+  data family D a
+  data Box a = Box (F a)
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module P where
+  import F
+  import N
+  type instance F I = I
+  data instance D I = DP
+  box :: Box I
+  box = Box I
+- |
+  {-# LANGUAGE TypeFamilies #-}
+  module Q where
+  import F
+  import N
+  type instance F a = B
+  newtype instance D a = DQ a
+  open :: Box a -> B
+  open (Box x) = x
+- |
+  module R where
+  import P
+  import Q
+  bad = open box
+- |
+  module S where
+  import Q
+  import P
+  bad = open box
+- |
+  module T where
+  import P
+  import Q
+annotated:
+- |-
+  {-# LANGUAGE TypeFamilies #-}
+  module F where
+  import N
+  type family F a
+              └─ type: Type → Type
+  data family D a
+              └─ type: Type → Type
+  data Box a = Box (F a)
+       │       └─ type: ∀ a. F a → Box a
+       └─ type: Type → Type
+- |-
+  module N where
+  data I = I
+       │   └─ type: I
+       └─ type: Type
+  data B = B
+       │   └─ type: B
+       └─ type: Type
+  data L a = L a
+       │     └─ type: ∀ a. a → L a
+       └─ type: Type → Type
+- |-
+  {-# LANGUAGE TypeFamilies #-}
+  module P where
+  import F
+  import N
+  type instance F I = I
+  data instance D I = DP
+                      └─ type: F.D N.I
+  box :: Box I
+  box = Box I
+  │     └─ type: F.F N.I → F.Box N.I; type-args: I
+  └─ type: F.Box N.I
+- |-
+  {-# LANGUAGE TypeFamilies #-}
+  module Q where
+  import F
+  import N
+  type instance F a = B
+  └─ error: conflicting family instance declarations: ‘type instance F I = I’ in the module P and ‘type instance F a = B’ in the module Q
+  newtype instance D a = DQ a
+  │                      └─ type: ∀ a. a → F.D a
+  └─ error: conflicting family instance declarations: ‘data instance D I’ in the module P and ‘newtype instance D a’ in the module Q
+  open :: Box a -> B
+  open (Box x) = x
+  │     │   └─ type: F.F a
+  │     └─ type: F.Box a
+  └─ type: ∀ a. F.Box a → N.B
+- |-
+  module R where
+  └─ error: conflicting family instance declarations: ‘data instance D I’ in the module P and ‘newtype instance D a’ in the module Q
+  └─ error: conflicting family instance declarations: ‘type instance F I = I’ in the module P and ‘type instance F a = B’ in the module Q
+  import P
+  import Q
+  bad = open box
+  │     └─ type: F.Box N.I → N.B; type-args: I
+  └─ type: N.B
+- |-
+  module S where
+  └─ error: conflicting family instance declarations: ‘data instance D I’ in the module P and ‘newtype instance D a’ in the module Q
+  └─ error: conflicting family instance declarations: ‘type instance F I = I’ in the module P and ‘type instance F a = B’ in the module Q
+  import Q
+  import P
+  bad = open box
+  │     └─ type: F.Box N.I → N.B; type-args: I
+  └─ type: N.B
+- |-
+  module T where
+  └─ error: conflicting family instance declarations: ‘data instance D I’ in the module P and ‘newtype instance D a’ in the module Q
+  └─ error: conflicting family instance declarations: ‘type instance F I = I’ in the module P and ‘type instance F a = B’ in the module Q
+  import P
+  import Q
+status: pass
+reason: The modules P and Q do not know each other, and their instances of F and of D conflict. Each module that sees both reports this, in both orders of the imports and also without declarations of its own. This suite gives each module the facts of all modules before it, thus Q also reports it.

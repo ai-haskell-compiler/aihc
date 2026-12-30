@@ -516,7 +516,7 @@ data Solver s = Solver
     solverOwnInput :: !(STRef s (MU.MVector s Bool)),
     solverTriggers :: !(STRef s (MV.MVector s [Trigger])),
     solverQueued :: !(STRef s (MU.MVector s Bool)),
-    -- | The queued set nodes, by priority. See 'priorityKey'.
+    -- | The queued set nodes, by priority. See 'priorityNodes'.
     solverWorklist :: !(STRef s IntSet),
     -- | The position of each set node in a topological order of the graph
     -- at the last search for cycles.

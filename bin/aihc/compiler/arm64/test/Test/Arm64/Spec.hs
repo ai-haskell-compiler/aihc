@@ -5,7 +5,6 @@ module Test.Arm64.Spec (tests) where
 import Aihc.Arm64.Assemble
 import Aihc.Arm64.Lir (NativePlatform (..), compileLirObject, compileLirStatements, elideSlotReloads)
 import Aihc.Arm64.Text (renderArm64Statements)
-import Aihc.Cli.Backend (BackendOutput (..))
 import Aihc.Lir.Lower (appleArm64Target, linuxArm64Target)
 import Aihc.Native (NativeTarget (AppleArm64, LinuxArm64))
 import Data.Maybe (isJust, maybeToList)
@@ -32,8 +31,7 @@ tests = do
           backendRuns = arch == "aarch64" && os == "darwin",
           backendRunner = [],
           backendAllocationKey = "macos-arm64",
-          backendSourceExtension = ".o",
-          backendCompile = either (Left . show) (Right . BackendObject) . compileLirObject DarwinPlatform
+          backendCompile = either (Left . show) Right . compileLirObject DarwinPlatform
         }
   linuxSuite <- linuxTests
   let assemblyBackend =
@@ -70,8 +68,7 @@ linuxTests = do
         -- A native program allocates the same bytes on each target, so the
         -- fixtures have no count of their own for this one.
         backendAllocationKey = "linux-amd64",
-        backendSourceExtension = ".o",
-        backendCompile = either (Left . show) (Right . BackendObject) . compileLirObject LinuxPlatform
+        backendCompile = either (Left . show) Right . compileLirObject LinuxPlatform
       }
 
 slotReloadTests :: TestTree

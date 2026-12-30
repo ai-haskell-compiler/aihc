@@ -27,7 +27,6 @@ module Test.Aihc.SeedStore
     acquireTemplateHaskellStore,
     acquireEngineStore,
     acquireLtoStore,
-    acquireLlvmLtoStore,
     releaseSeedStore,
     lazySeedStore,
     forceSeedStore,
@@ -117,12 +116,6 @@ engineStoreDirectory = "engine"
 ltoStoreDirectory :: FilePath
 ltoStoreDirectory = "lto"
 
--- | The subdirectory of the prebuilt store holding aihc-prim and aihc-base
--- built at @-O2@ for the @llvm@ target, whose @--lto@ build links through
--- LLVM's own link-time optimization.
-llvmLtoStoreDirectory :: FilePath
-llvmLtoStoreDirectory = "lto-llvm"
-
 -- | A store holding the core libraries, ready to be copied for a single test.
 data SeedStore
   = -- | Built by this process; removed again when the resource is released.
@@ -165,8 +158,7 @@ installTestTargets = do
   -- that is part of its fingerprint.
   sysroot <- wasmSysrootAvailable
   pure $
-    [Llvm]
-      <> maybeToList hostNativeTarget
+    maybeToList hostNativeTarget
       <> [Wasm32Wasip3 | wasm && foreignArchives && sysroot]
 
 -- | Every target the seed store holds aihc-prim for: what the install tests
@@ -178,7 +170,7 @@ primSeedTargets = nub . (buildHostTarget :) <$> installTestTargets
 -- | The target @build@ compiles for, and therefore the target aihc-base is
 -- seeded for.
 buildHostTarget :: NativeTarget
-buildHostTarget = fromMaybe Llvm hostNativeTarget
+buildHostTarget = fromMaybe (error "aihc has no native target for this host") hostNativeTarget
 
 -- | Seed aihc-prim for the target of @build@ only. The core store and the
 -- stores above it start from this store. A group of tests that uses only
@@ -338,21 +330,12 @@ requireEngineVariable = "AIHC_REQUIRE_ENGINE_TESTS"
 -- entries of the other stores do not serve it. Only the @lto@ tests need
 -- this store.
 acquireLtoStore :: IO SeedStore
-acquireLtoStore = acquireLtoStoreFor ltoStoreDirectory buildHostTarget
-
--- | Seed aihc-prim and aihc-base at @-O2@ for the @llvm@ target. Only the
--- test of the link-time optimized link of that target needs this store. On
--- a host without a native backend, it is the store 'acquireLtoStore' seeds.
-acquireLlvmLtoStore :: IO SeedStore
-acquireLlvmLtoStore = acquireLtoStoreFor llvmLtoStoreDirectory Llvm
-
-acquireLtoStoreFor :: FilePath -> NativeTarget -> IO SeedStore
-acquireLtoStoreFor subdirectory target =
-  withPreparedStore subdirectory $ \root -> do
+acquireLtoStore =
+  withPreparedStore ltoStoreDirectory $ \root -> do
     primRoot <- findCoreLibraryRoot "aihc-prim"
     baseRoot <- findCoreLibraryRoot "aihc-base"
-    installCoreLibraryWith O2 primRoot root target
-    installCoreLibraryWith O2 baseRoot root target
+    installCoreLibraryWith O2 primRoot root buildHostTarget
+    installCoreLibraryWith O2 baseRoot root buildHostTarget
 
 -- | Use the store CI handed us, or build one in a temporary directory that is
 -- cleaned up if the seeding itself fails. The stores are kept separate in

@@ -57,7 +57,7 @@ import Aihc.Hackage.Package qualified as HackagePackage
 import Aihc.Hackage.Preprocessor (Preprocessor (..), SourceFilter (..), c2hsImports, preprocessorEnvironmentVariable, preprocessorToolName, sourceFilter)
 import Aihc.Lir.Lower qualified as Lower
 import Aihc.Lir.Resolve qualified as Lir
-import Aihc.Native (NativeTarget (..), OptimizationLevel (..), WasmSysroot (..), backendArchiver, backendCompiler, cxxStandardLibraryArguments, filePrefixMapArguments, handwrittenCArguments, handwrittenCOverrideArguments, hostNativeTarget, llvmLto, llvmLtoArguments, wasmSysroot, wasmSysrootArchives)
+import Aihc.Native (NativeTarget (..), OptimizationLevel (..), WasmSysroot (..), backendArchiver, backendCompiler, cxxStandardLibraryArguments, filePrefixMapArguments, handwrittenCArguments, handwrittenCOverrideArguments, hostNativeTarget, wasmSysroot, wasmSysrootArchives)
 import Aihc.PackagePlan
   ( BuildTool (..),
     DependencyVersions,
@@ -161,7 +161,7 @@ compileCapiWrappers config options keepStamp root names = do
       when exists (removeDirectoryRecursive directory)
       pure exists
     else do
-      arguments <- capiStubArguments target (compileOptimization config) (compileLto config) options (compileHeaderDirectory config)
+      arguments <- capiStubArguments target (compileOptimization config) options (compileHeaderDirectory config)
       let inputsHash = stableHash (BS8.pack (show arguments) : concat [[TE.encodeUtf8 name, source] | (name, source) <- sources])
       current <- capiWrapperStampCurrent (capiWrapperObjects root) stampPath inputsHash
       if current
@@ -287,11 +287,11 @@ compileSpliceForeignFiles config files info keepStamp root modules = do
       (compiler, _) <- backendCompiler target
       let options = capiStubOptions files info
           cxxOptions = options {capiStubCcOptions = HackageCabal.cCompileCxxOptions info}
-          -- The assembler has no optimization level and no LLVM bitcode.
+          -- The assembler has no optimization level.
           assemblyOptions = options {capiStubCcOptions = HackageCabal.cCompileCcOptions info}
-      cArguments <- capiStubArguments target (compileOptimization config) (compileLto config) options (compileHeaderDirectory config)
-      cxxArguments <- capiStubArguments target (compileOptimization config) (compileLto config) cxxOptions (compileHeaderDirectory config)
-      assemblyArguments <- capiStubArguments target (compileOptimization config) False assemblyOptions (compileHeaderDirectory config)
+      cArguments <- capiStubArguments target (compileOptimization config) options (compileHeaderDirectory config)
+      cxxArguments <- capiStubArguments target (compileOptimization config) cxxOptions (compileHeaderDirectory config)
+      assemblyArguments <- capiStubArguments target (compileOptimization config) assemblyOptions (compileHeaderDirectory config)
       let -- GHC gives @ghcversion.h@ to each compile of a C or C++ source.
           versionArguments = ["-include", compileHeaderDirectory config </> "ghcversion.h"]
           arguments language =
@@ -497,20 +497,16 @@ capiStubPaths target outputs =
 -- it has C++ sources; a target without that library refuses the package
 -- here rather than at the link of every program that depends on it.
 --
--- A @--lto@ build of the LLVM target compiles every object here to bitcode,
--- so that the link optimizes the runtime and the C of the packages with the
--- program; see 'llvmLtoArguments'.
---
 -- A @--profile@ build gives each heap object an era word. The C sources
 -- then get the define of 'Lower.heapErasCArguments', and the Lir sources
 -- get the constant of 'Lower.runtimeLirUnit'. Only the runtime reads
 -- them. The store keeps the packages of such a build apart, because the
 -- name of the store entry has the profile: see 'profileKeyParts'.
-compilePackageCFiles :: NativeTarget -> OptimizationLevel -> Bool -> Bool -> FilePath -> (String -> IO ()) -> FilePath -> FilePath -> HackageCabal.CCompileInfo -> IO [FilePath]
-compilePackageCFiles target level lto heapEras headerDirectory verbose packageRoot storePath info
+compilePackageCFiles :: NativeTarget -> OptimizationLevel -> Bool -> FilePath -> (String -> IO ()) -> FilePath -> FilePath -> HackageCabal.CCompileInfo -> IO [FilePath]
+compilePackageCFiles target level heapEras headerDirectory verbose packageRoot storePath info
   | not (hasForeignCompiles info) && null (HackageCabal.cCompileLirSources info) = pure []
   | otherwise = do
-      (compiler, compiles) <- foreignCompiles target level lto heapEras headerDirectory packageRoot storePath info
+      (compiler, compiles) <- foreignCompiles target level heapEras headerDirectory packageRoot storePath info
       unless (null (HackageCabal.cCompileCxxSources info)) $
         either (ioError . userError) (const (pure ())) (cxxStandardLibraryArguments target)
       let objectRoot = storePath </> "cbits"
@@ -534,7 +530,7 @@ compilePackageCFiles target level lto heapEras headerDirectory verbose packageRo
           then do
             let object = objectRoot </> cObjectFileName (makeRelative packageRoot source)
             verbose ("Compile Lir source: " <> source)
-            compileLirObject lto target (dropExtension (takeFileName object)) lirModule objectRoot object
+            compileLirObject target (dropExtension (takeFileName object)) lirModule objectRoot object
             pure (Just object)
           else pure Nothing
       pure (objects <> catMaybes lirObjects)
@@ -553,8 +549,8 @@ hasForeignCompiles info = not (null (HackageCabal.cCompileSources info) && null 
 
 -- | The C compiler driver, and its runs for the C, C++, and assembly
 -- sources of a package.
-foreignCompiles :: NativeTarget -> OptimizationLevel -> Bool -> Bool -> FilePath -> FilePath -> FilePath -> HackageCabal.CCompileInfo -> IO (FilePath, [ForeignCompile])
-foreignCompiles target level lto heapEras headerDirectory packageRoot storePath info = do
+foreignCompiles :: NativeTarget -> OptimizationLevel -> Bool -> FilePath -> FilePath -> FilePath -> HackageCabal.CCompileInfo -> IO (FilePath, [ForeignCompile])
+foreignCompiles target level heapEras headerDirectory packageRoot storePath info = do
   (compiler, targetArguments) <- backendCompiler target
   sysrootIncludes <- wasmSysrootIncludeArguments target
   let includeArguments =
@@ -569,12 +565,10 @@ foreignCompiles target level lto heapEras headerDirectory packageRoot storePath 
       -- Thus a source such as @cbits/timeUtils.c@ of @old-time@ sees
       -- @__GLASGOW_HASKELL__@.
       versionArguments = ["-include", headerDirectory </> "ghcversion.h"]
-      ltoArguments = llvmLtoArguments target lto
       cOptions = HackageCabal.cCompileCcOptions info <> HackageCabal.cCompileGhcCcOptions info
       cArguments =
         targetArguments
           <> handwrittenCArguments level
-          <> ltoArguments
           <> cOptions
           <> handwrittenCOverrideArguments level
           <> [argument | heapEras, argument <- Lower.heapErasCArguments]
@@ -588,13 +582,11 @@ foreignCompiles target level lto heapEras headerDirectory packageRoot storePath 
               | otherwise = cOptions
          in targetArguments
               <> handwrittenCArguments level
-              <> ltoArguments
-              <> options
+                  <> options
               <> handwrittenCOverrideArguments level
               <> includeArguments
               <> versionArguments
               <> ["-x", foreignLanguageName language]
-      -- The assembly has no LLVM bitcode form, so it gets no LTO arguments.
       asmArguments = targetArguments <> HackageCabal.cCompileCcOptions info <> includeArguments
   pure
     ( compiler,
@@ -640,7 +632,7 @@ foreignHeadersHash config root storePath info
   where
     stampPath = storePath </> "foreign-headers.hash"
     list = do
-      (compiler, compiles) <- foreignCompiles (compileTarget config) (compileOptimization config) (compileLto config) (compileProfile config) (compileHeaderDirectory config) root storePath info
+      (compiler, compiles) <- foreignCompiles (compileTarget config) (compileOptimization config) (compileProfile config) (compileHeaderDirectory config) root storePath info
       sources <- mapM (BS.readFile . foreignCompileSource) compiles
       let inputsHash = stableHash (BS8.pack (backendOptionsKey config) : BS8.pack (show [(foreignCompileSource compile, foreignCompileArguments compile) | compile <- compiles]) : sources)
       recorded <- fmap lines <$> readStampText stampPath
@@ -1391,10 +1383,9 @@ c2hsDialectArguments target
 targetHasAsmConstants :: NativeTarget -> Bool
 targetHasAsmConstants target = target /= Wasm32Wasip3
 
--- | Whether the code of a target runs on the machine that aihc runs on. The
--- LLVM target is always that machine.
+-- | Whether the code of a target runs on the machine that aihc runs on.
 targetRunsOnHost :: NativeTarget -> Bool
-targetRunsOnHost target = target == Llvm || Just target == hostNativeTarget
+targetRunsOnHost target = Just target == hostNativeTarget
 
 -- | Where a preprocessor's executable is: the environment variable named
 -- for it, or else the search path. hsc2hs comes from the locator of the
@@ -1519,9 +1510,6 @@ autoconfHostName target =
     LinuxAmd64 -> Just "x86_64-unknown-linux-gnu"
     LinuxArm64 -> Just "aarch64-unknown-linux-gnu"
     Wasm32Wasip3 -> Just "wasm32-unknown-wasi"
-    -- The LLVM target is whatever machine aihc runs on, so it has no name
-    -- of its own and is never a cross target.
-    Llvm -> Nothing
 
 -- | What the outputs of a configure run depend on: the script, the compiler
 -- and arguments it sees, and the target.
@@ -1594,13 +1582,9 @@ cObjectFileName source =
         then '_'
         else character
 
--- | Archive the objects of a package. A link-time optimized build of the
--- LLVM target writes the archive without a symbol table: its members are
--- bitcode, which an archive tool of another LLVM cannot read, and the link
--- takes the members as objects rather than through the archive; see
--- 'llvmLto'.
-buildLibraryArchive :: NativeTarget -> Bool -> (String -> IO ()) -> FilePath -> [FilePath] -> IO ()
-buildLibraryArchive target lto verbose archive objects = do
+-- | Archive the objects of a package.
+buildLibraryArchive :: NativeTarget -> (String -> IO ()) -> FilePath -> [FilePath] -> IO ()
+buildLibraryArchive target verbose archive objects = do
   createDirectoryIfMissing True (takeDirectory archive)
   archiveExists <- doesFileExist archive
   when archiveExists (removeFile archive)
@@ -1617,8 +1601,7 @@ buildLibraryArchive target lto verbose archive objects = do
       environment <- getEnvironment
       -- Set archive timestamps only in the child process environment.
       let archiveEnvironment = ("ZERO_AR_DATE", "1") : filter ((/= "ZERO_AR_DATE") . fst) environment
-      let modifiers = if llvmLto target lto then "rcS" else "rcs"
-      runToolWithEnvironment (Just archiveEnvironment) archiver ([modifiers, archive] <> objects)
+      runToolWithEnvironment (Just archiveEnvironment) archiver (["rcs", archive] <> objects)
   verbose ("Write archive: " <> archive)
 
 -- | The global header every archive format begins with. An archive that

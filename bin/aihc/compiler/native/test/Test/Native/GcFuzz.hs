@@ -30,8 +30,8 @@ module Test.Native.GcFuzz
   )
 where
 
-import Aihc.Native (NativeTarget (Llvm), backendCompiler)
-import Aihc.Testing.RuntimeArchive (RuntimeBuild (..), cachedRuntimeArchive)
+import Aihc.Native (backendCompiler)
+import Aihc.Testing.RuntimeArchive (RuntimeBuild (..), cachedPlainRuntimeArchive)
 import Control.Concurrent (forkIO, killThread)
 import Control.Concurrent.MVar (MVar, modifyMVar, newEmptyMVar, newMVar, putMVar, takeMVar)
 import Control.Exception (IOException, SomeAsyncException, SomeException, bracket, finally, fromException, onException, throwIO, try)
@@ -3343,10 +3343,10 @@ compileDriver = do
       -- so each attempt gets its own cached archive.
       buildAndLink extra = do
         attempt <- tryIOError $ do
-          build <- cachedRuntimeArchive Llvm (extra <> base)
+          (target, build) <- cachedPlainRuntimeArchive (extra <> base)
           -- Link with the driver that built the archive, so the sanitizer
           -- runtime of the driver matches the instrumented runtime objects.
-          (compiler, _targetArguments) <- backendCompiler Llvm
+          (compiler, _targetArguments) <- backendCompiler target
           let arguments =
                 extra
                   <> base

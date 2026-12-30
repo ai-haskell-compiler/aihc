@@ -4,7 +4,7 @@
 -- | The worker/wrapper split of System FC.
 --
 -- A function that evaluates a parameter on every path and takes it apart
--- with a case gets the 'StrictProduct' demand for it from
+-- with a case gets a 'Strict' demand with a product shape for it from
 -- "Aihc.Fc.Demand". Each call then builds a constructor that the function
 -- only takes apart again. This pass splits such a function in two:
 --
@@ -196,7 +196,7 @@ data SumResults
   deriving (Eq, Show)
 
 -- | Split every function in the scope that has a parameter with a
--- 'StrictProduct' demand, or a constructed product result, into a worker
+-- strict product demand, or a constructed product result, into a worker
 -- and a wrapper. The given values stay whole, except in the local run: a
 -- value with a stable unfolding keeps its body, as in GHC, because a site
 -- of the value gets a copy of the unfolding and not of a wrapper. No

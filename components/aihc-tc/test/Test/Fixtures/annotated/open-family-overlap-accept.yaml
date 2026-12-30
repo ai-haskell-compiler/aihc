@@ -1,0 +1,160 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies #-}
+  module A where
+  import GHC.Types (Type)
+  import N
+  data Flag = On | Off
+  data P (a :: k) = P
+  type family Agree a b
+  type instance Agree a I = L a
+  type instance Agree B b = L B
+  type family Repeat a b c
+  type instance Repeat a a I = I
+  type instance Repeat (L b) b B = B
+  type family Twice a b
+  type instance Twice a a = I
+  type instance Twice I B = B
+  type family Kinded (a :: k)
+  type instance Kinded (a :: Flag) = I
+  type instance Kinded (a :: L Flag) = B
+  type family Applied a
+  type instance Applied (f (a :: Flag)) = I
+  type instance Applied (L b) = B
+  type family Kind a
+  type instance Kind I = Flag
+  type family Reduced (a :: k)
+  type instance Reduced (a :: Type) = I
+  type instance Reduced (a :: Kind I) = B
+  type family Deep a
+  type instance Deep (B -> L (a -> I)) = I
+  type instance Deep (b -> L (I -> b)) = B
+  type family Result :: k
+  type instance Result = I
+  type instance Result = L
+  type Same = I
+  type family Synonym a
+  type instance Synonym I = B
+  type instance Synonym Same = B
+  type family Inner a
+  type family Outer a b
+  type instance Outer a I = L (Inner a)
+  type instance Outer B b = L (Inner B)
+  class C a where
+    type T a b
+    type T a b = I
+  instance C I
+  instance C (L a) where
+    type T (L a) b = b
+  data family D a b
+  data instance D a I = DI
+  newtype instance D a B = DB a
+  type family Wrapped a
+  type instance Wrapped (f (a :: Type)) = I
+  type instance Wrapped (f (a :: Kind I)) = B
+  type family Right a b
+  type instance Right (f (a :: Kind I)) I = L (P a)
+  type instance Right (f (a :: Flag)) b = L (P a)
+- |
+  module N where
+  data I = I
+  data B = B
+  data L a = L a
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies #-}
+  module A where
+  import GHC.Types (Type)
+  import N
+  data Flag = On | Off
+       │      │    └─ type: Flag
+       │      └─ type: Flag
+       └─ type: Type
+  data P (a :: k) = P
+       │            └─ type: ∀ k a. P a
+       └─ type: k → Type
+  type family Agree a b
+              └─ type: Type → Type → Type
+  type instance Agree a I = L a
+  type instance Agree B b = L B
+  type family Repeat a b c
+              └─ type: Type → Type → Type → Type
+  type instance Repeat a a I = I
+  type instance Repeat (L b) b B = B
+  type family Twice a b
+              └─ type: Type → Type → Type
+  type instance Twice a a = I
+  type instance Twice I B = B
+  type family Kinded (a :: k)
+              └─ type: k → Type
+  type instance Kinded (a :: Flag) = I
+  type instance Kinded (a :: L Flag) = B
+  type family Applied a
+              └─ type: Type → Type
+  type instance Applied (f (a :: Flag)) = I
+  type instance Applied (L b) = B
+  type family Kind a
+              └─ type: Type → Type
+  type instance Kind I = Flag
+  type family Reduced (a :: k)
+              └─ type: k → Type
+  type instance Reduced (a :: Type) = I
+  type instance Reduced (a :: Kind I) = B
+  type family Deep a
+              └─ type: Type → Type
+  type instance Deep (B -> L (a -> I)) = I
+  type instance Deep (b -> L (I -> b)) = B
+  type family Result :: k
+              └─ type: k
+  type instance Result = I
+  type instance Result = L
+  type Same = I
+       └─ type: Type
+  type family Synonym a
+              └─ type: Type → Type
+  type instance Synonym I = B
+  type instance Synonym Same = B
+  type family Inner a
+              └─ type: Type → Type
+  type family Outer a b
+              └─ type: Type → Type → Type
+  type instance Outer a I = L (Inner a)
+  type instance Outer B b = L (Inner B)
+  class C a where
+  └─ class methods:
+    type T a b
+         └─ type: k0 → k0 → Type
+    type T a b = I
+  instance C I
+  └─ $fCI ∷ () ⇒ C I [associated types: T I a = I]
+  instance C (L a) where
+  └─ $fCLa ∷ ∀ a. () ⇒ C (L a) [associated types: T (L a) b = b]
+    type T (L a) b = b
+  data family D a b
+              └─ type: Type → Type → Type
+  data instance D a I = DI
+                        └─ type: ∀ a. D a N.I
+  newtype instance D a B = DB a
+                           └─ type: ∀ a. a → D a N.B
+  type family Wrapped a
+              └─ type: Type → Type
+  type instance Wrapped (f (a :: Type)) = I
+  type instance Wrapped (f (a :: Kind I)) = B
+  type family Right a b
+              └─ type: Type → Type → Type
+  type instance Right (f (a :: Kind I)) I = L (P a)
+  type instance Right (f (a :: Flag)) b = L (P a)
+- |-
+  module N where
+  data I = I
+       │   └─ type: I
+       └─ type: Type
+  data B = B
+       │   └─ type: B
+       └─ type: Type
+  data L a = L a
+       │     └─ type: ∀ a. a → L a
+       └─ type: Type → Type
+status: pass
+reason: Instances whose left sides overlap are permitted when the right sides are equal where the left sides meet. Left sides that are apart do not overlap. A family in a kind is reduced first. An infinite type in one argument does not matter when another argument is apart.

@@ -571,7 +571,7 @@ data ModuleCompileConfig = ModuleCompileConfig
     compileCoverage :: !Bool,
     -- | Count the control-flow edges of each local package, as @aihc fuzz@
     -- asks. The Hackage packages and the core libraries get no counters.
-    -- 'slotConfig' selects the packages. See 'Lower.lowerFuzz'.
+    -- 'slotConfig' selects the packages. See 'Lower.moduleFuzz'.
     compileFuzz :: !Bool,
     -- | Give each private function a named symbol in the objects, as
     -- @--debug-symbols@ asks.
@@ -588,7 +588,7 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- | Write a flat module also when no module exports a name of a splice.
     -- See 'Flatten.flatAllowHidden'.
     compileFlatHidden :: !Bool,
-    -- | The level Clang receives for C sources and LLVM output.
+    -- | The level Clang receives for C sources.
     compileOptimization :: !OptimizationLevel,
     compileTarget :: !NativeTarget,
     -- | The code model of the WebAssembly modules of a package the user
@@ -1312,7 +1312,7 @@ quotePackageKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
 quotePackageKeyParts config = ["quote-package " <> TE.encodeUtf8 identity | Just identity <- [compileQuotePackageId config]]
 
 -- | The part of the configuration the type interfaces depend on. The level
--- changes only C and LLVM objects, so a local package that changes its
+-- changes only objects, so a local package that changes its
 -- level keeps its interfaces. The results of splices change the modules,
 -- so the splice mode is a part.
 frontendOptionsKey :: ModuleCompileConfig -> String

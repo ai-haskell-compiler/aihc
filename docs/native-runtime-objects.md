@@ -29,7 +29,7 @@ aihc build Main.hs --target linux-amd64
 aihc build Main.hs --target linux-arm64
 ```
 
-The selected LLVM target triple is passed to Clang for dependency objects, the
+The selected target triple is passed to Clang for dependency objects, the
 shared runtime, and the final executable. Cross-linking therefore requires a
 Clang installation with the corresponding target linker and sysroot.
 
@@ -1139,7 +1139,7 @@ These headers stay addresses of info tables:
 A pointer to a heap object can carry a pointer tag in its low three bits.
 Every object is word aligned, so the bits are free.
 The native `linux-amd64` and `linux-arm64` targets (ELF objects) and the native `apple-arm64` target (Mach-O objects) give tags.
-The LLVM and wasm32 targets do not.
+The wasm32 target does not.
 The field `lowerPointerTags` of the Lir target is the switch.
 On each other target, every pointer has tag zero.
 

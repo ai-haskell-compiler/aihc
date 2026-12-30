@@ -127,7 +127,7 @@ scope, the list of System FC passes, and whether the heap points-to analysis
 of GRIN runs. Everything downstream reads the plan.
 
 **No pass and no driver reads the level.** The level still reaches Clang,
-which gets it for the C sources of a package and for LLVM output, and it is
+which gets it for the C sources of a package, and it is
 part of the identity of an installed package. Nothing in the System FC, GRIN,
 Lir or object pipeline branches on it. A new optimization is a pass with a
 place in one or more plans, never a condition on the level inside another

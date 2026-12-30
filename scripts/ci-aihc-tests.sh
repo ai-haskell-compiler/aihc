@@ -46,7 +46,10 @@ case "$(uname -sm)" in
 "Linux x86_64") target=linux-amd64 ;;
 "Linux aarch64") target=linux-arm64 ;;
 "Darwin arm64") target=apple-arm64 ;;
-*) target=llvm ;;
+*)
+  echo "aihc has no native target for this host." >&2
+  exit 1
+  ;;
 esac
 
 work="$(mktemp -d)"
