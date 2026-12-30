@@ -581,8 +581,21 @@ compileFcModules primPackage config probe verbose outputPaths moduleParts = fold
     -- @-O0@ or @-O1@ build also does not copy the fast paths of evaluation
     -- into each force site. At @-O1@, the two copies took more time to
     -- compile than they saved in the compiler. See
-    -- 'Lower.lowerInlineForce'.
-    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileInfoTableMap config) (compileOptimization config == O2) (compileOptimization config `elem` [O2, Os]) (compileDebugSymbols config) (compileProfile config) (compileOptimization config /= O0) (compileFuzz config)
+    -- 'Lower.moduleInlineForce'.
+    lirSettings =
+      Lower.ModuleSettings
+        { Lower.moduleCheckPrimBounds = compileCheckPrimBounds config,
+          Lower.moduleProfileAllocations = compileProfileAllocations config,
+          Lower.moduleTicky = compileTicky config,
+          Lower.moduleFuzz = compileFuzz config,
+          Lower.moduleProfileCostCentres = compileProfile config,
+          Lower.moduleInfoTableMap = compileInfoTableMap config,
+          Lower.moduleCopyContinuations = compileOptimization config == O2,
+          Lower.moduleInlineForce = compileOptimization config `elem` [O2, Os],
+          Lower.moduleHeapEras = compileProfile config,
+          Lower.moduleSimplify = compileOptimization config /= O0,
+          Lower.moduleDebugSymbols = compileDebugSymbols config
+        }
     -- Only the name and the program of the module go to the lowering.
     -- After the lowering, nothing refers to the module, so the collector
     -- can free its System FC while GRIN, Lir, and the object are made. An

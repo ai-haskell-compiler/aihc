@@ -571,7 +571,7 @@ data ModuleCompileConfig = ModuleCompileConfig
     compileCoverage :: !Bool,
     -- | Count the control-flow edges of each local package, as @aihc fuzz@
     -- asks. The Hackage packages and the core libraries get no counters.
-    -- 'slotConfig' selects the packages. See 'Lower.lowerFuzz'.
+    -- 'slotConfig' selects the packages. See 'Lower.moduleFuzz'.
     compileFuzz :: !Bool,
     -- | Give each private function a named symbol in the objects, as
     -- @--debug-symbols@ asks.
