@@ -3178,8 +3178,9 @@ aihc_copy(AihcGcContext *context, AihcValue *value, unsigned generation,
   /* In the local old space mode, a survivor is a private object of the
      owner of its nursery, so it goes to a segment of that owner. A bridge
      collection copies the nursery of each capability. */
-  AihcCapability *filler =
-      aihc_local_old && owner != NULL ? owner : context->capability;
+  AihcCapability *filler = aihc_local_old && generation != 1 && owner != NULL
+                               ? owner
+                               : context->capability;
   AihcValue *copy =
       (AihcValue *)(generation == 1 ? aihc_gen1_allocate(owner, bytes)
                     : words <= 8
