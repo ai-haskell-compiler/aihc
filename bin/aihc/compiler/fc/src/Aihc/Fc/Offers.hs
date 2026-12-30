@@ -269,10 +269,7 @@ isDictionaryApplication declaration =
 closedApplication :: Expr -> Bool
 closedApplication expression =
   case expression of
-    ExVar name ->
-      case nameOrigin name of
-        OriginTop {} -> True
-        OriginLocal {} -> False
+    ExVar name -> isTopName name
     ExTyApp function _ -> closedApplication function
     ExApp function argument -> closedApplication function && closedApplication argument
     _ -> False

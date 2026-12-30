@@ -602,12 +602,6 @@ interfaceRoots program =
   where
     decls = programDecls program
 
-isTopName :: Name -> Bool
-isTopName name =
-  case nameOrigin name of
-    OriginTop {} -> True
-    OriginLocal {} -> False
-
 -- | Start the search from the roots of a unit. The result also has the
 -- references of the declarations of the unit.
 startInterfaceSearch :: InterfaceRoots -> (InterfaceSearch, Set Name)

@@ -424,7 +424,7 @@ prefixVariables prefix dictionaries =
 staticUpToTypes :: Expr -> Bool
 staticUpToTypes expr =
   case expr of
-    ExVar name | OriginTop {} <- nameOrigin name -> True
+    ExVar name -> isTopName name
     ExTyApp function _ -> staticUpToTypes function
     ExApp function argument -> staticUpToTypes function && staticUpToTypes argument
     _ -> False
@@ -453,7 +453,7 @@ typeVariablesInOrder = List.nub . go Set.empty
       case ty of
         TyVar name
           | Set.member name bound -> []
-          | OriginLocal {} <- nameOrigin name -> [name]
+          | isLocalName name -> [name]
           | otherwise -> []
         TyCon _ -> []
         TyLit _ _ -> []
@@ -963,10 +963,7 @@ staticKey scope = all static
         ExPack package witness payload -> exprStatic payload && typeStatic package && typeStatic witness
         ExCoercion coercion -> coercionStatic coercion
         _ -> False
-    nameStatic name =
-      case nameOrigin name of
-        OriginTop {} -> True
-        OriginLocal {} -> Set.member name scope
+    nameStatic name = isTopName name || Set.member name scope
     typeStatic ty = all nameStatic (Set.toList (typeVariables ty))
     coercionStatic coercion =
       case coercion of

@@ -112,7 +112,7 @@ floatRootLets env owner here body
       _ -> pure (substExpr subst expr)
     movable bind =
       isLiftedType env (binderType (bindBinder bind))
-        && all isTop (typeReferences (binderType (bindBinder bind)))
+        && all isTopName (typeReferences (binderType (bindBinder bind)))
     emit name binder rhs = do
       let decl = DeclVal (ValDecl Private name (binderType binder) rhs InlineDefault)
       modify' (\st -> st {floatDecls = decl : floatDecls st, floatCount = floatCount st + 1})
@@ -125,9 +125,6 @@ floatRootLets env owner here body
       ExCast inner _ -> rootFunction inner
       ExPack _ _ inner -> rootFunction inner
       _ -> False
-    isTop name = case nameOrigin name of
-      OriginTop {} -> True
-      OriginLocal {} -> False
 
 -- | Select maximal closed computations only below a function parameter.
 -- The root of a declaration already has a shared result.
@@ -234,9 +231,7 @@ lambdaHere expression here =
 evaluateStrictFieldValues :: TypeEnv -> Expr -> Expr
 evaluateStrictFieldValues env = evaluateStrictFieldNames env topValue
   where
-    topValue name = case nameOrigin name of
-      OriginTop {} -> nameSort name == SortValue
-      OriginLocal {} -> False
+    topValue name = isTopName name && nameSort name == SortValue
 
 -- | The type of a lambda with no free local name.
 closedFunctionType :: TypeEnv -> Expr -> Maybe Type
@@ -244,7 +239,7 @@ closedFunctionType env expr = do
   guard (lambdaHead expr)
   guard (closedReferences expr)
   ty <- exprType env expr
-  guard (all isTop (typeReferences ty))
+  guard (all isTopName (typeReferences ty))
   pure ty
   where
     lambdaHead current = case current of
@@ -253,9 +248,6 @@ closedFunctionType env expr = do
       ExCast body _ -> lambdaHead body
       ExPack _ _ body -> lambdaHead body
       _ -> False
-    isTop name = case nameOrigin name of
-      OriginTop {} -> True
-      OriginLocal {} -> False
 
 -- | Whether the pass moves an expression under a lambda to a shared
 -- thunk.
@@ -271,7 +263,7 @@ candidateType env expr = do
   guard (pureExpr env expr)
   ty <- exprType env expr
   guard (isLiftedType env ty && isNothing (viewFun env ty) && isNothing (viewForAll env ty))
-  guard (all isTop (typeReferences ty))
+  guard (all isTopName (typeReferences ty))
   pure ty
   where
     computation ExLam {} = False
@@ -281,9 +273,6 @@ candidateType env expr = do
     computation expression = case collectSpine expression of
       (ExVar name, _) | isConstructorName name -> False
       _ -> True
-    isTop name = case nameOrigin name of
-      OriginTop {} -> True
-      OriginLocal {} -> False
 
 -- | Check closure without a reference set for each expression.
 -- Stop at the first free local name. Type and coercion names also count.
@@ -291,11 +280,7 @@ closedReferences :: Expr -> Bool
 closedReferences = go Set.empty
   where
     allowed bound =
-      all
-        ( \name -> case nameOrigin name of
-            OriginTop {} -> True
-            OriginLocal {} -> Set.member name bound
-        )
+      all (\name -> isTopName name || Set.member name bound)
     go bound expr = case expr of
       ExLam binder body -> scoped bound [binder] (`go` body)
       ExTyLam binder body -> scoped bound [binder] (`go` body)

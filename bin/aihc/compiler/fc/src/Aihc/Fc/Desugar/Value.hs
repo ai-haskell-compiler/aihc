@@ -9570,10 +9570,6 @@ closedDictionary expression =
     ExTyApp function argument -> closedDictionary function && closedFcType argument
     _ -> False
   where
-    isTopName name =
-      case nameOrigin name of
-        OriginTop {} -> True
-        OriginLocal {} -> False
     closedFcType ty =
       case ty of
         TyVar _ -> False
