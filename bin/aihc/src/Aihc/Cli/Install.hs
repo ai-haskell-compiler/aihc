@@ -1589,7 +1589,7 @@ prepareExecutable shared graph slot = do
         _ <- compileCapiWrappers config (capiStubOptions files cCompileInfo) True outputRoot names
         _ <- compileSpliceForeignFiles config files cCompileInfo True outputRoot (compiledSources compiledModules)
         moduleObjects <- moduleObjectPaths (not (compileLto config)) outputRoot (compileTarget config) names
-        cObjects <- compilePackageCFiles (compileTarget config) (compileOptimization config) (compileLto config) (compileProfile config) (compileHeaderDirectory config) (compileVerbose config) (componentSourceRoot component) outputRoot cCompileInfo
+        cObjects <- compilePackageCFiles (compileTarget config) (compileOptimization config) (compileProfile config) (compileHeaderDirectory config) (compileVerbose config) (componentSourceRoot component) outputRoot cCompileInfo
         atomically $
           putTMVar
             (executableSlotCompiled slot)
@@ -2249,7 +2249,7 @@ startPackageCFiles config build
       if archiveExists && previous == Just archiveInputs
         then pure Nothing
         else do
-          compiling <- async (compilePackageCFiles (compileTarget config) (compileOptimization config) (compileLto config) (compileProfile config) (compileHeaderDirectory config) (compileVerbose config) (buildSourceRoot build) storePath (buildCCompileInfo build))
+          compiling <- async (compilePackageCFiles (compileTarget config) (compileOptimization config) (compileProfile config) (compileHeaderDirectory config) (compileVerbose config) (buildSourceRoot build) storePath (buildCCompileInfo build))
           pure (Just (wait compiling))
 
 installedPackageOf :: PackageBuild -> InstallResult -> PackageManifest -> InstalledPackage
@@ -2412,8 +2412,8 @@ finishPackageBuild digests config build compiled = do
         -- Remove the old identity first. Thus, a failed archive step never
         -- leaves an identity that does not agree with the archive.
         removeFileIfExists identityPath
-        cObjects <- fromMaybe (compilePackageCFiles target (compileOptimization config) (compileLto config) (compileProfile config) (compileHeaderDirectory config) verbose root storePath cCompileInfo) (buildCObjects build)
-        buildLibraryArchive target (compileLto config) verbose archive (moduleObjects <> cObjects)
+        cObjects <- fromMaybe (compilePackageCFiles target (compileOptimization config) (compileProfile config) (compileHeaderDirectory config) verbose root storePath cCompileInfo) (buildCObjects build)
+        buildLibraryArchive target verbose archive (moduleObjects <> cObjects)
         BS8.writeFile stampPath (BS8.pack archiveInputs)
         forM_ identity (BS8.writeFile identityPath . BS8.pack)
   let manifest = packageBuildManifest config build (map sourceName parsed)

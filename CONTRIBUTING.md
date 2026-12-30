@@ -84,7 +84,7 @@ Use one of these types:
 `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, or `chore`.
 
 The scope names the component.
-Examples are `resolve`, `tc`, `fc`, `grin`, `lir`, `rts`, `base`, `native`, `llvm`, and `wasm`.
+Examples are `resolve`, `tc`, `fc`, `grin`, `lir`, `rts`, `base`, `native`, and `wasm`.
 
 ```text
 fix(tc): keep a rule with an open equality in source form

@@ -39,7 +39,6 @@ runRun stampKey adjust options = do
     ioError (userError "run must link the executable. Do not use --no-link")
   when (buildOnlyDependencies buildOptions) $
     ioError (userError "run must build the executable. Do not use --only-dependencies")
-  -- The llvm target makes an executable for the host.
   unless (targetRunsOnHost target) $
     ioError (userError ("run cannot start an executable for the target " <> renderNativeTarget target <> " on this host. Use build"))
   caches <- newCommandCaches

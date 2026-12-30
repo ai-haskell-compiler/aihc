@@ -90,14 +90,14 @@
     "x86_64-linux" = "linux-amd64";
   };
   nativeBackend = nativeBackendBySystem.${pkgs.stdenv.hostPlatform.system} or null;
-  backends = ["llvm"] ++ pkgs.lib.optional (nativeBackend != null) nativeBackend;
+  backends = pkgs.lib.optional (nativeBackend != null) nativeBackend;
   # The target aihc-base is built for. aihc-prim cross compiles freely -- it is
   # Haskell all the way down -- but aihc-base is only ever built for the
   # backend of the host, so nothing has to supply a C toolchain for a foreign
   # platform to build the core libraries.
   hostBackendTarget =
     if nativeBackend == null
-    then "llvm"
+    then throw "aihc has no native target for ${pkgs.stdenv.hostPlatform.system}."
     else nativeBackend;
   compilationMatrix = builtins.concatLists (
     map (backend: map (compilation: {inherit backend compilation;}) compilationModes) backends
@@ -547,7 +547,7 @@
     '';
 
   hackage = import ./hackage-packages.nix;
-  hackageInstallTargets = ["llvm"] ++ pkgs.lib.optional (nativeBackend != null) nativeBackend;
+  hackageInstallTargets = backends;
   exampleExtraHackagePackages = {
     bytestring = ["deepseq" "bytestring"];
     containers = ["deepseq" "array" "containers"];
@@ -787,7 +787,7 @@
 
   editorGrammars = mkEditorGrammars pkgs;
 
-  # Every example uses LLVM and the available host-native backend. Nix
+  # Every example uses the host-native backend. Nix
   # schedules independent examples in parallel against the immutable shared
   # library and runtime artifacts.
   examplesTests = assert coreExampleNames != [];

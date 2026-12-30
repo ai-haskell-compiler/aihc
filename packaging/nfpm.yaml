@@ -18,7 +18,7 @@ priority: optional
 maintainer: David Himmelstrup <lemmih@gmail.com>
 description: |-
   Haskell compiler that AI models write.
-  AIHC compiles Haskell source code to native machine code, to LLVM IR,
+  AIHC compiles Haskell source code to native machine code
   and to WebAssembly. It builds Cabal packages from Hackage.
 vendor: AIHC
 homepage: https://aihc.app/

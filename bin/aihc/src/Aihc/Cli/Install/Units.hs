@@ -142,6 +142,7 @@ import Aihc.Tc
     TcSeverity (..),
     InstanceFacts,
     addInstanceFacts,
+    comparedInstanceFacts,
     emptyTcInterface,
     factEnvInterface,
     factEnvWithBoots,
@@ -1499,7 +1500,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                 -- facts that have no module of the unit as their origin.
                 ownInstanceInterface = mergeTcInterfaces TrustMergedFacts [tcInterfaceInstanceFacts publicInterface, foreignFacts]
                 unitTypes = [Map.findWithDefault emptyTcInterface name ownInterfaces | name <- unitNames]
-                completeInstances = addInstanceFacts importedInstances ownInstanceInterface
+                completeInstances = comparedInstanceFacts (addInstanceFacts importedInstances ownInstanceInterface)
                 instanceProviders = Set.union (interfaceInstanceProviders ownInstanceInterface) importedInstanceProviders
                 typeSuccess = not (any ((== TcError) . diagSeverity . located) diagnostics)
                 -- The user cannot change the generated entry module. Thus the

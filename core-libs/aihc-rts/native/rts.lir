@@ -3,7 +3,7 @@
 ; Every unit below is included here rather than compiled on its own, so the
 ; whole runtime becomes one object and a backend optimizes across the unit
 ; boundaries: a call from one unit to another is a call inside one module,
-; and LLVM can inline it.
+; and a backend can inline it.
 ;
 ; The units keep their own files. Each one is a subject on its own -- the
 ; evaluation helpers, the array primitives, the runtime options --

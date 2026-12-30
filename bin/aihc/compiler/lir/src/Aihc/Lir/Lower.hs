@@ -202,11 +202,9 @@ data FrameWord
     FrameWordInfo
   deriving (Eq, Show)
 
--- | A 64-bit POSIX target with promoted narrow C arguments. This is the target
--- of the LLVM backend. LLVM can put data before a function, but its linker
--- stops with a segmentation fault when it divides a program with such data into
--- partitions. See 'Aihc.Native.llvmLtoPartitionArguments'. Thus the frames hold
--- the address of the info table.
+-- | A 64-bit POSIX target with promoted narrow C arguments, no pointer tags,
+-- and the address of the info table in each frame. No backend compiles for it.
+-- The two native targets change its fields, and most lowering fixtures use it.
 posixTarget64 :: LowerTarget
 posixTarget64 =
   LowerTarget
@@ -242,24 +240,26 @@ data LowerOptions = LowerOptions
     -- harnesses use the symbols.
     lowerExposeFunctions :: !Bool,
     lowerTarget :: !LowerTarget,
-    -- | Check the index of every array primitive against the length, as
+    lowerSettings :: !ModuleSettings
+  }
+  deriving (Eq, Show)
+
+-- | What a build asks of the lowering of a module.
+data ModuleSettings = ModuleSettings
+  { -- | Check the index of every array primitive against the length, as
     -- GHC does under @-fcheck-prim-bounds@. Off, an access is an unchecked
     -- load or store, as in GHC by default.
-    lowerCheckPrimBounds :: !Bool,
+    moduleCheckPrimBounds :: !Bool,
     -- | Count the heap objects that the code allocates, by info table, for
     -- the allocation profile of the runtime statistics. A library unit
     -- defines the counters and their names, and the executable entry
     -- registers them with the runtime. Only a whole program can ask for
     -- it, because the counters of two units would have the same symbols.
-    lowerProfileAllocations :: !Bool,
+    moduleProfileAllocations :: !Bool,
     -- | Count the entries of each function, in one counter row for each
     -- capability. Each unit defines its own table, and its code registers
     -- the table with the runtime at the first count. See 'countTickyEntry'.
-    lowerTicky :: !Bool,
-    -- | Count the control-flow edges of the code, for @aihc fuzz@. The code
-    -- counts at the entry of each function and at each alternative of a
-    -- case with more than one alternative. See 'countFuzzEdge'.
-    lowerFuzz :: !Bool,
+    moduleTicky :: !Bool,
     -- | Give each function a late cost centre: a descriptor with its name,
     -- which the function stores in the capability at its entry, after it
     -- stores its continuation. The info table of each function object also
@@ -271,64 +271,43 @@ data LowerOptions = LowerOptions
     -- not change the other code, so a unit with cost centres keeps the
     -- code of an optimized unit. Each unit holds its own descriptors, so
     -- the units do not need a whole-program build.
-    lowerProfileCostCentres :: !Bool,
+    moduleProfileCostCentres :: !Bool,
     -- | Give the unit a table of the source of each of its info tables,
     -- and put the address of the table in the registry section. The
     -- runtime reads the registry for 'GHC.InfoProv.whereFrom', the heap
     -- profile by info table, and the eventlog. The table does not change
     -- the code. See 'lowerInfoSources'.
-    lowerInfoTableMap :: !Bool,
+    moduleInfoTableMap :: !Bool,
     -- | Copy small continuations into the functions that call them by
     -- tail calls. See 'copiedContinuations'. The copies make the code
     -- faster and larger.
-    lowerCopyContinuations :: !Bool,
+    moduleCopyContinuations :: !Bool,
     -- | Copy the fast paths of an evaluation into each force site: the walk
     -- through indirections and evaluated thunks, and the direct entry of a
     -- thunk that no thread claimed. Off, a force site only tests whether
     -- the object is a value, and the force helper does the rest. See
     -- 'compileIfWhnfWith' and 'compileForce'. The copies make the code
     -- faster and larger, and they make the native stage slower.
-    lowerInlineForce :: !Bool,
-    -- | Give each heap object one more word after its other words: the era
-    -- of its allocation, for the heap census by era. A build with
-    -- @--profile@ asks for it in each unit and in the runtime, because the
-    -- runtime reads the size of each object. See 'storeEra' and
-    -- docs/aihc-manual/src/developers/heap-eras.md.
-    lowerHeapEras :: !Bool,
-    -- | Run the Lir simplifier on each function. See
-    -- 'Aihc.Lir.Simplify.simplifyFunction'. Its passes make the code
-    -- faster and smaller. No later step needs them. A build at @-O0@ does
-    -- not ask for them, because they are about a fifth of the time of the
-    -- lowering.
-    lowerSimplify :: !Bool
-  }
-  deriving (Eq, Show)
-
--- | What a build asks of the lowering of a module.
-data ModuleSettings = ModuleSettings
-  { -- | See 'lowerCheckPrimBounds'.
-    moduleCheckPrimBounds :: !Bool,
-    -- | See 'lowerProfileAllocations'.
-    moduleProfileAllocations :: !Bool,
-    -- | See 'lowerTicky'.
-    moduleTicky :: !Bool,
-    -- | See 'lowerProfileCostCentres'.
-    moduleProfileCostCentres :: !Bool,
-    -- | See 'lowerInfoTableMap'.
-    moduleInfoTableMap :: !Bool,
-    -- | See 'lowerCopyContinuations'.
-    moduleCopyContinuations :: !Bool,
-    -- | See 'lowerInlineForce'.
     moduleInlineForce :: !Bool,
     -- | Give each private function a named symbol in the object, so that a
     -- profiler such as @perf@ can name it. The lowering does not read this
     -- setting. The object writers read it.
     moduleDebugSymbols :: !Bool,
-    -- | See 'lowerHeapEras'.
+    -- | Give each heap object one more word after its other words: the era
+    -- of its allocation, for the heap census by era. A build with
+    -- @--profile@ asks for it in each unit and in the runtime, because the
+    -- runtime reads the size of each object. See 'storeEra' and
+    -- docs/aihc-manual/src/developers/heap-eras.md.
     moduleHeapEras :: !Bool,
-    -- | See 'lowerSimplify'.
+    -- | Run the Lir simplifier on each function. See
+    -- 'Aihc.Lir.Simplify.simplifyFunction'. Its passes make the code
+    -- faster and smaller. No later step needs them. A build at @-O0@ does
+    -- not ask for them, because they are about a fifth of the time of the
+    -- lowering.
     moduleSimplify :: !Bool,
-    -- | See 'lowerFuzz'.
+    -- | Count the control-flow edges of the code, for @aihc fuzz@. The code
+    -- counts at the entry of each function and at each alternative of a
+    -- case with more than one alternative. See 'countFuzzEdge'.
     moduleFuzz :: !Bool
   }
   deriving (Eq, Show)
@@ -344,16 +323,7 @@ libraryOptions target settings =
     { lowerUnitKind = LibraryUnit,
       lowerExposeFunctions = False,
       lowerTarget = target,
-      lowerCheckPrimBounds = moduleCheckPrimBounds settings,
-      lowerProfileAllocations = moduleProfileAllocations settings,
-      lowerTicky = moduleTicky settings,
-      lowerFuzz = moduleFuzz settings,
-      lowerProfileCostCentres = moduleProfileCostCentres settings,
-      lowerInfoTableMap = moduleInfoTableMap settings,
-      lowerCopyContinuations = moduleCopyContinuations settings,
-      lowerInlineForce = moduleInlineForce settings,
-      lowerHeapEras = moduleHeapEras settings,
-      lowerSimplify = moduleSimplify settings
+      lowerSettings = settings
     }
 
 -- | Lower one library module with the settings of the build.
@@ -369,7 +339,7 @@ lowerModule target settings =
 -- runtime before the arguments. The WASI P3 entry does not use them: its
 -- driver gives the arguments to the runtime before the entry starts.
 -- The entry has no functions and allocates no heap object, so it needs no
--- era words. See 'lowerHeapEras'.
+-- era words. See 'moduleHeapEras'.
 lowerEntry :: LowerTarget -> Bool -> [Text] -> Either LowerError Module
 lowerEntry = lowerEntryFor IndirectEntries
 
@@ -386,7 +356,7 @@ data EntryCalls
 lowerEntryFor :: EntryCalls -> LowerTarget -> Bool -> [Text] -> Either LowerError Module
 lowerEntryFor calls target profileCostCentres runtimeOptions = do
   gcProgram <- either (Left . LowerCpsError . T.pack . show) Right entryGcProgram
-  lowerProgramWithEntry calls LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerCheckPrimBounds = False, lowerProfileAllocations = False, lowerTicky = False, lowerFuzz = False, lowerProfileCostCentres = profileCostCentres, lowerInfoTableMap = False, lowerCopyContinuations = False, lowerInlineForce = True, lowerHeapEras = False, lowerSimplify = True} runtimeOptions gcProgram
+  lowerProgramWithEntry calls LowerOptions {lowerUnitKind = ExecutableUnit, lowerExposeFunctions = False, lowerTarget = target, lowerSettings = defaultModuleSettings {moduleProfileCostCentres = profileCostCentres, moduleCopyContinuations = False}} runtimeOptions gcProgram
 
 lowerProgramWith :: LowerOptions -> GcGrinProgram -> Either LowerError Module
 lowerProgramWith options = lowerProgramWithEntry IndirectEntries options []
@@ -612,10 +582,10 @@ data RuntimeInfo = RuntimeInfo
     -- every other object.
     infoConstructorIndex :: !Int,
     -- | The function or constructor whose cost centre the table names when
-    -- the unit has cost centres. See 'lowerProfileCostCentres'.
+    -- the unit has cost centres. See 'moduleProfileCostCentres'.
     infoCostCentre :: !(Maybe FunctionName),
     -- | The source of the table, for the info table map. See
-    -- 'lowerInfoTableMap'.
+    -- 'moduleInfoTableMap'.
     infoSource :: !(Maybe InfoSource)
   }
 
@@ -878,19 +848,10 @@ data LowerState = LowerState
 -- | The settings of the unit and the tables that its items fill.
 data UnitState = UnitState
   { unitTarget :: !LowerTarget,
-    -- | See 'lowerProfileAllocations'.
-    unitProfileAllocations :: !Bool,
-    -- | See 'lowerProfileCostCentres'.
-    unitProfileCostCentres :: !Bool,
-    -- | See 'lowerHeapEras'.
-    unitHeapEras :: !Bool,
-    -- | See 'lowerSimplify'.
-    unitSimplify :: !Bool,
+    unitSettings :: !ModuleSettings,
     -- | The descriptor of each cost centre so far, by the name of the
     -- function that the cost centre names.
     unitCostCentres :: !(Map FunctionName Symbol),
-    -- | See 'lowerInfoTableMap'.
-    unitInfoTableMap :: !Bool,
     -- | Whether the program has an enumeration of its thunks and closures.
     unitEnumerated :: !Bool,
     -- | Each info table of the unit so far with its source, latest first.
@@ -1021,12 +982,8 @@ initialLowerState options env gcProgram =
     { stateUnit =
         UnitState
           { unitTarget = lowerTarget options,
-            unitProfileAllocations = lowerProfileAllocations options,
-            unitProfileCostCentres = lowerProfileCostCentres options,
-            unitHeapEras = lowerHeapEras options,
-            unitSimplify = lowerSimplify options,
+            unitSettings = lowerSettings options,
             unitCostCentres = Map.empty,
-            unitInfoTableMap = lowerInfoTableMap options,
             unitEnumerated = isJust (envEnumeration env),
             unitInfoSources = [],
             unitProfileSites = Map.empty,
@@ -1064,6 +1021,9 @@ initialLowerState options env gcProgram =
         | extern <- grinExternFunctions (gcGrinProgram gcProgram)
         ]
     signatures = Map.fromList [(envSymbol env (grinFunctionName function), Signature (contextTypes <> inParameterOrder env (grinFunctionName function) (map (repType . grinVarRuntimeRep) (grinFunctionParameters function))) [] AihcConvention) | function <- grinFunctions (gcGrinProgram gcProgram)]
+
+envSettings :: LowerEnv -> ModuleSettings
+envSettings = lowerSettings . envOptions
 
 -- | The symbol of a function of the program, rendered once by the
 -- environment.
@@ -1896,7 +1856,7 @@ terminate terminator = do
 -- | Collect the blocks emitted since the last function into a function item.
 finishFunction :: Symbol -> Linkage -> [(Var, Type)] -> [Type] -> CallingConvention -> LowerM ()
 finishFunction symbol linkage parameters results convention = do
-  simplify <- getsUnit unitSimplify
+  simplify <- getsUnit (moduleSimplify . unitSettings)
   finishFunctionWith (if simplify then simplifyFunction else id) symbol linkage parameters results convention
 
 -- | 'finishFunction' with the given passes.
@@ -2466,11 +2426,11 @@ lowerUnitActions env program =
     <> unitObjects actions
     <> [unitTables actions]
     <> unitLiterals actions
-    <> [lowerAllocationProfile | lowerProfileAllocations (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
-    <> [lowerTickyTable | lowerTicky (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
+    <> [lowerAllocationProfile | moduleProfileAllocations (envSettings env), lowerUnitKind (envOptions env) == LibraryUnit]
+    <> [lowerTickyTable | moduleTicky (envSettings env), lowerUnitKind (envOptions env) == LibraryUnit]
     <> [lowerCoverageTables]
-    <> [lowerCostCentres | lowerProfileCostCentres (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
-    <> [lowerInfoSources | lowerInfoTableMap (envOptions env), lowerUnitKind (envOptions env) == LibraryUnit]
+    <> [lowerCostCentres | moduleProfileCostCentres (envSettings env), lowerUnitKind (envOptions env) == LibraryUnit]
+    <> [lowerInfoSources | moduleInfoTableMap (envSettings env), lowerUnitKind (envOptions env) == LibraryUnit]
   where
     actions = unitActions env program
 
@@ -2527,7 +2487,7 @@ unitActions env program@(GrinProgram _ _ _ _ functions _ _ _ _) =
 -- keep the code that the copies add small.
 copiedContinuations :: LowerEnv -> Map FunctionName GrinFunction -> Set FunctionName -> [FunctionName] -> [GrinFunction]
 copiedContinuations env byName grouped group
-  | not (lowerCopyContinuations (envOptions env)) = []
+  | not (moduleCopyContinuations (envSettings env)) = []
   | otherwise = go (Set.fromList group) 0 (concatMap callees group) []
   where
     go seen total pending copies = case pending of
@@ -2835,11 +2795,11 @@ lowerInfo info = do
   entry <- case infoEnter info of
     Nothing | infoFrameKind info == Just ContinuationFrameForward, lowerFrameWord target == FrameWordCode -> Just <$> lowerForwardStub (infoSymbol info)
     enter -> traverse (enterFunction (infoSymbol info)) enter
-  mapping <- getsUnit unitInfoTableMap
+  mapping <- getsUnit (moduleInfoTableMap . unitSettings)
   forM_ (infoSource info) $ \source ->
     when mapping $
       modifyUnit (\unit -> unit {unitInfoSources = (infoSymbol info, source) : unitInfoSources unit})
-  profiling <- getsUnit unitProfileCostCentres
+  profiling <- getsUnit (moduleProfileCostCentres . unitSettings)
   costCentre <- case infoCostCentre info of
     Just name | profiling, not hasNext -> Just <$> costCentreSymbol name
     _ -> pure Nothing
@@ -3232,7 +3192,7 @@ lowerFunction env function = do
           loaded <> supplied,
           Just (Replay symbol replayArguments (Just (OperandVar object, toInteger (8 * (count + 1)))))
         )
-  when (lowerProfileCostCentres (envOptions env)) $
+  when (moduleProfileCostCentres (envSettings env)) $
     storeCostCentreEntry (costCentreFunction (envContinuationFunctions env) (grinFunctionName function)) (profileContinuation env function [(var, lirVar) | (var, lirVar, _) <- parameters])
   let srt = maybe (OperandLiteral LitNull) (OperandLiteral . LitSymbol) (Map.lookup (grinFunctionName function) (envSrtSymbols env))
   roots <-
@@ -3244,7 +3204,7 @@ lowerFunction env function = do
   compactResult <- if hasExpression isCompactResult (grinFunctionBody function) then Just . typedOperand <$> emitValue "compact_result" Ptr (StackAlloc 8 (byteAlignment 8)) else pure Nothing
   -- The count branches, and a backend needs each stack allocation in the
   -- entry block, so it comes after them.
-  when (lowerTicky (envOptions env) && lowerUnitKind (envOptions env) == LibraryUnit) $
+  when (moduleTicky (envSettings env) && lowerUnitKind (envOptions env) == LibraryUnit) $
     countTickyEntry (grinFunctionName function)
   case (thunk, entryParameters, reverse entryParameters) of
     (Just count, (object, _) : _, (continuation, _) : _)
@@ -3269,7 +3229,7 @@ lowerFunction env function = do
         | otherwise = Replay symbol [(OperandVar lirVar, ty, isPointerRuntimeRep (grinVarRuntimeRep var)) | (var, lirVar, ty) <- parameters] Nothing
       -- Without an enumeration, a body that takes its thunk directly cannot
       -- run again. See 'directThunkEntries'.
-      replays = not (lowerFuzz (envOptions env)) && (isNothing thunk || isJust (envEnumeration env))
+      replays = not (moduleFuzz (envSettings env)) && (isNothing thunk || isJust (envEnumeration env))
   -- A replay would count the edges of the function again, and the time of a
   -- collection would then change the counts. Thus code that counts edges
   -- continues after the collection.
@@ -3289,7 +3249,7 @@ lowerFunction env function = do
 -- continuation parameter of a computation, or the parent of a
 -- continuation. The CPS pass gives the parent of a continuation the name of
 -- the hidden parameter of its function, and a continuation can take it at
--- any position. See 'lowerProfileCostCentres'.
+-- any position. See 'moduleProfileCostCentres'.
 profileContinuation :: LowerEnv -> GrinFunction -> [(GrinVar, Var)] -> Maybe Var
 profileContinuation env function parameters =
   case Map.lookup name (envFunctionContinuations env) of
@@ -3305,7 +3265,7 @@ profileContinuation env function parameters =
 -- the function has one, and then the descriptor of its cost centre. The
 -- profiler reads the two fields when it takes a sample. A function without
 -- a continuation keeps the continuation of the code before it. See
--- 'lowerProfileCostCentres'.
+-- 'moduleProfileCostCentres'.
 storeCostCentreEntry :: FunctionName -> Maybe Var -> LowerM ()
 storeCostCentreEntry name continuation = do
   target <- targetM
@@ -3867,11 +3827,11 @@ compileObjectIfWhnf ctx env value object ready slow = do
   tags <- pointerTagsM
   -- Only a variable can take the target. Another value keeps the slow
   -- branch for an indirection. Without the fast paths of evaluation, a
-  -- variable keeps the slow branch too. See 'lowerInlineForce'. With an
+  -- variable keeps the slow branch too. See 'moduleInlineForce'. With an
   -- enumeration, the slow branch calls a function that enters thunks, and
   -- that function also gives the target of an indirection.
   let follows = case value of
-        GrinVarValue var | lowerInlineForce (envOptions (ctxEnv ctx)), isNothing (envEnumeration (ctxEnv ctx)) -> Just var
+        GrinVarValue var | moduleInlineForce (envSettings (ctxEnv ctx)), isNothing (envEnumeration (ctxEnv ctx)) -> Just var
         _ -> Nothing
       direct = tags && isNothing follows
   -- A check that follows no target has one entry, so it needs no block. The
@@ -4059,7 +4019,7 @@ compileCpsUpdate ctx env entry place node = do
 -- history for the entry of the thunk. Any other value, and a push that
 -- needs a new chunk, goes to a shared helper of the shape of the fields,
 -- which pushes the frame and evaluates the value. Without
--- 'lowerInlineForce', each object of the slow branch goes to that helper.
+-- 'moduleInlineForce', each object of the slow branch goes to that helper.
 compileForce :: FunctionCtx -> ValueEnv -> GrinVar -> GrinEvalUpdate -> GrinNode -> GrinExpr -> LowerM ()
 compileForce ctx env var update node ready =
   compileIfWhnfWith ctx env (GrinVarValue var) ready $ \env' loadHeader -> do
@@ -4074,10 +4034,10 @@ compileForce ctx env var update node ready =
       _ -> HelperForce update shape
     context <- currentContext
     -- Without the fast paths of evaluation, the helper does all the work.
-    -- See 'lowerInlineForce'.
+    -- See 'moduleInlineForce'.
     case update of
       EvalEnter entry -> compileForceDispatch ctx entry context object info helper fields
-      _ | lowerInlineForce (envOptions (ctxEnv ctx)) -> loadHeader >>= compileForceEntry update context object info helper fields
+      _ | moduleInlineForce (envSettings (ctxEnv ctx)) -> loadHeader >>= compileForceEntry update context object info helper fields
         | otherwise -> do
             words' <- mapM (helperWord target) fields
             terminate (TailCall helper (contextOperands context <> (object : typedOperand info : words')))
@@ -4635,7 +4595,7 @@ compileBinding ctx env vars expression =
             below <- emitValue "heap_below_limit" I1 (Compare LeU I64 (typedOperand nextWord) (typedOperand limitWord))
             room <- emitValue "heap_room" I64 (Binary Sub I64 (typedOperand limitWord) (typedOperand nextWord))
             roomWords <- emitValue "heap_room_words" I64 (Binary ShrU I64 (typedOperand room) (OperandLiteral (LitInt 3)))
-            -- With 'lowerHeapEras', the object has one more word, its
+            -- With 'moduleHeapEras', the object has one more word, its
             -- era word. The runtime path adds it itself.
             eras <- eraWords
             objectWords <- if eras /= 0 then typedOperand <$> emitValue "heap_object_words" I64 (Binary Add I64 words' (OperandLiteral (LitInt eras))) else pure words'
@@ -4856,7 +4816,7 @@ collectAndReplay ctx context (Replay code arguments repush) collect packedWords 
   beginColdBlock collect []
   endReplay
   -- The function runs again from its entry and counts its entry again.
-  when (lowerTicky (envOptions (ctxEnv ctx)) && lowerUnitKind (envOptions (ctxEnv ctx)) == LibraryUnit) $
+  when (moduleTicky (envSettings (ctxEnv ctx)) && lowerUnitKind (envOptions (ctxEnv ctx)) == LibraryUnit) $
     adjustTickyEntry (ctxFunctionName ctx) (-1)
   target <- targetM
   helper <- requireHelper (HelperCollectReplay (helperShape target [ty | (_, ty, _) <- arguments]))
@@ -4943,7 +4903,7 @@ allocateNode ctx env node = do
         (frame, parent) <- pushFrame (nodeWords (envThunkLayout (ctxEnv ctx)) node) given
         pure (frame, Just parent)
       else do
-        profiling <- getsUnit unitProfileAllocations
+        profiling <- getsUnit (moduleProfileAllocations . unitSettings)
         when profiling (countAllocation info (grinNodeTag node) (nodeWords (envThunkLayout (ctxEnv ctx)) node))
         object <- bumpAllocate (nodeWords (envThunkLayout (ctxEnv ctx)) node)
         pure (object, Nothing)
@@ -4959,7 +4919,7 @@ allocateNode ctx env node = do
 
 -- | Add one object of the given words to the allocation counter of an info
 -- table. The counters are pairs of words, the objects and the words, in the
--- order the info tables first occur. See 'lowerProfileAllocations'.
+-- order the info tables first occur. See 'moduleProfileAllocations'.
 countAllocation :: Symbol -> GrinNodeTag -> Int -> LowerM ()
 countAllocation info tag words' = do
   sites <- getsUnit unitProfileSites
@@ -5024,7 +4984,7 @@ lowerAllocationProfile = do
 -- | Add one to the entry counter of a function, in the counter row of the
 -- capability. The table of the unit holds the rows and the bytes of one
 -- row. A table without rows gets them from the runtime first: the first
--- count of each function and capability tests it. See 'lowerTicky' and
+-- count of each function and capability tests it. See 'moduleTicky' and
 -- @AihcTickyTable@ in the runtime.
 countTickyEntry :: FunctionName -> LowerM ()
 countTickyEntry name = do
@@ -5074,7 +5034,7 @@ addTickyEntry name counts delta = do
   storeSlot AnyRegion I64 (typedOperand entries') (typedOperand base) (toInteger (8 * index))
 
 -- | Count the control-flow edge from the last counted place to this place,
--- in a unit with 'lowerFuzz'. This is the edge coverage of AFL. Each place
+-- in a unit with 'moduleFuzz'. This is the edge coverage of AFL. Each place
 -- has a fixed number. The number of the edge is the exclusive or of the
 -- number of this place and the half of the number of the last place. The
 -- half keeps the edge from A to B apart from the edge from B to A.
@@ -5088,7 +5048,7 @@ addTickyEntry name counts delta = do
 -- code, and a copy of a function has the numbers of the original.
 countFuzzEdge :: LowerEnv -> FunctionName -> LowerM ()
 countFuzzEdge env name =
-  when (lowerFuzz (envOptions env)) $ do
+  when (moduleFuzz (envSettings env)) $ do
     position <- getsUnit unitFuzzPlaces
     modifyUnit (\unit -> unit {unitFuzzPlaces = position + 1})
     requireExternData fuzzMapSymbol
@@ -5250,7 +5210,7 @@ profileFunctionName = T.map (\c -> if c < ' ' then ':' else c) . unFunctionName
 -- object starts at the heap pointer, and the heap pointer advances past it.
 -- The caller writes the header and every field, so nothing zeroes the slots.
 --
--- With 'lowerHeapEras', the object takes one more word after the given
+-- With 'moduleHeapEras', the object takes one more word after the given
 -- words, and the era goes into that word.
 bumpAllocate :: Int -> LowerM Typed
 bumpAllocate words' = do
@@ -5277,14 +5237,14 @@ heapPlace operand = case operand of
   OperandVar var -> gets (Map.findWithDefault (operand, 0) var . stateHeapPlaces)
   _ -> pure (operand, 0)
 
--- | The C arguments of the runtime of a build with 'lowerHeapEras'. The
+-- | The C arguments of the runtime of a build with 'moduleHeapEras'. The
 -- runtime then gives each heap object its era word. See
 -- core-libs/aihc-rts/native/aihc_runtime_internal.h.
 heapErasCArguments :: [String]
 heapErasCArguments = ["-DAIHC_HEAP_ERAS"]
 
 -- | A Lir unit of the runtime as a build compiles it, from the unit that the
--- source files give. The flag is 'lowerHeapEras'. The unit with the
+-- source files give. The flag is 'moduleHeapEras'. The unit with the
 -- evaluation helpers also gets the 'runtimeShapeHelpers'.
 runtimeLirUnit :: LowerTarget -> Bool -> Module -> Either LowerError Module
 runtimeLirUnit target heapEras lirModule
@@ -5298,14 +5258,14 @@ runtimeLirUnit target heapEras lirModule
     definesEval (Module items) = helperSymbol HelperEval `elem` [functionName function | ItemFunction function <- items]
 
 -- | The code of the 'runtimeShapeHelpers' with the declarations that it
--- needs. The flag is 'lowerHeapEras'.
+-- needs. The flag is 'moduleHeapEras'.
 runtimeShapeItems :: LowerTarget -> Bool -> Either LowerError [Item]
 runtimeShapeItems target heapEras = do
   gcProgram <- either (Left . LowerCpsError . T.pack . show) Right entryGcProgram
   let options = libraryOptions target defaultModuleSettings {moduleHeapEras = heapEras}
   snd <$> runLower options gcProgram (\(LowerUnit env _) -> mapM_ (generateHelper env) (Set.toAscList runtimeShapeHelpers))
 
--- | A runtime Lir unit of a build with 'lowerHeapEras'. Its constant
+-- | A runtime Lir unit of a build with 'moduleHeapEras'. Its constant
 -- @AIHC_ERA_WORDS@ becomes one, so the runtime units give each heap object
 -- its era word, as the C runtime and the compiled code do. See
 -- core-libs/aihc-rts/native/aihc_constants.lir.
@@ -5365,14 +5325,14 @@ pointerTagsRuntimeUnit target lirModule@(Module items)
         | constantName constant == Symbol "AIHC_POINTER_ADDRESS_BITS" -> ItemConstant constant {constantValue = ConstantInt (negate (headerPointerTag + 1))}
       _ -> item
 
--- | The era words of each heap object: one with 'lowerHeapEras', and zero
+-- | The era words of each heap object: one with 'moduleHeapEras', and zero
 -- otherwise.
 eraWords :: LowerM Integer
-eraWords = getsUnit (\unit -> if unitHeapEras unit then 1 else 0)
+eraWords = getsUnit (\unit -> if moduleHeapEras (unitSettings unit) then 1 else 0)
 
 -- | Store the era of the runtime in the era word of a new heap object. The
 -- era word is at the given byte offset of the object. See
--- 'lowerHeapEras'.
+-- 'moduleHeapEras'.
 storeEra :: Operand -> Operand -> LowerM ()
 storeEra object offset = do
   let era = Symbol "aihc_heap_era"
@@ -5382,7 +5342,7 @@ storeEra object offset = do
   storeSlot HeapRegion I64 (typedOperand value) (typedOperand slot) 0
 
 -- | The words that a reservation compares with the room of the nursery.
--- With 'lowerHeapEras', each object of the reservation has one more word.
+-- With 'moduleHeapEras', each object of the reservation has one more word.
 -- Each object has one word or more, so twice the words are enough. The
 -- runtime takes the words of the reservation and doubles them in the same
 -- way. See aihc_reservation_bytes.
@@ -6027,7 +5987,7 @@ compilePrimitive ctx env vars runtimeRep name arguments =
           newBytes <- objectBytes "new" bytes
           freed <- emitValue "freed" I64 (Binary Sub I64 (typedOperand oldBytes) (typedOperand newBytes))
           end <- emitValue "freed_start" Ptr (PtrAdd object (typedOperand newBytes))
-          -- With 'lowerHeapEras', the era word follows the payload. It
+          -- With 'moduleHeapEras', the era word follows the payload. It
           -- moves to the new end, and the old era word becomes zero, as in
           -- aihc_byte_array_shrink.
           eras <- eraWords
@@ -6595,7 +6555,7 @@ compilePrimitive ctx env vars runtimeRep name arguments =
       base <- pointerValue ctx env mvar
       flag <- emitValue "full" I8 (LoadAtomic Acquire I8 (heapAddress base mvarFullOffset))
       emitValue "full" I64 (Convert ZExt I8 (typedOperand flag) I64)
-    checkPrimBounds = lowerCheckPrimBounds (envOptions (ctxEnv ctx))
+    checkPrimBounds = moduleCheckPrimBounds (envSettings (ctxEnv ctx))
     -- Leave the current block for one whose entry means the bounds check
     -- passed. The other successor reports the failure and never returns.
     boundsCheck invalid failure message = do
@@ -7822,7 +7782,7 @@ lowerExecutableMain runtimeOptions gcProgram = do
     void (callRuntime "aihc_runtime_default_options" [Ptr, I64] [] [OperandLiteral (LitSymbol optionsSymbol), OperandLiteral (LitInt (toInteger (BS.length optionBytes)))])
   _ <- callRuntime "aihc_program_arguments_initialize" [I32, Ptr] [] [OperandVar argc, OperandVar argv]
   _ <- callRuntime "aihc_program_environment_initialize" [] [] []
-  profilingCostCentres <- getsUnit unitProfileCostCentres
+  profilingCostCentres <- getsUnit (moduleProfileCostCentres . unitSettings)
   when profilingCostCentres $
     void (callRuntime "aihc_cost_profile_start" [Ptr] [] [capability])
   _ <- startMachine
@@ -8450,7 +8410,7 @@ applyPartial env context function continuation header groups values slow = do
   heldBytes <- emitValue "held_bytes" I64 (Binary Shl I64 (typedOperand held) (OperandLiteral (LitInt 3)))
   heldEnd <- emitValue "held_end" I64 (Binary Add I64 (typedOperand heldBytes) (OperandLiteral (LitInt 8)))
   totalBytes <- emitValue "total_bytes" I64 (Binary Shl I64 (typedOperand total) (OperandLiteral (LitInt 3)))
-  -- With 'lowerHeapEras', the object has one more word, its era word.
+  -- With 'moduleHeapEras', the object has one more word, its era word.
   eras <- eraWords
   size <- emitValue "size" I64 (Binary Add I64 (typedOperand totalBytes) (OperandLiteral (LitInt (8 + 8 * eras))))
   end <- emitValue "hp" Ptr (PtrAdd (contextHeap context) (typedOperand size))

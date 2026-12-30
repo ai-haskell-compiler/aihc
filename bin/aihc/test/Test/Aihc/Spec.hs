@@ -40,7 +40,7 @@ import Aihc.Json.Value qualified as J
 import Aihc.Hackage.Package (mkPackageName, showVersion)
 import Aihc.Hackage.Release (BootLibrary (..), emulatedGhc, lookupBootLibrary)
 import Aihc.Hackage.Unlit (LayoutChecks (..))
-import Aihc.Native (NativeTarget (..), OptimizationLevel (..), PositionIndependence (..), backendArchiver, backendCompiler, executableLinkArguments, hostNativeTarget, nativeTargetStoreDirectory)
+import Aihc.Native (NativeTarget (..), OptimizationLevel (..), backendArchiver, backendCompiler, hostNativeTarget, nativeTargetStoreDirectory)
 import Aihc.PackagePlan (CoreProvider (..), PackagePlan (..), PlanOrigin (..), canonicalPackageName, coreProviderSourcePath, coreProviders)
 import Aihc.PackagePlan.Project (ProjectSelection (..))
 import Aihc.PackagePlan.Source (moduleDepsDigest, parseInterfaceFile, parsedFileDeps)
@@ -111,7 +111,6 @@ import Test.Aihc.SeedStore
     acquireOptimizedPrimStore,
     acquireOptimizedStore,
     acquireTemplateHaskellStore,
-    acquireLlvmLtoStore,
     acquireLtoStore,
     acquirePrimStore,
     buildHostTarget,
@@ -209,6 +208,7 @@ tests =
                        testCase "gives the reexports of a sub-library to the other components of its package" (test_buildSubLibraryReexport coreStore),
                        testCase "starts each executable with the main module that its main-is file declares" (test_buildMainModule coreStore),
                        testCase "removes the literate markup with the unlit program of the component" (test_buildLiterateFilter coreStore),
+                       testCase "reports instances of a type family that conflict in two imported modules" (test_buildFamilyConflict coreStore),
                        testCase "gives no warning for the generated entry module" (test_buildEntryWarnings coreStore),
                        testCase "gives the same objects and executable in each build directory" (test_buildReproducible coreStore),
                        testCase "compiles cxx-sources and links the C++ standard library" (test_buildCxxSources coreStore),
@@ -276,11 +276,7 @@ tests =
                              testCase "switches the thread in a loop that reads an evaluated thunk" (test_ltoEvaluatedLoop ltoStore),
                              testCase "runs a safe foreign call of a shared thunk one time" (test_ltoSafeCallThunk ltoStore),
                              testCase "removes the assertions that the level and the options ignore" (test_ltoIgnoreAsserts ltoStore)
-                           ],
-                       -- The llvm target links a --lto build through LLVM's own
-                       -- link-time optimization, so its store is separate as well.
-                       withResource acquireLlvmLtoStore releaseSeedStore $ \llvmLtoStore ->
-                         testCase "optimizes the whole program of the llvm target at link time" (test_ltoLlvm llvmLtoStore)
+                           ]
                      ],
                    testGroup
                      "install"
@@ -416,7 +412,6 @@ nativeArtifactExtension target =
   case target of
     AppleArm64 -> ".lir"
     LinuxAmd64 _ -> ".lir"
-    Llvm -> ".ll"
     Wasm32Wasip3 -> ".s"
 
 -- | The target an install test names.
@@ -1633,6 +1628,66 @@ test_buildVisibleFacts getStore =
     withoutInstance <- try (void runBuild) :: IO (Either IOException ())
     assertBool "the build stops without the instance" (either (const True) (const False) withoutInstance)
 
+-- | Two instances of an open type family conflict when no module below sees
+-- both. The first module that imports both reports them, also when it has
+-- only imports, and after a change of one module. A program that sees one of
+-- the instances has no conflict. Before, a build took the first equation
+-- that matched, and a program could read a number as a list.
+test_buildFamilyConflict :: IO SeedStore -> Assertion
+test_buildFamilyConflict getStore =
+  withBuildModuleSandbox getStore "aihc-family-conflict" $ \sandbox _fixtureRoot _storeRoot options -> do
+    let buildRoot = sandboxRoot sandbox </> "build"
+        sourceRoot = sandboxRoot sandbox </> "source"
+        output = sandboxRoot sandbox </> "program"
+        writeModule name = writeFile (sourceRoot </> name <> ".hs") . unlines . ("{-# LANGUAGE TypeFamilies #-}" :) . (("module " <> name <> " where") :)
+        writeMain imports body = writeModule "Main" (map ("import " <>) imports <> ["main :: IO ()", "main = putStrLn (" <> body <> ")"])
+        runBuild =
+          build
+            options
+              { buildInput = sourceRoot </> "Main.hs",
+                buildSourceDirectories = [sourceRoot],
+                buildPackageConstraints = [],
+                buildBuildRoot = Just buildRoot,
+                buildOutput = Just output
+              }
+        expectOutput change expected = do
+          void runBuild
+          (status, out, _) <- readProcessWithExitCode output [] ""
+          assertEqual ("exit status " <> change) ExitSuccess status
+          assertEqual ("stdout " <> change) expected out
+        expectConflict change place = do
+          result <- try (void runBuild) :: IO (Either IOException ())
+          case result of
+            Right () -> assertFailure ("the build must fail " <> change)
+            Left failure -> do
+              let message = ioeGetErrorString failure
+                  conflicts =
+                    [ "conflicting family instance declarations: ‘" <> first <> " and ‘" <> second
+                    | (first, second) <- [(ofNumber, ofList), (ofList, ofNumber)]
+                    ]
+                  ofNumber = "type instance F Int = Int’ in the module Number"
+                  ofList = "type instance F a = [Char]’ in the module List"
+              assertBool ("names the two instances " <> change <> ": " <> message) (any (`isInfixOf` message) conflicts)
+              assertBool ("names the place " <> change <> ": " <> message) (place `isInfixOf` message)
+        writeList right = writeModule "List" ["import Family", "type instance F a = " <> right, "type instance G a [b] = Int", "open :: Box a -> F a", "open (Box x) = x"]
+    createDirectoryIfMissing True sourceRoot
+    writeModule "Family" ["type family F a", "type family G a b", "data Box a = Box (F a)"]
+    writeModule "Number" ["import Family", "type instance F Int = Int", "type instance G [a] b = Int", "box :: Box Int", "box = Box 3"]
+    writeList "[Char]"
+    writeMain ["Number"] "case box of { _ -> \"one\" }"
+    expectOutput "with one instance" "one\n"
+    writeMain ["Number", "List"] "open box"
+    expectConflict "with both instances" "Main.hs:2:1"
+    writeMain ["List", "Number"] "open box"
+    expectConflict "in the other order" "Main.hs:2:1"
+    writeModule "Both" ["import Number", "import List"]
+    writeMain ["Both"] "\"no use\""
+    expectConflict "in a module without declarations" "Both.hs:2:1"
+    writeList "a"
+    expectOutput "after the instance agrees" "no use\n"
+    writeList "[Char]"
+    expectConflict "after the instance changed again" "Both.hs:2:1"
+
 -- | A build runs the splices of a module again after a change of a file
 -- that a splice gave to @addDependentFile@. The change is in no Haskell
 -- source. Before, the build ignored @addDependentFile@, so the program kept
@@ -2256,11 +2311,6 @@ test_lto getStore =
     reused <- install installOptions
     assertEqual "lto install reuses the module" ["Demo"] (installReusedModules reused)
 
--- | A @--lto@ build of the @llvm@ target compiles every object to LLVM
--- bitcode: the program, the entry, the runtime units and the C sources of
--- the packages. The link then optimizes them as one module. The
--- executables run, and a link bundle records the arguments of that link,
--- so that @link-exe@ optimizes the same way.
 -- | At @-O2@, @integerFromAddr@ reads the memory at the time of the call.
 -- Before, the read did not use the state token, so the optimizer moved the
 -- first read after the second write. Then the program wrote @(2,2)@.
@@ -2461,60 +2511,6 @@ test_ltoIgnoreAsserts getStore =
       assertEqual (name <> " exit status") ExitSuccess status
       assertEqual (name <> " stdout") expected stdout
       assertEqual (name <> " stderr") "" stderr
-
-test_ltoLlvm :: IO SeedStore -> Assertion
-test_ltoLlvm getStore =
-  withBuildPackageSandbox getStore "aihc-lto-llvm" $ \sandbox buildRoot options -> do
-    let root = sandboxRoot sandbox
-        storeRoot = root </> "store"
-        target = Llvm
-        targetRoot = buildRoot </> nativeTargetStoreDirectory target
-        ltoOptions = options {buildTarget = target, buildOptimization = O2}
-    outputs <- build ltoOptions
-    assertEqual "built executables" [targetRoot </> "bin" </> "greet", targetRoot </> "bin" </> "shout"] outputs
-    forM_ [("greet", "hello, build\n"), ("shout", "build!\n")] $ \(name, expected) -> do
-      let executableRoot = targetRoot </> "exe" </> name
-      assertBitcode (executableRoot </> "lto" </> "program" </> "program.o")
-      assertBitcode (executableRoot </> "entry.o")
-      (status, stdout, stderr) <- readProcessWithExitCode (targetRoot </> "bin" </> name) [] ""
-      assertEqual (name <> " exit status") ExitSuccess status
-      assertEqual (name <> " stdout") expected stdout
-      assertEqual (name <> " stderr") "" stderr
-    -- The runtime units and the C sources of aihc-rts are bitcode as well.
-    rtsPackage <- seededPackagePath storeRoot target "aihc-rts"
-    runtimeObjects <- filter ((== ".o") . takeExtension) <$> listDirectory (rtsPackage </> "cbits")
-    assertBool "the runtime has objects" (not (null runtimeObjects))
-    forM_ runtimeObjects $ \object -> assertBitcode (rtsPackage </> "cbits" </> object)
-    -- A bundle records the arguments of the link, and link-exe optimizes
-    -- the program the same way.
-    let bundles = root </> "bundles"
-        linked = root </> "linked" </> "greet"
-    _ <- build ltoOptions {buildNoLink = True, buildOutput = Just bundles}
-    bundleManifest <- either assertFailure pure =<< readLinkBundle (linkBundleManifestPath (bundles </> "greet"))
-    -- On x86-64, the link also disables LLVM shrink-wrapping (#2566).
-    let shrinkWrapArguments
-          | System.Info.arch /= "x86_64" = []
-          | System.Info.os == "darwin" = ["-Wl,-mllvm,-enable-shrink-wrap=false"]
-          | otherwise = ["-Wl,-plugin-opt=-enable-shrink-wrap=false"]
-    assertEqual "bundle records the LLVM link arguments" (executableLinkArguments PositionIndependent Llvm <> ["-flto", "-O2"] <> shrinkWrapArguments <> ["-lm", "-lpthread"]) (filter (not . ("inputs/" `isPrefixOf`)) (linkBundleArguments bundleManifest))
-    -- The link reads no archive: the wrapper objects of the packages are
-    -- among the objects, and the C objects were already.
-    assertEqual "bundle lists no archive" [] (filter (".a" `isSuffixOf`) (linkBundleArguments bundleManifest))
-    assertBool "bundle lists the program object" (any ("program.o" `isSuffixOf`) (linkBundleArguments bundleManifest))
-    assertBool "bundle lists a capi wrapper of aihc-base" (any (".capi.o" `isSuffixOf`) (linkBundleArguments bundleManifest))
-    removeDirectoryRecursive storeRoot
-    runLinkExe LinkExeOptions {linkExeBundle = bundles </> "greet", linkExeOutputFile = linked}
-    (status, stdout, stderr) <- readProcessWithExitCode linked [] ""
-    assertEqual "linked executable exit status" ExitSuccess status
-    assertEqual "linked executable stdout" "hello, build\n" stdout
-    assertEqual "linked executable stderr" "" stderr
-
--- | The file is LLVM bitcode: the raw stream, or the wrapper Darwin puts
--- around it.
-assertBitcode :: FilePath -> Assertion
-assertBitcode path = do
-  magic <- BS.take 4 <$> BS.readFile path
-  assertBool ("LLVM bitcode: " <> path) (magic `elem` [BS.pack [0x42, 0x43, 0xC0, 0xDE], BS.pack [0xDE, 0xC0, 0x17, 0x0B]])
 
 -- | A workspace package that exposes a module of aihc-base makes an import
 -- of that module ambiguous.
@@ -3075,10 +3071,10 @@ test_toolchainIdentityMacro =
     assertBool "the toolchain identity changes" (before /= after)
 
 -- | The C compiler, its target arguments, and the archiver of the host
--- target. A host without a native target uses the LLVM target.
+-- target.
 hostToolchain :: IO (FilePath, [String], FilePath)
 hostToolchain = do
-  let target = fromMaybe Llvm hostNativeTarget
+  let target = buildHostTarget
   (compiler, arguments) <- backendCompiler target
   compilerPath <- locateTool compiler
   archiverPath <- locateTool =<< backendArchiver target
@@ -5714,10 +5710,9 @@ test_parseDependencyFile = do
 -- wrappers again even though no Haskell source changed.  The module object
 -- does not read the header, so the module does not compile again.
 --
--- This installs for the LLVM target rather than a named one.  A wrapper
--- includes headers, and a host has only the headers of its own platform
--- unless it was given a cross SDK, which this check is not; the LLVM target
--- compiles C for whatever host runs the test.
+-- This installs for the target of the host.  A wrapper includes headers, and
+-- a host has only the headers of its own platform unless it was given a cross
+-- SDK, which this check is not.
 test_installCapi :: IO SeedStore -> Assertion
 test_installCapi getStore =
   withSandbox getStore "aihc-install-capi" $ \sandbox -> do
@@ -5726,7 +5721,7 @@ test_installCapi getStore =
         sourceDir = sourceRoot </> "src"
         includeDir = sourceRoot </> "include"
         header = includeDir </> "demo_capi.h"
-        options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing Llvm Nothing defaultPlanOptions
+        options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing buildHostTarget Nothing defaultPlanOptions
     createDirectoryIfMissing True sourceDir
     createDirectoryIfMissing True includeDir
     writeFile
@@ -6315,7 +6310,7 @@ test_installCapiCType getStore =
     let sourceRoot = sandboxRoot sandbox </> "source"
         sourceDir = sourceRoot </> "src"
         includeDir = sourceRoot </> "include"
-        options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing Llvm Nothing defaultPlanOptions
+        options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing buildHostTarget Nothing defaultPlanOptions
     createDirectoryIfMissing True sourceDir
     createDirectoryIfMissing True includeDir
     writeFile

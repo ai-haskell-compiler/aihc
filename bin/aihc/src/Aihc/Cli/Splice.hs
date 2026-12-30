@@ -133,7 +133,7 @@ withSpliceOptions :: SpliceOptions -> ModuleCompileConfig -> ModuleCompileConfig
 withSpliceOptions options config =
   spliceConfig
     SpliceSettings
-      { settingsNativeTarget = nativeEngineTarget (compileTarget config),
+      { settingsNativeTarget = hostNativeTarget,
         settingsNativePackages = spliceNativePackages options,
         settingsSandboxing = spliceSandboxing options,
         settingsNativeLevel = (compileOptimization config, compileLto config),
@@ -172,14 +172,6 @@ data SpliceEngine
     WasmEngine
   | -- | A native program for the target, with no sandbox.
     NativeEngine !NativeTarget
-
--- | The native target of the program that runs splices for a build with
--- the target. The host must run the program, so a build for a different
--- target uses the target of the host.
-nativeEngineTarget :: NativeTarget -> Maybe NativeTarget
-nativeEngineTarget target
-  | targetRunsOnHost target = Just target
-  | otherwise = hostNativeTarget
 
 -- | The target of the packages of an engine.
 engineTarget :: SpliceEngine -> NativeTarget
@@ -551,13 +543,12 @@ withSpliceEngine caches reporter engine settings withTools request packageDirect
 -- 'Nothing' if the image cannot load the code of the package:
 --
 -- * The loader reads only the objects that the object writers of aihc
---   make. The 'Llvm' target and the C compiler make other objects, such as
---   the objects of the @capi@ wrappers and of the foreign source files
+--   make. The C compiler makes other objects, such as the objects of the @capi@ wrappers and of the foreign source files
 --   that a splice of a copied module added.
 -- * With LTO, the modules have no objects. The link compiles their code.
 loadableObjects :: SpliceSettings -> NativeTarget -> SpliceRequest -> InstallResult -> IO (Maybe [FilePath])
 loadableObjects settings target request installed
-  | target == Llvm || snd (settingsNativeLevel settings) = pure Nothing
+  | snd (settingsNativeLevel settings) = pure Nothing
   | otherwise = do
       wrappers <- (<>) <$> capiWrapperObjects root <*> spliceForeignObjects root
       if null wrappers

@@ -4,7 +4,6 @@ module Test.Amd64.Spec (tests) where
 
 import Aihc.Amd64.Lir (compileLirObject, compileLirStatements)
 import Aihc.Amd64.Text (renderAmd64Statements)
-import Aihc.Cli.Backend (BackendOutput (..))
 import Aihc.Lir.Lower (amd64PortableTarget, amd64Target)
 import Aihc.Native (Amd64Level (..), NativeTarget (LinuxAmd64))
 import Data.Maybe (fromMaybe)
@@ -61,7 +60,7 @@ portableTests = do
         backendCompile = \lirModule -> do
           assembly <- either (Left . show) (Right . renderAmd64Statements) (compileLirStatements Amd64Portable lirModule)
           case filter (`elem` modernInstructions) (T.words assembly) of
-            [] -> either (Left . show) (Right . BackendObject) (compileLirObject Amd64Portable lirModule)
+            [] -> either (Left . show) Right (compileLirObject Amd64Portable lirModule)
             found -> Left ("portable code has modern instructions: " <> show found)
       }
     (\source -> any (`elem` changedOperations) (T.words source))
@@ -82,6 +81,5 @@ nativeBackend = do
         backendClangArguments = ["--target=x86_64-unknown-linux-gnu", "-pie"],
         backendRuns = (arch == "x86_64" && os == "linux") || forced,
         backendAllocationKey = "linux-amd64",
-        backendSourceExtension = ".o",
-        backendCompile = either (Left . show) (Right . BackendObject) . compileLirObject Amd64Modern
+        backendCompile = either (Left . show) Right . compileLirObject Amd64Modern
       }

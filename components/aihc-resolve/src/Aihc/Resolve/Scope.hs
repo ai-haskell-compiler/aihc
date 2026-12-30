@@ -2025,7 +2025,7 @@ declRecordFieldOwners decl =
 
 -- | The constructors that one declaration names. Built-in syntax such as
 -- @(,)@, @(# | #)@ and @[]@ binds no name: a use of it resolves to
--- 'ResolvedSyntax' without consulting the scope, so the scope holds no
+-- 'EntitySyntax' without consulting the scope, so the scope holds no
 -- entry for it.
 dataConDeclConstructors :: DataConDecl -> [UnqualifiedName]
 dataConDeclConstructors dataConDecl =

@@ -440,7 +440,7 @@ checkStandaloneDerivingPlan extensions writtenDecl =
           | otherwise -> do
               kinds <- getKinds
               -- The instance instantiates the kind variables of the class
-              -- afresh, as in 'checkAttachedDerivingPlan'.
+              -- afresh, as in 'checkAttachedDerivingPlans'.
               classKindSubst <- Map.fromList <$> mapM (\tyVar -> (,) (tvUnique tyVar) <$> freshKindMeta) (ciKindTyVars classInfo)
               let classParamKinds = map (applySubst classKindSubst . tvKind) (ciTyVars classInfo)
               checkedHead <- zipWithM (checkSurfaceType tvEnv) headArguments classParamKinds
