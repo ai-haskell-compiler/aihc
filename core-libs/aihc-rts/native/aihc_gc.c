@@ -7483,8 +7483,21 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
         }
       }
     }
+    /* The trace of the graph reads and writes the local heap of this
+       capability alone, as the trace of the other survivors does, so it runs
+       without the heap lock too. The roots do not have their new addresses
+       yet. Another capability can read a record of a thread of this
+       capability now, but it does not follow a pointer into this local heap.
+       See "Implementation status" in
+       docs/multi-threaded-rts-design.md. */
+    if (context.concurrent) {
+      aihc_heap_unlock(machine);
+    }
     aihc_trace(&context);
     aihc_weak_promote_keys(&context);
+    if (context.concurrent) {
+      aihc_heap_lock(machine);
+    }
     /* The graph went into gen2, so the copied bytes are its size. */
     if (escape_value_count != 0) {
       aihc_histogram_add(
@@ -8802,9 +8815,12 @@ int aihc_promote_thread_copy(AihcCapability *capability, AihcThread *thread) {
                .originals = &work->promote_originals,
                .pending = &work->promote_pending,
                .copy_thunks = capability->current_thread == NULL}};
-  /* Other capabilities add stacks to the machine list under the lock. */
+  /* Other capabilities add stacks to the machine list under the lock, and
+     they change the blackhole queues of the thread. The graph is in the local
+     heap of this capability, so its copy needs no lock. */
   aihc_object_lock(machine);
   aihc_push_copy_roots(&push, thread);
+  aihc_object_unlock(machine);
   while (!push.copy.blocked) {
     if (push.copy.copied_bytes + push.frame_bytes > AIHC_PUSH_COPY_BYTES) {
       push.copy.blocked = 1;
@@ -8820,13 +8836,16 @@ int aihc_promote_thread_copy(AihcCapability *capability, AihcThread *thread) {
   int copied = !push.copy.blocked;
   if (copied) {
     push.rewrite = 1;
+    /* A different capability can have changed a root after the first visit.
+       It stores only global objects, which stay as they are. */
+    aihc_object_lock(machine);
     aihc_push_copy_roots(&push, thread);
+    aihc_object_unlock(machine);
     for (size_t index = 0; index < push.frames.count; ++index) {
       aihc_push_copy_frame(&push, push.frames.items[index]);
     }
   }
   aihc_promote_restore(&push.copy);
-  aihc_object_unlock(machine);
   aihc_gen2_account(machine, push.copy.gen2_slot_bytes);
   free(push.seen.slots);
   free(push.frames.items);
@@ -8937,16 +8956,22 @@ static int aihc_push_reaches_gen1(AihcCapability *capability,
   AihcPushCheck check = {
       .promotion = {.machine = machine, .capability = capability}};
   AihcPromotion *promotion = &check.promotion;
-  aihc_object_lock(machine);
   for (uint64_t index = 0; index < count && !promotion->reaches_gen1; ++index) {
     AihcThread *thread = threads[index];
+    AihcValueWorklist tops = {0};
+    /* The lock guards the queues of the thread and the machine list of
+       stacks. The frames and the graph belong to this capability. */
+    aihc_object_lock(machine);
     aihc_visit_one_thread_roots(machine, thread, aihc_push_check_slot, &check);
     for (const AihcStack *stack = machine->stacks; stack != NULL;
          stack = stack->next) {
-      if (stack->thread != thread) {
-        continue;
+      if (stack->thread == thread && stack->top != NULL) {
+        aihc_value_worklist_push(&tops, stack->top);
       }
-      AihcValue *frame = stack->top;
+    }
+    aihc_object_unlock(machine);
+    while (tops.count != 0) {
+      AihcValue *frame = tops.items[--tops.count];
       while (frame != NULL && aihc_region_kind(frame) == AIHC_REGION_STACK &&
              !promotion->reaches_gen1) {
         unsigned generation = aihc_chunk_generation(aihc_stack_chunk_of(frame));
@@ -8964,6 +8989,7 @@ static int aihc_push_reaches_gen1(AihcCapability *capability,
         frame = aihc_untag(frame->fields[0]);
       }
     }
+    free(tops.items);
   }
   int found;
   do {
@@ -8983,7 +9009,6 @@ static int aihc_push_reaches_gen1(AihcCapability *capability,
       }
     }
   } while (found && !promotion->reaches_gen1);
-  aihc_object_unlock(machine);
   int reaches_gen1 = promotion->reaches_gen1;
   free(promotion->seen.slots);
   free(promotion->check.items);

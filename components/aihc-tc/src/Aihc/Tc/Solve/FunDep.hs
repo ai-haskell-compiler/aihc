@@ -44,7 +44,7 @@ import Aihc.Tc.Solve.KindMatch (matchInstanceKinds)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (zonkPred, zonkType)
-import Control.Monad (filterM, foldM, forM, forM_, unless, void, when, zipWithM_, (<=<))
+import Control.Monad (filterM, foldM, forM, forM_, unless, void, when, zipWithM_)
 import Data.Function (on)
 import Data.List (nubBy)
 import Data.Map.Strict qualified as Map
@@ -108,7 +108,15 @@ improveFunDepsWith early givens constraints = do
       expandedGivens <- givenEqualityCopies <$> superClassClosure givens
       let siblings = map fst improvable
       before <- mapM (zonkPred . ctPred) constraints
-      forM_ improvable (uncurry (improveConstraint early expandedGivens siblings 0))
+      -- An improvement cannot change a constraint with no meta variable.
+      -- Such a constraint stays in the sibling list, where it improves the
+      -- other constraints. See 'improveThroughContext'. But a given can have
+      -- a meta variable, and each constraint can improve that given.
+      open <-
+        if any predicateMentionsMeta expandedGivens
+          then pure improvable
+          else filterM (fmap predicateMentionsMeta . zonkPred . fst) improvable
+      forM_ open (uncurry (improveConstraint early expandedGivens siblings 0))
       after <- mapM (zonkPred . ctPred) constraints
       pure (before /= after)
 
@@ -493,12 +501,47 @@ improveFromPredicate givens info dependency constraint other =
                         -- differ. With @type instance LabelOf (CC ref) =
                         -- CCLabel@, the determiners @LabelOf (CC t0)@ and
                         -- @LabelOf (CC ref)@ are both @CCLabel@.
-                        let reduce = mapM (reduceTypeFamilies <=< zonkType) . rewrite
-                        sameTypes <$> reduce arguments' <*> reduce otherArguments'
+                        --
+                        -- Most pairs have two different constructors or
+                        -- variables, and no reduction makes them equal.
+                        own <- mapM zonkType (rewrite arguments')
+                        others <- mapM zonkType (rewrite otherArguments')
+                        if or (zipWith staysApart own others)
+                          then pure False
+                          else sameTypes <$> mapM reduceTypeFamilies own <*> mapM reduceTypeFamilies others
               when equal $
                 improveEqualities givens (determined dependency arguments') (determined dependency otherArguments')
             _ -> pure ()
     _ -> pure ()
+
+-- | Whether two types stay different when the solver reduces the type
+-- families in them. The types must be zonked. The result 'False' also means
+-- that the answer is not known.
+staysApart :: TcType -> TcType -> Bool
+staysApart left right =
+  case (left, right) of
+    (TcTyVar leftVariable, TcTyVar rightVariable) -> tvUnique leftVariable /= tvUnique rightVariable
+    (TcMetaTv leftMeta, TcMetaTv rightMeta) -> leftMeta /= rightMeta
+    (TcTyConApp leftTyCon _ leftArguments, TcTyConApp rightTyCon _ rightArguments)
+      | tyConIsGenerative leftTyCon,
+        tyConIsGenerative rightTyCon ->
+          leftTyCon /= rightTyCon || (sameNumber leftArguments rightArguments && or (zipWith staysApart leftArguments rightArguments))
+    _ -> (constructed left && variable right) || (variable left && constructed right) || (isMeta left && isRigid right) || (isRigid left && isMeta right)
+  where
+    sameNumber leftTypes rightTypes = length leftTypes == length rightTypes
+    constructed ty =
+      case ty of
+        TcTyConApp tyCon _ _ -> tyConIsGenerative tyCon
+        _ -> False
+    variable ty = isMeta ty || isRigid ty
+    isMeta ty =
+      case ty of
+        TcMetaTv {} -> True
+        _ -> False
+    isRigid ty =
+      case ty of
+        TcTyVar {} -> True
+        _ -> False
 
 sameTypes :: [TcType] -> [TcType] -> Bool
 sameTypes left right = length left == length right && and (zipWith sameType left right)

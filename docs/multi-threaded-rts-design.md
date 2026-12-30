@@ -126,6 +126,8 @@ A capability in the idle wait does not count as running, and it does not leave t
 A parked capability counts as running, so the deadlock test does not miss its thread.
 One recursive runtime lock guards the shared state outside the collections: the allocators, the stack list, the stable names, the shading of a gen2 cycle, and the promotions.
 The same lock guards the MVars, the transactions, the timers, and the claims, the updates, and the queues of global thunks.
+A take or a put that does not wait takes no lock when the MVar is young and has no waiter.
+Only the threads of one capability reach a young MVar, and only they add a waiter to it.
 Thus a thread that blocks on a thunk of another capability attaches itself under the lock, and the blackhole messages are not necessary yet.
 An update that finds the queue of another thread gives the value to its waiters.
 No holder of the runtime lock collects: a promotion that can collect runs before the lock.
@@ -181,6 +183,11 @@ Between these two steps, it traces its local heap without a lock, so local colle
 Each capability has its own collector worklists and its own set of the marked static objects and frames.
 The trace takes the stacks of the threads of its capability under the lock, because other capabilities add stacks to the list of the machine.
 It claims the global thunks of the update frames that it scans after it takes the lock again.
+A collection for an escape or for a moved thread first traces the graph of the moved values, also without the lock.
+During this trace, the records of the threads of the capability can still name the old addresses of moved objects.
+Thus no other capability can follow a pointer from such a record into the local heap, also when it holds the lock.
+It can compare such a pointer, copy it, or replace it with a pointer to a global object.
+The copy of a moved thread and its test for gen1 objects hold the lock only while they visit the roots of the thread and find its stack.
 The global blackhole queues of a thread come before its young queues, so another capability that walks the queues of a thread stops at a global queue.
 A promotion takes no heap lock: it copies into gen2 segments of its own capability, and only the segment lists of the size classes take a lock.
 The region table has a lock of its own.

@@ -2637,7 +2637,7 @@ kindNeedsZonkIn kinds state kind =
     -- Most kinds are 'Type'. It needs no lookup of its constructor.
     KType -> False
     TcTyConApp tyCon kindArguments arguments
-      | not (isPlainKindTyCon kinds tyCon),
+      | not (tyConIsGenerative tyCon || isPlainKindTyCon kinds tyCon),
         Just synonym <- kindSynonymIn state tyCon,
         Just {} <- tsiBody synonym,
         length arguments >= length (tsiParams synonym) ->

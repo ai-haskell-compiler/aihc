@@ -611,21 +611,19 @@ rejectMeta context maybeMeta =
 
 firstMetaTcAnnotation :: TcAnnotation -> Maybe Unique
 firstMetaTcAnnotation ann =
-  firstJusts
-    ( firstMetaType (tcAnnType ann)
-        : map firstMetaType (tcAnnTypeArgs ann)
-        ++ map firstMetaEvTerm (tcAnnEvidenceTerms ann)
-        ++ map firstMetaEvTerm (tcAnnEvidenceBinders ann)
-        ++ map firstMetaType (tcAnnTermArgTypes ann)
-    )
+  firstMetaType (tcAnnType ann)
+    <|> firstOf firstMetaType (tcAnnTypeArgs ann)
+    <|> firstOf firstMetaEvTerm (tcAnnEvidenceTerms ann)
+    <|> firstOf firstMetaEvTerm (tcAnnEvidenceBinders ann)
+    <|> firstOf firstMetaType (tcAnnTermArgTypes ann)
 
 firstMetaClassAnnotation :: TcClassAnnotation -> Maybe Unique
 firstMetaClassAnnotation classAnnotation =
-  firstJusts (map (firstMetaType . TcTyVar) (tcClassKindTyVars classAnnotation))
-    <|> firstJusts (map (firstMetaType . tcDictBinderType) (tcClassSuperClasses classAnnotation))
-    <|> firstJusts (map firstMetaClassMethodAnnotation (tcClassMethods classAnnotation))
-    <|> firstJusts (map (firstMetaType . snd) (tcClassDefaultSignatures classAnnotation))
-    <|> firstJusts (map firstMetaTypeFamilyInstance (mapMaybe atiDefault (tcClassAssociatedTypes classAnnotation)))
+  firstOf (firstMetaType . TcTyVar) (tcClassKindTyVars classAnnotation)
+    <|> firstOf (firstMetaType . tcDictBinderType) (tcClassSuperClasses classAnnotation)
+    <|> firstOf firstMetaClassMethodAnnotation (tcClassMethods classAnnotation)
+    <|> firstOf (firstMetaType . snd) (tcClassDefaultSignatures classAnnotation)
+    <|> firstOf firstMetaTypeFamilyInstance (mapMaybe atiDefault (tcClassAssociatedTypes classAnnotation))
 
 firstMetaClassMethodAnnotation :: TcClassMethodAnnotation -> Maybe Unique
 firstMetaClassMethodAnnotation method =
@@ -652,7 +650,7 @@ firstMetaDerivingContext :: TcDerivingContext -> Maybe Unique
 firstMetaDerivingContext context =
   case context of
     TcDerivingInferContext -> Nothing
-    TcDerivingExplicitContext predicates -> firstJusts (map firstMetaPred predicates)
+    TcDerivingExplicitContext predicates -> firstOf firstMetaPred predicates
 
 firstMetaInstanceAnnotation :: TcInstanceAnnotation -> Maybe Unique
 firstMetaInstanceAnnotation ann =
@@ -684,21 +682,21 @@ firstMetaCoerced body =
         ++ [firstMetaEvTerm evidence | Just evidence <- [tcCoercedEvidence body]]
         ++ [firstMetaCoercion proof | Just proof <- [tcCoercedDictionaryCast body]]
         ++ [ firstMetaMethodCast (tcCoercedMethodCast method)
-               <|> firstJusts (map (firstMetaType . tvKind) (tcCoercedMethodTyVars method))
-               <|> firstJusts (map firstMetaPred (tcCoercedMethodPredicates method))
+               <|> firstOf (firstMetaType . tvKind) (tcCoercedMethodTyVars method)
+               <|> firstOf firstMetaPred (tcCoercedMethodPredicates method)
                <|> firstJusts [firstMetaCoercion proof | Just proof <- tcCoercedMethodPredicateCasts method]
-               <|> firstJusts (map firstMetaType (concat (tcCoercedMethodSelectorTypes method)))
+               <|> firstOf firstMetaType (concat (tcCoercedMethodSelectorTypes method))
            | method <- tcCoercedMethods body
            ]
     )
 
 firstMetaDictBinderAnnotation :: TcDictBinderAnnotation -> Maybe Unique
 firstMetaDictBinderAnnotation ann =
-  firstJusts (map firstMetaType (tcDictBinderArgs ann)) <|> firstMetaType (tcDictBinderType ann)
+  firstOf firstMetaType (tcDictBinderArgs ann) <|> firstMetaType (tcDictBinderType ann)
 
 firstMetaDataFamilyInstance :: DataFamilyInstanceInfo -> Maybe Unique
 firstMetaDataFamilyInstance info =
-  firstMetaType (dfiiFamilyType info) <|> firstJusts (map firstMetaDataConInfo (dfiiConstructors info))
+  firstMetaType (dfiiFamilyType info) <|> firstOf firstMetaDataConInfo (dfiiConstructors info)
 
 firstMetaTypeFamilyInstance :: TypeFamilyInstanceInfo -> Maybe Unique
 firstMetaTypeFamilyInstance info =
@@ -720,9 +718,9 @@ firstMetaFieldRep :: FieldRep -> Maybe Unique
 firstMetaFieldRep rep =
   case rep of
     RepStored ty _ -> firstMetaType ty
-    RepUnpack _ leaves -> firstJusts (map firstMetaFieldRep leaves)
+    RepUnpack _ leaves -> firstOf firstMetaFieldRep leaves
     RepCast _ arguments inner ->
-      firstJusts (map firstMetaType arguments) <|> firstMetaFieldRep inner
+      firstOf firstMetaType arguments <|> firstMetaFieldRep inner
 
 firstMetaEvTerm :: EvTerm -> Maybe Unique
 firstMetaEvTerm evTerm =
@@ -732,7 +730,7 @@ firstMetaEvTerm evTerm =
     EvGiven pred' ->
       firstMetaPred pred'
     EvDict _ _ typeArgs evidence ->
-      firstJusts (map firstMetaType typeArgs ++ map firstMetaEvTerm evidence)
+      firstOf firstMetaType typeArgs <|> firstOf firstMetaEvTerm evidence
     EvCoercible _ left right ->
       firstMetaType left <|> firstMetaType right
     EvWithDict _ arguments fieldType _ targetArguments proof ->
@@ -742,11 +740,11 @@ firstMetaEvTerm evTerm =
     EvCoercion coercion ->
       firstMetaCoercion coercion
     EvSuperClass evidence _ sourcePredicate fieldTypes _ ->
-      firstMetaEvTerm evidence <|> firstMetaPred sourcePredicate <|> firstJusts (map firstMetaType fieldTypes)
+      firstMetaEvTerm evidence <|> firstMetaPred sourcePredicate <|> firstOf firstMetaType fieldTypes
     EvCast evidence coercion ->
       firstMetaEvTerm evidence <|> firstMetaCoercion coercion
     EvTypeable _ ty _ kindArguments arguments ->
-      firstMetaType ty <|> firstJusts [firstMetaType kind <|> firstMetaEvTerm evidence | (kind, evidence) <- kindArguments] <|> firstJusts (map firstMetaEvTerm arguments)
+      firstMetaType ty <|> firstJusts [firstMetaType kind <|> firstMetaEvTerm evidence | (kind, evidence) <- kindArguments] <|> firstOf firstMetaEvTerm arguments
     EvTypeableLiteral _ ty _ _ evidence ->
       firstMetaType ty <|> firstMetaEvTerm evidence
     EvTypeableApp _ function argument functionEvidence argumentEvidence ->
@@ -754,7 +752,7 @@ firstMetaEvTerm evTerm =
     EvTypeLit _ ty _ ->
       firstMetaType ty
     EvHasField _ arguments recordType fieldType _ _ ->
-      firstJusts (map firstMetaType (recordType : fieldType : arguments))
+      firstOf firstMetaType (recordType : fieldType : arguments)
     EvTypeLam variable body ->
       firstMetaType (tvKind variable) <|> firstMetaEvTerm body
     EvDictLam predicate binderType body ->
@@ -796,15 +794,15 @@ firstMetaCoercion coercion =
     FunCo domain range -> firstMetaCoercion domain <|> firstMetaCoercion range
     ForAllCo _ body -> firstMetaCoercion body
     TyConAppCo _ arguments coercions kindCoercions ->
-      firstJusts (map firstMetaType arguments <> map firstMetaCoercion (coercions <> kindCoercions))
+      firstOf firstMetaType arguments <|> firstOf firstMetaCoercion coercions <|> firstOf firstMetaCoercion kindCoercions
     AxiomInstCo _ typeArgs ->
-      firstJusts (map firstMetaType typeArgs)
+      firstOf firstMetaType typeArgs
 
 firstMetaPred :: Pred -> Maybe Unique
 firstMetaPred pred' =
   case pred' of
     ClassPred _ args ->
-      firstJusts (map firstMetaType args)
+      firstOf firstMetaType args
     EqPred left right ->
       firstMetaType left <|> firstMetaType right
     IParamPred _ payload ->
@@ -812,8 +810,8 @@ firstMetaPred pred' =
     IrredPred constraint ->
       firstMetaType constraint
     QuantifiedPred variables antecedents consequent ->
-      firstJusts (map (firstMetaType . tvKind) variables)
-        <|> firstJusts (map firstMetaPred antecedents)
+      firstOf (firstMetaType . tvKind) variables
+        <|> firstOf firstMetaPred antecedents
         <|> firstMetaPred consequent
 
 firstMetaType :: TcType -> Maybe Unique
@@ -828,17 +826,30 @@ firstMetaType ty =
     TcTyVar {} ->
       Nothing
     TcTyConApp _ kindArgs args ->
-      firstJusts (map firstMetaType (kindArgs <> args))
+      firstOf firstMetaType kindArgs <|> firstOf firstMetaType args
     TcKindedTyCon _ kindArgs ->
-      firstJusts (map firstMetaType kindArgs)
+      firstOf firstMetaType kindArgs
     TcFunTy left right ->
       firstMetaType left <|> firstMetaType right
     TcForAllTy _ body ->
       firstMetaType body
     TcQualTy preds body ->
-      firstJusts (map firstMetaPred preds) <|> firstMetaType body
+      firstOf firstMetaPred preds <|> firstMetaType body
     TcAppTy fun arg ->
       firstMetaType fun <|> firstMetaType arg
+
+-- | The first result of a function in a list. The checks of the finalized
+-- types use this function, because it does not make a list of the results.
+firstOf :: (a -> Maybe b) -> [a] -> Maybe b
+firstOf find = go
+  where
+    go values =
+      case values of
+        [] -> Nothing
+        value : rest ->
+          case find value of
+            Nothing -> go rest
+            found -> found
 
 firstJusts :: [Maybe a] -> Maybe a
 firstJusts [] = Nothing
