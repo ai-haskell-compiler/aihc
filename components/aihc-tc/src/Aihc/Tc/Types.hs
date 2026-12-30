@@ -169,6 +169,9 @@ module Aihc.Tc.Types
     flattenConstraintType,
     isConstraintTupleTyCon,
     collectForAllTypes,
+    splitFunctionType,
+    headTyCon,
+    metaOccursIn,
     collectTypeApplications,
     canonicalApplications,
     implicitParamClassPred,
@@ -1338,11 +1341,54 @@ normalizeImplicitParamPred kinds predicate =
 isImplicitParamClass :: TcKinds -> TyCon -> Bool
 isImplicitParamClass kinds tyCon = tyCon == kindsImplicitParamClass kinds
 
+-- | The outer quantified variables of a type, and the type below them.
 collectForAllTypes :: TcType -> ([TyVarId], TcType)
 collectForAllTypes (TcForAllTy variable body) =
   let (variables, result) = collectForAllTypes body
    in (variable : variables, result)
 collectForAllTypes ty = ([], ty)
+
+-- | The argument types and the result type of a function type. The outer
+-- quantifiers are not in the result.
+splitFunctionType :: TcType -> ([TcType], TcType)
+splitFunctionType ty =
+  case ty of
+    TcForAllTy _ body -> splitFunctionType body
+    TcFunTy argument result ->
+      let (arguments, finalResult) = splitFunctionType result
+       in (argument : arguments, finalResult)
+    _ -> ([], ty)
+
+-- | The type constructor at the head of a type, if the type has one.
+headTyCon :: TcType -> Maybe TyCon
+headTyCon ty =
+  case ty of
+    TcTyCon tyCon _ -> Just tyCon
+    TcKindedTyCon tyCon _ -> Just tyCon
+    TcAppTy function _ -> headTyCon function
+    _ -> Nothing
+
+-- | Occurs check: does meta-variable u appear in the type?
+metaOccursIn :: Unique -> TcType -> Bool
+metaOccursIn u = go
+  where
+    go (TcMetaTv u') = u == u'
+    go TcArrowTy = False
+    go (TcTyLit _) = False
+    go (TcTyVar _) = False
+    go (TcKindedTyCon _ kindArgs) = any go kindArgs
+    go (TcTyConApp _ kindArgs args) = any go kindArgs || any go args
+    go (TcFunTy a b) = go a || go b
+    go (TcForAllTy _ body) = go body
+    go (TcQualTy preds body) = any goPred preds || go body
+    go (TcAppTy f a) = go f || go a
+
+    goPred (ClassPredApp _ classKindArguments args) = any go (classKindArguments <> args)
+    goPred (EqPred a b) = go a || go b
+    goPred (IParamPred _ payload) = go payload
+    goPred (IrredPred constraint) = go constraint
+    goPred (QuantifiedPred variables antecedents consequent) =
+      any (go . tvKind) variables || any goPred antecedents || goPred consequent
 
 collectTypeApplications :: TcType -> (TcType, [TcType])
 collectTypeApplications ty =

@@ -72,7 +72,7 @@ import Aihc.Parser.Syntax (SourceSpan)
 import Aihc.Resolve (Entity, PackageId, ResolutionNamespace (..), Resolved)
 import Aihc.Tc.Env (AssociatedTypeInfo, CType, DataTypeInfo, FunDep, TypeFamilyInstanceInfo)
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..), EvVar)
-import Aihc.Tc.Types (Pred (..), TcType (..), TyCon (..), TyLit (..), TyVarId (..), Unique (..), tyConModuleName, tyConNamespace, pattern KType)
+import Aihc.Tc.Types (Pred (..), TcType (..), TyCon (..), TyLit (..), TyVarId (..), Unique (..), collectForAllTypes, tyConModuleName, tyConNamespace, pattern KType)
 import Control.DeepSeq (NFData)
 import Control.Monad.Trans.State.Strict (evalState, gets, modify')
 import Data.Text (Text)
@@ -819,7 +819,7 @@ renderTcTypeInModule currentModule = go 0
       parenIf (p >= 1) $
         go 1 a ++ " → " ++ go 0 b
     go p (TcForAllTy tv body) =
-      let (tvs, inner) = collectForAlls body
+      let (tvs, inner) = collectForAllTypes body
        in parenIf (p >= 1) $
             "∀ " ++ unwords (map (T.unpack . tvName) (tv : tvs)) ++ ". " ++ go 0 inner
     go p (TcQualTy preds body) =
@@ -866,10 +866,3 @@ renderTcTypeInModule currentModule = go 0
           | Nothing <- currentModule = tyConName tyCon
           | Just definingModule == currentModule = tyConName tyCon
           | otherwise = definingModule <> T.pack "." <> tyConName tyCon
-
--- | Collect nested forall binders into a list.
-collectForAlls :: TcType -> ([TyVarId], TcType)
-collectForAlls (TcForAllTy tv body) =
-  let (tvs, inner) = collectForAlls body
-   in (tv : tvs, inner)
-collectForAlls ty = ([], ty)

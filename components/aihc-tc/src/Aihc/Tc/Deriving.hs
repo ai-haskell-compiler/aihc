@@ -550,7 +550,7 @@ derivingClassMethods classInfo =
         TcClassMethodAnnotation
           { tcClassMethodName = methodName,
             tcClassMethodType = methodType,
-            tcClassMethodTyVars = fst (peelForAlls methodType),
+            tcClassMethodTyVars = fst (collectForAllTypes methodType),
             tcClassMethodDictType = dictType,
             tcClassMethodIndex = index
           }
@@ -572,7 +572,7 @@ standaloneTargetFlavor :: [TcType] -> TcM TyConFlavor
 standaloneTargetFlavor headTypes =
   case reverse headTypes of
     targetType : _
-      | Just targetTyCon <- tcTypeConstructor targetType -> do
+      | Just targetTyCon <- headTyCon targetType -> do
           maybeInfo <- lookupTyConByIdentity targetTyCon
           pure (maybe DataTyCon tciFlavor maybeInfo)
     _ -> pure DataTyCon
@@ -621,7 +621,7 @@ instantiateFamilyInstanceFields info headTypes dataType =
 standaloneTargetDataType :: [TcType] -> TcM (Maybe DataTypeInfo)
 standaloneTargetDataType headTypes =
   case reverse headTypes of
-    targetType : _ -> maybe (pure Nothing) (traverse derivingDataType <=< lookupDataType) (tcTypeConstructor targetType)
+    targetType : _ -> maybe (pure Nothing) (traverse derivingDataType <=< lookupDataType) (headTyCon targetType)
     _ -> pure Nothing
 
 -- | Keep only the constructors that can have the type of the instance head,
@@ -733,14 +733,6 @@ derivingDataType dataType = do
         TcTyVar tyVar -> Just tyVar
         _ -> Nothing
 
-tcTypeConstructor :: TcType -> Maybe TyCon
-tcTypeConstructor ty =
-  case ty of
-    TcTyCon tyCon _ -> Just tyCon
-    TcKindedTyCon tyCon _ -> Just tyCon
-    TcAppTy function _ -> tcTypeConstructor function
-    _ -> Nothing
-
 defaultDerivingStrategyKinds :: TcDerivingStrategy -> TcM TcDerivingStrategy
 defaultDerivingStrategyKinds strategy =
   case strategy of
@@ -753,12 +745,6 @@ constraintTypeDictBinder kinds ty =
     Just predicate@(ClassPred classTyCon arguments) -> TcDictBinderAnnotation (tyConName classTyCon) arguments ty predicate
     Just predicate -> TcDictBinderAnnotation "<constraint>" [] ty predicate
     Nothing -> TcDictBinderAnnotation "<constraint>" [] ty (IrredPred ty)
-
-peelForAlls :: TcType -> ([TyVarId], TcType)
-peelForAlls (TcForAllTy tyVar body) =
-  let (tyVars, inner) = peelForAlls body
-   in (tyVar : tyVars, inner)
-peelForAlls ty = ([], ty)
 
 derivingArityError :: Text -> Int -> Int -> TcErrorKind
 derivingArityError className expected supplied =
@@ -784,7 +770,6 @@ standaloneDerivingArityError className expected supplied =
 
 knownNameSpan :: Name -> Maybe SourceSpan
 knownNameSpan = knownSourceSpan . nameSourceSpan
-
 
 typeSpan :: Type -> Maybe SourceSpan
 typeSpan ty =
