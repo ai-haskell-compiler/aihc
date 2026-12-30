@@ -17,7 +17,7 @@ This is not a part of the compiler, and CI does not run it.
 | --- | --- | --- |
 | 1 | The checker: functions, pairs, data types, paths, `coe`, `hcom`, and `Glue` | Done |
 | 2 | Constructors of paths in data types, for example quotients | Done |
-| 3 | Erased arguments. `Glue` and constructors of paths are permitted only in erased code | Not started |
+| 3 | Erased arguments. `Glue` and constructors of paths are permitted only in erased code | Done |
 | 4 | GRIN from the erased program. `coe` becomes its value, and `hcom` becomes its base | Not started |
 | 5 | General recursion, in a part of the language that types cannot use | Not started |
 
@@ -35,7 +35,62 @@ constructor is a usual value at that end.
 `hcom` is different. In a data type with a constructor of paths, `hcom` is a new
 value. For example, `hcom 0 1 Circle [] base` does not evaluate to `base`. The
 two values are equal only by a path. Thus step 4 can replace `hcom` with its
-base only if no type in the program can see the difference.
+base only if no type in the program can see the difference. This is the purpose
+of the rules in step 3.
+
+## What step 3 shows for the run time
+
+Erased code can use the complete language. Run-time code cannot use `Glue`,
+constructors of paths, erased variables, and erased definitions. The checker
+then changes each program to code without types and paths:
+
+| Term | Code |
+| --- | --- |
+| `coe r s (i. A) t` | The code of `t` |
+| `hcom r s A [...] b` | The code of `b` |
+| `\i. t`, `p r` | The code of `t`, the code of `p` |
+| A type, an erased argument | A token without content |
+| `elim t { }` for an empty type | Code that the program never evaluates |
+
+The most important rule is for types. A type has no content at run time, but
+the type line of a run-time `coe` must obey the rules for run-time code:
+
+```text
+def wrong : Bool := coe 0 1 (i. notPath i) true
+```
+
+The value of `wrong` is `false`, but its code would give `true`. The checker
+refuses this definition, because `notPath` is erased. The rule also applies to
+the type of a run-time `hcom` and to its tubes. It applies to the result type of
+`elim` if the data type has a constructor of paths.
+
+These rules are from the paper
+[Compiling Programs with Erased Univalence](https://www.cse.chalmers.se/~nad/publications/abel-danielsson-vezzosi-erased-univalence.html)
+by Abel, Danielsson, and Vezzosi. The paper proves that a closed program gives
+the correct natural number, but the proof uses some assumptions. The language of
+the paper is smaller. For example, a program cannot declare data types. Thus the
+proof does not apply to this checker, and this study has no proof of its own.
+
+For most rules, the tests have a program that shows the reason for the rule.
+Without the rule, `eval` and `run` give different results for that program. For
+four parts of the rules, the study has no such program. These parts are:
+
+- the type of `hcom`
+- the result type of `elim`
+- the type line in a path type
+- an erased variable in the result of a function type
+
+The rules do not exclude the usual programs:
+
+- A proof can be erased, and an erased proof can use univalence.
+- An index can be erased. The type family must have an erased argument, as in
+  `Vector (A : U 0) (erased n : Nat)`. Then an erased proof of `m = n` can change
+  the type of a vector.
+- A function from a quotient runs, and its proofs are erased.
+- An argument that is a type can be erased, unless a `coe` or a `hcom` needs it.
+
+In the library, only `ua`, `notPath`, and `quotientIsSet` cannot run. Thus the
+study continues with step 4.
 
 ## The language
 
@@ -49,23 +104,26 @@ def funext (A : U 0) (B : A -> U 0) (f g : (x : A) -> B x)
     (h : (x : A) -> f x = g x) : f = g :=
   \i x. h x i
 
-def ua (A B : U 0) (e : Equiv A B) : A = B :=
+erased def ua (A B : U 0) (e : Equiv A B) : A = B :=
   \i. Glue B [i=0. A, e; i=1. B, idEquiv B]
 
-def cast (A B : U 0) (p : A = B) (x : A) : B := coe 0 1 (i. p i) x
+def cast (erased A B : U 0) (p : A = B) (x : A) : B := coe 0 1 (i. p i) x
 
 eval cast Bool Bool notPath true   -- prints `false`
 
-data Quotient (A : U 0) (R : A -> A -> U 0) : U 0
+data Quotient (A : U 0) (erased R : A -> A -> U 0) : U 0
   := class (a : A)
    | related (a b : A) (r : R a b) <i> [i=0. class a; i=1. class b]
    | square (x y : Quotient A R) (p q : x = y) <i j> [i=0. p j; i=1. q j; j=0. x; j=1. y]
+
+run add (suc zero) (suc zero)      -- prints `suc (suc zero)`
 ```
 
 | Term | Meaning |
 | --- | --- |
 | `U n` | The universe with number `n` |
 | `(x : A) -> B`, `(x : A) * B` | Functions and pairs |
+| `(erased x : A) -> B` | Functions that cannot use the argument at run time |
 | `elim t return (x. P) { c x. e; ... }` | Elimination of a data type |
 | `a = b`, `Path (i. A) a b` | Paths in one type, and along a line of types |
 | `\i. t`, `p r` | A path, and its value at an interval expression |
@@ -73,6 +131,11 @@ data Quotient (A : U 0) (R : A -> A -> U 0) : U 0
 | `hcom r s A [i=0 j. t; ...] b` | Extend the base `b` from `r` to `s` with a tube on each face |
 | `Glue B [i=0. A, e; ...]` | The type `B`, but on each face the equivalent type `A` |
 | `glue b [i=0. a; ...]`, `unglue g` | The values of `Glue`, and their base |
+
+A definition is run-time code, unless it starts with `erased def`. The arguments
+of definitions, data types, and constructors can also have the mark `erased`. The
+command `eval` evaluates the complete term, and `run` evaluates the code of the
+term. In the output of `run`, the text `_` is a token without content.
 
 An interval expression is `0`, `1`, or a variable. There are no connections and
 no reversal. This is the Cartesian form of
@@ -118,6 +181,8 @@ they are sufficient for this checker.
   the recursive arguments.
 - **`hcom` in a universe is `Glue`.** The equivalence of each branch is `coe`
   from the identity equivalence, thus it needs no separate proof.
+- **The rules for run-time code are a separate pass.** The type checker does not
+  use them. The pass reads the checked term, and it gives the code or an error.
 
 ## Known limits
 
@@ -130,6 +195,11 @@ they are sufficient for this checker.
 - A data type cannot occur in the argument of a different data type. For
   example, a tree with a list of trees is not permitted.
 - Data types have parameters, but no indices.
+- A pair has no erased part. Use a data type with an erased argument.
+- An error in run-time code gives the position of the definition. It does not give
+  the position in the term.
+- The value of `refl` is the left end in its type. If run-time code cannot use
+  this end, write the path as `\i. t`.
 - The checker ignores a branch with a face that is never true, for example `0=1`.
 
 ## Directories
@@ -145,7 +215,8 @@ they are sufficient for this checker.
 Start with `library/prelude.cub` and `tests/accept/rules.cub`. The second file
 states the rules of `coe` and `hcom` for each type in the language. The checker
 finds the types of these rules, and then it compares them with the evaluator. The
-file `tests/accept/paths.cub` does the same for constructors of paths.
+file `tests/accept/paths.cub` does the same for constructors of paths. The file
+`tests/accept/erasure.cub` compares `eval` with `run`.
 
 The modules of the checker have this order:
 
@@ -155,6 +226,8 @@ The modules of the checker have this order:
 | `Equivalence` | The types that `Glue` uses |
 | `Evaluate` | The rules of `coe` and `hcom` |
 | `Convert` | The comparison of terms |
+| `Code` | The run-time code, and its evaluator |
+| `Erase` | The rules for run-time code |
 | `Elaborate` | The type checker |
 
 ## Commands

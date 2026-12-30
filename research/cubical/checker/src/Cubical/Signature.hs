@@ -12,10 +12,12 @@ module Cubical.Signature
     lookupConstructor,
     constructorIndex,
     argumentTypes,
+    argumentBinder,
     boundaryAt,
   )
 where
 
+import Cubical.Code (Code)
 import Cubical.Core
 import Data.List (findIndex)
 import Data.Map.Strict (Map)
@@ -24,15 +26,16 @@ import Data.Map.Strict qualified as Map
 newtype Signature = Signature {entries :: Map Name Entry}
 
 data Entry
-  = -- | The type and the value of a definition.
-    Definition Term Term
+  = -- | The type and the value of a definition, and its code. An erased
+    -- definition has no code.
+    Definition Term Term (Maybe Code)
   | DataType DataInfo
   | -- | A constructor, with the name of its data type.
     ConstructorOf Name
 
 data DataInfo = DataInfo
   { -- | The type of each parameter, as a function of the parameters before it.
-    dataParameters :: [(Hint, Term)],
+    dataParameters :: [(Mode, Hint, Term)],
     dataLevel :: Int,
     -- | Does the data type have a constructor of paths? Then @hcom@ in the data
     -- type is a value. In other data types, @hcom@ goes into the constructors.
@@ -51,7 +54,8 @@ data ConInfo = ConInfo
   }
 
 data ArgInfo = ArgInfo
-  { argHint :: Hint,
+  { argMode :: Mode,
+    argHint :: Hint,
     -- | The type, as a function of the parameters and of the arguments before it.
     argType :: Term,
     -- | Does the type use an argument before it?
@@ -93,6 +97,10 @@ constructorIndex info name =
   case findIndex ((== name) . conName) (dataConstructors info) of
     Just index -> index
     Nothing -> error ("aihc-cubical: no constructor " <> name)
+
+-- | The mode, the name, and the type of an argument.
+argumentBinder :: ArgInfo -> (Mode, Hint, Term)
+argumentBinder info = (argMode info, argHint info, argType info)
 
 -- | The type of each argument, for the given parameters and arguments.
 argumentTypes :: ConInfo -> [Term] -> [Term] -> [Term]

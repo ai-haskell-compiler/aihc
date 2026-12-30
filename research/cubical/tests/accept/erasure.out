@@ -1,0 +1,16 @@
+cons true (cons false nil)
+cons true (cons false nil)
+true
+true
+true
+true
+false
+false
+suc (suc (suc (suc (suc (suc zero)))))
+suc (suc (suc (suc (suc (suc zero)))))
+cons (false, true) nil
+cons (false, true) nil
+false
+false
+(<function>, _)
+vector (cons true (cons false nil)) _

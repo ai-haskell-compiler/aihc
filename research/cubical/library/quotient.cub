@@ -2,7 +2,7 @@
 
 -- Elimination of a path: the start of the path is sufficient for a proof.
 def pathInduction (A : U 0) (x : A) (P : (y : A) -> x = y -> U 0) (start : P x refl)
-    (y : A) (p : x = y) : P y p :=
+    (erased y : A) (p : x = y) : P y p :=
   coe 0 1
     (i. P (hcom 0 1 A [i=0 k. x; i=1 k. p k] x) (\j. hcom 0 j A [i=0 k. x; i=1 k. p k] x))
     start
@@ -42,25 +42,26 @@ def boolIsSet : isSet Bool :=
     (\x. elim x { false. refl; true. refl })
 
 -- The quotient of a type by a relation. The last constructor makes it a set.
-data Quotient (A : U 0) (R : A -> A -> U 0) : U 0
+data Quotient (A : U 0) (erased R : A -> A -> U 0) : U 0
   := class (a : A)
    | related (a b : A) (r : R a b) <i> [i=0. class a; i=1. class b]
    | square (x y : Quotient A R) (p q : x = y) <i j> [i=0. p j; i=1. q j; j=0. x; j=1. y]
 
-def quotientIsSet (A : U 0) (R : A -> A -> U 0) : isSet (Quotient A R) :=
+erased def quotientIsSet (A : U 0) (R : A -> A -> U 0) : isSet (Quotient A R) :=
   \x y p q i j. square x y p q i j
 
--- A function that gives equal results for related values.
-def lift (A : U 0) (R : A -> A -> U 0) (B : U 0) (set : isSet B) (f : A -> B)
-    (same : (a b : A) -> R a b -> f a = f b) : Quotient A R -> B :=
+-- A function that gives equal results for related values. The proof of this does
+-- not run.
+def lift (erased A : U 0) (erased R : A -> A -> U 0) (B : U 0) (erased set : isSet B) (f : A -> B)
+    (erased same : (a b : A) -> R a b -> f a = f b) : Quotient A R -> B :=
   \q. elim q
     { class a. f a
     ; related a b r i. same a b r i
     ; square x y p q x' y' p' q' i j. set x' y' p' q' i j }
 
 -- For a proof, the values of `class` are sufficient.
-def quotientInduction (A : U 0) (R : A -> A -> U 0) (P : Quotient A R -> U 0)
-    (prop : (q : Quotient A R) -> isProp (P q)) (f : (a : A) -> P (class a)) :
+def quotientInduction (erased A : U 0) (erased R : A -> A -> U 0) (P : Quotient A R -> U 0)
+    (erased prop : (q : Quotient A R) -> isProp (P q)) (f : (a : A) -> P (class a)) :
     (q : Quotient A R) -> P q :=
   \q. elim q
     { class a. f a
