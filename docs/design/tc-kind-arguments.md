@@ -48,7 +48,7 @@ Functions that calculate kind arguments again:
 - `Fc/Convert.hs` `invisibleKindArgs`, `kindVarToType`, `extraKindVars`, `visibleArgumentKinds`:
   each application in FC calculates its kind arguments again, with an expected kind if one is known.
   `kindVarToType` has a special `Any` rule that uses `Type`.
-- `Fc/Desugar/Value.hs` `newtypeFieldType`: kind substitution for a newtype field.
+- `Fc/Desugar/Value/Expr.hs` `newtypeFieldType`: kind substitution for a newtype field.
 
 Unification and matching (`Kind.unifyKindsAt`, `Match.matchOne`) accept a bare `TcTyCon tc []` as equal to each `TcKindedTyCon tc ks`.
 `reflexiveWitness` selects the kinded form for a proof.

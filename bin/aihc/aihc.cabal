@@ -445,6 +445,18 @@ library
     Aihc.Cli.InterfaceTyCons
     Aihc.DataFiles
     Aihc.Fc.Desugar.Value
+    Aihc.Fc.Desugar.Value.Arrow
+    Aihc.Fc.Desugar.Value.Constructor
+    Aihc.Fc.Desugar.Value.Coverage
+    Aihc.Fc.Desugar.Value.Evidence
+    Aihc.Fc.Desugar.Value.Expr
+    Aihc.Fc.Desugar.Value.Group
+    Aihc.Fc.Desugar.Value.Literal
+    Aihc.Fc.Desugar.Value.Match
+    Aihc.Fc.Desugar.Value.Monad
+    Aihc.Fc.Desugar.Value.Occurrence
+    Aihc.Fc.Desugar.Value.Pattern
+    Aihc.Fc.Desugar.Value.Reference
     Aihc.Grin.Analysis
     Aihc.Lir.Convert
     Aihc.Lir.Division
