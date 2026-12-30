@@ -38,7 +38,6 @@ import Aihc.Json.Decode qualified as D
 import Aihc.Json.Value qualified as J
 import Aihc.Hackage.Package (mkPackageName, showVersion)
 import Aihc.Hackage.Release (BootLibrary (..), emulatedGhc, lookupBootLibrary)
-import Aihc.Hackage.Unlit (LayoutChecks (..))
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), backendArchiver, backendCompiler, hostNativeTarget, nativeTargetStoreDirectory)
 import Aihc.PackagePlan (CoreProvider (..), PackagePlan (..), PlanOrigin (..), canonicalPackageName, coreProviderSourcePath, coreProviders)
 import Aihc.PackagePlan.Project (ProjectSelection (..))
@@ -648,21 +647,10 @@ test_moduleDepsIncludedHeader =
     let sourceDir = root </> "src"
         includeDir = root </> "include"
         fileInfo =
-          HackageCabal.FileInfo
-            { HackageCabal.fileInfoPath = sourceDir </> "Demo.hs",
-              HackageCabal.fileInfoName = "src" </> "Demo.hs",
-              HackageCabal.fileInfoExtensions = ["CPP"],
-              HackageCabal.fileInfoCppOptions = [],
+          (HackageCabal.plainFileInfo (sourceDir </> "Demo.hs") ("src" </> "Demo.hs"))
+            { HackageCabal.fileInfoExtensions = ["CPP"],
               HackageCabal.fileInfoIncludeDirs = [includeDir],
-              HackageCabal.fileInfoLanguage = Just "Haskell2010",
-              HackageCabal.fileInfoDependencies = [],
-              HackageCabal.fileInfoBuildTools = [],
-              HackageCabal.fileInfoPreprocessor = Nothing,
-              HackageCabal.fileInfoC2hsHeader = Nothing,
-              HackageCabal.fileInfoLiterateFilter = Nothing,
-              HackageCabal.fileInfoLayoutChecks = CheckLayout,
-              HackageCabal.fileInfoIgnoreAsserts = Nothing,
-              HackageCabal.fileInfoUnboxStrictFields = Nothing
+              HackageCabal.fileInfoLanguage = Just "Haskell2010"
             }
         -- The module includes a header of its own, so the compiler headers
         -- are not needed and their directory stays empty.

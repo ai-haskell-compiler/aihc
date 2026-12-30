@@ -16,6 +16,7 @@ module Aihc.Grin.Syntax
     resultRepComponents,
     grinApplyGroupLimit,
     GrinProgram (..),
+    emptyGrinProgram,
     GrinVis (..),
     GrinConstructorDecl (..),
     pubConstructor,
@@ -204,6 +205,21 @@ data GrinProgram = GrinProgram
     grinImportedConstructors :: !(Map.Map Text Int)
   }
   deriving (Eq, Show, Read)
+
+-- | The program with no declarations.
+emptyGrinProgram :: GrinProgram
+emptyGrinProgram =
+  GrinProgram
+    { grinConstructors = [],
+      grinPrimitives = [],
+      grinExternFunctions = [],
+      grinExportedFunctions = [],
+      grinSourceLocations = Map.empty,
+      grinImportedConstructors = Map.empty,
+      grinForeignCalls = [],
+      grinGlobals = [],
+      grinFunctions = []
+    }
 
 -- | A location in a source file. The file is the path below the source
 -- directory. Lines and columns start at one.

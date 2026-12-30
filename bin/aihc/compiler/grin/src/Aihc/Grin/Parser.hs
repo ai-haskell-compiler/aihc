@@ -62,7 +62,7 @@ programBody :: Parser GrinProgram
 programBody = do
   declarations <- MP.many (topDeclaration <* blankLines)
   MP.eof
-  pure (foldl' addDeclaration emptyProgram declarations)
+  pure (foldl' addDeclaration emptyGrinProgram declarations)
 
 -- | @scope 1 = "package" Module.Name@ names one scope. Every later name of
 -- that scope prints as @1.name@.
@@ -80,20 +80,6 @@ scopeDeclaration = do
   moduleName <- name
   lineEnd
   pure (number, GrinScope packageName moduleName)
-
-emptyProgram :: GrinProgram
-emptyProgram =
-  GrinProgram
-    { grinConstructors = [],
-      grinPrimitives = [],
-      grinExternFunctions = [],
-      grinExportedFunctions = [],
-      grinSourceLocations = Map.empty,
-      grinImportedConstructors = Map.empty,
-      grinForeignCalls = [],
-      grinGlobals = [],
-      grinFunctions = []
-    }
 
 addDeclaration :: GrinProgram -> TopDeclaration -> GrinProgram
 addDeclaration program declaration =

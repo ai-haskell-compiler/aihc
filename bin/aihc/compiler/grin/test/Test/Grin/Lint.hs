@@ -4,7 +4,6 @@ module Test.Grin.Lint (tests) where
 
 import Aihc.Grin (GrinLintError (..), gcGrinProgram, lintCpsProgram, lintGcProgram, lintProgram, lowerGc, parseProgram, toCpsGrin)
 import Aihc.Grin.Syntax
-import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertEqual, assertFailure, testCase)
@@ -78,14 +77,8 @@ forwardedProgram = forwardedProgramWith []
 
 forwardedProgramWith :: [GrinFunction] -> GrinProgram
 forwardedProgramWith extra =
-  GrinProgram
+  emptyGrinProgram
     { grinConstructors = [pubConstructor "Unit" 0 []],
-      grinPrimitives = [],
-      grinExternFunctions = [],
-      grinExportedFunctions = [],
-      grinSourceLocations = Map.empty,
-      grinImportedConstructors = Map.empty,
-      grinForeignCalls = [],
       grinGlobals = [pubGlobal "unit" (GrinNode (GrinConstructor "Unit" 0) [])],
       grinFunctions =
         [ GrinFunction
@@ -179,14 +172,8 @@ assertCpsLint expected sourceProgram =
 -- the node keeps its fields. Only two fields are correct in each phase.
 program :: Int -> GrinProgram
 program fieldCount =
-  GrinProgram
+  emptyGrinProgram
     { grinConstructors = [pubConstructor "Unit" 0 []],
-      grinPrimitives = [],
-      grinExternFunctions = [],
-      grinExportedFunctions = [],
-      grinSourceLocations = Map.empty,
-      grinImportedConstructors = Map.empty,
-      grinForeignCalls = [],
       grinGlobals = [pubGlobal "unit" (GrinNode (GrinConstructor "Unit" 0) [])],
       grinFunctions =
         [ GrinFunction
