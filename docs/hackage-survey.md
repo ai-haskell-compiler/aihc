@@ -34,8 +34,8 @@ compile again the packages that failed with aihc, give the option
 - Packages that compile with GHC: 515
 - Packages that compile with aihc: 492
 - Packages that do not compile with GHC: 411
-- Packages whose test suites pass with aihc: 254
-- Packages whose test suites fail with aihc: 11
+- Packages whose test suites pass with aihc: 256
+- Packages whose test suites fail with aihc: 9
 - Packages whose test suites fail with GHC: 68
 
 ## Packages that compile with GHC
