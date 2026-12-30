@@ -25,8 +25,8 @@ LLVM IR), and `Aihc.Wasm.Lir` (WebAssembly assembly for WASI P3). The module
 them.
 
 `aihc build --keep-lir` writes the Lir of each module of the executable to
-`<Module>.o.lir` beside its object, whatever the target. On `apple-arm64`
-and `linux-amd64` that text is also what `--keep-native` keeps, because
+`<Module>.o.lir` beside its object, whatever the target. On `apple-arm64`,
+`linux-amd64`, and `linux-arm64` that text is also what `--keep-native` keeps, because
 their backends write the object themselves and produce no other source.
 
 ## Design rules
@@ -467,7 +467,7 @@ The word has one of two layouts, and `lowerFrameWord` of the target selects the 
 - `FrameWordCode`: the word is the address of the code of the frame.
   The four bytes before the code are the signed offset of the info table from the code.
   A return loads the word and jumps to it, thus it does not read the info table.
-  The `linux-amd64` and `apple-arm64` targets use this layout.
+  The `linux-amd64`, `linux-arm64`, and `apple-arm64` targets use this layout.
 - `FrameWordInfo`: the word is the address of the info table.
   A return loads the code from the `backend_entry` field.
   The `wasm32-wasip3` target uses this layout, because WebAssembly has no data next to its code.

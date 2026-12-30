@@ -69,33 +69,56 @@
       nativeBuildInputs = [pkgs.pkg-config];
       packages = tools ++ [pkgs.haskellPackages.cabal-gild];
     });
+  # The packages for ARM64 Linux that an AMD64 host builds.
+  arm64 = pkgs.pkgsCross.aarch64-multiplatform;
+  arm64Libraries = [arm64.libffi arm64.zlib arm64.ncurses];
   # The system C libraries that Stackage packages need.
   stackageLibraries = import ./stackage-libraries.nix pkgs;
-in {
-  inherit default;
-  # The shell to build Stackage packages with aihc. It adds the system C
-  # libraries of the packages to the default shell. aihc reads the
-  # pkgconfig-depends flags from pkg-config, and the C compiler finds the
-  # extra-libraries through CPATH and LIBRARY_PATH.
-  stackage = pkgs.mkShell (environment
-    // {
-      nativeBuildInputs = [pkgs.pkg-config];
-      buildInputs = stackageLibraries;
-      # scripts/stackage-build.py stops when this variable is not set.
-      AIHC_STACKAGE_SHELL = "1";
-      packages = tools;
-      shellHook =
-        environment.shellHook
-        + ''
-          export CPATH="${pkgs.lib.makeSearchPathOutput "dev" "include" stackageLibraries}:$CPATH"
-          export LIBRARY_PATH="${pkgs.lib.makeLibraryPath stackageLibraries}:$LIBRARY_PATH"
-        '';
-    });
-  # The shell of scripts/ci-aihc-tests.sh.
-  ci = pkgs.mkShell (environment
-    // {
-      packages = tools;
-      # A missing engine tool is a test failure, not a skipped test.
-      AIHC_REQUIRE_ENGINE_TESTS = "1";
-    });
-}
+in
+  {
+    inherit default;
+    # The shell to build Stackage packages with aihc. It adds the system C
+    # libraries of the packages to the default shell. aihc reads the
+    # pkgconfig-depends flags from pkg-config, and the C compiler finds the
+    # extra-libraries through CPATH and LIBRARY_PATH.
+    stackage = pkgs.mkShell (environment
+      // {
+        nativeBuildInputs = [pkgs.pkg-config];
+        buildInputs = stackageLibraries;
+        # scripts/stackage-build.py stops when this variable is not set.
+        AIHC_STACKAGE_SHELL = "1";
+        packages = tools;
+        shellHook =
+          environment.shellHook
+          + ''
+            export CPATH="${pkgs.lib.makeSearchPathOutput "dev" "include" stackageLibraries}:$CPATH"
+            export LIBRARY_PATH="${pkgs.lib.makeLibraryPath stackageLibraries}:$LIBRARY_PATH"
+          '';
+      });
+    # The shell of scripts/ci-aihc-tests.sh.
+    ci = pkgs.mkShell (environment
+      // {
+        packages = tools;
+        # A missing engine tool is a test failure, not a skipped test.
+        AIHC_REQUIRE_ENGINE_TESTS = "1";
+      });
+  }
+  // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
+    # The shell to compile for linux-arm64 on an AMD64 host, and to run the
+    # programs with QEMU. docs/native-runtime-objects.md shows its use.
+    linux-arm64 = pkgs.mkShell (environment
+      // {
+        packages = tools ++ [pkgs.qemu-user];
+        AIHC_LINUX_ARM64_CLANG = "${arm64.buildPackages.llvmPackages.clang}/bin/aarch64-unknown-linux-gnu-clang";
+        # The test suites run the linux-arm64 programs with this command.
+        AIHC_LINUX_ARM64_RUNNER = "${pkgs.qemu-user}/bin/qemu-aarch64";
+        # The C libraries of the plan are the libraries of the target. The
+        # headers of libffi are different for each processor.
+        shellHook =
+          environment.shellHook
+          + ''
+            export CPATH="${pkgs.lib.makeSearchPathOutput "dev" "include" arm64Libraries}"
+            export NIX_LDFLAGS_aarch64_unknown_linux_gnu="${pkgs.lib.concatMapStringsSep " " (library: "-L${pkgs.lib.getLib library}/lib -rpath ${pkgs.lib.getLib library}/lib") arm64Libraries}"
+          '';
+      });
+  }

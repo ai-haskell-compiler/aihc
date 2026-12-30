@@ -60,10 +60,10 @@ module Aihc.Wasm.Engine
 where
 
 import Aihc.DataFiles (getDataFileName)
-import Aihc.Lir.Lower (LowerTarget (..), amd64Target, appleArm64Target)
+import Aihc.Lir.Lower (LowerTarget (..), amd64Target, appleArm64Target, linuxArm64Target)
 import Aihc.Native (readWasmClangProcessWithExitCode, renderLinkedGlobalSymbol, wasmClangCommand, wasmSysroot, wasmSysrootArchives)
 import Aihc.Native.ChildOutput (forwardLines)
-import Aihc.Native.Load (LinkedObject (..), LoadArchitecture (..), LoadLayout (..), LoadObject (..), SectionAccess (..), layoutLoadObject, linkLoadObject, loadGlobalAddresses, loadUndefinedNames, readLoadObject)
+import Aihc.Native.Load (LinkedObject (..), LoadArchitecture (..), LoadFormat (..), LoadLayout (..), LoadObject (..), SectionAccess (..), layoutLoadObject, linkLoadObject, loadGlobalAddresses, loadUndefinedNames, readLoadObject)
 import Aihc.Wasm.Engine.Protocol
 import Control.Exception (bracket, onException)
 import Control.Monad (forM, forM_, unless, void)
@@ -286,12 +286,13 @@ loadNativeObjects loader paths = do
     forM_ (layoutParts layout) $ \(offset, size, access) ->
       void (engineCommand engine (BS8.pack (unwords ["protect", showHex (base + offset) "", showHex size "", accessName access])))
   writeIORef (loaderSymbols loader) symbols
-  forM_ placed $ \(_, object, _, _) -> writeIORef (loaderStaticPad loader) (staticPad (loadArchitecture object))
+  forM_ placed $ \(_, object, _, _) -> writeIORef (loaderStaticPad loader) (staticPad (loadFormat object) (loadArchitecture object))
   where
-    staticPad architecture =
-      fromInteger . lowerStaticPad $ case architecture of
-        LoadArm64 -> appleArm64Target
-        LoadAmd64 -> amd64Target
+    staticPad format architecture =
+      fromInteger . lowerStaticPad $ case (format, architecture) of
+        (LoadMachO, _) -> appleArm64Target
+        (LoadElf, LoadArm64) -> linuxArm64Target
+        (LoadElf, LoadAmd64) -> amd64Target
     engine = loaderEngine loader
     failWith path message = ioError (userError ("cannot load the object " <> path <> ": " <> message))
     accessName access =

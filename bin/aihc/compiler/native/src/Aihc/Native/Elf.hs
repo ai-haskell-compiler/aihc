@@ -1,10 +1,12 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RankNTypes #-}
 
--- | Write AMD64 ELF relocatable objects.
+-- | Write AMD64 and AArch64 ELF relocatable objects.
 module Aihc.Native.Elf
   ( writeAmd64Elf,
     writeAmd64ElfWith,
+    writeArm64Elf,
+    writeArm64ElfWith,
   )
 where
 
@@ -42,7 +44,58 @@ writeAmd64Elf = writeAmd64ElfWith False
 -- | Write an object. With the flag, the object also holds a named local
 -- function symbol for each private function. See 'writeImage'.
 writeAmd64ElfWith :: Bool -> Image -> Either ObjectError BL.ByteString
-writeAmd64ElfWith debugSymbols image = writeImage debugSymbols (imageMetadata image) (map imageSectionBytes (imageSections image))
+writeAmd64ElfWith = writeElfWith amd64Machine
+
+-- | Write an AArch64 object without the debug symbols.
+writeArm64Elf :: Image -> Either ObjectError BL.ByteString
+writeArm64Elf = writeArm64ElfWith False
+
+-- | 'writeAmd64ElfWith' for AArch64.
+writeArm64ElfWith :: Bool -> Image -> Either ObjectError BL.ByteString
+writeArm64ElfWith = writeElfWith arm64Machine
+
+-- | What the ELF format of one architecture defines.
+data ElfMachine = ElfMachine
+  { -- | The @e_machine@ field of the header.
+    machineNumber :: !Word64,
+    -- | The relocation type of a fixup, if the architecture has one.
+    machineRelocation :: FixupKind -> Maybe Word64
+  }
+
+amd64Machine :: ElfMachine
+amd64Machine =
+  ElfMachine
+    { machineNumber = 62,
+      machineRelocation = \kind -> case kind of
+        Absolute64 -> Just 1
+        X86Pc32 -> Just 2
+        X86Plt32 -> Just 4
+        X86GotPcRelX -> Just 42
+        _ -> Nothing
+    }
+
+arm64Machine :: ElfMachine
+arm64Machine =
+  ElfMachine
+    { machineNumber = 183,
+      machineRelocation = \kind -> case kind of
+        Absolute64 -> Just 257
+        Arm64Pc32 -> Just 261
+        Arm64Page21 -> Just 275
+        -- The producer uses this fixup only for an @add@.
+        Arm64PageOffset12 -> Just 277
+        -- A linker handles a call (@R_AARCH64_CALL26@) and a jump
+        -- (@R_AARCH64_JUMP26@) the same way. The fixup is for both.
+        Arm64Branch26 -> Just 283
+        Arm64BitBranch26 -> Just 282
+        Arm64CondBranch26 -> Just 282
+        Arm64GotPage21 -> Just 311
+        Arm64GotPageOffset12 -> Just 312
+        _ -> Nothing
+    }
+
+writeElfWith :: ElfMachine -> Bool -> Image -> Either ObjectError BL.ByteString
+writeElfWith machine debugSymbols image = writeImage machine debugSymbols (imageMetadata image) (map imageSectionBytes (imageSections image))
 
 -- | Each atom of the image, a defined symbol up to the next symbol of its
 -- section, becomes one ELF section. A linker keeps or discards an object
@@ -64,9 +117,9 @@ writeAmd64ElfWith debugSymbols image = writeImage debugSymbols (imageMetadata im
 -- symbol, with its size, for each private function. A profiler such as
 -- @perf@ then gives the names of these functions. No relocation names these
 -- symbols. Without the flag, the objects and the executables are smaller.
-writeImage :: Bool -> Image -> [BL.ByteString] -> Either ObjectError BL.ByteString
-writeImage debugSymbols image payloads = do
-  mapM_ validateRelocations (imageSections image)
+writeImage :: ElfMachine -> Bool -> Image -> [BL.ByteString] -> Either ObjectError BL.ByteString
+writeImage machine debugSymbols image payloads = do
+  mapM_ (validateRelocations machine) (imageSections image)
   let symbolCount = length (imageSymbols image)
       pieces = splitSections image payloads
       pieceIndexes = zip [1 :: Word32 ..] pieces
@@ -176,8 +229,8 @@ writeImage debugSymbols image payloads = do
   -- into buffers of their known size. A buffer starts as zeros, so the
   -- padding needs no writes.
   let fileEnd = sectionHeaderOffset + fromIntegral sectionCount * 64
-      header = fillBytes 64 (\buffer -> writeHeader buffer sectionHeaderOffset sectionCount sectionStringTableIndex)
-      relocationChunks = relocationSectionChunks relocationEntry baseEnd placedRelocations
+      header = fillBytes 64 (\buffer -> writeHeader buffer (machineNumber machine) sectionHeaderOffset sectionCount sectionStringTableIndex)
+      relocationChunks = relocationSectionChunks machine relocationEntry baseEnd placedRelocations
       tailBytes = fillBytes (fromIntegral (fileEnd - symbolOffset')) (\buffer -> do
         let at offset = fromIntegral (offset - symbolOffset')
             symbolAt index = at (symbolOffset' + 24 * index)
@@ -206,8 +259,8 @@ writeImage debugSymbols image payloads = do
 -- | The bytes of the relocation sections, one chunk for each section, from
 -- the end of the pieces. Each chunk is made only when the output reaches
 -- it.
-relocationSectionChunks :: (Relocations -> Int -> (Word32, Int64)) -> Word64 -> [PlacedRelocationSection] -> [ByteString]
-relocationSectionChunks entry = go
+relocationSectionChunks :: ElfMachine -> (Relocations -> Int -> (Word32, Int64)) -> Word64 -> [PlacedRelocationSection] -> [ByteString]
+relocationSectionChunks machine entry = go
   where
     go offset sections =
       case sections of
@@ -217,7 +270,7 @@ relocationSectionChunks entry = go
               piece = relocationPiece description
               relocations = pieceRelocations piece
               count = relocationCount relocations
-              bytes = fillBytes (24 * count) (\buffer -> mapM_ (\index -> writeRelocation buffer (24 * index) (relocationOffsetAt relocations index - pieceStart piece) (relocationKindAt relocations index) (entry relocations index)) [0 .. count - 1])
+              bytes = fillBytes (24 * count) (\buffer -> mapM_ (\index -> writeRelocation machine buffer (24 * index) (relocationOffsetAt relocations index - pieceStart piece) (relocationKindAt relocations index) (entry relocations index)) [0 .. count - 1])
            in padding (placedRelocationOffset placed - offset) : bytes : go (placedRelocationOffset placed + fromIntegral (24 * count)) rest
 
 -- | Each private function of the text section, with its size: the distance
@@ -251,6 +304,8 @@ addendOffsetsSymbol :: FixupKind -> Bool
 addendOffsetsSymbol kind =
   case kind of
     X86GotPcRelX -> False
+    Arm64GotPage21 -> False
+    Arm64GotPageOffset12 -> False
     _ -> True
 
 -- | One atom, or a run of atoms, of an image section.
@@ -384,17 +439,13 @@ sectionKind role =
     InfoSourcesSection -> ("aihc_info_sources", 1, 0x200003)
     NoExecuteStackSection -> (".note.GNU-stack", 1, 0)
 
-validateRelocations :: ImageSection -> Either ObjectError ()
-validateRelocations section = mapM_ validate [0 .. relocationCount relocations - 1]
+validateRelocations :: ElfMachine -> ImageSection -> Either ObjectError ()
+validateRelocations machine section = mapM_ validate [0 .. relocationCount relocations - 1]
   where
     relocations = imageSectionRelocations section
     validate index =
-      case relocationKindAt relocations index of
-        Absolute64 -> pure ()
-        X86Pc32 -> pure ()
-        X86Plt32 -> pure ()
-        X86GotPcRelX -> pure ()
-        kind -> Left (ObjectInvalidFixup kind)
+      let kind = relocationKindAt relocations index
+       in maybe (Left (ObjectInvalidFixup kind)) (const (pure ())) (machineRelocation machine kind)
 
 placePiece :: Word64 -> Piece -> (Word64, PlacedPiece)
 placePiece offset piece =
@@ -477,11 +528,11 @@ zeros = BS.replicate 4096 0
 -- is too large for its 16-bit field is in the null section header. The
 -- field then has the value that says so: zero for the count, and
 -- @SHN_XINDEX@ for the index.
-writeHeader :: MutableByteArray s -> Word64 -> Int -> Word32 -> ST s ()
-writeHeader buffer sectionHeaderOffset sectionCount sectionStringIndex = do
+writeHeader :: MutableByteArray s -> Word64 -> Word64 -> Int -> Word32 -> ST s ()
+writeHeader buffer machine sectionHeaderOffset sectionCount sectionStringIndex = do
   writeBytes buffer 0 (BS.pack [0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0])
   write16 buffer 16 1
-  write16 buffer 18 62
+  write16 buffer 18 machine
   write32 buffer 20 1
   write64 buffer 40 sectionHeaderOffset
   write16 buffer 52 64
@@ -497,15 +548,10 @@ writeNullSectionHeader buffer offset sectionCount sectionStringIndex = do
   when (sectionCount >= reservedSectionIndex) (write64 buffer (offset + 32) (fromIntegral sectionCount))
   when (fromIntegral sectionStringIndex >= reservedSectionIndex) (write32 buffer (offset + 40) sectionStringIndex)
 
-writeRelocation :: MutableByteArray s -> Int -> Word64 -> FixupKind -> (Word32, Int64) -> ST s ()
-writeRelocation buffer offset relocationOffset' kind (symbolIndex, addend) = do
-  let relocationType =
-        case kind of
-          Absolute64 -> 1
-          X86Pc32 -> 2
-          X86Plt32 -> 4
-          X86GotPcRelX -> 42
-          _ -> 0
+writeRelocation :: ElfMachine -> MutableByteArray s -> Int -> Word64 -> FixupKind -> (Word32, Int64) -> ST s ()
+writeRelocation machine buffer offset relocationOffset' kind (symbolIndex, addend) = do
+  -- 'validateRelocations' rejects a kind without a type.
+  let relocationType = fromMaybe 0 (machineRelocation machine kind)
   write64 buffer offset relocationOffset'
   write64 buffer (offset + 8) (fromIntegral symbolIndex `shiftL` 32 .|. relocationType)
   write64 buffer (offset + 16) (fromIntegral addend)

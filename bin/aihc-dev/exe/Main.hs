@@ -239,7 +239,7 @@ exploreParser =
     <*> option
       (eitherReader parseOptimizationLevel)
       (short 'O' <> metavar "LEVEL" <> value O2 <> help "The first optimization level to show: 0, 1, 2 or s (default: 2)")
-    <*> optional (option (eitherReader parseNativeTarget) (long "target" <> metavar "TARGET" <> help "Target: apple-arm64, linux-amd64, llvm, or wasm32-wasip3 (default: the host)"))
+    <*> optional (option (eitherReader parseNativeTarget) (long "target" <> metavar "TARGET" <> help "Target: apple-arm64, linux-amd64, linux-arm64, llvm, or wasm32-wasip3 (default: the host)"))
     <*> switch (long "wrap" <> help "Wrap long lines at word boundaries. The z key changes this mode")
 
 pipelineExamplesParser :: Parser PipelineExamplesOptions
@@ -307,7 +307,7 @@ frontendParser =
           (eitherReader parseNativeTarget)
           ( long "target"
               <> metavar "TARGET"
-              <> help "Target whose headers the preprocessor sees: apple-arm64, linux-amd64, llvm, or wasm32-wasip3 (default: the host)"
+              <> help "Target whose headers the preprocessor sees: apple-arm64, linux-amd64, linux-arm64, llvm, or wasm32-wasip3 (default: the host)"
           )
       )
     <*> pure (\_ _ -> pure ())

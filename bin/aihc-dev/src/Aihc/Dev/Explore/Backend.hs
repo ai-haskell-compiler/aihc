@@ -93,7 +93,8 @@ lirDocument symbols lirModule =
 assemblyText :: NativeTarget -> Module -> Either Text Text
 assemblyText target lirModule =
   case target of
-    AppleArm64 -> either (Left . T.pack . show) (Right . renderArm64Statements) (Arm64.compileLirStatements lirModule)
+    AppleArm64 -> either (Left . T.pack . show) (Right . renderArm64Statements) (Arm64.compileLirStatements Arm64.DarwinPlatform lirModule)
+    LinuxArm64 -> either (Left . T.pack . show) (Right . renderArm64Statements) (Arm64.compileLirStatements Arm64.LinuxPlatform lirModule)
     LinuxAmd64 -> either (Left . T.pack . show) (Right . renderAmd64Statements) (Amd64.compileLirStatements lirModule)
     Wasm32Wasip3 -> either (Left . T.pack . show) Right (Wasm.compileLirModule lirModule)
     Llvm -> Left "The LLVM target has no assembly. Clang compiles the LLVM IR of view 8."

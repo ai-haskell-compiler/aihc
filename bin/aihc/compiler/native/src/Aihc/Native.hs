@@ -90,6 +90,7 @@ executableEntryParts = ("exe", "Aihc.Entry", "entry")
 data NativeTarget
   = AppleArm64
   | LinuxAmd64
+  | LinuxArm64
   | Llvm
   | Wasm32Wasip3
   deriving (Bounded, Enum, Eq, Ord, Show)
@@ -99,6 +100,7 @@ renderNativeTarget target =
   case target of
     AppleArm64 -> "apple-arm64"
     LinuxAmd64 -> "linux-amd64"
+    LinuxArm64 -> "linux-arm64"
     Llvm -> "llvm"
     Wasm32Wasip3 -> "wasm32-wasip3"
 
@@ -109,10 +111,12 @@ parseNativeTarget value =
     "arm64-apple-darwin" -> Right AppleArm64
     "linux-amd64" -> Right LinuxAmd64
     "x86_64-unknown-linux-gnu" -> Right LinuxAmd64
+    "linux-arm64" -> Right LinuxArm64
+    "aarch64-unknown-linux-gnu" -> Right LinuxArm64
     "llvm" -> Right Llvm
     "wasm32-wasip3" -> Right Wasm32Wasip3
     "wasip3" -> Right Wasm32Wasip3
-    _ -> Left "target must be apple-arm64, linux-amd64, llvm, or wasm32-wasip3"
+    _ -> Left "target must be apple-arm64, linux-amd64, linux-arm64, llvm, or wasm32-wasip3"
 
 -- | Render a NUL-separated logical linker identity as a readable, reversible
 -- object symbol. ASCII letters and digits stay intact, components use a single
@@ -251,6 +255,7 @@ hostNativeTarget :: Maybe NativeTarget
 hostNativeTarget
   | System.os == "darwin" && System.arch `elem` ["aarch64", "arm64"] = Just AppleArm64
   | System.os == "linux" && System.arch == "x86_64" = Just LinuxAmd64
+  | System.os == "linux" && System.arch `elem` ["aarch64", "arm64"] = Just LinuxArm64
   | otherwise = Nothing
 
 -- | The Clang triple of one target. It selects the C ABI and the libc the
@@ -267,6 +272,7 @@ nativeTargetTriple target =
   case target of
     AppleArm64 -> "arm64-apple-darwin"
     LinuxAmd64 -> "x86_64-unknown-linux-gnu"
+    LinuxArm64 -> "aarch64-unknown-linux-gnu"
     Llvm -> "llvm"
     Wasm32Wasip3 -> "wasm32-wasip3"
 
@@ -276,6 +282,7 @@ nativeTargetStoreDirectory target =
   case target of
     AppleArm64 -> "arm64-macos-apple"
     LinuxAmd64 -> "amd64-linux-gnu"
+    LinuxArm64 -> "arm64-linux-gnu"
     Llvm -> "llvm"
     Wasm32Wasip3 -> "wasm32-wasip3"
 
@@ -526,12 +533,17 @@ backendCompiler target =
       compiler <- fromMaybe "clang" <$> lookupEnv "AIHC_APPLE_CLANG"
       sdk <- lookupEnv "AIHC_APPLE_SDK"
       pure (compiler, ["--target=" <> nativeTargetTriple target, appleMinimumVersionArgument] <> maybe [] (\root -> ["-isysroot", root]) sdk)
-    LinuxAmd64 -> nativeCompiler
+    LinuxAmd64 -> pure ("clang", linuxArguments)
+    LinuxArm64 -> do
+      -- The Clang of a different host can need a C library and a linker for
+      -- ARM64. AIHC_LINUX_ARM64_CLANG names a Clang that has them.
+      compiler <- fromMaybe "clang" <$> lookupEnv "AIHC_LINUX_ARM64_CLANG"
+      pure (compiler, linuxArguments)
   where
     -- An ELF linker removes unreachable code one section at a time, so
     -- Clang puts each function and each variable in its own section. A
     -- Mach-O object is divided at its symbols instead.
-    nativeCompiler = pure ("clang", ["--target=" <> nativeTargetTriple target] <> elfCodeArguments)
+    linuxArguments = ("--target=" <> nativeTargetTriple target) : elfCodeArguments
 
 -- | The oldest macOS that the objects of the Apple target run on. The triple
 -- has no macOS version. On a macOS host, Clang then uses the version of the
@@ -582,10 +594,10 @@ data PositionIndependence
 --
 -- AIHC info tables and static closures hold absolute pointers. In an ELF
 -- PIE, the dynamic loader writes each of these pointers at load time. A
--- usual @R_X86_64_RELATIVE@ entry is 24 bytes for each pointer, which
--- makes the executable approximately 40% larger. Thus the link packs the
--- relative relocations (@DT_RELR@). The pointers are adjacent, so a bitmap
--- word of 8 bytes holds up to 63 of them. glibc 2.36 and later read
+-- usual relative relocation, for example @R_X86_64_RELATIVE@, is 24 bytes
+-- for each pointer, which makes the executable approximately 40% larger.
+-- Thus the link packs the relative relocations (@DT_RELR@). The pointers
+-- are adjacent, so a bitmap word of 8 bytes holds up to 63 of them. glibc 2.36 and later read
 -- @DT_RELR@. An older linker ignores the option with a warning. The
 -- constant data with pointers is in @.data.rel.ro@, not @.rodata@, so the
 -- executable has no text relocations (@DT_TEXTREL@).
@@ -603,6 +615,7 @@ executableLinkArguments independence target =
   case target of
     AppleArm64 -> appleArguments
     LinuxAmd64 -> elfArguments
+    LinuxArm64 -> elfArguments
     Llvm
       | System.os == "darwin" -> appleArguments
       | otherwise -> elfArguments
@@ -622,6 +635,7 @@ nativeTargetHasFrameworks target =
   case target of
     AppleArm64 -> True
     LinuxAmd64 -> False
+    LinuxArm64 -> False
     Llvm -> System.os == "darwin"
     Wasm32Wasip3 -> False
 
@@ -639,6 +653,7 @@ cxxStandardLibraryArguments target =
   case target of
     AppleArm64 -> Right ["-lc++"]
     LinuxAmd64 -> Right ["-lstdc++"]
+    LinuxArm64 -> Right ["-lstdc++"]
     Llvm
       | System.os == "darwin" -> Right ["-lc++"]
       | otherwise -> Right ["-lstdc++"]
@@ -769,7 +784,7 @@ backendArchiver target = do
         Just archiver -> pure archiver
         Nothing -> do
           archiver <- fromMaybe "ar" <$> findExecutable "ar"
-          if System.os == "darwin" && target `elem` [LinuxAmd64, Wasm32Wasip3] && archiver == "/usr/bin/ar"
+          if System.os == "darwin" && target `elem` [LinuxAmd64, LinuxArm64, Wasm32Wasip3] && archiver == "/usr/bin/ar"
             then ioError (userError "The selected target requires LLVM ar. Set AIHC_LLVM_AR to its path.")
             else pure archiver
 

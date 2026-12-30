@@ -600,6 +600,7 @@ preferredLld target bitcode arguments
     elf =
       case target of
         LinuxAmd64 -> True
+        LinuxArm64 -> True
         Llvm -> System.os /= "darwin"
         AppleArm64 -> False
         Wasm32Wasip3 -> False

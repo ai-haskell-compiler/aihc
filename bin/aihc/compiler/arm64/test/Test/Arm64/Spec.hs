@@ -3,12 +3,13 @@
 module Test.Arm64.Spec (tests) where
 
 import Aihc.Arm64.Assemble
-import Aihc.Arm64.Lir (compileLirObject, compileLirStatements, elideSlotReloads)
+import Aihc.Arm64.Lir (NativePlatform (..), compileLirObject, compileLirStatements, elideSlotReloads)
 import Aihc.Arm64.Text (renderArm64Statements)
 import Aihc.Cli.Backend (BackendOutput (..))
-import Aihc.Lir.Lower (appleArm64Target)
-import Aihc.Native (NativeTarget (AppleArm64))
-import System.Environment (getEnv)
+import Aihc.Lir.Lower (appleArm64Target, linuxArm64Target)
+import Aihc.Native (NativeTarget (AppleArm64, LinuxArm64))
+import Data.Maybe (isJust, maybeToList)
+import System.Environment (getEnv, lookupEnv)
 import System.FilePath ((</>))
 import System.Info (arch, os)
 import Test.Lir.AsmSuite (AsmBackend (..))
@@ -29,15 +30,17 @@ tests = do
           backendLowerTarget = appleArm64Target,
           backendClangArguments = ["--target=arm64-apple-darwin"],
           backendRuns = arch == "aarch64" && os == "darwin",
+          backendRunner = [],
           backendAllocationKey = "macos-arm64",
           backendSourceExtension = ".o",
-          backendCompile = either (Left . show) (Right . BackendObject) . compileLirObject
+          backendCompile = either (Left . show) (Right . BackendObject) . compileLirObject DarwinPlatform
         }
+  linuxSuite <- linuxTests
   let assemblyBackend =
         AsmBackend
           { asmBackendName = "aihc-arm64",
             asmBackendExtension = ".arm64.s",
-            asmBackendRender = either (Left . show) (Right . renderArm64Statements) . compileLirStatements
+            asmBackendRender = either (Left . show) (Right . renderArm64Statements) . compileLirStatements DarwinPlatform
           }
   assembly <- AsmSuite.tests assemblyBackend
   root <- getEnv "AIHC_TEST_ROOT"
@@ -47,7 +50,29 @@ tests = do
           (root </> "bin/aihc/compiler/arm64/test/Test/Fixtures/asm")
           "code-quality-small-instructions.lir"
   failures <- failureFixtures AppleArm64
-  pure (testGroup "arm64" [suite, assembly, smallInstructions, slotReloadTests, failures])
+  pure (testGroup "arm64" [suite, linuxSuite, assembly, smallInstructions, slotReloadTests, failures])
+
+-- | The linked programs run on a Linux ARM64 host. To run them on a different
+-- host, set @AIHC_LINUX_ARM64_RUNNER@ to an emulator, for example
+-- @qemu-aarch64@, and @AIHC_LINUX_ARM64_CLANG@ to a Clang that links for
+-- ARM64.
+linuxTests :: IO TestTree
+linuxTests = do
+  runner <- lookupEnv "AIHC_LINUX_ARM64_RUNNER"
+  NativeSuite.tests
+    NativeBackend
+      { backendName = "aihc-linux-arm64",
+        backendTarget = LinuxArm64,
+        backendLowerTarget = linuxArm64Target,
+        backendClangArguments = ["--target=aarch64-unknown-linux-gnu", "-pie"],
+        backendRuns = (arch == "aarch64" && os == "linux") || isJust runner,
+        backendRunner = maybeToList runner,
+        -- A native program allocates the same bytes on each target, so the
+        -- fixtures have no count of their own for this one.
+        backendAllocationKey = "linux-amd64",
+        backendSourceExtension = ".o",
+        backendCompile = either (Left . show) (Right . BackendObject) . compileLirObject LinuxPlatform
+      }
 
 slotReloadTests :: TestTree
 slotReloadTests =

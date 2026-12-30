@@ -173,11 +173,31 @@ instruction code =
        in name <> ordered acquire release size <> " " <> sized size source <> ", " <> sized size result <> ", [" <> reg base <> "]"
     ArmCas size acquire release expected replacement base ->
       "cas" <> ordered acquire release size <> " " <> sized size expected <> ", " <> sized size replacement <> ", [" <> reg base <> "]"
+    ArmExclusiveAtomic op size acquire release source result base new status ->
+      let compute name = [name <> " " <> sized size new <> ", " <> sized size result <> ", " <> sized size source]
+          (update, stored) = case op of
+            ArmSwp -> ([], source)
+            ArmLdadd -> (compute "add", new)
+            ArmLdset -> (compute "orr", new)
+       in intercalate "\n\t" ([exclusiveLoad size acquire result base] <> update <> [exclusiveStore size release status stored base, "cbnz " <> reg (wordName status) <> ", . - " <> show (4 * (length update + 2))])
+    ArmExclusiveCas size acquire release expected replacement result base status ->
+      intercalate
+        "\n\t"
+        [ exclusiveLoad size acquire result base,
+          "eor " <> sized size status <> ", " <> sized size result <> ", " <> sized size expected,
+          "cbnz " <> sized size status <> ", . + 12",
+          exclusiveStore size release status replacement base,
+          "cbnz " <> reg (wordName status) <> ", . - 16"
+        ]
     ArmLdar size value base -> "ldar" <> sizeSuffix size <> " " <> sized size value <> ", [" <> reg base <> "]"
     ArmStlr size value base -> "stlr" <> sizeSuffix size <> " " <> sized size value <> ", [" <> reg base <> "]"
     ArmDmb loadsOnly -> if loadsOnly then "dmb ishld" else "dmb ish"
   where
     ordered acquire release size = ['a' | acquire] <> ['l' | release] <> sizeSuffix size
+    exclusiveLoad size acquire result base =
+      "ld" <> ['a' | acquire] <> "xr" <> sizeSuffix size <> " " <> sized size result <> ", [" <> reg base <> "]"
+    exclusiveStore size release status value' base =
+      "st" <> ['l' | release] <> "xr" <> sizeSuffix size <> " " <> reg (wordName status) <> ", " <> sized size value' <> ", [" <> reg base <> "]"
     sizeSuffix size =
       case size of
         1 -> "b"

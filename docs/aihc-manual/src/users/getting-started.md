@@ -77,6 +77,7 @@ AIHC compiles to these targets:
 | --- | --- |
 | `apple-arm64` | Native code for macOS on ARM64. |
 | `linux-amd64` | Native code for Linux on AMD64. |
+| `linux-arm64` | Native code for Linux on ARM64. |
 | `llvm` | LLVM IR, compiled with Clang. |
 | `wasm32-wasip3` | WebAssembly with the WASI preview 3 interface. |
 

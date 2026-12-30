@@ -47,6 +47,7 @@ nativeTests = do
         -- default, as 'executableLinkArguments' does.
         backendClangArguments = ["--target=x86_64-unknown-linux-gnu", "-pie"],
         backendRuns = (arch == "x86_64" && os == "linux") || forced,
+        backendRunner = [],
         backendAllocationKey = "linux-amd64",
         backendSourceExtension = ".o",
         backendCompile = either (Left . show) (Right . BackendObject) . compileLirObject

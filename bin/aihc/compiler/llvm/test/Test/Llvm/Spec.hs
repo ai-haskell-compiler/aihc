@@ -6,14 +6,14 @@ import Aihc.Cli.Backend (BackendOutput (..))
 import Aihc.Lir.Lower (posixTarget64)
 import Aihc.Lir.Parser (parseModule)
 import Aihc.Llvm.Lir (compileLirModule)
-import Aihc.Native (NativeTarget (Llvm), OptimizationLevel (O2), llvmCodeGenerationArguments, llvmLtoArguments, llvmLtoLinkArguments, llvmLtoPartitionArguments, optimizationArgument)
-import Data.Maybe (mapMaybe)
+import Aihc.Native (NativeTarget (Llvm), OptimizationLevel (O2), hostNativeTarget, llvmCodeGenerationArguments, llvmLtoArguments, llvmLtoLinkArguments, llvmLtoPartitionArguments, optimizationArgument)
+import Data.Maybe (isJust, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import System.Exit (ExitCode (ExitSuccess))
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
-import System.Info (arch, os)
+import System.Info (os)
 import System.Process (readProcessWithExitCode)
 import Test.Lir.NativeSuite (NativeBackend (..))
 import Test.Lir.NativeSuite qualified as NativeSuite
@@ -33,7 +33,8 @@ tests = do
           -- The code generator options of the llvm target, so that the
           -- programs avoid the x86-64 tail call defect that they work around.
           backendClangArguments = "-Wno-override-module" : llvmCodeGenerationArguments,
-          backendRuns = (arch == "aarch64" && os == "darwin") || (arch == "x86_64" && os == "linux"),
+          backendRuns = isJust hostNativeTarget,
+          backendRunner = [],
           backendAllocationKey = if os == "darwin" then "macos-arm64" else "linux-amd64",
           backendSourceExtension = ".ll",
           backendCompile = either (Left . show) (Right . BackendSource) . compileLirModule

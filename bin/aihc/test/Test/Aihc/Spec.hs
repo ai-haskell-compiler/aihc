@@ -416,6 +416,7 @@ nativeArtifactExtension target =
   case target of
     AppleArm64 -> ".lir"
     LinuxAmd64 -> ".lir"
+    LinuxArm64 -> ".lir"
     Llvm -> ".ll"
     Wasm32Wasip3 -> ".s"
 

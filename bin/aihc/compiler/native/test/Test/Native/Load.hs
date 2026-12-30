@@ -2,7 +2,7 @@
 
 -- | The loader of the native engine of the repl puts an object at an
 -- address and applies its relocations. These tests load objects of the
--- two object writers far from the symbols that they name. The test reads
+-- object writers far from the symbols that they name. The test reads
 -- the instructions of the result and follows them to their targets.
 module Test.Native.Load (tests) where
 
@@ -25,7 +25,8 @@ tests :: TestTree
 tests =
   testGroup
     "load"
-    [ testCase "an ARM64 object reaches far symbols through stubs and slots" arm64Far,
+    [ testCase "an ARM64 object reaches far symbols through stubs and slots" (arm64Far Arm64.assembleMachO "_"),
+      testCase "an ARM64 ELF object reaches far symbols through stubs and slots" (arm64Far Arm64.assembleElf ""),
       testCase "an AMD64 object reaches far symbols through stubs and slots" amd64Far
     ]
 
@@ -51,25 +52,25 @@ lookupFar name =
 -- | A call of a far function, the address of a local data symbol, a load
 -- of the slot of a far data symbol, and a data word with the address of
 -- the far data symbol. The word before the code is the distance from the code
--- to the local data, as the code of a stack frame has it. Mach-O gives each
--- name an underscore.
-arm64Far :: Assertion
-arm64Far = do
+-- to the local data, as the code of a stack frame has it. The prefix is the
+-- text that the object format puts before each C name.
+arm64Far :: (Show error) => ([Arm64.Arm64Statement] -> Either error BL.ByteString) -> Text -> Assertion
+arm64Far assemble prefix = do
   bytes <-
-    assembled . Arm64.assembleMachO $
+    assembled . assemble $
       [ Arm64.arm64Section Arm64.TextSection,
-        Arm64.arm64Global "_entry",
-        Arm64.arm64Distance "_local_data" "_entry",
-        Arm64.arm64Label "_entry",
-        Arm64.arm64Instruction (Arm64.ArmBl "_far_function"),
-        Arm64.arm64Instruction (Arm64.ArmAdrp Arm64.X0 "_local_data"),
-        Arm64.arm64Instruction (Arm64.ArmAddPageOffset Arm64.X0 Arm64.X0 "_local_data"),
-        Arm64.arm64Instruction (Arm64.ArmAdrpGot Arm64.X1 "_far_data"),
-        Arm64.arm64Instruction (Arm64.ArmLdrGotPageOffset Arm64.X1 Arm64.X1 "_far_data"),
+        Arm64.arm64Global (symbol "entry"),
+        Arm64.arm64Distance (symbol "local_data") (symbol "entry"),
+        Arm64.arm64Label (symbol "entry"),
+        Arm64.arm64Instruction (Arm64.ArmBl (symbol "far_function")),
+        Arm64.arm64Instruction (Arm64.ArmAdrp Arm64.X0 (symbol "local_data")),
+        Arm64.arm64Instruction (Arm64.ArmAddPageOffset Arm64.X0 Arm64.X0 (symbol "local_data")),
+        Arm64.arm64Instruction (Arm64.ArmAdrpGot Arm64.X1 (symbol "far_data")),
+        Arm64.arm64Instruction (Arm64.ArmLdrGotPageOffset Arm64.X1 Arm64.X1 (symbol "far_data")),
         Arm64.arm64Section Arm64.DataSection,
-        Arm64.arm64Global "_local_data",
-        Arm64.arm64Label "_local_data",
-        Arm64.arm64QuadSymbol "_far_data"
+        Arm64.arm64Global (symbol "local_data"),
+        Arm64.arm64Label (symbol "local_data"),
+        Arm64.arm64QuadSymbol (symbol "far_data")
       ]
   (linked, entry, localData) <- load bytes
   let instruction offset = word32 linked (entry - blockAddress + offset)
@@ -80,6 +81,8 @@ arm64Far = do
   let slot = adrp entry 12 (instruction 12) + 8 * fromIntegral ((instruction 16 `shiftR` 10) .&. 0xfff)
   assertEqual "the slot holds the far data" farData (word64 linked (slot - blockAddress))
   assertEqual "the data word holds the far data" farData (word64 linked (localData - blockAddress))
+  where
+    symbol name = prefix <> name
 
 -- | The page that an @adrp@ at an offset from a symbol gives.
 adrp :: Word64 -> Word64 -> Word32 -> Word64

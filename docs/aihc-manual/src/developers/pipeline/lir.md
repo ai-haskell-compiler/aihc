@@ -42,6 +42,7 @@ Thus, the optimizer can see user code and runtime code as one program.
 | --- | --- | --- |
 | `apple-arm64` | `Aihc.Arm64.Lir` | Mach-O objects |
 | `linux-amd64` | `Aihc.Amd64.Lir` | ELF objects |
+| `linux-arm64` | `Aihc.Arm64.Lir` | ELF objects |
 | `llvm` | `Aihc.Llvm.Lir` | Textual LLVM IR |
 | `wasm32-wasip3` | `Aihc.Wasm.Lir` | WebAssembly for WASI P3 |
 
