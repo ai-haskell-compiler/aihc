@@ -109,7 +109,7 @@ The option `--verbose` prints one line for each report.
 
 The decision functions give a `Maybe` or a `Bool`.
 Thus, the reason for a negative decision is lost where the function gives `Nothing`.
-Examples are `decideSite` in `Aihc.Fc.Simplify`, `splitFunction` in `Aihc.Fc.WorkerWrapper`, and `specialiseLoop` in `Aihc.Fc.CallPattern`.
+Examples are `decideSite` in `Aihc.Fc.Simplify.Site`, `splitFunction` in `Aihc.Fc.WorkerWrapper`, and `specialiseLoop` in `Aihc.Fc.CallPattern`.
 
 ## The remark record
 
