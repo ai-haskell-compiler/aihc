@@ -37,9 +37,11 @@ module Aihc.Fc.LiberateCase
 where
 
 import Aihc.Fc.Name (Name (..), Origin (..))
-import Aihc.Fc.Simplify (freshenExprFrom, maxLocalUnique, substExpr)
+import Aihc.Fc.Simplify (maxLocalUnique)
 import Aihc.Fc.Size (exprSizeAtMost)
+import Aihc.Fc.Subst (freshenExprFrom, substExpr)
 import Aihc.Fc.Syntax
+import Aihc.Fc.Traverse (traverseSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv, typeEnvFromProgram)
 import Aihc.Fc.Views (exprMentionsAny, isConstructorName)
 import Aihc.Resolve (PackageId)
@@ -92,21 +94,7 @@ walk env = go
                   pure (if mentions name rhs then ExRec [bind'] body' else ExLet bind' body')
                 Nothing -> pure (ExRec binds' body')
             _ -> pure (ExRec binds' body')
-        ExVar {} -> pure expr
-        ExLit {} -> pure expr
-        ExCoercion {} -> pure expr
-        ExApp function argument -> ExApp <$> go function <*> go argument
-        ExTyApp function ty -> (`ExTyApp` ty) <$> go function
-        ExLam binder body -> ExLam binder <$> go body
-        ExTyLam binder body -> ExTyLam binder <$> go body
-        ExLet bind body -> ExLet <$> goBind bind <*> go body
-        ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder <$> go package <*> go body
-        ExCase scrutinee binder alternatives ->
-          ExCase <$> go scrutinee <*> pure binder <*> mapM (\alternative -> (\rhs -> alternative {altRhs = rhs}) <$> go (altRhs alternative)) alternatives
-        ExAbsurd scrutinee ty -> (`ExAbsurd` ty) <$> go scrutinee
-        ExCast body coercion -> (`ExCast` coercion) <$> go body
-        ExPack package witness body -> ExPack package witness <$> go body
-        ExForeignCall call types arguments -> ExForeignCall call types <$> mapM go arguments
+        _ -> traverseSubexpressions go expr
     goBind bind = (\rhs -> bind {bindRhs = rhs}) <$> go (bindRhs bind)
 
 -- | The right-hand side of a loop with the copy in it, and the next free

@@ -4,7 +4,8 @@
 module Aihc.Fc.SuperSpecialise (SuperReport (..), superSpecialiseProgram) where
 
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (collectSpine, freshenExprFrom, maxLocalUnique, substExpr, substTypeExpr)
+import Aihc.Fc.Simplify (collectSpine, maxLocalUnique)
+import Aihc.Fc.Subst (freshenExprFrom, substExpr, substTypeExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (substType)
@@ -185,7 +186,7 @@ nameArguments definitions (ExLam binder body) (Right value : rest) = do
     staticExpression ExLam {} = True
     staticExpression ExTyLam {} = True
     staticExpression value' = case collectSpine value' of
-      (ExVar name, arguments') -> not (null arguments') && (not (localName name) || Map.member name definitions)
+      (ExVar name, arguments') -> not (null arguments') && (isTopName name || Map.member name definitions)
       _ -> False
 nameArguments _ _ arguments = pure ([], arguments)
 
@@ -215,7 +216,7 @@ specializeCall definitions scope binding arguments =
     Just choices -> do
       state <- get
       let region = currentRegion state
-          required = Set.filter localName (Set.insert name (foldMap (maybe Set.empty argNames) choices))
+          required = Set.filter isLocalName (Set.insert name (foldMap (maybe Set.empty argNames) choices))
       if required `Set.isSubsetOf` regionScope region
         then request definitions binding choices arguments
         else
@@ -360,14 +361,14 @@ selection definitions scope body arguments =
     choose _ _ = []
     staticValue (Just (Right _)) = True
     staticValue _ = False
-    namesInScope = all (\name -> not (localName name) || Set.member name scope)
+    namesInScope = all (\name -> isTopName name || Set.member name scope)
     -- A coercion argument without a coercion variable is static. A copy on
     -- it makes each cast by the coercion parameter reflexive, and then a
     -- dictionary that the cast hid gives its methods. For example, a
     -- 'Storable (PixelBaseComponent px)' that an equality with 'Word8' gives.
     closedCoercion (ExCoercion coercion) = Set.null (coercionVariables coercion) && namesInScope (coercionTypeNames coercion)
     closedCoercion _ = False
-    knownReference (ExVar name) = not (localName name) || Map.member name definitions
+    knownReference (ExVar name) = isTopName name || Map.member name definitions
     knownReference (ExTyApp inner ty) = knownReference inner && namesInScope (typeNames ty)
     knownReference _ = False
 
@@ -391,11 +392,6 @@ specializeType [] ty = Just ty
 
 rebuild :: Expr -> [Arg] -> Expr
 rebuild = List.foldl' (\function -> either (ExTyApp function) (ExApp function))
-
-localName :: Name -> Bool
-localName name = case nameOrigin name of
-  OriginLocal {} -> True
-  OriginTop {} -> False
 
 argNames :: Arg -> Set Name
 argNames = either typeNames referenceNames
@@ -502,7 +498,7 @@ knownValue definitions = go (16 :: Int)
   where
     go depth expression = case expression of
       ExVar name
-        | not (localName name) -> True
+        | isTopName name -> True
         | depth > 0, Just binding <- Map.lookup name definitions -> go (depth - 1) (bindRhs binding)
         | otherwise -> False
       ExTyApp inner _ -> go depth inner

@@ -52,10 +52,12 @@ where
 
 import Aihc.Fc.Lint (lintExpr, lintType)
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (collectSpine, freshenExprFrom, isDictionaryType, isTrivial, maxLocalUnique, substExpr, substTypeExpr)
+import Aihc.Fc.Simplify (collectSpine, isDictionaryType, isTrivial, maxLocalUnique)
 import Aihc.Fc.Size (exprSize, programSize)
+import Aihc.Fc.Subst (freshenExprFrom, substExpr, substTypeExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
+import Aihc.Fc.Traverse (mapSubexpressions)
 import Aihc.Fc.TypeOf (extendBinders, kindsEqual, substType, substTypes, typeEnvFromProgram)
 import Aihc.Fc.Views (exprMentionsAny)
 import Aihc.Resolve (PackageId)
@@ -423,7 +425,7 @@ prefixVariables prefix dictionaries =
 staticUpToTypes :: Expr -> Bool
 staticUpToTypes expr =
   case expr of
-    ExVar name | OriginTop {} <- nameOrigin name -> True
+    ExVar name -> isTopName name
     ExTyApp function _ -> staticUpToTypes function
     ExApp function argument -> staticUpToTypes function && staticUpToTypes argument
     _ -> False
@@ -452,7 +454,7 @@ typeVariablesInOrder = List.nub . go Set.empty
       case ty of
         TyVar name
           | Set.member name bound -> []
-          | OriginLocal {} <- nameOrigin name -> [name]
+          | isLocalName name -> [name]
           | otherwise -> []
         TyCon _ -> []
         TyLit _ _ -> []
@@ -915,22 +917,9 @@ rewriteCalls target count choose = go
   where
     go expr =
       case expr of
-        ExVar {} -> expr
-        ExLit {} -> expr
-        ExCoercion {} -> expr
         ExApp {} -> spine expr
         ExTyApp {} -> spine expr
-        ExLam binder body -> ExLam binder (go body)
-        ExTyLam binder body -> ExTyLam binder (go body)
-        ExLet (Bind binder rhs) body -> ExLet (Bind binder (go rhs)) (go body)
-        ExRec binds body -> ExRec [Bind binder (go rhs) | Bind binder rhs <- binds] (go body)
-        ExCase scrutinee binder alternatives ->
-          ExCase (go scrutinee) binder (fmap (\alternative -> alternative {altRhs = go (altRhs alternative)}) alternatives)
-        ExAbsurd scrutinee resultType -> ExAbsurd (go scrutinee) resultType
-        ExCast body coercion -> ExCast (go body) coercion
-        ExPack package witness payload -> ExPack package witness (go payload)
-        ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder (go package) (go body)
-        ExForeignCall call types arguments -> ExForeignCall call types (map go arguments)
+        _ -> mapSubexpressions go expr
     spine expr =
       let (function, arguments) = collectSpine expr
           arguments' = map (fmap go) arguments
@@ -962,10 +951,7 @@ staticKey scope = all static
         ExPack package witness payload -> exprStatic payload && typeStatic package && typeStatic witness
         ExCoercion coercion -> coercionStatic coercion
         _ -> False
-    nameStatic name =
-      case nameOrigin name of
-        OriginTop {} -> True
-        OriginLocal {} -> Set.member name scope
+    nameStatic name = isTopName name || Set.member name scope
     typeStatic ty = all nameStatic (Set.toList (typeVariables ty))
     coercionStatic coercion =
       case coercion of

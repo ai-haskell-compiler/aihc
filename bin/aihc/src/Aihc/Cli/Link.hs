@@ -30,6 +30,7 @@ import Aihc.Cli.Options (LinkExeOptions (..))
 import Aihc.Cli.TaskGraph (renderDuration)
 import Aihc.Cli.PackageManifest (PackageManifest (..))
 import Aihc.Hackage.Cabal qualified as HackageCabal
+import Aihc.Hackage.Util (removeFileIfExists)
 import Aihc.Native (NativeTarget (..), PositionIndependence (..), backendCompiler, backendSymbolReader, cxxStandardLibraryArguments, executableLinkArguments, llvmLto, llvmLtoLinkArguments, llvmLtoPartitionArguments, lldReadsClangBitcode, parseNativeTarget, readWasmClangProcessWithExitCode, renderNativeTarget, wasmSysroot, wasmSysrootArchives)
 import Aihc.Wasm (wasip3WorldPath)
 import Aihc.Wasm.Engine qualified as Engine
@@ -55,7 +56,6 @@ import System.Directory
     getModificationTime,
     listDirectory,
     makeAbsolute,
-    removeFile,
   )
 import System.Exit (ExitCode (..))
 import System.Info qualified as System
@@ -153,7 +153,7 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
     else do
       -- Remove the old stamp first. Thus, a failed link never leaves a
       -- stamp that does not agree with the output.
-      removeLinkStamp stampPath
+      removeFileIfExists stampPath
       started <- getMonotonicTimeNSec
       -- The program defines its entry functions when it enumerates its
       -- thunks and closures. See 'Aihc.Grin.Enumerate'.
@@ -269,11 +269,6 @@ readLinkStamp :: FilePath -> IO (Maybe String)
 readLinkStamp path = do
   exists <- doesFileExist path
   if exists then Just . T.unpack <$> TIO.readFile path else pure Nothing
-
-removeLinkStamp :: FilePath -> IO ()
-removeLinkStamp path = do
-  exists <- doesFileExist path
-  when exists (removeFile path)
 
 -- | The directory of an installed package: in the store, or in the build
 -- directory for a local package.

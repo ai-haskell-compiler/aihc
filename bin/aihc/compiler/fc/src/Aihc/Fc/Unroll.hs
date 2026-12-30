@@ -27,8 +27,10 @@ where
 
 import Aihc.Fc.Fold (foldForeignCall)
 import Aihc.Fc.Name (Name (..), Origin (..))
-import Aihc.Fc.Simplify (freshenExprFrom, isTrivial, maxLocalUnique, substExpr)
+import Aihc.Fc.Simplify (isTrivial, maxLocalUnique)
+import Aihc.Fc.Subst (freshenExprFrom, substExpr)
 import Aihc.Fc.Syntax
+import Aihc.Fc.Traverse (mapSubexpressions, traverseSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv, typeEnvFromProgram)
 import Aihc.Fc.Views (collectSpine, exprValueNames, isConstructorName)
 import Aihc.Resolve (PackageId)
@@ -130,21 +132,6 @@ walk env loops expr =
           case unrolled of
             Just result -> pure result
             Nothing -> ExApp <$> go function <*> go argument
-    ExVar {} -> pure expr
-    ExLit {} -> pure expr
-    ExCoercion {} -> pure expr
-    ExApp function argument -> ExApp <$> go function <*> go argument
-    ExTyApp function ty -> (`ExTyApp` ty) <$> go function
-    ExLam binder body -> ExLam binder <$> go body
-    ExTyLam binder body -> ExTyLam binder <$> go body
-    ExLet bind body -> ExLet <$> goBind bind <*> go body
-    ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder <$> go package <*> go body
-    ExCase scrutinee binder alternatives ->
-      ExCase <$> go scrutinee <*> pure binder <*> mapM (\alternative -> (\rhs -> alternative {altRhs = rhs}) <$> go (altRhs alternative)) alternatives
-    ExAbsurd scrutinee ty -> (`ExAbsurd` ty) <$> go scrutinee
-    ExCast body coercion -> (`ExCast` coercion) <$> go body
-    ExPack package witness body -> ExPack package witness <$> go body
-    ExForeignCall call types arguments -> ExForeignCall call types <$> mapM go arguments
     ExRec binds body -> do
       binds' <- mapM goBind binds
       body' <- go body
@@ -162,6 +149,7 @@ walk env loops expr =
                   pure unrolled
             _ -> pure (ExRec binds' body')
         _ -> pure (ExRec binds' body')
+    _ -> traverseSubexpressions go expr
   where
     go = walk env loops
     goBind bind = (\rhs -> bind {bindRhs = rhs}) <$> go (bindRhs bind)
@@ -310,23 +298,12 @@ reduce env = go
                     all isTrivial fields ->
                       go (substExpr (Map.fromList (zip (map binderName binders) fields)) rhs)
                 _ -> ExCase scrutinee' binder (fmap (\alternative -> alternative {altRhs = go (altRhs alternative)}) alternatives)
-        ExVar {} -> expr
-        ExLit {} -> expr
-        ExCoercion {} -> expr
-        ExApp function argument -> ExApp (go function) (go argument)
-        ExTyApp function ty -> ExTyApp (go function) ty
-        ExLam binder body -> ExLam binder (go body)
-        ExTyLam binder body -> ExTyLam binder (go body)
         ExLet bind body ->
           case go (bindRhs bind) of
             -- A literal binding goes into its uses, so a case on it folds.
             rhs@ExLit {} -> go (substExpr (Map.singleton (binderName (bindBinder bind)) rhs) body)
             rhs -> ExLet bind {bindRhs = rhs} (go body)
-        ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder (go package) (go body)
-        ExRec binds body -> ExRec [bind {bindRhs = go (bindRhs bind)} | bind <- binds] (go body)
-        ExAbsurd scrutinee ty -> ExAbsurd (go scrutinee) ty
-        ExCast body coercion -> ExCast (go body) coercion
-        ExPack package witness body -> ExPack package witness (go body)
+        _ -> mapSubexpressions go expr
 
 -- | The alternative that a literal selects: the alternative of the equal
 -- literal, or the default when no literal alternative is equal.

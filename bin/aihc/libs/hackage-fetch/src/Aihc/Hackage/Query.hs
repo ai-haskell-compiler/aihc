@@ -65,6 +65,7 @@ where
 
 import Aihc.Hackage.Cache (HackageCache (..))
 import Aihc.Hackage.Package (Version, parseVersionString, showVersion)
+import Aihc.Hackage.Util (removeFileIfExists)
 import Aihc.Http (HttpClient, httpGet, newHttpClient)
 import Aihc.Json.Decode qualified as Decode
 import Aihc.Json.Parse qualified as Json
@@ -83,7 +84,7 @@ import Data.Maybe (fromMaybe)
 import Data.Ord (Down (..))
 import Data.Text qualified as T
 import Data.Time.Clock (NominalDiffTime, diffUTCTime, getCurrentTime)
-import System.Directory (createDirectoryIfMissing, doesFileExist, getModificationTime, removeFile, renameFile)
+import System.Directory (createDirectoryIfMissing, doesFileExist, getModificationTime, renameFile)
 import System.Environment (lookupEnv)
 import System.FilePath (takeDirectory, takeFileName, (</>))
 import System.IO (hClose, hPutStrLn, openBinaryTempFile, stderr)
@@ -367,13 +368,13 @@ fetchCached queries path url description freshness = do
             let contents = LBS.toStrict body
             createDirectoryIfMissing True (takeDirectory path)
             writeFileAtomically path contents
-            removeIfPresent missingPath
+            removeFileIfExists missingPath
             pure (Fetched contents)
           Right (Left failure)
             | isNotFound failure -> do
                 createDirectoryIfMissing True (takeDirectory path)
                 writeFileAtomically missingPath BS.empty
-                removeIfPresent path
+                removeFileIfExists path
                 pure NotFound
             | otherwise -> fallback failure
           Left (err :: SomeException)
@@ -401,12 +402,6 @@ fetchCached queries path url description freshness = do
           queryMessage opts ("Warning: could not ask Hackage for " <> description <> ", using the cached answer: " <> failure)
           pure answer
         Nothing -> ioError (userError ("Failed to ask Hackage for " <> description <> ": " <> failure))
-
--- | Remove a file if it exists.
-removeIfPresent :: FilePath -> IO ()
-removeIfPresent path = do
-  exists <- doesFileExist path
-  when exists (removeFile path)
 
 -- | A cached file is present and, when the answer can change, young
 -- enough.

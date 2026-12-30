@@ -39,11 +39,11 @@ module Aihc.PackagePlan.Lock
 where
 
 import Aihc.Hackage.Package (Arch, FlagAssignment, OS, PackageName, Version, archName, mkFlagAssignment, mkFlagName, mkPackageName, osName, parseVersionString, showVersion, unFlagAssignment, unFlagName, unPackageName)
+import Aihc.Hackage.Util (replaceFile)
 import Aihc.PackagePlan.Solver (Assignment (..), CandidateSource (..), Preference (..), Solution)
 import Aihc.PackagePlan.Toml (Value (..))
 import Aihc.PackagePlan.Toml qualified as Toml
-import Control.Exception (bracket)
-import Control.Monad (unless, when, (>=>))
+import Control.Monad (unless, (>=>))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.Char (isSpace)
@@ -53,9 +53,7 @@ import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import System.Directory (doesFileExist, removeFile, renameFile)
-import System.FilePath (takeDirectory, takeFileName)
-import System.IO (hClose, openBinaryTempFileWithDefaultPermissions)
+import System.Directory (doesFileExist)
 
 -- | The file is called @aihc.lock@ wherever it lives.
 lockFileName :: FilePath
@@ -122,19 +120,9 @@ readLockFile path = do
     -- plan changes, and a lazy read would still hold it open.
     else Just . parseLockFile . BL.fromStrict <$> BS.readFile path
 
--- | Write the lock to a temporary file in the same directory, then rename
--- it. A rename replaces the file in one step, so a process that reads the
--- lock gets the old file or the new file, and never a part of a file.
+-- | Write the lock. A process that reads it never gets a part of a file.
 writeLockFile :: FilePath -> LockFile -> IO ()
-writeLockFile path lock =
-  bracket (openBinaryTempFileWithDefaultPermissions (takeDirectory path) (takeFileName path <> ".tmp")) (\(temporary, handle) -> hClose handle >> removeIfPresent temporary) $ \(temporary, handle) -> do
-    BL.hPut handle (renderLockFile lock)
-    hClose handle
-    renameFile temporary path
-  where
-    removeIfPresent temporary = do
-      exists <- doesFileExist temporary
-      when exists (removeFile temporary)
+writeLockFile path lock = replaceFile path (`BL.hPut` renderLockFile lock)
 
 -- | Render the file with one package per line, in name order. Each line of
 -- an array ends with a comma, so a new last package changes one line only.

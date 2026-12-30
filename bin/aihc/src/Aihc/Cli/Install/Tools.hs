@@ -2,7 +2,6 @@
 -- preprocessors, and archives.
 module Aihc.Cli.Install.Tools
   ( coverageDirectory,
-    removeFileIfExists,
     capiWrapperObjects,
     compileCapiWrappers,
     spliceForeignFileName,
@@ -21,7 +20,6 @@ module Aihc.Cli.Install.Tools
     includeDirectoriesHash,
     installPackageHeaders,
     capiStubPaths,
-    removeFileIfPresent,
     compilePackageCFiles,
     foreignHeadersHash,
     runConfigureScript,
@@ -109,16 +107,12 @@ import Aihc.Cli.Install.Types
     sourceName,
     stableHash,
   )
+import Aihc.Hackage.Util (removeFileIfExists)
 
 -- | The directory of the @.mix@ files of a component, below its build
 -- directory.
 coverageDirectory :: FilePath
 coverageDirectory = "hpc"
-
-removeFileIfExists :: FilePath -> IO ()
-removeFileIfExists path = do
-  exists <- doesFileExist path
-  when exists (removeFile path)
 
 -- | The directory of the capi wrapper objects of a package or an
 -- executable. A module name cannot have a hyphen, so no module directory
@@ -193,7 +187,7 @@ compileCapiWrappers config options keepStamp root names = do
             Right () -> pure [directory </> "wrappers.d"]
             Left (failure :: IOException) -> do
               verbose ("Compile capi wrappers of each module, because the compile of all failed: " <> show failure)
-              mapM_ removeFileIfPresent [unitSource, directory </> "wrappers.capi.o", directory </> "wrappers.d"]
+              mapM_ removeFileIfExists [unitSource, directory </> "wrappers.capi.o", directory </> "wrappers.d"]
               forM sources $ \(name, _) -> do
                 let dependency = directory </> T.unpack name <> ".d"
                 compile (outputCapiSourcePath (moduleOutputPaths root target name)) (directory </> T.unpack name <> ".capi.o") dependency
@@ -489,11 +483,6 @@ capiStubPaths target outputs =
     let paths = moduleOutputPaths "" target (capiStubModule output),
     path <- [outputCapiSourcePath paths]
   ]
-
-removeFileIfPresent :: FilePath -> IO ()
-removeFileIfPresent path = do
-  exists <- doesFileExist path
-  when exists (removeFile path)
 
 -- | Compile the @c-sources@, the @cxx-sources@, and the Lir units of a
 -- package into its @cbits@ directory. A link takes every object of the
@@ -1201,7 +1190,7 @@ hscMainName :: HscJob -> String
 hscMainName job = "aihc_hsc_main_" <> show (hscJobIndex job)
 
 removeHscJobFiles :: HscJob -> IO ()
-removeHscJobFiles job = mapM_ removeFileIfPresent [hscMakeSource job, hscMakeObject job]
+removeHscJobFiles job = mapM_ removeFileIfExists [hscMakeSource job, hscMakeObject job]
 
 -- | Link the programs that 'prepareHscJob' compiled into one program, and
 -- run it one time. The program calls the @main@ of each file with the

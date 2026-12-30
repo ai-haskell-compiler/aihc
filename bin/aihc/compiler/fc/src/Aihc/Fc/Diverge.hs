@@ -444,12 +444,6 @@ data Generality
   | -- | The result has the type of the call.
     FixedType
 
-isLocalName :: Name -> Bool
-isLocalName name =
-  case nameOrigin name of
-    OriginLocal {} -> True
-    _ -> False
-
 -- | The type and body of the function that a moved call becomes, with the
 -- type arguments and the value parameters of its call. The innermost
 -- binder of a name in scope is the one the call sees.
@@ -491,7 +485,7 @@ floatedFunction env scope expr = do
         ]
           <> [(expr, resultType, [], FixedType)]
   -- Every free local name must be a parameter.
-  guard (all (\name -> any ((== name) . binderName) parameters || not (isLocal name)) (Set.toList free))
+  guard (all (\name -> any ((== name) . binderName) parameters || isTopName name) (Set.toList free))
   listToMaybe (mapMaybe (declarationOf typeBinders parameters) options)
   where
     -- The declaration of one result type, or nothing when GRIN cannot
@@ -520,10 +514,6 @@ floatedFunction env scope expr = do
       argumentRep <- repOf functionEnv argument
       resultRep <- repOf functionEnv result
       Just (TyFun argumentRep resultRep argument result)
-    isLocal name =
-      case nameOrigin name of
-        OriginLocal {} -> True
-        _ -> False
     closeTypeVariables binders names =
       let more = names <> foldMap (typeVariables . binderType) [binder | binder <- binders, Set.member (binderName binder) names]
        in if more == names then names else closeTypeVariables binders more

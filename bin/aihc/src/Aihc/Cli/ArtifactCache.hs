@@ -14,6 +14,7 @@ module Aihc.Cli.ArtifactCache
 where
 
 import Aihc.Cli.Sha256 qualified as SHA256
+import Aihc.Hackage.Util (hexBytes)
 import Control.Concurrent.Async (concurrently)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
 import Control.Exception (IOException, evaluate, try)
@@ -21,7 +22,7 @@ import Control.Monad (forM)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.ByteString.Lazy qualified as BL
-import Data.Char (intToDigit, isSpace)
+import Data.Char (isSpace)
 import Data.List (nub, sort)
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
@@ -56,11 +57,6 @@ fileDigest :: FilePath -> IO String
 fileDigest path = do
   contents <- BL.readFile path
   evaluate (hexBytes (SHA256.hashlazy contents))
-
-hexBytes :: BS.ByteString -> String
-hexBytes = concatMap hex . BS.unpack
-  where
-    hex byte = [intToDigit (fromIntegral (byte `div` 16)), intToDigit (fromIntegral (byte `mod` 16))]
 
 -- | The identity of the running compiler: the hash of its executable.
 -- Two compilers that differ in any byte get different identities, so the

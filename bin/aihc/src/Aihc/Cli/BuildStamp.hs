@@ -62,6 +62,7 @@ where
 import Aihc.Cbor (Cbor (..), cborArray, cborText, decodeCbor, encodeCbor, expectArray, getText, (<*!>))
 import Aihc.Cli.ArtifactCache (hashField)
 import Aihc.Cli.Sha256 qualified as SHA256
+import Aihc.Hackage.Util (hexBytes)
 import Control.Exception (IOException, evaluate, try)
 import Control.Monad (filterM, forM, forM_, unless, (<$!>))
 import Data.ByteString qualified as BS
@@ -735,9 +736,7 @@ fileDigest path = do
 
 -- | The digest of the bytes of a file, as 'fileStampDigest' has it.
 bytesDigest :: BL.ByteString -> Text
-bytesDigest bytes = T.pack (concatMap hex (BS.unpack (SHA256.hashlazy bytes)))
-  where
-    hex byte = let value = showHex byte "" in replicate (2 - length value) '0' <> value
+bytesDigest bytes = T.pack (hexBytes (SHA256.hashlazy bytes))
 
 -- | Record the digest of a file of the build directory of the package,
 -- relative to that directory, as it is now. The build cache calls it for

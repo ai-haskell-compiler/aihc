@@ -26,7 +26,7 @@ module Aihc.Fc.StateToken
 where
 
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (substExpr)
+import Aihc.Fc.Subst (substExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf (TypeEnv, evaluateTypeEnv, substType, typeEnvFromProgram, viewForAll, viewFun)
 import Aihc.Fc.Views (exprValueNames)

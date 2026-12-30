@@ -22,12 +22,13 @@ import Aihc.Cli.Install (ModuleCompileConfig, defaultBuildRoot, withSearchPath)
 import Aihc.Cli.Options (BuildOptions (..), PlanOptions (..), TestOptions (..))
 import Aihc.Cli.Progress (ProgressReporter, withProgress)
 import Aihc.Cli.Splice (withSplices)
+import Aihc.Hackage.Util (removeFileIfExists)
 import Aihc.PackagePlan.Project (Project (..), ProjectPackage (..), selectProject)
 import Control.Monad (forM, unless, when)
 import Data.Map.Strict qualified as Map
 import GHC.IO.Handle (hDuplicate)
 import Data.Maybe (fromMaybe)
-import System.Directory (doesFileExist, makeAbsolute, removeFile)
+import System.Directory (doesFileExist, makeAbsolute)
 import System.FilePath ((<.>))
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..), exitFailure)
@@ -55,8 +56,7 @@ runTest adjust options = do
     if testCoverage options
       then forM built $ \program -> do
         tix <- makeAbsolute (builtOutput program <.> "tix")
-        exists <- doesFileExist tix
-        when exists (removeFile tix)
+        removeFileIfExists tix
         pure program {builtEnvironment = ("HPCTIXFILE", tix) : builtEnvironment program}
       else pure built
   results <- runTestSuites stdout (testArguments options) programs

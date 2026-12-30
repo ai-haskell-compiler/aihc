@@ -1,0 +1,188 @@
+extensions: []
+modules:
+- |
+  module N where
+  data I = I
+  data B = B
+  data L a = L a
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, UndecidableInstances #-}
+  module A where
+  import GHC.Types (Constraint, Type)
+  import N
+  data Flag = On | Off
+  type family Sides a b
+  type instance Sides a I = a
+  type instance Sides B b = b
+  type family Infinite a b
+  type instance Infinite a a = I
+  type instance Infinite (L b) b = I
+  type family Kinded (a :: k)
+  type instance Kinded a = I
+  type instance Kinded (a :: Flag) = B
+  type Same = I
+  type family Synonym a
+  type instance Synonym I = I
+  type instance Synonym Same = B
+  type family Inner a
+  type instance Inner I = I
+  type family Outer a
+  type instance Outer I = I
+  type instance Outer a = Inner a
+  type family Arrow a
+  type instance Arrow (f I) = B
+  type instance Arrow (B -> a) = a
+  type family Universe a
+  type instance Universe Type = I
+  type instance Universe Constraint = B
+  type family Kind a
+  type instance Kind I = Type
+  type family Reduced (a :: k)
+  type instance Reduced (a :: Kind I) = I
+  type instance Reduced (a :: Type) = B
+  type instance Kind B = Flag
+  type family Narrow (a :: k)
+  type instance Narrow (a :: Flag) = I
+  type instance Narrow (a :: Kind B) = B
+  type family Stuck (a :: k)
+  type instance Stuck (a :: Flag) = I
+  type instance Stuck (a :: Kind Flag) = B
+  type family Deep a
+  type instance Deep (B -> L (a -> I)) = I
+  type instance Deep (b -> L (I -> b)) = I
+  type instance Deep (B -> L (I -> c)) = B
+  class C a where
+    type T a
+    type T a = L a
+    method :: a -> I
+  instance C I where
+    type T I = B
+    method _ = I
+  instance C (L a)
+  instance C a
+  data family D a b
+  data instance D a I = DI
+  newtype instance D B b = DB b
+  data family E a
+  data instance E I
+  data instance E I
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies, UndecidableInstances #-}
+  module A where
+  import GHC.Types (Constraint, Type)
+  import N
+  data Flag = On | Off
+       │      │    └─ type: Flag
+       │      └─ type: Flag
+       └─ type: Type
+  type family Sides a b
+              └─ type: Type → Type → Type
+  type instance Sides a I = a
+  type instance Sides B b = b
+  └─ error: conflicting family instance declarations: ‘type instance Sides a I = a’ in the module A and ‘type instance Sides B b = b’ in the module A
+  type family Infinite a b
+              └─ type: Type → Type → Type
+  type instance Infinite a a = I
+  type instance Infinite (L b) b = I
+  └─ error: conflicting family instance declarations: ‘type instance Infinite a a = I’ in the module A and ‘type instance Infinite (L b) b = I’ in the module A
+  type family Kinded (a :: k)
+              └─ type: k → Type
+  type instance Kinded a = I
+  type instance Kinded (a :: Flag) = B
+  └─ error: conflicting family instance declarations: ‘type instance Kinded a = I’ in the module A and ‘type instance Kinded a = B’ in the module A
+  type Same = I
+       └─ type: Type
+  type family Synonym a
+              └─ type: Type → Type
+  type instance Synonym I = I
+  type instance Synonym Same = B
+  └─ error: conflicting family instance declarations: ‘type instance Synonym I = I’ in the module A and ‘type instance Synonym I = B’ in the module A
+  type family Inner a
+              └─ type: Type → Type
+  type instance Inner I = I
+  type family Outer a
+              └─ type: Type → Type
+  type instance Outer I = I
+  type instance Outer a = Inner a
+  └─ error: conflicting family instance declarations: ‘type instance Outer I = I’ in the module A and ‘type instance Outer a = Inner a’ in the module A
+  type family Arrow a
+              └─ type: Type → Type
+  type instance Arrow (f I) = B
+  type instance Arrow (B -> a) = a
+  └─ error: conflicting family instance declarations: ‘type instance Arrow (f I) = B’ in the module A and ‘type instance Arrow (B → a) = a’ in the module A
+  type family Universe a
+              └─ type: Type → Type
+  type instance Universe Type = I
+  type instance Universe Constraint = B
+  └─ error: conflicting family instance declarations: ‘type instance Universe Type = I’ in the module A and ‘type instance Universe Constraint = B’ in the module A
+  type family Kind a
+              └─ type: Type → Type
+  type instance Kind I = Type
+  type family Reduced (a :: k)
+              └─ type: k → Type
+  type instance Reduced (a :: Kind I) = I
+  type instance Reduced (a :: Type) = B
+  └─ error: conflicting family instance declarations: ‘type instance Reduced a = I’ in the module A and ‘type instance Reduced a = B’ in the module A
+  type instance Kind B = Flag
+  type family Narrow (a :: k)
+              └─ type: k → Type
+  type instance Narrow (a :: Flag) = I
+  type instance Narrow (a :: Kind B) = B
+  └─ error: conflicting family instance declarations: ‘type instance Narrow a = I’ in the module A and ‘type instance Narrow a = B’ in the module A
+  type family Stuck (a :: k)
+              └─ type: k → Type
+  type instance Stuck (a :: Flag) = I
+  type instance Stuck (a :: Kind Flag) = B
+  └─ error: conflicting family instance declarations: ‘type instance Stuck a = I’ in the module A and ‘type instance Stuck a = B’ in the module A
+  type family Deep a
+              └─ type: Type → Type
+  type instance Deep (B -> L (a -> I)) = I
+  type instance Deep (b -> L (I -> b)) = I
+  type instance Deep (B -> L (I -> c)) = B
+  └─ error: conflicting family instance declarations: ‘type instance Deep (B → L (a → I)) = I’ in the module A and ‘type instance Deep (B → L (I → c)) = B’ in the module A
+  └─ error: conflicting family instance declarations: ‘type instance Deep (b → L (I → b)) = I’ in the module A and ‘type instance Deep (B → L (I → c)) = B’ in the module A
+  class C a where
+  └─ class methods: method ∷ ∀ a. (C a) ⇒ a → I
+    type T a
+         └─ type: Type → Type
+    type T a = L a
+    method :: a -> I
+  instance C I where
+  └─ $fCI ∷ () ⇒ C I [associated types: T I = B]
+    type T I = B
+    method _ = I
+    │      └─ type: N.I
+    └─ method ∷ I → I
+  instance C (L a)
+  │        └─ warning: no implementation of method, and class C gives no default; calling it raises at run time
+  └─ $fCLa ∷ ∀ a. () ⇒ C (L a) [associated types: T (L a) = L (L a)]
+  instance C a
+  ││        └─ warning: no implementation of method, and class C gives no default; calling it raises at run time
+  └─ error: conflicting family instance declarations: ‘type instance T I = B’ in the module A and ‘type instance T a = L a’ in the module A
+  └─ $fCa ∷ ∀ a. () ⇒ C a [associated types: T a = L a]
+  data family D a b
+              └─ type: Type → Type → Type
+  data instance D a I = DI
+                        └─ type: ∀ a. D a N.I
+  newtype instance D B b = DB b
+  │                        └─ type: ∀ b. b → D N.B b
+  └─ error: conflicting family instance declarations: ‘data instance D a I’ in the module A and ‘newtype instance D B b’ in the module A
+  data family E a
+              └─ type: Type → Type
+  data instance E I
+  data instance E I
+  └─ error: conflicting family instance declarations: ‘data instance E I’ in the module A and ‘data instance E I’ in the module A
+- |-
+  module N where
+  data I = I
+       │   └─ type: I
+       └─ type: Type
+  data B = B
+       │   └─ type: B
+       └─ type: Type
+  data L a = L a
+       │     └─ type: ∀ a. a → L a
+       └─ type: Type → Type
+status: pass
+reason: The left sides of the two instances of each family overlap, and the right sides are different there, as in GHC. This includes the kinds, a default of an associated type, @Type@ with @Constraint@, a family in a kind, and the application of a family. An infinite type is not apart. Two data family instances must not overlap.

@@ -2098,7 +2098,7 @@ lazyNodeShape env expression =
           -- of a value parameter must already point to a value. If not, the
           -- call is suspended in a function of its own, which evaluates the
           -- argument when it runs.
-          applied <- if Fc.nameSort name == Fc.SortValue && isTopLevel name && not (or (localFunctionValueParameters function)) then compactApplication name arguments else pure Nothing
+          applied <- if Fc.nameSort name == Fc.SortValue && Fc.isTopName name && not (or (localFunctionValueParameters function)) then compactApplication name arguments else pure Nothing
           settled <- forM (zip (localFunctionValueParameters function) arguments) $ \(isValue, argument) ->
             if isValue then maybe False (isJust . settledOperand) <$> strictOperand env argument else pure True
           pure
@@ -2119,14 +2119,10 @@ lazyNodeShape env expression =
         all (== [liftedGrinRep]) (take count (publicEntryLayouts entry)) -> do
           (applier, function) <- partialApplier env name entry count
           pure (Just (GrinThunk applier, map lazy (maybe id ((:) . Fc.ExVar) function arguments)))
-      | Map.member name (lowerLocals env) || (isTopLevel name && hasValueGlobal env name) -> compactApplication name arguments
+      | Map.member name (lowerLocals env) || (Fc.isTopName name && hasValueGlobal env name) -> compactApplication name arguments
     _ -> pure Nothing
   where
     lazy operand = (False, operand)
-    isTopLevel name =
-      case Fc.nameOrigin name of
-        Fc.OriginTop {} -> True
-        _ -> False
     -- In a compact program, the thunk of an application of a function value
     -- is a node with the function and the arguments. All these thunks share
     -- the code of 'sharedApplier'. Without this, most of the functions of a

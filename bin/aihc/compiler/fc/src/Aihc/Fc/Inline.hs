@@ -50,6 +50,7 @@ import Aihc.Fc.Rules (RuleTable, ruleActiveIn, ruleTable)
 import Aihc.Fc.Simplify
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
+import Aihc.Fc.Traverse (mapSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv, evaluateTypeEnv, typeEnvFromProgram, unionTypeEnv)
 import Aihc.Resolve (PackageId)
 import Aihc.Util.Occurrences qualified as Occurrences
@@ -422,22 +423,7 @@ expandDictionariesIn decls = substitute
     substitute expression =
       case expression of
         ExVar name -> Map.findWithDefault expression name expanded
-        ExApp function argument -> ExApp (substitute function) (substitute argument)
-        ExTyApp function ty -> ExTyApp (substitute function) ty
-        ExLam binder body -> ExLam binder (substitute body)
-        ExTyLam binder body -> ExTyLam binder (substitute body)
-        ExLet binding body -> ExLet (substituteBind binding) (substitute body)
-        ExRec bindings body -> ExRec (map substituteBind bindings) (substitute body)
-        ExCase scrutinee binder alternatives -> ExCase (substitute scrutinee) binder (NE.map substituteAlt alternatives)
-        ExAbsurd scrutinee ty -> ExAbsurd (substitute scrutinee) ty
-        ExCast body coercion -> ExCast (substitute body) coercion
-        ExPack package witness payload -> ExPack package witness (substitute payload)
-        ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder (substitute package) (substitute body)
-        ExForeignCall call types arguments -> ExForeignCall call types (map substitute arguments)
-        ExLit {} -> expression
-        ExCoercion {} -> expression
-    substituteBind binding = binding {bindRhs = substitute (bindRhs binding)}
-    substituteAlt alternative = alternative {altRhs = substitute (altRhs alternative)}
+        _ -> mapSubexpressions substitute expression
 
 -- * Driver
 
@@ -690,9 +676,7 @@ templateAliases candidates declarations = Map.mapMaybe alias candidates
     trivialArgument argument =
       case argument of
         Left _ -> True
-        Right (ExVar name) -> case nameOrigin name of
-          OriginLocal {} -> True
-          OriginTop {} -> False
+        Right (ExVar name) -> isLocalName name
         Right _ -> False
 
 -- | Whether a value's pragma lets a phase copy it. Without a pragma the
@@ -1482,7 +1466,7 @@ countTopUses expr0 = go mempty expr0
     go counts expr =
       case expr of
         ExVar name
-          | isTop name -> MonoidMap.adjust (+ 1) name counts
+          | isTopName name -> MonoidMap.adjust (+ 1) name counts
           | otherwise -> counts
         ExLit {} -> counts
         ExCoercion {} -> counts
@@ -1498,10 +1482,6 @@ countTopUses expr0 = go mempty expr0
         ExCast body _ -> go counts body
         ExPack _ _ payload -> go counts payload
         ExForeignCall _ _ arguments -> List.foldl' go counts arguments
-    isTop name =
-      case nameOrigin name of
-        OriginTop {} -> True
-        OriginLocal {} -> False
 
 -- | The values whose body is a constructor application under lambdas. A
 -- case on such a value selects a field without the case, when the field
@@ -1521,12 +1501,7 @@ knownValues = withoutKnownLoops . inKnown
 -- instructions.
 usableUnfolding :: Expr -> Expr -> Bool
 usableUnfolding body unfolding =
-  isInlinable unfolding || any namesTopValue (exprValueNames body)
-  where
-    namesTopValue name =
-      case nameOrigin name of
-        OriginTop {} -> not (isConstructorName name)
-        OriginLocal {} -> False
+  isInlinable unfolding || any (\name -> isTopName name && not (isConstructorName name)) (exprValueNames body)
 
 -- | The largest value that diverges and that the inliner still copies.
 divergingCopyLimit :: Int
@@ -1613,7 +1588,7 @@ countTopApplications expr0 = go mempty expr0
         ExCast body _ -> spine counts values body
         ExPack _ _ payload -> spine counts values payload
         ExVar name
-          | values > 0, OriginTop {} <- nameOrigin name, not (isConstructorName name) -> MonoidMap.adjust (+ 1) name counts
+          | values > 0, isTopName name, not (isConstructorName name) -> MonoidMap.adjust (+ 1) name counts
           | otherwise -> counts
         ExAbsurd scrutinee _ -> go counts scrutinee
         ExLam _ body -> go counts body
