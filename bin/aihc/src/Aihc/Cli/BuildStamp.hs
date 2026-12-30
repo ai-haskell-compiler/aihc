@@ -458,7 +458,7 @@ data ModuleDigests = ModuleDigests
     moduleTypeDigests :: !TypeDigests,
     -- | The facts artifact of the unit of the module, relative to the
     -- package.
-    moduleFactsArtifact :: !FilePath
+    moduleFactsArtifact :: !Text
   }
   deriving (Eq, Show)
 

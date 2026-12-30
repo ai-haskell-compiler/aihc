@@ -60,8 +60,10 @@ reduceTypeFamilies ty = do
 canReduceIn :: TcState -> TcType -> Bool
 canReduceIn state ty =
   case ty of
-    TcTyConApp tyCon kindArguments arguments ->
-      isFamily tyCon || anyCanReduceIn state kindArguments || anyCanReduceIn state arguments
+    TcTyConApp tyCon kindArguments arguments
+      -- Most kinds are 'Type'. It needs no lookup of its constructor.
+      | not (tyConIsGenerative tyCon), KType <- ty -> False
+      | otherwise -> isFamily tyCon || anyCanReduceIn state kindArguments || anyCanReduceIn state arguments
     TcFunTy argument result -> canReduceIn state argument || canReduceIn state result
     TcAppTy function argument -> canReduceIn state argument || spine 1 function
     TcForAllTy _ body -> canReduceIn state body

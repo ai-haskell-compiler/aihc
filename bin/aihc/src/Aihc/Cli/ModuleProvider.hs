@@ -11,6 +11,10 @@ module Aihc.Cli.ModuleProvider
     storePackage,
     ModuleProvider,
     ProviderCache,
+    typeImportsPath,
+    writeTypeImports,
+    makeModuleFacts,
+    importedFactEnv,
     ResolvedModuleFacts (..),
     ResolvedModules (..),
     WiredModules (..),
@@ -46,19 +50,20 @@ module Aihc.Cli.ModuleProvider
   )
 where
 
-import Aihc.Cli.ArtifactFile (readArtifactFile, readModuleArtifact)
+import Aihc.Cli.ArtifactFile (readArtifactFile, readModuleArtifact, writeArtifactFile)
 import Aihc.Cli.BuildStamp (ModuleDigests (..), PackageDigests (..), TypeDigests (..), VisibleFacts, packageDigestsPath, readStamp, visibleFact)
 import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact)
-import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact)
+import Aihc.Cli.TypeArtifact (TypeImports (..), decodeTypeImports, encodeTypeImports, typeArtifactTypeImports, TypeArtifact (..), decodeTypeArtifact)
 import Aihc.Fc (interfaceFileName)
 import Aihc.Fc qualified as Fc
 import Aihc.Resolve (Builtins, Exports, ModuleExports, ModuleKey (..), Package (..), PackageId (..), moduleExportsFromList, moduleExportsWithOrigins, packageIdText)
-import Aihc.Tc (CompleteSet (..), DataFamilyInstanceInfo (..), InstanceFacts, InstanceInfo (..), MergeCheck (..), ModuleOrigin, TcInterface (..), TypeFamilyInstanceInfo (..), instanceFactsFromInterface, mergeTcInterfaces, tcInterfaceDataFamilyInstances, tcInterfaceInstances, tcInterfaceTypeFamilyInstances)
+import Aihc.Tc (CompleteSet (..), DataFamilyInstanceInfo (..), FactEnv, InstanceFacts, InstanceInfo (..), MergeCheck (..), ModuleOrigin, TcInterface (..), TypeFamilyInstanceInfo (..), factEnvFromInstanceFacts, instanceFactsFromInterface, mergeTcInterfaces, tcInterfaceDataFamilyInstances, tcInterfaceInstances, tcInterfaceTypeFamilyInstances)
 import Aihc.Tc.Types (tyConModuleName, tyConPackageId)
 import Control.Exception (evaluate)
 import Control.Monad (forM, unless)
-import Data.List (nub)
+import Data.ByteString qualified as BS
+import Data.Containers.ListUtils (nubOrd)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -120,7 +125,10 @@ data ResolvedModuleFacts = ResolvedModuleFacts
 -- | What the type phase of a consumer takes from a module.
 data TypedModuleFacts = TypedModuleFacts
   { -- | The facts that the module declares.
-    typedModuleInterface :: !TcInterface,
+    --
+    -- The field is lazy: a consumer can see hundreds of modules of the store,
+    -- and it reads only the files of the modules whose facts it uses.
+    typedModuleInterface :: TcInterface,
     -- | The module with its package, and the facts of each module that
     -- its facts can refer to.
     typedModuleReach :: !ModuleReach,
@@ -213,10 +221,26 @@ reachModules reaches = foldl' visit (foldl' larger Map.empty (map reachBelow rea
 -- | The facts that a module declares, and the tables that the desugarer
 -- reads from them. The tables are lazy: the first unit that desugars a
 -- reference to the module makes them, and each later unit shares them.
+--
+-- The interface is lazy also. See 'typedModuleInterface'.
 data ModuleFacts = ModuleFacts
-  { moduleFactsInterface :: !TcInterface,
+  { moduleFactsInterface :: TcInterface,
+    -- | A number above each unique in the interface.
+    moduleFactsUniqueBound :: !Int,
     moduleFactsIndex :: Fc.FactIndex
   }
+
+-- | The facts of a module whose interface is in memory.
+makeModuleFacts :: (TcInterface -> Fc.FactIndex) -> TcInterface -> ModuleFacts
+makeModuleFacts indexOf interface = ModuleFacts interface (tcInterfaceUniqueBound interface) (indexOf interface)
+
+-- | The environment of a unit from the facts of the modules below it and the
+-- instance facts that it sees. It reads no interface.
+importedFactEnv :: Map ModuleOrigin ModuleFacts -> InstanceFacts -> FactEnv
+importedFactEnv modules =
+  factEnvFromInstanceFacts
+    (Map.foldl' (\bound facts -> max bound (moduleFactsUniqueBound facts)) 0 modules)
+    (LazyMap.map moduleFactsInterface modules)
 
 -- | The modules of the dependency packages, by name, and their facts on
 -- request.
@@ -326,13 +350,19 @@ providerOriginInterfacePath provider identity name =
 -- all of its packages can share the facts. Without this cache, each
 -- package keeps its own copy of the facts of the same dependencies.
 data ProviderCache = ProviderCache
-  { cacheDigests :: FilePath -> IO PackageDigests -> IO PackageDigests,
+  { -- | The key is the package directory.
+    cacheImports :: Text -> IO (Map Text TypeImports) -> IO (Map Text TypeImports),
+    -- | The key is the package directory.
+    cacheDigests :: Text -> IO PackageDigests -> IO PackageDigests,
     -- | The key is the module name and the package directory. The name
     -- is first: the directories of a store have a long common prefix, and
     -- a comparison of two keys read all of it.
     cacheResolved :: (Text, Text) -> IO ResolvedModuleFacts -> IO ResolvedModuleFacts,
     cacheTyped :: (Text, Text) -> IO TypedModuleFacts -> IO TypedModuleFacts,
-    cacheFacts :: FilePath -> IO TypeArtifact -> IO TypeArtifact,
+    -- | The key is the package directory with a module name, for the type
+    -- artifact of the module, or with the path of a facts file below the
+    -- directory. The path has a separator, thus it is not a module name.
+    cacheFacts :: (Text, Text) -> IO TypeArtifact -> IO TypeArtifact,
     -- | The key is the path of an optimizer interface. Each unit reads the
     -- interfaces of the modules it imports, and many units import one
     -- module, so the cache decodes each interface one time.
@@ -341,7 +371,7 @@ data ProviderCache = ProviderCache
 
 -- | An empty cache for the providers of one graph.
 newProviderCache :: IO ProviderCache
-newProviderCache = ProviderCache <$> newPathMemo <*> newMemo <*> newMemo <*> newPathMemo <*> newPathMemo
+newProviderCache = ProviderCache <$> newMemo <*> newMemo <*> newMemo <*> newMemo <*> newMemo <*> newPathMemo
 
 -- | A memo table with a path as its key. The paths of a store have a long
 -- common prefix, and a comparison of two keys reads all of it. Thus the
@@ -367,8 +397,6 @@ newModuleProvider indexOf cache locator dependencies = do
   instanceMemo <- newMemo
   wiredMemo <- newMemo
   let digestsMemo = cacheDigests cache
-      moduleFacts interface = ModuleFacts interface (indexOf interface)
-      factsMemo = cacheFacts cache
       sources =
         Map.fromList
           [ (packageId package, source)
@@ -418,27 +446,27 @@ newModuleProvider indexOf cache locator dependencies = do
             case source of
               GraphPackage {graphResolved} -> graphResolved original
               StorePackage directory directoryKey -> storeResolved directory directoryKey original
-      packageDigests directory =
-        digestsMemo directory $
+      packageDigests directory directoryKey =
+        digestsMemo directoryKey $
           readStamp (packageDigestsPath directory)
             >>= maybe (ioError (userError ("The installed package has no digests: " <> directory))) pure
-      moduleDigests directory name = do
-        digests <- packageDigests directory
+      moduleDigests directory directoryKey name = do
+        digests <- packageDigests directory directoryKey
         maybe
           (ioError (userError ("The installed package has no digests for module " <> T.unpack name <> ": " <> directory)))
           pure
           (Map.lookup name (packageDigestsModules digests))
       -- The decoder makes a fact when a unit first looks it up, so the
       -- memo holds the bytes of the artifact and the facts in use.
-      factsArtifact path = factsMemo path (readTypeArtifactFile path)
+      unitFacts directory directoryKey path = cacheFacts cache (path, directoryKey) (readTypeArtifactFile (directory </> T.unpack path))
       storeResolved directory directoryKey name =
         cacheResolved cache (name, directoryKey) $ do
-          digest <- unsafeInterleaveIO (moduleScopeDigest <$> moduleDigests directory name)
-          let path = directory </> moduleNameDirectory name </> "resolve.cbor"
+          digest <- unsafeInterleaveIO (moduleScopeDigest <$> moduleDigests directory directoryKey name)
+          let path = moduleArtifactPath directory name "resolve.cbor"
           -- A store package does not change while the graph runs, so
           -- the read can wait until a unit needs the exports.
           scope <- unsafeInterleaveIO $ do
-            bytes <- readModuleArtifact directory name "resolve.cbor"
+            bytes <- readModuleArtifact directoryKey name "resolve.cbor"
             artifact <- either (ioError . userError . (("Invalid resolve artifact " <> path <> ": ") <>)) pure (decodeResolveArtifact bytes)
             unless (resolveArtifactModuleName artifact == name) (ioError (userError ("Resolve artifact module name does not match " <> path)))
             evaluate (resolveArtifactExports artifact)
@@ -452,14 +480,20 @@ newModuleProvider indexOf cache locator dependencies = do
         source <- locate identity
         case source of
           GraphPackage {graphTypedDigests} -> graphTypedDigests name
-          StorePackage directory _ -> do
-            digests <- moduleDigests directory name
+          StorePackage directory directoryKey -> do
+            digests <- moduleDigests directory directoryKey name
             pure (TypedModuleDigests (visibleFact (packageIdText identity) name (moduleTypeDigests digests)) True True)
+      moduleImports directory directoryKey name = do
+        imports <- cacheImports cache directoryKey (readTypeImports directory)
+        maybe
+          (ioError (userError ("The installed package has no imports for module " <> T.unpack name <> ": " <> directory)))
+          pure
+          (Map.lookup name imports)
       -- The type artifact of a module of a store package. The memo of the
       -- facts artifacts also holds these, by their path.
-      moduleArtifact directory name = do
-        let path = directory </> moduleNameDirectory name </> "type.cbor"
-        artifact <- factsArtifact path
+      moduleArtifact directory directoryKey name = do
+        let path = moduleArtifactPath directory name "type.cbor"
+        artifact <- cacheFacts cache (name, directoryKey) (readModuleArtifact directoryKey name "type.cbor" >>= decodeTypeArtifactFile path)
         unless (typeArtifactModuleName artifact == name) (ioError (userError ("Type artifact module name does not match " <> path)))
         pure artifact
       typedAt identity source name =
@@ -467,26 +501,31 @@ newModuleProvider indexOf cache locator dependencies = do
           GraphPackage {graphTyped} -> graphTyped name
           StorePackage directory directoryKey ->
             cacheTyped cache (name, directoryKey) $ do
-              digests <- moduleDigests directory name
-              artifact <- moduleArtifact directory name
-              facts <- factsArtifact (directory </> moduleFactsArtifact digests)
+              let -- A store package does not change while the graph runs, so
+                  -- the read can wait until a unit uses a fact.
+                  lazyInterface = unsafeInterleaveIO . fmap typeArtifactInterface . moduleArtifact directory directoryKey
+              digests <- moduleDigests directory directoryKey name
+              imported <- moduleImports directory directoryKey name
+              -- Only the providers need the facts of the unit, and only a
+              -- module that a unit imports needs the providers.
+              facts <- unsafeInterleaveIO (unitFacts directory directoryKey (moduleFactsArtifact digests))
               -- The modules of one module group import each other, so
               -- the reach takes their facts and not their reach.
-              siblings <- forM (typeArtifactSiblings artifact) $ \sibling ->
-                (,) (sibling, identity) . moduleFacts . typeArtifactInterface <$> moduleArtifact directory sibling
-              imports <- forM (typeArtifactImports artifact) $ \(importIdentity, importName) -> do
+              own <- forM (name : typeImportsSiblings imported) $ \member -> do
+                bound <- typeImportsUniqueBound <$> moduleImports directory directoryKey member
+                memberInterface <- lazyInterface member
+                pure ((member, identity), ModuleFacts memberInterface bound (indexOf memberInterface))
+              imports <- forM (typeImportsModules imported) $ \(importIdentity, importName) -> do
                 importSource <- locate importIdentity
                 typedAt importIdentity importSource importName
               -- A module of a SOURCE import can be above this module. Thus
               -- take its facts and not its reach. The package is complete, so
               -- the artifact of the real module is there.
-              boots <- forM (typeArtifactBoots artifact) $ \boot -> do
-                bootInterface <- unsafeInterleaveIO (typeArtifactInterface <$> moduleArtifact directory boot)
-                pure ((boot, identity), bootInterface)
+              boots <- forM (typeImportsBoots imported) $ \boot ->
+                (,) (boot, identity) <$> lazyInterface boot
+              interface <- lazyInterface name
               let providers = Set.fromDistinctAscList (Map.findWithDefault [] name (typeArtifactInstanceProviders facts))
-                  interface = typeArtifactInterface artifact
-                  origin = (name, identity)
-                  reach = moduleReach origin ((origin, moduleFacts interface) : siblings) (map typedModuleReach imports)
+                  reach = moduleReach (name, identity) own (map typedModuleReach imports)
                   bootFacts = LazyMap.unions (LazyMap.fromList boots : map typedModuleBootFacts imports)
               evaluate (TypedModuleFacts interface reach bootFacts (moduleTypeDigests digests) providers True)
       -- Many units of a package see the same providers.
@@ -496,10 +535,10 @@ newModuleProvider indexOf cache locator dependencies = do
           source <- locate packageId'
           case source of
             GraphPackage {graphOwnFacts} -> graphOwnFacts names
-            StorePackage directory _ -> do
-              digests <- packageDigests directory
-              let paths = nub [moduleFactsArtifact entry | name <- names, Just entry <- [Map.lookup name (packageDigestsModules digests)]]
-              forM paths $ \path -> typeArtifactInterface <$> factsArtifact (directory </> path)
+            StorePackage directory directoryKey -> do
+              digests <- packageDigests directory directoryKey
+              let paths = nubOrd [moduleFactsArtifact entry | name <- names, Just entry <- [Map.lookup name (packageDigestsModules digests)]]
+              forM paths $ \path -> typeArtifactInterface <$> unitFacts directory directoryKey path
         -- The facts of each unit are complete, so the merge needs no walk
         -- of the facts.
         evaluate (instanceFactsFromInterface (mergeTcInterfaces TrustMergedFacts (concat interfaces)))
@@ -516,9 +555,34 @@ newModuleProvider indexOf cache locator dependencies = do
         providerReadInterface = cacheInterfaces cache
       }
 
-readTypeArtifactFile :: FilePath -> IO TypeArtifact
-readTypeArtifactFile path = do
+-- | The file with the imports of all modules of a package. See
+-- 'encodeTypeImports'.
+typeImportsPath :: FilePath -> FilePath
+typeImportsPath directory = directory </> "imports.cbor"
+
+readTypeImports :: FilePath -> IO (Map Text TypeImports)
+readTypeImports directory = do
+  let path = typeImportsPath directory
   bytes <- readArtifactFile path
+  either (ioError . userError . (("Invalid file of the type imports " <> path <> ": ") <>)) pure (decodeTypeImports bytes)
+
+-- | Write the file with the imports of the given modules of a package. The
+-- type artifacts of these modules must be in the directory of the package.
+writeTypeImports :: FilePath -> [Text] -> IO ()
+writeTypeImports directory names = do
+  modules <- forM names $ \name -> do
+    let path = moduleArtifactPath directory name "type.cbor"
+    artifact <- readModuleArtifact (T.pack directory) name "type.cbor" >>= decodeTypeArtifactFile path
+    imports <- evaluate (typeArtifactTypeImports artifact)
+    pure (name, imports)
+  writeArtifactFile (typeImportsPath directory) (encodeTypeImports (Map.fromList modules))
+
+readTypeArtifactFile :: FilePath -> IO TypeArtifact
+readTypeArtifactFile path = readArtifactFile path >>= decodeTypeArtifactFile path
+
+-- | Decode the bytes of the file with the given path.
+decodeTypeArtifactFile :: FilePath -> BS.ByteString -> IO TypeArtifact
+decodeTypeArtifactFile path bytes =
   either (ioError . userError . (("Invalid type artifact " <> path <> ": ") <>)) pure (decodeTypeArtifact bytes)
 
 -- | The file with the types of the private values of a module, beside its
@@ -538,5 +602,12 @@ readPrivateTypeArtifactFile directory name = do
     ioError (userError ("The types of the private values of the module " <> T.unpack name <> " are missing: " <> path))
   readTypeArtifactFile path
 
+-- | The path of an artifact of a module in the directory of its package, for
+-- an error message.
+moduleArtifactPath :: FilePath -> Text -> FilePath -> FilePath
+moduleArtifactPath directory name file = directory </> (moduleNameDirectory name <> (pathSeparator : file))
+
+-- | The directory of the artifacts of a module, from the directory of its
+-- package. A module name has no empty part.
 moduleNameDirectory :: Text -> FilePath
 moduleNameDirectory = T.unpack . T.map (\char -> if char == '.' then pathSeparator else char)

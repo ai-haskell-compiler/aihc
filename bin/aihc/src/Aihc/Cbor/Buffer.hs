@@ -3,7 +3,7 @@
 -- An encoder that writes many small items puts them directly in a buffer.
 -- A builder makes some heap objects for each item, and a buffer makes none.
 -- The bytes are the same as the bytes of "Aihc.Cbor".
-module Aihc.Fc.ByteBuffer
+module Aihc.Cbor.Buffer
   ( ByteBuffer,
     newByteBuffer,
     newByteBufferOf,
@@ -20,6 +20,7 @@ module Aihc.Fc.ByteBuffer
 
     -- * Items without a CBOR form
     putRaw,
+    putRawText,
     putWord32,
     putVariableWord,
   )
@@ -40,11 +41,13 @@ import Data.Text.Array qualified as TA
 import Data.Text.Encoding qualified as TE
 import Data.Text.Internal (Text (..))
 import Data.Text.Unsafe (lengthWord8)
-import Data.Word (Word32, Word64, Word8)
-import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray, withForeignPtr)
+import Data.Word (Word32, Word64, Word8, byteSwap32)
+import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr, plusPtr)
 import Foreign.Storable (peekElemOff, pokeByteOff, pokeElemOff)
+import GHC.ByteOrder (ByteOrder (..), targetByteOrder)
+import GHC.ForeignPtr (unsafeWithForeignPtr)
 
 -- | The memory, and two counts outside the heap objects: the number of
 -- bytes in use, and the number of bytes in the memory.
@@ -58,7 +61,7 @@ newByteBufferOf :: Int -> IO ByteBuffer
 newByteBufferOf capacity = do
   memory <- BSI.mallocByteString capacity >>= newIORef
   counts <- mallocForeignPtrArray 2
-  withForeignPtr counts $ \pointer -> do
+  unsafeWithForeignPtr counts $ \pointer -> do
     pokeElemOff pointer 0 0
     pokeElemOff pointer 1 capacity
   pure (ByteBuffer memory counts)
@@ -66,9 +69,9 @@ newByteBufferOf capacity = do
 -- | A copy of the bytes in the buffer.
 byteBufferBytes :: ByteBuffer -> IO BS.ByteString
 byteBufferBytes (ByteBuffer memory counts) = do
-  used <- withForeignPtr counts (`peekElemOff` 0)
+  used <- unsafeWithForeignPtr counts (`peekElemOff` 0)
   bytes <- readIORef memory
-  BSI.create used $ \target -> withForeignPtr bytes $ \source -> copyBytes target source used
+  BSI.create used $ \target -> unsafeWithForeignPtr bytes $ \source -> copyBytes target source used
 
 -- | The bytes in the buffer without a copy. The result keeps all the memory
 -- of the buffer. After this function, write nothing to the buffer.
@@ -79,13 +82,13 @@ takeByteBuffer buffer@(ByteBuffer memory _) = do
 
 -- | The number of bytes in the buffer.
 byteBufferSize :: ByteBuffer -> IO Int
-byteBufferSize (ByteBuffer _ counts) = withForeignPtr counts (`peekElemOff` 0)
+byteBufferSize (ByteBuffer _ counts) = unsafeWithForeignPtr counts (`peekElemOff` 0)
 
 -- | Give the action the place for a number of new bytes. The action must
 -- write all of them.
 append :: ByteBuffer -> Int -> (Ptr Word8 -> IO ()) -> IO ()
 append (ByteBuffer memory counts) size write =
-  withForeignPtr counts $ \pointer -> do
+  unsafeWithForeignPtr counts $ \pointer -> do
     used <- peekElemOff pointer 0
     capacity <- peekElemOff pointer 1
     let end = used + size
@@ -93,11 +96,11 @@ append (ByteBuffer memory counts) size write =
       let larger = max end (2 * capacity)
       old <- readIORef memory
       new <- BSI.mallocByteString larger
-      withForeignPtr old $ \source -> withForeignPtr new $ \target -> copyBytes target source used
+      unsafeWithForeignPtr old $ \source -> unsafeWithForeignPtr new $ \target -> copyBytes target source used
       writeIORef memory new
       pokeElemOff pointer 1 larger
     bytes <- readIORef memory
-    withForeignPtr bytes $ \target -> write (target `plusPtr` used)
+    unsafeWithForeignPtr bytes $ \target -> write (target `plusPtr` used)
     pokeElemOff pointer 0 end
 {-# INLINE append #-}
 
@@ -160,6 +163,11 @@ putTexts buffer texts = do
         stToIO (TA.copyToPointer array start target count)
         copy others (target `plusPtr` count)
 
+-- | Write the UTF-8 bytes of a text alone, without their number.
+putRawText :: ByteBuffer -> Text -> IO ()
+putRawText buffer (Text array start count) =
+  append buffer count $ \target -> stToIO (TA.copyToPointer array start target count)
+
 -- | Write the start of an array with the given number of items.
 putArray :: ByteBuffer -> Word64 -> IO ()
 putArray buffer = putMajor buffer 4
@@ -173,14 +181,11 @@ putRaw buffer bytes =
 -- | Write a number in four bytes, the least significant byte first.
 putWord32 :: ByteBuffer -> Word32 -> IO ()
 putWord32 buffer value =
-  append buffer 4 $ \target -> do
-    byte target 0
-    byte target 1
-    byte target 2
-    byte target 3
+  append buffer 4 $ \target -> pokeByteOff target 0 ordered
   where
-    byte :: Ptr Word8 -> Int -> IO ()
-    byte target offset = pokeByteOff target offset (fromIntegral (value `shiftR` (8 * offset)) :: Word8)
+    ordered = case targetByteOrder of
+      LittleEndian -> value
+      BigEndian -> byteSwap32 value
 
 -- | Write a number with seven bits in each byte, the least significant
 -- bits first. The highest bit of a byte tells that one more byte follows.

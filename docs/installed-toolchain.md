@@ -399,6 +399,8 @@ When a unit below compiles in the same build, the desugar task of the unit check
 If one of them changed, the unit compiles again.
 No interface is encoded to learn its digest: source digests come from parsing, and artifact digests are taken from the bytes as they are written.
 Each package writes `digests.cbor` next to its manifest, from which consumers take the digests of its interfaces and find the facts artifact of each module.
+Each package also writes `imports.cbor`, which has the imports of each type artifact of the package.
+With this file, a consumer finds the modules below an import and opens a type artifact only when it uses a fact of that module.
 
 `aihc build` takes a main module, a local Cabal package directory, or a Hackage package name with an optional version, as `aihc install` takes it.
 An existing file is a main module; anything else is a package.

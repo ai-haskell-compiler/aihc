@@ -32,7 +32,7 @@ module Aihc.Fc.Binary
 where
 
 import Aihc.Cbor (getBytes, getInt, getInteger, getText, getWord)
-import Aihc.Fc.ByteBuffer
+import Aihc.Cbor.Buffer
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
 import Aihc.Resolve (PackageId (..))

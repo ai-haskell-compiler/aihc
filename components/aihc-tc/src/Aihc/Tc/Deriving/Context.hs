@@ -90,8 +90,10 @@ inferDerivingContexts modules = do
   unlifted <- unliftedFieldReferences
   existingInstances <- getInstanceEnv
   let originalPlans = concatMap moduleDerivingPlans modules
-  trialForwarded <- concat <$> mapM forwardedFamilyEquations originalPlans
-  trialEnvironment <- derivingEnv kinds unlifted existingInstances trialForwarded originalPlans
+      environmentOf plans = do
+        forwarded <- concat <$> mapM forwardedFamilyEquations plans
+        derivingEnv kinds unlifted existingInstances forwarded plans
+  trialEnvironment <- environmentOf originalPlans
   let selectPlan plan
         -- GHC uses stock deriving when the representation type does not
         -- eta-reduce to the instance head. This applies also to a
@@ -106,8 +108,9 @@ inferDerivingContexts modules = do
             plan {tcDerivingStrategy = TcDerivingStock}
         | otherwise = plan
       selectedPlans = map selectPlan originalPlans
-  forwarded <- concat <$> mapM forwardedFamilyEquations selectedPlans
-  environment <- derivingEnv kinds unlifted existingInstances forwarded selectedPlans
+  -- Only a plan with a fallback can change. Without one, the trial contexts
+  -- are the contexts of the selected plans.
+  environment <- if any tcDerivingStockFallback originalPlans then environmentOf selectedPlans else pure trialEnvironment
   contextPlans <- mapM (inferPlanContext kinds unlifted environment) selectedPlans
   pure (map (replaceModulePlans contextPlans) modules)
 

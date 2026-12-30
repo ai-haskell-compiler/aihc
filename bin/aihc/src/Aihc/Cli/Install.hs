@@ -165,6 +165,7 @@ import Aihc.Cli.ModuleProvider
     moduleReach,
     newModuleProvider,
     newProviderCache,
+    writeTypeImports,
     providerCacheForGraph,
     providerModuleOrigin,
     providerPackageRoots,
@@ -3019,7 +3020,8 @@ finishModules build recordPackage runtimes parsed = do
       failure = intercalate "\n\n" (filter (not . null) [dropWhileEnd (== '\n') frontendFailure, fatalWarnings])
   unless (null shownWarnings) (progressReport (compileProgress config) (ProgressLog shownWarnings))
   unless (null failure) (ioError (userError (failure <> "\n")))
-  -- The digests of a package with no task are in the file already.
+  -- The digests of a package with no task are in the file already, and so
+  -- are the imports.
   unless (all runtimeUnchanged runtimes) $ do
     let localScopeHashes = byModuleUnions (map resolveUnitScopeHashes resolveResults)
         localTypeDigests =
@@ -3029,10 +3031,11 @@ finishModules build recordPackage runtimes parsed = do
             ]
         factsArtifacts =
           Map.fromList
-            [ (sourceName source, unitFactsPath (runtimeUnit runtime))
+            [ (sourceName source, T.pack (unitFactsPath (runtimeUnit runtime)))
             | runtime <- runtimes,
               source <- sourceUnitSources (runtimeUnit runtime)
             ]
+    writeTypeImports outputRoot (map sourceName parsed)
     -- A consumer takes the digests from here rather than encoding the
     -- interfaces again, and finds the facts artifact of each module here.
     writeRecord

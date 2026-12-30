@@ -26,7 +26,7 @@ import Aihc.Cli.Install.Source (ownModules, unitSourceHashes)
 import Aihc.Cli.Install.Types
 import Aihc.Cli.Install.Units (localReexportInputs, checkTypeUnit, readResolveExports, unitExternalDigests, unitResolveStampPath, unitStampPath, unitTypeInput, storedUnitWarnings)
 import Aihc.Cli.Memo (newMemo)
-import Aihc.Cli.ModuleProvider (TypedModuleDigests (..), providerPackageRoots)
+import Aihc.Cli.ModuleProvider (TypedModuleDigests (..), providerPackageRoots, typeImportsPath)
 import Aihc.Cli.StageReport (Stage (..), markStageReused)
 import Aihc.Resolve (Package (..), PackageId (..), packageIdText)
 import Aihc.Util.Parallel (parallelMapIO)
@@ -45,9 +45,8 @@ import System.IO.Unsafe (unsafeInterleaveIO)
 
 data PackageStamp = PackageStamp
   { stampKey :: !Text,
-    -- | The state of the digests file of the package. The results of a unit
-    -- without a task have the digests from this file.
-    stampDigestsFile :: !(Integer, Int64),
+    -- | The states of the files in 'packageFiles'.
+    stampPackageFiles :: ![(Integer, Int64)],
     stampUnits :: ![UnitMark]
   }
 
@@ -68,6 +67,13 @@ data UnitMark = UnitMark
 
 packageStampPath :: FilePath -> FilePath
 packageStampPath root = root </> "package-stamp.cbor"
+
+-- | The states of the files that a build writes for the whole package, or
+-- 'Nothing' if one of them does not exist. The results of a unit without a
+-- task have the digests from the digests file. A build without a task does not
+-- write these files again.
+packageFiles :: FilePath -> IO (Maybe [(Integer, Int64)])
+packageFiles root = sequence <$> mapM fileState [packageDigestsPath root, typeImportsPath root]
 
 -- | The digest of the inputs that all units of the package have in common:
 -- the options, the names of the units, and the packages that the units can
@@ -111,8 +117,8 @@ reuseUnchangedUnits context key runtimes = do
   recorded <- readStamp (packageStampPath storePath)
   case recorded of
     Just stamp | stampKey stamp == key -> do
-      digestsNow <- fileState (packageDigestsPath storePath)
-      if digestsNow == Just (stampDigestsFile stamp) then reuse stamp else pure runtimes
+      filesNow <- packageFiles storePath
+      if filesNow == Just (stampPackageFiles stamp) then reuse stamp else pure runtimes
     _ -> pure runtimes
   where
     storePath = taskStorePath context
@@ -209,9 +215,9 @@ writePackageStamp context key runtimes =
     recorded <- readStamp (packageStampPath storePath)
     let earlier = Map.fromList [(markLabel mark, mark) | mark <- maybe [] stampUnits recorded]
     marks <- parallelMapIO (\runtime -> if runtimeUnchanged runtime then pure (Map.lookup (unitLabel (runtimeUnit runtime)) earlier) else unitMark runtime) runtimes
-    digests <- fileState (packageDigestsPath storePath)
-    case digests of
-      Just file -> writeStamp (packageStampPath storePath) (PackageStamp key file [mark | Just mark <- marks])
+    written <- packageFiles storePath
+    case written of
+      Just files -> writeStamp (packageStampPath storePath) (PackageStamp key files [mark | Just mark <- marks])
       Nothing -> pure ()
   where
     storePath = taskStorePath context
@@ -266,11 +272,11 @@ allM _ [] = pure True
 allM check (value : rest) = check value >>= \holds -> if holds then allM check rest else pure False
 
 instance Cbor PackageStamp where
-  toCbor stamp = cborArray 4 <> cborText "aihc-packagestamp-1" <> toCbor (stampKey stamp) <> toCbor (toInteger <$> stampDigestsFile stamp) <> toCbor (stampUnits stamp)
+  toCbor stamp = cborArray 4 <> cborText "aihc-packagestamp-1" <> toCbor (stampKey stamp) <> toCbor (map (fmap toInteger) (stampPackageFiles stamp)) <> toCbor (stampUnits stamp)
   fromCbor = do
     expectArray 4
     "aihc-packagestamp-1" <- getText
-    PackageStamp <$!> fromCbor <*!> (fmap fromInteger <$!> fromCbor) <*!> fromCbor
+    PackageStamp <$!> fromCbor <*!> (map (fmap fromInteger) <$!> fromCbor) <*!> fromCbor
 
 instance Cbor FileMark where
   toCbor (FileMark path size time) = cborArray 3 <> toCbor path <> toCbor size <> toCbor (toInteger time)

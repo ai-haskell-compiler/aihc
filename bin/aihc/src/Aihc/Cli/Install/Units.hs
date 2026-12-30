@@ -60,6 +60,8 @@ import Aihc.Cli.Memo (newMemo)
 import Aihc.Cli.ModuleProvider
   ( InstanceProvider,
     ModuleFacts (..),
+    importedFactEnv,
+    makeModuleFacts,
     ModuleProvider,
     ModuleReach (..),
     ResolvedModuleFacts (..),
@@ -149,8 +151,6 @@ import Aihc.Tc
     InstanceFacts,
     addInstanceFacts,
     emptyTcInterface,
-    factEnvFromInstanceFacts,
-    factEnvFromModules,
     factEnvInterface,
     factEnvWithBoots,
     instanceFactsFromInterface,
@@ -1044,10 +1044,7 @@ unitImportedTypes context runtimes unit = do
   -- that the unit can refer to.
   pure $
     factEnvInterface
-      ( factEnvFromModules
-          (Map.map moduleFactsInterface (reachModules reaches))
-          (instanceFactsInterface importedInstances)
-      )
+      (importedFactEnv (reachModules reaches) importedInstances)
 
 -- | The instance facts that a unit sees from the units below it and from
 -- the dependency packages, and the modules that declare these instances.
@@ -1078,36 +1075,62 @@ importedInstanceFacts provider runtimes resolvePackage unit dependencyFacts exte
 completeInstanceFacts :: ModuleProvider -> Package -> (UnitId -> IntSet.IntSet) -> ([UnitId] -> IO [TcInterface]) -> SourceUnit -> [(UnitId, UnitFacts)] -> [(ModuleKey, TypedModuleFacts)] -> IO (InstanceFacts, Set.Set InstanceProvider)
 completeInstanceFacts provider resolvePackage unitBelow ownFacts unit dependencyFacts externalTyped = do
   own <- ownFacts (map UnitId (IntSet.toAscList missing))
-  let baseProviders = maybe Set.empty (\(_, _, providers) -> providers) base
+  let baseProviders = maybe Set.empty (\(_, _, facts) -> unitFactsInstanceProviders facts) base
       baseFacts = fmap (\(_, facts, _) -> facts) base
+      visibleProviders = addExternalProviders (maybe Map.empty (\(_, _, facts) -> modulesBelow facts) base) baseProviders
   start <-
-    if externalProviders `Set.isSubsetOf` baseProviders
+    if Set.size visibleProviders == Set.size baseProviders
       then pure (fromMaybe (instanceFactsFromInterface emptyTcInterface) baseFacts)
       else do
-        external <- providerInstanceFacts provider externalProviders
+        external <- providerInstanceFacts provider (addExternalProviders Map.empty Set.empty)
         pure (maybe external (`addInstanceFacts` instanceFactsInterface external) baseFacts)
   pure
     ( foldl' addInstanceFacts start own,
-      Set.unions (baseProviders : externalProviders : map interfaceInstanceProviders own)
+      foldl' addProviders visibleProviders (map interfaceInstanceProviders own)
     )
   where
     -- A dependency that is below a different dependency adds no facts.
     belowDependencies = IntSet.unions [unitBelow dependency | (dependency, _) <- dependencyFacts]
     topDependencies = [dependency | dependency@(UnitId identifier, _) <- dependencyFacts, not (identifier `IntSet.member` belowDependencies)]
-    -- The units that a dependency with complete facts covers, its facts, and
-    -- their providers.
+    -- The units that a dependency with complete facts covers, these facts,
+    -- and all facts of the dependency.
     base =
       listToMaybe . sortOn (\(covered, _, _) -> Down (IntSet.size covered)) $
-        [ (IntSet.insert identifier (unitBelow dependency), complete, unitFactsInstanceProviders facts)
+        [ (IntSet.insert identifier (unitBelow dependency), complete, facts)
         | (dependency@(UnitId identifier), facts) <- topDependencies,
           Just complete <- [unitFactsInstances facts]
         ]
     missing = maybe id (\(covered, _, _) -> (`IntSet.difference` covered)) base (sourceUnitBelow unit)
-    externalProviders =
-      Set.unions
-        ( [typedModuleInstanceProviders facts | (_, facts) <- externalTyped]
-            <> [otherProviders (unitFactsInstanceProviders facts) | (_, facts) <- topDependencies]
-        )
+    -- The providers that the modules of the dependency packages add to the
+    -- given providers.
+    --
+    -- A unit sees the providers of each module below it. Thus a module that
+    -- is below the unit of the given providers adds nothing, and nor does a
+    -- module that is one of these providers. The test of this one name is
+    -- much cheaper than the test of the two sets, and it does not read the
+    -- providers of the module.
+    addExternalProviders below start =
+      foldl' addDependency (foldl' addModule start externalTyped) [unitFactsInstanceProviders facts | (_, facts) <- topDependencies]
+      where
+        addModule known (_, facts)
+          | Map.member origin below || Set.member (package, name) known = known
+          | otherwise = addProviders known (typedModuleInstanceProviders facts)
+          where
+            origin@(name, package) = reachOrigin (typedModuleReach facts)
+        addDependency known providers
+          | providers `Set.isSubsetOf` known = known
+          | otherwise = addProviders known (otherProviders providers)
+    -- Almost always the set has the new providers already. Then the result
+    -- is the same object.
+    addProviders known providers
+      | providers `Set.isSubsetOf` known = known
+      | Set.null known = providers
+      | otherwise = Set.union known providers
+    -- The modules of a unit and each module below them.
+    modulesBelow facts =
+      case concatMap (Map.elems . snd) (MonoidMap.toList (unitFactsReach facts)) of
+        reach : _ -> reachBelow reach
+        [] -> Map.empty
     -- The providers of the other packages. The package is the first part of
     -- a provider, so the providers of one package are next to each other.
     otherProviders providers =
@@ -1353,19 +1376,19 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             importedModules = foldl' (\modules (origin, private) -> Map.adjust (withPrivateValues private) origin modules) (reachModules importedReaches) exactPrivate
             withPrivateValues private facts =
               let interface = mergeTcInterfaces TrustMergedFacts [moduleFactsInterface facts, private]
-               in ModuleFacts interface (indexOf interface)
+               in makeModuleFacts indexOf interface
             importedOrigins = Set.toAscList (Set.fromList [(package', name') | (name', package') <- map reachOrigin importedReaches])
             -- No merge of the imported facts: a lookup finds a fact in the
             -- interface of the module that declares it. The instances are the
             -- extra facts, because an instance search reads all of them.
-            importedFacts = factEnvFromInstanceFacts (Map.map moduleFactsInterface importedModules) importedInstances
+            importedFacts = importedFactEnv importedModules importedInstances
             indexOf = Fc.factIndex (primKinds primIdentity) primIdentity
             ownOrigin name = (name, packageId resolvePackage) :: ModuleOrigin
             tcConfig = unitTcConfig primIdentity sources
             unitReach interfaces =
               ownModules
                 resolvePackage
-                ( let own = [(ownOrigin name, ModuleFacts interface (indexOf interface)) | (name, interface) <- zip unitNames interfaces]
+                ( let own = [(ownOrigin name, makeModuleFacts indexOf interface) | (name, interface) <- zip unitNames interfaces]
                    in Map.fromList (zip unitNames (groupReaches (map ownOrigin unitNames) own importedReaches))
                 )
             checkUnit = do

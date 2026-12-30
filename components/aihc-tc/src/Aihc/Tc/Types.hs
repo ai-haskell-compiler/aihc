@@ -1436,7 +1436,7 @@ data TcKinds = TcKinds
 -- much cheaper than a lookup of the constructor.
 isPlainKindTyCon :: TcKinds -> TyCon -> Bool
 isPlainKindTyCon kinds tyCon =
-  tyCon == kindsTYPETyCon kinds || tyCon == kindsRuntimeRepTyCon kinds || tyCon == kindsConstraintTyCon kinds
+  tyCon == kindsTYPETyCon kinds || tyCon == kindsRuntimeRepTyCon kinds || tyCon == kindsConstraintTyCon kinds || tyCon == kindsSymbolTyCon kinds
 
 -- | The kind of a type-level literal, which its sort alone decides.
 tyLitKind :: TcKinds -> TyLit -> TcType
