@@ -15,10 +15,14 @@ library
 
   default-language: Haskell2010
 
-  if os(darwin)
-    ld-options: -Wl,-no_exported_symbols
+  if os(osx)
+    ld-options:
+      -Xlinker
+      -no_exported_symbols
   else
-    ld-options: -Wl,--no-export-dynamic
+    ld-options:
+      -Xlinker
+      -no-export-dynamic
 
 executable answer
   main-is: Main.hs
