@@ -771,7 +771,6 @@ standaloneDerivingArityError className expected supplied =
 knownNameSpan :: Name -> Maybe SourceSpan
 knownNameSpan = knownSourceSpan . nameSourceSpan
 
-
 typeSpan :: Type -> Maybe SourceSpan
 typeSpan ty =
   case ty of
