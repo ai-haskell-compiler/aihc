@@ -46,7 +46,6 @@ import Aihc.Parser.Syntax
     Rhs (..),
     ValueDecl (..),
     mkUnqualifiedName,
-    parseExtensionName,
   )
 import Aihc.Parser.Syntax qualified as Surface
 import Aihc.Prim.Wiring (primTcConfig, primTcWiring)
@@ -81,15 +80,16 @@ import Aihc.Resolve.Syntax qualified as R
 import Aihc.Tc (MergeCheck (..), TcBindingResult, TcConfig, TcDiagnostic (..), TcErrorKind (..), TcSeverity (..), TcInterface (..), TcKinds, TcWiring, emptyTcInterface, mergeTcInterfaces, mkTcKinds, renderFunDepNames, renderPred, renderTcType, tcInterfaceTerms, tcModuleBindings, tcModuleDiagnostics, tcModuleSuccess, typecheckModuleSccWithInterface, typecheckModulesWithInterface)
 import Aihc.Tc.Syntax qualified as TcSyntax
 import Aihc.Testing.Extensions (fixtureExtensions)
+import Aihc.Testing.Fixture (ExpectedStatus (..), Outcome (..), listFixtureFiles, parseStatus, trim, validateExtensions)
 import Aihc.Yaml (readYamlFile)
 import Control.DeepSeq (force)
 import Control.Exception (evaluate)
 import Control.Monad (filterM, forM, unless, void, when)
 import Data.Bifunctor (first)
 import Data.ByteString qualified as BS
-import Data.Char (isAlpha, isAlphaNum, isSpace, toLower)
+import Data.Char (isAlpha, isAlphaNum)
 import Data.Graph (SCC (..), stronglyConnComp)
-import Data.List (dropWhileEnd, intercalate, nub, sort, sortOn)
+import Data.List (intercalate, nub, sort, sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isNothing, mapMaybe)
 import Data.Set qualified as Set
@@ -106,20 +106,6 @@ import System.IO.Temp (createTempDirectory, getCanonicalTemporaryDirectory, with
 import System.Info qualified as Info
 import System.Posix.DynamicLinker (RTLDFlags (RTLD_GLOBAL, RTLD_NOW), dlopen)
 import System.Process (readProcessWithExitCode)
-
-data ExpectedStatus
-  = StatusPass
-  | StatusFail
-  | StatusXPass
-  | StatusXFail
-  deriving (Eq, Show)
-
-data Outcome
-  = OutcomePass
-  | OutcomeXFail
-  | OutcomeXPass
-  | OutcomeFail
-  deriving (Eq, Show)
 
 data EvalCase = EvalCase
   { evalCaseId :: !String,
@@ -931,45 +917,8 @@ classifyExpectedFailure tc actual =
           )
     Nothing -> (OutcomeFail, "fail fixture does not define an error")
 
-listFixtureFiles :: FilePath -> IO [FilePath]
-listFixtureFiles dir = do
-  entries <- sort <$> listDirectory dir
-  concat
-    <$> mapM
-      ( \entry -> do
-          let path = dir </> entry
-          isDir <- doesDirectoryExist path
-          if isDir
-            then listFixtureFiles path
-            else
-              if takeExtension path `elem` [".yaml", ".yml"]
-                then pure [path]
-                else pure []
-      )
-      entries
-
-validateExtensions :: FilePath -> [Text] -> Either String [Extension]
-validateExtensions path = traverse parseOne
-  where
-    parseOne raw =
-      case parseExtensionName raw of
-        Just ext -> Right ext
-        Nothing -> Left ("Unknown extension " <> show raw <> " in " <> path)
-
-parseStatus :: FilePath -> Text -> Either String ExpectedStatus
-parseStatus path raw =
-  case map toLower (trim (T.unpack raw)) of
-    "pass" -> Right StatusPass
-    "fail" -> Right StatusFail
-    "xpass" -> Right StatusXPass
-    "xfail" -> Right StatusXFail
-    _ -> Left ("Invalid status in " <> path <> ": " <> T.unpack raw)
-
 categoryFromPath :: FilePath -> String
 categoryFromPath path =
   case takeDirectory path of
     "." -> "eval"
     dir -> dir
-
-trim :: String -> String
-trim = dropWhile isSpace . dropWhileEnd isSpace
