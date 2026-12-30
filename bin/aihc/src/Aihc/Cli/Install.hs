@@ -165,6 +165,7 @@ import Aihc.Cli.ModuleProvider
     moduleReach,
     newModuleProvider,
     newProviderCache,
+    writeTypeImports,
     providerCacheForGraph,
     providerModuleOrigin,
     providerPackageRoots,
@@ -3010,10 +3011,11 @@ finishModules build runtimes parsed = do
           ]
       factsArtifacts =
         Map.fromList
-          [ (sourceName source, unitFactsPath (runtimeUnit runtime))
+          [ (sourceName source, T.pack (unitFactsPath (runtimeUnit runtime)))
           | runtime <- runtimes,
             source <- sourceUnitSources (runtimeUnit runtime)
           ]
+  writeTypeImports outputRoot (map sourceName parsed)
   -- A consumer takes the digests from here rather than encoding the
   -- interfaces again, and finds the facts artifact of each module here.
   writeRecord

@@ -404,12 +404,15 @@ factEnvFromInterface interface = mkFactEnv Map.empty (instanceFactsFromInterface
 
 -- | The facts of the given modules, and the extra facts.
 factEnvFromModules :: Map.Map ModuleOrigin TcInterface -> TcInterface -> FactEnv
-factEnvFromModules modules = factEnvFromInstanceFacts modules . instanceFactsFromInterface
+factEnvFromModules modules =
+  factEnvFromInstanceFacts (Map.foldl' (\bound interface -> max bound (tcInterfaceUniqueBound interface)) 0 modules) modules . instanceFactsFromInterface
 
--- | 'factEnvFromModules' for extra facts that have an index already.
-factEnvFromInstanceFacts :: Map.Map ModuleOrigin TcInterface -> InstanceFacts -> FactEnv
-factEnvFromInstanceFacts modules extra =
-  mkFactEnv modules extra (Map.foldl' (\bound interface -> max bound (tcInterfaceUniqueBound interface)) (tcInterfaceUniqueBound (instanceFactsInterface extra)) modules)
+-- | 'factEnvFromModules' for extra facts that have an index already. The
+-- first argument is a number above each unique in the facts of the modules.
+-- The function evaluates no interface of the modules.
+factEnvFromInstanceFacts :: Int -> Map.Map ModuleOrigin TcInterface -> InstanceFacts -> FactEnv
+factEnvFromInstanceFacts bound modules extra =
+  mkFactEnv modules extra (max bound (tcInterfaceUniqueBound (instanceFactsInterface extra)))
 
 -- | Add the facts of boot files to an environment. Each interface has the
 -- facts that the boot file of one module declares. The facts of a module

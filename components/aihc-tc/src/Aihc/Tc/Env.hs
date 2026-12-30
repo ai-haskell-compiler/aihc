@@ -68,6 +68,8 @@ module Aihc.Tc.Env
     instanceEnvSince,
     instanceEnvForClass,
     instanceEnvForClassArguments,
+    instanceEnvLocalForHead,
+    instanceEnvLocalMember,
 
     -- * Data family instances
     DataFamilyInstanceInfo (..),
@@ -761,6 +763,8 @@ data InstanceEnv = InstanceEnv
     instanceEnvSize :: !Int,
     -- | The instances that the module group added, most recent first.
     instanceEnvLocal :: ![InstanceInfo],
+    -- | The keys of these instances.
+    instanceEnvLocalKeys :: !(Set InstanceKey),
     instanceEnvByClass :: !(Map GlobalName ClassInstances)
   }
   deriving (Show)
@@ -783,13 +787,14 @@ emptyInstanceEnv = instanceEnvFromIndex emptyInstanceIndex
 
 -- | An environment of the imported instances.
 instanceEnvFromIndex :: InstanceIndex -> InstanceEnv
-instanceEnvFromIndex index = InstanceEnv index 0 [] Map.empty
+instanceEnvFromIndex index = InstanceEnv index 0 [] Set.empty Map.empty
 
 addInstanceEnv :: InstanceInfo -> InstanceEnv -> InstanceEnv
 addInstanceEnv instanceInfo env =
   env
     { instanceEnvSize = position + 1,
       instanceEnvLocal = instanceInfo : instanceEnvLocal env,
+      instanceEnvLocalKeys = Set.insert (instanceInfoKey instanceInfo) (instanceEnvLocalKeys env),
       instanceEnvByClass = Map.alter (Just . add . fromMaybe (ClassInstances [] [] Map.empty)) (tyConKey (iiClass instanceInfo)) (instanceEnvByClass env)
     }
   where
@@ -813,10 +818,14 @@ addInstanceEnv instanceInfo env =
 instanceEnvMember :: InstanceInfo -> InstanceEnv -> Bool
 instanceEnvMember info env =
   maybe False (Map.member key . indexedAll) (Map.lookup classKey (instanceEnvImported env))
-    || maybe False (any ((== key) . instanceInfoKey) . classInstancesAll) (Map.lookup classKey (instanceEnvByClass env))
+    || (instanceEnvLocalMember key env && maybe False (any ((== key) . instanceInfoKey) . classInstancesAll) (Map.lookup classKey (instanceEnvByClass env)))
   where
     key = instanceInfoKey info
     classKey = tyConKey (iiClass info)
+
+-- | Whether the module group added an instance with the key.
+instanceEnvLocalMember :: InstanceKey -> InstanceEnv -> Bool
+instanceEnvLocalMember key env = Set.member key (instanceEnvLocalKeys env)
 
 -- | The type constructor at the head of the first argument of an instance.
 instanceHeadTyCon :: InstanceInfo -> Maybe GlobalName
@@ -863,13 +872,25 @@ instanceEnvForClassArguments classTyCon arguments env =
   case arguments of
     first : _
       | Just key <- typeHeadTyCon first ->
-          maybe [] (addedWithHead key) (Map.lookup classKey (instanceEnvByClass env))
+          instanceEnvLocalForHead classTyCon arguments env
             <> maybe [] (importedWithHead key . indexedHeads) (Map.lookup classKey (instanceEnvImported env))
     _ -> instanceEnvForClass classTyCon env
   where
     classKey = tyConKey classTyCon
-    addedWithHead key instances = mergeRecent (Map.findWithDefault [] key (classInstancesByHead instances)) (classInstancesOpen instances)
     importedWithHead key heads = Map.elems (maybe id Map.union (Map.lookup key (headsByTyCon heads)) (headsOpen heads))
+
+-- | The part of 'instanceEnvForClassArguments' that the module group added,
+-- most recent first.
+instanceEnvLocalForHead :: TyCon -> [TcType] -> InstanceEnv -> [InstanceInfo]
+instanceEnvLocalForHead classTyCon arguments env =
+  case Map.lookup (tyConKey classTyCon) (instanceEnvByClass env) of
+    Nothing -> []
+    Just instances
+      | first : _ <- arguments,
+        Just key <- typeHeadTyCon first ->
+          mergeRecent (Map.findWithDefault [] key (classInstancesByHead instances)) (classInstancesOpen instances)
+      | otherwise -> classInstancesAll instances
+  where
     mergeRecent left [] = map snd left
     mergeRecent [] right = map snd right
     mergeRecent left@((leftPosition, leftInstance) : leftRest) right@((rightPosition, rightInstance) : rightRest)
