@@ -1637,6 +1637,10 @@ Intel processors have these instructions since Haswell (2013), and AMD processor
 Use <code>linux-amd64-portable</code> for a program that must also run on an older processor.
 With both targets, a position-independent executable that uses the shared glibc needs glibc 2.36 or later.
 A static executable does not have this limit.</p>
+<p>A release of AIHC has an executable for each of these two targets.
+The <code>linux-amd64</code> executable needs one of the recent processors.
+The <code>linux-amd64-portable</code> executable runs on each AMD64 processor, and its default target is <code>linux-amd64-portable</code>.
+With this executable, <code>aihc upgrade</code> gets the portable executable of the new release.</p>
 <p>The default target is the native target of the host.
 Use <code>--target</code> to select a different target:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>aihc<span class="w"> </span>build<span class="w"> </span>Main.hs<span class="w"> </span>--target<span class="w"> </span>wasm32-wasip3<span class="w"> </span>--output<span class="w"> </span>hello.wasm

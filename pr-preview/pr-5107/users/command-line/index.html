@@ -2422,7 +2422,8 @@ Then AIHC keeps it in <code>$XDG_CACHE_HOME/aihc/tools/</code>.
 Thus, you do not have to install hsc2hs.</p>
 <p>With <code>--offline</code>, AIHC does not download hsc2hs.
 If the cache does not have it, the build stops.
-On a host that does not have a release, AIHC uses the hsc2hs on the <code>PATH</code>.</p>
+On a host that does not have a release, AIHC uses the hsc2hs on the <code>PATH</code>.
+The <code>linux-amd64-portable</code> executable of AIHC does the same, because the released hsc2hs needs a recent processor.</p>
 <p>If you do not give <code>--hsc2hs</code>, you can set <code>AIHC_HSC2HS</code> to the path of an hsc2hs.
 The option <code>--hsc2hs</code> overrides this variable.</p>
 <h2 id="literate-haskell">Literate Haskell<a class="headerlink" href="#literate-haskell" title="Permanent link">&para;</a></h2>
