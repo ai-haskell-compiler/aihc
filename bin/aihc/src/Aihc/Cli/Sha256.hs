@@ -47,7 +47,7 @@ digestOf chunks = runST $ do
 digestBytes :: Int
 digestBytes = 32
 
--- | Call a C function in 'ST'. A foreign import can only have the type 'IO'.
+-- | Call a C function in 'ST'. A foreign import cannot have an 'ST' type.
 -- The action must write only to arrays of the same 'ST' computation. The
 -- functions of this module do that.
 callC :: IO a -> ST s a
