@@ -1,0 +1,16 @@
+suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))
+suc (suc zero)
+many <function>
+node (leaf (suc zero)) zero (later _ (leaf zero))
+suc (suc zero)
+(true, false)
+<function>
+<function>
+(suc zero, zero)
+false
+suc (suc zero)
+zero
+true
+suc zero
+(suc (suc (suc (suc (suc (suc zero))))), suc (suc zero))
+größer klein

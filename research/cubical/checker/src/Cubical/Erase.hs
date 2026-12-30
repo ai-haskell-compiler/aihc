@@ -29,7 +29,7 @@ eraseTerm signature = go []
       case term of
         Bound index ->
           case drop index binders of
-            Variable Run _ : _ -> Right (Local (length [() | Variable _ _ <- take index binders]))
+            Variable Run _ : _ -> Right (Local (length [() | Variable Run _ <- take index binders]))
             Variable Erased (Hint name) : _ -> fault ("The variable `" <> name <> "` is erased.")
             _ -> error "aihc-cubical: a term variable has no binder"
         Free _ -> error "aihc-cubical: the term to erase is not closed"
@@ -42,7 +42,7 @@ eraseTerm signature = go []
           when (mode == Run) $ runs binders domain
           runs (Variable mode hint : binders) (body codomain)
           Right Token
-        Lam mode hint scope -> Function <$> go (Variable mode hint : binders) (body scope)
+        Lam mode hint@(Hint name) scope -> Function mode name <$> go (Variable mode hint : binders) (body scope)
         App mode function argument -> Apply <$> go binders function <*> argumentCode binders (mode, argument)
         Sigma hint left right -> do
           runs binders left
@@ -97,8 +97,8 @@ eraseTerm signature = go []
     runs binders = void . go binders
     argumentCode binders (mode, argument) =
       case mode of
-        Run -> go binders argument
-        Erased -> Right Token
+        Run -> Just <$> go binders argument
+        Erased -> Right Nothing
     body (Scope term) = term
     fault reason = Left [reason]
     -- Give more information about the innermost position of the fault.
@@ -111,12 +111,12 @@ eraseTerm signature = go []
         argRecursive argument
       ]
 
--- | The number of arguments that a recursive argument has. Its type is below
+-- | The modes of the arguments that a recursive argument has. Its type is below
 -- the parameters and the arguments before it.
-functions :: Term -> Int
+functions :: Term -> [Mode]
 functions term =
   case term of
     Lam _ _ (Scope body) -> functions body
     Path _ (Scope line) _ _ -> functions line
-    Pi _ _ _ (Scope codomain) -> 1 + functions codomain
-    _ -> 0
+    Pi mode _ _ (Scope codomain) -> mode : functions codomain
+    _ -> []

@@ -1,0 +1,40 @@
+cabal-version: 3.8
+name: aihc-cubical-driver
+version: 0.1.0.0
+build-type: Simple
+license: Unlicense
+synopsis: The GRIN interpreter and the native backend for GRIN files, for the research directory
+
+-- The program uses the compiler of this checkout as a library. The other
+-- source directories have the interpreter and the runtime archive of its tests.
+executable aihc-cubical-driver
+  main-is: Main.hs
+  hs-source-dirs:
+    exe
+    ../../../bin/aihc/compiler/grin/interpret
+    ../../../bin/aihc/test-support
+
+  other-modules:
+    Aihc.Grin.Interpret
+    Aihc.Testing.ForeignCall
+    Aihc.Testing.RuntimeArchive
+
+  build-depends:
+    aihc,
+    aihc:hackage,
+    aihc:package-plan,
+    base,
+    bytestring,
+    containers,
+    directory,
+    filepath,
+    process,
+    temporary,
+    text,
+    transformers,
+    unix,
+
+  c-sources: ../../../bin/aihc/test-support/cbits/foreign_call.c
+  extra-libraries: ffi
+  ghc-options: -Wall
+  default-language: GHC2021

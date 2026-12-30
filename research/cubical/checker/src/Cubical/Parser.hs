@@ -49,7 +49,7 @@ tokenize = go (Position 1 1)
       where
         token value count after = ((position, value) :) <$> go (advance count position) after
     advance count (Position line column) = Position line (column + count)
-    isWord character = isAlphaNum character || character `elem` "_'"
+    isWord character = isAlphaNum character || character `elem` ['_', '\'']
     symbols = [":=", "->", ".1", ".2", "(", ")", "{", "}", "[", "]", ":", "=", ".", ",", ";", "\\", "|", "*", "<", ">"]
 
 keywords :: [String]

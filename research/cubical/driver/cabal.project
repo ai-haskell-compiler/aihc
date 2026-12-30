@@ -1,0 +1,9 @@
+-- The program uses the compiler of this checkout, and not a release.
+packages:
+  .
+  ../../../bin/aihc
+  ../../../components/aihc-resolve
+  ../../../components/aihc-tc
+
+package aihc
+  flags: -embed-core-libs -hackage

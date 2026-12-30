@@ -18,12 +18,21 @@ This is not a part of the compiler, and CI does not run it.
 | 1 | The checker: functions, pairs, data types, paths, `coe`, `hcom`, and `Glue` | Done |
 | 2 | Constructors of paths in data types, for example quotients | Done |
 | 3 | Erased arguments. `Glue` and constructors of paths are permitted only in erased code | Done |
-| 4 | GRIN from the erased program. `coe` becomes its value, and `hcom` becomes its base | Not started |
+| 4 | GRIN from the erased program. `coe` becomes its value, and `hcom` becomes its base | Done |
 | 5 | General recursion, in a part of the language that types cannot use | Not started |
 
-Step 4 answers the question. If step 3 excludes too many programs, `coe` must
-exist at run time. Then the runtime needs types as values, and the study stops
-with that result.
+## The answer to the question
+
+The language can produce GRIN, and no part of cubical type theory must exist at
+run time. The GRIN program has no interval, no path, no `coe`, no `hcom`, and no
+`Glue`. It uses the usual nodes of GRIN and no new operation.
+
+This answer has two conditions:
+
+- Run-time code must obey the rules of step 3. They exclude a function that uses
+  `Glue` or a constructor of paths at run time.
+- The study compares results, and it has no proof. Refer to
+  [What step 4 shows](#what-step-4-shows).
 
 ## What step 2 shows for the run time
 
@@ -89,8 +98,67 @@ The rules do not exclude the usual programs:
 - A function from a quotient runs, and its proofs are erased.
 - An argument that is a type can be erased, unless a `coe` or a `hcom` needs it.
 
-In the library, only `ua`, `notPath`, and `quotientIsSet` cannot run. Thus the
-study continues with step 4.
+In the library, only `ua`, `notPath`, and `quotientIsSet` cannot run.
+
+## What step 4 shows
+
+The code of step 3 has no types, thus the translation to GRIN uses no types:
+
+| Code | GRIN |
+| --- | --- |
+| A function | A function with its free variables as the first parameters, and a closure node |
+| An erased argument | An empty argument group, and no parameter |
+| An erased argument of a constructor | Nothing. The node has no field for it |
+| A type that is a run-time argument | The static node `$token` |
+| An argument that needs work | A thunk |
+| `elim` without results | `case` |
+| `elim` with results | A recursive function. Each result is a thunk of this function |
+| `elim t { }` for an empty type | A `case` without alternatives |
+
+For example, this function moves a value along a proof:
+
+```text
+def substErased (erased A : U 0) (P : (erased x : A) -> U 0) (erased x y : A)
+    (erased p : x = y) (px : P x) : P y :=
+  coe 0 1 (i. P (p i)) px
+```
+
+Its GRIN function only evaluates the value:
+
+```text
+substErased (P :: BoxedRep Lifted) (px :: BoxedRep Lifted) -> BoxedRep Lifted =
+  eval @(BoxedRep Lifted) (px :: BoxedRep Lifted)
+```
+
+The type family `P` stays as an argument, because the line of a run-time `coe`
+must be run-time code. No code uses its content. Thus the cost of a type is one
+argument, and a type family can also need a closure.
+
+The elimination in `add` becomes a recursive function:
+
+```text
+def add : Nat -> Nat -> Nat :=
+  \m n. elim m { zero. n; suc k sum. suc sum }
+
+add$elim (n :: BoxedRep Lifted) (value :: BoxedRep Lifted) -> BoxedRep Lifted =
+  value%1 :: BoxedRep Lifted <-
+    eval @(BoxedRep Lifted) (value :: BoxedRep Lifted)
+  case (value%1 :: BoxedRep Lifted) as value%2 :: BoxedRep Lifted of
+    data zero%3 ->
+      eval @(BoxedRep Lifted) (n :: BoxedRep Lifted)
+    data suc%2 (k :: BoxedRep Lifted) ->
+      result :: BoxedRep Lifted <-
+        store (Fadd$elim (n :: BoxedRep Lifted) (k :: BoxedRep Lifted))
+      store (Csuc (result :: BoxedRep Lifted))
+```
+
+The language is total, thus each evaluation order gives the same result. The
+code uses thunks, because step 5 adds functions that possibly do not stop.
+
+The evidence is a comparison of outputs. The script `scripts/grin.sh` runs each
+GRIN program with the GRIN interpreter and as native code. It compares the two
+outputs with the output of `run`. The GRIN lint of the compiler accepts all these
+programs.
 
 ## The language
 
@@ -135,7 +203,7 @@ run add (suc zero) (suc zero)      -- prints `suc (suc zero)`
 A definition is run-time code, unless it starts with `erased def`. The arguments
 of definitions, data types, and constructors can also have the mark `erased`. The
 command `eval` evaluates the complete term, and `run` evaluates the code of the
-term. In the output of `run`, the text `_` is a token without content.
+term. In the output of `run`, the text `_` is a type or an erased argument.
 
 An interval expression is `0`, `1`, or a variable. There are no connections and
 no reversal. This is the Cartesian form of
@@ -201,22 +269,27 @@ they are sufficient for this checker.
 - The value of `refl` is the left end in its type. If run-time code cannot use
   this end, write the path as `\i. t`.
 - The checker ignores a branch with a face that is never true, for example `0=1`.
+- The GRIN program has only the definitions that its `run` commands use. There are
+  no modules, and there is no input.
+- The GRIN program is not optimized before the backend gets it.
 
 ## Directories
 
 | Directory | Contents |
 | --- | --- |
-| `checker/` | The checker, in Haskell. It uses only `base` and `containers` |
+| `checker/` | The checker, in Haskell. It uses the GRIN syntax of the compiler |
+| `driver/` | A program that runs GRIN files, with the interpreter and the backend of the compiler |
 | `library/` | Paths, equivalences, univalence, and quotients, in the language |
 | `tests/accept/` | Programs that are correct |
 | `tests/reject/` | Programs that are not correct, with the expected errors |
-| `scripts/` | The command below |
+| `scripts/` | The commands below |
 
 Start with `library/prelude.cub` and `tests/accept/rules.cub`. The second file
 states the rules of `coe` and `hcom` for each type in the language. The checker
 finds the types of these rules, and then it compares them with the evaluator. The
 file `tests/accept/paths.cub` does the same for constructors of paths. The file
-`tests/accept/erasure.cub` compares `eval` with `run`.
+`tests/accept/erasure.cub` compares `eval` with `run`. The file
+`tests/accept/grin.cub` has the programs for the GRIN code.
 
 The modules of the checker have this order:
 
@@ -228,18 +301,44 @@ The modules of the checker have this order:
 | `Convert` | The comparison of terms |
 | `Code` | The run-time code, and its evaluator |
 | `Erase` | The rules for run-time code |
+| `Grin` | The GRIN program of the run-time code |
 | `Elaborate` | The type checker |
 
 ## Commands
 
-You need `nix`. Build the checker, and run all tests:
+You need `nix`. Build the checker, and run its tests:
 
 ```bash
 research/cubical/scripts/check.sh
+```
+
+Then compare `run` with the GRIN programs. The first build of `driver/` takes some
+minutes, because it builds the compiler:
+
+```bash
+research/cubical/scripts/grin.sh
 ```
 
 To check your own file, give the library first:
 
 ```bash
 .aihc-target/bin/aihc-cubical research/cubical/library/{prelude,quotient}.cub my-file.cub
+```
+
+To make a GRIN program from the `run` commands of your file, add `--grin`:
+
+```bash
+.aihc-target/bin/aihc-cubical --grin research/cubical/library/{prelude,quotient}.cub my-file.cub > my-file.grin
+```
+
+To run it with the GRIN interpreter:
+
+```bash
+.aihc-target/bin/aihc-cubical-driver interpret my-file.grin
+```
+
+To make the native program `./my-file`:
+
+```bash
+nix develop --command .aihc-target/bin/aihc-cubical-driver build . my-file.grin
 ```
