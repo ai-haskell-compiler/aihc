@@ -58,7 +58,7 @@ import Aihc.Fc (interfaceFileName)
 import Aihc.Fc qualified as Fc
 import Aihc.Resolve (Builtins, Exports, ModuleExports, ModuleKey (..), Package (..), PackageId (..), moduleExportsFromList, moduleExportsWithOrigins, packageIdText)
 import Aihc.Tc (CompleteSet (..), DataFamilyInstanceInfo (..), FactEnv, InstanceFacts, InstanceInfo (..), MergeCheck (..), ModuleOrigin, TcInterface (..), TypeFamilyInstanceInfo (..), factEnvFromInstanceFacts, instanceFactsFromInterface, mergeTcInterfaces, tcInterfaceDataFamilyInstances, tcInterfaceInstances, tcInterfaceTypeFamilyInstances)
-import Aihc.Tc.Types (tyConModuleName, tyConPackageId)
+import Aihc.Tc.Types (TcModuleIdentity (..), tyConModuleIdentity)
 import Control.Exception (evaluate)
 import Control.Monad (forM, unless)
 import Data.ByteString qualified as BS
@@ -75,7 +75,7 @@ import System.FilePath (pathSeparator, (</>))
 import System.IO.Unsafe (unsafeInterleaveIO)
 
 -- | The package and module that declare an instance.
-type InstanceProvider = (PackageId, Text)
+type InstanceProvider = TcModuleIdentity
 
 -- | Where the package of each identity is. The instances a module sees can
 -- come from a package below the dependencies of its own package.
@@ -272,14 +272,11 @@ data ModuleProvider = ModuleProvider
 interfaceInstanceProviders :: TcInterface -> Set InstanceProvider
 interfaceInstanceProviders interface =
   Set.fromList
-    ( map (first PackageId . iiDictOrigin) (tcInterfaceInstances interface)
-        <> map (tyConOrigin . dfiiRepresentationTyCon) (tcInterfaceDataFamilyInstances interface)
+    ( map iiDictOrigin (tcInterfaceInstances interface)
+        <> map (tyConModuleIdentity . dfiiRepresentationTyCon) (tcInterfaceDataFamilyInstances interface)
         <> map tfiiOrigin (tcInterfaceTypeFamilyInstances interface)
         <> map completeSetOrigin (Set.toList (tcInterfaceCompleteSets interface))
     )
-  where
-    first transform (left, right) = (transform left, right)
-    tyConOrigin tyCon = (tyConPackageId tyCon, tyConModuleName tyCon)
 
 -- | The resolve facts of some modules of the dependency packages.
 data ResolvedModules = ResolvedModules
@@ -512,7 +509,7 @@ newModuleProvider indexOf cache locator dependencies = do
                 bound <- typeImportsUniqueBound <$> moduleImports directory directoryKey member
                 memberInterface <- lazyInterface member
                 pure ((member, identity), ModuleFacts memberInterface bound (indexOf memberInterface))
-              imports <- forM (typeImportsModules imported) $ \(importIdentity, importName) -> do
+              imports <- forM (typeImportsModules imported) $ \(TcModuleIdentity importIdentity importName) -> do
                 importSource <- locate importIdentity
                 typedAt importIdentity importSource importName
               -- A module of a SOURCE import can be above this module. Thus
@@ -527,7 +524,7 @@ newModuleProvider indexOf cache locator dependencies = do
               evaluate (TypedModuleFacts interface reach bootFacts (moduleTypeDigests digests) providers True)
       -- Many units of a package see the same providers.
       instanceFacts providers = instanceMemo providers $ do
-        let byPackage = Map.fromListWith (<>) [(packageId', [name]) | (packageId', name) <- Set.toList providers]
+        let byPackage = Map.fromListWith (<>) [(packageId', [name]) | TcModuleIdentity packageId' name <- Set.toList providers]
         interfaces <- forM (Map.toList byPackage) $ \(packageId', names) -> do
           source <- locate packageId'
           case source of

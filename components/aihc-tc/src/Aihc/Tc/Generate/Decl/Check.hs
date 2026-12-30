@@ -264,10 +264,6 @@ tcRuleDecl rule = withAmbientSpan sp $ pushTcLevel $ do
   where
     sp = knownSourceSpan (ruleSourceSpan rule)
 
-    isEqualityPred predicate = case predicate of
-      EqPred {} -> True
-      _ -> False
-
     isConcreteClassPred predicate = case predicate of
       ClassPred _ arguments ->
         null (predMetaVars predicate)
@@ -378,7 +374,7 @@ renderCheckedGroup :: Map Int [Decl] -> (Int, DeclGroup) -> [Decl]
 renderCheckedGroup checkedGroups (groupId, group) =
   fromMaybe (renderDeclGroup group) (Map.lookup groupId checkedGroups)
 
-annotateInstanceHeaderTc :: (Text, Text) -> Bool -> Decl -> TcM Decl
+annotateInstanceHeaderTc :: TcModuleIdentity -> Bool -> Decl -> TcM Decl
 annotateInstanceHeaderTc origin derived decl =
   case decl of
     DeclSourceSpan ann inner -> DeclSourceSpan ann <$> annotateInstanceHeaderTc origin derived inner

@@ -14,7 +14,7 @@ module Aihc.Tc.Generate.Decl.DataCon
   )
 where
 
-import Aihc.Resolve (OperatorFixity (..), PackageId (..), ResolutionNamespace (..), Resolved (..), defaultOperatorFixity)
+import Aihc.Resolve (OperatorFixity (..), ResolutionNamespace (..), Resolved (..), defaultOperatorFixity)
 import Aihc.Tc.Env (CType (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataTypeInfo (..), FieldRep (..), TyConFlavor (..), TyConInfo (..), dataConArgTypes)
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Generalize (collectMetaVars)
@@ -80,10 +80,10 @@ import Data.Text qualified as T
 -- kinds of the component get their defaults. Without this step, that use
 -- sees the parameter @n@ with the rigid kind @k0@, and @'OK :: Result Nat@
 -- fails.
-closePromotedDataConKinds :: [(Text, Text)] -> Set.Set GlobalName -> TcM ()
+closePromotedDataConKinds :: [TcModuleIdentity] -> Set.Set GlobalName -> TcM ()
 closePromotedDataConKinds polyKindOrigins keys = do
   state <- getsDeclarations id
-  let promoted = Map.filter (\info -> (packageIdText (tyConPackageId (tciTyCon info)), tyConModuleName (tciTyCon info)) `elem` polyKindOrigins) (Map.restrictKeys (tcsGlobalTyCons state) keys)
+  let promoted = Map.filter (\info -> tyConModuleIdentity (tciTyCon info) `elem` polyKindOrigins) (Map.restrictKeys (tcsGlobalTyCons state) keys)
   closed <- traverse close promoted
   unless (Map.null closed) $
     modifyDeclarations (\current -> current {tcsGlobalTyCons = closed `Map.union` tcsGlobalTyCons current})
@@ -164,7 +164,7 @@ predeclareTypeLevelDataConstructors declaration =
 
 -- | Register the constructors of a data declaration. The flag tells
 -- whether a @type data@ declaration declares them.
-registerDataConstructors :: Bool -> (Text, Text) -> DataDecl -> TcM [TcBindingResult]
+registerDataConstructors :: Bool -> TcModuleIdentity -> DataDecl -> TcM [TcBindingResult]
 registerDataConstructors typeData origin dataDecl = do
   let tyBinder = binderHeadName (dataDeclHead dataDecl)
       tyName = unqualifiedNameText tyBinder
@@ -254,7 +254,7 @@ implicitDependentBinders scheme written =
   where
     binders = Map.fromList (visibleDependentBinders scheme)
 
-registerNewtypeConstructor :: (Text, Text) -> NewtypeDecl -> TcM [TcBindingResult]
+registerNewtypeConstructor :: TcModuleIdentity -> NewtypeDecl -> TcM [TcBindingResult]
 registerNewtypeConstructor origin newtypeDecl = do
   let tyBinder = binderHeadName (newtypeDeclHead newtypeDecl)
       tyName = unqualifiedNameText tyBinder
@@ -495,7 +495,7 @@ registerTypeLevelDataCon constructor = do
   let name = dciName constructor
       fieldTypes = dataConArgTypes constructor
       arity = length fieldTypes
-      (packageId, moduleName') = dciOrigin constructor
+      TcModuleIdentity packageId moduleName' = dciOrigin constructor
       dataConTyCon = mkTyConWithNamespace ResolutionNamespaceTerm packageId moduleName' name arity
       -- An equality of the context that gives a universal variable its
       -- value goes into the kind, as in GHC. The GADT constructor @M1 :: M
@@ -561,7 +561,7 @@ registerTypeLevelDataCon constructor = do
 -- | Register the selector of each record field. The resolver gives the
 -- selector name of a duplicate record field, and any other label is its
 -- own selector name.
-registerRecordSelectors :: (Text, Text) -> [DataConDecl] -> [DataConInfo] -> TcM [TcBindingResult]
+registerRecordSelectors :: TcModuleIdentity -> [DataConDecl] -> [DataConInfo] -> TcM [TcBindingResult]
 registerRecordSelectors origin declarations constructors = do
   family <- isTypeFamilyTyCon
   let -- The existential variables that the result type fixes after the
@@ -842,7 +842,7 @@ registerDataConWithResult isNewtype gadtHiddenNames paramInfos resTy con = case 
     constructorPolyKinds names = case names of
       name : _
         | Just Resolved {resolutionTarget = EntityGlobal global} <- binderResolved name ->
-            isPolyKindOrigin (packageIdText (globalNamePackage global), globalNameModule global)
+            isPolyKindOrigin (globalNameModuleIdentity global)
       _ -> pure False
     -- A built-in form declares the constructor the wiring already names,
     -- so the declaration binds that name rather than spelling one.
@@ -1186,7 +1186,7 @@ checkedDataConInfos isNewtype tyCon declaration = do
   strictData <- (&& not isNewtype) <$> tcStrictData
   fixities <- getModuleFixities
   let sourceFields = dataConSourceFields declaration
-      origin = (tyConPackageId tyCon, tyConModuleName tyCon)
+      origin = tyConModuleIdentity tyCon
       gadtSyntax = case peelDataConSourceSpan declaration of
         GadtCon {} -> True
         _ -> False
@@ -1194,8 +1194,8 @@ checkedDataConInfos isNewtype tyCon declaration = do
   forM constructorNames $ \constructorName ->
     checkedDataConInfo strictData origin (dataConSourceForm fixities declaration constructorName) gadtSyntax sourceFields constructorName
 
-checkedDataConInfo :: Bool -> (PackageId, Text) -> DataConSourceForm -> Bool -> [(Maybe Text, BangType)] -> Text -> TcM DataConInfo
-checkedDataConInfo strictData origin@(originPackage, originModule) sourceForm gadtSyntax sourceFields constructorName = do
+checkedDataConInfo :: Bool -> TcModuleIdentity -> DataConSourceForm -> Bool -> [(Maybe Text, BangType)] -> Text -> TcM DataConInfo
+checkedDataConInfo strictData origin@(TcModuleIdentity originPackage originModule) sourceForm gadtSyntax sourceFields constructorName = do
   maybeBinder <- lookupTermKey (GlobalTerm originPackage originModule constructorName)
   case maybeBinder of
     Just (TcIdBinder (ForAll tyVars predicates constructorType) _) -> do

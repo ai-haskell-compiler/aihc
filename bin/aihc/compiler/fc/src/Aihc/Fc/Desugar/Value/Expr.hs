@@ -46,7 +46,7 @@ import Aihc.Tc.Evidence qualified as Ev
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Parser.Syntax (floatValueToRational, noSourceSpan)
 import Aihc.Tc.Syntax qualified as Syn
-import Aihc.Tc.Types (Pred (..), TcType (..), TyCon, TyVarId, Unique (..), addrRep, applySubst, intRep, mkTyConWithOrigin, tvUnique, tyConModuleName, tyConName, tyConPackageId, wordRep)
+import Aihc.Tc.Types (Pred (..), TcModuleIdentity (..), TcType (..), TyCon, TyVarId, Unique (..), addrRep, applySubst, intRep, mkTyConWithOrigin, tvUnique, tyConModuleName, tyConName, tyConPackageId, wordRep)
 import Aihc.Tc.Types qualified as Tc
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, foldM, mapAndUnzipM, unless, when, zipWithM)
@@ -3120,7 +3120,7 @@ noteLambda location expression =
 -- on.
 sourceLocationOf :: Syn.SourceSpan -> ValueM (Maybe SourceLocation)
 sourceLocationOf span' = do
-  (_, moduleName') <- gets vsModuleOrigin
+  moduleName' <- gets (Tc.moduleIdentityName . vsModuleOrigin)
   source <- gets vsModuleSource
   pure (spanSourceLocation moduleName' source span')
 
@@ -3159,7 +3159,7 @@ desugarStaticSite span' = do
   addrHashType <- TyCon <$> primitiveName "GHC.Prim" "Addr#" SortTypeConstructor
   kinds <- valueKinds
   representation <- convertRuntimeRep (addrRep kinds)
-  (currentPackage, currentModule) <- gets vsModuleOrigin
+  TcModuleIdentity currentPackage currentModule <- gets vsModuleOrigin
   source <- gets vsModuleSource
   let (line, column) = maybe (0, 0) (\at -> (Source.locationStartLine at, Source.locationStartCol at)) (span' >>= spanLocation source)
       site = T.intercalate "\n" [packageIdText currentPackage, currentModule, T.pack (show line), T.pack (show column)]

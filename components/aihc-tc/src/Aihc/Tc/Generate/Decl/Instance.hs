@@ -9,7 +9,7 @@ module Aihc.Tc.Generate.Decl.Instance
   )
 where
 
-import Aihc.Resolve (PackageId (..), Resolved (..))
+import Aihc.Resolve (Resolved (..))
 import Aihc.Tc.Annotations
   ( TcClassMethodAnnotation (..),
     TcDerivingPlan (..),
@@ -55,10 +55,10 @@ import Data.Maybe (fromMaybe, isNothing, listToMaybe, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 
-annotateInstanceDeclTc :: (Text, Text) -> Bool -> InstanceDecl -> TcM Decl
+annotateInstanceDeclTc :: TcModuleIdentity -> Bool -> InstanceDecl -> TcM Decl
 annotateInstanceDeclTc origin derived = annotateInstanceDeclWithPlan origin derived Nothing
 
-annotateInstanceDeclWithPlan :: (Text, Text) -> Bool -> Maybe TcDerivingPlan -> InstanceDecl -> TcM Decl
+annotateInstanceDeclWithPlan :: TcModuleIdentity -> Bool -> Maybe TcDerivingPlan -> InstanceDecl -> TcM Decl
 annotateInstanceDeclWithPlan origin derived coercedPlan instanceDecl =
   case (instanceHeadName (instanceDeclHead instanceDecl), instanceHeadArguments (instanceDeclHead instanceDecl)) of
     -- An instance of a nullary class has no head types and still needs to be
@@ -168,8 +168,9 @@ annotateInstanceDeclWithPlan origin derived coercedPlan instanceDecl =
       contextDicts <- mapM predDictBinder context
       superClassBinders <- mapM predDictBinder superClasses
       familyInstances <- getTypeFamilyInstanceMap
-      let lookupEquation axiomName =
-            Map.lookup (TcAxiomKey (PackageId (fst origin)) (snd origin) axiomName) familyInstances
+      let TcModuleIdentity originPackage originModule = origin
+          lookupEquation axiomName =
+            Map.lookup (TcAxiomKey originPackage originModule axiomName) familyInstances
           explicitNames = mapMaybe typeFamilyInstName (instanceDeclTypeFamilyInsts instanceDecl)
           explicitEquation familyInst = listToMaybe (mapMaybe lookupEquation (sourceTypeFamilyAxiomNames origin (Just dictName) (typeFamilyInstLhs familyInst) (typeFamilyInstRhs familyInst)))
           defaultEquations =

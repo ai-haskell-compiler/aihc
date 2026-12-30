@@ -31,7 +31,7 @@ import Aihc.Fc.Desugar.Value.Expr (desugarBindingPattern, desugarExpr, desugarMa
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf qualified as TypeOf
-import Aihc.Resolve (Entity (..), GlobalName (..), PackageId (..), ResolutionNamespace (..), packageIdText)
+import Aihc.Resolve (Entity (..), GlobalName (..), ResolutionNamespace (..))
 import Aihc.Tc (DataConFieldInfo (..), DataConInfo (..), PatSynInfo (..), TcBindingResult (..), defaultMethodName)
 import Aihc.Tc.Annotations
   ( TcAnnotation (..),
@@ -51,7 +51,7 @@ import Aihc.Fc.Coverage (BoxLabel (..), CoverageModule, finishCoverage)
 import Aihc.Parser.Syntax (mergeSourceSpans, sourceSpanEndOffset, sourceSpanStartOffset)
 import Aihc.Tc.Syntax qualified as Syn
 import Aihc.Tc.Syntax.Traverse (sourceSpanList)
-import Aihc.Tc.Types (Pred (..), TcType (..), TyCon, TyVarId, Unique (..), applySubst, applySubstPred, setTyVarKind, tvKind, tvUnique, tyConName)
+import Aihc.Tc.Types (Pred (..), TcModuleIdentity (..), TcType (..), TyCon, TyVarId, Unique (..), applySubst, applySubstPred, setTyVarKind, tvKind, tvUnique, tyConName)
 import Aihc.Tc.Types qualified as Tc
 import Control.Applicative ((<|>))
 import Control.Monad (forM, mapAndUnzipM, unless, zipWithM)
@@ -75,7 +75,7 @@ data TopValue = TopValue
 
 -- | With a module name for coverage, the desugarer puts tick boxes in the
 -- values, and the result has the boxes. See "Aihc.Fc.Coverage".
-desugarValues :: RuntimeErrorFunctions -> Maybe GlobalName -> Maybe Text -> ConvertEnv -> TypeOf.TypeEnv -> [TcBindingResult] -> ValueFacts -> (PackageId, Text) -> Syn.Module -> Either String ([Decl], Maybe CoverageModule)
+desugarValues :: RuntimeErrorFunctions -> Maybe GlobalName -> Maybe Text -> ConvertEnv -> TypeOf.TypeEnv -> [TcBindingResult] -> ValueFacts -> TcModuleIdentity -> Syn.Module -> Either String ([Decl], Maybe CoverageModule)
 desugarValues runtimeErrors ignoredAssert coverage convertEnv typeEnv bindings interface moduleOrigin checked = do
   let -- Bindings carry the key they are registered under, so this indexes
       -- them without reattaching a module of its own.
@@ -235,7 +235,7 @@ patSynDeclAnnotation = go
 
 -- | The matcher or the builder of a pattern synonym as an ordinary
 -- top-level function. The type checker registers its type.
-desugarPatSynHelper :: (PackageId, Text) -> Text -> PatSynInfo -> [Syn.Match] -> ValueM Decl
+desugarPatSynHelper :: TcModuleIdentity -> Text -> PatSynInfo -> [Syn.Match] -> ValueM Decl
 desugarPatSynHelper moduleOrigin prefix info matches = do
   helperType <- lookupBindingType (patSynHelperKey moduleOrigin prefix info)
   body <- desugarMatches helperType matches
@@ -248,9 +248,9 @@ desugarPatSynHelper moduleOrigin prefix info matches = do
 -- | The field selector of a record pattern synonym as an ordinary
 -- top-level function. The type checker checks its equation against the
 -- pattern of the synonym and registers its type.
-desugarPatSynSelector :: (PackageId, Text) -> (Text, Syn.Match) -> ValueM Decl
+desugarPatSynSelector :: TcModuleIdentity -> (Text, Syn.Match) -> ValueM Decl
 desugarPatSynSelector moduleOrigin (label, match) = do
-  let (package, moduleName') = moduleOrigin
+  let TcModuleIdentity package moduleName' = moduleOrigin
   selectorType <- lookupBindingType (GlobalTerm package moduleName' label)
   body <- desugarMatches selectorType [match]
   ty <- convertCheckedType selectorType
@@ -302,7 +302,7 @@ desugarRecordSelectors declarations = do
   -- A field whose type mentions an existential variable has no selector,
   -- so the type checker gives it no binding type.
   -- A duplicate record field has a selector with its own name.
-  let (package, moduleName') = moduleOrigin
+  let TcModuleIdentity package moduleName' = moduleOrigin
       selectorNames = Syn.recordSelectorNames declarations
       selectorOf label = Map.findWithDefault label label selectorNames
       selectable label = Map.member (GlobalTerm package moduleName' (selectorOf label)) bindingTypes
@@ -328,7 +328,7 @@ recordConstructorNames declaration =
 desugarRecordSelector :: Int -> [DataConInfo] -> Text -> Text -> ValueM Decl
 desugarRecordSelector constructorCount constructors label selector = do
   moduleOrigin <- gets vsModuleOrigin
-  let (package, moduleName') = moduleOrigin
+  let TcModuleIdentity package moduleName' = moduleOrigin
   bindingTypes <- gets vsBindingTypes
   selectorType <-
     case Map.lookup (GlobalTerm package moduleName' selector) bindingTypes of
@@ -742,8 +742,8 @@ instanceWorkerType dictType fieldType =
 -- arguments.
 desugarCoercedFields :: TcInstanceAnnotation -> [Dictionary] -> Map Text InlineSpec -> TcCoercedInstance -> ValueM (Expr -> Expr, [Expr], [Decl])
 desugarCoercedFields annotation contextDictionaries specs derived = do
-  (modulePackage, moduleName') <- gets vsModuleOrigin
-  let localClass = tcInstanceClassOrigin annotation == Just (packageIdText modulePackage, moduleName')
+  moduleOrigin <- gets vsModuleOrigin
+  let localClass = tcInstanceClassOrigin annotation == Just moduleOrigin
       selectorOf method
         | localClass = tcCoercedMethodSelectorTypes method
         | otherwise = Nothing
@@ -762,7 +762,7 @@ desugarCoercedFields annotation contextDictionaries specs derived = do
     forM methods $ \method ->
       case (,) <$> selectorOf method <*> shared of
         Just (selectorTypes, shared') -> do
-          field <- selectorField (topName (modulePackage, moduleName') (tcCoercedMethodName method)) selectorTypes shared' method
+          field <- selectorField (topName moduleOrigin (tcCoercedMethodName method)) selectorTypes shared' method
           pure (field, Nothing)
         Nothing -> do
           body <- desugarCoercedMethod annotation derived method
@@ -824,7 +824,7 @@ castCoercedMethod method applied =
       primitivePackage <- gets (cePrimPackage . vsConvertEnv)
       kinds <- valueKinds
       types <- mapM convertCheckedType [Tc.liftedRep kinds, source, target]
-      function <- desugarPrimitiveCoerce (topName (primitivePackage, "GHC.Prim") "coerce") (GlobalTerm primitivePackage "GHC.Prim" "coerce") types
+      function <- desugarPrimitiveCoerce (topName (TcModuleIdentity primitivePackage "GHC.Prim") "coerce") (GlobalTerm primitivePackage "GHC.Prim" "coerce") types
       pure (ExApp function applied)
 
 desugarInstanceMethod :: TcInstanceAnnotation -> Maybe Syn.SourceSpan -> [Dictionary] -> Map Text (TcType, [Syn.Match]) -> Text -> ValueM Expr
@@ -927,7 +927,7 @@ desugarDefaultMethod annotation dictionaries methodName = do
         Nothing -> failValue ("missing checked type arguments of the default method " <> T.unpack methodName)
     let workerOrigin =
           case tcInstanceClassOrigin annotation of
-            Just (packageName, moduleName') -> OriginTop (PackageId packageName) moduleName'
+            Just (TcModuleIdentity packageName moduleName') -> OriginTop packageName moduleName'
             Nothing -> OriginLocal (Unique 0)
         worker = foldl ExTyApp (ExVar (Name (defaultMethodName methodName) SortValue workerOrigin)) workerTypes
         dictionaryArguments = map (ExVar . binderName . dictionaryBinder) dictionaries

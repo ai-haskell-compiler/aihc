@@ -8,7 +8,6 @@ module Aihc.Tc.Generate.Decl.Class
   )
 where
 
-import Aihc.Resolve (PackageId (..))
 import Aihc.Tc.Env (AssociatedTypeInfo (..), ClassInfo (..), FunDep (..), InstanceInfo (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.FunDep (checkInstanceFunDeps, classDependencyArguments)
@@ -119,7 +118,7 @@ checkSuperClassCycle loc className classTyCon superClassTypes = do
         TcKindedTyCon tyCon _ -> Just tyCon
         _ -> Nothing
 
-registerClassDecl :: (Text, Text) -> ClassDecl -> TcM [TcBindingResult]
+registerClassDecl :: TcModuleIdentity -> ClassDecl -> TcM [TcBindingResult]
 registerClassDecl origin classDecl = do
   let classBinder = binderHeadName (classDeclHead classDecl)
       className = unqualifiedNameText classBinder
@@ -283,7 +282,7 @@ classDeclTypeFamilyDefaults classDecl = mapMaybe defaultItem (classDeclItems cla
 -- | Record an associated type family of a class: its type constructor,
 -- the class parameters that its parameters name, and its checked
 -- default equation.
-registerAssociatedTypeFamily :: (Text, Text) -> [Text] -> [TyVarId] -> [TypeFamilyInst] -> TypeFamilyDecl -> TcM (Maybe AssociatedTypeInfo)
+registerAssociatedTypeFamily :: TcModuleIdentity -> [Text] -> [TyVarId] -> [TypeFamilyInst] -> TypeFamilyDecl -> TcM (Maybe AssociatedTypeInfo)
 registerAssociatedTypeFamily origin classParamNames classTyVars defaults familyDecl =
   case typeFamilyHeadName (typeFamilyDeclHead familyDecl) of
     Nothing -> pure Nothing
@@ -358,7 +357,7 @@ registerAssociatedTypeFamily origin classParamNames classTyVars defaults familyD
 -- | Register the associated type family equations of an instance: the
 -- explicit items first, then the class default of each family that the
 -- instance does not define.
-registerInstanceAssociatedTypes :: (Text, Text) -> ClassInfo -> Text -> [TyVarId] -> [TcType] -> InstanceDecl -> TcM ()
+registerInstanceAssociatedTypes :: TcModuleIdentity -> ClassInfo -> Text -> [TyVarId] -> [TcType] -> InstanceDecl -> TcM ()
 registerInstanceAssociatedTypes origin classInfo dictName instanceTyVars headTys instanceDecl = do
   let explicit = instanceDeclTypeFamilyInsts instanceDecl
       explicitNames = mapMaybe typeFamilyInstName explicit
@@ -391,8 +390,8 @@ registerInstanceAssociatedTypes origin classInfo dictName instanceTyVars headTys
 -- | Instantiate the default equation of an associated type family at the
 -- head types of an instance. A family parameter that is not a class
 -- parameter becomes a fresh type variable.
-instantiateAssociatedDefault :: (Text, Text) -> Text -> [TyVarId] -> [TyVarId] -> [TcType] -> AssociatedTypeInfo -> TypeFamilyInstanceInfo -> TcM TypeFamilyInstanceInfo
-instantiateAssociatedDefault (packageName, moduleName') dictName classTyVars instanceTyVars rawHeadTys info defaultEquation = do
+instantiateAssociatedDefault :: TcModuleIdentity -> Text -> [TyVarId] -> [TyVarId] -> [TcType] -> AssociatedTypeInfo -> TypeFamilyInstanceInfo -> TcM TypeFamilyInstanceInfo
+instantiateAssociatedDefault home dictName classTyVars instanceTyVars rawHeadTys info defaultEquation = do
   -- The head check can leave a solved kind meta in a head type, as the
   -- kind argument of @R@ in @instance C R@. Zonk it, so the axiom binds
   -- the instance variable that the meta stands for.
@@ -447,7 +446,7 @@ instantiateAssociatedDefault (packageName, moduleName') dictName classTyVars ins
     TypeFamilyInstanceInfo
       { tfiiFamilyName = tyConName (atiTyCon info),
         tfiiAxiomName = associatedDefaultAxiomName info dictName,
-        tfiiOrigin = (PackageId packageName, moduleName'),
+        tfiiOrigin = home,
         tfiiTyVars = axiomTyVars <> freshTyVars <> kindTyVars,
         tfiiLeft = TcTyConApp (atiTyCon info) leftKinds args,
         tfiiRight = applySubst substitution defaultRight,
@@ -564,7 +563,7 @@ checkInstanceHeadFamilies loc headTys = do
         TcTyConApp tyCon _ arguments -> tyCon : concatMap appliedTyCons arguments
         _ -> foldMapTypeParts (const mempty) appliedTyCons ty
 
-registerInstanceDecl :: (Text, Text) -> InstanceDecl -> TcM [TcBindingResult]
+registerInstanceDecl :: TcModuleIdentity -> InstanceDecl -> TcM [TcBindingResult]
 registerInstanceDecl origin instanceDecl =
   case instanceHeadName (instanceDeclHead instanceDecl) of
     Nothing -> pure []

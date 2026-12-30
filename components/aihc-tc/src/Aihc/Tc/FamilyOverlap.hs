@@ -35,7 +35,6 @@ module Aihc.Tc.FamilyOverlap
   )
 where
 
-import Aihc.Resolve (PackageId)
 import Aihc.Tc.Env (DataFamilyInstanceInfo (..), FamilyEquationIndex, TypeFamilyInstanceInfo (..), dataFamilyAxiomKey, typeFamilyAxiomKey)
 import Aihc.Tc.Types
 import Data.List (tails, unsnoc)
@@ -43,7 +42,6 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
 import Data.Set qualified as Set
-import Data.Text (Text)
 
 -- | An instance of an open type family or of a data family.
 data FamilyInstance
@@ -65,11 +63,11 @@ familyInstanceRight familyInstance =
     DataFamilyInstance _ -> Nothing
 
 -- | The package and the module of an instance.
-familyInstanceOrigin :: FamilyInstance -> (PackageId, Text)
+familyInstanceOrigin :: FamilyInstance -> TcModuleIdentity
 familyInstanceOrigin familyInstance =
   case familyInstance of
     OpenFamilyEquation info -> tfiiOrigin info
-    DataFamilyInstance info -> (tyConPackageId (dfiiRepresentationTyCon info), tyConModuleName (dfiiRepresentationTyCon info))
+    DataFamilyInstance info -> tyConModuleIdentity (dfiiRepresentationTyCon info)
 
 familyInstanceKey :: FamilyInstance -> TcAxiomKey
 familyInstanceKey familyInstance =

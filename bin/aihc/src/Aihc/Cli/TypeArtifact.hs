@@ -45,6 +45,7 @@ import Aihc.Tc
     InstanceInfo (..),
     Pred (..),
     TcInterface (..),
+    TcModuleIdentity (..),
     TcType (..),
     TyCon,
     TyConFlavor (..),
@@ -89,11 +90,11 @@ import Data.Word (Word64)
 data TypeArtifact = TypeArtifact
   { typeArtifactModuleName :: !Text,
     -- | The modules whose instances each module of a unit sees.
-    typeArtifactInstanceProviders :: Map Text [(PackageId, Text)],
+    typeArtifactInstanceProviders :: Map Text [TcModuleIdentity],
     -- | The modules of other module groups that the module group of this
     -- module imports, each with its package. The facts of this module can
     -- refer to the facts of these modules and of the modules below them.
-    typeArtifactImports :: ![(PackageId, Text)],
+    typeArtifactImports :: ![TcModuleIdentity],
     -- | The modules of this package that the module group imports only with
     -- a SOURCE pragma, also through a boot file. The facts of this module
     -- can refer to their types, but they are not below this module.
@@ -113,7 +114,7 @@ data TypeArtifact = TypeArtifact
 -- | The part of the type artifact of a module that a consumer needs to find
 -- the modules below it. The fields are those of 'TypeArtifact'.
 data TypeImports = TypeImports
-  { typeImportsModules :: ![(PackageId, Text)],
+  { typeImportsModules :: ![TcModuleIdentity],
     typeImportsBoots :: ![Text],
     typeImportsSiblings :: ![Text],
     -- | A number above each unique in the facts of the module.
@@ -286,7 +287,7 @@ readInterface base section =
       tcInterfaceTyConMap = tableMap section 4 (byTyCon (getTyConInfo table)),
       tcInterfaceDataTypeMap = tableMap section 5 (byTyCon (getDataTypeInfo table)),
       tcInterfaceClassMap = tableMap section 6 (byTyCon (getClassInfo table)),
-      tcInterfaceInstanceMap = tableMap section 7 (keyedEntry ((,) <$> getTextOrigin <*> getText) (getInstanceInfo table)),
+      tcInterfaceInstanceMap = tableMap section 7 (keyedEntry ((,) <$> getOrigin <*> getText) (getInstanceInfo table)),
       tcInterfaceDataFamilyInstanceMap = tableMap section 8 (keyedEntry getAxiomKey (\_ -> getDataFamilyInstanceInfo table)),
       tcInterfaceTypeFamilyInstanceMap = tableMap section 9 (keyedEntry getAxiomKey (\_ -> getTypeFamilyInstanceInfo table)),
       tcInterfacePatSynMap = tableMap section 10 (keyedEntry getTermKey (\_ -> getPatSynInfo table)),
@@ -870,7 +871,7 @@ putClassInfo :: PartIndex -> ClassInfo -> Put
 putClassInfo table info =
   putTyCon table (ciTyCon info)
     <> putText (ciName info)
-    <> putMaybe putTextOrigin (ciOrigin info)
+    <> putMaybe putOrigin (ciOrigin info)
     <> putList (putTyVar table) (ciKindTyVars info)
     <> putList (putTyVar table) (ciTyVars info)
     <> putList (putType table) (ciSuperClassTypes info)
@@ -908,7 +909,7 @@ getAssociatedTypeInfo table = do
 getClassInfo :: PartTable -> TyCon -> Reader ClassInfo
 getClassInfo table ciTyCon = do
   ciName <- getText
-  ciOrigin <- getMaybe getTextOrigin
+  ciOrigin <- getMaybe getOrigin
   ciKindTyVars <- getList (getTyVar table)
   ciTyVars <- getList (getTyVar table)
   ciSuperClassTypes <- getList (getType table)
@@ -925,7 +926,7 @@ getClassInfo table ciTyCon = do
 -- instance search uses few of the visible instances.
 putInstanceInfo :: PartIndex -> InstanceInfo -> Put
 putInstanceInfo table info =
-  putTextOrigin (iiDictOrigin info)
+  putOrigin (iiDictOrigin info)
     <> putText (iiDictName info)
     <> putTyCon table (iiClass info)
     <> putList (putMaybe (putTyCon table)) (iiHeadSynonyms info)
@@ -935,7 +936,7 @@ putInstanceInfo table info =
     <> putList (putPred table) (iiContext info)
     <> putList (putType table) (iiHead info)
 
-getInstanceInfo :: PartTable -> ((Text, Text), Text) -> Reader InstanceInfo
+getInstanceInfo :: PartTable -> (TcModuleIdentity, Text) -> Reader InstanceInfo
 getInstanceInfo table (iiDictOrigin, iiDictName) = do
   iiClass <- getTyCon table
   iiHeadSynonyms <- getList (getMaybe (getTyCon table))
@@ -995,29 +996,23 @@ putAxiomKey (TcAxiomKey package moduleName name) = putPackageId package <> putTe
 getAxiomKey :: Reader TcAxiomKey
 getAxiomKey = TcAxiomKey <$> getPackageId <*> getText <*> getText
 
-putOrigin :: (PackageId, Text) -> Put
-putOrigin (packageId, moduleName) = putPackageId packageId <> putText moduleName
+putOrigin :: TcModuleIdentity -> Put
+putOrigin (TcModuleIdentity packageId moduleName) = putPackageId packageId <> putText moduleName
 
-getOrigin :: Reader (PackageId, Text)
-getOrigin = (,) <$> getPackageId <*> getText
+getOrigin :: Reader TcModuleIdentity
+getOrigin = TcModuleIdentity <$> getPackageId <*> getText
 
 -- | A list of modules, with one text for the names of adjacent modules of
 -- one package. The list of the instance providers has hundreds of modules
 -- and is in the artifact of each unit. One text for each name was the
 -- largest part of the cost of that artifact. A module name has no line end.
-putOriginGroups :: [(PackageId, Text)] -> Put
-putOriginGroups origins = putList putGroup (NonEmpty.groupWith fst origins)
+putOriginGroups :: [TcModuleIdentity] -> Put
+putOriginGroups origins = putList putGroup (NonEmpty.groupWith moduleIdentityPackage origins)
   where
-    putGroup group@((packageId, _) :| _) = putPackageId packageId <> putText (T.intercalate "\n" (map snd (NonEmpty.toList group)))
+    putGroup group@(origin :| _) = putPackageId (moduleIdentityPackage origin) <> putText (T.intercalate "\n" (map moduleIdentityName (NonEmpty.toList group)))
 
-getOriginGroups :: Reader [(PackageId, Text)]
-getOriginGroups = concatMap (\(packageId, names) -> map (packageId,) (T.splitOn "\n" names)) <$> getList getOrigin
-
-putTextOrigin :: (Text, Text) -> Put
-putTextOrigin (packageId, moduleName) = putRepeatedText packageId <> putText moduleName
-
-getTextOrigin :: Reader (Text, Text)
-getTextOrigin = (,) <$> getText <*> getText
+getOriginGroups :: Reader [TcModuleIdentity]
+getOriginGroups = concatMap (\(TcModuleIdentity packageId names) -> map (TcModuleIdentity packageId) (T.splitOn "\n" names)) <$> getList getOrigin
 
 putNamedScheme :: PartIndex -> (Text, TypeScheme) -> Put
 putNamedScheme table (name, scheme) = putText name <> putTypeScheme table scheme

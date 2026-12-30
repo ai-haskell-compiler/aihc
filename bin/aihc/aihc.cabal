@@ -369,6 +369,21 @@ library
     Aihc.Fc.Rules
     Aihc.Fc.Share
     Aihc.Fc.Simplify
+    Aihc.Fc.Simplify.Alternatives
+    Aihc.Fc.Simplify.Argument
+    Aihc.Fc.Simplify.Arity
+    Aihc.Fc.Simplify.Cast
+    Aihc.Fc.Simplify.Env
+    Aihc.Fc.Simplify.Join
+    Aihc.Fc.Simplify.JoinSize
+    Aihc.Fc.Simplify.Known
+    Aihc.Fc.Simplify.KnownCase
+    Aihc.Fc.Simplify.Let
+    Aihc.Fc.Simplify.Occurrence
+    Aihc.Fc.Simplify.Primitive
+    Aihc.Fc.Simplify.Scope
+    Aihc.Fc.Simplify.Site
+    Aihc.Fc.Simplify.View
     Aihc.Fc.Size
     Aihc.Fc.Specialise
     Aihc.Fc.StateToken
@@ -411,6 +426,27 @@ library
     Aihc.Lir.Inline
     Aihc.Lir.Lint
     Aihc.Lir.Lower
+    Aihc.Lir.Lower.Allocate
+    Aihc.Lir.Lower.BuildEnv
+    Aihc.Lir.Lower.Check
+    Aihc.Lir.Lower.Copies
+    Aihc.Lir.Lower.Entry
+    Aihc.Lir.Lower.Env
+    Aihc.Lir.Lower.Expr
+    Aihc.Lir.Lower.Force
+    Aihc.Lir.Lower.Foreign
+    Aihc.Lir.Lower.Helper
+    Aihc.Lir.Lower.Info
+    Aihc.Lir.Lower.Instrument
+    Aihc.Lir.Lower.Layout
+    Aihc.Lir.Lower.Monad
+    Aihc.Lir.Lower.Object
+    Aihc.Lir.Lower.Options
+    Aihc.Lir.Lower.Primitive
+    Aihc.Lir.Lower.PrimitiveTable
+    Aihc.Lir.Lower.Program
+    Aihc.Lir.Lower.Runtime
+    Aihc.Lir.Lower.Transfer
     Aihc.Lir.Parser
     Aihc.Lir.Pretty
     Aihc.Lir.RegAlloc

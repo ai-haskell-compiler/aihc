@@ -24,10 +24,8 @@ module Aihc.Tc.Syntax.Binders
   )
 where
 
-import Aihc.Resolve (PackageId (..))
-import Aihc.Tc.Annotations (TcModuleIdentity (..))
 import Aihc.Tc.Syntax
-import Aihc.Tc.Types (Entity (..), TyCon (..))
+import Aihc.Tc.Types (Entity (..), TcModuleIdentity (..), TyCon (..))
 import Aihc.Tc.Wiring (BuiltinDataCon (..), TcWiring, builtinDataCon)
 import Data.List qualified as List
 import Data.Maybe (fromMaybe)
@@ -184,12 +182,10 @@ renderBinderName uname =
 -- | The key a binding of this module gets. The module a binding is
 -- recovered from is the module that declares it, so its origin is the
 -- identity every consumer indexes it by.
-originTermKey :: (Text, Text) -> Text -> Entity
-originTermKey (package, moduleName') = GlobalTerm (PackageId package) moduleName'
+originTermKey :: TcModuleIdentity -> Text -> Entity
+originTermKey (TcModuleIdentity package moduleName') = GlobalTerm package moduleName'
 
 -- | The package and the name of a checked module.
-resolvedModuleOrigin :: Module -> (Text, Text)
+resolvedModuleOrigin :: Module -> TcModuleIdentity
 resolvedModuleOrigin resolvedModule =
-  case moduleIdentity resolvedModule of
-    Just (TcModuleIdentity packageId moduleName') -> (packageIdText packageId, moduleName')
-    Nothing -> ("", fromMaybe "Main" (moduleName resolvedModule))
+  fromMaybe (TcModuleIdentity "" (fromMaybe "Main" (moduleName resolvedModule))) (moduleIdentity resolvedModule)

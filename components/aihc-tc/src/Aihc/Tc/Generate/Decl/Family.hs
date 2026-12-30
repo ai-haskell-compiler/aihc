@@ -14,7 +14,6 @@ module Aihc.Tc.Generate.Decl.Family
   )
 where
 
-import Aihc.Resolve (PackageId (..))
 import Aihc.Tc.Deriving.Context (typeTyVars)
 import Aihc.Tc.Env (DataFamilyInstanceInfo (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, typeFamilyAxiomKey, typeFamilyAxiomName)
 import Aihc.Tc.Error (TcErrorKind (..))
@@ -50,8 +49,8 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 
-registerDataFamilyInstance :: (Text, Text) -> DataFamilyInst -> TcM [TcBindingResult]
-registerDataFamilyInstance (packageName, moduleName') familyInst = do
+registerDataFamilyInstance :: TcModuleIdentity -> DataFamilyInst -> TcM [TcBindingResult]
+registerDataFamilyInstance home@(TcModuleIdentity packageName moduleName') familyInst = do
   (kindParams, writtenParams) <- dataFamilyInstanceParams familyInst
   let tvEnv =
         Map.fromList
@@ -61,7 +60,7 @@ registerDataFamilyInstance (packageName, moduleName') familyInst = do
   constructorNames <- concat <$> mapM dataConNames (dataFamilyInstConstructors familyInst)
   kinds <- getKinds
   familyType <- checkSurfaceType tvEnv (dataFamilyInstHead familyInst) (typeKind kinds)
-  let instanceTag = dataFamilyInstanceTag (packageName, moduleName') familyInst constructorNames
+  let instanceTag = dataFamilyInstanceTag home familyInst constructorNames
   case familyType of
     TcTyCon familyTyCon _ -> do
       maybeFamilyInfo <- lookupTyConByIdentity familyTyCon
@@ -79,7 +78,7 @@ registerDataFamilyInstance (packageName, moduleName') familyInst = do
               -- its constructors, and its representation type constructor
               -- are kind-polymorphic. Without PolyKinds the open kinds
               -- default to 'Type' later.
-              polyKinds <- isPolyKindOrigin (packageName, moduleName')
+              polyKinds <- isPolyKindOrigin home
               when polyKinds (generalizeTyVarKinds (map paramTyVar writtenParams))
               -- The kind of a parameter can use a later parameter, as the
               -- @k@ of @P (a :: k) k@. The representation type constructor
@@ -103,7 +102,7 @@ registerDataFamilyInstance (packageName, moduleName') familyInst = do
                   representationName = dataFamilyRepresentationName familyName instanceTag
                   representationTyCon =
                     mkTyConWithOrigin
-                      (PackageId packageName)
+                      packageName
                       moduleName'
                       representationName
                       (length paramInfos)
@@ -142,7 +141,7 @@ registerDataFamilyInstance (packageName, moduleName') familyInst = do
                   -- the representation type constructor names.
                   constructors <- concat <$> mapM (checkedDataConInfos (dataFamilyInstIsNewtype familyInst) representationTyCon) (dataFamilyInstConstructors familyInst)
                   addDataFamilyInstance (instanceWith constructors)
-                  selectorBindings <- registerRecordSelectors (packageName, moduleName') (dataFamilyInstConstructors familyInst) constructors
+                  selectorBindings <- registerRecordSelectors home (dataFamilyInstConstructors familyInst) constructors
                   pure (bindings <> selectorBindings)
         _ -> do
           emitError Nothing (OtherError ("data-family instance head does not name a data family: " <> T.unpack (tyConName familyTyCon)))
@@ -206,7 +205,7 @@ dataFamilyInstanceParams familyInst = do
             paramKind = kind
           }
 
-registerClosedTypeFamilyEquations :: (Text, Text) -> TypeFamilyDecl -> TcM [TcBindingResult]
+registerClosedTypeFamilyEquations :: TcModuleIdentity -> TypeFamilyDecl -> TcM [TcBindingResult]
 registerClosedTypeFamilyEquations origin familyDecl =
   case typeFamilyDeclEquations familyDecl of
     Nothing -> pure []
@@ -331,7 +330,7 @@ bindFamilyKindVariables lhs =
         (TcTyCon _ headArguments, arguments) -> headArguments <> arguments
         (_, arguments) -> arguments
 
-registerTypeFamilyInstance :: (Text, Text) -> TypeFamilyInst -> TcM [TcBindingResult]
+registerTypeFamilyInstance :: TcModuleIdentity -> TypeFamilyInst -> TcM [TcBindingResult]
 registerTypeFamilyInstance origin familyInst = do
   registerTypeFamilyEquation origin False (typeFamilyInstForall familyInst) (typeFamilyInstEquation familyInst)
   pure []
@@ -346,19 +345,19 @@ typeFamilyInstEquation familyInst =
       typeFamilyEqRhs = typeFamilyInstRhs familyInst
     }
 
-registerTypeFamilyEquation :: (Text, Text) -> Bool -> [TyVarBinder] -> TypeFamilyEq -> TcM ()
+registerTypeFamilyEquation :: TcModuleIdentity -> Bool -> [TyVarBinder] -> TypeFamilyEq -> TcM ()
 registerTypeFamilyEquation = registerTypeFamilyEquationIn []
 
 -- | Register an equation whose variables can have kinds from an enclosing
 -- scope, as the variables of an associated equation from the head of its
 -- instance.
-registerTypeFamilyEquationIn :: [TyVarId] -> (Text, Text) -> Bool -> [TyVarBinder] -> TypeFamilyEq -> TcM ()
+registerTypeFamilyEquationIn :: [TyVarId] -> TcModuleIdentity -> Bool -> [TyVarBinder] -> TypeFamilyEq -> TcM ()
 registerTypeFamilyEquationIn = registerTypeFamilyEquationWith Nothing (const (pure ())) []
 
 -- | 'registerTypeFamilyEquationIn' with one more check of the checked
 -- equation, as the check of the class arguments of an associated equation.
 -- An associated equation also gives the dictionary name of its instance.
-registerTypeFamilyEquationWith :: Maybe Text -> (TypeFamilyInstanceInfo -> TcM ()) -> [(Text, TcType)] -> [TyVarId] -> (Text, Text) -> Bool -> [TyVarBinder] -> TypeFamilyEq -> TcM ()
+registerTypeFamilyEquationWith :: Maybe Text -> (TypeFamilyInstanceInfo -> TcM ()) -> [(Text, TcType)] -> [TyVarId] -> TcModuleIdentity -> Bool -> [TyVarBinder] -> TypeFamilyEq -> TcM ()
 registerTypeFamilyEquationWith maybeDictName extraCheck classArguments scopeKinds origin isClosed extraBinders equation =
   checkTypeFamilyEquationIn classArguments scopeKinds origin isClosed extraBinders equation >>= mapM_ (mapM_ register <=< distinctAxiomName)
   where
@@ -398,7 +397,7 @@ registerTypeFamilyEquationWith maybeDictName extraCheck classArguments scopeKind
 
 -- | Check one type family equation. The result is @Nothing@ when the
 -- equation head does not name a type family.
-checkTypeFamilyEquation :: (Text, Text) -> Bool -> [TyVarBinder] -> TypeFamilyEq -> TcM (Maybe TypeFamilyInstanceInfo)
+checkTypeFamilyEquation :: TcModuleIdentity -> Bool -> [TyVarBinder] -> TypeFamilyEq -> TcM (Maybe TypeFamilyInstanceInfo)
 checkTypeFamilyEquation = checkTypeFamilyEquationIn [] []
 
 -- | Check an equation whose variables can be variables of an enclosing
@@ -417,8 +416,8 @@ checkTypeFamilyEquation = checkTypeFamilyEquationIn [] []
 --
 -- The class arguments are the head types of the instance with the names of
 -- the class parameters.
-checkTypeFamilyEquationIn :: [(Text, TcType)] -> [TyVarId] -> (Text, Text) -> Bool -> [TyVarBinder] -> TypeFamilyEq -> TcM (Maybe TypeFamilyInstanceInfo)
-checkTypeFamilyEquationIn classArguments scopeTyVars (packageName, moduleName') isClosed extraBinders equation = do
+checkTypeFamilyEquationIn :: [(Text, TcType)] -> [TyVarId] -> TcModuleIdentity -> Bool -> [TyVarBinder] -> TypeFamilyEq -> TcM (Maybe TypeFamilyInstanceInfo)
+checkTypeFamilyEquationIn classArguments scopeTyVars home isClosed extraBinders equation = do
   paramInfos <- typeFamilyEquationParams extraBinders equation
   let shared =
         [ (scopeTyVar, param)
@@ -499,12 +498,12 @@ checkTypeFamilyEquationIn classArguments scopeTyVars (packageName, moduleName') 
                   axiomName =
                     if isClosed
                       then typeFamilyAxiomName familyName (length existing)
-                      else sourceTypeFamilyAxiomName (packageName, moduleName') (typeFamilyEqLhs equation)
+                      else sourceTypeFamilyAxiomName home (typeFamilyEqLhs equation)
                   instanceInfo =
                     TypeFamilyInstanceInfo
                       { tfiiFamilyName = familyName,
                         tfiiAxiomName = axiomName,
-                        tfiiOrigin = (PackageId packageName, moduleName'),
+                        tfiiOrigin = home,
                         tfiiTyVars = map paramTyVar allParamInfos,
                         tfiiLeft = lhs,
                         tfiiRight = rhs,

@@ -286,7 +286,7 @@ matchesAll con pat =
     isCon name =
       dciName con == nameText name
         && case resolvedNameEntity name of
-          Just (EntityGlobal global) -> globalNameModule global == snd (dciOrigin con)
+          Just (EntityGlobal global) -> globalNameModule global == moduleIdentityName (dciOrigin con)
           _ -> False
 
 -- The syntax tree has one declaration for each equation of a function.

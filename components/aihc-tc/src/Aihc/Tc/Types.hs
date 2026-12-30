@@ -6,6 +6,9 @@
 -- | Core type representation for the type checker.
 module Aihc.Tc.Types
   ( Entity (..),
+    TcModuleIdentity (..),
+    tyConModuleIdentity,
+    globalNameModuleIdentity,
     argumentKindVariables,
     tyConTermKey,
     tyConMemberTermKey,
@@ -51,6 +54,9 @@ module Aihc.Tc.Types
     tyConModuleName,
     TcKinds (..),
     isEqualityTyCon,
+    isEqualityPred,
+    isNontrivialEqualityPred,
+    isSigmaType,
     isPlainKindTyCon,
     mkAppTy,
     hasResultOnlyKindVariable,
@@ -207,6 +213,24 @@ import Data.Text qualified as T
 import GHC.Exts (isTrue#, reallyUnsafePtrEquality#)
 import GHC.Generics (Generic)
 import Text.Read qualified as Read
+
+-- | The package and the name of a module.
+data TcModuleIdentity = TcModuleIdentity
+  { moduleIdentityPackage :: !PackageId,
+    moduleIdentityName :: !Text
+  }
+  deriving (Eq, Ord, Show, Read, Generic)
+
+instance NFData TcModuleIdentity where
+  rnf identity = identity `seq` ()
+
+-- | The module that declares a type constructor.
+tyConModuleIdentity :: TyCon -> TcModuleIdentity
+tyConModuleIdentity tyCon = TcModuleIdentity (tyConPackageId tyCon) (tyConModuleName tyCon)
+
+-- | The module that declares a global name.
+globalNameModuleIdentity :: GlobalName -> TcModuleIdentity
+globalNameModuleIdentity global = TcModuleIdentity (globalNamePackage global) (globalNameModule global)
 
 -- | The term key with the name and origin of a type constructor.
 tyConTermKey :: TyCon -> Entity
@@ -1231,6 +1255,22 @@ data Pred
     IrredPred !TcType
   deriving (Eq, Ord, Show, Read, Generic)
 
+-- | Whether a predicate is an equality. Only a given equality can prove that
+-- two types that do not unify are equal.
+isEqualityPred :: Pred -> Bool
+isEqualityPred predicate =
+  case predicate of
+    EqPred {} -> True
+    _ -> False
+
+-- | Whether a given is an equality that proves something. An equality of a
+-- type with itself gives no equality.
+isNontrivialEqualityPred :: Pred -> Bool
+isNontrivialEqualityPred predicate =
+  case predicate of
+    EqPred left right -> left /= right
+    _ -> False
+
 -- | A class constraint with its visible arguments. The pattern matches each
 -- list of kind arguments. The expression builds a constraint with no kind
 -- arguments. A walk that builds a constraint again from its parts uses
@@ -1309,6 +1349,14 @@ atomicConstraintTypeToPred kinds ty =
       Just (classPredOrImplicitParam kinds tyCon (headArgs <> arguments))
     (TcTyVar {}, _) -> Just (IrredPred ty)
     _ -> Nothing
+
+-- | Whether a type has an outer quantifier or an outer context.
+isSigmaType :: TcType -> Bool
+isSigmaType ty =
+  case ty of
+    TcForAllTy {} -> True
+    TcQualTy {} -> True
+    _ -> False
 
 -- | Whether a type constructor is the nominal equality constraint @~@.
 --

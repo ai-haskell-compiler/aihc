@@ -39,7 +39,7 @@ import Aihc.Tc.Kind (checkSurfaceType, freeTypeVars, freshKindMeta, tcTypeKind, 
 import Aihc.Tc.Monad
 import Aihc.Tc.QuickLook (metaVariables, predicateMetaVariables)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality)
-import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
+import Aihc.Tc.Solve.Equality (EqResult (..), residualEquality, solveEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies, typeMentionsFamily)
 import Aihc.Tc.Syntax
   ( noSourceSpan, SourceSpan,
@@ -225,11 +225,6 @@ checkPattern sp pat scrutTy
       check <- checkPattern sp pat body
       let annotate = PTc PatternInstantiation . annotatePendingPatternAt sp (pendingAnnotation body typeArgs (map ctEvVar wanted) [])
       pure check {pcWantedCts = simpleWanteds wanted <> pcWantedCts check, pcPatterns = map annotate (pcPatterns check)}
-  where
-    isSigmaType ty = case ty of
-      TcForAllTy {} -> True
-      TcQualTy {} -> True
-      _ -> False
 checkPattern sp pat scrutTy = do
   check <- case literalPatternCheck sp pat scrutTy of
     Just literalCheck -> literalCheck
@@ -1244,12 +1239,7 @@ solveScrutineeEquality scrutTy scrutCt = do
         TcTyVar _ -> True
         _ -> False
   if typeMentionsFamily family zonkedScrutTy
-    then do
-      result <- solveEquality scrutCt
-      pure $ case result of
-        EqSolved -> []
-        EqStuck stuck -> [stuck]
-        EqError _ -> [scrutCt]
+    then residualEquality scrutCt
     else
       if scrutineeIsTyVar
         then do
@@ -1306,24 +1296,7 @@ checkPatSynPattern sp originalPat conName info scheme subPats scrutTy = do
       }
 
 constructorGiven :: Maybe SourceSpan -> Text -> Pred -> TcM Ct
-constructorGiven sp constructorName predicate = do
-  evidence <- freshEvVar
-  bindEvidence evidence (EvGiven predicate)
-  let origin = OccurrenceOf constructorName
-  pure
-    Ct
-      { ctPred = predicate,
-        ctFlavor = Given,
-        ctEvVar = evidence,
-        ctOrigin = origin,
-        ctProvenance = FromCtOrigin origin,
-        ctLoc = sp,
-        ctBranchGivens = [],
-        ctBranchSkolems = [],
-        ctBranchOuterMetas = [],
-        ctWrittenPred = predicate,
-        ctNestedDepth = 0
-      }
+constructorGiven sp constructorName = newGiven (OccurrenceOf constructorName) sp
 
 instantiateConstructorPattern :: TcType -> TypeScheme -> TcM (TcType, [TcType], [Pred], [TyVarId])
 instantiateConstructorPattern = instantiateConstructorPatternWith Set.empty
@@ -1461,7 +1434,7 @@ constructorVisibleTyVars target constructorType = do
       dataType <- lookupDataType tyCon
       let matches constructor =
             dciName constructor == globalNameText global
-              && dciOrigin constructor == (globalNamePackage global, globalNameModule global)
+              && dciOrigin constructor == globalNameModuleIdentity global
       -- A module declares a constructor name one time. Thus a constructor
       -- of the data type is not a constructor of a data family instance
       -- too, and the scan of all the instances is not necessary.
@@ -1542,11 +1515,7 @@ withPatternBindings ((name, ty) : rest) action =
 withPatternScope :: PatternCheck -> TcM a -> TcM a
 withPatternScope patCheck action = do
   givens <- mapM (zonkPred . ctPred) (pcGivenCts patCheck)
-  let givesEquality = any isEquality givens
-      isEquality predicate = case predicate of
-        EqPred left right -> left /= right
-        _ -> False
-      scope = if givesEquality then withGivenEqualityScope else id
+  let scope = if any isNontrivialEqualityPred givens then withGivenEqualityScope else id
   scope $
     withGivenPredicates (map ctPred (pcGivenCts patCheck)) $
       withPatternTyVars (pcTyVars patCheck) (withPatternBindings (pcBindings patCheck) action)

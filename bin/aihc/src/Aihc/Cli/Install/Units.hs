@@ -140,6 +140,7 @@ import Aihc.Tc
     TcDiagnostic (..),
     TcConfig (tcConfigCoverage, tcConfigDerivingTables, tcConfigUnboxStrictFields),
     TcInterface (..),
+    TcModuleIdentity (..),
     TcSeverity (..),
     InstanceFacts,
     addInstanceFacts,
@@ -1106,7 +1107,7 @@ completeInstanceFacts provider resolvePackage unitBelow ownFacts unit dependency
       foldl' addDependency (foldl' addModule start externalTyped) [unitFactsInstanceProviders facts | (_, facts) <- topDependencies]
       where
         addModule known (_, facts)
-          | Map.member origin below || Set.member (package, name) known = known
+          | Map.member origin below || Set.member (TcModuleIdentity package name) known = known
           | otherwise = addProviders known (typedModuleInstanceProviders facts)
           where
             origin@(name, package) = reachOrigin (typedModuleReach facts)
@@ -1127,8 +1128,8 @@ completeInstanceFacts provider resolvePackage unitBelow ownFacts unit dependency
     -- The providers of the other packages. The package is the first part of
     -- a provider, so the providers of one package are next to each other.
     otherProviders providers =
-      let (before, rest) = Set.spanAntitone ((< packageId resolvePackage) . fst) providers
-       in Set.union before (Set.dropWhileAntitone ((== packageId resolvePackage) . fst) rest)
+      let (before, rest) = Set.spanAntitone ((< packageId resolvePackage) . moduleIdentityPackage) providers
+       in Set.union before (Set.dropWhileAntitone ((== packageId resolvePackage) . moduleIdentityPackage) rest)
 
 -- | The reach of each module that the modules of a unit import. Every
 -- package that holds an imported module contributes its module: the keys
@@ -1343,7 +1344,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             withPrivateValues private facts =
               let interface = mergeTcInterfaces TrustMergedFacts [moduleFactsInterface facts, private]
                in makeModuleFacts indexOf interface
-            importedOrigins = Set.toAscList (Set.fromList [(package', name') | (name', package') <- map reachOrigin importedReaches])
+            importedOrigins = Set.toAscList (Set.fromList [TcModuleIdentity package' name' | (name', package') <- map reachOrigin importedReaches])
             -- No merge of the imported facts: a lookup finds a fact in the
             -- interface of the module that declares it. The instances are the
             -- extra facts, because an instance search reads all of them.
@@ -1610,7 +1611,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                               [ (home, Set.singleton (ResolutionNamespaceTerm, dciName constructor))
                               | dataType <- Map.elems (tcInterfaceDataTypeMap checkedInterface),
                                 constructor <- dtiConstructors dataType,
-                                let (package, home) = dciOrigin constructor,
+                                let TcModuleIdentity package home = dciOrigin constructor,
                                 package == packageId resolvePackage
                               ]
                           withSpliceNames name desugarConfig =
