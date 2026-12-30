@@ -1196,7 +1196,8 @@ desugarForeign foreignPlan foreignDecl =
   case Syn.foreignCallConv foreignDecl of
     Syn.CPrim -> pure []
     -- A capi import is called like a ccall import once the type checker has
-    -- accepted its entity, see 'capiEntityProblem'.
+    -- accepted its entity, see 'checkForeignEntity' in
+    -- "Aihc.Tc.Generate.Decl".
     callConv | callConv == Syn.CCall || callConv == Syn.CApi -> do
       unless (Syn.foreignDirection foreignDecl == Syn.ForeignImport) (failValue "System FC does not accept foreign exports")
       unless (isJust foreignPlan) (failValue "missing checked foreign import plan")

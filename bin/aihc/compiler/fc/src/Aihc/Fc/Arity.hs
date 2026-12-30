@@ -41,7 +41,7 @@
 --     and
 --   * whether the lambda is 'OneShot'.
 --
--- 'safeArityType' then cuts the list at the first lambda that is both
+-- 'safeArity' then cuts the list at the first lambda that is both
 -- preceded by expensive work and not one-shot. Cheap work may always move
 -- inward; expensive work may move under a one-shot lambda, because a
 -- one-shot lambda is entered at most once per closure, so nothing is
@@ -49,9 +49,9 @@
 -- GHC's state hack, which is what makes @IO@ code expand at all.
 --
 -- This mirrors @GHC.Core.Opt.Arity@: 'arityType', 'arityLam', 'arityApp',
--- 'floatIn', 'addWork', 'safeArityType' and 'trimArityType' are the same
--- functions under the same names. What is missing here is divergence:
--- GHC tracks a bottoming body so that @λx. error "..."@ gets the arity of
+-- 'floatIn', 'addWork' and 'trimArityType' are the same functions under the
+-- same names, and 'safeArity' is @safeArityType@ there. What is missing
+-- here is divergence: GHC tracks a bottoming body so that @λx. error "..."@ gets the arity of
 -- its type, and it needs @Note [State hack and bottoming functions]@ to
 -- stop that looping. This pass never claims arity from a diverging body,
 -- which costs some expansion and needs no such guard.
