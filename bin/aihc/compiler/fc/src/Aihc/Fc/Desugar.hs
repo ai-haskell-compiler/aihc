@@ -23,7 +23,7 @@ where
 import Aihc.Fc.Canonical (canonicalForeignCalls)
 import Aihc.Fc.Convert
 import Aihc.Fc.Coverage (CoverageModule)
-import Aihc.Fc.Desugar.Value (PreparedValueInterface, RuntimeErrorFunctions (..), ValueFacts (..), desugarValues, noRuntimeErrorFunctions, joinSourceLocations, prepareValueInterface, spanSourceLocation)
+import Aihc.Fc.Desugar.Value (PreparedValueInterface, RuntimeErrorFunctions (..), ValueFacts (..), desugarValues, entityOrigin, joinSourceLocations, noRuntimeErrorFunctions, prepareValueInterface, spanSourceLocation)
 import Aihc.Fc.Imports (emptyImports, importsForProgramLookup, pruneImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Normalize (normalizeProgram)
@@ -338,14 +338,8 @@ fcNameOrigin name =
     OriginTop package moduleName' -> Just (package, moduleName')
     _ -> Nothing
 
-entityFactOrigin :: Entity -> Maybe (PackageId, Text)
-entityFactOrigin key =
-  case key of
-    GlobalTerm package moduleName' _ -> Just (package, moduleName')
-    _ -> Nothing
-
 factsBinding :: DesugarFacts -> Entity -> Maybe TcBindingResult
-factsBinding facts key = findFact (Map.lookup key . ixBindings) (entityFactOrigin key) facts
+factsBinding facts key = findFact (Map.lookup key . ixBindings) (entityOrigin key) facts
 
 -- | The equations of a type family in each visible module, in the order
 -- of their axiom keys.

@@ -19,6 +19,7 @@ import Aihc.Fc.Origins (programOrigins)
 import Aihc.Fc.Size (isLiftedType, liftedCoercionOperand)
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf hiding (coercionEndpoints)
+import Aihc.Fc.Views (spineHead)
 import Aihc.Fc.Wired
 import Aihc.Resolve (PackageId (..), packageIdText)
 import Control.Monad (foldM, unless, when)
@@ -120,7 +121,7 @@ valueExpr bound env expr =
     ExUnpack _ _ _ body -> valueExpr bound env body
     ExRec _ body -> valueExpr bound env body
     ExApp {} ->
-      case applicationHead expr of
+      case spineHead expr of
         ExVar name -> nameSort name == SortDataConstructor && (not bound || all ready (valueArguments expr))
         _ -> False
     ExForeignCall {} -> maybe False (valueExpr bound env) (liftedCoercionOperand expr)
@@ -145,14 +146,6 @@ valueArguments expr =
     ExTyApp function _ -> valueArguments function
     _ -> []
 
--- | The head of an application spine.
-applicationHead :: Expr -> Expr
-applicationHead expr =
-  case expr of
-    ExApp function _ -> applicationHead function
-    ExTyApp function _ -> applicationHead function
-    _ -> expr
-
 -- | The number of value arguments in an application spine.
 valueArgumentCount :: Expr -> Int
 valueArgumentCount expr =
@@ -169,7 +162,7 @@ evaluated names env = env {teEvaluated = foldr Set.insert (teEvaluated env) name
 -- with strict fields: a lifted strict field must get a value.
 checkStrictField :: TypeEnv -> Expr -> Type -> Expr -> Either LintError ()
 checkStrictField env function expected argument =
-  case applicationHead function of
+  case spineHead function of
     ExVar name
       | let strict = MonoidMap.get name (teConStrictFields env),
         let position = valueArgumentCount function,

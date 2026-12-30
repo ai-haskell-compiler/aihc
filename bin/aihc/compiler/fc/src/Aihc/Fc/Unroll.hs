@@ -27,12 +27,12 @@ where
 
 import Aihc.Fc.Fold (foldForeignCall)
 import Aihc.Fc.Name (Name (..), Origin (..))
-import Aihc.Fc.Simplify (isTrivial, maxLocalUnique)
+import Aihc.Fc.Simplify (isTrivial)
 import Aihc.Fc.Subst (freshenExprFrom, substExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Traverse (mapSubexpressions, traverseSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv, typeEnvFromProgram)
-import Aihc.Fc.Views (collectSpine, exprValueNames, expressionNodes, isConstructorName)
+import Aihc.Fc.Views (collectSpine, exprValueNames, expressionNodes, isConstructorName, maxLocalUnique, valueLambdas)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
 import Control.Monad (guard, unless)
@@ -260,13 +260,6 @@ isLiteral expr =
   case expr of
     ExLit {} -> True
     _ -> False
-
--- | The leading value lambdas of an expression, and the body.
-valueLambdas :: Expr -> ([Binder], Expr)
-valueLambdas expr =
-  case expr of
-    ExLam binder body -> let (binders, inner) = valueLambdas body in (binder : binders, inner)
-    _ -> ([], expr)
 
 -- | Fold the primitive calls on literals, and select the alternative of a
 -- case on a literal.

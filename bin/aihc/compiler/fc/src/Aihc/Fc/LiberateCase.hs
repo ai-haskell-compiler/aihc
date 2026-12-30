@@ -37,13 +37,12 @@ module Aihc.Fc.LiberateCase
 where
 
 import Aihc.Fc.Name (Name (..), Origin (..))
-import Aihc.Fc.Simplify (maxLocalUnique)
 import Aihc.Fc.Size (exprSizeAtMost)
 import Aihc.Fc.Subst (freshenExprFrom, substExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Traverse (traverseSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv, typeEnvFromProgram)
-import Aihc.Fc.Views (exprMentionsAny, isConstructorName)
+import Aihc.Fc.Views (exprMentionsAny, isConstructorName, maxLocalUnique)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
 import Control.Monad.Trans.State.Strict (State, get, put, runState)

@@ -5,13 +5,14 @@ module Aihc.Fc.FullLaziness (fullLazinessProgram, floatRootLetsProgram, sharedAt
 
 import Aihc.Fc.Imports (exprReferences, typeReferences)
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (collectSpine, isConstructorName, isTrivial, maxLocalUnique)
+import Aihc.Fc.Simplify (isTrivial)
 import Aihc.Fc.StrictField (evaluateStrictFieldNames)
 import Aihc.Fc.Size (isLiftedType)
 import Aihc.Fc.Subst (substExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (TypeEnv (..), exprType, extendBinder, reduceType, typeEnvFromProgram, viewForAll, viewFun)
+import Aihc.Fc.Views (collectSpine, isConstructorName, maxLocalUnique)
 import Aihc.Resolve (PackageId)
 import Control.Applicative ((<|>))
 import Control.Monad (guard)

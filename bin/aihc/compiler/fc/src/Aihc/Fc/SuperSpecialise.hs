@@ -4,13 +4,12 @@
 module Aihc.Fc.SuperSpecialise (SuperReport (..), superSpecialiseProgram) where
 
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (collectSpine, maxLocalUnique)
 import Aihc.Fc.Subst (freshenExprFrom, substExpr, substTypeExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.Traverse (foldMapSubexpressions)
 import Aihc.Fc.TypeOf (substType)
-import Aihc.Fc.Views (expressionNodes)
+import Aihc.Fc.Views (collectSpine, expressionNodes, freeTypeVariables, maxLocalUnique)
 import Aihc.Tc.Types (Unique (..))
 import Control.Monad.Trans.State.Strict (State, get, modify', runState)
 import Data.Graph (SCC (..), stronglyConnComp)
@@ -343,7 +342,7 @@ selection definitions scope body arguments =
    in if any staticValue choices && sum (map (maybe 0 argumentNodes) choices) <= 256 then Just choices else Nothing
   where
     choose (ExTyLam binder inner) (Left ty : rest)
-      | namesInScope (typeNames ty) = Just (Left ty) : choose (substTypeExpr (Map.singleton (binderName binder) ty) inner) rest
+      | namesInScope (freeTypeVariables ty) = Just (Left ty) : choose (substTypeExpr (Map.singleton (binderName binder) ty) inner) rest
       | otherwise = Nothing : choose inner rest
     choose (ExLam binder inner) (Right value : rest) =
       let known = ((dictionaryType (binderType binder) && knownValue definitions value) || functionType (binderType binder)) && knownReference value
@@ -359,7 +358,7 @@ selection definitions scope body arguments =
     closedCoercion (ExCoercion coercion) = Set.null (coercionVariables coercion) && namesInScope (coercionTypeNames coercion)
     closedCoercion _ = False
     knownReference (ExVar name) = isTopName name || Map.member name definitions
-    knownReference (ExTyApp inner ty) = knownReference inner && namesInScope (typeNames ty)
+    knownReference (ExTyApp inner ty) = knownReference inner && namesInScope (freeTypeVariables ty)
     knownReference _ = False
 
 specializeBody :: [Maybe Arg] -> Expr -> Expr
@@ -384,10 +383,10 @@ rebuild :: Expr -> [Arg] -> Expr
 rebuild = List.foldl' (\function -> either (ExTyApp function) (ExApp function))
 
 argNames :: Arg -> Set Name
-argNames = either typeNames referenceNames
+argNames = either freeTypeVariables referenceNames
   where
     referenceNames (ExVar name) = Set.singleton name
-    referenceNames (ExTyApp inner ty) = referenceNames inner <> typeNames ty
+    referenceNames (ExTyApp inner ty) = referenceNames inner <> freeTypeVariables ty
     referenceNames (ExCoercion coercion) = coercionTypeNames coercion
     referenceNames _ = Set.empty
 
@@ -402,9 +401,9 @@ coercionVariables coercion = case coercion of
 coercionTypeNames :: Coercion -> Set Name
 coercionTypeNames coercion = case coercion of
   CoVar _ -> Set.empty
-  CoRefl ty -> typeNames ty
-  CoAxiom _ types -> foldMap typeNames types
-  CoForAll binder inner -> typeNames (binderType binder) <> Set.delete (binderName binder) (coercionTypeNames inner)
+  CoRefl ty -> freeTypeVariables ty
+  CoAxiom _ types -> foldMap freeTypeVariables types
+  CoForAll binder inner -> freeTypeVariables (binderType binder) <> Set.delete (binderName binder) (coercionTypeNames inner)
   _ -> foldMap coercionTypeNames (coercionParts coercion)
 
 coercionParts :: Coercion -> [Coercion]
@@ -420,16 +419,6 @@ coercionParts coercion = case coercion of
   CoKind inner -> [inner]
   CoTyConApp _ arguments -> arguments
   _ -> []
-
-typeNames :: Type -> Set Name
-typeNames ty = case ty of
-  TyVar name -> Set.singleton name
-  TyApp function argument -> typeNames function <> typeNames argument
-  TyFun r1 r2 argument result -> foldMap typeNames [r1, r2, argument, result]
-  TyForAll binder body -> typeNames (binderType binder) <> Set.delete (binderName binder) (typeNames body)
-  TyExists binder body -> typeNames (binderType binder) <> Set.delete (binderName binder) (typeNames body)
-  TyEq left right -> typeNames left <> typeNames right
-  _ -> Set.empty
 
 dictionaryType :: Type -> Bool
 dictionaryType (TyApp function _) = dictionaryType function
