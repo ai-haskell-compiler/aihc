@@ -197,6 +197,8 @@ The other capabilities run during this work.
 This is correct without an insertion barrier, because the capability changed no object between the start of the cycle and its collection.
 The collection reaches only live objects, so an old object that only a dead young object names gets no mark.
 Thus the garbage of a cycle does not make the next gen2 limit larger, and a machine with workers needs no full collection for an inflated gen2.
+The collection also shades the static reference table of each object that it scans.
+Without this shade, the cycle frees the value of a CAF that only the code of a young object names.
 The collection shades the result of each evacuation, and not only the referents of its survivors.
 A collection changes a reference to a young indirection into a reference to its target.
 Then a root can name an old object that only the indirection named at the start, and a scan of the survivors does not find that object.
