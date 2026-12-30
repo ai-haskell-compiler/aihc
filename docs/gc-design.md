@@ -11,7 +11,7 @@ collector.
 - Bounded pauses. Each stop-the-world step has a bound that does not depend
   on the size of the live data.
 - One design for all backends. The collector uses no threads and no atomics.
-  The AMD64, ARM64, LLVM, and wasm32 backends run the same code.
+  The AMD64, ARM64, and wasm32 backends run the same code.
 - Heap memory close to the live data. The semispace collector needs twice
   the live data.
 

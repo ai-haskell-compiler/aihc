@@ -35,7 +35,7 @@ expensive n = unsafePerformIO (modifyIORef starts (+ 1)) `seq` sum [1 .. n]
 -- | Interrupt the evaluation of 'expensive' with a timeout, then evaluate
 -- the same thunk again. The size of the work doubles until the timeout
 -- interrupts the evaluation. Thus, the test does not depend on the speed
--- of the code. For example, -O0 LLVM code is approximately 30 times
+-- of the code. For example, -O0 code is approximately 30 times
 -- slower than -O2 code.
 freeze :: Integer -> IO ()
 freeze n = do

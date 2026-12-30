@@ -784,7 +784,7 @@ buildOptionsParser defaultLevel =
       )
     <*> OA.switch
       ( OA.long "debug-symbols"
-          <> OA.help "Give each private function a named symbol in the objects, also in the dependencies. Then a profiler such as perf can name the functions. The executables become larger. The WebAssembly and LLVM targets ignore this option"
+          <> OA.help "Give each private function a named symbol in the objects, also in the dependencies. Then a profiler such as perf can name the functions. The executables become larger. The WebAssembly target ignores this option"
       )
     <*> OA.switch
       ( OA.long "info-table-map"
@@ -808,7 +808,7 @@ buildOptionsParser defaultLevel =
     <*> OA.switch
       ( OA.long "wasm-image"
           <> OA.internal
-          <> OA.help "Link each executable as an image for an engine. For wasm32-wasip3, the image is a core module and not a component. For a native target, the image is an executable that has all the code of its packages and exports each symbol. The llvm target does not accept this option"
+          <> OA.help "Link each executable as an image for an engine. For wasm32-wasip3, the image is a core module and not a component. For a native target, the image is an executable that has all the code of its packages and exports each symbol"
       )
     <*> OA.switch
       ( OA.long "verbose"
@@ -1183,7 +1183,7 @@ optimizationOptionWith defaultLevel =
         <> OA.metavar "LEVEL"
         <> OA.value defaultLevel
         <> OA.showDefaultWith renderOptimizationLevel
-        <> OA.help "Optimization level: 0, 1, 2 or s. Level 0 runs no System FC pass, s runs the shrinking inliner, 1 and 2 also run the growing one. Levels 2 and s compile the whole program at once, and every level is the level Clang receives for C sources and LLVM output"
+        <> OA.help "Optimization level: 0, 1, 2 or s. Level 0 runs no System FC pass, s runs the shrinking inliner, 1 and 2 also run the growing one. Levels 2 and s compile the whole program at once, and every level is the level Clang receives for C sources"
     )
 
 -- | Select the object model of a whole-program build. The packages of the
@@ -1196,7 +1196,7 @@ objectModelOption =
         <> OA.metavar "MODEL"
         <> OA.value EnumeratedObjects
         <> OA.showDefaultWith renderObjectModel
-        <> OA.help "How a program at -O2 or -Os evaluates thunks and applies closures: enumerated selects a direct call with the tag of the object, indirect jumps through its info table. The other levels, WebAssembly, and LLVM always use indirect"
+        <> OA.help "How a program at -O2 or -Os evaluates thunks and applies closures: enumerated selects a direct call with the tag of the object, indirect jumps through its info table. The other levels and WebAssembly always use indirect"
     )
 
 -- | The target defaults to the host. A host without a native backend has no
@@ -1210,7 +1210,7 @@ nativeTargetOption =
         <> maybe (OA.help (targetHelp <> ". This host is unsupported, so there is no default target")) defaultTarget hostNativeTarget
     )
   where
-    targetHelp = "Target: apple-arm64, linux-amd64, llvm, or wasm32-wasip3"
+    targetHelp = "Target: apple-arm64, linux-amd64, or wasm32-wasip3"
     defaultTarget target =
       OA.value target
         <> OA.showDefaultWith renderNativeTarget

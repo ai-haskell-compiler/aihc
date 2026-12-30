@@ -1,5 +1,5 @@
 -- | The backend views of the explorer: the Lir that the backend lowers from
--- GC-GRIN, the assembly of the target, and the LLVM IR.
+-- GC-GRIN, and the assembly of the target.
 --
 -- The views come from the same functions as the build. The object backends
 -- write machine code without assembly text, so the assembly view comes from
@@ -20,7 +20,6 @@ import Aihc.Grin qualified as Grin
 import Aihc.Lir.Lower qualified as Lower
 import Aihc.Lir.Pretty (renderModule)
 import Aihc.Lir.Syntax (DataItem (..), Function (..), Global (..), Item (..), Module (..), Symbol (..))
-import Aihc.Llvm.Lir qualified as Llvm
 import Aihc.Native (NativeTarget (..), renderLinkedFunctionSymbol, renderLinkedGlobalSymbol)
 import Aihc.Wasm.Lir qualified as Wasm
 import Data.Char (isAlphaNum, isDigit, isSpace)
@@ -30,20 +29,16 @@ import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
 
--- | The Lir, the assembly and the LLVM IR of a GC-GRIN program. The Lir and
--- the assembly are for the target of the build. The LLVM IR comes from the
--- Lir that the LLVM target lowers.
+-- | The Lir and the assembly of a GC-GRIN program for the target of the build.
 backendDocuments :: NativeTarget -> Lower.ModuleSettings -> Grin.GcGrinProgram -> Map Stage Document
 backendDocuments target settings program =
   Map.fromList
     [ (StageLir, either errorDocument (lirDocument symbols) targetLir),
-      (StageAssembly, either errorDocument (assemblyDocument symbols) (targetLir >>= assemblyText target)),
-      (StageLlvm, either errorDocument (llvmDocument symbols) (lowerFor Llvm >>= llvmText))
+      (StageAssembly, either errorDocument (assemblyDocument symbols) (targetLir >>= assemblyText target))
     ]
   where
     symbols = symbolDefinitions (Grin.gcGrinProgram program)
-    lowerFor native = either (Left . T.pack . show) Right (Lower.lowerModule (lowerTargetFor native) settings program)
-    targetLir = lowerFor target
+    targetLir = either (Left . T.pack . show) Right (Lower.lowerModule (lowerTargetFor target) settings program)
 
 -- | The definition of each Lir symbol that comes from a GRIN function or a
 -- GRIN global. The table uses the same symbol functions as the lowering.
@@ -88,18 +83,13 @@ lirDocument symbols lirModule =
         _ -> Nothing
     tokenSegment token = Segment (tokenText token) (if null (tokenScopes token) then "" else last (tokenScopes token))
 
--- | The assembly text of the target. The LLVM target has no assembly of its
--- own: Clang makes the object from the LLVM IR.
+-- | The assembly text of the target.
 assemblyText :: NativeTarget -> Module -> Either Text Text
 assemblyText target lirModule =
   case target of
     AppleArm64 -> either (Left . T.pack . show) (Right . renderArm64Statements) (Arm64.compileLirStatements lirModule)
     LinuxAmd64 -> either (Left . T.pack . show) (Right . renderAmd64Statements) (Amd64.compileLirStatements lirModule)
     Wasm32Wasip3 -> either (Left . T.pack . show) Right (Wasm.compileLirModule lirModule)
-    Llvm -> Left "The LLVM target has no assembly. Clang compiles the LLVM IR of view 8."
-
-llvmText :: Module -> Either Text Text
-llvmText lirModule = either (Left . T.pack . show) Right (Llvm.compileLirModule lirModule)
 
 -- | Split the assembly at the label of each symbol. The directives just
 -- before a label, such as @.globl@ and @.p2align@, go with the label.
@@ -119,29 +109,6 @@ assemblyDocument symbols text =
           (_, Just definition) -> definition
           _ -> Definition Nothing plain DefinitionCode
     directive line = "\t." `T.isPrefixOf` line || "  ." `T.isPrefixOf` line
-
--- | Split the LLVM IR at each function definition and each global.
-llvmDocument :: Map Text Definition -> Text -> Document
-llvmDocument symbols text =
-  documentFromSections (map llvmSegments) (splitSections startOf (const False) (T.lines text))
-  where
-    startOf line
-      | "define " `T.isPrefixOf` line = definitionAfter DefinitionCode (snd (T.breakOn "@" line))
-      | "@" `T.isPrefixOf` line = definitionAfter DefinitionData line
-      | otherwise = Nothing
-    definitionAfter kind rest = do
-      symbol <- llvmSymbol rest
-      pure (lookupSymbol symbols kind symbol)
-
--- | The name of an LLVM global reference: @\@name@ or @\@"name"@.
-llvmSymbol :: Text -> Maybe Text
-llvmSymbol text = do
-  rest <- T.stripPrefix "@" text
-  case T.stripPrefix "\"" rest of
-    Just quoted -> Just (T.takeWhile (/= '"') quoted)
-    Nothing ->
-      let name = T.takeWhile (\character -> isAlphaNum character || character `elem` ("_.$-" :: String)) rest
-       in if T.null name then Nothing else Just name
 
 -- | Split lines into sections. A line that starts a section has its
 -- definition. The lines just before it that the predicate accepts go with
@@ -178,10 +145,6 @@ assemblySegments line
             <> [Segment first firstClass | not (T.null first)]
             <> operandSegments operands
 
--- | Highlight a line of LLVM IR.
-llvmSegments :: Text -> [Segment]
-llvmSegments = operandSegments
-
 -- | Highlight the words of a line: comments, strings, numbers, symbols,
 -- registers and keywords.
 operandSegments :: Text -> [Segment]
@@ -214,101 +177,12 @@ operandSegments text =
            in ("\"" <> body <> T.take 1 after, T.drop 1 after)
         _ -> T.span (\value -> isAlphaNum value || value `elem` ("_.$-" :: String)) rest
     wordClass word
-      | word `elem` llvmKeywords = "keyword"
-      | word `elem` llvmTypes || isLlvmIntegerType word = "storage.type"
+      | isIntegerType word = "storage.type"
       | isRegister word = "variable.other"
       | otherwise = ""
-    isLlvmIntegerType word = case T.uncons word of
+    isIntegerType word = case T.uncons word of
       Just ('i', digits) -> not (T.null digits) && T.all isDigit digits
       _ -> False
     isRegister word = case T.uncons word of
       Just (prefix, digits) | prefix `elem` ("xwdsqv" :: String) -> not (T.null digits) && T.all isDigit digits
       _ -> word `elem` ["sp", "xzr", "wzr", "lr", "fp"]
-
-llvmKeywords :: [Text]
-llvmKeywords =
-  [ "define",
-    "declare",
-    "global",
-    "constant",
-    "private",
-    "internal",
-    "external",
-    "hidden",
-    "unnamed_addr",
-    "align",
-    "ret",
-    "br",
-    "switch",
-    "call",
-    "musttail",
-    "tail",
-    "load",
-    "store",
-    "getelementptr",
-    "inbounds",
-    "alloca",
-    "phi",
-    "select",
-    "icmp",
-    "fcmp",
-    "add",
-    "sub",
-    "mul",
-    "sdiv",
-    "udiv",
-    "srem",
-    "urem",
-    "and",
-    "or",
-    "xor",
-    "shl",
-    "lshr",
-    "ashr",
-    "fadd",
-    "fsub",
-    "fmul",
-    "fdiv",
-    "trunc",
-    "zext",
-    "sext",
-    "bitcast",
-    "ptrtoint",
-    "inttoptr",
-    "fptosi",
-    "sitofp",
-    "fpext",
-    "fptrunc",
-    "unreachable",
-    "label",
-    "to",
-    "nuw",
-    "nsw",
-    "eq",
-    "ne",
-    "slt",
-    "sle",
-    "sgt",
-    "sge",
-    "ult",
-    "ule",
-    "ugt",
-    "uge",
-    "cc",
-    "noreturn",
-    "nounwind",
-    "attributes",
-    "target",
-    "datalayout",
-    "triple",
-    "type",
-    "zeroinitializer",
-    "null",
-    "undef",
-    "poison",
-    "true",
-    "false"
-  ]
-
-llvmTypes :: [Text]
-llvmTypes = ["ptr", "void", "float", "double", "half"]

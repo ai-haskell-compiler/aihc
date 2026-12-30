@@ -198,11 +198,9 @@ data FrameWord
     FrameWordInfo
   deriving (Eq, Show)
 
--- | A 64-bit POSIX target with promoted narrow C arguments. This is the target
--- of the LLVM backend. LLVM can put data before a function, but its linker
--- stops with a segmentation fault when it divides a program with such data into
--- partitions. See 'Aihc.Native.llvmLtoPartitionArguments'. Thus the frames hold
--- the address of the info table.
+-- | A 64-bit POSIX target with promoted narrow C arguments, no pointer tags,
+-- and the address of the info table in each frame. No backend compiles for it.
+-- The two native targets change its fields, and most lowering fixtures use it.
 posixTarget64 :: LowerTarget
 posixTarget64 =
   LowerTarget

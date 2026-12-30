@@ -17,7 +17,7 @@ import Aihc.Cli.Install (ModuleCompileConfig)
 import Aihc.Cli.Options (BuildOptions (..), RunOptions (..))
 import Aihc.Cli.Progress (withProgress)
 import Aihc.Cli.RunStamp (checkRunStamp, prepareRunStamp, recordRunStamp)
-import Aihc.Native (NativeTarget (..), hostNativeTarget, renderNativeTarget)
+import Aihc.Native (hostNativeTarget, renderNativeTarget)
 import Control.Monad (unless, when)
 import System.Directory (makeAbsolute)
 import System.Exit (ExitCode (..), exitWith)
@@ -39,8 +39,7 @@ runRun stampKey adjust options = do
     ioError (userError "run must link the executable. Do not use --no-link")
   when (buildOnlyDependencies buildOptions) $
     ioError (userError "run must build the executable. Do not use --only-dependencies")
-  -- The llvm target makes an executable for the host.
-  unless (target == Llvm || Just target == hostNativeTarget) $
+  unless (Just target == hostNativeTarget) $
     ioError (userError ("run cannot start an executable for the target " <> renderNativeTarget target <> " on this host. Use build"))
   caches <- newCommandCaches
   stamp <- prepareRunStamp caches stampKey buildOptions

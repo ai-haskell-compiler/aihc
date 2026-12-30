@@ -585,8 +585,7 @@ threadDecidedSwitches uses function
       _ -> Nothing
 
 -- | Drop each block that no path from the entry reaches. A pass that changes
--- the destination of a jump can leave such a block. It costs code, and LLVM
--- refuses one that has parameters.
+-- the destination of a jump can leave such a block. It costs code.
 dropUnreachedBlocks :: Function -> Function
 dropUnreachedBlocks function
   | all isReached blocks = function

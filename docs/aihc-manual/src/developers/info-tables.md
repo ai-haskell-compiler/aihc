@@ -11,7 +11,7 @@ The collector temporarily uses the header as a forwarding address when it moves 
 The run-time system marks a thunk under evaluation with bit 0 of its header.
 The header still points to the thunk table.
 
-The AMD64, ARM64, LLVM, and WebAssembly backends use the same info table model.
+The AMD64, ARM64, and WebAssembly backends use the same info table model.
 They use the common `AihcInfo` layout from the native run-time system.
 
 ## Table fields
@@ -203,13 +203,6 @@ Generated control code reads this field and jumps to the adapter.
 
 The ARM64 backend uses the same table contents as the AMD64 backend.
 It emits the tables and entry adapters with ARM64 sections, symbols, and calling conventions.
-
-### LLVM
-
-The LLVM backend emits constant values of the `%AihcInfo` type.
-It puts a `tailcc` adapter in `backend_entry` for an enterable object.
-It emits only the constructor tables that the current compilation unit requires.
-Linked constructor table names keep constructor identities equal across compilation units.
 
 ### WebAssembly
 

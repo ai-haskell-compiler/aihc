@@ -39,7 +39,6 @@ data Stage
   | StageGcGrin
   | StageLir
   | StageAssembly
-  | StageLlvm
   deriving (Eq, Ord, Show, Enum, Bounded)
 
 stageLabel :: Stage -> Text
@@ -52,7 +51,6 @@ stageLabel stage =
     StageGcGrin -> "GRIN-GC"
     StageLir -> "Lir"
     StageAssembly -> "Assembly"
-    StageLlvm -> "LLVM IR"
 
 -- | The file name extension of the saved output of a stage.
 stageFileSuffix :: Stage -> Text
@@ -65,7 +63,6 @@ stageFileSuffix stage =
     StageGcGrin -> "gc.grin"
     StageLir -> "lir"
     StageAssembly -> "s"
-    StageLlvm -> "ll"
 
 -- | A top-level definition: the module that its name comes from, if the name
 -- has a module, its name without the module, and its kind.
