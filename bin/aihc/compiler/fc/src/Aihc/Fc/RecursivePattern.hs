@@ -43,8 +43,9 @@ where
 import Aihc.Fc.CallPattern (Position (..), constructorValue, letConstructor, rebuildPositions, underLambdas)
 import Aihc.Fc.Demand (productConstructor, sumConstructors)
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (collectSpine, freshenExprFrom, maxLocalUnique, substExpr)
+import Aihc.Fc.Simplify (collectSpine, maxLocalUnique)
 import Aihc.Fc.Size (exprSizeAtMost, isLiftedBinder)
+import Aihc.Fc.Subst (freshenExprFrom, substExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (TypeEnv, extendBinder, repOf, substType, typeEnvFromProgram)

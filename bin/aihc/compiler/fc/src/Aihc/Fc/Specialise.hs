@@ -52,8 +52,9 @@ where
 
 import Aihc.Fc.Lint (lintExpr, lintType)
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (collectSpine, freshenExprFrom, isDictionaryType, isTrivial, maxLocalUnique, substExpr, substTypeExpr)
+import Aihc.Fc.Simplify (collectSpine, isDictionaryType, isTrivial, maxLocalUnique)
 import Aihc.Fc.Size (exprSize, programSize)
+import Aihc.Fc.Subst (freshenExprFrom, substExpr, substTypeExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (extendBinders, kindsEqual, substType, substTypes, typeEnvFromProgram)

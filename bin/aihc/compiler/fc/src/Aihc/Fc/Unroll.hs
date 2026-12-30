@@ -27,7 +27,8 @@ where
 
 import Aihc.Fc.Fold (foldForeignCall)
 import Aihc.Fc.Name (Name (..), Origin (..))
-import Aihc.Fc.Simplify (freshenExprFrom, isTrivial, maxLocalUnique, substExpr)
+import Aihc.Fc.Simplify (isTrivial, maxLocalUnique)
+import Aihc.Fc.Subst (freshenExprFrom, substExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf (TypeEnv, typeEnvFromProgram)
 import Aihc.Fc.Views (collectSpine, exprValueNames, isConstructorName)

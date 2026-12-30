@@ -69,8 +69,9 @@ where
 
 import Aihc.Fc.Demand (hasStrictLiftedField, productConstructor)
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (collectSpine, freshenExprFrom, isTrivial, maxLocalUnique, safePrimitiveCall, simplifyProgramValues, substExpr)
+import Aihc.Fc.Simplify (collectSpine, isTrivial, maxLocalUnique, safePrimitiveCall, simplifyProgramValues)
 import Aihc.Fc.Size (isLiftedBinder, isLiftedExpr, isLiftedType)
+import Aihc.Fc.Subst (freshenExprFrom, substExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.TypeOf (TypeEnv (..), evaluateTypeEnv, extendBinder, repOf, substType, typeEnvFromProgram)
