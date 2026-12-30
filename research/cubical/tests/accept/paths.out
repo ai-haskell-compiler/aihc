@@ -1,0 +1,6 @@
+pos (suc zero)
+pos (suc (suc (suc (suc zero))))
+negsuc (suc zero)
+pos (suc zero)
+class (suc zero, suc (suc zero))
+true

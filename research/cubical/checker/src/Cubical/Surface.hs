@@ -23,9 +23,11 @@ data Declaration
 -- | One name and its type.
 data Binder = Binder Name Expr
 
-data Constructor = Constructor Position Name [Binder]
+-- | A constructor and its arguments. A constructor of paths also has interval
+-- variables, and a boundary: its value on each face.
+data Constructor = Constructor Position Name [Binder] [Name] [([Equation], Expr)]
 
--- | A constructor, its names, and the result.
+-- | A constructor, its names, and the result for it.
 data Branch = Branch Position Name [Name] Expr
 
 data Expr = Expr {exprPosition :: Position, exprShape :: Shape}
