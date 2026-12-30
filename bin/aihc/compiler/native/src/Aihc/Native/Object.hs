@@ -137,6 +137,9 @@ data FixupKind
     -- of zero, and then the base with the word.
     Arm64Distance32
   | Arm64DistanceBase32
+  | -- | The 32-bit distance from the word to a symbol, for ELF. The addend
+    -- moves the start of the distance.
+    Arm64Pc32
   | Absolute64
   | X86Pc32
   | X86Plt32

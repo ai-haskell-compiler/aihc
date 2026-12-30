@@ -9,7 +9,7 @@
 -- the block.
 --
 -- The module reads the objects that the object writers of aihc make: ARM64
--- Mach-O objects ("Aihc.Native.MachO") and AMD64 ELF objects
+-- Mach-O objects ("Aihc.Native.MachO") and ARM64 and AMD64 ELF objects
 -- ("Aihc.Native.Elf"). It accepts only the relocation kinds of these
 -- writers. The functions are pure: the caller gets the addresses of the
 -- undefined symbols from the engine, and gives the bytes of the block to
@@ -26,6 +26,7 @@
 -- 3. The data: the sections that the program can change.
 module Aihc.Native.Load
   ( LoadArchitecture (..),
+    LoadFormat (..),
     LoadObject (..),
     LoadSection (..),
     SectionAccess (..),
@@ -69,9 +70,16 @@ data LoadArchitecture
   | LoadAmd64
   deriving (Eq, Show)
 
+-- | The file format of an object.
+data LoadFormat
+  = LoadMachO
+  | LoadElf
+  deriving (Eq, Show)
+
 -- | The parts of an object that the loader uses.
 data LoadObject = LoadObject
-  { loadArchitecture :: !LoadArchitecture,
+  { loadFormat :: !LoadFormat,
+    loadArchitecture :: !LoadArchitecture,
     -- | The sections that the program uses at run time. The relocations
     -- name a section by its position in this list.
     loadSections :: ![LoadSection],
@@ -523,7 +531,7 @@ readMachO bytes = do
           loadSectionBytes = contents,
           loadSectionRelocations = relocations
         }
-  pure LoadObject {loadArchitecture = LoadArm64, loadSections = loaded, loadSymbols = symbols}
+  pure LoadObject {loadFormat = LoadMachO, loadArchitecture = LoadArm64, loadSections = loaded, loadSymbols = symbols}
   where
     commandOffsets offset count
       | count <= (0 :: Int) = pure []
@@ -663,7 +671,10 @@ readElf :: ByteString -> Either Text LoadObject
 readElf bytes = do
   unless (word8At bytes 4 == Just 2 && word8At bytes 5 == Just 1) (Left "The ELF object is not a 64-bit little-endian object.")
   machine <- required "header" (word16At bytes 18)
-  unless (machine == 62) (Left "The ELF object is not for AMD64.")
+  architecture <- case machine of
+    62 -> pure LoadAmd64
+    183 -> pure LoadArm64
+    _ -> Left "The ELF object is not for AMD64 or ARM64."
   fileType <- required "header" (word16At bytes 16)
   unless (fileType == 1) (Left "The ELF file is not a relocatable object.")
   headerOffset <- required "header" (word64At bytes 40)
@@ -701,7 +712,7 @@ readElf bytes = do
       if elfType section == 8
         then pure BS.empty
         else sliceOf "section contents" bytes (elfOffset section) (elfSize section)
-    relocations <- concat <$> mapM (readElfRelocations bytes) (Map.findWithDefault [] index relocationSections)
+    relocations <- concat <$> mapM (readElfRelocations architecture bytes) (Map.findWithDefault [] index relocationSections)
     pure
       LoadSection
         { loadSectionName = elfName section,
@@ -711,7 +722,7 @@ readElf bytes = do
           loadSectionBytes = contents,
           loadSectionRelocations = relocations
         }
-  pure LoadObject {loadArchitecture = LoadAmd64, loadSections = loaded, loadSymbols = symbols}
+  pure LoadObject {loadFormat = LoadElf, loadArchitecture = architecture, loadSections = loaded, loadSymbols = symbols}
 
 elfAccess :: ElfSection -> SectionAccess
 elfAccess section
@@ -749,8 +760,8 @@ readElfSymbols bytes sections positions table = do
           loadSymbolWeak = binding == 2
         }
 
-readElfRelocations :: ByteString -> ElfSection -> Either Text [LoadRelocation]
-readElfRelocations bytes section =
+readElfRelocations :: LoadArchitecture -> ByteString -> ElfSection -> Either Text [LoadRelocation]
+readElfRelocations architecture bytes section =
   fmap catMaybes . forM [0 .. fromIntegral (elfSize section `div` 24) - 1] $ \index -> do
     let offset = fromIntegral (elfOffset section) + 24 * index
     place <- required "relocations" (word64At bytes offset)
@@ -758,12 +769,20 @@ readElfRelocations bytes section =
     addend <- required "relocations" (word64At bytes (offset + 16))
     let symbol = fromIntegral (info `shiftR` 32)
         relocation kind = pure (Just (LoadRelocation place kind symbol (fromIntegral addend)))
-    case info .&. 0xffffffff of
-      0 -> pure Nothing
-      1 -> relocation RelocationAbsolute64
-      2 -> relocation RelocationAmd64Pc32
-      4 -> relocation RelocationAmd64Plt32
-      9 -> relocation RelocationAmd64GotPc32
-      41 -> relocation RelocationAmd64GotPc32
-      42 -> relocation RelocationAmd64GotPc32
-      kind -> Left ("The ELF relocation type " <> T.pack (show kind) <> " is not supported.")
+    case (architecture, info .&. 0xffffffff) of
+      (_, 0) -> pure Nothing
+      (LoadAmd64, 1) -> relocation RelocationAbsolute64
+      (LoadAmd64, 2) -> relocation RelocationAmd64Pc32
+      (LoadAmd64, 4) -> relocation RelocationAmd64Plt32
+      (LoadAmd64, 9) -> relocation RelocationAmd64GotPc32
+      (LoadAmd64, 41) -> relocation RelocationAmd64GotPc32
+      (LoadAmd64, 42) -> relocation RelocationAmd64GotPc32
+      (LoadArm64, 257) -> relocation RelocationAbsolute64
+      (LoadArm64, 261) -> relocation RelocationArm64Offset32
+      (LoadArm64, 275) -> relocation RelocationArm64Page21
+      (LoadArm64, 277) -> relocation RelocationArm64PageOffset12
+      (LoadArm64, 282) -> relocation RelocationArm64Branch26
+      (LoadArm64, 283) -> relocation RelocationArm64Branch26
+      (LoadArm64, 311) -> relocation RelocationArm64GotPage21
+      (LoadArm64, 312) -> relocation RelocationArm64GotPageOffset12
+      (_, kind) -> Left ("The ELF relocation type " <> T.pack (show kind) <> " is not supported.")

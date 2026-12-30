@@ -10,6 +10,8 @@
 #   nix develop .#ci --command scripts/ci-aihc-tests.sh shard NAME BUNDLE
 #   nix develop .#ci --command scripts/ci-aihc-tests.sh all
 #   nix develop .#ci --command scripts/ci-aihc-tests.sh manual SITE
+#   nix develop .#linux-arm64 --command scripts/ci-aihc-tests.sh arm64-build BUNDLE ARM64-BUNDLE
+#   nix develop .#ci --command scripts/ci-aihc-tests.sh arm64-tests ARM64-BUNDLE
 #
 # `build` builds aihc, aihc-dev, and the test suites of aihc, aihc-dev, and
 # aihc-play.
@@ -19,6 +21,11 @@
 # The shards are the names in the list `shards` below.
 # `all` builds and then runs all shards, one after the other.
 # `manual` builds aihc-dev and then the manual in the directory SITE.
+# `arm64-build` compiles aihc and its spec test suite for linux-arm64 on an
+# AMD64 host. It uses the aihc in BUNDLE, and it writes to ARM64-BUNDLE. The
+# host must run ARM64 programs: see scripts/register-qemu-arm64.sh.
+# `arm64-tests` runs the tests of the linux-arm64 target on an ARM64 Linux
+# host with the executables in ARM64-BUNDLE.
 #
 # AIHC_CI_COMPILER is the aihc executable that builds. If it is empty, the
 # released aihc of the dev shell builds.
@@ -37,6 +44,7 @@ root="$PWD"
 
 case "$(uname -sm)" in
 "Linux x86_64") target=linux-amd64 ;;
+"Linux aarch64") target=linux-arm64 ;;
 "Darwin arm64") target=apple-arm64 ;;
 *)
   echo "aihc has no native target for this host." >&2
@@ -342,6 +350,99 @@ shard() {
   return "$status"
 }
 
+# No release has an aihc for linux-arm64, so the aihc of this build compiles
+# the executables on an AMD64 host. The caches are off, because the compiler
+# is new in each run. The level is -O0, because it is the fastest.
+arm64_build() {
+  local bundle="$1" output="$2"
+  mkdir -p "$output" "$cache"
+  bundle="$(cd "$bundle" && pwd)"
+  output="$(cd "$output" && pwd)"
+  cache="$(cd "$cache" && pwd)"
+  # Use the Hackage downloads of the build job.
+  export XDG_CACHE_HOME="$cache/xdg"
+  export AIHC_CORE_LIBS_ROOT="$root"
+  export AIHC_CACHE=off
+  local aihc="$bundle/aihc-exe-aihc"
+  local flags=(--locked --target linux-arm64 --store "$work/store" --build-root "$work/build" -O 0 +RTS "-N$threads" -RTS)
+  summary_header "aihc build (linux-arm64)"
+  step "Compile aihc" "$aihc" build exe:aihc "${flags[@]}" -o "$output"
+  # `aihc test` also runs the suite. QEMU lists the names of the tests.
+  step "Compile the spec test suite" "$aihc" test aihc:test:spec "${flags[@]}" --test-option=--list-tests >"$work/spec-tests.txt"
+  wc -l "$work/spec-tests.txt"
+  cp "$work"/build/*/test-bin/aihc/spec "$output/aihc-test-spec"
+  ls -l "$output"
+}
+
+# The executables name the C library that the AMD64 host used for the link.
+# Give them the same libraries of this host.
+use_host_libraries() {
+  local loader libraries
+  loader="$(cat "$NIX_CC/nix-support/dynamic-linker")"
+  libraries="$(dirname "$loader"):$(dirname "$("$CC" -print-file-name=libstdc++.so.6)"):$LIBRARY_PATH"
+  patchelf --set-interpreter "$loader" --set-rpath "$libraries" "$@"
+}
+
+# Compile one example to a link bundle, as the cross-examples packages of
+# Nix do. See scripts/link-and-run-example-bundles.sh for the files.
+compile_example() {
+  local aihc="$1" store="$2" bundles="$3" name="$4"
+  local bundle="$bundles/$name"
+  mkdir -p "$bundle"
+  cp -R "examples/$name" "$bundle/example"
+  if "$aihc" build "examples/$name/Main.hs" --source-dir "examples/$name" --target "$target" \
+    --store "$store" --build-root "$bundle/build" --no-link --output "$bundle/link" >"$bundle/compile.log" 2>&1; then
+    echo ok >"$bundle/status"
+  else
+    echo compile-failed >"$bundle/status"
+    cat "$bundle/compile.log"
+  fi
+  rm -rf "$bundle/build"
+}
+
+# Compile the examples with the aihc for this host, and then link and run
+# them. Four examples use Hackage packages, and this function skips them.
+# The sources of aihc use the same packages.
+run_examples() {
+  local aihc="$1" store="$2" bundles="$work/examples"
+  mkdir -p "$bundles"
+  echo "$target" >"$bundles/target"
+  local example name
+  for example in examples/*/; do
+    name="$(basename "$example")"
+    case "$name" in
+    bytestring | containers | pretty | text) continue ;;
+    esac
+    while [ "$(jobs -rp | wc -l)" -ge "$threads" ]; do
+      wait -n || return 1
+    done
+    compile_example "$aihc" "$store" "$bundles" "$name" &
+  done
+  wait || return 1
+  scripts/link-and-run-example-bundles.sh "$bundles" "$work/example-results" || {
+    find "$work/example-results" \( -name '*.diff' -o -name link.log \) -size +0 -exec tail -n +1 {} +
+    return 1
+  }
+}
+
+arm64_tests() {
+  local bundle="$1" status=0
+  bundle="$(cd "$bundle" && pwd)"
+  export AIHC_CORE_LIBS_ROOT="$root"
+  summary_header "aihc tests (linux-arm64)"
+  use_host_libraries "$bundle/aihc" "$bundle/aihc-test-spec"
+  "$bundle/aihc" --version
+  # The fixtures of the target, the runtime tests, and the loader of the
+  # repl. The other shards run the tests that do not depend on the target.
+  # shellcheck disable=SC2016
+  step "Run the linux-arm64 tests" run_suite "$bundle" aihc:test:spec bin/aihc \
+    --pattern '$4 == "aihc-linux-arm64" || $2 == "native-spec" || /in one native engine/' || status=1
+  step "Install aihc-base" "$bundle/aihc" install core-libs/aihc-base --store "$work/store" --immutable --lint --target "$target" \
+    +RTS "-N$threads" -RTS || return 1
+  step "Run the examples" run_examples "$bundle/aihc" "$work/store" || status=1
+  return "$status"
+}
+
 command="${1:-all}"
 case "$command" in
 build)
@@ -352,6 +453,12 @@ shard)
   ;;
 manual)
   manual "$2"
+  ;;
+arm64-build)
+  arm64_build "$2" "$3"
+  ;;
+arm64-tests)
+  arm64_tests "$2"
   ;;
 all)
   build "$work/bundle"

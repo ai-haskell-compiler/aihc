@@ -37,6 +37,7 @@ module Aihc.Lir.Lower
     amd64Target,
     objectCArguments,
     appleArm64Target,
+    linuxArm64Target,
     wasip3Target,
     lowerEntry,
     lowerEntryFor,
@@ -229,6 +230,11 @@ amd64PortableTarget = amd64Target {lowerMulxKernels = False}
 -- | Apple ARM64 with the native backend.
 appleArm64Target :: LowerTarget
 appleArm64Target = posixTarget64 {lowerPackedCStack = True, lowerPointerTags = True, lowerStaticPad = 8, lowerFrameWord = FrameWordCode, lowerForwardedValues = replicate 20 I64}
+
+-- | Linux ARM64 with the native backend. The code is the same as on Apple
+-- ARM64, but the C convention promotes narrow stack arguments.
+linuxArm64Target :: LowerTarget
+linuxArm64Target = posixTarget64 {lowerPointerTags = True, lowerFrameWord = FrameWordCode, lowerForwardedValues = replicate 20 I64}
 
 -- | The 32-bit WASI P3 target.
 wasip3Target :: LowerTarget

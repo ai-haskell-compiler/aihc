@@ -13,6 +13,7 @@ module Aihc.Native.Lir
     Layout (..),
     Location (..),
     MoveSource (..),
+    NativePlatform (..),
     NativeBackend (..),
     NativeM,
     ObjectState (..),
@@ -120,10 +121,18 @@ data ObjectState = ObjectState
 
 type NativeM error = StateT ObjectState (Either error)
 
+-- | The rules of the operating system that instruction selection must obey.
+-- One architecture can have a backend for each platform.
+data NativePlatform
+  = DarwinPlatform
+  | LinuxPlatform
+  deriving (Eq, Show)
+
 -- | Encoding and register names of one native backend.
 data NativeBackend statement register error = NativeBackend
   { nbLintErrors :: [LintError] -> error,
     nbUnsupported :: Text -> error,
+    nbPlatform :: !NativePlatform,
     nbSymbol :: Symbol -> Text,
     -- | The integer argument registers of the C convention.
     nbArgumentRegisters :: ![register],
@@ -339,7 +348,8 @@ frameBytes backend layout
   | otherwise = 0
 
 data Ctx register = Ctx
-  { ctxFunction :: !Function,
+  { ctxPlatform :: !NativePlatform,
+    ctxFunction :: !Function,
     ctxLayout :: !(Layout register),
     ctxLabels :: !(Map Label Name),
     -- | See 'directCalls'.
@@ -805,7 +815,8 @@ stubBody backend signatures function (StubShape parameters loads arguments _)
     -- The load reads only the register of its base from the context.
     baseIn register =
       Ctx
-        { ctxFunction = function,
+        { ctxPlatform = nbPlatform backend,
+          ctxFunction = function,
           ctxLayout =
             Layout
               { layoutRegisters = Map.singleton baseVar register,
@@ -1401,7 +1412,8 @@ prepareFunction backend signatures index functionReads allocations function = do
         )
   let ctx =
         Ctx
-          { ctxFunction = function,
+          { ctxPlatform = nbPlatform backend,
+            ctxFunction = function,
             ctxLayout = layout,
             ctxLabels = labels,
             ctxDirectCalls = Map.empty,

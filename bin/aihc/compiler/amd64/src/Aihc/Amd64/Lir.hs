@@ -191,6 +191,7 @@ amd64Backend =
   NativeBackend
     { nbLintErrors = Amd64LirLintErrors,
       nbUnsupported = Amd64LirUnsupported,
+      nbPlatform = LinuxPlatform,
       nbSymbol = lirSymbol,
       nbArgumentRegisters = argumentRegisters,
       nbAihcArgumentRegisters = aihcArgumentRegisters,

@@ -1503,6 +1503,7 @@ autoconfHostName target =
   case target of
     AppleArm64 -> Just "aarch64-apple-darwin"
     LinuxAmd64 _ -> Just "x86_64-unknown-linux-gnu"
+    LinuxArm64 -> Just "aarch64-unknown-linux-gnu"
     Wasm32Wasip3 -> Just "wasm32-unknown-wasi"
 
 -- | What the outputs of a configure run depend on: the script, the compiler

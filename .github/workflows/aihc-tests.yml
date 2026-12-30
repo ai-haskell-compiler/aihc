@@ -206,3 +206,95 @@ jobs:
           mkdir "$RUNNER_TEMP/aihc-bundle"
           tar --zstd -xf "$RUNNER_TEMP/aihc-artifact/bundle.tar.zst" -C "$RUNNER_TEMP/aihc-bundle"
           nix develop .#ci --command scripts/ci-aihc-tests.sh shard "$SHARD" "$RUNNER_TEMP/aihc-bundle"
+
+  # No release has an aihc for linux-arm64. Thus the aihc of the build job
+  # compiles aihc and its spec test suite for linux-arm64. QEMU runs the
+  # result one time, to list the tests.
+  linux-arm64-build:
+    name: aihc build (linux-arm64)
+    needs: aihc-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      AIHC_CI_CACHE: /home/runner/aihc-ci
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Nix CI
+        uses: ./.github/actions/setup-nix-ci
+        with:
+          r2-account-id: ${{ vars.R2_ACCOUNT_ID }}
+          r2-access-key: ${{ vars.R2_ACCESS_KEY }}
+          read-only: "true"
+
+      - name: Start the download of the dev shell
+        run: nohup nix develop .#linux-arm64 --command true >"$RUNNER_TEMP/dev-shell.log" 2>&1 &
+
+      - name: Download the executables
+        uses: actions/download-artifact@v8
+        with:
+          name: aihc-bundle-other
+          path: ${{ runner.temp }}/aihc-artifact
+
+      # The aihc build job saves this entry. Without an entry, aihc downloads
+      # the releases from Hackage.
+      - name: Restore the Hackage downloads
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ env.AIHC_CI_CACHE }}/xdg/aihc/hackage
+            ${{ env.AIHC_CI_CACHE }}/xdg/aihc/hackage-query
+          key: aihc-hackage-${{ runner.os }}-${{ hashFiles('bin/aihc/aihc.lock', 'bin/aihc-dev/aihc.lock', 'bin/aihc-play/aihc.lock') }}
+          restore-keys: |
+            aihc-hackage-${{ runner.os }}-
+
+      - name: Compile for linux-arm64
+        run: |
+          mkdir "$RUNNER_TEMP/aihc-bundle"
+          tar --zstd -xf "$RUNNER_TEMP/aihc-artifact/bundle.tar.zst" -C "$RUNNER_TEMP/aihc-bundle"
+          nix develop .#linux-arm64 --command scripts/register-qemu-arm64.sh
+          nix develop .#linux-arm64 --command scripts/ci-aihc-tests.sh arm64-build \
+            "$RUNNER_TEMP/aihc-bundle" "$RUNNER_TEMP/aihc-arm64"
+          tar -C "$RUNNER_TEMP/aihc-arm64" -cf - . | zstd -T0 -3 -q -o "$RUNNER_TEMP/aihc-arm64.tar.zst"
+
+      - name: Upload the executables
+        uses: actions/upload-artifact@v7
+        with:
+          name: aihc-bundle-linux-arm64
+          path: ${{ runner.temp }}/aihc-arm64.tar.zst
+          compression-level: 0
+          retention-days: 1
+
+  # Run the tests of the linux-arm64 target on an ARM64 processor. The
+  # runner also compiles the examples with the aihc for linux-arm64.
+  linux-arm64-tests:
+    name: aihc tests (linux-arm64)
+    needs: linux-arm64-build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Nix CI
+        uses: ./.github/actions/setup-nix-ci
+        with:
+          r2-account-id: ${{ vars.R2_ACCOUNT_ID }}
+          r2-access-key: ${{ vars.R2_ACCESS_KEY }}
+          read-only: "true"
+
+      - name: Start the download of the dev shell
+        run: nohup nix develop .#ci --command true >"$RUNNER_TEMP/dev-shell.log" 2>&1 &
+
+      - name: Download the executables
+        uses: actions/download-artifact@v8
+        with:
+          name: aihc-bundle-linux-arm64
+          path: ${{ runner.temp }}/aihc-artifact
+
+      - name: Run the tests
+        run: |
+          mkdir "$RUNNER_TEMP/aihc-arm64"
+          tar --zstd -xf "$RUNNER_TEMP/aihc-artifact/aihc-arm64.tar.zst" -C "$RUNNER_TEMP/aihc-arm64"
+          nix develop .#ci --command scripts/ci-aihc-tests.sh arm64-tests "$RUNNER_TEMP/aihc-arm64"

@@ -21,7 +21,7 @@ import Aihc.Json.Decode qualified as D
 import Aihc.Json.Value qualified as J
 import Aihc.Lir.Interpret (Value (..), renderValues)
 import Aihc.Lir.Lower (LowerTarget, ModuleSettings (..), defaultModuleSettings, heapErasCArguments, lowerEntry, lowerModule, runtimeLirUnit)
-import Aihc.Native (NativeTarget (..), executableEntryName, renderNativeTarget)
+import Aihc.Native (NativeTarget (..), backendCompiler, executableEntryName, renderNativeTarget)
 import Aihc.Native.Template (newTemplateCache)
 import Aihc.Parser.Syntax (Extension (ExtendedLiterals, MagicHash, UnboxedSums, UnboxedTuples))
 import Aihc.Resolve (PackageId (..))
@@ -65,6 +65,9 @@ data NativeBackend = NativeBackend
     backendClangArguments :: ![String],
     -- | Whether this host can run the linked programs.
     backendRuns :: !Bool,
+    -- | The command that runs a linked program, for example an emulator with
+    -- its arguments. It is empty when the host runs the programs itself.
+    backendRunner :: ![String],
     -- | The allocated-byte key of the snapshot fixtures.
     backendAllocationKey :: !Text,
     backendCompile :: !(Module -> Either String BL.ByteString)
@@ -112,6 +115,27 @@ tests backend = do
         ]
     )
 
+-- | The process that runs a linked program with the arguments.
+programProcess :: NativeBackend -> FilePath -> [String] -> CreateProcess
+programProcess backend executable arguments =
+  case backendRunner backend of
+    runner : runnerArguments -> proc runner (runnerArguments <> (executable : arguments))
+    [] -> proc executable arguments
+
+-- | Run a program. When a signal stops the program, QEMU writes a line of its
+-- own to the standard error. That line is not an output of the program.
+readProgram :: CreateProcess -> String -> IO (ExitCode, String, String)
+readProgram process input = do
+  (code, out, err) <- readCreateProcessWithExitCode process input
+  let programLines = filter (not . T.isPrefixOf "qemu: uncaught target signal") (T.splitOn "\n" (T.pack err))
+  pure (code, out, T.unpack (T.intercalate "\n" programLines))
+
+-- | Link with the Clang driver of the target.
+runClang :: NativeBackend -> [String] -> IO (ExitCode, String, String)
+runClang backend arguments = do
+  (compiler, _) <- backendCompiler (backendTarget backend)
+  readProcessWithExitCode compiler (backendClangArguments backend <> arguments) ""
+
 -- | The Lir evaluation fixtures whose text satisfies the predicate.
 evaluationTests :: NativeBackend -> (Text -> Bool) -> IO TestTree
 evaluationTests backend selects = do
@@ -124,6 +148,7 @@ evaluationTests backend selects = do
 writesElf :: NativeTarget -> Bool
 writesElf target = case target of
   LinuxAmd64 _ -> True
+  LinuxArm64 -> True
   _ -> False
 
 -- | No backend checks memory alignment or read-only data: neither a native
@@ -260,9 +285,9 @@ runFixture backend output companions =
     (clangExit, _, clangErr) <-
       -- glibc keeps libm apart from libc, so a fixture that calls one of its
       -- functions needs -lm. The other two links here already carry it.
-      readProcessWithExitCode "clang" (backendClangArguments backend <> ["-std=c11", driverPath, unit] <> companions <> ["-lm", "-lpthread", "-o", executable]) ""
+      runClang backend (["-std=c11", driverPath, unit] <> companions <> ["-lm", "-lpthread", "-o", executable])
     assertEqual ("clang failed to link the fixture:\n" <> clangErr) ExitSuccess clangExit
-    readProcessWithExitCode executable [] ""
+    readProgram (programProcess backend executable []) ""
 
 -- GRIN heap snapshots
 
@@ -402,17 +427,15 @@ runObservedUnit backend fixture output metadata =
       )
     forM_ (snapshotFixtureCSource fixture) (TIO.writeFile cPath)
     (clangExit, _, clangErr) <-
-      readProcessWithExitCode
-        "clang"
-        ( backendClangArguments backend
-            <> [cPath | Just _ <- [snapshotFixtureCSource fixture]]
+      runClang
+        backend
+        ( [cPath | Just _ <- [snapshotFixtureCSource fixture]]
             <> ["-std=c11", "-Wall", "-Wextra", "-Werror", "-I", takeDirectory snapshotRuntime]
             <> runtimeIncludeArguments runtimeBuild
             <> [snapshotRuntime, metadataPath, unit, runtimeBuildArchive runtimeBuild, "-lm", "-lpthread", "-o", executablePath]
         )
-        ""
     assertEqual ("clang failed to link the observed program:\n" <> clangErr) ExitSuccess clangExit
-    (programExit, programOut, programErr) <- readProcessWithExitCode executablePath (snapshotFixtureRtsArguments fixture) ""
+    (programExit, programOut, programErr) <- readProgram (programProcess backend executablePath (snapshotFixtureRtsArguments fixture)) ""
     case programExit of
       ExitSuccess -> do
         assertEqual "native stderr" "" programErr
@@ -466,7 +489,7 @@ programTest backend expected program = do
   units <- compileProgramUnits backend program
   when (backendRuns backend) $
     withProgramExecutable backend units $ \executablePath -> do
-      (programExit, programOut, programErr) <- readProcessWithExitCode executablePath [] ""
+      (programExit, programOut, programErr) <- readProgram (programProcess backend executablePath []) ""
       assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
       assertEqual "program stdout" expected programOut
 
@@ -512,7 +535,7 @@ partsProgramTest backend expected program = do
   entryUnit <- compileUnit backend entryLir
   when (backendRuns backend) . forM_ [fourThreads, copied] $ \bytes ->
     withProgramExecutable backend [bytes, entryUnit] $ \executablePath -> do
-      (programExit, programOut, programErr) <- readProcessWithExitCode executablePath [] ""
+      (programExit, programOut, programErr) <- readProgram (programProcess backend executablePath []) ""
       assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
       assertEqual "program stdout" expected programOut
 
@@ -569,8 +592,8 @@ costCentreProfileTest backend = do
         let reportPath = directory </> "program.prof"
             foldedPath = directory </> "program.folded"
         (programExit, _, programErr) <-
-          readCreateProcessWithExitCode
-            (proc executablePath []) {env = Just [("AIHC_PROFILE", reportPath), ("AIHC_PROFILE_ALLOCATION_BYTES", "4096")]}
+          readProgram
+            (programProcess backend executablePath []) {env = Just [("AIHC_PROFILE", reportPath), ("AIHC_PROFILE_ALLOCATION_BYTES", "4096")]}
             ""
         assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
         report <- TIO.readFile reportPath
@@ -618,7 +641,7 @@ infoTableMapEventlogTest backend = do
     withProgramExecutable backend units $ \executablePath ->
       withTempDirectory "aihc-info-table-map" $ \directory -> do
         let eventlogPath = directory </> "program.eventlog"
-        (programExit, _, programErr) <- readProcessWithExitCode executablePath ["+RTS", "-l", "-ol" <> eventlogPath, "-RTS"] ""
+        (programExit, _, programErr) <- readProgram (programProcess backend executablePath ["+RTS", "-l", "-ol" <> eventlogPath, "-RTS"]) ""
         assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
         eventlog <- BS.readFile eventlogPath
         let texts = BS.concat . map (<> "\0")
@@ -639,8 +662,8 @@ costCentreFullTreeTest backend = do
       withTempDirectory "aihc-cost-profile" $ \directory -> do
         let reportPath = directory </> "program.prof"
         (programExit, _, programErr) <-
-          readCreateProcessWithExitCode
-            (proc executablePath [])
+          readProgram
+            (programProcess backend executablePath [])
               { env =
                   Just
                     [ ("AIHC_PROFILE", reportPath),
@@ -710,7 +733,7 @@ heapEraPartialTest backend = do
     withProgramExecutableUsing backend heapErasCArguments units $ \executablePath ->
       withTempDirectory "aihc-heap-eras" $ \directory -> do
         (programExit, _, programErr) <-
-          readProcessWithExitCode executablePath ["+RTS", "-he", "-i0", "-po" <> (directory </> "heap"), "-RTS"] ""
+          readProgram (programProcess backend executablePath ["+RTS", "-he", "-i0", "-po" <> (directory </> "heap"), "-RTS"]) ""
         assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
         profile <- readFile (directory </> "heap.hp")
         -- The bands are the lines between BEGIN_SAMPLE and END_SAMPLE.
@@ -819,7 +842,7 @@ stdioTest backend = do
   when (backendRuns backend) $
     withProgramExecutable backend units $ \executablePath -> do
       (Just childInput, Just childOutput, Just childError, processHandle) <-
-        createProcess (proc executablePath []) {std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe}
+        createProcess (programProcess backend executablePath []) {std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe}
       threadDelay 50000
       hPutStr childInput "Buffered async IO\n"
       hFlush childInput
@@ -845,7 +868,7 @@ withProgramExecutableUsing backend extraCArguments units action =
       -- This step links the units against the runtime archive and compiles no
       -- C, so it carries no C compile flags: a toolchain that injects its own
       -- preprocessor flags would report every one of them as unused.
-      readProcessWithExitCode "clang" (backendClangArguments backend <> unitPaths <> [runtimeBuildArchive runtimeBuild, "-lm", "-lpthread", "-o", executablePath]) ""
+      runClang backend (unitPaths <> [runtimeBuildArchive runtimeBuild, "-lm", "-lpthread", "-o", executablePath])
     assertEqual ("clang failed to link the program:\n" <> clangErr) ExitSuccess clangExit
     action executablePath
 
