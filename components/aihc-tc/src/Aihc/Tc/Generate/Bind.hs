@@ -1332,9 +1332,7 @@ kindedFamilyEquality isFamily left right = any familyOfMeta [left, right]
 -- | The meta-variables of a predicate, with the meta-variables of its kind
 -- arguments.
 predKindedMetaVars :: Pred -> [Unique]
-predKindedMetaVars predicate =
-  case predicate of
-    _ -> foldMapPredParts predKindedMetaVars typeMetaVars predicate
+predKindedMetaVars = foldMapPredParts predKindedMetaVars typeMetaVars
 
 -- | Binders that the monomorphism restriction applies to: pattern bindings
 -- and function bindings without arguments.

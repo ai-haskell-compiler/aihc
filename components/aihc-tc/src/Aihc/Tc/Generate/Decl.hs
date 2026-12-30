@@ -45,7 +45,7 @@ import Aihc.Tc.Constraint
 import Aihc.Tc.Coverage (checkModuleCoverage)
 import Aihc.Tc.Deriving (annotateAttachedDerivingTc, annotateDataFamilyInstDerivingTc, annotateStandaloneDerivingTc)
 import Aihc.Tc.Deriving.Cast (checkCoercedInstance)
-import Aihc.Tc.Deriving.Context (functorClassTyCon, inferDerivingContexts, isContextFreeStockPlan, settleContextFreePlans, typeTyVars)
+import Aihc.Tc.Deriving.Context (constraintTypeDictBinder, functorClassTyCon, inferDerivingContexts, isContextFreeStockPlan, settleContextFreePlans, typeTyVars)
 import Aihc.Tc.Deriving.Generate (generateDerivedInstances)
 import Aihc.Tc.Env (AssociatedTypeInfo (..), CType (..), ClassInfo (..), CompleteSet (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), FunDep (..), InstanceEnv, InstanceInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo (..), addInstanceEnv, dataConArgTypes, dataFamilyAxiomKey, dataFamilyAxiomName, dataFamilyRepresentationName, instanceEnvSince, instanceIsForClass, typeFamilyAxiomKey, typeFamilyAxiomName)
 import Aihc.Tc.Env qualified as Env (Role (..))
@@ -172,6 +172,7 @@ import Aihc.Tc.Syntax
     tyVarBinderName,
     typeResolved,
     unqualifiedNameSourceSpan,
+    typeSpan,
   )
 import Aihc.Tc.Syntax.Binders
 import Aihc.Tc.Syntax.FromResolved (fromResolved)
@@ -3738,13 +3739,6 @@ predDictBinder pred' =
       ty <- predType pred'
       pure (TcDictBinderAnnotation name [payload] ty pred')
 
-constraintTypeDictBinder :: TcKinds -> TcType -> TcDictBinderAnnotation
-constraintTypeDictBinder kinds ty =
-  case constraintTypeToPred kinds ty of
-    Just predicate@(ClassPred classTyCon args) -> TcDictBinderAnnotation (tyConName classTyCon) args ty predicate
-    Just predicate -> TcDictBinderAnnotation "<constraint>" [] ty predicate
-    Nothing -> TcDictBinderAnnotation "<constraint>" [] ty (IrredPred ty)
-
 constraintTypePred :: TcType -> TcM Pred
 constraintTypePred ty = do
   kinds <- getKinds
@@ -6644,7 +6638,7 @@ registerDataFamilyDeclHeaderWith sharedKinds maybeKindScheme familyDecl = do
       familyName = unqualifiedNameText familyBinder
       params = binderHeadParams (dataFamilyDeclHead familyDecl)
       arity = length params
-  (kindParams, paramInfos) <- familyParamInfos maybeKindScheme params (dataFamilyDeclKind familyDecl)
+  (kindParams, paramInfos) <- headParamInfos maybeKindScheme params (dataFamilyDeclKind familyDecl)
   forM_ paramInfos $ \param ->
     forM_ (Map.lookup (paramName param) sharedKinds) (`unifyKinds` paramKind param)
   -- An inline kind can quantify its own variables, as in @data family F ::
@@ -6958,7 +6952,7 @@ registerTypeFamilyDeclHeaderWith inferredClassKind sharedKinds classKindNames ma
       -- only a top-level family quantifies the kind variables it mentions.
       (declaredKindParams, declaredParamInfos) <-
         if Map.null sharedKinds
-          then familyParamInfos maybeKindScheme params (typeFamilyResultKindType familyDecl)
+          then headParamInfos maybeKindScheme params (typeFamilyResultKindType familyDecl)
           else associatedFamilyParamInfos sharedKinds classKindNames maybeKindScheme params (typeFamilyResultKindType familyDecl)
       -- GHC infers the kind of an associated family together with the kind
       -- of its class when the class kind is inferred. A kind variable that
@@ -7587,12 +7581,18 @@ typeDeclParamInfos maybeKindScheme headBinders =
           paramKind = kind
         }
 
--- | The parameters of a family header. Without a standalone kind
--- signature, a kind variable that the header mentions is one variable of
--- the family kind: @type family Indexed (t :: k) (i :: Nat) :: k@ has the
--- kind @forall k. k -> Nat -> k@, and each use instantiates @k@ again.
-familyParamInfos :: Maybe TypeScheme -> [TyVarBinder] -> Maybe Type -> TcM ([ParamInfo], [ParamInfo])
-familyParamInfos maybeKindScheme params maybeResultKind =
+-- | The parameters of a data, newtype or family head. Without a standalone
+-- kind signature, a kind variable that the head or its result kind mentions
+-- is one kind parameter of the type constructor.
+--
+-- - @type family Indexed (t :: k) (i :: Nat) :: k@ has the kind
+--   @forall k. k -> Nat -> k@, and each use instantiates @k@ again.
+-- - In @newtype Codensity (m :: k -> TYPE rep) a@, only a binder annotation
+--   mentions @rep@.
+-- - In @data All :: (x -> Type) -> [x] -> Type@, the two occurrences of @x@
+--   are one variable.
+headParamInfos :: Maybe TypeScheme -> [TyVarBinder] -> Maybe Type -> TcM ([ParamInfo], [ParamInfo])
+headParamInfos maybeKindScheme params maybeResultKind =
   case maybeKindScheme of
     Just {} -> typeDeclParamInfos maybeKindScheme params
     Nothing -> do
@@ -7650,22 +7650,7 @@ implicitKindParams binders extraNames = mapM makeImplicitParam implicitNames
 
 dataDeclParamInfos :: Maybe TypeScheme -> DataDecl -> TcM ([ParamInfo], [ParamInfo])
 dataDeclParamInfos maybeKindScheme declaration =
-  dataHeadParamInfos maybeKindScheme (binderHeadParams (dataDeclHead declaration)) (dataDeclKind declaration)
-
--- | The parameters of a data or newtype head. Without a standalone kind
--- signature, a kind variable that only a binder annotation mentions, as
--- @rep@ in @newtype Codensity (m :: k -> TYPE rep) a@, is a kind parameter
--- of the type constructor. A kind variable of the result kind is also a
--- kind parameter. Thus, the two occurrences of @x@ in
--- @data All :: (x -> Type) -> [x] -> Type@ are one variable.
-dataHeadParamInfos :: Maybe TypeScheme -> [TyVarBinder] -> Maybe Type -> TcM ([ParamInfo], [ParamInfo])
-dataHeadParamInfos maybeKindScheme binders maybeResultKind =
-  case maybeKindScheme of
-    Just {} -> typeDeclParamInfos maybeKindScheme binders
-    Nothing -> do
-      kindParams <- implicitKindParams binders (maybe [] freeTypeVars maybeResultKind)
-      params <- makeParamEnvWith (paramKindEnv kindParams) binders
-      pure (kindParams, params)
+  headParamInfos maybeKindScheme (binderHeadParams (dataDeclHead declaration)) (dataDeclKind declaration)
 
 -- | The visible arity of a data type: its head parameters and then the
 -- visible arguments of its result kind. @data Constant1 :: Type -> Function
@@ -7876,7 +7861,7 @@ registerNewtypeDeclHeader maybeKindScheme nd = do
       tyName = unqualifiedNameText tyBinder
       params = binderHeadParams (newtypeDeclHead nd)
       arity = newtypeDeclArity nd
-  (kindParams, paramInfos) <- dataHeadParamInfos maybeKindScheme params (newtypeDeclKind nd)
+  (kindParams, paramInfos) <- headParamInfos maybeKindScheme params (newtypeDeclKind nd)
   -- Without a kind signature, the result kind is the kind of the field.
   -- An UnliftedNewtypes field gives an unlifted result kind.
   -- 'registerNewtypeConstructor' unifies this meta with the field kind.
@@ -8337,7 +8322,7 @@ registerTypeSynonymHeader maybeKindScheme typeSynDecl = do
   -- A kind variable that a binder mentions, as @k@ in @type Arity (ty ::
   -- k) = Arity' k@, is one variable of the synonym kind. Each mention of
   -- it is the same variable, and the body can use it as a type.
-  (_, paramInfos) <- dataHeadParamInfos maybeKindScheme params Nothing
+  (_, paramInfos) <- headParamInfos maybeKindScheme params Nothing
   inferredResultKind <- freshKindMeta
   let inferredKind = foldr (KFun . paramKind) inferredResultKind paramInfos
   tyCon <- mkDeclaredTyCon tyBinder tyName arity
@@ -9123,17 +9108,6 @@ patternSpan pat =
     nameSpan name =
       knownSourceSpan (nameSourceSpan name)
         <|> (resolutionSpan =<< nameResolved name)
-
-typeSpan :: Type -> Maybe SourceSpan
-typeSpan ty =
-  case ty of
-    TSourceSpan ann inner ->
-      knownSourceSpan ann <|> typeSpan inner
-    TParen inner -> typeSpan inner
-    TForall _ inner -> typeSpan inner
-    TContext _ inner -> typeSpan inner
-    TKindSig inner _ -> typeSpan inner
-    _ -> Nothing
 
 rhsExprSpan :: Rhs Expr -> Maybe SourceSpan
 rhsExprSpan rhs =

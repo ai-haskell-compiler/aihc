@@ -58,6 +58,7 @@ module Aihc.Tc.Syntax
     mkUnqualifiedName,
     qualifyName,
     renderName,
+    typeSpan,
     renderUnqualifiedName,
 
     -- * Reading resolutions
@@ -471,6 +472,17 @@ renderName name =
   case nameQualifier name of
     Just qualifier -> qualifier <> "." <> nameText name
     Nothing -> nameText name
+
+-- | The source span of a type, when its annotations give one.
+typeSpan :: Type -> Maybe SourceSpan
+typeSpan ty =
+  case ty of
+    TSourceSpan annotation inner -> knownSourceSpan annotation <|> typeSpan inner
+    TParen inner -> typeSpan inner
+    TForall _ inner -> typeSpan inner
+    TContext _ inner -> typeSpan inner
+    TKindSig inner _ -> typeSpan inner
+    _ -> Nothing
 
 renderUnqualifiedName :: UnqualifiedName -> Text
 renderUnqualifiedName = unqualifiedNameText

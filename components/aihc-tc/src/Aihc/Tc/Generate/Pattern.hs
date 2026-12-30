@@ -72,6 +72,7 @@ import Aihc.Tc.Syntax
     peelPatternSourceSpan,
     qualifyName,
     resolvedBinderEntity,
+    renderName,
   )
 import Aihc.Tc.Syntax.Binders (compStmtBinderNames, patternBinderNames, recStmtBinderNames)
 import Aihc.Tc.Types
@@ -1140,7 +1141,7 @@ annotateBinderName bindings name =
 
 checkConPattern :: Maybe SourceSpan -> Pattern -> Name -> [Pattern] -> TcType -> TcM PatternCheck
 checkConPattern sp originalPat conSyntax subPats scrutTy = do
-  let conName = patternNameText conSyntax
+  let conName = renderName conSyntax
   target <- resolvedTermTarget conSyntax
   mBinder <- lookupResolvedTerm conName target
   mPatSyn <- lookupPatSynTarget target
@@ -1598,7 +1599,7 @@ patternCanFail scrutineeType pat =
 
     constructorCanFail conSyntax subPats = do
       target <- resolvedTermTarget conSyntax
-      mBinder <- lookupResolvedTerm (patternNameText conSyntax) target
+      mBinder <- lookupResolvedTerm (renderName conSyntax) target
       mPatSyn <- lookupPatSynTarget target
       case mBinder of
         _
@@ -1614,7 +1615,7 @@ patternCanFail scrutineeType pat =
                   -- A data instance constructor belongs to its data family
                   -- instance, whose constructors are its siblings.
                   familyInstances <- getDataFamilyInstances
-                  let conName = patternNameText conSyntax
+                  let conName = renderName conSyntax
                       siblings =
                         [ dfiiConstructors familyInstance
                         | familyInstance <- familyInstances,
@@ -1647,12 +1648,6 @@ patternCanFail scrutineeType pat =
       case ty of
         TcFunTy _ result -> functionResultType result
         _ -> ty
-
-patternNameText :: Name -> Text
-patternNameText name =
-  case nameQualifier name of
-    Nothing -> nameText name
-    Just qualifier -> qualifier <> "." <> nameText name
 
 -- | Split the checked type of function equations into one type for each
 -- argument pattern and a result type.
