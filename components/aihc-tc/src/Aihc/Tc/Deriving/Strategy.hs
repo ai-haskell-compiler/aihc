@@ -24,13 +24,13 @@ import Aihc.Tc.Syntax
     Extension (..),
     SourceSpan,
   )
-import Aihc.Tc.Types (TcType)
+import Aihc.Tc.Types (TcModuleIdentity (..), TcType)
 import Control.Monad (unless, when)
 import Data.Maybe (isNothing)
 import Data.Text (Text)
 import Data.Text qualified as T
 
-checkDerivingStrategy :: [Extension] -> TyConFlavor -> Text -> Maybe (Text, Text) -> TvKindEnv -> TcType -> Maybe SourceSpan -> Maybe DerivingStrategy -> TcM TcDerivingStrategy
+checkDerivingStrategy :: [Extension] -> TyConFlavor -> Text -> Maybe TcModuleIdentity -> TvKindEnv -> TcType -> Maybe SourceSpan -> Maybe DerivingStrategy -> TcM TcDerivingStrategy
 checkDerivingStrategy extensions targetFlavor className classOrigin tvEnv targetKind sourceSpan strategy = do
   references <- getDerivingReferences
   let isStock = isStockClass references className classOrigin
@@ -56,7 +56,7 @@ checkDerivingStrategy extensions targetFlavor className classOrigin tvEnv target
 -- clause that lists it derives nothing; GHC has ignored it since 7.10. The
 -- class is also kind-polymorphic, so checking a plan for it would demand a
 -- target of kind @k@ and reject every ordinary datatype.
-isAutomaticTypeableClass :: Text -> Maybe (Text, Text) -> TcM Bool
+isAutomaticTypeableClass :: Text -> Maybe TcModuleIdentity -> TcM Bool
 isAutomaticTypeableClass className origin
   | className /= "Typeable" = pure False
   | otherwise = do
@@ -68,7 +68,7 @@ isAutomaticTypeableClass className origin
 -- defaults to newtype deriving. A stock instance is structural, thus it can
 -- be recursive. For example, @newtype Tree e = Node (Map e (Tree e))@ needs
 -- @Eq (Tree e)@ for the coerced instance of @Eq (Map e (Tree e))@.
-defaultStockFallback :: Text -> Maybe (Text, Text) -> Maybe DerivingStrategy -> TcDerivingStrategy -> TcM Bool
+defaultStockFallback :: Text -> Maybe TcModuleIdentity -> Maybe DerivingStrategy -> TcDerivingStrategy -> TcM Bool
 defaultStockFallback className origin requested selected = do
   references <- getDerivingReferences
   pure
@@ -118,17 +118,17 @@ checkStockDeriving extensions className isStock sourceSpan
 -- a core-library module name keeps its own class. A class the generator
 -- only recognizes matches the module and the name, because no code comes
 -- from it.
-isStockClass :: DerivingReferences -> Text -> Maybe (Text, Text) -> Bool
+isStockClass :: DerivingReferences -> Text -> Maybe TcModuleIdentity -> Bool
 isStockClass references className origin =
   isGeneratedStockClass references className origin
     || case origin of
-      Just (_, moduleName) -> (moduleName, className) `elem` derivingRecognizedClasses references
+      Just classModule -> (moduleIdentityName classModule, className) `elem` derivingRecognizedClasses references
       Nothing -> False
 
 -- | Whether a class is one that the generator writes an instance body for.
 -- A location that names a package demands it, so a class of another package
 -- is never stock.
-isGeneratedStockClass :: DerivingReferences -> Text -> Maybe (Text, Text) -> Bool
+isGeneratedStockClass :: DerivingReferences -> Text -> Maybe TcModuleIdentity -> Bool
 isGeneratedStockClass references className origin =
   case origin of
     Just classOrigin ->

@@ -70,7 +70,7 @@ import Aihc.Tc.Annotations
 import Aihc.Tc.Evidence qualified as Ev
 import Aihc.Parser.Syntax (floatValueToRational)
 import Aihc.Tc.Syntax qualified as Syn
-import Aihc.Tc.Types (Pred (..), TcKinds, TcType (..), TyVarId, TypeScheme (..), applySubst, int16Rep, int32Rep, int64Rep, int8Rep, intRep, mkTyConWithOrigin, tvUnique, tyConName, word16Rep, word32Rep, word64Rep, word8Rep, wordRep)
+import Aihc.Tc.Types (Pred (..), TcKinds, TcModuleIdentity (..), TcType (..), TyVarId, TypeScheme (..), applySubst, int16Rep, int32Rep, int64Rep, int8Rep, intRep, mkTyConWithOrigin, tvUnique, tyConName, word16Rep, word32Rep, word64Rep, word8Rep, wordRep)
 import Control.Applicative ((<|>))
 import Control.Monad (unless, zipWithM)
 import Control.Monad.Trans.State.Strict (gets, modify')
@@ -156,7 +156,7 @@ nameAnnotation = fmap toTcAnnotation . Syn.nameTc
 -- pattern synonym arguments, and the result type gives the last two.
 patSynMatcherReference :: PatSynInfo -> TcAnnotation -> TcType -> ValueM Expr
 patSynMatcherReference info annotation resultType = do
-  let (package, moduleName') = psiOrigin info
+  let TcModuleIdentity package moduleName' = psiOrigin info
       matcherKey = GlobalTerm package moduleName' (patSynHelperName "$m" info)
       ForAll patternVariables _ _ = psiScheme info
       typeArguments = tcAnnTypeArgs annotation
@@ -214,7 +214,7 @@ desugarPatSynCall info annotation resultType scrutinee pattern' failureExpressio
 -- keeps the call in step with the declaration.
 patSynMatcherUnitType :: PatSynInfo -> ValueM TcType
 patSynMatcherUnitType info = do
-  let (package, moduleName') = psiOrigin info
+  let TcModuleIdentity package moduleName' = psiOrigin info
   matcherType <- lookupBindingType (GlobalTerm package moduleName' (patSynHelperName "$m" info))
   let (_, qualified) = peelForAlls matcherType
       (_, body) = peelConstraints qualified
@@ -899,7 +899,7 @@ flattenField fieldType rep pattern' =
           dataType <- lookupNewtypeTyCon tyCon
           case dtiConstructors dataType of
             [constructor] -> do
-              let (package, moduleName') = dciOrigin constructor
+              let TcModuleIdentity package moduleName' = dciOrigin constructor
                   expected = Name (dciName constructor) SortDataConstructor (OriginTop package moduleName')
               actual <- patternConstructor inner
               case (actual == AltData expected, patternChildren inner) of

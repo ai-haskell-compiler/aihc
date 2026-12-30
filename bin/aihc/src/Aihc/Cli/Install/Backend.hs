@@ -29,7 +29,7 @@ import Aihc.Native (OptimizationLevel (..), backendCompiler, renderOptimizationL
 import Aihc.Native.Emit (ModuleParts, newNativeSteps, readNativeSteps)
 import Aihc.Prim.Wiring (primTcWiring)
 import Aihc.Resolve (PackageId (..))
-import Aihc.Tc (MergeCheck (..), tcModuleBindings)
+import Aihc.Tc (MergeCheck (..), TcModuleIdentity (..), tcModuleBindings)
 import Aihc.Tc.Syntax qualified as TcSyntax
 import Control.Concurrent (getNumCapabilities)
 import Control.DeepSeq (force)
@@ -145,7 +145,7 @@ desugarCheckedModules config verbose primIdentity interface outputPaths sourceFi
         verbose ("Write coverage boxes: " <> T.unpack name <> ", " <> show (length (Coverage.coverageBoxes coverage)) <> " boxes")
     -- The FC waits in memory for the backend, so equal names and types
     -- are made one object each before it is kept.
-    let homes = [Just (Fc.OriginTop package name) | checked <- checkedModules, let (package, name) = Fc.resolvedModuleOrigin checked]
+    let homes = [Just (Fc.OriginTop package name) | checked <- checkedModules, let TcModuleIdentity package name = Fc.resolvedModuleOrigin checked]
         -- A module that publishes an interface makes public the private
         -- values that the interface names and cannot copy.
         expose = if interfaces then Fc.exposeInterfaceHelpers primIdentity Fc.defaultInterfacePolicy else id

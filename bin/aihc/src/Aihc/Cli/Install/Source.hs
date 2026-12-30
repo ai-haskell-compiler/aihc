@@ -120,6 +120,7 @@ import Aihc.Tc
     TcDiagnostic (..),
     TcErrorKind (..),
     TcInterface (..),
+    TcModuleIdentity (..),
     TcKinds,
     TyConInfo (..),
     TypeFamilyInstanceInfo (..),
@@ -130,7 +131,7 @@ import Aihc.Tc
     renderTcType,
     tyConKey,
   )
-import Aihc.Tc.Types (TyCon, kindsCharTyCon, kindsNaturalTyCon, kindsSymbolTyCon, tyConModuleName, tyConName, tyConNamespace, tyConPackageId)
+import Aihc.Tc.Types (TyCon, kindsCharTyCon, kindsNaturalTyCon, kindsSymbolTyCon, tyConModuleIdentity, tyConModuleName, tyConName, tyConNamespace, tyConPackageId)
 import Aihc.Util.Occurrences qualified as Occurrences
 import Control.DeepSeq (force)
 import Control.Exception (evaluate, try)
@@ -900,15 +901,12 @@ selectInstanceProviders complete providers
         []
         complete
         emptyTcInterface
-          { tcInterfaceInstanceMap = Map.filter ((`Set.member` providers) . first PackageId . iiDictOrigin) (tcInterfaceInstanceMap complete),
-            tcInterfaceDataFamilyInstanceMap = Map.filter ((`Set.member` providers) . tyConOrigin . dfiiRepresentationTyCon) (tcInterfaceDataFamilyInstanceMap complete),
+          { tcInterfaceInstanceMap = Map.filter ((`Set.member` providers) . iiDictOrigin) (tcInterfaceInstanceMap complete),
+            tcInterfaceDataFamilyInstanceMap = Map.filter ((`Set.member` providers) . tyConModuleIdentity . dfiiRepresentationTyCon) (tcInterfaceDataFamilyInstanceMap complete),
             tcInterfaceTypeFamilyInstanceMap = Map.filter ((`Set.member` providers) . tfiiOrigin) (tcInterfaceTypeFamilyInstanceMap complete),
             tcInterfaceCompleteSets = Set.filter ((`Set.member` providers) . completeSetOrigin) (tcInterfaceCompleteSets complete),
             tcInterfaceUniqueBound = tcInterfaceUniqueBound complete
           }
-  where
-    first transform (left, right) = (transform left, right)
-    tyConOrigin tyCon = (tyConPackageId tyCon, tyConModuleName tyCon)
 
 -- | The scope of the functions that desugaring reaches without an import.
 -- The argument is everything the unit can see, as 'preparedVisibleExports'
@@ -935,10 +933,11 @@ moduleTypeInterface kinds supportTerms exports package interface = go
             tcInterfaceTypeFamilyInstanceMap = Map.filter visibleTypeFamilyInstance (tcInterfaceTypeFamilyInstanceMap interface),
             tcInterfacePatSynMap = Map.filterWithKey (\key _ -> visibleTerm key) (tcInterfacePatSynMap interface),
             tcInterfaceForeignImportMap = Map.filterWithKey (\key _ -> visibleTerm key) (tcInterfaceForeignImportMap interface),
-            tcInterfaceCompleteSets = Set.filter ((== (packageId package, name)) . completeSetOrigin) (tcInterfaceCompleteSets interface)
+            tcInterfaceCompleteSets = Set.filter ((== home) . completeSetOrigin) (tcInterfaceCompleteSets interface)
           }
       where
         name = sourceModuleName source
+        home = TcModuleIdentity (packageId package) name
         scope = fromMaybe (error "missing resolve scope") (lookupModuleExport (ModuleKey package name) exports)
         scopeTerms = exportedTerms scope
         scopeTypes = exportedTypes scope
@@ -957,7 +956,7 @@ moduleTypeInterface kinds supportTerms exports package interface = go
             [ (constructorPackage, constructorModule, dciName constructor)
             | dataType <- Map.elems visibleDataTypes,
               constructor <- dtiConstructors dataType,
-              let (constructorPackage, constructorModule) = dciOrigin constructor
+              let TcModuleIdentity constructorPackage constructorModule = dciOrigin constructor
             ]
         visibleTerm key = case key of
           EntityGlobal (GlobalName identifier packageId' moduleName' _) ->
@@ -976,10 +975,10 @@ moduleTypeInterface kinds supportTerms exports package interface = go
         -- but not its methods, as after an export of @Show@ without @(..)@.
         methodIdentities =
           Set.fromList
-            [ (PackageId packageIdText', moduleName', method)
+            [ (packageId', moduleName', method)
             | info <- Map.elems (tcInterfaceClassMap interface),
               visibleClass info,
-              Just (packageIdText', moduleName') <- [ciOrigin info],
+              Just (TcModuleIdentity packageId' moduleName') <- [ciOrigin info],
               (method, _) <- ciMethods info
             ]
         -- The matcher and the builder of a visible pattern synonym are visible.
@@ -999,11 +998,11 @@ moduleTypeInterface kinds supportTerms exports package interface = go
                 && (Map.member identifier scopeTypes || identity `Set.member` typeIdentities || identity == localIdentity identifier)
         visibleClass info =
           case ciOrigin info of
-            Just (packageIdText, moduleName') ->
-              let identity = (PackageId packageIdText, moduleName', ciName info)
+            Just (TcModuleIdentity packageId' moduleName') ->
+              let identity = (packageId', moduleName', ciName info)
                in Map.member (ciName info) scopeTypes || identity `Set.member` typeIdentities || identity == localIdentity (ciName info)
             Nothing -> False
-        visibleInstance info = iiDictOrigin info == (packageIdText (packageId package), name)
+        visibleInstance info = iiDictOrigin info == home
         visibleDataFamilyInstance = localTyCon . dfiiRepresentationTyCon
         visibleTypeFamilyInstance info = any localTyCon (typeTyCons (tfiiLeft info) <> typeTyCons (tfiiRight info))
         resolvedIdentity resolved = case resolved of
@@ -1142,7 +1141,7 @@ addReferencedFacts extraRoots extraTerms complete = go
 
 -- | Write the type artifact of a module and return the digest of the
 -- facts inside it.
-writeTypeArtifact :: Int -> (SourceModule -> FilePath) -> [(PackageId, Text)] -> [Text] -> [Text] -> SourceModule -> TcInterface -> IO Text
+writeTypeArtifact :: Int -> (SourceModule -> FilePath) -> [TcModuleIdentity] -> [Text] -> [Text] -> SourceModule -> TcInterface -> IO Text
 writeTypeArtifact uniqueBase artifactPath imports boots unitNames source interface = do
   let path = artifactPath source
       name = sourceModuleName source

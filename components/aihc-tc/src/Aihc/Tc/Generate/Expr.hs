@@ -413,7 +413,7 @@ isExistentialRecordField name target =
           [ True
           | dataType <- dataTypes,
             constructor <- dtiConstructors dataType,
-            snd (dciOrigin constructor) == globalNameModule global,
+            moduleIdentityName (dciOrigin constructor) == globalNameModule global,
             field <- dciFields constructor,
             dcfiLabel field == Just name || dcfiLabel field == Just (globalNameText global)
           ]

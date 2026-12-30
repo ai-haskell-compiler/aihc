@@ -15,11 +15,10 @@ module Aihc.Tc.Generate.Decl
   )
 where
 
-import Aihc.Resolve (OperatorFixity (..), Package (..), PackageId (..), Resolved (..), ResolvedModule (..), defaultOperatorFixity, resolvedOf)
+import Aihc.Resolve (OperatorFixity (..), Package (..), Resolved (..), ResolvedModule (..), defaultOperatorFixity, resolvedOf)
 import Aihc.Tc.Annotations
   ( TcDerivedInstance (..),
     TcDerivingPlan (..),
-    TcModuleIdentity (..),
   )
 import Aihc.Tc.Coverage (checkModuleCoverage)
 import Aihc.Tc.Deriving (annotateAttachedDerivingTc, annotateDataFamilyInstDerivingTc, annotateStandaloneDerivingTc)
@@ -148,7 +147,7 @@ tcBootModules resolvedModules' = do
     recordGlobalTermKindArguments initialKeys
 
 -- | The modules of a component that use PolyKinds.
-sccPolyKindOrigins :: [ResolvedModule] -> [(Text, Text)]
+sccPolyKindOrigins :: [ResolvedModule] -> [TcModuleIdentity]
 sccPolyKindOrigins resolvedModules' =
   [ resolvedModuleOrigin modu
   | resolved <- resolvedModules',
@@ -464,7 +463,7 @@ globalStateKeys state =
 -- Type; with :: P f a -> (Pure f a => r) -> r }@ and @class Pure f a where
 -- pure' :: P f a@, the kind of @a@ is @f k@ for the @f@ of @Pure@. If the
 -- method of @F@ came first, it would be @f k@ for the @f@ of @F@.
-structuralDeclComponents :: Map GlobalName (BinderHead UnqualifiedName) -> [((Text, Text), Decl)] -> [[[((Text, Text), Decl)]]]
+structuralDeclComponents :: Map GlobalName (BinderHead UnqualifiedName) -> [(TcModuleIdentity, Decl)] -> [[[(TcModuleIdentity, Decl)]]]
 structuralDeclComponents associatedClasses declarations = map flatten (stronglyConnCompR nodes)
   where
     numbered = zip [0 :: Int ..] declarations
@@ -604,7 +603,7 @@ declarationDataConKeys declaration =
 -- The check of each equation and of each data type is a trial, and the
 -- state then goes back. A type constructor gets only the kinds that name
 -- its own binders and the kinds without variables. The trials repeat while they find a kind.
-inferDependentParamKinds :: [((Text, Text), Decl)] -> TcM ()
+inferDependentParamKinds :: [(TcModuleIdentity, Decl)] -> TcM ()
 inferDependentParamKinds group = do
   state <- getTcState
   let infos = mapMaybe (`stateTyCon` state) (concatMap (declarationTypeKeys . snd) group)
@@ -696,10 +695,10 @@ inferDependentParamKinds group = do
             (_, arguments) -> concatMap (applicationsOf tyCon) arguments
 
 -- | Generalize data, newtype, and synonym kinds in their module extension scope.
-generalizeDeclarationKinds :: [(Text, Text)] -> Set.Set GlobalName -> TcM ()
+generalizeDeclarationKinds :: [TcModuleIdentity] -> Set.Set GlobalName -> TcM ()
 generalizeDeclarationKinds polyKindOrigins keys = do
   state <- getsDeclarations id
-  let constructors = Map.filter (\info -> tciFlavor info `elem` [DataTyCon, NewtypeTyCon, SynonymTyCon, ClassTyCon, TypeFamilyTyCon, DataFamilyTyCon] && (packageIdText (tyConPackageId (tciTyCon info)), tyConModuleName (tciTyCon info)) `elem` polyKindOrigins) (Map.restrictKeys (tcsGlobalTyCons state) keys)
+  let constructors = Map.filter (\info -> tciFlavor info `elem` [DataTyCon, NewtypeTyCon, SynonymTyCon, ClassTyCon, TypeFamilyTyCon, DataFamilyTyCon] && tyConModuleIdentity (tciTyCon info) `elem` polyKindOrigins) (Map.restrictKeys (tcsGlobalTyCons state) keys)
   generalizedKinds <- traverse generalizeDataKindInfo constructors >>= traverse zonkSynonymBody
   -- A class parameter that the kind of a later parameter names, as the @f@
   -- and @x@ of @class ShowSingApply' (f :: a ~> Type) (x :: a) (z :: Apply f
@@ -814,7 +813,7 @@ registerDerivedInstances selected modu = do
   where
     origin = resolvedModuleOrigin modu
 
-annotateDeclDerivingTc :: [Extension] -> (Text, Text) -> Decl -> TcM Decl
+annotateDeclDerivingTc :: [Extension] -> TcModuleIdentity -> Decl -> TcM Decl
 annotateDeclDerivingTc extensions origin = go Nothing
   where
     go declSpan decl =
@@ -890,7 +889,7 @@ checkUserSig userSig = do
         checkedSigExtraConstraints = hasExtraConstraintsWildcard (userSigType userSig)
       }
 
-registerStructuralDecl :: (Text, Text) -> Decl -> TcM [TcBindingResult]
+registerStructuralDecl :: TcModuleIdentity -> Decl -> TcM [TcBindingResult]
 registerStructuralDecl origin (DeclData dataDecl) = registerDataConstructors False origin dataDecl
 registerStructuralDecl origin (DeclTypeData dataDecl) = registerDataConstructors True origin dataDecl
 registerStructuralDecl origin (DeclNewtype newtypeDecl) = registerNewtypeConstructor origin newtypeDecl

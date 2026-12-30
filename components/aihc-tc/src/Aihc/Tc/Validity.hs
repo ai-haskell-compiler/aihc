@@ -346,7 +346,7 @@ inOrderOf key (first, second)
 familyInstanceText :: FamilyInstance -> (Text, Text, String)
 familyInstanceText familyInstance = (moduleName, packageIdText package, rendered)
   where
-    (package, moduleName) = familyInstanceOrigin familyInstance
+    TcModuleIdentity package moduleName = familyInstanceOrigin familyInstance
     rendered =
       case familyInstance of
         OpenFamilyEquation info -> "type instance " <> renderTcType (tfiiLeft info) <> " = " <> renderTcType (tfiiRight info)
@@ -356,10 +356,11 @@ reportFamilyConflict :: Maybe SourceSpan -> FamilyInstance -> FamilyInstance -> 
 reportFamilyConflict location first second =
   emitError location (OtherError ("conflicting family instance declarations: " <> described first <> " and " <> described second))
   where
-    samePackage = fst (familyInstanceOrigin first) == fst (familyInstanceOrigin second)
+    samePackage = package first == package second
+    package = moduleIdentityPackage . familyInstanceOrigin
     described familyInstance =
-      let (moduleName, package, rendered) = familyInstanceText familyInstance
-       in "‘" <> rendered <> "’ in the module " <> T.unpack moduleName <> if samePackage then "" else " of the package " <> T.unpack package
+      let (moduleName, packageText, rendered) = familyInstanceText familyInstance
+       in "‘" <> rendered <> "’ in the module " <> T.unpack moduleName <> if samePackage then "" else " of the package " <> T.unpack packageText
 
 -- | Check that the class arguments of an associated type family equation
 -- are the instance head types. In @instance C () where type F Flag = ()@,

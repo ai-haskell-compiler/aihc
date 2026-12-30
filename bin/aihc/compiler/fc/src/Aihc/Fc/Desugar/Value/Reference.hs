@@ -34,7 +34,7 @@ import Aihc.Tc.Annotations
     TcForeignTarget (..),
   )
 import Aihc.Tc.Match (matchTypes)
-import Aihc.Tc.Types (TcType (..), TyVarId, applySubst, intRep, mkTyConWithOrigin, tvKind, tvUnique, tyConModuleName, tyConPackageId)
+import Aihc.Tc.Types (TcModuleIdentity (..), TcType (..), TyVarId, applySubst, intRep, mkTyConWithOrigin, tvKind, tvUnique, tyConModuleName, tyConPackageId)
 import Control.Monad (unless)
 import Control.Monad.Trans.State.Strict (gets)
 import Data.List qualified as List
@@ -160,7 +160,7 @@ foreignMarshalDependencies marshal = go (tcForeignSourceType marshal) (tcForeign
       -- the constructors of that name in each visible module.
       let constructors = constructorsNamed constructorName facts
           constructorKey constructor =
-            let (package, moduleName') = dciOrigin constructor
+            let TcModuleIdentity package moduleName' = dciOrigin constructor
              in GlobalTerm package moduleName' (dciName constructor)
           newtypes = List.nub [dataType | constructor <- constructors, Just dataType <- [newtypeConstructorOf (constructorKey constructor) facts]]
       case [(dataType, constructor, fieldType) | dataType <- newtypes, constructor <- dtiConstructors dataType, dciName constructor == constructorName, Just fieldType <- [foreignConstructorField sourceType constructor]] of
@@ -169,7 +169,7 @@ foreignMarshalDependencies marshal = go (tcForeignSourceType marshal) (tcForeign
         [] ->
           case [(constructor, fieldType) | constructor <- constructors, Just fieldType <- [foreignConstructorField sourceType constructor]] of
             [(constructor, fieldType)] ->
-              let (package, moduleName) = dciOrigin constructor
+              let TcModuleIdentity package moduleName = dciOrigin constructor
                   dependency = ForeignConstructor (Name constructorName SortDataConstructor (OriginTop package moduleName))
                in (dependency :) <$> continue sourceType fieldType rest
             [] -> failValue ("missing checked foreign constructor " <> T.unpack constructorName)
@@ -278,9 +278,10 @@ desugarTagToEnum types =
       tag <- freshBinder "_tagToEnum_tag" (TcTyCon (mkTyConWithOrigin package "GHC.Prim" "Int#" 0) [])
       scrutinee <- freshBinderFromType "_tagToEnum_scrut" (binderType tag)
       let build constructor =
-            foldl
+            let TcModuleIdentity constructorPackage constructorModule = dciOrigin constructor
+             in foldl
               ExTyApp
-              (ExVar (Name (dciName constructor) SortDataConstructor (uncurry OriginTop (dciOrigin constructor))))
+              (ExVar (Name (dciName constructor) SortDataConstructor (OriginTop constructorPackage constructorModule)))
               arguments
           alternatives =
             [ Alt (AltLit (LitInt representation (toInteger index))) [] [] (build constructor)

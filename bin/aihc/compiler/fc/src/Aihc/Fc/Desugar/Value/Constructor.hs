@@ -27,7 +27,7 @@ import Aihc.Tc.Annotations
   ( TcAnnotation (..),
   )
 import Aihc.Tc.Syntax qualified as Syn
-import Aihc.Tc.Types (TcType (..), tyConModuleName, tyConPackageId)
+import Aihc.Tc.Types (TcModuleIdentity (..), TcType (..), tyConModuleName, tyConPackageId)
 import Aihc.Tc.Types qualified as Tc
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, mfilter, when, zipWithM)
@@ -103,7 +103,7 @@ desugarConstructorWrappers :: ValueM [Decl]
 desugarConstructorWrappers = do
   moduleOrigin <- gets vsModuleOrigin
   facts <- gets vsFacts
-  let (package, moduleName') = moduleOrigin
+  let TcModuleIdentity package moduleName' = moduleOrigin
       -- The constructors of the module are facts of its unit.
       constructors =
         [ constructor
@@ -119,7 +119,7 @@ desugarConstructorWrappers = do
 -- wrapper, so the wrapper is public when the constructor is public.
 desugarConstructorWrapper :: DataConInfo -> ValueM Decl
 desugarConstructorWrapper info = do
-  let (package, moduleName') = dciOrigin info
+  let TcModuleIdentity package moduleName' = dciOrigin info
       constructor = Name (dciName info) SortDataConstructor (OriginTop package moduleName')
   constructorType <- lookupBindingType (GlobalTerm package moduleName' (dciName info))
   let (typeVariables, afterForAlls) = peelForAlls constructorType

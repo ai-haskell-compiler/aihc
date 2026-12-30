@@ -65,16 +65,19 @@ import Aihc.Tc.Interface (TcInterface (..), tcInterfaceClasses, tcInterfaceDataF
 import Aihc.Tc.Roles (Role (..), RoleFacts (..), tyConRoles)
 import Aihc.Tc.Types
   ( Pred (..),
+    TcModuleIdentity (..),
     TcType (..),
     TyCon,
     TyLit (..),
     TyVarId (..),
     TypeScheme (..),
     Unique (..),
+    globalNameModuleIdentity,
     tvKind,
     tvVisible,
     tyConArity,
     tyConKey,
+    tyConModuleIdentity,
     pattern KConstraint,
     pattern KType,
   )
@@ -183,7 +186,7 @@ reifyConStrictness interface global
 dataConstructorWithType :: TcInterface -> GlobalName -> Maybe (DataTypeInfo, DataConInfo)
 dataConstructorWithType interface global =
   find
-    (\(_, constructor) -> dciName constructor == globalNameText global && dciOrigin constructor == (globalNamePackage global, globalNameModule global))
+    (\(_, constructor) -> dciName constructor == globalNameText global && dciOrigin constructor == globalNameModuleIdentity global)
     [(dataType, constructor) | dataType <- tcInterfaceDataTypes interface, constructor <- dtiConstructors dataType]
 
 -- | The data family instance and the facts of a data constructor of the
@@ -191,7 +194,7 @@ dataConstructorWithType interface global =
 familyConstructorWithInstance :: TcInterface -> GlobalName -> Maybe (DataFamilyInstanceInfo, DataConInfo)
 familyConstructorWithInstance interface global =
   find
-    (\(_, constructor) -> dciName constructor == globalNameText global && dciOrigin constructor == (globalNamePackage global, globalNameModule global))
+    (\(_, constructor) -> dciName constructor == globalNameText global && dciOrigin constructor == globalNameModuleIdentity global)
     [(instanceInfo, constructor) | instanceInfo <- tcInterfaceDataFamilyInstances interface, constructor <- dfiiConstructors instanceInfo]
 
 typeInfo :: TcInterface -> GlobalName -> Either Text Tree
@@ -250,12 +253,11 @@ termInfo interface global
       listToMaybe
         [ (classInfo, scheme)
         | classInfo <- tcInterfaceClasses interface,
-          tyConKeyOrigin (ciTyCon classInfo) == (globalNamePackage global, globalNameModule global),
+          tyConModuleIdentity (ciTyCon classInfo) == globalNameModuleIdentity global,
           (method, scheme) <- ciMethods classInfo,
           method == globalNameText global
         ]
     tyConName = tyConNameTree . dtiTyCon
-    tyConKeyOrigin tyCon = let key = tyConKey tyCon in (globalNamePackage key, globalNameModule key)
 
 notDeclared :: GlobalName -> Text
 notDeclared global =
@@ -585,7 +587,7 @@ quantified kinds variables theta body = do
 
 constructorGlobal :: DataConInfo -> GlobalName
 constructorGlobal constructor =
-  let (package, home) = dciOrigin constructor
+  let TcModuleIdentity package home = dciOrigin constructor
    in GlobalName (dciName constructor) package home ResolutionNamespaceTerm
 
 -- | The type of a data constructor:

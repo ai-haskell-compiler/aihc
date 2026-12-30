@@ -25,7 +25,7 @@ module Aihc.Tc.Generate.Decl.Header
   )
 where
 
-import Aihc.Resolve (PackageId (..), Resolved (..), resolvedOf)
+import Aihc.Resolve (Resolved (..), resolvedOf)
 import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..), TypeSynonymInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Generalize (collectMetaVars)
@@ -192,7 +192,7 @@ classParamKinds classHead = do
 -- take the kind @k1 -> Type@ of the first use, and then disagree with the
 -- signature @k -> Type@. Thus, the signatures are converted in dependency
 -- order, and each scheme replaces the provisional kind of its constructor.
-convertStandaloneKindSignatures :: GlobalStateKeys -> [(Text, Text)] -> [Decl] -> Map GlobalName Type -> TcM (Map GlobalName TypeScheme)
+convertStandaloneKindSignatures :: GlobalStateKeys -> [TcModuleIdentity] -> [Decl] -> Map GlobalName Type -> TcM (Map GlobalName TypeScheme)
 convertStandaloneKindSignatures initialKeys polyKindOrigins declarations signatures = foldM convert Map.empty ordered
   where
     ordered = concatMap flattenSignatures (stronglyConnComp [(key, key, references kind) | (key, kind) <- Map.toList signatures])
@@ -208,7 +208,7 @@ convertStandaloneKindSignatures initialKeys polyKindOrigins declarations signatu
     owners = Map.fromListWith (\_ first -> first) [(key, declaration) | declaration <- declarations, key <- declarationTypeKeys declaration]
     convert schemes key = do
       open <- standaloneKindSigToScheme (signatures Map.! key)
-      scheme <- if (packageIdText (globalNamePackage key), globalNameModule key) `elem` polyKindOrigins then generalizeKindSignature initialKeys open else pure open
+      scheme <- if globalNameModuleIdentity key `elem` polyKindOrigins then generalizeKindSignature initialKeys open else pure open
       forM_ (Map.lookup key owners) $
         atDecl (predeclareTypeConstructor (Just (key, scheme)))
       pure (Map.insert key scheme schemes)

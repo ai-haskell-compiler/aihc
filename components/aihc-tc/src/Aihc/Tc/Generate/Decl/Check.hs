@@ -378,7 +378,7 @@ renderCheckedGroup :: Map Int [Decl] -> (Int, DeclGroup) -> [Decl]
 renderCheckedGroup checkedGroups (groupId, group) =
   fromMaybe (renderDeclGroup group) (Map.lookup groupId checkedGroups)
 
-annotateInstanceHeaderTc :: (Text, Text) -> Bool -> Decl -> TcM Decl
+annotateInstanceHeaderTc :: TcModuleIdentity -> Bool -> Decl -> TcM Decl
 annotateInstanceHeaderTc origin derived decl =
   case decl of
     DeclSourceSpan ann inner -> DeclSourceSpan ann <$> annotateInstanceHeaderTc origin derived inner

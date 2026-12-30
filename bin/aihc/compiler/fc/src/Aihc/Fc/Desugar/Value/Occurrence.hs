@@ -23,7 +23,7 @@ import Aihc.Fc.Desugar.Value.Constructor (constructorNeedsWrapper, convertOccurr
 import Aihc.Fc.Desugar.Value.Pattern (nameAnnotation, patSynHelperName)
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
-import Aihc.Resolve (Entity (..), PackageId (..), Resolved (..))
+import Aihc.Resolve (Entity (..), Resolved (..))
 import Aihc.Tc (DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), PatSynInfo (..))
 import Aihc.Tc.Annotations
   ( TcAnnotation (..),
@@ -33,13 +33,13 @@ import Aihc.Tc.Annotations
   )
 import Aihc.Tc.Evidence qualified as Ev
 import Aihc.Tc.Syntax qualified as Syn
-import Aihc.Tc.Types (TcType (..), TypeScheme (..), tyConModuleName, tyConPackageId)
+import Aihc.Tc.Types (TcModuleIdentity (..), TcType (..), TypeScheme (..), tyConModuleName, tyConPackageId)
 import Control.Monad.Trans.State.Strict (gets)
 import Data.Text (Text)
 import Data.Text qualified as T
 
-patSynHelperKey :: (PackageId, Text) -> Text -> PatSynInfo -> Entity
-patSynHelperKey (package, moduleName') prefix info = GlobalTerm package moduleName' (patSynHelperName prefix info)
+patSynHelperKey :: TcModuleIdentity -> Text -> PatSynInfo -> Entity
+patSynHelperKey (TcModuleIdentity package moduleName') prefix info = GlobalTerm package moduleName' (patSynHelperName prefix info)
 
 -- | Apply a wrapper of the type checker to an expression. The action
 -- gives the expression. It runs in the scope of the type variables and
