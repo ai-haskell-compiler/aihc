@@ -44,10 +44,10 @@ module Aihc.Tc.Solve.Defaulting
   )
 where
 
-import Aihc.Tc.Constraint (Ct (..), CtOrigin (..), mkWantedCt)
+import Aihc.Tc.Constraint (Ct (..), CtOrigin (..))
 import Aihc.Tc.Env (TyConInfo (..))
 import Aihc.Tc.Generalize (predMetaVars)
-import Aihc.Tc.Monad (TcM, freshEvVar, getDefaultTypes, getExtendedDefaultRules, getOverloadedStrings, listTyConType, lookupTyCon, reductionOverflowed, stringType, tcSpeculate, unitType, writeMetaTv)
+import Aihc.Tc.Monad (TcM, getDefaultTypes, getExtendedDefaultRules, getOverloadedStrings, listTyConType, lookupTyCon, newWanted, reductionOverflowed, stringType, tcSpeculate, unitType, writeMetaTv)
 import Aihc.Tc.Solve.Dict (DictResult (..), contextByInstance, solveDict)
 import Aihc.Tc.Solve.Family (reducePredFamilies)
 import Aihc.Tc.Types (Exact (..), Pred (..), TcType (..), TyCon (..), Unique)
@@ -222,8 +222,7 @@ firstSatisfying (candidate : rest) classes = do
 -- instance contexts count, then discards everything it did.
 hasInstance :: TcType -> TyCon -> TcM Bool
 hasInstance ty className = tcSpeculate $ do
-  evidence <- freshEvVar
-  let constraint = mkWantedCt (ClassPred className [ty]) evidence (InstOrigin (tyConName className)) Nothing
+  constraint <- newWanted (InstOrigin (tyConName className)) Nothing (ClassPred className [ty])
   result <- solveDict constraint
   case result of
     DictSolved -> pure True

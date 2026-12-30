@@ -282,8 +282,8 @@ inferTemplateHaskellQuote sp expr =
     spliceConstraints monad splice = do
       (_, spliceTy, cts) <- inferExprAt sp splice
       resultTy <- freshMetaTv
-      ev <- freshEvVar
-      pure (simpleWanted (mkWantedCt (EqPred spliceTy (TcAppTy monad resultTy)) ev (AppOrigin sp) sp) <> cts)
+      spliceCt <- wantedEq sp spliceTy (TcAppTy monad resultTy)
+      pure (simpleWanted spliceCt <> cts)
 
 -- | The splice expressions in the body of an untyped quote.
 --
@@ -349,9 +349,8 @@ inferVar ambient nameSyntax = do
 inferImplicitParam :: Maybe SourceSpan -> Text -> TcM (Expr, TcType, WantedConstraints)
 inferImplicitParam sp name = do
   ty <- freshMetaTv
-  ev <- freshEvVar
-  let ct = mkWantedCt (IParamPred name ty) ev (ImplicitParamOrigin name) sp
-      expr = atSpan sp (EImplicitParam (Just (fromTcAnnotation (pendingAnnotation ty [] [ev] []))) name)
+  ct <- newWanted (ImplicitParamOrigin name) sp (IParamPred name ty)
+  let expr = atSpan sp (EImplicitParam (Just (fromTcAnnotation (pendingAnnotation ty [] [ctEvVar ct] []))) name)
   pure (expr, ty, simpleWanted ct)
 
 inferOperator :: Maybe SourceSpan -> Name -> TcM (Name, TcType, [Ct])
@@ -376,7 +375,7 @@ inferNameOccurrence ambient nameSyntax = do
       -- A wanted from a nested context keeps the depth of the context.
       -- The application that holds the occurrence decreases the depth by
       -- the number of its value arguments.
-      cts <- zipWith (\depth ct -> ct {ctNestedDepth = depth}) (instPredDepths inst) <$> mapM (predToCt sp name) (instPreds inst)
+      cts <- zipWith (\depth ct -> ct {ctNestedDepth = depth}) (instPredDepths inst) <$> mapM (newWanted (OccurrenceOf name) sp) (instPreds inst)
       let typeArgs = instTypeArgs inst
           inferredCount = length typeArgs - length (instSpecifiedArgs inst)
           evidenceVars = map ctEvVar cts
@@ -384,7 +383,7 @@ inferNameOccurrence ambient nameSyntax = do
       pure (pending, instType inst, cts)
     Just (TcMonoIdBinder ty) -> do
       (instantiatedTy, typeArgs, predicates) <- instantiateSigmaType ty
-      cts <- mapM (predToCt sp name) predicates
+      cts <- mapM (newWanted (OccurrenceOf name) sp) predicates
       let evidenceVars = map ctEvVar cts
       pure (occurrenceAnnotation instantiatedTy typeArgs 0 evidenceVars, instantiatedTy, cts)
     Nothing -> do
@@ -471,7 +470,7 @@ inferPolyTypeSig sp inner tyAnn sigTy = do
   (annotatedInner, residualCts) <-
     finishHigherRankArgument sp boundary sigTy skolemized inner' innerTy innerCts
   (instantiatedTy, typeArgs, predicates) <- instantiateSigmaType sigTy
-  instantiationCts <- mapM (predToCt sp "<expression>") predicates
+  instantiationCts <- mapM (newWanted (OccurrenceOf "<expression>") sp) predicates
   let pending = pendingAnnotation instantiatedTy typeArgs (map ctEvVar instantiationCts) []
   pure
     ( instantiateExprAt sp pending (ETypeSig annotatedInner tyAnn),
@@ -607,16 +606,6 @@ annotatePendingName :: TcAnnotation -> Name -> Name
 annotatePendingName ann name =
   addNameTc (fromTcAnnotation ann) name
 
--- | Give the name of a syntax method its checked type, and the cast onto
--- the type that the syntax uses it at. The cast goes first. Examples are
--- the method of a do statement and the fromListN method of an overloaded
--- list. The method is equated as @method ~ (action -> continuation ->
--- block)@, so the proof runs forwards. A given equality can be what makes
--- the method fit the syntax.
-annotateSyntaxMethodName :: TcType -> EvVar -> TcAnnotation -> Name -> Name
-annotateSyntaxMethodName ty evidence pending name =
-  addNameTc (fromTcAnnotation pending) (addNameCast ty evidence name)
-
 -- | Cast the operator of a section onto the arrow type that the section
 -- uses. The operator is equated as @actual ~ arrow@, so the proof runs
 -- forwards. A given equality can prove it: with the given @v ~ Diff p@,
@@ -625,13 +614,6 @@ annotateSyntaxMethodName ty evidence pending name =
 annotateOperatorCast :: TcType -> EvVar -> Name -> Name
 annotateOperatorCast ty evidence name =
   addNameCast ty evidence name
-
--- | Convert a predicate to a wanted constraint.
-predToCt :: Maybe SourceSpan -> Text -> Pred -> TcM Ct
-predToCt sp name p = do
-  ev <- freshEvVar
-  pure $
-    mkWantedCt p ev (OccurrenceOf name) sp
 
 -- | Infer the type of a lambda expression.
 inferLambda :: Maybe SourceSpan -> [Pattern] -> Expr -> TcM (Expr, TcType, WantedConstraints)
@@ -819,7 +801,7 @@ subsumeToExpected sp expected result@(expr, actualTy, cts) = do
   case wrapper of
     WpHole -> pure result
     _ -> do
-      equality <- wantedDoEq sp sourceTy actualTy
+      equality <- wantedEq sp sourceTy actualTy
       let expr' = atSpan sp (ETc (ExprWrap (TcWrapped expectedZonked wrapper)) (annotateExprCast sourceTy (ctEvVar equality) expr))
       pure (expr', expectedZonked, cts <> wrapperCts <> simpleWanted equality)
 
@@ -856,9 +838,9 @@ subsume sp actual expected =
     _
       | isPolyType actual && not (isPolyType expected) -> do
           (instanceTy, typeArgs, predicates) <- instantiateSigmaType actual
-          predicateCts <- mapM (predToCt sp "<expression>") predicates
+          predicateCts <- mapM (newWanted (OccurrenceOf "<expression>") sp) predicates
           (sourceTy, wrapper, cts) <- subsume sp instanceTy expected
-          equality <- wantedDoEq sp sourceTy instanceTy
+          equality <- wantedEq sp sourceTy instanceTy
           let instantiation = instantiationWrapper typeArgs (map (EvVarTerm . ctEvVar) predicateCts)
               cast = WpCast (pendingCast CastToLeft sourceTy (ctEvVar equality))
           pure (actual, wrapper `composeWrappers` cast `composeWrappers` instantiation, simpleWanteds predicateCts <> cts <> simpleWanted equality)
@@ -943,7 +925,7 @@ subsumeArgument sp binderTy actualArg
       boundary <- getUniqueBoundary
       skolemized <- pushTcLevel (skolemizeSigmaType actualArg)
       (instanceTy, typeArgs, predicates) <- instantiateSigmaType binderTy
-      predicateCts <- mapM (predToCt sp "<eta>") predicates
+      predicateCts <- mapM (newWanted (OccurrenceOf "<eta>") sp) predicates
       (abstracted, residual) <- finishHigherRankArgument sp boundary actualArg skolemized etaPlaceholder instanceTy (simpleWanteds predicateCts)
       case peelSourceSpan abstracted of
         ETc (ExprAbs abstraction) inner
@@ -955,7 +937,7 @@ subsumeArgument sp binderTy actualArg
         _ -> pure (binderTy, WpHole, mempty)
   | isPolyType binderTy && not (isPolyType actualArg) = do
       (instanceTy, typeArgs, predicates) <- instantiateSigmaType binderTy
-      predicateCts <- mapM (predToCt sp "<eta>") predicates
+      predicateCts <- mapM (newWanted (OccurrenceOf "<eta>") sp) predicates
       pure (instanceTy, instantiationWrapper typeArgs (map (EvVarTerm . ctEvVar) predicateCts), simpleWanteds predicateCts)
   | otherwise = pure (binderTy, WpHole, mempty)
   where
@@ -1025,7 +1007,7 @@ checkLambda expected sp patterns body = do
             else do
               (body', bodyType, bodyConstraints) <-
                 withPatternScope patternCheck (checkExpr resultType body)
-              equality <- wantedDoEq sp resultType bodyType
+              equality <- wantedEq sp resultType bodyType
               constraints <- solvePatternBranch sp patternCheck (bodyConstraints <> simpleWanted equality)
               pure (annotateExprCast resultType (ctEvVar equality) body', constraints)
         let functionType = foldr TcFunTy resultType argumentTypes
@@ -1239,9 +1221,7 @@ recordUpdateAt expected sp record fields = do
                 if underEqualityGiven
                   then unifyDeferringUnderGivens sp scrutineeType recordType
                   else unifyDeferring sp (AppOrigin sp) scrutineeType recordType
-              shapeCts <- forM deferred $ \(left, right) -> do
-                ev <- freshEvVar
-                pure (mkWantedCt (EqPred left right) ev (AppOrigin sp) sp)
+              shapeCts <- mapM (uncurry (wantedEq sp)) deferred
               pure (TcTyConApp tyCon kindArguments' outputs, shapeCts)
         _ -> (,[]) <$> freshMetaTv
     tyVarsIn ty = case ty of
@@ -1357,11 +1337,10 @@ inferLambdaCaseAlt sp argTys resTy alt = do
   pushTcLevel $ do
     patCheck <- checkFunctionPatterns sp (zip pats argTys)
     (rhs', rhsTy, rhsCts) <- withPatternScope patCheck (checkRhs resTy rhs)
-    ev <- freshEvVar
     let pats' = map (annotatePatternBindings (pcBindings patCheck)) (pcPatterns patCheck)
-        rhsCt = mkWantedCt (EqPred rhsTy resTy) ev (AppOrigin sp) sp
+    rhsCt <- wantedEq sp rhsTy resTy
     remainingCts <- solvePatternBranch sp patCheck (rhsCts <> simpleWanted rhsCt)
-    pure (alt {lambdaCaseAltPats = pats', lambdaCaseAltRhs = annotateRhsCast resTy ev rhs'}, remainingCts)
+    pure (alt {lambdaCaseAltPats = pats', lambdaCaseAltRhs = annotateRhsCast resTy (ctEvVar rhsCt) rhs'}, remainingCts)
 
 
 -- | An application spine is a head and the frames applied to it, from the
@@ -1647,7 +1626,7 @@ applicationSpine expected ambient expr = do
     then do
       let sp = exprSpan expr <|> ambient
       (instantiated, typeArgs, predicates) <- instantiateSigmaType zonkedResultTy
-      cts <- mapM (predToCt sp "<application>") predicates
+      cts <- mapM (newWanted (OccurrenceOf "<application>") sp) predicates
       let pending = pendingAnnotation instantiated typeArgs (map ctEvVar cts) []
       pure (instantiateExprAt sp pending expr', instantiated, headCts <> stepCts <> simpleWanteds cts)
     else pure (expr', resultTy, headCts <> stepCts)
@@ -1872,7 +1851,7 @@ planSpine spineExpected = go
         if isPolyType zonkedFunTy
           then do
             (instantiated, typeArgs, predicates) <- instantiateSigmaType zonkedFunTy
-            cts <- mapM (predToCt sp "<application>") predicates
+            cts <- mapM (newWanted (OccurrenceOf "<application>") sp) predicates
             let pending = pendingAnnotation instantiated typeArgs (map ctEvVar cts) []
                 fresh = IntSet.fromList (map uniqueKey (concatMap metaVariables typeArgs))
             pure (Just (pending, cts), instantiated, IntSet.union instantiationVariables fresh)
@@ -1885,11 +1864,11 @@ planSpine spineExpected = go
             resTy <- freshMetaTv
             let arrowTy = TcFunTy argTy resTy
             quickLookUnify instantiationVariables' instantiatedFunTy arrowTy
-            ev <- freshEvVar
+            arrowCt <- wantedEq sp instantiatedFunTy arrowTy
             -- A given equality can be what gives the function an arrow
             -- type, and then FC needs the cast the proof carries. The
             -- annotation is dropped again when the proof is reflexivity.
-            pure (argTy, resTy, [mkWantedCt (EqPred instantiatedFunTy arrowTy) ev (AppOrigin sp) sp], Just (arrowTy, ev))
+            pure (argTy, resTy, [arrowCt], Just (arrowTy, ctEvVar arrowCt))
       -- An argument of a qualified type is inferred under the givens of
       -- that type. The result type of the spine must fix the types of
       -- the argument type first, as in 'applicationSpine'. With @f $ x@,
@@ -2059,12 +2038,11 @@ checkSpineSteps = go Nothing
                   case argPlanArgument plan of
                     ArgDeferred arg -> checkExpr expectedArgTy arg
                     ArgInferred _ arg' argTy cts -> pure (arg', argTy, cts)
-                ev <- freshEvVar
-                let eqCt = mkWantedCt (EqPred expectedArgTy argTy) ev (AppOrigin sp) sp
+                eqCt <- wantedEq sp expectedArgTy argTy
                 -- A given equality can be what makes the argument fit, and
                 -- then FC needs the cast the proof carries. The annotation
                 -- is dropped again when the proof is reflexivity.
-                pure (annotateExprCast expectedArgTy ev arg', cts, simpleWanted eqCt)
+                pure (annotateExprCast expectedArgTy (ctEvVar eqCt) arg', cts, simpleWanted eqCt)
           node <-
             if rebuildsInfix
               then case operand of
@@ -2302,8 +2280,8 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
     if not underGivens || null deferred
       then (arg',) <$> mapM deferredConstraint deferred
       else do
-        evidence <- freshEvVar
-        pure (annotateExprCast expectedBody evidence arg', [mkWantedCt (EqPred expectedBody actualTy) evidence (AppOrigin sp) sp])
+        bodyCt <- wantedEq sp expectedBody actualTy
+        pure (annotateExprCast expectedBody (ctEvVar bodyCt) arg', [bodyCt])
   reduceEscapingFamilySolutions boundary skolems (TcFunTy actualTy expectedBody)
   rejectEscapingHigherRankMetas sp boundary skolems actualTy
   givenCts <- mapM makeGiven predicates
@@ -2354,9 +2332,7 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
             ]
   pure (annotatedArg, WantedConstraints {wcSimple = map withArgumentGivens (residualEqualities <> residualDictionaries), wcImplications = underArgument})
   where
-    deferredConstraint (left, right) = do
-      evidence <- freshEvVar
-      pure (mkWantedCt (EqPred left right) evidence (AppOrigin sp) sp)
+    deferredConstraint = uncurry (wantedEq sp)
 
     makeGiven predicate = do
       evidence <- freshEvVar
@@ -2567,11 +2543,10 @@ inferPostfixSection sp inner op = do
   (op', opTy, opCts) <- inferOperator sp op
   (inner', innerTy, innerCts) <- inferExpr inner
   resultTy <- freshMetaTv
-  evidence <- freshEvVar
   let operatorTy = TcFunTy innerTy resultTy
       pending = pendingAnnotation resultTy [] [] []
-      wanted = mkWantedCt (EqPred opTy operatorTy) evidence (AppOrigin sp) sp
-      op'' = annotateOperatorCast operatorTy evidence op'
+  wanted <- wantedEq sp opTy operatorTy
+  let op'' = annotateOperatorCast operatorTy (ctEvVar wanted) op'
   pure (atSpan sp (ESectionL (Just (fromTcAnnotation pending)) inner' op''), resultTy, applyValueArguments 1 (simpleWanteds opCts) <> innerCts <> simpleWanted wanted)
 
 -- | A section operand of a polymorphic parameter type, such as a lens
@@ -2599,12 +2574,11 @@ inferBinarySectionL sp inner op = do
         _ -> inferExpr inner
       argumentTy <- freshMetaTv
       resultTy <- freshMetaTv
-      evidence <- freshEvVar
       let sectionTy = TcFunTy argumentTy resultTy
           operatorTy = TcFunTy innerTy sectionTy
           pending = pendingAnnotation sectionTy [] [] [argumentTy]
-          wanted = mkWantedCt (EqPred opTy operatorTy) evidence (AppOrigin sp) sp
-          op'' = annotateOperatorCast operatorTy evidence op'
+      wanted <- wantedEq sp opTy operatorTy
+      let op'' = annotateOperatorCast operatorTy (ctEvVar wanted) op'
       pure (atSpan sp (ESectionL (Just (fromTcAnnotation pending)) inner' op''), sectionTy, applyValueArguments 1 (simpleWanteds opCts) <> innerCts <> simpleWanted wanted)
 
 -- | A right section. Each operand of a polymorphic parameter type is
@@ -2629,12 +2603,11 @@ inferSectionR sp op inner = do
         _ -> inferExpr inner
       argumentTy <- freshMetaTv
       resultTy <- freshMetaTv
-      evidence <- freshEvVar
       let sectionTy = TcFunTy argumentTy resultTy
           operatorTy = TcFunTy argumentTy (TcFunTy innerTy resultTy)
           pending = pendingAnnotation sectionTy [] [] [argumentTy]
-          wanted = mkWantedCt (EqPred opTy operatorTy) evidence (AppOrigin sp) sp
-          op'' = annotateOperatorCast operatorTy evidence op'
+      wanted <- wantedEq sp opTy operatorTy
+      let op'' = annotateOperatorCast operatorTy (ctEvVar wanted) op'
       pure (atSpan sp (ESectionR (Just (fromTcAnnotation pending)) op'' inner'), sectionTy, applyValueArguments maxBound (simpleWanteds opCts) <> innerCts <> simpleWanted wanted)
 
 -- | Infer a section operand. An operand that uses an expected type gets the
@@ -2653,16 +2626,13 @@ inferIf sp method cond thenE elseE = do
   (thenE', thenTy, thenCts) <- inferExpr thenE
   (elseE', elseTy, elseCts) <- inferExpr elseE
   resultTy <- freshMetaTv
-  condEv <- freshEvVar
   expectedBoolTy <- boolType
-  let condCt = mkWantedCt (EqPred condTy expectedBoolTy) condEv (AppOrigin sp) sp
-  thenEv <- freshEvVar
-  elseEv <- freshEvVar
-  let thenCt = mkWantedCt (EqPred thenTy resultTy) thenEv (AppOrigin sp) sp
-      elseCt = mkWantedCt (EqPred elseTy resultTy) elseEv (AppOrigin sp) sp
-      cond'' = annotateBranchCast expectedBoolTy condEv cond'
-      thenE'' = annotateBranchCast resultTy thenEv thenE'
-      elseE'' = annotateBranchCast resultTy elseEv elseE'
+  condCt <- wantedEq sp condTy expectedBoolTy
+  thenCt <- wantedEq sp thenTy resultTy
+  elseCt <- wantedEq sp elseTy resultTy
+  let cond'' = annotateBranchCast expectedBoolTy (ctEvVar condCt) cond'
+      thenE'' = annotateBranchCast resultTy (ctEvVar thenCt) thenE'
+      elseE'' = annotateBranchCast resultTy (ctEvVar elseCt) elseE'
   pure (atSpan sp (EIf (Just resultTy) method cond'' thenE'' elseE''), resultTy, condCts <> thenCts <> elseCts <> simpleWanteds [condCt, thenCt, elseCt])
 
 -- | A multi-way if is a guarded right-hand side without a binding. Each
@@ -2682,16 +2652,12 @@ inferRebindableIf sp method resolution cond thenE elseE = do
   (cond', condTy, condCts) <- inferExpr cond
   (thenE', thenTy, thenCts) <- inferExpr thenE
   (elseE', elseTy, elseCts) <- inferExpr elseE
-  (methodTy, typeArgs, methodCts) <- inferResolvedSyntaxMethod sp "ifThenElse" resolution
   resultTy <- freshMetaTv
-  equalityEvidence <- freshEvVar
-  let expectedMethodTy = TcFunTy condTy (TcFunTy thenTy (TcFunTy elseTy resultTy))
-      methodEquality = mkWantedCt (EqPred methodTy expectedMethodTy) equalityEvidence (OccurrenceOf "ifThenElse") sp
-      methodPending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
+  (annotateMethod, methodCts) <- checkSyntaxMethod sp "ifThenElse" resolution (TcFunTy condTy (TcFunTy thenTy (TcFunTy elseTy resultTy)))
   pure
-    ( atSpan sp (EIf (Just resultTy) (Just (annotateSyntaxMethodName expectedMethodTy equalityEvidence methodPending method)) cond' thenE' elseE'),
+    ( atSpan sp (EIf (Just resultTy) (Just (annotateMethod method)) cond' thenE' elseE'),
       resultTy,
-      condCts <> thenCts <> elseCts <> simpleWanteds (methodCts <> [methodEquality])
+      condCts <> thenCts <> elseCts <> simpleWanteds methodCts
     )
 
 -- | Negation applies the resolved negate method to its operand.
@@ -2702,16 +2668,12 @@ inferRebindableIf sp method resolution cond thenE elseE = do
 inferNegate :: Maybe SourceSpan -> Name -> Resolved -> Expr -> TcM (Expr, TcType, WantedConstraints)
 inferNegate sp method resolution inner = do
   (inner', innerTy, innerCts) <- inferExpr inner
-  (methodTy, typeArgs, methodCts) <- inferResolvedSyntaxMethod sp "negate" resolution
   resultTy <- freshMetaTv
-  equalityEvidence <- freshEvVar
-  let expectedMethodTy = TcFunTy innerTy resultTy
-      methodEquality = mkWantedCt (EqPred methodTy expectedMethodTy) equalityEvidence (OccurrenceOf "negate") sp
-      methodPending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
+  (annotateMethod, methodCts) <- checkSyntaxMethod sp "negate" resolution (TcFunTy innerTy resultTy)
   pure
-    ( atSpan sp (ENegate (Just resultTy) (annotateSyntaxMethodName expectedMethodTy equalityEvidence methodPending method) inner'),
+    ( atSpan sp (ENegate (Just resultTy) (annotateMethod method) inner'),
       resultTy,
-      innerCts <> simpleWanteds (methodCts <> [methodEquality])
+      innerCts <> simpleWanteds methodCts
     )
 
 -- | A static form applies the resolved staticForm syntax term to the site
@@ -2725,17 +2687,13 @@ inferNegate sp method resolution inner = do
 inferStatic :: Maybe SourceSpan -> Name -> Resolved -> Expr -> TcM (Expr, TcType, WantedConstraints)
 inferStatic sp method resolution inner = do
   (inner', innerTy, innerCts) <- inferExpr inner
-  (methodTy, typeArgs, methodCts) <- inferResolvedSyntaxMethod sp "staticForm" resolution
   siteTy <- freshMetaTv
   resultTy <- freshMetaTv
-  equalityEvidence <- freshEvVar
-  let expectedMethodTy = TcFunTy siteTy (TcFunTy innerTy resultTy)
-      methodEquality = mkWantedCt (EqPred methodTy expectedMethodTy) equalityEvidence (OccurrenceOf "staticForm") sp
-      methodPending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
+  (annotateMethod, methodCts) <- checkSyntaxMethod sp "staticForm" resolution (TcFunTy siteTy (TcFunTy innerTy resultTy))
   pure
-    ( atSpan sp (EStatic (Just resultTy) (annotateSyntaxMethodName expectedMethodTy equalityEvidence methodPending method) inner'),
+    ( atSpan sp (EStatic (Just resultTy) (annotateMethod method) inner'),
       resultTy,
-      innerCts <> simpleWanteds (methodCts <> [methodEquality])
+      innerCts <> simpleWanteds methodCts
     )
 
 -- | Record dot syntax applies the getField syntax term at the label of the
@@ -2782,13 +2740,10 @@ inferGetFieldProjection sp method resolution fields = do
 inferFieldSelection :: Maybe SourceSpan -> Resolved -> TcType -> Name -> TcM (Name, TcType, [Ct])
 inferFieldSelection ambient resolution recordTy field = do
   let sp = knownSourceSpan (nameSourceSpan field) <|> ambient
-  (methodTy, typeArgs, methodCts) <- instantiateAtLabel sp "getField" resolution (nameText field)
+  instantiated <- instantiateAtLabel sp "getField" resolution (nameText field)
   resultTy <- freshMetaTv
-  evidence <- freshEvVar
-  let expectedMethodTy = TcFunTy recordTy resultTy
-      methodEquality = mkWantedCt (EqPred methodTy expectedMethodTy) evidence (OccurrenceOf "getField") sp
-      pending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
-  pure (annotateSyntaxMethodName expectedMethodTy evidence pending field, resultTy, methodCts <> [methodEquality])
+  (annotateMethod, methodCts) <- useSyntaxMethodAt sp "getField" (TcFunTy recordTy resultTy) instantiated
+  pure (annotateMethod field, resultTy, methodCts)
 
 -- | An overloaded label applies the fromLabel syntax term at the label, as
 -- GHC does. The expression @#x@ is @fromLabel \@"x"@. The type of fromLabel
@@ -2821,7 +2776,7 @@ instantiateAtLabel sp methodName resolution labelText = do
         pure (instType inst, instTypeArgs inst, instSpecifiedArgs inst, instPreds inst)
       Just (TcMonoIdBinder ty) -> pure (ty, [], [], [])
       Nothing -> abortTc ("resolved " <> T.unpack methodName <> " is missing from the type environment: " <> show (resolutionTarget resolution))
-  methodCts <- mapM (predToCt sp methodName) predicates
+  methodCts <- mapM (newWanted (OccurrenceOf methodName) sp) predicates
   labelCts <-
     case specifiedArgs of
       labelArg : _ -> do
@@ -2835,9 +2790,8 @@ instantiateAtLabel sp methodName resolution labelText = do
         pure []
   pure (methodTy, typeArgs, methodCts <> labelCts)
   where
-    deferredEquality (left, right) = do
-      evidence <- freshEvVar
-      pure (mkWantedCt (EqPred left right) evidence (OccurrenceOf methodName) sp)
+    deferredEquality (left, right) =
+      newWanted (OccurrenceOf methodName) sp (EqPred left right)
 
 inferTuple :: Maybe SourceSpan -> Name -> TupleFlavor -> [Maybe Expr] -> TcM (Expr, TcType, WantedConstraints)
 inferTuple sp syntax flavor elems = do
@@ -2869,9 +2823,7 @@ inferTuple sp syntax flavor elems = do
     fieldKind expected ty = do
       kind <- tcTypeKind ty
       deferred <- unifyDeferring sp (AppOrigin sp) kind expected
-      forM deferred $ \(left, right) -> do
-        evidence <- freshEvVar
-        pure (mkWantedCt (EqPred left right) evidence (AppOrigin sp) sp)
+      mapM (uncurry (wantedEq sp)) deferred
     inferElem Nothing = do
       ty <- freshMetaTv
       pure (Nothing, ty, mempty)
@@ -2889,17 +2841,13 @@ inferTuple sp syntax flavor elems = do
 inferOverloadedList :: Maybe SourceSpan -> Name -> Name -> Resolved -> [Expr] -> TcM (Expr, TcType, WantedConstraints)
 inferOverloadedList sp syntax method resolution items = do
   (items', listPending, listTy, listCts) <- inferListParts Nothing sp items
-  (methodTy, typeArgs, methodCts) <- inferResolvedSyntaxMethod sp "fromListN" resolution
   kinds <- getKinds
   intTyCon <- wiredTyCon tcWiringIntTyCon (typeKind kinds)
   resultTy <- freshMetaTv
-  equalityEvidence <- freshEvVar
-  let expectedMethodTy = TcFunTy (TcTyCon intTyCon []) (TcFunTy listTy resultTy)
-      methodEquality = mkWantedCt (EqPred methodTy expectedMethodTy) equalityEvidence (OccurrenceOf "fromListN") sp
-      methodPending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
-      resultPending = pendingAnnotation resultTy [] [] []
-      list = EList (Just (fromTcAnnotation resultPending)) (annotatePendingName listPending syntax) (Just (annotateSyntaxMethodName expectedMethodTy equalityEvidence methodPending method)) items'
-  pure (atSpan sp list, resultTy, listCts <> simpleWanteds (methodCts <> [methodEquality]))
+  (annotateMethod, methodCts) <- checkSyntaxMethod sp "fromListN" resolution (TcFunTy (TcTyCon intTyCon []) (TcFunTy listTy resultTy))
+  let resultPending = pendingAnnotation resultTy [] [] []
+      list = EList (Just (fromTcAnnotation resultPending)) (annotatePendingName listPending syntax) (Just (annotateMethod method)) items'
+  pure (atSpan sp list, resultTy, listCts <> simpleWanteds methodCts)
 
 -- | An arithmetic sequence under OverloadedLists applies fromList to an
 -- ordinary list.
@@ -2909,14 +2857,10 @@ inferOverloadedList sp syntax method resolution items = do
 inferOverloadedSequence :: Maybe SourceSpan -> Name -> Resolved -> ArithSeq -> TcM (Expr, TcType, WantedConstraints)
 inferOverloadedSequence sp method resolution arithSeq = do
   (arithSeq', listTy, listCts) <- inferArithSeqNode sp arithSeq
-  (methodTy, typeArgs, methodCts) <- inferResolvedSyntaxMethod sp "fromList" resolution
   resultTy <- freshMetaTv
-  equalityEvidence <- freshEvVar
-  let expectedMethodTy = TcFunTy listTy resultTy
-      methodEquality = mkWantedCt (EqPred methodTy expectedMethodTy) equalityEvidence (OccurrenceOf "fromList") sp
-      methodPending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
-      sequence' = EArithSeq (Just resultTy) (Just (annotateSyntaxMethodName expectedMethodTy equalityEvidence methodPending method)) arithSeq'
-  pure (atSpan sp sequence', resultTy, listCts <> simpleWanteds (methodCts <> [methodEquality]))
+  (annotateMethod, methodCts) <- checkSyntaxMethod sp "fromList" resolution (TcFunTy listTy resultTy)
+  let sequence' = EArithSeq (Just resultTy) (Just (annotateMethod method)) arithSeq'
+  pure (atSpan sp sequence', resultTy, listCts <> simpleWanteds methodCts)
 
 inferList :: Maybe SourceSpan -> Name -> [Expr] -> TcM (Expr, TcType, WantedConstraints)
 inferList = inferListWithExpected Nothing
@@ -2931,7 +2875,7 @@ inferListWithExpected expected sp syntax elems = do
 inferListParts :: Maybe TcType -> Maybe SourceSpan -> [Expr] -> TcM ([Expr], TcAnnotation, TcType, WantedConstraints)
 inferListParts expected sp elems = do
   (nilCon, nilInstantiation) <- instantiateListConstructor sp tcWiringNilDataCon
-  nilCts <- mapM (predToCt sp (tyConName nilCon)) (instPreds nilInstantiation)
+  nilCts <- mapM (newWanted (OccurrenceOf (tyConName nilCon)) sp) (instPreds nilInstantiation)
   case elems of
     [] -> do
       let listTy = instType nilInstantiation
@@ -2939,7 +2883,7 @@ inferListParts expected sp elems = do
       pure ([], pending, listTy, simpleWanteds nilCts)
     _ -> do
       (consCon, consInstantiation) <- instantiateListConstructor sp tcWiringConsDataCon
-      consPredicateCts <- mapM (predToCt sp (tyConName consCon)) (instPreds consInstantiation)
+      consPredicateCts <- mapM (newWanted (OccurrenceOf (tyConName consCon)) sp) (instPreds consInstantiation)
       case instType consInstantiation of
         TcFunTy sourceElemTy (TcFunTy sourceTailTy sourceResultTy) -> do
           case expected of
@@ -2954,9 +2898,9 @@ inferListParts expected sp elems = do
                 (_, ty, _, elemSp) : _ -> (ty, elemSp)
                 [] -> (sourceElemTy, sp)
               pending = pendingAnnotation sourceResultTy [sourceElemTy] [] []
-          firstConstructorCt <- constructorEqualityCt firstElemSp firstElemTy sourceElemTy
-          nilConstructorCt <- constructorEqualityCt sp (instType nilInstantiation) sourceTailTy
-          resultConstructorCt <- constructorEqualityCt sp sourceResultTy sourceTailTy
+          firstConstructorCt <- wantedEq firstElemSp firstElemTy sourceElemTy
+          nilConstructorCt <- wantedEq sp (instType nilInstantiation) sourceTailTy
+          resultConstructorCt <- wantedEq sp sourceResultTy sourceTailTy
           elementEqualityCts <- mapM (elementEqualityCt firstElemSp firstElemTy) (drop 1 results)
           -- A given equality can be the only proof that an element has the
           -- element type of the list, as for a checked element. An element
@@ -2977,16 +2921,13 @@ inferListParts expected sp elems = do
         (elemExpr', elemTy, elemCts) <- checkExpr expectedElemTy elemExpr
         -- A given equality can be the only proof that the element has the
         -- expected element type, so the element takes the cast of that proof.
-        equality <- wantedDoEq elemSp expectedElemTy elemTy
+        equality <- wantedEq elemSp expectedElemTy elemTy
         pure (annotateExprCast expectedElemTy (ctEvVar equality) elemExpr', expectedElemTy, elemCts <> simpleWanted equality, elemSp)
       Nothing -> do
         (elemExpr', elemTy, elemCts) <- inferExpr elemExpr
         pure (elemExpr', elemTy, elemCts, elemSp)
       where
         elemSp = exprSpan elemExpr <|> sp
-    constructorEqualityCt loc left right = do
-      ev <- freshEvVar
-      pure (mkWantedCt (EqPred left right) ev (AppOrigin loc) loc)
     elementEqualityCt firstElemSp firstElemTy (_, elemTy, _, elemSp) = do
       ev <- freshEvVar
       pure $
@@ -3028,14 +2969,29 @@ inferResolvedArithSeq :: Maybe SourceSpan -> Resolved -> ArithSeq -> TcM (ArithS
 inferResolvedArithSeq sp resolution arithSeq = do
   (arithSeq', argumentTypes, argumentCts) <- inferArithSeqForm arithSeq
   let methodName = displayIdentifier (resolutionIdentifier resolution)
-  (methodTy, typeArgs, methodCts) <- inferResolvedSyntaxMethod sp methodName resolution
   resultTy <- freshMetaTv
-  equalityEvidence <- freshEvVar
-  let expectedMethodTy = foldr TcFunTy resultTy argumentTypes
-      methodEquality = mkWantedCt (EqPred methodTy expectedMethodTy) equalityEvidence (OccurrenceOf methodName) sp
-      methodPending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
-      annotated = mapArithSeqMethod (annotateSyntaxMethodName expectedMethodTy equalityEvidence methodPending) arithSeq'
-  pure (annotated, resultTy, argumentCts <> simpleWanteds (methodCts <> [methodEquality]))
+  (annotateMethod, methodCts) <- checkSyntaxMethod sp methodName resolution (foldr TcFunTy resultTy argumentTypes)
+  let annotated = mapArithSeqMethod annotateMethod arithSeq'
+  pure (annotated, resultTy, argumentCts <> simpleWanteds methodCts)
+
+-- | Check a resolved syntax method, such as @>>=@ or ifThenElse, against
+-- the type that the syntax uses it at. The result is the annotation of the
+-- method name and the constraints.
+checkSyntaxMethod :: Maybe SourceSpan -> Text -> Resolved -> TcType -> TcM (Name -> Name, [Ct])
+checkSyntaxMethod sp methodName resolution expectedTy =
+  inferResolvedSyntaxMethod sp methodName resolution >>= useSyntaxMethodAt sp methodName expectedTy
+
+-- | Use an instantiated syntax method at the type that the syntax gives.
+--
+-- The method name gets its checked type, and the cast onto the type that
+-- the syntax uses it at. The cast goes first. The method is equated as
+-- @method ~ (action -> continuation -> block)@, so the proof runs forwards.
+-- A given equality can be what makes the method fit the syntax.
+useSyntaxMethodAt :: Maybe SourceSpan -> Text -> TcType -> (TcType, [TcType], [Ct]) -> TcM (Name -> Name, [Ct])
+useSyntaxMethodAt sp methodName expectedTy (methodTy, typeArgs, methodCts) = do
+  equality <- newWanted (OccurrenceOf methodName) sp (EqPred methodTy expectedTy)
+  let pending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
+  pure (addNameTc (fromTcAnnotation pending) . addNameCast expectedTy (ctEvVar equality), methodCts <> [equality])
 
 -- | Instantiate a resolved syntax method such as enumFrom or ifThenElse.
 inferResolvedSyntaxMethod :: Maybe SourceSpan -> Text -> Resolved -> TcM (TcType, [TcType], [Ct])
@@ -3044,7 +3000,7 @@ inferResolvedSyntaxMethod sp methodName resolution = do
   case mBinder of
     Just (TcIdBinder scheme _) -> do
       inst <- instantiateWithArgs scheme
-      cts <- mapM (predToCt sp methodName) (instPreds inst)
+      cts <- mapM (newWanted (OccurrenceOf methodName) sp) (instPreds inst)
       pure (instType inst, instTypeArgs inst, cts)
     Just (TcMonoIdBinder ty) -> pure (ty, [], [])
     Nothing ->
@@ -3156,8 +3112,8 @@ inferListCompParallel sp body branches = do
     equate (key, fieldTy) = do
       binder <- lookupTermKey key
       case binder of
-        Just (TcMonoIdBinder boundTy) -> pure <$> wantedDoEq sp boundTy fieldTy
-        Just (TcIdBinder (ForAll [] [] boundTy) _) -> pure <$> wantedDoEq sp boundTy fieldTy
+        Just (TcMonoIdBinder boundTy) -> pure <$> wantedEq sp boundTy fieldTy
+        Just (TcIdBinder (ForAll [] [] boundTy) _) -> pure <$> wantedEq sp boundTy fieldTy
         _ -> do
           emitError sp (OtherError "a variable of a parallel list comprehension branch must have a monomorphic type")
           pure []
@@ -3251,11 +3207,9 @@ inferCompQuals listTyCon' ambient0 quals0 body0 action = do
           outerResultTy <- freshMetaTv
           pushTcLevel $ do
             patCheck <- checkPattern ambient pat elemTy
-            ev <- freshEvVar
-            let srcSp = exprSpan src <|> ambient
-                srcListTy = TcTyCon listTyCon' [elemTy]
-                srcListCt = mkWantedCt (EqPred srcTy srcListTy) ev (AppOrigin srcSp) srcSp
-                src'' = annotateGeneratorCast srcListTy ev src'
+            let srcListTy = TcTyCon listTyCon' [elemTy]
+            srcListCt <- wantedEq (exprSpan src <|> ambient) srcTy srcListTy
+            let src'' = annotateGeneratorCast srcListTy (ctEvVar srcListCt) src'
             -- A let statement can use a variable of the pattern, thus the
             -- source fixes the types of the variables before that.
             withClosedScopeGivens (unifyWithoutGivens (srcCts <> simpleWanted srcListCt))
@@ -3272,22 +3226,18 @@ inferCompQuals listTyCon' ambient0 quals0 body0 action = do
                     -- [i | There i <- xs]@, the outer given gives @i@ a type
                     -- of the enclosing scope.
                     let resultTy = outerResultTy
-                    resultEv <- freshEvVar
-                    let bodySp = exprSpan body' <|> ambient
-                        resultCt = mkWantedCt (EqPred bodyTy resultTy) resultEv (AppOrigin bodySp) bodySp
+                    resultCt <- wantedEq (exprSpan body' <|> ambient) bodyTy resultTy
                     remainingCts <- solvePatternBranch ambient patCheck (bodyCts <> simpleWanted resultCt)
-                    pure (CompGen tc pat' src'' : rest', CompHead (annotateBranchCast resultTy resultEv body') resultTy, srcCts <> simpleWanted srcListCt <> remainingCts)
+                    pure (CompGen tc pat' src'' : rest', CompHead (annotateBranchCast resultTy (ctEvVar resultCt) body') resultTy, srcCts <> simpleWanted srcListCt <> remainingCts)
               _ -> do
                 remainingCts <- solvePatternBranch ambient patCheck bodyCts
                 pure (CompGen tc pat' src'' : rest', result, srcCts <> simpleWanted srcListCt <> remainingCts)
         CompGuard tc guard -> do
           (guard', guardTy, guardCts) <- inferExpr guard
-          ev <- freshEvVar
           expectedBoolTy <- boolType
-          let guardSp = exprSpan guard <|> ambient
-              guardCt = mkWantedCt (EqPred guardTy expectedBoolTy) ev (AppOrigin guardSp) guardSp
+          guardCt <- wantedEq (exprSpan guard <|> ambient) guardTy expectedBoolTy
           (rest', result, bodyCts) <- go ambient rest end
-          pure (CompGuard tc (annotateBranchCast expectedBoolTy ev guard') : rest', result, guardCts <> simpleWanted guardCt <> bodyCts)
+          pure (CompGuard tc (annotateBranchCast expectedBoolTy (ctEvVar guardCt) guard') : rest', result, guardCts <> simpleWanted guardCt <> bodyCts)
         CompLetDecls tc decls -> do
           (decls', (rest', result), _, bodyCts) <-
             inferLocalDecls inferExpr decls $ do
@@ -3355,7 +3305,7 @@ inferCompQuals listTyCon' ambient0 quals0 body0 action = do
               keyArgTys = [TcFunTy tupleTy keyTy | (_, keyTy, _) <- maybeToList keyPart]
               expectedTy = foldr TcFunTy (TcFunTy (listOf tupleTy) resultTy) keyArgTys
               functionSp = exprSpan function <|> qualSp
-          functionCt <- wantedDoEq functionSp functionTy expectedTy
+          functionCt <- wantedEq functionSp functionTy expectedTy
           let rebind :: TcM a -> TcM a
               rebind action'
                 | isGroup = foldr (\(key, ty) -> rebindTermEnv key (TcMonoIdBinder (listOf ty))) action' (zip keys binderTys)
@@ -3451,7 +3401,7 @@ inferLastDoStmt expected ambient stmt =
         Nothing -> pure ([DoExpr method body'], bodyTy, cts)
         Just expectedTy -> do
           -- The continuation must have the type that the do method requires.
-          equality <- wantedDoEq ambient expectedTy bodyTy
+          equality <- wantedEq ambient expectedTy bodyTy
           pure ([DoExpr method (annotateExprCast expectedTy (ctEvVar equality) body')], expectedTy, cts <> simpleWanted equality)
     _ -> do
       emitError ambient (OtherError "the last statement in a do block must be an expression")
@@ -3491,8 +3441,8 @@ inferDoStmt end expected ambient stmt rest =
         patCheck <- checkPattern ambient pat itemTy
         (rest', resultTy, restCts) <-
           withPatternScope patCheck (inferDoStmtsEnd end expected ambient rest)
-        actionEq <- wantedDoEq ambient actionTy (TcAppTy monadTy itemTy)
-        resultEq <- wantedDoEq ambient resultTy (TcAppTy monadTy resultItemTy)
+        actionEq <- wantedEq ambient actionTy (TcAppTy monadTy itemTy)
+        resultEq <- wantedEq ambient resultTy (TcAppTy monadTy resultItemTy)
         monadCt <- wantedMonad ambient monadTy
         let pat' = annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck)
         remainingCts <- solvePatternBranch ambient patCheck restCts
@@ -3507,8 +3457,8 @@ inferDoStmt end expected ambient stmt rest =
       resultItemTy <- freshMetaTv
       (action', actionTy, actionCts) <- inferExprAt ambient action
       (rest', resultTy, restCts) <- inferDoStmtsEnd end expected ambient rest
-      actionEq <- wantedDoEq ambient actionTy (TcAppTy monadTy itemTy)
-      resultEq <- wantedDoEq ambient resultTy (TcAppTy monadTy resultItemTy)
+      actionEq <- wantedEq ambient actionTy (TcAppTy monadTy itemTy)
+      resultEq <- wantedEq ambient resultTy (TcAppTy monadTy resultItemTy)
       monadCt <- wantedMonad ambient monadTy
       pure
         ( DoExpr method action' : rest',
@@ -3597,8 +3547,8 @@ inferRecStmt end expected ambient parts rest = do
       innerTy = TcAppTy monadTy tupleTy
       knotTy = TcFunTy tupleTy innerTy
       mfixTy = TcFunTy knotTy innerTy
-  (mfixPending, mfixEv, mfixCts) <- inferDoMethod ambient "mfix" mfixResolution mfixTy
-  (returnPending, returnEv, returnCts) <- inferDoMethod ambient "return" returnResolution knotTy
+  (annotateMfix, mfixCts) <- checkSyntaxMethod ambient "mfix" mfixResolution mfixTy
+  (annotateReturn, returnCts) <- checkSyntaxMethod ambient "return" returnResolution knotTy
   prepareScrutinee (mfixCts <> returnCts)
   (stmts', _, innerCts) <-
     withRecBinders (zip keys binderTys) $
@@ -3607,18 +3557,18 @@ inferRecStmt end expected ambient parts rest = do
   restExpected <- freshMetaTv
   blockTy <- maybe freshMetaTv pure expected
   let bindTy = TcFunTy innerTy (TcFunTy (TcFunTy tupleTy restExpected) blockTy)
-  (bindPending, bindEv, bindCts) <- inferDoMethod ambient ">>=" bindResolution bindTy
+  (annotateBind, bindCts) <- checkSyntaxMethod ambient ">>=" bindResolution bindTy
   prepareScrutinee bindCts
   (rest', restTy, restCts) <-
     withLocalKeys [(key, TcMonoIdBinder ty) | (key, ty) <- zip keys binderTys] $
       inferDoStmtsEnd end (Just restExpected) ambient rest
-  resultEquality <- wantedDoEq ambient restTy restExpected
+  resultEquality <- wantedEq ambient restTy restExpected
   let tuplePending = pendingAnnotation tupleTy binderTys [] [innerTy]
       methods' =
         DoRecMethods
-          (annotateSyntaxMethodName mfixTy mfixEv mfixPending mfixName)
-          (annotateSyntaxMethodName knotTy returnEv returnPending returnName)
-          (annotateSyntaxMethodName bindTy bindEv bindPending bindName)
+          (annotateMfix mfixName)
+          (annotateReturn returnName)
+          (annotateBind bindName)
       recTc = TcRecStmt (fromTcAnnotation tuplePending) [(key, fromTcAnnotation occurrence) | (key, occurrence) <- knotOccurrences]
       stmt' = maybe id (DoRecKnot . fst) (recKnot parts) (DoRecStmt (Just recTc) (Just methods') stmts')
   pure
@@ -3655,12 +3605,12 @@ finishRecGroup sp innerTy binders = do
     equate (name, key, knotTy) = do
       binder <- lookupTermKey key
       case binder of
-        Just (TcMonoIdBinder boundTy) -> pure <$> wantedDoEq sp boundTy knotTy
-        Just (TcIdBinder (ForAll [] [] boundTy) _) -> pure <$> wantedDoEq sp boundTy knotTy
+        Just (TcMonoIdBinder boundTy) -> pure <$> wantedEq sp boundTy knotTy
+        Just (TcIdBinder (ForAll [] [] boundTy) _) -> pure <$> wantedEq sp boundTy knotTy
         Just TcIdBinder {} -> do
           (pending, boundTy, cts) <- inferNameOccurrence sp (qualifyName Nothing name)
           mapM_ (recordRecKnotOccurrence key) pending
-          equality <- wantedDoEq sp boundTy knotTy
+          equality <- wantedEq sp boundTy knotTy
           pure (cts <> [equality])
         Nothing -> abortTc ("rec group variable missing from type environment: " <> show key)
 
@@ -3671,11 +3621,11 @@ inferResolvedDoExpr end expected ambient method resolution action rest = do
   blockTy <- maybe freshMetaTv pure expected
   (action', actionTy, actionCts) <- inferExprAt ambient action
   let thenTy = TcFunTy actionTy (TcFunTy restExpected blockTy)
-  (pending, methodEv, methodCts) <- inferDoMethod ambient ">>" resolution thenTy
+  (annotateMethod, methodCts) <- checkSyntaxMethod ambient ">>" resolution thenTy
   prepareScrutinee (wcSimple actionCts <> methodCts)
   (rest', restTy, restCts) <- inferDoStmtsEnd end (Just restExpected) ambient rest
-  resultEquality <- wantedDoEq ambient restTy restExpected
-  let stmt' = DoExpr (Just (annotateSyntaxMethodName thenTy methodEv pending method)) action'
+  resultEquality <- wantedEq ambient restTy restExpected
+  let stmt' = DoExpr (Just (annotateMethod method)) action'
   pure (stmt' : rest', blockTy, actionCts <> restCts <> simpleWanteds (methodCts <> [resultEquality]))
 
 -- | Check a bind statement. The resolver gives the @fail@ method when the
@@ -3700,13 +3650,13 @@ inferResolvedDoBind end expected ambient method resolution failMethod pat action
   blockTy <- maybe freshMetaTv pure expected
   (action', actionTy, actionCts) <- inferExprAt ambient action
   let bindTy = TcFunTy actionTy (TcFunTy (TcFunTy itemTy restExpected) blockTy)
-  (pending, methodEv, methodCts) <- inferDoMethod ambient ">>=" resolution bindTy
+  (annotateMethod, methodCts) <- checkSyntaxMethod ambient ">>=" resolution bindTy
   prepareScrutinee (wcSimple actionCts <> methodCts)
   pushTcLevel $ do
     patCheck <- checkPattern ambient pat itemTy
     (rest', restTy, restCts) <-
       withPatternScope patCheck (inferDoStmtsEnd end (Just restExpected) ambient rest)
-    resultEquality <- wantedDoEq ambient restTy restExpected
+    resultEquality <- wantedEq ambient restTy restExpected
     failure <-
       case failMethod of
         Nothing -> pure Nothing
@@ -3716,11 +3666,11 @@ inferResolvedDoBind end expected ambient method resolution failMethod pat action
             then do
               messageTy <- stringType
               let failTy = TcFunTy messageTy restExpected
-              (failPending, failEv, failCts) <- inferDoMethod ambient "fail" failResolution failTy
-              pure (Just (annotateSyntaxMethodName failTy failEv failPending failName, failCts))
+              (annotateFail, failCts) <- checkSyntaxMethod ambient "fail" failResolution failTy
+              pure (Just (annotateFail failName, failCts))
             else pure Nothing
     let pat' = annotatePatternBindings (pcBindings patCheck) (checkedPattern patCheck)
-        methods' = DoBindMethods (annotateSyntaxMethodName bindTy methodEv pending method) (fst <$> failure)
+        methods' = DoBindMethods (annotateMethod method) (fst <$> failure)
         failCts = maybe [] snd failure
         stmt' = DoBind (Just methods') pat' action'
     remainingCts <- solvePatternBranch ambient patCheck (restCts <> simpleWanted resultEquality)
@@ -3735,9 +3685,7 @@ resolvedLiteralCts sp literalResolution argumentTy = do
   maybeInfo <- lookupResolvedTypeSyntax literalResolution
   case maybeInfo of
     Nothing -> pure []
-    Just info -> do
-      ev <- freshEvVar
-      pure [mkWantedCt (EqPred argumentTy (TcTyCon (tciTyCon info) [])) ev (LitOrigin sp) sp]
+    Just info -> pure <$> newWanted (LitOrigin sp) sp (EqPred argumentTy (TcTyCon (tciTyCon info) []))
 
 -- | The types that each command of one @proc@ expression uses.
 data CmdEnv = CmdEnv
@@ -3884,7 +3832,7 @@ checkCmd ambient env stackTy resultTy command =
       pure (typed (CmdLet decls' body'), cts)
     -- A do command takes no arguments.
     CmdDo stmts -> do
-      stackEq <- wantedDoEq ambient stackTy (cmdUnit env)
+      stackEq <- wantedEq ambient stackTy (cmdUnit env)
       (stmts', cts) <- checkCmdStmts ambient env resultTy Nothing stmts
       pure (typed (CmdDo stmts'), simpleWanted stackEq <> cts)
     -- Each branch has the stack and the result of the command.
@@ -3904,7 +3852,7 @@ checkCmd ambient env stackTy resultTy command =
     CmdLam pats body -> do
       argumentTys <- mapM (const (freshMetaTvOfKind (cmdTypeKind env))) pats
       restTy <- freshMetaTvOfKind (cmdTypeKind env)
-      stackEq <- wantedDoEq ambient stackTy (foldr (cmdPairType env) restTy argumentTys)
+      stackEq <- wantedEq ambient stackTy (foldr (cmdPairType env) restTy argumentTys)
       pushTcLevel $ do
         patCheck <- checkFunctionPatterns ambient (zip pats argumentTys)
         (body', bodyCts) <- withPatternScope patCheck (checkCmd ambient env restTy resultTy body)
@@ -4014,7 +3962,7 @@ checkCmdExpr :: Maybe SourceSpan -> TcType -> Expr -> TcM (Expr, WantedConstrain
 checkCmdExpr ambient expected expr = do
   let sp = exprSpan expr <|> ambient
   (expr', actual, cts) <- checkExpr expected expr
-  equality <- wantedDoEq sp expected actual
+  equality <- wantedEq sp expected actual
   pure (annotateExprCast expected (ctEvVar equality) expr', cts <> simpleWanted equality)
 
 -- | What comes after the last statement of a list of command statements.
@@ -4104,36 +4052,18 @@ finishCmdRecGroup sp binders = concat <$> mapM equate binders
     equate (key, groupTy) = do
       binder <- lookupTermKey key
       case binder of
-        Just (TcMonoIdBinder boundTy) -> pure <$> wantedDoEq sp boundTy groupTy
-        Just (TcIdBinder (ForAll [] [] boundTy) _) -> pure <$> wantedDoEq sp boundTy groupTy
+        Just (TcMonoIdBinder boundTy) -> pure <$> wantedEq sp boundTy groupTy
+        Just (TcIdBinder (ForAll [] [] boundTy) _) -> pure <$> wantedEq sp boundTy groupTy
         Just _ -> do
           emitError sp (OtherError "a rec statement of a do command cannot bind a variable with a polytype")
           pure []
         Nothing -> pure []
 
--- | Instantiate the method that sequences a do statement and equate it with
--- the expected type. The evidence of that equality is the cast the
--- desugarer puts on the method: a given equality can be what makes the
--- method fit the statement.
-inferDoMethod :: Maybe SourceSpan -> Text -> Resolved -> TcType -> TcM (TcAnnotation, EvVar, [Ct])
-inferDoMethod sp methodName resolution expectedTy = do
-  (methodTy, typeArgs, methodCts) <- inferResolvedSyntaxMethod sp methodName resolution
-  ev <- freshEvVar
-  let methodEq = mkWantedCt (EqPred methodTy expectedTy) ev (OccurrenceOf methodName) sp
-      pending = pendingAnnotation methodTy typeArgs (map ctEvVar methodCts) []
-  pure (pending, ev, methodCts <> [methodEq])
-
-wantedDoEq :: Maybe SourceSpan -> TcType -> TcType -> TcM Ct
-wantedDoEq sp actual expected = do
-  ev <- freshEvVar
-  pure (mkWantedCt (EqPred actual expected) ev (AppOrigin sp) sp)
-
 wantedMonad :: Maybe SourceSpan -> TcType -> TcM Ct
 wantedMonad sp monadTy = do
-  ev <- freshEvVar
   maybeMonad <- lookupTyCon "Monad"
   case maybeMonad of
-    Just monadInfo -> pure (mkWantedCt (ClassPred (tciTyCon monadInfo) [monadTy]) ev (AppOrigin sp) sp)
+    Just monadInfo -> newWanted (AppOrigin sp) sp (ClassPred (tciTyCon monadInfo) [monadTy])
     Nothing -> abortTc "missing checked type constructor for Monad"
 
 compStmtSpan :: CompStmt -> Maybe SourceSpan

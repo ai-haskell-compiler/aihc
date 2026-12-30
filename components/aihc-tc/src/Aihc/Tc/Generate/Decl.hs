@@ -3115,7 +3115,7 @@ solveInstanceDefaultSignature className givens predicates = do
   pure (Map.elems solved)
   where
     go solved pending = do
-      improvable <- mapM (\(_, predicate) -> (\evidence -> mkWantedCt predicate evidence (InstOrigin className) Nothing) <$> freshEvVar) pending
+      improvable <- mapM (newWanted (InstOrigin className) Nothing . snd) pending
       _ <- improveFunDeps givens improvable
       before <- mapM (zonkPred . snd) pending
       attempts <- mapM (\(index, predicate) -> (index,predicate,) <$> attemptInstanceConstraint className givens predicate) pending
@@ -3182,13 +3182,12 @@ superClassFromInstance className givens predicate =
     -- shares the dictionaries of an instance cycle.
     ClassPred {} | not (null givens) -> do
       saved <- saveTcSnapshot
-      evidenceVariable <- freshEvVar
-      let constraint = mkWantedCt predicate evidenceVariable (InstOrigin className) Nothing
+      constraint <- newWanted (InstOrigin className) Nothing predicate
       reduced <- reduceByInstance IgnoreGivens givens constraint
       solved <- case reduced of
         Just parts -> all isSolved <$> mapM (solveDictWithGivens givens) parts
         Nothing -> pure False
-      evidence <- if solved then lookupEvidence evidenceVariable >>= traverse expand else pure Nothing
+      evidence <- if solved then lookupEvidence (ctEvVar constraint) >>= traverse expand else pure Nothing
       case evidence of
         Just term -> pure (Just term)
         Nothing -> do
@@ -3214,8 +3213,7 @@ superClassFromInstance className givens predicate =
 -- The stuck result keeps the evidence variable of the attempt.
 attemptInstanceConstraint :: Text -> [Pred] -> Pred -> TcM (Either (Ct, EvVar) EvTerm)
 attemptInstanceConstraint className givens predicate = do
-  evidenceVariable <- freshEvVar
-  let constraint = mkWantedCt predicate evidenceVariable (InstOrigin className) Nothing
+  constraint <- newWanted (InstOrigin className) Nothing predicate
   result <- case predicate of
     EqPred {} -> do
       equality <- withGivenPredicates givens (solveEquality constraint)
@@ -3225,11 +3223,11 @@ attemptInstanceConstraint className givens predicate = do
     _ -> solveDictWithGivens givens constraint
   case result of
     DictSolved -> do
-      evidence <- lookupEvidence evidenceVariable
+      evidence <- lookupEvidence (ctEvVar constraint)
       case evidence of
         Just term -> pure (Right term)
         Nothing -> missingTypeInfo ("superclass evidence for " <> T.unpack className)
-    DictStuck stuck -> pure (Left (stuck, evidenceVariable))
+    DictStuck stuck -> pure (Left (stuck, ctEvVar constraint))
 
 tcClassDeclBodies :: Decl -> TcM Decl
 tcClassDeclBodies (DeclSourceSpan ann inner) =
@@ -3394,13 +3392,10 @@ instanceMethodScope instanceScope signatures name givens (ForAll _ predicates ex
       -- ()@, the kind of @q@ is then @z -> Type@. The instantiation must
       -- replace that @z@ too, thus it needs the zonked kinds.
       instantiated <- instantiateWithArgs =<< zonkSchemeKinds scheme
-      evidence <- freshEvVar
-      let span' = surfaceTypeSpan signature
-          origin = SigOrigin span'
-          equality = mkWantedCt (EqPred (instType instantiated) expected) evidence origin span'
-      constraints <- forM (instPreds instantiated) $ \predicate -> do
-        ev <- freshEvVar
-        pure (mkWantedCt predicate ev origin span')
+      let newSigWanted = newWanted (SigOrigin span') span'
+          span' = surfaceTypeSpan signature
+      equality <- newSigWanted (EqPred (instType instantiated) expected)
+      constraints <- mapM newSigWanted (instPreds instantiated)
       solveBodyConstraintsWithGivens (givens <> predicates) (simpleWanteds (equality : constraints))
       arguments <- mapM zonkType (instTypeArgs instantiated)
       -- A variable that the signature type and context do not mention
@@ -4086,8 +4081,7 @@ tcDeclComponent signatures groups = do
           ((inferred, predicates), failed) <- withErrorTracking $ do
             inferred <- forM (zip functions placeholders) $ \((_, _, matches, _), (_, placeholder)) -> do
               (matches', ty, constraints) <- tcMatches matches
-              evidence <- freshEvVar
-              let tie = mkWantedCt (EqPred placeholder ty) evidence (LetOrigin Nothing) Nothing
+              tie <- newWanted (LetOrigin Nothing) Nothing (EqPred placeholder ty)
               pure (matches', ty, simpleWanted tie <> constraints)
             let types = [ty | (_, ty, _) <- inferred]
                 wanteds = mconcat [cts | (_, _, cts) <- inferred]
@@ -4209,9 +4203,7 @@ tcTopLevelPatternBind sigs groupId d pat rhs = do
       (pat', bindings, patternCts) <- checkPatternBinding sp pat rhsTy
       tieCts <- forM bindings $ \(name, ty) ->
         case [placeholderTy | (binder, _, placeholderTy, _) <- placeholders, binder == name] of
-          placeholderTy : _ -> do
-            ev <- freshEvVar
-            pure [mkWantedCt (EqPred placeholderTy ty) ev (LetOrigin sp) sp]
+          placeholderTy : _ -> pure <$> newWanted (LetOrigin sp) sp (EqPred placeholderTy ty)
           [] -> pure []
       solveResult <- solveWanteds (rhsCts <> patternCts <> simpleWanteds (concat tieCts))
       -- The monomorphism restriction leaves a pattern binding without
@@ -5266,11 +5258,8 @@ tcFunctionInferWith shape key displayName matches = do
       (matches', ty, cts') <- tcMatches matches
       -- A recursive use sees the placeholder. The placeholder and the
       -- inferred type must be one type, else the use has a free result type.
-      evidence <- freshEvVar
-      let tie = mkWantedCt (EqPred placeholderTy ty) evidence (LetOrigin Nothing) Nothing
-      shapeCts <- forM shapePreds $ \predicate -> do
-        shapeEvidence <- freshEvVar
-        pure (mkWantedCt predicate shapeEvidence (LetOrigin Nothing) Nothing)
+      tie <- newWanted (LetOrigin Nothing) Nothing (EqPred placeholderTy ty)
+      shapeCts <- mapM (newWanted (LetOrigin Nothing) Nothing) shapePreds
       solveResult <- (if restricted then solveWanteds else solveInferredWanteds) (simpleWanteds (tie : shapeCts) <> cts')
       residualPreds <- (if restricted then restrictedResidualContexts True else generalizableResidualContexts) ty solveResult
       pure (matches', ty, residualPreds)
