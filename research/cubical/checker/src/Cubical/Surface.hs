@@ -4,6 +4,7 @@ module Cubical.Surface
     Declaration (..),
     Binder (..),
     Constructor (..),
+    Totality (..),
     Branch (..),
     Expr (..),
     Shape (..),
@@ -16,10 +17,15 @@ import Cubical.Core (Mode, Name)
 data Position = Position {positionLine :: !Int, positionColumn :: !Int}
 
 data Declaration
-  = Define Position Mode Name [Binder] Expr Expr
-  | Declare Position Name [Binder] Int [Constructor]
+  = Define Position Totality Mode Name [Binder] Expr Expr
+  | Declare Position Totality Name [Binder] Int [Constructor]
   | Evaluate Position Expr
   | Execute Position Expr
+
+-- | A partial definition can use its own name. The evaluation of a value of a
+-- partial data type possibly does not stop.
+data Totality = Total | Partial
+  deriving (Eq)
 
 -- | One name and its type.
 data Binder = Binder Mode Name Expr

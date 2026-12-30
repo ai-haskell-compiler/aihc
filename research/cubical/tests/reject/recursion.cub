@@ -1,0 +1,28 @@
+-- If a proof could use a partial definition, it would prove each statement.
+partial def wrong : Empty := wrong
+partial def wrongFor (A : U 0) : A := wrongFor A
+partial def wrongPath : (now zero : Partial Nat) = now (suc zero) := wrongPath
+partial def wrongType : U 0 := wrongType
+partial def wrongPair : Partial Nat * Nat := wrongPair
+
+-- If a type or a proof could use the result, `coe` could need a proof that does
+-- not exist. The code of `coe` does not evaluate the proof.
+partial data Proof (A B : U 0) : U 1 := proof (p : A = B)
+partial def loop : Proof Bool Nat := loop
+def get (x : Proof Bool Nat) : Bool = Nat := elim x { proof p. p }
+def number : Nat := elim loop { proof p. coe 0 1 (i. p i) true }
+def Family (x : Partial Bool) : U 0 := elim x { now b. Bool }
+def both : Partial Bool -> Partial Bool * Bool := \x. elim x { now b. (now b, b) }
+def function : Partial Bool -> Nat -> Bool := \x. elim x { now b. \n. b }
+def same (x : Partial Bool) : x = x := elim x return (x. x = x) { now b. refl }
+
+-- A usual definition cannot use its own name.
+def again (n : Nat) : Partial Nat := again n
+
+-- A type does not use a partial definition.
+partial def one : Partial Nat := now (suc zero)
+def unfold : one = now (suc zero) := refl
+
+-- The rules for run-time code and for recursive arguments do not change.
+partial def erasedLoop (erased n : Nat) : Partial Nat := now n
+partial data Function : U 0 := make (f : Function -> Function)

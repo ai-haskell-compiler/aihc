@@ -103,15 +103,28 @@ restrictContext values context =
 elaborateDeclaration :: Signature -> Declaration -> Check (Signature, Maybe Output)
 elaborateDeclaration known declaration =
   case declaration of
-    Define position mode name binders ty body -> do
+    Define position Partial _ name binders ty body -> do
       newName known position name
       (ty', _) <- inferType start (abstract Function binders ty)
-      body' <- check start (abstract (\_ binder _ -> Lambda binder) binders body) ty'
+      unless (givesPartial start ty') $
+        failAt
+          position
+          [ "The type of the partial definition `" <> name <> "` must end in a partial data type.",
+            "  Found type: " <> showTerm start ty'
+          ]
+      let recursive = insertEntry name (PartialDefinition ty' Nothing) known
+      body' <- check start {signature = recursive} (abstract lambda binders body) ty'
+      code <- runTimeCode recursive position ("The definition `" <> name <> "`") body'
+      Right (insertEntry name (PartialDefinition ty' (Just code)) known, Nothing)
+    Define position Total mode name binders ty body -> do
+      newName known position name
+      (ty', _) <- inferType start (abstract Function binders ty)
+      body' <- check start (abstract lambda binders body) ty'
       code <- if mode == Run then Just <$> runTimeCode known position ("The definition `" <> name <> "`") body' else Right Nothing
       Right (insertEntry name (Definition ty' body' code) known, Nothing)
-    Declare position name binders level constructors -> do
+    Declare position totality name binders level constructors -> do
       newName known position name
-      signature' <- declareData start position name binders level constructors
+      signature' <- declareData start position (totality == Partial) name binders level constructors
       Right (signature', Nothing)
     Evaluate _ expr -> do
       (term, _) <- infer start expr
@@ -122,8 +135,17 @@ elaborateDeclaration known declaration =
       Right (known, Just (ToRun code))
   where
     start = Context {signature = known, next = 0, locals = Map.empty, types = Map.empty, printed = Map.empty}
+    lambda _ binder _ = Lambda binder
     abstract former binders body =
       foldr (\(Binder mode binder ty) inner -> Expr (exprPosition inner) (former mode binder ty inner)) body binders
+
+-- | Is the type a partial data type, or a function type that ends in one?
+givesPartial :: Context -> Term -> Bool
+givesPartial context ty =
+  case evaluate context ty of
+    Pi _ _ domain codomain -> givesPartial (addTerm "_" domain context) (openTerm (Free (next context)) codomain)
+    Data name _ -> dataPartial (lookupData (signature context) name)
+    _ -> False
 
 -- | The code of a closed term. The text says which term it is.
 runTimeCode :: Signature -> Position -> String -> Term -> Check Code
@@ -140,13 +162,14 @@ newName known position name =
 -- | Check a data type. Each recursive argument must be strictly positive, and
 -- the universe of the data type must contain the type of each argument. A
 -- constructor can use the constructors before it.
-declareData :: Context -> Position -> Name -> [Binder] -> Int -> [Constructor] -> Check Signature
-declareData start position name binders level constructors = do
+declareData :: Context -> Position -> Bool -> Name -> [Binder] -> Int -> [Constructor] -> Check Signature
+declareData start position partial name binders level constructors = do
   (context, parameters) <- foldM addParameter (start, []) binders
   let withoutConstructors =
         DataInfo
           { dataParameters = [(mode, hint, ty) | (_, (mode, hint), ty) <- parameters],
             dataLevel = level,
+            dataPartial = partial,
             dataHigher = or [not (null dims) | Constructor _ _ _ dims _ <- constructors],
             dataConstructors = []
           }
@@ -341,6 +364,7 @@ inferVariable context position name =
     Nothing ->
       case Map.lookup name (entries (signature context)) of
         Just (Definition ty _ _) -> Right (Global name, ty)
+        Just (PartialDefinition ty _) -> Right (Global name, ty)
         Just (DataType info) -> Right (dataFunction context name info)
         Just (ConstructorOf owner)
           | null (dataParameters info) -> Right (constructorFunction context owner [] constructor)
@@ -485,6 +509,15 @@ eliminator context position value name parameters motive branches = do
     (extra : _, _) -> failAt position ["The branch for `" <> extra <> "` is not correct. `" <> name <> "` has no such constructor, or there are two branches."]
     (_, missing : _) -> failAt position ["There is no branch for the constructor `" <> missing <> "`."]
     _ -> Right ()
+  -- If not, a type or a proof could use a value that evaluation never gives.
+  let inner = addTerm "x" (Data name parameters) context
+      goal = apply Run motive (Free (next context))
+  unless (not (dataPartial info) || givesPartial inner goal) $
+    failAt
+      position
+      [ "`" <> name <> "` is a partial data type, thus the type of this `elim` must end in a partial data type.",
+        "  Found type: " <> showTerm inner goal
+      ]
   done <- foldM method Elimination {motiveOf = motive, methodsOf = Map.empty, resultsOf = Map.empty} (dataConstructors info)
   Right (Elim name parameters motive (map (methodsOf done Map.!) known) value)
   where
@@ -751,6 +784,8 @@ typeOfNeutral :: Context -> Term -> Term
 typeOfNeutral context term =
   case term of
     Free variable -> types context Map.! variable
+    Global name
+      | Just (PartialDefinition ty _) <- Map.lookup name (entries (signature context)) -> ty
     App _ function argument
       | Pi _ _ _ codomain <- typeOf function -> openTerm argument codomain
     First pair

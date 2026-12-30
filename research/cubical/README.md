@@ -19,7 +19,7 @@ This is not a part of the compiler, and CI does not run it.
 | 2 | Constructors of paths in data types, for example quotients | Done |
 | 3 | Erased arguments. `Glue` and constructors of paths are permitted only in erased code | Done |
 | 4 | GRIN from the erased program. `coe` becomes its value, and `hcom` becomes its base | Done |
-| 5 | General recursion, in a part of the language that types cannot use | Not started |
+| 5 | General recursion, in a part of the language that types cannot use | Done |
 
 ## The answer to the question
 
@@ -27,10 +27,15 @@ The language can produce GRIN, and no part of cubical type theory must exist at
 run time. The GRIN program has no interval, no path, no `coe`, no `hcom`, and no
 `Glue`. It uses the usual nodes of GRIN and no new operation.
 
-This answer has two conditions:
+This is also correct for programs with general recursion. They need one rule at
+run time, and Haskell has the same rule: an elimination evaluates its value.
+
+This answer has three conditions:
 
 - Run-time code must obey the rules of step 3. They exclude a function that uses
   `Glue` or a constructor of paths at run time.
+- Types and proofs cannot use the result of a program that possibly does not
+  stop. Refer to [What step 5 shows](#what-step-5-shows).
 - The study compares results, and it has no proof. Refer to
   [What step 4 shows](#what-step-4-shows).
 
@@ -152,13 +157,86 @@ add$elim (n :: BoxedRep Lifted) (value :: BoxedRep Lifted) -> BoxedRep Lifted =
       store (Csuc (result :: BoxedRep Lifted))
 ```
 
-The language is total, thus each evaluation order gives the same result. The
-code uses thunks, because step 5 adds functions that possibly do not stop.
+For a program without partial definitions, each evaluation order gives the same
+result. The code uses thunks, because the evaluation of an argument possibly does
+not stop if its type is partial.
 
 The evidence is a comparison of outputs. The script `scripts/grin.sh` runs each
 GRIN program with the GRIN interpreter and as native code. It compares the two
 outputs with the output of `run`. The GRIN lint of the compiler accepts all these
 programs.
+
+## What step 5 shows
+
+The mark `partial` adds data types and definitions for general recursion:
+
+| | Without the mark | With the mark `partial` |
+| --- | --- | --- |
+| Data type | The evaluation of each value stops | The evaluation of a value possibly does not stop |
+| Definition | It cannot use its own name | It can use its own name. Its type must end in a partial data type |
+| `elim` on the data type | The result can have each type | The type of the result must end in a partial data type |
+
+A type ends in a partial data type if it is this data type, or a function type
+that ends in it. For example, no person knows if this program stops for each
+number:
+
+```text
+partial data Partial (A : U 0) : U 0 := now (x : A)
+
+partial def collatz (n : Nat) : Partial Nat := ... collatz (halve n) ...
+```
+
+The second and the third rule keep the results away from types and proofs. In
+types, a partial definition has no value, thus its recursion cannot make the
+checker run forever. Without the third rule, the checker accepts this program:
+
+```text
+partial data Proof (A B : U 0) : U 1 := proof (p : A = B)
+partial def loop : Proof Bool Nat := loop
+
+def get (x : Proof Bool Nat) : Bool = Nat := elim x { proof p. p }
+def number : Nat := coe 0 1 (i. get loop i) true
+```
+
+The code of `number` is `true`, because the code of `coe` does not use the proof.
+Thus a Boolean value becomes a number, and `add number zero` fails.
+
+A result can have a proof, and the program can use this proof after the result
+exists. In `tests/accept/recursion.cub`, the function `search` tries each number.
+Its result has an erased proof that the number is correct.
+
+**Consequence for the run time.** An `elim` on a partial data type must evaluate
+its value, although its branch does not use the value. If not, a program could
+continue with a proof that does not exist. The programs in `tests/blackhole/` test
+this rule. `case` in Haskell obeys it, thus GRIN needs no new operation.
+
+**Consequence for Haskell.** A Haskell data type is similar to a partial data
+type, because the evaluation of a Haskell value possibly does not stop. Thus a
+Haskell function between such types can usually become a partial definition with
+the same structure. But a type variable is not a partial data type. Thus the
+function `fix :: (a -> a) -> a` needs a different type here:
+
+```text
+partial def fix (erased A : U 0) (f : Partial A -> Partial A) : Partial A := f (fix A f)
+```
+
+**Why a partial definition proves nothing.** Replace each partial data type with a
+type that has exactly one value. Each type that ends in a partial data type then
+also has exactly one value. Replace each partial definition, and each `elim` on a
+partial data type, with this value. All rules of the checker stay correct. Thus a
+partial definition gives a value of `Empty` only if the language without partial
+definitions already has one. This is an argument, and no program checked it.
+
+Related work has similar rules:
+
+- The language of
+  [Casinghino, Sjöberg, and Weirich](https://doi.org/10.1145/2535838.2535883) has a
+  part for proofs and a part for programs. A proof can use the result of a program
+  after its evaluation. That language evaluates each argument first. Here, the
+  evaluation is lazy, thus the type must show which values possibly do not stop.
+- In [Lean](https://lean-lang.org/doc/reference/latest/Definitions/Recursive-Definitions/),
+  the logic also does not see the value of a `partial` definition. But there, the
+  type must only have a value, thus `Nat` is permitted.
 
 ## The language
 
@@ -185,6 +263,10 @@ data Quotient (A : U 0) (erased R : A -> A -> U 0) : U 0
    | square (x y : Quotient A R) (p q : x = y) <i j> [i=0. p j; i=1. q j; j=0. x; j=1. y]
 
 run add (suc zero) (suc zero)      -- prints `suc (suc zero)`
+
+partial data Stream (A : U 0) : U 0 := end | next (x : A) (rest : Stream A)
+
+partial def from (n : Nat) : Stream Nat := next n (from (suc n))
 ```
 
 | Term | Meaning |
@@ -203,7 +285,8 @@ run add (suc zero) (suc zero)      -- prints `suc (suc zero)`
 A definition is run-time code, unless it starts with `erased def`. The arguments
 of definitions, data types, and constructors can also have the mark `erased`. The
 command `eval` evaluates the complete term, and `run` evaluates the code of the
-term. In the output of `run`, the text `_` is a type or an erased argument.
+term. In the output of `run`, the text `_` is a type or an erased argument. Only
+`run` evaluates a partial definition.
 
 An interval expression is `0`, `1`, or a variable. There are no connections and
 no reversal. This is the Cartesian form of
@@ -224,13 +307,15 @@ two values that are related.
 
 ## Why programs stop
 
-There is no termination checker, because there is no recursion:
+There is no termination checker, because only partial definitions have recursion.
+For all other definitions, these conditions apply:
 
 - A definition cannot use its own name.
 - `elim` is the only operation that repeats work, and it follows the data.
 - A data type can occur in its own constructors only as an argument, or as the
   result of a function argument, or in a path between such values.
 - `U n` is a member of `U (n + 1)`, and not of itself.
+- A partial definition cannot give a value of a type that is not partial.
 
 These are the usual conditions for a total theory. This study has no proof that
 they are sufficient for this checker.
@@ -260,6 +345,13 @@ they are sufficient for this checker.
   `tests/accept/paths.cub` is an example.
 - There are no implicit arguments and no universe variables. Thus the library
   works only for types in `U 0`.
+- A proof about a partial definition cannot use its body. For example, the checker
+  refuses a proof that `from zero` is equal to `next zero (from (suc zero))`.
+- Two partial definitions cannot use each other. Use one definition with an
+  additional argument.
+- A partial data type also cannot occur in the argument of a function in its
+  constructors. Without this condition, a program without recursion could run
+  forever, and also the checker.
 - A data type cannot occur in the argument of a different data type. For
   example, a tree with a list of trees is not permitted.
 - Data types have parameters, but no indices.
@@ -279,9 +371,10 @@ they are sufficient for this checker.
 | --- | --- |
 | `checker/` | The checker, in Haskell. It uses the GRIN syntax of the compiler |
 | `driver/` | A program that runs GRIN files, with the interpreter and the backend of the compiler |
-| `library/` | Paths, equivalences, univalence, and quotients, in the language |
+| `library/` | Paths, equivalences, univalence, quotients, and the type `Partial`, in the language |
 | `tests/accept/` | Programs that are correct |
 | `tests/reject/` | Programs that are not correct, with the expected errors |
+| `tests/blackhole/` | Programs with a thunk that needs its own value. The runtime must stop them |
 | `scripts/` | The commands below |
 
 Start with `library/prelude.cub` and `tests/accept/rules.cub`. The second file
@@ -289,7 +382,8 @@ states the rules of `coe` and `hcom` for each type in the language. The checker
 finds the types of these rules, and then it compares them with the evaluator. The
 file `tests/accept/paths.cub` does the same for constructors of paths. The file
 `tests/accept/erasure.cub` compares `eval` with `run`. The file
-`tests/accept/grin.cub` has the programs for the GRIN code.
+`tests/accept/grin.cub` has the programs for the GRIN code. The file
+`tests/accept/recursion.cub` has the programs with general recursion.
 
 The modules of the checker have this order:
 
@@ -322,13 +416,13 @@ research/cubical/scripts/grin.sh
 To check your own file, give the library first:
 
 ```bash
-.aihc-target/bin/aihc-cubical research/cubical/library/{prelude,quotient}.cub my-file.cub
+.aihc-target/bin/aihc-cubical research/cubical/library/{prelude,quotient,partial}.cub my-file.cub
 ```
 
 To make a GRIN program from the `run` commands of your file, add `--grin`:
 
 ```bash
-.aihc-target/bin/aihc-cubical --grin research/cubical/library/{prelude,quotient}.cub my-file.cub > my-file.grin
+.aihc-target/bin/aihc-cubical --grin research/cubical/library/{prelude,quotient,partial}.cub my-file.cub > my-file.grin
 ```
 
 To run it with the GRIN interpreter:

@@ -68,7 +68,9 @@ eraseTerm signature = go []
           let modes = map argMode (conArguments (snd (lookupConstructor signature name)))
           Make name <$> traverse (argumentCode binders) (zip modes arguments)
         Elim name _ motive methods value
-          | null constructors -> Right Unreachable
+          -- The value of a partial data type must be evaluated, because its
+          -- evaluation possibly does not stop.
+          | null constructors, not (dataPartial info) -> Right Unreachable
           | otherwise -> do
               -- Here `hcom` is a value, and its result is a `coe` along the motive.
               when (dataHigher info) $
