@@ -28,6 +28,7 @@ where
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf (TypeEnv, typesEqual)
+import Aihc.Fc.Views (collectSpine)
 import Control.Monad (foldM, guard)
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
@@ -279,15 +280,6 @@ etaReduced template =
 
 renamed :: Scope -> Name -> Name
 renamed scope name = Map.findWithDefault name name (scopeRenaming scope)
-
-collectSpine :: Expr -> (Expr, [Either Type Expr])
-collectSpine = go []
-  where
-    go args expr =
-      case expr of
-        ExApp function argument -> go (Right argument : args) function
-        ExTyApp function ty -> go (Left ty : args) function
-        _ -> (expr, args)
 
 -- | Every name an expression mentions, bound or free, so that a binder
 -- of the rule never takes an expression that names what the application

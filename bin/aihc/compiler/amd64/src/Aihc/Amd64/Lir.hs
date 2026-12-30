@@ -65,7 +65,6 @@ import Data.Bits (shiftR)
 import Data.Bits qualified as Bits
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
-import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, maybeToList)
 import Data.Set qualified as Set
@@ -241,7 +240,7 @@ amd64Backend =
       nbInfoEntry = [amd64Bytes (BS.pack [0x66, 0x90])],
       nbPrologueFrame = prologueFrame,
       nbCParameterMoves = cParameterMoves,
-      nbTailCallFrame = cTailCallFrame,
+      nbTailCallFrame = cTailCallFrame cArgumentAreaBytes,
       nbLeaveFrame = leaveFrame,
       -- The return address is already on the stack, so a block frame only
       -- reserves the stack allocations and aligns the stack for the call.
@@ -319,7 +318,7 @@ littleEndian count value = BS.pack [fromIntegral (value `shiftR` (8 * index)) | 
 -- with status one.
 renderTraps :: [(Text, Int)] -> [Amd64Statement]
 renderTraps traps =
-  let messageLabel index = ".Llir_trap_message_" <> tshow index
+  let messageLabel index = ".Llir_trap_message_" <> T.show index
       stubs =
         concat
           [ [ amd64Align 4,
@@ -347,9 +346,6 @@ renderTraps traps =
           | (message, index) <- traps
           ]
    in [amd64Section TextSection] <> stubs <> reporter <> (amd64Section ReadOnlySection : messages)
-
-trapStubLabel :: Int -> Text
-trapStubLabel index = ".Llir_trap_" <> tshow index
 
 argumentRegisters :: [Amd64Register]
 argumentRegisters = [RDI, RSI, RDX, RCX, R8, R9]
@@ -651,11 +647,6 @@ signedImmediate bits
   | bits >= Bits.bit 64 - Bits.bit 31 = Just (bits - Bits.bit 64)
   | otherwise = Nothing
 
-canonicalInteger :: Type -> Integer -> Integer
-canonicalInteger ty value
-  | typeBits ty >= 64 = value `mod` Bits.bit 64
-  | otherwise = value `mod` Bits.bit (typeBits ty)
-
 -- | The address of a symbol, through its Global Offset Table entry. A
 -- RIP-relative @lea@ of a symbol from a shared library cannot link into a
 -- position-independent executable. The linker relaxes the GOT load to a
@@ -682,9 +673,6 @@ move :: Amd64Register -> Amd64Register -> [Amd64Statement]
 move destination source
   | destination == source = []
   | otherwise = [amd64Instruction (AmdMov destination (Amd64MoveRegister source))]
-
-tshow :: (Show value) => value -> Text
-tshow = T.pack . show
 
 data Test
   = TestNonZero !Amd64Register
@@ -1442,6 +1430,10 @@ data CArgumentLocation
   | CFloat Int
   | CStack Int
 
+-- | The bytes of the stack area of C arguments with these types.
+cArgumentAreaBytes :: [Type] -> Int
+cArgumentAreaBytes = snd . cArgumentLayout
+
 -- | The System V layout of the C arguments. Integer and float arguments use
 -- independent register counters. Each stack argument takes eight bytes, in
 -- the order of the arguments, and the area is a multiple of 16 bytes.
@@ -1515,25 +1507,6 @@ cParameterMoves ctx =
     names = map fst parameters
     (locations, _) = cArgumentLayout (map snd parameters)
     save index = parallelMove' [(home ctx (names !! index), SourceLocation (LocRegister scratchLeft))]
-
--- | A C tail call reuses the stack argument area of the caller only when
--- that area is large enough. Otherwise, the function calls and returns.
-cTailNeedsCall :: Function -> [Type] -> Bool
-cTailNeedsCall function parameterTypes =
-  snd (cArgumentLayout parameterTypes) > available
-  where
-    available = case functionConvention function of
-      CConvention -> snd (cArgumentLayout (map snd (functionParameters function)))
-      AihcConvention -> 0
-
-cTailCallFrame :: Map Symbol Signature -> Function -> Bool
-cTailCallFrame signatures function = any needsFrame (functionBlocks function)
-  where
-    needsFrame block = case blockTerminator block of
-      TailCall symbol _ -> maybe False cFrame (Map.lookup symbol signatures)
-      TailCallIndirect _ _ signature -> cFrame signature
-      _ -> False
-    cFrame signature = signatureConvention signature == CConvention && cTailNeedsCall function (signatureParameters signature)
 
 amd64Call :: Ctx Amd64Register -> Either Symbol Signature -> [Operand] -> [Var] -> M [Amd64Statement]
 amd64Call ctx callee arguments results =
@@ -1612,7 +1585,7 @@ amd64TailCall ctx callee convention parameterTypes arguments =
       -- After a call, the result of the callee stays in rax or xmm0, where
       -- the caller of this function reads it.
       pure $
-        if cTailNeedsCall function parameterTypes
+        if cTailNeedsCall cArgumentAreaBytes function parameterTypes
           then
             targetLoad
               <> amd64CallWith ctx CConvention (functionResults function) parameterTypes [call] arguments []
@@ -1746,9 +1719,6 @@ setFlag condition register =
   [ amd64Instruction (AmdSet condition (Amd64RmRegister (byteRegister register))),
     amd64Instruction (AmdMovzx register (Amd64RmRegister (byteRegister register)))
   ]
-
-minimumSigned :: Type -> Integer
-minimumSigned ty = negate (2 ^ (typeBits ty - 1))
 
 signBit :: Type -> Integer
 signBit ty = 2 ^ (typeBits ty - 1)

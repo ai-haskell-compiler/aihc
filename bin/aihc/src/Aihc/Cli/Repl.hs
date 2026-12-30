@@ -71,11 +71,10 @@ import Aihc.Cli.CommandCaches (CommandCaches, newCommandCaches)
 import Aihc.Cli.Install (ModuleCompileConfig (..), SessionCompiler, compileSessionModule, newSessionCompiler, planInstall, sessionModuleDocs, sessionScope)
 import Aihc.Cli.LineEdit (newLineEditor, readEditedLine)
 import Aihc.Cli.ModuleProvider (newProviderCache)
-import Aihc.Cli.OptimizationPlan (ObjectModel (..))
-import Aihc.Cli.Options (BuildOptions (..), InstallOptions (..), PlanOptions (..), ReplEngine (..), ReplOptions (..), defaultPlanOptions)
+import Aihc.Cli.Options (BuildOptions (..), InstallOptions (..), PlanOptions (..), ReplEngine (..), ReplOptions (..), defaultBuildOptions, defaultInstallOptions, defaultPlanOptions)
 import Aihc.Cli.Progress (ProgressReporter, quietProgress, withProgress)
 import Aihc.Doc.Table (DocNamespace (..), lookupDeclDoc)
-import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget)
+import Aihc.Native (NativeTarget (..), hostNativeTarget)
 import Aihc.Parser (ParserConfig (..), defaultConfig)
 import Aihc.Parser.Flat (parseModule)
 import Aihc.Parser.Syntax (Decl (..), Extension, LanguageEdition (..), Module (..), effectiveExtensions, nameFromText, parseExtensionSettingName)
@@ -942,39 +941,11 @@ nativeGuestDescription options =
 -- | The options of the build of an image for the target.
 imageOptions :: NativeTarget -> ReplOptions -> FilePath -> BuildOptions
 imageOptions target options root =
-  BuildOptions
-    { buildInput = root,
-      buildSourceDirectories = [],
-      buildPackageConstraints = replPackageConstraints options,
-      buildTarget = target,
+  (defaultBuildOptions target root)
+    { buildPackageConstraints = replPackageConstraints options,
       buildStoreRoot = replStoreRoot options,
       buildBuildRoot = Just (root </> "image"),
-      buildWorkspace = Nothing,
-      buildKeepCore = False,
-      buildRemarks = False,
-      buildKeepGrin = False,
-      buildKeepLir = False,
-      buildKeepNative = False,
-      buildLint = False,
-      buildCheckPrimBounds = False,
-      buildProfileAllocations = False,
-      buildTicky = False,
-      buildCoverage = False,
-      buildProfile = False,
-      buildDebugSymbols = False,
-      buildInfoTableMap = False,
-      buildLto = False,
-      buildOptimization = O0,
-      buildObjectModel = EnumeratedObjects,
-      buildNoLink = False,
-      buildOnlyDependencies = False,
-      buildNoPie = False,
       buildEngineImage = True,
-      buildVerbose = False,
-      buildPrintTimings = False,
-      buildTimingReport = Nothing,
-      buildOutput = Nothing,
-      buildExecutables = [],
       buildPlanOptions = sessionPlanOptions
     }
 
@@ -983,27 +954,10 @@ imageOptions target options root =
 -- independent.
 packageOptions :: NativeTarget -> ReplOptions -> FilePath -> InstallOptions
 packageOptions target options root =
-  InstallOptions
-    { installPackageTarget = root </> "session",
-      installStoreRoot = replStoreRoot options,
+  (defaultInstallOptions target (root </> "session"))
+    { installStoreRoot = replStoreRoot options,
       installBuildRoot = Just (root </> "session-build"),
-      installImmutable = False,
-      installKeepCore = False,
-      installRemarks = False,
-      installKeepGrin = False,
-      installKeepNative = False,
-      installLint = False,
-      installCheckPrimBounds = False,
-      installLto = False,
-      installOptimization = O0,
-      installReinstall = False,
-      installNoCode = False,
       installPositionIndependent = target == Wasm32Wasip3,
-      installVerbose = False,
-      installPrintTimings = False,
-      installTimingReport = Nothing,
-      installTarget = target,
-      installWorkspace = Nothing,
       installPlanOptions = sessionPlanOptions
     }
 

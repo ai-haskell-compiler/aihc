@@ -115,11 +115,8 @@ visibleVariables ty =
   case ty of
     TcTyVar variable -> [tvUnique variable]
     TcTyConApp _ _ arguments -> concatMap visibleVariables arguments
-    TcFunTy argument result -> visibleVariables argument <> visibleVariables result
-    TcAppTy function argument -> visibleVariables function <> visibleVariables argument
     TcForAllTy variable body -> filter (/= tvUnique variable) (visibleVariables body)
-    TcQualTy _ body -> visibleVariables body
-    _ -> []
+    _ -> foldMapTypeParts (const mempty) visibleVariables ty
 
 -- | The type variables of a type, with the variables of its kind arguments
 -- and of the kinds of its type variables, one entry for each occurrence.
@@ -127,23 +124,15 @@ allVariables :: TcType -> [Unique]
 allVariables ty =
   case ty of
     TcTyVar variable -> tvUnique variable : allVariables (tvKind variable)
-    TcTyConApp _ kindArguments arguments -> concatMap allVariables (kindArguments <> arguments)
-    TcFunTy argument result -> allVariables argument <> allVariables result
-    TcAppTy function argument -> allVariables function <> allVariables argument
     TcForAllTy variable body -> allVariables (tvKind variable) <> filter (/= tvUnique variable) (allVariables body)
-    TcQualTy _ body -> allVariables body
-    _ -> []
+    _ -> foldMapTypeParts (const mempty) allVariables ty
 
 -- | The type constructors that a type applies, in its visible parts.
 appliedTyCons :: TcType -> [TyCon]
 appliedTyCons ty =
   case ty of
     TcTyConApp tyCon _ arguments -> tyCon : concatMap appliedTyCons arguments
-    TcFunTy argument result -> appliedTyCons argument <> appliedTyCons result
-    TcForAllTy _ body -> appliedTyCons body
-    TcQualTy _ body -> appliedTyCons body
-    TcAppTy function argument -> appliedTyCons function <> appliedTyCons argument
-    _ -> []
+    _ -> foldMapTypeParts (const mempty) appliedTyCons ty
 
 isTypeFamily :: TyCon -> TcM Bool
 isTypeFamily tyCon = maybe False ((== TypeFamilyTyCon) . tciFlavor) <$> lookupTyConByIdentity tyCon
@@ -543,11 +532,8 @@ mentions = typeMentionsTyVar
 mentionsPred :: TyVarId -> Pred -> Bool
 mentionsPred variable predicate =
   case predicate of
-    ClassPredApp _ classKindArguments arguments -> any (mentions variable) (classKindArguments <> arguments)
-    EqPred left right -> mentions variable left || mentions variable right
-    IParamPred _ payload -> mentions variable payload
-    IrredPred constraint -> mentions variable constraint
     QuantifiedPred _ antecedents consequent -> any (mentionsPred variable) (consequent : antecedents)
+    _ -> anyPredPart (const False) (mentions variable) predicate
 
 -- Classes ----------------------------------------------------------------------
 

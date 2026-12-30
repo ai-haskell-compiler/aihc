@@ -5,11 +5,11 @@ module Aihc.Fc.ConstantLift (liftConstants) where
 
 import Aihc.Fc.Imports (exprReferences, typeReferences)
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (collectSpine, isConstructorName)
 import Aihc.Fc.Size (isLiftedType)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Traverse (traverseSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv (..), lookupHeaderType, substType, typeEnvFromProgram, viewForAll, viewFun)
+import Aihc.Fc.Views (collectSpine, isConstructorName)
 import Aihc.Resolve (PackageId)
 import Control.Monad (foldM, guard)
 import Control.Monad.Trans.State.Strict (State, get, modify', put, runState)
@@ -105,7 +105,7 @@ liftExpr env owner expression =
       | isConstructorName constructor -> do
           walked <- mapM (traverse (liftExpr env owner)) arguments
           let walkedArguments = fmap walkedExpr <$> walked
-              closed = isTop constructor && all (either (all isTop . typeReferences) walkedClosed) walked
+              closed = isTopName constructor && all (either (all isTopName . typeReferences) walkedClosed) walked
               static = strictFieldsStatic env constructor (rights arguments) && all walkedStatic (rights walked)
               rebuild = foldl' applyArgument (ExVar constructor)
           case guard (closed && static) *> constantType env constructor arguments of
@@ -119,7 +119,7 @@ liftExpr env owner expression =
               | otherwise -> pure (Walked (rebuild walkedArguments) True True (Just ty))
     _ -> do
       (All closedParts, walked) <- getCompose (traverseSubexpressions walkPart expression)
-      pure (Walked walked (closedParts && all isTop ownReferences) True Nothing)
+      pure (Walked walked (closedParts && all isTopName ownReferences) True Nothing)
   where
     applyArgument function = either (ExTyApp function) (ExApp function)
     walkPart part = Compose $ do
@@ -163,11 +163,6 @@ liftConstant owner ty constant = do
       modify' (\current -> current {liftKnown = Map.insert constant name (liftKnown current), liftDecls = declaration : liftDecls current})
       pure (ExVar name)
 
-isTop :: Name -> Bool
-isTop name = case nameOrigin name of
-  OriginTop {} -> True
-  OriginLocal {} -> False
-
 -- | The type of a constant: a saturated constructor application of a lifted
 -- type. Nullary constructors already have static objects. Partial
 -- constructors, unboxed results, and arbitrary calls are not candidates.
@@ -183,7 +178,7 @@ constantType env constructor arguments = do
   header <- lookupHeaderType env constructor
   ty <- foldM applyArgument header arguments
   guard (isNothing (viewForAll env ty) && isNothing (viewFun env ty))
-  guard (isLiftedType env ty && all isTop (typeReferences ty))
+  guard (isLiftedType env ty && all isTopName (typeReferences ty))
   pure ty
   where
     applyArgument ty argument =

@@ -49,12 +49,11 @@ module Aihc.Cli.Install.Source
     isPrivateValue,
     noTypeDigests,
     writeArtifact,
-    readTypeArtifactFile,
   )
 where
 
 import Aihc.Doc.Table (moduleDocs)
-import Aihc.Cli.ArtifactFile (readArtifactFile, writeArtifactFile, writeModuleArtifact)
+import Aihc.Cli.ArtifactFile (writeArtifactFile, writeModuleArtifact)
 import Aihc.Cli.BuildStamp (TypeDigests (..))
 import Aihc.Cli.InterfaceTyCons (classInfoTyCons, dataTypeInfoTyCons, interfaceNonTermRootTyCons, interfaceTermTyCons, tyConInfoTyCons, typeSchemeTyCons, typeTyCons)
 import Aihc.Cli.ModuleProvider
@@ -76,7 +75,7 @@ import Aihc.Cli.ModuleProvider
 import Aihc.Cli.PackageManifest (PackageManifest (..))
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), encodeResolveArtifactParts)
 import Aihc.Cli.Warning (Warning (..), WarningAction (..))
-import Aihc.Cli.TypeArtifact (TypeArtifact (..), decodeTypeArtifact, encodeTypeArtifactParts)
+import Aihc.Cli.TypeArtifact (TypeArtifact (..), encodeTypeArtifactParts)
 import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Preprocessor (moduleIgnoreAsserts, moduleUnboxStrictFields, moduleWarningOptions)
 import Aihc.PackagePlan (DependencyVersions)
@@ -1220,10 +1219,3 @@ writeArtifact verbose exports package directory source = do
   verbose ("Write resolve context: " <> T.unpack name)
   pure (name, T.pack (stableHash [scopeBytes]))
 
--- | Read a type artifact and report its path if the bytes are not valid.
-readTypeArtifactFile :: FilePath -> IO TypeArtifact
-readTypeArtifactFile path = readArtifactFile path >>= readTypeArtifact path
-
-readTypeArtifact :: FilePath -> BS.ByteString -> IO TypeArtifact
-readTypeArtifact path bytes =
-  either (ioError . userError . (("Invalid type artifact " <> path <> ": ") <>)) pure (decodeTypeArtifact bytes)

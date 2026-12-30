@@ -4,8 +4,8 @@ module Aihc.Fc.Merge
   )
 where
 
-import Aihc.Fc.Name
 import Aihc.Fc.Syntax
+import Aihc.Fc.Views (declaredNames)
 import Data.Map.Strict qualified as Map
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set qualified as Set
@@ -39,12 +39,3 @@ mergePrograms programs =
           importFamilies = notDeclared (Map.unions (map (importFamilies . programImports) programs))
         }
 
--- | The top-level names a declaration binds.
-declaredNames :: Decl -> [Name]
-declaredNames decl =
-  case decl of
-    DeclType declaration -> typeName declaration : map conName (typeCons declaration)
-    DeclSynonym declaration -> [synName declaration]
-    DeclAxiom declaration -> [axiomName declaration]
-    DeclVal declaration -> [valName declaration]
-    DeclRule {} -> []

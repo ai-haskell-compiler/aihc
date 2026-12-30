@@ -24,6 +24,7 @@ import Aihc.Fc.Imports (declReferences, referencesFromImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Origins (programOrigins)
 import Aihc.Fc.Syntax
+import Aihc.Fc.Traverse (foldMapSubexpressions)
 import Aihc.Resolve (PackageId (..), packageIdText)
 import Aihc.Tc.Types (Unique (..))
 import Data.ByteString qualified as BS
@@ -85,19 +86,8 @@ primitiveAliases program = Map.fromList (concatMap aliases (Map.elems grouped))
       DeclRule value -> expressionCalls (ruleLhs value) <> expressionCalls (ruleRhs value)
       _ -> mempty
     expressionCalls expression = case expression of
-      ExApp function argument -> expressionCalls function <> expressionCalls argument
-      ExTyApp function _ -> expressionCalls function
-      ExLam _ body -> expressionCalls body
-      ExTyLam _ body -> expressionCalls body
-      ExLet binding body -> expressionCalls (bindRhs binding) <> expressionCalls body
-      ExRec bindings body -> foldMap (expressionCalls . bindRhs) bindings <> expressionCalls body
-      ExCase scrutinee _ (NE.toList -> alternatives) -> expressionCalls scrutinee <> foldMap (expressionCalls . altRhs) alternatives
-      ExAbsurd scrutinee _ -> expressionCalls scrutinee
-      ExCast body _ -> expressionCalls body
-      ExPack _ _ payload -> expressionCalls payload
-      ExUnpack _ _ package body -> expressionCalls package <> expressionCalls body
       ExForeignCall call _ arguments -> (if foreignCallConvention call == Prim then Set.singleton call else mempty) <> foldMap expressionCalls arguments
-      _ -> mempty
+      _ -> foldMapSubexpressions expressionCalls expression
 
 -- | Short references require one global origin and no local binder conflict.
 globalReferences :: Program -> Map.Map Text Name

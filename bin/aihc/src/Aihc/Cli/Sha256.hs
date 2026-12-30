@@ -7,14 +7,14 @@ module Aihc.Cli.Sha256
   )
 where
 
+import Control.Monad.ST (ST, runST)
+import Control.Monad.ST.Unsafe (unsafeIOToST)
 import Data.ByteString qualified as BS
-import Data.ByteString.Internal qualified as BSI
 import Data.ByteString.Lazy qualified as BL
 import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
+import Data.Primitive.ByteArray (indexByteArray, newAlignedPinnedByteArray, newPinnedByteArray, unsafeFreezeByteArray, withMutableByteArrayContents)
 import Data.Word (Word64, Word8)
-import Foreign.Marshal.Alloc (allocaBytesAligned)
 import Foreign.Ptr (Ptr, castPtr)
-import System.IO.Unsafe (unsafePerformIO)
 
 -- | The digest of a string, as 32 bytes.
 hash :: BS.ByteString -> BS.ByteString
@@ -25,18 +25,33 @@ hashlazy :: BL.ByteString -> BS.ByteString
 hashlazy = digestOf . BL.toChunks
 
 digestOf :: [BS.ByteString] -> BS.ByteString
-digestOf chunks =
-  unsafePerformIO $
-    allocaBytesAligned (fromIntegral c_state_bytes) 8 $ \state -> do
-      c_init state
-      mapM_ (update state) chunks
-      BSI.create 32 (c_finish state)
+digestOf chunks = runST $ do
+  -- C code gets the addresses, so the arrays must not move.
+  state <- newAlignedPinnedByteArray (fromIntegral c_state_bytes) 8
+  digest <- newPinnedByteArray digestBytes
+  withMutableByteArrayContents state $ \statePointer -> do
+    let context = castPtr statePointer
+    callC (c_init context)
+    mapM_ (callC . update context) chunks
+    withMutableByteArrayContents digest (callC . c_finish context)
+  result <- unsafeFreezeByteArray digest
+  pure (fst (BS.unfoldrN digestBytes (\index -> Just (indexByteArray result index, index + 1)) 0))
   where
-    update state chunk =
+    update context chunk =
       unsafeUseAsCStringLen chunk $ \(start, size) ->
         -- A collection waits for an unsafe call, so a long string takes the
         -- safe one.
-        (if size < 65536 then c_update_unsafe else c_update_safe) state (castPtr start) (fromIntegral size)
+        (if size < 65536 then c_update_unsafe else c_update_safe) context (castPtr start) (fromIntegral size)
+
+-- | The size of a digest.
+digestBytes :: Int
+digestBytes = 32
+
+-- | Call a C function in 'ST'. A foreign import cannot have an 'ST' type.
+-- The action must write only to arrays of the same 'ST' computation. The
+-- functions of this module do that.
+callC :: IO a -> ST s a
+callC = unsafeIOToST
 
 -- | The state of one digest.
 data State

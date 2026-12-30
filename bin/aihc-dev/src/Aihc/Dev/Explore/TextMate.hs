@@ -17,25 +17,25 @@ module Aihc.Dev.Explore.TextMate
   )
 where
 
-import Control.Monad (forM)
 import Data.Aeson (Value (..))
 import Data.Aeson qualified as Aeson
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KeyMap
+import Data.Bits ((.&.))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe qualified as BSU
 import Data.FileEmbed (embedFile)
+import Data.Foldable (toList)
 import Data.List (sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.Encoding.Error qualified as TE
-import System.IO.Unsafe (unsafePerformIO)
-import Text.Regex.PCRE.Wrap (Regex, compUTF8, execBlank, wrapCompile, wrapMatch)
+import Text.Regex.PCRE (makeRegexOptsM, matchOnce)
+import Text.Regex.PCRE.ByteString (Regex, compUTF8, execBlank)
 
 -- | A token of a line: its text and its scopes, from the outermost to the
 -- innermost.
@@ -71,7 +71,13 @@ type Captures = Map Int Text
 
 -- | A compiled regular expression. A pattern that PCRE does not accept
 -- never matches.
-newtype Pattern = Pattern (Maybe Regex)
+data Pattern = Pattern
+  { -- | The pattern for a search from the start of a line.
+    patternAtStart :: Maybe Regex,
+    -- | The pattern for a search from a later offset. It does not match at
+    -- the start of its input. See 'searchFrom'.
+    patternInLine :: Maybe Regex
+  }
 
 fcGrammar :: Grammar
 fcGrammar = parseGrammar $(embedFile "../../editors/grammars/syntaxes/fc.tmLanguage.json")
@@ -151,15 +157,36 @@ capturesField key object =
       [(number, "")] -> Just number
       _ -> Nothing
 
--- | Compile a pattern once. The grammars are constant, so the compile is
--- pure.
+-- | Compile a pattern. The grammars are constant, so the compile of each
+-- pattern occurs one time.
 compilePattern :: Text -> Pattern
 compilePattern source =
-  unsafePerformIO $
-    BS.useAsCString (TE.encodeUtf8 source) $ \source' -> do
-      compiled <- wrapCompile compUTF8 execBlank source'
-      pure (Pattern (either (const Nothing) Just compiled))
-{-# NOINLINE compilePattern #-}
+  Pattern
+    { patternAtStart = compile source,
+      patternInLine = compile ("(?!\\A)(?:" <> source <> ")")
+    }
+  where
+    compile = makeRegexOptsM compUTF8 execBlank . TE.encodeUtf8
+
+-- | The first match of a pattern in a line, at the byte offset or after it:
+-- the start and end byte offsets of each group. Group 0 is the full match.
+--
+-- The match reads the line from the character before the offset. Thus a
+-- lookbehind of one character is correct. The grammars have no longer one.
+searchFrom :: ByteString -> Int -> Pattern -> Maybe [(Int, Int)]
+searchFrom bytes offset (Pattern atStart inLine)
+  | offset == 0 = search 0 =<< atStart
+  | otherwise = search (previousCharacter (offset - 1)) =<< inLine
+  where
+    search base regex = map (groupFrom base) . toList <$> matchOnce regex (BSU.unsafeDrop base bytes)
+    -- A group that is not in the match has a negative offset.
+    groupFrom base (start, size)
+      | start < 0 = (-1, -1)
+      | otherwise = (base + start, base + start + size)
+    -- The start of the character that has the byte.
+    previousCharacter index
+      | index > 0 && BSU.unsafeIndex bytes index .&. 0xC0 == 0x80 = previousCharacter (index - 1)
+      | otherwise = index
 
 -- | An active @begin@ rule and the scopes of its content.
 data Frame = Frame
@@ -194,63 +221,53 @@ data Action
 
 tokenizeLine :: Grammar -> [Frame] -> Text -> ([Token], [Frame])
 tokenizeLine grammar initialStack line =
-  unsafePerformIO $
-    BS.useAsCStringLen bytes $ \cstring -> do
-      let search pos (Pattern compiled) =
-            case compiled of
-              Nothing -> pure Nothing
-              Just regex -> do
-                result <- wrapMatch pos regex cstring
-                pure $ case result of
-                  Right (Just groups@((start, end) : _)) -> Just (start, end, groups)
-                  _ -> Nothing
-          loop pos stack acc
-            | pos > len = pure (reverse acc, stack)
-            | otherwise = do
-                let currentScopes = maybe baseScopes frameScopes (headMaybe stack)
-                    rules = maybe (grammarPatterns grammar) (beginPatterns . frameRule) (headMaybe stack)
-                    endCandidates = case stack of
-                      frame : _ -> [(endPattern (frameRule frame), ActionEnd)]
-                      [] -> []
-                    ruleCandidates = concatMap (ruleActions grammar) rules
-                found <- forM (endCandidates <> ruleCandidates) $ \(regex, action) -> do
-                  matched <- search pos regex
-                  pure (fmap (\(start, end, groups) -> Candidate start end groups action) matched)
-                case earliest (catMaybes found) of
-                  Nothing -> pure (reverse (segment pos len currentScopes : acc), stack)
-                  Just candidate -> do
-                    let start = candidateStart candidate
-                        end = candidateEnd candidate
-                        before = segment pos start currentScopes
-                    case candidateAction candidate of
-                      ActionEnd -> case stack of
-                        frame : outer -> do
-                          let outerScopes = maybe baseScopes frameScopes (headMaybe outer)
-                              scopes = outerScopes <> scopeNames (beginName (frameRule frame))
-                              tokens = captured scopes (endCaptures (frameRule frame)) candidate
-                          -- An empty end, such as @$@, ends the rule and
-                          -- leaves the rest of the line to the outer rule.
-                          loop end outer (reverse tokens <> (before : acc))
-                        [] -> pure (reverse (segment pos len currentScopes : acc), stack)
-                      ActionMatch name captures -> do
-                        let scopes = currentScopes <> scopeNames name
-                            tokens = captured scopes captures candidate
-                        if end == start
-                          then loop (start + 1) stack (segment start (min len (start + 1)) currentScopes : before : acc)
-                          else loop end stack (reverse tokens <> (before : acc))
-                      ActionBegin rule -> do
-                        let outerScopes = currentScopes <> scopeNames (beginName rule)
-                            contentScopes = outerScopes <> scopeNames (beginContentName rule)
-                            tokens = captured outerScopes (beginCaptures rule) candidate
-                        -- An empty begin could start again at the same
-                        -- position, so it gives one character to the
-                        -- current rule instead.
-                        if end == start
-                          then loop (start + 1) stack (segment start (min len (start + 1)) currentScopes : before : acc)
-                          else loop end (Frame rule contentScopes : stack) (reverse tokens <> (before : acc))
-      (tokens, stack) <- loop 0 initialStack []
-      pure (merge (filter (not . T.null . tokenText) tokens), stack)
+  let (tokens, stack) = loop 0 initialStack []
+   in (merge (filter (not . T.null . tokenText) tokens), stack)
   where
+    loop pos stack acc
+      | pos > len = (reverse acc, stack)
+      | otherwise =
+          case earliest found of
+            Nothing -> (reverse (segment pos len currentScopes : acc), stack)
+            Just candidate -> apply candidate
+      where
+        currentScopes = maybe baseScopes frameScopes (headMaybe stack)
+        rules = maybe (grammarPatterns grammar) (beginPatterns . frameRule) (headMaybe stack)
+        endCandidates = case stack of
+          frame : _ -> [(endPattern (frameRule frame), ActionEnd)]
+          [] -> []
+        found =
+          [ Candidate start end groups action
+          | (regex, action) <- endCandidates <> concatMap (ruleActions grammar) rules,
+            Just groups@((start, end) : _) <- [searchFrom bytes pos regex]
+          ]
+        apply candidate =
+          case candidateAction candidate of
+            ActionEnd -> case stack of
+              frame : outer ->
+                let outerScopes = maybe baseScopes frameScopes (headMaybe outer)
+                    scopes = outerScopes <> scopeNames (beginName (frameRule frame))
+                    tokens = captured scopes (endCaptures (frameRule frame)) candidate
+                 in -- An empty end, such as @$@, ends the rule and leaves the
+                    -- rest of the line to the outer rule.
+                    loop end outer (reverse tokens <> (before : acc))
+              [] -> (reverse (segment pos len currentScopes : acc), stack)
+            ActionMatch name captures
+              | end == start -> oneCharacter
+              | otherwise -> loop end stack (reverse (captured (currentScopes <> scopeNames name) captures candidate) <> (before : acc))
+            ActionBegin rule
+              -- An empty begin could start again at the same position, so it
+              -- gives one character to the current rule instead.
+              | end == start -> oneCharacter
+              | otherwise ->
+                  let outerScopes = currentScopes <> scopeNames (beginName rule)
+                      contentScopes = outerScopes <> scopeNames (beginContentName rule)
+                   in loop end (Frame rule contentScopes : stack) (reverse (captured outerScopes (beginCaptures rule) candidate) <> (before : acc))
+          where
+            start = candidateStart candidate
+            end = candidateEnd candidate
+            before = segment pos start currentScopes
+            oneCharacter = loop (start + 1) stack (segment start (min len (start + 1)) currentScopes : before : acc)
     bytes = TE.encodeUtf8 line
     len = BS.length bytes
     baseScopes = []
