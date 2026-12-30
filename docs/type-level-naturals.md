@@ -98,7 +98,7 @@ treat `KnownSymbol`.
 ### `KnownNat` is solver-synthesized, like `Typeable`
 
 `Typeable` is the precedent: `Tc.Solve.Dict` special-cases the class name,
-builds `EvTypeable`, and `Fc.Desugar.Value.desugarTypeableEvidence` emits
+builds `EvTypeable`, and `Fc.Desugar.Value.Evidence.desugarTypeableEvidence` emits
 `$Dict$Typeable @t <representation>`. `KnownNat` follows the same shape with a
 new `EvTypeLit !(Maybe (Text, Text)) !TcType !TyLit` evidence term, desugared
 to `$Dict$KnownNat @n <natural>`. The natural value reuses the existing
@@ -268,7 +268,7 @@ and rejects it; reporting givens the way GHC does removes that path.
 
 - `Aihc.Tc.Evidence`: `EvTypeLit`, with `Tc.Finalize` and `Tc.Solve.Dict`
   cases beside the `Typeable` ones.
-- `Fc.Desugar.Value.desugarTypeLitEvidence`, building
+- `Fc.Desugar.Value.Evidence.desugarTypeLitEvidence`, building
   `$Dict$KnownNat @n (naturalFromInteger …)` — reusing
   `desugarIntegerLiteral`, which already handles values past `maxWord` —
   and `$Dict$KnownSymbol @s (unpackCString# …)`.

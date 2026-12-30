@@ -210,7 +210,7 @@ allPublicDesugarConfig kinds prim =
 -- the module therefore cannot hide.
 --
 -- @Type.Reflection@ keeps the representation of @TypeRep@ out of its export
--- list, yet 'Aihc.Fc.Desugar.Value.desugarTypeRepresentation' builds one for
+-- list, yet 'Aihc.Fc.Desugar.Value.Evidence.desugarTypeRepresentation' builds one for
 -- every derived @Typeable@ instance, so the constructor belongs to the
 -- interface of the module whatever the list says. This is the whole of the
 -- set, not an excerpt: every other name that the Typeable and literal
