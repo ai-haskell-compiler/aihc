@@ -5,7 +5,9 @@
 -- status is outside 200 to 299. The native build of this package has the
 -- same interface over http-client.
 module Aihc.Http
-  ( httpGet,
+  ( HttpClient,
+    newHttpClient,
+    httpGet,
     httpGetRelease,
     httpGetToFile,
     httpRequest,
@@ -27,10 +29,17 @@ import System.IO (Handle, IOMode (ReadMode, WriteMode), withBinaryFile)
 statusErrnoBase :: CInt
 statusErrnoBase = 10000
 
+-- | The client of the native build keeps its connections. Here, each request
+-- is the read of a file, so the client has no state.
+data HttpClient = HttpClient
+
+newHttpClient :: IO HttpClient
+newHttpClient = pure HttpClient
+
 -- | Get a URL and return the whole body. A status outside 200 to 299 is an
 -- error, as is any failure of the connection.
-httpGet :: String -> IO (Either String LBS.ByteString)
-httpGet url = do
+httpGet :: HttpClient -> String -> IO (Either String LBS.ByteString)
+httpGet HttpClient url = do
   result <- try (withBinaryFile url ReadMode (readChunks []))
   pure $ case result of
     Left err -> Left (describe url err)
@@ -39,13 +48,13 @@ httpGet url = do
 -- | Get a release file, as 'httpGet' does. The host has no limit on the
 -- length of a header line, so this is 'httpGet'.
 httpGetRelease :: String -> IO (Either String LBS.ByteString)
-httpGetRelease = httpGet
+httpGetRelease = httpGet HttpClient
 
 -- | Get a URL and stream the body to a file, replacing the file. The body
 -- is never held in memory, so this is the call for a large download. A
 -- failure is an 'IOError' and leaves the file in an unspecified state.
-httpGetToFile :: String -> FilePath -> IO ()
-httpGetToFile url path = do
+httpGetToFile :: HttpClient -> String -> FilePath -> IO ()
+httpGetToFile HttpClient url path = do
   result <- try (withBinaryFile url ReadMode (withBinaryFile path WriteMode . copy))
   either (ioError . userError . describe url) pure result
   where
@@ -76,8 +85,8 @@ describe url err = case ioe_errno err of
 
 -- | A request with a method, headers, and a body. The wasi:http host of
 -- aihc only opens a URL for a read, so this call is not available.
-httpRequest :: BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either SomeException (Int, LBS.ByteString))
-httpRequest _ url _ _ = pure (Left (toException (userError ("HTTP requests other than GET are not available on wasm32-wasip3: " <> hideUrlCredentials url))))
+httpRequest :: HttpClient -> BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either SomeException (Int, LBS.ByteString))
+httpRequest HttpClient _ url _ _ = pure (Left (toException (userError ("HTTP requests other than GET are not available on wasm32-wasip3: " <> hideUrlCredentials url))))
 
 -- | The reason of a failure of 'httpRequest'.
 failureReason :: SomeException -> String

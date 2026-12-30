@@ -25,6 +25,7 @@ module Aihc.PackagePlan
     renderCoreLibsMode,
     PlannedPackages (..),
     planPackages,
+    planPackagesWith,
     solvePackages,
     PackagePlan (..),
     ToolPlan (..),
@@ -52,6 +53,9 @@ module Aihc.PackagePlan
     lookupCoreProvider,
 
     -- * Cabal files
+    DescriptionCache,
+    newDescriptionCache,
+    cachedSourcePackageDescriptionAt,
     packageSpecFromSource,
     parseSourcePackageDescription,
     parseSourcePackageDescriptionAt,
@@ -132,7 +136,6 @@ import System.Directory
 import System.Environment (lookupEnv)
 import System.FilePath (dropTrailingPathSeparator, normalise, takeDirectory, takeFileName, (</>))
 import System.IO (hClose, openBinaryTempFile)
-import System.IO.Unsafe (unsafePerformIO)
 
 -- | One package of a plan, with the plans of its dependencies.
 data PackagePlan = PackagePlan
@@ -420,22 +423,28 @@ parseConstraint input =
 
 -- | Plan the roots and goals of a request.
 planPackages :: PlanRequest -> IO PlannedPackages
-planPackages = planPackagesFor []
+planPackages request = do
+  cache <- newDescriptionCache
+  planPackagesWith cache request
+
+-- | 'planPackages' with the parsed Cabal files of earlier plans.
+planPackagesWith :: DescriptionCache -> PlanRequest -> IO PlannedPackages
+planPackagesWith cache = planPackagesFor cache []
 
 -- | Solve the roots and goals of a request, as 'planPackages' does, but
 -- give only the solution. This does not make the plan trees, so it does
 -- not download the Hackage releases of the plan. A command that only
 -- reports the plan uses it. The lock is written as 'planPackages' writes
 -- it.
-solvePackages :: PlanRequest -> IO Solution
-solvePackages = planWith [] (\_ _ _ _ _ solution _ -> pure solution)
+solvePackages :: DescriptionCache -> PlanRequest -> IO Solution
+solvePackages cache = planWith cache [] (\_ _ _ _ _ solution _ -> pure solution)
 
 -- | 'planPackages' inside the plans of the build tools in the list. The
 -- list is the path from the first plan, and it finds a tool that needs
 -- itself.
-planPackagesFor :: [BuildTool] -> PlanRequest -> IO PlannedPackages
-planPackagesFor toolPath =
-  planWith toolPath $ \request inputs dependenciesOf toolPlans componentToolPlans solution rootNames -> do
+planPackagesFor :: DescriptionCache -> [BuildTool] -> PlanRequest -> IO PlannedPackages
+planPackagesFor cache toolPath =
+  planWith cache toolPath $ \request inputs dependenciesOf toolPlans componentToolPlans solution rootNames -> do
     plans <- buildPlans request inputs dependenciesOf toolPlans componentToolPlans solution
     pure
       PlannedPackages
@@ -450,6 +459,7 @@ planPackagesFor toolPath =
 -- libraries, the plans of the build tools of the selected components of the
 -- roots, the solution, and the names of the roots in request order.
 planWith ::
+  DescriptionCache ->
   [BuildTool] ->
   ( PlanRequest ->
     SolverInputs IO ->
@@ -462,10 +472,10 @@ planWith ::
   ) ->
   PlanRequest ->
   IO a
-planWith toolPath finish request = do
+planWith cache toolPath finish request = do
   roots <- forM (requestRoots request) $ \case
     RootLocal path -> do
-      (cabalFile, gpd) <- parseSourcePackageDescriptionAt path
+      (cabalFile, gpd) <- cachedSourcePackageDescriptionAt cache path
       pure (packageNameOf gpd, Left (path, cabalFile, gpd))
     RootHackage name version -> pure (mkPackageName name, Right version)
   descriptions <- newIORef Map.empty
@@ -497,7 +507,7 @@ planWith toolPath finish request = do
             configMaxConflicts = 10000
           }
       prefetcher = Prefetcher prefetchSlots prefetched prefetchThreads
-      inputs = solverInputs request descriptions prefetcher localRoots localDirectories
+      inputs = solverInputs cache request descriptions prefetcher localRoots localDirectories
   forM_ (Map.toList localRoots) $ \(name, path) ->
     when (Map.member name packageAliases) $
       ioError (userError ("The package " <> unPackageName name <> " at " <> path <> " has the name of a boot library"))
@@ -513,7 +523,7 @@ planWith toolPath finish request = do
           if requestCheckBuildTools request
             then do
               checkBuildTools request inputs config solution
-              solveBuildTools toolPath request inputs (configRoots config) solution
+              solveBuildTools cache toolPath request inputs (configRoots config) solution
             else pure (Map.empty, Map.empty)
         pure (solution, solved, toolPlans, componentToolPlans)
     )
@@ -760,8 +770,8 @@ checkBuildTools request inputs config solution = do
 -- 'installDependencies' in 'planPackagesFor'. Thus the tools of the
 -- executables and the test suites of a root are in a different map. A
 -- test suite can run a tool such as hspec-discover as a source filter.
-solveBuildTools :: [BuildTool] -> PlanRequest -> SolverInputs IO -> Map PackageName Stanzas -> Solution -> IO (Map PackageName [ToolPlan], Map PackageName [ToolPlan])
-solveBuildTools toolPath request inputs roots solution = do
+solveBuildTools :: DescriptionCache -> [BuildTool] -> PlanRequest -> SolverInputs IO -> Map PackageName Stanzas -> Solution -> IO (Map PackageName [ToolPlan], Map PackageName [ToolPlan])
+solveBuildTools cache toolPath request inputs roots solution = do
   needs <- forM (Map.toList solution) $ \(name, assignment) -> do
     (_, gpd) <- inputsDescription inputs (assignmentCandidate name assignment)
     let toolsFor stanzas = [tool | (_, ToolExecutable tool) <- buildToolNeeds (requestPlatform request) (assignmentFlags assignment) (assignmentSubLibraries assignment) stanzas gpd]
@@ -794,6 +804,7 @@ solveBuildTools toolPath request inputs roots solution = do
           result <-
             try
               ( planPackagesFor
+                  cache
                   (tool : toolPath)
                   request
                     { requestRoots = [toolRoot (buildToolPackage tool)],
@@ -866,8 +877,8 @@ stopPrefetcher (Prefetcher _ _ threads) = do
 -- later question of the solver faster. A background failure is ignored:
 -- the solver asks again when it needs the answer, and then it sees the
 -- failure.
-solverInputs :: PlanRequest -> IORef (Map FilePath (FilePath, Package)) -> Prefetcher -> Map PackageName FilePath -> [FilePath] -> SolverInputs IO
-solverInputs request descriptions (Prefetcher prefetchSlots prefetched prefetchThreads) localRoots localDirectories =
+solverInputs :: DescriptionCache -> PlanRequest -> IORef (Map FilePath (FilePath, Package)) -> Prefetcher -> Map PackageName FilePath -> [FilePath] -> SolverInputs IO
+solverInputs cache request descriptions (Prefetcher prefetchSlots prefetched prefetchThreads) localRoots localDirectories =
   SolverInputs
     { inputsCandidates = candidates,
       inputsPinnedCandidates = pinnedCandidates,
@@ -1032,7 +1043,8 @@ solverInputs request descriptions (Prefetcher prefetchSlots prefetched prefetchT
             Left problem -> ioError (userError problem)
             Right (revision, (_, bytes)) ->
               (,) revision
-                <$> parseDescriptionBytes
+                <$> cachedDescription
+                  cache
                   (unPackageName (candidateName candidate) <> "-" <> showVersion (candidateVersion candidate) <> " from Hackage")
                   bytes
 
@@ -1041,7 +1053,7 @@ solverInputs request descriptions (Prefetcher prefetchSlots prefetched prefetchT
       case known of
         Just parsed -> pure parsed
         Nothing -> do
-          parsed <- parseSourcePackageDescriptionAt path
+          parsed <- cachedSourcePackageDescriptionAt cache path
           atomicModifyIORef' descriptions (\others -> (Map.insert path parsed others, ()))
           pure parsed
 
@@ -1214,9 +1226,9 @@ copySourceTree from to = do
 downloadLimit :: Int
 downloadLimit = 8
 
--- | Run actions that parse Cabal files, at the same time. The process
--- keeps each parse, see 'parseDescriptionBytes'. A failure is ignored: the
--- caller reads the files again and shows the failure.
+-- | Run actions that parse Cabal files, at the same time. The cache of
+-- the actions keeps each parse, see 'DescriptionCache'. A failure is
+-- ignored: the caller reads the files again and shows the failure.
 parseDescriptionsAhead :: [IO ()] -> IO ()
 parseDescriptionsAhead = concurrentlyIgnoringFailures parseLimit
 
@@ -1278,41 +1290,50 @@ parseSourcePackageDescription sourcePath = snd <$> parseSourcePackageDescription
 -- | Parse the @.cabal@ file of a source tree and say which file it was.
 parseSourcePackageDescriptionAt :: FilePath -> IO (FilePath, Package)
 parseSourcePackageDescriptionAt sourcePath = do
+  cache <- newDescriptionCache
+  cachedSourcePackageDescriptionAt cache sourcePath
+
+-- | 'parseSourcePackageDescriptionAt' with a cache.
+cachedSourcePackageDescriptionAt :: DescriptionCache -> FilePath -> IO (FilePath, Package)
+cachedSourcePackageDescriptionAt cache sourcePath = do
   cabalFiles <- HackageUtil.findCabalFiles sourcePath
   cabalFile <-
     case cabalFiles of
       [] -> ioError (userError ("No .cabal file found under " <> sourcePath))
       files -> pure (HackageUtil.chooseBestCabalFile sourcePath files)
   cabalBytes <- BS.readFile cabalFile
-  parsed <- parseDescriptionBytes cabalFile cabalBytes
+  parsed <- cachedDescription cache cabalFile cabalBytes
   pure (cabalFile, parsed)
 
--- | Parse the contents of a Cabal file. The label names the file in an
--- error.
+-- | Parsed Cabal files, by content.
 --
--- A plan asks for the same Cabal file many times: the project reads it,
--- the solver reads it, and each check of the plan reads it. Thus this
--- process parses each content one time. The key is the content and not the
--- path, so a changed file always gives a new parse.
-parseDescriptionBytes :: String -> BS.ByteString -> IO Package
-parseDescriptionBytes label cabalBytes = do
-  known <- Map.lookup cabalBytes <$> readIORef parsedDescriptions
+-- A command asks for the same Cabal file many times: the project reads it,
+-- the solver reads it, and each check of the plan reads it. Thus a cache
+-- parses each content one time. The key is the content and not the path, so
+-- a changed file always gives a new parse. More than one thread can use a
+-- cache at the same time.
+newtype DescriptionCache = DescriptionCache (IORef (Map BS.ByteString (Either String Package)))
+
+-- | An empty cache.
+newDescriptionCache :: IO DescriptionCache
+newDescriptionCache = DescriptionCache <$> newIORef Map.empty
+
+-- | Parse the contents of a Cabal file, or take the parse from the cache.
+-- The label names the file in an error.
+cachedDescription :: DescriptionCache -> String -> BS.ByteString -> IO Package
+cachedDescription (DescriptionCache descriptions) label cabalBytes = do
+  known <- Map.lookup cabalBytes <$> readIORef descriptions
   -- The table is lazy. It gets the parse before the parse runs, so a second
   -- thread that asks for the same content gets the same value.
   parsed <- case known of
     Just parsed -> pure parsed
     Nothing ->
-      atomicModifyIORef' parsedDescriptions $ \others ->
+      atomicModifyIORef' descriptions $ \others ->
         let table = LazyMap.insertWith (\_ first -> first) cabalBytes (parsePackageDescription cabalBytes) others
          in (table, table Map.! cabalBytes)
   case parsed of
     Right description -> pure description
     Left err -> ioError (userError ("Failed to parse " <> label <> ": " <> err))
-
--- | The parsed Cabal files of this process, by content.
-parsedDescriptions :: IORef (Map BS.ByteString (Either String Package))
-parsedDescriptions = unsafePerformIO (newIORef Map.empty)
-{-# NOINLINE parsedDescriptions #-}
 
 -- | The standin that provides a package name, under either the name of the
 -- boot library or the name of the standin itself.

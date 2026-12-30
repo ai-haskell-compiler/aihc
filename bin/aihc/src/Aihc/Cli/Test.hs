@@ -16,6 +16,7 @@ module Aihc.Cli.Test
 where
 
 import Aihc.Cli.Build (BuiltProgram (..), buildTestSuites)
+import Aihc.Cli.CommandCaches (CommandCaches (..), newCommandCaches)
 import Aihc.Cli.Coverage (findMixDirectories, loadCoverage, readTixFile, renderSummary, summarize)
 import Aihc.Cli.Install (ModuleCompileConfig, defaultBuildRoot, withSearchPath)
 import Aihc.Cli.Options (BuildOptions (..), PlanOptions (..), TestOptions (..))
@@ -94,12 +95,14 @@ buildTests reporter = buildTestsWith reporter withSplices
 buildTestsWith :: ProgressReporter -> (ModuleCompileConfig -> ModuleCompileConfig) -> TestOptions -> IO [BuiltProgram]
 buildTestsWith reporter adjust options
   | testInput options == "all" = do
-      project <- selectProject (planProject (testPlanOptions options))
+      caches <- newCommandCaches
+      project <- selectProject (cachedDescriptions caches) (planProject (testPlanOptions options))
       found <- maybe (ioError (userError "all names every package of a cabal.project, and there is no project")) pure project
       let withTests = [info | info <- Map.elems (projectPackages found), not (null (projectPackageTestSuites info))]
-      concat <$> forM withTests (\info -> buildTestSuites reporter (testBuildOptions options) {buildInput = projectPackageDirectory info} adjust)
+      concat <$> forM withTests (\info -> buildTestSuites caches reporter (testBuildOptions options) {buildInput = projectPackageDirectory info} adjust)
   | otherwise = do
-      programs <- buildTestSuites reporter (testBuildOptions options) adjust
+      caches <- newCommandCaches
+      programs <- buildTestSuites caches reporter (testBuildOptions options) adjust
       when (null programs) $
         ioError (userError (testInput options <> " has no buildable test suite"))
       pure programs

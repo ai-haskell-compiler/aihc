@@ -267,7 +267,7 @@ httpOperations tries blobGetHeaders blobPutHeaders requestOnce =
 requireHttp :: String -> IO (BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either RequestFailure (Int, BL.ByteString)))
 requireHttp url =
   case cacheHttpRequest of
-    Just request -> pure request
+    Just newRequest -> newRequest
     Nothing -> ioError (userError ("this aihc has no HTTP client, so it cannot use " <> hideUrlCredentials url))
 
 dropTrailingSlash :: String -> String

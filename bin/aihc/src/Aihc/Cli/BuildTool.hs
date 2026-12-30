@@ -61,7 +61,7 @@ buildTool adjust outer locations toolPlan = do
           pure
           (Map.lookup (canonicalPackageName name) (toolPlanPackages toolPlan))
   compileVerbose outer ("Build the build tool " <> executable <> " of " <> release)
-  levelConfig <- newModuleCompileConfig target (locationStoreRoot toolLocations) False (compileOptimization outer)
+  levelConfig <- newModuleCompileConfig (compileCaches outer) target (locationStoreRoot toolLocations) False (compileOptimization outer)
   let config =
         adjust
           levelConfig
