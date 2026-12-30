@@ -1,4 +1,4 @@
--- | Shared file-system utilities for Hackage package processing.
+-- | Shared utilities for files and digests.
 module Aihc.Hackage.Util
   ( existingPaths,
     findCabalFiles,
@@ -6,14 +6,18 @@ module Aihc.Hackage.Util
     moduleFilesForBuildInfo,
     moduleNameFilePath,
     sourceDirs,
+    removeFileIfExists,
+    replaceFile,
+    hexBytes,
   )
 where
 
 import Aihc.Cabal (BuildInfo)
 import Aihc.Cabal qualified as Cabal
 import Aihc.Hackage.Preprocessor (cppSourceExtension, preprocessorExtensions)
-import Control.Exception (try)
-import Control.Monad (forM)
+import Control.Exception (bracket, try)
+import Control.Monad (forM, when)
+import Data.ByteString qualified as BS
 import Data.Char (isAscii, toLower)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.List (isPrefixOf, isSuffixOf, sortOn)
@@ -24,12 +28,16 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
+import Numeric (showHex)
 import System.Directory
   ( doesDirectoryExist,
     doesFileExist,
     listDirectory,
+    removeFile,
+    renameFile,
   )
 import System.FilePath (makeRelative, normalise, splitDirectories, takeDirectory, takeFileName, (<.>), (</>))
+import System.IO (Handle, hClose, openBinaryTempFileWithDefaultPermissions)
 import System.IO.Error (isDoesNotExistError)
 
 -- | Return only the paths that exist on disk, normalised.
@@ -193,3 +201,25 @@ sourceDirs packageRoot build =
   case Cabal.sourceDirs build of
     [] -> [packageRoot]
     dirs -> [packageRoot </> dir | dir <- dirs]
+
+-- | Remove a file if it exists.
+removeFileIfExists :: FilePath -> IO ()
+removeFileIfExists path = do
+  exists <- doesFileExist path
+  when exists (removeFile path)
+
+-- | Write a temporary file in the same directory, then rename it. A
+-- rename replaces the file in one step, so a process that reads the file
+-- gets the old file or the new file, and never a part of a file.
+replaceFile :: FilePath -> (Handle -> IO ()) -> IO ()
+replaceFile path write =
+  bracket (openBinaryTempFileWithDefaultPermissions (takeDirectory path) (takeFileName path <> ".tmp")) (\(temporary, handle) -> hClose handle >> removeFileIfExists temporary) $ \(temporary, handle) -> do
+    write handle
+    hClose handle
+    renameFile temporary path
+
+-- | The bytes in hexadecimal, with two digits for each byte.
+hexBytes :: BS.ByteString -> String
+hexBytes = concatMap hex . BS.unpack
+  where
+    hex byte = let digits = showHex byte "" in replicate (2 - length digits) '0' <> digits

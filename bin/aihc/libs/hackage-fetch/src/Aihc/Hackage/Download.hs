@@ -22,6 +22,7 @@ import Aihc.Hackage.Cache (HackageCache (..))
 import Aihc.Hackage.FileLock (withFileLock)
 import Aihc.Hackage.Scratch (withScratchDirectory)
 import Aihc.Hackage.Types (PackageSpec (..), formatPackage)
+import Aihc.Hackage.Util (hexBytes)
 import Aihc.Http (HttpClient, httpGet)
 import Codec.Archive.Tar qualified as Tar
 import Codec.Compression.GZip qualified as GZip
@@ -32,7 +33,6 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.ByteString.Lazy qualified as LBS
 import Data.Char (isHexDigit, isSpace)
-import Numeric (showHex)
 import System.Directory
   ( createDirectoryIfMissing,
     doesDirectoryExist,
@@ -174,6 +174,4 @@ archiveUrl pkg =
 
 -- | The hexadecimal SHA-256 digest of the bytes.
 archiveDigest :: LBS.ByteString -> String
-archiveDigest = concatMap hex . BS.unpack . SHA256.hashlazy
-  where
-    hex byte = let digits = showHex byte "" in replicate (2 - length digits) '0' ++ digits
+archiveDigest = hexBytes . SHA256.hashlazy

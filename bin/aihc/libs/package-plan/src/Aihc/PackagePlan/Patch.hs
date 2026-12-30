@@ -27,13 +27,13 @@ module Aihc.PackagePlan.Patch
   )
 where
 
+import Aihc.Hackage.Util (hexBytes)
 import Control.Monad (foldM, unless, when)
 import Crypto.Hash.SHA256 qualified as SHA256
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.List (isPrefixOf)
 import Data.Maybe (fromMaybe)
-import Numeric (showHex)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeFile)
 import System.FilePath (isAbsolute, splitDirectories, takeDirectory, (</>))
 
@@ -216,6 +216,4 @@ splitLines text
 
 -- | The SHA-256 digest of the bytes in hexadecimal.
 hexDigest :: BS.ByteString -> String
-hexDigest = concatMap hexByte . BS.unpack . SHA256.hash
-  where
-    hexByte byte = let digits = showHex byte "" in replicate (2 - length digits) '0' <> digits
+hexDigest = hexBytes . SHA256.hash
