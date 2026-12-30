@@ -4,9 +4,10 @@
 module Aihc.Fc.ListFusion (listFusionProgram) where
 
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (collectSpine, exprValueNames, maxLocalUnique)
 import Aihc.Fc.Syntax
+import Aihc.Fc.Traverse (traverseSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv, typeEnvFromProgram, typesEqual)
+import Aihc.Fc.Views (collectSpine, exprValueNames, maxLocalUnique)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
 import Control.Monad (guard)
@@ -56,20 +57,7 @@ fresh text sort = state (\(unique, count) -> (Name text sort (OriginLocal (Uniqu
 
 walk :: TypeEnv -> Name -> Name -> Expr -> Fresh Expr
 walk env build foldrName expression = do
-  result <- case expression of
-    ExApp f x -> ExApp <$> go f <*> go x
-    ExTyApp f ty -> (`ExTyApp` ty) <$> go f
-    ExLam binder body -> ExLam binder <$> go body
-    ExTyLam binder body -> ExTyLam binder <$> go body
-    ExLet bind body -> ExLet <$> onBind bind <*> go body
-    ExRec binds body -> ExRec <$> mapM onBind binds <*> go body
-    ExCase value binder alternatives -> ExCase <$> go value <*> pure binder <*> traverse onAlt alternatives
-    ExAbsurd value ty -> (`ExAbsurd` ty) <$> go value
-    ExCast value co -> (`ExCast` co) <$> go value
-    ExPack package witness value -> ExPack package witness <$> go value
-    ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder <$> go package <*> go body
-    ExForeignCall call types args -> ExForeignCall call types <$> mapM go args
-    _ -> pure expression
+  result <- traverseSubexpressions (walk env build foldrName) expression
   case producer env result of
     Nothing -> pure result
     Just (item, tailBinder, inputType, outputType, nil, cons, base, body, input) -> do
@@ -98,10 +86,6 @@ walk env build foldrName expression = do
                     pure (ExApp (ExTyApp (ExVar build) elementType) (ExTyLam resultBinder (ExLam combine (ExLam zero (foldCall foldrName inputType resultType (ExLam item (ExLam (accumulator {binderType = resultType}) step')) base' input)))))
               state (\(unique, count) -> (fromMaybe folded fused, (unique, count + 1)))
         _ -> state (\(unique, count) -> (folded, (unique, count + 1)))
-  where
-    go = walk env build foldrName
-    onBind bind = (\rhs -> bind {bindRhs = rhs}) <$> go (bindRhs bind)
-    onAlt alt = (\rhs -> alt {altRhs = rhs}) <$> go (altRhs alt)
 
 -- | Recognize a structural fold. Reject a use of the original tail or
 -- loop outside its recursive call. The step then needs only the element
@@ -131,31 +115,12 @@ removeRecursion :: Name -> Name -> Expr -> Maybe Expr
 removeRecursion loop tailName expression = case expression of
   ExApp (ExVar f) (ExVar xs) | f == loop && xs == tailName -> Just (ExVar tailName)
   ExVar name | name == loop || name == tailName -> Nothing
-  _ -> traverseExpr (removeRecursion loop tailName) expression
+  _ -> traverseSubexpressions (removeRecursion loop tailName) expression
 
 replaceTail :: Name -> Expr -> Expr -> Expr
 replaceTail name value expression = case expression of
   ExVar found | found == name -> value
-  _ -> fromMaybe expression (traverseExpr (Just . replaceTail name value) expression)
-
-traverseExpr :: (Expr -> Maybe Expr) -> Expr -> Maybe Expr
-traverseExpr go expression = case expression of
-  ExApp f x -> ExApp <$> go f <*> go x
-  ExTyApp f ty -> (`ExTyApp` ty) <$> go f
-  ExLam binder body -> ExLam binder <$> go body
-  ExTyLam binder body -> ExTyLam binder <$> go body
-  ExLet bind body -> ExLet <$> onBind bind <*> go body
-  ExRec binds body -> ExRec <$> mapM onBind binds <*> go body
-  ExCase value binder alternatives -> ExCase <$> go value <*> pure binder <*> traverse onAlt alternatives
-  ExAbsurd value ty -> (`ExAbsurd` ty) <$> go value
-  ExCast value co -> (`ExCast` co) <$> go value
-  ExPack package witness value -> ExPack package witness <$> go value
-  ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder <$> go package <*> go body
-  ExForeignCall call types args -> ExForeignCall call types <$> mapM go args
-  _ -> Just expression
-  where
-    onBind bind = (\rhs -> bind {bindRhs = rhs}) <$> go (bindRhs bind)
-    onAlt alt = (\rhs -> alt {altRhs = rhs}) <$> go (altRhs alt)
+  _ -> fromMaybe expression (traverseSubexpressions (Just . replaceTail name value) expression)
 
 foldCall :: Name -> Type -> Type -> Expr -> Expr -> Expr -> Expr
 foldCall name input output step zero values = foldl ExApp (ExTyApp (ExTyApp (ExVar name) input) output) [step, zero, values]

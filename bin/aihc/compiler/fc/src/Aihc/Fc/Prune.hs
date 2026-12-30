@@ -170,7 +170,7 @@ ruleHead declaration = go (ruleLhs declaration)
   where
     go expr =
       case expr of
-        ExVar name | OriginTop {} <- nameOrigin name -> Just name
+        ExVar name | isTopName name -> Just name
         ExApp function _ -> go function
         ExTyApp function _ -> go function
         ExCast inner _ -> go inner

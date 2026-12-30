@@ -25,7 +25,6 @@ module Aihc.Doc.Table
     moduleDocs,
     lookupDeclDoc,
     lookupArgDoc,
-    lookupInstanceDoc,
     lookupInstanceDocWith,
     instanceHeadKey,
     instanceHeadKeyWith,
@@ -75,10 +74,6 @@ lookupDeclDoc namespace name = Map.lookup (namespace, name) . moduleDocsDecls
 
 lookupArgDoc :: DocNamespace -> Text -> Int -> ModuleDocs -> Maybe Text
 lookupArgDoc namespace name position = Map.lookup (namespace, name, position) . moduleDocsArgs
-
--- | The documentation of the instance with the head.
-lookupInstanceDoc :: Type -> ModuleDocs -> Maybe Text
-lookupInstanceDoc = lookupInstanceDocWith id
 
 -- | The documentation of the instance with the head. The function changes
 -- the text of each constructor name before the comparison.

@@ -1,0 +1,30 @@
+cabal-version: 3.8
+name: aihc-cubical
+version: 0.1.0.0
+build-type: Simple
+license: Unlicense
+synopsis: A checker for a small total language with cubical types, for the research directory
+
+executable aihc-cubical
+  main-is: Main.hs
+  hs-source-dirs:
+    exe
+    src
+
+  other-modules:
+    Cubical.Convert
+    Cubical.Core
+    Cubical.Elaborate
+    Cubical.Equivalence
+    Cubical.Evaluate
+    Cubical.Parser
+    Cubical.Pretty
+    Cubical.Signature
+    Cubical.Surface
+
+  build-depends:
+    base,
+    containers,
+
+  ghc-options: -Wall
+  default-language: GHC2021

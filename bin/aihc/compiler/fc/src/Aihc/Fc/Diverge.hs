@@ -39,6 +39,7 @@ import Aihc.Fc.Name
 import Aihc.Fc.Size (exprSize, isLiftedType, isStrictBinder)
 import Aihc.Fc.StrictField (evaluateStrictFieldNames)
 import Aihc.Fc.Syntax
+import Aihc.Fc.Traverse (anySubexpression)
 import Aihc.Fc.TypeOf (TypeEnv (..), exprType, extendBinder, reduceType, repOf, substTypes, viewForAll, viewFun)
 import Aihc.Fc.Views (castedSpine, collectSpine)
 import Aihc.Fc.Wired (runtimeRepConstructor, typeConstructor)
@@ -444,12 +445,6 @@ data Generality
   | -- | The result has the type of the call.
     FixedType
 
-isLocalName :: Name -> Bool
-isLocalName name =
-  case nameOrigin name of
-    OriginLocal {} -> True
-    _ -> False
-
 -- | The type and body of the function that a moved call becomes, with the
 -- type arguments and the value parameters of its call. The innermost
 -- binder of a name in scope is the one the call sees.
@@ -491,7 +486,7 @@ floatedFunction env scope expr = do
         ]
           <> [(expr, resultType, [], FixedType)]
   -- Every free local name must be a parameter.
-  guard (all (\name -> any ((== name) . binderName) parameters || not (isLocal name)) (Set.toList free))
+  guard (all (\name -> any ((== name) . binderName) parameters || isTopName name) (Set.toList free))
   listToMaybe (mapMaybe (declarationOf typeBinders parameters) options)
   where
     -- The declaration of one result type, or nothing when GRIN cannot
@@ -520,10 +515,6 @@ floatedFunction env scope expr = do
       argumentRep <- repOf functionEnv argument
       resultRep <- repOf functionEnv result
       Just (TyFun argumentRep resultRep argument result)
-    isLocal name =
-      case nameOrigin name of
-        OriginLocal {} -> True
-        _ -> False
     closeTypeVariables binders names =
       let more = names <> foldMap (typeVariables . binderType) [binder | binder <- binders, Set.member (binderName binder) names]
        in if more == names then names else closeTypeVariables binders more
@@ -643,20 +634,8 @@ mentionsCoercionVariable :: Expr -> Bool
 mentionsCoercionVariable expr =
   case expr of
     ExCast body coercion -> coercionHasVariable coercion || mentionsCoercionVariable body
-    ExPack _ _ body -> mentionsCoercionVariable body
     ExCoercion coercion -> coercionHasVariable coercion
-    ExApp function argument -> mentionsCoercionVariable function || mentionsCoercionVariable argument
-    ExTyApp function _ -> mentionsCoercionVariable function
-    ExLam _ body -> mentionsCoercionVariable body
-    ExTyLam _ body -> mentionsCoercionVariable body
-    ExLet bind body -> mentionsCoercionVariable (bindRhs bind) || mentionsCoercionVariable body
-    ExUnpack _ _ package body -> mentionsCoercionVariable package || mentionsCoercionVariable body
-    ExRec binds body -> any (mentionsCoercionVariable . bindRhs) binds || mentionsCoercionVariable body
-    ExCase scrutinee _ alternatives -> mentionsCoercionVariable scrutinee || any (mentionsCoercionVariable . altRhs) alternatives
-    ExAbsurd scrutinee _ -> mentionsCoercionVariable scrutinee
-    ExForeignCall _ _ arguments -> any mentionsCoercionVariable arguments
-    ExVar {} -> False
-    ExLit {} -> False
+    _ -> anySubexpression mentionsCoercionVariable expr
   where
     coercionHasVariable coercion =
       case coercion of

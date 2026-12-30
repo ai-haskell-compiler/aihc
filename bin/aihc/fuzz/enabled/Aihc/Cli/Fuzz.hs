@@ -17,6 +17,7 @@ module Aihc.Cli.Fuzz
 where
 
 import Aihc.Cli.Build (BuiltProgram (..), buildExecutableToRun)
+import Aihc.Cli.CommandCaches (newCommandCaches)
 import Aihc.Cli.Install (ModuleCompileConfig (..))
 import Aihc.Cli.Options (BuildOptions (..), FuzzOptions (..))
 import Aihc.Cli.Progress (withProgress)
@@ -59,7 +60,8 @@ runFuzz change options = do
   when (buildLto build || buildOptimization build `notElem` [minBound .. O1]) $
     ioError (userError "fuzz needs a build of each module: use -O0 or -O1 without --lto")
   tokens <- concat <$> mapM readDictionary (fuzzDictionaries options)
-  program <- withProgress stderr (\reporter -> buildExecutableToRun reporter build count)
+  caches <- newCommandCaches
+  program <- withProgress stderr (\reporter -> buildExecutableToRun caches reporter build count)
   executable <- makeAbsolute (builtOutput program)
   jobs <- maybe getNumCapabilities pure (fuzzJobs options)
   seed <- maybe (fromIntegral . (fromIntegral :: Integer -> Word32) . floor . (* 1000) <$> getPOSIXTime) pure (fuzzRandomSeed options)

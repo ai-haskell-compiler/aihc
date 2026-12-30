@@ -68,7 +68,7 @@ prepareModule wordBytes = simplify . inlineModule . resolveConstants wordBytes
 -- The second pass is what makes the splice answerable to the same rules as
 -- hand-written Lir. Without it nothing checks the module a backend is handed:
 -- a splice that dropped a value out of scope, or left a block parameter
--- unbound, reached the backend as @unknown value \<x\>@ or as invalid LLVM IR,
+-- unbound, reached the backend as @unknown value \<x\>@ or as invalid assembly,
 -- naming neither the block nor the rule it broke.
 --
 -- A caller that does not lint calls 'prepareModule' instead. The backends

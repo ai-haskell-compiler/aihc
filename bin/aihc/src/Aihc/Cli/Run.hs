@@ -12,11 +12,12 @@ module Aihc.Cli.Run
 where
 
 import Aihc.Cli.Build (BuiltProgram (..), buildExecutableToRun)
+import Aihc.Cli.CommandCaches (newCommandCaches)
 import Aihc.Cli.Install (ModuleCompileConfig)
 import Aihc.Cli.Options (BuildOptions (..), RunOptions (..))
 import Aihc.Cli.Progress (withProgress)
 import Aihc.Cli.RunStamp (checkRunStamp, prepareRunStamp, recordRunStamp)
-import Aihc.Native (NativeTarget (..), hostNativeTarget, renderNativeTarget)
+import Aihc.Native (renderNativeTarget, targetRunsOnHost)
 import Control.Monad (unless, when)
 import System.Directory (makeAbsolute)
 import System.Exit (ExitCode (..), exitWith)
@@ -38,10 +39,10 @@ runRun stampKey adjust options = do
     ioError (userError "run must link the executable. Do not use --no-link")
   when (buildOnlyDependencies buildOptions) $
     ioError (userError "run must build the executable. Do not use --only-dependencies")
-  -- The llvm target makes an executable for the host.
-  unless (target == Llvm || Just target == hostNativeTarget) $
+  unless (targetRunsOnHost target) $
     ioError (userError ("run cannot start an executable for the target " <> renderNativeTarget target <> " on this host. Use build"))
-  stamp <- prepareRunStamp stampKey buildOptions
+  caches <- newCommandCaches
+  stamp <- prepareRunStamp caches stampKey buildOptions
   checked <- traverse checkRunStamp stamp
   executable <- case checked of
     Just (Right path) -> do
@@ -51,7 +52,7 @@ runRun stampKey adjust options = do
     _ -> do
       -- The digests from before the build.
       let before = either Just (const Nothing) =<< checked
-      program <- withProgress stderr (\reporter -> buildExecutableToRun reporter buildOptions adjust)
+      program <- withProgress stderr (\reporter -> buildExecutableToRun caches reporter buildOptions adjust)
       -- The output of a main module can be a relative path such as Main, and
       -- a name without a directory is looked up in PATH.
       path <- makeAbsolute (builtOutput program)

@@ -90,7 +90,7 @@ runCommand CmdVersion = do
   putStrLn ("aihc " <> aihcVersion)
   putStrLn ("compiler identity: " <> identity)
 runCommand (CmdTest splices warnings hsc2hs opts) = do
-  locator <- hsc2hsLocator hsc2hs (planOffline (testPlanOptions opts))
+  locator <- hsc2hsLocator hsc2hs (planOffline (buildPlanOptions (testBuildOptions opts)))
   warnNativeSplices (spliceNativePackages splices)
   runTest (withBuildTools (withHsc2hs locator . withWarningOptions warnings . withSpliceOptions splices)) opts
 runCommand (CmdUpgrade opts) = runUpgrade opts

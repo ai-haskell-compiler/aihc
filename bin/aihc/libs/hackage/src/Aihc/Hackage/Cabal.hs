@@ -11,7 +11,6 @@ module Aihc.Hackage.Cabal
     unlistedProgramModuleFile,
     lirSourcesField,
     collectComponentFiles,
-    collectExecutablesFor,
     collectExecutablesIn,
     collectTestSuitesIn,
     collectLibraryCCompileInfo,
@@ -31,7 +30,6 @@ module Aihc.Hackage.Cabal
     hostBuildContext,
     buildContextFor,
     conditionEvaluator,
-    conditionEvaluatorFor,
     conditionEvaluatorIn,
     packageFlagAssignment,
     targetFlagOverrides,
@@ -138,8 +136,7 @@ import Aihc.Hackage.PathsModule (generatePathsModule, pathsModuleName)
 import Aihc.Hackage.Preprocessor (Preprocessor (..), SourceFilter, ignoreAssertsOption, literateFilter, preprocessorForExtension, unboxStrictFieldsOption)
 import Aihc.Hackage.Release (GhcRelease (..), emulatedGhc)
 import Aihc.Hackage.Unlit (LayoutChecks (..), layoutChecksOption)
-import Aihc.Hackage.Util (existingPaths, moduleFilesForBuildInfo, moduleNameFilePath, sourceDirs)
-import Control.Exception (bracket)
+import Aihc.Hackage.Util (existingPaths, moduleFilesForBuildInfo, moduleNameFilePath, replaceFile, sourceDirs)
 import Control.Monad (unless, when)
 import Data.ByteString qualified as BS
 import Data.Containers.ListUtils (nubOrd)
@@ -151,9 +148,9 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile, renameFile)
-import System.FilePath (isRelative, makeRelative, normalise, takeDirectory, takeExtension, takeFileName, (<.>), (</>))
-import System.IO (hClose, hPutStrLn, openBinaryTempFileWithDefaultPermissions, stderr)
+import System.Directory (createDirectoryIfMissing, doesFileExist)
+import System.FilePath (isRelative, makeRelative, normalise, takeDirectory, takeExtension, (<.>), (</>))
+import System.IO (hPutStrLn, stderr)
 
 -- | Information about a Haskell source file discovered via a @.cabal@ file.
 data FileInfo = FileInfo
@@ -607,11 +604,6 @@ unlistedProgramModuleFile packageRoot program name =
           fileInfoPreprocessor = Nothing
         }
 
--- | The buildable executables of a package for one platform, in the order
--- the Cabal file declares them.
-collectExecutablesFor :: OS -> Arch -> Package -> FilePath -> IO [ExecutableInfo]
-collectExecutablesFor os arch = collectExecutablesIn warnToStderr (buildContextFor os arch)
-
 -- | The buildable executables of a package under the conditions of one
 -- build context, in the order the Cabal file declares them. The function
 -- gets each warning.
@@ -980,14 +972,7 @@ writeGeneratedFile path contents = do
   exists <- doesFileExist path
   current <- if exists then Just <$> BS.readFile path else pure Nothing
   when (current /= Just bytes) $
-    bracket (openBinaryTempFileWithDefaultPermissions (takeDirectory path) (takeFileName path <> ".tmp")) (\(temporary, handle) -> hClose handle >> removeIfPresent temporary) $ \(temporary, handle) -> do
-      BS.hPut handle bytes
-      hClose handle
-      renameFile temporary path
-  where
-    removeIfPresent temporary = do
-      present <- doesFileExist temporary
-      when present (removeFile temporary)
+    replaceFile path (`BS.hPut` bytes)
 
 -- | What closes the conditions of a Cabal file: the platform the package is
 -- built for and the flags the plan decided. Flags the plan did not decide
@@ -1020,10 +1005,6 @@ buildContextFor os arch = BuildContext os arch (mkFlagAssignment []) Set.empty
 -- | Evaluate cabal conditions using the emulated compiler and default flag values.
 conditionEvaluator :: Package -> Condition -> Bool
 conditionEvaluator = conditionEvaluatorIn hostBuildContext
-
--- | Evaluate cabal conditions for one OS and architecture.
-conditionEvaluatorFor :: Package -> OS -> Arch -> Condition -> Bool
-conditionEvaluatorFor package os arch = conditionEvaluatorIn (buildContextFor os arch) package
 
 -- | The value of every flag of a package under a build context: the
 -- default, unless the target overrides it or the context decided it.

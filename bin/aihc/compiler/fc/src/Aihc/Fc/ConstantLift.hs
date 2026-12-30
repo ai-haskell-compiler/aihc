@@ -5,10 +5,11 @@ module Aihc.Fc.ConstantLift (liftConstants) where
 
 import Aihc.Fc.Imports (exprReferences, typeReferences)
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (collectSpine, isConstructorName)
 import Aihc.Fc.Size (isLiftedType)
 import Aihc.Fc.Syntax
+import Aihc.Fc.Traverse (traverseSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv (..), lookupHeaderType, substType, typeEnvFromProgram, viewForAll, viewFun)
+import Aihc.Fc.Views (collectSpine, isConstructorName)
 import Aihc.Resolve (PackageId)
 import Control.Monad (foldM, guard)
 import Control.Monad.Trans.State.Strict (State, get, modify', put, runState)
@@ -69,7 +70,7 @@ liftDecl env declaration =
           case expression of
             ExCast inner coercion -> (`ExCast` coercion) <$> walkRoot inner
             ExPack package witness inner -> ExPack package witness <$> walkRoot inner
-            _ -> traverseChildren (\part -> liftExpr env (valName value) part >>= settle (valName value)) expression
+            _ -> traverseSubexpressions (\part -> liftExpr env (valName value) part >>= settle (valName value)) expression
     _ -> pure declaration
 
 -- | An expression after the walk, with two facts for the expression around
@@ -104,7 +105,7 @@ liftExpr env owner expression =
       | isConstructorName constructor -> do
           walked <- mapM (traverse (liftExpr env owner)) arguments
           let walkedArguments = fmap walkedExpr <$> walked
-              closed = isTop constructor && all (either (all isTop . typeReferences) walkedClosed) walked
+              closed = isTopName constructor && all (either (all isTopName . typeReferences) walkedClosed) walked
               static = strictFieldsStatic env constructor (rights arguments) && all walkedStatic (rights walked)
               rebuild = foldl' applyArgument (ExVar constructor)
           case guard (closed && static) *> constantType env constructor arguments of
@@ -117,8 +118,8 @@ liftExpr env owner expression =
                   pure (Walked constant True True Nothing)
               | otherwise -> pure (Walked (rebuild walkedArguments) True True (Just ty))
     _ -> do
-      (All closedParts, walked) <- getCompose (traverseChildren walkPart expression)
-      pure (Walked walked (closedParts && all isTop ownReferences) True Nothing)
+      (All closedParts, walked) <- getCompose (traverseSubexpressions walkPart expression)
+      pure (Walked walked (closedParts && all isTopName ownReferences) True Nothing)
   where
     applyArgument function = either (ExTyApp function) (ExApp function)
     walkPart part = Compose $ do
@@ -127,7 +128,7 @@ liftExpr env owner expression =
       pure (All (walkedClosed walked), settled)
     -- The references of the expression without its parts. The owner is a
     -- top-level name.
-    ownReferences = exprReferences (runIdentity (traverseChildren (const (Identity (ExVar owner))) expression))
+    ownReferences = exprReferences (runIdentity (traverseSubexpressions (const (Identity (ExVar owner))) expression))
 
 -- | Whether a field of a static object can hold the expression: a name or a
 -- literal.
@@ -162,33 +163,6 @@ liftConstant owner ty constant = do
       modify' (\current -> current {liftKnown = Map.insert constant name (liftKnown current), liftDecls = declaration : liftDecls current})
       pure (ExVar name)
 
-traverseChildren :: (Applicative f) => (Expr -> f Expr) -> Expr -> f Expr
-traverseChildren walk expression =
-  case expression of
-    ExVar {} -> pure expression
-    ExLit {} -> pure expression
-    ExCoercion {} -> pure expression
-    ExApp function argument -> ExApp <$> walk function <*> walk argument
-    ExTyApp function ty -> (`ExTyApp` ty) <$> walk function
-    ExLam binder body -> ExLam binder <$> walk body
-    ExTyLam binder body -> ExTyLam binder <$> walk body
-    ExLet binding body -> ExLet <$> walkBind binding <*> walk body
-    ExRec bindings body -> ExRec <$> traverse walkBind bindings <*> walk body
-    ExCase scrutinee binder alternatives -> (`ExCase` binder) <$> walk scrutinee <*> traverse walkAlt alternatives
-    ExAbsurd scrutinee resultType -> (`ExAbsurd` resultType) <$> walk scrutinee
-    ExCast body coercion -> (`ExCast` coercion) <$> walk body
-    ExPack package witness payload -> ExPack package witness <$> walk payload
-    ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder <$> walk package <*> walk body
-    ExForeignCall call types arguments -> ExForeignCall call types <$> traverse walk arguments
-  where
-    walkBind binding = (\rhs -> binding {bindRhs = rhs}) <$> walk (bindRhs binding)
-    walkAlt alternative = (\rhs -> alternative {altRhs = rhs}) <$> walk (altRhs alternative)
-
-isTop :: Name -> Bool
-isTop name = case nameOrigin name of
-  OriginTop {} -> True
-  OriginLocal {} -> False
-
 -- | The type of a constant: a saturated constructor application of a lifted
 -- type. Nullary constructors already have static objects. Partial
 -- constructors, unboxed results, and arbitrary calls are not candidates.
@@ -204,7 +178,7 @@ constantType env constructor arguments = do
   header <- lookupHeaderType env constructor
   ty <- foldM applyArgument header arguments
   guard (isNothing (viewForAll env ty) && isNothing (viewFun env ty))
-  guard (isLiftedType env ty && all isTop (typeReferences ty))
+  guard (isLiftedType env ty && all isTopName (typeReferences ty))
   pure ty
   where
     applyArgument ty argument =

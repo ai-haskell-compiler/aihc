@@ -78,6 +78,7 @@ import Aihc.Parser (ParserWarning (..))
 import Aihc.Cabal qualified as Cabal
 import Aihc.Doc.Table (ModuleDocs)
 import Aihc.Cli.ArtifactCache (compilerBuildIdentity, hashChunks, locateTool, toolchainIdentity)
+import Aihc.Cli.CommandCaches (CommandCaches (..))
 import Aihc.Cli.Backend (lowerTargetFor, nativeSourceIsLir)
 import Aihc.Cli.BuildCache (BuildCache, CacheSettings)
 import Aihc.Cli.BuildStamp
@@ -579,6 +580,9 @@ data ModuleCompileConfig = ModuleCompileConfig
   { -- | See 'buildEnvironmentIdentity'. The field is lazy, because the
     -- identity is computed while the build plans.
     compileBuildIdentity :: String,
+    -- | The facts that the builds of the command share. A build that a
+    -- build starts, such as the build of a build tool, uses them too.
+    compileCaches :: !CommandCaches,
     compileKeepCore :: !Bool,
     compileKeepGrin :: !Bool,
     compileKeepLir :: !Bool,
@@ -624,7 +628,7 @@ data ModuleCompileConfig = ModuleCompileConfig
     compileCoverage :: !Bool,
     -- | Count the control-flow edges of each local package, as @aihc fuzz@
     -- asks. The Hackage packages and the core libraries get no counters.
-    -- 'slotConfig' selects the packages. See 'Lower.lowerFuzz'.
+    -- 'slotConfig' selects the packages. See 'Lower.moduleFuzz'.
     compileFuzz :: !Bool,
     -- | Give each private function a named symbol in the objects, as
     -- @--debug-symbols@ asks.
@@ -641,7 +645,7 @@ data ModuleCompileConfig = ModuleCompileConfig
     -- | Write a flat module also when no module exports a name of a splice.
     -- See 'Flatten.flatAllowHidden'.
     compileFlatHidden :: !Bool,
-    -- | The level Clang receives for C sources and LLVM output.
+    -- | The level Clang receives for C sources.
     compileOptimization :: !OptimizationLevel,
     compileTarget :: !NativeTarget,
     -- | The code model of the WebAssembly modules of a package the user
@@ -1232,12 +1236,12 @@ data QuoteLibrary
 -- | The identity of the compiler and of the C toolchain of a target. Each
 -- store key and each build cache key has it. The C toolchain part comes
 -- from what the tools do, not from their paths. See 'toolchainIdentity'.
-buildEnvironmentIdentity :: NativeTarget -> IO String
-buildEnvironmentIdentity target = do
+buildEnvironmentIdentity :: CommandCaches -> NativeTarget -> IO String
+buildEnvironmentIdentity caches target = do
   (compiler, arguments) <- backendCompiler target
   compilerPath <- locateTool compiler
   archiverPath <- locateTool =<< backendArchiver target
-  toolchain <- toolchainIdentity compilerPath arguments archiverPath
+  toolchain <- toolchainIdentity (cachedToolchains caches) compilerPath arguments archiverPath
   compilerIdentity <- compilerBuildIdentity
   sdkSettings <- sdkEnvironment
   let headerHash = compilerHeaderIdentity target
@@ -1365,7 +1369,7 @@ quotePackageKeyParts :: ModuleCompileConfig -> [BS8.ByteString]
 quotePackageKeyParts config = ["quote-package " <> TE.encodeUtf8 identity | Just identity <- [compileQuotePackageId config]]
 
 -- | The part of the configuration the type interfaces depend on. The level
--- changes only C and LLVM objects, so a local package that changes its
+-- changes only objects, so a local package that changes its
 -- level keeps its interfaces. The results of splices change the modules,
 -- so the splice mode is a part.
 frontendOptionsKey :: ModuleCompileConfig -> String

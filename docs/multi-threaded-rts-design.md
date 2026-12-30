@@ -275,7 +275,7 @@ WASM keeps one capability until WASI supports the required thread operations.
   and with `-N<n>` for `n` above one.
 - The same semantics as GHC for `MVar`, `STM`, thunks, exceptions, and the
   foreign function interface (FFI), as far as the current RTS gives them.
-- One design for all backends. The AMD64, ARM64, and LLVM backends run the
+- One design for all backends. The AMD64 and ARM64 backends run the
   same runtime code. The wasm32 backend runs the same code with one
   capability and no OS threads.
 - Bounded garbage collection pauses stay as [gc-design.md](gc-design.md)
@@ -2051,8 +2051,8 @@ Refer to the write barrier section.
 
 Haskell code with a data race stays type safe. A pointer that a thread loads
 from a shared field names an object whose fields are complete. The C
-runtime and the LLVM backend must give the same under their language rules.
-In C11 and in LLVM, a plain access that races with a write is undefined.
+runtime must give the same under its language rules.
+In C11, a plain access that races with a write is undefined.
 The hardware guarantee of a word-sized access does not apply there. Every
 access to a location that another worker can access at the same time is
 therefore an atomic access with an explicit order. A relaxed atomic access
@@ -2072,8 +2072,7 @@ module without shared memory runs one thread.
 
 `load.dependent` loads a pointer and gives every later load through it an
 address dependency. The native AMD64 and ARM64 backends emit a plain load
-and keep the dependency, which both architectures order. The LLVM backend
-emits an acquire load, because LLVM gives no guarantee for a dependency.
+and keep the dependency, which both architectures order.
 
 ### Access rules
 

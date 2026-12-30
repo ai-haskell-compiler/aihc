@@ -19,12 +19,16 @@ module Aihc.Native.Lir
     SlotEffect (..),
     Source (..),
     blockArgumentMoves,
+    cTailCallFrame,
+    cTailNeedsCall,
     calleeSignature,
+    canonicalInteger,
     compileNativeStatements,
     compileNativeStatementsWith,
     compileNativeChunksWith,
     compileNativeTo,
     compileNativeItemTo,
+    legalizeFunction,
     selectNativeItem,
     finishNativeTo,
     SelectionState,
@@ -42,6 +46,7 @@ module Aihc.Native.Lir
     home,
     literalBits,
     log2,
+    minimumSigned,
     operandIn,
     operandSource,
     operandTo,
@@ -50,6 +55,7 @@ module Aihc.Native.Lir
     parallelMove,
     resultIn,
     trapLabel,
+    trapStubLabel,
     typeBytes,
     unsupported,
   )
@@ -76,7 +82,7 @@ import Data.List qualified as List
 import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes, isJust, isNothing, mapMaybe, maybeToList)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, mapMaybe, maybeToList)
 import Data.Monoid (Sum)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
@@ -152,6 +158,9 @@ data NativeBackend statement register error = NativeBackend
     nbMaxFrameBytes :: !(Maybe Int),
     nbCodeAlign :: Int,
     nbAfterObject :: ![statement],
+    -- | Replace the operations that the target has no instruction for,
+    -- before register allocation. See 'legalizeFunction'.
+    nbLegalize :: !(Maybe (Function -> Function)),
     nbRegistersFor :: CallingConvention -> Function -> RegisterTables register,
     nbSection :: SectionRole -> statement,
     nbAlign :: Int -> statement,
@@ -426,7 +435,7 @@ freshLabel kind = do
   let index = objectNextLabel state
   put state {objectNextLabel = index + 1}
   identifier <- nextLabelId
-  pure (LocalName identifier (".Llir_" <> kind <> "_" <> tshow index))
+  pure (LocalName identifier (".Llir_" <> kind <> "_" <> T.show index))
 
 -- | The label of the stub that reports one trap message, or of the
 -- trampoline of the function to it.
@@ -451,11 +460,11 @@ trapIndex :: Text -> ObjectState -> Int
 trapIndex message state = Map.findWithDefault (Map.size (objectTraps state)) message (objectTraps state)
 
 trapStubLabel :: Int -> Text
-trapStubLabel index = ".Llir_trap_" <> tshow index
+trapStubLabel index = ".Llir_trap_" <> T.show index
 
 -- | The trampoline of one function to one trap stub.
 functionTrapLabel :: Int -> Int -> Text
-functionTrapLabel functionIndex index = ".Llir_trap_" <> tshow functionIndex <> "_" <> tshow index
+functionTrapLabel functionIndex index = ".Llir_trap_" <> T.show functionIndex <> "_" <> T.show index
 
 -- | The trampolines of the function being compiled, one for each trap it
 -- referenced, and clear them for the next function.
@@ -491,7 +500,7 @@ compileNativeStatementsWith lint backend lirModule = concat <$> sequence (compil
 compileNativeChunksWith :: (Ord register) => Bool -> NativeBackend statement register error -> Module -> [Either error [statement]]
 compileNativeChunksWith lint backend lirModule =
   case prepared of
-    Right _ -> functionChunks (initialSelectionState backend) [function | ItemFunction function <- items]
+    Right _ -> functionChunks (initialSelectionState backend) [legalizeFunction backend function | ItemFunction function <- items]
     Left errors -> [Left (nbLintErrors backend errors)]
   where
     functionChunks state remaining =
@@ -553,7 +562,7 @@ compileNativeTo lint backend output endFunction lirModule =
   where
     prepared = if lint then prepareCheckedModule wordBytes lirModule else Right (prepareModule wordBytes lirModule)
     Module items = fromRight (Module []) prepared
-    functions = [item | item@ItemFunction {} <- items]
+    functions = [ItemFunction (legalizeFunction backend function) | ItemFunction function <- items]
     signatures = Map.fromList ([(functionName function, functionSignature function) | ItemFunction function <- items] <> [(externFunctionName external, externFunctionSignature external) | ItemExternFunction external <- items])
     go state remaining = case remaining of
       [] -> do
@@ -576,6 +585,10 @@ compileNativeItemTo :: (Monad m, Ord register) => NativeBackend statement regist
 compileNativeItemTo backend output signatures item state = case selectNativeItem backend signatures item state of
   Left err -> pure (Left err)
   Right (statements, next) -> mapM_ output statements >> pure (Right next)
+
+-- | A function with only the operations that instruction selection takes.
+legalizeFunction :: NativeBackend statement register error -> Function -> Function
+legalizeFunction backend = fromMaybe id (nbLegalize backend)
 
 -- | The statements of one item and the next state. The selection of
 -- a function ends when the result is in weak head normal form. See
@@ -1302,7 +1315,7 @@ sinkStackAllocations function
         | Map.notMember var live ->
             let earlier = Map.findWithDefault [] var made
                 -- No other name in Lir has a space.
-                copy = Var (unVar var <> " " <> tshow (length earlier))
+                copy = Var (unVar var <> " " <> T.show (length earlier))
              in ((Map.insert var (copy : earlier) made, Map.insert var copy live), [Instruction [copy] (StackAlloc size (byteAlignment alignment))])
       _ -> (state, [])
     operand live value = case value of
@@ -1384,7 +1397,7 @@ prepareFunction backend signatures index functionReads allocations function = do
         (zip [0 :: Int ..] blocks)
         ( \(position, block) -> do
             identifier <- nextLabelId
-            pure (blockLabel block, LocalName identifier (".Llir_" <> tshow index <> "_" <> tshow position))
+            pure (blockLabel block, LocalName identifier (".Llir_" <> T.show index <> "_" <> T.show position))
         )
   let ctx =
         Ctx
@@ -1787,9 +1800,6 @@ canonicalInteger :: Type -> Integer -> Integer
 canonicalInteger ty value
   | typeBits ty >= 64 = value `mod` Bits.bit 64
   | otherwise = value `mod` Bits.bit (typeBits ty)
-
-tshow :: (Show value) => value -> Text
-tshow = T.pack . show
 
 -- Parallel moves
 
@@ -2380,3 +2390,28 @@ selectRotatedOperands uses function = (function {functionBlocks = [block | (bloc
             then Just (left, source, rotated, fromInteger ((if operation == RotL then negate amount else amount) `mod` toInteger (typeBits ty)))
             else Nothing
         match _ _ _ = Nothing
+
+-- | The least value of a signed integer type.
+minimumSigned :: Type -> Integer
+minimumSigned ty = negate (2 ^ (typeBits ty - 1))
+
+-- | A C tail call reuses the stack argument area of the caller only when
+-- that area is large enough. Otherwise, the function calls and returns. The
+-- first argument gives the bytes of the area for the argument types.
+cTailNeedsCall :: ([Type] -> Int) -> Function -> [Type] -> Bool
+cTailNeedsCall areaBytes function parameterTypes = areaBytes parameterTypes > available
+  where
+    available = case functionConvention function of
+      CConvention -> areaBytes (map snd (functionParameters function))
+      AihcConvention -> 0
+
+-- | Whether the function needs a frame for a C tail call that calls and
+-- returns.
+cTailCallFrame :: ([Type] -> Int) -> Map Symbol Signature -> Function -> Bool
+cTailCallFrame areaBytes signatures function = any needsFrame (functionBlocks function)
+  where
+    needsFrame block = case blockTerminator block of
+      TailCall symbol _ -> maybe False cFrame (Map.lookup symbol signatures)
+      TailCallIndirect _ _ signature -> cFrame signature
+      _ -> False
+    cFrame signature = signatureConvention signature == CConvention && cTailNeedsCall areaBytes function (signatureParameters signature)

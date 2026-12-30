@@ -48,6 +48,7 @@ import Aihc.Tc.Types
     TyVarId,
     TypeScheme (..),
     Unique (..),
+    anyTypePart,
     constraintKind,
     isEqualityTyCon,
     keepPredDepths,
@@ -527,11 +528,7 @@ typeHasOpenResultKind globals = go
       case ty of
         TcTyConApp tyCon headKinds arguments ->
           (null headKinds && isJust (openResultKindScheme globals tyCon (length arguments))) || any go arguments
-        TcFunTy argument result -> go argument || go result
-        TcForAllTy _ body -> go body
-        TcQualTy predicates body -> any (predHasOpenResultKind globals) predicates || go body
-        TcAppTy function argument -> go function || go argument
-        _ -> False
+        _ -> anyTypePart (predHasOpenResultKind globals) go ty
 
 predHasOpenResultKind :: (TyCon -> Maybe TyConInfo) -> Pred -> Bool
 predHasOpenResultKind globals predicate =

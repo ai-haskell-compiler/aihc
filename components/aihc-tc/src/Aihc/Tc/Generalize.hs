@@ -323,19 +323,12 @@ predKindArgumentMetas :: Pred -> [Unique]
 predKindArgumentMetas predicate =
   case predicate of
     ClassPredApp _ classKindArguments arguments -> concatMap typeAndKindMetas classKindArguments <> concatMap kindArgumentMetas arguments
-    EqPred left right -> kindArgumentMetas left <> kindArgumentMetas right
-    IParamPred _ payload -> kindArgumentMetas payload
-    IrredPred constraint -> kindArgumentMetas constraint
-    QuantifiedPred _ antecedents consequent -> concatMap predKindArgumentMetas antecedents <> predKindArgumentMetas consequent
+    _ -> foldMapPredParts predKindArgumentMetas kindArgumentMetas predicate
   where
     kindArgumentMetas ty =
       case ty of
         TcTyConApp _ kindArguments arguments -> concatMap typeAndKindMetas kindArguments <> concatMap kindArgumentMetas arguments
-        TcFunTy argument result -> kindArgumentMetas argument <> kindArgumentMetas result
-        TcAppTy function argument -> kindArgumentMetas function <> kindArgumentMetas argument
-        TcForAllTy _ body -> kindArgumentMetas body
-        TcQualTy predicates body -> concatMap predKindArgumentMetas predicates <> kindArgumentMetas body
-        _ -> []
+        _ -> foldMapTypeParts predKindArgumentMetas kindArgumentMetas ty
     typeAndKindMetas ty = collectMetaVars ty <> kindArgumentMetas ty
 
 -- | Collect free meta-variable uniques from a predicate.

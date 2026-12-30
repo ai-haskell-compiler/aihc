@@ -15,5 +15,5 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 
 -- | No HTTP client.
-cacheHttpRequest :: Maybe (BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either RequestFailure (Int, LBS.ByteString)))
+cacheHttpRequest :: Maybe (IO (BS.ByteString -> String -> [(String, BS.ByteString)] -> BS.ByteString -> IO (Either RequestFailure (Int, LBS.ByteString))))
 cacheHttpRequest = Nothing

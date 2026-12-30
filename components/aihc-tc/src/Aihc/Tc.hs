@@ -64,6 +64,7 @@ module Aihc.Tc
     instanceFactsInterface,
     instanceFactsFromInterface,
     addInstanceFacts,
+    comparedInstanceFacts,
     factEnvFromInterface,
     factEnvInterface,
     factEnvWithBoots,
@@ -398,8 +399,10 @@ bootAgreementDiagnostics checkedModules boots bootDiagnostics bootInterface inte
 typecheckWithFacts :: (TcState -> [ResolvedModule] -> ([Module], TcState)) -> FactEnv -> [ResolvedModule] -> ([Module], TcInterface)
 typecheckWithFacts check imported resolved
   -- Name resolution already checked imports and exports. Without declarations,
-  -- the modules add no types, evidence, or diagnostics.
-  | all (null . R.moduleDecls . resolvedModuleSyntax) resolved = (map annotateIdentity resolved, emptyTcInterface)
+  -- the modules add no types, evidence, or diagnostics. Only instances of
+  -- two imported modules can conflict.
+  | null (factEnvFamilyPairs imported),
+    all (null . R.moduleDecls . resolvedModuleSyntax) resolved = (map annotateIdentity resolved, emptyTcInterface)
   | otherwise =
       let initialState = initialTcState imported
           (checkedModules, finalState) = check initialState resolved
@@ -510,10 +513,15 @@ clearDiagnostics state = state {tcsDeclarations = (tcsDeclarations state) {tcsDi
 -- | The state after a check without the parts that only the check needs.
 forgetCheckResults :: TcState -> TcState
 forgetCheckResults state =
-  (clearDiagnostics state)
-    { tcsMetaSolutions = mempty,
+  cleared
+    { -- The places of the family instances are places in the checked modules.
+      -- The next modules must not compare these instances again.
+      tcsDeclarations = (tcsDeclarations cleared) {tcsOwnFamilyInstances = mempty},
+      tcsMetaSolutions = mempty,
       tcsLowestSolvedMeta = maxBound,
       tcsTables = (tcsTables state) {tcsSettledTypes = mempty, tcsKindArgumentsRecords = mempty},
       tcsTrackedKindMetas = mempty,
       tcsEvBinds = mempty
     }
+  where
+    cleared = clearDiagnostics state

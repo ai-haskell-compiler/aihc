@@ -10,6 +10,7 @@ module Aihc.Cli.BuildModule
   )
 where
 
+import Aihc.Cli.CommandCaches (CommandCaches)
 import Aihc.Cli.Install
   ( ExecutableComponent (..),
     entryModuleName,
@@ -76,15 +77,15 @@ type InstalledModuleIndex = Map.Map Text [InstalledModule]
 -- the given directory. The packages the constraints name are planned
 -- here. The modules are found when the packages below the executable are
 -- known, because an import of an installed module ends the search.
-mainModuleExecutable :: ProgressReporter -> BuildOptions -> FilePath -> FilePath -> PlanRequest -> IO ExecutableComponent
-mainModuleExecutable reporter options sourceRoot outputRoot request = do
+mainModuleExecutable :: CommandCaches -> ProgressReporter -> BuildOptions -> FilePath -> FilePath -> PlanRequest -> IO ExecutableComponent
+mainModuleExecutable caches reporter options sourceRoot outputRoot request = do
   constraints <- mapM parsePackageConstraint (buildPackageConstraints options)
   let goals =
         [ (canonicalPackageName (mkPackageName (T.unpack (constraintName constraint))), constraintRange constraint)
         | constraint <- constraints <> map implicitConstraint ["aihc-base", "aihc-prim"]
         ]
       sourceDirectories = case buildSourceDirectories options of [] -> ["."]; values -> values
-  planned <- planPackagesChecked (planKeepIncompatible (buildPlanOptions options)) reporter request {requestGoals = goals}
+  planned <- planPackagesChecked caches (planKeepIncompatible (buildPlanOptions options)) reporter request {requestGoals = goals}
   plans <- mapM (plannedPackage planned . fst) goals
   pure
     ExecutableComponent

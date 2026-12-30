@@ -1,0 +1,17 @@
+; expect: 5
+
+; A target without an instruction for popcount uses more variables for it.
+; Their names must be different from each name in the function.
+
+func @count(%r$half: i64) -> (i64) {
+entry:
+  %r = popcount i64 %r$half
+  %sum = add i64 %r, %r$half
+  return %sum
+}
+
+func @main() -> (i64) {
+entry:
+  %sum = call @count(3)
+  return %sum
+}

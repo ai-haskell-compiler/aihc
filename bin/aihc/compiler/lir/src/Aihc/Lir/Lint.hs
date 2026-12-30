@@ -276,7 +276,7 @@ lintData symbols dataItem@DataItem {dataTag = tag} =
         DataSymbol symbol _ -> dataSymbolErrors symbols symbol
         DataNull -> []
         DataWord value ->
-          [ "data field word " <> tshow value <> " does not fit a 32-bit word"
+          [ "data field word " <> T.show value <> " does not fit a 32-bit word"
           | not (literalFits I32 value)
           ]
         DataWordConstant symbol -> constantErrors symbols I32 symbol
@@ -295,7 +295,7 @@ constantErrors symbols ty symbol =
 
 constantValueErrors :: Type -> Symbol -> Integer -> [Text]
 constantValueErrors ty symbol value =
-  [ "constant " <> renderSymbol symbol <> " = " <> tshow value <> " does not fit " <> renderType ty
+  [ "constant " <> renderSymbol symbol <> " = " <> T.show value <> " does not fit " <> renderType ty
   | not (literalFits ty value)
   ]
 
@@ -319,7 +319,7 @@ functionSymbolErrors symbols symbol =
 byteAlignmentErrors :: Integer -> [Text]
 byteAlignmentErrors alignment
   | alignment > 0 && popCount alignment == 1 = []
-  | otherwise = ["alignment " <> tshow alignment <> " is not a power of two"]
+  | otherwise = ["alignment " <> T.show alignment <> " is not a power of two"]
 
 -- | An alignment is a power of two. A word-scaled alignment multiplies a
 -- count by the target word size, which is itself a power of two, so the
@@ -330,7 +330,7 @@ alignmentErrors alignment =
     AlignBytes value -> byteAlignmentErrors value
     AlignWords count
       | count > 0 && popCount count == 1 -> []
-      | otherwise -> ["alignment " <> tshow count <> " words is not a power of two"]
+      | otherwise -> ["alignment " <> T.show count <> " words is not a power of two"]
 
 -- Functions
 
@@ -494,7 +494,7 @@ lintInstruction env blockIndex position instruction =
       case operationResultTypes (envSymbols env) operation of
         Just types
           | length types /= length (instructionResults instruction) ->
-              [operationName <> " defines " <> tshow (length (instructionResults instruction)) <> " values, expected " <> tshow (length types)]
+              [operationName <> " defines " <> T.show (length (instructionResults instruction)) <> " values, expected " <> T.show (length types)]
         _ -> []
     check = checkOperand env location
     rejects ty = [operationName <> " does not accept " <> renderType ty]
@@ -615,7 +615,7 @@ callErrors env location symbol arguments =
 argumentErrors :: Env -> Location -> Text -> [Type] -> [Operand] -> [Text]
 argumentErrors env location callee parameters arguments
   | length parameters /= length arguments =
-      [callee <> " expects " <> tshow (length parameters) <> " arguments, got " <> tshow (length arguments)]
+      [callee <> " expects " <> T.show (length parameters) <> " arguments, got " <> T.show (length arguments)]
   | otherwise = concat (zipWith (checkOperand env location) parameters arguments)
 
 lintTerminator :: Env -> Int -> Terminator -> [Text]
@@ -632,7 +632,7 @@ lintTerminator env blockIndex terminator =
     Return values ->
       let expected = functionResults function
        in if length expected /= length values
-            then ["return " <> tshow (length values) <> " values, expected " <> tshow (length expected)]
+            then ["return " <> T.show (length values) <> " values, expected " <> T.show (length expected)]
             else concat (zipWith check expected values)
     TailCall symbol arguments ->
       case Map.lookup symbol (envSymbols env) of
@@ -665,7 +665,7 @@ lintTerminator env blockIndex terminator =
         Just index ->
           let parameters = map snd (blockParameters (functionBlocks function !! index))
            in if length parameters /= length arguments
-                then ["block " <> renderLabel name <> " expects " <> tshow (length parameters) <> " arguments, got " <> tshow (length arguments)]
+                then ["block " <> renderLabel name <> " expects " <> T.show (length parameters) <> " arguments, got " <> T.show (length arguments)]
                 else concat (zipWith check parameters arguments)
 
 caseErrors :: Symbols -> Type -> [SwitchCase] -> [Text]
@@ -679,8 +679,8 @@ caseErrors symbols ty cases = snd (foldl' addCase (Set.empty, []) cases)
         Just _ -> (seen, errors <> [renderSymbol symbol <> " is not a constant"])
         Nothing -> (seen, errors <> ["unknown symbol " <> renderSymbol symbol])
     addCase (seen, errors) (SwitchCase value _)
-      | not (literalFits ty value) = (seen, errors <> ["switch case " <> tshow value <> " does not fit " <> renderType ty])
-      | Set.member canonical seen = (seen, errors <> ["duplicate switch case " <> tshow value])
+      | not (literalFits ty value) = (seen, errors <> ["switch case " <> T.show value <> " does not fit " <> renderType ty])
+      | Set.member canonical seen = (seen, errors <> ["duplicate switch case " <> T.show value])
       | otherwise = (Set.insert canonical seen, errors)
       where
         canonical = value `mod` (2 ^ typeBits ty)
@@ -709,7 +709,7 @@ literalErrors :: Env -> Type -> Literal -> [Text]
 literalErrors env expected literal =
   case literal of
     LitInt value
-      | isIntegerType expected || expected == I1 -> ["literal " <> tshow value <> " does not fit " <> renderType expected | not (literalFits expected value)]
+      | isIntegerType expected || expected == I1 -> ["literal " <> T.show value <> " does not fit " <> renderType expected | not (literalFits expected value)]
       | isFloatType expected -> []
       | otherwise -> mismatch
     LitFloat _
@@ -795,5 +795,3 @@ renderConvention convention =
     AihcConvention -> "aihc"
     CConvention -> "c"
 
-tshow :: (Show a) => a -> Text
-tshow = T.pack . show

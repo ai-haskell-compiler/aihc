@@ -46,6 +46,7 @@ module Aihc.Wasm.Engine
     withNativeReplEngine,
     NativeLoader,
     newNativeLoader,
+    findsProgramSymbols,
     loadNativeObject,
     loadNativeObjects,
     tryRunNativeClosure,
@@ -248,6 +249,13 @@ data NativeLoader = NativeLoader
 
 newNativeLoader :: Engine -> IO NativeLoader
 newNativeLoader engine = NativeLoader engine <$> newIORef Map.empty <*> newIORef 0
+
+-- | Whether a native engine finds the symbols of its program. The engine
+-- finds them with @dlsym@, which reads the dynamic symbol table. A static
+-- executable has no such table, so @dlsym@ finds no symbol there. The
+-- function asks for a function that each engine with a loader has.
+findsProgramSymbols :: Engine -> IO Bool
+findsProgramSymbols engine = all (/= 0) <$> lookupSymbols engine ["aihc_native_loader_command"]
 
 -- | Load the code of an object into the memory of a native engine. An
 -- undefined symbol of the object is a global symbol of an object that the

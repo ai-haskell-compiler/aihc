@@ -64,7 +64,7 @@ The benchmark disables lint and primitive bounds checks.
 
 The AArch64 and AMD64 package, runtime, and entry object paths use the file writer.
 The pure object API still returns object bytes in memory.
-LLVM and WASM keep their existing output APIs.
+WASM keeps its existing output API.
 
 ## Initial AArch64 measurements
 

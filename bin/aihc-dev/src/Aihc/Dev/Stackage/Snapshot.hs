@@ -5,7 +5,6 @@
 -- dependencies are in the snapshot.
 module Aihc.Dev.Stackage.Snapshot
   ( Snapshot (..),
-    snapshotDirectoryName,
     resolveSnapshot,
     loadSnapshot,
     parseSnapshot,
@@ -19,7 +18,7 @@ import Aihc.Cabal (Package, flagDefault, flagManual, packageFlags)
 import Aihc.Cabal qualified as Cabal
 import Aihc.Hackage.Package (Arch, FlagAssignment, OS, PackageName, mkFlagAssignment, mkFlagName, mkPackageName, unPackageName, withinRange)
 import Aihc.Hackage.Release (emulatedGhc, releaseHackageBootLibraries, showVersionBranch)
-import Aihc.Http (httpGet)
+import Aihc.Http (HttpClient, httpGet, newHttpClient)
 import Aihc.PackagePlan (packageAliases)
 import Aihc.PackagePlan.Solver (candidateDependencies, searchableFlags, unbuildableLibraries, usedSubLibraries)
 import Data.ByteString.Lazy qualified as BL
@@ -52,27 +51,26 @@ data Snapshot = Snapshot
   }
   deriving (Eq, Show)
 
-snapshotDirectoryName :: Snapshot -> FilePath
-snapshotDirectoryName = T.unpack . snapshotName
-
 -- | Change a name with no minor version, such as @lts-25@ or @lts25@, to
 -- the name of its newest snapshot. A full name does not change.
 resolveSnapshot :: String -> IO Text
 resolveSnapshot given
   | [year, month, day] <- pieces, "nightly" `isPrefixOf` given, Just _ <- fromGregorianValid (toInteger year) month day = pure (T.pack given)
   | "lts" `isPrefixOf` given, [major, minor] <- pieces = pure (ltsName major minor)
-  | "lts" `isPrefixOf` given, [major] <- pieces = newest major Nothing 0
+  | "lts" `isPrefixOf` given, [major] <- pieces = do
+      client <- newHttpClient
+      newest client major Nothing 0
   | otherwise = ioError (userError ("Unknown snapshot name: " <> given <> ". Give lts-X, lts-X.Y, or nightly-YYYY-MM-DD."))
   where
     pieces = numbers given
     ltsName major minor = T.pack ("lts-" <> show major <> "." <> show minor)
     -- The snapshots of an LTS version have consecutive numbers.
-    newest :: Int -> Maybe Text -> Int -> IO Text
-    newest major found minor = do
+    newest :: HttpClient -> Int -> Maybe Text -> Int -> IO Text
+    newest client major found minor = do
       let name = ltsName major minor
-      result <- httpGet (snapshotUrl name)
+      result <- httpGet client (snapshotUrl name)
       case (result, found) of
-        (Right _, _) -> newest major (Just name) (minor + 1)
+        (Right _, _) -> newest client major (Just name) (minor + 1)
         (Left _, Just latest) -> pure latest
         (Left problem, Nothing) -> ioError (userError ("Could not find the snapshot " <> given <> ": " <> problem))
 
@@ -93,9 +91,10 @@ snapshotUrl name =
 loadSnapshot :: FilePath -> Text -> IO Snapshot
 loadSnapshot directory name = do
   createDirectoryIfMissing True directory
-  text <- cached (directory </> "snapshot.yaml") (snapshotUrl name)
+  client <- newHttpClient
+  text <- cached client (directory </> "snapshot.yaml") (snapshotUrl name)
   snapshot <- either failure pure (parseSnapshot name text)
-  hints <- cached (directory </> "global-hints.yaml") "https://raw.githubusercontent.com/commercialhaskell/stackage-content/master/stack/global-hints.yaml"
+  hints <- cached client (directory </> "global-hints.yaml") "https://raw.githubusercontent.com/commercialhaskell/stackage-content/master/stack/global-hints.yaml"
   let boot = parseGlobalHints (snapshotCompiler snapshot) hints
       -- A core library of aihc replaces each of these packages, or the
       -- package is a part of GHC. The emulated GHC names the parts of GHC
@@ -108,12 +107,12 @@ loadSnapshot directory name = do
   where
     failure :: String -> IO a
     failure problem = ioError (userError ("The snapshot " <> T.unpack name <> ": " <> problem))
-    cached path url = do
+    cached client path url = do
       exists <- doesFileExist path
       if exists
         then TIO.readFile path
         else do
-          bytes <- httpGet url >>= either failure pure
+          bytes <- httpGet client url >>= either failure pure
           -- A run that stops here must not leave a part of the file.
           BL.writeFile (path <> ".partial") bytes
           renameFile (path <> ".partial") path

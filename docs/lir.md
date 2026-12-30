@@ -4,7 +4,7 @@ Lir is the low-level intermediate language of AIHC. It sits between GC-GRIN and
 the machine backends. The intended pipeline is:
 
 ```text
-Haskell -> System FC -> GRIN -> CPS-GRIN -> GC-GRIN -> Lir -> AMD64 / ARM64 / WebAssembly / LLVM
+Haskell -> System FC -> GRIN -> CPS-GRIN -> GC-GRIN -> Lir -> AMD64 / ARM64 / WebAssembly
 ```
 
 Lir has one purpose. It gives every backend the same simple input. The runtime
@@ -18,8 +18,8 @@ together.
 
 Every target consumes Lir. The module `Aihc.Lir.Lower` lowers GC-GRIN to Lir.
 The backends are `Aihc.Arm64.Lir` (Mach-O objects for Apple ARM64),
-`Aihc.Amd64.Lir` (ELF objects for Linux AMD64), `Aihc.Llvm.Lir` (textual
-LLVM IR), and `Aihc.Wasm.Lir` (WebAssembly assembly for WASI P3). The module
+`Aihc.Amd64.Lir` (ELF objects for Linux AMD64), and `Aihc.Wasm.Lir`
+(WebAssembly assembly for WASI P3). The module
 `Aihc.Cli.Backend` selects the backend of a target for `aihc install` and
 `aihc build`. The sections "Lowering from GC-GRIN" and "Backends" describe
 them.
@@ -344,7 +344,7 @@ entry:
 A data item can also have a tag of one to seven, as in `data @value align 8 tag 1 = { ... }`.
 The symbol then names the start of the item plus the tag.
 Only the native ELF object writer for amd64 gets such an item now.
-The linter refuses a larger tag, and the LLVM and wasm backends refuse each item with a tag.
+The linter refuses a larger tag, and the wasm backend refuses each item with a tag.
 See the pointer tags section of [native-runtime-objects.md](native-runtime-objects.md).
 
 ### Info tables
@@ -471,9 +471,6 @@ The word has one of two layouts, and `lowerFrameWord` of the target selects the 
 - `FrameWordInfo`: the word is the address of the info table.
   A return loads the code from the `backend_entry` field.
   The `wasm32-wasip3` target uses this layout, because WebAssembly has no data next to its code.
-  The `llvm` target uses it too.
-  LLVM can put data before a function.
-  But LLD 21 stops with a segmentation fault when it divides a program with such data into partitions.
 
 A pause marks each frame that it processed with one bit of the word.
 With `FrameWordCode`, the code has an alignment of eight bytes and starts with a `nop`.
@@ -565,7 +562,6 @@ The quotient overflow condition is `high >= divisor`.
 
 Each backend uses ordinary unsigned division when the high word is zero.
 AMD64 uses `divq` for the wide case.
-LLVM uses one unsigned `i128` division and computes the remainder from the quotient.
 ARM64 and Wasm use normalized division with two base-2^32 quotient digits.
 Each digit needs at most two corrections.
 This algorithm removes the previous 64-step loop.
@@ -771,7 +767,7 @@ message of a `trap` terminator:
 | `memory access out of bounds` | A load or a store outside mapped memory. |
 | `misaligned memory access` | A load or a store with an address that is not a multiple of the alignment. |
 | `store to read-only data` | A store to a data object without `mut`. |
-| `indirect call to a non-function` | `call.indirect` of a `code` value that is not the address of a function, for example `null`. The native backends and the LLVM backend do not check a callee that a `load.invariant code` gives. |
+| `indirect call to a non-function` | `call.indirect` of a `code` value that is not the address of a function, for example `null`. The native backends do not check a callee that a `load.invariant code` gives. |
 | `indirect call signature mismatch` | `call.indirect` of a function with a different signature. |
 | `switch without a matching case` | A `switch` without a default and without a matching case. |
 | `stack overflow` | The stack memory is exhausted. |
@@ -848,8 +844,9 @@ objects have 8-byte slots on every target, so a pointer that lives in a slot
 travels through `i64` on a 32-bit target and the high bytes of the slot are
 zero. The word size decides the layout of the info tables, the static
 reference tables, and the resume records of the scheduler. The targets are
-`posixTarget64` for Linux AMD64 and LLVM, `appleArm64Target` for Apple ARM64,
-and `wasip3Target` for WebAssembly. Apple ARM64 preserves the original size
+`amd64Target` for Linux AMD64, `appleArm64Target` for Apple ARM64,
+and `wasip3Target` for WebAssembly. The two native targets change fields of
+`posixTarget64`, which no backend uses. Most lowering fixtures use it. Apple ARM64 preserves the original size
 of narrow C stack arguments. Narrow C register arguments retain their
 extension to 32 bits.
 
@@ -1141,9 +1138,6 @@ every link takes object by object.
 Calls between Lir and C use the `c` convention.
 Calls to shared Lir helpers use the `aihc` convention.
 
-LLVM compiles standalone Lir units and executable entry code with `-O2`.
-This level does not depend on the optimization level of the program.
-
 Runtime units take shared constants from `aihc_constants.lir` and the shared
 reads of a header and an info table from `aihc_object.lir`, each with an
 `include`. The constants identify object kinds, frame kinds, and scheduler
@@ -1320,7 +1314,7 @@ a frame slot.
 Every backend lints the module first. No backend checks the alignment of a memory access, a store to read-only
 data, or the signature of an indirect call. A misaligned access gives the result of the hardware, and a store to
 read-only data is a memory fault. Every backend checks an indirect call of
-`null`, with one exception. The native backends and the LLVM backend do not
+`null`, with one exception. The native backends do not
 check a callee that a `load.invariant code` gives. That load reads the entry of
 an info table, and code enters only an object with an entry. A `null` callee is
 then a memory fault.
@@ -1493,43 +1487,19 @@ design of the AArch64 backend:
   A constant 32-bit or 64-bit rotate uses `rorx` when the source and destination registers differ.
   This instruction avoids a copy and preserves the flags.
 - `clz`, `ctz`, and `popcount` are `lzcnt`, `tzcnt`, and `popcnt`, and
-  `pdep` and `pext` are the BMI2 instructions of the same name. This backend
-  targets modern hardware and assumes SSE4.2, LZCNT, BMI1, BMI2, and FMA3; a host
-  without them uses the LLVM backend.
+  `pdep` and `pext` are the BMI2 instructions of the same name.
 - `fma` is `vfmadd213sd` or `vfmadd213ss`.
+- The `linux-amd64` target needs a processor with POPCNT, LZCNT, BMI1, BMI2, and FMA3.
+  The `linux-amd64-portable` target uses the same backend and only the x86-64 baseline with SSE2.
+  The type `Aihc.Native.Amd64Level` selects the instructions.
+  The registers, the calling conventions, and the frames are the same.
+- In portable code, `clz` is `bsr`, `ctz` is `bsf`, `mul.wide.u` is `mul`, and a rotate is always `rol` or `ror`.
+  `Aihc.Amd64.Portable` replaces the other operations before register allocation.
+  `popcount` becomes arithmetic.
+  `pdep` and `pext` become calls to `aihc_bit_deposit` and `aihc_bit_extract` of the runtime.
+  `fma` becomes a call to `fma` or `fmaf` of libm.
 - A trap writes its message and a newline to the standard error stream and
   exits with status one.
-
-### LLVM
-
-`Aihc.Llvm.Lir` renders textual LLVM IR that Clang compiles for the host:
-
-- The `aihc` convention is `tailcc`, and a `tailcall` is a `musttail` call
-  followed by `ret`, so LLVM verifies that the stack does not grow.
-- A `call` to an `aihc` function that can pass stack arguments goes through
-  a `noinline` shim. Such a call has more than six integer or more than eight
-  float arguments. The shim makes the call and returns immediately. A
-  `tailcc` callee removes its stack arguments. At `-O0`, LLVM for AArch64 can
-  put a spill reload before the caller moves the stack pointer back, and the
-  reload then reads the wrong slot (issue #2254). The shim has no reload
-  after its call.
-- Block parameters are `phi` instructions. Every edge with arguments goes
-  through its own block, so a target reached twice from one predecessor has
-  one `phi` entry per edge.
-- The operations that trap check their operands and branch to a block that
-  writes the message to the standard error stream and exits with status
-  one.
-- `pdep` and `pext` call internal functions of the module that loop over
-  the set bits of the mask, since LLVM has no portable intrinsic for them.
-- `fma` is the `llvm.fma` intrinsic.
-- The atomic operations are `load atomic`, `store atomic`, `cmpxchg`,
-  `atomicrmw`, and `fence`. A relaxed order is `monotonic`. LLVM gives no
-  order for an address dependency, so `load.dependent` is an acquire load.
-- An access with a region carries type-based alias metadata. The `heap`
-  and `stack` regions are two scalar types under one root, so LLVM treats
-  a load from one region as no alias of a store to the other. An access
-  without a region may alias both. The root is not the root Clang gives C
-  code, so a C access may alias either region.
 
 ### WebAssembly
 
@@ -1542,8 +1512,10 @@ Clang assembles:
 - `pdep` and `pext` call helper functions that the backend adds to the
   module, as Lir loops over the set bits of the mask, since WebAssembly has
   no bit deposit or extract.
-- `fma` calls `fma` or `fmaf` of the C library, since WebAssembly has no
-  fused multiply-add.
+- `fma` calls `aihc_lir_fma` or `aihc_lir_fmaf` of the runtime, since
+  WebAssembly has no fused multiply-add. These functions call `fma` or `fmaf`
+  of the C library. A direct call is not possible, because a foreign import
+  can declare the C function with a different signature.
 - A function with a reducible control-flow graph becomes nested `block`,
   `loop`, and `if` constructs that follow its dominator tree, as in "Beyond
   Relooper" (Ramsey, ICFP 2022). A loop header is in a `loop`. A merge node

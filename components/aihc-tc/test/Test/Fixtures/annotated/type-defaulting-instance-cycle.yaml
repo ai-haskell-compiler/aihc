@@ -1,0 +1,80 @@
+extensions: []
+modules:
+- |
+  module GHC.Num where
+  import GHC.Types (Bool (..))
+  data Integer = IS Bool
+  data Double = DS Bool
+  class Num a where
+    fromInteger :: Integer -> a
+  instance Num Integer where
+    fromInteger x = x
+- |
+  {-# LANGUAGE FlexibleContexts, FlexibleInstances, UndecidableInstances #-}
+  module Default where
+  import GHC.Classes (Eq (..))
+  import GHC.Num (Num (..))
+  import GHC.Types (Bool (..))
+  data T a = T a
+  data U a = U
+  instance (Num a, Eq (U a)) => Eq (T a) where
+    _ == _ = True
+  instance Eq (T a) => Eq (U a) where
+    _ == _ = True
+  use :: Bool
+  use = T 1 == T 2
+- |
+  {-# LANGUAGE FlexibleContexts, FlexibleInstances, UndecidableInstances #-}
+  module NoDefault where
+  import GHC.Classes (Eq (..))
+  import GHC.Num (Integer, Num (..))
+  import GHC.Types (Bool (..))
+  data T a = T a
+  data U a = U
+  class C a
+  instance C Integer
+  instance (Num a, Eq (U a)) => Eq (T a) where
+    _ == _ = True
+  instance (Eq (T a), C [a]) => Eq (U a) where
+    _ == _ = True
+  use :: Bool
+  use = T 1 == T 2
+- |
+  {-# LANGUAGE FlexibleContexts, FlexibleInstances, UndecidableInstances #-}
+  module NoInstance where
+  import GHC.Classes (Eq (..))
+  import GHC.Num (Num (..))
+  import GHC.Types (Bool (..))
+  data N = N
+  data P a = P
+  data Q a = Q
+  data R a = R
+  instance (Eq (P a), Eq (Q a)) => Eq (R a) where
+    _ == _ = True
+  instance (Eq N, Eq (R a)) => Eq (Q a) where
+    _ == _ = True
+  instance (Eq (R a), Eq (Q a)) => Eq (P a) where
+    _ == _ = True
+  use :: P Bool -> Bool
+  use x = x == x
+- |
+  {-# LANGUAGE FlexibleContexts, FlexibleInstances, UndecidableInstances #-}
+  module Restricted where
+  import GHC.Classes (Eq (..))
+  import GHC.Num (Num (..))
+  import GHC.Types (Bool (..))
+  data T a = T a
+  data U a = U a
+  data V a = V a
+  instance (Eq (U a), Eq (V a)) => Eq (T a) where
+    _ == _ = True
+  instance (Eq (T a), Eq (V a)) => Eq (U a) where
+    _ == _ = True
+  instance (Eq (T a), Eq (U a), Num a) => Eq (V a) where
+    _ == _ = True
+  f = \x -> T x == T x
+  use :: Num a => a -> Bool
+  use x = T x == T x
+typechecks: [true, true, false, false, true]
+reason: "the head normal form for the defaulting rules reduces each constraint one time; a cycle of instances adds no constraint of its own, so it does not stop the default of a literal, and the number of steps does not double at each instance"
+status: pass

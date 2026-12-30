@@ -258,7 +258,7 @@ usesWideMultiply function =
       op `elem` [MulWideU, MulWideS]
     ]
 
--- | Whether a function uses a fused multiply-add, which calls the C library.
+-- | Whether a function uses a fused multiply-add, which calls the runtime.
 usesFloatMulAdd :: Function -> Bool
 usesFloatMulAdd function =
   or
@@ -267,9 +267,12 @@ usesFloatMulAdd function =
       Instruction _ FloatMulAdd {} <- blockInstructions block
     ]
 
--- | The C library function of a fused multiply-add.
+-- | The runtime function of a fused multiply-add. It calls the function of
+-- the C library. The module does not call the C function directly, because a
+-- foreign import can declare that function with a different signature. A
+-- module declares each symbol with one signature only.
 floatMulAddSymbol :: Type -> Text
-floatMulAddSymbol ty = if ty == F32 then "fmaf" else "fma"
+floatMulAddSymbol ty = if ty == F32 then "aihc_lir_fmaf" else "aihc_lir_fma"
 
 -- | Whether a function uses the bit deposit or extract helpers.
 usesBitScatter :: Function -> Bool
@@ -350,7 +353,7 @@ hidesExports :: Ctx -> Bool
 hidesExports ctx = ctxCodeModel ctx == Static
 
 trapMessageSymbol :: Int -> Text
-trapMessageSymbol index = ".Llir_trap_" <> tshow index
+trapMessageSymbol index = ".Llir_trap_" <> T.show index
 
 trapSymbol :: Text
 trapSymbol = "aihc_lir_trap"
@@ -404,28 +407,28 @@ renderData ctx dataItem =
   ]
     <> ["\t.hidden\t" <> name | dataLinkage dataItem == Export, hidesExports ctx]
     <> ["\t.globl\t" <> name | dataLinkage dataItem == Export]
-    <> ["\t.p2align\t" <> tshow (log2 (dataAlignment dataItem)) <> ", 0x0" | dataAlignment dataItem > 1]
+    <> ["\t.p2align\t" <> T.show (log2 (dataAlignment dataItem)) <> ", 0x0" | dataAlignment dataItem > 1]
     <> [name <> ":"]
     <> concatMap (fst . field) (dataFields dataItem)
-    <> ["\t.size\t" <> name <> ", " <> tshow (sum (map (snd . field) (dataFields dataItem))), ""]
+    <> ["\t.size\t" <> name <> ", " <> T.show (sum (map (snd . field) (dataFields dataItem))), ""]
   where
     name = symbolText ctx (dataName dataItem)
     field :: DataField -> ([Text], Int)
     field dataField =
       case dataField of
         DataIntConstant _ constant -> unresolvedConstant constant
-        DataInt ty value -> (["\t.int" <> tshow (8 * typeBytes ty) <> "\t" <> renderInteger (typeBytes ty) value], typeBytes ty)
-        DataFloat F32 value -> (["\t.int32\t" <> tshow (castFloatToWord32 (double2Float value))], 4)
-        DataFloat _ value -> (["\t.int64\t" <> tshow (castDoubleToWord64 value)], 8)
+        DataInt ty value -> (["\t.int" <> T.show (8 * typeBytes ty) <> "\t" <> renderInteger (typeBytes ty) value], typeBytes ty)
+        DataFloat F32 value -> (["\t.int32\t" <> T.show (castFloatToWord32 (double2Float value))], 4)
+        DataFloat _ value -> (["\t.int64\t" <> T.show (castDoubleToWord64 value)], 8)
         DataSymbol target 0 -> (["\t.int32\t" <> symbolText ctx target], 4)
-        DataSymbol target addend -> (["\t.int32\t" <> symbolText ctx target <> (if addend < 0 then "-" <> tshow (negate addend) else "+" <> tshow addend)], 4)
+        DataSymbol target addend -> (["\t.int32\t" <> symbolText ctx target <> (if addend < 0 then "-" <> T.show (negate addend) else "+" <> T.show addend)], 4)
         DataNull -> (["\t.int32\t0"], 4)
         DataWordConstant constant -> unresolvedConstant constant
         DataWord value -> (["\t.int32\t" <> renderInteger 4 value], 4)
         DataCode Nothing -> (["\t.int32\t0"], 4)
         DataCode (Just target) -> (["\t.int32\t" <> symbolText ctx target], 4)
         DataBytes bytes -> (["\t.ascii\t\"" <> escapeBytes bytes <> "\"" | not (BS.null bytes)], BS.length bytes)
-        DataZero count -> (["\t.skip\t" <> tshow count | count > 0], fromInteger count)
+        DataZero count -> (["\t.skip\t" <> T.show count | count > 0], fromInteger count)
 
 -- | A read-only byte object with a local symbol.
 renderBytes :: Text -> BS.ByteString -> [Text]
@@ -434,7 +437,7 @@ renderBytes name bytes =
     "\t.section\t.rodata." <> name <> ",\"\",@",
     name <> ":",
     "\t.ascii\t\"" <> escapeBytes bytes <> "\"",
-    "\t.size\t" <> name <> ", " <> tshow (BS.length bytes),
+    "\t.size\t" <> name <> ", " <> T.show (BS.length bytes),
     ""
   ]
 
@@ -473,7 +476,7 @@ renderInteger :: Int -> Integer -> Text
 renderInteger bytes value =
   let bits = 8 * bytes
       wrapped = value `mod` (2 ^ bits)
-   in tshow (if wrapped >= 2 ^ (bits - 1) then wrapped - 2 ^ bits else wrapped)
+   in T.show (if wrapped >= 2 ^ (bits - 1) then wrapped - 2 ^ bits else wrapped)
 
 -- Functions
 
@@ -590,7 +593,7 @@ trap message = do
   index <- trapIndex message
   model <- gets (moduleCodeModel . functionModule)
   emit (symbolAddress model (trapMessageSymbol index))
-  emit ("i64.const\t" <> tshow (BS.length (Text.encodeUtf8 message)))
+  emit ("i64.const\t" <> T.show (BS.length (Text.encodeUtf8 message)))
   emit ("call\t" <> trapSymbol)
   emit "unreachable"
 
@@ -849,7 +852,7 @@ assignLocals fn consumed body = (map snd declared, map render resolved)
       case item of
         Left text -> text
         Right (op, slot) ->
-          "\t" <> localOpName op <> "\t" <> tshow (Map.findWithDefault 0 (slotId slot) indices)
+          "\t" <> localOpName op <> "\t" <> T.show (Map.findWithDefault 0 (slotId slot) indices)
     localOpName op = case op of
       LocalGet -> "local.get"
       LocalSet -> "local.set"
@@ -1145,7 +1148,7 @@ structuredBranch fn flow context source target = do
       | otherwise = structuredTree fn flow context label
     branchOut enclosing =
       case elemIndex enclosing context of
-        Just depth -> emit ("br\t" <> tshow depth)
+        Just depth -> emit ("br\t" <> T.show depth)
         Nothing -> unsupported ("no construct encloses the jump to " <> unLabel label)
 
 -- | One loop around one nested block per Lir block, with a @br_table@ on
@@ -1157,7 +1160,7 @@ dispatchBody fn = do
   emit "loop"
   forM_ [1 .. count] $ \_ -> emit "block"
   emitLocal LocalGet SlotState
-  emit ("br_table\t{" <> T.intercalate ", " (map tshow ([0 .. count - 1] <> [count - 1])) <> "}")
+  emit ("br_table\t{" <> T.intercalate ", " (map T.show ([0 .. count - 1] <> [count - 1])) <> "}")
   forM_ (zip [0 ..] blocks) $ \(index, block) -> do
     emit "end_block"
     blockCode fn block (\opened -> jumpTo fn (count - 1 - index + opened))
@@ -1445,7 +1448,7 @@ setClean = modify' $ \state -> state {functionClean = True}
 enterFrame :: Frame -> M ()
 enterFrame frame = do
   emit ("global.get\t" <> stackPointer)
-  emit ("i32.const\t" <> tshow (frameSize frame))
+  emit ("i32.const\t" <> T.show (frameSize frame))
   emit "i32.sub"
   emitLocal LocalTee SlotFrame
   emit ("global.set\t" <> stackPointer)
@@ -1454,7 +1457,7 @@ enterFrame frame = do
 leaveFrame :: Frame -> M ()
 leaveFrame frame = do
   emitLocal LocalGet SlotFrame
-  emit ("i32.const\t" <> tshow (frameSize frame))
+  emit ("i32.const\t" <> T.show (frameSize frame))
   emit "i32.add"
   emit ("global.set\t" <> stackPointer)
 
@@ -1463,7 +1466,7 @@ allocationAddress :: Int -> M ()
 allocationAddress offset = do
   emitLocal LocalGet SlotFrame
   when (offset /= 0) $ do
-    emit ("i32.const\t" <> tshow offset)
+    emit ("i32.const\t" <> T.show offset)
     emit "i32.add"
 
 -- | Assign the parameters of the target. All arguments are on the stack
@@ -1499,9 +1502,9 @@ assignParameters fn (Target label arguments) = do
 jumpTo :: Fn -> Int -> Target -> M ()
 jumpTo fn depth target = do
   assignParameters fn target
-  emit ("i32.const\t" <> tshow (Map.findWithDefault 0 (targetLabel target) (fnBlockIndex fn)))
+  emit ("i32.const\t" <> T.show (Map.findWithDefault 0 (targetLabel target) (fnBlockIndex fn)))
   emitLocal LocalSet SlotState
-  emit ("br\t" <> tshow depth)
+  emit ("br\t" <> T.show depth)
 
 -- | The terminator of a block. The code of a jump never continues after
 -- it, so a branch needs no @else@. The jump function takes the number of
@@ -1648,7 +1651,7 @@ compileInstruction fn (Instruction results operation) =
               narrow ty
               setVar fn first'
               emitLocal LocalGet scratch
-              emit ("i64.const\t" <> tshow bits)
+              emit ("i64.const\t" <> T.show bits)
               emit ("i64." <> shift)
               emit "i32.wrap_i64"
               narrow ty
@@ -1667,11 +1670,11 @@ compileInstruction fn (Instruction results operation) =
         Clz -> do
           emit (prefix ty <> ".clz")
           when narrowContainer $ do
-            emit ("i32.const\t" <> tshow (32 - bits))
+            emit ("i32.const\t" <> T.show (32 - bits))
             emit "i32.sub"
         Ctz -> do
           when narrowContainer $ do
-            emit ("i32.const\t" <> tshow ((2 :: Integer) ^ bits))
+            emit ("i32.const\t" <> T.show ((2 :: Integer) ^ bits))
             emit "i32.or"
           emit (prefix ty <> ".ctz")
         Popcount -> emit (prefix ty <> ".popcnt")
@@ -1691,7 +1694,7 @@ compileInstruction fn (Instruction results operation) =
       push fn ty value
       emit (wasmType ty <> "." <> floatUnary op)
       single
-    -- WebAssembly has no fused multiply-add, thus the C library does it.
+    -- WebAssembly has no fused multiply-add, thus the runtime does it.
     FloatMulAdd ty left right addend -> do
       operands ty left right
       push fn ty addend
@@ -1745,13 +1748,13 @@ compileInstruction fn (Instruction results operation) =
       single
     Load ty address _ -> do
       offset <- effectiveAddress address
-      emit (loadInstruction ty <> "\t" <> tshow offset)
+      emit (loadInstruction ty <> "\t" <> T.show offset)
       when (ty == I1) (narrow I1)
       single
     Store ty value address _ -> do
       offset <- effectiveAddress address
       push fn ty value
-      emit (storeInstruction ty <> "\t" <> tshow offset)
+      emit (storeInstruction ty <> "\t" <> T.show offset)
     -- A module without shared memory runs one thread, so each atomic
     -- operation is a plain access.
     LoadAtomic _ ty address -> plainLoad ty address
@@ -1760,7 +1763,7 @@ compileInstruction fn (Instruction results operation) =
     StoreAtomic _ ty value address -> do
       offset <- effectiveAddress address
       push fn ty value
-      emit (storeInstruction ty <> "\t" <> tshow offset)
+      emit (storeInstruction ty <> "\t" <> T.show offset)
     CompareSwap _ ty expected replacement address ->
       case results of
         [old] -> do
@@ -1772,7 +1775,7 @@ compileInstruction fn (Instruction results operation) =
           push fn ty expected
           emit (prefix ty <> ".eq")
           emit (wasmType ty <> ".select")
-          emit (storeInstruction ty <> "\t" <> tshow offset)
+          emit (storeInstruction ty <> "\t" <> T.show offset)
         _ -> unsupported "cas result count"
     AtomicRmw op _ ty value address ->
       case results of
@@ -1790,7 +1793,7 @@ compileInstruction fn (Instruction results operation) =
               push fn ty (OperandVar old)
               push fn ty value
               emit (prefix ty <> ".or")
-          emit (storeInstruction ty <> "\t" <> tshow offset)
+          emit (storeInstruction ty <> "\t" <> T.show offset)
         _ -> unsupported "atomic operation result count"
     Fence _ -> pure ()
     PtrAdd base offset -> do
@@ -1845,7 +1848,7 @@ compileInstruction fn (Instruction results operation) =
           shiftCount ty count
           emit (if leftward then "i32.shl" else "i32.shr_u")
           push fn ty value
-          emit ("i32.const\t" <> tshow (typeBits ty))
+          emit ("i32.const\t" <> T.show (typeBits ty))
           shiftCount ty count
           emit "i32.sub"
           emit (if leftward then "i32.shr_u" else "i32.shl")
@@ -1855,7 +1858,7 @@ compileInstruction fn (Instruction results operation) =
     shiftCount ty count = do
       push fn ty count
       unless (typeBits ty `elem` [32, 64]) $ do
-        emit ("i32.const\t" <> tshow (typeBits ty - 1))
+        emit ("i32.const\t" <> T.show (typeBits ty - 1))
         emit "i32.and"
 
     zeroCheck ty divisor = do
@@ -1899,7 +1902,7 @@ compileInstruction fn (Instruction results operation) =
 
     plainLoad ty address = do
       offset <- effectiveAddress address
-      emit (loadInstruction ty <> "\t" <> tshow offset)
+      emit (loadInstruction ty <> "\t" <> T.show offset)
       single
 
     effectiveAddress address = do
@@ -1908,7 +1911,7 @@ compileInstruction fn (Instruction results operation) =
       if offset >= 0
         then pure offset
         else do
-          emit ("i32.const\t" <> tshow offset)
+          emit ("i32.const\t" <> T.show offset)
           emit "i32.add"
           pure 0
 
@@ -2107,5 +2110,3 @@ bitScatterHelpers = [depositHelper, extractHelper]
             False
         )
 
-tshow :: (Show value) => value -> Text
-tshow = T.pack . show

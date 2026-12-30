@@ -15,6 +15,8 @@ module Aihc.Tc.Generate.Bind
     inferGuardedRhss,
     checkGuardedRhss,
     collectRawSigs,
+    replaceFunctionDeclMatches,
+    binderType,
     localSigToScheme,
     sigToScheme,
     annotateRecursiveTermOccurrences,
@@ -87,6 +89,7 @@ import Aihc.Tc.Syntax
   )
 import Aihc.Tc.Syntax.Traverse (Collect, Walk (..), Walkable, collected, idWalk, runCollect, walk)
 import Aihc.Tc.TypeScheme (schemeToType, typeSchemeFromType)
+import Aihc.Tc.Syntax.Binders (patternBinderName)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (defaultPartialSchemeKinds, defaultTypeSchemeKinds, zonkImplicitParamPred, zonkPred, zonkType)
@@ -400,9 +403,7 @@ inferLocalDeclGroup inferExpr boundSignatureKeys decls body = pushTcLevel $ do
       isShape sig = hasExtraConstraintsWildcard sig || hasWildcardType sig && null (explicitForallNames sig)
   sigs <- traverse localSigToScheme rawSigs
   shapes <- traverse (instantiate <=< sigToScheme) shapeSigs
-  shapeCts <- forM (concatMap snd (Map.elems shapes)) $ \predicate -> do
-    evidence <- freshEvVar
-    pure (mkWantedCt predicate evidence (LetOrigin Nothing) Nothing)
+  shapeCts <- mapM (newWanted (LetOrigin Nothing) Nothing) (concatMap snd (Map.elems shapes))
   let shapeContexts = Map.intersectionWith (\rawSig (_, predicates) -> ShapeContext (hasExtraConstraintsWildcard rawSig) predicates) shapeSigs shapes
       scopedSigs = Map.intersectionWith (\rawSig (ForAll tyVars _ _) -> scopedSigTyVars (explicitForallNames rawSig) tyVars) rawSigs sigs
   placeholders <- traverse (placeholderFor sigs (Map.map fst shapes)) binders
@@ -659,8 +660,7 @@ proveBranchEqualities groupTypes otherCts branchEqualities = do
           then pure []
           else do
             predicate <- zonkPred (ctPred ct)
-            evidence <- freshEvVar
-            pure [mkWantedCt (substMetasPred substitution predicate) evidence (ctOrigin ct) (ctLoc ct)]
+            pure <$> newWanted (ctOrigin ct) (ctLoc ct) (substMetasPred substitution predicate)
       _ -> pure []
 
 isImplicitParamDecl :: Decl -> Bool
@@ -723,13 +723,13 @@ solveBoundImplicitParam bound ct = do
   case predicate of
     IParamPred name ty
       | Just boundTy <- lookup name bound -> do
-          ev <- freshEvVar
           -- The binding has the bound type and the use has the wanted type.
           -- A given equality can be the only proof that they are equal, so
           -- the evidence has the cast of that proof. The evidence of an
           -- implicit parameter is its value.
-          bindEvidence (ctEvVar ct) (EvCast (EvGiven (IParamPred name boundTy)) (Sym (CoVar ev)))
-          pure [mkWantedCt (EqPred ty boundTy) ev (ctOrigin ct) (ctLoc ct)]
+          equality <- newWanted (ctOrigin ct) (ctLoc ct) (EqPred ty boundTy)
+          bindEvidence (ctEvVar ct) (EvCast (EvGiven (IParamPred name boundTy)) (Sym (CoVar (ctEvVar equality))))
+          pure [equality]
     _ -> pure [ct]
 
 distinctLocalBinders :: [UnqualifiedName] -> TcM [UnqualifiedName]
@@ -874,9 +874,8 @@ inferGuardedRhs inferExpr checkBody resultTy guardedRhs = do
   (qualifiers', body', cts) <-
     inferGuardQualifiers inferExpr sp resultTy (guardedRhsGuards guardedRhs) $ do
       (body', bodyTy, bodyCts) <- checkBody (guardedRhsBody guardedRhs)
-      ev <- freshEvVar
-      let bodyCt = mkWantedCt (EqPred bodyTy resultTy) ev (AppOrigin sp) sp
-      pure (annotateFunCast resultTy ev body', bodyCts <> simpleWanted bodyCt)
+      bodyCt <- wantedEq sp bodyTy resultTy
+      pure (annotateFunCast resultTy (ctEvVar bodyCt) body', bodyCts <> simpleWanted bodyCt)
   pure (guardedRhs {guardedRhsGuards = qualifiers', guardedRhsBody = body'}, cts)
 
 -- | Infer guard qualifiers from left to right. A pattern guard and a let
@@ -895,10 +894,9 @@ inferGuardQualifiers inferExpr sp resultTy qualifiers rest =
     GuardExpr condition : more -> do
       (condition', conditionTy, conditionCts) <- inferExpr condition
       boolTy <- boolType
-      ev <- freshEvVar
-      let conditionCt = mkWantedCt (EqPred conditionTy boolTy) ev (AppOrigin sp) sp
+      conditionCt <- wantedEq sp conditionTy boolTy
       (more', result, cts) <- inferGuardQualifiers inferExpr sp resultTy more rest
-      pure (GuardExpr (annotateFunCast boolTy ev condition') : more', result, conditionCts <> simpleWanted conditionCt <> cts)
+      pure (GuardExpr (annotateFunCast boolTy (ctEvVar conditionCt) condition') : more', result, conditionCts <> simpleWanted conditionCt <> cts)
     GuardPat pat scrutinee : more -> do
       (scrutinee', scrutineeTy, scrutineeCts) <- inferExpr scrutinee
       -- A pattern guard is a case with one alternative.
@@ -1329,13 +1327,7 @@ kindedFamilyEquality isFamily left right = any familyOfMeta [left, right]
 -- | The meta-variables of a predicate, with the meta-variables of its kind
 -- arguments.
 predKindedMetaVars :: Pred -> [Unique]
-predKindedMetaVars predicate =
-  case predicate of
-    ClassPredApp _ classKindArguments arguments -> concatMap typeMetaVars (classKindArguments <> arguments)
-    EqPred left right -> typeMetaVars left <> typeMetaVars right
-    IParamPred _ payload -> typeMetaVars payload
-    IrredPred constraint -> typeMetaVars constraint
-    QuantifiedPred _ antecedents consequent -> concatMap predKindedMetaVars antecedents <> predKindedMetaVars consequent
+predKindedMetaVars = foldMapPredParts predKindedMetaVars typeMetaVars
 
 -- | Binders that the monomorphism restriction applies to: pattern bindings
 -- and function bindings without arguments.
@@ -1383,15 +1375,7 @@ typeMetaVars :: TcType -> [Unique]
 typeMetaVars ty =
   case ty of
     TcMetaTv unique -> [unique]
-    TcArrowTy -> []
-    TcTyLit {} -> []
-    TcTyVar _ -> []
-    TcKindedTyCon _ kindArgs -> concatMap typeMetaVars kindArgs
-    TcTyConApp _ kindArgs args -> concatMap typeMetaVars kindArgs <> concatMap typeMetaVars args
-    TcFunTy a b -> typeMetaVars a ++ typeMetaVars b
-    TcForAllTy _ body -> typeMetaVars body
-    TcQualTy ps body -> concatMap predMetaVars ps ++ typeMetaVars body
-    TcAppTy f a -> typeMetaVars f ++ typeMetaVars a
+    _ -> foldMapTypeParts predMetaVars typeMetaVars ty
 
 -- | The type variables that the signatures of a local group scope over
 -- their bindings, by binder.
@@ -1521,9 +1505,7 @@ checkPatternBinding sourceSpan pat rhsTy = pushTcLevel $ do
     fmap catMaybes . forM patternBindings $ \(name, ty) ->
       let target = applySubst substitution ty
        in if escapes ty && not (escapes target)
-            then do
-              ev <- freshEvVar
-              pure (Just (name, target, mkWantedCt (EqPred ty target) ev (LetOrigin sourceSpan) sourceSpan))
+            then Just . (name,target,) <$> newWanted (LetOrigin sourceSpan) sourceSpan (EqPred ty target)
             else pure Nothing
   patternCts <-
     if null casts
@@ -1570,9 +1552,7 @@ inferStrictSignatureBind inferExpr sigs scopedSigs placeholders mult pat name sc
       declPending = schemeToType scheme
   pure (DeclTc declPending (DeclValue (PatternBind mult pat' rhs')), cts <> simpleWanteds forceCts)
   where
-    wantedForce predicate = do
-      evidence <- freshEvVar
-      pure (mkWantedCt predicate evidence (LetOrigin Nothing) Nothing)
+    wantedForce = newWanted (LetOrigin Nothing) Nothing
 
 inferLocalFunction :: InferExpr -> Map Entity TypeScheme -> ScopedSigs -> Map Entity TcType -> UnqualifiedName -> [Match] -> TcM ([Match], TcType, WantedConstraints)
 inferLocalFunction inferExpr sigs scopedSigs placeholders name matches = do
@@ -1745,9 +1725,8 @@ solveWithSigGivens (ForAll _ predicates _) cts
       improved <- improveFunDeps predicates dictionaryCts
       when improved (improveWithSignature dictionaryCts)
 
-    solveEntailed predicate = do
-      evidence <- freshEvVar
-      void (solveEqualityCt (mkWantedCt predicate evidence (LetOrigin Nothing) Nothing))
+    solveEntailed predicate =
+      newWanted (LetOrigin Nothing) Nothing predicate >>= void . solveEqualityCt
 
     isEqualityCt ct =
       case ctPred ct of
@@ -1802,18 +1781,17 @@ inferLocalPatternBindIn inferExpr sigs scopedSigs placeholders key name rhs = do
               checkRhs placeholderTy rhs
         _ -> inferRhsWithLocals inferExpr rhs
   let ty = fromMaybe (maybe rhsTy typeSchemeBody signature) (Map.lookup key placeholders)
-  ev <- freshEvVar
   -- Keep the proof from the inferred type to the binder type.
   -- A given equality can refine the placeholder. The source expression
   -- keeps its original type.
-  let bindCt = mkWantedCt (EqPred rhsTy ty) ev (LetOrigin Nothing) Nothing
+  bindCt <- newWanted (LetOrigin Nothing) Nothing (EqPred rhsTy ty)
   cts <- case signature of
     Just scheme -> do
       residualCts <- solveUnderSignature scheme (simpleWanted bindCt <> rhsCts)
       rejectEscapingSignatureVariables name scheme
       pure residualCts
     Nothing -> pure (rhsCts <> simpleWanted bindCt)
-  pure (annotateRhsCast ty ev rhs', ty, cts)
+  pure (annotateRhsCast ty (ctEvVar bindCt) rhs', ty, cts)
 
 -- | Relate the placeholder of a binder to the type that its binding has.
 --
@@ -1850,8 +1828,7 @@ tiePlaceholder placeholders key ty cts =
         Right () -> pure True
         Left _ -> False <$ restoreTcSnapshot before
     tieWithEquality placeholderTy = do
-      ev <- freshEvVar
-      let eqCt = mkWantedCt (EqPred placeholderTy ty) ev (LetOrigin Nothing) Nothing
+      eqCt <- newWanted (LetOrigin Nothing) Nothing (EqPred placeholderTy ty)
       pure (cts ++ [eqCt])
 
 tiePatternPlaceholder :: Map Entity TcType -> [Ct] -> (UnqualifiedName, TcType) -> TcM [Ct]
@@ -1867,10 +1844,9 @@ checkMatchesAgainst ty matches@(m0 : _)
   | null (matchPats m0) = do
       results <- forM matches $ \match -> do
         (rhs', rhsTy, rhsCts) <- checkRhs ty (matchRhs match)
-        ev <- freshEvVar
         let rhsLocation = (<|>) (rhsSourceSpan (matchRhs match)) (knownSourceSpan (matchSourceSpan match))
-            eqCt = mkWantedCt (EqPred rhsTy ty) ev (AppOrigin rhsLocation) rhsLocation
-        pure (match {matchRhs = annotateRhsCast ty ev rhs'}, rhsCts <> simpleWanted eqCt)
+        eqCt <- wantedEq rhsLocation rhsTy ty
+        pure (match {matchRhs = annotateRhsCast ty (ctEvVar eqCt) rhs'}, rhsCts <> simpleWanted eqCt)
       pure (map fst results, ty, foldMap snd results)
   | otherwise = do
       (argTys, resTy, arityMatches, arityCts) <- splitMatchType ty matches
@@ -1925,20 +1901,17 @@ tcMatchEquation argTys resTy match = do
     -- equation does. A case branch that a constructor context refines then
     -- does not fix the type of the other branches.
     (rhs', rhsTy, rhsCts) <- withPatternScope patCheck (checkRhs resTy (matchRhs match))
-    ev <- freshEvVar
     let rhsLocation = (<|>) (rhsSourceSpan (matchRhs match)) matchSpan
         pats' = map (annotatePatternBindings (pcBindings patCheck)) (pcPatterns patCheck)
-        resCt = mkWantedCt (EqPred rhsTy resTy) ev (AppOrigin rhsLocation) rhsLocation
-        bodyWanteds = rhsCts <> simpleWanted resCt
-    remainingCts <- solvePatternBranch rhsLocation patCheck bodyWanteds
-    pure (match {matchPats = pats', matchRhs = annotateRhsCast resTy ev rhs'}, remainingCts)
+    resCt <- wantedEq rhsLocation rhsTy resTy
+    remainingCts <- solvePatternBranch rhsLocation patCheck (rhsCts <> simpleWanted resCt)
+    pure (match {matchPats = pats', matchRhs = annotateRhsCast resTy (ctEvVar resCt) rhs'}, remainingCts)
 
 unifyMatchRhs :: InferExpr -> TcType -> Match -> TcM (Match, WantedConstraints)
 unifyMatchRhs inferExpr expectedTy match = do
   (rhs', rhsTy, rhsCts) <- inferRhsWithLocals inferExpr (matchRhs match)
-  ev <- freshEvVar
   let rhsLocation = (<|>) (rhsSourceSpan (matchRhs match)) (knownSourceSpan (matchSourceSpan match))
-      eqCt = mkWantedCt (EqPred rhsTy expectedTy) ev (AppOrigin rhsLocation) rhsLocation
+  eqCt <- wantedEq rhsLocation rhsTy expectedTy
   pure (match {matchRhs = rhs'}, rhsCts <> simpleWanted eqCt)
 
 rhsSourceSpan :: Rhs body -> Maybe SourceSpan
@@ -2091,13 +2064,6 @@ collectRawSigs decls = Map.fromList . concat <$> mapM extractSig decls
     extractSig (DeclTc _ inner) = extractSig inner
     extractSig (DeclError _ inner) = extractSig inner
     extractSig _ = pure []
-
-patternBinderName :: Pattern -> Maybe UnqualifiedName
-patternBinderName (PVar n) = Just n
-patternBinderName (PParen inner) = patternBinderName inner
-patternBinderName (PSourceSpan _ inner) = patternBinderName inner
-patternBinderName (PTc _ inner) = patternBinderName inner
-patternBinderName _ = Nothing
 
 freeVarsDecls :: [Decl] -> TcM (Set.Set Entity)
 freeVarsDecls decls =
@@ -2458,33 +2424,3 @@ hasPartialTypeSig decl =
     DeclTypeSig _ ty -> hasWildcardType ty
     _ -> False
 
--- | The uniques of the type variables of a type that no forall of the type
--- binds.
-typeFreeTyVars :: TcType -> Set.Set Unique
-typeFreeTyVars ty =
-  case ty of
-    TcTyVar tyVar -> Set.insert (tvUnique tyVar) (typeFreeTyVars (tvKind tyVar))
-    TcMetaTv {} -> Set.empty
-    TcArrowTy -> Set.empty
-    TcTyLit {} -> Set.empty
-    TcKindedTyCon _ kindArguments -> Set.unions (map typeFreeTyVars kindArguments)
-    TcTyConApp _ kindArguments arguments -> Set.unions (map typeFreeTyVars (kindArguments <> arguments))
-    TcFunTy argument result -> typeFreeTyVars argument <> typeFreeTyVars result
-    TcForAllTy tyVar body -> Set.delete (tvUnique tyVar) (typeFreeTyVars body)
-    TcQualTy predicates body -> Set.unions (typeFreeTyVars body : map predFreeTyVars predicates)
-    TcAppTy function argument -> typeFreeTyVars function <> typeFreeTyVars argument
-
--- | The uniques of the type variables of a predicate that no quantifier of
--- the predicate binds.
-predFreeTyVars :: Pred -> Set.Set Unique
-predFreeTyVars predicate =
-  case predicate of
-    ClassPredApp _ classKindArguments arguments -> Set.unions (map typeFreeTyVars (classKindArguments <> arguments))
-    EqPred left right -> typeFreeTyVars left <> typeFreeTyVars right
-    IParamPred _ payload -> typeFreeTyVars payload
-    IrredPred constraint -> typeFreeTyVars constraint
-    QuantifiedPred variables antecedents consequent ->
-      foldr
-        (Set.delete . tvUnique)
-        (Set.unions (predFreeTyVars consequent : map predFreeTyVars antecedents))
-        variables

@@ -22,7 +22,6 @@ module Aihc.Fc.Coverage
     CoverageBox (..),
     CoverageModule (..),
     tickPrimitive,
-    tickCallBox,
     finishCoverage,
     renderMix,
     mixFileName,
@@ -31,6 +30,7 @@ where
 
 import Aihc.Fc.Name (Name (..))
 import Aihc.Fc.Syntax
+import Aihc.Fc.Traverse (mapSubexpressions)
 import Data.Bits (xor)
 import Data.ByteString qualified as BS
 import Data.Text (Text)
@@ -91,14 +91,6 @@ data CoverageModule = CoverageModule
 tickPrimitive :: Text
 tickPrimitive = "hpcTick#"
 
--- | The index of the box of a tick call that 'finishCoverage' completed.
-tickCallBox :: Expr -> Maybe Integer
-tickCallBox expression =
-  case expression of
-    ExForeignCall call [] [_, _, _, ExLit (LitInt _ index) _]
-      | nameText (foreignCallName call) == tickPrimitive -> Just index
-    _ -> Nothing
-
 -- | Give the boxes of a module their hash, and give each tick call of the
 -- declarations the hash and the number of boxes. The desugarer makes each
 -- call before it knows these two values.
@@ -117,23 +109,7 @@ finishCoverage name boxes declarations =
         ExForeignCall call types [moduleName, ExLit (LitInt rep _) intType, ExLit (LitInt _ _) _, index]
           | nameText (foreignCallName call) == tickPrimitive ->
               ExForeignCall call types [moduleName, ExLit (LitInt rep (toInteger hash)) intType, ExLit (LitInt rep count) intType, index]
-        ExForeignCall call types arguments -> ExForeignCall call types (map expression arguments)
-        ExApp function argument -> ExApp (expression function) (expression argument)
-        ExTyApp function argument -> ExTyApp (expression function) argument
-        ExLam binder body -> ExLam binder (expression body)
-        ExTyLam binder body -> ExTyLam binder (expression body)
-        ExLet binding body -> ExLet (bind binding) (expression body)
-        ExRec bindings body -> ExRec (map bind bindings) (expression body)
-        ExCase scrutinee binder alternatives ->
-          ExCase (expression scrutinee) binder (fmap (\alternative -> alternative {altRhs = expression (altRhs alternative)}) alternatives)
-        ExAbsurd scrutinee resultType -> ExAbsurd (expression scrutinee) resultType
-        ExCast body proof -> ExCast (expression body) proof
-        ExPack package witness payload -> ExPack package witness (expression payload)
-        ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder (expression package) (expression body)
-        ExVar {} -> expr
-        ExLit {} -> expr
-        ExCoercion {} -> expr
-    bind binding = binding {bindRhs = expression (bindRhs binding)}
+        _ -> mapSubexpressions expression expr
 
 -- | The 32-bit FNV-1a hash of the bytes.
 fnv1a :: BS.ByteString -> Word32
@@ -183,4 +159,3 @@ renderEntries boxes = "[" <> T.intercalate "," (map entry boxes) <> "]"
 -- its @--hpcdir@ directory.
 mixFileName :: Text -> FilePath
 mixFileName name = T.unpack name <> ".mix"
-

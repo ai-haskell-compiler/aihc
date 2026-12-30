@@ -16,10 +16,9 @@ import Aihc.Cli.Build (buildPlannedExecutable)
 import Aihc.Cli.Install (InstallLocations (..), ModuleCompileConfig (..), newModuleCompileConfig)
 import Aihc.Cli.Progress (nestedProgress)
 import Aihc.Hackage.Package (showVersion, unPackageName)
-import Aihc.Native (NativeTarget (..), hostNativeTarget, nativeTargetStoreDirectory)
+import Aihc.Native (hostNativeTarget, nativeTargetStoreDirectory)
 import Aihc.PackagePlan (BuildTool (..), PackagePlan (..), ToolPlan (..), canonicalPackageName)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
 import System.FilePath (takeDirectory, (</>))
 
@@ -39,10 +38,9 @@ withBuildTools inner = adjust
 -- tool.
 buildTool :: (ModuleCompileConfig -> ModuleCompileConfig) -> ModuleCompileConfig -> InstallLocations -> ToolPlan -> IO FilePath
 buildTool adjust outer locations toolPlan = do
-  let -- The tool runs on the machine that aihc runs on. The LLVM target
-      -- is that machine when aihc has no native target for it.
-      target = fromMaybe Llvm hostNativeTarget
-      targetDirectory = nativeTargetStoreDirectory target
+  -- The tool runs on the machine that aihc runs on.
+  target <- maybe (ioError (userError "aihc cannot build the build tools of a package on this host: it has no native target for the host")) pure hostNativeTarget
+  let targetDirectory = nativeTargetStoreDirectory target
       tool = toolPlanTool toolPlan
       root = toolPlanRoot toolPlan
       release = unPackageName (planName root) <> "-" <> showVersion (Cabal.packageVersion (planDescription root))
@@ -61,7 +59,7 @@ buildTool adjust outer locations toolPlan = do
           pure
           (Map.lookup (canonicalPackageName name) (toolPlanPackages toolPlan))
   compileVerbose outer ("Build the build tool " <> executable <> " of " <> release)
-  levelConfig <- newModuleCompileConfig target (locationStoreRoot toolLocations) False (compileOptimization outer)
+  levelConfig <- newModuleCompileConfig (compileCaches outer) target (locationStoreRoot toolLocations) False (compileOptimization outer)
   let config =
         adjust
           levelConfig

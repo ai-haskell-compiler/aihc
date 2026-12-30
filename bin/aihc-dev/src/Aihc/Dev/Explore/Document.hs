@@ -14,7 +14,6 @@ module Aihc.Dev.Explore.Document
     definitionAt,
     Match (..),
     findRelated,
-    findDefinitionNamed,
     documentText,
     textMatches,
     matchingLines,
@@ -40,7 +39,6 @@ data Stage
   | StageGcGrin
   | StageLir
   | StageAssembly
-  | StageLlvm
   deriving (Eq, Ord, Show, Enum, Bounded)
 
 stageLabel :: Stage -> Text
@@ -53,7 +51,6 @@ stageLabel stage =
     StageGcGrin -> "GRIN-GC"
     StageLir -> "Lir"
     StageAssembly -> "Assembly"
-    StageLlvm -> "LLVM IR"
 
 -- | The file name extension of the saved output of a stage.
 stageFileSuffix :: Stage -> Text
@@ -66,7 +63,6 @@ stageFileSuffix stage =
     StageGcGrin -> "gc.grin"
     StageLir -> "lir"
     StageAssembly -> "s"
-    StageLlvm -> "ll"
 
 -- | A top-level definition: the module that its name comes from, if the name
 -- has a module, its name without the module, and its kind.
@@ -176,11 +172,6 @@ findRelated document currentModule target =
         ]
     shorter name = if T.length name < T.length targetName then name else targetName
     sameModule = listToMaybe (map fst candidates)
-
--- | The first line of the first definition with this name, in any module.
-findDefinitionNamed :: Document -> Text -> Maybe Int
-findDefinitionNamed document name =
-  listToMaybe [line | (line, definition) <- documentDefinitions document, definitionName definition == name]
 
 -- | The name without the @$@ that GRIN puts in front of a function name.
 baseName :: Text -> Text

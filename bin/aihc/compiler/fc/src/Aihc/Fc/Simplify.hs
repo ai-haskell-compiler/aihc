@@ -55,7 +55,6 @@ module Aihc.Fc.Simplify
     callPatternSpec,
 
     -- * Views of expressions
-    isConstructorName,
     isKnownConstructor,
     isKnownValue,
     withoutKnownLoops,
@@ -65,30 +64,15 @@ module Aihc.Fc.Simplify
     isCheapValue,
     isInlinable,
     isTrivial,
-    functionArity,
     hasLocalCandidate,
-    collectSpine,
-    castedSpine,
-    coercionVariables,
-    exprValueNames,
-    maxLocalUnique,
     safePrimitiveCall,
-    freshenExprFrom,
 
-    -- * Substitution
-    substExpr,
-    substTypeExpr,
-
-    -- * Call arity
-    localCredits,
-    topCallAritiesFrom,
-    topUses,
-    Use,
-    ruleValueNames,
+    -- * Values of a program
     listBuildName,
   )
 where
 
+import Aihc.Fc.CallArity (callArityAnalysis, localCredits, topCallAritiesFrom, topUsesOf)
 import Aihc.Fc.Demand (Signature (..), Signatures, evaluateSignatures, isStrict, topLevelStrictness)
 import Aihc.Fc.Diverge (Diverging, bottomAt, diverges, divergingValues, exprTypeVariables, floatBottoms)
 import Aihc.Fc.Equivalence (alphaCorrespondence, alphaEquivalent)
@@ -101,10 +85,12 @@ import Aihc.Fc.Remark (InlineReason (..))
 import Aihc.Fc.Rules (RuleMatch (..), RuleTable, matchRule, ruleTable)
 import Aihc.Fc.Size (Known (..), continuationCopies, continuationSize, exprSize, exprSizeAtMost, exprSizeWith, inlineSize, inlineSizeWith, inlineTailLeaves, inlineTailLeavesWith, isLiftedBinder, isLiftedExpr, isLiftedRepresentation, isLiftedType, isStrictBinder, liftedCoercionOperand)
 import Aihc.Fc.StrictField (evaluateStrictFieldNames)
+import Aihc.Fc.Subst (freshenExprFrom, substExpr, substTypeExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.TypeOf (TypeEnv (..), canBeEquality, evaluateTypeEnv, caseResultType, coercionEndpoints, exprType, exprTypeUnreduced, extendBinder, extendBinders, freshTypeVariableName, headCanReduce, lookupHeaderType, reduceType, repOf, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewForAllUnreduced, viewFun)
-import Aihc.Fc.Views (Arg, castedSpine, collectSpine, constructorSpine, exprMentions, exprMentionsAny, exprValueNames, exprValueNamesIn, exprValuesIn, functionArity, isConstructorName, maxLocalUnique, spineHead)
+import Aihc.Fc.Traverse (anySubexpression, foldMapSubexpressions, foldlSubexpressions)
+import Aihc.Fc.TypeOf (TypeEnv (..), canBeEquality, caseResultType, coercionEndpoints, evaluateTypeEnv, exprType, exprTypeUnreduced, extendBinder, extendBinders, headCanReduce, lookupHeaderType, reduceType, repOf, retypeResult, substType, substTypes, typeEnvFromProgram, typeHead, typeVariableNames, viewForAll, viewForAllUnreduced, viewFun)
+import Aihc.Fc.Views (Arg, castedSpine, coercionVariables, collectSpine, constructorSpine, exprMentions, exprMentionsAny, exprValueNames, exprValueNamesIn, exprValuesIn, freeTypeVariables, functionArity, isConstructorName, isRealWorldToken, maxLocalUnique, ruleValueNames, spineHead)
 import Aihc.Fc.Wired (liftedRepName, unboxedTupleArity, wiredGhcTypes)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
@@ -290,20 +276,7 @@ withoutKnownLoops known = Map.withoutKeys known loops
         go expr =
           case expr of
             ExLam _ inner -> exprMentionsAny group inner
-            ExVar {} -> False
-            ExLit {} -> False
-            ExCoercion {} -> False
-            ExApp function argument -> go function || go argument
-            ExTyApp function _ -> go function
-            ExTyLam _ inner -> go inner
-            ExLet bind inner -> go (bindRhs bind) || go inner
-            ExRec binds inner -> any (go . bindRhs) binds || go inner
-            ExCase scrutinee _ alternatives -> go scrutinee || any (go . altRhs) alternatives
-            ExAbsurd scrutinee _ -> go scrutinee
-            ExCast inner _ -> go inner
-            ExPack _ _ payload -> go payload
-            ExUnpack _ _ package inner -> go package || go inner
-            ExForeignCall _ _ arguments -> any go arguments
+            _ -> anySubexpression go expr
 
 -- | A body that is a constructor application under lambdas and casts,
 -- with any arguments. A case on a top-level value of this form selects
@@ -470,19 +443,11 @@ reducesParameter body = not (Set.null names) && go body
         ExApp function argument -> spine True function || go argument
         ExTyApp function _ -> spine called function
         ExCast inner _ -> spine called inner
-        ExPack _ _ payload -> go payload
-        ExUnpack _ _ package inner -> go package || go inner
         ExVar var -> called && Set.member var names
-        ExLam _ inner -> go inner
-        ExTyLam _ inner -> go inner
-        ExLet bind inner -> go (bindRhs bind) || go inner
-        ExRec binds inner -> any (go . bindRhs) binds || go inner
         ExCase scrutinee _ alternatives -> isParameter scrutinee || go scrutinee || any (go . altRhs) alternatives
-        ExForeignCall _ _ arguments -> any go arguments
         -- 'scrutinises' does not walk this expression.
         ExAbsurd scrutinee _ -> any (\name -> any (>= 1) (callArgumentCounts name scrutinee)) names
-        ExLit {} -> False
-        ExCoercion {} -> False
+        _ -> anySubexpression go expr
     isParameter expr =
       case fst (peelCasts expr) of
         ExVar var -> Set.member var names
@@ -674,7 +639,7 @@ candidateAt env name =
   case Map.lookup name (spInline env) of
     Just candidate -> Just candidate
     Nothing
-      | spOfferSites env, OriginTop {} <- nameOrigin name, Set.notMember name (spOfferPath env) -> offerCandidate (spOffers (spFixed env)) name
+      | spOfferSites env, isTopName name, Set.notMember name (spOfferPath env) -> offerCandidate (spOffers (spFixed env)) name
       | otherwise -> Nothing
 
 -- | The body of a top-level value that is a known constructor
@@ -684,7 +649,7 @@ knownTop env name =
   case Map.lookup name (spKnown (spFixed env)) of
     Just body -> Just body
     Nothing
-      | OriginTop {} <- nameOrigin name -> offerKnown (spOffers (spFixed env)) name
+      | isTopName name -> offerKnown (spOffers (spFixed env)) name
       | otherwise -> Nothing
 
 -- | Whether the left-hand side of an active rule names a value.
@@ -770,7 +735,7 @@ data Simpl = Simpl
     -- | How many value arguments the expression under simplification
     -- receives from every use, when it is a right-hand side in leading
     -- position: the call arity of its binding, less the lambdas passed.
-    -- Zero anywhere else. See 'useArities'.
+    -- Zero anywhere else. See 'callArityAnalysis'.
     spCredit :: !Int,
     -- | Whether a lambda of the binding has been passed. A lambda with a
     -- credit is entered at most once per call only inside the first
@@ -941,7 +906,7 @@ simplifyNode env0 expr =
     -- or a moved binder. No rule and no signature has a local head. Many
     -- expressions are such a variable, so they get no new environment.
     ExVar name
-      | OriginLocal {} <- nameOrigin name,
+      | isLocalName name,
         Map.notMember name (spDone env0),
         Map.notMember name (spInline env0) ->
           pure expr
@@ -1424,15 +1389,6 @@ loopDictionary env binds =
         ExForeignCall _ _ arguments -> foldr matches found arguments
         ExAbsurd inner _ -> matches inner found
         _ -> found
-
--- | Whether a name is bound inside a value. A case on a top-level
--- dictionary is a case on a known value, which selects its fields where
--- it stands.
-isLocalName :: Name -> Bool
-isLocalName name =
-  case nameOrigin name of
-    OriginLocal {} -> True
-    OriginTop {} -> False
 
 -- | The names that an expression binds anywhere inside it.
 boundNames :: Expr -> Set Name
@@ -2611,7 +2567,7 @@ estimateGrowth env name candidate args reduction = do
             ]
     residualSize
       | Map.null known = pure (guidanceSize (candidateGuidanceOf candidate))
-      | OriginLocal {} <- nameOrigin name = pure (inlineSizeWith (spEnv env) known body)
+      | isLocalName name = pure (inlineSizeWith (spEnv env) known body)
       | otherwise = do
           sizes <- gets ssResidualSizes
           let key = (name, Map.toList known)
@@ -2704,17 +2660,8 @@ scrutinises name = go
       case expr of
         ExCase scrutinee _ (NE.toList -> alternatives) ->
           isScrutinee scrutinee || go scrutinee || any (go . altRhs) alternatives
-        ExLam _ inner -> go inner
-        ExTyLam _ inner -> go inner
-        ExLet bind inner -> go (bindRhs bind) || go inner
-        ExRec binds inner -> any (go . bindRhs) binds || go inner
-        ExApp function argument -> go function || go argument
-        ExTyApp function _ -> go function
-        ExCast inner _ -> go inner
-        ExPack _ _ payload -> go payload
-        ExUnpack _ _ package inner -> go package || go inner
-        ExForeignCall _ _ arguments -> any go arguments
-        _ -> False
+        ExAbsurd {} -> False
+        _ -> anySubexpression go expr
     isScrutinee expr =
       case fst (peelCasts expr) of
         ExVar var -> var == name
@@ -2729,30 +2676,16 @@ takesApart name body = scrutinises name body || go body
   where
     go expr =
       case expr of
-        ExCase scrutinee _ (NE.toList -> alternatives) -> go scrutinee || any (go . altRhs) alternatives
-        ExLam _ inner -> go inner
-        ExTyLam _ inner -> go inner
-        ExLet bind inner -> go (bindRhs bind) || go inner
-        ExRec binds inner -> any (go . bindRhs) binds || go inner
         ExApp {}
           | (ExVar function, args) <- collectSpine expr,
-            isTopLevelName function,
+            isTopName function,
             any (either (const False) isName) args ->
               True
-        ExApp function argument -> go function || go argument
-        ExTyApp function _ -> go function
-        ExCast inner _ -> go inner
-        ExPack _ _ payload -> go payload
-        ExUnpack _ _ package inner -> go package || go inner
-        ExForeignCall _ _ arguments -> any go arguments
-        _ -> False
+        ExAbsurd {} -> False
+        _ -> anySubexpression go expr
     isName arg =
       case fst (peelCasts arg) of
         ExVar var -> var == name
-        _ -> False
-    isTopLevelName function =
-      case nameOrigin function of
-        OriginTop {} -> True
         _ -> False
 
 -- | Whether a name occurs in a lazy position: under a lambda, in the
@@ -2970,18 +2903,11 @@ letConstructorField name = go
   where
     go expr =
       case expr of
-        ExCase scrutinee _ (NE.toList -> alternatives) -> go scrutinee || any (go . altRhs) alternatives
-        ExLam _ inner -> go inner
-        ExTyLam _ inner -> go inner
         ExLet bind inner -> isField (bindRhs bind) || go (bindRhs bind) || go inner
         ExRec binds inner -> any (\bind -> isField (bindRhs bind) || go (bindRhs bind)) binds || go inner
-        ExApp function argument -> go function || go argument
-        ExTyApp function _ -> go function
-        ExCast inner _ -> go inner
-        ExPack _ _ payload -> go payload
         ExUnpack _ _ package inner -> isField package || go package || go inner
-        ExForeignCall _ _ arguments -> any go arguments
-        _ -> False
+        ExAbsurd {} -> False
+        _ -> anySubexpression go expr
     isField rhs =
       case collectSpine rhs of
         (ExVar con, args) -> isConstructorName con && any (either (const False) isName) args
@@ -3098,18 +3024,7 @@ hasRecursiveGroup :: Expr -> Bool
 hasRecursiveGroup expr =
   case expr of
     ExRec {} -> True
-    ExLet bind body -> hasRecursiveGroup (bindRhs bind) || hasRecursiveGroup body
-    ExApp function argument -> hasRecursiveGroup function || hasRecursiveGroup argument
-    ExTyApp function _ -> hasRecursiveGroup function
-    ExLam _ body -> hasRecursiveGroup body
-    ExTyLam _ body -> hasRecursiveGroup body
-    ExCase scrutinee _ (NE.toList -> alternatives) -> hasRecursiveGroup scrutinee || any (hasRecursiveGroup . altRhs) alternatives
-    ExAbsurd scrutinee _ -> hasRecursiveGroup scrutinee
-    ExCast body _ -> hasRecursiveGroup body
-    ExPack _ _ payload -> hasRecursiveGroup payload
-    ExUnpack _ _ package body -> hasRecursiveGroup package || hasRecursiveGroup body
-    ExForeignCall _ _ arguments -> any hasRecursiveGroup arguments
-    _ -> False
+    _ -> anySubexpression hasRecursiveGroup expr
 
 -- | Decide a site from its expected growth, before any copy is made.
 --
@@ -3413,7 +3328,7 @@ bindingEnv env0 binder rhs =
       | not holdsConstructor,
         not dictionary,
         isStrictBinder (spEnv env) binder,
-        isPurePrimitiveCall (spEnv env) rhs || isStateToken rhs,
+        isPurePrimitiveCall (spEnv env) rhs || isRealWorldToken rhs,
         Map.notMember rhs (spCse env) =
           Map.insert rhs name (spCse env)
       | otherwise = spCse env
@@ -3622,18 +3537,7 @@ hasLocalCandidate = go
     go expr =
       case expr of
         ExLet bind body -> candidate (bindRhs bind) || go (bindRhs bind) || go body
-        ExRec binds body -> any (go . bindRhs) binds || go body
-        ExApp function argument -> go function || go argument
-        ExTyApp function _ -> go function
-        ExLam _ body -> go body
-        ExTyLam _ body -> go body
-        ExCase scrutinee _ (NE.toList -> alternatives) -> go scrutinee || any (go . altRhs) alternatives
-        ExAbsurd scrutinee _ -> go scrutinee
-        ExCast body _ -> go body
-        ExPack _ _ payload -> go payload
-        ExUnpack _ _ package body -> go package || go body
-        ExForeignCall _ _ arguments -> any go arguments
-        _ -> False
+        _ -> anySubexpression go expr
     candidate rhs = functionArity rhs > 0 && any (`scrutinises` rhs) (parameterNames rhs)
     parameterNames expr =
       case expr of
@@ -4668,7 +4572,7 @@ copiable env argument =
   (isTrivial argument && not (exprMentions (`Map.member` spDone env) argument))
     -- Every call of @realWorld#@ gives the same token, so a copy costs
     -- nothing.
-    || isStateToken argument
+    || isRealWorldToken argument
 
 -- | An application whose head is not copied. A safe primitive call in a
 -- lazy constructor argument stays where it is: the GRIN lowering runs it
@@ -5056,7 +4960,7 @@ fireRule env headExpr args =
       case Map.lookup name (spRules (spFixed env)) of
         Just rules -> rules
         Nothing
-          | OriginTop {} <- nameOrigin name -> offerRules (spOffers (spFixed env)) name
+          | isTopName name -> offerRules (spOffers (spFixed env)) name
           | otherwise -> []
     fire rule match = do
       rhs <- freshenExpr (ruleRhs rule)
@@ -5195,10 +5099,7 @@ betaReduce env expr args =
         ExRec {} -> True
         _ -> False
     -- A top-level function that 'simplifyApp' handles in no special way.
-    plainFunction name =
-      case nameOrigin name of
-        OriginLocal {} -> False
-        _ -> not (isConstructorName name) && Map.notMember name (spDiverging (spFixed env))
+    plainFunction name = isTopName name && not (isConstructorName name) && Map.notMember name (spDiverging (spFixed env))
 
 -- | Whether 'constantCallPattern' may specialise a value with a pragma.
 -- A value that a pragma asks to keep, or to copy only in some phases,
@@ -5416,20 +5317,9 @@ unused name = not . occurs
     occurs expr =
       case expr of
         ExVar var -> var == name
-        ExLit {} -> False
-        ExApp function argument -> occurs function || occurs argument
-        ExTyApp function _ -> occurs function
-        ExLam _ body -> occurs body
-        ExTyLam _ body -> occurs body
-        ExLet bind body -> occurs (bindRhs bind) || occurs body
-        ExRec binds body -> any (occurs . bindRhs) binds || occurs body
-        ExCase scrutinee _ alternatives -> occurs scrutinee || any (occurs . altRhs) alternatives
-        ExAbsurd scrutinee _ -> occurs scrutinee
         ExCast body coercion -> occurs body || coercionMentions name coercion
-        ExPack _ _ payload -> occurs payload
-        ExUnpack _ _ package body -> occurs package || occurs body
         ExCoercion coercion -> coercionMentions name coercion
-        ExForeignCall _ _ arguments -> any occurs arguments
+        _ -> anySubexpression occurs expr
 
 -- | Whether the binder occurs in a coercion of the expression.
 --
@@ -5441,21 +5331,9 @@ usedInCoercion env binder scope = canBeEquality env (binderType binder) && go sc
     name = binderName binder
     go expr =
       case expr of
-        ExVar {} -> False
-        ExLit {} -> False
-        ExApp function argument -> go function || go argument
-        ExTyApp function _ -> go function
-        ExLam _ body -> go body
-        ExTyLam _ body -> go body
-        ExLet bind body -> go (bindRhs bind) || go body
-        ExRec binds body -> any (go . bindRhs) binds || go body
-        ExCase scrutinee _ alternatives -> go scrutinee || any (go . altRhs) alternatives
-        ExAbsurd scrutinee _ -> go scrutinee
         ExCast body coercion -> go body || coercionMentions name coercion
-        ExPack _ _ payload -> go payload
-        ExUnpack _ _ package body -> go package || go body
         ExCoercion coercion -> coercionMentions name coercion
-        ExForeignCall _ _ arguments -> any go arguments
+        _ -> anySubexpression go expr
 
 -- | Whether a substitution can put the expression in a coercion: a
 -- variable or a coercion.
@@ -5583,20 +5461,12 @@ onlyCalledWith arity name expr = go NoCall expr == SomeCalls
             -- A package is not a function. A name under it is not the
             -- head of a call.
             ExPack _ _ payload -> go uses payload
-            ExUnpack _ _ package body -> go (go uses package) body
             ExVar var
               | var /= name -> uses
               | values >= arity -> SomeCalls
               | otherwise -> OtherUse
             ExCoercion coercion -> inCoercion uses coercion
-            ExLit {} -> uses
-            ExLam _ body -> go uses body
-            ExTyLam _ body -> go uses body
-            ExLet bind body -> go (go uses (bindRhs bind)) body
-            ExRec binds body -> go (List.foldl' (\found bind -> go found (bindRhs bind)) uses binds) body
-            ExCase scrutinee _ alternatives -> List.foldl' (\found alternative -> go found (altRhs alternative)) (go uses scrutinee) (NE.toList alternatives)
-            ExForeignCall _ _ arguments -> List.foldl' go uses arguments
-            ExAbsurd scrutinee _ -> go uses scrutinee
+            _ -> foldlSubexpressions go uses current
     inCoercion uses coercion
       | coercionMentions name coercion = OtherUse
       | otherwise = uses
@@ -5630,19 +5500,10 @@ saturatedCalls name arity = go 0
         -- A package is not a function. A name under it is not the head
         -- of a call.
         ExPack _ _ payload -> go count payload
-        ExUnpack _ _ package body -> go (go count package) body
         ExVar var
           | var == name && values >= arity -> count + 1
           | otherwise -> count
-        ExLit {} -> count
-        ExCoercion {} -> count
-        ExLam _ body -> go count body
-        ExTyLam _ body -> go count body
-        ExLet bind body -> go (go count (bindRhs bind)) body
-        ExRec binds body -> go (List.foldl' (\current bind -> go current (bindRhs bind)) count binds) body
-        ExCase scrutinee _ (NE.toList -> alternatives) -> List.foldl' (\current alternative -> go current (altRhs alternative)) (go count scrutinee) alternatives
-        ExForeignCall _ _ arguments -> List.foldl' go count arguments
-        ExAbsurd scrutinee _ -> go count scrutinee
+        _ -> foldlSubexpressions go count expr
 
 -- | Fold calls exposed by substitution without another function inliner
 -- walk. Keep the strict operands of lazy constructor arguments bound.
@@ -6024,20 +5885,7 @@ useCounts names
         ExVar name
           | Set.member name names -> MonoidMap.adjust (+ 1) name counts
           | otherwise -> counts
-        ExLit {} -> counts
-        ExCoercion {} -> counts
-        ExApp function argument -> go (go counts function) argument
-        ExTyApp function _ -> go counts function
-        ExLam _ body -> go counts body
-        ExTyLam _ body -> go counts body
-        ExLet bind body -> go (go counts (bindRhs bind)) body
-        ExRec binds body -> go (List.foldl' (\current bind -> go current (bindRhs bind)) counts binds) body
-        ExCase scrutinee _ alternatives -> List.foldl' (\current alternative -> go current (altRhs alternative)) (go counts scrutinee) (NE.toList alternatives)
-        ExAbsurd scrutinee _ -> go counts scrutinee
-        ExCast body _ -> go counts body
-        ExPack _ _ payload -> go counts payload
-        ExUnpack _ _ package body -> go (go counts package) body
-        ExForeignCall _ _ arguments -> List.foldl' go counts arguments
+        _ -> foldlSubexpressions go counts expr
 
 -- | Replace the first argument of each call of a local function with a
 -- literal. The result is 'Nothing' when a use of the function is not
@@ -6555,18 +6403,7 @@ strictFieldVariables env = go
                           ]
                   _ -> Set.empty
            in direct <> go function <> foldMap go values
-        ExTyApp function _ -> go function
-        ExLam _ body -> go body
-        ExTyLam _ body -> go body
-        ExLet bind body -> go (bindRhs bind) <> go body
-        ExRec binds body -> foldMap (go . bindRhs) binds <> go body
-        ExCase scrutinee _ alternatives -> go scrutinee <> foldMap (go . altRhs) alternatives
-        ExAbsurd scrutinee _ -> go scrutinee
-        ExCast body _ -> go body
-        ExPack _ _ payload -> go payload
-        ExUnpack _ _ package body -> go package <> go body
-        ExForeignCall _ _ arguments -> foldMap go arguments
-        _ -> Set.empty
+        _ -> foldMapSubexpressions go expr
     peelCast value =
       case value of
         ExCast inner _ -> peelCast inner
@@ -6908,20 +6745,9 @@ expandedSizeWith measure env expr
     go !size body =
       case body of
         ExVar name -> size + weight name
-        ExLit {} -> size
-        ExApp function argument -> go (go size function) argument
-        ExTyApp function _ -> go size function
-        ExLam _ inner -> go size inner
-        ExTyLam _ inner -> go size inner
-        ExLet bind inner -> go (go size (bindRhs bind)) inner
-        ExRec binds inner -> go (List.foldl' (\total bind -> go total (bindRhs bind)) size binds) inner
-        ExCase scrutinee _ alternatives -> List.foldl' (\total alternative -> go total (altRhs alternative)) (go size scrutinee) alternatives
-        ExAbsurd scrutinee _ -> go size scrutinee
         ExCast inner coercion -> coercionSize (go size inner) coercion
-        ExPack _ _ payload -> go size payload
-        ExUnpack _ _ package inner -> go (go size package) inner
         ExCoercion coercion -> coercionSize size coercion
-        ExForeignCall _ _ arguments -> List.foldl' go size arguments
+        _ -> foldlSubexpressions go size body
     coercionSize size coercion = List.foldl' (\total name -> total + weight name) size (coercionVariables coercion)
 
 -- | Put the join points of a pushed case in their uses, and simplify
@@ -7140,7 +6966,7 @@ pushSmall env binder small resultType = go [] Set.empty env
             Just parameters <- recursiveJoinParameters bind body,
             Just result <- resultType,
             Just rep <- repOf (spEnv env') result,
-            Just ty <- retypeLambdas (length parameters) rep result (binderType (bindBinder bind)) -> do
+            Just ty <- retypeResult (length parameters) rep result (binderType (bindBinder bind)) -> do
               let named = (bindBinder bind) {binderType = ty}
                   joins' = Set.insert (binderName named) joins
                   groupEnv = extendTypeBinder (shadowNames [binderName named] env') named
@@ -7226,16 +7052,6 @@ pushSmall env binder small resultType = go [] Set.empty env
         ExCase scrutinee innerBinder (NE.toList -> [alternative@(Alt AltData {} [] _ _)]) ->
           fromMaybe expr <$> caseOfKnown env' scrutinee innerBinder [alternative]
         _ -> pure expr
-
--- | A function type with the result after a number of arrows replaced by
--- a type of a representation.
-retypeLambdas :: Int -> Type -> Type -> Type -> Maybe Type
-retypeLambdas count rep result ty =
-  case ty of
-    TyFun argumentRep resultRep argument inner
-      | count == 1 -> Just (TyFun argumentRep rep argument result)
-      | count > 1 -> TyFun argumentRep resultRep argument <$> retypeLambdas (count - 1) rep result inner
-    _ -> Nothing
 
 -- | A local name that no binder in the program uses.
 freshLocal :: Name -> SimplM Name
@@ -7433,11 +7249,6 @@ sharedValue expr =
   case collectSpine (fst (peelCasts expr)) of
     (ExVar name, args) -> all (either (const True) (const False)) args && not (isConstructorName name) && isTopName name
     _ -> False
-  where
-    isTopName name =
-      case nameOrigin name of
-        OriginTop {} -> True
-        OriginLocal {} -> False
 
 -- | View a simplified expression as a constructor application. A variable
 -- that a known value or a known local binds is unfolded first. The
@@ -7589,14 +7400,9 @@ isTopLevelCall expr =
   case collectSpine expr of
     (ExVar name, args@(_ : _)) ->
       not (isConstructorName name)
-        && isTopLevelName name
+        && isTopName name
         && all (either (const True) isFieldSelection) args
     _ -> False
-  where
-    isTopLevelName name =
-      case nameOrigin name of
-        OriginTop {} -> True
-        _ -> False
 
 -- | An atom, or a field of an atom that one-alternative cases select.
 -- A copy of it does no work again: each case only reads a field of a
@@ -7716,7 +7522,7 @@ pushCast env coercion (binds, con, types, fields) = do
 -- 'CoApp' does not accept them.
 liftCoercion :: TypeEnv -> Map Name Coercion -> Type -> Maybe Coercion
 liftCoercion env subst ty
-  | Set.disjoint (typeVariables ty) (Map.keysSet subst) = Just (CoRefl ty)
+  | Set.disjoint (freeTypeVariables ty) (Map.keysSet subst) = Just (CoRefl ty)
   | otherwise =
       case ty of
         TyVar name -> Map.lookup name subst
@@ -7732,7 +7538,7 @@ liftCoercion env subst ty
             then Just (CoApp function' argument')
             else Nothing
         TyFun rep1 rep2 argument result
-          | Set.disjoint (typeVariables rep1 <> typeVariables rep2) (Map.keysSet subst) ->
+          | Set.disjoint (freeTypeVariables rep1 <> freeTypeVariables rep2) (Map.keysSet subst) ->
               CoFun <$> liftCoercion env subst argument <*> liftCoercion env subst result
         _ -> Nothing
 
@@ -7786,7 +7592,7 @@ existentialTypes :: TypeEnv -> Name -> [Type] -> Maybe [Type]
 existentialTypes env con types = do
   conType <- lookupHeaderType env con
   let (foralls, result) = splitForAlls env conType
-      free = typeVariables result
+      free = freeTypeVariables result
   if length foralls /= length types
     then Nothing
     else Just [ty | (binder, ty) <- zip foralls types, binderName binder `Set.notMember` free]
@@ -7801,18 +7607,6 @@ splitForAlls env ty =
     _ ->
       let reduced = reduceType env ty
        in if reduced == ty then ([], ty) else splitForAlls env reduced
-
-typeVariables :: Type -> Set Name
-typeVariables ty =
-  case ty of
-    TyVar name -> Set.singleton name
-    TyCon {} -> Set.empty
-    TyLit {} -> Set.empty
-    TyApp function argument -> typeVariables function <> typeVariables argument
-    TyFun r1 r2 argument result -> Set.unions (map typeVariables [r1, r2, argument, result])
-    TyForAll binder body -> Set.delete (binderName binder) (typeVariables body) <> typeVariables (binderType binder)
-    TyExists binder body -> Set.delete (binderName binder) (typeVariables body) <> typeVariables (binderType binder)
-    TyEq left right -> typeVariables left <> typeVariables right
 
 -- | An expression that costs nothing to copy.
 isTrivial :: Expr -> Bool
@@ -8109,7 +7903,7 @@ mkCaseAlternatives env scrutinee binder originalAlternatives alternatives =
         Just representation <- reduceType env <$> repOf env (binderType named),
         Just constructor <- typeHead representation,
         nameSort constructor == SortDataConstructor,
-        Set.null (typeVariables representation),
+        Set.null (freeTypeVariables representation),
         isStrictBinder env named ->
           ExLet (Bind named scrutinee) rhs
     ([defaultAlt], others)
@@ -8378,14 +8172,6 @@ isPurePrimitiveCall env expr =
         && case foreignSignature env (foreignCallType call) of
           Just (argumentTypes, resultType) -> not (any (mentionsState env) (resultType : argumentTypes))
           Nothing -> False
-    _ -> False
-
--- | The call that makes the state token. Every call gives the same token
--- of no width, so a binder of one call stands for every later call.
-isStateToken :: Expr -> Bool
-isStateToken expr =
-  case expr of
-    ExForeignCall call [] [] -> foreignCallConvention call == Prim && nameText (foreignCallName call) == "realWorld#"
     _ -> False
 
 -- | Whether a type mentions a state token or a mutable or address type.
@@ -8951,172 +8737,6 @@ occurrencesUnder bounded credit0 inside0 name expr0 =
 -- occurrence is under a repeated lambda.
 data Found = Found !Int !Bool
 
--- * Call arity
-
--- | How an expression uses a name: the fewest value arguments any use
--- gives it, the number of its occurrences, and the largest number of
--- repeated lambdas above an occurrence. 'callArityAnalysis' reads the
--- last two at the binder of the name; a caller reads the arguments.
-data Use = Use !Int !Int !Int
-
-instance Semigroup Use where
-  Use args1 count1 deepest1 <> Use args2 count2 deepest2 = Use (min args1 args2) (count1 + count2) (max deepest1 deepest2)
-
--- | The call arity of every name an expression uses, and the credit of
--- every binder the expression binds, when the result of the expression
--- itself receives the given number of arguments from every use, and the
--- first lambda of its binding has been passed when the flag says so.
--- One walk over the expression gives both.
---
--- The call arity of a name is the fewest value arguments that any use
--- gives it. A use that is not a call, such as the name passed as an
--- argument or returned, shares its closures and gives zero. A closure
--- built by one of the first that many lambdas of a name, after its
--- first lambda, is a partial application that no use shares, so that
--- lambda is entered at most once per call. The arity lets a binding
--- with one use under such a lambda move there, and lets a cast in the
--- head of an application reach the calls under it. This is Breitner's
--- call arity.
---
--- The credit of a let-bound function is the arity of its uses, which
--- its tails pass on to the calls in them: @let y = λz. go x in y a@
--- calls @go@ with two arguments. A let-bound thunk gets the credit only
--- when it is used once and not under a repeated lambda, because its
--- value is a closure that every use shares. The functions of a
--- recursive group get their credits by a fixpoint from the uses in the
--- body and in the group, from the body down; a thunk in a group gets
--- none.
---
--- The analysis keeps the uses of the names that the test accepts. The
--- test must accept each local name, because the credits read the uses of
--- the let binders.
-callArityAnalysis :: (Name -> Bool) -> Int -> Bool -> Expr -> (Map Name Use, Map Name Int)
-callArityAnalysis wanted credit0 inside0 expr0 =
-  let Acc uses credits = go credit0 inside0 0 expr0 (Acc Map.empty Map.empty)
-   in (uses, credits)
-  where
-    -- The walk threads one accumulator of the uses and one of the
-    -- credits through the expression, and adds each occurrence to it as
-    -- it finds it. An occurrence records the number of repeated lambdas
-    -- above it. A consumer at a depth then sees the occurrence as
-    -- repeated when a repeated lambda stands between them. This gives
-    -- the same answers as a map over the uses of each lambda body.
-    go !credit !inside !depth expr acc@(Acc uses credits) =
-      case expr of
-        ExVar name
-          | wanted name -> Acc (addUse name (Use credit 1 depth) uses) credits
-          | otherwise -> acc
-        ExLit {} -> acc
-        ExCoercion coercion -> coercionUses depth coercion acc
-        ExApp function argument -> go 0 False depth argument (go (credit + 1) inside depth function acc)
-        ExTyApp function _ -> go credit inside depth function acc
-        ExLam _ body
-          | inside && credit > 0 -> go (credit - 1) True depth body acc
-          | otherwise -> go (max 0 (credit - 1)) True (depth + 1) body acc
-        ExTyLam _ body -> go credit inside depth body acc
-        ExLet bind body ->
-          let name = binderName (bindBinder bind)
-              -- An earlier binder of the same name keeps its credit.
-              present = Map.member name credits
-              keep rhsCredit rhsCredits = if present then rhsCredits else Map.insert name rhsCredit rhsCredits
-           in case Map.lookup name uses of
-                -- The name is free around the let, so the uses of the body
-                -- are kept apart from the uses in hand.
-                Just _ ->
-                  let Acc inBody bodyCredits = go credit inside depth body (Acc Map.empty Map.empty)
-                      rhsCredit = letCredit depth (isFunctionRhs (bindRhs bind)) (Map.lookup name inBody)
-                      Acc inRhs rhsCredits = go rhsCredit False depth (bindRhs bind) (Acc Map.empty Map.empty)
-                   in Acc
-                        (Map.unionWith (<>) (Map.unionWith (<>) uses (Map.delete name inBody)) inRhs)
-                        (Map.union credits (Map.insert name rhsCredit (Map.union bodyCredits rhsCredits)))
-                Nothing ->
-                  let Acc inBody bodyCredits = go credit inside depth body acc
-                      rhsCredit = letCredit depth (isFunctionRhs (bindRhs bind)) (Map.lookup name inBody)
-                      Acc inRhs rhsCredits = go rhsCredit False depth (bindRhs bind) (Acc (Map.delete name inBody) bodyCredits)
-                   in Acc inRhs (keep rhsCredit rhsCredits)
-        ExRec binds body ->
-          let names = map (binderName . bindBinder) binds
-              Acc inBody bodyCredits = go credit inside depth body (Acc Map.empty Map.empty)
-              functions = Set.fromList [name | (name, bind) <- zip names binds, isFunctionRhs (bindRhs bind)]
-              initial = Map.fromSet (\name -> maybe 0 useArgs (Map.lookup name inBody)) functions
-              (groupCredits, Acc inGroup innerCredits) = settle initial
-           in Acc
-                (Map.unionWith (<>) uses (Map.withoutKeys (Map.unionWith (<>) inBody inGroup) (Set.fromList names)))
-                (Map.union credits (Map.unions [groupCredits, bodyCredits, innerCredits]))
-          where
-            -- The group lowers each credit until the uses in the group
-            -- agree with it. A credit only goes down, so this ends. Every
-            -- occurrence in the group is repeated: the group runs its
-            -- right-hand sides once per call of a member.
-            settle current =
-              let analysed = List.foldl' (\acc' bind -> go (Map.findWithDefault 0 (binderName (bindBinder bind)) current) False (depth + 1) (bindRhs bind) acc') (Acc Map.empty Map.empty) binds
-                  Acc inGroup _ = analysed
-                  next = Map.mapWithKey (\name assumed -> maybe assumed (min assumed . useArgs) (Map.lookup name inGroup)) current
-               in if next == current then (current, analysed) else settle next
-        ExCase scrutinee _ (NE.toList -> alternatives) -> List.foldl' (\current alternative -> go credit inside depth (altRhs alternative) current) (go 0 False depth scrutinee acc) alternatives
-        ExAbsurd scrutinee _ -> go 0 False depth scrutinee acc
-        ExCast body coercion -> coercionUses depth coercion (go credit inside depth body acc)
-        ExPack _ _ payload -> go credit inside depth payload acc
-        -- The uses and the credits are those of a let of the value binder.
-        ExUnpack _ binder package body -> go credit inside depth (ExLet (Bind binder package) body) acc
-        ExForeignCall _ _ arguments -> List.foldl' (flip (go 0 False depth)) acc arguments
-    addUse = Map.insertWith (<>)
-    coercionUses depth coercion (Acc uses credits) =
-      Acc (List.foldl' (\current name -> addUse name (Use 0 1 depth) current) uses (coercionVariables coercion)) credits
-    useArgs (Use args _ _) = args
-    letCredit depth function use =
-      case use of
-        Nothing -> 0
-        Just (Use args count deepest)
-          | function -> args
-          | count == 1, deepest <= depth -> args
-          | otherwise -> 0
-
--- | The credits of the local binders of a body with the given credit.
-localCredits :: Int -> Expr -> Map Name Int
-localCredits credit body = snd (callArityAnalysis isLocalName credit False body)
-
--- | The accumulator of 'callArityAnalysis': the uses and the credits
--- found so far.
-data Acc = Acc !(Map Name Use) !(Map Name Int)
-
--- | Whether a right-hand side is a function: a lambda under type
--- lambdas and casts, so that each call runs it afresh.
-isFunctionRhs :: Expr -> Bool
-isFunctionRhs expr =
-  case expr of
-    ExLam {} -> True
-    ExTyLam _ body -> isFunctionRhs body
-    ExCast body _ -> isFunctionRhs body
-    ExPack _ _ payload -> isFunctionRhs payload
-    _ -> False
-
--- | The uses of the top-level values in one body. A caller that keeps
--- the bodies across rounds keeps these too, and computes them again only
--- for a body that changed.
-topUses :: Expr -> Map Name Use
-topUses body = topUsesOf (fst (callArityAnalysis (not . isConstructorName) 0 False body))
-
--- | The uses of the top-level values, from the uses of all the names.
-topUsesOf :: Map Name Use -> Map Name Use
-topUsesOf = Map.filterWithKey (\name _ -> isTop name)
-  where
-    isTop candidate =
-      case nameOrigin candidate of
-        OriginTop {} -> True
-        OriginLocal {} -> False
-
--- | The call arity of every top-level value, from the 'topUses' of each
--- body, except the escaping ones, which another scope can use in any way:
--- the exported values of a module and the values a rewrite rule names.
-topCallAritiesFrom :: Set Name -> [Map Name Use] -> Map Name Int
-topCallAritiesFrom escaping uses =
-  Map.map (\(Use args _ _) -> args) (List.foldl' (Map.unionWith (<>)) Map.empty uses) `Map.withoutKeys` escaping
-
--- | The values that the rewrite rules of a program name.
-ruleValueNames :: [Decl] -> Set Name
-ruleValueNames decls = Set.unions [exprValueNames (ruleLhs rule) <> exprValueNames (ruleRhs rule) | DeclRule rule <- decls]
-
 -- | Whether the variables of a coercion include the name. The walk makes
 -- no list of the variables.
 coercionMentions :: Name -> Coercion -> Bool
@@ -9138,251 +8758,6 @@ coercionMentions name = go
         CoTyConApp _ inners -> any go inners
         CoAxiom {} -> False
 
-coercionVariables :: Coercion -> [Name]
-coercionVariables coercion =
-  case coercion of
-    CoVar name -> [name]
-    CoRefl {} -> []
-    CoSym inner -> coercionVariables inner
-    CoTrans left right -> coercionVariables left <> coercionVariables right
-    CoApp left right -> coercionVariables left <> coercionVariables right
-    CoFun left right -> coercionVariables left <> coercionVariables right
-    CoForAll _ body -> coercionVariables body
-    CoNth _ inner -> coercionVariables inner
-    CoLeft inner -> coercionVariables inner
-    CoRight inner -> coercionVariables inner
-    CoKind inner -> coercionVariables inner
-    CoTyConApp _ inners -> concatMap coercionVariables inners
-    CoAxiom {} -> []
-
--- * Substitution
-
--- | Replace names by expressions. The binders of the target are distinct
--- from every free name of a replacement, so no occurrence is captured.
--- | Replace the free occurrences of names. A binder that binds one of the
--- names again hides it: the occurrences under that binder are its own.
--- The replacements are closed over the names they mention, as the caller
--- gives them, so no binder of the expression captures a replacement.
-substExpr :: Map Name Expr -> Expr -> Expr
-substExpr = go
-  where
-    -- A part without an occurrence of a name stays the same object, so
-    -- the result shares every part of the input that does not change.
-    go subst expr
-      | Map.null subst = expr
-      | otherwise =
-          case expr of
-            ExVar name -> Map.findWithDefault expr name subst
-            ExLit {} -> expr
-            ExApp function argument ->
-              let !function' = go subst function
-                  !argument' = go subst argument
-               in if sameObject function function' && sameObject argument argument' then expr else ExApp function' argument'
-            ExTyApp function ty ->
-              let !function' = go subst function
-               in if sameObject function function' then expr else ExTyApp function' ty
-            ExLam binder body ->
-              let !body' = go (hide [binder] subst) body
-               in if sameObject body body' then expr else ExLam binder body'
-            ExTyLam binder body ->
-              let !body' = go (hide [binder] subst) body
-               in if sameObject body body' then expr else ExTyLam binder body'
-            ExLet bind body ->
-              let !rhs' = go subst (bindRhs bind)
-                  !body' = go (hide [bindBinder bind] subst) body
-               in if sameObject (bindRhs bind) rhs' && sameObject body body' then expr else ExLet bind {bindRhs = rhs'} body'
-            ExRec binds body ->
-              let inner = hide (map bindBinder binds) subst
-                  !binds' = sameList (\bind -> let !rhs' = go inner (bindRhs bind) in if sameObject (bindRhs bind) rhs' then bind else bind {bindRhs = rhs'}) binds
-                  !body' = go inner body
-               in if sameObject binds binds' && sameObject body body' then expr else ExRec binds' body'
-            ExCase scrutinee binder alternatives ->
-              let caseSubst = hide (foldr (:) [] binder) subst
-                  !scrutinee' = go subst scrutinee
-                  !alternatives' = sameNonEmpty (\alternative -> let !rhs' = go (hide (altTypeBinders alternative <> altBinders alternative) caseSubst) (altRhs alternative) in if sameObject (altRhs alternative) rhs' then alternative else alternative {altRhs = rhs'}) alternatives
-               in if sameObject scrutinee scrutinee' && sameObject alternatives alternatives' then expr else ExCase scrutinee' binder alternatives'
-            ExAbsurd scrutinee resultType ->
-              let !scrutinee' = go subst scrutinee
-               in if sameObject scrutinee scrutinee' then expr else ExAbsurd scrutinee' resultType
-            ExCast body coercion ->
-              let !body' = go subst body
-                  !coercion' = substCoercion subst coercion
-               in if sameObject body body' && sameObject coercion coercion' then expr else ExCast body' coercion'
-            ExPack package witness payload ->
-              let !payload' = go subst payload
-               in if sameObject payload payload' then expr else ExPack package witness payload'
-            ExUnpack typeBinder binder package body ->
-              let !package' = go subst package
-                  !body' = go (hide [typeBinder, binder] subst) body
-               in if sameObject package package' && sameObject body body' then expr else ExUnpack typeBinder binder package' body'
-            ExCoercion coercion ->
-              let !coercion' = substCoercion subst coercion
-               in if sameObject coercion coercion' then expr else ExCoercion coercion'
-            ExForeignCall call types arguments ->
-              let !arguments' = sameList (go subst) arguments
-               in if sameObject arguments arguments' then expr else ExForeignCall call types arguments'
-    hide binders subst = List.foldl' (flip (Map.delete . binderName)) subst binders
-    substCoercion subst coercion =
-      case coercion of
-        CoVar name ->
-          case Map.lookup name subst of
-            Just (ExCoercion replacement) -> replacement
-            Just (ExVar replacement) -> CoVar replacement
-            _ -> coercion
-        CoRefl {} -> coercion
-        CoSym inner ->
-          let !inner' = substCoercion subst inner
-           in if sameObject inner inner' then coercion else CoSym inner'
-        CoTrans left right ->
-          let !left' = substCoercion subst left
-              !right' = substCoercion subst right
-           in if sameObject left left' && sameObject right right' then coercion else CoTrans left' right'
-        CoApp left right ->
-          let !left' = substCoercion subst left
-              !right' = substCoercion subst right
-           in if sameObject left left' && sameObject right right' then coercion else CoApp left' right'
-        CoFun left right ->
-          let !left' = substCoercion subst left
-              !right' = substCoercion subst right
-           in if sameObject left left' && sameObject right right' then coercion else CoFun left' right'
-        CoForAll binder body ->
-          let !body' = substCoercion (hide [binder] subst) body
-           in if sameObject body body' then coercion else CoForAll binder body'
-        CoNth index inner ->
-          let !inner' = substCoercion subst inner
-           in if sameObject inner inner' then coercion else CoNth index inner'
-        CoLeft inner ->
-          let !inner' = substCoercion subst inner
-           in if sameObject inner inner' then coercion else CoLeft inner'
-        CoRight inner ->
-          let !inner' = substCoercion subst inner
-           in if sameObject inner inner' then coercion else CoRight inner'
-        CoKind inner ->
-          let !inner' = substCoercion subst inner
-           in if sameObject inner inner' then coercion else CoKind inner'
-        CoTyConApp name inners ->
-          let !inners' = sameList (substCoercion subst) inners
-           in if sameObject inners inners' then coercion else CoTyConApp name inners'
-        CoAxiom {} -> coercion
-
--- | Map a function over a list, and keep the list itself when the
--- function keeps every element. The function must give the same object
--- for an element that does not change.
-sameList :: (a -> a) -> [a] -> [a]
-sameList f = go
-  where
-    go list =
-      case list of
-        [] -> list
-        x : rest ->
-          let !x' = f x
-              !rest' = go rest
-           in if sameObject x x' && sameObject rest rest' then list else x' : rest'
-
--- | 'sameList' for a non-empty list.
-sameNonEmpty :: (a -> a) -> NE.NonEmpty a -> NE.NonEmpty a
-sameNonEmpty f list@(x NE.:| rest) =
-  let !x' = f x
-      !rest' = sameList f rest
-   in if sameObject x x' && sameObject rest rest' then list else x' NE.:| rest'
-
--- | Replace type variables in every type of an expression. A type binder
--- hides its own name under it. A type binder whose name a replacement
--- mentions gets a fresh name first, so that the replacement keeps its
--- meaning under the binder. The bodies of two modules can bind the same
--- names, so a body that a call of another module's value instantiates
--- needs this.
-substTypeExpr :: Map Name Type -> Expr -> Expr
-substTypeExpr = go
-  where
-    go subst expr
-      | Map.null subst = expr
-      | otherwise =
-          case expr of
-            ExVar {} -> expr
-            ExLit literal ty -> ExLit (onLiteral subst literal) (substTypes subst ty)
-            ExApp function argument -> ExApp (go subst function) (go subst argument)
-            ExTyApp function ty -> ExTyApp (go subst function) (substTypes subst ty)
-            ExLam binder body -> ExLam (onBinder subst binder) (go subst body)
-            ExTyLam binder body ->
-              let (binder', rename, inner) = bindTypeVariable subst (Set.toList (exprTypeVariables body)) binder
-               in ExTyLam binder' (go inner (go rename body))
-            ExLet bind body -> ExLet (onBind subst bind) (go subst body)
-            ExRec binds body -> ExRec (map (onBind subst) binds) (go subst body)
-            ExAbsurd scrutinee resultType -> ExAbsurd (go subst scrutinee) (substTypes subst resultType)
-            ExCase scrutinee binder alternatives ->
-              ExCase (go subst scrutinee) (onBinder subst <$> binder) (fmap (onAlt subst) alternatives)
-            ExCast body coercion -> ExCast (go subst body) (substCoercionTypes subst coercion)
-            ExPack package witness payload -> ExPack (substTypes subst package) (substTypes subst witness) (go subst payload)
-            ExUnpack typeBinder binder package body ->
-              let used = typeVariableNames (binderType binder) <> Set.toList (exprTypeVariables body)
-                  (typeBinder', rename, inner) = bindTypeVariable subst used typeBinder
-               in ExUnpack typeBinder' (onBinder inner (onBinder rename binder)) (go subst package) (go inner (go rename body))
-            ExCoercion coercion -> ExCoercion (substCoercionTypes subst coercion)
-            ExForeignCall call types arguments -> ExForeignCall call (map (substTypes subst) types) (map (go subst) arguments)
-    onBinder subst binder = binder {binderType = substTypes subst (binderType binder)}
-    onBind subst bind = Bind (onBinder subst (bindBinder bind)) (go subst (bindRhs bind))
-    onAlt subst alternative =
-      let used = concatMap (typeVariableNames . binderType) (altBinders alternative) <> Set.toList (exprTypeVariables (altRhs alternative))
-          (typeBinders, rename, inner) = bindTypeVariables subst used (altTypeBinders alternative)
-       in alternative
-            { altCon = onAltCon subst (altCon alternative),
-              altTypeBinders = typeBinders,
-              altBinders = map (onBinder inner . onBinder rename) (altBinders alternative),
-              altRhs = go inner (go rename (altRhs alternative))
-            }
-    -- The binder with the substitution applied to its kind, the renaming
-    -- of the binder when a replacement mentions its name, and the
-    -- substitution under the binder. The used names are forced only when
-    -- a fresh name is needed.
-    bindTypeVariable subst used binder =
-      let name = binderName binder
-          inner = Map.delete name subst
-          free = concatMap typeVariableNames (Map.elems inner)
-          binder' = onBinder subst binder
-       in if name `elem` free
-            then
-              let fresh = freshTypeVariableName name (Map.keys inner <> free <> used)
-               in (binder' {binderName = fresh}, Map.singleton name (TyVar fresh), inner)
-            else (binder', Map.empty, inner)
-    bindTypeVariables subst used = foldr step ([], Map.empty, subst)
-      where
-        step binder (done, rename, inner) =
-          let (binder', rename', inner') = bindTypeVariable inner used (onBinder rename binder)
-           in (binder' : done, Map.union rename' rename, inner')
-    onAltCon subst con =
-      case con of
-        AltLit literal -> AltLit (onLiteral subst literal)
-        _ -> con
-    onLiteral subst literal =
-      case literal of
-        LitInt ty value -> LitInt (substTypes subst ty) value
-        LitChar ty value -> LitChar (substTypes subst ty) value
-        LitAddr ty value -> LitAddr (substTypes subst ty) value
-
--- | Replace type variables in every type of a coercion. A quantifier of the
--- coercion hides the substitution of its own variable.
-substCoercionTypes :: Map Name Type -> Coercion -> Coercion
-substCoercionTypes subst coercion =
-  case coercion of
-    CoVar {} -> coercion
-    CoRefl ty -> CoRefl (onType ty)
-    CoSym inner -> CoSym (again inner)
-    CoTrans left right -> CoTrans (again left) (again right)
-    CoApp left right -> CoApp (again left) (again right)
-    CoFun left right -> CoFun (again left) (again right)
-    CoForAll binder body ->
-      CoForAll binder {binderType = onType (binderType binder)} (substCoercionTypes (Map.delete (binderName binder) subst) body)
-    CoNth index inner -> CoNth index (again inner)
-    CoLeft inner -> CoLeft (again inner)
-    CoRight inner -> CoRight (again inner)
-    CoKind inner -> CoKind (again inner)
-    CoTyConApp name inners -> CoTyConApp name (map again inners)
-    CoAxiom name types -> CoAxiom name (map onType types)
-  where
-    onType = substTypes subst
-    again = substCoercionTypes subst
-
 -- * Fresh names
 
 -- | Give the binders of a let chain and of its body names that no other
@@ -9398,13 +8773,6 @@ freshenLets binds inner = peel (length binds) <$> freshenExpr (foldr ExLet inner
               let (rest, deepest) = peel (count - 1) body
                in (bind : rest, deepest)
         _ -> ([], expr)
-
--- | A copy of an expression with fresh binders, from the given unique
--- on, and the next free unique.
-freshenExprFrom :: Int -> Expr -> (Expr, Int)
-freshenExprFrom supply expr =
-  case renameExpr Map.empty supply expr of
-    Renamed result next -> (result, next)
 
 -- | Give every binder of an expression a name that no other binder of the
 -- program has. The copy can then go into any scope without a clash.
@@ -9501,261 +8869,6 @@ keepDone (Bind binder rhs) body
       pure (ExLet (Bind binder rhs') body)
   where
     name = binderName binder
-
--- | A renamed part, and the next free unique. The rename threads the
--- supply as a value, so a step builds no closure.
-data Renamed a = Renamed !a !Int
-
--- | A renamed binder, the names under it, and the next free unique.
-data RenamedBinder = RenamedBinder !Binder !(Map Name Name) !Int
-
--- | Renamed binders, the names under them, and the next free unique.
-data RenamedBinders = RenamedBinders [Binder] !(Map Name Name) !Int
-
--- | Rename the parts of a list from left to right.
-renameEach :: (Int -> a -> Renamed a) -> Int -> [a] -> Renamed [a]
-renameEach rename = go
-  where
-    go !supply parts =
-      case parts of
-        [] -> Renamed [] supply
-        part : rest ->
-          case rename supply part of
-            Renamed part' supply' ->
-              case go supply' rest of
-                Renamed rest' supply'' -> Renamed (part' : rest') supply''
-
-renameBinder :: Map Name Name -> Int -> Binder -> RenamedBinder
-renameBinder renaming supply0 binder =
-  case renameType renaming supply0 (binderType binder) of
-    Renamed ty supply ->
-      let name = binderName binder
-          fresh = name {nameOrigin = OriginLocal (Unique supply)}
-       in RenamedBinder binder {binderName = fresh, binderType = ty} (Map.insert name fresh renaming) (supply + 1)
-
-renameBinders :: Map Name Name -> Int -> [Binder] -> RenamedBinders
-renameBinders renaming supply binders =
-  case binders of
-    [] -> RenamedBinders [] renaming supply
-    binder : rest ->
-      case renameBinder renaming supply binder of
-        RenamedBinder binder' inner supply' ->
-          case renameBinders inner supply' rest of
-            RenamedBinders rest' final supply'' -> RenamedBinders (binder' : rest') final supply''
-
-renameUse :: Map Name Name -> Name -> Name
-renameUse renaming name = Map.findWithDefault name name renaming
-
--- | Rename a type. A type that the rename does not change keeps its
--- object. Nearly all types in a copy are such types.
-renameType :: Map Name Name -> Int -> Type -> Renamed Type
-renameType renaming supply0 ty0
-  | keepsType renaming ty0 = Renamed ty0 supply0
-  | otherwise = go renaming supply0 ty0
-  where
-    go names supply ty =
-      case ty of
-        TyVar name -> Renamed (TyVar (renameUse names name)) supply
-        TyCon {} -> Renamed ty supply
-        TyLit {} -> Renamed ty supply
-        TyApp function argument -> two names TyApp supply function argument
-        TyFun r1 r2 argument result ->
-          case go names supply r1 of
-            Renamed r1' supply1 ->
-              case go names supply1 r2 of
-                Renamed r2' supply2 -> two names (TyFun r1' r2') supply2 argument result
-        TyForAll binder body -> quantified names TyForAll supply binder body
-        TyExists binder body -> quantified names TyExists supply binder body
-        TyEq left right -> two names TyEq supply left right
-    -- A forall type or an existential type. The first argument after the
-    -- names makes the type again.
-    quantified names quantifier supply binder body =
-      case renameBinder names supply binder of
-        RenamedBinder binder' inner supply1 ->
-          case go inner supply1 body of
-            Renamed body' supply2 -> Renamed (quantifier binder' body') supply2
-    two names build supply left right =
-      case go names supply left of
-        Renamed left' supply1 ->
-          case go names supply1 right of
-            Renamed right' supply2 -> Renamed (build left' right') supply2
-
--- | Whether a rename does not change a type: the type has no binder, and
--- no variable that the rename replaces.
-keepsType :: Map Name Name -> Type -> Bool
-keepsType renaming = go
-  where
-    go ty =
-      case ty of
-        TyVar name -> Map.notMember name renaming
-        TyCon {} -> True
-        TyLit {} -> True
-        TyApp function argument -> go function && go argument
-        TyFun r1 r2 argument result -> go r1 && go r2 && go argument && go result
-        TyForAll {} -> False
-        TyExists {} -> False
-        TyEq left right -> go left && go right
-
-renameCoercion :: Map Name Name -> Int -> Coercion -> Renamed Coercion
-renameCoercion renaming supply0 coercion =
-  case coercion of
-    CoVar name -> Renamed (CoVar (renameUse renaming name)) supply0
-    CoRefl ty ->
-      case renameType renaming supply0 ty of
-        Renamed ty' supply -> Renamed (CoRefl ty') supply
-    CoSym inner -> one CoSym inner
-    CoTrans left right -> two CoTrans left right
-    CoApp left right -> two CoApp left right
-    CoFun left right -> two CoFun left right
-    CoForAll binder body ->
-      case renameBinder renaming supply0 binder of
-        RenamedBinder binder' inner supply1 ->
-          case renameCoercion inner supply1 body of
-            Renamed body' supply2 -> Renamed (CoForAll binder' body') supply2
-    CoNth index inner -> one (CoNth index) inner
-    CoLeft inner -> one CoLeft inner
-    CoRight inner -> one CoRight inner
-    CoKind inner -> one CoKind inner
-    CoTyConApp name inners ->
-      case renameEach (renameCoercion renaming) supply0 inners of
-        Renamed inners' supply -> Renamed (CoTyConApp name inners') supply
-    CoAxiom name types ->
-      case renameEach (renameType renaming) supply0 types of
-        Renamed types' supply -> Renamed (CoAxiom name types') supply
-  where
-    one build inner =
-      case renameCoercion renaming supply0 inner of
-        Renamed inner' supply -> Renamed (build inner') supply
-    two build left right =
-      case renameCoercion renaming supply0 left of
-        Renamed left' supply1 ->
-          case renameCoercion renaming supply1 right of
-            Renamed right' supply2 -> Renamed (build left' right') supply2
-
-renameLiteral :: Map Name Name -> Int -> Literal -> Renamed Literal
-renameLiteral renaming supply0 literal =
-  case literal of
-    LitInt ty value -> typed (`LitInt` value) ty
-    LitChar ty value -> typed (`LitChar` value) ty
-    LitAddr ty value -> typed (`LitAddr` value) ty
-  where
-    typed build ty =
-      case renameType renaming supply0 ty of
-        Renamed ty' supply -> Renamed (build ty') supply
-
--- | A copy of an expression with fresh binders, from the given unique on.
-renameExpr :: Map Name Name -> Int -> Expr -> Renamed Expr
-renameExpr renaming supply0 expr =
-  case expr of
-    ExVar name -> Renamed (ExVar (renameUse renaming name)) supply0
-    ExLit literal ty ->
-      case renameLiteral renaming supply0 literal of
-        Renamed literal' supply1 ->
-          case renameType renaming supply1 ty of
-            Renamed ty' supply2 -> Renamed (ExLit literal' ty') supply2
-    ExApp function argument ->
-      case renameExpr renaming supply0 function of
-        Renamed function' supply1 ->
-          case renameExpr renaming supply1 argument of
-            Renamed argument' supply2 -> Renamed (ExApp function' argument') supply2
-    ExTyApp function ty ->
-      case renameExpr renaming supply0 function of
-        Renamed function' supply1 ->
-          case renameType renaming supply1 ty of
-            Renamed ty' supply2 -> Renamed (ExTyApp function' ty') supply2
-    ExLam binder body ->
-      case renameBinder renaming supply0 binder of
-        RenamedBinder binder' inner supply1 ->
-          case renameExpr inner supply1 body of
-            Renamed body' supply2 -> Renamed (ExLam binder' body') supply2
-    ExTyLam binder body ->
-      case renameBinder renaming supply0 binder of
-        RenamedBinder binder' inner supply1 ->
-          case renameExpr inner supply1 body of
-            Renamed body' supply2 -> Renamed (ExTyLam binder' body') supply2
-    ExLet bind body ->
-      case renameExpr renaming supply0 (bindRhs bind) of
-        Renamed rhs supply1 ->
-          case renameBinder renaming supply1 (bindBinder bind) of
-            RenamedBinder binder' inner supply2 ->
-              case renameExpr inner supply2 body of
-                Renamed body' supply3 -> Renamed (ExLet (Bind binder' rhs) body') supply3
-    ExRec binds body ->
-      case renameBinders renaming supply0 (map bindBinder binds) of
-        RenamedBinders binders inner supply1 ->
-          case renameEach (renameExpr inner) supply1 (map bindRhs binds) of
-            Renamed rhss supply2 ->
-              case renameExpr inner supply2 body of
-                Renamed body' supply3 -> Renamed (ExRec (zipWith Bind binders rhss) body') supply3
-    ExCase scrutinee binder (alternative NE.:| rest) ->
-      case renameExpr renaming supply0 scrutinee of
-        Renamed scrutinee' supply1 ->
-          let alternatives binder' inner supply2 =
-                case renameAlt inner supply2 alternative of
-                  Renamed alternative' supply3 ->
-                    case renameEach (renameAlt inner) supply3 rest of
-                      Renamed rest' supply4 -> Renamed (ExCase scrutinee' binder' (alternative' NE.:| rest')) supply4
-           in case binder of
-                Nothing -> alternatives Nothing renaming supply1
-                Just named ->
-                  case renameBinder renaming supply1 named of
-                    RenamedBinder named' inner supply2 -> alternatives (Just named') inner supply2
-    ExAbsurd scrutinee resultType ->
-      case renameExpr renaming supply0 scrutinee of
-        Renamed scrutinee' supply1 ->
-          case renameType renaming supply1 resultType of
-            Renamed resultType' supply2 -> Renamed (ExAbsurd scrutinee' resultType') supply2
-    ExCast body coercion ->
-      case renameExpr renaming supply0 body of
-        Renamed body' supply1 ->
-          case renameCoercion renaming supply1 coercion of
-            Renamed coercion' supply2 -> Renamed (ExCast body' coercion') supply2
-    ExPack package witness payload ->
-      case renameType renaming supply0 package of
-        Renamed package' supply1 ->
-          case renameType renaming supply1 witness of
-            Renamed witness' supply2 ->
-              case renameExpr renaming supply2 payload of
-                Renamed payload' supply3 -> Renamed (ExPack package' witness' payload') supply3
-    ExUnpack typeBinder binder package body ->
-      case renameExpr renaming supply0 package of
-        Renamed package' supply1 ->
-          case renameBinder renaming supply1 typeBinder of
-            RenamedBinder typeBinder' typed supply2 ->
-              case renameBinder typed supply2 binder of
-                RenamedBinder binder' inner supply3 ->
-                  case renameExpr inner supply3 body of
-                    Renamed body' supply4 -> Renamed (ExUnpack typeBinder' binder' package' body') supply4
-    ExCoercion coercion ->
-      case renameCoercion renaming supply0 coercion of
-        Renamed coercion' supply -> Renamed (ExCoercion coercion') supply
-    ExForeignCall call types arguments ->
-      -- The foreign type is closed. Its binders take fresh names so that
-      -- no binder of the declaration repeats.
-      case renameType Map.empty supply0 (foreignCallType call) of
-        Renamed foreignType supply1 ->
-          case renameEach (renameType renaming) supply1 types of
-            Renamed types' supply2 ->
-              case renameEach (renameExpr renaming) supply2 arguments of
-                Renamed arguments' supply3 -> Renamed (ExForeignCall call {foreignCallType = foreignType} types' arguments') supply3
-
-renameAlt :: Map Name Name -> Int -> Alt -> Renamed Alt
-renameAlt renaming supply0 alternative =
-  case renamedCon of
-    Renamed con supply1 ->
-      case renameBinders renaming supply1 (altTypeBinders alternative) of
-        RenamedBinders typeBinders typeRenaming supply2 ->
-          case renameBinders typeRenaming supply2 (altBinders alternative) of
-            RenamedBinders binders rhsRenaming supply3 ->
-              case renameExpr rhsRenaming supply3 (altRhs alternative) of
-                Renamed rhs supply4 -> Renamed (Alt con typeBinders binders rhs) supply4
-  where
-    renamedCon =
-      case altCon alternative of
-        AltLit literal ->
-          case renameLiteral renaming supply0 literal of
-            Renamed literal' supply -> Renamed (AltLit literal') supply
-        other -> Renamed other supply0
 
 -- | Whether an expression only selects a value by safe tests: a case on a
 -- trivial unlifted value or on a safe primitive call, with literal and

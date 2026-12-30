@@ -64,7 +64,7 @@ attachSccDiagnostics diagnostics modules =
     annotateInOrder index m =
       foldl (flip annotateModuleDiagnostics) m (diagnosticRuns [diagnostic | (target, diagnostic) <- routed, target == index])
 
--- | Split diagnostics into runs that 'attachModuleDiagnostics' can attach
+-- | Split diagnostics into runs that 'annotateModuleDiagnostics' can attach
 -- together without a change of order. It attaches located diagnostics before
 -- unlocated ones, so each unlocated diagnostic is a run of its own.
 diagnosticRuns :: [TcDiagnostic] -> [[TcDiagnostic]]

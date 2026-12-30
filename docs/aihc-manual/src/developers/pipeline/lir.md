@@ -42,7 +42,7 @@ Thus, the optimizer can see user code and runtime code as one program.
 | --- | --- | --- |
 | `apple-arm64` | `Aihc.Arm64.Lir` | Mach-O objects |
 | `linux-amd64` | `Aihc.Amd64.Lir` | ELF objects |
-| `llvm` | `Aihc.Llvm.Lir` | Textual LLVM IR |
+| `linux-amd64-portable` | `Aihc.Amd64.Lir` | ELF objects for each x86-64 processor |
 | `wasm32-wasip3` | `Aihc.Wasm.Lir` | WebAssembly for WASI P3 |
 
 `aihc build --keep-lir` writes the Lir of each module to `<Module>.o.lir` beside its object.

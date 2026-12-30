@@ -3828,8 +3828,8 @@ resolveArrowKind arrowKind =
 resolveTypeSignature :: Type -> ResolveM (Scope, R.Type)
 resolveTypeSignature ty =
   direct $ \() -> case ty of
-    -- Type signatures may carry span-only 'TSourceSpan' wrappers (see 'typeAnnSpan'); peel
-    -- them so we still allocate scoped type variables and advance 'nextLocal'.
+    -- Type signatures may carry span-only 'TSourceSpan' wrappers; peel them so
+    -- we still allocate scoped type variables and advance 'nextLocal'.
     TSourceSpan ann sub -> withPushedSpan ann (resolveTypeSignature sub)
     TForall telescope inner -> do
       (binderScope, binders') <- bindTyVarBinders (forallTelescopeBinders telescope)
@@ -3994,8 +3994,8 @@ closedTermUse span' name resolved =
             | commandLocal -> NotFound ("the arrow of a command cannot use the variable " <> T.unpack (nameOccurrence name) <> ", because the proc expression binds it")
             | otherwise -> resolved
 
--- | The resolution of a term occurrence: the term of its 'ExactTerm' mark,
--- or the term that the scope gives for its name.
+-- | The resolution of a term occurrence: the term of its exact mark, or the
+-- term that the scope gives for its name. See 'exactName'.
 termUseResolution :: Scope -> Name -> Resolution
 termUseResolution scope name =
   case exactName name of
@@ -4222,7 +4222,7 @@ resolveTypeConstructorUse promotion name =
           ResolutionNamespaceModule -> do
             scope <- currentScope
             resolveUnpromoted (resolveTypeName scope name)
-    -- A promoted constructor of a splice result has an 'ExactTerm' mark.
+    -- A promoted constructor of a splice result has an exact mark.
     Promoted -> do
       sp <- currentSpan
       scope <- currentScope

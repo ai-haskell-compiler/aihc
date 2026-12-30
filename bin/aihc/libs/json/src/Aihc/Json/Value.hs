@@ -17,7 +17,6 @@ module Aihc.Json.Value
     numberExponent,
     numberToInteger,
     numberToDouble,
-    lookupMember,
     sortMembers,
     valueKind,
   )
@@ -91,10 +90,6 @@ numberToDouble (MkNumber c e)
   | otherwise = fromRational (fromInteger c / fromInteger (10 ^ negate e))
   where
     digitCount = length . show . abs
-
--- | Find the value of a key in the members of an object.
-lookupMember :: Text -> [(Text, Value)] -> Maybe Value
-lookupMember = lookup
 
 -- | Sort the members of each object by key, at all levels.
 sortMembers :: Value -> Value

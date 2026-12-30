@@ -22,7 +22,8 @@ import Aihc.Hackage.Cache (HackageCache (..))
 import Aihc.Hackage.FileLock (withFileLock)
 import Aihc.Hackage.Scratch (withScratchDirectory)
 import Aihc.Hackage.Types (PackageSpec (..), formatPackage)
-import Aihc.Http (httpGet)
+import Aihc.Hackage.Util (hexBytes)
+import Aihc.Http (HttpClient, httpGet)
 import Codec.Archive.Tar qualified as Tar
 import Codec.Compression.GZip qualified as GZip
 import Control.Exception (throwIO, try)
@@ -32,7 +33,6 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BS8
 import Data.ByteString.Lazy qualified as LBS
 import Data.Char (isHexDigit, isSpace)
-import Numeric (showHex)
 import System.Directory
   ( createDirectoryIfMissing,
     doesDirectoryExist,
@@ -47,6 +47,7 @@ import System.IO (hPutStrLn, stderr)
 data DownloadOptions = DownloadOptions
   { -- | The cache that holds the unpacked releases.
     downloadCache :: !HackageCache,
+    downloadClient :: !HttpClient,
     downloadVerbose :: !Bool,
     downloadAllowNetwork :: !Bool,
     -- | Show a progress message. A caller with a live progress display
@@ -55,10 +56,11 @@ data DownloadOptions = DownloadOptions
   }
 
 -- | Default download options into the cache: verbose, network allowed.
-defaultDownloadOptions :: HackageCache -> DownloadOptions
-defaultDownloadOptions cache =
+defaultDownloadOptions :: HttpClient -> HackageCache -> DownloadOptions
+defaultDownloadOptions client cache =
   DownloadOptions
     { downloadCache = cache,
+      downloadClient = client,
       downloadVerbose = True,
       downloadAllowNetwork = True,
       downloadMessage = hPutStrLn stderr
@@ -80,7 +82,7 @@ downloadPackageWithOptions opts pkg = do
           createDirectoryIfMissing True cacheDir
           when (downloadVerbose opts) $
             downloadMessage opts ("Downloading " ++ formatPackage pkg ++ " from Hackage...")
-          tarballBytes <- httpGet (archiveUrl pkg)
+          tarballBytes <- httpGet (downloadClient opts) (archiveUrl pkg)
           case tarballBytes of
             Left err -> ioError (userError ("Failed to download " ++ formatPackage pkg ++ ": " ++ err))
             Right lbs -> unpackRelease cacheDir (formatPackage pkg) lbs
@@ -147,7 +149,7 @@ archiveDigestWithOptions opts pkg = do
       if not (downloadAllowNetwork opts)
         then pure (Left ("The download cache has no archive digest for " ++ formatPackage pkg ++ " in offline mode"))
         else do
-          tarballBytes <- httpGet (archiveUrl pkg)
+          tarballBytes <- httpGet (downloadClient opts) (archiveUrl pkg)
           case tarballBytes of
             Left err -> pure (Left ("Failed to download " ++ formatPackage pkg ++ ": " ++ err))
             Right lbs -> do
@@ -172,6 +174,4 @@ archiveUrl pkg =
 
 -- | The hexadecimal SHA-256 digest of the bytes.
 archiveDigest :: LBS.ByteString -> String
-archiveDigest = concatMap hex . BS.unpack . SHA256.hashlazy
-  where
-    hex byte = let digits = showHex byte "" in replicate (2 - length digits) '0' ++ digits
+archiveDigest = hexBytes . SHA256.hashlazy

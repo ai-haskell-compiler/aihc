@@ -25,8 +25,7 @@ import Aihc.Fc qualified as Fc
 import Aihc.Fc.Coverage qualified as Coverage
 import Aihc.Grin qualified as Grin
 import Aihc.Lir.Lower qualified as Lower
-import Aihc.Llvm.Lir qualified as Llvm
-import Aihc.Native (NativeTarget (..), OptimizationLevel (..), backendCompiler, llvmLtoArguments, optimizationArgument, renderOptimizationLevel)
+import Aihc.Native (OptimizationLevel (..), backendCompiler, renderOptimizationLevel)
 import Aihc.Native.Emit (ModuleParts, newNativeSteps, readNativeSteps)
 import Aihc.Prim.Wiring (primTcWiring)
 import Aihc.Resolve (PackageId (..))
@@ -66,13 +65,13 @@ import Aihc.Cli.Install.Types
   )
 import Aihc.Cli.Install.Tools
   ( CapiStubOutput (..),
-    removeFileIfPresent,
     runTool,
     withFinalNewline,
   )
 import Aihc.Cli.Install.Source
   ( primKinds,
   )
+import Aihc.Hackage.Util (removeFileIfExists)
 
 measureTime :: IO a -> IO (a, Word64)
 measureTime action = do
@@ -299,10 +298,10 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
       let paths = outputPaths name
       -- An earlier aihc compiled the wrappers of each module to their own
       -- object. Those objects are not part of a link now.
-      mapM_ removeFileIfPresent [outputCapiObjectPath paths, outputCapiDependencyPath paths]
+      mapM_ removeFileIfExists [outputCapiObjectPath paths, outputCapiDependencyPath paths]
       case stub of
         Nothing -> do
-          removeFileIfPresent (outputCapiSourcePath paths)
+          removeFileIfExists (outputCapiSourcePath paths)
           pure []
         Just source -> do
           createDirectoryIfMissing True (takeDirectory (outputCapiSourcePath paths))
@@ -574,15 +573,26 @@ compileFcModules primPackage config probe verbose outputPaths moduleParts = fold
     -- native source is that same text for @--keep-native@ as well.
     keepLir = keepsLirText config
     target = compileTarget config
-    -- An @-Os@ build asks LLVM for small code; see 'Llvm.CodeGoal'.
-    codeGoal = if compileOptimization config == Os then Llvm.SmallCode else Llvm.FastCode
     -- Only an @-O2@ build copies small continuations into their callers.
     -- The other levels do not, because the copies make the code larger. An
     -- @-O0@ or @-O1@ build also does not copy the fast paths of evaluation
     -- into each force site. At @-O1@, the two copies took more time to
     -- compile than they saved in the compiler. See
-    -- 'Lower.lowerInlineForce'.
-    lirSettings = Lower.ModuleSettings (compileCheckPrimBounds config) (compileProfileAllocations config) (compileTicky config) (compileProfile config) (compileInfoTableMap config) (compileOptimization config == O2) (compileOptimization config `elem` [O2, Os]) (compileDebugSymbols config) (compileProfile config) (compileOptimization config /= O0) (compileFuzz config)
+    -- 'Lower.moduleInlineForce'.
+    lirSettings =
+      Lower.ModuleSettings
+        { Lower.moduleCheckPrimBounds = compileCheckPrimBounds config,
+          Lower.moduleProfileAllocations = compileProfileAllocations config,
+          Lower.moduleTicky = compileTicky config,
+          Lower.moduleFuzz = compileFuzz config,
+          Lower.moduleProfileCostCentres = compileProfile config,
+          Lower.moduleInfoTableMap = compileInfoTableMap config,
+          Lower.moduleCopyContinuations = compileOptimization config == O2,
+          Lower.moduleInlineForce = compileOptimization config `elem` [O2, Os],
+          Lower.moduleHeapEras = compileProfile config,
+          Lower.moduleSimplify = compileOptimization config /= O0,
+          Lower.moduleDebugSymbols = compileDebugSymbols config
+        }
     -- Only the name and the program of the module go to the lowering.
     -- After the lowering, nothing refers to the module, so the collector
     -- can free its System FC while GRIN, Lir, and the object are made. An
@@ -625,16 +635,12 @@ compileFcModules primPackage config probe verbose outputPaths moduleParts = fold
     writeModule steps name gcProgram = do
       let paths = outputPaths name
       createDirectoryIfMissing True (takeDirectory (outputObjectPath paths))
-      wroteSource <- compileGrinToFor (compileCodeModel config) (Just moduleParts) steps (compileLint config) lirSettings codeGoal target (if keepLir then Just (outputLirPath paths) else Nothing) gcProgram (outputNativePath paths) (outputObjectPath paths)
+      wroteSource <- compileGrinToFor (compileCodeModel config) (Just moduleParts) steps (compileLint config) lirSettings target (if keepLir then Just (outputLirPath paths) else Nothing) gcProgram (outputNativePath paths) (outputObjectPath paths)
       when keepLir (verbose ("Write Lir: " <> T.unpack name))
       when wroteSource (verbose ("Write native source: " <> T.unpack name))
       when wroteSource $ do
         (compiler, arguments) <- backendCompiler target
-        -- A @--lto@ build of the LLVM target compiles the program to
-        -- bitcode, and the link optimizes it with the runtime; see
-        -- 'llvmLtoArguments'.
-        let levelArguments = [optimizationArgument (compileOptimization config) | target == Llvm] <> llvmLtoArguments target (compileLto config)
-        runTool compiler (arguments <> levelArguments <> ["-c", outputNativePath paths, "-o", outputObjectPath paths])
+        runTool compiler (arguments <> ["-c", outputNativePath paths, "-o", outputObjectPath paths])
         unless keepNative (removeFile (outputNativePath paths))
       verbose ("Write object: " <> T.unpack name)
 

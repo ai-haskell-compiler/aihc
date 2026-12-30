@@ -493,12 +493,7 @@ containsType part = go
     go ty
       | ty == part = True
       | otherwise = case ty of
-          TcTyConApp _ kindArgs args -> any go kindArgs || any go args
-          TcFunTy a b -> go a || go b
-          TcAppTy f a -> go f || go a
-          TcForAllTy _ body -> go body
-          TcQualTy _ body -> go body
-          _ -> False
+          _ -> anyTypePart (const False) go ty
 
 -- | The rewrites that the given equalities allow, each from a type to the
 -- type that replaces it.
@@ -707,13 +702,7 @@ rewritesOfGivens givens = do
       _ -> pure False
     metasOf ty = case ty of
       TcMetaTv unique -> [unique]
-      TcKindedTyCon _ kindArguments -> concatMap metasOf kindArguments
-      TcTyConApp _ kindArguments arguments -> concatMap metasOf (kindArguments <> arguments)
-      TcFunTy argument result -> metasOf argument <> metasOf result
-      TcAppTy function argument -> metasOf function <> metasOf argument
-      TcForAllTy _ body -> metasOf body
-      TcQualTy _ body -> metasOf body
-      _ -> []
+      _ -> foldMapTypeParts (const mempty) metasOf ty
     -- A given between two applications of one constructor gives the
     -- equalities of its arguments, as in GHC. A GADT match gives @(r ': rs)
     -- ~ ('(s, t) ': ts)@, and the parts @r ~ '(s, t)@ and @rs ~ ts@ rewrite
@@ -933,7 +922,7 @@ alignStuckKinds loc left right
       go isNew leftKind' rightKind'
     solve isNew unique kind = do
       untouchable <- isUntouchableMeta unique
-      if untouchable || occursIn unique kind
+      if untouchable || metaOccursIn unique kind
         then pure False
         else not (isNew unique) <$ unifyKindsAt loc (TcMetaTv unique) kind
 
@@ -998,7 +987,7 @@ solveTouchableEq ct u ty = do
 -- | Solve a meta-variable equality by binding.
 solveMetaEq :: Ct -> Unique -> TcType -> TcM EqResult
 solveMetaEq ct u ty
-  | occursIn u ty = do
+  | metaOccursIn u ty = do
       outside <- occursOutsideFamilies
       if outside u ty then pure (EqError ct) else breakFamilyCycle ct u ty
   -- A meta-variable stands for a monotype. Binding it to a polytype
@@ -1041,7 +1030,7 @@ breakFamilyCycle ct u ty = do
     then pure (EqStuck ct)
     else do
       (solution, breakers) <- replaceFamilyApplications u ty
-      bound <- if occursIn u solution then pure (EqStuck ct) else solveMetaEq ct u solution
+      bound <- if metaOccursIn u solution then pure (EqStuck ct) else solveMetaEq ct u solution
       case bound of
         EqSolved -> do
           results <- mapM solveBreaker breakers
@@ -1076,7 +1065,7 @@ replaceFamilyApplications u = go
                   let (familyArguments, extraArguments) = splitAt (tciArity info) arguments
                       application = TcTyConApp tyCon kindArguments familyArguments
                   (application', applicationBreakers) <-
-                    if occursIn u application
+                    if metaOccursIn u application
                       then do
                         kind <- tcTypeKind application
                         breaker <- freshMetaTvOfKind kind
@@ -1192,34 +1181,4 @@ tyVarOccursIn tyVar = go
   where
     go ty = case ty of
       TcTyVar tyVar' -> tvUnique tyVar == tvUnique tyVar'
-      TcMetaTv _ -> False
-      TcArrowTy -> False
-      TcTyLit _ -> False
-      TcKindedTyCon _ kindArgs -> any go kindArgs
-      TcTyConApp _ kindArgs args -> any go kindArgs || any go args
-      TcFunTy a b -> go a || go b
-      TcForAllTy _ body -> go body
-      TcQualTy _ body -> go body
-      TcAppTy f a -> go f || go a
-
--- | Occurs check: does meta-variable u appear in the type?
-occursIn :: Unique -> TcType -> Bool
-occursIn u = go
-  where
-    go (TcMetaTv u') = u == u'
-    go TcArrowTy = False
-    go (TcTyLit _) = False
-    go (TcTyVar _) = False
-    go (TcKindedTyCon _ kindArgs) = any go kindArgs
-    go (TcTyConApp _ kindArgs args) = any go kindArgs || any go args
-    go (TcFunTy a b) = go a || go b
-    go (TcForAllTy _ body) = go body
-    go (TcQualTy preds body) = any goPred preds || go body
-    go (TcAppTy f a) = go f || go a
-
-    goPred (ClassPredApp _ classKindArguments args) = any go (classKindArguments <> args)
-    goPred (EqPred a b) = go a || go b
-    goPred (IParamPred _ payload) = go payload
-    goPred (IrredPred constraint) = go constraint
-    goPred (QuantifiedPred variables antecedents consequent) =
-      any (go . tvKind) variables || any goPred antecedents || goPred consequent
+      _ -> anyTypePart (const False) go ty

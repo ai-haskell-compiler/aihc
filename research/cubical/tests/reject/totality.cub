@@ -1,0 +1,18 @@
+-- There is no recursion, only elimination.
+def loop : Empty := loop
+
+-- A universe is not a member of itself.
+def universe : U 0 := U 0
+data Box : U 0 := box (A : U 0)
+def largeResult : U 0 := elim true return (b. U 0) { false. Bool; true. U 0 }
+
+-- A data type must be strictly positive.
+data Negative : U 0 := negative (f : Negative -> Empty)
+data Double : U 0 := double (f : (Double -> Bool) -> Bool)
+data Rose : U 0 := rose (xs : List Rose)
+data Nest (A : U 0) : U 0 := flat | deeper (x : A) (xs : Nest (A * A))
+
+-- Each constructor needs one branch.
+def missing : Bool -> Empty := \b. elim b { }
+def extra : Bool -> Bool := \b. elim b { false. b; true. b; true. b }
+def names : Nat -> Nat := \n. elim n { zero. zero; suc k. k }
