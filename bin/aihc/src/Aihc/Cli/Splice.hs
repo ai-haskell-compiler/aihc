@@ -48,8 +48,9 @@
 -- compiler starts the image, loads the objects of the splice package into
 -- its memory, and runs the closures of the splices at their addresses. No
 -- linker runs for a module. If the image cannot load the objects
--- ('loadableObjects'), the splice package also has an executable, which
--- gives the closures of the splices to "Aihc.TH.NativeEngine". The image
+-- ('loadableObjects', 'findsProgramSymbols'), the splice package also has an
+-- executable, which gives the closures of the splices to
+-- "Aihc.TH.NativeEngine". The image
 -- and the executable speak the protocol of the engine, so the requests of
 -- a splice get the same answers.
 module Aihc.Cli.Splice
@@ -85,7 +86,7 @@ import Aihc.Th.Request (RequestName (..), requestName)
 import Aihc.Th.Run (SpliceEnvironment (..), convertResult, describeFailure, docsFromTree, docsTree, foreignFilesFromTree, foreignFilesTree, renamePackageId, resultTrees, runSpliceClosure, spliceAt)
 import Aihc.Th.Splices (FactsAnswer, PackageFile (..), RunSplice, SpliceRequest (..), spliceClosureName, spliceModuleName, spliceModuleText, splicePackageId, splicePackageName, splicePackageVersion, spliceDocsPath, spliceForeignPath, spliceResultsPath)
 import Aihc.Th.Wire (Tree (..), decodeTree, encodeTree)
-import Aihc.Wasm.Engine (engineGuestPath, linkSharedModule, loadNativeObjects, loadSharedModule, nativeLoaderPath, nativeSpliceImagePath, newNativeLoader, runClosure, runIndexedClosure, startGuest, tryRunNativeClosure, withEngine, withNativeEngine)
+import Aihc.Wasm.Engine (engineGuestPath, findsProgramSymbols, linkSharedModule, loadNativeObjects, loadSharedModule, nativeLoaderPath, nativeSpliceImagePath, newNativeLoader, runClosure, runIndexedClosure, startGuest, tryRunNativeClosure, withEngine, withNativeEngine)
 import Control.Exception (catch)
 import Control.Monad (forM_, unless, when)
 import Data.ByteString (ByteString)
@@ -495,8 +496,10 @@ runSplicesFor caches settings origin reporter withTools given action =
 -- image with the packages of the module ('buildNativeImage'). It loads the
 -- objects of the splice package into its memory, so no linker runs for a
 -- module. If the image cannot load these objects ('loadableObjects'), the
--- native engine is the executable of the splice package. A native engine
--- runs in the directory of the original package.
+-- native engine is the executable of the splice package. This is also the
+-- engine if the image does not find its own symbols ('findsProgramSymbols').
+-- For example, a C compiler that links statically makes such an image. A
+-- native engine runs in the directory of the original package.
 withSpliceEngine ::
   CommandCaches ->
   ProgressReporter ->
@@ -522,17 +525,25 @@ withSpliceEngine caches reporter engine settings withTools request packageDirect
         action (\answer index -> runClosure running answer (splicePackageId request) spliceModuleName (spliceClosureName index))
     NativeEngine target -> do
       loadable <- loadableObjects settings target request installed
-      case loadable of
-        Just objects -> do
+      loaded <- maybe (pure Nothing) runLoaded loadable
+      maybe runLinked pure loaded
+      where
+        -- Run the action in the image. The result is 'Nothing' if the
+        -- image does not find its own symbols.
+        runLoaded objects = do
           let imageDirectory = nativeImageDirectory request
           image <- spliceRequestOnce request imageDirectory (buildNativeImage caches reporter settings target request imageDirectory adjust)
           withNativeEngine writeError (Just packageRoot) image $ \running -> do
-            loader <- newNativeLoader running
-            loadNativeObjects loader objects
-            action $ \answer index ->
-              tryRunNativeClosure loader answer (splicePackageId request) spliceModuleName (spliceClosureName index)
-                >>= either (ioError . userError . ("the engine failed: " <>)) pure
-        Nothing -> do
+            usable <- findsProgramSymbols running
+            if usable
+              then do
+                loader <- newNativeLoader running
+                loadNativeObjects loader objects
+                fmap Just . action $ \answer index ->
+                  tryRunNativeClosure loader answer (splicePackageId request) spliceModuleName (spliceClosureName index)
+                    >>= either (ioError . userError . ("the engine failed: " <>)) pure
+              else pure Nothing
+        runLinked = do
           programs <- buildWithCaches caches (nestedProgress reporter) (nativeProgramOptions settings target request packageDirectory) adjust
           program <- case programs of
             [built] -> makeAbsolute built
