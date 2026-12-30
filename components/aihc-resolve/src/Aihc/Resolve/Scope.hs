@@ -1708,8 +1708,13 @@ typeDataConstructorTypes names scope =
     isTypeDataConstructor _ _ = False
 
 allTypeMembers :: Text -> Scope -> [Text]
-allTypeMembers name scope =
-  constructors <> recordFields <> methods <> associatedTypeMembers name scope
+allTypeMembers name scope = allTermMembers name scope <> associatedTypeMembers name scope
+
+-- | The members of a type or class that are terms: the constructors, the
+-- record fields, and the methods.
+allTermMembers :: Text -> Scope -> [Text]
+allTermMembers name scope =
+  constructors <> recordFields <> methods
   where
     constructors = Map.findWithDefault [] name (scopeConstructors scope)
     recordFields = concatMap (\constructor -> Map.findWithDefault [] constructor (scopeRecordFields scope)) constructors
@@ -2716,8 +2721,19 @@ allowedTermNamesForItem scope item =
       case importItemTypeName item of
         Nothing -> []
         Just itemName ->
-          let associated = associatedTypeMembers (unqualifiedNameOccurrence itemName) scope
-           in filter (`notElem` associated) (bundledImportMembers scope item)
+          let parentName = unqualifiedNameOccurrence itemName
+              associated = associatedTypeMembers parentName scope
+              -- A class can have a method and an associated type with the
+              -- same name. The form @C(..)@ names them both. GHC does not
+              -- accept a member list that names one of them.
+              isTerm member = member `notElem` associated || (namesAllMembers item && member `elem` allTermMembers parentName scope)
+           in filter isTerm (bundledImportMembers scope item)
+  where
+    namesAllMembers listed =
+      case listed of
+        ImportItemAll {} -> True
+        ImportItemAllWith {} -> True
+        _ -> False
 
 -- | The bundled members that an import item names, with @(..)@ expanded
 -- to every member of the parent. A parent without members stands for

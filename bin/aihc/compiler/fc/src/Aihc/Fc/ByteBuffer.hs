@@ -21,6 +21,7 @@ module Aihc.Fc.ByteBuffer
 
     -- * Items without a CBOR form
     putRaw,
+    putRawText,
     putWord32,
     putVariableWord,
   )
@@ -41,11 +42,12 @@ import Data.Text.Array qualified as TA
 import Data.Text.Encoding qualified as TE
 import Data.Text.Internal (Text (..))
 import Data.Text.Unsafe (lengthWord8)
-import Data.Word (Word32, Word64, Word8)
+import Data.Word (Word32, Word64, Word8, byteSwap32)
 import Foreign.ForeignPtr (ForeignPtr, mallocForeignPtrArray)
 import Foreign.Marshal.Utils (copyBytes)
 import Foreign.Ptr (Ptr, castPtr, minusPtr, plusPtr)
 import Foreign.Storable (peekElemOff, pokeByteOff, pokeElemOff)
+import GHC.ByteOrder (ByteOrder (..), targetByteOrder)
 import GHC.ForeignPtr (unsafeWithForeignPtr)
 
 -- | The memory, and two counts outside the heap objects: the number of
@@ -172,6 +174,11 @@ putTexts buffer texts = do
         stToIO (TA.copyToPointer array start target count)
         copy others (target `plusPtr` count)
 
+-- | Write the UTF-8 bytes of a text alone, without their number.
+putRawText :: ByteBuffer -> Text -> IO ()
+putRawText buffer (Text array start count) =
+  append buffer count $ \target -> stToIO (TA.copyToPointer array start target count)
+
 -- | Write the start of an array with the given number of items.
 putArray :: ByteBuffer -> Word64 -> IO ()
 putArray buffer = putMajor buffer 4
@@ -185,14 +192,11 @@ putRaw buffer bytes =
 -- | Write a number in four bytes, the least significant byte first.
 putWord32 :: ByteBuffer -> Word32 -> IO ()
 putWord32 buffer value =
-  append buffer 4 $ \target -> do
-    byte target 0
-    byte target 1
-    byte target 2
-    byte target 3
+  append buffer 4 $ \target -> pokeByteOff target 0 ordered
   where
-    byte :: Ptr Word8 -> Int -> IO ()
-    byte target offset = pokeByteOff target offset (fromIntegral (value `shiftR` (8 * offset)) :: Word8)
+    ordered = case targetByteOrder of
+      LittleEndian -> value
+      BigEndian -> byteSwap32 value
 
 -- | Write a number with seven bits in each byte, the least significant
 -- bits first. The highest bit of a byte tells that one more byte follows.

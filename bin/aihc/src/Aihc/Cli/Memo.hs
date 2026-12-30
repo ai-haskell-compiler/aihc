@@ -32,12 +32,13 @@ newMemo = do
 -- key that is in the table always gets a result or leaves the table. A task
 -- that waits looks at the key again after each change of the table. There
 -- are at most as many of these tasks as workers.
+--
+-- Most of the calls find a result. Such a call reads the table without a
+-- transaction. A result stays in the table, thus an old table is sufficient.
 memoize :: (Ord key) => TVar (Map key (MemoSlot value)) -> key -> IO value -> IO value
 memoize table key action = do
-  -- Almost always the table has the result. Then a transaction is not
-  -- necessary.
-  known <- readTVarIO table
-  case Map.lookup key known of
+  entries <- readTVarIO table
+  case Map.lookup key entries of
     Just (MemoDone result) -> either throwIO pure result
     _ -> claim table key action
 

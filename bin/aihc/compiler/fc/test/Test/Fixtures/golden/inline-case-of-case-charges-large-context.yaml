@@ -1,0 +1,143 @@
+extensions: []
+modules:
+  - |
+    module Test (chain) where
+    import GHC.Types (Bool (..))
+
+    data D = Empty | Above D Bool D
+
+    above :: D -> D -> D
+    above p q = above_ p False q
+
+    above_ :: D -> Bool -> D -> D
+    above_ p _ Empty = p
+    above_ Empty _ q = q
+    above_ p g q = Above p g q
+
+    chain :: (Bool -> Bool) -> (Bool -> D) -> Bool -> Bool -> Bool -> Bool -> D
+    chain p g a b c d =
+      (if p a then g a else Empty)
+        `above` (if p b then g b else Empty)
+        `above` (if p c then g c else Empty)
+        `above` (if p d then g d else Empty)
+passes:
+  - inline: grow
+expected: |-
+  scope 1 = "" Test
+  scope 2 = "aihc-prim" GHC.Types
+
+  import headers
+    constructors [2.cFalse, 2.cTrue] 2.tBool :: sType;
+    constructors [2.cLifted, 2.cUnlifted] 2.tLevity :: sType;
+    2.sLiftedRep :: tRuntimeRep;
+    constructors [2.cVecRep, 2.cTupleRep, 2.cSumRep, 2.cBoxedRep, 2.cIntRep, 2.cInt8Rep, 2.cInt16Rep, 2.cInt32Rep, 2.cInt64Rep, 2.cWordRep, 2.cWord8Rep, 2.cWord16Rep, 2.cWord32Rep, 2.cWord64Rep, 2.cAddrRep, 2.cFloatRep, 2.cDoubleRep] 2.tRuntimeRep :: sType;
+    2.tTYPE :: ∀(rep : tRuntimeRep). sType;
+    2.sType :: sType;
+    2.cBoxedRep :: tLevity → tRuntimeRep;
+    2.cFalse :: tBool;
+    2.cLifted :: tLevity;
+    2.cTrue :: tBool
+
+  import synonyms
+    2.sLiftedRep = cBoxedRep cLifted;
+    2.sType = tTYPE sLiftedRep
+
+  type 1.tD :: sType {
+    1.cEmpty :: tD;
+    1.cAbove :: tD → tBool → tD → tD
+  }
+
+  pub val 1.vchain :: (tBool → tBool) → (tBool → tD) → tBool → tBool → tBool → tBool → tD
+    = λ(x : tBool → tBool) (y : tBool → tD) (z : tBool) (x1 : tBool) (x2 : tBool) (x3 : tBool).
+      let y{1} : tD =
+        case x x1 of {
+          cTrue →
+            y x1;
+          cFalse →
+            cEmpty
+        };
+      let y{2} : tD =
+        case x x2 of {
+          cTrue →
+            y x2;
+          cFalse →
+            cEmpty
+        };
+      let _join : tD → tD =
+        λ(_scrut : tD).
+          case y{2} of {
+            cEmpty →
+              _scrut;
+            _ →
+              cAbove _scrut cFalse y{2}
+          };
+      let y{3} : tD =
+        case x x3 of {
+          cTrue →
+            y x3;
+          cFalse →
+            cEmpty
+        };
+      case case x z of {
+        cTrue →
+          case y z as (_scrut{1} : tD) of {
+            cEmpty →
+              case y{1} as (_scrut{2} : tD) of {
+                cEmpty →
+                  case y{2} as (_scrut{3} : tD) of {
+                    cEmpty →
+                      _scrut{1};
+                    _ →
+                      _scrut{3}
+                  };
+                _ →
+                  _join _scrut{2}
+              };
+            _ →
+              case y{1} of {
+                cEmpty →
+                  case _scrut{1} as (_scrut{2} : tD) of {
+                    cEmpty →
+                      case y{2} as (_scrut{3} : tD) of {
+                        cEmpty →
+                          _scrut{2};
+                        _ →
+                          _scrut{3}
+                      };
+                    _ →
+                      _join _scrut{2}
+                  };
+                _ →
+                  _join (cAbove _scrut{1} cFalse y{1})
+              }
+          };
+        cFalse →
+          case y{1} as (_scrut{1} : tD) of {
+            cEmpty →
+              case y{2} as (_scrut{2} : tD) of {
+                cEmpty →
+                  _scrut{1};
+                _ →
+                  _scrut{2}
+              };
+            _ →
+              _join _scrut{1}
+          }
+      } as (_scrut : tD) of {
+        cEmpty →
+          case y{3} as (_scrut{1} : tD) of {
+            cEmpty →
+              _scrut;
+            _ →
+              _scrut{1}
+          };
+        _ →
+          case y{3} of {
+            cEmpty →
+              _scrut;
+            _ →
+              cAbove _scrut cFalse y{3}
+          }
+      }
+status: pass
+reason: A case of a case does not copy a large context into each alternative when the copies exceed the allowance.

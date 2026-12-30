@@ -4261,10 +4261,30 @@ const AihcResume *aihc_mvar_read(AihcCapability *capability, void *opaque_mvar,
   return aihc_schedule(capability);
 }
 
+/* Whether an operation on the MVar needs no object lock. Only the threads of
+   this capability reach a young MVar, and they do not run now. A thread of
+   this capability adds each waiter, so no other capability uses an MVar with
+   empty queues. */
+static int aihc_mvar_is_private(const AihcMachine *machine,
+                                const AihcMVar *mvar) {
+  /* The queues of a global MVar can change now, so the test of the age comes
+     first. */
+  return machine->object_lock != NULL && aihc_value_is_young(machine, mvar) &&
+         mvar->readers_head == NULL && mvar->takers_head == NULL &&
+         mvar->putters_head == NULL;
+}
+
 const AihcResume *aihc_mvar_take(AihcCapability *capability, void *opaque_mvar,
                                  AihcValue *continuation) {
   AihcMVar *mvar = aihc_checked_mvar(opaque_mvar);
   AihcMachine *machine = capability->machine;
+  if (aihc_mvar_is_private(machine, mvar) && mvar->full) {
+    AihcSlot taken = mvar->value;
+    aihc_write_barrier(capability, (AihcValue *)mvar);
+    __atomic_store_n(&mvar->full, (uint8_t)0, __ATOMIC_RELEASE);
+    mvar->value = 0;
+    return aihc_resume_current_value(capability, continuation, taken);
+  }
   aihc_object_lock(machine);
   aihc_write_barrier(capability, (AihcValue *)mvar);
   if (!mvar->full) {
@@ -4306,6 +4326,12 @@ const AihcResume *aihc_mvar_put(AihcCapability *capability, void *opaque_mvar,
   value = aihc_escape_in_operation(capability, (const AihcValue *)mvar, value,
                                    continuation);
   AihcMachine *machine = capability->machine;
+  if (aihc_mvar_is_private(machine, mvar) && !mvar->full) {
+    aihc_write_barrier(capability, (AihcValue *)mvar);
+    __atomic_store_n(&mvar->full, (uint8_t)1, __ATOMIC_RELEASE);
+    mvar->value = value;
+    return aihc_resume_current(capability, continuation);
+  }
   aihc_object_lock(machine);
   aihc_write_barrier(capability, (AihcValue *)mvar);
   if (mvar->full) {

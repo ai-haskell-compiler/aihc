@@ -4,8 +4,8 @@ index-state = "2026-12-26T09:32:20Z"
 
 [platforms]
 linux-x86_64 = [
-  {name = "aihc-base", version = "4.21.2.0", source = "core", depends = ["aihc-prim"]},
-  {name = "aihc-internal", version = "9.1204.0", source = "core", depends = ["aihc-base", "aihc-prim"]},
+  {name = "aihc-base", version = "4.21.2.0", source = "core", depends = ["aihc-internal", "aihc-prim"]},
+  {name = "aihc-internal", version = "9.1204.0", source = "core", depends = ["aihc-prim"]},
   {name = "aihc-parser", version = "12.0.0.0", source = "hackage", revision = 0, sha256 = "b1906d52afb72f632adf2426672ffdc97d68c33b71c109ffca99444537372d56", cabal-sha256 = "3909d11f3893837bbb11ed807a619549b9499af2d4a00fa47c46558800684242", depends = ["aihc-base", "aihc-prim", "array", "bytestring", "containers", "deepseq", "megaparsec", "prettyprinter", "text"]},
   {name = "aihc-prim", version = "0.13.0", source = "core", depends = ["aihc-rts"]},
   {name = "aihc-rts", version = "1.0.2", source = "core", depends = []},
@@ -75,8 +75,8 @@ linux-x86_64 = [
   {name = "wl-pprint-annotated", version = "0.1.0.2", source = "hackage", revision = 0, sha256 = "11733e10da682613cf6649878cf42a7118502e7a2363a54681128f61c8298494", cabal-sha256 = "9f865eb75591303c0f5568dc6a9634453e05cc96c219a749bdcf16d44bd682be", depends = ["aihc-base", "aihc-prim", "containers", "deepseq", "text"]},
 ]
 osx-aarch64 = [
-  {name = "aihc-base", version = "4.21.2.0", source = "core", depends = ["aihc-prim"]},
-  {name = "aihc-internal", version = "9.1204.0", source = "core", depends = ["aihc-base", "aihc-prim"]},
+  {name = "aihc-base", version = "4.21.2.0", source = "core", depends = ["aihc-internal", "aihc-prim"]},
+  {name = "aihc-internal", version = "9.1204.0", source = "core", depends = ["aihc-prim"]},
   {name = "aihc-parser", version = "12.0.0.0", source = "hackage", revision = 0, sha256 = "b1906d52afb72f632adf2426672ffdc97d68c33b71c109ffca99444537372d56", cabal-sha256 = "3909d11f3893837bbb11ed807a619549b9499af2d4a00fa47c46558800684242", depends = ["aihc-base", "aihc-prim", "array", "bytestring", "containers", "deepseq", "megaparsec", "prettyprinter", "text"]},
   {name = "aihc-prim", version = "0.13.0", source = "core", depends = ["aihc-rts"]},
   {name = "aihc-rts", version = "1.0.2", source = "core", depends = []},
