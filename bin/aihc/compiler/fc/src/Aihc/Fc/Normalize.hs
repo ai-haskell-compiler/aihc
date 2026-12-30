@@ -1,4 +1,3 @@
-{-# LANGUAGE ViewPatterns #-}
 
 -- | Apply small System FC normalization rules.
 module Aihc.Fc.Normalize
@@ -9,7 +8,7 @@ where
 
 import Aihc.Fc.Name (Name, nameText)
 import Aihc.Fc.Syntax
-import Aihc.Fc.Traverse (mapSubexpressions)
+import Aihc.Fc.Traverse (anySubexpression, foldMapSubexpressions, mapSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv (..), exprType, extendBinder, reduceType, repOf, typeEnvFromProgram, typeHead, viewFun)
 import Aihc.Resolve (PackageId)
 import Data.List (foldl')
@@ -119,18 +118,8 @@ inLazyArgument env name expr = go expr == UsedLazily
         ExLit {} -> Unused
         ExApp function argument ->
           go function <> markLazy (lazyArgument function argument) (go argument)
-        ExTyApp function _ -> go function
-        ExLam _ body -> go body
-        ExTyLam _ body -> go body
-        ExLet bind body -> go (bindRhs bind) <> go body
-        ExRec binds body -> foldMap (go . bindRhs) binds <> go body
-        ExCase scrutinee _ (NE.toList -> alternatives) -> go scrutinee <> foldMap (go . altRhs) alternatives
-        ExAbsurd scrutinee _ -> go scrutinee
-        ExCast body _ -> go body
-        ExPack _ _ payload -> go payload
-        ExUnpack _ _ package body -> go package <> go body
         ExCoercion {} -> Unused
-        ExForeignCall _ _ arguments -> foldMap go arguments
+        _ -> foldMapSubexpressions go current
     markLazy lazy use =
       case use of
         Used | lazy -> UsedLazily
@@ -144,18 +133,7 @@ hasLazyArgument env = go
     go current =
       case current of
         ExApp function argument -> isLazyArgument env function argument || go function || go argument
-        ExTyApp function _ -> go function
-        ExLam _ body -> go body
-        ExTyLam _ body -> go body
-        ExLet bind body -> go (bindRhs bind) || go body
-        ExRec binds body -> any (go . bindRhs) binds || go body
-        ExCase scrutinee _ alternatives -> go scrutinee || any (go . altRhs) alternatives
-        ExAbsurd scrutinee _ -> go scrutinee
-        ExCast body _ -> go body
-        ExPack _ _ payload -> go payload
-        ExUnpack _ _ package body -> go package || go body
-        ExForeignCall _ _ arguments -> any go arguments
-        _ -> False
+        _ -> anySubexpression go current
 
 -- | Whether an argument of a function is not trivial and has a lifted type.
 isLazyArgument :: TypeEnv -> Expr -> Expr -> Bool
@@ -219,20 +197,9 @@ occurrences name = go
         ExVar var
           | var == name -> Occurrences 1 False
           | otherwise -> mempty
-        ExLit {} -> mempty
-        ExApp function argument -> go function <> go argument
-        ExTyApp function _ -> go function
         ExLam _ body -> repeated (go body)
-        ExTyLam _ body -> go body
-        ExLet bind body -> go (bindRhs bind) <> go body
         ExRec binds body -> repeated (foldMap (go . bindRhs) binds) <> go body
-        ExCase scrutinee _ (NE.toList -> alternatives) -> go scrutinee <> foldMap (go . altRhs) alternatives
-        ExAbsurd scrutinee _ -> go scrutinee
-        ExCast body _ -> go body
-        ExPack _ _ payload -> go payload
-        ExUnpack _ _ package body -> go package <> go body
-        ExCoercion {} -> mempty
-        ExForeignCall _ _ arguments -> foldMap go arguments
+        _ -> foldMapSubexpressions go expr
     repeated (Occurrences count _) = Occurrences count (count > 0)
 
 -- | Replace every occurrence of a name by an expression. A call of a

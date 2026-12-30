@@ -9,7 +9,7 @@ Usage: scripts/update-self-hosting-packages.sh [OPTION]...
 
   --output FILE   Write the table to FILE
                   (default: docs/self-hosting-packages.md)
-  --target TARGET Plan for TARGET (default: llvm)
+  --target TARGET Plan for TARGET (default: linux-amd64)
   --help          Show this message
 
 The aihc executable is taken from $AIHC, and defaults to `aihc` on PATH.
@@ -20,7 +20,7 @@ USAGE
 }
 
 output=""
-target="llvm"
+target="linux-amd64"
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in

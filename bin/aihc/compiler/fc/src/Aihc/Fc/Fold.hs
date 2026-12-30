@@ -1,5 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE ViewPatterns #-}
 
 -- | Fold a primitive applied to literals.
 --
@@ -41,6 +40,7 @@ where
 
 import Aihc.Fc.Name (Sort (..), nameSort, nameText)
 import Aihc.Fc.Syntax
+import Aihc.Fc.Traverse (anySubexpression)
 import Aihc.Fc.TypeOf (TypeEnv (..), reduceType)
 import Control.Applicative ((<|>))
 import Control.Monad (guard)
@@ -48,7 +48,6 @@ import Data.Bits (complement, countLeadingZeros, countTrailingZeros, popCount, s
 import Data.ByteString qualified as ByteString
 import Data.Char qualified as Char
 import Data.List (elemIndex)
-import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
@@ -696,23 +695,10 @@ foldLiteralCall env call types arguments = do
 hasLiteralPrimitiveCall :: Expr -> Bool
 hasLiteralPrimitiveCall expr =
   case expr of
-    ExVar {} -> False
-    ExLit {} -> False
-    ExCoercion {} -> False
-    ExApp function argument -> hasLiteralPrimitiveCall function || hasLiteralPrimitiveCall argument
-    ExTyApp function _ -> hasLiteralPrimitiveCall function
-    ExLam _ body -> hasLiteralPrimitiveCall body
-    ExTyLam _ body -> hasLiteralPrimitiveCall body
-    ExLet bind body -> hasLiteralPrimitiveCall (bindRhs bind) || hasLiteralPrimitiveCall body
-    ExRec binds body -> any (hasLiteralPrimitiveCall . bindRhs) binds || hasLiteralPrimitiveCall body
-    ExCase scrutinee _ (NE.toList -> alternatives) -> hasLiteralPrimitiveCall scrutinee || any (hasLiteralPrimitiveCall . altRhs) alternatives
-    ExAbsurd scrutinee _ -> hasLiteralPrimitiveCall scrutinee
-    ExCast body _ -> hasLiteralPrimitiveCall body
-    ExPack _ _ payload -> hasLiteralPrimitiveCall payload
-    ExUnpack _ _ package body -> hasLiteralPrimitiveCall package || hasLiteralPrimitiveCall body
     ExForeignCall call _ arguments ->
       (foreignCallConvention call == Prim && not (null arguments) && all isLiteral arguments)
         || any hasLiteralPrimitiveCall arguments
+    _ -> anySubexpression hasLiteralPrimitiveCall expr
   where
     isLiteral argument =
       case argument of

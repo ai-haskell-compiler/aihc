@@ -38,7 +38,10 @@ root="$PWD"
 case "$(uname -sm)" in
 "Linux x86_64") target=linux-amd64 ;;
 "Darwin arm64") target=apple-arm64 ;;
-*) target=llvm ;;
+*)
+  echo "aihc has no native target for this host." >&2
+  exit 1
+  ;;
 esac
 
 work="$(mktemp -d)"

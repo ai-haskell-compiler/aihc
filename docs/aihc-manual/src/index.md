@@ -9,7 +9,7 @@ hide:
 # AIHC Manual
 
 AIHC is a Haskell compiler that AI models write.
-It compiles Haskell source code to native machine code, to LLVM IR, and to WebAssembly.
+It compiles Haskell source code to native machine code and to WebAssembly.
 This manual has two parts.
 
 <div class="aihc-cards" markdown>

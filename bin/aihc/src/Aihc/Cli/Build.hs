@@ -172,8 +172,6 @@ buildWithConfig reporter options adjust = do
 -- | 'buildWithConfig' that is a part of a command.
 buildWithCaches :: CommandCaches -> ProgressReporter -> BuildOptions -> (ModuleCompileConfig -> ModuleCompileConfig) -> IO [FilePath]
 buildWithCaches caches reporter options adjust = do
-  when (buildEngineImage options && buildTarget options == Llvm) $
-    ioError (userError "--wasm-image requires the wasm32-wasip3 target or a native target that is not llvm")
   isFile <- doesFileExist (buildInput options)
   when (isFile && not (null (buildExecutables options))) $
     ioError (userError "--executable selects the executables of a package, and a main module is one executable")

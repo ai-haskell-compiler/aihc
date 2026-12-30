@@ -297,7 +297,7 @@ data Operation
   | -- | An atomic store. The location has the natural alignment of the type.
     StoreAtomic !MemoryOrder !Type !Operand !Address
   | -- | A load that orders each later load through its result. A native
-    -- backend keeps the address dependency. LLVM uses an acquire load.
+    -- backend keeps the address dependency.
     LoadDependent !Type !Address
   | -- | @cas order type expected, replacement, address@. The store occurs
     -- only when the location holds the expected value. The result is the

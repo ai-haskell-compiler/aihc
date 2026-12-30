@@ -8,7 +8,9 @@ import Aihc.Fc.Simplify (collectSpine, maxLocalUnique)
 import Aihc.Fc.Subst (freshenExprFrom, substExpr, substTypeExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
+import Aihc.Fc.Traverse (foldMapSubexpressions)
 import Aihc.Fc.TypeOf (substType)
+import Aihc.Fc.Views (expressionNodes)
 import Aihc.Tc.Types (Unique (..))
 import Control.Monad.Trans.State.Strict (State, get, modify', runState)
 import Data.Graph (SCC (..), stronglyConnComp)
@@ -78,7 +80,7 @@ superSpecialiseProgram home program =
   let (supply, declarations) = List.mapAccumL freshDeclaration (maxLocalUnique program + 1) (programDecls program)
       protected = foldMap ruleNames declarations
       definitions = Map.fromList [(valName val, Bind (Binder (valName val) (valType val)) (valBody val)) | DeclVal val <- declarations, eligible protected val]
-      size = sum [nodes (valBody val) | DeclVal val <- declarations]
+      size = sum [expressionNodes (valBody val) | DeclVal val <- declarations]
       pragmas = Map.fromList [(valName val, valInline val) | DeclVal val <- declarations, InlineAlways _ <- [valInline val]]
       initial = Supply home (Set.fromList [valName val | DeclVal val <- declarations]) supply (min 100000 (max 256 size)) MonoidMap.empty Set.empty Map.empty pragmas (Region Set.empty False Map.empty []) (SuperReport 0 0 0) Map.empty
       (rewritten, final) = runState (mapM (onDecl definitions) declarations) initial
@@ -250,7 +252,7 @@ request definitions binding choices arguments = do
   let name = binderName (bindBinder binding)
       key = (name, choices)
       region = currentRegion state
-      cost = nodes (bindRhs binding)
+      cost = expressionNodes (bindRhs binding)
       original = rebuild (ExVar name) arguments
       call copy = rebuild (ExVar copy) ([argument | (choice, argument) <- zip choices arguments, isNothing choice] <> drop (length choices) arguments)
       depth = 1 + maximum (0 : [found | reached <- Set.toList (foldMap (either (const Set.empty) (argumentNames definitions)) arguments), Just found <- [Map.lookup reached (copyDepths state)]])
@@ -328,19 +330,7 @@ argumentNames definitions argument =
 mentionedNames :: Expr -> Set Name
 mentionedNames expression = case expression of
   ExVar name -> Set.singleton name
-  ExApp function argument -> mentionedNames function <> mentionedNames argument
-  ExTyApp function _ -> mentionedNames function
-  ExLam _ body -> mentionedNames body
-  ExTyLam _ body -> mentionedNames body
-  ExLet binding body -> mentionedNames (bindRhs binding) <> mentionedNames body
-  ExRec bindings body -> foldMap (mentionedNames . bindRhs) bindings <> mentionedNames body
-  ExCase scrutinee _ alternatives -> mentionedNames scrutinee <> foldMap (mentionedNames . altRhs) alternatives
-  ExAbsurd scrutinee _ -> mentionedNames scrutinee
-  ExCast body _ -> mentionedNames body
-  ExPack _ _ payload -> mentionedNames payload
-  ExUnpack _ _ package body -> mentionedNames package <> mentionedNames body
-  ExForeignCall _ _ arguments -> foldMap mentionedNames arguments
-  _ -> Set.empty
+  _ -> foldMapSubexpressions mentionedNames expression
 
 countCall :: SpecM ()
 countCall = modify' (\s -> s {report = (report s) {superCalls = superCalls (report s) + 1}})
@@ -455,24 +445,6 @@ functionType :: Type -> Bool
 functionType TyFun {} = True
 functionType (TyForAll _ body) = functionType body
 functionType _ = False
-
--- | Count syntax nodes without recursive expansion or representation-dependent costs.
-nodes :: Expr -> Int
-nodes expression =
-  1 + case expression of
-    ExApp function argument -> nodes function + nodes argument
-    ExTyApp function _ -> nodes function
-    ExLam _ body -> nodes body
-    ExTyLam _ body -> nodes body
-    ExLet binding body -> nodes (bindRhs binding) + nodes body
-    ExRec bindings body -> sum (map (nodes . bindRhs) bindings) + nodes body
-    ExCase scrutinee _ alternatives -> nodes scrutinee + sum (fmap (nodes . altRhs) alternatives)
-    ExAbsurd scrutinee _ -> nodes scrutinee
-    ExCast body _ -> nodes body
-    ExPack _ _ payload -> nodes payload
-    ExUnpack _ _ package body -> nodes package + nodes body
-    ExForeignCall _ _ arguments -> sum (map nodes arguments)
-    _ -> 0
 
 argumentNodes :: Arg -> Int
 argumentNodes = either typeNodes referenceNodes

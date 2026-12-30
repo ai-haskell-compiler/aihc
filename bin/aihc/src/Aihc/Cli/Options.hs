@@ -21,6 +21,8 @@ module Aihc.Cli.Options
     ThSandboxing (..),
     TestOptions (..),
     UpgradeOptions (..),
+    defaultBuildOptions,
+    defaultInstallOptions,
     defaultPlanOptions,
     parseCommandIO,
     parseCommandPure,
@@ -223,38 +225,58 @@ data BuildOptions = BuildOptions
   }
   deriving (Eq, Show)
 
+-- | The options of @aihc build@ for a target and an input, with no other
+-- option.
+defaultBuildOptions :: NativeTarget -> String -> BuildOptions
+defaultBuildOptions target input =
+  BuildOptions
+    { buildInput = input,
+      buildSourceDirectories = [],
+      buildPackageConstraints = [],
+      buildTarget = target,
+      buildStoreRoot = Nothing,
+      buildBuildRoot = Nothing,
+      buildWorkspace = Nothing,
+      buildKeepCore = False,
+      buildRemarks = False,
+      buildKeepGrin = False,
+      buildKeepLir = False,
+      buildKeepNative = False,
+      buildLint = False,
+      buildCheckPrimBounds = False,
+      buildProfileAllocations = False,
+      buildTicky = False,
+      buildCoverage = False,
+      buildProfile = False,
+      buildDebugSymbols = False,
+      buildInfoTableMap = False,
+      buildLto = False,
+      buildOptimization = O0,
+      buildObjectModel = EnumeratedObjects,
+      buildNoLink = False,
+      buildOnlyDependencies = False,
+      buildNoPie = False,
+      buildEngineImage = False,
+      buildVerbose = False,
+      buildPrintTimings = False,
+      buildTimingReport = Nothing,
+      buildOutput = Nothing,
+      buildExecutables = [],
+      buildPlanOptions = defaultPlanOptions
+    }
+
 -- | Build the test suites of a Cabal package, and run each of them.
 --
 -- The input is a local Cabal package directory, or a target of the
 -- project, such as @test:NAME@, @PKG:test:NAME@ or @PKG@. The input @all@
 -- names every package of the project.
 data TestOptions = TestOptions
-  { testInput :: !String,
-    testTarget :: !NativeTarget,
-    testStoreRoot :: !(Maybe FilePath),
-    testBuildRoot :: !(Maybe FilePath),
-    testWorkspace :: !(Maybe FilePath),
-    testKeepCore :: !Bool,
-    -- | Write the optimization remarks of each unit beside its artifacts.
-    testRemarks :: !Bool,
-    testKeepGrin :: !Bool,
-    testKeepLir :: !Bool,
-    testKeepNative :: !Bool,
-    testLint :: !Bool,
-    testCheckPrimBounds :: !Bool,
-    -- | Build the test suites with tick boxes, run them, and report the
-    -- coverage. See "Program coverage" in the user guide.
-    testCoverage :: !Bool,
-    testLto :: !Bool,
-    testOptimization :: !OptimizationLevel,
-    testObjectModel :: !ObjectModel,
-    testVerbose :: !Bool,
-    -- | The test suites of a package to build and run. An empty list
-    -- selects every buildable test suite.
-    testSuites :: ![String],
+  { -- | The build of the test suites. The default optimization level is 1.
+    -- The field 'buildExecutables' names the test suites to build and run.
+    -- An empty list selects every buildable test suite.
+    testBuildOptions :: !BuildOptions,
     -- | The arguments that each test suite receives.
-    testArguments :: ![String],
-    testPlanOptions :: !PlanOptions
+    testArguments :: ![String]
   }
   deriving (Eq, Show)
 
@@ -425,6 +447,34 @@ data InstallOptions = InstallOptions
     installPlanOptions :: !PlanOptions
   }
   deriving (Eq, Show)
+
+-- | The options of @aihc install@ for a target and an input, with no other
+-- option.
+defaultInstallOptions :: NativeTarget -> String -> InstallOptions
+defaultInstallOptions target input =
+  InstallOptions
+    { installPackageTarget = input,
+      installStoreRoot = Nothing,
+      installBuildRoot = Nothing,
+      installImmutable = False,
+      installKeepCore = False,
+      installRemarks = False,
+      installKeepGrin = False,
+      installKeepNative = False,
+      installLint = False,
+      installCheckPrimBounds = False,
+      installLto = False,
+      installOptimization = O0,
+      installReinstall = False,
+      installNoCode = False,
+      installPositionIndependent = False,
+      installVerbose = False,
+      installPrintTimings = False,
+      installTimingReport = Nothing,
+      installTarget = target,
+      installWorkspace = Nothing,
+      installPlanOptions = defaultPlanOptions
+    }
 
 parseCommandIO :: IO Command
 parseCommandIO = OA.execParser parserInfo
@@ -666,10 +716,27 @@ replOptionsParser =
 testOptionsParser :: OA.Parser TestOptions
 testOptionsParser =
   TestOptions
+    <$> testBuildOptionsParser
+    <*> OA.many
+      ( OA.strOption
+          ( OA.long "test-option"
+              <> OA.metavar "ARG"
+              <> OA.help "Give ARG to each test suite. Give the option again to add an argument"
+          )
+      )
+
+-- | The build of the test suites. The order is the order of the fields of
+-- 'BuildOptions'. A field without an option of the command has the value of
+-- 'defaultBuildOptions'.
+testBuildOptionsParser :: OA.Parser BuildOptions
+testBuildOptionsParser =
+  BuildOptions
     <$> OA.strArgument
       ( OA.metavar "INPUT"
           <> OA.help "Local Cabal package directory, project target (test:NAME, PKG:test:NAME or PKG), or all for every package of the project"
       )
+    <*> pure [] -- buildSourceDirectories
+    <*> pure [] -- buildPackageConstraints
     <*> nativeTargetOption
     <*> storeRootOption "Override the aihc store root"
     <*> buildRootOption "Write the module artifacts under DIR instead of .aihc-target"
@@ -681,16 +748,28 @@ testOptionsParser =
     <*> keepNativeOption
     <*> lintOption
     <*> checkPrimBoundsOption
+    <*> pure False -- buildProfileAllocations
+    <*> pure False -- buildTicky
     <*> coverageOption "Count the evaluations of each part of the local packages, write a .tix file for each test suite, and report the coverage. The local packages get no System FC passes. POSIX targets only"
+    <*> pure False -- buildProfile
+    <*> pure False -- buildDebugSymbols
+    <*> pure False -- buildInfoTableMap
     <*> ltoOption
     -- A test suite runs its code, as run does, so the default level is 1.
     <*> optimizationOptionWith O1
     <*> objectModelOption
+    <*> pure False -- buildNoLink
+    <*> pure False -- buildOnlyDependencies
+    <*> pure False -- buildNoPie
+    <*> pure False -- buildEngineImage
     <*> OA.switch
       ( OA.long "verbose"
           <> OA.short 'v'
           <> OA.help "Print each build step"
       )
+    <*> pure False -- buildPrintTimings
+    <*> pure Nothing -- buildTimingReport
+    <*> pure Nothing -- buildOutput
     <*> OA.many
       ( OA.strOption
           ( OA.long "test-suite"
@@ -698,14 +777,8 @@ testOptionsParser =
               <> OA.help "Build and run only the test suite NAME of a package. Give the option again to add a test suite"
           )
       )
-    <*> OA.many
-      ( OA.strOption
-          ( OA.long "test-option"
-              <> OA.metavar "ARG"
-              <> OA.help "Give ARG to each test suite. Give the option again to add an argument"
-          )
-      )
     <*> planOptionsParser
+
 
 runOptionsParser :: OA.Parser RunOptions
 runOptionsParser =
@@ -784,7 +857,7 @@ buildOptionsParser defaultLevel =
       )
     <*> OA.switch
       ( OA.long "debug-symbols"
-          <> OA.help "Give each private function a named symbol in the objects, also in the dependencies. Then a profiler such as perf can name the functions. The executables become larger. The WebAssembly and LLVM targets ignore this option"
+          <> OA.help "Give each private function a named symbol in the objects, also in the dependencies. Then a profiler such as perf can name the functions. The executables become larger. The WebAssembly target ignores this option"
       )
     <*> OA.switch
       ( OA.long "info-table-map"
@@ -808,7 +881,7 @@ buildOptionsParser defaultLevel =
     <*> OA.switch
       ( OA.long "wasm-image"
           <> OA.internal
-          <> OA.help "Link each executable as an image for an engine. For wasm32-wasip3, the image is a core module and not a component. For a native target, the image is an executable that has all the code of its packages and exports each symbol. The llvm target does not accept this option"
+          <> OA.help "Link each executable as an image for an engine. For wasm32-wasip3, the image is a core module and not a component. For a native target, the image is an executable that has all the code of its packages and exports each symbol"
       )
     <*> OA.switch
       ( OA.long "verbose"
@@ -1183,7 +1256,7 @@ optimizationOptionWith defaultLevel =
         <> OA.metavar "LEVEL"
         <> OA.value defaultLevel
         <> OA.showDefaultWith renderOptimizationLevel
-        <> OA.help "Optimization level: 0, 1, 2 or s. Level 0 runs no System FC pass, s runs the shrinking inliner, 1 and 2 also run the growing one. Levels 2 and s compile the whole program at once, and every level is the level Clang receives for C sources and LLVM output"
+        <> OA.help "Optimization level: 0, 1, 2 or s. Level 0 runs no System FC pass, s runs the shrinking inliner, 1 and 2 also run the growing one. Levels 2 and s compile the whole program at once, and every level is the level Clang receives for C sources"
     )
 
 -- | Select the object model of a whole-program build. The packages of the
@@ -1196,7 +1269,7 @@ objectModelOption =
         <> OA.metavar "MODEL"
         <> OA.value EnumeratedObjects
         <> OA.showDefaultWith renderObjectModel
-        <> OA.help "How a program at -O2 or -Os evaluates thunks and applies closures: enumerated selects a direct call with the tag of the object, indirect jumps through its info table. The other levels, WebAssembly, and LLVM always use indirect"
+        <> OA.help "How a program at -O2 or -Os evaluates thunks and applies closures: enumerated selects a direct call with the tag of the object, indirect jumps through its info table. The other levels and WebAssembly always use indirect"
     )
 
 -- | The target defaults to the host. A host without a native backend has no
@@ -1210,7 +1283,7 @@ nativeTargetOption =
         <> maybe (OA.help (targetHelp <> ". This host is unsupported, so there is no default target")) defaultTarget hostNativeTarget
     )
   where
-    targetHelp = "Target: apple-arm64, linux-amd64, llvm, or wasm32-wasip3"
+    targetHelp = "Target: apple-arm64, linux-amd64, or wasm32-wasip3"
     defaultTarget target =
       OA.value target
         <> OA.showDefaultWith renderNativeTarget

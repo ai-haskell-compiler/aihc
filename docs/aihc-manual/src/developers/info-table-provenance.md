@@ -31,7 +31,7 @@ The table must obey these rules:
   The layout in [Info tables](info-tables.md) stays the same.
 - Each unit gives its own table.
   A unit does not need a whole-program build to give a table.
-- The table works with each backend: AMD64, ARM64, LLVM, and WebAssembly.
+- The table works with each backend: AMD64, ARM64, and WebAssembly.
 - The table works at `-N12` on the full local step of the self-compile.
 - A table entry never contains a span that the compiler guessed.
   If the compiler does not know the span, the entry has no span.
@@ -256,7 +256,6 @@ The table of a unit stays internal to the unit.
 | --- | --- | --- |
 | AMD64 and ARM64 on ELF | `aihc_info_sources`, with `SHF_GNU_RETAIN` | `__start_aihc_info_sources` and `__stop_aihc_info_sources` |
 | ARM64 on Mach-O | `__DATA,__aihc_info_src`, with `no_dead_strip` | `section$start$__DATA$__aihc_info_src` and `section$end$__DATA$__aihc_info_src` |
-| LLVM | The same section, from the `section` attribute, and `@llvm.used` | The same symbols |
 | WebAssembly | None | The CLI refuses `--info-table-map` |
 
 The runtime also puts a null address in the section.

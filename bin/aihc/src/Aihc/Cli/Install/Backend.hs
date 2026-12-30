@@ -25,8 +25,7 @@ import Aihc.Fc qualified as Fc
 import Aihc.Fc.Coverage qualified as Coverage
 import Aihc.Grin qualified as Grin
 import Aihc.Lir.Lower qualified as Lower
-import Aihc.Llvm.Lir qualified as Llvm
-import Aihc.Native (NativeTarget (..), OptimizationLevel (..), backendCompiler, llvmLtoArguments, optimizationArgument, renderOptimizationLevel)
+import Aihc.Native (OptimizationLevel (..), backendCompiler, renderOptimizationLevel)
 import Aihc.Native.Emit (ModuleParts, newNativeSteps, readNativeSteps)
 import Aihc.Prim.Wiring (primTcWiring)
 import Aihc.Resolve (PackageId (..))
@@ -574,8 +573,6 @@ compileFcModules primPackage config probe verbose outputPaths moduleParts = fold
     -- native source is that same text for @--keep-native@ as well.
     keepLir = keepsLirText config
     target = compileTarget config
-    -- An @-Os@ build asks LLVM for small code; see 'Llvm.CodeGoal'.
-    codeGoal = if compileOptimization config == Os then Llvm.SmallCode else Llvm.FastCode
     -- Only an @-O2@ build copies small continuations into their callers.
     -- The other levels do not, because the copies make the code larger. An
     -- @-O0@ or @-O1@ build also does not copy the fast paths of evaluation
@@ -638,16 +635,12 @@ compileFcModules primPackage config probe verbose outputPaths moduleParts = fold
     writeModule steps name gcProgram = do
       let paths = outputPaths name
       createDirectoryIfMissing True (takeDirectory (outputObjectPath paths))
-      wroteSource <- compileGrinToFor (compileCodeModel config) (Just moduleParts) steps (compileLint config) lirSettings codeGoal target (if keepLir then Just (outputLirPath paths) else Nothing) gcProgram (outputNativePath paths) (outputObjectPath paths)
+      wroteSource <- compileGrinToFor (compileCodeModel config) (Just moduleParts) steps (compileLint config) lirSettings target (if keepLir then Just (outputLirPath paths) else Nothing) gcProgram (outputNativePath paths) (outputObjectPath paths)
       when keepLir (verbose ("Write Lir: " <> T.unpack name))
       when wroteSource (verbose ("Write native source: " <> T.unpack name))
       when wroteSource $ do
         (compiler, arguments) <- backendCompiler target
-        -- A @--lto@ build of the LLVM target compiles the program to
-        -- bitcode, and the link optimizes it with the runtime; see
-        -- 'llvmLtoArguments'.
-        let levelArguments = [optimizationArgument (compileOptimization config) | target == Llvm] <> llvmLtoArguments target (compileLto config)
-        runTool compiler (arguments <> levelArguments <> ["-c", outputNativePath paths, "-o", outputObjectPath paths])
+        runTool compiler (arguments <> ["-c", outputNativePath paths, "-o", outputObjectPath paths])
         unless keepNative (removeFile (outputNativePath paths))
       verbose ("Write object: " <> T.unpack name)
 

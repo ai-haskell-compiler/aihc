@@ -31,7 +31,7 @@ import Aihc.Cli.TaskGraph (renderDuration)
 import Aihc.Cli.PackageManifest (PackageManifest (..))
 import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Util (removeFileIfExists)
-import Aihc.Native (NativeTarget (..), PositionIndependence (..), backendCompiler, backendSymbolReader, cxxStandardLibraryArguments, executableLinkArguments, llvmLto, llvmLtoLinkArguments, llvmLtoPartitionArguments, lldReadsClangBitcode, parseNativeTarget, readWasmClangProcessWithExitCode, renderNativeTarget, wasmSysroot, wasmSysrootArchives)
+import Aihc.Native (NativeTarget (..), PositionIndependence (..), backendCompiler, backendSymbolReader, cxxStandardLibraryArguments, executableLinkArguments, parseNativeTarget, readWasmClangProcessWithExitCode, renderNativeTarget, wasmSysroot, wasmSysrootArchives)
 import Aihc.Wasm (wasip3WorldPath)
 import Aihc.Wasm.Engine qualified as Engine
 import Control.Monad (filterM, foldM, forM, forM_, unless, when)
@@ -39,7 +39,7 @@ import Data.ByteString qualified as BS
 import Data.Char (isSpace)
 import Data.List (isPrefixOf, isSuffixOf, nub, sortOn)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, mapMaybe)
+import Data.Maybe (isJust, mapMaybe)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -58,7 +58,6 @@ import System.Directory
     makeAbsolute,
   )
 import System.Exit (ExitCode (..))
-import System.Info qualified as System
 import System.Mem (performMajorGC)
 import System.FilePath (takeDirectory, takeFileName, (</>))
 import GHC.Clock (getMonotonicTimeNSec)
@@ -89,25 +88,14 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
   -- can define the same C symbol: @hourglass@ and @time-hourglass@ both
   -- define @hourglass_clock_calendar@.
   let linksCObjectsDirectly package =
-        llvmLto target lto || packageManifestName (installedManifest package) == "aihc-rts"
+        packageManifestName (installedManifest package) == "aihc-rts"
   cObjects <- fmap concat (mapM packageCObjects (filter linksCObjectsDirectly orderedPackages))
-  -- A link-time optimized build of the LLVM target links no archive: the
-  -- archive of each package holds bitcode without a symbol table, so the
-  -- link takes the wrapper objects of the package as objects; see
-  -- 'llvmLto'. Its C objects are among the objects already.
-  wrapperObjects <-
-    if llvmLto target lto
-      then fmap concat (mapM (packageWrapperObjects target) orderedPackages)
-      else pure []
   -- The objects that follow the program object of a @--lto@ build.
-  let otherObjects = compiledModuleObjects executable <> [entry] <> compiledCObjects executable <> cObjects <> wrapperObjects
+  let otherObjects = compiledModuleObjects executable <> [entry] <> compiledCObjects executable <> cObjects
   -- A package whose archive holds no member is left out of the link: a
   -- @--lto@ build leaves the archive of a package without C sources empty,
   -- and so does a package whose modules are all empty standins.
-  archivePackages <-
-    if llvmLto target lto
-      then pure []
-      else filterM (archiveHasMembers . packageArchive) orderedPackages
+  archivePackages <- filterM (archiveHasMembers . packageArchive) orderedPackages
   let archives = map packageArchive archivePackages
   -- A package with cxx-sources says so in its manifest, and its objects
   -- need the C++ standard library however the program reaches them. So do
@@ -127,13 +115,10 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
                   : map (map T.unpack . packageManifestLinkArguments . installedManifest) orderedPackages
               )
           )
-      -- A @--lto@ build of the LLVM target has compiled every object to
-      -- bitcode, and the link is where the whole program is optimized.
       libraries =
         LinkLibraries
           { linkCxxStdLib = cxxStdLib,
             linkArguments,
-            linkLtoArguments = llvmLtoLinkArguments target lto (compileOptimization compileConfig),
             linkPositionIndependence = independence
           }
       -- A @--lto@ build compiles the System FC of the whole program at each
@@ -141,7 +126,7 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
       -- have a stamp.
       stamped = not lto && not noLink
       stampPath = buildRoot </> "link.stamp"
-  lld <- if noLink then pure Nothing else preferredLld target (llvmLto target lto) linkArguments
+  lld <- if noLink then pure Nothing else preferredLld target linkArguments
   key <-
     if stamped
       then linkStampKey compileConfig independence wasmImage output entry otherObjects archivePackages libraries lld (compiledRuntimeOptions executable)
@@ -160,7 +145,7 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
       let entryCalls
             | enumeratesObjects compileConfig = Lower.DirectEntries
             | otherwise = Lower.IndirectEntries
-      compileEntryObjectFor entryCalls lto (compileProfile compileConfig) (compiledRuntimeOptions executable) target buildRoot entry
+      compileEntryObjectFor entryCalls (compileProfile compileConfig) (compiledRuntimeOptions executable) target buildRoot entry
       -- A @--lto@ build compiles the System FC of every module of the
       -- program, from the packages and the executable alike, into one
       -- object. The package archives then hold only their C and capi
@@ -208,8 +193,6 @@ linkCompiledExecutable compileConfig independence wasmImage noLink buildRoot out
                     [packageArchive package | (package, _) <- sharedPackages]
             else linkExecutable target output libraries lld objects archives
       finished <- getMonotonicTimeNSec
-      -- The native link of a @--lto@ build is where LLVM optimizes the
-      -- program, so its time is a step of its own.
       forM_ (compilePrintTimings compileConfig) $ \printTimings ->
         printTimings
           ( unlines
@@ -256,7 +239,6 @@ linkStampKey compileConfig independence wasmImage output entry objects archivePa
                     show runtimeOptions,
                     show (linkCxxStdLib libraries),
                     show (linkArguments libraries),
-                    show (linkLtoArguments libraries),
                     output
                   ]
                     <> concat [[object, digest] | (object, digest) <- zip objects objectDigests]
@@ -368,8 +350,8 @@ runLinkExe options = do
   createDirectoryIfMissing True (takeDirectory output)
   (compiler, hostArguments) <- backendCompiler linkBundleTarget
   -- The bundle does not record the linker, because it depends on the tools
-  -- of the machine that links. A bundle of bitcode has the argument of LTO.
-  lld <- preferredLld linkBundleTarget ("-flto" `elem` linkBundleArguments) linkBundleArguments
+  -- of the machine that links.
+  lld <- preferredLld linkBundleTarget linkBundleArguments
   result <- readCreateProcessWithExitCode (proc compiler (hostArguments <> lldArguments lld <> ["@link.args", "-o", output])) {cwd = Just bundle} ""
   checkToolResult compiler result
 
@@ -406,13 +388,6 @@ packageCObjects package = do
     else do
       names <- listDirectory directory
       pure (sortOn id [directory </> name | name <- names, ".o" `isSuffixOf` name])
-
--- | The objects of the capi wrappers of the modules of an installed
--- package: what its archive holds besides the C objects when the build
--- stops at System FC.
-packageWrapperObjects :: NativeTarget -> InstalledPackage -> IO [FilePath]
-packageWrapperObjects target package =
-  moduleObjectPaths False (packageRoot package) target (packageManifestCompiledModules (installedManifest package))
 
 -- | Find the packages of an image that define a C symbol of an earlier
 -- package again. @hourglass@ and @time-hourglass@ are an example. The first
@@ -490,9 +465,6 @@ data LinkLibraries = LinkLibraries
     -- | The arguments that link the system libraries the packages name in
     -- their Cabal files.
     linkArguments :: ![String],
-    -- | The arguments of a link whose inputs are bitcode: the LTO argument
-    -- and the level of the build. Empty for every other link.
-    linkLtoArguments :: ![String],
     -- | Whether an ELF executable is position independent.
     linkPositionIndependence :: !PositionIndependence
   }
@@ -530,14 +502,7 @@ linkExecutable Wasm32Wasip3 output LinkLibraries {linkCxxStdLib, linkArguments} 
 linkExecutable target output libraries preferred objects archives = do
   (compiler, hostArguments) <- backendCompiler target
   arguments <- either (ioError . userError) pure (nativeLinkArguments target libraries (objects <> archives))
-  -- The link generates the code of a link-time optimized program in
-  -- parallel partitions, when LLD is available; see
-  -- 'llvmLtoPartitionArguments'. A link bundle does not record these
-  -- arguments, because they depend on the tools of the machine that links.
-  let lto = not (null (linkLtoArguments libraries))
-  lld <- if llvmLto target lto then lldReadsBitcodeOf compiler else pure False
-  let partitions = llvmLtoPartitionArguments target lto lld
-  runTool compiler (hostArguments <> lldArguments preferred <> arguments <> partitions <> ["-o", output])
+  runTool compiler (hostArguments <> lldArguments preferred <> arguments <> ["-o", output])
 
 -- | Link the image of a native engine. The image is an executable that has
 -- each member of each archive, and that exports each global symbol. The
@@ -584,11 +549,10 @@ newtype Lld = Lld
 -- an executable that does not find the shared libraries of Nix. See
 -- 'nixWrapperLibc'.
 --
--- An argument of a package that selects a linker has priority. A link of
--- bitcode selects its linker with 'lldReadsBitcodeOf'.
-preferredLld :: NativeTarget -> Bool -> [String] -> IO (Maybe Lld)
-preferredLld target bitcode arguments
-  | bitcode || not elf || any selectsLinker arguments = pure Nothing
+-- An argument of a package that selects a linker has priority.
+preferredLld :: NativeTarget -> [String] -> IO (Maybe Lld)
+preferredLld target arguments
+  | not elf || any selectsLinker arguments = pure Nothing
   | otherwise = do
       (compiler, _) <- backendCompiler target
       clang <- findExecutable compiler
@@ -600,7 +564,6 @@ preferredLld target bitcode arguments
     elf =
       case target of
         LinuxAmd64 -> True
-        Llvm -> System.os /= "darwin"
         AppleArm64 -> False
         Wasm32Wasip3 -> False
     selectsLinker argument = any (`isPrefixOf` argument) ["-fuse-ld", "--ld-path"]
@@ -621,31 +584,11 @@ nixWrapperLibc tool = do
 lldArguments :: Maybe Lld -> [String]
 lldArguments = maybe [] (const ["-fuse-ld=lld"])
 
--- | Whether Clang finds an LLD that can read its bitcode; see
--- 'lldReadsClangBitcode'. Clang with @-fuse-ld=lld@ runs the @ld.lld@ that
--- @-print-prog-name@ gives. That LLD can be from a different LLVM release
--- than Clang, for example when a different package puts it on the path.
-lldReadsBitcodeOf :: FilePath -> IO Bool
-lldReadsBitcodeOf compiler = do
-  linker <- toolOutput compiler ["-print-prog-name=ld.lld"]
-  lld <- maybe (pure Nothing) (findExecutable . trim) linker
-  case lld of
-    Nothing -> pure False
-    Just path -> do
-      clangVersion <- toolOutput compiler ["--version"]
-      lldVersion <- toolOutput path ["--version"]
-      pure (fromMaybe False (lldReadsClangBitcode <$> clangVersion <*> lldVersion))
-  where
-    trim = reverse . dropWhile isSpace . reverse . dropWhile isSpace
-    toolOutput tool arguments = do
-      (exitCode, stdout, _) <- readProcessWithExitCode tool arguments ""
-      pure (if exitCode == ExitSuccess then Just stdout else Nothing)
-
 -- | Keep input order. System libraries follow all objects and archives.
 nativeLinkArguments :: NativeTarget -> LinkLibraries -> [FilePath] -> Either String [String]
-nativeLinkArguments target LinkLibraries {linkCxxStdLib, linkArguments, linkLtoArguments, linkPositionIndependence} inputs = do
+nativeLinkArguments target LinkLibraries {linkCxxStdLib, linkArguments, linkPositionIndependence} inputs = do
   cxxArguments <- if linkCxxStdLib then cxxStandardLibraryArguments target else pure []
-  pure (executableLinkArguments linkPositionIndependence target <> linkLtoArguments <> inputs <> linkArguments <> ["-lm", "-lpthread"] <> cxxArguments)
+  pure (executableLinkArguments linkPositionIndependence target <> inputs <> linkArguments <> ["-lm", "-lpthread"] <> cxxArguments)
 
 runTool :: FilePath -> [String] -> IO ()
 runTool tool arguments = do

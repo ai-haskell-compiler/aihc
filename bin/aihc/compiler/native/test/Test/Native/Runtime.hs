@@ -7,8 +7,8 @@ where
 
 import Aihc.Json qualified as J
 import Aihc.Lir.Lower (heapErasCArguments)
-import Aihc.Native (NativeTarget (Llvm), backendCompiler)
-import Aihc.Testing.RuntimeArchive (RuntimeBuild (..), cachedRuntimeArchive)
+import Aihc.Native (backendCompiler)
+import Aihc.Testing.RuntimeArchive (RuntimeBuild (..), cachedPlainRuntimeArchive)
 import Data.ByteString qualified as BS
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -129,7 +129,7 @@ runRuntimeProgram extraCArguments directory programArguments extraEnvironment so
   -- programs, so the runtime archive is built for this test rather than
   -- taken from the store. Every test with the same extra C arguments
   -- shares that one archive.
-  build <- cachedRuntimeArchive Llvm (["-std=c11", "-Wall", "-Wextra", "-Werror", "-DAIHC_NURSERY_BYTES=64", "-DAIHC_GEN2_MINIMUM_BYTES=4096", "-DAIHC_MARK_SLICE_FLOOR=256", "-DAIHC_MARK_SLICE_CAP=512"] <> extraCArguments)
+  (target, build) <- cachedPlainRuntimeArchive (["-std=c11", "-Wall", "-Wextra", "-Werror", "-DAIHC_NURSERY_BYTES=64", "-DAIHC_GEN2_MINIMUM_BYTES=4096", "-DAIHC_MARK_SLICE_FLOOR=256", "-DAIHC_MARK_SLICE_CAP=512"] <> extraCArguments)
   let executable = directory </> "program"
       arguments =
         ["-std=c11", "-Wall", "-Wextra", "-Werror"]
@@ -140,7 +140,7 @@ runRuntimeProgram extraCArguments directory programArguments extraEnvironment so
           <> ["-x", "c", "-", "-x", "none", runtimeBuildArchive build, "-lm", "-lpthread", "-o", executable]
   -- Link with the driver that built the archive, so a host whose "cc" is
   -- not Clang cannot mix two toolchains in one program.
-  (compiler, _targetArguments) <- backendCompiler Llvm
+  (compiler, _targetArguments) <- backendCompiler target
   (compilerExit, _compilerOut, compilerErr) <- readProcessWithExitCode compiler arguments source
   assertEqual ("C compiler diagnostics:\n" <> compilerErr) ExitSuccess compilerExit
   inherited <- getEnvironment

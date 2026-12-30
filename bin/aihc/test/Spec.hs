@@ -18,7 +18,6 @@ import Test.Fc.Scale (runScaleChildIfAsked)
 import Test.Fc.Spec qualified as Fc
 import Test.Grin.Spec qualified as Grin
 import Test.Lir.Spec qualified as Lir
-import Test.Llvm.Spec qualified as Llvm
 import Test.Native.Spec qualified as Native
 import Test.Tasty (defaultMain, testGroup)
 import Test.Th.Spec qualified as Th
@@ -48,7 +47,6 @@ runTests = withSystemTempDirectory "aihc-test-config" $ \configDirectory -> do
   lir <- Lir.tests
   amd64 <- Amd64.tests
   arm64 <- Arm64.tests
-  llvm <- Llvm.tests
   wasm <- Wasm.tests
   aihc <- Aihc.tests
   -- The runtime archives that links share outlive every individual test, so
@@ -63,7 +61,6 @@ runTests = withSystemTempDirectory "aihc-test-config" $ \configDirectory -> do
           testGroup "native-spec" [Native.tests],
           testGroup "amd64-spec" [amd64],
           testGroup "arm64-spec" [arm64],
-          testGroup "llvm-spec" [llvm],
           testGroup "th-spec" [Th.tests],
           testGroup "wasm-spec" [wasm]
         ]

@@ -313,8 +313,8 @@ data Amd64Instruction
   | -- | @cvttsd2si r64, xmm@ or @cvttss2si r64, xmm@.
     AmdCvtts2si !Bool !Amd64Register !Int
   | -- | @popcnt@, @lzcnt@, or @tzcnt@ on 64-bit registers. They need SSE4.2,
-    -- LZCNT, and BMI1; the AMD64 target is modern hardware, and a host
-    -- without them uses the LLVM backend.
+    -- LZCNT, and BMI1; the AMD64 target is modern hardware, and it
+    -- does not support a host without them.
     AmdBitCount !Amd64BitCountOp !Amd64Register !Amd64Rm
   | -- | @pdep@ or @pext@: the destination, the source, and the mask, all
     -- 64-bit registers or all 32-bit registers. The 32-bit form zero-extends

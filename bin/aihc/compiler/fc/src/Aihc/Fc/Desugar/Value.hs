@@ -90,7 +90,7 @@ import Aihc.Tc.Annotations
     typeAnnotation,
   )
 import Aihc.Fc.Coverage (BoxLabel (..), CondBox (..), CoverageBox (..), CoverageModule, finishCoverage, tickPrimitive)
-import Aihc.Fc.Traverse (mapSubexpressions, traverseSubexpressions)
+import Aihc.Fc.Traverse (foldlSubexpressions, mapSubexpressions, traverseSubexpressions)
 import Aihc.Tc.Bindings (compStmtBinderNames, recStmtBinderNames)
 import Aihc.Tc.Evidence qualified as Ev
 import Aihc.Tc.Kind (typeVariableUniques)
@@ -2864,20 +2864,9 @@ countUses name = go 0
       | otherwise =
           case expression of
             ExVar other -> if other == name then total + 1 else total
-            ExCoercion _ -> total
-            ExLit _ _ -> total
-            ExApp function argument -> go (go total function) argument
-            ExTyApp function _ -> go total function
-            ExLam _ inner -> go total inner
-            ExTyLam _ inner -> go total inner
-            ExLet binding inner -> go (go total (bindRhs binding)) inner
             ExRec bindings inner -> go (foldl' go total (map bindRhs bindings)) inner
             ExCase scrutinee _ (NE.toList -> alternatives) -> foldl' go (go total scrutinee) (map altRhs alternatives)
-            ExAbsurd scrutinee _ -> go total scrutinee
-            ExCast inner _ -> go total inner
-            ExPack _ _ inner -> go total inner
-            ExUnpack _ _ package inner -> go (go total package) inner
-            ExForeignCall _ _ arguments -> foldl' go total arguments
+            _ -> foldlSubexpressions go total expression
 
 -- | Replace every use of a variable with an expression. The name is fresh, so
 -- no binder in the body shadows it.

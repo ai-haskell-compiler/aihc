@@ -126,13 +126,14 @@ where
 import Aihc.Fc.Demand (Demand (..), DemandShape (..), Signature (..), Signatures, buildProduct, evaluateSignatures, functionSignature, hasStrictLiftedField, maxStrictWorkerArguments, productConstructor, recursiveSignatures, splitTypeApplication, strictLiftedVariables, sumConstructors, topLevelSignaturesWith, topValueNames)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (castedSpine, coercionVariables, collectSpine, exprValueNames, isDictionaryValueBody, isTrivial, maxLocalUnique, safePrimitiveCall)
+import Aihc.Fc.Simplify (castedSpine, collectSpine, exprValueNames, isDictionaryValueBody, isTrivial, maxLocalUnique, safePrimitiveCall)
 import Aihc.Fc.Size (isLiftedType)
 import Aihc.Fc.Subst (freshenExprFrom, substExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.Traverse (mapSubexpressions, traverseSubexpressions)
+import Aihc.Fc.Traverse (foldMapSubexpressions, mapSubexpressions, traverseSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv (..), coercionEndpoints, evaluateTypeEnv, extendBinder, lookupHeaderType, reduceType, repOf, substType, typeEnvFromProgram, viewForAll, viewFun, withUnboxedTuples)
+import Aihc.Fc.Views (coercionVariables)
 import Aihc.Fc.Wired (liftedRepName, maxUnboxedSumArity, wiredGhcTypes)
 import Aihc.Prim.Wiring (unboxedSumDataConName, unboxedSumTyConName)
 import Aihc.Resolve (PackageId)
@@ -842,19 +843,7 @@ strictFieldUses env names = go
       case expr of
         ExApp {} -> application expr
         ExTyApp {} -> application expr
-        ExVar {} -> Set.empty
-        ExLit {} -> Set.empty
-        ExCoercion {} -> Set.empty
-        ExLam _ body -> go body
-        ExTyLam _ body -> go body
-        ExLet bind body -> go (bindRhs bind) <> go body
-        ExUnpack _ _ package body -> go package <> go body
-        ExRec binds body -> foldMap (go . bindRhs) binds <> go body
-        ExCase scrutinee _ alternatives -> go scrutinee <> foldMap (go . altRhs) alternatives
-        ExAbsurd scrutinee _ -> go scrutinee
-        ExCast body _ -> go body
-        ExPack _ _ body -> go body
-        ExForeignCall _ _ arguments -> foldMap go arguments
+        _ -> foldMapSubexpressions go expr
     application expr =
       case collectSpine expr of
         (function, arguments) ->

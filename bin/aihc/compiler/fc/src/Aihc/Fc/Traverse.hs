@@ -7,11 +7,15 @@
 module Aihc.Fc.Traverse
   ( traverseSubexpressions,
     mapSubexpressions,
+    anySubexpression,
+    foldMapSubexpressions,
+    foldlSubexpressions,
   )
 where
 
 import Aihc.Fc.Syntax
 import Data.Functor.Identity (Identity (..))
+import Data.List qualified as List
 
 -- | Rebuild an expression with an action on each direct subexpression, in
 -- the order of the fields. An expression without a subexpression stays.
@@ -42,3 +46,69 @@ traverseSubexpressions action expr =
 mapSubexpressions :: (Expr -> Expr) -> Expr -> Expr
 mapSubexpressions function = runIdentity . traverseSubexpressions (Identity . function)
 {-# INLINE mapSubexpressions #-}
+
+-- | Whether a direct subexpression passes the test. The walk stops at the
+-- first one that passes.
+anySubexpression :: (Expr -> Bool) -> Expr -> Bool
+anySubexpression test expr =
+  case expr of
+    ExVar {} -> False
+    ExLit {} -> False
+    ExCoercion {} -> False
+    ExApp function argument -> test function || test argument
+    ExTyApp function _ -> test function
+    ExLam _ body -> test body
+    ExTyLam _ body -> test body
+    ExLet bind body -> test (bindRhs bind) || test body
+    ExRec binds body -> any (test . bindRhs) binds || test body
+    ExCase scrutinee _ alternatives -> test scrutinee || any (test . altRhs) alternatives
+    ExAbsurd scrutinee _ -> test scrutinee
+    ExCast body _ -> test body
+    ExPack _ _ payload -> test payload
+    ExUnpack _ _ package body -> test package || test body
+    ExForeignCall _ _ arguments -> any test arguments
+{-# INLINE anySubexpression #-}
+
+-- | Combine the results of the direct subexpressions, in the order of the
+-- fields.
+foldMapSubexpressions :: (Monoid result) => (Expr -> result) -> Expr -> result
+foldMapSubexpressions function expr =
+  case expr of
+    ExVar {} -> mempty
+    ExLit {} -> mempty
+    ExCoercion {} -> mempty
+    ExApp callee argument -> function callee <> function argument
+    ExTyApp callee _ -> function callee
+    ExLam _ body -> function body
+    ExTyLam _ body -> function body
+    ExLet bind body -> function (bindRhs bind) <> function body
+    ExRec binds body -> foldMap (function . bindRhs) binds <> function body
+    ExCase scrutinee _ alternatives -> function scrutinee <> foldMap (function . altRhs) alternatives
+    ExAbsurd scrutinee _ -> function scrutinee
+    ExCast body _ -> function body
+    ExPack _ _ payload -> function payload
+    ExUnpack _ _ package body -> function package <> function body
+    ExForeignCall _ _ arguments -> foldMap function arguments
+{-# INLINE foldMapSubexpressions #-}
+
+-- | Thread an accumulator through the direct subexpressions, in the order
+-- of the fields. The step function sets how strict the accumulator is.
+foldlSubexpressions :: (result -> Expr -> result) -> result -> Expr -> result
+foldlSubexpressions step result expr =
+  case expr of
+    ExVar {} -> result
+    ExLit {} -> result
+    ExCoercion {} -> result
+    ExApp function argument -> step (step result function) argument
+    ExTyApp function _ -> step result function
+    ExLam _ body -> step result body
+    ExTyLam _ body -> step result body
+    ExLet bind body -> step (step result (bindRhs bind)) body
+    ExRec binds body -> step (List.foldl' (\current bind -> step current (bindRhs bind)) result binds) body
+    ExCase scrutinee _ alternatives -> List.foldl' (\current alternative -> step current (altRhs alternative)) (step result scrutinee) alternatives
+    ExAbsurd scrutinee _ -> step result scrutinee
+    ExCast body _ -> step result body
+    ExPack _ _ payload -> step result payload
+    ExUnpack _ _ package body -> step (step result package) body
+    ExForeignCall _ _ arguments -> List.foldl' step result arguments
+{-# INLINE foldlSubexpressions #-}
