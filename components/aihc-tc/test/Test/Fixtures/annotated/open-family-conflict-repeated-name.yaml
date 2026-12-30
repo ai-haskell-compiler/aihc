@@ -1,0 +1,30 @@
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies #-}
+  module A where
+  data A = A
+  data P (a :: k) = P
+  type family F a
+  type instance F A = A
+  type instance F A = P A
+  type instance F A = P 'A
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, PolyKinds, TypeFamilies #-}
+  module A where
+  data A = A
+       │   └─ type: A
+       └─ type: Type
+  data P (a :: k) = P
+       │            └─ type: ∀ k a. P a
+       └─ type: k → Type
+  type family F a
+              └─ type: Type → Type
+  type instance F A = A
+  type instance F A = P A
+  └─ error: conflicting family instance declarations: ‘type instance F A = A’ in the module A and ‘type instance F A = P A’ in the module A
+  type instance F A = P 'A
+  └─ error: conflicting family instance declarations: ‘type instance F A = A’ in the module A and ‘type instance F A = P 'A’ in the module A
+status: pass
+reason: The source text gives the right sides of the last two instances the same name. The third instance has no free name, and the check must report a conflict and not stop.

@@ -15,7 +15,7 @@ import System.Environment (lookupEnv)
 import System.FilePath ((</>))
 import System.IO.Error (ioeGetErrorString)
 import Test.Tasty (defaultMain, testGroup, withResource)
-import Test.Tasty.HUnit (assertBool, assertFailure, testCase)
+import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
 -- | The suite runs over the bundle of a store. AIHC_PLAY_STORE names the
 -- store. Without it, the suite uses the store of @just core-libs-warnings@,
@@ -63,6 +63,11 @@ main =
           testCase "compile rejects a main value without IO" $ do
             output <- compile getSession "main = True"
             assertBool "the entry gives a type diagnostic" ("\"stage\":\"typecheck\"" `T.isInfixOf` output),
+          -- Defect: the check of the entry module can report the conflict of
+          -- the user module again, at a place that the entry does not have.
+          testCase "compile reports a conflict of family instances one time" $ do
+            output <- compile getSession "{-# LANGUAGE TypeFamilies #-}\nmodule Main where\ntype family F a\ntype instance F Int = Int\ntype instance F a = Bool\nmain :: IO ()\nmain = pure ()"
+            assertEqual "the number of conflicts" 1 (T.count "conflicting family instance declarations" output),
           -- Defect: compile can accept a module without a main function.
           testCase "compile requires a main function" $ do
             output <- compile getSession "answer = 42"

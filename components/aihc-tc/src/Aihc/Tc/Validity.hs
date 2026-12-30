@@ -11,7 +11,7 @@ module Aihc.Tc.Validity
     checkFamilyEquationPatterns,
     checkInjectiveEquation,
     checkOwnFamilyInstances,
-    checkRepeatedDataFamilyInstance,
+    checkRepeatedFamilyInstance,
     checkImportedFamilyInstances,
     checkAssociatedInstanceIndices,
     checkRoleAnnotation,
@@ -25,7 +25,7 @@ where
 import Aihc.Parser.Syntax (SourceSpan)
 import Aihc.Resolve (PackageId (..))
 import Aihc.Tc.Annotations (renderTcType)
-import Aihc.Tc.Env (DataConInfo (..), DataConFieldInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), annotatedRole, dataFamilyAxiomKey)
+import Aihc.Tc.Env (DataConInfo (..), DataConFieldInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), annotatedRole)
 import Aihc.Tc.Env qualified as Env (Role (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.FamilyOverlap
@@ -290,20 +290,17 @@ checkImportedFamilyInstances location = do
   forM_ (sortOn (\(first, second) -> (familyInstanceText first, familyInstanceText second)) (map (inOrderOf familyInstanceText) conflicts)) $
     uncurry (reportFamilyConflict location)
 
--- | Report a data family instance that has the names of an earlier instance.
--- The result is whether the two conflict.
-checkRepeatedDataFamilyInstance :: DataFamilyInstanceInfo -> TcM Bool
-checkRepeatedDataFamilyInstance info = do
-  known <- Map.lookup (dataFamilyAxiomKey info) <$> getDataFamilyInstanceMap
-  case known of
-    Just earlier -> do
-      conflict <- familyConflictTest
-      left <- comparedInstance <$> settledFamilyInstance (DataFamilyInstance earlier)
-      right <- comparedInstance <$> settledFamilyInstance (DataFamilyInstance info)
-      when (conflict left right) $
-        reportFamilyConflict Nothing (comparedFamilyInstance left) (comparedFamilyInstance right)
-      pure (conflict left right)
-    Nothing -> pure False
+-- | Report a family instance whose names belong to the given earlier
+-- instances. The error names the first one that conflicts. The result is
+-- whether there is a conflict.
+checkRepeatedFamilyInstance :: [FamilyInstance] -> FamilyInstance -> TcM Bool
+checkRepeatedFamilyInstance known repeated = do
+  conflict <- familyConflictTest
+  later <- comparedInstance <$> settledFamilyInstance repeated
+  earlier <- mapM (fmap comparedInstance . settledFamilyInstance) known
+  case filter (`conflict` later) earlier of
+    first : _ -> True <$ reportFamilyConflict Nothing (comparedFamilyInstance first) (comparedFamilyInstance later)
+    [] -> pure False
 
 -- | 'familyInstancesConflict' with the kinds and the families in scope.
 familyConflictTest :: TcM (ComparedInstance -> ComparedInstance -> Bool)

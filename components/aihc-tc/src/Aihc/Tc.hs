@@ -513,10 +513,15 @@ clearDiagnostics state = state {tcsDeclarations = (tcsDeclarations state) {tcsDi
 -- | The state after a check without the parts that only the check needs.
 forgetCheckResults :: TcState -> TcState
 forgetCheckResults state =
-  (clearDiagnostics state)
-    { tcsMetaSolutions = mempty,
+  cleared
+    { -- The places of the family instances are places in the checked modules.
+      -- The next modules must not compare these instances again.
+      tcsDeclarations = (tcsDeclarations cleared) {tcsOwnFamilyInstances = mempty},
+      tcsMetaSolutions = mempty,
       tcsLowestSolvedMeta = maxBound,
       tcsTables = (tcsTables state) {tcsSettledTypes = mempty, tcsKindArgumentsRecords = mempty},
       tcsTrackedKindMetas = mempty,
       tcsEvBinds = mempty
     }
+  where
+    cleared = clearDiagnostics state

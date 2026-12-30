@@ -51,6 +51,7 @@ import Aihc.Tc.Env (AssociatedTypeInfo (..), CType (..), ClassInfo (..), Complet
 import Aihc.Tc.Env qualified as Env (Role (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..), EvVar)
+import Aihc.Tc.FamilyOverlap (FamilyInstance (..))
 import Aihc.Tc.Finalize (finalizeModuleTc, recordSchemeKindArguments)
 import Aihc.Tc.FunDep (checkInstanceFunDeps, classDependencyArguments)
 import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, generalizeAndCommit, generalizeAndCommitWithInterior, generalizeGroupAndCommit, nubOrd, predMetaVars, quantifiableEquality, reachableMetaVars)
@@ -178,7 +179,7 @@ import Aihc.Tc.TypeScheme (equivalentTypeSchemes, schemeToType, typeSchemeFromTy
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Unpack (decideConstructorRepresentations)
-import Aihc.Tc.Validity (checkAssociatedInstanceIndices, checkDefaultSignatureShape, checkFamilyEquationPatterns, checkImportedFamilyInstances, checkInjectiveEquation, checkInstanceTermination, checkOwnFamilyInstances, checkRepeatedDataFamilyInstance, checkRoleAnnotation, checkSharedFieldResults)
+import Aihc.Tc.Validity (checkAssociatedInstanceIndices, checkDefaultSignatureShape, checkFamilyEquationPatterns, checkImportedFamilyInstances, checkInjectiveEquation, checkInstanceTermination, checkOwnFamilyInstances, checkRepeatedFamilyInstance, checkRoleAnnotation, checkSharedFieldResults)
 import Aihc.Tc.Wiring (BuiltinDataCon (..), TcWiring (..), builtinDataCon)
 import Aihc.Tc.Zonk (defaultPartialSchemeKinds, defaultPredKinds, defaultTyConKindScheme, defaultTyVarKinds, defaultTypeKinds, defaultTypeSchemeKinds, zonkType)
 import Aihc.Tc.Zonk qualified as Zonk
@@ -6862,7 +6863,8 @@ registerDataFamilyInstance (packageName, moduleName') familyInst = do
               -- Two instances without constructors and with the same head
               -- have the same names. The check of the settled instances takes
               -- each name one time, thus it cannot find them.
-              repeated <- checkRepeatedDataFamilyInstance (instanceWith [])
+              known <- Map.lookup (dataFamilyAxiomKey (instanceWith [])) <$> getDataFamilyInstanceMap
+              repeated <- checkRepeatedFamilyInstance (map DataFamilyInstance (maybeToList known)) (DataFamilyInstance (instanceWith []))
               if repeated
                 then pure []
                 else do
@@ -7336,7 +7338,7 @@ registerTypeFamilyEquationIn = registerTypeFamilyEquationWith Nothing (const (pu
 -- An associated equation also gives the dictionary name of its instance.
 registerTypeFamilyEquationWith :: Maybe Text -> (TypeFamilyInstanceInfo -> TcM ()) -> [(Text, TcType)] -> [TyVarId] -> (Text, Text) -> Bool -> [TyVarBinder] -> TypeFamilyEq -> TcM ()
 registerTypeFamilyEquationWith maybeDictName extraCheck classArguments scopeKinds origin isClosed extraBinders equation =
-  checkTypeFamilyEquationIn classArguments scopeKinds origin isClosed extraBinders equation >>= mapM_ (register <=< distinctAxiomName)
+  checkTypeFamilyEquationIn classArguments scopeKinds origin isClosed extraBinders equation >>= mapM_ (mapM_ register <=< distinctAxiomName)
   where
     register info = do
       extraCheck info
@@ -7354,15 +7356,23 @@ registerTypeFamilyEquationWith maybeDictName extraCheck classArguments scopeKind
     --
     -- Two equations whose left sides overlap can conflict. The check
     -- 'checkOwnFamilyInstances' reports this after the kinds are settled.
+    -- It takes each name one time. Thus, if different equations have all
+    -- the names, the conflict with them is reported here, and the equation
+    -- is not registered.
     distinctAxiomName info
-      | isClosed = pure info
+      | isClosed = pure (Just info)
       | otherwise = do
           instances <- getTypeFamilyInstanceMap
           let named suffixes = info {tfiiAxiomName = T.intercalate "$" (tfiiAxiomName info : suffixes)}
               rightKey = sourceTypeKey origin (typeFamilyEqRhs equation)
               free candidate = maybe True (sameTypeFamilyEquation candidate) (Map.lookup (typeFamilyAxiomKey candidate) instances)
               names = map named ([] : [[dictName] | Just dictName <- [maybeDictName]] <> [maybe [] pure maybeDictName <> [rightKey]])
-          pure (fromMaybe info (find free names))
+          case find free names of
+            Just candidate -> pure (Just candidate)
+            Nothing -> do
+              let known = [OpenFamilyEquation earlier | name <- names, Just earlier <- [Map.lookup (typeFamilyAxiomKey name) instances]]
+              repeated <- checkRepeatedFamilyInstance known (OpenFamilyEquation info)
+              pure (if repeated then Nothing else Just info)
 
 -- | Check one type family equation. The result is @Nothing@ when the
 -- equation head does not name a type family.
