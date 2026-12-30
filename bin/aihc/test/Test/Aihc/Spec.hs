@@ -241,6 +241,7 @@ tests =
                        testGroup
                          "splices"
                          [ testCase "runs the splices of a program as native code without the sandbox" (test_buildNativeSplices templateHaskellStore),
+                           testCase "runs a native splice when the image does not find its own symbols" (test_buildSpliceHiddenSymbols templateHaskellStore),
                            testCase "gives the messages of a splice to the progress reporter" (test_buildSpliceMessages templateHaskellStore),
                            testCase "flattens a splice that names a module that its module does not import" (test_flattenOwnModule templateHaskellStore),
                            testCase "compiles and links the foreign source files that a splice adds" (test_buildSpliceForeignSource templateHaskellStore),
@@ -1156,6 +1157,31 @@ test_buildNativeSplices getStore =
     (status, out, err) <- readProcessWithExitCode output [] ""
     assertEqual "exit status" ExitSuccess status
     assertEqual "stdout" "64\n3\nLabel \"text\"\n5\nFirst 4\n[7,1,1]\n2\n(True,False)\n\"String\"\n3\n" out
+    assertEqual "stderr" "" err
+
+-- | The image of the native splices finds its symbols with @dlsym@. A
+-- static executable has no dynamic symbol table, so @dlsym@ finds no
+-- symbol. The link options of the fixture hide the symbols, thus the test
+-- needs no static C library. Before, the loader reported that the program
+-- has no definition of the first undefined symbol of the splice object.
+test_buildSpliceHiddenSymbols :: IO SeedStore -> Assertion
+test_buildSpliceHiddenSymbols getStore =
+  withBuildModuleSandbox getStore "aihc-splice-hidden-symbols" $ \sandbox _fixtureRoot _storeRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/splice-hidden-symbols"
+    let outputDirectory = sandboxRoot sandbox </> "bin"
+    void $
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options
+          { buildInput = fixtureRoot,
+            buildSourceDirectories = [],
+            buildPackageConstraints = [],
+            buildOutput = Just outputDirectory
+          }
+        (withNativeSplices [(mkPackageName "answer", Nothing)])
+    (status, out, err) <- readProcessWithExitCode (outputDirectory </> "answer") [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "42\n" out
     assertEqual "stderr" "" err
 
 -- | The warnings and the output of a splice, and the CPP warnings of the

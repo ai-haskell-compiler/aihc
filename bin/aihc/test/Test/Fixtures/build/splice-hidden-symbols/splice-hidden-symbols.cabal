@@ -1,0 +1,34 @@
+cabal-version: 3.0
+name: splice-hidden-symbols
+version: 0.1.0.0
+build-type: Simple
+
+-- The options hide the symbols of each program that links the library. The
+-- image of the native splices then does not find its own symbols, as in a
+-- static executable.
+library
+  exposed-modules: Answer
+  hs-source-dirs: src
+  build-depends:
+    base,
+    template-haskell,
+
+  default-language: Haskell2010
+
+  if os(osx)
+    ld-options:
+      -Xlinker
+      -no_exported_symbols
+  else
+    ld-options:
+      -Xlinker
+      -no-export-dynamic
+
+executable answer
+  main-is: Main.hs
+  hs-source-dirs: app
+  build-depends:
+    base,
+    splice-hidden-symbols,
+
+  default-language: Haskell2010
