@@ -13,7 +13,6 @@ module Aihc.Hackage.Cpp
   ( builtinCppMacros,
     cppMacrosFromOptions,
     DependencyVersions,
-    minVersionMacroName,
     injectSyntheticCppMacros,
     cabalMacrosHeader,
     ghcVersionHeaderLines,

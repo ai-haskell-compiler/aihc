@@ -42,10 +42,6 @@ main =
       testCase "names the C type representations of the target in HsBaseConfig.h" test_hsBaseConfigTypes,
       testCase "names the event backends of the target in EventConfig.h" test_eventConfigBackends,
       testCase "defines the pointer tag macros in MachDeps.h" test_machDepsTagBits,
-      testCase "extracts active build tool dependency names" test_extractsBuildToolDependencyNames,
-      testCase "detects packages that default to Haskell98" test_detectsHaskell98DefaultLanguage,
-      testCase "ignores inactive Haskell98 default-language branches" test_ignoresInactiveHaskell98DefaultLanguage,
-      testCase "detects active custom preprocessor options" test_detectsCustomPreprocessorOptions,
       testCase "collects C sources and compile options from library cabal files" test_collectsCSources,
       testCase "turns text's simdutf flag off for wasm32" test_wasmTextSimdutfOverride,
       testCase "reads the Configure build type and merges a configure buildinfo" test_configureBuildInfo,
@@ -81,7 +77,7 @@ test_generatesPathsModule =
         Right parsed -> pure parsed
         Left err -> assertFailure ("failed to parse test cabal file: " <> err)
 
-    files <- HC.collectComponentFiles gpd root
+    files <- HC.collectLibraryFiles gpd root
     let paths = map HC.fileInfoPath files
         generated = root </> ".aihc-autogen" </> "Paths_paths_demo.hs"
     assertBool "expected package source module to be selected" (any ("src/PathsUser.hs" `isSuffixOf`) paths)
@@ -131,7 +127,7 @@ test_collectsConditionalExposedModules =
         Right parsed -> pure parsed
         Left err -> assertFailure ("failed to parse test cabal file: " <> err)
 
-    files <- HC.collectComponentFiles gpd root
+    files <- HC.collectLibraryFiles gpd root
     let paths = map HC.fileInfoPath files
     assertBool "expected conditionally exposed module to be selected" (any ("src/Control/Category/Unicode.hs" `isSuffixOf`) paths)
 
@@ -377,32 +373,10 @@ test_machDepsTagBits = do
         (BSC.words (BSC.pack "3 mask7"))
         (concatMap BSC.words (filter (not . BSC.isPrefixOf (BSC.pack "#line ")) (BSC.lines (Cpp.resultOutput result))))
 
-test_extractsBuildToolDependencyNames :: Assertion
-test_extractsBuildToolDependencyNames = do
-  gpd <- parseTestCabal buildToolDependsCabal
-  assertEqual
-    "expected active modern and legacy build tools"
-    (sort ["alex", "genprimopcode"])
-    (sort (map T.unpack (HC.buildToolDependencyNames gpd)))
-
-test_detectsHaskell98DefaultLanguage :: Assertion
-test_detectsHaskell98DefaultLanguage = do
-  explicit <- parseTestCabal haskell98DefaultLanguageCabal
-  missing <- parseTestCabal missingDefaultLanguageCabal
-  supported <- parseTestCabal haskell2010DefaultLanguageCabal
-  assertBool "explicit Haskell98 default-language is unsupported" (HC.packageDefaultsToHaskell98 explicit)
-  assertBool "missing default-language falls back to Haskell98" (HC.packageDefaultsToHaskell98 missing)
-  assertBool "Haskell2010 default-language is supported" (not (HC.packageDefaultsToHaskell98 supported))
-
-test_ignoresInactiveHaskell98DefaultLanguage :: Assertion
-test_ignoresInactiveHaskell98DefaultLanguage = do
-  gpd <- parseTestCabal inactiveHaskell98DefaultLanguageCabal
-  assertBool "inactive Haskell98 branch should not filter the package" (not (HC.packageDefaultsToHaskell98 gpd))
-
 test_collectsCSources :: Assertion
 test_collectsCSources = do
   gpd <- parseTestCabal cSourcesCabal
-  info <- expectRight (HC.collectLibraryCCompileInfo gpd "/pkg")
+  info <- expectRight (HC.collectLibraryCCompileInfoFor buildOS buildArch gpd "/pkg")
   assertEqual
     "expected C sources from the cabal file"
     ["/pkg/cbits/helper.c"]
@@ -485,12 +459,12 @@ test_configureBuildInfo :: Assertion
 test_configureBuildInfo = do
   gpd <- parseTestCabal configureCabal
   assertEqual "build type" HC.Configure (HC.packageBuildType gpd)
-  assertEqual "autogen includes" ["DemoConfig.h"] (HC.collectLibraryAutogenIncludesFor buildOS buildArch gpd)
+  assertEqual "autogen includes" ["DemoConfig.h"] (HC.collectLibraryAutogenIncludesIn (HC.buildContextFor buildOS buildArch) gpd)
   hooked <- case parseValue (parseHookedBuildInfo (BSC.pack "cc-options: -DHOOKED\ncpp-options: -DHOOKED_HS\ninclude-dirs: generated\n")) of
     Right parsed -> pure parsed
     Left errs -> assertFailure ("failed to parse test buildinfo: " <> show errs)
   let file = HC.FileInfo "/pkg/src/Demo.hs" "src/Demo.hs" [] ["-DFROM_CABAL"] ["/pkg/include"] Nothing [T.pack "base"] [] Nothing Nothing Nothing CheckLayout Nothing Nothing
-  cInfo <- expectRight (HC.collectLibraryCCompileInfo gpd "/pkg")
+  cInfo <- expectRight (HC.collectLibraryCCompileInfoFor buildOS buildArch gpd "/pkg")
   (files, cInfo') <- expectRight (HC.applyHookedBuildInfo (cabalVersion gpd) "/build" hooked [HC.prependIncludeDirs ["/build/include"] file] cInfo)
   assertEqual "cpp options" [["-DFROM_CABAL", "-DHOOKED_HS"]] (map HC.fileInfoCppOptions files)
   assertEqual "include dirs" [["/build/generated", "/build/include", "/pkg/include"]] (map HC.fileInfoIncludeDirs files)
@@ -506,7 +480,7 @@ test_configureBuildInfo = do
 test_pkgconfigDepends :: Assertion
 test_pkgconfigDepends = do
   gpd <- parseTestCabal pkgconfigDependsCabal
-  cInfo <- expectRight (HC.collectLibraryCCompileInfo gpd "/pkg")
+  cInfo <- expectRight (HC.collectLibraryCCompileInfoFor buildOS buildArch gpd "/pkg")
   assertEqual "pkg-config packages" ["libusb-1.0", "zlib"] (HC.cCompilePkgconfigDepends cInfo)
   let file = HC.FileInfo "/pkg/src/Demo.hs" "src/Demo.hs" [] [] ["/pkg/include"] Nothing [T.pack "base"] [] Nothing Nothing Nothing CheckLayout Nothing Nothing
       (files, cInfo') =
@@ -715,15 +689,6 @@ test_unlitProblems = do
     quiet = layoutChecksOption ["-Wall", "-optL", "-q"]
     problems checks = map literateProblemLine . snd . unlit checks . T.unlines . map T.pack
 
-test_detectsCustomPreprocessorOptions :: Assertion
-test_detectsCustomPreprocessorOptions = do
-  hsp <- parseTestCabal customPreprocessorCabal
-  inactive <- parseTestCabal inactiveCustomPreprocessorCabal
-  pgmFOnly <- parseTestCabal pgmFWithoutFPreprocessorCabal
-  assertBool "expected -F with -pgmF to require filtering" (HC.packageUsesCustomPreprocessor hsp)
-  assertBool "expected inactive custom preprocessor options to be ignored" (not (HC.packageUsesCustomPreprocessor inactive))
-  assertBool "expected -pgmF without -F not to enable preprocessing" (not (HC.packageUsesCustomPreprocessor pgmFOnly))
-
 expectRight :: Either String a -> IO a
 expectRight = either assertFailure pure
 
@@ -796,84 +761,6 @@ conditionalExposedCabal =
       "    build-depends: base >= 3.0.3.1 && < 5"
     ]
 
-buildToolDependsCabal :: String
-buildToolDependsCabal =
-  unlines
-    [ "cabal-version: 2.4",
-      "name: build-tool-demo",
-      "version: 0.1.0.0",
-      "",
-      "flag generated",
-      "  default: False",
-      "  manual: True",
-      "",
-      "library",
-      "  exposed-modules: BuildToolDemo",
-      "  hs-source-dirs: src",
-      "  build-tool-depends: genprimopcode:genprimopcode >= 0",
-      "  build-tools: alex >= 3",
-      "  default-language: Haskell2010",
-      "  if flag(generated)",
-      "    build-tool-depends: inactive-tool:inactive-tool >= 0"
-    ]
-
-haskell98DefaultLanguageCabal :: String
-haskell98DefaultLanguageCabal =
-  unlines
-    [ "cabal-version: 2.4",
-      "name: haskell98-language",
-      "version: 0.1.0.0",
-      "",
-      "library",
-      "  exposed-modules: Haskell98Language",
-      "  hs-source-dirs: src",
-      "  default-language: Haskell98"
-    ]
-
-missingDefaultLanguageCabal :: String
-missingDefaultLanguageCabal =
-  unlines
-    [ "cabal-version: 1.10",
-      "name: missing-language",
-      "version: 0.1.0.0",
-      "",
-      "library",
-      "  exposed-modules: MissingLanguage",
-      "  hs-source-dirs: src"
-    ]
-
-haskell2010DefaultLanguageCabal :: String
-haskell2010DefaultLanguageCabal =
-  unlines
-    [ "cabal-version: 2.4",
-      "name: haskell2010-language",
-      "version: 0.1.0.0",
-      "",
-      "library",
-      "  exposed-modules: Haskell2010Language",
-      "  hs-source-dirs: src",
-      "  default-language: Haskell2010"
-    ]
-
-inactiveHaskell98DefaultLanguageCabal :: String
-inactiveHaskell98DefaultLanguageCabal =
-  unlines
-    [ "cabal-version: 2.4",
-      "name: inactive-haskell98-language",
-      "version: 0.1.0.0",
-      "",
-      "flag legacy",
-      "  default: False",
-      "  manual: True",
-      "",
-      "library",
-      "  exposed-modules: InactiveHaskell98Language",
-      "  hs-source-dirs: src",
-      "  default-language: Haskell2010",
-      "  if flag(legacy)",
-      "    default-language: Haskell98"
-    ]
-
 cSourcesCabal :: String
 cSourcesCabal =
   unlines
@@ -927,53 +814,6 @@ textSimdutfCabal =
       "    cxx-sources: simdutf/simdutf.cpp",
       "    cxx-options: -std=c++17",
       "    cpp-options: -DSIMDUTF"
-    ]
-
-customPreprocessorCabal :: String
-customPreprocessorCabal =
-  unlines
-    [ "cabal-version: 2.4",
-      "name: custom-preprocessor-demo",
-      "version: 0.1.0.0",
-      "",
-      "library",
-      "  exposed-modules: CustomPreprocessorDemo",
-      "  ghc-options: -F -pgmFtrhsx -Wall",
-      "  build-depends: base",
-      "  default-language: Haskell2010"
-    ]
-
-inactiveCustomPreprocessorCabal :: String
-inactiveCustomPreprocessorCabal =
-  unlines
-    [ "cabal-version: 2.4",
-      "name: inactive-custom-preprocessor-demo",
-      "version: 0.1.0.0",
-      "",
-      "flag generated",
-      "  default: False",
-      "  manual: True",
-      "",
-      "library",
-      "  exposed-modules: InactiveCustomPreprocessorDemo",
-      "  build-depends: base",
-      "  default-language: Haskell2010",
-      "  if flag(generated)",
-      "    ghc-options: -F -pgmFtrhsx"
-    ]
-
-pgmFWithoutFPreprocessorCabal :: String
-pgmFWithoutFPreprocessorCabal =
-  unlines
-    [ "cabal-version: 2.4",
-      "name: pgmf-without-f-demo",
-      "version: 0.1.0.0",
-      "",
-      "library",
-      "  exposed-modules: PgmFWithoutFDemo",
-      "  ghc-options: -pgmFtrhsx -Wall",
-      "  build-depends: base",
-      "  default-language: Haskell2010"
     ]
 
 withTempDir :: String -> (FilePath -> IO a) -> IO a
