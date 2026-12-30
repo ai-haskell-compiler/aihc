@@ -28,6 +28,7 @@ where
 import Aihc.Fc.Name
 import Aihc.Fc.Subst (substExpr)
 import Aihc.Fc.Syntax
+import Aihc.Fc.Traverse (anySubexpression)
 import Aihc.Fc.TypeOf (TypeEnv, evaluateTypeEnv, substType, typeEnvFromProgram, viewForAll, viewFun)
 import Aihc.Fc.Views (exprValueNames)
 import Aihc.Resolve (PackageId)
@@ -305,21 +306,7 @@ startsThread :: Expr -> Bool
 startsThread expr =
   case expr of
     _ | isRealWorld expr -> True
-    ExVar {} -> False
-    ExLit {} -> False
-    ExCoercion {} -> False
-    ExApp function argument -> startsThread function || startsThread argument
-    ExTyApp function _ -> startsThread function
-    ExLam _ body -> startsThread body
-    ExTyLam _ body -> startsThread body
-    ExLet bind body -> startsThread (bindRhs bind) || startsThread body
-    ExUnpack _ _ package body -> startsThread package || startsThread body
-    ExRec group body -> any (startsThread . bindRhs) group || startsThread body
-    ExCase scrutinee _ alternatives -> startsThread scrutinee || any (startsThread . altRhs) alternatives
-    ExAbsurd scrutinee _ -> startsThread scrutinee
-    ExCast body _ -> startsThread body
-    ExPack _ _ body -> startsThread body
-    ExForeignCall _ _ arguments -> any startsThread arguments
+    _ -> anySubexpression startsThread expr
 
 isRealWorld :: Expr -> Bool
 isRealWorld expr =
