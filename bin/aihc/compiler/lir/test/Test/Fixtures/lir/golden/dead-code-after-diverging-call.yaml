@@ -1,0 +1,47 @@
+target: linux-amd64
+check-data-references: true
+program: |
+  constructor I/1 [IntRep]
+  global literal = (CI (1 :: IntRep))
+  global problem = (CI (2 :: IntRep))
+  pub global entry = (F$entry)
+
+  $boom -> TupleRep [] =
+    throw global-ref problem
+
+  $use (number :: BoxedRep Lifted) -> BoxedRep Lifted =
+    constant (number :: BoxedRep Lifted)
+
+  $entry -> BoxedRep Lifted =
+    () <-
+      call @(TupleRep []) $boom
+    call @(BoxedRep Lifted) $use global-ref literal
+expected: |
+  extern func @aihc_lir_resume(ptr, ptr)
+
+  extern func @aihc_raise(ptr, ptr, ptr) -> ptr cc c
+
+  func @aihc_f_aihc_entry___sentry(%hp_0: ptr, %sp_1: ptr, %base_2: ptr, %thunk_4: ptr, %$cps_return_3: ptr) {
+  entry:
+    store ptr %hp_0, [%base_2 + 16] align 1 word
+    store ptr %sp_1, [%base_2 + 32] align 1 word
+    %inl0$result_9 = call @aihc_raise(%base_2, @aihc_entry_problem, %$cps_return_3)
+    tailcall @aihc_lir_resume(%base_2, %inl0$result_9)
+  }
+
+  data mut @aihc_entry_problem align 8 tag 1 = { ptr @aihc_c_aihc_entry_I_0, i64 2 }
+
+  export data mut @aihc_entry_entry align 8 = { ptr @aihc_lir_info_0, zero 8 }
+
+  data @aihc_lir_bitmap_0 align 1 = { bytes "\x00" }
+
+  data @aihc_c_aihc_entry_I_0 align 8 = { ptr @aihc_c_aihc_entry_I_0, ptr @aihc_lir_bitmap_0, code null, ptr null, i16 1, i8 0, i8 0, i8 0, i8 0, i16 0 }
+
+  data @aihc_lir_info_0 align 8 = { code @aihc_f_aihc_entry___sentry, ptr @aihc_lir_bitmap_0, code @aihc_f_aihc_entry___sentry, ptr @aihc_lir_srt_0, i16 1, i8 0, i8 0, i8 1, i8 2, i16 65535 }
+
+  data mut @aihc_lir_srt_0 align 8 = { i64 0, i32 1, i32 0, ptr @aihc_entry_problem }
+status: pass
+reason: |
+  The CPS transform drops the code after a call that never returns. Only that
+  code names the static object of the literal and the function of the last call,
+  so the module must have neither.
