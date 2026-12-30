@@ -33,11 +33,12 @@ import Aihc.Fc.Diverge (divergingArityWith)
 import Aihc.Fc.Imports (addImportsOf, emptyImports, missingImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Rules (ruleHeadName)
-import Aihc.Fc.Simplify (Guidance, candidateGuidance, collectSpine, exprValueNames, functionArity, isConstructorName, isDictionaryType, isDictionaryValueBody, isInlinable, isKnownValue, maxLocalUnique, withoutKnownLoops)
+import Aihc.Fc.Simplify (Guidance, candidateGuidance, isDictionaryType, isDictionaryValueBody, isInlinable, isKnownValue, withoutKnownLoops)
 import Aihc.Fc.Subst (freshenExprFrom)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Traverse (mapSubexpressions, traverseSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv (..), emptyTypeEnv, typeEnvFromPrograms)
+import Aihc.Fc.Views (collectSpine, exprValueNames, functionArity, isClosedApplication, isConstructorName, maxLocalUnique)
 import Aihc.Resolve (PackageId)
 import Control.Monad.Trans.State.Strict (State, evalState, state)
 import Data.List qualified as List
@@ -261,18 +262,8 @@ isDictionaryApplication :: ValDecl -> Bool
 isDictionaryApplication declaration =
   isDictionaryType (valType declaration)
     && case (valInline declaration, collectSpine (valBody declaration)) of
-      (InlineAlways _, (ExVar function, _ : _)) -> not (isConstructorName function) && closedApplication (valBody declaration)
+      (InlineAlways _, (ExVar function, _ : _)) -> not (isConstructorName function) && isClosedApplication (valBody declaration)
       _ -> False
-
--- | Whether an expression applies top-level values to types and to other
--- top-level values only.
-closedApplication :: Expr -> Bool
-closedApplication expression =
-  case expression of
-    ExVar name -> isTopName name
-    ExTyApp function _ -> closedApplication function
-    ExApp function argument -> closedApplication function && closedApplication argument
-    _ -> False
 
 -- | Put a fresh copy of the body of each constructor wrapper at its uses
 -- in an expression. The function gives the body of a wrapper. A wrapper

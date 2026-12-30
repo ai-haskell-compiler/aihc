@@ -242,21 +242,11 @@ mentionsPred variable = elem (tvUnique variable) . predicateVariables
 typeVariables :: TcType -> [Unique]
 typeVariables ty = nub $ case ty of
   TcTyVar binder -> [tvUnique binder] <> typeVariables (tvKind binder)
-  TcMetaTv _ -> []
-  TcArrowTy -> []
-  TcTyLit {} -> []
-  TcKindedTyCon _ kindArguments -> concatMap typeVariables kindArguments
-  TcTyConApp _ kindArguments arguments -> concatMap typeVariables kindArguments <> concatMap typeVariables arguments
-  TcFunTy argument result -> typeVariables argument <> typeVariables result
-  TcAppTy function argument -> typeVariables function <> typeVariables argument
   TcForAllTy binder body -> typeVariables (tvKind binder) <> filter (/= tvUnique binder) (typeVariables body)
-  TcQualTy predicates body -> concatMap predicateVariables predicates <> typeVariables body
+  _ -> foldMapTypeParts predicateVariables typeVariables ty
 
 predicateVariables :: Pred -> [Unique]
 predicateVariables predicate = case predicate of
-  ClassPredApp _ classKindArguments arguments -> concatMap typeVariables (classKindArguments <> arguments)
-  EqPred left right -> typeVariables left <> typeVariables right
-  IParamPred _ payload -> typeVariables payload
-  IrredPred constraint -> typeVariables constraint
   QuantifiedPred binders antecedents consequent ->
     concatMap (filter (`notElem` map tvUnique binders) . predicateVariables) (consequent : antecedents)
+  _ -> foldMapPredParts (const mempty) typeVariables predicate

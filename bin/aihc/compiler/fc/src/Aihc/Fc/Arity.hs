@@ -72,7 +72,7 @@ import Aihc.Fc.Fold (isCheapPrimitive)
 import Aihc.Fc.FullLaziness (sharedAtTop)
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
-import Aihc.Fc.Traverse (mapSubexpressions)
+import Aihc.Fc.Traverse (anySubexpression, foldMapSubexpressions, mapSubexpressions)
 import Aihc.Fc.TypeOf
   ( TypeEnv (..),
     coercionEndpoints,
@@ -89,7 +89,7 @@ import Aihc.Fc.TypeOf
     viewForAllUnreduced,
     viewFun,
   )
-import Aihc.Fc.Views (exprMentionsAny, exprValueNames)
+import Aihc.Fc.Views (collectSpine, exprMentionsAny, exprValueNames)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
 import Aihc.Util.Parallel (parallelMap)
@@ -440,15 +440,6 @@ isCheap env expr =
 
 type Arg = Either Type Expr
 
-collectSpine :: Expr -> (Expr, [Arg])
-collectSpine = go []
-  where
-    go arguments expr =
-      case expr of
-        ExApp function argument -> go (Right argument : arguments) function
-        ExTyApp function argument -> go (Left argument : arguments) function
-        _ -> (expr, arguments)
-
 -- | The environment inside a recursive group. Each binding is taken at the
 -- arity its lambdas already show. That is always sound, and it lets a body
 -- such as
@@ -770,21 +761,7 @@ withinNodes limit expr = go limit [expr] >= 0
       | otherwise = case pending of
           [] -> budget
           current : rest -> go (budget - 1) (children current <> rest)
-    children current =
-      case current of
-        ExApp function argument -> [function, argument]
-        ExTyApp function _ -> [function]
-        ExLam _ inner -> [inner]
-        ExTyLam _ inner -> [inner]
-        ExLet bind inner -> [bindRhs bind, inner]
-        ExUnpack _ _ package inner -> [package, inner]
-        ExRec binds inner -> inner : map bindRhs binds
-        ExCase scrutinee _ alternatives -> scrutinee : map altRhs (NE.toList alternatives)
-        ExAbsurd scrutinee _ -> [scrutinee]
-        ExCast inner _ -> [inner]
-        ExPack _ _ inner -> [inner]
-        ExForeignCall _ _ arguments -> arguments
-        _ -> []
+    children = foldMapSubexpressions (: [])
 
 -- | A name for the one-shot copy of a value that no value has.
 freshCopyName :: Set Name -> Name -> Name
@@ -814,18 +791,8 @@ localCandidates env owner = go
     go expr =
       case expr of
         ExLet bind inner -> here bind <> go (bindRhs bind) <> go inner
-        ExUnpack _ _ package inner -> go package <> go inner
         ExRec binds inner -> foldMap here binds <> foldMap (go . bindRhs) binds <> go inner
-        ExApp function argument -> go function <> go argument
-        ExTyApp function _ -> go function
-        ExLam _ inner -> go inner
-        ExTyLam _ inner -> go inner
-        ExCase scrutinee _ alternatives -> go scrutinee <> foldMap (go . altRhs) alternatives
-        ExCast inner _ -> go inner
-        ExPack _ _ inner -> go inner
-        ExAbsurd scrutinee _ -> go scrutinee
-        ExForeignCall _ _ arguments -> foldMap go arguments
-        _ -> []
+        _ -> foldMapSubexpressions go expr
     here bind = [(owner, binderName (bindBinder bind)) | isLocalCandidate env bind]
 
 -- | Whether a local binding is a lambda whose type shows more arrows than
@@ -984,20 +951,10 @@ occurrenceViolations env arities candidates rejected self parameter body =
         go expr =
           case expr of
             ExVar name -> isJust (candidate aliases name)
-            ExLit {} -> False
-            ExCoercion {} -> False
-            ExApp function argument -> go function || go argument
-            ExTyApp function _ -> go function
-            ExLam _ inner -> go inner
-            ExTyLam _ inner -> go inner
             ExLet {} -> True
             ExUnpack {} -> True
             ExRec {} -> True
-            ExCase scrutinee _ alternatives -> go scrutinee || any (go . altRhs) alternatives
-            ExAbsurd scrutinee _ -> go scrutinee
-            ExCast inner _ -> go inner
-            ExPack _ _ inner -> go inner
-            ExForeignCall _ _ arguments -> any go arguments
+            _ -> anySubexpression go expr
     -- A local function of the set: its body is in the tail of the
     -- function, and each use of its binder is a use of the function.
     local aliases bind acc

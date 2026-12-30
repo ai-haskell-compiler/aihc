@@ -1,5 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE ViewPatterns #-}
 
 -- | Inline the value declarations of one System FC program.
 --
@@ -39,6 +38,7 @@ module Aihc.Fc.Inline
   )
 where
 
+import Aihc.Fc.CallArity (Use, localCredits, topCallAritiesFrom, topUses)
 import Aihc.Fc.Demand (Signatures, evaluateSignatures, topLevelStrictness)
 import Aihc.Fc.Diverge (Diverging, divergingValues)
 import Aihc.Fc.Facts (emptyFacts)
@@ -50,8 +50,9 @@ import Aihc.Fc.Rules (RuleTable, ruleActiveIn, ruleTable)
 import Aihc.Fc.Simplify
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
-import Aihc.Fc.Traverse (mapSubexpressions)
+import Aihc.Fc.Traverse (foldlSubexpressions, mapSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv, evaluateTypeEnv, typeEnvFromProgram, unionTypeEnv)
+import Aihc.Fc.Views (castedSpine, collectSpine, exprValueNames, functionArity, isConstructorName, maxLocalUnique)
 import Aihc.Resolve (PackageId)
 import Aihc.Util.Occurrences qualified as Occurrences
 import Aihc.Util.Parallel (parallelMap)
@@ -1448,15 +1449,7 @@ countTopCalls arities expr0 = go mempty expr0
             values >= arity ->
               MonoidMap.adjust (+ 1) name counts
           | otherwise -> counts
-        ExAbsurd scrutinee _ -> go counts scrutinee
-        ExLam _ body -> go counts body
-        ExTyLam _ body -> go counts body
-        ExLet bind body -> go (go counts (bindRhs bind)) body
-        ExUnpack _ _ package body -> go (go counts package) body
-        ExRec binds body -> List.foldl' (\current bind -> go current (bindRhs bind)) (go counts body) binds
-        ExCase scrutinee _ alternatives -> List.foldl' (\current alternative -> go current (altRhs alternative)) (go counts scrutinee) (NE.toList alternatives)
-        ExForeignCall _ _ args -> List.foldl' go counts args
-        _ -> counts
+        _ -> foldlSubexpressions go counts expr
 
 countTopUses :: Expr -> MonoidMap Name (Sum Int)
 countTopUses expr0 = go mempty expr0
@@ -1468,20 +1461,7 @@ countTopUses expr0 = go mempty expr0
         ExVar name
           | isTopName name -> MonoidMap.adjust (+ 1) name counts
           | otherwise -> counts
-        ExLit {} -> counts
-        ExCoercion {} -> counts
-        ExApp function argument -> go (go counts function) argument
-        ExTyApp function _ -> go counts function
-        ExLam _ body -> go counts body
-        ExTyLam _ body -> go counts body
-        ExLet bind body -> go (go counts (bindRhs bind)) body
-        ExUnpack _ _ package body -> go (go counts package) body
-        ExRec binds body -> List.foldl' (\current bind -> go current (bindRhs bind)) (go counts body) binds
-        ExCase scrutinee _ alternatives -> List.foldl' (\current alternative -> go current (altRhs alternative)) (go counts scrutinee) (NE.toList alternatives)
-        ExAbsurd scrutinee _ -> go counts scrutinee
-        ExCast body _ -> go counts body
-        ExPack _ _ payload -> go counts payload
-        ExForeignCall _ _ arguments -> List.foldl' go counts arguments
+        _ -> foldlSubexpressions go counts expr
 
 -- | The values whose body is a constructor application under lambdas. A
 -- case on such a value selects a field without the case, when the field
@@ -1590,12 +1570,4 @@ countTopApplications expr0 = go mempty expr0
         ExVar name
           | values > 0, isTopName name, not (isConstructorName name) -> MonoidMap.adjust (+ 1) name counts
           | otherwise -> counts
-        ExAbsurd scrutinee _ -> go counts scrutinee
-        ExLam _ body -> go counts body
-        ExTyLam _ body -> go counts body
-        ExLet bind body -> go (go counts (bindRhs bind)) body
-        ExUnpack _ _ package body -> go (go counts package) body
-        ExRec binds body -> List.foldl' (\current bind -> go current (bindRhs bind)) (go counts body) binds
-        ExCase scrutinee _ alternatives -> List.foldl' (\current alternative -> go current (altRhs alternative)) (go counts scrutinee) (NE.toList alternatives)
-        ExForeignCall _ _ args -> List.foldl' go counts args
-        _ -> counts
+        _ -> foldlSubexpressions go counts expr

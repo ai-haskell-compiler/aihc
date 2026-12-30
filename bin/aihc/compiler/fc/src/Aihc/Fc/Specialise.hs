@@ -52,14 +52,14 @@ where
 
 import Aihc.Fc.Lint (lintExpr, lintType)
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (collectSpine, isDictionaryType, isTrivial, maxLocalUnique)
+import Aihc.Fc.Simplify (isDictionaryType, isTrivial)
 import Aihc.Fc.Size (exprSize, programSize)
 import Aihc.Fc.Subst (freshenExprFrom, substExpr, substTypeExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.Traverse (mapSubexpressions)
 import Aihc.Fc.TypeOf (extendBinders, kindsEqual, substType, substTypes, typeEnvFromProgram)
-import Aihc.Fc.Views (exprMentionsAny)
+import Aihc.Fc.Views (collectSpine, exprMentionsAny, freeTypeVariables, isClosedApplication, maxLocalUnique)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
 import Aihc.Util.Occurrences qualified as Occurrences
@@ -331,7 +331,7 @@ specialiseTopProgram primPackage home program =
       dictionaries <- mapM (either (const Nothing) (Just . substExpr aliases)) dictionaryArguments
       -- A closed call is the business of the closed copies.
       False <- Just (staticKey Set.empty (map Left types <> map Right dictionaries))
-      let mask = map staticUpToTypes dictionaries
+      let mask = map isClosedApplication dictionaries
       True <- Just (or mask)
       let determined = partialDetermined prefix mask
           content =
@@ -357,7 +357,7 @@ specialiseTopProgram primPackage home program =
       -- when its arguments are ill-kinded without it. Only a kind that
       -- names a variable can need such evidence.
       let copyEnv = extendBinders env binders
-          closedKinds = all (Set.null . typeVariables . binderType) binders
+          closedKinds = all (Set.null . freeTypeVariables . binderType) binders
           determinedBinders = [binder | binder <- prefixTypes prefix, binderName binder `Set.member` determined]
           fixedTypes = zip determinedBinders (lefts canonicalContent)
           fixedSubst = Map.fromList [(binderName binder, argument) | (binder, argument) <- fixedTypes]
@@ -415,20 +415,10 @@ prefixVariables prefix dictionaries =
   -- The kind of a parameter names only parameters in front of it.
   foldr addKind named (prefixTypes prefix) `Set.intersection` Set.fromList (map binderName (prefixTypes prefix))
   where
-    named = Set.unions (map (typeVariables . binderType) dictionaries)
+    named = Set.unions (map (freeTypeVariables . binderType) dictionaries)
     addKind binder found
-      | binderName binder `Set.member` found = found <> typeVariables (binderType binder)
+      | binderName binder `Set.member` found = found <> freeTypeVariables (binderType binder)
       | otherwise = found
-
--- | Whether a dictionary argument names only top-level values, with any
--- types: a constant instance at the types of the caller.
-staticUpToTypes :: Expr -> Bool
-staticUpToTypes expr =
-  case expr of
-    ExVar name -> isTopName name
-    ExTyApp function _ -> staticUpToTypes function
-    ExApp function argument -> staticUpToTypes function && staticUpToTypes argument
-    _ -> False
 
 -- | The local type variables of an argument of a partial key, in the order
 -- they first occur. 'Nothing' for an argument that a partial key does not
@@ -952,7 +942,7 @@ staticKey scope = all static
         ExCoercion coercion -> coercionStatic coercion
         _ -> False
     nameStatic name = isTopName name || Set.member name scope
-    typeStatic ty = all nameStatic (Set.toList (typeVariables ty))
+    typeStatic ty = all nameStatic (Set.toList (freeTypeVariables ty))
     coercionStatic coercion =
       case coercion of
         CoVar name -> nameStatic name
@@ -968,18 +958,6 @@ staticKey scope = all static
         CoKind inner -> coercionStatic inner
         CoTyConApp _ inners -> all coercionStatic inners
         CoAxiom _ types -> all typeStatic types
-
-typeVariables :: Type -> Set Name
-typeVariables ty =
-  case ty of
-    TyVar name -> Set.singleton name
-    TyCon {} -> Set.empty
-    TyLit {} -> Set.empty
-    TyApp function argument -> typeVariables function <> typeVariables argument
-    TyFun r1 r2 argument result -> Set.unions (map typeVariables [r1, r2, argument, result])
-    TyForAll binder body -> Set.delete (binderName binder) (typeVariables body) <> typeVariables (binderType binder)
-    TyExists binder body -> Set.delete (binderName binder) (typeVariables body) <> typeVariables (binderType binder)
-    TyEq left right -> typeVariables left <> typeVariables right
 
 -- | The type of a copy: the type of the binding at the types of the
 -- prefix, without the arrows of its dictionaries. 'Nothing' when the

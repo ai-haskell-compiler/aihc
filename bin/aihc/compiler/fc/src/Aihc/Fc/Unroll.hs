@@ -27,12 +27,12 @@ where
 
 import Aihc.Fc.Fold (foldForeignCall)
 import Aihc.Fc.Name (Name (..), Origin (..))
-import Aihc.Fc.Simplify (isTrivial, maxLocalUnique)
+import Aihc.Fc.Simplify (isTrivial)
 import Aihc.Fc.Subst (freshenExprFrom, substExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Traverse (mapSubexpressions, traverseSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv, typeEnvFromProgram)
-import Aihc.Fc.Views (collectSpine, exprValueNames, isConstructorName)
+import Aihc.Fc.Views (collectSpine, exprValueNames, expressionNodes, isConstructorName, maxLocalUnique, valueLambdas)
 import Aihc.Resolve (PackageId)
 import Aihc.Tc.Types (Unique (..))
 import Control.Monad (guard, unless)
@@ -180,7 +180,7 @@ unrollCalls env loop@(Loop name parameters inner) depth expr
           (lets, replacements, supply'') = bindArguments supply' (zip parameters arguments)
           substituted = substExpr (Map.fromList replacements) fresh
           copy = foldr ExLet (reduce env substituted) lets
-      guard (nodes copy <= sizeLimit)
+      guard (expressionNodes copy <= sizeLimit)
       put (CopyState supply'' (copies + 1))
       unrollCalls env loop (depth + 1) copy
   | otherwise =
@@ -261,13 +261,6 @@ isLiteral expr =
     ExLit {} -> True
     _ -> False
 
--- | The leading value lambdas of an expression, and the body.
-valueLambdas :: Expr -> ([Binder], Expr)
-valueLambdas expr =
-  case expr of
-    ExLam binder body -> let (binders, inner) = valueLambdas body in (binder : binders, inner)
-    _ -> ([], expr)
-
 -- | Fold the primitive calls on literals, and select the alternative of a
 -- case on a literal.
 reduce :: TypeEnv -> Expr -> Expr
@@ -327,23 +320,3 @@ selectLiteral literal alternatives =
       case altCon alternative of
         AltData _ -> False
         _ -> True
-
--- | The number of nodes of an expression.
-nodes :: Expr -> Int
-nodes expr =
-  case expr of
-    ExVar {} -> 1
-    ExLit {} -> 1
-    ExCoercion {} -> 1
-    ExApp function argument -> 1 + nodes function + nodes argument
-    ExTyApp function _ -> 1 + nodes function
-    ExLam _ body -> 1 + nodes body
-    ExTyLam _ body -> 1 + nodes body
-    ExLet bind body -> 1 + nodes (bindRhs bind) + nodes body
-    ExUnpack _ _ package body -> 1 + nodes package + nodes body
-    ExRec binds body -> 1 + sum (map (nodes . bindRhs) binds) + nodes body
-    ExCase scrutinee _ alternatives -> 1 + nodes scrutinee + sum (fmap (nodes . altRhs) alternatives)
-    ExAbsurd scrutinee _ -> 1 + nodes scrutinee
-    ExCast body _ -> 1 + nodes body
-    ExPack _ _ body -> 1 + nodes body
-    ExForeignCall _ _ arguments -> 1 + sum (map nodes arguments)

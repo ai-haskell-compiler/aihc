@@ -626,8 +626,6 @@ kindedTyConKinds ty =
   case ty of
     TcKindedTyCon _ kindArguments -> kindArguments
     TcTyConApp _ kindArguments arguments -> kindArguments <> concatMap kindedTyConKinds arguments
-    TcFunTy argument result -> kindedTyConKinds argument <> kindedTyConKinds result
-    TcAppTy function argument -> kindedTyConKinds function <> kindedTyConKinds argument
     -- A kind meta that the kind of an inner binder mentions belongs to
     -- that binder. In @(forall g ys. NP g ys) -> NP f xs@, the kind
     -- argument of the inner @NP@ is the kind of @g@, not a kind of the
@@ -635,19 +633,16 @@ kindedTyConKinds ty =
     TcForAllTy variable body ->
       let inner = collectMetaVars (tvKind variable)
        in filter (not . any (`elem` inner) . collectMetaVars) (kindedTyConKinds body)
-    TcQualTy predicates body -> concatMap predKindedTyConKinds predicates <> kindedTyConKinds body
-    _ -> []
+    _ -> foldMapTypeParts predKindedTyConKinds kindedTyConKinds ty
 
 predKindedTyConKinds :: Pred -> [TcType]
 predKindedTyConKinds predicate =
   case predicate of
     ClassPredApp _ classKindArguments arguments -> classKindArguments <> concatMap kindedTyConKinds arguments
-    EqPred left right -> kindedTyConKinds left <> kindedTyConKinds right
-    IParamPred _ payload -> kindedTyConKinds payload
-    IrredPred constraint -> kindedTyConKinds constraint
     QuantifiedPred variables antecedents consequent ->
       let inner = concatMap (collectMetaVars . tvKind) variables
        in filter (not . any (`elem` inner) . collectMetaVars) (concatMap predKindedTyConKinds (consequent : antecedents))
+    _ -> foldMapPredParts (const mempty) kindedTyConKinds predicate
 
 -- | Quantify implicit kind variables before the signature enters the environment.
 generalizeSignatureKinds :: CheckedSig -> TcM CheckedSig
@@ -1384,7 +1379,7 @@ generalizeDataKind scheme@(ForAll variables predicates body) = do
   -- @data F :: Proxy ks -> Type@, the kind of @ks@ is the kind argument of
   -- @Proxy@. Each use of @F@ gives it a new value. A representation or a
   -- levity in a kind argument stays open, as before: the module settles it.
-  let typeMetas = collectMetaVars kind
+  let kindMetas = collectMetaVars kind
       representationMeta meta = do
         metaKind <- readMetaTvKind meta >>= zonkKind
         pure $ case metaKind of
@@ -1392,7 +1387,7 @@ generalizeDataKind scheme@(ForAll variables predicates body) = do
           KRuntimeRep -> True
           _ -> False
   argumentMetas <- filterM (fmap not . representationMeta) (declarationKindMetas kind)
-  let metas = nub (typeMetas <> argumentMetas)
+  let metas = nub (kindMetas <> argumentMetas)
   -- A kind variable keeps the kind of its meta. In @type FMap = Map@ with
   -- @data Map :: (a -> b -> Type) -> f a -> f b -> Type@, the variable
   -- for @f@ has the kind @Type -> Type@.
@@ -1426,12 +1421,7 @@ declarationKindMetas :: TcType -> [Unique]
 declarationKindMetas kind =
   case kind of
     TcMetaTv unique -> [unique]
-    TcTyConApp _ kindArguments arguments -> concatMap declarationKindMetas (kindArguments <> arguments)
-    TcFunTy argument result -> declarationKindMetas argument <> declarationKindMetas result
-    TcAppTy function argument -> declarationKindMetas function <> declarationKindMetas argument
-    TcForAllTy _ body -> declarationKindMetas body
-    TcQualTy _ body -> declarationKindMetas body
-    _ -> []
+    _ -> foldMapTypeParts (const mempty) declarationKindMetas kind
 
 -- | The first parameter kinds of a kind, and the kind that is left.
 splitKindArrows :: Int -> TcType -> ([TcType], TcType)
@@ -1508,15 +1498,8 @@ uniqueKindVariables = go IntSet.empty
 freeKindVariables :: TcType -> [TyVarId]
 freeKindVariables ty = case ty of
   TcTyVar variable -> freeKindVariables (tvKind variable) <> [variable]
-  TcMetaTv {} -> []
-  TcArrowTy -> []
-  TcTyLit {} -> []
-  TcKindedTyCon _ kindArguments -> concatMap freeKindVariables kindArguments
-  TcTyConApp _ kindArguments arguments -> concatMap freeKindVariables kindArguments <> concatMap freeKindVariables arguments
-  TcFunTy argument result -> freeKindVariables argument <> freeKindVariables result
-  TcAppTy function argument -> freeKindVariables function <> freeKindVariables argument
   TcForAllTy variable body -> filter (/= variable) (freeKindVariables body)
-  TcQualTy _ body -> freeKindVariables body
+  _ -> foldMapTypeParts (const mempty) freeKindVariables ty
 
 defaultGlobalKindMetas :: GlobalStateKeys -> TcM ()
 defaultGlobalKindMetas initialKeys = do
@@ -6471,11 +6454,7 @@ checkInstanceHeadFamilies loc headTys = do
     appliedTyCons ty =
       case ty of
         TcTyConApp tyCon _ arguments -> tyCon : concatMap appliedTyCons arguments
-        TcFunTy argument result -> appliedTyCons argument <> appliedTyCons result
-        TcForAllTy _ body -> appliedTyCons body
-        TcQualTy _ body -> appliedTyCons body
-        TcAppTy function argument -> appliedTyCons function <> appliedTyCons argument
-        _ -> []
+        _ -> foldMapTypeParts (const mempty) appliedTyCons ty
 
 registerInstanceDecl :: (Text, Text) -> InstanceDecl -> TcM [TcBindingResult]
 registerInstanceDecl origin instanceDecl =
@@ -7503,18 +7482,12 @@ tcTypeMetas :: TcType -> [Unique]
 tcTypeMetas ty =
   case ty of
     TcMetaTv unique -> [unique]
-    TcTyVar {} -> []
-    TcArrowTy -> []
-    TcTyLit {} -> []
     -- A wildcard is a visible argument. The kind arguments of an
     -- application whose visible arguments do not give them are not
     -- wildcards: the kind generalization of the equation names them.
     TcKindedTyCon _ kindArguments -> concatMap tcTypeMetas kindArguments
     TcTyConApp _ _ arguments -> concatMap tcTypeMetas arguments
-    TcFunTy argument result -> tcTypeMetas argument <> tcTypeMetas result
-    TcForAllTy _ body -> tcTypeMetas body
-    TcQualTy _ body -> tcTypeMetas body
-    TcAppTy function argument -> tcTypeMetas function <> tcTypeMetas argument
+    _ -> foldMapTypeParts (const mempty) tcTypeMetas ty
 
 -- | The metas that the kind of a type constructor still has.
 tyConKindMetas :: TyCon -> TcM [Unique]

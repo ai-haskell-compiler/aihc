@@ -69,8 +69,6 @@ import Control.Applicative ((<|>))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.Int (Int64)
-import Data.Map.Strict (Map)
-import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -305,7 +303,7 @@ platformBackend platform =
       nbInfoEntry = [Arm64Word 4 0xd503201f],
       nbPrologueFrame = prologueFrame,
       nbCParameterMoves = cParameterMoves,
-      nbTailCallFrame = cTailCallFrame platform,
+      nbTailCallFrame = cTailCallFrame (cArgumentAreaBytes platform),
       nbLeaveFrame = leaveFrame,
       nbBlockFrameBase = 16,
       nbBlockFrameEnter = blockFrameEnter,
@@ -423,7 +421,7 @@ registersFor convention =
 
 renderTraps :: NativePlatform -> [(Text, Int)] -> [Arm64Statement]
 renderTraps platform traps =
-  let messageLabel index = ".Llir_trap_message_" <> tshow index
+  let messageLabel index = ".Llir_trap_message_" <> T.show index
       stubs =
         concat
           [ [arm64Align 2, arm64Label (trapStubLabel index)]
@@ -449,9 +447,6 @@ renderTraps platform traps =
           | (message, index) <- traps
           ]
    in [arm64Section TextSection] <> stubs <> reporter <> [arm64Section ReadOnlySection] <> messages
-
-trapStubLabel :: Int -> Text
-trapStubLabel index = ".Llir_trap_" <> tshow index
 
 instructionEffect :: Arm64Instruction -> SlotEffect
 instructionEffect instruction =
@@ -676,11 +671,6 @@ addSubConstant width bits
   where
     negated = 2 ^ width - bits
 
-canonicalInteger :: Type -> Integer -> Integer
-canonicalInteger ty value
-  | typeBits ty >= 64 = value `mod` (2 ^ (64 :: Int))
-  | otherwise = value `mod` (2 ^ typeBits ty)
-
 -- | The address of a symbol, through its Global Offset Table entry. A
 -- direct page address (@adrp@ and @add@) has no target when the symbol
 -- lives in a shared library, and the linker then stops with a fixup
@@ -703,9 +693,6 @@ move :: Arm64Register -> Arm64Register -> [Arm64Statement]
 move destination source
   | destination == source = []
   | otherwise = [arm64Instruction (ArmMov destination (Arm64RegisterValue source))]
-
-tshow :: (Show value) => value -> Text
-tshow = T.pack . show
 
 data Test
   = TestBit !Bool !Arm64Register !Int
@@ -1284,6 +1271,10 @@ data CArgumentLocation
   | CFloat Int
   | CStack Int
 
+-- | The bytes of the stack area of C arguments with these types.
+cArgumentAreaBytes :: NativePlatform -> [Type] -> Int
+cArgumentAreaBytes platform = snd . cArgumentLayout platform
+
 -- | The place of each scalar argument of a C call, and the bytes of the stack
 -- arguments. Darwin packs the stack arguments at their natural size and
 -- alignment. Linux gives each one a slot of eight bytes, and the bytes of the
@@ -1363,24 +1354,6 @@ cParameterMoves ctx =
     (locations, _) = cArgumentLayout (ctxPlatform ctx) (map snd parameters)
     save index = parallelMove' ctx [(home ctx (names !! index), SourceLocation (LocRegister scratchLeft))]
 
--- | Reuse the caller argument area only when it is large enough.
-cTailNeedsCall :: NativePlatform -> Function -> [Type] -> Bool
-cTailNeedsCall platform function parameterTypes =
-  snd (cArgumentLayout platform parameterTypes) > available
-  where
-    available = case functionConvention function of
-      CConvention -> snd (cArgumentLayout platform (map snd (functionParameters function)))
-      AihcConvention -> 0
-
-cTailCallFrame :: NativePlatform -> Map Symbol Signature -> Function -> Bool
-cTailCallFrame platform signatures function = any needsFrame (functionBlocks function)
-  where
-    needsFrame block = case blockTerminator block of
-      TailCall symbol _ -> maybe False cFrame (Map.lookup symbol signatures)
-      TailCallIndirect _ _ signature -> cFrame signature
-      _ -> False
-    cFrame signature = signatureConvention signature == CConvention && cTailNeedsCall platform function (signatureParameters signature)
-
 arm64Call :: Ctx Arm64Register -> Either Symbol Signature -> [Operand] -> [Var] -> M [Arm64Statement]
 arm64Call ctx callee arguments results =
   let (convention, resultTypes, parameterTypes) = Native.calleeSignature ctx callee
@@ -1451,7 +1424,7 @@ arm64TailCall ctx callee convention parameterTypes arguments =
           function = ctxFunction ctx
           resultTypes = functionResults function
       pure $
-        if cTailNeedsCall (ctxPlatform ctx) function parameterTypes
+        if cTailNeedsCall (cArgumentAreaBytes (ctxPlatform ctx)) function parameterTypes
           then
             targetLoad
               <> arm64CallWith ctx CConvention resultTypes parameterTypes [call] arguments []
@@ -1549,9 +1522,6 @@ arm64TailCall ctx callee convention parameterTypes arguments =
     destination delta
       | delta >= 0 = [arm64Instruction (ArmAdd scratchLeft scratchExtra (Arm64ImmediateValue (fromIntegral delta)))]
       | otherwise = [arm64Instruction (ArmSub scratchLeft scratchExtra (Arm64ImmediateValue (fromIntegral (negate delta))))]
-
-minimumSigned :: Type -> Integer
-minimumSigned ty = negate (2 ^ (typeBits ty - 1))
 
 narrowRegister :: Type -> Arm64Register -> [Arm64Statement]
 narrowRegister ty register

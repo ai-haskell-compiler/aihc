@@ -48,6 +48,7 @@ where
 
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
+import Aihc.Fc.Views (freeTypeVariables)
 import Aihc.Fc.Wired
 import Aihc.Resolve (PackageId, ResolutionNamespace (..), isFieldSelectorOf)
 import Aihc.Tc.Types
@@ -265,20 +266,6 @@ unresolvedKindVarBinders env bound types =
         else do
           new <- mapM (tyVarBinder env) missing
           go (new <> found) (foldMap (freeTypeVariables . binderType) new)
-
-freeTypeVariables :: Type -> Set Name
-freeTypeVariables ty =
-  case ty of
-    TyVar name -> Set.singleton name
-    TyCon _ -> Set.empty
-    TyApp function argument -> freeTypeVariables function <> freeTypeVariables argument
-    TyFun r1 r2 argument result -> foldMap freeTypeVariables [r1, r2, argument, result]
-    TyForAll binder body ->
-      Set.delete (binderName binder) (freeTypeVariables body) <> freeTypeVariables (binderType binder)
-    TyExists binder body ->
-      Set.delete (binderName binder) (freeTypeVariables body) <> freeTypeVariables (binderType binder)
-    TyEq left right -> freeTypeVariables left <> freeTypeVariables right
-    TyLit _ _ -> Set.empty
 
 -- | Add a lookup for the kind scheme of a type constructor. The new
 -- lookup has priority.

@@ -559,15 +559,8 @@ typeMentionsMetaUnique unique = go
   where
     go ty = case ty of
       TcMetaTv other -> other == unique
-      TcTyVar {} -> False
-      TcArrowTy -> False
-      TcTyLit {} -> False
-      TcKindedTyCon _ kindArguments -> any go kindArguments
-      TcTyConApp _ kindArguments arguments -> any go kindArguments || any go arguments
-      TcFunTy argument result -> go argument || go result
-      TcForAllTy _ body -> go body
       TcQualTy {} -> True
-      TcAppTy function argument -> go function || go argument
+      _ -> anyTypePart (const False) go ty
 
 -- | The result of a rewrite of the arguments of a constructor application,
 -- and its proof.
@@ -1170,11 +1163,8 @@ mentionsFamily family = go
   where
     go ty = case ty of
       TcTyConApp tyCon _ arguments -> family tyCon || any go arguments
-      TcFunTy argument result -> go argument || go result
-      TcAppTy function argument -> go function || go argument
-      TcForAllTy _ body -> go body
       TcQualTy {} -> True
-      _ -> False
+      _ -> anyTypePart (const False) go ty
 
 -- | The types that occur in the arguments of the type family applications
 -- of a type. The kind arguments of a type in that position count too,

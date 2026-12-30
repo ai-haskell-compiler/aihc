@@ -51,29 +51,31 @@ data TestSuiteResult = TestSuiteResult
 -- prints the coverage of each test suite.
 runTest :: (ModuleCompileConfig -> ModuleCompileConfig) -> TestOptions -> IO ()
 runTest adjust options = do
-  built <- withProgress stderr (\reporter -> buildTestsWith reporter adjust options)
+  built <- withProgress stderr (\reporter -> buildTestsWith reporter adjust build)
   programs <-
-    if testCoverage options
+    if buildCoverage build
       then forM built $ \program -> do
         tix <- makeAbsolute (builtOutput program <.> "tix")
         removeFileIfExists tix
         pure program {builtEnvironment = ("HPCTIXFILE", tix) : builtEnvironment program}
       else pure built
   results <- runTestSuites stdout (testArguments options) programs
-  when (testCoverage options) (mapM_ (reportTestCoverage options) programs)
+  when (buildCoverage build) (mapM_ (reportTestCoverage build) programs)
   putStrLn (renderTestSummary results)
   unless (all ((== ExitSuccess) . resultExitCode) results) exitFailure
+  where
+    build = testBuildOptions options
 
 -- | Print the coverage of the run of a test suite. The @.mix@ files are in
 -- the directories @hpc@ below the build root of its package.
-reportTestCoverage :: TestOptions -> BuiltProgram -> IO ()
+reportTestCoverage :: BuildOptions -> BuiltProgram -> IO ()
 reportTestCoverage options program = do
   let tix = fromMaybe (builtOutput program <.> "tix") (lookup "HPCTIXFILE" (builtEnvironment program))
   exists <- doesFileExist tix
   if not exists
     then putStrLn ("Test suite " <> builtName program <> " wrote no coverage file: no covered module ran.")
     else do
-      root <- makeAbsolute (fromMaybe (defaultBuildRoot (builtPackageRoot program)) (testBuildRoot options))
+      root <- makeAbsolute (fromMaybe (defaultBuildRoot (builtPackageRoot program)) (buildBuildRoot options))
       directories <- findMixDirectories root
       modules <- loadCoverage directories =<< readTixFile tix
       putStrLn ("Coverage of test suite " <> builtName program <> ":")
@@ -87,24 +89,24 @@ reportTestCoverage options program = do
 -- suite is an error. The splices of the packages run as the command line
 -- runs them by default: a test suite can depend on a package with splices,
 -- as aihc depends on vty-unix.
-buildTests :: ProgressReporter -> TestOptions -> IO [BuiltProgram]
+buildTests :: ProgressReporter -> BuildOptions -> IO [BuiltProgram]
 buildTests reporter = buildTestsWith reporter withSplices
 
 -- | 'buildTests' with the change to the compile config, as 'runBuildWith'
 -- takes it. The change tells where the splices run.
-buildTestsWith :: ProgressReporter -> (ModuleCompileConfig -> ModuleCompileConfig) -> TestOptions -> IO [BuiltProgram]
+buildTestsWith :: ProgressReporter -> (ModuleCompileConfig -> ModuleCompileConfig) -> BuildOptions -> IO [BuiltProgram]
 buildTestsWith reporter adjust options
-  | testInput options == "all" = do
+  | buildInput options == "all" = do
       caches <- newCommandCaches
-      project <- selectProject (cachedDescriptions caches) (planProject (testPlanOptions options))
+      project <- selectProject (cachedDescriptions caches) (planProject (buildPlanOptions options))
       found <- maybe (ioError (userError "all names every package of a cabal.project, and there is no project")) pure project
       let withTests = [info | info <- Map.elems (projectPackages found), not (null (projectPackageTestSuites info))]
-      concat <$> forM withTests (\info -> buildTestSuites caches reporter (testBuildOptions options) {buildInput = projectPackageDirectory info} adjust)
+      concat <$> forM withTests (\info -> buildTestSuites caches reporter options {buildInput = projectPackageDirectory info} adjust)
   | otherwise = do
       caches <- newCommandCaches
-      programs <- buildTestSuites caches reporter (testBuildOptions options) adjust
+      programs <- buildTestSuites caches reporter options adjust
       when (null programs) $
-        ioError (userError (testInput options <> " has no buildable test suite"))
+        ioError (userError (buildInput options <> " has no buildable test suite"))
       pure programs
 
 -- | Run each test suite in the directory of its package, with its output
@@ -158,43 +160,3 @@ renderTestSummary results =
   show passed <> " of " <> show (length results) <> " test suite" <> (if length results == 1 then "" else "s") <> " passed."
   where
     passed = length [() | TestSuiteResult _ ExitSuccess <- results]
-
--- | The build of the test suites that the options describe. The selected
--- test suites take the place of the executables.
-testBuildOptions :: TestOptions -> BuildOptions
-testBuildOptions options =
-  BuildOptions
-    { buildInput = testInput options,
-      buildSourceDirectories = [],
-      buildPackageConstraints = [],
-      buildTarget = testTarget options,
-      buildStoreRoot = testStoreRoot options,
-      buildBuildRoot = testBuildRoot options,
-      buildWorkspace = testWorkspace options,
-      buildKeepCore = testKeepCore options,
-      buildRemarks = testRemarks options,
-      buildKeepGrin = testKeepGrin options,
-      buildKeepLir = testKeepLir options,
-      buildKeepNative = testKeepNative options,
-      buildLint = testLint options,
-      buildCheckPrimBounds = testCheckPrimBounds options,
-      buildProfileAllocations = False,
-      buildTicky = False,
-      buildCoverage = testCoverage options,
-      buildProfile = False,
-      buildDebugSymbols = False,
-      buildInfoTableMap = False,
-      buildLto = testLto options,
-      buildOptimization = testOptimization options,
-      buildObjectModel = testObjectModel options,
-      buildNoLink = False,
-      buildOnlyDependencies = False,
-      buildNoPie = False,
-      buildEngineImage = False,
-      buildVerbose = testVerbose options,
-      buildPrintTimings = False,
-      buildTimingReport = Nothing,
-      buildOutput = Nothing,
-      buildExecutables = testSuites options,
-      buildPlanOptions = testPlanOptions options
-    }

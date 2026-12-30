@@ -76,6 +76,7 @@ import Aihc.Cli.ModuleProvider
     reachModules,
     privateTypeArtifactName,
     readPrivateTypeArtifactFile,
+    readTypeArtifactFile,
   )
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact)
 import Aihc.Cli.StageReport
@@ -258,7 +259,6 @@ import Aihc.Cli.Install.Source
     noTypeDigests,
     ownModules,
     primKinds,
-    readTypeArtifactFile,
     renderResolveErrors,
     renderTypeErrorKind,
     renderTypeErrors,

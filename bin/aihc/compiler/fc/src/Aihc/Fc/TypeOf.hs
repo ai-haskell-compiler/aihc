@@ -36,6 +36,7 @@ module Aihc.Fc.TypeOf
     extendBinders,
     substType,
     substTypes,
+    retypeResult,
     freshTypeVariableName,
     headCanReduce,
     reduceType,
@@ -2232,3 +2233,13 @@ caseResultTypeVia quantified substitution env binder alternatives = do
     else do
       guard (not (escapes reduced))
       pure reduced
+
+-- | A function type with the result after a number of arrows replaced,
+-- and the result representation of the last of those arrows.
+retypeResult :: Int -> Type -> Type -> Type -> Maybe Type
+retypeResult count rep result ty =
+  case ty of
+    TyFun argumentRep resultRep argument inner
+      | count == 1 -> Just (TyFun argumentRep rep argument result)
+      | count > 1 -> TyFun argumentRep resultRep argument <$> retypeResult (count - 1) rep result inner
+    _ -> Nothing

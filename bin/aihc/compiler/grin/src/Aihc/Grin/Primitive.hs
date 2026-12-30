@@ -24,6 +24,7 @@
 module Aihc.Grin.Primitive
   ( primitiveAllocates,
     allocatingPrimitives,
+    arrayPrimitives,
     primitiveHeapWords,
     primitiveInitializes,
     uncheckedByteArrayPrimitive,
@@ -101,7 +102,8 @@ allocatingPrimitives =
 -- | The boxed arrays, whose elements are managed slots. The small-array
 -- family shares their representation. Only the operations that make a new
 -- array are here: a read, a write, a copy between two arrays, and the
--- unsafe freeze and thaw all keep the array they are given.
+-- unsafe freeze and thaw all keep the array they are given. Each
+-- one takes the element count of the new array.
 arrayPrimitives :: [Text]
 arrayPrimitives =
   [ "newArray#",
