@@ -38,6 +38,7 @@ module Aihc.Tc.Monad
     freshSkolemTvOfKind,
     freshEvVar,
     newWanted,
+    newGiven,
     wantedEq,
     getUniqueBoundary,
 
@@ -323,7 +324,7 @@ where
 import Aihc.Parser.Syntax (Extension (..))
 import Aihc.Resolve (ModuleSource, OperatorFixity, PackageId (..), ResolutionNamespace (..), Resolved (..), SourceLocation, displayIdentifier, globalTerm, spanLocationIn)
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
-import Aihc.Tc.Constraint (Ct, CtOrigin (..), TcLevel (..), mkWantedCt)
+import Aihc.Tc.Constraint (Ct (..), CtFlavor (..), CtOrigin (..), TcLevel (..), mkWantedCt)
 import Aihc.Tc.Deriving.References (DerivingReferences)
 import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataConInfoKey, DataFamilyInstanceInfo (..), DataTypeInfo (..), FamilyEquationIndex, InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addFamilyEquationIndex, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyFamilyEquationIndex, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvLocal, instanceEnvLocalForHead, instanceEnvLocalMember, instanceEnvMember, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
@@ -1308,6 +1309,13 @@ newWanted :: CtOrigin -> Maybe SourceSpan -> Pred -> TcM Ct
 newWanted origin sp predicate = do
   evidence <- freshEvVar
   pure (mkWantedCt predicate evidence origin sp)
+
+-- | A given constraint. Its evidence is the predicate itself.
+newGiven :: CtOrigin -> Maybe SourceSpan -> Pred -> TcM Ct
+newGiven origin sp predicate = do
+  given <- newWanted origin sp predicate
+  bindEvidence (ctEvVar given) (EvGiven predicate)
+  pure given {ctFlavor = Given}
 
 -- | A wanted equality that comes from an application.
 wantedEq :: Maybe SourceSpan -> TcType -> TcType -> TcM Ct

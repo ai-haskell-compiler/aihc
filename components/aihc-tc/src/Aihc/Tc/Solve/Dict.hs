@@ -10,6 +10,7 @@
 module Aihc.Tc.Solve.Dict
   ( solveDict,
     solveDictWithGivens,
+    residualDictionary,
     DictResult (..),
     callStackOrigin,
     isDefaultedImplicitParam,
@@ -69,6 +70,15 @@ data DictResult
   | -- | Cannot solve yet; leave in inert set.
     DictStuck !Ct
   deriving (Show)
+
+-- | The part of a wanted dictionary that stays after an attempt to solve it
+-- with the givens.
+residualDictionary :: [Pred] -> Ct -> TcM [Ct]
+residualDictionary givens ct = do
+  result <- solveDictWithGivens givens ct
+  pure $ case result of
+    DictSolved -> []
+    DictStuck stuck -> [stuck]
 
 -- | Attempt to solve a dictionary (class) constraint.
 --
@@ -917,7 +927,7 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
     -- gives @ys := h ': t@. The dependency of @Conv@ can improve @h@ only
     -- after @Head (h ': t)@ reduces to @h@.
     solveContext visited' predicates = do
-      let (equalities, dictionaries) = partition (isEquality . snd) (zip [0 :: Int ..] predicates)
+      let (equalities, dictionaries) = partition (isEqualityPred . snd) (zip [0 :: Int ..] predicates)
       (solvedEqualities, stuckEqualities) <- equalityRounds [] equalities
       dictionaryResults <- dictionaryRounds (8 :: Int) [] dictionaries
       lateResults <- mapM solveOne stuckEqualities
@@ -949,8 +959,6 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
           if null progress || null stuck
             then pure (solved <> progress, stuck)
             else equalityRounds (solved <> progress) stuck
-        isEquality EqPred {} = True
-        isEquality _ = False
 
     solveSubPred visited' pred' = do
       ev <- freshEvVar
