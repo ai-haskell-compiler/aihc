@@ -13,7 +13,7 @@ Usage: scripts/self-hosting-progress.sh --report FILE [OPTION]...
                   For "blocked", the detail gives the failed dependencies.
   --list FILE     Read the package table from FILE
                   (default: docs/self-hosting-packages.md)
-  --target TARGET Install for TARGET (default: llvm)
+  --target TARGET Install for TARGET (default: linux-amd64)
   -O LEVEL        Install at optimization level LEVEL: 0, 1, 2 or s
                   (default: 0)
   --store DIR     Use DIR as the package store (default: a temporary directory)
@@ -34,7 +34,7 @@ USAGE
 
 report=""
 list_file=""
-target="llvm"
+target="linux-amd64"
 level="0"
 store=""
 log_dir=""

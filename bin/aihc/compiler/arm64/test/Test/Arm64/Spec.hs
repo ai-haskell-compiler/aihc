@@ -5,7 +5,6 @@ module Test.Arm64.Spec (tests) where
 import Aihc.Arm64.Assemble
 import Aihc.Arm64.Lir (compileLirObject, compileLirStatements, elideSlotReloads)
 import Aihc.Arm64.Text (renderArm64Statements)
-import Aihc.Cli.Backend (BackendOutput (..))
 import Aihc.Lir.Lower (appleArm64Target)
 import Aihc.Native (NativeTarget (AppleArm64))
 import System.Environment (getEnv)
@@ -30,8 +29,7 @@ tests = do
           backendClangArguments = ["--target=arm64-apple-darwin"],
           backendRuns = arch == "aarch64" && os == "darwin",
           backendAllocationKey = "macos-arm64",
-          backendSourceExtension = ".o",
-          backendCompile = either (Left . show) (Right . BackendObject) . compileLirObject
+          backendCompile = either (Left . show) Right . compileLirObject
         }
   let assemblyBackend =
         AsmBackend

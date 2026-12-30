@@ -118,8 +118,7 @@ These steps read the profile or a flag of the plan.
 | Copy of small continuations into callers | No | No | Yes | No | The Lir `moduleCopyContinuations` setting |
 | Copy of the evaluation fast paths into each force site | No | No | Yes | Yes | The Lir `moduleInlineForce` setting |
 | Lir simplification (`Aihc.Lir.Simplify`): simplify Boolean switches, rotations, and widths, and remove repeated calculations | No | Yes | Yes | Yes | The Lir `moduleSimplify` setting |
-| LLVM code goal | Fast | Fast | Fast | Small (`optsize`) | `Llvm.SmallCode` |
-| Clang level | `-O0` | `-O1` | `-O2` | `-Os` | The profile, for C sources and LLVM output |
+| Clang level | `-O0` | `-O1` | `-O2` | `-Os` | The profile, for C sources |
 
 The run-time system is always compiled at `-O2`.
 The profile of the program does not change it.
