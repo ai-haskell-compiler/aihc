@@ -766,7 +766,7 @@ data Simpl = Simpl
     -- | How many value arguments the expression under simplification
     -- receives from every use, when it is a right-hand side in leading
     -- position: the call arity of its binding, less the lambdas passed.
-    -- Zero anywhere else. See 'useArities'.
+    -- Zero anywhere else. See 'callArityAnalysis'.
     spCredit :: !Int,
     -- | Whether a lambda of the binding has been passed. A lambda with a
     -- credit is entered at most once per call only inside the first
