@@ -3606,7 +3606,7 @@ static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_plain(
 static inline __attribute__((always_inline)) AihcSlot aihc_evacuate_at(
     AihcGcContext *context, AihcSlot slot, unsigned target, unsigned *where) {
   AihcSlot result = aihc_evacuate_plain(context, slot, target, where);
-  if (__builtin_expect(context->snapshot, 0) && *where >= 2 &&
+  if (__builtin_expect(context->snapshot, 0) && *where >= 2 && result != 0 &&
       !(aihc_marker_split && !aihc_object_is_shared(aihc_untag(result)))) {
     /* The local mark of the owner starts again at the roots, so it finds
        each private object that the capability can still use. */
