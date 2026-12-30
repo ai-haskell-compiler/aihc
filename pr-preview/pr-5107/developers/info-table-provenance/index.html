@@ -1831,7 +1831,7 @@ The option is <code>--info-table-map</code> of <code>aihc build</code>.</p>
   The layout in <a href="../info-tables/">Info tables</a> stays the same.</li>
 <li>Each unit gives its own table.
   A unit does not need a whole-program build to give a table.</li>
-<li>The table works with each backend: AMD64, ARM64, LLVM, and WebAssembly.</li>
+<li>The table works with each backend: AMD64, ARM64, and WebAssembly.</li>
 <li>The table works at <code>-N12</code> on the full local step of the self-compile.</li>
 <li>A table entry never contains a span that the compiler guessed.
   If the compiler does not know the span, the entry has no span.</li>
@@ -2160,11 +2160,6 @@ The table of a unit stays internal to the unit.</p>
 <td>ARM64 on Mach-O</td>
 <td><code>__DATA,__aihc_info_src</code>, with <code>no_dead_strip</code></td>
 <td><code>section$start$__DATA$__aihc_info_src</code> and <code>section$end$__DATA$__aihc_info_src</code></td>
-</tr>
-<tr>
-<td>LLVM</td>
-<td>The same section, from the <code>section</code> attribute, and <code>@llvm.used</code></td>
-<td>The same symbols</td>
 </tr>
 <tr>
 <td>WebAssembly</td>

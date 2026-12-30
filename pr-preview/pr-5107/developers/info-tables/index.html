@@ -1293,17 +1293,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#llvm" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        LLVM
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#webassembly" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1608,17 +1597,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#llvm" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        LLVM
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#webassembly" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1669,7 +1647,7 @@ Thus, an object does not contain a copy of its run-time description.</p>
 The collector temporarily uses the header as a forwarding address when it moves an object.
 The run-time system marks a thunk under evaluation with bit 0 of its header.
 The header still points to the thunk table.</p>
-<p>The AMD64, ARM64, LLVM, and WebAssembly backends use the same info table model.
+<p>The AMD64, ARM64, and WebAssembly backends use the same info table model.
 They use the common <code>AihcInfo</code> layout from the native run-time system.</p>
 <h2 id="table-fields">Table fields<a class="headerlink" href="#table-fields" title="Permanent link">&para;</a></h2>
 <p>Each info table contains these fields:</p>
@@ -1936,11 +1914,6 @@ Generated control code reads this field and jumps to the adapter.</p>
 <h3 id="arm64">ARM64<a class="headerlink" href="#arm64" title="Permanent link">&para;</a></h3>
 <p>The ARM64 backend uses the same table contents as the AMD64 backend.
 It emits the tables and entry adapters with ARM64 sections, symbols, and calling conventions.</p>
-<h3 id="llvm">LLVM<a class="headerlink" href="#llvm" title="Permanent link">&para;</a></h3>
-<p>The LLVM backend emits constant values of the <code>%AihcInfo</code> type.
-It puts a <code>tailcc</code> adapter in <code>backend_entry</code> for an enterable object.
-It emits only the constructor tables that the current compilation unit requires.
-Linked constructor table names keep constructor identities equal across compilation units.</p>
 <h3 id="webassembly">WebAssembly<a class="headerlink" href="#webassembly" title="Permanent link">&para;</a></h3>
 <p>The WebAssembly backend emits the same fields in WebAssembly assembly data.
 Its pointers are 32 bits and its counts, kind values, and flags are one byte each.

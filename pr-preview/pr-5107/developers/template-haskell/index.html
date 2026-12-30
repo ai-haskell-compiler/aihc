@@ -1802,7 +1802,7 @@ For each module, the compiler starts the image and loads the objects of the spli
 The compiler applies the relocations itself, as for the native engine of the repl.
 Thus, no linker runs for a module.</p>
 <p>The image cannot load all objects.
-For the <code>llvm</code> target, for <code>--lto</code>, and for a package with <code>capi</code> imports, the compiler links one executable for each module.</p>
+For <code>--lto</code> and for a package with <code>capi</code> imports, the compiler links one executable for each module.</p>
 <h2 id="execution-model">Execution model<a class="headerlink" href="#execution-model" title="Permanent link">&para;</a></h2>
 <h3 id="base-image">Base image<a class="headerlink" href="#base-image" title="Permanent link">&para;</a></h3>
 <p>The base image contains the run-time system, <code>template-haskell</code>, and the dependency closure.

@@ -1627,10 +1627,6 @@ See <a href="../command-line/">Command line</a> for the options.</p>
 <td>Native code for Linux on each AMD64 processor.</td>
 </tr>
 <tr>
-<td><code>llvm</code></td>
-<td>LLVM IR, compiled with Clang.</td>
-</tr>
-<tr>
 <td><code>wasm32-wasip3</code></td>
 <td>WebAssembly with the WASI preview 3 interface.</td>
 </tr>
@@ -1639,7 +1635,8 @@ See <a href="../command-line/">Command line</a> for the options.</p>
 <p>The code of <code>linux-amd64</code> needs a processor with LZCNT, BMI1, BMI2, FMA3, and POPCNT.
 Intel processors have these instructions since Haswell (2013), and AMD processors since Excavator (2015).
 Use <code>linux-amd64-portable</code> for a program that must also run on an older processor.
-Both targets need glibc 2.36 or later for a position-independent executable.</p>
+With both targets, a position-independent executable that uses the shared glibc needs glibc 2.36 or later.
+A static executable does not have this limit.</p>
 <p>The default target is the native target of the host.
 Use <code>--target</code> to select a different target:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>aihc<span class="w"> </span>build<span class="w"> </span>Main.hs<span class="w"> </span>--target<span class="w"> </span>wasm32-wasip3<span class="w"> </span>--output<span class="w"> </span>hello.wasm

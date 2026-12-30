@@ -1517,7 +1517,7 @@
 
 <h1 id="foreign-callbacks">Foreign callbacks<a class="headerlink" href="#foreign-callbacks" title="Permanent link">&para;</a></h1>
 <p>AIHC supports <code>foreign import ccall "wrapper"</code> and <code>foreign import ccall "dynamic"</code> on its compiled backends.
-These backends include <code>wasm32-wasip3</code>, Apple ARM64, Linux AMD64, and LLVM.
+These backends include <code>wasm32-wasip3</code>, Apple ARM64, and Linux AMD64.
 The GRIN interpreter does not support these imports.</p>
 <p>A wrapper converts a Haskell function or IO action to a C function pointer.
 A dynamic import calls a C function pointer.

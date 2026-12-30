@@ -1845,7 +1845,7 @@ A program that counts finalizers, as reactive-banana does, gets a different resu
 <li>Make <code>performMinorGC</code> and <code>performMajorGC</code> start a collection.</li>
 <li>Keep the pause bound of <a href="https://github.com/ai-haskell-compiler/aihc/blob/main/docs/gc-design.md">gc-design.md</a>.
   The weak pointer work of a minor collection must not depend on the live data in gen2.</li>
-<li>Use one design for the AMD64, ARM64, LLVM, and wasm32 backends, as the collector does.</li>
+<li>Use one design for the AMD64, ARM64, and wasm32 backends, as the collector does.</li>
 </ul>
 <h2 id="non-goals">Non-goals<a class="headerlink" href="#non-goals" title="Permanent link">&para;</a></h2>
 <ul>
