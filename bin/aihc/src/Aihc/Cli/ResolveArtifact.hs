@@ -30,7 +30,7 @@ module Aihc.Cli.ResolveArtifact
   )
 where
 
-import Aihc.Fc.ByteBuffer (byteBufferSize, newByteBufferOf, putArray, putText, putTexts, putWord, takeByteBuffer)
+import Aihc.Cbor.Buffer (byteBufferSize, newByteBufferOf, putArray, putText, putTexts, putWord, takeByteBuffer)
 import Aihc.Parser.Syntax (FixityAssoc (..))
 import Aihc.Resolve (Entity (..), ExportTables (..), Exports, GlobalName (..), LocalId (..), OperatorFixity (..), PackageId (..), ResolutionNamespace (..), exportsFromTables, exportsTables)
 import Control.Monad (forM_)

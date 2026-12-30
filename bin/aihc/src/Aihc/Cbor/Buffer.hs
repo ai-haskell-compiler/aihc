@@ -6,7 +6,7 @@
 --
 -- The buffer is in 'ST'. Thus an encoder is a pure function that uses
 -- 'Control.Monad.ST.runST', and the type checker proves that it is pure.
-module Aihc.Fc.ByteBuffer
+module Aihc.Cbor.Buffer
   ( ByteBuffer,
     newByteBuffer,
     newByteBufferOf,
