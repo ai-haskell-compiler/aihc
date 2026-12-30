@@ -1,0 +1,23 @@
+tests/reject/faces.cub:2:38: The branch does not start at the base.
+  Base:   x
+  Branch: y
+tests/reject/faces.cub:5:54: Two branches do not agree where their faces are both true.
+  First face:  i=0
+  Second face: i=0
+tests/reject/faces.cub:8:12: Two branches do not agree where their faces are both true.
+  First face:  i=0
+  Second face: i=0
+tests/reject/faces.cub:11:23: The equivalence does not move the branch to the base.
+  Base:   true
+  Branch: false
+tests/reject/faces.cub:14:7: `glue` has no branch for the face i=1.
+tests/reject/faces.cub:17:7: The type has no branch for the face i=1.
+tests/reject/faces.cub:23:7: The ends of the path are not equal by evaluation.
+  Left end:  glue unit [i=0. a]
+  Right end: glue unit [i=0. b]
+tests/reject/faces.cub:28:7: The ends of the path are not equal by evaluation.
+  Left end:  Glue Unit [i=0. A, e]
+  Right end: Glue Unit []
+tests/reject/faces.cub:32:7: The ends of the path are not equal by evaluation.
+  Left end:  Glue Unit []
+  Right end: Glue Unit [i=0. A, e]

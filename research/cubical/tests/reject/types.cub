@@ -1,0 +1,14 @@
+def wrongResult : cast Bool Bool notPath true = true := refl
+def constantPath : true = false := \i. true
+def wrongEnd : Path (i. notPath i) true true := refl
+def variableAsTerm : Bool = Bool := \i. i
+def noName : Bool -> Bool := \_. _
+def not : Bool := true
+
+-- An unknown type stops `coe`, also if the type line is constant.
+def constantLine (A : U 0) (x : A) : coe 0 1 (i. A) x = x := refl
+
+-- Univalence for the identity is not the constant path by evaluation.
+def uaIdentity : ua Bool Bool (idEquiv Bool) = (\i. Bool) := refl
+
+def notInjective : Bool = Nat := ua Bool Nat (\b. zero, \y. ((true, refl), \z. refl))

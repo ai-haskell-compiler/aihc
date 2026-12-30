@@ -1,0 +1,32 @@
+def start (A : U 0) (x y : A) (p : x = y) : y = x :=
+  \i. hcom 0 1 A [i=0 j. p j; i=1 j. y] x
+
+def overlap : Bool = Bool :=
+  \i. hcom 0 1 (U 0) [i=0 j. Bool; i=0 j. notPath j] Bool
+
+def coverOverlap : Bool = Bool :=
+  \i. Glue Bool [i=0. Bool, idEquiv Bool; i=0. Bool, isoToEquiv Bool Bool not not notnot notnot]
+
+def wrongImage : Path (i. notPath i) true true :=
+  \i. glue true [i=0. true; i=1. true]
+
+def noBranch : Path (i. notPath i) true false :=
+  \i. glue false [i=0. true]
+
+def noFace : Path (i. Glue Bool [i=0. Bool, idEquiv Bool]) true (glue true []) :=
+  \i. glue true [i=0. true; i=1. true]
+
+-- The two sides have the same base, but they are different on the face. The
+-- error must be at `refl`, thus it must say that the sides are not equal.
+def sameBase (A : U 0) (e : isEquiv A Unit (\x. unit)) (a b : A) (p : a = b) :
+    Path (i. (glue unit [i=0. a] : Glue Unit [i=0. A, (\x. unit, e)]) = glue unit [i=0. b]) p refl :=
+  \i. refl
+
+-- One side has a face that the other side does not have.
+def moreFaces (A : U 0) (e : Equiv A Unit) :
+    Path (i. Glue Unit [i=0. A, e] = Glue Unit []) (\j. Glue Unit [j=0. A, e]) refl :=
+  \i. refl
+
+def fewerFaces (A : U 0) (e : Equiv A Unit) :
+    Path (i. Glue Unit [] = Glue Unit [i=0. A, e]) (\j. Glue Unit [j=1. A, e]) refl :=
+  \i. refl
