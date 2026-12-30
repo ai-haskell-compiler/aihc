@@ -102,7 +102,7 @@ These steps run in each profile, `-O0` also.
 | Dead code removal | `Aihc.Grin.Dce` | Remove the definitions that no public value reaches. |
 | Heap reservations | `Aihc.Grin.Heap` | Merge the heap reservations between two safe points. |
 | Identical functions | `Aihc.Grin.Merge` | Merge the functions that are the same after a change of variable names. |
-| Tail callees | `Aihc.Lir.Lower` | Merge a function with the tail callees that only it reaches. Change a self tail call into a loop. |
+| Tail callees | `Aihc.Lir.Lower.Copies` | Merge a function with the tail callees that only it reaches. Change a self tail call into a loop. |
 | Lir preparation | `Aihc.Lir.Inline` | Resolve constants and inline the Lir `inline` functions. Then remove common subexpressions and thread constant branches. |
 | Copy forwarding | `Aihc.Native.Lir` | Remove copies of pointers and integers. Native back end only. |
 

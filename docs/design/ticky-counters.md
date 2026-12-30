@@ -29,7 +29,7 @@ The counts must be exact, also with 12 capabilities.
 | `AIHC_RTS_STATS` | Total allocation, GC count, GC time | Totals only |
 
 The allocation counters are in `countAllocation` in
-`bin/aihc/compiler/lir/src/Aihc/Lir/Lower.hs`. Each unit has a table
+`bin/aihc/compiler/lir/src/Aihc/Lir/Lower/Instrument.hs`. Each unit has a table
 (`AihcAllocationTable`). The first count of a unit registers the table with
 the runtime (`aihc_allocation_profile_register`). The ticky design keeps the
 table and the registration, and it corrects the two limits in the first row.
