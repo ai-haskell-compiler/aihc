@@ -235,6 +235,7 @@ tests =
                        testCase "reuses the store packages that cannot run splices in each splice mode" (test_buildSpliceModeReusesStore coreStore),
                        testCase "reuses the modules that import a store package of the same build" (test_buildReusesAfterStorePackage optimizedStore),
                        testCase "compiles again when the package stamp does not agree with the library or the artifacts" (test_buildPackageStamp coreStore),
+                       testCase "compiles a module again when an earlier build with an error changed the interface below" (test_buildAfterError optimizedStore),
                        testCase "checks a module again when the set of visible instances changes, but not for a new import below" (test_buildVisibleFacts coreStore),
                        testCase "checks the interfaces of the store entry that the build uses" (test_buildOtherStoreEntry optimizedStore),
                        testCase "finds the store entries when the store is also the build root" test_stampStoreIsBuildRoot,
@@ -4830,6 +4831,34 @@ test_buildPackageStamp getStore =
     writeMiddle ""
     rebuilt <- try (executables ["two"]) :: IO (Either SomeException ())
     assertBool "the module above does not see the instance" (either (const True) (const False) rebuilt)
+
+-- | A build with an error writes the artifacts of the modules that have no
+-- error, but not the package stamp. The next build must not take a module from
+-- that stamp when an optimizer interface below changed. Without the check, the
+-- object keeps the inlined code of the first build.
+test_buildAfterError :: IO SeedStore -> Assertion
+test_buildAfterError getStore =
+  withBuildPackageSandbox getStore "aihc-build-after-error" $ \sandbox buildRoot options -> do
+    let root = sandboxRoot sandbox </> "source"
+        run = build options {buildInput = root, buildOptimization = O1}
+        writeValue value = writeFile (root </> "Value.hs") ("module Value (value) where\n{-# INLINE value #-}\nvalue :: Int\nvalue = " <> value <> "\n")
+        writeUser body = writeFile (root </> "User.hs") ("module User (user) where\nimport Value (value)\nuser :: Int\nuser = " <> body <> "\n")
+    createDirectoryIfMissing True root
+    writeFile (root </> "after.cabal") . unlines $
+      ["cabal-version: 3.0", "name: after", "version: 0.1.0.0", "build-type: Simple", "executable after", "  main-is: Main.hs", "  other-modules: User, Value", "  build-depends: base", "  default-language: Haskell2010"]
+    writeFile (root </> "Main.hs") "module Main (main) where\nimport User (user)\nmain :: IO ()\nmain = print user\n"
+    writeValue "7"
+    writeUser "value + 1"
+    void run
+    writeValue "8"
+    writeUser "value + missing"
+    failed <- try run :: IO (Either SomeException [FilePath])
+    assertBool "the build with an error fails" (either (const True) (const False) failed)
+    writeUser "value + 1"
+    void run
+    (status, stdout, _) <- readProcessWithExitCode (buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin" </> "after") [] ""
+    assertEqual "exit status" ExitSuccess status
+    assertEqual "stdout" "9\n" stdout
 
 -- | A build compiles a store package in a staging directory, and the
 -- modules of a local package that import it read its optimizer interfaces

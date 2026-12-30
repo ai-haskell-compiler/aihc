@@ -1238,9 +1238,10 @@ runTypeUnit context runtimes runtime = do
   dependencyResolveResults <- readDependencyResults runtimeResolveResult runtimes (sourceUnitDependencies unit)
   let below = minimum (SameFacts : map typeUnitSame dependencyResults)
       settled = all typeUnitSettled dependencyResults
-      -- The unit has no splice, thus it cannot name a private value. If an
-      -- optimizer interface below can still change, the unit must look at the
-      -- interfaces that its objects used.
+      -- The unit has no splice, thus it cannot name a private value. The
+      -- facts do not show a change of an optimizer interface. Such a change
+      -- can also come from an earlier build that failed. Thus a unit whose
+      -- objects used an interface compares its own stamps.
       unchanged =
         [ recorded
         | recorded <- maybe [] pure (runtimeRecorded runtime),
@@ -1248,7 +1249,7 @@ runTypeUnit context runtimes runtime = do
           resolveUnitSame resolvedOutput,
           all resolveUnitSame dependencyResolveResults,
           below /= FactsDiffer,
-          settled || not (recordedInterfaces recorded)
+          not (recordedInterfaces recorded)
         ]
   case unchanged of
     recorded : _ -> do

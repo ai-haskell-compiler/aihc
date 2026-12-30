@@ -382,7 +382,7 @@ The stamp of a unit records no modification time and no path of the build direct
 Thus two builds of one plan give the same store, in each directory and at each time.
 The build root also keeps `file-digests.cbor`, one table with the size, the modification time, and the digest of each file that the stamps of its packages name.
 A later build reads a file again only when its size or its modification time is not the one in the table.
-The table prevents work only: without it, the next build reads each file again.
+The table prevents work only: without it, the next build reads each file that it must compare with the stamp of a unit.
 The store has no such table, because no build checks the stamps of a store package.
 Each local package also keeps `package-stamp.cbor`.
 It has the digest of all that the units have in common: the options, the names of the units, and the state of each package that they can import.
@@ -390,7 +390,8 @@ For each unit, it has the digests of the sources, and the size and the modificat
 A unit whose sources and artifacts are the same, and whose units below are all the same, gets no task.
 The changed units and the units above them have tasks.
 A changed unit can give the same scopes and the same digests of all visible facts as before.
-Then a unit above it, with the same sources and artifacts, takes its result from the package stamp also.
+Then a unit above it, with the same sources and artifacts, also takes its result from the package stamp.
+This is not possible for a unit whose objects used optimizer interfaces, because those interfaces can be different.
 Otherwise, the unit above compares its own stamps.
 A unit with a splice is not in the package stamp.
 Like the table, the package stamp prevents work only.
