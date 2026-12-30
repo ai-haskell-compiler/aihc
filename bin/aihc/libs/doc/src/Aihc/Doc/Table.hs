@@ -32,8 +32,10 @@ module Aihc.Doc.Table
 where
 
 import Aihc.Doc.Comment
+import Aihc.Doc.Span
 import Aihc.Parser.SourceMap (SourceLocation (..))
 import Aihc.Parser.Syntax
+import Aihc.Resolve.Types (knownSourceSpan)
 import Control.Applicative ((<|>))
 import Control.Monad (forM, forM_, void)
 import Control.Monad.Trans.State.Strict (State, evalState, execState, gets, modify', state)
@@ -155,7 +157,7 @@ moduleDocs sourceName extensions source locate modu =
   where
     comments = declarationDocComments sourceName extensions source (mapMaybe (fst . peelDecl) (moduleDecls modu))
     walk = do
-      let headSpan = moduleHead modu >>= known . moduleHeadSourceSpan
+      let headSpan = moduleHead modu >>= knownSourceSpan . moduleHeadSourceSpan
       header <- claimNext headSpan
       forM_ header $ \text -> modifyDocs (\docs -> docs {moduleDocsHeader = Just text})
       -- The comments in the export list are not documentation of a
@@ -163,11 +165,6 @@ moduleDocs sourceName extensions source locate modu =
       forM_ headSpan $ \span' ->
         modify' (\st -> st {walkIndex = snd (claimBetween span' (walkIndex st))})
       mapM_ topDecl (moduleDecls modu)
-
-known :: SourceSpan -> Maybe SourceSpan
-known span'
-  | span' == noSourceSpan = Nothing
-  | otherwise = Just span'
 
 modifyDocs :: (ModuleDocs -> ModuleDocs) -> Walk ()
 modifyDocs change = modify' (\st -> st {walkDocs = change (walkDocs st)})
@@ -230,14 +227,6 @@ recordInstance head' doc =
     modifyDocs (\docs -> docs {moduleDocsInstances = Map.insert (instanceHeadKey head') text (moduleDocsInstances docs)})
 
 -- Declarations -----------------------------------------------------------------
-
-peelDecl :: Decl -> (Maybe SourceSpan, Decl)
-peelDecl decl =
-  case decl of
-    DeclSourceSpan span' inner ->
-      let (found, inner') = peelDecl inner
-       in (found <|> known span', inner')
-    _ -> (Nothing, decl)
 
 startColumn :: Maybe SourceSpan -> Walk Int
 startColumn span' = gets (\st -> maybe 0 (walkColumn st) span')
@@ -317,31 +306,6 @@ positionDocs column spans = do
     pure ((,) position <$> doc)
   pure [found | Just found <- docs]
 
-typeSpan :: Type -> Maybe SourceSpan
-typeSpan ty =
-  case ty of
-    TSourceSpan span' _ -> known span'
-    _ -> Nothing
-
--- | The arguments and the result of a function type.
-functionArms :: Type -> [Type]
-functionArms ty =
-  case ty of
-    TSourceSpan _ inner
-      | isSpine inner -> functionArms inner
-    TForall _ inner -> functionArms inner
-    TContext _ inner -> functionArms inner
-    TFun _ argument result -> argument : functionArms result
-    _ -> [ty]
-  where
-    isSpine inner =
-      case inner of
-        TSourceSpan _ _ -> True
-        TForall _ _ -> True
-        TContext _ _ -> True
-        TFun {} -> True
-        _ -> False
-
 dataLike :: Maybe SourceSpan -> Int -> BinderHead UnqualifiedName -> [DataConDecl] -> Walk ()
 dataLike span' column head' constructors = do
   (doc, ()) <- documented 0 span' (mapM_ (constructor column) constructors)
@@ -354,8 +318,8 @@ dataLike span' column head' constructors = do
 -- record constructor gets only a @-- |@ comment.
 constructor :: Int -> DataConDecl -> Walk ()
 constructor column con = do
-  let (span', inner) = peelCon con
-      bangSpan bang = known (bangSourceSpan bang) <|> typeSpan (bangType bang)
+  let (span', inner) = peelDataCon con
+      bangSpan bang = knownSourceSpan (bangSourceSpan bang) <|> typeSpan (bangType bang)
       plain name bangs = do
         (doc, args) <- documented column span' (positionDocs column (map bangSpan bangs))
         record DocTerm name doc
@@ -378,22 +342,15 @@ constructor column con = do
         record DocTerm name doc
         recordArgs DocTerm name args
     _ -> void (documented column span' (pure ()))
-  where
-    peelCon given =
-      case given of
-        DataConSourceSpan span' inner ->
-          let (found, inner') = peelCon inner
-           in (found <|> known span', inner')
-        _ -> (Nothing, given)
 
 field :: Int -> FieldDecl -> Walk ()
 field column fieldDecl = do
-  (doc, ()) <- documented column (known (fieldSourceSpan fieldDecl)) (pure ())
+  (doc, ()) <- documented column (knownSourceSpan (fieldSourceSpan fieldDecl)) (pure ())
   forM_ (fieldNames fieldDecl) $ \name -> record DocTerm name doc
 
 classItem :: Int -> ClassDeclItem -> Walk ()
 classItem classColumn item = do
-  let (span', inner) = peel item
+  let (span', inner) = peelClassItem item
   case inner of
     ClassItemTypeSig names ty -> do
       column <- startColumn span'
@@ -403,10 +360,3 @@ classItem classColumn item = do
     ClassItemDataFamilyDecl family' ->
       documented classColumn span' (pure ()) >>= record DocType (binderHeadName (dataFamilyDeclHead family')) . fst
     _ -> pure ()
-  where
-    peel given =
-      case given of
-        ClassItemSourceSpan span' inner ->
-          let (found, inner') = peel inner
-           in (found <|> known span', inner')
-        _ -> (Nothing, given)

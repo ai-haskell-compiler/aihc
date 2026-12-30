@@ -17,10 +17,7 @@ module Aihc.Haddock.Render
     renderTyVarBinder,
     renderContext,
     renderForall,
-    functionTypeArms,
-    peelTypeAnnotations,
     typeHeadName,
-    typeSpan,
     knownSourceSpan,
     isOperatorName,
   )
@@ -93,28 +90,6 @@ renderForall binders =
     [] -> ""
     _ -> "forall " <> T.unwords (map renderTyVarBinder binders) <> ". "
 
--- | The arms of a function type: each argument followed by the result. Outer
--- annotations, quantifiers and contexts are skipped, matching how Haddock
--- numbers argument documentation. Each arm keeps its own annotation so it can
--- be located in the source.
-functionTypeArms :: Type -> [Type]
-functionTypeArms ty =
-  case ty of
-    TSourceSpan _ inner
-      | isSpine inner -> functionTypeArms inner
-    TForall _ inner -> functionTypeArms inner
-    TContext _ inner -> functionTypeArms inner
-    TFun _ arg result -> arg : functionTypeArms result
-    _ -> [ty]
-  where
-    isSpine inner =
-      case inner of
-        TSourceSpan _ _ -> True
-        TForall _ _ -> True
-        TContext _ _ -> True
-        TFun {} -> True
-        _ -> False
-
 peelTypeAnnotations :: Type -> Type
 peelTypeAnnotations ty =
   case ty of
@@ -131,11 +106,5 @@ typeHeadName ty =
     TInfix _ name _ _ -> Just (nameText name)
     TKindSig inner _ -> typeHeadName inner
     TTypeApp fun _ -> typeHeadName fun
-    _ -> Nothing
-
-typeSpan :: Type -> Maybe SourceSpan
-typeSpan ty =
-  case ty of
-    TSourceSpan ann _ -> knownSourceSpan ann
     _ -> Nothing
 
