@@ -47,7 +47,6 @@ module Aihc.Cli.BuildStamp
     writeRecord,
     stampFiles,
     stampExternalFiles,
-    stampedPath,
     storeEntryName,
     UsedPackages,
     usedPackages,

@@ -46,7 +46,6 @@ module Aihc.Grin
     widenLimit,
     pointsToStats,
     rewriteWithPointsTo,
-    totalPointsToRewrites,
     lintProgram,
     lintCpsProgram,
     lintGcProgram,
@@ -86,7 +85,7 @@ import Aihc.Grin.Lint (GrinLintError (..), lintCpsProgram, lintGcProgram, lintNo
 import Aihc.Grin.Lower (finishGrinProgram, lowerCompactProgram, lowerProgram)
 import Aihc.Grin.Merge (mergeIdenticalFunctions, mergeIdenticalPlainFunctions)
 import Aihc.Grin.Parser (GrinParseError, parseExpr, parseProgram, renderParseError)
-import Aihc.Grin.PointsTo (PointsTo, PointsToRewrites (..), PointsToStats (..), analyzePointsTo, analyzePointsToWith, pointsToStats, rewriteWithPointsTo, totalPointsToRewrites, widenLimit)
+import Aihc.Grin.PointsTo (PointsTo, PointsToRewrites (..), PointsToStats (..), analyzePointsTo, analyzePointsToWith, pointsToStats, rewriteWithPointsTo, widenLimit)
 import Aihc.Grin.Pretty (prettyProgram, prettyProgramSections)
 import Aihc.Grin.Syntax
 import Aihc.Grin.Enumerate (enumerateEvalApply)

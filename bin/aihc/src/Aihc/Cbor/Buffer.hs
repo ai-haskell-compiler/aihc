@@ -21,7 +21,6 @@ module Aihc.Cbor.Buffer
     putArray,
 
     -- * Items without a CBOR form
-    putRaw,
     putRawText,
     putWord32,
     putVariableWord,

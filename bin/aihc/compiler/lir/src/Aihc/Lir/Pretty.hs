@@ -1,14 +1,10 @@
 -- | Human-readable Lir rendering. "Aihc.Lir.Parser" reads this format back.
 module Aihc.Lir.Pretty
-  ( prettyModule,
-    prettyFunction,
-    prettyOperation,
-    prettyTerminator,
+  ( prettyFunction,
     prettyType,
     prettySymbol,
     prettyVar,
     prettyLabel,
-    prettyOperand,
     prettyLiteral,
     prettyQuoted,
     renderModule,

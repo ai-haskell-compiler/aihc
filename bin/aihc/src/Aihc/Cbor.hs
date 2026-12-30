@@ -13,7 +13,6 @@ module Aihc.Cbor
     cborBytes,
     cborInt,
     cborInteger,
-    cborMajor,
     getArrayLength,
     getText,
     getBytes,

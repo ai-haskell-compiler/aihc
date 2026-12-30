@@ -12,14 +12,10 @@ module Aihc.Cli.Coverage
     ModuleCoverage (..),
     Summary (..),
     readTixFile,
-    parseTix,
-    parseMix,
     loadCoverage,
     findMixDirectories,
     summarize,
     renderSummary,
-    renderModuleTable,
-    renderLcov,
     runCoverage,
   )
 where

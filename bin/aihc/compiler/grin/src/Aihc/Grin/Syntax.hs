@@ -45,7 +45,6 @@ module Aihc.Grin.Syntax
     runtimeRepComponents,
     SumLayout (..),
     sumLayout,
-    sumSlotRep,
     grinForeignOperandReps,
     grinForeignCallResultReps,
     foreignTypeRuntimeRep,

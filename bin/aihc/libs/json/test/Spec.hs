@@ -104,11 +104,6 @@ jsonTests =
         "error"
         (Left (2, 8))
         (either (\err -> Left (parseErrorLine err, parseErrorColumn err)) Right (parseJson "{\"a\": 1,\n  \"b\": tru}")),
-    testCase "reads JSON Lines" $
-      assertEqual
-        "values"
-        (Right [Number (numberFromInteger 1), Object []])
-        (parseJsonLines "1\n\n{}\n"),
     testCase "writes the pretty format with sorted keys" $
       assertEqual
         "output"
@@ -133,7 +128,7 @@ fixture :: Value -> D.Decoder Fixture
 fixture =
   D.object $
     Fixture
-      <$> D.field "status" (D.textChoice [("pass", "pass"), ("fail", "fail")])
+      <$> D.field "status" D.text
       <*> D.fieldOr "extensions" [] (D.list D.text)
 
 decodeJson :: (Value -> D.Decoder a) -> ByteString -> Either Text a

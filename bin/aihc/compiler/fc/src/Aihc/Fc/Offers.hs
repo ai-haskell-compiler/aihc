@@ -23,7 +23,6 @@ module Aihc.Fc.Offers
     unitOffers,
     completeProgram,
     expandWrappersWith,
-    expandDictionariesWith,
     isDictionaryApplication,
     isDictionaryFunction,
   )

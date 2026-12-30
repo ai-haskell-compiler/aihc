@@ -14,7 +14,6 @@ module Aihc.Cli.Options
     PlanOptions (..),
     ReplEngine (..),
     ReplOptions (..),
-    defaultReplEngine,
     RunOptions (..),
     NativeSplicePackage,
     SpliceOptions (..),
@@ -26,7 +25,6 @@ module Aihc.Cli.Options
     defaultPlanOptions,
     parseCommandIO,
     parseCommandPure,
-    parserInfo,
     fuzzOptionsParser,
   )
 where

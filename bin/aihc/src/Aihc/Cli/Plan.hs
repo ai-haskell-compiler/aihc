@@ -13,8 +13,6 @@
 module Aihc.Cli.Plan
   ( PlanRow (..),
     PlanRowSource (..),
-    planPackageRows,
-    renderPlanRow,
     runPlan,
   )
 where

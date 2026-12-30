@@ -6,9 +6,7 @@
 -- Use 'Aihc.Json.Value.sortMembers' first to write the keys in sorted order.
 module Aihc.Json.Encode
   ( encode,
-    encodeBuilder,
     encodePretty,
-    encodePrettyBuilder,
     encodeNumber,
   )
 where

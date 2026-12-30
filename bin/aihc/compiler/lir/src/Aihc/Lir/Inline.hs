@@ -20,7 +20,6 @@ module Aihc.Lir.Inline
   ( prepareModule,
     prepareCheckedModule,
     inlineModule,
-    hasInlineFunctions,
     mergeTailCallees,
   )
 where

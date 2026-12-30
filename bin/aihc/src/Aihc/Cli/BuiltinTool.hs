@@ -23,8 +23,6 @@ module Aihc.Cli.BuiltinTool
     Hsc2hsLocator,
     newHsc2hsLocator,
     defaultHsc2hsLocator,
-    builtinHsc2hsVersion,
-    builtinHsc2hsUrl,
   )
 where
 

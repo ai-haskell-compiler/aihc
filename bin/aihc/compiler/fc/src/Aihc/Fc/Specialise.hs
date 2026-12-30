@@ -46,7 +46,6 @@ module Aihc.Fc.Specialise
   ( SpecialiseReport (..),
     specialiseProgram,
     specialiseTopProgram,
-    specialisationLimit,
   )
 where
 
