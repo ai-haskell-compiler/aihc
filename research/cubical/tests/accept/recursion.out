@@ -1,0 +1,8 @@
+now (suc (suc (suc (suc (suc (suc (suc zero)))))))
+collatz (suc zero)
+now (exactly (suc (suc zero)) _)
+now (cons zero (cons (suc zero) (cons (suc (suc zero)) nil)))
+now (suc (suc zero))
+now (suc (suc (suc zero)))
+zero
+now true

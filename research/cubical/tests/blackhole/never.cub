@@ -1,0 +1,5 @@
+-- This type has no constructors, but `never` is a value of it. Thus `elim` must
+-- evaluate the value.
+partial data Never : U 0 :=
+partial def never : Never := never
+run (elim never { } : Partial Nat)

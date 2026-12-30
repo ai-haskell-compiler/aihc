@@ -30,6 +30,9 @@ data Entry
   = -- | The type and the value of a definition, and its code. An erased
     -- definition has no code.
     Definition Term Term (Maybe Code)
+  | -- | The type of a partial definition, and its code. Types cannot use its
+    -- value. There is no code while the checker reads the definition.
+    PartialDefinition Term (Maybe Code)
   | DataType DataInfo
   | -- | A constructor, with the name of its data type.
     ConstructorOf Name
@@ -38,6 +41,8 @@ data DataInfo = DataInfo
   { -- | The type of each parameter, as a function of the parameters before it.
     dataParameters :: [(Mode, Hint, Term)],
     dataLevel :: Int,
+    -- | Is it possible that the evaluation of a value does not stop?
+    dataPartial :: Bool,
     -- | Does the data type have a constructor of paths? Then @hcom@ in the data
     -- type is a value. In other data types, @hcom@ goes into the constructors.
     dataHigher :: Bool,
@@ -73,7 +78,7 @@ emptySignature = Signature Map.empty
 runTimeProgram :: Signature -> Program
 runTimeProgram signature =
   Program
-    { programDefinitions = [(name, code) | (name, Definition _ _ (Just code)) <- Map.toList (entries signature)],
+    { programDefinitions = [(name, code) | (name, entry) <- Map.toList (entries signature), Just code <- [codeOf entry]],
       programConstructors =
         [ (conName constructor, map argMode (conArguments constructor))
         | DataType info <- Map.elems (entries signature),
@@ -81,6 +86,12 @@ runTimeProgram signature =
           null (conDims constructor)
         ]
     }
+  where
+    codeOf entry =
+      case entry of
+        Definition _ _ code -> code
+        PartialDefinition _ code -> code
+        _ -> Nothing
 
 insertEntry :: Name -> Entry -> Signature -> Signature
 insertEntry name entry = Signature . Map.insert name entry . entries
