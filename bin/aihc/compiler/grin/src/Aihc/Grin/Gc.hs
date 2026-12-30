@@ -23,7 +23,7 @@ where
 import Aihc.Grin.Analysis (freeExprVars, maximumProgramVarUnique)
 import Aihc.Grin.Cps (ContinuationFrameKind, CpsGrinError, CpsGrinProgram (..), Enumeration, toCpsGrin)
 import Aihc.Grin.Heap (normalizeHeapReservations)
-import Aihc.Grin.Primitive (primitiveHeapWords, primitiveInitializes, uncheckedByteArrayLimit, uncheckedByteArrayPrimitive, uncheckedByteArrayWords)
+import Aihc.Grin.Primitive (arrayPrimitives, primitiveHeapWords, primitiveInitializes, uncheckedByteArrayLimit, uncheckedByteArrayPrimitive, uncheckedByteArrayWords)
 import Aihc.Grin.Syntax
 import Control.Monad.Trans.State.Strict (State, evalState, get, put)
 import Data.Map.Strict (Map)
@@ -97,24 +97,7 @@ reservationHelpers :: [([Text], Text, Int)]
 reservationHelpers =
   [ (["newByteArray#", "newPinnedByteArray#", "newAlignedPinnedByteArray#"], "aihcByteArrayWords#", 3),
     (["resizeMutableByteArray#"], "aihcResizeByteArrayWords#", 2),
-    (arrayCountPrimitives, "aihcArrayWords#", 1)
-  ]
-
--- | The boxed-array primitives that allocate an array of a given element
--- count. The small-array family shares the representation and the helper.
-arrayCountPrimitives :: [Text]
-arrayCountPrimitives =
-  [ "newArray#",
-    "cloneArray#",
-    "cloneMutableArray#",
-    "freezeArray#",
-    "thawArray#",
-    "newSmallArray#",
-    "cloneSmallArray#",
-    "cloneSmallMutableArray#",
-    "freezeSmallArray#",
-    "thawSmallArray#",
-    "resizeSmallMutableArray#"
+    (arrayPrimitives, "aihcArrayWords#", 1)
   ]
 
 insertDynamicFunction :: GrinFunction -> State Int GrinFunction
@@ -219,7 +202,7 @@ dynamicReservation name arguments = case (name, arguments) of
   ("newSmallArray#", [count, _]) -> arrayWords count
   ("resizeSmallMutableArray#", [_, count, _]) -> arrayWords count
   (_, [_, _, count])
-    | name `elem` arrayCountPrimitives -> arrayWords count
+    | name `elem` arrayPrimitives -> arrayWords count
   _ -> Nothing
   where
     literal = GrinLitValue . GrinLitInt IntRep

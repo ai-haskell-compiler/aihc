@@ -97,7 +97,7 @@ compileLirModuleFor goal lirModule =
                 <> [renderSymbol (globalName global) <> " = internal global " <> renderType (globalType global) <> " " <> zeroValue (globalType global) | ItemGlobal global <- items]
                 <> concatMap renderData [dataItem | ItemData dataItem <- items]
                 <> renderInfoSources [symbol | ItemInfoSources symbol <- items]
-                <> [ "@" <> quote (trapMessageName index) <> " = private constant [" <> tshow (BS.length bytes) <> " x i8] c\"" <> escapeBytes bytes <> "\""
+                <> [ "@" <> quote (trapMessageName index) <> " = private constant [" <> T.show (BS.length bytes) <> " x i8] c\"" <> escapeBytes bytes <> "\""
                    | (message, index) <- Map.toAscList traps,
                      let bytes = Text.encodeUtf8 (message <> "\n")
                    ]
@@ -105,7 +105,7 @@ compileLirModuleFor goal lirModule =
                 <> concat functions
                 <> concatMap (uncurry renderCallShim) (Map.toAscList shims)
                 <> attributeGroups goal
-                <> ["!" <> tshow index <> " = " <> body | (body, index) <- sortOn snd (Map.toList metadata)]
+                <> ["!" <> T.show index <> " = " <> body | (body, index) <- sortOn snd (Map.toList metadata)]
             )
         )
     Left errors -> Left (LlvmLirLintErrors errors)
@@ -252,7 +252,7 @@ declareExtern external =
 -- name. Without partitions, LLVM still writes a private value with a
 -- temporary label, so the name does not go into the symbol table.
 trapMessageName :: Int -> Text
-trapMessageName index = "aihc_lir_trap_" <> tshow index
+trapMessageName index = "aihc_lir_trap_" <> T.show index
 
 -- | The attribute groups of the module. Every function definition and
 -- declaration carries 'functionAttributes', and the trap blocks call
@@ -312,25 +312,25 @@ renderData dataItem =
       <> " }> <{ "
       <> T.intercalate ", " (map (\(ty, value) -> ty <> " " <> value) fields)
       <> " }>, align "
-      <> tshow (dataAlignment dataItem)
+      <> T.show (dataAlignment dataItem)
   ]
   where
     fields = map renderField (dataFields dataItem)
     renderField field =
       case field of
         DataIntConstant _ constant -> unresolvedConstant constant
-        DataInt I1 value -> ("i8", tshow (value .&. 1))
+        DataInt I1 value -> ("i8", T.show (value .&. 1))
         DataInt ty value -> (renderType ty, renderInteger ty value)
         DataFloat ty value -> (renderType ty, renderFloat ty value)
         DataSymbol target 0 -> ("ptr", renderSymbol target)
-        DataSymbol target addend -> ("ptr", "getelementptr (i8, ptr " <> renderSymbol target <> ", i64 " <> tshow addend <> ")")
+        DataSymbol target addend -> ("ptr", "getelementptr (i8, ptr " <> renderSymbol target <> ", i64 " <> T.show addend <> ")")
         DataNull -> ("ptr", "null")
         DataWordConstant constant -> unresolvedConstant constant
-        DataWord value -> ("i64", tshow value)
+        DataWord value -> ("i64", T.show value)
         DataCode Nothing -> ("ptr", "null")
         DataCode (Just target) -> ("ptr", renderSymbol target)
-        DataBytes bytes -> ("[" <> tshow (BS.length bytes) <> " x i8]", "c\"" <> escapeBytes bytes <> "\"")
-        DataZero count -> ("[" <> tshow count <> " x i8]", "zeroinitializer")
+        DataBytes bytes -> ("[" <> T.show (BS.length bytes) <> " x i8]", "c\"" <> escapeBytes bytes <> "\"")
+        DataZero count -> ("[" <> T.show count <> " x i8]", "zeroinitializer")
 
 -- | The address of the table of info table sources of a unit, in the
 -- registry section. See 'InfoSourcesSection' of the native backends. The
@@ -343,13 +343,13 @@ renderInfoSources symbols =
   | (index, symbol) <- zip [0 :: Int ..] symbols
   ]
     <> [ "@llvm.used = appending global ["
-           <> tshow (length symbols)
+           <> T.show (length symbols)
            <> " x ptr] ["
            <> T.intercalate ", " ["ptr " <> entry index | index <- [0 .. length symbols - 1]]
            <> "], section \"llvm.metadata\""
        ]
   where
-    entry index = "@aihc_info_sources_entry_" <> tshow index
+    entry index = "@aihc_info_sources_entry_" <> T.show index
     sectionName
       | System.os == "darwin" = "__DATA,__aihc_info_src,regular,no_dead_strip"
       | otherwise = "aihc_info_sources"
@@ -447,8 +447,8 @@ zeroValue ty
 renderInteger :: Type -> Integer -> Text
 renderInteger ty value
   | ty == I1 = if value .&. 1 == 1 then "true" else "false"
-  | wrapped >= 2 ^ (bits - 1) = tshow (wrapped - 2 ^ bits)
-  | otherwise = tshow wrapped
+  | wrapped >= 2 ^ (bits - 1) = T.show (wrapped - 2 ^ bits)
+  | otherwise = T.show wrapped
   where
     bits = typeBits ty
     wrapped = value `mod` (2 ^ bits)
@@ -519,7 +519,7 @@ fresh :: M Text
 fresh = do
   state <- get
   put state {stateNextTemp = stateNextTemp state + 1}
-  pure ("%t" <> tshow (stateNextTemp state))
+  pure ("%t" <> T.show (stateNextTemp state))
 
 emit :: Text -> M ()
 emit line = modify' $ \state -> state {stateOpenRev = ("  " <> line) : stateOpenRev state}
@@ -547,7 +547,7 @@ trapBlock message = do
   pure (trapBlockName index)
 
 trapBlockName :: Int -> Text
-trapBlockName index = quote ("trap." <> tshow index)
+trapBlockName index = quote ("trap." <> T.show index)
 
 -- | The reference to a metadata node, which the module defines once.
 metadataNode :: Text -> M Text
@@ -560,7 +560,7 @@ metadataNode body = do
         let index = Map.size (stateMetadata state)
         put state {stateMetadata = Map.insert body index (stateMetadata state)}
         pure index
-  pure ("!" <> tshow index)
+  pure ("!" <> T.show index)
 
 -- | The branch weight metadata of a terminator whose edges are each likely
 -- or unlikely, in the order the terminator names them. A terminator whose
@@ -569,7 +569,7 @@ branchWeights :: [Bool] -> M Text
 branchWeights unlikely
   | and unlikely || not (or unlikely) = pure ""
   | otherwise = do
-      node <- metadataNode ("!{!\"branch_weights\", " <> T.intercalate ", " ["i32 " <> tshow (if cold then 1 else likelyWeight) | cold <- unlikely] <> "}")
+      node <- metadataNode ("!{!\"branch_weights\", " <> T.intercalate ", " ["i32 " <> T.show (if cold then 1 else likelyWeight) | cold <- unlikely] <> "}")
       pure (", !prof " <> node)
 
 -- | The weights of a two-way branch whose first edge is the unlikely one.
@@ -606,7 +606,7 @@ hasStackArguments signature =
 -- start with @.L@, because a partition of the LTO link can call a shim that
 -- another partition defines.
 callShimName :: Int -> Text
-callShimName index = "@" <> quote ("aihc_lir_call_" <> tshow index)
+callShimName index = "@" <> quote ("aihc_lir_call_" <> T.show index)
 
 -- | A @tailcc@ callee removes its stack arguments, and the caller then moves
 -- the stack pointer back. At -O0, LLVM for AArch64 can put a spill reload
@@ -626,7 +626,7 @@ renderCallShim signature index =
   ]
   where
     results = renderResults (signatureResults signature)
-    arguments = ["%a" <> tshow position | position <- [0 :: Int .. length (signatureParameters signature) - 1]]
+    arguments = ["%a" <> T.show position | position <- [0 :: Int .. length (signatureParameters signature) - 1]]
     typed' ty argument = renderType ty <> " " <> argument
 
 -- | A jump edge. A target with parameters gets its own block so the phi of
@@ -636,7 +636,7 @@ edgeTo parameters (Target label arguments)
   | MonoidMap.nullKey label parameters = pure ("%" <> blockName label)
   | otherwise = do
       state <- get
-      let name = quote ("e." <> tshow (stateNextEdge state))
+      let name = quote ("e." <> T.show (stateNextEdge state))
       put
         state
           { stateNextEdge = stateNextEdge state + 1,
@@ -685,7 +685,7 @@ compileFunction ctx input = do
       trapBlocks =
         concat
           [ [ trapBlockName index <> ":",
-              "  call i64 @write(i32 2, ptr @" <> quote (trapMessageName index) <> ", i64 " <> tshow (BS.length (Text.encodeUtf8 (message <> "\n"))) <> ") " <> coldCallAttributes,
+              "  call i64 @write(i32 2, ptr @" <> quote (trapMessageName index) <> ", i64 " <> T.show (BS.length (Text.encodeUtf8 (message <> "\n"))) <> ") " <> coldCallAttributes,
               "  call void @_exit(i32 1) " <> coldCallAttributes,
               "  unreachable"
             ]
@@ -783,7 +783,7 @@ buildAggregate types values = go "undef" (zip3 [0 :: Int ..] types values)
     go current [] = pure current
     go current ((index, ty, value) : rest) = do
       next <- fresh
-      emit (next <> " = insertvalue " <> aggregateType <> " " <> current <> ", " <> renderType ty <> " " <> value <> ", " <> tshow index)
+      emit (next <> " = insertvalue " <> aggregateType <> " " <> current <> ", " <> renderType ty <> " " <> value <> ", " <> T.show index)
       go next rest
 
 -- | Branch to the trap block when a callee is null, and continue in a fresh
@@ -924,7 +924,7 @@ compileInstruction ctx (Instruction results operation) =
       let alignBytes = alignmentInBytes wordBytes alignment
       pointer <- effectiveAddress address
       region <- regionMetadata address
-      let suffix = ", align " <> tshow alignBytes <> region
+      let suffix = ", align " <> T.show alignBytes <> region
       case ty of
         I1 -> do
           byte <- fresh
@@ -936,7 +936,7 @@ compileInstruction ctx (Instruction results operation) =
       pointer <- effectiveAddress address
       invariant <- metadataNode "!{}"
       region <- regionMetadata address
-      let suffix = ", align " <> tshow alignBytes <> ", !invariant.load " <> invariant <> region
+      let suffix = ", align " <> T.show alignBytes <> ", !invariant.load " <> invariant <> region
       case ty of
         I1 -> do
           byte <- fresh
@@ -947,7 +947,7 @@ compileInstruction ctx (Instruction results operation) =
       let alignBytes = alignmentInBytes wordBytes alignment
       pointer <- effectiveAddress address
       region <- regionMetadata address
-      let suffix = ", align " <> tshow alignBytes <> region
+      let suffix = ", align " <> T.show alignBytes <> region
       case ty of
         I1 -> do
           byte <- fresh
@@ -999,7 +999,7 @@ compileInstruction ctx (Instruction results operation) =
     StackAlloc size alignment -> do
       case results of
         [var] -> do
-          emit (renderVar var <> " = alloca [" <> tshow size <> " x i8], align " <> tshow (alignmentInBytes wordBytes alignment))
+          emit (renderVar var <> " = alloca [" <> T.show size <> " x i8], align " <> T.show (alignmentInBytes wordBytes alignment))
         _ -> unsupported "stack.alloc result count"
     GlobalGet symbol -> single ("load " <> renderType (globalTypeOf symbol) <> ", ptr " <> renderSymbol symbol)
     GlobalSet symbol value -> emit ("store " <> typed (globalTypeOf symbol) value <> ", ptr " <> renderSymbol symbol)
@@ -1009,7 +1009,7 @@ compileInstruction ctx (Instruction results operation) =
       guardCallee ctx target
       call (renderOperand Code target) signature arguments
   where
-    naturalAlign ty = tshow (if ty == Ptr then wordBytes else toInteger (typeBits ty `div` 8))
+    naturalAlign ty = T.show (if ty == Ptr then wordBytes else toInteger (typeBits ty `div` 8))
     single body =
       case results of
         [var] -> emit (renderVar var <> " = " <> body)
@@ -1032,7 +1032,7 @@ compileInstruction ctx (Instruction results operation) =
 
     shift keyword ty a b = do
       count <- fresh
-      emit (count <> " = and " <> renderType ty <> " " <> b <> ", " <> tshow (typeBits ty - 1))
+      emit (count <> " = and " <> renderType ty <> " " <> b <> ", " <> T.show (typeBits ty - 1))
       single (keyword <> " " <> renderType ty <> " " <> a <> ", " <> count)
 
     divisionChecks ty _ b = do
@@ -1053,7 +1053,7 @@ compileInstruction ctx (Instruction results operation) =
       case results of
         [low, high] -> do
           let bits = typeBits ty
-              wide = "i" <> tshow (2 * bits)
+              wide = "i" <> T.show (2 * bits)
           wideA <- fresh
           wideB <- fresh
           product' <- fresh
@@ -1062,7 +1062,7 @@ compileInstruction ctx (Instruction results operation) =
           emit (wideB <> " = " <> extend <> " " <> renderType ty <> " " <> b <> " to " <> wide)
           emit (product' <> " = mul " <> wide <> " " <> wideA <> ", " <> wideB)
           emit (renderVar low <> " = trunc " <> wide <> " " <> product' <> " to " <> renderType ty)
-          emit (shifted <> " = lshr " <> wide <> " " <> product' <> ", " <> tshow bits)
+          emit (shifted <> " = lshr " <> wide <> " " <> product' <> ", " <> T.show bits)
           emit (renderVar high <> " = trunc " <> wide <> " " <> shifted <> " to " <> renderType ty)
         _ -> unsupported "wide multiplication result count"
 
@@ -1095,7 +1095,7 @@ compileInstruction ctx (Instruction results operation) =
       | offset == 0 = pure (renderOperand Ptr (addressBase address))
       | otherwise = do
           pointer <- fresh
-          emit (pointer <> " = getelementptr i8, ptr " <> renderOperand Ptr (addressBase address) <> ", i64 " <> tshow offset)
+          emit (pointer <> " = getelementptr i8, ptr " <> renderOperand Ptr (addressBase address) <> ", i64 " <> T.show offset)
           pure pointer
       where
         offset = addressByteOffset wordBytes address
@@ -1115,7 +1115,7 @@ compileInstruction ctx (Instruction results operation) =
           aggregate <- fresh
           emit (aggregate <> " = " <> body)
           forM_ (zip [0 :: Int ..] vars) $ \(index, var) ->
-            emit (renderVar var <> " = extractvalue " <> renderResults types <> " " <> aggregate <> ", " <> tshow index)
+            emit (renderVar var <> " = extractvalue " <> renderResults types <> " " <> aggregate <> ", " <> T.show index)
         _ -> unsupported "call result count"
 
 comparison :: CompareOp -> Type -> Text
@@ -1157,5 +1157,3 @@ floatBinary op =
 floatSuffix :: Type -> Text
 floatSuffix ty = if ty == F64 then "f64" else "f32"
 
-tshow :: (Show value) => value -> Text
-tshow = T.pack . show

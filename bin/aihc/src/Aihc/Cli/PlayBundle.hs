@@ -30,7 +30,7 @@ module Aihc.Cli.PlayBundle
   )
 where
 
-import Aihc.Cbor (cborArray, cborBytes, cborInt, cborText, getArrayLength, getInt, getMajor, getText)
+import Aihc.Cbor (cborArray, cborBytes, cborInt, cborText, expectArray, getArrayLength, getInt, getMajor, getText)
 import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact)
 import Aihc.Cli.TypeArtifact (decodeTypeInterface, encodeTypeInterface)
 import Aihc.Resolve (ModuleExports, ModuleKey (..), Package (..), PackageId (..), moduleExportsFromList)
@@ -189,7 +189,3 @@ encodeList encode values = cborArray (length values) <> foldMap encode values
 getList :: Get.Get value -> Get.Get [value]
 getList getValue = getArrayLength >>= (`replicateM` getValue)
 
-expectArray :: Int -> Get.Get ()
-expectArray expected = do
-  actual <- getArrayLength
-  unless (actual == expected) (fail "unexpected CBOR array length")
