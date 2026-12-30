@@ -834,6 +834,8 @@ data PackageTaskContext = PackageTaskContext
     taskFrontendOptionsKey :: Text,
     taskBackendOptionsKey :: Text,
     taskStorePath :: !FilePath,
+    -- | 'taskStorePath' as a text, for the paths of the module artifacts.
+    taskStoreKey :: !Text,
     taskResolvePackage :: !Package,
     taskPrimIdentity :: !PackageId,
     -- | The aliases of local modules that the modules of the package see.

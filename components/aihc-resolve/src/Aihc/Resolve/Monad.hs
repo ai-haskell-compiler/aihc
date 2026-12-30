@@ -15,9 +15,12 @@ module Aihc.Resolve.Monad
     currentModuleInfo,
     currentModuleScope,
     currentScope,
+    lookupCurrentTerm,
+    lookupCurrentType,
     currentSpan,
     withScope,
     withModuleScope,
+    extendBinders,
     extendScope,
     withAmbientSpan,
     withEffectiveSpan,
@@ -54,6 +57,7 @@ import Aihc.Resolve.Scope
 import Aihc.Resolve.Span
 import Aihc.Resolve.Syntax qualified as R
 import Aihc.Resolve.Types
+import Control.Applicative ((<|>))
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
@@ -61,7 +65,10 @@ import Data.Text (Text)
 import Data.Text qualified as T
 
 data ResolveEnv = ResolveEnv
-  { envScope :: !Scope,
+  { -- | The local binders. They shadow the names of 'envOuterScope'. Thus,
+    -- most local binders need no union with the large scope of the module.
+    envBinders :: !Binders,
+    envOuterScope :: !Scope,
     -- | The scope of the module, without local binders. A record update
     -- label names a field, and a local binder cannot be a field.
     envModuleScope :: !Scope,
@@ -182,7 +189,7 @@ runResolveM scope moduleInfo nextLocal action =
 -- order, and the resolved declarations of each local group.
 runResolveMWithWarnings :: Scope -> ModuleInfo -> Int -> ResolveM a -> (Int, [ResolveError], [ResolveWarning], [[R.Decl]], a)
 runResolveMWithWarnings scope moduleInfo nextLocal action =
-  let initialEnv = ResolveEnv {envScope = scope, envModuleScope = scope, envModuleInfo = moduleInfo, envHeadTypeVariables = Set.empty, envInExpressionQuote = False, envStaticOuterLocals = Set.empty, envOpenGroupLocals = Set.empty, envProcScope = Nothing, envArrowTails = [], envQuoteExpansion = moduleInfoQuoteExpansion moduleInfo}
+  let initialEnv = ResolveEnv {envBinders = noBinders, envOuterScope = scope, envModuleScope = scope, envModuleInfo = moduleInfo, envHeadTypeVariables = Set.empty, envInExpressionQuote = False, envStaticOuterLocals = Set.empty, envOpenGroupLocals = Set.empty, envProcScope = Nothing, envArrowTails = [], envQuoteExpansion = moduleInfoQuoteExpansion moduleInfo}
       initialState = ResolveState {stateNextLocal = nextLocal, stateErrors = [], stateWarnings = [], stateLocalGroups = [], stateClosedLocals = Set.empty, statePendingStaticUses = []}
       (result, finalState) =
         case unResolveM action initialEnv Nothing initialState of
@@ -209,7 +216,7 @@ warnShadowing span' name =
     shadowedBinding env
       | not (moduleInfoWarnings info) || T.isPrefixOf "_" name || T.isInfixOf "#u" name || envInExpressionQuote env = Nothing
       | otherwise =
-          case Map.lookup name (scopeTerms (envScope env)) of
+          case Map.lookup name (binderTerms (envBinders env)) <|> Map.lookup name (scopeTerms (envOuterScope env)) of
             Just (EntityLocal _) -> Just "of a local variable"
             _ ->
               case Map.lookup name (moduleInfoTopLevelTerms info) of
@@ -318,9 +325,41 @@ local f action =
 -- The actions without a parameter are lambdas. The compiler copies a lambda
 -- into its callers, but it does not copy an application of 'asks'. Each
 -- lambda reads its field at once, because the field is already evaluated.
+--
+-- The scope is not evaluated. Do not use it for only one name: use
+-- 'lookupCurrentTerm' or 'lookupCurrentType'.
 currentScope :: ResolveM Scope
-currentScope = ResolveM (\env _ state -> let !scope = envScope env in (# scope, state #))
+currentScope = ResolveM (\env _ state -> (# scopeInEnv env, state #))
 {-# INLINE currentScope #-}
+
+scopeInEnv :: ResolveEnv -> Scope
+scopeInEnv env = envBinders env `withBinders` envOuterScope env
+
+-- | The term that the current scope gives for a qualifier and an
+-- occurrence.
+lookupCurrentTerm :: Maybe Text -> Text -> ResolveM Resolution
+lookupCurrentTerm qualifier name =
+  ResolveM (\env _ state -> let !found = termInEnv env qualifier name in (# found, state #))
+{-# INLINE lookupCurrentTerm #-}
+
+termInEnv :: ResolveEnv -> Maybe Text -> Text -> Resolution
+termInEnv env qualifier name =
+  case qualifier of
+    Nothing | Just entity <- Map.lookup name (binderTerms (envBinders env)) -> Found entity
+    _ -> resolveTermOccurrence (envOuterScope env) qualifier name
+
+-- | The type that the current scope gives for a qualifier and an
+-- occurrence.
+lookupCurrentType :: Maybe Text -> Text -> ResolveM Resolution
+lookupCurrentType qualifier name =
+  ResolveM (\env _ state -> let !found = typeInEnv env qualifier name in (# found, state #))
+{-# INLINE lookupCurrentType #-}
+
+typeInEnv :: ResolveEnv -> Maybe Text -> Text -> Resolution
+typeInEnv env qualifier name =
+  case qualifier of
+    Nothing | Just entity <- Map.lookup name (binderTypes (envBinders env)) -> Found entity
+    _ -> resolveTypeOccurrence (envOuterScope env) qualifier name
 
 -- | The scope of the module, without local binders.
 currentModuleScope :: ResolveM Scope
@@ -397,7 +436,7 @@ expandQuote resolveExpanded quote resolveQuote =
 withStaticOperand :: ResolveM a -> ResolveM a
 withStaticOperand =
   local $ \env ->
-    env {envStaticOuterLocals = Set.fromList [localId | EntityLocal localId <- Map.elems (scopeTerms (envScope env))]}
+    env {envStaticOuterLocals = Set.fromList [localId | EntityLocal localId <- Map.elems (scopeTerms (scopeInEnv env))]}
 
 -- | Whether the resolver is in a @static@ form or in the arrow of a
 -- command. Only there, a use of a local binder can be an error.
@@ -458,7 +497,7 @@ closeGroupLocals binders closed =
 -- | Resolve the pattern and the command of a @proc@ expression. The
 -- current scope is the scope outside the expression.
 withProcCommand :: ResolveM a -> ResolveM a
-withProcCommand = local (\env -> env {envProcScope = Just (envScope env)})
+withProcCommand = local (\env -> env {envProcScope = Just (scopeInEnv env)})
 
 -- | Resolve the arrow of a command: the expression before @-\<@, or a
 -- control operator. The value of the arrow cannot depend on the input of
@@ -469,7 +508,7 @@ withArrowTail =
   local $ \env ->
     case envProcScope env of
       Nothing -> env
-      Just procScope -> env {envArrowTails = (procScope, envScope env) : envArrowTails env}
+      Just procScope -> env {envArrowTails = (procScope, scopeInEnv env) : envArrowTails env}
 
 -- | Whether the current arrow cannot use a local binder, because a @proc@
 -- expression around the arrow binds it. The text is the name of the use.
@@ -481,8 +520,12 @@ isCommandLocal name localId = asks (any hidden . envArrowTails)
 {-# INLINE isCommandLocal #-}
 
 withScope :: Scope -> ResolveM a -> ResolveM a
-withScope scope = local (\env -> env {envScope = scope})
+withScope scope = local (replaceScope scope)
 {-# INLINE withScope #-}
+
+replaceScope :: Scope -> ResolveEnv -> ResolveEnv
+replaceScope !scope env =
+  env {envBinders = noBinders, envOuterScope = scope}
 
 -- | Resolve with a different scope of the module, such as the scope of
 -- one declaration group. The first scope must not have local binders. The
@@ -492,9 +535,8 @@ withModuleScope :: Scope -> Scope -> ResolveM a -> ResolveM a
 withModuleScope scope topLevel =
   local
     ( \env ->
-        env
-          { envScope = scope,
-            envModuleScope = scope,
+        (replaceScope scope env)
+          { envModuleScope = scope,
             envModuleInfo =
               (envModuleInfo env)
                 { moduleInfoTopLevelTerms = scopeTerms topLevel,
@@ -503,11 +545,16 @@ withModuleScope scope topLevel =
           }
     )
 
--- | Resolve with the names of a scope of local binders. Many patterns and
--- signatures bind no name, and they do not change the environment.
+-- | Resolve with more local binders. Many patterns and signatures bind no
+-- name, and they do not change the environment.
+extendBinders :: Binders -> ResolveM a -> ResolveM a
+extendBinders binders = local (\env -> if isNoBinders binders then env else env {envBinders = binders `joinBinders` envBinders env})
+{-# INLINE extendBinders #-}
+
+-- | Resolve with the names and the facts of a scope before the names of the
+-- current scope.
 extendScope :: Scope -> ResolveM a -> ResolveM a
-extendScope localScope = local (\env -> if isEmptyScope localScope then env else env {envScope = localScope `unionScope` envScope env})
-{-# INLINE extendScope #-}
+extendScope scope = local (\env -> if isEmptyScope scope then env else replaceScope (scope `unionScope` scopeInEnv env) env)
 
 withAmbientSpan :: Maybe SourceSpan -> ResolveM a -> ResolveM a
 withAmbientSpan span' action =

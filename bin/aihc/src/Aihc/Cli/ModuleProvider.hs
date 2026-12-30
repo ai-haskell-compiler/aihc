@@ -36,6 +36,7 @@ module Aihc.Cli.ModuleProvider
     providerOriginInterfacePath,
     providerPackageRoots,
     providerResolved,
+    providerResolvedOf,
     providerWiredModules,
     providerTyped,
     providerTypedDigests,
@@ -66,6 +67,7 @@ import Data.Containers.ListUtils (nubOrd)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -244,7 +246,9 @@ importedFactEnv modules =
 -- | The modules of the dependency packages, by name, and their facts on
 -- request.
 data ModuleProvider = ModuleProvider
-  { providerModules :: !(Map Text [Package]),
+  { -- | The packages that expose each module, with the resolve facts of the
+    -- module there. A package that is not available has no facts.
+    providerModules :: !(Map Text [(Package, Maybe (IO ResolvedModuleFacts))]),
     providerResolved :: ModuleKey -> IO ResolvedModuleFacts,
     -- | Find the modules that the compiler uses itself with the given
     -- action, one time for the provider. Each unit of a package uses the
@@ -296,9 +300,12 @@ data WiredModules = WiredModules
 resolvedModules :: ModuleProvider -> [(ModuleKey, ResolvedModuleFacts)] -> ResolvedModules
 resolvedModules provider facts =
   ResolvedModules facts $
-    moduleExportsWithOrigins
-      [(key, providerModuleOrigin provider key) | (key, _) <- facts]
-      (moduleExportsFromList [(key, resolvedModuleScope found) | (key, found) <- facts])
+    -- Only a reexport has an origin that is not its own key.
+    if Map.null (providerReexports provider)
+      then exports
+      else moduleExportsWithOrigins [(key, providerModuleOrigin provider key) | (key, _) <- facts] exports
+  where
+    exports = moduleExportsFromList [(key, resolvedModuleScope found) | (key, found) <- facts]
 
 -- | The names of the modules that the dependency packages expose.
 providerModuleNames :: ModuleProvider -> [Text]
@@ -306,7 +313,15 @@ providerModuleNames = Map.keys . providerModules
 
 -- | The dependency packages that expose a module of the name.
 providerPackagesOf :: ModuleProvider -> Text -> [Package]
-providerPackagesOf provider name = Map.findWithDefault [] name (providerModules provider)
+providerPackagesOf provider name = map fst (Map.findWithDefault [] name (providerModules provider))
+
+-- | The dependency packages that expose a module of the name, each with
+-- 'providerResolved' of the module.
+providerResolvedOf :: ModuleProvider -> Text -> [(Package, IO ResolvedModuleFacts)]
+providerResolvedOf provider name =
+  [ (package, fromMaybe (providerResolved provider (ModuleKey package name)) facts)
+  | (package, facts) <- Map.findWithDefault [] name (providerModules provider)
+  ]
 
 -- | The original package unit and module of an import.
 providerModuleOrigin :: ModuleProvider -> ModuleKey -> (PackageId, Text)
@@ -403,7 +418,6 @@ newModuleProvider indexOf cache locator dependencies = do
         case source of
           StorePackage directory _ -> Just directory
           GraphPackage {graphOutputRoot} -> Just graphOutputRoot
-      modules = LazyMap.map (map fst) moduleSources
       locate packageId' =
         maybe
           (ioError (userError ("The package unit is not available: " <> T.unpack (packageIdText packageId'))))
@@ -538,7 +552,7 @@ newModuleProvider indexOf cache locator dependencies = do
         evaluate (instanceFactsFromInterface (mergeTcInterfaces TrustMergedFacts (concat interfaces)))
   pure
     ModuleProvider
-      { providerModules = modules,
+      { providerModules = moduleSources,
         providerResolved = resolved,
         providerWiredModules = wiredMemo (),
         providerTyped = typed,
