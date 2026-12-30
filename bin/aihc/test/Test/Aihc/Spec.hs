@@ -1484,7 +1484,10 @@ test_buildSpliceRunsAgain getStore getEngineStore =
               "helped = litE (integerL (helper 5))"
             ]
         writeHelper added =
-          writeFile helperSource (unlines ["module Helper (helper) where", "helper :: Integer -> Integer", "helper n = n + " <> added])
+          writeFile helperSource (unlines ["module Helper (helper) where", "import Native (native)", "helper :: Integer -> Integer", "helper n = n + toInteger native + " <> added])
+        -- The package of the C source is two packages below the splice.
+        writeNative value =
+          writeFile (root </> "native" </> "native.c") ("int native_value(void) { return " <> value <> "; }\n")
         expectOutput change expected = do
           void $
             buildWithConfig
@@ -1515,9 +1518,23 @@ test_buildSpliceRunsAgain getStore getEngineStore =
         <> [ "library",
              "  exposed-modules: Helper",
              "  hs-source-dirs: src",
+             "  build-depends: base, native",
+             "  default-language: Haskell2010"
+           ]
+    createDirectoryIfMissing True (root </> "native")
+    writeFile (root </> "native" </> "native.cabal") . unlines $
+      package "native"
+        <> [ "library",
+             "  exposed-modules: Native",
+             "  c-sources: native.c",
              "  build-depends: base",
              "  default-language: Haskell2010"
            ]
+    writeFile (root </> "native" </> "Native.hs") . unlines $
+      [ "module Native (native) where",
+        "import Foreign.C.Types (CInt (..))",
+        "foreign import ccall \"native_value\" native :: CInt"
+      ]
     writeFile (user </> "app" </> "Main.hs") . unlines $
       [ "{-# LANGUAGE TemplateHaskell #-}",
         "module Main (main) where",
@@ -1527,10 +1544,13 @@ test_buildSpliceRunsAgain getStore getEngineStore =
       ]
     writeGen "1"
     writeHelper "0"
+    writeNative "0"
     expectOutput "of the first build" "(27,5)\n"
     writeGen "2"
     writeHelper "1"
     expectOutput "after a change of the imported module and of the local package" "(54,6)\n"
+    writeNative "10"
+    expectOutput "after a change of only the C source" "(54,16)\n"
 
 -- | The type of a private value is an input of a module above only when that
 -- module has a splice. Before, each new private value in @Low@ made the
@@ -4764,7 +4784,8 @@ test_buildWeakPointers getStore = do
 -- has the state of each local package below. Without that state, a build of
 -- one executable hides the change of the library from the other executable,
 -- whose object then reads the new value with the old type. The stamp also has
--- the state of each artifact. Without it, a lost object is not made again.
+-- the state of each artifact and of the stamp of each unit. Without it, a
+-- lost object is not made again, and a unit above a lost stamp fails.
 -- A module that loses an import keeps its own facts. The modules above must
 -- still see that an instance is gone.
 test_buildPackageStamp :: IO SeedStore -> Assertion
@@ -4801,6 +4822,11 @@ test_buildPackageStamp getStore =
     removeFile valueObject
     executables ["two"]
     assertFileExists valueObject
+    -- A module that compiles again reads the facts of the units below, and
+    -- those come only with the stamps of the units.
+    filesBelow targetRoot >>= mapM_ removeFile . filter (".unit.cbor" `isSuffixOf`)
+    writeMiddle "import Orphan ()\n\n"
+    executables ["two"]
     writeMiddle ""
     rebuilt <- try (executables ["two"]) :: IO (Either SomeException ())
     assertBool "the module above does not see the instance" (either (const True) (const False) rebuilt)

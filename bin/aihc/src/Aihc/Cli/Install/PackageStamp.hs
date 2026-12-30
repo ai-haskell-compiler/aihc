@@ -29,7 +29,7 @@ import Aihc.Cli.BuildStamp
 import Aihc.Cli.Install.Source (ownModules, unitSourceHashes)
 import Aihc.Cli.Install.Types
 import Aihc.Cli.Install.Units (localReexportInputs, readResolveExports, stampedTypeResult, unitsExternalDigests, unitResolveStampPath, unitStampPath)
-import Aihc.Cli.ModuleProvider (TypedModuleDigests (..), providerPackageRoots, typeImportsPath)
+import Aihc.Cli.ModuleProvider (TypedModuleDigests (..), providerForeignCode, providerPackageRoots, typeImportsPath)
 import Aihc.Cli.StageReport (Stage (..), markStageReused)
 import Aihc.Resolve (Package (..), PackageId (..), packageIdText)
 import Aihc.Util.Parallel (parallelMapIO)
@@ -88,14 +88,15 @@ packageFiles root = sequence <$> mapM fileState [packageDigestsPath root, typeIm
 --
 -- A store package is known by the name of its directory and by the state of
 -- its digests file. A local package is known by its package stamp, because
--- its directory keeps its name when its code changes.
+-- its directory keeps its name when its code changes. The package stamp does
+-- not have the C sources of the package, thus the key has their digest also.
 packageStampKey :: PackageTaskContext -> Text -> [UnitRuntime] -> IO Text
 packageStampKey context modules runtimes = do
   packages <- forM (filter ((/= own) . fst) (providerPackageRoots (taskModuleProvider context))) $ \(package, root) -> do
     local <- fileState (packageStampPath root)
     digests <- fileState (packageDigestsPath root)
     identity <- maybe (pure "") (const (knownFileDigest (stampRootsDigests (taskStampRoots context)) (packageStampPath root))) local
-    pure (T.intercalate " " [packageIdText package, T.pack (takeFileName root), identity, T.pack (show digests)])
+    pure (T.intercalate " " [packageIdText package, T.pack (takeFileName root), identity, T.pack (show digests), Map.findWithDefault "" package foreignCode])
   pure . T.pack . stableHash $
     map
       TE.encodeUtf8
@@ -110,6 +111,7 @@ packageStampKey context modules runtimes = do
           <> sort (map (unitLabel . runtimeUnit) runtimes)
       )
   where
+    foreignCode = providerForeignCode (taskModuleProvider context)
     config = taskModuleCompileConfig context
     own = packageId (taskResolvePackage context)
 
@@ -248,8 +250,12 @@ writePackageStamp context key runtimes =
                       outside = [file | backend <- maybe [] pure (unitStampBackend stamp), file <- backendStampExternalFiles backend, fileStampBase file `notElem` [BasePackage, BaseStore]]
                   files <- mapM (markFile . (,) True) (resolveStampFiles resolve <> unitStampFiles stamp <> maybe [] backendStampFiles (unitStampBackend stamp))
                   external <- mapM (markFile . (,) False) outside
+                  -- The facts of the unit come from its artifacts only with
+                  -- its stamp.
+                  stampState <- fileState (storePath </> unitStampPath unit)
+                  let stampMark = uncurry (FileMark (T.pack (unitStampPath unit))) <$> stampState
                   pure $ do
-                    known <- sequence (files <> external)
+                    known <- sequence (stampMark : files <> external)
                     Just
                       UnitMark
                         { markLabel = unitLabel unit,

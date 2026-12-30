@@ -1844,6 +1844,9 @@ graphPackageSource :: Package -> PackageCode -> FilePath -> TMVar (Map.Map Text 
 graphPackageSource package code outputRoot unitsVar =
   GraphPackage
     { graphOutputRoot = outputRoot,
+      graphForeignCode = case code of
+        StoreCode _ -> ""
+        LocalCode foreignCode -> foreignCode,
       graphResolved = \name -> do
         runtime <- unitOf name
         result <- unitResult name (runtimeResolveResult runtime)

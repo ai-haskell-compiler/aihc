@@ -36,6 +36,7 @@ module Aihc.Cli.ModuleProvider
     providerInterfacePaths,
     providerOriginInterfacePath,
     providerPackageRoots,
+    providerForeignCode,
     providerResolved,
     providerWiredModules,
     providerTyped,
@@ -94,6 +95,9 @@ data PackageSource
       { -- | Where the units of the package write the artifacts of their
         -- modules, as a store directory holds them.
         graphOutputRoot :: FilePath,
+        -- | The digest of the code of the package that its modules do not
+        -- have, such as its C sources.
+        graphForeignCode :: Text,
         graphResolved :: Text -> IO ResolvedModuleFacts,
         graphTyped :: Text -> IO TypedModuleFacts,
         -- | The digests of 'graphTyped', without the facts.
@@ -258,6 +262,9 @@ data ModuleProvider = ModuleProvider
     providerTypedDigests :: ModuleKey -> IO TypedModuleDigests,
     -- | Where each dependency package keeps the artifacts of its modules.
     providerRoots :: Map PackageId FilePath,
+    -- | The digest of the foreign code of each package that compiles in the
+    -- graph.
+    providerForeignCode :: Map PackageId Text,
     providerReexports :: Map ModuleKey (PackageId, Text),
     -- | The instance facts of the given providers, merged as a unit merges
     -- the facts of the units below it. The provider keeps the result for
@@ -408,6 +415,10 @@ newModuleProvider indexOf cache locator dependencies = do
         case source of
           StorePackage directory _ -> Just directory
           GraphPackage {graphOutputRoot} -> Just graphOutputRoot
+      foreignCode source =
+        case source of
+          StorePackage _ _ -> Nothing
+          GraphPackage {graphForeignCode} -> Just graphForeignCode
       modules = LazyMap.map (map fst) moduleSources
       locate packageId' =
         maybe
@@ -551,6 +562,7 @@ newModuleProvider indexOf cache locator dependencies = do
         providerTyped = typed,
         providerTypedDigests = typedDigests,
         providerRoots = Map.mapMaybe sourceRoot packages,
+        providerForeignCode = Map.mapMaybe foreignCode packages,
         providerReexports = reexports,
         providerInstanceFacts = instanceFacts,
         providerReadInterface = cacheInterfaces cache
