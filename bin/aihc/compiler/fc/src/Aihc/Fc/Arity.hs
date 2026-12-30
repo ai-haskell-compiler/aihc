@@ -51,10 +51,11 @@
 -- This mirrors @GHC.Core.Opt.Arity@: 'arityType', 'arityLam', 'arityApp',
 -- 'floatIn', 'addWork' and 'trimArityType' are the same functions under the
 -- same names, and 'safeArity' is @safeArityType@ there. What is missing
--- here is divergence: GHC tracks a bottoming body so that @λx. error "..."@ gets the arity of
--- its type, and it needs @Note [State hack and bottoming functions]@ to
--- stop that looping. This pass never claims arity from a diverging body,
--- which costs some expansion and needs no such guard.
+-- here is divergence: GHC tracks a bottoming body so that @λx. error
+-- "..."@ gets the arity of its type, and it needs @Note [State hack and
+-- bottoming functions]@ to stop that looping. This pass never claims arity
+-- from a diverging body, which costs some expansion and needs no such
+-- guard.
 --
 -- Casts are transparent to the analysis, exactly as in GHC, because a
 -- coercion has no run-time content: it is the whole reason
