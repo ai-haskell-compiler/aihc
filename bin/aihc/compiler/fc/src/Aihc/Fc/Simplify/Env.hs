@@ -18,7 +18,9 @@ module Aihc.Fc.Simplify.Env
     candidateAt,
     knownTop,
     Scoped (..),
+    emptyScoped,
     Simpl (..),
+    startSimpl,
     SimplState (..),
     initialSimplState,
     SimplM,
@@ -39,7 +41,7 @@ where
 import Aihc.Fc.Demand (Signatures)
 import Aihc.Fc.Diverge (Diverging)
 import Aihc.Fc.Facts qualified as Facts
-import Aihc.Fc.Facts (Facts, factsMention)
+import Aihc.Fc.Facts (Facts, emptyFacts, factsMention)
 import Aihc.Fc.Name
 import Aihc.Fc.Remark (InlineReason (..))
 import Aihc.Fc.Rules (RuleTable)
@@ -391,6 +393,9 @@ data Scoped value = Scoped
     scopedUsers :: MonoidMap Name (Set Name)
   }
 
+emptyScoped :: Scoped value
+emptyScoped = Scoped Map.empty MonoidMap.empty
+
 -- | The environment of the walk.
 --
 -- Each name in the scope maps below is a name in 'teBinders' of 'spEnv'.
@@ -530,6 +535,40 @@ data Simpl = Simpl
     spOfferPath :: !(Set Name),
     spFixed :: !SimplFixed
   }
+
+-- | The environment at the start of a walk, with no candidates and no
+-- facts about local names.
+startSimpl :: TypeEnv -> SimplFixed -> Simpl
+startSimpl env fixed =
+  Simpl
+    { spEnv = env,
+      spInline = Map.empty,
+      spLocals = emptyScoped,
+      spLocalArities = Map.empty,
+      spLocalPartials = Map.empty,
+      spLocalDictionaries = Map.empty,
+      spExcluded = MonoidMap.empty,
+      spCse = Map.empty,
+      spEvaluated = Set.empty,
+      spDone = Map.empty,
+      spFocus = Nothing,
+      spEarlyMoves = True,
+      spCredit = 0,
+      spInside = False,
+      spCredits = Map.empty,
+      spSpeculative = False,
+      spLazyField = False,
+      spCaseContext = Nothing,
+      spWeight = 1,
+      spTailCost = 0,
+      spInScrutinee = False,
+      spLocalCandidates = emptyScoped,
+      spFacts = emptyFacts,
+      spEscapes = True,
+      spOfferSites = False,
+      spOfferPath = Set.empty,
+      spFixed = fixed
+    }
 
 data SimplState = SimplState
   { ssSupply :: !Int,
