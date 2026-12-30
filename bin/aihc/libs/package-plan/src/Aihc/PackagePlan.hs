@@ -93,6 +93,7 @@ import Aihc.Hackage.Package
 import Aihc.Hackage.Release (BootLibrary (..), GhcRelease (..), emulatedGhc, lookupBootLibraryByStandin, releaseVersionText, showVersionBranch)
 import Aihc.Hackage.Source (HackageRelease (..), HackageSource (..))
 import Aihc.Hackage.Types (PackageSpec (..))
+import Aihc.Hackage.Util (hexBytes)
 import Aihc.Hackage.Util qualified as HackageUtil
 import Aihc.PackagePlan.EmbeddedCoreLibs (embeddedCoreLibs)
 import Aihc.PackagePlan.Lock
@@ -118,7 +119,6 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
-import Numeric (showHex)
 import System.Directory
   ( copyFile,
     XdgDirectory (XdgCache),
@@ -1572,8 +1572,7 @@ sourceTreeDigest root = sourceFilesDigest <$> go ""
 -- order of the files has no effect.
 sourceFilesDigest :: [(FilePath, BS.ByteString)] -> String
 sourceFilesDigest files =
-  concatMap hex (BS.unpack (SHA256.finalize (SHA256.updates SHA256.init (concatMap fields (sortOn fst files)))))
+  hexBytes (SHA256.finalize (SHA256.updates SHA256.init (concatMap fields (sortOn fst files))))
   where
     fields (relative, bytes) = concatMap field [BS8.pack relative, bytes]
     field bytes = [BS8.pack (show (BS.length bytes) <> ":"), bytes]
-    hex byte = let value = showHex byte "" in replicate (2 - length value) '0' <> value

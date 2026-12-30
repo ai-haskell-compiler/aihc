@@ -66,13 +66,13 @@ import Aihc.Cli.Install.Types
   )
 import Aihc.Cli.Install.Tools
   ( CapiStubOutput (..),
-    removeFileIfPresent,
     runTool,
     withFinalNewline,
   )
 import Aihc.Cli.Install.Source
   ( primKinds,
   )
+import Aihc.Hackage.Util (removeFileIfExists)
 
 measureTime :: IO a -> IO (a, Word64)
 measureTime action = do
@@ -299,10 +299,10 @@ compileUnitFcModules primPackage config capiOptions verbose outputPaths interfac
       let paths = outputPaths name
       -- An earlier aihc compiled the wrappers of each module to their own
       -- object. Those objects are not part of a link now.
-      mapM_ removeFileIfPresent [outputCapiObjectPath paths, outputCapiDependencyPath paths]
+      mapM_ removeFileIfExists [outputCapiObjectPath paths, outputCapiDependencyPath paths]
       case stub of
         Nothing -> do
-          removeFileIfPresent (outputCapiSourcePath paths)
+          removeFileIfExists (outputCapiSourcePath paths)
           pure []
         Just source -> do
           createDirectoryIfMissing True (takeDirectory (outputCapiSourcePath paths))

@@ -378,7 +378,6 @@ import Aihc.Cli.Install.Tools
     packageHeaderDirectory,
     packageUnitIdentity,
     preprocessPackage,
-    removeFileIfExists,
     runConfigureScript,
     spliceForeignObjects,
     targetRunsOnHost,
@@ -450,6 +449,7 @@ import Aihc.Cli.Install.Units
     unitFactsPath,
     writeFlatText,
   )
+import Aihc.Hackage.Util (removeFileIfExists)
 
 -- | Install a package with the progress on stderr, and name the store
 -- entry on stdout.

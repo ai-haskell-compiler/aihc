@@ -27,6 +27,7 @@ import Aihc.Hackage.Cpp (DependencyVersions, cabalMacrosHeader, cppMacrosFromOpt
 import Aihc.Hackage.Preprocessor (cppSourceExtension)
 import Aihc.Hackage.Release (BootLibrary (..), emulatedGhc, lookupBootLibrary)
 import Aihc.Hackage.Unlit (LayoutChecks (..), LiterateProblem (..), isLiterateFile, unlit)
+import Aihc.Hackage.Util (hexBytes)
 import Aihc.PackagePlan.Diagnostic (Diagnostic (..), DiagnosticSourceMap, diagnosticSourceMap)
 import Aihc.Parser (ParseResult (..), ParserConfig (..), ParserWarning (..), defaultConfig)
 import Aihc.Parser.Flat qualified as Flat
@@ -57,7 +58,6 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.Encoding.Error (lenientDecode)
-import Numeric (showHex)
 import System.Directory (doesFileExist)
 import System.Environment (lookupEnv)
 import System.FilePath (addTrailingPathSeparator, isRelative, makeRelative, normalise, replaceExtension, splitDirectories, splitSearchPath, takeDirectory, takeExtension, (</>))
@@ -188,10 +188,9 @@ moduleDepsDigest deps =
 -- field lists share a digest.
 digestChunks :: [BS.ByteString] -> Text
 digestChunks =
-  T.pack . concatMap hex . BS.unpack . SHA256.hash . BS.concat . concatMap field
+  T.pack . hexBytes . SHA256.hash . BS.concat . concatMap field
   where
     field bytes = [BS8.pack (show (BS.length bytes) <> ":"), bytes]
-    hex byte = let value = showHex byte "" in replicate (2 - length value) '0' <> value
 
 -- | The file of the @.hs-boot@ or @.lhs-boot@ file of a module, if the
 -- file exists. A boot file has no preprocessor other than CPP, also when

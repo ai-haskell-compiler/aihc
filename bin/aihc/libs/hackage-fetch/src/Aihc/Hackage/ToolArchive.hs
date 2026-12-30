@@ -26,14 +26,13 @@ module Aihc.Hackage.ToolArchive
 where
 
 import Aihc.Hackage.Scratch (withScratchDirectory)
+import Aihc.Hackage.Util (hexBytes)
 import Aihc.Http (httpGetRelease)
 import Codec.Archive.Tar qualified as Tar
 import Codec.Compression.GZip qualified as GZip
 import Control.Exception (throwIO, try)
 import Crypto.Hash.SHA256 qualified as SHA256
-import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
-import Numeric (showHex)
 import System.Directory
   ( createDirectoryIfMissing,
     doesDirectoryExist,
@@ -95,6 +94,4 @@ fetchWithDigest url digest = do
 
 -- | The hexadecimal SHA-256 digest of the bytes.
 hexDigest :: LBS.ByteString -> String
-hexDigest = concatMap hex . BS.unpack . SHA256.hashlazy
-  where
-    hex byte = let digits = showHex byte "" in replicate (2 - length digits) '0' <> digits
+hexDigest = hexBytes . SHA256.hashlazy
