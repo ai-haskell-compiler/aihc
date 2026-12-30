@@ -14,7 +14,6 @@ module Aihc.Dev.Explore.Document
     definitionAt,
     Match (..),
     findRelated,
-    findDefinitionNamed,
     documentText,
     textMatches,
     matchingLines,
@@ -176,11 +175,6 @@ findRelated document currentModule target =
         ]
     shorter name = if T.length name < T.length targetName then name else targetName
     sameModule = listToMaybe (map fst candidates)
-
--- | The first line of the first definition with this name, in any module.
-findDefinitionNamed :: Document -> Text -> Maybe Int
-findDefinitionNamed document name =
-  listToMaybe [line | (line, definition) <- documentDefinitions document, definitionName definition == name]
 
 -- | The name without the @$@ that GRIN puts in front of a function name.
 baseName :: Text -> Text

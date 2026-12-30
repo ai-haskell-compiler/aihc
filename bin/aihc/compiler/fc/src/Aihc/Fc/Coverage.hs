@@ -22,7 +22,6 @@ module Aihc.Fc.Coverage
     CoverageBox (..),
     CoverageModule (..),
     tickPrimitive,
-    tickCallBox,
     finishCoverage,
     renderMix,
     mixFileName,
@@ -90,14 +89,6 @@ data CoverageModule = CoverageModule
 -- primitive has an effect, so no pass removes it.
 tickPrimitive :: Text
 tickPrimitive = "hpcTick#"
-
--- | The index of the box of a tick call that 'finishCoverage' completed.
-tickCallBox :: Expr -> Maybe Integer
-tickCallBox expression =
-  case expression of
-    ExForeignCall call [] [_, _, _, ExLit (LitInt _ index) _]
-      | nameText (foreignCallName call) == tickPrimitive -> Just index
-    _ -> Nothing
 
 -- | Give the boxes of a module their hash, and give each tick call of the
 -- declarations the hash and the number of boxes. The desugarer makes each
@@ -183,4 +174,3 @@ renderEntries boxes = "[" <> T.intercalate "," (map entry boxes) <> "]"
 -- its @--hpcdir@ directory.
 mixFileName :: Text -> FilePath
 mixFileName name = T.unpack name <> ".mix"
-

@@ -11,7 +11,6 @@ module Aihc.Cbor
     cborArray,
     cborText,
     cborBytes,
-    cborWord,
     cborInt,
     cborInteger,
     cborMajor,
@@ -68,9 +67,6 @@ integerBytes = BS.pack . reverse . go
     go remaining
       | remaining == 0 = []
       | otherwise = fromInteger (remaining .&. 255) : go (remaining `shiftR` 8)
-
-cborWord :: Word64 -> Builder.Builder
-cborWord = cborMajor 0
 
 cborInt :: Int -> Builder.Builder
 cborInt value

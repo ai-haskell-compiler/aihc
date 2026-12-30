@@ -19,7 +19,6 @@
 module Aihc.Cli.BuiltinTool
   ( Hsc2hsSource (..),
     parseHsc2hsSource,
-    renderHsc2hsSource,
     hsc2hsSourceWithEnvironment,
     Hsc2hsLocator,
     newHsc2hsLocator,
@@ -55,13 +54,6 @@ parseHsc2hsSource value =
     "system" -> Right Hsc2hsSystem
     "" -> Left "expected builtin, system, or the path of an hsc2hs"
     path -> Right (Hsc2hsPath path)
-
-renderHsc2hsSource :: Hsc2hsSource -> String
-renderHsc2hsSource source =
-  case source of
-    Hsc2hsBuiltin -> "builtin"
-    Hsc2hsSystem -> "system"
-    Hsc2hsPath path -> path
 
 -- | The source that the command line selects. Without @--hsc2hs@, a
 -- value of @AIHC_HSC2HS@ is the path of an hsc2hs. Otherwise the source is
