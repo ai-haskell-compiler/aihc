@@ -274,6 +274,7 @@ platformBackend platform =
       nbAfterObject = case platform of
         DarwinPlatform -> []
         LinuxPlatform -> [Arm64Section NoExecuteStackSection],
+      nbLegalize = Nothing,
       nbRegistersFor = \convention _ -> case convention of
         AihcConvention -> aihcRegisterTables
         CConvention -> cRegisterTables,

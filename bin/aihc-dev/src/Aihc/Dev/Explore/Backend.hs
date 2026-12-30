@@ -88,8 +88,8 @@ assemblyText :: NativeTarget -> Module -> Either Text Text
 assemblyText target lirModule =
   case target of
     AppleArm64 -> either (Left . T.pack . show) (Right . renderArm64Statements) (Arm64.compileLirStatements Arm64.DarwinPlatform lirModule)
+    LinuxAmd64 level -> either (Left . T.pack . show) (Right . renderAmd64Statements) (Amd64.compileLirStatements level lirModule)
     LinuxArm64 -> either (Left . T.pack . show) (Right . renderArm64Statements) (Arm64.compileLirStatements Arm64.LinuxPlatform lirModule)
-    LinuxAmd64 -> either (Left . T.pack . show) (Right . renderAmd64Statements) (Amd64.compileLirStatements lirModule)
     Wasm32Wasip3 -> either (Left . T.pack . show) Right (Wasm.compileLirModule lirModule)
 
 -- | Split the assembly at the label of each symbol. The directives just

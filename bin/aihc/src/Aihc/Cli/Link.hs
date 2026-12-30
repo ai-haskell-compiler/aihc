@@ -563,7 +563,7 @@ preferredLld target arguments
   where
     elf =
       case target of
-        LinuxAmd64 -> True
+        LinuxAmd64 _ -> True
         LinuxArm64 -> True
         AppleArm64 -> False
         Wasm32Wasip3 -> False

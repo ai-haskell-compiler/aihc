@@ -305,6 +305,7 @@ Thus, you do not have to install hsc2hs.
 With `--offline`, AIHC does not download hsc2hs.
 If the cache does not have it, the build stops.
 On a host that does not have a release, AIHC uses the hsc2hs on the `PATH`.
+The `linux-amd64-portable` executable of AIHC does the same, because the released hsc2hs needs a recent processor.
 
 If you do not give `--hsc2hs`, you can set `AIHC_HSC2HS` to the path of an hsc2hs.
 The option `--hsc2hs` overrides this variable.

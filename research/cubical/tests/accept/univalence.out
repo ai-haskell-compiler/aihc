@@ -1,0 +1,3 @@
+cons false (cons true (cons false nil))
+false
+(false, suc zero)
