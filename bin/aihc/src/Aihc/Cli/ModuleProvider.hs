@@ -67,6 +67,7 @@ import Data.Containers.ListUtils (nubOrd)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Aihc.Util.Parallel (parallelMapIO)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -568,14 +569,19 @@ readTypeImports directory = do
 
 -- | Write the file with the imports of the given modules of a package. The
 -- type artifacts of these modules must be in the directory of the package.
-writeTypeImports :: FilePath -> [Text] -> IO ()
-writeTypeImports directory names = do
-  modules <- forM names $ \name -> do
+--
+-- The first set of names is for the modules that did not change after the
+-- file was written. Their entries come from the file.
+writeTypeImports :: FilePath -> Set.Set Text -> [Text] -> IO ()
+writeTypeImports directory unchanged names = do
+  earlier <- if Set.null unchanged then pure Map.empty else readTypeImports directory
+  let known = Map.restrictKeys earlier unchanged
+  modules <- flip parallelMapIO (filter (`Map.notMember` known) names) $ \name -> do
     let path = moduleArtifactPath directory name "type.cbor"
     artifact <- readModuleArtifact (T.pack directory) name "type.cbor" >>= decodeTypeArtifactFile path
     imports <- evaluate (typeArtifactTypeImports artifact)
     pure (name, imports)
-  writeArtifactFile (typeImportsPath directory) (encodeTypeImports (Map.fromList modules))
+  writeArtifactFile (typeImportsPath directory) (encodeTypeImports (Map.union (Map.fromList modules) (Map.restrictKeys known (Set.fromList names))))
 
 readTypeArtifactFile :: FilePath -> IO TypeArtifact
 readTypeArtifactFile path = readArtifactFile path >>= decodeTypeArtifactFile path

@@ -151,6 +151,8 @@ data FileDigests = FileDigests
     -- build have a long common prefix, and a comparison of two keys reads
     -- all of it. Thus the keys are texts and not strings.
     digestsRecorded :: !(Map.Map Text FileTime),
+    -- | The state of the file when the install read the table.
+    digestsReadState :: !(Maybe (Integer, Int64)),
     -- | The entries that this install made, by absolute path.
     digestsKnown :: !(IORef (Map.Map Text FileTime)),
     -- | The size and the digest of the store files that this install
@@ -165,13 +167,16 @@ data FileDigests = FileDigests
 -- An unreadable table is an empty table: the files are then read again.
 newFileDigests :: Maybe FilePath -> IO FileDigests
 newFileDigests path = do
+  state <- maybe (pure Nothing) fileState path
   recorded <- maybe (pure Nothing) readStamp path
-  FileDigests path (Map.fromList [(name, time) | TimeEntry name time <- concat recorded])
+  FileDigests path (Map.fromList [(name, time) | TimeEntry name time <- concat recorded]) state
     <$> newIORef Map.empty
     <*> newIORef Map.empty
 
 -- | Keep the table for the next build. A build that changed no file writes
--- nothing. An entry of a file that does not exist now leaves the table.
+-- nothing. If the table gets the entry of a new file, each entry of a file
+-- that does not exist leaves the table. Thus the table does not grow without
+-- limit, and a build that only changes files does not look for all of them.
 --
 -- The table only prevents work. Thus a failure to write it is not a
 -- failure of the build.
@@ -182,13 +187,16 @@ saveFileDigests digests =
     unless (Map.null known) $ do
       -- An install in this install, for example of a build tool, can have
       -- the same build root. It wrote its entries after this one started.
-      latest <- readStamp path
+      state <- fileState path
+      latest <- if state == digestsReadState digests then pure Nothing else readStamp path
       let recorded = maybe (digestsRecorded digests) (\entries -> Map.fromList [(name, time) | TimeEntry name time <- entries]) latest
       -- This build read the known files. Thus the check is only for the
       -- entries of earlier builds.
-      -- A large package has tens of thousands of them.
-      earlier <- catMaybes <$> parallelMapIO (\entry@(name, _) -> (\exists -> if exists then Just entry else Nothing) <$> doesFileExist (T.unpack name)) (Map.toAscList (Map.difference recorded known))
-      let entries = Map.union known (Map.fromDistinctAscList earlier)
+      let others = Map.difference recorded known
+          onlyKnownNames = Map.size others + Map.size known == Map.size recorded
+          whenExists entry@(name, _) = (\exists -> if exists then Just entry else Nothing) <$> doesFileExist (T.unpack name)
+      earlier <- if onlyKnownNames then pure others else Map.fromDistinctAscList . catMaybes <$> parallelMapIO whenExists (Map.toAscList others)
+      let entries = Map.union known earlier
       _ <- try (writeRecord path (map (uncurry TimeEntry) (Map.toAscList entries))) :: IO (Either IOException ())
       pure ()
 

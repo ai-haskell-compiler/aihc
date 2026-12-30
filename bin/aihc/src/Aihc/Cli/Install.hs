@@ -1047,7 +1047,7 @@ compileSessionModule compiler path = do
   -- The tasks of the unit run here one after the other, not in a graph.
   -- Thus the identities of the tasks are not used.
   runtime <-
-    UnitRuntime unit False (TaskId 0) (TaskId 0) (TaskId 0) (TaskId 0)
+    UnitRuntime unit False Nothing (TaskId 0) (TaskId 0) (TaskId 0) (TaskId 0)
       <$> newEmptyTMVarIO
       <*> newEmptyTMVarIO
       <*> newEmptyTMVarIO
@@ -2733,7 +2733,7 @@ partitionParsedModules graph shared build dependencies parsed = do
   unitBase <- allocateTaskIds graph (4 * length units)
   startedRuntimes <-
     forM (zip [0 ..] units) $ \(index, unit) ->
-      UnitRuntime unit False (TaskId (unitBase + 4 * index)) (TaskId (unitBase + 4 * index + 1)) (TaskId (unitBase + 4 * index + 2)) (TaskId (unitBase + 4 * index + 3))
+      UnitRuntime unit False Nothing (TaskId (unitBase + 4 * index)) (TaskId (unitBase + 4 * index + 1)) (TaskId (unitBase + 4 * index + 2)) (TaskId (unitBase + 4 * index + 3))
         <$> newEmptyTMVarIO
         <*> newEmptyTMVarIO
         <*> newEmptyTMVarIO
@@ -3035,7 +3035,7 @@ finishModules build recordPackage runtimes parsed = do
             | runtime <- runtimes,
               source <- sourceUnitSources (runtimeUnit runtime)
             ]
-    writeTypeImports outputRoot (map sourceName parsed)
+    writeTypeImports outputRoot (Set.unions [typeUnitReused result | result <- typeResults, typeUnitFromStamp result]) (map sourceName parsed)
     -- A consumer takes the digests from here rather than encoding the
     -- interfaces again, and finds the facts artifact of each module here.
     writeRecord

@@ -388,7 +388,10 @@ Each local package also keeps `package-stamp.cbor`.
 It has the digest of all that the units have in common: the options, the names of the units, and the state of each package that they can import.
 For each unit, it has the digests of the sources, and the size and the modification time of each artifact.
 A unit whose sources and artifacts are the same, and whose units below are all the same, gets no task.
-The next build then compares the stamps only of the changed units and of the units above them.
+The changed units and the units above them have tasks.
+A changed unit can give the same scopes and the same digests of all visible facts as before.
+Then a unit above it, with the same sources and artifacts, takes its result from the package stamp also.
+Otherwise, the unit above compares its own stamps.
 A unit with a splice is not in the package stamp.
 Like the table, the package stamp prevents work only.
 The inputs of a unit are its sources, the scope interfaces of the modules it imports, and the type interfaces of all units below it, in its package and in the packages it imports from.

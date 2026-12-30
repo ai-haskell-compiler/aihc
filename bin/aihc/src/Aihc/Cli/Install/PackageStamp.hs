@@ -11,8 +11,12 @@
 -- of all that the units have in common, and for each unit the digests of
 -- its sources and the size and the time of its artifacts. A unit whose
 -- sources and artifacts are the same, and whose units below are all the
--- same, has the same inputs. Thus it needs no task. The changed units and the
--- units above them compare their own stamps.
+-- same, has the same inputs. Thus it needs no task.
+--
+-- The changed units and the units above them have tasks. If a changed unit
+-- gives the same scopes and the same facts as before, a unit above it takes
+-- its result from the package stamp also. Otherwise, the unit compares its
+-- own stamps.
 module Aihc.Cli.Install.PackageStamp
   ( packageStampKey,
     reuseUnchangedUnits,
@@ -24,19 +28,19 @@ import Aihc.Cbor (Cbor (..), cborArray, cborText, expectArray, getText, (<*!>))
 import Aihc.Cli.BuildStamp
 import Aihc.Cli.Install.Source (ownModules, unitSourceHashes)
 import Aihc.Cli.Install.Types
-import Aihc.Cli.Install.Units (localReexportInputs, checkTypeUnit, readResolveExports, unitExternalDigests, unitResolveStampPath, unitStampPath, unitTypeInput, storedUnitWarnings)
-import Aihc.Cli.Memo (newMemo)
+import Aihc.Cli.Install.Units (localReexportInputs, readResolveExports, stampedTypeResult, unitsExternalDigests, unitResolveStampPath, unitStampPath)
 import Aihc.Cli.ModuleProvider (TypedModuleDigests (..), providerPackageRoots, typeImportsPath)
 import Aihc.Cli.StageReport (Stage (..), markStageReused)
 import Aihc.Resolve (Package (..), PackageId (..), packageIdText)
 import Aihc.Util.Parallel (parallelMapIO)
-import Control.Concurrent.STM (atomically, newEmptyTMVarIO, putTMVar, readTMVar)
+import Control.Concurrent.STM (atomically, putTMVar, readTMVar)
 import Control.Monad (forM, unless, (<$!>))
 import Data.Int (Int64)
+import Data.IntSet qualified as IntSet
+import Data.List (sort)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust)
-import Data.Set qualified as Set
+import Data.Maybe (isJust, listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -62,6 +66,8 @@ data UnitMark = UnitMark
     markTypes :: !TypeDigests,
     -- | Whether the warning file of the unit has an entry.
     markWarnings :: !Bool,
+    -- | Whether the objects of the unit depend on optimizer interfaces.
+    markInterfaces :: !Bool,
     markFiles :: ![FileMark]
   }
 
@@ -101,7 +107,7 @@ packageStampKey context modules runtimes = do
         ]
           <> concat [[name, value] | (name, value) <- localReexportInputs context]
           <> packages
-          <> map (unitLabel . runtimeUnit) runtimes
+          <> sort (map (unitLabel . runtimeUnit) runtimes)
       )
   where
     config = taskModuleCompileConfig context
@@ -144,67 +150,64 @@ reuseUnchangedUnits context key runtimes = do
           belowSame identifier = LazyMap.findWithDefault False identifier same
           unchanged = Map.fromList [(identifier, (runtime, mark)) | (runtime, Just mark) <- checked, let identifier = sourceUnitId (runtimeUnit runtime), belowSame identifier]
       digests <- unsafeInterleaveIO (maybe Map.empty packageDigestsModules <$> readStamp (packageDigestsPath storePath))
-      let marked = [if sourceUnitId (runtimeUnit runtime) `Map.member` unchanged then runtime {runtimeUnchanged = True} else runtime | runtime <- runtimes]
+      let marked =
+            [ if sourceUnitId (runtimeUnit runtime) `Map.member` unchanged
+                then runtime {runtimeUnchanged = True}
+                else runtime {runtimeRecorded = recordedUnit digests (runtimeUnit runtime) (isJust current) <$> Map.lookup (unitLabel (runtimeUnit runtime)) marks}
+            | (runtime, current) <- checked
+            ]
           runtimeMap = Map.fromList [(sourceUnitId (runtimeUnit runtime), runtime) | runtime <- marked]
       -- The results refer to each other, and not to the variables of the
       -- units, because the graph can release the variables.
       visible <- visibleTables unchanged
       mapM_ (uncurry (giveResults runtimeMap digests visible)) (Map.elems unchanged)
       pure marked
+    recordedUnit digests unit ownSame mark =
+      let found = [(name, entry) | name <- map sourceName (sourceUnitSources unit), Just entry <- [Map.lookup name digests]]
+       in RecordedUnit
+            { recordedOwnSame = ownSame,
+              recordedScopes = Map.fromList [(name, moduleScopeDigest entry) | (name, entry) <- found],
+              recordedOwnTypes = markTypes mark,
+              recordedTypes = maybe (TypeDigests T.empty T.empty) (moduleTypeDigests . snd) (listToMaybe found),
+              recordedWarnings = markWarnings mark,
+              recordedInterfaces = markInterfaces mark
+            }
     visibleTables unchanged = do
-      external <- forM unchanged $ \(runtime, _) -> unsafeInterleaveIO (unitExternalDigests context (runtimeUnit runtime))
-      let tables = LazyMap.mapWithKey table unchanged
-          table identifier (runtime, mark) =
-            visibleFact (packageIdText (packageId package)) (unitLabel (runtimeUnit runtime)) (markTypes mark)
-              <> mconcat (map (tables Map.!) (sourceUnitDependencies (runtimeUnit runtime)) <> map (typedDigestVisible . snd) (external Map.! identifier))
-      pure tables
+      -- Only a few tables are necessary. Thus each table comes from the
+      -- entries of the units, and not from the tables of the units below.
+      let own = LazyMap.map (\(runtime, mark) -> visibleFact (packageIdText (packageId package)) (unitLabel (runtimeUnit runtime)) (markTypes mark)) unchanged
+      forM unchanged $ \(runtime, _) -> unsafeInterleaveIO $ do
+        let unit = runtimeUnit runtime
+            covered = sourceUnitId unit : map UnitId (IntSet.toAscList (sourceUnitBelow unit))
+        external <- unitsExternalDigests context [runtimeUnit below | (below, _) <- map (unchanged Map.!) covered]
+        pure (mconcat (map (own Map.!) covered <> map (typedDigestVisible . snd) external))
     giveResults runtimeMap digests visible runtime mark = do
       let unit = runtimeUnit runtime
           sources = sourceUnitSources unit
           names = map sourceName sources
           ofModules select = ownModules package (Map.fromList [(name, select found) | name <- names, Just found <- [Map.lookup name digests]])
       exports <- unsafeInterleaveIO (readResolveExports storePath package [sourceModuleDirectory source </> "resolve.cbor" | source <- sources])
-      once <- newMemo
       let resolved =
             ResolveUnitResult
               { resolveUnitExports = exports,
                 resolveUnitScopeHashes = ofModules moduleScopeDigest,
                 resolveUnitCodeDigest = markCode mark,
+                resolveUnitSame = True,
                 resolveUnitSpliceInputs = [],
                 resolveUnitParseDiagnostics = [],
                 resolveUnitErrors = [],
                 resolveUnitSuccess = True,
                 resolveUnitSplicesMissing = False
               }
-          -- The type-check task of the unit, with its own variable for the
-          -- result.
-          facts = do
-            output <- newEmptyTMVarIO
-            typeInput <- unitTypeInput context unit
-            checkTypeUnit context runtimeMap runtime {runtimeTypeResult = output} resolved UnitCheckUnchanged typeInput
-            atomically (readTMVar output) >>= typeUnitFacts
           typeDigests = case [moduleTypeDigests found | name <- names, Just found <- [Map.lookup name digests]] of
             first : _ -> first
             [] -> visibleDigests (visible Map.! sourceUnitId unit)
-      (warnings, sourceImports) <- if markWarnings mark then storedUnitWarnings context unit else pure ([], [])
+      typed <- stampedTypeResult context runtimeMap runtime resolved (visible Map.! sourceUnitId unit) typeDigests (markWarnings mark)
       markStageReused (runtimeClock runtime) StageResolve
       markStageReused (runtimeClock runtime) StageTypeCheck
       atomically $ do
         putTMVar (runtimeResolveResult runtime) resolved
-        putTMVar
-          (runtimeTypeResult runtime)
-          TypeUnitResult
-            { typeUnitVisible = visible Map.! sourceUnitId unit,
-              typeUnitDigests = typeDigests,
-              typeUnitFacts = once () facts,
-              typeUnitDiagnostics = [],
-              typeUnitWarnings = warnings,
-              typeUnitSourceImports = sourceImports,
-              typeUnitWritten = Set.empty,
-              typeUnitReused = Set.fromList names,
-              typeUnitSuccess = True,
-              typeUnitSettled = True
-            }
+        putTMVar (runtimeTypeResult runtime) typed
 
 -- | Write the stamp after all units of the package have their artifacts. A
 -- unit without usable stamps gets no mark, and the next build compares its
@@ -214,22 +217,28 @@ writePackageStamp context key runtimes =
   unless (all runtimeUnchanged runtimes) $ do
     recorded <- readStamp (packageStampPath storePath)
     let earlier = Map.fromList [(markLabel mark, mark) | mark <- maybe [] stampUnits recorded]
-    marks <- parallelMapIO (\runtime -> if runtimeUnchanged runtime then pure (Map.lookup (unitLabel (runtimeUnit runtime)) earlier) else unitMark runtime) runtimes
+        newMark runtime
+          | runtimeUnchanged runtime = pure (Map.lookup (unitLabel (runtimeUnit runtime)) earlier)
+          | otherwise = do
+              resolved <- atomically (readTMVar (runtimeResolveResult runtime))
+              typed <- atomically (readTMVar (runtimeTypeResult runtime))
+              if typeUnitFromStamp typed
+                then pure ((\known -> known {markCode = resolveUnitCodeDigest resolved}) <$> Map.lookup (unitLabel (runtimeUnit runtime)) earlier)
+                else unitMark runtime resolved typed
+    marks <- parallelMapIO newMark runtimes
     written <- packageFiles storePath
     case written of
-      Just files -> writeStamp (packageStampPath storePath) (PackageStamp key files [mark | Just mark <- marks])
+      Just files -> writeStamp (packageStampPath storePath) (PackageStamp key files [known | Just known <- marks])
       Nothing -> pure ()
   where
     storePath = taskStorePath context
     roots = taskStampRoots context
-    unitMark runtime
+    unitMark runtime resolved typed
       | unitHasSplice (runtimeUnit runtime) = pure Nothing
       | otherwise = do
           let unit = runtimeUnit runtime
           resolveStamp <- readStamp (storePath </> unitResolveStampPath unit)
           unitStamp <- readStamp (storePath </> unitStampPath unit)
-          resolved <- atomically (readTMVar (runtimeResolveResult runtime))
-          typed <- atomically (readTMVar (runtimeTypeResult runtime))
           case (resolveStamp, unitStamp) of
             (Just resolve, Just stamp)
               | compileNoCode (taskModuleCompileConfig context) || isJust (unitStampBackend stamp) -> do
@@ -248,6 +257,7 @@ writePackageStamp context key runtimes =
                           markCode = resolveUnitCodeDigest resolved,
                           markTypes = unitStampTypes stamp,
                           markWarnings = not (null (typeUnitWarnings typed) && null (typeUnitSourceImports typed)),
+                          markInterfaces = or [not (null (backendStampExternalFiles backend) && null (backendStampMissing backend)) | backend <- maybe [] pure (unitStampBackend stamp)],
                           markFiles = known
                         }
             _ -> pure Nothing
@@ -284,20 +294,22 @@ instance Cbor FileMark where
 
 instance Cbor UnitMark where
   toCbor mark =
-    cborArray 7
+    cborArray 8
       <> toCbor (markLabel mark)
       <> toCbor (markSources mark)
       <> toCbor (markCode mark)
       <> toCbor (typeDigestPublic (markTypes mark))
       <> toCbor (typeDigestFull (markTypes mark))
       <> toCbor (markWarnings mark)
+      <> toCbor (markInterfaces mark)
       <> toCbor (markFiles mark)
   fromCbor = do
-    expectArray 7
+    expectArray 8
     UnitMark
       <$!> fromCbor
         <*!> fromCbor
         <*!> fromCbor
         <*!> (TypeDigests <$!> fromCbor <*!> fromCbor)
+        <*!> fromCbor
         <*!> fromCbor
         <*!> fromCbor

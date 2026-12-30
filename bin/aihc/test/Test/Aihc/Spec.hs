@@ -4765,6 +4765,8 @@ test_buildWeakPointers getStore = do
 -- one executable hides the change of the library from the other executable,
 -- whose object then reads the new value with the old type. The stamp also has
 -- the state of each artifact. Without it, a lost object is not made again.
+-- A module that loses an import keeps its own facts. The modules above must
+-- still see that an instance is gone.
 test_buildPackageStamp :: IO SeedStore -> Assertion
 test_buildPackageStamp getStore =
   withBuildPackageSandbox getStore "aihc-build-package-stamp" $ \sandbox buildRoot options -> do
@@ -4772,18 +4774,23 @@ test_buildPackageStamp getStore =
         executables names = void (build options {buildInput = root, buildExecutables = names})
         targetRoot = buildRoot </> nativeTargetStoreDirectory (buildTarget options)
         valueObject = targetRoot </> "stamped-0.1.0.0" </> "Value" </> "Value.o"
+        writeMiddle imports = writeFile (root </> "library" </> "Middle.hs") ("module Middle (middle) where\n" <> imports <> "middle :: Int\nmiddle = 1\n")
         assertOutput name expected = do
           (status, stdout, _) <- readProcessWithExitCode (targetRoot </> "bin" </> name) [] ""
           assertEqual (name <> " exit status") ExitSuccess status
           assertEqual (name <> " stdout") expected stdout
     createDirectoryIfMissing True root
     writeFile (root </> "stamped.cabal") . unlines $
-      ["cabal-version: 3.0", "name: stamped", "version: 0.1.0.0", "build-type: Simple", "library", "  exposed-modules: Value", "  hs-source-dirs: library", "  build-depends: base", "  default-language: Haskell2010"]
+      ["cabal-version: 3.0", "name: stamped", "version: 0.1.0.0", "build-type: Simple", "library", "  exposed-modules: Value, Shown, Orphan, Middle, Top", "  hs-source-dirs: library", "  build-depends: base", "  default-language: Haskell2010"]
         <> concat [["executable " <> name, "  main-is: " <> name <> ".hs", "  hs-source-dirs: programs", "  build-depends: base, stamped", "  default-language: Haskell2010"] | name <- ["one", "two"]]
     createDirectoryIfMissing True (root </> "library")
     createDirectoryIfMissing True (root </> "programs")
     writeFile (root </> "library" </> "Value.hs") "module Value (value) where\nvalue :: Int\nvalue = 7\n"
     forM_ ["one", "two"] $ \name -> writeFile (root </> "programs" </> (name <> ".hs")) "module Main (main) where\nimport Value (value)\nmain :: IO ()\nmain = print value\n"
+    writeFile (root </> "library" </> "Shown.hs") "module Shown (Shown (..), Named (..)) where\ndata Shown = Shown\nclass Named a where\n  name :: a -> Bool\n"
+    writeFile (root </> "library" </> "Orphan.hs") "module Orphan () where\nimport Shown (Shown (..), Named (..))\ninstance Named Shown where\n  name Shown = True\n"
+    writeFile (root </> "library" </> "Top.hs") "module Top (top) where\nimport Middle ()\nimport Shown (Shown (..), Named (..))\ntop :: Bool\ntop = name Shown\n"
+    writeMiddle "import Orphan ()\n"
     executables ["one", "two"]
     assertOutput "two" "7\n"
     writeFile (root </> "library" </> "Value.hs") "module Value (value) where\nvalue :: [Bool]\nvalue = [True]\n"
@@ -4794,6 +4801,9 @@ test_buildPackageStamp getStore =
     removeFile valueObject
     executables ["two"]
     assertFileExists valueObject
+    writeMiddle ""
+    rebuilt <- try (executables ["two"]) :: IO (Either SomeException ())
+    assertBool "the module above does not see the instance" (either (const True) (const False) rebuilt)
 
 -- | A build compiles a store package in a staging directory, and the
 -- modules of a local package that import it read its optimizer interfaces
