@@ -51,6 +51,7 @@ import Aihc.Tc.Env (AssociatedTypeInfo (..), CType (..), ClassInfo (..), Complet
 import Aihc.Tc.Env qualified as Env (Role (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..), EvVar)
+import Aihc.Tc.FamilyOverlap (FamilyInstance (..))
 import Aihc.Tc.Finalize (finalizeModuleTc, recordSchemeKindArguments)
 import Aihc.Tc.FunDep (checkInstanceFunDeps, classDependencyArguments)
 import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, generalizeAndCommit, generalizeAndCommitWithInterior, generalizeGroupAndCommit, nubOrd, predMetaVars, quantifiableEquality, reachableMetaVars)
@@ -179,7 +180,7 @@ import Aihc.Tc.TypeScheme (equivalentTypeSchemes, schemeToType, typeSchemeFromTy
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Unpack (decideConstructorRepresentations)
-import Aihc.Tc.Validity (checkAssociatedInstanceIndices, checkDataFamilyInstanceOverlap, checkDefaultSignatureShape, checkFamilyEquationPatterns, checkInjectiveEquation, checkInstanceTermination, checkRoleAnnotation, checkSharedFieldResults)
+import Aihc.Tc.Validity (checkAssociatedInstanceIndices, checkDefaultSignatureShape, checkFamilyEquationPatterns, checkImportedFamilyInstances, checkInjectiveEquation, checkInstanceTermination, checkOwnFamilyInstances, checkRepeatedFamilyInstance, checkRoleAnnotation, checkSharedFieldResults)
 import Aihc.Tc.Wiring (BuiltinDataCon (..), TcWiring (..), builtinDataCon)
 import Aihc.Tc.Zonk (defaultPartialSchemeKinds, defaultPredKinds, defaultTyConKindScheme, defaultTyVarKinds, defaultTypeKinds, defaultTypeSchemeKinds, zonkType)
 import Aihc.Tc.Zonk qualified as Zonk
@@ -307,7 +308,9 @@ tcModule resolved = do
 -- in another member of the same import cycle.
 tcModuleScc :: [ResolvedModule] -> TcM [Module]
 tcModuleScc resolvedModules' = do
+  checkImportedFamilyInstances (listToMaybe resolvedModules' >>= knownSourceSpan . moduleSourceSpan . workingSyntax)
   (initialKeys, derivedKeys, schemes, derivingFinalized) <- tcModuleSccHeaders decideLayouts resolvedModules'
+  checkOwnFamilyInstances
   withPolyKindOrigins (sccPolyKindOrigins resolvedModules') $
     tcModuleSccBodies resolvedModules' initialKeys derivedKeys schemes derivingFinalized
   where
@@ -6758,24 +6761,32 @@ registerDataFamilyInstance (packageName, moduleName') familyInst = do
                         tciTypeSynonym = Nothing,
                         tciInjectivity = Nothing
                       }
-              extendTyConEnvPermanent representationInfo
-              -- The constructors belong to the module of the instance, which
-              -- the representation type constructor names.
-              constructors <- concat <$> mapM (checkedDataConInfos (dataFamilyInstIsNewtype familyInst) representationTyCon) (dataFamilyInstConstructors familyInst)
-              checkDataFamilyInstanceOverlap representationTyCon familyType familyTyCon
-              addDataFamilyInstance
-                DataFamilyInstanceInfo
-                  { dfiiFamilyName = familyName,
-                    dfiiFamilyType = familyType,
-                    dfiiTyVars = map paramTyVar paramInfos,
-                    dfiiRepresentationTyCon = representationTyCon,
-                    dfiiAxiomName = axiomName,
-                    dfiiConstructorNames = constructorNames,
-                    dfiiConstructors = constructors,
-                    dfiiIsNewtype = dataFamilyInstIsNewtype familyInst
-                  }
-              selectorBindings <- registerRecordSelectors (packageName, moduleName') (dataFamilyInstConstructors familyInst) constructors
-              pure (bindings <> selectorBindings)
+                  instanceWith constructors =
+                    DataFamilyInstanceInfo
+                      { dfiiFamilyName = familyName,
+                        dfiiFamilyType = familyType,
+                        dfiiTyVars = map paramTyVar paramInfos,
+                        dfiiRepresentationTyCon = representationTyCon,
+                        dfiiAxiomName = axiomName,
+                        dfiiConstructorNames = constructorNames,
+                        dfiiConstructors = constructors,
+                        dfiiIsNewtype = dataFamilyInstIsNewtype familyInst
+                      }
+              -- Two instances without constructors and with the same head
+              -- have the same names. The check of the settled instances takes
+              -- each name one time, thus it cannot find them.
+              known <- Map.lookup (dataFamilyAxiomKey (instanceWith [])) <$> getDataFamilyInstanceMap
+              repeated <- checkRepeatedFamilyInstance (map DataFamilyInstance (maybeToList known)) (DataFamilyInstance (instanceWith []))
+              if repeated
+                then pure []
+                else do
+                  extendTyConEnvPermanent representationInfo
+                  -- The constructors belong to the module of the instance, which
+                  -- the representation type constructor names.
+                  constructors <- concat <$> mapM (checkedDataConInfos (dataFamilyInstIsNewtype familyInst) representationTyCon) (dataFamilyInstConstructors familyInst)
+                  addDataFamilyInstance (instanceWith constructors)
+                  selectorBindings <- registerRecordSelectors (packageName, moduleName') (dataFamilyInstConstructors familyInst) constructors
+                  pure (bindings <> selectorBindings)
         _ -> do
           emitError Nothing (OtherError ("data-family instance head does not name a data family: " <> T.unpack (tyConName familyTyCon)))
           pure []
@@ -7255,30 +7266,25 @@ registerTypeFamilyEquationWith maybeDictName extraCheck classArguments scopeKind
     -- its instance. 'sourceTypeFamilyAxiomNames' gives the two names in the
     -- order that a lookup tries them.
     --
-    -- Two instances with the same checked left side and different right
-    -- sides conflict, as @type instance F B = B@ and @type instance F B =
-    -- C@. GHC reports them, and so does this check. The second instance is
-    -- not registered.
+    -- Two equations whose left sides overlap can conflict. The check
+    -- 'checkOwnFamilyInstances' reports this after the kinds are settled.
+    -- It takes each name one time. Thus, if different equations have all
+    -- the names, the conflict with them is reported here, and the equation
+    -- is not registered.
     distinctAxiomName info
       | isClosed = pure (Just info)
       | otherwise = do
           instances <- getTypeFamilyInstanceMap
-          case Map.lookup (typeFamilyAxiomKey info) instances of
-            Nothing -> pure (Just info)
-            Just existing
-              | sameTypeFamilyEquation existing info -> pure (Just info)
-              | sameTypeFamilyLeftSide info existing -> do
-                  emitError
-                    Nothing
-                    ( OtherError
-                        ( "conflicting family instance declarations: "
-                            <> T.unpack (tfiiFamilyName info)
-                            <> " has two instances with the same left side and different right sides"
-                        )
-                    )
-                  pure Nothing
-              | otherwise ->
-                  pure (Just info {tfiiAxiomName = tfiiAxiomName info <> "$" <> fromMaybe (sourceTypeKey origin (typeFamilyEqRhs equation)) maybeDictName})
+          let named suffixes = info {tfiiAxiomName = T.intercalate "$" (tfiiAxiomName info : suffixes)}
+              rightKey = sourceTypeKey origin (typeFamilyEqRhs equation)
+              free candidate = maybe True (sameTypeFamilyEquation candidate) (Map.lookup (typeFamilyAxiomKey candidate) instances)
+              names = map named ([] : [[dictName] | Just dictName <- [maybeDictName]] <> [maybe [] pure maybeDictName <> [rightKey]])
+          case find free names of
+            Just candidate -> pure (Just candidate)
+            Nothing -> do
+              let known = [OpenFamilyEquation earlier | name <- names, Just earlier <- [Map.lookup (typeFamilyAxiomKey name) instances]]
+              repeated <- checkRepeatedFamilyInstance known (OpenFamilyEquation info)
+              pure (if repeated then Nothing else Just info)
 
 -- | Check one type family equation. The result is @Nothing@ when the
 -- equation head does not name a type family.
