@@ -1178,7 +1178,7 @@ test_buildSpliceHiddenSymbols getStore =
             buildPackageConstraints = [],
             buildOutput = Just outputDirectory
           }
-        (withNativeSplices [(mkPackageName "splice-hidden-symbols", Nothing)])
+        (withNativeSplices [(mkPackageName "answer", Nothing)])
     (status, out, err) <- readProcessWithExitCode (outputDirectory </> "answer") [] ""
     assertEqual "exit status" ExitSuccess status
     assertEqual "stdout" "42\n" out
