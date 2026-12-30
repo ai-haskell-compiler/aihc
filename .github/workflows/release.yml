@@ -5,6 +5,18 @@ name: Release
 # Stages 1 and 2 build at -O2 with the core-libs sources in the executable. The job fails when stage 1 and
 # stage 2 are not byte-for-byte identical, and ships stage 2.
 #
+# For Linux, stage 1 has its own job. Then two parts start at the same time:
+#
+# - The build job compiles stage 2 and compares the two stages.
+# - The tests job builds the test suites of aihc with stage 1 and runs them.
+#   Thus the suites run with the code generator, the runtime, and the core
+#   libraries of the release. CI does not find a defect there, because the
+#   compiler of the previous release builds its test suites.
+#
+# When one part fails, the workflow does not make the draft release. The
+# macOS build has one job for the two stages, because macOS runners are few.
+# It waits for stage 1 of Linux, and it does not run the test suites.
+#
 # The Linux build job also builds the web kit with its stage 2 executable.
 # The kit is aihc for the browser: see web-kit/README.md. A smoke test loads
 # the packed kit in a headless browser, and compiles and runs a program there.
@@ -144,9 +156,70 @@ jobs:
       - name: Build aihc-dev
         run: nix build .#aihc-dev --no-link --print-build-logs
 
+  stage1:
+    name: Compile stage 1 for linux-amd64
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      TARGET: linux-amd64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Nix CI
+        uses: ./.github/actions/setup-nix-ci
+        with:
+          r2-account-id: ${{ vars.R2_ACCOUNT_ID }}
+          r2-access-key: ${{ vars.R2_ACCESS_KEY }}
+          r2-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          nix-cache-private-key: ${{ secrets.NIX_CACHE_PRIVATE_KEY }}
+
+      - name: Add swap
+        uses: ./.github/actions/add-swap
+
+      # Without AIHC, the app uses stage 0, which the released aihc builds.
+      - name: Compile stage 1
+        run: |
+          nix run .#release-compile-stage -- \
+            --work-dir "$WORK_DIR" \
+            --output "$RUNNER_TEMP/stages/aihc-stage1" \
+            --target "$TARGET" \
+            -O "$OPTIMIZATION" \
+            --embed-core-libs
+
+      # The name must not start with the prefix that the release job
+      # downloads, which is aihc-VERSION-.
+      - name: Upload stage 1
+        uses: actions/upload-artifact@v7
+        with:
+          name: aihc-stage1
+          path: ${{ runner.temp }}/stages/aihc-stage1
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload the logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-logs-stage1-${{ env.TARGET }}
+          path: ${{ env.WORK_DIR }}/logs
+          retention-days: 14
+          if-no-files-found: ignore
+
+  tests:
+    name: Tests with stage 1
+    needs: stage1
+    uses: ./.github/workflows/aihc-tests.yml
+    with:
+      compiler-artifact: aihc-stage1
+    secrets: inherit
+
   build:
     name: Build ${{ matrix.target }}
-    needs: version
+    needs:
+      - version
+      - stage1
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
     strategy:
@@ -175,8 +248,16 @@ jobs:
       - name: Add swap
         uses: ./.github/actions/add-swap
 
+      - name: Download stage 1
+        if: runner.os == 'Linux'
+        uses: actions/download-artifact@v8
+        with:
+          name: aihc-stage1
+          path: ${{ runner.temp }}/stages
+
       # Without AIHC, the app uses stage 0, which the released aihc builds.
       - name: Compile stage 1
+        if: runner.os == 'macOS'
         run: |
           nix run .#release-compile-stage -- \
             --work-dir "$WORK_DIR" \
@@ -444,6 +525,7 @@ jobs:
       - version
       - ghc-compat
       - build
+      - tests
     if: inputs.draft-release
     runs-on: ubuntu-24.04
     timeout-minutes: 15

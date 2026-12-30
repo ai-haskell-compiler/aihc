@@ -20,6 +20,9 @@
 # `all` builds and then runs all shards, one after the other.
 # `manual` builds aihc-dev and then the manual in the directory SITE.
 #
+# AIHC_CI_COMPILER is the aihc executable that builds. If it is empty, the
+# released aihc of the dev shell builds.
+#
 # AIHC_CI_CACHE is the directory of the aihc store, the build root, and the
 # aihc cache of Hackage releases. The R2 build cache of aihc gives the
 # compiled units of the local packages. Thus the released aihc compiles only
@@ -135,6 +138,12 @@ build_test_suites() {
 # Set the cache and the options of the aihc commands that build with the
 # store and the build root in the cache.
 prepare_build() {
+  if [ -n "${AIHC_CI_COMPILER:-}" ]; then
+    mkdir -p "$work/compiler"
+    install -m 755 "$AIHC_CI_COMPILER" "$work/compiler/aihc"
+    export PATH="$work/compiler:$PATH"
+  fi
+  aihc --version
   mkdir -p "$cache"
   cache="$(cd "$cache" && pwd)"
   # The aihc cache keeps the Hackage releases of the lock.
