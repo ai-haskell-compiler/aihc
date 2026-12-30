@@ -1496,7 +1496,7 @@ classifyOperand env (_, Fc.ExVar name)
 classifyOperand env (strict, expression) = do
   representation <- expressionRuntimeRep env expression
   case stripValueWrappers expression of
-    _ | null (runtimeRepComponents representation) -> pure (Just (SettledOperand []))
+    _ | null (runtimeRepComponents representation) -> pure (if operandDoesNoWork env expression then Just (SettledOperand []) else Nothing)
     _
       | strict,
         isLiftedRuntimeRep representation ->
@@ -1515,6 +1515,21 @@ classifyOperand env (strict, expression) = do
       | isLiftedRuntimeRep representation -> pure (Just (LazyOperand expression))
       | isJust (safePrimitiveCall (lowerTypes env) expression) -> pure (Just (EagerOperand expression))
       | otherwise -> pure Nothing
+
+-- | Whether an operand without a run-time representation has no work to do,
+-- and thus needs no code. Any other operand can fail, for example a call
+-- with the result @(# #)@, or a proof below a strict let. Such an operand
+-- must run before the node exists.
+operandDoesNoWork :: LowerEnv -> Fc.Expr -> Bool
+operandDoesNoWork env expression =
+  case stripValueWrappers expression of
+    Fc.ExVar {} -> True
+    Fc.ExCoercion {} -> True
+    operand
+      | (Fc.ExVar name, arguments) <- collectApplications operand,
+        isUnboxedConstructor env name ->
+          all (operandDoesNoWork env) arguments
+      | otherwise -> isJust (safePrimitiveCall (lowerTypes env) operand)
 
 lowerLazyOperands :: LowerEnv -> [LazyOperand] -> ([GrinValue] -> LowerM GrinExpr) -> LowerM GrinExpr
 lowerLazyOperands env = go []
