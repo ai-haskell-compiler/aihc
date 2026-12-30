@@ -1151,16 +1151,8 @@ isAdmissibleContextPredicate plan predicate =
 derivedTargetTyCon :: TcDerivingPlan -> Maybe Text
 derivedTargetTyCon plan =
   case reverse (tcDerivingHeadTypes plan) of
-    target : _ -> typeHeadTyCon target
+    target : _ -> tyConName <$> headTyCon target
     [] -> Nothing
-
-typeHeadTyCon :: TcType -> Maybe Text
-typeHeadTyCon ty =
-  case ty of
-    TcTyCon tyCon _ -> Just (tyConName tyCon)
-    TcKindedTyCon tyCon _ -> Just (tyConName tyCon)
-    TcAppTy function _ -> typeHeadTyCon function
-    _ -> Nothing
 
 predicateMentionsTyCon :: Pred -> Text -> Bool
 predicateMentionsTyCon predicate name =

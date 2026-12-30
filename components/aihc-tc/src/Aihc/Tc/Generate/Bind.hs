@@ -15,6 +15,8 @@ module Aihc.Tc.Generate.Bind
     inferGuardedRhss,
     checkGuardedRhss,
     collectRawSigs,
+    replaceFunctionDeclMatches,
+    binderType,
     localSigToScheme,
     sigToScheme,
     annotateRecursiveTermOccurrences,
@@ -87,6 +89,7 @@ import Aihc.Tc.Syntax
   )
 import Aihc.Tc.Syntax.Traverse (Collect, Walk (..), Walkable, collected, idWalk, runCollect, walk)
 import Aihc.Tc.TypeScheme (schemeToType, typeSchemeFromType)
+import Aihc.Tc.Syntax.Binders (patternBinderName)
 import Aihc.Tc.Types
 import Aihc.Tc.Unify (unifyTypes)
 import Aihc.Tc.Zonk (defaultPartialSchemeKinds, defaultTypeSchemeKinds, zonkImplicitParamPred, zonkPred, zonkType)
@@ -2091,13 +2094,6 @@ collectRawSigs decls = Map.fromList . concat <$> mapM extractSig decls
     extractSig (DeclTc _ inner) = extractSig inner
     extractSig (DeclError _ inner) = extractSig inner
     extractSig _ = pure []
-
-patternBinderName :: Pattern -> Maybe UnqualifiedName
-patternBinderName (PVar n) = Just n
-patternBinderName (PParen inner) = patternBinderName inner
-patternBinderName (PSourceSpan _ inner) = patternBinderName inner
-patternBinderName (PTc _ inner) = patternBinderName inner
-patternBinderName _ = Nothing
 
 freeVarsDecls :: [Decl] -> TcM (Set.Set Entity)
 freeVarsDecls decls =

@@ -201,7 +201,7 @@ unifyTouchableMetaTv loc u ty = do
     TcMetaTv u' | u == u' -> pure (Right [])
     _
       | outside u ty' -> pure $ Left $ OccursCheckError (TcMetaTv u) ty'
-      | waits || occursIn u ty' -> pure (Right [(TcMetaTv u, ty')])
+      | waits || metaOccursIn u ty' -> pure (Right [(TcMetaTv u, ty')])
       -- A meta-variable stands for a monotype. Binding it to a polytype
       -- would let inference guess an impredicative instantiation.
       | polytype -> pure $ Left $ UnificationError (TcMetaTv u) ty' (UnifyOrigin Nothing) Nothing
@@ -215,25 +215,3 @@ unifyTouchableMetaTv loc u ty = do
           unifyKindsAt loc declaredKind solvedKind
           writeMetaTv u solved
           pure (Right [])
-
--- | Check whether a meta-variable occurs in a type (occurs check).
-occursIn :: Unique -> TcType -> Bool
-occursIn u = go
-  where
-    go (TcMetaTv u') = u == u'
-    go TcArrowTy = False
-    go (TcTyLit _) = False
-    go (TcTyVar _) = False
-    go (TcKindedTyCon _ kindArgs) = any go kindArgs
-    go (TcTyConApp _ kindArgs args) = any go kindArgs || any go args
-    go (TcFunTy a b) = go a || go b
-    go (TcForAllTy _ body) = go body
-    go (TcQualTy preds body) = any goPred preds || go body
-    go (TcAppTy f a) = go f || go a
-
-    goPred (ClassPredApp _ classKindArguments args) = any go (classKindArguments <> args)
-    goPred (EqPred a b) = go a || go b
-    goPred (IParamPred _ payload) = go payload
-    goPred (IrredPred constraint) = go constraint
-    goPred (QuantifiedPred variables antecedents consequent) =
-      any (go . tvKind) variables || any goPred antecedents || goPred consequent

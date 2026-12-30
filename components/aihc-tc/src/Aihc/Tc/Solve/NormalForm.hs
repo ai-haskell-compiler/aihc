@@ -16,11 +16,10 @@ module Aihc.Tc.Solve.NormalForm
     differentConstructors,
     familyApplications,
     reductionDepthLimit,
-    symmetric,
   )
 where
 
-import Aihc.Tc.Evidence (Coercion (..))
+import Aihc.Tc.Evidence (Coercion (..), mkSym, mkTrans)
 import Aihc.Tc.Kind (tcTypeKind, typeVariableUniques, zonkKind)
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve.Congruence (KindContext, allGivenEqualities, applicationPrefix, currentKindContext, kindArgumentProofs, proveKindWithRules, rewriteApplicationPrefix, rewriteCarriedKinds, rewriteTyConArguments, rewrittenKindArguments)
@@ -160,7 +159,7 @@ complete context = go [] []
             Nothing -> pure Nothing
             Just ((left', leftProof), (right', rightProof))
               | sameType left' right' -> go rules kept (fuel - 1) rest
-              | otherwise -> add rules kept (fuel - 1) rest left' right' (compose (symmetric leftProof) (compose proof rightProof))
+              | otherwise -> add rules kept (fuel - 1) rest left' right' (mkTrans (mkSym leftProof) (mkTrans proof rightProof))
     normalise rules ty = lift (unfoldBreakers rules ty) >>= MaybeT . normalForm context rules
     add rules kept fuel rest l r evidence = do
       leftShape <- shape l
@@ -181,7 +180,7 @@ complete context = go [] []
               go rules ([((l, r, evidence), freeVariables l <> freeVariables r) | not (differentConstructors l r)] <> kept) fuel rest
           | otherwise -> do
               forwards <- goesForwards rules (leftShape, l) (rightShape, r)
-              if forwards then orient rules kept fuel rest l r evidence else orient rules kept fuel rest r l (symmetric evidence)
+              if forwards then orient rules kept fuel rest l r evidence else orient rules kept fuel rest r l (mkSym evidence)
     -- Whether the kind arguments that an application carries are the ones
     -- that its arguments give, or are equal to them by the rules. If not,
     -- the application is ill-kinded.
@@ -302,11 +301,11 @@ nameMetas context rules = do
         variable : _
           | existential,
             Just proof <- List.lookup variable [(from, evidence) | (TcTyVar from, _, evidence) <- current] ->
-              let rule = (meta, TcTyVar variable, symmetric proof)
+              let rule = (meta, TcTyVar variable, mkSym proof)
                   rename (from, to, evidence) =
                     let (from', fromProof) = rewriteWithRules context [rule] from
                         (to', toProof) = rewriteWithRules context [rule] to
-                     in (from', to', compose (symmetric fromProof) (compose evidence toProof))
+                     in (from', to', mkTrans (mkSym fromProof) (mkTrans evidence toProof))
                in rule : [rename other | other@(from, _, _) <- current, not (sameType from (TcTyVar variable))]
         _ -> current
 
@@ -411,7 +410,7 @@ normalForm context rules start = go reductionDepthLimit start (Refl start)
           reduced <- reduceTypeFamilies rewritten
           if sameType reduced ty
             then pure (Just (ty, proof))
-            else if fuel <= 0 then pure Nothing else go (fuel - 1) reduced (compose proof step)
+            else if fuel <= 0 then pure Nothing else go (fuel - 1) reduced (mkTrans proof step)
 
 -- | The proof that a class constraint is equal to its normal form. The
 -- arguments are the class, its arguments, their normal forms and the proofs
@@ -434,7 +433,7 @@ joinKinds context rules left right = do
   (left', leftProof) <- MaybeT (normalForm context rules left)
   (right', rightProof) <- MaybeT (normalForm context rules right)
   guard (sameType left' right')
-  pure (compose leftProof (symmetric rightProof))
+  pure (mkTrans leftProof (mkSym rightProof))
 
 -- | Put the applications back for the cycle breakers that the rules do not
 -- use. Such a breaker comes from another set of givens.
@@ -460,18 +459,6 @@ replaceType from to = go
             TcFunTy domain range -> TcFunTy (go domain) (go range)
             TcForAllTy variable body -> TcForAllTy variable (go body)
             _ -> ty
-
-compose :: Coercion -> Coercion -> Coercion
-compose (Refl _) proof = proof
-compose proof (Refl _) = proof
-compose first second = Trans first second
-
-symmetric :: Coercion -> Coercion
-symmetric proof =
-  case proof of
-    Refl {} -> proof
-    Sym inner -> inner
-    _ -> Sym proof
 
 -- | Rewrite every occurrence of a rule's left side, outermost first, and
 -- prove the result equal to the original by congruence. Types under a
