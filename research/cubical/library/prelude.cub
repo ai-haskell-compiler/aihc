@@ -1,0 +1,106 @@
+-- The library that the examples and the tests use.
+-- The checker knows none of these names.
+
+data Empty : U 0 :=
+data Unit : U 0 := unit
+data Bool : U 0 := false | true
+data Nat : U 0 := zero | suc (n : Nat)
+data List (A : U 0) : U 0 := nil | cons (x : A) (xs : List A)
+
+def not : Bool -> Bool :=
+  \b. elim b { false. true; true. false }
+
+def add : Nat -> Nat -> Nat :=
+  \m n. elim m { zero. n; suc k sum. suc sum }
+
+-- Paths
+
+def ap (A B : U 0) (f : A -> B) (x y : A) (p : x = y) : f x = f y :=
+  \i. f (p i)
+
+def sym (A : U 0) (x y : A) (p : x = y) : y = x :=
+  \i. hcom 0 1 A [i=0 j. p j; i=1 j. x] x
+
+def trans (A : U 0) (x y z : A) (p : x = y) (q : y = z) : x = z :=
+  \i. hcom 0 1 A [i=0 j. x; i=1 j. q j] (p i)
+
+-- Two functions are equal if their results are equal.
+def funext (A : U 0) (B : A -> U 0) (f g : (x : A) -> B x)
+    (h : (x : A) -> f x = g x) : f = g :=
+  \i x. h x i
+
+def subst (A : U 0) (P : A -> U 0) (x y : A) (p : x = y) (px : P x) : P y :=
+  coe 0 1 (i. P (p i)) px
+
+-- Paths between types
+
+def cast (A B : U 0) (p : A = B) (x : A) : B := coe 0 1 (i. p i) x
+
+def symU (A B : U 0) (p : A = B) : B = A :=
+  \i. hcom 0 1 (U 0) [i=0 j. p j; i=1 j. A] A
+
+def transU (A B C : U 0) (p : A = B) (q : B = C) : A = C :=
+  \i. hcom 0 1 (U 0) [i=0 j. A; i=1 j. q j] (p i)
+
+-- Equivalences
+
+def isContr (A : U 0) : U 0 := (c : A) * ((x : A) -> c = x)
+
+def fiber (A B : U 0) (f : A -> B) (y : B) : U 0 := (x : A) * (f x = y)
+
+def isEquiv (A B : U 0) (f : A -> B) : U 0 := (y : B) -> isContr (fiber A B f y)
+
+def Equiv (A B : U 0) : U 0 := (f : A -> B) * isEquiv A B f
+
+-- A path from the constant path at the end to a path with that end.
+def connect (A : U 0) (x y : A) (p : x = y) :
+    Path (i. (z : A) * (z = y)) (y, refl) (x, p) :=
+  \i. ( hcom 1 0 A [i=0 k. y; i=1 k. p k] y
+      , \j. hcom 1 j A [i=0 k. y; i=1 k. p k] y )
+
+def idEquiv (A : U 0) : Equiv A A :=
+  (\x. x, \y. ((y, refl), \z. connect A z.1 y z.2))
+
+-- Univalence is a definition.
+def ua (A B : U 0) (e : Equiv A B) : A = B :=
+  \i. Glue B [i=0. A, e; i=1. B, idEquiv B]
+
+-- A function with an inverse is an equivalence. The functions below fill the
+-- squares and the cube of the proof. The arguments are:
+--   s : the function g is an inverse on the right
+--   t : the function g is an inverse on the left
+
+-- A square with the side `g (p j)` at k = 0 and the side `t x k` at j = 0.
+-- At k = 1, it is a path from x to g y.
+def isoSquare (A B : U 0) (f : A -> B) (g : B -> A) (t : (x : A) -> g (f x) = x)
+    (y : B) (x : A) (p : f x = y) :
+    Path (k. t x k = g y) (\j. g (p j)) (\j. hcom 0 1 A [j=0 k. t x k; j=1 k. g y] (g (p j))) :=
+  \k j. hcom 0 k A [j=0 l. t x l; j=1 l. g y] (g (p j))
+
+-- For each element of the fiber, a path from (g y, s y) to the element.
+def isoFiber (A B : U 0) (f : A -> B) (g : B -> A)
+    (s : (y : B) -> f (g y) = y) (t : (x : A) -> g (f x) = x)
+    (y : B) (x : A) (p : f x = y) :
+    Path (i. fiber A B f y) (g y, s y) (x, p) :=
+  \i. ( hcom 1 0 A [i=0 j. isoSquare A B f g t y (g y) (s y) 1 j; i=1 j. isoSquare A B f g t y x p 1 j] (g y)
+      , \j. hcom 0 1 B
+          [ i=0 k. s (s y j) k
+          ; i=1 k. s (p j) k
+          ; j=0 k. s (f (hcom 1 0 A [i=0 j. isoSquare A B f g t y (g y) (s y) 1 j; i=1 j. isoSquare A B f g t y x p 1 j] (g y))) k
+          ; j=1 k. s y k ]
+          (f (hcom 1 0 A
+            [ i=0 k. isoSquare A B f g t y (g y) (s y) k j
+            ; i=1 k. isoSquare A B f g t y x p k j
+            ; j=0 k. t (hcom 1 0 A [i=0 j. isoSquare A B f g t y (g y) (s y) 1 j; i=1 j. isoSquare A B f g t y x p 1 j] (g y)) k
+            ; j=1 k. g y ]
+            (hcom 1 j A [i=0 j. isoSquare A B f g t y (g y) (s y) 1 j; i=1 j. isoSquare A B f g t y x p 1 j] (g y)))) )
+
+def isoToEquiv (A B : U 0) (f : A -> B) (g : B -> A)
+    (s : (y : B) -> f (g y) = y) (t : (x : A) -> g (f x) = x) : Equiv A B :=
+  (f, \y. ((g y, s y), \z. isoFiber A B f g s t y z.1 z.2))
+
+def notnot : (b : Bool) -> not (not b) = b :=
+  \b. elim b { false. refl; true. refl }
+
+def notPath : Bool = Bool :=
+  ua Bool Bool (isoToEquiv Bool Bool not not notnot notnot)

@@ -1,0 +1,22 @@
+tests/reject/totality.cub:2:21: The name `loop` has no definition.
+tests/reject/totality.cub:5:23: The types are not equal.
+  Expected: U 0
+  Found:    U 1
+tests/reject/totality.cub:6:28: The type of the argument `A` is too large for the data type.
+  Universe of the argument:  U 1
+  Universe of the data type: U 0
+tests/reject/totality.cub:7:73: The types are not equal.
+  Expected: U 0
+  Found:    U 1
+tests/reject/totality.cub:10:38: The data type `Negative` occurs in a position that is not permitted.
+A recursive argument must have the data type with the same parameters, or be a function to it.
+tests/reject/totality.cub:11:34: The data type `Double` occurs in a position that is not permitted.
+A recursive argument must have the data type with the same parameters, or be a function to it.
+tests/reject/totality.cub:12:31: The data type `Rose` occurs in a position that is not permitted.
+A recursive argument must have the data type with the same parameters, or be a function to it.
+tests/reject/totality.cub:13:58: The data type `Nest` occurs in a position that is not permitted.
+A recursive argument must have the data type with the same parameters, or be a function to it.
+tests/reject/totality.cub:16:36: There is no branch for the constructor `false`.
+tests/reject/totality.cub:17:33: The branch for `true` is not correct. `Bool` has no such constructor, or there are two branches.
+tests/reject/totality.cub:18:52: The branch for `suc` needs 2 names, but it has 1.
+Write a name for each argument, and then a name for the result of each recursive argument.

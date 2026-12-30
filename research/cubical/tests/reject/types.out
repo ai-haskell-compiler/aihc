@@ -1,0 +1,19 @@
+tests/reject/types.cub:1:57: The ends of the path are not equal by evaluation.
+  Left end:  false
+  Right end: true
+tests/reject/types.cub:2:36: The path has a wrong end at 1.
+  Expected: false
+  Found:    true
+tests/reject/types.cub:3:49: `refl` needs a path in one type, but the type changes along the path.
+tests/reject/types.cub:4:41: The interval variable `i` is not a term.
+tests/reject/types.cub:5:34: The name `_` has no definition.
+tests/reject/types.cub:6:1: The name `not` already has a definition.
+tests/reject/types.cub:9:62: The ends of the path are not equal by evaluation.
+  Left end:  coe 0 1 (i. A) x
+  Right end: x
+tests/reject/types.cub:12:62: The ends of the path are not equal by evaluation.
+  Left end:  ua Bool Bool (idEquiv Bool)
+  Right end: \i. Bool
+tests/reject/types.cub:14:69: The ends of the path are not equal by evaluation.
+  Left end:  zero
+  Right end: y
