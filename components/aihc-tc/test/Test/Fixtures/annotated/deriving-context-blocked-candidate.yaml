@@ -1,0 +1,67 @@
+annotated:
+- |-
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, StandaloneDeriving, UndecidableInstances #-}
+  module Test where
+  import GHC.Classes (Eq (..))
+  import GHC.Types (Bool (..), Type)
+  data T (a :: Type) = T
+       │               └─ type: ∀ a. T a
+       └─ type: Type → Type
+  instance Eq (T [a]) => Eq (T a) where
+  └─ $fEqTa ∷ ∀ a. (Eq (T [a])) ⇒ Eq (T a)
+    _ == _ = True
+    ││    └─ type: T a
+    └─ type: T a
+    └─ == ∷ T a → T a → Bool
+  data A a = A (T a) deriving Eq
+  │    │     │                └─ error: Reduction stack overflow; size = 200 when simplifying the constraint Eq (T a)
+  │    │     └─ type: ∀ a. T a → A a
+  │    └─ type: Type → Type
+  └─ deriving plans: stock Eq (A a) [context: infer] [methods: ==, /=]
+  data Closed = Closed (A Bool) deriving Eq
+  │    │        │                        └─ error: Reduction stack overflow; size = 200 when simplifying the constraint Eq (A Bool)
+  │    │        └─ type: A GHC.Types.Bool → Closed
+  │    └─ type: Type
+  └─ deriving plans: stock Eq Closed [context: infer] [methods: ==, /=]
+  data Open a = Open (A a) deriving Eq
+  │    │        │                   └─ $fEqOpena ∷ ∀ a. (Eq (A a)) ⇒ Eq (Open a)
+  │    │        │                   └─ type: Open a
+  │    │        │                   └─ == ∷ Open a → Open a → Bool
+  │    │        │                   └─ type: Open a
+  │    │        │                   └─ type: A a
+  │    │        │                   └─ type: A a → A a → GHC.Types.Bool; type-args: A a; evidence: given Eq A a
+  │    │        │                   └─ type: A a
+  │    │        └─ type: ∀ a. A a → Open a
+  │    └─ type: Type → Type
+  └─ deriving plans: stock Eq (Open a) [context: Eq A a] [methods: ==, /=]
+  data N = N
+       │   └─ type: N
+       └─ type: Type
+  data Missing = Missing N deriving Eq
+  │    │         │                  └─ error: unsolved constraint Eq N
+  │    │         └─ type: N → Missing
+  │    └─ type: Type
+  └─ deriving plans: stock Eq Missing [context: infer] [methods: ==, /=]
+  data Uses = Uses Missing deriving Eq
+  │    │      │                     └─ error: unsolved constraint Eq Missing
+  │    │      └─ type: Missing → Uses
+  │    └─ type: Type
+  └─ deriving plans: stock Eq Uses [context: infer] [methods: ==, /=]
+extensions: []
+modules:
+- |
+  {-# LANGUAGE DataKinds, FlexibleContexts, FlexibleInstances, KindSignatures, PolyKinds, StandaloneDeriving, UndecidableInstances #-}
+  module Test where
+  import GHC.Classes (Eq (..))
+  import GHC.Types (Bool (..), Type)
+  data T (a :: Type) = T
+  instance Eq (T [a]) => Eq (T a) where
+    _ == _ = True
+  data A a = A (T a) deriving Eq
+  data Closed = Closed (A Bool) deriving Eq
+  data Open a = Open (A a) deriving Eq
+  data N = N
+  data Missing = Missing N deriving Eq
+  data Uses = Uses Missing deriving Eq
+reason: "the deriving clause of A has the error of the depth limit; a clause that needs the closed predicate Eq (A Bool) names the limit too, and does not say that there is no instance; a clause that can keep Eq (A a) as its context has no error, as in GHC"
+status: pass
