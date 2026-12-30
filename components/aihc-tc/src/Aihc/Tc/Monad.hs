@@ -213,6 +213,8 @@ module Aihc.Tc.Monad
     lookupGivenRewrites,
     recordGivenRewrites,
     lookupGivenEqualities,
+    lookupGivenParts,
+    recordGivenParts,
     recordGivenEqualities,
     recordFailedDict,
     clearFailedDicts,
@@ -258,6 +260,8 @@ module Aihc.Tc.Monad
     getRecursiveDictionaries,
     addInstance,
     getModuleInstances,
+    getModuleInstancesForHead,
+    isModuleInstanceName,
     getBootInstances,
     addInstanceSpan,
     getInstanceSpan,
@@ -318,7 +322,7 @@ import Aihc.Resolve (ModuleSource, OperatorFixity, PackageId (..), ResolutionNam
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
 import Aihc.Tc.Constraint (Ct, TcLevel (..))
 import Aihc.Tc.Deriving.References (DerivingReferences)
-import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataConInfoKey, DataFamilyInstanceInfo (..), DataTypeInfo (..), FamilyEquationIndex, InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addFamilyEquationIndex, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyFamilyEquationIndex, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvLocal, instanceEnvMember, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
+import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataConInfoKey, DataFamilyInstanceInfo (..), DataTypeInfo (..), FamilyEquationIndex, InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addFamilyEquationIndex, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyFamilyEquationIndex, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvLocal, instanceEnvLocalForHead, instanceEnvLocalMember, instanceEnvMember, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
 import Aihc.Tc.Evidence
 import Aihc.Tc.FamilyOverlap (FamilyInstance, familyInstancesOf)
@@ -366,22 +370,27 @@ instance Functor TcM where
   fmap f (TcM run) = TcM $ \env state ->
     case run env state of
       (# value, state' #) -> let !result = f value in (# result, state' #)
+  {-# INLINE fmap #-}
 
 instance Applicative TcM where
   pure value = TcM $ \_ state -> (# value, state #)
+  {-# INLINE pure #-}
   TcM runFunction <*> TcM runArgument = TcM $ \env state ->
     case runFunction env state of
       (# f, state' #) ->
         case runArgument env state' of
           (# value, state'' #) -> let !result = f value in (# result, state'' #)
+  {-# INLINE (<*>) #-}
   TcM first *> TcM second = TcM $ \env state ->
     case first env state of
       (# _, state' #) -> second env state'
+  {-# INLINE (*>) #-}
 
 instance Monad TcM where
   TcM run >>= next = TcM $ \env state ->
     case run env state of
       (# value, state' #) -> unTcM (next value) env state'
+  {-# INLINE (>>=) #-}
   (>>) = (*>)
 
 -- | One part of the local environment. The part is evaluated now. A lazy
@@ -1003,7 +1012,10 @@ data TcTables = TcTables
     tcsGivenRewrites :: !(Map (Exact [Pred]) [(TcType, TcType)]),
     -- | The equalities of the givens that the solver found before in the
     -- current declaration. See 'lookupGivenEqualities'.
-    tcsGivenEqualities :: !(Map (Exact [Pred]) [(TcType, TcType, Coercion)])
+    tcsGivenEqualities :: !(Map (Exact [Pred]) [(TcType, TcType, Coercion)]),
+    -- | The equalities and the stuck constraints that each given alone
+    -- gives. See 'lookupGivenParts'.
+    tcsGivenParts :: !(Map (Exact Pred) ([(TcType, TcType, Coercion)], [(TcType, EvTerm)]))
   }
   deriving (Show)
 
@@ -1162,7 +1174,8 @@ initTcState =
             tcsFailedDicts = Set.empty,
             tcsFailedGivenProofs = Set.empty,
             tcsGivenRewrites = Map.empty,
-            tcsGivenEqualities = Map.empty
+            tcsGivenEqualities = Map.empty,
+            tcsGivenParts = Map.empty
           },
       tcsDeclarations =
         TcDeclarations
@@ -1480,7 +1493,7 @@ depthLimitHitsUsed = getsTables ((>= depthLimitHits) . tcsDepthLimitHits)
 -- dictionaries, the given reductions, the failed given proofs, and the
 -- given rewrites of an earlier declaration.
 resetFunDepFuel :: TcM ()
-resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsInjectivityOrigins = IntMap.empty, tcsInjectivityUses = IntMap.empty, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsGivenNormalRules = Map.empty, tcsSearchRules = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsGivenEqualities = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty, tcsReachesFunDep = Map.empty})
+resetFunDepFuel = modifyTables (\s -> s {tcsFunDepFuel = funDepFuel, tcsInjectivityOrigins = IntMap.empty, tcsInjectivityUses = IntMap.empty, tcsReductionOverflow = [], tcsSolvedDicts = Map.empty, tcsGivenReductions = MonoidMap.empty, tcsGivenClosures = Map.empty, tcsGivenNormalRules = Map.empty, tcsSearchRules = Map.empty, tcsFailedGivenProofs = Set.empty, tcsGivenRewrites = Map.empty, tcsGivenEqualities = Map.empty, tcsGivenParts = Map.empty, tcsHeadReductions = Map.empty, tcsPlainSuperClasses = Map.empty, tcsReachesFunDep = Map.empty})
 
 -- | The family reductions of subterms that the congruence solver found
 -- before with the same given equalities. The solver proves many wanteds
@@ -1761,6 +1774,17 @@ lookupGivenEqualities givens = getsTables (Map.lookup (Exact givens) . tcsGivenE
 recordGivenEqualities :: [Pred] -> [(TcType, TcType, Coercion)] -> TcM ()
 recordGivenEqualities givens equalities =
   modifyTables (\s -> s {tcsGivenEqualities = Map.insert (Exact givens) equalities (tcsGivenEqualities s)})
+
+-- | The equalities and the stuck constraints that one given with no meta
+-- variable gave before in the current declaration. The result does not
+-- depend on the other givens, and it has no fresh kind.
+lookupGivenParts :: Pred -> TcM (Maybe ([(TcType, TcType, Coercion)], [(TcType, EvTerm)]))
+lookupGivenParts given = getsTables (Map.lookup (Exact given) . tcsGivenParts)
+
+-- | Record a result for 'lookupGivenParts'.
+recordGivenParts :: Pred -> ([(TcType, TcType, Coercion)], [(TcType, EvTerm)]) -> TcM ()
+recordGivenParts given parts =
+  modifyTables (\s -> s {tcsGivenParts = Map.insert (Exact given) parts (tcsGivenParts s)})
 
 -- | Forget all failed class wanteds.
 clearFailedDicts :: TcM ()
@@ -2325,7 +2349,7 @@ stateTyCon key state =
 -- to find type families.
 stateTypeFamily :: TyCon -> TcState -> Maybe TyConInfo
 stateTypeFamily tyCon state
-  | tyConIsGenerative tyCon = Nothing
+  | tyConIsGenerative tyCon || tyConNamespace tyCon == ResolutionNamespaceTerm = Nothing
   | otherwise =
       case Map.lookup key (tcsGlobalTyCons (tcsDeclarations state)) of
         Just info -> Just info
@@ -2559,6 +2583,22 @@ getModuleInstances :: (Text, Text) -> TcM [InstanceInfo]
 getModuleInstances origin = getsDeclarations $ \state ->
   filter ((== origin) . iiDictOrigin) (instanceEnvLocal (tcsInstances state))
     <> factEnvInstancesOfModule origin (tcsFacts state)
+
+-- | The instances of 'getModuleInstances' that have the class and can match
+-- the head.
+--
+-- A module can declare thousands of instances. A search through all of them
+-- for each instance was quadratic.
+getModuleInstancesForHead :: (Text, Text) -> TyCon -> [TcType] -> TcM [InstanceInfo]
+getModuleInstancesForHead origin classTyCon headTys = getsDeclarations $ \state ->
+  filter ((== origin) . iiDictOrigin) (instanceEnvLocalForHead classTyCon headTys (tcsInstances state))
+    <> filter ((== tyConKey classTyCon) . tyConKey . iiClass) (factEnvInstancesOfModule origin (tcsFacts state))
+
+-- | Whether an instance of 'getModuleInstances' has the dictionary name.
+isModuleInstanceName :: (Text, Text) -> Text -> TcM Bool
+isModuleInstanceName origin name = getsDeclarations $ \state ->
+  instanceEnvLocalMember (origin, name) (tcsInstances state)
+    || any ((== name) . iiDictName) (factEnvInstancesOfModule origin (tcsFacts state))
 
 -- | The instances of the boot files of the module group.
 getBootInstances :: TcM [InstanceInfo]

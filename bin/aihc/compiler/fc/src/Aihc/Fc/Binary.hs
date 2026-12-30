@@ -32,18 +32,18 @@ module Aihc.Fc.Binary
 where
 
 import Aihc.Cbor (getBytes, getInt, getInteger, getText, getWord)
-import Aihc.Fc.ByteBuffer
+import Aihc.Cbor.Buffer
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
 import Aihc.Resolve (PackageId (..))
 import Aihc.Tc.Types (Unique (..))
 import Control.Monad (forM_, unless, (<$!>))
+import Control.Monad.ST (ST, runST)
 import Data.Array (Array, bounds, listArray, (!))
 import Data.Binary.Get qualified as Get
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.Char (chr, ord)
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
@@ -53,12 +53,12 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (listToMaybe, maybeToList)
 import Data.MonoidMap qualified as MonoidMap
+import Data.STRef (STRef, newSTRef, readSTRef, writeSTRef)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath (takeDirectory)
-import System.IO.Unsafe (unsafePerformIO)
 
 -- | The text at the start of each file.
 formatMagic :: Text
@@ -114,14 +114,14 @@ data TypeKey
 -- | The state of one encoder. Each table has a map from an item to its
 -- index, and the bytes of its items in the order of the indices. The index
 -- of a new item is the size of the map.
-data Encoder = Encoder
-  { encoderTexts :: !(IORef (Map Text Int)),
-    encoderTextItems :: !ByteBuffer,
-    encoderNames :: !(IORef (Map Name Int)),
-    encoderNameItems :: !ByteBuffer,
-    encoderTypes :: !(IORef (Map TypeKey Int)),
-    encoderTypeItems :: !ByteBuffer,
-    encoderBody :: !ByteBuffer,
+data Encoder s = Encoder
+  { encoderTexts :: !(STRef s (Map Text Int)),
+    encoderTextItems :: !(ByteBuffer s),
+    encoderNames :: !(STRef s (Map Name Int)),
+    encoderNameItems :: !(ByteBuffer s),
+    encoderTypes :: !(STRef s (Map TypeKey Int)),
+    encoderTypeItems :: !(ByteBuffer s),
+    encoderBody :: !(ByteBuffer s),
     -- | Whether the bytes have the locations of the source.
     encoderLocations :: !Bool
   }
@@ -136,13 +136,11 @@ encodeProgram = encodeProgramWith True
 encodeProgramWithoutLocations :: Program -> BL.ByteString
 encodeProgramWithoutLocations = encodeProgramWith False
 
--- | An encoder writes to buffers that only this function can see. Thus the
--- result depends only on the arguments.
 encodeProgramWith :: Bool -> Program -> BL.ByteString
-encodeProgramWith withLocations program = unsafePerformIO $ do
-  texts <- newIORef Map.empty
-  names <- newIORef Map.empty
-  types <- newIORef Map.empty
+encodeProgramWith withLocations program = runST $ do
+  texts <- newSTRef Map.empty
+  names <- newSTRef Map.empty
+  types <- newSTRef Map.empty
   textItems <- newByteBuffer
   nameItems <- newByteBuffer
   typeItems <- newByteBuffer
@@ -153,23 +151,22 @@ encodeProgramWith withLocations program = unsafePerformIO $ do
   putInt header formatVersion
   let section table items = do
         count <- newByteBuffer
-        readIORef table >>= putInt count . Map.size
-        (\size bytes -> [size, bytes]) <$> byteBufferBytes count <*> byteBufferBytes items
-  start <- byteBufferBytes header
+        readSTRef table >>= putInt count . Map.size
+        (\size bytes -> [size, bytes]) <$> takeByteBuffer count <*> takeByteBuffer items
+  start <- takeByteBuffer header
   textSection <- section texts textItems
   nameSection <- section names nameItems
   typeSection <- section types typeItems
-  end <- byteBufferBytes body
+  end <- takeByteBuffer body
   pure (BL.fromChunks (start : textSection <> nameSection <> typeSection <> [end]))
-{-# NOINLINE encodeProgramWith #-}
 
-encodeBody :: Encoder -> Program -> IO ()
+encodeBody :: Encoder s -> Program -> ST s ()
 encodeBody encoder program = do
   encodeImports encoder (programImports program)
   encodeList encoder encodeDecl (programDecls program)
   encodeMap encoder encodeLocation (if encoderLocations encoder then programLocations program else Map.empty)
 
-encodeLocation :: Encoder -> SourceLocation -> IO ()
+encodeLocation :: Encoder s -> SourceLocation -> ST s ()
 encodeLocation encoder location = do
   textIndex encoder (locationFile location) >>= bodyInt encoder
   bodyInt encoder (locationStartLine location)
@@ -178,38 +175,38 @@ encodeLocation encoder location = do
   bodyInt encoder (locationEndColumn location)
 
 -- | Write an integer to the body.
-bodyInt :: Encoder -> Int -> IO ()
+bodyInt :: Encoder s -> Int -> ST s ()
 bodyInt encoder = putInt (encoderBody encoder)
 
 -- | Write a tag to the body.
-bodyTag :: Encoder -> Word64 -> IO ()
+bodyTag :: Encoder s -> Word64 -> ST s ()
 bodyTag encoder = putWord (encoderBody encoder)
 
-encodeList :: Encoder -> (Encoder -> value -> IO ()) -> [value] -> IO ()
+encodeList :: Encoder s -> (Encoder s -> value -> ST s ()) -> [value] -> ST s ()
 encodeList encoder encode values = do
   bodyInt encoder (length values)
   mapM_ (encode encoder) values
 
-textIndex :: Encoder -> Text -> IO Int
+textIndex :: Encoder s -> Text -> ST s Int
 textIndex encoder text = do
-  known <- readIORef (encoderTexts encoder)
+  known <- readSTRef (encoderTexts encoder)
   case Map.lookup text known of
     Just index -> pure index
     Nothing -> do
       let index = Map.size known
-      writeIORef (encoderTexts encoder) $! Map.insert text index known
+      writeSTRef (encoderTexts encoder) $! Map.insert text index known
       putText (encoderTextItems encoder) text
       pure index
 
-nameIndex :: Encoder -> Name -> IO Int
+nameIndex :: Encoder s -> Name -> ST s Int
 nameIndex encoder name = do
-  known <- readIORef (encoderNames encoder)
+  known <- readSTRef (encoderNames encoder)
   case Map.lookup name known of
     Just index -> pure index
     Nothing -> do
       let index = Map.size known
           items = encoderNameItems encoder
-      writeIORef (encoderNames encoder) $! Map.insert name index known
+      writeSTRef (encoderNames encoder) $! Map.insert name index known
       text <- textIndex encoder (nameText name)
       putInt items text
       putWord items (sortTag (nameSort name))
@@ -225,7 +222,7 @@ nameIndex encoder name = do
 
 -- | The index of a type. The parts of the type get their indices first, so
 -- a type is in the table after its parts.
-typeIndex :: Encoder -> Type -> IO Int
+typeIndex :: Encoder s -> Type -> ST s Int
 typeIndex encoder ty = do
   key <-
     case ty of
@@ -251,16 +248,16 @@ typeIndex encoder ty = do
         leftIndex <- typeIndex encoder left
         KeyEq leftIndex <$> typeIndex encoder right
       TyLit kindName literal -> (`KeyLit` literal) <$> nameIndex encoder kindName
-  known <- readIORef (encoderTypes encoder)
+  known <- readSTRef (encoderTypes encoder)
   case Map.lookup key known of
     Just index -> pure index
     Nothing -> do
       let index = Map.size known
-      writeIORef (encoderTypes encoder) $! Map.insert key index known
+      writeSTRef (encoderTypes encoder) $! Map.insert key index known
       encodeTypeKey encoder key
       pure index
 
-encodeTypeKey :: Encoder -> TypeKey -> IO ()
+encodeTypeKey :: Encoder s -> TypeKey -> ST s ()
 encodeTypeKey encoder key =
   case key of
     KeyVar name -> tag 0 *> int name
@@ -285,20 +282,20 @@ encodeTypeKey encoder key =
     tag = putWord items
     int = putInt items
 
-encodeName :: Encoder -> Name -> IO ()
+encodeName :: Encoder s -> Name -> ST s ()
 encodeName encoder name = nameIndex encoder name >>= bodyInt encoder
 
-encodeType :: Encoder -> Type -> IO ()
+encodeType :: Encoder s -> Type -> ST s ()
 encodeType encoder ty = typeIndex encoder ty >>= bodyInt encoder
 
-encodeBinder :: Encoder -> Binder -> IO ()
+encodeBinder :: Encoder s -> Binder -> ST s ()
 encodeBinder encoder binder = do
   encodeName encoder (binderName binder)
   encodeType encoder (binderType binder)
   -- The place in the source is a list of zero or one locations.
   encodeList encoder encodeLocation (if encoderLocations encoder then maybeToList (sourceNoteLocation (binderSource binder)) else [])
 
-encodeImports :: Encoder -> Imports -> IO ()
+encodeImports :: Encoder s -> Imports -> ST s ()
 encodeImports encoder imports = do
   encodeMap encoder encodeType (importHeaders imports)
   encodeMap encoder encodeType (importSynonyms imports)
@@ -312,18 +309,18 @@ encodeImports encoder imports = do
 
 -- | A map keyed by names, in the order of its keys. The decoder rebuilds
 -- the map from that order.
-encodeMap :: Encoder -> (Encoder -> value -> IO ()) -> Map Name value -> IO ()
+encodeMap :: Encoder s -> (Encoder s -> value -> ST s ()) -> Map Name value -> ST s ()
 encodeMap encoder encode values = do
   bodyInt encoder (Map.size values)
   forM_ (Map.toAscList values) $ \(name, value) -> encodeName encoder name *> encode encoder value
 
-encodeInts :: Encoder -> [Int] -> IO ()
+encodeInts :: Encoder s -> [Int] -> ST s ()
 encodeInts encoder = encodeList encoder bodyInt
 
-encodeIntSet :: Encoder -> IntSet -> IO ()
+encodeIntSet :: Encoder s -> IntSet -> ST s ()
 encodeIntSet encoder = encodeInts encoder . IntSet.toAscList
 
-encodeDecl :: Encoder -> Decl -> IO ()
+encodeDecl :: Encoder s -> Decl -> ST s ()
 encodeDecl encoder decl =
   case decl of
     DeclType declaration -> do
@@ -360,7 +357,7 @@ encodeDecl encoder decl =
       encodeExpr encoder (ruleLhs declaration)
       encodeExpr encoder (ruleRhs declaration)
 
-encodeConDecl :: Encoder -> ConDecl -> IO ()
+encodeConDecl :: Encoder s -> ConDecl -> ST s ()
 encodeConDecl encoder declaration = do
   bodyTag encoder (visTag (conVis declaration))
   encodeName encoder (conName declaration)
@@ -368,7 +365,7 @@ encodeConDecl encoder declaration = do
   encodeConRepresentation encoder (conRepresentation declaration)
   encodeIntSet encoder (conStrictFields declaration)
 
-encodeAxiomDecl :: Encoder -> AxiomDecl -> IO ()
+encodeAxiomDecl :: Encoder s -> AxiomDecl -> ST s ()
 encodeAxiomDecl encoder declaration = do
   bodyTag encoder (visTag (axiomVis declaration))
   encodeName encoder (axiomName declaration)
@@ -377,14 +374,14 @@ encodeAxiomDecl encoder declaration = do
   encodeType encoder (axiomLeft declaration)
   encodeType encoder (axiomRight declaration)
 
-encodeConRepresentation :: Encoder -> ConRepresentation -> IO ()
+encodeConRepresentation :: Encoder s -> ConRepresentation -> ST s ()
 encodeConRepresentation encoder representation =
   case representation of
     HeapConstructor -> bodyTag encoder 0
     UnboxedTupleConstructor -> bodyTag encoder 1
     UnboxedSumConstructor alternative arity -> bodyTag encoder 2 *> bodyInt encoder alternative *> bodyInt encoder arity
 
-encodeActivation :: Encoder -> RuleActivation -> IO ()
+encodeActivation :: Encoder s -> RuleActivation -> ST s ()
 encodeActivation encoder activation =
   case activation of
     AlwaysActive -> bodyTag encoder 0
@@ -392,7 +389,7 @@ encodeActivation encoder activation =
     ActiveBefore phase -> bodyTag encoder 2 *> bodyInt encoder phase
     NeverActive -> bodyTag encoder 3
 
-encodeInlineSpec :: Encoder -> InlineSpec -> IO ()
+encodeInlineSpec :: Encoder s -> InlineSpec -> ST s ()
 encodeInlineSpec encoder spec =
   case spec of
     InlineDefault -> bodyTag encoder 0
@@ -400,7 +397,7 @@ encodeInlineSpec encoder spec =
     InlineWhenUseful activation -> bodyTag encoder 2 *> encodeActivation encoder activation
     InlineNever activation -> bodyTag encoder 3 *> encodeActivation encoder activation
 
-encodeExpr :: Encoder -> Expr -> IO ()
+encodeExpr :: Encoder s -> Expr -> ST s ()
 encodeExpr encoder expr =
   case expr of
     ExVar name -> bodyTag encoder 0 *> encodeName encoder name
@@ -430,31 +427,31 @@ encodeExpr encoder expr =
       encodeList encoder encodeType types
       encodeList encoder encodeExpr arguments
 
-encodeBind :: Encoder -> Bind -> IO ()
+encodeBind :: Encoder s -> Bind -> ST s ()
 encodeBind encoder bind = encodeBinder encoder (bindBinder bind) *> encodeExpr encoder (bindRhs bind)
 
-encodeAlt :: Encoder -> Alt -> IO ()
+encodeAlt :: Encoder s -> Alt -> ST s ()
 encodeAlt encoder alternative = do
   encodeAltCon encoder (altCon alternative)
   encodeList encoder encodeBinder (altTypeBinders alternative)
   encodeList encoder encodeBinder (altBinders alternative)
   encodeExpr encoder (altRhs alternative)
 
-encodeAltCon :: Encoder -> AltCon -> IO ()
+encodeAltCon :: Encoder s -> AltCon -> ST s ()
 encodeAltCon encoder con =
   case con of
     AltData name -> bodyTag encoder 0 *> encodeName encoder name
     AltLit literal -> bodyTag encoder 1 *> encodeLiteral encoder literal
     AltDefault -> bodyTag encoder 2
 
-encodeLiteral :: Encoder -> Literal -> IO ()
+encodeLiteral :: Encoder s -> Literal -> ST s ()
 encodeLiteral encoder literal =
   case literal of
     LitInt representation value -> bodyTag encoder 0 *> encodeType encoder representation *> putInteger (encoderBody encoder) value
     LitChar representation value -> bodyTag encoder 1 *> encodeType encoder representation *> bodyTag encoder (fromIntegral (ord value))
     LitAddr representation value -> bodyTag encoder 2 *> encodeType encoder representation *> putBytes (encoderBody encoder) value
 
-encodeCoercion :: Encoder -> Coercion -> IO ()
+encodeCoercion :: Encoder s -> Coercion -> ST s ()
 encodeCoercion encoder coercion =
   case coercion of
     CoVar name -> bodyTag encoder 0 *> encodeName encoder name
@@ -471,7 +468,7 @@ encodeCoercion encoder coercion =
     CoTyConApp name arguments -> bodyTag encoder 8 *> encodeName encoder name *> encodeList encoder encodeCoercion arguments
     CoAxiom name types -> bodyTag encoder 9 *> encodeName encoder name *> encodeList encoder encodeType types
 
-encodeForeignCall :: Encoder -> ForeignCall -> IO ()
+encodeForeignCall :: Encoder s -> ForeignCall -> ST s ()
 encodeForeignCall encoder call = do
   encodeName encoder (foreignCallName call)
   encodeConvention encoder (foreignCallConvention call)
@@ -483,7 +480,7 @@ encodeForeignCall encoder call = do
         ForeignAxiom name -> bodyTag inner 0 *> encodeName inner name
         ForeignConstructor name -> bodyTag inner 1 *> encodeName inner name
 
-encodeConvention :: Encoder -> CallingConvention -> IO ()
+encodeConvention :: Encoder s -> CallingConvention -> ST s ()
 encodeConvention encoder convention =
   case convention of
     Prim -> bodyTag encoder 0

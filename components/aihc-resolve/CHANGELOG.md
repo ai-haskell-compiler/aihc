@@ -1,5 +1,11 @@
 # Changelog for aihc-resolve
 
+## 0.7.1
+
+- Do not export a term that has the name of an associated type when an export item names its class.
+- Import and hide a class method that has the same name as an associated type of its class.
+- Decrease the time of name resolution.
+
 ## 0.7.0
 
 - Use `aihc-parser` 12.0.0.0.

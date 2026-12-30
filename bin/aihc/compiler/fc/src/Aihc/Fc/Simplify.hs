@@ -6580,7 +6580,7 @@ strictFieldVariables env = go
 data JoinPlan = JoinPlan
   { planPushed :: !Pushed,
     -- | The growth of the small forms, without the copies of the join
-    -- points.
+    -- points. See 'smallGrowth'.
     planSmallGrowth :: Int,
     planFacts :: !(Map Name JoinFacts)
   }
@@ -6605,7 +6605,7 @@ planJoins :: Simpl -> Pushed -> JoinPlan
 planJoins env pushed =
   JoinPlan
     { planPushed = pushed,
-      planSmallGrowth = expandedSize env (pushedSmall pushed) - expandedSize env (pushedFallback pushed),
+      planSmallGrowth = smallGrowth env pushed,
       planFacts = LazyMap.mapWithKey facts (pushedJoins pushed)
     }
   where
@@ -6627,6 +6627,26 @@ planJoins env pushed =
       case expr of
         ExLam _ body -> joinBody body
         _ -> expr
+
+-- | The growth of a pushed case against the case of a case, with the small
+-- context in both. It is the larger one of two measures.
+--
+-- 'exprSize' counts the alternatives of the case of a case once for each
+-- tail. 'inlineSize' counts them as the lowered code has them, which
+-- shares large ones. With 'exprSize' only, a push seemed to save the
+-- shared code, and the saving paid for the copies of a join point that
+-- gives a known result. In a chain of calls of @$$@ of the package
+-- pretty, each call then almost doubled the code of the calls before it.
+-- The function @cgen@ of the package sbv has such a chain, and its module
+-- became 200 times larger.
+--
+-- A growth of at most 'joinCopyLimit' nodes in the lowered code is free,
+-- as the copies of a small join point are.
+smallGrowth :: Simpl -> Pushed -> Int
+smallGrowth env pushed = max (growthOf exprSize) (if lowered <= joinCopyLimit then min 0 lowered else lowered)
+  where
+    lowered = growthOf inlineSize
+    growthOf measure = expandedSizeWith measure env (pushedSmall pushed) - expandedSizeWith measure env (pushedFallback pushed)
 
 -- | The join points of a pushed case that stay. The other ones are copied
 -- into their uses. A join point stays when its copies are not cheap. A
@@ -6872,12 +6892,16 @@ focusOnTrivials binds body env
 -- each occurrence. A copy that counts such a binder as one node would
 -- otherwise look free and bring the whole right-hand side with it.
 expandedSize :: Simpl -> Expr -> Int
-expandedSize env expr
-  | Map.null (spDone env) = exprSize (spEnv env) expr
-  | otherwise = exprSize (spEnv env) expr + go 0 expr
+expandedSize = expandedSizeWith exprSize
+
+-- | 'expandedSize' with the given measure of the size.
+expandedSizeWith :: (TypeEnv -> Expr -> Int) -> Simpl -> Expr -> Int
+expandedSizeWith measure env expr
+  | Map.null (spDone env) = measure (spEnv env) expr
+  | otherwise = measure (spEnv env) expr + go 0 expr
   where
     -- Share each size across uses, but do not evaluate unused bodies.
-    sizes = LazyMap.map (exprSize (spEnv env)) (spDone env)
+    sizes = LazyMap.map (measure (spEnv env)) (spDone env)
     weight name = Map.findWithDefault 0 name sizes
     -- Count all expression and coercion uses, as 'occurrences' does.
     -- One scan replaces a separate scan for each name in 'spDone'.

@@ -249,6 +249,9 @@ static AihcMarkStack aihc_mark_stack;
    survivor names. A scan of the survivors after the collection does not
    find that object.
 
+   The collection also shades the static reference table of each object that
+   it scans. See aihc_scan_srt.
+
    A scan of the local heap as it is, with its dead objects, is correct
    too. The leader of a stop does that scan, and a capability does it when
    its collection needs a stop.
@@ -414,6 +417,7 @@ static void aihc_shade_old(AihcCapability *capability, AihcValue *value);
 static void aihc_shade_elements(AihcCapability *capability, AihcValue *array,
                                 uint64_t first, uint64_t end);
 static void aihc_shade_frames(AihcCapability *capability, AihcValue *frame);
+static void aihc_shade_srt(AihcCapability *capability, const AihcSrt *srt);
 static void aihc_shade_finish(AihcCapability *capability);
 static void aihc_mark_buffers_clear(void);
 static void aihc_mark_frames(AihcCapability *capability, AihcValue *frame);
@@ -3756,6 +3760,20 @@ static void aihc_scan_large_array(AihcGcContext *context, AihcValue *array,
   }
 }
 
+/* Keep the static objects that the code of a scanned object reaches. A full
+   collection walks the table. The collection of a snapshot shades it: the
+   start of the cycle did not scan the object, and the marker does not scan
+   an object of a local heap or a copy that is black. Without the shade, the
+   cycle frees the value of a CAF that only the code of a young object
+   names. */
+static void aihc_scan_srt(AihcGcContext *context, const AihcSrt *srt) {
+  if (context->collected == 2) {
+    aihc_walk_srt(srt);
+  } else if (context->snapshot) {
+    aihc_shade_srt(context->capability, srt);
+  }
+}
+
 /* Scan one object wherever it lives. generation is where the object lives
    now, or AIHC_GENERATION_STATIC for a frame or a static object. A referent
    lands in that generation at least, except for a mutable object. See
@@ -3829,15 +3847,11 @@ static void aihc_scan_one(AihcGcContext *context, AihcValue *object,
        without a stop keeps the free variables of a thunk of gen2: it runs
        beside the other capabilities, and one of them can have entered the
        global thunk before the claim and not yet loaded them. */
-    if (context->collected == 2) {
-      aihc_walk_srt(aihc_object_srt(info, object));
-    }
+    aihc_scan_srt(context, aihc_object_srt(info, object));
     aihc_drop_free_variables(context->capability, context->collected, object);
   } else if (kind == AIHC_OBJECT_NODE || kind == AIHC_OBJECT_CLOSURE ||
              kind == AIHC_OBJECT_THUNK || kind == AIHC_OBJECT_BLACKHOLE) {
-    if (context->collected == 2) {
-      aihc_walk_srt(aihc_object_srt(info, object));
-    }
+    aihc_scan_srt(context, aihc_object_srt(info, object));
     const uint8_t *pointers = info->field_is_pointer;
     if (pointers != NULL) {
       /* Field zero of a claimed thunk was visited above. */
@@ -3851,9 +3865,7 @@ static void aihc_scan_one(AihcGcContext *context, AihcValue *object,
       context->keep_thunk = 0;
     }
   } else if (!aihc_visit_runtime_object(object, aihc_scan_slot, &scan)) {
-    if (context->collected == 2) {
-      aihc_walk_srt(aihc_object_srt(info, object));
-    }
+    aihc_scan_srt(context, aihc_object_srt(info, object));
     if (info->object_kind == AIHC_OBJECT_ARRAY && aihc_has_cards(object)) {
       aihc_scan_large_array(context, object, generation, 0);
       return;
@@ -3946,7 +3958,8 @@ static inline __attribute__((always_inline)) void
 aihc_scan_heap_object(AihcGcContext *context, AihcValue *object,
                       unsigned generation, int enumerated) {
   AihcSlot header = object->header;
-  if ((header & AIHC_HEADER_EVALUATING) != 0 || context->collected == 2) {
+  if ((header & AIHC_HEADER_EVALUATING) != 0 || context->collected == 2 ||
+      context->snapshot) {
     aihc_scan_object(context, object, generation);
     return;
   }
@@ -5512,7 +5525,6 @@ typedef struct {
 } AihcFrameScan;
 
 static void aihc_shade_old(AihcCapability *capability, AihcValue *value);
-static void aihc_shade_srt(AihcCapability *capability, const AihcSrt *srt);
 
 static AihcSlot aihc_mark_frame_slot(AihcSlot slot, void *opaque_scan) {
   AihcFrameScan *scan = opaque_scan;
@@ -7471,8 +7483,21 @@ static int aihc_collect_stopped(AihcCapability *capability, AihcGcReason reason,
         }
       }
     }
+    /* The trace of the graph reads and writes the local heap of this
+       capability alone, as the trace of the other survivors does, so it runs
+       without the heap lock too. The roots do not have their new addresses
+       yet. Another capability can read a record of a thread of this
+       capability now, but it does not follow a pointer into this local heap.
+       See "Implementation status" in
+       docs/multi-threaded-rts-design.md. */
+    if (context.concurrent) {
+      aihc_heap_unlock(machine);
+    }
     aihc_trace(&context);
     aihc_weak_promote_keys(&context);
+    if (context.concurrent) {
+      aihc_heap_lock(machine);
+    }
     /* The graph went into gen2, so the copied bytes are its size. */
     if (escape_value_count != 0) {
       aihc_histogram_add(
@@ -8790,9 +8815,12 @@ int aihc_promote_thread_copy(AihcCapability *capability, AihcThread *thread) {
                .originals = &work->promote_originals,
                .pending = &work->promote_pending,
                .copy_thunks = capability->current_thread == NULL}};
-  /* Other capabilities add stacks to the machine list under the lock. */
+  /* Other capabilities add stacks to the machine list under the lock, and
+     they change the blackhole queues of the thread. The graph is in the local
+     heap of this capability, so its copy needs no lock. */
   aihc_object_lock(machine);
   aihc_push_copy_roots(&push, thread);
+  aihc_object_unlock(machine);
   while (!push.copy.blocked) {
     if (push.copy.copied_bytes + push.frame_bytes > AIHC_PUSH_COPY_BYTES) {
       push.copy.blocked = 1;
@@ -8808,13 +8836,16 @@ int aihc_promote_thread_copy(AihcCapability *capability, AihcThread *thread) {
   int copied = !push.copy.blocked;
   if (copied) {
     push.rewrite = 1;
+    /* A different capability can have changed a root after the first visit.
+       It stores only global objects, which stay as they are. */
+    aihc_object_lock(machine);
     aihc_push_copy_roots(&push, thread);
+    aihc_object_unlock(machine);
     for (size_t index = 0; index < push.frames.count; ++index) {
       aihc_push_copy_frame(&push, push.frames.items[index]);
     }
   }
   aihc_promote_restore(&push.copy);
-  aihc_object_unlock(machine);
   aihc_gen2_account(machine, push.copy.gen2_slot_bytes);
   free(push.seen.slots);
   free(push.frames.items);
@@ -8925,16 +8956,22 @@ static int aihc_push_reaches_gen1(AihcCapability *capability,
   AihcPushCheck check = {
       .promotion = {.machine = machine, .capability = capability}};
   AihcPromotion *promotion = &check.promotion;
-  aihc_object_lock(machine);
   for (uint64_t index = 0; index < count && !promotion->reaches_gen1; ++index) {
     AihcThread *thread = threads[index];
+    AihcValueWorklist tops = {0};
+    /* The lock guards the queues of the thread and the machine list of
+       stacks. The frames and the graph belong to this capability. */
+    aihc_object_lock(machine);
     aihc_visit_one_thread_roots(machine, thread, aihc_push_check_slot, &check);
     for (const AihcStack *stack = machine->stacks; stack != NULL;
          stack = stack->next) {
-      if (stack->thread != thread) {
-        continue;
+      if (stack->thread == thread && stack->top != NULL) {
+        aihc_value_worklist_push(&tops, stack->top);
       }
-      AihcValue *frame = stack->top;
+    }
+    aihc_object_unlock(machine);
+    while (tops.count != 0) {
+      AihcValue *frame = tops.items[--tops.count];
       while (frame != NULL && aihc_region_kind(frame) == AIHC_REGION_STACK &&
              !promotion->reaches_gen1) {
         unsigned generation = aihc_chunk_generation(aihc_stack_chunk_of(frame));
@@ -8952,6 +8989,7 @@ static int aihc_push_reaches_gen1(AihcCapability *capability,
         frame = aihc_untag(frame->fields[0]);
       }
     }
+    free(tops.items);
   }
   int found;
   do {
@@ -8971,7 +9009,6 @@ static int aihc_push_reaches_gen1(AihcCapability *capability,
       }
     }
   } while (found && !promotion->reaches_gen1);
-  aihc_object_unlock(machine);
   int reaches_gen1 = promotion->reaches_gen1;
   free(promotion->seen.slots);
   free(promotion->check.items);

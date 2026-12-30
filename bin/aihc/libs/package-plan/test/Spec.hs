@@ -1748,8 +1748,10 @@ checkSolveWithoutArchives cache directory = do
   createDirectoryIfMissing True root
   writeFile (root </> "root.cabal") (cabalFile "root" "0.1" [] ["build-depends: base, solo"])
   source <- newOfflineHackageSource cache (const (pure ()))
+  descriptions <- newDescriptionCache
   solution <-
     solvePackages
+      descriptions
       PlanRequest
         { requestRoots = [RootLocal root],
           requestGoals = [],
@@ -1840,7 +1842,8 @@ test_plansProject =
     found <- findProjectFile root
     canonical <- canonicalizePath directory
     assertEqual "the project file of a package directory" (Just (canonical </> "cabal.project")) found
-    project <- loadProject (directory </> "cabal.project")
+    cache <- newDescriptionCache
+    project <- loadProject cache (directory </> "cabal.project")
     assertEqual "the project packages" ["dep", "root"] (map unPackageName (Map.keys (projectPackages project)))
     assertEqual "the constraints of the .local file" [ConstraintFlag (mkPackageName "dep") (mkFlagName "fast") True] (projectConstraints project)
     let resolve = fmap (resolveProjectTarget project) . parseProjectTarget
@@ -1900,10 +1903,11 @@ test_plansWholeProjectPackages =
     let plannedNames project = do
           planned <- planPackages (withProject project request)
           pure [name | name <- ["tooldep", "testdep"], Map.member (mkPackageName name) (plannedSolution planned)]
-    selected <- plannedNames =<< loadProject (directory </> "cabal.project")
+    cache <- newDescriptionCache
+    selected <- plannedNames =<< loadProject cache (directory </> "cabal.project")
     assertEqual "without tests, only what the command selects" [] selected
     writeFile (directory </> "cabal.project.local") "tests: True\n"
-    whole <- plannedNames =<< loadProject (directory </> "cabal.project")
+    whole <- plannedNames =<< loadProject cache (directory </> "cabal.project")
     assertEqual "with tests: True, each executable and test suite" ["tooldep", "testdep"] whole
 
 -- With @tests: True@, the solution has the dependencies of each component.
@@ -1917,7 +1921,8 @@ test_installsSelectedComponents =
   withTempDir "aihc-package-project-install" $ \directory -> do
     request <- writeWholeProjectFixture directory
     writeFile (directory </> "cabal.project.local") "tests: True\n"
-    project <- loadProject (directory </> "cabal.project")
+    cache <- newDescriptionCache
+    project <- loadProject cache (directory </> "cabal.project")
     let installedNames selection = do
           planned <- planPackages (withProject project (selection request))
           root <- case plannedRoots planned of
@@ -1949,7 +1954,8 @@ test_plansWholeProjectDependency =
       )
     writeFile (directory </> "libtooldep" </> "libtooldep.cabal") (cabalFile "libtooldep" "1.0" [] ["build-depends: base"])
     writeFile (directory </> "cabal.project") "packages: app lib libtooldep\ntests: True\n"
-    project <- loadProject (directory </> "cabal.project")
+    cache <- newDescriptionCache
+    project <- loadProject cache (directory </> "cabal.project")
     let request =
           PlanRequest
             { requestRoots = [RootLocal (directory </> "app")],

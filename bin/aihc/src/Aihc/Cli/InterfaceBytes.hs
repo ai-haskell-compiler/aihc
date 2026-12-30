@@ -30,6 +30,7 @@ module Aihc.Cli.InterfaceBytes
     putInt,
     putBool,
     putText,
+    putRepeatedText,
     putList,
     putMaybe,
 
@@ -58,32 +59,36 @@ module Aihc.Cli.InterfaceBytes
   )
 where
 
-import Aihc.Fc.ByteBuffer (ByteBuffer, byteBufferBytes, byteBufferSize, newByteBuffer, putRaw, putVariableWord, putWord32)
+import Aihc.Cbor.Buffer (ByteBuffer, byteBufferSize, newByteBuffer, putRawText, putVariableWord, putWord32, takeByteBuffer)
 import Control.Monad (forM_)
+import Control.Monad.ST (ST, runST)
 import Data.Array.Byte (ByteArray (..))
 import Data.Bits (shiftL, shiftR, xor, (.&.), (.|.))
 import Data.ByteString qualified as BS
 import Data.ByteString.Short qualified as SBS
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.IntMap.Strict qualified as IntMap
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Primitive.Array (Array, createArray, indexArray, writeArray)
+import Data.STRef (STRef, newSTRef, readSTRef, writeSTRef)
 import Data.Text (Text)
-import Data.Text.Encoding qualified as TE
+import Data.Text qualified as T
 import Data.Text.Internal qualified as TI
 import Data.Text.Internal.Validate (isValidUtf8ByteArray)
 import Data.Word (Word64)
 import GHC.Exts (ByteArray#, Int (I#), Int#, Word (W#), indexWord8Array#, isTrue#, sizeofByteArray#, word8ToWord#, (+#), (<#), (>=#))
-import System.IO.Unsafe (unsafePerformIO)
 
 -- * Write
 
--- | The buffer of the entries, and the texts with their numbers.
-data Output = Output !ByteBuffer !(IORef (Map Text Int))
+-- | The buffer of the entries, the texts with their numbers, and the last
+-- text of 'putRepeatedText' with its number.
+data Output s = Output !(ByteBuffer s) !(STRef s (Map Text Int)) !(STRef s RepeatedText)
+
+data RepeatedText = RepeatedText !Text !Int
 
 -- | An action that writes a part of an entry.
-newtype Put = Put (Output -> IO ())
+newtype Put = Put (forall s. Output s -> ST s ())
 
 instance Semigroup Put where
   Put left <> Put right = Put (\output -> left output *> right output)
@@ -93,7 +98,7 @@ instance Monoid Put where
   mempty = Put (\_ -> pure ())
 
 putWord :: Word64 -> Put
-putWord value = Put (\(Output buffer _) -> putVariableWord buffer value)
+putWord value = Put (\(Output buffer _ _) -> putVariableWord buffer value)
 
 -- | A signed number. The least significant bit is the sign, so a small
 -- negative number is as short as a small positive number.
@@ -104,44 +109,63 @@ putBool :: Bool -> Put
 putBool value = putWord (if value then 1 else 0)
 
 putText :: Text -> Put
-putText text = Put $ \(Output buffer texts) -> do
-  known <- readIORef texts
-  number <- case Map.lookup text known of
+putText text = Put $ \(Output buffer texts _) -> textNumber texts text >>= putVariableWord buffer . fromIntegral
+
+-- | Write a text that is frequently the same as the text of the previous
+-- call, such as the package of an origin. The bytes are the bytes of
+-- 'putText'. The equal text needs no search in the table of texts.
+putRepeatedText :: Text -> Put
+putRepeatedText text = Put $ \(Output buffer texts repeated) -> do
+  RepeatedText previous previousNumber <- readSTRef repeated
+  number <-
+    if previousNumber >= 0 && previous == text
+      then pure previousNumber
+      else do
+        number <- textNumber texts text
+        writeSTRef repeated (RepeatedText text number)
+        pure number
+  putVariableWord buffer (fromIntegral number)
+
+-- | The number of a text. A new text gets the next number.
+textNumber :: STRef s (Map Text Int) -> Text -> ST s Int
+textNumber texts text = do
+  known <- readSTRef texts
+  case Map.lookup text known of
     Just number -> pure number
     Nothing -> do
       let number = Map.size known
-      writeIORef texts $! Map.insert text number known
+      writeSTRef texts $! Map.insert text number known
       pure number
-  putVariableWord buffer (fromIntegral number)
 
 putList :: (value -> Put) -> [value] -> Put
-putList put values = putWord (fromIntegral (length values)) <> foldMap put values
+putList put values = Put $ \output@(Output buffer _ _) -> do
+  putVariableWord buffer (fromIntegral (length values))
+  forM_ values $ \value -> case put value of Put write -> write output
 
 putMaybe :: (value -> Put) -> Maybe value -> Put
 putMaybe put value = case value of
   Nothing -> putWord 0
   Just item -> putWord 1 <> put item
 
--- | The bytes of a section with the given tables. The action writes only
--- to buffers of its own, thus the result depends only on the argument.
+-- | The bytes of a section with the given tables.
 encodeSection :: [[Put]] -> BS.ByteString
-encodeSection tables = unsafePerformIO $ do
+encodeSection tables = runST $ do
   entries <- newByteBuffer
   directory <- newByteBuffer
   offsets <- newByteBuffer
-  texts <- newIORef Map.empty
-  let output = Output entries texts
+  texts <- newSTRef Map.empty
+  repeated <- newSTRef (RepeatedText T.empty (-1))
+  let output = Output entries texts repeated
       mark = byteBufferSize entries >>= putWord32 offsets . fromIntegral
   forM_ tables $ \table -> do
     putWord32 directory (fromIntegral (length table))
     forM_ table $ \(Put write) -> mark *> write output
-  known <- readIORef texts
+  known <- readSTRef texts
   putWord32 directory (fromIntegral (Map.size known))
-  forM_ (Map.elems (Map.fromList [(number, text) | (text, number) <- Map.toList known])) $ \text ->
-    mark *> putRaw entries (TE.encodeUtf8 text)
+  forM_ (IntMap.elems (IntMap.fromList [(number, text) | (text, number) <- Map.toList known])) $ \text ->
+    mark *> putRawText entries text
   mark
-  BS.concat <$> mapM byteBufferBytes [directory, offsets, entries]
-{-# NOINLINE encodeSection #-}
+  BS.concat <$> mapM takeByteBuffer [directory, offsets, entries]
 
 -- * Read
 

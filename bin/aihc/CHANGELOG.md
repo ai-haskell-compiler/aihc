@@ -1,5 +1,55 @@
 # Changelog for aihc
 
+## 1.4.1
+
+This release corrects a serious defect of the runtime of 1.4.0.
+Build each program again that you built with 1.4.0 and that uses more than one capability.
+
+Corrections of the libraries and the runtime:
+
+- Keep the value of a top-level constant that only the code of a young object uses.
+  Before, a program with more than one capability could stop with an error of the collector or a segmentation fault.
+  It could also give an incorrect result without a message.
+- Do not evaluate the pair in `first` and `second` of functions before its use, as in GHC.
+  Before, `tagsoup` could use all the memory.
+- Export `unicodeVersion` from `GHC.Unicode`.
+
+Corrections of the compiler:
+
+- Stop the search for a `Coercible` constraint when a recursive newtype grows.
+  Before, the type checker did not stop.
+- Do not export a term that has the name of an associated type when an export item names its class, as in `C (..)`.
+- Import and hide a class method that has the same name as an associated type of its class, as in `import M (C (..))`.
+- Keep a surrogate character in a string literal.
+  Before, it became the character U+FFFD.
+- Accept a typed quote in a splice when the quote uses a name of its own module.
+- Correct `unsafeCoerce#` between lifted types, unlifted types, addresses, and numbers.
+  Before, some of these programs did not compile.
+- Compile a function with a very long list literal on arm64.
+  Before, `BNFC-meta` did not compile.
+- Correct the kinds in the specialized copies of functions with type variables of different kinds.
+- Use `{-# OPTIONS_GHC -O0 #-}` to keep the assertions of a module.
+
+New features:
+
+- Describe the heap objects of a program with `getClosureData` of `aihc-heap`.
+- Supply the header `ghc-gmp.h` to the C code of a package.
+- Give an error before the build when the newest plan needs the `ghc` library, and show which package needs it.
+  Before, the solver selected a very old release that did not compile.
+  A constraint can still select an older release.
+- Add patches for the Hackage releases `hsignal-0.2.7.5`, which did not compile on arm64, and `hgmp-0.1.2.1`.
+
+Compile time and program speed:
+
+- Decrease the time of name resolution and of the type checker.
+- Return from a function with fewer instructions on `linux-amd64` and `apple-arm64`.
+- Copy an `INLINE` function when it gets a function such as `const` or `id`.
+  Thus, `union` of `unordered-containers` does not keep the values that it discards.
+
+Libraries:
+
+- Use `aihc-resolve` 0.7.1 and `aihc-tc` 0.9.0.
+
 ## 1.4.0
 
 New features:
@@ -15,7 +65,6 @@ New features:
   On Linux, the default is nine tenths of the memory limit of the control group.
   Near the limit, the collector uses more time and less memory.
 - Add a profile of the collector to the runtime statistics.
-- Add a patch for the Hackage release `hsignal-0.2.7.5`, which did not compile on arm64.
 
 Corrections of the compiler:
 

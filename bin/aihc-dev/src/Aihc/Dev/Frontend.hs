@@ -28,6 +28,7 @@ import Aihc.Cabal qualified as Cabal
 import Aihc.Cli.BuiltinTool (defaultHsc2hsLocator)
 import Aihc.Cli.CompilerHeaders (ensureCompilerHeaders)
 import Aihc.Cli.Hackage (defaultHackageSource)
+import Aihc.Cli.CommandCaches (newCommandCaches)
 import Aihc.Cli.Install
   ( InstanceProvider,
     ModuleCompileConfig (..),
@@ -237,11 +238,13 @@ runFrontend options = do
   let jobs = max 1 (fromMaybe capabilities (frontendJobs options))
   storeRoot <- defaultStoreRoot
   headerDirectory <- ensureCompilerHeaders target (storeRoot </> nativeTargetStoreDirectory target)
-  buildIdentity <- buildEnvironmentIdentity target
+  caches <- newCommandCaches
+  buildIdentity <- buildEnvironmentIdentity caches target
   hsc2hs <- defaultHsc2hsLocator
   let config =
         ModuleCompileConfig
           { compileBuildIdentity = buildIdentity,
+            compileCaches = caches,
             compileKeepCore = False,
             compileKeepGrin = False,
             compileKeepLir = False,

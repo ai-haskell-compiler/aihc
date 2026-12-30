@@ -44,6 +44,7 @@ module Aihc.Hackage.Query
     newHackageQueries,
     queryShowMessage,
     queriesCache,
+    queryClient,
     QueryVersion (..),
     queryPackageVersions,
     queryCabalFile,
@@ -64,7 +65,7 @@ where
 
 import Aihc.Hackage.Cache (HackageCache (..))
 import Aihc.Hackage.Package (Version, parseVersionString, showVersion)
-import Aihc.Http (httpGet)
+import Aihc.Http (HttpClient, httpGet, newHttpClient)
 import Aihc.Json.Decode qualified as Decode
 import Aihc.Json.Parse qualified as Json
 import Control.Concurrent.MVar (MVar, newEmptyMVar, newMVar, putMVar, readMVar, withMVar)
@@ -162,6 +163,8 @@ defaultQueryOptions cache =
 -- handle at the same time.
 data HackageQueries = HackageQueries
   { queryOptions :: !QueryOptions,
+    -- | The client of the metadata requests and of the downloads.
+    queryClient :: !HttpClient,
     -- | The base URL of the metadata requests, from 'getHackageUrl'.
     queryBaseUrl :: !String,
     queryVersionMemo :: !(Memo String (Maybe [QueryVersion])),
@@ -199,7 +202,7 @@ newHackageQueries :: QueryOptions -> IO HackageQueries
 newHackageQueries opts = do
   lock <- newMVar ()
   let message text = withMVar lock (\() -> uninterruptibleMask_ (queryMessage opts text))
-  HackageQueries opts {queryMessage = message} <$> getHackageUrl <*> newIORef Map.empty <*> newIORef Map.empty
+  HackageQueries opts {queryMessage = message} <$> newHttpClient <*> getHackageUrl <*> newIORef Map.empty <*> newIORef Map.empty
 
 -- | A cache name that stays distinct when the file system ignores case.
 --
@@ -358,7 +361,7 @@ fetchCached queries path url description freshness = do
     | otherwise -> do
         when (queryVerbose opts) $
           queryMessage opts ("Asking Hackage for " <> description <> "...")
-        fetched <- try (httpGet url)
+        fetched <- try (httpGet (queryClient queries) url)
         case fetched of
           Right (Right body) -> do
             let contents = LBS.toStrict body

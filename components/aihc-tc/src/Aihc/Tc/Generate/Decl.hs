@@ -6661,31 +6661,34 @@ typeSuffix kinds ty =
 allocateInstanceDictName :: (Text, Text) -> Text -> [TcType] -> TcM Text
 allocateInstanceDictName origin className headTys = do
   kinds <- getKinds
-  instances <- getModuleInstances origin
   -- A boot instance keeps its name for the real instance with the same
   -- head. Another instance must not take the name before the real one:
   -- @instance C String@ before @instance C a => C [a]@ has the same short
   -- name. An importer of the boot file uses the name of the boot instance.
   bootInstances <- getBootInstances
-  let taken = Set.fromList (map iiDictName (instances <> filter ((== origin) . iiDictOrigin) bootInstances))
+  let bootNames = [iiDictName info | info <- bootInstances, iiDictOrigin info == origin]
+      isTaken name = if name `elem` bootNames then pure True else isModuleInstanceName origin name
       shortName = instanceDictName kinds className headTys
       modules = nub (mapMaybe typeConstructorModule headTys)
       qualifiedName = shortName <> T.concat (map ("$" <>) modules)
-  pure
-    ( if shortName `Set.notMember` taken
-        then shortName
-        else
-          if qualifiedName `Set.notMember` taken && qualifiedName /= shortName
-            then qualifiedName
-            else shortName <> "$" <> T.pack (show (Set.size taken))
-    )
+  shortTaken <- isTaken shortName
+  qualifiedTaken <- if shortTaken then isTaken qualifiedName else pure False
+  if not shortTaken
+    then pure shortName
+    else
+      if not qualifiedTaken
+        then pure qualifiedName
+        else do
+          instances <- getModuleInstances origin
+          let taken = Set.fromList (map iiDictName instances <> bootNames)
+          pure (shortName <> "$" <> T.pack (show (Set.size taken)))
 
 -- | The name of the registered instance with the class and the head. If
 -- more than one instance has the head, the place of the declaration
 -- selects one of them.
 lookupInstanceDictName :: (Text, Text) -> Maybe SourceSpan -> TyCon -> [TcType] -> TcM Text
 lookupInstanceDictName origin place classTyCon headTys = do
-  instances <- getModuleInstances origin
+  instances <- getModuleInstancesForHead origin classTyCon headTys
   let matches info =
         instanceIsForClass classTyCon info
           -- Both directions preserve type structure and permit fresh type variables.

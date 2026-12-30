@@ -20,6 +20,7 @@ module Aihc.Cli.Plan
 where
 
 import Aihc.Cli.Hackage (defaultHackageSource)
+import Aihc.Cli.CommandCaches (newCommandCaches)
 import Aihc.Cli.Install (TargetRoot (..), cabalPlatformForTarget, installTargetRoot, planRequestFor, solvePackagesChecked)
 import Aihc.Cli.Options (PlanCommandOptions (..), PlanOptions (..), defaultPlanOptions)
 import Aihc.Hackage.Package (PackageName, showVersion, unPackageName)
@@ -58,8 +59,9 @@ runPlan options = planPackageRows options >>= mapM_ (putStrLn . renderPlanRow)
 -- name order, so the order does not change from one run to the next.
 planPackageRows :: PlanCommandOptions -> IO [PlanRow]
 planPackageRows options = do
+  caches <- newCommandCaches
   hackageSource <- defaultHackageSource (planCommandOffline options) (hPutStrLn stderr)
-  TargetRoot root _ lockDirectory components project <- installTargetRoot (planCommandProject options) (planCommandInput options)
+  TargetRoot root _ lockDirectory components project <- installTargetRoot caches (planCommandProject options) (planCommandInput options)
   let verbose message = when (planCommandVerbose options) (putStrLn message)
       usesLock = planCommandLocked options || planCommandUpdate options || not (null (planCommandUpdatePackages options))
       executables = [name | ProjectExecutable name <- components] <> planCommandExecutables options
@@ -92,6 +94,7 @@ planPackageRows options = do
   -- releases.
   solution <-
     solvePackagesChecked
+      caches
       (planCommandKeepIncompatible options)
       (quietProgress stderr)
       request

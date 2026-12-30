@@ -15,6 +15,10 @@ module Aihc.Cli.TypeArtifact
   ( TypeArtifact (..),
     decodeTypeArtifact,
     encodeTypeArtifactParts,
+    TypeImports (..),
+    typeArtifactTypeImports,
+    encodeTypeImports,
+    decodeTypeImports,
     encodeTypeInterface,
     decodeTypeInterface,
   )
@@ -72,6 +76,8 @@ import Data.Array.Byte (ByteArray)
 import Data.Bits (shiftL, shiftR, testBit)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
+import Data.List.NonEmpty (NonEmpty (..))
+import Data.List.NonEmpty qualified as NonEmpty
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (listToMaybe, maybeToList)
@@ -104,6 +110,56 @@ data TypeArtifact = TypeArtifact
   }
   deriving (Show)
 
+-- | The part of the type artifact of a module that a consumer needs to find
+-- the modules below it. The fields are those of 'TypeArtifact'.
+data TypeImports = TypeImports
+  { typeImportsModules :: ![(PackageId, Text)],
+    typeImportsBoots :: ![Text],
+    typeImportsSiblings :: ![Text],
+    -- | A number above each unique in the facts of the module.
+    typeImportsUniqueBound :: !Int
+  }
+
+typeArtifactTypeImports :: TypeArtifact -> TypeImports
+typeArtifactTypeImports artifact =
+  TypeImports
+    { typeImportsModules = typeArtifactImports artifact,
+      typeImportsBoots = typeArtifactBoots artifact,
+      typeImportsSiblings = typeArtifactSiblings artifact,
+      typeImportsUniqueBound = tcInterfaceUniqueBound (typeArtifactInterface artifact)
+    }
+
+-- | The imports of the modules of a package, in one file.
+--
+-- A consumer follows the imports to all modules below it, and it then uses
+-- the facts of a few of them. With this file, it reads no type artifact
+-- before it uses a fact of the module.
+encodeTypeImports :: Map Text TypeImports -> BL.ByteString
+encodeTypeImports modules = BL.fromChunks [importsMagic, encodeSection [map entry (Map.toAscList modules)]]
+  where
+    entry (name, imports) =
+      putText name
+        <> putOriginGroups (typeImportsModules imports)
+        <> putList putText (typeImportsBoots imports)
+        <> putList putText (typeImportsSiblings imports)
+        <> putInt (typeImportsUniqueBound imports)
+
+-- | The inverse of 'encodeTypeImports'. The reader decodes the entry of a
+-- module when a consumer looks it up.
+decodeTypeImports :: BS.ByteString -> Either String (Map Text TypeImports)
+decodeTypeImports bytes
+  | BS.take magicSize bytes /= importsMagic = Left "the file does not have the format of this compiler"
+  | otherwise = do
+      section <- sectionAt 1 (sectionBytes bytes) magicSize (BS.length bytes)
+      Right (tableMap section 0 (keyedEntry getText (const entry)))
+  where
+    magicSize = BS.length importsMagic
+    entry = TypeImports <$> getOriginGroups <*> getList getText <*> getList getText <*> getInt
+
+-- | The first bytes of the file with the imports. See 'artifactMagic'.
+importsMagic :: BS.ByteString
+importsMagic = "aihcimp1"
+
 -- | What a decoder resolves a reference against: the type constructors and
 -- the parts of the artifact. The decoder makes an entry of these tables when
 -- a fact first refers to it, and all facts share the entry.
@@ -115,7 +171,7 @@ data PartTable = PartTable
 -- | The first bytes of each file. The last character is the version of the
 -- format. Change it when the layout changes.
 artifactMagic :: BS.ByteString
-artifactMagic = "aihctyp1"
+artifactMagic = "aihctyp2"
 
 -- | The bytes of an artifact, and the bytes of its facts for a digest.
 --
@@ -136,7 +192,7 @@ encodeTypeArtifactParts artifact =
               <> putList putText (typeArtifactSiblings artifact)
               <> putInt (typeArtifactUniqueBase artifact)
           ],
-          [putText name <> putList putOrigin providers | (name, providers) <- Map.toAscList (typeArtifactInstanceProviders artifact)]
+          [putText name <> putOriginGroups providers | (name, providers) <- Map.toAscList (typeArtifactInstanceProviders artifact)]
         ]
 
 -- | A size in the start of a file: 32 bits, the least significant byte
@@ -174,7 +230,7 @@ decodeTypeArtifact bytes
             pure
               TypeArtifact
                 { typeArtifactModuleName = name,
-                  typeArtifactInstanceProviders = tableMap header 1 (keyedEntry getText (\_ -> getList getOrigin)),
+                  typeArtifactInstanceProviders = tableMap header 1 (keyedEntry getText (const getOriginGroups)),
                   typeArtifactImports = imports,
                   typeArtifactBoots = boots,
                   typeArtifactSiblings = siblings,
@@ -561,7 +617,7 @@ getResolutionNamespace = do
     _ -> corrupt "unsupported resolution namespace"
 
 putPackageId :: PackageId -> Put
-putPackageId (PackageId identity) = putText identity
+putPackageId (PackageId identity) = putRepeatedText identity
 
 getPackageId :: Reader PackageId
 getPackageId = PackageId <$> getText
@@ -945,8 +1001,20 @@ putOrigin (packageId, moduleName) = putPackageId packageId <> putText moduleName
 getOrigin :: Reader (PackageId, Text)
 getOrigin = (,) <$> getPackageId <*> getText
 
+-- | A list of modules, with one text for the names of adjacent modules of
+-- one package. The list of the instance providers has hundreds of modules
+-- and is in the artifact of each unit. One text for each name was the
+-- largest part of the cost of that artifact. A module name has no line end.
+putOriginGroups :: [(PackageId, Text)] -> Put
+putOriginGroups origins = putList putGroup (NonEmpty.groupWith fst origins)
+  where
+    putGroup group@((packageId, _) :| _) = putPackageId packageId <> putText (T.intercalate "\n" (map snd (NonEmpty.toList group)))
+
+getOriginGroups :: Reader [(PackageId, Text)]
+getOriginGroups = concatMap (\(packageId, names) -> map (packageId,) (T.splitOn "\n" names)) <$> getList getOrigin
+
 putTextOrigin :: (Text, Text) -> Put
-putTextOrigin (packageId, moduleName) = putText packageId <> putText moduleName
+putTextOrigin (packageId, moduleName) = putRepeatedText packageId <> putText moduleName
 
 getTextOrigin :: Reader (Text, Text)
 getTextOrigin = (,) <$> getText <*> getText

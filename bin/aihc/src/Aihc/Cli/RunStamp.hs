@@ -32,6 +32,7 @@ module Aihc.Cli.RunStamp
 where
 
 import Aihc.Cli.ArtifactCache (fileDigest, hashChunks)
+import Aihc.Cli.CommandCaches (CommandCaches)
 import Aihc.Cli.Install (TargetRoot (..), buildEnvironmentIdentity, defaultBuildRoot, installTargetRoot)
 import Aihc.Cli.Options (BuildOptions (..), PlanOptions (..))
 import Aihc.Native (hostNativeTarget, nativeTargetStoreDirectory)
@@ -99,8 +100,8 @@ type RunInputs = Map.Map (InputKind, FilePath) String
 -- hold. A request can use a stamp when it builds an executable of a local
 -- package with a lock file. Without a lock, a plan can change when Hackage
 -- changes.
-prepareRunStamp :: String -> BuildOptions -> IO (Maybe RunStamp)
-prepareRunStamp extraKey options
+prepareRunStamp :: CommandCaches -> String -> BuildOptions -> IO (Maybe RunStamp)
+prepareRunStamp caches extraKey options
   | not usable = pure Nothing
   | otherwise = do
       environment <- getEnvironment
@@ -110,7 +111,7 @@ prepareRunStamp extraKey options
         then pure Nothing
         else do
           isFile <- doesFileExist (buildInput options)
-          root <- if isFile then pure (Left ()) else either (const (Left ())) Right <$> tryIO (installTargetRoot (planProject planOptions) (buildInput options))
+          root <- if isFile then pure (Left ()) else either (const (Left ())) Right <$> tryIO (installTargetRoot caches (planProject planOptions) (buildInput options))
           case root of
             Right (TargetRoot (RootLocal directory) PlanLocal (Just lockDirectory) _ project) ->
               Just <$> stampFor environment directory lockDirectory project
@@ -129,7 +130,7 @@ prepareRunStamp extraKey options
     stampFor environment directory lockDirectory project = do
       base <- canonicalizePath directory
       workingDirectory <- canonicalizePath =<< getCurrentDirectory
-      identity <- buildEnvironmentIdentity target
+      identity <- buildEnvironmentIdentity caches target
       buildRoot <- canonicalizePath =<< makeAbsolute (fromMaybe (defaultBuildRoot directory) (buildBuildRoot options))
       output <- traverse (canonicalizePath <=< makeAbsolute) (buildOutput options)
       lock <- canonicalizePath (lockDirectory </> lockFileName)

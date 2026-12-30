@@ -10,7 +10,7 @@ where
 
 import Aihc.Hackage.Cache (HackageCache (..))
 import Aihc.Hackage.Download (DownloadOptions (..), archiveDigestWithOptions, defaultDownloadOptions, downloadPackageWithOptions)
-import Aihc.Hackage.Query (HackageQueries, QueryOptions (..), QueryVersion (..), defaultQueryOptions, newHackageQueries, queriesCache, queryCabalFile, queryPackageVersions, queryShowMessage)
+import Aihc.Hackage.Query (HackageQueries, QueryOptions (..), QueryVersion (..), defaultQueryOptions, newHackageQueries, queriesCache, queryCabalFile, queryClient, queryPackageVersions, queryShowMessage)
 import Aihc.Hackage.Source (HackageRelease (..), HackageSource (..))
 import Data.Time.Clock.POSIX (getPOSIXTime)
 
@@ -23,7 +23,7 @@ newHackageSource cache message = do
   queries <- newHackageQueries (defaultQueryOptions cache) {queryMessage = message}
   -- The planner downloads releases from more than one thread. The handle
   -- shows one message at a time, so the downloads show theirs through it.
-  pure (hackageSourceWith (defaultDownloadOptions cache) {downloadMessage = queryShowMessage queries} queries)
+  pure (hackageSourceWith (defaultDownloadOptions (queryClient queries) cache) {downloadMessage = queryShowMessage queries} queries)
 
 -- | Answer from the cache only, and show the warnings with the function.
 -- A cached answer of any age is used, and a release is taken only from the
@@ -31,12 +31,12 @@ newHackageSource cache message = do
 newOfflineHackageSource :: HackageCache -> (String -> IO ()) -> IO HackageSource
 newOfflineHackageSource cache message = do
   queries <- newHackageQueries (defaultQueryOptions cache) {queryMessage = message, queryAllowNetwork = False}
-  pure (hackageSourceWith (defaultDownloadOptions cache) {downloadMessage = queryShowMessage queries, downloadAllowNetwork = False} queries)
+  pure (hackageSourceWith (defaultDownloadOptions (queryClient queries) cache) {downloadMessage = queryShowMessage queries, downloadAllowNetwork = False} queries)
 
 -- | Answer the questions of the planner with queries. The releases are
 -- downloaded into the cache of the queries.
 hackageSourceFor :: HackageQueries -> HackageSource
-hackageSourceFor queries = hackageSourceWith (defaultDownloadOptions (queriesCache queries)) queries
+hackageSourceFor queries = hackageSourceWith (defaultDownloadOptions (queryClient queries) (queriesCache queries)) queries
 
 hackageSourceWith :: DownloadOptions -> HackageQueries -> HackageSource
 hackageSourceWith downloadOptions queries =

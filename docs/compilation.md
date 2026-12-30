@@ -76,6 +76,8 @@ Use this logical layout:
 ```text
 {pkg_name}-{pkg_version}-{dephash}/
 ├── package.cbor
+├── digests.cbor
+├── imports.cbor
 ├── modules/
 │   ├── Data/
 │   │   └── List/
@@ -97,6 +99,8 @@ Use this logical layout:
 Map module-name components to directory components. Do not use the host path separator inside a module identity.
 
 `package.cbor` is a store index. It is not an object link manifest.
+
+`digests.cbor` has the interface digests of each module. `imports.cbor` has the imports of each `type.cbor` file.
 
 The package index must contain:
 
@@ -492,6 +496,8 @@ All offsets and sizes are little-endian u32 numbers. Each other number has a var
 The first two fact tables have the type constructors and the shared type parts. An entry refers to them by number. The reader makes each of them one time, and all facts share the result.
 
 Each other fact table has the entries of one map of the interface, in the order of the keys. An entry starts with its key. The reader makes the keys of a map when the type checker first reads the map. It decodes a fact when the type checker looks it up.
+
+The header has the instance providers of each module of the SCC. The names of adjacent modules of one package are one text, with a line end between two names.
 
 The digest of a type artifact covers the bytes of `factsSection`.
 
