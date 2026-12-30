@@ -34,6 +34,7 @@ import Aihc.Fc.ByteBuffer (byteBufferSize, newByteBufferOf, putArray, putText, p
 import Aihc.Parser.Syntax (FixityAssoc (..))
 import Aihc.Resolve (Entity (..), ExportTables (..), Exports, GlobalName (..), LocalId (..), OperatorFixity (..), PackageId (..), ResolutionNamespace (..), exportsFromTables, exportsTables)
 import Control.Monad (forM_)
+import Control.Monad.ST (ST, runST)
 import Data.Array.Byte (ByteArray (..))
 import Data.Bits (shiftL, shiftR, xor, (.&.), (.|.))
 import Data.ByteString qualified as BS
@@ -50,7 +51,6 @@ import Data.Text.Internal.Validate (isValidUtf8ByteArray)
 import Data.Text.Unsafe (lengthWord8)
 import Data.Word (Word64)
 import GHC.Exts (ByteArray#, Int (I#), Int#, Word (W#), indexWord8Array#, isTrue#, sizeofByteArray#, word8ToWord#, (+#), (<#), (>=#))
-import System.IO.Unsafe (unsafePerformIO)
 
 -- | What the store keeps of one module after name resolution: what the
 -- module exports, as the modules that import it see it.
@@ -80,10 +80,11 @@ artifactKind = "aihc-resolve"
 type Origin = (Text, Text, Word64)
 
 -- | The bytes of the artifact, and the number of bytes before the exports.
--- The action writes only to its own buffer, thus the result depends only on
--- the arguments.
 encodeParts :: Text -> ExportTables -> (BS.ByteString, Int)
-encodeParts moduleName tables = unsafePerformIO $ do
+encodeParts moduleName tables = runST (writeParts moduleName tables)
+
+writeParts :: forall s. Text -> ExportTables -> ST s (BS.ByteString, Int)
+writeParts moduleName tables = do
   -- Most artifacts have less than one thousand bytes.
   buffer <- newByteBufferOf 1024
   putArray buffer 3
@@ -95,7 +96,7 @@ encodeParts moduleName tables = unsafePerformIO $ do
       array size = putArray buffer (fromIntegral size)
       text value = number (numberIn textSet value)
       -- The number of the items of all entries, then the entries.
-      table :: Int -> Map key value -> (key -> value -> IO ()) -> IO ()
+      table :: Int -> Map key value -> (key -> value -> ST s ()) -> ST s ()
       table size entries entry = do
         array (size + 1)
         number (fromIntegral (Map.size entries))
@@ -107,7 +108,7 @@ encodeParts moduleName tables = unsafePerformIO $ do
       -- The texts and the keys have the same order, thus one walk gives the
       -- numbers of all the keys. The entities of a module almost always
       -- come one after the other, thus the walk keeps the last origin.
-      namedEntries :: Word64 -> [Text] -> Maybe LastOrigin -> [(Text, Entity)] -> IO ()
+      namedEntries :: Word64 -> [Text] -> Maybe LastOrigin -> [(Text, Entity)] -> ST s ()
       namedEntries key (candidate : others) previous entries@((name, entity) : rest)
         | candidate /= name = namedEntries (key + 1) others previous entries
         | otherwise = do
@@ -181,7 +182,6 @@ encodeParts moduleName tables = unsafePerformIO $ do
     addNew found value
       | Set.member value found = found
       | otherwise = Set.insert value found
-{-# NOINLINE encodeParts #-}
 
 -- | An entity, and the number of its origin.
 data LastOrigin = LastOrigin !GlobalName !Word64
