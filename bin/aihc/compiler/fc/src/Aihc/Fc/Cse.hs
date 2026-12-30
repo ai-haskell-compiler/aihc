@@ -22,7 +22,8 @@ module Aihc.Fc.Cse
 where
 
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (safePrimitiveCall, substExpr)
+import Aihc.Fc.Simplify (safePrimitiveCall)
+import Aihc.Fc.Subst (substExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf (TypeEnv (..), lookupHeaderType, reduceType, typeEnvFromProgram)
 import Aihc.Fc.Views (exprValueNames, maxLocalUnique)

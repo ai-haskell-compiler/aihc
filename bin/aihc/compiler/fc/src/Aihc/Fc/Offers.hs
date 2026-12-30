@@ -33,7 +33,8 @@ import Aihc.Fc.Diverge (divergingArityWith)
 import Aihc.Fc.Imports (addImportsOf, emptyImports, missingImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Rules (ruleHeadName)
-import Aihc.Fc.Simplify (Guidance, candidateGuidance, collectSpine, exprValueNames, freshenExprFrom, functionArity, isConstructorName, isDictionaryType, isDictionaryValueBody, isInlinable, isKnownValue, maxLocalUnique, withoutKnownLoops)
+import Aihc.Fc.Simplify (Guidance, candidateGuidance, collectSpine, exprValueNames, functionArity, isConstructorName, isDictionaryType, isDictionaryValueBody, isInlinable, isKnownValue, maxLocalUnique, withoutKnownLoops)
+import Aihc.Fc.Subst (freshenExprFrom)
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf (TypeEnv (..), emptyTypeEnv, typeEnvFromPrograms)
 import Aihc.Resolve (PackageId)
