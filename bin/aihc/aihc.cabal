@@ -319,6 +319,7 @@ library
     Aihc.Fc
     Aihc.Fc.Arity
     Aihc.Fc.Binary
+    Aihc.Fc.CallArity
     Aihc.Fc.CallPattern
     Aihc.Fc.Canonical
     Aihc.Fc.ConstantLift

@@ -15,6 +15,7 @@ module Aihc.Fc.Views
     exprMentions,
     maxLocalUnique,
     functionArity,
+    coercionVariables,
   )
 where
 
@@ -318,3 +319,21 @@ functionArity expr =
     ExLam _ body -> 1 + functionArity body
     ExTyLam _ body -> functionArity body
     _ -> 0
+
+-- | The variables of a coercion, with a repetition for each occurrence.
+coercionVariables :: Coercion -> [Name]
+coercionVariables coercion =
+  case coercion of
+    CoVar name -> [name]
+    CoRefl {} -> []
+    CoSym inner -> coercionVariables inner
+    CoTrans left right -> coercionVariables left <> coercionVariables right
+    CoApp left right -> coercionVariables left <> coercionVariables right
+    CoFun left right -> coercionVariables left <> coercionVariables right
+    CoForAll _ body -> coercionVariables body
+    CoNth _ inner -> coercionVariables inner
+    CoLeft inner -> coercionVariables inner
+    CoRight inner -> coercionVariables inner
+    CoKind inner -> coercionVariables inner
+    CoTyConApp _ inners -> concatMap coercionVariables inners
+    CoAxiom {} -> []

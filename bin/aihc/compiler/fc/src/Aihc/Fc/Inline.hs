@@ -39,6 +39,7 @@ module Aihc.Fc.Inline
   )
 where
 
+import Aihc.Fc.CallArity (Use, localCredits, topCallAritiesFrom, topUses)
 import Aihc.Fc.Demand (Signatures, evaluateSignatures, topLevelStrictness)
 import Aihc.Fc.Diverge (Diverging, divergingValues)
 import Aihc.Fc.Facts (emptyFacts)

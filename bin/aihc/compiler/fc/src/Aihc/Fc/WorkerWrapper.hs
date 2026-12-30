@@ -126,13 +126,14 @@ where
 import Aihc.Fc.Demand (Demand (..), DemandShape (..), Signature (..), Signatures, buildProduct, evaluateSignatures, functionSignature, hasStrictLiftedField, maxStrictWorkerArguments, productConstructor, recursiveSignatures, splitTypeApplication, strictLiftedVariables, sumConstructors, topLevelSignaturesWith, topValueNames)
 import Aihc.Fc.Imports (addTupleImports)
 import Aihc.Fc.Name
-import Aihc.Fc.Simplify (castedSpine, coercionVariables, collectSpine, exprValueNames, isDictionaryValueBody, isTrivial, maxLocalUnique, safePrimitiveCall)
+import Aihc.Fc.Simplify (castedSpine, collectSpine, exprValueNames, isDictionaryValueBody, isTrivial, maxLocalUnique, safePrimitiveCall)
 import Aihc.Fc.Size (isLiftedType)
 import Aihc.Fc.Subst (freshenExprFrom, substExpr)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.Traverse (mapSubexpressions, traverseSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv (..), coercionEndpoints, evaluateTypeEnv, extendBinder, lookupHeaderType, reduceType, repOf, substType, typeEnvFromProgram, viewForAll, viewFun, withUnboxedTuples)
+import Aihc.Fc.Views (coercionVariables)
 import Aihc.Fc.Wired (liftedRepName, maxUnboxedSumArity, wiredGhcTypes)
 import Aihc.Prim.Wiring (unboxedSumDataConName, unboxedSumTyConName)
 import Aihc.Resolve (PackageId)
