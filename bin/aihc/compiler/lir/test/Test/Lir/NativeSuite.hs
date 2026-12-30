@@ -8,6 +8,7 @@ module Test.Lir.NativeSuite
   ( NativeBackend (..),
     SnapshotFixture (..),
     snapshotFixture,
+    evaluationTests,
     tests,
     uncheckedTraps,
   )
@@ -33,7 +34,7 @@ import Aihc.Testing.SchedulerProgram (blackholeSchedulerProgram, schedulerProgra
 import Aihc.Yaml (decodeYamlFile)
 import Control.Concurrent (threadDelay)
 import Control.Exception (bracket, evaluate)
-import Control.Monad (forM, forM_, when, (<=<))
+import Control.Monad (filterM, forM, forM_, when, (<=<))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.List (sort)
@@ -81,7 +82,7 @@ tests backend = do
   names <- sort . filter ((== ".lir") . takeExtension) <$> listDirectory directory
   let cAbiDirectory = root </> "bin/aihc/compiler/native/test/Test/Fixtures/c-abi"
   cAbiNames <-
-    if backendTarget backend `elem` [AppleArm64, LinuxAmd64]
+    if writesObjects (backendTarget backend)
       then sort . filter ((== ".lir") . takeExtension) <$> listDirectory cAbiDirectory
       else pure []
   sourceSnapshots <- sort . filter ((== ".yaml") . takeExtension) <$> listDirectory (root </> "bin/aihc/compiler/native/test/Test/Fixtures/source-snapshot")
@@ -118,6 +119,24 @@ tests backend = do
         ]
     )
 
+-- | The Lir evaluation fixtures whose text satisfies the predicate.
+evaluationTests :: NativeBackend -> (Text -> Bool) -> IO TestTree
+evaluationTests backend selects = do
+  root <- fromMaybe "." <$> lookupEnv "AIHC_TEST_ROOT"
+  let directory = root </> "bin/aihc/compiler/lir/test/Test/Fixtures/lir/eval"
+  names <- sort . filter ((== ".lir") . takeExtension) <$> listDirectory directory
+  selected <- filterM (fmap selects . TIO.readFile . (directory </>)) names
+  pure (testGroup (backendName backend) (map (fixtureTest backend directory) selected))
+
+-- | Whether the backend of a target writes objects without a C compiler.
+writesObjects :: NativeTarget -> Bool
+writesObjects target = target == AppleArm64 || writesElf target
+
+writesElf :: NativeTarget -> Bool
+writesElf target = case target of
+  LinuxAmd64 _ -> True
+  _ -> False
+
 -- | No backend checks memory alignment or read-only data: neither a native
 -- target nor WebAssembly faults on an unaligned access or on a store to a
 -- read-only section. These interpreter traps therefore have no counterpart
@@ -142,7 +161,7 @@ writeUnit backend directory base output =
 compileUnit :: NativeBackend -> Module -> IO BackendOutput
 compileUnit backend lirModule = do
   output <- either (assertFailure . ("backend failed: " <>)) pure (backendCompile backend lirModule)
-  when (backendTarget backend `elem` [AppleArm64, LinuxAmd64]) $
+  when (writesObjects (backendTarget backend)) $
     withTempDirectory "aihc-lir-object" $ \directory -> do
       let path = directory </> "stream.o"
       source <- compileLirTo True (backendTarget backend) lirModule path
@@ -452,7 +471,7 @@ compileProgramUnitsWith backend settings profile program = do
   assertEqual "module Lir lint" [] (map renderLintError (lintModule moduleLir))
   assertEqual "entry Lir lint" [] (map renderLintError (lintModule entryLir))
   moduleUnit <-
-    if backendTarget backend `elem` [AppleArm64, LinuxAmd64]
+    if writesObjects (backendTarget backend)
       then withTempDirectory "aihc-grin-object" $ \directory -> do
         let path = directory </> "stream.o"
             dump = directory </> "stream.lir"
@@ -462,7 +481,7 @@ compileProgramUnitsWith backend settings profile program = do
         assertEqual "incremental Lir dump lint" [] (map renderLintError (lintModule dumped))
         bytes <- BL.readFile path
         _ <- evaluate (BL.length bytes)
-        when (backendTarget backend == LinuxAmd64) $
+        when (writesElf (backendTarget backend)) $
           assertBool "ELF stack section is absent." (".note.GNU-stack\0" `BS.isInfixOf` BL.toStrict bytes)
         pure (BackendObject bytes)
       else compileUnit backend moduleLir
@@ -492,7 +511,7 @@ programTest backend expected program = do
 -- the names of the values are different.
 partsProgramTest :: NativeBackend -> String -> GrinProgram -> IO ()
 partsProgramTest backend expected program =
-  when (backendTarget backend `elem` [AppleArm64, LinuxAmd64]) $ do
+  when (writesObjects (backendTarget backend)) $ do
     let linkedProgram =
           program
             { grinGlobals =

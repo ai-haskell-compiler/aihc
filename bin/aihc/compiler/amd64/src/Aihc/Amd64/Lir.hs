@@ -45,12 +45,14 @@ module Aihc.Amd64.Lir
 where
 
 import Aihc.Amd64.Assemble
+import Aihc.Amd64.Portable (portableFunction, portableHelpers)
 import Aihc.Grin.Gc (GcGrinProgram)
 import Aihc.Lir.Convert (integerConversionBounds)
 import Aihc.Lir.Lint (LintError)
-import Aihc.Lir.Lower (ModuleSettings, amd64Target)
+import Aihc.Lir.Lower (ModuleSettings, amd64PortableTarget, amd64Target)
 import Aihc.Lir.RegAlloc (RegisterTables, Registers (..), registerTables)
 import Aihc.Lir.Syntax
+import Aihc.Native (Amd64Level (..))
 import Aihc.Native.Elf (writeAmd64ElfWith)
 import Aihc.Native.Emit qualified as Emit
 import Aihc.Native.Lir
@@ -85,39 +87,41 @@ lirSymbol :: Symbol -> Text
 lirSymbol = unSymbol
 
 -- | Lint the module, then assemble it.
-compileLirObject :: Module -> Either Amd64LirError BL.ByteString
-compileLirObject = compileLirObjectWith True
+compileLirObject :: Amd64Level -> Module -> Either Amd64LirError BL.ByteString
+compileLirObject level = compileLirObjectWith level True
 
 -- | Assemble the module, linting it first when asked to.
-compileLirObjectWith :: Bool -> Module -> Either Amd64LirError BL.ByteString
-compileLirObjectWith = Emit.compileLirObjectWith objectBackend
+compileLirObjectWith :: Amd64Level -> Bool -> Module -> Either Amd64LirError BL.ByteString
+compileLirObjectWith = Emit.compileLirObjectWith . objectBackend
 
 -- | Write an object with bounded section buffers.
-writeLirObjectWith :: Bool -> Module -> FilePath -> IO ()
-writeLirObjectWith = Emit.writeLirObjectWith objectBackend
+writeLirObjectWith :: Amd64Level -> Bool -> Module -> FilePath -> IO ()
+writeLirObjectWith = Emit.writeLirObjectWith . objectBackend
 
 -- | Consume each LIR item as GC-GRIN conversion completes it.
-writeGrinObjectWith :: Maybe TemplateCache -> Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
-writeGrinObjectWith = Emit.writeGrinObjectWith objectBackend
+writeGrinObjectWith :: Amd64Level -> Maybe TemplateCache -> Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Maybe FilePath -> GcGrinProgram -> FilePath -> IO ()
+writeGrinObjectWith = Emit.writeGrinObjectWith . objectBackend
 
 -- | 'writeGrinObjectWith' for a large module in parts. See
 -- 'Emit.writeGrinObjectPartsWith'.
-writeGrinObjectPartsWith :: Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Emit.ModuleParts -> Maybe FilePath -> GcGrinProgram -> FilePath -> Maybe (IO ())
-writeGrinObjectPartsWith = Emit.writeGrinObjectPartsWith objectBackend
+writeGrinObjectPartsWith :: Amd64Level -> Maybe Emit.NativeSteps -> Bool -> ModuleSettings -> Emit.ModuleParts -> Maybe FilePath -> GcGrinProgram -> FilePath -> Maybe (IO ())
+writeGrinObjectPartsWith = Emit.writeGrinObjectPartsWith . objectBackend
 
-objectBackend :: Emit.ObjectBackend Amd64Statement Amd64Register Amd64LirError
-objectBackend =
+objectBackend :: Amd64Level -> Emit.ObjectBackend Amd64Statement Amd64Register Amd64LirError
+objectBackend level =
   Emit.ObjectBackend
-    { Emit.obNative = amd64Backend,
-      Emit.obLowerTarget = amd64Target,
-      Emit.obTarget = 1,
+    { Emit.obNative = levelBackend level,
+      Emit.obLowerTarget = if level == Amd64Modern then amd64Target else amd64PortableTarget,
+      -- The machine code of the two levels is different, so they do not share
+      -- templates. Number two is ARM64.
+      Emit.obTarget = if level == Amd64Modern then 1 else 3,
       Emit.obStatement = applyStatement,
       Emit.obImage = writeAmd64ElfWith,
       Emit.obError = Amd64LirObjectError . T.pack . show
     }
 
-compileLirStatements :: Module -> Either Amd64LirError [Amd64Statement]
-compileLirStatements = compileNativeStatements amd64Backend
+compileLirStatements :: Amd64Level -> Module -> Either Amd64LirError [Amd64Statement]
+compileLirStatements = compileNativeStatements . levelBackend
 
 type M = NativeM Amd64LirError
 
@@ -161,6 +165,27 @@ overflowBytes' = Native.overflowBytes amd64Backend
 frameBytes' :: Layout Amd64Register -> Int
 frameBytes' = Native.frameBytes amd64Backend
 
+-- | The backend of a level. The levels differ only in the instructions that
+-- some operations select. The calling conventions, the registers, and the
+-- frames are the same, so the helpers above can use the modern backend.
+levelBackend :: Amd64Level -> NativeBackend Amd64Statement Amd64Register Amd64LirError
+levelBackend level =
+  case level of
+    Amd64Modern -> amd64Backend
+    Amd64Portable -> portableBackend
+
+-- | The backend for each x86-64 processor. 'portableFunction' replaces the
+-- operations that need calls or more registers.
+portableBackend :: NativeBackend Amd64Statement Amd64Register Amd64LirError
+portableBackend =
+  amd64Backend
+    { nbLegalize = Just portableFunction,
+      nbLegalizeHelpers = portableHelpers,
+      nbBinary = amd64Binary Amd64Portable,
+      nbUnary = portableBitCount,
+      nbWide = wide Amd64Portable
+    }
+
 -- Encoding and register names. The shared walk calls these fields.
 
 amd64Backend :: NativeBackend Amd64Statement Amd64Register Amd64LirError
@@ -185,6 +210,8 @@ amd64Backend =
       nbMaxFrameBytes = Nothing,
       nbCodeAlign = 4,
       nbAfterObject = [amd64Section NoExecuteStackSection],
+      nbLegalize = Nothing,
+      nbLegalizeHelpers = Map.empty,
       nbRegistersFor = \convention function ->
         let scratch = functionScratch function
          in registerVariants ! (convention == CConvention, scratchDivides scratch, scratchShifts scratch),
@@ -252,13 +279,13 @@ amd64Backend =
           (CConvention, [F64]) -> [amd64Instruction (AmdMovqToXmm 0 RAX)]
           (CConvention, [F32]) -> [amd64Instruction (AmdMovdToXmm 0 EAX)]
           _ -> [],
-      nbBinary = amd64Binary,
+      nbBinary = amd64Binary Amd64Modern,
       nbRotatedBinary = Nothing,
       nbShiftedAdd = Just ((<= 3), \dst a b count -> [amd64Instruction (AmdLea dst (Amd64MemoryAddress (Amd64IndexedMemory a b count 0)))]),
       nbIndexedLoad = Just (\_ count displacement -> count <= 3 && abs displacement < 2 ^ (31 :: Int), \ty dst base index count displacement -> [loadMemory ty dst (Amd64IndexedMemory base index count (fromInteger displacement))]),
       nbCarryIncrement = Just (carryFlags, carryIncrement),
       nbUnary = bitCount,
-      nbWide = wide,
+      nbWide = wide Amd64Modern,
       nbQuotRemWide = Just quotRemWide,
       nbCompare = compareResult,
       nbFloatBinary = \op ty dst a b -> [toFloat ty 0 a, toFloat ty 1 b, amd64Instruction (AmdSse (floatOp op) (ty == F64) 0 1), fromFloat ty dst 0],
@@ -495,6 +522,7 @@ instructionEffect instruction =
     AmdMovdFromXmm destination _ -> writes [destination]
     AmdCvtts2si _ destination _ -> writes [destination]
     AmdBitCount _ destination _ -> writes [destination]
+    AmdBitScan _ destination _ -> writes [destination]
     AmdBmi2 _ destination _ _ -> writes [destination]
     AmdMulx high low _ -> writes [high, low]
     -- Each atomic operation writes its register, and @cmpxchg@ writes rax.
@@ -874,8 +902,8 @@ binarySource operand =
     RightImmediate value -> Amd64BinaryImmediate value
     RightMemory place -> Amd64BinaryMemory place
 
-amd64Binary :: Ctx Amd64Register -> BinaryOp -> Type -> Amd64Register -> Amd64Register -> Operand -> M [Amd64Statement]
-amd64Binary ctx op ty dst a right =
+amd64Binary :: Amd64Level -> Ctx Amd64Register -> BinaryOp -> Type -> Amd64Register -> Amd64Register -> Operand -> M [Amd64Statement]
+amd64Binary level ctx op ty dst a right =
   case op of
     Add | ty == I32 -> pure (arithmetic32 True AmdAdd)
     Add ->
@@ -953,7 +981,8 @@ amd64Binary ctx op ty dst a right =
       | Just 0 <- count = move dst a
       | Just n <- count,
         bits >= 32,
-        dst /= a =
+        dst /= a,
+        level == Amd64Modern =
           [amd64Instruction (AmdRorx (width dst) (width a) (if leftward then (bits - n) `mod` bits else n))]
       | Just n <- count = move dst a <> [amd64Instruction (AmdRotate leftward bits (width dst) (Just n))]
       | otherwise =
@@ -1074,6 +1103,32 @@ bitCount op ty dst a =
                 <> [amd64Instruction (AmdBitCount AmdTzcnt dst (Amd64RmRegister scratchLeft))]
           | otherwise -> [amd64Instruction (AmdBitCount AmdTzcnt dst (Amd64RmRegister a))]
 
+-- | The leading and the trailing zero count with the baseline instructions.
+-- @bsr@ and @bsf@ set the zero flag for a zero operand and then give no
+-- result, so a conditional move gives the count. A move does not change the
+-- flags. The first instruction reads the operand, which can be a scratch
+-- register, before another one writes a scratch register.
+portableBitCount :: UnaryOp -> Type -> Amd64Register -> Amd64Register -> [Amd64Statement]
+portableBitCount op ty dst a =
+  case op of
+    -- The index of the highest set bit is 63 minus the count. The
+    -- exclusive or gives that difference, and 127 becomes 64.
+    Clz ->
+      scan AmdBsr 127
+        <> [amd64Instruction (AmdXor (Amd64RmRegister scratchRight) (Amd64BinaryImmediate 63))]
+        <> [amd64Instruction (AmdSub (Amd64RmRegister scratchRight) (Amd64BinaryImmediate (toInteger (64 - bits)))) | bits < 64]
+        <> move dst scratchRight
+    Ctz -> scan AmdBsf (toInteger bits) <> move dst scratchRight
+    -- 'portableFunction' replaces this operation.
+    Popcount -> bitCount op ty dst a
+  where
+    bits = typeBits ty
+    scan operation zero =
+      [ amd64Instruction (AmdBitScan operation scratchRight (Amd64RmRegister a)),
+        immediate scratchLeft zero,
+        amd64Instruction (AmdCmov AmdEqual scratchRight (Amd64RmRegister scratchLeft))
+      ]
+
 -- | RAX and RDX are reserved by functionScratch for this instruction.
 quotRemWide :: Ctx Amd64Register -> Amd64Register -> Amd64Register -> Operand -> Operand -> Operand -> M [Amd64Statement]
 quotRemWide ctx quotient remainder high low divisor =
@@ -1086,11 +1141,12 @@ quotRemWide ctx quotient remainder high low divisor =
         <> move remainder RDX
     )
 
-wide :: WideOp -> Type -> Amd64Register -> Amd64Register -> Amd64Register -> Amd64Register -> [Amd64Statement]
-wide op ty low high a b =
+wide :: Amd64Level -> WideOp -> Type -> Amd64Register -> Amd64Register -> Amd64Register -> Amd64Register -> [Amd64Statement]
+wide level op ty low high a b =
   case op of
     MulWideU
-      | typeBits ty == 64 -> move RDX a <> [amd64Instruction (AmdMulx high low b)]
+      | typeBits ty == 64, level == Amd64Modern -> move RDX a <> [amd64Instruction (AmdMulx high low b)]
+      | typeBits ty == 64 -> move RAX a <> [amd64Instruction (AmdMul (Amd64RmRegister b))] <> move low RAX <> move high RDX
       | otherwise ->
           move scratchLeft a
             <> [amd64Instruction (AmdImul scratchLeft (Amd64RmRegister b))]

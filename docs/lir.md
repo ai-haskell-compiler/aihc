@@ -1493,10 +1493,17 @@ design of the AArch64 backend:
   A constant 32-bit or 64-bit rotate uses `rorx` when the source and destination registers differ.
   This instruction avoids a copy and preserves the flags.
 - `clz`, `ctz`, and `popcount` are `lzcnt`, `tzcnt`, and `popcnt`, and
-  `pdep` and `pext` are the BMI2 instructions of the same name. This backend
-  targets modern hardware and assumes SSE4.2, LZCNT, BMI1, BMI2, and FMA3; a host
-  without them uses the LLVM backend.
+  `pdep` and `pext` are the BMI2 instructions of the same name.
 - `fma` is `vfmadd213sd` or `vfmadd213ss`.
+- The `linux-amd64` target needs a processor with POPCNT, LZCNT, BMI1, BMI2, and FMA3.
+  The `linux-amd64-portable` target uses the same backend and only the x86-64 baseline with SSE2.
+  The type `Aihc.Native.Amd64Level` selects the instructions.
+  The registers, the calling conventions, and the frames are the same.
+- In portable code, `clz` is `bsr`, `ctz` is `bsf`, `mul.wide.u` is `mul`, and a rotate is always `rol` or `ror`.
+  `Aihc.Amd64.Portable` replaces the other operations before register allocation.
+  `popcount` becomes arithmetic.
+  `pdep` and `pext` become calls to `aihc_bit_deposit` and `aihc_bit_extract` of the runtime.
+  `fma` becomes a call to `fma` or `fmaf` of libm.
 - A trap writes its message and a newline to the standard error stream and
   exits with status one.
 

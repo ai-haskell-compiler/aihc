@@ -76,9 +76,15 @@ AIHC compiles to these targets:
 | Target | Description |
 | --- | --- |
 | `apple-arm64` | Native code for macOS on ARM64. |
-| `linux-amd64` | Native code for Linux on AMD64. |
+| `linux-amd64` | Native code for Linux on a recent AMD64 processor. |
+| `linux-amd64-portable` | Native code for Linux on each AMD64 processor. |
 | `llvm` | LLVM IR, compiled with Clang. |
 | `wasm32-wasip3` | WebAssembly with the WASI preview 3 interface. |
+
+The code of `linux-amd64` needs a processor with LZCNT, BMI1, BMI2, FMA3, and POPCNT.
+Intel processors have these instructions since Haswell (2013), and AMD processors since Excavator (2015).
+Use `linux-amd64-portable` for a program that must also run on an older processor.
+Both targets need glibc 2.36 or later for a position-independent executable.
 
 The default target is the native target of the host.
 Use `--target` to select a different target:

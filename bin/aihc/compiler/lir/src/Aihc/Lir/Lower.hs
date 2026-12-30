@@ -33,6 +33,7 @@ module Aihc.Lir.Lower
     HostKind (..),
     UnitKind (..),
     posixTarget64,
+    amd64PortableTarget,
     amd64Target,
     objectCArguments,
     appleArm64Target,
@@ -184,7 +185,10 @@ data LowerTarget = LowerTarget
     -- the code of a forward frame has these parameters, so it keeps values of
     -- each shape. A value after them is in the C stack, and the code does not
     -- touch it.
-    lowerForwardedValues :: ![Type]
+    lowerForwardedValues :: ![Type],
+    -- | The processors of the target have @mulx@, so the runtime uses it in
+    -- the kernels of large integers. See aihc_limbs.c.
+    lowerMulxKernels :: !Bool
   }
   deriving (Eq, Show)
 
@@ -212,12 +216,17 @@ posixTarget64 =
       lowerPointerTags = False,
       lowerStaticPad = 0,
       lowerFrameWord = FrameWordInfo,
-      lowerForwardedValues = []
+      lowerForwardedValues = [],
+      lowerMulxKernels = False
     }
 
 -- | Linux AMD64 with the native backend.
 amd64Target :: LowerTarget
-amd64Target = posixTarget64 {lowerPointerTags = True, lowerFrameWord = FrameWordCode, lowerForwardedValues = replicate 9 I64}
+amd64Target = posixTarget64 {lowerPointerTags = True, lowerFrameWord = FrameWordCode, lowerForwardedValues = replicate 9 I64, lowerMulxKernels = True}
+
+-- | Linux AMD64 with the native backend, for each x86-64 processor.
+amd64PortableTarget :: LowerTarget
+amd64PortableTarget = amd64Target {lowerMulxKernels = False}
 
 -- | Apple ARM64 with the native backend.
 appleArm64Target :: LowerTarget
@@ -225,7 +234,7 @@ appleArm64Target = posixTarget64 {lowerPackedCStack = True, lowerPointerTags = T
 
 -- | The 32-bit WASI P3 target.
 wasip3Target :: LowerTarget
-wasip3Target = LowerTarget {lowerWordSize = 4, lowerHost = Wasip3Host, lowerPackedCStack = False, lowerPointerTags = False, lowerStaticPad = 0, lowerFrameWord = FrameWordInfo, lowerForwardedValues = []}
+wasip3Target = LowerTarget {lowerWordSize = 4, lowerHost = Wasip3Host, lowerPackedCStack = False, lowerPointerTags = False, lowerStaticPad = 0, lowerFrameWord = FrameWordInfo, lowerForwardedValues = [], lowerMulxKernels = False}
 
 data LowerOptions = LowerOptions
   { lowerUnitKind :: !UnitKind,
@@ -5539,9 +5548,9 @@ headerPointerTag :: Integer
 headerPointerTag = 7
 
 -- | The C arguments that tell the runtime about the objects of a target: its
--- pointer tags and the first word of its frames.
+-- pointer tags, the first word of its frames, and its @mulx@ kernels.
 objectCArguments :: LowerTarget -> [String]
-objectCArguments target = ["-DAIHC_POINTER_TAGS" | lowerPointerTags target] <> ["-DAIHC_FRAME_CODE" | lowerFrameWord target == FrameWordCode]
+objectCArguments target = ["-DAIHC_POINTER_TAGS" | lowerPointerTags target] <> ["-DAIHC_FRAME_CODE" | lowerFrameWord target == FrameWordCode] <> ["-DAIHC_LIMBS_MULX" | lowerMulxKernels target]
 
 pointerTagsM :: LowerM Bool
 pointerTagsM = lowerPointerTags <$> targetM

@@ -153,7 +153,7 @@ timeConsumer (Just (NativeSteps clock ref)) consumed step action = do
 -- if the cache has the shape or not. A stub has its own fast path.
 emitItem :: (Ord register, Show error) => Maybe NativeSteps -> IORef Word64 -> Maybe TemplateCache -> ObjectBackend statement register error -> Object RealWorld -> Map.Map Symbol Signature -> Item -> SelectionState statement -> IO (SelectionState statement)
 {-# INLINEABLE emitItem #-}
-emitItem steps consumed templates backend object signatures item current = case item of
+emitItem steps consumed templates backend object declared original current = case item of
   ItemFunction function
     | Just cache <- templates,
       not (isStub function) -> do
@@ -175,6 +175,12 @@ emitItem steps consumed templates backend object signatures item current = case 
   _ -> compile item
   where
     native = obNative backend
+    signatures = legalizeSignatures native declared
+    -- The shape has the replaced operations, so a template also holds the
+    -- references to the functions that they call.
+    item = case original of
+      ItemFunction function -> ItemFunction (legalizeFunction native function)
+      _ -> original
     compile selected = do
       (statements, next) <- timeConsumer steps consumed StepSelect (checked (selectNativeItem native signatures selected current))
       timeConsumer steps consumed StepEncode (mapM_ (writeStatement backend object) statements)

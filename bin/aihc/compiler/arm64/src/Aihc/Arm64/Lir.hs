@@ -238,6 +238,8 @@ arm64Backend =
       nbMaxFrameBytes = Just 32000,
       nbCodeAlign = 2,
       nbAfterObject = [],
+      nbLegalize = Nothing,
+      nbLegalizeHelpers = Map.empty,
       nbRegistersFor = \convention _ -> case convention of
         AihcConvention -> aihcRegisterTables
         CConvention -> cRegisterTables,

@@ -599,7 +599,7 @@ preferredLld target bitcode arguments
   where
     elf =
       case target of
-        LinuxAmd64 -> True
+        LinuxAmd64 _ -> True
         Llvm -> System.os /= "darwin"
         AppleArm64 -> False
         Wasm32Wasip3 -> False

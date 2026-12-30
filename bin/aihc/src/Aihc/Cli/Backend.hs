@@ -24,12 +24,12 @@ import Aihc.Amd64.Lir qualified as Amd64
 import Aihc.Arm64.Lir qualified as Arm64
 import Aihc.Grin.Gc (GcGrinProgram)
 import Aihc.Lir.Lint qualified as Lint
-import Aihc.Lir.Lower (LowerTarget, amd64Target, appleArm64Target, posixTarget64, wasip3Target)
+import Aihc.Lir.Lower (LowerTarget, amd64PortableTarget, amd64Target, appleArm64Target, posixTarget64, wasip3Target)
 import Aihc.Lir.Lower qualified as Lower
 import Aihc.Lir.Pretty (renderModule)
 import Aihc.Lir.Syntax (Item (..), Module (..))
 import Aihc.Llvm.Lir qualified as Llvm
-import Aihc.Native (NativeTarget (..), backendCompiler, llvmLtoArguments, optimizationArgument, runtimeOptimizationLevel)
+import Aihc.Native (Amd64Level (..), NativeTarget (..), backendCompiler, llvmLtoArguments, optimizationArgument, runtimeOptimizationLevel)
 import Aihc.Native.Emit (ModuleParts (..), NativeSteps)
 import Aihc.Wasm.Lir qualified as Wasm
 import Control.Monad (unless, when)
@@ -53,7 +53,8 @@ lowerTargetFor :: NativeTarget -> LowerTarget
 lowerTargetFor target =
   case target of
     AppleArm64 -> appleArm64Target
-    LinuxAmd64 -> amd64Target
+    LinuxAmd64 Amd64Modern -> amd64Target
+    LinuxAmd64 Amd64Portable -> amd64PortableTarget
     Wasm32Wasip3 -> wasip3Target
     _ -> posixTarget64
 
@@ -63,7 +64,7 @@ compileLirWith :: Bool -> NativeTarget -> Module -> Either String BackendOutput
 compileLirWith lint target lirModule =
   case target of
     AppleArm64 -> either (Left . show) (Right . BackendObject) (Arm64.compileLirObjectWith lint lirModule)
-    LinuxAmd64 -> either (Left . show) (Right . BackendObject) (Amd64.compileLirObjectWith lint lirModule)
+    LinuxAmd64 level -> either (Left . show) (Right . BackendObject) (Amd64.compileLirObjectWith level lint lirModule)
     Llvm -> either (Left . show) (Right . BackendSource) (Llvm.compileLirModule lirModule)
     Wasm32Wasip3 -> either (Left . show) (Right . BackendSource) (Wasm.compileLirModule lirModule)
 
@@ -71,7 +72,7 @@ compileLirWith lint target lirModule =
 compileLirTo :: Bool -> NativeTarget -> Module -> FilePath -> IO (Maybe Text)
 compileLirTo lint target lirModule path = case target of
   AppleArm64 -> Arm64.writeLirObjectWith lint lirModule path >> pure Nothing
-  LinuxAmd64 -> Amd64.writeLirObjectWith lint lirModule path >> pure Nothing
+  LinuxAmd64 level -> Amd64.writeLirObjectWith level lint lirModule path >> pure Nothing
   _ -> do
     output <- either (ioError . userError . ("Lir backend failed: " <>)) pure (compileLirWith lint target lirModule)
     case output of
@@ -156,7 +157,7 @@ compileGrinTo = compileGrinToFor Wasm.Static Nothing Nothing
 compileGrinToFor :: Wasm.CodeModel -> Maybe ModuleParts -> Maybe NativeSteps -> Bool -> Lower.ModuleSettings -> Llvm.CodeGoal -> NativeTarget -> Maybe FilePath -> GcGrinProgram -> FilePath -> FilePath -> IO Bool
 compileGrinToFor model parts steps lint settings goal target lirPath gcProgram sourcePath path = case target of
   AppleArm64 -> fromMaybe (Arm64.writeGrinObjectWith (parts >>= modulePartsTemplates) steps lint settings lirPath gcProgram path) (parts >>= \moduleParts -> Arm64.writeGrinObjectPartsWith steps lint settings moduleParts lirPath gcProgram path) >> pure False
-  LinuxAmd64 -> fromMaybe (Amd64.writeGrinObjectWith (parts >>= modulePartsTemplates) steps lint settings lirPath gcProgram path) (parts >>= \moduleParts -> Amd64.writeGrinObjectPartsWith steps lint settings moduleParts lirPath gcProgram path) >> pure False
+  LinuxAmd64 level -> fromMaybe (Amd64.writeGrinObjectWith level (parts >>= modulePartsTemplates) steps lint settings lirPath gcProgram path) (parts >>= \moduleParts -> Amd64.writeGrinObjectPartsWith level steps lint settings moduleParts lirPath gcProgram path) >> pure False
   Wasm32Wasip3 -> do
     let produce output = Lower.lowerModuleTo (lowerTargetFor target) settings (const output) gcProgram >>= either (ioError . userError . ("Lir generation failed: " <>) . show) pure
     Wasm.writeLirItems model lint produce lirPath sourcePath
@@ -184,7 +185,7 @@ nativeSourceExtension :: NativeTarget -> String
 nativeSourceExtension target =
   case target of
     AppleArm64 -> ".lir"
-    LinuxAmd64 -> ".lir"
+    LinuxAmd64 _ -> ".lir"
     Llvm -> ".ll"
     Wasm32Wasip3 -> ".s"
 
@@ -195,6 +196,6 @@ nativeSourceIsLir :: NativeTarget -> Bool
 nativeSourceIsLir target =
   case target of
     AppleArm64 -> True
-    LinuxAmd64 -> True
+    LinuxAmd64 _ -> True
     Llvm -> False
     Wasm32Wasip3 -> False

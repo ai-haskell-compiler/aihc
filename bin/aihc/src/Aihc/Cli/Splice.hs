@@ -74,7 +74,7 @@ import Aihc.Cli.ResolveArtifact (ResolveArtifact (..), decodeResolveArtifact)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..))
 import Aihc.Doc.Table (DocNamespace (..), ModuleDocs (..), lookupArgDoc, lookupDeclDoc, lookupInstanceDocWith)
 import Aihc.Hackage.Package (PackageName, Version, mkPackageName, versionFromList)
-import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget, nativeTargetStoreDirectory)
+import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget, nativeTargetStoreDirectory, targetRunsOnHost)
 import Aihc.PackagePlan.Source (bootFilePath)
 import Aihc.Resolve (OperatorFixity)
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), decodeExactText)
@@ -178,13 +178,8 @@ data SpliceEngine
 -- target uses the target of the host.
 nativeEngineTarget :: NativeTarget -> Maybe NativeTarget
 nativeEngineTarget target
-  | target == Llvm = Just Llvm
-  | Just target == hostNativeTarget = Just target
+  | targetRunsOnHost target = Just target
   | otherwise = hostNativeTarget
-
--- | The host can run the code of the target. 'Llvm' is code for the host.
-hostRunsTarget :: NativeTarget -> Bool
-hostRunsTarget target = target == Llvm || Just target == hostNativeTarget
 
 -- | The target of the packages of an engine.
 engineTarget :: SpliceEngine -> NativeTarget
@@ -203,8 +198,8 @@ spliceConfig settings origin config =
       -- A build for a different target keeps the sandbox, because the host
       -- cannot run the code of that target. The image of the WebAssembly
       -- engine is such a build.
-      compileNativeSplicesByDefault = settingsSandboxing settings == ThSandboxingOffByDefault && hostRunsTarget (compileTarget config),
-      compileHostRunsTarget = hostRunsTarget (compileTarget config),
+      compileNativeSplicesByDefault = settingsSandboxing settings == ThSandboxingOffByDefault && targetRunsOnHost (compileTarget config),
+      compileHostRunsTarget = targetRunsOnHost (compileTarget config),
       -- The quotes of the copies give the names the id of the original
       -- package, as the splices of the original package see them.
       compileSpliceOrigin = (\found -> (originSplicePackage found, originPackageId found)) <$> origin

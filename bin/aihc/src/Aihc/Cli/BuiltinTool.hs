@@ -143,7 +143,7 @@ builtinHsc2hsDigest :: NativeTarget -> Maybe String
 builtinHsc2hsDigest host =
   case host of
     AppleArm64 -> Just "8c0c75639ca9eb222538260b78d0d7d88c01525dd2494f6fb2628583fb50de51"
-    LinuxAmd64 -> Just "946eb1789440530c9ad48fa58e9fda6f78f19610193f32501c574e8a2132a7c9"
+    LinuxAmd64 _ -> Just "946eb1789440530c9ad48fa58e9fda6f78f19610193f32501c574e8a2132a7c9"
     _ -> Nothing
 
 -- | The name of the hsc2hs archive for a host, without its suffix. It is

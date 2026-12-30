@@ -16,9 +16,9 @@
 
    The x86-64 and AArch64 kernels are hand-scheduled assembly. They do four
    limbs in each iteration and keep the carry in the flags in a group of
-   four limbs. The x86-64 kernels use mulx (BMI2): the code that aihc
-   generates for x86-64 also uses mulx. All other targets use the portable
-   C kernels. */
+   four limbs. The x86-64 kernels use mulx (BMI2). aihc defines
+   AIHC_LIMBS_MULX for a target whose processors have it. All other targets
+   use the portable C kernels. */
 
 #include <stdint.h>
 
@@ -67,7 +67,7 @@ static inline void aihc_limbs_product(uint64_t left, uint64_t right,
                                     ".p2align 4\n" AIHC_LIMBS_SYMBOL(          \
                                         name) ":\n"
 
-#if defined(__x86_64__)
+#if defined(__x86_64__) && defined(AIHC_LIMBS_MULX)
 
 /* System V and Darwin: rdi = rp, rsi = up, rdx = n, rcx = v. mulx takes
    its multiplier in rdx. rax holds the carry limb of the products. The

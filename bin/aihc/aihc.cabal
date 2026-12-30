@@ -254,6 +254,7 @@ library
   exposed-modules:
     Aihc.Amd64.Assemble
     Aihc.Amd64.Lir
+    Aihc.Amd64.Portable
     Aihc.Amd64.Text
     Aihc.Arm64.Assemble
     Aihc.Arm64.Lir
