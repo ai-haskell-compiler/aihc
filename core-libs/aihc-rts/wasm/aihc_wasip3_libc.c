@@ -1,4 +1,5 @@
-/* The functions that the WASI 0.3 libc expects its toolchain to supply.
+/* The functions that the WASI 0.3 libc expects its toolchain to supply, and
+   the functions that adapt the libc to the compiled code.
 
    The libc finds its stack pointer and its thread-local storage through
    functions, so that a component with several tasks can keep one of each per
@@ -34,6 +35,19 @@ void *__wasm_get_tls_base(void) {
   return base;
 }
 // NOLINTEND(bugprone-reserved-identifier)
+
+/* The Lir operation fma calls these functions, because WebAssembly has no
+   fused multiply-add. They have their own names, because a foreign import can
+   declare fma or fmaf with a different signature. A WebAssembly object
+   declares each symbol with one signature only. The builtins become calls of
+   the C library. */
+double aihc_lir_fma(double left, double right, double addend) {
+  return __builtin_fma(left, right, addend);
+}
+
+float aihc_lir_fmaf(float left, float right, float addend) {
+  return __builtin_fmaf(left, right, addend);
+}
 
 /* WASI has no file modes: a file has the permissions that the host gives it,
    and the libc has no way to change them, so its chmod fails with ENOSYS.

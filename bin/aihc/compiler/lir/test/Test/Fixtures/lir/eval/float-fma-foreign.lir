@@ -1,0 +1,14 @@
+; expect: 7.0
+
+; A foreign import can declare the C function fma with no result, because it
+; discards the result. The operation must still give its result.
+
+extern func @fma(f64, f64, f64) -> () cc c
+
+func @main() -> (f64) {
+entry:
+  %two = fadd f64 1.0, 1.0
+  %three = fadd f64 %two, 1.0
+  %seven = fma f64 %two, %two, %three
+  return %seven
+}
