@@ -296,23 +296,9 @@ data PlanCommandOptions = PlanCommandOptions
     -- An empty list takes every executable.
     planCommandExecutables :: ![String],
     planCommandVerbose :: !Bool,
-    -- | @NAME RANGE@, @NAME +flag@ or @NAME -flag@ restrictions on the
-    -- plan. The plan does not read or write @aihc.lock@.
-    planCommandConstraints :: ![String],
-    planCommandProject :: !ProjectSelection,
-    -- | Do not use the network.
-    planCommandOffline :: !Bool,
-    -- | Take the plan from @aihc.lock@, and do not write the lock.
-    planCommandLocked :: !Bool,
-    -- | Solve the plan afresh and write @aihc.lock@.
-    planCommandUpdate :: !Bool,
-    -- | Solve these packages and their dependents afresh, and write
-    -- @aihc.lock@.
-    planCommandUpdatePackages :: ![String],
-    planCommandCoreLibs :: !CoreLibsMode,
-    planCommandAllowKnownBad :: !Bool,
-    planCommandKeepIncompatible :: !Bool,
-    planCommandPackagePatches :: !Bool
+    -- | The plan reads the lock only with 'planLocked'. It writes the lock
+    -- only with 'planUpdate' or 'planUpdatePackages'.
+    planCommandPlanOptions :: !PlanOptions
   }
   deriving (Eq, Show)
 
@@ -860,16 +846,7 @@ planCommandOptionsParser =
           <> OA.short 'v'
           <> OA.help "Print each planning step"
       )
-    <*> constraintOptions
-    <*> projectOption
-    <*> offlineOption
-    <*> lockedOption
-    <*> updateOption
-    <*> updatePackageOptions
-    <*> coreLibsOption
-    <*> allowKnownBadOption
-    <*> keepIncompatibleOption
-    <*> packagePatchesOption
+    <*> planOptionsParser
 
 -- | Look for @cabal.project@ from the working directory up, unless an
 -- option names the project file or turns the project off.
