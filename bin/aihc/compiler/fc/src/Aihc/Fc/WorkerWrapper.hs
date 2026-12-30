@@ -130,6 +130,7 @@ import Aihc.Fc.Simplify (castedSpine, coercionVariables, collectSpine, exprValue
 import Aihc.Fc.Size (isLiftedType)
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
+import Aihc.Fc.Traverse (mapSubexpressions, traverseSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv (..), coercionEndpoints, evaluateTypeEnv, extendBinder, lookupHeaderType, reduceType, repOf, substType, typeEnvFromProgram, viewForAll, viewFun, withUnboxedTuples)
 import Aihc.Fc.Wired (liftedRepName, maxUnboxedSumArity, wiredGhcTypes)
 import Aihc.Prim.Wiring (unboxedSumDataConName, unboxedSumTyConName)
@@ -827,21 +828,7 @@ takeApart variable con fieldNames = go
                in go (maybe substituted (\named -> ExLet (Bind named (ExVar variable)) substituted) binder)
         ExCase (ExVar found) Nothing (Alt AltDefault [] [] rhs NE.:| [])
           | found == variable -> go rhs
-        ExVar {} -> expr
-        ExLit {} -> expr
-        ExCoercion {} -> expr
-        ExApp function argument -> ExApp (go function) (go argument)
-        ExTyApp function ty -> ExTyApp (go function) ty
-        ExLam binder body -> ExLam binder (go body)
-        ExTyLam binder body -> ExTyLam binder (go body)
-        ExLet bind body -> ExLet bind {bindRhs = go (bindRhs bind)} (go body)
-        ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder (go package) (go body)
-        ExRec binds body -> ExRec (map (\bind -> bind {bindRhs = go (bindRhs bind)}) binds) (go body)
-        ExCase scrutinee binder alternatives -> ExCase (go scrutinee) binder (fmap (\alternative -> alternative {altRhs = go (altRhs alternative)}) alternatives)
-        ExAbsurd scrutinee ty -> ExAbsurd (go scrutinee) ty
-        ExCast body coercion -> ExCast (go body) coercion
-        ExPack package witness body -> ExPack package witness (go body)
-        ExForeignCall call tys arguments -> ExForeignCall call tys (map go arguments)
+        _ -> mapSubexpressions go expr
 
 -- | The given variables that an expression gives to a constructor as a
 -- lifted strict field. A constructor must get a value there, and a
@@ -2119,19 +2106,4 @@ replaceCallsOf replacements = go
       case expr of
         ExVar var
           | Just replacement <- Map.lookup var replacements -> state (`freshenExprFrom` replacement)
-          | otherwise -> pure expr
-        ExLit {} -> pure expr
-        ExCoercion {} -> pure expr
-        ExApp function argument -> ExApp <$> go function <*> go argument
-        ExTyApp function ty -> (`ExTyApp` ty) <$> go function
-        ExLam binder body -> ExLam binder <$> go body
-        ExTyLam binder body -> ExTyLam binder <$> go body
-        ExLet bind body -> ExLet <$> goBind bind <*> go body
-        ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder <$> go package <*> go body
-        ExRec binds body -> ExRec <$> traverse goBind binds <*> go body
-        ExCase scrutinee binder alternatives -> ExCase <$> go scrutinee <*> pure binder <*> traverse (\alternative -> (\rhs -> alternative {altRhs = rhs}) <$> go (altRhs alternative)) alternatives
-        ExAbsurd scrutinee resultType -> (`ExAbsurd` resultType) <$> go scrutinee
-        ExCast body coercion -> (`ExCast` coercion) <$> go body
-        ExPack package witness body -> ExPack package witness <$> go body
-        ExForeignCall call tys arguments -> ExForeignCall call tys <$> traverse go arguments
-    goBind bind = (\rhs -> bind {bindRhs = rhs}) <$> go (bindRhs bind)
+        _ -> traverseSubexpressions go expr

@@ -8,6 +8,7 @@ import Aihc.Fc.Name
 import Aihc.Fc.Simplify (collectSpine, isConstructorName)
 import Aihc.Fc.Size (isLiftedType)
 import Aihc.Fc.Syntax
+import Aihc.Fc.Traverse (traverseSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv (..), lookupHeaderType, substType, typeEnvFromProgram, viewForAll, viewFun)
 import Aihc.Resolve (PackageId)
 import Control.Monad (foldM, guard)
@@ -69,7 +70,7 @@ liftDecl env declaration =
           case expression of
             ExCast inner coercion -> (`ExCast` coercion) <$> walkRoot inner
             ExPack package witness inner -> ExPack package witness <$> walkRoot inner
-            _ -> traverseChildren (\part -> liftExpr env (valName value) part >>= settle (valName value)) expression
+            _ -> traverseSubexpressions (\part -> liftExpr env (valName value) part >>= settle (valName value)) expression
     _ -> pure declaration
 
 -- | An expression after the walk, with two facts for the expression around
@@ -117,7 +118,7 @@ liftExpr env owner expression =
                   pure (Walked constant True True Nothing)
               | otherwise -> pure (Walked (rebuild walkedArguments) True True (Just ty))
     _ -> do
-      (All closedParts, walked) <- getCompose (traverseChildren walkPart expression)
+      (All closedParts, walked) <- getCompose (traverseSubexpressions walkPart expression)
       pure (Walked walked (closedParts && all isTop ownReferences) True Nothing)
   where
     applyArgument function = either (ExTyApp function) (ExApp function)
@@ -127,7 +128,7 @@ liftExpr env owner expression =
       pure (All (walkedClosed walked), settled)
     -- The references of the expression without its parts. The owner is a
     -- top-level name.
-    ownReferences = exprReferences (runIdentity (traverseChildren (const (Identity (ExVar owner))) expression))
+    ownReferences = exprReferences (runIdentity (traverseSubexpressions (const (Identity (ExVar owner))) expression))
 
 -- | Whether a field of a static object can hold the expression: a name or a
 -- literal.
@@ -161,28 +162,6 @@ liftConstant owner ty constant = do
       let declaration = DeclVal (ValDecl Private name ty constant (InlineNever NeverActive))
       modify' (\current -> current {liftKnown = Map.insert constant name (liftKnown current), liftDecls = declaration : liftDecls current})
       pure (ExVar name)
-
-traverseChildren :: (Applicative f) => (Expr -> f Expr) -> Expr -> f Expr
-traverseChildren walk expression =
-  case expression of
-    ExVar {} -> pure expression
-    ExLit {} -> pure expression
-    ExCoercion {} -> pure expression
-    ExApp function argument -> ExApp <$> walk function <*> walk argument
-    ExTyApp function ty -> (`ExTyApp` ty) <$> walk function
-    ExLam binder body -> ExLam binder <$> walk body
-    ExTyLam binder body -> ExTyLam binder <$> walk body
-    ExLet binding body -> ExLet <$> walkBind binding <*> walk body
-    ExRec bindings body -> ExRec <$> traverse walkBind bindings <*> walk body
-    ExCase scrutinee binder alternatives -> (`ExCase` binder) <$> walk scrutinee <*> traverse walkAlt alternatives
-    ExAbsurd scrutinee resultType -> (`ExAbsurd` resultType) <$> walk scrutinee
-    ExCast body coercion -> (`ExCast` coercion) <$> walk body
-    ExPack package witness payload -> ExPack package witness <$> walk payload
-    ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder <$> walk package <*> walk body
-    ExForeignCall call types arguments -> ExForeignCall call types <$> traverse walk arguments
-  where
-    walkBind binding = (\rhs -> binding {bindRhs = rhs}) <$> walk (bindRhs binding)
-    walkAlt alternative = (\rhs -> alternative {altRhs = rhs}) <$> walk (altRhs alternative)
 
 isTop :: Name -> Bool
 isTop name = case nameOrigin name of

@@ -50,6 +50,7 @@ import Aihc.Fc.Rules (RuleTable, ruleActiveIn, ruleTable)
 import Aihc.Fc.Simplify
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
+import Aihc.Fc.Traverse (mapSubexpressions)
 import Aihc.Fc.TypeOf (TypeEnv, evaluateTypeEnv, typeEnvFromProgram, unionTypeEnv)
 import Aihc.Resolve (PackageId)
 import Aihc.Util.Occurrences qualified as Occurrences
@@ -422,22 +423,7 @@ expandDictionariesIn decls = substitute
     substitute expression =
       case expression of
         ExVar name -> Map.findWithDefault expression name expanded
-        ExApp function argument -> ExApp (substitute function) (substitute argument)
-        ExTyApp function ty -> ExTyApp (substitute function) ty
-        ExLam binder body -> ExLam binder (substitute body)
-        ExTyLam binder body -> ExTyLam binder (substitute body)
-        ExLet binding body -> ExLet (substituteBind binding) (substitute body)
-        ExRec bindings body -> ExRec (map substituteBind bindings) (substitute body)
-        ExCase scrutinee binder alternatives -> ExCase (substitute scrutinee) binder (NE.map substituteAlt alternatives)
-        ExAbsurd scrutinee ty -> ExAbsurd (substitute scrutinee) ty
-        ExCast body coercion -> ExCast (substitute body) coercion
-        ExPack package witness payload -> ExPack package witness (substitute payload)
-        ExUnpack typeBinder binder package body -> ExUnpack typeBinder binder (substitute package) (substitute body)
-        ExForeignCall call types arguments -> ExForeignCall call types (map substitute arguments)
-        ExLit {} -> expression
-        ExCoercion {} -> expression
-    substituteBind binding = binding {bindRhs = substitute (bindRhs binding)}
-    substituteAlt alternative = alternative {altRhs = substitute (altRhs alternative)}
+        _ -> mapSubexpressions substitute expression
 
 -- * Driver
 
