@@ -9,7 +9,7 @@ import Aihc.Hackage.Package (Arch (..), OS (..), archName, buildArch, buildOS, m
 import Aihc.Hackage.Release (GhcRelease (..), emulatedGhc, showVersionBranch)
 import Aihc.Hackage.Preprocessor (SourceFilter (..), literateFilter, sourceFilter)
 import Aihc.Hackage.Unlit (LayoutChecks (..), LiterateProblem (..), layoutChecksOption, unlit)
-import Control.Exception (bracket, try)
+import Control.Exception (try)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BSC
 import Data.List (isInfixOf, isSuffixOf, sort)
@@ -17,9 +17,9 @@ import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Hedgehog (Property, property, success)
-import System.Directory (createDirectory, createDirectoryIfMissing, getTemporaryDirectory, removeDirectoryRecursive, removeFile)
+import System.Directory (createDirectoryIfMissing)
 import System.FilePath ((</>))
-import System.IO (hClose, openTempFile)
+import System.IO.Temp (withSystemTempDirectory)
 import System.IO.Error (ioeGetErrorString)
 import Test.Tasty (defaultMain, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase)
@@ -63,7 +63,7 @@ prop_dummy = property success
 
 test_generatesPathsModule :: Assertion
 test_generatesPathsModule =
-  withTempDir "aihc-hackage-paths" $ \root -> do
+  withSystemTempDirectory "aihc-hackage-paths" $ \root -> do
     let cabalFile = root </> "paths-demo.cabal"
         srcDir = root </> "src"
         sourceFile = srcDir </> "PathsUser.hs"
@@ -97,7 +97,7 @@ test_generatesPathsModule =
 -- Paths module, not those of the platform that runs the compiler.
 test_pathsModuleTargetPlatform :: Assertion
 test_pathsModuleTargetPlatform =
-  withTempDir "aihc-hackage-paths-target" $ \root -> do
+  withSystemTempDirectory "aihc-hackage-paths-target" $ \root -> do
     let srcDir = root </> "src"
         (targetOs, targetArch) =
           if buildOS == Linux then (OSX, AArch64) else (Linux, X86_64)
@@ -113,7 +113,7 @@ test_pathsModuleTargetPlatform =
 
 test_collectsConditionalExposedModules :: Assertion
 test_collectsConditionalExposedModules =
-  withTempDir "aihc-hackage-conditional-exposed" $ \root -> do
+  withSystemTempDirectory "aihc-hackage-conditional-exposed" $ \root -> do
     let cabalFile = root </> "conditional-exposed.cabal"
         srcDir = root </> "src" </> "Control" </> "Category"
         sourceFile = srcDir </> "Unicode.hs"
@@ -135,7 +135,7 @@ test_collectsConditionalExposedModules =
 -- module has no source file, and it is not an error.
 test_reportsMissingModules :: Assertion
 test_reportsMissingModules =
-  withTempDir "aihc-hackage-missing-modules" $ \root -> do
+  withSystemTempDirectory "aihc-hackage-missing-modules" $ \root -> do
     createDirectoryIfMissing True (root </> "src")
     writeFile (root </> "src" </> "Present.hs") "module Present where\n"
     package <-
@@ -427,7 +427,7 @@ test_collectsCSources = do
 -- define @PURE_HASKELL@ for the Haskell ones.
 test_wasmTextSimdutfOverride :: Assertion
 test_wasmTextSimdutfOverride =
-  withTempDir "aihc-hackage-text-simdutf" $ \root -> do
+  withSystemTempDirectory "aihc-hackage-text-simdutf" $ \root -> do
     gpd <- parseTestCabal textSimdutfCabal
     let internal = root </> "src" </> "Data" </> "Text" </> "Internal" </> "Validate"
     createDirectoryIfMissing True internal
@@ -517,7 +517,7 @@ pkgconfigDependsCabal =
 -- the branch for another system, and name resolution failed.
 test_platformCppMacros :: Assertion
 test_platformCppMacros =
-  withTempDir "aihc-hackage-platform" $ \root -> do
+  withSystemTempDirectory "aihc-hackage-platform" $ \root -> do
     writeFile (root </> "Demo.hs") "module Demo where\n"
     gpd <- parseTestCabal platformDemoCabal
     selected <- mapM (selectedBranch gpd root) [(OSX, AArch64), (Linux, X86_64), (Wasi, Wasm32)]
@@ -571,7 +571,7 @@ platformDemoCabal =
 -- because the CPP pass of aihc reads it.
 test_findsPreprocessorSources :: Assertion
 test_findsPreprocessorSources =
-  withTempDir "aihc-hackage-preprocessor" $ \root -> do
+  withSystemTempDirectory "aihc-hackage-preprocessor" $ \root -> do
     let srcDir = root </> "src"
     createDirectoryIfMissing True srcDir
     writeFile
@@ -815,15 +815,3 @@ textSimdutfCabal =
       "    cxx-options: -std=c++17",
       "    cpp-options: -DSIMDUTF"
     ]
-
-withTempDir :: String -> (FilePath -> IO a) -> IO a
-withTempDir prefix action = do
-  tempRoot <- getTemporaryDirectory
-  (tempFile, tempHandle) <- openTempFile tempRoot (prefix ++ "-XXXXXX")
-  hClose tempHandle
-  removeFile tempFile
-  createDirectory tempFile
-  bracket
-    (pure tempFile)
-    removeDirectoryRecursive
-    action

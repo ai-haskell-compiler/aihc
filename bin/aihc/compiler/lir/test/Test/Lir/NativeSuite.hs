@@ -9,7 +9,6 @@ module Test.Lir.NativeSuite
     snapshotFixture,
     evaluationTests,
     tests,
-    uncheckedTraps,
   )
 where
 
@@ -19,7 +18,6 @@ import Aihc.Grin qualified as Grin
 import Aihc.Lir
 import Aihc.Json.Decode qualified as D
 import Aihc.Json.Value qualified as J
-import Aihc.Lir.Interpret (Value (..), renderValues)
 import Aihc.Lir.Lower (LowerTarget, ModuleSettings (..), defaultModuleSettings, heapErasCArguments, lowerEntry, lowerModule, runtimeLirUnit)
 import Aihc.Native (NativeTarget (..), backendCompiler, executableEntryName, renderNativeTarget)
 import Aihc.Native.Template (newTemplateCache)
@@ -27,30 +25,31 @@ import Aihc.Parser.Syntax (Extension (ExtendedLiterals, MagicHash, UnboxedSums, 
 import Aihc.Resolve (PackageId (..))
 import Aihc.Testing.ExceptionProgram (synchronousExceptionProgram)
 import Aihc.Wasm.Lir qualified as Wasm
-import Aihc.Testing.RuntimeArchive (RuntimeBuild (..), RuntimeSources (..), cachedRuntimeArchive, runtimeSources, withFixtureRuntimeUnits)
+import Aihc.Testing.RuntimeArchive (RuntimeBuild (..), RuntimeSources (..), cachedRuntimeArchive, runtimeSources)
 import Aihc.Testing.SchedulerProgram (blackholeSchedulerProgram, schedulerProgram, stdioSchedulerProgram)
 import Aihc.Yaml (decodeYamlFile)
 import Control.Concurrent (threadDelay)
-import Control.Exception (bracket, evaluate)
+import Control.Exception (evaluate)
 import Control.Monad (filterM, forM, forM_, when, (<=<))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.List (sort)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.Word (Word64)
-import GHC.Float (castWord32ToFloat, castWord64ToDouble)
 import GrinGolden qualified
-import System.Directory (createDirectory, doesFileExist, getTemporaryDirectory, listDirectory, removeDirectoryRecursive, removeFile)
+import System.Directory (doesFileExist, listDirectory)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (replaceExtension, takeDirectory, takeExtension, (</>))
-import System.IO (hClose, hFlush, hPutStr, openTempFile)
+import System.IO (hClose, hFlush, hPutStr)
+import System.IO.Temp (withSystemTempDirectory)
 import System.Process (CreateProcess (..), StdStream (..), createProcess, proc, readCreateProcessWithExitCode, readProcessWithExitCode, waitForProcess)
+import Test.Lir.EvalFixture (EvalFixture (..), checkEvalRun, headerValues, loadEvalFixture, uncheckedTraps)
 import Test.Lir.Observed (lowerObservedProgram)
 import Test.Native.Observed (snapshotSourcePath)
 import Test.Tasty (TestTree, testGroup, withResource)
@@ -151,13 +150,6 @@ writesElf target = case target of
   LinuxArm64 -> True
   _ -> False
 
--- | No backend checks memory alignment or read-only data: neither a native
--- target nor WebAssembly faults on an unaligned access or on a store to a
--- read-only section. These interpreter traps therefore have no counterpart
--- in generated code, and every backend suite skips them.
-uncheckedTraps :: [FilePath]
-uncheckedTraps = ["trap-misaligned.lir", "trap-read-only.lir"]
-
 -- | Write the object into the directory and return the path that Clang links.
 writeUnit :: FilePath -> String -> BL.ByteString -> IO FilePath
 writeUnit directory base object = do
@@ -168,7 +160,7 @@ writeUnit directory base object = do
 compileUnit :: NativeBackend -> Module -> IO BL.ByteString
 compileUnit backend lirModule = do
   expected <- either (assertFailure . ("backend failed: " <>)) pure (backendCompile backend lirModule)
-  withTempDirectory "aihc-lir-object" $ \directory -> do
+  withSystemTempDirectory "aihc-lir-object" $ \directory -> do
     let path = directory </> "stream.o"
     source <- compileLirTo True (backendTarget backend) lirModule path
     assertEqual "native object output" Nothing source
@@ -178,15 +170,10 @@ compileUnit backend lirModule = do
 
 fixtureTest :: NativeBackend -> FilePath -> FilePath -> TestTree
 fixtureTest backend directory name = testCase name $ do
-  source <- TIO.readFile (directory </> name)
-  parsed <- either (assertFailure . renderParseError) pure (parseModule source)
-  expanded <- either (assertFailure . renderLoadError) pure =<< expandIncludes TIO.readFile (directory </> name) parsed
-  lirModule <- withFixtureRuntimeUnits source expanded
-  let resultTypes = concat [functionResults function | ItemFunction function <- moduleItems lirModule, functionName function == Symbol "main"]
-      wrapped = Module (moduleItems lirModule <> [ItemFunction (testWrapper resultTypes)])
-  output <- compileUnit backend wrapped
+  fixture <- loadEvalFixture directory name
+  output <- compileUnit backend (evalFixtureModule fixture)
   when (backendTarget backend == AppleArm64) $
-    forM_ (headerValues "max-arm64-object-bytes" source) $ \limit -> do
+    forM_ (headerValues "max-arm64-object-bytes" (evalFixtureSource fixture)) $ \limit -> do
       maximumBytes <- case reads (T.unpack limit) of
         [(value, "")] -> pure value
         _ -> assertFailure "invalid ARM64 object size limit"
@@ -196,66 +183,7 @@ fixtureTest backend directory name = testCase name $ do
   when (backendRuns backend && name `notElem` uncheckedTraps) $ do
     let companion = directory </> replaceExtension name "c"
     hasCompanion <- doesFileExist companion
-    (exit, out, err) <- runFixture backend output [companion | hasCompanion]
-    case (headerValues "expect" source, headerValues "expect-trap" source) of
-      ([expected], []) -> do
-        assertEqual ("exit status, stderr: " <> err) ExitSuccess exit
-        words' <- mapM parseWord (lines out)
-        let values = zipWith decode resultTypes words'
-            actual = T.splitOn ", " (renderValues resultTypes values)
-            -- Addresses differ between the interpreter and the native run.
-            comparable = [(want, got) | (ty, want, got) <- zip3 resultTypes (T.splitOn ", " expected) actual, ty `notElem` [Ptr, Code]]
-        assertEqual "result count" (length resultTypes) (length words')
-        assertEqual "results" (map fst comparable) (map snd comparable)
-      ([], [expectedTrap]) -> do
-        assertBool "trap exit status" (exit /= ExitSuccess)
-        assertEqual "trap message" (expectedTrap <> "\n") (T.pack err)
-      _ -> assertFailure "fixture has no single expectation"
-  where
-    parseWord line =
-      case reads line of
-        [(value, "")] -> pure (value :: Word64)
-        _ -> assertFailure ("unexpected driver output: " <> line)
-
--- | Decode one raw result word with the type of the result.
-decode :: Type -> Word64 -> Value
-decode ty word =
-  case ty of
-    F32 -> VF32 (castWord32ToFloat (fromIntegral word))
-    F64 -> VF64 (castWord64ToDouble word)
-    Ptr -> VPtr word
-    Code -> VCode word
-    _ -> VInt word
-
--- | A C function that calls @main@ and stores every result in one word of
--- the output buffer. The driver prints the words.
-testWrapper :: [Type] -> Function
-testWrapper resultTypes =
-  Function
-    { functionName = Symbol "aihc_lir_test_main",
-      functionLinkage = Export,
-      functionParameters = [(Var "out", Ptr)],
-      functionResults = [I64],
-      functionConvention = CConvention, functionInfo = Nothing,
-      functionBlocks =
-        [ Block
-            { blockLabel = Label "entry",
-              blockParameters = [],
-              blockInstructions =
-                Instruction results (Call (Symbol "main") [])
-                  : [ Instruction [] (Store ty (OperandVar var) (byteAddress (OperandVar (Var "out")) (8 * index)) (byteAlignment 1))
-                    | (index, var, ty) <- zip3 [0 ..] results resultTypes
-                    ],
-              blockTerminator = Return [OperandLiteral (LitInt (toInteger (length resultTypes)))],
-              blockCold = False
-            }
-        ]
-    }
-  where
-    results = [Var ("result" <> T.pack (show index)) | index <- [0 .. length resultTypes - 1]]
-
-headerValues :: Text -> Text -> [Text]
-headerValues key source = mapMaybe (T.stripPrefix ("; " <> key <> ": ")) (T.lines source)
+    runFixture backend output [companion | hasCompanion] >>= checkEvalRun fixture
 
 driverSource :: String
 driverSource =
@@ -277,7 +205,7 @@ driverSource =
 
 runFixture :: NativeBackend -> BL.ByteString -> [FilePath] -> IO (ExitCode, String, String)
 runFixture backend output companions =
-  withTempDirectory "aihc-lir-fixture" $ \directory -> do
+  withSystemTempDirectory "aihc-lir-fixture" $ \directory -> do
     unit <- writeUnit directory "fixture" output
     let driverPath = directory </> "driver.c"
         executable = directory </> "fixture"
@@ -407,7 +335,7 @@ snapshotProgram fixture =
 
 runObservedUnit :: NativeBackend -> SnapshotFixture -> BL.ByteString -> Text -> IO (Either Text Text)
 runObservedUnit backend fixture output metadata =
-  withTempDirectory "aihc-lir-snapshot" $ \directory -> do
+  withSystemTempDirectory "aihc-lir-snapshot" $ \directory -> do
     runtimeBuild <-
       cachedRuntimeArchive
         (backendTarget backend)
@@ -469,7 +397,7 @@ compileProgramUnitsWith backend settings profile program = do
   entryLir <- either (assertFailure . show) pure (lowerEntry (backendLowerTarget backend) profile [])
   assertEqual "module Lir lint" [] (map renderLintError (lintModule moduleLir))
   assertEqual "entry Lir lint" [] (map renderLintError (lintModule entryLir))
-  moduleUnit <- withTempDirectory "aihc-grin-object" $ \directory -> do
+  moduleUnit <- withSystemTempDirectory "aihc-grin-object" $ \directory -> do
     let path = directory </> "stream.o"
         dump = directory </> "stream.lir"
     wroteSource <- compileGrinTo True settings (backendTarget backend) (Just dump) gc (directory </> "stream.s") path
@@ -515,7 +443,7 @@ partsProgramTest backend expected program = do
               ]
           }
       reversedProgram = linkedProgram {grinFunctions = reverse (grinFunctions linkedProgram)}
-      object threads templates source = withTempDirectory "aihc-grin-parts" $ \directory -> do
+      object threads templates source = withSystemTempDirectory "aihc-grin-parts" $ \directory -> do
         gc <- either (assertFailure . show) (pure . lowerGc) (toCpsGrin source)
         let path = directory </> "parts.o"
         _ <- compileGrinToFor Wasm.Static (Just (ModuleParts 0 threads id templates)) Nothing False defaultModuleSettings (backendTarget backend) Nothing gc (directory </> "parts.s") path
@@ -588,7 +516,7 @@ costCentreProfileTest backend = do
   units <- compileProgramUnitsWith backend defaultModuleSettings {moduleProfileCostCentres = True} True program
   when (backendRuns backend) $
     withProgramExecutable backend units $ \executablePath ->
-      withTempDirectory "aihc-cost-profile" $ \directory -> do
+      withSystemTempDirectory "aihc-cost-profile" $ \directory -> do
         let reportPath = directory </> "program.prof"
             foldedPath = directory </> "program.folded"
         (programExit, _, programErr) <-
@@ -639,7 +567,7 @@ infoTableMapEventlogTest backend = do
   units <- compileProgramUnitsWith backend defaultModuleSettings {moduleInfoTableMap = True} False program
   when (backendRuns backend) $
     withProgramExecutable backend units $ \executablePath ->
-      withTempDirectory "aihc-info-table-map" $ \directory -> do
+      withSystemTempDirectory "aihc-info-table-map" $ \directory -> do
         let eventlogPath = directory </> "program.eventlog"
         (programExit, _, programErr) <- readProgram (programProcess backend executablePath ["+RTS", "-l", "-ol" <> eventlogPath, "-RTS"]) ""
         assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
@@ -659,7 +587,7 @@ costCentreFullTreeTest backend = do
   units <- compileProgramUnitsWith backend defaultModuleSettings {moduleProfileCostCentres = True} True program
   when (backendRuns backend) $
     withProgramExecutable backend units $ \executablePath ->
-      withTempDirectory "aihc-cost-profile" $ \directory -> do
+      withSystemTempDirectory "aihc-cost-profile" $ \directory -> do
         let reportPath = directory </> "program.prof"
         (programExit, _, programErr) <-
           readProgram
@@ -731,7 +659,7 @@ heapEraPartialTest backend = do
   units <- compileProgramUnitsWith backend defaultModuleSettings {moduleHeapEras = True} False program
   when (backendRuns backend) $
     withProgramExecutableUsing backend heapErasCArguments units $ \executablePath ->
-      withTempDirectory "aihc-heap-eras" $ \directory -> do
+      withSystemTempDirectory "aihc-heap-eras" $ \directory -> do
         (programExit, _, programErr) <-
           readProgram (programProcess backend executablePath ["+RTS", "-he", "-i0", "-po" <> (directory </> "heap"), "-RTS"]) ""
         assertEqual ("native stderr: " <> programErr) ExitSuccess programExit
@@ -860,7 +788,7 @@ withProgramExecutable backend = withProgramExecutableUsing backend []
 -- extra C arguments.
 withProgramExecutableUsing :: NativeBackend -> [String] -> [BL.ByteString] -> (FilePath -> IO ()) -> IO ()
 withProgramExecutableUsing backend extraCArguments units action =
-  withTempDirectory "aihc-lir-program" $ \directory -> do
+  withSystemTempDirectory "aihc-lir-program" $ \directory -> do
     runtimeBuild <- nativeRuntimeBuild backend extraCArguments
     unitPaths <- forM (zip [0 :: Int ..] units) $ \(index, unit) -> writeUnit directory ("program-" <> show index) unit
     let executablePath = directory </> "program"
@@ -883,14 +811,3 @@ nativeRuntimeBuild backend extraCArguments =
 runtimeIncludeArguments :: RuntimeBuild -> [String]
 runtimeIncludeArguments build =
   ["-I" <> include | include <- runtimeBuildIncludeDirectories build]
-
-withTempDirectory :: String -> (FilePath -> IO value) -> IO value
-withTempDirectory template = bracket acquire removeDirectoryRecursive
-  where
-    acquire = do
-      temporary <- getTemporaryDirectory
-      (path, handle) <- openTempFile temporary template
-      hClose handle
-      removeFile path
-      createDirectory path
-      pure path
