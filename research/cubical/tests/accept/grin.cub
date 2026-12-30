@@ -1,0 +1,68 @@
+-- Programs for the GRIN code. `scripts/grin.sh` compares the output of `run`
+-- with the output of the GRIN program and with the output of the native program.
+
+-- A recursive argument with a result, one without a result, and an erased one.
+-- `many` has a function as its recursive argument.
+data Tree : U 0
+  := leaf (n : Nat)
+   | node (l : Tree) (n : Nat) (r : Tree)
+   | many (f : Bool -> (erased b : Bool) -> Nat -> Tree)
+   | later (erased x : Tree) (y : Tree)
+def sum (offset : Nat) (t : Tree) : Nat :=
+  elim t
+    { leaf n. add offset n
+    ; node l n r l' r'. add l' (add n r')
+    ; many f f'. add (f' true true zero) (f' false true (suc zero))
+    ; later x y x' y'. suc y' }
+def leftmost (t : Tree) : Nat :=
+  elim t { leaf n. n; node l n r l' r'. l'; many f f'. f' true true zero; later x y x' y'. y' }
+def tree (n : Nat) : Tree :=
+  many (\b x k. elim b { false. later (leaf n) (leaf k); true. node (leaf n) k (leaf (suc n)) })
+run sum (suc zero) (tree (suc (suc zero)))
+run leftmost (tree (suc (suc zero)))
+run tree zero
+run node (leaf (suc zero)) zero (later (leaf zero) (leaf zero))
+
+-- All recursive arguments of this type are functions.
+data Order : U 0 := stop | next (f : Nat -> Order)
+def step (o : Order) (n : Nat) : Order := elim o { stop. stop; next f f'. f n }
+def depth (o : Order) : Nat := elim o { stop. zero; next f f'. suc (f' (suc zero)) }
+run depth (step (next (\n. next (\m. elim n { zero. stop; suc k r. next (\_. stop) }))) (suc zero))
+
+-- The arguments of an unknown function: too few, too many, and more than six
+def select (a b c d e f g h : Bool) : Bool * Bool := (elim a { false. b; true. g }, h)
+def callSelect (s : Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool * Bool) : Bool * Bool :=
+  s true false false false false false true false
+def flip (erased x : Nat) (a b : Nat) (erased y : Nat) : Bool -> Nat * Nat :=
+  \c. elim c { false. (a, b); true. (b, a) }
+def Flip : U 0 := Nat -> (erased y : Nat) -> Bool -> Nat * Nat
+def callFlip (f : (erased x : Nat) -> Nat -> Flip) : Flip := f zero zero
+def twice (f : (Bool -> Bool) -> Bool -> Bool) : Bool -> Bool := f (f (\b. b))
+run callSelect select
+run select true
+run callFlip flip
+run callFlip flip (suc zero) zero true
+run twice (\f b. not (f b)) false
+
+-- A pair of functions, and a function that an elimination gives
+def both : (Nat -> Nat) * (Nat -> Nat) := (add (suc zero), \n. n)
+run both.1 (both.2 (suc zero))
+run (elim true return (b. Nat -> Nat) { false. both.1; true. both.2 }) zero
+
+-- Each part of the work occurs one time only. If not, this program does not end.
+def double (n : Nat) : Nat := elim n { zero. zero; suc k r. suc (suc r) }
+def power (n : Nat) : Nat := elim n { zero. suc zero; suc k r. double r }
+def even (n : Nat) : Bool := elim n { zero. true; suc k r. not r }
+def shared (n : Nat) : Nat := elim n { zero. zero; suc k r. elim (even r) { false. r; true. suc r } }
+run even (power (suc (suc (add (suc (suc (suc zero))) (double (suc (suc zero)))))))
+run shared (power (suc (suc (suc (suc (suc zero))))))
+
+-- These names must not have an effect on the names of the GRIN program.
+def main (x : Nat) : Nat -> Nat := \y. elim y { zero. x; suc x x'. suc x' }
+def thunk (value _function : Nat) : Nat := main (add value _function) (add _function value)
+def write (value : Nat) : Nat * Nat := (thunk value (suc value), thunk zero value)
+run write (suc zero)
+
+-- The length of a name in bytes is not its number of characters.
+data Größe : U 0 := klein | größer (als : Größe)
+run größer klein

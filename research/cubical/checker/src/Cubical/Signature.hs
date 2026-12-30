@@ -6,6 +6,7 @@ module Cubical.Signature
     ConInfo (..),
     ArgInfo (..),
     emptySignature,
+    runTimeProgram,
     insertEntry,
     insertData,
     lookupData,
@@ -17,7 +18,7 @@ module Cubical.Signature
   )
 where
 
-import Cubical.Code (Code)
+import Cubical.Code (Code, Program (..))
 import Cubical.Core
 import Data.List (findIndex)
 import Data.Map.Strict (Map)
@@ -67,6 +68,19 @@ data ArgInfo = ArgInfo
 
 emptySignature :: Signature
 emptySignature = Signature Map.empty
+
+-- | The definitions and the constructors that exist at run time.
+runTimeProgram :: Signature -> Program
+runTimeProgram signature =
+  Program
+    { programDefinitions = [(name, code) | (name, Definition _ _ (Just code)) <- Map.toList (entries signature)],
+      programConstructors =
+        [ (conName constructor, map argMode (conArguments constructor))
+        | DataType info <- Map.elems (entries signature),
+          constructor <- dataConstructors info,
+          null (conDims constructor)
+        ]
+    }
 
 insertEntry :: Name -> Entry -> Signature -> Signature
 insertEntry name entry = Signature . Map.insert name entry . entries

@@ -2,12 +2,13 @@
 -- types, and makes core terms.
 module Cubical.Elaborate
   ( Failure (..),
+    Output (..),
     elaborateDeclaration,
   )
 where
 
 import Control.Monad (foldM, unless, void, when)
-import Cubical.Code (Code, runCode)
+import Cubical.Code (Code)
 import Cubical.Convert
 import Cubical.Core
 import Cubical.Equivalence
@@ -22,6 +23,13 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, isNothing)
 
 data Failure = Failure Position String
+
+-- | What a command gives.
+data Output
+  = -- | The text of a value.
+    Shown String
+  | -- | The code of a program that must run.
+    ToRun Code
 
 type Check = Either Failure
 
@@ -90,9 +98,9 @@ restrictContext values context =
         TermLocal _ -> local
         DimLocal dim -> DimLocal (restrictDim values dim)
 
--- | Check a declaration. The result has the new signature, and the text that
--- the declaration prints.
-elaborateDeclaration :: Signature -> Declaration -> Check (Signature, [String])
+-- | Check a declaration. The result has the new signature, and the output of a
+-- command.
+elaborateDeclaration :: Signature -> Declaration -> Check (Signature, Maybe Output)
 elaborateDeclaration known declaration =
   case declaration of
     Define position mode name binders ty body -> do
@@ -100,18 +108,18 @@ elaborateDeclaration known declaration =
       (ty', _) <- inferType start (abstract Function binders ty)
       body' <- check start (abstract (\_ binder _ -> Lambda binder) binders body) ty'
       code <- if mode == Run then Just <$> runTimeCode known position ("The definition `" <> name <> "`") body' else Right Nothing
-      Right (insertEntry name (Definition ty' body' code) known, [])
+      Right (insertEntry name (Definition ty' body' code) known, Nothing)
     Declare position name binders level constructors -> do
       newName known position name
       signature' <- declareData start position name binders level constructors
-      Right (signature', [])
+      Right (signature', Nothing)
     Evaluate _ expr -> do
       (term, _) <- infer start expr
-      Right (known, [showValue start term])
+      Right (known, Just (Shown (showValue start term)))
     Execute position expr -> do
       (term, _) <- infer start expr
       code <- runTimeCode known position "This program" term
-      Right (known, [runCode [(name, body) | (name, Definition _ _ (Just body)) <- Map.toList (entries known)] code])
+      Right (known, Just (ToRun code))
   where
     start = Context {signature = known, next = 0, locals = Map.empty, types = Map.empty, printed = Map.empty}
     abstract former binders body =
