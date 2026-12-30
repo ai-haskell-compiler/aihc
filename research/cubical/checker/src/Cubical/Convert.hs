@@ -38,7 +38,7 @@ convertible signature = go
         (GlueTerm parts base, value) -> glued parts base value
         (value, GlueTerm parts base) -> glued parts base value
         -- Constructors, and terms that an unknown variable stops.
-        (Con name _ arguments, Con name' _ arguments') -> name == name' && every next arguments arguments'
+        (Con name _ arguments dims, Con name' _ arguments' dims') -> name == name' && dims == dims' && every next arguments arguments'
         (Free variable, Free variable') -> variable == variable'
         (Global name, Global name') -> name == name'
         (App function argument, App function' argument') -> go next function function' && go next argument argument'

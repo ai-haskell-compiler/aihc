@@ -44,7 +44,9 @@ pretty precedence names next term =
       | openDim Zero line == openDim (DimFree next) line -> wrap EqualSide (go Head left <> " = " <> go Head right)
       | otherwise -> wrap Head (unwords ["Path", lineText hint line, go Atom left, go Atom right])
     Data name parameters -> applied name parameters
-    Con name _ arguments -> applied name arguments
+    Con name _ arguments dims
+      | null dims -> applied name arguments
+      | otherwise -> wrap Head (unwords (name : map (go Atom) arguments <> map (prettyDim names) dims))
     Elim _ _ motive methods value ->
       wrap Head ("elim " <> go Atom value <> " return " <> go Atom motive <> " {" <> intercalate "; " (map (go Open) methods) <> "}")
     Coe from to hint line value ->

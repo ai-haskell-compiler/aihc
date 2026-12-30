@@ -13,14 +13,15 @@ bin="$repository/.aihc-target/bin"
 
 nix develop --quiet "$repository" --command \
   aihc build checker --ignore-project -O1 -Wall -Werror --executable aihc-cubical -o "$bin"
-"$bin/aihc-cubical" library/prelude.cub
+library=(library/prelude.cub library/quotient.cub)
+"$bin/aihc-cubical" "${library[@]}"
 
 failed=0
 for test in tests/accept/*.cub tests/reject/*.cub; do
   expected_code=0
   if [[ $test == tests/reject/* ]]; then expected_code=1; fi
   code=0
-  output=$("$bin/aihc-cubical" library/prelude.cub "$test" 2>&1) || code=$?
+  output=$("$bin/aihc-cubical" "${library[@]}" "$test" 2>&1) || code=$?
   if [ "$code" -ne "$expected_code" ]; then
     echo "$test: the exit code is $code, but the test expects $expected_code."
     echo "$output"

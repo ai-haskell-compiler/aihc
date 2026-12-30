@@ -115,38 +115,41 @@ newName known position name =
   when (Map.member name (entries known)) $
     failAt position ["The name `" <> name <> "` already has a definition."]
 
-insertEntry :: Name -> Entry -> Signature -> Signature
-insertEntry name entry = Signature . Map.insert name entry . entries
-
 -- | Check a data type. Each recursive argument must be strictly positive, and
--- the universe of the data type must contain the type of each argument.
+-- the universe of the data type must contain the type of each argument. A
+-- constructor can use the constructors before it.
 declareData :: Context -> Position -> Name -> [Binder] -> Int -> [Constructor] -> Check Signature
 declareData start position name binders level constructors = do
   (context, parameters) <- foldM addParameter (start, []) binders
-  let info = DataInfo {dataParameters = [(hint, ty) | (_, hint, ty) <- parameters], dataLevel = level, dataConstructors = []}
-      own = context {signature = insertEntry name (DataType info) (signature context)}
+  let withoutConstructors =
+        DataInfo
+          { dataParameters = [(hint, ty) | (_, hint, ty) <- parameters],
+            dataLevel = level,
+            dataHigher = or [not (null dims) | Constructor _ _ _ dims _ <- constructors],
+            dataConstructors = []
+          }
       variables = [(variable, hint) | (variable, hint, _) <- parameters]
-  checked <- traverse (declareConstructor own variables) constructors
-  case [conName constructor | constructor : rest <- tails checked, conName constructor `elem` name : map conName rest] of
-    duplicate : _ -> failAt position ["The name `" <> duplicate <> "` occurs two times in this declaration."]
-    [] ->
-      Right $
-        foldr
-          (\constructor -> insertEntry (conName constructor) (ConstructorOf name))
-          (insertEntry name (DataType info {dataConstructors = checked}) (signature start))
-          checked
+      declare info constructor = do
+        checked <- declareConstructor context {signature = insertData name info (signature context)} variables info constructor
+        Right info {dataConstructors = dataConstructors info <> [checked]}
+  info <- foldM declare withoutConstructors constructors
+  Right (insertData name info (signature start))
   where
     addParameter (context, before) (Binder binder ty) = do
       (ty', _) <- inferType context ty
-      let closed = closeOver [(variable, hint) | (variable, hint, _) <- before] ty'
+      let closed = closeTerms [(variable, hint) | (variable, hint, _) <- before] ty'
       Right (addTerm binder ty' context, before <> [(next context, Hint binder, closed)])
 
-    declareConstructor own parameters (Constructor place constructor arguments) = do
+    declareConstructor own parameters info (Constructor place constructor arguments dims boundary) = do
       newName (signature own) place constructor
-      (_, _, checked) <- foldM (addArgument parameters) (own, [], []) arguments
-      Right ConInfo {conName = constructor, conArguments = checked}
+      let copy = copyElimination name (map (Free . fst) parameters) info
+      (context, copy', _, checked) <- foldM (addArgument parameters) (own, copy, [], []) arguments
+      let inner = foldl (flip addDim) context dims
+      ends <- concat <$> traverse (checkEnd parameters inner copy') boundary
+      checkOverlaps inner place pure ends
+      Right ConInfo {conName = constructor, conArguments = checked, conDims = map Hint dims, conBoundary = ends}
 
-    addArgument parameters (context, before, checked) (Binder binder ty) = do
+    addArgument parameters (context, copy, before, checked) (Binder binder ty) = do
       (ty', needed) <- inferType context ty
       when (needed > level) $
         failAt
@@ -155,36 +158,77 @@ declareData start position name binders level constructors = do
             "  Universe of the argument:  U " <> show needed,
             "  Universe of the data type: U " <> show level
           ]
-      (positive, recursive) <- strictlyPositive context (map fst parameters) (exprPosition ty) ty'
+      (positive, recursive) <- strictlyPositive context copy (map fst parameters) (exprPosition ty) ty'
       let argument =
             ArgInfo
               { argHint = Hint binder,
-                argType = closeOver (parameters <> before) positive,
+                argType = closeTerms (parameters <> before) positive,
                 argDependent = mentionsTerm (map fst before) positive,
                 argRecursive = recursive
               }
-      Right (addTerm binder positive context, before <> [(next context, Hint binder)], checked <> [argument])
+      Right
+        ( addTerm binder positive context,
+          if recursive then addResult (next context) (Free (next context)) copy else copy,
+          before <> [(next context, Hint binder)],
+          checked <> [argument]
+        )
 
-    closeOver variables ty = foldr (\(variable, hint) -> Lam hint . closeTerm variable) ty variables
+    -- The value of a constructor of paths on one face.
+    checkEnd parameters context copy (equations, body) = do
+      (face, solution) <- checkFace context equations
+      case solution of
+        Nothing -> Right []
+        Just values -> do
+          let inside = restrictContext values context
+              own = Data name (map (Free . fst) parameters)
+          body' <- check inside body own
+          checkPlain inside copy (exprPosition body) own body'
+          Right [(face, body')]
 
-    -- A recursive argument is a value of the data type, or a function to it.
-    -- The result has the number of the function arguments.
-    strictlyPositive context parameters place ty
-      | not (mentionsData name ty) = Right (ty, Nothing)
+    -- 'elim' must know its result for a value in a declaration. The declaration
+    -- is not complete, thus the value cannot contain 'elim' for this data type.
+    checkPlain context copy place ty value = do
+      when (mentionsEliminator name value) $
+        failAt place ["The declaration of `" <> name <> "` cannot use `elim` for `" <> name <> "`."]
+      _ <- resultOf context place copy ty value
+      Right ()
+
+    -- A recursive argument is a value of the data type, or a function to it, or
+    -- a path in it.
+    strictlyPositive context copy parameters place ty
+      | not (mentions ty) = Right (ty, False)
       | otherwise =
           case evaluate context ty of
-            value | not (mentionsData name value) -> Right (value, Nothing)
-            Data _ arguments | arguments == map Free parameters -> Right (Data name arguments, Just 0)
-            Pi hint domain codomain | not (mentionsData name domain) -> do
-              let variable = next context
-              (codomain', count) <- strictlyPositive (addTerm "_" domain context) parameters place (openTerm (Free variable) codomain)
-              Right (Pi hint domain (closeTerm variable codomain'), (+ 1) <$> count)
-            _ ->
-              failAt
-                place
-                [ "The data type `" <> name <> "` occurs in a position that is not permitted.",
-                  "A recursive argument must have the data type with the same parameters, or be a function to it."
-                ]
+            value | not (mentions value) -> Right (value, False)
+            Data owner arguments | owner == name, arguments == map Free parameters -> Right (Data owner arguments, True)
+            Pi hint domain codomain | not (mentions domain) -> do
+              (codomain', recursive) <- strictlyPositive (addTerm "_" domain context) copy parameters place (openTerm (Free (next context)) codomain)
+              Right (Pi hint domain (closeTerm (next context) codomain'), recursive)
+            Path hint line left right -> do
+              (line', recursive) <- strictlyPositive (addDim "_" context) copy parameters place (openDim (DimFree (next context)) line)
+              unless recursive (wrongPosition place)
+              let scope = closeDim (next context) line'
+              checkPlain context copy place (openDim Zero scope) left
+              checkPlain context copy place (openDim One scope) right
+              Right (Path hint scope left right, True)
+            _ -> wrongPosition place
+      where
+        mentions = mentionsNames (name : map conName (dataConstructors (lookupData (signature context) name)))
+
+    wrongPosition place =
+      failAt
+        place
+        [ "The data type `" <> name <> "` occurs in a position that is not permitted.",
+          "A recursive argument must have the data type with the same parameters, or be a function or a path to it."
+        ]
+
+-- | Make a function of the free variables of a term.
+closeTerms :: [(Int, Hint)] -> Term -> Term
+closeTerms variables term = foldr (\(variable, hint) -> Lam hint . closeTerm variable) term variables
+
+-- | Make a path of the free interval variables of a term.
+closeDims :: [(Int, Hint)] -> Term -> Term
+closeDims variables term = foldr (\(variable, hint) -> PathLam hint . closeDim variable) term variables
 
 -- | Check a type, and find its universe.
 inferType :: Context -> Expr -> Check (Term, Int)
@@ -288,8 +332,19 @@ dataFunction context name info =
 -- | A constructor as a function of its arguments, with the type of the function.
 constructorFunction :: Context -> Name -> [Term] -> ConInfo -> (Term, Term)
 constructorFunction context owner parameters constructor =
-  telescopeFunction (next context) [(argHint info, argType info) | info <- conArguments constructor] parameters $ \_ arguments ->
-    (Con (conName constructor) parameters arguments, Data owner parameters)
+  telescopeFunction (next context) [(argHint info, argType info) | info <- conArguments constructor] parameters $ \free arguments ->
+    pathFunction free (conDims constructor) (Con (conName constructor) parameters arguments) (Data owner parameters)
+
+-- | Make a path, a square, or a cube, with its type. The ends are the values at
+-- 0 and 1.
+pathFunction :: Int -> [Hint] -> ([Dim] -> Term) -> Term -> (Term, Term)
+pathFunction start hints value ty = go start hints []
+  where
+    go _ [] found = (value found, ty)
+    go free (hint : rest) found =
+      let (body, line) = go (free + 1) rest (found <> [DimFree free])
+          scope = closeDim free body
+       in (PathLam hint scope, Path hint (closeDim free line) (openDim Zero scope) (openDim One scope))
 
 -- | Make a function of a telescope. Each type in the telescope is a function of
 -- the terms before it.
@@ -404,39 +459,149 @@ eliminator context position value name parameters motive branches = do
     (extra : _, _) -> failAt position ["The branch for `" <> extra <> "` is not correct. `" <> name <> "` has no such constructor, or there are two branches."]
     (_, missing : _) -> failAt position ["There is no branch for the constructor `" <> missing <> "`."]
     _ -> Right ()
-  methods <- traverse method (dataConstructors info)
-  Right (Elim name parameters motive methods value)
+  done <- foldM method Elimination {motiveOf = motive, methodsOf = Map.empty, resultsOf = Map.empty} (dataConstructors info)
+  Right (Elim name parameters motive (map (methodsOf done Map.!) known) value)
   where
-    method constructor =
+    method done constructor =
       case find (\(Branch _ found _ _) -> found == conName constructor) branches of
         Just (Branch place _ binders body) -> do
-          unless (length binders == methodCount constructor) $
+          let arguments = conArguments constructor
+              recursive = [index | (index, ArgInfo {argRecursive = True}) <- zip [0 ..] arguments]
+              needed = length arguments + length recursive + length (conDims constructor)
+              (argumentNames, others) = splitAt (length arguments) binders
+              (resultNames, dimNames) = splitAt (length recursive) others
+          unless (length binders == needed) $
             failAt
               place
-              [ "The branch for `" <> conName constructor <> "` needs " <> show (methodCount constructor) <> " names, but it has " <> show (length binders) <> ".",
-                "Write a name for each argument, and then a name for the result of each recursive argument."
+              [ "The branch for `" <> conName constructor <> "` needs " <> show needed <> " names, but it has " <> show (length binders) <> ".",
+                "Write a name for each argument, then a name for the result of each recursive argument.",
+                "After these names, write a name for each interval variable."
               ]
-          check context (foldr (\binder -> Expr place . Lambda binder) body binders) (methodType constructor)
+          let addArgument (inner, values) (binder, argument) =
+                (addTerm binder (instantiate (argType argument) (parameters <> values)) inner, values <> [Free (next inner)])
+              (withArguments, arguments') = foldl addArgument (context, []) (zip argumentNames arguments)
+              addRecursive (inner, elimination) (binder, index) = do
+                let variable = next context + index
+                ty <- resultType inner place elimination (types inner Map.! variable) (Free variable)
+                Right (addTerm binder ty inner, addResult variable (Free (next inner)) elimination)
+          (withResults, elimination) <- foldM addRecursive (withArguments, done) (zip resultNames recursive)
+          let inner = foldl (flip addDim) withResults dimNames
+              dims = zip [next withResults ..] (map Hint dimNames)
+              dims' = map (DimFree . fst) dims
+          body' <- check inner body (apply motive (Con (conName constructor) parameters arguments' dims'))
+          -- On each face, the branch must agree with the branches of the
+          -- constructors before it.
+          sequence_
+            [ do
+                let inside = restrictContext values inner
+                    found = restrictTerm values body'
+                wanted <- resultOf inside place elimination (Data name parameters) (restrictTerm values end)
+                unless (equal inside wanted found) $
+                  failAt
+                    (exprPosition body)
+                    [ "The branch for `" <> conName constructor <> "` has a wrong value on the face " <> prettyFace (printed inner) face <> ".",
+                      "  Expected: " <> showTerm inside wanted,
+                      "  Found:    " <> showTerm inside found
+                    ]
+            | (face, end) <- boundaryAt constructor parameters arguments' dims',
+              Just values <- [solveFace face]
+            ]
+          let terms = zip [next context ..] (map Hint (argumentNames <> resultNames))
+          Right done {methodsOf = Map.insert (conName constructor) (closeTerms terms (closeDims dims body')) (methodsOf done)}
         Nothing -> failAt position ["There is no branch for the constructor `" <> conName constructor <> "`."]
 
-    methodType constructor =
-      snd . telescopeFunction (next context) [(argHint info, argType info) | info <- arguments] parameters $ \free values ->
-        let results =
-              [ resultType free count (instantiate (argType info) (parameters <> take index values)) argument
-              | (index, info@ArgInfo {argRecursive = Just count}, argument) <- zip3 [0 ..] arguments values
-              ]
-         in (Universe 0, foldr arrow (apply motive (Con (conName constructor) parameters values)) results)
-      where
-        arguments = conArguments constructor
+-- | The motive of an elimination, the methods that are complete, and the result
+-- for each recursive argument.
+data Elimination = Elimination
+  { motiveOf :: Term,
+    methodsOf :: Map Name Term,
+    resultsOf :: Map Int Term
+  }
 
-    -- The type of the result for a recursive argument.
-    resultType :: Int -> Int -> Term -> Term -> Term
-    resultType free count ty argument =
-      case ty of
-        Pi hint domain codomain
-          | count > 0 ->
-              Pi hint domain (bindTerm free (\free' variable -> resultType free' (count - 1) (openTerm variable codomain) (App argument variable)))
-        _ -> apply motive argument
+addResult :: Int -> Term -> Elimination -> Elimination
+addResult variable result elimination = elimination {resultsOf = Map.insert variable result (resultsOf elimination)}
+
+-- | The elimination that replaces each constructor with itself.
+copyElimination :: Name -> [Term] -> DataInfo -> Elimination
+copyElimination name parameters info =
+  Elimination
+    { motiveOf = Lam (Hint "_") (constantScope (Data name parameters)),
+      methodsOf = Map.fromList [(conName constructor, method constructor) | constructor <- dataConstructors info],
+      resultsOf = Map.empty
+    }
+  where
+    method constructor =
+      closeTerms (arguments <> results) (closeDims dims (Con (conName constructor) parameters (map (Free . fst) arguments) (map (DimFree . fst) dims)))
+      where
+        start = length parameters
+        arguments = zip [start ..] (map argHint (conArguments constructor))
+        results = zip [start + length arguments ..] [argHint argument | argument <- conArguments constructor, argRecursive argument]
+        dims = zip [start + length arguments + length results ..] (conDims constructor)
+
+-- | The type of the result for a recursive argument.
+resultType :: Context -> Position -> Elimination -> Term -> Term -> Check Term
+resultType context position elimination ty argument =
+  case ty of
+    Pi hint domain codomain ->
+      Pi hint domain . closeTerm (next context)
+        <$> resultType (addTerm "_" domain context) position elimination (openTerm (Free (next context)) codomain) (App argument (Free (next context)))
+    Path hint line left right -> do
+      let i = DimFree (next context)
+      line' <- resultType (addDim "_" context) position elimination (openDim i line) (PathApp left right argument i)
+      Path hint (closeDim (next context) line')
+        <$> resultOf context position elimination (openDim Zero line) left
+        <*> resultOf context position elimination (openDim One line) right
+    _ -> Right (apply (motiveOf elimination) argument)
+
+-- | The result of an elimination for a value of the type of a recursive
+-- argument. The value can use only constructors, @hcom@, and arguments that
+-- have a result.
+resultOf :: Context -> Position -> Elimination -> Term -> Term -> Check Term
+resultOf context position elimination = traverseShape (next context) result
+  where
+    result free value =
+      case whnf (signature context) free value of
+        Con name parameters arguments dims
+          | Just method <- Map.lookup name (methodsOf elimination) -> do
+              let info = snd (lookupConstructor (signature context) name)
+              results <-
+                sequenceA
+                  [ traverseShape free result ty argument
+                  | (ArgInfo {argRecursive = True}, ty, argument) <- zip3 (conArguments info) (argumentTypes info parameters arguments) arguments
+                  ]
+              Right (applyMethod method (arguments <> results) dims)
+        HCom from to ty tubes base
+          | Data name _ <- whnf (signature context) free ty,
+            dataHigher (lookupData (signature context) name) -> do
+              let tube (face, body) =
+                    (\body' -> [(face, \_ i -> openDim i (closeDim free body')) | Just _ <- [solveFace face]])
+                      <$> result (free + 1) (openDim (DimFree free) (maybe body (`restrictScope` body) (solveFace face)))
+              tubes' <- concat <$> traverse tube tubes
+              com free from to (\_ i -> apply (motiveOf elimination) (HCom from i ty tubes base)) tubes' <$> result free base
+        neutral -> fst <$> argumentResult free neutral
+
+    -- A recursive argument, applied to terms and interval expressions. The
+    -- second part is the type before the elimination.
+    argumentResult free term =
+      case term of
+        Free variable
+          | Just known <- Map.lookup variable (resultsOf elimination) -> Right (known, types context Map.! variable)
+        App function argument -> do
+          (function', ty) <- argumentResult free function
+          case ty of
+            Pi _ _ codomain -> Right (App function' argument, openTerm argument codomain)
+            _ -> unknown
+        PathApp left right path dim -> do
+          (path', ty) <- argumentResult free path
+          case ty of
+            Path _ line _ _ -> do
+              left' <- traverseShape free result (openDim Zero line) left
+              right' <- traverseShape free result (openDim One line) right
+              Right (PathApp left' right' path' dim, openDim dim line)
+            _ -> unknown
+        _ -> unknown
+
+    unknown = failAt position ["This value must use only constructors, `hcom`, and recursive arguments."]
 
 -- | The interval expressions of a face, and the values that make it true.
 checkFace :: Context -> [Equation] -> Check (Face, Maybe Restriction)

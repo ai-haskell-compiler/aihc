@@ -9,15 +9,17 @@
 module Cubical.Evaluate
   ( whnf,
     normalize,
-    methodCount,
+    com,
+    traverseShape,
+    applyMethod,
   )
 where
 
 import Cubical.Core
 import Cubical.Equivalence
 import Cubical.Signature
+import Data.Functor.Identity (Identity (..))
 import Data.Map.Strict qualified as Map
-import Data.Maybe (isJust)
 
 -- | Evaluate a term until its first constructor is known, or until a variable
 -- stops the evaluation.
@@ -46,10 +48,19 @@ whnf signature next = go
           case go path of
             PathLam _ body -> go (openDim dim body)
             stuck -> PathApp left right stuck dim
+        Con name parameters arguments dims
+          | not (null dims),
+            Just value <- activeBranch (boundaryAt (snd (lookupConstructor signature name)) parameters arguments dims) ->
+              go value
         Elim name parameters motive methods value ->
           case go value of
-            Con constructor _ arguments ->
-              go (eliminate signature next name parameters motive methods constructor arguments)
+            Con constructor _ arguments dims ->
+              go (eliminate signature next name parameters motive methods constructor arguments dims)
+            HCom from to ty tubes base
+              | dataHigher (lookupData signature name) ->
+                  let along _ i = App motive (HCom from i ty tubes base)
+                      recur = Elim name parameters motive methods
+                   in go (com next from to along [(face, \_ i -> recur (openDim i tube)) | (face, tube) <- tubes] (recur base))
             stuck -> Elim name parameters motive methods stuck
         Coe from to hint line value
           | from == to -> go value
@@ -72,22 +83,41 @@ whnf signature next = go
                 stuck -> Unglue (liveBranches covers) stuck
         _ -> term
 
--- | Apply the method of the constructor to its arguments and to the results for
--- its recursive arguments. This is the only recursion of the language.
-eliminate :: Signature -> Int -> Name -> [Term] -> Term -> [Term] -> Name -> [Term] -> Term
+-- | Apply the method of the constructor to its arguments, to the results for its
+-- recursive arguments, and to its interval arguments. This is the only recursion
+-- of the language.
+eliminate :: Signature -> Int -> Name -> [Term] -> Term -> [Term] -> Name -> [Term] -> [Dim] -> Term
 eliminate signature next name parameters motive methods constructor arguments =
-  foldl App (methods !! index) (arguments <> results)
+  applyMethod (methods !! constructorIndex (lookupData signature name) constructor) (arguments <> results)
   where
-    info = lookupData signature name
-    index = constructorIndex info constructor
+    info = snd (lookupConstructor signature constructor)
     results =
-      [ result next count argument
-      | (ArgInfo {argRecursive = Just count}, argument) <- zip (conArguments (dataConstructors info !! index)) arguments
+      [ runIdentity (traverseShape next (\_ value -> Identity (Elim name parameters motive methods value)) ty argument)
+      | (ArgInfo {argRecursive = True}, ty, argument) <- zip3 (conArguments info) (argumentTypes info parameters arguments) arguments
       ]
-    result :: Int -> Int -> Term -> Term
-    result _ 0 argument = Elim name parameters motive methods argument
-    result next count argument =
-      Lam (Hint "y") (bindTerm next (\next variable -> result next (count - 1) (App argument variable)))
+
+-- | Apply a method. The elaborator makes a method with one binder for each
+-- argument, for each result, and for each interval argument.
+applyMethod :: Term -> [Term] -> [Dim] -> Term
+applyMethod method = foldl applyDim . instantiate method
+  where
+    applyDim (PathLam _ body) dim = openDim dim body
+    applyDim _ _ = error "aihc-cubical: a method has too few binders"
+
+-- | Change a value of the type of a recursive argument. The type is the data
+-- type, or it is a function type or a path type that ends in the data type. The
+-- function changes the values of the data type.
+traverseShape :: (Applicative f) => Int -> (Int -> Term -> f Term) -> Term -> Term -> f Term
+traverseShape next change ty value =
+  case ty of
+    Pi hint _ codomain ->
+      Lam hint . closeTerm next
+        <$> traverseShape (next + 1) change (openTerm (Free next) codomain) (App value (Free next))
+    Path hint line left right ->
+      let i = DimFree next
+       in PathLam hint . closeDim next
+            <$> traverseShape (next + 1) change (openDim i line) (PathApp left right value i)
+    _ -> change next value
 
 -- | A term for each interval expression. The number has the usual meaning.
 type Line = Int -> Dim -> Term
@@ -137,14 +167,34 @@ coe signature variable from to line value =
           (PathApp (at from left) (at from right) value j)
     Data _ [] -> Just value
     Data name parameters ->
-      case whnf signature next value of
-        Con constructor _ arguments ->
-          let info = lookupData signature name
-              telescope = conArguments (dataConstructors info !! constructorIndex info constructor)
-              step _ ty argument () next i = Coe from i (Hint "i") (bindDim next ty) argument
-              parametersAt i = map (at i) parameters
-           in Just (Con constructor (parametersAt to) (transportArguments next telescope parametersAt step (map (,()) arguments) to))
-        _ -> Nothing
+      let moved = Data name (map (at to) parameters)
+       in case whnf signature next value of
+            Con constructor _ arguments dims ->
+              let info = snd (lookupConstructor signature constructor)
+                  parametersAt i = map (at i) parameters
+                  step _ ty argument () next i = Coe from i (Hint "i") (bindDim next ty) argument
+                  argumentsAt next = transportArguments next (conArguments info) parametersAt step (map (,()) arguments)
+                  result = Con constructor (parametersAt to) (argumentsAt next to) dims
+                  -- The boundary of the result is not the result of the
+                  -- boundary. The tubes connect them.
+                  tube next i pick = Coe i to (Hint "i") line (pick (boundaryAt info (parametersAt i) (argumentsAt next i) dims))
+               in Just $
+                    if null dims
+                      then result
+                      else
+                        HCom
+                          to
+                          from
+                          moved
+                          [ (face, bindDim next (\next i -> tube next i (snd . (!! index))))
+                          | (index, (face, _)) <- zip [0 ..] (boundaryAt info (parametersAt to) arguments dims)
+                          ]
+                          result
+            HCom from' to' _ tubes base
+              | dataHigher (lookupData signature name) ->
+                  let move = Coe from to (Hint "i") line
+                   in Just (HCom from' to' moved [(face, bindDim next (\_ j -> move (openDim j tube))) | (face, tube) <- tubes] (move base))
+            _ -> Nothing
     Glue base covers -> Just (coeGlue next)
       where
         coeGlue = glueCoercion variable from to base covers value
@@ -246,18 +296,16 @@ hcom signature next from to ty tubes value =
           (openDim j line)
           (each next (\path -> PathApp left right path j) <> [([(j, Zero)], constantScope left), ([(j, One)], constantScope right)])
           (PathApp left right value j)
-    Data name parameters ->
-      case whnf signature next value of
-        Con constructor _ arguments -> do
+    Data name parameters
+      | not (dataHigher (lookupData signature name)),
+        Con constructor _ arguments _ <- whnf signature next value -> do
           branches <- traverse (constructorTube constructor) tubes
-          let info = lookupData signature name
-              telescope = conArguments (dataConstructors info !! constructorIndex info constructor)
+          let telescope = conArguments (snd (lookupConstructor signature constructor))
               columns = [[(face, line !! index) | (face, line) <- branches] | index <- [0 .. length arguments - 1]]
               step argInfo ty argument column next i
                 | argDependent argInfo = com next from i ty [(face, \_ j -> openDim j tube) | (face, tube) <- column] argument
                 | otherwise = HCom from i (ty next i) column argument
-          Just (Con constructor parameters (transportArguments next telescope (const parameters) step (zip arguments columns) to))
-        _ -> Nothing
+          Just (Con constructor parameters (transportArguments next telescope (const parameters) step (zip arguments columns) to) [])
     Glue base covers ->
       let inside cover i = HCom from i (coverType cover) tubes value
        in Just $
@@ -279,7 +327,7 @@ hcom signature next from to ty tubes value =
     constructorTube constructor (face, tube) = do
       values <- solveFace face
       case whnf signature (next + 1) (restrictTerm values (openDim (DimFree next) tube)) of
-        Con other _ arguments | other == constructor -> Just (face, map (closeDim next) arguments)
+        Con other _ arguments _ | other == constructor -> Just (face, map (closeDim next) arguments)
         _ -> Nothing
 
 -- | Evaluate all parts of a term.
@@ -299,7 +347,7 @@ normalize signature = go
         PathLam hint body -> PathLam hint (belowDim next body)
         PathApp left right path dim -> PathApp (go next left) (go next right) (go next path) dim
         Data name parameters -> Data name (map (go next) parameters)
-        Con name parameters arguments -> Con name (map (go next) parameters) (map (go next) arguments)
+        Con name parameters arguments dims -> Con name (map (go next) parameters) (map (go next) arguments) dims
         Elim name parameters motive methods value ->
           Elim name (map (go next) parameters) (go next motive) (map (go next) methods) (go next value)
         Coe from to hint line value -> Coe from to hint (belowDim next line) (go next value)
@@ -316,9 +364,3 @@ normalize signature = go
     system :: Int -> (Restriction -> a -> a) -> (Int -> a -> a) -> System a -> System a
     system next restrict change branches =
       [(face, change next (restrict values body)) | (face, body) <- branches, Just values <- [solveFace face]]
-
--- | The number of arguments of the method for a constructor.
-methodCount :: ConInfo -> Int
-methodCount constructor = length arguments + length (filter (isJust . argRecursive) arguments)
-  where
-    arguments = conArguments constructor

@@ -50,7 +50,7 @@ tokenize = go (Position 1 1)
         token value count after = ((position, value) :) <$> go (advance count position) after
     advance count (Position line column) = Position line (column + count)
     isWord character = isAlphaNum character || character `elem` "_'"
-    symbols = [":=", "->", ".1", ".2", "(", ")", "{", "}", "[", "]", ":", "=", ".", ",", ";", "\\", "|", "*"]
+    symbols = [":=", "->", ".1", ".2", "(", ")", "{", "}", "[", "]", ":", "=", ".", ",", ";", "\\", "|", "*", "<", ">"]
 
 keywords :: [String]
 keywords = ["data", "def", "eval", "elim", "return", "coe", "hcom", "Glue", "glue", "unglue", "Path", "refl", "U"]
@@ -161,7 +161,14 @@ declarations = do
 constructors :: Parser [Constructor]
 constructors = do
   token <- peek
-  if isName token then separated "|" (Constructor <$> here <*> name <*> telescope) else pure []
+  if isName token then separated "|" constructor else pure []
+  where
+    constructor = do
+      start <- Constructor <$> here <*> name <*> telescope
+      token <- peek
+      if token == Symbol "<"
+        then start <$> (skip *> names <* symbol ">") <*> system ((,) <$> face <* symbol "." <*> expression)
+        else pure (start [] [])
 
 -- | One or more items with a symbol between them.
 separated :: String -> Parser a -> Parser [a]

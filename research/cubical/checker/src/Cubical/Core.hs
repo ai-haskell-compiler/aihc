@@ -29,11 +29,13 @@ module Cubical.Core
     restrictCover,
     restrictSystem,
     replaceDim,
+    replaceVariables,
     solveFace,
     activeBranch,
     liveBranches,
     faceMentions,
-    mentionsData,
+    mentionsNames,
+    mentionsEliminator,
     mentionsTerm,
   )
 where
@@ -90,8 +92,9 @@ data Term
     PathApp Term Term Term Dim
   | -- | A data type and its parameters.
     Data Name [Term]
-  | -- | A constructor, the parameters of its type, and its arguments.
-    Con Name [Term] [Term]
+  | -- | A constructor, the parameters of its type, its arguments, and its
+    -- interval arguments. With interval arguments, it is a path or a square.
+    Con Name [Term] [Term] [Dim]
   | -- | The data type, its parameters, the motive, one method for each
     -- constructor, and the value to examine.
     Elim Name [Term] Term [Term] Term
@@ -124,7 +127,8 @@ mapVariables onTerm onDim = go
         PathLam hint body -> PathLam hint (below depth body)
         PathApp left right path dim -> PathApp (go depth left) (go depth right) (go depth path) (onDim depth dim)
         Data name parameters -> Data name (map (go depth) parameters)
-        Con name parameters arguments -> Con name (map (go depth) parameters) (map (go depth) arguments)
+        Con name parameters arguments dims ->
+          Con name (map (go depth) parameters) (map (go depth) arguments) (map (onDim depth) dims)
         Elim name parameters motive methods value ->
           Elim name (map (go depth) parameters) (go depth motive) (map (go depth) methods) (go depth value)
         Coe from to hint line value -> Coe (onDim depth from) (onDim depth to) hint (below depth line) (go depth value)
@@ -227,6 +231,16 @@ restrictSystem change values branches =
 replaceDim :: Int -> Dim -> Restriction
 replaceDim = Map.singleton
 
+-- | Replace free variables with terms and with interval expressions. The
+-- function does not examine the new terms again.
+replaceVariables :: Map Int Term -> Restriction -> Term -> Term
+replaceVariables terms dims = mapVariables onTerm (const (restrictDim dims)) 0
+  where
+    onTerm _ term =
+      case term of
+        Free variable -> Map.findWithDefault term variable terms
+        _ -> term
+
 -- | The most general values that make the face true. A face that is never true
 -- gives no result. Thus a face in the context is a replacement of variables.
 solveFace :: Face -> Maybe Restriction
@@ -253,14 +267,23 @@ liveBranches = filter (isJust . solveFace . fst)
 faceMentions :: Int -> Face -> Bool
 faceMentions variable = any (\(left, right) -> left == DimFree variable || right == DimFree variable)
 
--- | Does the term contain the data type or its eliminator? The function does
--- not examine constructors, because they are not in scope in the declaration.
-mentionsData :: Name -> Term -> Bool
-mentionsData name = anySubterm mentions
+-- | Does the term contain one of these data types or constructors?
+mentionsNames :: [Name] -> Term -> Bool
+mentionsNames names = anySubterm mentions
   where
     mentions term =
       case term of
-        Data other _ -> other == name
+        Data name _ -> name `elem` names
+        Con name _ _ _ -> name `elem` names
+        Elim name _ _ _ _ -> name `elem` names
+        _ -> False
+
+-- | Does the term contain the eliminator of the data type?
+mentionsEliminator :: Name -> Term -> Bool
+mentionsEliminator name = anySubterm mentions
+  where
+    mentions term =
+      case term of
         Elim other _ _ _ _ -> other == name
         _ -> False
 
@@ -294,7 +317,7 @@ anySubterm found = go
         PathLam _ scope -> [body scope]
         PathApp left right path _ -> [left, right, path]
         Data _ parameters -> parameters
-        Con _ parameters arguments -> parameters <> arguments
+        Con _ parameters arguments _ -> parameters <> arguments
         Elim _ parameters motive methods value -> parameters <> [motive] <> methods <> [value]
         Coe _ _ _ line value -> [body line, value]
         HCom _ _ ty tubes value -> [ty, value] <> map (body . snd) tubes

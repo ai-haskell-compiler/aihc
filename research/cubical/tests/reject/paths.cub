@@ -1,0 +1,29 @@
+-- The value of a branch must agree with the other branches on each face. Thus a
+-- function cannot select one of two values that a path connects.
+data Circle : U 0 := base | around <i> [i=0. base; i=1. base]
+def colour : Circle -> Bool := \c. elim c { base. true; around i. false }
+def readsProof : Exists Bool -> Bool := \e. elim e { value b. b; equal x y x' y' i. x' }
+
+-- A constructor of paths is not equal to its ends, and hcom is a new value.
+def turnsBack : around = (refl : base = base) := refl
+def noHcom : hcom 0 1 Circle [] base = base := refl
+def crossed (p q : Path (j. base = around j) refl refl) (s t : Path (i. around i = base) refl refl) :
+    Path (i. Path (j. around i = around j) (s i) (t i)) p q := \i j. refl
+
+-- The names of a branch are the arguments, the results, and the interval variables.
+def names : Exists Bool -> Unit := \e. elim e { value b. unit; equal x y i. unit }
+
+-- The boundary of a constructor
+data Apart : U 0 := left | right | bad <i j> [i=0. left; j=0. right]
+data Wrong : U 0 := start | bad <i> [i=0. true]
+data Later : U 0 := start | bad <i> [i=1. end] | end
+data Itself : U 0 := start | bad <i> [i=1. bad 1]
+data Folds : U 0 := start | bad (x : Folds) <i> [i=1. elim x return (y. Folds) { start. start }]
+data Unknown (b : Bool) : U 0 := start | bad <i> [i=1. elim b return (y. Unknown b) { false. start; true. start }]
+data Moved (A : U 0) : U 0 := start | bad (x : Moved A) <i> [i=1. coe 0 1 (j. Moved A) x]
+
+-- A path in the arguments must be a path in the data type.
+data Sides : U 0 := start | bad (x : Sides) (p : elim x return (y. Nat) { start. zero } = zero)
+data LeftFolds : U 0 := start | bad (x : LeftFolds) (p : elim x return (y. LeftFolds) { start. start } = x)
+data RightFolds : U 0 := start | bad (x : RightFolds) (p : x = elim x return (y. RightFolds) { start. start })
+data Twice : U 0 := start | start
