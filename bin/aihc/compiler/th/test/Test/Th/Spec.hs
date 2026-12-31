@@ -11,7 +11,7 @@ import Aihc.Parser.Syntax
 import Aihc.Resolve (mkModuleSource)
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), exactTerm, exactType, nameOccurrence)
 import Aihc.Th.Convert (declarationsFromTree, expressionFromTree, typeResultFromTree)
-import Aihc.Th.Flatten (FlatScope (..), HiddenName (..), flattenModule, hiddenNameLine, hiddenNames, parseHiddenNameLine)
+import Aihc.Th.Flatten (FlatScope (..), HiddenName (..), flattenModule, hiddenNameLine, hiddenNames, parseHiddenNameLine, plainStars)
 import Aihc.Th.Request (Request (..), RequestName (..), reportedFailure, requestFromTree)
 import Aihc.Th.Run (SpliceEnvironment (..), runSpliceClosure)
 import Aihc.Th.Splices (Splice (..), SpliceRequest (..), SpliceResult (..), moduleSplices, replaceModuleSplices, spliceModuleText)
@@ -64,7 +64,8 @@ tests =
       testCase "writes the result of a splice as plain Haskell" flattenTest,
       testCase "keeps the binder of each name of a flat module" flattenCaptureTest,
       testCase "names a splice name that no module exports" flattenProblemTest,
-      testCase "writes a splice name that no module exports" flattenHiddenTest
+      testCase "writes a splice name that no module exports" flattenHiddenTest,
+      testCase "writes the kind Type by its name below an operator *" flattenStarTest
     ]
 
 -- | The message that the guest sent for @appE (varE (mkName "negate"))
@@ -1265,6 +1266,21 @@ flattenCaptureTest = do
         "module M (left) where import qualified Dep as Flat.Dep import qualified Dep.Methods as Flat.Dep.Methods source = left left = () update = \\ x_1 -> case x_1 of C {field = field_1} -> C {field = field_1} C {field = left} -> M.left local = \\ y_1 -> \\ y -> (y, y_1) instance Flat.Dep.C 'Flat.Dep.K where method = \\ ((a : b) : c) -> a"
     )
     (render <$> flattenModule scope modu {moduleDecls = moduleDecls modu <> decls})
+
+-- | The source of the module uses @*@ as a kind, and a splice declares a
+-- type operator @*@. The defect that the test finds: the flat text reads the
+-- operator as the kind @Type@.
+flattenStarTest :: IO ()
+flattenStarTest = do
+  let (errors, modu) = parseModule defaultConfig {parserExtensions = [StarIsType]} "module M where\ntype K = *"
+      tree = list [TreeNode "TySynD" [name "*", list [TreeNode "PlainTV" [name "a", TreeNode "BndrReq" []]], TreeNode "VarT" [name "a"]]]
+      scope = flatScope {flatExporters = const ["GHC.Types"]}
+  assertEqual "the parse errors" [] errors
+  decls <- either (assertFailure . T.unpack) pure (declarationsFromTree tree)
+  assertEqual
+    "the flat module"
+    (Right "{-# LANGUAGE NoStarIsType #-} module M where import qualified GHC.Types as Flat.GHC.Types type K = Flat.GHC.Types.Type type (*) a = a")
+    (render <$> flattenModule scope (plainStars (PackageId "aihc-prim-0.13.0") modu {moduleDecls = moduleDecls modu <> decls}))
 
 -- | With 'flatAllowHidden', a name that no module exports comes from the
 -- module that defines it. The line of the name gives the same name again.

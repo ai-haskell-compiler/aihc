@@ -23,6 +23,7 @@
 module Aihc.Th.Flatten
   ( FlatScope (..),
     flattenModule,
+    plainStars,
     exactNames,
     HiddenName (..),
     hiddenNames,
@@ -36,7 +37,7 @@ where
 import Aihc.Parser.Instances.Data ()
 import Aihc.Parser.Pretty ()
 import Aihc.Parser.Syntax
-import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), decodeExactText)
+import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), decodeExactText, exactNameText)
 import Aihc.Th.Quote (moduleHasQuote, qualifiedImport, quoteImports)
 import Aihc.Th.Scope (ScopeWalk (..), bindOccurrences, declBinders, valueBinders, walkScope)
 import Aihc.Th.Walk (gmapQ, gmapT)
@@ -331,6 +332,44 @@ syntaxExtensions = Set.toAscList . go
         ECase {} -> True
         EDo {} -> True
         _ -> False
+
+-- | Make the text of a type operator @*@ legal. The source text of a module
+-- has either @*@ for the kind @Type@ or the operator @*@, and the extension
+-- @StarIsType@ makes the choice. A splice can declare the operator in a
+-- module with this extension. Then the module gets @NoStarIsType@, and each
+-- @*@ for the kind gets the name @Type@ of the given package.
+plainStars :: PackageId -> Module -> Module
+plainStars prim modu
+  | hasStarOperator modu = (nameStars modu) {moduleLanguagePragmas = nub (moduleLanguagePragmas modu <> [DisableExtension StarIsType])}
+  | otherwise = modu
+  where
+    nameStars :: forall value. (Data value) => value -> value
+    nameStars value =
+      case eqT @value @Type of
+        Just Refl | TStar _ <- value -> TCon (mkName Nothing NameConId (exactNameText kindType)) Unpromoted
+        _ -> gmapT nameStars value
+    kindType = GlobalName {globalNameText = "Type", globalNamePackage = prim, globalNameModule = "GHC.Types", globalNameNamespace = ResolutionNamespaceType}
+
+-- | True when a type or the head of a declaration has the operator @*@
+-- without a qualifier. An expression can always have this operator.
+hasStarOperator :: (Data syntax) => syntax -> Bool
+hasStarOperator = go
+  where
+    go :: forall value. (Data value) => value -> Bool
+    go value = own value || or (gmapQ go value)
+    own :: forall value. (Data value) => value -> Bool
+    own value
+      | Just Refl <- eqT @value @Type = type' value
+      | Just Refl <- eqT @value @(BinderHead UnqualifiedName) = binder (binderHeadName value)
+      | Just Refl <- eqT @value @Decl, DeclStandaloneKindSig name _ <- value = binder name
+      | otherwise = False
+    type' ty =
+      case ty of
+        TCon name _ -> star name
+        TInfix _ name _ _ -> star name
+        _ -> False
+    star name = isNothing (nameQualifier name) && nameText name == "*"
+    binder name = unqualifiedNameText name == "*"
 
 -- | A splice can give a pattern of a tuple, a unit, or an empty list by the
 -- name of its constructor. The source syntax of such a pattern has no name.
