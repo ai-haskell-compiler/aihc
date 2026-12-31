@@ -10,6 +10,7 @@ module Aihc.Cli.TaskGraph
     noTaskObserver,
     allocateTaskIds,
     endTask,
+    packageTask,
     renderDuration,
     renderTaskTimeline,
     runTaskGraph,
@@ -107,6 +108,19 @@ data NextTask = NextTask
 -- | The work of a task that gives no data to a next task.
 endTask :: IO () -> IO (Maybe NextTask)
 endTask = (Nothing <$)
+
+-- | A task of a package as a whole, with no estimate of its time. It gives
+-- no data to a next task.
+packageTask :: Int -> TaskId -> Set TaskId -> IO () -> Task
+packageTask order name dependencies action =
+  Task
+    { taskId = name,
+      taskKind = TaskPackage,
+      taskOrder = order,
+      taskDependencies = dependencies,
+      taskCost = 0,
+      taskAction = endTask action
+    }
 
 data TaskTiming = TaskTiming
   { -- | The number of the worker slot that the task took when it started.
