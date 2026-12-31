@@ -9,7 +9,6 @@
 -- printer, collapsed to one line.
 module Aihc.Haddock.Render
   ( renderType,
-    renderTypes,
     renderBinder,
     renderOccurrence,
     renderBinderHead,
@@ -19,7 +18,6 @@ module Aihc.Haddock.Render
     renderForall,
     typeHeadName,
     knownSourceSpan,
-    isOperatorName,
   )
 where
 

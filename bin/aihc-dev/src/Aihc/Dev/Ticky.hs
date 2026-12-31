@@ -16,7 +16,6 @@
 module Aihc.Dev.Ticky
   ( TickyReport (..),
     TickyFunction (..),
-    parseTickyReport,
     readTickyReport,
     stableKey,
     DiffOptions (..),
@@ -26,7 +25,6 @@ module Aihc.Dev.Ticky
     DiffRow (..),
     TickyDiff (..),
     tickyDiff,
-    rowChange,
     renderDiffText,
     renderDiffMarkdown,
   )

@@ -3,7 +3,6 @@
 -- | Report known bugs as GitHub issues with the @gh@ command.
 module Aihc.Dev.Fuzz.Report
   ( GhStatus (..),
-    probeGh,
     reporterLoop,
   )
 where

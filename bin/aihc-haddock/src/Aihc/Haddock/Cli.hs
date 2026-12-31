@@ -12,7 +12,6 @@ module Aihc.Haddock.Cli
   ( main,
     Command (..),
     BuildOptions (..),
-    runCommand,
   )
 where
 

@@ -18,10 +18,7 @@ library
     src
     ../../bin/aihc/libs/json/src
 
-  exposed-modules:
-    Aihc.Testing.AnnotatedModule
-    Aihc.Testing.FixtureIndex
-
+  exposed-modules: Aihc.Testing.FixtureIndex
   other-modules:
     Aihc.Json.Decode
     Aihc.Json.Value
@@ -34,7 +31,6 @@ library
     containers,
     directory,
     filepath,
-    prettyprinter,
     text >=1.2,
 
   ghc-options: -Wall

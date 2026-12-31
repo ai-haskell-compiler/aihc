@@ -10,7 +10,6 @@
 -- as simple HTML, and the module's instances.
 module Aihc.Haddock.Hoogle
   ( renderHoogle,
-    renderHoogleModule,
   )
 where
 

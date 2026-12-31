@@ -10,7 +10,6 @@ module Aihc.Play.Types
     inferredSignatures,
     withSignatures,
     signatureJson,
-    renderPlainType,
   )
 where
 

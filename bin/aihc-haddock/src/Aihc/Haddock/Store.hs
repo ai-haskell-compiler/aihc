@@ -12,9 +12,6 @@ module Aihc.Haddock.Store
   ( Store (..),
     defaultStoreRoot,
     ArtifactKey (..),
-    packageArtifactKey,
-    lookupPackageDoc,
-    storePackageDoc,
     documentPlan,
   )
 where

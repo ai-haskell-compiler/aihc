@@ -7,8 +7,6 @@ module Aihc.Dev.Stackage.Snapshot
   ( Snapshot (..),
     resolveSnapshot,
     loadSnapshot,
-    parseSnapshot,
-    parseGlobalHints,
     PlannedPackage (..),
     planSnapshot,
     withoutPackages,

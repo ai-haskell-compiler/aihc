@@ -2,10 +2,10 @@
 -- the labels and their spans, and this module puts each label below the
 -- start of its span.
 --
--- This module is a copy of @Aihc.Testing.AnnotatedModule@ from the
--- aihc-testing package. The aihc-resolve test suite has its own copy, so
--- that the package does not need aihc-testing, which is not on Hackage.
--- Keep the two copies the same, because both give the golden output format.
+-- The test suite of aihc-tc has a copy of this module, with the name
+-- @Test.Tc.AnnotatedSource@. The two packages are on Hackage, so each test
+-- suite has only its own files. Keep the two copies the same,
+-- because both give the golden output format.
 module LabeledSource
   ( renderLabeledSource,
   )
