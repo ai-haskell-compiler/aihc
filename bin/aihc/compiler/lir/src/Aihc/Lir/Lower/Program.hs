@@ -83,7 +83,7 @@ calledFunctions program = foldl' (\names function -> calls names (grinFunctionBo
     calls names expression = case expression of
       GrinCall _ name _ -> Set.insert name names
       GrinCase scrutinee _ alternatives -> foldl' calls names [grinAltRhs alternative | alternative <- alternatives, isNothing (thunkEntryCall scrutinee alternative)]
-      _ -> foldl' calls names (grinSubexpressions expression)
+      _ -> foldl' calls names (nestedExprs expression)
 
 -- | A key for each tag of a thunk or of a closure in a case. The order of the
 -- keys keeps the tags of one case together: first the tags of the largest
@@ -97,7 +97,7 @@ tagPlaces program =
     (Map.fromListWith (flip (<>)) [(tag, [rank]) | (rank, tags) <- zip [0 ..] ranked, tag <- Set.toAscList tags])
   where
     ranked = List.sortOn (negate . Set.size) (Set.toAscList (foldl' cases Set.empty (map grinFunctionBody (grinFunctions program))))
-    cases known expression = foldl' cases (known' expression) (grinSubexpressions expression)
+    cases known expression = foldl' cases (known' expression) (nestedExprs expression)
       where
         known' (GrinCase _ _ alternatives)
           | tags <- Set.fromList [tag | GrinTagAlt node <- map grinAltCon alternatives, Just tag <- [tagOf node]],
@@ -122,16 +122,6 @@ thunkEntryCall scrutinee alternative =
         object == scrutinee ->
           Just (name, supplied)
     _ -> Nothing
-
--- | The expressions directly in an expression.
-grinSubexpressions :: GrinExpr -> [GrinExpr]
-grinSubexpressions expression = case expression of
-  GrinBind _ value body -> [value, body]
-  GrinStoreRec _ body -> [body]
-  GrinStoreRecUnchecked _ body -> [body]
-  GrinIfWhnf _ ready slow -> [ready, slow]
-  GrinCase _ _ alternatives -> map grinAltRhs alternatives
-  _ -> []
 
 -- | Values in the order of the GRIN parameters, put in the order of the Lir
 -- parameters.
@@ -207,7 +197,7 @@ privateParameterPositions exported frames directEntries shapes called program =
               Just target <- Map.lookup callee functions ->
                 let chosen = place (map (wanted places) arguments)
                  in visit (Map.insert callee chosen current) target chosen
-          _ -> foldl' (calls places) current (grinSubexpressions expression)
+          _ -> foldl' (calls places) current (nestedExprs expression)
         wanted places argument = case argument of
           GrinVarValue var -> Map.lookup var places
           _ -> Nothing
@@ -261,7 +251,7 @@ directThunkEntries enumerated updating parameters shapes called program =
       GrinEnsureHeap {} -> True
       GrinAllocate {} -> True
       GrinSafepoint {} -> True
-      _ -> any reservation (grinSubexpressions expression)
+      _ -> any reservation (nestedExprs expression)
 
 -- | The fields of a thunk that its entry reads. A thunk that updates itself
 -- can have more fields, which only make it large enough for its result. The
@@ -343,14 +333,7 @@ hasForeignCall predicate = hasExpression $ \expression -> case expression of
 
 hasExpression :: (GrinExpr -> Bool) -> GrinExpr -> Bool
 hasExpression predicate expression =
-  predicate expression || case expression of
-    GrinBind _ value body -> descend value || descend body
-    GrinStoreRecUnchecked _ body -> descend body
-    GrinIfWhnf _ ready slow -> descend ready || descend slow
-    GrinCase _ _ alternatives -> any (descend . grinAltRhs) alternatives
-    _ -> False
-  where
-    descend = hasExpression predicate
+  predicate expression || any (hasExpression predicate) (nestedExprs expression)
 
 -- | A case with this many info tables or fewer compares the header of the
 -- object with each table.
@@ -368,20 +351,7 @@ constructorSwitchThreshold = 4
 -- Program queries
 
 programNodes :: GrinProgram -> [GrinNode]
-programNodes program = map grinGlobalNode (grinGlobals program) <> concatMap (exprNodes . grinFunctionBody) (grinFunctions program)
-
-exprNodes :: GrinExpr -> [GrinNode]
-exprNodes expression =
-  case expression of
-    GrinBind _ value body -> exprNodes value <> exprNodes body
-    GrinStore node -> [node]
-    GrinStoreUnchecked node -> [node]
-    GrinStoreRec bindings body -> map snd bindings <> exprNodes body
-    GrinStoreRecUnchecked bindings body -> map snd bindings <> exprNodes body
-    GrinCpsUpdate _ _ node -> [node]
-    GrinIfWhnf _ ready slow -> exprNodes ready <> exprNodes slow
-    GrinCase _ _ alternatives -> concatMap (exprNodes . grinAltRhs) alternatives
-    _ -> []
+programNodes program = map grinGlobalNode (grinGlobals program) <> concatMap (grinExprNodes . grinFunctionBody) (grinFunctions program)
 
 -- | The constructors whose saturated table a case compares the identity of
 -- an object against. 'compileCase' does this when the target has no pointer
@@ -390,19 +360,14 @@ exprNodes expression =
 programIdentityCaseConstructors :: GrinProgram -> [Text]
 programIdentityCaseConstructors program = concatMap (exprConstructors . grinFunctionBody) (grinFunctions program)
   where
-    exprConstructors expression =
+    exprConstructors = concatMapExprs $ \expression ->
       case expression of
-        GrinBind _ value body -> exprConstructors value <> exprConstructors body
-        GrinStoreRec _ body -> exprConstructors body
-        GrinStoreRecUnchecked _ body -> exprConstructors body
-        GrinIfWhnf _ ready slow -> exprConstructors ready <> exprConstructors slow
         GrinCase _ _ alternatives ->
           let names = [name | GrinDataAlt name _ <- map grinAltCon alternatives]
               tested
                 | any ((== GrinDefaultAlt) . grinAltCon) alternatives = names
                 | otherwise = take (length names - 1) names
            in [name | length names < constructorSwitchThreshold, name <- tested]
-                <> concatMap (exprConstructors . grinAltRhs) alternatives
         _ -> []
 
 -- | The first error of a check of each representation in the program. Each

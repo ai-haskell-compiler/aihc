@@ -62,6 +62,8 @@ module Aihc.Grin.Syntax
     grinNodeFunctionNames,
     exprValues,
     mapExprValues,
+    exprNodes,
+    concatMapExprs,
     nestedExprs,
     grinExprNodes,
     mapExprNodes,
@@ -603,8 +605,8 @@ grinProgramScopes program =
         <> map grinForeignCallName (grinForeignCalls program)
         <> map grinExternGlobal (grinExternFunctions program)
         <> grinProgramGlobalReferences program
-        <> concatMap (nodeTagNames . grinGlobalNode) (grinGlobals program)
-        <> concatMap (exprTagNames . grinFunctionBody) (grinFunctions program)
+        <> concatMap (grinNodeConstructorTags . grinGlobalNode) (grinGlobals program)
+        <> concatMap (grinExprConstructorTags . grinFunctionBody) (grinFunctions program)
         <> map unFunctionName (grinProgramFunctionNames program)
 
 -- | Every function name of a program: the name of each function and each
@@ -616,34 +618,6 @@ grinProgramFunctionNames program =
     <> concatMap (grinNodeFunctionNames . grinGlobalNode) (grinGlobals program)
     <> concatMap (grinExprFunctionNames . grinFunctionBody) (grinFunctions program)
 
--- | The constructor tags that one expression names. Node tags and case
--- alternatives are the only places that name a constructor.
-exprTagNames :: GrinExpr -> [Text]
-exprTagNames expression =
-  case expression of
-    GrinBind _ valueExpression body -> exprTagNames valueExpression <> exprTagNames body
-    GrinStore node -> nodeTagNames node
-    GrinStoreUnchecked node -> nodeTagNames node
-    GrinCpsUpdate _ _ node -> nodeTagNames node
-    GrinFetch tag _ -> nodeTagNames (GrinNode tag [])
-    GrinStoreRec bindings body -> concatMap (nodeTagNames . snd) bindings <> exprTagNames body
-    GrinStoreRecUnchecked bindings body -> concatMap (nodeTagNames . snd) bindings <> exprTagNames body
-    GrinIfWhnf _ ready slow -> exprTagNames ready <> exprTagNames slow
-    GrinCase _ _ alternatives -> concatMap altTagNames alternatives
-    _ -> []
-  where
-    altTagNames alternative = altConTagNames (grinAltCon alternative) <> exprTagNames (grinAltRhs alternative)
-    altConTagNames altCon =
-      case altCon of
-        GrinDataAlt name _ -> [name]
-        _ -> []
-
-nodeTagNames :: GrinNode -> [Text]
-nodeTagNames node =
-  case grinNodeTag node of
-    GrinConstructor name _ -> [name]
-    _ -> []
-
 -- | Every literal embedded in a program, including node fields and case
 -- alternatives. Native backends use this to build static literal pools.
 grinProgramLiterals :: GrinProgram -> [GrinLiteral]
@@ -651,14 +625,11 @@ grinProgramLiterals program =
   concatMap (valueLiterals . grinNodeFields . grinGlobalNode) (grinGlobals program)
     <> concatMap (exprLiterals . grinFunctionBody) (grinFunctions program)
   where
-    exprLiterals expression =
+    exprLiterals = concatMapExprs $ \expression ->
       valueLiterals (exprValues expression)
-        <> alternativeLiterals expression
-        <> concatMap exprLiterals (nestedExprs expression)
-    alternativeLiterals expression =
-      case expression of
-        GrinCase _ _ alternatives -> [literal | GrinLitAlt literal <- map grinAltCon alternatives]
-        _ -> []
+        <> case expression of
+          GrinCase _ _ alternatives -> [literal | GrinLitAlt literal <- map grinAltCon alternatives]
+          _ -> []
     valueLiterals values = [literal | GrinLitValue literal <- values]
 
 -- | The values that an expression mentions directly, without the values of
@@ -739,6 +710,26 @@ mapExprValues f expression =
     node' node = node {grinNodeFields = map f (grinNodeFields node)}
     nodes bindings = [(var, node' node) | (var, node) <- bindings]
 
+-- | The nodes that an expression builds directly, without the nodes of the
+-- expressions in it.
+exprNodes :: GrinExpr -> [GrinNode]
+exprNodes expression =
+  case expression of
+    GrinStore node -> [node]
+    GrinStoreUnchecked node -> [node]
+    GrinCpsUpdate _ _ node -> [node]
+    GrinStoreRec bindings _ -> map snd bindings
+    GrinStoreRecUnchecked bindings _ -> map snd bindings
+    _ -> []
+
+-- | The results of a function for an expression and for each expression in
+-- it, in the order of the program. The walk gives the later results to each
+-- expression, so it copies no list of results.
+concatMapExprs :: (GrinExpr -> [a]) -> GrinExpr -> [a]
+concatMapExprs f expression = go expression []
+  where
+    go current rest = f current <> foldr go rest (nestedExprs current)
+
 -- | The expressions that an expression holds directly.
 nestedExprs :: GrinExpr -> [GrinExpr]
 nestedExprs expression =
@@ -758,8 +749,7 @@ grinProgramGlobalReferences program =
 
 -- | Every explicit global-table reference in one expression.
 grinExprGlobalReferences :: GrinExpr -> [Text]
-grinExprGlobalReferences expression =
-  valuesReferences (exprValues expression) <> concatMap grinExprGlobalReferences (nestedExprs expression)
+grinExprGlobalReferences = concatMapExprs (valuesReferences . exprValues)
 
 -- | Every explicit global-table reference in the fields of one node.
 grinNodeGlobalReferences :: GrinNode -> [Text]
@@ -776,27 +766,18 @@ grinNodeFunctionNames node =
 -- | The functions one expression names: the target of a call, the entry of
 -- every node it builds, and the entry of every tag it matches.
 grinExprFunctionNames :: GrinExpr -> [FunctionName]
-grinExprFunctionNames = exprNames
+grinExprFunctionNames = concatMapExprs $ \expression ->
+  concatMap grinNodeFunctionNames (exprNodes expression)
+    <> case expression of
+      GrinCall _ name _ -> [name]
+      GrinEval (EvalEnter name) _ _ -> [name]
+      GrinCpsEval (EvalEnter name) _ _ _ -> [name]
+      GrinCpsUpdate name _ _ -> [name]
+      GrinFetch tag _ -> tagNames tag
+      GrinCase _ _ alternatives -> concat [tagNames tag | GrinTagAlt tag <- map grinAltCon alternatives]
+      _ -> []
   where
-    exprNames expression =
-      case expression of
-        GrinCall _ name _ -> [name]
-        GrinEval (EvalEnter name) _ _ -> [name]
-        GrinCpsEval (EvalEnter name) _ _ _ -> [name]
-        GrinBind _ valueExpression body -> exprNames valueExpression <> exprNames body
-        GrinStore node -> grinNodeFunctionNames node
-        GrinFetch tag _ -> grinNodeFunctionNames (GrinNode tag [])
-        GrinStoreUnchecked node -> grinNodeFunctionNames node
-        GrinCpsUpdate name _ node -> name : grinNodeFunctionNames node
-        GrinStoreRec bindings body -> concatMap (grinNodeFunctionNames . snd) bindings <> exprNames body
-        GrinStoreRecUnchecked bindings body -> concatMap (grinNodeFunctionNames . snd) bindings <> exprNames body
-        GrinIfWhnf _ ready slow -> exprNames ready <> exprNames slow
-        GrinCase _ _ alternatives -> concatMap alternativeNames alternatives
-        _ -> []
-    alternativeNames alternative =
-      case grinAltCon alternative of
-        GrinTagAlt tag -> grinNodeFunctionNames (GrinNode tag []) <> exprNames (grinAltRhs alternative)
-        _ -> exprNames (grinAltRhs alternative)
+    tagNames tag = grinNodeFunctionNames (GrinNode tag [])
 
 -- | Rewrite each node that an expression builds.
 mapExprNodes :: (GrinNode -> GrinNode) -> GrinExpr -> GrinExpr
@@ -814,28 +795,24 @@ mapExprNodes rewrite = go
 -- | The nodes one expression builds: the node of every store, and the
 -- nodes of every recursive group.
 grinExprNodes :: GrinExpr -> [GrinNode]
-grinExprNodes = exprNodes
-  where
-    exprNodes expression =
-      case expression of
-        GrinBind _ valueExpression body -> exprNodes valueExpression <> exprNodes body
-        GrinStore node -> [node]
-        GrinStoreUnchecked node -> [node]
-        GrinCpsUpdate _ _ node -> [node]
-        GrinStoreRec bindings body -> map snd bindings <> exprNodes body
-        GrinStoreRecUnchecked bindings body -> map snd bindings <> exprNodes body
-        GrinIfWhnf _ ready slow -> exprNodes ready <> exprNodes slow
-        GrinCase _ _ alternatives -> concatMap (exprNodes . grinAltRhs) alternatives
-        _ -> []
+grinExprNodes = concatMapExprs exprNodes
 
 -- | The constructors one node names.
 grinNodeConstructorTags :: GrinNode -> [Text]
-grinNodeConstructorTags = nodeTagNames
+grinNodeConstructorTags node =
+  case grinNodeTag node of
+    GrinConstructor name _ -> [name]
+    _ -> []
 
 -- | The constructors one expression names: the tag of every node it builds
--- and the constructor of every alternative it matches.
+-- or fetches, and the constructor of every alternative it matches.
 grinExprConstructorTags :: GrinExpr -> [Text]
-grinExprConstructorTags = exprTagNames
+grinExprConstructorTags = concatMapExprs $ \expression ->
+  concatMap grinNodeConstructorTags (exprNodes expression)
+    <> case expression of
+      GrinFetch tag _ -> grinNodeConstructorTags (GrinNode tag [])
+      GrinCase _ _ alternatives -> [name | GrinDataAlt name _ <- map grinAltCon alternatives]
+      _ -> []
 
 valuesReferences :: [GrinValue] -> [Text]
 valuesReferences values = [name | GrinGlobalValue name <- values]

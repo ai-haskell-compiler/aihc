@@ -109,14 +109,7 @@ groupCopyLimit = 48
 
 -- | The number of expression nodes in a GRIN expression.
 grinExprSizeOf :: GrinExpr -> Int
-grinExprSizeOf expression =
-  1 + case expression of
-    GrinBind _ value body -> grinExprSizeOf value + grinExprSizeOf body
-    GrinStoreRec _ body -> grinExprSizeOf body
-    GrinStoreRecUnchecked _ body -> grinExprSizeOf body
-    GrinIfWhnf _ ready slow -> grinExprSizeOf ready + grinExprSizeOf slow
-    GrinCase _ _ alternatives -> sum (map (grinExprSizeOf . grinAltRhs) alternatives)
-    _ -> 0
+grinExprSizeOf expression = 1 + sum (map grinExprSizeOf (nestedExprs expression))
 
 -- | The functions that an expression calls in tail position.
 tailCallees :: GrinExpr -> [FunctionName]
