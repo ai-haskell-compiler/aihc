@@ -5,7 +5,10 @@
 This document is the design for cubical types in AIHC.
 It uses the results of the study in `research/cubical`.
 
-The recommendation is:
+The main purpose is research on cubical types. Proofs for Haskell packages are the second purpose.
+Thus the language keeps univalence, and the next work is univalence at run time (section 7.1).
+
+For proofs in Haskell packages, the recommendation is:
 
 - Keep the cubical language separate from Haskell, with its own checker. `aihc-tc` does not change.
 - Keep System FC. It needs no new form.
@@ -16,8 +19,9 @@ The recommendation is:
   It shows an advantage for quotients, and no clear advantage for univalence.
 - After step 4, decide with a real package if our language is better than Agda for this purpose.
 
-The main limit is that univalence is for proofs only.
+The main limit now is that univalence is for proofs only.
 A program cannot use it to convert data at run time.
+We know no compiler that removes this limit.
 
 ## 2. What a Haskell programmer gets
 
@@ -393,6 +397,51 @@ The AnTT repository is a research preview without maintenance. Do not depend on 
 
 ## 7. Sequence of work
 
+Section 7.1 is the next work. Section 7.2 waits.
+
+### 7.1 Research: univalence at run time
+
+[Abel, Danielsson, and Vezzosi](https://www.cse.chalmers.se/~nad/publications/abel-danielsson-vezzosi-erased-univalence.html) wrote the first compiler for a part of cubical type theory.
+In their language, `Glue` is only in erased code. Cubical Agda and the study use the same rule.
+The paper gives the reason: the rules for `coe` compute below binders, and compiled code usually does not do this.
+The authors also suspect that a compiler for the full theory makes code slower, also code without cubical types.
+
+Thus the research question is:
+
+> Can compiled code run univalence, without a cost for code that does not use it?
+
+The idea has three parts:
+
+- **A type is a value at run time, but only where a `coe` needs it.** The value says if the type is a function type, a pair, a data type, or a `Glue` type.
+- **A type line is a function from the interval to types.** The run-time library calls it with 0, with 1, or with a new variable.
+  Thus the library needs no substitution in compiled code. The cost is that it can compute a type more than one time.
+- **The two types of code are separate.** Usual code keeps the present rules, thus its `coe` has no cost.
+  Code with the mark `univalent` can use `Glue`, and its `coe` calls the library.
+
+The third part has a risk. In usual code, `subst` returns its value without a change.
+If univalent code calls this `subst` with a path from `ua`, the result is wrong.
+Thus the checker must refuse this call, or it must compile a second version of `subst`. Step R1 must select one of the two.
+
+| Step | Work | Estimated lines |
+| --- | --- | --- |
+| R1 | The mark `univalent`, types as values, and `coe` for functions, pairs, data types, and `Glue` | 500 to 900 |
+| R2 | `hcom` and constructors of paths at run time | 300 to 600 |
+| R3 | The cost: a comparison with usual code, and with the evaluator `cctt` | 100 to 300 |
+| | **Decision R: does the idea work, and what does univalence cost?** | |
+
+The tests are:
+
+- Step R1: the program `coe 0 1 (i. notPath i) true` gives `false`. Now, the checker refuses it.
+  A second program converts a function on unary numbers to a function on binary numbers.
+- Step R2: the winding number of three loops of the circle is 3.
+- Each step: the native code gives the same result as `eval` in the checker.
+- Each step: the GRIN of all programs without the mark does not change. This is the evidence for "without a cost".
+
+[`cctt`](https://github.com/AndrasKovacs/cctt) is an evaluator for closed programs. Its documentation says that only `coe` for `Glue` has a significant cost there.
+If this is also correct for compiled code, only programs that use univalence pay for it.
+
+### 7.2 Proofs for Haskell packages
+
 Each line is one PR. All steps before step 7 are in `research`.
 
 | Step | Work | Estimated lines |
@@ -432,8 +481,8 @@ For decision 0, step 0 compared the queue in Agda with the same queue in Haskell
 - Univalence gave a stronger law, but it found no more defects in the operations.
 - The queue is small, and the author of the proofs selected the defects.
 
-Thus the result supports a language with quotients. It does not show that univalence is necessary.
-If quotients alone are sufficient, answer the first question of section 9 before step 1.
+Thus the result supports a language with quotients. It does not show that univalence is necessary for packages.
+The language keeps univalence because of its main purpose.
 
 For decision 1, compare our language with Agda.
 Our language must have an advantage at the boundary, in the build, or in the run time.
@@ -445,6 +494,7 @@ If it does not have one, use Agda and stop the work on the checker.
   [Abel, Danielsson, and Vezzosi](https://www.cse.chalmers.se/~nad/publications/abel-danielsson-vezzosi-erased-univalence.html) have a proof for a smaller language.
   An incorrect rule can cause a wrong cast, and then the program can stop or give a wrong result.
 - **No transport at run time.** Univalence cannot move a function from one representation to another in run-time code.
+  Section 7.1 is the work to remove this limit.
 - **Total arguments have a cost.** A function such as `check` evaluates the complete value.
   A type with a hidden constructor prevents this cost, but it needs an export function for each operation.
 - **No class constraints.** An import with a constraint needs a Haskell function without the constraint.
@@ -456,20 +506,14 @@ If it does not have one, use Agda and stop the work on the checker.
 
 ## 9. Open questions
 
-1. Is univalence necessary?
-   For quotients and function extensionality alone, observational type theory is an alternative.
-   It has no univalence. All proofs of an equality are equal there, as in System FC.
-   The draft of the fork names it as an alternative with a smaller implementation.
-   Lean 4 also has quotients and function extensionality without univalence.
-   Step 0 used univalence for only one law, and that law found no more defects.
-   Its removal saves little work: the code for `Glue` is approximately 5% of the checker, and it exists now.
-   The gain is a rule that all proofs of an equality are equal. This rule contradicts univalence.
-   Then a user does not write proofs that a type has only trivial paths. But the checker needs a new core.
-   Without univalence, the language also needs propositional extensionality, because exact quotients use it.
-   Decide this before step 1.
+1. Is univalence necessary? **Answer: yes, because the main purpose is research on cubical types.**
+   For packages alone, observational type theory is an alternative. It has quotients and function extensionality.
+   It has no univalence, and all proofs of an equality are equal there, as in System FC and Lean 4.
+   The code for `Glue` is only approximately 5% of the checker. Thus its removal saves little work.
 2. Which package is the example for decision 1? The queue is small. A package that you use now would be a better test.
 3. Must the language get Haskell syntax? This design keeps the syntax of the study until decision 2.
 4. Is an argument by hand sufficient for the rules, or must a proof assistant check them before decision 2?
+5. Must the checker refuse a call from univalent code to usual code with a path, or compile a second version? Step R1 gives the answer.
 
 ## 10. Sources
 
@@ -481,5 +525,7 @@ If it does not have one, use Agda and stop the work on the checker.
   `docs/overview.md` for the comparison and the line counts, and `docs/kernel/hits.md` for the constructors of paths.
 - `TharkunAB/dependent-ghc`, commit `0efb28a`, `docs/dependent-haskell/specs/cubical-types.rst`.
 - `docs/design/dependent-types-stage-1.md` and `docs/system-fc.md`.
-- Abel, Danielsson, and Vezzosi, *Compiling Programs with Erased Univalence*.
+- Abel, Danielsson, and Vezzosi, *Compiling Programs with Erased Univalence*, sections 1 and 8.
+- [Danielsson, *Erased Postulates, Identity Types and Quotients*](https://arxiv.org/abs/2609.08578): erased univalence without cubical types.
+- [`cctt`](https://github.com/AndrasKovacs/cctt), commit `fa00f7d`, `README.md`: closed evaluation, and the cost of `coe` for `Glue`.
 - `bin/aihc/src/Aihc/Cli/Install/Tools.hs`, function `filterFile`: the source filter of `aihc`.
