@@ -12,7 +12,6 @@
 module Aihc.Dev.PipelineExamples
   ( PipelineExamplesOptions (..),
     ExampleOutput (..),
-    compileExample,
     runPipelineExamples,
   )
 where

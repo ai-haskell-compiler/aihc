@@ -20,7 +20,6 @@
 module Aihc.Dev.Frontend
   ( FrontendOptions (..),
     runFrontend,
-    resolveFrontendTarget,
   )
 where
 
