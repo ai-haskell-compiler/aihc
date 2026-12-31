@@ -1,0 +1,37 @@
+annotated:
+- |-
+  {-# LANGUAGE FlexibleContexts #-}
+  module Test where
+  data B = B
+       │   └─ type: B
+       └─ type: Type
+  data Chain a b = Chain a
+       │           └─ type: ∀ a b. a → Chain a b
+       └─ type: Type → Type → Type
+  class S a where s :: a -> B
+  └─ class methods: s ∷ ∀ a. (S a) ⇒ a → B
+  instance S a => S (Chain a b) where s (Chain a) = s a
+  │                                   │  │     │    └─ type: a → B; type-args: a; evidence: given S a
+  │                                   │  │     └─ type: a
+  │                                   │  └─ type: Chain a b
+  │                                   └─ s ∷ Chain a b → B
+  └─ $fSChainab ∷ ∀ a b. (S a) ⇒ S (Chain a b)
+  f :: S (g B) => g B -> B
+  f x = s (Chain x)
+  │ │   │  └─ type: g B → Chain (g B) (); type-args: g B, ()
+  │ │   └─ type: Chain (g B) () → B; type-args: Chain (g B) (); evidence: $fSChainab @g B @() (given S g B)
+  │ └─ type: g B
+  └─ type: ∀ g. (S (g B)) ⇒ g B → B
+extensions: []
+modules:
+- |
+  {-# LANGUAGE FlexibleContexts #-}
+  module Test where
+  data B = B
+  data Chain a b = Chain a
+  class S a where s :: a -> B
+  instance S a => S (Chain a b) where s (Chain a) = s a
+  f :: S (g B) => g B -> B
+  f x = s (Chain x)
+status: pass
+reason: The type b0 of the wanted S (Chain (g B) b0) stays open. The given S (g B) cannot match this wanted, because g is rigid. Thus the solver uses the instance. Reduced from mighty-metropolis.
