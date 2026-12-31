@@ -1,0 +1,75 @@
+-- Rewrite rules of Haskell, in the model of `model.cub`.
+
+-- rule "map/map" forall f g xs. map f (map g xs) = map (f . g) xs
+-- It is correct for each `n`, for bottom, and for each partial list.
+def MapMap (n : Nat) (a b c : Dom) (f : (fn b c).1) (g : (fn a b).1) (l : (list a).1) : U 0 :=
+  map2 n b c f (map2 n a b g l) = map2 n a c (compose a b c f g) l
+def mapMap (a b c : Dom) (f : (fn b c).1) (g : (fn a b).1) :
+    (n : Nat) -> (l : (list a).1) -> MapMap n a b c f g l :=
+  \n. elim n return (n. (l : (list a).1) -> MapMap n a b c f g l)
+    { zero. \l. refl
+    ; suc k same. \l. elim l return (l. MapMap (suc k) a b c f g l)
+        { lbottom. refl
+        ; lnil. refl
+        ; lcons y ys r. \i. lcons (app b c f (app a b g y)) (same ys i) } }
+
+-- The path for functions. Thus the rule is correct below each binder.
+def mapMapFunctions (a b c : Dom) :
+    Path (_. Nat -> (fn b c).1 -> (fn a b).1 -> (list a).1 -> (list c).1)
+      (\n f g l. map2 n b c f (map2 n a b g l)) (\n f g l. map2 n a c (compose a b c f g) l) :=
+  \i n f g l. mapMap a b c f g n l i
+-- The rule in a program: `Context` is each program with a hole.
+def mapMapInContext (a b c d : Dom)
+    (Context : (Nat -> (fn b c).1 -> (fn a b).1 -> (list a).1 -> (list c).1) -> d.1) :
+    Context (\n f g l. map2 n b c f (map2 n a b g l)) = Context (\n f g l. map2 n a c (compose a b c f g) l) :=
+  \i. Context (mapMapFunctions a b c i)
+
+-- rule "fold/build" forall k z g. foldr k z (build g) = g k z
+def step (a b : Dom) : Dom := fn a (fn b b)
+def app2 (a b : Dom) (k : (step a b).1) (x : a.1) (y : b.1) : b.1 := app b b (app a (fn b b) k x) y
+def foldr (n : Nat) (a b : Dom) (k : (step a b).1) (z : b.1) : (list a).1 -> b.1 :=
+  elim n
+    { zero. \l. b.2.1
+    ; suc m self. \l. elim l { lbottom. b.2.1; lnil. z; lcons x xs r. app2 a b k x (self xs) } }
+def Gen (a : Dom) : U 1 := (b : Dom) -> (fn (step a b) (fn b b)).1
+def gen (a : Dom) (g : Gen a) (b : Dom) (k : (step a b).1) (z : b.1) : b.1 :=
+  app b b (app (step a b) (fn b b) (g b) k) z
+def build (a : Dom) (g : Gen a) : (list a).1 :=
+  gen a g (list a) (some (\x. some (\xs. lcons x xs))) lnil
+
+-- A rule is safe if it keeps each Boolean result, possibly with a larger `n`.
+def Keeps (left right : Nat -> bool.1) : U 0 :=
+  (n : Nat) (v : Bool) -> left n = some v -> (m : Nat) * (right m = some v)
+def FoldBuildIsSafe : U 1 :=
+  (a : Dom) (g : Gen a) (k : (step a bool).1) (z : bool.1) ->
+    Keeps (\n. foldr n a bool k z (build a g)) (\n. gen a g bool k z)
+
+def noneNotSome (v : Bool) (p : Path (_. Lift Bool) none (some v)) : Empty :=
+  subst (Lift Bool) (\x. elim x return (_. U 0) { none. Unit; some w. Empty }) none (some v) p unit
+
+-- The rule is not safe: g = seq and k = bottom.
+def foldBuildIsNotSafe (safe : FoldBuildIsSafe) : Empty :=
+  noneNotSome true
+    (safe bool (\b. seq (step bool b) b) none (some true) (suc zero) true refl).2
+
+-- The rule is correct if `g` obeys its free theorem without `seq`.
+-- `fold` is `foldr` without a limit. A partial list is finite, thus it stops.
+def fold (a b : Dom) (k : (step a b).1) (z : b.1) (l : (list a).1) : b.1 :=
+  elim l { lbottom. b.2.1; lnil. z; lcons x xs r. app2 a b k x r }
+def Parametric (a : Dom) (g : Gen a) : U 1 :=
+  (b c : Dom) (R : b.1 -> c.1 -> U 0) (k : (step a b).1) (k' : (step a c).1) (z : b.1) (z' : c.1) ->
+    R b.2.1 c.2.1 -> ((x : a.1) (y : b.1) (y' : c.1) -> R y y' -> R (app2 a b k x y) (app2 a c k' x y')) ->
+    R z z' -> R (gen a g b k z) (gen a g c k' z')
+def foldBuild (a b : Dom) (g : Gen a) (free : Parametric a g) (k : (step a b).1) (z : b.1) :
+    fold a b k z (build a g) = gen a g b k z :=
+  free (list a) b (\l y. fold a b k z l = y) (some (\x. some (\xs. lcons x xs))) k lnil z
+    refl (\x l y same i. app2 a b k x (same i)) refl
+
+-- rule "mapFB/id" forall c. mapFB c (\x -> x) = c
+def mapFB (a b : Dom) (c : (step a b).1) (f : (fn a a).1) : (step a b).1 :=
+  some (\x. some (\ys. app2 a b c (app a a f x) ys))
+def falseIsTrue (p : true = false) : Empty :=
+  subst Bool (\b. elim b return (_. U 0) { false. Empty; true. Unit }) true false p unit
+def mapFBIsWrong
+    (rule : (a b : Dom) (c : (step a b).1) -> mapFB a b c (some (\x. x)) = c) : Empty :=
+  falseIsTrue (\i. (step bool bool).2.2 (rule bool bool none i))
