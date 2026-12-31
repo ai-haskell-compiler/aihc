@@ -26,6 +26,7 @@ module Aihc.Tc.Solve.Congruence
   )
 where
 
+import Aihc.Tc.Condition (allM)
 import Aihc.Tc.Env (ClassInfo (..), TyConFlavor (..), TyConInfo (..), classFieldTypes, superClassPred)
 import Aihc.Tc.Evidence
 import Aihc.Tc.Kind (givenKindEqualities, kindMentionsMeta, predicateKindsMentionMeta, rewriteGivenKind, typeVariableUniques)
@@ -1694,14 +1695,6 @@ onlyPlainSuperClasses kinds visited info = allM plainSuperClass (ciSuperClassTyp
         Just QuantifiedPred {} -> pure True
         Just IParamPred {} -> pure True
         _ -> pure False
-
--- | Whether the check gives 'True' for each item. The first 'False' stops
--- the walk.
-allM :: (Monad m) => (a -> m Bool) -> [a] -> m Bool
-allM _ [] = pure True
-allM check (item : rest) = do
-  result <- check item
-  if result then allM check rest else pure False
 
 -- | The kinds that congruence needs to find the implicit kind arguments
 -- of a type constructor application. The function rewrites a kind with
