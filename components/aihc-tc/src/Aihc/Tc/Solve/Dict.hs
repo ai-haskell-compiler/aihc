@@ -1070,6 +1070,33 @@ solveNormalizedDictWith kindContext hitsUsed visited givens ct
         _ -> Just (normal, mostSpecificInstances isFamily arguments instances)
 
     solveFromInstances className normalKind args' givens' = do
+      waits <- waitsForGiven className args' givens'
+      if waits then pure (DictStuck ct) else useInstances className normalKind args' givens'
+
+    -- As in GHC, a wanted with a meta variable does not use an instance if a
+    -- given can match it after the variable gets a type. In @f x = to (unwrap
+    -- x)@ with the givens @(Unwrap a b, To b c)@ and @instance a ~ b => To a
+    -- b@, the wanted @To b0 c@ waits for the functional dependency of
+    -- @Unwrap@, which gives @b0 := b@. The instance would give @b0 := c@.
+    --
+    -- A cycle breaker stands for a family application of rigid types. It is
+    -- not such a meta variable.
+    waitsForGiven className args' givens' = do
+      breakers <- map fst <$> getCycleBreakers
+      if any (open breakers) args'
+        then do
+          isFamily <- isTypeFamilyTyCon
+          closure <- superClassClosure =<< withOuterGivens givens'
+          normalized <- mapM normalizeGiven [given | given@(ClassPred givenClass _) <- closure, givenClass == className]
+          pure (or [and (zipWith (couldBecomeEqual isFamily) args' givenArgs) | ClassPred givenClass givenArgs <- normalized, givenClass == className])
+        else pure False
+      where
+        open breakers ty =
+          case ty of
+            TcMetaTv unique -> unique `notElem` breakers
+            _ -> anyTypePart (const False) (open breakers) ty
+
+    useInstances className normalKind args' givens' = do
       instances <- candidateInstances className args'
       isFamily <- isTypeFamilyTyCon
       result <- tryInstances normalKind (ctPred ct : visited) givens' className args' (mostSpecificInstances isFamily args' instances)
@@ -2025,12 +2052,14 @@ settleOpenHeadKinds subst heads args = do
 
 -- | Whether two types can become equal when their meta variables get
 -- types. A type variable is a skolem here, so it equals only itself. The
--- result is also 'True' for a family application, because it can reduce to
--- each type.
+-- result is also 'True' for a family application with a meta variable,
+-- because it can reduce to each type. As in GHC, a family application of
+-- rigid types equals only itself. A meta variable cannot equal a larger type that contains it.
 couldBecomeEqual :: (TyCon -> Bool) -> TcType -> TcType -> Bool
 couldBecomeEqual isFamily = go
   where
     go left right
+      | containsItself left right || containsItself right left = False
       | flexible left || flexible right = True
       | otherwise =
           case (left, right) of
@@ -2042,15 +2071,39 @@ couldBecomeEqual isFamily = go
               | tyCon /= tyCon' -> False
               | length arguments == length arguments' -> and (zipWith go arguments arguments')
             (TcFunTy argument result, TcFunTy argument' result') -> go argument argument' && go result result'
-            (TcAppTy function argument, TcAppTy function' argument') -> go function function' && go argument argument'
             (TcFunTy {}, TcTyConApp {}) -> False
             (TcTyConApp {}, TcFunTy {}) -> False
+            -- With a rigid @f@, the application @f Double@ cannot become
+            -- @Chain a b@.
+            _
+              | Just (function, argument) <- application left,
+                Just (function', argument') <- application right ->
+                  go function function' && go argument argument'
             _ -> True
+    containsItself (TcMetaTv unique) ty = not (flexible ty) && rigidlyMentions unique ty
+    containsItself _ _ = False
+    rigidlyMentions unique ty =
+      case ty of
+        TcMetaTv other -> other == unique
+        TcTyConApp _ _ arguments | not (flexible ty) -> any (rigidlyMentions unique) arguments
+        TcFunTy argument result -> rigidlyMentions unique argument || rigidlyMentions unique result
+        TcAppTy function argument -> rigidlyMentions unique function || rigidlyMentions unique argument
+        _ -> False
+    application ty =
+      case ty of
+        TcAppTy function argument -> Just (function, argument)
+        TcTyConApp tyCon kindArguments arguments@(_ : _) -> Just (TcTyConApp tyCon kindArguments (init arguments), last arguments)
+        TcFunTy argument result -> Just (TcAppTy TcArrowTy argument, result)
+        _ -> Nothing
     flexible ty =
       case ty of
         TcMetaTv _ -> True
-        TcTyConApp tyCon _ _ -> isFamily tyCon
+        TcTyConApp tyCon _ arguments -> isFamily tyCon && any mentionsMeta arguments
         _ -> False
+    mentionsMeta ty =
+      case ty of
+        TcMetaTv _ -> True
+        _ -> anyTypePart (const False) mentionsMeta ty
 
 -- | Whether a wanted waits for a given that can match it later. The
 -- superclasses of an instance do not wait: their dictionary must not come

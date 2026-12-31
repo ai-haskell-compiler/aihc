@@ -1,0 +1,30 @@
+annotated:
+- |-
+  {-# LANGUAGE FunctionalDependencies, FlexibleInstances, FlexibleContexts, TypeFamilies #-}
+  module Test where
+  class Unwrap a b | a -> b where unwrap :: a -> b
+  └─ class methods: unwrap ∷ ∀ a b. (Unwrap a b) ⇒ a → b; fundeps: a → b
+  class To a b where to :: a -> b
+  └─ class methods: to ∷ ∀ a b. (To a b) ⇒ a → b
+  instance a ~ b => To a b where to x = x
+  │                              │  └─ type: a
+  │                              └─ to ∷ a → b
+  └─ $fToab ∷ ∀ a b. (a ~ b) ⇒ To a b
+  f :: (Unwrap a b, To b c) => a -> c
+  f x = to (unwrap x)
+  │ │   │   └─ type: a → b; type-args: a, b; evidence: given Unwrap a b
+  │ │   └─ type: b → c; type-args: b, c; evidence: given To b c
+  │ └─ type: a
+  └─ type: ∀ a b c. (Unwrap a b, To b c) ⇒ a → c
+extensions: []
+modules:
+- |
+  {-# LANGUAGE FunctionalDependencies, FlexibleInstances, FlexibleContexts, TypeFamilies #-}
+  module Test where
+  class Unwrap a b | a -> b where unwrap :: a -> b
+  class To a b where to :: a -> b
+  instance a ~ b => To a b where to x = x
+  f :: (Unwrap a b, To b c) => a -> c
+  f x = to (unwrap x)
+status: pass
+reason: The wanted To b0 c matches the instance, but the given To b c can match it later. The functional dependency of the given Unwrap a b gives b0 its type. If the solver uses the instance first, b0 becomes c. Reduced from exon.
