@@ -290,7 +290,7 @@ import Data.Text.Encoding qualified as TE
 import GHC.IO.Exception (IOException (..))
 import System.Directory (canonicalizePath, createDirectory, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getFileSize, listDirectory, makeAbsolute, removeDirectoryRecursive, removeFile, renameDirectory)
 import System.Exit (ExitCode (..))
-import System.FilePath (makeRelative, normalise, takeDirectory, takeFileName, (</>))
+import System.FilePath (makeRelative, normalise, takeDirectory, (</>))
 import System.IO (hClose, openBinaryTempFile, stderr, stdout)
 import System.IO.Unsafe (unsafeInterleaveIO)
 import System.Process (proc, readCreateProcessWithExitCode)
@@ -311,6 +311,9 @@ import Aihc.Cli.Install.Types
     ModuleCompileConfig (..),
     ModuleOutputPaths (..),
     PackageBuild (..),
+    PublishTarget (..),
+    PrepareInputs (..),
+    buildImmutable,
     PackageInputs (..),
     PackageSlot (..),
     PackageTaskContext (..),
@@ -1621,11 +1624,19 @@ preparePackage shared graph slot = do
   report (ProgressPrepare item)
   (inputs, configured) <- atomically (readTMVar (slotConfigured slot))
   prefetched <- atomically (readTMVar (slotPrefetched slot))
-  let tools = buildToolDirectories shared config plan
+  let sources =
+        PrepareInputs
+          { prepareSourceRoot = planSourcePath plan,
+            prepareDependencies = dependencies,
+            prepareHeaderPackages = headerPackages,
+            preparePackageInputs = inputs,
+            prepareConfigured = configured,
+            prepareTools = buildToolDirectories shared config plan
+          }
   (installed, build) <-
     if slotStoreBound locations slot
-      then prepareStorePackage shared config prefetched (slotRoot slot) reinstall dependencies headerPackages plan inputs configured tools
-      else prepareLocalPackage config reinstall (locationBuildRoot locations) dependencies headerPackages plan inputs configured tools
+      then prepareStorePackage shared config prefetched (slotRoot slot) reinstall sources
+      else prepareLocalPackage config reinstall (locationBuildRoot locations) sources
   let identity = PackageId (packageManifestUnitId (installedManifest installed))
       package = Package (installedName installed) identity
   source <- case build of
@@ -1699,7 +1710,7 @@ packageModuleBuild shared slot installed build =
         built <- finishPackageBuild (sharedFileDigests shared) config build compiled
         progressReport (compileProgress config) (ProgressDone item)
         when (buildImmutable build) $
-          atomicModifyIORef' (sharedFinishedStaged shared) (\finished -> (Map.insert (takeFileName (buildPublishPath build)) (buildPath build) finished, ()))
+          atomicModifyIORef' (sharedFinishedStaged shared) (\finished -> (Map.insert (buildPackageDirectory build) (buildPath build) finished, ()))
         atomically (putTMVar (slotBuilt slot) built)
         releaseReaders (slot : slotClosure slot)
     }
@@ -1794,7 +1805,7 @@ publishSlot shared slot = do
   built <- atomically (tryReadTMVar (slotBuilt slot))
   case (prepared >>= preparedBuild, built) of
     (Just build, Just package)
-      | buildImmutable build -> publishStorePackage shared build package >>= atomically . putTMVar (slotInstalled slot)
+      | Just target <- buildPublishTarget build -> publishStorePackage shared build target package >>= atomically . putTMVar (slotInstalled slot)
     (_, Just package) -> atomically (putTMVar (slotInstalled slot) package)
     _ -> pure ()
 
@@ -1883,7 +1894,7 @@ data PackageCode
 -- local package through its modules.
 packageCodeKey :: ModuleCompileConfig -> PackageBuild -> IO PackageCode
 packageCodeKey config build
-  | buildImmutable build = pure (StoreCode (T.pack (takeFileName (buildPublishPath build))))
+  | buildImmutable build = pure (StoreCode (T.pack (buildPackageDirectory build)))
   | null (HackageCabal.cCompileSources info <> HackageCabal.cCompileCxxSources info <> HackageCabal.cCompileAsmSources info <> HackageCabal.cCompileLirSources info) = pure (LocalCode "")
   | otherwise = LocalCode . T.pack <$> archiveInputsHash config (buildSourceRoot build) (buildDependencies build) (buildInputs build) (buildHeaderHash build)
   where
@@ -1969,9 +1980,12 @@ applyPkgConfigDepends report target cabalFile cInfo
     pkgConfigKey result = T.pack (show (packages, result :: Maybe ([String], [String])))
 
 -- | Prepare an immutable package for the store, unless the store has it.
-prepareStorePackage :: InstallShared -> ModuleCompileConfig -> Prefetched -> Bool -> Bool -> [InstalledPackage] -> [InstalledPackage] -> PackagePlan -> PackageInputs -> Maybe FilePath -> IO [FilePath] -> IO (InstalledPackage, Maybe PackageBuild)
-prepareStorePackage shared config prefetched named reinstall dependencies headerPackages plan inputs configured tools = do
+prepareStorePackage :: InstallShared -> ModuleCompileConfig -> Prefetched -> Bool -> Bool -> PrepareInputs -> IO (InstalledPackage, Maybe PackageBuild)
+prepareStorePackage shared config prefetched named reinstall sources = do
   let storeRoot = locationStoreRoot (sharedLocations shared)
+      dependencies = prepareDependencies sources
+      inputs = preparePackageInputs sources
+      configured = prepareConfigured sources
   (packageDirectory, unitIdentity, storeKey) <- storePackageIdentity config dependencies inputs
   forM_ dependencies $ \dependency ->
     unless (installedImmutable dependency) $
@@ -2016,8 +2030,13 @@ prepareStorePackage shared config prefetched named reinstall dependencies header
             _ -> pure configured
           temporaryRoot <- createTemporaryStoreRoot shared storeRoot packageDirectory
           atomicModifyIORef' (sharedTemporaryRoots shared) (\roots -> (Set.insert temporaryRoot roots, ()))
-          (installed, build) <- preparePackageBuild config packageDirectory unitIdentity True temporaryRoot storePath exists dependencies headerPackages plan inputs configuredNow tools
-          pure (installed, fmap (\packageBuild -> packageBuild {buildStoreKey = Just storeKey}) build)
+          let target =
+                PublishTarget
+                  { publishStorePath = storePath,
+                    publishReplaces = exists,
+                    publishStoreKey = storeKey
+                  }
+          preparePackageBuild config packageDirectory unitIdentity temporaryRoot (Just target) sources {prepareConfigured = configuredNow}
   where
     -- A package of the store, or a package that an install around this
     -- one finished and did not publish yet. See 'compileStagedPackages'.
@@ -2062,18 +2081,18 @@ fetchStoreEntry shared config named storeKey storeRoot storePath packageDirector
         Left (_ :: IOException) -> False
 
 -- | Move a built package from its temporary root to its store entry.
-publishStorePackage :: InstallShared -> PackageBuild -> InstalledPackage -> IO InstalledPackage
-publishStorePackage shared build built = do
-  let storePath = buildPublishPath build
+publishStorePackage :: InstallShared -> PackageBuild -> PublishTarget -> InstalledPackage -> IO InstalledPackage
+publishStorePackage shared build target built = do
+  let storePath = publishStorePath target
       temporaryRoot = buildPath build
-  when (buildReplaces build) (removeDirectoryRecursive storePath)
+  when (publishReplaces target) (removeDirectoryRecursive storePath)
   publishResult <- try (renameDirectory temporaryRoot storePath)
   package <- case publishResult of
     Right () -> do
       let published = setInstalledStorePath storePath built
       when (plainStorePackage published) $
-        forM_ ((,) <$> sharedBuildCache shared <*> buildStoreKey build) $ \(cache, key) ->
-          uploadStorePackage cache key storePath
+        forM_ (sharedBuildCache shared) $ \cache ->
+          uploadStorePackage cache (publishStoreKey target) storePath
       pure published
     Left err -> do
       published <- doesDirectoryExist storePath
@@ -2093,14 +2112,14 @@ plainStorePackage package =
   not (any (`elem` packageManifestFlags (installedManifest package)) ["no-code", "keep-core", "remarks", "keep-grin", "keep-lir", "keep-native"])
 
 -- | Prepare a local package to build in place under the build root.
-prepareLocalPackage :: ModuleCompileConfig -> Bool -> FilePath -> [InstalledPackage] -> [InstalledPackage] -> PackagePlan -> PackageInputs -> Maybe FilePath -> IO [FilePath] -> IO (InstalledPackage, Maybe PackageBuild)
-prepareLocalPackage config reinstall buildRoot dependencies headerPackages plan inputs configured tools = do
-  let (packageDirectory, unitIdentity) = localPackageIdentity inputs
+prepareLocalPackage :: ModuleCompileConfig -> Bool -> FilePath -> PrepareInputs -> IO (InstalledPackage, Maybe PackageBuild)
+prepareLocalPackage config reinstall buildRoot sources = do
+  let (packageDirectory, unitIdentity) = localPackageIdentity (preparePackageInputs sources)
       buildPath = buildRoot </> packageDirectory
   exists <- doesDirectoryExist buildPath
   when (exists && reinstall) (removeDirectoryRecursive buildPath)
   createDirectoryIfMissing True buildPath
-  preparePackageBuild config packageDirectory unitIdentity False buildPath buildPath False dependencies headerPackages plan inputs configured tools
+  preparePackageBuild config packageDirectory unitIdentity buildPath Nothing sources
 
 -- | The flags the store entry was built with must cover the flags of this
 -- install: the entry is never changed, so a missing output stays missing.
@@ -2137,9 +2156,13 @@ requireInstalledFlags config named package = do
 -- | Apply the answers of the configure script, preprocess a package, and
 -- record what its finish needs. The package is returned as its dependents
 -- see it while it builds.
-preparePackageBuild :: ModuleCompileConfig -> FilePath -> Text -> Bool -> FilePath -> FilePath -> Bool -> [InstalledPackage] -> [InstalledPackage] -> PackagePlan -> PackageInputs -> Maybe FilePath -> IO [FilePath] -> IO (InstalledPackage, Maybe PackageBuild)
-preparePackageBuild config packageDirectory unitIdentity immutable buildPath publishPath replaces dependencies headerPackages plan inputs configured tools = do
-  let root = planSourcePath plan
+preparePackageBuild :: ModuleCompileConfig -> FilePath -> Text -> FilePath -> Maybe PublishTarget -> PrepareInputs -> IO (InstalledPackage, Maybe PackageBuild)
+preparePackageBuild config packageDirectory unitIdentity buildPath target sources = do
+  let root = prepareSourceRoot sources
+      dependencies = prepareDependencies sources
+      headerPackages = prepareHeaderPackages sources
+      inputs = preparePackageInputs sources
+      configured = prepareConfigured sources
       verbose = compileVerbose config
   verbose ("Read Cabal package: " <> root)
   let gpd = inputDescription inputs
@@ -2155,21 +2178,19 @@ preparePackageBuild config packageDirectory unitIdentity immutable buildPath pub
       cCompileInfo = configuredCInfo {HackageCabal.cCompileIncludeDirs = nub (HackageCabal.cCompileIncludeDirs configuredCInfo <> headerDirs)}
       sourceFiles = map (appendIncludeDirs headerDirs) configuredFiles
   installPackageHeaders root buildPath configuredCInfo
-  toolDirectories <- tools
-  files <- preprocessPackage config dependencyVersions root buildPath (nub [takeDirectory buildPath, takeDirectory publishPath]) (inputConfigureScript inputs) toolDirectories headerHash cCompileInfo sourceFiles
+  toolDirectories <- prepareTools sources
+  files <- preprocessPackage config dependencyVersions root buildPath (nub (map takeDirectory (buildPath : maybe [] (pure . publishStorePath) target))) (inputConfigureScript inputs) toolDirectories headerHash cCompileInfo sourceFiles
   reexports <- either (ioError . userError) pure (packageReexports unitIdentity inputs dependencies)
   localReexports <- either (ioError . userError) pure (packageLocalReexports unitIdentity inputs reexports)
   -- The name of a store entry already identifies the headers of the package.
-  localHeaderHash <- if immutable then pure "" else foreignHeadersHash config root buildPath cCompileInfo
+  localHeaderHash <- if isJust target then pure "" else foreignHeadersHash config root buildPath cCompileInfo
   let build =
         PackageBuild
           { buildSourceRoot = root,
             buildPath = buildPath,
-            buildPublishPath = publishPath,
-            buildReplaces = replaces,
+            buildPublishTarget = target,
             buildPackageDirectory = packageDirectory,
             buildUnitIdentity = unitIdentity,
-            buildImmutable = immutable,
             buildInputs = inputs,
             buildFiles = files,
             buildCCompileInfo = cCompileInfo,
@@ -2178,8 +2199,7 @@ preparePackageBuild config packageDirectory unitIdentity immutable buildPath pub
             buildReexports = reexports,
             buildLocalReexports = localReexports,
             buildDependencies = dependencies,
-            buildCObjects = Nothing,
-            buildStoreKey = Nothing
+            buildCObjects = Nothing
           }
       -- The compiled modules are known once the modules are parsed; the
       -- manifest written at the finish names them.
