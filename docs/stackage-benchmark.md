@@ -45,6 +45,17 @@ The command does these steps for the library of each package:
 3. It writes the text of each module to the state directory.
 4. It runs `aihc flatten` for each package with a Template Haskell splice or a quasi-quote.
 
+The corpus does not contain these packages, because their libraries do not compile without a tool that aihc does not have:
+
+- A package that uses a GHC plugin.
+  The preparation finds the plugin in the `ghc-options` of the library or in the pragmas of a module.
+- A package that needs the output of its custom `Setup.hs`.
+  The table `needsCustomSetup` in `Aihc.Dev.Stackage.Snapshot` names these packages.
+  Most packages with a custom `Setup.hs` do not need its output, thus they stay in the corpus.
+- Each package above such a package.
+
+The preparation prints the names of the packages that it leaves out.
+
 A splice runs compiled code.
 Thus step 4 compiles the dependencies of the package.
 The corpus then has the text with no splices, and a measured run needs no code generation.

@@ -11,6 +11,8 @@ module Aihc.Dev.Stackage.Snapshot
     parseGlobalHints,
     PlannedPackage (..),
     planSnapshot,
+    withoutPackages,
+    needsCustomSetup,
   )
 where
 
@@ -230,3 +232,33 @@ planSnapshot platform coreLibraries givenFlags descriptions = ordered (settle Ma
         primitive = mkPackageName "aihc-prim"
 
     ordered planned = concatMap flattenSCC (stronglyConnComp [(package, plannedPackageName package, plannedPackageDependencies package) | package <- planned])
+
+-- | Remove packages from a plan, and also each package above them. The plan
+-- is in dependency order. The second result is the names that are gone.
+withoutPackages :: Set PackageName -> [PlannedPackage] -> ([PlannedPackage], Set PackageName)
+withoutPackages unwanted planned = (filter ((`Set.notMember` gone) . plannedPackageName) planned, gone)
+  where
+    gone = grow (Set.intersection unwanted (Set.fromList (map plannedPackageName planned)))
+    -- Packages can depend on each other through their sub-libraries, thus
+    -- one pass in dependency order is not always sufficient.
+    grow found
+      | next == found = found
+      | otherwise = grow next
+      where
+        next = foldl' add found planned
+        add below package
+          | any (`Set.member` below) (plannedPackageDependencies package) = Set.insert (plannedPackageName package) below
+          | otherwise = below
+
+-- | The packages whose library does not compile without the output of their
+-- @Setup.hs@, and what is missing. The preparation runs no @Setup.hs@. Most
+-- packages with a custom @Setup.hs@ compile without it, and they stay in
+-- the corpus.
+needsCustomSetup :: Map PackageName Text
+needsCustomSetup =
+  Map.fromList
+    [ (mkPackageName "ghc-paths", "the CPP macros with the paths of GHC"),
+      (mkPackageName "nix-paths", "the CPP macros with the paths of the Nix tools"),
+      (mkPackageName "ogma-language-smv", "the modules that BNFC makes"),
+      (mkPackageName "proto-lens-protobuf-types", "the modules that protoc makes")
+    ]

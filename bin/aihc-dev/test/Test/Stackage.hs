@@ -6,7 +6,7 @@ import Aihc.Dev.Stackage.Prepare (PrepareOptions (..), applyHiddenNames, failure
 import Aihc.Dev.Stackage.Queue (runBuilds)
 import Aihc.Dev.Stackage.Report
 import Aihc.Dev.Stackage.Snapshot
-import Aihc.Hackage.Package (Arch (..), OS (..), mkPackageName, parsePackageDescription, unPackageName)
+import Aihc.Hackage.Package (Arch (..), OS (..), mkFlagAssignment, mkPackageName, parsePackageDescription, unPackageName)
 import Aihc.Native (Amd64Level (..), NativeTarget (..))
 import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
 import Aihc.Parser.Syntax (Extension (..))
@@ -93,6 +93,14 @@ stackageTests =
           [("below", []), ("top", ["below"])]
           [(unPackageName (plannedPackageName package), map unPackageName (plannedPackageDependencies package)) | package <- planned]
         assertEqual "the absent packages" [["aihc-prim"], ["aihc-prim"]] [map unPackageName (plannedPackageAbsent package) | package <- planned],
+      -- Defect: a package stays in the corpus although a package below it
+      -- is not there, and then all its modules fail.
+      testCase "a package leaves the corpus with the packages above it" $ do
+        let package name below = PlannedPackage (mkPackageName name) (mkFlagAssignment []) Set.empty (map mkPackageName below) []
+            planned = [package "low" [], package "plugin-user" ["low"], package "middle" ["plugin-user"], package "top" ["low", "middle"], package "other" ["low"]]
+            (kept, gone) = withoutPackages (Set.fromList [mkPackageName "plugin-user", mkPackageName "unknown"]) planned
+        assertEqual "the packages that stay" ["low", "other"] (map (unPackageName . plannedPackageName) kept)
+        assertEqual "the packages that leave" ["middle", "plugin-user", "top"] (map unPackageName (Set.toAscList gone)),
       -- Defects: a flat module uses a constructor that its module hides, or
       -- the new export makes a name of a different module ambiguous.
       testCase "a hidden name is an export, and an open import hides it if necessary" $ do
