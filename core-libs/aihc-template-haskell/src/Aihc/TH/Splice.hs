@@ -513,13 +513,15 @@ data Term
     TermWildcard
 
 -- | The term of a type. A kind annotation and parentheses have no effect
--- on the result. The list constructor has one form, as 'ListT'.
+-- on the result. The list constructor has one form, as 'ListT'. The boxed
+-- tuple with one element is the type @Solo@ of @GHC.Tuple@, as in GHC.
 term :: Bool -> Type -> Term
 term side ty =
   case ty of
     VarT name -> TermVariable side name
     ConT name
       | nameBase name == "[]" -> TermConstant (show ListT)
+      | nameBase name == "Solo", nameModule name == Just "GHC.Tuple" -> TermConstant (show (TupleT 1))
       | otherwise -> TermName False (nameModule name) (nameBase name)
     PromotedT name -> TermName True (nameModule name) (nameBase name)
     AppT function argument -> TermApplication (term side function) (term side argument)
