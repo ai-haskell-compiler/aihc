@@ -1829,10 +1829,7 @@ quotedDeclaration dynamic binders = declaration
               constructor'' <- constructor constructor'
               clauses <- mapM derivingClause (R.newtypeDeclDeriving newtypeDecl)
               pure [call "newtypeD" [call "cxt" [EList context], name, EList parameters, maybeExpression kind, constructor'', EList clauses]]
-        R.DeclDataFamilyDecl familyDecl -> do
-          (name, parameters) <- typeHead (R.dataFamilyDeclHead familyDecl)
-          kind <- traverse (quotedType dynamic binders) (R.dataFamilyDeclKind familyDecl)
-          pure [call "dataFamilyD" [name, EList parameters, maybeExpression kind]]
+        R.DeclDataFamilyDecl familyDecl -> pure <$> dataFamilyDeclaration familyDecl
         R.DeclDataFamilyInst dataInstance -> pure <$> dataFamilyInstance dataInstance
         R.DeclTypeFamilyInst familyInstance -> pure <$> typeFamilyInstance familyInstance
         R.DeclPragma pragma -> inlinePragma pragma
@@ -1990,10 +1987,7 @@ quotedDeclaration dynamic binders = declaration
         R.ClassItemDefault valueDecl -> pure <$> valueDeclaration valueDecl
         R.ClassItemPragma pragma -> inlinePragma pragma
         R.ClassItemTypeFamilyDecl familyDecl -> pure <$> typeFamilyDeclaration familyDecl
-        R.ClassItemDataFamilyDecl familyDecl -> do
-          (name, parameters) <- typeHead (R.dataFamilyDeclHead familyDecl)
-          kind <- traverse (quotedType dynamic binders) (R.dataFamilyDeclKind familyDecl)
-          pure [call "dataFamilyD" [name, EList parameters, maybeExpression kind]]
+        R.ClassItemDataFamilyDecl familyDecl -> pure <$> dataFamilyDeclaration familyDecl
         R.ClassItemDefaultTypeInst familyInstance -> pure <$> typeFamilyInstance familyInstance
     -- One fixity declaration for each operator, with the same fixity. A
     -- fixity with no precedence has the precedence 9, as in GHC. The
@@ -2061,6 +2055,10 @@ quotedDeclaration dynamic binders = declaration
       | not (T.null text), T.all (`elem` ['0' .. '9']) text = Just (read (T.unpack text))
       | otherwise = Nothing
     -- A data instance or a newtype instance.
+    dataFamilyDeclaration familyDecl = do
+      (name, parameters) <- typeHead (R.dataFamilyDeclHead familyDecl)
+      kind <- traverse (quotedType dynamic binders) (R.dataFamilyDeclKind familyDecl)
+      pure (call "dataFamilyD" [name, EList parameters, maybeExpression kind])
     dataFamilyInstance dataInstance = do
       forall' <- forallBinders (R.dataFamilyInstForall dataInstance)
       instanceHead <- quotedType dynamic binders (R.dataFamilyInstHead dataInstance)
