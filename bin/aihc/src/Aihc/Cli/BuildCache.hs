@@ -201,44 +201,23 @@ readCacheSettings storeRoot = do
         contents <- TIO.readFile configPath
         either (\message -> ioError (userError (configPath <> ": " <> hideSourceLines message))) pure (parseToml configPath contents)
       else pure Map.empty
-  let local = case Map.lookup "local" table of
+  let section name = case Map.lookup name table of
         Just (Table values) -> values
         _ -> Map.empty
-  maxSize <- case Map.lookup "max-size" local of
-    Nothing -> pure defaultMaxSize
-    Just (String text) -> either (configError configPath) pure (parseSize (T.unpack text))
-    Just _ -> configError configPath "max-size must be a string, such as \"10GiB\""
-  grace <- case Map.lookup "grace-period" local of
-    Nothing -> pure defaultGracePeriod
-    Just (String text) -> either (configError configPath) pure (parseDuration (T.unpack text))
-    Just _ -> configError configPath "grace-period must be a string, such as \"1h\""
-  configuredPath <- case Map.lookup "path" local of
-    Nothing -> pure Nothing
-    Just (String text) -> Just <$> expandHome (T.unpack text)
-    Just _ -> configError configPath "path must be a string"
-  enabled <- case Map.lookup "enabled" local of
-    Nothing -> pure True
-    Just (Bool value) -> pure value
-    Just _ -> configError configPath "enabled must be true or false"
-  let remoteTable = case Map.lookup "remote" table of
-        Just (Table values) -> values
-        _ -> Map.empty
-  configuredRemote <- case Map.lookup "url" remoteTable of
-    Nothing -> pure Nothing
-    Just (String text) -> pure (Just (T.unpack text))
-    Just _ -> configError configPath "the url of [remote] must be a string"
-  configuredWrite <- case Map.lookup "write" remoteTable of
-    Nothing -> pure False
-    Just (Bool value) -> pure value
-    Just _ -> configError configPath "the write of [remote] must be true or false"
-  configuredPublicUrl <- case Map.lookup "public-url" remoteTable of
-    Nothing -> pure Nothing
-    Just (String text) -> pure (Just (T.unpack text))
-    Just _ -> configError configPath "the public-url of [remote] must be a string"
-  storePackages <- case Map.lookup "store-packages" remoteTable of
-    Nothing -> pure True
-    Just (Bool value) -> pure value
-    Just _ -> configError configPath "the store-packages of [remote] must be true or false"
+      local = section "local"
+      remoteTable = section "remote"
+      -- The value of a key, or the default when the table does not have it.
+      setting values key initial message decode =
+        maybe (pure initial) (fromMaybe (configError configPath message) . decode) (Map.lookup key values)
+      parsed parse value = either (configError configPath) pure . parse . T.unpack <$> string value
+  maxSize <- setting local "max-size" defaultMaxSize "max-size must be a string, such as \"10GiB\"" (parsed parseSize)
+  grace <- setting local "grace-period" defaultGracePeriod "grace-period must be a string, such as \"1h\"" (parsed parseDuration)
+  configuredPath <- setting local "path" Nothing "path must be a string" (fmap (fmap Just . expandHome . T.unpack) . string)
+  enabled <- setting local "enabled" True "enabled must be true or false" (fmap pure . bool)
+  configuredRemote <- setting remoteTable "url" Nothing "the url of [remote] must be a string" (fmap (pure . Just . T.unpack) . string)
+  configuredWrite <- setting remoteTable "write" False "the write of [remote] must be true or false" (fmap pure . bool)
+  configuredPublicUrl <- setting remoteTable "public-url" Nothing "the public-url of [remote] must be a string" (fmap (pure . Just . T.unpack) . string)
+  storePackages <- setting remoteTable "store-packages" True "the store-packages of [remote] must be true or false" (fmap pure . bool)
   remoteVariable <- lookupEnv "AIHC_CACHE_REMOTE"
   publicUrlVariable <- lookupEnv "AIHC_CACHE_PUBLIC_URL"
   readOnly <- fmap (map toLower) <$> lookupEnv "AIHC_CACHE_READONLY"
@@ -270,6 +249,12 @@ readCacheSettings storeRoot = do
       }
   where
     configError path message = ioError (userError (path <> ": " <> message))
+    string value = case value of
+      String text -> Just text
+      _ -> Nothing
+    bool value = case value of
+      Bool flag -> Just flag
+      _ -> Nothing
     -- A syntax error shows the source line after its number and a bar. The
     -- line can have the URL of the remote store with a password. The
     -- message also has the line number and the column, so they are enough.
