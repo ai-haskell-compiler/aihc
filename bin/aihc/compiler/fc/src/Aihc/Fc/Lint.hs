@@ -1046,10 +1046,11 @@ coercionEndpoints env coercion =
 -- can take more arguments: @Param n f a@ with @f :: k0 -> Type@.
 --
 -- The check of each endpoint uses the kind that the header gives on the side
--- of that endpoint. The two kinds can be different: a dependent binder, as the kind argument @t@ of @C \@t
--- m@, takes the left endpoint on the left side and the right endpoint on
--- the right side. A proof of @t ~ 'KN@ and of @m ~ 'MN@ then relates @C
--- \@t m@, where @m :: Method t@, to @C \@'KN 'MN@.
+-- of that endpoint. The two kinds can be different: a dependent binder, as
+-- the kind argument @t@ of @C \@t m@, takes the left endpoint on the left
+-- side and the right endpoint on the right side. A proof of @t ~ 'KN@ and
+-- of @m ~ 'MN@ then relates @C \@t m@, where @m :: Method t@, to
+-- @C \@'KN 'MN@.
 checkTyConCoercion :: TypeEnv -> Type -> [(Type, Type)] -> Either LintError ()
 checkTyConCoercion env header = go header header
   where
