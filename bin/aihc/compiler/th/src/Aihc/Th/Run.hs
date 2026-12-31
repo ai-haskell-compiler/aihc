@@ -99,11 +99,9 @@ data SpliceEnvironment = SpliceEnvironment
 runSpliceClosure :: ((ByteString -> IO ByteString) -> IO [ByteString]) -> SpliceEnvironment -> Int -> NameLookup -> LocalFacts -> LocalFixity -> IO (Tree, SpliceResult)
 runSpliceClosure runClosure environment index lookupName localFacts localFixity = do
   splice <- spliceAt request index
-  let reify answer global = localFacts answer global >>= maybe (spliceEnvironmentFacts environment answer global) pure
-      fixity global = localFixity global >>= maybe (spliceEnvironmentFixity environment global) (pure . Right)
   requests <- newIORef []
   let location = spliceLocation request (join (lookup index (zip [0 ..] (spliceRequestSpans request))))
-  outcome <- try (runClosure (answerRequest fromGuest toGuest lookupName reify fixity (spliceEnvironmentPutDoc environment) (spliceEnvironmentGetDoc environment) (spliceEnvironmentTempFile environment) (spliceEnvironmentForeignSource environment) (spliceEnvironmentAddDependentFile environment) request location requests))
+  outcome <- try (runClosure (answerRequest environment lookupName localFacts localFixity location requests))
   made <- reverse <$> readIORef requests
   forM_ [message | RequestReport False message <- made] (spliceEnvironmentWarn environment)
   -- A report of an error is the cause of a failure of the closure, so the
@@ -112,7 +110,7 @@ runSpliceClosure runClosure environment index lookupName localFacts localFixity 
     (Just message, _) -> ioError (userError (T.unpack message))
     (Nothing, Left failure) -> ioError (userError ("splice " <> show index <> describeRequests made <> ": " <> describeFailure failure))
     (Nothing, Right [message]) -> do
-      resultTree <- either (ioError . userError . T.unpack) (pure . fromGuest) (decodeTree message)
+      resultTree <- either (ioError . userError . T.unpack) (pure . fromGuest environment) (decodeTree message)
       -- The declarations of @addTopDecls@ go with the result of the
       -- splice, so the file of splice results also has them.
       let tree =
@@ -124,9 +122,12 @@ runSpliceClosure runClosure environment index lookupName localFacts localFixity 
     (Nothing, Right messages) -> ioError (userError ("a splice sent " <> show (length messages) <> " messages"))
   where
     request = spliceEnvironmentRequest environment
-    packageIds = spliceEnvironmentPackageIds environment
-    fromGuest = fromSplice packageIds (spliceEnvironmentPrimPackage environment) (spliceEnvironmentGhcInternal environment)
-    toGuest = toSplice (spliceEnvironmentPrimPackage environment)
+
+-- | Replace the package ids of the splice package with the package ids of
+-- the original package in a tree that a splice sent.
+fromGuest :: SpliceEnvironment -> Tree -> Tree
+fromGuest environment =
+  fromSplice (spliceEnvironmentPackageIds environment) (spliceEnvironmentPrimPackage environment) (spliceEnvironmentGhcInternal environment)
 
 -- | The splice at a position of the request.
 spliceAt :: SpliceRequest -> Int -> IO Splice
@@ -339,9 +340,9 @@ describeRequests made =
 -- The reply to @addTempFile@ is an @Either String FilePath@ value. The
 -- reply to a foreign source file is an @Either String ()@ value. The
 -- reply to @addDependentFile@ has no bytes.
-answerRequest :: (Tree -> Tree) -> (Tree -> Tree) -> NameLookup -> (FactsAnswer -> GlobalName -> IO (Either Text Tree)) -> (GlobalName -> IO (Either Text (Maybe OperatorFixity))) -> (Tree -> Text -> IO ()) -> (Tree -> IO (Maybe Text)) -> (Text -> IO (Either Text FilePath)) -> (ForeignSourceLanguage -> Text -> IO (Either Text ())) -> (FilePath -> IO ()) -> SpliceRequest -> Tree -> IORef [Request] -> ByteString -> IO ByteString
-answerRequest fromGuest toGuest lookupName reify fixity putDoc getDoc tempFile foreignSource addDependentFile request location requests bytes =
-  case decodeTree bytes >>= requestFromTree . fromGuest of
+answerRequest :: SpliceEnvironment -> NameLookup -> LocalFacts -> LocalFixity -> Tree -> IORef [Request] -> ByteString -> IO ByteString
+answerRequest environment lookupName localFacts localFixity location requests bytes =
+  case decodeTree bytes >>= requestFromTree . fromGuest environment of
     Right made -> do
       modifyIORef' requests (made :)
       case made of
@@ -370,17 +371,21 @@ answerRequest fromGuest toGuest lookupName reify fixity putDoc getDoc tempFile f
            in pure (encodeTree (toGuest (lookupNameReply scoped (lookupName namespace scoped))))
         RequestExtensions -> pure (encodeTree (extensionsReply (spliceRequestEnabledExtensions request)))
         RequestPutDoc place text -> do
-          mapM_ (`putDoc` text) (docKey place)
+          mapM_ (\key -> spliceEnvironmentPutDoc environment key text) (docKey place)
           pure BS.empty
         RequestGetDoc place -> do
-          found <- maybe (pure Nothing) getDoc (docKey place)
+          found <- maybe (pure Nothing) (spliceEnvironmentGetDoc environment) (docKey place)
           pure (encodeTree (maybe (TreeNode "Nothing" []) (\text -> TreeNode "Just" [TreeString text]) found))
         RequestTopDecls {} -> pure BS.empty
-        RequestAddDependentFile path -> BS.empty <$ addDependentFile path
-        RequestTempFile suffix -> reply (fmap (TreeString . T.pack) <$> tempFile suffix)
-        RequestForeignSource language text -> reply (fmap (const (TreeNode "()" [])) <$> foreignSource language text)
+        RequestAddDependentFile path -> BS.empty <$ spliceEnvironmentAddDependentFile environment path
+        RequestTempFile suffix -> reply (fmap (TreeString . T.pack) <$> spliceEnvironmentTempFile environment suffix)
+        RequestForeignSource language text -> reply (fmap (const (TreeNode "()" [])) <$> spliceEnvironmentForeignSource environment language text)
     Left message -> ioError (userError (T.unpack message))
   where
+    request = spliceEnvironmentRequest environment
+    toGuest = toSplice (spliceEnvironmentPrimPackage environment)
+    reify question global = localFacts question global >>= maybe (spliceEnvironmentFacts environment question global) pure
+    fixity global = localFixity global >>= maybe (spliceEnvironmentFixity environment global) (pure . Right)
     -- The location of documentation with the global name of its
     -- declaration. The location of a module and of an instance has no
     -- name, so it does not change.
