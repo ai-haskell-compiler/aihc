@@ -461,8 +461,7 @@ liftedCoercionOperand :: Expr -> Maybe Expr
 liftedCoercionOperand expr =
   case expr of
     ExForeignCall call [sourceRep, targetRep, _, _] [operand]
-      | foreignCallConvention call == Prim,
-        nameText (foreignCallName call) == "unsafeCoerce#",
+      | calledPrimitive call == Just "unsafeCoerce#",
         isManifestLifted sourceRep,
         isManifestLifted targetRep ->
           Just operand

@@ -425,7 +425,7 @@ coerceUnlifted env call rep target source expr
   | otherwise = Just (ExForeignCall call [rep, rep, source, target] [expr])
 
 isUnsafeCoerce :: ForeignCall -> Bool
-isUnsafeCoerce call = foreignCallConvention call == Prim && nameText (foreignCallName call) == "unsafeCoerce#"
+isUnsafeCoerce call = calledPrimitive call == Just "unsafeCoerce#"
 
 -- | Whether two types are the same after the reduction of synonyms and
 -- type families.

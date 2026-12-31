@@ -494,8 +494,7 @@ simplifyNode env0 expr =
         -- that does not use the token runs no effect of its own, so the
         -- call is its body.
         Nothing
-          | foreignCallConvention call == Prim,
-            nameText (foreignCallName call) == "runRW#",
+          | calledPrimitive call == Just "runRW#",
             [ExLam token body] <- arguments',
             unused (binderName token) body ->
               pure body

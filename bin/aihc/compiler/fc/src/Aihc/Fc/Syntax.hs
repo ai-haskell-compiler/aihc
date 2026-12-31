@@ -36,6 +36,7 @@ module Aihc.Fc.Syntax
     RuleDecl (..),
     RuleActivation (..),
     ForeignCall (..),
+    calledPrimitive,
     ForeignImportDependency (..),
     CallingConvention (..),
     CCallSpec (..),
@@ -307,6 +308,14 @@ data ForeignCall = ForeignCall
     foreignCallType :: Type
   }
   deriving stock (Eq, Ord, Show, Read, Generic)
+
+-- | The name of the primitive that a call uses. A call of a C function has
+-- none.
+calledPrimitive :: ForeignCall -> Maybe Text
+calledPrimitive call =
+  case foreignCallConvention call of
+    Prim -> Just (nameText (foreignCallName call))
+    CCall _ -> Nothing
 
 instance NFData ForeignCall where
   rnf (ForeignCall name convention dependencies ty) = name `seq` rnf convention `seq` rnf dependencies `seq` ty `seq` ()

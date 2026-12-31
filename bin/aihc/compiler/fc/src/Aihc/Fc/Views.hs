@@ -316,7 +316,7 @@ valueLambdas expr =
 isRealWorldToken :: Expr -> Bool
 isRealWorldToken expr =
   case expr of
-    ExForeignCall call [] [] -> foreignCallConvention call == Prim && nameText (foreignCallName call) == "realWorld#"
+    ExForeignCall call [] [] -> calledPrimitive call == Just "realWorld#"
     _ -> False
 
 -- | Whether an expression applies top-level values to types and to other
