@@ -12,6 +12,11 @@
 -- * @$U@, @$Pi A B@, @$Sigma A B@, @$Path A a b@, and @$Glue B covers@ are types.
 -- * @$data coe hcom parameters@ is a data type, with its two operations.
 -- * @$glue parts base@ is a value of a @Glue@ type that has no active face.
+-- * @$composition from to tubes base@ is an @hcom@ in a data type with a
+--   constructor of paths. Such a node, and also a constructor of paths, can have
+--   a true face. Only the operations of the type and @elim@ examine the node.
+--   They give the result for the value of the face, because the checker compared
+--   the two results.
 -- * @$none@, @$active x@, and @$branch face x rest@ are systems. If a face is
 --   true, the system is only the value of that face.
 -- * @$always@ and @$equal r s rest@ are faces. In a system, each @r@ is a
@@ -26,6 +31,8 @@ module Cubical.Library
     parameter,
     keepValue,
     keepBase,
+    keepComposition,
+    each,
   )
 where
 
@@ -33,9 +40,9 @@ import Cubical.Core (Name)
 import Cubical.Open
 
 -- | The library, for the constructors of the program. For each constructor, the
--- list has the number of its fields. There is no number if its fields never
--- contain an interval variable.
-library :: [(Name, Maybe Int)] -> [(Name, [Name], Open)]
+-- list has the number of its fields. It also says if a field can contain an
+-- interval variable.
+library :: [(Name, Int, Bool)] -> [(Name, [Name], Open)]
 library constructors =
   [ ("$replace", ["number", "dim", "value"], replaceIn constructors),
     ("$replaceAll", ["face", "value"], replaceFace),
@@ -57,6 +64,7 @@ library constructors =
     ("$hcom", ["from", "to", "type", "tubes", "value"], hcom),
     (keepValue, ["from", "to", "parameters", "value"], Var "value"),
     (keepBase, ["from", "to", "parameters", "tubes", "value"], Var "value"),
+    (keepComposition, ["from", "to", "parameters", "tubes", "value"], Node "$composition" [Var "from", Var "to", Var "tubes", Var "value"]),
     ("$full", ["number", "system"], fullBranches),
     ("$coeGlue", ["from", "to", "value", "baseLine", "coversLine", "full"], coeGlue)
   ]
@@ -68,12 +76,15 @@ nodes =
     <> [("$" <> name, 1) | name <- ["dim", "next", "when", "active"]]
     <> [("$" <> name, 2) | name <- ["function", "Pi", "Sigma", "Glue", "cover", "glue", "more"]]
     <> [("$" <> name, 3) | name <- ["Path", "data", "equal", "branch"]]
+    <> [("$composition", 4)]
 
 -- | The operations of a data type that has no parameters. A value moves without
--- a change. If the type is plain, a composition is its base.
-keepValue, keepBase :: Name
+-- a change. If the type is plain, a composition is its base. If the type has a
+-- constructor of paths, a composition is a value.
+keepValue, keepBase, keepComposition :: Name
 keepValue = "$keepValue"
 keepBase = "$keepBase"
+keepComposition = "$keepComposition"
 
 -- Numbers, interval expressions, and faces
 
@@ -155,28 +166,27 @@ mentions =
 replace :: Open -> Open -> Open -> Open
 replace number dim value = Direct "$replace" [number, dim, value]
 
-replaceIn :: [(Name, Maybe Int)] -> Open
+replaceIn :: [(Name, Int, Bool)] -> Open
 replaceIn constructors =
   Match (Var "value") $
     [ ("$function", ["call", "again"], Enter (Var "again") [Var "number", Var "dim"]),
       ("$0", [], Var "value"),
       ("$1", [], Var "value"),
       ("$dim", ["found"], test (Direct "$equalNumber" [Var "found", Var "number"]) (Var "dim") (Var "value")),
-      ("$Glue", ["a", "b"], Direct "$typeOfGlue" [inside "a", inside "b"]),
-      ("$glue", ["a", "b"], Direct "$valueOfGlue" [inside "a", inside "b"]),
+      parts "$Glue" 2 (Direct "$typeOfGlue"),
+      parts "$glue" 2 (Direct "$valueOfGlue"),
       ("$branch", ["face", "a", "rest"], Direct "$extend" [inside "face", Operation ["solved"] (Direct "$replaceAll" [Var "solved", inside "a"]), inside "rest"])
     ]
-      <> [ parts name count
+      <> [ parts name count (Node name)
          | (name, count) <-
-             [("$pair", 2), ("$U", 0), ("$Pi", 2), ("$Sigma", 2), ("$Path", 3), ("$cover", 2), ("$none", 0), ("$active", 1), ("$always", 0), ("$equal", 3), ("$end", 0), ("$more", 2), ("$erased", 0)]
+             [("$pair", 2), ("$U", 0), ("$Pi", 2), ("$Sigma", 2), ("$Path", 3), ("$cover", 2), ("$none", 0), ("$active", 1), ("$always", 0), ("$equal", 3), ("$end", 0), ("$more", 2), ("$erased", 0), ("$composition", 4)]
          ]
       <> [("$data", ["coe", "hcom", "a"], Node "$data" [Var "coe", Var "hcom", inside "a"])]
-      <> [maybe (name, [], Var "value") (parts name) count | (name, count) <- constructors]
+      <> [if open then parts name count (Node name) else (name, fields count, Var "value") | (name, count, open) <- constructors]
   where
     inside name = replace (Var "number") (Var "dim") (Var name)
-    parts name count =
-      let fields = ["field" <> show index | index <- [1 .. count]]
-       in (name, fields, if null fields then Var "value" else Node name (map inside fields))
+    parts name count make = (name, fields count, if count == 0 then Var "value" else make (map inside (fields count)))
+    fields count = ["field" <> show index | index <- [1 .. count]]
 
 -- | Do the replacements of a solved face.
 replaceFace :: Open

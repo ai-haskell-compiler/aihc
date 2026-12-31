@@ -27,6 +27,7 @@ import Cubical.Open
 import Cubical.Signature
 import Data.Either (fromRight)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (catMaybes)
 
 -- | What a binder gives to the term below it.
 data Binding
@@ -81,20 +82,18 @@ translate signature own = go
           unless (own == Just name) . void $ dataOperations signature name
           parameters' <- traverse (go bindings) [parameter | ((Run, _, _), parameter) <- zip (dataParameters info) parameters]
           Right (dataType signature name parameters')
-        Con name _ arguments dims
-          | null dims -> do
-              let (owner, info) = lookupConstructor signature name
-              supported signature owner
-              Node name <$> traverse (go bindings) [argument | (ArgInfo {argMode = Run}, argument) <- zip (conArguments info) arguments]
-          | otherwise -> fault ("`" <> name <> "` is a constructor of paths.")
-        Elim name _ _ methods value
+        Con name _ arguments dims -> do
+          let (_, constructor) = lookupConstructor signature name
+          arguments' <- traverse (go bindings) [value | (argument, value) <- zip (conArguments constructor) arguments, argMode argument == Run]
+          Right (Node name (arguments' <> map (interval bindings) dims))
+        Elim name _ motive methods value
           | null (dataConstructors info), not (dataPartial info) -> Right Impossible
           | otherwise -> do
-              supported signature name
               let self = "elim_" <> show (length bindings)
-                  argument = "value_" <> show (length bindings)
+                  argument = unique bindings "value"
               alternatives <- sequence [method bindings self constructor body | (constructor, body) <- zip (dataConstructors info) methods]
-              Repeat self argument (Match (Var argument) alternatives) <$> go bindings value
+              forComposition <- if dataHigher info then pure <$> compositionMethod bindings name self motive else Right []
+              Repeat self argument (Match (Var argument) (alternatives <> forComposition)) <$> go bindings value
           where
             info = lookupData signature name
         Coe from to hint line value -> do
@@ -131,35 +130,58 @@ translate signature own = go
       where
         variable = unique bindings name
 
-    -- A method is a function of the arguments, and then of the results for the
-    -- recursive arguments.
+    -- A method is a function of the arguments, then of the results for the
+    -- recursive arguments, and then of the interval arguments.
     method bindings self constructor body = do
-      let arguments = conArguments constructor
-          fields = [(argMode argument, unique bindings ("field" <> show index)) | (index, argument) <- zip [0 :: Int ..] arguments]
-          values = [if mode == Run then Just (Var field) else Nothing | (mode, field) <- fields]
-          results = [recur self (argType argument) <$> value | (argument, value) <- zip arguments values, argRecursive argument]
-      body' <- under bindings (values <> results) body
-      Right (conName constructor, [field | (Run, field) <- fields], body')
-    under bindings values body =
-      case (values, body) of
-        (value : rest, Lam _ (Hint name) (Scope inner)) -> do
+      let Fields arguments dims = mapFields (unique bindings) (fieldsOf constructor)
+          values = map (fmap Var) arguments
+          results = [recur self (argType argument) <$> value | (argument, value) <- zip (conArguments constructor) values, argRecursive argument]
+      body' <- under bindings (values <> results) (map Var dims) body
+      Right (conName constructor, fieldNames (Fields arguments dims), body')
+    under bindings values dims body =
+      case (values, dims, body) of
+        (value : rest, _, Lam _ (Hint name) (Scope inner)) -> do
           let variable = unique bindings name
-          inner' <- under (Value name (Var variable <$ value) : bindings) rest inner
+          inner' <- under (Value name (Var variable <$ value) : bindings) rest dims inner
           Right (maybe id (Let variable) value inner')
-        ([], _) -> go bindings body
+        ([], dim : rest, PathLam _ (Scope inner)) -> under (Interval dim : bindings) [] rest inner
+        ([], [], _) -> go bindings body
         _ -> error "aihc-cubical: a method has too few binders"
 
-    interval bindings dim =
-      case dim of
-        Zero -> Node "$0" []
-        One -> Node "$1" []
-        DimBound index | Interval value : _ <- drop index bindings -> value
-        _ -> error "aihc-cubical: an interval variable has no binder"
+    -- The result for a composition is a composition of the results. The type of
+    -- the result can use the value, thus the result moves along the motive.
+    compositionMethod bindings name self motive = do
+      motive' <- because ("The result type of `elim` for `" <> name <> "` must be run-time code.") (go bindings motive)
+      let fields@[from, to, tubes, base] = map (unique bindings) ["from", "to", "tubes", "base"]
+          at = unique bindings "at"
+          again value = Direct self [value]
+      Right
+        ( "$composition",
+          fields,
+          com
+            (Var from)
+            (Var to)
+            (Lambda at (At motive' (Node "$composition" [Var from, Var at, Var tubes, Var base])))
+            (each (Var tubes) "tube" (Lambda "k" (again (At (Var "tube") (Var "k")))))
+            (again (Var base))
+        )
 
     erased = Node "$erased" []
 
+interval :: [Binding] -> Dim -> Open
+interval bindings dim =
+  case dim of
+    Zero -> Node "$0" []
+    One -> Node "$1" []
+    DimBound index | Interval value : _ <- drop index bindings -> value
+    _ -> error "aihc-cubical: an interval variable has no binder"
+
 fault :: String -> Either [String] a
 fault reason = Left [reason]
+
+-- | Give one more reason after the reasons of the fault.
+because :: String -> Either [String] a -> Either [String] a
+because reason = either (Left . (<> [reason])) Right
 
 -- | A name that is different for each variable in scope.
 unique :: [a] -> Name -> Name
@@ -178,73 +200,128 @@ recur self = go (0 :: Int)
       where
         below body change = let variable = "under" <> show depth in Lambda variable (go (depth + 1) body (change (Var variable)))
 
--- | Univalent code cannot use a data type with a constructor of paths.
-supported :: Signature -> Name -> Either [String] ()
-supported signature name
-  | dataHigher (lookupData signature name) = fault ("The data type `" <> name <> "` has a constructor of paths.")
-  | otherwise = Right ()
+-- | The names for the fields of a constructor: its arguments, and its interval
+-- arguments. An erased argument has no field.
+data Fields = Fields [Maybe Name] [Name]
+
+fieldsOf :: ConInfo -> Fields
+fieldsOf constructor =
+  Fields
+    [if argMode argument == Run then Just ("field" <> show index) else Nothing | (index, argument) <- zip [0 :: Int ..] (conArguments constructor)]
+    ["dim" <> show index | (index, _) <- zip [0 :: Int ..] (conDims constructor)]
+
+mapFields :: (Name -> Name) -> Fields -> Fields
+mapFields change (Fields arguments dims) = Fields (map (fmap change) arguments) (map change dims)
+
+fieldNames :: Fields -> [Name]
+fieldNames (Fields arguments dims) = catMaybes arguments <> dims
+
+parameterModes :: DataInfo -> [Mode]
+parameterModes info = [mode | (mode, _, _) <- dataParameters info]
 
 -- Data types
 
 -- | A data type as a value: its operations and its run-time parameters.
 dataType :: Signature -> Name -> [Open] -> Open
-dataType signature name parameters = Node "$data" [move, base, foldr (\value rest -> Node "$more" [value, rest]) (Node "$end" []) parameters]
+dataType signature name parameters = dataNode signature name (foldr (\value rest -> Node "$more" [value, rest]) (Node "$end" []) parameters)
+
+dataNode :: Signature -> Name -> Open -> Open
+dataNode signature name parameters = Node "$data" [Known move, Known base, parameters]
   where
-    move = Known (if null parameters then keepValue else moveName name)
-    base = Known (if plain signature 0 (Data name []) && null (dataParameters (lookupData signature name)) then keepBase else composeName name)
+    info = lookupData signature name
+    move = if Run `elem` parameterModes info then moveName name else keepValue
+    base
+      | dataHigher info = keepComposition
+      | null (dataParameters info), plain signature 0 (Data name []) = keepBase
+      | otherwise = composeName name
 
 moveName, composeName :: Name -> Name
 moveName = (<> "$coe")
 composeName = (<> "$hcom")
 
--- | The functions that do @coe@ and @hcom@ in a data type.
+-- | The functions that do @coe@ and @hcom@ in a data type, if 'dataNode' uses them.
 dataOperations :: Signature -> Name -> Either [String] [(Name, Code)]
-dataOperations signature name = do
-  supported signature name
-  moves <- traverse move constructors
-  compositions <- traverse composition constructors
-  Right $
-    directDefinition (moveName name) ["from", "to", "parameters", "value"] (Match (Var "value") moves)
-      <> directDefinition (composeName name) ["from", "to", "parameters", "tubes", "value"] (Match (Var "value") compositions)
+dataOperations signature name =
+  (<>)
+    <$> operation (Run `elem` parameterModes info) moveName [] ((<> [moveComposition | dataHigher info]) <$> traverse move constructors)
+    <*> operation (not (dataHigher info)) composeName ["tubes"] (traverse compose constructors)
   where
     info = lookupData signature name
     constructors = dataConstructors info
+    operation necessary nameOf more alternatives
+      | necessary = directDefinition (nameOf name) (["from", "to", "parameters"] <> more <> ["value"]) . Match (Var "value") <$> alternatives
+      | otherwise = Right []
 
-    move constructor = arguments constructor (\at -> At (Var "parameters") at) $ \_ ty value _ to ->
-      Direct "$coe" [Var "from", to, ty, value]
-    composition constructor = arguments constructor (const (Var "parameters")) $ \argument ty value index to ->
-      let tube body = Direct "$map" [Lambda "tube" (Lambda "k" (body (field constructor index (At (Var "tube") (Var "k"))))), Var "tubes"]
-       in if argDependent argument
-            then com (Var "from") to ty (tube id) value
-            else Direct "$hcom" [Var "from", to, At ty to, tube id, value]
-    field constructor index value = Match value [(conName constructor, names constructor, Var ("field" <> show index))]
-    names constructor = ["field" <> show index | (index, argument) <- zip [0 :: Int ..] (conArguments constructor), argMode argument == Run]
+    move constructor = do
+      let Fields _ dimNames = fieldsOf constructor
+          dims = map Var dimNames
+      (bound, argumentsAt) <- argumentLines constructor (At (Var "parameters")) (\_ ty value _ to -> Direct "$coe" [Var "from", to, ty, value])
+      ends <- boundary constructor (parameterValues (At (Var "parameters") (Var "k")) <> argumentsAt (Var "k")) dims
+      let made = Node (conName constructor) (catMaybes (argumentsAt (Var "to")) <> dims)
+          -- The boundary of this value is not the result for the boundary. The
+          -- tubes connect them.
+          repaired = Node "$composition" [Var "to", Var "from", System [(face, Lambda "k" (moveFrom (Var "k") end)) | (face, end) <- ends], made]
+      Right
+        ( conName constructor,
+          fieldNames (fieldsOf constructor),
+          bound (if null dims then made else repaired)
+        )
+    moveComposition =
+      ( "$composition",
+        ["start", "end", "tubes", "base"],
+        Node "$composition" [Var "start", Var "end", each (Var "tubes") "tube" (Lambda "k" (moveFrom (Var "from") (At (Var "tube") (Var "k")))), moveFrom (Var "from") (Var "base")]
+      )
+    moveFrom from value = Direct "$coe" [from, Var "to", Lambda "m" (dataNode signature name (At (Var "parameters") (Var "m"))), value]
 
-    -- The result has the same constructor. Each argument becomes a line,
-    -- because the type of a later argument can use it.
-    arguments constructor parametersAt step = do
-      lines' <- go [] (zip [0 :: Int ..] (conArguments constructor))
-      let result = Node (conName constructor) [At (Var line) (Var "to") | (line, _) <- lines']
-      Right (conName constructor, names constructor, foldr (uncurry Let) result lines')
+    compose constructor = do
+      let names = fieldNames (fieldsOf constructor)
+          field index value = Match value [(conName constructor, names, Var index)]
+      (bound, argumentsAt) <- argumentLines constructor (const (Var "parameters")) $ \argument ty value index to ->
+        let tube body = each (Var "tubes") "tube" (Lambda "k" (body (field index (At (Var "tube") (Var "k")))))
+         in if argDependent argument
+              then com (Var "from") to ty (tube id) value
+              else Direct "$hcom" [Var "from", to, At ty to, tube id, value]
+      Right (conName constructor, names, bound (Node (conName constructor) (catMaybes (argumentsAt (Var "to")))))
+
+    -- Each argument becomes a line, because the type of a later argument can use
+    -- it. The result has the definitions of the lines, and the arguments at a
+    -- point of the lines.
+    argumentLines constructor parametersAt step = go [] [] (zip arguments (conArguments constructor))
       where
-        go _ [] = Right []
-        go before ((index, argument) : rest)
-          | argMode argument == Erased = go (before <> [Nothing]) rest
-          | otherwise = do
-              let run = [mode | (mode, _, _) <- dataParameters info]
-                  parameterValues = snd (foldl number (0, []) run)
-                  number (count, found) mode
-                    | mode == Run = (count + 1 :: Int, found <> [Just (parameter count (parametersAt (Var "at")))])
-                    | otherwise = (count, found <> [Nothing])
-                  values = parameterValues <> [(`At` Var "at") . Var <$> value | value <- before]
-              ty <- argumentType values (argType argument)
-              let line = "line" <> show index
-                  body = Lambda "m" (step argument (Lambda "at" ty) (Var ("field" <> show index)) index (Var "m"))
-              ((line, body) :) <$> go (before <> [Just line]) rest
-    argumentType values term = below [] values term
-    below bindings values term =
-      case (values, term) of
-        (value : rest, Lam _ (Hint binder) (Scope body)) -> below (Value binder value : bindings) rest body
+        Fields arguments _ = fieldsOf constructor
+        go found made [] = Right (\result -> foldr (uncurry Let) result made, at found)
+        go found made ((Nothing, _) : rest) = go (found <> [Nothing]) made rest
+        go found made ((Just field, argument) : rest) = do
+          ty <- below [] (parameterValues (parametersAt (Var "at")) <> at found (Var "at")) [] (argType argument)
+          let line = field <> "Line"
+          go (found <> [Just line]) (made <> [(line, Lambda "m" (step argument (Lambda "at" ty) (Var field) field (Var "m")))]) rest
+        at found point = [(`At` point) . Var <$> line | line <- found]
+
+    parameterValues parameters = snd (foldl number (0, []) (parameterModes info))
+      where
+        number (count, found) mode
+          | mode == Run = (count + 1, found <> [Just (parameter count parameters)])
+          | otherwise = (count, found <> [Nothing])
+
+    -- The value on each face. The first values are the parameters, and then the
+    -- arguments follow.
+    boundary constructor values dims =
+      because ("The boundary of `" <> conName constructor <> "` must be run-time code.") (traverse end (conBoundary constructor))
+      where
+        end (face, body) = (,) [(dim left, dim right) | (left, right) <- face] <$> below [] values dims (closed body)
+        dim expression =
+          case expression of
+            DimFree variable -> dims !! (variable - length values)
+            _ -> interval [] expression
+        hints = [hint | (_, hint, _) <- dataParameters info] <> map argHint (conArguments constructor)
+        closed body = foldr closeArgument (foldr closeInterval body (zip [length values ..] (conDims constructor))) (zip [0 ..] hints)
+        closeArgument (variable, hint) = Lam Run hint . closeTerm variable
+        closeInterval (variable, hint) = PathLam hint . closeDim variable
+
+    below bindings values dims term =
+      case (values, dims, term) of
+        (value : rest, _, Lam _ (Hint binder) (Scope body)) -> below (Value binder value : bindings) rest dims body
+        ([], dim : rest, PathLam _ (Scope body)) -> below (Interval dim : bindings) [] rest body
         _ -> translate signature (Just name) bindings term
 
 -- The boundary between usual code and univalent code
@@ -333,27 +410,33 @@ runTimeProgram :: Signature -> Program
 runTimeProgram signature =
   Program
     { programDefinitions =
-        concatMap definitions (Map.toList (entries signature))
-          <> concat [directDefinition name parameters body | (name, parameters, body) <- library (map summary constructors)]
+        concat [[(name, found) | Just found <- [code]] <> complete other | (name, code, other) <- definitions]
+          <> complete (concat [directDefinition name parameters body | (name, parameters, body) <- library (map summary constructors)])
           <> equivalences,
-      programConstructors = [(name, modes) | (_, name, modes) <- constructors] <> [(name, replicate count Run) | (name, count) <- nodes]
+      programConstructors = Map.toList modes <> [(name, replicate count Run) | (name, count) <- nodes]
     }
   where
-    definitions (name, entry) =
-      case entry of
-        Definition {definitionCode = code, definitionUnivalent = other} -> [(name, found) | Right found <- [code]] <> fromRight [] other
-        PartialDefinition {partialCode = code, partialUnivalent = other} -> [(name, found) | Just found <- [code]] <> fromRight [] other
-        DataType _ -> fromRight [] (dataOperations signature name)
-        ConstructorOf _ -> []
-    constructors =
-      [ (name, conName constructor, map argMode (conArguments constructor))
-      | (name, DataType info) <- Map.toList (entries signature),
-        constructor <- dataConstructors info,
-        null (conDims constructor)
+    definitions =
+      [ case entry of
+          Definition {definitionCode = code, definitionUnivalent = other} -> (name, either (const Nothing) Just code, fromRight [] other)
+          PartialDefinition {partialCode = code, partialUnivalent = other} -> (name, code, fromRight [] other)
+          DataType _ -> (name, Nothing, fromRight [] (dataOperations signature name))
+          ConstructorOf _ -> (name, Nothing, [])
+      | (name, entry) <- Map.toList (entries signature)
       ]
-    summary (owner, name, modes)
-      | null (dataParameters (lookupData signature owner)), plain signature 0 (Data owner []) = (name, Nothing)
-      | otherwise = (name, Just (length (filter (== Run) modes)))
+    -- Usual code and univalent code use the same constructors.
+    complete = map (fmap (withErased (\name -> Map.findWithDefault [] name modes)))
+    modes =
+      Map.fromList
+        [ (conName constructor, map argMode (conArguments constructor) <> map (const Run) (conDims constructor))
+        | (_, constructor) <- constructors
+        ]
+    constructors = [(owner, constructor) | (owner, DataType info) <- Map.toList (entries signature), constructor <- dataConstructors info]
+    summary (owner, constructor) =
+      ( conName constructor,
+        length (fieldNames (fieldsOf constructor)),
+        not (null (dataParameters (lookupData signature owner)) && plain signature 0 (Data owner []))
+      )
 
 -- | The types that the rule for @Glue@ needs, as functions.
 equivalences :: [(Name, Code)]

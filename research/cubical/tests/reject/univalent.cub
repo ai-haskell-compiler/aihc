@@ -4,16 +4,21 @@ univalent def castLine (erased p : Bool = Bool) (x : Bool) : Bool := cast Bool B
 erased def hidden : Bool = Bool := notPath
 univalent def definition : Bool := cast Bool Bool hidden true
 
--- Univalent code cannot use a constructor of paths.
+-- In a data type with a run-time parameter, `coe` uses the boundary of each
+-- constructor of paths. Thus the boundary cannot use an erased argument.
+data Point (A : U 0) : U 0 := point (a : A) | segment (erased a : A) <i> [i=0. point a; i=1. point a]
+univalent def moved : Point Bool := coe 0 1 (i. Point (notPath i)) (point true)
+
+-- In a data type with a constructor of paths, a composition is a value. For this
+-- value, `elim` needs the type of its result.
 data Circle : U 0 := base | around <i> [i=0. base; i=1. base]
-def Turns (c : Circle) : U 0 := elim c { base. Bool; around i. Bool }
-univalent def turn : Bool := coe 0 1 (i. Turns (around i)) true
-univalent def circle : Path (_. Circle) base base := \i. around i
+erased def Secret : U 0 := Bool
+univalent def motive (c : Circle) : Secret := elim c return (_. Secret) { base. true; around i. true }
 
 -- A usual definition has no univalent form if univalent code cannot use its
 -- parts. The reasons name each definition.
-def loop : Path (_. Circle) base base := \i. base
-univalent def useLoop : Path (_. Circle) base base := loop
+def usualPoint : Point Bool := coe 0 1 (_. Point Bool) (point true)
+univalent def usePoint : Point Bool := usualPoint
 
 -- Usual code can use a univalent value only if the two types of code have the
 -- same values of its type.

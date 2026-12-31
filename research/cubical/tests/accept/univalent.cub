@@ -132,3 +132,48 @@ univalent def alongFaces : Bool * Bool :=
   (coe 0 1 (i. faceLine i) true, coe 1 0 (i. startLine i) (coe 0 1 (i. startLine i) true))
 eval alongFaces
 run alongFaces
+
+-- A function contains a number. The number must stay when an interval variable
+-- in the function gets a replacement.
+univalent def flip (n : Nat) (b : Bool) : Bool := elim n { zero. not b; suc k r. not b }
+univalent def flipTwice (n : Nat) (b : Bool) : flip n (flip n b) = b :=
+  elim n return (n. flip n (flip n b) = b) { zero. notnot b; suc k r. notnot b }
+univalent def flipPath (n : Nat) : Bool = Bool :=
+  ua Bool Bool (isoToEquiv Bool Bool (flip n) (flip n) (flipTwice n) (flipTwice n))
+univalent def alongFlip : Bool := coe 0 1 (i. flipPath (suc zero) i) true
+eval alongFlip
+run alongFlip
+
+-- A recursive function in a method of a different recursive function, without a
+-- variable between them
+univalent def nested (n : Nat) : Nat :=
+  elim n { zero. elim (suc (suc zero)) return (_. Nat) { zero. zero; suc k r. suc r }; suc k r. suc (suc r) }
+eval nested (suc zero)
+run nested (suc zero)
+
+-- Usual code and univalent code use the same nodes for a constructor with an
+-- erased argument.
+data Marked : U 0 := mark (erased n : Nat) (b : Bool)
+def markedTrue : Marked := mark zero true
+def unmark (x : Marked) : Bool := elim x { mark n b. b }
+univalent def flipMarked (x : Marked) : Bool := coe 0 1 (i. notPath i) (elim x { mark n b. b })
+univalent def markFlipped (b : Bool) : Marked := mark zero (coe 0 1 (i. notPath i) b)
+univalent def flippedMarks : Bool * Bool := (flipMarked markedTrue, unmark (markFlipped true))
+eval flippedMarks
+run flippedMarks
+
+-- `coe` changes the arguments of a constructor of paths. The new boundary is then
+-- different from the result for the old boundary, because `coe` moves an argument
+-- back and forth. The function `raise` shows the type at the end of `coe`.
+data Result (A : U 1) : U 1 := result (a : A) | applied (f : A -> A) (a : A) <i> [i=0. result (f a); i=1. result (f a)]
+def ResultType (x : Result Pointed) : U 0 := elim x { result a. a.1; applied f a i. (f a).1 }
+univalent def PointedLine : Path (_. U 1) Pointed Pointed :=
+  \i. Glue Pointed [i=0. Pointed, idEquivOne Pointed; i=1. Pointed, idEquivOne Pointed]
+univalent def raise : Path (_. U 0) Bool (coe 0 1 (i. PointedLine i) ((Bool, true) : Pointed)).1 :=
+  \i. (unglue (coe 0 i (j. Glue Pointed [j=0. Pointed, idEquivOne Pointed; j=1. Pointed, idEquivOne Pointed]) ((Bool, true) : Pointed))).1
+univalent def alongResults : Bool :=
+  coe 1 0 (i. raise i)
+    (coe 0 1 (i. ResultType (coe 0 1 (j. Result (PointedLine j)) (applied (\a. a) (Bool, true) i)))
+      (coe 0 1 (i. raise i) true))
+eval alongResults
+run alongResults

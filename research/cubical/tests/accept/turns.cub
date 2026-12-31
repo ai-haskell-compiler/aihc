@@ -1,0 +1,101 @@
+-- Constructors of paths in univalent code. For each pair of commands, the result
+-- of the program must be equal to the result of the evaluator.
+
+-- The number of turns of a loop. A type family over the circle counts them.
+data Circle : U 0 := base | around <i> [i=0. base; i=1. base]
+data Int : U 0 := pos (n : Nat) | negsuc (n : Nat)
+def next : Int -> Int :=
+  \z. elim z { pos n. pos (suc n); negsuc n. elim n { zero. pos zero; suc k r. negsuc k } }
+def previous : Int -> Int :=
+  \z. elim z { pos n. elim n { zero. negsuc zero; suc k r. pos k }; negsuc n. negsuc (suc n) }
+univalent def nextPath : Int = Int :=
+  ua Int Int (isoToEquiv Int Int next previous
+    (\z. elim z { pos n. elim n { zero. refl; suc k r. refl }; negsuc n. refl })
+    (\z. elim z { pos n. refl; negsuc n. elim n { zero. refl; suc k r. refl } }))
+univalent def Count (c : Circle) : U 0 := elim c { base. Int; around i. nextPath i }
+univalent def turns (p : base = base) : Int := subst Circle Count base base p (pos zero)
+univalent def loop : base = base := \i. around i
+def twice (p : base = base) : base = base := trans Circle base base base p p
+univalent def threeLoops : Int := turns (trans Circle base base base (twice loop) loop)
+eval threeLoops
+run threeLoops
+univalent def twoLoopsBack : Int := turns (sym Circle base base (twice loop))
+eval twoLoopsBack
+run twoLoopsBack
+
+-- In a data type with a constructor of paths, a composition is a value. The result
+-- of `elim` has the type for this value.
+univalent def Same (c : Circle) : U 0 :=
+  elim c { base. Bool; around i. Glue Bool [i=0. Bool, idEquiv Bool; i=1. Bool, idEquiv Bool] }
+univalent def always (c : Circle) : Same c :=
+  elim c return (c. Same c) { base. true; around i. glue true [i=0. true; i=1. true] }
+univalent def alongMotive : Bool :=
+  coe 1 0 (i. Same (hcom 0 i Circle [] base)) (always (hcom 0 1 Circle [] base))
+eval alongMotive
+run alongMotive
+
+-- A function contains a composition, and an interval variable in it gets a
+-- replacement.
+univalent def Flips (c : Circle) : U 0 := elim c { base. Bool; around i. notPath i }
+univalent def Function (c : Circle) : U 0 := Unit -> Flips c
+univalent def inFunction : Bool :=
+  coe 0 1
+    (i. Glue (Function (trans Circle base base base (twice loop) loop i))
+      [i=0. Function base, idEquiv (Function base); i=1. Function base, idEquiv (Function base)])
+    (\x. true) unit
+eval inFunction
+run inFunction
+
+-- `coe` changes the arguments of a constructor of paths, and also the parts of a
+-- composition. The family counts the turns that end at `true`. Here, each turn
+-- ends at `true` only after `coe`.
+data Loops (A : U 0) : U 0 := point (a : A) | turn (a b : A) <i> [i=0. point a; i=1. point b]
+def stepTo (p : Int = Int) (b : Bool) : Int = Int := elim b { false. \i. Int; true. p }
+univalent def CountTrue (x : Loops Bool) : U 0 := elim x { point a. Int; turn a b i. stepTo nextPath b i }
+univalent def moved : Int :=
+  coe 0 1 (i. CountTrue (coe 0 1 (j. Loops (notPath j))
+    (hcom 0 1 (Loops Bool) [i=0 k. point true; i=1 k. turn false false k] (turn true false i)))) (pos zero)
+eval moved
+run moved
+
+-- The boundary of a constructor can be a composition.
+data Twice (A : U 0) : U 0
+  := pt (a : A)
+   | once (a : A) <i> [i=0. pt a; i=1. pt a]
+   | both (a : A) <i> [i=0. pt a; i=1. pt a]
+   | disk (a : A) <i j>
+       [i=0. hcom 0 1 (Twice A) [j=0 k. pt a; j=1 k. once a k] (once a j); i=1. both a j; j=0. pt a; j=1. pt a]
+def Steps (A : U 0) (p : Int = Int) (x : Twice A) : U 0 :=
+  elim x
+    { pt a. Int
+    ; once a i. p i
+    ; both a j. hcom 0 1 (U 0) [j=0 k. Int; j=1 k. p k] (p j)
+    ; disk a i j. hcom 0 1 (U 0) [j=0 k. Int; j=1 k. p k] (p j) }
+univalent def twoSteps : Int := coe 0 1 (i. Steps Bool nextPath (coe 0 1 (j. Twice (notPath j)) (disk true i i))) (pos zero)
+eval twoSteps
+run twoSteps
+
+-- A recursive argument can be a function.
+data Mobile : U 0
+  := weight
+   | bar (f : Bool -> Mobile)
+   | turnBar (f : Bool -> Mobile) <i> [i=0. bar f; i=1. bar (\b. f (not b))]
+univalent def swap (A B : U 0) : (A * B) = (B * A) :=
+  ua (A * B) (B * A) (isoToEquiv (A * B) (B * A) (\p. (p.2, p.1)) (\p. (p.2, p.1)) (\p. refl) (\p. refl))
+univalent def Weights (m : Mobile) : U 0 :=
+  elim m { weight. Nat; bar f F. F true * F false; turnBar f F i. swap (F true) (F false) i }
+def large (b : Bool) : Mobile := elim b { false. weight; true. bar (\b. weight) }
+univalent def swapped : Nat * (Nat * Nat) := coe 0 1 (i. Weights (turnBar large i)) ((zero, suc zero), suc (suc zero))
+eval swapped
+run swapped
+
+-- Quotients
+univalent def liftPath (A : U 0) (erased R : A -> A -> U 0) (B : U 0) (set : isSet B) (f : A -> B)
+    (same : (a b : A) -> (erased r : R a b) -> f a = f b) : Quotient A R -> B :=
+  \q. elim q { class a. f a; related a b r i. same a b r i; square x y p q x' y' p' q' i j. set x' y' p' q' i j }
+def All (x y : Bool) : U 0 := Unit
+univalent def constant : Quotient Bool All -> Bool := liftPath Bool All Bool boolIsSet (\b. not true) (\a b r. refl)
+univalent def fromClass : Bool :=
+  constant (hcom 0 1 (Quotient Bool All) [] (coe 0 1 (i. Quotient (notPath i) (\x y. Unit)) (class false)))
+eval fromClass
+run fromClass

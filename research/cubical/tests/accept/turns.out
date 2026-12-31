@@ -1,0 +1,16 @@
+pos (suc (suc (suc zero)))
+pos (suc (suc (suc zero)))
+negsuc (suc zero)
+negsuc (suc zero)
+true
+true
+false
+false
+pos (suc (suc zero))
+pos (suc (suc zero))
+pos (suc (suc zero))
+pos (suc (suc zero))
+(suc (suc zero), (zero, suc zero))
+(suc (suc zero), (zero, suc zero))
+false
+false

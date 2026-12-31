@@ -22,3 +22,11 @@ true
 true
 (true, true)
 (true, true)
+false
+false
+suc (suc (suc (suc zero)))
+suc (suc (suc (suc zero)))
+(false, false)
+(false, false)
+true
+true
