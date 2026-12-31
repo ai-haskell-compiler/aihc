@@ -1,0 +1,44 @@
+annotated:
+- |-
+  {-# LANGUAGE PolyKinds, KindSignatures, MagicHash #-}
+  module Test where
+  import GHC.Types (Coercible, Type)
+  import GHC.Prim (unsafeCoerce#)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  │        └─ type: a → b; type-args: 'BoxedRep 'Lifted, 'BoxedRep 'Lifted, a, b
+  └─ type: ∀ a b. (GHC.Types.Coercible a b) ⇒ a → b
+  data B = B
+       │   └─ type: B
+       └─ type: Type
+  data T (f :: Type -> Type) = T (f B)
+       │                       └─ type: ∀ f. f B → T f
+       └─ type: (Type → Type) → Type
+  data K a (x :: k) = K a
+       │              └─ type: ∀ k a x. a → K a x
+       └─ type: Type → k → Type
+  newtype N a (x :: k) = N (K a x)
+          │              └─ type: ∀ k a x. K a x → N a x
+          └─ type: Type → k → Type
+  wrap :: T (K B) -> T (N B)
+  wrap t = coerce t
+  │    │   └─ type: T (K B) → T (N B); type-args: T (K B), T (N B); evidence: coercible @T (K B) @T (N B)
+  │    └─ type: T (K B)
+  └─ type: T (K B) → T (N B)
+extensions: []
+modules:
+- |
+  {-# LANGUAGE PolyKinds, KindSignatures, MagicHash #-}
+  module Test where
+  import GHC.Types (Coercible, Type)
+  import GHC.Prim (unsafeCoerce#)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  data B = B
+  data T (f :: Type -> Type) = T (f B)
+  data K a (x :: k) = K a
+  newtype N a (x :: k) = N (K a x)
+  wrap :: T (K B) -> T (N B)
+  wrap t = coerce t
+status: pass
+reason: The partial application N B keeps its kind argument k, and the solver must find its representation K B. Only the kind of the missing argument x names k. Reduced from wled-json and barbies.
