@@ -1,0 +1,36 @@
+annotated:
+- |-
+  {-# LANGUAGE PolyKinds, KindSignatures, MagicHash #-}
+  module Test where
+  import GHC.Types (Coercible, Type)
+  import GHC.Prim (unsafeCoerce#)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  │        └─ type: a → b; type-args: 'BoxedRep 'Lifted, 'BoxedRep 'Lifted, a, b
+  └─ type: ∀ a b. (GHC.Types.Coercible a b) ⇒ a → b
+  data P (f :: k -> Type) = P
+       │                    └─ type: ∀ k f. P f
+       └─ type: (k → Type) → Type
+  newtype N (f :: k -> Type) = N (P f)
+          │                    └─ type: ∀ k f. P f → N f
+          └─ type: (k → Type) → Type
+  wrap :: [P f] -> [N f]
+  wrap ps = coerce ps
+  │    │    └─ type: [P f] → [N f]; type-args: [P f], [N f]; evidence: coercible @[P f] @[N f]
+  │    └─ type: [P f]
+  └─ type: ∀ k0 f. [P f] → [N f]
+extensions: []
+modules:
+- |
+  {-# LANGUAGE PolyKinds, KindSignatures, MagicHash #-}
+  module Test where
+  import GHC.Types (Coercible, Type)
+  import GHC.Prim (unsafeCoerce#)
+  coerce :: Coercible a b => a -> b
+  coerce = unsafeCoerce#
+  data P (f :: k -> Type) = P
+  newtype N (f :: k -> Type) = N (P f)
+  wrap :: [P f] -> [N f]
+  wrap ps = coerce ps
+status: pass
+reason: The field type P f of the newtype N has a kind argument k. The unwrapped field gets the kind of the argument of N. Reduced from dependent-monoidal-map.
