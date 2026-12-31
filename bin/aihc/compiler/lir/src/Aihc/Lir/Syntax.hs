@@ -62,6 +62,7 @@ module Aihc.Lir.Syntax
     forOperationOperands,
     forTerminatorOperands,
     mapOperation,
+    mapOperationWith,
     mapTerminator,
   )
 where
@@ -601,7 +602,12 @@ forTerminatorOperands act terminator =
 
 -- | Rewrite the operands an operation reads.
 mapOperation :: (Operand -> Operand) -> Operation -> Operation
-mapOperation operand operation =
+mapOperation operand = mapOperationWith operand (mapAddress operand)
+
+-- | Rewrite the operands and the addresses of an operation. The function for
+-- addresses must also rewrite the base of the address.
+mapOperationWith :: (Operand -> Operand) -> (Address -> Address) -> Operation -> Operation
+mapOperationWith operand onAddress operation =
   case operation of
     Binary op ty left right -> Binary op ty (operand left) (operand right)
     Unary op ty value -> Unary op ty (operand value)
@@ -615,15 +621,15 @@ mapOperation operand operation =
     PtrToInt value -> PtrToInt (operand value)
     PtrFromInt value -> PtrFromInt (operand value)
     Select ty condition whenTrue whenFalse -> Select ty (operand condition) (operand whenTrue) (operand whenFalse)
-    Load ty address align -> Load ty (mapAddress operand address) align
-    LoadInvariant ty address align -> LoadInvariant ty (mapAddress operand address) align
-    Store ty value address align -> Store ty (operand value) (mapAddress operand address) align
-    LoadAtomic order ty address -> LoadAtomic order ty (mapAddress operand address)
-    StoreAtomic order ty value address -> StoreAtomic order ty (operand value) (mapAddress operand address)
-    LoadDependent ty address -> LoadDependent ty (mapAddress operand address)
+    Load ty address align -> Load ty (onAddress address) align
+    LoadInvariant ty address align -> LoadInvariant ty (onAddress address) align
+    Store ty value address align -> Store ty (operand value) (onAddress address) align
+    LoadAtomic order ty address -> LoadAtomic order ty (onAddress address)
+    StoreAtomic order ty value address -> StoreAtomic order ty (operand value) (onAddress address)
+    LoadDependent ty address -> LoadDependent ty (onAddress address)
     CompareSwap order ty expected replacement address ->
-      CompareSwap order ty (operand expected) (operand replacement) (mapAddress operand address)
-    AtomicRmw op order ty value address -> AtomicRmw op order ty (operand value) (mapAddress operand address)
+      CompareSwap order ty (operand expected) (operand replacement) (onAddress address)
+    AtomicRmw op order ty value address -> AtomicRmw op order ty (operand value) (onAddress address)
     Fence _ -> operation
     PtrAdd base offset -> PtrAdd (operand base) (operand offset)
     StackAlloc _ _ -> operation
