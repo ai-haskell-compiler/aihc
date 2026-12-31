@@ -62,6 +62,7 @@ tests =
       testCase "gives the message of a splice that fails after a request" failedSpliceTest,
       testCase "writes the splice module" spliceModuleTest,
       testCase "writes the result of a splice as plain Haskell" flattenTest,
+      testCase "keeps the binder of each name of a flat module" flattenCaptureTest,
       testCase "names a splice name that no module exports" flattenProblemTest,
       testCase "writes a splice name that no module exports" flattenHiddenTest
     ]
@@ -1215,6 +1216,54 @@ flattenTest = do
         "{-# LANGUAGE BlockArguments #-} {-# LANGUAGE LambdaCase #-} module M where import Prelude import qualified Dep as Flat.Dep import qualified Prelude as Flat.Prelude x_1 = () y = (r) f :: Flat.Prelude.Int -> Flat.Prelude.Int f x_2 = Flat.Dep.g x_2 instance Flat.Dep.C Flat.Prelude.Int where g = y h ((_, _)) = h \\case _ -> y type family F a_1 where F Flat.Prelude.Int = Flat.Prelude.Int"
     )
     (render <$> flattenModule flatScope modu)
+
+-- | A splice for these declarations, with the text @#u@ and a number for a
+-- name from @newName@, below a declaration of the source that uses @left@:
+--
+-- > left#u1 = ()
+-- > update = \x#u2 -> case x#u2 of { C { field = field#u3 } -> C { field = field }; C { field = left } -> left#u1 }
+-- > local = \y#u4 -> \y -> (y, y#u4)
+-- > instance C Int where { method = \ -> \((a : b) : c) -> a }
+--
+-- The defects that the test finds: a plain name loses the unique binder
+-- that captures it, a field name gets the name of a variable, a local
+-- variable hides a top-level value, the source does not find a top-level
+-- value of a splice, the method of an instance has no import, a lambda has
+-- no patterns, and the parts of a nested infix pattern move.
+flattenCaptureTest :: IO ()
+flattenCaptureTest = do
+  let (errors, modu) = parseModule defaultConfig "module M (left) where\nsource = left"
+      unique occurrence number = TreeNode "Name" [TreeNode "OccName" [TreeString occurrence], TreeNode "NameU" [TreeInteger number]]
+      depName space occurrence = TreeNode "Name" [TreeNode "OccName" [TreeString occurrence], TreeNode "NameG" [TreeNode space [], TreeNode "PkgName" [TreeString "dep-1.0"], TreeNode "ModName" [TreeString "Dep.Internal"]]]
+      use = TreeNode "VarE" . pure
+      var = TreeNode "VarP" . pure
+      lambda patterns body = TreeNode "LamE" [list patterns, body]
+      pair left right = TreeNode "TupE" [list [TreeNode "Just" [left], TreeNode "Just" [right]]]
+      value binder body = TreeNode "ValD" [var binder, TreeNode "NormalB" [body], list []]
+      match binder body = TreeNode "Match" [TreeNode "RecP" [name "C", list [TreeNode "(,)" [name "field", var binder]]], TreeNode "NormalB" [body], list []]
+      cons left right = TreeNode "InfixP" [left, name ":", right]
+      tree =
+        list
+          [ value (unique "left" 1) (TreeNode "ConE" [name "()"]),
+            value (name "update") (lambda [var (unique "x" 2)] (TreeNode "CaseE" [use (unique "x" 2), list [match (unique "field" 3) (TreeNode "RecConE" [name "C", list [TreeNode "(,)" [name "field", variable "field"]]]), match (name "left") (use (unique "left" 1))]])),
+            value (name "local") (lambda [var (unique "y" 4)] (lambda [var (name "y")] (pair (variable "y") (use (unique "y" 4))))),
+            TreeNode
+              "InstanceD"
+              [ TreeNode "Nothing" [],
+                list [],
+                TreeNode "AppT" [TreeNode "ConT" [depName "TcClsName" "C"], TreeNode "ConT" [name "Int"]],
+                list [value (depName "VarName" "method") (lambda [] (lambda [cons (cons (var (name "a")) (var (name "b"))) (var (name "c"))] (variable "a")))]
+              ]
+          ]
+      scope = flatScope {flatExporters = \global -> [if globalNameText global == "method" then "Dep.Methods" else "Dep"]}
+  assertEqual "the parse errors" [] errors
+  decls <- either (assertFailure . T.unpack) pure (declarationsFromTree tree)
+  assertEqual
+    "the flat module"
+    ( Right
+        "module M (left) where import qualified Dep as Flat.Dep import qualified Dep.Methods as Flat.Dep.Methods source = left left = () update = \\ x_1 -> case x_1 of C {field = field_1} -> C {field = field_1} C {field = left} -> M.left local = \\ y_1 -> \\ y -> (y, y_1) instance Flat.Dep.C Int where method = \\ ((a : b) : c) -> a"
+    )
+    (render <$> flattenModule scope modu {moduleDecls = moduleDecls modu <> decls})
 
 -- | With 'flatAllowHidden', a name that no module exports comes from the
 -- module that defines it. The line of the name gives the same name again.
