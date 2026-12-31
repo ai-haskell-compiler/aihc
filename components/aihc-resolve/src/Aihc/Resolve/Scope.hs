@@ -955,7 +955,7 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
         Just own <- ownItems specs ->
           own
     Just specs ->
-      let items = exportItemScopes (map exportedItem specs)
+      let items = exportItemScopes (concatMap exportedItems specs)
           -- The next steps do not change the types and the terms.
           terms = splitNames (scopeTerms items)
           types = splitNames (scopeTypes items)
@@ -1258,19 +1258,19 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
               not (null exportedFields)
             ]
 
-    exportedItem spec =
+    exportedItems spec =
       case spec of
-        ExportSourceSpan _ inner -> exportedItem inner
+        ExportSourceSpan _ inner -> exportedItems inner
         ExportModule _ exportModuleName
-          | exportModuleName == moduleKey modu -> ExportedScope (ownScope `unionScope` reexportedQualifier exportModuleName)
-          | otherwise -> ExportedScope (reexportedQualifier exportModuleName)
-        ExportVar _ _ name -> ExportedTerm (nameOccurrence name) (namedSource scopeTerms name)
+          | exportModuleName == moduleKey modu -> ExportedScope ownScope : reexportedQualifier exportModuleName
+          | otherwise -> reexportedQualifier exportModuleName
+        ExportVar _ _ name -> [ExportedTerm (nameOccurrence name) (namedSource scopeTerms name)]
         ExportAbs _ (Just namespace) name
-          | isTermNamespace namespace -> ExportedTerm (nameOccurrence name) (namedSource scopeTerms name)
-        ExportAbs _ _ name -> ExportedType (nameOccurrence name) (namedSource scopeTypes name)
-        ExportAll _ _ name -> selectBundle name [] True
-        ExportWith _ _ name members -> selectBundle name (map exportBundledMemberName members) False
-        ExportWithAll _ _ name _ members -> selectBundle name (map exportBundledMemberName members) True
+          | isTermNamespace namespace -> [ExportedTerm (nameOccurrence name) (namedSource scopeTerms name)]
+        ExportAbs _ _ name -> [ExportedType (nameOccurrence name) (namedSource scopeTypes name)]
+        ExportAll _ _ name -> [selectBundle name [] True]
+        ExportWith _ _ name members -> [selectBundle name (map exportBundledMemberName members) False]
+        ExportWithAll _ _ name _ members -> [selectBundle name (map exportBundledMemberName members) True]
     selectBundle name members withAll =
       ExportedScope $ case bundledMemberScopes name members of
         OwnMembers -> selectTypeWithMembers ownHasSelectorNames (nameOccurrence name) [ownScope] members withAll
@@ -1294,15 +1294,15 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
     -- is ambiguous, but the unqualified @empty@ names the method of
     -- 'Alternative', and the first import makes @X.empty@ name it too. Thus
     -- @module X@ re-exports it, as in GHC.
+    --
+    -- Each import is an item of its own. Two imports under the alias can
+    -- give different fields with one label, and 'exportItemScopes' then
+    -- keeps each field.
     reexportedQualifier qualifier =
-      case aliased of
-        -- The scope of the qualifier is the scope of its only import.
-        [single] | not implicitQualifier -> reexportedImport single
-        _ ->
-          List.foldl'
-            unionScope
-            (reexportedModuleScope (Map.findWithDefault emptyScope qualifier (scopeQualifiedModules availableScope)) unqualifiedScopes)
-            (map reexportedImport aliased)
+      map (ExportedScope . reexportedImport) aliased
+        <> [ ExportedScope (reexportedModuleScope (Map.findWithDefault emptyScope qualifier (scopeQualifiedModules availableScope)) unqualifiedScopes)
+           | implicitQualifier
+           ]
       where
         aliased = [importScope | importScope <- importScopes, importQualifier (importScopeDecl importScope) == qualifier]
         -- The implicit import of the Prelude is not in the list.
