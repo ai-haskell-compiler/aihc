@@ -40,7 +40,6 @@ where
 import Aihc.Fc.CallArity (Use, localCredits, topCallAritiesFrom, topUses)
 import Aihc.Fc.Demand (Signatures, evaluateSignatures, topLevelStrictness)
 import Aihc.Fc.Diverge (Diverging, divergingValues)
-import Aihc.Fc.Facts (emptyFacts)
 import Aihc.Fc.Fold (hasLiteralPrimitiveCall)
 import Aihc.Fc.Name
 import Aihc.Fc.Offers (OfferedValue (..), Offers (..), completeProgram, expandWrappersWith, isDictionaryApplication, isDictionaryFunction, offeredDiverging)
@@ -1075,34 +1074,14 @@ decideValue config known knownVersions knownNames diverging blocked reducing inT
                 then DecisionNone
                 else
                   let simpl =
-                        Simpl
-                          { spEnv = if takesOffers then inOfferEnv st else inEnv st,
-                            spInline = candidates,
-                            spLocals = emptyScoped,
-                            spLocalArities = Map.empty,
-                            spLocalPartials = Map.empty,
-                            spLocalDictionaries = Map.empty,
-                            spExcluded = MonoidMap.empty,
-                            spCse = Map.empty,
-                            spEvaluated = Set.empty,
-                            spDone = Map.empty,
-                            spFocus = Nothing,
-                            spEarlyMoves = True,
+                        ( startSimpl
+                            (if takesOffers then inOfferEnv st else inEnv st)
+                            SimplFixed {spKnown = known, spArity = if takesOffers then offerArities else arities, spSiteLimit = policySiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spProjectionSiteLimit = policyProjectionSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = isTemplate st name && Map.notMember name (inUnfoldings st), spDiverging = diverging, spBodies = patternBodies, spRuleNames = inRuleLhsNames st, spListBuild = inListBuild st, spRemarks = inlineRemarks config, spOffers = if takesOffers then offerLookup config st else noOffers}
+                        )
+                          { spInline = candidates,
                             spCredit = credit,
-                            spInside = False,
                             spCredits = localCredits credit body,
-                            spSpeculative = False,
-                            spLazyField = False,
-                            spCaseContext = Nothing,
-                            spWeight = 1,
-                            spTailCost = 0,
-                            spInScrutinee = False,
-                            spLocalCandidates = emptyScoped,
-                            spFacts = emptyFacts,
-                            spEscapes = True,
-                            spOfferSites = takesOffers,
-                            spOfferPath = Set.empty,
-                            spFixed = SimplFixed {spKnown = known, spArity = if takesOffers then offerArities else arities, spSiteLimit = policySiteLimit policy, spRequestedSiteLimit = policyRequestedSiteLimit policy, spProjectionSiteLimit = policyProjectionSiteLimit policy, spReducingSiteLimit = policyReducingSiteLimit policy, spDiscount = policyFunctionArgumentDiscount policy, spRules = inRules st, spSignatures = inSignatures st, spInTemplate = isTemplate st name && Map.notMember name (inUnfoldings st), spDiverging = diverging, spBodies = patternBodies, spRuleNames = inRuleLhsNames st, spListBuild = inListBuild st, spRemarks = inlineRemarks config, spOffers = if takesOffers then offerLookup config st else noOffers}
+                            spOfferSites = takesOffers
                           }
                       (walked, simplState) = runState (simplifyExpr simpl body) (initialSimplState (inSupply st) allowance exemptAllowance)
                       changed = walked /= body
