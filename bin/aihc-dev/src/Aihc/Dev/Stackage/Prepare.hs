@@ -54,6 +54,7 @@ import Aihc.Dev.Stackage.Queue (runBuilds)
 import Aihc.Dev.Stackage.Snapshot
 import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Mixin (PackageMixin, combineMixins)
+import Aihc.Hackage.Preprocessor (usesCompilerPlugin)
 import Aihc.Hackage.Package (PackageName, mkPackageName, packageNameOf, parsePackageDescription, parseVersionString, showVersion, unFlagAssignment, unFlagName, unPackageName)
 import Aihc.Native (NativeTarget, OptimizationLevel (..), nativeTargetStoreDirectory, renderNativeTarget)
 import Aihc.PackagePlan
@@ -178,14 +179,14 @@ prepareCorpus options paths snapshot = do
       descriptions = Map.fromList [(name, description) | (name, description, _) <- known]
       origins = Map.fromList [(name, origin) | (name, _, origin) <- known]
       coreNames = Set.fromList [name | (name, _, _) <- core]
-      planned = planSnapshot (cabalPlatformForTarget (prepareTarget options)) coreNames (snapshotFlags snapshot) descriptions
+      candidates = planSnapshot (cabalPlatformForTarget (prepareTarget options)) coreNames (snapshotFlags snapshot) descriptions
       versionOf name = maybe "0" (T.pack . showVersion . Cabal.packageVersion) (Map.lookup name descriptions)
       identityOf name = T.pack (unPackageName name) <> "-" <> versionOf name
   forM_ (lefts found) (\problem -> progress ("  no Cabal file: " <> T.unpack problem))
 
-  progress ("Download and configure " <> show (length planned) <> " packages")
+  progress ("Download and configure " <> show (length candidates) <> " packages")
   capabilities <- getNumCapabilities
-  sources <- fmap (LazyMap.fromList . zip (map plannedPackageName planned)) . inParallel (2 * capabilities) planned $ \package -> attempt $ do
+  sources <- fmap (LazyMap.fromList . zip (map plannedPackageName candidates)) . inParallel (2 * capabilities) candidates $ \package -> attempt $ do
     let name = plannedPackageName package
         description = descriptions Map.! name
         workRoot = stateWork paths </> T.unpack (identityOf name)
@@ -224,6 +225,32 @@ prepareCorpus options paths snapshot = do
           sourceCInfo = cInfo,
           sourceIncludeDirs = packageHeaderDirectory workRoot : externalIncludeDirs root configured cInfo
         }
+
+  let namesOf = unwords . map unPackageName . Set.toAscList
+      setupUsers =
+        Map.keysSet needsCustomSetup
+          <> Set.fromList
+            [ name
+            | (name, Right source) <- LazyMap.toList sources,
+              let present = map (moduleNameOfFile . HackageCabal.fileInfoName) (sourceFiles source),
+              not (null (setupModules (inputContext (sourceInputs source)) (inputDescription (sourceInputs source)) present))
+            ]
+      (withoutSetup, setupGone) = withoutPackages setupUsers candidates
+      setupNeeded = Set.intersection setupUsers setupGone
+  progress ("Leave out " <> show (Set.size setupNeeded) <> " packages that need a custom Setup.hs: " <> namesOf setupNeeded)
+  progress ("Leave out " <> show (Set.size (setupGone Set.\\ setupNeeded)) <> " packages above them: " <> namesOf (setupGone Set.\\ setupNeeded))
+
+  -- aihc does not have the plugins of GHC, thus a package that uses one is
+  -- not a test of the front end.
+  let versionsFor dependencies = dependencyVersionsFromManifests [(T.pack (unPackageName dependency), versionOf dependency) | dependency <- dependencies]
+  plugins <- inParallel (2 * capabilities) withoutSetup $ \package ->
+    case Map.lookup (plannedPackageName package) sources of
+      Just (Right source) -> packageUsesPlugin config (versionsFor (plannedPackageDependencies package)) source
+      _ -> pure False
+  let pluginUsers = Set.fromList [plannedPackageName package | (package, True) <- zip withoutSetup plugins]
+      (planned, pluginGone) = withoutPackages pluginUsers withoutSetup
+  progress ("Leave out " <> show (Set.size pluginUsers) <> " packages that use a GHC plugin: " <> namesOf pluginUsers)
+  progress ("Leave out " <> show (Set.size (pluginGone Set.\\ pluginUsers)) <> " packages above them: " <> namesOf (pluginGone Set.\\ pluginUsers))
 
   let exposures = foldl' addExposure Map.empty planned
       addExposure below package =
@@ -281,7 +308,7 @@ prepareCorpus options paths snapshot = do
           (_, Left problem) -> pure (broken problem)
           (Right source, Right exposure) -> do
             includes <- filterM doesDirectoryExist (nub (concat [sourceIncludeDirs below | dependency <- dependencies <> Set.toList (closure Set.\\ Set.fromList dependencies), Just (Right below) <- [Map.lookup dependency sources]]))
-            let versions = dependencyVersionsFromManifests [(T.pack (unPackageName dependency), versionOf dependency) | dependency <- dependencies]
+            let versions = versionsFor dependencies
                 stamp = T.pack (show (corpusFormat, plannedPackageFlags package, plannedPackageSubLibraries package, map identityOf dependencies, sourceRoot source))
                 complete = blank {corpusExposed = nub (exposureModules exposure <> Map.keys hiddenHere), corpusReexports = exposureReexports exposure, corpusAliases = exposureAliases exposure, corpusMixins = exposureMixins exposure}
             result <- attempt (preparePackage options config paths fresh (name `Set.member` coreNames) stamp hiddenHere hiddenBelow versions includes source identity)
@@ -341,6 +368,34 @@ prepareCorpus options paths snapshot = do
     -- of the packages below it.
     progress "Write the packages that the flat text changed"
     void (replaceCorpus paths (writePackages True))
+
+-- | Whether the library of a package uses a plugin of GHC. CPP can remove
+-- the pragma that loads the plugin, thus CPP runs first.
+packageUsesPlugin :: ModuleCompileConfig -> DependencyVersions -> Source -> IO Bool
+packageUsesPlugin config versions source
+  | usesCompilerPlugin componentOptions "" = pure True
+  | otherwise = or <$> mapM fileUsesPlugin (sourceFiles source)
+  where
+    context = inputContext (sourceInputs source)
+    description = inputDescription (sourceInputs source)
+    evalCond = HackageCabal.conditionEvaluatorIn context description
+    componentOptions =
+      [ T.unpack option
+      | (_, tree) <- HackageCabal.installedLibraryTrees evalCond (HackageCabal.contextSubLibraries context) description,
+        option <- Cabal.ghcOptions (HackageCabal.collectMergedBuildInfo evalCond tree)
+      ]
+    fileUsesPlugin file = do
+      let path = HackageCabal.fileInfoPath file
+      exists <- doesFileExist path
+      text <- if exists then TE.decodeUtf8Lenient <$> BS.readFile path else pure ""
+      if
+        | not ("-fplugin" `T.isInfixOf` text) -> pure False
+        | isJust (HackageCabal.fileInfoPreprocessor file) -> pure (usesCompilerPlugin [] text)
+        | otherwise -> do
+            parsed <- attempt (parseInterfaceFile (compileHeaderDirectory config) (sourceRoot source) versions file)
+            pure (usesCompilerPlugin [] (either (const text) (withoutLineDirectives . parsedFileSource) parsed))
+    -- CPP writes these lines between the pragmas.
+    withoutLineDirectives = T.unlines . filter (not . ("#line " `T.isPrefixOf`)) . T.lines
 
 -- | The format of the prepared text. A change of the format prepares each
 -- package again.

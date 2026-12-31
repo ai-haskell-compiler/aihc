@@ -10,7 +10,7 @@ import Aihc.Hackage.Headers (HeaderTarget (..), compilerHeaderTexts)
 import Aihc.Hackage.Mixin (PackageView (..), applyMixins, combineMixins)
 import Aihc.Hackage.Package (Arch (..), OS (..), archName, buildArch, buildOS, mkFlagName, mkPackageName, osName, parsePackageDescription)
 import Aihc.Hackage.Release (GhcRelease (..), emulatedGhc, showVersionBranch)
-import Aihc.Hackage.Preprocessor (SourceFilter (..), literateFilter, sourceFilter)
+import Aihc.Hackage.Preprocessor (SourceFilter (..), literateFilter, sourceFilter, usesCompilerPlugin)
 import Aihc.Hackage.Unlit (LayoutChecks (..), LiterateProblem (..), layoutChecksOption, unlit)
 import Control.Exception (try)
 import Data.ByteString qualified as BS
@@ -56,6 +56,7 @@ main =
       testCase "reads the code blocks of a Markdown source" test_unlitMarkdown,
       testCase "reports errors in literate markup" test_unlitProblems,
       testCase "reads the source filter of the OPTIONS_GHC pragmas of a module" test_readsSourceFilter,
+      testCase "finds the use of a compiler plugin" test_findsCompilerPlugin,
       testCase "combines the mixins of the library components" test_combinesMixins,
       testCase "applies mixins to the modules of the dependencies" test_appliesMixins,
       testCase "adds the pkg-config flags of pkgconfig-depends" test_pkgconfigDepends,
@@ -626,6 +627,14 @@ configureCabal =
 
 -- A module selects a source filter with @-F@ and @-pgmF@ in the pragmas
 -- above its header, as the main module of an hspec test suite does.
+test_findsCompilerPlugin :: Assertion
+test_findsCompilerPlugin = do
+  let uses options = usesCompilerPlugin options . T.pack
+  assertEqual "the two forms of a pragma" [True, True] [uses [] "{-# LANGUAGE CPP #-}\n{-# OPTIONS_GHC -O -fplugin=A.B #-}\n", uses [] "{-# OPTIONS_GHC -fplugin A.B #-}\nmodule M where\n"]
+  assertEqual "the options of the component" True (uses ["-Wall", "-fplugin", "A"] "module M where\n")
+  -- Packages about plugins write such pragmas in comments and strings.
+  assertEqual "no plugin" [False, False, False] [uses [] "{- {-# OPTIONS_GHC -fplugin=A #-} -}\nmodule M where\n", uses [] "module M where\nx = \"{-# OPTIONS_GHC -fplugin=A #-}\"\n", uses ["-fplugin-opt=A:b"] "module M where\n"]
+
 test_combinesMixins :: Assertion
 test_combinesMixins = do
   let mixinsOf components =
