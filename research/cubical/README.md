@@ -417,6 +417,32 @@ arguments, and the constructors before it. In `elim`, the branch must agree with
 the other branches on each face. Thus a function from a quotient cannot separate
 two values that are related.
 
+## An example: a law about programs
+
+The file `tests/accept/lambda.cub` has a small lambda calculus with types,
+functions, and lists. It has a proof of this law:
+
+```text
+map f . map g = map (f . g)
+```
+
+The functions `map` and `.` are terms of the lambda calculus. The law applies to
+all terms `f` and `g` with correct types, and these terms can have free variables.
+The file has four parts:
+
+- The terms, and their typing rules. A data type has no indices here. Thus
+  `HasType` is a function that gives a type for each term.
+- The meaning of a term: a function from the values of its free variables to its
+  value.
+- The same law for the lists of the cubical language, by induction on the list.
+- The proof. It changes the meaning of the two programs to functions on these
+  lists, and then it uses the law for lists.
+
+The proof shows that the two programs have equal meanings. The two terms are
+different. The meanings are functions, and here an equality of functions needs no
+axiom. The calculus has no general recursion, thus the proof says nothing about
+programs that do not stop.
+
 ## Why programs stop
 
 There is no termination checker, because only partial definitions have recursion.
@@ -496,7 +522,8 @@ file `tests/accept/paths.cub` does the same for constructors of paths. The file
 `tests/accept/erasure.cub` compares `eval` with `run`. The file
 `tests/accept/grin.cub` has the programs for the GRIN code. The file
 `tests/accept/recursion.cub` has the programs with general recursion. The file
-`tests/accept/univalent.cub` has the programs with univalent code.
+`tests/accept/univalent.cub` has the programs with univalent code. The file
+`tests/accept/lambda.cub` has a proof about programs in a lambda calculus.
 
 The modules of the checker have this order:
 

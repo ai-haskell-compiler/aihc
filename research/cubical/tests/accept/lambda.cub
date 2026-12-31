@@ -1,0 +1,168 @@
+-- A proof about programs in a small lambda calculus:
+--
+--   map f . map g = map (f . g)
+--
+-- The calculus has types, functions, and lists. The functions `map` and `.` are
+-- terms of the calculus, and the law applies to all terms `f` and `g`. These
+-- terms can have free variables. Two programs are equal here if their meanings
+-- are equal.
+
+-- The calculus. A variable is a number: 0 is the variable of the nearest `lam`.
+data Ty : U 0 := nat | fun (a b : Ty) | list (a : Ty)
+data Term : U 0
+  := var (n : Nat)
+   | lam (body : Term)
+   | app (f x : Term)
+   | tnil
+   | tcons (x xs : Term)
+   | tfold (step start xs : Term)
+
+-- The typing rules. A context has the type of each free variable.
+def Lookup (context : List Ty) : Nat -> Ty -> U 0 :=
+  elim context return (_. Nat -> Ty -> U 0)
+    { nil. \n a. Empty
+    ; cons b _ lookup. \n a. elim n return (_. U 0) { zero. b = a; suc k _. lookup k a } }
+def HasType (t : Term) : List Ty -> Ty -> U 0 :=
+  elim t return (_. List Ty -> Ty -> U 0)
+    { var n. \context a. Lookup context n a
+    ; lam body typed. \context c.
+        elim c return (_. U 0) { nat. Empty; fun a b _ _. typed (cons a context) b; list _ _. Empty }
+    ; app f x typedF typedX. \context b. (a : Ty) * (typedF context (fun a b) * typedX context a)
+    ; tnil. \context c. elim c return (_. U 0) { nat. Empty; fun _ _ _ _. Empty; list _ _. Unit }
+    ; tcons x xs typedX typedXs. \context c.
+        elim c return (_. U 0)
+          { nat. Empty; fun _ _ _ _. Empty; list a _. typedX context a * typedXs context (list a) }
+    ; tfold step start xs typedStep typedStart typedXs. \context b.
+        (a : Ty) * (typedStep context (fun a (fun b b)) * (typedStart context b * typedXs context (list a))) }
+
+-- The meaning of a type, of a context, and of a term with a type
+def Value (a : Ty) : U 0 := elim a return (_. U 0) { nat. Nat; fun _ _ a b. a -> b; list _ a. List a }
+def Environment (context : List Ty) : U 0 :=
+  elim context return (_. U 0) { nil. Unit; cons a _ rest. Value a * rest }
+def foldr (erased A B : U 0) (step : A -> B -> B) (start : B) (xs : List A) : B :=
+  elim xs { nil. start; cons x _ result. step x result }
+def lookup (context : List Ty) :
+    (n : Nat) -> (a : Ty) -> Lookup context n a -> Environment context -> Value a :=
+  elim context
+    return (context. (n : Nat) -> (a : Ty) -> Lookup context n a -> Environment context -> Value a)
+    { nil. \n a typed env. elim typed return (_. Value a) { }
+    ; cons b rest inRest. \n.
+        elim n return (n. (a : Ty) -> Lookup (cons b rest) n a -> Environment (cons b rest) -> Value a)
+          { zero. \a same env. coe 0 1 (i. Value (same i)) env.1
+          ; suc k _. \a typed env. inRest k a typed env.2 } }
+def meaning (t : Term) :
+    (context : List Ty) -> (a : Ty) -> HasType t context a -> Environment context -> Value a :=
+  elim t
+    return (t. (context : List Ty) -> (a : Ty) -> HasType t context a -> Environment context -> Value a)
+    { var n. \context a. lookup context n a
+    ; lam body meaningBody. \context c.
+        elim c return (c. HasType (lam body) context c -> Environment context -> Value c)
+          { nat. \typed. elim typed return (_. Environment context -> Nat) { }
+          ; fun a b _ _. \typed env x. meaningBody (cons a context) b typed (x, env)
+          ; list a _. \typed. elim typed return (_. Environment context -> List (Value a)) { } }
+    ; app f x meaningF meaningX. \context b typed env.
+        meaningF context (fun typed.1 b) typed.2.1 env (meaningX context typed.1 typed.2.2 env)
+    ; tnil. \context c.
+        elim c return (c. HasType tnil context c -> Environment context -> Value c)
+          { nat. \typed. elim typed return (_. Environment context -> Nat) { }
+          ; fun a b _ _. \typed. elim typed return (_. Environment context -> Value a -> Value b) { }
+          ; list a _. \typed env. nil }
+    ; tcons x xs meaningX meaningXs. \context c.
+        elim c return (c. HasType (tcons x xs) context c -> Environment context -> Value c)
+          { nat. \typed. elim typed return (_. Environment context -> Nat) { }
+          ; fun a b _ _. \typed. elim typed return (_. Environment context -> Value a -> Value b) { }
+          ; list a _. \typed env.
+              cons (meaningX context a typed.1 env) (meaningXs context (list a) typed.2 env) }
+    ; tfold step start xs meaningStep meaningStart meaningXs. \context b typed env.
+        foldr (Value typed.1) (Value b)
+          (meaningStep context (fun typed.1 (fun b b)) typed.2.1 env)
+          (meaningStart context b typed.2.2.1 env)
+          (meaningXs context (list typed.1) typed.2.2.2 env) }
+
+-- A program is a term with its type.
+def Program (context : List Ty) (a : Ty) : U 0 := (t : Term) * HasType t context a
+def evaluate (context : List Ty) (a : Ty) (p : Program context a) : Environment context -> Value a :=
+  meaning p.1 context a p.2
+def apply (context : List Ty) (a b : Ty) (f : Program context (fun a b)) (x : Program context a) :
+    Program context b :=
+  (app f.1 x.1, (a, (f.2, x.2)))
+
+-- \f g x. f (g x)
+def compose (context : List Ty) (a b c : Ty) : Program context (fun (fun b c) (fun (fun a b) (fun a c))) :=
+  ( lam (lam (lam (app (var (suc (suc zero))) (app (var (suc zero)) (var zero)))))
+  , (b, (refl, (a, (refl, refl)))) )
+-- \f xs. fold (\x ys. cons (f x) ys) nil xs
+def map (context : List Ty) (a b : Ty) : Program context (fun (fun a b) (fun (list a) (list b))) :=
+  ( lam (lam (tfold (lam (lam (tcons (app (var (suc (suc (suc zero)))) (var (suc zero))) (var zero)))) tnil (var zero)))
+  , (a, (((a, (refl, refl)), refl), (unit, refl))) )
+
+-- map f . map g
+def twoMaps (context : List Ty) (a b c : Ty) (f : Program context (fun b c)) (g : Program context (fun a b)) :
+    Program context (fun (list a) (list c)) :=
+  apply context (fun (list a) (list b)) (fun (list a) (list c))
+    (apply context (fun (list b) (list c)) (fun (fun (list a) (list b)) (fun (list a) (list c)))
+      (compose context (list a) (list b) (list c))
+      (apply context (fun b c) (fun (list b) (list c)) (map context b c) f))
+    (apply context (fun a b) (fun (list a) (list b)) (map context a b) g)
+-- map (f . g)
+def oneMap (context : List Ty) (a b c : Ty) (f : Program context (fun b c)) (g : Program context (fun a b)) :
+    Program context (fun (list a) (list c)) :=
+  apply context (fun a c) (fun (list a) (list c)) (map context a c)
+    (apply context (fun a b) (fun a c)
+      (apply context (fun b c) (fun (fun a b) (fun a c)) (compose context a b c) f)
+      g)
+
+-- The law for the lists of this language, by induction on the list
+def mapList (A B : U 0) (f : A -> B) (xs : List A) : List B :=
+  foldr A (List B) (\x ys. cons (f x) ys) nil xs
+erased def mapListLaw (A B C : U 0) (f : B -> C) (g : A -> B) (xs : List A) :
+    mapList B C f (mapList A B g xs) = mapList A C (\x. f (g x)) xs :=
+  elim xs { nil. refl; cons x _ same. \i. cons (f (g x)) (same i) }
+
+-- The meaning of `map` is `mapList`, and the meaning of `compose` is composition.
+-- In a meaning, each variable has a `coe`, because its typing rule has a path.
+-- The path `constant` removes a `coe` along a line that is constant.
+erased def constant (A : U 0) (x : A) : coe 0 1 (_. A) x = x := \i. coe i 1 (_. A) x
+erased def mapMeaning (context : List Ty) (a b : Ty) :
+    evaluate context (fun (fun a b) (fun (list a) (list b))) (map context a b)
+      = (\env. mapList (Value a) (Value b)) :=
+  \i env f xs.
+    foldr (Value a) (List (Value b))
+      (\x ys. cons (constant (Value a -> Value b) f i (constant (Value a) x i)) (constant (List (Value b)) ys i))
+      nil
+      (constant (List (Value a)) xs i)
+erased def composeMeaning (context : List Ty) (a b c : Ty) :
+    evaluate context (fun (fun b c) (fun (fun a b) (fun a c))) (compose context a b c)
+      = (\env f g x. f (g x)) :=
+  \i env f g x.
+    constant (Value b -> Value c) f i (constant (Value a -> Value b) g i (constant (Value a) x i))
+
+-- map f . map g = map (f . g)
+erased def mapLaw (context : List Ty) (a b c : Ty)
+    (f : Program context (fun b c)) (g : Program context (fun a b)) :
+    evaluate context (fun (list a) (list c)) (twoMaps context a b c f g)
+      = evaluate context (fun (list a) (list c)) (oneMap context a b c f g) :=
+  \i env.
+    hcom 1 0 (List (Value a) -> List (Value c))
+      [ i=0 j. composeMeaning context (list a) (list b) (list c) j env
+          (mapMeaning context b c j env (evaluate context (fun b c) f env))
+          (mapMeaning context a b j env (evaluate context (fun a b) g env))
+      ; i=1 j. mapMeaning context a c j env
+          (composeMeaning context a b c j env
+            (evaluate context (fun b c) f env)
+            (evaluate context (fun a b) g env)) ]
+      (\xs. mapListLaw (Value a) (Value b) (Value c)
+        (evaluate context (fun b c) f env) (evaluate context (fun a b) g env) xs i)
+
+-- The programs also run. Here, `f` and `g` are free variables, and their values
+-- are `double` and `suc`.
+def double (n : Nat) : Nat := elim n { zero. zero; suc k r. suc (suc r) }
+def functions : List Ty := cons (fun nat nat) (cons (fun nat nat) nil)
+def f : Program functions (fun nat nat) := (var zero, refl)
+def g : Program functions (fun nat nat) := (var (suc zero), refl)
+def onList (p : Program functions (fun (list nat) (list nat))) : List Nat :=
+  evaluate functions (fun (list nat) (list nat)) p (double, (\n. suc n, unit)) (cons zero (cons (suc zero) nil))
+eval onList (twoMaps functions nat nat nat f g)
+run onList (twoMaps functions nat nat nat f g)
+eval onList (oneMap functions nat nat nat f g)
+run onList (oneMap functions nat nat nat f g)
