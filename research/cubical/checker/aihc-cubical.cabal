@@ -28,10 +28,13 @@ executable aihc-cubical
     Cubical.Erase
     Cubical.Evaluate
     Cubical.Grin
+    Cubical.Library
+    Cubical.Open
     Cubical.Parser
     Cubical.Pretty
     Cubical.Signature
     Cubical.Surface
+    Cubical.Univalent
 
   build-depends:
     base,

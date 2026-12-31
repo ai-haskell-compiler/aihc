@@ -60,6 +60,7 @@ module Aihc.Tc.Annotations
     -- * Pretty-printing
     renderFunDepNames,
     renderPred,
+    renderTcErrorKind,
     renderTcType,
     renderTyLit,
     renderTcTypeInModule,
@@ -70,6 +71,7 @@ where
 import Aihc.Parser.Syntax (SourceSpan)
 import Aihc.Resolve (Entity, ResolutionNamespace (..), Resolved)
 import Aihc.Tc.Env (AssociatedTypeInfo, CType, DataTypeInfo, FunDep, TypeFamilyInstanceInfo)
+import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..), EvVar)
 import Aihc.Tc.Types (Pred (..), TcModuleIdentity, TcType (..), TyCon (..), TyLit (..), TyVarId (..), Unique (..), collectForAllTypes, tyConModuleName, tyConNamespace, pattern KType)
 import Control.DeepSeq (NFData)
@@ -769,6 +771,41 @@ renderPred pred' =
         ++ renderPred consequent
   where
     commaSep = T.unpack . T.intercalate (T.pack ", ") . map T.pack
+
+-- | The message of an error of the type checker, with no position.
+renderTcErrorKind :: TcErrorKind -> String
+renderTcErrorKind kind =
+  case kind of
+    UnificationError left right _ _ ->
+      "could not match " <> renderTcType left <> " with " <> renderTcType right
+    OccursCheckError variable ty ->
+      "occurs check failed: " <> renderTcType variable <> " occurs in " <> renderTcType ty
+    UnboundVariable name ->
+      "unbound variable " <> name
+    KindMismatch expected actual ->
+      "kind mismatch: expected " <> renderTcType expected <> ", got " <> renderTcType actual
+    UnsolvedWanted pred' _ ->
+      "unsolved constraint " <> renderPred pred'
+    InjectivityLimit limit predicate ->
+      "unsolved constraint "
+        <> renderPred predicate
+        <> ". The injectivity of a type family gave no solution after "
+        <> show limit
+        <> " steps, which is the limit. If the constraint has a solution, add a type annotation that gives it."
+    TopLevelUnliftedBinding name ty ->
+      "top-level binding " <> T.unpack name <> " has unlifted type " <> renderTcType ty
+    MissingTopLevelSignature name ty ->
+      "top-level binding with no type signature: " <> T.unpack name <> " :: " <> renderTcType ty
+    RepresentationPolymorphicFunctionArgument name ty ->
+      "function argument " <> T.unpack name <> " has type " <> renderTcType ty <> " without a fixed runtime representation"
+    FunDepUnknownTyVar className name ->
+      "the functional dependency of class " <> T.unpack className <> " names " <> T.unpack name <> ", which is not a parameter of the class"
+    InstanceFunDepCoverage predicate determiners determined ->
+      "instance " <> renderPred predicate <> " does not determine " <> unwords (map T.unpack determined) <> " from " <> unwords (map T.unpack determiners)
+    InstanceFunDepConflict predicate other determiners determined ->
+      "instance " <> renderPred predicate <> " conflicts with instance " <> renderPred other <> " under the functional dependency " <> renderFunDepNames determiners determined
+    OtherError message ->
+      message
 
 -- | Render a type-level literal as its source spelling.
 renderTyLit :: TyLit -> String

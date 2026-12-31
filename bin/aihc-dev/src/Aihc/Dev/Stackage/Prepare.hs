@@ -34,6 +34,7 @@ import Aihc.Cli.Install
     PackageInputs (..),
     appendIncludeDirs,
     cabalPlatformForTarget,
+    canonicalPackageText,
     configurePackage,
     countSourceTokens,
     externalIncludeDirs,
@@ -52,6 +53,7 @@ import Aihc.Dev.Stackage.Corpus
 import Aihc.Dev.Stackage.Queue (runBuilds)
 import Aihc.Dev.Stackage.Snapshot
 import Aihc.Hackage.Cabal qualified as HackageCabal
+import Aihc.Hackage.Mixin (PackageMixin, combineMixins)
 import Aihc.Hackage.Preprocessor (usesCompilerPlugin)
 import Aihc.Hackage.Package (PackageName, mkPackageName, packageNameOf, parsePackageDescription, parseVersionString, showVersion, unFlagAssignment, unFlagName, unPackageName)
 import Aihc.Native (NativeTarget, OptimizationLevel (..), nativeTargetStoreDirectory, renderNativeTarget)
@@ -135,7 +137,8 @@ data Source = Source
 data Exposure = Exposure
   { exposureModules :: ![Text],
     exposureReexports :: !(Map Text (Text, Text)),
-    exposureAliases :: !(Map Text Text)
+    exposureAliases :: !(Map Text Text),
+    exposureMixins :: ![PackageMixin]
   }
 
 -- | Make the corpus, and write its index.
@@ -295,6 +298,7 @@ prepareCorpus options paths snapshot = do
                   corpusExposed = [],
                   corpusReexports = Map.empty,
                   corpusAliases = Map.empty,
+                  corpusMixins = [],
                   corpusModules = [],
                   corpusProblems = []
                 }
@@ -306,7 +310,7 @@ prepareCorpus options paths snapshot = do
             includes <- filterM doesDirectoryExist (nub (concat [sourceIncludeDirs below | dependency <- dependencies <> Set.toList (closure Set.\\ Set.fromList dependencies), Just (Right below) <- [Map.lookup dependency sources]]))
             let versions = versionsFor dependencies
                 stamp = T.pack (show (corpusFormat, plannedPackageFlags package, plannedPackageSubLibraries package, map identityOf dependencies, sourceRoot source))
-                complete = blank {corpusExposed = nub (exposureModules exposure <> Map.keys hiddenHere), corpusReexports = exposureReexports exposure, corpusAliases = exposureAliases exposure}
+                complete = blank {corpusExposed = nub (exposureModules exposure <> Map.keys hiddenHere), corpusReexports = exposureReexports exposure, corpusAliases = exposureAliases exposure, corpusMixins = exposureMixins exposure}
             result <- attempt (preparePackage options config paths fresh (name `Set.member` coreNames) stamp hiddenHere hiddenBelow versions includes source identity)
             pure $ case result of
               Left problem -> broken problem
@@ -424,9 +428,10 @@ packageExposure identity source dependencies =
   either (Left . T.pack) Right $ do
     reexports <- packageReexports identity inputs (map installed dependencies)
     aliases <- packageLocalReexports identity inputs reexports
-    pure (Exposure (nub (HackageCabal.collectLibraryExposedModulesIn (inputContext inputs) (inputDescription inputs) <> Map.keys reexports)) reexports aliases)
+    pure (Exposure (nub (HackageCabal.collectLibraryExposedModulesIn (inputContext inputs) (inputDescription inputs) <> Map.keys reexports)) reexports aliases mixins)
   where
     inputs = sourceInputs source
+    mixins = combineMixins canonicalPackageText (HackageCabal.collectLibraryMixinsIn (inputContext inputs) (inputDescription inputs))
     installed (name, version, exposure) =
       let nameText = T.pack (unPackageName name)
           unit = nameText <> "-" <> version
@@ -469,7 +474,7 @@ preparePackage options config paths fresh isCore stamp hidden hiddenBelow versio
   let sourceStamp = T.unwords (T.words stamp)
       textStamp = T.unwords (["flat" | flat] <> T.words (T.pack (concat [show (Map.toList hiddenBelow) | not (Map.null hiddenBelow)])))
       complete (modules, problems) = do
-        let part = CorpusPackage {corpusName = identity, corpusVersion = "", corpusDependencies = [], corpusAbsent = [], corpusQuoteLibraryBelow = False, corpusExposed = [], corpusReexports = Map.empty, corpusAliases = Map.empty, corpusModules = modules, corpusProblems = problems}
+        let part = CorpusPackage {corpusName = identity, corpusVersion = "", corpusDependencies = [], corpusAbsent = [], corpusQuoteLibraryBelow = False, corpusExposed = [], corpusReexports = Map.empty, corpusAliases = Map.empty, corpusMixins = [], corpusModules = modules, corpusProblems = problems}
         writeCorpus partPath [part]
         writeText recordPath (T.unlines [sourceStamp, textStamp])
         pure (modules, problems)

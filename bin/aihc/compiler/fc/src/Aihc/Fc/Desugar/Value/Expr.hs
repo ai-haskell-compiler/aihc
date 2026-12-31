@@ -52,6 +52,7 @@ import Control.Applicative ((<|>))
 import Control.Monad (filterM, foldM, mapAndUnzipM, unless, when, zipWithM)
 import Control.Monad.Trans.State.Strict (gets, modify')
 import Data.ByteString qualified as BS
+import Data.Containers.ListUtils (nubOrd)
 import Data.List qualified as List
 import Data.List.NonEmpty (NonEmpty ((:|)))
 import Data.Map.Strict (Map)
@@ -265,7 +266,7 @@ desugarMatchColumns resultType fallback binders@(argument : arguments) argumentT
   -- Keep repeated constructors separate when they bind existential type variables.
   | first : rest@(_ : _) <- works,
     let existentialKeys = [patternKey pattern' | (match, _) <- works, pattern' : _ <- [Syn.matchPats match], not (null (patternTypeVariables pattern'))],
-    length existentialKeys /= length (orderedUnique existentialKeys) = do
+    length existentialKeys /= length (nubOrd existentialKeys) = do
       failure <- desugarMatchArguments resultType fallback binders argumentTypes rest
       shareFailure resultType (Just failure) $ \shared ->
         desugarMatchArguments resultType shared binders argumentTypes [first]
@@ -601,7 +602,7 @@ desugarScrutineePatterns resultType fallback scrutinee caseBinder root arguments
   -- group would render every literal of a function of thousands of
   -- literal equations once for each distinct literal.
   let keyedWorks = [(index, firstPatternKey match, work) | (index, work@(match, _)) <- zip [0 :: Int ..] works]
-      keys = orderedUnique [key | (_, Just key, _) <- keyedWorks]
+      keys = nubOrd [key | (_, Just key, _) <- keyedWorks]
       defaultRows = [(index, work) | (index, Nothing, work) <- keyedWorks]
       defaultWorks = map snd defaultRows
       rowsByKey = Map.map reverse (Map.fromListWith (<>) [(key, [(index, work)]) | (index, Just key, work) <- keyedWorks])
@@ -779,15 +780,6 @@ firstPatternKey match =
   case Syn.matchPats match of
     pattern' : _ | not (patternIsDefault pattern') -> Just (patternKey pattern')
     _ -> Nothing
-
--- | The distinct values in the order of their first occurrence.
-orderedUnique :: (Ord a) => [a] -> [a]
-orderedUnique = go Set.empty
-  where
-    go _ [] = []
-    go seen (value : rest)
-      | value `Set.member` seen = go seen rest
-      | otherwise = value : go (Set.insert value seen) rest
 
 firstPatternIsDefault :: Syn.Match -> Bool
 firstPatternIsDefault match =

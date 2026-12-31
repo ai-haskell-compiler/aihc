@@ -26,6 +26,7 @@ where
 
 import Aihc.Resolve (Identifier (..), ResolutionNamespace (..), Resolved (..))
 import Aihc.Tc.Annotations (TcAnnotated (..), TcAnnotation (..), pendingAnnotation)
+import Aihc.Tc.Condition (allM)
 import Aihc.Tc.Constraint
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..))
@@ -1942,12 +1943,6 @@ isClosedVar key = do
     case binder of
       Just (TcIdBinder _ Closed) -> True
       _ -> False
-
-allM :: (Monad m) => (a -> m Bool) -> [a] -> m Bool
-allM p = foldM step True
-  where
-    step False _ = pure False
-    step True x = p x
 
 data DeclGroup
   = SingleDecl Decl

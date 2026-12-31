@@ -1030,6 +1030,7 @@ demoRequest modu =
       spliceRequestPackageBuildRoot = "build",
       spliceRequestPackageRoot = ".",
       spliceRequestDependencies = [("base", [4, 21, 2, 0])],
+      spliceRequestMixins = [],
       spliceRequestPlanConstraints = [],
       spliceRequestPlanPins = [],
       spliceRequestPlanLocals = [],

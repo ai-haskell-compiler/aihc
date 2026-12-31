@@ -64,6 +64,7 @@ library
     Aihc.Tc.Zonk
 
   other-modules:
+    Aihc.Tc.Condition
     Aihc.Tc.Coverage
     Aihc.Tc.Coverage.Match
     Aihc.Tc.Coverage.Model

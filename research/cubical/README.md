@@ -20,6 +20,12 @@ This is not a part of the compiler, and CI does not run it.
 | 3 | Erased arguments. `Glue` and constructors of paths are permitted only in erased code | Done |
 | 4 | GRIN from the erased program. `coe` becomes its value, and `hcom` becomes its base | Done |
 | 5 | General recursion, in a part of the language that types cannot use | Done |
+| R1 | Univalent code: `Glue` and types as values at run time | Done |
+| R2 | Constructors of paths in univalent code | Not started |
+| R3 | The cost of univalent code | Not started |
+
+The document [`docs/design/cubical-types.md`](../../docs/design/cubical-types.md)
+gives the purpose of steps R1 to R3.
 
 ## The answer to the question
 
@@ -27,12 +33,15 @@ The language can produce GRIN, and no part of cubical type theory must exist at
 run time. The GRIN program has no interval, no path, no `coe`, no `hcom`, and no
 `Glue`. It uses the usual nodes of GRIN and no new operation.
 
+A program can also run univalence, but then these parts must exist. Such code has
+the mark `univalent`. Refer to [What step R1 shows](#what-step-r1-shows).
+
 This is also correct for programs with general recursion. They need one rule at
 run time, and Haskell has the same rule: an elimination evaluates its value.
 
 This answer has three conditions:
 
-- Run-time code must obey the rules of step 3. They exclude a function that uses
+- The code must obey the rules of step 3. They exclude a function that uses
   `Glue` or a constructor of paths at run time.
 - Types and proofs cannot use the result of a program that possibly does not
   stop. Refer to [What step 5 shows](#what-step-5-shows).
@@ -54,7 +63,7 @@ of the rules in step 3.
 
 ## What step 3 shows for the run time
 
-Erased code can use the complete language. Run-time code cannot use `Glue`,
+Erased code can use the complete language. Usual run-time code cannot use `Glue`,
 constructors of paths, erased variables, and erased definitions. The checker
 then changes each program to code without types and paths:
 
@@ -74,7 +83,7 @@ def wrong : Bool := coe 0 1 (i. notPath i) true
 ```
 
 The value of `wrong` is `false`, but its code would give `true`. The checker
-refuses this definition, because `notPath` is erased. The rule also applies to
+refuses this definition, because usual code cannot use `notPath`. The rule also applies to
 the type of a run-time `hcom` and to its tubes. It applies to the result type of
 `elim` if the data type has a constructor of paths.
 
@@ -103,7 +112,8 @@ The rules do not exclude the usual programs:
 - A function from a quotient runs, and its proofs are erased.
 - An argument that is a type can be erased, unless a `coe` or a `hcom` needs it.
 
-In the library, only `ua`, `notPath`, and `quotientIsSet` cannot run.
+In the library, only `quotientIsSet` cannot run. The definitions `ua` and
+`notPath` can run in univalent code.
 
 ## What step 4 shows
 
@@ -238,6 +248,107 @@ Related work has similar rules:
   the logic also does not see the value of a `partial` definition. But there, the
   type must only have a value, thus `Nat` is permitted.
 
+## What step R1 shows
+
+A definition with the mark `univalent` can use `Glue` when it runs:
+
+```text
+univalent def flipped : Bool := coe 0 1 (i. notPath i) true
+
+univalent def numbers : Nat = Binary := ua Nat Binary ...
+univalent def addBinary : Binary -> Binary -> Binary :=
+  coe 0 1 (i. numbers i -> numbers i -> numbers i) add
+```
+
+The program for `flipped` prints `false`. The function `addBinary` adds two
+binary numbers. It converts the two numbers to unary numbers, calls `add`, and
+converts the result. The library does this, because the definition of `addBinary`
+only names the type line and `add`.
+
+**What must exist at run time.** All these parts are usual functions and nodes of
+GRIN. The GRIN syntax and the backend did not change:
+
+| Part of the theory | At run time |
+| --- | --- |
+| A type | A node. It says if the type is a function type, a pair, a path type, a data type, `Glue`, or `U n` |
+| An interval expression | A node: 0, 1, or a variable. A variable is a number |
+| A partial value, for example the tubes of `hcom` | A list of faces and values. If a face is true, only its value stays |
+| `coe`, `hcom` | A call of the run-time library. The library examines the node of the type |
+| A function, a path, or a line of types | A node with two functions. The next paragraphs give the reason |
+| A data type | Its parameters, and one function for `coe` and one for `hcom`. The checker makes these functions |
+
+**A program must replace variables in values.** To compute `coe`, the library
+gives a new variable to the type line. Then it examines the type. For `Glue`, it
+must also know the type at 0 and at 1, thus it replaces the variable in the parts
+of this type. A part can contain a function, and compiled code cannot look into a
+usual closure. Thus each function in univalent code is a node with two functions.
+One function is the call. The other one makes the same function with a
+replacement in each value that it captures.
+
+The value for a face must also have the replacements of the face. For example, a
+type is `Glue` at a variable, but it is `Bool` on the face where this variable
+is 0. Without the replacement, a program can use a `Bool` value as a `Glue` value.
+
+**Usual code does not change.** Usual code and univalent code are two forms of
+code. If a univalent definition uses a usual definition, the checker makes a
+second version of the usual definition. For example, `cast` returns its value in
+usual code, but the univalent version of `cast` calls the library. If each
+argument and the result are data without functions, types, and paths, the second
+version only calls the usual code. The function `add` is an example.
+
+Usual code can use a univalent definition only through its type. The table shows
+which types are permitted:
+
+| Type of the definition | Usual code can use it |
+| --- | --- |
+| Data without functions, types, and paths. For example, `Bool` or `List Nat` | Yes |
+| A function | If the result is permitted. Each argument must be such data, or a function, a pair, or a path that univalent code can convert |
+| A pair, a path | If its parts are permitted |
+| A type, for example `U 0` | No |
+
+The GRIN of each test program without the mark is the same as before step R1.
+This includes the names of its functions and the order of its definitions.
+
+**The evidence.** `tests/accept/univalent.cub` has 12 programs. The evaluator of
+the checker, the evaluator of the code, the GRIN interpreter, and the native code
+give the same results. The study also compared `eval` with `run` for 1,006
+random programs. They have compositions in universes, functions that move along two
+lines, and values that contain types. There was no difference. These programs are
+not in the repository.
+
+A second experiment examined the tests. It used 21 wrong versions of the code,
+and each one leaves out one rule or one protection. The test file finds 16 of
+them. The other five are:
+
+- Three versions leave out a rule that a different rule makes unnecessary. For
+  example, `coe r r` returns its value immediately. The general rule for `coe`
+  gives the same result, but it does more work.
+- One version does not give a new number to the variable of a line when it
+  replaces a different variable below this line. In 120 random programs, 30 had
+  such a replacement, but the two variables never had the same number.
+- One version does not apply the new form of a face to its value, when a
+  replacement changes the face.
+
+The study has no proof that the last two protections are unnecessary. Thus they
+stay in the code.
+
+**The limits.**
+
+- Univalent code cannot use a data type with a constructor of paths. This is
+  step R2.
+- A univalent definition cannot be partial.
+- A program with univalence is large. The program that prints `flipped` has
+  approximately 14,000 lines of GRIN, and the program that prints `not true` has
+  70 lines. The library has approximately 7,900 of these lines. The other lines
+  are mainly the proof that `not` is an equivalence. Univalent code runs this
+  proof, because the rule for `Glue` uses it.
+- The study compares outputs, and it has no proof.
+
+[Abel, Danielsson, and Vezzosi](https://www.cse.chalmers.se/~nad/publications/abel-danielsson-vezzosi-erased-univalence.html)
+give a reason why their compiler does not run `Glue`: the rules compute below
+binders. Here also, the library computes with a variable. But the code of the
+program needs no change for this, because a variable is only a number.
+
 ## The language
 
 ```text
@@ -250,7 +361,7 @@ def funext (A : U 0) (B : A -> U 0) (f g : (x : A) -> B x)
     (h : (x : A) -> f x = g x) : f = g :=
   \i x. h x i
 
-erased def ua (A B : U 0) (e : Equiv A B) : A = B :=
+univalent def ua (A B : U 0) (e : Equiv A B) : A = B :=
   \i. Glue B [i=0. A, e; i=1. B, idEquiv B]
 
 def cast (erased A B : U 0) (p : A = B) (x : A) : B := coe 0 1 (i. p i) x
@@ -282,11 +393,12 @@ partial def from (n : Nat) : Stream Nat := next n (from (suc n))
 | `Glue B [i=0. A, e; ...]` | The type `B`, but on each face the equivalent type `A` |
 | `glue b [i=0. a; ...]`, `unglue g` | The values of `Glue`, and their base |
 
-A definition is run-time code, unless it starts with `erased def`. The arguments
-of definitions, data types, and constructors can also have the mark `erased`. The
-command `eval` evaluates the complete term, and `run` evaluates the code of the
-term. In the output of `run`, the text `_` is a type or an erased argument. Only
-`run` evaluates a partial definition.
+A definition is usual run-time code, unless it starts with `erased def` or
+`univalent def`. An erased definition has no code. The arguments of definitions,
+data types, and constructors can also have the mark `erased`. The command `eval`
+evaluates the complete term, and `run` evaluates the code of the term. In the
+output of `run`, the text `_` is a type or an erased argument. Only `run`
+evaluates a partial definition.
 
 An interval expression is `0`, `1`, or a variable. There are no connections and
 no reversal. This is the Cartesian form of
@@ -383,7 +495,8 @@ finds the types of these rules, and then it compares them with the evaluator. Th
 file `tests/accept/paths.cub` does the same for constructors of paths. The file
 `tests/accept/erasure.cub` compares `eval` with `run`. The file
 `tests/accept/grin.cub` has the programs for the GRIN code. The file
-`tests/accept/recursion.cub` has the programs with general recursion.
+`tests/accept/recursion.cub` has the programs with general recursion. The file
+`tests/accept/univalent.cub` has the programs with univalent code.
 
 The modules of the checker have this order:
 
@@ -394,7 +507,10 @@ The modules of the checker have this order:
 | `Evaluate` | The rules of `coe` and `hcom` |
 | `Convert` | The comparison of terms |
 | `Code` | The run-time code, and its evaluator |
-| `Erase` | The rules for run-time code |
+| `Erase` | The rules for usual run-time code |
+| `Open` | Code in which a value can contain interval variables |
+| `Library` | The run-time library for univalent code: replacements, `coe`, and `hcom` |
+| `Univalent` | The rules for univalent code, and its boundary with usual code |
 | `Grin` | The GRIN program of the run-time code |
 | `Elaborate` | The type checker |
 

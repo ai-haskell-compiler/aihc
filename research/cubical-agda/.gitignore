@@ -1,0 +1,3 @@
+# Agda writes its interface files beside the source.
+*.agdai
+_build/

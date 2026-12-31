@@ -48,6 +48,9 @@ main =
             output <- run getSession CommandTypes "twice f x = f (f x)\nthree = twice (+ 1) 1"
             assertBool "the function is polymorphic" ("twice :: (a -> a) -> a -> a" `T.isInfixOf` output)
             assertBool "the number defaults" ("three :: " `T.isInfixOf` output),
+          testCase "types gives the name of an as-pattern a signature" $ do
+            output <- run getSession CommandTypes "whole@(first, second) = (True, ())"
+            assertBool "the name of the whole pattern has a signature" ("whole :: (Bool, ())" `T.isInfixOf` output),
           testCase "types reports a type error" $ do
             output <- run getSession CommandTypes "x = True + ()"
             assertBool "the error names the stage" ("\"stage\":\"typecheck\"" `T.isInfixOf` output),

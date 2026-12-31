@@ -29,6 +29,7 @@ module Aihc.Tc.Solve
   )
 where
 
+import Aihc.Tc.Condition (anyM)
 import Aihc.Tc.Constraint
 import Aihc.Tc.Env (ClassInfo (..), FunDep (..))
 import Aihc.Tc.Error (TcErrorKind (..))
@@ -528,12 +529,6 @@ improveWithBranchGivens givens entailed ct
   | otherwise = do
       branchGivens <- mapM (zonkPred . ctPred) (ctBranchGivens ct)
       improveStuckEqualities (givens <> branchGivens) entailed [ctPred ct]
-
-anyM :: (Monad m) => (a -> m Bool) -> [a] -> m Bool
-anyM _ [] = pure False
-anyM predicate (x : rest) = do
-  result <- predicate x
-  if result then pure True else anyM predicate rest
 
 -- | Improve the stuck equalities from the injectivity annotations of the
 -- families they mention, and from the family applications they share.

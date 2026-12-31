@@ -32,7 +32,6 @@ module Aihc.Cli.Install.Source
     excerptSourceLoader,
     renderTypeErrors,
     renderWarnings,
-    renderTypeErrorKind,
     takePackageModuleUnits,
     sourceDependencyNames,
     sourceDependencies,
@@ -119,7 +118,6 @@ import Aihc.Tc
     DataTypeInfo (..),
     InstanceInfo (..),
     TcDiagnostic (..),
-    TcErrorKind (..),
     TcInterface (..),
     TcModuleIdentity (..),
     TcKinds,
@@ -127,9 +125,7 @@ import Aihc.Tc
     TypeFamilyInstanceInfo (..),
     emptyTcInterface,
     mkTcKinds,
-    renderFunDepNames,
-    renderPred,
-    renderTcType,
+    renderTcErrorKind,
     tyConKey,
   )
 import Aihc.Tc.Types (TyCon, kindsCharTyCon, kindsNaturalTyCon, kindsSymbolTyCon, tyConModuleIdentity, tyConModuleName, tyConName, tyConNamespace, tyConPackageId)
@@ -778,11 +774,11 @@ renderTypeErrors sourceLines diagnostics =
   where
     renderTypeError (label, Located at diagnostic) =
       case at of
-        Nothing -> "<unknown location in " <> T.unpack label <> ">: error: " <> renderTypeErrorKind (diagKind diagnostic)
+        Nothing -> "<unknown location in " <> T.unpack label <> ">: error: " <> renderTcErrorKind (diagKind diagnostic)
         Just location ->
           renderResolveLocation location
             <> ": error: "
-            <> renderTypeErrorKind (diagKind diagnostic)
+            <> renderTcErrorKind (diagKind diagnostic)
             <> renderResolveExcerpt sourceLines location
 
 -- | The warnings of a package, one after the other. A warning that the
@@ -805,40 +801,6 @@ renderWarnings sourceLines = intercalate "\n\n" . map render
         (WarningFatal, Nothing) -> ": error: [-Werror] "
         (_, Just name) -> ": warning: [-W" <> T.unpack name <> "] "
         (_, Nothing) -> ": warning: "
-
-renderTypeErrorKind :: TcErrorKind -> String
-renderTypeErrorKind kind =
-  case kind of
-    UnificationError left right _ _ ->
-      "could not match " <> renderTcType left <> " with " <> renderTcType right
-    OccursCheckError variable ty ->
-      "occurs check failed: " <> renderTcType variable <> " occurs in " <> renderTcType ty
-    UnboundVariable name ->
-      "unbound variable " <> name
-    KindMismatch expected actual ->
-      "kind mismatch: expected " <> renderTcType expected <> ", got " <> renderTcType actual
-    UnsolvedWanted pred' _ ->
-      "unsolved constraint " <> renderPred pred'
-    InjectivityLimit limit predicate ->
-      "unsolved constraint "
-        <> renderPred predicate
-        <> ". The injectivity of a type family gave no solution after "
-        <> show limit
-        <> " steps, which is the limit. If the constraint has a solution, add a type annotation that gives it."
-    TopLevelUnliftedBinding name ty ->
-      "top-level binding " <> T.unpack name <> " has unlifted type " <> renderTcType ty
-    MissingTopLevelSignature name ty ->
-      "top-level binding with no type signature: " <> T.unpack name <> " :: " <> renderTcType ty
-    RepresentationPolymorphicFunctionArgument name ty ->
-      "function argument " <> T.unpack name <> " has type " <> renderTcType ty <> " without a fixed runtime representation"
-    FunDepUnknownTyVar className name ->
-      "the functional dependency of class " <> T.unpack className <> " names " <> T.unpack name <> ", which is not a parameter of the class"
-    InstanceFunDepCoverage predicate determiners determined ->
-      "instance " <> renderPred predicate <> " does not determine " <> unwords (map T.unpack determined) <> " from " <> unwords (map T.unpack determiners)
-    InstanceFunDepConflict predicate other determiners determined ->
-      "instance " <> renderPred predicate <> " conflicts with instance " <> renderPred other <> " under the functional dependency " <> renderFunDepNames determiners determined
-    OtherError message ->
-      message
 
 -- | Take the parse trees of the modules of a unit, as the later phases take
 -- them: each with the extension set that reading its source decided. The

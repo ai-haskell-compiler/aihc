@@ -16,6 +16,7 @@ where
 
 import Aihc.Resolve (RecKnotVariables (..), Resolved (..), displayIdentifier, resolvedOf)
 import Aihc.Tc.Annotations (TcAbstraction (..), TcAnnotated (..), TcAnnotation (..), TcOccurrence (..), TcRecStmt (..), TcWrapped (..), TcWrapper (..), abstractionWrapper, composeWrappers, instantiationWrapper, pendingAnnotation, pendingCast, CastDirection (..), pendingTypeLambdaAnnotation)
+import Aihc.Tc.Condition (anyM)
 import Aihc.Tc.Constraint
 import Aihc.Tc.Env (DataConFieldInfo (..), DataConInfo (..), DataTypeInfo (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..), TyConInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
@@ -2426,12 +2427,6 @@ metaMentionsAnySkolem :: [TyVarId] -> Unique -> TcM Bool
 metaMentionsAnySkolem skolems meta = do
   ty <- zonkType (TcMetaTv meta)
   pure (any (`typeMentionsTyVar` ty) skolems)
-
-anyM :: (a -> TcM Bool) -> [a] -> TcM Bool
-anyM _ [] = pure False
-anyM predicate (value : values) = do
-  matches <- predicate value
-  if matches then pure True else anyM predicate values
 
 isTypeArgFrame :: SpineFrame -> Bool
 isTypeArgFrame frame = case frame of

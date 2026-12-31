@@ -44,6 +44,7 @@ module Aihc.Tc.Solve.Defaulting
   )
 where
 
+import Aihc.Tc.Condition (allM)
 import Aihc.Tc.Constraint (Ct (..), CtOrigin (..))
 import Aihc.Tc.Env (TyConInfo (..))
 import Aihc.Tc.Generalize (predMetaVars)
@@ -295,9 +296,3 @@ isStandardClassName name =
                "Monoid",
                "IsString"
              ]
-
-allM :: (Monad m) => (a -> m Bool) -> [a] -> m Bool
-allM _ [] = pure True
-allM predicate (x : xs) = do
-  ok <- predicate x
-  if ok then allM predicate xs else pure False

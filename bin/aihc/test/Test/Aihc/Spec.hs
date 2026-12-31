@@ -247,6 +247,7 @@ tests =
                            testCase "gives a splice its file from the package directory of a path that is not normal" (test_buildSpliceSourceFile templateHaskellStore),
                            testCase "runs a splice that calls a function of a different local package" (test_buildSpliceLocalPackage templateHaskellStore engineStore),
                            testCase "runs a splice of an executable that has the name of its package and calls its library" (test_buildSpliceOwnLibrary templateHaskellStore),
+                           testCase "hides and renames the modules of the dependencies as the mixins of a library say" (test_buildMixins templateHaskellStore),
                            testCase "runs a splice that calls a function of a module that a library of its package gives again" (test_buildSpliceReexportedModule templateHaskellStore),
                            testCase "does not run the splices of a module that did not change" (test_buildReusesSpliceModule templateHaskellStore),
                            testCase "runs the splices of a module again when the code that they run changes" (test_buildSpliceRunsAgain templateHaskellStore engineStore),
@@ -3429,6 +3430,27 @@ test_buildOwnReexport getStore =
     assertEqual "own-reexport exit status" ExitSuccess status
     assertEqual "own-reexport stdout" "(7,8)\n" stdout
     assertEqual "own-reexport stderr" "" stderr
+
+-- | The library has a mixin that hides the Prelude of @base@, and two that
+-- give a new name to a module. It reexports one of the new names. The
+-- executable has no mixins, thus it sees the Prelude of @base@. A splice of
+-- the library uses the new names.
+test_buildMixins :: IO SeedStore -> Assertion
+test_buildMixins getStore =
+  withBuildPackageSandbox getStore "aihc-build-mixins" $ \_ buildRoot options -> do
+    fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/mixins"
+    workspace <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/workspace"
+    let binDirectory = buildRoot </> nativeTargetStoreDirectory (buildTarget options) </> "bin"
+    outputs <-
+      buildWithConfig
+        (quietProgress SystemIO.stdout)
+        options {buildInput = fixtureRoot, buildWorkspace = Just workspace}
+        (withNativeSplices [(mkPackageName "mixins", Nothing)])
+    assertEqual "built executables" [binDirectory </> "mixins"] outputs
+    (status, stdout, stderr) <- readProcessWithExitCode (binDirectory </> "mixins") [] ""
+    assertEqual "mixins exit status" ExitSuccess status
+    assertEqual "mixins stdout" "[8,7,5,3]\n" stdout
+    assertEqual "mixins stderr" "" stderr
 
 -- | A module can import one module with a SOURCE pragma and also without
 -- the pragma, as the hazy compiler does. The import without the pragma

@@ -1,28 +1,28 @@
 tests/reject/erasure.cub:3:1: The definition `castTrue` cannot run.
-  The definition `notPath` is erased.
+  The definition `notPath` is univalent, and usual code cannot use a value of its type.
   The type line of a `coe` that runs must be run-time code.
 tests/reject/erasure.cub:4:1: This program cannot run.
-  The definition `notPath` is erased.
+  The definition `notPath` is univalent, and usual code cannot use a value of its type.
 tests/reject/erasure.cub:8:1: The definition `glueLine` cannot run.
-  `Glue` is a type that only erased code can use.
+  `Glue` is a type that usual code cannot use.
   The type line of a `coe` that runs must be run-time code.
 tests/reject/erasure.cub:9:1: The definition `domain` cannot run.
-  The definition `notPath` is erased.
+  The definition `notPath` is univalent, and usual code cannot use a value of its type.
   The type line of a `coe` that runs must be run-time code.
 tests/reject/erasure.cub:10:1: The definition `codomain` cannot run.
-  The definition `notPath` is erased.
+  The definition `notPath` is univalent, and usual code cannot use a value of its type.
   The type line of a `coe` that runs must be run-time code.
 tests/reject/erasure.cub:11:1: The definition `left` cannot run.
-  The definition `notPath` is erased.
+  The definition `notPath` is univalent, and usual code cannot use a value of its type.
   The type line of a `coe` that runs must be run-time code.
 tests/reject/erasure.cub:12:1: The definition `right` cannot run.
-  The definition `notPath` is erased.
+  The definition `notPath` is univalent, and usual code cannot use a value of its type.
   The type line of a `coe` that runs must be run-time code.
 tests/reject/erasure.cub:13:1: The definition `leftEnd` cannot run.
-  The definition `notPath` is erased.
+  The definition `notPath` is univalent, and usual code cannot use a value of its type.
   The type line of a `coe` that runs must be run-time code.
 tests/reject/erasure.cub:14:1: The definition `rightEnd` cannot run.
-  The definition `notPath` is erased.
+  The definition `notPath` is univalent, and usual code cannot use a value of its type.
   The type line of a `coe` that runs must be run-time code.
 tests/reject/erasure.cub:15:1: The definition `overPath` cannot run.
   The variable `q` is erased.
@@ -31,7 +31,7 @@ tests/reject/erasure.cub:17:1: The definition `dependent` cannot run.
   The variable `b` is erased.
   The type line of a `coe` that runs must be run-time code.
 tests/reject/erasure.cub:23:1: The definition `inBox` cannot run.
-  The definition `notPath` is erased.
+  The definition `notPath` is univalent, and usual code cannot use a value of its type.
   The type line of a `coe` that runs must be run-time code.
 tests/reject/erasure.cub:24:51: The type of the argument `x` cannot run.
   The variable `A` is erased.
@@ -41,7 +41,7 @@ tests/reject/erasure.cub:27:1: The definition `wrapped` cannot run.
   The variable `A` is erased.
   The type line of a `coe` that runs must be run-time code.
 tests/reject/erasure.cub:31:1: The definition `tube` cannot run.
-  The definition `notPath` is erased.
+  The definition `notPath` is univalent, and usual code cannot use a value of its type.
 tests/reject/erasure.cub:33:1: The definition `composition` cannot run.
   The variable `A` is erased.
   The type of a `hcom` that runs must be run-time code.
@@ -51,9 +51,9 @@ tests/reject/erasure.cub:40:1: The definition `motive` cannot run.
   The variable `P` is erased.
   The result type of `elim` for `Circle` must be run-time code.
 tests/reject/erasure.cub:44:1: The definition `glued` cannot run.
-  `glue` makes a value that only erased code can use.
+  `glue` makes a value that usual code cannot use.
 tests/reject/erasure.cub:45:1: The definition `unglued` cannot run.
-  `unglue` is an operation that only erased code can use.
+  `unglue` is an operation that usual code cannot use.
 tests/reject/erasure.cub:48:1: The definition `variable` cannot run.
   The variable `x` is erased.
 tests/reject/erasure.cub:49:1: The definition `argument` cannot run.

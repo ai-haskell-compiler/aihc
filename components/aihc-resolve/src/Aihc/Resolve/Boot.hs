@@ -50,6 +50,7 @@ import Aihc.Resolve.Syntax.FromParser (fromParserDecl)
 import Aihc.Resolve.Syntax.Traverse (Walk (..), Walkable (..), collected, idWalk, runCollect)
 import Aihc.Resolve.Types
 import Control.Applicative ((<|>))
+import Data.Containers.ListUtils (nubOrdOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import Data.Set qualified as Set
@@ -122,14 +123,7 @@ data Use = Use
   }
 
 firstUses :: [Use] -> [SourceImportUse (Maybe SourceSpan)]
-firstUses = go Set.empty . map usedName
-  where
-    go _ [] = []
-    go seen (use : rest)
-      | key `Set.member` seen = go seen rest
-      | otherwise = use : go (Set.insert key seen) rest
-      where
-        key = (sourceImportUseIsType use, sourceImportUseName use)
+firstUses = nubOrdOn (\use -> (sourceImportUseIsType use, sourceImportUseName use)) . map usedName
 
 -- | The names that an import can get from the real module and not from the
 -- boot file. The result is 'Nothing' if the import can get no such name.
