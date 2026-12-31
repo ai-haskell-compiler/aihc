@@ -13,7 +13,6 @@ module Aihc.Th.Scope
     walkScope,
     declBinders,
     valueBinders,
-    patternBinders,
     uniqueOccurrence,
     bindOccurrences,
   )

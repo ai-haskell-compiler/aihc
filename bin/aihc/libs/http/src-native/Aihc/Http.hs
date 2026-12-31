@@ -11,13 +11,10 @@ module Aihc.Http
     newHttpClient,
     httpGet,
     httpGetRelease,
-    httpGetToFile,
     httpRequest,
     failureReason,
     failureCanPass,
     limitConnectTime,
-    retryCount,
-    retryDelays,
   )
 where
 
@@ -25,7 +22,6 @@ import Aihc.Hackage.Url (hideUrlCredentials)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
 import Control.Exception (SomeAsyncException, SomeException, displayException, fromException, throwIO, try)
-import Control.Monad (unless)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 import Data.Char (toLower)
@@ -40,7 +36,6 @@ import Network.HTTP.Client
     Manager,
     Request (method, requestBody, requestHeaders, responseTimeout),
     RequestBody (RequestBodyBS),
-    brRead,
     httpLbs,
     managerSetMaxHeaderLength,
     newManager,
@@ -48,14 +43,12 @@ import Network.HTTP.Client
     responseBody,
     responseStatus,
     responseTimeoutMicro,
-    withResponse,
   )
 import Network.HTTP.Client.Internal (ManagerSettings (managerRawConnection, managerTlsConnection, managerTlsProxyConnection))
 import Network.HTTP.Client.TLS (newTlsManagerWith, tlsManagerSettings)
 import Network.HTTP.Types.Status (Status, statusCode)
 import Network.TLS (TLSError (Error_EOF), TLSException (HandshakeFailed))
 import System.Environment (getEnvironment)
-import System.IO (IOMode (WriteMode), withBinaryFile)
 import System.Timeout (timeout)
 
 -- | How many times a request is made again after a failure that can pass.
@@ -220,32 +213,6 @@ failureCanPass err =
       | Just (HandshakeFailed Error_EOF) <- fromException cause = True
       | otherwise = False
     notTimeout failure = ioe_type failure /= TimeExpired
-
--- | Get a URL and stream the body to a file, replacing the file. The body
--- is never held in memory, so this is the call for a large download. The
--- response may take up to 300 seconds. A failure is an 'IOError' and leaves
--- the file in an unspecified state.
-httpGetToFile :: HttpClient -> String -> FilePath -> IO ()
-httpGetToFile client url path = do
-  manager <- clientManager client
-  request <- either (\err -> ioError (userError (failureReason err <> " for " <> hideUrlCredentials url))) pure =<< trySync (parseRequest url)
-  let patient = request {responseTimeout = responseTimeoutMicro (300 * 1000 * 1000)}
-  answer <- withRetries url $
-    withResponse patient manager $ \response -> do
-      let status = responseStatus response
-      case statusError url status of
-        -- The body of a failed status is not the file.
-        Just _ -> pure (status, ())
-        Nothing -> do
-          withBinaryFile path WriteMode $ \handle ->
-            let copyChunks = do
-                  chunk <- brRead (responseBody response)
-                  unless (BS.null chunk) $ do
-                    BS.hPut handle chunk
-                    copyChunks
-             in copyChunks
-          pure (status, ())
-  either (ioError . userError) pure answer
 
 -- | Make a request, and make it again after a failure that can pass. The
 -- result is the body of a 2xx answer, or the reason of the last failure.

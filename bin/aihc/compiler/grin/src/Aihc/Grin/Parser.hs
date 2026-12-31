@@ -5,7 +5,6 @@
 module Aihc.Grin.Parser
   ( GrinParseError,
     parseProgram,
-    parseExpr,
     renderParseError,
   )
 where
@@ -38,9 +37,6 @@ type GrinParseError = ParseErrorBundle Text Void
 
 parseProgram :: Text -> Either GrinParseError GrinProgram
 parseProgram = MP.parse programParser "<grin>"
-
-parseExpr :: Text -> Either GrinParseError GrinExpr
-parseExpr = MP.parse (runReaderT (exprAfterIndent 0 <* MP.eof) Map.empty) "<grin-expression>"
 
 renderParseError :: GrinParseError -> String
 renderParseError = MP.errorBundlePretty

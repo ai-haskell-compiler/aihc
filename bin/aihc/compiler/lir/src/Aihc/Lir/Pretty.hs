@@ -1,7 +1,6 @@
 -- | Human-readable Lir rendering. "Aihc.Lir.Parser" reads this format back.
 module Aihc.Lir.Pretty
-  ( prettyFunction,
-    prettyType,
+  ( prettyType,
     prettySymbol,
     prettyVar,
     prettyLabel,
@@ -9,7 +8,6 @@ module Aihc.Lir.Pretty
     prettyQuoted,
     renderModule,
     renderDoc,
-    reservedWords,
     binaryOpName,
     unaryOpName,
     wideOpName,

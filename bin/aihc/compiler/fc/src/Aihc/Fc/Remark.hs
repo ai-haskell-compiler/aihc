@@ -26,7 +26,6 @@ module Aihc.Fc.Remark
     renderRemarkFile,
     encodeRecord,
     statusText,
-    qualifiedName,
   )
 where
 

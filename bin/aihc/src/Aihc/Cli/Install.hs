@@ -78,7 +78,6 @@ module Aihc.Cli.Install
     addReferencedFacts,
     aliasedExports,
     appendIncludeDirs,
-    builtinFunctionModules,
     builtinFunctionScope,
     completeInstanceFacts,
     configMergeCheck,
@@ -253,7 +252,6 @@ import Aihc.PackagePlan.Project
 import Aihc.PackagePlan.Solver (Solution)
 import Aihc.Parser.Syntax (Extension, ImportDecl (..), Module)
 import Aihc.Parser.Syntax qualified as Syntax
-import Aihc.Prim.Wiring (builtinFunctionModules)
 import Aihc.Resolve
   ( GlobalName (..),
     Located (..),

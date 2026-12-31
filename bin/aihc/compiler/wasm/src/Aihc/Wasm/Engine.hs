@@ -31,7 +31,6 @@ module Aihc.Wasm.Engine
   ( Engine,
     EngineStream (..),
     EngineValue (..),
-    lineEngine,
     engineGuestPath,
     nativeGuestPaths,
     nativeLoaderPath,

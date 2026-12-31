@@ -7,7 +7,6 @@ module Aihc.Lir.Interpret
   ( Value (..),
     InterpretError (..),
     runFunction,
-    renderValue,
     renderValues,
     renderInterpretError,
   )

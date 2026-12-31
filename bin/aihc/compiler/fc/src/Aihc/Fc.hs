@@ -33,15 +33,11 @@ module Aihc.Fc
     InterfaceIndex,
     interfaceIndex,
     graftIndexed,
-    graftMore,
     stripInterfaces,
     pruneProgram,
     dropRules,
     foreignExportNames,
     canonicalForeignCalls,
-    etaExpandProgram,
-    demandProgram,
-    simplifyProgram,
     EtaReport (..),
     DemandReport (..),
     DemandRewrites (..),
@@ -70,7 +66,6 @@ module Aihc.Fc
     runPasses,
     runGraftedPasses,
     graftBeforePass,
-    programSize,
     desugarModuleFc,
     desugarModuleFcWith,
     DesugarFacts (..),
@@ -92,13 +87,13 @@ module Aihc.Fc
   )
 where
 
-import Aihc.Fc.Arity (EtaReport (..), etaExpandProgram)
+import Aihc.Fc.Arity (EtaReport (..))
 import Aihc.Fc.Binary (decodeProgram, encodeProgram, encodeProgramWithoutLocations, interfaceFileName, programFileName, readProgramFile, writeProgramFile)
 import Aihc.Fc.Canonical (canonicalForeignCalls)
-import Aihc.Fc.Demand (DemandReport (..), DemandRewrites (..), demandProgram)
+import Aihc.Fc.Demand (DemandReport (..), DemandRewrites (..))
 import Aihc.Fc.Desugar (DesugarConfig (..), DesugarFacts (..), FactIndex, FcDesugarResult (..), RuntimeErrorFunctions (..), allPublicDesugarConfig, desugarModuleFc, desugarModuleFcWith, factIndex, moduleDesugarConfig, resolvedModuleOrigin, withBuiltinRuntimeErrors, withIgnoredAsserts)
 import Aihc.Fc.Inline (InlineConfig (..), InlinePolicy (..), InlineReport (..), growPolicy, largeGrowPolicy, quickPolicy, shrinkPolicy)
-import Aihc.Fc.Interface (Grafted (..), InterfaceIndex, InterfaceRoots (..), InterfaceSearch, extendInterfaceSearch, interfaceRoots, interfaceSlice, startInterfaceSearch, InterfacePolicy (..), defaultInterfacePolicy, exposeInterfaceHelpers, graftIndexed, graftMore, interfaceIndex, moduleInterface, stripInterfaces)
+import Aihc.Fc.Interface (Grafted (..), InterfaceIndex, InterfaceRoots (..), InterfaceSearch, extendInterfaceSearch, interfaceRoots, interfaceSlice, startInterfaceSearch, InterfacePolicy (..), defaultInterfacePolicy, exposeInterfaceHelpers, graftIndexed, interfaceIndex, moduleInterface, stripInterfaces)
 import Aihc.Fc.Lint (LintError (..), ModuleLoader, lintProgram, loadScopeClosure, storeModuleLoader)
 import Aihc.Fc.Merge (mergePrograms)
 import Aihc.Fc.Name
@@ -109,8 +104,7 @@ import Aihc.Fc.Pretty (renderProgram, renderProgramSections)
 import Aihc.Fc.Remark
 import Aihc.Fc.Prune (dropRules, foreignExportNames, pruneProgram)
 import Aihc.Fc.Share (shareProgram)
-import Aihc.Fc.Simplify (SimplifyReport (..), simplifyProgram)
-import Aihc.Fc.Size (programSize)
+import Aihc.Fc.Simplify (SimplifyReport (..))
 import Aihc.Fc.Syntax
 import Aihc.Fc.Tidy (tidyProgram)
 import Aihc.Fc.WorkerWrapper (SplitScope (..), SumResults (..))

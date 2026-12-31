@@ -18,7 +18,6 @@ module Aihc.Amd64.Assemble
     Amd64SseOp (..),
     assembleElf,
     applyStatement,
-    alignmentFill,
     amd64Align,
     amd64Bytes,
     amd64Global,
