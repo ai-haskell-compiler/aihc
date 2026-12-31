@@ -202,7 +202,9 @@ redirect name own captured = go
         Node node arguments -> Node node (map go arguments)
         Match value alternatives -> Match (go value) [(node, fields, go body) | (node, fields, body) <- alternatives]
         Let variable value body -> Let variable (go value) (go body)
-        Repeat inner argument body value -> Repeat inner argument (go body) (go value)
+        -- In the body of an inner function with the same name, the name is that
+        -- of the inner function.
+        Repeat inner argument body value -> Repeat inner argument (if inner == name then body else go body) (go value)
         System branches -> System [([(go left, go right) | (left, right) <- face], go body) | (face, body) <- branches]
         UsualFunction mode variable body -> UsualFunction mode variable (go body)
         UsualCall value argument -> UsualCall (go value) (go <$> argument)

@@ -21,7 +21,7 @@ This is not a part of the compiler, and CI does not run it.
 | 4 | GRIN from the erased program. `coe` becomes its value, and `hcom` becomes its base | Done |
 | 5 | General recursion, in a part of the language that types cannot use | Done |
 | R1 | Univalent code: `Glue` and types as values at run time | Done |
-| R2 | Constructors of paths in univalent code | Not started |
+| R2 | Constructors of paths in univalent code | Done |
 | R3 | The cost of univalent code | Not started |
 
 The document [`docs/design/cubical-types.md`](../../docs/design/cubical-types.md)
@@ -34,7 +34,8 @@ run time. The GRIN program has no interval, no path, no `coe`, no `hcom`, and no
 `Glue`. It uses the usual nodes of GRIN and no new operation.
 
 A program can also run univalence, but then these parts must exist. Such code has
-the mark `univalent`. Refer to [What step R1 shows](#what-step-r1-shows).
+the mark `univalent`. Refer to [What step R1 shows](#what-step-r1-shows) and
+[What step R2 shows](#what-step-r2-shows).
 
 This is also correct for programs with general recursion. They need one rule at
 run time, and Haskell has the same rule: an elimination evaluates its value.
@@ -309,12 +310,13 @@ which types are permitted:
 The GRIN of each test program without the mark is the same as before step R1.
 This includes the names of its functions and the order of its definitions.
 
-**The evidence.** `tests/accept/univalent.cub` has 12 programs. The evaluator of
-the checker, the evaluator of the code, the GRIN interpreter, and the native code
-give the same results. The study also compared `eval` with `run` for 1,006
-random programs. They have compositions in universes, functions that move along two
-lines, and values that contain types. There was no difference. These programs are
-not in the repository.
+**The evidence.** In this step, `tests/accept/univalent.cub` had 12 programs. The
+evaluator of the checker, the evaluator of the code, the GRIN interpreter, and the
+native code give the same results. The study also compared `eval` with `run` for
+1,006 random programs. They have compositions in universes, functions that move
+along two lines, and values that contain types. There was no difference. These
+programs are not in the repository. But this evidence was not sufficient, because
+step R2 found three defects in the code of this step.
 
 A second experiment examined the tests. It used 21 wrong versions of the code,
 and each one leaves out one rule or one protection. The test file finds 16 of
@@ -334,8 +336,6 @@ stay in the code.
 
 **The limits.**
 
-- Univalent code cannot use a data type with a constructor of paths. This is
-  step R2.
 - A univalent definition cannot be partial.
 - A program with univalence is large. The program that prints `flipped` has
   approximately 14,000 lines of GRIN, and the program that prints `not true` has
@@ -348,6 +348,86 @@ stay in the code.
 give a reason why their compiler does not run `Glue`: the rules compute below
 binders. Here also, the library computes with a variable. But the code of the
 program needs no change for this, because a variable is only a number.
+
+## What step R2 shows
+
+Univalent code can use a constructor of paths:
+
+```text
+data Circle : U 0 := base | around <i> [i=0. base; i=1. base]
+
+univalent def Count (c : Circle) : U 0 := elim c { base. Int; around i. nextPath i }
+univalent def turns (p : base = base) : Int := subst Circle Count base base p (pos zero)
+```
+
+The path `nextPath` adds one to an integer. Thus `turns` counts the turns of a
+loop. For three turns, the program prints `pos (suc (suc (suc zero)))`.
+
+**What must exist at run time.** This step adds only one node to the library:
+
+| Part of the theory | At run time |
+| --- | --- |
+| A constructor of paths | A node. Its fields are the run-time arguments and the interval arguments |
+| `hcom` in a data type with a constructor of paths | A node with the two ends, the tubes, and the base |
+| `elim` on this `hcom` | An `hcom` of the results. Its type comes from the result type of `elim` |
+| `coe` on a constructor of paths | The constructor with new arguments, and an `hcom` that corrects its boundary |
+
+**A program does not examine the boundary.** The value `around 0` is equal to
+`base`. But at run time, it can stay a node with the field 0. Only `elim` and
+`coe` examine this node, and they give the same result as for `base`:
+
+- For `elim`, the checker compared the method of `around` with the boundary.
+- For `coe`, the `hcom` that corrects the boundary has a true face. Thus it gives
+  the result for the boundary.
+
+The first version of this step examined the boundary of each new node. The test
+programs showed no difference without this work, thus the present version does not
+do it.
+
+**`coe` must correct the boundary.** For example, the value of a constructor at 0
+is `result (f a)`. After `coe`, the function and its argument are new. The new
+function moves its argument back, calls `f`, and moves the result. If `coe` moves
+a value and then moves it back, the result is equal to the value only by a path.
+Thus the new boundary is not the moved value of the old boundary, and an `hcom`
+connects them. Without it, the program `alongResults` in
+`tests/accept/univalent.cub` stops with an error.
+
+**Quotients.** In the library, the proof in the constructor `related` is erased
+now. The boundary does not use this proof. If the proof is not erased, the type
+of the quotient needs the relation at run time, but the relation is erased. The
+function `lift` of the library is only for usual code, because its proofs are
+erased. In univalent code, these proofs run. For this purpose,
+`tests/accept/turns.cub` has the function `liftPath`.
+
+**Three defects of step R1.** This step also corrects these defects:
+
+- If a function contained a number, a replacement in this function removed the
+  field of `suc`. Then the program stopped with an error. Other data types without
+  parameters had the same defect.
+- Usual code and univalent code had different nodes for a constructor with an
+  erased argument. Then a program stopped with an error.
+- If no variable was between two nested uses of `elim`, the two recursive
+  functions had the same name. Then a program possibly did not stop.
+
+The random programs of step R1 did not find these defects. Their values had no
+variables. They also had no constructor with an erased argument, and no such
+nested uses of `elim`. In the new random programs, each definition has parameters.
+The file `tests/accept/univalent.cub` has a program for each defect.
+
+**The evidence.** `tests/accept/turns.cub` has 8 programs. The two evaluators, the
+GRIN interpreter, and the native code give the same results for these programs.
+They also give the same results for 36 random programs. For 1,505 random programs,
+`eval` and `run` give the same results. A second experiment used 12 wrong versions
+of the code, and the two test files find each of them.
+
+**The limits.**
+
+- Usual code cannot use a univalent value of a type with a constructor of paths.
+  Use a function that gives usual data, for example `turns`.
+- If a data type has a run-time parameter, `coe` uses the boundary of each
+  constructor. Then a boundary cannot use an erased argument. If it does,
+  univalent code cannot use the type in a `coe` or a `hcom`.
+- The program that prints the three turns has approximately 16,000 lines of GRIN.
 
 ## The language
 
@@ -370,7 +450,7 @@ eval cast Bool Bool notPath true   -- prints `false`
 
 data Quotient (A : U 0) (erased R : A -> A -> U 0) : U 0
   := class (a : A)
-   | related (a b : A) (r : R a b) <i> [i=0. class a; i=1. class b]
+   | related (a b : A) (erased r : R a b) <i> [i=0. class a; i=1. class b]
    | square (x y : Quotient A R) (p q : x = y) <i j> [i=0. p j; i=1. q j; j=0. x; j=1. y]
 
 run add (suc zero) (suc zero)      -- prints `suc (suc zero)`
@@ -523,6 +603,7 @@ file `tests/accept/paths.cub` does the same for constructors of paths. The file
 `tests/accept/grin.cub` has the programs for the GRIN code. The file
 `tests/accept/recursion.cub` has the programs with general recursion. The file
 `tests/accept/univalent.cub` has the programs with univalent code. The file
+`tests/accept/turns.cub` has univalent code with constructors of paths. The file
 `tests/accept/lambda.cub` has a proof about programs in a lambda calculus.
 
 The modules of the checker have this order:

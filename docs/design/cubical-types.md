@@ -369,9 +369,9 @@ The type theory of the study is not new. This table compares the study with thre
 | Data types with indices | No | Yes | Yes | Yes |
 | Implicit arguments | No | Yes | Yes | Yes |
 | Tactics | No | Macros | Yes | Yes |
-| Libraries of proofs | 198 lines | `agda/cubical` | Mathlib | A translation of Mathlib |
+| Libraries of proofs | 199 lines | `agda/cubical` | Mathlib | A translation of Mathlib |
 | Proof that the rules are correct | For parts, in papers | For parts, in papers | For parts, in papers | For its second kernel, not published |
-| Lines of code | 4,400 | 104,000 | 219,000 | 502,000 |
+| Lines of code | 4,600 | 104,000 | 219,000 | 502,000 |
 
 The last three line counts are from the AnTT documents.
 
@@ -420,7 +420,7 @@ The design has three parts:
 | Step | Work | Lines |
 | --- | --- | --- |
 | R1 | The mark `univalent`, types as values, and `coe` and `hcom` for all types without constructors of paths | Done, 1,100 |
-| R2 | Constructors of paths at run time | Estimate: 200 to 400 |
+| R2 | Constructors of paths at run time | Done, 120 |
 | R3 | The cost: a comparison with usual code, and with the evaluator `cctt` | Estimate: 100 to 300 |
 | | **Decision R: does the idea work, and what does univalence cost?** | |
 
@@ -440,6 +440,15 @@ The tests are:
   Thus each function in univalent code is a node with two functions: its call, and the same function after a replacement.
 - `hcom` was necessary in step R1, because the rule for `Glue` uses it. Thus step R1 is larger than its estimate, and step R2 is smaller.
 - The programs are large. The first program above has approximately 14,000 lines of GRIN. Step R3 must examine this.
+
+**Results of step R2.**
+
+- The program for three loops of the circle gives 3. The two evaluators, the GRIN interpreter, and the native code agree.
+- The GRIN of the programs without the mark did not change.
+- A constructor of paths is a node, and `hcom` in its type is also a node.
+- The program does not examine the boundary of a constructor. The checker compared the methods of `elim` with the boundary, and this is sufficient.
+- `coe` must correct the boundary of a constructor. A test shows an error without this correction.
+- The step also corrected three defects of step R1. The random programs of step R1 did not find them.
 
 **A path in usual code.** In usual code, `subst` returns its value without a change.
 If univalent code calls this `subst` with a path from `ua`, the result is wrong.
@@ -469,7 +478,7 @@ Each line is one PR. All steps before step 7 are in `research`.
 | | **Decision 2: does the language become a component?** | |
 | 7 | A component with its own interfaces and System FC output, and its tests in CI | 2,000 to 4,000 |
 
-The checker has approximately 4,200 lines now. This includes the 1,100 lines for univalent code.
+The checker has approximately 4,400 lines now. This includes the 1,200 lines for univalent code.
 The numbers are an estimate, not a measurement.
 
 The tests use the harness of the study:
@@ -513,14 +522,14 @@ If it does not have one, use Agda and stop the work on the checker.
 - **One package.** A source filter reads only the sources of its package.
   Thus another package can import the Haskell functions, but not the proofs.
 - **Each build runs the checker.** `aihc` runs a source filter at each build, because the output can depend on other files.
-  The library of the study has 198 lines, and its check needs less than 10 ms.
+  The library of the study has 199 lines, and its check needs less than 10 ms.
 
 ## 9. Open questions
 
 1. Is univalence necessary? **Answer: yes, because the main purpose is research on cubical types.**
    For packages alone, observational type theory is an alternative. It has quotients and function extensionality.
    It has no univalence, and all proofs of an equality are equal there, as in System FC and Lean 4.
-   The code for `Glue` is only approximately 5% of the type checker. The code to run univalence has 1,100 lines.
+   The code for `Glue` is only approximately 5% of the type checker. The code to run univalence has 1,200 lines.
 2. Which package is the example for decision 1? The queue is small. A package that you use now would be a better test.
 3. Must the language get Haskell syntax? This design keeps the syntax of the study until decision 2.
 4. Is an argument by hand sufficient for the rules, or must a proof assistant check them before decision 2?

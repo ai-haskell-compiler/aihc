@@ -41,10 +41,11 @@ def boolIsSet : isSet Bool :=
       ; true. elim y { false. \e. elim e { }; true. \c. refl } })
     (\x. elim x { false. refl; true. refl })
 
--- The quotient of a type by a relation. The last constructor makes it a set.
+-- The quotient of a type by a relation. The last constructor makes it a set. The
+-- proof that two values are related does not run.
 data Quotient (A : U 0) (erased R : A -> A -> U 0) : U 0
   := class (a : A)
-   | related (a b : A) (r : R a b) <i> [i=0. class a; i=1. class b]
+   | related (a b : A) (erased r : R a b) <i> [i=0. class a; i=1. class b]
    | square (x y : Quotient A R) (p q : x = y) <i j> [i=0. p j; i=1. q j; j=0. x; j=1. y]
 
 erased def quotientIsSet (A : U 0) (R : A -> A -> U 0) : isSet (Quotient A R) :=
