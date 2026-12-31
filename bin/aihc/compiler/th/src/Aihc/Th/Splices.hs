@@ -102,6 +102,9 @@ data SpliceRequest = SpliceRequest
     -- | The name and the version of each package that the module can
     -- import, apart from its own package.
     spliceRequestDependencies :: ![(Text, [Int])],
+    -- | Each Cabal mixin of the package of the module: the package that it
+    -- changes, and its text.
+    spliceRequestMixins :: ![(Text, Text)],
     -- | The version and the flags of each package below the module in the
     -- plan of its build, as plan constraints. The builds of the splices
     -- use the same packages as the build of the module.

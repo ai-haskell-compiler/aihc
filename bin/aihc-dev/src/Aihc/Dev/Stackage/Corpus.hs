@@ -45,6 +45,8 @@ module Aihc.Dev.Stackage.Corpus
   )
 where
 
+import Aihc.Cabal (ModuleRenaming (..))
+import Aihc.Hackage.Mixin (PackageMixin)
 import Aihc.Parser.Syntax (Extension, extensionName)
 import Control.Exception (finally, tryJust)
 import Control.Monad (guard, when)
@@ -129,6 +131,8 @@ data CorpusPackage = CorpusPackage
     corpusReexports :: !(Map Text (Text, Text)),
     -- | The aliases that the modules of the package see.
     corpusAliases :: !(Map Text Text),
+    -- | The Cabal mixins that change the modules of the dependencies.
+    corpusMixins :: ![PackageMixin],
     corpusModules :: ![CorpusModule],
     corpusProblems :: ![CorpusProblem]
   }
@@ -175,12 +179,18 @@ renderCorpusPackage package =
     ]
       <> [row ["R", alias, unit, original] | (alias, (unit, original)) <- Map.toList (corpusReexports package)]
       <> [row ["L", alias, original] | (alias, original) <- Map.toList (corpusAliases package)]
+      <> [row (["I", name] <> renamingFields renaming) | (name, renaming) <- corpusMixins package]
       <> [row ["S", number index, extensions] | (extensions, index) <- Map.toList sets]
       <> map moduleRow (corpusModules package)
       <> [row ["X", maybe "-" oneLine (problemModule problem), oneLine (problemMessage problem)] | problem <- corpusProblems package]
   where
     row = T.intercalate "\t"
     number = T.pack . show
+    renamingFields renaming =
+      case renaming of
+        DefaultRenaming -> ["all"]
+        HidingRenaming names -> "hiding" : names
+        ModuleRenaming names -> "only" : concat [[original, name] | (original, name) <- names]
     renderSet = T.intercalate "," . map extensionName
     setsOf modu = corpusModuleExtensions modu : [extensions | Just (_, extensions) <- [corpusModuleBoot modu]]
     -- The modules of a package use only a small number of extension sets.
@@ -240,6 +250,18 @@ parseCorpus = map parsePackageRows . packageRows . T.lines
       let (own, others) = break ("P\t" `T.isPrefixOf`) rest
        in (package : own) : packageRows others
 
+-- | The view of a package from the fields of a mixin row.
+renamingOf :: [Text] -> Maybe ModuleRenaming
+renamingOf fields =
+  case fields of
+    ["all"] -> Just DefaultRenaming
+    "hiding" : names -> Just (HidingRenaming names)
+    "only" : names -> Just (ModuleRenaming (pairs names))
+    _ -> Nothing
+  where
+    pairs (original : name : rest) = (original, name) : pairs rest
+    pairs _ = []
+
 parsePackageRows :: [Text] -> CorpusPackage
 parsePackageRows textRows =
   CorpusPackage
@@ -251,6 +273,7 @@ parsePackageRows textRows =
       corpusExposed = names "E",
       corpusReexports = Map.fromList [(alias, (unit, original)) | ["R", alias, unit, original] <- rows],
       corpusAliases = Map.fromList [(alias, original) | ["L", alias, original] <- rows],
+      corpusMixins = [(package, renaming) | "I" : package : fields <- rows, Just renaming <- [renamingOf fields]],
       corpusModules =
         [ CorpusModule
             { corpusModuleName = modu,

@@ -75,6 +75,7 @@ import Aihc.Cli.TypeArtifact (TypeArtifact (..))
 import Aihc.Doc.Table (DocNamespace (..), ModuleDocs (..), lookupArgDoc, lookupDeclDoc, lookupInstanceDocWith)
 import Aihc.Hackage.Package (PackageName, Version, mkPackageName, versionFromList)
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget, nativeTargetStoreDirectory, targetRunsOnHost)
+import Aihc.PackagePlan (canonicalPackageName)
 import Aihc.PackagePlan.Source (bootFilePath)
 import Aihc.Resolve (OperatorFixity)
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), decodeExactText)
@@ -595,6 +596,9 @@ buildNativeImage caches reporter settings target request directory adjust = do
   loaderSource <- nativeLoaderPath
   let guest = directory </> "guest"
       dependencies = spliceRequestDependencies request
+      used = ["base", "template-haskell"]
+      canonical = canonicalPackageName . mkPackageName . T.unpack
+      linked = [name | (name, _) <- dependencies, canonical name `notElem` map canonical used]
   createDirectoryIfMissing True guest
   BS.readFile mainSource >>= writeChangedFile (guest </> "Main.hs")
   BS.readFile loaderSource >>= writeChangedFile (guest </> "aihc_native_loader.c")
@@ -611,7 +615,11 @@ buildNativeImage caches reporter settings target request directory adjust = do
       "  build-depends:"
     ]
       <> ["    " <> T.unpack name <> " ==" <> renderVersion version <> "," | (name, version) <- dependencies]
-      <> ["    " <> T.unpack name <> "," | name <- ["base", "template-haskell"], name `notElem` map fst dependencies]
+      <> ["    " <> T.unpack name <> "," | name <- used, name `notElem` map fst dependencies]
+      -- The program only links the other packages. A package can have a
+      -- module with the name of a module of base, such as Prelude.
+      <> ["  mixins:" | not (null linked)]
+      <> ["    " <> T.unpack name <> " ()," | name <- linked]
   images <-
     buildWithCaches
       caches
@@ -899,6 +907,8 @@ splicePackageDescription engine request =
       ]
         <> ["    " <> T.unpack name <> " ==" <> renderVersion version <> "," | (name, version) <- spliceRequestDependencies request]
         <> ["    template-haskell," | "template-haskell" `notElem` map fst (spliceRequestDependencies request)]
+        <> ["  mixins:" | not (null mixins)]
+        <> ["    " <> T.unpack mixin <> "," | mixin <- mixins]
         <> ["  default-extensions:" | not (null extensions)]
         <> ["    " <> extension | extension <- extensions]
         <> ["  default-language: " <> language | Just language <- [spliceRequestLanguage request]]
@@ -911,8 +921,7 @@ splicePackageDescription engine request =
         <> executable
     )
   where
-    -- The executable of a native engine. It depends on the packages of the
-    -- library, so its main module can use the Prelude.
+    -- The executable of a native engine.
     executable =
       case engine of
         WasmEngine -> []
@@ -928,6 +937,7 @@ splicePackageDescription engine request =
             <> ["    " <> T.unpack name <> " ==" <> renderVersion version <> "," | (name, version) <- spliceRequestDependencies request]
             <> ["    template-haskell," | "template-haskell" `notElem` map fst (spliceRequestDependencies request)]
     extensions = spliceRequestExtensions request
+    mixins = [mixin | (package, mixin) <- spliceRequestMixins request, package `elem` map fst (spliceRequestDependencies request)]
     ownModules = spliceRequestOwnModules request
     -- The settings of the files of the module and of the copied modules.
     files = mapMaybe (\(_, path) -> Map.lookup path (spliceRequestPackageFiles request)) ownModules
@@ -954,16 +964,18 @@ nativeGuestName = "aihc-splice-guest"
 
 -- | The main module of the executable of a native engine. It gives the
 -- closure of each splice to "Aihc.TH.NativeEngine", in the order of the
--- splices, so the index of a closure is the index of its splice.
+-- splices, so the index of a closure is the index of its splice. The
+-- packages of the module can have no Prelude or more than one, thus the
+-- main module does not import it.
 nativeGuestText :: SpliceRequest -> Text
 nativeGuestText request =
   T.unlines
-    ( [ "module Main (main) where",
+    ( [ "{-# LANGUAGE NoImplicitPrelude #-}",
+        "module Main (main) where",
         "",
         "import qualified " <> spliceModuleName,
         "import qualified Aihc.TH.NativeEngine",
         "",
-        "main :: IO ()",
         "main =",
         "  Aihc.TH.NativeEngine.serveSplices"
       ]
