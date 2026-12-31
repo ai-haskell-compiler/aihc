@@ -1,0 +1,32 @@
+cabal-version: 3.0
+name: mixins
+version: 0.1.0.0
+build-type: Simple
+
+-- The library sees the module CustomPrelude in place of the Prelude of
+-- base, and it sees Data.List also with a second name.
+library
+  exposed-modules: Sorted
+  reexported-modules: Base.List
+  hs-source-dirs: src
+  build-depends:
+    base,
+    custom-prelude,
+    template-haskell,
+
+  mixins:
+    base (Data.List as Base.List),
+    base hiding (Prelude),
+    custom-prelude (CustomPrelude as Prelude),
+
+  default-language: Haskell2010
+
+-- The executable has no mixins. Thus it sees the Prelude of base.
+executable mixins
+  main-is: Main.hs
+  hs-source-dirs: app
+  build-depends:
+    base,
+    mixins,
+
+  default-language: Haskell2010

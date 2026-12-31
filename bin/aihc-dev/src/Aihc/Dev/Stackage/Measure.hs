@@ -37,6 +37,7 @@ import Aihc.Cli.Install
     isPrivateValue,
     ownModules,
     preparePackageUnit,
+    implicitModules,
     primKinds,
     renderTypeErrorKind,
     sourceDependencies,
@@ -55,6 +56,7 @@ import Aihc.Cli.TypeArtifact (TypeArtifact (..), encodeTypeArtifactParts)
 import Aihc.Dev.Stackage.Corpus
 import Aihc.Doc.Table (emptyModuleDocs)
 import Aihc.Fc qualified as Fc
+import Aihc.Hackage.Mixin (PackageView (..), applyMixins)
 import Aihc.PackagePlan.Source (interfaceParserConfig, parseInterfaceSourceWithErrors)
 import Aihc.Parser.Instances.NFData ()
 import Aihc.Parser.Syntax (Extension (ImplicitPrelude), ImportDecl (..), Module (..), SourceSpan)
@@ -309,19 +311,32 @@ packageProvider :: CorpusPackage -> Package -> FilePath -> Map Text Finished -> 
 packageProvider corpus resolvePackage directory finished locator dependencies = do
   cache <- newProviderCache
   let primitive = primitiveOf resolvePackage dependencies
-      source found names =
-        ( Package (corpusName (finishedPackage found)) (PackageId (corpusIdentity (finishedPackage found))),
-          names,
-          corpusReexports (finishedPackage found),
+      viewOf found =
+        PackageView
+          { viewPackage = corpusName (finishedPackage found),
+            viewUnit = corpusIdentity (finishedPackage found),
+            viewModules = finishedExposed found,
+            viewReexports = corpusReexports (finishedPackage found)
+          }
+      views = applyMixins implicitModules (corpusMixins corpus) (map viewOf dependencies)
+      source found view =
+        ( Package (viewPackage view) (PackageId (viewUnit view)),
+          viewModules view,
+          viewReexports view,
           finishedSource found
         )
-      quoteLibrary = [source found (filter (finishedHas finished found) quoteLibraryModules) | corpusQuoteLibraryBelow corpus, any corpusModuleQuotes (corpusModules corpus), Just found <- [Map.lookup "aihc-internal" finished]]
+      quoteLibrary =
+        [ source found (viewOf found) {viewModules = filter (finishedHas finished found) quoteLibraryModules}
+        | corpusQuoteLibraryBelow corpus,
+          any corpusModuleQuotes (corpusModules corpus),
+          Just found <- [Map.lookup "aihc-internal" finished]
+        ]
       external = Map.filter (originalHas finished) (externalReexports corpus)
   newModuleProvider
     (Fc.factIndex (primKinds primitive) primitive)
     cache
     locator
-    ( [source found (finishedExposed found) | found <- dependencies]
+    ( zipWith source dependencies views
         <> quoteLibrary
         <> [(resolvePackage, Map.keys external, external, storePackage directory) | not (Map.null external)]
     )

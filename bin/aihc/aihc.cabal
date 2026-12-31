@@ -88,6 +88,9 @@ extra-source-files:
   test/Test/Fixtures/build/main-module/app/App/Cpp.hs
   test/Test/Fixtures/build/main-module/app/App/Run.hs
   test/Test/Fixtures/build/main-module/main-module.cabal
+  test/Test/Fixtures/build/mixins/app/Main.hs
+  test/Test/Fixtures/build/mixins/mixins.cabal
+  test/Test/Fixtures/build/mixins/src/Sorted.hs
   test/Test/Fixtures/build/own-tool/app/Hello.hs
   test/Test/Fixtures/build/own-tool/own-tool.cabal
   test/Test/Fixtures/build/own-tool/test/FindsTool.hs
@@ -605,6 +608,7 @@ library hackage
     Aihc.Hackage.Cpp
     Aihc.Hackage.FileLock
     Aihc.Hackage.Headers
+    Aihc.Hackage.Mixin
     Aihc.Hackage.Package
     Aihc.Hackage.PathsModule
     Aihc.Hackage.Preprocessor

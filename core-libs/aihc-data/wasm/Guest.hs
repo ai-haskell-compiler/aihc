@@ -1,4 +1,5 @@
 {-# LANGUAGE MagicHash #-}
+{-# LANGUAGE PackageImports #-}
 
 -- | The program of an image that runs closures for an engine. See
 -- "Aihc.Wasm.Engine".
@@ -22,6 +23,8 @@ import Foreign.C.Types (CChar)
 import Foreign.Ptr (nullPtr)
 import GHC.Exts (unsafeCoerce#)
 import GHC.Ptr (Ptr (..))
+-- A package below the splice can also have a Prelude.
+import "aihc-base" Prelude
 
 -- | The address of the next closure. The call returns when the driver has
 -- a closure or has no more commands.

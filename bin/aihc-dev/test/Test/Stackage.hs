@@ -1,5 +1,6 @@
 module Test.Stackage (stackageTests) where
 
+import Aihc.Cabal (ModuleRenaming (..))
 import Aihc.Dev.Stackage (StackageAction (..), StackageOptions (..), runStackage)
 import Aihc.Dev.Stackage.Corpus
 import Aihc.Dev.Stackage.Prepare (PrepareOptions (..), applyHiddenNames, failureRecord, flattenFailedPath, flattenedBefore, hasFlatText)
@@ -61,6 +62,7 @@ stackageTests =
                   corpusExposed = ["A.B", "R"],
                   corpusReexports = Map.fromList [("R", ("c-1", "C"))],
                   corpusAliases = Map.fromList [("L", "A.B")],
+                  corpusMixins = [("c", HidingRenaming ["C"]), ("c", ModuleRenaming [("C", "D"), ("E", "E")]), ("e", DefaultRenaming)],
                   corpusModules = [modu, modu {corpusModuleName = "A.C", corpusModuleBoot = Nothing, corpusModuleExtensions = []}],
                   corpusProblems = [CorpusProblem (Just "A.D") "no parse", CorpusProblem Nothing "no source"]
                 }
@@ -71,7 +73,7 @@ stackageTests =
         let old = statePaths (state </> "old")
             new = statePaths (state </> "new")
             textOf paths = stateText paths </> "a-1" </> "0.hs"
-            package paths = CorpusPackage "a" "1" [] [] False [] Map.empty Map.empty [CorpusModule "A" "A.hs" (textOf paths) (Just (textOf paths <> "-boot", [])) 1 1 [] False False] []
+            package paths = CorpusPackage "a" "1" [] [] False [] Map.empty Map.empty [] [CorpusModule "A" "A.hs" (textOf paths) (Just (textOf paths <> "-boot", [])) 1 1 [] False False] []
         createDirectoryIfMissing True (stateRoot old)
         replaceCorpus old (pure ((), [package old]))
         renameDirectory (stateRoot old) (stateRoot new)

@@ -89,7 +89,9 @@ module Aihc.Cli.Install
     ImportedModules (..),
     importedModuleExports,
     unitBuiltins,
+    canonicalPackageText,
     findImportedModules,
+    implicitModules,
     withWiredModules,
     externalTypedFacts,
     importedModuleReaches,
@@ -200,6 +202,7 @@ import Aihc.Cli.WorkerSlots (newWorkerSlots, withWorkerSlot, workerSlotCount)
 import Aihc.Cli.Warning (StoredSourceImport (..), Warning (..), WarningAction (..), defaultWarningOptions, reportAction, sourceImportWarnings)
 import Aihc.Fc qualified as Fc
 import Aihc.Hackage.Cabal qualified as HackageCabal
+import Aihc.Hackage.Mixin (PackageMixin, PackageView (..), applyMixins, combineMixins, renderMixin)
 import Aihc.Hackage.Package (Arch, OS, PackageName, Version, buildArch, buildOS, mkPackageName, packageNameOf, parsePackageIdentifier, parseVersionString, showVersion, unFlagAssignment, unFlagName, unPackageName, versionToList)
 import Aihc.Hackage.Package qualified as HackagePackage
 import Aihc.Hackage.Source (HackageSource)
@@ -2224,14 +2227,14 @@ installedPackageOf build result manifest =
 packageReexports :: Text -> PackageInputs -> [InstalledPackage] -> Either String (Map.Map Text (Text, Text))
 packageReexports identity inputs dependencies = do
   declarations <- HackageCabal.collectLibraryReexportsIn context description
-  let localModules = HackageCabal.collectLibraryExposedModulesIn context description
+  let mixins = combineMixins canonicalPackageText (HackageCabal.collectLibraryMixinsIn context description)
+      localModules = HackageCabal.collectLibraryExposedModulesIn context description
       self = HackagePackage.packageNameText (packageNameOf description)
       originals =
         [(self, name, (identity, name)) | name <- localModules]
-          <> [ (installedName dependency, name, Map.findWithDefault (packageManifestUnitId manifest, name) name (packageManifestReexports manifest))
-             | dependency <- dependencies,
-               let manifest = installedManifest dependency,
-               name <- packageManifestModules manifest
+          <> [ (viewPackage view, name, Map.findWithDefault (viewUnit view, name) name (viewReexports view))
+             | view <- applyMixins Set.empty mixins (map installedView dependencies),
+               name <- viewModules view
              ]
       resolve seen declaration
         | HackageCabal.reexportName declaration `elem` seen = Left ("Cyclic Cabal module reexport: " <> T.unpack (HackageCabal.reexportName declaration))
@@ -2261,6 +2264,22 @@ packageReexports identity inputs dependencies = do
   where
     context = inputContext inputs
     description = inputDescription inputs
+
+-- | The modules and the reexports of an installed package.
+installedView :: InstalledPackage -> PackageView
+installedView installed =
+  PackageView
+    { viewPackage = installedName installed,
+      viewUnit = packageManifestUnitId manifest,
+      viewModules = packageManifestModules manifest,
+      viewReexports = packageManifestReexports manifest
+    }
+  where
+    manifest = installedManifest installed
+
+-- | The name of the package that a dependency resolves to.
+canonicalPackageText :: Text -> Text
+canonicalPackageText = T.pack . unPackageName . canonicalPackageName . mkPackageName . T.unpack
 
 -- | The reexports that the modules of the package see, from the alias to
 -- its original module. The modules of the package do not see a reexport
@@ -2539,6 +2558,7 @@ moduleSpliceRequest shared build file source modu =
                       spliceRequestPackageBuildRoot = spliceRoot </> "aihc-package",
                       spliceRequestPackageRoot = moduleBuildPackageRoot build,
                       spliceRequestDependencies = packageFileDependencies (packageFile file),
+                      spliceRequestMixins = [(package, renderMixin mixin) | mixin@(package, _) <- moduleBuildMixins build],
                       spliceRequestPlanConstraints = moduleBuildPlanConstraints build,
                       spliceRequestPlanPins = moduleBuildPlanPins build,
                       spliceRequestPlanLocals = locals,
@@ -2634,7 +2654,7 @@ quoteLibraryOf direct closure
 -- depend on that package.
 moduleBuildDependenciesFor :: ModuleBuild -> [SourceModule] -> IO [PreparedDependency]
 moduleBuildDependenciesFor build sources = do
-  dependencies <- moduleBuildDependencies build
+  dependencies <- mixDependencies (moduleBuildMixins build) <$> moduleBuildDependencies build
   case moduleBuildQuoteLibrary build of
     QuoteLibraryBelow below
       | any importsQuoteLibrary sources -> do
@@ -2643,6 +2663,24 @@ moduleBuildDependenciesFor build sources = do
     _ -> pure dependencies
   where
     importsQuoteLibrary source = any ((`elem` quoteLibraryModules) . snd) (sourceModuleImports source)
+
+-- | The mixins of the components that compile in a module build.
+moduleBuildMixins :: ModuleBuild -> [PackageMixin]
+moduleBuildMixins = combineMixins canonicalPackageText . HackageCabal.fileMixins . moduleBuildFiles
+
+-- | The dependencies of a module build after its mixins.
+mixDependencies :: [PackageMixin] -> [PreparedDependency] -> [PreparedDependency]
+mixDependencies mixins dependencies =
+  zipWith mixed dependencies (applyMixins implicitModules mixins (map viewOf dependencies))
+  where
+    viewOf dependency =
+      PackageView
+        { viewPackage = packageName (dependencyPackage dependency),
+          viewUnit = packageIdText (packageId (dependencyPackage dependency)),
+          viewModules = Set.toAscList (dependencyExposed dependency),
+          viewReexports = dependencyReexports dependency
+        }
+    mixed dependency view = dependency {dependencyExposed = Set.fromList (viewModules view), dependencyReexports = viewReexports view}
 
 -- | Cut the parsed modules into units and add the tasks of each unit and
 -- the finish task. A unit waits on the units of its own package it
