@@ -36,7 +36,7 @@ import Aihc.Parser.Instances.Data ()
 import Aihc.Parser.Pretty ()
 import Aihc.Parser.Syntax
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), decodeExactText)
-import Aihc.Th.Quote (moduleHasQuote, quoteImports)
+import Aihc.Th.Quote (moduleHasQuote, qualifiedImport, quoteImports)
 import Aihc.Th.Walk (gmapQ, gmapT)
 import Control.Monad.Trans.State.Strict (State, execState, get, put)
 import Data.Char (isDigit)
@@ -228,18 +228,7 @@ isBuiltinSyntax text =
 -- gives. The alias of a name of the module itself gives no import.
 flatImport :: Text -> ImportDecl
 flatImport alias =
-  ImportDecl
-    { importDeclSourceSpan = noSourceSpan,
-      importDeclLevel = Nothing,
-      importDeclPackage = Nothing,
-      importDeclSourcePragma = Nothing,
-      importDeclSafe = False,
-      importDeclQualified = True,
-      importDeclQualifiedPost = False,
-      importDeclModule = T.drop (T.length flatImportPrefix + 1) alias,
-      importDeclAs = Just alias,
-      importDeclSpec = Nothing
-    }
+  qualifiedImport (Just alias) (T.drop (T.length flatImportPrefix + 1) alias)
 
 qualifyName' :: Map GlobalName Text -> Set GlobalName -> Name -> Name
 qualifyName' qualifiers builtins name =
