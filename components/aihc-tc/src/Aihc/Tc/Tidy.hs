@@ -127,11 +127,4 @@ tidyTypeWith env ty =
     TcAppTy function argument -> TcAppTy (tidyTypeWith env function) (tidyTypeWith env argument)
 
 tidyPredWith :: TidyEnv -> Pred -> Pred
-tidyPredWith env predicate =
-  case predicate of
-    ClassPredApp tyCon classKindArguments args -> ClassPredApp tyCon (map (tidyTypeWith env) classKindArguments) (map (tidyTypeWith env) args)
-    EqPred left right -> EqPred (tidyTypeWith env left) (tidyTypeWith env right)
-    IParamPred name payload -> IParamPred name (tidyTypeWith env payload)
-    IrredPred constraint -> IrredPred (tidyTypeWith env constraint)
-    QuantifiedPred variables antecedents consequent ->
-      QuantifiedPred variables (map (tidyPredWith env) antecedents) (tidyPredWith env consequent)
+tidyPredWith env = mapPredTypes (tidyTypeWith env)

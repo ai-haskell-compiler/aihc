@@ -1210,17 +1210,7 @@ zonkTyVarKinds ty =
     zonkVariable tyVar = do
       kind <- zonkKind (tvKind tyVar)
       pure (setTyVarKind kind tyVar)
-    zonkPredicate predicate =
-      case predicate of
-        ClassPredApp className classKindArguments arguments -> ClassPredApp className <$> mapM zonkKind classKindArguments <*> mapM zonkTyVarKinds arguments
-        EqPred left right -> EqPred <$> zonkTyVarKinds left <*> zonkTyVarKinds right
-        IParamPred name payload -> IParamPred name <$> zonkTyVarKinds payload
-        IrredPred constraint -> IrredPred <$> zonkTyVarKinds constraint
-        QuantifiedPred variables antecedents consequent ->
-          QuantifiedPred
-            <$> mapM zonkVariable variables
-            <*> mapM zonkPredicate antecedents
-            <*> zonkPredicate consequent
+    zonkPredicate = traversePredParts zonkVariable zonkKind zonkTyVarKinds
 
 -- | The head name, the visible kind arguments, and the arguments of a type
 -- constructor application, whether it is spelled prefix (@Assert b c@) or
@@ -1504,17 +1494,7 @@ expandTcTypeSynonyms expanding ty = do
     TcQualTy predicates body -> TcQualTy <$> mapM expandPredicate predicates <*> expandTcTypeSynonyms expanding body
     TcAppTy function argument -> mkAppTy <$> expandTcTypeSynonyms expanding function <*> expandTcTypeSynonyms expanding argument
   where
-    expandPredicate predicate =
-      case predicate of
-        ClassPredApp className classKindArguments arguments -> ClassPredApp className <$> mapM (expandTcTypeSynonyms expanding) classKindArguments <*> mapM (expandTcTypeSynonyms expanding) arguments
-        EqPred left right -> EqPred <$> expandTcTypeSynonyms expanding left <*> expandTcTypeSynonyms expanding right
-        IParamPred name payload -> IParamPred name <$> expandTcTypeSynonyms expanding payload
-        IrredPred constraint -> IrredPred <$> expandTcTypeSynonyms expanding constraint
-        QuantifiedPred variables antecedents consequent ->
-          QuantifiedPred
-            <$> mapM expandVariable variables
-            <*> mapM expandPredicate antecedents
-            <*> expandPredicate consequent
+    expandPredicate = traversePredParts expandVariable (expandTcTypeSynonyms expanding) (expandTcTypeSynonyms expanding)
     expandVariable variable = do
       kind <- expandTcTypeSynonyms expanding (tvKind variable)
       pure (setTyVarKind kind variable)
@@ -2869,17 +2849,7 @@ settleKindMetas defer kind =
   where
     settleMeta unique value = writeMetaTv unique value >> pure value
     recur = settleKindMetas defer
-    defaultKindPred predicate =
-      case predicate of
-        ClassPredApp className classKindArguments arguments -> ClassPredApp className <$> mapM recur classKindArguments <*> mapM recur arguments
-        EqPred left right -> EqPred <$> recur left <*> recur right
-        IParamPred name payload -> IParamPred name <$> recur payload
-        IrredPred constraint -> IrredPred <$> recur constraint
-        QuantifiedPred variables antecedents consequent ->
-          QuantifiedPred
-            <$> mapM defaultVariable variables
-            <*> mapM defaultKindPred antecedents
-            <*> defaultKindPred consequent
+    defaultKindPred = traversePredParts defaultVariable recur recur
     defaultVariable variable = setTyVarKind <$> recur (tvKind variable) <*> pure variable
 
 -- | Whether a kind mentions a meta-variable anywhere, the kind of a type

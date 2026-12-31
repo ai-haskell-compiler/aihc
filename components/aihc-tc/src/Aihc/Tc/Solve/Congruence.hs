@@ -2144,14 +2144,7 @@ applyGiven kept = applyOne
             TcQualTy predicates body ->
               TcQualTy (map (applyOnePred (lhs, rhs)) predicates) (applyOne (lhs, rhs) body)
             _ -> t
-    applyOnePred equality predicate =
-      case predicate of
-        ClassPredApp className classKindArguments arguments -> ClassPredApp className (map (applyOne equality) classKindArguments) (map (applyOne equality) arguments)
-        EqPred left right -> EqPred (applyOne equality left) (applyOne equality right)
-        IParamPred name payload -> IParamPred name (applyOne equality payload)
-        IrredPred constraint -> IrredPred (applyOne equality constraint)
-        QuantifiedPred variables antecedents consequent ->
-          QuantifiedPred variables (map (applyOnePred equality) antecedents) (applyOnePred equality consequent)
+    applyOnePred equality = mapPredTypes (applyOne equality)
 
 -- | The kind of projection that a vertex can give with another vertex of
 -- its component. See 'closeWithProjections'.
