@@ -894,32 +894,43 @@ convertClass env info = do
       -- constraints, so both follow the class itself.
       vis = exportedVis env ResolutionNamespaceType (ciName info)
       typeDecl constructors =
-        DeclType
-          TypeDecl
-            { typeVis = vis,
-              typeIsFamily = False,
-              typeName = dictName,
-              typeBinders = binders,
-              typeResult = result,
-              typeRoles = replicate (length binders) Representational,
-              typeCons = constructors
-            }
+        dataTypeDecl vis dictName binders result constructors
   case superFields <> methodFields of
     [methodField]
       | classHasNewtypeDictionary (ceKinds env) (ciTyCon info) (length superFields) (length methodFields) ->
           pure
             [ typeDecl [],
-              DeclAxiom
-                AxiomDecl
-                  { axiomVis = Private,
-                    axiomName = classDictAxiomName (ciTyCon info),
-                    axiomBinders = binders,
-                    axiomRole = Representational,
-                    axiomLeft = dictApp,
-                    axiomRight = methodField
-                  }
+              privateAxiom (classDictAxiomName (ciTyCon info)) Representational binders dictApp methodField
             ]
     _ -> pure [typeDecl [ConDecl vis (classDictConName (ciTyCon info)) constructorType HeapConstructor mempty]]
+
+-- | The declaration of a data type. Each parameter has the representational
+-- role.
+dataTypeDecl :: Vis -> Name -> [Binder] -> Type -> [ConDecl] -> Decl
+dataTypeDecl vis name binders result constructors =
+  DeclType
+    TypeDecl
+      { typeVis = vis,
+        typeIsFamily = False,
+        typeName = name,
+        typeBinders = binders,
+        typeResult = result,
+        typeRoles = replicate (length binders) Representational,
+        typeCons = constructors
+      }
+
+-- | An axiom that the export list of its module does not name.
+privateAxiom :: Name -> Role -> [Binder] -> Type -> Type -> Decl
+privateAxiom name role binders left right =
+  DeclAxiom
+    AxiomDecl
+      { axiomVis = Private,
+        axiomName = name,
+        axiomBinders = binders,
+        axiomRole = role,
+        axiomLeft = left,
+        axiomRight = right
+      }
 
 convertMethodField :: ConvertEnv -> Text -> [TyVarId] -> (Text, TypeScheme) -> Either String Type
 convertMethodField env className classTyVars (_methodName, scheme) = do
@@ -961,25 +972,8 @@ convertNewtype env info = do
       lhs = foldl TyApp (TyCon typeName) (map (TyVar . binderName) binders)
       axiomName = Name ("$ax$" <> dtiName info) SortAxiom (OriginTop (tyConPackageId tyCon) (tyConModuleName tyCon))
   pure
-    [ DeclType
-        TypeDecl
-          { typeVis = exportedVis env ResolutionNamespaceType (dtiName info),
-            typeIsFamily = False,
-            typeName = typeName,
-            typeBinders = binders,
-            typeResult = result,
-            typeRoles = replicate (length binders) Representational,
-            typeCons = []
-          },
-      DeclAxiom
-        AxiomDecl
-          { axiomVis = Private,
-            axiomName = axiomName,
-            axiomBinders = binders,
-            axiomRole = Representational,
-            axiomLeft = lhs,
-            axiomRight = representation
-          }
+    [ dataTypeDecl (exportedVis env ResolutionNamespaceType (dtiName info)) typeName binders result [],
+      privateAxiom axiomName Representational binders lhs representation
     ]
 
 -- | The number of arguments of a type family in System FC. It is the number
@@ -1073,15 +1067,7 @@ convertDataFamilyInst env package moduleName' bindings info = do
       -- application. A type family equation for another type constructor
       -- is then apart from it. A cast uses the axiom explicitly.
       familyAxiom =
-        DeclAxiom
-          AxiomDecl
-            { axiomVis = Private,
-              axiomName = Name (dfiiAxiomName info) SortAxiom (OriginTop package moduleName'),
-              axiomBinders = binders,
-              axiomRole = Representational,
-              axiomLeft = familyType,
-              axiomRight = representationType
-            }
+        privateAxiom (Name (dfiiAxiomName info) SortAxiom (OriginTop package moduleName')) Representational binders familyType representationType
   if dfiiIsNewtype info
     then do
       fieldType <-
@@ -1094,40 +1080,14 @@ convertDataFamilyInst env package moduleName' bindings info = do
       let representationAxiomName =
             Name ("$ax$" <> T.drop 1 (tyConName representationTyCon)) SortAxiom (OriginTop package moduleName')
       pure
-        [ DeclType
-            TypeDecl
-              { typeVis = Private,
-                typeIsFamily = False,
-                typeName = representationName,
-                typeBinders = binders,
-                typeResult = result,
-                typeRoles = replicate (length binders) Representational,
-                typeCons = []
-              },
-          DeclAxiom
-            AxiomDecl
-              { axiomVis = Private,
-                axiomName = representationAxiomName,
-                axiomBinders = binders,
-                axiomRole = Representational,
-                axiomLeft = representationType,
-                axiomRight = fieldType
-              },
+        [ dataTypeDecl Private representationName binders result [],
+          privateAxiom representationAxiomName Representational binders representationType fieldType,
           familyAxiom
         ]
     else do
       constructors <- mapM (convertFamilyConstructor bindersEnv info representationType) (dfiiConstructors info)
       pure
-        [ DeclType
-            TypeDecl
-              { typeVis = Private,
-                typeIsFamily = False,
-                typeName = representationName,
-                typeBinders = binders,
-                typeResult = result,
-                typeRoles = replicate (length binders) Representational,
-                typeCons = constructors
-              },
+        [ dataTypeDecl Private representationName binders result constructors,
           familyAxiom
         ]
 
@@ -1193,15 +1153,7 @@ convertTypeFamilyEquation env info = do
   -- The equation also binds the kind variables that no argument determines.
   unresolved <- unresolvedKindVarBinders bindersEnv binders (left : right : map binderType binders)
   pure
-    ( DeclAxiom
-        AxiomDecl
-          { axiomVis = Private,
-            axiomName = Name axiomName SortAxiom (OriginTop package moduleName'),
-            axiomBinders = unresolved <> binders,
-            axiomRole = Nominal,
-            axiomLeft = left,
-            axiomRight = right
-          }
+    ( privateAxiom (Name axiomName SortAxiom (OriginTop package moduleName')) Nominal (unresolved <> binders) left right
     )
 
 lookupSynonym :: PackageId -> Text -> Text -> Map.Map GlobalName TyConInfo -> Either String TyConInfo
@@ -1222,16 +1174,7 @@ convertDataType env info = do
         Just _ -> [constructor {conVis = Pub} | constructor <- converted]
         Nothing -> converted
   pure
-    ( DeclType
-        TypeDecl
-          { typeVis = exportedVis env ResolutionNamespaceType (dtiName info),
-            typeIsFamily = False,
-            typeName = tyConNameFc env tyCon,
-            typeBinders = binders,
-            typeResult = result,
-            typeRoles = replicate (length binders) Representational,
-            typeCons = constructors
-          }
+    ( dataTypeDecl (exportedVis env ResolutionNamespaceType (dtiName info)) (tyConNameFc env tyCon) binders result constructors
     )
 
 convertConstructor :: ConvertEnv -> DataConInfo -> Either String ConDecl
