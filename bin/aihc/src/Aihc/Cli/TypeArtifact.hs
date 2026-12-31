@@ -343,13 +343,7 @@ putForeignSafety safety =
       TcForeignInterruptible -> 2
 
 getForeignSafety :: Reader TcForeignSafety
-getForeignSafety = do
-  tag <- getWord
-  case tag of
-    0 -> pure TcForeignSafe
-    1 -> pure TcForeignUnsafe
-    2 -> pure TcForeignInterruptible
-    _ -> corrupt "unsupported foreign safety"
+getForeignSafety = getTagged "foreign safety" [(0, TcForeignSafe), (1, TcForeignUnsafe), (2, TcForeignInterruptible)]
 
 putForeignPlan :: PartIndex -> TcForeignImportAnnotation -> Put
 putForeignPlan table plan =
@@ -380,12 +374,7 @@ putForeignCApi capi =
 getForeignCApi :: Reader TcForeignCApi
 getForeignCApi = do
   tcForeignCApiHeader <- listToMaybe <$> getList getText
-  tag <- getWord
-  tcForeignCApiKind <-
-    case tag of
-      0 -> pure TcForeignCApiFunction
-      1 -> pure TcForeignCApiValue
-      _ -> corrupt "unsupported capi foreign import kind"
+  tcForeignCApiKind <- getTagged "capi foreign import kind" [(0, TcForeignCApiFunction), (1, TcForeignCApiValue)]
   pure TcForeignCApi {tcForeignCApiHeader, tcForeignCApiKind}
 
 putForeignMarshal :: PartIndex -> TcForeignMarshal -> Put
@@ -419,12 +408,7 @@ putForeignEffect effect =
       TcForeignRealWorld -> 1
 
 getForeignEffect :: Reader TcForeignEffect
-getForeignEffect = do
-  tag <- getWord
-  case tag of
-    0 -> pure TcForeignPure
-    1 -> pure TcForeignRealWorld
-    _ -> corrupt "unsupported foreign effect"
+getForeignEffect = getTagged "foreign effect" [(0, TcForeignPure), (1, TcForeignRealWorld)]
 
 putForeignTarget :: PartIndex -> TcForeignTarget -> Put
 putForeignTarget table target = case target of
@@ -466,25 +450,25 @@ putForeignAbiType abiType =
       TcForeignHeapObject -> 14
 
 getForeignAbiType :: Reader TcForeignAbiType
-getForeignAbiType = do
-  tag <- getWord
-  case tag of
-    0 -> pure TcForeignInt
-    1 -> pure TcForeignInt8
-    2 -> pure TcForeignInt16
-    3 -> pure TcForeignInt32
-    4 -> pure TcForeignInt64
-    5 -> pure TcForeignWord
-    6 -> pure TcForeignWord8
-    7 -> pure TcForeignWord16
-    8 -> pure TcForeignWord32
-    9 -> pure TcForeignWord64
-    10 -> pure TcForeignAddr
-    11 -> pure TcForeignVoid
-    12 -> pure TcForeignFloat
-    13 -> pure TcForeignDouble
-    14 -> pure TcForeignHeapObject
-    _ -> corrupt "unsupported foreign ABI type"
+getForeignAbiType =
+  getTagged
+    "foreign ABI type"
+    [ (0, TcForeignInt),
+      (1, TcForeignInt8),
+      (2, TcForeignInt16),
+      (3, TcForeignInt32),
+      (4, TcForeignInt64),
+      (5, TcForeignWord),
+      (6, TcForeignWord8),
+      (7, TcForeignWord16),
+      (8, TcForeignWord32),
+      (9, TcForeignWord64),
+      (10, TcForeignAddr),
+      (11, TcForeignVoid),
+      (12, TcForeignFloat),
+      (13, TcForeignDouble),
+      (14, TcForeignHeapObject)
+    ]
 
 putPatSynInfo :: PartIndex -> PatSynInfo -> Put
 putPatSynInfo table info =
@@ -520,13 +504,13 @@ putPatSynDirection direction =
       PatSynExplicitBidirectionalInfo -> 2
 
 getPatSynDirection :: Reader PatSynDirection
-getPatSynDirection = do
-  tag <- getWord
-  case tag of
-    0 -> pure PatSynUnidirectionalInfo
-    1 -> pure PatSynImplicitBidirectionalInfo
-    2 -> pure PatSynExplicitBidirectionalInfo
-    _ -> corrupt "unsupported pattern synonym direction"
+getPatSynDirection =
+  getTagged
+    "pattern synonym direction"
+    [ (0, PatSynUnidirectionalInfo),
+      (1, PatSynImplicitBidirectionalInfo),
+      (2, PatSynExplicitBidirectionalInfo)
+    ]
 
 putTerm :: PartIndex -> (Entity, TypeScheme) -> Put
 putTerm table (key, scheme) = putTermKey key <> putTypeScheme table scheme
