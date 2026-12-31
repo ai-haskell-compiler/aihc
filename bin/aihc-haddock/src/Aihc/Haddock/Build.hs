@@ -18,6 +18,7 @@ module Aihc.Haddock.Build
 where
 
 import Aihc.Doc.Comment
+import Aihc.Doc.Span
 import Aihc.Haddock.Interface (DocInterface (..))
 import Aihc.Haddock.Markup (parseDocText, parseInline, parseMetaDocText)
 import Aihc.Haddock.Model
@@ -367,14 +368,6 @@ mkDecl name ns kind sig doc args subs loc =
       declLocation = loc
     }
 
-peelDecl :: Decl -> (Maybe SourceSpan, Decl)
-peelDecl decl =
-  case decl of
-    DeclSourceSpan ann inner ->
-      let (sp, inner') = peelDecl inner
-       in (sp <|> knownSourceSpan ann, inner')
-    _ -> (Nothing, decl)
-
 buildTopDecl :: Decl -> Build [DeclDoc]
 buildTopDecl decl = do
   let (msp, inner) = peelDecl decl
@@ -477,7 +470,7 @@ valueDeclName valueDecl =
 -- | Argument documentation by position for a signature type.
 argDocs :: Int -> Type -> Build (Map.Map Int MetaDoc)
 argDocs col ty = do
-  docs <- forM (zip [0 ..] (functionTypeArms ty)) $ \(position, arm) -> do
+  docs <- forM (zip [0 ..] (functionArms ty)) $ \(position, arm) -> do
     (doc, ()) <- documented col (typeSpan arm) (pure ())
     pure ((position,) <$> doc)
   pure (Map.fromList (catMaybes docs))
@@ -527,7 +520,7 @@ derivedHead className resultText tyVars =
 -- takes only a @-- |@ comment.
 constructorDecl :: Int -> Text -> DataConDecl -> Build [DeclDoc]
 constructorDecl declColumn resultText con = do
-  let (msp, inner) = peelCon con
+  let (msp, inner) = peelDataCon con
   loc <- location msp
   case inner of
     PrefixCon tyVars ctx name bangs -> do
@@ -575,14 +568,6 @@ constructorArgDocs col bangs = do
     pure ((position,) <$> doc)
   pure (Map.fromList (catMaybes docs))
 
-peelCon :: DataConDecl -> (Maybe SourceSpan, DataConDecl)
-peelCon con =
-  case con of
-    DataConSourceSpan ann inner ->
-      let (sp, inner') = peelCon inner
-       in (sp <|> knownSourceSpan ann, inner')
-    _ -> (Nothing, con)
-
 fieldDecl :: Int -> Text -> FieldDecl -> Build [DeclDoc]
 fieldDecl parentColumn resultText field = do
   let msp = knownSourceSpan (fieldSourceSpan field)
@@ -620,14 +605,6 @@ classItem classColumn item = do
       let head' = dataFamilyDeclHead family'
       pure [mkDecl (renderOccurrence (binderHeadName head')) NamespaceType DeclKindAssociatedType (Just (renderBinderHead head')) doc Map.empty [] loc]
     _ -> pure []
-
-peelClassItem :: ClassDeclItem -> (Maybe SourceSpan, ClassDeclItem)
-peelClassItem item =
-  case item of
-    ClassItemSourceSpan ann inner ->
-      let (sp, inner') = peelClassItem inner
-       in (sp <|> knownSourceSpan ann, inner')
-    _ -> (Nothing, item)
 
 typeFamilyDeclDoc :: Maybe Location -> Maybe MetaDoc -> TypeFamilyDecl -> Maybe DeclDoc
 typeFamilyDeclDoc loc doc family' = do

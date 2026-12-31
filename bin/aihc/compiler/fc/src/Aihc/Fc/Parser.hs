@@ -8,6 +8,7 @@ module Aihc.Fc.Parser
   )
 where
 
+import Aihc.Fc.Imports (emptyImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Pretty (globalReferences, reservedWords)
 import Aihc.Fc.Syntax
@@ -81,8 +82,6 @@ program = do
   local (\environment -> environment {parserPrimitives = table}) $ do
     imports <- foldr ($) emptyImports . concat <$> MP.many importGroup
     (\decls -> Program imports decls Map.empty) <$> MP.many declaration
-  where
-    emptyImports = Imports Map.empty Map.empty Map.empty Map.empty Map.empty MonoidMap.empty Map.empty Map.empty Map.empty
 
 primitiveEntry :: Parser (Name, ForeignCall)
 primitiveEntry = do

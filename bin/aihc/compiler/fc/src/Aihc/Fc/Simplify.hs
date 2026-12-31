@@ -36,8 +36,7 @@ module Aihc.Fc.Simplify
     -- * The simplifier
     Simpl (..),
     SimplFixed (..),
-    Scoped,
-    emptyScoped,
+    startSimpl,
     SimplState (..),
     initialSimplState,
     SimplM,
@@ -76,7 +75,7 @@ import Aihc.Fc.Demand (Signature (..), evaluateSignatures, isStrict, topLevelStr
 import Aihc.Fc.Diverge (bottomAt, diverges, divergingValues, exprTypeVariables, floatBottoms)
 import Aihc.Fc.Equivalence (alphaEquivalent)
 import Aihc.Fc.Facts qualified as Facts
-import Aihc.Fc.Facts (emptyFacts, finiteValues, knownValue, possibleLiteral)
+import Aihc.Fc.Facts (finiteValues, knownValue, possibleLiteral)
 import Aihc.Fc.Fold (foldForeignCall)
 import Aihc.Fc.Name
 import Aihc.Fc.Normalize (normalizeCaseAlternatives)
@@ -85,7 +84,7 @@ import Aihc.Fc.Rules (ruleTable)
 import Aihc.Fc.Simplify.Occurrence (Occurrences (..), exprBindsName, occurrences, occurrencesUnder, onlyCalled, saturatedCalls, unused, useCounts, usedInCoercion)
 import Aihc.Fc.Simplify.View (independentLets, isCallOfTrivials, isCheapValue, isConstructorOfTrivials, isConstructorValue, isDictionaryType, isHeadNormal, isInlinable, isLambdaHead, isTrivial, lazyOccurrence, peelCasts, rebuildSpine, typeSpine)
 import Aihc.Fc.Simplify.Primitive (nameTextIs, pureSelection, safePrimitiveCall)
-import Aihc.Fc.Simplify.Env (AltContext (..), Candidate (..), CandidateSites (..), Guidance (..), OfferLookup (..), Scoped (..), Simpl (..), SimplFixed (..), SimplM, SimplState (..), candidateAt, candidateGuidance, extendTypeBinder, forceGuidance, freshLocal, freshenExpr, freshenLets, initialSimplState, isKnownConstructor, keepDone, noOffers, refreshGuidance, startDone, takeDone, withoutKnownLoops)
+import Aihc.Fc.Simplify.Env (AltContext (..), Candidate (..), CandidateSites (..), Guidance (..), OfferLookup (..), Scoped (..), Simpl (..), SimplFixed (..), SimplM, SimplState (..), candidateAt, candidateGuidance, emptyScoped, extendTypeBinder, forceGuidance, freshLocal, freshenExpr, freshenLets, initialSimplState, isKnownConstructor, keepDone, noOffers, refreshGuidance, startDone, startSimpl, takeDone, withoutKnownLoops)
 import Aihc.Fc.Simplify.Cast (castIntoBranches, castedBackUses, castedFunction, coerceValue, coercionValue, expensiveField, mkCast, pushHeadCasts, pushHeadCoercion)
 import Aihc.Fc.Simplify.Arity (arityInScope, bindPartialArguments, isPartialApplication, isPartialWithWork, localPartialHead, movableArity, withLocalArities)
 import Aihc.Fc.Simplify.Known (Reduction (..), tailConstructors, takesArgument)
@@ -150,35 +149,9 @@ simplifyProgramValues selected primPackage phase siteLimit program =
       bodies = Map.fromList [(valName declaration, valBody declaration) | DeclVal declaration <- programDecls program]
       arities = Map.map functionArity bodies
       simpl =
-        Simpl
-          { spEnv = env,
-            spInline = Map.empty,
-            spLocals = emptyScoped,
-            spLocalArities = Map.empty,
-            spLocalPartials = Map.empty,
-            spLocalDictionaries = Map.empty,
-            spExcluded = MonoidMap.empty,
-            spCse = Map.empty,
-            spEvaluated = Set.empty,
-            spDone = Map.empty,
-            spFocus = Nothing,
-            spEarlyMoves = True,
-            spCredit = 0,
-            spInside = False,
-            spCredits = Map.empty,
-            spSpeculative = False,
-            spLazyField = False,
-            spCaseContext = Nothing,
-            spWeight = 1,
-            spTailCost = 0,
-            spInScrutinee = False,
-            spLocalCandidates = emptyScoped,
-            spFacts = emptyFacts,
-            spEscapes = True,
-            spOfferSites = False,
-            spOfferPath = Set.empty,
-            spFixed = SimplFixed {spKnown = withoutKnownLoops (Map.filter isKnownValue bodies), spArity = arities, spSiteLimit = siteLimit, spRequestedSiteLimit = 0, spProjectionSiteLimit = 0, spReducingSiteLimit = 0, spDiscount = 0, spRules = ruleTable phase (programDecls program), spSignatures = topLevelStrictness env (programDecls program), spInTemplate = False, spDiverging = diverging, spBodies = patternBodies, spRuleNames = ruleLhsNames, spListBuild = listBuildName (programDecls program), spRemarks = False, spOffers = noOffers}
-          }
+        startSimpl
+          env
+          SimplFixed {spKnown = withoutKnownLoops (Map.filter isKnownValue bodies), spArity = arities, spSiteLimit = siteLimit, spRequestedSiteLimit = 0, spProjectionSiteLimit = 0, spReducingSiteLimit = 0, spDiscount = 0, spRules = ruleTable phase (programDecls program), spSignatures = topLevelStrictness env (programDecls program), spInTemplate = False, spDiverging = diverging, spBodies = patternBodies, spRuleNames = ruleLhsNames, spListBuild = listBuildName (programDecls program), spRemarks = False, spOffers = noOffers}
       diverging = divergingValues env (Map.toList bodies)
       ruleNames = ruleValueNames (programDecls program)
       ruleLhsNames = Set.unions [exprValueNames (ruleLhs rule) | DeclRule rule <- programDecls program]
@@ -243,9 +216,6 @@ isDictionaryValueBody expr =
         ExLam _ inner -> newtypeDictionary inner
         ExCast _ (CoSym (CoAxiom axiom _)) -> "$ax$Dict$" `T.isPrefixOf` nameText axiom
         _ -> False
-
-emptyScoped :: Scoped value
-emptyScoped = Scoped Map.empty MonoidMap.empty
 
 -- | The growth allowance of the free sites of a walk that has no bound on
 -- them. The standalone walk has no allowance, and only its reducing sites
@@ -1538,31 +1508,14 @@ constantCallPattern env headExpr' args' =
       copy <- freshenExpr body
       let instantiated = instantiateConstants copy constants
           inner =
-            env
-              { spInline = Map.empty,
-                spOfferSites = False,
-                spLocals = emptyScoped,
-                spLocalArities = Map.empty,
-                spLocalPartials = Map.empty,
-                spLocalDictionaries = Map.empty,
-                spExcluded = MonoidMap.empty,
-                spCse = Map.empty,
-                spEvaluated = Set.empty,
-                spDone = Map.empty,
-                spCredit = 0,
-                spInside = False,
-                spCredits = Map.empty,
-                spCaseContext = Nothing,
-                spWeight = 1,
-                spTailCost = 0,
-                spInScrutinee = False,
-                spLocalCandidates = emptyScoped,
-                spFacts = emptyFacts,
-                spEscapes = True,
-                spFixed = (spFixed env) {spBodies = Map.empty}
+            (startSimpl (spEnv env) (spFixed env) {spBodies = Map.empty})
+              { spEarlyMoves = spEarlyMoves env,
+                spSpeculative = spSpeculative env,
+                spLazyField = spLazyField env,
+                spOfferPath = spOfferPath env
               }
       before <- get
-      simplified <- simplifyExpr (unfocused inner) instantiated
+      simplified <- simplifyExpr inner instantiated
       if exprSize (spEnv env) (dropLambdas simplified) <= callSize
         then pure (Just simplified)
         else do

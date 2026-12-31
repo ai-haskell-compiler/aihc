@@ -36,6 +36,7 @@ module Aihc.Th.Quote
   ( moduleHasQuote,
     quoteAlias,
     quoteImports,
+    qualifiedImport,
     quoteLibraryModules,
     desugarQuote,
     desugarSpliceBody,
@@ -139,19 +140,23 @@ quoteImports =
          qualified quoteBaseAlias "GHC.Base"
        ]
   where
-    qualified alias name =
-      ImportDecl
-        { importDeclSourceSpan = noSourceSpan,
-          importDeclLevel = Nothing,
-          importDeclPackage = Nothing,
-          importDeclSourcePragma = Nothing,
-          importDeclSafe = False,
-          importDeclQualified = True,
-          importDeclQualifiedPost = False,
-          importDeclModule = name,
-          importDeclAs = Just alias,
-          importDeclSpec = Nothing
-        }
+    qualified = qualifiedImport . Just
+
+-- | A qualified import of a whole module, with an optional alias.
+qualifiedImport :: Maybe Text -> Text -> ImportDecl
+qualifiedImport alias name =
+  ImportDecl
+    { importDeclSourceSpan = noSourceSpan,
+      importDeclLevel = Nothing,
+      importDeclPackage = Nothing,
+      importDeclSourcePragma = Nothing,
+      importDeclSafe = False,
+      importDeclQualified = True,
+      importDeclQualifiedPost = False,
+      importDeclModule = name,
+      importDeclAs = alias,
+      importDeclSpec = Nothing
+    }
 
 -- | A quote that this module changes.
 data Quote

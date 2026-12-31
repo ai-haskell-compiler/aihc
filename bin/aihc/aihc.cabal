@@ -635,6 +635,7 @@ library doc
   visibility: public
   exposed-modules:
     Aihc.Doc.Comment
+    Aihc.Doc.Span
     Aihc.Doc.Table
 
   hs-source-dirs: libs/doc/src

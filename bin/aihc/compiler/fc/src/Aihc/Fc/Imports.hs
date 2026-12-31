@@ -19,6 +19,7 @@ module Aihc.Fc.Imports
     restrictInterfaceWith,
     restrictProgram,
     restrictProgramWith,
+    selectImports,
     typeReferences,
     unusedImports,
   )
@@ -42,10 +43,12 @@ import Aihc.Fc.Views (declaredNames)
 import Aihc.Fc.Wired (equalityRep, unboxedConstructorDecl, wiredGhcTypes)
 import Aihc.Resolve (PackageId)
 import Control.Monad (foldM)
+import Data.IntSet (IntSet)
 import Data.List (foldl')
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (mapMaybe)
+import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
@@ -329,32 +332,38 @@ familyEquationNames available family =
 
 importsForNames :: TypeEnv -> Set Name -> Imports
 importsForNames available names =
+  restrictImports
+    names
+    Imports
+      { importHeaders = teHeaders available,
+        importSynonyms = teSynonyms available,
+        importAxioms = teAxioms available,
+        importBinders = teBinders available,
+        importConRepresentations = teConRepresentations available,
+        importConStrictFields = teConStrictFields available,
+        importDataCons = teDataCons available,
+        importStrictParameters = teStrictParameters available,
+        importFamilies = teFamilies available
+      }
+
+-- | Apply one selection of names to each map of the imports.
+selectImports :: (forall a. Map Name a -> Map Name a) -> (MonoidMap Name IntSet -> MonoidMap Name IntSet) -> Imports -> Imports
+selectImports select selectStrictFields imports =
   Imports
-    { importHeaders = Map.restrictKeys (teHeaders available) names,
-      importSynonyms = Map.restrictKeys (teSynonyms available) names,
-      importAxioms = Map.restrictKeys (teAxioms available) names,
-      importBinders = Map.restrictKeys (teBinders available) names,
-      importConRepresentations = Map.restrictKeys (teConRepresentations available) names,
-      importConStrictFields = MonoidMap.nullifyKeysNotIn names (teConStrictFields available),
-      importDataCons = Map.restrictKeys (teDataCons available) names,
-      importStrictParameters = Map.restrictKeys (teStrictParameters available) names,
-      importFamilies = Map.restrictKeys (teFamilies available) names
+    { importHeaders = select (importHeaders imports),
+      importSynonyms = select (importSynonyms imports),
+      importAxioms = select (importAxioms imports),
+      importBinders = select (importBinders imports),
+      importConRepresentations = select (importConRepresentations imports),
+      importConStrictFields = selectStrictFields (importConStrictFields imports),
+      importDataCons = select (importDataCons imports),
+      importStrictParameters = select (importStrictParameters imports),
+      importFamilies = select (importFamilies imports)
     }
 
 -- | The imports of the given names.
 restrictImports :: Set Name -> Imports -> Imports
-restrictImports names imports =
-  Imports
-    { importHeaders = Map.restrictKeys (importHeaders imports) names,
-      importSynonyms = Map.restrictKeys (importSynonyms imports) names,
-      importAxioms = Map.restrictKeys (importAxioms imports) names,
-      importBinders = Map.restrictKeys (importBinders imports) names,
-      importConRepresentations = Map.restrictKeys (importConRepresentations imports) names,
-      importConStrictFields = MonoidMap.nullifyKeysNotIn names (importConStrictFields imports),
-      importDataCons = Map.restrictKeys (importDataCons imports) names,
-      importStrictParameters = Map.restrictKeys (importStrictParameters imports) names,
-      importFamilies = Map.restrictKeys (importFamilies imports) names
-    }
+restrictImports names = selectImports (`Map.restrictKeys` names) (MonoidMap.nullifyKeysNotIn names)
 
 -- | The facts of two sets of imports. The first set gives a fact that both
 -- have.
@@ -739,15 +748,4 @@ pruneImports program = program {programImports = imports'}
     keepAxiom current name axiom =
       Set.member name current
         || (axiomRole axiom == Nominal && not (Set.disjoint current (typeReferences (axiomLeft axiom))))
-    imports' =
-      Imports
-        { importHeaders = Map.filterWithKey (\name _ -> Set.member name used) (importHeaders imports),
-          importSynonyms = Map.filterWithKey (\name _ -> Set.member name used) (importSynonyms imports),
-          importAxioms = Map.filterWithKey (keepAxiom used) (importAxioms imports),
-          importBinders = Map.filterWithKey (\name _ -> Set.member name used) (importBinders imports),
-          importConRepresentations = Map.restrictKeys (importConRepresentations imports) used,
-          importConStrictFields = MonoidMap.nullifyKeysNotIn used (importConStrictFields imports),
-          importDataCons = Map.restrictKeys (importDataCons imports) used,
-          importStrictParameters = Map.restrictKeys (importStrictParameters imports) used,
-          importFamilies = Map.restrictKeys (importFamilies imports) used
-        }
+    imports' = (restrictImports used imports) {importAxioms = Map.filterWithKey (keepAxiom used) (importAxioms imports)}

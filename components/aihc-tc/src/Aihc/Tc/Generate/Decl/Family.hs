@@ -19,7 +19,7 @@ import Aihc.Tc.Env (DataFamilyInstanceInfo (..), TyConFlavor (..), TyConInfo (..
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.FamilyOverlap (FamilyInstance (..))
 import Aihc.Tc.Generalize (collectMetaVars)
-import Aihc.Tc.Generate.Decl.Common (TcBindingResult (..), closeKindVariables, dataConNames, dataFamilyInstanceTag, freeKindVariables, hasExplicitKindArguments, resolvedTypeKey, sourceTypeFamilyAxiomName, sourceTypeKey, typeFamilyHeadName, uniqueKindVariables)
+import Aihc.Tc.Generate.Decl.Common (TcBindingResult (..), closeKindVariables, dataConNames, dataFamilyInstanceTag, freeKindVariables, hasExplicitKindArguments, newTyConInfo, resolvedTypeKey, sourceTypeFamilyAxiomName, sourceTypeKey, typeFamilyHeadName, uniqueKindVariables)
 import Aihc.Tc.Generate.Decl.KindScheme (generalizeTyVarKinds, splitKindArrows)
 import Aihc.Tc.Generate.Decl.Header (dependentParams)
 import Aihc.Tc.Generate.Decl.DataCon (checkedDataConInfos, registerDataConWithResult, registerRecordSelectors)
@@ -108,15 +108,7 @@ registerDataFamilyInstance home@(TcModuleIdentity packageName moduleName') famil
                       (length paramInfos)
                   axiomName = dataFamilyAxiomName familyName instanceTag
                   representationInfo =
-                    TyConInfo
-                      { tciName = representationName,
-                        tciArity = length paramInfos,
-                        tciTyCon = representationTyCon,
-                        tciKindScheme = Scheme representationKindVariables (map snd dependent) (map (uncurry visibleDependentPred) dependent) representationKind,
-                        tciFlavor = DataTyCon,
-                        tciTypeSynonym = Nothing,
-                        tciInjectivity = Nothing
-                      }
+                    newTyConInfo representationName representationTyCon DataTyCon (Scheme representationKindVariables (map snd dependent) (map (uncurry visibleDependentPred) dependent) representationKind)
                   instanceWith constructors =
                     DataFamilyInstanceInfo
                       { dfiiFamilyName = familyName,

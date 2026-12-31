@@ -6,7 +6,7 @@ module Aihc.Fc.Prune
   )
 where
 
-import Aihc.Fc.Imports (axiomReferences, declReferences, typeReferences)
+import Aihc.Fc.Imports (axiomReferences, declReferences, selectImports, typeReferences)
 import Aihc.Fc.Name
 import Aihc.Fc.Syntax
 import Aihc.Fc.TypeOf (typeHead)
@@ -131,21 +131,7 @@ importEntries imports =
 
 -- | Keep the imports whose names are reachable.
 pruneImportEntries :: (Name -> Bool) -> Imports -> Imports
-pruneImportEntries reaches imports =
-  Imports
-    { importHeaders = kept (importHeaders imports),
-      importSynonyms = kept (importSynonyms imports),
-      importAxioms = kept (importAxioms imports),
-      importBinders = kept (importBinders imports),
-      importConRepresentations = kept (importConRepresentations imports),
-      importConStrictFields = MonoidMap.filterKeys reaches (importConStrictFields imports),
-      importDataCons = kept (importDataCons imports),
-      importStrictParameters = kept (importStrictParameters imports),
-      importFamilies = kept (importFamilies imports)
-    }
-  where
-    kept :: Map Name a -> Map Name a
-    kept = Map.filterWithKey (\name _ -> reaches name)
+pruneImportEntries reaches = selectImports (Map.filterWithKey (\name _ -> reaches name)) (MonoidMap.filterKeys reaches)
 
 -- | Remove every rewrite rule from a program.
 --

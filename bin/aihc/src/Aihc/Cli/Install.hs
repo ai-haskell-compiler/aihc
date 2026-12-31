@@ -192,6 +192,7 @@ import Aihc.Cli.TaskGraph
     addTasks,
     allocateTaskIds,
     endTask,
+    packageTask,
     renderTaskTimeline,
     runTaskGraphWithSlots,
   )
@@ -1341,50 +1342,35 @@ planSlot shared graph slotsRef root plan = do
       modifyIORef' slotsRef (Map.insert key slot)
       addTasks
         graph
-        [ Task
-            { taskId = slotConfigureTask slot,
-              taskKind = TaskPackage,
-              taskOrder = order,
-              taskDependencies = Set.empty,
-              taskCost = 0,
-              taskAction = endTask (inProgressItem (planProgressItem (slotPlan slot)) (readSlotInputs shared slot))
-            },
+        [ packageTask
+            order
+            (slotConfigureTask slot)
+            Set.empty
+            (inProgressItem (planProgressItem (slotPlan slot)) (readSlotInputs shared slot)),
           -- The name of a store entry needs only the names of the entries
           -- of the dependencies, not the entries. Thus each prefetch waits
           -- only for its own name, and all entries of the remote build
           -- cache download at the same time.
-          Task
-            { taskId = slotIdentityTask slot,
-              taskKind = TaskPackage,
-              taskOrder = order,
-              taskDependencies = Set.fromList (slotConfigureTask slot : map slotIdentityTask dependencies),
-              taskCost = 0,
-              taskAction = endTask (identifySlot shared slot)
-            },
-          Task
-            { taskId = slotPrefetchTask slot,
-              taskKind = TaskPackage,
-              taskOrder = order,
-              taskDependencies = Set.singleton (slotIdentityTask slot),
-              taskCost = 0,
-              taskAction = endTask (inProgressItem (planProgressItem (slotPlan slot)) (prefetchSlot shared slot))
-            },
-          Task
-            { taskId = slotScriptTask slot,
-              taskKind = TaskPackage,
-              taskOrder = order,
-              taskDependencies = Set.singleton (slotPrefetchTask slot),
-              taskCost = 0,
-              taskAction = endTask (inProgressItem (planProgressItem (slotPlan slot)) (configureSlot shared slot))
-            },
-          Task
-            { taskId = slotPrepareTask slot,
-              taskKind = TaskPackage,
-              taskOrder = order,
-              taskDependencies = Set.fromList (slotScriptTask slot : map slotPrepareTask dependencies),
-              taskCost = 0,
-              taskAction = endTask (inProgressItem (planProgressItem (slotPlan slot)) (preparePackage shared graph slot))
-            }
+          packageTask
+            order
+            (slotIdentityTask slot)
+            (Set.fromList (slotConfigureTask slot : map slotIdentityTask dependencies))
+            (identifySlot shared slot),
+          packageTask
+            order
+            (slotPrefetchTask slot)
+            (Set.singleton (slotIdentityTask slot))
+            (inProgressItem (planProgressItem (slotPlan slot)) (prefetchSlot shared slot)),
+          packageTask
+            order
+            (slotScriptTask slot)
+            (Set.singleton (slotPrefetchTask slot))
+            (inProgressItem (planProgressItem (slotPlan slot)) (configureSlot shared slot)),
+          packageTask
+            order
+            (slotPrepareTask slot)
+            (Set.fromList (slotScriptTask slot : map slotPrepareTask dependencies))
+            (inProgressItem (planProgressItem (slotPlan slot)) (preparePackage shared graph slot))
         ]
       pure slot
 
@@ -1512,14 +1498,11 @@ executableSlot shared graph order (component, dependencies) = do
   forM_ closure $ \below -> atomically (modifyTVar' (slotReaders below) (+ 1))
   addTasks
     graph
-    [ Task
-        { taskId = executableSlotPrepareTask slot,
-          taskKind = TaskPackage,
-          taskOrder = order,
-          taskDependencies = Set.fromList (map slotPrepareTask closure),
-          taskCost = 0,
-          taskAction = endTask (inProgressItem (componentItem component) (prepareExecutable shared graph slot))
-        }
+    [ packageTask
+        order
+        (executableSlotPrepareTask slot)
+        (Set.fromList (map slotPrepareTask closure))
+        (inProgressItem (componentItem component) (prepareExecutable shared graph slot))
     ]
   pure slot
 
@@ -1669,24 +1652,18 @@ preparePackage shared graph slot = do
         putTMVar (slotBuilt slot) installed
       addTasks
         graph
-        [ Task
-            { taskId = slotPartitionTask slot,
-              taskKind = TaskPackage,
-              taskOrder = order,
-              taskDependencies = Set.fromList (map slotPartitionTask (slotDependencies slot)),
-              taskCost = 0,
-              taskAction = pure Nothing
-            },
-          Task
-            { taskId = slotFinishTask slot,
-              taskKind = TaskPackage,
-              taskOrder = order,
-              -- A package the store holds can have a dependency that
-              -- builds, whose finish task is not in the graph yet.
-              taskDependencies = Set.singleton (slotPartitionTask slot),
-              taskCost = 0,
-              taskAction = endTask (releaseReaders (slot : slotClosure slot))
-            }
+        [ packageTask
+            order
+            (slotPartitionTask slot)
+            (Set.fromList (map slotPartitionTask (slotDependencies slot)))
+            (pure ()),
+          packageTask
+            order
+            (slotFinishTask slot)
+            -- A package the store holds can have a dependency that
+            -- builds, whose finish task is not in the graph yet.
+            (Set.singleton (slotPartitionTask slot))
+            (releaseReaders (slot : slotClosure slot))
         ]
     Just packageBuild -> addModuleBuild graph shared (packageModuleBuild shared slot installed packageBuild)
 
@@ -2485,14 +2462,11 @@ addModuleBuild graph shared build = do
         | (index, file, slot) <- zip3 [0 ..] files sourceSlots
         ]
       partitionTask =
-        Task
-          { taskId = moduleBuildPartitionTask build,
-            taskKind = TaskPackage,
-            taskOrder = order,
-            taskDependencies = Set.fromList (map taskId parseTasks <> moduleBuildPartitionAfter build),
-            taskCost = 0,
-            taskAction = endTask (inItem (partitionModules graph shared build sourceSlots))
-          }
+        packageTask
+          order
+          (moduleBuildPartitionTask build)
+          (Set.fromList (map taskId parseTasks <> moduleBuildPartitionAfter build))
+          (inItem (partitionModules graph shared build sourceSlots))
   addTasks graph (parseTasks <> [partitionTask])
 
 -- | Parse one source file of a module build.
@@ -2922,18 +2896,14 @@ partitionParsedModules graph shared build dependencies parsed = do
                 | not noCode
                 ]
       finishTask =
-        Task
-          { taskId = moduleBuildFinishTask build,
-            taskKind = TaskPackage,
-            taskOrder = order,
-            taskDependencies =
-              Set.fromList
+        packageTask
+          order
+          (moduleBuildFinishTask build)
+          (Set.fromList
                 ( concat [runtimeTypeTask runtime : concat [[runtimeDesugarTask runtime, runtimeBackendTask runtime] | not noCode] | runtime <- taskRuntimes]
                     <> moduleBuildFinishAfter build
-                ),
-            taskCost = 0,
-            taskAction = endTask (inItem (finishModules build recordPackage runtimes parsed >>= moduleBuildFinished build))
-          }
+                ))
+          (inItem (finishModules build recordPackage runtimes parsed >>= moduleBuildFinished build))
   -- To find the units that a unit imports is most of the work, and it does
   -- not depend on the other units.
   tasks <- parallelMapIO (\runtime -> let own = unitTasks runtime in own <$ mapM_ evaluate own) taskRuntimes

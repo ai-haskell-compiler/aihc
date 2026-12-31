@@ -18,7 +18,7 @@ import Aihc.Resolve (OperatorFixity (..), ResolutionNamespace (..), Resolved (..
 import Aihc.Tc.Env (CType (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataTypeInfo (..), FieldRep (..), TyConFlavor (..), TyConInfo (..), dataConArgTypes)
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Generalize (collectMetaVars)
-import Aihc.Tc.Generate.Decl.Common (TcBindingResult (..), closeKindVariables, dataConNames, dataDeclArity, missingTypeInfo, mkDeclaredTyCon, newtypeDeclArity, zonkPred)
+import Aihc.Tc.Generate.Decl.Common (TcBindingResult (..), closeKindVariables, dataConNames, dataDeclArity, missingTypeInfo, mkDeclaredTyCon, newTyConInfo, newtypeDeclArity, zonkPred)
 import Aihc.Tc.Generate.Decl.KindScheme (memberTyVar, splitKindArrows, withKindArguments)
 import Aihc.Tc.Generate.Decl.Header (hasOpenKindVariables, storeTyConInfo, typeDeclParamInfos)
 import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeKindMetas)
@@ -151,16 +151,7 @@ predeclareTypeLevelDataConstructors declaration =
               name
               arity
       kindScheme <- Scheme [] [] [] <$> freshKindMeta
-      storeTyConInfo
-        TyConInfo
-          { tciName = name,
-            tciArity = arity,
-            tciTyCon = dataConTyCon,
-            tciKindScheme = kindScheme,
-            tciFlavor = DataTyCon,
-            tciTypeSynonym = Nothing,
-            tciInjectivity = Nothing
-          }
+      storeTyConInfo (newTyConInfo name dataConTyCon DataTyCon kindScheme)
 
 -- | Register the constructors of a data declaration. The flag tells
 -- whether a @type data@ declaration declares them.
@@ -182,34 +173,11 @@ registerDataConstructors typeData origin dataDecl = do
           headBinders
             | hasOpenKindVariables dataDecl = map withoutOpenKind (binderHeadParams (dataDeclHead dataDecl))
             | otherwise = binderHeadParams (dataDeclHead dataDecl)
-      (allKindParams, paramInfos) <- typeDeclParamInfos (Just (tciKindScheme info)) headBinders
-      -- A visible dependent binder of the kind is a parameter of the
-      -- constructors, not a kind parameter.
-      let dependentBinders = map (tvUnique . snd) (visibleDependentBinders (tciKindScheme info))
-          kindParams = filter (\param -> tvUnique (paramTyVar param) `notElem` dependentBinders) allKindParams
-      let writtenTyVars = map paramTyVar paramInfos
-      -- Do not instantiate the kind parameters of the scheme. They are in
-      -- scope in the constructors, so an implicit parameter of kind @[x]@
-      -- shares the @x@ of the declared kind.
-      declaredResultKind <- case tciKindScheme info of
-        -- The result kind can be a synonym of a kind arrow, as @Effect@ in
-        -- @data Empty :: Effect@. Its arrows give parameters too.
-        ForAll [] _ _ -> tcTypeKind (TcTyCon (tciTyCon info) (map TcTyVar writtenTyVars)) >>= expandResultKindArrows
-        -- The result kind can name a visible dependent binder. The written
-        -- parameter at its position stands for it.
-        scheme@(ForAll _ _ body) ->
-          let dependent =
-                Map.fromList
-                  [ (tvUnique binder, TcTyVar tyVar)
-                  | (position, binder) <- visibleDependentBinders scheme,
-                    tyVar <- take 1 (drop position writtenTyVars)
-                  ]
-           in applySubst dependent . snd . splitKindArrows (length writtenTyVars) <$> (zonkKind body >>= expandResultKindArrows)
-      (implicitTyVars, resultKind) <- implicitDataParameters (implicitDependentBinders (tciKindScheme info) (length writtenTyVars)) declaredResultKind
+      (kindParams, paramInfos, implicitTyVars, resultKind) <- declaredDataParameters info headBinders
       -- The constructors get the parameters that only the kind gives, so a
       -- GADT result such as @T Bool@ refines the index of @data T :: Type -> Type@.
       let implicitParamInfos = [ParamInfo (tvName tyVar) tyVar (tvKind tyVar) | tyVar <- implicitTyVars]
-          tyVars = writtenTyVars <> implicitTyVars
+          tyVars = map paramTyVar paramInfos <> implicitTyVars
       bindings <- mapM (registerDataCon False (tciTyCon info) kindParams (paramInfos <> implicitParamInfos)) (dataDeclConstructors dataDecl)
       constructors <- concat <$> mapM (checkedDataConInfos False (tciTyCon info)) (dataDeclConstructors dataDecl)
       mapM_ registerTypeLevelDataCon constructors
@@ -227,6 +195,41 @@ registerDataConstructors typeData origin dataDecl = do
             dtiTypeData = typeData
           }
       pure (bindings <> selectorBindings)
+
+-- | The parameters of a data type or a newtype, from the head of its
+-- declaration and the kind of its type constructor: the kind parameters,
+-- the parameters that the head writes, the parameters that only the kind
+-- gives (see 'implicitDataParameters'), and the result kind.
+declaredDataParameters :: TyConInfo -> [TyVarBinder] -> TcM ([ParamInfo], [ParamInfo], [TyVarId], TcType)
+declaredDataParameters info headBinders = do
+  let scheme@(ForAll schemeVariables _ body) = tciKindScheme info
+      dependentBinders = visibleDependentBinders scheme
+  (allKindParams, writtenParams) <- typeDeclParamInfos (Just scheme) headBinders
+  -- A visible dependent binder of the kind is a parameter of the
+  -- constructors, not a kind parameter.
+  let kindParams = filter (\param -> tvUnique (paramTyVar param) `notElem` map (tvUnique . snd) dependentBinders) allKindParams
+      writtenTyVars = map paramTyVar writtenParams
+      arity = length writtenTyVars
+      -- The result kind can name a visible dependent binder. The written
+      -- parameter at its position stands for it.
+      dependent =
+        Map.fromList
+          [ (tvUnique binder, TcTyVar tyVar)
+          | (position, binder) <- dependentBinders,
+            tyVar <- take 1 (drop position writtenTyVars)
+          ]
+  -- Do not instantiate the kind parameters of the scheme. They are in
+  -- scope in the constructors, so an implicit parameter of kind @[x]@
+  -- shares the @x@ of the declared kind.
+  --
+  -- The result kind can be a synonym of a kind arrow, as @Effect@ in
+  -- @data Empty :: Effect@. Its arrows give parameters too.
+  declaredResultKind <-
+    if null schemeVariables
+      then tcTypeKind (TcTyCon (tciTyCon info) (map TcTyVar writtenTyVars)) >>= expandResultKindArrows
+      else applySubst dependent . snd . splitKindArrows arity <$> (zonkKind body >>= expandResultKindArrows)
+  (implicitTyVars, resultKind) <- implicitDataParameters (implicitDependentBinders scheme arity) declaredResultKind
+  pure (kindParams, writtenParams, implicitTyVars, resultKind)
 
 -- | An inline GADT kind can give parameters that the data head omits.
 -- The list gives, in order, the visible dependent binder at each of these
@@ -262,27 +265,8 @@ registerNewtypeConstructor origin newtypeDecl = do
   case maybeInfo of
     Nothing -> missingTypeInfo ("newtype " <> T.unpack tyName)
     Just info -> do
-      (allKindParams, writtenParamInfos) <- typeDeclParamInfos (Just (tciKindScheme info)) (binderHeadParams (newtypeDeclHead newtypeDecl))
-      -- A visible dependent binder of the kind is a parameter of the
-      -- constructor, not a kind parameter. See 'registerDataConstructors'.
-      let dependentBinders = map (tvUnique . snd) (visibleDependentBinders (tciKindScheme info))
-          kindParams = filter (\param -> tvUnique (paramTyVar param) `notElem` dependentBinders) allKindParams
-      -- As for a data type, an inline GADT kind can give parameters that
-      -- the newtype head omits.
+      (kindParams, writtenParamInfos, implicitTyVars, resultKind) <- declaredDataParameters info (binderHeadParams (newtypeDeclHead newtypeDecl))
       let writtenTyVars = map paramTyVar writtenParamInfos
-      declaredResultKind <- case tciKindScheme info of
-        -- The result kind can be a synonym of a kind arrow, as @Effect@ in
-        -- @data Empty :: Effect@. Its arrows give parameters too.
-        ForAll [] _ _ -> tcTypeKind (TcTyCon (tciTyCon info) (map TcTyVar writtenTyVars)) >>= expandResultKindArrows
-        scheme@(ForAll _ _ body) ->
-          let dependent =
-                Map.fromList
-                  [ (tvUnique binder, TcTyVar tyVar)
-                  | (position, binder) <- visibleDependentBinders scheme,
-                    tyVar <- take 1 (drop position writtenTyVars)
-                  ]
-           in applySubst dependent . snd . splitKindArrows (length writtenTyVars) <$> (zonkKind body >>= expandResultKindArrows)
-      (implicitTyVars, resultKind) <- implicitDataParameters (implicitDependentBinders (tciKindScheme info) (length writtenTyVars)) declaredResultKind
       let paramInfos = writtenParamInfos <> [ParamInfo (tvName tyVar) tyVar (tvKind tyVar) | tyVar <- implicitTyVars]
       registered <- mapM (registerDataCon True (tciTyCon info) kindParams paramInfos) (newtypeDeclConstructor newtypeDecl)
       let ForAll schemeKindVars _ _ = tciKindScheme info
@@ -547,15 +531,7 @@ registerTypeLevelDataCon constructor = do
           theta
           (applySubst values (foldr TcFunTy (dciResTy constructor) fieldTypes))
       info =
-        TyConInfo
-          { tciName = name,
-            tciArity = arity,
-            tciTyCon = dataConTyCon,
-            tciKindScheme = kindScheme,
-            tciFlavor = DataTyCon,
-            tciTypeSynonym = Nothing,
-            tciInjectivity = Nothing
-          }
+        newTyConInfo name dataConTyCon DataTyCon kindScheme
   storeTyConInfo info
 
 -- | Register the selector of each record field. The resolver gives the

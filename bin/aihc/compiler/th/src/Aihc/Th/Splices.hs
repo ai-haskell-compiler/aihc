@@ -58,7 +58,7 @@ import Aihc.Parser.Syntax
 import Aihc.Resolve (ModuleSource, OperatorFixity, SourceLocation (..), spanLocation)
 import Aihc.Resolve.Types (GlobalName, PackageId, ResolutionNamespace (..), knownSourceSpan)
 import Aihc.Tc.Interface (TcInterface)
-import Aihc.Th.Quote (quoteAlias, quoteImports)
+import Aihc.Th.Quote (quoteAlias, qualifiedImport, quoteImports)
 import Aihc.Th.Walk (gmapM, gmapQ)
 import Aihc.Th.Wire (Tree)
 import Control.Applicative ((<|>))
@@ -717,18 +717,7 @@ spliceModuleText request =
         (importDeclModule quoteImport, importDeclAs quoteImport) `notElem` [(importDeclModule existing, importDeclAs existing) | existing <- spliceRequestImports request]
       ]
     runnerImport =
-      ImportDecl
-        { importDeclSourceSpan = noSourceSpan,
-          importDeclLevel = Nothing,
-          importDeclPackage = Nothing,
-          importDeclSourcePragma = Nothing,
-          importDeclSafe = False,
-          importDeclQualified = True,
-          importDeclQualifiedPost = False,
-          importDeclModule = "Aihc.TH.Splice",
-          importDeclAs = Nothing,
-          importDeclSpec = Nothing
-        }
+      qualifiedImport Nothing "Aihc.TH.Splice"
     -- The closure of the last splice also runs the actions that the
     -- splices of the module added with @addModFinalizer@.
     lastIndex = length (spliceRequestSplices request) - 1

@@ -441,6 +441,20 @@ globalStateKeys state =
       globalPatSyns = tcsPatSyns state
     }
 
+-- | The owner of the class of an associated data family, for a declaration
+-- of such a family.
+associatedClassOwners :: Map GlobalName (BinderHead UnqualifiedName) -> Map GlobalName owner -> Decl -> [owner]
+associatedClassOwners associatedClasses owners declaration =
+  case peelDeclSourceSpan declaration of
+    DeclDataFamilyDecl {} ->
+      [ owner
+      | familyKey <- declarationTypeKeys declaration,
+        Just classHead <- [Map.lookup familyKey associatedClasses],
+        Just classKey <- [resolvedTypeKey (binderHeadName classHead)],
+        Just owner <- [Map.lookup classKey owners]
+      ]
+    _ -> []
+
 -- | Complete each type declaration group before its users constrain its kinds.
 --
 -- A hoisted associated data family depends on its class. The class and the
@@ -468,18 +482,7 @@ structuralDeclComponents associatedClasses declarations = map flatten (stronglyC
   where
     numbered = zip [0 :: Int ..] declarations
     owners = Map.fromList [(key, index) | (index, (_, declaration)) <- numbered, key <- declarationTypeKeys declaration <> declarationDataConKeys declaration]
-    nodes = [(declaration, index, dependencies (snd declaration) <> classDependencies (snd declaration)) | (index, declaration) <- numbered]
-    classDependencies declaration =
-      [ owner
-      | familyKey <- associatedFamilyKeys declaration,
-        Just classHead <- [Map.lookup familyKey associatedClasses],
-        Just classKey <- [resolvedTypeKey (binderHeadName classHead)],
-        Just owner <- [Map.lookup classKey owners]
-      ]
-    associatedFamilyKeys declaration =
-      case peelDeclSourceSpan declaration of
-        DeclDataFamilyDecl {} -> declarationTypeKeys declaration
-        _ -> []
+    nodes = [(declaration, index, dependencies (snd declaration) <> associatedClassOwners associatedClasses owners (snd declaration)) | (index, declaration) <- numbered]
     signatures = collectStandaloneKindSignatures (map snd declarations)
     kindResolutions declaration =
       concat [collectResolutions resolvedOf kind | key <- declarationTypeKeys declaration, Just kind <- [Map.lookup key signatures]]
@@ -533,18 +536,7 @@ headerDeclGroups associatedClasses signatures declarations = map flatten (strong
   where
     numbered = [(index, declaration) | (index, declaration) <- zip [0 :: Int ..] declarations, not (null (declarationTypeKeys declaration))]
     owners = Map.fromList [(key, index) | (index, declaration) <- numbered, key <- declarationTypeKeys declaration <> declarationDataConKeys declaration]
-    nodes = [((index, declaration), index, dependencies declaration <> classDependencies declaration) | (index, declaration) <- numbered]
-    classDependencies declaration =
-      [ owner
-      | familyKey <- associatedFamilyKeys declaration,
-        Just classHead <- [Map.lookup familyKey associatedClasses],
-        Just classKey <- [resolvedTypeKey (binderHeadName classHead)],
-        Just owner <- [Map.lookup classKey owners]
-      ]
-    associatedFamilyKeys declaration =
-      case peelDeclSourceSpan declaration of
-        DeclDataFamilyDecl {} -> declarationTypeKeys declaration
-        _ -> []
+    nodes = [((index, declaration), index, dependencies declaration <> associatedClassOwners associatedClasses owners declaration) | (index, declaration) <- numbered]
     headerKinds declaration =
       declarationHeaderKinds declaration <> [kind | key <- declarationTypeKeys declaration, Just kind <- [Map.lookup key signatures]]
     dependencies declaration =
