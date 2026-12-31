@@ -10,7 +10,6 @@ and cubical types do not agree with that equality. Thus the language has its own
 checker, and it has only one equality.
 
 This is not a part of the compiler, and CI does not run it.
-The design for AIHC is in [`docs/design/cubical-types.md`](../../docs/design/cubical-types.md).
 
 ## Steps
 

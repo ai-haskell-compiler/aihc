@@ -36,6 +36,7 @@ A good first example is a queue that has two lists.
 Many pairs of lists are the same queue, thus the queue is a quotient.
 The checker makes sure that no function separates two equal queues.
 At run time, the queue is only a constructor with the two lists.
+Haskell uses the queue through a type with a hidden constructor. Section 4.4 shows this type.
 
 ## 3. Evidence
 
@@ -74,6 +75,10 @@ But the direction is clear: most of the profit of System FC needs the types.
 A test package had a cubical module with the pragma `{-# OPTIONS_GHC -F -pgmF ... #-}`.
 `aihc build` ran the checker, compiled the output, and linked it with a Haskell module.
 The compiler needed no change.
+
+A second package had the queue of section 2, with the types of section 4.4.
+A Haskell module made a queue with `enqueue` and read it with `toList`, and the result was correct.
+With `error` in place of the queue, the program stopped with this error.
 
 ### 3.4 The boundary needs a rule
 
@@ -160,11 +165,11 @@ The checker examines the type of each name that crosses the boundary:
 | A member of `Type` | Yes | Yes |
 | Another data type, for example `Nat` or `Partial Nat` | Yes | No |
 | `(x : A) -> B` | If `A` can come from Haskell and `B` can go to Haskell | If `A` can go to Haskell and `B` can come from Haskell |
-| `(erased a : Type) -> B` | If `B` can go to Haskell | If `B` can come from Haskell |
+| `(a : Type) -> B`, erased or not | If `B` can go to Haskell | If `B` can come from Haskell |
 | Another erased argument, a path, or a universe | No | No |
 
 A Haskell caller can only give a Haskell type to a function.
-Thus an exported function can also have the argument `(erased A : U 0)`. For Haskell, this is `(erased a : Type)`.
+Thus an exported function can also have the argument `(A : U 0)`. For Haskell, this is `(a : Type)`.
 
 Two rules apply to the export of constructors:
 
@@ -176,7 +181,29 @@ Two rules apply to the export of constructors:
 The rules exclude the two programs of section 3.4.
 `Empty` and `Partial Empty` are not in `Type`, thus no value of these types can come from Haskell.
 
-A function that needs a total value from Haskell must examine it first:
+### 4.4 Total values in Haskell programs
+
+A total value cannot come from Haskell. Two methods make total types useful there.
+
+**A type with a hidden constructor.** The queue of section 2 is a total type, because its proofs need total lists.
+The module exports a data type in `Type` that contains the queue:
+
+```text
+partial data HsQueue (a : Type) : Type := hide (q : Queue a)
+
+def hsEnqueue (a : Type) (x : a) (h : HsQueue a) : HsQueue a :=
+  elim h { hide q. hide (enqueue a x q) }
+```
+
+The field is not in `Type`, thus Haskell cannot see the constructor `hide`.
+Only cubical functions make the total queue in it.
+If Haskell gives `undefined`, `elim` evaluates it, and the program stops before a total function gets a value.
+The cost is one more constructor and one evaluation for each call.
+
+The present checker accepts these definitions with `U 0` in place of `Type`.
+It refuses a function that gives different lists for two equal queues.
+
+**A check.** If Haskell makes the value, a function must examine it first:
 
 ```text
 partial data Unary : Type := none | next (n : Unary)
@@ -188,7 +215,7 @@ def check (n : Unary) : Partial Nat :=
 This function evaluates the complete value.
 That is the cost of a total argument.
 
-### 4.4 Why Haskell values prove nothing
+### 4.5 Why Haskell values prove nothing
 
 The argument is the same as in step 5 of the study.
 Give each member of `Type` the meaning of a type with exactly one value.
@@ -199,7 +226,7 @@ Thus an import gives a value of `Empty` only if the language without imports alr
 This is an argument, and no program checked it.
 It does not cover `unsafeCoerce` in a Haskell module.
 
-### 4.5 The translation of types
+### 4.6 The translation of types
 
 | Cubical type | Haskell type |
 | --- | --- |
@@ -322,7 +349,7 @@ The tests use the harness of the study:
 - Step 1: rejected programs for each "No" in the table of section 4.3. The two programs of section 3.4 are the first ones.
 - Step 2: a rejected program that uses a name that its module does not export.
 - Step 3: the existing programs. Compare the output of each program with `run`.
-- Step 4: the example package. Build it with `--lint` and compare its output.
+- Step 4: the example package, with a Haskell program that uses only the exported queue. Build it with `--lint` and compare its output.
 
 For decision 1, write the same package in Haskell with property tests.
 Compare the number of lines, the defects that each version finds, and the run time.
@@ -334,6 +361,7 @@ Compare the number of lines, the defects that each version finds, and the run ti
   An incorrect rule can cause a wrong cast, and then the program can stop or give a wrong result.
 - **No transport at run time.** Univalence cannot move a function from one representation to another in run-time code.
 - **Total arguments have a cost.** A function such as `check` evaluates the complete value.
+  A type with a hidden constructor prevents this cost, but it needs an export function for each operation.
 - **No class constraints.** An import with a constraint needs a Haskell function without the constraint.
 - **Proofs are long.** The language has no implicit arguments and no tactics. Step 5 helps only in part.
 - **One package.** A source filter reads only the sources of its package.
