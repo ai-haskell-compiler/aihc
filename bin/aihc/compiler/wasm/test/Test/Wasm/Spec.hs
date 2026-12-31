@@ -20,7 +20,7 @@ import Aihc.Testing.ExceptionProgram (synchronousExceptionProgram)
 import Aihc.Testing.RuntimeArchive (RuntimeBuild (..), buildRuntimeArchive, runtimeSourceRoot)
 import Aihc.Testing.SchedulerProgram (blackholeSchedulerProgram, schedulerProgram)
 import Aihc.Wasm (wasip3WorldPath)
-import Aihc.Wasm.Engine (EngineValue (..), callFunction, engineNodeCommand, linkImage, linkSharedModule, loadSharedModule, withEngine)
+import Aihc.Wasm.Engine (EngineValue (..), callFunction, engineNodeCommand, linkImage, linkSharedModule, loadSharedModule, withEngine, withNativeEngine)
 import Aihc.Wasm.Lir (CodeModel (..), compileLirModule, compileLirModuleFor)
 import Aihc.Yaml (decodeYamlFile)
 import Control.Exception (IOException, try)
@@ -31,7 +31,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import GrinGolden qualified
-import System.Directory (createDirectory, findExecutable, listDirectory)
+import System.Directory (createDirectory, doesFileExist, findExecutable, getPermissions, listDirectory, setOwnerExecutable, setPermissions)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeExtension, (</>))
@@ -85,6 +85,7 @@ tests = do
           testCase "an engine loads shared modules into a live image" (sharedModuleTest tools),
           testCase "an image links an object that uses a thread function of the libc" (imageThreadTest tools),
           testCase "an image that reads the environment gets only an empty PATH" (imageEnvironmentTest tools),
+          testCase "an engine stops when no one reads its reply" engineStopTest,
           testGroup
             "programs through Lir"
             [ testCase "runs fork# and yield# with FIFO scheduling" (programTest tools "PCAB" schedulerProgram),
@@ -284,6 +285,30 @@ imageEnvironmentTest tools = do
           callFunction engine "image_environment" []
         assertEqual "an environment with only an empty PATH" (Just 1) result
     _ -> pure ()
+
+-- | An exception can stop the caller while the engine writes a reply that
+-- is longer than the buffer of a pipe. If the output of the engine stays
+-- open, the engine and the caller wait for each other. The program stops
+-- itself after 10 seconds, so the defect gives a failure and not a hang.
+engineStopTest :: IO ()
+engineStopTest =
+  withSystemTempDirectory "aihc-engine-stop" $ \directory -> do
+    let program = directory </> "engine"
+        result = directory </> "result"
+    writeFile program . unlines $
+      [ "#!/bin/sh",
+        "echo ok",
+        "(sleep 10; kill -9 $$) </dev/null >/dev/null 2>&1 &",
+        "head -c 1000000 /dev/zero",
+        "echo complete > '" <> result <> "'",
+        "kill $!"
+      ]
+    permissions <- getPermissions program
+    setPermissions program (setOwnerExecutable True permissions)
+    stopped <- try (withNativeEngine (const (pure ())) Nothing program (const (ioError (userError "stop"))))
+    assertEqual "the exception of the caller" (Left (userError "stop")) (stopped :: Either IOException ())
+    complete <- doesFileExist result
+    assertBool "the engine stopped at the end of its program" complete
 
 wordScaledModule :: Address -> Alignment -> Module
 wordScaledModule address alignment =

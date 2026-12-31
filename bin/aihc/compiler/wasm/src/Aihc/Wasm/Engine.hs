@@ -364,15 +364,19 @@ withEngineProcess engineStreams writeError command action = bracket start stop (
           hSetBuffering input' LineBuffering
           let engine = byteLineEngine (sendLine input') (readLine output') engineStreams
           -- The driver writes one reply after it makes the instance.
-          void (readReply engine) `onException` (hClose input' >> waitForProcess process >> waitErrors)
+          void (readReply engine) `onException` finish input' output' process waitErrors
           pure ((input', output'), engine, process, waitErrors)
         _ -> ioError (userError "the engine process has no pipes")
     stop :: ((Handle, Handle), Engine, ProcessHandle, IO ()) -> IO ()
-    stop ((input', output'), _, process, waitErrors) = do
+    stop ((input', output'), _, process, waitErrors) = finish input' output' process waitErrors
+    -- After an exception, the process can be in a write of a long reply
+    -- that no one reads. Thus close its output before the wait. If not, the
+    -- wait does not end.
+    finish input' output' process waitErrors = do
       hClose input'
+      hClose output'
       void (waitForProcess process)
       waitErrors
-      hClose output'
     readLine handle = do
       end <- hIsEOF handle
       if end then pure Nothing else Just <$> BS8.hGetLine handle
