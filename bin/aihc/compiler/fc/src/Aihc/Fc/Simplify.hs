@@ -53,13 +53,10 @@ module Aihc.Fc.Simplify
     callPatternSpec,
 
     -- * Views of expressions
-    isKnownConstructor,
     isKnownValue,
     withoutKnownLoops,
-    isConstructorValue,
     isDictionaryValueBody,
     isDictionaryType,
-    isCheapValue,
     isInlinable,
     isTrivial,
     hasLocalCandidate,
@@ -84,7 +81,7 @@ import Aihc.Fc.Rules (ruleTable)
 import Aihc.Fc.Simplify.Occurrence (Occurrences (..), exprBindsName, occurrences, occurrencesUnder, onlyCalled, saturatedCalls, unused, useCounts, usedInCoercion)
 import Aihc.Fc.Simplify.View (independentLets, isCallOfTrivials, isCheapValue, isConstructorOfTrivials, isConstructorValue, isDictionaryType, isHeadNormal, isInlinable, isLambdaHead, isTrivial, lazyOccurrence, peelCasts, rebuildSpine, typeSpine)
 import Aihc.Fc.Simplify.Primitive (nameTextIs, pureSelection, safePrimitiveCall)
-import Aihc.Fc.Simplify.Env (AltContext (..), Candidate (..), CandidateSites (..), Guidance (..), OfferLookup (..), Scoped (..), Simpl (..), SimplFixed (..), SimplM, SimplState (..), candidateAt, candidateGuidance, emptyScoped, extendTypeBinder, forceGuidance, freshLocal, freshenExpr, freshenLets, initialSimplState, isKnownConstructor, keepDone, noOffers, refreshGuidance, startDone, startSimpl, takeDone, withoutKnownLoops)
+import Aihc.Fc.Simplify.Env (AltContext (..), Candidate (..), CandidateSites (..), Guidance (..), OfferLookup (..), Scoped (..), Simpl (..), SimplFixed (..), SimplM, SimplState (..), candidateAt, candidateGuidance, emptyScoped, extendTypeBinder, forceGuidance, freshLocal, freshenExpr, freshenLets, initialSimplState, keepDone, noOffers, refreshGuidance, startDone, startSimpl, takeDone, withoutKnownLoops)
 import Aihc.Fc.Simplify.Cast (castIntoBranches, castedBackUses, castedFunction, coerceValue, coercionValue, expensiveField, mkCast, pushHeadCasts, pushHeadCoercion)
 import Aihc.Fc.Simplify.Arity (arityInScope, bindPartialArguments, isPartialApplication, isPartialWithWork, localPartialHead, movableArity, withLocalArities)
 import Aihc.Fc.Simplify.Known (Reduction (..), tailConstructors, takesArgument)

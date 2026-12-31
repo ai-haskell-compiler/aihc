@@ -8,19 +8,14 @@ module Aihc.Lir
     renderModule,
     LintError (..),
     lintModule,
-    lintModuleFor,
     renderLintError,
     LoadError (..),
     renderLoadError,
     expandIncludes,
     loadModule,
-    resolveConstants,
-    inlineModule,
-    prepareModule,
   )
 where
 
-import Aihc.Lir.Inline
 import Aihc.Lir.Lint
 import Aihc.Lir.Parser
 import Aihc.Lir.Pretty (renderModule)

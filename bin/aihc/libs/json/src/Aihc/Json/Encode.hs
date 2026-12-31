@@ -7,7 +7,6 @@
 module Aihc.Json.Encode
   ( encode,
     encodePretty,
-    encodeNumber,
   )
 where
 

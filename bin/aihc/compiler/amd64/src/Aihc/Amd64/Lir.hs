@@ -40,7 +40,6 @@ module Aihc.Amd64.Lir
     writeGrinObjectWith,
     writeGrinObjectPartsWith,
     compileLirStatements,
-    lirSymbol,
   )
 where
 

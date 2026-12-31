@@ -50,7 +50,6 @@ module Aihc.Lir.Lower
     partitionedModuleSize,
     lowerModulePartsTo,
     lowerPartitionable,
-    lowerProgramWith,
 
     -- * Building blocks for harnesses
     LowerM,
@@ -76,10 +75,7 @@ module Aihc.Lir.Lower
     fresh,
     finishFunction,
     requireExtern,
-    requireExternData,
-    requireHelper,
     Helper (..),
-    helperSymbol,
     loadSlot,
     storeSlot,
   )
@@ -94,9 +90,8 @@ import Aihc.Lir.Lower.Options (EntryCalls (..), FrameWord (..), HostKind (..), L
 import Aihc.Lir.Lower.Layout (constructorInfoSymbol, enterThunkSymbol, functionSymbol, repType, replayArgumentLimit)
 import Aihc.Lir.Lower.Env (LowerEnv (..))
 import Aihc.Lir.Lower.Program (costCentreFunction, hasExpression, hasForeignCall, inParameterOrder, programRepError)
-import Aihc.Lir.Lower.Monad (Context (..), FunctionCtx (..), Helper (..), LowerM, LowerState (..), LowerUnit (..), Replay (..), Typed (..), UnitState (..), beginBlock, beginColdBlock, contextOperands, emit, emitItem, emitValue, envSettings, externItems, failWith, finishFunction, fresh, freshContext, freshLabel, modifyUnit, requireExtern, requireExternData, setContext, terminate, varBase)
+import Aihc.Lir.Lower.Monad (Context (..), FunctionCtx (..), Helper (..), LowerM, LowerState (..), LowerUnit (..), Replay (..), Typed (..), UnitState (..), beginBlock, beginColdBlock, contextOperands, emit, emitItem, emitValue, envSettings, externItems, failWith, finishFunction, fresh, freshContext, freshLabel, modifyUnit, requireExtern, setContext, terminate, varBase)
 import Aihc.Lir.Lower.BuildEnv (envSymbol, initialLowerState, lowerEnvironment)
-import Aihc.Lir.Lower.Helper (helperSymbol, requireHelper)
 import Aihc.Lir.Lower.Object (capabilityOperand, loadContext, loadSlot, storeContext, storeSlot)
 import Aihc.Lir.Lower.Info (ContinuationSpec (..), continuationInfoItems, lowerEnterStub, lowerInfo, lowerStaticObject, lowerStaticReferenceTables)
 import Aihc.Lir.Lower.Instrument (countFuzzEdge, countTickyEntry, lowerAllocationProfile, lowerCostCentres, lowerCoverageTables, lowerInfoSources, lowerTickyTable, profileContinuation, storeCostCentreEntry)

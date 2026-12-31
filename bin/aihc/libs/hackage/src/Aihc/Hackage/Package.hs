@@ -46,7 +46,6 @@ module Aihc.Hackage.Package
     -- * Version ranges
     VersionRange,
     anyVersion,
-    noVersion,
     thisVersion,
     withinRange,
     intersectVersionRanges,
@@ -57,7 +56,7 @@ module Aihc.Hackage.Package
   )
 where
 
-import Aihc.Cabal (FlagAssignment, Package, ParseResult (..), Version, VersionRange (..), anyVersion, mkVersion, noVersion, parsePackage, parseVersion, parseVersionRange, thisVersion, versionNumbers, withinRange)
+import Aihc.Cabal (FlagAssignment, Package, ParseResult (..), Version, VersionRange (..), anyVersion, mkVersion, parsePackage, parseVersion, parseVersionRange, thisVersion, versionNumbers, withinRange)
 import Aihc.Cabal qualified as Cabal
 import Data.ByteString qualified as BS
 import Data.Char (isDigit, isSpace, toLower)
