@@ -10,11 +10,8 @@ module Aihc.Hackage.Cabal
     -- * Component file discovery
     ExecutableInfo (..),
     unlistedProgramModuleFile,
-    lirSourcesField,
-    collectComponentFiles,
     collectExecutablesIn,
     collectTestSuitesIn,
-    collectLibraryCCompileInfo,
     collectLibraryCCompileInfoFor,
     collectLibraryCCompileInfoIn,
     collectLibraryExposedModules,
@@ -28,39 +25,25 @@ module Aihc.Hackage.Cabal
 
     -- * Condition evaluation
     BuildContext (..),
-    hostBuildContext,
     buildContextFor,
-    conditionEvaluator,
     conditionEvaluatorIn,
-    packageFlagAssignment,
     targetFlagOverrides,
-    collectCondTreeData,
     collectMergedBuildInfo,
     isBuildable,
 
     -- * Configure build type
     BuildType (..),
     packageBuildType,
-    collectLibraryAutogenIncludesFor,
     collectLibraryAutogenIncludesIn,
     applyHookedBuildInfo,
     applyPkgConfigFlags,
     prependIncludeDirs,
 
-    -- * Build tool dependency extraction
-    buildToolDependencyNames,
-    packageUsesCustomPreprocessor,
-
     -- * Preprocessors
     Preprocessor (..),
-    filePreprocessor,
 
     -- * Extension / language extraction
-    extractExtensions,
-    extractLanguage,
-    extractDependencies,
     extractPkgconfigDepends,
-    packageDefaultsToHaskell98,
   )
 where
 
@@ -257,16 +240,6 @@ data CCompileInfo = CCompileInfo
   }
   deriving (Eq, Show)
 
--- | Collect all source files from a parsed package description.
---
--- Returns deduplicated 'FileInfo' records for every library and executable
--- component whose @buildable@ flag is true.
-collectComponentFiles :: Package -> FilePath -> IO [FileInfo]
-collectComponentFiles package packageRoot = do
-  libraryFiles <- collectLibraryFiles package packageRoot
-  executableFiles <- collectExecutableFiles package packageRoot
-  pure (dedupeFiles (libraryFiles <> executableFiles))
-
 -- | Collect source files from buildable library components only.
 collectLibraryFiles :: Package -> FilePath -> IO [FileInfo]
 collectLibraryFiles = collectLibraryFilesFor buildOS buildArch
@@ -283,11 +256,6 @@ collectLibraryFilesIn warn context package packageRoot = do
       libraryTrees = installedLibraryTrees evalCond (contextSubLibraries context) package
   libraryFiles <- fmap concat (mapM (uncurry (libraryFilesFor warn (contextPlatform context) package evalCond packageRoot)) libraryTrees)
   pure (map (withPlatformCppOptions context package) (dedupeFiles libraryFiles))
-
--- | Collect C compile inputs from buildable library components for the host.
--- The result is an error when a field of the inputs is not valid.
-collectLibraryCCompileInfo :: Package -> FilePath -> Either String CCompileInfo
-collectLibraryCCompileInfo = collectLibraryCCompileInfoFor buildOS buildArch
 
 -- | Collect C compile inputs from buildable library components for one platform.
 collectLibraryCCompileInfoFor :: OS -> Arch -> Package -> FilePath -> Either String CCompileInfo
@@ -423,12 +391,6 @@ packageBuildType package =
     "Hooks" -> Hooks
     _ -> Simple
 
--- | The headers the active library components declare as @autogen-includes@
--- for one platform: the files a configure script is expected to write. The
--- paths are relative to the include directories.
-collectLibraryAutogenIncludesFor :: OS -> Arch -> Package -> [FilePath]
-collectLibraryAutogenIncludesFor os arch = collectLibraryAutogenIncludesIn (buildContextFor os arch)
-
 -- | The @autogen-includes@ of the active library components under the
 -- conditions of one build context.
 collectLibraryAutogenIncludesIn :: BuildContext -> Package -> [FilePath]
@@ -463,7 +425,7 @@ prependIncludeDirs directories file =
 -- Private @other-modules@ are intentionally absent even though
 -- 'collectLibraryFiles' includes their source files for compilation.
 collectLibraryExposedModules :: Package -> [Text]
-collectLibraryExposedModules = collectLibraryExposedModulesIn hostBuildContext
+collectLibraryExposedModules = collectLibraryExposedModulesIn (buildContextFor buildOS buildArch)
 
 -- | The exposed modules of the active library components under the
 -- conditions of one build context.
@@ -552,15 +514,6 @@ installedLibraryTrees evalCond demanded package
         dependencyPackage dependency == self,
         NamedLibrary library <- NE.toList (dependencyLibraries dependency)
       ]
-
-collectExecutableFiles :: Package -> FilePath -> IO [FileInfo]
-collectExecutableFiles package packageRoot = do
-  let evalCond = conditionEvaluator package
-  executableFiles <-
-    fmap
-      concat
-      (sequence [executableFilesFor warnToStderr (buildOS, buildArch) package evalCond packageRoot "-exe-" name tree | Component (Executable name) tree <- packageComponents package])
-  pure (dedupeFiles executableFiles)
 
 -- | One buildable executable of a package, as the active conditions of one
 -- platform select it.
@@ -810,66 +763,6 @@ packageRelativeName packageRoot path
   where
     relative = makeRelative packageRoot path
 
--- | Collect package and executable names referenced by active build-tool fields.
-buildToolDependencyNames :: Package -> [Text]
-buildToolDependencyNames package =
-  nub $
-    concatMap buildInfoToolNames (activeComponentBuildInfos package)
-
--- | Return whether any active source component uses Cabal's Haskell98 default.
---
--- Cabal treats a missing @default-language@ as Haskell98. AIHC does not support
--- Haskell98 as a package language target, so progress tooling filters these
--- packages before parsing their files.
-packageDefaultsToHaskell98 :: Package -> Bool
-packageDefaultsToHaskell98 =
-  any buildInfoDefaultsToHaskell98 . activeSourceComponentBuildInfos
-
-buildInfoDefaultsToHaskell98 :: BuildInfo -> Bool
-buildInfoDefaultsToHaskell98 bi =
-  case defaultLanguage bi of
-    Nothing -> True
-    Just lang -> lang == T.pack "Haskell98"
-
-activeSourceComponentBuildInfos :: Package -> [BuildInfo]
-activeSourceComponentBuildInfos package =
-  [ collectMergedBuildInfo evalCond tree
-  | Component kind tree <- packageComponents package,
-    isSource kind
-  ]
-  where
-    evalCond = conditionEvaluator package
-    isSource kind =
-      case kind of
-        Library _ -> True
-        Executable _ -> True
-        _ -> False
-
--- | Return whether any active component requests a custom GHC preprocessor.
-packageUsesCustomPreprocessor :: Package -> Bool
-packageUsesCustomPreprocessor package =
-  any buildInfoUsesCustomPreprocessor (activeComponentBuildInfos package)
-
-activeComponentBuildInfos :: Package -> [BuildInfo]
-activeComponentBuildInfos package =
-  [collectMergedBuildInfo evalCond tree | Component _ tree <- packageComponents package]
-  where
-    evalCond = conditionEvaluator package
-
-buildInfoToolNames :: BuildInfo -> [Text]
-buildInfoToolNames bi =
-  concat [maybe [toolName tool] (\toolPackageName -> [toolPackageName, toolName tool]) (toolPackage tool) | tool <- buildTools bi]
-
-buildInfoUsesCustomPreprocessor :: BuildInfo -> Bool
-buildInfoUsesCustomPreprocessor bi =
-  ghcOptionsUseCustomPreprocessor (map T.unpack (ghcOptions bi))
-
-ghcOptionsUseCustomPreprocessor :: [String] -> Bool
-ghcOptionsUseCustomPreprocessor opts =
-  "-F" `elem` opts && any isPgmFOption opts
-  where
-    isPgmFOption opt = "-pgmF" `isPrefixOf` opt
-
 -- | The RTS options that @-with-rtsopts@ gives, one option in each element.
 -- GHC accepts @-with-rtsopts=<options>@ and @-with-rtsopts <options>@. The
 -- last @-with-rtsopts@ replaces each earlier one, as in GHC.
@@ -1003,17 +896,9 @@ data BuildContext = BuildContext
 contextPlatform :: BuildContext -> (OS, Arch)
 contextPlatform context = (contextOs context, contextArch context)
 
--- | The host platform with every flag at its default.
-hostBuildContext :: BuildContext
-hostBuildContext = buildContextFor buildOS buildArch
-
 -- | One platform with every flag at its default.
 buildContextFor :: OS -> Arch -> BuildContext
 buildContextFor os arch = BuildContext os arch (mkFlagAssignment []) Set.empty
-
--- | Evaluate cabal conditions using the emulated compiler and default flag values.
-conditionEvaluator :: Package -> Condition -> Bool
-conditionEvaluator = conditionEvaluatorIn hostBuildContext
 
 -- | The value of every flag of a package under a build context: the
 -- default, unless the target overrides it or the context decided it.

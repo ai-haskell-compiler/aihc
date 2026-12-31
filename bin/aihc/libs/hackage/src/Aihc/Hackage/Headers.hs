@@ -19,7 +19,6 @@ module Aihc.Hackage.Headers
   ( HeaderTarget (..),
     compilerHeaderTexts,
     writeCompilerHeaders,
-    haskellWordCppMacros,
   )
 where
 
