@@ -490,9 +490,10 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
     -- k). f t)@, the binder @t@ of @A g@ must have the kind of the argument
     -- of @g@, as the binder of the other side has. Thus the kind variables
     -- of the declaration get the kinds of the arguments, as in the axiom.
-    -- Only a polytype field needs this.
+    -- A kind argument of the field can also name such a variable: with
+    -- @newtype N (f :: k) = N (P f)@, the field has the type @P \@k f@.
     fieldKindSubstitution parameters arguments body
-      | hasForAll body = do
+      | hasForAll body || any (`notElem` map tvUnique parameters) (Roles.typeVariables body) = do
           argumentKinds <- mapM tcTypeKind arguments
           pure (fromMaybe Map.empty (matchTypes (map tvKind (take (length arguments) parameters)) argumentKinds))
       | otherwise = pure Map.empty
