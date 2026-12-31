@@ -2025,8 +2025,7 @@ boxedCoercionSource env expression =
         (Fc.ExVar name, [argument])
           | Fc.nameText name == "unsafeCoerce#" -> Just argument
         (Fc.ExForeignCall call _ callArguments, arguments)
-          | Fc.Prim <- Fc.foreignCallConvention call,
-            Fc.nameText (Fc.foreignCallName call) == "unsafeCoerce#",
+          | Fc.calledPrimitive call == Just "unsafeCoerce#",
             [argument] <- callArguments <> arguments ->
               Just argument
         _ -> Nothing

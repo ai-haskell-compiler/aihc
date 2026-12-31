@@ -353,8 +353,8 @@ foldForeignCall env call types arguments =
 -- and the type environment gives its constructors in declaration order.
 foldConstructorIndex :: TypeEnv -> ForeignCall -> [Type] -> [Expr] -> Maybe Expr
 foldConstructorIndex env call types arguments = do
-  Prim <- Just (foreignCallConvention call)
-  guard (nameText (foreignCallName call) `elem` ["dataToTagSmall#", "dataToTagLarge#"])
+  name <- calledPrimitive call
+  guard (name `elem` ["dataToTagSmall#", "dataToTagLarge#"])
   [_, dataType] <- Just types
   [argument] <- Just arguments
   ExVar constructor <- Just (spineHead argument)
@@ -379,10 +379,9 @@ foldConstructorIndex env call types arguments = do
 -- division by zero stays a call.
 foldQuotRem :: TypeEnv -> ForeignCall -> [Type] -> [Expr] -> Maybe Expr
 foldQuotRem env call types arguments = do
-  Prim <- Just (foreignCallConvention call)
   [] <- Just types
   [ExLit (LitInt _ left) _, ExLit (LitInt _ right) _] <- Just arguments
-  "quotRemWord#" <- Just (nameText (foreignCallName call))
+  "quotRemWord#" <- calledPrimitive call
   let rep = wordRep
       dividend = normalize rep left
       divisor = normalize rep right
@@ -411,15 +410,14 @@ foldQuotRem env call types arguments = do
 -- for @plusWord#@ and @minusWord#@.
 combineLiteralOffsets :: ForeignCall -> [Type] -> [Expr] -> Maybe Expr
 combineLiteralOffsets call types arguments = do
-  Prim <- Just (foreignCallConvention call)
   [] <- Just types
   [ExForeignCall inner [] [value, ExLit (LitInt _ innerAmount) _], ExLit (LitInt literalRep outerAmount) literalType] <- Just arguments
-  Prim <- Just (foreignCallConvention inner)
-  (plus, minus, rep) <- lookup (nameText (foreignCallName call)) families
-  innerSign <- sign plus minus (nameText (foreignCallName inner))
-  outerSign <- sign plus minus (nameText (foreignCallName call))
+  name <- calledPrimitive call
+  (plus, minus, rep) <- lookup name families
+  innerSign <- sign plus minus =<< calledPrimitive inner
+  outerSign <- sign plus minus name
   let total = normalize rep (innerSign * innerAmount + outerSign * outerAmount)
-      offset amount name = ExForeignCall call {foreignCallName = (foreignCallName call) {nameText = name}} [] [value, ExLit (LitInt literalRep amount) literalType]
+      offset amount operation = ExForeignCall call {foreignCallName = (foreignCallName call) {nameText = operation}} [] [value, ExLit (LitInt literalRep amount) literalType]
   Just $
     if total == 0
       then value
@@ -446,12 +444,10 @@ combineLiteralOffsets call types arguments = do
 -- the narrowing drops bits.
 cancelConversion :: ForeignCall -> [Type] -> [Expr] -> Maybe Expr
 cancelConversion call types arguments = do
-  Prim <- Just (foreignCallConvention call)
   [] <- Just types
   [ExForeignCall inner [] [value]] <- Just arguments
-  Prim <- Just (foreignCallConvention inner)
-  outer <- Map.lookup (nameText (foreignCallName call)) inverseConversions
-  if outer == nameText (foreignCallName inner) then Just value else Nothing
+  outer <- (`Map.lookup` inverseConversions) =<< calledPrimitive call
+  if calledPrimitive inner == Just outer then Just value else Nothing
 
 -- | The width in bits of the sized word that each narrowing conversion
 -- from a @Word#@ makes.
@@ -472,17 +468,13 @@ wideningWidths =
 -- width.
 dropNarrowingMask :: ForeignCall -> [Type] -> [Expr] -> Maybe Expr
 dropNarrowingMask call types arguments = do
-  Prim <- Just (foreignCallConvention call)
   [] <- Just types
   [ExForeignCall inner [] [left, right]] <- Just arguments
-  Prim <- Just (foreignCallConvention inner)
-  width <- Map.lookup (nameText (foreignCallName call)) narrowingWidths
-  if nameText (foreignCallName inner) /= "and#"
-    then Nothing
-    else
-      if keepsWidth width right
-        then Just (ExForeignCall call [] [left])
-        else if keepsWidth width left then Just (ExForeignCall call [] [right]) else Nothing
+  "and#" <- calledPrimitive inner
+  width <- (`Map.lookup` narrowingWidths) =<< calledPrimitive call
+  if keepsWidth width right
+    then Just (ExForeignCall call [] [left])
+    else if keepsWidth width left then Just (ExForeignCall call [] [right]) else Nothing
   where
     keepsWidth width operand =
       case operand of
@@ -493,12 +485,10 @@ dropNarrowingMask call types arguments = do
 -- @wordToWord8# e@ is @e@ when @e@ has no bit above the width.
 dropWideningNarrow :: ForeignCall -> [Type] -> [Expr] -> Maybe Expr
 dropWideningNarrow call types arguments = do
-  Prim <- Just (foreignCallConvention call)
   [] <- Just types
   [ExForeignCall inner [] [value]] <- Just arguments
-  Prim <- Just (foreignCallConvention inner)
-  width <- Map.lookup (nameText (foreignCallName call)) wideningWidths
-  innerWidth <- Map.lookup (nameText (foreignCallName inner)) narrowingWidths
+  width <- (`Map.lookup` wideningWidths) =<< calledPrimitive call
+  innerWidth <- (`Map.lookup` narrowingWidths) =<< calledPrimitive inner
   if width == innerWidth && fitsInWidth width value then Just value else Nothing
 
 -- | Whether a @Word#@ expression has no bit set at or above the given
@@ -508,8 +498,8 @@ fitsInWidth width expr =
   case expr of
     ExLit (LitInt _ value) _ -> value >= 0 && value < shiftL 1 width
     ExForeignCall call [] arguments
-      | Prim <- foreignCallConvention call ->
-          case (nameText (foreignCallName call), arguments) of
+      | Just primitive <- calledPrimitive call ->
+          case (primitive, arguments) of
             ("and#", [left, right]) -> fitsInWidth width left || fitsInWidth width right
             ("or#", [left, right]) -> fitsInWidth width left && fitsInWidth width right
             ("xor#", [left, right]) -> fitsInWidth width left && fitsInWidth width right
@@ -531,10 +521,9 @@ fitsInWidth width expr =
 -- that gives the other operand back for every value is here.
 dropIdentityOperand :: ForeignCall -> [Type] -> [Expr] -> Maybe Expr
 dropIdentityOperand call types arguments = do
-  Prim <- Just (foreignCallConvention call)
   [] <- Just types
   [left, right] <- Just arguments
-  (rightIdentity, leftIdentity) <- Map.lookup (nameText (foreignCallName call)) identityOperands
+  (rightIdentity, leftIdentity) <- (`Map.lookup` identityOperands) =<< calledPrimitive call
   case (left, right) of
     (_, ExLit (LitInt _ value) _) | sameBits rightIdentity value -> Just left
     (ExLit (LitInt _ value) _, _) | sameBits leftIdentity value -> Just right
@@ -576,11 +565,9 @@ identityOperands =
 -- two types are the same, the pair is @x@.
 cancelCoercionPair :: TypeEnv -> ForeignCall -> [Type] -> [Expr] -> Maybe Expr
 cancelCoercionPair env call types arguments = do
-  Prim <- Just (foreignCallConvention call)
-  "unsafeCoerce#" <- Just (nameText (foreignCallName call))
+  "unsafeCoerce#" <- calledPrimitive call
   [ExForeignCall inner innerTypes [value]] <- Just arguments
-  Prim <- Just (foreignCallConvention inner)
-  "unsafeCoerce#" <- Just (nameText (foreignCallName inner))
+  "unsafeCoerce#" <- calledPrimitive inner
   [middleRep', resultRep, _, resultType] <- Just types
   [sourceRep, middleRep, sourceType, _] <- Just innerTypes
   -- Only a pair that keeps one runtime representation is removed, so the
@@ -595,8 +582,7 @@ cancelCoercionPair env call types arguments = do
 -- function @strlen@ does.
 foldStringLength :: TypeEnv -> ForeignCall -> [Type] -> [Expr] -> Maybe Expr
 foldStringLength env call types arguments = do
-  Prim <- Just (foreignCallConvention call)
-  "cstringLength#" <- Just (nameText (foreignCallName call))
+  "cstringLength#" <- calledPrimitive call
   [] <- Just types
   [ExLit (LitAddr _ bytes) _] <- Just arguments
   (resultRep, literalType) <- resultRepresentation 1 (foreignCallType call)
@@ -612,17 +598,16 @@ foldStringLength env call types arguments = do
 -- the call that the rewrite replaces, so the rewrite needs no lookup.
 negateBySubtraction :: TypeEnv -> ForeignCall -> [Type] -> [Expr] -> Maybe Expr
 negateBySubtraction env call types arguments = do
-  Prim <- Just (foreignCallConvention call)
   [] <- Just types
   [ExLit (LitInt _ 0) _, operand] <- Just arguments
-  case nameText (foreignCallName call) of
+  name <- calledPrimitive call
+  case name of
     "-#" -> do
       TyFun _ _ _ unaryType <- Just (foreignCallType call)
       Just (negateInt unaryType operand)
     "minusWord#" -> do
       ExForeignCall conversion [] [value] <- Just operand
-      Prim <- Just (foreignCallConvention conversion)
-      "int2Word#" <- Just (nameText (foreignCallName conversion))
+      "int2Word#" <- calledPrimitive conversion
       TyFun intRepType _ intType _ <- Just (foreignCallType conversion)
       Just (ExForeignCall conversion [] [negateInt (TyFun intRepType intRepType intType intType) value])
     _ -> Nothing
@@ -666,15 +651,15 @@ inverseConversions =
 -- type names, which has to be the representation the fold produced.
 foldLiteralCall :: TypeEnv -> ForeignCall -> [Type] -> [Expr] -> Maybe Expr
 foldLiteralCall env call types arguments = do
-  Prim <- Just (foreignCallConvention call)
   [] <- Just types
   operands <- mapM literalOperand arguments
-  result <- foldPrimitive (nameText (foreignCallName call)) operands
+  name <- calledPrimitive call
+  result <- foldPrimitive name operands
   (resultRep, literalType) <- resultRepresentation (length arguments) (foreignCallType call)
   case result of
     PrimInt rep value -> do
-      TyCon name <- Just (reduceType env resultRep)
-      if nameText name == rep then Just (ExLit (LitInt resultRep value) literalType) else Nothing
+      TyCon repName <- Just (reduceType env resultRep)
+      if nameText repName == rep then Just (ExLit (LitInt resultRep value) literalType) else Nothing
     PrimChar value -> Just (ExLit (LitChar resultRep value) literalType)
   where
     literalOperand expr =

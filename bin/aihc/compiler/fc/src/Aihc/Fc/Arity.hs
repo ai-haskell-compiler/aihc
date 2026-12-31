@@ -414,8 +414,7 @@ isCheap env expr =
     -- A primitive call that does one machine operation on cheap
     -- arguments costs no more to repeat than to share.
     ExForeignCall call [] arguments ->
-      foreignCallConvention call == Prim
-        && isCheapPrimitive (nameText (foreignCallName call))
+      any isCheapPrimitive (calledPrimitive call)
         && all (isCheap env) arguments
     ExLet bind body ->
       isCheap env (bindRhs bind)
@@ -1506,8 +1505,7 @@ expandLocals env expr =
 -- lambdas are manifest.
 newtypeCoercion :: Env -> ForeignCall -> [Type] -> [Expr] -> Maybe Expr
 newtypeCoercion env call types arguments
-  | foreignCallConvention call == Prim,
-    nameText (foreignCallName call) == "unsafeCoerce#",
+  | calledPrimitive call == Just "unsafeCoerce#",
     [sourceRep, targetRep, source, target] <- types,
     sourceRep == targetRep,
     [argument] <- arguments =

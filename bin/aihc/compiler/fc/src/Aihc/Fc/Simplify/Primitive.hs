@@ -121,11 +121,11 @@ unliftedValue :: Evaluation -> TypeEnv -> Expr -> Maybe Type
 unliftedValue evaluation env expr =
   case expr of
     ExForeignCall call [] arguments
-      | foreignCallConvention call == Prim,
-        evaluation == Forced || isSafePrimitive (nameText (foreignCallName call)) || isSafeDivision (nameText (foreignCallName call)) arguments,
+      | Just name <- calledPrimitive call,
+        evaluation == Forced || isSafePrimitive name || isSafeDivision name arguments,
         all operand arguments,
         Just (argumentTypes, resultType) <- foreignSignature env (foreignCallType call),
-        nameText (foreignCallName call) `elem` safeAddressPrimitives || not (any mentionsEffect (resultType : argumentTypes)) ->
+        name `elem` safeAddressPrimitives || not (any mentionsEffect (resultType : argumentTypes)) ->
           primitiveResult resultType
     ExCase scrutinee binder alternatives
       | unliftedOperand scrutinee,

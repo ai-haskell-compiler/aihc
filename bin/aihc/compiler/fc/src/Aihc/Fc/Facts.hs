@@ -35,7 +35,7 @@ module Aihc.Fc.Facts
   )
 where
 
-import Aihc.Fc.Name (Name, nameText)
+import Aihc.Fc.Name (Name)
 import Aihc.Fc.Syntax
 import Control.Applicative ((<|>))
 import Data.Char qualified as Char
@@ -152,8 +152,8 @@ comparisonCall :: Expr -> Maybe (Comparison, Operand, Operand)
 comparisonCall expr =
   case expr of
     ExForeignCall call [] [left, right]
-      | foreignCallConvention call == Prim -> do
-          kind <- comparison (nameText (foreignCallName call))
+      | Just name <- calledPrimitive call -> do
+          kind <- comparison name
           (,,) kind <$> operand left <*> operand right
     _ -> Nothing
 
@@ -250,8 +250,8 @@ valueBounds facts expr =
       range <- rangeOf facts name
       (,) <$> rangeLow range <*> rangeHigh range
     ExForeignCall call [] [argument]
-      | foreignCallConvention call == Prim ->
-          case nameText (foreignCallName call) of
+      | Just name <- calledPrimitive call ->
+          case name of
             "word8ToWord#" -> Just (widened 255 argument)
             "word16ToWord#" -> Just (widened 65535 argument)
             "word32ToWord#" -> Just (widened 4294967295 argument)
@@ -261,10 +261,10 @@ valueBounds facts expr =
             "chr#" -> valueBounds facts argument
             _ -> Nothing
     ExForeignCall call [] [left, ExLit literal _]
-      | foreignCallConvention call == Prim,
+      | Just name <- calledPrimitive call,
         Just value <- literalValue literal -> do
           (low, high) <- valueBounds facts left
-          moved <- case nameText (foreignCallName call) of
+          moved <- case name of
             "+#" -> Just (low + value, high + value)
             "-#" -> Just (low - value, high - value)
             _ -> Nothing

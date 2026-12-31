@@ -149,7 +149,7 @@ isBottomType ty =
 
 -- | Whether a call is a primitive that raises an exception.
 isRaise :: ForeignCall -> Bool
-isRaise call = foreignCallConvention call == Prim && nameText (foreignCallName call) `elem` ["raise#", "raiseIO#"]
+isRaise call = calledPrimitive call `elem` [Just "raise#", Just "raiseIO#"]
 
 -- | A diverging expression at the given type. The code around the
 -- expression never runs, so the expression can stand for that code.
