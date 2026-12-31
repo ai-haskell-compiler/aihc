@@ -740,64 +740,47 @@ packageDirectories storeRoot staged root = do
         then readPackageManifest path >>= either (\message -> ioError (userError ("Invalid package manifest " <> path <> ": " <> message))) (pure . Just)
         else pure Nothing
 
--- | Give the facts of a name from the type artifact of its module. The
--- reifier reads each artifact one time.
+-- | Give the facts of a name from the type artifact of its module.
 newReifier :: Map PackageId FilePath -> IO (FactsAnswer -> GlobalName -> IO (Either Text Tree))
 newReifier packages = do
-  artifacts <- newIORef Map.empty
-  let artifactOf directory home = do
-        cached <- Map.lookup (directory, home) <$> readIORef artifacts
-        case cached of
-          Just artifact -> pure artifact
-          Nothing -> do
-            let path = directory </> moduleNameDirectory home </> "type.cbor"
-            exists <- doesFileExist path
-            -- A splice can reify a private value, so the reifier also reads
-            -- the private facts.
-            artifact <-
-              if exists
-                then do
-                  public <- typeArtifactInterface <$> readTypeArtifactFile path
-                  private <- typeArtifactInterface <$> readPrivateTypeArtifactFile directory home
-                  pure (Just (mergeTcInterfaces TrustMergedFacts [public, private]))
-                else pure Nothing
-            atomicModifyIORef' artifacts (\known -> (Map.insert (directory, home) artifact known, ()))
-            pure artifact
-  pure $ \answer global ->
-    case Map.lookup (globalNamePackage global) packages of
-      Nothing -> pure (Left ("The splice cannot use the package " <> packageIdText (globalNamePackage global) <> " of " <> globalNameText global <> "."))
-      Just directory -> do
-        artifact <- artifactOf directory (globalNameModule global)
-        pure $ case artifact of
-          Nothing -> Left ("The package " <> packageIdText (globalNamePackage global) <> " has no type facts of the module " <> globalNameModule global <> ".")
-          Just found -> answer found global
+  artifactOf <- newArtifactReader "type" packages $ \directory home path -> do
+    -- A splice can reify a private value, so the reifier also reads the
+    -- private facts.
+    public <- typeArtifactInterface <$> readTypeArtifactFile path
+    private <- typeArtifactInterface <$> readPrivateTypeArtifactFile directory home
+    pure (mergeTcInterfaces TrustMergedFacts [public, private])
+  pure $ \answer global -> (>>= (`answer` global)) <$> artifactOf global
 
 -- | Give the fixity of a name from the resolve artifact of its module.
--- The reader reads each artifact one time.
 newFixityReader :: Map PackageId FilePath -> IO (GlobalName -> IO (Either Text (Maybe OperatorFixity)))
 newFixityReader packages = do
+  artifactOf <- newArtifactReader "resolve" packages $ \_ _ path ->
+    either (\message -> ioError (userError ("Invalid resolve artifact " <> path <> ": " <> message))) pure . decodeResolveArtifact =<< BS.readFile path
+  pure $ \global -> fmap (\found -> exportedFixity (resolveArtifactExports found) global) <$> artifactOf global
+
+-- | Give the artifact of one kind for the module of a name. The kind is the
+-- name of the file without its extension. The action reads the file from the
+-- directory of the package, the module name, and the path. The reader reads
+-- each artifact one time.
+newArtifactReader :: Text -> Map PackageId FilePath -> (FilePath -> Text -> FilePath -> IO artifact) -> IO (GlobalName -> IO (Either Text artifact))
+newArtifactReader kind packages readArtifact = do
   artifacts <- newIORef Map.empty
   let artifactOf directory home = do
         cached <- Map.lookup (directory, home) <$> readIORef artifacts
         case cached of
           Just artifact -> pure artifact
           Nothing -> do
-            let path = directory </> moduleNameDirectory home </> "resolve.cbor"
+            let path = directory </> moduleNameDirectory home </> T.unpack kind <.> "cbor"
             exists <- doesFileExist path
-            artifact <-
-              if exists
-                then either (\message -> ioError (userError ("Invalid resolve artifact " <> path <> ": " <> message))) (pure . Just) . decodeResolveArtifact =<< BS.readFile path
-                else pure Nothing
+            artifact <- if exists then Just <$> readArtifact directory home path else pure Nothing
             atomicModifyIORef' artifacts (\known -> (Map.insert (directory, home) artifact known, ()))
             pure artifact
   pure $ \global ->
     case Map.lookup (globalNamePackage global) packages of
       Nothing -> pure (Left ("The splice cannot use the package " <> packageIdText (globalNamePackage global) <> " of " <> globalNameText global <> "."))
-      Just directory -> do
-        artifact <- artifactOf directory (globalNameModule global)
-        pure $ case artifact of
-          Nothing -> Left ("The package " <> packageIdText (globalNamePackage global) <> " has no resolve facts of the module " <> globalNameModule global <> ".")
-          Just found -> Right (exportedFixity (resolveArtifactExports found) global)
+      Just directory ->
+        maybe (Left ("The package " <> packageIdText (globalNamePackage global) <> " has no " <> kind <> " facts of the module " <> globalNameModule global <> ".")) Right
+          <$> artifactOf directory (globalNameModule global)
 
 -- | Build the image of a request and give its path. A package of the
 -- image that the user trusts runs its splices as native code.
