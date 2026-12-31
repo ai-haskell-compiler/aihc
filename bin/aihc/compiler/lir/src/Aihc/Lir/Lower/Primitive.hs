@@ -22,7 +22,7 @@ import Aihc.Lir.Lower.Allocate (bumpAllocate, emitBarrier, escapeCollectWhen)
 import Aihc.Lir.Lower.Foreign (compileRuntimeCall)
 import Aihc.Lir.Syntax
 import Aihc.Native (NativeRuntimeCall (..), nativeRuntimePrimitiveCall)
-import Control.Monad (foldM, forM, forM_, when)
+import Control.Monad (foldM, forM, forM_, void, when)
 import Data.Bits (countTrailingZeros, popCount)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust)
@@ -125,114 +125,101 @@ smallByteArrayLimit :: Integer
 smallByteArrayLimit = 128
 
 -- | Copy the bytes of one byte array range to another. A small copy runs
--- as a loop of words and then a loop of bytes. A move whose destination is
--- after its source can overlap it, so it calls the helper, which copies
--- such a range from its end.
+-- as a loop. A move whose destination is after its source can overlap it,
+-- so it calls the helper, which copies such a range from its end.
 smallByteArrayCopy :: Bool -> Text -> Operand -> Operand -> Operand -> LowerM ()
-smallByteArrayCopy overlaps helper to from bytes = do
-  directionLabel <- freshLabel "copy_direction"
-  callLabel <- freshLabel "copy_call"
-  wordLabel <- freshLabel "copy_word"
-  wordBodyLabel <- freshLabel "copy_word_body"
-  byteLabel <- freshLabel "copy_byte"
-  byteBodyLabel <- freshLabel "copy_byte_body"
-  doneLabel <- freshLabel "copy_done"
-  small <- emitValue "copy_small" I1 (Compare LeU I64 bytes (OperandLiteral (LitInt smallByteArrayLimit)))
-  terminate (Branch (typedOperand small) (Target directionLabel []) (Target callLabel []))
-  beginBlock directionLabel []
-  if overlaps
-    then do
-      toWord <- emitValue "copy_to" I64 (PtrToInt to)
-      fromWord <- emitValue "copy_from" I64 (PtrToInt from)
-      forward <- emitValue "copy_forward" I1 (Compare LeU I64 (typedOperand toWord) (typedOperand fromWord))
-      terminate (Branch (typedOperand forward) (Target wordLabel [zero]) (Target callLabel []))
-    else terminate (Jump (Target wordLabel [zero]))
-  beginColdBlock callLabel []
-  _ <- callRuntime helper [Ptr, Ptr, I64] [] [to, from, bytes]
-  terminate (Jump (Target doneLabel []))
-  index <- fresh "copy_index"
-  beginBlock wordLabel [(index, I64)]
-  next <- emitValue "copy_next" I64 (Binary Add I64 (OperandVar index) (OperandLiteral (LitInt 8)))
-  fits <- emitValue "copy_fits" I1 (Compare LeU I64 (typedOperand next) bytes)
-  terminate (Branch (typedOperand fits) (Target wordBodyLabel []) (Target byteLabel [OperandVar index]))
-  beginBlock wordBodyLabel []
-  wordFrom <- at from (OperandVar index)
-  wordTo <- at to (OperandVar index)
-  value <- emitValue "copy_value" I64 (Load I64 wordFrom (byteAlignment 1))
-  emit [] (Store I64 (typedOperand value) wordTo (byteAlignment 1))
-  terminate (Jump (Target wordLabel [typedOperand next]))
-  byteIndex <- fresh "copy_byte_index"
-  beginBlock byteLabel [(byteIndex, I64)]
-  more <- emitValue "copy_more" I1 (Compare LtU I64 (OperandVar byteIndex) bytes)
-  terminate (Branch (typedOperand more) (Target byteBodyLabel []) (Target doneLabel []))
-  beginBlock byteBodyLabel []
-  byteFrom <- at from (OperandVar byteIndex)
-  byteTo <- at to (OperandVar byteIndex)
-  byte <- emitValue "copy_byte" I8 (Load I8 byteFrom (byteAlignment 1))
-  emit [] (Store I8 (typedOperand byte) byteTo (byteAlignment 1))
-  nextByte <- emitValue "copy_next_byte" I64 (Binary Add I64 (OperandVar byteIndex) (OperandLiteral (LitInt 1)))
-  terminate (Jump (Target byteLabel [typedOperand nextByte]))
-  beginBlock doneLabel []
+smallByteArrayCopy overlaps helper to from bytes =
+  smallByteArrayLoop "copy" "copy_direction" bytes call enter (const (copyAt I64)) (const (copyAt I8))
   where
-    zero = OperandLiteral (LitInt 0)
-    at base offset = do
-      pointer <- emitValue "byte_address" Ptr (PtrAdd base offset)
-      pure (Address (typedOperand pointer) 0 0 [] HeapRegion)
+    call = void (callRuntime helper [Ptr, Ptr, I64] [] [to, from, bytes])
+    enter loop helperCall
+      | overlaps = do
+          toWord <- emitValue "copy_to" I64 (PtrToInt to)
+          fromWord <- emitValue "copy_from" I64 (PtrToInt from)
+          forward <- emitValue "copy_forward" I1 (Compare LeU I64 (typedOperand toWord) (typedOperand fromWord))
+          terminate (Branch (typedOperand forward) loop helperCall)
+      | otherwise = terminate (Jump loop)
+    copyAt ty index = do
+      source <- unalignedByteAddress from index
+      destination <- unalignedByteAddress to index
+      value <- emitValue (if ty == I64 then "copy_value" else "copy_byte") ty (Load ty source (byteAlignment 1))
+      emit [] (Store ty (typedOperand value) destination (byteAlignment 1))
 
--- | Fill a byte array range with one byte. A small fill stores words of
--- the byte and then single bytes. See 'smallByteArrayCopy'.
+-- | Fill a byte array range with one byte. A small fill runs as a loop.
 smallByteArraySet :: Operand -> Operand -> Operand -> LowerM ()
-smallByteArraySet to byte bytes = do
-  loopLabel <- freshLabel "fill_loop"
-  callLabel <- freshLabel "fill_call"
-  wordLabel <- freshLabel "fill_word"
-  wordBodyLabel <- freshLabel "fill_word_body"
-  byteLabel <- freshLabel "fill_byte"
-  byteBodyLabel <- freshLabel "fill_byte_body"
-  doneLabel <- freshLabel "fill_done"
-  small <- emitValue "fill_small" I1 (Compare LeU I64 bytes (OperandLiteral (LitInt smallByteArrayLimit)))
-  terminate (Branch (typedOperand small) (Target loopLabel []) (Target callLabel []))
+smallByteArraySet to byte bytes =
+  smallByteArrayLoop "fill" "fill_loop" bytes call enter (storeAt I64 . fst) (storeAt I8 . snd)
+  where
+    call = void (callRuntime "aihc_memory_set" [Ptr, I64, I64] [] [to, byte, bytes])
+    -- The word and the byte of a fixed fill value are literals.
+    enter loop _ = do
+      fill <- case byte of
+        OperandLiteral (LitInt value) ->
+          let low = value `mod` 256
+              wordFill = low * 0x0101010101010101
+              signed bits wide = if wide >= 2 ^ (bits - 1 :: Int) then wide - 2 ^ bits else wide
+           in pure (OperandLiteral (LitInt (signed 64 wordFill)), OperandLiteral (LitInt (signed 8 low)))
+        _ -> do
+          low <- emitValue "fill_low" I64 (Binary And I64 byte (OperandLiteral (LitInt 255)))
+          wordFill <- emitValue "fill_pattern" I64 (Binary Mul I64 (typedOperand low) (OperandLiteral (LitInt 0x0101010101010101)))
+          narrow <- emitValue "fill_narrow" I8 (Convert Trunc I64 (typedOperand low) I8)
+          pure (typedOperand wordFill, typedOperand narrow)
+      terminate (Jump loop)
+      pure fill
+    storeAt ty value index = do
+      destination <- unalignedByteAddress to index
+      emit [] (Store ty value destination (byteAlignment 1))
+
+-- | Run an operation on a number of bytes. A small operation runs as a loop
+-- of words and then a loop of bytes. A larger one runs the given call. See
+-- 'smallByteArrayLimit'.
+--
+-- The texts are the prefix of the names and the name of the block before
+-- the loops. The code of that block gets the targets of the loops and of
+-- the call. Its result goes to the code for one word and for one byte,
+-- which also get the offset.
+smallByteArrayLoop :: Text -> Text -> Operand -> LowerM () -> (Target -> Target -> LowerM entered) -> (entered -> Operand -> LowerM ()) -> (entered -> Operand -> LowerM ()) -> LowerM ()
+smallByteArrayLoop prefix startName bytes call enter wordStep byteStep = do
+  startLabel <- freshLabel startName
+  callLabel <- freshLabel (name "call")
+  wordLabel <- freshLabel (name "word")
+  wordBodyLabel <- freshLabel (name "word_body")
+  byteLabel <- freshLabel (name "byte")
+  byteBodyLabel <- freshLabel (name "byte_body")
+  doneLabel <- freshLabel (name "done")
+  small <- emitValue (name "small") I1 (Compare LeU I64 bytes (int smallByteArrayLimit))
+  terminate (Branch (typedOperand small) (Target startLabel []) (Target callLabel []))
+  beginBlock startLabel []
+  entered <- enter (Target wordLabel [int 0]) (Target callLabel [])
   beginColdBlock callLabel []
-  _ <- callRuntime "aihc_memory_set" [Ptr, I64, I64] [] [to, byte, bytes]
+  call
   terminate (Jump (Target doneLabel []))
-  beginBlock loopLabel []
-  -- The word and the byte of a fixed fill value are literals.
-  (repeated, narrow) <- case byte of
-    OperandLiteral (LitInt value) ->
-      let low = value `mod` 256
-          wordFill = low * 0x0101010101010101
-          signed bits wide = if wide >= 2 ^ (bits - 1 :: Int) then wide - 2 ^ bits else wide
-       in pure (OperandLiteral (LitInt (signed 64 wordFill)), OperandLiteral (LitInt (signed 8 low)))
-    _ -> do
-      low <- emitValue "fill_low" I64 (Binary And I64 byte (OperandLiteral (LitInt 255)))
-      wordFill <- emitValue "fill_pattern" I64 (Binary Mul I64 (typedOperand low) (OperandLiteral (LitInt 0x0101010101010101)))
-      narrow <- emitValue "fill_narrow" I8 (Convert Trunc I64 (typedOperand low) I8)
-      pure (typedOperand wordFill, typedOperand narrow)
-  terminate (Jump (Target wordLabel [zero]))
-  index <- fresh "fill_index"
+  index <- fresh (name "index")
   beginBlock wordLabel [(index, I64)]
-  next <- emitValue "fill_next" I64 (Binary Add I64 (OperandVar index) (OperandLiteral (LitInt 8)))
-  fits <- emitValue "fill_fits" I1 (Compare LeU I64 (typedOperand next) bytes)
+  next <- emitValue (name "next") I64 (Binary Add I64 (OperandVar index) (int 8))
+  fits <- emitValue (name "fits") I1 (Compare LeU I64 (typedOperand next) bytes)
   terminate (Branch (typedOperand fits) (Target wordBodyLabel []) (Target byteLabel [OperandVar index]))
   beginBlock wordBodyLabel []
-  wordTo <- at to (OperandVar index)
-  emit [] (Store I64 repeated wordTo (byteAlignment 1))
+  wordStep entered (OperandVar index)
   terminate (Jump (Target wordLabel [typedOperand next]))
-  byteIndex <- fresh "fill_byte_index"
+  byteIndex <- fresh (name "byte_index")
   beginBlock byteLabel [(byteIndex, I64)]
-  more <- emitValue "fill_more" I1 (Compare LtU I64 (OperandVar byteIndex) bytes)
+  more <- emitValue (name "more") I1 (Compare LtU I64 (OperandVar byteIndex) bytes)
   terminate (Branch (typedOperand more) (Target byteBodyLabel []) (Target doneLabel []))
   beginBlock byteBodyLabel []
-  byteTo <- at to (OperandVar byteIndex)
-  emit [] (Store I8 narrow byteTo (byteAlignment 1))
-  nextByte <- emitValue "fill_next_byte" I64 (Binary Add I64 (OperandVar byteIndex) (OperandLiteral (LitInt 1)))
+  byteStep entered (OperandVar byteIndex)
+  nextByte <- emitValue (name "next_byte") I64 (Binary Add I64 (OperandVar byteIndex) (int 1))
   terminate (Jump (Target byteLabel [typedOperand nextByte]))
   beginBlock doneLabel []
   where
-    zero = OperandLiteral (LitInt 0)
-    at base offset = do
-      pointer <- emitValue "byte_address" Ptr (PtrAdd base offset)
-      pure (Address (typedOperand pointer) 0 0 [] HeapRegion)
+    name suffix = prefix <> "_" <> suffix
+    int = OperandLiteral . LitInt
+
+-- | The heap address at a byte offset from a pointer.
+unalignedByteAddress :: Operand -> Operand -> LowerM Address
+unalignedByteAddress base offset = do
+  pointer <- emitValue "byte_address" Ptr (PtrAdd base offset)
+  pure (Address (typedOperand pointer) 0 0 [] HeapRegion)
 
 -- | Bind the result variables of a direct expression, converting each value
 -- to the representation of its variable.
@@ -750,11 +737,7 @@ compilePrimitive ctx env vars runtimeRep name arguments =
       base <- pointerValue ctx env reference
       expectedOperand <- word expected
       replacementOperand <- word replacement >>= emitWriteBarrier ctx base
-      current <- emitValue "current" I64 (CompareSwap SeqCst I64 expectedOperand replacementOperand (heapAddress base mutVarContentsOffset))
-      matches <- emitValue "matches" I1 (Compare Eq I64 (typedOperand current) expectedOperand)
-      final <- emitValue "final" I64 (Select I64 (typedOperand matches) replacementOperand (typedOperand current))
-      unchanged <- emitValue "unchanged" I1 (Compare Ne I64 (typedOperand current) expectedOperand) >>= widen
-      bind [unchanged, final]
+      compareSwap (heapAddress base mutVarContentsOffset) expectedOperand replacementOperand >>= bind
     ("isEmptyMVar#", [mvar]) -> do
       full <- mvarFull mvar
       empty <- emitValue "empty" I1 (Compare Eq I64 (typedOperand full) (OperandLiteral (LitInt 0))) >>= widen
@@ -819,11 +802,7 @@ compilePrimitive ctx env vars runtimeRep name arguments =
           expectedOperand <- word expected
           replacementOperand <- word replacement >>= emitWriteBarrierAt ctx base indexOperand
           slot <- arrayElement array index
-          current <- emitValue "current" I64 (CompareSwap SeqCst I64 expectedOperand replacementOperand (heapAddress slot arrayElementsOffset))
-          matches <- emitValue "matches" I1 (Compare Eq I64 (typedOperand current) expectedOperand)
-          final <- emitValue "final" I64 (Select I64 (typedOperand matches) replacementOperand (typedOperand current))
-          unchanged <- emitValue "unchanged" I1 (Compare Ne I64 (typedOperand current) expectedOperand) >>= widen
-          bind [unchanged, final]
+          compareSwap (heapAddress slot arrayElementsOffset) expectedOperand replacementOperand >>= bind
     -- The bulk byte-array operations are address arithmetic and one call of
     -- the memory helper of the C runtime. As in GHC, the ranges are
     -- unchecked unless the bounds checks are on.
@@ -909,6 +888,14 @@ compilePrimitive ctx env vars runtimeRep name arguments =
     bind = bindVars env vars
     word value = materialize ctx env value >>= coerce I64
     widen (Typed flag _) = emitValue "wide" I64 (Convert ZExt I1 flag I64)
+    -- A failure flag, one when the contents differed from the expected
+    -- value, and the final contents.
+    compareSwap address expected replacement = do
+      current <- emitValue "current" I64 (CompareSwap SeqCst I64 expected replacement address)
+      matches <- emitValue "matches" I1 (Compare Eq I64 (typedOperand current) expected)
+      final <- emitValue "final" I64 (Select I64 (typedOperand matches) replacement (typedOperand current))
+      unchanged <- emitValue "unchanged" I1 (Compare Ne I64 (typedOperand current) expected) >>= widen
+      pure [unchanged, final]
     -- Whether an MVar holds a value, as a word: its flag is one byte.
     mvarFull mvar = do
       base <- pointerValue ctx env mvar
