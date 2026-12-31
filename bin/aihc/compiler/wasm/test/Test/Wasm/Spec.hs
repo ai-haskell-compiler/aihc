@@ -290,12 +290,17 @@ imageEnvironmentTest tools = do
 -- is longer than the buffer of a pipe. If the output of the engine stays
 -- open, the engine and the caller wait for each other. The program stops
 -- itself after 10 seconds, so the defect gives a failure and not a hang.
+--
+-- A @cp@ process makes the program. If this process wrote the program, a
+-- child process of a concurrent test could inherit the open file. The start
+-- of the program then fails with "Text file busy".
 engineStopTest :: IO ()
 engineStopTest =
   withSystemTempDirectory "aihc-engine-stop" $ \directory -> do
     let program = directory </> "engine"
+        source = directory </> "engine.sh"
         result = directory </> "result"
-    writeFile program . unlines $
+    writeFile source . unlines $
       [ "#!/bin/sh",
         "echo ok",
         "(sleep 10; kill -9 $$) </dev/null >/dev/null 2>&1 &",
@@ -303,8 +308,9 @@ engineStopTest =
         "echo complete > '" <> result <> "'",
         "kill $!"
       ]
-    permissions <- getPermissions program
-    setPermissions program (setOwnerExecutable True permissions)
+    permissions <- getPermissions source
+    setPermissions source (setOwnerExecutable True permissions)
+    _ <- readProcess "cp" [source, program] ""
     stopped <- try (withNativeEngine (const (pure ())) Nothing program (const (ioError (userError "stop"))))
     assertEqual "the exception of the caller" (Left (userError "stop")) (stopped :: Either IOException ())
     complete <- doesFileExist result
