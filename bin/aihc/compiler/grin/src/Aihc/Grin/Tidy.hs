@@ -62,53 +62,17 @@ tidyFunction function =
 tidyExpr :: GrinExpr -> TidyM GrinExpr
 tidyExpr expression =
   case expression of
-    GrinConstant values -> GrinConstant <$> useValues values
     GrinBind vars valueExpression body -> do
       vars' <- mapM bindVar vars
       GrinBind vars' <$> tidyExpr valueExpression <*> tidyExpr body
-    GrinStore node -> GrinStore <$> useNode node
-    GrinStoreUnchecked node -> GrinStoreUnchecked <$> useNode node
-    GrinEnsureHeap requiredWords roots ->
-      GrinEnsureHeap <$> useValue requiredWords <*> useValues roots
-    GrinAllocate requiredWords pinned roots ->
-      GrinAllocate <$> useValue requiredWords <*> useValue pinned <*> useValues roots
-    GrinSafepoint top roots -> GrinSafepoint <$> traverse useValue top <*> useValues roots
     GrinStoreRec bindings body -> tidyStoreRec GrinStoreRec bindings body
     GrinStoreRecUnchecked bindings body -> tidyStoreRec GrinStoreRecUnchecked bindings body
-    GrinUpdate pointer value -> GrinUpdate <$> useValue pointer <*> useValue value
-    GrinUpdateBlackhole pointer value -> GrinUpdateBlackhole <$> useValue pointer <*> useValue value
-    GrinCpsUpdate name place node -> GrinCpsUpdate name <$> useValues place <*> useNode node
-    GrinEval update runtimeRep value -> GrinEval update runtimeRep <$> useValue value
-    GrinCpsEval update runtimeRep value continuation ->
-      GrinCpsEval update runtimeRep <$> useValue value <*> useValue continuation
-    GrinFetch tag value -> GrinFetch tag <$> useValue value
-    GrinCall runtimeRep functionName arguments ->
-      GrinCall runtimeRep functionName <$> useValues arguments
-    GrinPrimitiveCall runtimeRep name arguments ->
-      GrinPrimitiveCall runtimeRep name <$> useValues arguments
-    GrinCpsPrimitiveCall runtimeRep name arguments continuation ->
-      GrinCpsPrimitiveCall runtimeRep name <$> useValues arguments <*> useValue continuation
-    GrinApply runtimeRep function arguments ->
-      GrinApply runtimeRep <$> useValue function <*> traverse useValues arguments
-    GrinForward -> pure GrinForward
-    GrinCpsApply runtimeRep function arguments continuation ->
-      GrinCpsApply runtimeRep <$> useValue function <*> traverse useValues arguments <*> useValue continuation
-    GrinContinue continuation arguments ->
-      GrinContinue <$> useValue continuation <*> useValues arguments
-    GrinCpsRaise exception continuation ->
-      GrinCpsRaise <$> useValue exception <*> useValue continuation
-    GrinHalt values -> GrinHalt <$> useValues values
-    GrinExit status -> GrinExit <$> useValue status
     GrinIfWhnf value ready slow -> GrinIfWhnf <$> useValue value <*> tidyExpr ready <*> tidyExpr slow
     GrinCase scrutinee binder alternatives -> do
       scrutinee' <- useValue scrutinee
       binder' <- bindVar binder
       GrinCase scrutinee' binder' <$> mapM tidyAlternative alternatives
-    GrinThrow exception -> GrinThrow <$> useValue exception
-    GrinCatch runtimeRep action handler state ->
-      GrinCatch runtimeRep <$> useValue action <*> useValue handler <*> useValues state
-    GrinForeignCallExpr foreignCall arguments ->
-      GrinForeignCallExpr foreignCall <$> useValues arguments
+    _ -> gets (\state -> mapExprValues (renameValue (tidyRenaming state)) expression)
 
 -- | Recursive allocations bind their own names before their nodes.
 tidyStoreRec :: ([(GrinVar, GrinNode)] -> GrinExpr -> GrinExpr) -> [(GrinVar, GrinNode)] -> GrinExpr -> TidyM GrinExpr
@@ -124,24 +88,20 @@ tidyAlternative alternative = do
   pure alternative {grinAltBinders = binders, grinAltRhs = rhs}
 
 useNode :: GrinNode -> TidyM GrinNode
-useNode node = do
-  fields <- useValues (grinNodeFields node)
-  pure node {grinNodeFields = fields}
-
-useValues :: [GrinValue] -> TidyM [GrinValue]
-useValues = mapM useValue
+useNode node =
+  gets (\state -> node {grinNodeFields = map (renameValue (tidyRenaming state)) (grinNodeFields node)})
 
 useValue :: GrinValue -> TidyM GrinValue
-useValue value =
-  case value of
-    GrinVarValue var -> GrinVarValue <$> useVar var
-    GrinGlobalValue {} -> pure value
-    GrinLitValue {} -> pure value
+useValue value = gets (\state -> renameValue (tidyRenaming state) value)
 
 -- | A well-formed function binds every variable it mentions. An unbound
 -- variable keeps its original number so this pass never invents a name clash.
-useVar :: GrinVar -> TidyM GrinVar
-useVar var = gets (Map.findWithDefault var var . tidyRenaming)
+renameValue :: Map GrinVar GrinVar -> GrinValue -> GrinValue
+renameValue renaming value =
+  case value of
+    GrinVarValue var -> GrinVarValue (Map.findWithDefault var var renaming)
+    GrinGlobalValue {} -> value
+    GrinLitValue {} -> value
 
 bindVar :: GrinVar -> TidyM GrinVar
 bindVar var = do

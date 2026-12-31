@@ -151,28 +151,9 @@ expressionUses self parametersOf = go
         GrinStoreRecUnchecked bindings body -> foldMap (uncurry nodeUses) bindings <> go body
         GrinIfWhnf value ready slow -> operands [value] <> go ready <> go slow
         GrinCase value _ alternatives -> operands [value] <> foldMap (go . grinAltRhs) alternatives
-        GrinConstant values -> operands values
-        GrinEnsureHeap size values -> operands (size : values)
-        GrinAllocate size pinned values -> operands (size : pinned : values)
-        GrinSafepoint top values -> operands (maybe values (: values) top)
-        GrinUpdate pointer value -> operands [pointer, value]
-        GrinUpdateBlackhole pointer value -> operands [pointer, value]
         GrinCpsUpdate _ place node -> operands place <> resultNodeUses node
-        GrinEval _ _ value -> operands [value]
-        GrinCpsEval _ _ value continuation -> operands [value, continuation]
         GrinFetch tag pointer -> operands [pointer] <> Uses (maybe [] parametersOf (tagFunction tag)) []
-        GrinPrimitiveCall _ _ arguments -> operands arguments
-        GrinCpsPrimitiveCall _ _ arguments continuation -> operands (continuation : arguments)
-        GrinApply _ function groups -> operands (function : concat groups)
-        GrinForward -> mempty
-        GrinCpsApply _ function groups continuation -> operands (function : continuation : concat groups)
-        GrinContinue continuation values -> operands (continuation : values)
-        GrinCpsRaise exception continuation -> operands [exception, continuation]
-        GrinHalt values -> operands values
-        GrinExit status -> operands [status]
-        GrinThrow exception -> operands [exception]
-        GrinCatch _ action handler state -> operands (action : handler : state)
-        GrinForeignCallExpr _ arguments -> operands arguments
+        _ -> operands (exprValues expression)
     operands values = Uses (concatMap valueKeys values) []
     valueKeys value =
       case value of

@@ -489,35 +489,10 @@ staticHeapWords = GrinLitValue . GrinLitInt WordRep . toInteger
 substituteExpr :: Map GrinVar GrinVar -> GrinExpr -> GrinExpr
 substituteExpr substitutions expression =
   case expression of
-    GrinConstant values -> GrinConstant (map (substituteValue substitutions) values)
     GrinBind vars valueExpression body ->
       GrinBind vars (substituteExpr substitutions valueExpression) (substituteExpr (without vars substitutions) body)
-    GrinStore node -> GrinStore (substituteNode substitutions node)
-    GrinEnsureHeap requiredWords roots -> GrinEnsureHeap (substituteValue substitutions requiredWords) (map (substituteValue substitutions) roots)
-    GrinAllocate requiredWords pinned roots -> GrinAllocate (substituteValue substitutions requiredWords) (substituteValue substitutions pinned) (map (substituteValue substitutions) roots)
-    GrinSafepoint top roots -> GrinSafepoint (substituteValue substitutions <$> top) (map (substituteValue substitutions) roots)
-    GrinStoreUnchecked node -> GrinStoreUnchecked (substituteNode substitutions node)
     GrinStoreRec bindings body -> substituteStoreRec GrinStoreRec substitutions bindings body
     GrinStoreRecUnchecked bindings body -> substituteStoreRec GrinStoreRecUnchecked substitutions bindings body
-    GrinUpdate pointer value -> GrinUpdate (substituteValue substitutions pointer) (substituteValue substitutions value)
-    GrinUpdateBlackhole pointer value -> GrinUpdateBlackhole (substituteValue substitutions pointer) (substituteValue substitutions value)
-    GrinCpsUpdate name place node -> GrinCpsUpdate name (map (substituteValue substitutions) place) (substituteNode substitutions node)
-    GrinEval update runtimeRep value -> GrinEval update runtimeRep (substituteValue substitutions value)
-    GrinCpsEval update runtimeRep value continuation ->
-      GrinCpsEval update runtimeRep (substituteValue substitutions value) (substituteValue substitutions continuation)
-    GrinFetch tag value -> GrinFetch tag (substituteValue substitutions value)
-    GrinCall runtimeRep name arguments -> GrinCall runtimeRep name (map (substituteValue substitutions) arguments)
-    GrinPrimitiveCall runtimeRep name arguments -> GrinPrimitiveCall runtimeRep name (map (substituteValue substitutions) arguments)
-    GrinCpsPrimitiveCall runtimeRep name arguments continuation ->
-      GrinCpsPrimitiveCall runtimeRep name (map (substituteValue substitutions) arguments) (substituteValue substitutions continuation)
-    GrinApply runtimeRep function arguments -> GrinApply runtimeRep (substituteValue substitutions function) (map (map (substituteValue substitutions)) arguments)
-    GrinForward -> GrinForward
-    GrinCpsApply runtimeRep function arguments continuation ->
-      GrinCpsApply runtimeRep (substituteValue substitutions function) (map (map (substituteValue substitutions)) arguments) (substituteValue substitutions continuation)
-    GrinContinue continuation values -> GrinContinue (substituteValue substitutions continuation) (map (substituteValue substitutions) values)
-    GrinCpsRaise exception continuation -> GrinCpsRaise (substituteValue substitutions exception) (substituteValue substitutions continuation)
-    GrinHalt values -> GrinHalt (map (substituteValue substitutions) values)
-    GrinExit status -> GrinExit (substituteValue substitutions status)
     GrinIfWhnf value ready slow -> GrinIfWhnf (substituteValue substitutions value) (substituteExpr substitutions ready) (substituteExpr substitutions slow)
     GrinCase scrutinee binder alternatives ->
       GrinCase
@@ -528,10 +503,7 @@ substituteExpr substitutions expression =
             }
         | alternative <- alternatives
         ]
-    GrinThrow exception -> GrinThrow (substituteValue substitutions exception)
-    GrinCatch runtimeRep action handler state ->
-      GrinCatch runtimeRep (substituteValue substitutions action) (substituteValue substitutions handler) (map (substituteValue substitutions) state)
-    GrinForeignCallExpr foreignCall arguments -> GrinForeignCallExpr foreignCall (map (substituteValue substitutions) arguments)
+    _ -> mapExprValues (substituteValue substitutions) expression
 
 substituteStoreRec :: ([(GrinVar, GrinNode)] -> GrinExpr -> GrinExpr) -> Map GrinVar GrinVar -> [(GrinVar, GrinNode)] -> GrinExpr -> GrinExpr
 substituteStoreRec constructor substitutions bindings body =

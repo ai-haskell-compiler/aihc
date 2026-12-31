@@ -130,42 +130,14 @@ immutableTag tag =
 freeExprVars :: GrinExpr -> Set GrinVar
 freeExprVars expression =
   case expression of
-    GrinConstant values -> foldMap freeValueVars values
     GrinBind vars valueExpression body ->
       freeExprVars valueExpression <> (freeExprVars body `Set.difference` Set.fromList vars)
-    GrinStore node -> freeNodeVars node
-    GrinEnsureHeap requiredWords roots -> freeValueVars requiredWords <> foldMap freeValueVars roots
-    GrinAllocate requiredWords pinned roots -> freeValueVars requiredWords <> freeValueVars pinned <> foldMap freeValueVars roots
-    GrinSafepoint top roots -> foldMap freeValueVars (maybe roots (: roots) top)
-    GrinStoreUnchecked node -> freeNodeVars node
     GrinStoreRec bindings body -> freeStoreRecVars bindings body
     GrinStoreRecUnchecked bindings body -> freeStoreRecVars bindings body
-    GrinUpdate pointer value -> freeValueVars pointer <> freeValueVars value
-    GrinUpdateBlackhole pointer value -> freeValueVars pointer <> freeValueVars value
-    GrinCpsUpdate _ place node -> foldMap freeValueVars place <> freeNodeVars node
-    GrinEval _ _ value -> freeValueVars value
-    GrinFetch _ value -> freeValueVars value
-    GrinCpsEval _ _ value continuation ->
-      freeValueVars value <> freeValueVars continuation
-    GrinCall _ _ arguments -> foldMap freeValueVars arguments
-    GrinPrimitiveCall _ _ arguments -> foldMap freeValueVars arguments
-    GrinCpsPrimitiveCall _ _ arguments continuation ->
-      foldMap freeValueVars arguments <> freeValueVars continuation
-    GrinApply _ function arguments -> freeValueVars function <> foldMap (foldMap freeValueVars) arguments
-    GrinForward -> Set.empty
-    GrinCpsApply _ function arguments continuation ->
-      freeValueVars function <> foldMap (foldMap freeValueVars) arguments <> freeValueVars continuation
-    GrinContinue continuation values -> freeValueVars continuation <> foldMap freeValueVars values
-    GrinCpsRaise exception continuation -> freeValueVars exception <> freeValueVars continuation
-    GrinHalt values -> foldMap freeValueVars values
-    GrinExit status -> freeValueVars status
     GrinIfWhnf value ready slow -> freeValueVars value <> freeExprVars ready <> freeExprVars slow
     GrinCase scrutinee binder alternatives ->
       freeValueVars scrutinee <> foldMap (freeAlternativeVars binder) alternatives
-    GrinThrow exception -> freeValueVars exception
-    GrinCatch _ action handler state ->
-      freeValueVars action <> freeValueVars handler <> foldMap freeValueVars state
-    GrinForeignCallExpr _ arguments -> foldMap freeValueVars arguments
+    _ -> foldMap freeValueVars (exprValues expression)
 
 freeStoreRecVars :: [(GrinVar, GrinNode)] -> GrinExpr -> Set GrinVar
 freeStoreRecVars bindings body =
