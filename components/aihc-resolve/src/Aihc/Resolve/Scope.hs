@@ -147,7 +147,7 @@ import Aihc.Parser.Syntax
     peelTypeHead,
     recordFieldValue,
   )
-import Aihc.Resolve.Span (peelExportSpecSpan, spanStartNameSpan)
+import Aihc.Resolve.Span (peelDeclSpan, peelExportSpecSpan, spanStartNameSpan)
 import Aihc.Resolve.Types
 import Control.Applicative ((<|>))
 import Control.DeepSeq (NFData (..))
@@ -1158,7 +1158,21 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
     -- data instance that it declares, also when it imports the family, as
     -- in GHC (GHC issue 11164). hledger-web declares @Route App@ in
     -- @Hledger.Web.App@, and the modules that import it use @Route@.
+    --
+    -- The head of the instance names the family. An import can also give a
+    -- different type with the same text: @vector@ has the class @MVector@
+    -- and the data family @MVector@. Only an associated instance can have a
+    -- family that is not in scope with the name of its head.
     instanceFamilies scope =
+      (writtenFamilies `Map.restrictKeys` Map.keysSet (scopeConstructors scope)) `Map.withoutKeys` Map.keysSet (scopeTypes scope) `Map.union` importedFamilies scope
+    writtenFamilies =
+      Map.fromList
+        [ (nameOccurrence name, entity)
+        | DeclDataFamilyInst familyInst <- map (snd . peelDeclSpan) (moduleDecls modu),
+          Just name <- [typeHeadName (dataFamilyInstHead familyInst)],
+          Found entity <- [resolveTypeName topLevel name]
+        ]
+    importedFamilies scope =
       Map.fromList
         [ (familyName, entity)
         | familyName <- Map.keys (scopeConstructors scope),
@@ -2049,12 +2063,16 @@ dataFamilyInstExports familyInst =
     base = noDeclExports {declaredTerms = termNames, declaredRecordFields = recordFieldMap constructors}
 
 typeFamilyHeadName :: Type -> Maybe UnqualifiedName
-typeFamilyHeadName ty =
+typeFamilyHeadName ty = (\name -> mkUnqualifiedName (nameType name) (nameOccurrence name)) <$> typeHeadName ty
+
+-- | The type constructor at the head of a type, as the source writes it.
+typeHeadName :: Type -> Maybe Name
+typeHeadName ty =
   case peelTypeHead ty of
-    TCon name _ -> Just (mkUnqualifiedName (nameType name) (nameOccurrence name))
-    TInfix _ name _ _ -> Just (mkUnqualifiedName (nameType name) (nameOccurrence name))
-    TApp function _ -> typeFamilyHeadName function
-    TTypeApp function _ -> typeFamilyHeadName function
+    TCon name _ -> Just name
+    TInfix _ name _ _ -> Just name
+    TApp function _ -> typeHeadName function
+    TTypeApp function _ -> typeHeadName function
     _ -> Nothing
 
 dataDeclExports :: BinderHead UnqualifiedName -> [DataConDecl] -> DeclExports

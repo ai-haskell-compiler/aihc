@@ -1,0 +1,51 @@
+extensions:
+  - TypeFamilies
+modules:
+  - |
+    module Class (Vec) where
+    class Vec a
+  - |
+    module Family (Vec) where
+    data family Vec a
+  - |
+    module Instance where
+    import qualified Class as C
+    import qualified Family as F
+    data T = T
+    data instance F.Vec T = VecT
+  - |
+    module Test where
+    import Instance
+    value :: Vec T
+    value = VecT
+annotated:
+  - |-
+    module Class (Vec) where
+    class Vec a
+          └─ t Class
+  - |-
+    module Family (Vec) where
+    data family Vec a
+                └─ t Family
+  - |-
+    module Instance where
+    import qualified Class as C
+    import qualified Family as F
+    data T = T
+         │   └─ v Instance
+         └─ t Instance
+    data instance F.Vec T = VecT
+                  │     │   └─ v Instance
+                  │     └─ t Instance
+                  └─ t Family
+  - |-
+    module Test where
+    import Instance
+    value :: Vec T
+    └─ v Test│   └─ t Instance
+             └─ t Family
+    value = VecT
+    │       └─ v Instance
+    └─ v Test
+status: pass
+reason: The module Instance exports the family of its data instance. The class Vec has the same name, and the head of the instance names the family. Reduced from thyme and vector.
