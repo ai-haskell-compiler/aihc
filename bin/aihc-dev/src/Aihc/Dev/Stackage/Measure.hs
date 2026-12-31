@@ -324,10 +324,11 @@ packageProvider corpus resolvePackage directory finished locator dependencies = 
           viewReexports view,
           finishedSource found
         )
+      -- A module with a quote imports the quote library. The text of a flat
+      -- module can also import it, for a quote that the text has as code.
       quoteLibrary =
         [ source found (viewOf found) {viewModules = filter (finishedHas finished found) quoteLibraryModules}
         | corpusQuoteLibraryBelow corpus,
-          any corpusModuleQuotes (corpusModules corpus),
           Just found <- [Map.lookup "aihc-internal" finished]
         ]
       external = Map.filter (originalHas finished) (externalReexports corpus)
