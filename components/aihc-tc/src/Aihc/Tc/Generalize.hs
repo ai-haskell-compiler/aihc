@@ -15,7 +15,6 @@ module Aihc.Tc.Generalize
     reachableMetaVars,
     substMetasPred,
     quantifiableEquality,
-    nubOrd,
   )
 where
 
@@ -24,6 +23,7 @@ import Aihc.Tc.Monad (TcM, deferKindMeta, skolemEscapes, freshSkolemTv, getKinds
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Monad (filterM, foldM, forM, forM_, void, when)
+import Data.Containers.ListUtils (nubOrd)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isNothing)
@@ -428,12 +428,3 @@ substMetasPred subst (QuantifiedPred variables antecedents consequent) =
     (map (\variable -> setTyVarKind (substMetas subst (tvKind variable)) variable) variables)
     (map (substMetasPred subst) antecedents)
     (substMetasPred subst consequent)
-
--- | Remove duplicates from a list, and keep the first occurrence of each value.
-nubOrd :: (Ord a) => [a] -> [a]
-nubOrd = go Set.empty
-  where
-    go _ [] = []
-    go seen (x : xs)
-      | x `Set.member` seen = go seen xs
-      | otherwise = x : go (Set.insert x seen) xs

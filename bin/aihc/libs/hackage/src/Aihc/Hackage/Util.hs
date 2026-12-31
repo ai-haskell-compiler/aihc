@@ -19,6 +19,7 @@ import Control.Exception (bracket, try)
 import Control.Monad (forM, when)
 import Data.ByteString qualified as BS
 import Data.Char (isAscii, toLower)
+import Data.Containers.ListUtils (nubOrd)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.List (isPrefixOf, isSuffixOf, sortOn)
 import Data.Map.Strict (Map)
@@ -48,15 +49,6 @@ existingPaths candidates = do
     pure (if fileExists then Just (normalise candidate) else Nothing)
   pure (catMaybes existing)
 
--- | Keep the first occurrence of each path, in order.
-dedupePaths :: [FilePath] -> [FilePath]
-dedupePaths = go Set.empty
-  where
-    go _ [] = []
-    go seen (path : rest)
-      | Set.member path seen = go seen rest
-      | otherwise = path : go (Set.insert path seen) rest
-
 -- | Find the @.cabal@ files under a directory (recursive, skips @.git@).
 --
 -- A directory holding a @.cabal@ file of its own stops the search: every
@@ -78,7 +70,7 @@ findCabalFiles dir = do
           if isDir && not (".git" `isPrefixOf` entry)
             then findCabalFiles fullPath
             else pure []
-  pure (dedupePaths (map normalise paths))
+  pure (nubOrd (map normalise paths))
 
 -- | When multiple @.cabal@ files are found, pick the \"best\" one.
 --

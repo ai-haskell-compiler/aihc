@@ -35,7 +35,7 @@ eraseTerm signature = go []
         Free _ -> error "aihc-cubical: the term to erase is not closed"
         Global name ->
           case Map.lookup name (entries signature) of
-            Just (Definition _ _ Nothing) -> fault ("The definition `" <> name <> "` is erased.")
+            Just (Definition {definitionCode = code}) -> Call name <$ code
             _ -> Right (Call name)
         Universe _ -> Right Token
         Pi mode hint domain codomain -> do
@@ -92,9 +92,9 @@ eraseTerm signature = go []
           note "The type of a `hcom` that runs must be run-time code." (runs binders ty)
           mapM_ (runs (Interval : binders) . body . snd) tubes
           go binders base
-        Glue _ _ -> fault "`Glue` is a type that only erased code can use."
-        GlueTerm _ _ -> fault "`glue` makes a value that only erased code can use."
-        Unglue _ _ -> fault "`unglue` is an operation that only erased code can use."
+        Glue _ _ -> fault "`Glue` is a type that usual code cannot use."
+        GlueTerm _ _ -> fault "`glue` makes a value that usual code cannot use."
+        Unglue _ _ -> fault "`unglue` is an operation that usual code cannot use."
 
     runs binders = void . go binders
     argumentCode binders (mode, argument) =

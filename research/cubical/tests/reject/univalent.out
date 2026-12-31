@@ -1,0 +1,22 @@
+tests/reject/univalent.cub:2:1: The definition `variable` cannot run.
+  The variable `x` is erased.
+tests/reject/univalent.cub:3:1: The definition `castLine` cannot run.
+  The variable `p` is erased.
+tests/reject/univalent.cub:5:1: The definition `definition` cannot run.
+  The definition `hidden` is erased.
+tests/reject/univalent.cub:10:1: The definition `turn` cannot run.
+  The data type `Circle` has a constructor of paths.
+  The definition `Turns` has no univalent form.
+tests/reject/univalent.cub:11:1: The definition `circle` cannot run.
+  `around` is a constructor of paths.
+tests/reject/univalent.cub:16:1: The definition `useLoop` cannot run.
+  The data type `Circle` has a constructor of paths.
+  The definition `loop` has no univalent form.
+tests/reject/univalent.cub:21:1: The definition `useLine` cannot run.
+  The definition `line` is univalent, and usual code cannot use a value of its type.
+tests/reject/univalent.cub:23:1: The definition `useFamily` cannot run.
+  The definition `family` is univalent, and usual code cannot use a value of its type.
+tests/reject/univalent.cub:25:1: This program cannot run.
+  The definition `second` is univalent, and usual code cannot use a value of its type.
+tests/reject/univalent.cub:28:1: This program cannot run.
+  The definition `inData` is univalent, and usual code cannot use a value of its type.

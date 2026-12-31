@@ -30,6 +30,7 @@ import Aihc.Lir.Lower.Force (compileCpsUpdate, compileForceDispatch, compileForc
 import Aihc.Lir.Syntax
 import Control.Monad (forM, forM_, unless, when, zipWithM)
 import Control.Monad.Trans.State.Strict (modify')
+import Data.Containers.ListUtils (nubOrdOn)
 import Data.Foldable (for_)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, isNothing)
@@ -646,7 +647,7 @@ compileCase ctx env scrutinee binder alternatives = do
           _ -> failWith (LowerUnsupportedExpression "constructor case on an unboxed value")
       if null cases
         then terminate (Jump (Target fallback []))
-        else terminate (Switch I64 wordValue (firstCases cases) (Just (Target fallback [])))
+        else terminate (Switch I64 wordValue (nubOrdOn switchCaseValue cases) (Just (Target fallback [])))
   forM_ targets $ \(alternative, label) -> branchWith $ do
     beginBlock label []
     countFuzzEdge (ctxEnv ctx) (ctxFunctionName ctx)
@@ -680,9 +681,3 @@ compileCase ctx env scrutinee binder alternatives = do
           unless (null rest) $ do
             beginBlock next []
             pointerChecks identity rest fallback
-    firstCases = go Set.empty
-      where
-        go _ [] = []
-        go seen (switchCase : rest)
-          | switchCaseValue switchCase `Set.member` seen = go seen rest
-          | otherwise = switchCase : go (Set.insert (switchCaseValue switchCase) seen) rest

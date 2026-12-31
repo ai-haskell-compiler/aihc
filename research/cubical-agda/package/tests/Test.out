@@ -1,0 +1,3 @@
+[(Nothing,[1]),(Nothing,[1,2]),(Just 1,[2]),(Nothing,[2,3]),(Just 2,[3]),(Just 3,[]),(Nothing,[])]
+Agda: +++ OK, passed 1000 tests.
+Haskell: +++ OK, passed 1000 tests.

@@ -20,12 +20,13 @@ import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..))
 import Aihc.Tc.Evidence
 import Aihc.Tc.Kind (kindedTyConAt, predicateKindsMentionMeta, tcTypeKind, unifyKindsAt, zonkKind)
 import Aihc.Tc.Monad
-import Aihc.Tc.Solve.Congruence (allGivenEqualities, distinctBy, applyGivenSubst, applyGivenSubstKeeping, applyPreparedSubst, cycleBreakers, prepareGivenSubst, preparedSource, proveFromEqualities)
+import Aihc.Tc.Solve.Congruence (allGivenEqualities, applyGivenSubst, applyGivenSubstKeeping, applyPreparedSubst, cycleBreakers, prepareGivenSubst, preparedSource, proveFromEqualities)
 import Aihc.Tc.Solve.Decompose (decomposeNominalEquality, predicateArgumentPairs)
 import Aihc.Tc.Solve.Family (isFamilyHeadedApplication, isTypeFamilyApplication, isTypeFamilyTyCon, occursOutsideFamilies, reduceTypeFamilies, tyVarOccursOutsideFamilies, unsaturateFamilyApplication, waitsForReduction)
 import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Monad (replicateM, unless, when, zipWithM, zipWithM_)
+import Data.Containers.ListUtils (nubOrdOn)
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
 import Data.Maybe (mapMaybe)
@@ -585,7 +586,7 @@ rewritesOfGivens givens = do
     -- In @ClosestPairDist@ of @aern2-real@, 506 equalities gave 12,849
     -- parts, and 896 of them were different. Each round of 'saturate'
     -- rewrites each part with each rewrite.
-    distinctParts = distinctBy partKey
+    distinctParts = nubOrdOn partKey
     partKey (left, right, ()) = (KindedShape left, KindedShape right)
     -- A given can fix a variable that a family argument of another given
     -- names. Two nested GADT matches give @b ~ RingBase r@ and then @r ~

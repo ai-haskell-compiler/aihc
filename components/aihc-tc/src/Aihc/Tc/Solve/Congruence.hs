@@ -4,7 +4,6 @@ module Aihc.Tc.Solve.Congruence
     proveFromEqualities,
     givenEqualities,
     allGivenEqualities,
-    distinctBy,
     applyGivenSubst,
     applicationPrefix,
     applyGivenSubstKeeping,
@@ -38,6 +37,7 @@ import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkType)
 import Control.Applicative (Alternative (..))
 import Control.Monad (MonadPlus, filterM, foldM, guard, mapAndUnzipM, unless, when, zipWithM)
+import Data.Containers.ListUtils (nubOrdOn)
 import Data.Functor.Identity (Identity (..))
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
@@ -1497,18 +1497,7 @@ reducedGivenEquality (left, right, proof) = do
 -- exponential in the number of rules. The first equality and its proof
 -- stay.
 distinctEqualities :: [(TcType, TcType, Coercion)] -> [(TcType, TcType, Coercion)]
-distinctEqualities = distinctBy (\(left, right, _) -> (KindedShape left, KindedShape right))
-
--- | The first value of each key, in the order of the list.
-distinctBy :: (Ord key) => (value -> key) -> [value] -> [value]
-distinctBy keyOf = go Set.empty
-  where
-    go _ [] = []
-    go seen (value : rest)
-      | Set.member key seen = go seen rest
-      | otherwise = value : go (Set.insert key seen) rest
-      where
-        key = keyOf value
+distinctEqualities = nubOrdOn (\(left, right, _) -> (KindedShape left, KindedShape right))
 
 -- | Two given equalities with the same rigid variable on one side also
 -- give the equality of their other sides, as in GHC. Two GADT matches on

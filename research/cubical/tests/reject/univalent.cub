@@ -1,0 +1,28 @@
+-- Univalent code cannot use an erased value.
+univalent def variable (erased x : Bool) : Bool := not x
+univalent def castLine (erased p : Bool = Bool) (x : Bool) : Bool := cast Bool Bool p x
+erased def hidden : Bool = Bool := notPath
+univalent def definition : Bool := cast Bool Bool hidden true
+
+-- Univalent code cannot use a constructor of paths.
+data Circle : U 0 := base | around <i> [i=0. base; i=1. base]
+def Turns (c : Circle) : U 0 := elim c { base. Bool; around i. Bool }
+univalent def turn : Bool := coe 0 1 (i. Turns (around i)) true
+univalent def circle : Path (_. Circle) base base := \i. around i
+
+-- A usual definition has no univalent form if univalent code cannot use its
+-- parts. The reasons name each definition.
+def loop : Path (_. Circle) base base := \i. base
+univalent def useLoop : Path (_. Circle) base base := loop
+
+-- Usual code can use a univalent value only if the two types of code have the
+-- same values of its type.
+univalent def line : Bool = Bool := notPath
+def useLine : Bool := cast Bool Bool line true
+univalent def family (b : Bool) : U 0 := Bool
+def useFamily (b : Bool) : U 0 := family b
+univalent def second (f : (Bool -> Bool) -> Bool) : Bool := f not
+run second (\f. f true)
+data Function : U 0 := function (f : Bool -> Bool)
+univalent def inData : Function := function not
+run elim inData return (x. Bool) { function f. f true }

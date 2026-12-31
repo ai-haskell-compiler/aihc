@@ -123,7 +123,7 @@ import Aihc.Hackage.Unlit (LayoutChecks (..), layoutChecksOption)
 import Aihc.Hackage.Util (existingPaths, moduleFilesForBuildInfo, moduleNameFilePath, replaceFile, sourceDirs)
 import Control.Monad (unless, when)
 import Data.ByteString qualified as BS
-import Data.Containers.ListUtils (nubOrd)
+import Data.Containers.ListUtils (nubOrd, nubOrdOn)
 import Data.List (intercalate, isPrefixOf, nub, stripPrefix)
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
@@ -649,12 +649,7 @@ packageCppOptions package =
 -- pairwise costs far more than the list length suggests: a set keyed on the
 -- path keeps this linear.
 dedupeFiles :: [FileInfo] -> [FileInfo]
-dedupeFiles = go Set.empty
-  where
-    go _ [] = []
-    go seen (f : fs)
-      | Set.member (fileInfoPath f) seen = go seen fs
-      | otherwise = f : go (Set.insert (fileInfoPath f) seen) fs
+dedupeFiles = nubOrdOn fileInfoPath
 
 libraryFilesFor :: (String -> IO ()) -> (OS, Arch) -> Package -> (Condition -> Bool) -> FilePath -> Maybe Text -> Conditional BuildInfo -> IO [FileInfo]
 libraryFilesFor warn platform package evalCond packageRoot libName tree = do

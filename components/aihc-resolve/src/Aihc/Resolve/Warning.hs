@@ -35,6 +35,7 @@ import Aihc.Resolve.Syntax.Traverse (Walkable, collectResolutions)
 import Aihc.Resolve.Types
 import Control.Applicative ((<|>))
 import Data.Char (isAlpha)
+import Data.Containers.ListUtils (nubOrdOn)
 import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isJust, isNothing, mapMaybe)
@@ -233,11 +234,7 @@ unusedBindingWarnings flag total roots decls =
     infos = [(declared, occurrencesOf (`Set.member` groupEntities) decl) | (declared, decl) <- declaredBinders]
     declaredBinders = [(declBinders decl, decl) | decl <- decls]
     groupEntities = Set.fromList [entity | Binder entity _ _ <- binders]
-    binders = firstBinders Set.empty (concatMap fst declaredBinders)
-    firstBinders _ [] = []
-    firstBinders seen (binder@(Binder entity _ _) : rest)
-      | Set.member entity seen = firstBinders seen rest
-      | otherwise = binder : firstBinders (Set.insert entity seen) rest
+    binders = nubOrdOn (\(Binder entity _ _) -> entity) (concatMap fst declaredBinders)
     groupUses = mconcat (map snd infos)
     ownerUses = MonoidMap.fromList [(entity, uses) | (declared, uses) <- infos, Binder entity _ _ <- declared]
     external entity =

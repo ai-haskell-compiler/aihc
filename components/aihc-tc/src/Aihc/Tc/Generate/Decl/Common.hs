@@ -114,7 +114,7 @@ import Aihc.Tc.Zonk (defaultTyVarKinds, zonkPred, zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, (>=>))
 import Data.Char (isAlphaNum, ord)
-import Data.IntSet qualified as IntSet
+import Data.Containers.ListUtils (nubOrdOn)
 import Data.List (find, nub, partition, (\\))
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
@@ -203,14 +203,7 @@ closeKindVariables variables =
   uniqueKindVariables (concatMap (\variable -> freeKindVariables (tvKind variable) <> [variable]) variables)
 
 uniqueKindVariables :: [TyVarId] -> [TyVarId]
-uniqueKindVariables = go IntSet.empty
-  where
-    go _ [] = []
-    go seen (variable : rest)
-      | IntSet.member key seen = go seen rest
-      | otherwise = variable : go (IntSet.insert key seen) rest
-      where
-        Unique key = tvUnique variable
+uniqueKindVariables = nubOrdOn tvUnique
 
 freeKindVariables :: TcType -> [TyVarId]
 freeKindVariables ty = case ty of
