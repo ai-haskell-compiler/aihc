@@ -6,6 +6,7 @@ import Aihc.Dev.Stackage.Prepare (PrepareOptions (..), applyHiddenNames, failure
 import Aihc.Dev.Stackage.Queue (runBuilds)
 import Aihc.Dev.Stackage.Report
 import Aihc.Dev.Stackage.Snapshot
+import Aihc.Hackage.Cabal (buildContextFor)
 import Aihc.Hackage.Package (Arch (..), OS (..), mkFlagAssignment, mkPackageName, parsePackageDescription, unPackageName)
 import Aihc.Native (Amd64Level (..), NativeTarget (..))
 import Aihc.Parser (ParserConfig (..), defaultConfig, parseModule)
@@ -24,7 +25,7 @@ import System.FilePath (takeDirectory, (</>))
 import System.IO.Error (ioeGetErrorString)
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (assertBool, assertEqual, testCase)
+import Test.Tasty.HUnit (assertBool, assertEqual, assertFailure, testCase)
 
 stackageTests :: TestTree
 stackageTests =
@@ -101,6 +102,18 @@ stackageTests =
             (kept, gone) = withoutPackages (Set.fromList [mkPackageName "plugin-user", mkPackageName "unknown"]) planned
         assertEqual "the packages that stay" ["low", "other"] (map (unPackageName . plannedPackageName) kept)
         assertEqual "the packages that leave" ["middle", "plugin-user", "top"] (map unPackageName (Set.toAscList gone)),
+      -- Defects: a package stays in the corpus without the modules that its
+      -- Setup.hs makes, and then the modules above it fail. Or a package
+      -- that compiles without its Setup.hs leaves the corpus.
+      testCase "finds the modules that only a custom setup makes" $ do
+        let made buildType present =
+              either
+                (assertFailure . show)
+                (\description -> pure (setupModules (buildContextFor Linux X86_64) description present))
+                (parsePackageDescription (TE.encodeUtf8 (T.unlines ["cabal-version: 2.0", "name: p", "version: 1", "build-type: " <> buildType, "custom-setup", "  setup-depends: base", "library", "  exposed-modules: A, B, C, Paths_p", "  other-modules: Hidden", "  autogen-modules: B, C, Hidden, Paths_p", "  if os(windows)", "    autogen-modules: W"])))
+        made "Custom" ["A", "C"] >>= assertEqual "a module with no file" ["B"]
+        made "Custom" ["A", "B", "C"] >>= assertEqual "all modules have a file" []
+        made "Configure" ["A"] >>= assertEqual "a configure script makes the modules" [],
       -- Defects: a flat module uses a constructor that its module hides, or
       -- the new export makes a name of a different module ambiguous.
       testCase "a hidden name is an export, and an open import hides it if necessary" $ do

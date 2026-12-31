@@ -13,11 +13,13 @@ module Aihc.Dev.Stackage.Snapshot
     planSnapshot,
     withoutPackages,
     needsCustomSetup,
+    setupModules,
   )
 where
 
 import Aihc.Cabal (Package, flagDefault, flagManual, packageFlags)
 import Aihc.Cabal qualified as Cabal
+import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Package (Arch, FlagAssignment, OS, PackageName, mkFlagAssignment, mkFlagName, mkPackageName, unPackageName, withinRange)
 import Aihc.Hackage.Release (emulatedGhc, releaseHackageBootLibraries, showVersionBranch)
 import Aihc.Http (HttpClient, httpGet, newHttpClient)
@@ -250,15 +252,35 @@ withoutPackages unwanted planned = (filter ((`Set.notMember` gone) . plannedPack
           | any (`Set.member` below) (plannedPackageDependencies package) = Set.insert (plannedPackageName package) below
           | otherwise = below
 
--- | The packages whose library does not compile without the output of their
--- @Setup.hs@, and what is missing. The preparation runs no @Setup.hs@. Most
--- packages with a custom @Setup.hs@ compile without it, and they stay in
--- the corpus.
+-- | The exposed modules of the library of a package that only its custom
+-- @Setup.hs@ can make. The argument has the modules with a source file. The
+-- preparation runs no @Setup.hs@. Most packages with a custom @Setup.hs@
+-- compile without it, and they stay in the corpus. A library can also list
+-- a hidden module that it does not import, thus a hidden module is not in
+-- the result.
+setupModules :: HackageCabal.BuildContext -> Package -> [Text] -> [Text]
+setupModules context description present
+  | HackageCabal.packageBuildType description `elem` [HackageCabal.Custom, HackageCabal.Hooks] =
+      [ name
+      | (_, tree) <- HackageCabal.installedLibraryTrees evalCond (HackageCabal.contextSubLibraries context) description,
+        let build = HackageCabal.collectMergedBuildInfo evalCond tree,
+        HackageCabal.isBuildable build,
+        name <- Cabal.autogenModules build,
+        name `elem` Cabal.exposedModules build,
+        name `notElem` present,
+        -- Cabal makes these two, not the program of the package.
+        not (any (`T.isPrefixOf` name) ["Paths_", "PackageInfo_"])
+      ]
+  | otherwise = []
+  where
+    evalCond = HackageCabal.conditionEvaluatorIn context description
+
+-- | The packages whose library does not compile without the CPP macros that
+-- their @Setup.hs@ gives, and what is missing. The Cabal file does not show
+-- this. 'setupModules' finds the packages with modules from @Setup.hs@.
 needsCustomSetup :: Map PackageName Text
 needsCustomSetup =
   Map.fromList
     [ (mkPackageName "ghc-paths", "the CPP macros with the paths of GHC"),
-      (mkPackageName "nix-paths", "the CPP macros with the paths of the Nix tools"),
-      (mkPackageName "ogma-language-smv", "the modules that BNFC makes"),
-      (mkPackageName "proto-lens-protobuf-types", "the modules that protoc makes")
+      (mkPackageName "nix-paths", "the CPP macros with the paths of the Nix tools")
     ]

@@ -181,12 +181,9 @@ prepareCorpus options paths snapshot = do
       identityOf name = T.pack (unPackageName name) <> "-" <> versionOf name
   forM_ (lefts found) (\problem -> progress ("  no Cabal file: " <> T.unpack problem))
 
-  let (withoutSetup, setupGone) = withoutPackages (Map.keysSet needsCustomSetup) candidates
-      namesOf = unwords . map unPackageName . Set.toAscList
-  progress ("Leave out " <> show (Set.size setupGone) <> " packages that need a custom Setup.hs, or are above one: " <> namesOf setupGone)
-  progress ("Download and configure " <> show (length withoutSetup) <> " packages")
+  progress ("Download and configure " <> show (length candidates) <> " packages")
   capabilities <- getNumCapabilities
-  sources <- fmap (LazyMap.fromList . zip (map plannedPackageName withoutSetup)) . inParallel (2 * capabilities) withoutSetup $ \package -> attempt $ do
+  sources <- fmap (LazyMap.fromList . zip (map plannedPackageName candidates)) . inParallel (2 * capabilities) candidates $ \package -> attempt $ do
     let name = plannedPackageName package
         description = descriptions Map.! name
         workRoot = stateWork paths </> T.unpack (identityOf name)
@@ -225,6 +222,20 @@ prepareCorpus options paths snapshot = do
           sourceCInfo = cInfo,
           sourceIncludeDirs = packageHeaderDirectory workRoot : externalIncludeDirs root configured cInfo
         }
+
+  let namesOf = unwords . map unPackageName . Set.toAscList
+      setupUsers =
+        Map.keysSet needsCustomSetup
+          <> Set.fromList
+            [ name
+            | (name, Right source) <- LazyMap.toList sources,
+              let present = map (moduleNameOfFile . HackageCabal.fileInfoName) (sourceFiles source),
+              not (null (setupModules (inputContext (sourceInputs source)) (inputDescription (sourceInputs source)) present))
+            ]
+      (withoutSetup, setupGone) = withoutPackages setupUsers candidates
+      setupNeeded = Set.intersection setupUsers setupGone
+  progress ("Leave out " <> show (Set.size setupNeeded) <> " packages that need a custom Setup.hs: " <> namesOf setupNeeded)
+  progress ("Leave out " <> show (Set.size (setupGone Set.\\ setupNeeded)) <> " packages above them: " <> namesOf (setupGone Set.\\ setupNeeded))
 
   -- aihc does not have the plugins of GHC, thus a package that uses one is
   -- not a test of the front end.

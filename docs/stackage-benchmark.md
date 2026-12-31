@@ -50,7 +50,8 @@ The corpus does not contain these packages, because their libraries do not compi
 - A package that uses a GHC plugin.
   The preparation finds the plugin in the `ghc-options` of the library or in the pragmas of a module.
 - A package that needs the output of its custom `Setup.hs`.
-  The table `needsCustomSetup` in `Aihc.Dev.Stackage.Snapshot` names these packages.
+  The preparation finds the packages with an exposed module in `autogen-modules` that has no source file.
+  The table `needsCustomSetup` in `Aihc.Dev.Stackage.Snapshot` names the packages that need CPP macros.
   Most packages with a custom `Setup.hs` do not need its output, thus they stay in the corpus.
 - Each package above such a package.
 
