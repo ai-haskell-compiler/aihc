@@ -1749,48 +1749,13 @@ useCounts expression =
           scrutineeUses = 1 + maximum (0 : map aliasUses alternativeCounts)
           branches = List.foldl' (MonoidMap.unionWith max) MonoidMap.empty (map snd alternativeCounts)
        in valueUsesTimes scrutineeUses scrutinee <> branches
-    _ -> valueUses (exprOperands expression)
+    _ -> valueUses (exprValues expression)
   where
     valueUses values = Occurrences.count [var | GrinVarValue var <- values]
     valueUsesTimes count value =
       case value of
         GrinVarValue var -> MonoidMap.singleton var count
         _ -> MonoidMap.empty
-
--- | The operands of an expression that has no nested expression.
-exprOperands :: GrinExpr -> [GrinValue]
-exprOperands expression =
-  case expression of
-    GrinConstant values -> values
-    GrinStore node -> grinNodeFields node
-    GrinStoreUnchecked node -> grinNodeFields node
-    GrinEnsureHeap requiredWords roots -> requiredWords : roots
-    GrinAllocate requiredWords pinned roots -> requiredWords : pinned : roots
-    GrinSafepoint top roots -> maybe roots (: roots) top
-    GrinUpdate pointer value -> [pointer, value]
-    GrinUpdateBlackhole pointer value -> [pointer, value]
-    GrinCpsUpdate _ place node -> place <> grinNodeFields node
-    GrinEval _ _ value -> [value]
-    GrinCpsEval _ _ value continuation -> [value, continuation]
-    GrinFetch _ value -> [value]
-    GrinCall _ _ arguments -> arguments
-    GrinPrimitiveCall _ _ arguments -> arguments
-    GrinCpsPrimitiveCall _ _ arguments continuation -> continuation : arguments
-    GrinApply _ function arguments -> function : concat arguments
-    GrinCpsApply _ function arguments continuation -> function : continuation : concat arguments
-    GrinContinue continuation values -> continuation : values
-    GrinCpsRaise exception continuation -> [exception, continuation]
-    GrinHalt values -> values
-    GrinExit status -> [status]
-    GrinThrow exception -> [exception]
-    GrinCatch _ action handler state -> action : handler : state
-    GrinForeignCallExpr _ arguments -> arguments
-    GrinForward -> []
-    GrinBind {} -> []
-    GrinStoreRec {} -> []
-    GrinStoreRecUnchecked _ _ -> []
-    GrinIfWhnf value _ _ -> [value]
-    GrinCase scrutinee _ _ -> [scrutinee]
 
 -- | The locations that two references can reach.
 --

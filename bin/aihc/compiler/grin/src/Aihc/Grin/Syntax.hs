@@ -60,6 +60,9 @@ module Aihc.Grin.Syntax
     grinNodeGlobalReferences,
     grinExprFunctionNames,
     grinNodeFunctionNames,
+    exprValues,
+    mapExprValues,
+    nestedExprs,
     grinExprNodes,
     mapExprNodes,
     grinExprConstructorTags,
@@ -551,11 +554,6 @@ data GrinLiteral
   | GrinLitAddr !ByteString
   deriving (Eq, Show, Read)
 
--- | Every literal embedded in a program, including node fields and case
--- alternatives. Native backends use this to build static literal pools.
--- | Every scope that the top-level names of one program come from, in a
--- stable order. The printer gives each of them a number, and it prints a name
--- from a numbered scope without its package and its module.
 -- | The function names that are in use, and for each base name the first
 -- number that 'claimFunctionName' has not tried yet.
 data FunctionNames = FunctionNames
@@ -592,6 +590,9 @@ claimFunctionName base names
       where
         candidate = FunctionName (base <> "_" <> T.pack (show (index :: Int)))
 
+-- | Every scope that the top-level names of one program come from, in a
+-- stable order. The printer gives each of them a number, and it prints a name
+-- from a numbered scope without its package and its module.
 grinProgramScopes :: GrinProgram -> [GrinScope]
 grinProgramScopes program =
   Set.toAscList (Set.fromList (mapMaybe (fmap fst . grinNameScope) names))
@@ -643,109 +644,126 @@ nodeTagNames node =
     GrinConstructor name _ -> [name]
     _ -> []
 
+-- | Every literal embedded in a program, including node fields and case
+-- alternatives. Native backends use this to build static literal pools.
 grinProgramLiterals :: GrinProgram -> [GrinLiteral]
 grinProgramLiterals program =
-  concatMap (nodeLiterals . grinGlobalNode) (grinGlobals program)
+  concatMap (valueLiterals . grinNodeFields . grinGlobalNode) (grinGlobals program)
     <> concatMap (exprLiterals . grinFunctionBody) (grinFunctions program)
   where
     exprLiterals expression =
+      valueLiterals (exprValues expression)
+        <> alternativeLiterals expression
+        <> concatMap exprLiterals (nestedExprs expression)
+    alternativeLiterals expression =
       case expression of
-        GrinConstant values -> concatMap valueLiterals values
-        GrinBind _ valueExpression body -> exprLiterals valueExpression <> exprLiterals body
-        GrinStore node -> nodeLiterals node
-        GrinEnsureHeap requiredWords roots -> valueLiterals requiredWords <> concatMap valueLiterals roots
-        GrinAllocate requiredWords pinned roots -> valueLiterals requiredWords <> valueLiterals pinned <> concatMap valueLiterals roots
-        GrinSafepoint top roots -> concatMap valueLiterals (maybe roots (: roots) top)
-        GrinStoreUnchecked node -> nodeLiterals node
-        GrinStoreRec bindings body -> concatMap (nodeLiterals . snd) bindings <> exprLiterals body
-        GrinStoreRecUnchecked bindings body -> concatMap (nodeLiterals . snd) bindings <> exprLiterals body
-        GrinUpdate pointer value -> valueLiterals pointer <> valueLiterals value
-        GrinEval _ _ value -> valueLiterals value
-        GrinCpsEval _ _ value continuation ->
-          valueLiterals value <> valueLiterals continuation
-        GrinFetch _ value -> valueLiterals value
-        GrinCall _ _ arguments -> concatMap valueLiterals arguments
-        GrinPrimitiveCall _ _ arguments -> concatMap valueLiterals arguments
-        GrinCpsPrimitiveCall _ _ arguments continuation ->
-          concatMap valueLiterals arguments <> valueLiterals continuation
-        GrinApply _ function arguments -> valueLiterals function <> concatMap valueLiterals (concat arguments)
-        GrinForward -> []
-        GrinCpsApply _ function arguments continuation ->
-          valueLiterals function <> concatMap valueLiterals (concat arguments) <> valueLiterals continuation
-        GrinContinue continuation values -> valueLiterals continuation <> concatMap valueLiterals values
-        GrinCpsRaise exception continuation -> valueLiterals exception <> valueLiterals continuation
-        GrinUpdateBlackhole pointer value -> valueLiterals pointer <> valueLiterals value
-        GrinCpsUpdate _ place node -> concatMap valueLiterals place <> nodeLiterals node
-        GrinHalt values -> concatMap valueLiterals values
-        GrinExit status -> valueLiterals status
-        GrinIfWhnf value ready slow -> valueLiterals value <> exprLiterals ready <> exprLiterals slow
-        GrinCase scrutinee _ alternatives -> valueLiterals scrutinee <> concatMap altLiterals alternatives
-        GrinThrow exception -> valueLiterals exception
-        GrinCatch _ action handler state ->
-          valueLiterals action <> valueLiterals handler <> concatMap valueLiterals state
-        GrinForeignCallExpr _ arguments -> concatMap valueLiterals arguments
-    altLiterals alternative = altConLiterals (grinAltCon alternative) <> exprLiterals (grinAltRhs alternative)
-    altConLiterals altCon =
-      case altCon of
-        GrinLitAlt literal -> [literal]
+        GrinCase _ _ alternatives -> [literal | GrinLitAlt literal <- map grinAltCon alternatives]
         _ -> []
-    nodeLiterals = concatMap valueLiterals . grinNodeFields
-    valueLiterals value =
-      case value of
-        GrinLitValue literal -> [literal]
-        GrinVarValue {} -> []
-        GrinGlobalValue {} -> []
+    valueLiterals values = [literal | GrinLitValue literal <- values]
+
+-- | The values that an expression mentions directly, without the values of
+-- the expressions in it.
+exprValues :: GrinExpr -> [GrinValue]
+exprValues expression =
+  case expression of
+    GrinConstant values -> values
+    GrinStore node -> grinNodeFields node
+    GrinStoreUnchecked node -> grinNodeFields node
+    GrinEnsureHeap requiredWords roots -> requiredWords : roots
+    GrinAllocate requiredWords pinned roots -> requiredWords : pinned : roots
+    GrinSafepoint top roots -> maybe roots (: roots) top
+    GrinUpdate pointer value -> [pointer, value]
+    GrinUpdateBlackhole pointer value -> [pointer, value]
+    GrinCpsUpdate _ place node -> place <> grinNodeFields node
+    GrinEval _ _ value -> [value]
+    GrinCpsEval _ _ value continuation -> [value, continuation]
+    GrinFetch _ value -> [value]
+    GrinCall _ _ arguments -> arguments
+    GrinPrimitiveCall _ _ arguments -> arguments
+    GrinCpsPrimitiveCall _ _ arguments continuation -> continuation : arguments
+    GrinApply _ function arguments -> function : concat arguments
+    GrinCpsApply _ function arguments continuation -> function : continuation : concat arguments
+    GrinContinue continuation values -> continuation : values
+    GrinCpsRaise exception continuation -> [exception, continuation]
+    GrinHalt values -> values
+    GrinExit status -> [status]
+    GrinThrow exception -> [exception]
+    GrinCatch _ action handler state -> action : handler : state
+    GrinForeignCallExpr _ arguments -> arguments
+    GrinForward -> []
+    GrinBind {} -> []
+    GrinStoreRec bindings _ -> concatMap (grinNodeFields . snd) bindings
+    GrinStoreRecUnchecked bindings _ -> concatMap (grinNodeFields . snd) bindings
+    GrinIfWhnf value _ _ -> [value]
+    GrinCase scrutinee _ _ -> [scrutinee]
+
+-- | Rewrite the values that an expression mentions directly.
+mapExprValues :: (GrinValue -> GrinValue) -> GrinExpr -> GrinExpr
+mapExprValues f expression =
+  case expression of
+    GrinConstant values -> GrinConstant (map f values)
+    GrinBind vars valueExpression body -> GrinBind vars valueExpression body
+    GrinStore node -> GrinStore (node' node)
+    GrinEnsureHeap requiredWords roots -> GrinEnsureHeap (f requiredWords) (map f roots)
+    GrinAllocate requiredWords pinned roots -> GrinAllocate (f requiredWords) (f pinned) (map f roots)
+    GrinSafepoint top roots -> GrinSafepoint (fmap f top) (map f roots)
+    GrinStoreUnchecked node -> GrinStoreUnchecked (node' node)
+    GrinStoreRec bindings body -> GrinStoreRec (nodes bindings) body
+    GrinStoreRecUnchecked bindings body -> GrinStoreRecUnchecked (nodes bindings) body
+    GrinUpdate pointer value -> GrinUpdate (f pointer) (f value)
+    GrinEval update runtimeRep value -> GrinEval update runtimeRep (f value)
+    GrinCpsEval update runtimeRep value continuation ->
+      GrinCpsEval update runtimeRep (f value) (f continuation)
+    GrinFetch tag value -> GrinFetch tag (f value)
+    GrinCall runtimeRep functionName arguments -> GrinCall runtimeRep functionName (map f arguments)
+    GrinPrimitiveCall runtimeRep name arguments -> GrinPrimitiveCall runtimeRep name (map f arguments)
+    GrinCpsPrimitiveCall runtimeRep name arguments continuation ->
+      GrinCpsPrimitiveCall runtimeRep name (map f arguments) (f continuation)
+    GrinApply runtimeRep function arguments -> GrinApply runtimeRep (f function) (map (map f) arguments)
+    GrinForward -> GrinForward
+    GrinCpsApply runtimeRep function arguments continuation ->
+      GrinCpsApply runtimeRep (f function) (map (map f) arguments) (f continuation)
+    GrinContinue continuation arguments -> GrinContinue (f continuation) (map f arguments)
+    GrinCpsRaise exception continuation -> GrinCpsRaise (f exception) (f continuation)
+    GrinUpdateBlackhole pointer value -> GrinUpdateBlackhole (f pointer) (f value)
+    GrinCpsUpdate name place node -> GrinCpsUpdate name (map f place) (node' node)
+    GrinHalt values -> GrinHalt (map f values)
+    GrinExit status -> GrinExit (f status)
+    GrinIfWhnf value ready slow -> GrinIfWhnf (f value) ready slow
+    GrinCase scrutinee binder alternatives -> GrinCase (f scrutinee) binder alternatives
+    GrinThrow exception -> GrinThrow (f exception)
+    GrinCatch runtimeRep action handler state ->
+      GrinCatch runtimeRep (f action) (f handler) (map f state)
+    GrinForeignCallExpr foreignCall arguments -> GrinForeignCallExpr foreignCall (map f arguments)
+  where
+    node' node = node {grinNodeFields = map f (grinNodeFields node)}
+    nodes bindings = [(var, node' node) | (var, node) <- bindings]
+
+-- | The expressions that an expression holds directly.
+nestedExprs :: GrinExpr -> [GrinExpr]
+nestedExprs expression =
+  case expression of
+    GrinBind _ value body -> [value, body]
+    GrinStoreRec _ body -> [body]
+    GrinStoreRecUnchecked _ body -> [body]
+    GrinIfWhnf _ ready slow -> [ready, slow]
+    GrinCase _ _ alternatives -> map grinAltRhs alternatives
+    _ -> []
 
 -- | Every explicit global-table reference in one program.
 grinProgramGlobalReferences :: GrinProgram -> [Text]
 grinProgramGlobalReferences program =
-  concatMap (nodeReferences . grinGlobalNode) (grinGlobals program)
+  concatMap (grinNodeGlobalReferences . grinGlobalNode) (grinGlobals program)
     <> concatMap (grinExprGlobalReferences . grinFunctionBody) (grinFunctions program)
 
 -- | Every explicit global-table reference in one expression.
 grinExprGlobalReferences :: GrinExpr -> [Text]
-grinExprGlobalReferences = exprReferences
-  where
-    exprReferences expression =
-      case expression of
-        GrinConstant values -> valuesReferences values
-        GrinBind _ valueExpression body -> exprReferences valueExpression <> exprReferences body
-        GrinStore node -> nodeReferences node
-        GrinEnsureHeap requiredWords roots -> valueReferences requiredWords <> valuesReferences roots
-        GrinAllocate requiredWords pinned roots -> valueReferences requiredWords <> valueReferences pinned <> valuesReferences roots
-        GrinSafepoint top roots -> valuesReferences (maybe roots (: roots) top)
-        GrinStoreUnchecked node -> nodeReferences node
-        GrinStoreRec bindings body -> concatMap (nodeReferences . snd) bindings <> exprReferences body
-        GrinStoreRecUnchecked bindings body -> concatMap (nodeReferences . snd) bindings <> exprReferences body
-        GrinUpdate pointer value -> valueReferences pointer <> valueReferences value
-        GrinEval _ _ value -> valueReferences value
-        GrinCpsEval _ _ value continuation -> valuesReferences [value, continuation]
-        GrinFetch _ value -> valueReferences value
-        GrinCall _ _ arguments -> valuesReferences arguments
-        GrinPrimitiveCall _ _ arguments -> valuesReferences arguments
-        GrinCpsPrimitiveCall _ _ arguments continuation -> valuesReferences arguments <> valueReferences continuation
-        GrinApply _ function arguments -> valueReferences function <> valuesReferences (concat arguments)
-        GrinForward -> []
-        GrinCpsApply _ function arguments continuation -> valueReferences function <> valuesReferences (concat arguments) <> valueReferences continuation
-        GrinContinue continuation values -> valueReferences continuation <> valuesReferences values
-        GrinCpsRaise exception continuation -> valueReferences exception <> valueReferences continuation
-        GrinUpdateBlackhole pointer value -> valueReferences pointer <> valueReferences value
-        GrinCpsUpdate _ place node -> valuesReferences place <> nodeReferences node
-        GrinHalt values -> valuesReferences values
-        GrinExit status -> valueReferences status
-        GrinIfWhnf value ready slow -> valueReferences value <> exprReferences ready <> exprReferences slow
-        GrinCase scrutinee _ alternatives -> valueReferences scrutinee <> concatMap (exprReferences . grinAltRhs) alternatives
-        GrinThrow exception -> valueReferences exception
-        GrinCatch _ action handler state -> valuesReferences (action : handler : state)
-        GrinForeignCallExpr _ arguments -> valuesReferences arguments
-    valuesReferences = concatMap valueReferences
+grinExprGlobalReferences expression =
+  valuesReferences (exprValues expression) <> concatMap grinExprGlobalReferences (nestedExprs expression)
 
 -- | Every explicit global-table reference in the fields of one node.
 grinNodeGlobalReferences :: GrinNode -> [Text]
-grinNodeGlobalReferences = nodeReferences
-
-nodeReferences :: GrinNode -> [Text]
-nodeReferences = concatMap valueReferences . grinNodeFields
+grinNodeGlobalReferences = valuesReferences . grinNodeFields
 
 -- | The functions one node names: the entry of a closure or a thunk.
 grinNodeFunctionNames :: GrinNode -> [FunctionName]
@@ -819,12 +837,8 @@ grinNodeConstructorTags = nodeTagNames
 grinExprConstructorTags :: GrinExpr -> [Text]
 grinExprConstructorTags = exprTagNames
 
-valueReferences :: GrinValue -> [Text]
-valueReferences value =
-  case value of
-    GrinGlobalValue name -> [name]
-    GrinVarValue {} -> []
-    GrinLitValue {} -> []
+valuesReferences :: [GrinValue] -> [Text]
+valuesReferences values = [name | GrinGlobalValue name <- values]
 
 -- | Whether a printed variable must carry its number even when that number is
 -- zero. A name shaped like an integer or a character would otherwise be read
