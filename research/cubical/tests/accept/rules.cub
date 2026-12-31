@@ -85,7 +85,7 @@ def hcomUniverse (A B : U 0) (p : A = B) :
   \i r s. refl
 
 -- hcom, for Glue
-def hcomGlue (A B : U 0) (e : Equiv A B) (x x' : A) (y y' : B)
+erased def hcomGlue (A B : U 0) (e : Equiv A B) (x x' : A) (y y' : B)
     (a : Path (k. ua A B e k) x y) (b : Path (k. ua A B e k) x' y') (p : x = x') (q : y = y')
     (v : Path (k. a k = b k) p q) :
     Path (k. Path (i. Path (r. Path (s. hcom r s (ua A B e k) [i=0 j. v k j] (v k r)
@@ -102,7 +102,7 @@ def hcomGlue (A B : U 0) (e : Equiv A B) (x x' : A) (y y' : B)
   \k i r s. refl
 
 -- coe, for Glue, with a face that is constant along the line
-def coeGlue (A A' B B' : U 0) (p : A = A') (q : B = B') (e : Equiv A B) (e' : Equiv A' B')
+erased def coeGlue (A A' B B' : U 0) (p : A = A') (q : B = B') (e : Equiv A B) (e' : Equiv A' B')
     (E : Path (i. Equiv (p i) (q i)) e e')
     (x : A) (x' : A') (a : Path (i. p i) x x')
     (y : Glue B []) (y' : Glue B' []) (b : Path (i. Glue (q i) []) y y')
@@ -124,10 +124,10 @@ def coeGlue (A A' B B' : U 0) (p : A = A') (q : B = B') (e : Equiv A B) (e' : Eq
 
 -- coe, for Glue, with the faces of `ua`, which change along the line. At the
 -- ends of the line, `unglue` is the function of the equivalence.
-def unglueUa (A B : U 0) (e : Equiv A B) : Path (i. ua A B e i -> B) e.1 (\x. x) :=
+erased def unglueUa (A B : U 0) (e : Equiv A B) : Path (i. ua A B e i -> B) e.1 (\x. x) :=
   \i g. unglue g
 
-def coeUa (A B : U 0) (e : Equiv A B) (x : A) (y : B) (v : Path (i. ua A B e i) x y) :
+erased def coeUa (A B : U 0) (e : Equiv A B) (x : A) (y : B) (v : Path (i. ua A B e i) x y) :
     Path (r. Path (s. coe r s (i. ua A B e i) (v r)
         = (glue
             (hcom 1 0 B

@@ -4,6 +4,7 @@ module Cubical.Surface
     Declaration (..),
     Binder (..),
     Constructor (..),
+    Totality (..),
     Branch (..),
     Expr (..),
     Shape (..),
@@ -11,17 +12,23 @@ module Cubical.Surface
   )
 where
 
-import Cubical.Core (Name)
+import Cubical.Core (Mode, Name)
 
 data Position = Position {positionLine :: !Int, positionColumn :: !Int}
 
 data Declaration
-  = Define Position Name [Binder] Expr Expr
-  | Declare Position Name [Binder] Int [Constructor]
+  = Define Position Totality Mode Name [Binder] Expr Expr
+  | Declare Position Totality Name [Binder] Int [Constructor]
   | Evaluate Position Expr
+  | Execute Position Expr
+
+-- | A partial definition can use its own name. The evaluation of a value of a
+-- partial data type possibly does not stop.
+data Totality = Total | Partial
+  deriving (Eq)
 
 -- | One name and its type.
-data Binder = Binder Name Expr
+data Binder = Binder Mode Name Expr
 
 -- | A constructor and its arguments. A constructor of paths also has interval
 -- variables, and a boundary: its value on each face.
@@ -39,7 +46,7 @@ data Shape
   = Variable Name
   | Endpoint Bool
   | UniverseAt Int
-  | Function Name Expr Expr
+  | Function Mode Name Expr Expr
   | Lambda Name Expr
   | Apply Expr Expr
   | Product Name Expr Expr

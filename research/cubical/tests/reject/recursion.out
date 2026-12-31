@@ -1,0 +1,30 @@
+tests/reject/recursion.cub:2:1: The type of the partial definition `wrong` must end in a partial data type.
+  Found type: Empty
+tests/reject/recursion.cub:3:1: The type of the partial definition `wrongFor` must end in a partial data type.
+  Found type: (A : U 0) -> A
+tests/reject/recursion.cub:4:1: The type of the partial definition `wrongPath` must end in a partial data type.
+  Found type: now zero = now (suc zero)
+tests/reject/recursion.cub:5:1: The type of the partial definition `wrongType` must end in a partial data type.
+  Found type: U 0
+tests/reject/recursion.cub:6:1: The type of the partial definition `wrongPair` must end in a partial data type.
+  Found type: Partial Nat * Nat
+tests/reject/recursion.cub:12:46: `Proof` is a partial data type, thus the type of this `elim` must end in a partial data type.
+  Found type: Bool = Nat
+tests/reject/recursion.cub:13:21: `Proof` is a partial data type, thus the type of this `elim` must end in a partial data type.
+  Found type: Nat
+tests/reject/recursion.cub:14:40: `Partial` is a partial data type, thus the type of this `elim` must end in a partial data type.
+  Found type: U 0
+tests/reject/recursion.cub:15:55: `Partial` is a partial data type, thus the type of this `elim` must end in a partial data type.
+  Found type: Partial Bool * Bool
+tests/reject/recursion.cub:16:51: `Partial` is a partial data type, thus the type of this `elim` must end in a partial data type.
+  Found type: Nat -> Bool
+tests/reject/recursion.cub:17:40: `Partial` is a partial data type, thus the type of this `elim` must end in a partial data type.
+  Found type: x = x
+tests/reject/recursion.cub:20:38: The name `again` has no definition.
+tests/reject/recursion.cub:24:38: The ends of the path are not equal by evaluation.
+  Left end:  one
+  Right end: now (suc zero)
+tests/reject/recursion.cub:27:1: The definition `erasedLoop` cannot run.
+  The variable `n` is erased.
+tests/reject/recursion.cub:28:42: The data type `Function` occurs in a position that is not permitted.
+A recursive argument must have the data type with the same parameters, or be a function or a path to it.

@@ -60,7 +60,7 @@ import Aihc.Tc
     typeFamilyAxiomKey,
     unpackableConstructor,
   )
-import Aihc.Tc.Annotations (TcInstanceAnnotation (..), TcModuleIdentity (..))
+import Aihc.Tc.Annotations (TcInstanceAnnotation (..))
 import Aihc.Tc.Env (DataConSourceForm (..), TypeSynonymInfo (..))
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Syntax
@@ -79,12 +79,14 @@ import Aihc.Tc.Types
   ( Pred (..),
     TcAxiomKey (..),
     TcKinds,
+    TcModuleIdentity (..),
     TcType (..),
     TyVarId,
     TypeScheme (..),
     Unique (..),
     defaultMethodWorkerScheme,
     familyEquationRightKindWith,
+    globalNameModuleIdentity,
     isEqualityTyCon,
     tvUnique,
     tyConKey,
@@ -210,7 +212,7 @@ allPublicDesugarConfig kinds prim =
 -- the module therefore cannot hide.
 --
 -- @Type.Reflection@ keeps the representation of @TypeRep@ out of its export
--- list, yet 'Aihc.Fc.Desugar.Value.desugarTypeRepresentation' builds one for
+-- list, yet 'Aihc.Fc.Desugar.Value.Evidence.desugarTypeRepresentation' builds one for
 -- every derived @Typeable@ instance, so the constructor belongs to the
 -- interface of the module whatever the list says. This is the whole of the
 -- set, not an excerpt: every other name that the Typeable and literal
@@ -323,19 +325,19 @@ singleDesugarFacts kinds primPackage interface =
 
 -- | Find a fact: in the unit, then in the module of the origin, then in
 -- the extra facts.
-findFact :: (FactIndex -> Maybe value) -> Maybe (PackageId, Text) -> DesugarFacts -> Maybe value
+findFact :: (FactIndex -> Maybe value) -> Maybe TcModuleIdentity -> DesugarFacts -> Maybe value
 findFact select origin facts =
   select (desugarFactsLocal facts)
-    <|> (origin >>= \(package, moduleName') -> Map.lookup (moduleName', package) (desugarFactsModules facts) >>= select)
+    <|> (origin >>= \(TcModuleIdentity package moduleName') -> Map.lookup (moduleName', package) (desugarFactsModules facts) >>= select)
     <|> select (desugarFactsExtra facts)
 
-globalNameOrigin :: GlobalName -> Maybe (PackageId, Text)
-globalNameOrigin global = Just (globalNamePackage global, globalNameModule global)
+globalNameOrigin :: GlobalName -> Maybe TcModuleIdentity
+globalNameOrigin global = Just (globalNameModuleIdentity global)
 
-fcNameOrigin :: Name -> Maybe (PackageId, Text)
+fcNameOrigin :: Name -> Maybe TcModuleIdentity
 fcNameOrigin name =
   case nameOrigin name of
-    OriginTop package moduleName' -> Just (package, moduleName')
+    OriginTop package moduleName' -> Just (TcModuleIdentity package moduleName')
     _ -> Nothing
 
 factsBinding :: DesugarFacts -> Entity -> Maybe TcBindingResult
@@ -391,8 +393,8 @@ convertTermHeader env (key, scheme) =
 convertInstanceHeader :: ConvertEnv -> InstanceInfo -> Either String (Name, Type)
 convertInstanceHeader env info = do
   converted <- convertType env (iiDictType info)
-  let (package, moduleName') = iiDictOrigin info
-  pure (Name (iiDictName info) SortValue (OriginTop (PackageId package) moduleName'), converted)
+  let TcModuleIdentity package moduleName' = iiDictOrigin info
+  pure (Name (iiDictName info) SortValue (OriginTop package moduleName'), converted)
 
 convertKindScheme :: ConvertEnv -> TypeScheme -> Either String Type
 convertKindScheme env scheme@(ForAll tyVars predicates body) = do
@@ -461,8 +463,7 @@ desugarModuleFcWith config bindings interface checked =
 desugarFromInterface :: DesugarConfig -> [TcBindingResult] -> DesugarFacts -> Module -> Either String (Program, Maybe CoverageModule)
 desugarFromInterface config moduleBindings facts checked = do
   let convertEnv = factsConvertEnv config facts
-      (packageId, currentModule) = resolvedModuleOrigin checked
-      moduleOrigin = (packageId, currentModule)
+      moduleOrigin@(TcModuleIdentity packageId currentModule) = resolvedModuleOrigin checked
       -- The declarations of the module are facts of its unit.
       local = desugarFactsLocal facts
       dataTypes = ixDataTypes local
@@ -552,7 +553,7 @@ headerIndex convertEnv interface =
       [ (Name (dciName constructor) SortDataConstructor (OriginTop package moduleName'), HeaderDataCon constructor)
       | dataType <- tcInterfaceDataTypes interface,
         constructor <- dtiConstructors dataType,
-        let (package, moduleName') = dciOrigin constructor
+        let TcModuleIdentity package moduleName' = dciOrigin constructor
       ]
     newtypeFacts =
       concat
@@ -563,17 +564,17 @@ headerIndex convertEnv interface =
           dtiFlavor info == NewtypeTyCon
         ]
     instanceFacts =
-      [ (Name (iiDictName info) SortValue (OriginTop (PackageId package) moduleName'), HeaderInstance info)
+      [ (Name (iiDictName info) SortValue (OriginTop package moduleName'), HeaderInstance info)
       | info <- tcInterfaceInstances interface,
-        let (package, moduleName') = iiDictOrigin info
+        let TcModuleIdentity package moduleName' = iiDictOrigin info
       ]
     defaultMethodFacts =
       [ (workerName, HeaderGenerated workerName workerScheme)
       | info <- tcInterfaceClasses interface,
-        Just (package, moduleName') <- [ciOrigin info],
+        Just (TcModuleIdentity package moduleName') <- [ciOrigin info],
         methodName <- ciDefaultMethods info,
         Just methodScheme <- [lookup methodName (ciMethods info)],
-        let workerName = Name (defaultMethodName methodName) SortValue (OriginTop (PackageId package) moduleName')
+        let workerName = Name (defaultMethodName methodName) SortValue (OriginTop package moduleName')
             workerScheme = maybe methodScheme (defaultMethodWorkerScheme methodScheme) (lookup methodName (ciDefaultSignatures info))
       ]
     -- The wrapper of a constructor has the checked type of the constructor.
@@ -584,7 +585,7 @@ headerIndex convertEnv interface =
       | dataType <- tcInterfaceDataTypes interface,
         dtiFlavor dataType == DataTyCon,
         info <- dtiConstructors dataType,
-        let (package, moduleName') = dciOrigin info
+        let TcModuleIdentity package moduleName' = dciOrigin info
             constructor = Name (dciName info) SortDataConstructor (OriginTop package moduleName'),
         Just scheme <- [Map.lookup (GlobalTerm package moduleName' (dciName info)) interfaceTerms]
       ]
@@ -632,7 +633,7 @@ convertHeader convertEnv bindings source =
       let constructorNames =
             [ Name (dciName constructor) SortDataConstructor (OriginTop package moduleName')
             | constructor <- dtiConstructors info,
-              let (package, moduleName') = dciOrigin constructor
+              let TcModuleIdentity package moduleName' = dciOrigin constructor
             ]
       Right headers {TypeOf.teDataCons = Map.fromList [(tyConNameFc convertEnv (dtiTyCon info), constructorNames) | not (null constructorNames)]}
     HeaderClass info ->
@@ -688,17 +689,17 @@ bindingsFromInterface interface =
     instanceBindings =
       [ (key, TcBindingResult key (iiDictName info) (iiDictType info))
       | info <- tcInterfaceInstances interface,
-        let (package, moduleName') = iiDictOrigin info
-            key = GlobalTerm (PackageId package) moduleName' (iiDictName info)
+        let TcModuleIdentity package moduleName' = iiDictOrigin info
+            key = GlobalTerm package moduleName' (iiDictName info)
       ]
     defaultMethodBindings =
       [ (key, TcBindingResult key workerName (interfaceSchemeType workerScheme))
       | info <- tcInterfaceClasses interface,
-        Just (package, moduleName') <- [ciOrigin info],
+        Just (TcModuleIdentity package moduleName') <- [ciOrigin info],
         methodName <- ciDefaultMethods info,
         Just methodScheme <- [lookup methodName (ciMethods info)],
         let workerName = defaultMethodName methodName
-            key = GlobalTerm (PackageId package) moduleName' workerName
+            key = GlobalTerm package moduleName' workerName
             workerScheme = maybe methodScheme (defaultMethodWorkerScheme methodScheme) (lookup methodName (ciDefaultSignatures info))
       ]
 
@@ -795,7 +796,7 @@ dsDecl env package moduleName' dataTypes tyCons classes typeFamilyInstances bind
               | equation <- Map.elems typeFamilyInstances,
                 tfiiClosed equation,
                 tfiiFamilyName equation == familyName,
-                let (originPackage, originModule) = tfiiOrigin equation,
+                let TcModuleIdentity originPackage originModule = tfiiOrigin equation,
                 originPackage == package,
                 originModule == moduleName'
               ]
@@ -1250,7 +1251,7 @@ convertConstructor env info = do
       (dciResTy info)
       result
   let constructorType = foldr TyForAll body binders
-      (package, moduleName') = dciOrigin info
+      TcModuleIdentity package moduleName' = dciOrigin info
       -- A record update in another module rebuilds the constructor and
       -- names only its fields, so a constructor with an exported field
       -- selector is public even when the export list hides its name.
@@ -1405,17 +1406,15 @@ residualKind scheme covered =
         KFun _ result | position `elem` dependentPositions -> dropDependent (position + 1) result
         _ -> kind
 
-resolvedModuleOrigin :: Module -> (PackageId, Text)
+resolvedModuleOrigin :: Module -> TcModuleIdentity
 resolvedModuleOrigin checked =
-  case Syn.moduleIdentity checked of
-    Just (TcModuleIdentity package moduleName') -> (package, moduleName')
-    Nothing -> error "System FC module has no TcModuleIdentity annotation"
+  fromMaybe (error "System FC module has no TcModuleIdentity annotation") (Syn.moduleIdentity checked)
 
 -- | The source locations of the top-level bindings and the data constructors
 -- of a module. The info table map of the runtime uses them. The location of
 -- a function covers all of its equations.
-sourceLocations :: (PackageId, Text) -> ModuleSource -> [Syn.Decl] -> Map.Map Name SourceLocation
-sourceLocations (packageId, currentModule) source =
+sourceLocations :: TcModuleIdentity -> ModuleSource -> [Syn.Decl] -> Map.Map Name SourceLocation
+sourceLocations (TcModuleIdentity packageId currentModule) source =
   Map.fromListWith joinSourceLocations . concatMap (declLocations Nothing)
   where
     origin = OriginTop packageId currentModule

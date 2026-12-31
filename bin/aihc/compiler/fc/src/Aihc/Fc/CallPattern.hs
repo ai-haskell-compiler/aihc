@@ -56,7 +56,6 @@
 module Aihc.Fc.CallPattern
   ( CallPatternReport (..),
     callPatternProgram,
-    callPatternRounds,
 
     -- * Parts that "Aihc.Fc.RecursivePattern" also uses
     Position (..),

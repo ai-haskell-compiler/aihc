@@ -19,9 +19,9 @@ module Aihc.Cbor.Buffer
     putText,
     putTexts,
     putArray,
+    appendAtMost,
 
     -- * Items without a CBOR form
-    putRaw,
     putRawText,
     putWord32,
     putVariableWord,
@@ -75,7 +75,15 @@ byteBufferSize (ByteBuffer _ counts) = readByteArray counts 0
 -- | Give the action the memory, and the position in it for a number of new
 -- bytes. The action must write all of them.
 append :: ByteBuffer s -> Int -> (MutableByteArray s -> Int -> ST s ()) -> ST s ()
-append (ByteBuffer memory counts) size write = do
+append buffer size write =
+  appendAtMost buffer size (\target start -> (start + size) <$ write target start)
+{-# INLINE append #-}
+
+-- | Give the action the memory, and the position in it for at most the given
+-- number of new bytes. The action gives the position after the last byte that
+-- it wrote.
+appendAtMost :: ByteBuffer s -> Int -> (MutableByteArray s -> Int -> ST s Int) -> ST s ()
+appendAtMost (ByteBuffer memory counts) size write = do
   used <- readByteArray counts 0
   capacity <- readByteArray counts 1
   let end = used + size
@@ -87,9 +95,9 @@ append (ByteBuffer memory counts) size write = do
     writeSTRef memory new
     writeByteArray counts 1 larger
   bytes <- readSTRef memory
-  write bytes used
-  writeByteArray counts 0 end
-{-# INLINE append #-}
+  written <- write bytes used
+  writeByteArray counts 0 written
+{-# INLINE appendAtMost #-}
 
 -- | Write one byte.
 putByte :: ByteBuffer s -> Word8 -> ST s ()

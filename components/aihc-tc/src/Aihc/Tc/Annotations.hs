@@ -47,7 +47,6 @@ module Aihc.Tc.Annotations
     TcCoercedMethod (..),
     TcMethodCast (..),
     TcInstanceMethodAnnotation (..),
-    TcModuleIdentity (..),
 
     -- * Pattern synonyms for extracting annotations
 
@@ -69,20 +68,15 @@ module Aihc.Tc.Annotations
 where
 
 import Aihc.Parser.Syntax (SourceSpan)
-import Aihc.Resolve (Entity, PackageId, ResolutionNamespace (..), Resolved)
+import Aihc.Resolve (Entity, ResolutionNamespace (..), Resolved)
 import Aihc.Tc.Env (AssociatedTypeInfo, CType, DataTypeInfo, FunDep, TypeFamilyInstanceInfo)
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..), EvVar)
-import Aihc.Tc.Types (Pred (..), TcType (..), TyCon (..), TyLit (..), TyVarId (..), Unique (..), collectForAllTypes, tyConModuleName, tyConNamespace, pattern KType)
+import Aihc.Tc.Types (Pred (..), TcModuleIdentity, TcType (..), TyCon (..), TyLit (..), TyVarId (..), Unique (..), collectForAllTypes, tyConModuleName, tyConNamespace, pattern KType)
 import Control.DeepSeq (NFData)
 import Control.Monad.Trans.State.Strict (evalState, gets, modify')
 import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Generics (Generic)
-
--- | The package and the name of a checked module. The type checker attaches
--- it to the module, and the phases after it read it from there.
-data TcModuleIdentity = TcModuleIdentity !PackageId !Text
-  deriving (Eq, Show)
 
 -- | A checked cast on an expression or a right-hand side. The type is the
 -- type after the cast, which is the right type of the proof. A reflexive
@@ -345,7 +339,7 @@ data TcDerivingPlan = TcDerivingPlan
     tcDerivingStandalone :: !Bool,
     tcDerivingClassName :: !Text,
     tcDerivingClassTyCon :: !TyCon,
-    tcDerivingClassOrigin :: !(Maybe (Text, Text)),
+    tcDerivingClassOrigin :: !(Maybe TcModuleIdentity),
     tcDerivingTyVars :: ![TyVarId],
     tcDerivingHeadTypes :: ![TcType],
     -- | Checked constructor layout of the final instance-head type, when the
@@ -675,7 +669,7 @@ data TcInstanceAnnotation = TcInstanceAnnotation
     tcInstanceTyVars :: ![TyVarId],
     tcInstanceHeadTypes :: ![TcType],
     tcInstanceClassTyVars :: ![TyVarId],
-    tcInstanceClassOrigin :: !(Maybe (Text, Text)),
+    tcInstanceClassOrigin :: !(Maybe TcModuleIdentity),
     tcInstanceClassSuperClasses :: ![TcDictBinderAnnotation],
     tcInstanceClassMethods :: ![TcClassMethodAnnotation],
     tcInstanceContextDicts :: ![TcDictBinderAnnotation],

@@ -20,7 +20,7 @@ import Data.Maybe (catMaybes, fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 
-checkCoercedInstance :: (Text, Text) -> (Text -> [Pred] -> Pred -> TcM EvTerm) -> ([Pred] -> TcType -> TcType -> TcM Bool) -> (ClassInfo -> [TcType] -> Text -> TcM TypeScheme) -> (ClassInfo -> [TcType] -> Text -> TcM (Maybe [TcType])) -> TcDerivingPlan -> ClassInfo -> [Pred] -> TcInstanceAnnotation -> TcM TcInstanceAnnotation
+checkCoercedInstance :: TcModuleIdentity -> (Text -> [Pred] -> Pred -> TcM EvTerm) -> ([Pred] -> TcType -> TcType -> TcM Bool) -> (ClassInfo -> [TcType] -> Text -> TcM TypeScheme) -> (ClassInfo -> [TcType] -> Text -> TcM (Maybe [TcType])) -> TcDerivingPlan -> ClassInfo -> [Pred] -> TcInstanceAnnotation -> TcM TcInstanceAnnotation
 checkCoercedInstance origin solve proveCoercible methodScheme selectorTypes original info context annotation = do
   let parameters = [(old, new) | old <- tcDerivingTyVars original, new <- tcInstanceTyVars annotation, tvName old == tvName new]
   oldKinds <- mapM (zonkKind . tvKind . fst) parameters

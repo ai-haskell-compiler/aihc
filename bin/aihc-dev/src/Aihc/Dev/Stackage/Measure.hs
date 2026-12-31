@@ -60,7 +60,7 @@ import Aihc.Parser.Instances.NFData ()
 import Aihc.Parser.Syntax (Extension (ImplicitPrelude), ImportDecl (..), Module (..), SourceSpan)
 import Aihc.Prim.Wiring (primTcConfig)
 import Aihc.Resolve (Located (..), ModuleExports, Package (..), PackageId (..), ResolveError (..), ResolveFailure (failureErrors), ResolvedModule (..), ResolvedUnit, SourceLocation (..), mkModuleSource, preparedOwnExports, resolvedBoots, resolvedModules)
-import Aihc.Tc (MergeCheck (..), TcDiagnostic (..), TcInterface, TcSeverity (..), addInstanceFacts, comparedInstanceFacts, emptyTcInterface, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
+import Aihc.Tc (MergeCheck (..), TcDiagnostic (..), TcInterface, TcModuleIdentity (..), TcSeverity (..), addInstanceFacts, comparedInstanceFacts, emptyTcInterface, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
 import Aihc.Tc.Share (PublishedInterface (..), publishTcInterface)
 import Aihc.Th.Prepare (resolveUnitQuotes)
 import Aihc.Th.Quote (quoteImports, quoteLibraryModules)
@@ -133,6 +133,8 @@ data PackageContext = PackageContext
     contextCorpus :: !CorpusPackage,
     contextPackage :: !Package,
     contextDirectory :: !FilePath,
+    -- | 'contextDirectory' as a text, for the paths of the artifacts.
+    contextDirectoryKey :: !Text,
     contextProvider :: !ModuleProvider,
     contextPrimitive :: !PackageId,
     contextEvents :: !(Event -> IO ()),
@@ -237,6 +239,7 @@ measurePackage clock phase paths events hidden FinishedPackages {finishedByName 
             contextCorpus = corpus,
             contextPackage = resolvePackage,
             contextDirectory = directory,
+            contextDirectoryKey = T.pack directory,
             contextProvider = provider,
             contextPrimitive = primitiveOf resolvePackage dependencies,
             contextEvents = events,
@@ -593,7 +596,7 @@ resolveStep context clock enter below unit = do
       Left failure -> pure (Left (Stop PhaseResolve "error" (maybe "name resolution failed" resolveMessage (firstOf (failureErrors failure)))))
       Right resolved -> do
         charge clock resolveWriteCost . forM_ sources $ \source ->
-          writeArtifact (const (pure ())) exports package (contextDirectory context) source
+          writeArtifact (const (pure ())) exports package (contextDirectoryKey context) source
         pure (Right (exports, resolved))
   where
     package = contextPackage context
@@ -637,7 +640,7 @@ typecheckStep context clock done below unit exports resolved = charge clock type
           ownInstances = mergeTcInterfaces TrustMergedFacts [tcInterfaceInstanceFacts public, foreignFacts]
           unitTypes = [Map.findWithDefault emptyTcInterface name ownInterfaces | name <- unitNames]
           providers = Set.union (interfaceInstanceProviders ownInstances) instanceProviders
-          origins = Set.toAscList (Set.fromList [(origin, name) | (name, origin) <- map reachOrigin reaches])
+          origins = Set.toAscList (Set.fromList [TcModuleIdentity origin name | (name, origin) <- map reachOrigin reaches])
           bootNames = [name | (name, _) <- Map.keys bootFacts, name `notElem` unitNames]
           factsFile = contextDirectory context </> unitFactsPath unit
           own = [((name, packageId package), moduleFacts types) | (name, types) <- zip unitNames unitTypes]

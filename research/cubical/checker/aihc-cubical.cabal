@@ -5,18 +5,29 @@ build-type: Simple
 license: Unlicense
 synopsis: A checker for a small total language with cubical types, for the research directory
 
+-- The first two source directories are of this study. The other two have the
+-- syntax and the printer of GRIN in the compiler.
 executable aihc-cubical
   main-is: Main.hs
   hs-source-dirs:
     exe
     src
+    ../../../bin/aihc/compiler/grin/src
+    ../../../bin/aihc/src
 
   other-modules:
+    Aihc.Grin.Analysis
+    Aihc.Grin.Pretty
+    Aihc.Grin.Syntax
+    Aihc.Util.Occurrences
+    Cubical.Code
     Cubical.Convert
     Cubical.Core
     Cubical.Elaborate
     Cubical.Equivalence
+    Cubical.Erase
     Cubical.Evaluate
+    Cubical.Grin
     Cubical.Parser
     Cubical.Pretty
     Cubical.Signature
@@ -24,7 +35,13 @@ executable aihc-cubical
 
   build-depends:
     base,
+    bytestring,
     containers,
+    monoidmap,
+    prettyprinter,
+    text,
+    transformers,
 
+  default-extensions: OverloadedStrings
   ghc-options: -Wall
   default-language: GHC2021

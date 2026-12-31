@@ -68,7 +68,7 @@ import Aihc.Cli.ModuleProvider
     resolvedModules,
     ResolvedModules (..),
     WiredModules (..),
-    providerResolved,
+    providerResolvedOf,
     providerTyped,
     providerTypedDigests,
   )
@@ -103,6 +103,7 @@ import Aihc.Resolve
     exportedTypes,
     lookupModuleExport,
     moduleExportKeys,
+    sharedModuleExports,
     mkModuleSource,
     modulesInPackage,
     preparedBuiltins,
@@ -120,6 +121,7 @@ import Aihc.Tc
     TcDiagnostic (..),
     TcErrorKind (..),
     TcInterface (..),
+    TcModuleIdentity (..),
     TcKinds,
     TyConInfo (..),
     TypeFamilyInstanceInfo (..),
@@ -130,16 +132,18 @@ import Aihc.Tc
     renderTcType,
     tyConKey,
   )
-import Aihc.Tc.Types (TyCon, kindsCharTyCon, kindsNaturalTyCon, kindsSymbolTyCon, tyConModuleName, tyConName, tyConNamespace, tyConPackageId)
+import Aihc.Tc.Types (TyCon, kindsCharTyCon, kindsNaturalTyCon, kindsSymbolTyCon, tyConModuleIdentity, tyConModuleName, tyConName, tyConNamespace, tyConPackageId)
 import Aihc.Util.Occurrences qualified as Occurrences
 import Control.DeepSeq (force)
 import Control.Exception (evaluate, try)
 import Control.Monad (forM, unless)
+import Data.Array (Array, array, listArray, (!))
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.Char (digitToInt, isAlpha, isUpper)
 import Data.Containers.ListUtils (nubOrd, nubOrdOn)
-import Data.Graph (SCC (..), stronglyConnComp)
+import Data.Foldable (toList)
+import Data.Graph (scc)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
 import Data.List (foldl', intercalate, nub, nubBy, partition, sortOn)
@@ -325,7 +329,10 @@ findImportedModules provider own unitNames imports
         <*> (Just <$> providerWiredModules provider (wiredModules <$> found wiredDependencies))
   where
     found = fmap (resolvedModules provider) . externalResolvedFacts provider own unitNames
-    wiredModules modules = WiredModules modules (builtins own (resolvedModulesExports modules) builtinFunctionModules)
+    wiredModules modules =
+      WiredModules
+        modules {resolvedModulesExports = sharedModuleExports (resolvedModulesExports modules)}
+        (builtins own (resolvedModulesExports modules) builtinFunctionModules)
 
 -- | The resolve facts of the modules a unit imports from the dependency
 -- packages.
@@ -333,8 +340,16 @@ findImportedModules provider own unitNames imports
 -- The dependencies must have no duplicates.
 externalResolvedFacts :: ModuleProvider -> Package -> [Text] -> [(Maybe Text, Text)] -> IO [(ModuleKey, ResolvedModuleFacts)]
 externalResolvedFacts provider own unitNames dependencies =
-  forM (externalModuleKeys provider own unitNames dependencies) $ \key ->
-    (,) key <$> providerResolved provider key
+  forM found $ \(key, facts) -> (,) key <$> facts
+  where
+    -- See 'externalModuleKeys'. One search gives the packages and the facts.
+    found =
+      (if any (isJust . fst) dependencies then nubOrdOn (\(ModuleKey package name, _) -> (name, package)) else id)
+        [ (ModuleKey package name, facts)
+        | dependency@(_, name) <- dependencies,
+          (package, facts) <- providerResolvedOf provider name,
+          importSelects own unitNames dependency package
+        ]
 
 -- | The type facts of the modules a unit imports from the dependency
 -- packages.
@@ -557,76 +572,71 @@ sourceModuleUnitsWithReexports :: Text -> Map.Map Text Text -> [SourceModule] ->
 sourceModuleUnitsWithReexports ownName reexports parsedSources = withBelow (zipWith makeUnit [0 ..] orderedComponents)
   where
     -- The units come in topological order, thus the units below a unit
-    -- have their sets already.
+    -- have their sets already. A unit comes after the units below it, thus
+    -- the largest dependency almost always has the other ones in its set.
     withBelow = reverse . snd . foldl' addBelow (IntMap.empty, [])
     addBelow (known, done) unit =
-      let below =
-            IntSet.unions
-              [ IntSet.insert dependency (IntMap.findWithDefault IntSet.empty dependency known)
-              | UnitId dependency <- sourceUnitDependencies unit
-              ]
+      let below = foldr addDependency IntSet.empty (sourceUnitDependencies unit)
+          addDependency (UnitId dependency) found
+            | IntSet.member dependency found = found
+            | otherwise = IntSet.insert dependency (IntSet.union (IntMap.findWithDefault IntSet.empty dependency known) found)
           UnitId identifier = sourceUnitId unit
        in (IntMap.insert identifier below known, unit {sourceUnitBelow = below} : done)
+    -- The graph has the position of each module as its name, because a
+    -- comparison of two positions is cheaper than one of two names.
     sources = attachImportedBoots parsedSources
-    node source = ((source, below), sourceName source, below)
-      where
-        below = moduleDependencies source
-    packageModuleNames = Set.fromList (map sourceName sources)
-    packageWiredModules = filter (`Set.member` packageModuleNames) wiredTypeModules
+    lastSource = length sources - 1
+    sourceTable = listArray (0, lastSource) sources
+    positions = Map.fromList (zip (map sourceName sources) [0 :: Int ..])
+    packageWiredModules = [(name, position) | name <- wiredTypeModules, Just position <- [Map.lookup name positions]]
     -- Only the modules of the package. Most imports name a module of a
     -- different package.
     moduleDependencies source =
-      filter (/= sourceName source) packageWiredModules
-        <> filter (`Set.member` packageModuleNames) (map (\name -> Map.findWithDefault name name reexports) (sourceLocalDependencyNames ownName source))
-    flatten (AcyclicSCC value) = [value]
-    flatten (CyclicSCC values) = values
-    componentNodes = map (sortOn (sourceName . fst) . flatten) (stronglyConnComp (map node sources))
-    components = map (map fst) componentNodes
-    componentNames = Map.fromList [(sourceName source, index) | (index, component) <- zip [0 ..] components, source <- component]
-    dependenciesFor component =
-      Set.toAscList $
-        Set.fromList
-          [ dependencyIndex
-          | (source, below) <- component,
-            dependency <- below,
-            Just dependencyIndex <- [Map.lookup dependency componentNames],
-            dependencyIndex /= fromMaybe (-1) (Map.lookup (sourceName source) componentNames)
-          ]
-    componentDependencies = Map.fromList [(index, dependenciesFor component) | (index, component) <- zip [0 ..] componentNodes]
-    componentLabel component = minimum (map sourceName component)
+      [position | (name, position) <- packageWiredModules, name /= sourceName source]
+        <> mapMaybe ((`Map.lookup` positions) . original) (sourceLocalDependencyNames ownName source)
+    original name
+      | Map.null reexports = name
+      | otherwise = Map.findWithDefault name name reexports
+    dependencyTable = listArray (0, lastSource) (map moduleDependencies sources) :: Array Int [Int]
+    componentPositions = map (sortOn (sourceName . (sourceTable !)) . toList) (scc dependencyTable)
+    components = map (map (sourceTable !)) componentPositions
+    -- The component of each module.
+    componentOf = array (0, lastSource) [(position, index) | (index, component) <- zip [0 ..] componentPositions, position <- component] :: Array Int Int
+    componentDependencies =
+      IntMap.fromDistinctAscList
+        [ (index, IntSet.toAscList (IntSet.delete index (IntSet.fromList [componentOf ! below | position <- component, below <- dependencyTable ! position])))
+        | (index, component) <- zip [0 ..] componentPositions
+        ]
+    -- The modules of a component are in the order of their names.
+    componentLabel component = case component of
+      source : _ -> sourceName source
+      [] -> error "a source component has no module"
     orderedIndices = canonicalTopologicalOrder components componentDependencies componentLabel
     componentTable = IntMap.fromDistinctAscList (zip [0 ..] components)
-    orderedComponents = [componentTable IntMap.! index | index <- orderedIndices]
-    orderedIdByOldIndex = Map.fromList [(oldIndex, UnitId order) | (order, oldIndex) <- zip [0 ..] orderedIndices]
-    makeUnit order component =
-      let oldIndex =
-            fromMaybe (error "missing source component") $
-              listToMaybe component >>= (\source -> Map.lookup (sourceName source) componentNames)
-       in SourceUnit
-            { sourceUnitId = UnitId order,
-              sourceUnitOrder = order,
-              sourceUnitSources = component,
-              sourceUnitBelow = IntSet.empty,
-              sourceUnitDependencies =
-                sortOn
-                  id
-                  [ dependencyId
-                  | dependencyIndex <- Map.findWithDefault [] oldIndex componentDependencies,
-                    Just dependencyId <- [Map.lookup dependencyIndex orderedIdByOldIndex]
-                  ]
-            }
+    orderedComponents = [(index, componentTable IntMap.! index) | index <- orderedIndices]
+    orderedIdByOldIndex = IntMap.fromList (zip orderedIndices [0 ..])
+    makeUnit order (oldIndex, component) =
+      SourceUnit
+        { sourceUnitId = UnitId order,
+          sourceUnitOrder = order,
+          sourceUnitSources = component,
+          sourceUnitBelow = IntSet.empty,
+          sourceUnitDependencies =
+            map UnitId . IntSet.toAscList $
+              IntSet.fromList [orderedIdByOldIndex IntMap.! dependency | dependency <- IntMap.findWithDefault [] oldIndex componentDependencies]
+        }
 
 -- | The components in dependency order. Of the components that are ready,
 -- the one with the smallest label comes first. Each component waits for a
 -- number of components, and it is ready when that number is zero. The list
 -- of the dependencies of a component names each of them one time.
-canonicalTopologicalOrder :: [[SourceModule]] -> Map.Map Int [Int] -> ([SourceModule] -> Text) -> [Int]
+canonicalTopologicalOrder :: [[SourceModule]] -> IntMap.IntMap [Int] -> ([SourceModule] -> Text) -> [Int]
 canonicalTopologicalOrder components dependencies label = go initialWaits initialReady 0 []
   where
     componentCount = length components
     labels = IntMap.fromDistinctAscList (zip [0 ..] (map label components))
     entry index = (labels IntMap.! index, index)
-    edges = [(index, Map.findWithDefault [] index dependencies) | index <- [0 .. componentCount - 1]]
+    edges = IntMap.toAscList dependencies
     initialWaits = IntMap.fromDistinctAscList [(index, length below) | (index, below) <- edges]
     dependents = IntMap.fromListWith (<>) [(below, [index]) | (index, belows) <- edges, below <- belows]
     initialReady = Set.fromList [entry index | (index, []) <- edges]
@@ -900,15 +910,12 @@ selectInstanceProviders complete providers
         []
         complete
         emptyTcInterface
-          { tcInterfaceInstanceMap = Map.filter ((`Set.member` providers) . first PackageId . iiDictOrigin) (tcInterfaceInstanceMap complete),
-            tcInterfaceDataFamilyInstanceMap = Map.filter ((`Set.member` providers) . tyConOrigin . dfiiRepresentationTyCon) (tcInterfaceDataFamilyInstanceMap complete),
+          { tcInterfaceInstanceMap = Map.filter ((`Set.member` providers) . iiDictOrigin) (tcInterfaceInstanceMap complete),
+            tcInterfaceDataFamilyInstanceMap = Map.filter ((`Set.member` providers) . tyConModuleIdentity . dfiiRepresentationTyCon) (tcInterfaceDataFamilyInstanceMap complete),
             tcInterfaceTypeFamilyInstanceMap = Map.filter ((`Set.member` providers) . tfiiOrigin) (tcInterfaceTypeFamilyInstanceMap complete),
             tcInterfaceCompleteSets = Set.filter ((`Set.member` providers) . completeSetOrigin) (tcInterfaceCompleteSets complete),
             tcInterfaceUniqueBound = tcInterfaceUniqueBound complete
           }
-  where
-    first transform (left, right) = (transform left, right)
-    tyConOrigin tyCon = (tyConPackageId tyCon, tyConModuleName tyCon)
 
 -- | The scope of the functions that desugaring reaches without an import.
 -- The argument is everything the unit can see, as 'preparedVisibleExports'
@@ -935,10 +942,11 @@ moduleTypeInterface kinds supportTerms exports package interface = go
             tcInterfaceTypeFamilyInstanceMap = Map.filter visibleTypeFamilyInstance (tcInterfaceTypeFamilyInstanceMap interface),
             tcInterfacePatSynMap = Map.filterWithKey (\key _ -> visibleTerm key) (tcInterfacePatSynMap interface),
             tcInterfaceForeignImportMap = Map.filterWithKey (\key _ -> visibleTerm key) (tcInterfaceForeignImportMap interface),
-            tcInterfaceCompleteSets = Set.filter ((== (packageId package, name)) . completeSetOrigin) (tcInterfaceCompleteSets interface)
+            tcInterfaceCompleteSets = Set.filter ((== home) . completeSetOrigin) (tcInterfaceCompleteSets interface)
           }
       where
         name = sourceModuleName source
+        home = TcModuleIdentity (packageId package) name
         scope = fromMaybe (error "missing resolve scope") (lookupModuleExport (ModuleKey package name) exports)
         scopeTerms = exportedTerms scope
         scopeTypes = exportedTypes scope
@@ -957,7 +965,7 @@ moduleTypeInterface kinds supportTerms exports package interface = go
             [ (constructorPackage, constructorModule, dciName constructor)
             | dataType <- Map.elems visibleDataTypes,
               constructor <- dtiConstructors dataType,
-              let (constructorPackage, constructorModule) = dciOrigin constructor
+              let TcModuleIdentity constructorPackage constructorModule = dciOrigin constructor
             ]
         visibleTerm key = case key of
           EntityGlobal (GlobalName identifier packageId' moduleName' _) ->
@@ -976,10 +984,10 @@ moduleTypeInterface kinds supportTerms exports package interface = go
         -- but not its methods, as after an export of @Show@ without @(..)@.
         methodIdentities =
           Set.fromList
-            [ (PackageId packageIdText', moduleName', method)
+            [ (packageId', moduleName', method)
             | info <- Map.elems (tcInterfaceClassMap interface),
               visibleClass info,
-              Just (packageIdText', moduleName') <- [ciOrigin info],
+              Just (TcModuleIdentity packageId' moduleName') <- [ciOrigin info],
               (method, _) <- ciMethods info
             ]
         -- The matcher and the builder of a visible pattern synonym are visible.
@@ -999,11 +1007,11 @@ moduleTypeInterface kinds supportTerms exports package interface = go
                 && (Map.member identifier scopeTypes || identity `Set.member` typeIdentities || identity == localIdentity identifier)
         visibleClass info =
           case ciOrigin info of
-            Just (packageIdText, moduleName') ->
-              let identity = (PackageId packageIdText, moduleName', ciName info)
+            Just (TcModuleIdentity packageId' moduleName') ->
+              let identity = (packageId', moduleName', ciName info)
                in Map.member (ciName info) scopeTypes || identity `Set.member` typeIdentities || identity == localIdentity (ciName info)
             Nothing -> False
-        visibleInstance info = iiDictOrigin info == (packageIdText (packageId package), name)
+        visibleInstance info = iiDictOrigin info == home
         visibleDataFamilyInstance = localTyCon . dfiiRepresentationTyCon
         visibleTypeFamilyInstance info = any localTyCon (typeTyCons (tfiiLeft info) <> typeTyCons (tfiiRight info))
         resolvedIdentity resolved = case resolved of
@@ -1142,7 +1150,7 @@ addReferencedFacts extraRoots extraTerms complete = go
 
 -- | Write the type artifact of a module and return the digest of the
 -- facts inside it.
-writeTypeArtifact :: Int -> (SourceModule -> FilePath) -> [(PackageId, Text)] -> [Text] -> [Text] -> SourceModule -> TcInterface -> IO Text
+writeTypeArtifact :: Int -> (SourceModule -> FilePath) -> [TcModuleIdentity] -> [Text] -> [Text] -> SourceModule -> TcInterface -> IO Text
 writeTypeArtifact uniqueBase artifactPath imports boots unitNames source interface = do
   let path = artifactPath source
       name = sourceModuleName source
@@ -1210,12 +1218,12 @@ noTypeDigests = TypeDigests "" ""
 
 -- | Write the resolve artifact of a module and return the digest of the
 -- scope inside it, taken from the bytes as written.
-writeArtifact :: (String -> IO ()) -> ModuleExports -> Package -> FilePath -> SourceModule -> IO (Text, Text)
+writeArtifact :: (String -> IO ()) -> ModuleExports -> Package -> Text -> SourceModule -> IO (Text, Text)
 writeArtifact verbose exports package directory source = do
   let name = sourceModuleName source
       scope = fromMaybe (error "missing resolve scope") (lookupModuleExport (ModuleKey package name) exports)
       (artifactBytes, scopeBytes) = encodeResolveArtifactParts (ResolveArtifact name scope)
-  writeModuleArtifact (T.pack directory) name "resolve.cbor" (BL.fromStrict artifactBytes)
+  writeModuleArtifact directory name "resolve.cbor" (BL.fromStrict artifactBytes)
   verbose ("Write resolve context: " <> T.unpack name)
   pure (name, T.pack (stableHash [scopeBytes]))
 

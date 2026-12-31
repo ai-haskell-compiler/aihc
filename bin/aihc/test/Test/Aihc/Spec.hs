@@ -38,14 +38,13 @@ import Aihc.Json.Decode qualified as D
 import Aihc.Json.Value qualified as J
 import Aihc.Hackage.Package (mkPackageName, showVersion)
 import Aihc.Hackage.Release (BootLibrary (..), emulatedGhc, lookupBootLibrary)
-import Aihc.Hackage.Unlit (LayoutChecks (..))
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), backendArchiver, backendCompiler, hostNativeTarget, nativeTargetStoreDirectory)
 import Aihc.PackagePlan (CoreProvider (..), PackagePlan (..), PlanOrigin (..), canonicalPackageName, coreProviderSourcePath, coreProviders)
 import Aihc.PackagePlan.Project (ProjectSelection (..))
 import Aihc.PackagePlan.Source (moduleDepsDigest, parseInterfaceFile, parsedFileDeps)
 import Aihc.Parser.Syntax qualified as Syntax
 import Aihc.Resolve (Entity (..), ExportEntry (..), GlobalName (..), LocalId (..), OperatorFixity (..), PackageId (..), ResolutionNamespace (..), exportsEntries, exportsFromEntries)
-import Aihc.Tc (TyConInfo (..), tcInterfaceTyCons, tyConName)
+import Aihc.Tc (TcModuleIdentity (..), TyConInfo (..), tcInterfaceTyCons, tyConName)
 import Aihc.Testing.EvalFixture (packageSourceRoot, posixWidthModuleDirectory)
 import Aihc.Th.Convert (expressionFromTree)
 import Aihc.Th.Request (Request (..), requestFromTree)
@@ -72,7 +71,6 @@ import Data.Time (UTCTime (..), fromGregorian)
 import Numeric (showHex)
 import System.Directory
   ( canonicalizePath,
-    createDirectory,
     createDirectoryIfMissing,
     doesDirectoryExist,
     doesFileExist,
@@ -80,7 +78,6 @@ import System.Directory
     findExecutable,
     getCurrentDirectory,
     getModificationTime,
-    getTemporaryDirectory,
     listDirectory,
     removeDirectoryRecursive,
     removeFile,
@@ -414,6 +411,7 @@ nativeArtifactExtension target =
   case target of
     AppleArm64 -> ".lir"
     LinuxAmd64 _ -> ".lir"
+    LinuxArm64 -> ".lir"
     Wasm32Wasip3 -> ".s"
 
 -- | The target an install test names.
@@ -457,7 +455,7 @@ test_posixTypeWidths = do
   widths <- readPosixTypeWidths (internalRoot </> platformDirectory </> "GHC" </> "Internal" </> "System" </> "Posix" </> "Types" </> "Repr.hs")
   assertEqual "every POSIX alias has a width" (sort (map fst posixTypeCNames)) (sort (map fst widths))
   (compiler, targetArguments) <- backendCompiler target
-  withTempDir "aihc-posix-type-widths" $ \directory -> do
+  withSystemTempDirectory "aihc-posix-type-widths" $ \directory -> do
     let source = directory </> "widths.c"
     writeFile source (renderPosixWidthAssertions widths)
     (status, out, err) <-
@@ -485,7 +483,7 @@ test_errnoNumbers = do
   numbers <- readErrnoNumbers (internalRoot </> platformDirectory </> "GHC" </> "Internal" </> "Foreign" </> "C" </> "Error" </> "Repr.hs")
   assertBool "the platform module states errno numbers" (not (null numbers))
   (compiler, targetArguments) <- backendCompiler target
-  withTempDir "aihc-errno-numbers" $ \directory -> do
+  withSystemTempDirectory "aihc-errno-numbers" $ \directory -> do
     let source = directory </> "errno.c"
     writeFile source (renderErrnoAssertions numbers)
     (status, out, err) <-
@@ -542,7 +540,7 @@ test_sigsetSize = do
   let platformDirectory = posixWidthModuleDirectory
   size <- readSigsetSize (internalRoot </> platformDirectory </> "GHC" </> "Internal" </> "System" </> "Posix" </> "Internals" </> "Repr.hs")
   (compiler, targetArguments) <- backendCompiler target
-  withTempDir "aihc-sigset-size" $ \directory -> do
+  withSystemTempDirectory "aihc-sigset-size" $ \directory -> do
     let source = directory </> "sigset.c"
     writeFile
       source
@@ -645,25 +643,14 @@ renderPosixWidthAssertions widths =
 -- editing one changes the digest even though the module itself is untouched.
 test_moduleDepsIncludedHeader :: Assertion
 test_moduleDepsIncludedHeader =
-  withTempDir "aihc-module-deps-header" $ \root -> do
+  withSystemTempDirectory "aihc-module-deps-header" $ \root -> do
     let sourceDir = root </> "src"
         includeDir = root </> "include"
         fileInfo =
-          HackageCabal.FileInfo
-            { HackageCabal.fileInfoPath = sourceDir </> "Demo.hs",
-              HackageCabal.fileInfoName = "src" </> "Demo.hs",
-              HackageCabal.fileInfoExtensions = ["CPP"],
-              HackageCabal.fileInfoCppOptions = [],
+          (HackageCabal.plainFileInfo (sourceDir </> "Demo.hs") ("src" </> "Demo.hs"))
+            { HackageCabal.fileInfoExtensions = ["CPP"],
               HackageCabal.fileInfoIncludeDirs = [includeDir],
-              HackageCabal.fileInfoLanguage = Just "Haskell2010",
-              HackageCabal.fileInfoDependencies = [],
-              HackageCabal.fileInfoBuildTools = [],
-              HackageCabal.fileInfoPreprocessor = Nothing,
-              HackageCabal.fileInfoC2hsHeader = Nothing,
-              HackageCabal.fileInfoLiterateFilter = Nothing,
-              HackageCabal.fileInfoLayoutChecks = CheckLayout,
-              HackageCabal.fileInfoIgnoreAsserts = Nothing,
-              HackageCabal.fileInfoUnboxStrictFields = Nothing
+              HackageCabal.fileInfoLanguage = Just "Haskell2010"
             }
         -- The module includes a header of its own, so the compiler headers
         -- are not needed and their directory stays empty.
@@ -863,7 +850,7 @@ testInstallFixture getPrimStore getCoreStore getOptimizedPrimStore root name = d
                             bytes <- BS.readFile path
                             artifact <- either (assertFailure . ((name <> ": invalid type artifact: ") <>)) pure (decodeTypeArtifact bytes)
                             let own = map (T.unpack . tyConName . tciTyCon) (tcInterfaceTyCons (typeArtifactInterface artifact))
-                                below = map (T.unpack . T.replace "." "/") (map snd (typeArtifactImports artifact) <> typeArtifactSiblings artifact)
+                                below = map (T.unpack . T.replace "." "/") (map moduleIdentityName (typeArtifactImports artifact) <> typeArtifactSiblings artifact)
                             foldM (\(seen', found) next -> fmap (found <>) <$> reachableTyCons seen' next) (artifactDirectory : seen, own) below
               (_, actual) <- reachableTyCons [] moduleName
               forM_ expected $ \constructor ->
@@ -5815,18 +5802,6 @@ assertFileDoesNotExist :: FilePath -> Assertion
 assertFileDoesNotExist path = do
   exists <- doesFileExist path
   assertBool ("expected file not to exist: " <> path) (not exists)
-
-withTempDir :: String -> (FilePath -> IO a) -> IO a
-withTempDir prefix action = do
-  tempRoot <- getTemporaryDirectory
-  (tempFile, tempHandle) <- openTempFile tempRoot (prefix <> "-XXXXXX")
-  hClose tempHandle
-  removeFile tempFile
-  createDirectory tempFile
-  bracket
-    (pure tempFile)
-    removeDirectoryRecursive
-    action
 
 -- | The task graph cancels the tasks of a failed graph. A cancelled task
 -- that owns a memo key must not give its cancellation to a task that

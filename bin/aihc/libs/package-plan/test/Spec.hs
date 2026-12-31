@@ -1,7 +1,7 @@
 module Main (main) where
 
 import Aihc.Cabal (Package, packageVersion)
-import Aihc.Hackage.Cabal (FileInfo (..))
+import Aihc.Hackage.Cabal (FileInfo (..), plainFileInfo)
 import Aihc.Hackage.Cache (HackageCache (..), hackageCacheUnder)
 import Aihc.Hackage.Fetch (hackageSourceFor, newOfflineHackageSource)
 import Aihc.Hackage.Source (HackageSource (..))
@@ -24,7 +24,6 @@ import Aihc.Hackage.Package
     unPackageName,
   )
 import Aihc.Hackage.Query (HackageQueries, QueryOptions (..), defaultQueryOptions, newHackageQueries, queriesCache)
-import Aihc.Hackage.Unlit (LayoutChecks (..))
 import Aihc.PackagePlan
 import Aihc.PackagePlan.Incompatibility
 import Aihc.PackagePlan.Lock
@@ -34,7 +33,7 @@ import Aihc.PackagePlan.Source (ParsedInterfaceFile (..), bootFileInfo, parseInt
 import Aihc.Parser.Syntax (ImportDecl (..), Module (..))
 import Control.Concurrent (myThreadId)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar, tryPutMVar)
-import Control.Exception (IOException, bracket, onException, try)
+import Control.Exception (IOException, onException, try)
 import Control.Monad (forM_, void)
 import Data.ByteString.Char8 qualified as BSC
 import Data.ByteString.Lazy.Char8 qualified as BLC
@@ -49,9 +48,9 @@ import Data.Text qualified as T
 import Hedgehog (Gen, Property, annotate, assert, cover, forAll, property, success, (===))
 import Hedgehog.Gen qualified as Gen
 import Hedgehog.Range qualified as Range
-import System.Directory (canonicalizePath, createDirectory, createDirectoryIfMissing, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive, removeFile)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, removeFile)
 import System.FilePath ((</>))
-import System.IO (hClose, openTempFile)
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Tasty (defaultMain, testGroup)
 import Test.Tasty.HUnit (Assertion, assertBool, assertEqual, assertFailure, testCase)
 import Test.Tasty.Hedgehog (testProperty)
@@ -689,32 +688,14 @@ test_aliasesBootLibraries = do
 -- has no Hackage.
 test_plansGhcExperimentalStandin :: Assertion
 test_plansGhcExperimentalStandin =
-  withTempDir "aihc-package-plan-experimental" $ \directory -> do
+  withSystemTempDirectory "aihc-package-plan-experimental" $ \directory -> do
     let root = directory </> "root"
     createDirectoryIfMissing True root
     writeFile (root </> "root.cabal") (cabalFile "root" "0.1" [] ["build-depends: base, ghc-experimental"])
     planned <-
       planPackages
-        PlanRequest
-          { requestRoots = [RootLocal root],
-            requestGoals = [],
-            requestExecutables = Nothing,
-            requestTestSuites = False,
-            requestCheckBuildTools = True,
-            requestProjectPackages = Map.empty,
-            requestWholePackages = Set.empty,
-            requestWorkspaces = [],
-            requestHackage = Nothing,
-            requestPlatform = (Linux, X86_64),
-            requestConstraints = [],
-            requestPatches = Nothing,
-            requestCoreLibs = CoreLibsStrict,
-            requestPins = Map.empty,
-            requestLockFile = Nothing,
-            requestLockMode = LockNormal,
-            requestAllowKnownBad = False,
-            requestPkgConfigModules = Nothing,
-            requestVerbose = const (pure ())
+        (defaultPlanRequest (Linux, X86_64) [RootLocal root])
+          { requestCoreLibs = CoreLibsStrict
           }
     rootPlan <- case plannedRoots planned of
       [plan] -> pure plan
@@ -738,22 +719,7 @@ test_aliasesImportPackages = do
               ]
           )
       fileInfo =
-        FileInfo
-          { fileInfoPath = "M.hs",
-            fileInfoName = "M.hs",
-            fileInfoExtensions = [],
-            fileInfoCppOptions = [],
-            fileInfoIncludeDirs = [],
-            fileInfoLanguage = Nothing,
-            fileInfoDependencies = [],
-            fileInfoBuildTools = [],
-            fileInfoPreprocessor = Nothing,
-            fileInfoC2hsHeader = Nothing,
-            fileInfoLiterateFilter = Nothing,
-            fileInfoLayoutChecks = CheckLayout,
-            fileInfoIgnoreAsserts = Nothing,
-            fileInfoUnboxStrictFields = Nothing
-          }
+        plainFileInfo "M.hs" "M.hs"
   parsed <- parseInterfaceBytes "." "." Map.empty fileInfo source
   assertEqual
     "the boot library import names the standin, and the other import is unchanged"
@@ -764,26 +730,11 @@ test_aliasesImportPackages = do
 -- file of the module is beside the source file, and not beside the output.
 test_preprocessedModuleBootFile :: Assertion
 test_preprocessedModuleBootFile =
-  withTempDir "aihc-package-plan-boot" $ \directory -> do
+  withSystemTempDirectory "aihc-package-plan-boot" $ \directory -> do
     let root = directory </> "package"
         output = directory </> "preprocess" </> "src" </> "M.hs"
         fileInfo =
-          FileInfo
-            { fileInfoPath = output,
-              fileInfoName = "src" </> "M.hsc",
-              fileInfoExtensions = [],
-              fileInfoCppOptions = [],
-              fileInfoIncludeDirs = [],
-              fileInfoLanguage = Nothing,
-              fileInfoDependencies = [],
-              fileInfoBuildTools = [],
-              fileInfoPreprocessor = Nothing,
-              fileInfoC2hsHeader = Nothing,
-              fileInfoLiterateFilter = Nothing,
-              fileInfoLayoutChecks = CheckLayout,
-              fileInfoIgnoreAsserts = Nothing,
-              fileInfoUnboxStrictFields = Nothing
-            }
+          plainFileInfo output ("src" </> "M.hsc")
     createDirectoryIfMissing True (root </> "src")
     createDirectoryIfMissing True (directory </> "preprocess" </> "src")
     writeFile (root </> "src" </> "M.hsc") "module M where\n"
@@ -813,22 +764,7 @@ test_literateSourceKeepsCppLines = do
               ]
           )
       fileInfo =
-        FileInfo
-          { fileInfoPath = "M.lhs",
-            fileInfoName = "M.lhs",
-            fileInfoExtensions = [],
-            fileInfoCppOptions = [],
-            fileInfoIncludeDirs = [],
-            fileInfoLanguage = Nothing,
-            fileInfoDependencies = [],
-            fileInfoBuildTools = [],
-            fileInfoPreprocessor = Nothing,
-            fileInfoC2hsHeader = Nothing,
-            fileInfoLiterateFilter = Nothing,
-            fileInfoLayoutChecks = CheckLayout,
-            fileInfoIgnoreAsserts = Nothing,
-            fileInfoUnboxStrictFields = Nothing
-          }
+        plainFileInfo "M.lhs" "M.lhs"
   parsed <- parseInterfaceBytes "." "." Map.empty fileInfo source
   assertEqual
     "CPP keeps only the branch without DEBUG"
@@ -856,22 +792,7 @@ test_literateSourceCodeBlocks = do
               ]
           )
       fileInfo =
-        FileInfo
-          { fileInfoPath = "M.lhs",
-            fileInfoName = "M.lhs",
-            fileInfoExtensions = [],
-            fileInfoCppOptions = [],
-            fileInfoIncludeDirs = [],
-            fileInfoLanguage = Nothing,
-            fileInfoDependencies = [],
-            fileInfoBuildTools = [],
-            fileInfoPreprocessor = Nothing,
-            fileInfoC2hsHeader = Nothing,
-            fileInfoLiterateFilter = Nothing,
-            fileInfoLayoutChecks = CheckLayout,
-            fileInfoIgnoreAsserts = Nothing,
-            fileInfoUnboxStrictFields = Nothing
-          }
+        plainFileInfo "M.lhs" "M.lhs"
   parsed <- parseInterfaceBytes "." "." Map.empty fileInfo source
   assertEqual
     "the imports come from the first code block, and the source parses"
@@ -898,22 +819,7 @@ test_cpphsSourceRunsCpp = do
               ]
           )
       fileInfo =
-        FileInfo
-          { fileInfoPath = "M.cpphs",
-            fileInfoName = "M.cpphs",
-            fileInfoExtensions = [],
-            fileInfoCppOptions = [],
-            fileInfoIncludeDirs = [],
-            fileInfoLanguage = Nothing,
-            fileInfoDependencies = [],
-            fileInfoBuildTools = [],
-            fileInfoPreprocessor = Nothing,
-            fileInfoC2hsHeader = Nothing,
-            fileInfoLiterateFilter = Nothing,
-            fileInfoLayoutChecks = CheckLayout,
-            fileInfoIgnoreAsserts = Nothing,
-            fileInfoUnboxStrictFields = Nothing
-          }
+        plainFileInfo "M.cpphs" "M.cpphs"
   parsed <- parseInterfaceBytes "." "." Map.empty fileInfo source
   assertEqual
     "CPP keeps only the branch without DEBUG, and the source parses"
@@ -1208,7 +1114,7 @@ test_parsesConstraints = do
 -- With the option, the same request gives a plan.
 test_refusesKnownBadPackage :: Assertion
 test_refusesKnownBadPackage =
-  withTempDir "aihc-package-plan" $ \directory -> do
+  withSystemTempDirectory "aihc-package-plan" $ \directory -> do
     let root = directory </> "root"
         mid = directory </> "mid"
         bad = directory </> "cryptonite"
@@ -1217,27 +1123,7 @@ test_refusesKnownBadPackage =
     writeFile (mid </> "mid.cabal") (cabalFile "mid" "1.0" [] ["build-depends: base, cryptonite"])
     writeFile (bad </> "cryptonite.cabal") (cabalFile "cryptonite" "0.30" [] ["build-depends: base"])
     let request =
-          PlanRequest
-            { requestRoots = [RootLocal root],
-              requestGoals = [],
-              requestExecutables = Nothing,
-              requestTestSuites = False,
-              requestCheckBuildTools = True,
-              requestProjectPackages = Map.empty,
-              requestWholePackages = Set.empty,
-              requestWorkspaces = [],
-              requestHackage = Nothing,
-              requestPlatform = (Linux, X86_64),
-              requestConstraints = [],
-              requestPatches = Nothing,
-              requestCoreLibs = CoreLibsFlexible,
-              requestPins = Map.empty,
-              requestLockFile = Nothing,
-              requestLockMode = LockNormal,
-              requestAllowKnownBad = False,
-              requestPkgConfigModules = Nothing,
-              requestVerbose = const (pure ())
-            }
+          defaultPlanRequest (Linux, X86_64) [RootLocal root]
     refused <- try (planPackages request)
     case refused of
       Right _ -> assertFailure "the plan with cryptonite is not refused"
@@ -1251,7 +1137,7 @@ test_refusesKnownBadPackage =
 
 test_plansBuildTools :: Assertion
 test_plansBuildTools =
-  withTempDir "aihc-package-plan" $ \directory -> do
+  withSystemTempDirectory "aihc-package-plan" $ \directory -> do
     let root = directory </> "root"
         dep = directory </> "dep"
         gen = directory </> "gen"
@@ -1265,26 +1151,8 @@ test_plansBuildTools =
       )
     queries <- newHackageQueries (offlineQueries directory)
     let request =
-          PlanRequest
-            { requestRoots = [RootLocal root],
-              requestGoals = [],
-              requestExecutables = Nothing,
-              requestTestSuites = False,
-              requestCheckBuildTools = True,
-              requestProjectPackages = Map.empty,
-              requestWholePackages = Set.empty,
-              requestWorkspaces = [],
-              requestHackage = Just (hackageSourceFor queries),
-              requestPlatform = (Linux, X86_64),
-              requestConstraints = [],
-              requestPatches = Nothing,
-              requestCoreLibs = CoreLibsFlexible,
-              requestPins = Map.empty,
-              requestLockFile = Nothing,
-              requestLockMode = LockNormal,
-              requestAllowKnownBad = False,
-              requestPkgConfigModules = Nothing,
-              requestVerbose = const (pure ())
+          (defaultPlanRequest (Linux, X86_64) [RootLocal root])
+            { requestHackage = Just (hackageSourceFor queries)
             }
     planned <- planPackages request
     depPlan <- maybe (assertFailure "the plan has no dep") pure (Map.lookup (mkPackageName "dep") (plannedPlans planned))
@@ -1327,7 +1195,7 @@ test_plansBuildTools =
 -- executable of its own package.
 test_plansOwnExecutableTool :: Assertion
 test_plansOwnExecutableTool =
-  withTempDir "aihc-package-plan" $ \directory -> do
+  withSystemTempDirectory "aihc-package-plan" $ \directory -> do
     let root = directory </> "root-0.1"
         withTool library =
           cabalFile "root" "0.1" [] (["build-depends: base"] <> library)
@@ -1337,26 +1205,10 @@ test_plansOwnExecutableTool =
     writeFile (root </> "root.cabal") (withTool [])
     queries <- newHackageQueries (offlineQueries directory)
     let request =
-          PlanRequest
-            { requestRoots = [RootLocal root],
-              requestGoals = [],
-              requestExecutables = Just [],
+          (defaultPlanRequest (Linux, X86_64) [RootLocal root])
+            { requestExecutables = Just [],
               requestTestSuites = True,
-              requestCheckBuildTools = True,
-              requestProjectPackages = Map.empty,
-              requestWholePackages = Set.empty,
-              requestWorkspaces = [],
-              requestHackage = Just (hackageSourceFor queries),
-              requestPlatform = (Linux, X86_64),
-              requestConstraints = [],
-              requestPatches = Nothing,
-              requestCoreLibs = CoreLibsFlexible,
-              requestPins = Map.empty,
-              requestLockFile = Nothing,
-              requestLockMode = LockNormal,
-              requestAllowKnownBad = False,
-              requestPkgConfigModules = Nothing,
-              requestVerbose = const (pure ())
+              requestHackage = Just (hackageSourceFor queries)
             }
     planned <- planPackages request
     rootPlan <- case plannedRoots planned of
@@ -1382,7 +1234,7 @@ test_plansOwnExecutableTool =
 -- @--locked@ takes a valid one and refuses a stale one.
 test_plansLocalPackages :: Assertion
 test_plansLocalPackages =
-  withTempDir "aihc-package-plan" $ \directory -> do
+  withSystemTempDirectory "aihc-package-plan" $ \directory -> do
     let root = directory </> "root"
         dep = directory </> "dep"
         lockFile = root </> lockFileName
@@ -1392,26 +1244,10 @@ test_plansLocalPackages =
     writeFile (dep </> "dep.cabal") (cabalFile "dep" "1.0" [] ["build-depends: base"])
     queries <- newHackageQueries (offlineQueries directory)
     let request mode =
-          PlanRequest
-            { requestRoots = [RootLocal root],
-              requestGoals = [],
-              requestExecutables = Nothing,
-              requestTestSuites = False,
-              requestCheckBuildTools = True,
-              requestProjectPackages = Map.empty,
-              requestWholePackages = Set.empty,
-              requestWorkspaces = [],
-              requestHackage = Just (hackageSourceFor queries),
-              requestPlatform = (Linux, X86_64),
-              requestConstraints = [],
-              requestPatches = Nothing,
-              requestCoreLibs = CoreLibsFlexible,
-              requestPins = Map.empty,
+          (defaultPlanRequest (Linux, X86_64) [RootLocal root])
+            { requestHackage = Just (hackageSourceFor queries),
               requestLockFile = Just lockFile,
-              requestLockMode = mode,
-              requestAllowKnownBad = False,
-              requestPkgConfigModules = Nothing,
-              requestVerbose = const (pure ())
+              requestLockMode = mode
             }
     planned <- planPackages (request LockNormal)
     withoutHackage <- planPackages (request LockNormal) {requestHackage = Nothing}
@@ -1451,7 +1287,7 @@ test_plansLocalPackages =
 -- | Use package fixtures in an isolated Hackage cache.
 test_packageLockFixtures :: Assertion
 test_packageLockFixtures =
-  withTempDir "aihc-package-lock" $ \directory -> do
+  withSystemTempDirectory "aihc-package-lock" $ \directory -> do
     let fixtures = "libs/package-plan/test/fixtures/locks"
         cache = hackageDownloadDir (testCache directory)
         -- The answers Hackage would give for dep, cached so that the plan
@@ -1471,28 +1307,12 @@ test_packageLockFixtures =
     queries <- newHackageQueries (offlineQueries directory)
     let lockFile = directory </> lockFileName
         request root mode =
-          PlanRequest
-            { requestRoots = [root],
-              requestGoals = [],
-              requestExecutables = Nothing,
-              requestTestSuites = False,
-              requestCheckBuildTools = True,
-              requestProjectPackages = Map.empty,
-              requestWholePackages = Set.empty,
-              requestWorkspaces = [],
-              requestHackage = Just (hackageSourceFor queries),
-              requestPlatform = (Linux, X86_64),
-              requestConstraints = [],
-              requestPatches = Nothing,
-              requestCoreLibs = CoreLibsFlexible,
-              requestPins = Map.empty,
+          (defaultPlanRequest (Linux, X86_64) [root])
+            { requestHackage = Just (hackageSourceFor queries),
               requestLockFile = case root of
                 RootLocal _ -> Just lockFile
                 RootHackage _ _ -> Nothing,
-              requestLockMode = mode,
-              requestAllowKnownBad = False,
-              requestPkgConfigModules = Nothing,
-              requestVerbose = const (pure ())
+              requestLockMode = mode
             }
     forM_ [Nothing, Just (version "1.0")] $ \requestedVersion -> do
       let hackageRequest = request (RootHackage "dep" requestedVersion) LockNormal
@@ -1589,7 +1409,7 @@ test_packageLockFixtures =
 -- files with these digests.
 test_releasePatches :: Assertion
 test_releasePatches =
-  withTempDir "aihc-release-patches" $ \directory -> do
+  withSystemTempDirectory "aihc-release-patches" $ \directory -> do
     let cache = testCache directory
         archive = hackageDownloadDir cache </> "dep-1.0"
         patches = directory </> "patches"
@@ -1639,26 +1459,11 @@ test_releasePatches =
     let plan patchDirectory = do
           offline <- newOfflineHackageSource cache (const (pure ()))
           planPackages
-            PlanRequest
-              { requestRoots = [RootLocal root],
-                requestGoals = [],
-                requestExecutables = Nothing,
-                requestTestSuites = False,
-                requestCheckBuildTools = True,
-                requestProjectPackages = Map.empty,
-                requestWholePackages = Set.empty,
-                requestWorkspaces = [],
-                requestHackage = Just offline,
-                requestPlatform = (Linux, X86_64),
-                requestConstraints = [],
+            (defaultPlanRequest (Linux, X86_64) [RootLocal root])
+              { requestHackage = Just offline,
                 requestPatches = patchDirectory,
-                requestCoreLibs = CoreLibsFlexible,
-                requestPins = Map.empty,
                 requestLockFile = Just lockFile,
-                requestLockMode = LockUpdateAll,
-                requestAllowKnownBad = False,
-                requestPkgConfigModules = Nothing,
-                requestVerbose = const (pure ())
+                requestLockMode = LockUpdateAll
               }
         planFails what patchDirectory = do
           result <- try (plan patchDirectory)
@@ -1706,26 +1511,8 @@ checkHackageBootLibraryVersion directory queries = do
   writeFile (root </> "root.cabal") (cabalFile "root" "0.1" [] ["build-depends: base, ghc-boot-th"])
   planned <-
     planPackages
-      PlanRequest
-        { requestRoots = [RootLocal root],
-          requestGoals = [],
-          requestExecutables = Nothing,
-          requestTestSuites = False,
-          requestCheckBuildTools = True,
-          requestProjectPackages = Map.empty,
-          requestWholePackages = Set.empty,
-          requestWorkspaces = [],
-          requestHackage = Just (hackageSourceFor queries),
-          requestPlatform = (Linux, X86_64),
-          requestConstraints = [],
-          requestPatches = Nothing,
-          requestCoreLibs = CoreLibsFlexible,
-          requestPins = Map.empty,
-          requestLockFile = Nothing,
-          requestLockMode = LockNormal,
-          requestAllowKnownBad = False,
-          requestPkgConfigModules = Nothing,
-          requestVerbose = const (pure ())
+      (defaultPlanRequest (Linux, X86_64) [RootLocal root])
+        { requestHackage = Just (hackageSourceFor queries)
         }
   assertEqual
     "the version of ghc-boot-th"
@@ -1752,26 +1539,9 @@ checkSolveWithoutArchives cache directory = do
   solution <-
     solvePackages
       descriptions
-      PlanRequest
-        { requestRoots = [RootLocal root],
-          requestGoals = [],
-          requestExecutables = Nothing,
-          requestTestSuites = False,
-          requestCheckBuildTools = False,
-          requestProjectPackages = Map.empty,
-          requestWholePackages = Set.empty,
-          requestWorkspaces = [],
-          requestHackage = Just source,
-          requestPlatform = (Linux, X86_64),
-          requestConstraints = [],
-          requestPatches = Nothing,
-          requestCoreLibs = CoreLibsFlexible,
-          requestPins = Map.empty,
-          requestLockFile = Nothing,
-          requestLockMode = LockNormal,
-          requestAllowKnownBad = False,
-          requestPkgConfigModules = Nothing,
-          requestVerbose = const (pure ())
+      (defaultPlanRequest (Linux, X86_64) [RootLocal root])
+        { requestCheckBuildTools = False,
+          requestHackage = Just source
         }
   assertEqual
     "the version of solo, without its archive"
@@ -1825,7 +1595,7 @@ test_parsesProjectFile = do
 -- its executables.
 test_plansProject :: Assertion
 test_plansProject =
-  withTempDir "aihc-package-project" $ \directory -> do
+  withSystemTempDirectory "aihc-package-project" $ \directory -> do
     let root = directory </> "apps" </> "root"
         dep = directory </> "libs" </> "dep"
     createDirectoryIfMissing True root
@@ -1861,27 +1631,7 @@ test_plansProject =
     assertBool "a test suite the project does not have" (isError (resolve "test:tool"))
     assertBool "a component the package does not have" (isError (resolve "dep:checks"))
     let request =
-          PlanRequest
-            { requestRoots = [RootLocal root],
-              requestGoals = [],
-              requestExecutables = Nothing,
-              requestTestSuites = False,
-              requestCheckBuildTools = True,
-              requestProjectPackages = Map.empty,
-              requestWholePackages = Set.empty,
-              requestWorkspaces = [],
-              requestHackage = Nothing,
-              requestPlatform = (Linux, X86_64),
-              requestConstraints = [],
-              requestPatches = Nothing,
-              requestCoreLibs = CoreLibsFlexible,
-              requestPins = Map.empty,
-              requestLockFile = Nothing,
-              requestLockMode = LockNormal,
-              requestAllowKnownBad = False,
-              requestPkgConfigModules = Nothing,
-              requestVerbose = const (pure ())
-            }
+          defaultPlanRequest (Linux, X86_64) [RootLocal root]
     planned <- planPackages (withProject project request)
     let depPlans = [plan | plan <- Map.elems (plannedPlans planned), planName plan == mkPackageName "dep"]
     assertEqual "the project package is local" [PlanLocal] (map planOrigin depPlans)
@@ -1898,7 +1648,7 @@ test_plansProject =
 -- has only what the command selects.
 test_plansWholeProjectPackages :: Assertion
 test_plansWholeProjectPackages =
-  withTempDir "aihc-package-project-tests" $ \directory -> do
+  withSystemTempDirectory "aihc-package-project-tests" $ \directory -> do
     request <- writeWholeProjectFixture directory
     let plannedNames project = do
           planned <- planPackages (withProject project request)
@@ -1918,7 +1668,7 @@ test_plansWholeProjectPackages =
 -- library has different dependencies for a build and for a test.
 test_installsSelectedComponents :: Assertion
 test_installsSelectedComponents =
-  withTempDir "aihc-package-project-install" $ \directory -> do
+  withSystemTempDirectory "aihc-package-project-install" $ \directory -> do
     request <- writeWholeProjectFixture directory
     writeFile (directory </> "cabal.project.local") "tests: True\n"
     cache <- newDescriptionCache
@@ -1944,7 +1694,7 @@ test_installsSelectedComponents =
 -- missing key.
 test_plansWholeProjectDependency :: Assertion
 test_plansWholeProjectDependency =
-  withTempDir "aihc-package-project-dependency" $ \directory -> do
+  withSystemTempDirectory "aihc-package-project-dependency" $ \directory -> do
     forM_ ["app", "lib", "libtooldep"] $ \name -> createDirectoryIfMissing True (directory </> name)
     writeFile (directory </> "app" </> "app.cabal") (cabalFile "app" "0.1" [] ["build-depends: base, lib"])
     writeFile
@@ -1957,27 +1707,7 @@ test_plansWholeProjectDependency =
     cache <- newDescriptionCache
     project <- loadProject cache (directory </> "cabal.project")
     let request =
-          PlanRequest
-            { requestRoots = [RootLocal (directory </> "app")],
-              requestGoals = [],
-              requestExecutables = Nothing,
-              requestTestSuites = False,
-              requestCheckBuildTools = True,
-              requestProjectPackages = Map.empty,
-              requestWholePackages = Set.empty,
-              requestWorkspaces = [],
-              requestHackage = Nothing,
-              requestPlatform = (Linux, X86_64),
-              requestConstraints = [],
-              requestPatches = Nothing,
-              requestCoreLibs = CoreLibsFlexible,
-              requestPins = Map.empty,
-              requestLockFile = Nothing,
-              requestLockMode = LockNormal,
-              requestAllowKnownBad = False,
-              requestPkgConfigModules = Nothing,
-              requestVerbose = const (pure ())
-            }
+          defaultPlanRequest (Linux, X86_64) [RootLocal (directory </> "app")]
     planned <- planPackages (withProject project request)
     libPlan <- maybe (assertFailure "the plan has no lib") pure (Map.lookup (mkPackageName "lib") (plannedPlans planned))
     assertEqual
@@ -1997,7 +1727,7 @@ test_plansWholeProjectDependency =
 -- continue then.
 test_stopsBackgroundQuestions :: Assertion
 test_stopsBackgroundQuestions =
-  withTempDir "aihc-package-plan" $ \directory -> do
+  withSystemTempDirectory "aihc-package-plan" $ \directory -> do
     let root = directory </> "root"
         queryDirectory = hackageQueryDir (testCache directory)
     createDirectoryIfMissing True root
@@ -2022,26 +1752,8 @@ test_stopsBackgroundQuestions =
                 `onException` tryPutMVar outcome "stopped"
           hackageReleases source name
         request =
-          PlanRequest
-            { requestRoots = [RootLocal root],
-              requestGoals = [],
-              requestExecutables = Nothing,
-              requestTestSuites = False,
-              requestCheckBuildTools = True,
-              requestProjectPackages = Map.empty,
-              requestWholePackages = Set.empty,
-              requestWorkspaces = [],
-              requestHackage = Just source {hackageReleases = releases},
-              requestPlatform = (Linux, X86_64),
-              requestConstraints = [],
-              requestPatches = Nothing,
-              requestCoreLibs = CoreLibsFlexible,
-              requestPins = Map.empty,
-              requestLockFile = Nothing,
-              requestLockMode = LockNormal,
-              requestAllowKnownBad = False,
-              requestPkgConfigModules = Nothing,
-              requestVerbose = const (pure ())
+          (defaultPlanRequest (Linux, X86_64) [RootLocal root])
+            { requestHackage = Just source {hackageReleases = releases}
             }
     planned <- try (planPackages request)
     case planned of
@@ -2053,31 +1765,13 @@ test_stopsBackgroundQuestions =
 
 test_coreLibsMode :: Assertion
 test_coreLibsMode =
-  withTempDir "aihc-package-core-libs" $ \directory -> do
+  withSystemTempDirectory "aihc-package-core-libs" $ \directory -> do
     let root = directory </> "root"
     createDirectoryIfMissing True root
     writeFile (root </> "root.cabal") (cabalFile "root" "0.1" [] ["build-depends: base <4, template-haskell ==2.21.*"])
     let request mode =
-          PlanRequest
-            { requestRoots = [RootLocal root],
-              requestGoals = [],
-              requestExecutables = Nothing,
-              requestTestSuites = False,
-              requestCheckBuildTools = True,
-              requestProjectPackages = Map.empty,
-              requestWholePackages = Set.empty,
-              requestWorkspaces = [],
-              requestHackage = Nothing,
-              requestPlatform = (Linux, X86_64),
-              requestConstraints = [],
-              requestPatches = Nothing,
-              requestCoreLibs = mode,
-              requestPins = Map.empty,
-              requestLockFile = Nothing,
-              requestLockMode = LockNormal,
-              requestAllowKnownBad = False,
-              requestPkgConfigModules = Nothing,
-              requestVerbose = const (pure ())
+          (defaultPlanRequest (Linux, X86_64) [RootLocal root])
+            { requestCoreLibs = mode
             }
     strict <- try (planPackages (request CoreLibsStrict)) :: IO (Either IOException PlannedPackages)
     assertBool "a strict plan fails" (either (const True) (const False) strict)
@@ -2103,40 +1797,9 @@ writeWholeProjectFixture directory = do
     writeFile (directory </> name </> (name <> ".cabal")) (cabalFile name "1.0" [] ["build-depends: base"])
   writeFile (directory </> "cabal.project") "packages: root tooldep testdep\n"
   pure
-    PlanRequest
-      { requestRoots = [RootLocal root],
-        requestGoals = [],
-        requestExecutables = Just [],
-        requestTestSuites = False,
-        requestCheckBuildTools = True,
-        requestProjectPackages = Map.empty,
-        requestWholePackages = Set.empty,
-        requestWorkspaces = [],
-        requestHackage = Nothing,
-        requestPlatform = (Linux, X86_64),
-        requestConstraints = [],
-        requestPatches = Nothing,
-        requestCoreLibs = CoreLibsFlexible,
-        requestPins = Map.empty,
-        requestLockFile = Nothing,
-        requestLockMode = LockNormal,
-        requestAllowKnownBad = False,
-        requestPkgConfigModules = Nothing,
-        requestVerbose = const (pure ())
+    (defaultPlanRequest (Linux, X86_64) [RootLocal root])
+      { requestExecutables = Just []
       }
 
 -- | A fresh directory under the system temporary directory, removed
 -- afterwards. The temporary file only reserves a unique name.
-withTempDir :: String -> (FilePath -> IO a) -> IO a
-withTempDir prefix action = do
-  tmp <- getTemporaryDirectory
-  bracket
-    ( do
-        (path, handle) <- openTempFile tmp prefix
-        hClose handle
-        removeFile path
-        createDirectory path
-        pure path
-    )
-    removeDirectoryRecursive
-    action

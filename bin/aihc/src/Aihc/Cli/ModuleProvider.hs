@@ -38,6 +38,7 @@ module Aihc.Cli.ModuleProvider
     providerPackageRoots,
     providerForeignCode,
     providerResolved,
+    providerResolvedOf,
     providerWiredModules,
     providerTyped,
     providerTypedDigests,
@@ -60,7 +61,8 @@ import Aihc.Fc (interfaceFileName)
 import Aihc.Fc qualified as Fc
 import Aihc.Resolve (Builtins, Exports, ModuleExports, ModuleKey (..), Package (..), PackageId (..), moduleExportsFromList, moduleExportsWithOrigins, packageIdText)
 import Aihc.Tc (CompleteSet (..), DataFamilyInstanceInfo (..), FactEnv, InstanceFacts, InstanceInfo (..), MergeCheck (..), ModuleOrigin, TcInterface (..), TypeFamilyInstanceInfo (..), factEnvFromInstanceFacts, instanceFactsFromInterface, mergeTcInterfaces, tcInterfaceDataFamilyInstances, tcInterfaceInstances, tcInterfaceTypeFamilyInstances)
-import Aihc.Tc.Types (tyConModuleName, tyConPackageId)
+import Aihc.Tc.Types (TcModuleIdentity (..), tyConModuleIdentity)
+import Aihc.Util.Parallel (parallelMapIO)
 import Control.Exception (evaluate)
 import Control.Monad (forM, unless)
 import Data.ByteString qualified as BS
@@ -68,7 +70,7 @@ import Data.Containers.ListUtils (nubOrd)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Aihc.Util.Parallel (parallelMapIO)
+import Data.Maybe (fromMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -78,7 +80,7 @@ import System.FilePath (pathSeparator, (</>))
 import System.IO.Unsafe (unsafeInterleaveIO)
 
 -- | The package and module that declare an instance.
-type InstanceProvider = (PackageId, Text)
+type InstanceProvider = TcModuleIdentity
 
 -- | Where the package of each identity is. The instances a module sees can
 -- come from a package below the dependencies of its own package.
@@ -250,7 +252,9 @@ importedFactEnv modules =
 -- | The modules of the dependency packages, by name, and their facts on
 -- request.
 data ModuleProvider = ModuleProvider
-  { providerModules :: !(Map Text [Package]),
+  { -- | The packages that expose each module, with the resolve facts of the
+    -- module there. A package that is not available has no facts.
+    providerModules :: !(Map Text [(Package, Maybe (IO ResolvedModuleFacts))]),
     providerResolved :: ModuleKey -> IO ResolvedModuleFacts,
     -- | Find the modules that the compiler uses itself with the given
     -- action, one time for the provider. Each unit of a package uses the
@@ -281,14 +285,11 @@ data ModuleProvider = ModuleProvider
 interfaceInstanceProviders :: TcInterface -> Set InstanceProvider
 interfaceInstanceProviders interface =
   Set.fromList
-    ( map (first PackageId . iiDictOrigin) (tcInterfaceInstances interface)
-        <> map (tyConOrigin . dfiiRepresentationTyCon) (tcInterfaceDataFamilyInstances interface)
+    ( map iiDictOrigin (tcInterfaceInstances interface)
+        <> map (tyConModuleIdentity . dfiiRepresentationTyCon) (tcInterfaceDataFamilyInstances interface)
         <> map tfiiOrigin (tcInterfaceTypeFamilyInstances interface)
         <> map completeSetOrigin (Set.toList (tcInterfaceCompleteSets interface))
     )
-  where
-    first transform (left, right) = (transform left, right)
-    tyConOrigin tyCon = (tyConPackageId tyCon, tyConModuleName tyCon)
 
 -- | The resolve facts of some modules of the dependency packages.
 data ResolvedModules = ResolvedModules
@@ -308,9 +309,12 @@ data WiredModules = WiredModules
 resolvedModules :: ModuleProvider -> [(ModuleKey, ResolvedModuleFacts)] -> ResolvedModules
 resolvedModules provider facts =
   ResolvedModules facts $
-    moduleExportsWithOrigins
-      [(key, providerModuleOrigin provider key) | (key, _) <- facts]
-      (moduleExportsFromList [(key, resolvedModuleScope found) | (key, found) <- facts])
+    -- Only a reexport has an origin that is not its own key.
+    if Map.null (providerReexports provider)
+      then exports
+      else moduleExportsWithOrigins [(key, providerModuleOrigin provider key) | (key, _) <- facts] exports
+  where
+    exports = moduleExportsFromList [(key, resolvedModuleScope found) | (key, found) <- facts]
 
 -- | The names of the modules that the dependency packages expose.
 providerModuleNames :: ModuleProvider -> [Text]
@@ -318,7 +322,15 @@ providerModuleNames = Map.keys . providerModules
 
 -- | The dependency packages that expose a module of the name.
 providerPackagesOf :: ModuleProvider -> Text -> [Package]
-providerPackagesOf provider name = Map.findWithDefault [] name (providerModules provider)
+providerPackagesOf provider name = map fst (Map.findWithDefault [] name (providerModules provider))
+
+-- | The dependency packages that expose a module of the name, each with
+-- 'providerResolved' of the module.
+providerResolvedOf :: ModuleProvider -> Text -> [(Package, IO ResolvedModuleFacts)]
+providerResolvedOf provider name =
+  [ (package, fromMaybe (providerResolved provider (ModuleKey package name)) facts)
+  | (package, facts) <- Map.findWithDefault [] name (providerModules provider)
+  ]
 
 -- | The original package unit and module of an import.
 providerModuleOrigin :: ModuleProvider -> ModuleKey -> (PackageId, Text)
@@ -419,7 +431,6 @@ newModuleProvider indexOf cache locator dependencies = do
         case source of
           StorePackage _ _ -> Nothing
           GraphPackage {graphForeignCode} -> Just graphForeignCode
-      modules = LazyMap.map (map fst) moduleSources
       locate packageId' =
         maybe
           (ioError (userError ("The package unit is not available: " <> T.unpack (packageIdText packageId'))))
@@ -525,7 +536,7 @@ newModuleProvider indexOf cache locator dependencies = do
                 bound <- typeImportsUniqueBound <$> moduleImports directory directoryKey member
                 memberInterface <- lazyInterface member
                 pure ((member, identity), ModuleFacts memberInterface bound (indexOf memberInterface))
-              imports <- forM (typeImportsModules imported) $ \(importIdentity, importName) -> do
+              imports <- forM (typeImportsModules imported) $ \(TcModuleIdentity importIdentity importName) -> do
                 importSource <- locate importIdentity
                 typedAt importIdentity importSource importName
               -- A module of a SOURCE import can be above this module. Thus
@@ -540,7 +551,7 @@ newModuleProvider indexOf cache locator dependencies = do
               evaluate (TypedModuleFacts interface reach bootFacts (moduleTypeDigests digests) providers True)
       -- Many units of a package see the same providers.
       instanceFacts providers = instanceMemo providers $ do
-        let byPackage = Map.fromListWith (<>) [(packageId', [name]) | (packageId', name) <- Set.toList providers]
+        let byPackage = Map.fromListWith (<>) [(packageId', [name]) | TcModuleIdentity packageId' name <- Set.toList providers]
         interfaces <- forM (Map.toList byPackage) $ \(packageId', names) -> do
           source <- locate packageId'
           case source of
@@ -554,7 +565,7 @@ newModuleProvider indexOf cache locator dependencies = do
         evaluate (instanceFactsFromInterface (mergeTcInterfaces TrustMergedFacts (concat interfaces)))
   pure
     ModuleProvider
-      { providerModules = modules,
+      { providerModules = moduleSources,
         providerResolved = resolved,
         providerWiredModules = wiredMemo (),
         providerTyped = typed,

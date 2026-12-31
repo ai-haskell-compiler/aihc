@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE UnboxedTuples #-}
@@ -30,12 +31,11 @@ module Aihc.Cli.ResolveArtifact
   )
 where
 
-import Aihc.Cbor.Buffer (byteBufferSize, newByteBufferOf, putArray, putText, putTexts, putWord, takeByteBuffer)
+import Aihc.Cbor.Buffer (appendAtMost, byteBufferSize, newByteBufferOf, putArray, putText, putTexts, takeByteBuffer)
 import Aihc.Parser.Syntax (FixityAssoc (..))
 import Aihc.Resolve (Entity (..), ExportTables (..), Exports, GlobalName (..), LocalId (..), OperatorFixity (..), PackageId (..), ResolutionNamespace (..), exportsFromTables, exportsTables)
-import Control.Monad (forM_)
-import Control.Monad.ST (ST, runST)
-import Data.Array.Byte (ByteArray (..))
+import Control.Monad.ST (runST)
+import Data.Array.Byte (ByteArray (..), MutableByteArray (..))
 import Data.Bits (shiftL, shiftR, xor, (.&.), (.|.))
 import Data.ByteString qualified as BS
 import Data.ByteString.Short qualified as SBS
@@ -49,8 +49,8 @@ import Data.Text qualified as T
 import Data.Text.Internal qualified as TI
 import Data.Text.Internal.Validate (isValidUtf8ByteArray)
 import Data.Text.Unsafe (lengthWord8)
-import Data.Word (Word64)
-import GHC.Exts (ByteArray#, Int (I#), Int#, Word (W#), indexWord8Array#, isTrue#, sizeofByteArray#, word8ToWord#, (+#), (<#), (>=#))
+import GHC.Exts (ByteArray#, Int (I#), Int#, MutableByteArray#, State#, Word (W#), indexWord8Array#, int2Word#, isTrue#, sizeofByteArray#, word8ToWord#, wordToWord8#, writeWord8Array#, (+#), (<#), (>=#))
+import GHC.ST (ST (ST))
 
 -- | What the store keeps of one module after name resolution: what the
 -- module exports, as the modules that import it see it.
@@ -77,82 +77,87 @@ artifactKind :: Text
 artifactKind = "aihc-resolve"
 
 -- | The package identity, the module, and the namespace of an entity.
-type Origin = (Text, Text, Word64)
+type Origin = (Text, Text, Int)
 
 -- | The bytes of the artifact, and the number of bytes before the exports.
 encodeParts :: Text -> ExportTables -> (BS.ByteString, Int)
 encodeParts moduleName tables = runST (writeParts moduleName tables)
 
-writeParts :: forall s. Text -> ExportTables -> ST s (BS.ByteString, Int)
+writeParts :: Text -> ExportTables -> ST s (BS.ByteString, Int)
 writeParts moduleName tables = do
   -- Most artifacts have less than one thousand bytes.
-  buffer <- newByteBufferOf 1024
+  buffer <- newByteBufferOf (1024 + numberSpace)
   putArray buffer 3
   putText buffer artifactKind
   putText buffer moduleName
   headerSize <- byteBufferSize buffer
-  let number = putWord buffer
-      signed value = number (signedNumber value)
-      array size = putArray buffer (fromIntegral size)
-      text value = number (numberIn textSet value)
-      -- The number of the items of all entries, then the entries.
-      table :: Int -> Map key value -> (key -> value -> ST s ()) -> ST s ()
-      table size entries entry = do
-        array (size + 1)
-        number (fromIntegral (Map.size entries))
-        Map.foldrWithKey (\key value rest -> entry key value *> rest) (pure ()) entries
-      named entries = do
-        array (3 * Map.size entries + 1)
-        number (fromIntegral (Map.size entries))
-        namedEntries 0 texts Nothing (Map.toAscList entries)
-      -- The texts and the keys have the same order, thus one walk gives the
-      -- numbers of all the keys. The entities of a module almost always
-      -- come one after the other, thus the walk keeps the last origin.
-      namedEntries :: Word64 -> [Text] -> Maybe LastOrigin -> [(Text, Entity)] -> ST s ()
-      namedEntries key (candidate : others) previous entries@((name, entity) : rest)
-        | candidate /= name = namedEntries (key + 1) others previous entries
-        | otherwise = do
-            number key
-            case entity of
-              -- Most of the entities have the name of the key.
-              EntityGlobal global | globalNameText global == name -> do
-                let found = case previous of
-                      Just (LastOrigin other _) | sameOrigin other global -> previous
-                      _ -> Just (LastOrigin global (originNumber global))
-                forM_ found $ \(LastOrigin _ position) -> number position
-                number key
-                namedEntries (key + 1) others found rest
-              _ -> writeEntity entity *> namedEntries (key + 1) others previous rest
-      namedEntries _ _ _ _ = pure ()
-      members entries = table (Map.foldl' (\size names -> size + 2 + length names) 0 entries) entries $ \name names -> do
-        text name
-        number (fromIntegral (length names))
-        mapM_ text names
-      fixities entries = table (3 * Map.size entries) entries $ \name (OperatorFixity association precedence) -> do
-        text name
-        number (fixityTag association)
-        signed precedence
-      origin global = number (originNumber global)
-      writeEntity entity = case entity of
-        EntitySyntax -> number 0 *> number 0
-        EntityLocal (LocalId unique) -> number 1 *> signed unique
-        EntityGlobal global -> origin global *> text (globalNameText global)
-  array (12 :: Int)
+  putArray buffer 12
   putTexts buffer texts
-  array (Set.size textSet)
-  mapM_ (number . fromIntegral . lengthWord8) texts
-  array (3 * Set.size origins)
-  forM_ (Set.toAscList origins) $ \(package, modu, namespace) -> text package *> text modu *> number namespace
-  named (exportTableTerms tables)
-  named (exportTableTypes tables)
-  mapM_ members memberTables
-  fixities (exportTableFixities tables)
-  fixities (exportTableTypeFixities tables)
-  let classes = exportTableMethodClasses tables
-  table (4 * Map.size classes) classes $ \method resolvedClass -> writeEntity method *> writeEntity resolvedClass
+  appendAtMost buffer numberSpace (runPut numbers)
   bytes <- takeByteBuffer buffer
   pure (bytes, headerSize)
   where
+    -- A number has at most nine bytes.
+    numberSpace = 9 * numberCount
+    numberCount =
+      -- The start of each array, and the number of the entries of a table.
+      32
+        + Set.size textSet
+        + 3 * Set.size origins
+        + 3 * (Map.size (exportTableTerms tables) + Map.size (exportTableTypes tables))
+        + sum (map memberCount memberTables)
+        + 3 * (Map.size (exportTableFixities tables) + Map.size (exportTableTypeFixities tables))
+        + 4 * Map.size (exportTableMethodClasses tables)
+    numbers =
+      putArrayOf (Set.size textSet)
+        <> putEach (putNumber . lengthWord8) texts
+        <> putArrayOf (3 * Set.size origins)
+        <> putEach (\(package, modu, namespace) -> putTextNumber package <> putTextNumber modu <> putNumber namespace) (Set.toAscList origins)
+        <> putNamed (exportTableTerms tables)
+        <> putNamed (exportTableTypes tables)
+        <> putEach putMembers memberTables
+        <> putFixities (exportTableFixities tables)
+        <> putFixities (exportTableTypeFixities tables)
+        <> putTable (4 * Map.size classes) (\method resolvedClass -> putEntity method <> putEntity resolvedClass) classes
+    classes = exportTableMethodClasses tables
+    putTextNumber text = putNumber (numberIn textSet text)
+    putMembers entries =
+      putTable (memberCount entries) (\name names -> putTextNumber name <> putNumber (length names) <> putEach putTextNumber names) entries
+    memberCount = Map.foldl' (\size names -> size + 2 + length names) 0
+    putFixities entries =
+      putTable (3 * Map.size entries) (\name (OperatorFixity association precedence) -> putTextNumber name <> putNumber (fixityTag association) <> putSigned precedence) entries
+    putEntity entity = case entity of
+      EntitySyntax -> putNumber 0 <> putNumber 0
+      EntityLocal (LocalId unique) -> putNumber 1 <> putSigned unique
+      EntityGlobal global -> putNumber (originNumber global) <> putTextNumber (globalNameText global)
+    -- The texts and the keys have the same order, thus one walk gives the
+    -- numbers of all the keys. The entities of a module almost always come
+    -- one after the other, thus the walk keeps the last origin.
+    putNamed :: Map Text Entity -> Put s
+    putNamed entries =
+      putArrayOf (3 * Map.size entries + 1)
+        <> putNumber (Map.size entries)
+        <> Put (\memory target state -> case walkNamed memory entries (NamedPlace 0 texts Nothing) target state of (# state', target', _ #) -> (# state', target' #))
+    walkNamed :: MutableByteArray# s -> Map Text Entity -> NamedPlace -> Int# -> State# s -> (# State# s, Int#, NamedPlace #)
+    walkNamed _ MapInternal.Tip place target state = (# state, target, place #)
+    walkNamed memory (MapInternal.Bin _ name entity smaller larger) place target state =
+      case walkNamed memory smaller place target state of
+        (# state1, target1, NamedPlace first candidates previous #) -> case findText name first candidates of
+          FoundText key others -> case entity of
+            -- Most of the entities have the name of the key.
+            EntityGlobal global
+              | globalNameText global == name ->
+                  let !found = case previous of
+                        Just (LastOrigin other _) | sameOrigin other global -> previous
+                        _ -> Just (LastOrigin global (originNumber global))
+                      !position = maybe 0 (\(LastOrigin _ number) -> number) found
+                      !(Put write) = putNumber key <> putNumber position <> putNumber key
+                   in case write memory target1 state1 of
+                        (# state2, target2 #) -> walkNamed memory larger (NamedPlace (key + 1) others found) target2 state2
+            _ ->
+              let !(Put write) = putNumber key <> putEntity entity
+               in case write memory target1 state1 of
+                    (# state2, target2 #) -> walkNamed memory larger (NamedPlace (key + 1) others previous) target2 state2
     memberTables = [exportTableConstructors tables, exportTableRecordFields tables, exportTableMethods tables, exportTableAssociatedTypes tables]
     classEntities = concat [[method, resolvedClass] | (method, resolvedClass) <- Map.toList (exportTableMethodClasses tables)]
     originNumber global = 2 + numberIn origins (entityOrigin global)
@@ -184,7 +189,99 @@ writeParts moduleName tables = do
       | otherwise = Set.insert value found
 
 -- | An entity, and the number of its origin.
-data LastOrigin = LastOrigin !GlobalName !Word64
+data LastOrigin = LastOrigin !GlobalName !Int
+
+-- | The place of the walk of 'putNamed': the number of the next text, the
+-- texts from this number, and the last origin.
+data NamedPlace = NamedPlace !Int ![Text] !(Maybe LastOrigin)
+
+-- | The number of a text, and the texts after it.
+data FoundText = FoundText !Int ![Text]
+
+-- | Find a text in a list. The number is the number of the first text.
+findText :: Text -> Int -> [Text] -> FoundText
+findText name = go
+  where
+    go !number (candidate : others)
+      | candidate == name = FoundText number others
+      | otherwise = go (number + 1) others
+    go _ [] = error "encodeResolveArtifact: a name has no text"
+
+-- | An action that writes at a place, and that gives the place after the
+-- last byte. It makes no heap object for a number, because an artifact has
+-- a number for almost each byte.
+newtype Put s = Put (MutableByteArray# s -> Int# -> State# s -> (# State# s, Int# #))
+
+instance Semigroup (Put s) where
+  Put first <> Put second = Put $ \memory target state -> case first memory target state of
+    (# state', target' #) -> second memory target' state'
+  {-# INLINE (<>) #-}
+
+runPut :: Put s -> MutableByteArray s -> Int -> ST s Int
+runPut (Put write) (MutableByteArray memory) (I# target) = ST $ \state -> case write memory target state of
+  (# state', target' #) -> (# state', I# target' #)
+
+-- | Write a number that is not negative.
+putNumber :: Int -> Put s
+putNumber = putItem 0
+{-# INLINE putNumber #-}
+
+putArrayOf :: Int -> Put s
+putArrayOf = putItem 0x80
+{-# INLINE putArrayOf #-}
+
+-- | Write the start of an item in the shortest form. The first argument is
+-- the major type, in the highest bits of a byte.
+putItem :: Int -> Int -> Put s
+putItem major value = Put (\memory target state -> writeItem major value memory target state)
+{-# INLINE putItem #-}
+
+writeItem :: Int -> Int -> MutableByteArray# s -> Int# -> State# s -> (# State# s, Int# #)
+writeItem !major !value memory target state
+  | word < 24 = (# writeByte memory target (major + value) state, target +# 1# #)
+  | word <= 0xFF = sized 24 1
+  | word <= 0xFFFF = sized 25 2
+  | word <= 0xFFFFFFFF = sized 26 4
+  | otherwise = sized 27 8
+  where
+    word = fromIntegral value :: Word
+    sized form count = writeBytes count value memory (target +# 1#) (writeByte memory target (major + form) state)
+
+-- | Write the given number of the lowest bytes of a number, the most
+-- significant byte first.
+writeBytes :: Int -> Int -> MutableByteArray# s -> Int# -> State# s -> (# State# s, Int# #)
+writeBytes !count !value memory target state
+  | count <= 0 = (# state, target #)
+  | otherwise = writeBytes (count - 1) value memory (target +# 1#) (writeByte memory target (value `shiftR` (8 * (count - 1))) state)
+
+-- | Write the lowest eight bits of a number.
+writeByte :: MutableByteArray# s -> Int# -> Int -> State# s -> State# s
+writeByte memory target (I# value) = writeWord8Array# memory target (wordToWord8# (int2Word# value))
+{-# INLINE writeByte #-}
+
+-- | Write a signed number. The least significant bit is the sign.
+putSigned :: Int -> Put s
+putSigned value = putNumber ((value `shiftL` 1) `xor` (value `shiftR` 63))
+
+putEach :: (value -> Put s) -> [value] -> Put s
+putEach put values = Put (go values)
+  where
+    go [] _ target state = (# state, target #)
+    go (value : rest) memory target state = case put value of
+      Put write -> case write memory target state of
+        (# state', target' #) -> go rest memory target' state'
+{-# INLINE putEach #-}
+
+-- | Write the size of a table, the number of its entries, and the entries.
+putTable :: Int -> (key -> value -> Put s) -> Map key value -> Put s
+putTable size put entries = putArrayOf (size + 1) <> putNumber (Map.size entries) <> Put (go entries)
+  where
+    go MapInternal.Tip _ target state = (# state, target #)
+    go (MapInternal.Bin _ key value smaller larger) memory target state = case go smaller memory target state of
+      (# state1, target1 #) -> case put key value of
+        Put write -> case write memory target1 state1 of
+          (# state2, target2 #) -> go larger memory target2 state2
+{-# INLINE putTable #-}
 
 -- | The origins of some entities, and the last entity.
 data Origins = Origins !(Set.Set Origin) !(Maybe GlobalName)
@@ -197,23 +294,19 @@ sameOrigin left right =
     && globalNamePackage left == globalNamePackage right
 
 -- | The position of a member of a set.
-numberIn :: (Ord key) => Set.Set key -> key -> Word64
-numberIn members key = fromIntegral (Set.findIndex key members)
+numberIn :: (Ord key) => Set.Set key -> key -> Int
+numberIn members key = Set.findIndex key members
 
 entityOrigin :: GlobalName -> Origin
 entityOrigin global = (packageIdText (globalNamePackage global), globalNameModule global, namespaceTag (globalNameNamespace global))
 
--- | A signed number. The least significant bit is the sign.
-signedNumber :: Int -> Word64
-signedNumber value = fromIntegral ((value `shiftL` 1) `xor` (value `shiftR` 63))
-
-namespaceTag :: ResolutionNamespace -> Word64
+namespaceTag :: ResolutionNamespace -> Int
 namespaceTag namespace = case namespace of
   ResolutionNamespaceTerm -> 0
   ResolutionNamespaceType -> 1
   ResolutionNamespaceModule -> 2
 
-fixityTag :: FixityAssoc -> Word64
+fixityTag :: FixityAssoc -> Int
 fixityTag association = case association of
   Infix -> 0
   InfixL -> 1
@@ -282,7 +375,7 @@ getTexts blob@(TI.Text array start size) = go
       | otherwise = do
           length' <- getNumber
           require (length' <= size - offset && characterStart blob offset)
-          let text = TI.text array (start + offset) length'
+          let !text = TI.text array (start + offset) length'
           rest <- go (offset + length') (remaining - 1)
           pure (text : rest)
 
@@ -398,26 +491,29 @@ getMany count reader
 
 -- | The first item of a CBOR value with the given major type.
 getItem :: Int -> Reader Int
-getItem major = Reader (readItem major)
+getItem major = Reader $ \array position -> case readItem major array position of
+  (# next, item #) -> (# next, I# item #)
 {-# INLINE getItem #-}
 
-readItem :: Int -> ByteArray# -> Int# -> (# Int#, Int #)
+-- | The position after the item, and the item. The two results are not heap
+-- objects, because an artifact has a number for almost each byte.
+readItem :: Int -> ByteArray# -> Int# -> (# Int#, Int# #)
 readItem major array position
-  | isTrue# (position >=# size) || initial `shiftR` 5 /= major = (# -1#, 0 #)
-  | info < 24 = (# position +# 1#, info #)
+  | isTrue# (position >=# size) || initial `shiftR` 5 /= major = (# -1#, 0# #)
+  | info < 24 = let !(I# item) = info in (# position +# 1#, item #)
   | info == 24 = more 1# 0 (position +# 1#)
   | info == 25 = more 2# 0 (position +# 1#)
   | info == 26 = more 4# 0 (position +# 1#)
   | info == 27 = more 8# 0 (position +# 1#)
-  | otherwise = (# -1#, 0 #)
+  | otherwise = (# -1#, 0# #)
   where
     size = sizeofByteArray# array
     byteAt offset = fromIntegral (W# (word8ToWord# (indexWord8Array# array offset))) :: Int
     initial = byteAt position
     info = initial .&. 31
     more count total offset
-      | isTrue# (count <# 1#) = if total < 0 then (# -1#, 0 #) else (# offset, total #)
-      | isTrue# (offset >=# size) = (# -1#, 0 #)
+      | isTrue# (count <# 1#) = let !(I# item) = total in if total < 0 then (# -1#, 0# #) else (# offset, item #)
+      | isTrue# (offset >=# size) = (# -1#, 0# #)
       | otherwise = let !next = (total `shiftL` 8) .|. byteAt offset in more (count +# -1#) next (offset +# 1#)
 
 getHeader :: Int -> Int -> Reader ()

@@ -29,7 +29,6 @@
 module Aihc.Cli.CacheRemote
   ( Remote (..),
     openRemote,
-    directoryRemote,
     streamRemote,
     serveStream,
     StoreOperations (..),

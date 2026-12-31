@@ -205,6 +205,13 @@ On each host, the compiler gives Clang macOS 12.0 as the oldest macOS for
 the objects. macOS 12 is the first macOS on which the linker writes chained
 fixups, which are smaller than the older rebase opcodes.
 
+On a host that is not ARM64 Linux, `linux-arm64` needs a Clang that has the C
+library and the linker of that target. `AIHC_LINUX_ARM64_CLANG` selects this
+Clang. For example, it can name the `aarch64-unknown-linux-gnu-clang` wrapper
+of the Nix package set `pkgsCross.aarch64-multiplatform`. Without the
+variable, the compiler uses `clang`. The variable has no effect on the other
+targets.
+
 `aihc link-exe` finishes the bundle on a host that has the linker for the
 target, such as a Mac for `apple-arm64` objects compiled on Linux:
 
@@ -257,7 +264,7 @@ A `--lto` build also reads the `core.fc` files back, because it merges them into
 A `core.fc` file is in the binary System FC format of `Aihc.Fc.Binary`.
 To show a `core.fc` file in the System FC text format, use `aihc-dev fc-print FILE`.
 
-`apple-arm64` and `linux-amd64` have no such source, because their backends write the object themselves.
+`apple-arm64`, `linux-amd64`, and `linux-arm64` have no such source, because their backends write the object themselves.
 `--keep-native` keeps the Lir text there, which is the same file `--keep-lir` keeps.
 
 A `--lto` build compiles the merged program rather than the modules, so `--keep-grin`, `--keep-lir` and `--keep-native` keep the output of that program under `lto/program`, and `--keep-core` keeps the merged System FC there as well as the System FC of each module.
@@ -277,7 +284,7 @@ No pass reads the level.
 See `docs/optimization.md` for the design.
 The level is also the level Clang receives.
 Clang gets it for the C sources of a package and for the `CFLAGS` of a configure script.
-The GRIN passes, the Lir lowering, and the object backends of `apple-arm64` and `linux-amd64` do not read the level.
+The GRIN passes, the Lir lowering, and the object backends of `apple-arm64`, `linux-amd64`, and `linux-arm64` do not read the level.
 `-O2` and `-Os` also compile the whole program at once, as `--lto` does.
 `-O0` and `-O1` compile each module to its own object.
 See "Whole-program compilation" below.

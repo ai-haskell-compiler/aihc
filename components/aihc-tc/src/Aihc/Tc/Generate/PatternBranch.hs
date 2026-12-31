@@ -27,7 +27,7 @@ solvePatternBranch sourceSpan patternCheck bodyWanteds
       pure (patternWanteds patternCheck <> bodyWanteds)
   | otherwise = do
       let givens = pcGivenCts patternCheck
-      when (any (isEqPred . ctPred) givens) noteGivenBranch
+      when (any (isEqualityPred . ctPred) givens) noteGivenBranch
       level <- getTcLevel
       pure
         WantedConstraints
@@ -43,10 +43,6 @@ solvePatternBranch sourceSpan patternCheck bodyWanteds
                   }
               ]
           }
-  where
-    isEqPred predicate = case predicate of
-      EqPred {} -> True
-      _ -> False
 
 -- | Each skolem of a pattern that the givens make equal to a type with no
 -- skolem of the pattern. The type comes from the enclosing scope, so a

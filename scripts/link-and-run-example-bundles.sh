@@ -28,6 +28,7 @@ target=$(<"$bundles/target")
 case "$target" in
 apple-arm64) triple=arm64-apple-darwin ;;
 linux-amd64) triple=x86_64-unknown-linux-gnu ;;
+linux-arm64) triple=aarch64-unknown-linux-gnu ;;
 *)
 	echo "unsupported bundle target: $target" >&2
 	exit 2

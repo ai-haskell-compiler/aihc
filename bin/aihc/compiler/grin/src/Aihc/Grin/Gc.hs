@@ -49,20 +49,7 @@ data GcGrinProgram = GcGrinProgram
 
 -- | Make the fixed GC-GRIN unit for the executable entry archive.
 entryGcProgram :: Either CpsGrinError GcGrinProgram
-entryGcProgram =
-  lowerGc
-    <$> toCpsGrin
-      GrinProgram
-        { grinConstructors = [],
-          grinPrimitives = [],
-          grinExternFunctions = [],
-          grinExportedFunctions = [],
-          grinSourceLocations = Map.empty,
-          grinImportedConstructors = Map.empty,
-          grinForeignCalls = [],
-          grinGlobals = [],
-          grinFunctions = []
-        }
+entryGcProgram = lowerGc <$> toCpsGrin emptyGrinProgram
 
 -- | Insert allocations and normalize nursery reservations. Give each safepoint explicit live
 -- roots and fresh SSA names for roots that collection can relocate.

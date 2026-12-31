@@ -27,15 +27,16 @@ pretty precedence names next term =
     Free variable -> variableName variable
     Global name -> name
     Universe level -> "U " <> show level
-    Pi hint domain codomain
+    Pi Run hint domain codomain
       | unused codomain -> wrap Open (go ProductSide domain <> " -> " <> below hint codomain)
-      | otherwise -> wrap Open (binder hint domain <> " -> " <> below hint codomain)
+      | otherwise -> wrap Open (binder "" hint domain <> " -> " <> below hint codomain)
+    Pi Erased hint domain codomain -> wrap Open (binder "erased " hint domain <> " -> " <> below hint codomain)
     Sigma hint left right
       | unused right -> wrap Open (go EqualSide left <> " * " <> below hint right)
-      | otherwise -> wrap Open (binder hint left <> " * " <> below hint right)
-    Lam hint body -> wrap Open ("\\" <> fresh hint <> ". " <> below hint body)
+      | otherwise -> wrap Open (binder "" hint left <> " * " <> below hint right)
+    Lam _ hint body -> wrap Open ("\\" <> fresh hint <> ". " <> below hint body)
     PathLam hint body -> wrap Open ("\\" <> fresh hint <> ". " <> belowDim hint body)
-    App function argument -> wrap Head (go Head function <> " " <> go Atom argument)
+    App _ function argument -> wrap Head (go Head function <> " " <> go Atom argument)
     PathApp _ _ path dim -> wrap Head (go Head path <> " " <> prettyDim names dim)
     Pair left right -> "(" <> go Open left <> ", " <> go Open right <> ")"
     First pair -> go Atom pair <> ".1"
@@ -62,7 +63,7 @@ pretty precedence names next term =
     variableName variable = Map.findWithDefault ("?" <> show variable) variable names
     applied name [] = name
     applied name arguments = wrap Head (unwords (name : map (go Atom) arguments))
-    binder hint ty = "(" <> fresh hint <> " : " <> go Open ty <> ")"
+    binder mark hint ty = "(" <> mark <> fresh hint <> " : " <> go Open ty <> ")"
     lineText hint line = "(" <> fresh hint <> ". " <> belowDim hint line <> ")"
     system body branches = "[" <> intercalate "; " [body (prettyFace names face) content | (face, content) <- branches] <> "]"
     tube face body = face <> " " <> fresh (Hint "i") <> ". " <> belowDim (Hint "i") body

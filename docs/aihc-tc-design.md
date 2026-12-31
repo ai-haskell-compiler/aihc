@@ -146,7 +146,7 @@ first of those. Instantiation allocates all of them, inferred first. The
 match-only pattern `ForAll tyVars preds body` reads every binder, so code
 that instantiates or walks a scheme need not know the split; building one
 names it, through `Scheme` or `specifiedScheme`. `withInventedKindVariables`
-(`Generate/Decl.hs`) is where the invented kind variables enter, in
+(`Generate/Decl/KindScheme.hs`) is where the invented kind variables enter, in
 dependency order.
 
 ### 4.1 Conversion from surface types

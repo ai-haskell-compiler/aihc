@@ -5,6 +5,7 @@
 -- that an operation gets never has an index without its binder.
 module Cubical.Core
   ( Name,
+    Mode (..),
     Hint (..),
     Dim (..),
     Face,
@@ -54,6 +55,11 @@ newtype Hint = Hint Name
 instance Eq Hint where
   _ == _ = True
 
+-- | Does an argument exist when the program runs? Evaluation does not use the
+-- mode. Only the rules for run-time code use it.
+data Mode = Run | Erased
+  deriving (Eq)
+
 -- | An expression of the interval. There are no connections and no reversal.
 data Dim = Zero | One | DimBound !Int | DimFree !Int
   deriving (Eq)
@@ -77,9 +83,9 @@ data Term
   | Free !Int
   | Global Name
   | Universe !Int
-  | Pi Hint Term Scope
-  | Lam Hint Scope
-  | App Term Term
+  | Pi Mode Hint Term Scope
+  | Lam Mode Hint Scope
+  | App Mode Term Term
   | Sigma Hint Term Scope
   | Pair Term Term
   | First Term
@@ -116,9 +122,9 @@ mapVariables onTerm onDim = go
         Free _ -> onTerm depth term
         Global _ -> term
         Universe _ -> term
-        Pi hint domain codomain -> Pi hint (go depth domain) (below depth codomain)
-        Lam hint body -> Lam hint (below depth body)
-        App function argument -> App (go depth function) (go depth argument)
+        Pi mode hint domain codomain -> Pi mode hint (go depth domain) (below depth codomain)
+        Lam mode hint body -> Lam mode hint (below depth body)
+        App mode function argument -> App mode (go depth function) (go depth argument)
         Sigma hint left right -> Sigma hint (go depth left) (below depth right)
         Pair left right -> Pair (go depth left) (go depth right)
         First pair -> First (go depth pair)
@@ -187,21 +193,21 @@ bindDim next body = closeDim next (body (next + 1) (DimFree next))
 
 -- | Apply a chain of lambda terms to the arguments.
 instantiate :: Term -> [Term] -> Term
-instantiate = foldl apply
+instantiate = foldl (apply Run)
 
 -- | Apply a function, and do the step immediately if it is a lambda term.
-apply :: Term -> Term -> Term
-apply function argument =
+apply :: Mode -> Term -> Term -> Term
+apply mode function argument =
   case function of
-    Lam _ body -> openTerm argument body
-    _ -> App function argument
+    Lam _ _ body -> openTerm argument body
+    _ -> App mode function argument
 
 -- | A scope that does not use its variable.
 constantScope :: Term -> Scope
 constantScope = Scope
 
 arrow :: Term -> Term -> Term
-arrow domain codomain = Pi (Hint "_") domain (constantScope codomain)
+arrow domain codomain = Pi Run (Hint "_") domain (constantScope codomain)
 
 -- | The values of interval variables on a face.
 type Restriction = Map Int Dim
@@ -306,9 +312,9 @@ anySubterm found = go
         Free _ -> []
         Global _ -> []
         Universe _ -> []
-        Pi _ domain codomain -> [domain, body codomain]
-        Lam _ scope -> [body scope]
-        App function argument -> [function, argument]
+        Pi _ _ domain codomain -> [domain, body codomain]
+        Lam _ _ scope -> [body scope]
+        App _ function argument -> [function, argument]
         Sigma _ left right -> [left, body right]
         Pair left right -> [left, right]
         First pair -> [pair]

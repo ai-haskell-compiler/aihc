@@ -299,7 +299,7 @@ instance NFData DataConFieldInfo
 data DataConInfo = DataConInfo
   { dciName :: !Text,
     -- | Package and module that define the constructor.
-    dciOrigin :: !(PackageId, Text),
+    dciOrigin :: !TcModuleIdentity,
     -- | Universally quantified type variables.
     dciUnivTyVars :: ![TyVarId],
     -- | Existentially quantified type variables (GADTs).
@@ -351,7 +351,7 @@ instance NFData PatSynDirection
 data PatSynInfo = PatSynInfo
   { psiName :: !Text,
     -- | Package and module that define the pattern synonym.
-    psiOrigin :: !(PackageId, Text),
+    psiOrigin :: !TcModuleIdentity,
     psiArity :: !Int,
     -- | Field labels of a record pattern synonym, in argument order. A
     -- pattern synonym declared with prefix or infix arguments has none.
@@ -378,7 +378,7 @@ instance NFData PatSynInfo
 -- matches each value.
 data CompleteSet = CompleteSet
   { -- | The package and the module of the pragma.
-    completeSetOrigin :: !(PackageId, Text),
+    completeSetOrigin :: !TcModuleIdentity,
     completeSetMembers :: ![Entity],
     -- | The type constructor that the pragma gives, if it gives one. The
     -- set then applies only to values of this type.
@@ -392,7 +392,7 @@ instance NFData CompleteSet
 -- pattern synonym has the same key.
 patSynKey :: PatSynInfo -> Entity
 patSynKey info =
-  let (package, moduleName') = psiOrigin info
+  let TcModuleIdentity package moduleName' = psiOrigin info
    in GlobalTerm package moduleName' (psiName info)
 
 -- | What record syntax names: a data constructor or a record pattern
@@ -402,7 +402,7 @@ patSynKey info =
 data RecordHead = RecordHead
   { rhName :: !Text,
     -- | Package and module that define the head.
-    rhOrigin :: !(PackageId, Text),
+    rhOrigin :: !TcModuleIdentity,
     -- | One entry per argument, in order. A positional argument has no
     -- label, so record syntax can only leave it out.
     rhFields :: ![Maybe Text],
@@ -419,7 +419,7 @@ type DataConInfoKey = (PackageId, Text, Text)
 
 dataConInfoKey :: DataConInfo -> DataConInfoKey
 dataConInfoKey info =
-  let (package, moduleName) = dciOrigin info
+  let TcModuleIdentity package moduleName = dciOrigin info
    in (package, moduleName, dciName info)
 
 dataConRecordHead :: DataConInfo -> RecordHead
@@ -452,7 +452,7 @@ data ClassInfo = ClassInfo
     -- | Exact checked type constructor for the class constraint.
     ciTyCon :: !TyCon,
     -- | Package and module that define the class.
-    ciOrigin :: !(Maybe (Text, Text)),
+    ciOrigin :: !(Maybe TcModuleIdentity),
     -- | Invisible kind parameters of the class.
     ciKindTyVars :: ![TyVarId],
     -- | Type parameters of the class.
@@ -614,7 +614,7 @@ data InstanceInfo = InstanceInfo
     -- | Dictionary binding generated for this instance.
     iiDictName :: !Text,
     -- | Package and module that define the dictionary binding.
-    iiDictOrigin :: !(Text, Text),
+    iiDictOrigin :: !TcModuleIdentity,
     iiDictType :: TcType,
     -- | Type variables quantified over.
     iiTyVars :: [TyVarId],
@@ -637,7 +637,7 @@ data InstanceInfo = InstanceInfo
 instance NFData InstanceInfo
 
 -- | The identity of an instance: its dictionary origin and name.
-type InstanceKey = ((Text, Text), Text)
+type InstanceKey = (TcModuleIdentity, Text)
 
 instanceInfoKey :: InstanceInfo -> InstanceKey
 instanceInfoKey instanceInfo = (iiDictOrigin instanceInfo, iiDictName instanceInfo)
@@ -927,7 +927,7 @@ dataFamilyAxiomName familyName firstConstructor =
 data TypeFamilyInstanceInfo = TypeFamilyInstanceInfo
   { tfiiFamilyName :: !Text,
     tfiiAxiomName :: !Text,
-    tfiiOrigin :: !(PackageId, Text),
+    tfiiOrigin :: !TcModuleIdentity,
     tfiiTyVars :: ![TyVarId],
     tfiiLeft :: !TcType,
     tfiiRight :: !TcType,
@@ -939,7 +939,7 @@ instance NFData TypeFamilyInstanceInfo
 
 typeFamilyAxiomKey :: TypeFamilyInstanceInfo -> TcAxiomKey
 typeFamilyAxiomKey info =
-  let (package, moduleName') = tfiiOrigin info
+  let TcModuleIdentity package moduleName' = tfiiOrigin info
    in TcAxiomKey package moduleName' (tfiiAxiomName info)
 
 typeFamilyAxiomName :: Text -> Int -> Text

@@ -23,7 +23,6 @@ module Aihc.Grin.Srt
     staticReferenceOwner,
     programStaticObjects,
     programStaticReferences,
-    staticNodeIsTraced,
   )
 where
 

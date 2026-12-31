@@ -6,7 +6,6 @@
 module Aihc.Cli.CompilerHeaders
   ( cabalPlatformForTarget,
     hostPlatformMacros,
-    headerTargetFor,
     compilerHeaderIdentity,
     ensureCompilerHeaders,
   )
@@ -25,6 +24,7 @@ cabalPlatformForTarget target =
   case target of
     AppleArm64 -> (OSX, AArch64)
     LinuxAmd64 _ -> (Linux, X86_64)
+    LinuxArm64 -> (Linux, AArch64)
     Wasm32Wasip3 -> (Wasi, Wasm32)
 
 -- | The @-D@ flags that name the platform a target's code runs on, in the

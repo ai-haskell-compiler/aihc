@@ -200,7 +200,7 @@ conOfDataCon isNewtype info =
   Con (ConNamed (dataConEntity info)) (dciName info) (ShapeData info isNewtype)
 
 dataConEntity :: DataConInfo -> Entity
-dataConEntity info = let (package, modu) = dciOrigin info in globalTerm package modu (dciName info)
+dataConEntity info = let TcModuleIdentity package modu = dciOrigin info in globalTerm package modu (dciName info)
 
 -- | All constructors of a type. 'Nothing' when the type is not a data
 -- type, or when the check does not know it.

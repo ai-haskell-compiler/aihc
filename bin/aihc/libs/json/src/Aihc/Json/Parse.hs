@@ -19,9 +19,7 @@
 module Aihc.Json.Parse
   ( ParseError (..),
     parseJson,
-    parseJsonLines,
     renderParseError,
-    maxDepth,
   )
 where
 
@@ -67,20 +65,6 @@ maxDepth = 512
 -- | Parse one JSON document. White space can come before and after the value.
 parseJson :: ByteString -> Either ParseError Value
 parseJson input = either (Left . locate input 0) Right (document input)
-
--- | Parse a JSON Lines document: one JSON value on each line.
--- The parser ignores a line that has only white space.
-parseJsonLines :: ByteString -> Either ParseError [Value]
-parseJsonLines input = go 0 (BS8.lines input)
-  where
-    go _ [] = Right []
-    go offset (line : rest)
-      | BS.all isWhiteSpace line = go next rest
-      | otherwise = case document line of
-          Left (at, message) -> Left (locate input offset (at, message))
-          Right value -> (value :) <$> go next rest
-      where
-        next = offset + BS.length line + 1
 
 type Failure = (Int, Text)
 

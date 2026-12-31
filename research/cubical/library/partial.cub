@@ -1,0 +1,8 @@
+-- Programs that possibly do not stop.
+
+-- A computation that gives a value of `A`, if it stops
+partial data Partial (A : U 0) : U 0 := now (x : A)
+
+-- Do one computation, and then the other one
+def bind (erased A B : U 0) (x : Partial A) (f : A -> Partial B) : Partial B :=
+  elim x { now a. f a }

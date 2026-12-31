@@ -39,8 +39,8 @@ import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeMetasOfKinds
 import Aihc.Tc.Monad
 import Aihc.Tc.Solve (SolveResult (..), floatableWanteds, implicationResiduals, partitionTrappedCts, removeImplicationWanteds, solveConstraints, solveTree)
 import Aihc.Tc.Solve.Congruence (allGivenEqualities)
-import Aihc.Tc.Solve.Dict (DictResult (..), MatchableGivens (..), reduceByInstance, solveDictWithGivens)
-import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality, splitStuckEquality)
+import Aihc.Tc.Solve.Dict (DictResult (..), MatchableGivens (..), reduceByInstance, residualDictionary, solveDictWithGivens)
+import Aihc.Tc.Solve.Equality (residualEquality, solveEquality, splitStuckEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, typeMentionsFamily)
 import Aihc.Tc.Solve.FunDep (improveFunDeps, improveFunDepsEarly, superClassEqualities)
 import Aihc.Tc.Solve.InertSet (InertSet (..))
@@ -1451,29 +1451,19 @@ inferLocalPatternDecl inferExpr placeholders mult pat rhs = do
   -- pattern gives @Show Bool@. The dictionary of the given exists only after
   -- the match.
   (pat', bindings, patternCts) <- checkPatternBinding Nothing pat rhsTy
-  let (polymorphic, monomorphic) = partition (isPolymorphicType . snd) bindings
+  let (polymorphic, monomorphic) = partition (isSigmaType . snd) bindings
   cts <- traverseSimpleWanteds (\simple -> foldM (tiePatternPlaceholder placeholders) simple monomorphic) (rhsCts {wcSimple = rhsWanted} <> patternCts)
   schemes <- Map.fromList <$> mapM (\(name, ty) -> (,typeSchemeFromType ty) <$> resolvedLocalTermKey name) polymorphic
   -- The declaration records the type of the right-hand side.
   -- 'annotateLocalBindingDecl' generalizes it with the group.
   pure (DeclTc rhsTy (DeclValue (PatternBind mult pat' rhs')), cts, schemes)
   where
-    isPolymorphicType ty =
-      case ty of
-        TcForAllTy {} -> True
-        TcQualTy {} -> True
-        _ -> False
     solveFamilyEquality family constraint = case ctPred constraint of
       EqPred left right -> do
         left' <- zonkType left
         right' <- zonkType right
         if typeMentionsFamily family left' || typeMentionsFamily family right'
-          then do
-            result <- solveEquality constraint
-            pure $ case result of
-              EqSolved -> []
-              EqStuck stuck -> [stuck]
-              EqError _ -> [constraint]
+          then residualEquality constraint
           else pure [constraint]
       _ -> pure [constraint]
 
@@ -1605,21 +1595,11 @@ solveEscapeEqualities :: TypeScheme -> [Ct] -> TcM [Ct]
 solveEscapeEqualities (ForAll tyVars predicates _) cts
   | null tyVars = pure cts
   | otherwise = do
-      let (equalityCts, otherCts) = partition isEqualityCt cts
+      let (equalityCts, otherCts) = partition (isEqualityPred . ctPred) cts
       residualEqualities <- concat <$> mapM solveEqualityCt (branchEqualitiesLast equalityCts)
       pure (residualEqualities <> otherCts)
   where
-    isEqualityCt ct =
-      case ctPred ct of
-        EqPred {} -> True
-        _ -> False
-
-    solveEqualityCt ct = do
-      result <- withGivenPredicates predicates (solveEquality ct)
-      pure $ case result of
-        EqSolved -> []
-        EqStuck stuck -> [stuck]
-        EqError _ -> [ct]
+    solveEqualityCt = withGivenPredicates predicates . residualEquality
 
 -- | Put the equalities that left a scope with its givens after the other
 -- equalities, as the solver does (see 'Aihc.Tc.Solve.addWork'). The other
@@ -1686,10 +1666,7 @@ solveUnderSignature scheme@(ForAll _ predicates _) wanteds = do
   pure WantedConstraints {wcSimple = simple, wcImplications = implications}
 
 signatureGiven :: Pred -> TcM Ct
-signatureGiven predicate = do
-  evidence <- freshEvVar
-  bindEvidence evidence (EvGiven predicate)
-  pure ((mkWantedCt predicate evidence (LetOrigin Nothing) Nothing) {ctFlavor = Given})
+signatureGiven = newGiven (LetOrigin Nothing) Nothing
 
 -- | Solve the constraints of a local binding under the context of its
 -- signature. The desugarer turns the context into dictionary parameters of
@@ -1701,7 +1678,7 @@ solveWithSigGivens :: TypeScheme -> [Ct] -> TcM [Ct]
 solveWithSigGivens (ForAll _ predicates _) cts
   | null predicates = pure cts
   | otherwise = do
-      let (equalityCts, dictionaryCts) = partition isEqualityCt cts
+      let (equalityCts, dictionaryCts) = partition (isEqualityPred . ctPred) cts
       residualEqualities <- concat <$> mapM solveEqualityCt (branchEqualitiesLast equalityCts)
       -- An equality superclass of a wanted must hold, so it can fix a meta
       -- variable of the wanted before the improvement compares it with a
@@ -1714,7 +1691,7 @@ solveWithSigGivens (ForAll _ predicates _) cts
       -- A functional dependency of the context can fix a meta variable of
       -- a wanted. The enclosing scope does not improve against these givens.
       improveWithSignature dictionaryCts
-      residualDictionaries <- concat <$> mapM solveDictionaryCt dictionaryCts
+      residualDictionaries <- concat <$> mapM (residualDictionary predicates) dictionaryCts
       givenCts <- mapM signatureGiven predicates
       -- A deferred constraint must retain the context of its signature.
       -- An outer constraint can supply a meta variable solution later.
@@ -1728,23 +1705,7 @@ solveWithSigGivens (ForAll _ predicates _) cts
     solveEntailed predicate =
       newWanted (LetOrigin Nothing) Nothing predicate >>= void . solveEqualityCt
 
-    isEqualityCt ct =
-      case ctPred ct of
-        EqPred {} -> True
-        _ -> False
-
-    solveEqualityCt ct = do
-      result <- withGivenPredicates predicates (solveEquality ct)
-      pure $ case result of
-        EqSolved -> []
-        EqStuck stuck -> [stuck]
-        EqError _ -> [ct]
-
-    solveDictionaryCt ct = do
-      result <- solveDictWithGivens predicates ct
-      pure $ case result of
-        DictSolved -> []
-        DictStuck stuck -> [stuck]
+    solveEqualityCt = withGivenPredicates predicates . residualEquality
 
 inferLocalPatternBind :: InferExpr -> Map Entity TypeScheme -> ScopedSigs -> Map Entity TcType -> UnqualifiedName -> Rhs Expr -> TcM (Rhs Expr, TcType, WantedConstraints)
 inferLocalPatternBind inferExpr sigs scopedSigs placeholders name rhs = do

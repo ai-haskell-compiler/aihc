@@ -1,0 +1,62 @@
+-- Partial data types and partial definitions. The evaluation of their values
+-- possibly does not stop, thus a type or a proof cannot use these values.
+
+-- No person knows if this program stops for each number.
+def even (n : Nat) : Bool := elim n { zero. true; suc k r. not r }
+def halve (n : Nat) : Nat := elim n { zero. zero; suc k r. elim (even k) { false. suc r; true. r } }
+partial def collatz (n : Nat) : Partial Nat :=
+  elim n
+    { zero. now zero
+    ; suc k r. elim k
+        { zero. now zero
+        ; suc j r'. bind Nat Nat
+            (elim (even n) { false. collatz (suc (add n (add n n))); true. collatz (halve n) })
+            (\steps. now (suc steps)) } }
+run collatz (suc (suc (suc zero)))
+
+-- A type does not use the definition. Thus this term does not change.
+eval collatz (suc zero)
+
+-- A result has a proof. The proof is correct, because the search stopped.
+data Compare (m n : Nat) : U 0 := same (erased p : m = n) | different
+def compare (m : Nat) : (n : Nat) -> Compare m n :=
+  elim m return (m. (n : Nat) -> Compare m n)
+    { zero. \n. elim n return (n. Compare zero n) { zero. same refl; suc k r. different }
+    ; suc k r. \n. elim n return (n. Compare (suc k) n)
+        { zero. different
+        ; suc j r'. elim (r j) return (_. Compare (suc k) (suc j)) { same p. same (\i. suc (p i)); different. different } } }
+def double (n : Nat) : Nat := elim n { zero. zero; suc k r. suc (suc r) }
+data Half (m : Nat) : U 0 := half (n : Nat) (erased p : double n = m)
+partial def search (m n : Nat) : Partial (Half m) :=
+  elim (compare (double n) m) { same p. now (half n p); different. search m (suc n) }
+data Exactly (erased m : Nat) : U 0 := exactly (n : Nat) (erased p : n = m)
+def useProof (m : Nat) : Partial (Exactly m) :=
+  elim (search m zero)
+    { now h. elim h { half n p. now (coe 0 1 (i. Exactly (p i)) (exactly (double n) refl)) } }
+run useProof (suc (suc zero))
+
+-- A list that possibly has no end. The function `large` has no recursion of its own.
+partial data Stream (A : U 0) : U 0 := end | next (x : A) (rest : Stream A)
+def Numbers : U 0 := Stream Nat
+partial def from (n : Nat) : Numbers := next n (from (suc n))
+def take (erased A : U 0) (n : Nat) : Stream A -> Partial (List A) :=
+  elim n
+    { zero. \s. now nil
+    ; suc k r. \s. elim s { end. now nil; next x rest r'. bind (List A) (List A) (r rest) (\xs. now (cons x xs)) } }
+def large (s : Stream Nat) : Partial Nat :=
+  elim s { end. now zero; next x rest r. elim x { zero. r; suc k r'. elim k { zero. r; suc j r''. now x } } }
+run take Nat (suc (suc (suc zero))) (from zero)
+run large (from zero)
+
+-- The usual function for recursion, and a use of it
+partial def fix (erased A : U 0) (f : Partial A -> Partial A) : Partial A := f (fix A f)
+def addition : Partial (Nat -> Nat -> Partial Nat) :=
+  fix (Nat -> Nat -> Partial Nat)
+    (\self. now (\m n. elim m { zero. now n; suc k r. elim self { now f. elim (f k n) { now sum. now (suc sum) } } }))
+run (elim addition { now f. f (suc zero) (suc (suc zero)) } : Partial Nat)
+
+-- An argument that no code uses has no evaluation, also below a constructor.
+partial def loop : Partial Nat := loop
+def constant (x : Partial Nat) (y : Nat) : Nat := y
+run constant loop zero
+run (elim (now loop : Partial (Partial Nat)) { now x. now true } : Partial Bool)

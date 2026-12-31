@@ -39,7 +39,6 @@ module Aihc.Fc
     dropRules,
     foreignExportNames,
     canonicalForeignCalls,
-    inlineProgram,
     etaExpandProgram,
     demandProgram,
     simplifyProgram,
@@ -56,7 +55,6 @@ module Aihc.Fc
     SimplifyReport (..),
     Pass (..),
     PassEnv (..),
-    moduleEnv,
     programEnv,
     finishPasses,
     PassReport (..),
@@ -72,7 +70,6 @@ module Aihc.Fc
     runPasses,
     runGraftedPasses,
     graftBeforePass,
-    passCopiesBodies,
     programSize,
     desugarModuleFc,
     desugarModuleFcWith,
@@ -100,14 +97,14 @@ import Aihc.Fc.Binary (decodeProgram, encodeProgram, encodeProgramWithoutLocatio
 import Aihc.Fc.Canonical (canonicalForeignCalls)
 import Aihc.Fc.Demand (DemandReport (..), DemandRewrites (..), demandProgram)
 import Aihc.Fc.Desugar (DesugarConfig (..), DesugarFacts (..), FactIndex, FcDesugarResult (..), RuntimeErrorFunctions (..), allPublicDesugarConfig, desugarModuleFc, desugarModuleFcWith, factIndex, moduleDesugarConfig, resolvedModuleOrigin, withBuiltinRuntimeErrors, withIgnoredAsserts)
-import Aihc.Fc.Inline (InlineConfig (..), InlinePolicy (..), InlineReport (..), growPolicy, inlineProgram, largeGrowPolicy, quickPolicy, shrinkPolicy)
+import Aihc.Fc.Inline (InlineConfig (..), InlinePolicy (..), InlineReport (..), growPolicy, largeGrowPolicy, quickPolicy, shrinkPolicy)
 import Aihc.Fc.Interface (Grafted (..), InterfaceIndex, InterfaceRoots (..), InterfaceSearch, extendInterfaceSearch, interfaceRoots, interfaceSlice, startInterfaceSearch, InterfacePolicy (..), defaultInterfacePolicy, exposeInterfaceHelpers, graftIndexed, graftMore, interfaceIndex, moduleInterface, stripInterfaces)
 import Aihc.Fc.Lint (LintError (..), ModuleLoader, lintProgram, loadScopeClosure, storeModuleLoader)
 import Aihc.Fc.Merge (mergePrograms)
 import Aihc.Fc.Name
 import Aihc.Fc.Origins (declaredHome)
 import Aihc.Fc.Parser (FcParseError, parseProgram, renderParseError)
-import Aihc.Fc.Pass (Pass (..), PassEnv (..), PassReport (..), PassState (..), Unfoldings, finishPasses, forcePassState, graftBeforePass, moduleEnv, passCopiesBodies, passName, programEnv, runGraftedPass, runGraftedPasses, runPass, runPasses, startPasses)
+import Aihc.Fc.Pass (Pass (..), PassEnv (..), PassReport (..), PassState (..), Unfoldings, finishPasses, forcePassState, graftBeforePass, passName, programEnv, runGraftedPass, runGraftedPasses, runPass, runPasses, startPasses)
 import Aihc.Fc.Pretty (renderProgram, renderProgramSections)
 import Aihc.Fc.Remark
 import Aihc.Fc.Prune (dropRules, foreignExportNames, pruneProgram)

@@ -8,20 +8,15 @@ module Aihc.Testing.SchedulerProgram
 where
 
 import Aihc.Grin.Syntax
-import Data.Map.Strict qualified as Map
 
 schedulerProgram :: GrinProgram
 schedulerProgram =
-  GrinProgram
+  emptyGrinProgram
     { grinConstructors = [pubConstructor "()" 0 []],
       grinPrimitives =
         [ (GrinVar "fork#" 1 lifted, 2),
           (GrinVar "yield#" 2 lifted, 1)
         ],
-      grinExternFunctions = [],
-      grinExportedFunctions = [],
-      grinSourceLocations = Map.empty,
-      grinImportedConstructors = Map.empty,
       grinForeignCalls = [putcharCall],
       grinGlobals =
         [ pubGlobal (grinVarName mainClosure) (GrinNode (GrinClosure mainFunction [[]]) []),
@@ -72,7 +67,7 @@ schedulerProgram =
 
 stdioSchedulerProgram :: GrinProgram
 stdioSchedulerProgram =
-  GrinProgram
+  emptyGrinProgram
     { grinConstructors = [pubConstructor "()" 0 []],
       grinPrimitives =
         [ (GrinVar "awaitIO#" 30 lifted, 2),
@@ -85,11 +80,6 @@ stdioSchedulerProgram =
           (GrinVar "stdoutIOHandle#" 47 (BoxedRep Unlifted), 0),
           (GrinVar "takeIOResult#" 48 IntRep, 1)
         ],
-      grinExternFunctions = [],
-      grinExportedFunctions = [],
-      grinSourceLocations = Map.empty,
-      grinImportedConstructors = Map.empty,
-      grinForeignCalls = [],
       grinGlobals = [pubGlobal (grinVarName mainClosure) (GrinNode (GrinClosure mainFunction [[]]) [])],
       grinFunctions =
         [ GrinFunction

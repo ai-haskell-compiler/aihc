@@ -242,7 +242,7 @@ barrier. Pointer stores into existing objects happen at these sites:
 
 | Site | Where |
 | --- | --- |
-| `writeArray#`, `writeSmallArray#`, `writeMutVar#`, and the CAS primitives | Inline stores in `Aihc.Lir.Lower` |
+| `writeArray#`, `writeSmallArray#`, `writeMutVar#`, and the CAS primitives | Inline stores in `Aihc.Lir.Lower.Primitive` |
 | Thunk update | `aihc_update_blackhole_inline` in `aihc_helpers.lir` |
 | MVar, TVar, transaction log, blackhole waiter, IO request, and thread fields | C functions in `aihc_runtime.c` |
 | Global and CAF updates | `aihc_update` and the globals array |

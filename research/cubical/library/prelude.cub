@@ -15,32 +15,38 @@ def add : Nat -> Nat -> Nat :=
 
 -- Paths
 
-def ap (A B : U 0) (f : A -> B) (x y : A) (p : x = y) : f x = f y :=
+def ap (erased A B : U 0) (f : A -> B) (erased x y : A) (p : x = y) : f x = f y :=
   \i. f (p i)
 
-def sym (A : U 0) (x y : A) (p : x = y) : y = x :=
-  \i. hcom 0 1 A [i=0 j. p j; i=1 j. x] x
+def sym (A : U 0) (erased x y : A) (p : x = y) : y = x :=
+  \i. hcom 0 1 A [i=0 j. p j; i=1 j. p 0] (p 0)
 
-def trans (A : U 0) (x y z : A) (p : x = y) (q : y = z) : x = z :=
-  \i. hcom 0 1 A [i=0 j. x; i=1 j. q j] (p i)
+def trans (A : U 0) (erased x y z : A) (p : x = y) (q : y = z) : x = z :=
+  \i. hcom 0 1 A [i=0 j. p 0; i=1 j. q j] (p i)
 
 -- Two functions are equal if their results are equal.
-def funext (A : U 0) (B : A -> U 0) (f g : (x : A) -> B x)
+def funext (erased A : U 0) (erased B : A -> U 0) (erased f g : (x : A) -> B x)
     (h : (x : A) -> f x = g x) : f = g :=
   \i x. h x i
 
-def subst (A : U 0) (P : A -> U 0) (x y : A) (p : x = y) (px : P x) : P y :=
+def subst (erased A : U 0) (P : A -> U 0) (erased x y : A) (p : x = y) (px : P x) : P y :=
+  coe 0 1 (i. P (p i)) px
+
+-- If the family of types does not use its argument at run time, the path can
+-- be erased.
+def substErased (erased A : U 0) (P : (erased x : A) -> U 0) (erased x y : A)
+    (erased p : x = y) (px : P x) : P y :=
   coe 0 1 (i. P (p i)) px
 
 -- Paths between types
 
-def cast (A B : U 0) (p : A = B) (x : A) : B := coe 0 1 (i. p i) x
+def cast (erased A B : U 0) (p : A = B) (x : A) : B := coe 0 1 (i. p i) x
 
-def symU (A B : U 0) (p : A = B) : B = A :=
-  \i. hcom 0 1 (U 0) [i=0 j. p j; i=1 j. A] A
+def symU (erased A B : U 0) (p : A = B) : B = A :=
+  \i. hcom 0 1 (U 0) [i=0 j. p j; i=1 j. p 0] (p 0)
 
-def transU (A B C : U 0) (p : A = B) (q : B = C) : A = C :=
-  \i. hcom 0 1 (U 0) [i=0 j. A; i=1 j. q j] (p i)
+def transU (erased A B C : U 0) (p : A = B) (q : B = C) : A = C :=
+  \i. hcom 0 1 (U 0) [i=0 j. p 0; i=1 j. q j] (p i)
 
 -- Equivalences
 
@@ -61,8 +67,8 @@ def connect (A : U 0) (x y : A) (p : x = y) :
 def idEquiv (A : U 0) : Equiv A A :=
   (\x. x, \y. ((y, refl), \z. connect A z.1 y z.2))
 
--- Univalence is a definition.
-def ua (A B : U 0) (e : Equiv A B) : A = B :=
+-- Univalence is a definition. It is erased, because `Glue` cannot run.
+erased def ua (A B : U 0) (e : Equiv A B) : A = B :=
   \i. Glue B [i=0. A, e; i=1. B, idEquiv B]
 
 -- A function with an inverse is an equivalence. The functions below fill the
@@ -102,5 +108,5 @@ def isoToEquiv (A B : U 0) (f : A -> B) (g : B -> A)
 def notnot : (b : Bool) -> not (not b) = b :=
   \b. elim b { false. refl; true. refl }
 
-def notPath : Bool = Bool :=
+erased def notPath : Bool = Bool :=
   ua Bool Bool (isoToEquiv Bool Bool not not notnot notnot)

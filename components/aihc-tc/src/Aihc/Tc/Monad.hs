@@ -38,6 +38,7 @@ module Aihc.Tc.Monad
     freshSkolemTvOfKind,
     freshEvVar,
     newWanted,
+    newGiven,
     wantedEq,
     getUniqueBoundary,
 
@@ -323,7 +324,7 @@ where
 import Aihc.Parser.Syntax (Extension (..))
 import Aihc.Resolve (ModuleSource, OperatorFixity, PackageId (..), ResolutionNamespace (..), Resolved (..), SourceLocation, displayIdentifier, globalTerm, spanLocationIn)
 import Aihc.Tc.Annotations (TcAnnotation, TcForeignImportInfo)
-import Aihc.Tc.Constraint (Ct, CtOrigin (..), TcLevel (..), mkWantedCt)
+import Aihc.Tc.Constraint (Ct (..), CtFlavor (..), CtOrigin (..), TcLevel (..), mkWantedCt)
 import Aihc.Tc.Deriving.References (DerivingReferences)
 import Aihc.Tc.Env (ClassInfo (..), CompleteSet, DataConInfoKey, DataFamilyInstanceInfo (..), DataTypeInfo (..), FamilyEquationIndex, InstanceEnv, InstanceInfo (..), PatSynInfo (..), RecordHead (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo, addFamilyEquationIndex, addInstanceEnv, classInfoKey, dataFamilyAxiomKey, dataTypeKey, emptyFamilyEquationIndex, emptyInstanceEnv, instanceEnvForClass, instanceEnvForClassArguments, instanceEnvLocal, instanceEnvLocalForHead, instanceEnvLocalMember, instanceEnvMember, patSynKey, patSynRecordHead, typeFamilyAxiomKey)
 import Aihc.Tc.Error
@@ -536,7 +537,7 @@ data TcEnv = TcEnv
     -- | The package and module of every unit in the component that has
     -- PolyKinds on. An instance declared in one of them quantifies the
     -- kind variables its head leaves open instead of defaulting them.
-    tcEnvPolyKindOrigins :: ![(Text, Text)],
+    tcEnvPolyKindOrigins :: ![TcModuleIdentity],
     -- | The type constructors the component declares itself.
     --
     -- 'generalizeDataKinds' only quantifies @data@ heads, so a
@@ -1053,7 +1054,7 @@ data TcDeclarations = TcDeclarations
     -- have the same checked head, because an arrow does not keep its
     -- multiplicity: @C (->)@ and @C (FUN 'One)@. The place then tells
     -- which dictionary a declaration has.
-    tcsInstanceSpans :: !(Map ((Text, Text), Text) SourceSpan),
+    tcsInstanceSpans :: !(Map (TcModuleIdentity, Text) SourceSpan),
     -- | Checked constructor layouts for data and newtype declarations.
     tcsDataTypes :: !(Map GlobalName DataTypeInfo),
     -- | Type classes in scope, including their superclass layouts and defaults.
@@ -1308,6 +1309,13 @@ newWanted :: CtOrigin -> Maybe SourceSpan -> Pred -> TcM Ct
 newWanted origin sp predicate = do
   evidence <- freshEvVar
   pure (mkWantedCt predicate evidence origin sp)
+
+-- | A given constraint. Its evidence is the predicate itself.
+newGiven :: CtOrigin -> Maybe SourceSpan -> Pred -> TcM Ct
+newGiven origin sp predicate = do
+  given <- newWanted origin sp predicate
+  bindEvidence (ctEvVar given) (EvGiven predicate)
+  pure given {ctFlavor = Given}
 
 -- | A wanted equality that comes from an application.
 wantedEq :: Maybe SourceSpan -> TcType -> TcType -> TcM Ct
@@ -2280,7 +2288,7 @@ resolvedLocalTermKey name =
 -- | The package and the module that declare the top-level term which the
 -- resolver chose for an occurrence. An occurrence without a resolver
 -- annotation, or one that names a local binder, gives Nothing.
-resolvedTermOrigin :: Name -> Maybe (PackageId, Text)
+resolvedTermOrigin :: Name -> Maybe TcModuleIdentity
 resolvedTermOrigin = resolvedNameOrigin
 
 -- | The term resolution of a binder.
@@ -2597,7 +2605,7 @@ addInstance instanceInfo = do
 -- The state starts with the instances of the facts, and later instances
 -- come after them. The instances of the facts can be many thousands, so
 -- the search does not read all of them.
-getModuleInstances :: (Text, Text) -> TcM [InstanceInfo]
+getModuleInstances :: TcModuleIdentity -> TcM [InstanceInfo]
 getModuleInstances origin = getsDeclarations $ \state ->
   filter ((== origin) . iiDictOrigin) (instanceEnvLocal (tcsInstances state))
     <> factEnvInstancesOfModule origin (tcsFacts state)
@@ -2607,13 +2615,13 @@ getModuleInstances origin = getsDeclarations $ \state ->
 --
 -- A module can declare thousands of instances. A search through all of them
 -- for each instance was quadratic.
-getModuleInstancesForHead :: (Text, Text) -> TyCon -> [TcType] -> TcM [InstanceInfo]
+getModuleInstancesForHead :: TcModuleIdentity -> TyCon -> [TcType] -> TcM [InstanceInfo]
 getModuleInstancesForHead origin classTyCon headTys = getsDeclarations $ \state ->
   filter ((== origin) . iiDictOrigin) (instanceEnvLocalForHead classTyCon headTys (tcsInstances state))
     <> filter ((== tyConKey classTyCon) . tyConKey . iiClass) (factEnvInstancesOfModule origin (tcsFacts state))
 
 -- | Whether an instance of 'getModuleInstances' has the dictionary name.
-isModuleInstanceName :: (Text, Text) -> Text -> TcM Bool
+isModuleInstanceName :: TcModuleIdentity -> Text -> TcM Bool
 isModuleInstanceName origin name = getsDeclarations $ \state ->
   instanceEnvLocalMember (origin, name) (tcsInstances state)
     || any ((== name) . iiDictName) (factEnvInstancesOfModule origin (tcsFacts state))
@@ -2624,12 +2632,12 @@ getBootInstances = getsDeclarations tcsBootInstances
 
 -- | Record the place of the head of an instance of a module, by its
 -- dictionary name.
-addInstanceSpan :: (Text, Text) -> Text -> SourceSpan -> TcM ()
+addInstanceSpan :: TcModuleIdentity -> Text -> SourceSpan -> TcM ()
 addInstanceSpan origin dictName place =
   modifyDeclarations $ \state -> state {tcsInstanceSpans = Map.insert (origin, dictName) place (tcsInstanceSpans state)}
 
 -- | The place of the head of an instance that the module group declares.
-getInstanceSpan :: (Text, Text) -> Text -> TcM (Maybe SourceSpan)
+getInstanceSpan :: TcModuleIdentity -> Text -> TcM (Maybe SourceSpan)
 getInstanceSpan origin dictName = getsDeclarations (Map.lookup (origin, dictName) . tcsInstanceSpans)
 
 -- | The instances in scope, grouped by class.
@@ -2927,7 +2935,7 @@ takeTopLevelDeferredCts = do
 
 -- | Whether the module that declares something at this origin has
 -- PolyKinds on.
-isPolyKindOrigin :: (Text, Text) -> TcM Bool
+isPolyKindOrigin :: TcModuleIdentity -> TcM Bool
 isPolyKindOrigin origin = asks (elem origin . tcEnvPolyKindOrigins)
 
 -- | Whether any module in the component has PolyKinds on.
@@ -2943,7 +2951,7 @@ withComponentTyCons :: Set.Set GlobalName -> TcM a -> TcM a
 withComponentTyCons keys = local (\env -> env {tcEnvComponentTyCons = keys})
 
 -- | Run an action with the PolyKinds origins of the component in scope.
-withPolyKindOrigins :: [(Text, Text)] -> TcM a -> TcM a
+withPolyKindOrigins :: [TcModuleIdentity] -> TcM a -> TcM a
 withPolyKindOrigins origins = local (\env -> env {tcEnvPolyKindOrigins = origins})
 
 -- | Run an action with more lexically scoped type variables. The new

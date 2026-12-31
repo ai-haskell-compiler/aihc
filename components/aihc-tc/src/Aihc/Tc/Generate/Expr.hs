@@ -30,7 +30,7 @@ import Aihc.Tc.Monad
 import Aihc.Tc.QuickLook (metaVariables, quickLookUnify)
 import Aihc.Tc.Solve (SolveResult (..), solveTree, typeTyVars, unifyWithoutGivens)
 import Aihc.Tc.Solve.Dict (DictResult (..), MatchableGivens (..), reduceByInstance, solveDictWithGivens)
-import Aihc.Tc.Solve.Equality (EqResult (..), solveEquality)
+import Aihc.Tc.Solve.Equality (residualEquality)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies, typeMentionsFamily)
 import Aihc.Tc.Solve.FunDep (improveFunDeps)
 import Aihc.Tc.Solve.InertSet (InertSet (..))
@@ -413,7 +413,7 @@ isExistentialRecordField name target =
           [ True
           | dataType <- dataTypes,
             constructor <- dtiConstructors dataType,
-            snd (dciOrigin constructor) == globalNameModule global,
+            moduleIdentityName (dciOrigin constructor) == globalNameModule global,
             field <- dciFields constructor,
             dcfiLabel field == Just name || dcfiLabel field == Just (globalNameText global)
           ]
@@ -1216,7 +1216,7 @@ recordUpdateAt expected sp record fields = do
               -- prove a pair that does not unify. In a branch of a GADT match
               -- with the given @r ~ T a@, the record can have the type @r@.
               -- The solver then decides the pair under the givens.
-              underEqualityGiven <- any isEqualityGiven <$> getGivenPredicates
+              underEqualityGiven <- any isEqualityPred <$> getGivenPredicates
               let recordType = TcTyConApp tyCon kindArguments' inputs
               deferred <-
                 if underEqualityGiven
@@ -2201,20 +2201,7 @@ givenEqualityArgumentScope givesEquality
 -- | Whether a context gives an equality. An equality of a type with
 -- itself gives no equality.
 contextGivesEquality :: [Pred] -> TcM Bool
-contextGivesEquality predicates = any givesEquality <$> mapM zonkPred predicates
-  where
-    givesEquality predicate =
-      case predicate of
-        EqPred left right -> left /= right
-        _ -> False
-
--- | Whether a given is an equality. Only an equality can prove that two
--- types that do not unify are equal.
-isEqualityGiven :: Pred -> Bool
-isEqualityGiven predicate =
-  case predicate of
-    EqPred {} -> True
-    _ -> False
+contextGivesEquality predicates = any isNontrivialEqualityPred <$> mapM zonkPred predicates
 
 -- | Check an already inferred argument against a polytype. The boundary
 -- was taken before the inference: a meta-variable older than it must not
@@ -2256,7 +2243,7 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
     if unknownGivenTypes
       then typeMentionsMeta <$> zonkType expectedBody
       else pure False
-  let underGivens = not (null predicates) || any isEqualityGiven outerGivens
+  let underGivens = not (null predicates) || any isEqualityPred outerGivens
   givesEquality <- contextGivesEquality predicates
   -- An argument can be inferred before its expected type is known. Its
   -- own meta variables are not older than the boundary, and they belong
@@ -2285,12 +2272,12 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
         pure (annotateExprCast expectedBody (ctEvVar bodyCt) arg', [bodyCt])
   reduceEscapingFamilySolutions boundary skolems (TcFunTy actualTy expectedBody)
   rejectEscapingHigherRankMetas sp boundary skolems actualTy
-  givenCts <- mapM makeGiven predicates
+  givenCts <- mapM (newGiven (AppOrigin sp) sp) predicates
   let (equalityCts, dictionaryCts) =
         if unknownGivens
           then ([], wcSimple argCts <> deferredCts)
-          else partition isEqualityConstraint (wcSimple argCts <> deferredCts)
-  residualEqualities <- givenEqualityArgumentScope givesEquality (concat <$> mapM (solveEqualityConstraint predicates) equalityCts)
+          else partition (isEqualityPred . ctPred) (wcSimple argCts <> deferredCts)
+  residualEqualities <- givenEqualityArgumentScope givesEquality (concat <$> mapM (withGivenPredicates predicates . residualEquality) equalityCts)
   -- A functional dependency of a local given can fix a meta variable of
   -- the given: in @coerce (Magic k)@ of the reflection trick, the given
   -- @Reifies Skolem a0@ of the field of @Magic@ and the wanted @Reifies
@@ -2334,23 +2321,6 @@ finishHigherRankArgument sp boundary expectedTy (skolems, predicates, expectedBo
   pure (annotatedArg, WantedConstraints {wcSimple = map withArgumentGivens (residualEqualities <> residualDictionaries), wcImplications = underArgument})
   where
     deferredConstraint = uncurry (wantedEq sp)
-
-    makeGiven predicate = do
-      evidence <- freshEvVar
-      bindEvidence evidence (EvGiven predicate)
-      pure ((mkWantedCt predicate evidence (AppOrigin sp) sp) {ctFlavor = Given})
-
-    isEqualityConstraint ct =
-      case ctPred ct of
-        EqPred {} -> True
-        _ -> False
-
-    solveEqualityConstraint givens ct = do
-      result <- withGivenPredicates givens (solveEquality ct)
-      pure $ case result of
-        EqSolved -> []
-        EqStuck stuck -> [stuck]
-        EqError _ -> [ct]
 
     solveDictionary = solveDictionaryWithin (20 :: Int)
 

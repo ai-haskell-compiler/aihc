@@ -1,11 +1,10 @@
 -- | The Lir backend of each target. Every target lowers GC-GRIN to Lir and
 -- compiles the Lir module with one backend: a direct object writer for
--- Apple ARM64 and Linux AMD64, or a text form that Clang assembles for
--- WebAssembly.
+-- Apple ARM64, Linux AMD64, and Linux ARM64, or a text form that Clang
+-- assembles for WebAssembly.
 module Aihc.Cli.Backend
   ( BackendOutput (..),
     ModuleParts (..),
-    compileLirWith,
     compileLirTo,
     compileLirObject,
     compileEntryObject,
@@ -23,7 +22,7 @@ where
 import Aihc.Amd64.Lir qualified as Amd64
 import Aihc.Arm64.Lir qualified as Arm64
 import Aihc.Grin.Gc (GcGrinProgram)
-import Aihc.Lir.Lower (LowerTarget, amd64PortableTarget, amd64Target, appleArm64Target, wasip3Target)
+import Aihc.Lir.Lower (LowerTarget, amd64PortableTarget, amd64Target, appleArm64Target, linuxArm64Target, wasip3Target)
 import Aihc.Lir.Lower qualified as Lower
 import Aihc.Lir.Pretty (renderModule)
 import Aihc.Lir.Syntax (Item (..), Module (..))
@@ -51,6 +50,7 @@ lowerTargetFor target =
     AppleArm64 -> appleArm64Target
     LinuxAmd64 Amd64Modern -> amd64Target
     LinuxAmd64 Amd64Portable -> amd64PortableTarget
+    LinuxArm64 -> linuxArm64Target
     Wasm32Wasip3 -> wasip3Target
 
 -- | Compile one Lir module for the target. The object backends lint the
@@ -58,15 +58,17 @@ lowerTargetFor target =
 compileLirWith :: Bool -> NativeTarget -> Module -> Either String BackendOutput
 compileLirWith lint target lirModule =
   case target of
-    AppleArm64 -> either (Left . show) (Right . BackendObject) (Arm64.compileLirObjectWith lint lirModule)
+    AppleArm64 -> either (Left . show) (Right . BackendObject) (Arm64.compileLirObjectWith Arm64.DarwinPlatform lint lirModule)
     LinuxAmd64 level -> either (Left . show) (Right . BackendObject) (Amd64.compileLirObjectWith level lint lirModule)
+    LinuxArm64 -> either (Left . show) (Right . BackendObject) (Arm64.compileLirObjectWith Arm64.LinuxPlatform lint lirModule)
     Wasm32Wasip3 -> either (Left . show) (Right . BackendSource) (Wasm.compileLirModule lirModule)
 
 -- | Write a native object, or return source for an external compiler.
 compileLirTo :: Bool -> NativeTarget -> Module -> FilePath -> IO (Maybe Text)
 compileLirTo lint target lirModule path = case target of
-  AppleArm64 -> Arm64.writeLirObjectWith lint lirModule path >> pure Nothing
+  AppleArm64 -> Arm64.writeLirObjectWith Arm64.DarwinPlatform lint lirModule path >> pure Nothing
   LinuxAmd64 level -> Amd64.writeLirObjectWith level lint lirModule path >> pure Nothing
+  LinuxArm64 -> Arm64.writeLirObjectWith Arm64.LinuxPlatform lint lirModule path >> pure Nothing
   _ -> do
     output <- either (ioError . userError . ("Lir backend failed: " <>)) pure (compileLirWith lint target lirModule)
     case output of
@@ -143,8 +145,9 @@ compileGrinTo = compileGrinToFor Wasm.Static Nothing Nothing
 -- native step to it. The other targets do not read the clock.
 compileGrinToFor :: Wasm.CodeModel -> Maybe ModuleParts -> Maybe NativeSteps -> Bool -> Lower.ModuleSettings -> NativeTarget -> Maybe FilePath -> GcGrinProgram -> FilePath -> FilePath -> IO Bool
 compileGrinToFor model parts steps lint settings target lirPath gcProgram sourcePath path = case target of
-  AppleArm64 -> fromMaybe (Arm64.writeGrinObjectWith (parts >>= modulePartsTemplates) steps lint settings lirPath gcProgram path) (parts >>= \moduleParts -> Arm64.writeGrinObjectPartsWith steps lint settings moduleParts lirPath gcProgram path) >> pure False
+  AppleArm64 -> fromMaybe (Arm64.writeGrinObjectWith Arm64.DarwinPlatform (parts >>= modulePartsTemplates) steps lint settings lirPath gcProgram path) (parts >>= \moduleParts -> Arm64.writeGrinObjectPartsWith Arm64.DarwinPlatform steps lint settings moduleParts lirPath gcProgram path) >> pure False
   LinuxAmd64 level -> fromMaybe (Amd64.writeGrinObjectWith level (parts >>= modulePartsTemplates) steps lint settings lirPath gcProgram path) (parts >>= \moduleParts -> Amd64.writeGrinObjectPartsWith level steps lint settings moduleParts lirPath gcProgram path) >> pure False
+  LinuxArm64 -> fromMaybe (Arm64.writeGrinObjectWith Arm64.LinuxPlatform (parts >>= modulePartsTemplates) steps lint settings lirPath gcProgram path) (parts >>= \moduleParts -> Arm64.writeGrinObjectPartsWith Arm64.LinuxPlatform steps lint settings moduleParts lirPath gcProgram path) >> pure False
   Wasm32Wasip3 -> do
     let produce output = Lower.lowerModuleTo (lowerTargetFor target) settings (const output) gcProgram >>= either (ioError . userError . ("Lir generation failed: " <>) . show) pure
     Wasm.writeLirItems model lint produce lirPath sourcePath
@@ -163,6 +166,7 @@ nativeSourceExtension target =
   case target of
     AppleArm64 -> ".lir"
     LinuxAmd64 _ -> ".lir"
+    LinuxArm64 -> ".lir"
     Wasm32Wasip3 -> ".s"
 
 -- | Whether the source kept beside the object of a target is the Lir text.
@@ -173,4 +177,5 @@ nativeSourceIsLir target =
   case target of
     AppleArm64 -> True
     LinuxAmd64 _ -> True
+    LinuxArm64 -> True
     Wasm32Wasip3 -> False

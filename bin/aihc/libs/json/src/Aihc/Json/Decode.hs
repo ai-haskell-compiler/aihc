@@ -27,11 +27,9 @@ module Aihc.Json.Decode
     double,
     number,
     value,
-    textChoice,
 
     -- * Arrays
     list,
-    nullable,
 
     -- * Objects
     Fields,
@@ -149,20 +147,6 @@ double input = numberToDouble <$> number input
 -- | Return the value with no change.
 value :: Value -> Decoder Value
 value = pure
-
--- | Decode a string that must be one of the given names.
-textChoice :: [(Text, a)] -> Value -> Decoder a
-textChoice choices input = do
-  name <- text input
-  case lookup name choices of
-    Just result -> pure result
-    Nothing ->
-      failDecode
-        ( "unknown value "
-            <> T.pack (show name)
-            <> ", expected one of: "
-            <> T.intercalate ", " (map fst choices)
-        )
 
 -- | Decode an array with the same decoder for each item.
 list :: (Value -> Decoder a) -> Value -> Decoder [a]

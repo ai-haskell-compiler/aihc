@@ -42,7 +42,7 @@ data EvTerm
   | -- | Given dictionary from a qualified type.
     EvGiven !Pred
   | -- | Dictionary construction: origin, dictionary name, type args, sub-evidence.
-    EvDict !(Text, Text) !Text ![TcType] ![EvTerm]
+    EvDict !TcModuleIdentity !Text ![TcType] ![EvTerm]
   | -- | A checked representation constraint with an empty dictionary.
     EvCoercible !TyCon !TcType !TcType
   | -- | Checked dictionary adapter, method type, target class, and method equality.
@@ -53,25 +53,25 @@ data EvTerm
     EvCoercion !Coercion
   | -- | Superclass selection from a dictionary. The source class origin,
     -- predicate, and complete field layout make the projection explicit.
-    EvSuperClass !EvTerm !(Maybe (Text, Text)) !Pred ![TcType] !Int
+    EvSuperClass !EvTerm !(Maybe TcModuleIdentity) !Pred ![TcType] !Int
   | -- | Cast evidence through a coercion.
     EvCast !EvTerm !Coercion
   | -- | Compiler-synthesized structural runtime type representation.
-    EvTypeable !(Maybe (Text, Text)) !TcType !TypeableTyCon ![(TcType, EvTerm)] ![EvTerm]
+    EvTypeable !(Maybe TcModuleIdentity) !TcType !TypeableTyCon ![(TcType, EvTerm)] ![EvTerm]
   | -- | A runtime type literal representation from its checked singleton
     -- dictionary: the class origin, the literal type, the package and the
     -- module of the helper, the helper name, and the singleton evidence.
     -- The helper can be in a package other than the class.
-    EvTypeableLiteral !(Maybe (Text, Text)) !TcType !(Maybe (Text, Text)) !Text !EvTerm
+    EvTypeableLiteral !(Maybe TcModuleIdentity) !TcType !(Maybe TcModuleIdentity) !Text !EvTerm
   | -- | The representation of an application @f x@ whose head is not a
     -- type constructor: the class origin, @f@, @x@, and the evidence for
     -- @Typeable f@ and @Typeable x@.
-    EvTypeableApp !(Maybe (Text, Text)) !TcType !TcType !EvTerm !EvTerm
+    EvTypeableApp !(Maybe TcModuleIdentity) !TcType !TcType !EvTerm !EvTerm
   | -- | Compiler-synthesized evidence that a type-level literal is known:
     -- the class origin, the literal type, and the literal itself. The
     -- dictionary carries the literal's value, so the solver supplies the
     -- value and the desugarer builds the dictionary around it.
-    EvTypeLit !(Maybe (Text, Text)) !TcType !TyLit
+    EvTypeLit !(Maybe TcModuleIdentity) !TcType !TyLit
   | -- | Type abstraction for quantified evidence.
     EvTypeLam !TyVarId !EvTerm
   | -- | Dictionary abstraction with its checked binder type.
@@ -83,12 +83,12 @@ data EvTerm
   | -- | A call-stack entry for one occurrence of a function with a
     -- @HasCallStack@ constraint: the origin of the @CallStack@ type, the
     -- function name, the call site, and the parent call stack.
-    EvCallStackPush !(Text, Text) !Text !CallSite !EvTerm
+    EvCallStackPush !TcModuleIdentity !Text !CallSite !EvTerm
   | -- | The empty call stack, with the origin of the @CallStack@ type.
-    EvCallStackEmpty !(Text, Text)
+    EvCallStackEmpty !TcModuleIdentity
   | -- | The empty exception context, with the origin of the
     -- @ExceptionContext@ type.
-    EvExceptionContextEmpty !(Text, Text)
+    EvExceptionContextEmpty !TcModuleIdentity
   | -- | A recursive dictionary for a class predicate, with its type. The
     -- body builds the dictionary from an instance. An 'EvGiven' of the
     -- same predicate in the body names the dictionary itself.
@@ -102,9 +102,9 @@ data EvTerm
     EvRecursiveGroup ![(Pred, TcType, EvTerm)] !EvTerm
   | -- | The built-in dictionary of @HasField x r a@ for a record field: the
     -- class, the class arguments, the record type, the field type, the
-    -- field label, and the package, module, and name of each data
+    -- field label, and the module and the name of each data
     -- constructor that has the field. The dictionary selects the field.
-    EvHasField !TyCon ![TcType] !TcType !TcType !Text ![(Text, Text, Text)]
+    EvHasField !TyCon ![TcType] !TcType !TcType !Text ![(TcModuleIdentity, Text)]
   deriving (Eq, Ord, Show, Read)
 
 -- | Checked constructor metadata for runtime reflection.

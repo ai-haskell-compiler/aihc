@@ -49,15 +49,12 @@ module Aihc.Cli.Install
     TargetRoot (..),
     newModuleCompileConfig,
     coverageCompileConfig,
-    coverageDirectory,
     parsePackageTarget,
-    planProgressItem,
     inProgressItem,
     planProgressItems,
     planRequestFor,
     planPackagesChecked,
     solvePackagesChecked,
-    runInstall,
     runInstallWith,
     sourceFileModuleName,
     withSearchPath,
@@ -205,7 +202,6 @@ import Aihc.Hackage.Cabal qualified as HackageCabal
 import Aihc.Hackage.Package (Arch, OS, PackageName, Version, buildArch, buildOS, mkPackageName, packageNameOf, parsePackageIdentifier, parseVersionString, showVersion, unFlagAssignment, unFlagName, unPackageName, versionToList)
 import Aihc.Hackage.Package qualified as HackagePackage
 import Aihc.Hackage.Source (HackageSource)
-import Aihc.Hackage.Unlit (LayoutChecks (..))
 import Aihc.Lir.Resolve qualified as Lir
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), defaultOptimizationLevel, nativeTargetHasFrameworks, nativeTargetStoreDirectory, targetRunsOnHost)
 import Aihc.Native.Emit (largeModuleParts)
@@ -368,7 +364,6 @@ import Aihc.Cli.Install.Tools
     compileSpliceForeignFiles,
     configureInputsHash,
     configurePackage,
-    coverageDirectory,
     dependencyExternalIncludeDirs,
     dependencyIncludeDirs,
     externalIncludeDirs,
@@ -452,11 +447,8 @@ import Aihc.Cli.Install.Units
 import Aihc.Hackage.Util (removeFileIfExists)
 
 -- | Install a package with the progress on stderr, and name the store
--- entry on stdout.
-runInstall :: InstallOptions -> IO ()
-runInstall = runInstallWith id
-
--- | 'runInstall' with a change to the compile config that the options give.
+-- entry on stdout. The function changes the compile config that the options
+-- give.
 runInstallWith :: (ModuleCompileConfig -> ModuleCompileConfig) -> InstallOptions -> IO ()
 runInstallWith adjust options = do
   result <- withProgress stderr (\reporter -> installWithConfig reporter options adjust)
@@ -996,6 +988,7 @@ newSessionCompiler caches reporter options adjust plan language = do
               taskFrontendOptionsKey = T.pack (frontendOptionsKey config),
               taskBackendOptionsKey = T.pack (backendOptionsKey config),
               taskStorePath = outputRoot,
+              taskStoreKey = T.pack outputRoot,
               taskResolvePackage = resolvePackage,
               taskPrimIdentity = primIdentity,
               taskLocalReexports = Map.empty,
@@ -1084,21 +1077,8 @@ compileSessionModule compiler path = do
 -- | The settings of the file of a module of the session.
 sessionFileInfo :: SessionCompiler -> FilePath -> HackageCabal.FileInfo
 sessionFileInfo compiler path =
-  HackageCabal.FileInfo
-    { HackageCabal.fileInfoPath = path,
-      HackageCabal.fileInfoName = makeRelative (taskPackageRoot (sessionCompilerContext compiler)) path,
-      HackageCabal.fileInfoExtensions = [],
-      HackageCabal.fileInfoCppOptions = [],
-      HackageCabal.fileInfoIncludeDirs = [],
-      HackageCabal.fileInfoLanguage = sessionCompilerLanguage compiler,
-      HackageCabal.fileInfoDependencies = [],
-      HackageCabal.fileInfoBuildTools = [],
-      HackageCabal.fileInfoPreprocessor = Nothing,
-      HackageCabal.fileInfoC2hsHeader = Nothing,
-      HackageCabal.fileInfoLiterateFilter = Nothing,
-      HackageCabal.fileInfoLayoutChecks = CheckLayout,
-      HackageCabal.fileInfoIgnoreAsserts = Nothing,
-      HackageCabal.fileInfoUnboxStrictFields = Nothing
+  (HackageCabal.plainFileInfo path (makeRelative (taskPackageRoot (sessionCompilerContext compiler)) path))
+    { HackageCabal.fileInfoLanguage = sessionCompilerLanguage compiler
     }
 
 -- | The scope of the module in the file, which is in the directory of the
@@ -2791,6 +2771,7 @@ partitionParsedModules graph shared build dependencies parsed = do
             taskFrontendOptionsKey = T.pack (frontendOptionsKey config),
             taskBackendOptionsKey = T.pack (backendOptionsKey config),
             taskStorePath = moduleBuildOutputRoot build,
+            taskStoreKey = T.pack (moduleBuildOutputRoot build),
             taskResolvePackage = resolvePackage,
             taskPrimIdentity = moduleBuildPrimIdentity build,
             taskLocalReexports = localReexports,

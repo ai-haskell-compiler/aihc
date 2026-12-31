@@ -26,8 +26,6 @@ module Aihc.Doc.Table
     lookupDeclDoc,
     lookupArgDoc,
     lookupInstanceDocWith,
-    instanceHeadKey,
-    instanceHeadKeyWith,
   )
 where
 

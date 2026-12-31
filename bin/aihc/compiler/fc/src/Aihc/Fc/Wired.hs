@@ -12,7 +12,6 @@ module Aihc.Fc.Wired
     liftedRepName,
     unliftedRepName,
     equalityRep,
-    ghcTypesModule,
     unboxedConstructorDecl,
     unboxedTupleArity,
     unboxedTupleDecl,

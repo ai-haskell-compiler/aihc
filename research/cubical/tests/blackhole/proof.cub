@@ -1,0 +1,5 @@
+-- `elim` must evaluate `loop`, although the branch does not use `p` at run time.
+-- If not, this program gives `now true` as a number.
+partial data Proof (A B : U 0) : U 1 := proof (p : A = B)
+partial def loop : Proof Bool Nat := loop
+run (elim loop { proof p. now (coe 0 1 (i. p i) true) } : Partial Nat)

@@ -5,7 +5,6 @@ module Aihc.Lir
     LirParseError,
     parseModule,
     renderParseError,
-    prettyModule,
     renderModule,
     LintError (..),
     lintModule,
@@ -24,6 +23,6 @@ where
 import Aihc.Lir.Inline
 import Aihc.Lir.Lint
 import Aihc.Lir.Parser
-import Aihc.Lir.Pretty (prettyModule, renderModule)
+import Aihc.Lir.Pretty (renderModule)
 import Aihc.Lir.Resolve
 import Aihc.Lir.Syntax

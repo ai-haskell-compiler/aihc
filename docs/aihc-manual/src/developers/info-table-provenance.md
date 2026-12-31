@@ -42,7 +42,7 @@ The table must obey these rules:
 | --- | --- |
 | Source spans | The parser and the resolver keep spans. FC desugaring removes them: `dsDecl` in `Aihc.Fc.Desugar` peels `DeclSourceSpan`. Thus FC, GRIN, and Lir have no spans. |
 | Module and package | Each FC `Name` has its package and module (`OriginTop`). Each GRIN function name has them too: `grinNameScope` reads them. |
-| Continuations | CPS conversion gives a continuation the name of its function with `_cont`. `costCentreFunction` in `Aihc.Lir.Lower` maps the continuation back to its function. |
+| Continuations | CPS conversion gives a continuation the name of its function with `_cont`. `costCentreFunction` in `Aihc.Lir.Lower.Program` maps the continuation back to its function. |
 | Per-unit data | `--profile`, `--ticky`, and `--profile-allocations` each put a table in the data of each unit. Each table is internal to its unit. The code of the unit registers the table at its first use. |
 | Heap census by info table | `+RTS -hi` gives one band for each info table (`aihc_heap_profile.c`). With `--profile`, a band has the name of the function or constructor, from the cost-centre descriptor after the byte fields of the table. Without `--profile`, a band has only the object kind and the address of the table. |
 | Function names in an object | `--debug-symbols` gives each private function a symbol, for `perf` and `sample`. IPE is not necessary for names. |

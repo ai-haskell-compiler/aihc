@@ -22,15 +22,16 @@ convertible signature = go
     compareValues next one other =
       case (one, other) of
         (Universe level, Universe level') -> level == level'
-        (Pi _ domain codomain, Pi _ domain' codomain') -> go next domain domain' && belowTerm next codomain codomain'
+        (Pi mode _ domain codomain, Pi mode' _ domain' codomain') ->
+          mode == mode' && go next domain domain' && belowTerm next codomain codomain'
         (Sigma _ left right, Sigma _ left' right') -> go next left left' && belowTerm next right right'
         (Path _ line left right, Path _ line' left' right') ->
           belowDim next line line' && go next left left' && go next right right'
         (Data name parameters, Data name' parameters') -> name == name' && every next parameters parameters'
         (Glue base covers, Glue base' covers') -> go next base base' && systems next cover covers covers'
         -- Each value of these types is equal to its expansion.
-        (Lam _ body, function) -> function `appliedLike` body
-        (function, Lam _ body) -> function `appliedLike` body
+        (Lam mode _ body, function) -> appliedLike mode function body
+        (function, Lam mode _ body) -> appliedLike mode function body
         (Pair left right, pair) -> go next left (First pair) && go next right (Second pair)
         (pair, Pair left right) -> go next (First pair) left && go next (Second pair) right
         (PathLam _ body, path) -> path `pathLike` body
@@ -41,7 +42,7 @@ convertible signature = go
         (Con name _ arguments dims, Con name' _ arguments' dims') -> name == name' && dims == dims' && every next arguments arguments'
         (Free variable, Free variable') -> variable == variable'
         (Global name, Global name') -> name == name'
-        (App function argument, App function' argument') -> go next function function' && go next argument argument'
+        (App _ function argument, App _ function' argument') -> go next function function' && go next argument argument'
         (First pair, First pair') -> go next pair pair'
         (Second pair, Second pair') -> go next pair pair'
         (PathApp _ _ path dim, PathApp _ _ path' dim') -> dim == dim' && go next path path'
@@ -58,8 +59,8 @@ convertible signature = go
         (Unglue _ value, Unglue _ value') -> go next value value'
         _ -> False
       where
-        function `appliedLike` body =
-          go (next + 1) (openTerm (Free next) body) (App function (Free next))
+        appliedLike mode function body =
+          go (next + 1) (openTerm (Free next) body) (App mode function (Free next))
         path `pathLike` body =
           let i = DimFree next
            in go (next + 1) (openDim i body) (PathApp (openDim Zero body) (openDim One body) path i)

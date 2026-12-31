@@ -14,7 +14,6 @@ module Aihc.Cli.Options
     PlanOptions (..),
     ReplEngine (..),
     ReplOptions (..),
-    defaultReplEngine,
     RunOptions (..),
     NativeSplicePackage,
     SpliceOptions (..),
@@ -26,7 +25,6 @@ module Aihc.Cli.Options
     defaultPlanOptions,
     parseCommandIO,
     parseCommandPure,
-    parserInfo,
     fuzzOptionsParser,
   )
 where
@@ -1283,7 +1281,7 @@ nativeTargetOption =
         <> maybe (OA.help (targetHelp <> ". This host is unsupported, so there is no default target")) defaultTarget hostNativeTarget
     )
   where
-    targetHelp = "Target: apple-arm64, linux-amd64, linux-amd64-portable, or wasm32-wasip3"
+    targetHelp = "Target: apple-arm64, linux-amd64, linux-amd64-portable, linux-arm64, or wasm32-wasip3"
     defaultTarget target =
       OA.value target
         <> OA.showDefaultWith renderNativeTarget

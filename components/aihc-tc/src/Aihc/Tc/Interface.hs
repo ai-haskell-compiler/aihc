@@ -314,7 +314,7 @@ tcInterfaceOfModule package name interface =
       tcInterfaceTypeFamilyInstanceMap = Map.filterWithKey (own axiomOrigin) (tcInterfaceTypeFamilyInstanceMap interface),
       tcInterfacePatSynMap = Map.filterWithKey (own termOrigin) (tcInterfacePatSynMap interface),
       tcInterfaceForeignImportMap = Map.filterWithKey (own termOrigin) (tcInterfaceForeignImportMap interface),
-      tcInterfaceCompleteSets = Set.filter ((\(origin, moduleName') -> origin /= package || moduleName' == name) . completeSetOrigin) (tcInterfaceCompleteSets interface)
+      tcInterfaceCompleteSets = Set.filter ((\origin -> moduleIdentityPackage origin /= package || moduleIdentityName origin == name) . completeSetOrigin) (tcInterfaceCompleteSets interface)
     }
   where
     own :: (key -> Maybe Text) -> key -> value -> Bool
@@ -328,8 +328,8 @@ tcInterfaceOfModule package name interface =
     axiomOrigin key
       | axiomKeyPackage key == package = Just (axiomKeyModule key)
       | otherwise = Nothing
-    instanceOrigin ((instancePackage, instanceModule), _)
-      | instancePackage == packageIdText package = Just instanceModule
+    instanceOrigin (TcModuleIdentity instancePackage instanceModule, _)
+      | instancePackage == package = Just instanceModule
       | otherwise = Nothing
 
 -- | The instance facts that a module group sees, with an index of the
@@ -540,7 +540,7 @@ factEnvKindPolymorphicTyCon key env
 -- | The instances in the facts that the given module declares, in the
 -- order of 'tcInterfaceInstances'. The key of an instance starts with its
 -- module, thus the instances of one module are next to each other.
-factEnvInstancesOfModule :: (Text, Text) -> FactEnv -> [InstanceInfo]
+factEnvInstancesOfModule :: TcModuleIdentity -> FactEnv -> [InstanceInfo]
 factEnvInstancesOfModule origin =
   Map.elems
     . Map.takeWhileAntitone ((== origin) . fst)

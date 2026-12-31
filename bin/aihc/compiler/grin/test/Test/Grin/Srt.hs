@@ -136,13 +136,9 @@ tests =
 
 program :: GrinProgram
 program =
-  GrinProgram
+  emptyGrinProgram
     { grinConstructors = [pubConstructor "Unit" 0 [], pubConstructor "Box" 0 [[liftedGrinRep]], pubConstructor "Counter" 0 [[IntRep]]],
-      grinPrimitives = [],
       grinExternFunctions = [GrinExternFunction (FunctionName "externEntry") [] liftedResultRep "externValue"],
-      grinExportedFunctions = [],
-      grinSourceLocations = Map.empty,
-      grinImportedConstructors = Map.empty,
       grinForeignCalls = [],
       grinGlobals =
         [ pubGlobal "box" (GrinNode (GrinConstructor "Box" 0) [GrinGlobalValue "caf"]),
@@ -191,14 +187,8 @@ boxed name = GrinVar name 0 liftedGrinRep
 -- Only the closure keeps the function alive after the store returns.
 externProgram :: GrinProgram
 externProgram =
-  GrinProgram
-    { grinConstructors = [],
-      grinPrimitives = [],
-      grinExternFunctions = [GrinExternFunction (FunctionName "externEntry") [liftedGrinRep, liftedGrinRep] liftedResultRep "externValue"],
-      grinExportedFunctions = [],
-      grinSourceLocations = Map.empty,
-      grinImportedConstructors = Map.empty,
-      grinForeignCalls = [],
+  emptyGrinProgram
+    { grinExternFunctions = [GrinExternFunction (FunctionName "externEntry") [liftedGrinRep, liftedGrinRep] liftedResultRep "externValue"],
       grinGlobals = [],
       grinFunctions =
         [ GrinFunction

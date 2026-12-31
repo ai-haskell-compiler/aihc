@@ -49,29 +49,27 @@ import Aihc.Cli.Progress (quietProgress)
 import Aihc.Cli.Splice (withSandboxedSplices)
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget, nativeTargetStoreDirectory, wasmSysroot)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, readMVar)
-import Control.Exception (IOException, bracket, bracketOnError, try)
+import Control.Exception (IOException, bracketOnError, try)
 import Control.Monad (forM_, unless, void)
 import Data.List (intercalate, isPrefixOf, nub)
 import Data.Maybe (fromMaybe, isJust, maybeToList)
 import System.Directory
   ( copyFile,
-    createDirectory,
     createDirectoryIfMissing,
     doesDirectoryExist,
     doesFileExist,
     findExecutable,
     getCurrentDirectory,
     getPermissions,
-    getTemporaryDirectory,
     listDirectory,
     removeDirectoryRecursive,
-    removeFile,
     setOwnerWritable,
     setPermissions,
   )
 import System.Environment (lookupEnv)
 import System.FilePath (takeDirectory, (</>))
-import System.IO (hClose, openTempFile, stdout)
+import System.IO (stdout)
+import System.IO.Temp (createTempDirectory, getCanonicalTemporaryDirectory, withSystemTempDirectory)
 import System.Info qualified as System
 import System.Process (readProcess)
 
@@ -351,7 +349,7 @@ withPreparedStore subdirectory populate = do
       pure (BorrowedStore root)
     _ ->
       bracketOnError
-        (createTemporaryDirectory ("aihc-seed-store-" <> subdirectory))
+        (getCanonicalTemporaryDirectory >>= \temporary -> createTempDirectory temporary ("aihc-seed-store-" <> subdirectory))
         removeDirectoryRecursive
         (\root -> populate root >> pure (OwnedStore root))
 
@@ -382,7 +380,7 @@ coreLibraryOptions level source storeRoot target =
 -- | Give a test a scratch directory and copies of the seeded store.
 withSandbox :: IO SeedStore -> String -> (Sandbox -> IO a) -> IO a
 withSandbox getStore prefix action =
-  bracket (createTemporaryDirectory prefix) removeDirectoryRecursive $ \root -> do
+  withSystemTempDirectory prefix $ \root -> do
     store <- getStore
     let newStore name = do
           let destination = root </> name
@@ -449,15 +447,6 @@ findCoreLibraryRoot name = do
           if parent == directory
             then fail ("could not find core-libs/" <> name)
             else findUp parent
-
-createTemporaryDirectory :: String -> IO FilePath
-createTemporaryDirectory prefix = do
-  tempRoot <- getTemporaryDirectory
-  (tempFile, tempHandle) <- openTempFile tempRoot (prefix <> "-XXXXXX")
-  hClose tempHandle
-  removeFile tempFile
-  createDirectory tempFile
-  pure tempFile
 
 clangSupportsWasm :: IO Bool
 clangSupportsWasm = do

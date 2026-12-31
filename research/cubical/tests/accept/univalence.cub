@@ -1,14 +1,14 @@
 -- A cast along a path from `ua` runs the function of the equivalence.
-def forward : cast Bool Bool notPath true = false := refl
-def back : cast Bool Bool (symU Bool Bool notPath) false = true := refl
-def twice : cast Bool Bool (transU Bool Bool Bool notPath notPath) true = true := refl
+erased def forward : cast Bool Bool notPath true = false := refl
+erased def back : cast Bool Bool (symU Bool Bool notPath) false = true := refl
+erased def twice : cast Bool Bool (transU Bool Bool Bool notPath notPath) true = true := refl
 
 -- The cast goes into data, functions, and pairs.
-def listOf : List Bool = List Bool := \i. List (notPath i)
+erased def listOf : List Bool = List Bool := \i. List (notPath i)
 eval cast (List Bool) (List Bool) listOf (cons true (cons false (cons true nil)))
 
-def functionPath : (Bool -> Bool) = (Bool -> Bool) := \i. notPath i -> notPath i
+erased def functionPath : (Bool -> Bool) = (Bool -> Bool) := \i. notPath i -> notPath i
 eval cast (Bool -> Bool) (Bool -> Bool) functionPath (\b. true) true
 
-def pairPath : (Bool * Nat) = (Bool * Nat) := \i. notPath i * Nat
+erased def pairPath : (Bool * Nat) = (Bool * Nat) := \i. notPath i * Nat
 eval cast (Bool * Nat) (Bool * Nat) pairPath (true, suc zero)

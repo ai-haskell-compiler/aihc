@@ -78,6 +78,7 @@ AIHC compiles to these targets:
 | `apple-arm64` | Native code for macOS on ARM64. |
 | `linux-amd64` | Native code for Linux on a recent AMD64 processor. |
 | `linux-amd64-portable` | Native code for Linux on each AMD64 processor. |
+| `linux-arm64` | Native code for Linux on ARM64. |
 | `wasm32-wasip3` | WebAssembly with the WASI preview 3 interface. |
 
 The code of `linux-amd64` needs a processor with LZCNT, BMI1, BMI2, FMA3, and POPCNT.
