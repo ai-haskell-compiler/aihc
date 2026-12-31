@@ -1590,10 +1590,12 @@ evalPrimitive "aihcClosurePointer#" [value, index] = do
   field <- expectIntPrimitiveArgument "aihcClosurePointer#" index
   (_, fields) <- closureView value
   pure [fromMaybe value (listElement field fields)]
-evalPrimitive "aihcClosureWord#" [value@(RuntimeByteArray array), index] = do
+evalPrimitive "aihcClosureWord#" [RuntimeByteArray array, index] = do
   field <- expectIntPrimitiveArgument "aihcClosureWord#" index
   size <- toInteger <$> liftEvalIO (readIORef (grinByteArraySize array))
-  let readByte offset = readByteArrayElement "aihcClosureWord#" 1 1 readAddressWord8 value (intRuntimeValue offset)
+  let readByte offset = do
+        (start, _) <- checkedByteArrayRange "aihcClosureWord#" array offset 1
+        liftEvalIO (readAddressWord8 (grinByteArrayContents array) start)
   octets <- mapM readByte [offset | offset <- [8 * field .. 8 * field + 7], offset < size]
   pure [RuntimeLit (GrinLitInt WordRep (foldr (\octet rest -> toInteger octet + 256 * rest) 0 octets))]
 evalPrimitive "aihcClosureWord#" [value, index] = do
@@ -2087,148 +2089,20 @@ evalPrimitive "sizeofMutableByteArray#" [value] = do
   byteArray <- expectByteArrayPrimitiveArgument "sizeofMutableByteArray#" value
   size <- liftEvalIO (readIORef (grinByteArraySize byteArray))
   pure [RuntimeLit (GrinLitInt IntRep (toInteger size))]
-evalPrimitive "indexInt8OffAddr#" [address, index] =
-  (: []) . RuntimeLit . GrinLitInt Int8Rep <$> indexAddressPrimitive "indexInt8OffAddr#" 1 readAddressInt8 address index
-evalPrimitive "readInt8OffAddr#" [address, index] =
-  (: []) . RuntimeLit . GrinLitInt Int8Rep <$> indexAddressPrimitive "readInt8OffAddr#" 1 readAddressInt8 address index
-evalPrimitive "writeInt8OffAddr#" [address, index, value] =
-  writeAddressPrimitive "writeInt8OffAddr#" 1 Int8Rep writeAddressWord8 address index value
-evalPrimitive "indexInt16OffAddr#" [address, index] =
-  (: []) . RuntimeLit . GrinLitInt Int16Rep <$> indexAddressPrimitive "indexInt16OffAddr#" 2 readAddressInt16 address index
-evalPrimitive "readInt16OffAddr#" [address, index] =
-  (: []) . RuntimeLit . GrinLitInt Int16Rep <$> indexAddressPrimitive "readInt16OffAddr#" 2 readAddressInt16 address index
-evalPrimitive "writeInt16OffAddr#" [address, index, value] =
-  writeAddressPrimitive "writeInt16OffAddr#" 2 Int16Rep writeAddressWord16 address index value
-evalPrimitive "indexInt32OffAddr#" [address, index] =
-  (: []) . RuntimeLit . GrinLitInt Int32Rep <$> indexAddressPrimitive "indexInt32OffAddr#" 4 readAddressInt32 address index
-evalPrimitive "readInt32OffAddr#" [address, index] =
-  (: []) . RuntimeLit . GrinLitInt Int32Rep <$> indexAddressPrimitive "readInt32OffAddr#" 4 readAddressInt32 address index
-evalPrimitive "writeInt32OffAddr#" [address, index, value] =
-  writeAddressPrimitive "writeInt32OffAddr#" 4 Int32Rep writeAddressWord32 address index value
-evalPrimitive "indexInt64OffAddr#" [address, index] =
-  (: []) . RuntimeLit . GrinLitInt Int64Rep <$> indexAddressPrimitive "indexInt64OffAddr#" 8 readAddressInt64 address index
-evalPrimitive "readInt64OffAddr#" [address, index] =
-  (: []) . RuntimeLit . GrinLitInt Int64Rep <$> indexAddressPrimitive "readInt64OffAddr#" 8 readAddressInt64 address index
-evalPrimitive "writeInt64OffAddr#" [address, index, value] =
-  writeAddressPrimitive "writeInt64OffAddr#" 8 Int64Rep writeAddressWord64 address index value
-evalPrimitive "indexIntOffAddr#" [address, index] =
-  (: []) . RuntimeLit . GrinLitInt IntRep <$> indexAddressPrimitive "indexIntOffAddr#" 8 readAddressInt64 address index
-evalPrimitive "readIntOffAddr#" [address, index] =
-  (: []) . RuntimeLit . GrinLitInt IntRep <$> indexAddressPrimitive "readIntOffAddr#" 8 readAddressInt64 address index
-evalPrimitive "writeIntOffAddr#" [address, index, value] =
-  writeAddressPrimitive "writeIntOffAddr#" 8 IntRep writeAddressWord64 address index value
-evalPrimitive "indexWordOffAddr#" [address, index] =
-  (: []) . RuntimeLit . GrinLitInt WordRep <$> indexAddressPrimitive "indexWordOffAddr#" 8 readAddressWord64 address index
-evalPrimitive "readWordOffAddr#" [address, index] =
-  (: []) . RuntimeLit . GrinLitInt WordRep <$> indexAddressPrimitive "readWordOffAddr#" 8 readAddressWord64 address index
-evalPrimitive "writeWordOffAddr#" [address, index, value] =
-  writeAddressPrimitive "writeWordOffAddr#" 8 WordRep writeAddressWord64 address index value
+evalPrimitive name [base, index]
+  | Just (memory, stride, element) <- Map.lookup name memoryReads =
+      (: []) <$> readElement memory name stride element base index
+evalPrimitive name [base, index, value]
+  | Just (memory, stride, element) <- Map.lookup name memoryWrites =
+      [] <$ writeElement memory name stride element base index value
+evalPrimitive "atomicReadIntArray#" arguments = evalPrimitive "readIntArray#" arguments
+evalPrimitive "atomicWriteIntArray#" arguments = evalPrimitive "writeIntArray#" arguments
 evalPrimitive "fetchAddWordAddr#" [address, value] = do
   operand <- expectRuntimeRepPrimitiveArgument "fetchAddWordAddr#" WordRep value
   pointer <- expectAddress "fetchAddWordAddr#" address
   old <- liftEvalIO (readAddressWord64 pointer 0)
   liftEvalIO (writeAddressWord64 pointer 0 (normalizeWord (old + operand)))
   pure [RuntimeLit (GrinLitInt WordRep old)]
-evalPrimitive "indexFloatOffAddr#" [address, index] =
-  (: []) . RuntimeLit . GrinLitInt FloatRep <$> indexAddressPrimitive "indexFloatOffAddr#" 4 readAddressWord32 address index
-evalPrimitive "readFloatOffAddr#" [address, index] =
-  (: []) . RuntimeLit . GrinLitInt FloatRep <$> indexAddressPrimitive "readFloatOffAddr#" 4 readAddressWord32 address index
-evalPrimitive "writeFloatOffAddr#" [address, index, value] =
-  writeAddressPrimitive "writeFloatOffAddr#" 4 FloatRep writeAddressWord32 address index value
-evalPrimitive "indexDoubleOffAddr#" [address, index] =
-  (: []) . RuntimeLit . GrinLitInt DoubleRep <$> indexAddressPrimitive "indexDoubleOffAddr#" 8 readAddressWord64 address index
-evalPrimitive "readDoubleOffAddr#" [address, index] =
-  (: []) . RuntimeLit . GrinLitInt DoubleRep <$> indexAddressPrimitive "readDoubleOffAddr#" 8 readAddressWord64 address index
-evalPrimitive "writeDoubleOffAddr#" [address, index, value] =
-  writeAddressPrimitive "writeDoubleOffAddr#" 8 DoubleRep writeAddressWord64 address index value
-evalPrimitive "indexWideCharOffAddr#" [address, index] = do
-  code <- indexAddressPrimitive "indexWideCharOffAddr#" 4 readAddressWord32 address index
-  pure [RuntimeLit (GrinLitChar WordRep (Char.chr (fromInteger code)))]
-evalPrimitive "readWideCharOffAddr#" [address, index] = do
-  code <- indexAddressPrimitive "readWideCharOffAddr#" 4 readAddressWord32 address index
-  pure [RuntimeLit (GrinLitChar WordRep (Char.chr (fromInteger code)))]
-evalPrimitive "writeWideCharOffAddr#" [address, index, value] = do
-  character <- expectCharPrimitiveArgument "writeWideCharOffAddr#" value
-  elementIndex <- expectIntPrimitiveArgument "writeWideCharOffAddr#" index
-  pointer <- expectAddress "writeWideCharOffAddr#" address
-  liftEvalIO (writeAddressWord32 pointer (fromInteger (elementIndex * 4)) (toInteger (Char.ord character)))
-  pure []
-evalPrimitive "indexAddrOffAddr#" [address, index] =
-  (: []) . RuntimeAddress . intPtrToPtr . IntPtr . fromInteger <$> indexAddressPrimitive "indexAddrOffAddr#" 8 readAddressWord64 address index
-evalPrimitive "readAddrOffAddr#" [address, index] =
-  (: []) . RuntimeAddress . intPtrToPtr . IntPtr . fromInteger <$> indexAddressPrimitive "readAddrOffAddr#" 8 readAddressWord64 address index
-evalPrimitive "writeAddrOffAddr#" [address, index, value] = do
-  stored <- expectAddress "writeAddrOffAddr#" value
-  elementIndex <- expectIntPrimitiveArgument "writeAddrOffAddr#" index
-  pointer <- expectAddress "writeAddrOffAddr#" address
-  liftEvalIO (writeAddressWord64 pointer (fromInteger (elementIndex * 8)) (addressOrdinal stored))
-  pure []
-evalPrimitive "readCharArray#" [value, index] = do
-  byte <- readByteArrayElement "readCharArray#" 1 1 readAddressWord8 value index
-  pure [RuntimeLit (GrinLitChar WordRep (Char.chr (fromInteger byte)))]
-evalPrimitive "writeCharArray#" [value, index, element] = do
-  character <- expectCharPrimitiveArgument "writeCharArray#" element
-  writeByteArrayElement "writeCharArray#" 1 1 WordRep writeAddressWord8 value index (RuntimeLit (GrinLitInt WordRep (toInteger (Char.ord character))))
-evalPrimitive "indexWord8OffAddr#" [address, index] =
-  (: []) . RuntimeLit . GrinLitInt Word8Rep <$> indexAddressPrimitive "indexWord8OffAddr#" 1 readAddressWord8 address index
-evalPrimitive "indexWord32OffAddr#" [address, index] =
-  (: []) . RuntimeLit . GrinLitInt Word32Rep <$> indexAddressPrimitive "indexWord32OffAddr#" 4 readAddressWord32 address index
-evalPrimitive "indexWord64OffAddr#" [address, index] =
-  (: []) . RuntimeLit . GrinLitInt Word64Rep <$> indexAddressPrimitive "indexWord64OffAddr#" 8 readAddressWord64 address index
-evalPrimitive "indexWord16OffAddr#" [address, index] =
-  (: []) . RuntimeLit . GrinLitInt Word16Rep <$> indexAddressPrimitive "indexWord16OffAddr#" 2 readAddressWord16 address index
-evalPrimitive "readWord8OffAddr#" [address, index] =
-  (: []) . RuntimeLit . GrinLitInt Word8Rep <$> indexAddressPrimitive "readWord8OffAddr#" 1 readAddressWord8 address index
-evalPrimitive "readWord16OffAddr#" [address, index] =
-  (: []) . RuntimeLit . GrinLitInt Word16Rep <$> indexAddressPrimitive "readWord16OffAddr#" 2 readAddressWord16 address index
-evalPrimitive "readWord32OffAddr#" [address, index] =
-  (: []) . RuntimeLit . GrinLitInt Word32Rep <$> indexAddressPrimitive "readWord32OffAddr#" 4 readAddressWord32 address index
-evalPrimitive "readWord64OffAddr#" [address, index] =
-  (: []) . RuntimeLit . GrinLitInt Word64Rep <$> indexAddressPrimitive "readWord64OffAddr#" 8 readAddressWord64 address index
-evalPrimitive "indexWord8OffAddrAsWord16#" [address, offset] =
-  (: []) . RuntimeLit . GrinLitInt Word16Rep <$> readAddressPrimitive "indexWord8OffAddrAsWord16#" 1 2 readAddressWord16 address offset
-evalPrimitive "indexWord8OffAddrAsWord32#" [address, offset] =
-  (: []) . RuntimeLit . GrinLitInt Word32Rep <$> readAddressPrimitive "indexWord8OffAddrAsWord32#" 1 4 readAddressWord32 address offset
-evalPrimitive "indexWord8OffAddrAsWord64#" [address, offset] =
-  (: []) . RuntimeLit . GrinLitInt Word64Rep <$> readAddressPrimitive "indexWord8OffAddrAsWord64#" 1 8 readAddressWord64 address offset
-evalPrimitive "indexWord8OffAddrAsInt64#" [address, offset] =
-  (: []) . RuntimeLit . GrinLitInt Int64Rep <$> readAddressPrimitive "indexWord8OffAddrAsInt64#" 1 8 readAddressInt64 address offset
-evalPrimitive "readWord8OffAddrAsInt64#" [address, offset] =
-  (: []) . RuntimeLit . GrinLitInt Int64Rep <$> readAddressPrimitive "readWord8OffAddrAsInt64#" 1 8 readAddressInt64 address offset
-evalPrimitive "readWord8OffAddrAsWord16#" [address, offset] =
-  (: []) . RuntimeLit . GrinLitInt Word16Rep <$> readAddressPrimitive "readWord8OffAddrAsWord16#" 1 2 readAddressWord16 address offset
-evalPrimitive "readWord8OffAddrAsWord32#" [address, offset] =
-  (: []) . RuntimeLit . GrinLitInt Word32Rep <$> readAddressPrimitive "readWord8OffAddrAsWord32#" 1 4 readAddressWord32 address offset
-evalPrimitive "readWord8OffAddrAsWord64#" [address, offset] =
-  (: []) . RuntimeLit . GrinLitInt Word64Rep <$> readAddressPrimitive "readWord8OffAddrAsWord64#" 1 8 readAddressWord64 address offset
-evalPrimitive "indexWord8OffAddrAsFloat#" [address, offset] =
-  (: []) . RuntimeLit . GrinLitInt FloatRep <$> readAddressPrimitive "indexWord8OffAddrAsFloat#" 1 4 readAddressWord32 address offset
-evalPrimitive "indexWord8OffAddrAsDouble#" [address, offset] =
-  (: []) . RuntimeLit . GrinLitInt DoubleRep <$> readAddressPrimitive "indexWord8OffAddrAsDouble#" 1 8 readAddressWord64 address offset
-evalPrimitive "readWord8OffAddrAsFloat#" [address, offset] =
-  (: []) . RuntimeLit . GrinLitInt FloatRep <$> readAddressPrimitive "readWord8OffAddrAsFloat#" 1 4 readAddressWord32 address offset
-evalPrimitive "readWord8OffAddrAsDouble#" [address, offset] =
-  (: []) . RuntimeLit . GrinLitInt DoubleRep <$> readAddressPrimitive "readWord8OffAddrAsDouble#" 1 8 readAddressWord64 address offset
-evalPrimitive "writeWord8OffAddr#" [address, index, value] =
-  writeAddressPrimitive "writeWord8OffAddr#" 1 Word8Rep writeAddressWord8 address index value
-evalPrimitive "writeWord16OffAddr#" [address, index, value] =
-  writeAddressPrimitive "writeWord16OffAddr#" 2 Word16Rep writeAddressWord16 address index value
-evalPrimitive "writeWord32OffAddr#" [address, index, value] =
-  writeAddressPrimitive "writeWord32OffAddr#" 4 Word32Rep writeAddressWord32 address index value
-evalPrimitive "writeWord64OffAddr#" [address, index, value] =
-  writeAddressPrimitive "writeWord64OffAddr#" 8 Word64Rep writeAddressWord64 address index value
-evalPrimitive "writeWord8OffAddrAsWord16#" [address, offset, value] =
-  writeAddressPrimitive "writeWord8OffAddrAsWord16#" 1 Word16Rep writeAddressWord16 address offset value
-evalPrimitive "writeWord8OffAddrAsWord32#" [address, offset, value] =
-  writeAddressPrimitive "writeWord8OffAddrAsWord32#" 1 Word32Rep writeAddressWord32 address offset value
-evalPrimitive "writeWord8OffAddrAsWord64#" [address, offset, value] =
-  writeAddressPrimitive "writeWord8OffAddrAsWord64#" 1 Word64Rep writeAddressWord64 address offset value
-evalPrimitive "writeWord8OffAddrAsInt64#" [address, offset, value] =
-  writeAddressPrimitive "writeWord8OffAddrAsInt64#" 1 Int64Rep writeAddressWord64 address offset value
-evalPrimitive "writeWord8OffAddrAsFloat#" [address, offset, value] =
-  writeAddressPrimitive "writeWord8OffAddrAsFloat#" 1 FloatRep writeAddressWord32 address offset value
-evalPrimitive "writeWord8OffAddrAsDouble#" [address, offset, value] =
-  writeAddressPrimitive "writeWord8OffAddrAsDouble#" 1 DoubleRep writeAddressWord64 address offset value
 evalPrimitive "nullAddr#" [] = pure [RuntimeAddress nullPtr]
 evalPrimitive "plusAddr#" [address, offset] = do
   byteOffset <- expectIntPrimitiveArgument "plusAddr#" offset
@@ -2260,22 +2134,6 @@ evalPrimitive "cstringLength#" [address] =
       bytes <- liftEvalIO (BS.packCString (castPtr pointer))
       pure [intRuntimeValue (toInteger (BS.length bytes))]
     other -> throwInterpret (InterpretForeignTypeError "cstringLength#" other)
-evalPrimitive "indexWordArray#" [value, index] = do
-  byteArray <- expectByteArrayPrimitiveArgument "indexWordArray#" value
-  wordIndex <- expectIntPrimitiveArgument "indexWordArray#" index
-  byteOffset <- checkedWordArrayIndex "indexWordArray#" byteArray wordIndex
-  word <- liftEvalIO (peekByteOff (grinByteArrayContents byteArray) byteOffset :: IO Word64)
-  pure [wordRuntimeValue (toInteger word)]
-evalPrimitive name [value, index]
-  | name `elem` ["indexIntArray#", "readIntArray#", "atomicReadIntArray#"] = do
-      byteArray <- expectByteArrayPrimitiveArgument name value
-      wordIndex <- expectIntPrimitiveArgument name index
-      byteOffset <- checkedWordArrayIndex name byteArray wordIndex
-      contents <- liftEvalIO (readAddressWord64 (grinByteArrayContents byteArray) byteOffset)
-      pure [intRuntimeValue contents]
-evalPrimitive name [value, index, element]
-  | name `elem` ["writeIntArray#", "atomicWriteIntArray#"] =
-      writeByteArrayElement name 8 8 IntRep writeAddressWord64 value index element
 evalPrimitive name [value, index, element]
   | Just combine <- lookup name intArrayFetchPrimitives = do
       byteArray <- expectByteArrayPrimitiveArgument name value
@@ -2296,88 +2154,6 @@ evalPrimitive "casIntArray#" [value, index, expected, replacement] = do
   old <- normalizeInt <$> liftEvalIO (readAddressWord64 contents byteOffset)
   when (old == expectedValue) (liftEvalIO (writeAddressWord64 contents byteOffset replacementValue))
   pure [intRuntimeValue old]
-evalPrimitive "readWordArray#" [value, index] = do
-  byteArray <- expectByteArrayPrimitiveArgument "readWordArray#" value
-  wordIndex <- expectIntPrimitiveArgument "readWordArray#" index
-  byteOffset <- checkedWordArrayIndex "readWordArray#" byteArray wordIndex
-  word <- liftEvalIO (peekByteOff (grinByteArrayContents byteArray) byteOffset :: IO Word64)
-  pure [wordRuntimeValue (toInteger word)]
-evalPrimitive "indexCharArray#" [value, index] = do
-  byte <- readByteArrayElement "indexCharArray#" 1 1 readAddressWord8 value index
-  pure [RuntimeLit (GrinLitChar WordRep (Char.chr (fromInteger byte)))]
-evalPrimitive name [value, offset]
-  | Just (rep, size, readElement) <- lookup name unalignedByteArrayReads =
-      (: []) . RuntimeLit . GrinLitInt rep <$> readByteArrayElement name 1 size readElement value offset
-evalPrimitive name [value, offset, element]
-  | Just (rep, size, writeElement) <- lookup name unalignedByteArrayWrites =
-      writeByteArrayElement name 1 size rep writeElement value offset element
-evalPrimitive name [address, offset]
-  | Just (rep, size, readElement) <- lookup name unalignedAddressReads =
-      (: []) . RuntimeLit . GrinLitInt rep <$> readAddressPrimitive name 1 size readElement address offset
-evalPrimitive name [address, offset, element]
-  | Just (rep, writeElement) <- lookup name unalignedAddressWrites =
-      writeAddressPrimitive name 1 rep writeElement address offset element
-evalPrimitive name [base, offset]
-  | Just (family, (size, readElement, _, decode, _)) <- lookup name unalignedCodedReads = do
-      code <- case family of
-        UnalignedByteArray -> readByteArrayElement name 1 size readElement base offset
-        UnalignedAddress -> readAddressPrimitive name 1 size readElement base offset
-      pure [decode code]
-evalPrimitive name [base, offset, element]
-  | Just (family, (size, _, writeElement, _, encode)) <- lookup name unalignedCodedWrites = do
-      code <- encode name element
-      let word = RuntimeLit (GrinLitInt WordRep code)
-      case family of
-        UnalignedByteArray -> writeByteArrayElement name 1 size WordRep writeElement base offset word
-        UnalignedAddress -> writeAddressPrimitive name 1 WordRep writeElement base offset word
-evalPrimitive "indexWord8ArrayAsWord16#" [value, offset] =
-  (: []) . RuntimeLit . GrinLitInt Word16Rep <$> readByteArrayElement "indexWord8ArrayAsWord16#" 1 2 readAddressWord16 value offset
-evalPrimitive "indexWord8ArrayAsWord32#" [value, offset] =
-  (: []) . RuntimeLit . GrinLitInt Word32Rep <$> readByteArrayElement "indexWord8ArrayAsWord32#" 1 4 readAddressWord32 value offset
-evalPrimitive "indexWord8ArrayAsWord64#" [value, offset] =
-  (: []) . RuntimeLit . GrinLitInt Word64Rep <$> readByteArrayElement "indexWord8ArrayAsWord64#" 1 8 readAddressWord64 value offset
-evalPrimitive "indexWord8ArrayAsInt64#" [value, offset] =
-  (: []) . RuntimeLit . GrinLitInt Int64Rep <$> readByteArrayElement "indexWord8ArrayAsInt64#" 1 8 readAddressInt64 value offset
-evalPrimitive "readWord8ArrayAsInt64#" [value, offset] =
-  (: []) . RuntimeLit . GrinLitInt Int64Rep <$> readByteArrayElement "readWord8ArrayAsInt64#" 1 8 readAddressInt64 value offset
-evalPrimitive "readWord8ArrayAsWord16#" [value, offset] =
-  (: []) . RuntimeLit . GrinLitInt Word16Rep <$> readByteArrayElement "readWord8ArrayAsWord16#" 1 2 readAddressWord16 value offset
-evalPrimitive "readWord8ArrayAsWord32#" [value, offset] =
-  (: []) . RuntimeLit . GrinLitInt Word32Rep <$> readByteArrayElement "readWord8ArrayAsWord32#" 1 4 readAddressWord32 value offset
-evalPrimitive "readWord8ArrayAsWord64#" [value, offset] =
-  (: []) . RuntimeLit . GrinLitInt Word64Rep <$> readByteArrayElement "readWord8ArrayAsWord64#" 1 8 readAddressWord64 value offset
-evalPrimitive "writeWord8ArrayAsWord16#" [value, offset, element] =
-  writeByteArrayElement "writeWord8ArrayAsWord16#" 1 2 Word16Rep writeAddressWord16 value offset element
-evalPrimitive "writeWord8ArrayAsWord32#" [value, offset, element] =
-  writeByteArrayElement "writeWord8ArrayAsWord32#" 1 4 Word32Rep writeAddressWord32 value offset element
-evalPrimitive "writeWord8ArrayAsWord64#" [value, offset, element] =
-  writeByteArrayElement "writeWord8ArrayAsWord64#" 1 8 Word64Rep writeAddressWord64 value offset element
-evalPrimitive "writeWord8ArrayAsInt64#" [value, offset, element] =
-  writeByteArrayElement "writeWord8ArrayAsInt64#" 1 8 Int64Rep writeAddressWord64 value offset element
-evalPrimitive "indexWord8Array#" [value, index] =
-  (: []) . RuntimeLit . GrinLitInt Word8Rep <$> readByteArrayElement "indexWord8Array#" 1 1 readAddressWord8 value index
-evalPrimitive "indexWord16Array#" [value, index] =
-  (: []) . RuntimeLit . GrinLitInt Word16Rep <$> readByteArrayElement "indexWord16Array#" 2 2 readAddressWord16 value index
-evalPrimitive "indexWord32Array#" [value, index] =
-  (: []) . RuntimeLit . GrinLitInt Word32Rep <$> readByteArrayElement "indexWord32Array#" 4 4 readAddressWord32 value index
-evalPrimitive "indexWord64Array#" [value, index] =
-  (: []) . RuntimeLit . GrinLitInt Word64Rep <$> readByteArrayElement "indexWord64Array#" 8 8 readAddressWord64 value index
-evalPrimitive "readWord8Array#" [value, index] =
-  (: []) . RuntimeLit . GrinLitInt Word8Rep <$> readByteArrayElement "readWord8Array#" 1 1 readAddressWord8 value index
-evalPrimitive "readWord16Array#" [value, index] =
-  (: []) . RuntimeLit . GrinLitInt Word16Rep <$> readByteArrayElement "readWord16Array#" 2 2 readAddressWord16 value index
-evalPrimitive "readWord32Array#" [value, index] =
-  (: []) . RuntimeLit . GrinLitInt Word32Rep <$> readByteArrayElement "readWord32Array#" 4 4 readAddressWord32 value index
-evalPrimitive "readWord64Array#" [value, index] =
-  (: []) . RuntimeLit . GrinLitInt Word64Rep <$> readByteArrayElement "readWord64Array#" 8 8 readAddressWord64 value index
-evalPrimitive "writeWord8Array#" [value, index, element] =
-  writeByteArrayElement "writeWord8Array#" 1 1 Word8Rep writeAddressWord8 value index element
-evalPrimitive "writeWord16Array#" [value, index, element] =
-  writeByteArrayElement "writeWord16Array#" 2 2 Word16Rep writeAddressWord16 value index element
-evalPrimitive "writeWord32Array#" [value, index, element] =
-  writeByteArrayElement "writeWord32Array#" 4 4 Word32Rep writeAddressWord32 value index element
-evalPrimitive "writeWord64Array#" [value, index, element] =
-  writeByteArrayElement "writeWord64Array#" 8 8 Word64Rep writeAddressWord64 value index element
 evalPrimitive name [destinationValue, destinationIndex, sourceValue, sourceIndex, countValue, multiplierValue]
   | Just kernel <- lookup name limbKernels = do
       destination <- expectByteArrayPrimitiveArgument name destinationValue
@@ -2442,13 +2218,6 @@ evalPrimitive "setByteArray#" [value, offset, byteCount, byteValue] = do
   element <- expectIntPrimitiveArgument "setByteArray#" byteValue
   (start, byteLength) <- checkedByteArrayRange "setByteArray#" byteArray checkedOffset checkedLength
   liftEvalIO (fillBytes (grinByteArrayContents byteArray `plusPtr` start) (fromInteger (element .&. 0xff)) byteLength)
-  pure []
-evalPrimitive "writeWordArray#" [value, index, wordValue] = do
-  byteArray <- expectByteArrayPrimitiveArgument "writeWordArray#" value
-  wordIndex <- expectIntPrimitiveArgument "writeWordArray#" index
-  word <- expectWordPrimitiveArgument "writeWordArray#" wordValue
-  byteOffset <- checkedWordArrayIndex "writeWordArray#" byteArray wordIndex
-  liftEvalIO (pokeByteOff (grinByteArrayContents byteArray) byteOffset (fromInteger word :: Word64))
   pure []
 evalPrimitive "copyByteArray#" [sourceValue, sourceOffset, destinationValue, destinationOffset, byteCount] = do
   source <- expectByteArrayPrimitiveArgument "copyByteArray#" sourceValue
@@ -2747,24 +2516,6 @@ swapBytes byteCount value = go byteCount 0
     go remaining accumulated =
       go (remaining - 1) (shiftL accumulated 8 .|. (shiftR value ((byteCount - remaining) * 8) .&. 0xff))
 
--- | Read one element of a byte array at a scaled offset with a bounds check.
-readByteArrayElement :: Text -> Int -> Int -> (Ptr () -> Int -> IO Integer) -> RuntimeValue -> RuntimeValue -> EvalM Integer
-readByteArrayElement symbol stride elementSize readElement value indexValue = do
-  byteArray <- expectByteArrayPrimitiveArgument symbol value
-  index <- expectIntPrimitiveArgument symbol indexValue
-  (byteOffset, _) <- checkedByteArrayRange symbol byteArray (index * toInteger stride) (toInteger elementSize)
-  liftEvalIO (readElement (grinByteArrayContents byteArray) byteOffset)
-
--- | Write one element of a byte array at a scaled offset with a bounds check.
-writeByteArrayElement :: Text -> Int -> Int -> GrinRep -> (Ptr () -> Int -> Integer -> IO ()) -> RuntimeValue -> RuntimeValue -> RuntimeValue -> EvalM [RuntimeValue]
-writeByteArrayElement symbol stride elementSize valueRep writeElement value indexValue elementValue = do
-  byteArray <- expectByteArrayPrimitiveArgument symbol value
-  index <- expectIntPrimitiveArgument symbol indexValue
-  element <- expectRuntimeRepPrimitiveArgument symbol valueRep elementValue
-  (byteOffset, _) <- checkedByteArrayRange symbol byteArray (index * toInteger stride) (toInteger elementSize)
-  liftEvalIO (writeElement (grinByteArrayContents byteArray) byteOffset element)
-  pure []
-
 checkedWordArrayIndex :: Text -> GrinByteArray -> Integer -> EvalM Int
 checkedWordArrayIndex symbol byteArray index = do
   (offset, _) <- checkedByteArrayRange symbol byteArray (index * 8) 8
@@ -2985,90 +2736,109 @@ expectRuntimeRepPrimitiveArgument name expectedRep value =
       | actualRep == expectedRep -> pure intValue
     other -> throwInterpret (InterpretPrimitiveTypeError name other)
 
--- | The unaligned reads and writes of a numeric element at a byte offset.
--- Each entry gives the representation of the element, its size in bytes,
--- and the memory access. The element types are those of GHC that have no
--- clause of their own.
-unalignedNumericElements :: [(Text, GrinRep, Int, Ptr () -> Int -> IO Integer, Ptr () -> Int -> Integer -> IO ())]
-unalignedNumericElements =
-  [ ("Int", IntRep, 8, readAddressInt64, writeAddressWord64),
-    ("Word", WordRep, 8, readAddressWord64, writeAddressWord64),
-    ("Int16", Int16Rep, 2, readAddressInt16, writeAddressWord16),
-    ("Int32", Int32Rep, 4, readAddressInt32, writeAddressWord32)
-  ]
+-- | An element in the memory of a byte array or behind an address. Memory
+-- keeps each element as an integer code.
+data MemoryElement = MemoryElement
+  { -- | The size in bytes.
+    elementSize :: !Int,
+    elementRead :: !(Ptr () -> Int -> IO Integer),
+    elementWrite :: !(Ptr () -> Int -> Integer -> IO ()),
+    -- | The runtime value of a code.
+    elementDecode :: !(Integer -> RuntimeValue),
+    -- | The code of a runtime value. The name of the primitive goes in the
+    -- error for a value of a different type.
+    elementEncode :: !(Text -> RuntimeValue -> EvalM Integer)
+  }
 
-unalignedByteArrayReads, unalignedAddressReads :: [(Text, (GrinRep, Int, Ptr () -> Int -> IO Integer))]
-unalignedByteArrayReads =
-  [ (prefix <> "Word8ArrayAs" <> suffix <> "#", (rep, size, readElement))
-  | (suffix, rep, size, readElement, _) <- unalignedNumericElements <> unalignedFloatingElements,
-    prefix <- ["index", "read"]
-  ]
-unalignedAddressReads =
-  [ (prefix <> "Word8OffAddrAs" <> suffix <> "#", (rep, size, readElement))
-  | (suffix, rep, size, readElement, _) <- unalignedNumericElements,
-    prefix <- ["index", "read"]
-  ]
-
-unalignedByteArrayWrites :: [(Text, (GrinRep, Int, Ptr () -> Int -> Integer -> IO ()))]
-unalignedByteArrayWrites =
-  [ ("writeWord8ArrayAs" <> suffix <> "#", (rep, size, writeElement))
-  | (suffix, rep, size, _, writeElement) <- unalignedNumericElements <> unalignedFloatingElements
-  ]
-
-unalignedAddressWrites :: [(Text, (GrinRep, Ptr () -> Int -> Integer -> IO ()))]
-unalignedAddressWrites =
-  [ ("writeWord8OffAddrAs" <> suffix <> "#", (rep, writeElement))
-  | (suffix, rep, _, _, writeElement) <- unalignedNumericElements
-  ]
-
--- | The memory that an unaligned access of a coded element uses.
-data UnalignedFamily = UnalignedByteArray | UnalignedAddress
-
--- | An element that memory keeps as an integer code: a character or an
--- address. Each entry gives the size in bytes, the memory access, and the
--- conversions between the code and the runtime value.
-type UnalignedCoded =
-  ( Int,
-    Ptr () -> Int -> IO Integer,
-    Ptr () -> Int -> Integer -> IO (),
-    Integer -> RuntimeValue,
-    Text -> RuntimeValue -> EvalM Integer
-  )
-
-unalignedCodedElements :: [(Text, UnalignedCoded)]
-unalignedCodedElements =
-  [ ("Char", (1, readAddressWord8, writeAddressWord8, characterValue, characterCode)),
-    ("WideChar", (4, readAddressWord32, writeAddressWord32, characterValue, characterCode)),
-    ("Addr", (8, readAddressWord64, writeAddressWord64, RuntimeAddress . intPtrToPtr . IntPtr . fromInteger, addressCode))
+-- | Each element type, with its name in the names of the primitives.
+memoryElements :: [(Text, MemoryElement)]
+memoryElements =
+  [ ("Char", MemoryElement 1 readAddressWord8 writeAddressWord8 characterValue characterCode),
+    ("WideChar", MemoryElement 4 readAddressWord32 writeAddressWord32 characterValue characterCode),
+    ("Addr", MemoryElement 8 readAddressWord64 writeAddressWord64 (RuntimeAddress . intPtrToPtr . IntPtr . fromInteger) addressCode),
+    ("Int", number IntRep 8 readAddressInt64 writeAddressWord64),
+    ("Word", number WordRep 8 readAddressWord64 writeAddressWord64),
+    ("Float", number FloatRep 4 readAddressWord32 writeAddressWord32),
+    ("Double", number DoubleRep 8 readAddressWord64 writeAddressWord64),
+    ("Int8", number Int8Rep 1 readAddressInt8 writeAddressWord8),
+    ("Int16", number Int16Rep 2 readAddressInt16 writeAddressWord16),
+    ("Int32", number Int32Rep 4 readAddressInt32 writeAddressWord32),
+    ("Int64", number Int64Rep 8 readAddressInt64 writeAddressWord64),
+    ("Word8", number Word8Rep 1 readAddressWord8 writeAddressWord8),
+    ("Word16", number Word16Rep 2 readAddressWord16 writeAddressWord16),
+    ("Word32", number Word32Rep 4 readAddressWord32 writeAddressWord32),
+    ("Word64", number Word64Rep 8 readAddressWord64 writeAddressWord64)
   ]
   where
+    number rep size readCode writeCode =
+      MemoryElement size readCode writeCode (RuntimeLit . GrinLitInt rep) (`expectRuntimeRepPrimitiveArgument` rep)
     characterValue code = RuntimeLit (GrinLitChar WordRep (Char.chr (fromInteger code)))
     characterCode symbol value = toInteger . Char.ord <$> expectCharPrimitiveArgument symbol value
     addressCode symbol value = addressOrdinal <$> expectAddress symbol value
 
-unalignedFamilies :: [(Text, UnalignedFamily)]
-unalignedFamilies = [("Word8ArrayAs", UnalignedByteArray), ("Word8OffAddrAs", UnalignedAddress)]
+-- | The memory that a primitive accesses.
+data Memory = ByteArrayMemory | AddressMemory
 
-unalignedCodedReads, unalignedCodedWrites :: [(Text, (UnalignedFamily, UnalignedCoded))]
-unalignedCodedReads =
-  [ (prefix <> middle <> suffix <> "#", (family, element))
-  | (middle, family) <- unalignedFamilies,
-    (suffix, element) <- unalignedCodedElements,
-    prefix <- ["index", "read"]
-  ]
-unalignedCodedWrites =
-  [ ("write" <> middle <> suffix <> "#", (family, element))
-  | (middle, family) <- unalignedFamilies,
-    (suffix, element) <- unalignedCodedElements
-  ]
+-- | The primitives that read or write one element, such as
+-- @indexInt8OffAddr#@ and @readWord8ArrayAsInt64#@. Each entry has the
+-- memory, the bytes for one step of the index, and the element.
+memoryReads, memoryWrites :: Map Text (Memory, Int, MemoryElement)
+memoryReads = memoryAccesses "index" <> memoryAccesses "read"
+memoryWrites = memoryAccesses "write"
 
--- | The floating point elements. The address family has its own clauses
--- for them.
-unalignedFloatingElements :: [(Text, GrinRep, Int, Ptr () -> Int -> IO Integer, Ptr () -> Int -> Integer -> IO ())]
-unalignedFloatingElements =
-  [ ("Float", FloatRep, 4, readAddressWord32, writeAddressWord32),
-    ("Double", DoubleRep, 8, readAddressWord64, writeAddressWord64)
-  ]
+memoryAccesses :: Text -> Map Text (Memory, Int, MemoryElement)
+memoryAccesses operation =
+  Map.fromList
+    [ (operation <> name, (memory, stride, element))
+    | (elementName, element) <- memoryElements,
+      (name, memory, stride) <-
+        [ (elementName <> "Array#", ByteArrayMemory, elementSize element),
+          (elementName <> "OffAddr#", AddressMemory, elementSize element),
+          ("Word8ArrayAs" <> elementName <> "#", ByteArrayMemory, 1),
+          ("Word8OffAddrAs" <> elementName <> "#", AddressMemory, 1)
+        ]
+    ]
+
+-- | Read one element at an index that counts steps of @stride@ bytes. Literal
+-- addresses stay bounds checked, counting the NUL terminator that native code
+-- stores after the bytes of the literal. Runtime addresses trust the program
+-- in the same way as native code.
+readElement :: Memory -> Text -> Int -> MemoryElement -> RuntimeValue -> RuntimeValue -> EvalM RuntimeValue
+readElement memory symbol stride element base indexValue = do
+  index <- expectIntPrimitiveArgument symbol indexValue
+  let start = index * toInteger stride
+      size = elementSize element
+  elementDecode element <$> case memory of
+    ByteArrayMemory -> do
+      byteArray <- expectByteArrayPrimitiveArgument symbol base
+      (byteOffset, _) <- checkedByteArrayRange symbol byteArray start (toInteger size)
+      liftEvalIO (elementRead element (grinByteArrayContents byteArray) byteOffset)
+    AddressMemory -> do
+      (byteOffset, _) <- checkedAddressRange symbol start (toInteger size)
+      case base of
+        RuntimeLit (GrinLitAddr bytes)
+          | byteOffset + size <= BS.length bytes + 1 ->
+              liftEvalIO (BS.useAsCString bytes (\pointer -> elementRead element (castPtr pointer) byteOffset))
+          | otherwise ->
+              throwInterpret (InterpretInvalidByteArrayRange symbol (toInteger byteOffset) (toInteger size) (BS.length bytes + 1))
+        RuntimeAddress pointer -> liftEvalIO (elementRead element pointer byteOffset)
+        other -> throwInterpret (InterpretPrimitiveTypeError symbol other)
+
+-- | Write one element at an index that counts steps of @stride@ bytes. Only a
+-- byte array has a bounds check.
+writeElement :: Memory -> Text -> Int -> MemoryElement -> RuntimeValue -> RuntimeValue -> RuntimeValue -> EvalM ()
+writeElement memory symbol stride element base indexValue value = do
+  index <- expectIntPrimitiveArgument symbol indexValue
+  code <- elementEncode element symbol value
+  let start = index * toInteger stride
+  case memory of
+    ByteArrayMemory -> do
+      byteArray <- expectByteArrayPrimitiveArgument symbol base
+      (byteOffset, _) <- checkedByteArrayRange symbol byteArray start (toInteger (elementSize element))
+      liftEvalIO (elementWrite element (grinByteArrayContents byteArray) byteOffset code)
+    AddressMemory -> do
+      pointer <- expectAddress symbol base
+      liftEvalIO (elementWrite element pointer (fromInteger start) code)
 
 -- | The combining operations of the fetch-and-modify Int# array
 -- primitives, each taking the value the element holds and the operand.
@@ -3430,34 +3200,6 @@ checkedAddressRange symbol offset byteCount =
     else pure (fromInteger offset, fromInteger byteCount)
   where
     intLimit = toInteger (maxBound :: Int)
-
-indexAddressPrimitive :: Text -> Int -> (Ptr () -> Int -> IO Integer) -> RuntimeValue -> RuntimeValue -> EvalM Integer
-indexAddressPrimitive symbol elementSize = readAddressPrimitive symbol elementSize elementSize
-
--- | Read one element at a scaled index. Literal addresses stay bounds
--- checked, counting the NUL terminator that native code stores after the
--- bytes of the literal. Runtime addresses trust the program in the same way
--- as native code.
-readAddressPrimitive :: Text -> Int -> Int -> (Ptr () -> Int -> IO Integer) -> RuntimeValue -> RuntimeValue -> EvalM Integer
-readAddressPrimitive symbol stride elementSize readElement address indexValue = do
-  index <- expectIntPrimitiveArgument symbol indexValue
-  (byteOffset, _) <- checkedAddressRange symbol (index * toInteger stride) (toInteger elementSize)
-  case address of
-    RuntimeLit (GrinLitAddr bytes)
-      | byteOffset + elementSize <= BS.length bytes + 1 ->
-          liftEvalIO (BS.useAsCString bytes (\pointer -> readElement (castPtr pointer) byteOffset))
-      | otherwise ->
-          throwInterpret (InterpretInvalidByteArrayRange symbol (toInteger byteOffset) (toInteger elementSize) (BS.length bytes + 1))
-    RuntimeAddress pointer -> liftEvalIO (readElement pointer byteOffset)
-    other -> throwInterpret (InterpretPrimitiveTypeError symbol other)
-
-writeAddressPrimitive :: Text -> Int -> GrinRep -> (Ptr () -> Int -> Integer -> IO ()) -> RuntimeValue -> RuntimeValue -> RuntimeValue -> EvalM [RuntimeValue]
-writeAddressPrimitive symbol stride valueRep writeElement address indexValue value = do
-  index <- expectIntPrimitiveArgument symbol indexValue
-  element <- expectRuntimeRepPrimitiveArgument symbol valueRep value
-  pointer <- expectAddress symbol address
-  liftEvalIO (writeElement pointer (fromInteger (index * toInteger stride)) element)
-  pure []
 
 addressPlus :: Text -> RuntimeValue -> Integer -> EvalM RuntimeValue
 addressPlus symbol address byteOffset =
