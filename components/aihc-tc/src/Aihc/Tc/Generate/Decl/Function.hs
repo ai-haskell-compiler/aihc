@@ -21,7 +21,7 @@ import Aihc.Tc.Constraint
 import Aihc.Tc.Deriving.Context (typeTyVars)
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..))
-import Aihc.Tc.Generalize (collectMetaVars, nubOrd, predMetaVars, quantifiableEquality)
+import Aihc.Tc.Generalize (collectMetaVars, predMetaVars, quantifiableEquality)
 import Aihc.Tc.Generate.Decl.Common (CheckedSig (..), TcBindingResult (..), patternSpan, zonkPred)
 import Aihc.Tc.Generate.Expr (checkRhs)
 import Aihc.Tc.Generate.Pattern
@@ -51,6 +51,7 @@ import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, foldM, forM_, guard, mapAndUnzipM, zipWithM)
+import Data.Containers.ListUtils (nubOrd)
 import Data.List (find, nubBy, partition)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust)

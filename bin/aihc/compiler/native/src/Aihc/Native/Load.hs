@@ -49,10 +49,10 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Internal qualified as BSI
 import Data.ByteString.Unsafe qualified as BSU
+import Data.Containers.ListUtils (nubInt)
 import Data.Int (Int32, Int64)
 import Data.IntMap.Strict (IntMap)
 import Data.IntMap.Strict qualified as IntMap
-import Data.IntSet qualified as IntSet
 import Data.List (foldl', mapAccumL)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isNothing)
@@ -177,7 +177,7 @@ loadUndefinedNames :: LoadObject -> [Text]
 loadUndefinedNames object =
   Map.keys . Map.fromList $
     [ (loadSymbolName symbol, ())
-    | index <- distinct [loadRelocationSymbol relocation | section <- loadSections object, relocation <- loadSectionRelocations section],
+    | index <- nubInt [loadRelocationSymbol relocation | section <- loadSections object, relocation <- loadSectionRelocations section],
       Just symbol <- [IntMap.lookup index symbols],
       loadSymbolPlace symbol == Nothing
     ]
@@ -189,15 +189,6 @@ loadUndefinedNames object =
 -- symbol of each relocation makes this map one time.
 symbolPositions :: LoadObject -> IntMap LoadSymbol
 symbolPositions object = IntMap.fromDistinctAscList (zip [0 ..] (loadSymbols object))
-
--- | The numbers without repeats, in the order of their first position.
-distinct :: [Int] -> [Int]
-distinct = go IntSet.empty
-  where
-    go _ [] = []
-    go seen (number : rest)
-      | IntSet.member number seen = go seen rest
-      | otherwise = number : go (IntSet.insert number seen) rest
 
 -- | Where each part of an object goes in its block.
 data LoadLayout = LoadLayout
@@ -239,12 +230,12 @@ layoutLoadObject object =
         start
         [entry | entry@(_, section) <- indexed, loadSectionAccess section == access]
     (codeSectionsEnd, codeSections) = placeSections 0 AccessCode
-    stubSymbols = distinct [loadRelocationSymbol relocation | (_, section) <- indexed, relocation <- loadSectionRelocations section, loadRelocationKind relocation `elem` [RelocationArm64Branch26, RelocationAmd64Plt32], isUndefined (loadRelocationSymbol relocation)]
+    stubSymbols = nubInt [loadRelocationSymbol relocation | (_, section) <- indexed, relocation <- loadSectionRelocations section, loadRelocationKind relocation `elem` [RelocationArm64Branch26, RelocationAmd64Plt32], isUndefined (loadRelocationSymbol relocation)]
     stubStart = alignTo 16 codeSectionsEnd
     stubs = [(symbol, stubStart + 16 * fromIntegral position) | (position, symbol) <- zip [0 :: Int ..] stubSymbols]
     codeEnd = alignTo loadPageSize (stubStart + 16 * fromIntegral (length stubSymbols))
     (readOnlySectionsEnd, readOnlySections) = placeSections codeEnd AccessReadOnly
-    slotSymbols = distinct [loadRelocationSymbol relocation | (_, section) <- indexed, relocation <- loadSectionRelocations section, loadRelocationKind relocation `elem` [RelocationArm64GotPage21, RelocationArm64GotPageOffset12, RelocationAmd64GotPc32]]
+    slotSymbols = nubInt [loadRelocationSymbol relocation | (_, section) <- indexed, relocation <- loadSectionRelocations section, loadRelocationKind relocation `elem` [RelocationArm64GotPage21, RelocationArm64GotPageOffset12, RelocationAmd64GotPc32]]
     slotStart = alignTo 8 readOnlySectionsEnd
     slots = [(symbol, slotStart + 8 * fromIntegral position) | (position, symbol) <- zip [0 :: Int ..] slotSymbols]
     readOnlyEnd = alignTo loadPageSize (slotStart + 8 * fromIntegral (length slotSymbols))
