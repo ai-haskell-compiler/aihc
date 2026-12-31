@@ -14,6 +14,7 @@ import Cubical.Grin
 import Cubical.Parser
 import Cubical.Signature
 import Cubical.Surface
+import Cubical.Univalent
 import Data.Text.IO qualified as T
 import Prettyprinter (LayoutOptions (..), PageWidth (..), layoutPretty)
 import Prettyprinter.Render.Text (renderStrict)

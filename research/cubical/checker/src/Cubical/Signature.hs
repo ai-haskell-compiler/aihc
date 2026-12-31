@@ -6,7 +6,6 @@ module Cubical.Signature
     ConInfo (..),
     ArgInfo (..),
     emptySignature,
-    runTimeProgram,
     insertEntry,
     insertData,
     lookupData,
@@ -18,7 +17,7 @@ module Cubical.Signature
   )
 where
 
-import Cubical.Code (Code, Program (..))
+import Cubical.Code (Code)
 import Cubical.Core
 import Data.List (findIndex)
 import Data.Map.Strict (Map)
@@ -27,12 +26,21 @@ import Data.Map.Strict qualified as Map
 newtype Signature = Signature {entries :: Map Name Entry}
 
 data Entry
-  = -- | The type and the value of a definition, and its code. An erased
-    -- definition has no code.
-    Definition Term Term (Maybe Code)
-  | -- | The type of a partial definition, and its code. Types cannot use its
-    -- value. There is no code while the checker reads the definition.
-    PartialDefinition Term (Maybe Code)
+  = Definition
+      { definitionType :: Term,
+        definitionValue :: Term,
+        -- | The code that usual code calls, or the reason that there is none.
+        definitionCode :: Either [String] Code,
+        -- | The definitions that univalent code calls.
+        definitionUnivalent :: Either [String] [(Name, Code)]
+      }
+  | -- | Types cannot use the value of a partial definition. There is no code
+    -- while the checker reads the definition.
+    PartialDefinition
+      { partialType :: Term,
+        partialCode :: Maybe Code,
+        partialUnivalent :: Either [String] [(Name, Code)]
+      }
   | DataType DataInfo
   | -- | A constructor, with the name of its data type.
     ConstructorOf Name
@@ -73,25 +81,6 @@ data ArgInfo = ArgInfo
 
 emptySignature :: Signature
 emptySignature = Signature Map.empty
-
--- | The definitions and the constructors that exist at run time.
-runTimeProgram :: Signature -> Program
-runTimeProgram signature =
-  Program
-    { programDefinitions = [(name, code) | (name, entry) <- Map.toList (entries signature), Just code <- [codeOf entry]],
-      programConstructors =
-        [ (conName constructor, map argMode (conArguments constructor))
-        | DataType info <- Map.elems (entries signature),
-          constructor <- dataConstructors info,
-          null (conDims constructor)
-        ]
-    }
-  where
-    codeOf entry =
-      case entry of
-        Definition _ _ code -> code
-        PartialDefinition _ code -> code
-        _ -> Nothing
 
 insertEntry :: Name -> Entry -> Signature -> Signature
 insertEntry name entry = Signature . Map.insert name entry . entries

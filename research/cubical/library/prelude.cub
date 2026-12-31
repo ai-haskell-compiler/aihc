@@ -67,8 +67,8 @@ def connect (A : U 0) (x y : A) (p : x = y) :
 def idEquiv (A : U 0) : Equiv A A :=
   (\x. x, \y. ((y, refl), \z. connect A z.1 y z.2))
 
--- Univalence is a definition. It is erased, because `Glue` cannot run.
-erased def ua (A B : U 0) (e : Equiv A B) : A = B :=
+-- Univalence is a definition. Only univalent code can run it, because it uses `Glue`.
+univalent def ua (A B : U 0) (e : Equiv A B) : A = B :=
   \i. Glue B [i=0. A, e; i=1. B, idEquiv B]
 
 -- A function with an inverse is an equivalence. The functions below fill the
@@ -108,5 +108,5 @@ def isoToEquiv (A B : U 0) (f : A -> B) (g : B -> A)
 def notnot : (b : Bool) -> not (not b) = b :=
   \b. elim b { false. refl; true. refl }
 
-erased def notPath : Bool = Bool :=
+univalent def notPath : Bool = Bool :=
   ua Bool Bool (isoToEquiv Bool Bool not not notnot notnot)

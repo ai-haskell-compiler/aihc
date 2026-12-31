@@ -17,6 +17,7 @@ import Cubical.Evaluate
 import Cubical.Pretty
 import Cubical.Signature
 import Cubical.Surface
+import Cubical.Univalent
 import Data.List (find, tails, (\\))
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -112,16 +113,23 @@ elaborateDeclaration known declaration =
           [ "The type of the partial definition `" <> name <> "` must end in a partial data type.",
             "  Found type: " <> showTerm start ty'
           ]
-      let recursive = insertEntry name (PartialDefinition ty' Nothing) known
+      let recursive = insertEntry name (PartialDefinition ty' Nothing other) known
+          other = otherForm known name ty' (Left ["The definition is partial."])
       body' <- check start {signature = recursive} (abstract lambda binders body) ty'
       code <- runTimeCode recursive position ("The definition `" <> name <> "`") body'
-      Right (insertEntry name (PartialDefinition ty' (Just code)) known, Nothing)
-    Define position Total mode name binders ty body -> do
+      Right (insertEntry name (PartialDefinition ty' (Just code) other) known, Nothing)
+    Define position Total form name binders ty body -> do
       newName known position name
       (ty', _) <- inferType start (abstract Function binders ty)
       body' <- check start (abstract lambda binders body) ty'
-      code <- if mode == Run then Just <$> runTimeCode known position ("The definition `" <> name <> "`") body' else Right Nothing
-      Right (insertEntry name (Definition ty' body' code) known, Nothing)
+      let runs = canRun position ("The definition `" <> name <> "`")
+          separate = univalentCode known name body'
+      (code, other) <-
+        case form of
+          Usual -> (\code -> (Right code, otherForm known name ty' separate)) <$> runs (eraseTerm known body')
+          Univalent -> (\code -> (usualCode known name ty', Right code)) <$> runs separate
+          NotRun -> let reason = ["The definition `" <> name <> "` is erased."] in Right (Left reason, Left reason)
+      Right (insertEntry name (Definition ty' body' code other) known, Nothing)
     Declare position totality name binders level constructors -> do
       newName known position name
       signature' <- declareData start position (totality == Partial) name binders level constructors
@@ -149,10 +157,11 @@ givesPartial context ty =
 
 -- | The code of a closed term. The text says which term it is.
 runTimeCode :: Signature -> Position -> String -> Term -> Check Code
-runTimeCode known position what term =
-  case eraseTerm known term of
-    Right code -> Right code
-    Left reasons -> failAt position ((what <> " cannot run.") : map ("  " <>) reasons)
+runTimeCode known position what = canRun position what . eraseTerm known
+
+-- | Give the reasons that a term has no code.
+canRun :: Position -> String -> Either [String] a -> Check a
+canRun position what = either (\reasons -> failAt position ((what <> " cannot run.") : map ("  " <>) reasons)) Right
 
 newName :: Signature -> Position -> Name -> Check ()
 newName known position name =
@@ -363,8 +372,8 @@ inferVariable context position name =
     Just (DimLocal _) -> failAt position ["The interval variable `" <> name <> "` is not a term."]
     Nothing ->
       case Map.lookup name (entries (signature context)) of
-        Just (Definition ty _ _) -> Right (Global name, ty)
-        Just (PartialDefinition ty _) -> Right (Global name, ty)
+        Just (Definition {definitionType = ty}) -> Right (Global name, ty)
+        Just (PartialDefinition {partialType = ty}) -> Right (Global name, ty)
         Just (DataType info) -> Right (dataFunction context name info)
         Just (ConstructorOf owner)
           | null (dataParameters info) -> Right (constructorFunction context owner [] constructor)
@@ -785,7 +794,7 @@ typeOfNeutral context term =
   case term of
     Free variable -> types context Map.! variable
     Global name
-      | Just (PartialDefinition ty _) <- Map.lookup name (entries (signature context)) -> ty
+      | Just (PartialDefinition {partialType = ty}) <- Map.lookup name (entries (signature context)) -> ty
     App _ function argument
       | Pi _ _ _ codomain <- typeOf function -> openTerm argument codomain
     First pair
