@@ -151,6 +151,7 @@ data PointsTo = PointsTo
     resultStats :: !PointsToStats
   }
 
+-- | The nodes of the results that can hold a pointer.
 pointerResultNodes :: Results -> [Int]
 pointerResultNodes results =
   case results of
@@ -1851,14 +1852,8 @@ sharedLocations sets tops locationNodes functions evalNodes variables uses stati
     thunkResults tag =
       case tag of
         GrinThunk functionName ->
-          maybe [] pure (Map.lookup functionName evalNodes) <> maybe [] (resultNodes . functionResults) (Map.lookup functionName functions)
+          maybe [] pure (Map.lookup functionName evalNodes) <> maybe [] (pointerResultNodes . functionResults) (Map.lookup functionName functions)
         _ -> []
-
-resultNodes :: Results -> [Int]
-resultNodes results =
-  case results of
-    ResultSlots slots -> [slotNode slot | slot <- slots, slotKind slot /= NotPointer]
-    ResultMerged merged -> [merged]
 
 -- | The thunk locations that one evaluation at most enters, and whose
 -- function gives a value in weak-head normal form. Only such a thunk can go
@@ -1872,7 +1867,7 @@ singleEntryThunks sets locationNodes functions shared locationCount =
       not (IntSet.member location shared),
       [GrinThunk functionName] <- [Map.keys (fromMaybe Map.empty (locationNodes V.!? location))],
       Just info <- [Map.lookup functionName functions],
-      all (all (isValueLocation locationNodes) . IntSet.toList . setOf) (resultNodes (functionResults info))
+      all (all (isValueLocation locationNodes) . IntSet.toList . setOf) (pointerResultNodes (functionResults info))
     ]
   where
     setOf node = fromMaybe IntSet.empty (sets V.!? node)
