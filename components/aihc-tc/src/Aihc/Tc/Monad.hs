@@ -117,7 +117,6 @@ module Aihc.Tc.Monad
     resolvedTermKey,
     resolvedTargetTermKey,
     resolvedTermTarget,
-    resolvedTermOrigin,
     resolvedUnqualifiedTermKey,
     resolvedLocalTermKey,
     extendTermEnv,
@@ -151,7 +150,6 @@ module Aihc.Tc.Monad
     visibleCompleteSets,
     declaredRecordPatSynOwners,
     recordPatSynHeads,
-    getPatSyns,
     lookupPatSyn,
     lookupPatSynTarget,
     getDataTypes,
@@ -283,7 +281,6 @@ module Aihc.Tc.Monad
     localBodyExpected,
     withMonoLocalBinderTypes,
     monoLocalBinderTypes,
-    localMonoTermTypes,
     lookupConVisibleTyVars,
     addTypeFamilyInstance,
     sameTypeFamilyEquation,
@@ -332,7 +329,7 @@ import Aihc.Tc.Evidence
 import Aihc.Tc.FamilyOverlap (FamilyInstance, familyInstancesOf)
 import Aihc.Tc.Interface (FactEnv, ModuleOrigin, TcInterface (..), factEnvExtra, emptyFactEnv, termKeysNamed, factEnvClass, factEnvClasses, factEnvDataType, factEnvDataTypes, factEnvFamilyPairs, factEnvInstancesOfModule, factEnvModuleDataTypes, factEnvPatSyn, factEnvPatSyns, factEnvTerm, factEnvTermPackages, factEnvTyCon, factEnvKindPolymorphicTyCon, factEnvTyCons, factEnvTypeFamily, factEnvTypeSynonym)
 import Aihc.Tc.Solve.ProofGraph (Components, ProofGraph)
-import Aihc.Tc.Syntax (Name (..), SourceSpan, TupleFlavor (..), UnqualifiedName (..), binderResolved, nameText, resolvedNameOrigin, termResolved, typeResolved, unqualifiedNameText)
+import Aihc.Tc.Syntax (Name (..), SourceSpan, TupleFlavor (..), UnqualifiedName (..), binderResolved, nameText, termResolved, typeResolved, unqualifiedNameText)
 import Aihc.Tc.TypeScheme (equivalentTypeSchemes)
 import Aihc.Tc.Types
 import Aihc.Tc.Wiring (BuiltinDataCon, TcWiring (..), builtinDataCon, mkTcKinds, tupleDataCon, tupleTyCon)
@@ -2285,12 +2282,6 @@ resolvedLocalTermKey name =
     Nothing ->
       abortTc ("missing resolver annotation for binder " <> show (unqualifiedNameText name))
 
--- | The package and the module that declare the top-level term which the
--- resolver chose for an occurrence. An occurrence without a resolver
--- annotation, or one that names a local binder, gives Nothing.
-resolvedTermOrigin :: Name -> Maybe TcModuleIdentity
-resolvedTermOrigin = resolvedNameOrigin
-
 -- | The term resolution of a binder.
 termResolution :: UnqualifiedName -> Maybe Resolved
 termResolution = binderResolutionIn (== ResolutionNamespaceTerm)
@@ -2571,9 +2562,6 @@ lookupPatSyn key =
       Just info -> Just info
       Nothing -> factEnvPatSyn key (tcsFacts state)
 
-getPatSyns :: TcM [PatSynInfo]
-getPatSyns = getsDeclarations (\state -> Map.elems (tcsPatSyns state) <> factEnvPatSyns (tcsFacts state))
-
 -- | The pattern synonym that a resolved top-level name refers to.
 lookupPatSynTarget :: Entity -> TcM (Maybe PatSynInfo)
 lookupPatSynTarget target =
@@ -2721,11 +2709,6 @@ withMonoLocalBinderTypes types = local (\env -> env {tcEnvMonoLocalBinderTypes =
 
 monoLocalBinderTypes :: TcM [TcType]
 monoLocalBinderTypes = asks tcEnvMonoLocalBinderTypes
-
--- | The types of the monomorphic local term binders in scope, such as the
--- binders of a lambda or of a case alternative.
-localMonoTermTypes :: TcM [TcType]
-localMonoTermTypes = asks (\env -> [ty | TcMonoIdBinder ty <- Map.elems (tcEnvTerms env)])
 
 -- | Register a type family equation. A module can repeat an open family
 -- equation, and GHC accepts the copy because it is compatible with the

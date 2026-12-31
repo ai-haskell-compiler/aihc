@@ -47,7 +47,6 @@ module Aihc.Tc.Env
     -- * Instance info
     InstanceInfo (..),
     instanceInfoKey,
-    instanceClassTyCon,
     instanceIsForClass,
 
     -- * Instance environment
@@ -641,10 +640,6 @@ type InstanceKey = (TcModuleIdentity, Text)
 
 instanceInfoKey :: InstanceInfo -> InstanceKey
 instanceInfoKey instanceInfo = (iiDictOrigin instanceInfo, iiDictName instanceInfo)
-
--- | The exact class type constructor of an instance.
-instanceClassTyCon :: InstanceInfo -> TyCon
-instanceClassTyCon = iiClass
 
 -- | Whether an instance belongs to the class with the given type constructor.
 instanceIsForClass :: TyCon -> InstanceInfo -> Bool
