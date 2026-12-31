@@ -765,7 +765,7 @@ expandUnitSplices context runtimes unit availableExports bootUnits sources modul
           createDirectoryIfMissing True (takeDirectory foreignTarget)
           BS.writeFile foreignTarget foreignBytes
           forM_ (compileFlatRoot config) $ \root ->
-            writeFlatModule root config (taskModuleProvider context) ownPackage availableExports belowExports source (fst expanded)
+            writeFlatModule root config (taskModuleProvider context) ownPackage availableExports belowExports source (Flatten.plainStars (taskPrimIdentity context) (fst expanded))
           pure moduleUnit {moduleUnitAst = fst expanded, moduleUnitSpliceUses = preparedUses prepared, moduleUnitGroupStarts = snd expanded}
     -- True when the declarations can declare an instance: with an
     -- instance declaration, a standalone deriving declaration, or a
