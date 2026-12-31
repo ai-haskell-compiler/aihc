@@ -543,14 +543,16 @@ main = do
   print (map $(newForms) [1, 3, 20, 200])
   putStrLn (describe (Weight 1))
   -- 'reifyInstances' with an instance of this module, an imported
-  -- instance, a type variable, and a type with no instance.
+  -- instance, a type variable, a type with no instance, and a boxed tuple
+  -- with one element, which is the type @Solo@.
   print
     $( do
          local <- isInstance ''Describe [ConT ''Weight]
          imported <- isInstance ''Show [AppT ListT (ConT ''Int)]
          variable <- reifyInstances ''Show [AppT (ConT ''Maybe) (VarT (mkName "a"))]
          missing <- isInstance ''Describe [ConT ''Bool]
-         lift (local, imported, length variable, missing)
+         solo <- isInstance ''Show [AppT (TupleT 1) (ConT ''Int)]
+         lift (local, imported, length variable, missing, solo)
      )
   -- Name quotes of the built-in data constructors.
   print $(builtinConstructors)
