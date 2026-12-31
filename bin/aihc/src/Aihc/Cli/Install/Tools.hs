@@ -191,20 +191,30 @@ compileCapiWrappers config options keepStamp root names = do
                 compile (outputCapiSourcePath (moduleOutputPaths root target name)) (directory </> T.unpack name <> ".capi.o") dependency
                 pure dependency
           ownSources <- mapM canonicalizePath (unitSource : [outputCapiSourcePath (moduleOutputPaths root target name) | (name, _) <- sources])
-          recorded <- forM dependencies $ \dependency -> do
-            text <- T.unpack . TE.decodeUtf8With lenientDecode <$> BS.readFile dependency
-            removeFile dependency
-            mapM canonicalizePath (parseDependencyFile text)
+          recorded <- mapM takeDependencyFile dependencies
           let headers = sortOn id (nub (filter (`notElem` ownSources) (concat recorded)))
-          when keepStamp $ do
-            headerHashes <- mapM (\header -> (,) header . stableHash . pure <$> BS.readFile header) headers
-            writeFile stampPath (unlines (inputsHash : [hash <> " " <> header | (header, hash) <- headerHashes]))
+          when keepStamp (writeWrapperStamp stampPath inputsHash headers)
           pure True
   where
     target = compileTarget config
     verbose = compileVerbose config
     directory = capiWrapperDirectory root
     stampPath = directory </> "inputs.hash"
+
+-- | The files that a dependency file of the C compiler names. The function
+-- removes the dependency file.
+takeDependencyFile :: FilePath -> IO [FilePath]
+takeDependencyFile dependency = do
+  text <- T.unpack . TE.decodeUtf8With lenientDecode <$> BS.readFile dependency
+  removeFile dependency
+  mapM canonicalizePath (parseDependencyFile text)
+
+-- | Write the stamp that 'capiWrapperStampCurrent' reads: the hash of the
+-- inputs, and the hash and the path of each header.
+writeWrapperStamp :: FilePath -> String -> [FilePath] -> IO ()
+writeWrapperStamp stampPath inputsHash headers = do
+  headerLines <- forM headers $ \header -> (<> " " <> header) . stableHash . pure <$> BS.readFile header
+  writeFile stampPath (unlines (inputsHash : headerLines))
 
 -- | Whether the wrapper objects below a stamp are current: the stamp names
 -- the same inputs, each header that it records has the same content, and
@@ -328,14 +338,10 @@ compileSpliceForeignFiles config files info keepStamp root modules = do
                   <> filePrefixMapArguments [directory]
                   <> ["-MD", "-MF", dependency, "-c", source, "-o", directory </> stem <.> "th.o"]
               )
-            dependencyText <- T.unpack . TE.decodeUtf8With lenientDecode <$> BS.readFile dependency
-            removeFile dependency
             own <- canonicalizePath source
-            filter (/= own) <$> mapM canonicalizePath (parseDependencyFile dependencyText)
+            filter (/= own) <$> takeDependencyFile dependency
           let headers = sortOn id (nub (concat recorded))
-          when keepStamp $ do
-            headerHashes <- mapM (\header -> (,) header . stableHash . pure <$> BS.readFile header) headers
-            writeFile stampPath (unlines (inputsHash : [hash <> " " <> header | (header, hash) <- headerHashes]))
+          when keepStamp (writeWrapperStamp stampPath inputsHash headers)
           pure True
   where
     target = compileTarget config
