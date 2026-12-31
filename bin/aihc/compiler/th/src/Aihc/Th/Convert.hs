@@ -508,12 +508,17 @@ guardedValue tree =
     TreeNode "(,)" [TreeNode "PatG" [statements], value] -> GuardedRhs noSourceSpan <$> (list statements >>= mapM qualifier) <*> expression value
     _ -> unsupported "guard" tree
   where
-    qualifier statement =
-      case statement of
-        TreeNode "BindS" [pattern', value] -> GuardPat <$> patternFromTree pattern' <*> expression value
-        TreeNode "LetS" [locals] -> GuardLet <$> declarations locals
-        TreeNode "NoBindS" [condition] -> GuardExpr <$> expression condition
-        _ -> unsupported "guard statement" statement
+    qualifier = statementFromTree "guard statement" GuardPat GuardLet GuardExpr
+
+-- | A @BindS@, @LetS@, or @NoBindS@ tree, from the syntax for each of the
+-- three. The text names the statement in an error.
+statementFromTree :: Text -> (Pattern -> Expr -> a) -> ([Decl] -> a) -> (Expr -> a) -> Tree -> Either Text a
+statementFromTree label bind let' noBind statement =
+  case statement of
+    TreeNode "BindS" [pattern', value] -> bind <$> patternFromTree pattern' <*> expression value
+    TreeNode "LetS" [locals] -> let' <$> declarations locals
+    TreeNode "NoBindS" [value] -> noBind <$> expression value
+    _ -> unsupported label statement
 
 -- | The type of a @Type@ tree. An application of the arrow, the list, or a
 -- tuple constructor to all its arguments becomes the syntax of that type.
@@ -742,11 +747,8 @@ expression tree =
         _ -> unsupported "clause" clauseTree
     doStatement statement =
       case statement of
-        TreeNode "BindS" [pattern', value] -> DoBind <$> patternFromTree pattern' <*> expression value
-        TreeNode "LetS" [locals] -> DoLetDecls <$> declarations locals
-        TreeNode "NoBindS" [value] -> DoExpr <$> expression value
         TreeNode "RecS" [statements] -> DoRecStmt <$> (list statements >>= mapM doStatement)
-        _ -> unsupported "statement" statement
+        _ -> statementFromTree "statement" DoBind DoLetDecls DoExpr statement
     -- The last statement of a comprehension is its result. One @ParS@
     -- statement before it gives a parallel comprehension.
     comprehension statements =
@@ -756,12 +758,7 @@ expression tree =
             [TreeNode "ParS" [branches]] -> EListCompParallel <$> expression result <*> (list branches >>= mapM (list >=> mapM comprehensionStatement))
             qualifiers' -> EListComp <$> expression result <*> mapM comprehensionStatement qualifiers'
         _ -> Left "A comprehension in a splice result has no result expression."
-    comprehensionStatement statement =
-      case statement of
-        TreeNode "BindS" [pattern', value] -> CompGen <$> patternFromTree pattern' <*> expression value
-        TreeNode "LetS" [locals] -> CompLetDecls <$> declarations locals
-        TreeNode "NoBindS" [condition] -> CompGuard <$> expression condition
-        _ -> unsupported "comprehension statement" statement
+    comprehensionStatement = statementFromTree "comprehension statement" CompGen CompLetDecls CompGuard
     arithmeticSequence range =
       case range of
         TreeNode "FromR" [from] -> ArithSeqFrom <$> expression from
