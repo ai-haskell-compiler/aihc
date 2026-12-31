@@ -1526,41 +1526,11 @@ splitFunction takesApart types self declaredType workerName demands function =
         ResultProduct con arguments fields returned -> \body -> returnProduct result con arguments fields returned returnedRep (tailJoins body) body
         ResultNested tupleCon _ components returnedCon returnedArguments returnedType -> \body -> returnNested tupleCon components returnedCon returnedArguments returnedType returnedRep (tailJoins body) body
         ResultSum alternatives sumArguments returnedType -> \body -> returnSum result alternatives sumArguments returnedType returnedRep (tailJoins body) body
-    returnSum result alternatives sumArguments returnedType returnedRep joins = go
+    -- The tails of an expression of the worker, each changed by the given
+    -- function. A call that the predicate keeps and a call of a join point
+    -- return the fields already.
+    returnTails keepsCall returnedType returnedRep joins returnTail = go
       where
-        go expr =
-          case expr of
-            _
-              | (ExVar head', _) <- collectSpine expr,
-                head' == workerName || Set.member head' joins ->
-                  pure expr
-            ExAbsurd scrutinee _ -> pure (ExAbsurd scrutinee returnedType)
-            ExCase scrutinee binder (NE.toList -> branches) -> caseFromList scrutinee binder returnedType <$> traverse (\branch -> (\rhs -> branch {altRhs = rhs}) <$> go (altRhs branch)) branches
-            ExLet bind body
-              | Just joined <- joinWith go returnedRep returnedType joins bind -> ExLet <$> joined <*> go body
-            ExLet bind body -> ExLet bind <$> go body
-            ExRec binds body -> ExRec binds <$> go body
-            _
-              | (ExVar head', spine) <- collectSpine expr,
-                found : _ <- [alternative | alternative@(SumAlternative _ (Shape con _ _) _) <- alternatives, con == head'] ->
-                  alternativeValue found (rights spine)
-              | otherwise -> do
-                  caseBinder <- (`Binder` result) <$> fresh "result"
-                  caseFromList expr (Just caseBinder) returnedType <$> traverse takeAlternative alternatives
-        takeAlternative alternative@(SumAlternative _ (Shape con _ fields) _) = do
-          binders <- traverse (\(FieldShape ty _ _) -> (`Binder` ty) <$> fresh "field") fields
-          Alt (AltData con) [] binders <$> alternativeValue alternative (map (ExVar . binderName) binders)
-        alternativeValue (SumAlternative sumCon (Shape _ _ fields) payload) values = do
-          (wrap, flat) <- takeFields returnedType fields values
-          pure . wrap . construct sumCon sumArguments $ case (payload, flat) of
-            (PayloadTuple tupleCon arguments, _) -> [construct tupleCon arguments flat]
-            (PayloadField _, _) -> flat
-    returnProduct result con arguments fields returned returnedRep joins = go
-      where
-        returnedType = case (returned, fields) of
-          (ReturnTuple _ ty, _) -> ty
-          (ReturnField, (ty, _) : _) -> ty
-          (ReturnField, []) -> result
         go expr =
           case expr of
             ExAbsurd scrutinee _ -> pure (ExAbsurd scrutinee returnedType)
@@ -1572,47 +1542,57 @@ splitFunction takesApart types self declaredType workerName demands function =
             ExRec binds body -> ExRec binds <$> go body
             _
               | (ExVar head', _) <- collectSpine expr,
-                Set.member head' joins ->
+                keepsCall head' || Set.member head' joins ->
                   pure expr
-              | (ExVar head', spine) <- collectSpine expr,
-                head' == con,
-                length (rights spine) == length fields ->
-                  pure (returnedValue con arguments fields returned (rights spine))
-              | otherwise -> do
-                  binders <- traverse (\(ty, _) -> (`Binder` ty) <$> fresh "field") fields
-                  caseBinder <- (`Binder` result) <$> fresh "result"
-                  pure (caseFromList expr (Just caseBinder) returnedType [Alt (AltData con) [] binders (returnedValue con arguments fields returned (map (ExVar . binderName) binders))])
+              | otherwise -> returnTail expr
+    returnSum result alternatives sumArguments returnedType returnedRep joins = returnTails (== workerName) returnedType returnedRep joins returnTail
+      where
+        returnTail expr
+          | (ExVar head', spine) <- collectSpine expr,
+            found : _ <- [alternative | alternative@(SumAlternative _ (Shape con _ _) _) <- alternatives, con == head'] =
+              alternativeValue found (rights spine)
+          | otherwise = do
+              caseBinder <- (`Binder` result) <$> fresh "result"
+              caseFromList expr (Just caseBinder) returnedType <$> traverse takeAlternative alternatives
+        takeAlternative alternative@(SumAlternative _ (Shape con _ fields) _) = do
+          binders <- traverse (\(FieldShape ty _ _) -> (`Binder` ty) <$> fresh "field") fields
+          Alt (AltData con) [] binders <$> alternativeValue alternative (map (ExVar . binderName) binders)
+        alternativeValue (SumAlternative sumCon (Shape _ _ fields) payload) values = do
+          (wrap, flat) <- takeFields returnedType fields values
+          pure . wrap . construct sumCon sumArguments $ case (payload, flat) of
+            (PayloadTuple tupleCon arguments, _) -> [construct tupleCon arguments flat]
+            (PayloadField _, _) -> flat
+    returnProduct result con arguments fields returned returnedRep joins = returnTails (const False) returnedType returnedRep joins returnTail
+      where
+        returnedType = case (returned, fields) of
+          (ReturnTuple _ ty, _) -> ty
+          (ReturnField, (ty, _) : _) -> ty
+          (ReturnField, []) -> result
+        returnTail expr
+          | (ExVar head', spine) <- collectSpine expr,
+            head' == con,
+            length (rights spine) == length fields =
+              pure (returnedValue con arguments fields returned (rights spine))
+          | otherwise = do
+              binders <- traverse (\(ty, _) -> (`Binder` ty) <$> fresh "field") fields
+              caseBinder <- (`Binder` result) <$> fresh "result"
+              pure (caseFromList expr (Just caseBinder) returnedType [Alt (AltData con) [] binders (returnedValue con arguments fields returned (map (ExVar . binderName) binders))])
     -- Each tail of the worker returns the larger tuple. A tail that is the
     -- tuple gives its components, with the fields of each product in place
     -- of the product: the arguments of the constructor, or the binders of
     -- a case on an evaluated value. Another tail, such as a recursive
     -- call, is taken apart by a case.
-    returnNested tupleCon components returnedCon returnedArguments returnedType returnedRep joins = go
+    returnNested tupleCon components returnedCon returnedArguments returnedType returnedRep joins = returnTails (== workerName) returnedType returnedRep joins returnTail
       where
-        go expr =
-          case expr of
-            _
-              | (ExVar head', _) <- collectSpine expr,
-                head' == workerName ->
-                  pure expr
-            ExAbsurd scrutinee _ -> pure (ExAbsurd scrutinee returnedType)
-            ExCase scrutinee binder (NE.toList -> alternatives) -> caseFromList scrutinee binder returnedType <$> traverse (\alternative -> (\rhs -> alternative {altRhs = rhs}) <$> go (altRhs alternative)) alternatives
-            ExLet bind body
-              | Just joined <- joinWith go returnedRep returnedType joins bind -> ExLet <$> joined <*> go body
-            ExLet bind body -> ExLet bind <$> go body
-            ExRec binds body -> ExRec binds <$> go body
-            _
-              | (ExVar head', _) <- collectSpine expr,
-                Set.member head' joins ->
-                  pure expr
-              | (ExVar head', spine) <- collectSpine expr,
-                head' == tupleCon,
-                length (rights spine) == length components ->
-                  flatten (rights spine)
-              | otherwise -> do
-                  binders <- traverse (\(Component ty _ _) -> (`Binder` ty) <$> fresh "component") components
-                  inner <- flatten (map (ExVar . binderName) binders)
-                  pure (caseFromList expr Nothing returnedType [Alt (AltData tupleCon) [] binders inner])
+        returnTail expr
+          | (ExVar head', spine) <- collectSpine expr,
+            head' == tupleCon,
+            length (rights spine) == length components =
+              flatten (rights spine)
+          | otherwise = do
+              binders <- traverse (\(Component ty _ _) -> (`Binder` ty) <$> fresh "component") components
+              inner <- flatten (map (ExVar . binderName) binders)
+              pure (caseFromList expr Nothing returnedType [Alt (AltData tupleCon) [] binders inner])
         flatten values = do
           pieces <- zipWithM piece components values
           pure (foldr (\(wrap, _) inner -> wrap inner) (construct returnedCon returnedArguments (concatMap snd pieces)) pieces)
