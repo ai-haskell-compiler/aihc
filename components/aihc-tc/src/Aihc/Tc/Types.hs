@@ -168,6 +168,8 @@ module Aihc.Tc.Types
     typeMentionsMeta,
     foldMapTypeParts,
     foldMapPredParts,
+    traversePredParts,
+    mapPredTypes,
     anyTypePart,
     anyPredPart,
     typeMetas,
@@ -198,6 +200,7 @@ where
 import Aihc.Resolve (Entity (..), GlobalName (..), LocalId (..), PackageId (..), ResolutionNamespace (..))
 import Control.DeepSeq (NFData (..))
 import Control.Monad (foldM, zipWithM)
+import Data.Functor.Identity (Identity (..))
 import Data.IntSet (IntSet)
 import Data.IntSet qualified as IntSet
 import Data.List qualified as List
@@ -1938,6 +1941,27 @@ foldMapPredParts ofPred ofType predicate =
     IrredPred constraint -> ofType constraint
     QuantifiedPred _ antecedents consequent -> foldMap ofPred antecedents <> ofPred consequent
 {-# INLINE foldMapPredParts #-}
+
+-- | Rewrite the parts of a predicate: the variables that it binds, the kind
+-- arguments of its classes, and its types. A quantified predicate also has
+-- the parts of its antecedents and of its consequent.
+traversePredParts :: (Applicative f) => (TyVarId -> f TyVarId) -> (TcType -> f TcType) -> (TcType -> f TcType) -> Pred -> f Pred
+traversePredParts onVariable onKindArgument onType = go
+  where
+    go predicate =
+      case predicate of
+        ClassPredApp className classKindArguments arguments -> ClassPredApp className <$> traverse onKindArgument classKindArguments <*> traverse onType arguments
+        EqPred left right -> EqPred <$> onType left <*> onType right
+        IParamPred name payload -> IParamPred name <$> onType payload
+        IrredPred constraint -> IrredPred <$> onType constraint
+        QuantifiedPred variables antecedents consequent -> QuantifiedPred <$> traverse onVariable variables <*> traverse go antecedents <*> go consequent
+{-# INLINE traversePredParts #-}
+
+-- | Rewrite the types of a predicate, but not the kinds of the variables
+-- that it binds. See 'traversePredParts'.
+mapPredTypes :: (TcType -> TcType) -> Pred -> Pred
+mapPredTypes onType = runIdentity . traversePredParts pure (Identity . onType) (Identity . onType)
+{-# INLINE mapPredTypes #-}
 
 -- | Whether one of the direct parts of a type has a property. See
 -- 'foldMapTypeParts'.

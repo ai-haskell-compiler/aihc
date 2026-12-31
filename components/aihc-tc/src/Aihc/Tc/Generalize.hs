@@ -24,6 +24,7 @@ import Aihc.Tc.Types
 import Aihc.Tc.Zonk (zonkPred, zonkType)
 import Control.Monad (filterM, foldM, forM, forM_, void, when)
 import Data.Containers.ListUtils (nubOrd)
+import Data.Functor.Identity (Identity (..))
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
 import Data.Maybe (isNothing)
@@ -419,12 +420,6 @@ substMetas subst = go
 
 -- | Substitute meta-variables in a predicate.
 substMetasPred :: [(Unique, TcType)] -> Pred -> Pred
-substMetasPred subst (ClassPredApp cls classKindArguments args) = ClassPredApp cls (map (substMetas subst) classKindArguments) (map (substMetas subst) args)
-substMetasPred subst (EqPred a b) = EqPred (substMetas subst a) (substMetas subst b)
-substMetasPred subst (IParamPred name payload) = IParamPred name (substMetas subst payload)
-substMetasPred subst (IrredPred constraint) = IrredPred (substMetas subst constraint)
-substMetasPred subst (QuantifiedPred variables antecedents consequent) =
-  QuantifiedPred
-    (map (\variable -> setTyVarKind (substMetas subst (tvKind variable)) variable) variables)
-    (map (substMetasPred subst) antecedents)
-    (substMetasPred subst consequent)
+substMetasPred subst = runIdentity . traversePredParts (pure . substVariable) (pure . substMetas subst) (pure . substMetas subst)
+  where
+    substVariable variable = setTyVarKind (substMetas subst (tvKind variable)) variable
