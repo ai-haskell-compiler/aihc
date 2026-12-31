@@ -76,12 +76,12 @@ grinProgram program commands =
     constructors =
       Map.fromList
         [ (name, (index, Map.findWithDefault [] name modesOf))
-        | (index, name) <- zip [2 ..] (nub (concatMap constructorNames (commands <> map snd definitions)))
+        | (index, name) <- zip [2 ..] (nub (filter (/= pairNode) (concatMap constructorNames (commands <> map snd definitions))))
         ]
     known =
       Known
         { knownArities = Map.fromList [(name, length arguments) | (name, code) <- definitions, let (arguments, _) = functionParts code, not (null arguments)],
-          knownConstructors = constructors
+          knownConstructors = Map.insert pairNode (1, [Run, Run]) constructors
         }
     commandNames = [FunctionName ("$run" <> T.pack (show index)) | index <- [1 .. length commands]]
     -- The backend refuses a private global that no code uses.
@@ -174,7 +174,7 @@ layout mode =
 
 token, couple :: Text
 token = "$token"
-couple = "$pair"
+couple = T.pack pairNode
 
 -- | Code that gives the value in weak-head normal form.
 evaluate :: Known -> Env -> Code -> Make GrinExpr
