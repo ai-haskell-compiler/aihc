@@ -1701,10 +1701,6 @@ isDefaultedImplicitParam predicate =
     IParamPred name payload -> isJust (callStackOrigin name payload) || isJust (exceptionContextOrigin payload)
     _ -> False
 
--- | Report an unsolved dictionary constraint.
---
--- An unsolved call-stack parameter is not an error. It gets the empty call
--- stack, as in GHC.
 -- | The sort of literal that a class of the type-level literals takes:
 -- @KnownNat@, @KnownSymbol@ or @KnownChar@ of the wiring. The result is
 -- 'Nothing' for each other class.
@@ -1867,6 +1863,10 @@ reductionOverflowError predicate =
         <> renderPred predicate
     )
 
+-- | Report an unsolved dictionary constraint.
+--
+-- An unsolved call-stack parameter is not an error. It gets the empty call
+-- stack, as in GHC.
 reportUnsolvedDict :: Ct -> TcM ()
 reportUnsolvedDict ct = do
   predicate <- zonkPred (ctPred ct)

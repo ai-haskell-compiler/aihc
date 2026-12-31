@@ -123,9 +123,9 @@ data ConvertEnv = ConvertEnv
     ceKindLookup :: Tc.KindLookup,
     -- | Whether a type constructor is a class.
     ceIsClassTyCon :: GlobalName -> Bool,
-    -- | The type synonyms. A reference to one is a synonym name, which the
-    -- lint unfolds, and not a type constructor name.
-    -- | Whether a type constructor is a type synonym.
+    -- | Whether a type constructor is a type synonym. A reference to a
+    -- synonym is a synonym name, which the lint unfolds, and not a type
+    -- constructor name.
     ceIsSynonymTyCon :: GlobalName -> Bool,
     -- | The visible top-level names of the module, as
     -- 'Aihc.Resolve.exportedLocalNames' gives them. 'Nothing' comes from a

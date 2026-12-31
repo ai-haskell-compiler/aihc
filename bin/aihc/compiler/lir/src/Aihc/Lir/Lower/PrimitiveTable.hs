@@ -94,12 +94,6 @@ binaryPrimitives =
     ("pext#", Pext)
   ]
 
--- | Binary operations whose result is a sized integer. The operation runs
--- at the width of a word and the result keeps only its low bits, which is
--- how a @Word16#@ or @Word32#@ shift or a sized addition wraps. The low
--- bits then widen again: a sized word widens with zeros and a sized int
--- widens with its sign. The operations that 'keepsWidth' names skip the
--- narrow and the widen.
 -- | Whether a sized operation on two values of its width gives a value
 -- of that width without a narrow. A sized value sits in a word register
 -- extended to the word, with zeros for a sized word and with its sign for
@@ -122,6 +116,12 @@ keepsWidth op extend =
 narrowNotPrimitives :: [(Text, Integer)]
 narrowNotPrimitives = [("notWord8#", 0xff), ("notWord16#", 0xffff), ("notWord32#", 0xffffffff)]
 
+-- | Binary operations whose result is a sized integer. The operation runs
+-- at the width of a word and the result keeps only its low bits, which is
+-- how a @Word16#@ or @Word32#@ shift or a sized addition wraps. The low
+-- bits then widen again: a sized word widens with zeros and a sized int
+-- widens with its sign. The operations that 'keepsWidth' names skip the
+-- narrow and the widen.
 narrowBinaryPrimitives :: [(Text, (BinaryOp, Type, ConvertOp))]
 narrowBinaryPrimitives =
   [(name, (op, ty, ZExt)) | (name, (op, ty)) <- unsignedPrimitives]
@@ -220,9 +220,6 @@ addressComparisonPrimitives =
     ("geAddr#", GeU)
   ]
 
--- | The copies between two byte arrays, each with the memory helper of the
--- C runtime that does the copy. Only the non-overlapping copy can use a
--- copy that does not permit an overlap.
 -- | The Cmm entities of @foreign import prim@ that are only a fence, with
 -- the order of each fence.
 fencePrimitives :: [(Text, MemoryOrder)]
@@ -232,6 +229,9 @@ fencePrimitives =
     ("hs_atomic_primops_write_barrier", Release)
   ]
 
+-- | The copies between two byte arrays, each with the memory helper of the
+-- C runtime that does the copy. Only the non-overlapping copy can use a
+-- copy that does not permit an overlap.
 byteArrayCopyPrimitives :: [(Text, Text)]
 byteArrayCopyPrimitives =
   [ ("copyByteArray#", "aihc_memory_move"),
@@ -526,8 +526,6 @@ narrowPrimitives =
     ("int32ToWord32#", (I32, ZExt))
   ]
 
--- | Byte swaps. The value moves left by the given number of bits first, thus
--- one 64-bit swap gives the result of every width.
 -- | The bit counts of a @Word#@. Lir has one operation for each, so no
 -- target calls the runtime for them.
 bitCountPrimitives :: [(Text, UnaryOp)]
@@ -548,6 +546,8 @@ narrowBitCountPrimitives =
     (name, op) <- [("clz", Clz), ("ctz", Ctz), ("popCnt", Popcount)]
   ]
 
+-- | Byte swaps. The value moves left by the given number of bits first, thus
+-- one 64-bit swap gives the result of every width.
 byteSwapPrimitives :: [(Text, Integer)]
 byteSwapPrimitives =
   [ ("byteSwap16#", 48),

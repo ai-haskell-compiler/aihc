@@ -1121,7 +1121,6 @@ optional convert tree =
     TreeNode "Just" [value] -> Just <$> convert value
     _ -> unsupported "optional value" tree
 
--- | The elements of a list tree.
 -- | A byte of a primitive string literal.
 byteCode :: Tree -> Either Text Int
 byteCode tree =
@@ -1141,6 +1140,7 @@ fieldText tree =
     TreeString text -> Right text
     _ -> unsupported "field name" tree
 
+-- | The elements of a list tree.
 list :: Tree -> Either Text [Tree]
 list tree =
   case tree of

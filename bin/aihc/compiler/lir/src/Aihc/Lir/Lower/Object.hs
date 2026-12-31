@@ -340,6 +340,8 @@ infoHeader env symbol = case Map.lookup symbol (envHeaderWords env) of
 headerForm :: Integer -> Int -> Integer
 headerForm state kind = headerTagBit + state + 2 ^ headerKindShift * toInteger kind
 
+-- | Call an extern C function, and give its single result. If the function
+-- does not have exactly one result, the operand is null.
 callRuntime :: Text -> [Type] -> [Type] -> [Operand] -> LowerM Operand
 callRuntime name parameters results arguments = do
   let symbol = Symbol name

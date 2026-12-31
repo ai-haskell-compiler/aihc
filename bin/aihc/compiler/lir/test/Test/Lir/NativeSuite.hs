@@ -255,8 +255,6 @@ snapshotFixture =
       <*> D.optionalField "minimum-collections" D.boundedIntegral
       <*> D.field "status" D.text
 
--- | Lower the fixture program through Lir, check the Lir with the linter,
--- and compare the native heap snapshot with the fixture.
 -- | The functions the Lir units of the runtime export, by name. A build
 -- adds functions to the source of a unit: see 'runtimeLirUnit'.
 runtimeExports :: NativeTarget -> IO (Map.Map Symbol Signature)
@@ -272,6 +270,8 @@ runtimeExports target = do
 gcStressDefines :: [String]
 gcStressDefines = ["-DAIHC_GEN2_MINIMUM_BYTES=4096", "-DAIHC_MARK_SLICE_FLOOR=256", "-DAIHC_MARK_SLICE_CAP=512"]
 
+-- | Lower the fixture program through Lir, check the Lir with the linter,
+-- and compare the native heap snapshot with the fixture.
 snapshotTest :: NativeBackend -> IO (Map.Map Symbol Signature) -> FilePath -> FilePath -> TestTree
 snapshotTest backend getExports directory name = testCase name $ do
   exports <- getExports

@@ -4058,7 +4058,6 @@ exprSpan expr =
     ETc _ inner -> exprSpan inner
     _ -> Nothing
 
--- | Whether an argument is a variable, without an application.
 -- | A variable, or an application with a variable at its head, as @flip
 -- fmap m@. GHC's quick look also looks into such an argument.
 isVariableApplication :: Expr -> Bool
@@ -4072,6 +4071,7 @@ isVariableApplication expr =
     ETc _ inner -> isVariableApplication inner
     _ -> isBareVariable expr
 
+-- | Whether an argument is a variable, without an application.
 isBareVariable :: Expr -> Bool
 isBareVariable expr =
   case expr of

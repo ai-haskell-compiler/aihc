@@ -407,7 +407,6 @@ alignNewtypeConstructor schemeKindVars implicitTyVars writtenTyVars result = do
     pairedLeft leftKinds rightKinds = map fst (pairedKindArguments leftKinds rightKinds)
     pairedRight leftKinds rightKinds = map snd (pairedKindArguments leftKinds rightKinds)
 
--- | The source span of a newtype's constructor, if the parser gave one.
 -- | The reasons that a newtype constructor is not valid, as GHC gives
 -- them. A newtype and its field have one representation, so the
 -- constructor cannot force the field, store a dictionary, hide a type, or
@@ -442,6 +441,7 @@ newtypeConstructorErrors constructor =
            in length variables == length (arguments <> applied) && length (nub variables) == length variables
         _ -> True
 
+-- | The source span of a newtype's constructor, if the parser gave one.
 newtypeConstructorSpan :: NewtypeDecl -> Maybe SourceSpan
 newtypeConstructorSpan = dataConSpan <=< newtypeDeclConstructor
   where

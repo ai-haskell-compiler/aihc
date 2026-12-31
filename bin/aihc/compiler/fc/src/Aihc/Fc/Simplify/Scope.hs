@@ -559,9 +559,6 @@ constructorApplication env con scrutineeArgs alternative = do
           | existential : more <- existentials -> (TyVar (binderName existential) :) <$> fill rest more fixed
           | otherwise -> Nothing
 
--- | Simplify an application spine. The head and the arguments are
--- simplified first. A head that names a candidate is replaced by a copy of
--- its body when the size rule accepts the reduced result.
 -- | The environment under a lambda: the result receives one argument
 -- fewer, and the first lambda of the binding has been passed.
 --

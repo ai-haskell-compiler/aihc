@@ -269,15 +269,6 @@ classMethodFromInfo info index (methodName, scheme) =
           tcClassMethodIndex = index
         }
 
--- | Discharge the context of the default signature that an instance takes
--- for a method it leaves out.
---
--- The predicates are solved one at a time, but they are one set: an
--- equality among them can name a type family whose injectivity annotation
--- determines a variable that the dictionary predicates mention. Improving
--- the equalities first gives the dictionaries that variable; without it
--- @f@ in @(RandomGen f, FrozenGen f m, g ~ MutableGen f m)@ would stay a
--- meta variable that no predicate on its own can solve.
 -- | Solve the constraints of a default signature at an instance.
 --
 -- A constraint can be stuck only until a different constraint solves a
@@ -290,6 +281,12 @@ classMethodFromInfo info index (methodName, scheme) =
 -- it from a given: in @(Sat s0, State s0 m)@ with the given @State s m@
 -- and @m -> s@, the dependency gives @s0 := s@. Thus each round first
 -- improves the pending constraints against the givens.
+--
+-- The equalities come first. One of them can name a type family whose
+-- injectivity annotation gives a variable that the dictionary predicates
+-- mention. Without this step, @f@ in @(RandomGen f, FrozenGen f m, g ~
+-- MutableGen f m)@ would stay a meta variable that no predicate on its own
+-- can solve.
 solveInstanceDefaultSignature :: Text -> [Pred] -> [Pred] -> TcM [EvTerm]
 solveInstanceDefaultSignature className givens predicates = do
   _ <- improveInjectivity givens [predicate | predicate@EqPred {} <- predicates]

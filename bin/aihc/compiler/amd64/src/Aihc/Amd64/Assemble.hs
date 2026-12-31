@@ -588,10 +588,6 @@ encodeInstruction instruction =
        in bytes prefixes <> encodeRm (width == 8) opcode (registerNumber (registerInfo source)) (memoryOperand destination) byteForm noCode
     AmdMfence -> bytes (Code 3 0xf0ae0f)
 
--- | The @VEX.LZ.pp.0F38.W@ encoding of a three-operand BMI2 instruction:
--- the two-byte escape @C4@, the inverted @R@, @X@, and @B@ bits with the
--- @0F38@ map, the width bit with the inverted second source and the prefix
--- code, the opcode, and a register-direct ModRM.
 -- | The @VEX.LIG.66.0F38.W 0xA9@ encoding of @vfmadd213sd@ (@W1@) or
 -- @vfmadd213ss@ (@W0@).
 encodeFma :: Bool -> Int -> Int -> Int -> [Item]
@@ -602,6 +598,10 @@ encodeFma double destination source addend =
       modrm = 0xc0 .|. (destination .&. 7) `shiftL` 3 .|. addend .&. 7
    in bytes (codeOf (map fromIntegral [0xc4, byte1, byte2, 0xa9, modrm]))
 
+-- | The @VEX.LZ.pp.0F38.W@ encoding of a three-operand BMI2 instruction:
+-- the two-byte escape @C4@, the inverted @R@, @X@, and @B@ bits with the
+-- @0F38@ map, the width bit with the inverted second source and the prefix
+-- code, the opcode, and a register-direct ModRM.
 encodeVex3 :: Word8 -> Word8 -> Amd64Register -> Amd64Register -> Amd64Register -> [Item]
 encodeVex3 prefixCode opcode destination source mask =
   let width64 = registerWidth (registerInfo destination) == 64

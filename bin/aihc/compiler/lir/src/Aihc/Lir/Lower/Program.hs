@@ -276,8 +276,8 @@ constructorStageSymbol name stage =
     SaturatedConstructor -> constructorInfoSymbol name 0
     PartialConstructor -> Symbol (renderLinkedPartialConstructorInfoSymbol name)
 
--- | Aggregate representations describe results, never individual slots.
--- | A slot holds one scalar.
+-- | The error of a slot that cannot have the representation. A slot holds one
+-- scalar. An aggregate representation describes a result, and never one slot.
 slotRepError :: GrinRep -> Maybe LowerError
 slotRepError representation =
   case representation of

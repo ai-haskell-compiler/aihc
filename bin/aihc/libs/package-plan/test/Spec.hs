@@ -1800,6 +1800,3 @@ writeWholeProjectFixture directory = do
     (defaultPlanRequest (Linux, X86_64) [RootLocal root])
       { requestExecutables = Just []
       }
-
--- | A fresh directory under the system temporary directory, removed
--- afterwards. The temporary file only reserves a unique name.
