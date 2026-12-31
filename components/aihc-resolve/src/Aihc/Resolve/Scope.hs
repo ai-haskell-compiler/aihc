@@ -1185,16 +1185,7 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
     -- of the class: an import item @C(..)@ names it (Haskell 2010 5.3.1),
     -- and an instance of the class can bind it.
     withSeparatelyExportedMethods sources scope =
-      scope {scopeMethods = Map.unionWith mergeNames (scopeMethods scope) separateMethods}
-      where
-        separateMethods =
-          Map.fromList
-            [ (className, exportedMethods)
-            | source@(candidate, _) <- sources,
-              (className, methods) <- sourceMembers scopeTypes scopeMethods (scopeMethods scope) source,
-              let exportedMethods = exportedNames scopeTerms candidate scope methods,
-              not (null exportedMethods)
-            ]
+      scope {scopeMethods = Map.unionWith mergeNames (scopeMethods scope) (Map.fromList (separateMembers scopeTypes scopeMethods scopeTerms sources scope))}
 
     -- A class item without members exports the class alone, but a
     -- separate item can export an associated type of it, as @module Styles
@@ -1202,16 +1193,19 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
     -- associated type of the class: an item @C(..)@ in a module that
     -- imports both names it, as in GHC.
     withSeparatelyExportedAssociatedTypes sources scope =
-      scope {scopeAssociatedTypes = Map.unionWith mergeNames (scopeAssociatedTypes scope) separateAssociatedTypes}
-      where
-        separateAssociatedTypes =
-          Map.fromList
-            [ (className, exportedAssociatedTypes)
-            | source@(candidate, _) <- sources,
-              (className, associatedTypes) <- sourceMembers scopeTypes scopeAssociatedTypes (scopeAssociatedTypes scope) source,
-              let exportedAssociatedTypes = exportedNames scopeTypes candidate scope associatedTypes,
-              not (null exportedAssociatedTypes)
-            ]
+      scope {scopeAssociatedTypes = Map.unionWith mergeNames (scopeAssociatedTypes scope) (Map.fromList (separateMembers scopeTypes scopeAssociatedTypes scopeTypes sources scope))}
+
+    -- The members that the scope exports as separate items, for each owner
+    -- in the sources. The first argument gives the entities of the owners,
+    -- the second the members of each owner, and the third the entities of
+    -- the members.
+    separateMembers owners memberLists members sources scope =
+      [ (owner, exported)
+      | source@(candidate, _) <- sources,
+        (owner, names) <- sourceMembers owners memberLists (memberLists scope) source,
+        let exported = exportedNames members candidate scope names,
+        not (null exported)
+      ]
 
     -- The names that the candidate and the exports give the same entity.
     exportedNames entries candidate scope names =
@@ -1260,17 +1254,7 @@ exportedScopeFor ModuleScopes {scopesPackage = package, scopesModule = modu, sco
     -- separate items. The fields stay fields of the synonym: a record
     -- wildcard @P{..}@ in an importing module names them, as in GHC.
     withPatternSynonymFields sources scope =
-      scope {scopeRecordFields = Map.unionWith mergeNames (scopeRecordFields scope) synonymFields}
-      where
-        synonymFields =
-          Map.fromListWith
-            (<>)
-            [ (constructor, exportedFields)
-            | source@(candidate, _) <- sources,
-              (constructor, fields) <- sourceMembers scopeTerms scopeRecordFields (scopeRecordFields scope) source,
-              let exportedFields = exportedNames scopeTerms candidate scope fields,
-              not (null exportedFields)
-            ]
+      scope {scopeRecordFields = Map.unionWith mergeNames (scopeRecordFields scope) (Map.fromListWith (<>) (separateMembers scopeTerms scopeRecordFields scopeTerms sources scope))}
 
     exportedItems spec =
       case spec of
