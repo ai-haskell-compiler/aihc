@@ -1,0 +1,55 @@
+cabal-version: 3.8
+name: cubical-agda-queue
+version: 0.1.0.0
+build-type: Simple
+license: Unlicense
+synopsis: A queue with proofs in Cubical Agda, for the research directory
+
+-- `scripts/check.sh` writes the modules `MAlonzo.*` into the second source
+-- directory. They are the output of Agda.
+library
+  hs-source-dirs:
+    src
+    ../../../.aihc-target/cubical-agda/generated
+
+  exposed-modules: Data.Queue
+  other-modules:
+    Data.Queue.Type
+    MAlonzo.Code.Agda.Builtin.Cubical.Equiv
+    MAlonzo.Code.Agda.Builtin.Cubical.HCompU
+    MAlonzo.Code.Agda.Builtin.Cubical.Path
+    MAlonzo.Code.Agda.Builtin.Cubical.Sub
+    MAlonzo.Code.Agda.Builtin.List
+    MAlonzo.Code.Agda.Builtin.Maybe
+    MAlonzo.Code.Agda.Builtin.Sigma
+    MAlonzo.Code.Agda.Primitive
+    MAlonzo.Code.Agda.Primitive.Cubical
+    MAlonzo.Code.QQueue
+    MAlonzo.RTE
+
+  build-depends:
+    base,
+    text,
+
+  default-language: GHC2021
+
+executable queue-test
+  main-is: Test.hs
+  hs-source-dirs: tests
+  other-modules: PlainQueue
+  build-depends:
+    QuickCheck,
+    base,
+    cubical-agda-queue,
+
+  default-language: GHC2021
+
+executable queue-bench
+  main-is: Bench.hs
+  hs-source-dirs: tests
+  other-modules: PlainQueue
+  build-depends:
+    base,
+    cubical-agda-queue,
+
+  default-language: GHC2021

@@ -1,0 +1,9 @@
+| Defect | Property tests | Plain proofs | `Queue.agda` | `Laws.agda` |
+| --- | --- | --- | --- | --- |
+| 1. A new element goes to the front | Found | Found | Not found | Found |
+| 2. A new element is lost | Found | Found | Not found | Found |
+| 3. The back list is not reversed | Found | Found | Found | Found |
+| 4. The back list is lost | Found | Found | Found | Found |
+| 5. The queue looks empty too early | Found | Found | Found | Found |
+| 6. The order is wrong after 1,000 elements | Not found | Found | Found | Found |
+| 7. A new function sees only the front list | Not found | Not found | Found | Found |
