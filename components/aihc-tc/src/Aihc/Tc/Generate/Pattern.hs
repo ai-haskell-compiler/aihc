@@ -922,13 +922,8 @@ checkOverloadedLiteralPattern sp pat match isNegative scrutTy = do
       pat' = mapPatternBase (setLiteralMatch (LiteralMatchOverloaded match')) pat
       negateCts = maybe [] snd negateCheck
   pure
-    PatternCheck
-      { pcBindings = [],
-        pcWantedCts = simpleWanteds (conversionCts <> negateCts <> eqCts),
-        pcScrutineeCts = [],
-        pcGivenCts = [],
-        pcSkolems = [],
-        pcTyVars = [],
+    mempty
+      { pcWantedCts = simpleWanteds (conversionCts <> negateCts <> eqCts),
         pcPatterns = [pat']
       }
   where
@@ -979,13 +974,9 @@ checkNPlusKPattern sp pat match name scrutTy = do
   let match' = match {nPlusKFromInteger = conversion', nPlusKGreaterEqual = comparison', nPlusKMinus = minus'}
       pat' = mapPatternBase (setMatch match') pat
   pure
-    PatternCheck
+    mempty
       { pcBindings = [(name, scrutTy)],
         pcWantedCts = simpleWanteds (conversionCts <> compCts <> minusCts),
-        pcScrutineeCts = [],
-        pcGivenCts = [],
-        pcSkolems = [],
-        pcTyVars = [],
         pcPatterns = [pat']
       }
   where
