@@ -198,65 +198,6 @@ generateHelper env helper =
             (Signature (contextTypes <> (Ptr : shape)) [] AihcConvention)
         )
       finishFunction symbol Internal (contextParameters <> ((continuation, Ptr) : values)) [] AihcConvention
-    HelperApply [shape] -> do
-      target <- targetM
-      let word = toInteger (lowerWordSize target)
-      (context, contextParameters) <- freshContext
-      function <- fresh "function"
-      continuation <- fresh "continuation"
-      values <- forM shape $ \(ty, _) -> (,ty) <$> fresh "value"
-      beginBlock (Label "entry") []
-      arguments <- if null shape then pure (OperandLiteral LitNull) else typedOperand <$> emitValue "arguments" Ptr (StackAlloc (toInteger (8 * length shape)) (byteAlignment 8))
-      continuationSlot <- typedOperand <$> emitValue "slot" Ptr (StackAlloc word (wordAlignment 1))
-      terminate (Jump (Target (Label "loop") [OperandVar function]))
-      current <- fresh "current"
-      beginBlock (Label "loop") [(current, Ptr)]
-      object <- pointerAddress (OperandVar current)
-      header <- loadHeapHeader object
-      kind <- loadInfoByte "kind" header infoObjectKindByte
-      isIndirection <- emitValue "indirection" I1 (Compare Eq I64 (typedOperand kind) (OperandLiteral (LitInt runtimeObjectIndirection)))
-      terminate (Branch (typedOperand isIndirection) (Target (Label "indirection") []) (Target (Label "apply") []))
-      beginBlock (Label "indirection") []
-      next <- loadSlot HeapRegion "next" Ptr object 8
-      terminate (Jump (Target (Label "loop") [typedOperand next]))
-      beginBlock (Label "apply") []
-      arity <- loadInfoByte "arity" header infoRemainingArityByte
-      isClosure <- emitValue "closure" I1 (Compare Eq I64 (typedOperand kind) (OperandLiteral (LitInt (toInteger runtimeObjectClosure))))
-      isSaturated <- emitValue "saturated" I1 (Compare Eq I64 (typedOperand arity) (OperandLiteral (LitInt 1)))
-      isFast <- emitValue "fast" I1 (Binary And I1 (typedOperand isClosure) (typedOperand isSaturated))
-      terminate (Branch (typedOperand isFast) (Target (Label "fast") []) (Target (Label "other") []))
-      beginBlock (Label "other") []
-      isPartial <- emitValue "partial" I1 (Compare GtU I64 (typedOperand arity) (OperandLiteral (LitInt 1)))
-      takesMore <- emitValue "takes_more" I1 (Binary And I1 (typedOperand isClosure) (typedOperand isPartial))
-      terminate (Branch (typedOperand takesMore) (Target (Label "partial") []) (Target (Label "slow") []))
-      beginBlock (Label "partial") []
-      applyPartial env context object (OperandVar continuation) header 1 values (Label "slow")
-      beginBlock (Label "fast") []
-      let supplied = [OperandVar var | (var, _) <- values]
-      case enumeratedEntry env shape of
-        Just entry -> enterClosure env context entry (OperandVar current) (OperandVar continuation) supplied
-        Nothing
-          | isJust (envEnumeration env) -> terminate (Trap "the program has no closure for this application")
-          | otherwise -> do
-              entry <- loadInfoCode "entry" header infoBackendEntryIndex
-              terminate
-                ( TailCallIndirect
-                    (typedOperand entry)
-                    (contextOperands context <> (OperandVar current : OperandVar continuation : supplied))
-                    (Signature (contextTypes <> (Ptr : Ptr : map fst shape)) [] AihcConvention)
-                )
-      beginBlock (Label "slow") []
-      forM_ (zip [0 :: Int ..] values) $ \(index, (var, ty)) ->
-        storeSlot AnyRegion ty (OperandVar var) arguments (toInteger (8 * index))
-      capability <- capabilityOperand context
-      applySlow capability context current continuation continuationSlot arguments 1 (length shape)
-      finishFunction symbol linkage (contextParameters <> ((function, Ptr) : (continuation, Ptr) : values)) [] AihcConvention
-    -- Several groups, as the eval/apply model of GHC does it. A closure
-    -- whose remaining arity equals the group count takes every value in its
-    -- entry. A closure that takes k < n groups gets the first k groups, and
-    -- a frame that holds the other groups becomes its continuation. Any
-    -- other function goes to the runtime, which builds one partial
-    -- application.
     HelperApply groups -> do
       target <- targetM
       let word = toInteger (lowerWordSize target)
@@ -281,54 +222,88 @@ generateHelper env helper =
       next <- loadSlot HeapRegion "next" Ptr object 8
       terminate (Jump (Target (Label "loop") [typedOperand next]))
       beginBlock (Label "apply") []
-      isClosure <- emitValue "closure" I1 (Compare Eq I64 (typedOperand kind) (OperandLiteral (LitInt (toInteger runtimeObjectClosure))))
-      terminate (Branch (typedOperand isClosure) (Target (Label "arity") []) (Target (Label "slow") []))
-      beginBlock (Label "arity") []
-      arity <- loadInfoByte "arity" header infoRemainingArityByte
-      terminate
-        ( Switch
-            I64
-            (typedOperand arity)
-            ( SwitchCase (toInteger count) (Target (Label "exact") [])
-                : [SwitchCase (toInteger taken) (Target (overLabel (if isJust (envEnumeration env) then 1 else taken)) []) | taken <- [1 .. count - 1]]
-            )
-            (Just (Target (Label "more") []))
-        )
-      beginBlock (Label "more") []
-      takesMore <- emitValue "takes_more" I1 (Compare GtU I64 (typedOperand arity) (OperandLiteral (LitInt (toInteger count))))
-      terminate (Branch (typedOperand takesMore) (Target (Label "partial") []) (Target (Label "slow") []))
-      beginBlock (Label "partial") []
-      applyPartial env context object (OperandVar continuation) header count values (Label "slow")
-      let enter supplied = do
-            entry <- loadInfoCode "entry" header infoBackendEntryIndex
-            pure $ \entered into ->
-              terminate
-                ( TailCallIndirect
-                    (typedOperand entry)
-                    (contextOperands entered <> (OperandVar current : into : [OperandVar var | (var, _) <- supplied]))
-                    (Signature (contextTypes <> (Ptr : Ptr : map snd supplied)) [] AihcConvention)
+      case groups of
+        [shape] -> do
+          arity <- loadInfoByte "arity" header infoRemainingArityByte
+          isClosure <- emitValue "closure" I1 (Compare Eq I64 (typedOperand kind) (OperandLiteral (LitInt (toInteger runtimeObjectClosure))))
+          isSaturated <- emitValue "saturated" I1 (Compare Eq I64 (typedOperand arity) (OperandLiteral (LitInt 1)))
+          isFast <- emitValue "fast" I1 (Binary And I1 (typedOperand isClosure) (typedOperand isSaturated))
+          terminate (Branch (typedOperand isFast) (Target (Label "fast") []) (Target (Label "other") []))
+          beginBlock (Label "other") []
+          isPartial <- emitValue "partial" I1 (Compare GtU I64 (typedOperand arity) (OperandLiteral (LitInt 1)))
+          takesMore <- emitValue "takes_more" I1 (Binary And I1 (typedOperand isClosure) (typedOperand isPartial))
+          terminate (Branch (typedOperand takesMore) (Target (Label "partial") []) (Target (Label "slow") []))
+          beginBlock (Label "partial") []
+          applyPartial env context object (OperandVar continuation) header count values (Label "slow")
+          beginBlock (Label "fast") []
+          let supplied = [OperandVar var | (var, _) <- values]
+          case enumeratedEntry env shape of
+            Just entry -> enterClosure env context entry (OperandVar current) (OperandVar continuation) supplied
+            Nothing
+              | isJust (envEnumeration env) -> terminate (Trap "the program has no closure for this application")
+              | otherwise -> do
+                  entry <- loadInfoCode "entry" header infoBackendEntryIndex
+                  terminate
+                    ( TailCallIndirect
+                        (typedOperand entry)
+                        (contextOperands context <> (OperandVar current : OperandVar continuation : supplied))
+                        (Signature (contextTypes <> (Ptr : Ptr : map fst shape)) [] AihcConvention)
+                    )
+        -- Several groups, as the eval/apply model of GHC does it. A closure
+        -- whose remaining arity equals the group count takes every value in its
+        -- entry. A closure that takes k < n groups gets the first k groups, and
+        -- a frame that holds the other groups becomes its continuation. Any
+        -- other function goes to the runtime, which builds one partial
+        -- application.
+        _ -> do
+          isClosure <- emitValue "closure" I1 (Compare Eq I64 (typedOperand kind) (OperandLiteral (LitInt (toInteger runtimeObjectClosure))))
+          terminate (Branch (typedOperand isClosure) (Target (Label "arity") []) (Target (Label "slow") []))
+          beginBlock (Label "arity") []
+          arity <- loadInfoByte "arity" header infoRemainingArityByte
+          terminate
+            ( Switch
+                I64
+                (typedOperand arity)
+                ( SwitchCase (toInteger count) (Target (Label "exact") [])
+                    : [SwitchCase (toInteger taken) (Target (overLabel (if isJust (envEnumeration env) then 1 else taken)) []) | taken <- [1 .. count - 1]]
                 )
-          -- The functions of an enumeration take one group. Thus an
-          -- application of several groups applies them one after the other.
-          -- The alternatives of compiled code take several groups at once,
-          -- and this path is for the other applications.
-          enterFirst supplied = do
-            first <- requireHelper (HelperApply (take 1 groups))
-            pure $ \entered into ->
-              terminate (TailCall first (contextOperands entered <> (OperandVar current : into : [OperandVar var | (var, _) <- supplied])))
-          enumerated = isJust (envEnumeration env)
-          over taken = do
-            beginBlock (overLabel taken) []
-            let (supplied, held) = splitAt taken valueGroups
-            call <- (if enumerated then enterFirst else enter) (concat supplied)
-            applyOverSaturated context (OperandVar continuation) held (drop taken groups) call
-      beginBlock (Label "exact") []
-      if enumerated
-        then terminate (Jump (Target (overLabel 1) []))
-        else do
-          call <- enter values
-          call context (OperandVar continuation)
-      if enumerated then over 1 else mapM_ over [1 .. count - 1]
+                (Just (Target (Label "more") []))
+            )
+          beginBlock (Label "more") []
+          takesMore <- emitValue "takes_more" I1 (Compare GtU I64 (typedOperand arity) (OperandLiteral (LitInt (toInteger count))))
+          terminate (Branch (typedOperand takesMore) (Target (Label "partial") []) (Target (Label "slow") []))
+          beginBlock (Label "partial") []
+          applyPartial env context object (OperandVar continuation) header count values (Label "slow")
+          let enter supplied = do
+                entry <- loadInfoCode "entry" header infoBackendEntryIndex
+                pure $ \entered into ->
+                  terminate
+                    ( TailCallIndirect
+                        (typedOperand entry)
+                        (contextOperands entered <> (OperandVar current : into : [OperandVar var | (var, _) <- supplied]))
+                        (Signature (contextTypes <> (Ptr : Ptr : map snd supplied)) [] AihcConvention)
+                    )
+              -- The functions of an enumeration take one group. Thus an
+              -- application of several groups applies them one after the other.
+              -- The alternatives of compiled code take several groups at once,
+              -- and this path is for the other applications.
+              enterFirst supplied = do
+                first <- requireHelper (HelperApply (take 1 groups))
+                pure $ \entered into ->
+                  terminate (TailCall first (contextOperands entered <> (OperandVar current : into : [OperandVar var | (var, _) <- supplied])))
+              enumerated = isJust (envEnumeration env)
+              over taken = do
+                beginBlock (overLabel taken) []
+                let (supplied, held) = splitAt taken valueGroups
+                call <- (if enumerated then enterFirst else enter) (concat supplied)
+                applyOverSaturated context (OperandVar continuation) held (drop taken groups) call
+          beginBlock (Label "exact") []
+          if enumerated
+            then terminate (Jump (Target (overLabel 1) []))
+            else do
+              call <- enter values
+              call context (OperandVar continuation)
+          if enumerated then over 1 else mapM_ over [1 .. count - 1]
       beginBlock (Label "slow") []
       forM_ (zip [0 :: Int ..] values) $ \(index, (var, ty)) ->
         storeSlot AnyRegion ty (OperandVar var) arguments (toInteger (8 * index))
