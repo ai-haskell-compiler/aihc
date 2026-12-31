@@ -110,7 +110,6 @@ module Aihc.Tc.Syntax
     mapArithSeqMethod,
     doBindMethodsNames,
     doRecMethodsNames,
-    procMethodsExprs,
     TcProc (..),
     TcCmd (..),
     TcCmdTop (..),
@@ -310,7 +309,6 @@ import Aihc.Tc.Evidence (EvVar)
 import Aihc.Tc.Types (TcModuleIdentity (..), TcType, TyCon, globalNameModuleIdentity)
 import Control.Applicative ((<|>))
 import Data.Map.Strict qualified as Map
-import Data.Maybe (catMaybes)
 import Data.Text (Text)
 
 -- | What the type checker found for a whole expression.
@@ -1801,11 +1799,6 @@ data ProcMethods = ProcMethods
   }
   deriving (Eq, Show)
 
--- | The methods of a @proc@ expression.
-procMethodsExprs :: ProcMethods -> [Expr]
-procMethodsExprs (ProcMethods arr compose first app choice loop) =
-  [arr, compose, first] <> catMaybes [app] <> maybe [] procChoiceExprs choice <> catMaybes [loop]
-
 -- | The expressions that the desugaring of an @if@ or a @case@ command
 -- uses. The desugaring sends the input of the command to one branch. A
 -- value of the type @Either@ says which branch gets the input.
@@ -1819,10 +1812,6 @@ data ProcChoice = ProcChoice
     choiceRight :: Expr
   }
   deriving (Eq, Show)
-
--- | The expressions of a choice.
-procChoiceExprs :: ProcChoice -> [Expr]
-procChoiceExprs (ProcChoice method left right) = [method, left, right]
 
 -- | What the type checker found for a @proc@ expression.
 data TcProc = TcProc
