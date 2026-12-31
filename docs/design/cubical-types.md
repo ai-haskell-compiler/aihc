@@ -12,7 +12,9 @@ The recommendation is:
 - Let the checker write a Haskell module. The source filter of `aihc` (`-F -pgmF`) can run the checker now.
   Thus the first four steps change no component of the compiler.
 - Use one rule for the boundary: a value can come from Haskell only if its type is a Haskell type.
-- After step 4, decide with a real package if the work is useful.
+- Write the first example package in Cubical Agda. `aihc` compiles the Haskell that Agda generates.
+  Thus we can decide if cubical proofs are useful before we extend our checker.
+- After step 4, decide with a real package if our language is better than Agda for this purpose.
 
 The main limit is that univalence is for proofs only.
 A program cannot use it to convert data at run time.
@@ -59,16 +61,21 @@ The table gives the shortest time of five runs.
 
 | Route | Tree with 2^24 leaves | Recursion with unary numbers |
 | --- | --- | --- |
-| GRIN of the study | 0.20 s | 1.38 s |
-| Haskell, each value has the type `Any`, `-O1` | 0.35 s | 1.80 s |
-| Haskell, each value has the type `Any`, `-O2` | 0.19 s | 1.07 s |
-| Haskell with types, `-O1` | 0.11 s | 0.93 s |
-| Haskell with types, `-O2` | 0.14 s | 0.81 s |
+| GRIN of the study | 0.19 s | 1.37 s |
+| Prototype: each value has the type `Any`, `-O1` | 0.41 s | 1.96 s |
+| Prototype: each value has the type `Any`, `-O2` | 0.22 s | 0.91 s |
+| Haskell with types, `-O1` | 0.13 s | 0.90 s |
+| Haskell with types, `-O2` | 0.12 s | 0.81 s |
+| Haskell from Agda, `-O1` | 0.23 s | 1.37 s |
+| Haskell from Agda, `-O2` | 0.09 s | 0.65 s |
 
 The two programs with types are written by hand.
-They show what a translation with types can get, not what it gets now.
-Two programs are a small sample.
-But the direction is clear: most of the profit of System FC needs the types.
+The Agda programs have the same data types and functions. Section 3.5 describes this route.
+
+Agda gives types to the data types and functions, but it writes `unsafeCoerce` in almost each expression.
+At `-O2`, this code is the fastest.
+Thus the declarations need types, and the expressions possibly do not.
+Two programs are a small sample. The times of a program changed by up to 20% between two measurements.
 
 ### 3.3 A cubical module works in a Haskell package
 
@@ -95,6 +102,19 @@ The result was a Boolean value with the type of a number.
 A rule for direct arguments is not sufficient.
 The second test used `map` with a Haskell function that gives `undefined`.
 Thus `undefined` was below the constructor of a partial type, and the result was also wrong.
+
+### 3.5 `aihc` compiles the output of Cubical Agda
+
+Agda has a mode with the rule of the study: `Glue` can occur only in erased code (`--erased-cubical`).
+Its GHC backend writes Haskell, and `transp` and `hcomp` become functions that return their value.
+
+The queue of section 2 is 50 lines of Agda. The Haskell from Agda 2.8.0 needed no change.
+`aihc 1.4.1` compiled it with `--lint`, and a Haskell module used the queue with the correct result.
+With `error` in place of the queue, the program stopped with this error.
+
+The defect of section 3.4 also occurs there.
+Agda accepts the function `wrong`, and its Haskell code does not use the argument.
+The call `wrong undefined` gave a value that is not a number, and there was no error.
 
 ## 4. The design
 
@@ -325,17 +345,63 @@ The checker must also write the interfaces that `aihc-resolve` and `aihc-tc` rea
 This is step 7.
 It is necessary only if a package must import the cubical modules of another package.
 
+### 6.5 Other proof languages
+
+The type theory of the study is not new. This table compares the study with three proof languages.
+
+| Subject | The study | Cubical Agda | Lean 4 | AnTT |
+| --- | --- | --- | --- | --- |
+| Theory | Cartesian: `coe`, `hcom` | De Morgan: `transp`, `hcomp` | Not cubical | Cartesian: `coe`, `hcom` |
+| Univalence | Yes | Yes | No. It contradicts the next row | Yes |
+| All proofs of an equality are equal | No | No | Yes, as in System FC | No |
+| Function extensionality | A definition | A definition | A theorem from quotients | A definition |
+| Quotients | Constructors of paths | Constructors of paths | Built in, with an axiom | Constructors of paths |
+| Recursion | `elim`, or `partial` | A termination check, or a pragma | A termination check, or `partial` | Structural only |
+| Code for programs | GRIN | Haskell and JavaScript | C | None found in its documents |
+| Rule for values from Haskell | In this design | No | Not applicable | Not applicable |
+| Data types with indices | No | Yes | Yes | Yes |
+| Implicit arguments | No | Yes | Yes | Yes |
+| Tactics | No | Macros | Yes | Yes |
+| Libraries of proofs | 198 lines | `agda/cubical` | Mathlib | A translation of Mathlib |
+| Proof that the rules are correct | For parts, in papers | For parts, in papers | For parts, in papers | For its second kernel, not published |
+| Lines of code | 3,200 | 104,000 | 219,000 | 502,000 |
+
+The last three line counts are from the AnTT documents.
+
+**Cubical Agda** is the nearest alternative, and it works now, as section 3.5 shows.
+It has implicit arguments, data types with indices, and a large library of proofs.
+But a build needs the Agda program, or the package must contain the generated Haskell.
+Also, Agda does not examine the values that come from Haskell.
+A person must write the Haskell types of the exported functions.
+Use Agda for step 0.
+
+**Lean 4** is the strongest alternative if univalence is not necessary.
+It has quotients, function extensionality, tactics, and Mathlib.
+Its `partial` definitions have no value in proofs, as in the study.
+Its output is C and not Haskell. Thus a Haskell package can use it only through foreign calls.
+
+**AnTT** is the proof assistant of the Rattle language. It has the theory of the study.
+Its purpose is different: a program is in Rattle, and AnTT has only its contracts and proofs.
+For Haskell, this method agrees with `research/lean-grin`, which has proofs about existing code.
+AnTT also shows a risk of the study.
+It refuses a constructor with paths of its own type as arguments, because its published source does not include this form.
+The type `Quotient` of the study has this constructor, with the name `square`.
+Agda permits this form.
+The AnTT repository is a research preview without maintenance. Do not depend on it.
+
 ## 7. Sequence of work
 
-Each line is one PR. All steps before step 7 are in `research/cubical`.
+Each line is one PR. All steps before step 7 are in `research`.
 
 | Step | Work | Estimated lines |
 | --- | --- | --- |
+| 0 | An example package with its proofs in Cubical Agda, compiled by `aihc` | 200 to 400 |
+| | **Decision 0: do cubical proofs help in a real package?** | |
 | 1 | The sort `Type`, imports from Haskell, and the rules of the boundary | 300 to 500 |
 | 2 | Modules: export lists, and imports of other cubical modules of the package | 300 to 600 |
 | 3 | Erased code with types, and the translation to Haskell | 600 to 1,000 |
-| 4 | The program for `-pgmF`, and the queue of section 2 as an example package | 200 to 400 |
-| | **Decision 1: is the language useful for a real package?** | |
+| 4 | The program for `-pgmF`, and the example package of step 0 in our language | 200 to 400 |
+| | **Decision 1: is our language better than Agda for this package?** | |
 | 5 | Implicit arguments, universe variables, and errors that show the goal of a proof | 1,000 to 2,000 |
 | 6 | Faster evaluation in the checker, if a real proof is too slow | 500 to 1,000 |
 | | **Decision 2: does the language become a component?** | |
@@ -346,13 +412,19 @@ The numbers are an estimate, not a measurement.
 
 The tests use the harness of the study:
 
+- Step 0: a Haskell program that uses the package. Build it with `--lint` and compare its output.
 - Step 1: rejected programs for each "No" in the table of section 4.3. The two programs of section 3.4 are the first ones.
 - Step 2: a rejected program that uses a name that its module does not export.
 - Step 3: the existing programs. Compare the output of each program with `run`.
-- Step 4: the example package, with a Haskell program that uses only the exported queue. Build it with `--lint` and compare its output.
+- Step 4: the example package, with the Haskell program of step 0. Build it with `--lint` and compare its output.
 
-For decision 1, write the same package in Haskell with property tests.
+For decision 0, write the same package in Haskell with property tests.
 Compare the number of lines, the defects that each version finds, and the run time.
+If the proofs do not help, stop. The cost is then only step 0.
+
+For decision 1, compare our language with Agda.
+Our language must have an advantage at the boundary, in the build, or in the run time.
+If it does not have one, use Agda and stop the work on the checker.
 
 ## 8. Limits and risks
 
@@ -375,14 +447,20 @@ Compare the number of lines, the defects that each version finds, and the run ti
    For quotients and function extensionality alone, observational type theory is an alternative.
    It has no univalence. All proofs of an equality are equal there, as in System FC.
    The draft of the fork names it as an alternative with a smaller implementation.
+   Lean 4 also has quotients and function extensionality without univalence.
    Decide this before step 5.
-2. Which package is the example for decision 1? The queue is small. A package that you use now would be a better test.
+2. Which package is the example for decisions 0 and 1? The queue is small. A package that you use now would be a better test.
 3. Must the language get Haskell syntax? This design keeps the syntax of the study until decision 2.
 4. Is an argument by hand sufficient for the rules, or must a proof assistant check them before decision 2?
 
 ## 10. Sources
 
 - `research/cubical/README.md`: the language, the rules for erased code, the translation to GRIN, and partial definitions.
+- [The Agda manual](https://agda.readthedocs.io/en/latest/language/cubical.html): Cubical Agda with erased `Glue`.
+- The Lean manual: [quotients](https://lean-lang.org/doc/reference/latest/The-Type-System/Quotients/) and
+  [recursive definitions](https://lean-lang.org/doc/reference/latest/Definitions/Recursive-Definitions/).
+- [Rattle and AnTT](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/antt), commit `3237c14`:
+  `docs/overview.md` for the comparison and the line counts, and `docs/kernel/hits.md` for the constructors of paths.
 - `TharkunAB/dependent-ghc`, commit `0efb28a`, `docs/dependent-haskell/specs/cubical-types.rst`.
 - `docs/design/dependent-types-stage-1.md` and `docs/system-fc.md`.
 - Abel, Danielsson, and Vezzosi, *Compiling Programs with Erased Univalence*.
