@@ -94,7 +94,7 @@ flattenModule scope modu =
           }
     _ -> Left problems
   where
-    plain = plainTuplePatterns (removeTypedSpliceResults modu)
+    plain = promoteConstructors (plainTuplePatterns (removeTypedSpliceResults modu))
     globals = nub (sort (exactNames plain))
     chosen = [(global, qualifierOf scope global) | global <- globals]
     qualifiers = Map.fromList [(global, home) | (global, Right (Just home)) <- chosen]
@@ -356,6 +356,25 @@ plainTuplePatterns = go
         length fields == T.length commas + 1 =
           Just (PTuple Boxed fields)
       | otherwise = Nothing
+
+-- | Give a promotion tick to each data constructor in a type. A splice can
+-- name such a constructor with @ConT@, and its name then tells that it is
+-- a constructor. In the source text, only the tick tells it when a type has
+-- the same name.
+promoteConstructors :: (Data syntax) => syntax -> syntax
+promoteConstructors = go
+  where
+    go :: forall value. (Data value) => value -> value
+    go value =
+      case eqT @value @Type of
+        Just Refl -> change (gmapT go value)
+        Nothing -> gmapT go value
+    change ty =
+      case ty of
+        TCon name Unpromoted | isConstructor name -> TCon name Promoted
+        TInfix left name Unpromoted right | isConstructor name -> TInfix left name Promoted right
+        _ -> ty
+    isConstructor name = (globalNameNamespace <$> decodeExactText (nameText name)) == Just ResolutionNamespaceTerm
 
 -- | The names of a syntax tree that are bound to their package and their
 -- module, in the order of the tree. The binder of a method of an instance

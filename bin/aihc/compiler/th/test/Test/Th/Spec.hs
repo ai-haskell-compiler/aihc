@@ -1223,13 +1223,14 @@ flattenTest = do
 -- > left#u1 = ()
 -- > update = \x#u2 -> case x#u2 of { C { field = field#u3 } -> C { field = field }; C { field = left } -> left#u1 }
 -- > local = \y#u4 -> \y -> (y, y#u4)
--- > instance C Int where { method = \ -> \((a : b) : c) -> a }
+-- > instance C K where { method = \ -> \((a : b) : c) -> a }
 --
 -- The defects that the test finds: a plain name loses the unique binder
 -- that captures it, a field name gets the name of a variable, a local
 -- variable hides a top-level value, the source does not find a top-level
 -- value of a splice, the method of an instance has no import, a lambda has
--- no patterns, and the parts of a nested infix pattern move.
+-- no patterns, the parts of a nested infix pattern move, and a constructor
+-- in a type names the type @K@.
 flattenCaptureTest :: IO ()
 flattenCaptureTest = do
   let (errors, modu) = parseModule defaultConfig "module M (left) where\nsource = left"
@@ -1251,7 +1252,7 @@ flattenCaptureTest = do
               "InstanceD"
               [ TreeNode "Nothing" [],
                 list [],
-                TreeNode "AppT" [TreeNode "ConT" [depName "TcClsName" "C"], TreeNode "ConT" [name "Int"]],
+                TreeNode "AppT" [TreeNode "ConT" [depName "TcClsName" "C"], TreeNode "ConT" [depName "DataName" "K"]],
                 list [value (depName "VarName" "method") (lambda [] (lambda [cons (cons (var (name "a")) (var (name "b"))) (var (name "c"))] (variable "a")))]
               ]
           ]
@@ -1261,7 +1262,7 @@ flattenCaptureTest = do
   assertEqual
     "the flat module"
     ( Right
-        "module M (left) where import qualified Dep as Flat.Dep import qualified Dep.Methods as Flat.Dep.Methods source = left left = () update = \\ x_1 -> case x_1 of C {field = field_1} -> C {field = field_1} C {field = left} -> M.left local = \\ y_1 -> \\ y -> (y, y_1) instance Flat.Dep.C Int where method = \\ ((a : b) : c) -> a"
+        "module M (left) where import qualified Dep as Flat.Dep import qualified Dep.Methods as Flat.Dep.Methods source = left left = () update = \\ x_1 -> case x_1 of C {field = field_1} -> C {field = field_1} C {field = left} -> M.left local = \\ y_1 -> \\ y -> (y, y_1) instance Flat.Dep.C 'Flat.Dep.K where method = \\ ((a : b) : c) -> a"
     )
     (render <$> flattenModule scope modu {moduleDecls = moduleDecls modu <> decls})
 
