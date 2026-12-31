@@ -19,9 +19,9 @@ For proofs in Haskell packages, the recommendation is:
   It shows an advantage for quotients, and no clear advantage for univalence.
 - After step 4, decide with a real package if our language is better than Agda for this purpose.
 
-The main limit now is that univalence is for proofs only.
-A program cannot use it to convert data at run time.
-We know no compiler that removes this limit.
+In the usual code of a program, univalence is for proofs only.
+Step R1 of the research removes this limit in the study: code with the mark `univalent` can use univalence to convert data.
+It does not change the usual code. We know no other compiler that does this.
 
 ## 2. What a Haskell programmer gets
 
@@ -34,7 +34,7 @@ Haskell modules import the result as usual functions and data types.
 | Equal functions if they give equal results (function extensionality) | Yes |
 | Quotients: a function must give equal results for related values | Yes |
 | Univalence, in proofs | Yes |
-| Univalence, to convert data at run time | No. Write the conversion function and call it |
+| Univalence, to convert data at run time | Not in a Haskell package. Write the conversion function and call it. In the study, use the mark `univalent` |
 | Run-time cost of a proof | None, if the proof has the mark `erased` |
 | Proofs about existing Haskell functions | No. For this purpose, `research/lean-grin` translates System FC to Lean |
 
@@ -320,7 +320,7 @@ The two designs are different in these points:
 | Interval | De Morgan, with `transp` | Cartesian, with `coe` |
 | Constancy condition for `transp` | Its form in Core is open | Not necessary, because `coe r r` is the identity |
 | Boundary with strict equality | Six checks, and some rules are open | The sort `Type` |
-| Run time | Operations for `transp` and `hcomp` are possible | No operation |
+| Run time | Operations for `transp` and `hcomp` are possible | No operation, if the code has no mark `univalent` |
 
 Do not use this alternative now.
 It changes the solver for all Haskell programs, and its boundary rule does not exist yet.
@@ -371,7 +371,7 @@ The type theory of the study is not new. This table compares the study with thre
 | Tactics | No | Macros | Yes | Yes |
 | Libraries of proofs | 198 lines | `agda/cubical` | Mathlib | A translation of Mathlib |
 | Proof that the rules are correct | For parts, in papers | For parts, in papers | For parts, in papers | For its second kernel, not published |
-| Lines of code | 3,200 | 104,000 | 219,000 | 502,000 |
+| Lines of code | 4,400 | 104,000 | 219,000 | 502,000 |
 
 The last three line counts are from the AnTT documents.
 
@@ -402,7 +402,7 @@ Section 7.1 is the next work. Section 7.2 waits.
 ### 7.1 Research: univalence at run time
 
 [Abel, Danielsson, and Vezzosi](https://www.cse.chalmers.se/~nad/publications/abel-danielsson-vezzosi-erased-univalence.html) wrote the first compiler for a part of cubical type theory.
-In their language, `Glue` is only in erased code. Cubical Agda and the study use the same rule.
+In their language, `Glue` is only in erased code. Cubical Agda and the usual code of the study use the same rule.
 The paper gives the reason: the rules for `coe` compute below binders, and compiled code usually does not do this.
 The authors also suspect that a compiler for the full theory makes code slower, also code without cubical types.
 
@@ -410,32 +410,43 @@ Thus the research question is:
 
 > Can compiled code run univalence, without a cost for code that does not use it?
 
-The idea has three parts:
+The design has three parts:
 
 - **A type is a value at run time, but only where a `coe` needs it.** The value says if the type is a function type, a pair, a data type, or a `Glue` type.
-- **A type line is a function from the interval to types.** The run-time library calls it with 0, with 1, or with a new variable.
-  Thus the library needs no substitution in compiled code. The cost is that it can compute a type more than one time.
+- **A type line is a function from the interval to types.** The run-time library calls it with a point or with a new variable.
 - **The two types of code are separate.** Usual code keeps the present rules, thus its `coe` has no cost.
   Code with the mark `univalent` can use `Glue`, and its `coe` calls the library.
 
-The third part has a risk. In usual code, `subst` returns its value without a change.
-If univalent code calls this `subst` with a path from `ua`, the result is wrong.
-Thus the checker must refuse this call, or it must compile a second version of `subst`. Step R1 must select one of the two.
-
-| Step | Work | Estimated lines |
+| Step | Work | Lines |
 | --- | --- | --- |
-| R1 | The mark `univalent`, types as values, and `coe` for functions, pairs, data types, and `Glue` | 500 to 900 |
-| R2 | `hcom` and constructors of paths at run time | 300 to 600 |
-| R3 | The cost: a comparison with usual code, and with the evaluator `cctt` | 100 to 300 |
+| R1 | The mark `univalent`, types as values, and `coe` and `hcom` for all types without constructors of paths | Done, 1,100 |
+| R2 | Constructors of paths at run time | Estimate: 200 to 400 |
+| R3 | The cost: a comparison with usual code, and with the evaluator `cctt` | Estimate: 100 to 300 |
 | | **Decision R: does the idea work, and what does univalence cost?** | |
 
 The tests are:
 
-- Step R1: the program `coe 0 1 (i. notPath i) true` gives `false`. Now, the checker refuses it.
-  A second program converts a function on unary numbers to a function on binary numbers.
 - Step R2: the winding number of three loops of the circle is 3.
 - Each step: the native code gives the same result as `eval` in the checker.
 - Each step: the GRIN of all programs without the mark does not change. This is the evidence for "without a cost".
+
+**Results of step R1.** `research/cubical/README.md` has the details.
+
+- The program `coe 0 1 (i. notPath i) true` gives `false`. Before, the checker refused it.
+- The function `add` on unary numbers becomes a function on binary numbers. In the test, it gives the correct sum.
+- The GRIN of the nine programs without the mark did not change.
+- The first plan was partly wrong. It said that the library needs no substitution in compiled code.
+  But the rule for `Glue` replaces the variable in the parts of a type, and a part can contain a function.
+  Thus each function in univalent code is a node with two functions: its call, and the same function after a replacement.
+- `hcom` was necessary in step R1, because the rule for `Glue` uses it. Thus step R1 is larger than its estimate, and step R2 is smaller.
+- The programs are large. The first program above has approximately 14,000 lines of GRIN. Step R3 must examine this.
+
+**A path in usual code.** In usual code, `subst` returns its value without a change.
+If univalent code calls this `subst` with a path from `ua`, the result is wrong.
+Step R1 compiles a second version of `subst` for univalent code.
+If all arguments and the result of a function are plain data, for example numbers, one version is sufficient.
+Usual code can call a univalent function only if the checker can convert each argument and the result.
+If not, the checker refuses the call.
 
 [`cctt`](https://github.com/AndrasKovacs/cctt) is an evaluator for closed programs. Its documentation says that only `coe` for `Glue` has a significant cost there.
 If this is also correct for compiled code, only programs that use univalence pay for it.
@@ -458,7 +469,7 @@ Each line is one PR. All steps before step 7 are in `research`.
 | | **Decision 2: does the language become a component?** | |
 | 7 | A component with its own interfaces and System FC output, and its tests in CI | 2,000 to 4,000 |
 
-The checker has approximately 3,000 lines now.
+The checker has approximately 4,200 lines now. This includes the 1,100 lines for univalent code.
 The numbers are an estimate, not a measurement.
 
 The tests use the harness of the study:
@@ -493,8 +504,8 @@ If it does not have one, use Agda and stop the work on the checker.
 - **No proof of the rules.** The study compares results.
   [Abel, Danielsson, and Vezzosi](https://www.cse.chalmers.se/~nad/publications/abel-danielsson-vezzosi-erased-univalence.html) have a proof for a smaller language.
   An incorrect rule can cause a wrong cast, and then the program can stop or give a wrong result.
-- **No transport at run time.** Univalence cannot move a function from one representation to another in run-time code.
-  Section 7.1 is the work to remove this limit.
+- **No transport at run time in Haskell packages.** Univalence cannot move a function from one representation to another in usual code.
+  In the study, univalent code can do this. Section 7.1 has the results.
 - **Total arguments have a cost.** A function such as `check` evaluates the complete value.
   A type with a hidden constructor prevents this cost, but it needs an export function for each operation.
 - **No class constraints.** An import with a constraint needs a Haskell function without the constraint.
@@ -509,15 +520,16 @@ If it does not have one, use Agda and stop the work on the checker.
 1. Is univalence necessary? **Answer: yes, because the main purpose is research on cubical types.**
    For packages alone, observational type theory is an alternative. It has quotients and function extensionality.
    It has no univalence, and all proofs of an equality are equal there, as in System FC and Lean 4.
-   The code for `Glue` is only approximately 5% of the checker. Thus its removal saves little work.
+   The code for `Glue` is only approximately 5% of the type checker. The code to run univalence has 1,100 lines.
 2. Which package is the example for decision 1? The queue is small. A package that you use now would be a better test.
 3. Must the language get Haskell syntax? This design keeps the syntax of the study until decision 2.
 4. Is an argument by hand sufficient for the rules, or must a proof assistant check them before decision 2?
-5. Must the checker refuse a call from univalent code to usual code with a path, or compile a second version? Step R1 gives the answer.
+5. Must the checker refuse a call from univalent code to usual code with a path, or compile a second version?
+   **Answer: it compiles a second version.** In the other direction, it refuses a call if it cannot convert the values. Section 7.1 has the rule.
 
 ## 10. Sources
 
-- `research/cubical/README.md`: the language, the rules for erased code, the translation to GRIN, and partial definitions.
+- `research/cubical/README.md`: the language, the rules for erased code, the translation to GRIN, partial definitions, and univalent code.
 - [The Agda manual](https://agda.readthedocs.io/en/latest/language/cubical.html): Cubical Agda with erased `Glue`.
 - The Lean manual: [quotients](https://lean-lang.org/doc/reference/latest/The-Type-System/Quotients/) and
   [recursive definitions](https://lean-lang.org/doc/reference/latest/Definitions/Recursive-Definitions/).
