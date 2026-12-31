@@ -462,7 +462,11 @@ If it does not have one, use Agda and stop the work on the checker.
    The draft of the fork names it as an alternative with a smaller implementation.
    Lean 4 also has quotients and function extensionality without univalence.
    Step 0 used univalence for only one law, and that law found no more defects.
-   Decide this before step 1, because the checker is simpler without univalence.
+   Its removal saves little work: the code for `Glue` is approximately 5% of the checker, and it exists now.
+   The gain is a rule that all proofs of an equality are equal. This rule contradicts univalence.
+   Then a user does not write proofs that a type has only trivial paths. But the checker needs a new core.
+   Without univalence, the language also needs propositional extensionality, because exact quotients use it.
+   Decide this before step 1.
 2. Which package is the example for decision 1? The queue is small. A package that you use now would be a better test.
 3. Must the language get Haskell syntax? This design keeps the syntax of the study until decision 2.
 4. Is an argument by hand sufficient for the rules, or must a proof assistant check them before decision 2?

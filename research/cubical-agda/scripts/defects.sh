@@ -10,7 +10,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/agda.bash
 root=$PWD
-command -v aihc >/dev/null || exec nix develop --quiet "$repository" --command "$0"
+# Use the released aihc of the development environment.
+[ -n "${IN_NIX_SHELL:-}" ] || exec nix develop --quiet "$repository" --command "$root/scripts/defects.sh"
 defects="$work/defects"
 rm -rf "$defects"
 mkdir -p "$defects"
