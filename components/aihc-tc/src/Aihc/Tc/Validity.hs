@@ -33,7 +33,7 @@ import Aihc.Tc.FunDep (UnifyOpen (..), atPositions, freshenTypes, unifyOpen)
 import Aihc.Tc.Kind (expandTcTypeSynonyms)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad (TcM, emitError, getDataFamilyInstanceMap, getFamilyInstances, getImportedFamilyPairs, getKindLookup, getKinds, getOwnFamilyInstances, getTypeFamilyInstanceMap, getTypeFamilyInstances, getUndecidableInstances, lookupDataType, lookupTyConByIdentity, sameTypeFamilyEquation)
-import Aihc.Tc.Roles (constructorAtParameter, isRepresentationPredicate)
+import Aihc.Tc.Roles (constructorAtParameter, isRepresentationPredicate, permitsPhantomRole)
 import Aihc.Tc.Solve.Coercible (solverRoleFacts)
 import Aihc.Tc.Solve.Family (isTypeFamilyTyCon, reduceTypeFamilies)
 import Aihc.Tc.Syntax (Role (..))
@@ -397,11 +397,11 @@ checkAssociatedInstanceIndices classPositions headTypes left =
 -- a primitive type, does not make a parameter nominal or used here.
 checkRoleAnnotation :: Text -> DataTypeInfo -> [Role] -> TcM ()
 checkRoleAnnotation typeName dataType roles =
-  forM_ (zip [0 ..] roles) $ \(index, role) ->
+  forM_ (zip [0 .. length (dtiTyVars dataType) - 1] roles) $ \(index, role) ->
     case role of
       RolePhantom -> do
-        unused <- parameterUnused [] dataType index
-        unless unused (report index "phantom")
+        permitted <- permitsPhantomRole solverRoleFacts dataType index
+        unless permitted (report index "phantom")
       RoleRepresentational -> do
         nominal <- parameterNominal [] dataType index
         when nominal (report index "representational")
@@ -414,62 +414,12 @@ checkRoleAnnotation typeName dataType roles =
             ( "the role annotation of "
                 <> T.unpack typeName
                 <> " gives parameter "
-                <> show (index + 1 :: Int)
+                <> show (index + 1)
                 <> " the "
                 <> roleName
                 <> " role, but the declaration needs a stronger role"
             )
         )
-
--- | The constructors of a data type at its own parameters, for the check
--- of one parameter, each with the substitution from the result type to the
--- parameters. 'Nothing' marks a constructor whose result type fixes the
--- index of the parameter, as a GADT constructor can.
-constructorsAtParameter :: DataTypeInfo -> Int -> [(DataConInfo, Maybe (Map Unique TcType))]
-constructorsAtParameter dataType index =
-  [ (constructor, constructorAtParameter dataType index constructor)
-  | constructor <- dtiConstructors dataType
-  ]
-
--- | Whether no constructor uses a parameter, except in phantom positions.
-parameterUnused :: [(TyCon, Int)] -> DataTypeInfo -> Int -> TcM Bool
-parameterUnused visited dataType index
-  | index >= length (dtiTyVars dataType) = pure True
-  | otherwise = and <$> mapM unused (constructorsAtParameter dataType index)
-  where
-    parameter = dtiTyVars dataType !! index
-    next = (dtiTyCon dataType, index) : visited
-    unused (_, Nothing) = pure False
-    unused (constructor, Just substitution)
-      | any (mentions parameter . applySubst substitution . tvKind) (dciExTyVars constructor) = pure False
-      | any (mentionsPred parameter . applySubstPred substitution) (dciTheta constructor) = pure False
-      | otherwise = not . or <$> mapM (usesParameter next parameter . applySubst substitution . dcfiType) (dciFields constructor)
-
--- | Whether a type uses a variable in a position that is not phantom.
-usesParameter :: [(TyCon, Int)] -> TyVarId -> TcType -> TcM Bool
-usesParameter visited parameter ty
-  | not (mentions parameter ty) = pure False
-  | otherwise =
-      case ty of
-        TcTyConApp tyCon kindArguments arguments
-          | not (any (mentions parameter) kindArguments) -> do
-              dataType <- lookupDataType tyCon
-              or <$> mapM (argumentUses dataType) (zip [0 ..] arguments)
-        TcFunTy argument result -> (||) <$> usesParameter visited parameter argument <*> usesParameter visited parameter result
-        TcForAllTy variable body
-          | not (mentions parameter (tvKind variable)) -> usesParameter visited parameter body
-        _ -> pure True
-  where
-    argumentUses dataType (index, argument)
-      | not (mentions parameter argument) = pure False
-      | otherwise = do
-          phantom <- case dataType of
-            Just info
-              | (dtiTyCon info, index) `elem` visited -> pure True
-              | Just role <- annotatedRole info index -> pure (role == Env.PhantomRole)
-              | otherwise -> parameterUnused visited info index
-            _ -> pure False
-          if phantom then pure False else usesParameter visited parameter argument
 
 -- | Whether a parameter must be nominal: a type family or a type
 -- application takes it, a kind or a context mentions it, a GADT result
@@ -479,20 +429,20 @@ parameterNominal visited dataType index
   | index >= length (dtiTyVars dataType) = pure False
   | (dtiTyCon dataType, index) `elem` visited = pure False
   | Just role <- annotatedRole dataType index = pure (role == Env.NominalRole)
-  | otherwise = or <$> mapM nominal (constructorsAtParameter dataType index)
+  | otherwise = or <$> mapM nominal (dtiConstructors dataType)
   where
     parameter = dtiTyVars dataType !! index
     next = (dtiTyCon dataType, index) : visited
-    nominal (_, Nothing) = pure True
-    nominal (constructor, Just substitution)
-      | any (mentions parameter . applySubst substitution . tvKind) (dciExTyVars constructor) = pure True
-      | otherwise = do
-          -- A context as @Coercible a Text@ uses the parameter only in
-          -- representation positions, so it permits a representational role.
-          contextAllows <- and <$> mapM (isRepresentationPredicate solverRoleFacts parameter . applySubstPred substitution) (dciTheta constructor)
-          if contextAllows
-            then or <$> mapM (forcesNominal next parameter . applySubst substitution . dcfiType) (dciFields constructor)
-            else pure True
+    nominal constructor = case constructorAtParameter dataType index constructor of
+      Just substitution
+        | not (any (mentions parameter . applySubst substitution . tvKind) (dciExTyVars constructor)) -> do
+            -- A context as @Coercible a Text@ uses the parameter only in
+            -- representation positions, so it permits a representational role.
+            contextAllows <- and <$> mapM (isRepresentationPredicate solverRoleFacts parameter . applySubstPred substitution) (dciTheta constructor)
+            if contextAllows
+              then or <$> mapM (forcesNominal next parameter . applySubst substitution . dcfiType) (dciFields constructor)
+              else pure True
+      _ -> pure True
 
 forcesNominal :: [(TyCon, Int)] -> TyVarId -> TcType -> TcM Bool
 forcesNominal visited parameter ty
