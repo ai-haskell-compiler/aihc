@@ -27,6 +27,7 @@ import Aihc.Parser.Instances.Data ()
 import Aihc.Parser.Parens (addDeclParens, addExprParens, addPatternParens, addTypeParens)
 import Aihc.Parser.Syntax
 import Aihc.Resolve.Types (GlobalName (..), PackageId (..), ResolutionNamespace (..), decodeExactText, exactNameText)
+import Aihc.Th.Scope (bindOccurrences, uniqueOccurrence)
 import Aihc.Th.Walk (gmapQ, gmapT)
 import Aihc.Th.Wire (Tree (..))
 import Control.Monad ((>=>))
@@ -34,8 +35,7 @@ import Data.Char (isAlpha, isDigit, isUpper)
 import Data.Data (Data)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.List qualified as List
-import Data.Maybe (fromMaybe, isJust, isNothing)
+import Data.Maybe (fromMaybe, isNothing)
 import Data.Ratio (denominator, numerator, (%))
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -665,7 +665,11 @@ expression tree =
         (Nothing, Just second) -> ESectionR name second
         (Nothing, Nothing) -> EVar name
     TreeNode "ParensE" [inner] -> EParen <$> expression inner
-    TreeNode "LamE" [patterns, body] -> ELambdaPats <$> (list patterns >>= mapM patternFromTree) <*> expression body
+    TreeNode "LamE" [patterns, body] -> do
+      patterns' <- list patterns >>= mapM patternFromTree
+      -- GHC accepts a lambda with no patterns from a splice. The source
+      -- syntax does not have it.
+      (if null patterns' then id else ELambdaPats patterns') <$> expression body
     -- 'Aihc.Th.Run.fromSplice' changes a tuple with one element to a
     -- 'Solo'.
     TreeNode "TupE" [fields] -> ETuple Boxed <$> (list fields >>= mapM (optional expression))
@@ -784,6 +788,14 @@ operand tree = do
     EInfix {} -> EParen inner
     _ -> inner
 
+-- | An operand of an infix pattern. See 'operand'.
+patternOperand :: Tree -> Either Text Pattern
+patternOperand tree = do
+  inner <- patternFromTree tree
+  pure $ case inner of
+    PInfix {} -> PParen inner
+    _ -> inner
+
 operatorName :: Tree -> Either Text Name
 operatorName tree =
   case tree of
@@ -890,7 +902,7 @@ patternFromTree tree =
         (_, Nothing) -> PCon <$> nameFromTree name <*> mapM typeFromTree typeArguments' <*> pure fields'
         _ -> unsupported "pattern with type arguments" tree
     TreeNode "TupP" [fields] -> PTuple Boxed <$> (list fields >>= mapM patternFromTree)
-    TreeNode "InfixP" [left, name, right] -> PInfix <$> patternFromTree left <*> nameFromTree name <*> patternFromTree right
+    TreeNode "InfixP" [left, name, right] -> PInfix <$> patternOperand left <*> nameFromTree name <*> patternOperand right
     TreeNode "ParensP" [inner] -> PParen <$> patternFromTree inner
     TreeNode "AsP" [name, inner] -> PAs <$> binderFromTree name <*> patternFromTree inner
     TreeNode "BangP" [inner] -> PStrict <$> patternFromTree inner
@@ -947,14 +959,7 @@ patternFromTree tree =
           name' <- nameFromTree name
           (rightFirst, rightRest) <- unresolvedChain right
           pure (leftFirst, leftRest <> ((name', rightFirst) : rightRest))
-        -- An operand that is not in the chain has parentheses only when
-        -- it is an infix pattern, as for @UInfixE@.
-        _ ->
-          ( \operand' -> case operand' of
-              PInfix {} -> (PParen operand', [])
-              _ -> (operand', [])
-          )
-            <$> patternFromTree chainTree
+        _ -> (\value -> (value, [])) <$> patternOperand chainTree
     invisibleBinder ty =
       case ty of
         TreeNode "VarT" [name] -> binder name Nothing
@@ -1181,7 +1186,7 @@ capture scope value
         TVar name
           | Just unique <- Map.lookup (unqualifiedNameText name) scope -> TVar name {unqualifiedNameText = unique}
         TForall telescope body ->
-          let inner = bindTypeVariables (map tyVarBinderName (forallTelescopeBinders telescope)) scope
+          let inner = bindOccurrences (map tyVarBinderName (forallTelescopeBinders telescope)) scope
            in TForall (capture inner telescope) (capture inner body)
         _ -> descend scope
   | Just Refl <- eqT @syntax @InstanceDecl =
@@ -1189,7 +1194,7 @@ capture scope value
             map tyVarBinderName (instanceDeclForall value)
               <> typeVariableNames (instanceDeclContext value)
               <> typeVariableNames (instanceDeclHead value)
-       in gmapT (capture (bindTypeVariables bound scope)) value
+       in gmapT (capture (bindOccurrences bound scope)) value
   | Just Refl <- eqT @syntax @DataDecl = withHead (dataDeclHead value)
   | Just Refl <- eqT @syntax @NewtypeDecl = withHead (newtypeDeclHead value)
   | Just Refl <- eqT @syntax @ClassDecl = withHead (classDeclHead value)
@@ -1210,7 +1215,7 @@ capture scope value
   -- The binders of a type family head bind over its result signature.
   -- The equations of a closed family bind their own variables.
   | Just Refl <- eqT @syntax @TypeFamilyDecl =
-      let inner = bindTypeVariables (map tyVarBinderName (typeFamilyDeclParams value) <> resultBinder (typeFamilyDeclResultSig value)) scope
+      let inner = bindOccurrences (map tyVarBinderName (typeFamilyDeclParams value) <> resultBinder (typeFamilyDeclResultSig value)) scope
        in value
             { typeFamilyDeclParams = capture inner (typeFamilyDeclParams value),
               typeFamilyDeclResultSig = captureResult inner <$> typeFamilyDeclResultSig value,
@@ -1221,13 +1226,13 @@ capture scope value
     descend :: Map Text Text -> syntax
     descend scope' = gmapT (capture scope') value
     withHead :: BinderHead UnqualifiedName -> syntax
-    withHead head' = descend (bindTypeVariables (map tyVarBinderName (headBinders head')) scope)
+    withHead head' = descend (bindOccurrences (map tyVarBinderName (headBinders head')) scope)
     withEquation :: [TyVarBinder] -> Type -> syntax
     withEquation binders left =
       let names = typeVariableNames left
           plains = filter (isNothing . uniqueOccurrence) names
           uniques = [name | name <- names, Just occurrence <- [uniqueOccurrence name], occurrence `notElem` plains]
-       in descend (bindTypeVariables (map tyVarBinderName binders <> uniques) scope)
+       in descend (bindOccurrences (map tyVarBinderName binders <> uniques) scope)
     headBinders head' =
       case head' of
         PrefixBinderHead _ binders -> binders
@@ -1251,22 +1256,6 @@ capture scope value
         _ -> capture inner result
     captured inner name = Map.findWithDefault name name inner
 
--- | The scope after one group of binders with these texts.
---
--- A plain binder hides a unique binder of the same occurrence name in the
--- same group, in each order. For example, lens gives a lens of a data
--- family instance the signature @forall a a_0. ...@, where @a_0@ is from
--- @newName "a"@. There, an occurrence @a@ is the plain binder. Thus this
--- function binds the unique binders first and the plain binders last.
-bindTypeVariables :: [Text] -> Map Text Text -> Map Text Text
-bindTypeVariables names scope = foldl bind scope (uniques <> plains)
-  where
-    (uniques, plains) = List.partition (isJust . uniqueOccurrence) names
-    bind current name =
-      case uniqueOccurrence name of
-        Just occurrence -> Map.insert occurrence name current
-        Nothing -> Map.delete name current
-
 -- | The texts of the type variables in a syntax tree.
 typeVariableNames :: forall syntax. (Data syntax) => syntax -> [Text]
 typeVariableNames syntax
@@ -1274,15 +1263,3 @@ typeVariableNames syntax
     TVar name <- syntax =
       [unqualifiedNameText name]
   | otherwise = concat (gmapQ typeVariableNames syntax)
-
--- | The occurrence name of the text of a unique name, as 'nameFromTree'
--- makes it.
-uniqueOccurrence :: Text -> Maybe Text
-uniqueOccurrence name =
-  case T.breakOnEnd "#u" name of
-    (prefix, number)
-      | T.length prefix > 2,
-        not (T.null number),
-        T.all isDigit number ->
-          Just (T.dropEnd 2 prefix)
-    _ -> Nothing

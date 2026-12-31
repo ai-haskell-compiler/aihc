@@ -467,6 +467,7 @@ library
     Aihc.Th.Reify
     Aihc.Th.Request
     Aihc.Th.Run
+    Aihc.Th.Scope
     Aihc.Th.Splices
     Aihc.Th.Walk
     Aihc.Th.Wire
