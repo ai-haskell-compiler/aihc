@@ -88,12 +88,12 @@ expected: |
     %fill_small_63 = le.u i64 %freed_54, 128
     br %fill_small_63, fill_loop_56, fill_call_57
 
+  fill_loop_56:
+    jump fill_word_58(0)
+
   cold fill_call_57:
     call @aihc_memory_set(%freed_start_55, 0, %freed_54)
     jump fill_done_62
-
-  fill_loop_56:
-    jump fill_word_58(0)
 
   fill_word_58(%fill_index_64: i64):
     %fill_next_65 = add i64 %fill_index_64, 8
