@@ -29,7 +29,7 @@ import Aihc.Resolve (Resolved (..), resolvedOf)
 import Aihc.Tc.Env (TyConFlavor (..), TyConInfo (..), TypeSynonymInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Generalize (collectMetaVars)
-import Aihc.Tc.Generate.Decl.Common (atDecl, classDeclTypeFamilies, dataDeclArity, freeKindVariables, missingTypeInfo, mkDeclaredTyCon, newtypeDeclArity, resolvedTypeKey, typeFamilyHeadName, uniqueKindVariables, visibleHeadParams)
+import Aihc.Tc.Generate.Decl.Common (atDecl, classDeclTypeFamilies, dataDeclArity, freeKindVariables, missingTypeInfo, mkDeclaredTyCon, newTyConInfo, newtypeDeclArity, resolvedTypeKey, typeFamilyHeadName, uniqueKindVariables, visibleHeadParams)
 import Aihc.Tc.Generate.Decl.KindScheme (GlobalStateKeys (..), headerKindScheme, splitKindArrows)
 import Aihc.Tc.Instantiate (instantiate)
 import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeMetasOfKinds)
@@ -311,16 +311,7 @@ predeclareTypeConstructor knownScheme declaration =
           store binder name arity flavor (Scheme [] [] [] provisionalKind)
     store binder name arity flavor scheme = do
       tyCon <- mkDeclaredTyCon binder name arity
-      storeTyConInfo
-        TyConInfo
-          { tciName = name,
-            tciArity = arity,
-            tciTyCon = tyCon,
-            tciKindScheme = scheme,
-            tciFlavor = flavor,
-            tciTypeSynonym = Nothing,
-            tciInjectivity = Nothing
-          }
+      storeTyConInfo (newTyConInfo name tyCon flavor scheme)
 
 storeTyConInfo :: TyConInfo -> TcM ()
 storeTyConInfo info = do
@@ -358,16 +349,7 @@ registerDataFamilyDeclHeaderWith sharedKinds maybeKindScheme familyDecl = do
   familyTyCon <- mkDeclaredTyCon familyBinder familyName arity
   let declaredKind = maybe inferredKind typeSchemeBody maybeKindScheme
       kindTyVars = map paramTyVar kindParams <> maybe nestedTyVars (const []) maybeKindScheme
-  storeTyConInfo
-    TyConInfo
-      { tciName = familyName,
-        tciArity = arity,
-        tciTyCon = familyTyCon,
-        tciKindScheme = headerKindScheme maybeKindScheme kindTyVars (maybe inlineMarks (const []) maybeKindScheme) declaredKind,
-        tciFlavor = DataFamilyTyCon,
-        tciTypeSynonym = Nothing,
-        tciInjectivity = Nothing
-      }
+  storeTyConInfo (newTyConInfo familyName familyTyCon DataFamilyTyCon (headerKindScheme maybeKindScheme kindTyVars (maybe inlineMarks (const []) maybeKindScheme) declaredKind))
   if Map.null sharedKinds
     then void (defaultKindMetas declaredKind)
     else do
@@ -443,21 +425,14 @@ registerTypeFamilyDeclHeaderWith inferredClassKind sharedKinds classKindNames ma
         Just _ -> pure []
         Nothing -> dependentParams paramInfos inferredKind
       let declaredKind = maybe inferredKind typeSchemeBody maybeKindScheme
-      storeTyConInfo
-        TyConInfo
-          { tciName = familyName,
-            tciArity = arity,
-            tciTyCon = familyTyCon,
-            -- A standalone kind signature may quantify variables of its
-            -- own: @TypeError :: forall b. ErrorMessage -> b@ is a family
-            -- at every result kind. They are binders of the declaration,
-            -- as they are for a data type, so the scheme keeps them.
-            -- The marks of the visible dependent binders stay with them.
-            tciKindScheme = headerKindScheme maybeKindScheme (map paramTyVar kindParams <> map snd dependent) (maybe (map (uncurry visibleDependentPred) dependent) visibleDependentMarks maybeKindScheme) declaredKind,
-            tciFlavor = TypeFamilyTyCon,
-            tciTypeSynonym = Nothing,
-            tciInjectivity = typeFamilyInjectivePositions familyDecl
-          }
+      -- A standalone kind signature may quantify variables of its
+      -- own: @TypeError :: forall b. ErrorMessage -> b@ is a family
+      -- at every result kind. They are binders of the declaration,
+      -- as they are for a data type, so the scheme keeps them.
+      -- The marks of the visible dependent binders stay with them.
+      let marks = maybe (map (uncurry visibleDependentPred) dependent) visibleDependentMarks maybeKindScheme
+          scheme = headerKindScheme maybeKindScheme (map paramTyVar kindParams <> map snd dependent) marks declaredKind
+      storeTyConInfo (newTyConInfo familyName familyTyCon TypeFamilyTyCon scheme) {tciInjectivity = typeFamilyInjectivePositions familyDecl}
       unless (inferFromEquations || inferWithClass) $
         if Map.null sharedKinds
           then void (defaultKindMetas declaredKind)
@@ -683,16 +658,7 @@ registerDataDeclHeader maybeKindScheme dd = do
     Nothing -> dependentParams paramInfos inferredKind
   let declaredKind = maybe inferredKind typeSchemeBody maybeKindScheme
       kindTyVars = map paramTyVar kindParams <> maybe nestedTyVars (const []) maybeKindScheme <> map snd dependent
-  storeTyConInfo
-    TyConInfo
-      { tciName = tyName,
-        tciArity = arity,
-        tciTyCon = tc,
-        tciKindScheme = headerKindScheme maybeKindScheme kindTyVars (maybe (map (uncurry visibleDependentPred) dependent <> inlineMarks) visibleDependentMarks maybeKindScheme) declaredKind,
-        tciFlavor = DataTyCon,
-        tciTypeSynonym = Nothing,
-        tciInjectivity = Nothing
-      }
+  storeTyConInfo (newTyConInfo tyName tc DataTyCon (headerKindScheme maybeKindScheme kindTyVars (maybe (map (uncurry visibleDependentPred) dependent <> inlineMarks) visibleDependentMarks maybeKindScheme) declaredKind))
   -- The parameter kinds stay open until the constructor fields of the whole
   -- declaration group are checked; 'defaultGlobalKindMetas' closes them.
   pure ()
@@ -761,16 +727,7 @@ registerNewtypeDeclHeader maybeKindScheme nd = do
     Nothing -> dependentParams paramInfos inferredKind'
   let declaredKind = maybe inferredKind' typeSchemeBody maybeKindScheme
       kindTyVars = map paramTyVar kindParams <> maybe nestedTyVars (const []) maybeKindScheme <> map snd dependent
-  storeTyConInfo
-    TyConInfo
-      { tciName = tyName,
-        tciArity = arity,
-        tciTyCon = tc,
-        tciKindScheme = headerKindScheme maybeKindScheme kindTyVars (maybe (map (uncurry visibleDependentPred) dependent <> nestedMarks) visibleDependentMarks maybeKindScheme) declaredKind,
-        tciFlavor = NewtypeTyCon,
-        tciTypeSynonym = Nothing,
-        tciInjectivity = Nothing
-      }
+  storeTyConInfo (newTyConInfo tyName tc NewtypeTyCon (headerKindScheme maybeKindScheme kindTyVars (maybe (map (uncurry visibleDependentPred) dependent <> nestedMarks) visibleDependentMarks maybeKindScheme) declaredKind))
   -- The parameter kinds stay open until the constructor fields of the whole
   -- declaration group are checked; 'defaultGlobalKindMetas' closes them.
   pure ()
@@ -798,16 +755,7 @@ registerTypeSynonymHeader maybeKindScheme typeSynDecl = do
     Nothing -> dependentParams paramInfos inferredKind
   let declaredKindScheme = fromMaybe (specifiedScheme (map snd dependent) (map (uncurry visibleDependentPred) dependent) inferredKind) maybeKindScheme
   let synonym = TypeSynonymInfo (map paramTyVar paramInfos) Nothing
-  storeTyConInfo
-    TyConInfo
-      { tciName = tyName,
-        tciArity = arity,
-        tciTyCon = tyCon,
-        tciKindScheme = declaredKindScheme,
-        tciFlavor = SynonymTyCon,
-        tciTypeSynonym = Just synonym,
-        tciInjectivity = Nothing
-      }
+  storeTyConInfo (newTyConInfo tyName tyCon SynonymTyCon declaredKindScheme) {tciTypeSynonym = Just synonym}
 
 registerTypeSynonymBody :: Decl -> TcM ()
 registerTypeSynonymBody (DeclSourceSpan _ inner) = registerTypeSynonymBody inner

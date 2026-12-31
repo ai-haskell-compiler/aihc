@@ -12,7 +12,7 @@ import Aihc.Tc.Env (AssociatedTypeInfo (..), ClassInfo (..), FunDep (..), Instan
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.FunDep (checkInstanceFunDeps, classDependencyArguments)
 import Aihc.Tc.Generalize (collectMetaVars)
-import Aihc.Tc.Generate.Decl.Common (TcBindingResult (..), allocateInstanceDictName, associatedDefaultAxiomName, bootInstanceDictName, checkInstanceHeadTypes, classDeclMethodNames, classDeclTypeFamilies, defaultMethodName, freeKindVariables, instanceDeclTypeFamilyInsts, makeInstanceTyVarEnv, missingTypeInfo, mkDeclaredTyCon, resolveInstanceTyVars, typeFamilyHeadName, typeFamilyInstName, uniqueKindVariables, unqualifiedNameSpan, valueDeclBinderName, visibleHeadParams)
+import Aihc.Tc.Generate.Decl.Common (TcBindingResult (..), allocateInstanceDictName, associatedDefaultAxiomName, bootInstanceDictName, checkInstanceHeadTypes, classDeclMethodNames, classDeclTypeFamilies, defaultMethodName, freeKindVariables, instanceDeclTypeFamilyInsts, makeInstanceTyVarEnv, missingTypeInfo, mkDeclaredTyCon, newTyConInfo, resolveInstanceTyVars, typeFamilyHeadName, typeFamilyInstName, uniqueKindVariables, unqualifiedNameSpan, valueDeclBinderName, visibleHeadParams)
 import Aihc.Tc.Generate.Decl.KindScheme (headerKindScheme)
 import Aihc.Tc.Generate.Decl.Header (implicitKindParams, invisibleHeadBinders, paramKindEnv, storeTyConInfo, typeFamilyVisibleParams)
 import Aihc.Tc.Generate.Decl.Family (checkTypeFamilyEquation, registerTypeFamilyEquationWith, typeFamilyInstEquation)
@@ -197,16 +197,7 @@ registerClassDecl origin classDecl = do
   -- then keep that variable.
   classKind <- zonkKind (foldr KFun (constraintKind kinds) paramKinds)
   let classPred = ClassPred classTyCon (map TcTyVar paramTyVars)
-  storeTyConInfo
-    TyConInfo
-      { tciName = className,
-        tciArity = length params,
-        tciTyCon = classTyCon,
-        tciKindScheme = specifiedScheme (map paramTyVar kindParams) [] classKind,
-        tciFlavor = ClassTyCon,
-        tciTypeSynonym = Nothing,
-        tciInjectivity = Nothing
-      }
+  storeTyConInfo (newTyConInfo className classTyCon ClassTyCon (specifiedScheme (map paramTyVar kindParams) [] classKind))
   polyKinds <- isPolyKindOrigin origin
   methodResults <- concat <$> mapM (registerClassItem polyKinds classPred paramTvEnv allClassTyVars) (classDeclItems classDecl)
   methods <- mapM (registeredMethod classTyCon) (classDeclMethodNames classDecl)

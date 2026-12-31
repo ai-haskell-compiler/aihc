@@ -52,6 +52,7 @@ module Aihc.Tc.Generate.Decl.Common
     newtypeDeclArity,
     visibleHeadParams,
     mkDeclaredTyCon,
+    newTyConInfo,
     patternBindingName,
     patternSpan,
   )
@@ -62,7 +63,7 @@ import Aihc.Tc.Annotations
   ( TcAnnotated (..),
   )
 import Aihc.Tc.Deriving.Context (typeTyVars)
-import Aihc.Tc.Env (AssociatedTypeInfo (..), DataFamilyInstanceInfo (..), InstanceInfo (..), TyConInfo (..), dataFamilyAxiomKey, dataFamilyAxiomName, instanceIsForClass)
+import Aihc.Tc.Env (AssociatedTypeInfo (..), DataFamilyInstanceInfo (..), InstanceInfo (..), TyConFlavor, TyConInfo (..), dataFamilyAxiomKey, dataFamilyAxiomName, instanceIsForClass)
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeKindMetas, generalizeMetasOfKinds)
 import Aihc.Tc.Kind (ParamInfo (..), TvKindEnv, checkClassArguments, freeTypeVars, freshKindMeta, makeParamEnv, tcTypeKind, zonkKind)
@@ -699,6 +700,22 @@ mkDeclaredTyCon binder name arity =
     Just Resolved {resolutionTarget = EntityGlobal global} ->
       wiredDeclarationIdentity (mkTyConWithOrigin (globalNamePackage global) (globalNameModule global) name arity)
     _ -> abortTc ("type declaration has no package or module identity: " <> T.unpack name)
+
+-- | The facts of a type constructor that is not a synonym and has no
+-- injectivity annotation. The name is that of the declaration. The type
+-- constructor of the list type can have a different one, see
+-- 'wiredDeclarationIdentity'.
+newTyConInfo :: Text -> TyCon -> TyConFlavor -> TypeScheme -> TyConInfo
+newTyConInfo name tyCon flavor scheme =
+  TyConInfo
+    { tciName = name,
+      tciArity = tyConArity tyCon,
+      tciTyCon = tyCon,
+      tciKindScheme = scheme,
+      tciFlavor = flavor,
+      tciTypeSynonym = Nothing,
+      tciInjectivity = Nothing
+    }
 
 patternBindingName :: Pattern -> Maybe (Text, Text)
 patternBindingName pat =

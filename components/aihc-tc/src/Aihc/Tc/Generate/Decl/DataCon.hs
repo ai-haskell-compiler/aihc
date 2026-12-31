@@ -18,7 +18,7 @@ import Aihc.Resolve (OperatorFixity (..), ResolutionNamespace (..), Resolved (..
 import Aihc.Tc.Env (CType (..), DataConFieldInfo (..), DataConFieldUnpack (..), DataConInfo (..), DataConSourceForm (..), DataTypeInfo (..), FieldRep (..), TyConFlavor (..), TyConInfo (..), dataConArgTypes)
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Generalize (collectMetaVars)
-import Aihc.Tc.Generate.Decl.Common (TcBindingResult (..), closeKindVariables, dataConNames, dataDeclArity, missingTypeInfo, mkDeclaredTyCon, newtypeDeclArity, zonkPred)
+import Aihc.Tc.Generate.Decl.Common (TcBindingResult (..), closeKindVariables, dataConNames, dataDeclArity, missingTypeInfo, mkDeclaredTyCon, newTyConInfo, newtypeDeclArity, zonkPred)
 import Aihc.Tc.Generate.Decl.KindScheme (memberTyVar, splitKindArrows, withKindArguments)
 import Aihc.Tc.Generate.Decl.Header (hasOpenKindVariables, storeTyConInfo, typeDeclParamInfos)
 import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeKindMetas)
@@ -151,16 +151,7 @@ predeclareTypeLevelDataConstructors declaration =
               name
               arity
       kindScheme <- Scheme [] [] [] <$> freshKindMeta
-      storeTyConInfo
-        TyConInfo
-          { tciName = name,
-            tciArity = arity,
-            tciTyCon = dataConTyCon,
-            tciKindScheme = kindScheme,
-            tciFlavor = DataTyCon,
-            tciTypeSynonym = Nothing,
-            tciInjectivity = Nothing
-          }
+      storeTyConInfo (newTyConInfo name dataConTyCon DataTyCon kindScheme)
 
 -- | Register the constructors of a data declaration. The flag tells
 -- whether a @type data@ declaration declares them.
@@ -547,15 +538,7 @@ registerTypeLevelDataCon constructor = do
           theta
           (applySubst values (foldr TcFunTy (dciResTy constructor) fieldTypes))
       info =
-        TyConInfo
-          { tciName = name,
-            tciArity = arity,
-            tciTyCon = dataConTyCon,
-            tciKindScheme = kindScheme,
-            tciFlavor = DataTyCon,
-            tciTypeSynonym = Nothing,
-            tciInjectivity = Nothing
-          }
+        newTyConInfo name dataConTyCon DataTyCon kindScheme
   storeTyConInfo info
 
 -- | Register the selector of each record field. The resolver gives the
