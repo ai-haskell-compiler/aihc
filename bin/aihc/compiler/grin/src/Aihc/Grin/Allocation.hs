@@ -263,8 +263,7 @@ storeArguments program
     functions = grinFunctions program
     named =
       Set.fromList (grinExportedFunctions program)
-        <> foldMap (nodeFunctions . grinGlobalNode) (grinGlobals program)
-        <> foldMap (exprNodeFunctions . grinFunctionBody) functions
+        <> Set.fromList (concatMap grinNodeFunctionNames (map grinGlobalNode (grinGlobals program) <> concatMap (grinExprNodes . grinFunctionBody) functions))
     -- Each call of each function, with what each argument is: a node that
     -- the caller stores for this argument alone, or nothing.
     calls :: MonoidMap FunctionName [[Maybe GrinNode]]
@@ -380,14 +379,9 @@ functionStores function = go Map.empty (grinFunctionBody function)
 -- | The direct calls in an expression, outside the code of thunks and
 -- closures, which are functions of their own.
 rawCalls :: GrinExpr -> [(FunctionName, [GrinValue])]
-rawCalls expression =
+rawCalls = concatMapExprs $ \expression ->
   case expression of
     GrinCall _ callee arguments -> [(callee, arguments)]
-    GrinBind _ value body -> rawCalls value <> rawCalls body
-    GrinStoreRec _ body -> rawCalls body
-    GrinStoreRecUnchecked _ body -> rawCalls body
-    GrinIfWhnf _ ready slow -> rawCalls ready <> rawCalls slow
-    GrinCase _ _ alternatives -> concatMap (rawCalls . grinAltRhs) alternatives
     _ -> []
 
 -- | How many times each variable occurs in an expression.
@@ -425,23 +419,3 @@ useCounts expression = Occurrences.count (occurrences expression)
         -- Any other expression counts each free variable two times, so
         -- that a variable that it uses never counts as used once.
         _ -> concatMap (\var -> [var, var]) (Set.toList (freeExprVars current))
-
--- | The functions that the nodes of an expression name.
-exprNodeFunctions :: GrinExpr -> Set FunctionName
-exprNodeFunctions expression =
-  case expression of
-    GrinStore node -> nodeFunctions node
-    GrinStoreUnchecked node -> nodeFunctions node
-    GrinBind _ value body -> exprNodeFunctions value <> exprNodeFunctions body
-    GrinStoreRec bindings body -> foldMap (nodeFunctions . snd) bindings <> exprNodeFunctions body
-    GrinStoreRecUnchecked bindings body -> foldMap (nodeFunctions . snd) bindings <> exprNodeFunctions body
-    GrinIfWhnf _ ready slow -> exprNodeFunctions ready <> exprNodeFunctions slow
-    GrinCase _ _ alternatives -> foldMap (exprNodeFunctions . grinAltRhs) alternatives
-    _ -> Set.empty
-
-nodeFunctions :: GrinNode -> Set FunctionName
-nodeFunctions node =
-  case grinNodeTag node of
-    GrinClosure name _ -> Set.singleton name
-    GrinThunk name -> Set.singleton name
-    _ -> Set.empty

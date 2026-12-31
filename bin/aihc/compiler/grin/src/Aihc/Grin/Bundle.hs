@@ -382,33 +382,20 @@ origin parameters env value =
 -- | The functions that the nodes of an expression name: the entry of each
 -- closure and thunk that it stores, and the tag of each fetch.
 nodeNames :: GrinExpr -> [FunctionName]
-nodeNames expression =
-  case expression of
-    GrinBind _ value body -> nodeNames value <> nodeNames body
-    GrinStore node -> grinNodeFunctionNames node
-    GrinStoreUnchecked node -> grinNodeFunctionNames node
-    GrinFetch tag _ -> grinNodeFunctionNames (GrinNode tag [])
-    GrinStoreRec bindings body -> concatMap (grinNodeFunctionNames . snd) bindings <> nodeNames body
-    GrinStoreRecUnchecked bindings body -> concatMap (grinNodeFunctionNames . snd) bindings <> nodeNames body
-    GrinIfWhnf _ ready slow -> nodeNames ready <> nodeNames slow
-    GrinCase _ _ alternatives -> concatMap (nodeNames . grinAltRhs) alternatives
-    _ -> []
+nodeNames = concatMapExprs $ \expression ->
+  concatMap grinNodeFunctionNames $ case expression of
+    GrinFetch tag _ -> [GrinNode tag []]
+    _ -> exprNodes expression
 
 -- | The functions that the stores of thunk nodes in an expression name,
 -- when the node has one field for each parameter of the function.
 thunkStoreNames :: Map FunctionName Int -> GrinExpr -> [FunctionName]
-thunkStoreNames counts = go
+thunkStoreNames counts = concatMapExprs $ \expression ->
+  case expression of
+    GrinStore node -> thunk node
+    GrinStoreUnchecked node -> thunk node
+    _ -> []
   where
-    go expression =
-      case expression of
-        GrinBind _ value body -> go value <> go body
-        GrinStore node -> thunk node
-        GrinStoreUnchecked node -> thunk node
-        GrinStoreRec _ body -> go body
-        GrinStoreRecUnchecked _ body -> go body
-        GrinIfWhnf _ ready slow -> go ready <> go slow
-        GrinCase _ _ alternatives -> concatMap (go . grinAltRhs) alternatives
-        _ -> []
     thunk node =
       case grinNodeTag node of
         GrinThunk name
