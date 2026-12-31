@@ -22,7 +22,7 @@ import Aihc.Tc.Deriving.Context (typeTyVars)
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (Coercion (..), EvTerm (..))
 import Aihc.Tc.Generalize (collectMetaVars, nubOrd, predMetaVars, quantifiableEquality)
-import Aihc.Tc.Generate.Decl.Common (CheckedSig (..), TcBindingResult (..), patternSpan, zonkPred)
+import Aihc.Tc.Generate.Decl.Common (CheckedSig (..), TcBindingResult (..), patternSpan, zonkPredWithDefaultKinds)
 import Aihc.Tc.Generate.Expr (checkRhs)
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Kind (scopedSigTyVars)
@@ -98,7 +98,7 @@ solveBodyConstraintsWithOpenType openType givens wanteds = withGivenPredicates g
     if defaulted
       then concat <$> mapM attemptStuckCt stuck
       else pure stuck
-  zonkedRemaining <- mapM (\ct -> (\predicate -> ct {ctPred = predicate}) <$> zonkPred (ctPred ct)) remaining
+  zonkedRemaining <- mapM (\ct -> (\predicate -> ct {ctPred = predicate}) <$> zonkPredWithDefaultKinds (ctPred ct)) remaining
   let (waiting, unsolved) = partition (waitsForTopLevel monoMetas . ctPred) zonkedRemaining
   deferTopLevelCts waiting
   mapM_ reportUnsolvedDict unsolved
@@ -415,7 +415,7 @@ sameCtPred left right = equalPred (ctPred left) (ctPred right)
 topLevelMonoMetas :: TcM (Set.Set Unique)
 topLevelMonoMetas = do
   deferred <- getTopLevelDeferredCts
-  predicates <- mapM (zonkPred . ctPred) deferred
+  predicates <- mapM (zonkPredWithDefaultKinds . ctPred) deferred
   pure (Set.fromList (concatMap predMetaVars predicates))
 
 -- | Whether a constraint only mentions open type variables of restricted
@@ -489,7 +489,7 @@ openResidualCts inferredType solveResult = do
   pure (suppliedCts, stuckTrappedCts)
   where
     zonkCtPred ct = do
-      pred' <- zonkPred (ctPred ct)
+      pred' <- zonkPredWithDefaultKinds (ctPred ct)
       pure (ct {ctPred = pred'})
 
     isFalseEquality ct =
@@ -504,7 +504,7 @@ openResidualCts inferredType solveResult = do
         _ -> pure False
 
     splitUnquantifiable isFamily keep ct = do
-      predicate <- zonkPred (ctPred ct)
+      predicate <- zonkPredWithDefaultKinds (ctPred ct)
       case predicate of
         EqPred left right | not (quantifiableEquality isFamily left right) -> do
           parts <- mapM zonkCtPred =<< splitStuckEquality ct

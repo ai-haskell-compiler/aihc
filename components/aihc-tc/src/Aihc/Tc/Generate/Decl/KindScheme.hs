@@ -19,7 +19,7 @@ where
 import Aihc.Tc.Env (AssociatedTypeInfo (..), ClassInfo (..), DataConFieldInfo (..), DataConInfo (..), DataFamilyInstanceInfo (..), DataTypeInfo (..), FieldRep (..), InstanceEnv, InstanceInfo (..), PatSynInfo (..), TyConFlavor (..), TyConInfo (..), TypeFamilyInstanceInfo (..), TypeSynonymInfo (..), addInstanceEnv, instanceEnvSince)
 import Aihc.Tc.Finalize (recordSchemeKindArguments)
 import Aihc.Tc.Generalize (collectMetaVars, predMetaVars, reachableMetaVars)
-import Aihc.Tc.Generate.Decl.Common (closeKindVariables, freeKindVariables, hasExplicitKindArguments, orderTyVarsByKind, typeKindArguments, zonkPred)
+import Aihc.Tc.Generate.Decl.Common (closeKindVariables, freeKindVariables, hasExplicitKindArguments, orderTyVarsByKind, typeKindArguments, zonkPredWithDefaultKinds)
 import Aihc.Tc.KindGeneralize (GeneralizedKindMetas (..), generalizeKindMetas, generalizeMetasOfKinds)
 import Aihc.Tc.Kind (defaultKindMetas, settleFamilyResultKindUses, zonkKind)
 import Aihc.Tc.Match (matchTypes)
@@ -77,7 +77,7 @@ generalizeSchemeKinds partial scheme@(Scheme inferred specified predicates body)
   -- the signature: @topP :: Proxy Top@ is @forall {k}. Proxy (Top \@k)@,
   -- as in GHC.
   openBody <- zonkType body
-  openPredicates <- mapM zonkPred predicates
+  openPredicates <- mapM zonkPredWithDefaultKinds predicates
   constructorKinds <- mapM zonkKind (kindedTyConKinds openBody <> concatMap predKindedTyConKinds openPredicates)
   -- The kind of a wildcard is not a kind of the signature. In @AbsSyn _
   -- _@, the binding gives the kind arguments of @AbsSyn@. Each open type

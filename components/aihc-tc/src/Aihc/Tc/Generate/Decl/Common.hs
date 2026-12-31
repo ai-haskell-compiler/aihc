@@ -30,7 +30,7 @@ module Aihc.Tc.Generate.Decl.Common
     patternBindingResultName,
     patSynRecordFields,
     patSynBinderSpan,
-    zonkPred,
+    zonkPredWithDefaultKinds,
     resolvedTypeKey,
     isForeignImport,
     classDeclTypeFamilies,
@@ -110,7 +110,7 @@ import Aihc.Tc.Syntax.Binders
 import Aihc.Tc.Syntax.FromResolved (fromResolved)
 import Aihc.Tc.Types
 import Aihc.Tc.Wiring (TcWiring (..))
-import Aihc.Tc.Zonk (defaultTyVarKinds, zonkType)
+import Aihc.Tc.Zonk (defaultTyVarKinds, zonkPred, zonkType)
 import Control.Applicative ((<|>))
 import Control.Monad (filterM, (>=>))
 import Data.Char (isAlphaNum, ord)
@@ -357,15 +357,14 @@ patSynBinderSpan binder =
   unqualifiedNameSpan binder
     <|> (resolutionSpan =<< binderResolved binder)
 
-zonkPred :: Pred -> TcM Pred
-zonkPred pred' =
-  case pred' of
-    ClassPredApp className classKindArguments args -> ClassPredApp className <$> mapM zonkType classKindArguments <*> mapM zonkType args
-    EqPred left right -> EqPred <$> zonkType left <*> zonkType right
-    IParamPred name payload -> IParamPred name <$> zonkType payload
-    IrredPred constraint -> IrredPred <$> zonkType constraint
+-- | Zonk a predicate, and give each kind that is still open in a binder of a
+-- quantified predicate its default.
+zonkPredWithDefaultKinds :: Pred -> TcM Pred
+zonkPredWithDefaultKinds predicate =
+  case predicate of
     QuantifiedPred variables antecedents consequent ->
-      QuantifiedPred <$> mapM defaultTyVarKinds variables <*> mapM zonkPred antecedents <*> zonkPred consequent
+      QuantifiedPred <$> mapM defaultTyVarKinds variables <*> mapM zonkPredWithDefaultKinds antecedents <*> zonkPredWithDefaultKinds consequent
+    _ -> zonkPred predicate
 
 resolvedTypeKey :: UnqualifiedName -> Maybe GlobalName
 resolvedTypeKey name = do

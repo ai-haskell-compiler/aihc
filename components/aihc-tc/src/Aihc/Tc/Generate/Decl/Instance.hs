@@ -22,7 +22,7 @@ import Aihc.Tc.Deriving.Context (constraintTypeDictBinder)
 import Aihc.Tc.Env (AssociatedTypeInfo (..), ClassInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Evidence (EvTerm (..), EvVar)
-import Aihc.Tc.Generate.Decl.Common (associatedDefaultAxiomName, checkInstanceHeadTypes, instanceDeclTypeFamilyInsts, lookupInstanceDictName, makeInstanceTyVarEnv, missingTypeInfo, predType, resolveInstanceTyVars, sourceTypeFamilyAxiomNames, typeFamilyInstName, valueDeclBinderNames, zonkPred)
+import Aihc.Tc.Generate.Decl.Common (associatedDefaultAxiomName, checkInstanceHeadTypes, instanceDeclTypeFamilyInsts, lookupInstanceDictName, makeInstanceTyVarEnv, missingTypeInfo, predType, resolveInstanceTyVars, sourceTypeFamilyAxiomNames, typeFamilyInstName, valueDeclBinderNames, zonkPredWithDefaultKinds)
 import Aihc.Tc.Kind (instanceHeadArguments, surfaceContextToPreds, tcTypeKind, unifyKinds, zonkKind)
 import Aihc.Tc.Match (matchTypes)
 import Aihc.Tc.Monad
@@ -76,7 +76,7 @@ annotateInstanceDeclWithPlan origin derived coercedPlan instanceDecl =
       -- @type Arity (ty :: k) = Arity' k@ in servant. The meta is solved,
       -- but the kind defaults do not zonk a type, thus the context is
       -- zonked first.
-      context <- mapM (defaultPredKinds <=< zonkPred) rawContext
+      context <- mapM (defaultPredKinds <=< zonkPredWithDefaultKinds) rawContext
       kinds <- getKinds
       classInfo <- lookupClassNamed className
       info <- maybe (missingTypeInfo ("class " <> T.unpack classNameText)) pure classInfo
@@ -299,9 +299,9 @@ solveInstanceDefaultSignature className givens predicates = do
     go solved pending = do
       improvable <- mapM (newWanted (InstOrigin className) Nothing . snd) pending
       _ <- improveFunDeps givens improvable
-      before <- mapM (zonkPred . snd) pending
+      before <- mapM (zonkPredWithDefaultKinds . snd) pending
       attempts <- mapM (\(index, predicate) -> (index,predicate,) <$> attemptInstanceConstraint className givens predicate) pending
-      after <- mapM (zonkPred . snd) pending
+      after <- mapM (zonkPredWithDefaultKinds . snd) pending
       let newlySolved = Map.fromList [(index, term) | (index, _, Right term) <- attempts]
           stuck = [(index, predicate, failure) | (index, predicate, Left failure) <- attempts]
           solved' = Map.union solved newlySolved
