@@ -268,12 +268,10 @@ data NativeBackend statement register error = NativeBackend
     -- the operand to shift, and the count.
     nbShiftedAdd :: Maybe (Int -> Bool, register -> register -> register -> Int -> [statement]),
     -- | Select a load from a base plus an index that is shifted left by a
-    -- constant. The first function tells if the backend has the form for a
-    -- type and a count. The second gives the instructions from the type,
-    -- the destination, the base, the index, and the count.
-    -- | A load from a base plus an index shifted left by a count plus a
-    -- constant displacement, when the backend accepts the type, the count,
-    -- and the displacement.
+    -- count plus a constant displacement. The first function tells if the
+    -- backend has the form for the type, the count, and the displacement.
+    -- The second gives the instructions from the type, the destination, the
+    -- base, the index, the count, and the displacement.
     nbIndexedLoad :: Maybe (Type -> Int -> Integer -> Bool, Type -> register -> register -> register -> Int -> Integer -> [statement]),
     -- | Keep the carry of an addition, or the borrow of a subtraction, in the
     -- flags until the next instruction adds it to a value. The first

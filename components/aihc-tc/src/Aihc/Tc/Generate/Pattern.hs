@@ -376,8 +376,6 @@ patternOwnSpan pat =
     PView expr inner -> viewExprSpan expr <|> patternOwnSpan inner
     _ -> Nothing
 
--- | The span of a view pattern function. The parser gives spans to names
--- and to annotated expressions only.
 -- | Whether a pattern is only a variable. Only a variable can have a
 -- polytype.
 isVariablePattern :: Pattern -> Bool
@@ -418,6 +416,8 @@ generalizeViewResult argumentTy resultTy wanteds = do
       kind <- zonkType =<< readMetaTvKind meta
       freshSkolemTvOfKind (T.pack ("v" <> show index)) kind
 
+-- | The span of a view pattern function. The parser gives spans to names
+-- and to annotated expressions only.
 viewExprSpan :: Expr -> Maybe SourceSpan
 viewExprSpan expr =
   case expr of

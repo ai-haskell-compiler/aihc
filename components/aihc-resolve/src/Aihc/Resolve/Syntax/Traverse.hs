@@ -2,8 +2,7 @@
 {-# LANGUAGE RankNTypes #-}
 
 -- | A hand-written walk over the resolved syntax tree of
--- "Aihc.Resolve.Syntax". It is a copy of "Aihc.Resolve.Traverse", which
--- walks the parser syntax tree.
+-- "Aihc.Resolve.Syntax".
 --
 -- The type checker reads and rewrites the annotations of a whole module
 -- several times, and it rewrites some nodes.

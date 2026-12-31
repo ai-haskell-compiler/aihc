@@ -307,11 +307,10 @@ data EvalFailure
 
 type EvalM = ExceptT EvalFailure (StateT Machine IO)
 
--- | A suspended direct-style continuation. Keeping the continuation as an
--- interpreter action lets yield# switch threads without relying on the host
--- call stack to represent the resumed computation.
 -- | A suspended thread: the location of its cell, its control stack, and how
--- it continues.
+-- it continues. The continuation is an action of the interpreter. Thus
+-- @yield#@ can switch threads, and the host call stack does not hold the
+-- suspended computation.
 data ThreadAction = ThreadAction !RuntimeValue ![ControlEntry] !(EvalM [RuntimeValue])
 
 -- | One entry of a thread's control stack: what a raise, a return, or a

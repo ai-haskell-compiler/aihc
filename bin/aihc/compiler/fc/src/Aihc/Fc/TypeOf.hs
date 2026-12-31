@@ -791,7 +791,6 @@ freshTypeVariableName name used =
       let candidate = name {nameOrigin = OriginLocal (Unique unique)}
        in if candidate `elem` used then choose (unique + 1) else candidate
 
--- | Unfold synonyms, then compare structure.
 -- | Unfold the synonyms of a type and reduce its type family applications.
 reduceType :: TypeEnv -> Type -> Type
 reduceType = reduceTypeWith True
@@ -1552,6 +1551,7 @@ matchAxiomWith inKind env = matchTypes inKind
     splitsFamilyApplication patternType actualType =
       isSaturatedFamily env actualType && typeHead patternType /= typeHead actualType
 
+-- | Unfold synonyms, then compare structure.
 typesEqual :: TypeEnv -> Type -> Type -> Bool
 typesEqual env left right =
   -- The comparison is reflexive, so two types of one form need no

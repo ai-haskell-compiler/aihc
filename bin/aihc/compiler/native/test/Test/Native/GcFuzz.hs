@@ -2808,7 +2808,6 @@ data Pool = Pool
     poolThunks :: Set Id
   }
 
--- | The pool of the current model state.
 -- | The pool of the objects that a capability may name. With several
 -- capabilities, an object names only objects of its own local heap, and a
 -- thread, which runs on the first capability, names only objects of that
@@ -2821,6 +2820,7 @@ poolOwnedBy owner model
   where
     pool = poolOf model
 
+-- | The pool of the current model state.
 poolOf :: Model -> Pool
 poolOf model =
   -- A command that can collect is a pause, and the pause claims the thunk

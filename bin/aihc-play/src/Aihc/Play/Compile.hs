@@ -22,9 +22,9 @@ import Aihc.Wasm.Lir qualified as Wasm
 import Data.Text (Text)
 import Data.Text qualified as T
 
--- | Return assembly for the browser assembler and linker.
 -- | Compile the module of the reader, with the results of its splices, and
--- the entry of the program.
+-- the entry of the program. The result has the assembly for the assembler and
+-- linker of the browser.
 compileProgram :: Session -> Syntax.Module -> ModuleSource -> [Extension] -> Json
 compileProgram session modu source extensions =
   case checkProgram session modu source extensions >>= compile of

@@ -75,11 +75,9 @@ lintProgram primPackage program =
         <> concatMap (lintDeclHeaders env) (programDecls program)
         <> concatMap (lintDeclBodies env) (programDecls program)
 
--- | The values of a program whose body is in weak-head normal form. A
--- value that is a function or a constructor application is never a thunk.
--- | The top-level values that are in weak-head normal form. A value whose
--- body names another top-level value is not one: GRIN lowers it to a
--- thunk that evaluates to the other value.
+-- | The top-level values that are in weak-head normal form. Such a value is
+-- never a thunk. A value whose body names another top-level value is not one:
+-- GRIN lowers it to a thunk that evaluates to the other value.
 topLevelValues :: TypeEnv -> Program -> Set Name
 topLevelValues env program =
   Set.fromList
@@ -1046,7 +1044,8 @@ coercionEndpoints env coercion =
 -- result, such as the @k@ of @Param :: forall k. Nat -> k -> k@, can
 -- become a function kind. It is not a parameter of the constructor, but it
 -- can take more arguments: @Param n f a@ with @f :: k0 -> Type@.
--- | Check the kinds of the endpoints of each argument coercion. Each side
+--
+-- The kinds of the endpoints of each argument coercion must agree. Each side
 -- has its own kind: a dependent binder, as the kind argument @t@ of @C \@t
 -- m@, takes the left endpoint on the left side and the right endpoint on
 -- the right side. A proof of @t ~ 'KN@ and of @m ~ 'MN@ then relates @C

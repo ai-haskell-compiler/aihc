@@ -602,7 +602,8 @@ classInfoKey :: ClassInfo -> GlobalName
 classInfoKey = tyConKey . ciTyCon
 
 -- | Information about a class instance.
--- | The dictionary type, the type variables, the context, and the head
+--
+-- The dictionary type, the type variables, the context, and the head
 -- are lazy on purpose, as the kind scheme of 'TyConInfo' is: the instance
 -- environment reads the class of every instance at the start, and a
 -- consumer that reads type facts on demand decodes the rest on a lookup.

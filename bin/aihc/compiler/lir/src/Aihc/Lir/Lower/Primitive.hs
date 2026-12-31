@@ -29,12 +29,9 @@ import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Word (Word64)
 
--- | The write barrier before a pointer store into an existing object.
--- A store into the local nursery needs no runtime call.
--- Its aligned base and size come from the capability of the stack chunk.
--- The call allocates nothing and reads no context, so it needs no sync.
--- | The write barrier of a store into an object. The cold call also takes
--- the value that the site stores, so the runtime can count an escape.
+-- | The write barrier of a store into an object. A store into the local
+-- nursery needs no runtime call. The cold call also takes the value that the
+-- site stores, so the runtime can count an escape.
 emitWriteBarrier :: FunctionCtx -> Operand -> Operand -> LowerM Operand
 emitWriteBarrier ctx object = emitBarrier ctx object Nothing
 
@@ -114,7 +111,6 @@ compareBytesInline left right count = do
   beginBlock done [(order, I64)]
   pure (OperandVar order)
 
--- | The single result of one extern C call.
 -- | The largest copy or fill of a byte array, in bytes, that runs as a
 -- loop in place. A larger one calls the memory helper of the C runtime.
 -- A C call makes every live value move to a preserved register or to the

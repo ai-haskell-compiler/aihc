@@ -2510,10 +2510,6 @@ test_buildModuleEntryCollision getStore =
       "reports the generated entry collision"
       ("Source module conflicts with generated module Aihc.Entry" `isInfixOf` err)
 
--- | @build@ takes a Cabal package and builds each of its buildable
--- executables from the sources and dependencies of its own stanza. The
--- library of the package is a dependency like any other, built in place
--- under the build root.
 -- | Give a package @build@ test a sandbox holding a seeded store, a build
 -- root, and the options that build the executables fixture there.
 withBuildPackageSandbox ::
@@ -2533,6 +2529,10 @@ withBuildPackageSandbox getStore prefix action = do
             }
     action sandbox buildRoot options
 
+-- | @build@ takes a Cabal package and builds each of its buildable
+-- executables from the sources and dependencies of its own stanza. The
+-- library of the package is a dependency like any other, built in place
+-- under the build root.
 test_buildExecutables :: IO SeedStore -> Assertion
 test_buildExecutables getStore =
   withBuildPackageSandbox getStore "aihc-build" $ \sandbox buildRoot options -> do
@@ -5596,13 +5596,6 @@ test_installStoreInterfaceFacts getStore =
     check "the interface gets a function of the store with a strict parameter" ["flag x = not x", "number x _ = I# (integerToInt# x)"] ["A"]
     check "the two functions leave the interface" ["flag x = x", "number _ y = y"] ["A"]
 
--- | A @capi@ entity may be a macro that reads through a pointer argument,
--- as the signal-set macros of macOS do, and a @void *@ cannot be read
--- through.  The wrapper therefore spells a pointer argument as a pointer to
--- the C type the pointee's @CTYPE@ pragma names, as GHC does, and a value
--- with a pragma of its own by that pragma.  The header a pragma names is
--- included ahead of the entity's header.  A pointer whose pointee has no
--- pragma keeps the @HsPtr@ spelling, which any C function accepts.
 -- | Two installs of one package into two stores give the same store. The
 -- installs read the package from two source directories, as from the
 -- Hackage caches of two users, and build in two build roots. The package
@@ -5654,6 +5647,13 @@ test_installReproducibleStore getStore = do
           )
           entries
 
+-- | A @capi@ entity may be a macro that reads through a pointer argument,
+-- as the signal-set macros of macOS do, and a @void *@ cannot be read
+-- through.  The wrapper therefore spells a pointer argument as a pointer to
+-- the C type the pointee's @CTYPE@ pragma names, as GHC does, and a value
+-- with a pragma of its own by that pragma.  The header a pragma names is
+-- included ahead of the entity's header.  A pointer whose pointee has no
+-- pragma keeps the @HsPtr@ spelling, which any C function accepts.
 test_installCapiCType :: IO SeedStore -> Assertion
 test_installCapiCType getStore =
   withSandbox getStore "aihc-install-capi-ctype" $ \sandbox -> do

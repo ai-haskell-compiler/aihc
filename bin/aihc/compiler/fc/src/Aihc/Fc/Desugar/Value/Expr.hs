@@ -3158,6 +3158,7 @@ desugarStaticSite span' = do
       bytes = BS.pack (map (fromIntegral . fromEnum) (T.unpack site))
   pure (ExLit (LitAddr representation bytes) addrHashType)
 
+-- | An overloaded fractional literal applies fromRational to a Rational.
 desugarOverloadedRational :: TcAnnotation -> Resolved -> Rational -> ValueM Expr
 desugarOverloadedRational annotation resolution value = do
   fromRationalExpression <- desugarResolvedOccurrence annotation resolution

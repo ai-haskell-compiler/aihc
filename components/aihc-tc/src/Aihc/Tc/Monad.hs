@@ -537,15 +537,12 @@ data TcEnv = TcEnv
     tcEnvPolyKindOrigins :: ![TcModuleIdentity],
     -- | The type constructors the component declares itself.
     --
-    -- 'generalizeDataKinds' only quantifies @data@ heads, so a
-    -- kind-polymorphic @newtype@ keeps bare kind metas in its kind scheme
-    -- that every occurrence of the constructor shares until they are all
-    -- defaulted together. An instance must not quantify one of those for
-    -- itself, and these are the kind schemes to look in.
+    -- The kind scheme of such a constructor can have open kind metas that
+    -- a later declaration of the component gives. All occurrences of the
+    -- constructor share these metas. Thus no other declaration quantifies
+    -- them for itself. See 'Aihc.Tc.KindGeneralize.reservedKindMetas'.
     tcEnvComponentTyCons :: !(Set.Set GlobalName),
-    -- | The lexically scoped type variables, by source name. A signature
-    -- with an explicit @forall@, an instance head, or a class head binds
-    -- them over the bodies it covers.
+    -- | The predicates that the enclosing scopes give, innermost first.
     tcEnvGivenPredicates :: ![Pred],
     -- | The number of the given predicates that enclose the innermost
     -- local group whose type the checker infers. They are the last ones of
@@ -559,6 +556,9 @@ data TcEnv = TcEnv
     -- building. A wanted that comes back to one of them names that
     -- dictionary, so the evidence is a recursive dictionary.
     tcEnvRecursiveDictionaries :: ![Pred],
+    -- | The lexically scoped type variables, by source name. A signature
+    -- with an explicit @forall@, an instance head, or a class head binds
+    -- them over the bodies it covers.
     tcEnvScopedTyVars :: !(Map Text (TyVarId, TcType)),
     -- | The scoped type variables that stand for a type and not for
     -- themselves, by unique. A pattern signature binds a type variable
@@ -572,7 +572,8 @@ data TcEnv = TcEnv
     -- | The sources of the modules of the check. Their ranges of offsets
     -- are different.
     tcEnvSources :: ![ModuleSource],
-    -- The set is lazy: a module sees thousands of terms, and most modules
+    -- | The terms in scope, as the resolver gives them. The set is lazy: a
+    -- module sees thousands of terms, and most modules
     -- have no Coercible constraint.
     tcEnvVisibleTerms :: Set.Set Entity,
     -- | Whether the uses of the local binders of the group that is being
@@ -2824,7 +2825,6 @@ replaceMapEntry label key value entries
   | Map.member key entries = pure (Map.insert key value entries)
   | otherwise = abortTc ("missing " <> label <> " key for replacement: " <> show key)
 
--- | Run a computation with adjusted local type-checker options.
 -- | Run an action with the candidate types of a module @default@ declaration
 -- and with the OverloadedStrings and ExtendedDefaultRules settings of that
 -- module.
