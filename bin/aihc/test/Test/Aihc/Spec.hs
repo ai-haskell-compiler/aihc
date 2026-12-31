@@ -804,7 +804,7 @@ testInstallFixture getPrimStore getCoreStore getOptimizedPrimStore root name = d
     let absoluteInput = if installFixtureInput fixture == "." then directory else directory </> installFixtureInput fixture
     input <- if installFixtureRelativeInput fixture then relativeToCurrentDirectory absoluteInput else pure absoluteInput
     let options =
-          (InstallOptions input (Just store) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False True False False False Nothing buildHostTarget Nothing defaultPlanOptions)
+          ((defaultInstallOptions buildHostTarget input) {installStoreRoot = Just store, installBuildRoot = Just (sandboxRoot sandbox </> "build"), installNoCode = True})
             { installImmutable = installFixtureImmutable fixture,
               installOptimization = installFixtureOptimization fixture,
               installKeepGrin = not (null (installFixtureGrin fixture)),
@@ -1108,7 +1108,7 @@ test_flattenOwnModule getStore =
   withSandbox getStore "aihc-flatten-own-module" $ \sandbox -> do
     store <- sandboxStore sandbox "store"
     fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/build/flatten-own-module"
-    let options = InstallOptions fixtureRoot (Just store) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing buildHostTarget Nothing defaultPlanOptions
+    let options = (defaultInstallOptions buildHostTarget fixtureRoot) {installStoreRoot = Just store, installBuildRoot = Just (sandboxRoot sandbox </> "build")}
     output <- flattenWith (quietProgress SystemIO.stdout) (withNativeSplices [(mkPackageName "flatten-own-module", Nothing)]) (FlattenOptions (sandboxRoot sandbox </> "flat") False options)
     flat <- TIO.readFile (output </> "User.hs")
     assertBool ("the flat module imports Hidden:\n" <> T.unpack flat) ("import qualified Hidden as Flat.Hidden" `T.isInfixOf` flat)
@@ -1989,7 +1989,7 @@ withEngineFixture getStore constraints name action = do
       fixtureRoot <- findFixtureRoot ("bin/aihc/test/Test/Fixtures/engine" </> name)
       result <-
         install
-          (InstallOptions fixtureRoot (Just storeRoot) (Just (root </> "fixture-build")) False False False False False False False False O0 False False False False False Nothing Wasm32Wasip3 Nothing defaultPlanOptions)
+          ((defaultInstallOptions Wasm32Wasip3 fixtureRoot) {installStoreRoot = Just storeRoot, installBuildRoot = Just (root </> "fixture-build")})
             { installPositionIndependent = True
             }
       linkSharedModule shared [] [installStorePath result </> "lib" </> "libengine-" <> name <> ".a"]
@@ -2262,7 +2262,7 @@ test_lto getStore =
     assertBool "bundle lists no module object" (not (any ("Main.o" `isSuffixOf`) (linkBundleArguments bundleManifest)))
     -- An install at the same level stops at System FC in the same way.
     fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/install/keep-grin"
-    let installOptions = InstallOptions fixtureRoot (Just storeRoot) (Just (root </> "install-build")) False False False False False False False True O2 False False False False False Nothing target Nothing defaultPlanOptions
+    let installOptions = (defaultInstallOptions target fixtureRoot) {installStoreRoot = Just storeRoot, installBuildRoot = Just (root </> "install-build"), installLto = True, installOptimization = O2}
     result <- install installOptions
     let packageRoot = installStorePath result
     assertEqual "lto install writes the module" ["Demo"] (installWrittenModules result)
@@ -4259,8 +4259,11 @@ test_buildOtherStoreEntry getStore =
           | otherwise = plan
         run constraints = do
           let options =
-                (InstallOptions (directoryOf "asker") (Just store) (Just buildRoot) False False False False False False False False O1 False False False False False Nothing buildHostTarget Nothing defaultPlanOptions)
-                  { installPlanOptions = defaultPlanOptions {planConstraints = constraints, planUseLock = False, planLocalPackages = Map.singleton answer (directoryOf "answer")}
+                (defaultInstallOptions buildHostTarget (directoryOf "asker"))
+                  { installStoreRoot = Just store,
+                    installBuildRoot = Just buildRoot,
+                    installOptimization = O1,
+                    installPlanOptions = defaultPlanOptions {planConstraints = constraints, planUseLock = False, planLocalPackages = Map.singleton answer (directoryOf "answer")}
                   }
           caches <- newCommandCaches
           planned <- planInstall caches reporter options
@@ -4494,7 +4497,7 @@ test_installPkgConfigFlags getStore = do
         flagsFile = toolDirectory </> "answer.libs"
         libraryDirectory = root </> "lib"
         options =
-          (InstallOptions fixtureRoot (Just store) (Just (root </> "build")) False False False False False False False False O0 False True False False False Nothing buildHostTarget Nothing defaultPlanOptions)
+          ((defaultInstallOptions buildHostTarget fixtureRoot) {installStoreRoot = Just store, installBuildRoot = Just (root </> "build"), installNoCode = True})
             { installImmutable = True
             }
     createDirectoryIfMissing True toolDirectory
@@ -4595,7 +4598,7 @@ test_installStoredWarnings getStore = do
   fixtureRoot <- findFixtureRoot "bin/aihc/test/Test/Fixtures/install/type-warning"
   withSandbox getStore "aihc-install-stored-warnings" $ \sandbox -> do
     storeRoot <- sandboxStore sandbox "store"
-    let options = InstallOptions fixtureRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False True False False False Nothing buildHostTarget Nothing defaultPlanOptions
+    let options = (defaultInstallOptions buildHostTarget fixtureRoot) {installStoreRoot = Just storeRoot, installBuildRoot = Just (sandboxRoot sandbox </> "build"), installNoCode = True}
         run settings = do
           (path, handle) <- openTempFile (sandboxRoot sandbox) "progress.txt"
           outcome <- try (withProgress handle (\reporter -> installWithConfig reporter options (\config -> config {compileWarningOptions = WarningOptions settings})))
@@ -4649,7 +4652,7 @@ test_installRequiredBootFile getStore =
     target <- hostBackendTarget
     let sourceRoot = sandboxRoot sandbox </> "source"
         sourceDir = sourceRoot </> "src"
-        options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False True False False False Nothing target Nothing defaultPlanOptions
+        options = (defaultInstallOptions target sourceRoot) {installStoreRoot = Just storeRoot, installBuildRoot = Just (sandboxRoot sandbox </> "build"), installNoCode = True}
         run = do
           (path, handle) <- openTempFile (sandboxRoot sandbox) "progress.txt"
           result <- withProgress handle (\reporter -> installWithConfig reporter options id)
@@ -4698,7 +4701,7 @@ test_installHackageAboveLocal getStore = do
   withSandbox getStore "aihc-install-hackage-above-local" $ \sandbox -> do
     storeRoot <- sandboxStore sandbox "store"
     let buildRoot = sandboxRoot sandbox </> "build"
-        options = InstallOptions (fixtureRoot </> "demo") (Just storeRoot) (Just buildRoot) False False False False False False False False O0 False False False False False Nothing buildHostTarget Nothing defaultPlanOptions
+        options = (defaultInstallOptions buildHostTarget (fixtureRoot </> "demo")) {installStoreRoot = Just storeRoot, installBuildRoot = Just buildRoot}
         reporter = quietProgress SystemIO.stdout
     caches <- newCommandCaches
     plan <- planInstall caches reporter options
@@ -4738,7 +4741,7 @@ test_installBelowStorePackage getStore =
           forM_ modules $ \(moduleName, body) ->
             writeFile (directory </> (moduleName <> ".hs")) (unlines (("module " <> moduleName <> " where") : body))
         options =
-          (InstallOptions (workspace </> "root") (Just store) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing buildHostTarget Nothing defaultPlanOptions)
+          ((defaultInstallOptions buildHostTarget (workspace </> "root")) {installStoreRoot = Just store, installBuildRoot = Just (sandboxRoot sandbox </> "build")})
             { installImmutable = True,
               installWorkspace = Just workspace
             }
@@ -4766,7 +4769,7 @@ test_installArchSourceDirs getStore = do
   withSandbox getStore "aihc-install-arch-source-dirs" $ \sandbox -> do
     storeRoot <- sandboxStore sandbox "store"
     forM_ targets $ \target -> do
-      result <- install (InstallOptions fixtureRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False True False False False False False False O0 False False False False False Nothing target Nothing defaultPlanOptions)
+      result <- install ((defaultInstallOptions target fixtureRoot) {installStoreRoot = Just storeRoot, installBuildRoot = Just (sandboxRoot sandbox </> "build"), installKeepCore = True})
       core <- T.unpack . Fc.renderProgram <$> readCoreFile (installStorePath result </> "Payload" </> "core.fc")
       let expected = archSourceDirPayload target
           unexpected = if expected == "32#" then "64#" else "32#"
@@ -4825,7 +4828,7 @@ test_installMinVersionMacros getStore =
           ]
       )
     target <- hostBackendTarget
-    result <- install (InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing target Nothing defaultPlanOptions)
+    result <- install ((defaultInstallOptions target sourceRoot) {installStoreRoot = Just storeRoot, installBuildRoot = Just (sandboxRoot sandbox </> "build")})
     assertEqual "written modules" ["Demo"] (installWrittenModules result)
 
 -- A module that includes an RTS header by its own name resolves it out of
@@ -4865,7 +4868,7 @@ test_installRtsHeaderInclude getStore =
           ]
       )
     target <- hostBackendTarget
-    result <- install (InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing target Nothing defaultPlanOptions)
+    result <- install ((defaultInstallOptions target sourceRoot) {installStoreRoot = Just storeRoot, installBuildRoot = Just (sandboxRoot sandbox </> "build")})
     assertEqual "written modules" ["Demo"] (installWrittenModules result)
 
 -- | A change of only a header compiles the C source that includes it again.
@@ -4898,7 +4901,7 @@ test_installCSourceHeader getStore =
     target <- hostBackendTarget
     let archiveWith value = do
           writeFile (cbits </> "value.h") ("#define DEMO_VALUE " <> show (value :: Int) <> "\n")
-          result <- install (InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing target Nothing defaultPlanOptions)
+          result <- install ((defaultInstallOptions target sourceRoot) {installStoreRoot = Just storeRoot, installBuildRoot = Just (sandboxRoot sandbox </> "build")})
           BS.readFile (installStorePath result </> "lib" </> "libdemo.a")
     old <- archiveWith 1
     new <- archiveWith 2
@@ -4940,7 +4943,7 @@ test_installCSourceGhcVersion getStore =
           ]
       )
     target <- hostBackendTarget
-    result <- install (InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing target Nothing defaultPlanOptions)
+    result <- install ((defaultInstallOptions target sourceRoot) {installStoreRoot = Just storeRoot, installBuildRoot = Just (sandboxRoot sandbox </> "build")})
     assertEqual "written modules" ["Demo"] (installWrittenModules result)
 
 -- | The runtime is an installed package that aihc-prim depends on, so the
@@ -4988,7 +4991,7 @@ test_installProfileRuntimeEntry getStore = do
     result <-
       installWithConfig
         (quietProgress SystemIO.stdout)
-        (InstallOptions rtsRoot (Just storeRoot) Nothing True False False False False False False False O0 False False False False False Nothing target Nothing defaultPlanOptions)
+        ((defaultInstallOptions target rtsRoot) {installStoreRoot = Just storeRoot, installImmutable = True})
         (\config -> config {compileProfile = True})
     assertBool
       ("the profile build uses the store entry " <> plainEntry)
@@ -5031,7 +5034,7 @@ test_installRtsCapi getStore =
             "foreign import capi unsafe \"Rts.h rtsSupportsBoundThreads\" boundThreads :: Int32"
           ]
       )
-    result <- install (InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing buildHostTarget Nothing defaultPlanOptions)
+    result <- install ((defaultInstallOptions buildHostTarget sourceRoot) {installStoreRoot = Just storeRoot, installBuildRoot = Just (sandboxRoot sandbox </> "build")})
     let stubSource = installStorePath result </> "Demo" </> "Demo.capi.c"
     stub <- readFile stubSource
     assertBool "the wrapper includes Rts.h" ("#include \"Rts.h\"" `isInfixOf` stub)
@@ -5090,7 +5093,7 @@ test_installCapi getStore =
         sourceDir = sourceRoot </> "src"
         includeDir = sourceRoot </> "include"
         header = includeDir </> "demo_capi.h"
-        options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing buildHostTarget Nothing defaultPlanOptions
+        options = (defaultInstallOptions buildHostTarget sourceRoot) {installStoreRoot = Just storeRoot, installBuildRoot = Just (sandboxRoot sandbox </> "build")}
     createDirectoryIfMissing True sourceDir
     createDirectoryIfMissing True includeDir
     writeFile
@@ -5182,7 +5185,7 @@ test_installReusesWarningModule getStore =
     target <- hostBackendTarget
     let sourceRoot = sandboxRoot sandbox </> "source"
         sourceDir = sourceRoot </> "src"
-        options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing target Nothing defaultPlanOptions
+        options = (defaultInstallOptions target sourceRoot) {installStoreRoot = Just storeRoot, installBuildRoot = Just (sandboxRoot sandbox </> "build")}
     createDirectoryIfMissing True sourceDir
     writeFile
       (sourceRoot </> "demo.cabal")
@@ -5223,7 +5226,7 @@ test_installReusesImportersOfBodyChange getStore =
     target <- hostBackendTarget
     let sourceRoot = sandboxRoot sandbox </> "source"
         sourceDir = sourceRoot </> "src"
-        options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing target Nothing defaultPlanOptions
+        options = (defaultInstallOptions target sourceRoot) {installStoreRoot = Just storeRoot, installBuildRoot = Just (sandboxRoot sandbox </> "build")}
         writeA body = writeFile (sourceDir </> "A.hs") (unlines ("module A where" : body))
         written label expected = do
           result <- install options
@@ -5261,7 +5264,7 @@ test_installCompletePragma getStore =
     target <- hostBackendTarget
     let sourceRoot = sandboxRoot sandbox </> "source"
         sourceDir = sourceRoot </> "src"
-        options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing target Nothing defaultPlanOptions
+        options = (defaultInstallOptions target sourceRoot) {installStoreRoot = Just storeRoot, installBuildRoot = Just (sandboxRoot sandbox </> "build")}
         writeA pragmas = writeFile (sourceDir </> "A.hs") (unlines (["module A where", "data T = L | R", "pattern P :: T", "pattern P = L"] <> pragmas))
         written label expected = do
           result <- install options
@@ -5306,7 +5309,7 @@ test_installCompilesImportersOfInlinedBody getStore =
     target <- hostBackendTarget
     let sourceRoot = sandboxRoot sandbox </> "source"
         sourceDir = sourceRoot </> "src"
-        options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O1 False False False False False Nothing target Nothing defaultPlanOptions
+        options = (defaultInstallOptions target sourceRoot) {installStoreRoot = Just storeRoot, installBuildRoot = Just (sandboxRoot sandbox </> "build"), installOptimization = O1}
         writeA body =
           writeFile
             (sourceDir </> "A.hs")
@@ -5389,7 +5392,7 @@ test_installInterfaceParts getStore =
     target <- hostBackendTarget
     let sourceRoot = sandboxRoot sandbox </> "source"
         sourceDir = sourceRoot </> "src"
-        options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O1 False False False False False Nothing target Nothing defaultPlanOptions
+        options = (defaultInstallOptions target sourceRoot) {installStoreRoot = Just storeRoot, installBuildRoot = Just (sandboxRoot sandbox </> "build"), installOptimization = O1}
         installAt root locations name =
           installWithConfig
             (quietProgress SystemIO.stderr)
@@ -5465,7 +5468,7 @@ test_installKeepsObject getStore =
     target <- hostBackendTarget
     let sourceRoot = sandboxRoot sandbox </> "source"
         buildRoot = sandboxRoot sandbox </> "build"
-        options = InstallOptions sourceRoot (Just storeRoot) (Just buildRoot) False False False False False False False False O1 False False False False False Nothing target Nothing defaultPlanOptions
+        options = (defaultInstallOptions target sourceRoot) {installStoreRoot = Just storeRoot, installBuildRoot = Just buildRoot, installOptimization = O1}
         object = buildRoot </> nativeTargetStoreDirectory target </> "demo-0.1.0.0" </> "A" </> "A.o"
         oldTime = UTCTime (fromGregorian 2001 1 1) 0
         installA body = do
@@ -5514,7 +5517,7 @@ test_installInterfaceFacts getStore =
     target <- hostBackendTarget
     let sourceRoot = sandboxRoot sandbox </> "source"
         sourceDir = sourceRoot </> "src"
-        options = InstallOptions sourceRoot (Just storeRoot) Nothing False False False False False False False False O1 False False False False False Nothing target Nothing defaultPlanOptions
+        options = (defaultInstallOptions target sourceRoot) {installStoreRoot = Just storeRoot, installOptimization = O1}
         installAt root name = installWithConfig (quietProgress SystemIO.stderr) options {installStoreRoot = Just root, installBuildRoot = Just (sandboxRoot sandbox </> name)} id
         importerObjects name = mapM (\importer -> BS.readFile (sandboxRoot sandbox </> name </> nativeTargetStoreDirectory target </> "demo-0.1.0.0" </> importer </> importer <> ".o")) ["B", "C"]
         writeModule name imports body = writeFile (sourceDir </> name <> ".hs") (unlines (["module " <> name <> " where"] <> map ("import " <>) imports <> body))
@@ -5569,7 +5572,7 @@ test_installStoreInterfaceFacts getStore =
     storeRoot <- sandboxStore sandbox "store"
     target <- hostBackendTarget
     let sourceRoot = sandboxRoot sandbox </> "source"
-        options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O1 False False False False False Nothing target Nothing defaultPlanOptions
+        options = (defaultInstallOptions target sourceRoot) {installStoreRoot = Just storeRoot, installBuildRoot = Just (sandboxRoot sandbox </> "build"), installOptimization = O1}
         imports = ["import GHC.Classes (not)", "import GHC.Prim.Integer (Integer, integerToInt#)", "import GHC.Types (Bool, Int (..))"]
         writeModule name body = writeFile (sourceRoot </> name <> ".hs") (unlines (["{-# LANGUAGE MagicHash #-}", "module " <> name <> " where"] <> body))
         check label other expected = do
@@ -5661,7 +5664,7 @@ test_installCapiCType getStore =
     let sourceRoot = sandboxRoot sandbox </> "source"
         sourceDir = sourceRoot </> "src"
         includeDir = sourceRoot </> "include"
-        options = InstallOptions sourceRoot (Just storeRoot) (Just (sandboxRoot sandbox </> "build")) False False False False False False False False O0 False False False False False Nothing buildHostTarget Nothing defaultPlanOptions
+        options = (defaultInstallOptions buildHostTarget sourceRoot) {installStoreRoot = Just storeRoot, installBuildRoot = Just (sandboxRoot sandbox </> "build")}
     createDirectoryIfMissing True sourceDir
     createDirectoryIfMissing True includeDir
     writeFile

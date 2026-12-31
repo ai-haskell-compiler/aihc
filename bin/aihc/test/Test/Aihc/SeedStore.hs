@@ -44,7 +44,7 @@ module Test.Aihc.SeedStore
 where
 
 import Aihc.Cli.Install (ModuleCompileConfig, installWithConfig)
-import Aihc.Cli.Options (InstallOptions (..), defaultPlanOptions)
+import Aihc.Cli.Options (InstallOptions (..), defaultInstallOptions)
 import Aihc.Cli.Progress (quietProgress)
 import Aihc.Cli.Splice (withSandboxedSplices)
 import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget, nativeTargetStoreDirectory, wasmSysroot)
@@ -375,7 +375,7 @@ installCoreLibraryWithConfig adjust level source storeRoot target =
 -- | The options of the install of a core library into the store.
 coreLibraryOptions :: OptimizationLevel -> FilePath -> FilePath -> NativeTarget -> InstallOptions
 coreLibraryOptions level source storeRoot target =
-  InstallOptions source (Just storeRoot) Nothing True False False False False False False False level False False False False False Nothing target Nothing defaultPlanOptions
+  (defaultInstallOptions target source) {installStoreRoot = Just storeRoot, installImmutable = True, installOptimization = level}
 
 -- | Give a test a scratch directory and copies of the seeded store.
 withSandbox :: IO SeedStore -> String -> (Sandbox -> IO a) -> IO a
