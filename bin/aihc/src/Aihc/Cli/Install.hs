@@ -49,15 +49,12 @@ module Aihc.Cli.Install
     TargetRoot (..),
     newModuleCompileConfig,
     coverageCompileConfig,
-    coverageDirectory,
     parsePackageTarget,
-    planProgressItem,
     inProgressItem,
     planProgressItems,
     planRequestFor,
     planPackagesChecked,
     solvePackagesChecked,
-    runInstall,
     runInstallWith,
     sourceFileModuleName,
     withSearchPath,
@@ -367,7 +364,6 @@ import Aihc.Cli.Install.Tools
     compileSpliceForeignFiles,
     configureInputsHash,
     configurePackage,
-    coverageDirectory,
     dependencyExternalIncludeDirs,
     dependencyIncludeDirs,
     externalIncludeDirs,
@@ -451,11 +447,8 @@ import Aihc.Cli.Install.Units
 import Aihc.Hackage.Util (removeFileIfExists)
 
 -- | Install a package with the progress on stderr, and name the store
--- entry on stdout.
-runInstall :: InstallOptions -> IO ()
-runInstall = runInstallWith id
-
--- | 'runInstall' with a change to the compile config that the options give.
+-- entry on stdout. The function changes the compile config that the options
+-- give.
 runInstallWith :: (ModuleCompileConfig -> ModuleCompileConfig) -> InstallOptions -> IO ()
 runInstallWith adjust options = do
   result <- withProgress stderr (\reporter -> installWithConfig reporter options adjust)

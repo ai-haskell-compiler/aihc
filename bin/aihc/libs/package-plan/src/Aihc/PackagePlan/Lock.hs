@@ -26,7 +26,6 @@ module Aihc.PackagePlan.Lock
     LockEntry (..),
     LockSource (..),
     lockFileName,
-    lockFormatVersion,
     platformKey,
     readLockFile,
     writeLockFile,

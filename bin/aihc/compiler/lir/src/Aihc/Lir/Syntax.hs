@@ -62,7 +62,6 @@ module Aihc.Lir.Syntax
     forOperationOperands,
     forTerminatorOperands,
     mapOperation,
-    mapAddress,
     mapTerminator,
   )
 where

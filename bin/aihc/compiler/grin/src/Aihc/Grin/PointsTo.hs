@@ -102,7 +102,6 @@ module Aihc.Grin.PointsTo
     resultTags,
     escapedTags,
     singleEntryFunctions,
-    totalPointsToRewrites,
   )
 where
 
@@ -271,14 +270,6 @@ data PointsToRewrites = PointsToRewrites
     rewritesFetchedCases :: !Int
   }
   deriving (Eq, Show)
-
-totalPointsToRewrites :: PointsToRewrites -> Int
-totalPointsToRewrites rewrites =
-  rewritesDeadAlternatives rewrites
-    + rewritesEvaluatedEvals rewrites
-    + rewritesDirectCalls rewrites
-    + rewritesSingleEntryEvals rewrites
-    + rewritesFetchedCases rewrites
 
 pointsToStats :: PointsTo -> PointsToStats
 pointsToStats = resultStats

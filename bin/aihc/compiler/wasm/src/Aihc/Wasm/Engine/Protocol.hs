@@ -20,7 +20,6 @@ module Aihc.Wasm.Engine.Protocol
     engineCommand,
     readReply,
     encodeHexadecimal,
-    decodeHexadecimal,
   )
 where
 

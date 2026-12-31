@@ -11,14 +11,8 @@ module Aihc.Testing.FixtureIndex
     FixtureStatus (..),
     FixtureEntry (..),
     suiteName,
-    suiteRelativeRoot,
-    suiteRootVariable,
-    allFixtureSuites,
     extensionReportSuites,
-    fixtureSuiteRoot,
-    loadFixtureIndex,
     loadFixtureSuites,
-    loadFixtureSuiteFrom,
     parseFixtureEntry,
   )
 where
@@ -49,10 +43,6 @@ data FixtureSuite
   | -- | The native source snapshot fixtures: source compiled to machine code and run.
     NativeSuite
   deriving (Eq, Ord, Show, Enum, Bounded)
-
--- | Every indexed suite.
-allFixtureSuites :: [FixtureSuite]
-allFixtureSuites = [minBound .. maxBound]
 
 -- | The suites that declare language extensions, for the extension report.
 extensionReportSuites :: [FixtureSuite]
@@ -135,10 +125,6 @@ findRepositoryRoot suite = do
           if parent == dir
             then pure original
             else findUp original parent
-
--- | Index every fixture of every suite.
-loadFixtureIndex :: IO [FixtureEntry]
-loadFixtureIndex = loadFixtureSuites allFixtureSuites
 
 -- | Index every fixture of the given suites.
 loadFixtureSuites :: [FixtureSuite] -> IO [FixtureEntry]

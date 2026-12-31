@@ -9,7 +9,6 @@ module Aihc.Lir.Resolve
   ( LoadError (..),
     renderLoadError,
     expandIncludes,
-    expandIncludesWith,
     loadModule,
     loadModuleWithIncludes,
     mergeDeclarations,

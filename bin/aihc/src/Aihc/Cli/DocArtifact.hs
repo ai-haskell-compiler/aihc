@@ -7,7 +7,6 @@
 module Aihc.Cli.DocArtifact
   ( docArtifactName,
     encodeModuleDocs,
-    decodeModuleDocs,
     readModuleDocs,
   )
 where

@@ -6,7 +6,6 @@
 module Aihc.Cli.CompilerHeaders
   ( cabalPlatformForTarget,
     hostPlatformMacros,
-    headerTargetFor,
     compilerHeaderIdentity,
     ensureCompilerHeaders,
   )

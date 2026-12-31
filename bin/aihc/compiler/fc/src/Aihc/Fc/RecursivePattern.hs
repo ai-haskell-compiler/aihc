@@ -36,7 +36,6 @@
 module Aihc.Fc.RecursivePattern
   ( RecursivePatternReport (..),
     recursivePatternProgram,
-    recursivePatternSizeLimit,
   )
 where
 

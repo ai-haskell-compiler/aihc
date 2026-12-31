@@ -11,11 +11,9 @@
 module Aihc.Fc.Pass
   ( Pass (..),
     PassEnv (..),
-    moduleEnv,
     programEnv,
     PassReport (..),
     passName,
-    passPhase,
     PassState (..),
     forcePassState,
     Unfoldings,
@@ -24,7 +22,6 @@ module Aihc.Fc.Pass
     runGraftedPass,
     runPasses,
     finishPasses,
-    passCopiesBodies,
     graftBeforePass,
     runGraftedPasses,
   )
@@ -42,7 +39,7 @@ import Aihc.Fc.Inline (InlineConfig (..), InlinePolicy (..), InlineReport (..), 
 import Aihc.Fc.Interface (Grafted (..), InterfaceIndex, graftMore, indexOffers, stripImportedValues)
 import Aihc.Fc.LiberateCase (LiberateReport (..), liberateProgram)
 import Aihc.Fc.ListFusion (listFusionProgram)
-import Aihc.Fc.Name (Home, Name, Origin)
+import Aihc.Fc.Name (Home, Name)
 import Aihc.Fc.Offers (Offers, emptyOffers)
 import Aihc.Fc.Remark (Remark, remarkList)
 import Aihc.Fc.RecursivePattern (RecursivePatternReport (..), recursivePatternProgram)
@@ -90,11 +87,6 @@ data PassEnv = PassEnv
     envRemarks :: !Bool
   }
   deriving (Eq, Show)
-
--- | The environment of the passes that run on one module. Every public
--- value of the module is a root.
-moduleEnv :: PackageId -> Origin -> PassEnv
-moduleEnv primPackage home = PassEnv {envPrimPackage = primPackage, envHome = Just home, envRoots = Nothing, envImported = Set.empty, envRemarks = False}
 
 -- | The environment of the passes that run on a whole program. The roots
 -- are the values the program must keep, and no declaration changes the

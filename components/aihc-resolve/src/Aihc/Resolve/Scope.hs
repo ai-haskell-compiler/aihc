@@ -87,7 +87,6 @@ module Aihc.Resolve.Scope
     isFieldSelectorOf,
     fieldOnlyName,
     lookupFieldOnlyCandidates,
-    duplicateFieldSelectors,
     declarationFirstConstructor,
   )
 where
@@ -1971,11 +1970,6 @@ lookupFieldOnlyCandidates label scope =
 isFieldSelectorOf :: Text -> Text -> Bool
 isFieldSelectorOf label name =
   ("$sel:" <> label <> ":") `T.isPrefixOf` name || ("$fld:" <> label <> ":") `T.isPrefixOf` name
-
--- | The duplicate record fields of a module, each with its selector name.
--- A label is a duplicate when more than one declaration declares it.
-duplicateFieldSelectors :: [Decl] -> [(Text, Text)]
-duplicateFieldSelectors decls = duplicateFieldSelectorsAmong decls decls
 
 -- | The duplicate field labels of the second list of declarations, with
 -- their selector names. A label is a duplicate when the declarations of

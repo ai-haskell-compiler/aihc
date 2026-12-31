@@ -9,7 +9,6 @@
 -- parser gives back the same program.
 module Aihc.Fc.Canonical
   ( canonicalForeignCalls,
-    canonicalForeignType,
   )
 where
 
