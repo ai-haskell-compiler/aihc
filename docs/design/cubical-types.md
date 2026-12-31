@@ -12,8 +12,8 @@ The recommendation is:
 - Let the checker write a Haskell module. The source filter of `aihc` (`-F -pgmF`) can run the checker now.
   Thus the first four steps change no component of the compiler.
 - Use one rule for the boundary: a value can come from Haskell only if its type is a Haskell type.
-- Write the first example package in Cubical Agda. `aihc` compiles the Haskell that Agda generates.
-  Thus we can decide if cubical proofs are useful before we extend our checker.
+- Use the example package in Cubical Agda (`research/cubical-agda`) to decide if cubical proofs are useful.
+  It shows an advantage for quotients, and no clear advantage for univalence.
 - After step 4, decide with a real package if our language is better than Agda for this purpose.
 
 The main limit is that univalence is for proofs only.
@@ -73,9 +73,11 @@ The two programs with types are written by hand.
 The Agda programs have the same data types and functions. Section 3.5 describes this route.
 
 Agda gives types to the data types and functions, but it writes `unsafeCoerce` in almost each expression.
-At `-O2`, this code is the fastest.
-Thus the declarations need types, and the expressions possibly do not.
-Two programs are a small sample. The times of a program changed by up to 20% between two measurements.
+For these two programs, this code is the fastest at `-O2`.
+But the queue of step 0 gives a different result: 0.37 s with Agda, and 0.08 s with Haskell.
+There, the casts prevent optimizations between functions.
+Thus the translation must give types to the declarations and also to the expressions.
+Three programs are a small sample. The times of a program changed by up to 20% between two measurements.
 
 ### 3.3 A cubical module works in a Haskell package
 
@@ -108,9 +110,10 @@ Thus `undefined` was below the constructor of a partial type, and the result was
 Agda has a mode with the rule of the study: `Glue` can occur only in erased code (`--erased-cubical`).
 Its GHC backend writes Haskell, and `transp` and `hcomp` become functions that return their value.
 
-The queue of section 2 is 50 lines of Agda. The Haskell from Agda 2.8.0 needed no change.
-`aihc 1.4.1` compiled it with `--lint`, and a Haskell module used the queue with the correct result.
-With `error` in place of the queue, the program stopped with this error.
+The directory `research/cubical-agda` has a package with the queue of section 2.
+The Haskell from Agda 2.8.0 needed no change.
+`aihc 1.4.1` compiled it with `--lint`, and its tests gave the correct results.
+Agda also wrote the Haskell types of the exported functions, and `aihc` compared them with the types in the package.
 
 The defect of section 3.4 also occurs there.
 Agda accepts the function `wrong`, and its Haskell code does not use the argument.
@@ -371,9 +374,8 @@ The last three line counts are from the AnTT documents.
 **Cubical Agda** is the nearest alternative, and it works now, as section 3.5 shows.
 It has implicit arguments, data types with indices, and a large library of proofs.
 But a build needs the Agda program, or the package must contain the generated Haskell.
-Also, Agda does not examine the values that come from Haskell.
-A person must write the Haskell types of the exported functions.
-Use Agda for step 0.
+Also, Agda does not examine the values that come from Haskell, and its casts can make the code slower.
+Step 0 uses Agda.
 
 **Lean 4** is the strongest alternative if univalence is not necessary.
 It has quotients, function extensionality, tactics, and Mathlib.
@@ -395,7 +397,7 @@ Each line is one PR. All steps before step 7 are in `research`.
 
 | Step | Work | Estimated lines |
 | --- | --- | --- |
-| 0 | An example package with its proofs in Cubical Agda, compiled by `aihc` | 200 to 400 |
+| 0 | An example package with its proofs in Cubical Agda, compiled by `aihc` | Done |
 | | **Decision 0: do cubical proofs help in a real package?** | |
 | 1 | The sort `Type`, imports from Haskell, and the rules of the boundary | 300 to 500 |
 | 2 | Modules: export lists, and imports of other cubical modules of the package | 300 to 600 |
@@ -412,15 +414,26 @@ The numbers are an estimate, not a measurement.
 
 The tests use the harness of the study:
 
-- Step 0: a Haskell program that uses the package. Build it with `--lint` and compare its output.
 - Step 1: rejected programs for each "No" in the table of section 4.3. The two programs of section 3.4 are the first ones.
 - Step 2: a rejected program that uses a name that its module does not export.
 - Step 3: the existing programs. Compare the output of each program with `run`.
 - Step 4: the example package, with the Haskell program of step 0. Build it with `--lint` and compare its output.
 
-For decision 0, write the same package in Haskell with property tests.
-Compare the number of lines, the defects that each version finds, and the run time.
-If the proofs do not help, stop. The cost is then only step 0.
+For decision 0, step 0 compared the queue in Agda with the same queue in Haskell.
+`research/cubical-agda/FINDINGS.md` has the details:
+
+| Method | Lines for the queue and its laws or tests | Defects found, of 7 |
+| --- | --- | --- |
+| Haskell with property tests | 65 | 5 |
+| Agda with plain proofs | 97 | 6 |
+| Cubical Agda | 142 | 7 |
+
+- Only the constructor of paths found the defect in a function without a test or a law.
+- Univalence gave a stronger law, but it found no more defects in the operations.
+- The queue is small, and the author of the proofs selected the defects.
+
+Thus the result supports a language with quotients. It does not show that univalence is necessary.
+If quotients alone are sufficient, answer the first question of section 9 before step 1.
 
 For decision 1, compare our language with Agda.
 Our language must have an advantage at the boundary, in the build, or in the run time.
@@ -448,8 +461,9 @@ If it does not have one, use Agda and stop the work on the checker.
    It has no univalence. All proofs of an equality are equal there, as in System FC.
    The draft of the fork names it as an alternative with a smaller implementation.
    Lean 4 also has quotients and function extensionality without univalence.
-   Decide this before step 5.
-2. Which package is the example for decisions 0 and 1? The queue is small. A package that you use now would be a better test.
+   Step 0 used univalence for only one law, and that law found no more defects.
+   Decide this before step 1, because the checker is simpler without univalence.
+2. Which package is the example for decision 1? The queue is small. A package that you use now would be a better test.
 3. Must the language get Haskell syntax? This design keeps the syntax of the study until decision 2.
 4. Is an argument by hand sufficient for the rules, or must a proof assistant check them before decision 2?
 
