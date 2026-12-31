@@ -18,7 +18,7 @@ import Aihc.Grin.Cps (Enumeration (..), SlotClass (..))
 import Aihc.Grin.Gc (nodeWords)
 import Aihc.Grin.Syntax
 import Aihc.Lir.Lower.Options (LowerError (..))
-import Aihc.Lir.Lower.Layout (ApplyShape, capabilityHeapStartOffset, capabilityNurseryBytesOffset, infoBackendEntryIndex, infoObjectKindByte, runtimeObjectThunk)
+import Aihc.Lir.Lower.Layout (ApplyShape, infoBackendEntryIndex, infoObjectKindByte, runtimeObjectThunk)
 import Aihc.Lir.Lower.Env (LowerEnv (..))
 import Aihc.Lir.Lower.Program (inParameterOrder)
 import Aihc.Lir.Lower.Monad (Context (..), FunctionCtx (..), Helper (..), LowerM, Typed (..), ValueEnv, beginBlock, beginColdBlock, branchWith, contextOperands, contextTypes, currentContext, emitValue, failWith, freshLabel, pointerValue, targetM, terminate)
@@ -26,7 +26,7 @@ import Aihc.Lir.Lower.Helper (helperWord, requireHelper)
 import Aihc.Lir.Lower.Object (currentCapability, eraWords, infoHeader, loadHeapLimit, loadInfoByte, loadInfoCode, loadObjectInfo, loadSlot, loadSlotDependent, loadStackLimit, storeSlot, tagPointer)
 import Aihc.Lir.Lower.Transfer (continueTransfer)
 import Aihc.Lir.Lower.Info (nodeInfoSymbol, nodePointerTag, updateFrameWord)
-import Aihc.Lir.Lower.Allocate (allocateNode, initializeFields)
+import Aihc.Lir.Lower.Allocate (allocateNode, emitInNursery, initializeFields)
 import Aihc.Lir.Lower.Check (evaluatedChecks, headerFormOf)
 import Aihc.Lir.Syntax
 import Control.Monad (forM_)
@@ -81,7 +81,6 @@ compileCpsUpdate ctx env entry place node = do
       replace thunk continuation otherLabel = case thunkInfo of
         Nothing -> terminate (Jump (Target otherLabel []))
         Just (symbol, thunkWords) -> do
-          target <- targetM
           youngLabel <- freshLabel "update_young"
           placeLabel <- freshLabel "update_place"
           let Typed own ty = infoHeader (ctxEnv ctx) symbol
@@ -90,12 +89,7 @@ compileCpsUpdate ctx env entry place node = do
           terminate (Branch (typedOperand unclaimed) (Target youngLabel []) (Target otherLabel []))
           beginBlock youngLabel []
           capability <- currentCapability
-          thunkWord <- emitValue "thunk_word" I64 (PtrToInt thunk)
-          start <- emitValue "nursery_start" Ptr (Load Ptr (byteAddress capability (capabilityHeapStartOffset target)) (wordAlignment 1))
-          startWord <- emitValue "nursery_start_word" I64 (PtrToInt (typedOperand start))
-          offset <- emitValue "nursery_offset" I64 (Binary Xor I64 (typedOperand thunkWord) (typedOperand startWord))
-          bytes <- emitValue "nursery_bytes" I64 (Load I64 (byteAddress capability (capabilityNurseryBytesOffset target)) (byteAlignment 8))
-          young <- emitValue "young" I1 (Compare LtU I64 (typedOperand offset) (typedOperand bytes))
+          young <- emitInNursery "thunk_word" capability thunk
           terminate (Branch (typedOperand young) (Target placeLabel []) (Target otherLabel []))
           beginBlock placeLabel []
           branchWith $ do

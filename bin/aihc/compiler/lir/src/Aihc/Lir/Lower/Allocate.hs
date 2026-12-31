@@ -4,6 +4,8 @@
 -- that it starts.
 module Aihc.Lir.Lower.Allocate
   ( emitBarrier,
+    emitInNursery,
+    emitHeapRoom,
     escapeCollectWhen,
     endReplay,
     maximumRoots,
@@ -38,6 +40,7 @@ import Control.Monad (forM, forM_, when)
 import Control.Monad.Trans.State.Strict (gets, modify')
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
+import Data.Text (Text)
 
 -- | The result is the value to store: the value, or its global copy when
 -- the store is an escape. When the promotion of the value needs a
@@ -45,14 +48,8 @@ import Data.Set qualified as Set
 -- runs the store again.
 emitBarrier :: FunctionCtx -> Operand -> Maybe Operand -> Operand -> LowerM Operand
 emitBarrier ctx object index value = do
-  target <- targetM
   capability <- currentCapability
-  objectWord <- emitValue "object_word" I64 (PtrToInt object)
-  start <- emitValue "nursery_start" Ptr (Load Ptr (byteAddress capability (capabilityHeapStartOffset target)) (wordAlignment 1))
-  startWord <- emitValue "nursery_start_word" I64 (PtrToInt (typedOperand start))
-  offset <- emitValue "nursery_offset" I64 (Binary Xor I64 (typedOperand objectWord) (typedOperand startWord))
-  bytes <- emitValue "nursery_bytes" I64 (Load I64 (byteAddress capability (capabilityNurseryBytesOffset target)) (byteAlignment 8))
-  young <- emitValue "young" I1 (Compare LtU I64 (typedOperand offset) (typedOperand bytes))
+  young <- emitInNursery "object_word" capability object
   old <- freshLabel "barrier_old"
   done <- freshLabel "barrier_done"
   terminate (Branch (typedOperand young) (Target done [value]) (Target old []))
@@ -71,6 +68,18 @@ emitBarrier ctx object index value = do
   storedVar <- fresh "stored"
   beginBlock done [(storedVar, I64)]
   pure (OperandVar storedVar)
+
+-- | Whether an object is in the nursery of a capability. The text is the
+-- base name of the address word.
+emitInNursery :: Text -> Operand -> Operand -> LowerM Typed
+emitInNursery wordName capability object = do
+  target <- targetM
+  objectWord <- emitValue wordName I64 (PtrToInt object)
+  start <- emitValue "nursery_start" Ptr (Load Ptr (byteAddress capability (capabilityHeapStartOffset target)) (wordAlignment 1))
+  startWord <- emitValue "nursery_start_word" I64 (PtrToInt (typedOperand start))
+  offset <- emitValue "nursery_offset" I64 (Binary Xor I64 (typedOperand objectWord) (typedOperand startWord))
+  bytes <- emitValue "nursery_bytes" I64 (Load I64 (byteAddress capability (capabilityNurseryBytesOffset target)) (byteAlignment 8))
+  emitValue "young" I1 (Compare LtU I64 (typedOperand offset) (typedOperand bytes))
 
 -- | When the flag is set, collect at the safepoint of the store: spill its
 -- roots, run the collection that moves every young survivor into gen2,
@@ -163,6 +172,23 @@ callHeapCollect capability arguments afterCall = do
   beginBlock collected []
   pure result
 
+-- | The room of the heap in words, and whether it is valid. A large
+-- allocation lowers the heap limit, and the stores of an earlier
+-- reservation can then pass it, so the room is valid only when the limit is
+-- not below the heap pointer.
+--
+-- A dynamic size brings the room down to words rather than the words up to
+-- bytes: a reservation the address space cannot hold then fails the compare
+-- instead of wrapping past it into the unchecked store behind.
+emitHeapRoom :: Context -> Operand -> LowerM (Typed, Typed)
+emitHeapRoom context heapLimit = do
+  nextWord <- emitValue "heap_word" I64 (PtrToInt (contextHeap context))
+  limitWord <- emitValue "heap_end_word" I64 (PtrToInt heapLimit)
+  below <- emitValue "heap_below_limit" I1 (Compare LeU I64 (typedOperand nextWord) (typedOperand limitWord))
+  room <- emitValue "heap_room" I64 (Binary Sub I64 (typedOperand limitWord) (typedOperand nextWord))
+  roomWords <- emitValue "heap_room_words" I64 (Binary ShrU I64 (typedOperand room) (OperandLiteral (LitInt 3)))
+  pure (below, roomWords)
+
 -- | Take the words of a reservation from the current space. The fast path is
 -- the compare of the heap pointer against the heap limit and the branch
 -- alone: it keeps every root and the context in the registers they already
@@ -197,17 +223,7 @@ reserveHeap ctx env vars requiredWords words' roots rootOperands array = do
       end <- emitValue "heap_end" Ptr (PtrAdd (contextHeap context) (OperandLiteral (LitInt (8 * reserved))))
       emitValue "heap_fits" I1 (Compare LeU Ptr (typedOperand end) heapLimit)
     _ -> do
-      nextWord <- emitValue "heap_word" I64 (PtrToInt (contextHeap context))
-      limitWord <- emitValue "heap_end_word" I64 (PtrToInt heapLimit)
-      -- A large allocation lowers the heap limit, and the stores of an
-      -- earlier reservation can then pass it, so the room is valid only
-      -- when the limit is not below the heap pointer.
-      below <- emitValue "heap_below_limit" I1 (Compare LeU I64 (typedOperand nextWord) (typedOperand limitWord))
-      room <- emitValue "heap_room" I64 (Binary Sub I64 (typedOperand limitWord) (typedOperand nextWord))
-      -- A dynamic size brings the room down to words rather than the words up
-      -- to bytes: a reservation the address space cannot hold then fails the
-      -- compare instead of wrapping past it into the unchecked store behind.
-      roomWords <- emitValue "heap_room_words" I64 (Binary ShrU I64 (typedOperand room) (OperandLiteral (LitInt 3)))
+      (below, roomWords) <- emitHeapRoom context heapLimit
       eras <- eraWords
       -- The words are below the address space, so the double does not wrap.
       needed <- if eras /= 0 then typedOperand <$> emitValue "heap_reserved_words" I64 (Binary Shl I64 words' (OperandLiteral (LitInt 1))) else pure words'
