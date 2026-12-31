@@ -301,6 +301,7 @@ library
     Aihc.Cli.Hackage
     Aihc.Cli.Install
     Aihc.Cli.Install.Backend
+    Aihc.Cli.Install.ModuleTasks
     Aihc.Cli.Install.Source
     Aihc.Cli.Install.Tools
     Aihc.Cli.Install.Types
