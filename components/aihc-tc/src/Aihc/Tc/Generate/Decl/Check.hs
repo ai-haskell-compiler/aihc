@@ -22,7 +22,7 @@ import Aihc.Tc.Env (ClassInfo (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Generalize (GroupQuantification (..), collectMetaVars, generalizeAndCommit, generalizeAndCommitWithInterior, generalizeGroupAndCommit, predMetaVars, reachableMetaVars)
 import Aihc.Tc.Generate.Bind (annotateRecursiveTermOccurrences, checkPatternBinding, freeVarsDecl, freeVarsMatch, inferRhsWithLocals, replaceFunctionDeclMatches)
-import Aihc.Tc.Generate.Decl.Common (CheckedSig (..), PendingModule (..), TcBindingResult (..), TcDeclGroupResult (..), atDecl, checkInstanceHeadTypes, defaultMethodName, makeInstanceTyVarEnv, missingTypeInfo, orderTyVarsByKind, patSynRecordFields, patternBindingName, patternBindingResultName, patternSpan, peelDeclSpan, valueDeclBinderName, zonkPred)
+import Aihc.Tc.Generate.Decl.Common (CheckedSig (..), PendingModule (..), TcBindingResult (..), TcDeclGroupResult (..), atDecl, checkInstanceHeadTypes, defaultMethodName, makeInstanceTyVarEnv, missingTypeInfo, orderTyVarsByKind, patSynRecordFields, patternBindingName, patternBindingResultName, patternSpan, peelDeclSpan, valueDeclBinderName, zonkPredWithDefaultKinds)
 import Aihc.Tc.Generate.Decl.KindScheme (generalizeSchemeKinds)
 import Aihc.Tc.Generate.Decl.Instance (annotateInstanceDeclTc, annotateInstanceDeclWithPlan, methodExpectedScheme)
 import Aihc.Tc.Generate.Decl.Function (dropSchemeTypePatterns, generalizableResidualContexts, generalizableResidualPreds, reportPartialSigPred, restrictedResidualContexts, restrictedResidualPreds, rhsExprSpan, sameCtPred, solveBodyConstraintsWithOpenType, tcFunctionWithSig, tcMatchEquation)
@@ -231,7 +231,7 @@ tcRuleDecl rule = withAmbientSpan sp $ pushTcLevel $ do
             -- its source form and reports nothing.
             residualCts <- mapM zonkCt (srResidual solveResult <> inertDicts (srInerts solveResult))
             let leavesEquality = any (isEqualityPred . ctPred) residualCts
-            lhsPreds <- mapM (zonkPred . ctPred) (wcSimple lhsCts)
+            lhsPreds <- mapM (zonkPredWithDefaultKinds . ctPred) (wcSimple lhsCts)
             let leavesConcreteDictionary = any (\ct -> isConcreteClassPred (ctPred ct) && ctPred ct `elem` lhsPreds) residualCts
             residualPreds <-
               if leavesEquality || leavesConcreteDictionary
@@ -273,7 +273,7 @@ tcRuleDecl rule = withAmbientSpan sp $ pushTcLevel $ do
       _ -> False
 
     zonkCt ct = do
-      predicate <- zonkPred (ctPred ct)
+      predicate <- zonkPredWithDefaultKinds (ctPred ct)
       pure ct {ctPred = predicate}
 
     withRuleBinders binders action =
@@ -512,7 +512,7 @@ zonkSchemeKinds (Scheme inferred specified predicates body) =
   -- poly-kinded constructors, as the kind @z@ of @D \@z k q@. The kind
   -- check solves them to binders, thus they are zonked too, and the
   -- instantiation replaces them.
-  Scheme <$> mapM zonkBinder inferred <*> mapM zonkBinder specified <*> mapM zonkPred predicates <*> zonkType body
+  Scheme <$> mapM zonkBinder inferred <*> mapM zonkBinder specified <*> mapM zonkPredWithDefaultKinds predicates <*> zonkType body
   where
     zonkBinder tyVar = do
       kind <- zonkKind (tvKind tyVar)
@@ -1199,7 +1199,7 @@ zonkGlobalTermBinder key = do
   binder <- lookupTermKey key
   case binder of
     Just (TcIdBinder scheme@(Scheme inferred specified predicates body) closedness) -> do
-      predicates' <- mapM zonkPred predicates
+      predicates' <- mapM zonkPredWithDefaultKinds predicates
       body' <- zonkType body
       replaceTermKeyEnvPermanent key (TcIdBinder (keepPredDepths scheme (Scheme inferred specified predicates' body')) closedness)
     _ -> pure ()

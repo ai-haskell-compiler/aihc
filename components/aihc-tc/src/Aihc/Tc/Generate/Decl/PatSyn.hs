@@ -15,7 +15,7 @@ import Aihc.Tc.Constraint
 import Aihc.Tc.Env (CompleteSet (..), PatSynDirection (..), PatSynInfo (..), RecordHead (..))
 import Aihc.Tc.Error (TcErrorKind (..))
 import Aihc.Tc.Generalize (generalizeAndCommit)
-import Aihc.Tc.Generate.Decl.Common (CheckedSig (..), TcBindingResult (..), TcDeclGroupResult (..), patSynBinderSpan, patSynRecordFields, patternSpan, registerCheckedSig, zonkPred)
+import Aihc.Tc.Generate.Decl.Common (CheckedSig (..), TcBindingResult (..), TcDeclGroupResult (..), patSynBinderSpan, patSynRecordFields, patternSpan, registerCheckedSig, zonkPredWithDefaultKinds)
 import Aihc.Tc.Generate.Decl.Function (generalizableResidualPreds, tcFunctionWithSig)
 import Aihc.Tc.Generate.Pattern
 import Aihc.Tc.Generate.PatternBranch (solvePatternBranch)
@@ -374,7 +374,7 @@ inferPatSynLayout sp name pat argBinders = pushTcLevel $ do
       -- constraint, an equality of a GADT constructor, and a constraint
       -- whose head is a type family. An equality of two equal types says
       -- nothing.
-      provided <- filter (not . isReflexive) <$> mapM (zonkPred . ctPred) (pcGivenCts patCheck)
+      provided <- filter (not . isReflexive) <$> mapM (zonkPredWithDefaultKinds . ctPred) (pcGivenCts patCheck)
       let (argTys', resultType) = splitFunTy body (length argTys)
       pure
         ( Just
