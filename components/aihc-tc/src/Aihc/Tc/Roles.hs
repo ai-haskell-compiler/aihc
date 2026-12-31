@@ -9,6 +9,7 @@ module Aihc.Tc.Roles
     RoleFacts (..),
     tyConRoles,
     isPhantomParameter,
+    permitsPhantomRole,
     isRepresentationParameter,
     isRepresentationPredicate,
     constructorAtParameter,
@@ -70,12 +71,23 @@ phantomParameter facts visited constructor index
       case info of
         Just dataType
           | Just role <- annotatedRole dataType index -> pure (role == PhantomRole)
-          | index < length (dtiTyVars dataType) ->
-              and <$> mapM (unused (dtiTyVars dataType !! index) dataType) (dtiConstructors dataType)
-        _ -> pure False
+          | otherwise -> unusedParameter facts visited dataType index
+        Nothing -> pure False
+
+-- | Whether the constructors of a data type permit the phantom role for
+-- one parameter. The check does not read the role annotation of that
+-- parameter, so a check of the annotation can use it.
+permitsPhantomRole :: (Monad m) => RoleFacts m -> DataTypeInfo -> Int -> m Bool
+permitsPhantomRole facts = unusedParameter facts []
+
+unusedParameter :: (Monad m) => RoleFacts m -> [(TyCon, Int)] -> DataTypeInfo -> Int -> m Bool
+unusedParameter facts visited dataType index =
+  case drop index (dtiTyVars dataType) of
+    parameter : _ -> and <$> mapM (unused parameter) (dtiConstructors dataType)
+    [] -> pure False
   where
-    next = (constructor, index) : visited
-    unused parameter dataType con = case constructorAtParameter dataType index con of
+    next = (dtiTyCon dataType, index) : visited
+    unused parameter con = case constructorAtParameter dataType index con of
       Just substitution
         | not (any (mentions parameter . applySubst substitution . tvKind) (dciExTyVars con)),
           not (any (mentionsPred parameter . applySubstPred substitution) (dciTheta con)) ->
@@ -96,6 +108,10 @@ phantomUse facts visited variable ty
             | otherwise = do
                 phantom <- phantomParameter facts visited constructor index
                 if phantom then pure False else phantomUse facts visited variable argument
+      TcFunTy argument result ->
+        (||) <$> phantomUse facts visited variable argument <*> phantomUse facts visited variable result
+      TcForAllTy binder body
+        | not (mentions variable (tvKind binder)) -> phantomUse facts visited variable body
       _ -> pure True
 
 -- | The substitution from the variables of a constructor to the
