@@ -17,17 +17,16 @@ where
 import Aihc.Play.Json (Json (..))
 import Aihc.Resolve (SourceLocation (..), spanLocation)
 import Aihc.Tc (TcBindingResult (..), TcType, TcWiring, renderTcTypeInModule, tcModuleBindings)
+import Aihc.Tc.Generate.Pattern (patternBinderNames)
 import Aihc.Tc.Syntax
   ( Decl (..),
     Module (..),
-    Pattern (..),
     SourceSpan,
     UnqualifiedName (..),
     ValueDecl (..),
     knownSourceSpan,
     moduleName,
   )
-import Aihc.Tc.Syntax.Traverse (Walk (..), collected, idWalk, runCollect, walk)
 import Control.Applicative ((<|>))
 import Data.Char (isAlphaNum, isUpper)
 import Data.List (sortOn)
@@ -83,20 +82,10 @@ binding startLine = go Nothing
         DeclTc _ inner -> go span' inner
         DeclError _ inner -> go span' inner
         DeclValue (FunctionBind name _) -> [(line span', [unqualifiedNameText name])]
-        DeclValue (PatternBind _ pat _) -> [(line span', patternBinders pat)]
+        DeclValue (PatternBind _ pat _) -> [(line span', map unqualifiedNameText (patternBinderNames pat))]
         _ -> []
     line :: Maybe SourceSpan -> Int
     line = maybe 1 startLine
-
--- | The variables a pattern binds, in source order.
-patternBinders :: Pattern -> [Text]
-patternBinders =
-  runCollect (walk idWalk {walkPattern = binders})
-  where
-    binders children pat =
-      case pat of
-        PVar name -> collected [unqualifiedNameText name] *> children pat
-        _ -> children pat
 
 -- | The source with a signature line above each binding.
 withSignatures :: Text -> [Signature] -> Text
