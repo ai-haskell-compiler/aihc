@@ -47,6 +47,7 @@ import Aihc.Tc.Types (Unique (..))
 import Aihc.Util.Parallel (parallelMap)
 import Control.Monad (foldM, guard, zipWithM)
 import Control.Monad.Trans.State.Strict (State, execState, get, modify', put, runState)
+import Data.Containers.ListUtils (nubOrdOn)
 import Data.Either (isLeft, lefts, rights)
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
@@ -525,14 +526,8 @@ data Scoped = ScopedType Binder | ScopedValue Binder
 -- | The binders in scope, each name with its innermost binder, in the
 -- order of the binders.
 innermost :: [Scoped] -> [Scoped]
-innermost scope = reverse (go Set.empty (reverse scope))
+innermost scope = reverse (nubOrdOn scopedName (reverse scope))
   where
-    go seen entries =
-      case entries of
-        [] -> []
-        entry : rest
-          | Set.member (scopedName entry) seen -> go seen rest
-          | otherwise -> entry : go (Set.insert (scopedName entry) seen) rest
     scopedName entry =
       case entry of
         ScopedType binder -> binderName binder
