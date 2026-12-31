@@ -75,7 +75,7 @@ import Aihc.Resolve
     unnamedPackage,
   )
 import Aihc.Resolve.Syntax qualified as R
-import Aihc.Tc (MergeCheck (..), TcBindingResult, TcConfig, TcDiagnostic (..), TcErrorKind (..), TcSeverity (..), TcInterface (..), TcKinds, TcWiring, emptyTcInterface, mergeTcInterfaces, mkTcKinds, renderFunDepNames, renderPred, renderTcType, tcInterfaceTerms, tcModuleBindings, tcModuleDiagnostics, tcModuleSuccess, typecheckModuleSccWithInterface, typecheckModulesWithInterface)
+import Aihc.Tc (MergeCheck (..), TcBindingResult, TcConfig, TcDiagnostic (..), TcSeverity (..), TcInterface (..), TcKinds, TcWiring, emptyTcInterface, mergeTcInterfaces, mkTcKinds, renderTcErrorKind, tcInterfaceTerms, tcModuleBindings, tcModuleDiagnostics, tcModuleSuccess, typecheckModuleSccWithInterface, typecheckModulesWithInterface)
 import Aihc.Tc.Syntax qualified as TcSyntax
 import Aihc.Testing.Extensions (fixtureExtensions)
 import Aihc.Testing.Fixture (ExpectedStatus (..), Outcome (..), listFixtureFiles, parseStatus, trim, validateExtensions)
@@ -544,39 +544,6 @@ renderTcErrors results =
    in if null (trim rendered)
         then "type checker failed without diagnostics"
         else rendered
-
-renderTcErrorKind :: TcErrorKind -> String
-renderTcErrorKind errorKind =
-  case errorKind of
-    UnificationError left right _ _ ->
-      "could not match " <> renderTcType left <> " with " <> renderTcType right
-    OccursCheckError variable ty ->
-      "occurs check failed: " <> renderTcType variable <> " occurs in " <> renderTcType ty
-    UnboundVariable name ->
-      "unbound variable " <> name
-    KindMismatch expected actual ->
-      "kind mismatch: expected " <> renderTcType expected <> ", got " <> renderTcType actual
-    UnsolvedWanted predicate _ ->
-      "unsolved constraint " <> renderPred predicate
-    InjectivityLimit limit predicate ->
-      "unsolved constraint "
-        <> renderPred predicate
-        <> ". The injectivity of a type family gave no solution after "
-        <> show limit
-        <> " steps, which is the limit. If the constraint has a solution, add a type annotation that gives it."
-    TopLevelUnliftedBinding name ty ->
-      "top-level binding " <> T.unpack name <> " has unlifted type " <> renderTcType ty
-    MissingTopLevelSignature name ty ->
-      "top-level binding with no type signature: " <> T.unpack name <> " :: " <> renderTcType ty
-    RepresentationPolymorphicFunctionArgument name ty ->
-      "function argument " <> T.unpack name <> " has type " <> renderTcType ty <> " without a fixed runtime representation"
-    FunDepUnknownTyVar className name ->
-      "the functional dependency of class " <> T.unpack className <> " names " <> T.unpack name <> ", which is not a parameter of the class"
-    InstanceFunDepCoverage predicate determiners determined ->
-      "instance " <> renderPred predicate <> " does not determine " <> unwords (map T.unpack determined) <> " from " <> unwords (map T.unpack determiners)
-    InstanceFunDepConflict predicate other determiners determined ->
-      "instance " <> renderPred predicate <> " conflicts with instance " <> renderPred other <> " under the functional dependency " <> renderFunDepNames determiners determined
-    OtherError message -> message
 
 moduleGroupBindings :: [TcSyntax.Module] -> [TcBindingResult]
 moduleGroupBindings =
