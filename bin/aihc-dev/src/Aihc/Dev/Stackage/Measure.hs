@@ -38,7 +38,6 @@ import Aihc.Cli.Install
     ownModules,
     preparePackageUnit,
     primKinds,
-    renderTypeErrorKind,
     sourceDependencies,
     sourceModuleUnitsWithReexports,
     takePackageModuleUnits,
@@ -60,7 +59,7 @@ import Aihc.Parser.Instances.NFData ()
 import Aihc.Parser.Syntax (Extension (ImplicitPrelude), ImportDecl (..), Module (..), SourceSpan)
 import Aihc.Prim.Wiring (primTcConfig)
 import Aihc.Resolve (Located (..), ModuleExports, Package (..), PackageId (..), ResolveError (..), ResolveFailure (failureErrors), ResolvedModule (..), ResolvedUnit, SourceLocation (..), mkModuleSource, preparedOwnExports, resolvedBoots, resolvedModules)
-import Aihc.Tc (MergeCheck (..), TcDiagnostic (..), TcInterface, TcModuleIdentity (..), TcSeverity (..), addInstanceFacts, comparedInstanceFacts, emptyTcInterface, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
+import Aihc.Tc (MergeCheck (..), TcDiagnostic (..), TcInterface, TcModuleIdentity (..), TcSeverity (..), addInstanceFacts, comparedInstanceFacts, emptyTcInterface, factEnvWithBoots, mergeTcInterfaces, partitionTcInterfaceByModule, renderTcErrorKind, tcInterfaceInstanceFacts, tcModuleLocatedDiagnostics, typecheckImportedBoots, typecheckModuleSccWithFacts)
 import Aihc.Tc.Share (PublishedInterface (..), publishTcInterface)
 import Aihc.Th.Prepare (resolveUnitQuotes)
 import Aihc.Th.Quote (quoteImports, quoteLibraryModules)
@@ -630,7 +629,7 @@ typecheckStep context clock done below unit exports resolved = charge clock type
   evaluate (length errors)
   evaluate (rnf interface)
   case errors of
-    Located at diagnostic : _ -> pure (Left (Stop PhaseTypecheck "error" (located' at <> T.pack (renderTypeErrorKind (diagKind diagnostic)))))
+    Located at diagnostic : _ -> pure (Left (Stop PhaseTypecheck "error" (located' at <> T.pack (renderTcErrorKind (diagKind diagnostic)))))
     [] -> charge clock typecheckWriteCost $ do
       let base = unitUniqueBase package unitNames
           -- A package with no splices does not name a private value of a
