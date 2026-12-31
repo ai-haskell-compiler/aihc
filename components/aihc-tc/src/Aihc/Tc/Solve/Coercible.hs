@@ -4,6 +4,7 @@
 module Aihc.Tc.Solve.Coercible (isCoercibleClass, solveCoercible, solveCoercibleFromGivens, isRepresentationParameter, solverRoleFacts) where
 
 import Aihc.Resolve (ResolutionNamespace (..))
+import Aihc.Tc.Condition (allM)
 import Aihc.Tc.Env
 import Aihc.Tc.Kind (tcTypeKind)
 import Aihc.Tc.Match (matchTypes)
@@ -288,6 +289,7 @@ solveCoercibleWith givenRewriteList coercibleClass givens solveNested wantedLeft
     -- with a newtype that grows it needs too much time.
     decomposeArguments edges visited constructor arguments arguments' =
       allM
+        id
         [ do
             phantom <- isPhantomParameter solverRoleFacts constructor index
             representational <- Roles.isRepresentationParameter solverRoleFacts constructor index
@@ -569,13 +571,6 @@ largerThan limit start = remaining limit start < 0
         TcMetaTv {} -> []
         TcArrowTy -> []
         TcTyLit {} -> []
-
--- | Run the checks in order and stop at the first one that fails.
-allM :: [TcM Bool] -> TcM Bool
-allM [] = pure True
-allM (check : rest) = do
-  holds <- check
-  if holds then allM rest else pure False
 
 isDataFamily :: TyCon -> TcM Bool
 isDataFamily constructor = do
