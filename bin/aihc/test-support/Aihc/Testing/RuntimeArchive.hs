@@ -39,9 +39,7 @@ import Aihc.Native
     WasmSysroot (..),
     backendArchiver,
     backendCompiler,
-    handwrittenCArguments,
     hostNativeTarget,
-    runtimeOptimizationLevel,
     wasmSysroot,
   )
 import Aihc.PackagePlan (aihcRtsProvider, coreProviderSourcePath, parseSourcePackageDescription)
@@ -138,7 +136,6 @@ buildRuntimeArchiveFor target lowerTarget extraCArguments directory = do
       _ -> pure []
   let commonArguments =
         targetArguments
-          <> handwrittenCArguments runtimeOptimizationLevel
           <> runtimeCcOptions
           <> extraCArguments
           <> objectCArguments lowerTarget
