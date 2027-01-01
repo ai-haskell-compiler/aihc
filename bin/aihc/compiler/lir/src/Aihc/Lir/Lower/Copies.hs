@@ -43,12 +43,17 @@ data Weighted = Weighted
 -- Thus the end of a part does not depend on the size of the parts before
 -- it. A change in one function changes its own part, and the parts after it
 -- until the next common end. The least size is a power of two, so it stays
--- the same for almost each change of the module. It gives fewer than 32
--- parts. Each part has its size.
+-- the same for almost each change of the module. Each part has its size.
+--
+-- A module gets fewer than 32 parts. A large program gets between 32 and 128
+-- parts. With fewer parts, one capability has the last part when the others
+-- have no more work.
 splitGroups :: [Weighted] -> [(Int, [LowerM ()])]
 splitGroups weighted = go 0 [] weighted
   where
-    least = last (takeWhile (<= max 2048 (sum (map weightedSize weighted) `div` 16)) (iterate (* 2) 2048))
+    least = last (takeWhile (<= wanted) (iterate (* 2) 2048))
+    wanted = maximum [2048, min 8192 (total `div` 16), total `div` 64]
+    total = sum (map weightedSize weighted)
     go size part [] = [(size, reverse part) | not (null part)]
     go size part (group : rest)
       | size' >= 2 * least || (size' >= least && endsPart (weightedName group)) = (size', reverse part') : go 0 [] rest
