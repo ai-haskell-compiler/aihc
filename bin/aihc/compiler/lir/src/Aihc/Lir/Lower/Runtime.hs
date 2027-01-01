@@ -15,7 +15,7 @@ import Aihc.Grin.Syntax
 import Aihc.Lir.Lower.Options (FrameWord (..), LowerError (..), LowerOptions (..), LowerTarget (..), ModuleSettings (..), UnitKind (..), defaultModuleSettings, libraryOptions)
 import Aihc.Lir.Lower.Layout (ApplyShape, capabilityReplaySlotsOffset, enterStubSymbol, finishedSymbol, headerPointerTag, infoBackendEntryIndex, infoFrameKindByte, infoNeedsEvalByte, infoNextOffset, infoObjectKindByte, infoRemainingArityByte, needsEvalEnter, needsEvalFollow, runtimeObjectClosure, runtimeObjectIndirection, slotAddress)
 import Aihc.Lir.Lower.Env (LowerEnv (..))
-import Aihc.Lir.Lower.Monad (Context (..), Helper (..), LowerM, LowerState (..), LowerUnit (..), Typed (..), UnitState (..), beginBlock, beginColdBlock, contextOperands, contextTypes, emit, emitValue, externItems, failWith, finishFunction, fresh, freshContext, freshLabel, getsUnit, pointerTagsM, setContext, targetM, terminate, wordType)
+import Aihc.Lir.Lower.Monad (Context (..), Helper (..), LowerM, LowerState (..), LowerUnit (..), Typed (..), UnitState (..), beginBlock, beginColdBlock, contextFunction, contextOperands, contextTypes, emit, emitValue, externItems, failWith, finishFunction, fresh, freshLabel, getsUnit, pointerTagsM, setContext, targetM, terminate, wordType)
 import Aihc.Lir.Lower.BuildEnv (initialLowerState, lowerEnvironment)
 import Aihc.Lir.Lower.Helper (applyFrameInfoSymbol, firstWordType, helperSymbol, requireHelper, runtimeShapeHelpers, sharedWithEnumeration)
 import Aihc.Lir.Lower.Object (callRuntime, capabilityOperand, chunkEnd, eraWords, heapInfoTable, loadContext, loadHeapContext, loadHeapLimit, loadInfoByte, loadInfoCode, loadInfoFieldCount, loadObjectInfo, loadPointerTag, loadSlot, loadSlotDependent, loadStackLimit, pointerAddress, storeContext, storeEra, storeSlot)
@@ -145,11 +145,9 @@ generateHelper env helper =
         emit [] (Store I64 (OperandLiteral (LitInt 1)) (byteAddress (OperandLiteral (LitSymbol finishedSymbol)) 0) (byteAlignment 8))
       terminate (Return [])
       finishFunction symbol Internal [] [] AihcConvention
-    HelperContinue shape -> do
-      (context, contextParameters) <- freshContext
+    HelperContinue shape -> contextFunction symbol Internal $ \context -> do
       continuation <- fresh "continuation"
       values <- forM shape $ \ty -> (,ty) <$> fresh "value"
-      beginBlock (Label "entry") []
       terminate (Jump (Target (Label "loop") [OperandVar continuation]))
       current <- fresh "current"
       beginBlock (Label "loop") [(current, Ptr)]
@@ -197,17 +195,15 @@ generateHelper env helper =
             (contextOperands entered <> (OperandVar current : [OperandVar var | (var, _) <- values]))
             (Signature (contextTypes <> (Ptr : shape)) [] AihcConvention)
         )
-      finishFunction symbol Internal (contextParameters <> ((continuation, Ptr) : values)) [] AihcConvention
-    HelperApply groups -> do
+      pure ((continuation, Ptr) : values)
+    HelperApply groups -> contextFunction symbol linkage $ \context -> do
       target <- targetM
       let word = toInteger (lowerWordSize target)
           count = length groups
-      (context, contextParameters) <- freshContext
       function <- fresh "function"
       continuation <- fresh "continuation"
       valueGroups <- forM groups (mapM (\(ty, _) -> (,ty) <$> fresh "value"))
       let values = concat valueGroups
-      beginBlock (Label "entry") []
       arguments <- if null values then pure (OperandLiteral LitNull) else typedOperand <$> emitValue "arguments" Ptr (StackAlloc (toInteger (8 * length values)) (byteAlignment 8))
       continuationSlot <- typedOperand <$> emitValue "slot" Ptr (StackAlloc word (wordAlignment 1))
       terminate (Jump (Target (Label "loop") [OperandVar function]))
@@ -309,31 +305,28 @@ generateHelper env helper =
         storeSlot AnyRegion ty (OperandVar var) arguments (toInteger (8 * index))
       capability <- capabilityOperand context
       applySlow capability context current continuation continuationSlot arguments count (length values)
-      finishFunction symbol linkage (contextParameters <> ((function, Ptr) : (continuation, Ptr) : values)) [] AihcConvention
+      pure ((function, Ptr) : (continuation, Ptr) : values)
     -- The frame applies the function that arrives to the groups it holds,
     -- with the parent as the continuation.
     HelperApplyFrame groups -> do
       continuationInfoItems (ContinuationSpec (applyFrameInfoSymbol groups) symbol ((Ptr, True) : concat groups) [Ptr] ContinuationFrameNormal)
-      (context, contextParameters) <- freshContext
-      parent <- fresh "parent"
-      values <- forM (concat groups) $ \(ty, _) -> (,ty) <$> fresh "value"
-      applied <- fresh "applied"
-      beginBlock (Label "entry") []
-      apply <- requireHelper (HelperApply groups)
-      terminate (TailCall apply (contextOperands context <> (OperandVar applied : OperandVar parent : [OperandVar var | (var, _) <- values])))
-      finishFunction symbol Internal (contextParameters <> ((parent, Ptr) : values <> [(applied, Ptr)])) [] AihcConvention
+      contextFunction symbol Internal $ \context -> do
+        parent <- fresh "parent"
+        values <- forM (concat groups) $ \(ty, _) -> (,ty) <$> fresh "value"
+        applied <- fresh "applied"
+        apply <- requireHelper (HelperApply groups)
+        terminate (TailCall apply (contextOperands context <> (OperandVar applied : OperandVar parent : [OperandVar var | (var, _) <- values])))
+        pure ((parent, Ptr) : values <> [(applied, Ptr)])
     -- The roots are the arguments that the replay info table names. Every
     -- other argument does not move. The function makes its reservation again
     -- when it runs.
-    HelperCollectReplay shape -> do
+    HelperCollectReplay shape -> contextFunction symbol linkage $ \context -> do
       target <- targetM
-      (context, contextParameters) <- freshContext
       values <- forM shape $ \ty -> (,ty) <$> fresh "value"
       info <- fresh "info"
       code <- fresh "code"
       srt <- fresh "srt"
       words' <- fresh "words"
-      beginBlock (Label "entry") []
       capability <- capabilityOperand context
       let slots = capabilityReplaySlotsOffset target
       emit [] (Store Code (OperandVar code) (slotAddress AnyRegion capability slots) (byteAlignment 8))
@@ -356,41 +349,33 @@ generateHelper env helper =
       collected <- loadContext capability
       enter <- requireHelper (HelperReplayEntry shape)
       terminate (TailCall enter (contextOperands collected))
-      finishFunction symbol linkage (contextParameters <> values <> [(code, Code), (srt, Ptr), (words', I64), (info, Ptr)]) [] AihcConvention
-    HelperReplayEntry shape -> do
+      pure (values <> [(code, Code), (srt, Ptr), (words', I64), (info, Ptr)])
+    HelperReplayEntry shape -> contextFunction symbol linkage $ \context -> do
       target <- targetM
-      (context, contextParameters) <- freshContext
-      beginBlock (Label "entry") []
       capability <- capabilityOperand context
       let slots = capabilityReplaySlotsOffset target
       arguments <- forM (zip [1 :: Int ..] shape) $ \(index, ty) ->
         typedOperand <$> loadSlot AnyRegion "argument" ty capability (slots + toInteger (8 * index))
       code <- emitValue "code" Code (Load Code (slotAddress AnyRegion capability slots) (byteAlignment 8))
       terminate (TailCallIndirect (typedOperand code) (contextOperands context <> arguments) (Signature (contextTypes <> shape) [] AihcConvention))
-      finishFunction symbol linkage contextParameters [] AihcConvention
-    HelperEvaluated -> do
-      (context, contextParameters) <- freshContext
+      pure []
+    HelperEvaluated -> contextFunction symbol linkage $ \context -> do
       value <- fresh "value"
       continuation <- fresh "continuation"
-      beginBlock (Label "entry") []
       setContext context
       compileEvaluated (OperandVar value) (OperandVar continuation)
-      finishFunction symbol linkage (contextParameters <> [(value, Ptr), (continuation, Ptr)]) [] AihcConvention
-    HelperPushEval shape -> do
-      (context, contextParameters) <- freshContext
+      pure [(value, Ptr), (continuation, Ptr)]
+    HelperPushEval shape -> contextFunction symbol linkage $ \context -> do
       value <- fresh "value"
       info <- fresh "info"
       fields <- forM shape $ \ty -> (,ty) <$> fresh "field"
-      beginBlock (Label "entry") []
       pushEval HelperEvalSlow context value info fields
-      finishFunction symbol linkage (contextParameters <> [(value, Ptr), (info, infoType)] <> fields) [] AihcConvention
+      pure ([(value, Ptr), (info, infoType)] <> fields)
     -- See 'compileForce'.
-    HelperForce update shape -> do
-      (context, contextParameters) <- freshContext
+    HelperForce update shape -> contextFunction symbol linkage $ \context -> do
       value <- fresh "value"
       info <- fresh "info"
       fields <- forM shape $ \ty -> (,ty) <$> fresh "field"
-      beginBlock (Label "entry") []
       -- A thunk that no thread claimed is the usual object. The byte is read
       -- without a mask of the header, as in 'compileIfWhnfWith'. A header
       -- with a tag bit does not give the byte of such a thunk.
@@ -452,7 +437,7 @@ generateHelper env helper =
       jumpToFrame frameEntry context stack [word]
       beginBlock evalLabel []
       pushEval (if update == EvalSingleEntry then HelperEvalSingleEntry else HelperEval) context value info fields
-      finishFunction symbol linkage (contextParameters <> [(value, Ptr), (info, infoType)] <> fields) [] AihcConvention
+      pure ([(value, Ptr), (info, infoType)] <> fields)
     _ -> failWith (LowerUnsupportedExpression "internal: shared helper requested a local definition")
   where
     symbol = helperSymbol helper
