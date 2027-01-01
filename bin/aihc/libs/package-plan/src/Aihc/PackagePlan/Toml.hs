@@ -93,12 +93,7 @@ insertAt key value = go key
           case Map.lookup name table of
             Nothing -> Right (Map.insert name value table)
             Just _ -> Left ("the key " <> renderDottedKey key <> " is defined two times")
-        name : rest ->
-          case Map.findWithDefault (Table Map.empty) name table of
-            Table inner -> do
-              inner' <- go rest inner
-              Right (Map.insert name (Table inner') table)
-            _ -> Left ("the key " <> renderDottedKey key <> " is in a value that is not a table")
+        name : rest -> inTable ("the key " <> renderDottedKey key <> " is in a value that is not a table") name (go rest) table
 
 -- | Make sure that the tables of a header exist.
 ensureTable :: [Text] -> Table -> Either String Table
@@ -107,12 +102,17 @@ ensureTable header = go header
     go parts table =
       case parts of
         [] -> Right table
-        name : rest ->
-          case Map.findWithDefault (Table Map.empty) name table of
-            Table inner -> do
-              inner' <- go rest inner
-              Right (Map.insert name (Table inner') table)
-            _ -> Left ("the table " <> renderDottedKey header <> " has the name of a value that is not a table")
+        name : rest -> inTable ("the table " <> renderDottedKey header <> " has the name of a value that is not a table") name (go rest) table
+
+-- | Change the table with a name, which the function makes if it does not
+-- exist. The first argument is the error when the name has another value.
+inTable :: String -> Text -> (Table -> Either String Table) -> Table -> Either String Table
+inTable notATable name change table =
+  case Map.findWithDefault (Table Map.empty) name table of
+    Table inner -> do
+      inner' <- change inner
+      Right (Map.insert name (Table inner') table)
+    _ -> Left notATable
 
 renderDottedKey :: [Text] -> String
 renderDottedKey = intercalate "." . map (T.unpack . renderKey)

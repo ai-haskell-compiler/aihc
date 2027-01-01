@@ -12,7 +12,7 @@ module FcGolden
   )
 where
 
-import Aihc.Fc (DemandRewrites (..), FcDesugarResult (..), InlinePolicy (..), Pass (..), PassEnv (..), PassReport (..), Program (..), SplitScope (..), SumResults (..), declaredHome, decodeProgram, encodeProgram, growPolicy, lintProgram, mergePrograms, parseProgram, remarkRecord, renderParseError, renderProgram, renderRecord, runGraftedPasses, runPasses, shrinkPolicy)
+import Aihc.Fc (DemandRewrites (..), FcDesugarResult (..), InlinePolicy (..), Pass (..), PassEnv (..), PassReport (..), Program (..), SplitScope (..), SumResults (..), declaredHome, decodeProgram, encodeProgram, growPolicy, lintProgram, mergePrograms, parseProgram, quickPolicy, remarkRecord, renderParseError, renderProgram, renderRecord, runGraftedPasses, runPasses, shrinkPolicy)
 import Aihc.Fc.Interface (Grafted (..), defaultInterfacePolicy, exposeInterfaceHelpers, graftIndexed, interfaceIndex, moduleInterface, stripInterfaces)
 import Aihc.Json.Decode qualified as D
 import Aihc.Json.Value qualified as J
@@ -219,7 +219,8 @@ parsePass value =
       case name of
         "shrink" -> pure shrinkPolicy
         "grow" -> pure growPolicy
-        _ -> D.failDecode "an inline policy must be shrink or grow"
+        "quick" -> pure quickPolicy
+        _ -> D.failDecode "an inline policy must be shrink, quick, or grow"
 
 parseModules :: J.Value -> D.Decoder [Text]
 parseModules = D.list (\item -> case item of J.String t -> pure t; _ -> D.failDecode "each module must be a string")

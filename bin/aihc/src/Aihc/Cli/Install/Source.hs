@@ -142,10 +142,10 @@ import Data.Foldable (toList)
 import Data.Graph (scc)
 import Data.IntMap.Strict qualified as IntMap
 import Data.IntSet qualified as IntSet
-import Data.List (foldl', intercalate, nub, nubBy, partition, sortOn)
+import Data.List (find, foldl', intercalate, nub, nubBy, partition, sortOn)
 import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
+import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe, maybeToList)
 import Data.Monoid (Sum)
 import Data.MonoidMap (MonoidMap)
 import Data.MonoidMap qualified as MonoidMap
@@ -208,29 +208,19 @@ primKinds = mkTcKinds . primTcWiring
 
 packagePrimIdentity :: Package -> ModuleExports -> PackageId
 packagePrimIdentity resolvePackage dependencyExports =
-  fromMaybe (PackageId "aihc-prim") $
-    if packageName resolvePackage == "aihc-prim"
-      then Just (packageId resolvePackage)
-      else
-        listToMaybe
-          [ dependencyIdentity
-          | ModuleKey (Package dependencyName dependencyIdentity) _ <- moduleExportKeys dependencyExports,
-            dependencyName == "aihc-prim"
-          ]
+  primIdentityAmong resolvePackage [dependency | ModuleKey dependency _ <- moduleExportKeys dependencyExports]
 
 -- | The identity of the primitive package among the dependencies of a
 -- package, as 'packagePrimIdentity' finds it among the exports.
 dependencyPrimIdentity :: Package -> [InstalledPackage] -> PackageId
 dependencyPrimIdentity resolvePackage dependencies =
-  fromMaybe (PackageId "aihc-prim") $
-    if packageName resolvePackage == "aihc-prim"
-      then Just (packageId resolvePackage)
-      else
-        listToMaybe
-          [ PackageId (packageManifestUnitId (installedManifest dependency))
-          | dependency <- dependencies,
-            installedName dependency == "aihc-prim"
-          ]
+  primIdentityAmong resolvePackage [Package (installedName dependency) (PackageId (packageManifestUnitId (installedManifest dependency))) | dependency <- dependencies]
+
+-- | The identity of the first primitive package among a package and its
+-- dependencies.
+primIdentityAmong :: Package -> [Package] -> PackageId
+primIdentityAmong resolvePackage dependencies =
+  maybe (PackageId "aihc-prim") packageId (find ((== "aihc-prim") . packageName) (resolvePackage : dependencies))
 
 -- | The imports of a unit without duplicates, with the modules that the
 -- compiler uses itself. Almost all of the result is these modules, thus the
@@ -380,10 +370,7 @@ parseSource warn headerDir root versions fileInfo = do
       parsedFileDeps = deps
     } <-
     parseInterfaceBytes headerDir root versions fileInfo bytes
-  let (cppWarnings, cppErrors) = partition isCppWarning cppDiagnostics
-  mapM_ (warn . renderHumanDiagnostic) cppWarnings
-  unless (null cppErrors) $
-    ioError (userError ("Preprocess failed:\n" <> concatMap renderHumanDiagnostic cppErrors))
+  checkCppDiagnostics warn cppDiagnostics
   -- The effective extensions of the module: the cabal default extensions,
   -- the language edition and the module's own pragmas folded into one set.
   -- Name resolution and the type checker take that set as data, so neither
@@ -461,6 +448,14 @@ parseSource warn headerDir root versions fileInfo = do
         }
   pure (source, modu, sourceText)
 
+-- | Show the CPP warnings, and stop if CPP gave an error.
+checkCppDiagnostics :: (String -> IO ()) -> [Diagnostic] -> IO ()
+checkCppDiagnostics warn diagnostics = do
+  let (cppWarnings, cppErrors) = partition isCppWarning diagnostics
+  mapM_ (warn . renderHumanDiagnostic) cppWarnings
+  unless (null cppErrors) $
+    ioError (userError ("Preprocess failed:\n" <> concatMap renderHumanDiagnostic cppErrors))
+
 -- | Parse the boot file of a module: the boot file record and the parse
 -- diagnostics of the boot file. The last argument is the name of the
 -- module. The first argument shows the CPP warnings.
@@ -475,10 +470,7 @@ parseBoot warn headerDir root versions name fileInfo = do
       parsedFileDeps = deps
     } <-
     parseInterfaceBytes headerDir root versions fileInfo bytes
-  let (cppWarnings, cppErrors) = partition isCppWarning cppDiagnostics
-  mapM_ (warn . renderHumanDiagnostic) cppWarnings
-  unless (null cppErrors) $
-    ioError (userError ("Preprocess failed:\n" <> concatMap renderHumanDiagnostic cppErrors))
+  checkCppDiagnostics warn cppDiagnostics
   let imports = [(importDeclPackage importDecl, importDeclModule importDecl) | importDecl <- importDecls]
       sourceImports = [importDeclModule importDecl | importDecl <- importDecls, isJust (importDeclSourcePragma importDecl)]
       implicitPrelude = [(Nothing, "Prelude") | ImplicitPrelude `elem` extensions]

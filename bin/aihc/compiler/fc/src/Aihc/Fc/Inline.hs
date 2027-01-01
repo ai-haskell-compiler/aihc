@@ -137,7 +137,11 @@ data InlinePolicy = InlinePolicy
     -- | Whether the callees of a copy are candidates at each depth. See
     -- 'decideValue'. Without it, only the references of a value and
     -- their callees are candidates.
-    policyDeepCandidates :: !Bool
+    policyDeepCandidates :: !Bool,
+    -- | Whether the pass first puts each closed dictionary application at
+    -- its uses. See 'expandDictionaries'. Without it, the program keeps one
+    -- shared value for each such dictionary.
+    policyExpandDictionaries :: !Bool
   }
   deriving (Eq, Show)
 
@@ -162,7 +166,8 @@ shrinkPolicy =
       policyExemptSlack = 0,
       policyWalkImported = True,
       policyOfferedBodies = True,
-      policyDeepCandidates = False
+      policyDeepCandidates = False,
+      policyExpandDictionaries = True
     }
 
 -- | The shrinking policy without a walk of the copies of the values of
@@ -176,8 +181,19 @@ shrinkPolicy =
 -- use a better copy, so the walk gives little at @-O0@. The plans that
 -- run more passes keep the walk: at @-O1@, the base library did not
 -- compile faster without it.
+--
+-- The policy also keeps the shared value of each closed dictionary. No later
+-- pass of @-O0@ makes a specialized copy for a dictionary or lifts a
+-- constant. Thus a copy of the application at each use only makes more code,
+-- and the program builds the dictionary again at each use.
 quickPolicy :: InlinePolicy
-quickPolicy = shrinkPolicy {policyName = "quick", policyWalkImported = False, policyOfferedBodies = False}
+quickPolicy =
+  shrinkPolicy
+    { policyName = "quick",
+      policyWalkImported = False,
+      policyOfferedBodies = False,
+      policyExpandDictionaries = False
+    }
 
 -- | Accept a site that makes the program larger, within the limits.
 --
@@ -232,7 +248,8 @@ growPolicy =
       policyExemptSlack = 1024,
       policyWalkImported = True,
       policyOfferedBodies = True,
-      policyDeepCandidates = False
+      policyDeepCandidates = False,
+      policyExpandDictionaries = True
     }
 
 -- | The growing policy of @-O2@, with a larger reducing site limit.
@@ -299,9 +316,10 @@ data InlineReport = InlineReport
 inlineProgramWith :: PackageId -> InlineConfig -> Offers -> Map Name Expr -> Program -> (Program, Map Name Expr, InlineReport)
 inlineProgramWith primPackage config offers unfoldings program =
   let env = typeEnvFromProgram primPackage program
-      dictionaryExpanded = expandDictionaries (programDecls program)
+      expandsDictionaries = policyExpandDictionaries (inlinePolicy config)
+      dictionaryExpanded = (if expandsDictionaries then expandDictionaries else id) (programDecls program)
       (lifted, supply1) = expandConstructorWrappers (maxLocalUnique program + 1) dictionaryExpanded
-      (expandedUnfoldings, supply0) = runState (traverse (expandWrappersIn lifted . expandDictionariesIn (programDecls program)) unfoldings) supply1
+      (expandedUnfoldings, supply0) = runState (traverse (expandWrappersIn lifted . (if expandsDictionaries then expandDictionariesIn (programDecls program) else id)) unfoldings) supply1
       state0 = initialInliner config env offers lifted expandedUnfoldings supply0
       final = runRounds config (inlineRounds config) state0
       decls = rebuildDecls lifted final

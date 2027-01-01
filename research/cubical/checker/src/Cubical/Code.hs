@@ -16,9 +16,12 @@ import Cubical.Core (Mode (..), Name)
 import Data.List (find)
 
 data Program = Program
-  { -- | The definitions that can run.
+  { -- | The usual definitions that can run.
     programDefinitions :: [(Name, Code)],
-    -- | The usual constructors, with the mode of each argument.
+    -- | The definitions of univalent code. A usual value never contains a
+    -- function of these definitions.
+    programUnivalent :: [(Name, Code)],
+    -- | The constructors, with the mode of each argument.
     programConstructors :: [(Name, [Mode])]
   }
 
@@ -97,7 +100,7 @@ runCode :: Program -> Code -> String
 runCode program = display False . evaluate []
   where
     -- Each definition has one value, thus the program evaluates it one time.
-    values = [(name, evaluate [] code) | (name, code) <- programDefinitions program]
+    values = [(name, evaluate [] code) | (name, code) <- programDefinitions program <> programUnivalent program]
 
     evaluate locals code =
       case code of

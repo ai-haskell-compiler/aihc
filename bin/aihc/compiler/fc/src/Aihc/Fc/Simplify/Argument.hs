@@ -52,6 +52,7 @@ import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.MonoidMap qualified as MonoidMap
 import Data.Set (Set)
 import Data.Set qualified as Set
+import Data.Text (Text)
 
 -- | A primitive call with an effect whose arguments are all copiable,
 -- such as the write of a state token. A copy of it in each alternative of
@@ -301,15 +302,24 @@ bindCheapCases env expr
       pure ([\inner -> ExCase scrutinee (Just (Binder name ty)) (Alt AltDefault [] [] inner NE.:| [])], ExVar name)
   | (ExVar con, args) <- collectSpine expr,
     isConstructorName con,
-    any (either (const False) (hasCheapCase env)) args = do
-      bound <- mapM argument args
-      pure (concatMap fst bound, rebuildSpine (ExVar con) (map snd bound))
+    any (either (const False) (hasCheapCase env)) args =
+      bindArguments (bindCheapCases env) expr
   | otherwise = pure ([], expr)
-  where
-    argument arg =
-      case arg of
-        Left _ -> pure ([], arg)
-        Right value -> fmap Right <$> bindCheapCases env value
+
+-- | Apply an action to each value argument of an application. The result
+-- has what the action took out of the arguments, in order, and the
+-- application of the new arguments.
+bindArguments :: (Expr -> SimplM ([outside], Expr)) -> Expr -> SimplM ([outside], Expr)
+bindArguments action expr = do
+  let (headExpr, args) = collectSpine expr
+  bound <- mapM (either (\ty -> pure ([], Left ty)) (fmap (fmap Right) . action)) args
+  pure (concatMap fst bound, rebuildSpine headExpr (map snd bound))
+
+-- | Bind an expression of the given type to a fresh local name.
+bindFresh :: Text -> Type -> Expr -> SimplM ([Bind], Expr)
+bindFresh hint ty value = do
+  name <- freshLocal (Name hint SortValue (OriginLocal (Unique 0)))
+  pure ([Bind (Binder name ty) value], ExVar name)
 
 -- | A cheap case as the scrutinee of the case that evaluates it: the
 -- values of its alternatives bind their own cheap cases.
@@ -561,20 +571,13 @@ floatPrimitiveArgument env call types arguments
 -- application is made instead of when it is evaluated.
 bindLazyPrimitives :: Simpl -> Expr -> SimplM ([Bind], Expr)
 bindLazyPrimitives env expr
-  | hasLazyPrimitive (spEnv env) expr,
-    (ExVar con, args) <- collectSpine expr = do
-      bound <- mapM argument args
-      pure (concatMap fst bound, rebuildSpine (ExVar con) (map snd bound))
+  | hasLazyPrimitive (spEnv env) expr = bindArguments argument expr
   | otherwise = pure ([], expr)
   where
-    argument arg =
-      case arg of
-        Left ty -> pure ([], Left ty)
-        Right value
-          | Just ty <- safePrimitiveCall (spEnv env) value -> do
-              name <- freshLocal (Name "argument" SortValue (OriginLocal (Unique 0)))
-              pure ([Bind (Binder name ty) value], Right (ExVar name))
-          | otherwise -> fmap Right <$> bindLazyPrimitives env value
+    argument value =
+      case safePrimitiveCall (spEnv env) value of
+        Just ty -> bindFresh "argument" ty value
+        Nothing -> bindLazyPrimitives env value
 
 -- | An argument that is a case that only binds the value of a safe
 -- primitive call for a constructor, as the constructor with the call as
@@ -630,19 +633,8 @@ forcedField env field
 -- path that does not evaluate the constructor. The caller makes sure
 -- with 'forcedFirst' that every path evaluates it before any effect.
 bindForcedFields :: Simpl -> Expr -> SimplM ([Bind], Expr)
-bindForcedFields env expr =
-  case collectSpine expr of
-    (headExpr, args) -> do
-      bound <- mapM field args
-      pure (concatMap fst bound, rebuildSpine headExpr (map snd bound))
-  where
-    field arg =
-      case arg of
-        Right value
-          | Just ty <- forcedField (spEnv env) value -> do
-              name <- freshLocal (Name "field" SortValue (OriginLocal (Unique 0)))
-              pure ([Bind (Binder name ty) value], Right (ExVar name))
-        _ -> pure ([], arg)
+bindForcedFields env =
+  bindArguments (\value -> maybe (pure ([], value)) (\ty -> bindFresh "field" ty value) (forcedField (spEnv env) value))
 
 -- | The lazy lets in front of a constructor application in the
 -- right-hand side of a lazy let, and the constructor application:
@@ -702,20 +694,13 @@ lazyWorkField env field =
 -- value. In the example, a thunk of @lr0items tables@ would otherwise
 -- keep every table alive.
 bindLazyFields :: Simpl -> Expr -> SimplM ([Bind], Expr)
-bindLazyFields env expr =
-  case collectSpine expr of
-    (headExpr, args) -> do
-      bound <- mapM field args
-      pure (concatMap fst bound, rebuildSpine headExpr (map snd bound))
+bindLazyFields env = bindArguments field
   where
-    field arg =
-      case arg of
-        Right value
-          | lazyWorkField env value,
-            Just ty <- exprType (spEnv env) value -> do
-              name <- freshLocal (Name "field" SortValue (OriginLocal (Unique 0)))
-              pure ([Bind (Binder name ty) value], Right (ExVar name))
-        _ -> pure ([], arg)
+    field value
+      | lazyWorkField env value,
+        Just ty <- exprType (spEnv env) value =
+          bindFresh "field" ty value
+      | otherwise = pure ([], value)
 
 -- | Whether an expression evaluates a name on every path before any
 -- effect, and before anything that can fail. The path can go through

@@ -14,7 +14,7 @@ import Aihc.Grin.Cps (ContinuationFrameKind (..))
 import Aihc.Grin.Syntax
 import Aihc.Lir.Lower.Options (LowerError (..), LowerTarget (..))
 import Aihc.Lir.Lower.Layout (ApplyShape, globalSymbol, repType)
-import Aihc.Lir.Lower.Monad (FunctionCtx (..), Helper (..), LowerM, Typed (..), ValueEnv, addressAsCode, beginBlock, coerce, contextOperands, emit, emitItem, emitValue, failWith, finishFunction, fresh, freshContext, materialize, pointerValue, requireExtern, requireExternData, staticPointer, targetM, terminate)
+import Aihc.Lir.Lower.Monad (FunctionCtx (..), Helper (..), LowerM, Typed (..), ValueEnv, addressAsCode, beginBlock, coerce, contextFunction, contextOperands, emit, emitItem, emitValue, failWith, finishFunction, fresh, materialize, pointerValue, requireExtern, requireExternData, staticPointer, targetM, terminate)
 import Aihc.Lir.Lower.Helper (requireHelper)
 import Aihc.Lir.Lower.Object (callRuntime, callSynced, capabilityOperand, currentCapability, loadContext, loadSlot, reloadHeap, storeContext, storeSlot, syncCapability)
 import Aihc.Lir.Lower.Info (ContinuationSpec (..), continuationInfoItems, useSrt)
@@ -165,19 +165,18 @@ callbackStopFunction :: Symbol -> Symbol -> GrinForeignSignature -> LowerM ()
 callbackStopFunction info stop signature = do
   let resultTypes = map repType (grinForeignCallResultReps signature)
   continuationInfoItems (ContinuationSpec info stop [(Ptr, True)] resultTypes ContinuationFrameStop)
-  (context, contextParameters) <- freshContext
-  parent <- fresh "parent"
-  values <- mapM (\ty -> (,ty) <$> fresh "result") resultTypes
-  beginBlock (Label "entry") []
-  result <- case values of
-    [(value, ty)] -> coerce I64 (Typed (OperandVar value) ty)
-    [] -> pure (OperandLiteral (LitInt 0))
-    _ -> failWith (LowerUnsupportedExpression "a callback has too many results")
-  capability <- capabilityOperand context
-  storeContext capability context
-  _ <- callRuntime "aihc_callback_return" [Ptr, I64] [] [capability, result]
-  terminate (Return [])
-  finishFunction stop Internal (contextParameters <> ((parent, Ptr) : values)) [] AihcConvention
+  contextFunction stop Internal $ \context -> do
+    parent <- fresh "parent"
+    values <- mapM (\ty -> (,ty) <$> fresh "result") resultTypes
+    result <- case values of
+      [(value, ty)] -> coerce I64 (Typed (OperandVar value) ty)
+      [] -> pure (OperandLiteral (LitInt 0))
+      _ -> failWith (LowerUnsupportedExpression "a callback has too many results")
+    capability <- capabilityOperand context
+    storeContext capability context
+    _ <- callRuntime "aihc_callback_return" [Ptr, I64] [] [capability, result]
+    terminate (Return [])
+    pure ((parent, Ptr) : values)
 
 -- | A C function that runs a Haskell callback. The enter action fills the
 -- callback frame: the capability, the closure, and the stop frame.

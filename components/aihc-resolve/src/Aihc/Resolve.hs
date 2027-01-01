@@ -129,7 +129,7 @@ import Aihc.Resolve.Syntax.Traverse (Walk (..), Walkable (..), collectResolution
 import Aihc.Resolve.Types
 import Aihc.Resolve.Warning (WarningInput (..), moduleWarnings)
 import Control.Applicative ((<|>))
-import Control.Monad (foldM, mapAndUnzipM)
+import Control.Monad (foldM, forM, mapAndUnzipM)
 import Data.Char (isAlpha, isUpper)
 import Data.Either (partitionEithers)
 import Data.Functor.Identity (Identity (..))
@@ -1199,13 +1199,7 @@ resolveForeignDecl termDefinition foreignDecl = do
 
 resolveClassDecl :: ClassDecl -> ResolveM R.ClassDecl
 resolveClassDecl classDecl = do
-  scope <- currentScope
-  declSpan <- currentSpan
-  let resolveHeadName name =
-        let rendered = unqualifiedNameOccurrence name
-            span' = declKeywordNameSpan "class " declSpan rendered
-         in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
-  head' <- resolveBinderHeadKinds resolveHeadName (classDeclHead classDecl)
+  head' <- resolveDeclarationHead "class " (classDeclHead classDecl)
   context' <- traverse (mapM resolveType) (classDeclContext classDecl)
   let headVariables = Set.fromList (map tyVarBinderName (binderHeadParams (classDeclHead classDecl)))
   items' <- withHeadTypeVariables headVariables (mapM resolveClassDeclItem (classDeclItems classDecl))
@@ -2347,12 +2341,16 @@ resolveRecordConWildcardFields sp conName fields wildcard = do
   where
     fieldPun fieldName = do
       value <- resolveTermUse (Name Nothing NameVarId fieldName (fromMaybe noSourceSpan sp))
-      pure
-        R.RecordField
-          { R.recordFieldName = R.mkName Nothing NameVarId fieldName,
-            R.recordFieldValue = R.EVar value,
-            R.recordFieldPun = True
-          }
+      pure (punnedField fieldName (R.EVar value))
+
+-- | A field of a record wildcard, as a pun.
+punnedField :: Text -> a -> R.RecordField a
+punnedField fieldName value =
+  R.RecordField
+    { R.recordFieldName = R.mkName Nothing NameVarId fieldName,
+      R.recordFieldValue = value,
+      R.recordFieldPun = True
+    }
 
 resolveDoStmts :: DoQualifier -> [DoStmt Expr] -> ResolveM (Binders, [R.DoStmt R.Expr])
 resolveDoStmts qualifier = resolveInOrder (resolveDoStmt qualifier)
@@ -3236,11 +3234,7 @@ bindPattern pat =
         pure (scope, R.PSourceSpan ann inner')
     PVar name -> do
       sp <- currentSpan
-      entity <- freshLocal
-      let key = unqualifiedNameOccurrence name
-      warnShadowing (knownSourceSpan (unqualifiedNameSourceSpan name) <|> sp) key
-      name' <- resolveUnqualifiedNameTo sp ResolutionNamespaceTerm (Found entity) name
-      pure (termBinder key entity, R.PVar name')
+      fmap R.PVar <$> bindPatternVariable sp name
     PTypeBinder binder -> do
       entity <- freshLocal
       binder' <- resolveTyVarBinderKind binder
@@ -3287,11 +3281,7 @@ bindPattern pat =
       pure (noBinders, fromParserPattern pat)
     PAs alias inner -> do
       here <- currentSpan
-      let aliasKey = unqualifiedNameOccurrence alias
-      aliasEntity <- freshLocal
-      warnShadowing (knownSourceSpan (unqualifiedNameSourceSpan alias) <|> spanStartNameSpan here aliasKey) aliasKey
-      alias' <- resolveUnqualifiedNameTo (spanStartNameSpan here aliasKey) ResolutionNamespaceTerm (Found aliasEntity) alias
-      let aliasScope = termBinder aliasKey aliasEntity
+      (aliasScope, alias') <- bindPatternVariable (spanStartNameSpan here (unqualifiedNameOccurrence alias)) alias
       -- A view pattern in the inner pattern sees the alias.
       (innerScope, inner') <- extendBinders aliasScope (bindPattern inner)
       pure (joinBinders innerScope aliasScope, R.PAs alias' inner')
@@ -3314,25 +3304,10 @@ bindPattern pat =
           )
           fields
       wildcardEntries <- bindRecordWildcardFields name fields wildcard
-      ambient <- currentSpan
-      let sp = knownSourceSpan (R.nameSourceSpan name') <|> ambient
-      -- A record wildcard binds each remaining field to a variable with the
-      -- field name. The pattern lists these fields as puns, so a later phase
-      -- sees an ordinary record pattern.
       let wildcardScope = noBinders {binderTerms = Map.fromList wildcardEntries}
       wildcardFields <-
-        mapM
-          ( \(fieldName, entity) -> do
-              let binder = (mkUnqualifiedName NameVarId fieldName) {unqualifiedNameSourceSpan = fromMaybe noSourceSpan sp}
-              binder' <- resolveUnqualifiedNameTo sp ResolutionNamespaceTerm (Found entity) binder
-              pure
-                R.RecordField
-                  { R.recordFieldName = R.mkName Nothing NameVarId fieldName,
-                    R.recordFieldValue = R.PVar binder',
-                    R.recordFieldPun = True
-                  }
-          )
-          wildcardEntries
+        forM wildcardEntries $ \(fieldName, entity) ->
+          resolveWildcardField name' (\sp -> resolveUnqualifiedNameTo sp ResolutionNamespaceTerm (Found entity)) fieldName
       pure (joinBinders fieldScope wildcardScope, R.PRecord name' (fields' <> wildcardFields) False)
     PTypeSig inner ty -> do
       (scope, inner') <- bindPattern inner
@@ -3343,18 +3318,24 @@ bindPattern pat =
       pure (noBinders, pat')
     PNPlusK name lit -> do
       sp <- currentSpan
-      entity <- freshLocal
-      let key = unqualifiedNameOccurrence name
-      warnShadowing (knownSourceSpan (unqualifiedNameSourceSpan name) <|> sp) key
-      name' <- resolveUnqualifiedNameTo sp ResolutionNamespaceTerm (Found entity) name
+      (scope, name') <- bindPatternVariable sp name
       pat' <- resolveNPlusKPattern name' lit
-      pure (termBinder key entity, pat')
+      pure (scope, pat')
     PSplice expr -> do
       expr' <- resolveExpr expr
       pure (noBinders, R.PSplice expr')
     PQuasiQuote {} -> do
       _ <- unhandledSyntax ResolutionNamespaceTerm "PQuasiQuote"
       pure (noBinders, fromParserPattern pat)
+
+-- | Bind a variable of a pattern, and give a warning if it shadows a name.
+bindPatternVariable :: Maybe SourceSpan -> UnqualifiedName -> ResolveM (Binders, R.UnqualifiedName)
+bindPatternVariable sp name = do
+  entity <- freshLocal
+  let key = unqualifiedNameOccurrence name
+  warnShadowing (knownSourceSpan (unqualifiedNameSourceSpan name) <|> sp) key
+  name' <- resolveUnqualifiedNameTo sp ResolutionNamespaceTerm (Found entity) name
+  pure (termBinder key entity, name')
 
 resolvePatternDefinition :: TermDefinition -> Pattern -> ResolveM R.Pattern
 resolvePatternDefinition termDefinition pat =
@@ -3411,29 +3392,23 @@ resolvePatternDefinition termDefinition pat =
           )
           fields
       wildcardNames <- wildcardFieldNames name fields wildcard
-      ambient <- currentSpan
-      let sp = knownSourceSpan (R.nameSourceSpan name') <|> ambient
-      -- A record wildcard binds each remaining field to a variable with the
-      -- field name. The pattern lists these fields as puns, so a later phase
-      -- sees an ordinary record pattern.
-      wildcardFields <-
-        mapM
-          ( \fieldName -> do
-              let binder = (mkUnqualifiedName NameVarId fieldName) {unqualifiedNameSourceSpan = fromMaybe noSourceSpan sp}
-              binder' <- resolveTermDefinitionAt sp termDefinition binder
-              pure
-                R.RecordField
-                  { R.recordFieldName = R.mkName Nothing NameVarId fieldName,
-                    R.recordFieldValue = R.PVar binder',
-                    R.recordFieldPun = True
-                  }
-          )
-          wildcardNames
+      wildcardFields <- mapM (resolveWildcardField name' (`resolveTermDefinitionAt` termDefinition)) wildcardNames
       pure (R.PRecord name' (fields' <> wildcardFields) False)
     PTypeSig inner ty ->
       R.PTypeSig <$> resolvePatternDefinition termDefinition inner <*> resolveType ty
     PSplice expr ->
       R.PSplice <$> resolveExpr expr
+
+-- | A record wildcard in a pattern binds each remaining field to a variable
+-- with the field name. The pattern lists these fields as puns, so a later
+-- phase sees an ordinary record pattern. The first argument is the
+-- constructor, and the second argument resolves the variable.
+resolveWildcardField :: R.Name -> (Maybe SourceSpan -> UnqualifiedName -> ResolveM R.UnqualifiedName) -> Text -> ResolveM (R.RecordField R.Pattern)
+resolveWildcardField conName resolveVariable fieldName = do
+  ambient <- currentSpan
+  let sp = knownSourceSpan (R.nameSourceSpan conName) <|> ambient
+  punnedField fieldName . R.PVar
+    <$> resolveVariable sp (mkUnqualifiedName NameVarId fieldName) {unqualifiedNameSourceSpan = fromMaybe noSourceSpan sp}
 
 bindRecordWildcardFields :: Name -> [RecordField Pattern] -> Bool -> ResolveM [(Text, Entity)]
 bindRecordWildcardFields conName fields wildcard =
@@ -3453,12 +3428,7 @@ wildcardFieldNames conName fields wildcard = do
 resolveDataDecl :: Text -> DataDecl -> ResolveM R.DataDecl
 resolveDataDecl keyword dataDecl = do
   scope <- currentScope
-  declSpan <- currentSpan
-  let resolveHeadName name =
-        let rendered = unqualifiedNameOccurrence name
-            span' = declKeywordNameSpan keyword declSpan rendered
-         in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
-  head' <- resolveBinderHeadKinds resolveHeadName (dataDeclHead dataDecl)
+  head' <- resolveDeclarationHead keyword (dataDeclHead dataDecl)
   context' <- mapM resolveType (dataDeclContext dataDecl)
   kind' <- traverse resolveType (dataDeclKind dataDecl)
   constructors' <- mapM resolveDataConDecl (dataDeclConstructors dataDecl) >>= mapM (resolveDataConDefinitions scope (declarationFirstConstructor (dataDeclConstructors dataDecl)))
@@ -3514,11 +3484,17 @@ resolveTypeFamilyResultSig resultSig =
 -- type constructors -- @(s :: Type -> Type)@ names @Type@ -- and those
 -- have to be resolved like any other type, or the type checker is left to
 -- guess the constructor from its unqualified name.
-resolveBinderHeadKinds ::
-  (UnqualifiedName -> ResolveM R.UnqualifiedName) ->
-  BinderHead UnqualifiedName ->
-  ResolveM (R.BinderHead R.UnqualifiedName)
-resolveBinderHeadKinds resolveHeadName head' =
+--
+-- The keyword that starts the declaration locates the name in the span of
+-- the declaration.
+resolveDeclarationHead :: Text -> BinderHead UnqualifiedName -> ResolveM (R.BinderHead R.UnqualifiedName)
+resolveDeclarationHead keyword head' = do
+  scope <- currentScope
+  declSpan <- currentSpan
+  let resolveHeadName name =
+        let rendered = unqualifiedNameOccurrence name
+            span' = declKeywordNameSpan keyword declSpan rendered
+         in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
   case head' of
     PrefixBinderHead name params ->
       R.PrefixBinderHead <$> resolveHeadName name <*> mapM resolveTyVarBinderKind params
@@ -3591,13 +3567,7 @@ resolveTypeFamilyInstWithLhsScope lhsScope familyInst = do
 -- @data family@ at the top level and @data@ inside a class body.
 resolveDataFamilyDecl :: Text -> DataFamilyDecl -> ResolveM R.DataFamilyDecl
 resolveDataFamilyDecl keyword familyDecl = do
-  scope <- currentScope
-  declSpan <- currentSpan
-  let resolveHeadName name =
-        let rendered = unqualifiedNameOccurrence name
-            span' = declKeywordNameSpan keyword declSpan rendered
-         in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
-  head' <- resolveBinderHeadKinds resolveHeadName (dataFamilyDeclHead familyDecl)
+  head' <- resolveDeclarationHead keyword (dataFamilyDeclHead familyDecl)
   kind' <- traverse resolveType (dataFamilyDeclKind familyDecl)
   pure (R.DataFamilyDecl head' kind')
 
@@ -3634,25 +3604,14 @@ resolveDataFamilyInstWithHeadScope headScope familyInst = do
 
 resolveTypeSynDecl :: TypeSynDecl -> ResolveM R.TypeSynDecl
 resolveTypeSynDecl typeSynDecl = do
-  scope <- currentScope
-  declSpan <- currentSpan
-  let resolveHeadName name =
-        let rendered = unqualifiedNameOccurrence name
-            span' = declKeywordNameSpan "type " declSpan rendered
-         in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
-  head' <- resolveBinderHeadKinds resolveHeadName (typeSynHead typeSynDecl)
+  head' <- resolveDeclarationHead "type " (typeSynHead typeSynDecl)
   body' <- resolveType (typeSynBody typeSynDecl)
   pure (R.TypeSynDecl head' body')
 
 resolveNewtypeDecl :: NewtypeDecl -> ResolveM R.NewtypeDecl
 resolveNewtypeDecl newtypeDecl = do
   scope <- currentScope
-  declSpan <- currentSpan
-  let resolveHeadName name =
-        let rendered = unqualifiedNameOccurrence name
-            span' = declKeywordNameSpan "newtype " declSpan rendered
-         in resolveUnqualifiedNameTo span' ResolutionNamespaceType (lookupTypeDefinition rendered scope) name
-  head' <- resolveBinderHeadKinds resolveHeadName (newtypeDeclHead newtypeDecl)
+  head' <- resolveDeclarationHead "newtype " (newtypeDeclHead newtypeDecl)
   kind' <- traverse resolveType (newtypeDeclKind newtypeDecl)
   constructor' <- traverse resolveDataConDecl (newtypeDeclConstructor newtypeDecl) >>= traverse (resolveDataConDefinitions scope (declarationFirstConstructor (maybeToList (newtypeDeclConstructor newtypeDecl))))
   deriving' <- mapM resolveDerivingClause (newtypeDeclDeriving newtypeDecl)

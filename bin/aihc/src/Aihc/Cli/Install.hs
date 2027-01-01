@@ -48,6 +48,7 @@ module Aihc.Cli.Install
     installTargetRoot,
     TargetRoot (..),
     newModuleCompileConfig,
+    withDependencyLevel,
     coverageCompileConfig,
     parsePackageTarget,
     inProgressItem,
@@ -473,7 +474,7 @@ plannedConfig caches reporter options adjust plan = do
   -- The build tools run in the package root, so the paths of their outputs
   -- are absolute. See also 'planSourcePath'.
   buildRoot <- maybe (pure (defaultBuildRoot (planSourcePath plan))) makeAbsolute (installBuildRoot options)
-  levelConfig <- newModuleCompileConfig caches target (storeRoot </> targetDirectory) (installLto options) (installOptimization options)
+  levelConfig <- withDependencyLevel (installDependencyOptimization options) =<< newModuleCompileConfig caches target (storeRoot </> targetDirectory) (installLto options) (installOptimization options)
   let config =
         adjust
           levelConfig
@@ -544,6 +545,7 @@ newModuleCompileConfig caches target storeTargetRoot lto level = do
         compileFlatRoot = Nothing,
         compileFlatHidden = False,
         compileOptimization = level,
+        compileDependencyOptimization = level,
         compileTarget = target,
         compileCodeModel = Wasm.Static,
         compileHeaderDirectory = headerDirectory,
@@ -570,6 +572,21 @@ newModuleCompileConfig caches target storeTargetRoot lto level = do
         compileProviderCache = Nothing,
         compileBuildTool = Nothing
       }
+
+-- | Give the dependencies the level of @--dependency-optimization@. Without
+-- the option, they have the level of the local packages.
+--
+-- A whole-program build merges the System FC of all packages, and it
+-- optimizes the result at one level. Thus two different levels need a build
+-- that compiles each module alone.
+withDependencyLevel :: Maybe OptimizationLevel -> ModuleCompileConfig -> IO ModuleCompileConfig
+withDependencyLevel selected config
+  | level /= compileOptimization config,
+    compileLto config || planWholeProgram (optimizationPlan False level) =
+      ioError (userError "--dependency-optimization needs a build of each module: use the levels 0 and 1 without --lto, or the level of -O")
+  | otherwise = pure config {compileDependencyOptimization = level}
+  where
+    level = fromMaybe (compileOptimization config) selected
 
 -- | The config of a package the user did not name. The flags that keep the
 -- output of a phase, and the flag for the optimization remarks, name the
@@ -602,6 +619,19 @@ dependencyCompileConfig config =
     levelPasses
       | compileCoverage config = config {compilePasses = planPasses plan, compileModuleInterfaces = planModuleInterfaces plan}
       | otherwise = config
+
+-- | The config of a package at the level of the dependencies. See
+-- 'withDependencyLevel'.
+dependencyLevelConfig :: ModuleCompileConfig -> ModuleCompileConfig
+dependencyLevelConfig config =
+  config
+    { compileOptimization = level,
+      compilePasses = planPasses plan,
+      compileModuleInterfaces = planModuleInterfaces plan
+    }
+  where
+    level = compileDependencyOptimization config
+    plan = optimizationPlan (compileLto config) level
 
 -- | The config of the programs and of the local packages, with @--coverage@:
 -- tick boxes and no System FC passes. See 'compileCoverage'.
@@ -995,7 +1025,7 @@ compileSessionModule compiler path = do
   -- The tasks of the unit run here one after the other, not in a graph.
   -- Thus the identities of the tasks are not used.
   runtime <-
-    UnitRuntime unit (TaskId 0) (TaskId 0) (TaskId 0) (TaskId 0)
+    UnitRuntime unit False Nothing (TaskId 0) (TaskId 0) (TaskId 0) (TaskId 0)
       <$> newEmptyTMVarIO
       <*> newEmptyTMVarIO
       <*> newEmptyTMVarIO
@@ -1206,23 +1236,21 @@ installGraph config locations plans components = do
 -- packages need no change.
 --
 -- With @--coverage@, each local package gets tick boxes, also when only a
--- program of the user needs it. A Hackage release or a core library can be
--- above a local package. It gets no tick boxes, but it also must not read
--- the optimizer interfaces of the local package: these files are from an
--- earlier build without @--coverage@, and their code can be old.
+-- program of the user needs it. A Hackage release or a core library gets no
+-- tick boxes, and it has the level of the dependencies.
 slotConfig :: InstallShared -> PackageSlot -> ModuleCompileConfig
 slotConfig shared slot =
   selectCanRunSplices slot . selectQuotePackageId (planName plan) . selectNativeSplices (planName plan) (Just (Cabal.packageVersion (planDescription plan))) $
     localFuzz . localInfoTableMap $
       if
         | slotRoot slot -> config
-        | compileCoverage config && isLocal slot -> coverageCompileConfig dependencyConfig
-        | compileCoverage config && any isLocal (slotClosure slot) -> dependencyConfig {compileModuleInterfaces = False}
-        | otherwise -> dependencyConfig
+        | not (isLocal slot) -> dependencyLevelConfig localConfig
+        | compileCoverage config -> coverageCompileConfig localConfig
+        | otherwise -> localConfig
   where
     plan = slotPlan slot
     config = sharedConfig shared
-    dependencyConfig = dependencyCompileConfig config
+    localConfig = dependencyCompileConfig config
     isLocal package = planOrigin (slotPlan package) == PlanLocal
     localInfoTableMap selected = selected {compileInfoTableMap = compileInfoTableMap selected || (compileInfoTableMap config && isLocal slot)}
     localFuzz selected = selected {compileFuzz = compileFuzz selected && isLocal slot}
@@ -1741,6 +1769,9 @@ graphPackageSource :: Package -> PackageCode -> FilePath -> TMVar (Map.Map Text 
 graphPackageSource package code outputRoot unitsVar =
   GraphPackage
     { graphOutputRoot = outputRoot,
+      graphForeignCode = case code of
+        StoreCode _ -> ""
+        LocalCode foreignCode -> foreignCode,
       graphResolved = \name -> do
         runtime <- unitOf name
         result <- unitResult name (runtimeResolveResult runtime)

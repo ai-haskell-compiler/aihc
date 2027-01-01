@@ -128,6 +128,7 @@ import Aihc.Hackage.Unlit (LayoutChecks (..), layoutChecksOption)
 import Aihc.Hackage.Util (existingPaths, moduleFilesForBuildInfo, moduleNameFilePath, replaceFile, sourceDirs)
 import Control.Monad (unless, when)
 import Data.ByteString qualified as BS
+import Data.Char (isSpace)
 import Data.Containers.ListUtils (nubOrd, nubOrdOn)
 import Data.List (intercalate, isPrefixOf, nub, stripPrefix)
 import Data.List.NonEmpty qualified as NE
@@ -301,6 +302,7 @@ cCompileInfoFromBuild :: Version -> FilePath -> BuildInfo -> Either String CComp
 cCompileInfoFromBuild spec packageRoot build = do
   lirSources <- extractLirSources spec packageRoot build
   extraLibraries <- extractExtraLibraries spec build
+  ldOptions <- extractLdOptions build
   pure
     CCompileInfo
       { cCompileSources = extractCSources packageRoot build,
@@ -317,7 +319,7 @@ cCompileInfoFromBuild spec packageRoot build = do
         cCompileExtraLibDirs = nub [packageRoot </> path | path <- extraLibDirs build],
         cCompileFrameworks = map T.unpack (frameworks build),
         cCompileExtraFrameworkDirs = nub [packageRoot </> path | path <- extraFrameworkDirs build],
-        cCompileLdOptions = extractLdOptions build,
+        cCompileLdOptions = ldOptions,
         cCompilePkgconfigDepends = extractPkgconfigDepends build
       }
 
@@ -1055,10 +1057,20 @@ extractC2hsHeader bi =
   listToMaybe (concatMap (words . T.unpack . fieldText) (Map.findWithDefault [] (T.pack "x-c2hs-header") (extraFields bi)))
 
 -- | Extract the @ld-options@ of a 'BuildInfo'. The parser keeps the field
--- as text. The options are separated by whitespace.
-extractLdOptions :: BuildInfo -> [String]
+-- as text. The options are separated by whitespace. As in Cabal, an option
+-- that starts with a quotation mark is a Haskell string literal.
+extractLdOptions :: BuildInfo -> Either String [String]
 extractLdOptions bi =
-  concatMap (words . T.unpack . fieldText) (Map.findWithDefault [] (T.pack "ld-options") (extraFields bi))
+  concat <$> mapM (options . T.unpack . fieldText) (Map.findWithDefault [] (T.pack "ld-options") (extraFields bi))
+  where
+    options text =
+      case dropWhile isSpace text of
+        "" -> Right []
+        quoted@('"' : _) ->
+          case reads quoted of
+            [(option, rest)] -> (option :) <$> options rest
+            _ -> Left ("Invalid ld-options field: the string literal is not correct: " <> quoted)
+        plain -> let (option, rest) = break isSpace plain in (option :) <$> options rest
 
 -- | Extract the package names of @pkgconfig-depends@ from a 'BuildInfo'.
 -- The field is a list separated by commas. Each item is a package name

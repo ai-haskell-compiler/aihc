@@ -803,13 +803,9 @@ arm64Binary ctx op ty dst a right =
       zero <- trapLabel "integer division by zero"
       overflow <- trapLabel "integer overflow"
       skip <- freshLabel "div"
-      let (loads, b) = rightRegister ty right
-          (extendLeft, a') = signExtendInto ty scratchLeft a
-          (extendRight, b') = signExtendInto ty scratchRight b
+      let (loads, a', b') = signedOperands
       pure
         ( loads
-            <> extendLeft
-            <> extendRight
             <> [ arm64Instruction (ArmCbz b' zero),
                  arm64Instruction (ArmCmn b' (Arm64ImmediateValue 1)),
                  arm64Instruction (ArmBCond ArmNe skip),
@@ -826,13 +822,9 @@ arm64Binary ctx op ty dst a right =
       pure (loads <> [arm64Instruction (ArmCbz b zero), arm64Instruction (ArmUdiv dst a b)])
     RemS -> do
       zero <- trapLabel "integer division by zero"
-      let (loads, b) = rightRegister ty right
-          (extendLeft, a') = signExtendInto ty scratchLeft a
-          (extendRight, b') = signExtendInto ty scratchRight b
+      let (loads, a', b') = signedOperands
       pure
         ( loads
-            <> extendLeft
-            <> extendRight
             <> [arm64Instruction (ArmCbz b' zero), arm64Instruction (ArmSdiv scratchExtra a' b')]
             <> narrow ty dst [arm64Instruction (ArmMsub dst scratchExtra b' a')]
         )
@@ -847,51 +839,29 @@ arm64Binary ctx op ty dst a right =
     -- end. An extract walks the mask from its highest set bit, which a
     -- leading-zero count finds, and shifts each source bit into the result
     -- from the low end. A narrow mask keeps the result canonical.
-    Pdep -> do
-      loop <- freshLabel "pdep"
-      done <- freshLabel "pdep_done"
-      let (loads, b) = rightRegister ty right
-      pure
-        ( loads
-            <> move scratchLeft a
-            <> move scratchRight b
-            <> [ immediate dst (0 :: Int),
-                 Arm64Label loop,
-                 arm64Instruction (ArmCbz scratchRight done),
-                 arm64Instruction (ArmSub scratchExtra XZR (Arm64RegisterValue scratchRight)),
-                 arm64Instruction (ArmAnd scratchExtra scratchRight (Arm64RegisterValue scratchExtra)),
-                 arm64Instruction (ArmEor scratchRight scratchRight (Arm64RegisterValue scratchExtra)),
-                 arm64Instruction (ArmTst scratchLeft (Arm64ImmediateValue 1)),
-                 arm64Instruction (ArmCsel scratchExtra scratchExtra XZR ArmNe),
-                 arm64Instruction (ArmOrr dst dst (Arm64RegisterValue scratchExtra)),
-                 arm64Instruction (ArmLsr scratchLeft scratchLeft (Arm64ImmediateShift 1)),
-                 arm64Instruction (ArmB loop),
-                 Arm64Label done
-               ]
-        )
-    Pext -> do
-      loop <- freshLabel "pext"
-      done <- freshLabel "pext_done"
-      let (loads, b) = rightRegister ty right
-      pure
-        ( loads
-            <> move scratchLeft a
-            <> move scratchRight b
-            <> [ immediate dst (0 :: Int),
-                 Arm64Label loop,
-                 arm64Instruction (ArmCbz scratchRight done),
-                 arm64Instruction (ArmClz scratchExtra scratchRight),
-                 arm64Instruction (ArmLsl scratchRight scratchRight (Arm64RegisterShift scratchExtra)),
-                 arm64Instruction (ArmLsl scratchLeft scratchLeft (Arm64RegisterShift scratchExtra)),
-                 arm64Instruction (ArmLsl dst dst (Arm64ImmediateShift 1)),
-                 arm64Instruction (ArmLsr scratchExtra scratchLeft (Arm64ImmediateShift 63)),
-                 arm64Instruction (ArmOrr dst dst (Arm64RegisterValue scratchExtra)),
-                 arm64Instruction (ArmLsl scratchRight scratchRight (Arm64ImmediateShift 1)),
-                 arm64Instruction (ArmLsl scratchLeft scratchLeft (Arm64ImmediateShift 1)),
-                 arm64Instruction (ArmB loop),
-                 Arm64Label done
-               ]
-        )
+    Pdep ->
+      overMaskBits
+        "pdep"
+        [ arm64Instruction (ArmSub scratchExtra XZR (Arm64RegisterValue scratchRight)),
+          arm64Instruction (ArmAnd scratchExtra scratchRight (Arm64RegisterValue scratchExtra)),
+          arm64Instruction (ArmEor scratchRight scratchRight (Arm64RegisterValue scratchExtra)),
+          arm64Instruction (ArmTst scratchLeft (Arm64ImmediateValue 1)),
+          arm64Instruction (ArmCsel scratchExtra scratchExtra XZR ArmNe),
+          arm64Instruction (ArmOrr dst dst (Arm64RegisterValue scratchExtra)),
+          arm64Instruction (ArmLsr scratchLeft scratchLeft (Arm64ImmediateShift 1))
+        ]
+    Pext ->
+      overMaskBits
+        "pext"
+        [ arm64Instruction (ArmClz scratchExtra scratchRight),
+          arm64Instruction (ArmLsl scratchRight scratchRight (Arm64RegisterShift scratchExtra)),
+          arm64Instruction (ArmLsl scratchLeft scratchLeft (Arm64RegisterShift scratchExtra)),
+          arm64Instruction (ArmLsl dst dst (Arm64ImmediateShift 1)),
+          arm64Instruction (ArmLsr scratchExtra scratchLeft (Arm64ImmediateShift 63)),
+          arm64Instruction (ArmOrr dst dst (Arm64RegisterValue scratchExtra)),
+          arm64Instruction (ArmLsl scratchRight scratchRight (Arm64ImmediateShift 1)),
+          arm64Instruction (ArmLsl scratchLeft scratchLeft (Arm64ImmediateShift 1))
+        ]
     And -> pure (logical ArmAnd)
     Or -> pure (logical ArmOrr)
     Xor -> pure (logical ArmEor)
@@ -928,6 +898,26 @@ arm64Binary ctx op ty dst a right =
           | typeBits ty >= 32 = []
           | otherwise = move scratchLeft a <> concat [[arm64Instruction (ArmLsl scratchExtra scratchLeft (Arm64ImmediateShift bits)), arm64Instruction (ArmOrr scratchLeft scratchLeft (Arm64RegisterValue scratchExtra))] | bits <- if ty == I8 then [8, 16] else [16]]
     rightRegister operandTy = operandIn' ctx 0 operandTy scratchRight
+    -- The two operands with the sign extended to the width of a register.
+    signedOperands =
+      let (loads, b) = rightRegister ty right
+          (extendLeft, a') = signExtendInto ty scratchLeft a
+          (extendRight, b') = signExtendInto ty scratchRight b
+       in (loads <> extendLeft <> extendRight, a', b')
+    -- A loop that runs the step until the mask in the right scratch
+    -- register is zero. The left scratch register holds the source.
+    overMaskBits name step = do
+      loop <- freshLabel name
+      done <- freshLabel (name <> "_done")
+      let (loads, b) = rightRegister ty right
+      pure
+        ( loads
+            <> move scratchLeft a
+            <> move scratchRight b
+            <> [immediate dst (0 :: Int), Arm64Label loop, arm64Instruction (ArmCbz scratchRight done)]
+            <> step
+            <> [arm64Instruction (ArmB loop), Arm64Label done]
+        )
     -- A shift count is taken modulo the width of the type.
     shiftOperand =
       case constantBits ty right of
