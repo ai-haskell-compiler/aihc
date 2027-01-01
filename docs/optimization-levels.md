@@ -33,6 +33,9 @@ the score cannot show this cost.
 The score of a level uses three numbers for each benchmark:
 
 - `compile` is the cost of the compile of the benchmark and its dependencies.
+  At `-O0`, the dependencies have their default level, which is 1. Their
+  compile is then most of this cost. Thus a change to the plan of `-O0` has a
+  small effect on the score.
 - `run` is the cost of one run of the compiled program.
 - `size` is the size of the stripped executable.
 

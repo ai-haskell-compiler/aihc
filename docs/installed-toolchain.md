@@ -316,7 +316,10 @@ The level is part of the identity of an installed package.
 `aihc install -O2` writes a store entry next to the entry of the default level, and its manifest records the flag `O2`; `-O1` and `-Os` record `O1` and `Os`.
 `aihc build -O2` builds its modules and its packages at level 2, so the first optimized build of a store also builds `aihc-base` at level 2.
 
-`--dependency-optimization LEVEL` gives a different level to the packages that are not local, and to the build tools.
+At `-O0` without `--lto`, the packages that are not local and the build tools have the level 1.
+In all other cases, they have the level of `-O`.
+`--dependency-optimization LEVEL` gives them a different level.
+The WebAssembly engine of the splices and of the repl has the level 0 for all its packages.
 Each package has its own level in its store key, so a store package at level 1 is the same entry in a build at `-O0` and in a build at `-O1`.
 The option accepts two different levels only if each module compiles alone.
 A Hackage release can be above a local package.

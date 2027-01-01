@@ -74,7 +74,7 @@ import Aihc.Cli.ModuleProvider (newProviderCache)
 import Aihc.Cli.Options (BuildOptions (..), InstallOptions (..), PlanOptions (..), ReplEngine (..), ReplOptions (..), defaultBuildOptions, defaultInstallOptions, defaultPlanOptions)
 import Aihc.Cli.Progress (ProgressReporter, quietProgress, withProgress)
 import Aihc.Doc.Table (DocNamespace (..), lookupDeclDoc)
-import Aihc.Native (NativeTarget (..), hostNativeTarget)
+import Aihc.Native (NativeTarget (..), OptimizationLevel (..), hostNativeTarget)
 import Aihc.Parser (ParserConfig (..), defaultConfig)
 import Aihc.Parser.Flat (parseModule)
 import Aihc.Parser.Syntax (Decl (..), Extension, LanguageEdition (..), Module (..), effectiveExtensions, nameFromText, parseExtensionSettingName)
@@ -945,6 +945,7 @@ imageOptions target options root =
     { buildPackageConstraints = replPackageConstraints options,
       buildStoreRoot = replStoreRoot options,
       buildBuildRoot = Just (root </> "image"),
+      buildDependencyOptimization = dependencyLevel target,
       buildEngineImage = True,
       buildPlanOptions = sessionPlanOptions
     }
@@ -957,9 +958,19 @@ packageOptions target options root =
   (defaultInstallOptions target (root </> "session"))
     { installStoreRoot = replStoreRoot options,
       installBuildRoot = Just (root </> "session-build"),
+      installDependencyOptimization = dependencyLevel target,
       installPositionIndependent = target == Wasm32Wasip3,
       installPlanOptions = sessionPlanOptions
     }
+
+-- | The level of the dependencies of a session. A native engine has the
+-- default level, so it uses the store packages of @aihc build@. The
+-- WebAssembly engine has level 0, as the engine of the splices has. Thus the
+-- two engines use the same store packages.
+dependencyLevel :: NativeTarget -> Maybe OptimizationLevel
+dependencyLevel target
+  | target == Wasm32Wasip3 = Just O0
+  | otherwise = Nothing
 
 -- | The plan options of the builds of a session. The builds use no lock,
 -- because a lock would be in the working directory of the user.

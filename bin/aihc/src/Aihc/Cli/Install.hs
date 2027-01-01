@@ -574,7 +574,7 @@ newModuleCompileConfig caches target storeTargetRoot lto level = do
       }
 
 -- | Give the dependencies the level of @--dependency-optimization@. Without
--- the option, they have the level of the local packages.
+-- the option, they have the level of 'defaultDependencyLevel'.
 --
 -- A whole-program build merges the System FC of all packages, and it
 -- optimizes the result at one level. Thus two different levels need a build
@@ -586,7 +586,18 @@ withDependencyLevel selected config
       ioError (userError "--dependency-optimization needs a build of each module: use the levels 0 and 1 without --lto, or the level of -O")
   | otherwise = pure config {compileDependencyOptimization = level}
   where
-    level = fromMaybe (compileOptimization config) selected
+    level = fromMaybe (defaultDependencyLevel (compileLto config) (compileOptimization config)) selected
+
+-- | The level of the dependencies for a level of the local packages.
+--
+-- At @-O0@, the dependencies have the level 1. A program spends most of its
+-- time in library code, and a store package compiles only one time. Thus the
+-- program is much faster, and the next builds have the same cost. With
+-- @--lto@, a build has one level.
+defaultDependencyLevel :: Bool -> OptimizationLevel -> OptimizationLevel
+defaultDependencyLevel lto level
+  | level == O0, not lto = O1
+  | otherwise = level
 
 -- | The config of a package the user did not name. The flags that keep the
 -- output of a phase, and the flag for the optimization remarks, name the

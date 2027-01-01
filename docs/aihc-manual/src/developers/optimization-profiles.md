@@ -74,6 +74,7 @@ Thus, each profile with an inliner also does these rewrites:
 
 `-O0` runs one round of the inliner with the quick policy (`quickPolicy`).
 This policy is the shrinking policy, but it does not walk the copies of the values of other modules.
+It also keeps the shared value of each closed dictionary, because no pass of `-O0` uses a copy of the dictionary.
 The round copies only a site that does not make the program larger.
 The round is in phase 0, thus each rewrite rule can fire.
 `-O0` has no other pass.
@@ -84,11 +85,11 @@ Then, correct this table.
 
 ## Optimizer interfaces
 
-At `-O0` and `-O1`, each module writes an optimizer interface.
+At `-O1`, each module writes an optimizer interface.
 The interface gives small function bodies, dictionary facts, and rewrite rules.
 The inliner of an importing module uses them.
 `-O2` and `-Os` do not use interfaces, because they see the whole program.
-A plan without passes does not use interfaces, because it copies nothing.
+`-O0` does not use interfaces. With them, a change to one function body compiles each importer again.
 
 ## Steps after System FC
 
@@ -130,18 +131,13 @@ A pass can go into the `-O0` plan only if it obeys these rules:
 
 - The pass does one linear walk over each body, or a fixed small number of walks.
 - The pass does not make the program larger.
-- The pass can use the optimizer interfaces of other modules.
-  But it must not walk the copies that it gets from them.
+- The pass does not use the optimizer interfaces of other modules.
 - The pass does not need a whole-program analysis.
 - The benchmarks show that the pass decreases the run time or the allocation.
 - The benchmarks show a small increase of the compile time only.
 
 Use the [benchmarks](https://github.com/ai-haskell-compiler/benchmarks) submodule to get the numbers.
 
-The inliner round of `-O0` needs the interfaces.
-Without them, the round did not decrease the run time of the benchmarks.
-With them, the geometric mean of the run time decreased by about 40%.
-The compile time of the core libraries increased by about 20%.
-The walk of the copies from the interfaces took a quarter of the time of the round.
-The round does not walk them, and the run time did not change.
+`-O0` applies to the local packages only.
+By default, the dependencies of a build at `-O0` have the level 1.
 Give the numbers in the PR that adds the pass.
