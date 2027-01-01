@@ -840,8 +840,9 @@ typeTree kinds ty =
       | otherwise = node "ConT" [globalNameTree "TcClsName" key]
       where
         key = tyConKey tyCon
+    -- A different module can declare its own type @Unit@ or @Tuple2@.
     tupleArity key
-      | globalNameNamespace key /= ResolutionNamespaceType = Nothing
+      | globalNameNamespace key /= ResolutionNamespaceType || globalNameModule key /= "GHC.Tuple" = Nothing
       | globalNameText key == "Unit" = Just (0 :: Int)
       | Just digits <- T.stripPrefix "Tuple" (globalNameText key),
         not (T.null digits),

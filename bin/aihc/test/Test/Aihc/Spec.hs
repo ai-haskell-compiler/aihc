@@ -1108,7 +1108,8 @@ test_testSuiteSplices getStore getEngineStore = do
 -- result. Then the flat module has a signature with this type. Before, the
 -- type was lost, and the flat module was ambiguous. The package
 -- text-builder-linear showed this. A type with a type variable gets no
--- signature, because the variable has no name in the module.
+-- signature, because the variable has no name in the module. A type @Unit@
+-- of the package keeps its name. Before, the compiler wrote it as @()@.
 test_flattenOwnModule :: IO SeedStore -> Assertion
 test_flattenOwnModule getStore =
   withSandbox getStore "aihc-flatten-own-module" $ \sandbox -> do
@@ -1120,7 +1121,8 @@ test_flattenOwnModule getStore =
     assertBool ("the flat module imports Hidden:\n" <> T.unpack flat) ("import qualified Hidden as Flat.Hidden" `T.isInfixOf` flat)
     typed <- TIO.readFile (output </> "Typed.hs")
     assertBool ("the result of the splice has its type:\n" <> T.unpack typed) ("minBound) :: Flat.Prelude.Char)" `T.isInfixOf` typed)
-    assertEqual "the signatures of the results" 1 (T.count " :: Flat." typed)
+    assertBool ("the type Unit of the package is not the unit type:\n" <> T.unpack typed) ("Unit) :: Flat.Maker.Unit)" `T.isInfixOf` typed)
+    assertEqual "the result with a type variable" ["pass = ((\\ value_1 -> value_1))"] (filter ("pass =" `T.isPrefixOf`) (T.lines typed))
 
 -- | With @--unsafe-disable-th-sandbox=program@, a build runs the splices
 -- of the executable @program@ in a native program for the host, not in the
