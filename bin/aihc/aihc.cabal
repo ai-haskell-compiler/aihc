@@ -476,6 +476,12 @@ library
     Aihc.Th.Flatten
     Aihc.Th.Prepare
     Aihc.Th.Quote
+    Aihc.Th.Quote.Binder
+    Aihc.Th.Quote.Find
+    Aihc.Th.Quote.Library
+    Aihc.Th.Quote.Name
+    Aihc.Th.Quote.TypeVariable
+    Aihc.Th.Quote.Typed
     Aihc.Th.Reify
     Aihc.Th.Request
     Aihc.Th.Run
