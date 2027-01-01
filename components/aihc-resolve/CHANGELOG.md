@@ -1,5 +1,12 @@
 # Changelog for aihc-resolve
 
+## 0.7.2
+
+- Add `sharedModuleExports`.
+- Export the data family that the head of a data instance names, and not a class with the same name.
+- Keep each field of two imports that share an export alias.
+- Decrease the time of name resolution.
+
 ## 0.7.1
 
 - Do not export a term that has the name of an associated type when an export item names its class.
