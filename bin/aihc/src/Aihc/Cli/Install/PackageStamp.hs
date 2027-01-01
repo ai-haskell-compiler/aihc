@@ -29,7 +29,7 @@ import Aihc.Cli.BuildStamp
 import Aihc.Cli.Install.Source (ownModules, unitSourceHashes)
 import Aihc.Cli.Install.Types
 import Aihc.Cli.Install.Units (localReexportInputs, readResolveExports, stampedTypeResult, unitsExternalDigests, unitResolveStampPath, unitStampPath)
-import Aihc.Cli.ModuleProvider (TypedModuleDigests (..), providerForeignCode, providerPackageRoots, typeImportsPath)
+import Aihc.Cli.ModuleProvider (TypedModuleDigests (..), packageImportsPath, packageInstancesPath, providerForeignCode, providerPackageRoots)
 import Aihc.Cli.StageReport (Stage (..), markStageReused)
 import Aihc.Resolve (Package (..), PackageId (..), packageIdText)
 import Aihc.Util.Parallel (parallelMapIO)
@@ -79,7 +79,7 @@ packageStampPath root = root </> "package-stamp.cbor"
 -- task have the digests from the digests file. A build without a task does not
 -- write these files again.
 packageFiles :: FilePath -> IO (Maybe [(Integer, Int64)])
-packageFiles root = sequence <$> mapM fileState [packageDigestsPath root, typeImportsPath root]
+packageFiles root = sequence <$> mapM fileState [packageDigestsPath root, packageImportsPath root, packageInstancesPath root]
 
 -- | The digest of the inputs that all units of the package have in common:
 -- the options, the names of the units, and the packages that the units can

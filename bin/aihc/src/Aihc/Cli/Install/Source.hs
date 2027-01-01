@@ -1104,12 +1104,20 @@ addReferencedFacts extraRoots extraTerms complete = go
 
 -- | Write the type artifact of a module and return the digest of the
 -- facts inside it.
-writeTypeArtifact :: Int -> (SourceModule -> FilePath) -> [TcModuleIdentity] -> [Text] -> [Text] -> SourceModule -> TcInterface -> IO Text
-writeTypeArtifact uniqueBase artifactPath imports boots unitNames source interface = do
-  let path = artifactPath source
-      name = sourceModuleName source
-      (artifactBytes, digestBytes) = encodeTypeArtifactParts (TypeArtifact name Map.empty imports boots (filter (/= name) unitNames) uniqueBase interface)
-  writeArtifactFile path artifactBytes
+--
+-- The first argument is an artifact with the imports of the module group and
+-- with all its modules as the siblings.
+writeTypeArtifact :: TypeArtifact -> (SourceModule -> FilePath) -> SourceModule -> TcInterface -> IO Text
+writeTypeArtifact group artifactPath source interface = do
+  let name = sourceModuleName source
+      (artifactBytes, digestBytes) =
+        encodeTypeArtifactParts
+          group
+            { typeArtifactModuleName = name,
+              typeArtifactSiblings = filter (/= name) (typeArtifactSiblings group),
+              typeArtifactInterface = interface
+            }
+  writeArtifactFile (artifactPath source) artifactBytes
   pure (T.pack (stableHash [BL.toStrict digestBytes]))
 
 -- | The first unique of the facts of a unit. Each unit has its own range of

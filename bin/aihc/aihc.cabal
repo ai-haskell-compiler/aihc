@@ -317,6 +317,7 @@ library
     Aihc.Cli.ModuleProvider
     Aihc.Cli.OptimizationPlan
     Aihc.Cli.Options
+    Aihc.Cli.PackageImports
     Aihc.Cli.PackageManifest
     Aihc.Cli.Plan
     Aihc.Cli.PlayBundle

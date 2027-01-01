@@ -79,6 +79,9 @@ import Aihc.Cli.ModuleProvider
     providerReadInterface,
     providerResolved,
     providerTyped,
+    instanceReach,
+    otherInstanceProviders,
+    reachesInstanceProviders,
     reachModules,
     privateTypeArtifactName,
     readPrivateTypeArtifactFile,
@@ -958,7 +961,6 @@ unitExactTypedFacts context runtimes keys = do
                   typedModuleReach = reach,
                   typedModuleBootFacts = unitFactsBootFacts unitFacts,
                   typedModuleTypeDigests = typeUnitDigests result,
-                  typedModuleInstanceProviders = unitFactsInstanceProviders unitFacts,
                   typedModuleSuccess = typeUnitSuccess result
                 }
             )
@@ -1118,17 +1120,20 @@ completeInstanceFacts provider resolvePackage unitBelow ownFacts unit dependency
     --
     -- A unit sees the providers of each module below it. Thus a module that
     -- is below the unit of the given providers adds nothing, and nor does a
-    -- module that is one of these providers. The test of this one name is
-    -- much cheaper than the test of the two sets, and it does not read the
-    -- providers of the module.
+    -- module that is one of these providers.
     addExternalProviders below start =
-      foldl' addDependency (foldl' addModule start externalTyped) [unitFactsInstanceProviders facts | (_, facts) <- topDependencies]
+      foldl' addDependency (addProviders start external) [unitFactsInstanceProviders facts | (_, facts) <- topDependencies]
       where
-        addModule known (_, facts)
-          | Map.member origin below || Set.member (TcModuleIdentity package name) known = known
-          | otherwise = addProviders known (typedModuleInstanceProviders facts)
-          where
-            origin@(name, package) = reachOrigin (typedModuleReach facts)
+        external
+          | Map.null below = reachesInstanceProviders newModules
+          | otherwise = Set.fromList (otherInstanceProviders below newModules)
+        newModules =
+          [ reach
+          | (_, facts) <- externalTyped,
+            let reach = typedModuleReach facts
+                (name, package) = reachOrigin reach,
+            not (Set.member (TcModuleIdentity package name) start)
+          ]
         addDependency known providers
           | providers `Set.isSubsetOf` known = known
           | otherwise = addProviders known (otherProviders providers)
@@ -1138,10 +1143,10 @@ completeInstanceFacts provider resolvePackage unitBelow ownFacts unit dependency
       | providers `Set.isSubsetOf` known = known
       | Set.null known = providers
       | otherwise = Set.union known providers
-    -- The modules of a unit and each module below them.
+    -- The modules of a unit and each module below them. See 'instanceReach'.
     modulesBelow facts =
       case concatMap (Map.elems . snd) (MonoidMap.toList (unitFactsReach facts)) of
-        reach : _ -> reachBelow reach
+        reach : _ -> instanceReach reach
         [] -> Map.empty
     -- The providers of the other packages. The package is the first part of
     -- a provider, so the providers of one package are next to each other.
@@ -1465,12 +1470,14 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             -- these modules and of the modules below them.
             importedReaches =
               importedModuleReaches (taskLocalReexports context) resolvePackage unitNames dependencies dependencyFacts externalTyped
-                <> map (typedModuleReach . snd) exactTyped
-            importedModules = foldl' (\modules (origin, private) -> Map.adjust (withPrivateValues private) origin modules) (reachModules importedReaches) exactPrivate
+            namedReaches = map (typedModuleReach . snd) exactTyped
+            importedModules = foldl' (\modules (origin, private) -> Map.adjust (withPrivateValues private) origin modules) (reachModules (importedReaches <> namedReaches)) exactPrivate
             withPrivateValues private facts =
               let interface = mergeTcInterfaces TrustMergedFacts [moduleFactsInterface facts, private]
                in makeModuleFacts indexOf interface
-            importedOrigins = Set.toAscList (Set.fromList [TcModuleIdentity package' name' | (name', package') <- map reachOrigin importedReaches])
+            originsOf reaches = Set.fromList [TcModuleIdentity package' name' | (name', package') <- map reachOrigin reaches]
+            importedOrigins = originsOf importedReaches
+            namedOrigins = Set.difference (originsOf namedReaches) importedOrigins
             -- No merge of the imported facts: a lookup finds a fact in the
             -- interface of the module that declares it. The instances are the
             -- extra facts, because an instance search reads all of them.
@@ -1478,11 +1485,11 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             indexOf = Fc.factIndex (primKinds primIdentity) primIdentity
             ownOrigin name = (name, packageId resolvePackage) :: ModuleOrigin
             tcConfig = unitTcConfig primIdentity sources
-            unitReach interfaces =
+            unitReach providers interfaces =
               ownModules
                 resolvePackage
                 ( let own = [(ownOrigin name, makeModuleFacts indexOf interface) | (name, interface) <- zip unitNames interfaces]
-                   in Map.fromList (zip unitNames (groupReaches (map ownOrigin unitNames) own importedReaches))
+                   in Map.fromList (zip unitNames (groupReaches (map ownOrigin unitNames) own (Set.toAscList providers) importedReaches namedReaches))
                 )
             checkUnit = do
               let resolved =
@@ -1562,14 +1569,15 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             factsArtifact <- readTypeArtifactFile (storePath </> factsPath)
             let ownFacts = typeArtifactInterface factsArtifact
                 interfaces = map typeArtifactInterface artifacts
+                reach = unitReach (Set.fromList (typeArtifactProviders factsArtifact)) interfaces
             Just
               <$> evaluate
                 UnitFacts
                   { unitFactsTypes = ownModules resolvePackage (Map.fromList (zip unitNames interfaces)),
-                    unitFactsReach = unitReach interfaces,
+                    unitFactsReach = reach,
                     unitFactsOwnInstanceInterface = ownFacts,
                     unitFactsInstances = Nothing,
-                    unitFactsInstanceProviders = Set.fromList (concat (Map.elems (typeArtifactInstanceProviders factsArtifact))),
+                    unitFactsInstanceProviders = reachesInstanceProviders (concatMap (Map.elems . snd) (MonoidMap.toList reach)),
                     unitFactsBootFacts = passedBoots reusedBootFacts
                   }
           Nothing
@@ -1630,7 +1638,8 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                 ownInstanceInterface = mergeTcInterfaces TrustMergedFacts [tcInterfaceInstanceFacts publicInterface, foreignFacts]
                 unitTypes = [Map.findWithDefault emptyTcInterface name ownInterfaces | name <- unitNames]
                 completeInstances = comparedInstanceFacts (addInstanceFacts importedInstances ownInstanceInterface)
-                instanceProviders = Set.union (interfaceInstanceProviders ownInstanceInterface) importedInstanceProviders
+                ownProviders = interfaceInstanceProviders ownInstanceInterface
+                !instanceProviders = Set.union ownProviders importedInstanceProviders
                 typeSuccess = not (any ((== TcError) . diagSeverity . located) diagnostics)
                 -- The user cannot change the generated entry module. Thus the
                 -- warnings of that module, such as the missing signature of
@@ -1654,7 +1663,25 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   pure (unitStampTypes recorded)
                 | success -> do
                   let bootNames = [name | (name, _) <- Map.keys unitBootFacts, name `notElem` unitNames]
-                      writeArtifacts pathOf = zipWithM (writeTypeArtifact uniqueBase ((storePath </>) . pathOf) importedOrigins bootNames unitNames) sources
+                      facts =
+                        TypeArtifact
+                          { typeArtifactModuleName = "$unit",
+                            typeArtifactImports = [],
+                            typeArtifactNamed = [],
+                            typeArtifactBoots = [],
+                            typeArtifactSiblings = [],
+                            typeArtifactProviders = Set.toAscList ownProviders,
+                            typeArtifactUniqueBase = uniqueBase,
+                            typeArtifactInterface = ownInstanceInterface
+                          }
+                      group =
+                        facts
+                          { typeArtifactImports = Set.toAscList importedOrigins,
+                            typeArtifactNamed = Set.toAscList namedOrigins,
+                            typeArtifactBoots = bootNames,
+                            typeArtifactSiblings = unitNames
+                          }
+                      writeArtifacts pathOf = zipWithM (writeTypeArtifact group ((storePath </>) . pathOf)) sources
                   publicHashes <- writeArtifacts typePath unitTypes
                   privateHashes <- writeArtifacts privatePath [Map.findWithDefault emptyTcInterface name privateInterfaces | name <- unitNames]
                   forM_ unitNames $ \name -> verbose ("Write type interface: " <> T.unpack name)
@@ -1662,10 +1689,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   -- unit above also has the digests of each unit below this
                   -- one. The public digest does not change with a private value.
                   let digestOf hashes = T.pack (stableHash (map TE.encodeUtf8 hashes))
-                  -- The artifact names the providers of each module of the unit,
-                  -- so a consumer finds the facts the module sees without the
-                  -- closure in memory.
-                  let (factsBytes, _) = encodeTypeArtifactParts (TypeArtifact "$unit" (Map.fromList [(name, Set.toAscList instanceProviders) | name <- unitNames]) [] [] [] uniqueBase ownInstanceInterface)
+                  let (factsBytes, _) = encodeTypeArtifactParts facts
                   createDirectoryIfMissing True (takeDirectory (storePath </> factsPath))
                   BL.writeFile (storePath </> factsPath) factsBytes
                   -- The file holds each warning, and it does not depend on the
@@ -1766,7 +1790,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
               evaluate
                 UnitFacts
                   { unitFactsTypes = ownModules resolvePackage (Map.fromList (zip unitNames unitTypes)),
-                    unitFactsReach = unitReach unitTypes,
+                    unitFactsReach = unitReach ownProviders unitTypes,
                     unitFactsOwnInstanceInterface = ownInstanceInterface,
                     unitFactsInstances = Just completeInstances,
                     unitFactsInstanceProviders = instanceProviders,
