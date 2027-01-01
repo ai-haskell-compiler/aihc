@@ -28,6 +28,7 @@ module Aihc.Tc.Monad.Solver
     lookupReachesFunDep,
     recordReachesFunDep,
     isLargeType,
+    largeTypeSize,
     lookupSettledType,
     recordSettledType,
     lookupKindArgumentsRecord,
