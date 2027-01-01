@@ -1,0 +1,57 @@
+-- The univalent programs of `programs.cub` for `cctt`. The imported files are in
+-- `tests/bench` of its repository.
+import basics;
+import bool;
+
+inductive Nat := zero | suc Nat;
+inductive List (A : U) := nil | cons A (List A);
+inductive Unit := unit;
+double : Nat → Nat := λ[ zero. zero; suc k. suc (suc (double k)) ];
+isOdd : Nat → Bool := λ[ zero. false; suc k. negBool (isOdd k) ];
+add : Nat → Nat → Nat := λ[ zero. λ n. n; suc k. λ n. suc (add k n) ];
+trans (A : U)(x y z : A)(p : x = y)(q : y = z) : x = z := λ i. hcom 0 1 A [i=0 j. x; i=1. q] (p i);
+transU (A B C : U)(p : A = B)(q : B = C) : A = C := λ i. hcom 0 1 U [i=0 j. A; i=1. q] (p i);
+symU (A B : U)(p : A = B) : B = A := λ i. hcom 0 1 U [i=0. p; i=1 j. A] A;
+subst (A : U)(P : A → U)(x y : A)(p : x = y)(px : P x) : P y := coe 0 1 (i. P (p i)) px;
+cast (A B : U)(p : A = B)(x : A) : B := coe 0 1 (i. p i) x;
+
+plainSum : Nat → Nat → Nat := λ[ zero. λ m. m; suc k. λ m. suc (plainSum k m) ];
+plain (n : Nat) : Bool := isOdd (plainSum n zero);
+
+Vector : Nat → U := λ[ zero. Unit; suc k. Bool × Vector k ];
+addZero : (n : Nat) → add n zero = n := λ[ zero. refl; suc k. λ i. suc (addZero k i) ];
+fill : (n : Nat) → Vector n := λ[ zero. unit; suc k. (true, fill k) ];
+parity : (n : Nat) → Vector n → Bool :=
+  λ[ zero. λ v. false; suc k. λ v. case (v.1) [ false. parity k v.2; true. negBool (parity k v.2) ] ];
+vector (n : Nat) : Bool := parity n (subst Nat Vector (add n zero) n (addZero n) (fill (add n zero)));
+
+falses : Nat → List Bool := λ[ zero. nil; suc k. cons false (falses k) ];
+count : List Bool → Bool := λ[ nil. false; cons x xs. case x [ false. count xs; true. negBool (count xs) ] ];
+list (n : Nat) : Bool := count (coe 0 1 (i. List (negPath i)) (falses n));
+
+Lines (A : U) : Nat → U := λ[ zero. A; suc k. (x : Lines A k) × (x = x) ];
+point : (n : Nat) → Lines Bool n := λ[ zero. false; suc k. (point k, λ i. point k) ];
+last : (n : Nat) → Lines Bool n → Bool := λ[ zero. λ t. t; suc k. λ t. last k (t.2 1) ];
+lines (n : Nat) : Bool := last n (coe 0 1 (i. Lines (negPath i) n) (point n));
+
+leftPath : Nat → Bool = Bool := λ[ zero. λ i. Bool; suc k. transU Bool Bool Bool (leftPath k) negPath ];
+leftChain (n : Nat) : Bool := cast Bool Bool (leftPath n) true;
+rightPath : Nat → Bool = Bool := λ[ zero. λ i. Bool; suc k. transU Bool Bool Bool negPath (rightPath k) ];
+rightChain (n : Nat) : Bool := cast Bool Bool (rightPath n) true;
+backPath : Nat → Bool = Bool := λ[ zero. negPath; suc k. symU Bool Bool (backPath k) ];
+reversed (n : Nat) : Bool := negBool (cast Bool Bool (backPath n) (isOdd n));
+
+-- The names `I` and `Int` are not possible, because `I` is the interval.
+inductive ℤ := pos Nat | negsuc Nat;
+next : ℤ → ℤ := λ[ pos n. pos (suc n); negsuc n. case n [ zero. pos zero; suc k. negsuc k ] ];
+previous : ℤ → ℤ := λ[ pos n. case n [ zero. negsuc zero; suc k. pos k ]; negsuc n. negsuc (suc n) ];
+previousNext : (z : ℤ) → previous (next z) = z :=
+  λ[ pos n. refl; negsuc n. case n (n. previous (next (negsuc n)) = negsuc n) [ zero. refl; suc k. refl ] ];
+nextPrevious : (z : ℤ) → next (previous z) = z :=
+  λ[ pos n. case n (n. next (previous (pos n)) = pos n) [ zero. refl; suc k. refl ]; negsuc n. refl ];
+size : ℤ → Nat := λ[ pos n. n; negsuc n. n ];
+higher inductive Circle := base | around (i : I) [ i=0. base; i=1. base ];
+Count : Circle → U := λ[ base. ℤ; around i. ua ℤ ℤ (isoToEquiv ℤ ℤ (next, previous, previousNext, nextPrevious)) i ];
+turns : Nat → base = base :=
+  λ[ zero. λ i. base; suc k. trans Circle base base base (turns k) (λ i. around i) ];
+circle (n : Nat) : Bool := isOdd (size (subst Circle Count base base (turns n) (pos zero)));

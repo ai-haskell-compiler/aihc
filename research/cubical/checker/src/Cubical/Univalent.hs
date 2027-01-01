@@ -409,8 +409,9 @@ otherForm signature name ty separate =
 runTimeProgram :: Signature -> Program
 runTimeProgram signature =
   Program
-    { programDefinitions =
-        concat [[(name, found) | Just found <- [code]] <> complete other | (name, code, other) <- definitions]
+    { programDefinitions = [(name, found) | (name, Just found, _) <- definitions],
+      programUnivalent =
+        complete (concat [other | (_, _, other) <- definitions])
           <> complete (concat [directDefinition name parameters body | (name, parameters, body) <- library (map summary constructors)])
           <> equivalences,
       programConstructors = Map.toList modes <> [(name, replicate count Run) | (name, count) <- nodes]
