@@ -76,6 +76,13 @@ library
     Aihc.Tc.Deriving.Context
     Aihc.Tc.Deriving.Functorial
     Aihc.Tc.Deriving.Generate
+    Aihc.Tc.Deriving.Generate.Data
+    Aihc.Tc.Deriving.Generate.Functorial
+    Aihc.Tc.Deriving.Generate.Generic
+    Aihc.Tc.Deriving.Generate.Header
+    Aihc.Tc.Deriving.Generate.Report
+    Aihc.Tc.Deriving.Generate.Syntax
+    Aihc.Tc.Deriving.Generate.Table
     Aihc.Tc.Deriving.Strategy
     Aihc.Tc.Diagnostics
     Aihc.Tc.FamilyOverlap
