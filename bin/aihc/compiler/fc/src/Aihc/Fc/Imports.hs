@@ -1,6 +1,7 @@
 -- | Select and check the facts that a System FC program imports.
 module Aihc.Fc.Imports
-  ( addImportsOf,
+  ( OpenEquation (..),
+    addImportsOf,
     addTupleImports,
     axiomReferences,
     declReferences,
@@ -58,9 +59,18 @@ type References = Set Name
 emptyImports :: Imports
 emptyImports = Imports Map.empty Map.empty Map.empty Map.empty Map.empty MonoidMap.empty Map.empty Map.empty Map.empty
 
--- | Convert each used name when the import closure first needs it.
-importsForProgramLookup :: PackageId -> (Name -> Either String (Maybe TypeEnv)) -> Program -> Either String Imports
-importsForProgramLookup primPackage lookupFact program = do
+-- | One equation of an open type family of another module.
+data OpenEquation = OpenEquation
+  { openEquationName :: !Name,
+    -- | The names that each application has if the equation matches it.
+    openEquationNeeds :: [Name],
+    openEquationFacts :: Either String TypeEnv
+  }
+
+-- | Convert each used name when the import closure first needs it. The second
+-- function gives the equations of an open type family.
+importsForProgramLookup :: PackageId -> (Name -> Either String (Maybe TypeEnv)) -> (Name -> [OpenEquation]) -> Program -> Either String Imports
+importsForProgramLookup primPackage lookupFact lookupEquations program = do
   let localProgram = program {programImports = emptyImports}
       localNames = namesInTypeEnv (typeEnvFromProgram primPackage localProgram)
       -- A local name is never an import, so the walk collects the
@@ -70,7 +80,7 @@ importsForProgramLookup primPackage lookupFact program = do
             <> referencesFromImports (programImports program)
         )
           `Set.difference` localNames
-  (available, selectedNames) <- closeLookup lookupFact localNames primPackage roots
+  (available, selectedNames) <- closeLookup lookupFact lookupEquations localNames primPackage roots
   let selectedImports = importsForNames available selectedNames
   pure (mergeImports selectedImports (programImports program))
 
@@ -259,34 +269,58 @@ closeReferences available declared = go Set.empty
           | Set.member name done || Set.member name declared -> go done rest
           | otherwise -> go (Set.insert name done) (rest <> (referencesForName available name `Set.difference` done))
 
+-- | The names that the pending names reach, with the facts of each one.
+--
+-- A closed family brings all its equations, because an equation that does
+-- not match can block a later one. The equations of an open family do not
+-- block each other. Thus an equation of an open family comes in only when
+-- the walk reached all the names that it needs: before that, the program has
+-- no application that the equation can match. Without this condition, a
+-- module that uses @Rep@ imports each visible type that has a @Generic@
+-- instance, and the work for a package is quadratic.
 closeLookup ::
   (Name -> Either String (Maybe TypeEnv)) ->
+  (Name -> [OpenEquation]) ->
   Set Name ->
   PackageId ->
   Set Name ->
   Either String (TypeEnv, Set Name)
-closeLookup lookupFact localNames primPackage = go Set.empty Set.empty (emptyTypeEnv primPackage)
+closeLookup lookupFact lookupEquations localNames primPackage = go Set.empty Set.empty Map.empty (emptyTypeEnv primPackage)
   where
-    go visited selected env pending =
+    -- The waiting equations have as a key the first name that they need and
+    -- that the walk did not reach.
+    go visited selected waiting env pending =
       case Set.minView pending of
         Nothing -> Right (env, selected)
         Just (name, rest)
-          | Set.member name visited -> go visited selected env rest
-          | Set.member name localNames -> go (Set.insert name visited) selected env rest
-          | nameInTypeEnv env name ->
-              go
-                (Set.insert name visited)
-                (Set.insert name selected)
-                env
-                (rest <> (referencesForName env name `Set.difference` localNames `Set.difference` visited))
+          | Set.member name visited || Set.member name localNames -> go visited selected waiting env rest
+          | nameInTypeEnv env name -> reach env name rest
           | otherwise ->
               case lookupFact name of
                 Left message -> Left message
-                Right Nothing -> go (Set.insert name visited) selected env rest
+                Right Nothing -> do
+                  (waiting', env', ready) <- release env []
+                  go visited' selected waiting' env' (rest <> ready)
                 Right (Just fragment) -> do
                   env' <- loadDictionary Set.empty (unionTypeEnv env fragment) name
-                  let newNames = referencesForName env' name `Set.difference` localNames `Set.difference` visited
-                  go (Set.insert name visited) (Set.insert name selected) env' (rest <> newNames)
+                  reach env' name rest
+          where
+            visited' = Set.insert name visited
+            reach current reachedName others = do
+              let found = if Map.member reachedName (teFamilies current) then lookupEquations reachedName else []
+              (waiting', env', ready) <- release current found
+              let newNames = referencesForName env' reachedName `Set.difference` localNames `Set.difference` visited'
+              go visited' (Set.insert reachedName selected) waiting' env' (others <> ready <> newNames)
+            -- The equations that waited for this name, and the new ones.
+            release current found =
+              foldM place (Map.delete name waiting, current, Set.empty) (found <> Map.findWithDefault [] name waiting)
+            place (waiting', current, ready) equation =
+              case dropWhile isReached (openEquationNeeds equation) of
+                [] -> do
+                  facts <- openEquationFacts equation
+                  pure (waiting', unionTypeEnv current facts, Set.insert (openEquationName equation) ready)
+                needs@(next : _) -> Right (Map.insertWith (<>) next [equation {openEquationNeeds = needs}] waiting', current, ready)
+            isReached needed = Set.member needed visited' || Set.member needed localNames
     -- 'evidenceConstructor' needs the constructor of a dictionary type, and
     -- the types at the heads of the fields.
     loadDictionary seen env name

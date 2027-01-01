@@ -28,6 +28,7 @@ module Aihc.Fc.Convert
     convertPred,
     tyVarBinder,
     tyConNameFc,
+    matchedTypeNames,
     classDictTypeName,
     classDictConName,
     classDictAxiomName,
@@ -530,6 +531,30 @@ plainTyConApplication env ty =
 -- that dictionary type, and the solver builds the dictionary.
 convertNestedType :: ConvertEnv -> TcType -> Either String Type
 convertNestedType env = convertNestedTypeWithExpectedKind env Nothing
+
+-- | The type constructors that each type has if it matches this pattern of a
+-- type family equation. The names are those that 'convertType' gives.
+--
+-- The list can leave out a constructor, and it must do so when a type can
+-- have a different form. A synonym hides its body, the kind of types has
+-- synonyms, and the conversion changes constraints. The list also leaves out
+-- the names in the kind arguments.
+matchedTypeNames :: ConvertEnv -> TcType -> [Name]
+matchedTypeNames env = go
+  where
+    go ty =
+      case ty of
+        BoxedRep _ -> []
+        KTYPE _ -> []
+        KConstraint -> []
+        TcTyConApp tyCon _ arguments
+          | Tc.isImplicitParamClass (ceKinds env) tyCon || Tc.isEqualityTyCon (ceKinds env) tyCon -> []
+          -- The expansion of a synonym can also drop an argument.
+          | ceIsSynonymTyCon env (tyConKey tyCon) -> []
+          | otherwise -> tyConNameFc env tyCon : concatMap go arguments
+        TcAppTy function argument -> go function <> go argument
+        TcFunTy argument result -> go argument <> go result
+        _ -> []
 
 convertNestedTypeWithExpectedKind :: ConvertEnv -> Maybe TcType -> TcType -> Either String Type
 convertNestedTypeWithExpectedKind env expectedKind ty =

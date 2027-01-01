@@ -23,7 +23,7 @@ import Aihc.Fc.Canonical (canonicalForeignCalls)
 import Aihc.Fc.Convert
 import Aihc.Fc.Coverage (CoverageModule)
 import Aihc.Fc.Desugar.Value (PreparedValueInterface, RuntimeErrorFunctions (..), ValueFacts (..), desugarValues, entityOrigin, joinSourceLocations, noRuntimeErrorFunctions, prepareValueInterface, spanSourceLocation)
-import Aihc.Fc.Imports (emptyImports, importsForProgramLookup, pruneImports)
+import Aihc.Fc.Imports (OpenEquation (..), emptyImports, importsForProgramLookup, pruneImports)
 import Aihc.Fc.Name
 import Aihc.Fc.Normalize (normalizeProgram)
 import Aihc.Fc.Syntax
@@ -485,6 +485,7 @@ desugarFromInterface config moduleBindings facts checked = do
     importsForProgramLookup
       (primPackageId config)
       (lookupHeader convertEnv bindings facts)
+      (lookupOpenEquations convertEnv bindings facts)
       baseProgram
   -- Normalization drops a binding nothing uses, and with it the last use of
   -- an import, so the imports are pruned after it.
@@ -610,8 +611,25 @@ lookupHeader :: ConvertEnv -> (Entity -> Maybe TcBindingResult) -> DesugarFacts 
 lookupHeader convertEnv bindings facts name =
   case findFact (Map.lookup name . ixHeaders) (fcNameOrigin name) facts of
     Nothing -> Right Nothing
-    Just (HeaderFamily info _) -> Just . tidyTypeEnv <$> convertHeader convertEnv bindings (HeaderFamily info (factsFamilyEquations facts (tyConKey (tciTyCon info))))
+    Just (HeaderFamily info _) -> Just . tidyTypeEnv <$> convertHeader convertEnv bindings (HeaderFamily info (filter tfiiClosed (factsFamilyEquations facts (tyConKey (tciTyCon info)))))
     Just source -> Just . tidyTypeEnv <$> convertHeader convertEnv bindings source
+
+-- | The equations of an open type family that the module can see. The header
+-- of the family does not have them, because there can be thousands: @Rep@ has
+-- one for each derived @Generic@ instance.
+lookupOpenEquations :: ConvertEnv -> (Entity -> Maybe TcBindingResult) -> DesugarFacts -> Name -> [OpenEquation]
+lookupOpenEquations convertEnv bindings facts name =
+  case findFact (Map.lookup name . ixHeaders) (fcNameOrigin name) facts of
+    Just (HeaderFamily family _) ->
+      [ OpenEquation
+          { openEquationName = lookupAxiomName (typeFamilyAxiomKey info),
+            openEquationNeeds = filter (/= name) (matchedTypeNames convertEnv (tfiiLeft info)),
+            openEquationFacts = tidyTypeEnv <$> convertHeader convertEnv bindings (HeaderFamilyEquation info)
+          }
+      | info <- factsFamilyEquations facts (tyConKey (tciTyCon family)),
+        not (tfiiClosed info)
+      ]
+    _ -> []
 
 convertHeader :: ConvertEnv -> (Entity -> Maybe TcBindingResult) -> HeaderSource -> Either String TypeOf.TypeEnv
 convertHeader convertEnv bindings source =
