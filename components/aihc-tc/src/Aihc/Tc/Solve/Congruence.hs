@@ -1964,7 +1964,12 @@ attachWanted context closure left right = (graph', found', [ty | ty <- reverse n
         (numbered, _) = numberType graph ty
         ownKeys = keysOfVertex numbered found ty
         candidates = concat (mapMaybe (`Map.lookup` keys) ownKeys)
-        congruent other = (other,) <$> congruence context (connectedProof numbered found) other ty
+        -- The edge goes from the smaller shape to the larger one, as in
+        -- 'closeGraph'. Thus both give the same proof.
+        congruent other
+          | KindedShape other < KindedShape ty = (other,) <$> congruence context prove other ty
+          | otherwise = (other,) . mkSym <$> congruence context prove ty other
+        prove = connectedProof numbered found
         addKeys table = List.foldl' (\current key -> Map.insertWith (flip (<>)) key [ty] current) table ownKeys
 
 -- | The vertices directly below a vertex. 'subterms' collects the same types.

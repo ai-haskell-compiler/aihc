@@ -73,7 +73,7 @@ addProof left right proof graph =
   withRight
     { graphEdges =
         addEdge leftNumber (Edge rightNumber right proof) $
-          addEdge rightNumber (Edge leftNumber left (Sym proof)) (graphEdges withRight)
+          addEdge rightNumber (Edge leftNumber left (mkSym proof)) (graphEdges withRight)
     }
   where
     (withLeft, leftNumber) = numberType graph left
