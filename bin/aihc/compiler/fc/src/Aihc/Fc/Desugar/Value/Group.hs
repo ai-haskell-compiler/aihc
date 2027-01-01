@@ -81,63 +81,63 @@ data PatternForce
 
 groupValues :: [Syn.Decl] -> ValueM ([ValueGroup], [TopPatternGroup])
 groupValues [] = pure ([], [])
-groupValues (declaration : rest) =
+groupValues (declaration : rest) = do
+  named <- namedGroup declaration rest
+  case named of
+    Just (group, remaining) -> Bifunctor.first (group :) <$> groupValues remaining
+    Nothing ->
+      case Syn.peelDeclSourceSpan declaration of
+        Syn.DeclValue (Syn.PatternBind _ pattern' rhs)
+          | Just checkedType <- declarationType declaration ->
+              Bifunctor.second (TopPatternGroup pattern' rhs checkedType :) <$> groupValues rest
+          | otherwise -> failValue "top-level pattern binding does not have a checked type annotation"
+        _ -> groupValues rest
+
+-- | The group of a declaration that binds one name, with the declarations
+-- after the group. A function takes its other equations from the
+-- declarations after it.
+namedGroup :: Syn.Decl -> [Syn.Decl] -> ValueM (Maybe (ValueGroup, [Syn.Decl]))
+namedGroup declaration rest =
   case functionBinding declaration of
     Just (Just key, name, matches, Just checkedType) ->
       let (same, remaining) = span (sameFunction key) rest
           moreMatches = concatMap (maybe [] functionMatches . functionBinding) same
-       in Bifunctor.first (FunctionGroup key name (matches <> moreMatches) checkedType :) <$> groupValues remaining
+       in pure (Just (FunctionGroup key name (matches <> moreMatches) checkedType, remaining))
     Just (Nothing, name, _, _) -> failValue ("function " <> T.unpack name <> " does not have a resolved binder")
     Just (_, name, _, Nothing) -> failValue ("function " <> T.unpack name <> " does not have a checked type annotation")
     Nothing ->
       case patternBinding declaration of
-        Just (Just key, name, rhs, Just checkedType) -> Bifunctor.first (PatternGroup key name rhs checkedType :) <$> groupValues rest
+        Just (Just key, name, rhs, Just checkedType) -> pure (Just (PatternGroup key name rhs checkedType, rest))
         Just (Nothing, name, _, _) -> failValue ("pattern binding " <> T.unpack name <> " does not have a resolved binder")
         Just (_, name, _, Nothing) -> failValue ("pattern binding " <> T.unpack name <> " does not have a checked type annotation")
-        Nothing ->
-          case Syn.peelDeclSourceSpan declaration of
-            Syn.DeclValue (Syn.PatternBind _ pattern' rhs)
-              | Just checkedType <- declarationType declaration ->
-                  Bifunctor.second (TopPatternGroup pattern' rhs checkedType :) <$> groupValues rest
-              | otherwise -> failValue "top-level pattern binding does not have a checked type annotation"
-            _ -> groupValues rest
+        Nothing -> pure Nothing
 
 groupLocalValues :: [Syn.Decl] -> ValueM [LocalValueGroup]
 groupLocalValues [] = pure []
-groupLocalValues (declaration : rest) =
-  case functionBinding declaration of
-    Just (Just key, name, matches, Just checkedType) -> do
-      let (same, remaining) = span (sameFunction key) rest
-          moreMatches = concatMap (maybe [] functionMatches . functionBinding) same
-      (LocalNamedGroup (FunctionGroup key name (matches <> moreMatches) checkedType) :) <$> groupLocalValues remaining
-    Just (Nothing, name, _, _) -> failValue ("function " <> T.unpack name <> " does not have a resolved binder")
-    Just (_, name, _, Nothing) -> failValue ("function " <> T.unpack name <> " does not have a checked type annotation")
+groupLocalValues (declaration : rest) = do
+  named <- namedGroup declaration rest
+  case named of
+    Just (group, remaining) -> (LocalNamedGroup group :) <$> groupLocalValues remaining
     Nothing ->
-      case patternBinding declaration of
-        Just (Just key, name, rhs, Just checkedType) ->
-          (LocalNamedGroup (PatternGroup key name rhs checkedType) :) <$> groupLocalValues rest
-        Just (Nothing, name, _, _) -> failValue ("pattern binding " <> T.unpack name <> " does not have a resolved binder")
-        Just (_, name, _, Nothing) -> failValue ("pattern binding " <> T.unpack name <> " does not have a checked type annotation")
-        Nothing ->
-          case Syn.peelDeclSourceSpan declaration of
-            Syn.DeclValue (Syn.PatternBind _ pattern' rhs)
-              | Just (name, force) <- forcedPatternBinder pattern' ->
-                  case (binderTermKey name, declarationType declaration) of
-                    (Just key, Just checkedType) ->
-                      (LocalForcedGroup (PatternGroup key (Syn.unqualifiedNameText name) rhs checkedType) force :) <$> groupLocalValues rest
-                    _ -> failValue ("strict binding " <> T.unpack (Syn.unqualifiedNameText name) <> " does not have a resolved binder and a checked type")
-            Syn.DeclValue (Syn.PatternBind _ pattern' rhs) -> do
-              -- The declaration gives the type of the right-hand side,
-              -- which is polymorphic when the type checker generalized the
-              -- binding.
-              checkedType <- maybe (requiredPatternType pattern') pure (declarationType declaration)
-              (LocalPatternGroup pattern' rhs checkedType (patternForce pattern') :) <$> groupLocalValues rest
-            Syn.DeclImplicitParam name expr whereDecls ->
-              case declarationType declaration of
-                Just checkedType ->
-                  (LocalImplicitParamGroup name (Syn.UnguardedRhs noSourceSpan [] expr whereDecls) checkedType :) <$> groupLocalValues rest
-                Nothing -> failValue ("implicit parameter binding " <> T.unpack name <> " does not have a checked type annotation")
-            _ -> groupLocalValues rest
+      case Syn.peelDeclSourceSpan declaration of
+        Syn.DeclValue (Syn.PatternBind _ pattern' rhs)
+          | Just (name, force) <- forcedPatternBinder pattern' ->
+              case (binderTermKey name, declarationType declaration) of
+                (Just key, Just checkedType) ->
+                  (LocalForcedGroup (PatternGroup key (Syn.unqualifiedNameText name) rhs checkedType) force :) <$> groupLocalValues rest
+                _ -> failValue ("strict binding " <> T.unpack (Syn.unqualifiedNameText name) <> " does not have a resolved binder and a checked type")
+        Syn.DeclValue (Syn.PatternBind _ pattern' rhs) -> do
+          -- The declaration gives the type of the right-hand side,
+          -- which is polymorphic when the type checker generalized the
+          -- binding.
+          checkedType <- maybe (requiredPatternType pattern') pure (declarationType declaration)
+          (LocalPatternGroup pattern' rhs checkedType (patternForce pattern') :) <$> groupLocalValues rest
+        Syn.DeclImplicitParam name expr whereDecls ->
+          case declarationType declaration of
+            Just checkedType ->
+              (LocalImplicitParamGroup name (Syn.UnguardedRhs noSourceSpan [] expr whereDecls) checkedType :) <$> groupLocalValues rest
+            Nothing -> failValue ("implicit parameter binding " <> T.unpack name <> " does not have a checked type annotation")
+        _ -> groupLocalValues rest
 
 -- | The binder of a pattern @!x@ that the type checker instantiated, with
 -- the instance that forces the value. Only a binder with a signature or
