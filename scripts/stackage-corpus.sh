@@ -7,6 +7,8 @@
 # A published archive has the SHA-256 of its contents in its name, thus it
 # never changes. The small file SNAPSHOT.latest names the newest archive.
 #
+# All platforms use one corpus: the text for AMD64 Linux.
+#
 # `publish` needs AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, and
 # AWS_ENDPOINT_URL. `download` needs no credentials.
 set -euo pipefail
@@ -15,7 +17,8 @@ snapshot=${2:-lts-25}
 state=${AIHC_STACKAGE_STATE:-.aihc-target/stackage-bench}
 bucket=${AIHC_STACKAGE_BUCKET:-aihc-cache}
 public_url=${AIHC_STACKAGE_URL:-https://aihc-cache.aihc.app}
-prefix="stackage-corpus/$(uname -m)-$(uname -s | tr '[:upper:]' '[:lower:]')"
+# All platforms use the corpus of AMD64 Linux.
+prefix="stackage-corpus/x86_64-linux"
 
 fail() {
   echo "$1" >&2
@@ -36,6 +39,7 @@ trap 'rm -rf "$temporary"' EXIT
 
 case "$command" in
   publish)
+    [[ "$(uname -sm)" == "Linux x86_64" ]] || fail "Publish the corpus from AMD64 Linux. Other hosts cannot make all of it."
     : "${AWS_ACCESS_KEY_ID:?}" "${AWS_SECRET_ACCESS_KEY:?}" "${AWS_ENDPOINT_URL:?}"
     [[ -f "$state/$snapshot.name" ]] || fail "The snapshot $snapshot is not prepared."
     name=$(cat "$state/$snapshot.name")
@@ -57,7 +61,7 @@ case "$command" in
   download)
     curl --fail --silent --show-error --location --retry 3 --output "$temporary/latest" \
       "${public_url%/}/$prefix/$snapshot.latest" ||
-      fail "There is no published corpus of $snapshot for this platform. Run 'just stackage prepare'."
+      fail "There is no published corpus of $snapshot. Run 'just stackage prepare' on AMD64 Linux."
     read -r name archive sum <"$temporary/latest"
     [[ "$name" =~ ^[a-z0-9.-]+$ && "$archive" =~ ^[a-z0-9.-]+$ ]] || fail "The file $snapshot.latest is not correct."
     [[ ! -e "$state/$name" ]] || fail "$state/$name is already there. Delete it to download the corpus again."
