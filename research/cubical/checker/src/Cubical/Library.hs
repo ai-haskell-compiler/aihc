@@ -199,12 +199,18 @@ replaceFace =
 
 -- | A line that is the body with a replacement for a variable. The variable gets
 -- a new number if the line gets a replacement. Thus no replacement can put a
--- different variable with the same number into the body.
+-- different variable with the same number into the body. At the variable itself,
+-- the value is the body. This case is frequent, and without it, the cost of a
+-- type in a type grows with each level.
 bindValue :: Open
 bindValue =
   Node
     "$function"
-    [ Operation ["dim"] (Match (Var "bound") [("$dim", ["own"], replace (Var "own") (Var "dim") (Var "body"))]),
+    [ Operation ["dim"] $
+        test
+          (Direct "$same" [Var "bound", Var "dim"])
+          (Var "body")
+          (Match (Var "bound") [("$dim", ["own"], replace (Var "own") (Var "dim") (Var "body"))]),
       Operation ["number", "dim"] $
         Match
           (Var "bound")
@@ -323,10 +329,14 @@ com from to line tubes value =
       (each tubes "tube" (Lambda "k" (coeAlong (Var "k") (Var "comTo") (Var "comLine") (At (Var "tube") (Var "k")))))
       (coeAlong from (Var "comTo") (Var "comLine") value)
 
--- | The parts of a type line. The type at each point has the same form, unless
--- it is a @Glue@ type. Thus the program gets each part from the type at a point.
+-- | The line of a part of the type. The value of the part at the variable
+-- @direction@ is known, and for each other point, the program gets the part from
+-- the type at this point. The type at each point has the same form, unless it is
+-- a @Glue@ type.
 part :: Name -> [Name] -> Name -> Open
-part former fields field = Lambda "k" (Match (At (Var "line") (Var "k")) [(former, fields, Var field)])
+part former fields field =
+  Lambda "k" $
+    test (Direct "$same" [Var "k", Var "direction"]) (Var field) (Match (At (Var "line") (Var "k")) [(former, fields, Var field)])
 
 coe :: Open
 coe =

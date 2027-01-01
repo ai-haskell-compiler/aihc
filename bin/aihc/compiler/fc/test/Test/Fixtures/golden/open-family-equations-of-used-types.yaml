@@ -125,6 +125,5 @@ expected: |-
   pub val 2.vf :: tA → tF tA
     = λ(unused x : tA).
       cB
-  Use -p '(/aihc-fc/&&$0!~/growth/)&&/open-family-equations-of-used-types.yaml/' to rerun this test only.
 status: pass
 reason: The module Test uses F only at the type A. System FC must import the equation F A = B, and it must not import the equation F C = D. Before the fix, each module that used a family imported all the equations that it could see and all the types in them. Thus the work of the desugarer was quadratic for a package with many Generic instances.

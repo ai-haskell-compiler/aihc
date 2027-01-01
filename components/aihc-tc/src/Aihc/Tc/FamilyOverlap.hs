@@ -20,13 +20,20 @@
 -- 'overlapCandidates' first groups the instances by the constructors in
 -- their arguments, and gives only the pairs that no constructor keeps apart.
 -- Then 'familyInstancesConflict' decides each pair.
+--
+-- A family such as @Rep@ has thousands of instances, and a module adds only
+-- a few. Thus a 'FamilyInstanceIndex' finds the known instances by the
+-- constructor of their first argument, and the comparison does not read the
+-- other known instances.
 module Aihc.Tc.FamilyOverlap
   ( FamilyInstance (..),
     familyInstanceHead,
     familyInstanceOrigin,
     familyInstanceKey,
     openFamilyInstances,
-    familyInstancesOf,
+    FamilyInstanceIndex,
+    emptyFamilyInstanceIndex,
+    addFamilyInstanceIndex,
     overlapCandidates,
     mapFamilyInstance,
     ComparedInstance (..),
@@ -35,9 +42,10 @@ module Aihc.Tc.FamilyOverlap
   )
 where
 
-import Aihc.Tc.Env (DataFamilyInstanceInfo (..), FamilyEquationIndex, TypeFamilyInstanceInfo (..), dataFamilyAxiomKey, typeFamilyAxiomKey)
+import Aihc.Tc.Env (DataFamilyInstanceInfo (..), TypeFamilyInstanceInfo (..), dataFamilyAxiomKey, typeFamilyAxiomKey)
 import Aihc.Tc.Types
 import Data.List (tails, unsnoc)
+import Data.Map.Lazy qualified as LazyMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Set (Set)
@@ -82,13 +90,60 @@ openFamilyInstances equations instances =
   [OpenFamilyEquation info | info <- Map.elems equations, not (tfiiClosed info)]
     <> map DataFamilyInstance (Map.elems instances)
 
--- | The instances of one family, from the equations by their family and from
--- the data family instances. Only one of the two can have the family.
-familyInstancesOf :: FamilyEquationIndex -> Map TcAxiomKey DataFamilyInstanceInfo -> TyCon -> [FamilyInstance]
-familyInstancesOf equations instances family =
-  case Map.lookup family equations of
-    Just known -> openFamilyInstances known Map.empty
-    Nothing -> [DataFamilyInstance info | info <- Map.elems instances, TcTyConApp other _ _ <- [dfiiFamilyType info], other == family]
+-- | The instances of open families, by their family. A module group sees
+-- many families but adds instances to only a few of them, thus the instances
+-- of a family are lazy.
+--
+-- The units share the parts of an index, as they share the parts of an
+-- 'Aihc.Tc.Env.InstanceIndex'.
+type FamilyInstanceIndex = Map TyCon IndexedFamily
+
+-- | The instances of one family by the constructor of their first visible
+-- argument. An instance without such a constructor is open.
+data IndexedFamily = IndexedFamily
+  { indexedOpen :: ![FamilyInstance],
+    indexedByHead :: !(Map RigidHead [FamilyInstance])
+  }
+  deriving (Show)
+
+emptyFamilyInstanceIndex :: FamilyInstanceIndex
+emptyFamilyInstanceIndex = Map.empty
+
+-- | Add instances to an index. The index must not have the instances.
+addFamilyInstanceIndex :: [FamilyInstance] -> FamilyInstanceIndex -> FamilyInstanceIndex
+addFamilyInstanceIndex added index =
+  Map.foldlWithKey' addFamily index (instancesByFamily added)
+  where
+    addFamily families family instances =
+      LazyMap.insertWith (\_ known -> addAll known instances) family (addAll (IndexedFamily [] Map.empty) instances) families
+    addAll = foldl' addInstance
+    addInstance (IndexedFamily open byHead) familyInstance =
+      case firstArgumentHead familyInstance of
+        Just rigid -> IndexedFamily open (Map.insertWith (<>) rigid [familyInstance] byHead)
+        Nothing -> IndexedFamily (familyInstance : open) byHead
+
+-- | The instances of an index that the first argument does not keep apart
+-- from all the given instances of the family.
+indexedCandidates :: TyCon -> [FamilyInstance] -> FamilyInstanceIndex -> [FamilyInstance]
+indexedCandidates family instances index =
+  case Map.lookup family index of
+    Nothing -> []
+    Just (IndexedFamily open byHead) ->
+      open <> case mapM firstArgumentHead instances of
+        Just heads -> concat (Map.elems (Map.restrictKeys byHead (Set.fromList heads)))
+        Nothing -> concat (Map.elems byHead)
+
+instancesByFamily :: [FamilyInstance] -> Map TyCon [FamilyInstance]
+instancesByFamily instances =
+  Map.fromListWith
+    (flip (<>))
+    [(family, [familyInstance]) | familyInstance <- instances, TcTyConApp family _ _ <- [familyInstanceHead familyInstance]]
+
+firstArgumentHead :: FamilyInstance -> Maybe RigidHead
+firstArgumentHead familyInstance =
+  case familyInstanceHead familyInstance of
+    TcTyConApp _ _ (argument : _) -> fst <$> rigidHead argument
+    _ -> Nothing
 
 -- | Apply a function to the head of an instance and to the right side of an
 -- equation.
@@ -104,19 +159,15 @@ mapFamilyInstance change familyInstance =
 -- or known, that no constructor in the arguments keeps apart. The predicate
 -- gives the constructors that can be type families. Only a kind can have
 -- one: 'Aihc.Tc.Validity.checkFamilyEquationPatterns' reports a family in a
--- visible argument. The other function gives the known instances of a family.
-overlapCandidates :: (TyCon -> Bool) -> (TyCon -> [FamilyInstance]) -> [FamilyInstance] -> [(FamilyInstance, FamilyInstance)]
-overlapCandidates mayReduce knownOf new =
+-- visible argument. The index has the known instances.
+overlapCandidates :: (TyCon -> Bool) -> FamilyInstanceIndex -> [FamilyInstance] -> [(FamilyInstance, FamilyInstance)]
+overlapCandidates mayReduce known new =
   concat
-    [ within (rows instances) <> cross (rows instances) (rows (knownOf family))
-    | (family, instances) <- Map.toList byFamily,
+    [ within (rows instances) <> cross (rows instances) (rows (indexedCandidates family instances known))
+    | (family, instances) <- Map.toList (instancesByFamily new),
       let rows = map (candidateRow (rowWidth instances))
     ]
   where
-    byFamily =
-      Map.fromListWith
-        (flip (<>))
-        [(family, [familyInstance]) | familyInstance <- new, TcTyConApp family _ _ <- [familyInstanceHead familyInstance]]
     -- The numbers of the visible arguments and of the kind arguments.
     rowWidth instances =
       case map familyInstanceHead (take 1 instances) of
@@ -219,7 +270,7 @@ data RigidHead
   = RigidTyCon !GlobalName
   | RigidLiteral !TyLit
   | RigidArrow
-  deriving (Eq, Ord)
+  deriving (Eq, Ord, Show)
 
 -- | The constructor of a type and its visible arguments.
 rigidHead :: TcType -> Maybe (RigidHead, [TcType])

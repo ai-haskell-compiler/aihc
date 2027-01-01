@@ -22,7 +22,7 @@ This is not a part of the compiler, and CI does not run it.
 | 5 | General recursion, in a part of the language that types cannot use | Done |
 | R1 | Univalent code: `Glue` and types as values at run time | Done |
 | R2 | Constructors of paths in univalent code | Done |
-| R3 | The cost of univalent code | Not started |
+| R3 | The cost of univalent code | Done |
 
 The document [`docs/design/cubical-types.md`](../../docs/design/cubical-types.md)
 gives the purpose of steps R1 to R3.
@@ -34,8 +34,9 @@ run time. The GRIN program has no interval, no path, no `coe`, no `hcom`, and no
 `Glue`. It uses the usual nodes of GRIN and no new operation.
 
 A program can also run univalence, but then these parts must exist. Such code has
-the mark `univalent`. Refer to [What step R1 shows](#what-step-r1-shows) and
-[What step R2 shows](#what-step-r2-shows).
+the mark `univalent`. Refer to [What step R1 shows](#what-step-r1-shows),
+[What step R2 shows](#what-step-r2-shows), and
+[What step R3 shows](#what-step-r3-shows).
 
 This is also correct for programs with general recursion. They need one rule at
 run time, and Haskell has the same rule: an elimination evaluates its value.
@@ -338,10 +339,11 @@ stay in the code.
 
 - A univalent definition cannot be partial.
 - A program with univalence is large. The program that prints `flipped` has
-  approximately 14,000 lines of GRIN, and the program that prints `not true` has
-  70 lines. The library has approximately 7,900 of these lines. The other lines
+  approximately 7,900 lines of GRIN, and the program that prints `not true` has
+  75 lines. The library has approximately 4,300 of these lines. The other lines
   are mainly the proof that `not` is an equivalence. Univalent code runs this
-  proof, because the rule for `Glue` uses it.
+  proof, because the rule for `Glue` uses it. Before step R3, the program had
+  approximately 14,000 lines.
 - The study compares outputs, and it has no proof.
 
 [Abel, Danielsson, and Vezzosi](https://www.cse.chalmers.se/~nad/publications/abel-danielsson-vezzosi-erased-univalence.html)
@@ -427,7 +429,112 @@ of the code, and the two test files find each of them.
 - If a data type has a run-time parameter, `coe` uses the boundary of each
   constructor. Then a boundary cannot use an erased argument. If it does,
   univalent code cannot use the type in a `coe` or a `hcom`.
-- The program that prints the three turns has approximately 16,000 lines of GRIN.
+- The program that prints the three turns has approximately 8,900 lines of GRIN.
+
+## What step R3 shows
+
+Code without the mark has no cost. For univalent code, the cost depends on the
+parts of the theory that the program uses. The script `scripts/cost.sh` measures
+eight programs. Each program has a usual form and a univalent form with the same
+result. The sources are in the directory `cost`.
+
+The table gives the allocated memory for each step, in bytes. It also gives the
+time for 1,024 steps, without the start of the program. The last column is the time
+of [`cctt`](https://github.com/AndrasKovacs/cctt) for the same univalent program.
+
+| Program | Usual, bytes | Univalent, bytes at 256 steps | At 1,024 steps | Time | Time of `cctt` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `plain`: functions, and no `coe` | 168 | 224 | 224 | < 0.5 ms | 0.4 ms |
+| `vector`: `coe` without `Glue` | 248 | 1,352 | 1,352 | < 0.5 ms | 1.1 ms |
+| `list`: one `coe` with `notPath` in a list | 200 | 5,512 | 5,512 | 1.6 ms | 1.9 ms |
+| `lines`: `notPath` in types of paths | 168 | 13,944 | 47,736 | 8.0 ms | No result |
+| `leftChain`: `transU p notPath` | 80 | 27,376 | 27,376 | 11.8 ms | 9.9 ms |
+| `rightChain`: `transU notPath p` | 80 | 297,584 | 1,111,664 | 1,266 ms | 728 ms |
+| `reversed`: `symU p` | 80 | 82,209 | 272,678 | 300 ms | 693 ms |
+| `circle`: the turns of a loop | 136 | 30,512 | 30,512 | 11.9 ms | 14.0 ms |
+
+Each usual program needs less than 0.5 ms for 1,024 steps.
+
+**Code without the mark.** The GRIN of each test program without the mark is the
+same as before step R1. The study also examined a program with the two types of
+code. Its usual functions are the same as in a program without univalent code. Only
+the numbers in the names of constructors are different.
+
+**Univalent code without `coe`.** A function is a node with two functions, and it
+gets the stage as an argument. The program `plain` needs 1.3 times the memory.
+
+**`coe` without `Glue`.** The library must examine the type at each step. The
+program `vector` needs 5 times the memory.
+
+**`coe` with `Glue`.** One step of `leftChain` needs 340 times the memory of the
+usual step, and approximately 12 µs. It makes approximately 480 calls. Most of
+these calls replace a variable, compare two variables, or solve a face.
+
+**The comparison with `cctt`.** This evaluator has an interpreter, and it uses a
+different definition of an equivalence. Thus the comparison shows only the order
+of magnitude. For `leftChain` and `circle`, the two times are almost equal. Thus
+a different method for the same rules also has this cost.
+
+**Growth.** In three programs, the cost of one step increases with the number of
+steps. In `rightChain` and `reversed`, each path contains all paths before it, and
+each `coe` replaces a variable in all of them. The time of `cctt` also has a growth
+for these two programs. For `lines`, `cctt` needs 0.5 s for 16 steps, and it gives
+no result for 1,024 steps.
+
+The theory does not cause most of this growth. In the compiled code, two times the
+number of steps needs 3.6 to 3.9 times the memory. In the evaluator of the checker,
+it needs only 2.2 times the memory.
+
+**Four corrections.** The first measurement showed defects in the code of step R1:
+
+- The library replaced a variable with the same variable. In a type in a type,
+  each level added such a replacement.
+- For a part of a type, for example the type of the elements of a list, the library
+  calculated the complete type again at each point. Now it uses the known part at
+  the variable of the line.
+- In `trans`, `transU`, `sym`, and `symU`, a side of the composition was `p 0`. Then
+  each level examined all levels before it. Now the side is the left end, and the
+  end is a run-time argument.
+- The GRIN program had a function for each delayed call in univalent code, and a
+  case for each library node in the function that prints a value. They were not
+  necessary.
+
+The table shows the effect for 256 steps, in bytes for each step:
+
+| Program | Before | After |
+| --- | ---: | ---: |
+| `plain` | 224 | 224 |
+| `vector` | 64,864 | 1,352 |
+| `list` | 19,128 | 5,512 |
+| `lines` | 36,648 | 13,944 |
+| `leftChain` | 5,004,688 | 27,376 |
+| `rightChain` | 264,296 | 297,584 |
+| `reversed` | 208,724 | 82,209 |
+| `circle` | 6,581,619 | 30,512 |
+
+One program, `rightChain`, needs 13% more memory. Its paths contain the additional
+argument of `transU`.
+
+**The evidence.** All tests give the same results as before, with no change in the
+expected outputs. For 366 random programs, `eval` and `run` give the same results.
+For 101 files with random chains of paths, `run` gives the known results. Such a
+chain has a maximum of 150 steps. For 115 of all these files, the GRIN interpreter
+also gives the same results. These programs are not in the repository.
+
+A second experiment used 6 wrong versions of the new code. The tests find 5 of
+them. The other version does not examine the number of arguments of a delayed call.
+It gives the same GRIN for all programs, because each call in univalent code has all
+its arguments.
+
+**The limits.**
+
+- A replacement in a system replaces the variables of a face again, but the value
+  does not contain them. An experiment without this work saved 13% to 49% of the
+  memory for five programs. The study does not use it, because it needs a proof
+  about faces.
+- The eight programs are small, and each one examines one part of the theory. The
+  study has no measurement of a large program.
+- The executable of `circle` has 1.36 MB, and its usual form has 0.57 MB.
 
 ## The language
 
@@ -593,6 +700,7 @@ they are sufficient for this checker.
 | `tests/accept/` | Programs that are correct |
 | `tests/reject/` | Programs that are not correct, with the expected errors |
 | `tests/blackhole/` | Programs with a thunk that needs its own value. The runtime must stop them |
+| `cost/` | The programs that `scripts/cost.sh` measures, for this language and for `cctt` |
 | `scripts/` | The commands below |
 
 Start with `library/prelude.cub` and `tests/accept/rules.cub`. The second file
@@ -635,6 +743,13 @@ minutes, because it builds the compiler:
 
 ```bash
 research/cubical/scripts/grin.sh
+```
+
+To measure the cost of univalent code, run this script. It needs approximately one
+minute:
+
+```bash
+research/cubical/scripts/cost.sh
 ```
 
 To check your own file, give the library first:

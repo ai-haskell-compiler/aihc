@@ -1949,14 +1949,7 @@ declExportedNames fieldScope decl =
     DeclData dataDecl ->
       dataDeclExports (dataDeclHead dataDecl) (dataDeclConstructors dataDecl)
     DeclNewtype newtypeDecl ->
-      let typeName = binderHeadName (newtypeDeclHead newtypeDecl)
-          constructors = maybeToList (newtypeDeclConstructor newtypeDecl)
-       in noDeclExports
-            { declaredTerms = dataDeclTermNames constructors,
-              declaredTypes = [typeName],
-              declaredConstructors = constructorMap typeName (concatMap dataConDeclConstructors constructors),
-              declaredRecordFields = recordFieldMap constructors
-            }
+      dataDeclExports (newtypeDeclHead newtypeDecl) (maybeToList (newtypeDeclConstructor newtypeDecl))
     DeclDataFamilyDecl familyDecl ->
       noDeclExports {declaredTypes = [binderHeadName (dataFamilyDeclHead familyDecl)]}
     DeclDataFamilyInst familyInst -> dataFamilyInstExports familyInst

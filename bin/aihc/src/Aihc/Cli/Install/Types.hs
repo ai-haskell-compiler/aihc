@@ -121,6 +121,7 @@ import Aihc.Native.Template (TemplateCache)
 import Aihc.PackagePlan (DependencyVersions, PackagePlan (..), ToolPlan (..))
 import Aihc.PackagePlan.Diagnostic (Diagnostic)
 import Aihc.Parser.Syntax (Extension, Module)
+import Aihc.Parser.Syntax qualified as Syntax
 import Aihc.Prim.Wiring (builtinFunctionModules, primDerivingReferences)
 import Aihc.Resolve
   ( Located (..),
@@ -526,8 +527,9 @@ data UnitFacts = UnitFacts
     -- 'importedInstanceFacts'.
     unitFactsInstances :: !(Maybe InstanceFacts),
     -- | The modules whose instances the unit sees, as a consumer in the
-    -- same graph takes them.
-    unitFactsInstanceProviders :: !(Set.Set InstanceProvider),
+    -- same graph takes them. The field is lazy: only a unit above that
+    -- compiles needs the providers of a unit that reused its artifacts.
+    unitFactsInstanceProviders :: Set.Set InstanceProvider,
     -- | The facts of the boot files that the unit and the units below it
     -- saw, by the module of their origin, without the modules of the unit.
     -- A unit above sees them: the facts that it imports can refer to a
@@ -575,6 +577,10 @@ data UnitRuntime = UnitRuntime
     -- | Whether the desugar task compiled a unit whose type artifacts are
     -- reused. The archive of the package must then follow its objects.
     runtimeCompiledAgain :: !(IORef Bool),
+    -- | The modules of the unit whose flat text waits for the type check,
+    -- which gives the types of their typed splices. Each action writes the
+    -- text of one module. Only @aihc flatten@ has these modules.
+    runtimeFlatModules :: !(IORef (Map.Map Text (Map.Map Syntax.SourceSpan Syntax.Type -> IO ()))),
     -- | The time of each stage of the unit, for the stage report.
     runtimeClock :: !UnitClock
   }

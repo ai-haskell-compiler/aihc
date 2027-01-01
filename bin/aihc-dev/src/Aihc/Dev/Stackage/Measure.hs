@@ -68,7 +68,7 @@ import Aihc.Cli.Install
     writeArtifact,
     writeTypeArtifact,
   )
-import Aihc.Cli.ModuleProvider (ModuleFacts (..), ModuleProvider, PackageLocator, PackageSource, ResolvedModuleFacts (..), ResolvedModules (..), groupReaches, importedFactEnv, makeModuleFacts, moduleNameDirectory, newModuleProvider, newProviderCache, providerPackagesOf, reachModules, reachOrigin, storePackage, writeTypeImports)
+import Aihc.Cli.ModuleProvider (ModuleFacts (..), ModuleProvider, PackageLocator, PackageSource, ResolvedModuleFacts (..), ResolvedModules (..), groupReaches, importedFactEnv, makeModuleFacts, moduleNameDirectory, newModuleProvider, newProviderCache, providerPackagesOf, reachModules, reachOrigin, storePackage, writePackageImports)
 import Aihc.Cli.StageReport (stageClockNSec)
 import Aihc.Cli.TypeArtifact (TypeArtifact (..), encodeTypeArtifactParts)
 import Aihc.Dev.Stackage.Corpus
@@ -311,7 +311,8 @@ measurePackage clock phase config paths events hidden FinishedPackages {finished
       let digests = Map.unions (map resultDigests (Map.elems (completedResults results)))
       charge clock resolvePackageCost $ writeRecord (packageDigestsPath directory) (PackageDigests digests)
       -- An install writes this file for the consumers of the package also.
-      when (phase >= PhaseTypecheck) (charge clock typecheckCost (writeTypeImports directory Set.empty (Map.keys digests)))
+      when (phase >= PhaseTypecheck) . charge clock typecheckCost $
+        writePackageImports directory (packageId resolvePackage) Set.empty [(map sourceModuleName (sourceUnitSources unit), unitFactsPath unit) | unit <- map resultUnit (Map.elems (completedResults results))]
       pure (Map.keysSet digests)
   where
     reasonOf known modu
@@ -595,8 +596,7 @@ measureUnit packageClock context moduleUnits completed unit = do
           Left stop -> pure (Left stop)
           Right (ResolvedStep available exports tree)
             | contextPhase context == PhaseResolve ->
-                -- This phase writes no type facts, thus they have no path.
-                pure (Right (UnitResult unit exports Nothing (Map.fromList [(name, digestsFor "") | name <- unitNames])))
+                pure (Right (UnitResult unit exports Nothing digests))
             | otherwise -> do
                 enter PhaseTypecheck
                 checked <- typecheckStep context clock done below unit exports tree
@@ -605,13 +605,15 @@ measureUnit packageClock context moduleUnits completed unit = do
                   Right (facts, checkedUnit) -> do
                     forM_ (contextBackend context) $ \backend ->
                       backendSteps context backend moduleUnits clock enter unit available exports checkedUnit
-                    pure (Right (UnitResult unit exports (Just facts) (Map.fromList [(name, digestsFor (unitFactsPath unit)) | name <- unitNames])))
+                    pure (Right (UnitResult unit exports (Just facts) digests))
       pure (maybe completed (\found -> CompletedUnits (Map.insert (sourceUnitId unit) found done) (foldr Set.insert (completedModules completed) unitNames)) result)
   where
     done = completedResults completed
     corpus = contextCorpus context
     sources = sourceUnitSources unit
     unitNames = map sourceModuleName sources
+    -- Nothing compares the digests, because each run makes all interfaces.
+    digests = Map.fromList [(name, ModuleDigests "" (TypeDigests "" "")) | name <- unitNames]
     below = [found | dependency <- sourceUnitDependencies unit, Just found <- [Map.lookup dependency done]]
     imported = concatMap sourceDependencies sources
     provided (qualifier, name) =
@@ -628,12 +630,6 @@ measureUnit packageClock context moduleUnits completed unit = do
     blocked =
       length below /= length (sourceUnitDependencies unit)
         || or [originalOf name `Set.member` contextUnavailable context || contextIncomplete context | dependency@(_, name) <- imported, not (provided dependency), not (providedAlias dependency)]
-
--- | The digests of a module group whose type facts have the given path.
-digestsFor :: FilePath -> ModuleDigests
-digestsFor =
-  -- Nothing compares the digests, because each run makes all interfaces.
-  ModuleDigests "" (TypeDigests "" "") . T.pack
 
 -- | The imports of a module group with the modules that the compiler uses
 -- itself.
@@ -724,19 +720,32 @@ typecheckStep context clock done below unit exports resolved = charge clock type
           (ownInterfaces, foreignFacts) = partitionTcInterfaceByModule (packageId package) unitNames public
           ownInstances = mergeTcInterfaces TrustMergedFacts [tcInterfaceInstanceFacts public, foreignFacts]
           unitTypes = [Map.findWithDefault emptyTcInterface name ownInterfaces | name <- unitNames]
-          providers = Set.union (interfaceInstanceProviders ownInstances) instanceProviders
+          ownProviders = interfaceInstanceProviders ownInstances
+          !providers = Set.union ownProviders instanceProviders
           origins = Set.toAscList (Set.fromList [TcModuleIdentity origin name | (name, origin) <- map reachOrigin reaches])
           bootNames = [name | (name, _) <- Map.keys bootFacts, name `notElem` unitNames]
           factsFile = contextDirectory context </> unitFactsPath unit
           own = [((name, packageId package), moduleFacts types) | (name, types) <- zip unitNames unitTypes]
-      zipWithM_ (writeTypeArtifact base (\source -> contextDirectory context </> sourceModuleDirectory source </> "type.cbor") origins bootNames unitNames) sources unitTypes
+          factsArtifact =
+            TypeArtifact
+              { typeArtifactModuleName = "$unit",
+                typeArtifactImports = [],
+                typeArtifactNamed = [],
+                typeArtifactBoots = [],
+                typeArtifactSiblings = [],
+                typeArtifactProviders = Set.toAscList ownProviders,
+                typeArtifactUniqueBase = base,
+                typeArtifactInterface = ownInstances
+              }
+          group = factsArtifact {typeArtifactImports = origins, typeArtifactBoots = bootNames, typeArtifactSiblings = unitNames}
+      zipWithM_ (writeTypeArtifact group (\source -> contextDirectory context </> sourceModuleDirectory source </> "type.cbor")) sources unitTypes
       createDirectoryIfMissing True (takeDirectory factsFile)
-      BL.writeFile factsFile (fst (encodeTypeArtifactParts (TypeArtifact "$unit" (Map.fromList [(name, Set.toAscList providers) | name <- unitNames]) [] [] [] base ownInstances)))
+      BL.writeFile factsFile (fst (encodeTypeArtifactParts factsArtifact))
       facts <-
         evaluate
           UnitFacts
             { unitFactsTypes = ownModules package (Map.fromList (zip unitNames unitTypes)),
-              unitFactsReach = ownModules package (Map.fromList (zip unitNames (groupReaches ownOrigins own reaches))),
+              unitFactsReach = ownModules package (Map.fromList (zip unitNames (groupReaches ownOrigins own (Set.toAscList ownProviders) reaches []))),
               unitFactsOwnInstanceInterface = ownInstances,
               unitFactsInstances = Just (comparedInstanceFacts (addInstanceFacts importedInstances ownInstances)),
               unitFactsInstanceProviders = providers,

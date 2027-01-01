@@ -1,0 +1,70 @@
+-- Programs for `scripts/cost.sh`. Each function gets a number of steps. The
+-- usual form and the univalent form of a program give the same result.
+
+def double (n : Nat) : Nat := elim n { zero. zero; suc k r. suc (suc r) }
+def isOdd (n : Nat) : Bool := elim n { zero. false; suc k r. not r }
+
+-- plain: functions as arguments and results, without `coe`
+def plainUsual (n : Nat) : Bool :=
+  isOdd (elim n return (_. Nat -> Nat) { zero. \m. m; suc k f. \m. suc (f m) } zero)
+univalent def plainSum (n : Nat) : Nat :=
+  elim n return (_. Nat -> Nat) { zero. \m. m; suc k f. \m. suc (f m) } zero
+def plainUnivalent (n : Nat) : Bool := isOdd (plainSum n)
+
+-- vector: `subst` along a path between two numbers, without `Glue`
+def Vector (n : Nat) : U 0 := elim n { zero. Unit; suc k V. Bool * V }
+def addZero (n : Nat) : add n zero = n := elim n { zero. refl; suc k p. \i. suc (p i) }
+def fill (n : Nat) : Vector n := elim n return (n. Vector n) { zero. unit; suc k v. (true, v) }
+def parity (n : Nat) : Vector n -> Bool :=
+  elim n return (n. Vector n -> Bool) { zero. \v. false; suc k f. \v. elim v.1 { false. f v.2; true. not (f v.2) } }
+def vectorUsual (n : Nat) : Bool :=
+  parity n (subst Nat Vector (add n zero) n (addZero n) (fill (add n zero)))
+univalent def vectorUnivalent (n : Nat) : Bool :=
+  parity n (subst Nat Vector (add n zero) n (addZero n) (fill (add n zero)))
+
+-- list: one `coe` along `List (notPath i)`, for a list with n elements
+def falses (n : Nat) : List Bool := elim n { zero. nil; suc k r. cons false r }
+def count (xs : List Bool) : Bool := elim xs { nil. false; cons x xs r. elim x { false. r; true. not r } }
+def listUsual (n : Nat) : Bool := count (elim (falses n) { nil. nil; cons x xs r. cons (not x) r })
+univalent def flipList (xs : List Bool) : List Bool := coe 0 1 (i. List (notPath i)) xs
+def listUnivalent (n : Nat) : Bool := count (flipList (falses n))
+
+-- lines: a `coe` in a type of paths between paths
+def Lines (A : U 0) (n : Nat) : U 0 := elim n { zero. A; suc k T. (x : T) * (x = x) }
+def point (n : Nat) : Lines Bool n := elim n return (n. Lines Bool n) { zero. false; suc k t. (t, \i. t) }
+def last (n : Nat) : Lines Bool n -> Bool :=
+  elim n return (n. Lines Bool n -> Bool) { zero. \t. t; suc k f. \t. f (t.2 1) }
+def linesUsual (n : Nat) : Bool := not (last n (point n))
+univalent def linesUnivalent (n : Nat) : Bool := last n (coe 0 1 (i. Lines (notPath i) n) (point n))
+
+-- leftChain, rightChain, reversed: a `coe` along a chain of n paths between types
+def leftChainUsual (n : Nat) : Bool := elim n { zero. true; suc k r. not r }
+univalent def leftPath (n : Nat) : Bool = Bool :=
+  elim n { zero. \i. Bool; suc k p. transU Bool Bool Bool p notPath }
+univalent def leftChainUnivalent (n : Nat) : Bool := cast Bool Bool (leftPath n) true
+def rightChainUsual (n : Nat) : Bool := leftChainUsual n
+univalent def rightPath (n : Nat) : Bool = Bool :=
+  elim n { zero. \i. Bool; suc k p. transU Bool Bool Bool notPath p }
+univalent def rightChainUnivalent (n : Nat) : Bool := cast Bool Bool (rightPath n) true
+def reversedUsual (n : Nat) : Bool := leftChainUsual (suc n)
+univalent def backPath (n : Nat) : Bool = Bool := elim n { zero. notPath; suc k p. symU Bool Bool p }
+univalent def reversedUnivalent (n : Nat) : Bool := not (cast Bool Bool (backPath n) (isOdd n))
+
+-- circle: the number of turns of a loop with n turns
+data Int : U 0 := pos (n : Nat) | negsuc (n : Nat)
+def next : Int -> Int :=
+  \z. elim z { pos n. pos (suc n); negsuc n. elim n { zero. pos zero; suc k r. negsuc k } }
+def previous : Int -> Int :=
+  \z. elim z { pos n. elim n { zero. negsuc zero; suc k r. pos k }; negsuc n. negsuc (suc n) }
+def size (z : Int) : Nat := elim z { pos n. n; negsuc n. n }
+def circleUsual (n : Nat) : Bool := isOdd (size (elim n { zero. pos zero; suc k r. next r }))
+data Circle : U 0 := base | around <i> [i=0. base; i=1. base]
+univalent def nextPath : Int = Int :=
+  ua Int Int (isoToEquiv Int Int next previous
+    (\z. elim z { pos n. elim n { zero. refl; suc k r. refl }; negsuc n. refl })
+    (\z. elim z { pos n. refl; negsuc n. elim n { zero. refl; suc k r. refl } }))
+univalent def Count (c : Circle) : U 0 := elim c { base. Int; around i. nextPath i }
+univalent def turns (n : Nat) : base = base :=
+  elim n { zero. \i. base; suc k p. trans Circle base base base p (\i. around i) }
+univalent def circleSize (n : Nat) : Nat := size (subst Circle Count base base (turns n) (pos zero))
+def circleUnivalent (n : Nat) : Bool := isOdd (circleSize n)

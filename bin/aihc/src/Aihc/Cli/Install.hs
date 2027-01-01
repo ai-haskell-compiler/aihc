@@ -1048,6 +1048,7 @@ compileSessionModule compiler path = do
       <*> newEmptyTMVarIO
       <*> newEmptyTMVarIO
       <*> newIORef False
+      <*> newIORef Map.empty
       <*> newUnitClock
   let runtimes = Map.insert (UnitId identifier) runtime known
   runResolveUnit context runtimes runtime
@@ -1814,7 +1815,6 @@ graphPackageSource package code outputRoot unitsVar =
               typedModuleReach = fromMaybe (moduleReach (name, packageId package) [] []) (lookup package (byModuleLookupName name (unitFactsReach facts))),
               typedModuleBootFacts = unitFactsBootFacts facts,
               typedModuleTypeDigests = typeUnitDigests result,
-              typedModuleInstanceProviders = unitFactsInstanceProviders facts,
               typedModuleSuccess = typeUnitSuccess result
             },
       graphTypedDigests = \name -> do

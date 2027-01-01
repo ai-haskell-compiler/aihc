@@ -317,6 +317,7 @@ library
     Aihc.Cli.ModuleProvider
     Aihc.Cli.OptimizationPlan
     Aihc.Cli.Options
+    Aihc.Cli.PackageImports
     Aihc.Cli.PackageManifest
     Aihc.Cli.Plan
     Aihc.Cli.PlayBundle
@@ -416,6 +417,9 @@ library
     Aihc.Grin.Heap
     Aihc.Grin.Lint
     Aihc.Grin.Lower
+    Aihc.Grin.Lower.Env
+    Aihc.Grin.Lower.Foreign
+    Aihc.Grin.Lower.Representation
     Aihc.Grin.Merge
     Aihc.Grin.NodeResults
     Aihc.Grin.Parser

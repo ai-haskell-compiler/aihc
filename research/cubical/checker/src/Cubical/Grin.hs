@@ -22,6 +22,7 @@ import Data.List (nub, tails)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, fromMaybe, isNothing)
+import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -29,7 +30,8 @@ import Data.Text.Encoding qualified as T
 
 -- | The state while the functions of the program are made.
 data Made = Made
-  { madeFunctions :: [GrinFunction],
+  { -- | Each function, and the definition that it comes from.
+    madeFunctions :: [(Text, GrinFunction)],
     madeNames :: FunctionNames,
     -- | The next number for each variable name of the present function.
     madeVariables :: Map Text Int,
@@ -49,7 +51,9 @@ data Known = Known
     -- | The number and the argument modes of each constructor. The numbers are
     -- different for all constructors, because the program has no types. Thus
     -- all constructors are in one data declaration.
-    knownConstructors :: Map Name (Int, [Mode])
+    knownConstructors :: Map Name (Int, [Mode]),
+    -- | The definitions of univalent code.
+    knownUnivalent :: Set Name
   }
 
 -- | A program that prints the value of each code, one on each line. The name
@@ -64,14 +68,19 @@ grinProgram program commands =
       grinPrimitives = [],
       grinForeignCalls = [writeCall],
       grinGlobals = GrinGlobal "$main" (GrinNode (GrinClosure mainName [[]]) []) GrinPub : globals,
-      grinFunctions = mainFunction : functions <> [showFunction constructors (closureTags globals functions), parenthesisFunction],
+      grinFunctions = mainFunction : functions <> [showFunction shown (closureTags (filter (usual . grinGlobalName) globals) [function | (owner, function) <- owned, usual owner]), parenthesisFunction],
       grinExternFunctions = [],
       grinExportedFunctions = [],
       grinSourceLocations = Map.empty,
       grinImportedConstructors = Map.empty
     }
   where
-    definitions = reachable (Map.fromList (programDefinitions program)) commands
+    definitions = reachable (Map.fromList (programDefinitions program <> programUnivalent program)) commands
+    -- The program prints only usual values. Thus it never prints a function or
+    -- a library node of univalent code.
+    usual name = Set.notMember name univalent
+    univalent = Set.fromList (map (T.pack . fst) (programUnivalent program))
+    shown = Map.filterWithKey (\name _ -> take 1 name /= "$") constructors
     modesOf = Map.fromList (programConstructors program)
     constructors =
       Map.fromList
@@ -81,13 +90,15 @@ grinProgram program commands =
     known =
       Known
         { knownArities = Map.fromList [(name, length arguments) | (name, code) <- definitions, let (arguments, _) = functionParts code, not (null arguments)],
-          knownConstructors = Map.insert pairNode (1, [Run, Run]) constructors
+          knownConstructors = Map.insert pairNode (1, [Run, Run]) constructors,
+          knownUnivalent = Set.map T.unpack univalent
         }
     commandNames = [FunctionName ("$run" <> T.pack (show index)) | index <- [1 .. length commands]]
     -- The backend refuses a private global that no code uses.
     globals = [global | global <- map (uncurry definitionGlobal) definitions, Set.member (grinGlobalName global) used]
     used = Set.fromList (concatMap (grinExprGlobalReferences . grinFunctionBody) functions)
-    functions = reverse (madeFunctions (execState make (Made [] (functionNamesFrom Set.empty) Map.empty "")))
+    functions = map snd owned
+    owned = reverse (madeFunctions (execState make (Made [] (functionNamesFrom Set.empty) Map.empty "")))
     make = do
       mapM_ (\(name, code) -> topLevel (FunctionName (T.pack name)) code) definitions
       mapM_ (uncurry topLevel) (zip commandNames commands)
@@ -315,8 +326,20 @@ delay known env code continue =
       delayAll known env [Just left, Just right] $ \values ->
         store "pair" (pure (GrinNode (GrinConstructor couple 0) (catMaybes values))) continue
     Function {} -> store "function" (closure known env code) continue
+    _ | Just node <- simpleCall [] code -> store "thunk" (pure node) continue
     _ -> store "thunk" thunk continue
   where
+    -- In univalent code, most thunks only call a definition with all its
+    -- arguments. Such a thunk needs no new function. Usual code does not use this
+    -- rule, because the study compares it with the code of the earlier steps.
+    simpleCall arguments part =
+      case part of
+        Apply function (Just (Local index)) -> simpleCall (env !! index : arguments) function
+        Call name
+          | Set.member name (knownUnivalent known),
+            Map.lookup name (knownArities known) == Just (length arguments) ->
+              Just (GrinNode (GrinThunk (FunctionName (T.pack name))) arguments)
+        _ -> Nothing
     thunk = do
       name <- newName "thunk"
       let captured = freeVariables env code
@@ -353,7 +376,7 @@ addFunction name captured make = do
   outer <- gets madeVariables
   modify' (\made -> made {madeVariables = Map.fromListWith max [(grinVarName var, grinVarUnique var + 1) | var <- captured]})
   (parameters, body) <- make
-  modify' (\made -> made {madeVariables = outer, madeFunctions = GrinFunction name (captured <> parameters) liftedResultRep body : madeFunctions made})
+  modify' (\made -> made {madeVariables = outer, madeFunctions = (madeOwner made, GrinFunction name (captured <> parameters) liftedResultRep body) : madeFunctions made})
 
 newName :: Text -> Make FunctionName
 newName text = do
