@@ -18,7 +18,7 @@ module Aihc.Fc.Desugar.Value.Literal
 where
 
 import Aihc.Fc.Convert
-import Aihc.Fc.Desugar.Value.Monad (ValueM, ValueState (..), boxedCharConstructor, convertCheckedType, convertRuntimeRep, failValue, primitiveName, valueKinds)
+import Aihc.Fc.Desugar.Value.Monad (ValueM, ValueState (..), boxedCharConstructor, convertCheckedType, convertRuntimeRep, failValue, listExpr, primitiveName, valueKinds)
 import Aihc.Fc.Desugar.Value.Evidence (desugarIntegerLiteral, desugarPackedString, desugarStringCharacters, isSurrogate)
 import Aihc.Fc.Desugar.Value.Reference (desugarResolvedOccurrence)
 import Aihc.Fc.Name
@@ -174,12 +174,8 @@ desugarString annotation value = do
       convertedType <- convertCheckedType elementType
       charConstructor <- boxedCharConstructor
       representation <- convertRuntimeRep (wordRep kinds)
-      nilName <- primitiveName "GHC.Types" "[]" SortDataConstructor
-      consName <- primitiveName "GHC.Types" ":" SortDataConstructor
-      let nil = ExTyApp (ExVar nilName) convertedType
-          cons = ExTyApp (ExVar consName) convertedType
-          boxedChar character = ExApp (ExVar charConstructor) (ExLit (LitChar representation character) charHashType)
-      pure (foldr (ExApp . ExApp cons . boxedChar) nil value)
+      let boxedChar character = ExApp (ExVar charConstructor) (ExLit (LitChar representation character) charHashType)
+      listExpr convertedType (map boxedChar value)
 
 -- | Compact constant character prefixes, including the lists from derived Show.
 -- Keep empty and single-character prefixes as constructors, as for source literals.

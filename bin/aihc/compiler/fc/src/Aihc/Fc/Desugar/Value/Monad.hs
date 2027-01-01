@@ -49,6 +49,7 @@ module Aihc.Fc.Desugar.Value.Monad
     globalFcName,
     topName,
     primitiveName,
+    boolCase,
     boxedCharConstructor,
     freshArgument,
     freshBinder,
@@ -58,6 +59,9 @@ module Aihc.Fc.Desugar.Value.Monad
     requiredNameTermKey,
     binderTermKey,
     nameTermKey,
+    listCase,
+    listConstructors,
+    listExpr,
     lookupLocal,
     lookupBindingType,
     lookupNamedBindingType,
@@ -605,6 +609,37 @@ primitiveName :: Text -> Text -> Sort -> ValueM Name
 primitiveName moduleName' name sort = do
   package <- gets (cePrimPackage . vsConvertEnv)
   pure (Name name sort (OriginTop package moduleName'))
+
+-- | A case on a @Bool@, with the alternatives for @True@ and for @False@.
+boolCase :: Expr -> Binder -> Type -> Expr -> Expr -> ValueM Expr
+boolCase scrutinee binder resultType onTrue onFalse = do
+  trueName <- primitiveName "GHC.Types" "True" SortDataConstructor
+  falseName <- primitiveName "GHC.Types" "False" SortDataConstructor
+  pure (caseFromList scrutinee (Just binder) resultType [Alt (AltData trueName) [] [] onTrue, Alt (AltData falseName) [] [] onFalse])
+
+-- | A case on a list variable: the result for the empty list, the binders of
+-- a cons, and the result for it.
+listCase :: Binder -> Binder -> Type -> Expr -> Binder -> Binder -> Expr -> ValueM Expr
+listCase argument caseBinder resultType onNil item items onCons = do
+  (nilName, consName) <- listConstructorNames
+  pure (caseFromList (ExVar (binderName argument)) (Just caseBinder) resultType [Alt (AltData nilName) [] [] onNil, Alt (AltData consName) [] [item, items] onCons])
+
+-- | The names of the empty list and of the cons constructor.
+listConstructorNames :: ValueM (Name, Name)
+listConstructorNames =
+  (,) <$> primitiveName "GHC.Types" "[]" SortDataConstructor <*> primitiveName "GHC.Types" ":" SortDataConstructor
+
+-- | The empty list and the cons constructor at an element type.
+listConstructors :: Type -> ValueM (Expr, Expr)
+listConstructors elementType = do
+  (nilName, consName) <- listConstructorNames
+  pure (ExTyApp (ExVar nilName) elementType, ExTyApp (ExVar consName) elementType)
+
+-- | The list of some elements at their type.
+listExpr :: Type -> [Expr] -> ValueM Expr
+listExpr elementType elements = do
+  (nil, cons) <- listConstructors elementType
+  pure (foldr (ExApp . ExApp cons) nil elements)
 
 boxedCharConstructor :: ValueM Name
 boxedCharConstructor = primitiveName "GHC.Types" "C#" SortDataConstructor

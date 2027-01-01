@@ -855,10 +855,7 @@ instanceHeadSpan ty =
 -- throws a 'NoMethodError' that a program can catch.
 desugarMissingMethod :: TcInstanceAnnotation -> Maybe Syn.SourceSpan -> Text -> ValueM Expr
 desugarMissingMethod annotation headSpan methodName = do
-  method <-
-    case [candidate | candidate <- tcInstanceClassMethods annotation, tcClassMethodName candidate == methodName] of
-      candidate : _ -> pure candidate
-      [] -> failValue ("missing checked class method layout for " <> T.unpack methodName)
+  method <- requiredClassMethod annotation methodName
   let classTyCon = tcInstanceClassTyCon annotation
       classTyVars = tcInstanceClassTyVars annotation
       extraTyVars = instanceMethodTyVars annotation method
@@ -900,10 +897,7 @@ desugarMissingMethod annotation headSpan methodName = do
 
 desugarDefaultMethod :: TcInstanceAnnotation -> [Dictionary] -> Text -> ValueM Expr
 desugarDefaultMethod annotation dictionaries methodName = do
-  method <-
-    case [candidate | candidate <- tcInstanceClassMethods annotation, tcClassMethodName candidate == methodName] of
-      candidate : _ -> pure candidate
-      [] -> failValue ("missing checked class method layout for " <> T.unpack methodName)
+  method <- requiredClassMethod annotation methodName
   convertedInstanceTypes <- mapM (convertCheckedType . TcTyVar) (tcInstanceTyVars annotation)
   let classTyVars = tcInstanceClassTyVars annotation
       extraTyVars = instanceMethodTyVars annotation method
