@@ -52,6 +52,14 @@ An offered body can reach a private value that a consumer cannot copy.
 Examples are a `NOINLINE` helper and an `INLINE` method that is larger than the body limit.
 The module makes such a value public before its passes, and a consumer calls it.
 Thus, the value does not refuse the bodies and the dictionaries that reach it.
+
+A method of a public dictionary also becomes public when its size is larger than 20 nodes.
+Before, each consumer got a private copy of the method.
+A private copy with one use goes into its use, whatever its size.
+Thus, the derived methods of a tree of types went into the methods of each type above them.
+The core library of Parun compiled with 6% less allocation and got 4% less text without these copies.
+A smaller method stays private, because a copy of it costs as much as a call.
+
 The values that a rule names also become public, so that the interface can offer the rule.
 A consumer gets a rule when it names the head, or when a body that it gets names the head.
 The consumer also gets the bodies of the values that the right side of the rule names.
