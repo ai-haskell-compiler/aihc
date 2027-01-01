@@ -71,7 +71,7 @@ import Aihc.Cli.Install.Units
   )
 import Aihc.Cli.ModuleProvider
   ( newModuleProvider,
-    writeTypeImports,
+    writePackageImports,
     providerModuleOrigin,
     providerPackageRoots,
     storePackage,
@@ -725,25 +725,22 @@ finishModules build recordPackage runtimes parsed = do
             [ ownModules resolvePackage (Map.fromList [(sourceName source, typeUnitDigests result) | source <- sourceUnitSources (runtimeUnit runtime)])
             | (runtime, result) <- zip runtimes typeResults
             ]
-        factsArtifacts =
-          Map.fromList
-            [ (sourceName source, T.pack (unitFactsPath (runtimeUnit runtime)))
-            | runtime <- runtimes,
-              source <- sourceUnitSources (runtimeUnit runtime)
-            ]
-    writeTypeImports outputRoot (Set.unions [typeUnitReused result | result <- typeResults, typeUnitFromStamp result]) (map sourceName parsed)
+    writePackageImports
+      outputRoot
+      (packageId resolvePackage)
+      (Set.unions [typeUnitReused result | result <- typeResults, typeUnitFromStamp result])
+      [(map sourceName (sourceUnitSources (runtimeUnit runtime)), unitFactsPath (runtimeUnit runtime)) | runtime <- runtimes]
     -- A consumer takes the digests from here rather than encoding the
-    -- interfaces again, and finds the facts artifact of each module here.
+    -- interfaces again.
     writeRecord
       (packageDigestsPath outputRoot)
       PackageDigests
         { packageDigestsModules =
             Map.fromList
-              [ (sourceName source, ModuleDigests scopeDigest typeDigests factsArtifact)
+              [ (sourceName source, ModuleDigests scopeDigest typeDigests)
               | source <- parsed,
                 Just scopeDigest <- [lookup resolvePackage (byModuleLookupName (sourceName source) localScopeHashes)],
-                Just typeDigests <- [lookup resolvePackage (byModuleLookupName (sourceName source) localTypeDigests)],
-                Just factsArtifact <- [Map.lookup (sourceName source) factsArtifacts]
+                Just typeDigests <- [lookup resolvePackage (byModuleLookupName (sourceName source) localTypeDigests)]
               ]
         }
     recordPackage

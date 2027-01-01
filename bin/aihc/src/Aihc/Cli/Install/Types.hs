@@ -526,8 +526,9 @@ data UnitFacts = UnitFacts
     -- 'importedInstanceFacts'.
     unitFactsInstances :: !(Maybe InstanceFacts),
     -- | The modules whose instances the unit sees, as a consumer in the
-    -- same graph takes them.
-    unitFactsInstanceProviders :: !(Set.Set InstanceProvider),
+    -- same graph takes them. The field is lazy: only a unit above that
+    -- compiles needs the providers of a unit that reused its artifacts.
+    unitFactsInstanceProviders :: Set.Set InstanceProvider,
     -- | The facts of the boot files that the unit and the units below it
     -- saw, by the module of their origin, without the modules of the unit.
     -- A unit above sees them: the facts that it imports can refer to a

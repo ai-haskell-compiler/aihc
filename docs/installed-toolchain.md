@@ -401,8 +401,11 @@ At a level that optimizes, the stamp of a unit also names the optimizer interfac
 When a unit below compiles in the same build, the desugar task of the unit checks these interfaces, because the unit below writes them only in its own desugar task.
 If one of them changed, the unit compiles again.
 No interface is encoded to learn its digest: source digests come from parsing, and artifact digests are taken from the bytes as they are written.
-Each package writes `digests.cbor` next to its manifest, from which consumers take the digests of its interfaces and find the facts artifact of each module.
-Each package also writes `imports.cbor`, which has the imports of each type artifact of the package.
+Each package writes `digests.cbor` next to its manifest, from which consumers take the digests of its interfaces.
+Each package also writes `imports.cbor`, which has the module groups of the package, the facts artifact of each group, and the modules that each group imports.
+It leaves out an import that a lower group of the same package already gives, so a consumer visits fewer modules.
+The instance providers of each group are in `instances.cbor`, which a consumer reads only when it needs them.
+Thus a consumer opens a facts artifact only for a module whose facts it uses.
 With this file, a consumer finds the modules below an import and opens a type artifact only when it uses a fact of that module.
 
 `aihc build` takes a main module, a local Cabal package directory, or a Hackage package name with an optional version, as `aihc install` takes it.

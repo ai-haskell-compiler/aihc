@@ -78,6 +78,7 @@ Use this logical layout:
 ├── package.cbor
 ├── digests.cbor
 ├── imports.cbor
+├── instances.cbor
 ├── modules/
 │   ├── Data/
 │   │   └── List/
@@ -100,7 +101,7 @@ Map module-name components to directory components. Do not use the host path sep
 
 `package.cbor` is a store index. It is not an object link manifest.
 
-`digests.cbor` has the interface digests of each module. `imports.cbor` has the imports of each `type.cbor` file.
+`digests.cbor` has the interface digests of each module. `imports.cbor` has the module groups and the modules that each group imports. `instances.cbor` has the modules of each group that declare instances.
 
 The package index must contain:
 
