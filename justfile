@@ -96,9 +96,9 @@ opt-score *ARGS:
 # Usage: just stackage [--snapshot lts-25] [-j N] [--packages NAME...] [--no-post]
 #
 # With a command, build aihc-dev and run `aihc-dev stackage COMMAND`, the
-# front-end benchmark of docs/stackage-benchmark.md. The two forms use the
+# benchmark of docs/stackage-benchmark.md. The two forms use the
 # shell with the preprocessors and the C libraries of the packages.
-# Usage: just stackage prepare|parse|resolve|typecheck [ARGS]
+# Usage: just stackage prepare|parse|resolve|typecheck|desugar|optimize|codegen [ARGS]
 [positional-arguments]
 stackage *ARGS:
   #!/usr/bin/env bash

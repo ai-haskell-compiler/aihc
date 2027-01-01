@@ -16,7 +16,7 @@ import Aihc.Dev.Stackage.Corpus (Phase (..), parsePhase)
 import Aihc.Dev.Stackage.Prepare (compilerCommand)
 import Aihc.Dev.Ticky qualified as Ticky
 import Aihc.Fc qualified as Fc
-import Aihc.Native (NativeTarget, OptimizationLevel (..), hostNativeTarget, parseNativeTarget, parseOptimizationLevel, renderOptimizationLevel)
+import Aihc.Native (Amd64Level (..), NativeTarget (..), OptimizationLevel (..), hostNativeTarget, parseNativeTarget, parseOptimizationLevel, renderOptimizationLevel)
 import Aihc.Resolve (PackageId (..))
 import Aihc.Tc (TcInterface (..))
 import Control.DeepSeq (force)
@@ -63,7 +63,7 @@ data Command
   | TickyDiff TickyDiffOptions
   | Stackage StackageOptions
   | -- | The process that a measured run of @stackage@ starts.
-    StackageWorker Phase FilePath [String]
+    StackageWorker Phase NativeTarget FilePath [String]
 
 data TickyDiffOptions = TickyDiffOptions
   { tickyBefore :: FilePath,
@@ -141,14 +141,14 @@ commandParser =
           "stackage"
           ( info
               (Stackage <$> stackageParser <**> helper)
-              (progDesc "Measure the parser, name resolution, or the type checker over a Stackage snapshot, on one core")
+              (progDesc "Measure the compiler over a Stackage snapshot up to a phase, on one core")
           )
     )
     <|> subparser
       ( command
           "stackage-worker"
           ( info
-              (StackageWorker <$> argument (maybeReader (parsePhase . T.pack)) (metavar "PHASE") <*> strArgument (metavar "DIR") <*> many (strArgument (metavar "PACKAGE...")))
+              (StackageWorker <$> argument (maybeReader (parsePhase . T.pack)) (metavar "PHASE") <*> option (eitherReader parseNativeTarget) (long "target" <> metavar "TARGET" <> value (LinuxAmd64 Amd64Modern) <> help "The target of the objects (default: linux-amd64)") <*> strArgument (metavar "DIR") <*> many (strArgument (metavar "PACKAGE...")))
               (progDesc "Measure a phase over the corpus of DIR. The stackage command starts this command")
           )
           <> internal
@@ -161,6 +161,9 @@ stackageParser =
         <> phase "parse" (StackageMeasure PhaseParse) "Measure the parser"
         <> phase "resolve" (StackageMeasure PhaseResolve) "Measure the parser and name resolution"
         <> phase "typecheck" (StackageMeasure PhaseTypecheck) "Measure the parser, name resolution and the type checker"
+        <> phase "desugar" (StackageMeasure PhaseDesugar) "Measure the front end and the desugarer"
+        <> phase "optimize" (StackageMeasure PhaseOptimize) "Measure the front end, the desugarer and the System FC passes of -O1"
+        <> phase "codegen" (StackageMeasure PhaseCodegen) "Measure all phases from the parser to the objects, at -O1"
     )
   where
     phase name selected description = command name (info (options selected <**> helper) (progDesc description))
@@ -404,7 +407,7 @@ runCommand (RemarksQuery options) = do
         then TIO.putStr (T.unlines (map Fc.encodeRecord records))
         else mapM_ (TIO.putStrLn . Fc.renderRecord) records
 runCommand (Stackage options) = runStackage options
-runCommand (StackageWorker phase root packages) = runStackageWorker phase root (map T.pack packages)
+runCommand (StackageWorker phase target root packages) = runStackageWorker phase target root (map T.pack packages)
 runCommand (TickyDiff options) = do
   let load path = Ticky.readTickyReport path >>= either (\message -> TIO.hPutStrLn stderr (T.pack message) >> exitFailure) pure
   before <- load (tickyBefore options)

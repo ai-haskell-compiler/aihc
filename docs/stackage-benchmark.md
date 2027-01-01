@@ -1,10 +1,11 @@
-# Stackage front-end benchmark
+# Stackage benchmark
 
-`aihc-dev stackage` measures the parser, name resolution, and the type checker over a Stackage snapshot.
+`aihc-dev stackage` measures the phases of the compiler over a Stackage snapshot, from the parser to the objects.
 It uses one core.
 
 All platforms use one corpus: the text for AMD64 Linux.
 The front end does not depend on the platform, thus a run on macOS can use this text.
+`codegen` makes the objects of AMD64 Linux on each platform, and no command links or runs them.
 
 ## Download the corpus
 
@@ -69,7 +70,7 @@ The preparation prints the names of the packages that it leaves out.
 
 A splice runs compiled code.
 Thus step 4 compiles the dependencies of the package.
-The corpus then has the text with no splices, and a measured run needs no code generation.
+The corpus then has the text with no splices, and a measured run does not run compiled code.
 
 A splice can use a name that its module does not export, as `deriveJSON` does.
 `aihc flatten --allow-hidden-names` lists such names in the flat module.
@@ -98,7 +99,7 @@ To flatten a package again, delete its directory in `flat` in the state director
 If you stop the command, the next run continues.
 If you stop it while it writes the text of the corpus, a measured run needs a new preparation first.
 The option `--no-flatten` leaves out step 4, and the corpus then uses no flat text of an earlier preparation.
-Then a run of `resolve` or `typecheck` leaves out each module with a splice, and each module above it.
+Then each command after `parse` leaves out each module with a splice, and each module above it.
 
 ## Measure
 
@@ -106,6 +107,9 @@ Then a run of `resolve` or `typecheck` leaves out each module with a splice, and
 just stackage parse
 just stackage resolve
 just stackage typecheck
+just stackage desugar
+just stackage optimize
+just stackage codegen
 ```
 
 These commands do not prepare the corpus.
@@ -121,8 +125,20 @@ After each module group, the run writes the interfaces to the disk.
 A package keeps the interfaces that it reads in memory until the package is complete.
 The next package starts with an empty memory cache.
 
+The last three commands do the steps of `aihc install -O1`:
+
+- `desugar` makes the System FC of each module, and it writes the optimizer interface of the module.
+- `optimize` reads the optimizer interfaces of the imports, and it runs the System FC passes.
+- `codegen` makes GRIN, Lir, and the object of each module.
+  It deletes the object immediately, because no later step reads it.
+
+`-O1` compiles each module alone.
+`-O2` optimizes a whole program, and the corpus has only libraries.
+No command compiles C code.
+
 The option `--timeout` sets the time limit of the run.
 The default is 10 minutes.
+This is not sufficient for the full corpus after `resolve`, thus use `--timeout` or `--package`.
 At the limit, the command prints the results for the completed part.
 
 ## Failures
@@ -146,6 +162,10 @@ To try them again, use `--retry-failures`.
 - `parse imports` is the time to parse only the header and the imports of each module of a package.
   The run needs the imports to find the module groups and their order.
 - `prepare package` is the time to find the module groups and the packages below, and to write the record of the interfaces.
+- `desugar` contains the time to write the optimizer interfaces.
+- The `read interfaces` row below `optimize` is the time to read the optimizer interfaces.
+- `GRIN` is the time from System FC to the last GRIN program.
+- `native code` is the time from GRIN to the object, with Lir.
 - `all` is the sum of the rows of the phases.
 
 A run does not parse all the modules first.

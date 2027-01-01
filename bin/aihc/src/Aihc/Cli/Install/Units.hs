@@ -18,6 +18,10 @@ module Aihc.Cli.Install.Units
     stampedTypeResult,
     runDesugarUnit,
     runBackendUnit,
+    unitDesugarConfigs,
+    unitDesugarFacts,
+    InterfaceReader (..),
+    readUnitInterfaces,
     unitFactsPath,
     unitsExternalDigests,
     unitResolveStampPath,
@@ -1604,19 +1608,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
             pure Nothing
             | otherwise -> do
             ((checkedModules, checkedInterface), diagnostics, (checkWarnings, checkSourceImports), unitBootFacts) <- checkUnit
-            let -- The desugarer finds an imported fact in the tables of the
-                -- module that declares it. The extra tables hold the facts that
-                -- a unit below registered for a type constructor of a different
-                -- module. A build without code does not evaluate these.
-                desugarFacts =
-                  Fc.DesugarFacts
-                    { Fc.desugarFactsLocal = indexOf checkedInterface,
-                      Fc.desugarFactsModules =
-                        LazyMap.union
-                          (LazyMap.map moduleFactsIndex importedModules)
-                          (LazyMap.map indexOf (Map.union unitBootFacts inheritedBoots)),
-                      Fc.desugarFactsExtra = indexOf (tcInterfaceWithoutInstanceFacts (instanceFactsInterface importedInstances))
-                    }
+            let desugarFacts = unitDesugarFacts primIdentity checkedInterface importedModules (Map.union unitBootFacts inheritedBoots) importedInstances
                 -- The modules above get facts with their own numbers of the
                 -- uniques. The desugarer of this unit reads the facts of the
                 -- check, because the checked tree has the uniques of the check.
@@ -1702,50 +1694,6 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                   if compileNoCode config || not success
                     then pure Nothing
                     else do
-                      let -- A failed match calls patError of the builtins, when
-                          -- the unit can see it.
-                          builtinScope = builtinFunctionScope resolvePackage availableExports
-                          runtimeErrors = Fc.withBuiltinRuntimeErrors builtinScope
-                          desugarConfigs =
-                            Map.fromList
-                              [ (name, withAsserts name (withCoverage name (runtimeErrors (withSpliceNames name (Fc.moduleDesugarConfig (primKinds primIdentity) primIdentity resolvePackage name (resolveUnitExports resolvedOutput))))))
-                              | name <- unitNames
-                              ]
-                          -- A module that ignores assertions removes each
-                          -- use of assert of the builtins.
-                          assertChoices = Map.fromList [(sourceName source, sourceModuleIgnoreAsserts source) | source <- sources]
-                          withAsserts name desugarConfig
-                            | ignoresAsserts config (join (Map.lookup name assertChoices)) = Fc.withIgnoredAsserts builtinScope desugarConfig
-                            | otherwise = desugarConfig
-                          withCoverage name desugarConfig
-                            | coversModule config name = desugarConfig {desugarCoverage = Just name}
-                            | otherwise = desugarConfig
-                          -- A quote can name a top-level name that the module does
-                          -- not export. The code that a splice makes from the quote
-                          -- refers to that name from a different module. Thus, the
-                          -- name must be public.
-                          quotedNames =
-                            MonoidMap.fromList
-                              [ (home, quotedModuleNames (fromMaybe (packageIdText (packageId resolvePackage)) (compileQuotePackageId config)) home checked)
-                              | checked <- checkedModules,
-                                let home = fromMaybe "Main" (TcSyntax.moduleName checked)
-                              ]
-                          -- A splice of a different module can get a constructor
-                          -- from reify, also when the module does not export the
-                          -- constructor. An example is Size of the package text.
-                          -- Thus, each constructor must be public.
-                          constructorNames =
-                            MonoidMap.fromList
-                              [ (home, Set.singleton (ResolutionNamespaceTerm, dciName constructor))
-                              | dataType <- Map.elems (tcInterfaceDataTypeMap checkedInterface),
-                                constructor <- dtiConstructors dataType,
-                                let TcModuleIdentity package home = dciOrigin constructor,
-                                package == packageId resolvePackage
-                              ]
-                          withSpliceNames name desugarConfig =
-                            desugarConfig {exportedNames = Set.union names <$> exportedNames desugarConfig}
-                            where
-                              names = MonoidMap.get name (quotedNames <> constructorNames)
                       (fcModules, desugarNs) <-
                         measureTime
                           ( desugarCheckedModules
@@ -1755,7 +1703,7 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
                               desugarFacts
                               (moduleOutputPaths storePath (compileTarget config))
                               (\name -> maybe (T.unpack name) sourceModuleFileName (find ((== name) . sourceName) sources))
-                              desugarConfigs
+                              (unitDesugarConfigs config primIdentity resolvePackage availableExports (resolveUnitExports resolvedOutput) sources checkedInterface checkedModules)
                               checkedModules
                           )
                       atomicModifyIORef' (taskBackendPhaseTimings context) (\total -> (total <> mempty {backendDesugarNs = desugarNs}, ()))
@@ -1864,6 +1812,74 @@ checkTypeUnit context runtimes runtime resolvedOutput check typeInput = do
       _ -> id
     config = taskModuleCompileConfig context
     unit = runtimeUnit runtime
+
+-- | How to desugar each module of a checked unit. The first exports are the
+-- exports that the unit can see, and the second exports are its own.
+unitDesugarConfigs :: ModuleCompileConfig -> PackageId -> Package -> ModuleExports -> ModuleExports -> [SourceModule] -> TcInterface -> [TcSyntax.Module] -> Map.Map Text DesugarConfig
+unitDesugarConfigs config primIdentity resolvePackage availableExports ownExports sources checkedInterface checkedModules =
+  Map.fromList
+    [ (name, withAsserts name (withCoverage name (runtimeErrors (withSpliceNames name (Fc.moduleDesugarConfig (primKinds primIdentity) primIdentity resolvePackage name ownExports)))))
+    | name <- map sourceName sources
+    ]
+  where
+    -- A failed match calls patError of the builtins, when the unit can see
+    -- it.
+    builtinScope = builtinFunctionScope resolvePackage availableExports
+    runtimeErrors = Fc.withBuiltinRuntimeErrors builtinScope
+    -- A module that ignores assertions removes each use of assert of the
+    -- builtins.
+    assertChoices = Map.fromList [(sourceName source, sourceModuleIgnoreAsserts source) | source <- sources]
+    withAsserts name desugarConfig
+      | ignoresAsserts config (join (Map.lookup name assertChoices)) = Fc.withIgnoredAsserts builtinScope desugarConfig
+      | otherwise = desugarConfig
+    withCoverage name desugarConfig
+      | coversModule config name = desugarConfig {desugarCoverage = Just name}
+      | otherwise = desugarConfig
+    -- A quote can name a top-level name that the module does not export. The
+    -- code that a splice makes from the quote refers to that name from a
+    -- different module. Thus, the name must be public.
+    quotedNames =
+      MonoidMap.fromList
+        [ (home, quotedModuleNames (fromMaybe (packageIdText (packageId resolvePackage)) (compileQuotePackageId config)) home checked)
+        | checked <- checkedModules,
+          let home = fromMaybe "Main" (TcSyntax.moduleName checked)
+        ]
+    -- A splice of a different module can get a constructor from reify, also
+    -- when the module does not export the constructor. An example is Size of
+    -- the package text. Thus, each constructor must be public.
+    constructorNames =
+      MonoidMap.fromList
+        [ (home, Set.singleton (ResolutionNamespaceTerm, dciName constructor))
+        | dataType <- Map.elems (tcInterfaceDataTypeMap checkedInterface),
+          constructor <- dtiConstructors dataType,
+          let TcModuleIdentity package home = dciOrigin constructor,
+          package == packageId resolvePackage
+        ]
+    withSpliceNames name desugarConfig =
+      desugarConfig {exportedNames = Set.union names <$> exportedNames desugarConfig}
+      where
+        names = MonoidMap.get name (quotedNames <> constructorNames)
+
+-- | The facts that the desugarer of a unit reads: the facts of the check of
+-- the unit, the facts of the modules that it imports, the facts of the boot
+-- files, and the imported instances.
+--
+-- The desugarer finds an imported fact in the tables of the module that
+-- declares it. The extra tables hold the facts that a unit below registered
+-- for a type constructor of a different module. The tables are lazy, thus a
+-- build without code does not make them.
+unitDesugarFacts :: PackageId -> TcInterface -> LazyMap.Map ModuleOrigin ModuleFacts -> Map.Map ModuleOrigin TcInterface -> InstanceFacts -> Fc.DesugarFacts
+unitDesugarFacts primIdentity checkedInterface importedModules bootFacts importedInstances =
+  Fc.DesugarFacts
+    { Fc.desugarFactsLocal = indexOf checkedInterface,
+      Fc.desugarFactsModules =
+        LazyMap.union
+          (LazyMap.map moduleFactsIndex importedModules)
+          (LazyMap.map indexOf bootFacts),
+      Fc.desugarFactsExtra = indexOf (tcInterfaceWithoutInstanceFacts (instanceFactsInterface importedInstances))
+    }
+  where
+    indexOf = Fc.factIndex (primKinds primIdentity) primIdentity
 
 -- | Desugar a checked unit to System FC. The result is the input of its
 -- backend task.
@@ -2133,7 +2149,7 @@ backendStartDigest context runtime unitCode
   | otherwise =
       T.pack . stableHash $
         TE.encodeUtf8 unitCode
-          : [ BS8.pack (show [(packageIdText package, name) | ((package, name), _) <- unitInterfaceStart context (runtimeUnit runtime)]),
+          : [ BS8.pack (show [(packageIdText package, name) | ((package, name), _) <- unitInterfaceStart (taskInterfaceReader context) (runtimeUnit runtime)]),
               BS8.pack (show [name | (name, UnitId identifier) <- Map.toAscList (taskModuleUnits context), identifier `IntSet.member` sourceUnitBelow (runtimeUnit runtime)]),
               BS8.pack (show [(packageIdText package, takeFileName root) | (package, root) <- providerPackageRoots (taskModuleProvider context)])
             ]
@@ -2173,15 +2189,36 @@ sameBackendStart context runtime backend startDigest stamp
       current <- maybe (pure Nothing) (\unitStamp -> withCurrentInterfaces context (runtimeUnit runtime) unitStamp (backendStampExternalFiles stamp)) recorded
       pure (unitStampBackend =<< current)
   where
-    interfaceOf (package, name) = moduleInterfacePath context (PackageId package) name
+    interfaceOf (package, name) = moduleInterfacePath (taskInterfaceReader context) (PackageId package) name
 
--- | The path of the interface of a module of the package of the task, or of
--- a package that it can read.
-moduleInterfacePath :: PackageTaskContext -> PackageId -> Text -> Maybe FilePath
-moduleInterfacePath context package name
-  | package == packageId (taskResolvePackage context) =
-      Just (outputInterfacePath (moduleOutputPaths (taskStorePath context) (compileTarget (taskModuleCompileConfig context)) name))
-  | otherwise = providerOriginInterfacePath (taskModuleProvider context) package name
+-- | The package whose units read optimizer interfaces.
+data InterfaceReader = InterfaceReader
+  { readerConfig :: !ModuleCompileConfig,
+    readerPackage :: !Package,
+    -- | The directory of the artifacts of the package.
+    readerStorePath :: !FilePath,
+    readerProvider :: !ModuleProvider,
+    -- | The unit of each module of the package.
+    readerModuleUnits :: !(Map.Map Text UnitId)
+  }
+
+taskInterfaceReader :: PackageTaskContext -> InterfaceReader
+taskInterfaceReader context =
+  InterfaceReader
+    { readerConfig = taskModuleCompileConfig context,
+      readerPackage = taskResolvePackage context,
+      readerStorePath = taskStorePath context,
+      readerProvider = taskModuleProvider context,
+      readerModuleUnits = taskModuleUnits context
+    }
+
+-- | The path of the interface of a module of the package of the reader, or
+-- of a package that it can read.
+moduleInterfacePath :: InterfaceReader -> PackageId -> Text -> Maybe FilePath
+moduleInterfacePath reader package name
+  | package == packageId (readerPackage reader) =
+      Just (outputInterfacePath (moduleOutputPaths (readerStorePath reader) (compileTarget (readerConfig reader)) name))
+  | otherwise = providerOriginInterfacePath (readerProvider reader) package name
 
 -- | Whether a unit can read the interface of a module of its package.
 --
@@ -2190,29 +2227,29 @@ moduleInterfacePath context package name
 -- A module that the unit sees through a boot file can be in a unit
 -- above. Its interface is not ready, or it is from an earlier build.
 -- A value of such a module stays an external call, as in GHC.
-interfaceIsBelow :: PackageTaskContext -> SourceUnit -> Text -> Bool
-interfaceIsBelow context unit name =
-  case Map.lookup name (taskModuleUnits context) of
+interfaceIsBelow :: InterfaceReader -> SourceUnit -> Text -> Bool
+interfaceIsBelow reader unit name =
+  case Map.lookup name (readerModuleUnits reader) of
     Just (UnitId identifier) -> identifier `IntSet.member` sourceUnitBelow unit
     Nothing -> True
 
 -- | The interfaces of the modules that a unit imports, by package unit and
 -- module.
-unitInterfaceStart :: PackageTaskContext -> SourceUnit -> [((PackageId, Text), FilePath)]
-unitInterfaceStart context unit
+unitInterfaceStart :: InterfaceReader -> SourceUnit -> [((PackageId, Text), FilePath)]
+unitInterfaceStart reader unit
   | compileModuleInterfaces config = concatMap candidatePaths (nub (concatMap sourceDependencies (sourceUnitSources unit)))
   | otherwise = []
   where
-    config = taskModuleCompileConfig context
+    config = readerConfig reader
     own = map sourceName (sourceUnitSources unit)
-    resolvePackage = taskResolvePackage context
+    resolvePackage = readerPackage reader
     candidatePaths dependency@(qualifier, name) =
-      [ ((packageId resolvePackage, name), outputInterfacePath (moduleOutputPaths (taskStorePath context) (compileTarget config) name))
+      [ ((packageId resolvePackage, name), outputInterfacePath (moduleOutputPaths (readerStorePath reader) (compileTarget config) name))
       | importCanBeLocal (packageName resolvePackage) qualifier,
         name `notElem` own,
-        interfaceIsBelow context unit name
+        interfaceIsBelow reader unit name
       ]
-        <> providerInterfacePaths (taskModuleProvider context) (importSelects resolvePackage own dependency) name
+        <> providerInterfacePaths (readerProvider reader) (importSelects resolvePackage own dependency) name
 
 -- | What a unit gets from the optimizer interfaces.
 data InterfaceSelection = InterfaceSelection
@@ -2237,7 +2274,7 @@ withSelection selection stamp =
 -- interfaces.
 selectInterfaces :: PackageTaskContext -> SourceUnit -> Fc.InterfaceRoots -> IO InterfaceSelection
 selectInterfaces context unit roots = do
-  (offered, missing, search) <- readUnitInterfaces context unit roots
+  (offered, missing, search) <- readUnitInterfaces (taskInterfaceReader context) unit roots
   files <- stampExternalFiles (taskStampRoots context) (map fst offered)
   let programs = map snd offered
       complete = Fc.interfaceSlice (taskPrimIdentity context) programs search
@@ -2257,15 +2294,15 @@ selectInterfaces context unit roots = do
 -- Each path is read at most once per unit and enters the backend stamp.
 -- The result also has the package unit and the name of each module whose
 -- interface is not there, and the search, for 'Fc.interfaceSlice'.
-readUnitInterfaces :: PackageTaskContext -> SourceUnit -> Fc.InterfaceRoots -> IO ([(FilePath, Fc.Program)], [(Text, Text)], Fc.InterfaceSearch)
-readUnitInterfaces context unit roots
+readUnitInterfaces :: InterfaceReader -> SourceUnit -> Fc.InterfaceRoots -> IO ([(FilePath, Fc.Program)], [(Text, Text)], Fc.InterfaceSearch)
+readUnitInterfaces reader unit roots
   | not (compileModuleInterfaces config) = pure ([], [], fst start)
-  | otherwise = uncurry (load Set.empty Map.empty [] (unitInterfaceStart context unit)) start
+  | otherwise = uncurry (load Set.empty Map.empty [] (unitInterfaceStart reader unit)) start
   where
     start = Fc.startInterfaceSearch roots
-    config = taskModuleCompileConfig context
+    config = readerConfig reader
     own = map sourceName (sourceUnitSources unit)
-    ownPackage = packageId (taskResolvePackage context)
+    ownPackage = packageId (readerPackage reader)
     -- Many values come from one module, so the modules come first, and
     -- each module gives its path one time.
     referencedPaths references =
@@ -2279,8 +2316,8 @@ readUnitInterfaces context unit roots
                   Fc.OriginTop identity name <- [Fc.nameOrigin value]
                 ]
             ),
-        identity /= ownPackage || (name `notElem` own && interfaceIsBelow context unit name),
-        path <- maybeToList (moduleInterfacePath context identity name)
+        identity /= ownPackage || (name `notElem` own && interfaceIsBelow reader unit name),
+        path <- maybeToList (moduleInterfacePath reader identity name)
       ]
     -- Follow only bodies and rules that the unit can use. Each round reads
     -- the interfaces that the new references name. The search keeps its
@@ -2296,25 +2333,25 @@ readUnitInterfaces context unit roots
       if Map.null paths
         then pure (nubOrdOn fst (Map.elems loaded), missing, search)
         else do
-          found <- mapM (readInterface context) paths
+          found <- mapM (readInterface reader) paths
           let more = Map.mapMaybe id found
               absent = [(packageIdText package, name) | ((package, name), Nothing) <- Map.toAscList found]
               (search', references') = Fc.extendInterfaceSearch (map snd (Map.elems more)) search
           load (seen <> Map.keysSet paths) (Map.union loaded more) (missing <> absent) [] search' references'
 
 -- | Read an optimizer interface, if the file exists.
-readInterface :: PackageTaskContext -> FilePath -> IO (Maybe (FilePath, Fc.Program))
-readInterface context path = do
+readInterface :: InterfaceReader -> FilePath -> IO (Maybe (FilePath, Fc.Program))
+readInterface reader path = do
   exists <- doesFileExist path
   if not exists
     then pure Nothing
     else do
-      program <- providerReadInterface (taskModuleProvider context) path $ do
+      program <- providerReadInterface (readerProvider reader) path $ do
         loaded <- Fc.readProgramFile path
         case loaded of
           Left message -> ioError (userError ("Invalid System FC interface " <> T.unpack message))
           Right program -> do
-            compileVerbose (taskModuleCompileConfig context) ("Read FC interface: " <> path)
+            compileVerbose (readerConfig reader) ("Read FC interface: " <> path)
             pure program
       pure (Just (path, program))
 

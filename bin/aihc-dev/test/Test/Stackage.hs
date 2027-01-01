@@ -35,7 +35,7 @@ stackageTests =
     [ -- Defect: the parent starts the measured process again after a
       -- failure, and the units of the open package count two times.
       testCase "a package that starts again counts one time" $ do
-        let cost = UnitCost 9 1 1 8 1 2 3 7 1 2
+        let cost = UnitCost 9 1 1 8 1 2 3 7 1 2 6 5 1 4 2 1
             setup = mempty {costResolve = 5, costResolvePackage = 5}
             unit = UnitFinished "a-1" "A" 1 100 10 cost
             record = mempty {costResolve = 2, costResolvePackage = 2}
@@ -46,9 +46,9 @@ stackageTests =
       -- Defect: the total adds the parts of a phase again.
       testCase "the total contains each part of a phase one time" $ do
         let second = 1000000000
-            cost = UnitCost (10 * second) second second (20 * second) second (2 * second) (3 * second) (30 * second) (4 * second) (5 * second)
-            report = renderReport PhaseTypecheck [] (summarizeEvents [PackageStarted "a-1", UnitFinished "a-1" "A" 1 100 10 cost]) 1 0
-        assertEqual "total" [["all", "60.00"]] [take 2 columns | columns@("all" : _) <- map T.words report],
+            cost = UnitCost (10 * second) second second (20 * second) second (2 * second) (3 * second) (30 * second) (4 * second) (5 * second) (40 * second) (50 * second) (6 * second) (60 * second) (7 * second) (8 * second)
+            report = renderReport PhaseCodegen [] (summarizeEvents [PackageStarted "a-1", UnitFinished "a-1" "A" 1 100 10 cost]) 1 0
+        assertEqual "total" [["all", "210.00"]] [take 2 columns | columns@("all" : _) <- map T.words report],
       -- Defect: a column of the index moves, and a run reads a module with
       -- the extensions or the boot file of a different module.
       testCase "the index keeps the data of a package" $ do
