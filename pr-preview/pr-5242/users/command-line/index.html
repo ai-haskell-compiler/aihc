@@ -2512,7 +2512,7 @@ To ignore such errors, put <code>-optL -q</code> in the <code>ghc-options</code>
 <tbody>
 <tr>
 <td><code>-O0</code></td>
-<td>Run no System FC pass.</td>
+<td>Run one short inliner pass.</td>
 </tr>
 <tr>
 <td><code>-Os</code></td>
@@ -2542,21 +2542,22 @@ If one place has more than one level, the last level has the effect.</p>
 The options <code>-O1</code> and <code>-O2</code> of a module do not give it more passes than the level of the build.
 At <code>-O2</code> and <code>-Os</code>, the compiler optimizes the whole program at once, so the option has no effect on the passes.</p>
 <h3 id="the-level-of-the-dependencies">The level of the dependencies<a class="headerlink" href="#the-level-of-the-dependencies" title="Permanent link">&para;</a></h3>
-<p>By default, all packages of a build have the level of <code>-O</code>.
-The option <code>--dependency-optimization LEVEL</code> gives a different level to the dependencies.
-The dependencies are the Hackage packages, the core libraries, and the build tools.
-The local packages and the executables keep the level of <code>-O</code>.</p>
-<p>This command compiles the local packages at <code>-O0</code> and the dependencies at <code>-O1</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>aihc<span class="w"> </span>build<span class="w"> </span>my-program<span class="w"> </span>-O0<span class="w"> </span>--dependency-optimization<span class="w"> </span><span class="m">1</span>
-</code></pre></div>
+<p>The dependencies are the Hackage packages, the core libraries, and the build tools.
+At <code>-O0</code>, the dependencies have the level 1, and the local packages and the executables have the level 0.
+At the other levels, and with <code>--lto</code>, all packages have the level of <code>-O</code>.</p>
 <p>The dependencies compile one time for each store.
-Thus the first build takes more time, and the later builds take the same time as before.
+Thus only the first build takes more time.
 The program is faster, because programs often use most of their time in the dependencies.
-A build with all packages at <code>-O1</code> uses the same packages of the store.</p>
+A build at <code>-O1</code> uses the same packages of the store.</p>
+<p>The option <code>--dependency-optimization LEVEL</code> gives a different level to the dependencies.
+This command compiles all packages at <code>-O0</code>, and the first build is as fast as possible:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>aihc<span class="w"> </span>build<span class="w"> </span>my-program<span class="w"> </span>-O0<span class="w"> </span>--dependency-optimization<span class="w"> </span><span class="m">0</span>
+</code></pre></div>
 <p>If the two levels are different, use only the levels 0 and 1, and do not use <code>--lto</code>.
 The levels 2 and s optimize the program and its dependencies together, thus such a build has one level.
 The commands <code>build</code>, <code>install</code>, <code>run</code>, and <code>test</code> accept the option.
-<code>aihc install</code> always compiles the named package at the level of <code>-O</code>.</p>
+<code>aihc install</code> always compiles the named package at the level of <code>-O</code>.
+To put a package into the store for the builds with the default levels, use <code>aihc install NAME -O1</code>.</p>
 <h3 id="object-model">Object model<a class="headerlink" href="#object-model" title="Permanent link">&para;</a></h3>
 <p>The object model tells a program how to evaluate a thunk and how to apply a closure.
 The option <code>--object-model MODEL</code> selects it for a program at <code>-O2</code> or <code>-Os</code>.</p>
@@ -2590,7 +2591,9 @@ Thus a change of the option compiles only the program again.</p>
 <h3 id="assertions">Assertions<a class="headerlink" href="#assertions" title="Permanent link">&para;</a></h3>
 <p>At <code>-Os</code>, <code>-O1</code>, and <code>-O2</code>, the compiler removes each use of <code>assert</code>, as GHC does with <code>-O</code>.
 A use <code>assert condition value</code> then gives <code>value</code>, and the program does not examine <code>condition</code>.
-At <code>-O0</code>, the compiler keeps each assertion.</p>
+At <code>-O0</code>, the compiler keeps each assertion of the local packages.
+By default, the dependencies have the level 1, thus they have no assertions.
+With <code>--lto</code> or <code>--dependency-optimization 0</code>, the dependencies have the level 0, and they keep their assertions.</p>
 <p>These GHC options change this choice:</p>
 <table>
 <thead>

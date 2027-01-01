@@ -1831,6 +1831,7 @@ Thus, each profile with an inliner also does these rewrites:</p>
 </ul>
 <p><code>-O0</code> runs one round of the inliner with the quick policy (<code>quickPolicy</code>).
 This policy is the shrinking policy, but it does not walk the copies of the values of other modules.
+It also keeps the shared value of each closed dictionary, because no pass of <code>-O0</code> uses a copy of the dictionary.
 The round copies only a site that does not make the program larger.
 The round is in phase 0, thus each rewrite rule can fire.
 <code>-O0</code> has no other pass.</p>
@@ -1838,11 +1839,11 @@ The round is in phase 0, thus each rewrite rule can fire.
 If this table and the code disagree, the code is correct.
 Then, correct this table.</p>
 <h2 id="optimizer-interfaces">Optimizer interfaces<a class="headerlink" href="#optimizer-interfaces" title="Permanent link">&para;</a></h2>
-<p>At <code>-O0</code> and <code>-O1</code>, each module writes an optimizer interface.
+<p>At <code>-O1</code>, each module writes an optimizer interface.
 The interface gives small function bodies, dictionary facts, and rewrite rules.
 The inliner of an importing module uses them.
 <code>-O2</code> and <code>-Os</code> do not use interfaces, because they see the whole program.
-A plan without passes does not use interfaces, because it copies nothing.</p>
+<code>-O0</code> does not use interfaces. With them, a change to one function body can compile the importers again.</p>
 <h2 id="steps-after-system-fc">Steps after System FC<a class="headerlink" href="#steps-after-system-fc" title="Permanent link">&para;</a></h2>
 <p>These steps run in each profile, <code>-O0</code> also.</p>
 <table>
@@ -1981,19 +1982,15 @@ A pass can go into the <code>-O0</code> plan only if it obeys these rules:</p>
 <ul>
 <li>The pass does one linear walk over each body, or a fixed small number of walks.</li>
 <li>The pass does not make the program larger.</li>
-<li>The pass can use the optimizer interfaces of other modules.
-  But it must not walk the copies that it gets from them.</li>
+<li>The pass does not use the optimizer interfaces of other modules.</li>
 <li>The pass does not need a whole-program analysis.</li>
 <li>The benchmarks show that the pass decreases the run time or the allocation.</li>
 <li>The benchmarks show a small increase of the compile time only.</li>
 </ul>
 <p>Use the <a href="https://github.com/ai-haskell-compiler/benchmarks">benchmarks</a> submodule to get the numbers.</p>
-<p>The inliner round of <code>-O0</code> needs the interfaces.
-Without them, the round did not decrease the run time of the benchmarks.
-With them, the geometric mean of the run time decreased by about 40%.
-The compile time of the core libraries increased by about 20%.
-The walk of the copies from the interfaces took a quarter of the time of the round.
-The round does not walk them, and the run time did not change.
+<p>By default, the dependencies of a build at <code>-O0</code> have the level 1.
+Then the plan of <code>-O0</code> applies to the local packages only.
+With <code>--lto</code> or <code>--dependency-optimization 0</code>, it applies to all packages.
 Give the numbers in the PR that adds the pass.</p>
 
 
