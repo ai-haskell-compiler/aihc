@@ -35,7 +35,8 @@ withBuildTools inner = adjust
 -- The packages of the tool go into the store of the build, under the
 -- directory of the host target. The executable and the artifacts of its
 -- modules go under the build root of the build, in a directory for the
--- tool.
+-- tool. The tool is not a part of the program, so all its packages have the
+-- level of the dependencies.
 buildTool :: (ModuleCompileConfig -> ModuleCompileConfig) -> ModuleCompileConfig -> InstallLocations -> ToolPlan -> IO FilePath
 buildTool adjust outer locations toolPlan = do
   -- The tool runs on the machine that aihc runs on.
@@ -59,7 +60,7 @@ buildTool adjust outer locations toolPlan = do
           pure
           (Map.lookup (canonicalPackageName name) (toolPlanPackages toolPlan))
   compileVerbose outer ("Build the build tool " <> executable <> " of " <> release)
-  levelConfig <- newModuleCompileConfig (compileCaches outer) target (locationStoreRoot toolLocations) False (compileOptimization outer)
+  levelConfig <- newModuleCompileConfig (compileCaches outer) target (locationStoreRoot toolLocations) False (compileDependencyOptimization outer)
   let config =
         adjust
           levelConfig
