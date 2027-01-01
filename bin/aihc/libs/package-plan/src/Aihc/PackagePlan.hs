@@ -1132,11 +1132,7 @@ buildPlans request inputs dependenciesOf toolPlans componentToolPlans solution =
                     (path, digest) <- releaseSource (requestPatches request) source (unPackageName name) (assignmentVersion assignment) (assignmentRevision assignment)
                     pure (path, PlanHackage, digest)
               sourcePath <- dropTrailingPathSeparator . normalise <$> makeAbsolute givenPath
-              cabalFiles <- HackageUtil.findCabalFiles sourcePath
-              cabalFile <-
-                case cabalFiles of
-                  [] -> ioError (userError ("No .cabal file found under " <> sourcePath))
-                  files -> pure (HackageUtil.chooseBestCabalFile sourcePath files)
+              cabalFile <- requireCabalFile sourcePath
               let plan =
                     PackagePlan
                       { planName = name,
@@ -1323,14 +1319,18 @@ parseSourcePackageDescriptionAt sourcePath = do
 -- | 'parseSourcePackageDescriptionAt' with a cache.
 cachedSourcePackageDescriptionAt :: DescriptionCache -> FilePath -> IO (FilePath, Package)
 cachedSourcePackageDescriptionAt cache sourcePath = do
-  cabalFiles <- HackageUtil.findCabalFiles sourcePath
-  cabalFile <-
-    case cabalFiles of
-      [] -> ioError (userError ("No .cabal file found under " <> sourcePath))
-      files -> pure (HackageUtil.chooseBestCabalFile sourcePath files)
+  cabalFile <- requireCabalFile sourcePath
   cabalBytes <- BS.readFile cabalFile
   parsed <- cachedDescription cache cabalFile cabalBytes
   pure (cabalFile, parsed)
+
+-- | The Cabal file of a source directory.
+requireCabalFile :: FilePath -> IO FilePath
+requireCabalFile sourcePath = do
+  cabalFiles <- HackageUtil.findCabalFiles sourcePath
+  case cabalFiles of
+    [] -> ioError (userError ("No .cabal file found under " <> sourcePath))
+    files -> pure (HackageUtil.chooseBestCabalFile sourcePath files)
 
 -- | Parsed Cabal files, by content.
 --
