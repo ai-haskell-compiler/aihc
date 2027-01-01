@@ -906,7 +906,10 @@ desugarExpr expression =
     Syn.EApp function argument -> desugarApplication function argument
     Syn.EInfix left operator right -> do
       operator' <- desugarInfixOperator operator
-      (applyDesugared . applyDesugared operator' <$> desugarExpr left) <*> desugarExpr right
+      left' <- desugarExpr left
+      right' <- desugarExpr right
+      function' <- applyDesugared operator' left'
+      applyDesugared function' right'
     Syn.EParen inner -> desugarExpr inner
     -- The compiler ignores expression pragmas such as SCC.
     Syn.EPragma _ inner -> desugarExpr inner
@@ -1189,14 +1192,26 @@ shareSectionOperand operand operand' section
 desugarApplication :: Syn.Expr -> Syn.Expr -> ValueM Expr
 desugarApplication function argument = do
   argument' <- desugarExpr argument
-  applyDesugared <$> desugarExpr function <*> pure argument'
+  function' <- desugarExpr function
+  applyDesugared function' argument'
 
--- | Apply a desugared function to a desugared argument. As GHC does (see
--- its Note [Desugaring seq]), two applications get a direct form:
+-- | Apply a desugared function to a desugared argument. See
+-- 'applyDirectly'.
+applyDesugared :: Expr -> Expr -> ValueM Expr
+applyDesugared function argument = do
+  package <- gets (cePrimPackage . vsConvertEnv)
+  pure (applyDirectly package function argument)
+
+-- | Apply a desugared function to a desugared argument. Some applications
+-- get a direct form. The first two forms are as in GHC (see its Note
+-- [Desugaring seq]):
 --
 -- * @f $ x@ becomes @f x@. The library @($)@ is @($) f = f@.
 --
 -- * A saturated @seq a b@ becomes @case a of _ -> b@.
+--
+-- * @a && b@ becomes a case on @a@, and also @a || b@. See
+--   'booleanConnective'.
 --
 -- Thus @seq a $ b@ also becomes @case a of _ -> b@. Without these forms,
 -- @b@ is the lazy argument of an unknown call. At -O0, no System FC pass
@@ -1208,11 +1223,12 @@ desugarApplication function argument = do
 --
 -- With @--coverage@, a tick box can be around the operator. The direct
 -- form then keeps the ticks of the operator around the result.
-applyDesugared :: Expr -> Expr -> Expr
-applyDesugared function argument =
+applyDirectly :: PackageId -> Expr -> Expr -> Expr
+applyDirectly primPackage function argument =
   case function of
     ExApp (peelTicks -> (ticks, operator)) left
-      | isLibraryDollar operator -> foldr withTick (applyDesugared left argument) ticks
+      | isLibraryDollar operator -> foldr withTick (applyDirectly primPackage left argument) ticks
+      | Just connective <- booleanConnective primPackage operator -> foldr withTick (connective left argument) ticks
     ExApp (peelTicks -> (ticks, ExLam first (ExLam second (peelTicks -> (innerTicks, ExCase (ExVar scrutinee) evaluated (Alt AltDefault [] [] (ExVar result) :| [])))))) value
       | scrutinee == binderName first,
         result == binderName second,
@@ -1220,6 +1236,30 @@ applyDesugared function argument =
         nameText (binderName second) == "seq_second" ->
           foldr withTick (ExCase value evaluated (Alt AltDefault [] [] argument :| [])) (ticks <> innerTicks)
     _ -> ExApp function argument
+
+-- | The direct form of the library operators @&&@ and @||@ with two
+-- operands: a case on the first operand.
+--
+-- A call of the operator makes a thunk for its second operand. Most
+-- conditions have such a thunk, and no System FC pass of -O0 removes it,
+-- because -O0 does not read the body of the operator. The case evaluates the
+-- second operand in place. The other levels inline the two operators, so
+-- they get the same case.
+booleanConnective :: PackageId -> Expr -> Maybe (Expr -> Expr -> Expr)
+booleanConnective primPackage operator =
+  case operator of
+    ExVar name
+      | nameOrigin name == OriginTop primPackage "GHC.Classes" ->
+          case nameText name of
+            "&&" -> Just (\left right -> booleanCase left right (constructor "False"))
+            "||" -> Just (\left right -> booleanCase left (constructor "True") right)
+            _ -> Nothing
+    _ -> Nothing
+  where
+    constructorName name = Name name SortDataConstructor (OriginTop primPackage "GHC.Types")
+    constructor = ExVar . constructorName
+    booleanCase condition onTrue onFalse =
+      ExCase condition Nothing (Alt (AltData (constructorName "True")) [] [] onTrue :| [Alt (AltData (constructorName "False")) [] [] onFalse])
 
 -- | The tick calls around an expression, outermost first, and the
 -- expression inside them.
