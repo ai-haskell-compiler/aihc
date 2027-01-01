@@ -6967,6 +6967,10 @@ static uint64_t aihc_gen2_cycle_limit(const AihcCapability *capability,
   return limit;
 }
 
+/* A gen1 with at most this part of the bytes of the nursery is small. See
+   aihc_choose_generation. */
+#define AIHC_GEN1_SMALL_FRACTION 16
+
 /* The oldest generation the next collection copies. Gen1 goes when its
    survivors have stayed for the -B count of collections, gen2 when it has
    grown past its limit, and everything when the -M limit is near. The size
@@ -6981,7 +6985,11 @@ static unsigned aihc_choose_generation(const AihcCapability *capability,
      when it has also doubled since the last copy, or when it is at its
      upper limit. The default is no upper limit. Thus a thread with much live
      data keeps all of it in gen1, and each copy of gen1 copies all of it in
-     one pause. */
+     one pause.
+
+     A small gen1 does not wait. Its copy costs little, and a dead object of
+     gen1 can keep a full nursery of dead objects alive: one dead cell of a lazy
+     list names all later cells. */
   unsigned generation =
       capability->gen1_age >= capability->machine->gen1_collections ? 1 : 0;
   AihcFullCause cause = AIHC_FULL_CAUSE_OTHER;
@@ -6990,7 +6998,9 @@ static unsigned aihc_choose_generation(const AihcCapability *capability,
     if (limit < capability->nursery_bytes) {
       limit = capability->nursery_bytes;
     }
-    if (capability->gen1.bytes < limit) {
+    if (capability->gen1.bytes < limit &&
+        capability->gen1.bytes >
+            capability->nursery_bytes / AIHC_GEN1_SMALL_FRACTION) {
       generation = 0;
     }
     if (capability->gen1.bytes >= capability->machine->gen1_maximum_bytes) {
